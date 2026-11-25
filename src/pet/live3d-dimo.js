@@ -470,9 +470,11 @@ void main() {
   }
 #endif
 #ifdef MODE_COLLAR
-  // 官方白毛领：紧贴下巴的喉窝处带一层柔和暖米灰阴影（v≈0.35..0.68），往下大 V 与两翼绒毛一体明亮奶油白
-  float neckSh = smoothstep(0.32, 0.72, vPos.y);
-  col = mix(cWhite * vec3(0.86, 0.83, 0.78), cWhite, neckSh);
+  // 官方白毛领：紧贴下巴的喉窝处带柔和暖米阴影，并叠入轻柔毛簇层次与暖白受光
+  float neckSh = smoothstep(0.24, 0.72, vPos.y);
+  col = mix(cWhite * vec3(0.84, 0.80, 0.73), cWhite, neckSh);
+  col *= mix(vec3(0.95, 0.93, 0.89), vec3(1.0), 1.0 - clamp(vPos.z, 0.0, 1.0));
+  shade = mix(vec3(0.88, 0.85, 0.80), vec3(1.0), smoothstep(0.14, 0.72, l));
 #endif
   col *= shade;
   float f = 1.0 - clamp(dot(n, v), 0.0, 1.0);
@@ -1125,98 +1127,20 @@ export function createDimoLive(canvas) {
     sil.renderOrder = -2;
     torso.add(sil);
   }
-  // 胸前白毛领（精确对照官方图一红框 & 图三侧面）：
-  // 1) 光滑饱满的大 V 胸毛（去掉两侧锯齿和生硬深蓝底边描线），顶部柔和承接下巴暖灰阴影；
-  // 2) 左右两片立体上翘外展的绒毛翼领（翼展约 0.76 倍脸宽，略探出蓝肩两侧），站/坐/侧面均自然跟随胸口。
+  // 胸前统一立体绒毛领（精确对照官方近景正/3/4/侧三视图）：
+  // 一体成形无接缝：紧贴下巴带柔和暖影 -> 上翘圆钝饱满双翼领 -> 贴肩优雅 S 形内收曲线 -> 纤秀饱满的胸口大 V。
+  // 边缘自带卷边厚度收进蓝躯干内部，仅在外探双翼边缘带一圈柔和深蓝轮廓线，胸前大 V 下缘保持干净纯色过渡。
   const Y_TOP = BODY_H + 0.04;
-  const CU = 64;
-  const CV = 16;
+  const CU = 72;
+  const CV = 24;
+  const V_FACE = 0.8;
   const collarGeo = surface(CU, CV, (u, v, out) => out.set(0, 0, 0));
-  // 写一份 (u, shadeV, 0) 到 rest 属性，供 MODE_COLLAR 在正中下巴下方做柔和暖灰阴影渐变，两侧顺滑过渡到明亮奶油白
-  {
-    const uvAttr = new Float32Array((CU + 1) * (CV + 1) * 3);
-    let n = 0;
-    for (let jv = 0; jv <= CV; jv++) {
-      const v = jv / CV;
-      for (let iu = 0; iu <= CU; iu++) {
-        const u = iu / CU;
-        const sideFade = smooth(0.26, 0.62, Math.abs(u * 2 - 1));
-        uvAttr[n++] = u;
-        uvAttr[n++] = mix(v, 1, sideFade);
-        uvAttr[n++] = 0;
-      }
-    }
-    collarGeo.setAttribute("rest", new THREE.BufferAttribute(uvAttr, 3));
-  }
+  collarGeo.setAttribute("rest", new THREE.BufferAttribute(new Float32Array((CU + 1) * (CV + 1) * 3), 3));
+  const collarSilGeo = surface(CU, CV, (u, v, out) => out.set(0, 0, 0));
   const collarTmp = V(0, 0, 0);
-  // 立体绒毛双翼领（精确对照官方图一正面 & 图三侧面 & 桌面正视坐姿）：
-  // 内根柔和埋入胸口弧面并与胸前大 V 保持一致明暗（彻底无“贴了两块香蕉”的根部暗斑），
-  // 向两侧蓬松微翘并顺贴蓝肩后收，侧面零前凸鼓包；外描边仅画在模板==0处，浑然原生一体。
-  const makeWingGeo = () => {
-    const NR = 24;
-    const NS = 24;
-    const pos = [];
-    const rest = [];
-    const idx = [];
-    const cxP = profile([[0, 0.12], [0.25, 0.3], [0.55, 0.48], [0.8, 0.59], [0.91, 0.63], [1, 0.65]]);
-    const cyP = profile([[0, -0.06], [0.25, -0.02], [0.55, 0.06], [0.8, 0.135], [0.91, 0.165], [1, 0.18]]);
-    // 内根更贴胸里（cz=-0.16），中段平顺托出，外半段柔和向肩侧后掠（侧面顺滑无鼓包）
-    const czP = profile([[0, -0.16], [0.25, -0.1], [0.55, -0.14], [0.8, -0.22], [0.91, -0.26], [1, -0.28]]);
-    const ryP = profile([[0, 0.165], [0.25, 0.16], [0.55, 0.125], [0.8, 0.082], [0.89, 0.056], [1, 0.0]]);
-    const rzP = profile([[0, 0.095], [0.25, 0.098], [0.55, 0.082], [0.8, 0.056], [0.89, 0.038], [1, 0.0]]);
-    for (let j = 0; j <= NR; j++) {
-      const u = j / NR;
-      // 末端 16% 做柔和圆钝毛尖，告别尖刺感
-      const t = u < 0.84 ? u : 0.84 + 0.16 * Math.sin(((u - 0.84) / 0.16) * (Math.PI / 2));
-      const cap = u < 0.84 ? 1 : Math.cos(((u - 0.84) / 0.16) * (Math.PI / 2));
-      const cx = cxP(t);
-      const cy = cyP(t);
-      const cz = czP(t);
-      const ry = ryP(Math.min(t, 0.88)) * cap;
-      const rz = rzP(Math.min(t, 0.88)) * cap;
-      for (let k = 0; k < NS; k++) {
-        const a = (k / NS) * Math.PI * 2;
-        const sa = Math.sin(a);
-        const ca = Math.cos(a);
-        const yOff = sa > 0 ? sa * ry * 0.88 : sa * ry * 1.06;
-        pos.push(cx, cy + yOff, cz + ca * rz);
-        // 翼片主体与下沿保持与胸口大 V 一致的明亮奶油白（>=0.68），仅上内凹侧承接一点喉窝柔影
-        rest.push(u, 0.68 + 0.28 * smooth(0.18, 0.8, u) - 0.16 * Math.max(0, sa) * (1 - 0.55 * u), 0);
-      }
-    }
-    pos.push(cxP(1), cyP(1), czP(1));
-    rest.push(1, 0.96, 0);
-    for (let j = 0; j < NR; j++) {
-      for (let k = 0; k < NS; k++) {
-        const a = j * NS + k;
-        const b = j * NS + ((k + 1) % NS);
-        idx.push(a, a + NS, b, b, a + NS, b + NS);
-      }
-    }
-    const apex = (NR + 1) * NS;
-    for (let k = 0; k < NS; k++) idx.push(NR * NS + k, apex, NR * NS + ((k + 1) % NS));
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute("rest", new THREE.Float32BufferAttribute(rest, 3));
-    g.setIndex(idx);
-    g.computeVertexNormals();
-    return g;
-  };
-  const wingGeo = makeWingGeo();
-  const wingSilGeo = (() => {
-    const g = wingGeo.clone();
-    const pos = g.attributes.position;
-    const nrm = g.attributes.normal;
-    for (let i = 0; i < pos.count; i++) {
-      pos.setXYZ(i, pos.getX(i) + nrm.getX(i) * 0.015, pos.getY(i) + nrm.getY(i) * 0.015, pos.getZ(i) + nrm.getZ(i) * 0.015);
-    }
-    pos.needsUpdate = true;
-    return g;
-  })();
   const collarMat = zoneMat("COLLAR", DIMO.WHITE, THREE.DoubleSide, { USE_REST: "", COLLAR_LIFT: "" });
-  collarMat.uniforms.uCollarLift = { value: 0.22 };
-  // 翼领外描边仅在既不在头上（1）也不在白毛领本体（2）上的像素（模板 == 0）绘制，
-  // 彻底杜绝翼领与胸口大 V 之间出现割裂黑线，只在探出蓝肩/背景的外沿留一圈柔和细边。
+  collarMat.uniforms.uCollarLift = { value: 0.2 };
+  // 外翼领描边仅在既不在头上（1）也不在白毛领本体（2）上的像素（模板 == 0）绘制
   const wingSilMat = new THREE.ShaderMaterial({
     vertexShader: ZONE_VERT,
     fragmentShader: `uniform vec3 cBase; void main() { gl_FragColor = vec4(cBase, 1.0);
@@ -1232,72 +1156,124 @@ export function createDimoLive(canvas) {
     stencilFail: THREE.KeepStencilOp,
     stencilZFail: THREE.KeepStencilOp,
     stencilZPass: THREE.KeepStencilOp,
-    uniforms: { cBase: { value: new THREE.Color(0x5c6d8a) }, uCollarLift: { value: 0.2 } },
+    uniforms: { cBase: { value: new THREE.Color(0x3a4f73) }, uCollarLift: { value: 0.18 } },
   });
   const collar = new THREE.Mesh(collarGeo, collarMat);
   collar.frustumCulled = false;
   collar.renderOrder = 2;
-  // 头盖住的地方（模板=1）不画毛领；毛领画到的像素写 2，给下巴柔影和翼领描边裁剪用。
+  // 头盖住的地方（模板=1）不画毛领；毛领画到的像素写 2，给下巴柔影和翼尖外轮廓裁剪用。
   collarMat.stencilWrite = true;
   collarMat.stencilRef = 2;
   collarMat.stencilFuncMask = 1;
   collarMat.stencilFunc = THREE.EqualStencilFunc;
   collarMat.stencilFail = THREE.KeepStencilOp;
   collarMat.stencilZPass = THREE.ReplaceStencilOp;
-  const collarWings = new THREE.Group();
-  const wingSides = {};
-  for (const [side, s] of [["L", -1], ["R", 1]]) {
-    const wg = new THREE.Group();
-    const wm = new THREE.Mesh(wingGeo, collarMat);
-    wm.scale.set(s, 1, 1);
-    wm.renderOrder = 2;
-    const ws = new THREE.Mesh(wingSilGeo, wingSilMat);
-    ws.scale.set(s, 1, 1);
-    ws.renderOrder = 4;
-    wg.add(ws, wm);
-    collarWings.add(wg);
-    wingSides[side] = { g: wg, s, reach: 0, lift: 0 };
-  }
-  torso.add(collar, collarWings);
+  const collarSil = new THREE.Mesh(collarSilGeo, wingSilMat);
+  collarSil.frustumCulled = false;
+  collarSil.renderOrder = 4;
+  torso.add(collar, collarSil);
+
+  const collarTopSit = profile([[0, Y_TOP], [0.24, 1.3], [0.46, 1.1], [0.68, 1.07], [0.86, 1.04], [1, 1.01]]);
+  const collarTopStand = profile([[0, Y_TOP], [0.24, 1.38], [0.46, 1.2], [0.68, 1.18], [0.85, 1.16], [1, 1.12]]);
+  const collarBotSit = profile([[0, 0.25], [0.12, 0.44], [0.28, 0.68], [0.48, 0.82], [0.7, 0.89], [0.88, 0.94], [1, 0.98]]);
+  const collarBotStand = profile([[0, 0.22], [0.11, 0.44], [0.26, 0.68], [0.46, 0.85], [0.68, 0.94], [0.88, 1.02], [1, 1.08]]);
+
   function shapeCollar(k) {
-    // 站着时胸口在脊柱前段，白毛只盖住这一段；坐着时胸口大 V 略下移，正视也清晰饱满。
-    // 关键几何约束：collarGeo 的左右宽度（spanA）收在翼领内部（坐姿 0.86 / 站姿 1.08），
-    // 其外缘完全包进两侧翼领实体内部，杜绝转头或正视时外侧多出一片白角形成“双叉/缺口”。
     const span = mix(1, DIMO_STAND.COLLAR * 1.15, k);
     const pos = collarGeo.attributes.position;
+    const restAttr = collarGeo.attributes.rest;
     let n = 0;
     for (let jv = 0; jv <= CV; jv++) {
       const v = jv / CV;
+      const onBevel = v > V_FACE;
+      const vfRaw = onBevel ? 1 : v / V_FACE;
+      const vb = onBevel ? (v - V_FACE) / (1 - V_FACE) : 0;
+      const vf = vfRaw - 0.03 * vb;
       for (let iu = 0; iu <= CU; iu++) {
         const u = iu / CU;
-        const spanA = mix(0.86, 1.08, k);
-        const th = Math.PI / 2 + (u * 2 - 1) * spanA;
-        const phi = Math.atan2(Math.cos(th), Math.sin(th));
-        const ap = Math.abs(phi) / spanA; // 0 正中 .. 1 两侧边缘（完全藏入翼领内）
-        // 正中喉下伸入下巴（站姿侧面也严密衔接下巴无蓝缝）；坐姿往两侧迅速收低藏进翼领高度内，转头绝不露颈侧白尖。
-        const yTop = mix(Y_TOP, mix(0.82, 1.32, k), smooth(mix(0.18, 0.45, k), mix(0.62, 0.95, k), ap));
-        // 光滑弧形大 V：正中底尖 0.24（坐）/ 0.36（站），外缘顺滑收入翼领下沿
-        const vCurve = Math.pow(clamp(1 - ap, 0, 1), 1.25);
-        const yB = mix(mix(0.76, 1.02, k), mix(0.24, 0.36, k), vCurve);
-        const y = mix(yTop, Math.min(yTop, yB), v);
+        const s = u * 2 - 1;
+        const a = Math.abs(s);
+        const spanA = mix(0.88, 1.16, k);
+        const th = Math.PI / 2 + s * spanA;
+
+        const yTopRaw = mix(collarTopSit(a), collarTopStand(a), k);
+        const yBotRaw = mix(collarBotSit(a), collarBotStand(a), k);
+        let yTop = yTopRaw;
+        let yBot = Math.min(yTopRaw, yBotRaw);
+        // 翼尖（a > 0.74）从容顺滑收成饱满椭圆叶尖，并保留微小厚度防止法线退化出现暗点
+        if (a > 0.74) {
+          const tCap = (a - 0.74) / 0.26;
+          const cap = Math.sqrt(Math.max(0.022, 1 - tCap * tCap));
+          const ym = 0.5 * (yTop + yBot);
+          const hh = 0.5 * (yTop - yBot) * cap;
+          yTop = ym + hh;
+          yBot = ym - hh;
+        }
+        const y = mix(yTop, yBot, clamp(vf, 0, 1));
         const jf = NV * (1 - (1 - clamp(y, 0, BODY_H) / BODY_H) * span);
-        // 胸前顺滑贴合身躯弧面（侧面绝无前凸鼓包），与两侧立体绒毛翼领无缝融为一体
-        const puff = 0.025 + 0.03 * Math.sin(Math.PI * v) * (1 - 0.5 * ap) + 0.015 * v;
+
+        // 下 V 边缘平滑贴合蓝毛无暗缝，外探翼领保持饱满立体卷边厚度并在最末端微收贴肩
+        const overhang = smooth(0.44, 0.76, a);
+        const chestSwell = 0.024 + 0.028 * Math.sin(Math.PI * clamp(vf, 0, 1)) * (1 - 0.18 * a);
+        const tuftSide = 0.016 * Math.exp(-(((a - 0.3) / 0.14) ** 2 + ((vf - 0.48) / 0.18) ** 2));
+        const tuftMid = 0.012 * Math.exp(-((a / 0.12) ** 2 + ((vf - 0.82) / 0.14) ** 2));
+        const tipTaper = 1 - 0.55 * smooth(0.86, 1.0, a);
+        const frontPuff = (chestSwell + tuftSide + tuftMid + 0.014 * overhang * Math.sin(Math.PI * clamp(vf, 0, 1))) * tipTaper;
+        const flushPuff = mix(frontPuff, -0.008, smooth(0.68, 1.0, v));
+        const wingPuff = onBevel ? mix(frontPuff, -0.032, Math.sin(vb * (Math.PI / 2)) ** 0.85) : frontPuff;
+        const puff = mix(flushPuff, wingPuff, overhang);
+
         onBody(jf, th, puff, collarTmp);
-        pos.setXYZ(n++, collarTmp.x, collarTmp.y, collarTmp.z);
+
+        // 外翼领适度外探、轻幅上扬并顺势向后掠过蓝肩，与下 V 构成官方同款 S 形曲线
+        // 注：onBody 中 th = π/2 + s*spanA 时 cos(th) = -sin(s*spanA)，故向外侧扩展方向为 (s >= 0 ? -1 : 1)
+        const outDir = s >= 0 ? -1 : 1;
+        const wingEnv = smooth(0.42, 0.94, a);
+        const tipLift = smooth(0.5, 0.96, a);
+        const wingOut = wingEnv * mix(0.13, 0.18, k);
+        const wingUp = tipLift * mix(0.025, 0.038, k) * (1 - 0.16 * vb);
+        const wingBack = smooth(0.42, 0.96, a) * mix(0.12, 0.21, k) + smooth(0.88, 1.0, a) * 0.025;
+
+        collarTmp.x += outDir * wingOut * (1 - 0.16 * vb);
+        collarTmp.y += wingUp;
+        collarTmp.z -= wingBack;
+
+        pos.setXYZ(n, collarTmp.x, collarTmp.y, collarTmp.z);
+        const sideFade = smooth(0.28, 0.64, a);
+        const neckShade = mix(0.24 + 0.74 * clamp(vf, 0, 1), 0.99, sideFade);
+        const tuftShade =
+          0.45 * Math.exp(-(((a - 0.28) / 0.12) ** 2 + ((vf - 0.46) / 0.14) ** 2)) +
+          0.35 * Math.exp(-((a / 0.09) ** 2 + ((vf - 0.82) / 0.1) ** 2));
+        restAttr.setXYZ(n, a, neckShade, tuftShade);
+        n++;
       }
     }
     pos.needsUpdate = true;
+    restAttr.needsUpdate = true;
     collarGeo.computeVertexNormals();
-    // 坐姿（k=0）：领口翼领适当下移到下巴投影之下，正视即可清晰看见一对蓬松小翼领；
-    // 站姿（k=1）：紧贴下巴两侧托起（消除脸颊与翼领间的蓝缝），翼尖约 0.74 倍脸宽，侧面零鼓包。
-    const jWing = NV * mix(0.57, 0.87, k);
-    onBody(jWing, Math.PI / 2, mix(0.03, 0.01, k), collarTmp);
-    collarWings.position.copy(collarTmp);
-    collarWings.position.y -= mix(0.06, 0.04, k);
-    collarWings.position.z -= mix(0.01, 0.05, k);
-    collarWings.rotation.x = mix(0.04, 0.07, k);
-    collarWings.scale.set(mix(1.08, 0.96, k), mix(0.92, 1.0, k), mix(0.9, 0.98, k));
+
+    // 仅在探出蓝肩之外的双翼外沿生成细轮廓壳，其余区域微收进内部避免下 V 出现暗边
+    const nrm = collarGeo.attributes.normal;
+    const silPos = collarSilGeo.attributes.position;
+    let m = 0;
+    for (let jv = 0; jv <= CV; jv++) {
+      const v = jv / CV;
+      const vFade = 1 - smooth(0.84, 0.96, v);
+      for (let iu = 0; iu <= CU; iu++) {
+        const u = iu / CU;
+        const a = Math.abs(u * 2 - 1);
+        const w = smooth(0.56, 0.76, a) * vFade;
+        const off = w > 0.01 ? 0.015 * w : -0.016;
+        silPos.setXYZ(
+          m,
+          pos.getX(m) + nrm.getX(m) * off,
+          pos.getY(m) + nrm.getY(m) * off,
+          pos.getZ(m) + nrm.getZ(m) * off,
+        );
+        m++;
+      }
+    }
+    silPos.needsUpdate = true;
   }
   let loftK = -1;
   let loftKey = "";
@@ -1335,7 +1311,8 @@ export function createDimoLive(canvas) {
   const hindLegs = [-1, 1].map((s) => {
     const foot = new THREE.Group();
     const footRim = sock(foot);
-    const rim = makeTube(lineMat);
+    const rim = makeTube(silMat);
+    rim.renderOrder = -2;
     const core = makeTube(furMat);
     cat.add(rim, core, foot);
     return { s, foot, footRim, rim, core };
@@ -1952,7 +1929,7 @@ export function createDimoLive(canvas) {
   const hindCurve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
   const hindRadius = (t) => mix(0.32, 0.19, smooth(0, 0.8, t));
   const hindRimRadius = (t) => {
-    const k = smooth(0.35, 0.65, t);
+    const k = smooth(0.45, 0.72, t);
     return hindRadius(t) * (1 - 0.04 * (1 - k)) + 0.026 * k;
   };
   const JH = 8; // 胯那一圈
@@ -2799,27 +2776,20 @@ export function createDimoLive(canvas) {
       legThick = 1 + 0.08 * kE;
       drawLimb(p, shoulderNow, kE * (1 - 0.75 * swingOf(side === "L" ? 0.25 : 0.75)));
     }
-    // 领口白毛翼领随左右手动作柔和联动：外伸摸鼠标/敲边键时对应侧翼领轻微舒展托在肩上（保持圆润饱满不尖翘），
-    // 高抬舔爪时轻微后让避免碰手腕；站立/静坐时平滑回到官方原生形态。
+    // 高抬手（舔爪/抓举）时平滑降低胸口白毛领深度提拉，确保爪子清晰留在白毛前方
     {
       const sitW = 1 - kE;
       let maxLift = 0;
       for (const side of ["L", "R"]) {
-        const w = wingSides[side];
         const p = paws[side];
-        const outX = Math.max(0, w.s * (p.pos.x - SHOULDER[side].x));
         const nearChest = 1 - smooth(0.42, 0.76, Math.abs(p.pos.x));
         const liftGoal = smooth(0.52, 0.9, p.pos.y) * nearChest * sitW;
         maxLift = Math.max(maxLift, liftGoal);
-        const reachGoal = smooth(0.28, 0.95, outX) * (1 - liftGoal) * sitW;
-        w.reach += (reachGoal - w.reach) * ease(12);
-        w.lift += (liftGoal - w.lift) * ease(12);
-        w.g.position.set(w.s * 0.012 * w.reach, 0.018 * w.reach - 0.02 * w.lift, 0.032 * w.reach - 0.04 * w.lift);
-        w.g.rotation.set(0.02 * w.reach, w.s * 0.08 * w.lift - w.s * 0.06 * w.reach, w.s * 0.06 * w.reach);
       }
-      const lift = mix(0.22, 0.1, maxLift);
+      const baseLift = mix(0.18, 0.06, kE);
+      const lift = mix(baseLift, 0.05, maxLift);
       collarMat.uniforms.uCollarLift.value = lift;
-      wingSilMat.uniforms.uCollarLift.value = lift - 0.02;
+      wingSilMat.uniforms.uCollarLift.value = Math.max(0.02, lift - 0.02);
     }
     // 后腿只跟着站/坐变，不动时不用重算
     {
