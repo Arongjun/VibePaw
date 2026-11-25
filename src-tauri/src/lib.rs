@@ -180,6 +180,7 @@ fn sync_tray_state(
     permission: bool,
     ai_enabled: Option<bool>,
     update_version: Option<String>,
+    update_label: Option<String>,
 ) -> Result<(), String> {
     let state = app.state::<TrayUiState>();
     let guard = state.0.lock().map_err(|e| e.to_string())?;
@@ -208,7 +209,9 @@ fn sync_tray_state(
         "授予输入监控权限…"
     });
     let _ = ui.permission.set_enabled(!permission);
-    if let Some(ver) = update_version {
+    if let Some(label) = update_label.filter(|s| !s.trim().is_empty()) {
+        let _ = ui.update_item.set_text(label);
+    } else if let Some(ver) = update_version {
         let _ = ui.update_item.set_text(format!("升级到 v{ver}…"));
     } else {
         let _ = ui.update_item.set_text("检查更新…");

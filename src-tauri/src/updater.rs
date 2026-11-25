@@ -30,7 +30,11 @@ pub async fn check_for_update(
     pending: State<'_, PendingUpdate>,
 ) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
-    let updater = match app.updater() {
+    let updater = match app
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+    {
         Ok(u) => u,
         Err(e) => {
             return Ok(UpdateInfo {
@@ -73,15 +77,17 @@ pub async fn check_for_update(
         Err(e) => {
             let err = e.to_string();
             let low = err.to_lowercase();
-            // 仓库尚未发布 Release / 无 latest.json / 离线时优雅降级提示
-            let message = if low.contains("404")
+            // 仓库尚未发布 Release / 无 latest.json / 超时 / 离线时优雅降级提示
+            let message = if low.contains("timed out") || low.contains("timeout") {
+                "连接 GitHub 超时，请稍后重试".to_string()
+            } else if low.contains("404")
                 || low.contains("not found")
                 || low.contains("could not fetch")
                 || low.contains("release")
             {
                 "已是最新版本（暂无线上更新包）".to_string()
             } else {
-                "检查更新失败，请稍后重试".to_string()
+                "无法连接更新服务器，请检查网络".to_string()
             };
             Ok(UpdateInfo {
                 available: false,
@@ -106,7 +112,9 @@ pub async fn install_update(
     let update = match update {
         Some(u) => u,
         None => app
-            .updater()
+            .updater_builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
             .map_err(|e| e.to_string())?
             .check()
             .await

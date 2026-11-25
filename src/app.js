@@ -18,6 +18,7 @@ const canvas = document.getElementById("stage");
 let canvas3d = document.getElementById("stage3d");
 const keyBadge = document.getElementById("key-badge");
 const aiBar = document.getElementById("ai-bar");
+const updateToastEl = document.getElementById("update-toast");
 const ctx = canvas.getContext("2d", { alpha: true });
 let live = null;
 
@@ -387,7 +388,14 @@ listen("update-progress", (e) => {
     installing: !p.finished,
     percent: p.percent,
   };
+  const label = p.finished
+    ? "下载完成，正在重启…"
+    : p.percent != null
+      ? `正在下载更新 ${p.percent}%…`
+      : "正在准备更新…";
+  showUpdateToast({ kind: "available", text: label });
   updateMenuState();
+  scheduleTraySync(40);
 });
 
 listen("pet-permission", (e) => {
@@ -608,8 +616,8 @@ async function refreshWinPos() {
 function syncHitShape() {
   if (!T) return;
   const rects = [...(live?.hit?.rects ?? [])];
-  if (aiBar && !aiBar.hidden && aiPillMap.size > 0) {
-    const r = aiBar.getBoundingClientRect();
+  const pushElRect = (el) => {
+    const r = el.getBoundingClientRect();
     const ui = S.uiScale || 1;
     const ox = S.offX || 0;
     const oy = S.offY || 0;
@@ -621,7 +629,9 @@ function syncHitShape() {
         (r.bottom - oy) / ui + 4,
       ]);
     }
-  }
+  };
+  if (aiBar && !aiBar.hidden && aiPillMap.size > 0) pushElRect(aiBar);
+  if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) pushElRect(updateToastEl);
   invoke("set_hit_shape", {
     live: liveOn(),
     ellipses: live?.hit?.ellipses ?? [],
@@ -884,44 +894,204 @@ function renderAiMenuList() {
   );
 }
 
+let updateToastTimer = 0;
+let updateToastHideTimer = 0;
+let updateToastAutoMs = 0;
+let updateToastHovered = false;
+
+if (updateToastEl) {
+  updateToastEl.addEventListener("mouseenter", () => {
+    updateToastHovered = true;
+    clearTimeout(updateToastTimer);
+  });
+  updateToastEl.addEventListener("mouseleave", () => {
+    updateToastHovered = false;
+    if (updateToastAutoMs > 0 && updateToastEl.classList.contains("show")) {
+      clearTimeout(updateToastTimer);
+      updateToastTimer = setTimeout(hideUpdateToast, Math.min(updateToastAutoMs, 1800));
+    }
+  });
+}
+
+function hideUpdateToast() {
+  clearTimeout(updateToastTimer);
+  clearTimeout(updateToastHideTimer);
+  updateToastAutoMs = 0;
+  if (!updateToastEl || updateToastEl.hidden) return;
+  updateToastEl.classList.remove("show");
+  syncHitShape();
+  updateToastHideTimer = setTimeout(() => {
+    if (!updateToastEl.classList.contains("show")) updateToastEl.hidden = true;
+  }, 240);
+}
+
+function showUpdateToast({ kind = "latest", text = "", action = null, autoHideMs = 0 }) {
+  if (!updateToastEl || !text) return;
+  clearTimeout(updateToastTimer);
+  clearTimeout(updateToastHideTimer);
+  updateToastAutoMs = autoHideMs;
+
+  updateToastEl.className = `update-toast ${kind}`;
+  const dot = document.createElement("i");
+  dot.className = "ut-dot";
+  const span = document.createElement("span");
+  span.className = "ut-text";
+  span.textContent = text;
+  const nodes = [dot, span];
+
+  if (action?.label && typeof action.onClick === "function") {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `ut-btn ${action.variant || "link"}`;
+    btn.textContent = action.label;
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      action.onClick();
+    });
+    nodes.push(btn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ut-close";
+  closeBtn.setAttribute("aria-label", "关闭更新提示");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    hideUpdateToast();
+  });
+  nodes.push(closeBtn);
+
+  updateToastEl.replaceChildren(...nodes);
+  const wasHidden = updateToastEl.hidden;
+  updateToastEl.hidden = false;
+  if (wasHidden) void updateToastEl.offsetWidth;
+  updateToastEl.classList.add("show");
+  requestAnimationFrame(() => syncHitShape());
+
+  if (autoHideMs > 0 && !updateToastHovered) {
+    updateToastTimer = setTimeout(hideUpdateToast, autoHideMs);
+  }
+}
+
+function trayUpdateLabel(u) {
+  if (!u) return null;
+  if (u.installing) return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在准备更新…";
+  if (u.checking) return "正在检查更新…";
+  if (u.available && u.version) return `升级到 v${u.version}…`;
+  if (u.error) return "检查更新（检查失败，点击重试）";
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.0.0"}）`;
+  return null;
+}
+
 async function checkUpdates(silent = false) {
   if (!T) {
     if (!silent) {
-      S.updateInfo = { available: false, message: "仅桌面版支持在线升级" };
+      S.updateInfo = { available: false, error: true, message: "仅桌面版支持在线升级" };
       updateMenuState();
+      showUpdateToast({ kind: "error", text: "仅桌面版支持在线升级", autoHideMs: 3200 });
     }
     return;
   }
-  S.updateInfo = { ...(S.updateInfo || {}), checking: true };
-  if (!silent) updateMenuState();
+  if (S.updateInfo?.checking) {
+    if (!silent) {
+      showUpdateToast({ kind: "checking", text: "正在检查更新…" });
+    }
+    return;
+  }
+  S.updateInfo = { ...(S.updateInfo || {}), checking: true, error: false };
+  if (!silent) {
+    updateMenuState();
+    showUpdateToast({ kind: "checking", text: "正在检查更新…" });
+    scheduleTraySync(0);
+  }
   try {
     const res = await invoke("check_for_update");
-    S.updateInfo = { ...res, checking: false };
+    const msg = res?.message || "";
+    const isError =
+      !res?.available &&
+      (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
+    S.updateInfo = { ...res, checking: false, checked: true, error: isError };
+    if (res?.available) {
+      showUpdateToast({
+        kind: "available",
+        text: `发现新版本 v${res.version}`,
+        action: { label: "立即升级", variant: "upgrade", onClick: () => handleUpdateAction() },
+      });
+    } else if (!silent) {
+      if (isError) {
+        showUpdateToast({
+          kind: "error",
+          text: msg,
+          action: {
+            label: "GitHub",
+            variant: "link",
+            onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
+          },
+          autoHideMs: 5500,
+        });
+      } else {
+        const ver = res?.current || S.appVersion || "1.0.0";
+        showUpdateToast({
+          kind: "latest",
+          text: `已是最新版本 v${ver}`,
+          autoHideMs: 3800,
+        });
+      }
+    }
   } catch (err) {
     S.updateInfo = {
       available: false,
       checking: false,
+      checked: true,
+      error: true,
       message: silent ? null : "检查失败，请稍后重试",
     };
+    if (!silent) {
+      showUpdateToast({
+        kind: "error",
+        text: "检查更新失败，请稍后重试",
+        action: {
+          label: "GitHub",
+          variant: "link",
+          onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
+        },
+        autoHideMs: 5500,
+      });
+    }
   }
   updateMenuState();
-  scheduleTraySync();
+  scheduleTraySync(0);
 }
 
 async function handleUpdateAction() {
   if (!T) return;
   if (S.updateInfo?.available && !S.updateInfo?.installing) {
     S.updateInfo = { ...S.updateInfo, installing: true, percent: 0 };
+    showUpdateToast({ kind: "available", text: "正在准备更新…" });
     updateMenuState();
+    scheduleTraySync(0);
     try {
       await invoke("install_update");
     } catch (err) {
       S.updateInfo = {
         ...S.updateInfo,
         installing: false,
+        error: true,
         message: "升级失败，请前往 GitHub 下载",
       };
+      showUpdateToast({
+        kind: "error",
+        text: "升级失败，请前往 GitHub 下载",
+        action: {
+          label: "GitHub",
+          variant: "link",
+          onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
+        },
+        autoHideMs: 5500,
+      });
       updateMenuState();
+      scheduleTraySync(0);
     }
     return;
   }
@@ -1165,6 +1335,7 @@ function scheduleTraySync(delay = 60) {
       permission: !!S.permission,
       aiEnabled: !!S.aiEnabled,
       updateVersion: S.updateInfo?.available ? S.updateInfo.version : null,
+      updateLabel: trayUpdateLabel(S.updateInfo),
     }).catch(() => {});
   }, Math.max(0, delay));
 }

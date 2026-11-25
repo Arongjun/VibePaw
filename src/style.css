@@ -296,9 +296,125 @@ html, body {
   .ai-pill.working::before,
   .ai-pill.working .ai-dot,
   .ai-pill.attention .ai-dot::after,
-  .ai-pill .ai-detail.scrolling .ai-detail-track {
+  .ai-pill .ai-detail.scrolling .ai-detail-track,
+  .update-toast.checking .ut-dot {
     animation: none !important;
   }
+}
+
+/* ---------- 更新状态悬浮胶囊 ---------- */
+.update-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translate(-50%, 8px);
+  height: 28px;
+  max-width: calc(100% - 20px);
+  padding: 0 7px 0 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 24;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(22, 28, 42, 0.90) 0%, rgba(14, 19, 30, 0.94) 100%);
+  box-shadow:
+    0 8px 22px rgba(8, 12, 24, 0.30),
+    0 1px 2px rgba(8, 12, 24, 0.16),
+    0 0 0 0.5px rgba(255, 255, 255, 0.22) inset,
+    0 1px 0 rgba(255, 255, 255, 0.16) inset;
+  backdrop-filter: blur(10px) saturate(1.35);
+  -webkit-backdrop-filter: blur(10px) saturate(1.35);
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1;
+  transition: opacity .22s ease, transform .24s cubic-bezier(.22, 1, .36, 1);
+}
+.update-toast[hidden] { display: none !important; }
+.update-toast.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  pointer-events: auto;
+}
+.update-toast.available {
+  background: linear-gradient(180deg, rgba(16, 44, 38, 0.92) 0%, rgba(12, 32, 28, 0.95) 100%);
+  box-shadow:
+    0 8px 22px rgba(8, 20, 16, 0.32),
+    0 0 0 0.5px rgba(74, 222, 128, 0.38) inset,
+    0 1px 0 rgba(167, 243, 208, 0.18) inset;
+}
+.update-toast .ut-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #38bdf8;
+}
+.update-toast.checking .ut-dot {
+  background: #38bdf8;
+  animation: ai-pulse 1.3s ease-in-out infinite;
+}
+.update-toast.latest .ut-dot {
+  background: #34d399;
+}
+.update-toast.available .ut-dot {
+  background: #fbbf24;
+}
+.update-toast.error .ut-dot {
+  background: #fb7185;
+}
+.update-toast .ut-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #f8fafc;
+  font-weight: 500;
+}
+.update-toast .ut-btn {
+  appearance: none;
+  border: 0;
+  height: 19px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 19px;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition: filter .15s ease, transform .15s ease;
+}
+.update-toast .ut-btn.upgrade {
+  background: #22c55e;
+  color: #052e16;
+}
+.update-toast .ut-btn.link {
+  background: rgba(255, 255, 255, 0.15);
+  color: #e2e8f0;
+}
+.update-toast .ut-btn:hover { filter: brightness(1.08); }
+.update-toast .ut-btn:active { transform: scale(0.96); }
+.update-toast .ut-close {
+  appearance: none;
+  border: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(248, 250, 252, 0.78);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  flex: 0 0 auto;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+.update-toast .ut-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+  color: #fff;
 }
 
 /* ---------- 提示条 ---------- */
