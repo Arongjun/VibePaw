@@ -2127,7 +2127,10 @@ export function createDimoLive(canvas) {
   const S = {
     k: 0, kV: 0, lie: 0, lieV: 0, stretch: 0, stretchV: 0, lickAmt: 0, lickV: 0,
     x: 0, shiftX: 0, yaw: 0, yawV: 0, v: 0, vV: 0, gait: 0, gaitAmp: 0, tailWalk: 0, chase: 0, chaseDir: 1,
-    pokedAt: -1e9, jumpAt: -1e9, ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
+    pokedAt: -1e9, jumpAt: -1e9, spinAt: -1e9, spinDir: 1,
+    earAtL: -1e9, earAtR: -1e9, earTiltAt: -1e9, earTiltSide: 1,
+    tailFlickAt: -1e9, waveAt: -1e9, waveSide: "L", waveAmt: 0, mousePokeUntil: -1e9,
+    ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0,
   };
@@ -2172,7 +2175,8 @@ export function createDimoLive(canvas) {
   const atHome = () => S.k < 0.35 && Math.abs(S.x) < 0.04 && Math.abs(S.yaw) < 0.2;
   function isMousing(state) {
     if (state.grabbed || state.petting) return false;
-    return state.showKeyboard && (state.mouseDown || state.now - state.lastMouse < 1600) && state.sleep < 0.35;
+    const now = state.now ?? performance.now();
+    return state.showKeyboard && (state.mouseDown || now - state.lastMouse < 1600 || now < S.mousePokeUntil) && state.sleep < 0.35;
   }
 
   const ray = new THREE.Raycaster();
@@ -2180,24 +2184,31 @@ export function createDimoLive(canvas) {
   const headWorld = V(0, 0, 0);
   const pawWorld = V(0, 0, 0);
   const keyWorld = V(0, 0, 0);
-  const hitHead = [headBall, ...ears];
-  const hitBody = [...torso.children, tail, paws.L.core, paws.R.core, paws.L.foot, paws.R.foot, ...hindLegs.flatMap((g) => [g.core, g.foot])];
-  const hitDesk = [board, mouse];
+  const hitPawL = [paws.L.core, paws.L.foot];
+  const hitPawR = [paws.R.core, paws.R.foot];
+  const hitBodyOnly = [...torso.children, ...hindLegs.flatMap((g) => [g.core, g.foot])];
+  const dynMeshes = [tail, paws.L.core, paws.R.core, ...torso.children, ...hindLegs.map((g) => g.core)];
 
-  // 画布坐标（CSS 像素）是否落在猫或桌上：head / body / desk / null
+  // 画布坐标（CSS 像素）精细命中部位：ear / head / tail / paw / body / mouse / desk / null
   function hitTest(x, y) {
     const w = canvas.clientWidth || 1;
     const h = canvas.clientHeight || 1;
     if (!cat.visible) return null;
     ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    if (ray.intersectObjects(hitHead, true).length) {
+    for (const o of dynMeshes) if (o.isMesh && o.frustumCulled === false) o.geometry.computeBoundingSphere();
+    if (ray.intersectObject(ears[0], true).length) return { part: "ear", side: -1 };
+    if (ray.intersectObject(ears[1], true).length) return { part: "ear", side: 1 };
+    if (ray.intersectObject(headBall, true).length) {
       head.getWorldPosition(headWorld).project(camera);
       return { part: "head", side: ndc.x < headWorld.x ? -1 : 1 };
     }
-    for (const o of hitBody) if (o.isMesh && o.frustumCulled === false) o.geometry.computeBoundingSphere();
-    if (ray.intersectObjects(hitBody, true).length) return { part: "body", side: 0 };
-    if (board.visible && ray.intersectObjects(hitDesk, true).length) return { part: "desk", side: 0 };
+    if (ray.intersectObjects(hitPawL, true).length) return { part: "paw", side: -1 };
+    if (ray.intersectObjects(hitPawR, true).length) return { part: "paw", side: 1 };
+    if (ray.intersectObject(tailGroup, true).length) return { part: "tail", side: 1 };
+    if (ray.intersectObjects(hitBodyOnly, true).length) return { part: "body", side: 0 };
+    if (board.visible && ray.intersectObject(mouse, true).length) return { part: "mouse", side: -1 };
+    if (board.visible && ray.intersectObject(board, true).length) return { part: "desk", side: 0 };
     return null;
   }
 
@@ -2328,7 +2339,7 @@ export function createDimoLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
+    mouseMat.color.copy(mouseColor).lerp(hit, (state.mouseDown || t < S.mousePokeUntil) && mousing ? 0.45 : 0);
 
     // 身体：呼吸、往爪子去的方向倾斜
     S.phase += dt * (asleep ? 0.9 : 1.7);
@@ -2497,8 +2508,10 @@ export function createDimoLive(canvas) {
     S.shiftX += (shiftGoal - S.shiftX) * ease(7);
     if (Math.abs(S.shiftX) < 0.001 && !shiftGoal) S.shiftX = 0;
     cat.position.x = S.x + S.shiftX;
+    const su = (t - S.spinAt) / JUMP_MS;
+    const spinYaw = su >= 0 && su < 1 ? Math.PI * 2 * S.spinDir * smooth(0.08, 0.9, su) : 0;
     // 预览页给了 yaw 就用它（在摆尾巴之前定好朝向，星星才能正对镜头）
-    cat.rotation.y = state.viewDebug ? state.viewDebug.yaw || 0 : S.yaw;
+    cat.rotation.y = (state.viewDebug ? state.viewDebug.yaw || 0 : S.yaw) + spinYaw;
     const sx = (S.sx + sway) * (1 - kE);
     const fwd = S.fwd * (1 - kE);
     const squash = 1 - fwd * fwd * 0.35;
@@ -2508,7 +2521,9 @@ export function createDimoLive(canvas) {
     torso.scale.set(1 + breath * 0.012 + squashJ * 0.03, 1 + breath * 0.012 - 0.04 * sleepE - squashJ * 0.06 + tuck * 0.03, 1 + breath * 0.02);
     cat.position.y = (state.hop || 0) * 0.28 * (1 - kE) + jumpY;
     S.tail += (sleepE - S.tail) * ease(2.6);
-    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + gaitAmp * Math.sin(gaitPh * Math.PI * 2) * 0.22 + (g.act === "chase" ? Math.sin(t / 70) * 0.5 : 0);
+    const tfu = (t - S.tailFlickAt) / 780;
+    const tailFlickEnv = tfu >= 0 && tfu < 1 ? Math.sin(Math.PI * tfu) * (1 - 0.3 * tfu) : 0;
+    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + gaitAmp * Math.sin(gaitPh * Math.PI * 2) * 0.22 + (g.act === "chase" ? Math.sin(t / 70) * 0.5 : 0) + tailFlickEnv * Math.sin(t / 58) * 0.95;
     // 翘尾巴：一要走就先翘起来（翘好了才转身，见上面转身那里）、走着、侧着身站着都翘着；
     // 平伸的尾巴侧过身时会伸出窗口（走到最右边再转身回家，星星会顶到窗口右边）
     const sideways = kE > 0.5 && Math.abs(Math.sin(S.yaw)) > 0.8 && g.act !== "chase";
@@ -2589,6 +2604,25 @@ export function createDimoLive(canvas) {
       nodT = mix(nodT, sNod, sleepE);
       tiltT = mix(tiltT, sTilt, sleepE);
     }
+    const wu = (t - S.waveAt) / 920;
+    const waveGoal = wu >= 0 && wu < 1 && kE < 0.35 && !grabbed && !asleep ? 1 : 0;
+    S.waveAmt += (waveGoal - S.waveAmt) * ease(waveGoal ? 16 : 9);
+    if (S.waveAmt < 0.002 && !waveGoal) S.waveAmt = 0;
+
+    if (tailFlickEnv > 0.01 && !jumping && !petting && g.act !== "chase") {
+      turnT = mix(turnT, 0.46, tailFlickEnv);
+      tiltT = mix(tiltT, -0.1, tailFlickEnv);
+    }
+    const etu = (t - S.earTiltAt) / 620;
+    if (etu >= 0 && etu < 1 && !jumping && !grabbed) {
+      tiltT += S.earTiltSide * Math.sin(Math.PI * etu) * 0.22;
+    }
+    if (S.waveAmt > 0.05 && !jumping && !petting) {
+      const wsgn = S.waveSide === "L" ? -1 : 1;
+      turnT = mix(turnT, wsgn * 0.14, S.waveAmt * 0.65);
+      nodT = mix(nodT, -0.1, S.waveAmt * 0.7);
+      tiltT = mix(tiltT, wsgn * 0.14, S.waveAmt * 0.7);
+    }
     if (state.turnDebug != null) { S.turn = state.turnDebug; S.turnV = 0; }
     else [S.turn, S.turnV] = damp(S.turn, S.turnV, turnT, 6.8, dt);
     if (state.nodDebug != null) { S.nod = state.nodDebug; S.nodV = 0; }
@@ -2604,8 +2638,12 @@ export function createDimoLive(canvas) {
     headFix.matrix.set(1, -sx, 0, sx * py, 0, 1, 0, 0, 0, -fwd, 1, fwd * py, 0, 0, 0, 1);
     headFix.matrixWorldNeedsUpdate = true;
     const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12;
-    ears[0].rotation.z = EAR_TILT + relax;
-    ears[1].rotation.z = -EAR_TILT - relax;
+    const earBounce = (at) => {
+      const u = (t - at) / 520;
+      return u >= 0 && u < 1 ? Math.sin(u * Math.PI * 2.5) * (1 - u) * 0.36 : 0;
+    };
+    ears[0].rotation.z = EAR_TILT + relax + earBounce(S.earAtL);
+    ears[1].rotation.z = -EAR_TILT - relax - earBounce(S.earAtR);
 
     // 眼睛：眨眼、困了眯眼，闭上时只剩一道弯弯的线
     if (state.noBlink) S.blinkAt = t + 1e4; // 预览截图用：不眨眼，画面稳定
@@ -2613,7 +2651,7 @@ export function createDimoLive(canvas) {
       S.blinkUntil = t + 130;
       S.blinkAt = t + 2600 + Math.random() * 3000;
     }
-    const happy = S.pet > 0.5 || jumping;
+    const happy = S.pet > 0.5 || jumping || S.waveAmt > 0.35 || tailFlickEnv > 0.45;
     const blinking = t < S.blinkUntil && !grabbed;
     if (mood) {
       face = mood.update(
@@ -2622,13 +2660,13 @@ export function createDimoLive(canvas) {
           asleep,
           drowsy: sleep > 0.15,
           idleMs: t - Math.max(lastKeyAt, state.lastMouse || -1e12),
-          busy: petting || grabbed || S.v > 0.05 || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
+          busy: petting || grabbed || S.v > 0.05 || S.waveAmt > 0.1 || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
         },
         state.mouthDebug,
       );
     }
     const relaxLid = Math.max(0.42 * wl * kE, 0.45 * S.lickAmt);
-    const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, blinking ? 1 : 0, petting || jumping ? 1 : 0, face.squint, relaxLid);
+    const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, blinking ? 1 : 0, petting || jumping ? 1 : 0, S.waveAmt * 0.85, tailFlickEnv * 0.7, face.squint, relaxLid);
     S.lid += (lidT - S.lid) * (1 - Math.exp(-dt * (lidT > S.lid ? 34 : 16)));
     const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : follow ? clamp(pdx * 2.4, -1, 1) : mousing ? -0.8 : 0;
     const gy = looking ? 1 : follow ? clamp(pdy * 2.4, -1, 1) : mousing ? 1 : 0;
@@ -2702,7 +2740,7 @@ export function createDimoLive(canvas) {
     }
 
     // 嘴默认闭着；随机小表情叠加在上面，被摸头时开心地张开，被拎起来时惊讶地张一点。
-    const openT = Math.max(face.open, asleep ? 0 : Math.max(S.pet, S.grab * 0.7, jumping ? 0.55 : 0));
+    const openT = Math.max(face.open, asleep ? 0 : Math.max(S.pet, S.grab * 0.7, jumping ? 0.55 : 0, S.waveAmt * 0.45));
     const k = ease(state.mouthDebug ? 1000 : openT > (S.mouth || 0) ? 14 : 9);
     S.mouth = (S.mouth || 0) + (openT - (S.mouth || 0)) * k;
     S.mWide = (S.mWide ?? 1) + (mix(face.wide, 1.08, S.pet) - (S.mWide ?? 1)) * k;
@@ -2741,7 +2779,7 @@ export function createDimoLive(canvas) {
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
         } else if (since > STRIKE + 110) {
           if (side === "L" && mousing && home) {
-            goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
+            goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown || t < S.mousePokeUntil ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
             // 被拎起来：两只前爪缩到胸前晃悠
@@ -2763,7 +2801,12 @@ export function createDimoLive(canvas) {
               goal.set(-0.22, 0.96 + Math.sin(t / 220) * 0.035, 1.04);
               standPaw.lerp(goal, S.lickAmt);
             }
-            const quick = state.standDebug != null || pd ? 1000 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
+            if (side === S.waveSide && S.waveAmt > 0.003) {
+              const s = side === "L" ? -1 : 1;
+              goal.set(s * 0.54 + Math.sin(t / 62) * 0.13, 1.16 + Math.cos(t / 62) * 0.05, 0.95);
+              standPaw.lerp(goal, S.waveAmt);
+            }
+            const quick = state.standDebug != null || pd ? 1000 : S.waveAmt > 0.05 ? 24 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
             p.pos.lerp(standPaw, ease(quick));
           }
         }
@@ -2888,14 +2931,55 @@ export function createDimoLive(canvas) {
     renderer.forceContextLoss?.();
   }
   resize();
-  // 点一下身子：开心地蹦一下（官方「开心」）；趴着时先起身再蹦
-  function poke() {
+  // 按点击部位触发专属互动动作：耳朵轻抖歪头 / 尾巴甩动回眸 / 爪子击掌挥手 / 身子蹦跳或连击 360° 转圈 / 敲键鼠
+  function poke(part = "body", side = 0, combo = 1) {
     const t = performance.now();
-    if (t - S.jumpAt < JUMP_MS) return;
     S.ep = null;
     S.nextEpAt = Math.max(S.nextEpAt, t + 8000);
     S.pokedAt = t;
+    if (part === "ear") {
+      if (side < 0) S.earAtL = t;
+      else S.earAtR = t;
+      S.earTiltAt = t;
+      S.earTiltSide = side < 0 ? -1 : 1;
+      mood.act(combo >= 2 ? "pout" : "smile", t);
+      return;
+    }
+    if (part === "tail") {
+      S.tailFlickAt = t;
+      mood.act(combo >= 2 ? "grin" : "chatter", t);
+      return;
+    }
+    if (part === "paw") {
+      S.waveAt = t;
+      S.waveSide = side < 0 ? "L" : "R";
+      mood.act("grin", t);
+      return;
+    }
+    if (part === "desk") {
+      const pool = ["a", "s", "d", "f", "j", "k", "l", "space", "ret"];
+      const key = pool[Math.floor(Math.random() * pool.length)];
+      press(key);
+      setTimeout(() => release(key), 120);
+      mood.act("hum", t);
+      return;
+    }
+    if (part === "mouse") {
+      S.mousePokeUntil = t + 420;
+      mood.act("smile", t);
+      return;
+    }
+    if (part === "head") {
+      if (combo >= 2) S.tailFlickAt = t;
+      mood.act(combo >= 2 ? "grin" : "smile", t);
+      return;
+    }
+    if (t - S.jumpAt < JUMP_MS) return;
     S.jumpAt = t + (S.lie > 0.3 ? 420 : 0);
+    if (combo >= 2) {
+      S.spinAt = S.jumpAt;
+      S.spinDir = combo % 2 ? 1 : -1;
+    }
     mood.act("grin", t);
   }
   const api = { id: "dimo", dispose, resize, frame, press, release, isMousing, hitTest, headPoint, pawPoint, poke, hitVersion: 0 };

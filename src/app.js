@@ -34,6 +34,7 @@ const S = {
   bubbles: [],
   sparks: [],
   hearts: [],
+  stars: [],
   sleep: 0,
   sleepRaw: 0,
   squint: 0,
@@ -499,11 +500,34 @@ function queueDragMove(x, y) {
 function endPress() {
   clearTimeout(holdTimer);
   const wasDragging = dragging;
-  if (S.pokeArmed && !dragging && downAt && performance.now() - pressStarted < LONG_PRESS && liveOn()) {
-    S.lastInput = performance.now();
-    live.poke();
+  const now = performance.now();
+  if (S.pokeArmed && !dragging && downAt && now - pressStarted < LONG_PRESS && liveOn()) {
+    const hit = S.clickHit || { part: "body", side: 0 };
+    const combo = now - (S.lastClickAt || -1e9) < 1100 && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
+    S.lastClickAt = now;
+    S.lastClickPart = hit.part;
+    S.clickCombo = combo;
+    S.lastInput = now;
+    live.poke?.(hit.part, hit.side, combo);
+    const pos = S.clickPos;
+    if (hit.part === "ear") {
+      if (pos) spawnStars(pos.x, pos.y, 3);
+      spawnHearts(1);
+    } else if (hit.part === "tail") {
+      if (pos) spawnStars(pos.x, pos.y, 5);
+    } else if (hit.part === "paw") {
+      if (pos) spawnStars(pos.x, pos.y, 3);
+      spawnHearts(3);
+    } else if (hit.part === "desk" || hit.part === "mouse") {
+      if (pos) spawnStars(pos.x, pos.y, 2);
+    } else {
+      if (pos) spawnStars(pos.x, pos.y, combo >= 2 ? 6 : 3);
+      if (combo >= 2) spawnHearts(4);
+    }
   }
   S.pokeArmed = false;
+  S.clickHit = null;
+  S.clickPos = null;
   downAt = null;
   dragging = false;
   S.grabbed = false;
@@ -536,9 +560,25 @@ canvas.addEventListener("mousedown", (e) => {
   S.lastMouseMove = -1e9;
   if (liveOn()) {
     const hit = live.hitTest(e.clientX, e.clientY);
-    if (hit && hit.part === "head") petHead(hit.side);
-    // 点身子：松手时还没拖动、没长按，就让它蹦一下（迪莫）
-    S.pokeArmed = hit?.part === "body" && !!live.poke;
+    if (hit && hit.part === "head") {
+      const combo = t - (S.lastClickAt || -1e9) < 950 && S.lastClickPart === "head" ? (S.clickCombo || 1) + 1 : 1;
+      S.lastClickAt = t;
+      S.lastClickPart = "head";
+      S.clickCombo = combo;
+      petHead(hit.side);
+      if (combo >= 2) {
+        spawnStars(e.clientX, e.clientY, 4);
+        live.poke?.("head", hit.side, combo);
+      }
+      S.pokeArmed = false;
+    } else if (hit && live.poke) {
+      S.pokeArmed = true;
+      S.clickHit = hit;
+      S.clickPos = { x: e.clientX, y: e.clientY };
+    } else {
+      S.pokeArmed = false;
+      S.clickHit = null;
+    }
   } else {
     const lx = (e.clientX - (S.offX || 0)) / S.uiScale;
     const ly = (e.clientY - (S.offY || 0)) / S.uiScale;
@@ -590,6 +630,49 @@ function spawnHearts(n) {
       t: 0,
       vy: -22 - Math.random() * 14,
     });
+  }
+}
+
+function spawnStars(clientX, clientY, n) {
+  const cx = (clientX - (S.offX || 0)) / (S.uiScale || 1);
+  const cy = (clientY - (S.offY || 0)) / (S.uiScale || 1);
+  for (let i = 0; i < n; i++) {
+    const ang = -Math.PI / 2 + (Math.random() - 0.5) * 2.1;
+    const spd = 28 + Math.random() * 44;
+    S.stars.push({
+      x: cx + (Math.random() - 0.5) * 14,
+      y: cy + (Math.random() - 0.5) * 10,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - 10,
+      r: 3.4 + Math.random() * 2.4,
+      rot: Math.random() * Math.PI,
+      t: 0,
+    });
+  }
+  if (S.stars.length > 18) S.stars.splice(0, S.stars.length - 18);
+}
+
+function drawStars(stars) {
+  for (const st of stars) {
+    const a = 1 - st.t;
+    if (a <= 0) continue;
+    const rad = st.r * (1 - st.t * 0.45);
+    const inn = rad * 0.36;
+    ctx.save();
+    ctx.globalAlpha = a * 0.95;
+    ctx.translate(st.x, st.y);
+    ctx.rotate(st.rot + st.t * 1.4);
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI) / 4;
+      const rr = i % 2 === 0 ? rad : inn;
+      if (i === 0) ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      else ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(255,212,72,0.98)";
+    ctx.fill();
+    ctx.restore();
   }
 }
 
@@ -1448,7 +1531,7 @@ let last = performance.now();
    动画都按 dt 算，降帧只是没那么细，不会变慢。 */
 function frameInterval(now) {
   const active = now - S.lastInput < 3000 || now - S.lastMouseMove < 3000 || now - (S.ptrAt || -1e9) < 1500
-    || downAt || dragging || S.menuOpen || S.hearts.length || now < (S.petUntil || 0);
+    || downAt || dragging || S.menuOpen || S.hearts.length || S.stars.length || now < (S.petUntil || 0);
   if (active) return 0;
   return S.sleep > 0.9 ? 1000 / 15 : 1000 / 24;
 }
@@ -1550,6 +1633,15 @@ function frame(now) {
       }
       S.hearts = S.hearts.filter((h) => h.t < 1);
     }
+    if (S.stars.length) {
+      for (const st of S.stars) {
+        st.t += dt * 1.75;
+        st.x += st.vx * dt;
+        st.y += st.vy * dt;
+        st.vy += 65 * dt;
+      }
+      S.stars = S.stars.filter((st) => st.t < 1);
+    }
     if (S.bubbles.length) S.bubbles.length = 0;
     if (S.sparks.length) S.sparks.length = 0;
     if (S.pawMarks.length) S.pawMarks.length = 0;
@@ -1639,12 +1731,13 @@ function render() {
       syncHitShape();
     }
     updateKeyBadge(performance.now());
-    // 仅在需要画爱心或调试文字时触碰 2D canvas，减少每帧双层合成开销
-    if (S.hearts.length || window.__DBG) {
+    // 仅在需要画爱心/星光粒子或调试文字时触碰 2D canvas，减少每帧双层合成开销
+    if (S.hearts.length || S.stars.length || window.__DBG) {
       stageHad2d = true;
       applyTransform();
       ctx.clearRect(0, 0, BASE_W, BASE_H);
       drawHearts(S.hearts);
+      drawStars(S.stars);
       if (window.__DBG) {
         const m = ctx.getTransform();
         ctx.save();
