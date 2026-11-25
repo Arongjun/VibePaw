@@ -389,7 +389,9 @@ listen("update-progress", (e) => {
     percent: p.percent,
   };
   const label = p.finished
-    ? "下载完成，正在重启…"
+    ? S.updateInfo?.downloadingOnly
+      ? "下载完成，正在打开文件夹…"
+      : "下载完成，正在重启…"
     : p.percent != null
       ? `正在下载更新 ${p.percent}%…`
       : "正在准备更新…";
@@ -925,7 +927,7 @@ function hideUpdateToast() {
   }, 240);
 }
 
-function showUpdateToast({ kind = "latest", text = "", action = null, autoHideMs = 0 }) {
+function showUpdateToast({ kind = "latest", text = "", action = null, actions = null, autoHideMs = 0 }) {
   if (!updateToastEl || !text) return;
   clearTimeout(updateToastTimer);
   clearTimeout(updateToastHideTimer);
@@ -939,14 +941,16 @@ function showUpdateToast({ kind = "latest", text = "", action = null, autoHideMs
   span.textContent = text;
   const nodes = [dot, span];
 
-  if (action?.label && typeof action.onClick === "function") {
+  const actionList = Array.isArray(actions) ? actions : action ? [action] : [];
+  for (const act of actionList) {
+    if (!act?.label || typeof act.onClick !== "function") continue;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `ut-btn ${action.variant || "link"}`;
-    btn.textContent = action.label;
+    btn.className = `ut-btn ${act.variant || "link"}`;
+    btn.textContent = act.label;
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      action.onClick();
+      act.onClick();
     });
     nodes.push(btn);
   }
@@ -984,6 +988,13 @@ function trayUpdateLabel(u) {
   return null;
 }
 
+function availableActions() {
+  return [
+    { label: "立即升级", variant: "upgrade", onClick: () => handleUpdateAction() },
+    { label: "下载安装包", variant: "link", onClick: () => handleDownloadPackage() },
+  ];
+}
+
 async function checkUpdates(silent = false) {
   if (!T) {
     if (!silent) {
@@ -1016,7 +1027,7 @@ async function checkUpdates(silent = false) {
       showUpdateToast({
         kind: "available",
         text: `发现新版本 v${res.version}`,
-        action: { label: "立即升级", variant: "upgrade", onClick: () => handleUpdateAction() },
+        actions: availableActions(),
       });
     } else if (!silent) {
       if (isError) {
@@ -1032,9 +1043,10 @@ async function checkUpdates(silent = false) {
         });
       } else {
         const ver = res?.current || S.appVersion || "1.0.0";
+        const src = res?.source ? `（${res.source}）` : "";
         showUpdateToast({
           kind: "latest",
-          text: `已是最新版本 v${ver}`,
+          text: `已是最新版本 v${ver}${src}`,
           autoHideMs: 3800,
         });
       }
@@ -1064,10 +1076,47 @@ async function checkUpdates(silent = false) {
   scheduleTraySync(0);
 }
 
+async function handleDownloadPackage() {
+  if (!T || S.updateInfo?.installing) return;
+  S.updateInfo = { ...S.updateInfo, installing: true, downloadingOnly: true, percent: 0 };
+  showUpdateToast({ kind: "available", text: "正在下载安装包…" });
+  updateMenuState();
+  scheduleTraySync(0);
+  try {
+    await invoke("download_update_package");
+    S.updateInfo = { ...S.updateInfo, installing: false, downloadingOnly: false };
+    showUpdateToast({
+      kind: "latest",
+      text: "已保存到「下载」文件夹，可直接安装",
+      autoHideMs: 6500,
+    });
+  } catch (err) {
+    S.updateInfo = {
+      ...S.updateInfo,
+      installing: false,
+      downloadingOnly: false,
+      error: true,
+      message: "下载失败，可前往 GitHub",
+    };
+    showUpdateToast({
+      kind: "error",
+      text: "安装包下载失败，可前往 GitHub",
+      action: {
+        label: "GitHub",
+        variant: "link",
+        onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
+      },
+      autoHideMs: 5500,
+    });
+  }
+  updateMenuState();
+  scheduleTraySync(0);
+}
+
 async function handleUpdateAction() {
   if (!T) return;
   if (S.updateInfo?.available && !S.updateInfo?.installing) {
-    S.updateInfo = { ...S.updateInfo, installing: true, percent: 0 };
+    S.updateInfo = { ...S.updateInfo, installing: true, downloadingOnly: false, percent: 0 };
     showUpdateToast({ kind: "available", text: "正在准备更新…" });
     updateMenuState();
     scheduleTraySync(0);
@@ -1077,18 +1126,22 @@ async function handleUpdateAction() {
       S.updateInfo = {
         ...S.updateInfo,
         installing: false,
+        downloadingOnly: false,
         error: true,
-        message: "升级失败，请前往 GitHub 下载",
+        message: "自动升级失败，可下载安装包手动安装",
       };
       showUpdateToast({
         kind: "error",
-        text: "升级失败，请前往 GitHub 下载",
-        action: {
-          label: "GitHub",
-          variant: "link",
-          onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
-        },
-        autoHideMs: 5500,
+        text: "自动升级失败，可下载安装包",
+        actions: [
+          { label: "下载安装包", variant: "upgrade", onClick: () => handleDownloadPackage() },
+          {
+            label: "GitHub",
+            variant: "link",
+            onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
+          },
+        ],
+        autoHideMs: 8500,
       });
       updateMenuState();
       scheduleTraySync(0);

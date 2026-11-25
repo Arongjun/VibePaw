@@ -309,12 +309,12 @@ html, body {
   bottom: 14px;
   transform: translate(-50%, 8px);
   height: 28px;
-  max-width: calc(100% - 20px);
-  padding: 0 7px 0 10px;
+  max-width: calc(100% - 16px);
+  padding: 0 7px 0 9px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   z-index: 24;
   opacity: 0;
   pointer-events: none;

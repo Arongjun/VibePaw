@@ -468,6 +468,7 @@ pub fn run() {
             get_app_version,
             updater::check_for_update,
             updater::install_update,
+            updater::download_update_package,
             updater::open_external_url,
             ai_monitor::get_ai_statuses,
             ai_monitor::set_ai_monitor_enabled,
