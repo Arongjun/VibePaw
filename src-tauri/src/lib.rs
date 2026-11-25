@@ -292,8 +292,8 @@ pub fn run() {
             let sep0 = PredefinedMenuItem::separator(app)?;
 
             // 宠物切换子菜单
-            let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, true, None::<&str>)?;
-            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
+            let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
+            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
             let pet_menu = Submenu::with_items(app, "切换宠物", true, &[&cat, &dimo])?;
 
             // AI 对话进度子菜单

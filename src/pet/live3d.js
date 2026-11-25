@@ -4,6 +4,6 @@
 import { createCatLive } from "./live3d-cat.js";
 import { createDimoLive } from "./live3d-dimo.js";
 
-export function createLiveCat(canvas, design = "cat") {
+export function createLiveCat(canvas, design = "dimo") {
   return design === "dimo" ? createDimoLive(canvas) : createCatLive(canvas);
 }

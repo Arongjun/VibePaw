@@ -43,7 +43,7 @@ const S = {
   lastInput: performance.now(),
   headHover: false,
   pointer: null,
-  skinIndex: 0,
+  skinIndex: 1,
   showKeyboard: true,
   privacy: false,
   locked: false,
@@ -1678,7 +1678,7 @@ async function start() {
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
-    else localStorage.setItem("keypet.skin", SKINS[0].id);
+    else localStorage.setItem("keypet.skin", SKINS[S.skinIndex].id);
   }
   mountLive(SKIN().live3d);
   const monArea = await getMonitorArea();
