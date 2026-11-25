@@ -32,6 +32,9 @@
   "plugins": {
     "updater": {
       "active": true,
+      "windows": {
+        "installMode": "passive"
+      },
       "endpoints": [
         "https://gh-proxy.com/https://github.com/Arongjun/KeyPet/releases/latest/download/latest.json",
         "https://ghfast.top/https://github.com/Arongjun/KeyPet/releases/latest/download/latest.json",

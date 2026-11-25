@@ -386,15 +386,17 @@ listen("update-progress", (e) => {
   S.updateInfo = {
     ...(S.updateInfo || {}),
     installing: !p.finished,
+    phase: p.phase || (p.finished ? "restarting" : "downloading"),
     percent: p.percent,
   };
-  const label = p.finished
-    ? S.updateInfo?.downloadingOnly
-      ? "下载完成，正在打开文件夹…"
-      : "下载完成，正在重启…"
-    : p.percent != null
-      ? `正在下载更新 ${p.percent}%…`
-      : "正在准备更新…";
+  const label =
+    p.phase === "restarting" || p.finished
+      ? "安装完成，正在重启…"
+      : p.phase === "installing"
+        ? "正在自动安装…"
+        : p.percent != null
+          ? `正在下载更新 ${p.percent}%…`
+          : "正在下载更新…";
   showUpdateToast({ kind: "available", text: label });
   updateMenuState();
   scheduleTraySync(40);
@@ -980,19 +982,16 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
 
 function trayUpdateLabel(u) {
   if (!u) return null;
-  if (u.installing) return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在准备更新…";
+  if (u.installing) {
+    if (u.phase === "restarting") return "安装完成，正在重启…";
+    if (u.phase === "installing") return "正在自动安装…";
+    return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在下载更新…";
+  }
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
   if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.0.0"}）`;
   return null;
-}
-
-function availableActions() {
-  return [
-    { label: "立即升级", variant: "upgrade", onClick: () => handleUpdateAction() },
-    { label: "下载安装包", variant: "link", onClick: () => handleDownloadPackage() },
-  ];
 }
 
 async function checkUpdates(silent = false) {
@@ -1027,7 +1026,7 @@ async function checkUpdates(silent = false) {
       showUpdateToast({
         kind: "available",
         text: `发现新版本 v${res.version}`,
-        actions: availableActions(),
+        action: { label: "下载并安装", variant: "upgrade", onClick: () => handleUpdateAction() },
       });
     } else if (!silent) {
       if (isError) {
@@ -1076,48 +1075,11 @@ async function checkUpdates(silent = false) {
   scheduleTraySync(0);
 }
 
-async function handleDownloadPackage() {
-  if (!T || S.updateInfo?.installing) return;
-  S.updateInfo = { ...S.updateInfo, installing: true, downloadingOnly: true, percent: 0 };
-  showUpdateToast({ kind: "available", text: "正在下载安装包…" });
-  updateMenuState();
-  scheduleTraySync(0);
-  try {
-    await invoke("download_update_package");
-    S.updateInfo = { ...S.updateInfo, installing: false, downloadingOnly: false };
-    showUpdateToast({
-      kind: "latest",
-      text: "已保存到「下载」文件夹，可直接安装",
-      autoHideMs: 6500,
-    });
-  } catch (err) {
-    S.updateInfo = {
-      ...S.updateInfo,
-      installing: false,
-      downloadingOnly: false,
-      error: true,
-      message: "下载失败，可前往 GitHub",
-    };
-    showUpdateToast({
-      kind: "error",
-      text: "安装包下载失败，可前往 GitHub",
-      action: {
-        label: "GitHub",
-        variant: "link",
-        onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
-      },
-      autoHideMs: 5500,
-    });
-  }
-  updateMenuState();
-  scheduleTraySync(0);
-}
-
 async function handleUpdateAction() {
   if (!T) return;
   if (S.updateInfo?.available && !S.updateInfo?.installing) {
-    S.updateInfo = { ...S.updateInfo, installing: true, downloadingOnly: false, percent: 0 };
-    showUpdateToast({ kind: "available", text: "正在准备更新…" });
+    S.updateInfo = { ...S.updateInfo, installing: true, phase: "downloading", percent: 0 };
+    showUpdateToast({ kind: "available", text: "正在下载更新…" });
     updateMenuState();
     scheduleTraySync(0);
     try {
@@ -1126,22 +1088,22 @@ async function handleUpdateAction() {
       S.updateInfo = {
         ...S.updateInfo,
         installing: false,
-        downloadingOnly: false,
+        phase: null,
         error: true,
-        message: "自动升级失败，可下载安装包手动安装",
+        message: "安装失败，点击重试",
       };
       showUpdateToast({
         kind: "error",
-        text: "自动升级失败，可下载安装包",
+        text: "自动安装失败，请重试",
         actions: [
-          { label: "下载安装包", variant: "upgrade", onClick: () => handleDownloadPackage() },
+          { label: "重试", variant: "upgrade", onClick: () => handleUpdateAction() },
           {
             label: "GitHub",
             variant: "link",
             onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
           },
         ],
-        autoHideMs: 8500,
+        autoHideMs: 7500,
       });
       updateMenuState();
       scheduleTraySync(0);
@@ -1357,7 +1319,14 @@ function updateMenuState() {
     upBtn.classList.toggle("update-ready", !!u?.available);
     upBadge.hidden = !u?.available;
     if (u?.installing) {
-      upLabel.textContent = u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在准备更新…";
+      upLabel.textContent =
+        u.phase === "restarting"
+          ? "安装完成，正在重启…"
+          : u.phase === "installing"
+            ? "正在自动安装…"
+            : u.percent != null
+              ? `正在下载更新 ${u.percent}%…`
+              : "正在下载更新…";
     } else if (u?.checking) {
       upLabel.textContent = "正在检查更新…";
     } else if (u?.available && u.version) {

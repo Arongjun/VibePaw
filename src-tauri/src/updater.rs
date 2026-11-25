@@ -1,10 +1,9 @@
-//! KeyPet 在线升级、多镜像加速回退、离线安装包下载与外链安全打开模块。
+//! KeyPet 在线升级、多镜像加速回退与自动安装重启模块。
 
 use serde::Serialize;
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State, Url};
+use tauri::{AppHandle, Emitter, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const RELEASE_LATEST_URL: &str =
@@ -38,6 +37,7 @@ pub struct UpdateInfo {
 
 #[derive(Clone, Serialize)]
 pub struct UpdateProgress {
+    pub phase: String,
     pub downloaded: u64,
     pub total: Option<u64>,
     pub percent: Option<u8>,
@@ -118,6 +118,19 @@ fn classify_check_error(err: &str) -> String {
     }
 }
 
+fn emit_phase(app: &AppHandle, phase: &str, percent: Option<u8>, finished: bool) {
+    let _ = app.emit(
+        "update-progress",
+        UpdateProgress {
+            phase: phase.to_string(),
+            downloaded: 0,
+            total: None,
+            percent,
+            finished,
+        },
+    );
+}
+
 async fn check_across_mirrors(app: &AppHandle) -> Result<(Option<CachedUpdate>, String), String> {
     let mut last_err = String::new();
     for prefix in ordered_prefixes(None) {
@@ -193,6 +206,7 @@ async fn download_with_mirrors(
                     let _ = app_prog.emit(
                         "update-progress",
                         UpdateProgress {
+                            phase: "downloading".to_string(),
                             downloaded,
                             total,
                             percent,
@@ -204,10 +218,11 @@ async fn download_with_mirrors(
                     let _ = app_done.emit(
                         "update-progress",
                         UpdateProgress {
+                            phase: "downloading".to_string(),
                             downloaded,
                             total: None,
                             percent: Some(100),
-                            finished: true,
+                            finished: false,
                         },
                     );
                 },
@@ -300,6 +315,8 @@ pub async fn install_update(
     let cached = resolve_cached_update(&app, &pending).await?;
     let bytes = download_with_mirrors(&app, &cached.update, &cached.mirror_prefix).await?;
 
+    emit_phase(&app, "installing", Some(100), false);
+
     cached
         .update
         .install(&bytes)
@@ -308,70 +325,9 @@ pub async fn install_update(
     if let Ok(mut guard) = pending.0.lock() {
         *guard = None;
     }
+
+    emit_phase(&app, "restarting", Some(100), true);
     app.restart();
-}
-
-#[tauri::command]
-pub async fn download_update_package(
-    app: AppHandle,
-    pending: State<'_, PendingUpdate>,
-) -> Result<String, String> {
-    let cached = resolve_cached_update(&app, &pending).await?;
-    let bytes = download_with_mirrors(&app, &cached.update, &cached.mirror_prefix).await?;
-
-    let downloads_dir: PathBuf = app
-        .path()
-        .download_dir()
-        .unwrap_or_else(|_| std::env::temp_dir());
-    let _ = std::fs::create_dir_all(&downloads_dir);
-
-    let filename = cached
-        .update
-        .download_url
-        .path_segments()
-        .and_then(|mut segs| segs.next_back())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("KeyPet_v{}.tar.gz", cached.update.version));
-
-    let file_path = downloads_dir.join(&filename);
-    std::fs::write(&file_path, &bytes).map_err(|e| format!("保存安装包失败: {e}"))?;
-
-    #[cfg(target_os = "macos")]
-    {
-        if filename.ends_with(".app.tar.gz") || filename.ends_with(".tar.gz") {
-            let extract_dir = downloads_dir.join(format!("KeyPet-v{}", cached.update.version));
-            let _ = std::fs::create_dir_all(&extract_dir);
-            let status = std::process::Command::new("tar")
-                .arg("-xzf")
-                .arg(&file_path)
-                .arg("-C")
-                .arg(&extract_dir)
-                .status();
-            let app_path = extract_dir.join("KeyPet.app");
-            if status.map(|s| s.success()).unwrap_or(false) && app_path.exists() {
-                let _ = std::process::Command::new("open")
-                    .arg("-R")
-                    .arg(&app_path)
-                    .spawn();
-                return Ok(app_path.to_string_lossy().into_owned());
-            }
-        }
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(&file_path)
-            .spawn();
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let select_arg = format!("/select,{}", file_path.to_string_lossy());
-        let _ = std::process::Command::new("explorer")
-            .arg(select_arg)
-            .spawn();
-    }
-
-    Ok(file_path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
