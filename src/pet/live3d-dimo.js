@@ -330,6 +330,9 @@ attribute float tubeT;
 uniform float uSink;
 uniform float uSinkEnd;
 #endif
+#ifdef COLLAR_LIFT
+uniform float uCollarLift;
+#endif
 void main() {
   vPos = position;
 #if defined(USE_REST)
@@ -352,6 +355,12 @@ void main() {
   float sink = uSink * (1.0 - smoothstep(uSinkEnd * 0.45, uSinkEnd, tubeT));
   vec4 back = projectionMatrix * vec4(mv.xyz + normalize(mv.xyz) * sink, 1.0);
   gl_Position.z = back.z / back.w * gl_Position.w;
+#endif
+#ifdef COLLAR_LIFT
+  // 胸前白毛领略向镜头方向微提深度，保证静坐/低头打字/侧身趴睡与伸手时毛领边界饱满完整、不被手臂圆柱硬切，
+  // 同时远小于身体厚度且受头部模板（stencil != 1）裁切，绝不反向透穿后脑或下巴。
+  vec4 front = projectionMatrix * vec4(mv.xyz - normalize(mv.xyz) * uCollarLift, 1.0);
+  gl_Position.z = front.z / front.w * gl_Position.w;
 #endif
 }`;
 const ZONE_FRAG = /* glsl */ `
@@ -860,12 +869,12 @@ export function createDimoLive(canvas) {
   cat.scale.setScalar(CAT_SCALE);
   scene.add(cat);
 
-  const furMat = zoneMat("PLAIN", DIMO.LEG);
-  // 前腿的管子：腿根那一段深度往后压，让胸前白毛盖在腿根上（两条腿各一份，压多少跟着各自的姿势走）
-  // 描边管用同一组压深度的参数一起往后压，否则腿根压到白毛后面时，没压的深蓝描边管会从前面透出来。
+  const furMat = zoneMat("PLAIN", DIMO.BLUE, THREE.FrontSide, { NO_FRES: "" });
+  // 前腿的管子：腿根那一段深度轻柔微压，与身躯同色且关闭内边缘暗圈，消除臂肩交界接缝线。
+  // 描边管用同一组压深度的参数一起压，避免深蓝描边线从白毛前面透出。
   const legMats = () => {
-    const sink = { uSink: { value: 0.55 }, uSinkEnd: { value: 0.6 } };
-    const core = zoneMat("PLAIN", DIMO.LEG, THREE.FrontSide, { ROOT_SINK: "" });
+    const sink = { uSink: { value: 0.18 }, uSinkEnd: { value: 0.56 } };
+    const core = zoneMat("PLAIN", DIMO.BLUE, THREE.FrontSide, { ROOT_SINK: "", NO_FRES: "" });
     Object.assign(core.uniforms, sink);
     const rim = new THREE.ShaderMaterial({
       vertexShader: ZONE_VERT,
@@ -880,7 +889,7 @@ export function createDimoLive(canvas) {
   };
   const furTwoSide = zoneMat("PLAIN", DIMO.BLUE, THREE.DoubleSide);
   const lineMat = rimMat(DIMO.NAVY);
-  const sockMat = zoneMat("PLAIN", DIMO.LEG);
+  const sockMat = zoneMat("PLAIN", DIMO.BLUE, THREE.FrontSide, { NO_FRES: "" });
   // 直接用纯蓝着身体，避免旧 MODE_BODY BIB_W=0 在前胸中线 x=0 留下一道白色虚缝
   const bodyMat = zoneMat("PLAIN", DIMO.BLUE, THREE.DoubleSide);
 
@@ -1166,11 +1175,16 @@ export function createDimoLive(canvas) {
     pos.needsUpdate = true;
     return g;
   })();
-  const collarMat = zoneMat("COLLAR", DIMO.WHITE, THREE.DoubleSide, { USE_REST: "" });
+  const collarMat = zoneMat("COLLAR", DIMO.WHITE, THREE.DoubleSide, { USE_REST: "", COLLAR_LIFT: "" });
+  collarMat.uniforms.uCollarLift = { value: 0.22 };
   // 翼领外描边仅在既不在头上（1）也不在白毛领本体（2）上的像素（模板 == 0）绘制，
   // 彻底杜绝翼领与胸口大 V 之间出现割裂黑线，只在探出蓝肩/背景的外沿留一圈柔和细边。
-  const wingSilMat = new THREE.MeshBasicMaterial({
-    color: 0x5c6d8a,
+  const wingSilMat = new THREE.ShaderMaterial({
+    vertexShader: ZONE_VERT,
+    fragmentShader: `uniform vec3 cBase; void main() { gl_FragColor = vec4(cBase, 1.0);
+  #include <colorspace_fragment>
+}`,
+    defines: { COLLAR_LIFT: "" },
     side: THREE.BackSide,
     depthWrite: false,
     stencilWrite: true,
@@ -1180,6 +1194,7 @@ export function createDimoLive(canvas) {
     stencilFail: THREE.KeepStencilOp,
     stencilZFail: THREE.KeepStencilOp,
     stencilZPass: THREE.KeepStencilOp,
+    uniforms: { cBase: { value: new THREE.Color(0x5c6d8a) }, uCollarLift: { value: 0.2 } },
   });
   const collar = new THREE.Mesh(collarGeo, collarMat);
   collar.frustumCulled = false;
@@ -1850,7 +1865,8 @@ export function createDimoLive(canvas) {
     const ctrlZ = shoulder.z + dz * 0.5 + 0.05 + 0.34 * slack * (1 - 0.65 * sideOut) + 0.03 * far * (1 - 0.6 * sideOut);
     const baseY = tip.y + drop * (0.5 - 0.35 * slack) + mix(0.14, 0.02, sideOut) * far;
     const elbowY = Math.min(shoulder.y, tip.y) - 0.2;
-    const baseZ = mix(Math.max(ctrlZ, tip.z + 0.32), ctrlZ, Math.max(out, lifted));
+    const calmZ = shoulder.z + dz * 0.42 + 0.04;
+    const baseZ = mix(calmZ, ctrlZ, Math.max(out, lifted));
     const elbowZ = Math.max(baseZ, tip.z + 0.12, shoulder.z + 0.72);
     limbCurve.v1.set(
       shoulder.x + dx * 0.5 + s * (0.1 * slack + 0.04 * far + 0.14 * highLift),
@@ -1863,20 +1879,19 @@ export function createDimoLive(canvas) {
     paw.footRim.position.set(0, (-0.012 - 0.024 * lifted) * FOOT, 0.022 * (1 - lifted) * FOOT);
     shapeTube(paw.core, limbCurve, legRadius);
     {
-      // 深度层级按手部动作精细区分：
-      // 1) 向最远侧水平伸臂（如摸鼠标同时按最右 ctrl/shift）：手臂很长，t=0.45 仍在白毛翼领范围内，
-      //    因此随 sideOut 加大 uSink(->0.74) 与 uSinkEnd(->0.76)，保证整片白毛翼领饱满完整，绝不被蓝臂削成细尖针；
-      // 2) 常规静坐/打字：稳定压住肩根与上臂（sink≈0.58, end≈0.60）；
+      // 深度层级按手部动作精细区分，同时克制 ROOT_SINK 幅度避免前臂退到躯干背后形成蓝身-蓝臂折痕：
+      // 1) 外伸摸鼠标/敲边键：仅轻压最根部（0.10..0.14, end 0.36..0.44），配合 COLLAR_LIFT 让白毛盖住上肩；
+      // 2) 常规静坐/待机：柔和顺贴身躯垂落（0.18, end 0.56），自然从大 V 毛领下方伸出；
       // 3) 胸前高抬手（舔爪/抓举）：highLift->1 平滑撤销后压，手和前臂清晰留在胸口白毛前面。
       const calm = 1 - Math.max(out, lifted);
       const u = paw.core.material.uniforms;
       const mid = Math.sin(Math.PI * straight);
-      const baseSink = mix(mix(0.56, 0.74, sideOut), 0.58, calm);
-      const baseEnd = mix(mix(0.56, 0.76, sideOut), 0.6, calm);
+      const baseSink = mix(mix(0.1, 0.14, sideOut), 0.18, calm);
+      const baseEnd = mix(mix(0.36, 0.44, sideOut), 0.56, calm);
       const sitSink = baseSink * (1 - highLift);
       const sitEnd = baseEnd * (1 - highLift);
-      const sinkT = mix(sitSink, 0.45, straight) + 0.25 * mid;
-      const endT = mix(sitEnd, 0.5, straight) + 0.2 * mid;
+      const sinkT = mix(sitSink, 0.14, straight) + 0.08 * mid;
+      const endT = mix(sitEnd, 0.4, straight) + 0.1 * mid;
       const kSink = highLift > 0.2 ? 0.38 : 0.32;
       u.uSink.value += (sinkT - u.uSink.value) * kSink;
       u.uSinkEnd.value += (endT - u.uSinkEnd.value) * kSink;
@@ -2686,18 +2701,23 @@ export function createDimoLive(canvas) {
     // 高抬舔爪时轻微后让避免碰手腕；站立/静坐时平滑回到官方原生形态。
     {
       const sitW = 1 - kE;
+      let maxLift = 0;
       for (const side of ["L", "R"]) {
         const w = wingSides[side];
         const p = paws[side];
         const outX = Math.max(0, w.s * (p.pos.x - SHOULDER[side].x));
         const nearChest = 1 - smooth(0.42, 0.76, Math.abs(p.pos.x));
         const liftGoal = smooth(0.52, 0.9, p.pos.y) * nearChest * sitW;
+        maxLift = Math.max(maxLift, liftGoal);
         const reachGoal = smooth(0.28, 0.95, outX) * (1 - liftGoal) * sitW;
         w.reach += (reachGoal - w.reach) * ease(12);
         w.lift += (liftGoal - w.lift) * ease(12);
         w.g.position.set(w.s * 0.012 * w.reach, 0.018 * w.reach - 0.02 * w.lift, 0.032 * w.reach - 0.04 * w.lift);
         w.g.rotation.set(0.02 * w.reach, w.s * 0.08 * w.lift - w.s * 0.06 * w.reach, w.s * 0.06 * w.reach);
       }
+      const lift = mix(0.22, 0.1, maxLift);
+      collarMat.uniforms.uCollarLift.value = lift;
+      wingSilMat.uniforms.uCollarLift.value = lift - 0.02;
     }
     // 后腿只跟着站/坐变，不动时不用重算
     {
