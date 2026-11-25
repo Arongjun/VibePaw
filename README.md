@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="84" alt="KeyPet Logo" />
+</p>
+
 # KeyPet · 轻量 3D 桌面键盘宠
 
 一只常驻在桌面右下角的轻量 3D 键盘宠：你敲键盘，它就在桌面上跟着打字、摇摆、摸鼠标；闲下来会自娱自乐、打盹；支持 **AI 对话进度极简提示** 与 **GitHub Releases 在线升级**。

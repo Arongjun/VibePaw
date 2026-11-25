@@ -363,12 +363,14 @@ html, body {
   color: #21304d;
   letter-spacing: 0.01em;
 }
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 3px;
-  background: linear-gradient(145deg, #62a4ff 0%, #3169c4 100%);
-  box-shadow: 0 1px 3px rgba(49, 105, 196, 0.4);
+.brand-logo {
+  width: 17px;
+  height: 17px;
+  border-radius: 4.5px;
+  display: block;
+  flex: 0 0 auto;
+  object-fit: cover;
+  box-shadow: 0 1px 3px rgba(20, 36, 72, 0.24);
 }
 .ver-pill {
   font-size: 10.5px;
