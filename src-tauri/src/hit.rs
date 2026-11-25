@@ -71,6 +71,11 @@ pub fn refresh(app: &tauri::AppHandle) {
 
 /// 在输入回调线程调用：只读缓存，命中则取消穿透
 pub fn update(app: &tauri::AppHandle, sx: f64, sy: f64) {
+    let g = *GEO.lock().unwrap();
+    update_with_geo(app, g, sx, sy);
+}
+
+fn update_with_geo(app: &tauri::AppHandle, g: Geo, sx: f64, sy: f64) {
     if LOCKED.load(Ordering::Relaxed) {
         return;
     }
@@ -80,7 +85,6 @@ pub fn update(app: &tauri::AppHandle, sx: f64, sy: f64) {
         }
         return;
     }
-    let g = *GEO.lock().unwrap();
     if !g.ready || g.w <= 1.0 {
         return;
     }
@@ -132,18 +136,15 @@ pub fn set_ignore(app: &tauri::AppHandle, ignore: bool) {
     }
 }
 
-/// Windows 钩子给的是物理像素，先换算成逻辑坐标再判断
+/// Windows 钩子给的是物理像素，只加锁一次换算成逻辑坐标并返回给调用方
 #[cfg(target_os = "windows")]
-pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) {
-    let scale = {
-        let g = GEO.lock().unwrap();
-        if g.scale > 0.0 {
-            g.scale
-        } else {
-            1.0
-        }
-    };
-    update(app, px / scale, py / scale);
+pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) -> (f64, f64) {
+    let g = *GEO.lock().unwrap();
+    let scale = if g.scale > 0.0 { g.scale } else { 1.0 };
+    let sx = px / scale;
+    let sy = py / scale;
+    update_with_geo(app, g, sx, sy);
+    (sx, sy)
 }
 
 pub fn set_locked(locked: bool) {

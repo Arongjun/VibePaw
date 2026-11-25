@@ -394,7 +394,7 @@ pub fn run() {
             }
             #[cfg(not(target_os = "macos"))]
             {
-                match tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-win.png")) {
                     Ok(icon) => builder = builder.icon(icon),
                     Err(_) => {
                         if let Some(icon) = app.default_window_icon().cloned() {

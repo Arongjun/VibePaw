@@ -3,6 +3,7 @@ name = "keypet"
 version = "1.1.1"
 description = "KeyPet — Lightweight 3D Desktop Keyboard Pet"
 authors = ["Arong"]
+license = "GPL-3.0"
 edition = "2021"
 rust-version = "1.77"
 

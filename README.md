@@ -39,7 +39,7 @@
 前往 [Releases](https://github.com/Arongjun/KeyPet/releases) 下载对应平台安装包：
 
 - **macOS**：安装 `.dmg` 或解压 `.app.tar.gz`，首次运行若系统提示请在 **系统设置 → 隐私与安全性 → 输入监控** 中勾选 **KeyPet** 后重启。
-- **Windows**：运行 `KeyPet_*_x64-setup.exe` 安装即可，无需额外权限。
+- **Windows**：运行 `KeyPet_*_x64-setup.exe` 安装即可（默认安装到 `Program Files\KeyPet`，可自定义盘符路径；因暂未配置商业代码签名证书，首次下载若触发 Windows SmartScreen 拦截，点击 **更多信息 → 仍要运行** 即可）。
 - 快捷退出：`⇧⌘Q`（macOS）/ `Ctrl+Shift+Q`（Windows）。
 
 ---
