@@ -107,6 +107,25 @@ struct MonitorCache {
     // Custom override file (~/.config/vibepaw/ai-status.json, fallback ~/.config/keypet/ai-status.json)
     custom_stamp: FileStamp,
     custom_entries: Vec<CustomOverrideEntry>,
+    // 豆包 / 豆包工作（ByteDance Saman 架构）
+    doubao: SamanDoubaoCache,
+    doubao_work: SamanDoubaoCache,
+}
+
+#[derive(Default)]
+struct SamanDoubaoCache {
+    activity_stamp: FileStamp,
+    frontend_log_path: Option<PathBuf>,
+    frontend_stamp: FileStamp,
+    agent_log_path: Option<PathBuf>,
+    agent_stamp: FileStamp,
+    last_change_ms: u64,
+    was_working: bool,
+    working_detail: String,
+    attention: Option<CachedAttention>,
+    badge_initialized: bool,
+    last_badge_total: u64,
+    last_interaction_count: u64,
 }
 
 pub struct AiMonitorState {
@@ -155,6 +174,11 @@ fn home_dir() -> Option<PathBuf> {
 #[cfg(target_os = "windows")]
 fn appdata_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(PathBuf::from)
+}
+
+#[cfg(target_os = "windows")]
+fn local_appdata_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
 fn now_ms() -> u64 {
@@ -360,6 +384,22 @@ fn default_statuses() -> Vec<AiToolStatus> {
         AiToolStatus {
             id: "trae".into(),
             name: "Trae".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            updated_at: 0,
+            installed: false,
+        },
+        AiToolStatus {
+            id: "doubao".into(),
+            name: "豆包".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            updated_at: 0,
+            installed: false,
+        },
+        AiToolStatus {
+            id: "doubao_work".into(),
+            name: "豆包工作".into(),
             state: "idle".into(),
             detail: String::new(),
             updated_at: 0,
@@ -1059,6 +1099,384 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
     out
 }
 
+fn saman_data_dirs(home: &Path, product_dir: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(home.join("Library").join("Application Support").join(product_dir));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(lad) = local_appdata_dir() {
+            dirs.push(lad.join(product_dir).join("User Data"));
+            dirs.push(lad.join(product_dir));
+        }
+        if let Some(ad) = appdata_dir() {
+            dirs.push(ad.join(product_dir));
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        let _ = (home, product_dir);
+    }
+    dirs
+}
+
+fn saman_installed(home: &Path, dirs: &[PathBuf], mac_apps: &[&str]) -> bool {
+    if dirs.iter().any(|d| d.exists()) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for app_name in mac_apps {
+            if Path::new("/Applications").join(app_name).exists()
+                || home.join("Applications").join(app_name).exists()
+            {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (home, mac_apps);
+    false
+}
+
+fn newest_matching_file(dir: &Path, prefix: &str, suffix: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if !name_str.starts_with(prefix) || !name_str.ends_with(suffix) {
+            continue;
+        }
+        let p = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let mt = meta.modified().unwrap_or(UNIX_EPOCH);
+        if best.as_ref().map(|(b, _)| mt > *b).unwrap_or(true) {
+            best = Some((mt, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn collect_saman_chat_paths(base: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let sdk = base.join("sdk_storage");
+    if let Ok(entries) = fs::read_dir(&sdk) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s == "log" || s == "settings" {
+                continue;
+            }
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            for db_name in ["im.db", "im.db-wal", "messages.db", "messages.db-wal"] {
+                let db_path = p.join(db_name);
+                if db_path.exists() {
+                    out.push(db_path);
+                }
+            }
+        }
+    }
+    let idb = base.join("Default").join("IndexedDB");
+    if let Ok(entries) = fs::read_dir(&idb) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if !s.contains("chat") || !s.ends_with(".indexeddb.leveldb") {
+                continue;
+            }
+            let p = entry.path();
+            if let Ok(logs) = fs::read_dir(&p) {
+                for lf in logs.flatten() {
+                    if lf.file_name().to_string_lossy().ends_with(".log") {
+                        out.push(lf.path());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct SamanFrontendSignals {
+    has_badge: bool,
+    total: u64,
+    interaction_count: u64,
+    active_task: bool,
+}
+
+fn extract_json_u64(line: &str, key: &str) -> Option<u64> {
+    let idx = line.find(key)?;
+    let rest = line[idx + key.len()..].trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+fn extract_json_str<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let idx = line.find(key)?;
+    let rest = &line[idx + key.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn parse_saman_frontend_tail(tail: &str) -> SamanFrontendSignals {
+    let mut sig = SamanFrontendSignals::default();
+    for raw_line in tail.lines() {
+        let normalized;
+        let line = if raw_line.contains("\\\"") {
+            normalized = raw_line.replace("\\\"", "\"");
+            normalized.as_str()
+        } else {
+            raw_line
+        };
+
+        if line.contains("\"app_icon_badge_total_changed\"") {
+            let total = extract_json_u64(line, "\"total\":")
+                .or_else(|| extract_json_u64(line, "\"doubao_unread_total\":"))
+                .unwrap_or(0);
+            let interaction = extract_json_u64(line, "\"interaction_count\":").unwrap_or(0);
+            sig.has_badge = true;
+            sig.total = total;
+            sig.interaction_count = interaction;
+        }
+        if line.contains("\"gui_coding_status_toast_visibility_changed\"") {
+            let task_id = extract_json_str(line, "\"task_id\":\"").unwrap_or("");
+            sig.active_task = !task_id.is_empty();
+        }
+    }
+    sig
+}
+
+fn has_real_agent_infra_activity(tail: &str) -> bool {
+    const STARTUP_METHODS: &[&str] = &[
+        "local_runtime:is_supported",
+        "local_runtime:env:ensure_prepared",
+        "local_runtime:env:query_prepare",
+        "local_runtime:env:get_shell_type",
+        "local_runtime:env:set_shell_type",
+    ];
+    for line in tail.lines().rev() {
+        if let Some(idx) = line.find("agent_infra invoke, method=") {
+            let rest = &line[idx + "agent_infra invoke, method=".len()..];
+            let method = rest.split(',').next().unwrap_or("").trim();
+            if !method.is_empty() && !STARTUP_METHODS.contains(&method) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn probe_saman_doubao(
+    id: &str,
+    name: &str,
+    dirs: &[PathBuf],
+    installed: bool,
+    sc: &mut SamanDoubaoCache,
+    dismissed_at: u64,
+    initialized: bool,
+    now: u64,
+) -> AiToolStatus {
+    let mut out = AiToolStatus {
+        id: id.into(),
+        name: name.into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed,
+    };
+    let existing_dirs: Vec<&PathBuf> = dirs.iter().filter(|d| d.exists()).collect();
+    if existing_dirs.is_empty() {
+        return out;
+    }
+
+    let mut chat_paths = Vec::new();
+    let mut best_frontend: Option<PathBuf> = None;
+    let mut best_agent: Option<PathBuf> = None;
+    for d in existing_dirs {
+        chat_paths.extend(collect_saman_chat_paths(d));
+        let log_dir = d.join("sdk_storage").join("log");
+        if best_frontend.is_none() {
+            best_frontend = newest_matching_file(&log_dir, "saman_frontend_", ".log");
+        }
+        if best_agent.is_none() {
+            best_agent = newest_matching_file(&log_dir.join("agent_infra"), "agent_infra_", ".log");
+        }
+    }
+
+    let chat_stamp = max_stamp(&chat_paths).unwrap_or_default();
+    let frontend_stamp = best_frontend.as_deref().and_then(file_stamp).unwrap_or_default();
+    let agent_stamp = best_agent.as_deref().and_then(file_stamp).unwrap_or_default();
+
+    if !initialized {
+        sc.activity_stamp = chat_stamp;
+        sc.frontend_log_path = best_frontend.clone();
+        sc.frontend_stamp = frontend_stamp;
+        sc.agent_log_path = best_agent;
+        sc.agent_stamp = agent_stamp;
+        if let Some(fp) = &best_frontend {
+            if let Some(tail) = read_tail(fp, 24 * 1024) {
+                let sig = parse_saman_frontend_tail(&tail);
+                if sig.has_badge {
+                    sc.badge_initialized = true;
+                    sc.last_badge_total = sig.total;
+                    sc.last_interaction_count = sig.interaction_count;
+                }
+            }
+        }
+        return out;
+    }
+
+    if best_frontend != sc.frontend_log_path || frontend_stamp != sc.frontend_stamp {
+        sc.frontend_log_path = best_frontend.clone();
+        sc.frontend_stamp = frontend_stamp;
+        if let Some(fp) = &best_frontend {
+            if let Some(tail) = read_tail(fp, 24 * 1024) {
+                let sig = parse_saman_frontend_tail(&tail);
+                if sig.has_badge {
+                    if sc.badge_initialized {
+                        if sig.interaction_count > sc.last_interaction_count && sig.interaction_count > 0 {
+                            sc.was_working = false;
+                            sc.working_detail.clear();
+                            sc.attention = Some(CachedAttention {
+                                detail: "等待交互确认".into(),
+                                at: now,
+                                is_wait: true,
+                            });
+                        } else if sig.total > sc.last_badge_total && sig.total > 0 {
+                            sc.was_working = false;
+                            sc.working_detail.clear();
+                            sc.attention = Some(CachedAttention {
+                                detail: "有新回复".into(),
+                                at: now,
+                                is_wait: false,
+                            });
+                        } else if sig.total == 0
+                            && sig.interaction_count == 0
+                            && (sc.last_badge_total > 0 || sc.last_interaction_count > 0)
+                        {
+                            sc.attention = None;
+                        }
+                    }
+                    sc.badge_initialized = true;
+                    sc.last_badge_total = sig.total;
+                    sc.last_interaction_count = sig.interaction_count;
+                }
+                if sig.active_task {
+                    sc.was_working = true;
+                    sc.last_change_ms = now;
+                    sc.working_detail = "任务执行中…".into();
+                    sc.attention = None;
+                }
+            }
+        }
+    }
+
+    if best_agent != sc.agent_log_path || agent_stamp != sc.agent_stamp {
+        sc.agent_log_path = best_agent.clone();
+        sc.agent_stamp = agent_stamp;
+        if let Some(ap) = &best_agent {
+            if let Some(tail) = read_tail(ap, 8 * 1024) {
+                if has_real_agent_infra_activity(&tail) {
+                    sc.was_working = true;
+                    sc.last_change_ms = now;
+                    sc.working_detail = "Agent 执行中…".into();
+                    sc.attention = None;
+                }
+            }
+        }
+    }
+
+    if chat_stamp != sc.activity_stamp {
+        sc.activity_stamp = chat_stamp;
+        sc.was_working = true;
+        sc.last_change_ms = now;
+        if sc.working_detail.is_empty() {
+            sc.working_detail = "回复中…".into();
+        }
+        sc.attention = None;
+    }
+
+    if sc.was_working {
+        if now.saturating_sub(sc.last_change_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000 {
+            out.state = "working".into();
+            out.detail = if sc.working_detail.is_empty() {
+                "处理中…".into()
+            } else {
+                sc.working_detail.clone()
+            };
+            out.updated_at = sc.last_change_ms;
+            return out;
+        }
+        sc.was_working = false;
+        sc.working_detail.clear();
+        if sc.attention.is_none() {
+            sc.attention = Some(CachedAttention {
+                detail: "有新回复".into(),
+                at: now,
+                is_wait: false,
+            });
+        }
+    }
+
+    if let Some(attn) = &sc.attention {
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+        } else {
+            sc.attention = None;
+        }
+    }
+
+    out
+}
+
+fn probe_doubao(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+    let dirs = saman_data_dirs(home, "Doubao");
+    let installed = saman_installed(home, &dirs, &["Doubao.app", "豆包.app"]);
+    let dismissed_at = *cache.dismissed.get("doubao").unwrap_or(&0);
+    probe_saman_doubao(
+        "doubao",
+        "豆包",
+        &dirs,
+        installed,
+        &mut cache.doubao,
+        dismissed_at,
+        cache.initialized,
+        now,
+    )
+}
+
+fn probe_doubao_work(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+    let dirs = saman_data_dirs(home, "DoubaoWork");
+    let installed = saman_installed(home, &dirs, &["DoubaoWork.app", "豆包工作.app"]);
+    let dismissed_at = *cache.dismissed.get("doubao_work").unwrap_or(&0);
+    probe_saman_doubao(
+        "doubao_work",
+        "豆包工作",
+        &dirs,
+        installed,
+        &mut cache.doubao_work,
+        dismissed_at,
+        cache.initialized,
+        now,
+    )
+}
+
 fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<AiToolStatus>, now: u64) {
     let primary = home.join(".config").join("vibepaw").join("ai-status.json");
     let legacy = home.join(".config").join("keypet").join("ai-status.json");
@@ -1123,6 +1541,8 @@ pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
         probe_claude_code(&home, &mut cache, now),
         probe_codex(&home, &mut cache, now),
         probe_trae(&home, &mut cache, now),
+        probe_doubao(&home, &mut cache, now),
+        probe_doubao_work(&home, &mut cache, now),
     ];
     apply_custom_overrides(&home, &mut cache, &mut list, now);
 
@@ -1229,6 +1649,10 @@ pub fn dismiss_ai_tool(
             cache.codex_attention_at = 0;
         } else if id == "trae" {
             cache.trae_attention_at = 0;
+        } else if id == "doubao" {
+            cache.doubao.attention = None;
+        } else if id == "doubao_work" {
+            cache.doubao_work.attention = None;
         }
     }
     let next = {
@@ -1261,6 +1685,8 @@ pub fn focus_ai_tool(
             "trae" => &["Trae CN", "Trae"],
             "codex" => &["Codex", "ChatGPT"],
             "claude" => &["Claude", "iTerm", "Warp", "Terminal"],
+            "doubao" => &["Doubao", "豆包"],
+            "doubao_work" => &["DoubaoWork", "豆包工作"],
             _ => &[],
         };
         for name in candidates {
@@ -1279,6 +1705,8 @@ pub fn focus_ai_tool(
             "trae" => "Trae",
             "codex" => "ChatGPT",
             "claude" => "Claude",
+            "doubao" => "Doubao",
+            "doubao_work" => "DoubaoWork",
             _ => "",
         };
         if !exe.is_empty() {
@@ -1289,5 +1717,70 @@ pub fn focus_ai_tool(
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                 .spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        has_real_agent_infra_activity, parse_saman_frontend_tail, scan_once, AiMonitorState,
+        SamanFrontendSignals,
+    };
+
+    #[test]
+    fn parses_saman_frontend_badge_and_coding_toast() {
+        let log = r#"
+[66131:1391844:1119/083046.842935:INFO:FRONTEND(0)] [neotix] [office-api-logger] "[webview][unknown][flow-web][logifier-report]: {"version":1,"type":"event","level":"info","eventName":"app_icon_badge_total_changed","meta":{"additional_count":0,"doubao_unread_total":2,"include_social":false,"interaction_count":1,"social_unread_total":0,"total":2}}", source:  (0)
+[66331:1395082:1119/083136.754535:INFO:FRONTEND(0)] [neotix] [office-api-logger] "[webview][unknown][flow-web][logifier-report]: {"version":1,"type":"event","level":"info","eventName":"gui_coding_status_toast_visibility_changed","meta":{"should_hide_toast":false,"source":"window_focused","task_id":"task-99","visible_preview_count":1,"window_focused":true}}", source:  (0)
+"#;
+        assert_eq!(
+            parse_saman_frontend_tail(log),
+            SamanFrontendSignals {
+                has_badge: true,
+                total: 2,
+                interaction_count: 1,
+                active_task: true,
+            }
+        );
+
+        let cleared = r#"{"eventName":"app_icon_badge_total_changed","meta":{"doubao_unread_total":0,"interaction_count":0,"total":0}}
+{"eventName":"gui_coding_status_toast_visibility_changed","meta":{"task_id":""}}"#;
+        assert_eq!(
+            parse_saman_frontend_tail(cleared),
+            SamanFrontendSignals {
+                has_badge: true,
+                total: 0,
+                interaction_count: 0,
+                active_task: false,
+            }
+        );
+    }
+
+    #[test]
+    fn filters_startup_agent_infra_invokes() {
+        let startup_only = r#"
+[2026-11-19T08:31:13.051+08:00](66349|1395353)[I][agent_infra_object.cpp:63] agent_infra invoke, method=local_runtime:is_supported, sdk_call_id=1
+[2026-11-19T08:31:37.216+08:00](66349|1395353)[I][agent_infra_object.cpp:63] agent_infra invoke, method=local_runtime:env:ensure_prepared, sdk_call_id=2
+"#;
+        assert!(!has_real_agent_infra_activity(startup_only));
+
+        let real_work = r#"
+[2026-11-19T08:32:10.000+08:00](66349|1395353)[I][agent_infra_object.cpp:63] agent_infra invoke, method=local_runtime:command:execute, sdk_call_id=9
+"#;
+        assert!(has_real_agent_infra_activity(real_work));
+    }
+
+    #[test]
+    fn scan_once_includes_doubao_and_doubao_work() {
+        let state = AiMonitorState::new();
+        let list = scan_once(&state);
+        let doubao = list.iter().find(|s| s.id == "doubao" && s.name == "豆包").expect("doubao");
+        let work = list
+            .iter()
+            .find(|s| s.id == "doubao_work" && s.name == "豆包工作")
+            .expect("doubao_work");
+        // 首轮基线扫描绝不误报
+        assert_eq!(doubao.state, "idle");
+        assert_eq!(work.state, "idle");
     }
 }

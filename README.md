@@ -30,7 +30,7 @@
   - **迪莫（默认）**：Q 版 3D 造型搭配「星光海蓝」机械键盘与鼠标，支持坐 / 站 / 走 / 趴睡 / 伸懒腰 / 扑尾巴 / 舔爪等连续变形待机小剧场；支持点击**耳朵、爪子、尾巴、身体、键盘、鼠标**触发专属反馈动作。
   - **小黑**：3D 黑猫与白袜爪，闲时揣手，打字律动跟手，随时可在菜单一键切换。
 - **🤖 AI 编程助手进度极简提醒**
-  - 原生 Rust 后台低频监听（mtime 缓存，空闲近零占用），支持 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN** 与自定义状态文件。
+  - 原生 Rust 后台低频监听（mtime 缓存，空闲近零占用），支持 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN**、**豆包**、**豆包工作** 与自定义状态文件。
   - 全部空闲时**完全隐藏**，保持桌面干净；仅在 AI **运行中** 或 **已完成 / 待确认** 时在宠物上方浮出极简胶囊，点击直达对应 AI 工具并自动消红点。
 - **⚡ 极致轻量与硬件自适应**
   - **Tauri v2 + Rust 原生引擎**：透明置顶、精准椭圆 + 胶囊轮廓命中穿透（鼠标不在宠物身上时完全穿透不挡操作）。
@@ -58,7 +58,7 @@
 
 ## 🤖 AI 对话进度极简提醒
 
-除了自动识别 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN** 外，也支持通过本地状态文件 `~/.config/vibepaw/ai-status.json`（兼容旧路径 `~/.config/keypet/ai-status.json`）接入任意自定义 Agent / Hook：
+除了自动识别 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN**、**豆包**、**豆包工作** 外，也支持通过本地状态文件 `~/.config/vibepaw/ai-status.json`（兼容旧路径 `~/.config/keypet/ai-status.json`）接入任意自定义 Agent / Hook：
 
 ```json
 {
@@ -109,7 +109,7 @@ npm run build    # 编译 Release 并生成离线安装包/更新包
         ├── keys.rs                 # 键码映射
         ├── input_mac.rs            # macOS CGEventTap 全局监听
         ├── input_win.rs            # Windows 低级钩子异步全局监听与节流
-        ├── ai_monitor.rs           # 轻量本地 5 大 AI 工具对话进度监控
+        ├── ai_monitor.rs           # 轻量本地 7 大 AI 工具对话进度监控
         └── updater.rs              # Tauri v2 在线升级与安全外链
 ```
 

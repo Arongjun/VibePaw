@@ -310,11 +310,13 @@ pub fn run() {
             let ai_cc = MenuItem::with_id(app, "ai:focus:claude", "○ Claude Code", true, None::<&str>)?;
             let ai_codex = MenuItem::with_id(app, "ai:focus:codex", "○ Codex", true, None::<&str>)?;
             let ai_trae = MenuItem::with_id(app, "ai:focus:trae", "○ Trae", true, None::<&str>)?;
+            let ai_doubao = MenuItem::with_id(app, "ai:focus:doubao", "○ 豆包", true, None::<&str>)?;
+            let ai_doubao_work = MenuItem::with_id(app, "ai:focus:doubao_work", "○ 豆包工作", true, None::<&str>)?;
             let ai_menu = Submenu::with_items(
                 app,
                 "AI 对话进度",
                 true,
-                &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae],
+                &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_doubao, &ai_doubao_work],
             )?;
 
             let sep1 = PredefinedMenuItem::separator(app)?;
@@ -437,6 +439,8 @@ pub fn run() {
                     ("claude".to_string(), ai_cc),
                     ("codex".to_string(), ai_codex),
                     ("trae".to_string(), ai_trae),
+                    ("doubao".to_string(), ai_doubao),
+                    ("doubao_work".to_string(), ai_doubao_work),
                 ],
                 size_menu,
                 permission: perms,
