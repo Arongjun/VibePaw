@@ -523,46 +523,59 @@ function roundedSlab(w, d, r, height) {
   return geo;
 }
 
-function legendTexture(text, color = "#2c4370", star = false) {
+function buildLegendAtlas(items) {
+  const cols = 8;
+  const rows = 8;
+  const cell = 128;
+  const size = cols * cell; // 1024x1024，60 个键全放进一张贴图
   const c = document.createElement("canvas");
-  c.width = 128;
-  c.height = 128;
+  c.width = size;
+  c.height = size;
   const g = c.getContext("2d");
-  g.clearRect(0, 0, 128, 128);
-  if (star) {
-    // 迪莫星光空格微标：正四角星（1:1 方形贴片，不变形）
-    g.save();
-    g.translate(64, 64);
-    g.beginPath();
-    const outer = 40;
-    const inner = 15;
-    for (let i = 0; i < 8; i++) {
-      const a = -Math.PI / 2 + (i * Math.PI) / 4;
-      const r = i % 2 === 0 ? outer : inner;
-      if (i === 0) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-      else g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  g.clearRect(0, 0, size, size);
+
+  items.forEach((item, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const ox = col * cell;
+    const oy = row * cell;
+    if (item.star) {
+      // 迪莫星光空格微标：正四角星（1:1 方形贴片，不变形）
+      g.save();
+      g.translate(ox + 64, oy + 64);
+      g.beginPath();
+      const outer = 40;
+      const inner = 15;
+      for (let i = 0; i < 8; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 4;
+        const r = i % 2 === 0 ? outer : inner;
+        if (i === 0) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      g.closePath();
+      g.fillStyle = "#f5b82e";
+      g.fill();
+      g.lineWidth = 4;
+      g.lineJoin = "round";
+      g.strokeStyle = "#2c4370";
+      g.stroke();
+      g.restore();
+    } else {
+      g.fillStyle = item.color;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      const wide = item.text.length > 1;
+      g.font = wide ? "600 36px sans-serif" : "700 64px sans-serif";
+      g.fillText(item.text, ox + 64, oy + 72);
     }
-    g.closePath();
-    g.fillStyle = "#f5b82e";
-    g.fill();
-    g.lineWidth = 4;
-    g.lineJoin = "round";
-    g.strokeStyle = "#2c4370";
-    g.stroke();
-    g.restore();
-  } else {
-    g.fillStyle = color;
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    const wide = text.length > 1;
-    g.font = wide ? "600 36px sans-serif" : "700 64px sans-serif";
-    g.fillText(text, 64, 72);
-  }
+  });
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.center.set(0.5, 0.5);
-  tex.rotation = Math.PI;
-  return tex;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return { tex, cols, rows, size };
 }
 
 // 一条按高度取值的平滑曲线（Catmull-Rom），用来描身体的轮廓。
@@ -611,26 +624,23 @@ function surface(nu, nv, fn) {
   return geo;
 }
 
-/* 软管：沿曲线走的管子，粗细可变，末端是半球。前腿和尾巴都用它，每帧重算顶点。 */
-const TUBE_SEG = 40;
-const TUBE_SIDES = 16;
-const TUBE_CAP = 6;
-const TUBE_RINGS = TUBE_SEG + 1 + TUBE_CAP;
-
-function makeTube(mat) {
+/* 软管：沿曲线走的管子，粗细可变，末端是半球。按档位自适应细分，脏缓存只在形变时重算顶点。 */
+function makeTube(mat, seg = 28, sides = 14, cap = 5) {
+  const rings = seg + 1 + cap;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TUBE_RINGS * TUBE_SIDES * 3), 3));
+  geo.userData.tube = { seg, sides, cap, rings };
+  geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(rings * sides * 3), 3));
   // 每个顶点在管子上的位置 0..1（末端的圆帽算 1），腿根压深度时用
-  const tubeT = new Float32Array(TUBE_RINGS * TUBE_SIDES);
-  for (let r = 0; r < TUBE_RINGS; r++) tubeT.fill(Math.min(1, r / TUBE_SEG), r * TUBE_SIDES, (r + 1) * TUBE_SIDES);
+  const tubeT = new Float32Array(rings * sides);
+  for (let r = 0; r < rings; r++) tubeT.fill(Math.min(1, r / seg), r * sides, (r + 1) * sides);
   geo.setAttribute("tubeT", new THREE.BufferAttribute(tubeT, 1));
-  geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(TUBE_RINGS * TUBE_SIDES * 3), 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(rings * sides * 3), 3));
   const index = [];
-  for (let r = 0; r < TUBE_RINGS - 1; r++) {
-    for (let k = 0; k < TUBE_SIDES; k++) {
-      const a = r * TUBE_SIDES + k;
-      const b = r * TUBE_SIDES + ((k + 1) % TUBE_SIDES);
-      index.push(a, b, a + TUBE_SIDES, b, b + TUBE_SIDES, a + TUBE_SIDES);
+  for (let r = 0; r < rings - 1; r++) {
+    for (let k = 0; k < sides; k++) {
+      const a = r * sides + k;
+      const b = r * sides + ((k + 1) % sides);
+      index.push(a, b, a + sides, b, b + sides, a + sides);
     }
   }
   geo.setIndex(index);
@@ -648,6 +658,7 @@ const AXIS_Z = V(0, 0, 1);
 const AXIS_Y = V(0, 1, 0);
 
 function shapeTube(mesh, path, radius) {
+  const { seg, sides, cap, rings } = mesh.geometry.userData.tube;
   const pos = mesh.geometry.attributes.position;
   const nor = mesh.geometry.attributes.normal;
   let n = 0;
@@ -655,16 +666,16 @@ function shapeTube(mesh, path, radius) {
   let capA = 0;
   path.getTangent(0, tubeT);
   tubeN.copy(Math.abs(tubeT.x) < 0.9 ? AXIS_X : AXIS_Z);
-  for (let r = 0; r < TUBE_RINGS; r++) {
+  for (let r = 0; r < rings; r++) {
     let rad;
-    if (r <= TUBE_SEG) {
-      const t = r / TUBE_SEG;
+    if (r <= seg) {
+      const t = r / seg;
       path.getPoint(t, tubeP);
       path.getTangent(t, tubeT);
       rad = radius(t);
       endR = rad;
     } else {
-      const a = ((r - TUBE_SEG) / TUBE_CAP) * (Math.PI / 2);
+      const a = ((r - seg) / cap) * (Math.PI / 2);
       capA = a;
       path.getPoint(1, tubeP);
       path.getTangent(1, tubeT);
@@ -676,8 +687,8 @@ function shapeTube(mesh, path, radius) {
     if (tubeN.lengthSq() < 1e-8) tubeN.copy(Math.abs(tubeT.x) < 0.9 ? AXIS_X : AXIS_Z).addScaledVector(tubeT, -tubeT.x);
     tubeN.normalize();
     tubeB.crossVectors(tubeT, tubeN);
-    for (let k = 0; k < TUBE_SIDES; k++) {
-      const a = (k / TUBE_SIDES) * Math.PI * 2;
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
       const c = ca * rad;
@@ -820,58 +831,142 @@ const STRIKE = RISE + FALL;
 // 迪莫专用的 3D 实现（小黑在 live3d-cat.js，两边互不影响）。
 export function createDimoLive(canvas) {
   const { BODY_H, TOP0, halfW, frontZ, backZ, HEAD_Y, HEAD_Z, HEAD_R, LEG_R, FOOT, SHOULDER, REST, HOVER } = DIMO_GEO;
+  const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
+  let initialTier = urlPerf === "low" || urlPerf === "high"
+    ? urlPerf
+    : ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 ? "low" : "high");
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, stencil: true });
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: initialTier !== "low",
+      stencil: true,
+      powerPreference: initialTier === "low" ? "low-power" : "default",
+    });
   } catch (err) {
     console.warn("live3d unavailable", err);
     return null;
   }
+  if (!urlPerf && initialTier === "high") {
+    try {
+      const gl = renderer.getContext();
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        const gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+        if (/swiftshader|llvmpipe|software|basic render|intel.*(hd|uhd) graphics|mali-4/i.test(gpu)) {
+          initialTier = "low";
+        }
+      }
+    } catch {}
+  }
+  let curTier = initialTier;
+  let maxDpr = curTier === "low" ? 1.25 : 2;
+  const TUBE_OPT = initialTier === "low" ? { seg: 20, sides: 10, cap: 4 } : { seg: 28, sides: 14, cap: 5 };
+  const HEAD_SEG = initialTier === "low" ? [44, 32] : [64, 48];
+  const makeDimoTube = (mat) => makeTube(mat, TUBE_OPT.seg, TUBE_OPT.sides, TUBE_OPT.cap);
+
   renderer.setClearColor(0x000000, 0);
-  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(31, 1, 0.1, 60);
   camera.position.set(0, 4.55, 8.1);
   camera.lookAt(0, 1.32, 0);
 
-  /* ---------- 键盘（迪莫专属：星光海蓝机械风） ---------- */
+  /* ---------- 键盘（迪莫专属：InstancedMesh + 单张字符图集，128 次绘制压缩为 2 次） ---------- */
   const keyList = [];
   const board = new THREE.Group();
   scene.add(board);
   const unitGeo = roundedSlab(UNIT - 0.028, UNIT - 0.028, 0.04, 0.09);
   const modLabels = new Set(["tab", "caps", "shift", "ctrl", "alt", "cmd", "del"]);
 
+  const keySpecs = [];
   ROWS.forEach((row, r) => {
     const units = row.reduce((sum, [, w]) => sum + w, 0);
     let cursor = -units / 2;
     for (const [label, w] of row) {
       const sx = DESK_DX - (cursor + w / 2) * UNIT;
       const sz = Z0 + (ROWS.length - 1 - r + 0.5) * UNIT;
-      const group = new THREE.Group();
-      group.position.set(sx, 0.02, sz);
       const isRet = label === "ret";
       const isBlush = label === "`";
       const isSpace = label === "space";
       const base = isRet ? KEY_ACCENT : isBlush ? KEY_BLUSH : isSpace ? KEY_SPACE : modLabels.has(label) ? KEY_MOD : KEY;
       const ink = isRet ? "#6e4406" : isBlush ? "#fffaf2" : "#2c4370";
-      const capMat = flat(base);
-      const cap = new THREE.Mesh(unitGeo, capMat);
-      cap.scale.x = w;
       const faceW = isSpace ? UNIT - 0.04 : Math.min(w * UNIT - 0.05, 0.46);
       const faceD = isSpace ? UNIT - 0.04 : UNIT - 0.05;
-      const face = new THREE.Mesh(
-        new THREE.PlaneGeometry(faceW, faceD),
-        new THREE.MeshBasicMaterial({ map: legendTexture(SHOW[label] ?? label, ink, isSpace), transparent: true }),
-      );
-      face.rotation.x = -Math.PI / 2;
-      face.position.y = 0.094;
-      group.add(cap, face);
-      board.add(group);
-      keyList.push({ label, x: sx, z: sz, group, capMat, base: new THREE.Color(base), lit: false });
+      keySpecs.push({
+        label,
+        x: sx,
+        z: sz,
+        w,
+        faceW,
+        faceD,
+        baseColor: new THREE.Color(base),
+        text: SHOW[label] ?? label,
+        color: ink,
+        star: isSpace,
+      });
       cursor += w;
     }
   });
+
+  const capMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const capMesh = new THREE.InstancedMesh(unitGeo, capMat, keySpecs.length);
+  capMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const keyDummy = new THREE.Object3D();
+
+  const atlas = buildLegendAtlas(keySpecs);
+  const legendPos = new Float32Array(keySpecs.length * 4 * 3);
+  const legendUv = new Float32Array(keySpecs.length * 4 * 2);
+  const legendIdx = [];
+  const eps = 1.5 / atlas.size;
+
+  keySpecs.forEach((s, idx) => {
+    keyDummy.position.set(s.x, 0.02, s.z);
+    keyDummy.scale.set(s.w, 1, 1);
+    keyDummy.updateMatrix();
+    capMesh.setMatrixAt(idx, keyDummy.matrix);
+    capMesh.setColorAt(idx, s.baseColor);
+
+    const col = idx % atlas.cols;
+    const row = Math.floor(idx / atlas.cols);
+    const u0 = col / atlas.cols + eps;
+    const u1 = (col + 1) / atlas.cols - eps;
+    const v1 = 1 - row / atlas.rows - eps;
+    const v0 = 1 - (row + 1) / atlas.rows + eps;
+
+    const hw = s.faceW * 0.5;
+    const hd = s.faceD * 0.5;
+    const fy = 0.02 + 0.094;
+    const pOff = idx * 12;
+    legendPos[pOff + 0] = s.x - hw; legendPos[pOff + 1] = fy; legendPos[pOff + 2] = s.z - hd;
+    legendPos[pOff + 3] = s.x + hw; legendPos[pOff + 4] = fy; legendPos[pOff + 5] = s.z - hd;
+    legendPos[pOff + 6] = s.x - hw; legendPos[pOff + 7] = fy; legendPos[pOff + 8] = s.z + hd;
+    legendPos[pOff + 9] = s.x + hw; legendPos[pOff + 10] = fy; legendPos[pOff + 11] = s.z + hd;
+
+    const uOff = idx * 8;
+    legendUv[uOff + 0] = u1; legendUv[uOff + 1] = v0;
+    legendUv[uOff + 2] = u0; legendUv[uOff + 3] = v0;
+    legendUv[uOff + 4] = u1; legendUv[uOff + 5] = v1;
+    legendUv[uOff + 6] = u0; legendUv[uOff + 7] = v1;
+
+    const vb = idx * 4;
+    legendIdx.push(vb, vb + 2, vb + 1, vb + 1, vb + 2, vb + 3);
+    keyList.push({ label: s.label, x: s.x, z: s.z, w: s.w, base: s.baseColor, lit: false, prevLit: false });
+  });
+  capMesh.instanceMatrix.needsUpdate = true;
+  if (capMesh.instanceColor) capMesh.instanceColor.needsUpdate = true;
+
+  const legendGeo = new THREE.BufferGeometry();
+  const legendPosAttr = new THREE.BufferAttribute(legendPos, 3);
+  legendPosAttr.setUsage(THREE.DynamicDrawUsage);
+  legendGeo.setAttribute("position", legendPosAttr);
+  legendGeo.setAttribute("uv", new THREE.BufferAttribute(legendUv, 2));
+  legendGeo.setIndex(legendIdx);
+  const legendMat = new THREE.MeshBasicMaterial({ map: atlas.tex, transparent: true });
+  const legendMesh = new THREE.Mesh(legendGeo, legendMat);
+  board.add(capMesh, legendMesh);
 
   const boardW = 15.2 * UNIT + 0.24;
   const boardD = 5 * UNIT + 0.24;
@@ -1312,9 +1407,9 @@ export function createDimoLive(canvas) {
   const hindLegs = [-1, 1].map((s) => {
     const foot = new THREE.Group();
     const footRim = sock(foot);
-    const rim = makeTube(silMat);
+    const rim = makeDimoTube(silMat);
     rim.renderOrder = -2;
-    const core = makeTube(furMat);
+    const core = makeDimoTube(furMat);
     cat.add(rim, core, foot);
     return { s, foot, footRim, rim, core };
   });
@@ -1331,7 +1426,7 @@ export function createDimoLive(canvas) {
   let headBall;
   {
     const [a, b, c0] = HEAD_R;
-    const g = new THREE.SphereGeometry(1, 128, 96);
+    const g = new THREE.SphereGeometry(1, HEAD_SEG[0], HEAD_SEG[1]);
     const pos = g.attributes.position;
     g.setAttribute("rest", pos.clone());
     for (let i = 0; i < pos.count; i++) {
@@ -1662,8 +1757,8 @@ export function createDimoLive(canvas) {
     0.5,
   );
   const tailMat = zoneMat("PLAIN", DIMO.BLUE, THREE.DoubleSide, { NO_FRES: "" });
-  const tail = makeTube(tailMat);
-  const tailSil = makeTube(silMat);
+  const tail = makeDimoTube(tailMat);
+  const tailSil = makeDimoTube(silMat);
   tailSil.renderOrder = -2;
   const tailGroup = new THREE.Group();
   tailGroup.add(tailSil, tail);
@@ -1825,10 +1920,10 @@ export function createDimoLive(canvas) {
   const paws = {};
   for (const side of ["L", "R"]) {
     const lm = legMats();
-    const rim = makeTube(lm.rim);
-    const core = makeTube(lm.core);
+    const rim = makeDimoTube(lm.rim);
+    const core = makeDimoTube(lm.core);
     // 肩膀球复用腿根同套 ROOT_SINK 材质（tubeT 恒为 0），前倾伸手时与臂根同步压在胸前白毛后，绝不顶穿领口
-    const rootGeo = new THREE.SphereGeometry(1, 24, 16);
+    const rootGeo = new THREE.SphereGeometry(1, 20, 14);
     rootGeo.setAttribute("tubeT", new THREE.BufferAttribute(new Float32Array(rootGeo.attributes.position.count), 1));
     const root = new THREE.Mesh(rootGeo, lm.core);
     const foot = new THREE.Group();
@@ -1852,14 +1947,16 @@ export function createDimoLive(canvas) {
       tapAt: -1e9,
       keys: new Set(),
       landed: true,
+      limbKey: "",
     };
   }
   const limbCurve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
   const tip = V(0, 0, 0);
+  const limbMid = V(0, 0, 0);
   function drawLimb(paw, shoulder, straight = 0) {
     const s = paw.side === "L" ? -1 : 1;
-    paw.foot.position.copy(paw.pos);
-    footScale(paw.foot, straight);
+    const lKey = `${Math.round(paw.pos.x * 1e3)},${Math.round(paw.pos.y * 1e3)},${Math.round(paw.pos.z * 1e3)}|${Math.round(shoulder.x * 1e3)},${Math.round(shoulder.y * 1e3)},${Math.round(shoulder.z * 1e3)}|${Math.round(straight * 1e3)}|${Math.round(legThick * 1e3)}`;
+    const poseDirty = lKey !== paw.limbKey;
     tip.copy(paw.pos);
     tip.y += 0.05 * FOOT;
     tip.z -= 0.1 * FOOT;
@@ -1870,14 +1967,31 @@ export function createDimoLive(canvas) {
     const far = Math.hypot(dx, dz);
     const out = smooth(0.6, 1.0, far);
     const lifted = smooth(0.25, 0.7, paw.pos.y);
-    // 只有真正抬到胸前/嘴边（舔爪、抓举，靠近胸中线）才算高抬手；敲远端边键的瞬时起跳不算高抬，绝不顶穿翼领
     const nearChest = 1 - smooth(0.42, 0.76, Math.abs(paw.pos.x));
     const highLift = smooth(0.52, 0.9, paw.pos.y) * nearChest;
+
+    // 深度层级按手部动作精细区分；先算目标值，静止且已收敛时跳过后续所有管子重算
+    const calm = 1 - Math.max(out, lifted);
+    const u = paw.core.material.uniforms;
+    const mid = Math.sin(Math.PI * straight);
+    const sideOut = smooth(0.32, 1.05, s * dx) * (1 - highLift);
+    const baseSink = mix(mix(0.1, 0.14, sideOut), 0.18, calm);
+    const baseEnd = mix(mix(0.36, 0.44, sideOut), 0.56, calm);
+    const sinkT = mix(baseSink * (1 - highLift), 0.14, straight) + 0.08 * mid;
+    const endT = mix(baseEnd * (1 - highLift), 0.4, straight) + 0.1 * mid;
+    const kSink = highLift > 0.2 ? 0.38 : 0.32;
+    const sinkSettled = Math.abs(sinkT - u.uSink.value) < 1e-4 && Math.abs(endT - u.uSinkEnd.value) < 1e-4;
+    if (!sinkSettled) {
+      u.uSink.value += (sinkT - u.uSink.value) * kSink;
+      u.uSinkEnd.value += (endT - u.uSinkEnd.value) * kSink;
+    }
+    if (!poseDirty) return;
+    paw.limbKey = lKey;
+
+    paw.foot.position.copy(paw.pos);
+    footScale(paw.foot, straight);
     limbCurve.v0.copy(shoulder);
     limbCurve.v2.copy(tip);
-    // 爪子向两侧远伸（摸鼠标 / 敲最右端 ctrl、shift 等）时，上臂贴着肩侧柔和顺出，绝不朝前鼓出切掉白毛翼领下半边；
-    // 高抬到胸口/嘴边（舔爪）时肘部顺着胸毛前方往下微弯，不扎进白毛领里。
-    const sideOut = smooth(0.32, 1.05, s * dx) * (1 - highLift);
     const ctrlZ = shoulder.z + dz * 0.5 + 0.05 + 0.34 * slack * (1 - 0.65 * sideOut) + 0.03 * far * (1 - 0.6 * sideOut);
     const baseY = tip.y + drop * (0.5 - 0.35 * slack) + mix(0.14, 0.02, sideOut) * far;
     const elbowY = Math.min(shoulder.y, tip.y) - 0.2;
@@ -1890,38 +2004,15 @@ export function createDimoLive(canvas) {
       mix(baseZ, elbowZ, highLift),
     );
     // 站着撑地：腿是直的
-    if (straight > 0) limbCurve.v1.lerp(tip.clone().lerp(shoulder, 0.5), straight);
+    if (straight > 0) limbCurve.v1.lerp(limbMid.copy(tip).lerp(shoulder, 0.5), straight);
     rimW = mix(0.03, 0.013, Math.max(out, lifted));
     paw.footRim.position.set(0, (-0.012 - 0.024 * lifted) * FOOT, 0.022 * (1 - lifted) * FOOT);
     shapeTube(paw.core, limbCurve, legRadius);
-    {
-      // 深度层级按手部动作精细区分，同时克制 ROOT_SINK 幅度避免前臂退到躯干背后形成蓝身-蓝臂折痕：
-      // 1) 外伸摸鼠标/敲边键：仅轻压最根部（0.10..0.14, end 0.36..0.44），配合 COLLAR_LIFT 让白毛盖住上肩；
-      // 2) 常规静坐/待机：柔和顺贴身躯垂落（0.18, end 0.56），自然从大 V 毛领下方伸出；
-      // 3) 胸前高抬手（舔爪/抓举）：highLift->1 平滑撤销后压，手和前臂清晰留在胸口白毛前面。
-      const calm = 1 - Math.max(out, lifted);
-      const u = paw.core.material.uniforms;
-      const mid = Math.sin(Math.PI * straight);
-      const baseSink = mix(mix(0.1, 0.14, sideOut), 0.18, calm);
-      const baseEnd = mix(mix(0.36, 0.44, sideOut), 0.56, calm);
-      const sitSink = baseSink * (1 - highLift);
-      const sitEnd = baseEnd * (1 - highLift);
-      const sinkT = mix(sitSink, 0.14, straight) + 0.08 * mid;
-      const endT = mix(sitEnd, 0.4, straight) + 0.1 * mid;
-      const kSink = highLift > 0.2 ? 0.38 : 0.32;
-      u.uSink.value += (sinkT - u.uSink.value) * kSink;
-      u.uSinkEnd.value += (endT - u.uSinkEnd.value) * kSink;
-    }
     shapeTube(paw.rim, limbCurve, rimRadius);
-    {
-      // 球心放在腿末端和爪背之间，半径取两者之间，正好填住交界处的凹角。
-      // 宽度和爪子一致、比爪子略高，靠在爪背后上方：爪子和手臂的轮廓就由它顺成一条弧。
-      // 左右宽度、描边宽度都和爪子完全一样，两条外轮廓在侧面重合成一条线，不会出现台阶。
-      paw.wrist.position.set(paw.pos.x, paw.pos.y + 0.06 * FOOT, paw.pos.z - 0.05 * FOOT);
-      paw.wrist.scale.set(0.2 * FOOT, 0.13 * FOOT, 0.24 * FOOT);
-      paw.wristRim.position.set(paw.wrist.position.x, paw.wrist.position.y - 0.012 * FOOT, paw.wrist.position.z + 0.01 * FOOT);
-      paw.wristRim.scale.set(0.216 * FOOT, 0.138 * FOOT, 0.255 * FOOT);
-    }
+    paw.wrist.position.set(paw.pos.x, paw.pos.y + 0.06 * FOOT, paw.pos.z - 0.05 * FOOT);
+    paw.wrist.scale.set(0.2 * FOOT, 0.13 * FOOT, 0.24 * FOOT);
+    paw.wristRim.position.set(paw.wrist.position.x, paw.wrist.position.y - 0.012 * FOOT, paw.wrist.position.z + 0.01 * FOOT);
+    paw.wristRim.scale.set(0.216 * FOOT, 0.138 * FOOT, 0.255 * FOOT);
     paw.root.position.copy(shoulder);
     paw.root.scale.setScalar(legRadius(0) * 1.02);
   }
@@ -2233,7 +2324,7 @@ export function createDimoLive(canvas) {
     if (!key) return null;
     const w = canvas.clientWidth || 1;
     const h = canvas.clientHeight || 1;
-    key.group.localToWorld(keyWorld.set(0, 0.1, 0)).project(camera);
+    board.localToWorld(keyWorld.set(key.x, (key.lit ? -0.015 : 0.02) + 0.1, key.z)).project(camera);
     return { x: (keyWorld.x + 1) * 0.5 * w, y: (1 - keyWorld.y) * 0.5 * h };
   }
 
@@ -2241,11 +2332,18 @@ export function createDimoLive(canvas) {
     const w = canvas.clientWidth || window.innerWidth || 560;
     const h = canvas.clientHeight || window.innerHeight || 520;
     if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.fov = w / h < 1 ? 38 : 31;
     camera.updateProjectionMatrix();
+  }
+
+  function setQuality(nextTier) {
+    const target = nextTier === "low" ? "low" : "high";
+    curTier = target;
+    maxDpr = target === "low" ? 1.0 : 2.0;
+    resize();
   }
 
   const mood = createMouthMood();
@@ -2300,7 +2398,7 @@ export function createDimoLive(canvas) {
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
     if (viewW > 2 && viewH > 2) {
-      const pr = Math.min(2, window.devicePixelRatio || 1);
+      const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
 
@@ -2330,11 +2428,32 @@ export function createDimoLive(canvas) {
       follow = true;
     }
 
-    // 键盘被敲时轻轻一震
+    // 键盘被敲时轻轻一震；仅在按键 lit 状态变化时更新 InstancedMesh 与图集顶点
     board.position.y = -0.025 * Math.exp(-(t - jolt) / 55);
-    for (const key of keyList) {
-      key.capMat.color.copy(key.lit ? hit : key.base);
-      key.group.position.y = key.lit ? -0.015 : 0.02;
+    let dirtyCaps = false;
+    for (let i = 0; i < keyList.length; i++) {
+      const key = keyList[i];
+      const lit = !!key.lit;
+      if (lit === key.prevLit) continue;
+      key.prevLit = lit;
+      dirtyCaps = true;
+      const capY = lit ? -0.015 : 0.02;
+      keyDummy.position.set(key.x, capY, key.z);
+      keyDummy.scale.set(key.w, 1, 1);
+      keyDummy.updateMatrix();
+      capMesh.setMatrixAt(i, keyDummy.matrix);
+      capMesh.setColorAt(i, lit ? hit : key.base);
+      const faceY = capY + 0.094;
+      const vb = i * 4;
+      legendPosAttr.setY(vb, faceY);
+      legendPosAttr.setY(vb + 1, faceY);
+      legendPosAttr.setY(vb + 2, faceY);
+      legendPosAttr.setY(vb + 3, faceY);
+    }
+    if (dirtyCaps) {
+      capMesh.instanceMatrix.needsUpdate = true;
+      if (capMesh.instanceColor) capMesh.instanceColor.needsUpdate = true;
+      legendPosAttr.needsUpdate = true;
     }
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
@@ -2681,62 +2800,44 @@ export function createDimoLive(canvas) {
     const c = S.lid;
     const widen = (looking ? 1.2 : 1) * (1 + S.grab * 0.35);
     for (const e of eyes) {
-      {
-        // 迪莫：睁眼时眼睛形状不变，眨眼由着色器里的眼皮线往下扫；完全闭上换成一道弧线（笑眼向上拱，睡眼向下弯）。
-        // 半闭只允许停在 60% 以内（犯困的耷拉眼皮）；再往下就换成画好的闭眼形状，不会剩一条细黑缝。
-        const squeeze = (face.squeeze || 0) > 0.5;
-        const closed = c > 0.72 || (happy && c > 0.5) || (squeeze && c > 0.35);
-        e.lid.visible = false;
-        e.pupil.visible = false;
-        if (closed) {
-          e.iris.material = e.arc;
-          e.arc.uniforms.uHappy.value = happy ? 1 : 0;
-          e.arc.uniforms.uSqueeze.value = squeeze && !happy ? 1 : 0;
-          if (squeeze && !happy) fillPatch(e.iris, e.s * ex, ey - iry * 0.1, er * 0.95, iry * 0.62, 0, 0.012);
-          // 睡眼放在眼睛中部偏下一点（和眼皮扫到 60% 时那条线差不多高），不再压到眼睛下缘
-          else if (happy) fillPatch(e.iris, e.s * ex, ey, er * 1.05, iry * 0.55, 0, 0.012);
+      // 迪莫：睁眼时眼睛形状不变，眨眼由着色器里的眼皮线往下扫；完全闭上换成一道弧线（笑眼向上拱，睡眼向下弯）。
+      const squeeze = (face.squeeze || 0) > 0.5;
+      const closed = c > 0.72 || (happy && c > 0.5) || (squeeze && c > 0.35);
+      e.lid.visible = false;
+      e.pupil.visible = false;
+      if (closed) {
+        e.iris.material = e.arc;
+        e.arc.uniforms.uHappy.value = happy ? 1 : 0;
+        e.arc.uniforms.uSqueeze.value = squeeze && !happy ? 1 : 0;
+        const irisMode = squeeze && !happy ? "sq" : happy ? "hp" : "sl";
+        if (e.irisKey !== irisMode) {
+          e.irisKey = irisMode;
+          if (irisMode === "sq") fillPatch(e.iris, e.s * ex, ey - iry * 0.1, er * 0.95, iry * 0.62, 0, 0.012);
+          else if (irisMode === "hp") fillPatch(e.iris, e.s * ex, ey, er * 1.05, iry * 0.55, 0, 0.012);
           else fillPatch(e.iris, e.s * ex, ey - iry * 0.02, er * 0.95, iry * 0.5, 0, 0.012);
-          e.glint.visible = false;
-          e.glint2.visible = false;
-          continue;
         }
+        e.glint.visible = false;
+        e.glint2.visible = false;
+      } else {
         const k = 0.6 * smooth(0, 0.72, c);
         e.iris.material = e.open;
         e.open.uniforms.uLid.value = k;
-        fillPatch(e.iris, e.s * ex, ey, er * EYE_K, iry * EYE_K, 0, 0.008);
-        const gx = e.s * ex + clamp(S.gazeX * er * 0.26, -er * 0.3, er * 0.3);
-        const gy = ey + clamp(-S.gazeY * iry * 0.2, -iry * 0.25, iry * 0.2);
-        // 统一左上方主光源高光（对照官方正面图：两只眼高光均偏左上，不再左右镜像显呆板）
-        fillPatch(e.glint, gx - er * 0.26, gy + iry * 0.16, er * 0.24, er * 0.24, 0, 0.017);
-        fillPatch(e.glint2, gx + er * 0.24, gy - iry * 0.46, er * 0.085, er * 0.085, 0, 0.017);
+        if (e.irisKey !== "op") {
+          e.irisKey = "op";
+          fillPatch(e.iris, e.s * ex, ey, er * EYE_K, iry * EYE_K, 0, 0.008);
+        }
+        const gKey = `${Math.round(S.gazeX * 160)},${Math.round(S.gazeY * 160)}`;
+        if (gKey !== e.gazeKey) {
+          e.gazeKey = gKey;
+          const gx = e.s * ex + clamp(S.gazeX * er * 0.26, -er * 0.3, er * 0.3);
+          const gy = ey + clamp(-S.gazeY * iry * 0.2, -iry * 0.25, iry * 0.2);
+          // 统一左上方主光源高光（对照官方正面图：两只眼高光均偏左上，不再左右镜像显呆板）
+          fillPatch(e.glint, gx - er * 0.26, gy + iry * 0.16, er * 0.24, er * 0.24, 0, 0.017);
+          fillPatch(e.glint2, gx + er * 0.24, gy - iry * 0.46, er * 0.085, er * 0.085, 0, 0.017);
+        }
         e.glint.visible = k < 0.3;
         e.glint2.visible = k < 0.75;
-        continue;
       }
-      const shut = c > 0.7;
-      // 闭眼：眨眼/犯困是向下弯的线，被摸头时是向上拱的笑眼
-      const h = iry * mix(1, happy ? 0.6 : 0.3, smooth(0, 0.8, c));
-      const eyc = happy ? ey - iry * 0.35 * smooth(0.35, 0.7, c) : ey + (h * 0.7 - iry) * smooth(0.35, 0.7, c);
-      e.iris.material = shut ? shutMat : e.open;
-      fillPatch(e.iris, e.s * ex, eyc, er * (shut ? (happy ? 0.82 : 0.92) : 1), h, e.s * TURN, 0.008);
-      const prx = er * (0.4) * widen;
-      const dx = clamp(S.gazeX * er * 0.42, -(er * 0.9 - prx), er * 0.9 - prx);
-      const room = h * Math.sqrt(Math.max(0, 1 - ((Math.abs(dx) + prx * 0.7) / er) ** 2));
-      const pry = Math.min(er * (0.5), room * (0.55));
-      const dy = clamp(-S.gazeY * iry * 0.34, -(room - pry), room - pry);
-      fillPatch(e.pupil, e.s * ex + dx, eyc + dy, prx, pry, e.s * TURN * 0.5, 0.013);
-      {
-        // 大高光在外上方、小高光在内下方：最提可爱度的一笔。高光只跟视线移动一半，显得眼睛是湿润的球面。
-        const gx = e.s * ex + dx * 0.6;
-        const gy = eyc + dy * 0.6;
-        fillPatch(e.glint, gx + e.s * er * 0.28, gy + h * 0.18, er * 0.25, er * 0.25, 0, 0.017);
-        fillPatch(e.glint2, gx - e.s * er * 0.3, gy - h * 0.5, er * 0.09, er * 0.09, 0, 0.017);
-        e.glint2.visible = c < 0.3;
-      }
-      e.pupil.visible = false;
-      e.glint.visible = c < 0.3;
-      e.lid.visible = shut;
-      if (shut) fillPatch(e.lid, e.s * ex, eyc + (happy ? -0.42 : 0.6) * h, er * (happy ? 1.0 : 1.08), h, e.s * TURN, 0.02);
     }
 
     // 嘴默认闭着；随机小表情叠加在上面，被摸头时开心地张开，被拎起来时惊讶地张一点。
@@ -2881,27 +2982,27 @@ export function createDimoLive(canvas) {
   let mouseSeen = -1e12;
   let workMouseAt = -1e12;
   let deskRect = null;
+  const hitCam = new THREE.PerspectiveCamera(31, 560 / 520, 0.1, 60);
+  const hitBox = new THREE.Box3();
+  const hitSubBox = new THREE.Box3();
+  const hitQ = V(0, 0, 0);
   // 迪莫的命中区域：按基准窗口 560×520 把头、身体、耳朵、尾巴和桌面投影出来。小黑沿用 Rust 里的默认值。
   function computeHit() {
     scene.updateMatrixWorld(true);
-    const cam = new THREE.PerspectiveCamera(31, 560 / 520, 0.1, 60);
-    cam.position.copy(camera.position);
-    cam.quaternion.copy(camera.quaternion);
-    cam.updateMatrixWorld(true);
-    const box = new THREE.Box3();
-    const q = V(0, 0, 0);
+    hitCam.position.copy(camera.position);
+    hitCam.quaternion.copy(camera.quaternion);
+    hitCam.updateMatrixWorld(true);
     const rectOf = (...objs) => {
-      box.makeEmpty();
-      const b = new THREE.Box3();
-      for (const o of objs) box.union(b.setFromObject(o, true));
+      hitBox.makeEmpty();
+      for (const o of objs) hitBox.union(hitSubBox.setFromObject(o, true));
       let x0 = 1e9;
       let y0 = 1e9;
       let x1 = -1e9;
       let y1 = -1e9;
       for (let i = 0; i < 8; i++) {
-        q.set(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z).project(cam);
-        const px = (q.x + 1) * 280;
-        const py = (1 - q.y) * 260;
+        hitQ.set(i & 1 ? hitBox.max.x : hitBox.min.x, i & 2 ? hitBox.max.y : hitBox.min.y, i & 4 ? hitBox.max.z : hitBox.min.z).project(hitCam);
+        const px = (hitQ.x + 1) * 280;
+        const py = (1 - hitQ.y) * 260;
         x0 = Math.min(x0, px);
         x1 = Math.max(x1, px);
         y0 = Math.min(y0, py);
@@ -2982,7 +3083,30 @@ export function createDimoLive(canvas) {
     }
     mood.act("grin", t);
   }
-  const api = { id: "dimo", dispose, resize, frame, press, release, isMousing, hitTest, headPoint, pawPoint, poke, hitVersion: 0 };
+  const api = {
+    id: "dimo",
+    tier: initialTier,
+    setQuality,
+    stats: () => ({
+      calls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      geometries: renderer.info.memory.geometries,
+      textures: renderer.info.memory.textures,
+      dpr: renderer.getPixelRatio(),
+      tier: curTier,
+    }),
+    dispose,
+    resize,
+    frame,
+    press,
+    release,
+    isMousing,
+    hitTest,
+    headPoint,
+    pawPoint,
+    poke,
+    hitVersion: 0,
+  };
   // 预览、时间线测试用（.workbuddy/eptest.html）：看内部状态、直接演某一段小剧场
   api.debug = {
     state: () => ({ k: S.k, lie: S.lie, stretch: S.stretch, lickAmt: S.lickAmt, x: S.x, yaw: S.yaw, v: S.v, act: S.ep ? `${S.ep.kind}:${S.ep.i}/${S.ep.steps.length}` : null }),

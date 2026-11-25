@@ -30,11 +30,8 @@ html, body {
     drop-shadow(0 -1px 0 #f4f1ea);
 }
 #stage3d[data-design="dimo"] {
-  filter:
-    drop-shadow(1px 0 0 #2a4b7c)
-    drop-shadow(-1px 0 0 #2a4b7c)
-    drop-shadow(0 1px 0 #2a4b7c)
-    drop-shadow(0 -1px 0 #2a4b7c);
+  /* 迪莫模型自身已具备完整 3D 深蓝几何轮廓描边，免去全画布 4 次 drop-shadow 滤镜开销 */
+  filter: none;
 }
 #stage3d[hidden] { display: none !important; }
 
@@ -686,3 +683,28 @@ kbd {
 }
 button.on .dot { background: #5b8fd8; }
 button.on .dot::after { transform: translateX(6px); }
+
+/* ---------- 低性能 / 集显设备自适应降载 ---------- */
+[data-perf="low"] #stage3d {
+  filter: none;
+}
+[data-perf="low"] .ai-pill,
+[data-perf="low"] .update-toast,
+[data-perf="low"] .tip,
+[data-perf="low"] .menu {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+[data-perf="low"] .ai-pill,
+[data-perf="low"] .update-toast {
+  background: linear-gradient(180deg, rgba(18, 24, 38, 0.95) 0%, rgba(12, 16, 26, 0.97) 100%);
+}
+[data-perf="low"] .tip,
+[data-perf="low"] .menu {
+  background: rgba(248, 250, 254, 0.98);
+}
+[data-perf="low"] .key-badge.show,
+[data-perf="low"] .key-badge.leaving {
+  animation-duration: 0.24s;
+  filter: none !important;
+}

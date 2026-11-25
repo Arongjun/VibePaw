@@ -1,10 +1,5 @@
 import { SKINS } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
-import { makePaw, strike, release, updatePaw } from "./pet/paws.js";
-import {
-  drawKeyboard, drawMouse, drawBubbles, drawDeskShadow,
-  withKeyboardTilt, buildKeyboard, findKey, KB, MOUSE,
-} from "./scene/desk.js";
 
 const BASE_W = 560;
 const BASE_H = 520;
@@ -31,8 +26,6 @@ let traySyncTimer = 0;
 const S = {
   t: 0,
   pressed: new Set(),
-  bubbles: [],
-  sparks: [],
   hearts: [],
   stars: [],
   sleep: 0,
@@ -61,9 +54,6 @@ const S = {
   uiScale: 1,
   menuOpen: false,
   permission: true,
-  pawMarks: [],
-  pawL: makePaw(-1),
-  pawR: makePaw(1),
   leanX: 0,
   headTilt: 0,
   headNod: 0,
@@ -71,9 +61,8 @@ const S = {
   energy: 0,
   lastMouseMove: -1e9,
   lastKeyAt: -1e9,      // 仅键盘（不含鼠标/触摸）
-  keySide: new Map(),   // label -> paw side（keyup 时找归属）
   lastStrikeAt: -9,
-  // —— 打字律动（参考 KuroCat 的 groove 系统）——
+  // —— 打字律动（groove 系统）——
   recentKeys: [],       // 近 950ms 击键时刻
   typingEnergy: 0,      // 0..1 打字强度
   groovePhase: 0,       // 摇摆振荡相位
@@ -83,7 +72,6 @@ const S = {
   hop: 0,               // 击键身体小跳
   kbBounce: 0,          // 键盘下沉弹回
   keyBias: 0,           // 最近键的横向偏置 -1..1
-  lastSpacePaw: -1,     // 空格拇指轮换
   earKick: 0,           // 击键耳抖
   wakeAt: -1e9,         // 唤醒时刻（抖动一下）
   act: null, actUntil: 0, nextActAt: 0,   // 待机随机小动作
@@ -205,6 +193,25 @@ function codeToLabel(code) {
   return "";
 }
 
+const KEY_BIAS_LEFT = new Set([
+  "`", "1", "2", "3", "4", "5", "6", "esc",
+  "tab", "q", "w", "e", "r", "t",
+  "caps", "a", "s", "d", "f", "g",
+  "shift", "z", "x", "c", "v", "b",
+  "ctrl", "alt", "cmd",
+]);
+const KEY_BIAS_RIGHT = new Set([
+  "7", "8", "9", "0", "-", "=", "del",
+  "y", "u", "i", "o", "p", "[", "]", "\\",
+  "h", "j", "k", "l", ";", "'", "ret",
+  "n", "m", ",", ".", "/",
+]);
+function keyBiasOf(label) {
+  if (KEY_BIAS_LEFT.has(label)) return -0.55;
+  if (KEY_BIAS_RIGHT.has(label)) return 0.55;
+  return 0;
+}
+
 function pressKey(label, x) {
   if (!label) {
     // 未识别的键也给一点反应
@@ -229,62 +236,14 @@ function pressKey(label, x) {
   if (Math.random() < 0.16) S.earKick = (Math.random() < 0.5 ? -1 : 1);
   const energy = Math.min(1, S.recentKeys.length / 7);
 
-  // 弹跳
+  // 弹跳与倾斜律动
   S.bobV -= 40;
   S.tiltV += ((x ?? PET_CX) - PET_CX) * 0.014 + (Math.random() - 0.5) * 2.4;
-
-  // 气泡 + 爪子拍到键位（找键含修饰键映射；落点钳在键床上部，避免面条臂）
-  const k = findKey(label);
-  if (k) {
-    if (S.showKeyboard && !S.privacy) {
-      S.bubbles.push({ label, x: k.cx, y: k.y, t: 0 });
-      if (S.bubbles.length > 8) S.bubbles.shift();
-    }
-    // 右爪被鼠标占用时，所有键交给左爪（空格也换手）
-    const mousing = S.showKeyboard && t - S.lastMouseMove < 1600 && S.sleep < 0.3;
-    let side;
-    let strikeX = k.cx;
-    if (label === "space") {
-      // 空格：左右拇指轮换，落点偏该爪一侧
-      side = mousing ? -1 : (S.lastSpacePaw = -S.lastSpacePaw);
-      strikeX += side * 26;
-    } else if (mousing) {
-      side = -1;
-    } else {
-      side = k.cx < KB.cx ? -1 : 1;
-    }
-    const paw = side < 0 ? S.pawL : S.pawR;
-    const ty = Math.min(k.y + k.h * 0.42, KB.top + (KB.bottom - KB.top) * 0.8);
-    // 律动冲量：身体向出爪侧晃、摇摆偏向该键所在侧
-    S.keyBias = clampNum((k.cx - KB.cx) / (KB.width * 0.38), -1, 1);
-    S.rockVel += side * (1.4 + energy * 1.0);
-    S.swayVel += (S.keyBias * 2.1 + Math.cos(S.groovePhase) * 1.65) * (0.9 + energy * 0.45);
-    strike(paw, strikeX - PET_CX, ty - SKIN().baseY, label, S.t);
-    paw.holdUntil = S.t + 1.4;   // 系统丢 keyup 时保底
-    S.keySide.set(label, side);
-    S.lastSide = side;
-  } else {
-    // 键不在小键盘上：就近的爪盲拍一下
-    const side = (x ?? PET_CX) < PET_CX ? -1 : 1;
-    const paw = side < 0 ? S.pawL : S.pawR;
-    S.rockVel += side * 0.9;
-    strike(paw, side * 70, 320 - SKIN().baseY, null, S.t);
-    paw.held = 0;
-    S.lastSide = side;
-  }
-
-  // 星光
-  const n = 2 + Math.floor(Math.random() * 2);
-  for (let i = 0; i < n; i++) {
-    S.sparks.push({
-      x: PET_CX + (Math.random() - 0.5) * 180,
-      y: 300 + (Math.random() - 0.5) * 40,
-      t: 0,
-      vy: -18 - Math.random() * 22,
-      vx: (Math.random() - 0.5) * 30,
-    });
-  }
-  if (S.sparks.length > 40) S.sparks.splice(0, S.sparks.length - 40);
+  const side = livePress?.side === "L" ? -1 : livePress?.side === "R" ? 1 : (keyBiasOf(label) < 0 ? -1 : 1);
+  S.keyBias = keyBiasOf(label);
+  S.rockVel += side * (1.2 + energy * 0.9);
+  S.swayVel += (S.keyBias * 2.1 + Math.cos(S.groovePhase) * 1.65) * (0.9 + energy * 0.45);
+  S.lastSide = side;
 
   setTimeout(() => S.pressed.delete(label), 110);
 }
@@ -296,11 +255,6 @@ listen("pet-input", (e) => {
   } else if (p.kind === "keyup") {
     S.pressed.delete(p.label);
     if (live && SKIN().live3d) live.release(p.label);
-    const side = S.keySide.get(p.label);
-    if (side != null) {
-      release(side < 0 ? S.pawL : S.pawR);
-      S.keySide.delete(p.label);
-    }
   } else if (p.kind === "mousedown") {
     // 点的是猫自己（窗口内），不当成用鼠标
     if (downAt || performance.now() - (S.localPressAt || -1e9) < 400) return;
@@ -580,9 +534,8 @@ canvas.addEventListener("mousedown", (e) => {
       S.clickHit = null;
     }
   } else {
-    const lx = (e.clientX - (S.offX || 0)) / S.uiScale;
-    const ly = (e.clientY - (S.offY || 0)) / S.uiScale;
-    if (Math.hypot((lx - PET_CX) / 120, (ly - 120) / 110) < 1) petHead(lx < PET_CX ? -1 : 1);
+    S.pokeArmed = false;
+    S.clickHit = null;
   }
   // 长按一会儿就把猫"拎起来"拖着走
   clearTimeout(holdTimer);
@@ -599,14 +552,7 @@ window.addEventListener("mousemove", (e) => {
     endPress();
     return;
   }
-  if (liveOn()) {
-    S.headHover = false;
-  } else {
-    const lx = (e.clientX - (S.offX || 0)) / S.uiScale;
-    const ly = (e.clientY - (S.offY || 0)) / S.uiScale;
-    S.headHover = Math.hypot((lx - PET_CX) / 120, (ly - 118) / 108) < 1;
-    if (S.headHover && !downAt) S.squint = Math.max(S.squint, 0.15);
-  }
+  S.headHover = false;
   if (downAt && !dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) beginDrag();
 });
 
@@ -1217,6 +1163,68 @@ async function handleUpdateAction() {
   await checkUpdates(false);
 }
 
+/* ---------------- 自适应性能档位（高配 / 低配电脑均最优运行） ---------------- */
+const forcedPerf = (() => {
+  const p = new URLSearchParams(location.search).get("perf");
+  return p === "low" || p === "high" ? p : null;
+})();
+function detectBasePerfTier() {
+  if (forcedPerf) return forcedPerf;
+  const cores = navigator.hardwareConcurrency || 8;
+  const mem = navigator.deviceMemory || 8;
+  return cores <= 4 || mem <= 4 ? "low" : "high";
+}
+let basePerfTier = detectBasePerfTier();
+let perfTier = basePerfTier;
+let perfEma = 4;
+let perfSlowSince = 0;
+let perfFastSince = 0;
+let perfBootAt = performance.now();
+
+function applyPerfTier(next) {
+  const target = forcedPerf || (next === "low" ? "low" : "high");
+  perfTier = target;
+  document.documentElement.dataset.perf = target;
+  live?.setQuality?.(target);
+}
+
+function updatePerfGovernor(now, workMs, isActive) {
+  if (forcedPerf || !isActive || document.hidden || now - perfBootAt < 2000) {
+    perfSlowSince = 0;
+    perfFastSince = 0;
+    return;
+  }
+  perfEma = perfEma * 0.92 + workMs * 0.08;
+  if (perfTier === "high") {
+    if (perfEma > 13.5) {
+      if (!perfSlowSince) perfSlowSince = now;
+      else if (now - perfSlowSince > 1800) {
+        perfSlowSince = 0;
+        applyPerfTier("low");
+      }
+    } else {
+      perfSlowSince = 0;
+    }
+  } else if (basePerfTier === "high") {
+    if (perfEma < 5.0) {
+      if (!perfFastSince) perfFastSince = now;
+      else if (now - perfFastSince > 6000) {
+        perfFastSince = 0;
+        applyPerfTier("high");
+      }
+    } else {
+      perfFastSince = 0;
+    }
+  }
+}
+
+window.__KEYPET_PERF = () => ({
+  tier: perfTier,
+  baseTier: basePerfTier,
+  emaMs: +perfEma.toFixed(2),
+  live: live?.stats?.() || null,
+});
+
 /* 3D 皮肤：旧实例先释放，再换一个新 canvas，保证拿到干净的 WebGL 上下文 */
 function mountLive(id) {
   try {
@@ -1239,6 +1247,10 @@ function mountLive(id) {
     }
   }
   canvas3d.hidden = !live;
+  basePerfTier = forcedPerf || live?.tier || detectBasePerfTier();
+  perfEma = 4;
+  perfBootAt = performance.now();
+  applyPerfTier(basePerfTier);
 }
 
 /* ---------------- 皮肤 / 缩放 ---------------- */
@@ -1527,20 +1539,41 @@ function showPermissionTip() {
 
 /* ---------------- 循环 ---------------- */
 let last = performance.now();
-/* 闲着时降帧省电：有输入、拖动、摸头、开菜单时满帧；安静几秒后 30 帧，睡着后 20 帧。
-   动画都按 dt 算，降帧只是没那么细，不会变慢。 */
-function frameInterval(now) {
-  const active = now - S.lastInput < 3000 || now - S.lastMouseMove < 3000 || now - (S.ptrAt || -1e9) < 1500
-    || downAt || dragging || S.menuOpen || S.hearts.length || S.stars.length || now < (S.petUntil || 0);
-  if (active) return 0;
-  return S.sleep > 0.9 ? 1000 / 15 : 1000 / 24;
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) last = performance.now();
+});
+/* 分层限帧 + 隐身暂停：高配机器活跃期封顶 60fps（避免 120/144Hz 白白倍增 GPU 负载），
+   低配机器 40fps；待机 20/15fps；睡着 12/10fps；窗口不可见时暂停 3D 渲染。 */
+function isFrameActive(now) {
+  return (
+    now - S.lastInput < 3000 ||
+    now - S.lastMouseMove < 3000 ||
+    now - (S.ptrAt || -1e9) < 1500 ||
+    downAt ||
+    dragging ||
+    S.menuOpen ||
+    S.hearts.length > 0 ||
+    S.stars.length > 0 ||
+    now < (S.petUntil || 0)
+  );
+}
+function frameInterval(now, active) {
+  if (document.hidden) return 250;
+  if (perfTier === "low") {
+    if (active) return 1000 / 40;
+    return S.sleep > 0.9 ? 1000 / 10 : 1000 / 15;
+  }
+  if (active) return 1000 / 60;
+  return S.sleep > 0.9 ? 1000 / 12 : 1000 / 20;
 }
 function frame(now) {
-  const gap = frameInterval(now);
-  if (gap && now - last < gap - 4) {
+  const active = isFrameActive(now);
+  const gap = frameInterval(now, active);
+  if (gap && now - last < gap - 2.5) {
     requestAnimationFrame(frame);
     return;
   }
+  const tWorkStart = performance.now();
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   S.t += dt;
@@ -1584,13 +1617,10 @@ function frame(now) {
   S.tilt += S.tiltV * dt;
   S.tilt = Math.max(-0.06, Math.min(0.06, S.tilt));
 
-  // —— 打字律动引擎（参考 KuroCat：能量/摇摆/击晃/低头/弹跳） ——
+  // —— 打字律动引擎（能量/摇摆/击晃/低头/弹跳） ——
   const nowMs2 = performance.now();
-  const typing = nowMs2 - S.lastKeyAt < 2600;
   const isTyping = nowMs2 - S.lastKeyAt < 650;
   const mousing = S.showKeyboard && nowMs2 - S.lastMouseMove < 1600 && S.sleep < 0.3;
-  const idleSec = (nowMs2 - S.lastInput) / 1000;
-  const calm = !typing && !mousing && idleSec > 5 && S.sleep < 0.3;
   const pureTyping = isTyping && !mousing;
 
   // 打字能量：近 950ms 的击键密度
@@ -1622,69 +1652,7 @@ function frame(now) {
   S.mouseOff.x += (S.mouseOffT.x - S.mouseOff.x) * easeDt(dt, 22);
   S.mouseOff.y += (S.mouseOffT.y - S.mouseOff.y) * easeDt(dt, 22);
 
-  const skin = SKIN();
-  // 粒子：3D 皮肤只需要飘爱心；无用的 2D 爪子/气泡计算直接跳过以省电
-  if (skin.live3d && live) {
-    if (S.hearts.length) {
-      for (const h of S.hearts) {
-        h.t += dt * 1.1;
-        h.y += h.vy * dt;
-        h.x += Math.sin(h.t * 6) * 12 * dt;
-      }
-      S.hearts = S.hearts.filter((h) => h.t < 1);
-    }
-    if (S.stars.length) {
-      for (const st of S.stars) {
-        st.t += dt * 1.75;
-        st.x += st.vx * dt;
-        st.y += st.vy * dt;
-        st.vy += 65 * dt;
-      }
-      S.stars = S.stars.filter((st) => st.t < 1);
-    }
-    if (S.bubbles.length) S.bubbles.length = 0;
-    if (S.sparks.length) S.sparks.length = 0;
-    if (S.pawMarks.length) S.pawMarks.length = 0;
-  } else {
-    const kbTopLocal = KB.top - skin.baseY;
-    const tucked = !!skin.tucked;
-    const pawCfg = {
-      restX: skin.paw.restX, restY: tucked ? skin.paw.restY : kbTopLocal + 8,
-      hoverX: skin.paw.hoverX, hoverY: tucked ? skin.paw.hoverY : kbTopLocal - 12,
-      curlX: skin.paw.curlX, curlY: skin.paw.curlY,
-      mouseX: MOUSE.cx - PET_CX, mouseY: MOUSE.cy - MOUSE.h * 0.3 - skin.baseY,
-      onLand: (paw, keyLabel) => {
-        S.thumpSide = paw.side;
-        if (keyLabel) {
-          const kk = buildKeyboard().find((q) => q.label === keyLabel);
-          if (kk) S.pawMarks.push({ x: kk.cx, y: kk.y + kk.h * 0.34, t: 0, side: paw.side });
-          if (S.pawMarks.length > 6) S.pawMarks.shift();
-        }
-      },
-    };
-    const pctx = {
-      dt, typing, mousing, calm,
-      mousePaw: 1,
-      mouseOff: S.mouseOff,
-      mouseDown: S.mouseLeft || S.mouseRight,
-      energy: S.typingEnergy,
-    };
-    for (const paw of [S.pawL, S.pawR]) {
-      if (paw.holdUntil && S.t > paw.holdUntil) release(paw);
-      updatePaw(paw, pawCfg, pctx, S.t);
-    }
-    for (const m of S.pawMarks) m.t += dt * 1.6;
-    S.pawMarks = S.pawMarks.filter((m) => m.t < 1);
-
-    // 粒子
-    for (const b of S.bubbles) b.t += dt * 1.5;
-    S.bubbles = S.bubbles.filter((b) => b.t < 1);
-    for (const s of S.sparks) {
-      s.t += dt * 1.6;
-      s.x += s.vx * dt;
-      s.y += s.vy * dt;
-    }
-    S.sparks = S.sparks.filter((s) => s.t < 1);
+  if (S.hearts.length) {
     for (const h of S.hearts) {
       h.t += dt * 1.1;
       h.y += h.vy * dt;
@@ -1692,13 +1660,26 @@ function frame(now) {
     }
     S.hearts = S.hearts.filter((h) => h.t < 1);
   }
+  if (S.stars.length) {
+    for (const st of S.stars) {
+      st.t += dt * 1.75;
+      st.x += st.vx * dt;
+      st.y += st.vy * dt;
+      st.vy += 65 * dt;
+    }
+    S.stars = S.stars.filter((st) => st.t < 1);
+  }
 
-  render();
+  if (!document.hidden) {
+    render();
+    const workMs = performance.now() - tWorkStart;
+    updatePerfGovernor(tWorkStart, workMs, active);
+  }
   requestAnimationFrame(frame);
 }
 
 function applyTransform() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, perfTier === "low" ? 1.25 : 2);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX || 0, S.offY || 0);
   ctx.scale(S.uiScale || 1, S.uiScale || 1);
@@ -1755,17 +1736,11 @@ function render() {
     }
     return;
   }
-  // WebGL 起不来（没有 3D 实例）时只画桌面、键盘和鼠标，没有宠物
-  applyTransform();
-  ctx.clearRect(0, 0, BASE_W, BASE_H);
   if (canvas3d) canvas3d.hidden = true;
-  drawDeskShadow(ctx);
-  if (S.showKeyboard) {
-    withKeyboardTilt(ctx, () => {
-      drawKeyboard(ctx, S, skin.accent);
-      drawBubbles(ctx, S.bubbles, skin.accent);
-    });
-    drawMouse(ctx, S, skin.accent);
+  if (stageHad2d) {
+    stageHad2d = false;
+    applyTransform();
+    ctx.clearRect(0, 0, BASE_W, BASE_H);
   }
 }
 /* ---------------- 启动 ---------------- */
