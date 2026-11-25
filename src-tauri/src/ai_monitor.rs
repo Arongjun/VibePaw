@@ -15,6 +15,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2500);
 const ACTIVE_WRITE_WINDOW_SECS: u64 = 7;
+const ATTENTION_DONE_TTL_MS: u64 = 35_000;
+const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
+const WORKING_STALE_MS: u64 = 90_000;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct AiToolStatus {
@@ -24,6 +27,27 @@ pub struct AiToolStatus {
     pub detail: String,
     pub updated_at: u64,
     pub installed: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CachedAttention {
+    detail: String,
+    at: u64,
+    is_wait: bool,
+}
+
+impl CachedAttention {
+    fn ttl_ms(&self) -> u64 {
+        if self.is_wait {
+            ATTENTION_WAIT_TTL_MS
+        } else {
+            ATTENTION_DONE_TTL_MS
+        }
+    }
+
+    fn is_alive(&self, now: u64, dismissed_at: u64) -> bool {
+        self.at > dismissed_at && now.saturating_sub(self.at) <= self.ttl_ms()
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,12 +77,14 @@ struct MonitorCache {
     // Antigravity
     agy_stamp: FileStamp,
     agy_running_ids: HashMap<String, String>,
-    agy_done_title: Option<(String, u64)>,
+    agy_working_seen_ms: u64,
+    agy_attention: Option<CachedAttention>,
     // WorkBuddy
     wb_stamp: FileStamp,
     wb_running_ids: HashMap<String, String>,
     wb_unread_counts: HashMap<String, i64>,
-    wb_done_detail: Option<(String, u64)>,
+    wb_working_seen_ms: u64,
+    wb_attention: Option<CachedAttention>,
     // Claude Code
     cc_last_path: Option<PathBuf>,
     cc_stamp: FileStamp,
@@ -268,33 +294,35 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         return out;
     }
 
+    let dismissed_at = *cache.dismissed.get("antigravity").unwrap_or(&0);
     let stamp = max_stamp(&[db.clone(), wal]).unwrap_or_default();
     if stamp == cache.agy_stamp && cache.initialized {
-        if let Some((title, ts)) = &cache.agy_done_title {
-            if *ts > *cache.dismissed.get("antigravity").unwrap_or(&0) {
+        if let Some(attn) = &cache.agy_attention {
+            if attn.is_alive(now, dismissed_at) {
                 out.state = "attention".into();
-                out.detail = if title.is_empty() {
-                    "待处理".into()
-                } else {
-                    format!("已完成 · {}", short_label(title, 9))
-                };
-                out.updated_at = *ts;
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
                 return out;
             }
+            cache.agy_attention = None;
         }
         if let Some(prev) = cache.prev_state.get("antigravity") {
             if prev == "working" {
-                out.state = "working".into();
-                out.detail = cache
-                    .agy_running_ids
-                    .values()
-                    .next()
-                    .map(|t| {
-                        let s = short_label(t, 10);
-                        if s.is_empty() { "执行中…".into() } else { s }
-                    })
-                    .unwrap_or_else(|| "执行中…".into());
-                out.updated_at = stamp.mtime_ms;
+                if now.saturating_sub(cache.agy_working_seen_ms) <= WORKING_STALE_MS {
+                    out.state = "working".into();
+                    out.detail = cache
+                        .agy_running_ids
+                        .values()
+                        .next()
+                        .map(|t| {
+                            let s = short_label(t, 10);
+                            if s.is_empty() { "执行中…".into() } else { s }
+                        })
+                        .unwrap_or_else(|| "执行中…".into());
+                    out.updated_at = cache.agy_working_seen_ms;
+                } else {
+                    cache.agy_running_ids.clear();
+                }
             }
         }
         return out;
@@ -338,17 +366,25 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     cache.agy_stamp = stamp;
 
     if let Some(wt) = waiting_title {
-        let ts = stamp.mtime_ms.max(now);
-        if ts > *cache.dismissed.get("antigravity").unwrap_or(&0) {
+        let detail = if wt.trim().is_empty() {
+            "等你确认".into()
+        } else {
+            format!("待确认 · {}", short_label(&wt, 8))
+        };
+        let attn = CachedAttention {
+            detail: detail.clone(),
+            at: now,
+            is_wait: true,
+        };
+        if attn.is_alive(now, dismissed_at) {
             out.state = "attention".into();
-            out.detail = if wt.trim().is_empty() {
-                "等你确认".into()
-            } else {
-                format!("待确认 · {}", short_label(&wt, 8))
-            };
-            out.updated_at = ts;
+            out.detail = detail;
+            out.updated_at = now;
         }
+        cache.agy_attention = Some(attn);
     } else if !running_now.is_empty() {
+        cache.agy_working_seen_ms = now;
+        cache.agy_attention = None;
         out.state = "working".into();
         out.detail = running_now
             .values()
@@ -358,8 +394,7 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
                 if s.is_empty() { "执行中…".into() } else { s }
             })
             .unwrap_or_else(|| "执行中…".into());
-        out.updated_at = stamp.mtime_ms.max(now);
-        cache.agy_done_title = None;
+        out.updated_at = cache.agy_working_seen_ms;
     } else if cache.initialized {
         // 检查先前 running 的对话是否刚刚结束
         let mut finished: Option<String> = None;
@@ -368,26 +403,29 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
             break;
         }
         if let Some(title) = finished {
-            let ts = stamp.mtime_ms.max(now);
-            cache.agy_done_title = Some((title.clone(), ts));
-            if ts > *cache.dismissed.get("antigravity").unwrap_or(&0) {
+            let detail = if title.trim().is_empty() {
+                "已完成".into()
+            } else {
+                format!("已完成 · {}", short_label(&title, 8))
+            };
+            let attn = CachedAttention {
+                detail: detail.clone(),
+                at: now,
+                is_wait: false,
+            };
+            if attn.is_alive(now, dismissed_at) {
                 out.state = "attention".into();
-                out.detail = if title.trim().is_empty() {
-                    "已完成".into()
-                } else {
-                    format!("已完成 · {}", short_label(&title, 8))
-                };
-                out.updated_at = ts;
+                out.detail = detail;
+                out.updated_at = now;
             }
-        } else if let Some((title, ts)) = &cache.agy_done_title {
-            if *ts > *cache.dismissed.get("antigravity").unwrap_or(&0) {
+            cache.agy_attention = Some(attn);
+        } else if let Some(attn) = &cache.agy_attention {
+            if attn.is_alive(now, dismissed_at) {
                 out.state = "attention".into();
-                out.detail = if title.trim().is_empty() {
-                    "待处理".into()
-                } else {
-                    format!("已完成 · {}", short_label(title, 8))
-                };
-                out.updated_at = *ts;
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
+            } else {
+                cache.agy_attention = None;
             }
         }
     }
@@ -413,28 +451,34 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
         return out;
     }
 
+    let dismissed_at = *cache.dismissed.get("workbuddy").unwrap_or(&0);
     let stamp = max_stamp(&[db.clone(), wal]).unwrap_or_default();
     if stamp == cache.wb_stamp && cache.initialized {
-        if let Some((detail, ts)) = &cache.wb_done_detail {
-            if *ts > *cache.dismissed.get("workbuddy").unwrap_or(&0) {
+        if let Some(attn) = &cache.wb_attention {
+            if attn.is_alive(now, dismissed_at) {
                 out.state = "attention".into();
-                out.detail = detail.clone();
-                out.updated_at = *ts;
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
                 return out;
             }
+            cache.wb_attention = None;
         }
         if cache.prev_state.get("workbuddy").map(|s| s == "working").unwrap_or(false) {
-            out.state = "working".into();
-            out.detail = cache
-                .wb_running_ids
-                .values()
-                .next()
-                .map(|t| {
-                    let s = short_label(t, 10);
-                    if s.is_empty() { "处理中…".into() } else { s }
-                })
-                .unwrap_or_else(|| "处理中…".into());
-            out.updated_at = stamp.mtime_ms;
+            if now.saturating_sub(cache.wb_working_seen_ms) <= WORKING_STALE_MS {
+                out.state = "working".into();
+                out.detail = cache
+                    .wb_running_ids
+                    .values()
+                    .next()
+                    .map(|t| {
+                        let s = short_label(t, 10);
+                        if s.is_empty() { "处理中…".into() } else { s }
+                    })
+                    .unwrap_or_else(|| "处理中…".into());
+                out.updated_at = cache.wb_working_seen_ms;
+            } else {
+                cache.wb_running_ids.clear();
+            }
         }
         return out;
     }
@@ -452,7 +496,7 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
 
     let mut running_now: HashMap<String, String> = HashMap::new();
     let mut new_unread: HashMap<String, i64> = HashMap::new();
-    let mut attention_candidate: Option<(String, u64)> = None;
+    let mut attention_candidate: Option<(String, u64, bool)> = None;
 
     if let Ok(rows) = stmt.query_map([], |row| {
         let id: String = row.get(0)?;
@@ -463,7 +507,7 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
         Ok((id, title, status, unread, updated))
     }) {
         for item in rows.flatten() {
-            let (id, title, status, unread, updated) = item;
+            let (id, title, status, unread, _updated) = item;
             let low = status.to_lowercase();
             new_unread.insert(id.clone(), unread);
             if low.contains("wait") || low.contains("approv") || low.contains("input") || low.contains("interrupt") {
@@ -473,7 +517,7 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
                     } else {
                         format!("待确认 · {}", short_label(&title, 8))
                     };
-                    attention_candidate = Some((msg, updated.max(now)));
+                    attention_candidate = Some((msg, now, true));
                 }
             } else if low.contains("run") || low.contains("stream") || low.contains("work") || low.contains("progress") {
                 running_now.insert(id, title);
@@ -486,7 +530,7 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
                     } else {
                         format!("已完成 · {}", short_label(&title, 8))
                     };
-                    attention_candidate = Some((msg, updated.max(now)));
+                    attention_candidate = Some((msg, now, false));
                 }
             }
         }
@@ -496,6 +540,8 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
     cache.wb_unread_counts = new_unread;
 
     if !running_now.is_empty() {
+        cache.wb_working_seen_ms = now;
+        cache.wb_attention = None;
         out.state = "working".into();
         out.detail = running_now
             .values()
@@ -505,20 +551,26 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
                 if s.is_empty() { "处理中…".into() } else { s }
             })
             .unwrap_or_else(|| "处理中…".into());
-        out.updated_at = stamp.mtime_ms.max(now);
-        cache.wb_done_detail = None;
-    } else if let Some((msg, ts)) = attention_candidate {
-        cache.wb_done_detail = Some((msg.clone(), ts));
-        if ts > *cache.dismissed.get("workbuddy").unwrap_or(&0) {
+        out.updated_at = cache.wb_working_seen_ms;
+    } else if let Some((msg, ts, is_wait)) = attention_candidate {
+        let attn = CachedAttention {
+            detail: msg.clone(),
+            at: ts,
+            is_wait,
+        };
+        if attn.is_alive(now, dismissed_at) {
             out.state = "attention".into();
             out.detail = msg;
             out.updated_at = ts;
         }
-    } else if let Some((msg, ts)) = &cache.wb_done_detail {
-        if *ts > *cache.dismissed.get("workbuddy").unwrap_or(&0) {
+        cache.wb_attention = Some(attn);
+    } else if let Some(attn) = &cache.wb_attention {
+        if attn.is_alive(now, dismissed_at) {
             out.state = "attention".into();
-            out.detail = msg.clone();
-            out.updated_at = *ts;
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+        } else {
+            cache.wb_attention = None;
         }
     }
 
@@ -613,11 +665,8 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
 
         if recently_modified && (is_working_tail || is_tool_wait) && !is_end_turn {
             cache.cc_was_working = true;
-            cache.cc_detail = if is_tool_wait && !recently_modified {
-                "待确认".into()
-            } else {
-                "执行中…".into()
-            };
+            cache.cc_attention_at = 0;
+            cache.cc_detail = "执行中…".into();
         } else if prev_init && (is_end_turn || cache.cc_was_working) {
             cache.cc_was_working = false;
             cache.cc_attention_at = now;
@@ -633,10 +682,19 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         out.state = "working".into();
         out.detail = if cache.cc_detail.is_empty() { "执行中…".into() } else { cache.cc_detail.clone() };
         out.updated_at = cache.cc_stamp.mtime_ms;
-    } else if cache.cc_attention_at > *cache.dismissed.get("claude").unwrap_or(&0) {
-        out.state = "attention".into();
-        out.detail = if cache.cc_detail.is_empty() { "已回复".into() } else { cache.cc_detail.clone() };
-        out.updated_at = cache.cc_attention_at;
+    } else if cache.cc_attention_at > 0 {
+        let ttl = if cache.cc_detail == "待确认" {
+            ATTENTION_WAIT_TTL_MS
+        } else {
+            ATTENTION_DONE_TTL_MS
+        };
+        if now.saturating_sub(cache.cc_attention_at) > ttl {
+            cache.cc_attention_at = 0;
+        } else if cache.cc_attention_at > *cache.dismissed.get("claude").unwrap_or(&0) {
+            out.state = "attention".into();
+            out.detail = if cache.cc_detail.is_empty() { "已回复".into() } else { cache.cc_detail.clone() };
+            out.updated_at = cache.cc_attention_at;
+        }
     }
 
     out
@@ -723,6 +781,7 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
                 }
                 if recently && working && !completed {
                     cache.codex_was_working = true;
+                    cache.codex_attention_at = 0;
                     cache.codex_detail = "运行中…".into();
                 } else if prev_init && (completed || cache.codex_was_working) {
                     cache.codex_was_working = false;
@@ -740,11 +799,15 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
     if cache.codex_was_working {
         out.state = "working".into();
         out.detail = "运行中…".into();
-        out.updated_at = cache.codex_stamp.mtime_ms.max(now);
-    } else if cache.codex_attention_at > *cache.dismissed.get("codex").unwrap_or(&0) {
-        out.state = "attention".into();
-        out.detail = if cache.codex_detail.is_empty() { "有新回复".into() } else { cache.codex_detail.clone() };
-        out.updated_at = cache.codex_attention_at;
+        out.updated_at = cache.codex_stamp.mtime_ms;
+    } else if cache.codex_attention_at > 0 {
+        if now.saturating_sub(cache.codex_attention_at) > ATTENTION_DONE_TTL_MS {
+            cache.codex_attention_at = 0;
+        } else if cache.codex_attention_at > *cache.dismissed.get("codex").unwrap_or(&0) {
+            out.state = "attention".into();
+            out.detail = if cache.codex_detail.is_empty() { "有新回复".into() } else { cache.codex_detail.clone() };
+            out.updated_at = cache.codex_attention_at;
+        }
     }
 
     out
@@ -803,6 +866,7 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
         cache.trae_stamp = stamp;
         cache.trae_last_change_ms = now;
         cache.trae_was_working = true;
+        cache.trae_attention_at = 0;
     }
 
     if cache.trae_was_working {
@@ -816,10 +880,14 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
         }
     }
 
-    if out.state != "working" && cache.trae_attention_at > *cache.dismissed.get("trae").unwrap_or(&0) {
-        out.state = "attention".into();
-        out.detail = "已完成".into();
-        out.updated_at = cache.trae_attention_at;
+    if out.state != "working" && cache.trae_attention_at > 0 {
+        if now.saturating_sub(cache.trae_attention_at) > ATTENTION_DONE_TTL_MS {
+            cache.trae_attention_at = 0;
+        } else if cache.trae_attention_at > *cache.dismissed.get("trae").unwrap_or(&0) {
+            out.state = "attention".into();
+            out.detail = "已完成".into();
+            out.updated_at = cache.trae_attention_at;
+        }
     }
 
     out
@@ -839,8 +907,14 @@ fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<
         }
     }
     for entry in &cache.custom_entries {
-        let ts = if entry.updated_at > 0 { entry.updated_at } else { stamp.mtime_ms.max(now) };
-        if entry.state == "attention" && ts <= *cache.dismissed.get(&entry.id).unwrap_or(&0) {
+        let ts = if entry.updated_at > 0 { entry.updated_at } else { stamp.mtime_ms };
+        if entry.state == "attention"
+            && (ts <= *cache.dismissed.get(&entry.id).unwrap_or(&0)
+                || (ts > 0 && now.saturating_sub(ts) > ATTENTION_DONE_TTL_MS))
+        {
+            continue;
+        }
+        if entry.state == "working" && ts > 0 && now.saturating_sub(ts) > WORKING_STALE_MS {
             continue;
         }
         if let Some(target) = list.iter_mut().find(|s| s.id == entry.id) {
@@ -975,9 +1049,9 @@ pub fn dismiss_ai_tool(
     if let Ok(mut cache) = state.cache.lock() {
         cache.dismissed.insert(id.clone(), now);
         if id == "antigravity" {
-            cache.agy_done_title = None;
+            cache.agy_attention = None;
         } else if id == "workbuddy" {
-            cache.wb_done_detail = None;
+            cache.wb_attention = None;
         } else if id == "claude" {
             cache.cc_attention_at = 0;
         } else if id == "codex" {

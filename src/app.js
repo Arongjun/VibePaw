@@ -606,7 +606,7 @@ async function refreshWinPos() {
 function syncHitShape() {
   if (!T) return;
   const rects = [...(live?.hit?.rects ?? [])];
-  if (aiBar && !aiBar.hidden) {
+  if (aiBar && !aiBar.hidden && aiPillMap.size > 0) {
     const r = aiBar.getBoundingClientRect();
     const ui = S.uiScale || 1;
     const ox = S.offX || 0;
@@ -629,9 +629,44 @@ function syncHitShape() {
 
 /* ---------------- AI 对话进度胶囊 & 菜单联动 ---------------- */
 const prevAiStates = new Map();
+const aiPillMap = new Map();
+const AI_PILL_ENTER_MS = 340;
+const AI_PILL_LEAVE_MS = 430;
+let aiBarHovered = false;
 
-function aiBarSignature(list) {
-  return list.map((s) => `${s.id}:${s.state}:${s.detail}`).join("|");
+if (aiBar) {
+  aiBar.addEventListener("mouseenter", () => {
+    aiBarHovered = true;
+  });
+  aiBar.addEventListener("mouseleave", () => {
+    aiBarHovered = false;
+    renderAiBar();
+  });
+}
+
+function startPillLeave(id, entry) {
+  if (!entry || entry.leaveTimer) return;
+  if (entry.enterTimer) {
+    clearTimeout(entry.enterTimer);
+    entry.enterTimer = 0;
+  }
+  entry.el.classList.remove("entering");
+  entry.el.classList.add("leaving");
+  entry.leaveTimer = setTimeout(() => {
+    entry.leaveTimer = 0;
+    entry.el.remove();
+    aiPillMap.delete(id);
+    if (aiPillMap.size === 0 && aiBar) {
+      aiBar.hidden = true;
+    }
+    syncHitShape();
+  }, AI_PILL_LEAVE_MS);
+}
+
+function triggerLocalDismiss(id) {
+  const entry = aiPillMap.get(id);
+  if (entry) startPillLeave(id, entry);
+  if (T) invoke("dismiss_ai_tool", { id }).catch(() => {});
 }
 
 function setAiMonitorEnabled(next) {
@@ -662,59 +697,114 @@ function applyAiStatuses(list) {
   updateMenuState();
 }
 
-function renderAiBar() {
+function renderAiBar(forceImmediateLeaveIds = null) {
   if (!aiBar) return;
   const active = S.aiEnabled
     ? S.aiStatuses.filter((s) => s.state === "working" || s.state === "attention")
     : [];
-  if (!active.length) {
-    aiBar.hidden = true;
-    aiBar.innerHTML = "";
-    aiBar.dataset.sig = "";
-    return;
+  const activeMap = new Map(active.map((s) => [s.id, s]));
+  let layoutChanged = false;
+
+  if (active.length > 0) {
+    aiBar.hidden = false;
   }
-  const sig = aiBarSignature(active);
-  if (aiBar.dataset.sig === sig && !aiBar.hidden) return;
-  aiBar.dataset.sig = sig;
-  aiBar.hidden = false;
-  aiBar.replaceChildren(
-    ...active.map((s) => {
-      const pill = document.createElement("div");
-      pill.className = `ai-pill ${s.state}`;
-      pill.title = `点击切回 ${s.name}`;
 
-      const dot = document.createElement("i");
-      dot.className = "ai-dot";
-
-      const name = document.createElement("span");
-      name.className = "ai-name";
-      name.textContent = s.name;
-
-      const detail = document.createElement("span");
-      detail.className = "ai-detail";
-      detail.textContent = s.detail || (s.state === "attention" ? "待处理" : "运行中…");
-
-      pill.append(dot, name, detail);
-
-      if (s.state === "attention") {
-        const close = document.createElement("button");
-        close.type = "button";
-        close.className = "ai-close";
-        close.textContent = "×";
-        close.title = "标记已处理";
-        close.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          if (T) invoke("dismiss_ai_tool", { id: s.id }).catch(() => {});
-        });
-        pill.append(close);
+  for (const s of active) {
+    const detailText = s.detail || (s.state === "attention" ? "待处理" : "运行中…");
+    let entry = aiPillMap.get(s.id);
+    if (entry) {
+      if (entry.leaveTimer) {
+        clearTimeout(entry.leaveTimer);
+        entry.leaveTimer = 0;
+        entry.el.classList.remove("leaving");
+        layoutChanged = true;
       }
+      entry.el.classList.toggle("working", s.state === "working");
+      entry.el.classList.toggle("attention", s.state === "attention");
+      entry.el.title = `点击切回 ${s.name}`;
+      if (entry.nameEl.textContent !== s.name) {
+        entry.nameEl.textContent = s.name;
+        layoutChanged = true;
+      }
+      if (entry.detailEl.textContent !== detailText) {
+        entry.detailEl.textContent = detailText;
+        layoutChanged = true;
+      }
+      const hideClose = s.state !== "attention";
+      if (entry.closeEl.hidden !== hideClose) {
+        entry.closeEl.hidden = hideClose;
+      }
+      continue;
+    }
 
-      pill.addEventListener("click", () => {
-        if (T) invoke("focus_ai_tool", { id: s.id }).catch(() => {});
-      });
-      return pill;
-    }),
-  );
+    const pill = document.createElement("div");
+    pill.className = `ai-pill ${s.state} entering`;
+    pill.dataset.toolId = s.id;
+    pill.title = `点击切回 ${s.name}`;
+
+    const dot = document.createElement("i");
+    dot.className = "ai-dot";
+
+    const name = document.createElement("span");
+    name.className = "ai-name";
+    name.textContent = s.name;
+
+    const sep = document.createElement("span");
+    sep.className = "ai-sep";
+
+    const detail = document.createElement("span");
+    detail.className = "ai-detail";
+    detail.textContent = detailText;
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "ai-close";
+    close.textContent = "×";
+    close.title = "标记已处理";
+    close.hidden = s.state !== "attention";
+    close.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      triggerLocalDismiss(s.id);
+    });
+
+    pill.append(dot, name, sep, detail, close);
+    pill.addEventListener("click", () => {
+      if (pill.classList.contains("attention")) {
+        triggerLocalDismiss(s.id);
+      }
+      if (T) invoke("focus_ai_tool", { id: s.id }).catch(() => {});
+    });
+
+    entry = {
+      el: pill,
+      nameEl: name,
+      detailEl: detail,
+      closeEl: close,
+      enterTimer: 0,
+      leaveTimer: 0,
+    };
+    entry.enterTimer = setTimeout(() => {
+      entry.enterTimer = 0;
+      pill.classList.remove("entering");
+    }, AI_PILL_ENTER_MS);
+
+    aiBar.append(pill);
+    aiPillMap.set(s.id, entry);
+    layoutChanged = true;
+  }
+
+  for (const [id, entry] of aiPillMap.entries()) {
+    if (activeMap.has(id)) continue;
+    const bypassHover = !S.aiEnabled || (forceImmediateLeaveIds && forceImmediateLeaveIds.has(id));
+    if (aiBarHovered && !bypassHover) continue;
+    startPillLeave(id, entry);
+  }
+
+  if (aiPillMap.size === 0) {
+    aiBar.hidden = true;
+  } else if (layoutChanged) {
+    requestAnimationFrame(() => syncHitShape());
+  }
 }
 
 function renderAiMenuList() {
