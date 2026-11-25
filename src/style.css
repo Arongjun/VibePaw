@@ -45,13 +45,17 @@ html, body {
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
-  max-width: calc(100% - 14px);
+  max-width: calc(100% - 16px);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 5px;
   z-index: 18;
   pointer-events: none;
+  transition: top .25s ease;
+}
+.ai-bar[data-design="dimo"] {
+  top: clamp(20px, 12%, 60px);
 }
 .ai-bar[hidden] { display: none !important; }
 
@@ -66,49 +70,47 @@ html, body {
   align-items: center;
   gap: 5.5px;
   pointer-events: auto;
-  background: linear-gradient(180deg, rgba(26, 33, 48, 0.80) 0%, rgba(16, 21, 32, 0.87) 100%);
+  background: linear-gradient(180deg, rgba(22, 28, 42, 0.86) 0%, rgba(14, 19, 30, 0.91) 100%);
   box-shadow:
-    0 6px 20px rgba(8, 12, 24, 0.28),
-    0 1px 3px rgba(8, 12, 24, 0.16),
-    0 0 0 0.5px rgba(255, 255, 255, 0.22) inset,
-    0 1px 0 rgba(255, 255, 255, 0.18) inset;
-  backdrop-filter: blur(20px) saturate(1.75);
-  -webkit-backdrop-filter: blur(20px) saturate(1.75);
+    0 5px 16px rgba(8, 12, 24, 0.26),
+    0 1px 2px rgba(8, 12, 24, 0.14),
+    0 0 0 0.5px rgba(255, 255, 255, 0.20) inset,
+    0 1px 0 rgba(255, 255, 255, 0.16) inset;
+  backdrop-filter: blur(10px) saturate(1.35);
+  -webkit-backdrop-filter: blur(10px) saturate(1.35);
   font-size: 11px;
   line-height: 1;
   color: #f8fafc;
   cursor: pointer;
-  will-change: transform, opacity;
   transition:
     transform .22s cubic-bezier(.22, 1, .36, 1),
-    background .28s ease,
-    box-shadow .28s ease,
-    padding .2s ease;
+    background .25s ease,
+    box-shadow .25s ease;
 }
 .ai-pill:hover {
   transform: translateY(-1px);
-  background: linear-gradient(180deg, rgba(32, 41, 60, 0.88) 0%, rgba(20, 26, 40, 0.93) 100%);
+  background: linear-gradient(180deg, rgba(28, 36, 54, 0.92) 0%, rgba(18, 24, 38, 0.96) 100%);
   box-shadow:
-    0 8px 24px rgba(8, 12, 24, 0.36),
-    0 1px 4px rgba(8, 12, 24, 0.2),
-    0 0 0 0.5px rgba(255, 255, 255, 0.30) inset,
-    0 1px 0 rgba(255, 255, 255, 0.24) inset;
+    0 7px 20px rgba(8, 12, 24, 0.34),
+    0 1px 3px rgba(8, 12, 24, 0.18),
+    0 0 0 0.5px rgba(255, 255, 255, 0.28) inset,
+    0 1px 0 rgba(255, 255, 255, 0.22) inset;
 }
 .ai-pill.attention {
-  background: linear-gradient(180deg, rgba(46, 31, 24, 0.84) 0%, rgba(28, 19, 16, 0.90) 100%);
+  background: linear-gradient(180deg, rgba(42, 28, 22, 0.88) 0%, rgba(26, 18, 15, 0.93) 100%);
   box-shadow:
-    0 6px 22px rgba(20, 12, 8, 0.30),
-    0 0 14px rgba(251, 146, 60, 0.18),
-    0 0 0 0.5px rgba(253, 186, 116, 0.36) inset,
-    0 1px 0 rgba(255, 224, 185, 0.22) inset;
+    0 5px 18px rgba(20, 12, 8, 0.28),
+    0 0 12px rgba(251, 146, 60, 0.16),
+    0 0 0 0.5px rgba(253, 186, 116, 0.34) inset,
+    0 1px 0 rgba(255, 224, 185, 0.20) inset;
 }
 .ai-pill.attention:hover {
-  background: linear-gradient(180deg, rgba(56, 36, 26, 0.90) 0%, rgba(34, 22, 18, 0.95) 100%);
+  background: linear-gradient(180deg, rgba(52, 34, 25, 0.93) 0%, rgba(32, 21, 17, 0.97) 100%);
   box-shadow:
-    0 8px 26px rgba(20, 12, 8, 0.38),
-    0 0 18px rgba(251, 146, 60, 0.26),
-    0 0 0 0.5px rgba(253, 186, 116, 0.48) inset,
-    0 1px 0 rgba(255, 224, 185, 0.28) inset;
+    0 7px 22px rgba(20, 12, 8, 0.36),
+    0 0 16px rgba(251, 146, 60, 0.24),
+    0 0 0 0.5px rgba(253, 186, 116, 0.46) inset,
+    0 1px 0 rgba(255, 224, 185, 0.26) inset;
 }
 .ai-pill.working::before {
   content: "";
@@ -117,22 +119,25 @@ html, body {
   background: linear-gradient(
     105deg,
     transparent 20%,
-    rgba(125, 211, 252, 0.16) 50%,
+    rgba(125, 211, 252, 0.14) 50%,
     transparent 80%
   );
   transform: translateX(-140%);
-  animation: ai-shimmer 2.6s ease-in-out infinite;
+  animation: ai-shimmer 3.4s ease-in-out infinite;
   pointer-events: none;
 }
 .ai-pill.entering {
+  will-change: transform, opacity;
   animation: ai-pill-in .32s cubic-bezier(.22, 1, .36, 1) both;
 }
 .ai-pill.leaving {
+  will-change: transform, opacity;
   pointer-events: none;
   animation: ai-pill-out .42s cubic-bezier(.4, 0, .2, 1) forwards;
 }
 
 .ai-dot {
+  position: relative;
   width: 6.5px;
   height: 6.5px;
   border-radius: 50%;
@@ -144,13 +149,19 @@ html, body {
 }
 .ai-pill.working .ai-dot {
   background: #38bdf8;
-  box-shadow: 0 0 7px rgba(56, 189, 248, 0.65);
-  animation: ai-pulse 1.5s ease-in-out infinite;
+  animation: ai-pulse 1.6s ease-in-out infinite;
 }
 .ai-pill.attention .ai-dot {
   background: #fb923c;
-  box-shadow: 0 0 8px rgba(251, 146, 60, 0.72);
-  animation: ai-attn 1.8s ease-in-out infinite;
+}
+.ai-pill.attention .ai-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: rgba(251, 146, 60, 0.72);
+  pointer-events: none;
+  animation: ai-attn-ring 1.9s ease-out infinite;
 }
 .ai-pill .ai-name {
   font-weight: 600;
@@ -158,6 +169,7 @@ html, body {
   letter-spacing: 0.01em;
   color: #f8fafc;
   white-space: nowrap;
+  flex: 0 0 auto;
 }
 .ai-pill .ai-sep {
   width: 2.5px;
@@ -176,9 +188,30 @@ html, body {
   white-space: nowrap;
 }
 .ai-pill .ai-detail {
-  color: rgba(186, 224, 255, 0.90);
+  position: relative;
+  color: rgba(186, 224, 255, 0.92);
   font-size: 10.5px;
-  max-width: 116px;
+  max-width: clamp(104px, 52vw, 228px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-pill .ai-detail-track {
+  display: inline-block;
+  white-space: nowrap;
+}
+.ai-pill .ai-detail.scrolling {
+  text-overflow: clip;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 7px, #000 calc(100% - 7px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 7px, #000 calc(100% - 7px), transparent 100%);
+}
+.ai-pill .ai-detail.scrolling .ai-detail-track {
+  padding: 0 4px;
+  will-change: transform;
+  animation: ai-marquee var(--ai-scroll-dur, 7s) ease-in-out infinite alternate;
+}
+.ai-pill:hover .ai-detail.scrolling .ai-detail-track {
+  animation-play-state: paused;
 }
 .ai-pill.attention .ai-detail {
   color: #fed7aa;
@@ -224,30 +257,30 @@ html, body {
 }
 
 @keyframes ai-shimmer {
-  0%, 15% { transform: translateX(-140%); }
-  75%, 100% { transform: translateX(140%); }
+  0%, 18% { transform: translateX(-140%); }
+  78%, 100% { transform: translateX(140%); }
+}
+@keyframes ai-marquee {
+  0%, 18% { transform: translateX(0); }
+  82%, 100% { transform: translateX(var(--ai-scroll-x, 0px)); }
 }
 @keyframes ai-pill-in {
   0% {
     opacity: 0;
-    filter: blur(2px);
     transform: translateY(-6px) scale(0.92);
   }
   100% {
     opacity: 1;
-    filter: blur(0);
     transform: translateY(0) scale(1);
   }
 }
 @keyframes ai-pill-out {
   0% {
     opacity: 1;
-    filter: blur(0);
     transform: translateY(0) scale(1);
   }
   100% {
     opacity: 0;
-    filter: blur(2px);
     transform: translateY(-6px) scale(0.93);
   }
 }
@@ -255,9 +288,17 @@ html, body {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.76); }
 }
-@keyframes ai-attn {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(251, 146, 60, 0.58); }
-  65% { box-shadow: 0 0 0 5px rgba(251, 146, 60, 0); }
+@keyframes ai-attn-ring {
+  0% { opacity: 0.65; transform: scale(1); }
+  75%, 100% { opacity: 0; transform: scale(2.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-pill.working::before,
+  .ai-pill.working .ai-dot,
+  .ai-pill.attention .ai-dot::after,
+  .ai-pill .ai-detail.scrolling .ai-detail-track {
+    animation: none !important;
+  }
 }
 
 /* ---------- 提示条 ---------- */

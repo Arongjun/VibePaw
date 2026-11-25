@@ -351,6 +351,8 @@ listen("pet-command", (e) => {
   } else if (cmd === "toggle:privacy") {
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
+    renderAiBar();
+    renderAiMenuList();
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (cmd === "toggle:lock") {
@@ -697,6 +699,36 @@ function applyAiStatuses(list) {
   updateMenuState();
 }
 
+function formatAiDetail(s) {
+  if (S.privacy) return s.state === "attention" ? "待处理" : "运行中…";
+  return s.detail || (s.state === "attention" ? "待处理" : "运行中…");
+}
+
+function syncPillMarquee(entry) {
+  if (!entry?.detailWrap || !entry?.detailTrack) return;
+  const wrap = entry.detailWrap;
+  const track = entry.detailTrack;
+  wrap.classList.remove("scrolling");
+  track.style.removeProperty("--ai-scroll-x");
+  track.style.removeProperty("--ai-scroll-dur");
+  const overflow = Math.ceil(track.scrollWidth - wrap.clientWidth);
+  if (overflow > 2) {
+    track.style.setProperty("--ai-scroll-x", `-${overflow + 6}px`);
+    track.style.setProperty("--ai-scroll-dur", `${clampNum(4.6 + overflow / 28, 5.5, 13).toFixed(2)}s`);
+    wrap.classList.add("scrolling");
+  }
+}
+
+let aiResizeTimer = 0;
+window.addEventListener("resize", () => {
+  if (!aiPillMap.size) return;
+  clearTimeout(aiResizeTimer);
+  aiResizeTimer = setTimeout(() => {
+    for (const entry of aiPillMap.values()) syncPillMarquee(entry);
+    syncHitShape();
+  }, 120);
+});
+
 function renderAiBar(forceImmediateLeaveIds = null) {
   if (!aiBar) return;
   const active = S.aiEnabled
@@ -704,13 +736,15 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     : [];
   const activeMap = new Map(active.map((s) => [s.id, s]));
   let layoutChanged = false;
+  const marqueeQueue = [];
 
   if (active.length > 0) {
     aiBar.hidden = false;
   }
 
   for (const s of active) {
-    const detailText = s.detail || (s.state === "attention" ? "待处理" : "运行中…");
+    const detailText = formatAiDetail(s);
+    const pillTitle = S.privacy ? `点击切回 ${s.name}` : `${s.name} · ${detailText}\n点击切回 ${s.name}`;
     let entry = aiPillMap.get(s.id);
     if (entry) {
       if (entry.leaveTimer) {
@@ -721,13 +755,14 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       }
       entry.el.classList.toggle("working", s.state === "working");
       entry.el.classList.toggle("attention", s.state === "attention");
-      entry.el.title = `点击切回 ${s.name}`;
+      entry.el.title = pillTitle;
       if (entry.nameEl.textContent !== s.name) {
         entry.nameEl.textContent = s.name;
         layoutChanged = true;
       }
-      if (entry.detailEl.textContent !== detailText) {
-        entry.detailEl.textContent = detailText;
+      if (entry.detailTrack.textContent !== detailText) {
+        entry.detailTrack.textContent = detailText;
+        marqueeQueue.push(entry);
         layoutChanged = true;
       }
       const hideClose = s.state !== "attention";
@@ -740,7 +775,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     const pill = document.createElement("div");
     pill.className = `ai-pill ${s.state} entering`;
     pill.dataset.toolId = s.id;
-    pill.title = `点击切回 ${s.name}`;
+    pill.title = pillTitle;
 
     const dot = document.createElement("i");
     dot.className = "ai-dot";
@@ -754,7 +789,10 @@ function renderAiBar(forceImmediateLeaveIds = null) {
 
     const detail = document.createElement("span");
     detail.className = "ai-detail";
-    detail.textContent = detailText;
+    const detailTrack = document.createElement("span");
+    detailTrack.className = "ai-detail-track";
+    detailTrack.textContent = detailText;
+    detail.append(detailTrack);
 
     const close = document.createElement("button");
     close.type = "button";
@@ -778,7 +816,8 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     entry = {
       el: pill,
       nameEl: name,
-      detailEl: detail,
+      detailWrap: detail,
+      detailTrack,
       closeEl: close,
       enterTimer: 0,
       leaveTimer: 0,
@@ -790,6 +829,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
 
     aiBar.append(pill);
     aiPillMap.set(s.id, entry);
+    marqueeQueue.push(entry);
     layoutChanged = true;
   }
 
@@ -802,8 +842,11 @@ function renderAiBar(forceImmediateLeaveIds = null) {
 
   if (aiPillMap.size === 0) {
     aiBar.hidden = true;
-  } else if (layoutChanged) {
-    requestAnimationFrame(() => syncHitShape());
+  } else if (layoutChanged || marqueeQueue.length) {
+    requestAnimationFrame(() => {
+      for (const entry of marqueeQueue) syncPillMarquee(entry);
+      if (layoutChanged) syncHitShape();
+    });
   }
 }
 
@@ -834,7 +877,7 @@ function renderAiMenuList() {
       nm.textContent = s.name;
       const dt = document.createElement("span");
       dt.className = "ai-detail";
-      dt.textContent = s.detail || (s.state === "attention" ? "待处理" : "运行中");
+      dt.textContent = formatAiDetail(s);
       btn.append(dot, nm, dt);
       return btn;
     }),
@@ -898,6 +941,7 @@ function mountLive(id) {
   canvas3d.replaceWith(fresh);
   canvas3d = fresh;
   canvas3d.dataset.design = id || "";
+  if (aiBar) aiBar.dataset.design = id || "";
   if (id) {
     try {
       live = createLiveCat(canvas3d, id);
@@ -1155,6 +1199,8 @@ menuEl.addEventListener("click", async (e) => {
   else if (act === "privacy") {
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
+    renderAiBar();
+    renderAiMenuList();
   } else if (act === "ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (act === "lock") {

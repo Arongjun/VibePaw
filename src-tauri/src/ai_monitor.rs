@@ -214,6 +214,97 @@ fn short_label(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn clean_snippet(raw: &str, max_chars: usize) -> String {
+    let mut no_tags = String::with_capacity(raw.len().min(256));
+    let mut in_tag = false;
+    for ch in raw.chars() {
+        if ch == '<' {
+            in_tag = true;
+            continue;
+        }
+        if in_tag {
+            if ch == '>' {
+                in_tag = false;
+                if !no_tags.ends_with(' ') {
+                    no_tags.push(' ');
+                }
+            }
+            continue;
+        }
+        if matches!(ch, '\n' | '\r' | '\t') {
+            no_tags.push(' ');
+        } else {
+            no_tags.push(ch);
+        }
+        if no_tags.chars().count() > max_chars * 4 + 64 {
+            break;
+        }
+    }
+
+    let mut flat = String::with_capacity(max_chars * 4);
+    for tok in no_tags.split_whitespace() {
+        if tok.starts_with("http://") || tok.starts_with("https://") || tok.starts_with("file://") {
+            continue;
+        }
+        let cleaned = tok
+            .trim_matches(|c: char| matches!(c, '#' | '*' | '>' | '`' | '•'))
+            .trim_start_matches('-');
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !flat.is_empty() {
+            flat.push(' ');
+        }
+        flat.push_str(cleaned);
+        if flat.chars().count() >= max_chars + 4 {
+            break;
+        }
+    }
+    short_label(&flat, max_chars)
+}
+
+fn read_agy_transcript_snippet(base: &Path, conv_id: &str) -> Option<String> {
+    if conv_id.is_empty() {
+        return None;
+    }
+    let p = base
+        .join("brain")
+        .join(conv_id)
+        .join(".system_generated")
+        .join("logs")
+        .join("transcript.jsonl");
+    let tail = read_tail(&p, 12 * 1024)?;
+    let mut fallback_user: Option<String> = None;
+    for line in tail.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+            continue;
+        };
+        let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+        if ty == "PLANNER_RESPONSE" {
+            for key in ["response", "content", "text"] {
+                if let Some(raw) = v.get(key).and_then(|x| x.as_str()) {
+                    let s = clean_snippet(raw, 46);
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        } else if ty == "USER_INPUT" && fallback_user.is_none() {
+            if let Some(raw) = v.get("content").and_then(|x| x.as_str()) {
+                let s = clean_snippet(raw, 46);
+                if !s.is_empty() {
+                    fallback_user = Some(s);
+                }
+            }
+        }
+    }
+    fallback_user
+}
+
 fn read_tail(p: &Path, max_bytes: u64) -> Option<String> {
     let mut f = File::open(p).ok()?;
     let len = f.metadata().ok()?.len();
@@ -315,8 +406,8 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
                         .values()
                         .next()
                         .map(|t| {
-                            let s = short_label(t, 10);
-                            if s.is_empty() { "执行中…".into() } else { s }
+                            let s = short_label(t, 44);
+                            if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
                         })
                         .unwrap_or_else(|| "执行中…".into());
                     out.updated_at = cache.agy_working_seen_ms;
@@ -332,7 +423,7 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         return out;
     };
     let mut stmt = match conn.prepare(
-        "SELECT conversation_id, title, status, not_fully_idle \
+        "SELECT conversation_id, title, preview, status, not_fully_idle \
          FROM conversation_summaries \
          ORDER BY last_modified_time DESC LIMIT 6",
     ) {
@@ -341,35 +432,48 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     };
 
     let mut running_now: HashMap<String, String> = HashMap::new();
-    let mut waiting_title: Option<String> = None;
+    let mut waiting_item: Option<(String, String, String)> = None;
 
     if let Ok(rows) = stmt.query_map([], |row| {
         let id: String = row.get(0)?;
         let title: String = row.get(1)?;
-        let status: String = row.get(2)?;
-        let nfi: i64 = row.get(3).unwrap_or(0);
-        Ok((id, title, status, nfi))
+        let preview: String = row.get(2).unwrap_or_default();
+        let status: String = row.get(3)?;
+        let nfi: i64 = row.get(4).unwrap_or(0);
+        Ok((id, title, preview, status, nfi))
     }) {
         for item in rows.flatten() {
-            let (id, title, status, nfi) = item;
+            let (id, title, preview, status, nfi) = item;
             let up = status.to_uppercase();
             if up.contains("WAIT") || up.contains("APPROV") || up.contains("PENDING") || up.contains("ASK") {
-                if waiting_title.is_none() {
-                    waiting_title = Some(title);
+                if waiting_item.is_none() {
+                    waiting_item = Some((id, title, preview));
                 }
             } else if up.contains("RUNNING") || nfi != 0 {
-                running_now.insert(id, title);
+                let msg = read_agy_transcript_snippet(&base, &id)
+                    .or_else(|| {
+                        let p = clean_snippet(&preview, 44);
+                        if p.is_empty() { None } else { Some(p) }
+                    })
+                    .unwrap_or_else(|| clean_snippet(&title, 44));
+                running_now.insert(id, msg);
             }
         }
     }
 
     cache.agy_stamp = stamp;
 
-    if let Some(wt) = waiting_title {
-        let detail = if wt.trim().is_empty() {
+    if let Some((wid, wt, wp)) = waiting_item {
+        let snippet = read_agy_transcript_snippet(&base, &wid)
+            .or_else(|| {
+                let p = clean_snippet(&wp, 44);
+                if p.is_empty() { None } else { Some(p) }
+            })
+            .unwrap_or_else(|| clean_snippet(&wt, 44));
+        let detail = if snippet.is_empty() {
             "等你确认".into()
         } else {
-            format!("待确认 · {}", short_label(&wt, 8))
+            format!("待确认 · {snippet}")
         };
         let attn = CachedAttention {
             detail: detail.clone(),
@@ -390,23 +494,25 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
             .values()
             .next()
             .map(|t| {
-                let s = short_label(t, 10);
-                if s.is_empty() { "执行中…".into() } else { s }
+                let s = short_label(t, 44);
+                if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
             })
             .unwrap_or_else(|| "执行中…".into());
         out.updated_at = cache.agy_working_seen_ms;
     } else if cache.initialized {
         // 检查先前 running 的对话是否刚刚结束
-        let mut finished: Option<String> = None;
-        for (_id, title) in &cache.agy_running_ids {
-            finished = Some(title.clone());
+        let mut finished: Option<(String, String)> = None;
+        for (id, title) in &cache.agy_running_ids {
+            finished = Some((id.clone(), title.clone()));
             break;
         }
-        if let Some(title) = finished {
-            let detail = if title.trim().is_empty() {
+        if let Some((fid, prev_msg)) = finished {
+            let snippet = read_agy_transcript_snippet(&base, &fid)
+                .unwrap_or_else(|| clean_snippet(&prev_msg, 44));
+            let detail = if snippet.is_empty() {
                 "已完成".into()
             } else {
-                format!("已完成 · {}", short_label(&title, 8))
+                format!("已完成 · {snippet}")
             };
             let attn = CachedAttention {
                 detail: detail.clone(),
@@ -471,8 +577,8 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
                     .values()
                     .next()
                     .map(|t| {
-                        let s = short_label(t, 10);
-                        if s.is_empty() { "处理中…".into() } else { s }
+                        let s = clean_snippet(t, 44);
+                        if s.is_empty() { "处理中…".into() } else { format!("处理中 · {s}") }
                     })
                     .unwrap_or_else(|| "处理中…".into());
                 out.updated_at = cache.wb_working_seen_ms;
@@ -512,11 +618,8 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
             new_unread.insert(id.clone(), unread);
             if low.contains("wait") || low.contains("approv") || low.contains("input") || low.contains("interrupt") {
                 if attention_candidate.is_none() {
-                    let msg = if title.trim().is_empty() {
-                        "待确认".into()
-                    } else {
-                        format!("待确认 · {}", short_label(&title, 8))
-                    };
+                    let s = clean_snippet(&title, 44);
+                    let msg = if s.is_empty() { "待确认".into() } else { format!("待确认 · {s}") };
                     attention_candidate = Some((msg, now, true));
                 }
             } else if low.contains("run") || low.contains("stream") || low.contains("work") || low.contains("progress") {
@@ -525,11 +628,8 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
                 let prev_unread = *cache.wb_unread_counts.get(&id).unwrap_or(&0);
                 let was_running = cache.wb_running_ids.contains_key(&id);
                 if (unread > prev_unread || was_running) && attention_candidate.is_none() {
-                    let msg = if title.trim().is_empty() {
-                        "已完成".into()
-                    } else {
-                        format!("已完成 · {}", short_label(&title, 8))
-                    };
+                    let s = clean_snippet(&title, 44);
+                    let msg = if s.is_empty() { "已完成".into() } else { format!("已完成 · {s}") };
                     attention_candidate = Some((msg, now, false));
                 }
             }
@@ -547,8 +647,8 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
             .values()
             .next()
             .map(|t| {
-                let s = short_label(t, 10);
-                if s.is_empty() { "处理中…".into() } else { s }
+                let s = clean_snippet(t, 44);
+                if s.is_empty() { "处理中…".into() } else { format!("处理中 · {s}") }
             })
             .unwrap_or_else(|| "处理中…".into());
         out.updated_at = cache.wb_working_seen_ms;
@@ -636,29 +736,50 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         let mut is_end_turn = false;
         let mut is_tool_wait = false;
         let mut is_working_tail = false;
+        let mut msg_snippet: Option<String> = None;
 
-        for line in tail.lines().rev().take(8) {
+        for line in tail.lines().rev().take(12) {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
             }
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                 let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+                if msg_snippet.is_none() && ty == "assistant" {
+                    if let Some(arr) = v.pointer("/message/content").and_then(|x| x.as_array()) {
+                        for blk in arr.iter().rev() {
+                            if blk.get("type").and_then(|x| x.as_str()) == Some("text") {
+                                if let Some(txt) = blk.get("text").and_then(|x| x.as_str()) {
+                                    let s = clean_snippet(txt, 44);
+                                    if !s.is_empty() {
+                                        msg_snippet = Some(s);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if msg_snippet.is_none() && ty == "last-prompt" {
+                    if let Some(raw) = v.get("lastPrompt").and_then(|x| x.as_str()) {
+                        let s = clean_snippet(raw, 44);
+                        if !s.is_empty() {
+                            msg_snippet = Some(s);
+                        }
+                    }
+                }
                 if ty == "last-prompt" || ty == "cost-state" {
                     continue;
                 }
-                if let Some(sr) = v.pointer("/message/stop_reason").and_then(|x| x.as_str()) {
-                    if sr == "end_turn" {
-                        is_end_turn = true;
-                        break;
-                    } else if sr == "tool_use" {
-                        is_tool_wait = true;
-                        break;
+                if !is_end_turn && !is_tool_wait && !is_working_tail {
+                    if let Some(sr) = v.pointer("/message/stop_reason").and_then(|x| x.as_str()) {
+                        if sr == "end_turn" {
+                            is_end_turn = true;
+                        } else if sr == "tool_use" {
+                            is_tool_wait = true;
+                        }
+                    } else if ty == "api-request" || ty == "user" || ty == "api-request-blob" {
+                        is_working_tail = true;
                     }
-                }
-                if ty == "api-request" || ty == "user" || ty == "api-request-blob" {
-                    is_working_tail = true;
-                    break;
                 }
             }
         }
@@ -666,16 +787,27 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         if recently_modified && (is_working_tail || is_tool_wait) && !is_end_turn {
             cache.cc_was_working = true;
             cache.cc_attention_at = 0;
-            cache.cc_detail = "执行中…".into();
+            cache.cc_detail = match &msg_snippet {
+                Some(s) => format!("执行中 · {s}"),
+                None => "执行中…".into(),
+            };
         } else if prev_init && (is_end_turn || cache.cc_was_working) {
             cache.cc_was_working = false;
             cache.cc_attention_at = now;
-            cache.cc_detail = if is_tool_wait { "待确认".into() } else { "已回复".into() };
+            let prefix = if is_tool_wait { "待确认" } else { "已回复" };
+            cache.cc_detail = match &msg_snippet {
+                Some(s) => format!("{prefix} · {s}"),
+                None => prefix.into(),
+            };
         }
     } else if cache.cc_was_working && now.saturating_sub(cache.cc_stamp.mtime_ms) > ACTIVE_WRITE_WINDOW_SECS * 1000 {
         cache.cc_was_working = false;
         cache.cc_attention_at = now;
-        cache.cc_detail = "已回复".into();
+        if let Some(rest) = cache.cc_detail.strip_prefix("执行中 · ") {
+            cache.cc_detail = format!("已回复 · {rest}");
+        } else {
+            cache.cc_detail = "已回复".into();
+        }
     }
 
     if cache.cc_was_working {
@@ -683,7 +815,7 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         out.detail = if cache.cc_detail.is_empty() { "执行中…".into() } else { cache.cc_detail.clone() };
         out.updated_at = cache.cc_stamp.mtime_ms;
     } else if cache.cc_attention_at > 0 {
-        let ttl = if cache.cc_detail == "待确认" {
+        let ttl = if cache.cc_detail.starts_with("待确认") {
             ATTENTION_WAIT_TTL_MS
         } else {
             ATTENTION_DONE_TTL_MS
@@ -762,43 +894,77 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
                 let tail = read_tail(&newest_path, 16 * 1024).unwrap_or_default();
                 let mut completed = false;
                 let mut working = false;
-                for line in tail.lines().rev().take(10) {
+                let mut msg_snippet: Option<String> = None;
+                for line in tail.lines().rev().take(12) {
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
                         let ev = v.pointer("/payload/type").and_then(|x| x.as_str()).unwrap_or("");
-                        if ev == "task_complete" || ev == "turn_aborted" {
-                            completed = true;
-                            break;
+                        if msg_snippet.is_none() && ev == "task_complete" {
+                            if let Some(raw) = v.pointer("/payload/last_agent_message").and_then(|x| x.as_str()) {
+                                let s = clean_snippet(raw, 44);
+                                if !s.is_empty() {
+                                    msg_snippet = Some(s);
+                                }
+                            }
+                        } else if msg_snippet.is_none()
+                            && v.get("type").and_then(|x| x.as_str()) == Some("response_item")
+                            && ev == "message"
+                            && v.pointer("/payload/role").and_then(|x| x.as_str()) == Some("assistant")
+                        {
+                            if let Some(arr) = v.pointer("/payload/content").and_then(|x| x.as_array()) {
+                                for blk in arr.iter().rev() {
+                                    if let Some(raw) = blk.get("text").and_then(|x| x.as_str()) {
+                                        let s = clean_snippet(raw, 44);
+                                        if !s.is_empty() {
+                                            msg_snippet = Some(s);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if ev == "task_started" || ev == "function_call" || ev == "agent_reasoning" || ev == "user_message" {
-                            working = true;
-                            break;
+                        if !completed && !working {
+                            if ev == "task_complete" || ev == "turn_aborted" {
+                                completed = true;
+                            } else if ev == "task_started" || ev == "function_call" || ev == "agent_reasoning" || ev == "user_message" {
+                                working = true;
+                            }
                         }
                     }
                 }
                 if recently && working && !completed {
                     cache.codex_was_working = true;
                     cache.codex_attention_at = 0;
-                    cache.codex_detail = "运行中…".into();
+                    cache.codex_detail = match &msg_snippet {
+                        Some(s) => format!("运行中 · {s}"),
+                        None => "运行中…".into(),
+                    };
                 } else if prev_init && (completed || cache.codex_was_working) {
                     cache.codex_was_working = false;
                     cache.codex_attention_at = now;
-                    cache.codex_detail = "已完成".into();
+                    cache.codex_detail = match &msg_snippet {
+                        Some(s) => format!("已完成 · {s}"),
+                        None => "已完成".into(),
+                    };
                 }
             } else if cache.codex_was_working && now.saturating_sub(cache.codex_stamp.mtime_ms) > ACTIVE_WRITE_WINDOW_SECS * 1000 {
                 cache.codex_was_working = false;
                 cache.codex_attention_at = now;
-                cache.codex_detail = "已完成".into();
+                if let Some(rest) = cache.codex_detail.strip_prefix("运行中 · ") {
+                    cache.codex_detail = format!("已完成 · {rest}");
+                } else {
+                    cache.codex_detail = "已完成".into();
+                }
             }
         }
     }
 
     if cache.codex_was_working {
         out.state = "working".into();
-        out.detail = "运行中…".into();
+        out.detail = if cache.codex_detail.is_empty() { "运行中…".into() } else { cache.codex_detail.clone() };
         out.updated_at = cache.codex_stamp.mtime_ms;
     } else if cache.codex_attention_at > 0 {
         if now.saturating_sub(cache.codex_attention_at) > ATTENTION_DONE_TTL_MS {
@@ -921,7 +1087,7 @@ fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<
             target.installed = true;
             target.state = entry.state.clone();
             if !entry.detail.is_empty() {
-                target.detail = short_label(&entry.detail, 14);
+                target.detail = clean_snippet(&entry.detail, 56);
             }
             target.updated_at = ts;
         } else if entry.state == "working" || entry.state == "attention" {
@@ -929,7 +1095,7 @@ fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<
                 id: entry.id.clone(),
                 name: entry.name.clone().unwrap_or_else(|| entry.id.clone()),
                 state: entry.state.clone(),
-                detail: short_label(&entry.detail, 14),
+                detail: clean_snippet(&entry.detail, 56),
                 updated_at: ts,
                 installed: true,
             });
