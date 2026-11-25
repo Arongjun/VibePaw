@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>KeyPet</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <canvas id="stage3d"></canvas>
+
+  <div id="ai-bar" class="ai-bar" hidden aria-live="polite"></div>
+
+  <div id="tip" class="tip">
+    <b>需要「输入监控」权限</b>
+    <span>系统设置 → 隐私与安全性 → 输入监控，打开 KeyPet，然后重启应用。</span>
+  </div>
+
+  <div id="key-badge" class="key-badge" aria-live="polite"></div>
+
+  <div id="menu" class="menu" role="menu">
+    <div class="menu-head">
+      <span class="brand"><i class="brand-dot"></i>KeyPet</span>
+      <span class="ver-pill" id="app-version" data-ver>v1.0.0</span>
+    </div>
+
+    <div class="seg" role="radiogroup" aria-label="宠物">
+      <button data-act="skin" data-skin="cat" role="radio"><i class="swatch s-cat"></i><span>小黑</span></button>
+      <button data-act="skin" data-skin="dimo" role="radio"><i class="swatch s-dimo"></i><span>迪莫</span></button>
+    </div>
+
+    <div class="group">
+      <button data-act="keyboard" data-toggle="keyboard" role="menuitemcheckbox"><span>显示键盘</span><i class="dot"></i></button>
+      <button data-act="privacy" data-toggle="privacy" role="menuitemcheckbox"><span>隐私模式</span><i class="dot"></i></button>
+      <button data-act="ai" data-toggle="ai" role="menuitemcheckbox">
+        <span class="two"><span>AI 进度提醒</span><small id="ai-sub-label">Antigravity / Codex / Claude 等</small></span>
+        <span class="ai-count" id="ai-menu-count" hidden>0</span>
+        <i class="dot"></i>
+      </button>
+      <button data-act="lock" data-toggle="lock" role="menuitemcheckbox" title="开启后点击会穿过宠物，从菜单栏图标里关闭">
+        <span class="two"><span>点击穿透</span><small>开启后从菜单栏关闭</small></span><i class="dot"></i>
+      </button>
+    </div>
+
+    <div class="group ai-menu-list" id="ai-menu-list" hidden></div>
+
+    <div class="group">
+      <div class="size-row">
+        <span>大小</span>
+        <button class="step" data-act="size-down" aria-label="缩小">−</button>
+        <output id="scale-value">100%</output>
+        <button class="step" data-act="size-up" aria-label="放大">+</button>
+      </div>
+      <button data-act="recenter"><span>回到屏幕右下角</span></button>
+    </div>
+
+    <div class="group">
+      <button class="warn" data-act="perm" data-perm hidden><span>授予输入监控权限…</span></button>
+      <button data-act="update" id="menu-update"><span id="update-label">检查更新…</span><span class="up-badge" id="update-badge" hidden></span></button>
+      <button class="muted" data-act="github"><span>GitHub 主页</span><kbd>↗</kbd></button>
+      <button class="muted" data-act="quit"><span>退出 KeyPet</span><kbd>⇧⌘Q</kbd></button>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "name": "keypet",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "KeyPet — Lightweight 3D Desktop Keyboard Pet with AI Progress Alerts (macOS / Windows)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "package": "node scripts/package.mjs",
+    "release": "tauri build && node scripts/package.mjs",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.1.0"
+  }
+}
