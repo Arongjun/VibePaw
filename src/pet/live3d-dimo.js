@@ -1252,18 +1252,19 @@ export function createDimoLive(canvas) {
     restAttr.needsUpdate = true;
     collarGeo.computeVertexNormals();
 
-    // 仅在探出蓝肩之外的双翼外沿生成细轮廓壳，其余区域微收进内部避免下 V 出现暗边
+    // surface(CU, CV) 在当前 (u→-X, v→-Y) 参数化下顶点的计算法线朝内（-Z），因此外扩轮廓壳需乘以负系数；
+    // 仅在探出蓝肩之外的双翼外沿（a > 0.54）做微外扩，下 V 区域（off=0）与本体重合被 stencil=2 完全遮蔽不留黑线。
     const nrm = collarGeo.attributes.normal;
     const silPos = collarSilGeo.attributes.position;
     let m = 0;
     for (let jv = 0; jv <= CV; jv++) {
       const v = jv / CV;
-      const vFade = 1 - smooth(0.82, 0.95, v);
+      const vFade = 1 - smooth(0.8, 0.94, v);
       for (let iu = 0; iu <= CU; iu++) {
         const u = iu / CU;
         const a = Math.abs(u * 2 - 1);
-        const w = smooth(0.5, 0.72, a) * vFade;
-        const off = w > 0.01 ? 0.021 * w : -0.022;
+        const w = smooth(0.54, 0.76, a) * vFade;
+        const off = w > 0.005 ? -0.015 * w : 0;
         silPos.setXYZ(
           m,
           pos.getX(m) + nrm.getX(m) * off,
