@@ -7,7 +7,7 @@ const MIN_SCALE = 0.35;
 const MAX_SCALE = 2;
 const PET_CX = 250;
 const PET_CY = 206;
-const GITHUB_URL = "https://github.com/Arongjun/KeyPet";
+const GITHUB_URL = "https://github.com/Arongjun/VibePaw";
 
 const canvas = document.getElementById("stage");
 let canvas3d = document.getElementById("stage3d");
@@ -49,7 +49,7 @@ const S = {
   locked: false,
   aiEnabled: true,
   aiStatuses: [],
-  appVersion: "1.1.1",
+  appVersion: "1.2.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -727,7 +727,7 @@ function triggerLocalDismiss(id) {
 
 function setAiMonitorEnabled(next) {
   S.aiEnabled = !!next;
-  localStorage.setItem("keypet.aiMonitor", S.aiEnabled ? "1" : "0");
+  localStorage.setItem("vibepaw.aiMonitor", S.aiEnabled ? "1" : "0");
   if (T) invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
   if (!S.aiEnabled) applyAiStatuses([]);
   updateMenuState();
@@ -1031,7 +1031,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.1.1"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.2.0"}）`;
   return null;
 }
 
@@ -1142,7 +1142,7 @@ function updatePerfGovernor(now, workMs, isActive) {
   }
 }
 
-window.__KEYPET_PERF = () => ({
+window.__VIBEPAW_PERF = () => ({
   tier: perfTier,
   baseTier: basePerfTier,
   emaMs: +perfEma.toFixed(2),
@@ -1187,7 +1187,7 @@ async function switchSkin(id) {
   if (skin.live3d !== live?.id) mountLive(skin.live3d);
   hideKeyBadge();
   S.pressed.clear();
-  localStorage.setItem("keypet.skin", id);
+  localStorage.setItem("vibepaw.skin", id);
   syncHitShape();
   updateMenuState();
 }
@@ -1221,7 +1221,7 @@ async function applyScale(v, { persist = true } = {}) {
   const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, v));
   const prev = S.uiScaleTarget || 1;
   if (Math.abs(next - prev) < 0.005) {
-    if (persist) localStorage.setItem("keypet.scale", String(next));
+    if (persist) localStorage.setItem("vibepaw.scale", String(next));
     return;
   }
   S.uiScaleTarget = next;
@@ -1233,7 +1233,7 @@ async function applyScale(v, { persist = true } = {}) {
       y: S.winPos.y + BASE_H * (prev - next),
     }).catch(() => {});
   }
-  if (persist) localStorage.setItem("keypet.scale", String(next));
+  if (persist) localStorage.setItem("vibepaw.scale", String(next));
   fit();
   await refreshWinPos();
   updateMenuState();
@@ -1320,7 +1320,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.1.1"}`;
+    verEl.textContent = `v${S.appVersion || "1.2.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -1406,6 +1406,7 @@ function scheduleTraySync(delay = 60) {
 
 if (scaleValue) {
   scaleValue.addEventListener("dblclick", async () => {
+    localStorage.removeItem("vibepaw.scale");
     localStorage.removeItem("keypet.scale");
     localStorage.removeItem("starpet.scale");
     const area = (await getMonitorArea()) || S.mon;
@@ -1671,14 +1672,14 @@ function render() {
 window.__DBG = false;
 async function start() {
   fit();
-  const savedSkin = localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
-  const rawSavedScale = localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
-  const savedAi = localStorage.getItem("keypet.aiMonitor");
+  const savedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
+  const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
+  const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
-    else localStorage.setItem("keypet.skin", SKINS[S.skinIndex].id);
+    else localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
   mountLive(SKIN().live3d);
   const monArea = await getMonitorArea();
@@ -1704,7 +1705,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.1.1"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.2.0"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
@@ -1716,7 +1717,7 @@ async function start() {
   requestAnimationFrame(frame);
 }
 
-/** 仅调试：KEYPET_SHOT=/path 时连拍 4 帧（rest / 左爪 / 右爪 / 鼠标）到 /path-0..3.png */
+/** 仅调试：VIBEPAW_SHOT=/path 时连拍 4 帧（rest / 左爪 / 右爪 / 鼠标）到 /path-0..3.png */
 async function maybeDebugShot() {
   if (!T) return;
   try {

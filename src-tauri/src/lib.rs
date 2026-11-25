@@ -1,4 +1,4 @@
-//! KeyPet — Lightweight 3D Desktop Keyboard Pet
+//! VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion
 
 mod ai_monitor;
 mod hit;
@@ -66,7 +66,9 @@ fn hard_quit(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn debug_shot_path() -> Option<String> {
-    std::env::var("KEYPET_SHOT").ok()
+    std::env::var("VIBEPAW_SHOT")
+        .or_else(|_| std::env::var("KEYPET_SHOT"))
+        .ok()
 }
 
 #[tauri::command]
@@ -77,7 +79,11 @@ fn save_frame(app: tauri::AppHandle, data: String, path: Option<String>) -> Resu
         .decode(b64)
         .map_err(|e| e.to_string())?;
     let path = path
-        .or_else(|| std::env::var("KEYPET_SHOT").ok())
+        .or_else(|| {
+            std::env::var("VIBEPAW_SHOT")
+                .or_else(|_| std::env::var("KEYPET_SHOT"))
+                .ok()
+        })
         .ok_or("no path")?;
     let p = if path.starts_with('/') {
         std::path::PathBuf::from(path)
@@ -160,11 +166,11 @@ pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus
     let _ = ui.ai_menu.set_text(sub_label);
 
     let tip = if attention > 0 {
-        format!("KeyPet · {attention} 个 AI 对话待处理")
+        format!("VibePaw · {attention} 个 AI 对话待处理")
     } else if working > 0 {
-        format!("KeyPet · {working} 个 AI 运行中")
+        format!("VibePaw · {working} 个 AI 运行中")
     } else {
-        "KeyPet".to_string()
+        "VibePaw".to_string()
     };
     let _ = ui.tray.set_tooltip(Some(tip));
 }
@@ -288,7 +294,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let ver = app.package_info().version.to_string();
-            let header = MenuItem::with_id(app, "header:ver", format!("KeyPet v{ver}"), false, None::<&str>)?;
+            let header = MenuItem::with_id(app, "header:ver", format!("VibePaw v{ver}"), false, None::<&str>)?;
             let sep0 = PredefinedMenuItem::separator(app)?;
 
             // 宠物切换子菜单
@@ -338,7 +344,7 @@ pub fn run() {
             let github_item = MenuItem::with_id(app, "action:github", "GitHub 主页", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(app, "action:quit", "退出 KeyPet", true, Some("CmdOrCtrl+Shift+Q"))?;
+            let quit = MenuItem::with_id(app, "action:quit", "退出 VibePaw", true, Some("CmdOrCtrl+Shift+Q"))?;
 
             let menu = Menu::with_items(
                 app,
@@ -350,7 +356,7 @@ pub fn run() {
             )?;
 
             let mut builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("KeyPet")
+                .tooltip("VibePaw")
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app, event| {
@@ -360,7 +366,7 @@ pub fn run() {
                         return;
                     }
                     if id == "action:github" {
-                        let _ = updater::open_external_url("https://github.com/Arongjun/KeyPet".to_string());
+                        let _ = updater::open_external_url("https://github.com/Arongjun/VibePaw".to_string());
                         return;
                     }
                     if id == "action:update" {

@@ -2,7 +2,7 @@ const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});
 const curWin = T?.window?.getCurrentWindow?.();
-const GITHUB_URL = "https://github.com/Arongjun/KeyPet/releases";
+const GITHUB_URL = "https://github.com/Arongjun/VibePaw/releases";
 
 const titleEl = document.getElementById("up-title");
 const sourceEl = document.getElementById("up-source");
@@ -24,7 +24,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.1.1",
+  current: "1.2.0",
   version: null,
   notes: "",
   source: null,
@@ -115,7 +115,7 @@ function render() {
   }
 
   if (S.mode === "available") {
-    titleEl.textContent = `发现新版本 KeyPet v${S.version}`;
+    titleEl.textContent = `发现新版本 VibePaw v${S.version}`;
     subtitleEl.textContent = `当前版本 v${S.current}，可立即下载并安装`;
     renderNotes(S.notes);
     showOnly(viewNotes);
@@ -136,7 +136,7 @@ function render() {
       progFillEl.style.width = "100%";
       progSubEl.textContent = "正在生成并挂载安装镜像…";
     } else if (S.phase === "restarting") {
-      progTextEl.textContent = "安装完成，正在重启 KeyPet…";
+      progTextEl.textContent = "安装完成，正在重启 VibePaw…";
       progPctEl.textContent = "100%";
       progFillEl.style.width = "100%";
       progSubEl.textContent = "稍后将自动以新版本启动";
@@ -155,10 +155,10 @@ function render() {
 
   if (S.mode === "opened") {
     titleEl.textContent = "安装界面已打开";
-    subtitleEl.textContent = S.version ? `KeyPet v${S.version} 已准备就绪` : `当前版本 v${S.current}`;
+    subtitleEl.textContent = S.version ? `VibePaw v${S.version} 已准备就绪` : `当前版本 v${S.current}`;
     stateBadgeEl.className = "up-state-badge ok";
     stateBadgeEl.textContent = "✓";
-    stateTitleEl.textContent = "请将 KeyPet 拖入「应用程序」文件夹完成升级";
+    stateTitleEl.textContent = "请将 VibePaw 拖入「应用程序」文件夹完成升级";
     stateDescEl.textContent = "如果正在运行旧版，覆盖后重新打开即可使用新版本。";
     showOnly(viewState);
     actionsEl.replaceChildren(makeBtn("完成", "btn-primary", closeWindow));
@@ -167,7 +167,7 @@ function render() {
 
   if (S.mode === "latest") {
     titleEl.textContent = "已是最新版本";
-    subtitleEl.textContent = `KeyPet v${S.current} 当前已是最新版`;
+    subtitleEl.textContent = `VibePaw v${S.current} 当前已是最新版`;
     stateBadgeEl.className = "up-state-badge ok";
     stateBadgeEl.textContent = "✓";
     stateTitleEl.textContent = "当前版本无需更新";

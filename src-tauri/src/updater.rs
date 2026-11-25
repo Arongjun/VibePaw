@@ -1,4 +1,4 @@
-//! KeyPet 在线升级、多镜像加速回退与自动安装重启模块。
+//! VibePaw 在线升级、多镜像加速回退与自动安装重启模块。
 
 use serde::Serialize;
 use std::sync::Mutex;
@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBu
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const RELEASE_LATEST_URL: &str =
-    "https://github.com/Arongjun/KeyPet/releases/latest/download/latest.json";
+    "https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json";
 
 /// 多线路顺序：国内镜像加速优先，GitHub 官方直连兜底
 const MIRROR_PREFIXES: &[&str] = &[
@@ -112,7 +112,9 @@ fn ordered_prefixes_with(preferred: Option<&str>, custom_env: Option<&str>) -> V
 }
 
 fn ordered_prefixes(preferred: Option<&str>) -> Vec<String> {
-    let env_val = std::env::var("KEYPET_UPDATE_MIRROR").ok();
+    let env_val = std::env::var("VIBEPAW_UPDATE_MIRROR")
+        .or_else(|_| std::env::var("KEYPET_UPDATE_MIRROR"))
+        .ok();
     ordered_prefixes_with(preferred, env_val.as_deref())
 }
 
@@ -328,7 +330,7 @@ pub fn open_updater_window(
         "updater.html?autoCheck=0"
     };
     let win = WebviewWindowBuilder::new(&app, "updater", WebviewUrl::App(url.into()))
-        .title("KeyPet 软件更新")
+        .title("VibePaw 软件更新")
         .inner_size(430.0, 320.0)
         .resizable(false)
         .minimizable(false)
@@ -427,7 +429,7 @@ async fn resolve_cached_update(
 }
 
 fn dmg_volume_name(version: &str) -> String {
-    format!("KeyPet v{version}")
+    format!("VibePaw v{version}")
 }
 
 #[cfg(target_os = "macos")]
@@ -443,10 +445,10 @@ fn open_macos_dmg_installer(bytes: &[u8], version: &str) -> Result<(), String> {
         .arg(&mount_path)
         .status();
 
-    let work_dir = std::env::temp_dir().join(format!("keypet-update-v{version}"));
+    let work_dir = std::env::temp_dir().join(format!("vibepaw-update-v{version}"));
     let stage_dir = work_dir.join("stage");
-    let archive_path = work_dir.join(format!("KeyPet-v{version}.app.tar.gz"));
-    let dmg_path = work_dir.join(format!("KeyPet-v{version}.dmg"));
+    let archive_path = work_dir.join(format!("VibePaw-v{version}.app.tar.gz"));
+    let dmg_path = work_dir.join(format!("VibePaw-v{version}.dmg"));
 
     let _ = std::fs::remove_dir_all(&stage_dir);
     let _ = std::fs::remove_file(&archive_path);
@@ -586,7 +588,9 @@ pub async fn install_update(
 
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/Arongjun/KeyPet") {
+    if !url.starts_with("https://github.com/Arongjun/VibePaw")
+        && !url.starts_with("https://github.com/Arongjun/KeyPet")
+    {
         return Err("不允许打开该链接".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -612,12 +616,12 @@ mod tests {
 
     #[test]
     fn dmg_volume_name_formats_version() {
-        assert_eq!(dmg_volume_name("1.0.1"), "KeyPet v1.0.1");
+        assert_eq!(dmg_volume_name("1.2.0"), "VibePaw v1.2.0");
     }
 
     #[test]
     fn build_mirror_url_wraps_and_deduplicates() {
-        let orig = "https://github.com/Arongjun/KeyPet/releases/download/v1.0.1/KeyPet.tar.gz";
+        let orig = "https://github.com/Arongjun/VibePaw/releases/download/v1.2.0/VibePaw.tar.gz";
         assert_eq!(build_mirror_url("", orig), orig);
         assert_eq!(
             build_mirror_url("https://gh-proxy.com", orig),

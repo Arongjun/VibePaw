@@ -36,7 +36,7 @@ pub fn is_trusted() -> bool {
 }
 
 pub fn open_privacy_settings() {
-    // 先走系统标准申请流程（会把 KeyPet 加进列表），再打开「输入监控」页面。
+    // 先走系统标准申请流程（会把 VibePaw 加进列表），再打开「输入监控」页面。
     unsafe {
         CGRequestListenEventAccess();
     }
@@ -78,7 +78,7 @@ pub fn spawn(app: AppHandle) {
             move |_proxy: CGEventTapProxy, etype: CGEventType, event: &CGEvent| -> Option<CGEvent> {
                 let app = &cb_app;
                 if FIRST_EVENT.swap(false, Ordering::Relaxed) {
-                    eprintln!("[keypet] 全局输入已收到第一条事件");
+                    eprintln!("[vibepaw] 全局输入已收到第一条事件");
                 }
                 match etype {
                     // 系统停掉了 tap（回调超时 / 安全输入）：不重开的话宠物就再也收不到按键
@@ -86,7 +86,7 @@ pub fn spawn(app: AppHandle) {
                         let port = TAP_PORT.load(Ordering::Relaxed);
                         if !port.is_null() {
                             unsafe { CGEventTapEnable(port as CFMachPortRef, true) };
-                            eprintln!("[keypet] 全局输入监听被系统暂停，已重新开启");
+                            eprintln!("[vibepaw] 全局输入监听被系统暂停，已重新开启");
                         }
                     }
                     CGEventType::KeyDown | CGEventType::KeyUp => {
@@ -152,13 +152,13 @@ pub fn spawn(app: AppHandle) {
                     TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut _, Ordering::Relaxed);
                     tap.enable();
                     TAP_OK.store(true, Ordering::Relaxed);
-                    eprintln!("[keypet] 全局输入监听已启动");
+                    eprintln!("[vibepaw] 全局输入监听已启动");
                     let _ = app.emit("pet-input", InputEvent::key("ready", ""));
                     CFRunLoop::run_current();
                 }
             }
             Err(_) => {
-                eprintln!("[keypet] 全局输入监听启动失败：缺少输入监控权限");
+                eprintln!("[vibepaw] 全局输入监听启动失败：缺少输入监控权限");
                 let _ = app.emit(
                     "pet-permission",
                     serde_json::json!({ "accessibility": false }),

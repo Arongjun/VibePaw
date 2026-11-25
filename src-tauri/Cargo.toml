@@ -1,14 +1,14 @@
 [package]
-name = "keypet"
-version = "1.1.3"
-description = "KeyPet — Lightweight 3D Desktop Keyboard Pet"
+name = "vibepaw"
+version = "1.2.0"
+description = "VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion"
 authors = ["Arong"]
 license = "GPL-3.0"
 edition = "2021"
 rust-version = "1.77"
 
 [lib]
-name = "keypet_lib"
+name = "vibepaw_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

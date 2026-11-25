@@ -104,7 +104,7 @@ struct MonitorCache {
     trae_last_change_ms: u64,
     trae_was_working: bool,
     trae_attention_at: u64,
-    // Custom override file (~/.config/keypet/ai-status.json)
+    // Custom override file (~/.config/vibepaw/ai-status.json, fallback ~/.config/keypet/ai-status.json)
     custom_stamp: FileStamp,
     custom_entries: Vec<CustomOverrideEntry>,
 }
@@ -1060,9 +1060,14 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
 }
 
 fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<AiToolStatus>, now: u64) {
-    let cfg = home.join(".config").join("keypet").join("ai-status.json");
-    let Some(stamp) = file_stamp(&cfg) else {
-        return;
+    let primary = home.join(".config").join("vibepaw").join("ai-status.json");
+    let legacy = home.join(".config").join("keypet").join("ai-status.json");
+    let (cfg, stamp) = match file_stamp(&primary) {
+        Some(s) => (primary, s),
+        None => match file_stamp(&legacy) {
+            Some(s) => (legacy, s),
+            None => return,
+        },
     };
     if stamp != cache.custom_stamp {
         cache.custom_stamp = stamp;
