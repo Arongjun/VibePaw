@@ -1207,8 +1207,8 @@ function frame(now) {
     fit();
   }
 
-  // 睡眠判定（75 秒无输入）
-  const idle = (now - S.lastInput) / 1000;
+  // 睡眠判定（75 秒无键鼠输入）
+  const idle = (now - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
   S.sleepRaw = idle > 75 ? 1 : 0;
   S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * 2.2);
 

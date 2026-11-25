@@ -767,13 +767,13 @@ const TAIL_CHASE = [V(0, 1.3, -1.25), V(0.22, 1.46, -1.44), V(0.46, 1.6, -1.54),
  * 每段是几步：stand 站着张望、walk 走到一边（far）或走回家（home）、lie 趴着、stretch 伸懒腰、chase 扭身扑两下尾巴、lick 坐着舔爪。
  * 数字是这一步持续的毫秒范围。 */
 const EPISODES = [
-  { w: 3, steps: [["stand", 4500, 7500]] },
-  { w: 3, steps: [["walk", "far"], ["stand", 2500, 4500], ["walk", "home"]] },
-  { w: 2, steps: [["walk", "far"], ["lie", 9000, 16000], ["walk", "home"]] },
-  { w: 3, steps: [["lie", 12000, 22000]] },
-  { w: 2, steps: [["stand", 900, 1400], ["stretch", 3000, 3000], ["stand", 1500, 2500]] },
-  { w: 1, steps: [["stand", 900, 1300], ["chase", 2800, 2800], ["stand", 1200, 2000]] },
-  { w: 2, steps: [["lick", 3400, 3400]] },
+  { id: "lookout", w: 2, tags: ["lookout"], steps: [["stand", 4200, 6200]] },
+  { id: "walk_look", w: 3, tags: ["walk", "lookout"], steps: [["walk", "far"], ["stand", 2600, 4000], ["walk", "home"]] },
+  { id: "walk_nap", w: 2, tags: ["walk", "rest"], steps: [["walk", "far"], ["lie", 9500, 14500], ["walk", "home"]] },
+  { id: "nap_lie", w: 2, tags: ["rest"], steps: [["lie", 11000, 17000]] },
+  { id: "stretch", w: 3, tags: ["stretch"], steps: [["stand", 800, 1100], ["stretch", 3400, 3400], ["stand", 1300, 1900]] },
+  { id: "chase", w: 2, tags: ["play"], steps: [["stand", 800, 1100], ["chase", 3100, 3100], ["stand", 1200, 1800]] },
+  { id: "lick", w: 3, tags: ["groom"], steps: [["lick", 3600, 3600]] },
 ];
 // 走路：世界坐标里只在键盘后面左右走（缩小整体尺寸后走动范围更舒展，同时保证最右端趴下时星尾仍留足右边距）
 const WALK = { MIN_X: -0.72, MAX_X: 0.68, SPEED: 0.66, RUSH: 1.55, CYCLE: 1.15, TURN: 3.2, DUTY: 0.62 };
@@ -1962,24 +1962,33 @@ export function createDimoLive(canvas) {
     return right ? mix(0.42, WALK.MAX_X, Math.random()) : mix(WALK.MIN_X, -0.4, Math.random());
   }
   function pickEpisode() {
+    const recentIds = new Set(S.epHistory.slice(-2));
+    const prevTags = new Set(S.lastTags);
+    let pool = EPISODES.map((e, i) => ({ e, i })).filter(
+      ({ e, i }) => !recentIds.has(i) && !e.tags.some((tag) => prevTags.has(tag)),
+    );
+    if (!pool.length) {
+      pool = EPISODES.map((e, i) => ({ e, i })).filter(({ i }) => i !== S.lastEp);
+    }
     let total = 0;
-    EPISODES.forEach((e, i) => {
-      if (i !== S.lastEp) total += e.w;
-    });
+    for (const { e } of pool) total += e.w;
     let r = Math.random() * total;
-    for (let i = 0; i < EPISODES.length; i++) {
-      if (i === S.lastEp) continue;
-      r -= EPISODES[i].w;
+    let picked = pool[0]?.i ?? 0;
+    for (const { e, i } of pool) {
+      r -= e.w;
       if (r <= 0) {
-        S.lastEp = i;
-        return EPISODES[i].steps;
+        picked = i;
+        break;
       }
     }
-    S.lastEp = 0;
-    return EPISODES[0].steps;
+    S.lastEp = picked;
+    S.epHistory.push(picked);
+    if (S.epHistory.length > 4) S.epHistory.shift();
+    S.lastTags = EPISODES[picked].tags;
+    return EPISODES[picked].steps;
   }
   function startEpisode(steps, t) {
-    S.ep = { steps, i: -1, kind: "", start: t, until: 0, tx: 0, yaw0: 0, cued: false, cueAt: 0 };
+    S.ep = { steps, i: -1, kind: "", start: t, stepStart: t, until: 0, dur: 0, tx: 0, yaw0: 0, ready: false, cued: false, cueAt: 0 };
     nextStep(t);
   }
   function nextStep(t) {
@@ -1993,52 +2002,90 @@ export function createDimoLive(canvas) {
     const [kind, a, b] = ep.steps[ep.i];
     ep.kind = kind;
     ep.start = t;
+    ep.stepStart = t;
     ep.yaw0 = S.yaw;
     ep.cued = false;
     if (kind === "walk") {
       ep.tx = a === "home" ? 0 : typeof a === "number" ? a : pickFar(); // 给数字就走到这个 x（测试页用）
-      ep.until = t + 15000; // 保险：走不到也别卡住
-    } else ep.until = t + a + Math.random() * (b - a);
+      ep.dur = 15000;
+      ep.until = t + ep.dur; // 保险：走不到也别卡住
+      ep.ready = true;
+    } else {
+      ep.dur = a + Math.random() * ((b ?? a) - a);
+      ep.until = t + ep.dur;
+      ep.ready = false;
+    }
   }
   function runEpisode(g, t) {
     const ep = S.ep;
-    const u = clamp((t - ep.start) / Math.max(1, ep.until - ep.start), 0, 1);
     const home = Math.abs(S.x) < 0.3;
     // 站着时脸朝画面里、略侧过身（在家朝左前，走到右边朝左前、走到左边朝右前）
     const faceIn = home ? DIMO_STAND.YAW : S.x > 0 ? -0.6 : 0.6;
+    const armReady = (cond) => {
+      if (ep.ready) return true;
+      if (cond || t - ep.stepStart > 3500) {
+        ep.ready = true;
+        ep.start = t;
+        ep.until = t + ep.dur;
+        ep.yaw0 = S.yaw;
+        return true;
+      }
+      return false;
+    };
     g.act = ep.kind;
     if (ep.kind === "stand") {
       g.k = 1;
       g.yaw = faceIn;
+      armReady(S.k > 0.9 && S.lie < 0.08 && Math.abs(wrapAngle(g.yaw - S.yaw)) < 0.16);
     } else if (ep.kind === "walk") {
       g.k = 1;
       g.x = ep.tx;
       g.yaw = faceIn;
-      if (Math.abs(S.x - ep.tx) < 0.016 && S.v < 0.04) ep.until = 0;
+      if (Math.abs(S.x - ep.tx) < 0.016 && S.v < 0.035) {
+        if (ep.tx === 0 && ep.i === ep.steps.length - 1) {
+          ep.kind = "face_front";
+          ep.stepStart = t;
+          ep.until = t + 3500;
+        } else {
+          ep.until = 0;
+        }
+      }
+    } else if (ep.kind === "face_front") {
+      g.k = 1;
+      g.yaw = 0;
+      if (Math.abs(wrapAngle(S.yaw)) < 0.1) ep.until = 0;
     } else if (ep.kind === "lie") {
       g.k = 1;
       g.lie = 1;
       // 趴着时保持舒适的 3/4 侧身视角（对照官方「站立休息」），露出圆润身子、毛领和星尾，不再大头正怼镜头
       g.yaw = home ? -0.52 : S.x > 0 ? -0.55 : 0.55;
+      armReady(S.k > 0.92 && Math.abs(wrapAngle(g.yaw - S.yaw)) < 0.14);
     } else if (ep.kind === "stretch") {
       g.k = 1;
       g.yaw = home ? -0.45 : S.x > 0 ? -0.5 : 0.5;
-      g.stretch = smooth(0, 0.12, u) * (1 - smooth(0.68, 0.88, u));
-      if (!ep.cued && u > 0.22) {
+      armReady(S.k > 0.92 && S.lie < 0.06 && Math.abs(wrapAngle(g.yaw - S.yaw)) < 0.14);
+      const u = ep.ready ? clamp((t - ep.start) / Math.max(1, ep.until - ep.start), 0, 1) : 0;
+      g.stretch = ep.ready ? smooth(0, 0.14, u) * (1 - smooth(0.68, 0.9, u)) : 0;
+      if (ep.ready && !ep.cued && u > 0.22) {
         ep.cued = true;
         mood.act("yawn", t);
       }
     } else if (ep.kind === "chase") {
-      // 追尾巴：朝尾巴甩过去的那一侧平滑扭身扑两下又转回来，首尾有缓入缓出
+      // 追尾巴：站稳后再朝尾巴甩过去的那一侧平滑扭身扑两下又转回来，首尾有缓入缓出
       g.k = 1;
+      if (!ep.ready) g.yaw = faceIn;
+      armReady(S.k > 0.92 && S.lie < 0.06 && Math.abs(wrapAngle(faceIn - S.yaw)) < 0.14);
+      const u = ep.ready ? clamp((t - ep.start) / Math.max(1, ep.until - ep.start), 0, 1) : 0;
       S.chaseDir = ep.yaw0 > 0 ? -1 : 1;
-      const env = smooth(0, 0.14, u) * (1 - smooth(0.84, 1, u));
+      const env = ep.ready ? smooth(0, 0.15, u) * (1 - smooth(0.84, 1, u)) : 0;
       g.swing = (0.5 - 0.5 * Math.cos(Math.PI * 4 * u)) * env;
       g.yaw = ep.yaw0 + S.chaseDir * 1.75 * g.swing;
     } else if (ep.kind === "lick") {
       g.k = 0;
+      g.yaw = 0;
+      armReady(S.k < 0.12 && S.lie < 0.05 && Math.abs(wrapAngle(S.yaw)) < 0.12);
       // 等爪子真正抬到嘴边再伸小舌头舔，结束前提前收舌，衔接柔和自然
-      if (S.lickAmt > 0.65 && ep.until - t > 650 && (!ep.cued || t - ep.cueAt > 1050)) {
+      if (ep.ready && S.lickAmt > 0.65 && ep.until - t > 650 && (!ep.cued || t - ep.cueAt > 1050)) {
         ep.cued = true;
         ep.cueAt = t;
         mood.act("pawlick", t);
@@ -2064,7 +2111,7 @@ export function createDimoLive(canvas) {
   const S = {
     k: 0, kV: 0, lie: 0, lieV: 0, stretch: 0, stretchV: 0, lickAmt: 0, lickV: 0,
     x: 0, shiftX: 0, yaw: 0, yawV: 0, v: 0, vV: 0, gait: 0, gaitAmp: 0, tailWalk: 0, chase: 0, chaseDir: 1,
-    pokedAt: -1e9, jumpAt: -1e9, ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1,
+    pokedAt: -1e9, jumpAt: -1e9, ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0,
   };
@@ -2302,18 +2349,26 @@ export function createDimoLive(canvas) {
       S.ep = null;
       S.nextEpAt = Math.max(S.nextEpAt, t + 4000);
     } else if (!S.ep && t > S.nextEpAt) {
-      startEpisode(Math.abs(S.x) > 0.02 ? [["walk", "home"]] : pickEpisode(), t);
+      if (Math.abs(S.x) > 0.02) {
+        startEpisode([["walk", "home"]], t);
+      } else if (idleMs <= 58000) {
+        startEpisode(pickEpisode(), t);
+      }
     }
     const g = { x: S.x, yaw: 0, k: 0, lie: 0, stretch: 0, speed: WALK.SPEED, act: "sit", swing: 0 };
     if (inputNow) {
       g.x = 0;
       g.speed = WALK.RUSH;
     } else if (sleepy) {
-      // 犯困就原地 3/4 侧身趴下睡（对照官方「站立休息」），避免大头正对挡住身体和尾巴
+      // 犯困就原地 3/4 侧身趴下睡（对照官方「站立休息」），已在趴姿时保持当前朝向不突然翻面
       g.k = 1;
       g.lie = 1;
       g.act = "sleep";
-      g.yaw = Math.abs(S.x) < 0.3 ? -0.52 : S.x > 0 ? -0.55 : 0.55;
+      if (S.lie > 0.35 && Math.abs(S.yaw) > 0.15) {
+        g.yaw = S.yaw >= 0 ? 0.55 : -0.55;
+      } else {
+        g.yaw = Math.abs(S.x) < 0.3 ? -0.52 : S.x > 0 ? -0.55 : 0.55;
+      }
     } else if (S.ep) {
       runEpisode(g, t);
     } else if (t - S.jumpAt < JUMP_MS + 300 && S.k > 0.5) {
@@ -2323,10 +2378,10 @@ export function createDimoLive(canvas) {
     const moving = Math.abs(dX) > 0.015;
     const yawGoal = moving ? Math.sign(dX) * (Math.PI / 2) : g.yaw;
     const yawErr = g.act === "chase" ? yawGoal - S.yaw : wrapAngle(yawGoal - S.yaw);
-    // 用连续平滑权重替代生硬的布尔切换：转身快到位时柔和开始坐下/趴下/伸懒腰；起身离地后再流畅转身迈步
-    const turnReady = 1 - smooth(0.14, 0.58, Math.abs(yawErr));
-    const upright = 1 - smooth(0.08, 0.48, Math.max(S.lie, S.stretch));
-    const standReady = smooth(0.62, 0.96, S.k);
+    // 严格按时序闸门过渡：先起身(upright)再转身/迈步；先转正(turnReady)再坐下或趴下(standReady)，避免半蹲旋转或肚皮滑步
+    const turnReady = 1 - smooth(0.06, 0.3, Math.abs(yawErr));
+    const upright = 1 - smooth(0.02, 0.24, Math.max(S.lie, S.stretch));
+    const standReady = smooth(0.75, 0.97, S.k);
     const kGoal = moving ? 1 : mix(Math.max(g.k, S.k > 0.45 ? 1 : 0), g.k, turnReady);
     const lieGoal = moving ? 0 : g.lie * turnReady * standReady;
     const stretchGoal = moving ? 0 : g.stretch * turnReady * standReady;
@@ -2361,8 +2416,8 @@ export function createDimoLive(canvas) {
     } else {
       S.yawV *= Math.exp(-dt * 8);
     }
-    // 往前走：平滑起步、丝滑减速停稳
-    const walkGate = smooth(0.76, 0.96, kE) * (1 - smooth(0.18, 0.52, Math.abs(yawErr))) * upright;
+    // 往前走：等转正再起步，丝滑减速停稳
+    const walkGate = smooth(0.84, 0.98, kE) * (1 - smooth(0.1, 0.38, Math.abs(yawErr))) * upright;
     const vGoal = moving ? Math.min(g.speed, Math.abs(dX) * 2.5) * walkGate : 0;
     [S.v, S.vV] = damp(S.v, S.vV, vGoal, moving ? 5.6 : 7.5, dt);
     S.v = Math.max(0, S.v);
@@ -2433,9 +2488,10 @@ export function createDimoLive(canvas) {
     const squash = 1 - fwd * fwd * 0.35;
     upper.matrix.set(1, sx, 0, 0, 0, squash, 0, 0, 0, fwd, 1, 0, 0, 0, 0, 1);
     upper.matrixWorldNeedsUpdate = true;
-    torso.scale.set(1 + breath * 0.012 + squashJ * 0.03, 1 + breath * 0.012 - (asleep ? 0.04 : 0) - squashJ * 0.06 + tuck * 0.03, 1 + breath * 0.02);
+    const sleepE = smooth(0.12, 0.85, sleep);
+    torso.scale.set(1 + breath * 0.012 + squashJ * 0.03, 1 + breath * 0.012 - 0.04 * sleepE - squashJ * 0.06 + tuck * 0.03, 1 + breath * 0.02);
     cat.position.y = (state.hop || 0) * 0.28 * (1 - kE) + jumpY;
-    S.tail += ((asleep ? 1 : 0) - S.tail) * ease(2.6);
+    S.tail += (sleepE - S.tail) * ease(2.6);
     const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + gaitAmp * Math.sin(gaitPh * Math.PI * 2) * 0.22 + (g.act === "chase" ? Math.sin(t / 70) * 0.5 : 0);
     // 翘尾巴：一要走就先翘起来（翘好了才转身，见上面转身那里）、走着、侧着身站着都翘着；
     // 平伸的尾巴侧过身时会伸出窗口（走到最右边再转身回家，星星会顶到窗口右边）
@@ -2457,20 +2513,10 @@ export function createDimoLive(canvas) {
       turnT = 0;
       nodT = -0.15;
       tiltT = 0;
-    } else if (asleep) {
-      // 睡着时微微侧头面向观众、下巴轻搁在爪子上，柔和自然
-      turnT = wlE * (S.yaw <= 0 ? 0.24 : -0.24);
-      nodT = mix(0.28, 0.12, wlE);
-      tiltT = mix(0.14, 0.08, wlE);
     } else if (petting) {
       turnT = -petSide * 0.08;
       nodT = -0.12;
       tiltT = petSide * 0.12 + Math.sin(t / 330) * 0.06;
-    } else if (S.v > 0.05 && gaitAmp > 0.2) {
-      // 走路时看前面，脸略朝镜头偏一点；头跟着步子轻轻点
-      turnT = -0.32 * Math.sign(S.yaw);
-      nodT = 0.04 + 0.03 * Math.sin(gaitPh * Math.PI * 4);
-      tiltT = 0;
     } else if (looking) {
       turnT = lastSide === "L" ? -0.26 : 0.26;
       nodT = 0.28;
@@ -2489,7 +2535,7 @@ export function createDimoLive(canvas) {
       turnT = -0.14 * S.lickAmt;
       nodT = 0.24 * S.lickAmt;
       tiltT = 0.08 * S.lickAmt;
-    } else if (g.act === "lie") {
+    } else if (g.act === "lie" || wlE > 0.12) {
       // 趴着：身子微微侧着，头轻转回观众方向；光标在附近懒懒地跟着看
       const baseTurn = S.yaw <= 0 ? 0.22 : -0.22;
       turnT = baseTurn + (follow ? clamp(pdx * 0.35, -0.28, 0.28) : Math.sin(t / 3100) * 0.12);
@@ -2508,6 +2554,24 @@ export function createDimoLive(canvas) {
       turnT = Math.sin(t / 2600) * 0.05 + Math.sin(t / 1900) * 0.32 * kE;
       nodT = -0.06 * kE;
       tiltT = grabbed ? Math.sin(t / 140) * 0.08 : Math.sin(t / 2300) * 0.07 * kE;
+    }
+    // 走路朝前看：按速度连续混入头部朝向，消除起步/停步切换瞬间的一顿
+    const walkLook = smooth(0.03, 0.22, S.v) * gaitAmp;
+    if (walkLook > 0.001 && !jumping && !petting && !looking && g.act !== "chase") {
+      const walkTurn = -0.32 * Math.sign(S.yaw || 1);
+      const walkNod = 0.04 + 0.03 * Math.sin(gaitPh * Math.PI * 4);
+      turnT = mix(turnT, walkTurn, walkLook);
+      nodT = mix(nodT, walkNod, walkLook);
+      tiltT = mix(tiltT, 0, walkLook);
+    }
+    // 犯困渐睡：按 sleepE 连续过渡到趴睡头姿，彻底消除 0.5 阈值跳变
+    if (sleepE > 0.001 && !jumping && !petting) {
+      const sTurn = wlE * (S.yaw <= 0 ? 0.24 : -0.24);
+      const sNod = mix(0.28, 0.12, wlE);
+      const sTilt = mix(0.14, 0.08, wlE);
+      turnT = mix(turnT, sTurn, sleepE);
+      nodT = mix(nodT, sNod, sleepE);
+      tiltT = mix(tiltT, sTilt, sleepE);
     }
     if (state.turnDebug != null) { S.turn = state.turnDebug; S.turnV = 0; }
     else [S.turn, S.turnV] = damp(S.turn, S.turnV, turnT, 6.8, dt);
@@ -2547,7 +2611,7 @@ export function createDimoLive(canvas) {
         state.mouthDebug,
       );
     }
-    const relaxLid = g.act === "lie" ? 0.42 * wl : 0.45 * S.lickAmt;
+    const relaxLid = Math.max(0.42 * wl * kE, 0.45 * S.lickAmt);
     const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, blinking ? 1 : 0, petting || jumping ? 1 : 0, face.squint, relaxLid);
     S.lid += (lidT - S.lid) * (1 - Math.exp(-dt * (lidT > S.lid ? 34 : 16)));
     const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : follow ? clamp(pdx * 2.4, -1, 1) : mousing ? -0.8 : 0;
@@ -2828,8 +2892,9 @@ export function createDimoLive(canvas) {
   const api = { id: "dimo", dispose, resize, frame, press, release, isMousing, hitTest, headPoint, pawPoint, poke, hitVersion: 0 };
   // 预览、时间线测试用（.workbuddy/eptest.html）：看内部状态、直接演某一段小剧场
   api.debug = {
-    state: () => ({ k: S.k, lie: S.lie, stretch: S.stretch, x: S.x, yaw: S.yaw, v: S.v, act: S.ep ? `${S.ep.kind}:${S.ep.i}/${S.ep.steps.length}` : null }),
+    state: () => ({ k: S.k, lie: S.lie, stretch: S.stretch, lickAmt: S.lickAmt, x: S.x, yaw: S.yaw, v: S.v, act: S.ep ? `${S.ep.kind}:${S.ep.i}/${S.ep.steps.length}` : null }),
     episode: (steps) => startEpisode(steps, performance.now()),
+    pickEpisode,
   };
   api.hit = computeHit();
   return api;
