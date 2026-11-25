@@ -1173,10 +1173,10 @@ export function createDimoLive(canvas) {
   collarSil.renderOrder = 4;
   torso.add(collar, collarSil);
 
-  const collarTopSit = profile([[0, Y_TOP], [0.24, 1.3], [0.46, 1.1], [0.68, 1.07], [0.86, 1.04], [1, 1.01]]);
-  const collarTopStand = profile([[0, Y_TOP], [0.24, 1.38], [0.46, 1.2], [0.68, 1.18], [0.85, 1.16], [1, 1.12]]);
-  const collarBotSit = profile([[0, 0.25], [0.12, 0.44], [0.28, 0.68], [0.48, 0.82], [0.7, 0.89], [0.88, 0.94], [1, 0.98]]);
-  const collarBotStand = profile([[0, 0.22], [0.11, 0.44], [0.26, 0.68], [0.46, 0.85], [0.68, 0.94], [0.88, 1.02], [1, 1.08]]);
+  const collarTopSit = profile([[0, Y_TOP], [0.24, 1.24], [0.46, 1.07], [0.68, 1.08], [0.86, 1.07], [1, 1.01]]);
+  const collarTopStand = profile([[0, Y_TOP], [0.24, 1.32], [0.46, 1.16], [0.68, 1.18], [0.86, 1.17], [1, 1.12]]);
+  const collarBotSit = profile([[0, 0.25], [0.13, 0.44], [0.3, 0.67], [0.5, 0.78], [0.7, 0.85], [0.86, 0.93], [1, 1.01]]);
+  const collarBotStand = profile([[0, 0.22], [0.12, 0.44], [0.28, 0.69], [0.48, 0.82], [0.68, 0.9], [0.86, 0.99], [1, 1.12]]);
 
   function shapeCollar(k) {
     const span = mix(1, DIMO_STAND.COLLAR * 1.15, k);
@@ -1193,17 +1193,17 @@ export function createDimoLive(canvas) {
         const u = iu / CU;
         const s = u * 2 - 1;
         const a = Math.abs(s);
-        const spanA = mix(0.88, 1.16, k);
+        const spanA = mix(0.92, 1.12, k);
         const th = Math.PI / 2 + s * spanA;
 
         const yTopRaw = mix(collarTopSit(a), collarTopStand(a), k);
         const yBotRaw = mix(collarBotSit(a), collarBotStand(a), k);
         let yTop = yTopRaw;
         let yBot = Math.min(yTopRaw, yBotRaw);
-        // 翼尖（a > 0.74）从容顺滑收成饱满椭圆叶尖，并保留微小厚度防止法线退化出现暗点
-        if (a > 0.74) {
-          const tCap = (a - 0.74) / 0.26;
-          const cap = Math.sqrt(Math.max(0.022, 1 - tCap * tCap));
+        // 翼尖（a > 0.76）从容顺滑收成饱满圆润三角叶尖，并保留微小厚度防止法线退化出现暗点
+        if (a > 0.76) {
+          const tCap = (a - 0.76) / 0.24;
+          const cap = Math.sqrt(Math.max(0.025, 1 - tCap * tCap));
           const ym = 0.5 * (yTop + yBot);
           const hh = 0.5 * (yTop - yBot) * cap;
           yTop = ym + hh;
@@ -1225,14 +1225,14 @@ export function createDimoLive(canvas) {
 
         onBody(jf, th, puff, collarTmp);
 
-        // 外翼领适度外探、轻幅上扬并顺势向后掠过蓝肩，与下 V 构成官方同款 S 形曲线
+        // 外翼领在脸颊下方外探成短肥饱满的左右白毛角并轻柔贴肩后掠，正面可见又不外翻成尖角
         // 注：onBody 中 th = π/2 + s*spanA 时 cos(th) = -sin(s*spanA)，故向外侧扩展方向为 (s >= 0 ? -1 : 1)
         const outDir = s >= 0 ? -1 : 1;
-        const wingEnv = smooth(0.42, 0.94, a);
-        const tipLift = smooth(0.5, 0.96, a);
-        const wingOut = wingEnv * mix(0.13, 0.18, k);
-        const wingUp = tipLift * mix(0.025, 0.038, k) * (1 - 0.16 * vb);
-        const wingBack = smooth(0.42, 0.96, a) * mix(0.12, 0.21, k) + smooth(0.88, 1.0, a) * 0.025;
+        const wingEnv = smooth(0.38, 0.94, a);
+        const tipLift = smooth(0.46, 0.95, a);
+        const wingOut = wingEnv * mix(0.22, 0.21, k);
+        const wingUp = tipLift * mix(0.035, 0.035, k) * (1 - 0.16 * vb);
+        const wingBack = smooth(0.44, 0.95, a) * mix(0.09, 0.17, k) + smooth(0.88, 1.0, a) * 0.02;
 
         collarTmp.x += outDir * wingOut * (1 - 0.16 * vb);
         collarTmp.y += wingUp;
@@ -1258,12 +1258,12 @@ export function createDimoLive(canvas) {
     let m = 0;
     for (let jv = 0; jv <= CV; jv++) {
       const v = jv / CV;
-      const vFade = 1 - smooth(0.84, 0.96, v);
+      const vFade = 1 - smooth(0.82, 0.95, v);
       for (let iu = 0; iu <= CU; iu++) {
         const u = iu / CU;
         const a = Math.abs(u * 2 - 1);
-        const w = smooth(0.56, 0.76, a) * vFade;
-        const off = w > 0.01 ? 0.015 * w : -0.016;
+        const w = smooth(0.5, 0.72, a) * vFade;
+        const off = w > 0.01 ? 0.021 * w : -0.022;
         silPos.setXYZ(
           m,
           pos.getX(m) + nrm.getX(m) * off,
