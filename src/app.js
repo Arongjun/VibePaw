@@ -49,7 +49,7 @@ const S = {
   locked: false,
   aiEnabled: true,
   aiStatuses: [],
-  appVersion: "1.1.0",
+  appVersion: "1.1.1",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -341,24 +341,29 @@ listen("update-progress", (e) => {
   S.updateInfo = {
     ...(S.updateInfo || {}),
     installing: !p.finished,
+    checking: false,
     phase: p.phase || (p.finished ? "restarting" : "downloading"),
     percent: p.percent,
+    error: false,
+    message:
+      p.phase === "opened"
+        ? "安装界面已打开，请拖入「应用程序」"
+        : p.phase === "restarting"
+          ? "安装完成，正在重启…"
+          : S.updateInfo?.message,
   };
-  const label =
-    p.phase === "opened"
-      ? "安装界面已打开，请将 KeyPet 拖入「应用程序」"
-      : p.phase === "restarting"
-        ? "安装完成，正在重启…"
-        : p.phase === "installing"
-          ? "正在打开安装界面…"
-          : p.percent != null
-            ? `正在下载更新 ${p.percent}%…`
-            : "正在下载更新…";
-  showUpdateToast({
-    kind: p.phase === "opened" ? "latest" : "available",
-    text: label,
-    autoHideMs: p.phase === "opened" ? 8000 : 0,
-  });
+  updateMenuState();
+  scheduleTraySync(40);
+});
+
+listen("update-status", (e) => {
+  const res = e.payload;
+  if (!res) return;
+  const msg = res?.message || "";
+  const isError =
+    !res?.available &&
+    (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
+  S.updateInfo = { ...res, checking: false, checked: true, error: isError };
   updateMenuState();
   scheduleTraySync(40);
 });
@@ -1026,7 +1031,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.1.0"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.1.1"}）`;
   return null;
 }
 
@@ -1039,18 +1044,12 @@ async function checkUpdates(silent = false) {
     }
     return;
   }
-  if (S.updateInfo?.checking) {
-    if (!silent) {
-      showUpdateToast({ kind: "checking", text: "正在检查更新…" });
-    }
+  if (!silent) {
+    await invoke("open_updater_window", { autoCheck: true }).catch(() => {});
     return;
   }
+  if (S.updateInfo?.checking) return;
   S.updateInfo = { ...(S.updateInfo || {}), checking: true, error: false };
-  if (!silent) {
-    updateMenuState();
-    showUpdateToast({ kind: "checking", text: "正在检查更新…" });
-    scheduleTraySync(0);
-  }
   try {
     const res = await invoke("check_for_update");
     const msg = res?.message || "";
@@ -1059,108 +1058,33 @@ async function checkUpdates(silent = false) {
       (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
     S.updateInfo = { ...res, checking: false, checked: true, error: isError };
     if (res?.available) {
-      showUpdateToast({
-        kind: "available",
-        text: `发现新版本 v${res.version}`,
-        action: { label: "下载并安装", variant: "upgrade", onClick: () => handleUpdateAction() },
-      });
-    } else if (!silent) {
-      if (isError) {
-        showUpdateToast({
-          kind: "error",
-          text: msg,
-          action: {
-            label: "GitHub",
-            variant: "link",
-            onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
-          },
-          autoHideMs: 5500,
-        });
-      } else {
-        const ver = res?.current || S.appVersion || "1.1.0";
-        const src = res?.source ? `（${res.source}）` : "";
-        showUpdateToast({
-          kind: "latest",
-          text: `已是最新版本 v${ver}${src}`,
-          autoHideMs: 3800,
-        });
-      }
+      // 启动后台检查发现新版本时，直接弹出屏幕居中的软件更新窗口
+      await invoke("open_updater_window", { autoCheck: false }).catch(() => {});
     }
-  } catch (err) {
+  } catch {
     S.updateInfo = {
       available: false,
       checking: false,
       checked: true,
       error: true,
-      message: silent ? null : "检查失败，请稍后重试",
+      message: null,
     };
-    if (!silent) {
-      showUpdateToast({
-        kind: "error",
-        text: "检查更新失败，请稍后重试",
-        action: {
-          label: "GitHub",
-          variant: "link",
-          onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
-        },
-        autoHideMs: 5500,
-      });
-    }
   }
   updateMenuState();
   scheduleTraySync(0);
 }
 
 async function handleUpdateAction() {
-  if (!T) return;
-  if (S.updateInfo?.available && !S.updateInfo?.installing) {
-    S.updateInfo = { ...S.updateInfo, installing: true, phase: "downloading", percent: 0 };
-    showUpdateToast({ kind: "available", text: "正在下载更新…" });
-    updateMenuState();
-    scheduleTraySync(0);
-    try {
-      await invoke("install_update");
-      S.updateInfo = {
-        ...S.updateInfo,
-        installing: false,
-        phase: "opened",
-        error: false,
-        message: "安装界面已打开，请拖入「应用程序」",
-      };
-      showUpdateToast({
-        kind: "latest",
-        text: "安装界面已打开，请将 KeyPet 拖入「应用程序」",
-        autoHideMs: 8000,
-      });
-      updateMenuState();
-      scheduleTraySync(0);
-    } catch (err) {
-      S.updateInfo = {
-        ...S.updateInfo,
-        installing: false,
-        phase: null,
-        error: true,
-        message: "打开安装界面失败，点击重试",
-      };
-      showUpdateToast({
-        kind: "error",
-        text: "打开安装界面失败，请重试",
-        actions: [
-          { label: "重试", variant: "upgrade", onClick: () => handleUpdateAction() },
-          {
-            label: "GitHub",
-            variant: "link",
-            onClick: () => invoke("open_external_url", { url: GITHUB_URL }).catch(() => {}),
-          },
-        ],
-        autoHideMs: 7500,
-      });
-      updateMenuState();
-      scheduleTraySync(0);
-    }
+  if (S.menuOpen) closeMenu();
+  if (!T) {
+    checkUpdates(false);
     return;
   }
-  await checkUpdates(false);
+  hideUpdateToast();
+  const shouldCheck = !S.updateInfo?.available && !S.updateInfo?.installing;
+  await invoke("open_updater_window", { autoCheck: shouldCheck }).catch(() => {
+    checkUpdates(false);
+  });
 }
 
 /* ---------------- 自适应性能档位（高配 / 低配电脑均最优运行） ---------------- */
@@ -1396,7 +1320,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.1.0"}`;
+    verEl.textContent = `v${S.appVersion || "1.1.1"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -1780,7 +1704,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.1.0"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.1.1"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

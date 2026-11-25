@@ -266,7 +266,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(ai_state)
-        .manage(PendingUpdate(Mutex::new(None)))
+        .manage(PendingUpdate::default())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
@@ -361,6 +361,17 @@ pub fn run() {
                     }
                     if id == "action:github" {
                         let _ = updater::open_external_url("https://github.com/Arongjun/KeyPet".to_string());
+                        return;
+                    }
+                    if id == "action:update" {
+                        let st = app.state::<PendingUpdate>();
+                        let auto_check = st
+                            .0
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.last_info.as_ref().map(|i| !i.available))
+                            .unwrap_or(true);
+                        let _ = updater::open_updater_window(app.clone(), st, Some(auto_check));
                         return;
                     }
                     if let Some(tool_id) = id.strip_prefix("ai:focus:") {
@@ -460,7 +471,9 @@ pub fn run() {
             tauri::WindowEvent::Moved(_)
             | tauri::WindowEvent::Resized(_)
             | tauri::WindowEvent::ScaleFactorChanged { .. } => {
-                hit::refresh(&window.app_handle());
+                if window.label() == "main" {
+                    hit::refresh(&window.app_handle());
+                }
             }
             _ => {}
         })
@@ -480,6 +493,8 @@ pub fn run() {
             debug_shot_path,
             save_frame,
             get_app_version,
+            updater::open_updater_window,
+            updater::get_updater_snapshot,
             updater::check_for_update,
             updater::install_update,
             updater::open_external_url,

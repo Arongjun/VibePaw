@@ -3,7 +3,7 @@
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State, Url};
+use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const RELEASE_LATEST_URL: &str =
@@ -23,7 +23,28 @@ pub struct CachedUpdate {
     pub mirror_prefix: String,
 }
 
-pub struct PendingUpdate(pub Mutex<Option<CachedUpdate>>);
+#[derive(Default)]
+pub struct UpdaterInner {
+    pub cached: Option<CachedUpdate>,
+    pub last_info: Option<UpdateInfo>,
+    pub installing: bool,
+    pub phase: Option<String>,
+    pub percent: Option<u8>,
+    pub auto_check: bool,
+}
+
+#[derive(Default)]
+pub struct PendingUpdate(pub Mutex<UpdaterInner>);
+
+#[derive(Clone, Serialize)]
+pub struct UpdaterSnapshot {
+    pub current: String,
+    pub info: Option<UpdateInfo>,
+    pub installing: bool,
+    pub phase: Option<String>,
+    pub percent: Option<u8>,
+    pub auto_check: bool,
+}
 
 #[derive(Clone, Serialize)]
 pub struct UpdateInfo {
@@ -119,6 +140,15 @@ fn classify_check_error(err: &str) -> String {
 }
 
 fn emit_phase(app: &AppHandle, phase: &str, percent: Option<u8>, finished: bool) {
+    if let Some(pending) = app.try_state::<PendingUpdate>() {
+        if let Ok(mut guard) = pending.0.lock() {
+            guard.installing = !finished;
+            guard.phase = Some(phase.to_string());
+            if percent.is_some() {
+                guard.percent = percent;
+            }
+        }
+    }
     let _ = app.emit(
         "update-progress",
         UpdateProgress {
@@ -203,6 +233,13 @@ async fn download_with_mirrors(
                     let percent = total
                         .filter(|&t| t > 0)
                         .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+                    if let Some(pending) = app_prog.try_state::<PendingUpdate>() {
+                        if let Ok(mut guard) = pending.0.lock() {
+                            guard.installing = true;
+                            guard.phase = Some("downloading".to_string());
+                            guard.percent = percent;
+                        }
+                    }
                     let _ = app_prog.emit(
                         "update-progress",
                         UpdateProgress {
@@ -215,6 +252,12 @@ async fn download_with_mirrors(
                     );
                 },
                 move || {
+                    if let Some(pending) = app_done.try_state::<PendingUpdate>() {
+                        if let Ok(mut guard) = pending.0.lock() {
+                            guard.phase = Some("downloading".to_string());
+                            guard.percent = Some(100);
+                        }
+                    }
                     let _ = app_done.emit(
                         "update-progress",
                         UpdateProgress {
@@ -240,51 +283,127 @@ async fn download_with_mirrors(
 }
 
 #[tauri::command]
+pub fn get_updater_snapshot(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<UpdaterSnapshot, String> {
+    let current = app.package_info().version.to_string();
+    let guard = pending.0.lock().map_err(|e| e.to_string())?;
+    Ok(UpdaterSnapshot {
+        current,
+        info: guard.last_info.clone(),
+        installing: guard.installing,
+        phase: guard.phase.clone(),
+        percent: guard.percent,
+        auto_check: guard.auto_check,
+    })
+}
+
+#[tauri::command]
+pub fn open_updater_window(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+    auto_check: Option<bool>,
+) -> Result<(), String> {
+    let should_check = auto_check.unwrap_or(true);
+    if let Ok(mut guard) = pending.0.lock() {
+        guard.auto_check = should_check;
+    }
+
+    if let Some(win) = app.get_webview_window("updater") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.center();
+        let _ = win.set_focus();
+        let _ = win.emit(
+            "updater-trigger",
+            serde_json::json!({ "autoCheck": should_check }),
+        );
+        return Ok(());
+    }
+
+    let url = if should_check {
+        "updater.html?autoCheck=1"
+    } else {
+        "updater.html?autoCheck=0"
+    };
+    let win = WebviewWindowBuilder::new(&app, "updater", WebviewUrl::App(url.into()))
+        .title("KeyPet 软件更新")
+        .inner_size(430.0, 320.0)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .skip_taskbar(true)
+        .decorations(true)
+        .center()
+        .always_on_top(true)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("无法打开更新窗口: {e}"))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn check_for_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
 
-    match check_across_mirrors(&app).await {
+    let info = match check_across_mirrors(&app).await {
         Ok((Some(cached), prefix)) => {
             let version = cached.update.version.clone();
             let notes = cached.update.body.clone();
             let source = Some(route_label(&prefix));
-            if let Ok(mut guard) = pending.0.lock() {
-                *guard = Some(cached);
-            }
-            Ok(UpdateInfo {
+            let res = UpdateInfo {
                 available: true,
                 current,
                 version: Some(version.clone()),
                 notes,
                 source,
                 message: format!("发现新版本 v{version}"),
-            })
+            };
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.cached = Some(cached);
+                guard.last_info = Some(res.clone());
+            }
+            res
         }
         Ok((None, prefix)) => {
-            if let Ok(mut guard) = pending.0.lock() {
-                *guard = None;
-            }
-            Ok(UpdateInfo {
+            let res = UpdateInfo {
                 available: false,
                 current,
                 version: None,
                 notes: None,
                 source: Some(route_label(&prefix)),
                 message: "已是最新版本".to_string(),
-            })
+            };
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.cached = None;
+                guard.last_info = Some(res.clone());
+            }
+            res
         }
-        Err(err) => Ok(UpdateInfo {
-            available: false,
-            current,
-            version: None,
-            notes: None,
-            source: None,
-            message: classify_check_error(&err),
-        }),
-    }
+        Err(err) => {
+            let res = UpdateInfo {
+                available: false,
+                current,
+                version: None,
+                notes: None,
+                source: None,
+                message: classify_check_error(&err),
+            };
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.last_info = Some(res.clone());
+            }
+            res
+        }
+    };
+
+    let _ = app.emit("update-status", &info);
+    Ok(info)
 }
 
 async fn resolve_cached_update(
@@ -292,14 +411,14 @@ async fn resolve_cached_update(
     pending: &State<'_, PendingUpdate>,
 ) -> Result<CachedUpdate, String> {
     if let Ok(guard) = pending.0.lock() {
-        if let Some(cached) = guard.clone() {
+        if let Some(cached) = guard.cached.clone() {
             return Ok(cached);
         }
     }
     match check_across_mirrors(app).await? {
         (Some(cached), _) => {
             if let Ok(mut guard) = pending.0.lock() {
-                *guard = Some(cached.clone());
+                guard.cached = Some(cached.clone());
             }
             Ok(cached)
         }
@@ -395,16 +514,49 @@ pub async fn install_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
 ) -> Result<(), String> {
-    let cached = resolve_cached_update(&app, &pending).await?;
-    let bytes = download_with_mirrors(&app, &cached.update, &cached.mirror_prefix).await?;
+    if let Ok(mut guard) = pending.0.lock() {
+        guard.installing = true;
+        guard.phase = Some("downloading".to_string());
+        guard.percent = Some(0);
+    }
+
+    let cached = match resolve_cached_update(&app, &pending).await {
+        Ok(c) => c,
+        Err(e) => {
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.installing = false;
+                guard.phase = None;
+            }
+            return Err(e);
+        }
+    };
+    let bytes = match download_with_mirrors(&app, &cached.update, &cached.mirror_prefix).await {
+        Ok(b) => b,
+        Err(e) => {
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.installing = false;
+                guard.phase = None;
+            }
+            return Err(e);
+        }
+    };
 
     emit_phase(&app, "installing", Some(100), false);
 
     #[cfg(target_os = "macos")]
     {
-        open_macos_dmg_installer(&bytes, &cached.update.version)?;
+        if let Err(e) = open_macos_dmg_installer(&bytes, &cached.update.version) {
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.installing = false;
+                guard.phase = None;
+            }
+            return Err(e);
+        }
         if let Ok(mut guard) = pending.0.lock() {
-            *guard = None;
+            guard.cached = None;
+            guard.installing = false;
+            guard.phase = Some("opened".to_string());
+            guard.percent = Some(100);
         }
         emit_phase(&app, "opened", Some(100), true);
         return Ok(());
@@ -412,13 +564,19 @@ pub async fn install_update(
 
     #[cfg(not(target_os = "macos"))]
     {
-        cached
-            .update
-            .install(&bytes)
-            .map_err(|e| format!("自动安装失败: {e}"))?;
+        if let Err(e) = cached.update.install(&bytes) {
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.installing = false;
+                guard.phase = None;
+            }
+            return Err(format!("自动安装失败: {e}"));
+        }
 
         if let Ok(mut guard) = pending.0.lock() {
-            *guard = None;
+            guard.cached = None;
+            guard.installing = false;
+            guard.phase = Some("restarting".to_string());
+            guard.percent = Some(100);
         }
 
         emit_phase(&app, "restarting", Some(100), true);

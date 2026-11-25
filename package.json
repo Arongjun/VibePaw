@@ -1,7 +1,7 @@
 {
   "name": "keypet",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "description": "KeyPet — Lightweight 3D Desktop Keyboard Pet with AI Progress Alerts (macOS / Windows)",
   "scripts": {
