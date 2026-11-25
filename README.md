@@ -14,6 +14,10 @@
 
 [立即下载安装包](https://github.com/Arongjun/KeyPet/releases/latest) · [功能亮点](#-为什么选择-keypet) · [AI 进度提醒](#-ai-对话进度极简提醒) · [本地构建](#-本地开发与构建)
 
+<br/>
+
+<img src="assets/demo.gif" width="760" alt="KeyPet 3D 桌面键盘宠实机效果演示" />
+
 </div>
 
 ---
