@@ -1,6 +1,6 @@
 [package]
 name = "keypet"
-version = "1.0.0"
+version = "1.1.0"
 description = "KeyPet — Lightweight 3D Desktop Keyboard Pet"
 authors = ["Arong"]
 edition = "2021"

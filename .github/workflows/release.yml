@@ -55,7 +55,16 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "KeyPet ${{ github.ref_name }}"
-          releaseBody: "KeyPet — 轻量 3D 桌面键盘宠（内置小黑 / 迪莫、AI 对话进度极简提醒与在线升级）"
+          releaseBody: |
+            KeyPet ${{ github.ref_name }} — 轻量 3D 桌面键盘宠
+
+            本次更新亮点：
+            - 迪莫全新「星光海蓝」机械键盘与鼠标、重构立体毛领与丝滑待机小剧场
+            - 新增分部位鼠标点击互动（耳朵轻抖、爪子挥手击掌、甩尾回眸、连击转圈跳与星光特效）
+            - 新增国内多镜像加速在线升级、浮窗进度提示，macOS 下载后自动打开拖拽安装界面
+            - 新增 macOS 原生单色模板状态栏图标与全新 3D Logo
+            - AI 对话进度胶囊体验升级与启动窗口按屏幕比例自适应缩放
+            - 3D 渲染大幅性能优化（Draw Call 降低 63%、单张键盘字符图集、高低配自适应与动态稳帧），移除冗余 2D 文件
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
