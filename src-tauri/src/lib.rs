@@ -370,11 +370,25 @@ pub fn run() {
                     }
                     let _ = app.emit("pet-command", id);
                 });
-            match tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
-                Ok(icon) => builder = builder.icon(icon),
-                Err(_) => {
-                    if let Some(icon) = app.default_window_icon().cloned() {
-                        builder = builder.icon(icon);
+            #[cfg(target_os = "macos")]
+            {
+                match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
+                    Ok(icon) => builder = builder.icon(icon).icon_as_template(true),
+                    Err(_) => {
+                        if let Some(icon) = app.default_window_icon().cloned() {
+                            builder = builder.icon(icon);
+                        }
+                    }
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                match tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                    Ok(icon) => builder = builder.icon(icon),
+                    Err(_) => {
+                        if let Some(icon) = app.default_window_icon().cloned() {
+                            builder = builder.icon(icon);
+                        }
                     }
                 }
             }
