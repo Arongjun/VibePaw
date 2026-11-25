@@ -5,11 +5,16 @@
  */
 import * as THREE from "../vendor/three.module.js";
 
-const KEY = 0xfbfbf3;
-const KEY_MOD = 0xe4dfd0;
-const KEY_ACCENT = 0xf2b25c;
-const KEY_HIT = 0xb9d36b;
-const BOARD = 0x22231f;
+const KEY = 0xf7f8fc;
+const KEY_MOD = 0xc8defa;
+const KEY_ACCENT = 0xffdd57;
+const KEY_BLUSH = 0xff9b6b;
+const KEY_SPACE = 0xf0f6ff;
+const KEY_HIT = 0x7ce3ff;
+const BOARD = 0x233963;
+const BOARD_DECK = 0x335087;
+const MOUSE_BODY = 0xf7f8fc;
+const MOUSE_RIM = 0x233963;
 
 const UNIT = 0.188;
 const Z0 = 0.39;
@@ -516,18 +521,41 @@ function roundedSlab(w, d, r, height) {
   return geo;
 }
 
-function legendTexture(text) {
+function legendTexture(text, color = "#2c4370", star = false) {
   const c = document.createElement("canvas");
   c.width = 128;
   c.height = 128;
   const g = c.getContext("2d");
   g.clearRect(0, 0, 128, 128);
-  g.fillStyle = "#2a2c28";
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  const wide = text.length > 1;
-  g.font = wide ? "600 36px sans-serif" : "700 64px sans-serif";
-  g.fillText(text, 64, 72);
+  if (star) {
+    // 迪莫星光空格微标：正四角星（1:1 方形贴片，不变形）
+    g.save();
+    g.translate(64, 64);
+    g.beginPath();
+    const outer = 40;
+    const inner = 15;
+    for (let i = 0; i < 8; i++) {
+      const a = -Math.PI / 2 + (i * Math.PI) / 4;
+      const r = i % 2 === 0 ? outer : inner;
+      if (i === 0) g.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else g.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    g.closePath();
+    g.fillStyle = "#f5b82e";
+    g.fill();
+    g.lineWidth = 4;
+    g.lineJoin = "round";
+    g.strokeStyle = "#2c4370";
+    g.stroke();
+    g.restore();
+  } else {
+    g.fillStyle = color;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    const wide = text.length > 1;
+    g.font = wide ? "600 36px sans-serif" : "700 64px sans-serif";
+    g.fillText(text, 64, 72);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.center.set(0.5, 0.5);
@@ -805,12 +833,11 @@ export function createDimoLive(canvas) {
   camera.position.set(0, 4.55, 8.1);
   camera.lookAt(0, 1.32, 0);
 
-  /* ---------- 键盘 ---------- */
+  /* ---------- 键盘（迪莫专属：星光海蓝机械风） ---------- */
   const keyList = [];
   const board = new THREE.Group();
   scene.add(board);
   const unitGeo = roundedSlab(UNIT - 0.028, UNIT - 0.028, 0.04, 0.09);
-  const accentLabels = new Set(["ret", "`"]);
   const modLabels = new Set(["tab", "caps", "shift", "ctrl", "alt", "cmd", "del"]);
 
   ROWS.forEach((row, r) => {
@@ -821,13 +848,19 @@ export function createDimoLive(canvas) {
       const sz = Z0 + (ROWS.length - 1 - r + 0.5) * UNIT;
       const group = new THREE.Group();
       group.position.set(sx, 0.02, sz);
-      const base = accentLabels.has(label) ? KEY_ACCENT : modLabels.has(label) ? KEY_MOD : KEY;
+      const isRet = label === "ret";
+      const isBlush = label === "`";
+      const isSpace = label === "space";
+      const base = isRet ? KEY_ACCENT : isBlush ? KEY_BLUSH : isSpace ? KEY_SPACE : modLabels.has(label) ? KEY_MOD : KEY;
+      const ink = isRet ? "#6e4406" : isBlush ? "#fffaf2" : "#2c4370";
       const capMat = flat(base);
       const cap = new THREE.Mesh(unitGeo, capMat);
       cap.scale.x = w;
+      const faceW = isSpace ? UNIT - 0.04 : Math.min(w * UNIT - 0.05, 0.46);
+      const faceD = isSpace ? UNIT - 0.04 : UNIT - 0.05;
       const face = new THREE.Mesh(
-        new THREE.PlaneGeometry(Math.min(w * UNIT - 0.05, 0.46), UNIT - 0.05),
-        new THREE.MeshBasicMaterial({ map: legendTexture(SHOW[label] ?? label), transparent: true }),
+        new THREE.PlaneGeometry(faceW, faceD),
+        new THREE.MeshBasicMaterial({ map: legendTexture(SHOW[label] ?? label, ink, isSpace), transparent: true }),
       );
       face.rotation.x = -Math.PI / 2;
       face.position.y = 0.094;
@@ -840,27 +873,32 @@ export function createDimoLive(canvas) {
 
   const boardW = 15.2 * UNIT + 0.24;
   const boardD = 5 * UNIT + 0.24;
-  const boardBase = new THREE.Mesh(roundedSlab(boardW, boardD, 0.12, 0.07), flat(BOARD));
+  const boardBase = new THREE.Mesh(roundedSlab(boardW, boardD, 0.14, 0.07), flat(BOARD));
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
-  board.add(boardBase);
+  const boardDeck = new THREE.Mesh(roundedSlab(boardW - 0.14, boardD - 0.14, 0.09, 0.015), flat(BOARD_DECK));
+  boardDeck.position.set(DESK_DX, 0.062, Z0 + 2.5 * UNIT);
+  board.add(boardBase, boardDeck);
 
-  /* ---------- 鼠标：在键盘左边，靠猫这一侧 ---------- */
+  /* ---------- 鼠标：在键盘左边，靠猫这一侧（同步星光海蓝配色） ---------- */
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.24, 0, Z0 + 0.58 * UNIT);
   const mouse = new THREE.Group();
   mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(0xf7f4ea);
+  const mouseMat = flat(MOUSE_BODY);
   const mouseGeo = new THREE.SphereGeometry(0.28, 28, 18);
   const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
   mouseBody.scale.set(0.72, 0.4, 1.18);
   mouseBody.position.y = 0.095;
-  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(0x1c1d1a));
+  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(MOUSE_RIM));
   mouseRim.scale.set(0.79, 0.45, 1.25);
   mouseRim.position.y = 0.095;
-  const split = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.14), flat(0x1c1d1a));
+  const split = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.14), flat(0x6c86b5));
   split.position.set(0, 0.19, 0.155);
   const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.075), flat(KEY_ACCENT));
   wheel.position.set(0, 0.197, 0.09);
-  mouse.add(mouseBody, mouseRim, split, wheel);
+  const mouseBadge = new THREE.Mesh(new THREE.SphereGeometry(0.032, 16, 12), flat(0x74afff));
+  mouseBadge.scale.set(1, 0.25, 1);
+  mouseBadge.position.set(0, 0.195, -0.14);
+  mouse.add(mouseBody, mouseRim, split, wheel, mouseBadge);
   scene.add(mouse);
 
   /* ---------- 猫 ---------- */
@@ -2107,7 +2145,7 @@ export function createDimoLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
   const hit = new THREE.Color(KEY_HIT);
-  const mouseColor = new THREE.Color(0xf7f4ea);
+  const mouseColor = new THREE.Color(MOUSE_BODY);
   const S = {
     k: 0, kV: 0, lie: 0, lieV: 0, stretch: 0, stretchV: 0, lickAmt: 0, lickV: 0,
     x: 0, shiftX: 0, yaw: 0, yawV: 0, v: 0, vV: 0, gait: 0, gaitAmp: 0, tailWalk: 0, chase: 0, chaseDir: 1,
@@ -2312,7 +2350,7 @@ export function createDimoLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.7 : 0);
+    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
 
     // 身体：呼吸、往爪子去的方向倾斜
     S.phase += dt * (asleep ? 0.9 : 1.7);
