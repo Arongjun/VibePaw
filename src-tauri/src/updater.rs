@@ -307,6 +307,89 @@ async fn resolve_cached_update(
     }
 }
 
+fn dmg_volume_name(version: &str) -> String {
+    format!("KeyPet v{version}")
+}
+
+#[cfg(target_os = "macos")]
+fn open_macos_dmg_installer(bytes: &[u8], version: &str) -> Result<(), String> {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::Command;
+
+    let vol_name = dmg_volume_name(version);
+    let mount_path = Path::new("/Volumes").join(&vol_name);
+    let _ = Command::new("hdiutil")
+        .args(["detach", "-quiet", "-force"])
+        .arg(&mount_path)
+        .status();
+
+    let work_dir = std::env::temp_dir().join(format!("keypet-update-v{version}"));
+    let stage_dir = work_dir.join("stage");
+    let archive_path = work_dir.join(format!("KeyPet-v{version}.app.tar.gz"));
+    let dmg_path = work_dir.join(format!("KeyPet-v{version}.dmg"));
+
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    let _ = std::fs::remove_file(&archive_path);
+    std::fs::create_dir_all(&stage_dir).map_err(|e| format!("创建临时安装目录失败: {e}"))?;
+
+    std::fs::write(&archive_path, bytes).map_err(|e| format!("写入更新包失败: {e}"))?;
+
+    let tar_status = Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&stage_dir)
+        .status()
+        .map_err(|e| format!("解压更新包失败: {e}"))?;
+    if !tar_status.success() {
+        return Err("解压更新包失败".to_string());
+    }
+
+    let has_app = std::fs::read_dir(&stage_dir)
+        .map_err(|e| format!("读取解压目录失败: {e}"))?
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().extension().and_then(|s| s.to_str()) == Some("app"));
+    if !has_app {
+        return Err("更新包中未找到应用程序".to_string());
+    }
+
+    let apps_link = stage_dir.join("Applications");
+    let _ = std::fs::remove_file(&apps_link);
+    symlink("/Applications", &apps_link).map_err(|e| format!("创建应用程序快捷方式失败: {e}"))?;
+
+    let create_out = Command::new("hdiutil")
+        .arg("create")
+        .arg("-volname")
+        .arg(&vol_name)
+        .arg("-srcfolder")
+        .arg(&stage_dir)
+        .arg("-ov")
+        .args(["-format", "UDRO"])
+        .arg(&dmg_path)
+        .output()
+        .map_err(|e| format!("生成安装镜像失败: {e}"))?;
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    let _ = std::fs::remove_file(&archive_path);
+    if !create_out.status.success() {
+        let msg = String::from_utf8_lossy(&create_out.stderr);
+        return Err(format!("生成安装镜像失败: {}", msg.trim()));
+    }
+
+    let attach_out = Command::new("hdiutil")
+        .args(["attach", "-autoopen"])
+        .arg(&dmg_path)
+        .output()
+        .map_err(|e| format!("打开安装镜像失败: {e}"))?;
+    if !attach_out.status.success() {
+        let msg = String::from_utf8_lossy(&attach_out.stderr);
+        return Err(format!("打开安装镜像失败: {}", msg.trim()));
+    }
+
+    let _ = Command::new("open").arg(&mount_path).spawn();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn install_update(
     app: AppHandle,
@@ -317,17 +400,30 @@ pub async fn install_update(
 
     emit_phase(&app, "installing", Some(100), false);
 
-    cached
-        .update
-        .install(&bytes)
-        .map_err(|e| format!("自动安装失败: {e}"))?;
-
-    if let Ok(mut guard) = pending.0.lock() {
-        *guard = None;
+    #[cfg(target_os = "macos")]
+    {
+        open_macos_dmg_installer(&bytes, &cached.update.version)?;
+        if let Ok(mut guard) = pending.0.lock() {
+            *guard = None;
+        }
+        emit_phase(&app, "opened", Some(100), true);
+        return Ok(());
     }
 
-    emit_phase(&app, "restarting", Some(100), true);
-    app.restart();
+    #[cfg(not(target_os = "macos"))]
+    {
+        cached
+            .update
+            .install(&bytes)
+            .map_err(|e| format!("自动安装失败: {e}"))?;
+
+        if let Ok(mut guard) = pending.0.lock() {
+            *guard = None;
+        }
+
+        emit_phase(&app, "restarting", Some(100), true);
+        app.restart();
+    }
 }
 
 #[tauri::command]
@@ -354,7 +450,12 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_mirror_url, ordered_prefixes_with};
+    use super::{build_mirror_url, dmg_volume_name, ordered_prefixes_with};
+
+    #[test]
+    fn dmg_volume_name_formats_version() {
+        assert_eq!(dmg_volume_name("1.0.1"), "KeyPet v1.0.1");
+    }
 
     #[test]
     fn build_mirror_url_wraps_and_deduplicates() {

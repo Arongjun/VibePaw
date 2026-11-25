@@ -390,14 +390,20 @@ listen("update-progress", (e) => {
     percent: p.percent,
   };
   const label =
-    p.phase === "restarting" || p.finished
-      ? "安装完成，正在重启…"
-      : p.phase === "installing"
-        ? "正在自动安装…"
-        : p.percent != null
-          ? `正在下载更新 ${p.percent}%…`
-          : "正在下载更新…";
-  showUpdateToast({ kind: "available", text: label });
+    p.phase === "opened"
+      ? "安装界面已打开，请将 KeyPet 拖入「应用程序」"
+      : p.phase === "restarting"
+        ? "安装完成，正在重启…"
+        : p.phase === "installing"
+          ? "正在打开安装界面…"
+          : p.percent != null
+            ? `正在下载更新 ${p.percent}%…`
+            : "正在下载更新…";
+  showUpdateToast({
+    kind: p.phase === "opened" ? "latest" : "available",
+    text: label,
+    autoHideMs: p.phase === "opened" ? 8000 : 0,
+  });
   updateMenuState();
   scheduleTraySync(40);
 });
@@ -983,8 +989,9 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
 function trayUpdateLabel(u) {
   if (!u) return null;
   if (u.installing) {
+    if (u.phase === "opened") return "安装界面已打开…";
     if (u.phase === "restarting") return "安装完成，正在重启…";
-    if (u.phase === "installing") return "正在自动安装…";
+    if (u.phase === "installing") return "正在打开安装界面…";
     return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在下载更新…";
   }
   if (u.checking) return "正在检查更新…";
@@ -1084,17 +1091,31 @@ async function handleUpdateAction() {
     scheduleTraySync(0);
     try {
       await invoke("install_update");
+      S.updateInfo = {
+        ...S.updateInfo,
+        installing: false,
+        phase: "opened",
+        error: false,
+        message: "安装界面已打开，请拖入「应用程序」",
+      };
+      showUpdateToast({
+        kind: "latest",
+        text: "安装界面已打开，请将 KeyPet 拖入「应用程序」",
+        autoHideMs: 8000,
+      });
+      updateMenuState();
+      scheduleTraySync(0);
     } catch (err) {
       S.updateInfo = {
         ...S.updateInfo,
         installing: false,
         phase: null,
         error: true,
-        message: "安装失败，点击重试",
+        message: "打开安装界面失败，点击重试",
       };
       showUpdateToast({
         kind: "error",
-        text: "自动安装失败，请重试",
+        text: "打开安装界面失败，请重试",
         actions: [
           { label: "重试", variant: "upgrade", onClick: () => handleUpdateAction() },
           {
@@ -1320,13 +1341,15 @@ function updateMenuState() {
     upBadge.hidden = !u?.available;
     if (u?.installing) {
       upLabel.textContent =
-        u.phase === "restarting"
-          ? "安装完成，正在重启…"
-          : u.phase === "installing"
-            ? "正在自动安装…"
-            : u.percent != null
-              ? `正在下载更新 ${u.percent}%…`
-              : "正在下载更新…";
+        u.phase === "opened"
+          ? "安装界面已打开…"
+          : u.phase === "restarting"
+            ? "安装完成，正在重启…"
+            : u.phase === "installing"
+              ? "正在打开安装界面…"
+              : u.percent != null
+                ? `正在下载更新 ${u.percent}%…`
+                : "正在下载更新…";
     } else if (u?.checking) {
       upLabel.textContent = "正在检查更新…";
     } else if (u?.available && u.version) {
