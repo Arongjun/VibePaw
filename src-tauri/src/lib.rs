@@ -40,6 +40,21 @@ struct TrayUi {
 
 struct TrayUiState(Mutex<Option<TrayUi>>);
 
+fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
+    let raw = ((h * 0.30 / hit::BASE_H).min(w * 0.22 / hit::BASE_W)).clamp(0.4, 1.0);
+    const STEPS: [f64; 5] = [0.4, 0.5, 0.65, 0.8, 1.0];
+    let mut best = 0.65;
+    let mut best_diff = f64::MAX;
+    for s in STEPS {
+        let d = (s - raw).abs();
+        if d < best_diff {
+            best_diff = d;
+            best = s;
+        }
+    }
+    best
+}
+
 /// 彻底退出：先走正常流程，兜底强制结束进程
 fn hard_quit(app: &tauri::AppHandle) {
     app.exit(0);
@@ -393,6 +408,27 @@ pub fn run() {
                 permission: perms,
                 update_item,
             }))));
+
+            // 启动即按当前屏幕可用工作区比例设定初始大小与右下角位置，避免首帧闪现大窗口
+            if let Some(win) = app.get_webview_window("main") {
+                let mon = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten());
+                if let Some(m) = mon {
+                    let f = m.scale_factor().max(1.0);
+                    let area = m.work_area();
+                    let ax = area.position.x as f64 / f;
+                    let ay = area.position.y as f64 / f;
+                    let aw = area.size.width as f64 / f;
+                    let ah = area.size.height as f64 / f;
+                    let s = recommended_scale_for_monitor(aw, ah);
+                    let w = hit::BASE_W * s;
+                    let h = hit::BASE_H * s;
+                    let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                    let _ = win.set_position(tauri::LogicalPosition::new(
+                        ax + (aw - w - 24.0).max(8.0),
+                        ay + (ah - h - 8.0).max(8.0),
+                    ));
+                }
+            }
 
             // 初始：穿透
             hit::set_ignore(app.handle(), true);

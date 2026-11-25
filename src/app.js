@@ -833,10 +833,38 @@ async function switchSkin(id) {
   updateMenuState();
 }
 
-async function applyScale(v) {
+const RECOMMEND_SCALES = [0.4, 0.5, 0.65, 0.8, 1];
+function recommendedScale(w, h) {
+  if (!w || !h) return 0.65;
+  const raw = Math.max(0.4, Math.min(1, Math.min((h * 0.3) / BASE_H, (w * 0.22) / BASE_W)));
+  return RECOMMEND_SCALES.reduce((best, s) => (Math.abs(s - raw) < Math.abs(best - raw) ? s : best), 0.65);
+}
+
+async function getMonitorArea() {
+  if (!T?.window?.currentMonitor) return null;
+  try {
+    const mon = (await T.window.currentMonitor()) || (await T.window.primaryMonitor?.());
+    if (!mon) return null;
+    const f = mon.scaleFactor || 1;
+    const area = mon.workArea || { position: mon.position, size: mon.size };
+    return {
+      x: area.position.x / f,
+      y: area.position.y / f,
+      w: area.size.width / f,
+      h: area.size.height / f,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function applyScale(v, { persist = true } = {}) {
   const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, v));
   const prev = S.uiScaleTarget || 1;
-  if (Math.abs(next - prev) < 0.005) return;
+  if (Math.abs(next - prev) < 0.005) {
+    if (persist) localStorage.setItem("keypet.scale", String(next));
+    return;
+  }
   S.uiScaleTarget = next;
   await invoke("resize_window", { scale: next });
   // 以脚底中点为锚缩放：宠物原地变大变小，不会往右下角长出屏幕
@@ -846,7 +874,7 @@ async function applyScale(v) {
       y: S.winPos.y + BASE_H * (prev - next),
     }).catch(() => {});
   }
-  localStorage.setItem("keypet.scale", String(next));
+  if (persist) localStorage.setItem("keypet.scale", String(next));
   fit();
   await refreshWinPos();
   updateMenuState();
@@ -855,14 +883,12 @@ async function applyScale(v) {
 async function recenter() {
   if (!T?.window) return;
   const w = T.window.getCurrentWindow();
-  const mon = await T.window.currentMonitor();
-  if (!mon) return;
+  const area = await getMonitorArea();
+  if (!area) return;
   // 用可用区域（去掉菜单栏和程序坞），否则窗口下半截会钻到程序坞后面，右键菜单也被挡住
-  const f = mon.scaleFactor || 1;
-  const area = mon.workArea || { position: mon.position, size: mon.size };
   const s = S.uiScaleTarget || 1;
-  const x = area.position.x / f + area.size.width / f - BASE_W * s - 24;
-  const y = area.position.y / f + area.size.height / f - BASE_H * s - 8;
+  const x = area.x + Math.max(8, area.w - BASE_W * s - 24);
+  const y = area.y + Math.max(8, area.h - BASE_H * s - 8);
   await w.setPosition(new T.dpi.LogicalPosition(x, y));
   await refreshWinPos();
   if (T) invoke("sync_geometry");
@@ -1007,6 +1033,19 @@ function scheduleTraySync(delay = 60) {
       updateVersion: S.updateInfo?.available ? S.updateInfo.version : null,
     }).catch(() => {});
   }, Math.max(0, delay));
+}
+
+if (scaleValue) {
+  scaleValue.addEventListener("dblclick", async () => {
+    localStorage.removeItem("keypet.scale");
+    localStorage.removeItem("starpet.scale");
+    const area = (await getMonitorArea()) || S.mon;
+    const autoScale = area ? recommendedScale(area.w, area.h) : 0.65;
+    await applyScale(autoScale, { persist: false });
+    await recenter();
+    updateMenuState();
+    if (S.menuOpen && S.menuAt) openMenu(S.menuAt.x, S.menuAt.y);
+  });
 }
 
 menuEl.addEventListener("click", async (e) => {
@@ -1289,10 +1328,7 @@ window.__DBG = false;
 async function start() {
   fit();
   const savedSkin = localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
-  const savedScale = Math.max(
-    MIN_SCALE,
-    Math.min(MAX_SCALE, parseFloat(localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale") || "1") || 1),
-  );
+  const rawSavedScale = localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
   const savedAi = localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
   if (savedSkin) {
@@ -1301,10 +1337,18 @@ async function start() {
     else localStorage.setItem("keypet.skin", SKINS[0].id);
   }
   mountLive(SKIN().live3d);
-  S.uiScaleTarget = savedScale || 1;
-  if (T && savedScale && savedScale !== 1) await invoke("resize_window", { scale: savedScale });
-  if (T) await recenter();
-  if (T) setTimeout(() => invoke("sync_geometry"), 260);
+  const monArea = await getMonitorArea();
+  if (monArea) S.mon = monArea;
+  const autoScale = monArea ? recommendedScale(monArea.w, monArea.h) : (T ? 0.65 : 1);
+  const targetScale = rawSavedScale
+    ? Math.max(MIN_SCALE, Math.min(MAX_SCALE, parseFloat(rawSavedScale) || autoScale))
+    : autoScale;
+  S.uiScaleTarget = targetScale;
+  if (T) {
+    await invoke("resize_window", { scale: targetScale });
+    await recenter();
+    setTimeout(() => invoke("sync_geometry"), 260);
+  }
   syncHitShape();
   await refreshWinPos();
   if (T?.window?.getCurrentWindow) {
@@ -1313,17 +1357,6 @@ async function start() {
         const f = S.winScale || 1;
         S.winPos = { x: payload.x / f, y: payload.y / f };
       });
-    } catch {}
-  }
-  // 主显示器尺寸（逻辑像素）：把全局光标归一化，驱动画中鼠标跟动
-  if (T?.window?.currentMonitor) {
-    try {
-      const m = await T.window.currentMonitor();
-      const f = m.scaleFactor || 1;
-      S.mon = {
-        x: m.position.x / f, y: m.position.y / f,
-        w: m.size.width / f, h: m.size.height / f,
-      };
     } catch {}
   }
   if (T) {
