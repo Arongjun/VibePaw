@@ -35,6 +35,7 @@ pub struct BridgeSnapshot {
     pub privacy: bool,
     pub shield: bool,
     pub theme: Option<Value>,
+    pub custom_pet: Option<Value>,
     pub ai_statuses: Vec<Value>,
     pub custom_ai: HashMap<String, Value>,
     pub last_bubble: Option<Value>,
@@ -64,6 +65,7 @@ impl BridgeState {
                 privacy: false,
                 shield: false,
                 theme: None,
+                custom_pet: None,
                 ai_statuses: Vec::new(),
                 custom_ai: HashMap::new(),
                 last_bubble: None,
@@ -116,12 +118,14 @@ impl BridgeState {
         show_keyboard: bool,
         privacy: bool,
         theme: Option<Value>,
+        custom_pet: Option<Value>,
     ) {
         if let Ok(mut snap) = self.snapshot.lock() {
             snap.skin = skin.to_string();
             snap.show_keyboard = show_keyboard;
             snap.privacy = privacy;
             snap.theme = theme.clone();
+            snap.custom_pet = custom_pet.clone();
         }
         self.broadcast_sse(&json!({
             "type": "config",
@@ -129,6 +133,7 @@ impl BridgeState {
             "showKeyboard": show_keyboard,
             "privacy": privacy,
             "theme": theme,
+            "customPet": custom_pet,
         }));
     }
 
@@ -173,6 +178,7 @@ impl BridgeState {
             "privacy": snap.privacy,
             "shield": snap.shield,
             "theme": snap.theme,
+            "customPet": snap.custom_pet,
             "obsUrl": self.obs_url(),
             "aiStatuses": merged,
             "lastBubble": snap.last_bubble,
@@ -806,13 +812,20 @@ mod tests {
             "accessory": "visor",
             "accessoryColor": "#22d3ee"
         });
-        st.update_ui_state("dimo", true, false, Some(theme.clone()));
+        let pet = json!({
+            "format": "vibepaw-pet",
+            "version": 1,
+            "name": "Demo Shiba"
+        });
+        st.update_ui_state("custom", true, false, Some(theme.clone()), Some(pet.clone()));
         assert_eq!(st.snapshot_json()["theme"], theme);
+        assert_eq!(st.snapshot_json()["customPet"], pet);
         let msg = rx.recv().unwrap();
-        assert!(msg.contains("Cyber Neon"));
+        assert!(msg.contains("Cyber Neon") && msg.contains("Demo Shiba"));
 
-        st.update_ui_state("dimo", true, false, None);
+        st.update_ui_state("dimo", true, false, None, None);
         assert!(st.snapshot_json()["theme"].is_null());
+        assert!(st.snapshot_json()["customPet"].is_null());
     }
 
     #[test]

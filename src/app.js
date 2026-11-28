@@ -6,6 +6,7 @@ import { createLiveCat } from "./pet/live3d.js";
 import { createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
+import { WORKSHOP_PUBLIC_URL, decodePetInput, normalizePetBlueprint } from "./pet/pet-blueprint.js";
 
 const BASE_W = 560;
 const BASE_H = 520;
@@ -69,6 +70,9 @@ const S = {
   peekPopped: false,
   prePeekPos: null,
   customTheme: null,
+  customPets: [],
+  activeCustomPetId: null,
+  activeCustomPet: null,
   locked: false,
   aiEnabled: true,
   aiStatuses: [],
@@ -1840,10 +1844,111 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
   }
 }
 
+function saveCustomPets() {
+  try {
+    localStorage.setItem("vibepaw.customPets", JSON.stringify(S.customPets.slice(0, 16)));
+    if (S.activeCustomPetId) localStorage.setItem("vibepaw.activeCustomPetId", S.activeCustomPetId);
+    else localStorage.removeItem("vibepaw.activeCustomPetId");
+  } catch {}
+}
+
+async function switchToCustomPet(petId) {
+  const found = S.customPets.find((p) => p.id === petId);
+  if (!found) return;
+  S.activeCustomPetId = found.id;
+  S.activeCustomPet = found;
+  saveCustomPets();
+  if (live?.id === "custom" && live?.setBlueprint) {
+    live.setBlueprint(found);
+    if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
+  } else {
+    mountLive("custom", found);
+  }
+  hideKeyBadge();
+  S.pressed.clear();
+  S.hearts.length = 0;
+  S.stars.length = 0;
+  S.puffs.length = 0;
+  S.wasStriking = false;
+  syncHitShape();
+  updateMenuState();
+  wakeFrame();
+}
+
+async function importCustomPetBlueprint(rawBp, { activate = true, toast = true } = {}) {
+  const norm = normalizePetBlueprint(rawBp);
+  if (!norm.id || norm.id === "custom-pet") norm.id = `pet-${Date.now().toString(36)}`;
+  const idx = S.customPets.findIndex((p) => p.id === norm.id || (p.name === norm.name && p.author === norm.author));
+  if (idx >= 0) {
+    norm.id = S.customPets[idx].id;
+    S.customPets[idx] = norm;
+  } else {
+    S.customPets.unshift(norm);
+    if (S.customPets.length > 16) S.customPets.length = 16;
+  }
+  if (activate) {
+    await switchToCustomPet(norm.id);
+  } else {
+    saveCustomPets();
+    updateMenuState();
+  }
+  if (toast) {
+    showUpdateToast({
+      kind: "latest",
+      text: `已导入 3D 工坊角色「${norm.name}」！已保存至宠物列表`,
+      autoHideMs: 3800,
+    });
+  }
+  return norm;
+}
+
+async function removeCustomPet(petId) {
+  S.customPets = S.customPets.filter((p) => p.id !== petId);
+  const wasActive = S.activeCustomPetId === petId;
+  if (wasActive) {
+    S.activeCustomPetId = null;
+    S.activeCustomPet = null;
+  }
+  saveCustomPets();
+  if (wasActive) await switchSkin(SKIN().id);
+  else updateMenuState();
+}
+
+async function importWorkshopFromClipboard() {
+  let raw = "";
+  if (T) {
+    raw = await invoke("read_clipboard_text").catch(() => "");
+  }
+  if (!raw && navigator.clipboard?.readText) {
+    raw = await navigator.clipboard.readText().catch(() => "");
+  }
+  let decoded = decodePetInput(raw);
+  if (!decoded) {
+    const pasted = window.prompt("请粘贴好友分享的 VibePaw 角色链接、口令或 JSON：", "");
+    if (!pasted) return false;
+    decoded = decodePetInput(pasted);
+  }
+  if (!decoded) {
+    showUpdateToast({
+      kind: "error",
+      text: "未在剪贴板中识别到有效的 VibePaw 角色链接或口令",
+      autoHideMs: 3600,
+    });
+    return false;
+  }
+  await importCustomPetBlueprint(decoded, { activate: true, toast: true });
+  return true;
+}
+
 async function loadThemeFromFile(file) {
   if (!file) return;
   try {
     const text = await file.text();
+    const pet = decodePetInput(text);
+    if (pet) {
+      await importCustomPetBlueprint(pet, { activate: true, toast: true });
+      return;
+    }
     const parsed = JSON.parse(text);
     const norm = normalizeTheme(parsed);
     if (!norm) {
@@ -1854,7 +1959,7 @@ async function loadThemeFromFile(file) {
   } catch {
     showUpdateToast({
       kind: "error",
-      text: "主题文件解析失败，请确认是有效的 .vibepaw.json",
+      text: "文件解析失败，请确认是有效的 .vibepaw-pet.json 或 .vibepaw.json",
       autoHideMs: 3400,
     });
   }
@@ -1950,6 +2055,11 @@ window.__VIBEPAW_AI_DEBUG = {
   exportVibeCard: (mockAiUsage = null) => generateVibeCard(mockAiUsage),
   openMenu: (x = 180, y = 40) => openMenu(x, y),
   closeMenu: () => closeMenu(),
+  decodePet: (raw) => decodePetInput(raw),
+  importCustomPet: (raw) => {
+    const d = decodePetInput(raw);
+    return d ? importCustomPetBlueprint(d, { activate: true, toast: false }) : null;
+  },
   bubble: (opts) => showPetBubble(opts),
   react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
   state: () => {
@@ -1972,7 +2082,7 @@ window.__VIBEPAW_AI_DEBUG = {
 };
 
 /* 3D 皮肤：旧实例先释放，再换一个新 canvas，保证拿到干净的 WebGL 上下文 */
-function mountLive(id) {
+function mountLive(id, blueprint = null) {
   try {
     live?.dispose?.();
   } catch (err) {
@@ -1988,7 +2098,7 @@ function mountLive(id) {
   if (keyBadge) keyBadge.dataset.design = id || "";
   if (id) {
     try {
-      live = createLiveCat(canvas3d, id);
+      live = createLiveCat(canvas3d, id, blueprint);
       if (live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
     } catch (err) {
       console.error("live3d create failed", id, err);
@@ -2005,6 +2115,9 @@ function mountLive(id) {
 async function switchSkin(id) {
   const i = SKINS.findIndex((s) => s.id === id);
   if (i < 0) return;
+  S.activeCustomPetId = null;
+  S.activeCustomPet = null;
+  saveCustomPets();
   const skin = SKINS[i];
   S.skinIndex = i;
   // 先换 3D 实例再等图片，免得新皮肤配着旧模型渲染几帧；旧版 live3d 没有 id，也会重建
@@ -2141,6 +2254,8 @@ function buildMenuStateSnapshot() {
       lock: !!S.locked,
     },
     customThemeName: S.customTheme ? S.customTheme.name : "",
+    customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
+    activeCustomPetId: S.activeCustomPetId || "",
     menuMoreOpen: !!S.menuMoreOpen,
     aiCount: attnN + workN,
     aiWorkingOnly: attnN === 0 && workN > 0,
@@ -2207,10 +2322,45 @@ function updateMenuState() {
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
-    const on = el.dataset.skin === SKIN().id;
+    const on = !S.activeCustomPetId && el.dataset.skin === SKIN().id;
     el.classList.toggle("active", on);
     el.setAttribute("aria-checked", String(on));
   });
+  const cpBar = document.getElementById("custom-pets-bar");
+  if (cpBar) {
+    if (!S.customPets.length) {
+      cpBar.hidden = true;
+      cpBar.innerHTML = "";
+    } else {
+      cpBar.hidden = false;
+      cpBar.replaceChildren(
+        ...S.customPets.map((cp) => {
+          const wrap = document.createElement("div");
+          wrap.className = `cp-chip${cp.id === S.activeCustomPetId ? " active" : ""}`;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cp-chip-btn";
+          btn.dataset.act = "custom-pet";
+          btn.dataset.petId = cp.id;
+          const dot = document.createElement("i");
+          dot.className = "cp-dot";
+          dot.style.background = cp.colors?.primary || "#38bdf8";
+          const lbl = document.createElement("span");
+          lbl.textContent = cp.name;
+          btn.append(dot, lbl);
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "cp-del";
+          del.dataset.act = "custom-pet-del";
+          del.dataset.petId = cp.id;
+          del.title = "移除该角色";
+          del.textContent = "×";
+          wrap.append(btn, del);
+          return wrap;
+        }),
+      );
+    }
+  }
   const scale = S.uiScaleTarget || 1;
   if (scaleValue) scaleValue.textContent = `${Math.round(scale * 100)}%`;
   const down = menuEl.querySelector('[data-act="size-down"]');
@@ -2227,8 +2377,8 @@ function updateMenuState() {
   const themeLabelEl = document.getElementById("theme-label");
   const themeKbdEl = document.getElementById("theme-kbd");
   if (themeResetBtn) themeResetBtn.hidden = !S.customTheme;
-  if (themeLabelEl) themeLabelEl.textContent = S.customTheme ? `主题：${S.customTheme.name}` : "导入主题 (.vibepaw)";
-  if (themeKbdEl) themeKbdEl.textContent = S.customTheme ? "已应用" : "配色";
+  if (themeLabelEl) themeLabelEl.textContent = S.customTheme ? `主题：${S.customTheme.name}` : "导入角色 / 主题文件";
+  if (themeKbdEl) themeKbdEl.textContent = S.customTheme ? "已应用" : "JSON";
   const moreEl = document.getElementById("menu-more");
   const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
   if (moreEl) moreEl.hidden = !S.menuMoreOpen;
@@ -2287,10 +2437,11 @@ function scheduleTraySync(delay = 60) {
   traySyncTimer = setTimeout(() => {
     traySyncTimer = 0;
     invoke("sync_bridge_state", {
-      skin: SKIN().id,
+      skin: S.activeCustomPet ? "custom" : SKIN().id,
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
       theme: S.customTheme,
+      customPet: S.activeCustomPet,
     }).catch(() => {});
     invoke("sync_tray_state", {
       skin: SKIN().id,
@@ -2342,6 +2493,21 @@ async function handleMenuAction(act, data = {}) {
     return;
   }
   if (act === "skin") await switchSkin(data.skin);
+  else if (act === "custom-pet" && data.petId) await switchToCustomPet(data.petId);
+  else if (act === "custom-pet-del" && data.petId) {
+    await removeCustomPet(data.petId);
+    return;
+  }
+  else if (act === "workshop-open") {
+    closeMenu();
+    if (T) invoke("open_external_url", { url: WORKSHOP_PUBLIC_URL }).catch(() => {});
+    else window.open(WORKSHOP_PUBLIC_URL, "_blank");
+    return;
+  } else if (act === "workshop-paste") {
+    closeMenu();
+    await importWorkshopFromClipboard();
+    return;
+  }
   else if (act === "recenter") await recenter();
   else if (act === "keyboard") S.showKeyboard = !S.showKeyboard;
   else if (act === "privacy") {
@@ -2407,7 +2573,7 @@ async function handleMenuAction(act, data = {}) {
 menuEl.addEventListener("click", (e) => {
   const t = e.target.closest("[data-act]");
   if (!t) return;
-  handleMenuAction(t.dataset.act, { skin: t.dataset.skin });
+  handleMenuAction(t.dataset.act, { skin: t.dataset.skin, petId: t.dataset.petId });
 });
 
 
@@ -2704,7 +2870,11 @@ function startObsEventStream() {
     if (!msg) return;
     if (msg.type === "snapshot" && msg.payload) {
       const s = msg.payload;
-      if (s.skin && s.skin !== SKIN().id) await switchSkin(s.skin);
+      if (s.skin === "custom" && s.customPet) {
+        await importCustomPetBlueprint(s.customPet, { activate: true, toast: false });
+      } else if (s.skin && s.skin !== SKIN().id) {
+        await switchSkin(s.skin);
+      }
       if ("theme" in s) await applyCustomTheme(s.theme, { persist: false, toast: false });
       if (typeof s.showKeyboard === "boolean") S.showKeyboard = s.showKeyboard;
       if (typeof s.privacy === "boolean") S.privacy = s.privacy;
@@ -2737,7 +2907,11 @@ function startObsEventStream() {
       }
       wakeFrame();
     } else if (msg.type === "config") {
-      if (msg.skin && msg.skin !== SKIN().id) await switchSkin(msg.skin);
+      if (msg.skin === "custom" && msg.customPet) {
+        await importCustomPetBlueprint(msg.customPet, { activate: true, toast: false });
+      } else if (msg.skin && msg.skin !== SKIN().id) {
+        await switchSkin(msg.skin);
+      }
       if ("theme" in msg) await applyCustomTheme(msg.theme, { persist: false, toast: false });
       if (typeof msg.showKeyboard === "boolean") S.showKeyboard = msg.showKeyboard;
       if (typeof msg.privacy === "boolean") S.privacy = msg.privacy;
@@ -2773,12 +2947,24 @@ async function start() {
     const rawTheme = localStorage.getItem("vibepaw.theme");
     if (rawTheme) S.customTheme = normalizeTheme(JSON.parse(rawTheme));
   } catch {}
+  try {
+    const rawPets = JSON.parse(localStorage.getItem("vibepaw.customPets") || "[]");
+    if (Array.isArray(rawPets)) S.customPets = rawPets.map((p) => normalizePetBlueprint(p)).slice(0, 16);
+    const activeCid = localStorage.getItem("vibepaw.activeCustomPetId");
+    if (activeCid) {
+      const found = S.customPets.find((p) => p.id === activeCid);
+      if (found) {
+        S.activeCustomPetId = found.id;
+        S.activeCustomPet = found;
+      }
+    }
+  } catch {}
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
     else localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
-  mountLive(SKIN().live3d);
+  mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
   if (monArea) S.mon = monArea;
   const autoScale = monArea ? recommendedScale(monArea.w, monArea.h) : (T ? 0.65 : 1);

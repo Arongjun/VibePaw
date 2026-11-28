@@ -67,11 +67,13 @@ const SYNC_FILES = [
   "vendor/three.module.js",
   "pet/skins.js",
   "pet/theme-kit.js",
+  "pet/pet-blueprint.js",
   "pet/live3d.js",
   "pet/live3d-dimo.js",
   "pet/live3d-cat.js",
   "pet/live3d-snow.js",
   "pet/live3d-doll.js",
+  "pet/live3d-custom.js",
 ];
 for (const rel of SYNC_FILES) {
   const srcFile = path.join(root, "src", rel);

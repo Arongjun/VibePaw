@@ -10,10 +10,12 @@ import { createCatLive } from "./live3d-cat.js";
 import { createDimoLive } from "./live3d-dimo.js";
 import { createSnowLive } from "./live3d-snow.js";
 import { createDollLive } from "./live3d-doll.js";
+import { createCustomLive } from "./live3d-custom.js";
 
-export function createLiveCat(canvas, design = "dimo") {
+export function createLiveCat(canvas, design = "dimo", blueprint = null) {
   if (design === "dimo") return createDimoLive(canvas);
   if (design === "snow") return createSnowLive(canvas);
   if (design === "doll") return createDollLive(canvas);
+  if (design === "custom") return createCustomLive(canvas, blueprint);
   return createCatLive(canvas);
 }

@@ -35,6 +35,7 @@ const sfx = createSfxEngine();
 
 const I18N = {
   zh: {
+    navWorkshop: "🎨 3D 角色创意工坊",
     navGithub: "GitHub ⭐",
     navDownload: "下载桌面版",
     heroTitle: "陪你 Vibe Coding 的轻量 3D 桌面键盘宠",
@@ -91,6 +92,7 @@ const I18N = {
     copiedBtn: "✓ 已复制",
   },
   en: {
+    navWorkshop: "🎨 3D Pet Workshop",
     navGithub: "GitHub ⭐",
     navDownload: "Download App",
     heroTitle: "Lightweight 3D Desktop Typing Pet & AI Coding Companion",

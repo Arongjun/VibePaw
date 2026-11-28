@@ -655,6 +655,54 @@ body.peeking:not(.peek-popped) #key-badge {
   box-shadow: 0 1px 2.5px rgba(15, 23, 42, 0.14);
 }
 
+.custom-pets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.custom-pets-bar[hidden] { display: none; }
+.cp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px 2px 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.055);
+  border: 0.5px solid rgba(15, 23, 42, 0.08);
+  font-size: 11px;
+  color: #334155;
+  max-width: 100%;
+}
+.cp-chip.active {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.34);
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.menu .cp-chip-btn {
+  padding: 1px 2px;
+  gap: 5px;
+  width: auto;
+  font-size: 11px;
+}
+.menu .cp-chip-btn:hover { background: transparent; }
+.cp-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  border: 1px solid rgba(15, 23, 42, 0.25);
+}
+.menu .cp-del {
+  padding: 0 3px;
+  font-size: 11px;
+  width: auto;
+  color: #94a3b8;
+  border-radius: 4px;
+}
+.menu .cp-del:hover { color: #ef4444; background: rgba(239, 68, 68, 0.12); }
+
 /* 列表行矢量图标与提示 */
 .m-ico {
   width: 14px;

@@ -37,10 +37,48 @@ function applyState(st) {
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
-    const on = el.dataset.skin === st.skin;
+    const on = !st.activeCustomPetId && el.dataset.skin === st.skin;
     el.classList.toggle("active", on);
     el.setAttribute("aria-checked", String(on));
   });
+
+  const cpBar = document.getElementById("custom-pets-bar");
+  const customPets = Array.isArray(st.customPets) ? st.customPets : [];
+  if (cpBar) {
+    if (!customPets.length) {
+      cpBar.hidden = true;
+      cpBar.innerHTML = "";
+    } else {
+      cpBar.hidden = false;
+      cpBar.replaceChildren(
+        ...customPets.map((cp) => {
+          const wrap = document.createElement("div");
+          wrap.className = `cp-chip${cp.id === st.activeCustomPetId ? " active" : ""}`;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "cp-chip-btn";
+          btn.dataset.act = "custom-pet";
+          btn.dataset.petId = cp.id;
+          const dot = document.createElement("i");
+          dot.className = "cp-dot";
+          dot.style.background = cp.color || "#38bdf8";
+          const lbl = document.createElement("span");
+          lbl.textContent = cp.name;
+          btn.append(dot, lbl);
+
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "cp-del";
+          del.dataset.act = "custom-pet-del";
+          del.dataset.petId = cp.id;
+          del.title = "移除该角色";
+          del.textContent = "×";
+          wrap.append(btn, del);
+          return wrap;
+        }),
+      );
+    }
+  }
   if (scaleValue) scaleValue.textContent = `${Math.round((st.scale || 1) * 100)}%`;
   const down = menuEl.querySelector('[data-act="size-down"]');
   const up = menuEl.querySelector('[data-act="size-up"]');
@@ -58,8 +96,8 @@ function applyState(st) {
   const themeLabelEl = document.getElementById("theme-label");
   const themeKbdEl = document.getElementById("theme-kbd");
   if (themeResetBtn) themeResetBtn.hidden = !st.customThemeName;
-  if (themeLabelEl) themeLabelEl.textContent = st.customThemeName ? `主题：${st.customThemeName}` : "导入主题 (.vibepaw)";
-  if (themeKbdEl) themeKbdEl.textContent = st.customThemeName ? "已应用" : "配色";
+  if (themeLabelEl) themeLabelEl.textContent = st.customThemeName ? `主题：${st.customThemeName}` : "导入角色 / 主题文件";
+  if (themeKbdEl) themeKbdEl.textContent = st.customThemeName ? "已应用" : "JSON";
 
   if (typeof st.menuMoreOpen === "boolean") {
     moreOpen = st.menuMoreOpen;
@@ -138,7 +176,7 @@ function applyState(st) {
   syncMenuHeight();
 }
 
-const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "perm"]);
+const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "perm", "custom-pet-del"]);
 
 menuEl.addEventListener("click", (e) => {
   const t = e.target.closest("[data-act]");
@@ -156,6 +194,7 @@ menuEl.addEventListener("click", (e) => {
   const payload = { act };
   if (t.dataset.skin) payload.skin = t.dataset.skin;
   if (t.dataset.aiId) payload.aiId = t.dataset.aiId;
+  if (t.dataset.petId) payload.petId = t.dataset.petId;
   invoke("dispatch_pet_menu_action", { payload }).catch(() => {});
   if (!KEEP_OPEN_ACTS.has(act) && T) {
     invoke("close_pet_menu").catch(() => {});

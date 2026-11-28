@@ -580,14 +580,42 @@ fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String 
 }
 
 #[tauri::command]
+fn read_clipboard_text() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("pbpaste")
+            .output()
+            .map_err(|e| format!("无法读取剪贴板: {e}"))?;
+        if !out.status.success() {
+            return Err("读取剪贴板失败".to_string());
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            .output()
+            .map_err(|e| format!("无法读取剪贴板: {e}"))?;
+        if !out.status.success() {
+            return Err("读取剪贴板失败".to_string());
+        }
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+    #[allow(unreachable_code)]
+    Err("当前平台暂不支持剪贴板读取".to_string())
+}
+
+#[tauri::command]
 fn sync_bridge_state(
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     skin: String,
     keyboard: bool,
     privacy: bool,
     theme: Option<serde_json::Value>,
+    custom_pet: Option<serde_json::Value>,
 ) {
-    bridge.update_ui_state(&skin, keyboard, privacy, theme);
+    bridge.update_ui_state(&skin, keyboard, privacy, theme, custom_pet);
 }
 
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
@@ -1044,6 +1072,7 @@ pub fn run() {
             get_app_version,
             get_obs_url,
             get_mcp_config,
+            read_clipboard_text,
             sync_bridge_state,
             updater::open_updater_window,
             updater::get_updater_snapshot,

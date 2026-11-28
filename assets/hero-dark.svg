@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="VibePaw Hero Banner">
+  <defs>
+    <linearGradient id="bg-dark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="52%" stop-color="#131c33"/>
+      <stop offset="100%" stop-color="#181b30"/>
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="0.22" cy="0.35" r="0.55">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-amber" cx="0.82" cy="0.65" r="0.48">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="title-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="60%" stop-color="#bae6fd"/>
+      <stop offset="100%" stop-color="#fde68a"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(148,163,184,0.06)" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="260" rx="22" fill="url(#bg-dark)"/>
+  <rect width="1200" height="260" rx="22" fill="url(#grid)"/>
+  <rect width="1200" height="260" rx="22" fill="url(#glow-blue)"/>
+  <rect width="1200" height="260" rx="22" fill="url(#glow-amber)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="258.5" rx="21.25" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+
+  <!-- Left decorative 3D keycap mascot badge -->
+  <g transform="translate(76, 56)">
+    <rect width="148" height="148" rx="34" fill="#101a34" stroke="rgba(125,211,252,0.34)" stroke-width="1.5"/>
+    <ellipse cx="74" cy="122" rx="44" ry="10" fill="#38bdf8" opacity="0.28"/>
+    <polygon points="34,54 44,24 62,48" fill="#17274d" stroke="#5ea0eb" stroke-width="2" stroke-linejoin="round"/>
+    <polygon points="41,49 46,32 55,46" fill="#fbbf24"/>
+    <polygon points="114,54 104,24 86,48" fill="#17274d" stroke="#5ea0eb" stroke-width="2" stroke-linejoin="round"/>
+    <polygon points="107,49 102,32 93,46" fill="#fbbf24"/>
+    <rect x="30" y="44" width="88" height="72" rx="18" fill="#1b2d58" stroke="#60a5fa" stroke-width="1.8"/>
+    <rect x="38" y="48" width="72" height="50" rx="14" fill="#233a70"/>
+    <circle cx="58" cy="69" r="6.5" fill="#fde047"/>
+    <circle cx="90" cy="69" r="6.5" fill="#fde047"/>
+    <path d="M68 79 Q74 85 80 79" fill="none" stroke="#fef08a" stroke-width="2.5" stroke-linecap="round"/>
+    <ellipse cx="52" cy="99" rx="9" ry="6" fill="#f8fafc"/>
+    <ellipse cx="96" cy="99" rx="9" ry="6" fill="#f8fafc"/>
+  </g>
+
+  <!-- Typography -->
+  <g transform="translate(262, 72)">
+    <text x="0" y="34" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC','Segoe UI',sans-serif" font-size="52" font-weight="800" letter-spacing="-1.2" fill="url(#title-grad)">VibePaw</text>
+    <rect x="234" y="-2" width="84" height="28" rx="14" fill="rgba(56,189,248,0.16)" stroke="rgba(125,211,252,0.42)" stroke-width="1"/>
+    <text x="276" y="17" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'SF Pro Text',sans-serif" font-size="13" font-weight="700" fill="#7dd3fc">v1.2.0</text>
+    <text x="0" y="74" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif" font-size="21" font-weight="500" fill="#cbd5e1">3D Desktop Typing Pet · Pure-Local AI Quota Planner · Visual 3D Pet Workshop</text>
+
+    <!-- Feature Pills -->
+    <g transform="translate(0, 98)" font-family="-apple-system,BlinkMacSystemFont,'PingFang SC','Segoe UI',sans-serif" font-size="13" font-weight="600">
+      <rect x="0" y="0" width="142" height="32" rx="16" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.35)"/>
+      <text x="71" y="21" text-anchor="middle" fill="#bae6fd">🐾 3D Desktop Pet</text>
+
+      <rect x="154" y="0" width="178" height="32" rx="16" fill="rgba(52,211,153,0.14)" stroke="rgba(52,211,153,0.35)"/>
+      <text x="243" y="21" text-anchor="middle" fill="#a7f3d0">🛡️ Pure-Local AI Quotas</text>
+
+      <rect x="344" y="0" width="142" height="32" rx="16" fill="rgba(167,139,250,0.14)" stroke="rgba(167,139,250,0.35)"/>
+      <text x="415" y="21" text-anchor="middle" fill="#ddd6fe">🤖 7 MCP Tools</text>
+
+      <rect x="498" y="0" width="174" height="32" rx="16" fill="rgba(245,158,11,0.16)" stroke="rgba(245,158,11,0.40)"/>
+      <text x="585" y="21" text-anchor="middle" fill="#fde68a">🎨 3D Pet Workshop</text>
+    </g>
+  </g>
+</svg>
