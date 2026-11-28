@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+const T = window.__TAURI__;
+const invoke = T?.core?.invoke ?? (async () => null);
+const listen = T?.event?.listen ?? (async () => () => {});
+
+const menuEl = document.getElementById("menu");
+const scaleValue = document.getElementById("scale-value");
+const menuMoreEl = document.getElementById("menu-more");
+const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
+const aiListEl = document.getElementById("ai-menu-list");
+
+let moreOpen = false;
+
+{
+  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+  const quitKbd = menuEl.querySelector("[data-quit-kbd]");
+  if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
+  const bossKbd = menuEl.querySelector("[data-boss-kbd]");
+  if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
+}
+
+function syncMenuHeight() {
+  if (!T) return;
+  requestAnimationFrame(() => {
+    const h = Math.ceil((menuEl.scrollHeight || 420) + 34);
+    invoke("resize_pet_menu", { height: h }).catch(() => {});
+  });
+}
+
+function applyState(st) {
+  if (!st || typeof st !== "object") return;
+  const verEl = document.getElementById("app-version");
+  if (verEl) {
+    verEl.textContent = `v${st.appVersion || "1.2.0"}`;
+    verEl.classList.toggle("has-update", !!st.updateInfo?.available);
+  }
+  menuEl.querySelectorAll("[data-skin]").forEach((el) => {
+    const on = el.dataset.skin === st.skin;
+    el.classList.toggle("active", on);
+    el.setAttribute("aria-checked", String(on));
+  });
+  if (scaleValue) scaleValue.textContent = `${Math.round((st.scale || 1) * 100)}%`;
+  const down = menuEl.querySelector('[data-act="size-down"]');
+  const up = menuEl.querySelector('[data-act="size-up"]');
+  if (down) down.disabled = st.canSizeDown === false;
+  if (up) up.disabled = st.canSizeUp === false;
+
+  const toggles = st.toggles || {};
+  menuEl.querySelectorAll("[data-toggle]").forEach((el) => {
+    const on = !!toggles[el.dataset.toggle];
+    el.classList.toggle("on", on);
+    el.setAttribute("aria-checked", String(on));
+  });
+
+  const themeResetBtn = document.getElementById("menu-theme-reset");
+  const themeLabelEl = document.getElementById("theme-label");
+  const themeKbdEl = document.getElementById("theme-kbd");
+  if (themeResetBtn) themeResetBtn.hidden = !st.customThemeName;
+  if (themeLabelEl) themeLabelEl.textContent = st.customThemeName ? `主题：${st.customThemeName}` : "导入主题 (.vibepaw)";
+  if (themeKbdEl) themeKbdEl.textContent = st.customThemeName ? "已应用" : "配色";
+
+  if (typeof st.menuMoreOpen === "boolean") {
+    moreOpen = st.menuMoreOpen;
+  }
+  if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+
+  const aiCountEl = document.getElementById("ai-menu-count");
+  if (aiCountEl) {
+    const total = st.aiCount || 0;
+    aiCountEl.hidden = total === 0;
+    aiCountEl.textContent = String(total);
+    aiCountEl.classList.toggle("working", !!st.aiWorkingOnly);
+  }
+
+  const items = Array.isArray(st.aiItems) ? st.aiItems : [];
+  if (aiListEl) {
+    if (!items.length) {
+      aiListEl.hidden = true;
+      aiListEl.innerHTML = "";
+    } else {
+      aiListEl.hidden = false;
+      aiListEl.replaceChildren(
+        ...items.map((s) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.act = "ai-focus";
+          btn.dataset.aiId = s.id;
+          const dot = document.createElement("i");
+          dot.className = "ai-dot";
+          dot.style.background = s.state === "attention" ? "#f57c20" : "#4d8ef2";
+          const nm = document.createElement("span");
+          nm.textContent = s.name;
+          const dt = document.createElement("span");
+          dt.className = "ai-detail";
+          dt.textContent = s.detail || "";
+          btn.append(dot, nm, dt);
+          return btn;
+        }),
+      );
+    }
+  }
+
+  const upBtn = document.getElementById("menu-update");
+  const upLabel = document.getElementById("update-label");
+  const upBadge = document.getElementById("update-badge");
+  if (upBtn && upLabel && upBadge) {
+    const u = st.updateInfo;
+    upBtn.classList.toggle("update-ready", !!u?.available);
+    upBadge.hidden = !u?.available;
+    if (u?.installing) {
+      upLabel.textContent =
+        u.phase === "opened"
+          ? "安装界面已打开…"
+          : u.phase === "restarting"
+            ? "安装完成，正在重启…"
+            : u.phase === "installing"
+              ? "正在打开安装界面…"
+              : u.percent != null
+                ? `正在下载更新 ${u.percent}%…`
+                : "正在下载更新…";
+    } else if (u?.checking) {
+      upLabel.textContent = "正在检查更新…";
+    } else if (u?.available && u.version) {
+      upLabel.textContent = `升级到 v${u.version}`;
+    } else if (u?.message) {
+      upLabel.textContent = u.message;
+    } else {
+      upLabel.textContent = "检查更新…";
+    }
+  }
+
+  const permEl = menuEl.querySelector("[data-perm]");
+  if (permEl) permEl.hidden = !!st.permission;
+
+  syncMenuHeight();
+}
+
+const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "perm"]);
+
+menuEl.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-act]");
+  if (!t) return;
+  const act = t.dataset.act;
+  if (act === "toggle-more") {
+    moreOpen = !moreOpen;
+    if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
+    if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "toggle-more", open: moreOpen } }).catch(() => {});
+    return;
+  }
+
+  const payload = { act };
+  if (t.dataset.skin) payload.skin = t.dataset.skin;
+  if (t.dataset.aiId) payload.aiId = t.dataset.aiId;
+  invoke("dispatch_pet_menu_action", { payload }).catch(() => {});
+  if (!KEEP_OPEN_ACTS.has(act) && T) {
+    invoke("close_pet_menu").catch(() => {});
+  }
+});
+
+if (scaleValue) {
+  scaleValue.addEventListener("dblclick", () => {
+    invoke("dispatch_pet_menu_action", { payload: { act: "size-reset" } }).catch(() => {});
+  });
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && T) {
+    invoke("close_pet_menu").catch(() => {});
+  }
+});
+
+listen("pet-menu-state", (e) => applyState(e.payload));
+
+window.__VIBEPAW_MENU_DEBUG = { applyState };
+
+if (T) {
+  invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});
+}

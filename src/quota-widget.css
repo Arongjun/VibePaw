@@ -14,13 +14,14 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 body {
-  padding: 12px 16px 24px;
+  padding: 18px 20px 26px;
   pointer-events: none;
 }
 
 [hidden] { display: none !important; }
 
 .qw-card {
+  position: relative;
   width: 100%;
   height: 100%;
   margin: 0;
@@ -29,8 +30,8 @@ body {
   background: linear-gradient(180deg, #1b202c 0%, #13161f 100%);
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    0 10px 22px -6px rgba(0, 0, 0, 0.56),
-    0 3px 8px -2px rgba(0, 0, 0, 0.32),
+    0 6px 15px -4px rgba(0, 0, 0, 0.44),
+    0 2px 5px -1px rgba(0, 0, 0, 0.24),
     inset 0 1px 0 rgba(255, 255, 255, 0.09);
   display: flex;
   flex-direction: column;
@@ -223,16 +224,20 @@ body {
   font-weight: 650;
 }
 
-/* 抽屉面板 */
+/* 覆盖层抽屉面板：不挤压下方账号卡片 */
 .qw-drawer {
-  border-radius: 11px;
-  padding: 10px;
-  background: rgba(26, 30, 39, 0.98);
-  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  position: absolute;
+  inset: 46px 12px 12px;
+  z-index: 20;
+  border-radius: 13px;
+  padding: 12px;
+  background: rgba(20, 24, 34, 0.985);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.46);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 360px;
+  max-height: none;
   overflow-y: auto;
 }
 .dr-head {
@@ -280,7 +285,39 @@ body {
   padding: 6px 8px;
   border-radius: 7.5px;
 }
-.g-toggle input { accent-color: #38bdf8; }
+.g-toggle input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  position: relative;
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background .16s ease, border-color .16s ease;
+}
+.g-toggle input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 1.5px;
+  left: 1.5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f8fafc;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform .16s cubic-bezier(.22, 1, .36, 1);
+}
+.g-toggle input[type="checkbox"]:checked {
+  background: #38bdf8;
+  border-color: rgba(125, 211, 252, 0.6);
+}
+.g-toggle input[type="checkbox"]:checked::after {
+  transform: translateX(14px);
+}
 
 .tpl-pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .tpl-btn {

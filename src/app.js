@@ -448,6 +448,20 @@ listen("pet-permission", (e) => {
   if (!S.permission) showPermissionTip();
 });
 
+listen("pet-menu-action", (e) => {
+  if (e.payload && e.payload.act) {
+    handleMenuAction(e.payload.act, e.payload);
+  }
+});
+
+listen("pet-menu-closed", () => {
+  if (S.menuOpen) {
+    S.menuOpen = false;
+    S.menuMoreOpen = false;
+    invoke("set_menu_open", { open: false }).catch(() => {});
+  }
+});
+
 /* 浏览器本地降级 */
 if (!T) {
   window.addEventListener("keydown", (e) => {
@@ -661,6 +675,7 @@ window.addEventListener("mousemove", (e) => {
 window.addEventListener("mouseup", endPress);
 window.addEventListener("blur", () => {
   if (!dragging) endPress();
+  if (S.menuOpen && !T) closeMenu();
 });
 
 function spawnHearts(n) {
@@ -1499,6 +1514,9 @@ function renderAiMenuList() {
       return btn;
     }),
   );
+  if (T && S.menuOpen) {
+    invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
+  }
 }
 
 let updateToastTimer = 0;
@@ -2101,8 +2119,49 @@ function stepScale(dir) {
   const bossKbd = menuEl.querySelector("[data-boss-kbd]");
   if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
 }
+function buildMenuStateSnapshot() {
+  const scale = S.uiScaleTarget || 1;
+  const active = S.aiEnabled
+    ? S.aiStatuses.filter((s) => s.state === "working" || s.state === "attention")
+    : [];
+  const attnN = active.filter((s) => s.state === "attention").length;
+  const workN = active.filter((s) => s.state === "working").length;
+  return {
+    appVersion: S.appVersion || "1.2.0",
+    skin: SKIN().id,
+    scale,
+    canSizeDown: scale > SCALE_STEPS[0] + 0.005,
+    canSizeUp: scale < SCALE_STEPS[SCALE_STEPS.length - 1] - 0.005,
+    toggles: {
+      keyboard: !!S.showKeyboard,
+      privacy: !!S.privacy,
+      sfx: !!S.sfxEnabled,
+      peek: !!S.peekSide,
+      ai: !!S.aiEnabled,
+      lock: !!S.locked,
+    },
+    customThemeName: S.customTheme ? S.customTheme.name : "",
+    menuMoreOpen: !!S.menuMoreOpen,
+    aiCount: attnN + workN,
+    aiWorkingOnly: attnN === 0 && workN > 0,
+    aiItems: active.map((s) => ({
+      id: s.id,
+      name: s.name,
+      state: s.state,
+      detail: formatAiDetail(s),
+    })),
+    updateInfo: S.updateInfo || null,
+    permission: !!S.permission,
+  };
+}
+
 function openMenu(x, y, preserveScroll = false) {
   S.menuAt = { x, y };
+  if (T) {
+    S.menuOpen = true;
+    invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
+    return;
+  }
   if (!S.menuOpen) invoke("set_menu_open", { open: true });
   S.menuOpen = true;
   if (S.peekSide) updatePeekBodyClasses();
@@ -2126,6 +2185,7 @@ function closeMenu() {
   if (!S.menuOpen) return;
   S.menuOpen = false;
   S.menuMoreOpen = false;
+  if (T) invoke("close_pet_menu").catch(() => {});
   invoke("set_menu_open", { open: false });
   menuEl.classList.remove("open");
   if (S.peekSide) updatePeekBodyClasses();
@@ -2215,6 +2275,9 @@ function updateMenuState() {
   // 有权限时不占一行；没权限才显示成醒目的橙色入口
   const permEl = menuEl.querySelector("[data-perm]");
   if (permEl) permEl.hidden = !!S.permission;
+  if (T && S.menuOpen) {
+    invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
+  }
   scheduleTraySync();
 }
 
@@ -2245,32 +2308,40 @@ function scheduleTraySync(delay = 60) {
   }, Math.max(0, delay));
 }
 
-if (scaleValue) {
-  scaleValue.addEventListener("dblclick", async () => {
-    localStorage.removeItem("vibepaw.scale");
-    localStorage.removeItem("keypet.scale");
-    localStorage.removeItem("starpet.scale");
-    const area = (await getMonitorArea()) || S.mon;
-    const autoScale = area ? recommendedScale(area.w, area.h) : 0.65;
-    await applyScale(autoScale, { persist: false });
-    await recenter();
-    updateMenuState();
-    if (S.menuOpen && S.menuAt) openMenu(S.menuAt.x, S.menuAt.y);
-  });
+async function resetScaleToRecommended() {
+  localStorage.removeItem("vibepaw.scale");
+  localStorage.removeItem("keypet.scale");
+  localStorage.removeItem("starpet.scale");
+  const area = (await getMonitorArea()) || S.mon;
+  const autoScale = area ? recommendedScale(area.w, area.h) : 0.65;
+  await applyScale(autoScale, { persist: false });
+  await recenter();
+  updateMenuState();
+  if (!T && S.menuOpen && S.menuAt) openMenu(S.menuAt.x, S.menuAt.y);
 }
 
-menuEl.addEventListener("click", async (e) => {
-  const t = e.target.closest("[data-act]");
-  if (!t) return;
-  const act = t.dataset.act;
+if (scaleValue) {
+  scaleValue.addEventListener("dblclick", resetScaleToRecommended);
+}
+
+async function handleMenuAction(act, data = {}) {
+  if (act === "ai-focus") {
+    if (T && data.aiId) invoke("focus_ai_tool", { id: data.aiId }).catch(() => {});
+    closeMenu();
+    return;
+  }
+  if (act === "size-reset") {
+    await resetScaleToRecommended();
+    return;
+  }
   // 大小按钮连点调整，菜单保持打开
   if (act === "size-down" || act === "size-up") {
     await stepScale(act === "size-up" ? 1 : -1);
     updateMenuState();
-    openMenu(S.menuAt.x, S.menuAt.y);
+    if (!T) openMenu(S.menuAt.x, S.menuAt.y);
     return;
   }
-  if (act === "skin") await switchSkin(t.dataset.skin);
+  if (act === "skin") await switchSkin(data.skin);
   else if (act === "recenter") await recenter();
   else if (act === "keyboard") S.showKeyboard = !S.showKeyboard;
   else if (act === "privacy") {
@@ -2283,21 +2354,28 @@ menuEl.addEventListener("click", async (e) => {
   } else if (act === "peek") {
     togglePeekMode();
   } else if (act === "vibe-card") {
+    closeMenu();
     await generateVibeCard();
     return;
   } else if (act === "quota-widget") {
+    closeMenu();
     if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
+    return;
   } else if (act === "widget-guide") {
+    closeMenu();
     if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
+    return;
   } else if (act === "toggle-more") {
-    S.menuMoreOpen = !S.menuMoreOpen;
+    S.menuMoreOpen = typeof data.open === "boolean" ? data.open : !S.menuMoreOpen;
     updateMenuState();
-    openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
-    if (S.menuMoreOpen) {
-      requestAnimationFrame(() => {
-        const moreEl = document.getElementById("menu-more");
-        moreEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      });
+    if (!T) {
+      openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+      if (S.menuMoreOpen) {
+        requestAnimationFrame(() => {
+          const moreEl = document.getElementById("menu-more");
+          moreEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        });
+      }
     }
     return;
   } else if (act === "theme-import") {
@@ -2324,6 +2402,12 @@ menuEl.addEventListener("click", async (e) => {
   } else if (act === "quit") invoke("quit_app");
   updateMenuState();
   if (act !== "perm") closeMenu();
+}
+
+menuEl.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-act]");
+  if (!t) return;
+  handleMenuAction(t.dataset.act, { skin: t.dataset.skin });
 });
 
 

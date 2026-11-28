@@ -24,10 +24,10 @@ use input_win as input;
 
 use ai_monitor::AiMonitorState;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use updater::PendingUpdate;
 
@@ -398,6 +398,136 @@ fn set_lock(app: tauri::AppHandle, locked: bool) {
 #[tauri::command]
 fn set_menu_open(app: tauri::AppHandle, open: bool) {
     hit::set_menu_open(&app, open);
+}
+
+const MENU_WIN_W: f64 = 256.0;
+const MENU_WIN_H: f64 = 456.0;
+static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
+    LazyLock::new(|| Mutex::new(serde_json::json!({})));
+
+fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Option<(f64, f64)> {
+    let main_win = app.get_webview_window("main")?;
+    let scale = main_win.scale_factor().ok()?.max(1.0);
+    let pos = main_win.outer_position().ok()?;
+    let size = main_win.outer_size().ok()?;
+    let mon = main_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| main_win.primary_monitor().ok().flatten())?;
+    let area = mon.work_area();
+    let ax = area.position.x as f64 / scale;
+    let ay = area.position.y as f64 / scale;
+    let aw = area.size.width as f64 / scale;
+    let ah = area.size.height as f64 / scale;
+
+    let pet_x = pos.x as f64 / scale;
+    let pet_y = pos.y as f64 / scale;
+    let pet_w = size.width as f64 / scale;
+    let pet_h = size.height as f64 / scale;
+
+    let left_x = pet_x - win_w + 8.0;
+    let right_x = pet_x + pet_w - 8.0;
+    let raw_x = if left_x >= ax { left_x } else { right_x };
+    let x = raw_x.clamp(ax, (ax + aw - win_w).max(ax));
+
+    let raw_y = pet_y + pet_h - win_h + 16.0;
+    let y = raw_y.clamp(ay + 4.0, (ay + ah - win_h).max(ay + 4.0));
+    Some((x, y))
+}
+
+#[tauri::command]
+fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
+    if let Ok(mut g) = PET_MENU_STATE.lock() {
+        *g = state.clone();
+    }
+    if let Some(win) = app.get_webview_window("pet-menu") {
+        let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, MENU_WIN_H));
+        if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
+            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+        }
+        let _ = win.emit("pet-menu-state", &state);
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let mut builder =
+        WebviewWindowBuilder::new(&app, "pet-menu", WebviewUrl::App("pet-menu.html".into()))
+            .title("VibePaw · 控制中心")
+            .inner_size(MENU_WIN_W, MENU_WIN_H)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .focused(true);
+
+    if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
+        builder = builder.position(px, py);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("无法打开控制中心菜单: {e}"))?;
+    let win_clone = win.clone();
+    let app_clone = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            let _ = win_clone.hide();
+            let _ = app_clone.emit_to("main", "pet-menu-closed", true);
+        }
+    });
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn close_pet_menu(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("pet-menu") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn sync_pet_menu_state(app: tauri::AppHandle, state: serde_json::Value) {
+    if let Ok(mut g) = PET_MENU_STATE.lock() {
+        *g = state.clone();
+    }
+    if let Some(win) = app.get_webview_window("pet-menu") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.emit("pet-menu-state", &state);
+        }
+    }
+}
+
+#[tauri::command]
+fn get_pet_menu_state() -> serde_json::Value {
+    PET_MENU_STATE
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| serde_json::json!({}))
+}
+
+#[tauri::command]
+fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
+    let Some(win) = app.get_webview_window("pet-menu") else {
+        return;
+    };
+    let h = height.clamp(360.0, 580.0);
+    let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, h));
+    if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, h) {
+        let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+    }
+}
+
+#[tauri::command]
+fn dispatch_pet_menu_action(app: tauri::AppHandle, payload: serde_json::Value) {
+    let _ = app.emit_to("main", "pet-menu-action", payload);
 }
 
 #[tauri::command]
@@ -888,6 +1018,12 @@ pub fn run() {
             sync_tray_state,
             set_lock,
             set_menu_open,
+            open_pet_menu,
+            close_pet_menu,
+            sync_pet_menu_state,
+            get_pet_menu_state,
+            resize_pet_menu,
+            dispatch_pet_menu_action,
             debug_shot_path,
             save_frame,
             save_vibe_card,

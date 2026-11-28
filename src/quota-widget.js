@@ -807,4 +807,11 @@ const initMode = new URLSearchParams(location.search).get("mode");
 if (initMode === "guide") openGuide(true);
 else if (initMode === "add") openEditor(null, "add");
 
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!editorDrawer.hidden) editorDrawer.hidden = true;
+    else if (!guideDrawer.hidden) openGuide(false);
+  }
+});
+
 if (T) refresh();

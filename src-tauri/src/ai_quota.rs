@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-const WIDGET_W: f64 = 432.0;
-const WIDGET_H_FULL: f64 = 604.0;
-const WIDGET_H_MINI: f64 = 276.0;
+const WIDGET_W: f64 = 420.0;
+const WIDGET_H_FULL: f64 = 544.0;
+const WIDGET_H_MINI: f64 = 264.0;
 const DAY_MS: u64 = 24 * 3600 * 1000;
 const FIVE_HOURS_MS: u64 = 5 * 3600 * 1000;
 const FOURTEEN_DAYS_MS: u64 = 14 * DAY_MS;
@@ -98,7 +98,7 @@ impl Default for WidgetPrefs {
     fn default() -> Self {
         Self {
             auto_open: false,
-            always_on_top: false,
+            always_on_top: true,
             compact: false,
             x: None,
             y: None,
@@ -2962,12 +2962,22 @@ fn default_widget_position(app: &AppHandle, w: f64, h: f64, snap: Option<&str>) 
     let ah = area.size.height as f64 / f;
 
     let pos = match snap.unwrap_or("top-right") {
-        "top-left" => (ax + 4.0, ay + 4.0),
-        "bottom-left" => (ax + 4.0, ay + (ah - h - 4.0).max(4.0)),
-        "bottom-right" => (ax + (aw - w - 4.0).max(4.0), ay + (ah - h - 4.0).max(4.0)),
-        _ => (ax + (aw - w - 4.0).max(4.0), ay + 4.0),
+        "top-left" => (ax + 2.0, ay + 2.0),
+        "bottom-left" => (ax + 2.0, ay + (ah - h - 2.0).max(2.0)),
+        "bottom-right" => (ax + (aw - w - 2.0).max(2.0), ay + (ah - h - 2.0).max(2.0)),
+        _ => (ax + (aw - w - 2.0).max(2.0), ay + 2.0),
     };
     Some(pos)
+}
+
+fn apply_widget_layer(win: &tauri::WebviewWindow, always_on_top: bool) {
+    if always_on_top {
+        let _ = win.set_always_on_bottom(false);
+        let _ = win.set_always_on_top(true);
+    } else {
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_always_on_bottom(true);
+    }
 }
 
 #[tauri::command]
@@ -2979,6 +2989,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
 
     if let Some(win) = app.get_webview_window("quota-widget") {
         let _ = win.unminimize();
+        apply_widget_layer(&win, prefs.always_on_top);
         let _ = win.show();
         let _ = win.set_focus();
         let _ = win.emit("quota-widget-mode", &mode_str);
@@ -2998,6 +3009,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
         .maximizable(false)
         .skip_taskbar(true)
         .always_on_top(prefs.always_on_top)
+        .always_on_bottom(!prefs.always_on_top)
         .focused(true);
 
     if let (Some(x), Some(y)) = (prefs.x, prefs.y) {
@@ -3009,6 +3021,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
     let win = builder
         .build()
         .map_err(|e| format!("无法打开桌面卡片窗口: {e}"))?;
+    apply_widget_layer(&win, prefs.always_on_top);
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
@@ -3029,7 +3042,7 @@ pub fn set_quota_widget_options(
     if let Some(v) = always_on_top {
         store.widget.always_on_top = v;
         if let Some(win) = app.get_webview_window("quota-widget") {
-            let _ = win.set_always_on_top(v);
+            apply_widget_layer(&win, v);
         }
     }
     if let Some(v) = compact {
