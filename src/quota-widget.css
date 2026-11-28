@@ -13,25 +13,28 @@ html, body {
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
+body {
+  padding: 12px 16px 24px;
+  pointer-events: none;
+}
 
 [hidden] { display: none !important; }
 
 .qw-card {
-  width: calc(100% - 4px);
-  height: calc(100% - 4px);
-  margin: 2px;
-  border-radius: 16px;
-  background: rgba(19, 22, 29, 0.94);
-  border: 0.5px solid rgba(255, 255, 255, 0.12);
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  pointer-events: auto;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #1b202c 0%, #13161f 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    0 20px 44px rgba(0, 0, 0, 0.48),
-    0 2px 8px rgba(0, 0, 0, 0.24),
-    0 1px 0 rgba(255, 255, 255, 0.06) inset;
-  backdrop-filter: blur(24px) saturate(1.4);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    0 10px 22px -6px rgba(0, 0, 0, 0.56),
+    0 3px 8px -2px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
   display: flex;
   flex-direction: column;
-  padding: 11px 12px 10px;
+  padding: 12px 13px 11px;
   gap: 8px;
   overflow: hidden;
 }
@@ -106,50 +109,50 @@ html, body {
 .icon-btn:hover { background: rgba(255, 255, 255, 0.09); color: #f8fafc; }
 .icon-btn.on { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
 
-/* 今日宜用 · 极简左竖条建议卡 */
+/* 今日宜用 · 渐变玻璃建议卡 */
 .qw-advisor {
   position: relative;
-  border-radius: 10px;
-  padding: 7px 10px 7px 12px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 0.5px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 9px 11px;
+  background: radial-gradient(120% 90% at 0% 0%, rgba(56, 189, 248, 0.12) 0%, rgba(255, 255, 255, 0.03) 65%);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
-.qw-advisor::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 2.5px;
-  border-radius: 2px;
-  background: #38bdf8;
+.qw-advisor.urgent {
+  background: radial-gradient(120% 90% at 0% 0%, rgba(245, 158, 11, 0.14) 0%, rgba(255, 255, 255, 0.03) 65%);
+  border-color: rgba(245, 158, 11, 0.24);
 }
-.qw-advisor.urgent::before { background: #f59e0b; }
-.qw-advisor.low::before { background: #fb7185; }
+.qw-advisor.low {
+  background: radial-gradient(120% 90% at 0% 0%, rgba(251, 113, 133, 0.14) 0%, rgba(255, 255, 255, 0.03) 65%);
+  border-color: rgba(251, 113, 133, 0.24);
+}
 
 .adv-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   font-size: 12px;
   min-width: 0;
 }
 .adv-top strong {
   color: #f8fafc;
-  font-weight: 600;
-  white-space: nowrap;
+  font-weight: 620;
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .adv-tag {
   font-size: 9.5px;
   font-weight: 650;
-  padding: 1.5px 6px;
+  padding: 2px 6.5px;
+  margin-top: 1px;
   border-radius: 5px;
-  background: rgba(56, 189, 248, 0.15);
+  background: rgba(56, 189, 248, 0.16);
   color: #7dd3fc;
   flex: 0 0 auto;
 }
@@ -159,30 +162,34 @@ html, body {
 .adv-reason {
   margin: 0;
   font-size: 11px;
-  line-height: 1.42;
+  line-height: 1.44;
   color: #94a3b8;
 }
 .adv-tip {
   font-size: 10.5px;
-  line-height: 1.38;
-  color: #cbd5e1;
-  padding-top: 3px;
-  margin-top: 1px;
-  border-top: 0.5px dashed rgba(255, 255, 255, 0.10);
+  line-height: 1.4;
+  color: #fde68a;
+  padding: 5px 8px;
+  margin-top: 2px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.10);
+  border: 0.5px solid rgba(245, 158, 11, 0.22);
 }
 
-/* 横向滑动筛选胶囊 */
+/* 横向滑动筛选胶囊（右边缘渐隐） */
 .qw-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2.5px;
-  border-radius: 9px;
+  padding: 3px 18px 3px 3px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.045);
-  border: 0.5px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   overflow-x: auto;
   scrollbar-width: none;
   flex: 0 0 auto;
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 100%);
 }
 .qw-tabs::-webkit-scrollbar { display: none; }
 .tab-btn {
@@ -364,7 +371,7 @@ html, body {
   background: #2563eb; color: #fff; font-size: 11px; font-weight: 600; cursor: pointer;
 }
 
-/* 多账号列表 */
+/* 多账号列表（上下边缘柔化遮罩） */
 .qw-list {
   flex: 1;
   min-height: 0;
@@ -372,8 +379,10 @@ html, body {
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-right: 2px;
+  gap: 7px;
+  padding: 6px 2px 10px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 8px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0px, #000 8px, #000 calc(100% - 12px), transparent 100%);
 }
 .qw-list::-webkit-scrollbar { width: 3.5px; }
 .qw-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 999px; }
@@ -389,22 +398,23 @@ html, body {
 }
 
 .q-item {
-  border-radius: 10.5px;
-  padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 0.5px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 9px 11px;
+  background: rgba(255, 255, 255, 0.038);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   transition: background .12s ease, border-color .12s ease;
 }
 .q-item:hover {
-  background: rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.058);
   border-color: rgba(255, 255, 255, 0.14);
 }
 .q-item.urgent-item {
   border-color: rgba(245, 158, 11, 0.36);
-  background: rgba(245, 158, 11, 0.055);
+  background: rgba(245, 158, 11, 0.06);
 }
 
 .qi-top {
@@ -426,6 +436,7 @@ html, body {
   height: 7px;
   border-radius: 50%;
   flex: 0 0 auto;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.07);
 }
 .qi-name {
   font-size: 12.5px;
@@ -526,7 +537,7 @@ html, body {
 .qi-account .qi-extra-acc:first-of-type { margin-left: auto; }
 .qi-extra-acc:hover { background: rgba(56, 189, 248, 0.18); color: #fff; }
 
-/* 进度条 / 本地观测摘要行 */
+/* 进度条 / 次窗口迷你条 / 本地观测摘要行 */
 .qi-bar-row {
   display: flex;
   align-items: center;
@@ -534,7 +545,7 @@ html, body {
 }
 .qi-track {
   flex: 1;
-  height: 4.5px;
+  height: 5px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
@@ -542,15 +553,40 @@ html, body {
 .qi-fill {
   height: 100%;
   border-radius: 999px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
   transition: width .22s ease;
 }
 .qi-sec-win {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   font-size: 10px;
-  color: #64748b;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
+}
+.qi-sec-lbl {
+  flex: 0 1 auto;
+  max-width: 48%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.qi-sec-track {
+  flex: 1;
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+.qi-sec-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.qi-sec-pct {
+  flex: 0 0 auto;
+  min-width: 28px;
+  text-align: right;
+  font-weight: 650;
 }
 
 .qi-obs-row {
@@ -611,9 +647,9 @@ html, body {
 .qi-rc-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1.5px 6px;
-  border-radius: 5px;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
   background: rgba(245, 158, 11, 0.12);
   border: 0.5px solid rgba(245, 158, 11, 0.30);
   color: #fcd34d;
@@ -650,8 +686,8 @@ html, body {
 .rc-use-btn {
   appearance: none;
   border: 0;
-  padding: 1px 5px;
-  border-radius: 3.5px;
+  padding: 1.5px 6px;
+  border-radius: 4px;
   background: #f59e0b;
   color: #1c1917;
   font-size: 9.5px;
@@ -665,7 +701,7 @@ html, body {
   align-items: center;
   gap: 3px;
   flex: 0 0 auto;
-  opacity: 0;
+  opacity: 0.42;
   transition: opacity .14s ease;
 }
 .q-item:hover .qi-actions,

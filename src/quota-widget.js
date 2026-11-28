@@ -277,7 +277,7 @@ function renderDashboard(data) {
       const src = document.createElement("span");
       if (stale) {
         src.className = "qi-src stale";
-        src.textContent = "旧快照";
+        src.textContent = "待切号";
         src.title = "此账号上次缓存周期已过期，切回该账号后自动更新";
       } else if (item.provider === "antigravity" && !known) {
         src.className = "qi-src shield";
@@ -334,7 +334,7 @@ function renderDashboard(data) {
         card.append(accRow);
       }
 
-      // Row 3: 已知百分比显示进度条（含次窗口）；未知百分比显示本地 Token 摘要 + 「设额度」
+      // Row 3: 已知百分比显示进度条（含次窗口迷你条）；未知百分比显示本地 Token 摘要 + 「设额度」
       if (known) {
         const barRow = document.createElement("div");
         barRow.className = "qi-bar-row";
@@ -344,17 +344,36 @@ function renderDashboard(data) {
         fill.className = "qi-fill";
         fill.style.width = `${pct}%`;
         fill.style.background = stale ? "#64748b" : barColor(pct, item.color || "#38bdf8");
+        if (stale) fill.style.opacity = "0.42";
         track.append(fill);
         barRow.append(track);
         card.append(barRow);
 
         if (item.secondary_window) {
           const sw = item.secondary_window;
+          const swPct = Math.max(0, Math.min(100, Math.round(sw.remaining_pct || 0)));
           const secRow = document.createElement("div");
           secRow.className = "qi-sec-win";
-          const swPct = Math.round(sw.remaining_pct || 0);
-          const swLeft = sw.reset_at_ms > now ? ` · 剩余 ${formatClock(sw.reset_at_ms - now)}` : "";
-          secRow.textContent = `${sw.label || "次窗口"} 余 ${swPct}%${swLeft}`;
+
+          const swLbl = document.createElement("span");
+          swLbl.className = "qi-sec-lbl";
+          const swLeft = sw.reset_at_ms > now ? ` · 剩 ${formatClock(sw.reset_at_ms - now)}` : "";
+          swLbl.textContent = `${sw.label || "次窗口"}${swLeft}`;
+
+          const swTrack = document.createElement("div");
+          swTrack.className = "qi-sec-track";
+          const swFill = document.createElement("div");
+          swFill.className = "qi-sec-fill";
+          swFill.style.width = `${swPct}%`;
+          swFill.style.background = barColor(swPct, item.color || "#38bdf8");
+          swTrack.append(swFill);
+
+          const swPctEl = document.createElement("span");
+          swPctEl.className = "qi-sec-pct";
+          swPctEl.textContent = `${swPct}%`;
+          swPctEl.style.color = barColor(swPct, "#cbd5e1");
+
+          secRow.append(swLbl, swTrack, swPctEl);
           card.append(secRow);
         }
       } else {
@@ -393,10 +412,13 @@ function renderDashboard(data) {
       const clockTxt = document.createElement("span");
       clockTxt.className = "qi-clock-txt";
       clockTxt.dataset.resetMs = String(item.reset_at_ms || 0);
-      clockTxt.dataset.fallbackLabel = item.window_label || (known ? "窗口已重置" : "纯本地观测");
-      clockTxt.textContent = hasFutureReset
-        ? `重置 ${formatClock(leftMs)}`
-        : clockTxt.dataset.fallbackLabel;
+      const fallbackLbl = stale
+        ? "切回该账号自动刷新"
+        : item.provider === "antigravity" && !known
+          ? "本地 5h 窗口 · 无远程探测"
+          : item.window_label || (known ? "窗口已重置" : "纯本地观测");
+      clockTxt.dataset.fallbackLabel = fallbackLbl;
+      clockTxt.textContent = hasFutureReset ? `重置 ${formatClock(leftMs)}` : fallbackLbl;
       clock.append(clockTxt);
       timers.append(clock);
 
@@ -447,27 +469,11 @@ function renderDashboard(data) {
 
       const actions = document.createElement("div");
       actions.className = "qi-actions";
-      if (known) {
-        const minus = document.createElement("button");
-        minus.type = "button";
-        minus.className = "mini-step";
-        minus.textContent = "−";
-        minus.title = "手动微调 -10%";
-        minus.addEventListener("click", () => adjustPct(item, -10));
-
-        const plus = document.createElement("button");
-        plus.type = "button";
-        plus.className = "mini-step";
-        plus.textContent = "+";
-        plus.title = "手动微调 +10%";
-        plus.addEventListener("click", () => adjustPct(item, 10));
-        actions.append(minus, plus);
-      }
 
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "mini-step";
-      edit.title = "编辑账号备注 / 校准 / 重置卡";
+      edit.title = "编辑备注 / 校准额度 / 重置卡";
       edit.append(makeSvg(["M11.2 2.4l2.4 2.4-7.6 7.6-2.8.4.4-2.8 7.6-7.6z"]));
       edit.addEventListener("click", () => openEditor(item, "edit"));
       actions.append(edit);
@@ -495,17 +501,6 @@ async function addDiscoveredExtra(extra) {
     renderDashboard({ ...dashboard, items, discovered_extras });
   }
   editorDrawer.hidden = true;
-}
-
-async function adjustPct(item, delta) {
-  const next = Math.max(0, Math.min(100, (item.remaining_pct || 0) + delta));
-  const updated = { ...item, remaining_pct: next, quota_known: true, source: "manual", data_origin: "manual", stale: false };
-  if (T) {
-    const res = await invoke("save_ai_quota_item", { item: updated, sinceMs: todaySinceMs() }).catch(() => null);
-    if (res) renderDashboard(res);
-  } else if (dashboard) {
-    renderDashboard({ ...dashboard, items: dashboard.items.map((x) => (x.id === item.id ? updated : x)) });
-  }
 }
 
 async function useResetCard(id) {

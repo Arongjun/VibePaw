@@ -21,9 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-const WIDGET_W: f64 = 400.0;
-const WIDGET_H_FULL: f64 = 560.0;
-const WIDGET_H_MINI: f64 = 240.0;
+const WIDGET_W: f64 = 432.0;
+const WIDGET_H_FULL: f64 = 604.0;
+const WIDGET_H_MINI: f64 = 276.0;
 const DAY_MS: u64 = 24 * 3600 * 1000;
 const FIVE_HOURS_MS: u64 = 5 * 3600 * 1000;
 const FOURTEEN_DAYS_MS: u64 = 14 * DAY_MS;
@@ -2962,10 +2962,10 @@ fn default_widget_position(app: &AppHandle, w: f64, h: f64, snap: Option<&str>) 
     let ah = area.size.height as f64 / f;
 
     let pos = match snap.unwrap_or("top-right") {
-        "top-left" => (ax + 18.0, ay + 18.0),
-        "bottom-left" => (ax + 18.0, ay + (ah - h - 18.0).max(8.0)),
-        "bottom-right" => (ax + (aw - w - 18.0).max(8.0), ay + (ah - h - 18.0).max(8.0)),
-        _ => (ax + (aw - w - 18.0).max(8.0), ay + 18.0),
+        "top-left" => (ax + 4.0, ay + 4.0),
+        "bottom-left" => (ax + 4.0, ay + (ah - h - 4.0).max(4.0)),
+        "bottom-right" => (ax + (aw - w - 4.0).max(4.0), ay + (ah - h - 4.0).max(4.0)),
+        _ => (ax + (aw - w - 4.0).max(4.0), ay + 4.0),
     };
     Some(pos)
 }
