@@ -1,0 +1,40 @@
+name: Bug Report / 缺陷反馈
+description: Report a bug, UI clipping, or broken local quota / status detector in VibePaw
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue! Remember **never** to paste personal API keys, OAuth tokens, or unredacted emails.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / 操作系统
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 10 / 11
+        - Web Playground / OBS Overlay
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: VibePaw Version / 版本号
+      placeholder: e.g. 1.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened? / 问题描述与复现步骤
+      placeholder: Describe what you did, what you expected, and what actually happened.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy Check / 隐私确认
+      options:
+        - label: I have redacted any personal email addresses, tokens, or local user folder names from logs/screenshots.
+          required: true

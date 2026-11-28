@@ -1,0 +1,205 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibePaw · AI 额度与多账号管理</title>
+  <link rel="stylesheet" href="quota-widget.css" />
+</head>
+<body>
+  <div class="qw-card" id="qw-card">
+    <header class="qw-head" data-tauri-drag-region>
+      <div class="qw-title" data-tauri-drag-region>
+        <img src="logo.png" width="18" height="18" alt="VibePaw" data-tauri-drag-region />
+        <span data-tauri-drag-region>AI 额度</span>
+        <span class="qw-trust-pill" title="仅读取本地已登录软件配置与日志，绝不发起反代或云端探测，零封号风险" data-tauri-drag-region>
+          <i class="trust-dot" aria-hidden="true"></i>
+          纯本地 · 零反代
+        </span>
+      </div>
+      <div class="qw-tools">
+        <button id="btn-guide" class="icon-btn" type="button" title="桌面摆放与贴桌设置" aria-label="桌面摆放设置">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2" width="5" height="5" rx="1.2"/>
+            <rect x="9" y="2" width="5" height="5" rx="1.2"/>
+            <rect x="2" y="9" width="5" height="5" rx="1.2"/>
+            <rect x="9" y="9" width="5" height="5" rx="1.2"/>
+          </svg>
+        </button>
+        <button id="btn-compact" class="icon-btn" type="button" title="切换迷你/完整卡片" aria-label="迷你模式">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.2" y="3" width="11.6" height="10" rx="2"/>
+            <path d="M2.2 7h11.6"/>
+          </svg>
+        </button>
+        <button id="btn-top" class="icon-btn" type="button" title="切换置顶/贴桌面" aria-label="置顶开关">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2z"/>
+            <path d="M8 9.5v4"/>
+          </svg>
+        </button>
+        <button id="btn-refresh" class="icon-btn" type="button" title="重新扫描本地账号与用量" aria-label="刷新">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.2 6.2A5.5 5.5 0 0 0 3.8 4.4L2.5 5.8"/>
+            <path d="M2.5 2.8v3h3"/>
+            <path d="M2.8 9.8a5.5 5.5 0 0 0 9.4 1.8l1.3-1.4"/>
+            <path d="M13.5 13.2v-3h-3"/>
+          </svg>
+        </button>
+        <button id="btn-close" class="icon-btn" type="button" title="关闭卡片" aria-label="关闭">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 今日宜用 · 极简左竖条建议卡 -->
+    <section id="qw-advisor" class="qw-advisor good">
+      <div class="adv-top">
+        <span id="adv-tag" class="adv-tag">本地规划</span>
+        <strong id="adv-headline">正在扫描本机 AI 账号…</strong>
+      </div>
+      <p id="adv-reason" class="adv-reason"></p>
+      <div id="adv-tip" class="adv-tip" hidden></div>
+    </section>
+
+    <!-- 动态筛选标签栏（>4 个账号时自动显现：全部 / 快过期 / 有重置卡 / 按工具） -->
+    <nav id="qw-tabs" class="qw-tabs" role="tablist" aria-label="账号筛选" hidden></nav>
+
+    <!-- 桌面卡片常驻设置抽屉 -->
+    <section id="qw-guide-drawer" class="qw-drawer" hidden>
+      <div class="dr-head">
+        <strong>桌面卡片常驻设置</strong>
+        <button id="guide-close" class="mini-close" type="button">完成</button>
+      </div>
+      <p class="dr-sub">按住卡片顶部即可自由拖动，或点击四角一键吸附定位：</p>
+      <div class="snap-grid">
+        <button class="snap-btn" data-snap="top-left" type="button">↖ 左上角</button>
+        <button class="snap-btn" data-snap="top-right" type="button">↗ 右上角</button>
+        <button class="snap-btn" data-snap="bottom-left" type="button">↙ 左下角</button>
+        <button class="snap-btn" data-snap="bottom-right" type="button">↘ 右下角</button>
+      </div>
+      <div class="guide-toggles">
+        <label class="g-toggle">
+          <span>随 VibePaw 启动自动打开桌面卡片</span>
+          <input id="opt-auto-open" type="checkbox" />
+        </label>
+        <label class="g-toggle">
+          <span>悬浮置顶显示（关闭则贴合桌面层级）</span>
+          <input id="opt-on-top" type="checkbox" />
+        </label>
+        <label class="g-toggle">
+          <span>迷你小卡片模式（仅看规划与前 2 项）</span>
+          <input id="opt-compact" type="checkbox" />
+        </label>
+      </div>
+    </section>
+
+    <!-- 添加 / 校准多账号与重置卡抽屉 -->
+    <section id="qw-editor-drawer" class="qw-drawer" hidden>
+      <div class="dr-head">
+        <strong id="ed-title">添加账号 / 校准额度</strong>
+        <button id="ed-cancel" class="mini-close" type="button">取消</button>
+      </div>
+      <div id="ed-discovered-wrap" class="ed-discovered-wrap" hidden>
+        <div class="ed-subhead">本机发现的其他账号 / 工具（纯本地读取，点选即加入）：</div>
+        <div id="ed-discovered-list" class="tpl-pills"></div>
+      </div>
+      <div class="tpl-pills" id="ed-templates">
+        <button type="button" class="tpl-btn" data-tpl="codex">Codex</button>
+        <button type="button" class="tpl-btn" data-tpl="antigravity">Antigravity</button>
+        <button type="button" class="tpl-btn" data-tpl="claude">Claude Code</button>
+        <button type="button" class="tpl-btn" data-tpl="devin">Devin</button>
+        <button type="button" class="tpl-btn" data-tpl="workbuddy">WorkBuddy</button>
+        <button type="button" class="tpl-btn" data-tpl="trae">Trae</button>
+        <button type="button" class="tpl-btn" data-tpl="doubao">豆包</button>
+      </div>
+      <form id="ed-form" class="ed-form">
+        <input type="hidden" id="ed-id" />
+        <input type="hidden" id="ed-provider" />
+        <div class="ed-grid">
+          <label><span>名称</span><input id="ed-name" required placeholder="如 Codex / Claude Code" /></label>
+          <label><span>账号标识 / 邮箱备注</span><input id="ed-account" placeholder="如 主号 / work@gmail.com" /></label>
+          <label><span>套餐 / 窗口说明</span><input id="ed-plan" placeholder="如 Pro · 5h 窗" /></label>
+          <label><span>擅长场景</span><input id="ed-strengths" placeholder="如 复杂重构 / 调试" /></label>
+        </div>
+
+        <label class="g-toggle rc-toggle">
+          <span>启用剩余百分比与重置倒计时</span>
+          <input id="ed-quota-known" type="checkbox" checked />
+        </label>
+        <div id="ed-quota-fields" class="ed-quota-wrap">
+          <div class="ed-presets" id="ed-pct-presets" aria-label="快捷百分比">
+            <span>快捷填入：</span>
+            <button type="button" class="preset-btn" data-pct="25">25%</button>
+            <button type="button" class="preset-btn" data-pct="50">50%</button>
+            <button type="button" class="preset-btn" data-pct="75">75%</button>
+            <button type="button" class="preset-btn" data-pct="100">100%</button>
+          </div>
+          <div class="ed-grid">
+            <label><span>剩余额度 (%)</span><input id="ed-pct" type="number" min="0" max="100" step="1" value="80" /></label>
+            <label>
+              <span>重置周期</span>
+              <select id="ed-cycle">
+                <option value="5h">每 5 小时</option>
+                <option value="daily">每日重置</option>
+                <option value="weekly">每周重置</option>
+                <option value="monthly">每月重置</option>
+              </select>
+            </label>
+            <label><span>距下次重置(小时)</span><input id="ed-reset-hours" type="number" min="0.1" step="0.5" value="4" /></label>
+          </div>
+        </div>
+
+        <label class="g-toggle rc-toggle">
+          <span>记录额度重置卡（次数与过期倒计时）</span>
+          <input id="ed-rc-enabled" type="checkbox" />
+        </label>
+        <div id="ed-rc-fields" class="ed-rc-wrap" hidden>
+          <div class="ed-presets" id="ed-rc-presets" aria-label="快捷过期时间">
+            <span>快捷过期：</span>
+            <button type="button" class="preset-btn" data-exp-hours="12">12小时</button>
+            <button type="button" class="preset-btn" data-exp-hours="24">24小时</button>
+            <button type="button" class="preset-btn" data-exp-hours="72">3天</button>
+            <button type="button" class="preset-btn" data-exp-hours="168">7天</button>
+          </div>
+          <div class="ed-grid">
+            <label><span>卡名称</span><input id="ed-rc-label" value="额度重置卡" /></label>
+            <label><span>可用次数</span><input id="ed-rc-count" type="number" min="0" max="99" value="1" /></label>
+            <label class="span-2"><span>卡片过期时间</span><input id="ed-rc-exp-dt" type="datetime-local" /></label>
+            <label><span>用后冷却(小时)</span><input id="ed-rc-cd-hours" type="number" min="0" step="1" value="120" /></label>
+          </div>
+        </div>
+
+        <div class="ed-actions">
+          <button id="ed-delete" class="btn-danger" type="button" hidden>隐藏 / 移除</button>
+          <button id="ed-save" class="btn-save" type="submit">保存</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 多账号列表 -->
+    <main id="qw-list" class="qw-list"></main>
+
+    <footer class="qw-foot">
+      <button id="btn-add" class="btn-add" type="button">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <path d="M8 3.2v9.6M3.2 8h9.6"/>
+        </svg>
+        添加账号 / 重置卡
+      </button>
+      <span id="qw-foot-hint" class="qw-foot-hint">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"/>
+          <path d="M6 8.1l1.4 1.4 2.8-2.8"/>
+        </svg>
+        纯本地只读 · 防封号
+      </span>
+    </footer>
+  </div>
+
+  <script type="module" src="quota-widget.js"></script>
+</body>
+</html>

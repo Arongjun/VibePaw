@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});

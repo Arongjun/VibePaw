@@ -5,11 +5,33 @@
   "license": "GPL-3.0",
   "type": "module",
   "description": "VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Progress Companion (macOS / Windows)",
+  "homepage": "https://arongjun.github.io/VibePaw/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Arongjun/VibePaw.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Arongjun/VibePaw/issues"
+  },
+  "keywords": [
+    "tauri",
+    "desktop-pet",
+    "ai-coding",
+    "mcp",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "quota-tracker"
+  ],
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",
     "package": "node scripts/package.mjs",
-    "release": "tauri build && node scripts/package.mjs",
+    "demo:sync": "node scripts/sync-demo.mjs",
+    "check": "node scripts/check.mjs",
+    "test": "node scripts/check.mjs && cargo test --manifest-path src-tauri/Cargo.toml",
+    "hook:claude": "node scripts/install-claude-hook.mjs",
+    "release": "npm run demo:sync && npm run build && npm run package",
     "tauri": "tauri"
   },
   "devDependencies": {

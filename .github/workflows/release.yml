@@ -7,7 +7,23 @@ on:
       - "v*"
 
 jobs:
+  preflight:
+    name: Preflight checks & unit tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - name: Run repo checks and Rust tests
+        run: npm run check && cargo test --manifest-path src-tauri/Cargo.toml
+
   release:
+    needs: preflight
     permissions:
       contents: write
     strategy:
@@ -56,16 +72,17 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 陪你 Vibe Coding 的轻量 3D 桌面键盘宠（原 KeyPet 正式更名为 VibePaw）
+            VibePaw ${{ github.ref_name }} — 陪你 Vibe Coding 的轻量 3D 桌面键盘宠与 AI 编程伴侣
 
             本次更新亮点：
-            - **品牌与仓库正式升级为 VibePaw**：原 KeyPet 正式更名为 VibePaw（兼容保留旧版配置与热更新衔接）
-            - **默认宠物切换为「迪莫」**：首次启动默认展示迪莫与「星光海蓝」机械键盘，仍可随时切换小黑
-            - **Windows 端全面优化**：全新高对比度透明任务栏与托盘图标、简体中文安装向导、默认安装至 `Program Files\VibePaw`（支持自选盘符）
-            - **Windows 性能与跟手度升级**：全局输入钩子异步化、鼠标移动节流与长按按键去重，高回报率鼠标下零卡顿、低 CPU 占用
-            - **独立「软件更新」弹窗与多镜像加速**：支持版本说明、下载进度条与国内多镜像自动故障转移
+            - **AI 额度规划 & 桌面置顶卡片**：100% 纯本地只读分析 Codex（多账号 + 官方重置卡）、Antigravity（防封保护）、Claude Code、Devin、WorkBuddy、Trae、Cursor 与 Copilot 订阅额度，按重置剩余时间排序推荐今日宜用工具
+            - **Control Center v2 菜单**：全新磨砂玻璃双区网格菜单，4 只 3D 宠物（小黑 / 迪莫 / 雪怪 / 帽兜娃娃）一键切换，快捷控制键盘、隐私盾、音效、穿透与贴边躲猫猫
+            - **今日 Vibe 战报弹窗 & 分享**：统计今日击键与各 AI 工具真实 Token 消耗，支持直接弹窗预览并分享至 QQ / 微信或保存长图
+            - **MCP & AI 编程协同**：内置 7 个 stdio + HTTP MCP 工具（含 `get_ai_quotas`）及本地 AI 进度气泡提醒
+            - **桌面体验升级**：独立「软件更新」弹窗与多镜像加速，Windows / macOS 高帧率低占用
 
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
+            > 原 **KeyPet** 已正式更名为 **VibePaw**，旧版配置与数据保持兼容。
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

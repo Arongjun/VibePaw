@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 /**
  * 皮肤「迪莫」：Q 版 3D 迪莫，坐在键盘后面打字、摸鼠标。
  * 身体是一整块放样曲面，头是蓝色兜帽里嵌一张隆起的白面罩；颜色分区在着色器里按坐标算，不贴图。
  * 打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。和小黑（live3d-cat.js）互不共用代码。
  */
 import * as THREE from "../vendor/three.module.js";
+import { createThemeController } from "./theme-kit.js";
 
 const KEY = 0xf7f8fc;
 const KEY_MOD = 0xc8defa;
@@ -50,12 +54,12 @@ const decal = (color, k) =>
  * 不贴图：白脸罩、额前黄 V、腮红、胸前白围兜、耳尖和星尾黄角，都在物体空间里按坐标算出来，
  * 所以颜色边界天然长在形体上。边缘用 fwidth 抗锯齿，轮廓靠菲涅尔压深蓝。 */
 const DIMO = {
-  BLUE: 0x4c8cf2,
-  LEG: 0x4785ec,
+  BLUE: 0x4f91f6,
+  LEG: 0x4a8af0,
   WHITE: 0xf1f0e9,
   YELLOW: 0xfff042,
   ORANGE: 0xfb8f5f,
-  NAVY: 0x2a4b7c,
+  NAVY: 0x223b69,
   IRIS: 0x3a2722,
   PUPIL: 0x0c0a0b,
   MOUTH: 0x8c1d3a,
@@ -67,14 +71,14 @@ const smax = (a, b, k) => {
   return b + (a - b) * h + k * h * (1 - h);
 };
 const tent = (x, w) => Math.max(0, 1 - Math.abs(x) / w);
-// 刘海（白脸上缘）高度，精确对照官方正面/侧面/俯视（低头时蓝白交界仍高挑清晰，不坠落到眉眼）：
-// 正中一个宽润的蓝兜帽 V 尖（y≈0.795）-> 两侧宽大饱满的主白峰（ax≈0.29, y≈0.905）-> 轻盈克制的外侧蓝缺口（ax≈0.56, y≈0.705）
-// -> 柔和的小外侧白肩（ax≈0.68, y≈0.73）后顺入太阳穴弧线，正视与低头打字都严丝合缝对应官方位置。
+// 刘海（白脸上缘）高度，精确对照官方正面/侧面/俯视：
+// 正中尖锐蓝 V 尖（y≈0.73）-> 两侧饱满高挑尖峰（ax≈0.28, y≈0.905）-> 利落折下外侧蓝角（ax≈0.55, y≈0.695）
+// -> 尖挺外侧白肩（ax≈0.67, y≈0.76）后顺入太阳穴，形成标志性的 M 形折线刘海。
 function dimoFringe(ax) {
-  const peak = 0.795 + 0.11 * (1 - smooth(0.0, 0.27, Math.abs(ax - 0.29)));
-  const notch = 0.09 * smooth(0.35, 0.56, ax) * (1 - 0.36 * smooth(0.57, 0.69, ax));
-  const drop = 0.21 * smooth(0.68, 0.95, ax);
-  return peak - notch - drop;
+  const inner = ax < 0.28 ? mix(0.73, 0.905, ax / 0.28) : mix(0.905, 0.695, clamp((ax - 0.28) / 0.27, 0, 1));
+  const outerShoulder = 0.065 * tent(ax - 0.67, 0.13);
+  const drop = 0.24 * smooth(0.67, 0.95, ax);
+  return inner + outerShoulder - drop;
 }
 function dimoMask(x, y, z) {
   // 参考游戏模型：白脸是头"朝前"的那一块，侧边从额角微收、顺脸颊弧线自然包至耳前（对照官方侧面图）；
@@ -97,7 +101,7 @@ function dimoDisp(x, y, z) {
   const cheek = Math.exp(-(((Math.abs(x) - 0.58) / 0.3) ** 2 + ((y + 0.26) / 0.28) ** 2));
   // 兜帽后下半收进脖子，后上半保持利落贴合头型（不再鼓成秃圆后脑吞掉头顶三簇绒毛和后掠耳朵）
   const slant = 0.24 * Math.min(0, y) * smooth(0.05, -0.6, z) - 0.04 * Math.max(0, y) * smooth(0.0, -0.7, z);
-  return hood + 0.095 * muzzle + 0.065 * cheek + slant + jawFill(x, y, z);
+  return hood + 0.13 * muzzle + 0.065 * cheek + slant + jawFill(x, y, z);
 }
 // 头不是一个球：官方模型的头圆润微宽、下腮饱满、额顶略柔和收圆，后脑顺进脖子。
 // 在单位球方向上取超二次曲面（水平方向指数 HEAD_P，上下方向上半 HEAD_QU、下半 HEAD_QL），换成沿椭球法线的位移。
@@ -116,10 +120,10 @@ float tent(float x, float w) { return max(0.0, 1.0 - abs(x) / w); }
 float smin(float a, float b, float k) { float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0); return mix(b, a, h) - k * h * (1.0 - h); }
 float smax(float a, float b, float k) { float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0); return mix(b, a, h) + k * h * (1.0 - h); }
 float dimoFringe(float ax) {
-  float peak = 0.795 + 0.11 * (1.0 - smoothstep(0.0, 0.27, abs(ax - 0.29)));
-  float notch = 0.09 * smoothstep(0.35, 0.56, ax) * (1.0 - 0.36 * smoothstep(0.57, 0.69, ax));
-  float drop = 0.21 * smoothstep(0.68, 0.95, ax);
-  return peak - notch - drop;
+  float inner = ax < 0.28 ? mix(0.73, 0.905, ax / 0.28) : mix(0.905, 0.695, clamp((ax - 0.28) / 0.27, 0.0, 1.0));
+  float outerShoulder = 0.065 * tent(ax - 0.67, 0.13);
+  float drop = 0.24 * smoothstep(0.67, 0.95, ax);
+  return inner + outerShoulder - drop;
 }
 float dimoMask(vec3 n) {
   float ax = abs(n.x);
@@ -135,7 +139,7 @@ const AA = `float aa(float d) { float w = fwidth(d) + 1e-4; return smoothstep(-w
 // 眼睛：几乎全黑，只在下缘透出暖棕；上眼皮是平的、内眼角压低一点（迪莫的凶萌眼神）。
 // 睁眼贴片比眼睛本身大这么多倍，外眼角挑出去的眉锋画在多出来的那圈里。
 const EYE_K = 1.4;
-const IRIS_FRAG = `uniform float uSide; uniform float uLid; varying vec2 vUv; ${AA}
+const IRIS_FRAG = `uniform float uSide; uniform float uLid; uniform float uAngry; varying vec2 vUv; ${AA}
 // 三角形的有向距离（里面为负），用来画眉锋
 float sdTri(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
   vec2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
@@ -152,26 +156,28 @@ float sdTri(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
 void main() {
   // 贴片比眼睛大 EYE_K 倍，给外眼角上的眉锋留地方；p 里眼睛本身仍是半径 1 的圆。
   vec2 p = vUv * ${EYE_K.toFixed(3)};
-  // 参考官方 3D 正面图：深黑上半眼仁柔和过渡到下半暖棕虹膜；上眼睑利落斜压向内眼角（凶萌神态）。
+  // 参考官方 3D 正面图：深黑上半眼仁柔和过渡到下半暖棕虹膜；上眼睑利落斜压向内眼角（不耐烦/生气时更锐利下压）。
   float d = 1.0 - length(p * vec2(1.0, 0.96));
-  float cut = 0.83 + 0.19 * uSide * p.x - p.y;
+  float cutBase = 0.80 - 0.15 * uAngry;
+  float cutSlope = 0.26 + 0.30 * uAngry;
+  float cut = cutBase + cutSlope * uSide * p.x - p.y;
   // 眨眼：眼皮线从上往下扫（uLid 0..1），线以上直接透出脸，线本身靠下面的深色描边画出来。
   float lidY = mix(1.1, -1.0, uLid) - 0.22 * p.x * p.x * uLid;
   float shape = min(min(d, cut * 0.9), (lidY - p.y) * 0.9);
   float a = aa(shape);
   vec3 dark = vec3(0.09, 0.065, 0.06);
-  vec3 brown = vec3(0.45, 0.35, 0.31);
+  vec3 brown = vec3(0.50, 0.38, 0.33);
   float low = 1.0 - length((p - vec2(0.0, -0.82)) / vec2(0.95, 0.84));
-  vec3 col = mix(dark, brown, smoothstep(-0.18, 0.28, low) * 0.88);
-  col = mix(col, vec3(0.62, 0.51, 0.46), smoothstep(-0.1, 0.3, 1.0 - length((p - vec2(0.0, -0.76)) / vec2(0.42, 0.22))) * 0.45);
+  vec3 col = mix(dark, brown, smoothstep(-0.18, 0.28, low) * 0.90);
+  col = mix(col, vec3(0.64, 0.52, 0.47), smoothstep(-0.1, 0.3, 1.0 - length((p - vec2(0.0, -0.76)) / vec2(0.42, 0.22))) * 0.48);
   vec3 rim = vec3(0.03, 0.025, 0.03);
   col = mix(rim, col, smoothstep(0.08, 0.15, shape));
-  // 眉锋（官方正面两眼外上角利落加粗挑出的上眼睑）
+  // 眉锋（外上角利落挑出；常态已带凶萌锐气，生气时再加粗斜压）
   vec2 q = vec2(uSide * p.x, p.y);
-  float top = 0.83 + 0.19 * q.x;
-  float band = min(0.04 * smoothstep(-0.75, 0.1, q.x) - (q.y - top), q.y - top + 0.075);
+  float top = cutBase + cutSlope * q.x;
+  float band = min((0.056 + 0.032 * uAngry) * smoothstep(-0.75, 0.12, q.x) - (q.y - top), q.y - top + 0.085);
   band = min(band, d + 0.06);
-  float spike = -sdTri(q, vec2(0.22, 0.91), vec2(0.78, 1.02), vec2(0.58, 0.78));
+  float spike = -sdTri(q, vec2(0.20, 0.88 - 0.11 * uAngry), vec2(0.84, 1.04 + 0.04 * uAngry), vec2(0.60, 0.74 - 0.08 * uAngry));
   float wing = aa(max(band, spike)) * (1.0 - smoothstep(0.02, 0.25, uLid));
   col = mix(col, rim, wing);
   a = max(a, wing);
@@ -210,18 +216,17 @@ void main() {
   #include <colorspace_fragment>
 }`;
 // 张开的嘴：上沿是 ω 形上唇，下面圆圆的暗红口腔，粉舌在下半，两颗小虎牙挂在上唇下。
-const MOUTH_FRAG = `uniform float uOpen; uniform float uWide; uniform float uTongue; uniform float uTongueX; varying vec2 vUv; ${AA}
+const MOUTH_FRAG = `uniform float uOpen; uniform float uWide; uniform float uTongue; uniform float uTongueX; uniform float uFrown; varying vec2 vUv; ${AA}
 void main() {
-  // 嘴是一整条连着的线：闭着时是 ω；张开时 ω 本身就是上唇，嘴从 ω 下面直接"裂"开，
-  // 两个嘴角收回到 ω 上，所以张嘴、合嘴都是同一张嘴在动，不会像挂了一个单独的红圈。
-  // uOpen 张嘴深度，uWide 嘴型宽窄（<1 抿嘴/打哈欠，>1 咧嘴笑），uTongue/uTongueX 闭嘴时舌尖探出来舔。
-  // 贴片纵向留了 1.6 倍的余量，张大嘴（哈欠）时不会被贴片边缘切平。
+  // 嘴是一整条连着的线：闭着时是 ω（生气时撇嘴变成 ⌒）；张开时上唇直接裂开。
   vec2 p = vec2(vUv.x / max(uWide, 0.3), vUv.y * 1.6);
   float ax = abs(p.x);
   float o = clamp(uOpen, 0.0, 1.0);
   float span = 0.62;
   float curl = 0.2 * (1.0 - 0.35 * o) * mix(1.0, 1.35, clamp(uWide - 1.0, 0.0, 1.0));
-  float line = 0.42 - curl * sin(3.14159 * clamp(ax / span, 0.0, 1.0));
+  float catLine = 0.42 - curl * sin(3.14159 * clamp(ax / span, 0.0, 1.0));
+  float frownLine = 0.22 + 0.14 * cos(3.14159 * clamp(ax / (span * 0.9), 0.0, 1.0));
+  float line = mix(catLine, frownLine, clamp(uFrown, 0.0, 1.0));
   float halfW = mix(0.34, 0.54, o);
   float depth = 1.02 * o;
   float bottom = line - depth * sqrt(max(0.0, 1.0 - (ax / halfW) * (ax / halfW)));
@@ -393,8 +398,8 @@ void main() {
   vec3 v = normalize(vView);
   if (dot(n, v) < 0.0) n = -n;
   float l = clamp(dot(n, normalize(vec3(-0.35, 0.65, 0.7))) * 0.5 + 0.5, 0.0, 1.0);
-  float lit = smoothstep(0.22, 0.78, l);
-  vec3 shade = mix(vec3(0.7, 0.78, 0.9), vec3(1.0), lit);
+  float lit = smoothstep(0.24, 0.62, l);
+  vec3 shade = mix(vec3(0.76, 0.83, 0.94), vec3(1.0), lit);
   vec3 col = cBase;
   float line = 0.0;
 #ifdef MODE_HEAD
@@ -434,10 +439,10 @@ void main() {
     vec3 vBorder = vec3(0.52, 0.31, 0.02);
     col = mix(col, vBorder, vOut);
     col = mix(col, cYellow, vIn);
-    // 眼睛外下方的橙色斜方块腮红，精巧贴着外眼角下方
-    vec2 q = vec2(sx - 0.77, p.y + 0.2);
-    vec2 r = vec2(q.x * 0.9 + q.y * 0.44, -q.x * 0.44 + q.y * 0.9);
-    float dc = min(0.082 - abs(r.x), 0.068 - abs(r.y));
+    // 眼睛外下方的橙色斜方块腮红，贴近外眼角下方、略立的斜棱角
+    vec2 q = vec2(sx - 0.74, p.y + 0.185);
+    vec2 r = vec2(q.x * 0.92 + q.y * 0.39, -q.x * 0.39 + q.y * 0.92);
+    float dc = min(0.068 - abs(r.x), 0.088 - abs(r.y));
     col = mix(col, cOrange, edge(dc) * m);
   }
 #endif
@@ -1164,7 +1169,7 @@ export function createDimoLive(canvas) {
   const bodyGeo = surface(NU, NV, (u, v, out) => out.set(0, 0, 0));
   bodyGeo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array((NU + 1) * (NV + 1) * 3), 3));
   // 外轮廓线（参考 KeyCat）：沿法线外扩一圈的深蓝壳，背面朝外、不写深度、最先画，只在外侧剪影露出来，头身交界处不会多出线。
-  const BODY_SIL = 0.028;
+  const BODY_SIL = 0.022;
   const bodySilGeo = new THREE.BufferGeometry();
   bodySilGeo.setIndex(bodyGeo.index);
   bodySilGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array((NU + 1) * (NV + 1) * 3), 3));
@@ -1325,8 +1330,8 @@ export function createDimoLive(canvas) {
         const outDir = s >= 0 ? -1 : 1;
         const wingEnv = smooth(0.38, 0.94, a);
         const tipLift = smooth(0.46, 0.95, a);
-        const wingOut = wingEnv * mix(0.22, 0.21, k);
-        const wingUp = tipLift * mix(0.035, 0.035, k) * (1 - 0.16 * vb);
+        const wingOut = wingEnv * mix(0.25, 0.23, k);
+        const wingUp = tipLift * mix(0.065, 0.06, k) * (1 - 0.16 * vb);
         const wingBack = smooth(0.44, 0.95, a) * mix(0.09, 0.17, k) + smooth(0.88, 1.0, a) * 0.02;
 
         collarTmp.x += outDir * wingOut * (1 - 0.16 * vb);
@@ -1372,11 +1377,14 @@ export function createDimoLive(canvas) {
     silPos.needsUpdate = true;
   }
   let loftK = -1;
-  let loftKey = "";
+  let lk = NaN, lwl = NaN, lws = NaN, lbob = NaN;
   function poseBody(k, wl = 0, ws = 0, bob = 0) {
-    const key = `${k.toFixed(4)}|${wl.toFixed(4)}|${ws.toFixed(4)}|${bob.toFixed(4)}`;
-    if (key === loftKey) return;
-    loftKey = key;
+    const qk = Math.round(k * 1e4);
+    const qwl = Math.round(wl * 1e4);
+    const qws = Math.round(ws * 1e4);
+    const qbob = Math.round(bob * 1e4);
+    if (qk === lk && qwl === lwl && qws === lws && qbob === lbob) return;
+    lk = qk; lwl = qwl; lws = qws; lbob = qbob;
     loftK = k;
     blendFamily(wl, ws);
     blendLoft(k, bob, wl);
@@ -1453,7 +1461,7 @@ export function createDimoLive(canvas) {
     hm.stencilZPass = THREE.ReplaceStencilOp;
     headBall.renderOrder = -4;
     const sil = new THREE.Mesh(g, silMat);
-    sil.scale.set(1.024, 1.024, 1.02);
+    sil.scale.set(1.019, 1.019, 1.016);
     sil.renderOrder = -2;
     // 下巴柔影：对照官方正/侧面，白脸顺进白毛领是柔和暖灰阴影，不再用生硬粗深蓝线割断下巴
     const chinLine = new THREE.Mesh(
@@ -1548,7 +1556,7 @@ export function createDimoLive(canvas) {
       const pos = g.attributes.position;
       const nrm = g.attributes.normal;
       for (let i = 0; i < pos.count; i++) {
-        pos.setXYZ(i, pos.getX(i) + nrm.getX(i) * 0.025, pos.getY(i) + nrm.getY(i) * 0.025, pos.getZ(i) + nrm.getZ(i) * 0.025);
+        pos.setXYZ(i, pos.getX(i) + nrm.getX(i) * 0.019, pos.getY(i) + nrm.getY(i) * 0.019, pos.getZ(i) + nrm.getZ(i) * 0.019);
       }
       pos.needsUpdate = true;
       return g;
@@ -1630,7 +1638,7 @@ export function createDimoLive(canvas) {
       const sp = silGeo.attributes.position;
       const sn = silGeo.attributes.normal;
       for (let i = 0; i < sp.count; i++) {
-        sp.setXYZ(i, sp.getX(i) + sn.getX(i) * 0.024, sp.getY(i) + sn.getY(i) * 0.024, sp.getZ(i) + sn.getZ(i) * 0.024);
+        sp.setXYZ(i, sp.getX(i) + sn.getX(i) * 0.019, sp.getY(i) + sn.getY(i) * 0.019, sp.getZ(i) + sn.getZ(i) * 0.019);
       }
       sp.needsUpdate = true;
       const tuft = new THREE.Mesh(geo, tuftMat);
@@ -1722,7 +1730,7 @@ export function createDimoLive(canvas) {
     });
   const shutMat = decal(DIMO.NAVY, 1);
   const eyes = [-1, 1].map((s) => {
-    const open = shapeMat(IRIS_FRAG, { uSide: { value: s }, uLid: { value: 0 } });
+    const open = shapeMat(IRIS_FRAG, { uSide: { value: s }, uLid: { value: 0 }, uAngry: { value: 0 } });
     return {
       s,
       open,
@@ -1734,10 +1742,10 @@ export function createDimoLive(canvas) {
       arc: shapeMat(ARC_FRAG, { uHappy: { value: 0 }, uSqueeze: { value: 0 }, uSide: { value: s } }),
     };
   });
-  // 迪莫的鼻头和嘴：嘴是一整块贴片，在着色器里画出 ω 形上唇、暗红口腔、粉舌和两颗小虎牙。
+  // 迪莫的鼻头和嘴：嘴是一整块贴片，在着色器里画出 ω/⌒ 形上唇、暗红口腔、粉舌。
   const mouthParts = {
     nose: makePatch(shapeMat(DOT_FRAG, { uColor: { value: new THREE.Color(DIMO.NOSE) }, uSide: { value: 0 } }), 3),
-    mouth: makePatch(shapeMat(MOUTH_FRAG, { uOpen: { value: 0 }, uWide: { value: 1 }, uTongue: { value: 0 }, uTongueX: { value: 0 } }), 3),
+    mouth: makePatch(shapeMat(MOUTH_FRAG, { uOpen: { value: 0 }, uWide: { value: 1 }, uTongue: { value: 0 }, uTongueX: { value: 0 }, uFrown: { value: 0 } }), 3),
   };
   const fp = (m, nx, ny, nrx, nry, lift) => fillPatch(m, nx * HEAD_R[0], ny * HEAD_R[1], nrx * HEAD_R[0], nry * HEAD_R[1], 0, lift);
   fp(mouthParts.nose, 0, -0.22, 0.025, 0.02, 0.01);
@@ -1947,7 +1955,7 @@ export function createDimoLive(canvas) {
       tapAt: -1e9,
       keys: new Set(),
       landed: true,
-      limbKey: "",
+      lx: NaN, ly: NaN, lz: NaN, lsx: NaN, lsy: NaN, lsz: NaN, lst: NaN, llt: NaN,
     };
   }
   const limbCurve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
@@ -1955,8 +1963,18 @@ export function createDimoLive(canvas) {
   const limbMid = V(0, 0, 0);
   function drawLimb(paw, shoulder, straight = 0) {
     const s = paw.side === "L" ? -1 : 1;
-    const lKey = `${Math.round(paw.pos.x * 1e3)},${Math.round(paw.pos.y * 1e3)},${Math.round(paw.pos.z * 1e3)}|${Math.round(shoulder.x * 1e3)},${Math.round(shoulder.y * 1e3)},${Math.round(shoulder.z * 1e3)}|${Math.round(straight * 1e3)}|${Math.round(legThick * 1e3)}`;
-    const poseDirty = lKey !== paw.limbKey;
+    const qpx = Math.round(paw.pos.x * 1e3);
+    const qpy = Math.round(paw.pos.y * 1e3);
+    const qpz = Math.round(paw.pos.z * 1e3);
+    const qsx = Math.round(shoulder.x * 1e3);
+    const qsy = Math.round(shoulder.y * 1e3);
+    const qsz = Math.round(shoulder.z * 1e3);
+    const qst = Math.round(straight * 1e3);
+    const qlt = Math.round(legThick * 1e3);
+    const poseDirty =
+      qpx !== paw.lx || qpy !== paw.ly || qpz !== paw.lz ||
+      qsx !== paw.lsx || qsy !== paw.lsy || qsz !== paw.lsz ||
+      qst !== paw.lst || qlt !== paw.llt;
     tip.copy(paw.pos);
     tip.y += 0.05 * FOOT;
     tip.z -= 0.1 * FOOT;
@@ -1986,7 +2004,9 @@ export function createDimoLive(canvas) {
       u.uSinkEnd.value += (endT - u.uSinkEnd.value) * kSink;
     }
     if (!poseDirty) return;
-    paw.limbKey = lKey;
+    paw.lx = qpx; paw.ly = qpy; paw.lz = qpz;
+    paw.lsx = qsx; paw.lsy = qsy; paw.lsz = qsz;
+    paw.lst = qst; paw.llt = qlt;
 
     paw.foot.position.copy(paw.pos);
     footScale(paw.foot, straight);
@@ -2221,10 +2241,26 @@ export function createDimoLive(canvas) {
     pokedAt: -1e9, jumpAt: -1e9, spinAt: -1e9, spinDir: 1,
     earAtL: -1e9, earAtR: -1e9, earTiltAt: -1e9, earTiltSide: 1,
     tailFlickAt: -1e9, waveAt: -1e9, waveSide: "L", waveAmt: 0, mousePokeUntil: -1e9,
+    annoy: 0, grumpy: 0, strikeAmt: 0, strikeUntil: -1e9, strikeStart: -1e9, strikeCooldown: -1e9, strikeDir: 1, huffAt: -1e9, keyBurst: [],
+    lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0,
     ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
-    gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0,
+    gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
   };
+  const themeCtrl = createThemeController({
+    skinId: "dimo",
+    head,
+    boardBase,
+    boardDeck,
+    wheel,
+    keyList,
+    capMesh,
+    hitColor: hit,
+    modLabels,
+    accentLabels: new Set(["ret", "`"]),
+    anchor: { rx: HEAD_R[0], topY: HEAD_R[1], eyeY: 0.05, frontZ: HEAD_R[2], scale: 1.0 },
+  });
+
   const goal = V(0, 0, 0);
   const shoulderNow = V(0, 0, 0);
 
@@ -2350,21 +2386,51 @@ export function createDimoLive(canvas) {
   let face = { open: 0, wide: 1, tongue: 0, tongueX: 0, squint: 0 };
   function press(label) {
     if (!label) return null;
+    const now = performance.now();
     held.add(label);
-    heldAt.set(label, performance.now());
+    heldAt.set(label, now);
     const pick = choose(label, mouseNow);
     if (!pick) return null;
     const paw = paws[pick.side];
     pick.key.lit = true;
+
+    // 频繁连敲会攒烦躁值；满槽后小生气叉手罢工（摸头或歇一会儿消气）
+    S.keyBurst.push(now);
+    while (S.keyBurst.length && now - S.keyBurst[0] > 1600) S.keyBurst.shift();
+    if (now > S.strikeCooldown && now >= S.strikeUntil && dbgMood !== "strike" && S.keyBurst.length >= 6) {
+      const burst = clamp((S.keyBurst.length - 5) / 8, 0.15, 1);
+      S.annoy = clamp(S.annoy + 0.022 + burst * 0.026, 0, 1);
+      if (S.annoy >= 0.92) {
+        S.strikeStart = now;
+        S.strikeUntil = now + 7500;
+        S.strikeDir = -S.strikeDir;
+        S.huffAt = now;
+        S.ep = null;
+        paws.L.keys.clear();
+        paws.R.keys.clear();
+      }
+    }
+
+    if (now < S.strikeUntil || dbgMood === "strike") {
+      // 罢工中：键位仍响应主人的敲击，但迪莫拒绝伸爪并气鼓鼓哼一声
+      lastKeyAt = now;
+      if (now - S.huffAt > 420) S.huffAt = now;
+      if (now < S.strikeUntil) {
+        S.strikeUntil = Math.min(S.strikeStart + 10500, S.strikeUntil + 220);
+      }
+      mood?.onKey(label, now);
+      return { side: pick.side, label, delay: 0, point: keyPoint(pick.key), strike: true };
+    }
+
     if (atHome()) {
       paw.keys.add(label);
       strike(paw, pick.x, pick.key.z);
     } else {
       // 还在往回走：键照样亮，爪子先不伸（键位是按坐在家里算的）
-      lastKeyAt = performance.now();
+      lastKeyAt = now;
       lastSide = pick.side;
     }
-    mood?.onKey(label, performance.now());
+    mood?.onKey(label, now);
     return { side: pick.side, label, delay: STRIKE + 70, point: keyPoint(pick.key) };
   }
 
@@ -2384,9 +2450,10 @@ export function createDimoLive(canvas) {
   }
 
   let disposed = false;
+  let dbgMood = null;
   function frame(state) {
     if (disposed) return;
-    const t = performance.now();
+    const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) {
       if (t - at > 3500) release(label);
     }
@@ -2405,17 +2472,68 @@ export function createDimoLive(canvas) {
     const show = state.showKeyboard !== false;
     board.visible = show;
     mouse.visible = show;
-    cat.visible = show;
+    cat.visible = true;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;
-    const typing = t - lastKeyAt < 3000;
-    const hover = t - lastKeyAt < 900 && !asleep;
-    const looking = t - lastKeyAt < 1000 && !asleep;
     const petting = !!state.petting && !asleep;
     const grabbed = !!state.grabbed;
+    const shielding = !!state.shield && !asleep && !grabbed;
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
+    S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+
+    // 烦躁 / 小生气 / 罢工状态演化与消气
+    while (S.keyBurst.length && t - S.keyBurst[0] > 1600) S.keyBurst.shift();
+    if (petting || S.pet > 0.25) {
+      S.annoy = Math.max(0, S.annoy - dt * 1.8);
+      if (S.strikeUntil > 0 && t < S.strikeUntil) {
+        S.strikeUntil = 0;
+        S.strikeCooldown = Math.max(S.strikeCooldown, t + 18000);
+      }
+    } else if (S.strikeUntil > 0 && t >= S.strikeUntil) {
+      S.strikeUntil = 0;
+      S.strikeCooldown = t + 20000;
+      S.annoy = 0.25;
+    } else if (t - lastKeyAt > 2000 || S.keyBurst.length < 5) {
+      S.annoy = Math.max(0, S.annoy - dt * 0.18);
+    }
+    const md = state.moodDebug || null;
+    dbgMood = md;
+    const onStrike = md === "strike" || (S.strikeUntil > 0 && t < S.strikeUntil && !asleep && !grabbed);
+    const grumpyGoal = md === "strike" ? 1 : md === "grumpy" ? 0.68 : onStrike ? 1 : smooth(0.45, 0.9, S.annoy) * (1 - S.pet);
+    S.grumpy += (grumpyGoal - S.grumpy) * ease(grumpyGoal > S.grumpy ? 8 : 5);
+    if (S.grumpy < 0.002 && !grumpyGoal) S.grumpy = 0;
+    const strikeGoal = onStrike ? 1 : 0;
+    S.strikeAmt += (strikeGoal - S.strikeAmt) * ease(onStrike ? 9 : 6);
+    if (S.strikeAmt < 0.002 && !strikeGoal) S.strikeAmt = 0;
+    const hu = (t - S.huffAt) / 380;
+    const huffEnv = hu >= 0 && hu < 1 ? Math.sin(Math.PI * hu) : 0;
+
+    const ai = state.ai || null;
+    const aiWaiting = !!ai?.waiting && !asleep && !grabbed && !petting && S.strikeAmt < 0.25;
+    const aiCelebrateAt = ai?.celebrateAt || 0;
+    if (aiCelebrateAt > 0 && aiCelebrateAt !== S.lastAiCelebrateAt && !grabbed) {
+      S.lastAiCelebrateAt = aiCelebrateAt;
+      S.aiCelebrateUntil = t + 1450;
+      S.ep = null;
+      S.nextEpAt = Math.max(S.nextEpAt, t + 6000);
+      S.jumpAt = t + (S.lie > 0.3 ? 320 : 0);
+      S.aiSecondHopAt = S.jumpAt + 660;
+      S.tailFlickAt = t;
+      S.earAtL = t;
+      S.earAtR = t + 120;
+      mood?.act("grin", t);
+    }
+    if (S.aiSecondHopAt > 0 && t >= S.aiSecondHopAt) {
+      S.aiSecondHopAt = 0;
+      if (!grabbed && !asleep) S.jumpAt = t;
+    }
+    const aiCelebrating = t < S.aiCelebrateUntil && !grabbed && !asleep && S.strikeAmt < 0.25;
+
+    const typing = t - lastKeyAt < 3000;
+    const hover = t - lastKeyAt < 900 && !asleep && S.strikeAmt < 0.35 && !aiWaiting && !aiCelebrating && !shielding;
+    const looking = t - lastKeyAt < 1000 && !asleep && S.strikeAmt < 0.35 && !aiWaiting && !aiCelebrating && !shielding;
 
     // 光标在哪儿：换算成相对头部的方向（屏幕归一化坐标）
     let follow = false;
@@ -2470,7 +2588,7 @@ export function createDimoLive(canvas) {
       if (q.keys.size || t - q.tapAt < 260) farZ = Math.max(farZ, q.to.z);
     }
     if (farZ) S.fwdGoal = clamp(0.14 + (farZ - 0.95) * 0.3, 0.14, 0.42);
-    S.fwd += ((asleep ? 0 : mousing ? 0.2 : hover || held.size ? S.fwdGoal : 0) - S.fwd) * ease(7);
+    S.fwd += ((asleep ? 0 : S.strikeAmt > 0.2 ? -0.08 * S.strikeAmt : mousing ? 0.2 : hover || held.size ? S.fwdGoal : 0) - S.fwd) * ease(7);
     const reach =
       (paws.L.pos.z > 0.9 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.9 ? paws.R.pos.x - REST.R.x : 0);
     S.sx += (clamp(reach * 0.12, -0.2, 0.2) - S.lean * 0.24 - S.sx) * ease(9);
@@ -2487,7 +2605,7 @@ export function createDimoLive(canvas) {
     if (state.mouseDown && !ptrInside) workMouseAt = t;
     const workMouse = t - workMouseAt < 1600 && !grabbed && !petting;
     const idleMs = t - Math.max(lastKeyAt, workMouseAt);
-    const inputNow = workMouse || held.size > 0 || t - lastKeyAt < 2500;
+    const inputNow = workMouse || held.size > 0 || t - lastKeyAt < 2500 || aiWaiting || aiCelebrating || shielding;
     // 刚被点过：先醒着（app 那边的困意要一两秒才退）
     const sleepy = sleep > 0.05 && t - S.pokedAt > 2500;
     const calmNow = !sleepy && !petting && !grabbed && !inputNow && idleMs > STAND_AFTER;
@@ -2637,12 +2755,18 @@ export function createDimoLive(canvas) {
     upper.matrix.set(1, sx, 0, 0, 0, squash, 0, 0, 0, fwd, 1, 0, 0, 0, 0, 1);
     upper.matrixWorldNeedsUpdate = true;
     const sleepE = smooth(0.12, 0.85, sleep);
-    torso.scale.set(1 + breath * 0.012 + squashJ * 0.03, 1 + breath * 0.012 - 0.04 * sleepE - squashJ * 0.06 + tuck * 0.03, 1 + breath * 0.02);
-    cat.position.y = (state.hop || 0) * 0.28 * (1 - kE) + jumpY;
+    torso.scale.set(
+      1 + breath * 0.012 + squashJ * 0.03 + 0.035 * S.strikeAmt + 0.03 * huffEnv,
+      1 + breath * 0.012 - 0.04 * sleepE - squashJ * 0.06 + tuck * 0.03 - 0.02 * huffEnv,
+      1 + breath * 0.02 + 0.025 * S.strikeAmt,
+    );
+    cat.position.y = (state.hop || 0) * 0.28 * (1 - kE) + jumpY + huffEnv * 0.08;
     S.tail += (sleepE - S.tail) * ease(2.6);
     const tfu = (t - S.tailFlickAt) / 780;
     const tailFlickEnv = tfu >= 0 && tfu < 1 ? Math.sin(Math.PI * tfu) * (1 - 0.3 * tfu) : 0;
-    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + gaitAmp * Math.sin(gaitPh * Math.PI * 2) * 0.22 + (g.act === "chase" ? Math.sin(t / 70) * 0.5 : 0) + tailFlickEnv * Math.sin(t / 58) * 0.95;
+    const angryWag = S.grumpy * Math.sin(t / (S.strikeAmt > 0.3 ? 98 : 145)) * mix(0.32, 0.68, S.strikeAmt);
+    const aiWag = aiCelebrating ? Math.sin(t / 70) * 0.55 : 0;
+    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + gaitAmp * Math.sin(gaitPh * Math.PI * 2) * 0.22 + (g.act === "chase" ? Math.sin(t / 70) * 0.5 : 0) + tailFlickEnv * Math.sin(t / 58) * 0.95 + angryWag + aiWag;
     // 翘尾巴：一要走就先翘起来（翘好了才转身，见上面转身那里）、走着、侧着身站着都翘着；
     // 平伸的尾巴侧过身时会伸出窗口（走到最右边再转身回家，星星会顶到窗口右边）
     const sideways = kE > 0.5 && Math.abs(Math.sin(S.yaw)) > 0.8 && g.act !== "chase";
@@ -2663,6 +2787,10 @@ export function createDimoLive(canvas) {
       turnT = 0;
       nodT = -0.15;
       tiltT = 0;
+    } else if (shielding || S.shield > 0.35) {
+      turnT = -0.42;
+      nodT = 0.14;
+      tiltT = 0.15;
     } else if (petting) {
       turnT = -petSide * 0.08;
       nodT = -0.12;
@@ -2671,6 +2799,10 @@ export function createDimoLive(canvas) {
       turnT = lastSide === "L" ? -0.26 : 0.26;
       nodT = 0.28;
       tiltT = 0;
+    } else if (aiWaiting) {
+      turnT = 0.08;
+      nodT = -0.14;
+      tiltT = 0.11 + Math.sin(t / 420) * 0.05;
     } else if (g.act === "stretch") {
       turnT = 0;
       nodT = -0.3 * ws;
@@ -2723,6 +2855,17 @@ export function createDimoLive(canvas) {
       nodT = mix(nodT, sNod, sleepE);
       tiltT = mix(tiltT, sTilt, sleepE);
     }
+    if (aiWaiting && kE < 0.35 && Math.abs(S.x) < 0.08) {
+      if (t >= S.aiNextWaveAt) {
+        S.waveAt = t;
+        S.waveSide = "R";
+        S.earAtR = t;
+        S.aiNextWaveAt = t + 1180;
+        mood?.act("smile", t);
+      }
+    } else if (!aiWaiting) {
+      S.aiNextWaveAt = 0;
+    }
     const wu = (t - S.waveAt) / 920;
     const waveGoal = wu >= 0 && wu < 1 && kE < 0.35 && !grabbed && !asleep ? 1 : 0;
     S.waveAmt += (waveGoal - S.waveAmt) * ease(waveGoal ? 16 : 9);
@@ -2742,6 +2885,14 @@ export function createDimoLive(canvas) {
       nodT = mix(nodT, -0.1, S.waveAmt * 0.7);
       tiltT = mix(tiltT, wsgn * 0.14, S.waveAmt * 0.7);
     }
+    if (S.grumpy > 0.15 && !jumping && !petting && kE < 0.35) {
+      tiltT += 0.06 * S.grumpy * Math.sin(t / 380);
+    }
+    if (S.strikeAmt > 0.03 && !jumping && !petting && kE < 0.35) {
+      turnT = mix(turnT, 0.44 * S.strikeDir, S.strikeAmt);
+      nodT = mix(nodT, -0.08, S.strikeAmt);
+      tiltT = mix(tiltT, -0.14 * S.strikeDir + Math.sin(t / 130) * 0.04 * huffEnv, S.strikeAmt);
+    }
     if (state.turnDebug != null) { S.turn = state.turnDebug; S.turnV = 0; }
     else [S.turn, S.turnV] = damp(S.turn, S.turnV, turnT, 6.8, dt);
     if (state.nodDebug != null) { S.nod = state.nodDebug; S.nodV = 0; }
@@ -2756,13 +2907,14 @@ export function createDimoLive(canvas) {
     const py = head.position.y;
     headFix.matrix.set(1, -sx, 0, sx * py, 0, 1, 0, 0, 0, -fwd, 1, fwd * py, 0, 0, 0, 1);
     headFix.matrixWorldNeedsUpdate = true;
-    const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12;
+    const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12 + 0.28 * S.grumpy + 0.16 * S.strikeAmt + 0.16 * S.shield - (aiWaiting || aiCelebrating ? 0.1 : 0);
     const earBounce = (at) => {
       const u = (t - at) / 520;
       return u >= 0 && u < 1 ? Math.sin(u * Math.PI * 2.5) * (1 - u) * 0.36 : 0;
     };
-    ears[0].rotation.z = EAR_TILT + relax + earBounce(S.earAtL);
-    ears[1].rotation.z = -EAR_TILT - relax - earBounce(S.earAtR);
+    const huffTwitch = huffEnv * Math.sin(t / 45) * 0.08;
+    ears[0].rotation.z = EAR_TILT + relax + earBounce(S.earAtL) + huffTwitch;
+    ears[1].rotation.z = -EAR_TILT - relax - earBounce(S.earAtR) - huffTwitch;
 
     // 眼睛：眨眼、困了眯眼，闭上时只剩一道弯弯的线
     if (state.noBlink) S.blinkAt = t + 1e4; // 预览截图用：不眨眼，画面稳定
@@ -2770,7 +2922,8 @@ export function createDimoLive(canvas) {
       S.blinkUntil = t + 130;
       S.blinkAt = t + 2600 + Math.random() * 3000;
     }
-    const happy = S.pet > 0.5 || jumping || S.waveAmt > 0.35 || tailFlickEnv > 0.45;
+    const waveHappy = S.waveAmt > 0.35 && !aiWaiting;
+    const happy = (S.pet > 0.5 || jumping || aiCelebrating || waveHappy || tailFlickEnv > 0.45) && !(S.grumpy > 0.45 && !petting) && !shielding && S.shield < 0.25;
     const blinking = t < S.blinkUntil && !grabbed;
     if (mood) {
       face = mood.update(
@@ -2779,29 +2932,29 @@ export function createDimoLive(canvas) {
           asleep,
           drowsy: sleep > 0.15,
           idleMs: t - Math.max(lastKeyAt, state.lastMouse || -1e12),
-          busy: petting || grabbed || S.v > 0.05 || S.waveAmt > 0.1 || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
+          busy: petting || grabbed || S.v > 0.05 || S.waveAmt > 0.1 || S.strikeAmt > 0.1 || aiCelebrating || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
         },
         state.mouthDebug,
       );
     }
     const relaxLid = Math.max(0.42 * wl * kE, 0.45 * S.lickAmt);
-    const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, blinking ? 1 : 0, petting || jumping ? 1 : 0, S.waveAmt * 0.85, tailFlickEnv * 0.7, face.squint, relaxLid);
+    const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, S.shield, blinking ? 1 : 0, petting || jumping ? 1 : 0, aiCelebrating ? 0.92 : 0, waveHappy ? S.waveAmt * 0.85 : 0, tailFlickEnv * 0.7, face.squint, relaxLid);
     S.lid += (lidT - S.lid) * (1 - Math.exp(-dt * (lidT > S.lid ? 34 : 16)));
-    const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : follow ? clamp(pdx * 2.4, -1, 1) : mousing ? -0.8 : 0;
+    const gx = S.strikeAmt > 0.4 && !petting ? -0.75 * S.strikeDir : looking ? (lastSide === "L" ? -0.5 : 0.5) : follow ? clamp(pdx * 2.4, -1, 1) : mousing ? -0.8 : 0;
     const gy = looking ? 1 : follow ? clamp(pdy * 2.4, -1, 1) : mousing ? 1 : 0;
     S.gazeX += (gx - S.gazeX) * ease(9);
     S.gazeY += (gy - S.gazeY) * ease(9);
-    // 眼睛比例对照官方 3D 正面（眼宽/脸宽 ≈ 0.22，两眼中心距/脸宽 ≈ 0.61，眼位偏下显萌）
-    const ex = 0.435;
-    const ey = -0.02;
-    const er = 0.152;
-    const iry = 0.182;
+    // 眼睛比例对照官方 3D 正面（眼宽/脸宽 ≈ 0.22，两眼中心距/脸宽 ≈ 0.58，眼位偏下显萌）
+    const ex = 0.415;
+    const ey = -0.015;
+    const er = 0.156;
+    const iry = 0.194;
     const TURN = 0.0;
     const c = S.lid;
     const widen = (looking ? 1.2 : 1) * (1 + S.grab * 0.35);
     for (const e of eyes) {
       // 迪莫：睁眼时眼睛形状不变，眨眼由着色器里的眼皮线往下扫；完全闭上换成一道弧线（笑眼向上拱，睡眼向下弯）。
-      const squeeze = (face.squeeze || 0) > 0.5;
+      const squeeze = (face.squeeze || 0) > 0.5 || S.shield > 0.45;
       const closed = c > 0.72 || (happy && c > 0.5) || (squeeze && c > 0.35);
       e.lid.visible = false;
       e.pupil.visible = false;
@@ -2822,6 +2975,7 @@ export function createDimoLive(canvas) {
         const k = 0.6 * smooth(0, 0.72, c);
         e.iris.material = e.open;
         e.open.uniforms.uLid.value = k;
+        e.open.uniforms.uAngry.value = clamp(S.grumpy * (1 - S.pet), 0, 1);
         if (e.irisKey !== "op") {
           e.irisKey = "op";
           fillPatch(e.iris, e.s * ex, ey, er * EYE_K, iry * EYE_K, 0, 0.008);
@@ -2840,8 +2994,8 @@ export function createDimoLive(canvas) {
       }
     }
 
-    // 嘴默认闭着；随机小表情叠加在上面，被摸头时开心地张开，被拎起来时惊讶地张一点。
-    const openT = Math.max(face.open, asleep ? 0 : Math.max(S.pet, S.grab * 0.7, jumping ? 0.55 : 0, S.waveAmt * 0.45));
+    // 嘴默认闭着；随机小表情叠加在上面，被摸头时开心地张开，被拎起来时惊讶地张一点，小生气时撇嘴。
+    const openT = S.shield > 0.35 ? 0 : Math.max(face.open, asleep ? 0 : Math.max(S.pet, S.grab * 0.7, jumping ? 0.55 : 0, aiCelebrating ? 0.65 : aiWaiting ? 0.22 : 0, S.waveAmt * 0.45, huffEnv * 0.32));
     const k = ease(state.mouthDebug ? 1000 : openT > (S.mouth || 0) ? 14 : 9);
     S.mouth = (S.mouth || 0) + (openT - (S.mouth || 0)) * k;
     S.mWide = (S.mWide ?? 1) + (mix(face.wide, 1.08, S.pet) - (S.mWide ?? 1)) * k;
@@ -2851,6 +3005,7 @@ export function createDimoLive(canvas) {
     u.uWide.value = S.mWide;
     u.uTongue.value = S.mTongue;
     u.uTongueX.value = face.tongueX;
+    u.uFrown.value = clamp(smooth(0.3, 0.92, S.grumpy) * (1 - S.pet), 0, 1);
   
     // 爪子
     const home = atHome();
@@ -2874,12 +3029,12 @@ export function createDimoLive(canvas) {
           p.landed = true;
           jolt = t;
         }
-        if (p.keys.size) {
+        if (p.keys.size && S.strikeAmt < 0.35 && dbgMood !== "strike") {
           p.pos.x += (p.to.x - p.pos.x) * ease(30);
           p.pos.z += (p.to.z - p.pos.z) * ease(30);
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
-        } else if (since > STRIKE + 110) {
-          if (side === "L" && mousing && home) {
+        } else if (since > STRIKE + 110 || S.strikeAmt >= 0.35 || dbgMood === "strike") {
+          if (side === "L" && mousing && home && !shielding) {
             goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown || t < S.mousePokeUntil ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
@@ -2897,17 +3052,31 @@ export function createDimoLive(canvas) {
             famPos(famV, "PAW", side, wl, ws).add(gaitOffset(side === "L" ? 0.25 : 0.75, gaitV));
             famV.y += tuck * 0.3;
             standPaw.lerpVectors(REST[side], famV, kE);
-            if (side === "L" && S.lickAmt > 0.002) {
+            if (S.shield > 0.03 && kE < 0.35 && !grabbed) {
+              const s = side === "L" ? -1 : 1;
+              goal.set(s * 0.30, 1.34 + Math.sin(t / 320 + s) * 0.015, 0.98);
+              standPaw.lerp(goal, S.shield);
+            } else if (side === "L" && S.lickAmt > 0.002) {
               // 舔爪：左前爪平滑抬到嘴边前方，柔和轻点节奏，起落丝滑无跳变
               goal.set(-0.22, 0.96 + Math.sin(t / 220) * 0.035, 1.04);
               standPaw.lerp(goal, S.lickAmt);
             }
-            if (side === S.waveSide && S.waveAmt > 0.003) {
+            if (S.shield <= 0.03 && aiCelebrating && kE < 0.35 && !grabbed) {
+              const s = side === "L" ? -1 : 1;
+              goal.set(s * 0.54, 1.14 + Math.sin(t / 80 + s) * 0.08, 0.88);
+              standPaw.lerp(goal, 0.95);
+            } else if (S.shield <= 0.03 && side === S.waveSide && S.waveAmt > 0.003) {
               const s = side === "L" ? -1 : 1;
               goal.set(s * 0.54 + Math.sin(t / 62) * 0.13, 1.16 + Math.cos(t / 62) * 0.05, 0.95);
               standPaw.lerp(goal, S.waveAmt);
             }
-            const quick = state.standDebug != null || pd ? 1000 : S.waveAmt > 0.05 ? 24 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
+            if (S.shield <= 0.03 && S.strikeAmt > 0.003 && kE < 0.35 && !grabbed) {
+              // 罢工抱胸抗议：双爪交叉收在胸前
+              const s = side === "L" ? -1 : 1;
+              goal.set(-s * 0.23, 0.77 + Math.sin(t / 160) * 0.02 * S.strikeAmt + huffEnv * 0.04, 0.90 + (side === "L" ? 0.05 : -0.02));
+              standPaw.lerp(goal, S.strikeAmt);
+            }
+            const quick = state.standDebug != null || pd ? 1000 : S.shield > 0.05 ? 18 : S.strikeAmt > 0.1 ? 14 : aiCelebrating ? 26 : S.waveAmt > 0.05 ? 24 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
             p.pos.lerp(standPaw, ease(quick));
           }
         }
@@ -2921,10 +3090,10 @@ export function createDimoLive(canvas) {
       legThick = 1 + 0.08 * kE;
       drawLimb(p, shoulderNow, kE * (1 - 0.75 * swingOf(side === "L" ? 0.25 : 0.75)));
     }
-    // 高抬手（舔爪/抓举）时平滑降低胸口白毛领深度提拉，确保爪子清晰留在白毛前方
+    // 高抬手（舔爪/抓举/罢工抱胸）时平滑降低胸口白毛领深度提拉，确保爪子清晰留在白毛前方
     {
       const sitW = 1 - kE;
-      let maxLift = 0;
+      let maxLift = S.strikeAmt * sitW;
       for (const side of ["L", "R"]) {
         const p = paws[side];
         const nearChest = 1 - smooth(0.42, 0.76, Math.abs(p.pos.x));
@@ -2938,22 +3107,35 @@ export function createDimoLive(canvas) {
     }
     // 后腿只跟着站/坐变，不动时不用重算
     {
-      const key = `${kE.toFixed(4)}|${wl.toFixed(3)}|${ws.toFixed(3)}|${gaitAmp ? gaitPh.toFixed(4) : 0}|${bob.toFixed(4)}|${tuck.toFixed(3)}`;
-      if (key !== hindK) {
-        hindK = key;
+      const qk = Math.round(kE * 1e4);
+      const qwl = Math.round(wl * 1e3);
+      const qws = Math.round(ws * 1e3);
+      const qgp = gaitAmp ? Math.round(gaitPh * 1e4) : 0;
+      const qbob = Math.round(bob * 1e4);
+      const qtuck = Math.round(tuck * 1e3);
+      if (qk !== hk0 || qwl !== hk1 || qws !== hk2 || qgp !== hk3 || qbob !== hk4 || qtuck !== hk5) {
+        hk0 = qk; hk1 = qwl; hk2 = qws; hk3 = qgp; hk4 = qbob; hk5 = qtuck;
         for (const leg of hindLegs) drawHind(leg, kE, wl, ws, gaitOffset(leg.s < 0 ? 0 : 0.5, gaitV), tuck, swingOf(leg.s < 0 ? 0 : 0.5));
       }
     }
     viewDebug(state.viewDebug);
     // 站起来、坐下、走动、趴下时轮廓变了：命中区域跟着重算（变化中最多每 0.25 秒一次，停稳后再算一次）
-    const hitNow = [kE, wl * kE, ws * kE, cat.position.x, S.yaw, jumpY].map((v) => v.toFixed(2)).join(",");
-    if (hitNow !== hitK && t - hitAt > 250) {
-      hitK = hitNow;
-      hitAt = t;
-      api.hit = computeHit();
-      api.hitVersion++;
+    {
+      const q0 = Math.round(kE * 100);
+      const q1 = Math.round(wl * kE * 100);
+      const q2 = Math.round(ws * kE * 100);
+      const q3 = Math.round(cat.position.x * 100);
+      const q4 = Math.round(S.yaw * 100);
+      const q5 = Math.round(jumpY * 100);
+      if ((q0 !== ht0 || q1 !== ht1 || q2 !== ht2 || q3 !== ht3 || q4 !== ht4 || q5 !== ht5) && t - hitAt > 250) {
+        ht0 = q0; ht1 = q1; ht2 = q2; ht3 = q3; ht4 = q4; ht5 = q5;
+        hitAt = t;
+        api.hit = computeHit();
+        api.hitVersion++;
+      }
     }
 
+    themeCtrl.update(t * 0.001);
     renderer.render(scene, camera);
   }
 
@@ -2977,7 +3159,8 @@ export function createDimoLive(canvas) {
     }
   }
 
-  let hitK = "";
+  let ht0 = NaN, ht1 = NaN, ht2 = NaN, ht3 = NaN, ht4 = NaN, ht5 = NaN;
+  let hk0 = NaN, hk1 = NaN, hk2 = NaN, hk3 = NaN, hk4 = NaN, hk5 = NaN;
   let hitAt = 0;
   let mouseSeen = -1e12;
   let workMouseAt = -1e12;
@@ -3020,6 +3203,7 @@ export function createDimoLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
       const list = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
@@ -3071,6 +3255,9 @@ export function createDimoLive(canvas) {
       return;
     }
     if (part === "head") {
+      S.strikeUntil = 0;
+      S.annoy = Math.max(0, S.annoy - 0.55);
+      S.strikeCooldown = Math.max(S.strikeCooldown, t + 14000);
       if (combo >= 2) S.tailFlickAt = t;
       mood.act(combo >= 2 ? "grin" : "smile", t);
       return;
@@ -3105,11 +3292,14 @@ export function createDimoLive(canvas) {
     headPoint,
     pawPoint,
     poke,
+    setTheme: (raw) => themeCtrl.apply(raw),
+    getTheme: () => themeCtrl.get(),
+    moodState: () => ({ annoy: +S.annoy.toFixed(2), grumpy: +S.grumpy.toFixed(2), strike: +S.strikeAmt.toFixed(2), dir: S.strikeDir }),
     hitVersion: 0,
   };
-  // 预览、时间线测试用（.workbuddy/eptest.html）：看内部状态、直接演某一段小剧场
+  // 预览、时间线测试用：看内部状态、直接演某一段小剧场
   api.debug = {
-    state: () => ({ k: S.k, lie: S.lie, stretch: S.stretch, lickAmt: S.lickAmt, x: S.x, yaw: S.yaw, v: S.v, act: S.ep ? `${S.ep.kind}:${S.ep.i}/${S.ep.steps.length}` : null }),
+    state: () => ({ k: S.k, lie: S.lie, stretch: S.stretch, lickAmt: S.lickAmt, x: S.x, yaw: S.yaw, v: S.v, annoy: +S.annoy.toFixed(2), grumpy: +S.grumpy.toFixed(2), strike: +S.strikeAmt.toFixed(2), act: S.ep ? `${S.ep.kind}:${S.ep.i}/${S.ep.steps.length}` : null }),
     episode: (steps) => startEpisode(steps, performance.now()),
     pickEpisode,
   };

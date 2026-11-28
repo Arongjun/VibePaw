@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const srcDir = path.join(root, "src");
+const docsDir = path.join(root, "docs");
+
+const FILES = [
+  "logo.png",
+  "sfx.js",
+  "vibe-card.js",
+  "vendor/three.module.js",
+  "pet/skins.js",
+  "pet/theme-kit.js",
+  "pet/live3d.js",
+  "pet/live3d-dimo.js",
+  "pet/live3d-cat.js",
+  "pet/live3d-snow.js",
+  "pet/live3d-doll.js",
+];
+
+for (const rel of FILES) {
+  const from = path.join(srcDir, rel);
+  const to = path.join(docsDir, rel);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.copyFileSync(from, to);
+}
+
+console.log(`[vibepaw] Synced ${FILES.length} runtime assets into docs/`);

@@ -1,0 +1,48 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibePaw · 今日 Vibe Coding 战报</title>
+  <link rel="stylesheet" href="vibe-card-win.css" />
+</head>
+<body>
+  <main class="vc-shell">
+    <header class="vc-head">
+      <div class="vc-brand">
+        <img src="logo.png" width="26" height="26" alt="VibePaw" />
+        <div>
+          <h1>今日 Vibe Coding 战报</h1>
+          <p id="vc-summary">本地零上传 · 统计今日 AI Token 消耗与敲键手速</p>
+        </div>
+      </div>
+      <div class="vc-head-actions">
+        <button id="btn-refresh" class="btn-ghost" type="button" title="重新采集当前 Token 与桌宠姿态">↻ 刷新战报</button>
+      </div>
+    </header>
+
+    <section class="vc-stage">
+      <img id="vc-img" alt="今日 Vibe Coding 战报卡片预览" />
+      <div id="vc-empty" class="vc-empty">正在生成高清战报…</div>
+    </section>
+
+    <div id="vc-status" class="vc-status" role="status" aria-live="polite">
+      提示：点「分享到微信 / QQ」会自动把高清战报图片写入剪贴板并唤起客户端，切过去按 ⌘V 即可发出！
+    </div>
+
+    <footer class="vc-foot">
+      <div class="vc-share-group">
+        <button id="btn-wechat" class="btn-wechat" type="button">💬 分享到微信</button>
+        <button id="btn-qq" class="btn-qq" type="button">🐧 分享到 QQ</button>
+      </div>
+      <div class="vc-util-group">
+        <button id="btn-copy" class="btn-secondary" type="button">📋 复制图片</button>
+        <button id="btn-save" class="btn-primary" type="button">📁 保存并打开文件夹</button>
+      </div>
+    </footer>
+  </main>
+
+  <script type="module" src="vibe-card-win.js"></script>
+</body>
+</html>

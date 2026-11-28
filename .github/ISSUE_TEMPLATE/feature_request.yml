@@ -1,0 +1,18 @@
+name: Feature Request / 功能建议
+description: Propose a new 3D pet, local AI tool quota/status adapter, or desktop companion feature
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What would you like to see? / 期望功能描述
+      placeholder: e.g. Add pure-local quota file detection for <AI IDE/CLI>, or add a new 3D pet accessory.
+    validations:
+      required: true
+  - type: textarea
+    id: local_files
+    attributes:
+      label: Local Config / Log Path (if requesting an AI adapter)
+      description: Note that VibePaw only reads local disk caches/logs and never sends reverse-proxy requests.
+      placeholder: e.g. ~/.tool/usage.json or SQLite database path (optional)

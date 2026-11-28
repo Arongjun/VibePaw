@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 /**
  * package.mjs — 在 macOS 上产出 dmg + zip
  * 新版 macOS 弃用了 hdiutil 的旧参数，tauri 自带的 bundle_dmg.sh 会失败，

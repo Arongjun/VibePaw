@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! VibePaw 在线升级、多镜像加速回退与自动安装重启模块。
 
 use serde::Serialize;

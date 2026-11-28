@@ -1,8 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion
 
 mod ai_monitor;
+mod ai_quota;
+pub mod bridge;
 mod hit;
 mod keys;
+pub mod mcp;
+mod token_stats;
 mod updater;
 
 #[cfg(target_os = "macos")]
@@ -16,11 +23,12 @@ use input_mac as input;
 use input_win as input;
 
 use ai_monitor::AiMonitorState;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{Emitter, Manager, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use updater::PendingUpdate;
 
 struct TrayUi {
@@ -29,6 +37,8 @@ struct TrayUi {
     scales: Vec<(f64, CheckMenuItem<Wry>)>,
     keyboard: CheckMenuItem<Wry>,
     privacy: CheckMenuItem<Wry>,
+    sfx: CheckMenuItem<Wry>,
+    peek: CheckMenuItem<Wry>,
     lock: CheckMenuItem<Wry>,
     ai_enabled: CheckMenuItem<Wry>,
     ai_menu: Submenu<Wry>,
@@ -96,6 +106,289 @@ fn save_frame(app: tauri::AppHandle, data: String, path: Option<String>) -> Resu
     std::fs::write(&p, bytes).map_err(|e| e.to_string())
 }
 
+fn sanitize_card_filename(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let trimmed = clean.trim_start_matches('.');
+    let stem = if trimmed.is_empty() {
+        "VibePaw-Report.png".to_string()
+    } else if trimmed.to_ascii_lowercase().ends_with(".png") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.png")
+    };
+    stem
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct VibeCardPayload {
+    pub data_url: String,
+    pub filename: String,
+    pub date: String,
+    pub summary: String,
+    pub temp_path: String,
+    pub saved_path: Option<String>,
+}
+
+#[derive(Default)]
+pub struct PendingVibeCard(Mutex<Option<VibeCardPayload>>);
+
+fn decode_png_data_url(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let b64 = data.split(',').nth(1).ok_or("bad data url")?;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| e.to_string())
+}
+
+fn copy_png_to_clipboard(path: &std::path::Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("战报图片暂不存在".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg("on run argv")
+            .arg("-e")
+            .arg("set p to item 1 of argv")
+            .arg("-e")
+            .arg("set the clipboard to (read (POSIX file p) as «class PNGf»)")
+            .arg("-e")
+            .arg("end run")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("复制图片失败: {e}"))?;
+        if !status.success() {
+            return Err("系统剪贴板写入图片失败".to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-STA",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $img=[System.Drawing.Image]::FromFile($env:VIBEPAW_CLIP_PATH); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()",
+            ])
+            .env("VIBEPAW_CLIP_PATH", path)
+            .status()
+            .map_err(|e| format!("复制图片失败: {e}"))?;
+        if !status.success() {
+            return Err("Windows 剪贴板写入图片失败".to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Err("当前平台暂不支持自动复制图片".to_string())
+    }
+}
+
+#[tauri::command]
+fn open_vibe_card_window(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, PendingVibeCard>,
+    data: String,
+    filename: String,
+    date: String,
+    summary: String,
+) -> Result<(), String> {
+    let bytes = decode_png_data_url(&data)?;
+    let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&app_dir);
+    let temp_path = app_dir.join("vibe-card-latest.png");
+    std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
+
+    let payload = VibeCardPayload {
+        data_url: data,
+        filename: sanitize_card_filename(&filename),
+        date,
+        summary,
+        temp_path: temp_path.to_string_lossy().to_string(),
+        saved_path: None,
+    };
+
+    if let Ok(mut guard) = pending.0.lock() {
+        *guard = Some(payload.clone());
+    }
+
+    if let Some(win) = app.get_webview_window("vibe-card") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.center();
+        let _ = win.set_focus();
+        let _ = win.emit("vibe-card-updated", &payload);
+        return Ok(());
+    }
+
+    let win = WebviewWindowBuilder::new(&app, "vibe-card", WebviewUrl::App("vibe-card-win.html".into()))
+        .title("VibePaw · 今日 Vibe Coding 战报")
+        .inner_size(780.0, 588.0)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .skip_taskbar(true)
+        .decorations(true)
+        .center()
+        .always_on_top(true)
+        .focused(true)
+        .build()
+        .map_err(|e| format!("无法打开战报预览窗口: {e}"))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_vibe_card_payload(pending: tauri::State<'_, PendingVibeCard>) -> Option<VibeCardPayload> {
+    pending.0.lock().ok().and_then(|g| g.clone())
+}
+
+#[tauri::command]
+fn copy_vibe_card_image(pending: tauri::State<'_, PendingVibeCard>) -> Result<(), String> {
+    let path = pending
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| std::path::PathBuf::from(&p.temp_path)))
+        .ok_or_else(|| "暂无战报可复制".to_string())?;
+    copy_png_to_clipboard(&path)
+}
+
+#[tauri::command]
+fn share_vibe_card(pending: tauri::State<'_, PendingVibeCard>, target: String) -> Result<String, String> {
+    let path = pending
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| std::path::PathBuf::from(&p.temp_path)))
+        .ok_or_else(|| "暂无战报可分享".to_string())?;
+    copy_png_to_clipboard(&path)?;
+
+    #[cfg(target_os = "macos")]
+    {
+        match target.as_str() {
+            "wechat" => {
+                let launched = ["WeChat", "微信"].iter().any(|name| {
+                    std::process::Command::new("open")
+                        .args(["-a", name])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false)
+                });
+                return Ok(if launched {
+                    "已复制高清战报并唤起微信，按 ⌘V 直接发送到群聊或朋友圈！".to_string()
+                } else {
+                    "已复制高清战报图片到剪贴板（按 ⌘V 可直接粘贴到微信）".to_string()
+                });
+            }
+            "qq" => {
+                let launched = std::process::Command::new("open")
+                    .args(["-a", "QQ"])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                return Ok(if launched {
+                    "已复制高清战报并唤起 QQ，按 ⌘V 直接发送给好友/群聊！".to_string()
+                } else {
+                    "已复制高清战报图片到剪贴板（按 ⌘V 可直接粘贴到 QQ）".to_string()
+                });
+            }
+            _ => {}
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let label = if target == "qq" { "QQ" } else { "微信" };
+        return Ok(format!("已复制高清战报到剪贴板，切到 {label} 按 Ctrl+V 直接发送！"));
+    }
+    Ok("已复制高清战报图片到剪贴板".to_string())
+}
+
+#[tauri::command]
+fn save_and_reveal_vibe_card(
+    app: tauri::AppHandle,
+    pending: tauri::State<'_, PendingVibeCard>,
+) -> Result<String, String> {
+    let (temp_path, filename) = pending
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| (p.temp_path.clone(), p.filename.clone())))
+        .ok_or_else(|| "暂无战报可保存".to_string())?;
+    let bytes = std::fs::read(&temp_path).map_err(|e| format!("读取战报缓存失败: {e}"))?;
+    let base_dir = app
+        .path()
+        .desktop_dir()
+        .or_else(|_| app.path().download_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&base_dir);
+    let out_path = base_dir.join(sanitize_card_filename(&filename));
+    std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+    let out_str = out_path.to_string_lossy().to_string();
+    if let Ok(mut guard) = pending.0.lock() {
+        if let Some(ref mut p) = *guard {
+            p.saved_path = Some(out_str.clone());
+        }
+    }
+    let _ = reveal_path(out_str.clone());
+    Ok(out_str)
+}
+
+#[tauri::command]
+fn request_vibe_card_refresh(app: tauri::AppHandle) {
+    let _ = app.emit("pet-command", "action:vibe-card");
+}
+
+#[tauri::command]
+fn save_vibe_card(app: tauri::AppHandle, data: String, filename: String) -> Result<String, String> {
+    use base64::Engine;
+    let b64 = data.split(',').nth(1).ok_or("bad data url")?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| e.to_string())?;
+    let base_dir = app
+        .path()
+        .desktop_dir()
+        .or_else(|_| app.path().download_dir())
+        .or_else(|_| app.path().app_data_dir())
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(&base_dir);
+    let out_path = base_dir.join(sanitize_card_filename(&filename));
+    std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.exists() {
+        return Err("file not found".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&p)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", p.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn set_lock(app: tauri::AppHandle, locked: bool) {
     hit::set_locked(locked);
@@ -122,7 +415,55 @@ fn get_app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+#[tauri::command]
+fn get_obs_url(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
+    bridge.obs_url()
+}
+
+#[tauri::command]
+fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "/Applications/VibePaw.app/Contents/MacOS/VibePaw".to_string());
+    let port = bridge.port();
+    let entry = if port == bridge::DEFAULT_PORT {
+        serde_json::json!({
+            "mcpServers": {
+                "vibepaw": {
+                    "command": exe,
+                    "args": ["--mcp"]
+                }
+            }
+        })
+    } else {
+        serde_json::json!({
+            "mcpServers": {
+                "vibepaw": {
+                    "command": exe,
+                    "args": ["--mcp"],
+                    "env": { "VIBEPAW_PORT": port.to_string() }
+                }
+            }
+        })
+    };
+    serde_json::to_string_pretty(&entry).unwrap_or_default()
+}
+
+#[tauri::command]
+fn sync_bridge_state(
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    skin: String,
+    keyboard: bool,
+    privacy: bool,
+    theme: Option<serde_json::Value>,
+) {
+    bridge.update_ui_state(&skin, keyboard, privacy, theme);
+}
+
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
+    if let Some(b) = app.try_state::<Arc<bridge::BridgeState>>() {
+        b.update_ai_statuses(statuses);
+    }
     let state = app.state::<TrayUiState>();
     let Ok(guard) = state.0.lock() else {
         return;
@@ -182,6 +523,8 @@ fn sync_tray_state(
     scale: f64,
     keyboard: bool,
     privacy: bool,
+    sfx: Option<bool>,
+    peeking: Option<bool>,
     locked: bool,
     permission: bool,
     ai_enabled: Option<bool>,
@@ -202,6 +545,12 @@ fn sync_tray_state(
     }
     let _ = ui.keyboard.set_checked(keyboard);
     let _ = ui.privacy.set_checked(privacy);
+    if let Some(on) = sfx {
+        let _ = ui.sfx.set_checked(on);
+    }
+    if let Some(on) = peeking {
+        let _ = ui.peek.set_checked(on);
+    }
     let _ = ui.lock.set_checked(locked);
     if let Some(on) = ai_enabled {
         let _ = ui.ai_enabled.set_checked(on);
@@ -269,25 +618,40 @@ fn quit_app(app: tauri::AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let ai_state = Arc::new(AiMonitorState::new());
+    let bridge_state = Arc::new(bridge::BridgeState::new());
+    let bridge_for_setup = bridge_state.clone();
+
+    let quit_sc = Shortcut::from_str("CommandOrControl+Shift+Q").ok();
+    let boss_sc = Shortcut::from_str("CommandOrControl+Shift+H").ok();
 
     tauri::Builder::default()
         .manage(ai_state)
+        .manage(bridge_state)
         .manage(PendingUpdate::default())
+        .manage(PendingVibeCard::default())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    if event.state() == ShortcutState::Pressed {
+                .with_handler(move |app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if quit_sc.as_ref() == Some(shortcut) {
                         hard_quit(app);
+                    } else if boss_sc.as_ref() == Some(shortcut) {
+                        let _ = app.emit("pet-command", "toggle:peek");
                     }
                 })
                 .build(),
         )
         .setup(|app| {
-            // 退出热键：⌘⇧Q / Ctrl+Shift+Q
+            // 退出热键：⌘⇧Q / Ctrl+Shift+Q；老板键贴边躲猫猫：⌘⇧H / Ctrl+Shift+H
             if let Err(e) = app.global_shortcut().register("CommandOrControl+Shift+Q") {
-                eprintln!("shortcut register failed: {e}");
+                eprintln!("quit shortcut register failed: {e}");
+            }
+            if let Err(e) = app.global_shortcut().register("CommandOrControl+Shift+H") {
+                eprintln!("boss shortcut register failed: {e}");
             }
 
             #[cfg(target_os = "macos")]
@@ -300,7 +664,9 @@ pub fn run() {
             // 宠物切换子菜单
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
-            let pet_menu = Submenu::with_items(app, "切换宠物", true, &[&cat, &dimo])?;
+            let snow = CheckMenuItem::with_id(app, "skin:snow", "雪怪", true, false, None::<&str>)?;
+            let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
+            let pet_menu = Submenu::with_items(app, "切换宠物", true, &[&cat, &dimo, &snow, &doll])?;
 
             // AI 对话进度子菜单
             let ai_enabled = CheckMenuItem::with_id(app, "toggle:ai", "开启 AI 进度提醒", true, true, None::<&str>)?;
@@ -310,18 +676,22 @@ pub fn run() {
             let ai_cc = MenuItem::with_id(app, "ai:focus:claude", "○ Claude Code", true, None::<&str>)?;
             let ai_codex = MenuItem::with_id(app, "ai:focus:codex", "○ Codex", true, None::<&str>)?;
             let ai_trae = MenuItem::with_id(app, "ai:focus:trae", "○ Trae", true, None::<&str>)?;
+            let ai_devin = MenuItem::with_id(app, "ai:focus:devin", "○ Devin", true, None::<&str>)?;
+            let ai_dsh = MenuItem::with_id(app, "ai:focus:deepseek_harness", "○ DeepSeek Harness", true, None::<&str>)?;
             let ai_doubao = MenuItem::with_id(app, "ai:focus:doubao", "○ 豆包", true, None::<&str>)?;
             let ai_doubao_work = MenuItem::with_id(app, "ai:focus:doubao_work", "○ 豆包工作", true, None::<&str>)?;
             let ai_menu = Submenu::with_items(
                 app,
                 "AI 对话进度",
                 true,
-                &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_doubao, &ai_doubao_work],
+                &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
             )?;
 
             let sep1 = PredefinedMenuItem::separator(app)?;
             let kbd = CheckMenuItem::with_id(app, "toggle:keyboard", "显示键盘", true, true, None::<&str>)?;
             let privacy = CheckMenuItem::with_id(app, "toggle:privacy", "隐私模式", true, false, None::<&str>)?;
+            let sfx = CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
+            let peek = CheckMenuItem::with_id(app, "toggle:peek", "贴边躲猫猫", true, false, Some("CmdOrCtrl+Shift+H"))?;
             let lock = CheckMenuItem::with_id(app, "toggle:lock", "点击穿透", true, false, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
 
@@ -341,6 +711,11 @@ pub fn run() {
             let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
 
             let sep3 = PredefinedMenuItem::separator(app)?;
+            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划 & 倒计时…", true, None::<&str>)?;
+            let widget_guide = MenuItem::with_id(app, "action:widget-guide", "添加桌面卡片…", true, None::<&str>)?;
+            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "今日 Vibe 战报卡片…", true, None::<&str>)?;
+            let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
+            let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
             let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限…", true, None::<&str>)?;
             let update_item = MenuItem::with_id(app, "action:update", "检查更新…", true, None::<&str>)?;
             let github_item = MenuItem::with_id(app, "action:github", "GitHub 主页", true, None::<&str>)?;
@@ -351,8 +726,8 @@ pub fn run() {
             let menu = Menu::with_items(
                 app,
                 &[
-                    &header, &sep0, &pet_menu, &ai_menu, &sep1, &kbd, &privacy, &lock,
-                    &sep2, &size_menu, &recenter, &sep3, &perms, &update_item, &github_item,
+                    &header, &sep0, &pet_menu, &ai_menu, &sep1, &kbd, &privacy, &sfx, &peek, &lock,
+                    &sep2, &size_menu, &recenter, &sep3, &quota_item, &widget_guide, &vibe_card, &obs_copy, &mcp_copy, &perms, &update_item, &github_item,
                     &sep4, &quit,
                 ],
             )?;
@@ -418,6 +793,8 @@ pub fn run() {
                 skins: vec![
                     ("cat".to_string(), cat),
                     ("dimo".to_string(), dimo),
+                    ("snow".to_string(), snow),
+                    ("doll".to_string(), doll),
                 ],
                 scales: vec![
                     (0.4, s40),
@@ -430,6 +807,8 @@ pub fn run() {
                 ],
                 keyboard: kbd,
                 privacy,
+                sfx,
+                peek,
                 lock,
                 ai_enabled,
                 ai_menu,
@@ -439,6 +818,8 @@ pub fn run() {
                     ("claude".to_string(), ai_cc),
                     ("codex".to_string(), ai_codex),
                     ("trae".to_string(), ai_trae),
+                    ("devin".to_string(), ai_devin),
+                    ("deepseek_harness".to_string(), ai_dsh),
                     ("doubao".to_string(), ai_doubao),
                     ("doubao_work".to_string(), ai_doubao_work),
                 ],
@@ -472,9 +853,16 @@ pub fn run() {
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
 
-            // 输入监听 & 轻量 AI 对话进度监控
+            // OBS 透明源 & MCP 本地桥接服务、输入监听 & 轻量 AI 对话进度监控
+            bridge::spawn(app.handle().clone(), bridge_for_setup);
             input::spawn(app.handle().clone());
             ai_monitor::spawn(app.handle().clone());
+            if ai_quota::should_auto_open_widget() {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ai_quota::open_quota_widget(h, Some("card".to_string()));
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -502,7 +890,25 @@ pub fn run() {
             set_menu_open,
             debug_shot_path,
             save_frame,
+            save_vibe_card,
+            reveal_path,
+            token_stats::get_daily_ai_usage,
+            open_vibe_card_window,
+            get_vibe_card_payload,
+            copy_vibe_card_image,
+            share_vibe_card,
+            save_and_reveal_vibe_card,
+            request_vibe_card_refresh,
+            ai_quota::get_ai_quotas,
+            ai_quota::save_ai_quota_item,
+            ai_quota::delete_ai_quota_item,
+            ai_quota::use_ai_reset_card,
+            ai_quota::open_quota_widget,
+            ai_quota::set_quota_widget_options,
             get_app_version,
+            get_obs_url,
+            get_mcp_config,
+            sync_bridge_state,
             updater::open_updater_window,
             updater::get_updater_snapshot,
             updater::check_for_update,
@@ -515,4 +921,23 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_strings_parse_and_differ() {
+        let quit_sc = Shortcut::from_str("CommandOrControl+Shift+Q").unwrap();
+        let boss_sc = Shortcut::from_str("CommandOrControl+Shift+H").unwrap();
+        assert_ne!(quit_sc, boss_sc);
+    }
+
+    #[test]
+    fn sanitizes_vibe_card_filename_safely() {
+        assert_eq!(sanitize_card_filename("VibePaw-Report-2026-11-28.png"), "VibePaw-Report-2026-11-28.png");
+        assert_eq!(sanitize_card_filename("../../evil"), "evil.png");
+        assert_eq!(sanitize_card_filename("///"), "VibePaw-Report.png");
+    }
 }

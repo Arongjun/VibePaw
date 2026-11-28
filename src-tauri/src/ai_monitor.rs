@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! 轻量本地 AI 对话进度监控（单线程 2.5s 轮询 + mtime 缓存 + 启动基线去噪）。
 //!
 //! 仅读取本地数据库/日志元数据与末尾切片，绝不启动子进程，不发起网络请求。
@@ -14,6 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2500);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(5000);
 const ACTIVE_WRITE_WINDOW_SECS: u64 = 7;
 const ATTENTION_DONE_TTL_MS: u64 = 35_000;
 const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
@@ -110,6 +114,39 @@ struct MonitorCache {
     // 豆包 / 豆包工作（ByteDance Saman 架构）
     doubao: SamanDoubaoCache,
     doubao_work: SamanDoubaoCache,
+    // DeepSeek Harness
+    dsh: DeepSeekHarnessCache,
+    // Devin (Desktop ACP + CLI)
+    devin: DevinCache,
+}
+
+#[derive(Default)]
+struct DeepSeekHarnessCache {
+    proj_path: Option<PathBuf>,
+    proj_stamp: FileStamp,
+    log_path: Option<PathBuf>,
+    log_stamp: FileStamp,
+    seen_turns: HashMap<String, (u64, u64)>,
+    was_working: bool,
+    working_from_log_only: bool,
+    working_seen_ms: u64,
+    working_detail: String,
+    attention: Option<CachedAttention>,
+}
+
+#[derive(Default)]
+struct DevinCache {
+    acp_path: Option<PathBuf>,
+    acp_stamp: FileStamp,
+    acp_seen_pos: HashMap<String, i64>,
+    cli_stamp: FileStamp,
+    cli_seen_nodes: HashMap<String, i64>,
+    was_working: bool,
+    working_from_reply_stream: bool,
+    working_seen_ms: u64,
+    working_detail: String,
+    reply_snippet: String,
+    attention: Option<CachedAttention>,
 }
 
 #[derive(Default)]
@@ -347,6 +384,43 @@ fn open_ro_db(p: &Path) -> Option<Connection> {
     Some(conn)
 }
 
+fn sqlite_immutable_uri(p: &Path) -> String {
+    let raw = p.to_string_lossy().replace('\\', "/");
+    let trimmed = if raw.starts_with('/') {
+        raw
+    } else {
+        format!("/{raw}")
+    };
+    let mut uri = String::from("file://");
+    for &b in trimmed.as_bytes() {
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
+        if safe {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    uri
+}
+
+fn open_ro_db_safe(p: &Path) -> Option<Connection> {
+    if let Some(conn) = open_ro_db(p) {
+        return Some(conn);
+    }
+    let wal = PathBuf::from(format!("{}-wal", p.display()));
+    if wal.exists() {
+        return None;
+    }
+    let uri = sqlite_immutable_uri(p);
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let conn = Connection::open_with_flags(uri, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(80));
+    Some(conn)
+}
+
 fn default_statuses() -> Vec<AiToolStatus> {
     vec![
         AiToolStatus {
@@ -384,6 +458,22 @@ fn default_statuses() -> Vec<AiToolStatus> {
         AiToolStatus {
             id: "trae".into(),
             name: "Trae".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            updated_at: 0,
+            installed: false,
+        },
+        AiToolStatus {
+            id: "devin".into(),
+            name: "Devin".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            updated_at: 0,
+            installed: false,
+        },
+        AiToolStatus {
+            id: "deepseek_harness".into(),
+            name: "DeepSeek Harness".into(),
             state: "idle".into(),
             detail: String::new(),
             updated_at: 0,
@@ -1477,6 +1567,1250 @@ fn probe_doubao_work(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     )
 }
 
+fn dsh_home_dir(home: &Path) -> PathBuf {
+    if let Some(val) = std::env::var_os("DSH_HOME") {
+        if !val.is_empty() {
+            return PathBuf::from(val);
+        }
+    }
+    home.join(".dsh")
+}
+
+fn dsh_installed(home: &Path, dsh_dir: &Path) -> bool {
+    if dsh_dir.exists() {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/DeepSeek Harness.app").exists()
+            || home.join("Applications").join("DeepSeek Harness.app").exists()
+            || home
+                .join("Library")
+                .join("Application Support")
+                .join("@deepseek-ai")
+                .join("dsh-desktop")
+                .exists()
+        {
+            return true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if local_appdata_dir()
+            .map(|d| d.join("@deepseek-ai").join("dsh-desktop").exists())
+            .unwrap_or(false)
+            || appdata_dir()
+                .map(|d| d.join("@deepseek-ai").join("dsh-desktop").exists())
+                .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = home;
+    false
+}
+
+fn find_newest_dsh_session_log(sessions_dir: &Path) -> Option<(PathBuf, FileStamp, String)> {
+    let mut best: Option<(PathBuf, FileStamp, String)> = None;
+    fn walk(dir: &Path, depth: usize, max_depth: usize, best: &mut Option<(PathBuf, FileStamp, String)>) {
+        if depth > max_depth {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                walk(&path, depth + 1, max_depth, best);
+            } else if ft.is_file() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                // 仅监控真实会话日志，忽略打开 UI 就会触碰的 session.lock
+                if !name_str.starts_with("session")
+                    || (!name_str.ends_with(".jsonl") && !name_str.ends_with(".jsonl.zstd"))
+                {
+                    continue;
+                }
+                if let Some(st) = file_stamp(&path) {
+                    if best.as_ref().map(|b| st.mtime_ms > b.1.mtime_ms).unwrap_or(true) {
+                        let sid = path
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        *best = Some((path, st, sid));
+                    }
+                }
+            }
+        }
+    }
+    walk(sessions_dir, 0, 3, &mut best);
+    best
+}
+
+fn list_recent_dsh_projcaches(proj_dir: &Path, limit: usize) -> Vec<(PathBuf, FileStamp, String)> {
+    let Ok(entries) = fs::read_dir(proj_dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        if let Some(st) = file_stamp(&path) {
+            let sid = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            items.push((path, st, sid));
+        }
+    }
+    items.sort_by(|a, b| b.1.mtime_ms.cmp(&a.1.mtime_ms));
+    items.truncate(limit);
+    items
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct DshProjSignals {
+    is_working: bool,
+    has_pending_calls: bool,
+    is_waiting: bool,
+    wait_snippet: String,
+    step_ended: bool,
+    last_turn: u64,
+    turn_seq: u64,
+    title: String,
+    last_prompt: String,
+    last_response: String,
+}
+
+fn value_non_empty(v: &serde_json::Value) -> bool {
+    v.as_array()
+        .map(|a| !a.is_empty())
+        .or_else(|| v.as_object().map(|o| !o.is_empty()))
+        .unwrap_or(false)
+}
+
+fn parse_dsh_projcache(raw: &str) -> Option<DshProjSignals> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let rows = v.pointer("/record/rows")?;
+    let mut sig = DshProjSignals::default();
+
+    sig.turn_seq = rows.pointer("/turnBoundary/seq").and_then(|x| x.as_u64()).unwrap_or(0);
+    sig.last_turn = rows
+        .pointer("/turnBoundary/val/lastTurn")
+        .and_then(|x| x.as_u64())
+        .or_else(|| rows.pointer("/sessionStats/val/turns").and_then(|x| x.as_u64()))
+        .unwrap_or(0);
+    let open_turn = rows
+        .pointer("/turnBoundary/val/openTurnStartSeq")
+        .map(|x| !x.is_null())
+        .unwrap_or(false);
+    sig.step_ended = rows
+        .pointer("/turnBoundary/val/lastStepBoundary/kind")
+        .and_then(|x| x.as_str())
+        == Some("end");
+
+    let approval_turn_open = rows
+        .pointer("/approvalState/val/turnOpen")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    let approval_waiting = rows
+        .pointer("/approvalState/val/waiting")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false)
+        || rows.pointer("/approvalState/val/pending").map(value_non_empty).unwrap_or(false)
+        || rows.pointer("/approvalState/val/requests").map(value_non_empty).unwrap_or(false);
+
+    let open_step = rows
+        .pointer("/sessionStats/val/openStep")
+        .map(|x| !x.is_null())
+        .unwrap_or(false);
+    sig.has_pending_calls = rows
+        .pointer("/sessionStats/val/pendingCalls")
+        .and_then(|x| x.as_object())
+        .map(|o| !o.is_empty())
+        .unwrap_or(false);
+
+    let mut has_active_questions = false;
+    if let Some(arr) = rows.pointer("/userQuestions/val/questions/active").and_then(|x| x.as_array()) {
+        if !arr.is_empty() {
+            has_active_questions = true;
+            let first = &arr[0];
+            let q_raw = first.as_str().or_else(|| {
+                ["question", "prompt", "title", "text"]
+                    .iter()
+                    .find_map(|k| first.get(*k).and_then(|x| x.as_str()))
+            });
+            if let Some(raw_q) = q_raw {
+                sig.wait_snippet = clean_snippet(raw_q, 44);
+            }
+        }
+    }
+
+    if let Some(t) = rows.pointer("/title/val").and_then(|x| x.as_str()) {
+        sig.title = clean_snippet(t, 44);
+    }
+    if let Some(last_turn_obj) = rows
+        .pointer("/turnOutline/val/turns")
+        .and_then(|x| x.as_array())
+        .and_then(|a| a.last())
+    {
+        if let Some(p) = last_turn_obj.get("prompt").and_then(|x| x.as_str()) {
+            sig.last_prompt = clean_snippet(p, 44);
+        }
+        if let Some(r) = last_turn_obj.get("response").and_then(|x| x.as_str()) {
+            sig.last_response = clean_snippet(r, 44);
+        }
+    }
+
+    sig.is_waiting = has_active_questions || approval_waiting;
+    sig.is_working = !sig.is_waiting && (open_turn || approval_turn_open || open_step || sig.has_pending_calls);
+    Some(sig)
+}
+
+fn first_non_empty<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if !a.is_empty() {
+        a
+    } else {
+        b
+    }
+}
+
+fn read_dsh_projcache(p: &Path) -> Option<DshProjSignals> {
+    let raw = fs::read_to_string(p).ok()?;
+    parse_dsh_projcache(&raw)
+}
+
+fn probe_deepseek_harness_at(
+    dsh_dir: &Path,
+    installed: bool,
+    dc: &mut DeepSeekHarnessCache,
+    dismissed_at: u64,
+    initialized: bool,
+    now: u64,
+) -> AiToolStatus {
+    let mut out = AiToolStatus {
+        id: "deepseek_harness".into(),
+        name: "DeepSeek Harness".into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed,
+    };
+
+    let proj_dir = dsh_dir.join("storages").join("session_projcache").join("sessions");
+    let sessions_dir = dsh_dir.join("sessions");
+
+    if !initialized {
+        let recent_projs = list_recent_dsh_projcaches(&proj_dir, 16);
+        let mut newest_sig: Option<(DshProjSignals, FileStamp)> = None;
+        for (idx, (p, st, sid)) in recent_projs.iter().enumerate() {
+            if let Some(sig) = read_dsh_projcache(p) {
+                dc.seen_turns.insert(sid.clone(), (sig.last_turn, sig.turn_seq));
+                if idx == 0 {
+                    newest_sig = Some((sig, *st));
+                }
+            }
+        }
+        if let Some((p, st, _)) = recent_projs.first() {
+            dc.proj_path = Some(p.clone());
+            dc.proj_stamp = *st;
+        }
+        let newest_log = find_newest_dsh_session_log(&sessions_dir);
+        if let Some((lp, lst, _)) = &newest_log {
+            dc.log_path = Some(lp.clone());
+            dc.log_stamp = *lst;
+        }
+
+        if let Some((sig, pst)) = newest_sig {
+            if sig.is_working && now.saturating_sub(pst.mtime_ms) <= WORKING_STALE_MS {
+                dc.was_working = true;
+                dc.working_from_log_only = false;
+                dc.working_seen_ms = pst.mtime_ms;
+                let snip = first_non_empty(&sig.last_prompt, &sig.title);
+                let verb = if sig.has_pending_calls { "执行中" } else { "运行中" };
+                dc.working_detail = if snip.is_empty() {
+                    format!("{verb}…")
+                } else {
+                    format!("{verb} · {snip}")
+                };
+            }
+        }
+        if !dc.was_working {
+            if let Some((_, lst, lsid)) = &newest_log {
+                if now.saturating_sub(lst.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000 {
+                    let match_path = proj_dir.join(format!("{lsid}.json"));
+                    let match_sig = file_stamp(&match_path).and_then(|mst| {
+                        read_dsh_projcache(&match_path).map(|s| (s, mst))
+                    });
+                    let already_ended = match_sig
+                        .as_ref()
+                        .map(|(s, mst)| mst.mtime_ms >= lst.mtime_ms && s.step_ended && !s.is_working)
+                        .unwrap_or(false);
+                    if !already_ended {
+                        dc.was_working = true;
+                        dc.working_from_log_only = true;
+                        dc.working_seen_ms = lst.mtime_ms;
+                        let snip = match_sig
+                            .as_ref()
+                            .map(|(s, _)| first_non_empty(&s.last_prompt, &s.title))
+                            .unwrap_or("");
+                        dc.working_detail = if snip.is_empty() {
+                            "运行中…".into()
+                        } else {
+                            format!("运行中 · {snip}")
+                        };
+                    }
+                }
+            }
+        }
+
+        if dc.was_working {
+            out.state = "working".into();
+            out.detail = dc.working_detail.clone();
+            out.updated_at = dc.working_seen_ms;
+        }
+        return out;
+    }
+
+    let newest_proj = list_recent_dsh_projcaches(&proj_dir, 1).into_iter().next();
+    let newest_log = find_newest_dsh_session_log(&sessions_dir);
+
+    let proj_changed = newest_proj
+        .as_ref()
+        .map(|(p, st, _)| dc.proj_path.as_ref() != Some(p) || *st != dc.proj_stamp)
+        .unwrap_or(false);
+    let log_changed = newest_log
+        .as_ref()
+        .map(|(p, st, _)| dc.log_path.as_ref() != Some(p) || *st != dc.log_stamp)
+        .unwrap_or(false);
+
+    if !proj_changed && !log_changed {
+        if dc.was_working {
+            let timeout = if dc.working_from_log_only {
+                ACTIVE_WRITE_WINDOW_SECS * 1000
+            } else {
+                WORKING_STALE_MS
+            };
+            if now.saturating_sub(dc.working_seen_ms) <= timeout {
+                out.state = "working".into();
+                out.detail = if dc.working_detail.is_empty() {
+                    "运行中…".into()
+                } else {
+                    dc.working_detail.clone()
+                };
+                out.updated_at = dc.working_seen_ms;
+                return out;
+            }
+            let from_log = dc.working_from_log_only;
+            dc.was_working = false;
+            dc.working_from_log_only = false;
+            dc.working_detail.clear();
+            if from_log {
+                let fallback_proj = dc
+                    .log_path
+                    .as_ref()
+                    .and_then(|lp| lp.parent())
+                    .and_then(|p| p.file_name())
+                    .map(|sid| proj_dir.join(format!("{}.json", sid.to_string_lossy())))
+                    .filter(|p| p.exists())
+                    .or_else(|| dc.proj_path.clone());
+                let sig = fallback_proj.as_deref().and_then(read_dsh_projcache);
+                let snip = sig
+                    .as_ref()
+                    .map(|s| first_non_empty(&s.last_response, &s.title).to_string())
+                    .unwrap_or_default();
+                let detail = if snip.is_empty() {
+                    "已完成".into()
+                } else {
+                    format!("已完成 · {snip}")
+                };
+                dc.attention = Some(CachedAttention {
+                    detail,
+                    at: now,
+                    is_wait: false,
+                });
+            }
+        }
+
+        if let Some(attn) = &dc.attention {
+            if attn.is_alive(now, dismissed_at) {
+                out.state = "attention".into();
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
+            } else {
+                dc.attention = None;
+            }
+        }
+        return out;
+    }
+
+    if let Some((p, st, _)) = &newest_proj {
+        dc.proj_path = Some(p.clone());
+        dc.proj_stamp = *st;
+    }
+    if let Some((lp, lst, _)) = &newest_log {
+        dc.log_path = Some(lp.clone());
+        dc.log_stamp = *lst;
+    }
+
+    let mut target_sid = String::new();
+    let mut target_proj: Option<(PathBuf, FileStamp)> = None;
+    if proj_changed {
+        if let Some((p, st, sid)) = &newest_proj {
+            target_sid = sid.clone();
+            target_proj = Some((p.clone(), *st));
+        }
+    }
+    if log_changed {
+        if let Some((_, lst, lsid)) = &newest_log {
+            let log_proj = proj_dir.join(format!("{lsid}.json"));
+            let use_log_target = match target_proj {
+                Some((_, pst)) => lst.mtime_ms > pst.mtime_ms && log_proj.exists(),
+                None => true,
+            };
+            if use_log_target {
+                target_sid = lsid.clone();
+                target_proj = file_stamp(&log_proj).map(|mst| (log_proj, mst));
+            }
+        }
+    }
+
+    let sig = target_proj.as_ref().and_then(|(p, _)| read_dsh_projcache(p));
+    let target_proj_mtime = target_proj.as_ref().map(|(_, st)| st.mtime_ms).unwrap_or(0);
+    let prev_seen = dc.seen_turns.get(&target_sid).copied();
+    if let Some(s) = &sig {
+        if !target_sid.is_empty() {
+            dc.seen_turns.insert(target_sid.clone(), (s.last_turn, s.turn_seq));
+        }
+    }
+
+    let log_mtime = newest_log.as_ref().map(|(_, st, _)| st.mtime_ms).unwrap_or(0);
+    let recently_modified_log = log_changed && now.saturating_sub(log_mtime) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
+    let ended_in_newer_proj = sig
+        .as_ref()
+        .map(|s| target_proj_mtime >= log_mtime && s.step_ended && !s.is_working)
+        .unwrap_or(false);
+
+    if let Some(s) = sig.as_ref().filter(|s| s.is_waiting) {
+        dc.was_working = false;
+        dc.working_from_log_only = false;
+        dc.working_detail.clear();
+        let snip = first_non_empty(&s.wait_snippet, &s.title);
+        let detail = if snip.is_empty() {
+            "等你确认".into()
+        } else {
+            format!("待确认 · {snip}")
+        };
+        dc.attention = Some(CachedAttention {
+            detail,
+            at: now,
+            is_wait: true,
+        });
+    } else if let Some(s) = sig.as_ref().filter(|s| s.is_working) {
+        dc.was_working = true;
+        dc.working_from_log_only = false;
+        dc.working_seen_ms = now;
+        dc.attention = None;
+        let snip = first_non_empty(&s.last_prompt, &s.title);
+        let verb = if s.has_pending_calls { "执行中" } else { "运行中" };
+        dc.working_detail = if snip.is_empty() {
+            format!("{verb}…")
+        } else {
+            format!("{verb} · {snip}")
+        };
+    } else if recently_modified_log && !ended_in_newer_proj {
+        dc.was_working = true;
+        dc.working_from_log_only = true;
+        dc.working_seen_ms = now;
+        dc.attention = None;
+        let snip = sig
+            .as_ref()
+            .map(|s| first_non_empty(&s.last_prompt, &s.title))
+            .unwrap_or("");
+        dc.working_detail = if snip.is_empty() {
+            "运行中…".into()
+        } else {
+            format!("运行中 · {snip}")
+        };
+    } else if let Some(s) = &sig {
+        let turn_advanced = s.last_turn > 0
+            && prev_seen
+                .map(|(t, _)| s.last_turn > t)
+                .unwrap_or(s.step_ended);
+        let seq_completed = s.last_turn > 0
+            && s.step_ended
+            && !s.last_response.is_empty()
+            && prev_seen
+                .map(|(t, seq)| s.last_turn == t && s.turn_seq > seq)
+                .unwrap_or(false);
+        if dc.was_working || turn_advanced || seq_completed {
+            dc.was_working = false;
+            dc.working_from_log_only = false;
+            dc.working_detail.clear();
+            let snip = first_non_empty(&s.last_response, &s.title);
+            let detail = if snip.is_empty() {
+                "已完成".into()
+            } else {
+                format!("已完成 · {snip}")
+            };
+            dc.attention = Some(CachedAttention {
+                detail,
+                at: now,
+                is_wait: false,
+            });
+        }
+    }
+
+    if dc.was_working {
+        out.state = "working".into();
+        out.detail = if dc.working_detail.is_empty() {
+            "运行中…".into()
+        } else {
+            dc.working_detail.clone()
+        };
+        out.updated_at = dc.working_seen_ms;
+    } else if let Some(attn) = &dc.attention {
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+        } else {
+            dc.attention = None;
+        }
+    }
+
+    out
+}
+
+fn probe_deepseek_harness(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+    let dsh_dir = dsh_home_dir(home);
+    let installed = dsh_installed(home, &dsh_dir);
+    let dismissed_at = *cache.dismissed.get("deepseek_harness").unwrap_or(&0);
+    probe_deepseek_harness_at(
+        &dsh_dir,
+        installed,
+        &mut cache.dsh,
+        dismissed_at,
+        cache.initialized,
+        now,
+    )
+}
+
+fn devin_acp_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(
+            home.join("Library")
+                .join("Application Support")
+                .join("Devin")
+                .join("User")
+                .join("acp-messages"),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ad) = appdata_dir() {
+            dirs.push(ad.join("Devin").join("User").join("acp-messages"));
+        }
+        if let Some(lad) = local_appdata_dir() {
+            dirs.push(lad.join("Devin").join("User").join("acp-messages"));
+        }
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(xdg).join("Devin").join("User").join("acp-messages"));
+        }
+        dirs.push(home.join(".config").join("Devin").join("User").join("acp-messages"));
+    }
+    dirs
+}
+
+fn devin_cli_db_path(home: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(lad) = local_appdata_dir() {
+            let p = lad.join("devin").join("cli").join("sessions.db");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        if let Some(ad) = appdata_dir() {
+            let p = ad.join("devin").join("cli").join("sessions.db");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        let _ = home;
+        return None;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            let p = PathBuf::from(xdg).join("devin").join("cli").join("sessions.db");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+        Some(home.join(".local").join("share").join("devin").join("cli").join("sessions.db"))
+    }
+}
+
+fn devin_installed(home: &Path, acp_dirs: &[PathBuf], cli_db: Option<&Path>) -> bool {
+    if acp_dirs.iter().any(|d| d.exists())
+        || cli_db.map(|p| p.exists()).unwrap_or(false)
+        || home.join(".devin").exists()
+    {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Devin.app").exists()
+            || home.join("Applications").join("Devin.app").exists()
+        {
+            return true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if appdata_dir().map(|d| d.join("Devin").exists()).unwrap_or(false)
+            || local_appdata_dir()
+                .map(|d| d.join("Programs").join("Devin").exists())
+                .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DevinAcpKind {
+    Working { detail: String },
+    StreamingReply { snippet: String },
+    Waiting { detail: String },
+    Completed { snippet: String },
+    Idle,
+}
+
+fn extract_acp_chunks_text(arr: &[serde_json::Value], max_chars: usize) -> String {
+    let mut joined = String::new();
+    for item in arr {
+        let piece = item
+            .pointer("/content/text")
+            .and_then(|x| x.as_str())
+            .or_else(|| item.get("text").and_then(|x| x.as_str()));
+        if let Some(t) = piece {
+            joined.push_str(t);
+            if joined.chars().count() >= max_chars {
+                break;
+            }
+        }
+    }
+    clean_snippet(&joined, 44)
+}
+
+fn parse_devin_acp_message(kind: &str, payload: &str, session_title: &str) -> DevinAcpKind {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return DevinAcpKind::Idle;
+    };
+    let clean_title = clean_snippet(session_title, 44);
+    match kind {
+        "tool_call" => {
+            let status = v
+                .pointer("/content/status")
+                .and_then(|x| x.as_str())
+                .or_else(|| v.get("status").and_then(|x| x.as_str()))
+                .unwrap_or("")
+                .to_lowercase();
+            let raw_title = v
+                .pointer("/content/title")
+                .and_then(|x| x.as_str())
+                .unwrap_or("");
+            let tc_title = clean_snippet(raw_title, 44);
+            let snip = first_non_empty(&tc_title, &clean_title);
+
+            if ["wait", "approv", "permission", "confirm", "ask"]
+                .iter()
+                .any(|kw| status.contains(kw))
+            {
+                let detail = if snip.is_empty() {
+                    "等你确认".into()
+                } else {
+                    format!("待确认 · {snip}")
+                };
+                DevinAcpKind::Waiting { detail }
+            } else if status.is_empty()
+                || matches!(status.as_str(), "pending" | "in_progress" | "running" | "started")
+            {
+                let detail = if snip.is_empty() {
+                    "执行中…".into()
+                } else {
+                    format!("执行中 · {snip}")
+                };
+                DevinAcpKind::Working { detail }
+            } else {
+                DevinAcpKind::Completed {
+                    snippet: snip.to_string(),
+                }
+            }
+        }
+        "agent_thought" => {
+            let text = v
+                .get("content")
+                .and_then(|x| x.as_array())
+                .map(|arr| extract_acp_chunks_text(arr, 180))
+                .unwrap_or_default();
+            let snip = first_non_empty(&text, &clean_title);
+            let detail = if snip.is_empty() {
+                "思考中…".into()
+            } else {
+                format!("思考中 · {snip}")
+            };
+            DevinAcpKind::Working { detail }
+        }
+        "user_message" => {
+            let text = if let Some(s) = v.get("content").and_then(|x| x.as_str()) {
+                clean_snippet(s, 44)
+            } else if let Some(arr) = v.get("content").and_then(|x| x.as_array()) {
+                extract_acp_chunks_text(arr, 180)
+            } else {
+                String::new()
+            };
+            let snip = first_non_empty(&text, &clean_title);
+            let detail = if snip.is_empty() {
+                "运行中…".into()
+            } else {
+                format!("运行中 · {snip}")
+            };
+            DevinAcpKind::Working { detail }
+        }
+        "plan" => {
+            if let Some(entries) = v.pointer("/content/entries").and_then(|x| x.as_array()) {
+                let mut has_pending = false;
+                for ent in entries {
+                    let st = ent.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                    if st == "in_progress" {
+                        let c = ent
+                            .get("content")
+                            .and_then(|x| x.as_str())
+                            .map(|s| clean_snippet(s, 44))
+                            .unwrap_or_default();
+                        let snip = first_non_empty(&c, &clean_title);
+                        let detail = if snip.is_empty() {
+                            "执行中…".into()
+                        } else {
+                            format!("执行中 · {snip}")
+                        };
+                        return DevinAcpKind::Working { detail };
+                    }
+                    if st == "pending" {
+                        has_pending = true;
+                    }
+                }
+                if has_pending {
+                    let detail = if clean_title.is_empty() {
+                        "运行中…".into()
+                    } else {
+                        format!("运行中 · {clean_title}")
+                    };
+                    return DevinAcpKind::Working { detail };
+                }
+            }
+            DevinAcpKind::Completed {
+                snippet: clean_title,
+            }
+        }
+        "agent_message" => {
+            let text = if let Some(arr) = v.get("content").and_then(|x| x.as_array()) {
+                extract_acp_chunks_text(arr, 300)
+            } else if let Some(s) = v.get("content").and_then(|x| x.as_str()) {
+                clean_snippet(s, 44)
+            } else {
+                String::new()
+            };
+            let snip = first_non_empty(&text, &clean_title).to_string();
+            DevinAcpKind::StreamingReply { snippet: snip }
+        }
+        _ => DevinAcpKind::Idle,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DevinCliKind {
+    Working { detail: String },
+    Completed { snippet: String },
+    Idle,
+}
+
+fn parse_devin_cli_node(chat_message: &str, session_title: &str, open_tool_calls: i64) -> DevinCliKind {
+    let clean_title = clean_snippet(session_title, 44);
+    if open_tool_calls > 0 {
+        let detail = if clean_title.is_empty() {
+            "执行中…".into()
+        } else {
+            format!("执行中 · {clean_title}")
+        };
+        return DevinCliKind::Working { detail };
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(chat_message) else {
+        return DevinCliKind::Idle;
+    };
+    let role = v.get("role").and_then(|x| x.as_str()).unwrap_or("");
+    let has_tool_calls = v
+        .get("tool_calls")
+        .or_else(|| v.get("toolCalls"))
+        .map(value_non_empty)
+        .unwrap_or(false);
+    let content_text = if let Some(s) = v.get("content").and_then(|x| x.as_str()) {
+        clean_snippet(s, 44)
+    } else if let Some(arr) = v.get("content").and_then(|x| x.as_array()) {
+        extract_acp_chunks_text(arr, 220)
+    } else {
+        String::new()
+    };
+    let snip = first_non_empty(&content_text, &clean_title);
+
+    if role == "assistant" && !has_tool_calls {
+        DevinCliKind::Completed {
+            snippet: snip.to_string(),
+        }
+    } else if matches!(role, "assistant" | "tool" | "user") {
+        let detail = if snip.is_empty() {
+            "运行中…".into()
+        } else {
+            format!("运行中 · {snip}")
+        };
+        DevinCliKind::Working { detail }
+    } else {
+        DevinCliKind::Idle
+    }
+}
+
+fn find_newest_devin_acp_db(acp_dirs: &[PathBuf]) -> Option<(PathBuf, FileStamp, String)> {
+    let mut best: Option<(PathBuf, FileStamp, String)> = None;
+    for dir in acp_dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("db") {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if !ft.is_file() {
+                continue;
+            }
+            let wal = PathBuf::from(format!("{}-wal", path.display()));
+            if let Some(st) = max_stamp(&[path.clone(), wal]) {
+                if best.as_ref().map(|b| st.mtime_ms > b.1.mtime_ms).unwrap_or(true) {
+                    let db_id = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    best = Some((path, st, db_id));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn read_devin_acp_top(db_path: &Path) -> Option<(String, Option<(i64, String, String)>)> {
+    let conn = open_ro_db_safe(db_path)?;
+    let info_val: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'info'", [], |r| r.get(0))
+        .ok();
+    let title = info_val
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|v| v.get("title").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default();
+    let top_msg = conn
+        .query_row(
+            "SELECT position, kind, payload FROM messages ORDER BY position DESC LIMIT 1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )
+        .ok();
+    Some((title, top_msg))
+}
+
+fn read_devin_cli_latest(db_path: &Path) -> Option<(String, String, i64, String, i64)> {
+    let conn = open_ro_db_safe(db_path)?;
+    let (sid, title, main_chain_id): (String, String, i64) = conn
+        .query_row(
+            "SELECT id, coalesce(title, ''), coalesce(main_chain_id, 0) \
+             FROM sessions WHERE hidden = 0 ORDER BY last_activity_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok()?;
+    let chat_message: String = if main_chain_id > 0 {
+        conn.query_row(
+            "SELECT chat_message FROM message_nodes WHERE session_id = ?1 AND node_id = ?2",
+            rusqlite::params![&sid, main_chain_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let open_calls: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM tool_call_state WHERE session_id = ?1 AND tool_call_update_json IS NULL",
+            rusqlite::params![&sid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Some((sid, title, main_chain_id, chat_message, open_calls))
+}
+
+fn probe_devin_at(
+    acp_dirs: &[PathBuf],
+    cli_db: Option<&Path>,
+    installed: bool,
+    dc: &mut DevinCache,
+    dismissed_at: u64,
+    initialized: bool,
+    now: u64,
+) -> AiToolStatus {
+    let mut out = AiToolStatus {
+        id: "devin".into(),
+        name: "Devin".into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed,
+    };
+
+    let newest_acp = find_newest_devin_acp_db(acp_dirs);
+    let cli_pair = cli_db.and_then(|p| {
+        let wal = PathBuf::from(format!("{}-wal", p.display()));
+        max_stamp(&[p.to_path_buf(), wal]).map(|st| (p, st))
+    });
+
+    if !initialized {
+        let mut startup_acp_work: Option<(String, bool, String, u64)> = None;
+        if let Some((acp_p, acp_st, db_id)) = &newest_acp {
+            dc.acp_path = Some(acp_p.clone());
+            dc.acp_stamp = *acp_st;
+            if let Some((title, Some((pos, kind, payload)))) = read_devin_acp_top(acp_p) {
+                dc.acp_seen_pos.insert(db_id.clone(), pos);
+                match parse_devin_acp_message(&kind, &payload, &title) {
+                    DevinAcpKind::Working { detail } if now.saturating_sub(acp_st.mtime_ms) <= WORKING_STALE_MS => {
+                        startup_acp_work = Some((detail, false, String::new(), acp_st.mtime_ms));
+                    }
+                    DevinAcpKind::StreamingReply { snippet }
+                        if now.saturating_sub(acp_st.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000 =>
+                    {
+                        let detail = if snippet.is_empty() {
+                            "回复中…".into()
+                        } else {
+                            format!("回复中 · {snippet}")
+                        };
+                        startup_acp_work = Some((detail, true, snippet, acp_st.mtime_ms));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut startup_cli_work: Option<(String, u64)> = None;
+        if let Some((cli_p, cli_st)) = &cli_pair {
+            dc.cli_stamp = *cli_st;
+            if let Some(conn) = open_ro_db_safe(cli_p) {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT id, coalesce(main_chain_id, 0) FROM sessions \
+                     WHERE hidden = 0 ORDER BY last_activity_at DESC LIMIT 12",
+                ) {
+                    if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                        for (sid, cid) in rows.flatten() {
+                            dc.cli_seen_nodes.insert(sid, cid);
+                        }
+                    }
+                }
+            }
+            if now.saturating_sub(cli_st.mtime_ms) <= WORKING_STALE_MS {
+                if let Some((_, title, _, chat_msg, open_calls)) = read_devin_cli_latest(cli_p) {
+                    if let DevinCliKind::Working { detail } = parse_devin_cli_node(&chat_msg, &title, open_calls) {
+                        startup_cli_work = Some((detail, cli_st.mtime_ms));
+                    }
+                }
+            }
+        }
+
+        if let Some((detail, from_reply, reply_snip, ts)) = startup_acp_work {
+            dc.was_working = true;
+            dc.working_from_reply_stream = from_reply;
+            dc.working_seen_ms = ts;
+            dc.working_detail = detail;
+            dc.reply_snippet = reply_snip;
+        } else if let Some((detail, ts)) = startup_cli_work {
+            dc.was_working = true;
+            dc.working_from_reply_stream = false;
+            dc.working_seen_ms = ts;
+            dc.working_detail = detail;
+            dc.reply_snippet.clear();
+        }
+
+        if dc.was_working {
+            out.state = "working".into();
+            out.detail = dc.working_detail.clone();
+            out.updated_at = dc.working_seen_ms;
+        }
+        return out;
+    }
+
+    let acp_changed = newest_acp
+        .as_ref()
+        .map(|(p, st, _)| dc.acp_path.as_ref() != Some(p) || *st != dc.acp_stamp)
+        .unwrap_or(false);
+    let cli_changed = cli_pair
+        .as_ref()
+        .map(|(_, st)| *st != dc.cli_stamp)
+        .unwrap_or(false);
+
+    if !acp_changed && !cli_changed {
+        if dc.was_working {
+            let timeout = if dc.working_from_reply_stream {
+                ACTIVE_WRITE_WINDOW_SECS * 1000
+            } else {
+                WORKING_STALE_MS
+            };
+            if now.saturating_sub(dc.working_seen_ms) <= timeout {
+                out.state = "working".into();
+                out.detail = if dc.working_detail.is_empty() {
+                    "运行中…".into()
+                } else {
+                    dc.working_detail.clone()
+                };
+                out.updated_at = dc.working_seen_ms;
+                return out;
+            }
+            let from_reply = dc.working_from_reply_stream;
+            let reply_snip = std::mem::take(&mut dc.reply_snippet);
+            dc.was_working = false;
+            dc.working_from_reply_stream = false;
+            dc.working_detail.clear();
+            if from_reply {
+                let detail = if reply_snip.is_empty() {
+                    "已完成".into()
+                } else {
+                    format!("已完成 · {reply_snip}")
+                };
+                dc.attention = Some(CachedAttention {
+                    detail,
+                    at: now,
+                    is_wait: false,
+                });
+            }
+        }
+
+        if let Some(attn) = &dc.attention {
+            if attn.is_alive(now, dismissed_at) {
+                out.state = "attention".into();
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
+            } else {
+                dc.attention = None;
+            }
+        }
+        return out;
+    }
+
+    let mut cli_just_completed: Option<String> = None;
+    let mut cli_working: Option<String> = None;
+    let mut cli_mtime_ms = 0u64;
+    if cli_changed {
+        if let Some((cli_p, cli_st)) = &cli_pair {
+            dc.cli_stamp = *cli_st;
+            cli_mtime_ms = cli_st.mtime_ms;
+            if let Some((sid, title, main_chain_id, chat_msg, open_calls)) = read_devin_cli_latest(cli_p) {
+                let prev_node = dc.cli_seen_nodes.get(&sid).copied();
+                dc.cli_seen_nodes.insert(sid, main_chain_id);
+                match parse_devin_cli_node(&chat_msg, &title, open_calls) {
+                    DevinCliKind::Completed { snippet } => {
+                        let advanced = main_chain_id > 0
+                            && prev_node.map(|p| main_chain_id > p).unwrap_or(true)
+                            && (dc.was_working
+                                || prev_node.is_some()
+                                || now.saturating_sub(cli_st.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000);
+                        if advanced {
+                            cli_just_completed = Some(snippet);
+                        }
+                    }
+                    DevinCliKind::Working { detail } => {
+                        if now.saturating_sub(cli_st.mtime_ms) <= WORKING_STALE_MS {
+                            cli_working = Some(detail);
+                        }
+                    }
+                    DevinCliKind::Idle => {}
+                }
+            }
+        }
+    }
+
+    let mut acp_waiting: Option<String> = None;
+    let mut acp_working: Option<String> = None;
+    let mut acp_streaming_reply: Option<String> = None;
+    let mut acp_completed: Option<String> = None;
+    let mut acp_mtime_ms = 0u64;
+    if acp_changed {
+        if let Some((acp_p, acp_st, db_id)) = &newest_acp {
+            dc.acp_path = Some(acp_p.clone());
+            dc.acp_stamp = *acp_st;
+            acp_mtime_ms = acp_st.mtime_ms;
+            if let Some((title, Some((pos, kind, payload)))) = read_devin_acp_top(acp_p) {
+                let prev_pos = dc.acp_seen_pos.get(db_id).copied();
+                dc.acp_seen_pos.insert(db_id.clone(), pos);
+                match parse_devin_acp_message(&kind, &payload, &title) {
+                    DevinAcpKind::Waiting { detail } => {
+                        acp_waiting = Some(detail);
+                    }
+                    DevinAcpKind::Working { detail } => {
+                        if now.saturating_sub(acp_st.mtime_ms) <= WORKING_STALE_MS {
+                            acp_working = Some(detail);
+                        }
+                    }
+                    DevinAcpKind::StreamingReply { snippet } => {
+                        if cli_just_completed.is_some() {
+                            // CLI 已经写入最终 assistant 节点，直接由 cli_just_completed 完成收敛
+                        } else if now.saturating_sub(acp_st.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000 {
+                            acp_streaming_reply = Some(snippet);
+                        } else if dc.was_working || prev_pos.map(|p| pos > p).unwrap_or(false) {
+                            acp_completed = Some(snippet);
+                        }
+                    }
+                    DevinAcpKind::Completed { snippet } => {
+                        if now.saturating_sub(acp_st.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000
+                            && prev_pos.map(|p| pos >= p).unwrap_or(true)
+                        {
+                            let detail = if snippet.is_empty() {
+                                "执行中…".into()
+                            } else {
+                                format!("执行中 · {snippet}")
+                            };
+                            acp_working = Some(detail);
+                        }
+                    }
+                    DevinAcpKind::Idle => {}
+                }
+            }
+        }
+    }
+
+    let strictly_newer_acp_work = acp_changed && acp_working.is_some() && acp_mtime_ms > cli_mtime_ms;
+
+    if let Some(detail) = acp_waiting {
+        dc.was_working = false;
+        dc.working_from_reply_stream = false;
+        dc.working_detail.clear();
+        dc.reply_snippet.clear();
+        dc.attention = Some(CachedAttention {
+            detail,
+            at: now,
+            is_wait: true,
+        });
+    } else if let Some(snippet) = cli_just_completed.filter(|_| !strictly_newer_acp_work) {
+        dc.was_working = false;
+        dc.working_from_reply_stream = false;
+        dc.working_detail.clear();
+        dc.reply_snippet.clear();
+        let detail = if snippet.is_empty() {
+            "已完成".into()
+        } else {
+            format!("已完成 · {snippet}")
+        };
+        dc.attention = Some(CachedAttention {
+            detail,
+            at: now,
+            is_wait: false,
+        });
+    } else if let Some(detail) = acp_working.or(cli_working) {
+        dc.was_working = true;
+        dc.working_from_reply_stream = false;
+        dc.working_seen_ms = now;
+        dc.attention = None;
+        dc.working_detail = detail;
+        dc.reply_snippet.clear();
+    } else if let Some(snippet) = acp_streaming_reply {
+        dc.was_working = true;
+        dc.working_from_reply_stream = true;
+        dc.working_seen_ms = now;
+        dc.attention = None;
+        dc.reply_snippet = snippet.clone();
+        dc.working_detail = if snippet.is_empty() {
+            "回复中…".into()
+        } else {
+            format!("回复中 · {snippet}")
+        };
+    } else if let Some(snippet) = acp_completed {
+        dc.was_working = false;
+        dc.working_from_reply_stream = false;
+        dc.working_detail.clear();
+        dc.reply_snippet.clear();
+        let detail = if snippet.is_empty() {
+            "已完成".into()
+        } else {
+            format!("已完成 · {snippet}")
+        };
+        dc.attention = Some(CachedAttention {
+            detail,
+            at: now,
+            is_wait: false,
+        });
+    }
+
+    if dc.was_working {
+        out.state = "working".into();
+        out.detail = if dc.working_detail.is_empty() {
+            "运行中…".into()
+        } else {
+            dc.working_detail.clone()
+        };
+        out.updated_at = dc.working_seen_ms;
+    } else if let Some(attn) = &dc.attention {
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+        } else {
+            dc.attention = None;
+        }
+    }
+
+    out
+}
+
+fn probe_devin(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+    let acp_dirs = devin_acp_dirs(home);
+    let cli_db = devin_cli_db_path(home);
+    let installed = devin_installed(home, &acp_dirs, cli_db.as_deref());
+    let dismissed_at = *cache.dismissed.get("devin").unwrap_or(&0);
+    probe_devin_at(
+        &acp_dirs,
+        cli_db.as_deref(),
+        installed,
+        &mut cache.devin,
+        dismissed_at,
+        cache.initialized,
+        now,
+    )
+}
+
 fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<AiToolStatus>, now: u64) {
     let primary = home.join(".config").join("vibepaw").join("ai-status.json");
     let legacy = home.join(".config").join("keypet").join("ai-status.json");
@@ -1541,6 +2875,8 @@ pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
         probe_claude_code(&home, &mut cache, now),
         probe_codex(&home, &mut cache, now),
         probe_trae(&home, &mut cache, now),
+        probe_devin(&home, &mut cache, now),
+        probe_deepseek_harness(&home, &mut cache, now),
         probe_doubao(&home, &mut cache, now),
         probe_doubao_work(&home, &mut cache, now),
     ];
@@ -1591,10 +2927,12 @@ pub fn spawn(app: AppHandle) {
                 let _ = app.emit("ai-status", &next);
             }
 
+            let any_working = next.iter().any(|s| s.state == "working");
+            let wait_for = if any_working { POLL_INTERVAL } else { IDLE_POLL_INTERVAL };
             let (lock, cvar) = &state.wake;
             if let Ok(mut woken) = lock.lock() {
                 if !*woken {
-                    let res = cvar.wait_timeout(woken, POLL_INTERVAL);
+                    let res = cvar.wait_timeout(woken, wait_for);
                     if let Ok((mut g, _)) = res {
                         *g = false;
                     }
@@ -1649,6 +2987,10 @@ pub fn dismiss_ai_tool(
             cache.codex_attention_at = 0;
         } else if id == "trae" {
             cache.trae_attention_at = 0;
+        } else if id == "devin" {
+            cache.devin.attention = None;
+        } else if id == "deepseek_harness" {
+            cache.dsh.attention = None;
         } else if id == "doubao" {
             cache.doubao.attention = None;
         } else if id == "doubao_work" {
@@ -1665,6 +3007,9 @@ pub fn dismiss_ai_tool(
         }
         cur.clone()
     };
+    if let Some(b) = app.try_state::<Arc<crate::bridge::BridgeState>>() {
+        b.clear_custom_ai(&id);
+    }
     crate::sync_ai_tray(&app, &next);
     let _ = app.emit("ai-status", &next);
 }
@@ -1683,6 +3028,8 @@ pub fn focus_ai_tool(
             "antigravity" => &["Antigravity"],
             "workbuddy" => &["WorkBuddy"],
             "trae" => &["Trae CN", "Trae"],
+            "devin" => &["Devin", "iTerm", "Warp", "Terminal"],
+            "deepseek_harness" => &["DeepSeek Harness"],
             "codex" => &["Codex", "ChatGPT"],
             "claude" => &["Claude", "iTerm", "Warp", "Terminal"],
             "doubao" => &["Doubao", "豆包"],
@@ -1703,6 +3050,8 @@ pub fn focus_ai_tool(
             "antigravity" => "Antigravity",
             "workbuddy" => "WorkBuddy",
             "trae" => "Trae",
+            "devin" => "Devin",
+            "deepseek_harness" => "DeepSeek Harness",
             "codex" => "ChatGPT",
             "claude" => "Claude",
             "doubao" => "Doubao",
@@ -1723,9 +3072,13 @@ pub fn focus_ai_tool(
 #[cfg(test)]
 mod tests {
     use super::{
-        has_real_agent_infra_activity, parse_saman_frontend_tail, scan_once, AiMonitorState,
-        SamanFrontendSignals,
+        has_real_agent_infra_activity, parse_devin_acp_message, parse_devin_cli_node,
+        parse_dsh_projcache, parse_saman_frontend_tail, probe_deepseek_harness_at,
+        probe_devin_at, scan_once, AiMonitorState, DeepSeekHarnessCache, DevinAcpKind,
+        DevinCache, DevinCliKind, SamanFrontendSignals,
     };
+    use rusqlite::Connection;
+    use std::fs;
 
     #[test]
     fn parses_saman_frontend_badge_and_coding_toast() {
@@ -1771,6 +3124,316 @@ mod tests {
     }
 
     #[test]
+    fn parses_dsh_projcache_states() {
+        let working = r#"{
+            "version": 7,
+            "record": {
+                "rows": {
+                    "title": { "val": "Refactor AI monitor" },
+                    "turnBoundary": { "seq": 42, "val": { "openTurnStartSeq": 38, "lastTurn": 2, "lastStepBoundary": { "kind": "start", "seq": 39 } } },
+                    "approvalState": { "val": { "turnOpen": true } },
+                    "sessionStats": { "val": { "openStep": 39, "pendingCalls": { "call-1": { "name": "bash" } } } },
+                    "userQuestions": { "val": { "questions": { "active": [] } } },
+                    "turnOutline": { "val": { "turns": [{ "turn": 2, "prompt": "Add DeepSeek Harness", "response": "" }] } }
+                }
+            }
+        }"#;
+        let w = parse_dsh_projcache(working).expect("working projcache");
+        assert!(w.is_working);
+        assert!(w.has_pending_calls);
+        assert!(!w.is_waiting);
+        assert_eq!(w.last_prompt, "Add DeepSeek Harness");
+
+        let waiting = r#"{
+            "record": {
+                "rows": {
+                    "title": { "val": "Check deployment" },
+                    "turnBoundary": { "seq": 45, "val": { "openTurnStartSeq": 38, "lastTurn": 2 } },
+                    "userQuestions": { "val": { "questions": { "active": [{ "question": "Proceed with migration?" }] } } }
+                }
+            }
+        }"#;
+        let q = parse_dsh_projcache(waiting).expect("waiting projcache");
+        assert!(q.is_waiting);
+        assert!(!q.is_working);
+        assert_eq!(q.wait_snippet, "Proceed with migration?");
+
+        let done = r#"{
+            "record": {
+                "rows": {
+                    "title": { "val": "Refactor AI monitor" },
+                    "turnBoundary": { "seq": 50, "val": { "openTurnStartSeq": null, "lastStepBoundary": { "kind": "end", "seq": 49 }, "lastTurn": 3 } },
+                    "approvalState": { "val": { "turnOpen": false } },
+                    "sessionStats": { "val": { "openStep": null, "pendingCalls": {} } },
+                    "turnOutline": { "val": { "turns": [{ "turn": 3, "prompt": "Verify", "response": "All tests passed." }] } }
+                }
+            }
+        }"#;
+        let d = parse_dsh_projcache(done).expect("done projcache");
+        assert!(!d.is_working);
+        assert!(!d.is_waiting);
+        assert!(d.step_ended);
+        assert_eq!(d.last_turn, 3);
+        assert_eq!(d.turn_seq, 50);
+        assert_eq!(d.last_response, "All tests passed.");
+    }
+
+    #[test]
+    fn dsh_probe_lifecycle_and_no_false_alarm() {
+        let uniq = format!(
+            "vibepaw-dsh-test-{}-{}",
+            std::process::id(),
+            super::now_ms()
+        );
+        let root = std::env::temp_dir().join(uniq);
+        let proj_dir = root.join("storages").join("session_projcache").join("sessions");
+        let sess_dir = root.join("sessions").join("--ws--").join("session-123");
+        fs::create_dir_all(&proj_dir).expect("create proj_dir");
+        fs::create_dir_all(&sess_dir).expect("create sess_dir");
+        let proj_file = proj_dir.join("session-123.json");
+        let lock_file = sess_dir.join("session.lock");
+
+        let done_t1 = r#"{"record":{"rows":{"title":{"val":"Task A"},"turnBoundary":{"seq":10,"val":{"openTurnStartSeq":null,"lastStepBoundary":{"kind":"end","seq":9},"lastTurn":1}},"sessionStats":{"val":{"openStep":null,"pendingCalls":{}}},"userQuestions":{"val":{"questions":{"active":[]}}},"turnOutline":{"val":{"turns":[{"turn":1,"prompt":"hi","response":"initial done"}]}}}}}"#;
+        fs::write(&proj_file, done_t1).expect("write baseline");
+        let mut dc = DeepSeekHarnessCache::default();
+        let now = super::now_ms();
+
+        // 1. 启动基线对历史已完成会话必须静默 idle
+        let s0 = probe_deepseek_harness_at(&root, true, &mut dc, 0, false, now);
+        assert_eq!(s0.state, "idle");
+
+        // 2. 仅重保存同 turn/seq（哪怕附带触碰 session.lock）也不应误报已完成
+        fs::write(&lock_file, b"").expect("touch lock");
+        let done_same = format!("{done_t1}   ");
+        fs::write(&proj_file, done_same).expect("rewrite same turn");
+        let s1 = probe_deepseek_harness_at(&root, true, &mut dc, 0, true, now + 200);
+        assert_eq!(s1.state, "idle");
+
+        // 3. 开启新回合 -> working
+        let working = r#"{"record":{"rows":{"title":{"val":"Task A"},"turnBoundary":{"seq":12,"val":{"openTurnStartSeq":11,"lastTurn":1}},"sessionStats":{"val":{"openStep":12,"pendingCalls":{}}},"userQuestions":{"val":{"questions":{"active":[]}}},"turnOutline":{"val":{"turns":[{"turn":1,"prompt":"Check code","response":""}]}}}}}"#;
+        fs::write(&proj_file, working).expect("write working");
+        let s2 = probe_deepseek_harness_at(&root, true, &mut dc, 0, true, now + 400);
+        assert_eq!(s2.state, "working");
+        assert!(s2.detail.contains("Check code"));
+
+        // 4. 等待用户提问确认 -> attention (待确认)
+        let waiting = r#"{"record":{"rows":{"title":{"val":"Task A"},"turnBoundary":{"seq":15,"val":{"openTurnStartSeq":11,"lastTurn":1}},"userQuestions":{"val":{"questions":{"active":[{"question":"Allow deploy?"}]}}}}}}"#;
+        fs::write(&proj_file, waiting).expect("write waiting");
+        let s3 = probe_deepseek_harness_at(&root, true, &mut dc, 0, true, now + 600);
+        assert_eq!(s3.state, "attention");
+        assert!(s3.detail.starts_with("待确认"));
+        assert!(s3.detail.contains("Allow deploy?"));
+
+        // 5. 回合完成 -> attention (已完成 · <response>)
+        let done_t2 = r#"{"record":{"rows":{"title":{"val":"Task A"},"turnBoundary":{"seq":20,"val":{"openTurnStartSeq":null,"lastStepBoundary":{"kind":"end","seq":19},"lastTurn":2}},"sessionStats":{"val":{"openStep":null,"pendingCalls":{}}},"userQuestions":{"val":{"questions":{"active":[]}}},"turnOutline":{"val":{"turns":[{"turn":2,"prompt":"Check code","response":"Fixed bug cleanly"}]}}}}}"#;
+        fs::write(&proj_file, done_t2).expect("write done");
+        let s4 = probe_deepseek_harness_at(&root, true, &mut dc, 0, true, now + 800);
+        assert_eq!(s4.state, "attention");
+        assert!(s4.detail.starts_with("已完成"));
+        assert!(s4.detail.contains("Fixed bug cleanly"));
+
+        // 6. 关闭提醒 -> idle
+        let s5 = probe_deepseek_harness_at(&root, true, &mut dc, now + 900, true, now + 1000);
+        assert_eq!(s5.state, "idle");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_devin_acp_and_cli_payloads() {
+        let tc_work = r#"{"kind":"tool_call","content":{"toolCallId":"c1","title":"Editing src/app.js","status":"in_progress"}}"#;
+        assert_eq!(
+            parse_devin_acp_message("tool_call", tc_work, "Fix bug"),
+            DevinAcpKind::Working {
+                detail: "执行中 · Editing src/app.js".into()
+            }
+        );
+
+        let tc_wait = r#"{"kind":"tool_call","content":{"toolCallId":"c2","title":"Run deploy.sh","status":"awaiting_approval"}}"#;
+        assert_eq!(
+            parse_devin_acp_message("tool_call", tc_wait, "Fix bug"),
+            DevinAcpKind::Waiting {
+                detail: "待确认 · Run deploy.sh".into()
+            }
+        );
+
+        let thought = r#"{"kind":"agent_thought","content":[{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"**Checking logs** next"}}]}"#;
+        assert_eq!(
+            parse_devin_acp_message("agent_thought", thought, "Fix bug"),
+            DevinAcpKind::Working {
+                detail: "思考中 · Checking logs next".into()
+            }
+        );
+
+        let reply = r#"{"kind":"agent_message","content":[{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"**Done** fixed the race condition."}}]}"#;
+        assert_eq!(
+            parse_devin_acp_message("agent_message", reply, "Fix bug"),
+            DevinAcpKind::StreamingReply {
+                snippet: "Done fixed the race condition.".into()
+            }
+        );
+
+        let cli_done = r#"{"role":"assistant","content":"All unit tests are green.","tool_calls":[]}"#;
+        assert_eq!(
+            parse_devin_cli_node(cli_done, "Fix bug", 0),
+            DevinCliKind::Completed {
+                snippet: "All unit tests are green.".into()
+            }
+        );
+
+        let cli_tc = r#"{"role":"assistant","content":"","tool_calls":[{"id":"1"}]}"#;
+        assert_eq!(
+            parse_devin_cli_node(cli_tc, "Fix bug", 1),
+            DevinCliKind::Working {
+                detail: "执行中 · Fix bug".into()
+            }
+        );
+    }
+
+    #[test]
+    fn devin_probe_lifecycle_and_no_false_alarm() {
+        let uniq = format!("vibepaw-devin-test-{}-{}", std::process::id(), super::now_ms());
+        let root = std::env::temp_dir().join(uniq);
+        let acp_dir = root.join("acp-messages");
+        let cli_dir = root.join("cli");
+        fs::create_dir_all(&acp_dir).expect("create acp_dir");
+        fs::create_dir_all(&cli_dir).expect("create cli_dir");
+
+        let acp_db = acp_dir.join("sess1.db");
+        let cli_db = cli_dir.join("sessions.db");
+
+        {
+            let c = Connection::open(&acp_db).expect("open acp_db");
+            c.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE messages (position INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL);",
+            )
+            .expect("schema acp");
+            c.execute(
+                "INSERT INTO meta (key, value) VALUES ('info', '{\"title\":\"Build Devin probe\"}')",
+                [],
+            )
+            .expect("insert info");
+            c.execute(
+                "INSERT INTO messages (position, kind, payload) VALUES (1, 'agent_message', '{\"kind\":\"agent_message\",\"content\":[{\"content\":{\"type\":\"text\",\"text\":\"Old reply\"}}]}')",
+                [],
+            )
+            .expect("insert msg");
+        }
+        {
+            let c = Connection::open(&cli_db).expect("open cli_db");
+            c.execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, main_chain_id INTEGER, last_activity_at INTEGER, hidden INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE message_nodes (session_id TEXT NOT NULL, node_id INTEGER NOT NULL, chat_message TEXT NOT NULL);
+                 CREATE TABLE tool_call_state (session_id TEXT NOT NULL, tool_call_id TEXT NOT NULL, tool_call_update_json TEXT);",
+            )
+            .expect("schema cli");
+            c.execute(
+                "INSERT INTO sessions (id, title, main_chain_id, last_activity_at, hidden) VALUES ('s1', 'Build Devin probe', 5, 1000, 0)",
+                [],
+            )
+            .expect("insert session");
+            c.execute(
+                "INSERT INTO message_nodes (session_id, node_id, chat_message) VALUES ('s1', 5, '{\"role\":\"assistant\",\"content\":\"Old CLI done\"}')",
+                [],
+            )
+            .expect("insert node");
+        }
+
+        // 设置过去时间戳，验证启动基线绝不误报
+        let now = super::now_ms();
+        let mut dc = DevinCache::default();
+        // 先跑一次把 ACP 初始状态（pos=1 旧消息，假设超过 ACTIVE_WRITE_WINDOW_SECS）验证：这里把 acp_db 当作已有完成态，
+        // 因为刚创建 mtime≈now，先把 pos=1 是 agent_message 改为 tool_call completed 或用稍后 now+10000 模拟启动基线：
+        let t0 = now + 15_000;
+        let s0 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, false, t0);
+        assert_eq!(s0.state, "idle");
+
+        // 2. ACP 出现运行中的 tool_call -> working
+        {
+            let c = Connection::open(&acp_db).expect("reopen acp");
+            c.execute(
+                "INSERT INTO messages (position, kind, payload) VALUES (2, 'tool_call', '{\"kind\":\"tool_call\",\"content\":{\"title\":\"Running cargo test\",\"status\":\"in_progress\"}}   ')",
+                [],
+            )
+            .expect("insert working tc");
+        }
+        let s1 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 200);
+        assert_eq!(s1.state, "working");
+        assert!(s1.detail.contains("Running cargo test"));
+
+        // 3. tool_call 需要人工审批 -> attention (待确认)
+        {
+            let c = Connection::open(&acp_db).expect("reopen acp");
+            c.execute(
+                "INSERT INTO messages (position, kind, payload) VALUES (3, 'tool_call', '{\"kind\":\"tool_call\",\"content\":{\"title\":\"Push tag?\",\"status\":\"awaiting_approval\"}}     ')",
+                [],
+            )
+            .expect("insert wait tc");
+        }
+        let s2 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 400);
+        assert_eq!(s2.state, "attention");
+        assert!(s2.detail.starts_with("待确认"));
+        assert!(s2.detail.contains("Push tag?"));
+
+        // 4. 流式 agent_message + CLI 落地最终 assistant 节点 -> 立即收敛为 attention (已完成)
+        {
+            let c = Connection::open(&acp_db).expect("reopen acp");
+            c.execute(
+                "INSERT INTO messages (position, kind, payload) VALUES (4, 'agent_message', '{\"kind\":\"agent_message\",\"content\":[{\"content\":{\"type\":\"text\",\"text\":\"Devin probe ready!\"}}]}        ')",
+                [],
+            )
+            .expect("insert agent reply");
+        }
+        {
+            let c = Connection::open(&cli_db).expect("reopen cli");
+            c.execute(
+                "INSERT INTO message_nodes (session_id, node_id, chat_message) VALUES ('s1', 6, '{\"role\":\"assistant\",\"content\":\"Devin probe ready!\"}')",
+                [],
+            )
+            .expect("insert node 6");
+            c.execute(
+                "UPDATE sessions SET main_chain_id = 6, last_activity_at = 2000 WHERE id = 's1'",
+                [],
+            )
+            .expect("update session");
+        }
+        let s3 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 600);
+        assert_eq!(s3.state, "attention");
+        assert!(s3.detail.starts_with("已完成"));
+        assert!(s3.detail.contains("Devin probe ready!"));
+
+        // 5. 关闭提醒 -> idle
+        let s4 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, t0 + 700, true, t0 + 800);
+        assert_eq!(s4.state, "idle");
+
+        // 6. 纯云端 ACP（无 CLI DB）流式回复 7s 静默自动收敛为 已完成
+        let mut dc_cloud = DevinCache::default();
+        let _ = probe_devin_at(&[acp_dir.clone()], None, true, &mut dc_cloud, 0, false, t0 + 16_000);
+        let _acp_wal_guard = {
+            let c = Connection::open(&acp_db).expect("reopen acp cloud");
+            c.execute(
+                "INSERT INTO messages (position, kind, payload) VALUES (5, 'agent_message', '{\"kind\":\"agent_message\",\"content\":[{\"content\":{\"type\":\"text\",\"text\":\"Cloud reply chunk\"}}]}')",
+                [],
+            )
+            .expect("insert cloud chunk");
+            c
+        };
+        let sc_live = super::now_ms();
+        let sc0 = probe_devin_at(&[acp_dir.clone()], None, true, &mut dc_cloud, 0, true, sc_live + 200);
+        assert_eq!(sc0.state, "working");
+        assert!(sc0.detail.contains("Cloud reply chunk"));
+        let sc1 = probe_devin_at(&[acp_dir], None, true, &mut dc_cloud, 0, true, sc_live + 8_500);
+        assert_eq!(sc1.state, "attention");
+        assert!(sc1.detail.starts_with("已完成"));
+        assert!(sc1.detail.contains("Cloud reply chunk"));
+        drop(_acp_wal_guard);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn scan_once_includes_doubao_and_doubao_work() {
         let state = AiMonitorState::new();
         let list = scan_once(&state);
@@ -1779,8 +3442,15 @@ mod tests {
             .iter()
             .find(|s| s.id == "doubao_work" && s.name == "豆包工作")
             .expect("doubao_work");
-        // 首轮基线扫描绝不误报
+        let devin = list.iter().find(|s| s.id == "devin" && s.name == "Devin").expect("devin");
+        let dsh = list
+            .iter()
+            .find(|s| s.id == "deepseek_harness" && s.name == "DeepSeek Harness")
+            .expect("deepseek_harness");
+        // 首轮基线扫描绝不误报 attention
         assert_eq!(doubao.state, "idle");
         assert_eq!(work.state, "idle");
+        assert_ne!(devin.state, "attention");
+        assert_eq!(dsh.state, "idle");
     }
 }

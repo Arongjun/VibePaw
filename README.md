@@ -1,122 +1,155 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128@2x.png" width="96" alt="VibePaw Logo" />
+<img src="src/logo.png" width="128" height="128" alt="VibePaw Logo" />
 
-# VibePaw · 陪你 Vibe Coding 的轻量 3D 桌面键盘宠
+# VibePaw（桌面键盘宠）
 
-**常驻桌面右下角的 3D 机械键盘小宠物 · 实时跟手敲键 · AI 编程进度极简提醒**
+**陪你 Vibe Coding 的轻量 3D 桌面键盘宠 & AI 编程协同伴侣**
 
-[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=最新版本)](https://github.com/Arongjun/VibePaw/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Arongjun/VibePaw/total?style=flat-square&color=10b981&label=总下载量)](https://github.com/Arongjun/VibePaw/releases)
-[![Platform](https://img.shields.io/badge/平台-macOS%2010.15%2B%20%7C%20Windows%2010%2F11-64748b?style=flat-square)](https://github.com/Arongjun/VibePaw/releases)
-[![Tech](https://img.shields.io/badge/技术栈-Tauri%20v2%20%2B%20Rust%20%2B%20Three.js-f59e0b?style=flat-square)](https://v2.tauri.app/)
-[![License](https://img.shields.io/github/license/Arongjun/VibePaw?style=flat-square&color=8b5cf6&label=开源协议)](./LICENSE)
+支持 **macOS（Apple Silicon / Intel）** 与 **Windows 10/11** · Tauri v2 + Three.js · 纯本地防封号 AI 额度规划 · MCP 接入 · OBS 直播透明推流
 
-[立即下载安装包](https://github.com/Arongjun/VibePaw/releases/latest) · [功能亮点](#-为什么选择-vibepaw) · [AI 进度提醒](#-ai-对话进度极简提醒) · [本地构建](#-本地开发与构建)
+[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?color=4f8eff&label=Release)](https://github.com/Arongjun/VibePaw/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey.svg)](#下载与安装)
+[![Live Demo](https://img.shields.io/badge/Playground-%E5%9C%A8%E7%BA%BF%E8%AF%95%E7%8E%A9-34d399.svg)](https://arongjun.github.io/VibePaw/)
 
-<br/>
-
-<img src="assets/demo.gif" width="760" alt="VibePaw 3D 桌面键盘宠实机效果演示" />
+[English](README.en.md) · [在线试玩](https://arongjun.github.io/VibePaw/) · [下载安装包](https://github.com/Arongjun/VibePaw/releases) · [更新日志](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
 </div>
 
 ---
 
-## ✨ 为什么选择 VibePaw？
+## ✨ 实机演示
 
-写代码、Vibe Coding、聊天、摸鱼时，桌面右下角有一只陪你一起敲键盘的小宠物：你按哪个键它就敲哪边，鼠标移动它会跟着小幅挪动鼠标，闲下来还会打盹、伸懒腰、扑尾巴。
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/demo-skins.webp" width="100%" alt="4 只 3D 桌面伴侣自由切换" /><br/>
+      <sub><b>4 款原创 3D 宠物随心切换</b> · 迪莫 / 小黑 / 雪怪 / 帽兜娃娃</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI 进度气泡与密码隐私盾" /><br/>
+      <sub><b>AI 编程气泡与隐私遮眼盾</b> · 工具完成提醒 / 密码框自动闭眼</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/demo-menu.png" width="100%" alt="Control Center v2 右键控制中心" /><br/>
+      <sub><b>Control Center v2 菜单</b> · 4 宠网格切换、桌面额度贴纸与快捷开关</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/demo-quota.png" width="100%" alt="纯本地 AI 额度规划桌面卡片" /><br/>
+      <sub><b>AI 额度规划 & 置顶桌面卡片</b> · 纯本地只读防封 · 重置卡倒计时</sub>
+    </td>
+  </tr>
+</table>
 
-- **🎨 双 3D 宠物皮肤（零贴图、程序化着墨轮廓）**
-  - **迪莫（默认）**：Q 版 3D 造型搭配「星光海蓝」机械键盘与鼠标，支持坐 / 站 / 走 / 趴睡 / 伸懒腰 / 扑尾巴 / 舔爪等连续变形待机小剧场；支持点击**耳朵、爪子、尾巴、身体、键盘、鼠标**触发专属反馈动作。
-  - **小黑**：3D 黑猫与白袜爪，闲时揣手，打字律动跟手，随时可在菜单一键切换。
-- **🤖 AI 编程助手进度极简提醒**
-  - 原生 Rust 后台低频监听（mtime 缓存，空闲近零占用），支持 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN**、**豆包**、**豆包工作** 与自定义状态文件。
-  - 全部空闲时**完全隐藏**，保持桌面干净；仅在 AI **运行中** 或 **已完成 / 待确认** 时在宠物上方浮出极简胶囊，点击直达对应 AI 工具并自动消红点。
-- **⚡ 极致轻量与硬件自适应**
-  - **Tauri v2 + Rust 原生引擎**：透明置顶、精准椭圆 + 胶囊轮廓命中穿透（鼠标不在宠物身上时完全穿透不挡操作）。
-  - **高低配自适应渲染**：键盘 InstancedMesh + 字符图集批处理、动态稳帧调度（高配 60fps / 低配 40fps，待机/睡着自动降帧）；Windows 端全局钩子异步化 + 鼠标移动节流，高回报率鼠标下依然丝滑零卡顿。
-- **🔒 隐私优先，不记录不上传**
-  - 全局按键仅在本地内存用于驱动动画，松开即清；支持托盘/右键一键开启**「隐私模式」**隐藏键帽文字。
-- **🚀 内置多镜像在线升级**
-  - 基于 Tauri v2 Updater + Ed25519 签名校验，内置国内多镜像自动故障转移（`gh-proxy.com` / `ghfast.top` / `ghproxy.net` / GitHub 直连），独立居中更新弹窗带进度条与深浅色自适应。
+> 想先不安装直接体验 3D 宠物与配饰主题？打开 **[VibePaw 在线试玩广场](https://arongjun.github.io/VibePaw/)**，还可实时预览今日 Vibe 战报海报与 OBS 主题。
+
+---
+
+## 🚀 核心功能
+
+### 1. 四款纯代码 3D 桌面伴侣 + 实时键鼠联动
+- **迪莫（默认）/ 小黑 / 雪怪 / 帽兜娃娃**：全部采用 Three.js 程序化建模，无需加载任何大型外部模型文件，空闲待机极低 CPU/GPU 占用。
+- **全局键鼠跟随**：实时响应全局键盘敲击落点（左/右爪精准按压对应键位、打字机 / 机械键盘 / 清脆声波音效可选）与鼠标指针移动。
+- **精细交互动作**：点击宠物肚皮 / 头部触发开心互动，长按拖动自由停靠桌面角落；支持全局快捷键 `Shift+Cmd+H`（macOS）/ `Shift+Ctrl+H`（Windows）一键贴边躲猫猫，以及鼠标穿透模式。
+
+### 2. AI 额度规划 & 桌面置顶卡片（100% 纯本地 · 零反代防封号）
+- **绝对安全机制**：**零反代、零 OAuth 重放、零云端探测请求**，仅只读扫描本机已落盘的客户端状态、SQLite 与会话日志，从根源规避谷歌 Antigravity 等平台的反代封号风险（[查看安全策略](SECURITY.md)）。
+- **今日宜用防浪费规划**：按「重置剩余时间 + 临期积分 / 重置卡过期倒计时」智能排序，自动给出今日优先消耗建议，支持置顶浮窗卡片常驻桌面。
+
+| 支持工具 / 生态 | 本地数据源与识别能力 | 额度与倒计时机制 | 安全机制 |
+| --- | --- | --- | --- |
+| **Codex (OpenAI)** | `~/.codex/auth.json`、`global-state.sqlite`、`sessions/` | 实测 `rate_limits` 百分比 + 5h/7d 重置窗 + **官方重置卡次数/过期倒计时** + 多历史号 | 100% 纯本地只读 |
+| **Antigravity (Google)** | `~/.gemini/antigravity`、`app_storage.json`、PB 状态 | 识别主号与多历史号 + **5h 滚动 Token 观测** + 手动校准（绝不伪造百分比） | 零远程探测 · 防封保护 |
+| **Claude Code** | `~/.claude/` 本地配置与会话日志 | 在线实例识别 + 今日真实 Token 统计 + 手动额度校准 | 100% 纯本地只读 |
+| **Devin** | 本地状态与 Magpie `quotas.json` | 7 天窗口剩余百分比 + 余额明细 + 重置倒计时 | 100% 纯本地只读 |
+| **WorkBuddy / Trae** | `~/.wb-switch`、Trae / Trae CN 本地配置 | 月度积分、加餐积分与**临期积分过期倒计时** | 100% 纯本地只读 |
+| **Cursor / Copilot / 豆包** | 本地配置 & Magpie 额度缓存复用 | 按需接入「本机发现」列表，不强行污染主面板 | 100% 纯本地只读 |
+
+### 3. AI 编程协同（Claude Code / Codex / Antigravity / Devin / Trae）
+- **本地零侵入状态监听**：自动感知各 AI 编程助手的 Thinking / Writing / Done 状态并在宠物头顶展示进度气泡。
+- **密码框自动闭眼盾**：识别系统密码/隐私输入状态后立即让宠物遮眼（`shield`），并切断 SSE 键盘事件广播。
+- **今日 Vibe 战报弹窗与社交分享**：聚合今日真实击键次数与各 AI 工具实测 Token 消耗，先弹窗预览完整战报，一键保存长图、在访达/资源管理器打开或直接分享至 **QQ / 微信**。
+
+---
+
+## 🤖 MCP Server 与本地 HTTP 接口（7 个内置工具）
+
+VibePaw 内置 **stdio MCP Server** 与 **本地 HTTP Bridge（`http://127.0.0.1:27520`）**，可直接让 Claude Code / Codex / Cursor 等 Agent 在任务完成时驱动宠物反馈或读取脱敏后的本地 AI 额度规划。
+
+### 接入配置（Claude / Codex / Cursor）
+```json
+{
+  "mcpServers": {
+    "vibepaw": {
+      "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+> Windows 用户将 `command` 替换为安装目录下的 `VibePaw.exe`（默认 `C:\Program Files\VibePaw\VibePaw.exe`）；也可运行 `npm run hook:claude` 一键安装 Claude Code Hooks。
+
+### 7 个 MCP 工具一览
+
+| 工具名 | 用途说明 |
+| --- | --- |
+| `get_pet_state` | 读取宠物当前皮肤、在线 AI 状态与快捷键状态 |
+| `pet_say` | 让桌面宠物弹出气泡说话 |
+| `pet_react` | 触发宠物情绪与动作反馈（`happy` / `celebrate` / `sleep` / `attention`） |
+| `set_ai_progress` | 上报某个 AI 工具的实时执行进度（`working` / `done` / `waiting` / `idle`） |
+| `switch_skin` | 一键切换 3D 宠物皮肤（`dimo` / `cat` / `snow` / `doll`） |
+| `set_privacy_shield` | 控制密码遮眼盾（`shield`）或隐私脱敏模式（`privacy`） |
+| `get_ai_quotas` | 读取纯本地脱敏 AI 订阅额度、重置卡倒计时与今日宜用建议 |
+
+### 本地 HTTP & OBS 直播推流接口
+桌面端启动后仅在 `127.0.0.1:27520` 暴露本地服务：
+- **OBS 透明浏览器源**：`http://127.0.0.1:27520/`（实时接收 `/events` SSE 击键与主题变化，直接放入 OBS / B 站直播姬透明叠加层）。
+- **状态快照**：`GET http://127.0.0.1:27520/api/state`
+- **脱敏额度摘要**：`GET http://127.0.0.1:27520/api/quotas`（所有账号标识自动脱敏为 `us***@domain.com`，`pure_local: true`）
+- **HTTP 调用 MCP 工具**：`POST http://127.0.0.1:27520/api/mcp`
 
 ---
 
 ## 📦 下载与安装
 
-前往 **[GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest)** 下载对应平台安装包：
+### 直接下载安装包
+前往 **[GitHub Releases](https://github.com/Arongjun/VibePaw/releases)** 下载对应安装包：
+- **macOS Apple Silicon (M1–M4)**: `VibePaw_*_aarch64.dmg`
+- **macOS Intel**: `VibePaw_*_x86_64.dmg`
+- **Windows 10 / 11 (x64)**: `VibePaw_*_x64-setup.exe`（简体中文向导，首次运行如遇 SmartScreen 提示点击 **更多信息 → 仍要运行**）
 
-| 平台 | 安装包说明 | 首次运行提示 |
-| :--- | :--- | :--- |
-| **macOS** (Apple Silicon / Intel) | `.dmg`（拖拽安装）或 `.app.tar.gz` | 若系统提示输入权限，请在 **系统设置 → 隐私与安全性 → 输入监控** 中勾选 **VibePaw** 后重启 |
-| **Windows 10 / 11** (x64) | `VibePaw_*_x64-setup.exe`（简体中文向导，默认安装到 `Program Files\VibePaw`） | 因暂无商业代码签名证书，首次下载若触发 Windows SmartScreen 拦截，点击 **更多信息 → 仍要运行** 即可 |
-
-- **快捷控制**：右键宠物或点击状态栏 / 系统托盘图标，可切换宠物皮肤、开关键盘/隐私模式/AI 提醒/点击穿透、分档缩放（35%–200%）、一键回右下角、检查在线更新。
-- **快捷退出**：`⇧⌘Q`（macOS）/ `Ctrl+Shift+Q`（Windows）。
-
----
-
-## 🤖 AI 对话进度极简提醒
-
-除了自动识别 **Antigravity**、**WorkBuddy**、**Claude Code**、**ChatGPT (Codex)**、**Trae / Trae CN**、**豆包**、**豆包工作** 外，也支持通过本地状态文件 `~/.config/vibepaw/ai-status.json`（兼容旧路径 `~/.config/keypet/ai-status.json`）接入任意自定义 Agent / Hook：
-
-```json
-{
-  "name": "MyAgent",
-  "state": "working",
-  "detail": "正在生成代码..."
-}
+### Homebrew Cask（macOS）
+```bash
+brew install --cask --no-quarantine ./scripts/homebrew-cask.rb
 ```
 
-> `state` 支持 `"working"`（运行中）、`"attention"`（已完成 / 待确认）、`"idle"`（空闲隐藏）。
-
 ---
 
-## 🛠 本地开发与构建
-
-依赖环境：**Node.js 20+**、**Rust stable**。
+## 🛠️ 本地开发与仓库校验
 
 ```bash
+# 安装依赖
 npm install
-npm run dev      # 启动桌面开发模式
-npm run build    # 编译 Release 并生成离线安装包/更新包
+
+# 启动开发环境（前端 + Rust Tauri 桌面端）
+npm run dev
+
+# 同步 src/ 运行时共享文件到 GitHub Pages 试玩页 (docs/)
+npm run demo:sync
+
+# 运行完整仓库校验（JS 语法、SPDX 许可证头、docs/ 同步一致性、多清单版本号一致性）
+npm run check
+
+# 运行全部校验 + Rust 单元测试 (cargo test)
+npm test
 ```
-
-<details>
-<summary><b>📂 项目目录结构（点击展开）</b></summary>
-
-```text
-├── .github/workflows/release.yml   # macOS (arm64/x64) + Windows 自动构建与 GitHub Release 发布
-├── scripts/package.mjs             # macOS DMG / ZIP 本地打包脚本
-├── src/
-│   ├── index.html                  # 主界面、极简 AI 悬浮胶囊、右键菜单
-│   ├── updater.html / .css / .js   # 独立屏幕居中「软件更新」弹窗
-│   ├── style.css                   # 毛玻璃胶囊与菜单样式
-│   ├── app.js                      # 调度循环、AI 胶囊、自适应稳帧与穿透联动
-│   ├── pet/
-│   │   ├── live3d.js               # 3D 皮肤分发（默认迪莫）
-│   │   ├── live3d-cat.js           # 小黑 3D 模型与动画
-│   │   ├── live3d-dimo.js          # 迪莫 3D 放样模型、星光键盘与待机小剧场
-│   │   └── skins.js                # 皮肤参数配置
-│   └── vendor/three.module.js      # Three.js r160
-└── src-tauri/
-    ├── capabilities/default.json   # Tauri 权限配置
-    ├── icons/                      # 各平台应用与托盘图标
-    ├── tauri.conf.json             # VibePaw 应用、NSIS 安装器与在线升级配置
-    └── src/
-        ├── lib.rs                  # 窗口、命令、托盘菜单与联动
-        ├── hit.rs                  # 实时椭圆 + 胶囊矩形穿透命中检测
-        ├── keys.rs                 # 键码映射
-        ├── input_mac.rs            # macOS CGEventTap 全局监听
-        ├── input_win.rs            # Windows 低级钩子异步全局监听与节流
-        ├── ai_monitor.rs           # 轻量本地 7 大 AI 工具对话进度监控
-        └── updater.rs              # Tauri v2 在线升级与安全外链
-```
-
-</details>
 
 ---
 
 ## 📄 开源协议
 
-本项目采用 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源协议。欢迎 Star ⭐ 与提交 PR！
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0-only)](LICENSE)** 开源。请查看 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md) 了解贡献规范与安全边界。

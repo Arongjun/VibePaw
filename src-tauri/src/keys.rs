@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! 键码 → 键帽标签。只关心画面表现，不记录按键内容。
 
 #[derive(Clone, serde::Serialize)]

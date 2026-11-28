@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibePaw — Online 3D Playground</title>
+  <link rel="icon" href="logo.png" type="image/png" />
+  <link rel="stylesheet" href="demo.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
+      <img src="logo.png" width="28" height="28" alt="VibePaw Logo" />
+      <span>VibePaw</span>
+      <span class="badge">v1.2.0 · Live 3D</span>
+    </a>
+    <nav class="nav-actions">
+      <button id="lang-btn" class="ghost-btn" type="button">EN</button>
+      <a class="ghost-btn" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener" data-i18n="navGithub">GitHub ⭐</a>
+      <a class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
+    </nav>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <h1 data-i18n="heroTitle">陪你 Vibe Coding 的轻量 3D 桌面键盘宠</h1>
+      <p class="subtitle" data-i18n="heroSub">
+        直接敲击你电脑的键盘或点击宠物交互 —— Tauri v2 + Rust 原生引擎 · 输密码自动捂眼 · OBS 免抠像 · MCP AI 驱动
+      </p>
+    </section>
+
+    <section class="playground-card">
+      <div class="stage-topbar">
+        <div class="skin-tabs" role="tablist" aria-label="3D Skins">
+          <button class="skin-btn active" data-skin="dimo" type="button"><i class="swatch s-dimo"></i><span data-i18n="skinDimo">迪莫</span></button>
+          <button class="skin-btn" data-skin="doll" type="button"><i class="swatch s-doll"></i><span data-i18n="skinDoll">帽兜娃娃</span></button>
+          <button class="skin-btn" data-skin="snow" type="button"><i class="swatch s-snow"></i><span data-i18n="skinSnow">雪怪</span></button>
+          <button class="skin-btn" data-skin="cat" type="button"><i class="swatch s-cat"></i><span data-i18n="skinCat">小黑</span></button>
+        </div>
+
+        <div class="stage-meta">
+          <button id="bg-btn" class="mini-btn" type="button" data-i18n="toggleBg">切换深浅壁纸</button>
+          <span class="hint-chip" data-i18n="hintTip">💡 敲键盘 / 晃鼠标 / 点脑袋摸头 / 点耳朵尾巴</span>
+        </div>
+      </div>
+
+      <div id="stage-wrap" class="stage-wrap dark">
+        <div id="ai-pill" class="ai-pill" hidden>
+          <i class="ai-dot"></i>
+          <span id="ai-pill-name" class="ai-name">Devin</span>
+          <span class="ai-sep"></span>
+          <span id="ai-pill-detail" class="ai-detail">待确认</span>
+          <button id="ai-pill-close" class="ai-close" type="button" title="Close">×</button>
+        </div>
+
+        <div id="pet-bubble" class="pet-bubble" hidden>
+          <span id="pb-sender" class="pb-sender">Claude Code</span>
+          <span id="pb-text" class="pb-text"></span>
+        </div>
+
+        <canvas id="stage3d"></canvas>
+        <canvas id="stage2d"></canvas>
+      </div>
+
+      <div class="action-bar">
+        <button id="btn-shield" class="act-btn" type="button" data-i18n="actShield">🙈 输密码捂眼</button>
+        <button id="btn-wait" class="act-btn" type="button" data-i18n="actWait">👋 AI 待确认提醒</button>
+        <button id="btn-celebrate" class="act-btn" type="button" data-i18n="actCelebrate">🎉 AI 完成庆祝</button>
+        <button id="btn-bubble" class="act-btn" type="button" data-i18n="actBubble">💬 MCP 发气泡</button>
+        <button id="btn-strike" class="act-btn" type="button" data-i18n="actStrike">💢 敲太快罢工</button>
+        <button id="btn-type" class="act-btn" type="button" data-i18n="actType">⌨️ 模拟打字</button>
+        <button id="btn-peek" class="act-btn" type="button" data-i18n="actPeek">👀 贴边躲猫猫</button>
+        <button id="btn-sfx" class="act-btn" type="button" data-i18n="actSfx">🔇 治愈音效: 关</button>
+        <button id="btn-card" class="act-btn primary-act" type="button" data-i18n="actCard">📊 生成今日战报 PNG</button>
+      </div>
+
+      <section class="workshop-box" aria-label="Theme & Accessory Workshop">
+        <div class="ws-head">
+          <div>
+            <strong data-i18n="wsTitle">🎨 在线捏宠配饰 &amp; 配色工坊（.vibepaw.json）</strong>
+            <small data-i18n="wsSub">支持在线试戴 3D 头饰与自定义键鼠配色，导出后直接拖进桌面版 VibePaw 立即生效</small>
+          </div>
+          <div class="ws-actions">
+            <button id="ws-export" class="mini-btn" type="button" data-i18n="wsExport">⬇ 导出 .vibepaw.json</button>
+            <button id="ws-share" class="mini-btn" type="button" data-i18n="wsShare">🔗 复制分享链接</button>
+            <button id="ws-reset" class="mini-btn" type="button" data-i18n="wsReset">↺ 恢复原版</button>
+          </div>
+        </div>
+
+        <div class="ws-row">
+          <span class="ws-label" data-i18n="wsPresets">精选主题</span>
+          <div id="ws-presets" class="ws-pills"></div>
+        </div>
+
+        <div class="ws-row">
+          <span class="ws-label" data-i18n="wsAcc">3D 头饰</span>
+          <div id="ws-accessories" class="ws-pills">
+            <button class="ws-chip active" data-acc="none" type="button" data-i18n="accNone">无</button>
+            <button class="ws-chip" data-acc="headphones" type="button" data-i18n="accHeadphones">🎧 耳机</button>
+            <button class="ws-chip" data-acc="visor" type="button" data-i18n="accVisor">🕶️ 护目镜</button>
+            <button class="ws-chip" data-acc="halo" type="button" data-i18n="accHalo">✨ 星环</button>
+            <button class="ws-chip" data-acc="crown" type="button" data-i18n="accCrown">👑 皇冠</button>
+          </div>
+        </div>
+
+        <div class="ws-colors">
+          <label><span data-i18n="cBoard">底壳</span><input id="c-board" type="color" value="#233963" /></label>
+          <label><span data-i18n="cDeck">内框</span><input id="c-deck" type="color" value="#335087" /></label>
+          <label><span data-i18n="cKey">键帽</span><input id="c-key" type="color" value="#f7f8fc" /></label>
+          <label><span data-i18n="cMod">功能键</span><input id="c-mod" type="color" value="#c8defa" /></label>
+          <label><span data-i18n="cAccent">高亮键</span><input id="c-accent" type="color" value="#ffdd57" /></label>
+          <label><span data-i18n="cHit">击键光</span><input id="c-hit" type="color" value="#7ce3ff" /></label>
+          <label><span data-i18n="cAccCol">头饰色</span><input id="c-acc" type="color" value="#38bdf8" /></label>
+        </div>
+      </section>
+    </section>
+
+    <section class="grid-features">
+      <article class="feat-card">
+        <h3 data-i18n="f1Title">🔒 输密码自动捂眼护盾</h3>
+        <p data-i18n="f1Desc">macOS 通过 Carbon SecureInput、Windows 通过 ES_PASSWORD 焦点检测：一旦焦点进入密码框，键盘监控立即熔断，宠物自动捂眼转身。</p>
+      </article>
+      <article class="feat-card">
+        <h3 data-i18n="f2Title">🤖 VibePaw MCP Server &amp; 9+ AI 监控</h3>
+        <p data-i18n="f2Desc">内置 `--mcp` 标准协议服务，Claude Code / Devin / Cursor 可直接发气泡、触发庆祝或汇报进度；同时后台被动监听 9+ 本地 AI 工具。</p>
+      </article>
+      <article class="feat-card">
+        <h3 data-i18n="f3Title">🎥 OBS 原生零抠像透明直播源</h3>
+        <p data-i18n="f3Desc">开机即在本地提供 `http://127.0.0.1:27520/obs` 透明浏览器源，一键复制放进 OBS / 直播伴侣即可实时镜像操作且自动同步密码防护。</p>
+      </article>
+    </section>
+
+    <section class="mcp-box">
+      <div class="mcp-head">
+        <span data-i18n="mcpTitle">🔌 10 秒接入 Claude Code / Cursor / Codex (MCP)</span>
+        <button id="copy-mcp" class="mini-btn" type="button" data-i18n="copyBtn">复制配置 JSON</button>
+      </div>
+      <pre><code id="mcp-code">{
+  "mcpServers": {
+    "vibepaw": {
+      "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+      "args": ["--mcp"]
+    }
+  }
+}</code></pre>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      GPL-3.0 Open Source · <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">github.com/Arongjun/VibePaw</a>
+    </p>
+  </footer>
+
+  <div id="card-modal" class="card-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cm-title">
+    <div class="cm-dialog">
+      <div class="cm-head">
+        <strong id="cm-title" data-i18n="cmTitle">📊 今日 Vibe Coding 战报预览</strong>
+        <button id="cm-close" class="mini-btn" type="button">×</button>
+      </div>
+      <div class="cm-body">
+        <img id="cm-img" alt="Vibe Coding Daily Report Preview" />
+      </div>
+      <div class="cm-foot">
+        <span id="cm-tip" class="cm-tip" data-i18n="cmTip">桌面版还支持实测本机 Claude / Codex / Antigravity 今日真实 Token 并一键分享微信 / QQ</span>
+        <div class="cm-actions">
+          <button id="cm-copy" class="mini-btn" type="button" data-i18n="cmCopy">📋 复制图片</button>
+          <button id="cm-download" class="primary-btn" type="button" data-i18n="cmSave">⬇ 保存战报 PNG</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="demo.js"></script>
+</body>
+</html>

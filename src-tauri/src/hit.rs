@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! 窗口命中测试：鼠标在宠物身上时不穿透，其余区域穿透。
 //!
 //! 注意：窗口几何必须缓存。CGEventTap / 低级钩子的回调运行在独立线程，
@@ -165,10 +168,19 @@ pub fn set_live_shape(live: bool, mut ellipses: Vec<[f64; 4]>, mut rects: Vec<[f
     LIVE.store(live, Ordering::Relaxed);
 }
 
-pub fn set_button_down(app: &tauri::AppHandle, down: bool) {
-    BUTTON_DOWN.store(down, Ordering::Relaxed);
+fn should_latch_button_down(locked: bool, last_ignore: bool) -> bool {
+    !locked && !last_ignore
+}
+
+pub fn set_button_down(_app: &tauri::AppHandle, down: bool) {
     if down {
-        set_ignore(app, false);
+        // 仅当光标已位于宠物命中区域且未开启点击穿透时，按下期间保持非穿透防止拖动中途脱手；
+        // 点击屏幕其他应用时绝不触碰窗口属性，避免拖慢全局鼠标点击。
+        if should_latch_button_down(LOCKED.load(Ordering::Relaxed), LAST_IGNORE.load(Ordering::Relaxed)) {
+            BUTTON_DOWN.store(true, Ordering::Relaxed);
+        }
+    } else {
+        BUTTON_DOWN.store(false, Ordering::Relaxed);
     }
 }
 
@@ -176,5 +188,18 @@ pub fn set_menu_open(app: &tauri::AppHandle, open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
     if open {
         set_ignore(app, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_latch_button_down;
+
+    #[test]
+    fn latch_button_down_only_when_unlocked_and_cursor_inside() {
+        assert!(should_latch_button_down(false, false));
+        assert!(!should_latch_button_down(true, false));
+        assert!(!should_latch_button_down(false, true));
+        assert!(!should_latch_button_down(true, true));
     }
 }

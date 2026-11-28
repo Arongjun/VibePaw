@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 //! Windows 全局输入监听：低级钩子（WH_KEYBOARD_LL / WH_MOUSE_LL）。
 //!
 //! 钩子回调运行在系统输入关键路径上：回调内仅做无锁节流与去重，
@@ -5,17 +8,34 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
-use std::sync::OnceLock;
-use tauri::{AppHandle, Emitter};
+use std::sync::{Arc, OnceLock};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    KBDLLHOOKSTRUCT, MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
+    SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE, KBDLLHOOKSTRUCT,
+    MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use crate::bridge::BridgeState;
 use crate::keys::{win_label, InputEvent};
+
+const ES_PASSWORD: i32 = 0x0020;
+
+pub fn is_secure_input() -> bool {
+    unsafe {
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.is_invalid() {
+            let style = GetWindowLongW(info.hwndFocus, GWL_STYLE);
+            return (style & ES_PASSWORD) != 0;
+        }
+    }
+    false
+}
 
 #[derive(Clone, Copy)]
 enum HookEvent {
@@ -162,19 +182,45 @@ pub fn is_trusted() -> bool {
 pub fn open_privacy_settings() {}
 
 pub fn spawn(app: AppHandle) {
+    let bridge = app.state::<Arc<BridgeState>>().inner().clone();
     let (tx, rx) = sync_channel::<HookEvent>(256);
     if TX.set(tx).is_err() {
         return;
     }
 
-    let worker_app = app.clone();
+    let shield_app = app.clone();
+    let shield_bridge = bridge.clone();
     std::thread::spawn(move || {
-        let _ = worker_app.emit("pet-input", InputEvent::key("ready", ""));
+        let mut prev = false;
+        loop {
+            let active = is_secure_input();
+            if active != prev {
+                prev = active;
+                shield_bridge.set_shield(Some(&shield_app), active);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(350));
+        }
+    });
+
+    let worker_app = app.clone();
+    let worker_bridge = bridge;
+    std::thread::spawn(move || {
+        let ev_ready = InputEvent::key("ready", "");
+        let _ = worker_app.emit("pet-input", &ev_ready);
+        worker_bridge.broadcast_input(&ev_ready);
         while let Ok(ev) = rx.recv() {
             match ev {
                 HookEvent::Key { kind, vk } => {
+                    if worker_bridge.is_shield_active() || is_secure_input() {
+                        if !worker_bridge.is_shield_active() {
+                            worker_bridge.set_shield(Some(&worker_app), true);
+                        }
+                        continue;
+                    }
                     if let Some(label) = win_label(vk) {
-                        let _ = worker_app.emit("pet-input", InputEvent::key(kind, label));
+                        let ev_key = InputEvent::key(kind, label);
+                        let _ = worker_app.emit("pet-input", &ev_key);
+                        worker_bridge.broadcast_input(&ev_key);
                     }
                 }
                 HookEvent::MouseBtn {
@@ -184,7 +230,9 @@ pub fn spawn(app: AppHandle) {
                     px,
                     py,
                 } => {
-                    let _ = worker_app.emit("pet-input", InputEvent::mouse(kind, button));
+                    let ev_mouse = InputEvent::mouse(kind, button);
+                    let _ = worker_app.emit("pet-input", &ev_mouse);
+                    worker_bridge.broadcast_input(&ev_mouse);
                     match left_down {
                         Some(true) => crate::hit::set_button_down(&worker_app, true),
                         Some(false) => {
@@ -200,6 +248,7 @@ pub fn spawn(app: AppHandle) {
                         "pet-pointer",
                         serde_json::json!({ "x": lx, "y": ly }),
                     );
+                    worker_bridge.broadcast_pointer(lx, ly);
                 }
             }
         }

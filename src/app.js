@@ -1,5 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
 import { SKINS } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
+import { createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
+import { createSfxEngine } from "./sfx.js";
+import { normalizeTheme } from "./pet/theme-kit.js";
 
 const BASE_W = 560;
 const BASE_H = 520;
@@ -13,7 +19,16 @@ const canvas = document.getElementById("stage");
 let canvas3d = document.getElementById("stage3d");
 const keyBadge = document.getElementById("key-badge");
 const aiBar = document.getElementById("ai-bar");
+const petBubbleEl = document.getElementById("pet-bubble");
 const updateToastEl = document.getElementById("update-toast");
+const dropHintEl = document.getElementById("drop-hint");
+const themeFileInput = document.getElementById("theme-file-input");
+const stats = createStatsTracker();
+const sfx = createSfxEngine();
+const isObsMode =
+  location.pathname === "/obs" ||
+  location.pathname === "/obs/" ||
+  new URLSearchParams(location.search).get("obs") === "1";
 const ctx = canvas.getContext("2d", { alpha: true });
 let live = null;
 
@@ -28,6 +43,9 @@ const S = {
   pressed: new Set(),
   hearts: [],
   stars: [],
+  puffs: [],
+  lastPuffAt: -1e9,
+  wasStriking: false,
   sleep: 0,
   sleepRaw: 0,
   squint: 0,
@@ -46,9 +64,21 @@ const S = {
   skinIndex: 1,
   showKeyboard: true,
   privacy: false,
+  sfxEnabled: false,
+  peekSide: null,     // null | "left" | "right"
+  peekPopped: false,
+  prePeekPos: null,
+  customTheme: null,
   locked: false,
   aiEnabled: true,
   aiStatuses: [],
+  aiCelebrateAt: 0,
+  aiCelebrateUntil: -1e9,
+  aiWaitSince: -1e9,
+  passwordShield: false,
+  mcpWaveUntil: -1e9,
+  mcpGrumpyUntil: -1e9,
+  mcpAiMap: new Map(),
   appVersion: "1.2.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
@@ -213,20 +243,36 @@ function keyBiasOf(label) {
 }
 
 function pressKey(label, x) {
+  if (S.passwordShield) return;
   if (!label) {
     // 未识别的键也给一点反应
     S.bobV -= 34;
     S.lastInput = performance.now();
+    wakeFrame();
     return;
   }
   if (S.pressed.has(label)) return;
   S.pressed.add(label);
+  stats.recordKey();
+  wakeFrame();
   const livePress = live && SKIN().live3d ? live.press(label) : null;
-  if (livePress?.side) scheduleKeyBadge(label, livePress.side, livePress.delay, livePress.point);
+  const onStrike = !!livePress?.strike;
+  if (!onStrike && S.sfxEnabled && !S.privacy) sfx.playKey(label);
+  if (livePress?.side && !onStrike) scheduleKeyBadge(label, livePress.side, livePress.delay, livePress.point);
   const t = performance.now();
   S.lastInput = t;
   S.lastKeyAt = t;
   if (S.sleep > 0.4) S.wakeAt = t;   // 睡醒抖一下
+
+  if (onStrike) {
+    if (t - S.lastPuffAt > 420) {
+      S.lastPuffAt = t;
+      spawnPuffs(2);
+    }
+    S.bobV -= 18;
+    setTimeout(() => S.pressed.delete(label), 110);
+    return;
+  }
 
   // 打字律动：记录节奏、给摇摆/晃动弹簧一脚
   S.recentKeys.push(t);
@@ -298,6 +344,13 @@ listen("pet-pointer", (e) => {
   }
 });
 
+// 浏览器预览/窗口内直接移动鼠标时也刷新窗口本地指针坐标，确保头部实时跟随
+window.addEventListener("mousemove", (e) => {
+  if (dragging) return;
+  S.ptrLocal = { x: e.clientX, y: e.clientY };
+  S.ptrAt = performance.now();
+});
+
 listen("pet-command", (e) => {
   const cmd = e.payload;
   if (cmd.startsWith("skin:")) {
@@ -309,6 +362,16 @@ listen("pet-command", (e) => {
     if (S.privacy) hideKeyBadge();
     renderAiBar();
     renderAiMenuList();
+  } else if (cmd === "toggle:sfx") {
+    setSfxEnabled(!S.sfxEnabled);
+  } else if (cmd === "toggle:peek") {
+    togglePeekMode();
+  } else if (cmd === "action:vibe-card") {
+    generateVibeCard();
+  } else if (cmd === "action:quota-widget") {
+    if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
+  } else if (cmd === "action:widget-guide") {
+    if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (cmd === "toggle:lock") {
@@ -318,6 +381,10 @@ listen("pet-command", (e) => {
     applyScale(parseFloat(cmd.slice(6)));
   } else if (cmd === "action:recenter") {
     recenter();
+  } else if (cmd === "action:obs-copy") {
+    copyObsUrl();
+  } else if (cmd === "action:mcp-copy") {
+    copyMcpConfig();
   } else if (cmd === "action:perms") {
     checkPermission(true).finally(() => {
       updateMenuState();
@@ -334,6 +401,14 @@ listen("pet-command", (e) => {
 
 listen("ai-status", (e) => {
   applyAiStatuses(Array.isArray(e.payload) ? e.payload : []);
+});
+
+listen("pet-privacy-shield", (e) => {
+  setPasswordShield(!!e.payload?.active);
+});
+
+listen("pet-mcp", (e) => {
+  handleMcpPayload(e.payload);
 });
 
 listen("update-progress", (e) => {
@@ -413,7 +488,10 @@ function petHead(side) {
   S.petUntil = t + 1400;
   S.lastInput = t;
   S.squint = Math.min(1, S.squint + 0.6);
+  stats.recordPet();
+  if (S.sfxEnabled && !S.passwordShield && !S.privacy) sfx.playPet();
   spawnHearts(3);
+  wakeFrame();
 }
 
 function beginDrag() {
@@ -460,6 +538,9 @@ function endPress() {
   clearTimeout(holdTimer);
   const wasDragging = dragging;
   const now = performance.now();
+  if (S.peekSide && !dragging && downAt && now - pressStarted < LONG_PRESS) {
+    setPeekMode(null);
+  }
   if (S.pokeArmed && !dragging && downAt && now - pressStarted < LONG_PRESS && liveOn()) {
     const hit = S.clickHit || { part: "body", side: 0 };
     const combo = now - (S.lastClickAt || -1e9) < 1100 && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
@@ -497,8 +578,21 @@ function endPress() {
     dragFrame = 0;
   }
   if (wasDragging) {
-    refreshWinPos();
-    if (T) invoke("sync_geometry");
+    refreshWinPos().then(async () => {
+      if (T) invoke("sync_geometry");
+      const area = (await getMonitorArea()) || S.mon;
+      if (area && S.winPos) {
+        const s = S.uiScaleTarget || 1;
+        const winW = BASE_W * s;
+        if (S.winPos.x <= area.x + 18) {
+          setPeekMode("left");
+        } else if (S.winPos.x + winW >= area.x + area.w - 18) {
+          setPeekMode("right");
+        } else if (S.peekSide) {
+          setPeekMode(null);
+        }
+      }
+    });
   }
 }
 
@@ -510,6 +604,7 @@ canvas.addEventListener("mousedown", (e) => {
   }
   if (e.button !== 0) return;
   const t = performance.now();
+  wakeFrame();
   downAt = { x: e.clientX, y: e.clientY };
   S.lastLocal = { x: e.clientX, y: e.clientY };
   pressStarted = t;
@@ -553,6 +648,8 @@ window.addEventListener("mousemove", (e) => {
   S.ptrLocal = { x: e.clientX, y: e.clientY };
   S.lastLocal = { x: e.clientX, y: e.clientY };
   S.ptrAt = performance.now();
+  if (S.peekSide && !S.menuOpen) popPeekTemporarily(1800);
+  wakeFrame();
   if (downAt && e.buttons === 0) {
     endPress();
     return;
@@ -646,6 +743,163 @@ function drawHearts(hearts) {
   }
 }
 
+function spawnPuffs(n = 2) {
+  let cx = PET_CX;
+  let cy = 92;
+  if (liveOn() && live.headPoint) {
+    const p = live.headPoint();
+    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1);
+    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + 4;
+  }
+  for (let i = 0; i < n; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    S.puffs.push({
+      x: cx + side * (28 + Math.random() * 14),
+      y: cy + Math.random() * 10,
+      vx: side * (22 + Math.random() * 14),
+      vy: -24 - Math.random() * 14,
+      r: 5.5 + Math.random() * 2.8,
+      t: 0,
+    });
+  }
+  if (S.puffs.length > 16) S.puffs.splice(0, S.puffs.length - 16);
+}
+
+function drawPuffs(puffs) {
+  for (const pf of puffs) {
+    const a = Math.sin(Math.min(1, pf.t * 4) * Math.PI * 0.5) * Math.pow(Math.max(0, 1 - pf.t), 0.72);
+    if (a <= 0.01) continue;
+    const rad = pf.r * (0.88 + pf.t * 0.85);
+    ctx.save();
+    ctx.globalAlpha = a * 0.96;
+    ctx.translate(pf.x, pf.y);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.98)";
+    ctx.strokeStyle = "rgba(255, 128, 110, 0.65)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, rad, 0, Math.PI * 2);
+    ctx.arc(-rad * 0.54, rad * 0.16, rad * 0.7, 0, Math.PI * 2);
+    ctx.arc(rad * 0.54, rad * 0.14, rad * 0.66, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawAngerMark(mood) {
+  const amt = Math.max(mood.strike, Math.max(0, (mood.grumpy - 0.55) / 0.45) * 0.78);
+  if (amt <= 0.04) return;
+  let cx = PET_CX + 56;
+  let cy = 96;
+  if (liveOn() && live.headPoint) {
+    const p = live.headPoint();
+    const isSnow = live.id === "snow";
+    const isDoll = live.id === "doll";
+    const dx = isSnow ? 52 : isDoll ? 56 : 48;
+    const dy = isSnow ? 14 : isDoll ? 12 : 14;
+    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
+    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
+  }
+  const pulse = 1 + Math.sin(S.t * 11) * 0.09 * amt;
+  const sc = (0.9 + amt * 0.34) * pulse;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, amt * 1.2);
+  ctx.translate(cx, cy);
+  ctx.scale(sc, sc);
+  ctx.rotate(mood.dir >= 0 ? 0.18 : -0.18);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const pass of [
+    { stroke: "rgba(255, 255, 255, 0.9)", width: 5.6 },
+    { stroke: "#ff4757", width: 3.3 },
+  ]) {
+    ctx.strokeStyle = pass.stroke;
+    ctx.lineWidth = pass.width;
+    for (let i = 0; i < 4; i++) {
+      ctx.save();
+      ctx.rotate((i * Math.PI) / 2);
+      ctx.beginPath();
+      ctx.moveTo(4, -9.5);
+      ctx.quadraticCurveTo(4.5, -4.5, 9.5, -4);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function getHeadStageAnchor(dx = 46, dy = 10) {
+  let cx = PET_CX + dx;
+  let cy = 96 + dy;
+  if (liveOn() && live.headPoint) {
+    const p = live.headPoint();
+    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + dx;
+    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
+  }
+  return { cx, cy };
+}
+
+function drawAiWaitMark() {
+  const isSnow = live?.id === "snow";
+  const isDoll = live?.id === "doll";
+  const { cx, cy } = getHeadStageAnchor(isSnow ? 52 : isDoll ? 54 : 46, isSnow ? 14 : 10);
+  const bob = Math.sin(S.t * 6.5) * 3.5;
+  const pulse = 1 + Math.sin(S.t * 7.5) * 0.08;
+  ctx.save();
+  ctx.translate(cx, cy + bob);
+  ctx.scale(pulse, pulse);
+  ctx.rotate(0.14);
+  ctx.beginPath();
+  ctx.arc(0, 0, 12, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 9.6, 0, Math.PI * 2);
+  ctx.fillStyle = "#f59e0b";
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.roundRect(-1.8, -5.6, 3.6, 7.0, 1.8);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 4.1, 1.85, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawShieldMark() {
+  const isSnow = live?.id === "snow";
+  const isDoll = live?.id === "doll";
+  const { cx, cy } = getHeadStageAnchor(isSnow ? 50 : isDoll ? 52 : 44, isSnow ? 14 : 10);
+  const bob = Math.sin(S.t * 4.2) * 2.2;
+  ctx.save();
+  ctx.translate(cx, cy + bob);
+  // Crisp sky-blue padlock badge with white outline halo
+  ctx.beginPath();
+  ctx.arc(0, 0, 12.5, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, 10.2, 0, Math.PI * 2);
+  ctx.fillStyle = "#3b82f6";
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.9;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.arc(0, -2.0, 3.1, Math.PI, 0, false);
+  ctx.stroke();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.roundRect(-4.6, -1.3, 9.2, 7.0, 2.0);
+  ctx.fill();
+  ctx.fillStyle = "#2563eb";
+  ctx.beginPath();
+  ctx.arc(0, 2.1, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 /* 窗口在屏幕上的位置（逻辑像素），把全局光标换算成窗口内坐标 */
 async function refreshWinPos() {
   if (!T?.window?.getCurrentWindow) return;
@@ -659,7 +913,9 @@ async function refreshWinPos() {
 
 function syncHitShape() {
   if (!T) return;
-  const rects = [...(live?.hit?.rects ?? [])];
+  const rects = S.peekSide && !S.peekPopped
+    ? [S.peekSide === "left" ? [0, 40, 225, 470] : [335, 40, 560, 470]]
+    : [...(live?.hit?.rects ?? [])];
   const pushElRect = (el) => {
     const r = el.getBoundingClientRect();
     const ui = S.uiScale || 1;
@@ -675,10 +931,11 @@ function syncHitShape() {
     }
   };
   if (aiBar && !aiBar.hidden && aiPillMap.size > 0) pushElRect(aiBar);
+  if (petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show")) pushElRect(petBubbleEl);
   if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) pushElRect(updateToastEl);
   invoke("set_hit_shape", {
     live: liveOn(),
-    ellipses: live?.hit?.ellipses ?? [],
+    ellipses: S.peekSide && !S.peekPopped ? [] : (live?.hit?.ellipses ?? []),
     rects,
   }).catch((err) => console.warn("set_hit_shape failed", err));
 }
@@ -689,6 +946,60 @@ const aiPillMap = new Map();
 const AI_PILL_ENTER_MS = 340;
 const AI_PILL_LEAVE_MS = 430;
 let aiBarHovered = false;
+
+const AI_WAIT_RE = /待确认|等你确认|等待交互|待审批|需确认|等待确认|等待批准|confirm|approv|permission|waiting/i;
+function isAiWaitingDetail(detail) {
+  return typeof detail === "string" && AI_WAIT_RE.test(detail);
+}
+
+function spawnAiHeadStars(n = 6) {
+  if (liveOn() && live.headPoint) {
+    const p = live.headPoint();
+    spawnStars(p.x, p.y - 6, n);
+  } else {
+    const cx = (S.offX || 0) + PET_CX * (S.uiScale || 1);
+    const cy = (S.offY || 0) + 104 * (S.uiScale || 1);
+    spawnStars(cx, cy, n);
+  }
+}
+
+function getAiPerf(now = performance.now()) {
+  if (!S.aiEnabled) {
+    return {
+      workingCount: 0,
+      waitingCount: 0,
+      attentionCount: 0,
+      waiting: false,
+      celebrating: false,
+      celebrateAt: 0,
+    };
+  }
+  let workingCount = 0;
+  let waitingCount = 0;
+  let attentionCount = 0;
+  for (const s of S.aiStatuses) {
+    if (s.state === "working") workingCount++;
+    else if (s.state === "attention") {
+      attentionCount++;
+      if (isAiWaitingDetail(s.detail)) waitingCount++;
+    }
+  }
+  const strikeAmt = live?.moodState?.()?.strike ?? 0;
+  const userTyping = now - S.lastKeyAt < 2200;
+  const userMousing = now - S.lastMouseMove < 2200 || S.mouseLeft || S.mouseRight;
+  const petting = now < (S.petUntil || 0);
+  const interactiveBusy = dragging || !!downAt || petting || !!S.grabbed;
+  const celebrating = now < (S.aiCelebrateUntil || 0) && !dragging && !S.grabbed && strikeAmt < 0.25;
+  const waiting = waitingCount > 0 && !celebrating && !interactiveBusy && !userTyping && !userMousing && strikeAmt < 0.25;
+  return {
+    workingCount,
+    waitingCount,
+    attentionCount,
+    waiting,
+    celebrating,
+    celebrateAt: S.aiCelebrateAt || 0,
+  };
+}
 
 if (aiBar) {
   aiBar.addEventListener("mouseenter", () => {
@@ -719,9 +1030,221 @@ function startPillLeave(id, entry) {
   }, AI_PILL_LEAVE_MS);
 }
 
+let petBubbleTimer = 0;
+let petBubbleHideTimer = 0;
+
+if (petBubbleEl) {
+  petBubbleEl.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    hidePetBubble();
+  });
+}
+
+function hidePetBubble() {
+  clearTimeout(petBubbleTimer);
+  clearTimeout(petBubbleHideTimer);
+  if (!petBubbleEl || petBubbleEl.hidden) return;
+  petBubbleEl.classList.remove("show");
+  syncHitShape();
+  petBubbleHideTimer = setTimeout(() => {
+    if (!petBubbleEl.classList.contains("show")) petBubbleEl.hidden = true;
+  }, 240);
+}
+
+function positionPetBubble() {
+  if (!petBubbleEl || petBubbleEl.hidden || !petBubbleEl.classList.contains("show")) return;
+  let x = (S.offX || 0) + PET_CX * (S.uiScale || 1);
+  let y = (S.offY || 0) + 102 * (S.uiScale || 1);
+  if (liveOn() && live.headPoint) {
+    const hp = live.headPoint();
+    x = hp.x;
+    y = hp.y - 16;
+  }
+  const w = petBubbleEl.offsetWidth || 160;
+  const h = petBubbleEl.offsetHeight || 34;
+  const minTop = aiBar && !aiBar.hidden ? (aiBar.getBoundingClientRect().bottom || 38) + 8 : 8;
+  const left = clampNum(x, w * 0.5 + 10, (window.innerWidth || BASE_W) - w * 0.5 - 10);
+  const top = clampNum(y - h - 18, minTop, Math.max(minTop, (window.innerHeight || BASE_H) - h - 36));
+  petBubbleEl.style.left = `${left}px`;
+  petBubbleEl.style.top = `${top}px`;
+}
+
+function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 5200 } = {}) {
+  if (!petBubbleEl || !text || S.passwordShield) return;
+  clearTimeout(petBubbleTimer);
+  clearTimeout(petBubbleHideTimer);
+  const displayText = S.privacy ? "收到一条新消息" : text;
+  const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
+  petBubbleEl.className = `pet-bubble ${validTone}`;
+  const nodes = [];
+  if (sender && !S.privacy) {
+    const badge = document.createElement("span");
+    badge.className = "pb-sender";
+    badge.textContent = sender;
+    nodes.push(badge);
+  }
+  const msg = document.createElement("span");
+  msg.className = "pb-text";
+  msg.textContent = displayText;
+  nodes.push(msg);
+  petBubbleEl.replaceChildren(...nodes);
+  const wasHidden = petBubbleEl.hidden;
+  petBubbleEl.hidden = false;
+  if (wasHidden) void petBubbleEl.offsetWidth;
+  petBubbleEl.classList.add("show");
+  positionPetBubble();
+  requestAnimationFrame(() => syncHitShape());
+  if (durationMs > 0) {
+    petBubbleTimer = setTimeout(hidePetBubble, durationMs);
+  }
+  wakeFrame();
+}
+
+function setPasswordShield(active) {
+  const next = !!active;
+  if (S.passwordShield === next) return;
+  S.passwordShield = next;
+  if (next) {
+    hideKeyBadge();
+    hidePetBubble();
+    for (const label of S.pressed) {
+      if (live && SKIN().live3d) live.release(label);
+    }
+    S.pressed.clear();
+  }
+  wakeFrame();
+}
+
+async function copyTextSafe(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0;pointer-events:none;";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function copyObsUrl() {
+  const url = T ? await invoke("get_obs_url").catch(() => "http://127.0.0.1:27520/obs") : "http://127.0.0.1:27520/obs";
+  const ok = await copyTextSafe(url);
+  showUpdateToast({
+    kind: ok ? "latest" : "error",
+    text: ok ? `已复制 OBS 透明源：${url}` : `OBS 地址：${url}`,
+    autoHideMs: 3600,
+  });
+}
+
+async function copyMcpConfig() {
+  const fallback = JSON.stringify(
+    {
+      mcpServers: {
+        vibepaw: {
+          command: "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+          args: ["--mcp"],
+        },
+      },
+    },
+    null,
+    2,
+  );
+  const cfg = T ? await invoke("get_mcp_config").catch(() => fallback) : fallback;
+  const ok = await copyTextSafe(cfg);
+  showUpdateToast({
+    kind: ok ? "latest" : "error",
+    text: ok ? "已复制 MCP 配置 JSON（可粘贴到 Claude/Cursor）" : "复制 MCP 配置失败",
+    autoHideMs: 3600,
+  });
+}
+
+function handleMcpPayload(p) {
+  if (!p || typeof p !== "object") return;
+  const action = p.action;
+  if (action === "say") {
+    showPetBubble(p);
+    return;
+  }
+  if (action === "set_privacy") {
+    S.privacy = !!p.enabled;
+    if (S.privacy) hideKeyBadge();
+    renderAiBar();
+    renderAiMenuList();
+    updateMenuState();
+    return;
+  }
+  if (action === "ai_progress") {
+    if (p.entry && p.id) S.mcpAiMap.set(p.id, p.entry);
+    else if (p.id) S.mcpAiMap.delete(p.id);
+    applyAiStatuses(Array.isArray(p.statuses) ? p.statuses : S.aiStatuses);
+    if (p.say) {
+      showPetBubble({
+        text: p.say,
+        sender: p.name || p.id || "AI",
+        tone: p.entry?.state === "working" ? "info" : p.entry?.detail?.includes("待确认") ? "warn" : "success",
+      });
+    }
+    return;
+  }
+  if (action === "react") {
+    const now = performance.now();
+    const r = p.reaction;
+    if (r === "celebrate") {
+      S.aiCelebrateAt = now;
+      S.aiCelebrateUntil = now + 1500;
+      if (S.hearts.length < 10) spawnHearts(3);
+      spawnAiHeadStars(8);
+    } else if (r === "wave") {
+      S.mcpWaveUntil = now + 1800;
+      spawnAiHeadStars(3);
+    } else if (r === "happy" || r === "pet") {
+      petHead(1);
+    } else if (r === "grumpy") {
+      S.mcpGrumpyUntil = now + 2200;
+      spawnPuffs(3);
+    } else if (r === "jump") {
+      live?.poke?.("body", 0, 1);
+      spawnAiHeadStars(4);
+    } else if (r === "spin") {
+      live?.poke?.("body", 0, 2);
+      spawnAiHeadStars(6);
+      spawnHearts(3);
+    } else if (r === "ear_twitch") {
+      live?.poke?.("ear", 1, 1);
+      spawnAiHeadStars(3);
+    } else if (r === "tail_flick") {
+      live?.poke?.("tail", 1, 1);
+      spawnAiHeadStars(3);
+    }
+    if (p.message) {
+      showPetBubble({
+        text: p.message,
+        sender: p.sender || "",
+        tone: r === "celebrate" ? "cheer" : r === "grumpy" ? "warn" : "info",
+      });
+    }
+    wakeFrame();
+  }
+}
+
 function triggerLocalDismiss(id) {
   const entry = aiPillMap.get(id);
   if (entry) startPillLeave(id, entry);
+  S.mcpAiMap.delete(id);
+  S.aiStatuses = S.aiStatuses.map((s) => (s.id === id ? { ...s, state: "idle", detail: "" } : s));
+  prevAiStates.set(id, "idle");
+  renderAiMenuList();
+  wakeFrame();
   if (T) invoke("dismiss_ai_tool", { id }).catch(() => {});
 }
 
@@ -734,19 +1257,59 @@ function setAiMonitorEnabled(next) {
   scheduleTraySync();
 }
 
-function applyAiStatuses(list) {
-  // 新进入 attention 状态时在宠物头顶轻冒 2 颗提示星/心（不惊扰睡眠动画）
-  let newlyAttention = false;
-  for (const s of list) {
-    const prev = prevAiStates.get(s.id);
-    if (s.state === "attention" && prev !== "attention") newlyAttention = true;
-    prevAiStates.set(s.id, s.state);
+function applyAiStatuses(rawList) {
+  let list = Array.isArray(rawList) ? rawList.slice() : [];
+  if (S.mcpAiMap.size) {
+    const idxById = new Map(list.map((s, idx) => [s.id, idx]));
+    for (const [id, entry] of S.mcpAiMap.entries()) {
+      const idx = idxById.get(id);
+      if (idx != null) list[idx] = entry;
+      else list.push(entry);
+    }
   }
-  if (newlyAttention && S.aiEnabled && S.hearts.length < 6) {
-    spawnHearts(2);
+  let newlyDone = false;
+  let newlyWaiting = false;
+  const doneTools = [];
+  const seenIds = new Set();
+
+  for (const s of list) {
+    seenIds.add(s.id);
+    const prev = prevAiStates.get(s.id);
+    const nextKey =
+      s.state === "attention" ? (isAiWaitingDetail(s.detail) ? "waiting" : "done") : s.state;
+    if (nextKey === "done" && prev !== "done") {
+      newlyDone = true;
+      doneTools.push(s.name || s.id);
+    } else if (nextKey === "waiting" && prev !== "waiting") {
+      newlyWaiting = true;
+    }
+    prevAiStates.set(s.id, nextKey);
+  }
+  for (const id of [...prevAiStates.keys()]) {
+    if (!seenIds.has(id)) prevAiStates.set(id, "idle");
   }
 
   S.aiStatuses = list;
+  if (!S.aiEnabled) {
+    S.aiCelebrateUntil = -1e9;
+  } else if (newlyDone) {
+    const now = performance.now();
+    S.aiCelebrateAt = now;
+    S.aiCelebrateUntil = now + 1500;
+    stats.recordAiDone(doneTools[0] || "AI");
+    if (S.sfxEnabled && !S.passwordShield) sfx.playAiDone();
+    if (S.peekSide) popPeekTemporarily(3200);
+    if (S.hearts.length < 10) spawnHearts(3);
+    spawnAiHeadStars(8);
+    wakeFrame();
+  } else if (newlyWaiting) {
+    S.aiWaitSince = performance.now();
+    if (S.sfxEnabled && !S.passwordShield) sfx.playAiWait();
+    if (S.peekSide) popPeekTemporarily(3200);
+    spawnAiHeadStars(4);
+    wakeFrame();
+  }
+
   renderAiBar();
   renderAiMenuList();
   syncHitShape();
@@ -1149,6 +1712,247 @@ window.__VIBEPAW_PERF = () => ({
   live: live?.stats?.() || null,
 });
 
+/* ---------------- 治愈音效 / 贴边躲猫猫 / 战报卡片 / 主题热加载 ---------------- */
+function setSfxEnabled(next) {
+  S.sfxEnabled = !!next;
+  sfx.setEnabled(S.sfxEnabled);
+  localStorage.setItem("vibepaw.sfx", S.sfxEnabled ? "1" : "0");
+  updateMenuState();
+}
+
+let peekPopTimer = 0;
+function updatePeekBodyClasses() {
+  document.body.classList.toggle("peeking", !!S.peekSide);
+  document.body.classList.toggle("peeking-left", S.peekSide === "left");
+  document.body.classList.toggle("peeking-right", S.peekSide === "right");
+  document.body.classList.toggle("peek-popped", !!S.peekSide && (S.peekPopped || S.menuOpen));
+}
+
+function setPeekPopped(popped) {
+  const next = !!popped && !!S.peekSide;
+  if (S.peekPopped === next) return;
+  S.peekPopped = next;
+  updatePeekBodyClasses();
+  syncHitShape();
+  wakeFrame();
+}
+
+function popPeekTemporarily(ms = 2200) {
+  if (!S.peekSide) return;
+  clearTimeout(peekPopTimer);
+  setPeekPopped(true);
+  peekPopTimer = setTimeout(() => {
+    peekPopTimer = 0;
+    if (!S.menuOpen) setPeekPopped(false);
+  }, ms);
+}
+
+async function setPeekMode(side) {
+  const next = side === "left" || side === "right" ? side : null;
+  clearTimeout(peekPopTimer);
+  peekPopTimer = 0;
+  if (next === S.peekSide) {
+    if (next && S.peekPopped) setPeekPopped(false);
+    return;
+  }
+
+  const area = T ? ((await getMonitorArea()) || S.mon) : null;
+  const s = S.uiScaleTarget || 1;
+  if (next) {
+    if (!S.peekSide && S.winPos) S.prePeekPos = { ...S.winPos };
+    S.peekSide = next;
+    S.peekPopped = false;
+    if (T && area) {
+      const x = next === "left" ? area.x : area.x + area.w - BASE_W * s;
+      const y = S.winPos ? clampNum(S.winPos.y, area.y + 8, area.y + area.h - BASE_H * s - 8) : area.y + Math.max(8, area.h - BASE_H * s - 28);
+      await invoke("move_window", { x, y }).catch(() => {});
+      await refreshWinPos();
+    }
+  } else {
+    S.peekSide = null;
+    S.peekPopped = false;
+    if (T && area) {
+      const restore = S.prePeekPos;
+      S.prePeekPos = null;
+      const x = restore
+        ? clampNum(restore.x, area.x + 28, Math.max(area.x + 28, area.x + area.w - BASE_W * s - 24))
+        : area.x + Math.max(8, area.w - BASE_W * s - 24);
+      const y = restore ? restore.y : area.y + Math.max(8, area.h - BASE_H * s - 8);
+      await invoke("move_window", { x, y }).catch(() => {});
+      await refreshWinPos();
+    }
+  }
+  updatePeekBodyClasses();
+  if (T) invoke("sync_geometry").catch(() => {});
+  syncHitShape();
+  updateMenuState();
+  wakeFrame();
+}
+
+function togglePeekMode() {
+  if (S.peekSide) {
+    setPeekMode(null);
+    return;
+  }
+  const midX = S.mon ? S.mon.x + S.mon.w * 0.5 : 800;
+  const side = S.winPos && S.winPos.x + (BASE_W * (S.uiScaleTarget || 1)) * 0.5 < midX ? "left" : "right";
+  setPeekMode(side);
+}
+
+async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpecified = false } = {}) {
+  const norm = normalizeTheme(raw);
+  S.customTheme = norm;
+  if (persist) {
+    if (norm) localStorage.setItem("vibepaw.theme", JSON.stringify(norm));
+    else localStorage.removeItem("vibepaw.theme");
+  }
+  if (switchIfSpecified && norm?.skin && norm.skin !== SKIN().id) {
+    await switchSkin(norm.skin);
+  } else if (live?.setTheme) {
+    live.setTheme(norm);
+  }
+  updateMenuState();
+  wakeFrame();
+  if (toast) {
+    showUpdateToast({
+      kind: "latest",
+      text: norm ? `已加载主题：${norm.name}` : "已恢复原版默认主题",
+      autoHideMs: 3200,
+    });
+  }
+}
+
+async function loadThemeFromFile(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const norm = normalizeTheme(parsed);
+    if (!norm) {
+      await applyCustomTheme(null, { persist: true, toast: true });
+      return;
+    }
+    await applyCustomTheme(norm, { persist: true, toast: true, switchIfSpecified: true });
+  } catch {
+    showUpdateToast({
+      kind: "error",
+      text: "主题文件解析失败，请确认是有效的 .vibepaw.json",
+      autoHideMs: 3400,
+    });
+  }
+}
+
+if (themeFileInput) {
+  themeFileInput.addEventListener("change", () => {
+    const file = themeFileInput.files?.[0];
+    themeFileInput.value = "";
+    if (file) loadThemeFromFile(file);
+  });
+}
+
+let dragFileDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  if (e.dataTransfer?.types?.includes("Files")) {
+    dragFileDepth++;
+    if (dropHintEl) dropHintEl.hidden = false;
+  }
+});
+window.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types?.includes("Files")) {
+    e.preventDefault();
+  }
+});
+window.addEventListener("dragleave", () => {
+  dragFileDepth = Math.max(0, dragFileDepth - 1);
+  if (dragFileDepth === 0 && dropHintEl) dropHintEl.hidden = true;
+});
+window.addEventListener("drop", (e) => {
+  dragFileDepth = 0;
+  if (dropHintEl) dropHintEl.hidden = true;
+  const file = e.dataTransfer?.files?.[0];
+  if (file && /\.(json|vibepaw)$/i.test(file.name)) {
+    e.preventDefault();
+    loadThemeFromFile(file);
+  }
+});
+
+async function generateVibeCard(mockAiUsage = null) {
+  if (S.menuOpen) closeMenu();
+  const snap = stats.getSnapshot();
+  const nowDate = new Date();
+  const sinceMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const aiUsage =
+    mockAiUsage ||
+    (T ? await invoke("get_daily_ai_usage", { sinceMs }).catch(() => null) : null);
+
+  // 确保 WebGL canvas 在同一同步帧内拥有有效绘制缓冲
+  render();
+  const dataUrl = renderVibeCardDataUrl({
+    stats: snap,
+    aiUsage,
+    skin: SKIN(),
+    petCanvas: canvas3d && !canvas3d.hidden ? canvas3d : canvas,
+    themeName: S.customTheme?.name || "",
+    appVersion: S.appVersion,
+  });
+  const filename = `VibePaw-Report-${snap.date}.png`;
+  const tokText = aiUsage?.total_tokens ? `${formatTokens(aiUsage.total_tokens)} Token · ` : "";
+  const summary = `${snap.date} · ${tokText}${snap.keys.toLocaleString()} 键 · 峰值 ${snap.peakKpm} KPM`;
+
+  if (T) {
+    try {
+      await invoke("open_vibe_card_window", {
+        data: dataUrl,
+        filename,
+        date: snap.date,
+        summary,
+      });
+      return { ok: true, filename, dataUrl, aiUsage };
+    } catch (err) {
+      console.warn("open_vibe_card_window failed", err);
+    }
+  }
+  return { ok: true, filename, dataUrl, aiUsage };
+}
+
+window.__VIBEPAW_AI_DEBUG = {
+  set: (list) => {
+    S.mcpAiMap.clear();
+    applyAiStatuses(Array.isArray(list) ? list : []);
+  },
+  dismiss: (id) => triggerLocalDismiss(id),
+  switchSkin: (id) => switchSkin(id),
+  pressKey: (label) => pressKey(label),
+  setShield: (active) => setPasswordShield(active),
+  setPeek: (side) => setPeekMode(side),
+  setSfx: (on) => setSfxEnabled(on),
+  setTheme: (raw) => applyCustomTheme(raw, { persist: false, toast: false }),
+  petHead: (side = 1) => petHead(side),
+  stats: () => stats.getSnapshot(),
+  exportVibeCard: (mockAiUsage = null) => generateVibeCard(mockAiUsage),
+  openMenu: (x = 180, y = 40) => openMenu(x, y),
+  closeMenu: () => closeMenu(),
+  bubble: (opts) => showPetBubble(opts),
+  react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
+  state: () => {
+    const now = performance.now();
+    return {
+      skin: SKIN().id,
+      ai: getAiPerf(now),
+      shield: !!S.passwordShield,
+      peekSide: S.peekSide,
+      sfxEnabled: S.sfxEnabled,
+      themeName: S.customTheme?.name || null,
+      bubbleVisible: !!(petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show")),
+      keyBadgeVisible: !!(keyBadge && keyBadge.classList.contains("show")),
+      sleep: +S.sleep.toFixed(3),
+      hearts: S.hearts.length,
+      stars: S.stars.length,
+      mood: live?.moodState?.() || null,
+    };
+  },
+};
+
 /* 3D 皮肤：旧实例先释放，再换一个新 canvas，保证拿到干净的 WebGL 上下文 */
 function mountLive(id) {
   try {
@@ -1163,9 +1967,11 @@ function mountLive(id) {
   canvas3d = fresh;
   canvas3d.dataset.design = id || "";
   if (aiBar) aiBar.dataset.design = id || "";
+  if (keyBadge) keyBadge.dataset.design = id || "";
   if (id) {
     try {
       live = createLiveCat(canvas3d, id);
+      if (live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
     } catch (err) {
       console.error("live3d create failed", id, err);
     }
@@ -1187,9 +1993,14 @@ async function switchSkin(id) {
   if (skin.live3d !== live?.id) mountLive(skin.live3d);
   hideKeyBadge();
   S.pressed.clear();
+  S.hearts.length = 0;
+  S.stars.length = 0;
+  S.puffs.length = 0;
+  S.wasStriking = false;
   localStorage.setItem("vibepaw.skin", id);
   syncHitShape();
   updateMenuState();
+  wakeFrame();
 }
 
 const RECOMMEND_SCALES = [0.4, 0.5, 0.65, 0.8, 1];
@@ -1240,6 +2051,12 @@ async function applyScale(v, { persist = true } = {}) {
 }
 
 async function recenter() {
+  if (S.peekSide) {
+    S.peekSide = null;
+    S.peekPopped = false;
+    S.prePeekPos = null;
+    updatePeekBodyClasses();
+  }
   if (!T?.window) return;
   const w = T.window.getCurrentWindow();
   const area = await getMonitorArea();
@@ -1278,34 +2095,40 @@ function stepScale(dir) {
   if (next != null) applyScale(next);
 }
 {
-  const kbd = menuEl.querySelector("kbd");
-  if (kbd && !/Mac/i.test(navigator.platform || navigator.userAgent)) kbd.textContent = "Ctrl+Shift+Q";
+  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+  const quitKbd = menuEl.querySelector("[data-quit-kbd]");
+  if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
+  const bossKbd = menuEl.querySelector("[data-boss-kbd]");
+  if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
 }
-function openMenu(x, y) {
+function openMenu(x, y, preserveScroll = false) {
   S.menuAt = { x, y };
   if (!S.menuOpen) invoke("set_menu_open", { open: true });
   S.menuOpen = true;
+  if (S.peekSide) updatePeekBodyClasses();
   updateMenuState();
-  // 窗口缩小后菜单可能比窗口还高：先按原尺寸量一次，再整体缩放到放得下（四周留 6px）
-  menuEl.style.zoom = "1";
-  const mw = menuEl.offsetWidth || 176;
-  const mh = menuEl.offsetHeight || 260;
-  const zoom = Math.max(0.5, Math.min(1, (window.innerWidth - 12) / mw, (window.innerHeight - 12) / mh));
-  menuEl.style.zoom = String(zoom);
-  const w = mw * zoom;
-  const h = mh * zoom;
-  // CSS zoom 下 left/top 也按缩放后的坐标算，所以先换回未缩放的像素
-  const left = Math.max(6, Math.min(x, window.innerWidth - w - 6));
-  const top = Math.max(6, Math.min(y + h > window.innerHeight - 6 ? y - h : y, window.innerHeight - h - 6));
-  menuEl.style.left = left / zoom + "px";
-  menuEl.style.top = top / zoom + "px";
+  // 原生 1:1 渲染 + 自适应滚动条：避免 WKWebView CSS zoom 模糊及小屏底部裁剪
+  menuEl.style.zoom = "";
+  const margin = 6;
+  const maxW = Math.max(160, window.innerWidth - margin * 2);
+  const maxH = Math.max(140, window.innerHeight - margin * 2);
+  const mw = Math.min(Math.ceil(menuEl.offsetWidth || 224), maxW);
+  const mh = Math.min(Math.ceil(menuEl.scrollHeight || 340), maxH);
+  const left = Math.max(margin, Math.min(x, window.innerWidth - mw - margin));
+  const rawTop = y + mh > window.innerHeight - margin ? y - mh : y;
+  const top = Math.max(margin, Math.min(rawTop, window.innerHeight - mh - margin));
+  menuEl.style.left = left + "px";
+  menuEl.style.top = top + "px";
+  if (!preserveScroll) menuEl.scrollTop = 0;
   menuEl.classList.add("open");
 }
 function closeMenu() {
   if (!S.menuOpen) return;
   S.menuOpen = false;
+  S.menuMoreOpen = false;
   invoke("set_menu_open", { open: false });
   menuEl.classList.remove("open");
+  if (S.peekSide) updatePeekBodyClasses();
 }
 window.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("mousedown", (e) => {
@@ -1334,12 +2157,22 @@ function updateMenuState() {
   const up = menuEl.querySelector('[data-act="size-up"]');
   if (down) down.disabled = scale <= SCALE_STEPS[0] + 0.005;
   if (up) up.disabled = scale >= SCALE_STEPS[SCALE_STEPS.length - 1] - 0.005;
-  const map = { keyboard: S.showKeyboard, privacy: S.privacy, ai: S.aiEnabled, lock: S.locked };
+  const map = { keyboard: S.showKeyboard, privacy: S.privacy, sfx: S.sfxEnabled, peek: !!S.peekSide, ai: S.aiEnabled, lock: S.locked };
   menuEl.querySelectorAll("[data-toggle]").forEach((el) => {
     const on = !!map[el.dataset.toggle];
     el.classList.toggle("on", on);
     el.setAttribute("aria-checked", String(on));
   });
+  const themeResetBtn = document.getElementById("menu-theme-reset");
+  const themeLabelEl = document.getElementById("theme-label");
+  const themeKbdEl = document.getElementById("theme-kbd");
+  if (themeResetBtn) themeResetBtn.hidden = !S.customTheme;
+  if (themeLabelEl) themeLabelEl.textContent = S.customTheme ? `主题：${S.customTheme.name}` : "导入主题 (.vibepaw)";
+  if (themeKbdEl) themeKbdEl.textContent = S.customTheme ? "已应用" : "配色";
+  const moreEl = document.getElementById("menu-more");
+  const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
+  if (moreEl) moreEl.hidden = !S.menuMoreOpen;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", String(!!S.menuMoreOpen));
   // AI 计数小徽章
   const aiCountEl = document.getElementById("ai-menu-count");
   if (aiCountEl) {
@@ -1390,11 +2223,19 @@ function scheduleTraySync(delay = 60) {
   clearTimeout(traySyncTimer);
   traySyncTimer = setTimeout(() => {
     traySyncTimer = 0;
+    invoke("sync_bridge_state", {
+      skin: SKIN().id,
+      keyboard: !!S.showKeyboard,
+      privacy: !!S.privacy,
+      theme: S.customTheme,
+    }).catch(() => {});
     invoke("sync_tray_state", {
       skin: SKIN().id,
       scale: S.uiScaleTarget || 1,
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
+      sfx: !!S.sfxEnabled,
+      peeking: !!S.peekSide,
       locked: !!S.locked,
       permission: !!S.permission,
       aiEnabled: !!S.aiEnabled,
@@ -1437,6 +2278,32 @@ menuEl.addEventListener("click", async (e) => {
     if (S.privacy) hideKeyBadge();
     renderAiBar();
     renderAiMenuList();
+  } else if (act === "sfx") {
+    setSfxEnabled(!S.sfxEnabled);
+  } else if (act === "peek") {
+    togglePeekMode();
+  } else if (act === "vibe-card") {
+    await generateVibeCard();
+    return;
+  } else if (act === "quota-widget") {
+    if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
+  } else if (act === "widget-guide") {
+    if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
+  } else if (act === "toggle-more") {
+    S.menuMoreOpen = !S.menuMoreOpen;
+    updateMenuState();
+    openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    if (S.menuMoreOpen) {
+      requestAnimationFrame(() => {
+        const moreEl = document.getElementById("menu-more");
+        moreEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      });
+    }
+    return;
+  } else if (act === "theme-import") {
+    themeFileInput?.click();
+  } else if (act === "theme-reset") {
+    await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (act === "lock") {
@@ -1444,6 +2311,10 @@ menuEl.addEventListener("click", async (e) => {
     invoke("set_lock", { locked: S.locked });
   } else if (act === "perm") {
     checkPermission(true);
+  } else if (act === "obs-copy") {
+    await copyObsUrl();
+  } else if (act === "mcp-copy") {
+    await copyMcpConfig();
   } else if (act === "update") {
     await handleUpdateAction();
     return;
@@ -1464,12 +2335,37 @@ function showPermissionTip() {
 
 /* ---------------- 循环 ---------------- */
 let last = performance.now();
+let frameRaf = 0;
+let frameTimer = 0;
+function scheduleNextFrame(gap, active) {
+  if (frameRaf || frameTimer) return;
+  if (!document.hidden && active && gap <= 18) {
+    frameRaf = requestAnimationFrame(frame);
+    return;
+  }
+  const wait = Math.max(4, Math.floor((gap || 16) - 6));
+  frameTimer = setTimeout(() => {
+    frameTimer = 0;
+    if (!frameRaf) frameRaf = requestAnimationFrame(frame);
+  }, wait);
+}
+function wakeFrame() {
+  if (frameTimer) {
+    clearTimeout(frameTimer);
+    frameTimer = 0;
+  }
+  if (!frameRaf) frameRaf = requestAnimationFrame(frame);
+}
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) last = performance.now();
+  if (!document.hidden) {
+    last = performance.now();
+    wakeFrame();
+  }
 });
 /* 分层限帧 + 隐身暂停：高配机器活跃期封顶 60fps（避免 120/144Hz 白白倍增 GPU 负载），
-   低配机器 40fps；待机 20/15fps；睡着 12/10fps；窗口不可见时暂停 3D 渲染。 */
+   低配机器 40fps；待机 20/15fps；睡着 12/10fps；低帧率时用定时器休眠，免得空转 rAF。 */
 function isFrameActive(now) {
+  const ai = getAiPerf(now);
   return (
     now - S.lastInput < 3000 ||
     now - S.lastMouseMove < 3000 ||
@@ -1479,7 +2375,14 @@ function isFrameActive(now) {
     S.menuOpen ||
     S.hearts.length > 0 ||
     S.stars.length > 0 ||
-    now < (S.petUntil || 0)
+    S.puffs.length > 0 ||
+    (live?.moodState?.()?.strike ?? 0) > 0.08 ||
+    now < (S.petUntil || 0) ||
+    S.passwordShield ||
+    now < (S.mcpWaveUntil || 0) ||
+    now < (S.mcpGrumpyUntil || 0) ||
+    ai.waiting ||
+    ai.celebrating
   );
 }
 function frameInterval(now, active) {
@@ -1492,10 +2395,11 @@ function frameInterval(now, active) {
   return S.sleep > 0.9 ? 1000 / 12 : 1000 / 20;
 }
 function frame(now) {
+  frameRaf = 0;
   const active = isFrameActive(now);
   const gap = frameInterval(now, active);
   if (gap && now - last < gap - 2.5) {
-    requestAnimationFrame(frame);
+    scheduleNextFrame(gap - (now - last), active);
     return;
   }
   const tWorkStart = performance.now();
@@ -1510,9 +2414,13 @@ function frame(now) {
     fit();
   }
 
-  // 睡眠判定（75 秒无键鼠输入）
+  const aiNow = performance.now();
+  const ai = getAiPerf(aiNow);
+
+  // 睡眠判定（75 秒无键鼠输入；AI 等确认 / 庆祝 / 密码护盾 / MCP 反应时不睡着）
   const idle = (now - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
-  S.sleepRaw = idle > 75 ? 1 : 0;
+  const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || aiNow < (S.mcpWaveUntil || 0);
+  S.sleepRaw = idle > 75 && !aiAwake ? 1 : 0;
   S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * 2.2);
 
   // 摸头 / 眯眼回落
@@ -1594,56 +2502,91 @@ function frame(now) {
     }
     S.stars = S.stars.filter((st) => st.t < 1);
   }
+  if (S.puffs.length) {
+    for (const pf of S.puffs) {
+      pf.t += dt * 1.1;
+      pf.x += pf.vx * dt;
+      pf.y += pf.vy * dt;
+      pf.vx *= Math.pow(0.28, dt);
+    }
+    S.puffs = S.puffs.filter((pf) => pf.t < 1);
+  }
 
   if (!document.hidden) {
-    render();
+    render(ai);
     const workMs = performance.now() - tWorkStart;
     updatePerfGovernor(tWorkStart, workMs, active);
   }
-  requestAnimationFrame(frame);
+  scheduleNextFrame(gap, active);
 }
 
 function applyTransform() {
-  const dpr = Math.min(window.devicePixelRatio || 1, perfTier === "low" ? 1.25 : 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX || 0, S.offY || 0);
   ctx.scale(S.uiScale || 1, S.uiScale || 1);
 }
 
 let stageHad2d = false;
-function render() {
+function render(aiArg = null) {
   const skin = SKIN();
+  const now = performance.now();
+  const ai = aiArg || getAiPerf(now);
+  const effectiveAi = now < (S.mcpWaveUntil || 0) ? { ...ai, waiting: true } : ai;
+  const moodDebug =
+    (now < (S.mcpGrumpyUntil || 0) ? "grumpy" : null) || window.__DIMO_MOOD_DEBUG || null;
   if (skin.live3d && live) {
     canvas3d.hidden = false;
     live.frame({
       t: S.t,
-      now: performance.now(),
+      now,
       sleep: S.sleep,
       close: S.close,
       squint: 0,
-      showKeyboard: S.showKeyboard,
+      showKeyboard: S.showKeyboard && (!S.peekSide || S.peekPopped),
       mouseDown: S.mouseLeft || S.mouseRight,
       lastMouse: S.lastMouseMove,
       hop: S.hop || 0,
       sway: S.sway || 0,
-      pointer: S.ptrLocal && performance.now() - (S.ptrAt || -1e9) < 2500 ? S.ptrLocal : null,
-      petting: performance.now() < (S.petUntil || 0),
+      pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? S.ptrLocal : null,
+      petting: now < (S.petUntil || 0),
       petSide: S.petSide || -1,
       grabbed: !!S.grabbed,
+      shield: !!S.passwordShield,
+      moodDebug,
+      ai: effectiveAi,
     });
     // 迪莫站起来、坐下时轮廓会变，命中区域跟着更新
     if ((live.hitVersion ?? 0) !== S.liveHitVersion) {
       S.liveHitVersion = live.hitVersion ?? 0;
       syncHitShape();
     }
-    updateKeyBadge(performance.now());
-    // 仅在需要画爱心/星光粒子或调试文字时触碰 2D canvas，减少每帧双层合成开销
-    if (S.hearts.length || S.stars.length || window.__DBG) {
+    updateKeyBadge(now);
+    positionPetBubble();
+    const mood = live.moodState?.() || { annoy: 0, grumpy: 0, strike: 0, dir: 1 };
+    if (mood.strike > 0.35 && !S.wasStriking) {
+      S.wasStriking = true;
+      S.lastPuffAt = now;
+      stats.recordStrike();
+      if (S.sfxEnabled && !S.passwordShield) sfx.playGrumpy();
+      spawnPuffs(3);
+    } else if (mood.strike < 0.15) {
+      S.wasStriking = false;
+    }
+    const showAnger = mood.grumpy > 0.55 || mood.strike > 0.05;
+    const showShield = !!S.passwordShield;
+    const showAiWait = effectiveAi.waiting && !showAnger && !showShield;
+    // 仅在需要画爱心/星光/气鼓鼓粒子/AI提示/护盾或调试文字时触碰 2D canvas，减少每帧双层合成开销
+    if (S.hearts.length || S.stars.length || S.puffs.length || showAnger || showShield || showAiWait || window.__DBG) {
       stageHad2d = true;
       applyTransform();
       ctx.clearRect(0, 0, BASE_W, BASE_H);
       drawHearts(S.hearts);
       drawStars(S.stars);
+      drawPuffs(S.puffs);
+      if (showAnger) drawAngerMark(mood);
+      if (showShield) drawShieldMark();
+      if (showAiWait) drawAiWaitMark();
       if (window.__DBG) {
         const m = ctx.getTransform();
         ctx.save();
@@ -1668,14 +2611,84 @@ function render() {
     ctx.clearRect(0, 0, BASE_W, BASE_H);
   }
 }
+function startObsEventStream() {
+  if (typeof EventSource === "undefined") return;
+  const es = new EventSource("/events");
+  es.onmessage = async (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg) return;
+    if (msg.type === "snapshot" && msg.payload) {
+      const s = msg.payload;
+      if (s.skin && s.skin !== SKIN().id) await switchSkin(s.skin);
+      if ("theme" in s) await applyCustomTheme(s.theme, { persist: false, toast: false });
+      if (typeof s.showKeyboard === "boolean") S.showKeyboard = s.showKeyboard;
+      if (typeof s.privacy === "boolean") S.privacy = s.privacy;
+      setPasswordShield(!!s.shield);
+      if (Array.isArray(s.aiStatuses)) applyAiStatuses(s.aiStatuses);
+      if (s.lastBubble && s.lastBubble.action === "say") showPetBubble(s.lastBubble);
+      wakeFrame();
+    } else if (msg.type === "input" && msg.payload) {
+      const p = msg.payload;
+      if (p.kind === "keydown") pressKey(p.label);
+      else if (p.kind === "keyup") {
+        S.pressed.delete(p.label);
+        if (live && SKIN().live3d) live.release(p.label);
+      } else if (p.kind === "mousedown") {
+        if (p.button === "left") S.mouseLeft = true;
+        if (p.button === "right") S.mouseRight = true;
+        S.lastInput = performance.now();
+        S.lastMouseMove = performance.now();
+      } else if (p.kind === "mouseup") {
+        if (p.button === "left") S.mouseLeft = false;
+        if (p.button === "right") S.mouseRight = false;
+      }
+    } else if (msg.type === "pointer" && msg.payload) {
+      S.lastMouseMove = performance.now();
+      if (S.mon) {
+        const nx = (msg.payload.x - S.mon.x) / S.mon.w;
+        const ny = (msg.payload.y - S.mon.y) / S.mon.h;
+        S.mouseOffT.x = clampNum((nx - 0.5) * 30, -15, 15);
+        S.mouseOffT.y = clampNum((ny - 0.5) * 18, -9, 9);
+      }
+      wakeFrame();
+    } else if (msg.type === "config") {
+      if (msg.skin && msg.skin !== SKIN().id) await switchSkin(msg.skin);
+      if ("theme" in msg) await applyCustomTheme(msg.theme, { persist: false, toast: false });
+      if (typeof msg.showKeyboard === "boolean") S.showKeyboard = msg.showKeyboard;
+      if (typeof msg.privacy === "boolean") S.privacy = msg.privacy;
+      renderAiBar();
+      wakeFrame();
+    } else if (msg.type === "shield") {
+      setPasswordShield(!!msg.active);
+    } else if (msg.type === "ai") {
+      S.mcpAiMap.clear();
+      applyAiStatuses(Array.isArray(msg.payload) ? msg.payload : []);
+    } else if (msg.type === "mcp") {
+      handleMcpPayload(msg.payload);
+    }
+  };
+}
+
 /* ---------------- 启动 ---------------- */
 window.__DBG = false;
 async function start() {
+  if (isObsMode) {
+    document.body.classList.add("obs-mode");
+  }
   fit();
-  const savedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
+  const rawSavedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
+  const savedSkin = rawSavedSkin === "elk" ? "snow" : rawSavedSkin;
+  if (rawSavedSkin === "elk") localStorage.setItem("vibepaw.skin", "snow");
   const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
   const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
+  S.sfxEnabled = localStorage.getItem("vibepaw.sfx") === "1";
+  sfx.setEnabled(S.sfxEnabled);
+  try {
+    const rawTheme = localStorage.getItem("vibepaw.theme");
+    if (rawTheme) S.customTheme = normalizeTheme(JSON.parse(rawTheme));
+  } catch {}
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
@@ -1714,7 +2727,10 @@ async function start() {
   }
   await checkPermission(false);
   updateMenuState();
-  requestAnimationFrame(frame);
+  if (isObsMode && !T) {
+    startObsEventStream();
+  }
+  wakeFrame();
 }
 
 /** 仅调试：VIBEPAW_SHOT=/path 时连拍 4 帧（rest / 左爪 / 右爪 / 鼠标）到 /path-0..3.png */
