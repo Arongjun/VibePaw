@@ -108,11 +108,11 @@ fn default_vibe_position(app: &AppHandle, w: f64, h: f64, snap: Option<&str>) ->
     let aw = area.size.width as f64 / f;
     let ah = area.size.height as f64 / f;
 
-    let pos = match snap.unwrap_or("top-left") {
-        "top-right" => (ax + (aw - w - 8.0).max(8.0), ay + 8.0),
-        "bottom-left" => (ax + 8.0, ay + (ah - h - 8.0).max(8.0)),
-        "bottom-right" => (ax + (aw - w - 8.0).max(8.0), ay + (ah - h - 8.0).max(8.0)),
-        _ => (ax + 8.0, ay + 8.0),
+    let pos = match snap.unwrap_or("bottom-left") {
+        "top-right" => (ax + (aw - w - 12.0).max(12.0), ay + 12.0),
+        "top-left" => (ax + 12.0, ay + 12.0),
+        "bottom-right" => (ax + (aw - w - 12.0).max(12.0), ay + (ah - h - 18.0).max(12.0)),
+        _ => (ax + 16.0, ay + (ah - h - 24.0).max(16.0)),
     };
     Some(pos)
 }
@@ -178,7 +178,7 @@ pub fn open_vibe_widget_inner(
 
     if let (Some(x), Some(y)) = (prefs.x, prefs.y) {
         builder = builder.position(x, y);
-    } else if let Some((px, py)) = default_vibe_position(app, w, h, Some("top-left")) {
+    } else if let Some((px, py)) = default_vibe_position(app, w, h, Some("bottom-left")) {
         builder = builder.position(px, py);
     }
 
@@ -265,7 +265,17 @@ pub fn open_both_desktop_widgets(app: AppHandle) -> Result<(), String> {
         None,
     );
     crate::ai_quota::open_quota_widget(app.clone(), Some("desktop".to_string()))?;
-    open_vibe_widget_inner(&app, Some(false), Some("top-left"))
+    open_vibe_widget_inner(&app, Some(false), Some("bottom-left"))
+}
+
+#[tauri::command]
+pub fn close_all_desktop_widgets(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("quota-widget") {
+        let _ = win.close();
+    }
+    if let Some(win) = app.get_webview_window("vibe-widget") {
+        let _ = win.close();
+    }
 }
 
 #[cfg(test)]

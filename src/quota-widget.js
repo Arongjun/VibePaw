@@ -772,6 +772,12 @@ if (T?.window?.getCurrentWindow) {
   } catch {}
 }
 
+document.querySelector(".qw-head")?.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button, a, input, select, textarea, label")) return;
+  e.preventDefault();
+  invoke("start_drag").catch(() => {});
+});
+
 setInterval(() => {
   const now = Date.now() + skewMs;
   document.querySelectorAll(".qi-clock-txt").forEach((el) => {

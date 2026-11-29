@@ -873,16 +873,35 @@ pub fn run() {
             let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
 
             let sep3 = PredefinedMenuItem::separator(app)?;
-            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", "⚡ AI 额度小组件（贴桌）", true, None::<&str>)?;
-            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", "📊 今日战况小组件（贴桌）", true, None::<&str>)?;
-            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", "✨ 双小组件同屏（额度 + 战况）", true, None::<&str>)?;
+            #[cfg(target_os = "macos")]
+            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
+                "桌面独立卡片",
+                "⚡ AI 额度卡片（贴桌）",
+                "📊 今日战况卡片（贴桌）",
+                "✨ 双卡片同屏（避开左上角）",
+                "⚙️ 卡片摆放与置顶设置",
+                "✕ 关闭全部桌面卡片",
+            );
+            #[cfg(not(target_os = "macos"))]
+            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
+                "桌面小组件",
+                "⚡ AI 额度小组件（贴桌）",
+                "📊 今日战况小组件（贴桌）",
+                "✨ 双小组件同屏（额度 + 战况）",
+                "⚙️ 小组件摆放与置顶设置",
+                "✕ 关闭全部桌面小组件",
+            );
+            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", w_q_txt, true, None::<&str>)?;
+            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", w_v_txt, true, None::<&str>)?;
+            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", w_b_txt, true, None::<&str>)?;
             let w_sep = PredefinedMenuItem::separator(app)?;
-            let w_guide = MenuItem::with_id(app, "action:widget-guide", "⚙️ 小组件摆放与置顶设置", true, None::<&str>)?;
+            let w_guide = MenuItem::with_id(app, "action:widget-guide", w_g_txt, true, None::<&str>)?;
+            let w_close_all = MenuItem::with_id(app, "action:close-desktop-widgets", w_c_txt, true, None::<&str>)?;
             let widget_menu = Submenu::with_items(
                 app,
-                "桌面小组件",
+                w_sub_title,
                 true,
-                &[&w_quota, &w_vibe, &w_both, &w_sep, &w_guide],
+                &[&w_quota, &w_vibe, &w_both, &w_sep, &w_guide, &w_close_all],
             )?;
 
             let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划", true, None::<&str>)?;
@@ -931,6 +950,10 @@ pub fn run() {
                     }
                     if id == "action:both-widgets-desktop" {
                         let _ = vibe_widget::open_both_desktop_widgets(app.clone());
+                        return;
+                    }
+                    if id == "action:close-desktop-widgets" {
+                        vibe_widget::close_all_desktop_widgets(app.clone());
                         return;
                     }
                     if id == "action:workshop-open" {
@@ -1112,6 +1135,7 @@ pub fn run() {
             vibe_widget::get_vibe_widget_prefs,
             vibe_widget::set_vibe_widget_options,
             vibe_widget::open_both_desktop_widgets,
+            vibe_widget::close_all_desktop_widgets,
             get_app_version,
             get_obs_url,
             get_mcp_config,

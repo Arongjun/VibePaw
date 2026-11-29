@@ -209,6 +209,12 @@ if (T?.window?.getCurrentWindow) {
   } catch {}
 }
 
+document.getElementById("vw-card")?.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || e.target.closest("button, a, input, select, textarea, label, .vw-drawer")) return;
+  e.preventDefault();
+  invoke("start_drag").catch(() => {});
+});
+
 window.addEventListener("storage", (e) => {
   if (e.key && e.key.startsWith(STATS_PREFIX)) renderMetrics();
 });
