@@ -24,27 +24,35 @@
     <div id="custom-pets-bar" class="custom-pets-bar" hidden></div>
 
     <div class="group">
-      <button class="menu-item is-accent" data-act="quota-widget">
+      <button class="menu-item is-accent" data-act="quota-widget" title="打开 AI 额度规划 &amp; 倒计时防浪费卡片">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"/>
         </svg>
         <span class="m-label">AI 额度规划</span>
         <span class="m-hint">防浪费</span>
       </button>
-      <button class="menu-item" data-act="widget-guide">
+      <button class="menu-item" data-act="widget-guide" title="将 AI 额度小组件贴附到桌面壁纸层并设置四角吸附">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="2.5" width="12" height="11" rx="2.2"/>
           <path d="M5.5 6.5h5M5.5 9.5h3"/>
         </svg>
-        <span class="m-label">桌面额度卡片</span>
+        <span class="m-label">AI 额度小组件</span>
         <span class="m-hint">贴桌</span>
       </button>
-      <button class="menu-item" data-act="vibe-card">
+      <button class="menu-item" data-act="vibe-widget" title="开启「今日战况」桌面小组件，实时显示今日敲键与 Token，支持 2×2 / 4×2 样式">
+        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2.5"/>
+          <path d="M5 10.5V8M8 10.5V5.5M11 10.5V7"/>
+        </svg>
+        <span class="m-label">今日战况小组件</span>
+        <span class="m-hint">2×2</span>
+      </button>
+      <button class="menu-item" data-act="vibe-card" title="生成 960×600 高清「今日 Vibe 战报」长图并分享到微信/QQ">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 13V9.5M8 13V4.5M13 13V7"/>
         </svg>
-        <span class="m-label">今日 Vibe 战报</span>
-        <span class="m-hint">分享</span>
+        <span class="m-label">生成今日战报</span>
+        <span class="m-hint">晒图</span>
       </button>
     </div>
 
@@ -115,14 +123,15 @@
         <span class="more-caret" id="more-caret">▾</span>
       </button>
       <div id="menu-more" class="menu-more" hidden>
-        <button data-act="workshop-open"><span>3D 角色创意工坊</span><kbd>DIY</kbd></button>
-        <button data-act="workshop-paste"><span>粘贴工坊链接导入</span><kbd>⌘V</kbd></button>
-        <button data-act="theme-import"><span id="theme-label">导入角色 / 主题文件</span><kbd id="theme-kbd">JSON</kbd></button>
-        <button class="muted" data-act="theme-reset" id="menu-theme-reset" hidden><span>恢复默认主题配色</span></button>
-        <button data-act="obs-copy"><span>复制 OBS 透明源</span><kbd>OBS</kbd></button>
-        <button data-act="mcp-copy"><span>复制 MCP 配置</span><kbd>MCP</kbd></button>
-        <button data-act="update" id="menu-update"><span id="update-label">检查更新…</span><span class="up-badge" id="update-badge" hidden></span></button>
-        <button class="muted" data-act="github"><span>GitHub 主页</span><kbd>↗</kbd></button>
+        <button data-act="both-widgets" title="将 AI 额度 + 今日战况双小组件同步贴附到桌面左上/右上角"><span>双小组件贴桌同屏</span><kbd>2合1</kbd></button>
+        <button data-act="workshop-open" title="在浏览器打开 3D 角色创意工坊，零代码捏宠分享"><span>3D 角色创意工坊</span><kbd>DIY</kbd></button>
+        <button data-act="workshop-paste" title="从剪贴板导入好友发来的工坊链接或 .vibepaw-pet.json"><span>粘贴工坊链接导入</span><kbd>⌘V</kbd></button>
+        <button data-act="theme-import" title="导入本地 .vibepaw.json 主题或 .vibepaw-pet.json 角色文件"><span id="theme-label">导入角色 / 主题文件</span><kbd id="theme-kbd">JSON</kbd></button>
+        <button class="muted" data-act="theme-reset" id="menu-theme-reset" hidden title="恢复为宠物默认主题配色"><span>恢复默认主题配色</span></button>
+        <button data-act="obs-copy" title="复制本地 OBS 零抠像透明浏览器推流地址"><span>复制 OBS 透明源</span><kbd>OBS</kbd></button>
+        <button data-act="mcp-copy" title="复制 Claude Code / Cursor / Codex MCP 接入 JSON 配置"><span>复制 MCP 配置</span><kbd>MCP</kbd></button>
+        <button data-act="update" id="menu-update" title="检查 VibePaw 新版本并支持国内加速升级"><span id="update-label">检查更新</span><span class="up-badge" id="update-badge" hidden></span></button>
+        <button class="muted" data-act="github" title="打开 GitHub 开源仓库 Arongjun/VibePaw"><span>GitHub 主页</span><kbd>↗</kbd></button>
       </div>
       <button class="muted" data-act="quit"><span>退出 VibePaw</span><kbd data-quit-kbd>⇧⌘Q</kbd></button>
     </div>

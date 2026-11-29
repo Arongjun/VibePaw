@@ -59,6 +59,7 @@ function applyState(st) {
           btn.className = "cp-chip-btn";
           btn.dataset.act = "custom-pet";
           btn.dataset.petId = cp.id;
+          btn.title = `切换到工坊角色：${cp.name}`;
           const dot = document.createElement("i");
           dot.className = "cp-dot";
           dot.style.background = cp.color || "#38bdf8";
@@ -134,6 +135,7 @@ function applyState(st) {
           const dt = document.createElement("span");
           dt.className = "ai-detail";
           dt.textContent = s.detail || "";
+          btn.title = s.detail ? `${s.name} · ${s.detail}` : s.name;
           btn.append(dot, nm, dt);
           return btn;
         }),
@@ -166,8 +168,9 @@ function applyState(st) {
     } else if (u?.message) {
       upLabel.textContent = u.message;
     } else {
-      upLabel.textContent = "检查更新…";
+      upLabel.textContent = "检查更新";
     }
+    upBtn.title = upLabel.textContent;
   }
 
   const permEl = menuEl.querySelector("[data-perm]");

@@ -11,6 +11,7 @@ mod keys;
 pub mod mcp;
 mod token_stats;
 mod updater;
+mod vibe_widget;
 
 #[cfg(target_os = "macos")]
 mod input_mac;
@@ -647,9 +648,12 @@ pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus
                 _ => "○ ",
             };
             let suffix = if st.detail.is_empty() {
-                if st.installed { "空闲" } else { "未检测到" }
+                if st.installed { "空闲".to_string() } else { "未检测到".to_string() }
+            } else if st.detail.chars().count() > 18 {
+                let s: String = st.detail.chars().take(17).collect();
+                format!("{s}…")
             } else {
-                st.detail.as_str()
+                st.detail.clone()
             };
             let _ = item.set_text(format!("{dot}{} · {suffix}", st.name));
         }
@@ -719,15 +723,15 @@ fn sync_tray_state(
     let _ = ui.permission.set_text(if permission {
         "输入监控：已授权"
     } else {
-        "授予输入监控权限…"
+        "授予输入监控权限"
     });
     let _ = ui.permission.set_enabled(!permission);
     if let Some(label) = update_label.filter(|s| !s.trim().is_empty()) {
         let _ = ui.update_item.set_text(label);
     } else if let Some(ver) = update_version {
-        let _ = ui.update_item.set_text(format!("升级到 v{ver}…"));
+        let _ = ui.update_item.set_text(format!("升级到 v{ver}"));
     } else {
-        let _ = ui.update_item.set_text("检查更新…");
+        let _ = ui.update_item.set_text("检查更新");
     }
     Ok(())
 }
@@ -869,13 +873,25 @@ pub fn run() {
             let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
 
             let sep3 = PredefinedMenuItem::separator(app)?;
-            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划 & 倒计时…", true, None::<&str>)?;
-            let widget_guide = MenuItem::with_id(app, "action:widget-guide", "添加桌面卡片…", true, None::<&str>)?;
-            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "今日 Vibe 战报卡片…", true, None::<&str>)?;
+            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", "⚡ AI 额度小组件（贴桌）", true, None::<&str>)?;
+            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", "📊 今日战况小组件（贴桌）", true, None::<&str>)?;
+            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", "✨ 双小组件同屏（额度 + 战况）", true, None::<&str>)?;
+            let w_sep = PredefinedMenuItem::separator(app)?;
+            let w_guide = MenuItem::with_id(app, "action:widget-guide", "⚙️ 小组件摆放与置顶设置", true, None::<&str>)?;
+            let widget_menu = Submenu::with_items(
+                app,
+                "桌面小组件",
+                true,
+                &[&w_quota, &w_vibe, &w_both, &w_sep, &w_guide],
+            )?;
+
+            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划", true, None::<&str>)?;
+            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报", true, None::<&str>)?;
+            let workshop_item = MenuItem::with_id(app, "action:workshop-open", "3D 角色创意工坊", true, None::<&str>)?;
             let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
             let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
-            let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限…", true, None::<&str>)?;
-            let update_item = MenuItem::with_id(app, "action:update", "检查更新…", true, None::<&str>)?;
+            let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
+            let update_item = MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
             let github_item = MenuItem::with_id(app, "action:github", "GitHub 主页", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
@@ -885,7 +901,8 @@ pub fn run() {
                 app,
                 &[
                     &header, &sep0, &pet_menu, &ai_menu, &sep1, &kbd, &privacy, &sfx, &peek, &lock,
-                    &sep2, &size_menu, &recenter, &sep3, &quota_item, &widget_guide, &vibe_card, &obs_copy, &mcp_copy, &perms, &update_item, &github_item,
+                    &sep2, &size_menu, &recenter, &sep3, &widget_menu, &quota_item, &vibe_card, &workshop_item,
+                    &obs_copy, &mcp_copy, &perms, &update_item, &github_item,
                     &sep4, &quit,
                 ],
             )?;
@@ -902,6 +919,22 @@ pub fn run() {
                     }
                     if id == "action:github" {
                         let _ = updater::open_external_url("https://github.com/Arongjun/VibePaw".to_string());
+                        return;
+                    }
+                    if id == "action:quota-widget-desktop" {
+                        let _ = ai_quota::open_quota_widget(app.clone(), Some("desktop".to_string()));
+                        return;
+                    }
+                    if id == "action:vibe-widget-desktop" {
+                        let _ = vibe_widget::open_vibe_widget(app.clone(), Some(false));
+                        return;
+                    }
+                    if id == "action:both-widgets-desktop" {
+                        let _ = vibe_widget::open_both_desktop_widgets(app.clone());
+                        return;
+                    }
+                    if id == "action:workshop-open" {
+                        let _ = updater::open_external_url("https://arongjun.github.io/VibePaw/workshop.html".to_string());
                         return;
                     }
                     if id == "action:update" {
@@ -1021,6 +1054,12 @@ pub fn run() {
                     let _ = ai_quota::open_quota_widget(h, Some("card".to_string()));
                 });
             }
+            if vibe_widget::should_auto_open() {
+                let h = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = vibe_widget::open_vibe_widget(h, None);
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -1069,6 +1108,10 @@ pub fn run() {
             ai_quota::use_ai_reset_card,
             ai_quota::open_quota_widget,
             ai_quota::set_quota_widget_options,
+            vibe_widget::open_vibe_widget,
+            vibe_widget::get_vibe_widget_prefs,
+            vibe_widget::set_vibe_widget_options,
+            vibe_widget::open_both_desktop_widgets,
             get_app_version,
             get_obs_url,
             get_mcp_config,

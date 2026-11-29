@@ -198,12 +198,16 @@ function renderDashboard(data) {
   advisorEl.className = `qw-advisor ${rec.urgency || "good"}`;
   advTag.textContent = rec.urgency === "urgent" ? "防浪费优先" : rec.urgency === "low" ? "待刷新" : "本地规划";
   advHeadline.textContent = rec.headline || "AI 额度规划";
+  advHeadline.title = advHeadline.textContent;
   advReason.textContent = rec.reason || "";
+  advReason.title = advReason.textContent;
   if (rec.secondary_tip) {
     advTip.hidden = false;
     advTip.textContent = rec.secondary_tip;
+    advTip.title = advTip.textContent;
   } else {
     advTip.hidden = true;
+    advTip.title = "";
   }
 
   const allItems = Array.isArray(data.items) ? data.items : [];
@@ -257,12 +261,14 @@ function renderDashboard(data) {
       const nm = document.createElement("span");
       nm.className = "qi-name";
       nm.textContent = item.name;
+      nm.title = item.name;
       title.append(dot, nm);
 
       if (item.plan) {
         const pl = document.createElement("span");
         pl.className = "qi-plan";
         pl.textContent = item.plan;
+        pl.title = item.plan;
         title.append(pl);
       }
       if (item.is_active) {
@@ -314,12 +320,14 @@ function renderDashboard(data) {
         const accText = document.createElement("span");
         accText.className = "qi-acc-text";
         accText.textContent = item.account_label || "本地账号";
+        accText.title = accText.textContent;
         accRow.append(accText);
 
         if (item.usage_detail) {
           const detEl = document.createElement("span");
           detEl.className = "qi-detail";
           detEl.textContent = item.usage_detail;
+          detEl.title = detEl.textContent;
           accRow.append(detEl);
         }
         if (item.extra_accounts_count > 0) {

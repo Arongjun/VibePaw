@@ -2983,15 +2983,26 @@ fn apply_widget_layer(win: &tauri::WebviewWindow, always_on_top: bool) {
 #[tauri::command]
 pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), String> {
     let mode_str = mode.unwrap_or_else(|| "card".to_string());
-    let prefs = user_home()
-        .map(|h| load_or_init_store(&h, now_ms()).widget)
+    let home_opt = user_home();
+    let mut store = home_opt
+        .as_ref()
+        .map(|h| load_or_init_store(h, now_ms()))
         .unwrap_or_default();
+    if mode_str == "desktop" {
+        store.widget.always_on_top = false;
+        if let Some(ref h) = home_opt {
+            let _ = write_store(h, &store);
+        }
+    }
+    let prefs = store.widget;
 
     if let Some(win) = app.get_webview_window("quota-widget") {
         let _ = win.unminimize();
         apply_widget_layer(&win, prefs.always_on_top);
         let _ = win.show();
-        let _ = win.set_focus();
+        if mode_str != "desktop" {
+            let _ = win.set_focus();
+        }
         let _ = win.emit("quota-widget-mode", &mode_str);
         return Ok(());
     }
@@ -3010,7 +3021,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
         .skip_taskbar(true)
         .always_on_top(prefs.always_on_top)
         .always_on_bottom(!prefs.always_on_top)
-        .focused(true);
+        .focused(mode_str != "desktop");
 
     if let (Some(x), Some(y)) = (prefs.x, prefs.y) {
         builder = builder.position(x, y);
@@ -3023,7 +3034,9 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
         .map_err(|e| format!("无法打开桌面卡片窗口: {e}"))?;
     apply_widget_layer(&win, prefs.always_on_top);
     let _ = win.show();
-    let _ = win.set_focus();
+    if mode_str != "desktop" {
+        let _ = win.set_focus();
+    }
     Ok(())
 }
 

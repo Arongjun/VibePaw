@@ -376,6 +376,10 @@ listen("pet-command", (e) => {
     if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
   } else if (cmd === "action:widget-guide") {
     if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
+  } else if (cmd === "action:vibe-widget") {
+    if (T) invoke("open_vibe_widget", { alwaysOnTop: false }).catch(() => {});
+  } else if (cmd === "action:both-widgets") {
+    if (T) invoke("open_both_desktop_widgets").catch(() => {});
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (cmd === "toggle:lock") {
@@ -2530,6 +2534,14 @@ async function handleMenuAction(act, data = {}) {
   } else if (act === "widget-guide") {
     closeMenu();
     if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
+    return;
+  } else if (act === "vibe-widget") {
+    closeMenu();
+    if (T) invoke("open_vibe_widget", { alwaysOnTop: false }).catch(() => {});
+    return;
+  } else if (act === "both-widgets") {
+    closeMenu();
+    if (T) invoke("open_both_desktop_widgets").catch(() => {});
     return;
   } else if (act === "toggle-more") {
     S.menuMoreOpen = typeof data.open === "boolean" ? data.open : !S.menuMoreOpen;
