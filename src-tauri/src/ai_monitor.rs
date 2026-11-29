@@ -3359,6 +3359,7 @@ mod tests {
             )
             .expect("insert working tc");
         }
+        dc.acp_stamp = Default::default();
         let s1 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 200);
         assert_eq!(s1.state, "working");
         assert!(s1.detail.contains("Running cargo test"));
@@ -3372,6 +3373,7 @@ mod tests {
             )
             .expect("insert wait tc");
         }
+        dc.acp_stamp = Default::default();
         let s2 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 400);
         assert_eq!(s2.state, "attention");
         assert!(s2.detail.starts_with("待确认"));
@@ -3399,6 +3401,8 @@ mod tests {
             )
             .expect("update session");
         }
+        dc.acp_stamp = Default::default();
+        dc.cli_stamp = Default::default();
         let s3 = probe_devin_at(&[acp_dir.clone()], Some(&cli_db), true, &mut dc, 0, true, t0 + 600);
         assert_eq!(s3.state, "attention");
         assert!(s3.detail.starts_with("已完成"));
@@ -3420,6 +3424,7 @@ mod tests {
             .expect("insert cloud chunk");
             c
         };
+        dc_cloud.acp_stamp = Default::default();
         let sc_live = super::now_ms();
         let sc0 = probe_devin_at(&[acp_dir.clone()], None, true, &mut dc_cloud, 0, true, sc_live + 200);
         assert_eq!(sc0.state, "working");
