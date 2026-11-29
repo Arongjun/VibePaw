@@ -37,7 +37,266 @@ const sfx = createSfxEngine();
 const SHAPE_NAMES = { sphere: "球体", box: "方块", capsule: "胶囊", cone: "圆锥", torus: "圆环", star: "星芒" };
 const ARCH_LABELS = { chubby: "圆润团子", cat: "经典猫型", tall: "修长软萌", cube: "方块机甲" };
 
+const WS_I18N = {
+  zh: {
+    wsNavBadge: "🎨 3D 角色创意工坊",
+    navPlayground: "在线试玩广场",
+    navDownload: "免费下载桌面版",
+    sbPill: "好友作品直达",
+    sbSub: "直接在左侧敲键盘即可互动；点击右侧复制链接，粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
+    sbCopyImport: "🔗 复制桌面导入链接",
+    sbGetApp: "⬇ 获取 VibePaw",
+    orbLabel: "视角旋转",
+    viewFront: "正面",
+    viewSide: "侧面",
+    viewBack: "背面",
+    toggleBg: "切换亮/暗背景",
+    stageTip: "💡 直接敲击键盘打字 / 晃鼠标对视 / 点脑袋摸头互动",
+    actType: "⌨️ 模拟打字",
+    actPet: "💗 摸头",
+    actShield: "🙈 输密码捂眼",
+    actCheer: "🎉 AI 庆祝",
+    actRandom: "🎲 随机灵感",
+    shareTitle: "🚀 一键分享 & 放进 VibePaw 桌面软件",
+    shareSub: "普通用户无需懂代码：复制链接到微信/QQ，或直接把 .vibepaw-pet.json 拖进桌面宠物",
+    btnCopyPromo: "🚀 复制推广文案+链接",
+    btnCopyUrl: "🔗 仅复制链接",
+    btnPoster: "🖼️ 生成炫耀海报",
+    btnExport: "⬇ 导出 .vibepaw-pet.json",
+    btnImport: "📂 导入/二创",
+    tabPresets: "灵感预设",
+    tabBody: "体型部件",
+    tabColors: "配色键鼠",
+    tabBlocks: "3D 积木",
+    presetNote: "点选任意官方灵感模板作为起点，再自由调整五官、配色与 3D 积木拼装：",
+    fName: "角色名称",
+    fAuthor: "创作者署名",
+    fArch: "基础体型",
+    archChubby: "🍙 圆润团子",
+    archCat: "🐱 经典猫咪",
+    archTall: "🐰 修长软萌",
+    archCube: "🤖 方块机甲",
+    sHead: "头部大小",
+    sBody: "身体大小",
+    sChubby: "圆润度",
+    fEars: "耳朵 / 头角",
+    earCat: "🐱 猫耳",
+    earBunny: "🐰 竖兔耳",
+    earLop: "🐶 垂耳",
+    earBear: "🐻 熊耳",
+    earFox: "🦊 狐耳",
+    earHorns: "😈 恶魔角",
+    earAntenna: "📡 呆毛天线",
+    noneLabel: "无",
+    sEarSize: "耳角大小",
+    sEarSpread: "耳角间距",
+    fFace: "眼睛与表情",
+    eyeRound: "圆豆眼",
+    eyeStar: "✨ 星星眼",
+    eyeHappy: "⌒ 笑眼",
+    eyeVisor: "🕶️ 机甲目镜",
+    eyeSleepy: "😴 慵懒眼",
+    mCat: ":3 猫嘴",
+    mSmile: "◡ 微笑",
+    mOpen: "😮 开心张嘴",
+    mBeak: "🐤 小尖喙",
+    mFlat: "😐 一字口",
+    fBlush: "元气腮红",
+    fTail: "尾巴 / 背翼",
+    tailCat: "长猫尾",
+    tailFox: "蓬松狐尾",
+    tailBunny: "圆绒球",
+    tailDevil: "恶魔尾",
+    tailWings: "👼 小翅膀",
+    fAcc: "头饰配饰",
+    accHeadphones: "🎧 耳机",
+    accVisor: "🕶️ 护目镜",
+    accHalo: "✨ 光环",
+    accCrown: "👑 皇冠",
+    accBow: "🎀 蝴蝶结",
+    accBeret: "🧢 贝雷帽",
+    cCharTitle: "角色身体配色",
+    cPrimary: "主毛色",
+    cSecondary: "肚皮/面罩",
+    cAccent: "耳内/点缀",
+    cOutline: "描边色",
+    cEye: "眼眸色",
+    cCheek: "腮红色",
+    cAccCol: "头饰色",
+    cKbPresetTitle: "键鼠桌搭预设",
+    cKbCustomTitle: "键盘自定义调色",
+    kBoard: "底壳",
+    kDeck: "内框",
+    kKey: "键帽",
+    kMod: "功能键",
+    kAccent: "高亮键",
+    kHit: "击键光",
+    blkNote: "像搭乐高一样在头部或身体添加自由 3D 几何积木（最多 16 个），支持一键左右镜像对称！",
+    addSphere: "+ 球体",
+    addBox: "+ 方块",
+    addCapsule: "+ 胶囊",
+    addCone: "+ 圆锥",
+    addTorus: "+ 圆环",
+    addStar: "+ 星芒",
+    biMirror: "🪞 对称复制",
+    biDel: "删除",
+    biAttach: "挂载部位",
+    optHead: "跟随头部",
+    optBody: "跟随身体",
+    biColor: "积木颜色",
+    biX: "位置 X",
+    biY: "位置 Y",
+    biZ: "位置 Z",
+    biSX: "缩放 X",
+    biSY: "缩放 Y",
+    biSZ: "缩放 Z",
+    biRZ: "旋转 Z",
+    pmTitle: "🖼️ 原创 3D 角色炫耀海报",
+    pmTip: "海报附带作品名、VibePaw 开源下载地址与工坊网址，发群里即可吸引好友试玩！",
+    pmCopy: "📋 复制海报图片",
+    pmDownload: "⬇ 下载海报 PNG",
+    imTitle: "📂 导入角色文件或粘贴分享文案",
+    imNote: "粘贴好友发来的整段微信/QQ分享文案、#pet=vp1... 链接、vp1... 短码，或直接选择 .vibepaw-pet.json 文件：",
+    imPick: "📁 选择 .vibepaw-pet.json 文件",
+    imApply: "立即加载角色",
+  },
+  en: {
+    wsNavBadge: "🎨 3D Character Workshop",
+    navPlayground: "Live Playground",
+    navDownload: "Download App",
+    sbPill: "Shared Pet Ready",
+    sbSub: "Type right on the stage to interact; copy the import URL and paste it into open-source desktop VibePaw!",
+    sbCopyImport: "🔗 Copy Desktop Import URL",
+    sbGetApp: "⬇ Get VibePaw App",
+    orbLabel: "Orbit",
+    viewFront: "Front",
+    viewSide: "Side",
+    viewBack: "Back",
+    toggleBg: "Toggle Backdrop",
+    stageTip: "💡 Type keys · Move cursor · Click head to pet",
+    actType: "⌨️ Demo Typing",
+    actPet: "💗 Pet Head",
+    actShield: "🙈 Privacy Shield",
+    actCheer: "🎉 AI Cheer",
+    actRandom: "🎲 Randomize",
+    shareTitle: "🚀 Share & Import Into Desktop VibePaw",
+    shareSub: "No coding required: share URL to chat or drag .vibepaw-pet.json onto your desktop pet",
+    btnCopyPromo: "🚀 Copy Share Copy + URL",
+    btnCopyUrl: "🔗 Copy URL Only",
+    btnPoster: "🖼️ Generate Poster PNG",
+    btnExport: "⬇ Export .vibepaw-pet.json",
+    btnImport: "📂 Import / Remix",
+    tabPresets: "Presets",
+    tabBody: "Body & Parts",
+    tabColors: "Palette",
+    tabBlocks: "3D Blocks",
+    presetNote: "Pick any curated template as a starting point, then customize parts, palette & 3D blocks:",
+    fName: "Pet Name",
+    fAuthor: "Creator",
+    fArch: "Archetype",
+    archChubby: "🍙 Chubby",
+    archCat: "🐱 Classic Cat",
+    archTall: "🐰 Tall Bunny",
+    archCube: "🤖 Cube Mecha",
+    sHead: "Head Scale",
+    sBody: "Body Scale",
+    sChubby: "Chubbiness",
+    fEars: "Ears & Horns",
+    earCat: "🐱 Cat",
+    earBunny: "🐰 Bunny",
+    earLop: "🐶 Lop",
+    earBear: "🐻 Bear",
+    earFox: "🦊 Fox",
+    earHorns: "😈 Horns",
+    earAntenna: "📡 Antenna",
+    noneLabel: "None",
+    sEarSize: "Ear Size",
+    sEarSpread: "Ear Spread",
+    fFace: "Eyes & Mouth",
+    eyeRound: "Round",
+    eyeStar: "✨ Starry",
+    eyeHappy: "⌒ Happy",
+    eyeVisor: "🕶️ Visor",
+    eyeSleepy: "😴 Sleepy",
+    mCat: ":3 Kitty",
+    mSmile: "◡ Smile",
+    mOpen: "😮 Open",
+    mBeak: "🐤 Beak",
+    mFlat: "😐 Flat",
+    fBlush: "Rosy Blush",
+    fTail: "Tail & Wings",
+    tailCat: "Cat Tail",
+    tailFox: "Fluffy Fox",
+    tailBunny: "Puff Ball",
+    tailDevil: "Devil Tail",
+    tailWings: "👼 Mini Wings",
+    fAcc: "Headwear",
+    accHeadphones: "🎧 Headphones",
+    accVisor: "🕶️ Visor",
+    accHalo: "✨ Halo",
+    accCrown: "👑 Crown",
+    accBow: "🎀 Ribbon Bow",
+    accBeret: "🧢 Beret",
+    cCharTitle: "Character Colors",
+    cPrimary: "Primary",
+    cSecondary: "Belly/Mask",
+    cAccent: "Accent",
+    cOutline: "Outline",
+    cEye: "Eyes",
+    cCheek: "Blush",
+    cAccCol: "Accessory",
+    cKbPresetTitle: "Desk Theme Presets",
+    cKbCustomTitle: "Custom Keyboard Palette",
+    kBoard: "Case",
+    kDeck: "Plate",
+    kKey: "Keycaps",
+    kMod: "Mods",
+    kAccent: "Accent",
+    kHit: "Glow",
+    blkNote: "Snap up to 16 free-form 3D blocks onto head or body with 1-click X-axis symmetry!",
+    addSphere: "+ Sphere",
+    addBox: "+ Box",
+    addCapsule: "+ Capsule",
+    addCone: "+ Cone",
+    addTorus: "+ Torus",
+    addStar: "+ Star",
+    biMirror: "🪞 Mirror X",
+    biDel: "Delete",
+    biAttach: "Attach To",
+    optHead: "Head",
+    optBody: "Body",
+    biColor: "Block Color",
+    biX: "Pos X",
+    biY: "Pos Y",
+    biZ: "Pos Z",
+    biSX: "Scale X",
+    biSY: "Scale Y",
+    biSZ: "Scale Z",
+    biRZ: "Rot Z",
+    pmTitle: "🖼️ 3D Character Showcase Poster",
+    pmTip: "Includes pet title, VibePaw download link & Workshop URL—ready for social chat!",
+    pmCopy: "📋 Copy Poster",
+    pmDownload: "⬇ Save Poster PNG",
+    imTitle: "📂 Import Character File or Share Text",
+    imNote: "Paste full chat share text, #pet=vp1... URL, vp1... code, or pick a .vibepaw-pet.json file:",
+    imPick: "📁 Choose .vibepaw-pet.json",
+    imApply: "Load Pet",
+  },
+};
+
+const logoImg = new Image();
+logoImg.src = "logo.png";
+
 let lang = /^en/i.test(navigator.language) ? "en" : "zh";
+function applyWorkshopLang() {
+  const dict = WS_I18N[lang];
+  document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const k = el.dataset.i18n;
+    if (dict[k]) el.textContent = dict[k];
+  });
+  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
+}
 let bp = normalizePetBlueprint(PET_PRESETS[0]);
 let activeBlkId = null;
 let toastTimer = 0;
@@ -473,75 +732,98 @@ function renderCharacterPoster() {
   const g = c.getContext("2d");
 
   const bg = g.createLinearGradient(0, 0, W, H);
-  bg.addColorStop(0, "#0b1120");
-  bg.addColorStop(0.55, "#151f38");
-  bg.addColorStop(1, "#1e1b38");
+  bg.addColorStop(0, "#060916");
+  bg.addColorStop(0.5, "#111b36");
+  bg.addColorStop(1, "#191538");
   g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
 
-  const glow = g.createRadialGradient(W * 0.5, 340, 20, W * 0.5, 340, 320);
-  glow.addColorStop(0, "rgba(56, 189, 248, 0.25)");
+  const glow = g.createRadialGradient(W * 0.5, 340, 20, W * 0.5, 340, 340);
+  glow.addColorStop(0, "rgba(56, 189, 248, 0.28)");
+  glow.addColorStop(0.55, "rgba(236, 72, 153, 0.12)");
   glow.addColorStop(1, "rgba(56, 189, 248, 0)");
   g.fillStyle = glow;
   g.fillRect(0, 0, W, H);
 
-  // Header brand
+  // Header brand + logo.png
+  if (logoImg.complete && logoImg.naturalWidth > 0) {
+    g.save();
+    g.beginPath();
+    g.roundRect(44, 34, 42, 42, 11);
+    g.clip();
+    g.drawImage(logoImg, 44, 34, 42, 42);
+    g.restore();
+  }
+  g.fillStyle = "#f8fafc";
+  g.font = "800 21px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  g.fillText("VibePaw", 98, 56);
   g.fillStyle = "#7dd3fc";
-  g.font = "700 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText("VibePaw · 3D 角色创意工坊原创作品", 48, 66);
+  g.font = "600 14px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  g.fillText("3D 角色创意工坊原创作品", 98, 76);
 
   // Character 3D snapshot card
-  g.fillStyle = "rgba(255,255,255,0.05)";
+  g.fillStyle = "rgba(255,255,255,0.045)";
   g.beginPath();
-  g.roundRect(44, 96, W - 88, 520, 28);
+  g.roundRect(44, 100, W - 88, 516, 28);
   g.fill();
-  g.strokeStyle = "rgba(125, 211, 252, 0.28)";
+  g.strokeStyle = "rgba(125, 211, 252, 0.32)";
   g.lineWidth = 2;
   g.stroke();
 
+  // Spotlight floor ellipse inside card
+  const ped = g.createRadialGradient(W * 0.5, 534, 10, W * 0.5, 534, 210);
+  ped.addColorStop(0, "rgba(125, 211, 252, 0.26)");
+  ped.addColorStop(1, "rgba(125, 211, 252, 0)");
+  g.fillStyle = ped;
+  g.fillRect(48, 420, W - 96, 190);
+
   const cw = canvas3d.width || 560;
   const ch = canvas3d.height || 430;
-  const scale = Math.min((W - 140) / cw, 470 / ch);
+  const scale = Math.min((W - 130) / cw, 466 / ch);
   const dw = cw * scale;
   const dh = ch * scale;
-  g.drawImage(canvas3d, (W - dw) / 2, 96 + (520 - dh) / 2, dw, dh);
+  g.drawImage(canvas3d, (W - dw) / 2, 100 + (516 - dh) / 2, dw, dh);
 
   // Character Info
   g.fillStyle = "#f8fafc";
   g.font = "800 42px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText(bp.name, 48, 682);
+  g.fillText(bp.name, 48, 680);
 
   g.fillStyle = "#94a3b8";
-  g.font = "600 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText(`Creator: ${bp.author}  ·  ${ARCH_LABELS[bp.body.archetype] || bp.body.archetype}  ·  ${bp.blocks.length} 个 3D 积木`, 48, 720);
+  g.font = "600 19px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  g.fillText(`Creator: ${bp.author}  ·  ${ARCH_LABELS[bp.body.archetype] || bp.body.archetype}  ·  ${bp.blocks.length} 个 3D 积木`, 48, 718);
 
   // Palette swatches
   const sw = [bp.colors.primary, bp.colors.secondary, bp.colors.accent, bp.parts.accessoryColor];
   sw.forEach((col, idx) => {
     g.fillStyle = col;
     g.beginPath();
-    g.arc(64 + idx * 36, 766, 12, 0, Math.PI * 2);
+    g.arc(64 + idx * 36, 764, 12, 0, Math.PI * 2);
     g.fill();
-    g.strokeStyle = "rgba(255,255,255,0.4)";
-    g.lineWidth = 1.5;
+    g.strokeStyle = "rgba(255,255,255,0.45)";
+    g.lineWidth = 1.8;
     g.stroke();
   });
 
   // Footer Viral CTA Box
-  g.fillStyle = "rgba(56, 189, 248, 0.12)";
+  const ctaGrad = g.createLinearGradient(44, 810, W - 44, 920);
+  ctaGrad.addColorStop(0, "rgba(37, 99, 235, 0.22)");
+  ctaGrad.addColorStop(1, "rgba(236, 72, 153, 0.16)");
+  g.fillStyle = ctaGrad;
   g.beginPath();
-  g.roundRect(44, 812, W - 88, 108, 20);
+  g.roundRect(44, 810, W - 88, 110, 20);
   g.fill();
-  g.strokeStyle = "rgba(56, 189, 248, 0.32)";
+  g.strokeStyle = "rgba(125, 211, 252, 0.36)";
+  g.lineWidth = 1.5;
   g.stroke();
 
-  g.fillStyle = "#bae6fd";
+  g.fillStyle = "#e0f2fe";
   g.font = "700 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText("免费开源桌面键盘宠 VibePaw (macOS / Windows)", 68, 852);
-  g.fillStyle = "#e2e8f0";
-  g.font = "500 17px monospace";
-  g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 882);
-  g.fillText("在线捏宠: arongjun.github.io/VibePaw/workshop.html", 68, 906);
+  g.fillText("免费开源桌面键盘宠 VibePaw (macOS / Windows)", 68, 850);
+  g.fillStyle = "#cbd5e1";
+  g.font = "500 16.5px monospace";
+  g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 880);
+  g.fillText("在线捏宠: arongjun.github.io/VibePaw/workshop.html", 68, 904);
 
   return c.toDataURL("image/png");
 }
@@ -610,11 +892,12 @@ function tryLoadFromLocation() {
 
 document.getElementById("ws-lang").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
-  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
-  showToast(lang === "en" ? "Language switched to English share copy" : "已切换为中文分享文案");
+  applyWorkshopLang();
+  showToast(lang === "en" ? "Switched UI & share copy to English" : "已切换为中文界面与分享文案");
 });
 
 window.addEventListener("resize", resize2d);
+applyWorkshopLang();
 renderKbPresets();
 resize2d();
 tryLoadFromLocation();

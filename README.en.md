@@ -1,28 +1,19 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg" />
-  <img src="assets/hero-dark.svg" width="100%" alt="VibePaw Hero Banner" />
-</picture>
+<a href="https://arongjun.github.io/VibePaw/">
+  <img src="assets/hero-banner.png" width="100%" alt="VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion" />
+</a>
 
 <br/><br/>
 
-<img src="assets/logo.png" width="96" height="96" alt="VibePaw High-Res Logo" />
+[![CI](https://img.shields.io/github/actions/workflow/status/Arongjun/VibePaw/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=for-the-badge&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases)
+[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=for-the-badge&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
+[![Online Playground](https://img.shields.io/badge/Live_Demo-Try_Online-10b981?style=for-the-badge)](https://arongjun.github.io/VibePaw/)
+[![3D Workshop](https://img.shields.io/badge/3D_Workshop-Pet_Creator-ec4899?style=for-the-badge)](https://arongjun.github.io/VibePaw/workshop.html)
 
-# VibePaw
-
-**Lightweight 3D Desktop Typing Pet · Pure-Local AI Quota Planner · Visual 3D Pet Workshop**
-
-[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?color=4f8eff&label=Release)](https://github.com/Arongjun/VibePaw/releases)
-[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey.svg)](#download--installation)
-[![Playground](https://img.shields.io/badge/Playground-Try%20Online-34d399.svg)](https://arongjun.github.io/VibePaw/)
-[![3D Workshop](https://img.shields.io/badge/Workshop-3D%20Pet%20Creator-ec4899.svg)](https://arongjun.github.io/VibePaw/workshop.html)
-
-[简体中文](README.md) · [Online Playground](https://arongjun.github.io/VibePaw/) · [🎨 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html) · [Releases](https://github.com/Arongjun/VibePaw/releases) · [Changelog](CHANGELOG.md) · [Discussions](https://github.com/Arongjun/VibePaw/discussions) · [Security](SECURITY.md)
+**[简体中文](README.md)** · **[Online Playground](https://arongjun.github.io/VibePaw/)** · **[🎨 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)** · **[Downloads](https://github.com/Arongjun/VibePaw/releases)** · **[Security Model](SECURITY.md)** · **[Community Showcase](https://github.com/Arongjun/VibePaw/discussions)**
 
 </div>
 
@@ -34,45 +25,74 @@
   <tr>
     <td width="50%" align="center">
       <img src="assets/demo-skins.webp" width="100%" alt="4 Procedural 3D Desktop Pets" /><br/>
-      <sub><b>4 Original Procedural 3D Pets</b> · Dimo / Black Cat / Snowman / Hoodie Doll</sub>
+      <sub><b>4 Original Procedural 3D Pets</b> · Dimo / Black Cat / Snow / Hoodie Doll</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI Progress Bubbles & Password Privacy Shield" /><br/>
-      <sub><b>AI Status Bubbles & Privacy Eye-Cover Shield</b> · Instant task & password cues</sub>
+      <sub><b>AI Progress Bubbles & Privacy Eye-Cover Shield</b> · Instant task & password cues</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/demo-menu.png" width="100%" alt="Non-Occluding Control Center v2 Popover" /><br/>
-      <sub><b>Non-Occluding Control Center v2</b> · Side popover & saved Workshop pets</sub>
+      <img src="assets/showcase-control.png" width="100%" alt="Non-Occluding Control Center v2 Popover" /><br/>
+      <sub><b>Non-Occluding Control Center v2</b> · Side-docked popover & Workshop pet switcher</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/demo-quota.png" width="100%" alt="Pure-Local AI Quota Planner & Floating Widget" /><br/>
-      <sub><b>AI Quota Planner & Floating Widget</b> · 100% local read-only · Reset-card timer</sub>
+      <img src="assets/showcase-quota.png" width="100%" alt="Pure-Local AI Quota Planner & Floating Widget" /><br/>
+      <sub><b>AI Quota Planner & Desktop Widget</b> · 100% pure-local read-only · Reset-card timer</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## 🎨 Visual 3D Pet Creative Workshop (No-Code Character Builder & Viral Sharing)
+## 🎨 Visual 3D Pet Creative Workshop (No-Code Builder & Viral Sharing)
 
 <div align="center">
   <a href="https://arongjun.github.io/VibePaw/workshop.html">
-    <img src="assets/demo-workshop.png" width="100%" alt="VibePaw 3D Character Creative Workshop" />
+    <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw 3D Pet Creative Workshop" />
   </a>
 </div>
 
-Create your own custom 3D desktop typing companion with **zero coding or 3D modeling skills** inside **[VibePaw 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)**:
-- **Modular 3D Builder**: Mix & match **4 body archetypes, 8 ear/horn styles, 5 eye expressions, 5 mouth styles, 6 tail/wing options, 7 headwear pieces, and custom keyboard palettes**—or start from 8 curated presets and a Random Idea generator.
-- **Free-Form 3D Block Assembly**: Attach spheres, boxes, capsules, cones, rings, or stars to the head or body with 3-axis sliders and 1-click left-right symmetry mirroring.
-- **Built for Frictionless Sharing & Community Growth**:
-  - **Shareable Promo Text & `#pet=vp1...` Link**: Anyone opening your link can immediately type on their keyboard to test-drive the 3D pet in the browser; paste the full copied message directly into **VibePaw Desktop → More Tools → Paste Workshop Link** to summon and save it locally!
-  - **Branded Poster PNG & `.vibepaw-pet.json`**: Export a tiny `1–3 KB` file with embedded VibePaw attribution & instructions, or drag-and-drop it straight onto the desktop pet (automatically mirrored to OBS too).
+Design and share custom 3D desktop typing companions with **zero coding or 3D modeling skills** inside **[VibePaw 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)**:
+
+- **Modular Sculptor + 3D Blocks**: Mix & match **4 archetypes, 8 ear/horn styles, 5 eye expressions, 5 mouth shapes, 6 tails/wings, 7 headwear items, and custom keyboard palettes**, plus up to **16 spheres, boxes, capsules, cones, rings, or stars** with 1-click X-axis mirroring.
+- **Built for Frictionless Sharing**:
+  - **Promo Copy & `#pet=vp1...` Share URL**: Friends can click your URL to type and play in their browser immediately—or paste the copied chat message into **VibePaw Desktop → More Tools → Paste Workshop Link** to summon and save it locally.
+  - **Showcase Poster PNG & `.vibepaw-pet.json`**: Export a tiny `1–3 KB` blueprint with embedded VibePaw credit & instructions, drag-and-drop directly onto the desktop pet window, and mirror live to OBS.
 
 ---
 
-## 🧭 Architecture Overview
+## 📊 Daily Vibe Report & MCP / OBS Ecosystem
+
+<div align="center">
+  <img src="assets/showcase-vibe.png" width="100%" alt="VibePaw Daily Vibe Coding Report & MCP Integration" />
+</div>
+
+- **Preview-First Daily Vibe Report**: Combines real daily keystrokes with local **Claude Code / Codex / Antigravity** token telemetry into a crisp PNG poster ready for 1-click sharing.
+- **7 Built-in MCP Tools & Zero-Chroma OBS**: Exposes `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin`, `set_privacy_shield`, and masked **`get_ai_quotas`** over `--mcp`, plus `http://127.0.0.1:27520/obs` for OBS streaming.
+
+<details>
+<summary>🔌 <b>Expand for 10-Second MCP JSON Config (Claude Code / Cursor / Codex)</b></summary>
+
+```json
+{
+  "mcpServers": {
+    "vibepaw": {
+      "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+On Windows, point `"command"` to `C:\\Program Files\\VibePaw\\VibePaw.exe`. The loopback bridge also listens on `http://127.0.0.1:27520` (exposing masked `GET /api/quotas` and `/obs`).
+
+</details>
+
+---
+
+## 🛡️ Architecture & Pure-Local Anti-Ban Guarantees
 
 ```mermaid
 flowchart LR
@@ -82,29 +102,23 @@ flowchart LR
     Workshop["3D Workshop Blueprints\n(.vibepaw-pet.json / vp1 Share Code)"]
   end
 
-  Core["VibePaw Tauri + Rust Core"]
+  Core["VibePaw Tauri v2 + Rust Core"]
 
   Hooks --> Core
   Quotas --> Core
   Workshop --> Core
 
   Core --> Pet["3D Desktop Pet (Three.js)\nDimo / Cat / Snow / Doll / Custom"]
-  Core --> Menu["Floating Control Center\n(Non-Occluding Side Popover)"]
+  Core --> Menu["Floating Control Center v2\n(Non-Occluding Side Popover)"]
   Core --> Widget["AI Quota Floating Widget\n(Top / Bottom Desktop Layer)"]
   Core --> Bridge["Local HTTP & MCP Bridge\n(127.0.0.1:27520 / OBS / 7 Tools)"]
 ```
 
----
+- **Zero Proxy · Zero Cloud Probing**: AI Quota Planner reads **only existing local config files, SQLite DBs, and session logs**—never initiates OAuth replays or remote API probes ([read SECURITY.md](SECURITY.md)).
+- **Procedural 3D, Zero Bloat**: Every built-in and Workshop pet renders in pure Three.js code with zero multi-megabyte `.glb`/`.fbx` assets and minimal idle CPU/GPU usage.
 
-## 🚀 Key Features
-
-### 1. Procedural 3D Desktop Pets & Real-Time Key/Mouse Sync
-- **Zero `.glb`/`.fbx` Bloat**: All built-in and Workshop characters run on lightweight procedural Three.js rigs with minimal idle CPU/GPU usage.
-- **Interactive Controls**: Global edge-peek (`Shift+Cmd+H` / `Shift+Ctrl+H`), click-through lock, mechanical keystroke audio, pet petting reactions, and per-zone keycap paw strikes.
-
-### 2. Pure-Local AI Quota Planner & Floating Widget (Anti-Ban)
-- **Zero Reverse Proxy · Zero Network Probing**: Reads **only existing on-disk config JSONs, SQLite DBs, and session logs**—never initiates remote vendor quota polls or OAuth replays ([read SECURITY.md](SECURITY.md)).
-- **Waste-Avoidance Sorting**: Ranks subscriptions by soonest reset deadline and expiring bonus credits / official Codex reset cards, inside an always-on-top or desktop-pinned floating widget.
+<details>
+<summary>📋 <b>Expand for 8+ AI Tool Local Data Sources & Reset-Card Matrix</b></summary>
 
 | Provider / Tool | Local Data Sources | Quota & Countdown Support | Safety Model |
 | --- | --- | --- | --- |
@@ -115,33 +129,28 @@ flowchart LR
 | **WorkBuddy / Trae** | `~/.wb-switch`, Trae / Trae CN local caches | Monthly & bonus credits, **expiring credit countdown** | 100% local read-only |
 | **Cursor / Copilot / Doubao** | Local caches & Magpie quota reuse | Opt-in discovery drawer without cluttering main cards | 100% local read-only |
 
-### 3. Daily Vibe Card & MCP / OBS Integration
-- **Preview-First Daily Vibe Card**: Aggregates keystrokes and real daily AI token totals with 1-click clipboard copy for QQ / WeChat.
-- **7 Built-in MCP Tools & HTTP Loopback (`127.0.0.1:27520`)**: Includes `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin`, `set_privacy_shield`, and `get_ai_quotas`, plus `GET /api/quotas` and `/obs` transparent overlay.
+</details>
 
 ---
 
-## 📦 Download & Installation
+## 📦 Download & Development
 
-Download prebuilt installers from **[GitHub Releases](https://github.com/Arongjun/VibePaw/releases)**:
+Download installers from **[GitHub Releases](https://github.com/Arongjun/VibePaw/releases)**:
 - **macOS Apple Silicon**: `VibePaw_*_aarch64.dmg`
 - **macOS Intel**: `VibePaw_*_x86_64.dmg`
 - **Windows 10 / 11 (x64)**: `VibePaw_*_x64-setup.exe`
-
----
-
-## 🛠️ Development & Verification
 
 ```bash
 npm install
 npm run dev        # Launch Tauri dev app
 npm run demo:sync  # Sync shared src/ modules to docs/
-npm run check      # JS syntax, SPDX headers, docs/ sync parity, manifest versions
-npm test           # Run npm run check + cargo test
+npm test           # Run JS syntax, SPDX, docs sync checks + cargo test
 ```
 
 ---
 
-## 📄 License & Community
+<div align="center">
 
-Licensed under **[GPL-3.0-only](LICENSE)**. See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md). Share your custom 3D pet links and `.vibepaw-pet.json` creations in **[GitHub Discussions](https://github.com/Arongjun/VibePaw/discussions)**!
+Licensed under **[GNU GPL-3.0-only](LICENSE)** · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md) · Share your Workshop pets in **[GitHub Discussions](https://github.com/Arongjun/VibePaw/discussions)**!
+
+</div>
