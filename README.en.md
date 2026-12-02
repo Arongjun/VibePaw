@@ -34,12 +34,12 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/showcase-control.png" width="100%" alt="Non-Occluding Control Center v2 Popover" /><br/>
-      <sub><b>Non-Occluding Control Center v2</b> · Side-docked popover & Workshop pet switcher</sub>
+      <img src="assets/showcase-control.png" width="100%" alt="Adaptive Light/Dark Control Center v2 Popover" /><br/>
+      <sub><b>Sonoma-Glass Control Center v2</b> · Auto Light/Dark · Dual Desktop Card tiles · Zero overlap</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/showcase-quota.png" width="100%" alt="Pure-Local AI Quota Planner & Floating Widget" /><br/>
-      <sub><b>AI Quota Planner & Desktop Widget</b> · 100% pure-local read-only · Reset-card timer</sub>
+      <img src="assets/showcase-quota.png" width="100%" alt="Dual Pure-Local Desktop Cards for AI Quota & Today's Vibe" /><br/>
+      <sub><b>AI Quota &amp; Today's Vibe Desktop Cards</b> · Light/Dark + Opacity · Scrollable tabs · Anti-ban</sub>
     </td>
   </tr>
 </table>
@@ -58,18 +58,19 @@ Design and share custom 3D desktop typing companions with **zero coding or 3D mo
 
 - **Modular Sculptor + 3D Blocks**: Mix & match **4 archetypes, 8 ear/horn styles, 5 eye expressions, 5 mouth shapes, 6 tails/wings, 7 headwear items, and custom keyboard palettes**, plus up to **16 spheres, boxes, capsules, cones, rings, or stars** with 1-click X-axis mirroring.
 - **Built for Frictionless Sharing**:
-  - **Promo Copy & `#pet=vp1...` Share URL**: Friends can click your URL to type and play in their browser immediately—or paste the copied chat message into **VibePaw Desktop → More Tools → Paste Workshop Link** to summon and save it locally.
+  - **Promo Copy & `#pet=vp1...` Share URL**: Friends can click your URL to type and play in their browser immediately—or paste the copied chat message into **VibePaw Desktop → Switch Pet → Paste Workshop Link** to summon and save it locally.
   - **Showcase Poster PNG & `.vibepaw-pet.json`**: Export a tiny `1–3 KB` blueprint with embedded VibePaw credit & instructions, drag-and-drop directly onto the desktop pet window, and mirror live to OBS.
 
 ---
 
-## 📊 Daily Vibe Report & MCP / OBS Ecosystem
+## 📊 6-Angle Daily Vibe Report & MCP / OBS Ecosystem
 
 <div align="center">
-  <img src="assets/showcase-vibe.png" width="100%" alt="VibePaw Daily Vibe Coding Report & MCP Integration" />
+  <img src="assets/showcase-vibe.png" width="100%" alt="VibePaw Dual-Theme Daily Vibe Coding Report & 6-Angle Payoff" />
 </div>
 
-- **Preview-First Daily Vibe Report**: Combines real daily keystrokes with local **Claude Code / Codex / Antigravity** token telemetry into a crisp PNG poster ready for 1-click sharing.
+- **6-Perspective Viral Vibe Report**: Turns daily keystrokes and local **Antigravity / Claude Code / Codex** token telemetry into 6 switchable payoff comparisons (classic books, Early Linux Kernel, saved workdays, compute/coffee payback, human-AI leverage), with **Dark Aurora / Light Frost** `960×600` PNG posters and 1-click social copy.
+- **Edge-Peek Listening & Zero-Clipping Password Shield**: Drag near a screen edge to tuck away the keyboard—pets stop air-typing and lean out with rhythmic nods and perked ears; password fields trigger head-anchored eye covering with zero hand clipping across all 5 3D rigs.
 - **7 Built-in MCP Tools & Zero-Chroma OBS**: Exposes `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin`, `set_privacy_shield`, and masked **`get_ai_quotas`** over `--mcp`, plus `http://127.0.0.1:27520/obs` for OBS streaming.
 
 <details>

@@ -34,12 +34,12 @@
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/showcase-control.png" width="100%" alt="Control Center v2 不遮挡侧边控制中心" /><br/>
-      <sub><b>不遮挡桌宠的 Control Center v2</b> · 独立侧边弹窗 + 工坊角色一键切换</sub>
+      <img src="assets/showcase-control.png" width="100%" alt="Control Center v2 明暗自适应控制中心" /><br/>
+      <sub><b>Sonoma 质感 Control Center v2</b> · 明暗自适应 · 双桌面卡片直达 · 零遮挡侧边弹出</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/showcase-quota.png" width="100%" alt="纯本地防封 AI 额度规划独立桌面卡片" /><br/>
-      <sub><b>AI 额度规划 & 可贴桌卡片</b> · 100% 纯本地只读防封 · 官方重置卡倒计时</sub>
+      <img src="assets/showcase-quota.png" width="100%" alt="纯本地防封 AI 额度与今日战况双桌面卡片" /><br/>
+      <sub><b>AI 额度 + 今日战况双桌面卡片</b> · 明暗与透明度可调 · 横滑筛选 · 纯本地防封</sub>
     </td>
   </tr>
 </table>
@@ -58,18 +58,19 @@
 
 - **模块化捏宠 + 自由 3D 积木**：自由组合 **4 种体型 + 8 种耳朵头角 + 5 种眼神 + 5 种嘴型 + 6 种尾巴背翼 + 7 款头饰 + 键鼠配色**，并可拼装最多 16 个**球体 / 方块 / 胶囊 / 圆锥 / 圆环 / 星芒**，支持一键左右镜像对称。
 - **社交裂变与无感导入**：
-  - **一键推广文案 + `#pet=vp1...` 分享短链**：好友点开链接即可直接在浏览器敲键盘试玩；**整段复制微信/QQ文案**，在桌面版 VibePaw → 更多工具 → **「粘贴工坊链接导入」** 自动提取短码秒变新角色。
+  - **一键推广文案 + `#pet=vp1...` 分享短链**：好友点开链接即可直接在浏览器敲键盘试玩；**整段复制微信/QQ文案**，在桌面版 VibePaw → 切换宠物 → **「粘贴工坊链接导入」** 自动提取短码秒变新角色。
   - **炫耀海报 PNG & `.vibepaw-pet.json`**：导出仅 `1–3 KB` 且自带开源署名与教程的角色文件，直接**拖进桌面宠物窗口**即可永久收藏至本地角色库，并自动同步推流至 OBS。
 
 ---
 
-## 📊 今日 Vibe 战报 & MCP / OBS 生态
+## 📊 6 维劳动成果换算 · 今日 Vibe 战报 & MCP / OBS 生态
 
 <div align="center">
-  <img src="assets/showcase-vibe.png" width="100%" alt="今日 Vibe 战报海报与 MCP 协同" />
+  <img src="assets/showcase-vibe.png" width="100%" alt="今日 Vibe 战报双主题海报与 6 维成果换算" />
 </div>
 
-- **今日 Vibe 战报海报**：自动汇总今日手敲击键与本地 **Claude Code / Codex / Antigravity** 实测 Token 消耗，弹窗预览高清 PNG 长图，支持一键复制发 **QQ / 微信**。
+- **6 维「今日劳动成果换算」& 裂变海报**：自动汇总今日手敲击键与本地 **Antigravity / Claude Code / Codex** 实测 Token 消耗，支持 **《三体》/《小王子》/《哈利·波特》/ 早期 Linux 内核 / 估省工作日 / 咖啡回本 / 人机杠杆** 6 种视角一键切换，战报弹窗支持 **深色极光 / 浅色霜白** 双主题高清 PNG 与一键复制晒图配文，直发 **QQ / 微信**。
+- **贴边好奇探头 & 零穿模密码捂眼**：拖至屏幕边缘自动贴边收起键盘，敲字时停止空打字转为可爱探头倾听与节奏点头/立耳；焦点切入密码框瞬间全 5 套 3D 宠物实时按头部姿态外弧抬手捂眼，彻底杜绝穿模。
 - **内置 MCP Server（7 工具）& OBS 透明源**：通过 `--mcp` 暴露 `get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield` 与脱敏 **`get_ai_quotas`**；同时提供 `http://127.0.0.1:27520/obs` 零抠像透明浏览器直播源。
 
 <details>

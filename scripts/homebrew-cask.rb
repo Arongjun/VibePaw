@@ -2,7 +2,7 @@
 # 安装命令：brew install --cask arongjun/tap/vibepaw
 
 cask "vibepaw" do
-  version "1.2.0"
+  version "1.3.0"
 
   on_arm do
     sha256 :no_check # 发布 Release 后可替换为 aarch64 DMG 实际 sha256
