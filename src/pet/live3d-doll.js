@@ -1482,14 +1482,14 @@ export function createDollLive(canvas) {
     S.shiftZ = mix(S.shiftZ, shiftTargetZ, clamp(dt * (keyCount ? 12 : mouseNow ? 9 : 3.2), 0, 1));
 
     const idleMs = now - lastKeyAt;
-    const sleep = dbgMood || S.strikeAmt > 0.25 ? 0 : state.sleep;
+    const sleep = dbgMood || S.strikeAmt > 0.25 ? 0 : (state.sleep || 0);
     const shielding = !!state.shield && sleep <= 0.72 && !state.grabbed;
     S.pet = mix(S.pet, state.petting ? 1 : 0, clamp(dt * 12, 0, 1));
     S.grab = mix(S.grab, state.grabbed ? 1 : 0, clamp(dt * 14, 0, 1));
     S.shield = mix(S.shield, shielding ? 1 : 0, clamp(dt * (shielding ? 14 : 9), 0, 1));
     const drowsy = sleep > 0.1 || idleMs > 20000;
     const asleep = sleep > 0.72;
-    const close = state.close;
+    const close = state.close || 0;
     const ai = state.ai || null;
     const aiWaiting = !!ai?.waiting && !asleep && !state.grabbed && !state.petting && S.strikeAmt < 0.2;
     const aiCelebrateAt = ai?.celebrateAt || 0;
@@ -1521,7 +1521,7 @@ export function createDollLive(canvas) {
     }
 
     const happyHold = (S.pet > 0.4 || aiCelebrating) && S.strikeAmt < 0.2 && !shielding && S.shield < 0.25;
-    const squint = Math.max(state.squint, S.pet * 0.85, S.grab * 0.65);
+    const squint = Math.max(state.squint || 0, S.pet * 0.85, S.grab * 0.65);
 
     const jumpU = clamp((t - S.jumpAt) / 620, 0, 1);
     const jumpY = S.jumpAt > 0 && jumpU < 1 ? Math.sin(jumpU * Math.PI) * 0.42 : 0;
@@ -1547,7 +1547,7 @@ export function createDollLive(canvas) {
     const typingNow = !isStrike && keyCount > 0;
     const bodyFollowYaw = follow && !typingNow ? Math.tanh(pdx * 0.55) * 0.22 : 0;
     doll.position.set(S.shiftX, 0, DOLL_Z + S.shiftZ);
-    rig.position.set(0, Math.max(-0.18, sleepSink + jumpY + breath * 0.45 + state.hop * 0.05), 0);
+    rig.position.set(0, Math.max(-0.18, sleepSink + jumpY + breath * 0.45 + (state.hop || 0) * 0.05), 0);
     rig.rotation.set(
       S.strikeAmt * -0.05 + (typingNow ? 0.14 : mouseNow ? 0.08 : 0),
       baseYaw + spinYaw + S.strikeAmt * S.strikeDir * 0.16 + huffShake * 0.08 + bodyFollowYaw + clamp(-S.shiftX * 0.18, -0.18, 0.18),

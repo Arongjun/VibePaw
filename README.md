@@ -1,119 +1,165 @@
 <div align="center">
 
 <a href="https://arongjun.github.io/VibePaw/">
-  <img src="assets/hero-banner.png" width="100%" alt="VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion" />
+  <img src="assets/logo.png" width="84" height="84" alt="VibePaw Logo" />
 </a>
 
-<br/><br/>
+# VibePaw
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Arongjun/VibePaw/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=for-the-badge&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases)
-[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=for-the-badge&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=for-the-badge)](LICENSE)
-[![Online Playground](https://img.shields.io/badge/Live_Demo-在线试玩-10b981?style=for-the-badge)](https://arongjun.github.io/VibePaw/)
-[![3D Workshop](https://img.shields.io/badge/3D_Workshop-创意捏宠工坊-ec4899?style=for-the-badge)](https://arongjun.github.io/VibePaw/workshop.html)
+**会敲键盘的 3D 桌面萌宠 · 你的纯本地 AI 编程搭子、额度管家与每日战报**
 
-**[English](README.en.md)** · **[在线试玩广场](https://arongjun.github.io/VibePaw/)** · **[🎨 3D 角色创意工坊](https://arongjun.github.io/VibePaw/workshop.html)** · **[下载安装包](https://github.com/Arongjun/VibePaw/releases)** · **[安全机制 (SECURITY)](SECURITY.md)** · **[社区作品区](https://github.com/Arongjun/VibePaw/discussions)**
+[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Arongjun/VibePaw/ci.yml?style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+
+[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.3.0**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+
+<br/>
+
+<a href="https://arongjun.github.io/VibePaw/">
+  <img src="assets/hero-desktop.png" width="100%" alt="VibePaw v1.3.0 macOS 实机桌面全景 — 3D 桌面萌宠、Sonoma 明暗双卡片与 AI 进度胶囊" />
+</a>
 
 </div>
 
 ---
 
-## ✨ 实机视觉总览
+## ✨ 实机动态演示
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/demo-skins.webp" width="100%" alt="4 款原创 3D 宠物自由切换" /><br/>
-      <sub><b>4 款程序化 3D 萌宠随心切换</b> · 迪莫 / 小黑 / 雪怪 / 帽兜娃娃</sub>
+      <img src="assets/demo-skins.webp" width="100%" alt="4 款程序化 3D 萌宠自由切换与贴边躲猫猫" /><br/>
+      <sub><b>4 款程序化 3D 萌宠 & 贴边好奇探头</b><br/>迪莫 · 小黑 · 雪怪 · 帽兜娃娃 · 贴边自动收键盘、敲字好奇倾听零空打字</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI 进度气泡与输密码隐私捂眼盾" /><br/>
-      <sub><b>AI 进度气泡 & 输密码自动捂眼盾</b> · 焦点入密码框瞬间熔断闭眼</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img src="assets/showcase-control.png" width="100%" alt="Control Center v2 明暗自适应控制中心" /><br/>
-      <sub><b>Sonoma 质感 Control Center v2</b> · 明暗自适应 · 双桌面卡片直达 · 零遮挡侧边弹出</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="assets/showcase-quota.png" width="100%" alt="纯本地防封 AI 额度与今日战况双桌面卡片" /><br/>
-      <sub><b>AI 额度 + 今日战况双桌面卡片</b> · 明暗与透明度可调 · 横滑筛选 · 纯本地防封</sub>
+      <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI 进度气泡与头部锚定零穿模密码捂眼盾" /><br/>
+      <sub><b>AI 进度气泡 & 零穿模密码捂眼盾</b><br/>AI 待确认招手提醒 / 完工欢呼 · 焦点进密码框瞬间熔断并头部锚定捂眼</sub>
     </td>
   </tr>
 </table>
+
+| 核心模块 | v1.3.0 亮点能力 |
+| :--- | :--- |
+| 🐾 **3D 萌宠 & 贴边** | 4 款原创程序化 Three.js 角色 + 创意工坊无限二创，零重模型低占用；靠近屏幕边缘自动贴边收起键盘，敲字转为可爱探头节奏点头，不遮挡工作区。 |
+| 🛡️ **隐私捂眼 & 防封** | 系统焦点切入密码框瞬间触发监听熔断，全 5 套 3D 骨骼实时按头部姿态外弧抬手捂眼零穿模；AI 额度雷达 **100% 纯本地只读、零反代、零云端探测**。 |
+| 🪟 **Sonoma 双卡片** | **AI 额度规划** + **今日 Vibe 战况**双悬浮桌面卡片，支持跟随系统明暗或手动切换浅色霜白 / 深色极光、`65%–100%` 透明度调节与贴桌置底。 |
+| 🏆 **6 维战报 & 生态** | 将每日 AI Token 与击键换算为《三体》/《资治通鉴》/ 估省工作日 / 咖啡回本等 6 种视角一键晒图；内置 **7 项 MCP 工具**与零抠像 **OBS** 透明直播源。 |
 
 ---
 
 ## 💬 不会折腾？复制一句话发给你的 AI 就能上手
 
-普通用户完全不需要懂命令行或 JSON 配置——直接把下面任意一句**复制粘贴**进你常用的 AI 工具即可一键安装、自动配置联动，或顺手安利给朋友 👇
+普通用户无需懂终端命令或 JSON 配置——把下面任意一句**复制粘贴**进你的 AI 助手，即可一键安装、自动配好 MCP 联动或定制专属 3D 桌宠：
 
-- **🫧 豆包 / 豆包电脑版（零门槛小白向导）**
+**🫧 豆包 / 豆包电脑版（零门槛小白安装向导）**
 
 ```text
-帮我查一下 GitHub 开源 3D 桌面键盘宠项目 https://github.com/Arongjun/VibePaw，根据我现在的电脑系统（Mac 苹果芯片 / Intel 或 Windows），一步步教我下载最新安装包、开启权限，并告诉我怎么打开桌面 AI 额度卡片、今日 Vibe 战报和输密码自动捂眼。
+帮我查一下 GitHub 开源 3D 桌面键盘宠项目 https://github.com/Arongjun/VibePaw，根据我现在的电脑系统（Mac 苹果芯片 / Intel 或 Windows），一步步教我下载最新 v1.3.0 安装包、开启权限，并告诉我怎么打开桌面 AI 额度卡片、今日 Vibe 战报和输密码自动捂眼。
 ```
 
-- **🤝 WorkBuddy / Trae / Cursor / Antigravity（AI 直接帮你安装并配好 MCP 联动）**
+**🤝 WorkBuddy / Trae / Cursor / Antigravity（AI 自动下载安装 + 接入 MCP 联动）**
 
 ```text
 帮我自动安装并配置开源 3D 桌面键盘宠 VibePaw（https://github.com/Arongjun/VibePaw）：1）识别我当前的系统架构，从 GitHub Releases 下载安装最新版 VibePaw；2）自动把 VibePaw 的 --mcp 服务接入当前 AI 工具的 MCP 配置；3）配置完成后调用 pet_say 让桌宠说一句“配置成功，主人今天一起 Vibe Coding 吧！”并触发庆祝动作。
 ```
 
-- **⚡ Claude Code / Codex CLI（一句话接通 AI 进度气泡 & 完工庆祝）**
+<details>
+<summary>⚡ <b>Claude Code / Codex CLI</b>（一句话接通 AI 进度气泡与完工庆祝）</summary>
 
 ```text
 帮我接入本机已安装的 VibePaw MCP Server（macOS 路径 /Applications/VibePaw.app/Contents/MacOS/VibePaw --mcp，Windows 路径 C:\Program Files\VibePaw\VibePaw.exe --mcp）。以后每次开始长任务、等待我确认或跑完测试时，主动调用 VibePaw 的 set_ai_progress、pet_say 和 pet_react 让桌宠提醒我并欢呼庆祝。
 ```
 
-- **🎨 任意 AI 对话框（一句话让 AI 帮你捏一只专属 3D 桌宠）**
+</details>
+
+<details>
+<summary>🎨 <b>任意 AI 对话框</b>（一句话让 AI 帮你设计专属 3D 桌宠）</summary>
 
 ```text
 帮我设计一只专属的 VibePaw 3D 桌面键盘宠（在线工坊：https://arongjun.github.io/VibePaw/workshop.html），我想要一只【换成你的想法，比如：戴粉色耳机的白色布偶猫 / 戴墨镜的赛博柴犬】。请给我具体的外观配色与积木搭配方案，或直接生成 .vibepaw-pet.json 文件，并告诉我怎么拖进桌面版秒变新宠物。
 ```
 
+</details>
+
 <details>
-<summary>📣 <b>顺手安利给朋友 / 发小红书、朋友圈、即刻的一句话安利文案</b></summary>
+<summary>📣 <b>顺手安利给朋友</b>（小红书 / 朋友圈 / 即刻一句话安利文案）</summary>
 
 ```text
-挖到一个超治愈的免费开源 3D 桌面键盘宠 VibePaw（Mac / Win 都能用）：打字时桌宠跟着敲机械键盘，贴边还能歪头听节奏，切到密码框自动害羞捂眼，还能把每天 AI 消耗的 Token 换算成「相当于多少本《三体》/ 估省几小时」贴在桌面上，甚至能像搭乐高一样零代码捏自己的 3D 桌宠！不用下载也能在浏览器直接试玩 👉 https://arongjun.github.io/VibePaw/
+挖到一个超治愈的免费开源 3D 桌面键盘宠 VibePaw（Mac / Win 都能用）：打字时桌宠跟着敲机械键盘，贴边还能歪头听节奏，切到密码框自动害羞捂眼，还能把每天 AI 消耗的 Token 换算成「相当于多少部《资治通鉴》/ 估省几小时」贴在桌面上，甚至能像搭乐高一样零代码捏自己的 3D 桌宠！不用下载也能在浏览器直接试玩 👉 https://arongjun.github.io/VibePaw/
 ```
 
 </details>
 
 ---
 
-## 🎨 零代码 3D 角色创意工坊（分享链接 & 文件一键进桌面）
+## 🪟 明暗自适应双桌面卡片 & Control Center v2
 
 <div align="center">
-  <a href="https://arongjun.github.io/VibePaw/workshop.html">
-    <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw 3D 角色创意工坊展示" />
-  </a>
+  <img src="assets/showcase-cards.png" width="100%" alt="Sonoma Frost 浅色霜白与 Midnight Aurora 深色极光双桌面卡片及 Control Center v2" />
 </div>
 
-不懂 3D 建模或编程，也能像 **“捏脸 + 搭乐高”** 一样亲手打造专属桌面伴侣！打开 **[VibePaw 3D 角色创意工坊](https://arongjun.github.io/VibePaw/workshop.html)**：
-
-- **模块化捏宠 + 自由 3D 积木**：自由组合 **4 种体型 + 8 种耳朵头角 + 5 种眼神 + 5 种嘴型 + 6 种尾巴背翼 + 7 款头饰 + 键鼠配色**，并可拼装最多 16 个**球体 / 方块 / 胶囊 / 圆锥 / 圆环 / 星芒**，支持一键左右镜像对称。
-- **社交裂变与无感导入**：
-  - **一键推广文案 + `#pet=vp1...` 分享短链**：好友点开链接即可直接在浏览器敲键盘试玩；**整段复制微信/QQ文案**，在桌面版 VibePaw → 切换宠物 → **「粘贴工坊链接导入」** 自动提取短码秒变新角色。
-  - **炫耀海报 PNG & `.vibepaw-pet.json`**：导出仅 `1–3 KB` 且自带开源署名与教程的角色文件，直接**拖进桌面宠物窗口**即可永久收藏至本地角色库，并自动同步推流至 OBS。
+- **Sonoma 霜白 / 深色极光自适应**：双桌面卡片与侧边控制中心均支持跟随系统明暗或手动切换，并提供 `65%–100%` 磨砂透明度与置顶 / 贴桌置底分层。
+- **AI 额度防浪费智能规划**：纯本地扫描多账号剩余额度，自动置顶临期账号与 **Codex 官方重置卡** 过期提醒，支持横滑筛选、单卡折叠与手动校准。
+- **零遮挡侧边控制中心 v2**：点击菜单栏图标或右键桌宠自动从侧边弹出，内置双桌面卡片直达按钮、创意工坊角色热切换、缩放与贴边躲猫猫快捷键。
 
 ---
 
-## 📊 6 维劳动成果换算 · 今日 Vibe 战报 & MCP / OBS 生态
+## 🏆 今日 Vibe 战报 & 6 维劳动成果换算
 
 <div align="center">
-  <img src="assets/showcase-vibe.png" width="100%" alt="今日 Vibe 战报双主题海报与 6 维成果换算" />
+  <img src="assets/showcase-vibe.png" width="100%" alt="今日 Vibe 战报浅色霜白与深色极光双主题高清海报" />
 </div>
 
-- **6 维「今日劳动成果换算」& 裂变海报**：自动汇总今日手敲击键与本地 **Antigravity / Claude Code / Codex** 实测 Token 消耗，支持 **《三体》/《小王子》/《哈利·波特》/ 早期 Linux 内核 / 估省工作日 / 咖啡回本 / 人机杠杆** 6 种视角一键切换，战报弹窗支持 **深色极光 / 浅色霜白** 双主题高清 PNG 与一键复制晒图配文，直发 **QQ / 微信**。
-- **贴边好奇探头 & 零穿模密码捂眼**：拖至屏幕边缘自动贴边收起键盘，敲字时停止空打字转为可爱探头倾听与节奏点头/立耳；焦点切入密码框瞬间全 5 套 3D 宠物实时按头部姿态外弧抬手捂眼，彻底杜绝穿模。
-- **内置 MCP Server（7 工具）& OBS 透明源**：通过 `--mcp` 暴露 `get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield` 与脱敏 **`get_ai_quotas`**；同时提供 `http://127.0.0.1:27520/obs` 零抠像透明浏览器直播源。
+- **6 维劳动成果一键换算**：将今日实测 AI Token 与手敲击键换算成 **《三体》/《资治通鉴》/《哈利·波特》/ 早期 Linux 内核 / 估省工作日 / 咖啡回本 / 人机杠杆** 6 种激励视角，桌面卡片与战报同步切换。
+- **双主题 `960×600` 高清海报直发**：内置深色极光与浅色霜白两套高清战报模板，支持一键复制高赞晒图配文并自动写入剪贴板唤起 **微信 / QQ** 直接发送。
+- **100% 本地真实战绩**：实时聚合本机 Antigravity、Claude Code、Codex、Devin 等会话 Token 与个人峰值 KPM、摸头互动数据，拒绝虚标。
+
+---
+
+## 🎨 零代码 3D 角色创意工坊
+
+<div align="center">
+  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+    <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw 浏览器零代码 3D 角色创意工坊" />
+  </a>
+</div>
+
+- **像捏脸 + 搭乐高一样创作 3D 萌宠**：打开 **[VibePaw 3D 创意工坊](https://arongjun.github.io/VibePaw/workshop.html)**，自由组合 **4 种体型 + 8 种耳朵头角 + 5 种眼神 + 5 种嘴型 + 6 种尾巴背翼 + 7 款头饰 + 键鼠配色**，外加最多 **16 个 3D 积木**（球体 / 方块 / 胶囊 / 圆锥 / 圆环 / 星芒）一键镜像对称。
+- **短链试玩 & 一键导入桌面**：支持生成 `#pet=vp1...` 分享短链让好友免安装在线试玩；整段复制微信/QQ 推广文案，在桌面端点击 **「粘贴工坊链接导入」** 自动提取短码秒换新宠。
+- **`1–3 KB` 轻量蓝图永久收藏**：导出自带开源署名与教程的 `.vibepaw-pet.json` 或炫耀海报 PNG，直接拖入桌面宠物窗口即刻收藏并同步推送至 OBS。
+
+---
+
+## 🛡️ 纯本地防封架构 · MCP Server & OBS 生态
+
+```mermaid
+flowchart LR
+  subgraph Local["100% Pure-Local Inputs & Disk Readers"]
+    Hooks["Global Key / Mouse Hook\n+ Zero-Clipping Password Guard"]
+    Quotas["Local Quota & Token Scanner\n(Codex · Antigravity · Claude · Devin · WorkBuddy · Trae · Doubao)"]
+    Workshop["3D Workshop Blueprints\n(.vibepaw-pet.json / vp1 Share Code)"]
+  end
+
+  Core["VibePaw Tauri v2 + Rust Core"]
+
+  Hooks --> Core
+  Quotas --> Core
+  Workshop --> Core
+
+  Core --> Pet["3D Desktop Pet (Three.js)\nDimo · Kuro · Snow · Doll · Custom + Edge-Peek"]
+  Core --> Menu["Sonoma Light/Dark Control Center v2\n(Non-Occluding Side Popover)"]
+  Core --> Cards["Dual Desktop Cards (Light/Dark + Opacity)\nAI Quota Planner & Today's Vibe Payoff"]
+  Core --> Bridge["Local HTTP, OBS & 7-Tool MCP Bridge\n(127.0.0.1:27520 / /obs / --mcp)"]
+```
+
+- **绝对纯本地 · 零反代防封号**：AI 额度雷达 **零反代、零 OAuth 重放、零任何云端探测请求**，仅只读扫描本机已落盘客户端配置与 SQLite，从根源规避风控封号风险（详见 [SECURITY.md](SECURITY.md)）。
+- **极致轻量无重模型**：全部内置与工坊角色均由 Three.js 程序化构建，无几十 MB 外部 `.glb`/`.fbx` 资源包，待机极低 CPU / GPU 占用。
 
 <details>
-<summary>🔌 <b>展开查看 10 秒接入 Claude Code / Cursor / Codex 的 MCP 配置</b></summary>
+<summary>🔌 <b>展开查看 10 秒接入 Claude Code / Cursor / Codex 的 MCP 配置与 OBS 地址</b></summary>
 
 ```json
 {
@@ -126,71 +172,55 @@
 }
 ```
 
-Windows 路径替换为 `C:\\Program Files\\VibePaw\\VibePaw.exe`。本地 HTTP 桥默认监听 `http://127.0.0.1:27520`（含 `GET /api/quotas` 脱敏只读接口与 `/obs` 直播源）。
+- **Windows 路径**：将 `"command"` 替换为 `C:\\Program Files\\VibePaw\\VibePaw.exe`。
+- **7 项内置 MCP 工具**：`get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield`、脱敏只读 `get_ai_quotas`。
+- **本地 HTTP & OBS 零抠像直播源**：监听 `http://127.0.0.1:27520`（提供 `GET /api/quotas` 与透明背景源 `http://127.0.0.1:27520/obs`）。
 
 </details>
 
----
-
-## 🛡️ 核心架构 & 纯本地防封机制
-
-```mermaid
-flowchart LR
-  subgraph Local["100% Pure-Local Inputs & Disk Readers"]
-    Hooks["Global Key / Mouse Hook\n+ Password Shield Guard"]
-    Quotas["Local Quota & Token Scanner\n(Codex / Antigravity / Claude / Devin / WorkBuddy / Trae)"]
-    Workshop["3D Workshop Blueprints\n(.vibepaw-pet.json / vp1 Share Code)"]
-  end
-
-  Core["VibePaw Tauri v2 + Rust Core"]
-
-  Hooks --> Core
-  Quotas --> Core
-  Workshop --> Core
-
-  Core --> Pet["3D Desktop Pet (Three.js)\nDimo / Cat / Snow / Doll / Custom"]
-  Core --> Menu["Floating Control Center v2\n(Non-Occluding Side Popover)"]
-  Core --> Widget["AI Quota Floating Widget\n(Top / Bottom Desktop Layer)"]
-  Core --> Bridge["Local HTTP & MCP Bridge\n(127.0.0.1:27520 / OBS / 7 Tools)"]
-```
-
-- **绝对纯本地 · 零反代防封号**：AI 额度雷达 **零反代、零 OAuth 重放、零任何云端探测请求**，仅只读扫描本机已落盘客户端配置与 SQLite，从根本上避免风控封号风险（[查看 SECURITY.md](SECURITY.md)）。
-- **极致轻量无重模型**：全部角色与创意工坊积木均由 Three.js 程序化构建，无需几十 MB 外部模型资产，待机极低 GPU / CPU 占用。
-
 <details>
-<summary>📋 <b>展开查看 8+ AI 工具纯本地数据源与重置卡支持矩阵</b></summary>
+<summary>📋 <b>展开查看 9+ AI 工具纯本地只读数据源与重置卡支持矩阵</b></summary>
 
 | 支持工具 / 生态 | 本机只读数据源 | 额度与倒计时机制 | 安全模型 |
-| --- | --- | --- | --- |
+| :--- | :--- | :--- | :--- |
 | **Codex (OpenAI)** | `~/.codex/auth.json`、`global-state.sqlite`、`sessions/` | 实测 `rate_limits` % + 5h/7d 窗 + **官方重置卡次数/过期倒计时** + 多历史号 | 100% 纯本地只读 |
-| **Antigravity (Google)** | `~/.gemini/antigravity`、`app_storage.json`、PB 状态 | 识别主号与历史号 + **5h 滚动 Token 观测** + 手动校准（绝不伪造 %） | 零远程探测 · 防封保护 |
+| **Antigravity (Google)** | `~/.gemini/antigravity`、`app_storage.json`、PB 状态 | 主号与历史号识别 + **5h 滚动 Token 观测** + 手动校准（绝不伪造 %） | 零远程探测 · 防封保护 |
 | **Claude Code** | `~/.claude/` 本地配置与会话日志 | 在线实例识别 + 今日真实 Token 统计 + 手动校准 | 100% 纯本地只读 |
 | **Devin** | 本地状态与 Magpie `quotas.json` | 7 天窗口剩余 % + 余额明细 + 重置倒计时 | 100% 纯本地只读 |
-| **WorkBuddy / Trae** | `~/.wb-switch`、Trae / Trae CN 本地配置 | 月度/加餐积分 + **临期积分过期倒计时** | 100% 纯本地只读 |
+| **WorkBuddy / Trae** | `~/.wb-switch`、Trae / Trae CN 本地配置 | 月度 / 加餐积分 + **临期积分过期倒计时** | 100% 纯本地只读 |
 | **Cursor / Copilot / 豆包** | 本地配置 & Magpie 额度缓存 | 按需接入「本机发现」抽屉，不污染主卡片 | 100% 纯本地只读 |
 
 </details>
 
 ---
 
-## 📦 下载安装 & 本地开发
+## 📦 下载安装与本地开发
 
-前往 **[GitHub Releases](https://github.com/Arongjun/VibePaw/releases)** 下载对应安装包：
-- **macOS Apple Silicon (M1–M4)**: `VibePaw_*_aarch64.dmg`
-- **macOS Intel**: `VibePaw_*_x86_64.dmg`
-- **Windows 10 / 11 (x64)**: `VibePaw_*_x64-setup.exe`（简体中文安装向导；SmartScreen 提示点击 **更多信息 → 仍要运行**）
+| 平台 | 最新版本（v1.3.0） | 说明 |
+| :--- | :--- | :--- |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.3.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.3.0/VibePaw_1.3.0_aarch64.dmg) | 拖入 Applications，首次运行在系统设置中授予辅助功能权限 |
+| **macOS Intel (x64)** | [VibePaw_1.3.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.3.0/VibePaw_1.3.0_x64.dmg) | 原生通用兼容包，支持应用内一键检查更新 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.3.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.3.0/VibePaw_1.3.0_x64-setup.exe) | 简体中文向导；SmartScreen 提示请点 **更多信息 → 仍要运行** |
+| **浏览器免安装试玩** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | 无需下载即可体验全部 3D 宠物、创意工坊与 AI 提示词 |
+
+<details>
+<summary>🛠️ <b>从源码构建与本地开发命令</b></summary>
 
 ```bash
 npm install
-npm run dev        # 启动桌面端开发环境
+npm run dev        # 启动 Tauri v2 桌面端开发环境
 npm run demo:sync  # 同步 src/ 共享模块至 GitHub Pages (docs/)
-npm test           # 运行 JS 语法、SPDX 头、docs 同步及 cargo test
+npm test           # 运行 JS 语法、SPDX 头、docs 同步校验及 cargo test
 ```
+
+</details>
 
 ---
 
 <div align="center">
 
-基于 **[GNU GPL-3.0-only](LICENSE)** 开源 · [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [更新日志](CHANGELOG.md) · 欢迎到 **[Discussions](https://github.com/Arongjun/VibePaw/discussions)** 晒出你的创意工坊 3D 角色！
+基于 **[GNU GPL-3.0-only](LICENSE)** 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全机制](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md)
+
+欢迎到 **[GitHub Discussions](https://github.com/Arongjun/VibePaw/discussions)** 晒出你的 3D 创意工坊萌宠与今日 Vibe 战报 ✨
 
 </div>
