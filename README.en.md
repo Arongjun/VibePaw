@@ -46,6 +46,30 @@
 
 ---
 
+## 💬 Zero-Config AI Prompts (Copy & Paste to Install or Customize)
+
+No terminal or manual JSON editing needed—just paste one sentence into your favorite AI assistant and let it install, configure MCP, or design a custom 3D pet for you 👇
+
+- **🤝 WorkBuddy / Trae / Cursor / Antigravity (Auto-Install + MCP Setup)**
+
+```text
+Please install and configure the open-source 3D desktop typing pet VibePaw (https://github.com/Arongjun/VibePaw) on my machine: 1) Detect my OS/arch and install the latest release; 2) Register VibePaw's `--mcp` server in my current AI client's MCP config; 3) Call `pet_say` ("Ready to Vibe Code together!") and trigger a celebrate reaction to verify it works.
+```
+
+- **⚡ Claude Code / Codex CLI (Connect Live Progress & Cheer Reactions)**
+
+```text
+Connect to my local VibePaw MCP server (`/Applications/VibePaw.app/Contents/MacOS/VibePaw --mcp` on macOS or `C:\Program Files\VibePaw\VibePaw.exe --mcp` on Windows). Whenever you start a long task, wait for my approval, or finish tests, call `set_ai_progress`, `pet_say`, and `pet_react` so my desktop pet reacts live.
+```
+
+- **🫧 Doubao / ChatGPT / Any AI Chat (Beginner Guided Setup or Custom 3D Pet)**
+
+```text
+Check out VibePaw (https://github.com/Arongjun/VibePaw) and walk me step-by-step through installing it on my Mac/Windows computer, enabling the dual AI Quota & Today's Vibe desktop cards, and creating a custom 3D pet in the browser workshop (https://arongjun.github.io/VibePaw/workshop.html) inspired by [describe your dream pet, e.g. a pastel ragdoll cat with pink headphones].
+```
+
+---
+
 ## 🎨 Visual 3D Pet Creative Workshop (No-Code Builder & Viral Sharing)
 
 <div align="center">

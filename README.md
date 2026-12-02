@@ -46,6 +46,45 @@
 
 ---
 
+## 💬 不会折腾？复制一句话发给你的 AI 就能上手
+
+普通用户完全不需要懂命令行或 JSON 配置——直接把下面任意一句**复制粘贴**进你常用的 AI 工具即可一键安装、自动配置联动，或顺手安利给朋友 👇
+
+- **🫧 豆包 / 豆包电脑版（零门槛小白向导）**
+
+```text
+帮我查一下 GitHub 开源 3D 桌面键盘宠项目 https://github.com/Arongjun/VibePaw，根据我现在的电脑系统（Mac 苹果芯片 / Intel 或 Windows），一步步教我下载最新安装包、开启权限，并告诉我怎么打开桌面 AI 额度卡片、今日 Vibe 战报和输密码自动捂眼。
+```
+
+- **🤝 WorkBuddy / Trae / Cursor / Antigravity（AI 直接帮你安装并配好 MCP 联动）**
+
+```text
+帮我自动安装并配置开源 3D 桌面键盘宠 VibePaw（https://github.com/Arongjun/VibePaw）：1）识别我当前的系统架构，从 GitHub Releases 下载安装最新版 VibePaw；2）自动把 VibePaw 的 --mcp 服务接入当前 AI 工具的 MCP 配置；3）配置完成后调用 pet_say 让桌宠说一句“配置成功，主人今天一起 Vibe Coding 吧！”并触发庆祝动作。
+```
+
+- **⚡ Claude Code / Codex CLI（一句话接通 AI 进度气泡 & 完工庆祝）**
+
+```text
+帮我接入本机已安装的 VibePaw MCP Server（macOS 路径 /Applications/VibePaw.app/Contents/MacOS/VibePaw --mcp，Windows 路径 C:\Program Files\VibePaw\VibePaw.exe --mcp）。以后每次开始长任务、等待我确认或跑完测试时，主动调用 VibePaw 的 set_ai_progress、pet_say 和 pet_react 让桌宠提醒我并欢呼庆祝。
+```
+
+- **🎨 任意 AI 对话框（一句话让 AI 帮你捏一只专属 3D 桌宠）**
+
+```text
+帮我设计一只专属的 VibePaw 3D 桌面键盘宠（在线工坊：https://arongjun.github.io/VibePaw/workshop.html），我想要一只【换成你的想法，比如：戴粉色耳机的白色布偶猫 / 戴墨镜的赛博柴犬】。请给我具体的外观配色与积木搭配方案，或直接生成 .vibepaw-pet.json 文件，并告诉我怎么拖进桌面版秒变新宠物。
+```
+
+<details>
+<summary>📣 <b>顺手安利给朋友 / 发小红书、朋友圈、即刻的一句话安利文案</b></summary>
+
+```text
+挖到一个超治愈的免费开源 3D 桌面键盘宠 VibePaw（Mac / Win 都能用）：打字时桌宠跟着敲机械键盘，贴边还能歪头听节奏，切到密码框自动害羞捂眼，还能把每天 AI 消耗的 Token 换算成「相当于多少本《三体》/ 估省几小时」贴在桌面上，甚至能像搭乐高一样零代码捏自己的 3D 桌宠！不用下载也能在浏览器直接试玩 👉 https://arongjun.github.io/VibePaw/
+```
+
+</details>
+
+---
+
 ## 🎨 零代码 3D 角色创意工坊（分享链接 & 文件一键进桌面）
 
 <div align="center">

@@ -660,6 +660,52 @@ a { color: inherit; text-decoration: none; }
 .feat-card h3 { margin: 0 0 7px; font-size: 15px; font-weight: 700; }
 .feat-card p { margin: 0; font-size: 12.8px; color: var(--muted); line-height: 1.6; }
 
+/* One-Line AI Prompt Box */
+.prompt-box {
+  margin-top: 22px;
+  background: linear-gradient(135deg, rgba(16, 24, 48, 0.90), rgba(11, 17, 35, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 18px;
+  padding: 16px 18px;
+  box-shadow: 0 18px 42px rgba(2, 6, 20, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  font-weight: 650;
+  margin-bottom: 12px;
+}
+.prompt-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-bottom: 12px;
+}
+.prompt-preview {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(4, 7, 16, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.mini-btn.accent-btn {
+  background: rgba(56, 189, 248, 0.20);
+  border-color: rgba(125, 211, 252, 0.45);
+  color: #e0f2fe;
+}
+.mini-btn.accent-btn:hover {
+  background: rgba(56, 189, 248, 0.30);
+}
+
 /* Terminal MCP Box */
 .mcp-box {
   margin-top: 20px;
