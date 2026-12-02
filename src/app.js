@@ -3,7 +3,7 @@
 
 import { SKINS } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
-import { createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
+import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
 import { WORKSHOP_PUBLIC_URL, decodePetInput, normalizePetBlueprint } from "./pet/pet-blueprint.js";
@@ -68,6 +68,9 @@ const S = {
   sfxEnabled: false,
   peekSide: null,     // null | "left" | "right"
   peekPopped: false,
+  peekListening: false,
+  rhythmBeat: 0,
+  rhythmSide: 1,
   prePeekPos: null,
   customTheme: null,
   customPets: [],
@@ -83,7 +86,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.2.0",
+  appVersion: "1.3.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -246,11 +249,27 @@ function keyBiasOf(label) {
   return 0;
 }
 
+function isKeyboardVisible() {
+  return S.showKeyboard && (!S.peekSide || S.peekPopped);
+}
+
+function isPeekingHidden() {
+  return !!S.peekSide && !S.peekPopped && !S.menuOpen;
+}
+
+function releaseAllLiveKeys() {
+  if (live && SKIN().live3d) {
+    for (const lbl of S.pressed) live.release(lbl);
+  }
+  S.pressed.clear();
+  hideKeyBadge();
+}
+
 function pressKey(label, x) {
   if (S.passwordShield) return;
   if (!label) {
     // 未识别的键也给一点反应
-    S.bobV -= 34;
+    S.bobV -= isKeyboardVisible() ? 34 : 16;
     S.lastInput = performance.now();
     wakeFrame();
     return;
@@ -259,14 +278,41 @@ function pressKey(label, x) {
   S.pressed.add(label);
   stats.recordKey();
   wakeFrame();
+
+  const t = performance.now();
+  const kbVisible = isKeyboardVisible();
+  const peeking = isPeekingHidden();
+  S.lastInput = t;
+  S.lastKeyAt = t;
+  if (S.sleep > 0.4) S.wakeAt = t;   // 睡醒抖一下
+
+  // 贴边躲猫猫或隐藏键盘时：不触发“空打字”挥爪，改为可爱的探头倾听 + 节奏点头律动
+  if (!kbVisible) {
+    if (S.sfxEnabled && !S.privacy) sfx.playKey(label);
+    S.recentKeys.push(t);
+    S.groovePhase += 0.95;
+    const bias = keyBiasOf(label);
+    const side = bias !== 0 ? Math.sign(bias) : -(S.rhythmSide || 1);
+    S.rhythmSide = side;
+    S.rhythmBeat = Math.min(1, (S.rhythmBeat || 0) + 0.62);
+    if (peeking && !S.peekListening) {
+      S.peekListening = true;
+      document.body.classList.add("peek-listening");
+    }
+    S.hop = Math.min(0.36, (S.hop || 0) + 0.16);
+    S.bobV -= 14;
+    S.keyBias = bias;
+    S.swayVel += side * 0.42;
+    S.lastSide = side;
+    if (Math.random() < 0.28) S.earKick = side;
+    setTimeout(() => S.pressed.delete(label), 110);
+    return;
+  }
+
   const livePress = live && SKIN().live3d ? live.press(label) : null;
   const onStrike = !!livePress?.strike;
   if (!onStrike && S.sfxEnabled && !S.privacy) sfx.playKey(label);
   if (livePress?.side && !onStrike) scheduleKeyBadge(label, livePress.side, livePress.delay, livePress.point);
-  const t = performance.now();
-  S.lastInput = t;
-  S.lastKeyAt = t;
-  if (S.sleep > 0.4) S.wakeAt = t;   // 睡醒抖一下
 
   if (onStrike) {
     if (t - S.lastPuffAt > 420) {
@@ -361,6 +407,7 @@ listen("pet-command", (e) => {
     switchSkin(cmd.slice(5));
   } else if (cmd === "toggle:keyboard") {
     S.showKeyboard = !S.showKeyboard;
+    if (!S.showKeyboard) releaseAllLiveKeys();
   } else if (cmd === "toggle:privacy") {
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
@@ -370,8 +417,10 @@ listen("pet-command", (e) => {
     setSfxEnabled(!S.sfxEnabled);
   } else if (cmd === "toggle:peek") {
     togglePeekMode();
-  } else if (cmd === "action:vibe-card") {
-    generateVibeCard();
+  } else if (cmd === "action:vibe-card" || cmd.startsWith("action:vibe-card:")) {
+    const themeArg = cmd.includes(":light") ? "light" : cmd.includes(":dark") ? "dark" : null;
+    const nextAngle = cmd.endsWith(":next");
+    generateVibeCard(null, themeArg, nextAngle);
   } else if (cmd === "action:quota-widget") {
     if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
   } else if (cmd === "action:widget-guide") {
@@ -380,6 +429,8 @@ listen("pet-command", (e) => {
     if (T) invoke("open_vibe_widget", { alwaysOnTop: false }).catch(() => {});
   } else if (cmd === "action:both-widgets") {
     if (T) invoke("open_both_desktop_widgets").catch(() => {});
+  } else if (cmd === "action:workshop-paste") {
+    importWorkshopFromClipboard();
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (cmd === "toggle:lock") {
@@ -1620,7 +1671,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.2.0"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.3.0"}）`;
   return null;
 }
 
@@ -1752,12 +1803,17 @@ function updatePeekBodyClasses() {
   document.body.classList.toggle("peeking-left", S.peekSide === "left");
   document.body.classList.toggle("peeking-right", S.peekSide === "right");
   document.body.classList.toggle("peek-popped", !!S.peekSide && (S.peekPopped || S.menuOpen));
+  if (!isPeekingHidden() && S.peekListening) {
+    S.peekListening = false;
+    document.body.classList.remove("peek-listening");
+  }
 }
 
 function setPeekPopped(popped) {
   const next = !!popped && !!S.peekSide;
   if (S.peekPopped === next) return;
   S.peekPopped = next;
+  if (!next) releaseAllLiveKeys();
   updatePeekBodyClasses();
   syncHitShape();
   wakeFrame();
@@ -1788,6 +1844,8 @@ async function setPeekMode(side) {
     if (!S.peekSide && S.winPos) S.prePeekPos = { ...S.winPos };
     S.peekSide = next;
     S.peekPopped = false;
+    S.peekListening = false;
+    releaseAllLiveKeys();
     if (T && area) {
       const x = next === "left" ? area.x : area.x + area.w - BASE_W * s;
       const y = S.winPos ? clampNum(S.winPos.y, area.y + 8, area.y + area.h - BASE_H * s - 8) : area.y + Math.max(8, area.h - BASE_H * s - 28);
@@ -2003,7 +2061,32 @@ window.addEventListener("drop", (e) => {
   }
 });
 
-async function generateVibeCard(mockAiUsage = null) {
+const POSTER_THEME_KEY = "vibepaw.posterTheme";
+const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
+
+function resolvePosterTheme(override = null) {
+  if (override === "light" || override === "dark") {
+    try { localStorage.setItem(POSTER_THEME_KEY, override); } catch {}
+    return override;
+  }
+  try {
+    const saved = localStorage.getItem(POSTER_THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === false ? "light" : "dark";
+}
+
+function resolvePayoffIndex(advance = false) {
+  let idx = 0;
+  try { idx = Math.max(0, Number(localStorage.getItem(PAYOFF_IDX_KEY)) || 0); } catch {}
+  if (advance) {
+    idx += 1;
+    try { localStorage.setItem(PAYOFF_IDX_KEY, String(idx)); } catch {}
+  }
+  return idx;
+}
+
+async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, advanceAngle = false) {
   if (S.menuOpen) closeMenu();
   const snap = stats.getSnapshot();
   const nowDate = new Date();
@@ -2011,6 +2094,22 @@ async function generateVibeCard(mockAiUsage = null) {
   const aiUsage =
     mockAiUsage ||
     (T ? await invoke("get_daily_ai_usage", { sinceMs }).catch(() => null) : null);
+
+  const posterTheme = resolvePosterTheme(posterThemeOverride);
+  const perspectiveIndex = resolvePayoffIndex(advanceAngle);
+  const ach = computeVibeAchievements({
+    keys: snap.keys || 0,
+    peakKpm: snap.peakKpm || 0,
+    pets: snap.pets || 0,
+    strikes: snap.strikes || 0,
+    aiTurns: Math.max(Number(aiUsage?.total_turns) || 0, snap.aiTotal || 0),
+    totalTokens: Number(aiUsage?.total_tokens) || 0,
+    inputTokens: Number(aiUsage?.input_tokens) || 0,
+    outputTokens: Number(aiUsage?.output_tokens) || 0,
+    cacheTokens: Number(aiUsage?.cache_tokens) || 0,
+    perspectiveIndex,
+  });
+  const angleLabel = ach.perspectives.length > 1 ? `${ach.activeIndex + 1}/${ach.perspectives.length}` : "";
 
   // 确保 WebGL canvas 在同一同步帧内拥有有效绘制缓冲
   render();
@@ -2021,10 +2120,13 @@ async function generateVibeCard(mockAiUsage = null) {
     petCanvas: canvas3d && !canvas3d.hidden ? canvas3d : canvas,
     themeName: S.customTheme?.name || "",
     appVersion: S.appVersion,
+    posterTheme,
+    perspectiveIndex: ach.activeIndex,
   });
   const filename = `VibePaw-Report-${snap.date}.png`;
   const tokText = aiUsage?.total_tokens ? `${formatTokens(aiUsage.total_tokens)} Token · ` : "";
   const summary = `${snap.date} · ${tokText}${snap.keys.toLocaleString()} 键 · 峰值 ${snap.peakKpm} KPM`;
+  const caption = buildShareCaption({ stats: snap, aiUsage, perspectiveIndex: ach.activeIndex });
 
   if (T) {
     try {
@@ -2033,13 +2135,16 @@ async function generateVibeCard(mockAiUsage = null) {
         filename,
         date: snap.date,
         summary,
+        caption,
+        posterTheme,
+        angleLabel,
       });
-      return { ok: true, filename, dataUrl, aiUsage };
+      return { ok: true, filename, dataUrl, aiUsage, caption, posterTheme, angleLabel };
     } catch (err) {
       console.warn("open_vibe_card_window failed", err);
     }
   }
-  return { ok: true, filename, dataUrl, aiUsage };
+  return { ok: true, filename, dataUrl, aiUsage, caption, posterTheme, angleLabel };
 }
 
 window.__VIBEPAW_AI_DEBUG = {
@@ -2244,7 +2349,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.2.0",
+    appVersion: S.appVersion || "1.3.0",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2322,7 +2427,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.2.0"}`;
+    verEl.textContent = `v${S.appVersion || "1.3.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2513,7 +2618,10 @@ async function handleMenuAction(act, data = {}) {
     return;
   }
   else if (act === "recenter") await recenter();
-  else if (act === "keyboard") S.showKeyboard = !S.showKeyboard;
+  else if (act === "keyboard") {
+    S.showKeyboard = !S.showKeyboard;
+    if (!S.showKeyboard) releaseAllLiveKeys();
+  }
   else if (act === "privacy") {
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
@@ -2531,6 +2639,10 @@ async function handleMenuAction(act, data = {}) {
     closeMenu();
     if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
     return;
+  } else if (act === "quota-widget-desktop") {
+    closeMenu();
+    if (T) invoke("open_quota_widget", { mode: "desktop" }).catch(() => {});
+    return;
   } else if (act === "widget-guide") {
     closeMenu();
     if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
@@ -2542,6 +2654,10 @@ async function handleMenuAction(act, data = {}) {
   } else if (act === "both-widgets") {
     closeMenu();
     if (T) invoke("open_both_desktop_widgets").catch(() => {});
+    return;
+  } else if (act === "close-widgets") {
+    closeMenu();
+    if (T) invoke("close_all_desktop_widgets").catch(() => {});
     return;
   } else if (act === "toggle-more") {
     S.menuMoreOpen = typeof data.open === "boolean" ? data.open : !S.menuMoreOpen;
@@ -2714,8 +2830,9 @@ function frame(now) {
 
   // —— 打字律动引擎（能量/摇摆/击晃/低头/弹跳） ——
   const nowMs2 = performance.now();
+  const kbVisNow = isKeyboardVisible();
   const isTyping = nowMs2 - S.lastKeyAt < 650;
-  const mousing = S.showKeyboard && nowMs2 - S.lastMouseMove < 1600 && S.sleep < 0.3;
+  const mousing = kbVisNow && nowMs2 - S.lastMouseMove < 1600 && S.sleep < 0.3;
   const pureTyping = isTyping && !mousing;
 
   // 打字能量：近 950ms 的击键密度
@@ -2725,18 +2842,27 @@ function frame(now) {
   S.energy = S.typingEnergy;
 
   // 低头弓背（专注打字姿态）
-  S.hunch += ((isTyping ? 0.45 + S.typingEnergy * 0.55 : 0) - S.hunch) * easeDt(dt, 10);
+  S.hunch += ((isTyping && kbVisNow ? 0.45 + S.typingEnergy * 0.55 : 0) - S.hunch) * easeDt(dt, 10);
   // 击键晃动弹簧：每键给一脚，衰减回正
   S.rockVel += (-S.rock * 140 - S.rockVel * 14) * dt;
   S.rock = clampNum(S.rock + S.rockVel * dt, -1, 1);
-  // 身体小跳 / 键盘下沉
+  // 身体小跳 / 键盘下沉 / 无键盘听节奏律动与贴边探头倾听
   S.hop = Math.max(0, S.hop - dt * 11.5);
   S.kbBounce = Math.max(0, S.kbBounce - dt * 15);
-  // 摇摆振荡器 + 弹簧：打字时有节奏地左右晃（偏向最后敲击侧）
+  S.rhythmBeat = (S.rhythmBeat || 0) * Math.exp(-dt * 7.5);
+  if (S.rhythmBeat < 0.004) S.rhythmBeat = 0;
+  const wantPeekListen = isPeekingHidden() && nowMs2 - (S.lastKeyAt || -1e9) < 1150;
+  if (!!S.peekListening !== wantPeekListen) {
+    S.peekListening = wantPeekListen;
+    document.body.classList.toggle("peek-listening", wantPeekListen);
+  }
+  // 摇摆振荡器 + 弹簧：打字时有节奏地左右晃（无键盘/贴边时保持柔和微律动）
   if (pureTyping) S.groovePhase += dt * (4.8 + S.typingEnergy * 5.2);
   const wave = Math.sin(S.groovePhase) * (0.58 + S.typingEnergy * 0.44);
   const swayT = pureTyping
-    ? clampNum(wave * 0.5 + S.keyBias * 0.38, -0.9, 0.9)
+    ? kbVisNow
+      ? clampNum(wave * 0.5 + S.keyBias * 0.38, -0.9, 0.9)
+      : clampNum(wave * 0.22, -0.32, 0.32)
     : mousing && isTyping
       ? Math.sin(S.groovePhase) * 0.12
       : 0;
@@ -2799,15 +2925,21 @@ function render(aiArg = null) {
     (now < (S.mcpGrumpyUntil || 0) ? "grumpy" : null) || window.__DIMO_MOOD_DEBUG || null;
   if (skin.live3d && live) {
     canvas3d.hidden = false;
+    const kbVisible = isKeyboardVisible();
+    const peekHidden = isPeekingHidden();
     live.frame({
       t: S.t,
       now,
       sleep: S.sleep,
       close: S.close,
       squint: 0,
-      showKeyboard: S.showKeyboard && (!S.peekSide || S.peekPopped),
-      mouseDown: S.mouseLeft || S.mouseRight,
-      lastMouse: S.lastMouseMove,
+      showKeyboard: kbVisible,
+      peekSide: peekHidden ? S.peekSide : null,
+      rhythmBeat: S.rhythmBeat || 0,
+      rhythmSide: S.rhythmSide || 1,
+      rhythmActive: !kbVisible && now - (S.lastKeyAt || -1e9) < 1200,
+      mouseDown: kbVisible && (S.mouseLeft || S.mouseRight),
+      lastMouse: kbVisible ? S.lastMouseMove : -1e9,
       hop: S.hop || 0,
       sway: S.sway || 0,
       pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? S.ptrLocal : null,
@@ -3000,7 +3132,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.2.0"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.3.0"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

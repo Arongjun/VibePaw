@@ -84,12 +84,14 @@ pub struct QuotaItem {
     pub note: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WidgetPrefs {
     pub auto_open: bool,
     pub always_on_top: bool,
     pub compact: bool,
+    pub theme: String,
+    pub opacity: u8,
     pub x: Option<f64>,
     pub y: Option<f64>,
 }
@@ -100,9 +102,27 @@ impl Default for WidgetPrefs {
             auto_open: false,
             always_on_top: true,
             compact: false,
+            theme: "auto".to_string(),
+            opacity: 92,
             x: None,
             y: None,
         }
+    }
+}
+
+pub fn sanitize_widget_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" | "frost" => "light".to_string(),
+        "dark" | "obsidian" => "dark".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn sanitize_widget_opacity(raw: u8) -> u8 {
+    if raw == 0 {
+        92
+    } else {
+        raw.clamp(65, 100)
     }
 }
 
@@ -242,6 +262,8 @@ fn load_or_init_store(home: &Path, now: u64) -> QuotaStore {
                 parsed.version = STORE_VERSION;
                 let _ = write_store(home, &parsed);
             }
+            parsed.widget.theme = sanitize_widget_theme(&parsed.widget.theme);
+            parsed.widget.opacity = sanitize_widget_opacity(parsed.widget.opacity);
             return parsed;
         }
     }
@@ -3048,6 +3070,8 @@ pub fn set_quota_widget_options(
     snap: Option<String>,
     auto_open: Option<bool>,
     pos: Option<[f64; 2]>,
+    theme: Option<String>,
+    opacity: Option<u8>,
 ) -> Result<WidgetPrefs, String> {
     let home = user_home().ok_or_else(|| "无法定位用户主目录".to_string())?;
     let mut store = load_or_init_store(&home, now_ms());
@@ -3067,6 +3091,12 @@ pub fn set_quota_widget_options(
     }
     if let Some(v) = auto_open {
         store.widget.auto_open = v;
+    }
+    if let Some(t) = theme {
+        store.widget.theme = sanitize_widget_theme(&t);
+    }
+    if let Some(op) = opacity {
+        store.widget.opacity = sanitize_widget_opacity(op);
     }
     if let Some([x, y]) = pos {
         store.widget.x = Some(x);
@@ -3553,5 +3583,21 @@ mod tests {
 
         assert!(dash.items.iter().all(|i| i.provider != "other"));
         assert!(dash.discovered_extras.iter().any(|e| e.name == "AutoClaw"));
+    }
+
+    #[test]
+    fn sanitizes_widget_theme_and_opacity() {
+        assert_eq!(sanitize_widget_theme("auto"), "auto");
+        assert_eq!(sanitize_widget_theme("system"), "auto");
+        assert_eq!(sanitize_widget_theme("LIGHT"), "light");
+        assert_eq!(sanitize_widget_theme("frost"), "light");
+        assert_eq!(sanitize_widget_theme("dark"), "dark");
+        assert_eq!(sanitize_widget_theme("obsidian"), "dark");
+        assert_eq!(sanitize_widget_theme("unknown"), "auto");
+
+        assert_eq!(sanitize_widget_opacity(0), 92);
+        assert_eq!(sanitize_widget_opacity(20), 65);
+        assert_eq!(sanitize_widget_opacity(84), 84);
+        assert_eq!(sanitize_widget_opacity(120), 100);
     }
 }

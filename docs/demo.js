@@ -103,12 +103,12 @@ const I18N = {
     f2Desc: "内置 `--mcp` 标准协议服务（7 个工具含脱敏 `get_ai_quotas`），Claude Code / Devin / Cursor 可直接发气泡、触发庆祝或汇报进度。",
     f3Title: "🎥 OBS 原生零抠像透明直播源",
     f3Desc: "开机即在本地提供 `http://127.0.0.1:27520/obs` 透明浏览器源，一键复制放进 OBS / 直播伴侣即可实时镜像操作且自动同步密码防护。",
-    f4Title: "⚡ 纯本地 AI 额度规划 · 零反代防封",
-    f4Desc: "零 OAuth 重放、零远程探测，只读扫描本机 Codex / Antigravity / Claude / Devin / WorkBuddy 状态，精准计算官方重置卡倒计时并贴桌面展示。",
+    f4Title: "⚡ 双桌面卡片 · 纯本地防封 AI 额度",
+    f4Desc: "AI 额度规划 + 今日 Vibe 战况双桌面磨砂卡片，支持系统深浅色与透明度调节、滚轮横滑筛选及官方重置卡倒计时，100% 纯本地只读防封。",
     f5Title: "🎨 3D 角色工坊 & 无感导入",
     f5Desc: "浏览器直接捏脸拼积木，生成的 #pet=vp1... 短码粘贴整段微信/QQ文案即可自动解析导入桌面，或拖拽 .vibepaw-pet.json 永久收藏。",
-    f6Title: "📊 今日 Vibe 战报 & 独立控制中心",
-    f6Desc: "汇总今日真实击键与各 AI 实测 Token 消耗，弹窗预览 PNG 一键发 QQ / 微信；全新侧边 Control Center v2 彻底告别菜单遮挡桌宠。",
+    f6Title: "📊 6 维成果战报 & 贴边探头倾听",
+    f6Desc: "6 种今日劳动成果换算与深浅双主题战报海报，一键复制晒图配文；贴边躲猫猫自动收键盘防空打字，转头好奇倾听敲键节奏。",
     mcpTitle: "🔌 10 秒接入 Claude Code / Cursor / Codex (MCP)",
     copyBtn: "复制配置 JSON",
     copiedBtn: "✓ 已复制",
@@ -183,12 +183,12 @@ const I18N = {
     f2Desc: "Built-in `--mcp` JSON-RPC server (7 tools including masked `get_ai_quotas`) lets Claude Code / Devin / Cursor push live bubbles & progress.",
     f3Title: "🎥 Zero-Chroma OBS Browser Overlay",
     f3Desc: "Built-in `http://127.0.0.1:27520/obs` transparent loopback source mirrors keystrokes, MCP bubbles, and password protection live in OBS.",
-    f4Title: "⚡ Pure-Local Anti-Ban AI Quota Planner",
-    f4Desc: "Zero proxy, zero OAuth replay, zero remote probes. Reads local Codex / Antigravity / Claude / Devin / WorkBuddy files to rank expiring quotas & reset cards safely.",
+    f4Title: "⚡ Dual Desktop Cards · Anti-Ban Quota Radar",
+    f4Desc: "Sonoma-glass AI Quota & Today's Vibe desktop cards with auto Light/Dark + opacity slider, scrollable filter tabs, and reset-card countdowns—100% local read-only.",
     f5Title: "🎨 3D Pet Workshop & Seamless Import",
     f5Desc: "Sculpt custom 3D companions in-browser and share `#pet=vp1...` links or `.vibepaw-pet.json` files that import straight into the desktop pet library.",
-    f6Title: "📊 Daily Vibe Card & Non-Occluding Menu",
-    f6Desc: "Generates crisp PNG Vibe Coding summaries ready for QQ/WeChat and pairs the pet with a side-docked Control Center v2 popover.",
+    f6Title: "📊 6-Angle Vibe Report & Edge-Peek Listening",
+    f6Desc: "6 switchable labor payoff perspectives with Dark/Light PNG posters & 1-click social copy; edge-peek hides the keyboard and stops air-typing with curious head nods.",
     mcpTitle: "🔌 Connect Claude Code / Cursor / Codex via MCP",
     copyBtn: "Copy MCP JSON",
     copiedBtn: "✓ Copied",
@@ -231,6 +231,8 @@ const S = {
   sway: 0,
   swayV: 0,
   groove: 0,
+  rhythmBeat: 0,
+  rhythmSide: 1,
   hearts: [],
   stars: [],
   puffs: [],
@@ -304,6 +306,13 @@ function tapKey(label) {
   stats.recordKey();
   if (sfx.isEnabled()) sfx.playKey(label);
   S.lastKeyAt = performance.now();
+  if (S.peeking) {
+    S.rhythmSide = -(S.rhythmSide || 1);
+    S.rhythmBeat = Math.min(1, (S.rhythmBeat || 0) + 0.65);
+    S.hop = Math.min(0.35, S.hop + 0.16);
+    S.swayV += S.rhythmSide * 0.45;
+    return;
+  }
   S.hop = Math.min(1, S.hop + 0.55);
   S.groove += 1.1;
   S.swayV += (Math.random() < 0.5 ? -1 : 1) * 1.4;
@@ -462,7 +471,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.2.0",
+    appVersion: "1.3.0",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
   cmImg.src = lastCardUrl;
@@ -688,8 +697,12 @@ function renderSceneFrame(now) {
     close: 0,
     squint: 0,
     showKeyboard: !S.peeking,
-    mouseDown: S.mouseDown,
-    lastMouse: S.lastMouse,
+    peekSide: S.peeking ? "right" : null,
+    rhythmBeat: S.rhythmBeat || 0,
+    rhythmSide: S.rhythmSide || 1,
+    rhythmActive: S.peeking && now - (S.lastKeyAt || -1e9) < 1200,
+    mouseDown: !S.peeking && S.mouseDown,
+    lastMouse: S.peeking ? -1e9 : S.lastMouse,
     hop: S.hop,
     sway: S.sway,
     pointer: S.pointer && now - S.ptrAt < 4000 ? S.pointer : null,
@@ -708,6 +721,8 @@ function loop(now) {
   last = now;
   S.t += dt;
   S.hop = Math.max(0, S.hop - dt * 11);
+  S.rhythmBeat = (S.rhythmBeat || 0) * Math.exp(-dt * 7.5);
+  if (S.rhythmBeat < 0.004) S.rhythmBeat = 0;
   S.swayV += (-S.sway * 110 - S.swayV * 15) * dt;
   S.sway = Math.max(-1, Math.min(1, S.sway + S.swayV * dt));
 

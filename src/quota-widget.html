@@ -19,7 +19,13 @@
         </span>
       </div>
       <div class="qw-tools">
-        <button id="btn-guide" class="icon-btn" type="button" title="桌面摆放与贴桌设置" aria-label="桌面摆放设置">
+        <button id="btn-theme" class="icon-btn" type="button" title="外观：跟随系统 · 点击切换" aria-label="切换明暗外观">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.5"/>
+            <path d="M8 2.5a5.5 5.5 0 0 1 0 11V2.5z" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button id="btn-guide" class="icon-btn" type="button" title="外观、透明度与贴桌设置" aria-label="桌面摆放与外观设置">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="2" width="5" height="5" rx="1.2"/>
             <rect x="9" y="2" width="5" height="5" rx="1.2"/>
@@ -66,13 +72,40 @@
     </section>
 
     <!-- 动态筛选标签栏（>4 个账号时自动显现：全部 / 快过期 / 有重置卡 / 按工具） -->
-    <nav id="qw-tabs" class="qw-tabs" role="tablist" aria-label="账号筛选" hidden></nav>
+    <div id="qw-tabs-wrap" class="qw-tabs-wrap" hidden>
+      <button id="qw-tabs-prev" class="tabs-arrow left" type="button" aria-label="向左滚动筛选标签" title="向左滚动" hidden>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3.5L5.5 8 10 12.5"/>
+        </svg>
+      </button>
+      <nav id="qw-tabs" class="qw-tabs" role="tablist" aria-label="账号筛选"></nav>
+      <button id="qw-tabs-next" class="tabs-arrow right" type="button" aria-label="向右滚动筛选标签" title="向右滚动" hidden>
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 3.5L10.5 8 6 12.5"/>
+        </svg>
+      </button>
+    </div>
 
-    <!-- 桌面卡片常驻设置抽屉 -->
+    <!-- 桌面卡片常驻与外观设置抽屉 -->
     <section id="qw-guide-drawer" class="qw-drawer" hidden>
       <div class="dr-head">
-        <strong>桌面卡片常驻设置</strong>
+        <strong>卡片外观与贴桌设置</strong>
         <button id="guide-close" class="mini-close" type="button">完成</button>
+      </div>
+      <div class="dr-group">
+        <span class="dr-label">明暗外观</span>
+        <div id="qw-theme-seg" class="seg-control" role="radiogroup" aria-label="明暗模式">
+          <button class="seg-btn" type="button" data-theme="auto">跟随系统</button>
+          <button class="seg-btn" type="button" data-theme="light">浅色</button>
+          <button class="seg-btn" type="button" data-theme="dark">深色</button>
+        </div>
+      </div>
+      <div class="dr-group">
+        <div class="dr-row">
+          <span class="dr-label">背景不透明度</span>
+          <span id="opt-opacity-val" class="dr-val">92%</span>
+        </div>
+        <input id="opt-opacity" class="opacity-slider" type="range" min="65" max="100" step="1" value="92" aria-label="卡片背景不透明度" />
       </div>
       <p class="dr-sub">按住卡片顶部即可自由拖动，或点击四角一键吸附定位：</p>
       <div class="snap-grid">

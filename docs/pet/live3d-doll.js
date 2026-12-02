@@ -891,23 +891,32 @@ export function createDollLive(canvas) {
   }
 
   const armA = V(0, 0, 0), armMid = V(0, 0, 0), armB = V(0, 0, 0);
-  function drawSleeve(paw, shoulderPt, tipPt) {
+  function drawSleeve(paw, shoulderPt, tipPt, shieldAmt = 0) {
+    const sSign = paw.side === "L" ? -1 : 1;
     armA.copy(shoulderPt);
+    const maxLen = mix(MAX_ARM_LEN, 0.88, shieldAmt);
     const dx = tipPt.x - armA.x, dy = tipPt.y - armA.y, dz = tipPt.z - armA.z;
     const len = Math.hypot(dx, dy, dz);
-    if (len > MAX_ARM_LEN && len > 1e-5) {
-      const k = MAX_ARM_LEN / len;
+    if (len > maxLen && len > 1e-5) {
+      const k = maxLen / len;
       armB.set(armA.x + dx * k, armA.y + dy * k, armA.z + dz * k);
     } else {
       armB.copy(tipPt);
     }
-    armMid.set(mix(armA.x, armB.x, 0.45), mix(armA.y, armB.y, 0.45) + 0.02, mix(armA.z, armB.z, 0.45));
+    armMid.set(
+      mix(armA.x, armB.x, 0.45) + sSign * 0.10 * shieldAmt,
+      mix(armA.y, armB.y, 0.45) + 0.02 - 0.05 * shieldAmt,
+      mix(armA.z, armB.z, 0.45) + 0.18 * shieldAmt,
+    );
     const qx0 = (armA.x * 500) | 0, qy0 = (armA.y * 500) | 0, qz0 = (armA.z * 500) | 0;
     const qx1 = (armB.x * 500) | 0, qy1 = (armB.y * 500) | 0, qz1 = (armB.z * 500) | 0;
-    if (paw.lx0 !== qx0 || paw.ly0 !== qy0 || paw.lz0 !== qz0 || paw.lx1 !== qx1 || paw.ly1 !== qy1 || paw.lz1 !== qz1) {
+    const qsh = (shieldAmt * 100) | 0;
+    if (paw.lx0 !== qx0 || paw.ly0 !== qy0 || paw.lz0 !== qz0 || paw.lx1 !== qx1 || paw.ly1 !== qy1 || paw.lz1 !== qz1 || paw.lsh !== qsh) {
       paw.lx0 = qx0; paw.ly0 = qy0; paw.lz0 = qz0;
       paw.lx1 = qx1; paw.ly1 = qy1; paw.lz1 = qz1;
-      shapeTube(paw.core, new THREE.CatmullRomCurve3([armA, armMid, armB]), (t) => mix(0.112, 0.038, Math.pow(t, 0.85)));
+      paw.lsh = qsh;
+      const tipR = mix(0.038, 0.068, shieldAmt);
+      shapeTube(paw.core, new THREE.CatmullRomCurve3([armA, armMid, armB]), (t) => mix(0.112, tipR, Math.pow(t, 0.85)));
       const srcPos = paw.core.geometry.attributes.position;
       const srcNor = paw.core.geometry.attributes.normal;
       const dstPos = paw.rim.geometry.attributes.position;
@@ -1415,7 +1424,13 @@ export function createDollLive(canvas) {
     const now = t;
 
     const showKb = state.showKeyboard !== false;
-    const targetMousing = isMousing(state);
+    const peekSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;
+    const peeking = !!peekSide;
+    const peekDir = peekSide === "left" ? 1 : peekSide === "right" ? -1 : 0;
+    const rhythmBeat = !showKb ? clamp(state.rhythmBeat || 0, 0, 1) : 0;
+    const rhythmSide = state.rhythmSide < 0 ? -1 : 1;
+    const rhythmActive = !showKb && (!!state.rhythmActive || rhythmBeat > 0.02);
+    const targetMousing = showKb && isMousing(state);
     if (targetMousing && !mouseNow && (state.grabbed || state.petting)) paws.R.keys.clear();
     mouseNow = targetMousing;
 
@@ -1444,12 +1459,12 @@ export function createDollLive(canvas) {
     S.grumpy = mix(S.grumpy, targetGrumpy, clamp(dt * (state.petting ? 14 : 8), 0, 1));
     S.strikeAmt = mix(S.strikeAmt, isStrike ? 1 : 0, clamp(dt * (state.petting ? 16 : 9), 0, 1));
 
-    const busy = held.size > 0 || now - lastKeyAt < 700 || mouseNow || state.petting || state.grabbed;
+    const busy = (showKb && (held.size > 0 || now - lastKeyAt < 700)) || rhythmActive || mouseNow || state.petting || state.grabbed;
     let keySumX = 0, keySumZ = 0, keyCount = 0;
     let shiftTargetX = 0, shiftTargetZ = 0;
     for (const side of ["L", "R"]) {
       const paw = paws[side];
-      const typing = !isStrike && (paw.keys.size > 0 || t - paw.tapAt < 340);
+      const typing = showKb && !isStrike && (paw.keys.size > 0 || t - paw.tapAt < 340);
       if (typing && typeof paw.worldX === "number") {
         keySumX += paw.worldX;
         keySumZ += typeof paw.worldZ === "number" ? paw.worldZ : Z0 + 0.5 * UNIT;
@@ -1556,7 +1571,7 @@ export function createDollLive(canvas) {
       const waveU = side === S.waveSide ? clamp((t - S.waveAt) / (aiWaiting ? 860 : 720), 0, 1) : 1;
       const aiWaveNow = aiWaiting && side === S.waveSide && S.waveAt > 0 && waveU < 1 && !paw.keys.size;
       const waving = S.waveAt > 0 && waveU < 1 && !busy;
-      const typing = !isStrike && !aiWaveNow && (paw.keys.size > 0 || t - paw.tapAt < 340);
+      const typing = showKb && !isStrike && !aiWaveNow && !shielding && S.shield <= 0.12 && (paw.keys.size > 0 || t - paw.tapAt < 340);
       if (typing) anyTyping = true;
 
       if (S.strikeAmt > 0.25) {
@@ -1564,7 +1579,11 @@ export function createDollLive(canvas) {
         goal.set(sSign * 0.20 + cross, 0.56 + Math.sin(t * 0.012 + sSign) * 0.04, 0.30);
         paw.pos.lerp(goal, clamp(dt * 12, 0, 1));
       } else if (S.shield > 0.05) {
-        goal.set(sSign * 0.18, 0.90 + Math.sin(t * 0.005 + sSign) * 0.015, 0.30);
+        // 按头部实时姿态在双眼正前方计算捂眼袖端坐标，彻底避开脸颊、下巴与鬓发穿模
+        goal.set(sSign * 0.17, 0.11 + Math.sin(t * 0.005 + sSign) * 0.014, 0.59);
+        head.localToWorld(goal);
+        rig.worldToLocal(goal);
+        goal.z += Math.sin(S.shield * Math.PI) * 0.14;
         paw.pos.lerp(goal, clamp(dt * 14, 0, 1));
       } else if (happyHold) {
         const wave = Math.sin(t * 0.014 + sSign) * 0.07;
@@ -1609,7 +1628,11 @@ export function createDollLive(canvas) {
       }
 
       shNow.copy(SHOULDER[side]);
-      drawSleeve(paw, shNow, paw.pos);
+      if (S.shield > 0.01) {
+        shNow.y += 0.09 * S.shield;
+        shNow.z += 0.09 * S.shield;
+      }
+      drawSleeve(paw, shNow, paw.pos, S.shield);
     }
 
     mouse.position.x = MOUSE_AT.x + (mouseNow ? Math.sin(t * 0.008) * 0.04 : 0);
@@ -1631,8 +1654,8 @@ export function createDollLive(canvas) {
       }
     }
 
-    // 头部转向与镜头俯仰补偿（-0.15 微抬头平视用户消除高头顶透视形变 + 全局光标实时跟随）
-    if (!busy && !asleep && !follow && S.strikeAmt < 0.2) {
+    // 头部转向与镜头俯仰补偿（-0.15 微抬头平视用户消除高头顶透视形变 + 全局光标实时跟随 + 贴边好奇倾听）
+    if (!busy && !asleep && !follow && !peeking && !rhythmActive && S.strikeAmt < 0.2) {
       if (t > S.idleLookAt) {
         S.idleLookGoal = Math.random() < 0.35 ? -0.34 : Math.random() < 0.7 ? 0.34 : 0;
         S.idleLookUntil = t + 1400 + Math.random() * 1000;
@@ -1647,22 +1670,26 @@ export function createDollLive(canvas) {
     const headTurnGoal = typeof viewDbg?.headYaw === "number"
       ? viewDbg.headYaw
       : shielding || S.shield > 0.35
-        ? -0.36
+        ? -0.16
         : S.strikeAmt > 0.25
           ? -S.strikeDir * 0.42
           : anyTyping
             ? clamp((lastKeyX - DESK_DX) * 0.36, -0.40, 0.40)
             : aiWaiting
               ? 0.08
-              : follow
-                ? Math.tanh(pdx * 0.72) * 0.62
-                : mouseNow
-                  ? -0.28
-                  : S.idleLookGoal;
+              : rhythmActive && !asleep
+                ? (peeking ? peekDir * (0.26 + rhythmBeat * 0.08) : rhythmSide * 0.12 + Math.sin(t * 0.004) * 0.06)
+                : follow
+                  ? Math.tanh(pdx * 0.72) * 0.62
+                  : mouseNow
+                    ? -0.28
+                    : peeking
+                      ? peekDir * 0.22 + Math.sin(t * 0.0012) * 0.04
+                      : S.idleLookGoal;
     const headNodGoal = viewDbg
       ? -0.12
       : shielding || S.shield > 0.35
-        ? -0.02
+        ? -0.08
         : S.strikeAmt > 0.25
           ? -0.18
           : asleep
@@ -1671,34 +1698,44 @@ export function createDollLive(canvas) {
               ? 0.06
               : aiWaiting
                 ? -0.20
-                : follow
-                  ? -0.15 + Math.tanh(pdy * 0.62) * 0.34
-                  : -0.15;
+                : rhythmActive
+                  ? -0.16 + rhythmBeat * 0.15
+                  : follow
+                    ? -0.15 + Math.tanh(pdy * 0.62) * 0.34
+                    : peeking
+                      ? -0.16
+                      : -0.15;
     [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, 11, dt);
     [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, 9, dt);
     const tiltGoal = shielding || S.shield > 0.35
-      ? 0.13
+      ? 0.08
       : S.strikeAmt > 0.25
         ? S.strikeDir * 0.12
         : t - S.earTiltAt < 750
           ? S.earTiltSide * 0.12
           : aiWaiting
             ? 0.12 + Math.sin(t * 0.0055) * 0.05
-            : follow
-              ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
-              : S.turn * 0.12;
+            : rhythmActive && !asleep
+              ? (peeking ? -peekDir * 0.09 + rhythmSide * (0.05 + rhythmBeat * 0.07) : rhythmSide * (0.08 + rhythmBeat * 0.08))
+              : follow
+                ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
+                : peeking
+                  ? -peekDir * 0.08 + Math.sin(t * 0.0015) * 0.03
+                  : S.turn * 0.12;
     [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, 11, dt);
-    head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0), S.turn, S.tilt);
+    head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0) + rhythmBeat * 0.05, S.turn, S.tilt);
 
     const joltPulse = t - jolt < 160 ? Math.sin(((t - jolt) / 160) * Math.PI) : 0;
     const mSlide = mouseNow ? Math.sin(t * 0.008) * 0.04 : 0;
     const hairGoalX = clamp(-S.turnV * 0.065 - S.tilt * 0.42, -0.22, 0.22)
       + Math.sin(S.phase * 1.15) * 0.032
       + mSlide * 0.55
-      + S.pet * Math.sin(t * 0.014) * 0.075;
+      + S.pet * Math.sin(t * 0.014) * 0.075
+      + rhythmSide * rhythmBeat * 0.055;
     const hairGoalY = clamp(-S.nodV * 0.055, -0.15, 0.15)
       + Math.cos(S.phase * 1.15) * 0.024
       - joltPulse * 0.095
+      - rhythmBeat * 0.075
       - jumpY * 0.22;
     [S.hairX, S.hairVX] = damp(S.hairX, S.hairVX, hairGoalX, 7.5, dt);
     [S.hairY, S.hairVY] = damp(S.hairY, S.hairVY, hairGoalY, 8.5, dt);
@@ -1735,14 +1772,14 @@ export function createDollLive(canvas) {
       }
     }
     const autoActive = !asleep && t < S.autoEarUntil ? Math.sin(((t - (S.autoEarUntil - 900)) / 900) * Math.PI) : 0;
-    const basePerk = (follow ? 0.35 : 0) + (anyTyping ? 0.28 : 0) + S.pet * 0.45 + (S.idleLookGoal !== 0 ? 0.25 : 0) + (aiWaiting ? 0.52 : 0) + (aiCelebrating ? 0.68 : 0);
+    const basePerk = (follow ? 0.35 : 0) + (anyTyping ? 0.28 : 0) + (rhythmActive && !asleep ? 0.34 + rhythmBeat * 0.36 : peeking && !asleep ? 0.20 : 0) + S.pet * 0.45 + (S.idleLookGoal !== 0 ? 0.25 : 0) + (aiWaiting ? 0.52 : 0) + (aiCelebrating ? 0.68 : 0);
     const perkGoalL = clamp(basePerk + (S.autoEarSide <= 0 ? Math.max(0, autoActive) * 0.45 : 0) + (S.turn < -0.05 ? -S.turn * 0.45 : 0), 0, 1);
     const perkGoalR = clamp(basePerk + (S.autoEarSide >= 0 ? Math.max(0, autoActive) * 0.45 : 0) + (S.turn > 0.05 ? S.turn * 0.45 : 0), 0, 1);
     [S.earPerkL, S.earPerkVL] = damp(S.earPerkL, S.earPerkVL, perkGoalL, 6.0, dt);
     [S.earPerkR, S.earPerkVR] = damp(S.earPerkR, S.earPerkVR, perkGoalR, 6.0, dt);
 
-    const earGoalZ = clamp(-S.turnV * 0.095 - S.tilt * 0.48, -0.28, 0.28) + S.pet * Math.sin(t * 0.012) * 0.12;
-    const earGoalX = clamp(-S.nodV * 0.080, -0.22, 0.22) - joltPulse * 0.12 - jumpY * 0.26;
+    const earGoalZ = clamp(-S.turnV * 0.095 - S.tilt * 0.48, -0.28, 0.28) + S.pet * Math.sin(t * 0.012) * 0.12 + rhythmSide * rhythmBeat * 0.09;
+    const earGoalX = clamp(-S.nodV * 0.080, -0.22, 0.22) - joltPulse * 0.12 - rhythmBeat * 0.10 - jumpY * 0.26;
     [S.earSwingZ, S.earVelZ] = damp(S.earSwingZ, S.earVelZ, earGoalZ, 5.2, dt);
     [S.earSwingX, S.earVelX] = damp(S.earSwingX, S.earVelX, earGoalX, 5.8, dt);
 
@@ -1768,7 +1805,7 @@ export function createDollLive(canvas) {
 
     const tailU = clamp((t - S.tailFlickAt) / 600, 0, 1);
     const tailFlick = S.tailFlickAt > 0 && tailU < 1 ? Math.sin(tailU * Math.PI * 3) * (1 - tailU) * 0.35 : 0;
-    tailPivot.rotation.set(0.05 * Math.sin(S.phase), tailFlick + Math.sin(t * 0.005) * (0.08 + S.pet * 0.25), 0);
+    tailPivot.rotation.set(0.05 * Math.sin(S.phase), tailFlick + Math.sin(t * 0.005) * (0.08 + S.pet * 0.25 + (rhythmActive && !asleep ? 0.18 + rhythmBeat * 0.18 : 0)), 0);
 
     if (!state.noBlink && t > S.blinkAt && !asleep) {
       S.blinkUntil = t + 135;
@@ -1778,8 +1815,8 @@ export function createDollLive(canvas) {
     const lidTarget = asleep ? 1 : shielding || S.shield > 0.45 ? 1 : close > 0.3 ? 1 : blinking ? 1 : squint * 0.55 + Math.max(0, (sleep - 0.1) * 0.9);
     S.lid = mix(S.lid, clamp(lidTarget, 0, 1), clamp(dt * 24, 0, 1));
 
-    const gxTarget = follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : clamp(-S.turn * 0.9, -0.6, 0.6);
-    const gyTarget = follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : 0.0;
+    const gxTarget = peeking && rhythmActive ? peekDir * 0.54 : follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : peeking ? peekDir * 0.42 : clamp(-S.turn * 0.9, -0.6, 0.6);
+    const gyTarget = peeking && rhythmActive ? -0.04 + rhythmBeat * 0.08 : follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : 0.0;
     S.gazeX = mix(S.gazeX, gxTarget, clamp(dt * 12, 0, 1));
     S.gazeY = mix(S.gazeY, gyTarget, clamp(dt * 12, 0, 1));
 

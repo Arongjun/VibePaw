@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const VIBE_WIDE_W: f64 = 412.0;
-pub const VIBE_WIDE_H: f64 = 258.0;
+pub const VIBE_WIDE_H: f64 = 324.0;
 pub const VIBE_MINI_W: f64 = 254.0;
-pub const VIBE_MINI_H: f64 = 254.0;
+pub const VIBE_MINI_H: f64 = 272.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -18,6 +18,7 @@ pub struct VibeWidgetPrefs {
     pub always_on_top: bool,
     pub compact: bool,
     pub theme: String,
+    pub opacity: u8,
     pub x: Option<f64>,
     pub y: Option<f64>,
 }
@@ -28,7 +29,8 @@ impl Default for VibeWidgetPrefs {
             auto_open: false,
             always_on_top: false,
             compact: false,
-            theme: "aurora".to_string(),
+            theme: "auto".to_string(),
+            opacity: 92,
             x: None,
             y: None,
         }
@@ -37,9 +39,17 @@ impl Default for VibeWidgetPrefs {
 
 pub fn sanitize_theme(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "frost" | "light" => "frost".to_string(),
-        "obsidian" | "dark" => "obsidian".to_string(),
-        _ => "aurora".to_string(),
+        "frost" | "light" => "light".to_string(),
+        "obsidian" | "dark" => "dark".to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+pub fn sanitize_opacity(raw: u8) -> u8 {
+    if raw == 0 {
+        92
+    } else {
+        raw.clamp(65, 100)
     }
 }
 
@@ -68,6 +78,7 @@ pub fn load_prefs_from(home: &Path) -> VibeWidgetPrefs {
     };
     let mut prefs: VibeWidgetPrefs = serde_json::from_str(&raw).unwrap_or_default();
     prefs.theme = sanitize_theme(&prefs.theme);
+    prefs.opacity = sanitize_opacity(prefs.opacity);
     prefs
 }
 
@@ -76,6 +87,7 @@ pub fn save_prefs_to(home: &Path, prefs: &VibeWidgetPrefs) -> Result<(), String>
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建目录: {e}"))?;
     let mut clean = prefs.clone();
     clean.theme = sanitize_theme(&clean.theme);
+    clean.opacity = sanitize_opacity(clean.opacity);
     let json = serde_json::to_string_pretty(&clean).map_err(|e| format!("序列化失败: {e}"))?;
     fs::write(prefs_path(home), json).map_err(|e| format!("保存配置失败: {e}"))
 }
@@ -209,6 +221,7 @@ pub fn set_vibe_widget_options(
     always_on_top: Option<bool>,
     compact: Option<bool>,
     theme: Option<String>,
+    opacity: Option<u8>,
     snap: Option<String>,
     auto_open: Option<bool>,
     pos: Option<[f64; 2]>,
@@ -231,6 +244,9 @@ pub fn set_vibe_widget_options(
     }
     if let Some(t) = theme {
         prefs.theme = sanitize_theme(&t);
+    }
+    if let Some(op) = opacity {
+        prefs.opacity = sanitize_opacity(op);
     }
     if let Some(v) = auto_open {
         prefs.auto_open = v;
@@ -263,6 +279,8 @@ pub fn open_both_desktop_widgets(app: AppHandle) -> Result<(), String> {
         Some("top-right".to_string()),
         None,
         None,
+        None,
+        None,
     );
     crate::ai_quota::open_quota_widget(app.clone(), Some("desktop".to_string()))?;
     open_vibe_widget_inner(&app, Some(false), Some("bottom-left"))
@@ -284,10 +302,18 @@ mod tests {
 
     #[test]
     fn sanitizes_theme_and_dimensions() {
-        assert_eq!(sanitize_theme("frost"), "frost");
-        assert_eq!(sanitize_theme("LIGHT"), "frost");
-        assert_eq!(sanitize_theme("obsidian"), "obsidian");
-        assert_eq!(sanitize_theme("unknown"), "aurora");
+        assert_eq!(sanitize_theme("auto"), "auto");
+        assert_eq!(sanitize_theme("system"), "auto");
+        assert_eq!(sanitize_theme("aurora"), "auto");
+        assert_eq!(sanitize_theme("frost"), "light");
+        assert_eq!(sanitize_theme("LIGHT"), "light");
+        assert_eq!(sanitize_theme("obsidian"), "dark");
+        assert_eq!(sanitize_theme("DARK"), "dark");
+        assert_eq!(sanitize_theme("unknown"), "auto");
+        assert_eq!(sanitize_opacity(0), 92);
+        assert_eq!(sanitize_opacity(30), 65);
+        assert_eq!(sanitize_opacity(88), 88);
+        assert_eq!(sanitize_opacity(130), 100);
         assert_eq!(widget_dimensions(false), (VIBE_WIDE_W, VIBE_WIDE_H));
         assert_eq!(widget_dimensions(true), (VIBE_MINI_W, VIBE_MINI_H));
     }
@@ -305,7 +331,8 @@ mod tests {
             auto_open: true,
             always_on_top: false,
             compact: true,
-            theme: "frost".into(),
+            theme: "light".into(),
+            opacity: 84,
             x: Some(24.0),
             y: Some(36.0),
         };

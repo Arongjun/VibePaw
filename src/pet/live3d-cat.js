@@ -755,7 +755,14 @@ export function createCatLive(canvas) {
     const dt = Math.min(0.05, Math.max(0, (t - lastTick) / 1000));
     lastTick = t;
     const ease = (k) => 1 - Math.exp(-dt * k);
-    const mousing = isMousing(state);
+    const show = state.showKeyboard !== false;
+    const peekSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;
+    const peeking = !!peekSide;
+    const peekDir = peekSide === "left" ? 1 : peekSide === "right" ? -1 : 0;
+    const rhythmBeat = !show ? clamp(state.rhythmBeat || 0, 0, 1) : 0;
+    const rhythmSide = state.rhythmSide < 0 ? -1 : 1;
+    const rhythmActive = !show && (!!state.rhythmActive || rhythmBeat > 0.02);
+    const mousing = show && isMousing(state);
     mouseNow = mousing;
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
@@ -764,7 +771,6 @@ export function createCatLive(canvas) {
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
 
-    const show = state.showKeyboard !== false;
     board.visible = show;
     mouse.visible = show;
     cat.visible = true;
@@ -801,9 +807,9 @@ export function createCatLive(canvas) {
     S.waveAmt += (waveGoal - S.waveAmt) * ease(waveGoal ? 16 : 9);
     if (S.waveAmt < 0.002 && !waveGoal) S.waveAmt = 0;
 
-    const typing = t - lastKeyAt < 3000;
-    const hover = t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
-    const looking = t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const typing = show && t - lastKeyAt < 3000;
+    const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
@@ -835,14 +841,17 @@ export function createCatLive(canvas) {
     const breath = Math.sin(S.phase);
     S.lean += ((mousing ? 1 : 0) - S.lean) * ease(6);
     let farZ = 0;
-    for (const side of ["L", "R"]) {
-      const q = paws[side];
-      if (q.keys.size || t - q.tapAt < 260) farZ = Math.max(farZ, q.to.z);
+    if (show) {
+      for (const side of ["L", "R"]) {
+        const q = paws[side];
+        if (q.keys.size || t - q.tapAt < 260) farZ = Math.max(farZ, q.to.z);
+      }
     }
     if (farZ) S.fwdGoal = clamp(0.14 + (farZ - 0.95) * 0.3, 0.14, 0.42);
-    S.fwd += ((asleep ? 0 : mousing ? 0.2 : hover || held.size ? S.fwdGoal : 0) - S.fwd) * ease(7);
-    const reach =
-      (paws.L.pos.z > 0.9 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.9 ? paws.R.pos.x - REST.R.x : 0);
+    S.fwd += ((asleep ? 0 : mousing ? 0.2 : show && (hover || held.size) ? S.fwdGoal : 0) - S.fwd) * ease(7);
+    const reach = show
+      ? (paws.L.pos.z > 0.9 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.9 ? paws.R.pos.x - REST.R.x : 0)
+      : 0;
     S.sx += (clamp(reach * 0.12, -0.2, 0.2) - S.lean * 0.24 - S.sx) * ease(9);
     const sway = (state.sway || 0) * 0.04;
     const sx = S.sx + sway;
@@ -862,9 +871,10 @@ export function createCatLive(canvas) {
 
     S.tail += ((asleep ? 1 : 0) - S.tail) * ease(2.6);
     const aiWag = aiCelebrating ? Math.sin(t / 75) * 0.65 : 0;
-    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + aiWag;
+    const rhythmWag = rhythmActive && !asleep ? Math.sin(t / 135) * (0.16 + rhythmBeat * 0.22) : 0;
+    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + aiWag + rhythmWag;
     poseTail(S.tail < 0.003 ? 0 : S.tail > 0.997 ? 1 : S.tail, wag);
-    tailGroup.rotation.z = Math.sin(t / 900) * 0.05 * (1 - S.tail) + (typing ? Math.sin(t / 160) * 0.025 : 0);
+    tailGroup.rotation.z = Math.sin(t / 900) * 0.05 * (1 - S.tail) + (typing || rhythmActive ? Math.sin(t / 160) * 0.028 : 0);
     cat.position.y += S.grab * (0.06 + Math.sin(t / 120) * 0.025);
 
     // 头
@@ -877,9 +887,9 @@ export function createCatLive(canvas) {
       nodT = 0.5;
       tiltT = 0.16;
     } else if (shielding || S.shield > 0.35) {
-      turnT = -0.44;
-      nodT = 0.14;
-      tiltT = 0.14;
+      turnT = -0.18;
+      nodT = 0.04;
+      tiltT = 0.09;
     } else if (aiCelebrating) {
       turnT = 0;
       nodT = -0.14;
@@ -896,6 +906,12 @@ export function createCatLive(canvas) {
       turnT = 0.10;
       nodT = -0.14;
       tiltT = 0.12 + Math.sin(t / 380) * 0.05;
+    } else if (rhythmActive) {
+      turnT = peeking ? peekDir * (0.28 + rhythmBeat * 0.08) : rhythmSide * 0.12 + Math.sin(t / 360) * 0.07;
+      nodT = -0.05 + rhythmBeat * 0.16;
+      tiltT = peeking
+        ? -peekDir * 0.09 + rhythmSide * (0.05 + rhythmBeat * 0.07)
+        : rhythmSide * (0.08 + rhythmBeat * 0.08);
     } else if (follow) {
       turnT = clamp(pdx * 0.55, -0.42, 0.42);
       nodT = clamp(pdy * 0.45, -0.24, 0.4);
@@ -904,6 +920,10 @@ export function createCatLive(canvas) {
       turnT = -0.34;
       nodT = 0.22;
       tiltT = 0;
+    } else if (peeking) {
+      turnT = peekDir * 0.24 + Math.sin(t / 2400) * 0.05;
+      nodT = -0.04;
+      tiltT = -peekDir * 0.08 + Math.sin(t / 2200) * 0.03;
     } else {
       turnT = Math.sin(t / 2600) * 0.05;
       nodT = 0;
@@ -919,9 +939,11 @@ export function createCatLive(canvas) {
     const py = head.position.y;
     headFix.matrix.set(1, -sx, 0, sx * py, 0, 1, 0, 0, 0, -fwd, 1, fwd * py, 0, 0, 0, 1);
     headFix.matrixWorldNeedsUpdate = true;
-    const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12 + 0.16 * S.shield - (aiWaiting || aiCelebrating ? 0.12 : 0);
-    ears[0].rotation.z = EAR_TILT + relax;
-    ears[1].rotation.z = -EAR_TILT - relax;
+    const rhythmEarPerk = rhythmActive && !asleep ? 0.06 + rhythmBeat * 0.13 : peeking && !asleep ? 0.05 : 0;
+    const rhythmEarTilt = rhythmActive && !asleep ? rhythmSide * rhythmBeat * 0.07 : 0;
+    const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12 + 0.16 * S.shield - (aiWaiting || aiCelebrating ? 0.12 : 0) - rhythmEarPerk;
+    ears[0].rotation.z = EAR_TILT + relax + rhythmEarTilt;
+    ears[1].rotation.z = -EAR_TILT - relax + rhythmEarTilt;
 
     // 眼睛：眨眼、困了眯眼，闭上时只剩一道弯弯的线
     if (state.noBlink) S.blinkAt = t + 1e4; // 预览截图用：不眨眼，画面稳定
@@ -933,8 +955,8 @@ export function createCatLive(canvas) {
     const blinking = t < S.blinkUntil && !grabbed;
     const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, S.shield, blinking ? 1 : 0, petting ? 1 : 0, aiCelebrating ? 0.92 : 0);
     S.lid += (lidT - S.lid) * (1 - Math.exp(-dt * (lidT > S.lid ? 34 : 16)));
-    const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : aiWaiting ? 0.06 : follow ? clamp(pdx * 2.4, -1, 1) : mousing ? -0.8 : 0;
-    const gy = looking ? 1 : aiWaiting ? -0.35 : follow ? clamp(pdy * 2.4, -1, 1) : mousing ? 1 : 0;
+    const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : aiWaiting ? 0.06 : peeking && rhythmActive ? peekDir * 0.6 : follow ? clamp(pdx * 2.4, -1, 1) : peeking ? peekDir * 0.45 : mousing ? -0.8 : 0;
+    const gy = looking ? 1 : aiWaiting ? -0.35 : peeking && rhythmActive ? -0.06 + rhythmBeat * 0.12 : follow ? clamp(pdy * 2.4, -1, 1) : peeking ? -0.04 : mousing ? 1 : 0;
     S.gazeX += (gx - S.gazeX) * ease(9);
     S.gazeY += (gy - S.gazeY) * ease(9);
     const ex = 0.27;
@@ -965,10 +987,12 @@ export function createCatLive(canvas) {
     }
 
     // 爪子
+    if (S.shield > 0.01) cat.updateMatrixWorld(true);
+    const shieldHold = shielding || S.shield > 0.12;
     for (const side of ["L", "R"]) {
       const p = paws[side];
       const since = t - p.tapAt;
-      if (since < STRIKE) {
+      if (show && !shieldHold && since < STRIKE) {
         const k = 1 - Math.pow(1 - Math.min(1, since / 64), 3);
         p.pos.lerpVectors(p.from, p.to, k);
         const peak = Math.max(p.from.y, p.to.y + 0.6);
@@ -978,12 +1002,12 @@ export function createCatLive(canvas) {
           p.landed = true;
           jolt = t;
         }
-        if (p.keys.size) {
+        if (show && !shieldHold && p.keys.size) {
           p.pos.x += (p.to.x - p.pos.x) * ease(30);
           p.pos.z += (p.to.z - p.pos.z) * ease(30);
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
-        } else if (since > STRIKE + 110) {
-          if (side === "L" && mousing && !shielding) {
+        } else if (!show || shieldHold || since > STRIKE + 110) {
+          if (show && !shieldHold && side === "L" && mousing && !shielding) {
             goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
@@ -992,18 +1016,22 @@ export function createCatLive(canvas) {
             goal.x *= 0.8;
             goal.y += 0.1 + Math.sin(t / 130 + (side === "L" ? 0 : 1.6)) * 0.05;
             p.pos.lerp(goal, ease(14));
-          } else if (S.shield > 0.03 && !p.keys.size) {
+          } else if (S.shield > 0.03) {
+            // 按头部实时姿态将双爪精准悬停于双眼正前方并预留爪体厚度余量，避免穿入脸部
             const s = side === "L" ? -1 : 1;
-            goal.set(s * 0.28, 2.18 + Math.sin(t / 320 + s) * 0.015, 0.86);
+            goal.set(s * 0.28, 0.21 + Math.sin(t / 320 + s) * 0.015, HEAD_R[2] + 0.36);
+            head.localToWorld(goal);
+            cat.worldToLocal(goal);
+            goal.z += Math.sin(S.shield * Math.PI) * 0.20;
             p.pos.lerp(goal, ease(16));
-          } else if (aiCelebrating && !p.keys.size) {
+          } else if (aiCelebrating && (!show || !p.keys.size)) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.66, 1.46 + Math.sin(t / 80 + s) * 0.09, 0.72);
             p.pos.lerp(goal, ease(16));
-          } else if (side === "R" && S.waveAmt > 0.05 && !p.keys.size) {
+          } else if (side === "R" && S.waveAmt > 0.05 && (!show || !p.keys.size)) {
             goal.set(0.68 + Math.sin(t / 72) * 0.16, 1.48 + Math.cos(t / 72) * 0.06, 0.76);
             p.pos.lerp(goal, ease(18));
-          } else if (hover) {
+          } else if (show && hover) {
             goal.copy(HOVER[side]);
             goal.z += fwd * 0.6;
             p.pos.lerp(goal, ease(20));

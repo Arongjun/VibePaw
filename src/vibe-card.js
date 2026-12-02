@@ -20,6 +20,28 @@ export function formatTokens(n) {
   return String(num);
 }
 
+function formatCompactCount(n) {
+  const num = Math.max(0, Math.round(Number(n) || 0));
+  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
+  return num.toLocaleString();
+}
+
+function formatUsd(val) {
+  const v = Number(val) || 0;
+  if (v >= 100) return `$${Math.round(v)}`;
+  if (v >= 10) return `$${v.toFixed(1)}`;
+  if (v >= 0.1) return `$${v.toFixed(2)}`;
+  if (v > 0) return `$${v.toFixed(3)}`;
+  return "$0";
+}
+
+function formatDuration(hours) {
+  const h = Number(hours) || 0;
+  if (h >= 1) return `${h >= 10 ? h.toFixed(1) : h.toFixed(1)}h`;
+  const mins = Math.max(1, Math.round(h * 60));
+  return `${mins}m`;
+}
+
 function emptyDay(date) {
   return {
     date,
@@ -50,7 +72,7 @@ function pruneOldStats(currentKey) {
   } catch {}
 }
 
-function computeBadge({ keys, peakKpm, strikes, aiTotal, totalTokens = 0 }) {
+export function computeBadge({ keys = 0, peakKpm = 0, strikes = 0, aiTotal = 0, totalTokens = 0 } = {}) {
   if (totalTokens >= 50_000_000) return "Token 焚烧炉 🔥";
   if (totalTokens >= 10_000_000) return "赛博包工头 👑";
   if (strikes >= 3 || peakKpm >= 260) return "把宠敲罢工了 💢";
@@ -60,21 +82,435 @@ function computeBadge({ keys, peakKpm, strikes, aiTotal, totalTokens = 0 }) {
   return "佛系陪伴中 🐾";
 }
 
-function computeFunFact({ totalTokens = 0, outputTokens = 0, keys = 0 }) {
-  if (totalTokens >= 500_000) {
-    const books = Math.max(0.1, totalTokens / 500_000).toFixed(1);
-    return `≈ 今日 AI 吞吐量相当于 ${books} 本《三体》全书`;
+/**
+ * 将今日纯本地敲键与 AI Token 数据换算为直观可感的劳动成果与趣味标尺，
+ * 供桌面卡片、战报海报与一键分享文案复用，确保展示一致、可信、有成就感。
+ */
+export function computeVibeAchievements({
+  keys = 0,
+  peakKpm = 0,
+  pets = 0,
+  strikes = 0,
+  aiTurns = 0,
+  totalTokens = 0,
+  inputTokens = 0,
+  outputTokens = 0,
+  cacheTokens = 0,
+  perspectiveIndex = 0,
+} = {}) {
+  const safeKeys = Math.max(0, Number(keys) || 0);
+  const safePeak = Math.max(0, Number(peakKpm) || 0);
+  const safePets = Math.max(0, Number(pets) || 0);
+  const safeStrikes = Math.max(0, Number(strikes) || 0);
+  const safeTurns = Math.max(0, Number(aiTurns) || 0);
+  const safeTotal = Math.max(0, Number(totalTokens) || 0);
+  const safeOut = Math.max(0, Number(outputTokens) || 0);
+  const safeCache = Math.max(0, Number(cacheTokens) || 0);
+  const safeInput =
+    Number(inputTokens) > 0
+      ? Math.max(0, Number(inputTokens))
+      : Math.max(0, safeTotal - safeOut - safeCache);
+
+  const badge = computeBadge({
+    keys: safeKeys,
+    peakKpm: safePeak,
+    strikes: safeStrikes,
+    aiTotal: safeTurns,
+    totalTokens: safeTotal,
+  });
+
+  // 1) 代码/文档产出估算：AI 输出约 18 tok/行 + 手敲约 38 键/行
+  const aiLines = Math.round(safeOut / 18);
+  const handLines = Math.round(safeKeys / 38);
+  const totalLines = aiLines + handLines;
+
+  // 2) 估省纯手写耗时：每 12,000 output tokens ≈ 1 小时从零编写/排查
+  const savedHours = safeOut > 0 ? safeOut / 12_000 : 0;
+  const savedWorkdays = savedHours >= 4 ? Number((savedHours / 8).toFixed(1)) : 0;
+  const focusMinutes = safeKeys > 0 ? Math.max(1, Math.round(safeKeys / 95)) : 0;
+
+  // 3) 多阶梯文化与工程吞吐标尺（随体量自动升级，不单一重复）
+  const books = safeTotal >= 500_000 ? Number((safeTotal / 500_000).toFixed(1)) : 0;
+  const harryPotterSets = safeTotal >= 1_500_000 ? Number((safeTotal / 1_500_000).toFixed(1)) : 0;
+  const zizhiSets = safeTotal >= 2_500_000 ? Number((safeTotal / 2_500_000).toFixed(1)) : 0;
+  const britannicaSets = safeTotal >= 30_000_000 ? Number((safeTotal / 30_000_000).toFixed(1)) : 0;
+  const littlePrinceBooks = safeTotal >= 80_000 && safeTotal < 500_000 ? Number((safeTotal / 25_000).toFixed(1)) : 0;
+  const articles = safeTotal >= 8_000 && safeTotal < 80_000 ? Math.max(1, Math.round(safeTotal / 8_000)) : 0;
+  const linuxKernels = safeTotal >= 5_000_000 ? Number((safeTotal / 5_000_000).toFixed(1)) : 0;
+  const miniApps = totalLines >= 600 ? Number((totalLines / 1_200).toFixed(1)) : 0;
+
+  // 4) 等效前沿模型 API 算力价值（$3/M 输入 · $0.30/M 缓存读 · $15/M 输出）
+  const apiUsd = (safeInput * 3 + safeCache * 0.3 + safeOut * 15) / 1_000_000;
+  const apiCny = Math.round(apiUsd * 7.2);
+  const coffees = apiCny >= 12 ? Math.max(1, Math.round(apiCny / 15)) : 0;
+  const cacheSavedUsd = (safeCache * 2.7) / 1_000_000;
+  const cacheHitPct = safeTotal > 0 ? Math.min(99, Math.round((safeCache / safeTotal) * 100)) : 0;
+
+  // 5) 人机杠杆（每敲 1 键平均撬动 AI 输出字符数，1 output tok ≈ 3 字符）
+  const leverage = safeOut > 0 && safeKeys > 0 ? Math.max(1, Math.round((safeOut * 3) / safeKeys)) : 0;
+
+  const hasAi = safeTotal > 0;
+  const hasWork = hasAi || safeKeys > 0;
+
+  let perspectives = [];
+  let cards = [];
+  let compactLine = "今日启程 · 敲键或 AI 对话实时换算成果";
+  let stagePlaque = "🐾 桌宠已就位 · 100% 纯本地统计";
+
+  if (hasAi) {
+    // 视角 1：按今日吞吐体量自动匹配最契合的文化/阅读标尺
+    if (britannicaSets >= 1.5) {
+      perspectives.push({
+        id: "scale",
+        tag: "巨量吞吐",
+        prefix: "吞吐相当于 ",
+        emphasis: `${britannicaSets} 套《大英百科全书》`,
+        suffix: "",
+        compact: `≈ ${britannicaSets} 套百科全书`,
+      });
+    } else if (zizhiSets >= 6) {
+      perspectives.push({
+        id: "scale",
+        tag: "史诗吞吐",
+        prefix: "吞吐相当于 ",
+        emphasis: `${zizhiSets} 部《资治通鉴》`,
+        suffix: "",
+        compact: `≈ ${zizhiSets} 部《资治通鉴》`,
+      });
+    } else if (harryPotterSets >= 2) {
+      perspectives.push({
+        id: "scale",
+        tag: "知识吞吐",
+        prefix: "吞吐相当于 ",
+        emphasis: `${harryPotterSets} 套《哈利·波特》全集`,
+        suffix: "",
+        compact: `≈ ${harryPotterSets} 套哈利波特`,
+      });
+    } else if (books > 0) {
+      perspectives.push({
+        id: "scale",
+        tag: "知识吞吐",
+        prefix: "吞吐相当于 ",
+        emphasis: `${books} 本《三体》全书`,
+        suffix: "",
+        compact: `≈ ${books} 本《三体》`,
+      });
+    } else if (littlePrinceBooks > 0) {
+      perspectives.push({
+        id: "scale",
+        tag: "阅读换算",
+        prefix: "AI 吞吐相当于精读 ",
+        emphasis: `${littlePrinceBooks} 本《小王子》`,
+        suffix: "",
+        compact: `≈ ${littlePrinceBooks} 本《小王子》`,
+      });
+    } else if (articles > 0) {
+      perspectives.push({
+        id: "scale",
+        tag: "阅读换算",
+        prefix: "今日 AI 吞吐相当于精读 ",
+        emphasis: `${articles} 篇万字长文`,
+        suffix: "",
+        compact: `≈ ${articles} 篇万字长文`,
+      });
+    } else {
+      perspectives.push({
+        id: "scale",
+        tag: "代码产出",
+        prefix: "今日人机协同输出约 ",
+        emphasis: `${formatCompactCount(Math.max(1, totalLines))} 行代码`,
+        suffix: "",
+        compact: `≈ ${formatCompactCount(Math.max(1, totalLines))} 行产出`,
+      });
+    }
+
+    // 视角 2：硬核工程师工程规模换算
+    if (linuxKernels >= 1) {
+      perspectives.push({
+        id: "eng",
+        tag: "工程量级",
+        prefix: "上下文吞吐相当于 ",
+        emphasis: `${linuxKernels} 个早期 Linux 内核`,
+        suffix: "",
+        compact: `≈ ${linuxKernels} 个 Linux 内核`,
+      });
+    } else if (miniApps >= 0.5) {
+      perspectives.push({
+        id: "eng",
+        tag: "工程量级",
+        prefix: "今日产出相当于写完 ",
+        emphasis: `${miniApps} 个独立小项目`,
+        suffix: "",
+        compact: `≈ ${miniApps} 个独立小项目`,
+      });
+    }
+
+    // 视角 3：省下的纯手写工作日 / 时间自由
+    if (savedWorkdays >= 0.8) {
+      perspectives.push({
+        id: "time",
+        tag: "省时自由",
+        prefix: "AI 帮你省下纯手写 ",
+        emphasis: `约 ${savedWorkdays} 个工作日`,
+        suffix: "",
+        compact: `省手写 ≈ ${savedWorkdays} 工作日`,
+      });
+    } else if (savedHours > 0) {
+      perspectives.push({
+        id: "time",
+        tag: "省时自由",
+        prefix: "AI 帮你省下纯手写 ",
+        emphasis: `约 ${formatDuration(savedHours)}`,
+        suffix: "",
+        compact: `省手写 ≈ ${formatDuration(savedHours)}`,
+      });
+    }
+
+    // 视角 4：算力回本 / 咖啡换算
+    if (coffees >= 1) {
+      perspectives.push({
+        id: "roi",
+        tag: "算力回本",
+        prefix: `今日算力约 ¥${apiCny} · 相当于 `,
+        emphasis: `${coffees} 杯日常咖啡`,
+        suffix: "",
+        compact: `算力 ≈ ${coffees} 杯咖啡`,
+      });
+    } else if (cacheSavedUsd >= 0.5) {
+      perspectives.push({
+        id: "roi",
+        tag: "缓存省流",
+        prefix: `缓存命中 ${cacheHitPct}% · 帮你省下 `,
+        emphasis: `约 ${formatUsd(cacheSavedUsd)} 算力`,
+        suffix: "",
+        compact: `缓存省 ${formatUsd(cacheSavedUsd)}`,
+      });
+    }
+
+    // 视角 5：人机杠杆倍数
+    if (leverage >= 5) {
+      perspectives.push({
+        id: "leverage",
+        tag: "人机杠杆",
+        prefix: "每敲 1 键平均撬动 ",
+        emphasis: `${leverage.toLocaleString()} 字 AI 输出`,
+        suffix: "",
+        compact: `1 键撬动 ${leverage.toLocaleString()} 字`,
+      });
+    }
+
+    // 视角 6：经典《三体》梗保留在轮换池中（当主标尺升级为更大量级时仍可一键切换）
+    if (books >= 1 && !perspectives.some((p) => p.emphasis.includes("《三体》"))) {
+      perspectives.push({
+        id: "threebody",
+        tag: "经典标尺",
+        prefix: "吞吐相当于 ",
+        emphasis: `${books} 本《三体》全书`,
+        suffix: "",
+        compact: `≈ ${books} 本《三体》`,
+      });
+    }
+
+    const linesVal = totalLines > 0 ? `≈ ${formatCompactCount(totalLines)} 行` : `≈ ${formatTokens(safeOut)}`;
+    const timeVal = savedHours > 0 ? `≈ ${formatDuration(savedHours)}` : `${focusMinutes}m`;
+    const timeSub = savedWorkdays >= 0.8 ? `相当于 ${savedWorkdays} 工作日` : "估省纯手写时间";
+    const valueVal = `≈ ${formatUsd(apiUsd)}`;
+    const valueSub =
+      coffees >= 1
+        ? `≈ ¥${apiCny} · ${coffees} 杯咖啡`
+        : cacheSavedUsd >= 1
+          ? `缓存省流 ${formatUsd(cacheSavedUsd)}`
+          : `缓存复用 ${cacheHitPct}%`;
+
+    cards = [
+      {
+        icon: "code",
+        label: "代码/文档产出",
+        shortLabel: "代码产出",
+        value: linesVal,
+        sub: miniApps >= 1 ? `约 ${miniApps} 个独立小工具` : safeKeys > 0 ? "AI 协同 + 亲手输出" : "纯 AI 协同生成",
+        tone: "sky",
+      },
+      {
+        icon: "clock",
+        label: "估省手写耗时",
+        shortLabel: "估省手写",
+        value: timeVal,
+        sub: timeSub,
+        tone: "amber",
+      },
+      {
+        icon: "bolt",
+        label: "等效算力价值",
+        shortLabel: "等效算力",
+        value: valueVal,
+        sub: valueSub,
+        tone: "emerald",
+      },
+    ];
+
+    stagePlaque =
+      leverage >= 5
+        ? `⚡ 人机杠杆 ×${leverage.toLocaleString()} · 1 键撬动 ${leverage.toLocaleString()} 字输出`
+        : cacheHitPct >= 40
+          ? `💎 缓存命中 ${cacheHitPct}% · 省流约 ${formatUsd(cacheSavedUsd)}`
+          : `✨ 共 ${safeTurns} 轮协同 · 摸头 ${safePets} 次`;
+  } else if (safeKeys > 0) {
+    const pages = Math.max(0.1, safeKeys / 600).toFixed(1);
+    const shortStories = Number((safeKeys / 2500).toFixed(1));
+    perspectives.push({
+      id: "hand-pages",
+      tag: "手打产出",
+      prefix: "纯手打稳步推进 · 已输出约 ",
+      emphasis: `${pages} 页代码`,
+      suffix: "",
+      compact: `手敲 ≈ ${pages} 页 · 专注 ${focusMinutes}m`,
+    });
+    if (safePeak >= 80) {
+      perspectives.push({
+        id: "hand-speed",
+        tag: "手速爆发",
+        prefix: "今日爆发巅峰手速 ",
+        emphasis: `${safePeak} KPM`,
+        suffix: " · 火力全开",
+        compact: `巅峰 ${safePeak} KPM · ${safeKeys} 键`,
+      });
+    }
+    if (shortStories >= 0.5) {
+      perspectives.push({
+        id: "hand-story",
+        tag: "字数换算",
+        prefix: "纯手敲字量相当于 ",
+        emphasis: `${shortStories} 篇短篇小说`,
+        suffix: "",
+        compact: `≈ ${shortStories} 篇短篇小说`,
+      });
+    }
+    cards = [
+      {
+        icon: "code",
+        label: "纯手敲产出",
+        shortLabel: "手敲产出",
+        value: `≈ ${pages} 页`,
+        sub: `约 ${formatCompactCount(Math.max(1, handLines))} 行输入`,
+        tone: "sky",
+      },
+      {
+        icon: "clock",
+        label: "专注击键时长",
+        shortLabel: "专注击键",
+        value: `≈ ${focusMinutes}m`,
+        sub: `峰值手速 ${safePeak} KPM`,
+        tone: "amber",
+      },
+      {
+        icon: "bolt",
+        label: "桌宠互动陪伴",
+        shortLabel: "桌宠互动",
+        value: `摸头 ${safePets}`,
+        sub: safeStrikes > 0 ? `敲罢工 ${safeStrikes} 次` : "情绪稳定 · 0 罢工",
+        tone: "emerald",
+      },
+    ];
+    stagePlaque = `⌨️ 纯手敲 ${safeKeys.toLocaleString()} 键 · 巅峰 ${safePeak} KPM`;
+  } else {
+    perspectives.push({
+      id: "idle",
+      tag: "今日收获",
+      prefix: "刚开机进入状态 · ",
+      emphasis: "开始写码即可实时换算成果",
+      suffix: "",
+      compact: "敲键或对话实时换算成果",
+    });
+    cards = [
+      { icon: "code", label: "代码/文档产出", shortLabel: "代码产出", value: "待触发", sub: "实时统计产出", tone: "sky" },
+      { icon: "clock", label: "估省手写耗时", shortLabel: "估省手写", value: "待触发", sub: "自动换算省时", tone: "amber" },
+      { icon: "bolt", label: "等效算力价值", shortLabel: "等效算力", value: "待触发", sub: "纯本地零上传", tone: "emerald" },
+    ];
+    stagePlaque = "🐾 桌宠已就位 · 100% 纯本地隐私统计";
   }
-  if (outputTokens >= 3000) {
-    return `≈ AI 帮你生成了约 ${Math.round(outputTokens / 18).toLocaleString()} 行代码`;
+
+  const normalizedIdx =
+    perspectives.length > 0
+      ? ((Math.floor(Number(perspectiveIndex) || 0) % perspectives.length) + perspectives.length) % perspectives.length
+      : 0;
+  const active = perspectives[normalizedIdx] || perspectives[0];
+  compactLine =
+    active?.compact ||
+    (hasAi
+      ? `≈ ${formatCompactCount(Math.max(1, totalLines))} 行 · 省 ${formatDuration(savedHours)}`
+      : compactLine);
+
+  return {
+    badge,
+    hasAi,
+    hasWork,
+    totalLines,
+    savedHours,
+    savedWorkdays,
+    books,
+    articles,
+    apiUsd,
+    apiCny,
+    coffees,
+    cacheSavedUsd,
+    cacheHitPct,
+    leverage,
+    perspectives,
+    activeIndex: normalizedIdx,
+    primary: active,
+    headlineFull: `${active.prefix}${active.emphasis}${active.suffix}`,
+    cards,
+    compactLine,
+    stagePlaque,
+  };
+}
+
+export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex = 0 } = {}) {
+  const totalTokens = Number(aiUsage?.total_tokens) || 0;
+  const inputTokens = Number(aiUsage?.input_tokens) || 0;
+  const outputTokens = Number(aiUsage?.output_tokens) || 0;
+  const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
+  const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, Number(stats?.aiTotal) || 0);
+  const keys = Number(stats?.keys) || 0;
+  const peakKpm = Number(stats?.peakKpm) || 0;
+
+  const ach = computeVibeAchievements({
+    keys,
+    peakKpm,
+    pets: stats?.pets || 0,
+    strikes: stats?.strikes || 0,
+    aiTurns,
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    cacheTokens,
+    perspectiveIndex,
+  });
+
+  if (ach.hasAi) {
+    const parts = [
+      `约 ${formatCompactCount(Math.max(1, ach.totalLines))} 行产出`,
+      ach.savedHours > 0 ? `估省手写 ${formatDuration(ach.savedHours)}` : "",
+      ach.apiUsd >= 0.05 ? `等效算力 ${formatUsd(ach.apiUsd)}` : "",
+    ].filter(Boolean);
+    return (
+      `今日 Vibe Coding 战报 🐾【${ach.badge}】\n` +
+      `手敲 ${keys.toLocaleString()} 键撬动 ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
+      `开源 3D 桌面键盘宠 VibePaw：https://arongjun.github.io/VibePaw/`
+    );
   }
-  if (totalTokens > 0) {
-    return `AI 帮写约 ${formatTokens(outputTokens)} · 缓存复用省流 ${formatTokens(totalTokens - outputTokens)}`;
+  if (keys > 0) {
+    return (
+      `今日桌面编码战报 🐾【${ach.badge}】\n` +
+      `亲手敲击 ${keys.toLocaleString()} 键（峰值 ${peakKpm} KPM），${ach.headlineFull}！\n` +
+      `开源 3D 桌面键盘宠 VibePaw：https://arongjun.github.io/VibePaw/`
+    );
   }
-  if (keys >= 200) {
-    return `今天全靠纯手打，已输出约 ${(keys / 600).toFixed(1)} 页代码`;
-  }
-  return "刚开机进入状态，桌宠陪你一起 Vibe Coding";
+  return (
+    `今天由 3D 桌面键盘宠陪我一起 Vibe Coding 🐾\n` +
+    `纯本地统计敲键手速与 AI 算力战报：https://arongjun.github.io/VibePaw/`
+  );
 }
 
 /**
@@ -206,10 +642,10 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
 }
 
 const SKIN_CARD_THEME = {
-  dimo: { a: "#0f1e42", b: "#1d3870", glow: "#5c9ff5", accent: "#fecc33", sub: "迪莫 · Starlight Dimo" },
-  doll: { a: "#132240", b: "#264676", glow: "#68a8f0", accent: "#f87171", sub: "帽兜娃娃 · Hoodie Doll" },
-  snow: { a: "#101f3d", b: "#1f3e6e", glow: "#7dd3fc", accent: "#fb923c", sub: "雪怪 · Frosty Snow" },
-  cat: { a: "#141620", b: "#262833", glow: "#f2c43a", accent: "#f59e0b", sub: "小黑 · Classic Kuro" },
+  dimo: { a: "#0d1b3d", b: "#182d5e", glow: "#38bdf8", accent: "#fbbf24", sub: "迪莫 · Starlight Dimo" },
+  doll: { a: "#111f3c", b: "#213c69", glow: "#60a5fa", accent: "#fb7185", sub: "帽兜娃娃 · Hoodie Doll" },
+  snow: { a: "#0e1d38", b: "#1b3661", glow: "#7dd3fc", accent: "#fb923c", sub: "雪怪 · Frosty Snow" },
+  cat: { a: "#121521", b: "#222636", glow: "#fbbf24", accent: "#f59e0b", sub: "小黑 · Classic Kuro" },
 };
 
 const TOOL_COLORS = {
@@ -219,7 +655,7 @@ const TOOL_COLORS = {
 };
 
 /**
- * 在离屏 Canvas 上绘制 960x600「今日 Vibe Coding 战报」高清分享 PNG（返回 dataURL）。
+ * 在离屏 Canvas 上绘制 960x600「今日 Vibe Coding 战报」高清分享 PNG（支持深色极光 / 浅色霜白双风格）。
  */
 export function renderVibeCardDataUrl({
   stats,
@@ -227,7 +663,9 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.2.0",
+  appVersion = "1.3.0",
+  posterTheme = "dark",
+  perspectiveIndex = 0,
 } = {}) {
   const W = 960;
   const H = 600;
@@ -236,10 +674,12 @@ export function renderVibeCardDataUrl({
   out.height = H;
   const c = out.getContext("2d");
 
+  const isLight = String(posterTheme || "").toLowerCase() === "light";
   const skinId = skin?.id || "dimo";
   const pal = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.dimo;
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;
+  const inputTokens = Number(aiUsage?.input_tokens) || 0;
   const outputTokens = Number(aiUsage?.output_tokens) || 0;
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, stats?.aiTotal || 0);
@@ -247,341 +687,511 @@ export function renderVibeCardDataUrl({
   const topToolName = tools[0]?.name || stats?.topAi || "待触发";
   const keys = stats?.keys || 0;
 
-  // 含 AI 量（按每轮人机协同约 4 键估算与总 Token 吞吐换算展示）
-  const aiRatio =
-    totalTokens + keys > 0
-      ? Math.min(99, Math.max(1, Math.round((totalTokens / (totalTokens + Math.max(1, keys * 6))) * 100)))
-      : 0;
-  const badgeText = computeBadge({
+  const ach = computeVibeAchievements({
     keys,
     peakKpm: stats?.peakKpm || 0,
+    pets: stats?.pets || 0,
     strikes: stats?.strikes || 0,
-    aiTotal: aiTurns,
+    aiTurns,
     totalTokens,
+    inputTokens,
+    outputTokens,
+    cacheTokens,
+    perspectiveIndex,
   });
-  const funFact = computeFunFact({ totalTokens, outputTokens, keys });
 
-  // 背景深色极光渐变
+  const T = isLight
+    ? {
+        bg0: "#f0f6ff",
+        bg1: "#e8f1fc",
+        bg2: "#f5eefb",
+        glow1: "rgba(56, 189, 248, 0.24)",
+        glow2: "rgba(251, 191, 36, 0.22)",
+        dotGrid: "rgba(15, 23, 42, 0.045)",
+        shellFill: "rgba(255, 255, 255, 0.72)",
+        shellStroke: "rgba(255, 255, 255, 0.96)",
+        stageTop: "rgba(255, 255, 255, 0.92)",
+        stageBot: "rgba(226, 238, 254, 0.78)",
+        stageStroke: "rgba(15, 23, 42, 0.09)",
+        pedGlow: "rgba(56, 189, 248, 0.26)",
+        pillBg: "rgba(15, 23, 42, 0.06)",
+        pillText: "#334155",
+        plaqueBg: "rgba(2, 132, 199, 0.11)",
+        plaqueStroke: "rgba(2, 132, 199, 0.25)",
+        plaqueText: "#0369a1",
+        nameBg: "rgba(255, 255, 255, 0.88)",
+        nameStroke: "rgba(15, 23, 42, 0.09)",
+        kicker: "#0284c7",
+        text1: "#0f172a",
+        text2: "#334155",
+        text3: "#64748b",
+        badgeBg: "rgba(245, 158, 11, 0.16)",
+        badgeStroke: "rgba(217, 119, 6, 0.34)",
+        badgeText: "#b45309",
+        heroGradA: "rgba(255, 255, 255, 0.96)",
+        heroGradB: "rgba(235, 245, 255, 0.92)",
+        heroStroke: "rgba(2, 132, 199, 0.20)",
+        heroDiv: "rgba(15, 23, 42, 0.10)",
+        tokLabel: "#0369a1",
+        keyLabel: "#b45309",
+        payoffBgA: "rgba(255, 251, 235, 0.96)",
+        payoffBgB: "rgba(239, 246, 255, 0.94)",
+        payoffStroke: "rgba(217, 119, 6, 0.28)",
+        payoffTagBg: "rgba(245, 158, 11, 0.18)",
+        payoffTagText: "#b45309",
+        payoffEmph: "#0369a1",
+        payoffColBg: "rgba(255, 255, 255, 0.84)",
+        payoffColStroke: "rgba(15, 23, 42, 0.08)",
+        cardBg: "rgba(255, 255, 255, 0.84)",
+        cardStroke: "rgba(15, 23, 42, 0.09)",
+        trackBg: "rgba(15, 23, 42, 0.09)",
+        toneSky: "#0284c7",
+        toneAmber: "#d97706",
+        toneEmerald: "#059669",
+        ctaBg: "rgba(2, 132, 199, 0.12)",
+        ctaStroke: "rgba(2, 132, 199, 0.28)",
+        ctaText: "#0369a1",
+      }
+    : {
+        bg0: "#070c1a",
+        bg1: pal.a,
+        bg2: pal.b,
+        glow1: `${pal.glow}4d`,
+        glow2: `${pal.accent}36`,
+        dotGrid: "rgba(255, 255, 255, 0.04)",
+        shellFill: "rgba(10, 16, 32, 0.56)",
+        shellStroke: "rgba(255, 255, 255, 0.16)",
+        stageTop: "rgba(255, 255, 255, 0.085)",
+        stageBot: "rgba(10, 16, 32, 0.68)",
+        stageStroke: "rgba(255, 255, 255, 0.14)",
+        pedGlow: `${pal.glow}62`,
+        pillBg: "rgba(255, 255, 255, 0.08)",
+        pillText: "#cbd5e1",
+        plaqueBg: "rgba(56, 189, 248, 0.15)",
+        plaqueStroke: "rgba(125, 211, 252, 0.30)",
+        plaqueText: "#e0f2fe",
+        nameBg: "rgba(11, 17, 34, 0.84)",
+        nameStroke: "rgba(255, 255, 255, 0.14)",
+        kicker: "#7dd3fc",
+        text1: "#ffffff",
+        text2: "#e2e8f0",
+        text3: "#94a3b8",
+        badgeBg: `${pal.accent}2e`,
+        badgeStroke: `${pal.accent}8c`,
+        badgeText: "#fde68a",
+        heroGradA: "rgba(56, 189, 248, 0.18)",
+        heroGradB: "rgba(99, 102, 241, 0.16)",
+        heroStroke: "rgba(125, 211, 252, 0.32)",
+        heroDiv: "rgba(255, 255, 255, 0.14)",
+        tokLabel: "#bae6fd",
+        keyLabel: "#fde68a",
+        payoffBgA: "rgba(245, 158, 11, 0.16)",
+        payoffBgB: "rgba(56, 189, 248, 0.13)",
+        payoffStroke: "rgba(251, 191, 36, 0.36)",
+        payoffTagBg: "rgba(245, 158, 11, 0.24)",
+        payoffTagText: "#fde68a",
+        payoffEmph: "#7dd3fc",
+        payoffColBg: "rgba(9, 14, 28, 0.56)",
+        payoffColStroke: "rgba(255, 255, 255, 0.11)",
+        cardBg: "rgba(15, 23, 42, 0.58)",
+        cardStroke: "rgba(255, 255, 255, 0.11)",
+        trackBg: "rgba(255, 255, 255, 0.09)",
+        toneSky: "#38bdf8",
+        toneAmber: "#fbbf24",
+        toneEmerald: "#34d399",
+        ctaBg: "rgba(56, 189, 248, 0.16)",
+        ctaStroke: "rgba(125, 211, 252, 0.34)",
+        ctaText: "#bae6fd",
+      };
+
+  // 背景氛围渐变
   const bgGrad = c.createLinearGradient(0, 0, W, H);
-  bgGrad.addColorStop(0, "#080e1f");
-  bgGrad.addColorStop(0.5, pal.a);
-  bgGrad.addColorStop(1, pal.b);
+  bgGrad.addColorStop(0, T.bg0);
+  bgGrad.addColorStop(0.52, T.bg1);
+  bgGrad.addColorStop(1, T.bg2);
   c.fillStyle = bgGrad;
   c.fillRect(0, 0, W, H);
 
-  // 光晕与点阵纹理
-  const glow1 = c.createRadialGradient(210, 290, 20, 210, 290, 320);
-  glow1.addColorStop(0, `${pal.glow}55`);
+  const glow1 = c.createRadialGradient(205, 290, 20, 205, 290, 330);
+  glow1.addColorStop(0, T.glow1);
   glow1.addColorStop(1, "rgba(0,0,0,0)");
   c.fillStyle = glow1;
   c.fillRect(0, 0, W, H);
 
-  const glow2 = c.createRadialGradient(820, 95, 10, 820, 95, 300);
-  glow2.addColorStop(0, `${pal.accent}33`);
+  const glow2 = c.createRadialGradient(820, 110, 14, 820, 110, 320);
+  glow2.addColorStop(0, T.glow2);
   glow2.addColorStop(1, "rgba(0,0,0,0)");
   c.fillStyle = glow2;
   c.fillRect(0, 0, W, H);
 
-  c.fillStyle = "rgba(255, 255, 255, 0.045)";
+  c.fillStyle = T.dotGrid;
   for (let gx = 24; gx < W; gx += 26) {
     for (let gy = 24; gy < H; gy += 26) {
       c.fillRect(gx, gy, 1.5, 1.5);
     }
   }
 
-  // 外层玻璃卡片框架
-  drawRoundedRect(c, 22, 22, W - 44, H - 44, 26);
-  c.fillStyle = "rgba(10, 16, 32, 0.48)";
+  // 外层玻璃画框
+  drawRoundedRect(c, 20, 20, W - 40, H - 40, 28);
+  c.fillStyle = T.shellFill;
   c.fill();
   c.lineWidth = 1.2;
-  c.strokeStyle = "rgba(255, 255, 255, 0.16)";
+  c.strokeStyle = T.shellStroke;
   c.stroke();
 
-  // 左侧：3D 桌宠实时快照展示区 + 趣味金句条
-  const px = 42;
-  const py = 42;
-  const pw = 344;
-  const ph = 516;
-  drawRoundedRect(c, px, py, pw, ph, 20);
+  // ========== 左侧：3D 桌宠收藏展示台 ==========
+  const px = 38;
+  const py = 38;
+  const pw = 340;
+  const ph = 524;
+  drawRoundedRect(c, px, py, pw, ph, 22);
   const stageBg = c.createLinearGradient(px, py, px, py + ph);
-  stageBg.addColorStop(0, "rgba(255, 255, 255, 0.08)");
-  stageBg.addColorStop(1, "rgba(10, 16, 32, 0.62)");
+  stageBg.addColorStop(0, T.stageTop);
+  stageBg.addColorStop(1, T.stageBot);
   c.fillStyle = stageBg;
   c.fill();
   c.lineWidth = 1;
-  c.strokeStyle = "rgba(255, 255, 255, 0.14)";
+  c.strokeStyle = T.stageStroke;
   c.stroke();
 
+  // 舞台顶部角标
+  c.textBaseline = "middle";
+  drawRoundedRect(c, px + 16, py + 16, 134, 26, 13);
+  c.fillStyle = T.pillBg;
+  c.fill();
+  c.textAlign = "left";
+  c.font = "700 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.pillText;
+  c.fillText("🐾 VibePaw 3D 桌宠", px + 26, py + 29);
+
+  c.textAlign = "right";
+  c.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  c.fillStyle = T.text3;
+  c.fillText(stats?.date || todayKey(), px + pw - 18, py + 29);
+
   c.save();
-  drawRoundedRect(c, px, py, pw, ph, 20);
+  drawRoundedRect(c, px, py, pw, ph, 22);
   c.clip();
-  const pedGlow = c.createRadialGradient(px + pw / 2, py + ph * 0.66, 12, px + pw / 2, py + ph * 0.66, 175);
-  pedGlow.addColorStop(0, `${pal.glow}68`);
+  const pedGlow = c.createRadialGradient(px + pw / 2, py + ph * 0.56, 14, px + pw / 2, py + ph * 0.56, 168);
+  pedGlow.addColorStop(0, T.pedGlow);
   pedGlow.addColorStop(1, "rgba(0,0,0,0)");
   c.fillStyle = pedGlow;
   c.fillRect(px, py, pw, ph);
 
   if (petCanvas && petCanvas.width > 0 && petCanvas.height > 0) {
-    const scale = Math.min((pw - 18) / petCanvas.width, (ph - 148) / petCanvas.height);
+    const scale = Math.min((pw - 18) / petCanvas.width, (ph - 166) / petCanvas.height);
     const dw = petCanvas.width * scale;
     const dh = petCanvas.height * scale;
     const dx = px + (pw - dw) * 0.5;
-    const dy = py + (ph - 106 - dh) * 0.5 + 8;
+    const dy = py + 44 + (ph - 162 - dh) * 0.5;
     try {
       c.drawImage(petCanvas, dx, dy, dw, dh);
     } catch {}
   }
   c.restore();
 
-  // 左侧底部趣味换算标语 + 角色名称条
-  c.textBaseline = "middle";
-  drawRoundedRect(c, px + 16, py + ph - 102, pw - 32, 34, 10);
-  c.fillStyle = "rgba(56, 189, 248, 0.14)";
+  // 左侧底部：人机杠杆/互动高光条 + 角色铭牌
+  drawRoundedRect(c, px + 16, py + ph - 104, pw - 32, 34, 11);
+  c.fillStyle = T.plaqueBg;
   c.fill();
-  c.strokeStyle = "rgba(125, 211, 252, 0.28)";
+  c.lineWidth = 1;
+  c.strokeStyle = T.plaqueStroke;
   c.stroke();
   c.textAlign = "center";
-  c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#e0f2fe";
-  c.fillText(funFact, px + pw / 2, py + ph - 85, pw - 48);
+  c.font = "650 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.plaqueText;
+  c.fillText(ach.stagePlaque, px + pw / 2, py + ph - 87, pw - 48);
 
-  drawRoundedRect(c, px + 16, py + ph - 58, pw - 32, 40, 12);
-  c.fillStyle = "rgba(15, 23, 42, 0.80)";
+  drawRoundedRect(c, px + 16, py + ph - 60, pw - 32, 42, 13);
+  c.fillStyle = T.nameBg;
   c.fill();
-  c.strokeStyle = "rgba(255, 255, 255, 0.14)";
+  c.strokeStyle = T.nameStroke;
   c.stroke();
   c.textAlign = "left";
-  c.font = "600 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#f8fafc";
-  c.fillText(pal.sub, px + 28, py + ph - 38);
+  c.font = "650 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text1;
+  c.fillText(pal.sub, px + 28, py + ph - 39);
   if (themeName) {
     c.textAlign = "right";
     c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = "#7dd3fc";
-    c.fillText(`🎨 ${themeName}`, px + pw - 28, py + ph - 38);
+    c.fillStyle = T.kicker;
+    c.fillText(`🎨 ${themeName}`, px + pw - 28, py + ph - 39);
+  } else {
+    c.textAlign = "right";
+    c.font = "600 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    c.fillStyle = T.text3;
+    c.fillText(`摸头 ${stats?.pets || 0} 次`, px + pw - 28, py + ph - 39);
   }
 
-  // 右侧：高传播力战报遥测区
-  const rx = 410;
-  const ry = 46;
-  const rw = 508;
+  // ========== 右侧：核心战绩 + 重点突出「今日劳动成果换算」 ==========
+  const rx = 402;
+  const ry = 42;
+  const rw = 520;
 
   c.textAlign = "left";
-  c.font = "700 11.5px -apple-system, BlinkMacSystemFont, sans-serif";
-  c.fillStyle = "#7dd3fc";
-  c.fillText("VIBE CODING DAILY REPORT", rx, ry + 12);
+  c.font = "700 11px -apple-system, BlinkMacSystemFont, sans-serif";
+  c.fillStyle = T.kicker;
+  c.fillText("VIBE CODING DAILY REPORT", rx, ry + 11);
 
-  c.font = "800 26px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#ffffff";
-  c.fillText("今日桌面编码战报", rx, ry + 42);
+  c.font = "800 25px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text1;
+  c.fillText("今日桌面编码战报", rx, ry + 40);
 
+  // 荣耀段位徽章
   c.font = "700 12.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  const badgeW = Math.max(118, c.measureText(badgeText).width + 26);
-  drawRoundedRect(c, rx + rw - badgeW, ry + 2, badgeW, 30, 15);
-  c.fillStyle = `${pal.accent}33`;
+  const badgeW = Math.max(122, c.measureText(ach.badge).width + 28);
+  drawRoundedRect(c, rx + rw - badgeW, ry + 12, badgeW, 32, 16);
+  c.fillStyle = T.badgeBg;
   c.fill();
-  c.strokeStyle = `${pal.accent}99`;
+  c.lineWidth = 1;
+  c.strokeStyle = T.badgeStroke;
   c.stroke();
-  c.fillStyle = "#fef3c7";
+  c.fillStyle = T.badgeText;
   c.textAlign = "center";
-  c.fillText(badgeText, rx + rw - badgeW / 2, ry + 17);
+  c.fillText(ach.badge, rx + rw - badgeW / 2, ry + 28);
 
-  c.textAlign = "right";
-  c.font = "500 12.5px ui-monospace, SFMono-Regular, Menlo, monospace";
-  c.fillStyle = "rgba(226, 232, 240, 0.72)";
-  c.fillText(stats?.date || todayKey(), rx + rw, ry + 47);
-
-  // 双主指标Hero卡：今日 AI Token 消耗 + 今日敲键数
-  const heroY = ry + 72;
-  const heroH = 136;
+  // 1) 双主指标卡：今日消耗 Token + 今日亲手敲键
+  const heroY = ry + 66;
+  const heroH = 122;
   drawRoundedRect(c, rx, heroY, rw, heroH, 18);
   const heroGrad = c.createLinearGradient(rx, heroY, rx + rw, heroY + heroH);
-  heroGrad.addColorStop(0, "rgba(56, 189, 248, 0.20)");
-  heroGrad.addColorStop(0.55, "rgba(37, 99, 235, 0.14)");
-  heroGrad.addColorStop(1, "rgba(139, 92, 246, 0.16)");
+  heroGrad.addColorStop(0, T.heroGradA);
+  heroGrad.addColorStop(1, T.heroGradB);
   c.fillStyle = heroGrad;
   c.fill();
   c.lineWidth = 1;
-  c.strokeStyle = "rgba(125, 211, 252, 0.36)";
+  c.strokeStyle = T.heroStroke;
   c.stroke();
 
-  // 左半：今日消耗 Token
   c.textAlign = "left";
-  c.font = "600 12.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#bae6fd";
-  c.fillText("今日 AI 消耗 Token（本地实测）", rx + 20, heroY + 26);
+  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.tokLabel;
+  c.fillText("今日 AI 消耗 Token（纯本地实测）", rx + 20, heroY + 24);
 
-  c.font = "800 44px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
-  c.fillStyle = totalTokens > 0 ? "#ffffff" : "#94a3b8";
-  c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx + 20, heroY + 74);
+  const tokGrad = c.createLinearGradient(rx + 20, heroY + 46, rx + 220, heroY + 86);
+  tokGrad.addColorStop(0, isLight ? "#0284c7" : "#38bdf8");
+  tokGrad.addColorStop(1, isLight ? "#6366f1" : "#818cf8");
+  c.font = "850 42px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
+  c.fillStyle = totalTokens > 0 ? tokGrad : T.text3;
+  c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx + 20, heroY + 67);
 
-  c.font = "500 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "rgba(226, 232, 240, 0.80)";
+  c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text3;
   c.fillText(
     totalTokens > 0
-      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}`
+      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)} (${ach.cacheHitPct}% 复用)`
       : "使用 Claude / Codex / Antigravity 自动统计",
     rx + 20,
-    heroY + 112,
+    heroY + 102,
+    246,
   );
 
-  // 分割线
-  c.strokeStyle = "rgba(255, 255, 255, 0.14)";
+  // 中间分割线
+  c.strokeStyle = T.heroDiv;
   c.beginPath();
-  c.moveTo(rx + 268, heroY + 20);
-  c.lineTo(rx + 268, heroY + heroH - 20);
+  c.moveTo(rx + 278, heroY + 20);
+  c.lineTo(rx + 278, heroY + heroH - 20);
   c.stroke();
 
-  // 右半：今日手敲按键 + 含 AI 量
-  c.font = "600 12.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#fde68a";
-  c.fillText("今日亲手敲击按键", rx + 288, heroY + 26);
+  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.keyLabel;
+  c.fillText("今日亲手敲击按键", rx + 298, heroY + 24);
 
-  c.font = "800 42px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
-  c.fillStyle = "#ffffff";
-  const keyStr = keys.toLocaleString();
-  c.fillText(keyStr, rx + 288, heroY + 74, 175);
+  c.font = "850 40px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
+  c.fillStyle = T.text1;
+  c.fillText(keys.toLocaleString(), rx + 298, heroY + 67, 200);
 
-  c.font = "500 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "rgba(226, 232, 240, 0.80)";
-  c.fillText(`巅峰 ${stats?.peakKpm || 0} KPM · 含 AI 量 ${aiRatio}%`, rx + 288, heroY + 112);
+  c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text3;
+  c.fillText(`巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮 AI 协同`, rx + 298, heroY + 102, 206);
 
-  // 中间条：AI 算力分布对比进度条
-  const barCardY = heroY + heroH + 14;
-  const barCardH = 88;
-  drawRoundedRect(c, rx, barCardY, rw, barCardH, 16);
-  c.fillStyle = "rgba(15, 23, 42, 0.56)";
+  // 2) ★ 核心主角：今日辛勤劳动 · 成果换算卡片
+  const payY = heroY + heroH + 14;
+  const payH = 166;
+  drawRoundedRect(c, rx, payY, rw, payH, 18);
+  const payGrad = c.createLinearGradient(rx, payY, rx + rw, payY + payH);
+  payGrad.addColorStop(0, T.payoffBgA);
+  payGrad.addColorStop(1, T.payoffBgB);
+  c.fillStyle = payGrad;
+  c.fill();
+  c.lineWidth = 1.2;
+  c.strokeStyle = T.payoffStroke;
+  c.stroke();
+
+  // 左侧高光竖条
+  drawRoundedRect(c, rx + 1, payY + 14, 4, payH - 28, 2);
+  const stripeGrad = c.createLinearGradient(rx, payY + 14, rx, payY + payH - 14);
+  stripeGrad.addColorStop(0, "#fbbf24");
+  stripeGrad.addColorStop(1, "#38bdf8");
+  c.fillStyle = stripeGrad;
+  c.fill();
+
+  // 顶行：动态标签徽标 + 吸睛主换算金句
+  const payTagTxt = `🏆 ${ach.primary.tag || "今日劳动成果"}`;
+  c.font = "700 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const payTagW = Math.max(92, c.measureText(payTagTxt).width + 20);
+  drawRoundedRect(c, rx + 18, payY + 15, payTagW, 24, 8);
+  c.fillStyle = T.payoffTagBg;
+  c.fill();
+  c.textAlign = "center";
+  c.fillStyle = T.payoffTagText;
+  c.fillText(payTagTxt, rx + 18 + payTagW / 2, payY + 27);
+
+  // 分段高亮主标语（普通文字 + 加亮核心换算值）
+  c.textAlign = "left";
+  const hx = rx + 26 + payTagW;
+  const hy = payY + 27;
+  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const pW = c.measureText(ach.primary.prefix).width;
+  c.font = "800 16.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const eW = c.measureText(ach.primary.emphasis).width;
+  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const sW = ach.primary.suffix ? c.measureText(ach.primary.suffix).width : 0;
+  const maxHeadW = rw - (hx - rx) - 16;
+  const headScale = pW + eW + sW > maxHeadW ? maxHeadW / (pW + eW + sW) : 1;
+
+  c.save();
+  c.translate(hx, hy);
+  c.scale(headScale, headScale);
+  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text2;
+  c.fillText(ach.primary.prefix, 0, 0);
+  c.font = "800 16.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.payoffEmph;
+  c.fillText(ach.primary.emphasis, pW, 0);
+  if (ach.primary.suffix) {
+    c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    c.fillStyle = T.text2;
+    c.fillText(ach.primary.suffix, pW + eW, 0);
+  }
+  c.restore();
+
+  // 3 列具象劳动成果子卡
+  const colGap = 10;
+  const colW = (rw - 36 - colGap * 2) / 3;
+  const colH = 98;
+  const colY = payY + 52;
+  const toneColors = { sky: T.toneSky, amber: T.toneAmber, emerald: T.toneEmerald };
+
+  ach.cards.forEach((item, idx) => {
+    const cx = rx + 18 + idx * (colW + colGap);
+    drawRoundedRect(c, cx, colY, colW, colH, 13);
+    c.fillStyle = T.payoffColBg;
+    c.fill();
+    c.lineWidth = 1;
+    c.strokeStyle = T.payoffColStroke;
+    c.stroke();
+
+    const dotColor = toneColors[item.tone] || T.toneSky;
+    c.beginPath();
+    c.arc(cx + 14, colY + 20, 3.8, 0, Math.PI * 2);
+    c.fillStyle = dotColor;
+    c.fill();
+
+    c.textAlign = "left";
+    c.font = "600 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    c.fillStyle = T.text3;
+    c.fillText(item.label, cx + 23, colY + 20, colW - 30);
+
+    c.font = "850 23px -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif";
+    c.fillStyle = dotColor;
+    c.fillText(item.value, cx + 13, colY + 54, colW - 22);
+
+    c.font = "550 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    c.fillStyle = T.text3;
+    c.fillText(item.sub, cx + 13, colY + 80, colW - 22);
+  });
+
+  // 3) AI 战力分布条
+  const barY = payY + payH + 14;
+  const barH = 84;
+  drawRoundedRect(c, rx, barY, rw, barH, 16);
+  c.fillStyle = T.cardBg;
   c.fill();
   c.lineWidth = 1;
-  c.strokeStyle = "rgba(255, 255, 255, 0.11)";
+  c.strokeStyle = T.cardStroke;
   c.stroke();
 
   c.textAlign = "left";
-  c.font = "600 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#cbd5e1";
-  c.fillText("AI 战力分布", rx + 18, barCardY + 23);
+  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text2;
+  c.fillText("AI 战力分布", rx + 18, barY + 22);
 
   c.textAlign = "right";
-  c.font = "500 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "#94a3b8";
+  c.font = "550 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text3;
   c.fillText(
-    tools.length ? `主力引擎：${topToolName} · 共 ${aiTurns} 次交互` : "本地自动探测 9+ AI 助手（绝不上传内容）",
+    tools.length ? `主力引擎：${topToolName} · 100% 本地统计` : "本地自动探测 9+ AI 助手 · 零上传隐私保护",
     rx + rw - 18,
-    barCardY + 23,
+    barY + 22,
   );
 
-  // 堆叠条形图
   const trackX = rx + 18;
-  const trackY = barCardY + 41;
+  const trackY = barY + 38;
   const trackW = rw - 36;
-  const trackH = 12;
-  drawRoundedRect(c, trackX, trackY, trackW, trackH, 6);
-  c.fillStyle = "rgba(255, 255, 255, 0.08)";
+  const trackH = 11;
+  drawRoundedRect(c, trackX, trackY, trackW, trackH, 5.5);
+  c.fillStyle = T.trackBg;
   c.fill();
 
   if (tools.length && totalTokens > 0) {
     c.save();
-    drawRoundedRect(c, trackX, trackY, trackW, trackH, 6);
+    drawRoundedRect(c, trackX, trackY, trackW, trackH, 5.5);
     c.clip();
     let curX = trackX;
     tools.slice(0, 3).forEach((tool, idx) => {
       const segW = Math.max(8, (tool.total_tokens / totalTokens) * trackW);
-      c.fillStyle = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
+      const base = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
+      const sg = c.createLinearGradient(curX, trackY, curX + segW, trackY);
+      sg.addColorStop(0, base);
+      sg.addColorStop(1, isLight ? base : `${base}cc`);
+      c.fillStyle = sg;
       c.fillRect(curX, trackY, segW, trackH);
-      curX += segW + 1.5;
+      curX += segW + 2;
     });
     c.restore();
 
-    // 图例文字
     c.textAlign = "left";
     let lx = trackX;
     tools.slice(0, 3).forEach((tool, idx) => {
       const col = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
       c.beginPath();
-      c.arc(lx + 4, barCardY + 70, 4, 0, Math.PI * 2);
+      c.arc(lx + 4, barY + 66, 4, 0, Math.PI * 2);
       c.fillStyle = col;
       c.fill();
       c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-      c.fillStyle = "#e2e8f0";
+      c.fillStyle = T.text2;
       const pct = Math.max(1, Math.round((tool.total_tokens / totalTokens) * 100));
       const label = `${tool.name} ${formatTokens(tool.total_tokens)} (${pct}%)`;
-      c.fillText(label, lx + 13, barCardY + 70);
-      lx += Math.min(180, c.measureText(label).width + 28);
+      c.fillText(label, lx + 13, barY + 66);
+      lx += Math.min(185, c.measureText(label).width + 26);
     });
   } else {
     c.textAlign = "left";
-    c.font = "500 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = "#94a3b8";
-    c.fillText("暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示", trackX, barCardY + 70);
+    c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    c.fillStyle = T.text3;
+    c.fillText("暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示", trackX, barY + 66);
   }
 
-  // 底部 3 栏小卡片
-  const tiles = [
-    {
-      label: "AI 对话轮次",
-      value: `${aiTurns} 轮`,
-      sub: `主力 · ${topToolName}`,
-      tint: "#38bdf8",
-    },
-    {
-      label: "桌宠治愈互动",
-      value: `摸头 ${stats?.pets || 0}`,
-      sub: (stats?.strikes || 0) > 0 ? `被敲罢工 ${stats.strikes} 次` : "情绪稳定 · 0 罢工",
-      tint: "#f472b6",
-    },
-    {
-      label: "隐私零上传",
-      value: "100% 本地",
-      sub: "输密码自动捂眼熔断",
-      tint: "#4ade80",
-    },
-  ];
-
-  const tileGap = 12;
-  const tileW = (rw - tileGap * 2) / 3;
-  const tileH = 112;
-  const gridY = barCardY + barCardH + 14;
-
-  tiles.forEach((tile, i) => {
-    const tx = rx + i * (tileW + tileGap);
-    const ty = gridY;
-    drawRoundedRect(c, tx, ty, tileW, tileH, 16);
-    c.fillStyle = "rgba(15, 23, 42, 0.56)";
-    c.fill();
-    c.lineWidth = 1;
-    c.strokeStyle = "rgba(255, 255, 255, 0.11)";
-    c.stroke();
-
-    c.beginPath();
-    c.arc(tx + 16, ty + 23, 4, 0, Math.PI * 2);
-    c.fillStyle = tile.tint;
-    c.fill();
-
-    c.textAlign = "left";
-    c.font = "500 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = "#cbd5e1";
-    c.fillText(tile.label, tx + 26, ty + 24);
-
-    c.font = "800 22px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = "#f8fafc";
-    c.fillText(tile.value, tx + 15, ty + 58, tileW - 26);
-
-    c.font = "500 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = "rgba(203, 213, 225, 0.72)";
-    c.fillText(tile.sub, tx + 15, ty + 88, tileW - 26);
-  });
-
-  // 底部品牌水印栏
-  const footY = gridY + tileH + 26;
+  // 4) 底部传播引导水印栏
+  const footY = barY + barH + 28;
   c.textAlign = "left";
-  c.font = "600 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = "rgba(226, 232, 240, 0.78)";
-  c.fillText(`VibePaw v${appVersion} · Open Source (GPL-3.0)`, rx, footY);
+  c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.fillStyle = T.text3;
+  c.fillText(`VibePaw v${appVersion} · 纯本地零上传 · 开源`, rx, footY);
 
-  c.textAlign = "right";
-  c.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
-  c.fillStyle = "#7dd3fc";
-  c.fillText("arongjun.github.io/VibePaw", rx + rw, footY);
+  const ctaTxt = "✨ 同款免费桌宠 · arongjun.github.io/VibePaw";
+  c.font = "650 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', ui-monospace, monospace";
+  const ctaW = c.measureText(ctaTxt).width + 22;
+  drawRoundedRect(c, rx + rw - ctaW, footY - 14, ctaW, 28, 14);
+  c.fillStyle = T.ctaBg;
+  c.fill();
+  c.lineWidth = 1;
+  c.strokeStyle = T.ctaStroke;
+  c.stroke();
+  c.textAlign = "center";
+  c.fillStyle = T.ctaText;
+  c.fillText(ctaTxt, rx + rw - ctaW / 2, footY);
 
   return out.toDataURL("image/png");
 }

@@ -129,6 +129,9 @@ pub struct VibeCardPayload {
     pub filename: String,
     pub date: String,
     pub summary: String,
+    pub caption: String,
+    pub poster_theme: String,
+    pub angle_label: String,
     pub temp_path: String,
     pub saved_path: Option<String>,
 }
@@ -198,6 +201,9 @@ fn open_vibe_card_window(
     filename: String,
     date: String,
     summary: String,
+    caption: Option<String>,
+    poster_theme: Option<String>,
+    angle_label: Option<String>,
 ) -> Result<(), String> {
     let bytes = decode_png_data_url(&data)?;
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -205,11 +211,18 @@ fn open_vibe_card_window(
     let temp_path = app_dir.join("vibe-card-latest.png");
     std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
 
+    let theme = match poster_theme.as_deref() {
+        Some("light") => "light".to_string(),
+        _ => "dark".to_string(),
+    };
     let payload = VibeCardPayload {
         data_url: data,
         filename: sanitize_card_filename(&filename),
         date,
         summary,
+        caption: caption.unwrap_or_default(),
+        poster_theme: theme,
+        angle_label: angle_label.unwrap_or_default(),
         temp_path: temp_path.to_string_lossy().to_string(),
         saved_path: None,
     };
@@ -229,7 +242,7 @@ fn open_vibe_card_window(
 
     let win = WebviewWindowBuilder::new(&app, "vibe-card", WebviewUrl::App("vibe-card-win.html".into()))
         .title("VibePaw · 今日 Vibe Coding 战报")
-        .inner_size(780.0, 588.0)
+        .inner_size(800.0, 624.0)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
@@ -343,8 +356,18 @@ fn save_and_reveal_vibe_card(
 }
 
 #[tauri::command]
-fn request_vibe_card_refresh(app: tauri::AppHandle) {
-    let _ = app.emit("pet-command", "action:vibe-card");
+fn request_vibe_card_refresh(app: tauri::AppHandle, poster_theme: Option<String>, next_angle: Option<bool>) {
+    let base = match poster_theme.as_deref() {
+        Some("light") => "action:vibe-card:light",
+        Some("dark") => "action:vibe-card:dark",
+        _ => "action:vibe-card",
+    };
+    let cmd = if next_angle.unwrap_or(false) {
+        format!("{base}:next")
+    } else {
+        base.to_string()
+    };
+    let _ = app.emit("pet-command", cmd);
 }
 
 #[tauri::command]
@@ -401,8 +424,8 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
     hit::set_menu_open(&app, open);
 }
 
-const MENU_WIN_W: f64 = 256.0;
-const MENU_WIN_H: f64 = 456.0;
+const MENU_WIN_W: f64 = 276.0;
+const MENU_WIN_H: f64 = 520.0;
 static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 
@@ -519,7 +542,7 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     let Some(win) = app.get_webview_window("pet-menu") else {
         return;
     };
-    let h = height.clamp(360.0, 580.0);
+    let h = height.clamp(380.0, 620.0);
     let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, h));
     if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, h) {
         let _ = win.set_position(tauri::LogicalPosition::new(px, py));
@@ -719,7 +742,7 @@ fn sync_tray_state(
     }
     let _ = ui
         .size_menu
-        .set_text(format!("大小 · {}%", (scale * 100.0).round() as i32));
+        .set_text(format!("大小与位置 · {}%", (scale * 100.0).round() as i32));
     let _ = ui.permission.set_text(if permission {
         "输入监控：已授权"
     } else {
@@ -823,12 +846,40 @@ pub fn run() {
             let header = MenuItem::with_id(app, "header:ver", format!("VibePaw v{ver}"), false, None::<&str>)?;
             let sep0 = PredefinedMenuItem::separator(app)?;
 
-            // 宠物切换子菜单
-            let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
-            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
-            let snow = CheckMenuItem::with_id(app, "skin:snow", "雪怪", true, false, None::<&str>)?;
-            let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
-            let pet_menu = Submenu::with_items(app, "切换宠物", true, &[&cat, &dimo, &snow, &doll])?;
+            // Section 1: 核心高频功能（额度规划 / 战报 / 桌面卡片 / AI 进度）
+            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划", true, None::<&str>)?;
+            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报", true, None::<&str>)?;
+
+            #[cfg(target_os = "macos")]
+            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
+                "桌面独立卡片",
+                "打开 AI 额度卡片",
+                "打开今日战况卡片",
+                "双卡片同屏显示",
+                "卡片外观与贴桌设置",
+                "关闭全部桌面卡片",
+            );
+            #[cfg(not(target_os = "macos"))]
+            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
+                "桌面小组件",
+                "打开 AI 额度小组件",
+                "打开今日战况小组件",
+                "双小组件同屏显示",
+                "小组件外观与贴桌设置",
+                "关闭全部桌面小组件",
+            );
+            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", w_q_txt, true, None::<&str>)?;
+            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", w_v_txt, true, None::<&str>)?;
+            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", w_b_txt, true, None::<&str>)?;
+            let w_sep = PredefinedMenuItem::separator(app)?;
+            let w_guide = MenuItem::with_id(app, "action:widget-guide", w_g_txt, true, None::<&str>)?;
+            let w_close_all = MenuItem::with_id(app, "action:close-desktop-widgets", w_c_txt, true, None::<&str>)?;
+            let widget_menu = Submenu::with_items(
+                app,
+                w_sub_title,
+                true,
+                &[&w_quota, &w_vibe, &w_both, &w_sep, &w_guide, &w_close_all],
+            )?;
 
             // AI 对话进度子菜单
             let ai_enabled = CheckMenuItem::with_id(app, "toggle:ai", "开启 AI 进度提醒", true, true, None::<&str>)?;
@@ -849,13 +900,21 @@ pub fn run() {
                 &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
             )?;
 
+            // Section 2: 宠物外观、创意工坊与位置
             let sep1 = PredefinedMenuItem::separator(app)?;
-            let kbd = CheckMenuItem::with_id(app, "toggle:keyboard", "显示键盘", true, true, None::<&str>)?;
-            let privacy = CheckMenuItem::with_id(app, "toggle:privacy", "隐私模式", true, false, None::<&str>)?;
-            let sfx = CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
-            let peek = CheckMenuItem::with_id(app, "toggle:peek", "贴边躲猫猫", true, false, Some("CmdOrCtrl+Shift+H"))?;
-            let lock = CheckMenuItem::with_id(app, "toggle:lock", "点击穿透", true, false, None::<&str>)?;
-            let sep2 = PredefinedMenuItem::separator(app)?;
+            let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
+            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
+            let snow = CheckMenuItem::with_id(app, "skin:snow", "雪怪", true, false, None::<&str>)?;
+            let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
+            let pet_sep = PredefinedMenuItem::separator(app)?;
+            let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
+            let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
+            let pet_menu = Submenu::with_items(
+                app,
+                "切换宠物",
+                true,
+                &[&cat, &dimo, &snow, &doll, &pet_sep, &workshop_item, &workshop_paste],
+            )?;
 
             let s40 = CheckMenuItem::with_id(app, "scale:0.4", "40%", true, false, None::<&str>)?;
             let s50 = CheckMenuItem::with_id(app, "scale:0.5", "50%", true, false, None::<&str>)?;
@@ -864,54 +923,37 @@ pub fn run() {
             let s100 = CheckMenuItem::with_id(app, "scale:1", "100%", true, true, None::<&str>)?;
             let s125 = CheckMenuItem::with_id(app, "scale:1.25", "125%", true, false, None::<&str>)?;
             let s150 = CheckMenuItem::with_id(app, "scale:1.5", "150%", true, false, None::<&str>)?;
+            let size_sep = PredefinedMenuItem::separator(app)?;
+            let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
             let size_menu = Submenu::with_items(
                 app,
-                "大小 · 100%",
+                "大小与位置 · 100%",
                 true,
-                &[&s40, &s50, &s65, &s80, &s100, &s125, &s150],
+                &[&s40, &s50, &s65, &s80, &s100, &s125, &s150, &size_sep, &recenter],
             )?;
-            let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
+            let peek = CheckMenuItem::with_id(app, "toggle:peek", "贴边躲猫猫", true, false, Some("CmdOrCtrl+Shift+H"))?;
 
+            // Section 3: 快捷开关
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let kbd = CheckMenuItem::with_id(app, "toggle:keyboard", "显示键盘", true, true, None::<&str>)?;
+            let privacy = CheckMenuItem::with_id(app, "toggle:privacy", "隐私模式", true, false, None::<&str>)?;
+            let sfx = CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
+            let lock = CheckMenuItem::with_id(app, "toggle:lock", "点击穿透", true, false, None::<&str>)?;
+
+            // Section 4: 开发者工具与更新
             let sep3 = PredefinedMenuItem::separator(app)?;
-            #[cfg(target_os = "macos")]
-            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
-                "桌面独立卡片",
-                "⚡ AI 额度卡片（贴桌）",
-                "📊 今日战况卡片（贴桌）",
-                "✨ 双卡片同屏（避开左上角）",
-                "⚙️ 卡片摆放与置顶设置",
-                "✕ 关闭全部桌面卡片",
-            );
-            #[cfg(not(target_os = "macos"))]
-            let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
-                "桌面小组件",
-                "⚡ AI 额度小组件（贴桌）",
-                "📊 今日战况小组件（贴桌）",
-                "✨ 双小组件同屏（额度 + 战况）",
-                "⚙️ 小组件摆放与置顶设置",
-                "✕ 关闭全部桌面小组件",
-            );
-            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", w_q_txt, true, None::<&str>)?;
-            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", w_v_txt, true, None::<&str>)?;
-            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", w_b_txt, true, None::<&str>)?;
-            let w_sep = PredefinedMenuItem::separator(app)?;
-            let w_guide = MenuItem::with_id(app, "action:widget-guide", w_g_txt, true, None::<&str>)?;
-            let w_close_all = MenuItem::with_id(app, "action:close-desktop-widgets", w_c_txt, true, None::<&str>)?;
-            let widget_menu = Submenu::with_items(
-                app,
-                w_sub_title,
-                true,
-                &[&w_quota, &w_vibe, &w_both, &w_sep, &w_guide, &w_close_all],
-            )?;
-
-            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划", true, None::<&str>)?;
-            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报", true, None::<&str>)?;
-            let workshop_item = MenuItem::with_id(app, "action:workshop-open", "3D 角色创意工坊", true, None::<&str>)?;
             let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
             let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
+            let tools_sep = PredefinedMenuItem::separator(app)?;
             let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
+            let github_item = MenuItem::with_id(app, "action:github", "GitHub 开源主页", true, None::<&str>)?;
+            let tools_menu = Submenu::with_items(
+                app,
+                "更多工具",
+                true,
+                &[&obs_copy, &mcp_copy, &tools_sep, &perms, &github_item],
+            )?;
             let update_item = MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
-            let github_item = MenuItem::with_id(app, "action:github", "GitHub 主页", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "action:quit", "退出 VibePaw", true, Some("CmdOrCtrl+Shift+Q"))?;
@@ -919,10 +961,16 @@ pub fn run() {
             let menu = Menu::with_items(
                 app,
                 &[
-                    &header, &sep0, &pet_menu, &ai_menu, &sep1, &kbd, &privacy, &sfx, &peek, &lock,
-                    &sep2, &size_menu, &recenter, &sep3, &widget_menu, &quota_item, &vibe_card, &workshop_item,
-                    &obs_copy, &mcp_copy, &perms, &update_item, &github_item,
-                    &sep4, &quit,
+                    &header, &sep0,
+                    &quota_item, &vibe_card, &widget_menu, &ai_menu,
+                    &sep1,
+                    &pet_menu, &size_menu, &peek,
+                    &sep2,
+                    &kbd, &privacy, &sfx, &lock,
+                    &sep3,
+                    &tools_menu, &update_item,
+                    &sep4,
+                    &quit,
                 ],
             )?;
 

@@ -11,7 +11,20 @@ const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
 const aiListEl = document.getElementById("ai-menu-list");
 
+const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
+let osThemeHint = null;
 let moreOpen = false;
+
+function applyMenuTheme() {
+  const resolved =
+    osThemeHint === "light" || osThemeHint === "dark"
+      ? osThemeHint
+      : darkMql?.matches
+        ? "dark"
+        : "light";
+  document.body.classList.toggle("resolved-dark", resolved === "dark");
+  document.body.classList.toggle("resolved-light", resolved !== "dark");
+}
 
 {
   const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -19,7 +32,42 @@ let moreOpen = false;
   if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
   const bossKbd = menuEl.querySelector("[data-boss-kbd]");
   if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
+  const pasteKbd = menuEl.querySelector("[data-paste-kbd]");
+  if (pasteKbd && !isMac) pasteKbd.textContent = "Ctrl+V";
+  if (!isMac) {
+    const qLbl = menuEl.querySelector("[data-lbl-quota-card]");
+    const vLbl = menuEl.querySelector("[data-lbl-vibe-card]");
+    const bLbl = menuEl.querySelector("[data-lbl-both-cards]");
+    const cLbl = menuEl.querySelector("[data-lbl-close-cards]");
+    if (qLbl) qLbl.textContent = "AI 额度组件";
+    if (vLbl) vLbl.textContent = "今日战况组件";
+    if (bLbl) bLbl.textContent = "双小组件同屏显示";
+    if (cLbl) cLbl.textContent = "关闭全部桌面小组件";
+  }
 }
+
+if (T?.window?.getCurrentWindow) {
+  try {
+    const win = T.window.getCurrentWindow();
+    win.theme?.().then((t) => {
+      if (t === "light" || t === "dark") {
+        osThemeHint = t;
+        applyMenuTheme();
+      }
+    }).catch(() => {});
+    win.onThemeChanged?.(({ payload }) => {
+      if (payload === "light" || payload === "dark") {
+        osThemeHint = payload;
+        applyMenuTheme();
+      }
+    }).catch?.(() => {});
+  } catch {}
+}
+darkMql?.addEventListener?.("change", (e) => {
+  osThemeHint = e.matches ? "dark" : "light";
+  applyMenuTheme();
+});
+applyMenuTheme();
 
 function syncMenuHeight() {
   if (!T) return;
@@ -33,7 +81,7 @@ function applyState(st) {
   if (!st || typeof st !== "object") return;
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.2.0"}`;
+    verEl.textContent = `v${st.appVersion || "1.3.0"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -129,7 +177,7 @@ function applyState(st) {
           btn.dataset.aiId = s.id;
           const dot = document.createElement("i");
           dot.className = "ai-dot";
-          dot.style.background = s.state === "attention" ? "#f57c20" : "#4d8ef2";
+          dot.style.background = s.state === "attention" ? "#f59e0b" : "#38bdf8";
           const nm = document.createElement("span");
           nm.textContent = s.name;
           const dt = document.createElement("span");
@@ -218,7 +266,13 @@ window.addEventListener("keydown", (e) => {
 
 listen("pet-menu-state", (e) => applyState(e.payload));
 
-window.__VIBEPAW_MENU_DEBUG = { applyState };
+window.__VIBEPAW_MENU_DEBUG = {
+  applyState,
+  setTheme: (t) => {
+    osThemeHint = t === "light" || t === "dark" ? t : null;
+    applyMenuTheme();
+  },
+};
 
 if (T) {
   invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});

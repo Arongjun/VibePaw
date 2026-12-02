@@ -1292,7 +1292,13 @@ export function createSnowLive(canvas) {
     const now = t;
 
     const showKb = state.showKeyboard !== false;
-    const targetMousing = isMousing(state);
+    const peekSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;
+    const peeking = !!peekSide;
+    const peekDir = peekSide === "left" ? 1 : peekSide === "right" ? -1 : 0;
+    const rhythmBeat = !showKb ? clamp(state.rhythmBeat || 0, 0, 1) : 0;
+    const rhythmSide = state.rhythmSide < 0 ? -1 : 1;
+    const rhythmActive = !showKb && (!!state.rhythmActive || rhythmBeat > 0.02);
+    const targetMousing = showKb && isMousing(state);
     if (targetMousing && !mouseNow) {
       paws.L.keys.clear();
       if (state.grabbed || state.petting) paws.R.keys.clear();
@@ -1324,12 +1330,12 @@ export function createSnowLive(canvas) {
     S.grumpy = mix(S.grumpy, targetGrumpy, clamp(dt * 8, 0, 1));
     S.strikeAmt = mix(S.strikeAmt, isStrike ? 1 : 0, clamp(dt * 9, 0, 1));
 
-    const busy = held.size > 0 || now - lastKeyAt < 700 || mouseNow || state.petting || state.grabbed;
+    const busy = (showKb && (held.size > 0 || now - lastKeyAt < 700)) || rhythmActive || mouseNow || state.petting || state.grabbed;
     let keySumX = 0, keyCount = 0;
     let shiftTarget = 0;
     for (const side of ["L", "R"]) {
       const paw = paws[side];
-      const typing = !isStrike && (paw.keys.size > 0 || t - paw.tapAt < 340);
+      const typing = showKb && !isStrike && (paw.keys.size > 0 || t - paw.tapAt < 340);
       if (typing && typeof paw.worldX === "number") { keySumX += paw.worldX; keyCount++; }
     }
     if (keyCount > 0) shiftTarget = clamp((keySumX / keyCount - DESK_DX) * 0.32, -0.34, 0.34);
@@ -1418,7 +1424,7 @@ export function createSnowLive(canvas) {
       const waveU = side === S.waveSide ? clamp((t - S.waveAt) / (aiWaiting ? 860 : 720), 0, 1) : 1;
       const aiWaveNow = aiWaiting && side === S.waveSide && S.waveAt > 0 && waveU < 1 && !paw.keys.size;
       const waving = S.waveAt > 0 && waveU < 1 && !busy;
-      const typing = !isStrike && !aiWaveNow && (paw.keys.size > 0 || t - paw.tapAt < 380);
+      const typing = showKb && !isStrike && !aiWaveNow && !shielding && S.shield <= 0.12 && (paw.keys.size > 0 || t - paw.tapAt < 380);
       if (typing) anyTyping = true;
 
       if (S.strikeAmt > 0.25) {
@@ -1427,8 +1433,11 @@ export function createSnowLive(canvas) {
         goal.set(sSign * 1.08, 1.42 + shake, 0.34);
         paw.pos.lerp(goal, clamp(dt * 12, 0, 1));
       } else if (S.shield > 0.05) {
-        // 输密码捂眼保护：两颗雪球举到眼睛前方
-        goal.set(sSign * 0.34, 1.36 + Math.sin(t * 0.005 + sSign) * 0.02, 0.62);
+        // 输密码捂眼保护：按头部实时变换将两颗雪球悬停于双眼正前方，避开脸部球面与胡萝卜尖鼻
+        goal.set(sSign * 0.38, 0.14 + Math.sin(t * 0.005 + sSign) * 0.018, 0.78);
+        head.localToWorld(goal);
+        rig.worldToLocal(goal);
+        goal.z += Math.sin(S.shield * Math.PI) * 0.22;
         paw.pos.lerp(goal, clamp(dt * 14, 0, 1));
       } else if (happyHold) {
         // 抚摸/庆祝开心：雪球脱离木棍悬空上下欢跳
@@ -1439,7 +1448,7 @@ export function createSnowLive(canvas) {
         const lift = Math.sin(waveU * Math.PI);
         goal.set(REST[side].x + sSign * (0.18 + Math.sin(t * 0.015) * 0.16) * lift, 0.92 + 0.72 * lift, 0.40 + 0.14 * lift);
         paw.pos.lerp(goal, clamp(dt * 15, 0, 1));
-      } else if (mouseNow && side === "L") {
+      } else if (showKb && mouseNow && side === "L") {
         // 控鼠标：左侧雪球悬空飞至鼠标上方随动
         worldToRig(MOUSE_AT.x, 0.34 + (state.mouseDown ? -0.02 : 0.02 * Math.sin(t * 0.009)), MOUSE_AT.z + 0.04, goal);
         paw.pos.lerp(goal, clamp(dt * 14, 0, 1));
@@ -1500,8 +1509,8 @@ export function createSnowLive(canvas) {
       }
     }
 
-    // 完整转头状态：鼠标光标实时追随（优先于 mouseNow）、打字追键、控鼠望左、闲置张望、罢工扭头
-    if (!busy && !asleep && !follow && S.strikeAmt < 0.2) {
+    // 完整转头状态：鼠标光标实时追随（优先于 mouseNow）、打字追键、贴边好奇倾听、控鼠望左、闲置张望、罢工扭头
+    if (!busy && !asleep && !follow && !peeking && !rhythmActive && S.strikeAmt < 0.2) {
       if (t > S.idleLookAt) {
         const pick = Math.random() < 0.35 ? -0.46 : Math.random() < 0.7 ? 0.46 : 0;
         S.idleLookGoal = pick;
@@ -1517,20 +1526,24 @@ export function createSnowLive(canvas) {
     const headTurnGoal = typeof viewDbg?.headYaw === "number"
       ? viewDbg.headYaw
       : shielding || S.shield > 0.35
-        ? -0.42
+        ? -0.18
         : S.strikeAmt > 0.25
           ? -S.strikeDir * 0.56
           : anyTyping
             ? clamp((lastKeyX - DESK_DX) * 0.46, -0.54, 0.54)
             : aiWaiting
               ? 0.10
-              : follow
-                ? Math.tanh(pdx * 0.72) * 0.62
-                : mouseNow
-                  ? -0.34
-                  : S.idleLookGoal + 0.04;
+              : rhythmActive && !asleep
+                ? (peeking ? peekDir * (0.28 + rhythmBeat * 0.08) : rhythmSide * 0.14 + Math.sin(t * 0.004) * 0.06)
+                : follow
+                  ? Math.tanh(pdx * 0.72) * 0.62
+                  : mouseNow
+                    ? -0.34
+                    : peeking
+                      ? peekDir * 0.24 + Math.sin(t * 0.0012) * 0.04
+                      : S.idleLookGoal + 0.04;
     const headNodGoal = shielding || S.shield > 0.35
-      ? 0.12
+      ? 0.04
       : S.strikeAmt > 0.25
         ? -0.10
         : asleep
@@ -1539,33 +1552,41 @@ export function createSnowLive(canvas) {
             ? 0.14
             : aiWaiting
               ? -0.14
-              : follow
-                ? Math.tanh(pdy * 0.62) * 0.34
-                : 0.03;
+              : rhythmActive
+                ? -0.04 + rhythmBeat * 0.15
+                : follow
+                  ? Math.tanh(pdy * 0.62) * 0.34
+                  : peeking
+                    ? -0.04
+                    : 0.03;
     [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, 11, dt);
     [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, 9, dt);
     const tiltGoal = shielding || S.shield > 0.35
-      ? 0.14
+      ? 0.09
       : S.strikeAmt > 0.25
         ? S.strikeDir * 0.14
         : t - S.earTiltAt < 750
           ? S.earTiltSide * 0.14
           : aiWaiting
             ? 0.12 + Math.sin(t * 0.006) * 0.05
-            : follow
-              ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
-              : S.turn * 0.14;
+            : rhythmActive && !asleep
+              ? (peeking ? -peekDir * 0.09 + rhythmSide * (0.05 + rhythmBeat * 0.07) : rhythmSide * (0.08 + rhythmBeat * 0.08))
+              : follow
+                ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
+                : peeking
+                  ? -peekDir * 0.08 + Math.sin(t * 0.0015) * 0.03
+                  : S.turn * 0.14;
     [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, 11, dt);
-    head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0), S.turn, S.tilt);
+    head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0) + rhythmBeat * 0.05, S.turn, S.tilt);
 
     S.chomp = Math.max(0, S.chomp - dt * 6.5);
-    S.grin = mix(S.grin, happyHold ? 1 : S.strikeAmt > 0.25 ? 0.45 : aiWaiting ? 0.25 : 0, clamp(dt * 10, 0, 1));
+    S.grin = mix(S.grin, happyHold ? 1 : S.strikeAmt > 0.25 ? 0.45 : aiWaiting ? 0.25 : rhythmActive && !asleep ? 0.20 + rhythmBeat * 0.28 : 0, clamp(dt * 10, 0, 1));
     sharedBodyMat.uniforms.uChomp.value = S.chomp + S.strikeAmt * Math.abs(Math.sin(t * 0.025)) * 0.35;
     sharedBodyMat.uniforms.uGrin.value = S.grin;
 
     const tailU = clamp((t - S.tailFlickAt) / 600, 0, 1);
     const tailFlick = S.tailFlickAt > 0 && tailU < 1 ? Math.sin(tailU * Math.PI * 3) * (1 - tailU) * 0.38 : 0;
-    tailPivot.rotation.set(0.05 * Math.sin(S.phase), tailFlick + Math.sin(t * 0.005) * (0.08 + S.pet * 0.28 + (aiCelebrating ? 0.32 : 0)), 0);
+    tailPivot.rotation.set(0.05 * Math.sin(S.phase), tailFlick + Math.sin(t * 0.005) * (0.08 + S.pet * 0.28 + (aiCelebrating ? 0.32 : 0) + (rhythmActive && !asleep ? 0.20 + rhythmBeat * 0.18 : 0)), 0);
 
     if (!state.noBlink && t > S.blinkAt && !asleep) {
       S.blinkUntil = t + 130;
@@ -1575,8 +1596,8 @@ export function createSnowLive(canvas) {
     const lidTarget = asleep ? 1 : shielding || S.shield > 0.45 ? 1 : close > 0.3 ? 1 : blinking ? 1 : squint * 0.55 + Math.max(0, (sleep - 0.1) * 0.9);
     S.lid = mix(S.lid, clamp(lidTarget, 0, 1), clamp(dt * 24, 0, 1));
 
-    const gxTarget = follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : clamp(-S.turn * 0.9, -0.6, 0.6);
-    const gyTarget = follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : -0.05;
+    const gxTarget = peeking && rhythmActive ? peekDir * 0.56 : follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : peeking ? peekDir * 0.44 : clamp(-S.turn * 0.9, -0.6, 0.6);
+    const gyTarget = peeking && rhythmActive ? -0.05 + rhythmBeat * 0.08 : follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : -0.05;
     S.gazeX = mix(S.gazeX, gxTarget, clamp(dt * 12, 0, 1));
     S.gazeY = mix(S.gazeY, gyTarget, clamp(dt * 12, 0, 1));
 

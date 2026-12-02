@@ -11,10 +11,14 @@ const advTag = document.getElementById("adv-tag");
 const advHeadline = document.getElementById("adv-headline");
 const advReason = document.getElementById("adv-reason");
 const advTip = document.getElementById("adv-tip");
+const tabsWrapEl = document.getElementById("qw-tabs-wrap");
 const tabsEl = document.getElementById("qw-tabs");
+const btnTabsPrev = document.getElementById("qw-tabs-prev");
+const btnTabsNext = document.getElementById("qw-tabs-next");
 
 const guideDrawer = document.getElementById("qw-guide-drawer");
 const editorDrawer = document.getElementById("qw-editor-drawer");
+const btnTheme = document.getElementById("btn-theme");
 const btnGuide = document.getElementById("btn-guide");
 const btnCompact = document.getElementById("btn-compact");
 const btnTop = document.getElementById("btn-top");
@@ -22,6 +26,9 @@ const btnRefresh = document.getElementById("btn-refresh");
 const btnClose = document.getElementById("btn-close");
 const btnAdd = document.getElementById("btn-add");
 
+const themeSegEl = document.getElementById("qw-theme-seg");
+const optOpacity = document.getElementById("opt-opacity");
+const optOpacityVal = document.getElementById("opt-opacity-val");
 const optAutoOpen = document.getElementById("opt-auto-open");
 const optOnTop = document.getElementById("opt-on-top");
 const optCompact = document.getElementById("opt-compact");
@@ -128,10 +135,116 @@ function formatUsd(v) {
   return `$${v.toFixed(2)}`;
 }
 
+const THEME_MODES = ["auto", "light", "dark"];
+const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
+let osThemeHint = null;
+let currentThemeMode = "auto";
+let currentOpacity = 92;
+
+function normalizeThemeMode(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "light" || s === "frost") return "light";
+  if (s === "dark" || s === "obsidian") return "dark";
+  return "auto";
+}
+
+function normalizeOpacity(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 92;
+  return Math.max(65, Math.min(100, Math.round(n)));
+}
+
+function detectSystemTheme() {
+  if (osThemeHint === "light" || osThemeHint === "dark") return osThemeHint;
+  return darkMql?.matches ? "dark" : "light";
+}
+
+function buildThemeIcon(mode) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  if (mode === "light") {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("cx", "8");
+    c.setAttribute("cy", "8");
+    c.setAttribute("r", "2.8");
+    svg.appendChild(c);
+    const rays = document.createElementNS(SVG_NS, "path");
+    rays.setAttribute("d", "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1");
+    svg.appendChild(rays);
+  } else if (mode === "dark") {
+    const moon = document.createElementNS(SVG_NS, "path");
+    moon.setAttribute("d", "M12.8 9.8A5.2 5.2 0 0 1 6.2 3.2a5.4 5.4 0 1 0 6.6 6.6z");
+    svg.appendChild(moon);
+  } else {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("cx", "8");
+    c.setAttribute("cy", "8");
+    c.setAttribute("r", "5.4");
+    svg.appendChild(c);
+    const half = document.createElementNS(SVG_NS, "path");
+    half.setAttribute("d", "M8 2.6a5.4 5.4 0 0 1 0 10.8V2.6z");
+    half.setAttribute("fill", "currentColor");
+    half.setAttribute("stroke", "none");
+    svg.appendChild(half);
+  }
+  return svg;
+}
+
+function applyAppearance(themeMode = currentThemeMode, opacity = currentOpacity) {
+  currentThemeMode = normalizeThemeMode(themeMode);
+  currentOpacity = normalizeOpacity(opacity);
+  const resolved = currentThemeMode === "auto" ? detectSystemTheme() : currentThemeMode;
+
+  document.body.classList.toggle("resolved-light", resolved === "light");
+  document.body.classList.toggle("resolved-dark", resolved !== "light");
+  document.documentElement.style.setProperty("--card-alpha", (currentOpacity / 100).toFixed(2));
+
+  if (btnTheme) {
+    btnTheme.replaceChildren(buildThemeIcon(currentThemeMode));
+    const resolvedCn = resolved === "light" ? "浅色" : "深色";
+    btnTheme.title =
+      currentThemeMode === "auto"
+        ? `外观：跟随系统（当前${resolvedCn}）· 点击切换`
+        : currentThemeMode === "light"
+          ? "外观：浅色模式 · 点击切换"
+          : "外观：深色模式 · 点击切换";
+    btnTheme.classList.toggle("on", currentThemeMode !== "auto");
+  }
+  if (themeSegEl) {
+    themeSegEl.querySelectorAll("[data-theme]").forEach((btn) => {
+      const on = btn.dataset.theme === currentThemeMode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+    });
+  }
+  if (optOpacity) optOpacity.value = String(currentOpacity);
+  if (optOpacityVal) optOpacityVal.textContent = `${currentOpacity}%`;
+}
+
+function pctToneClass(pct, stale = false) {
+  if (stale) return " tone-stale";
+  if (pct <= 15) return " tone-low";
+  if (pct <= 35) return " tone-warn";
+  return "";
+}
+
 function barColor(pct, fallback) {
   if (pct <= 15) return "#fb7185";
   if (pct <= 35) return "#f59e0b";
   return fallback || "#38bdf8";
+}
+
+function barFillBackground(pct, fallback, stale = false) {
+  if (stale) return "#64748b";
+  const c = barColor(pct, fallback);
+  return `linear-gradient(90deg, ${c}, color-mix(in srgb, ${c} 78%, #ffffff))`;
 }
 
 function isExpiringSoon(item, now) {
@@ -152,6 +265,19 @@ function syncWidgetPrefsUI(prefs) {
   optAutoOpen.checked = !!prefs.auto_open;
   optOnTop.checked = !!prefs.always_on_top;
   optCompact.checked = !!prefs.compact;
+  applyAppearance(prefs.theme ?? currentThemeMode, prefs.opacity ?? currentOpacity);
+}
+
+function syncTabsScrollUI() {
+  if (!tabsEl || tabsWrapEl?.hidden) return;
+  const maxScroll = Math.max(0, tabsEl.scrollWidth - tabsEl.clientWidth);
+  const canLeft = tabsEl.scrollLeft > 2;
+  const canRight = maxScroll - tabsEl.scrollLeft > 2;
+  tabsEl.classList.toggle("is-scrollable", maxScroll > 2);
+  tabsEl.classList.toggle("can-left", canLeft);
+  tabsEl.classList.toggle("can-right", canRight);
+  if (btnTabsPrev) btnTabsPrev.hidden = !canLeft;
+  if (btnTabsNext) btnTabsNext.hidden = !canRight;
 }
 
 function buildFilterTabs(allItems, now) {
@@ -172,6 +298,7 @@ function buildFilterTabs(allItems, now) {
   }
 
   if (!tabs.some((t) => t.id === activeFilter)) activeFilter = "all";
+  const prevScrollLeft = tabsEl.scrollLeft;
   tabsEl.replaceChildren(
     ...tabs.map((t) => {
       const btn = document.createElement("button");
@@ -185,6 +312,9 @@ function buildFilterTabs(allItems, now) {
       return btn;
     }),
   );
+  tabsEl.scrollLeft = prevScrollLeft;
+  syncTabsScrollUI();
+  requestAnimationFrame(syncTabsScrollUI);
 }
 
 function renderDashboard(data) {
@@ -211,15 +341,15 @@ function renderDashboard(data) {
   }
 
   const allItems = Array.isArray(data.items) ? data.items : [];
-  tabsEl.hidden = !!data.widget?.compact || allItems.length <= 4;
-  if (!tabsEl.hidden) {
+  tabsWrapEl.hidden = !!data.widget?.compact || allItems.length <= 4;
+  if (!tabsWrapEl.hidden) {
     buildFilterTabs(allItems, now);
   } else if (activeFilter !== "all") {
     activeFilter = "all";
   }
 
   let filtered = allItems;
-  if (!data.widget?.compact && !tabsEl.hidden) {
+  if (!data.widget?.compact && !tabsWrapEl.hidden) {
     if (activeFilter === "expiring") filtered = allItems.filter((x) => isExpiringSoon(x, now));
     else if (activeFilter === "reset-card") filtered = allItems.filter((x) => x.reset_card?.enabled && x.reset_card.count > 0);
     else if (activeFilter.startsWith("p:")) {
@@ -297,9 +427,8 @@ function renderDashboard(data) {
 
       if (known) {
         const pctEl = document.createElement("span");
-        pctEl.className = "qi-pct";
+        pctEl.className = `qi-pct${pctToneClass(pct, stale)}`;
         pctEl.textContent = `${pct}%`;
-        pctEl.style.color = stale ? "#94a3b8" : barColor(pct, "#f8fafc");
         right.append(pctEl);
       } else {
         const metricEl = document.createElement("span");
@@ -351,7 +480,7 @@ function renderDashboard(data) {
         const fill = document.createElement("div");
         fill.className = "qi-fill";
         fill.style.width = `${pct}%`;
-        fill.style.background = stale ? "#64748b" : barColor(pct, item.color || "#38bdf8");
+        fill.style.background = barFillBackground(pct, item.color || "#38bdf8", stale);
         if (stale) fill.style.opacity = "0.42";
         track.append(fill);
         barRow.append(track);
@@ -373,13 +502,12 @@ function renderDashboard(data) {
           const swFill = document.createElement("div");
           swFill.className = "qi-sec-fill";
           swFill.style.width = `${swPct}%`;
-          swFill.style.background = barColor(swPct, item.color || "#38bdf8");
+          swFill.style.background = barFillBackground(swPct, item.color || "#38bdf8", false);
           swTrack.append(swFill);
 
           const swPctEl = document.createElement("span");
-          swPctEl.className = "qi-sec-pct";
+          swPctEl.className = `qi-sec-pct${pctToneClass(swPct, false)}`;
           swPctEl.textContent = `${swPct}%`;
-          swPctEl.style.color = barColor(swPct, "#cbd5e1");
 
           secRow.append(swLbl, swTrack, swPctEl);
           card.append(secRow);
@@ -723,29 +851,118 @@ document.getElementById("ed-cancel").addEventListener("click", () => {
 });
 document.getElementById("guide-close").addEventListener("click", () => openGuide(false));
 
+let suppressTabClickUntil = 0;
+
 tabsEl.addEventListener("click", (e) => {
+  if (Date.now() < suppressTabClickUntil) return;
   const btn = e.target.closest("[data-filter]");
   if (!btn) return;
   activeFilter = btn.dataset.filter || "all";
   if (dashboard) renderDashboard(dashboard);
+  requestAnimationFrame(() => {
+    tabsEl.querySelector(".tab-btn.active")?.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    syncTabsScrollUI();
+  });
 });
+
+tabsEl.addEventListener(
+  "wheel",
+  (e) => {
+    if (tabsEl.scrollWidth <= tabsEl.clientWidth + 1) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? tabsEl.clientWidth : 1;
+      e.preventDefault();
+      tabsEl.scrollLeft += e.deltaY * unit;
+      syncTabsScrollUI();
+    }
+  },
+  { passive: false },
+);
+
+let tabDragState = null;
+tabsEl.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || tabsEl.scrollWidth <= tabsEl.clientWidth + 1) return;
+  tabDragState = { startX: e.clientX, startScrollLeft: tabsEl.scrollLeft, moved: false };
+});
+window.addEventListener("mousemove", (e) => {
+  if (!tabDragState) return;
+  const dx = e.clientX - tabDragState.startX;
+  if (!tabDragState.moved && Math.abs(dx) > 4) {
+    tabDragState.moved = true;
+    tabsEl.classList.add("is-dragging");
+  }
+  if (tabDragState.moved) {
+    tabsEl.scrollLeft = tabDragState.startScrollLeft - dx;
+    syncTabsScrollUI();
+  }
+});
+window.addEventListener("mouseup", () => {
+  if (!tabDragState) return;
+  if (tabDragState.moved) {
+    suppressTabClickUntil = Date.now() + 80;
+    tabsEl.classList.remove("is-dragging");
+  }
+  tabDragState = null;
+});
+
+function scrollTabsBy(dir) {
+  const step = Math.max(120, Math.round(tabsEl.clientWidth * 0.65));
+  tabsEl.scrollBy({ left: dir * step, behavior: "smooth" });
+}
+btnTabsPrev?.addEventListener("click", () => scrollTabsBy(-1));
+btnTabsNext?.addEventListener("click", () => scrollTabsBy(1));
+tabsEl.addEventListener("scroll", syncTabsScrollUI, { passive: true });
+window.addEventListener("resize", syncTabsScrollUI);
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(syncTabsScrollUI).observe(tabsEl);
+}
 
 btnGuide.addEventListener("click", () => openGuide(guideDrawer.hidden));
 btnAdd.addEventListener("click", () => openEditor(null, "add"));
 btnRefresh.addEventListener("click", refresh);
 btnClose.addEventListener("click", () => T?.window?.getCurrentWindow?.().close?.());
 
-async function updateWidgetOpts(opts) {
+async function updateWidgetOpts(opts, appearanceOnly = false) {
+  if (opts.theme !== undefined || opts.opacity !== undefined) {
+    applyAppearance(opts.theme ?? currentThemeMode, opts.opacity ?? currentOpacity);
+  }
   if (!T) {
-    if (dashboard) renderDashboard({ ...dashboard, widget: { ...dashboard.widget, ...opts } });
+    if (dashboard) {
+      dashboard.widget = { ...dashboard.widget, ...opts };
+      if (appearanceOnly) syncWidgetPrefsUI(dashboard.widget);
+      else renderDashboard(dashboard);
+    }
     return;
   }
   const prefs = await invoke("set_quota_widget_options", opts).catch(() => null);
-  if (prefs && dashboard) {
-    dashboard.widget = prefs;
-    renderDashboard(dashboard);
+  if (prefs) {
+    if (dashboard) dashboard.widget = prefs;
+    if (appearanceOnly || !dashboard) syncWidgetPrefsUI(prefs);
+    else renderDashboard(dashboard);
   }
 }
+
+btnTheme?.addEventListener("click", () => {
+  const idx = THEME_MODES.indexOf(currentThemeMode);
+  const next = THEME_MODES[(idx + 1) % THEME_MODES.length];
+  updateWidgetOpts({ theme: next }, true);
+});
+themeSegEl?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-theme]");
+  if (!btn) return;
+  updateWidgetOpts({ theme: btn.dataset.theme }, true);
+});
+let opacitySaveTimer = 0;
+optOpacity?.addEventListener("input", () => {
+  const v = normalizeOpacity(optOpacity.value);
+  applyAppearance(currentThemeMode, v);
+  clearTimeout(opacitySaveTimer);
+  opacitySaveTimer = setTimeout(() => updateWidgetOpts({ opacity: v }, true), 160);
+});
+optOpacity?.addEventListener("change", () => {
+  clearTimeout(opacitySaveTimer);
+  updateWidgetOpts({ opacity: normalizeOpacity(optOpacity.value) }, true);
+});
 
 btnCompact.addEventListener("click", () => updateWidgetOpts({ compact: !document.body.classList.contains("compact") }));
 btnTop.addEventListener("click", () => updateWidgetOpts({ alwaysOnTop: !dashboard?.widget?.always_on_top }));
@@ -762,6 +979,18 @@ let moveSaveTimer = 0;
 if (T?.window?.getCurrentWindow) {
   try {
     const win = T.window.getCurrentWindow();
+    win.theme?.().then((t) => {
+      if (t === "light" || t === "dark") {
+        osThemeHint = t;
+        applyAppearance();
+      }
+    }).catch(() => {});
+    win.onThemeChanged?.(({ payload }) => {
+      if (payload === "light" || payload === "dark") {
+        osThemeHint = payload;
+        applyAppearance();
+      }
+    }).catch?.(() => {});
     win.onMoved(async ({ payload }) => {
       clearTimeout(moveSaveTimer);
       moveSaveTimer = setTimeout(async () => {
@@ -771,6 +1000,10 @@ if (T?.window?.getCurrentWindow) {
     });
   } catch {}
 }
+darkMql?.addEventListener?.("change", (e) => {
+  osThemeHint = e.matches ? "dark" : "light";
+  applyAppearance();
+});
 
 document.querySelector(".qw-head")?.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || e.target.closest("button, a, input, select, textarea, label")) return;
@@ -815,7 +1048,15 @@ window.__VIBEPAW_WIDGET_DEBUG = {
   openGuide: (on = true) => openGuide(on),
   openEditor: (item = null, mode = "add") => openEditor(item, mode),
   setCompact: (on) => updateWidgetOpts({ compact: !!on }),
+  setTheme: (theme) => updateWidgetOpts({ theme }, true),
+  setOpacity: (opacity) => updateWidgetOpts({ opacity }, true),
+  setSystemTheme: (t) => {
+    osThemeHint = t === "light" || t === "dark" ? t : null;
+    applyAppearance();
+  },
 };
+
+applyAppearance();
 
 const initMode = new URLSearchParams(location.search).get("mode");
 if (initMode === "guide") openGuide(true);

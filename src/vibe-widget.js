@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import { buildShareCaption, computeVibeAchievements, formatTokens, todayKey } from "./vibe-card.js";
+
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const emit = T?.event?.emit ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
 
 const STATS_PREFIX = "vibepaw.stats.";
-const THEMES = ["aurora", "frost", "obsidian"];
+const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
+const SVG_NS = "http://www.w3.org/2000/svg";
+const THEME_MODES = ["auto", "light", "dark"];
 const TOOL_COLORS = { antigravity: "#38bdf8", claude: "#fb923c", codex: "#34d399" };
 
 const rankEl = document.getElementById("vw-rank");
@@ -17,11 +21,19 @@ const tokensEl = document.getElementById("vw-tokens");
 const tokensSubEl = document.getElementById("vw-tokens-sub");
 const trackEl = document.getElementById("vw-track");
 const legendEl = document.getElementById("vw-legend");
-const factEl = document.getElementById("vw-fact");
+const leverageEl = document.getElementById("vw-leverage");
+const payoffEl = document.getElementById("vw-payoff");
+const payoffTagEl = document.getElementById("vw-payoff-tag");
+const payoffHeadEl = document.getElementById("vw-payoff-head");
+const payoffCycleEl = document.getElementById("vw-payoff-cycle");
+const payoffGridEl = document.getElementById("vw-payoff-grid");
 const toolsEl = document.querySelector(".vw-tools");
 const drawerEl = document.getElementById("vw-drawer");
 
 const btnShare = document.getElementById("btn-share");
+const btnFootShare = document.getElementById("btn-foot-share");
+const btnFootCopy = document.getElementById("btn-foot-copy");
+const btnFootCopyTxt = document.getElementById("btn-foot-copy-txt");
 const btnTheme = document.getElementById("btn-theme");
 const btnSize = document.getElementById("btn-size");
 const btnTop = document.getElementById("btn-top");
@@ -29,26 +41,116 @@ const btnOpts = document.getElementById("btn-opts");
 const btnClose = document.getElementById("btn-close");
 const vwdClose = document.getElementById("vwd-close");
 
+const themeSegEl = document.getElementById("vw-theme-seg");
+const optOpacity = document.getElementById("opt-opacity");
+const optOpacityVal = document.getElementById("opt-opacity-val");
 const optAutoOpen = document.getElementById("opt-auto-open");
 const optOnTop = document.getElementById("opt-on-top");
 const optCompact = document.getElementById("opt-compact");
 
-let prefs = { auto_open: false, always_on_top: false, compact: false, theme: "aurora" };
+const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
+let osThemeHint = null;
+let prefs = { auto_open: false, always_on_top: false, compact: false, theme: "auto", opacity: 92 };
 let aiUsage = null;
 let demoStats = null;
+let perspectiveIdx = (() => {
+  try { return Math.max(0, Number(localStorage.getItem(PAYOFF_IDX_KEY)) || 0); } catch { return 0; }
+})();
+let lastShareCaption = "";
+let copyFeedbackTimer = 0;
 
-function todayKey(d = new Date()) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+function normalizeThemeMode(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "light" || s === "frost") return "light";
+  if (s === "dark" || s === "obsidian") return "dark";
+  return "auto";
 }
 
-function fmtTokens(n) {
-  const num = Number(n) || 0;
-  if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(2)}B`;
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
-  if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(2)}K`;
-  return String(num);
+function normalizeOpacity(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 92;
+  return Math.max(65, Math.min(100, Math.round(n)));
+}
+
+function detectSystemTheme() {
+  if (osThemeHint === "light" || osThemeHint === "dark") return osThemeHint;
+  return darkMql?.matches ? "dark" : "light";
+}
+
+function resolvedTheme() {
+  const mode = normalizeThemeMode(prefs.theme);
+  return mode === "auto" ? detectSystemTheme() : mode;
+}
+
+function buildThemeIcon(mode) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  if (mode === "light") {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("cx", "8");
+    c.setAttribute("cy", "8");
+    c.setAttribute("r", "2.8");
+    svg.appendChild(c);
+    const rays = document.createElementNS(SVG_NS, "path");
+    rays.setAttribute("d", "M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1");
+    svg.appendChild(rays);
+  } else if (mode === "dark") {
+    const moon = document.createElementNS(SVG_NS, "path");
+    moon.setAttribute("d", "M12.8 9.8A5.2 5.2 0 0 1 6.2 3.2a5.4 5.4 0 1 0 6.6 6.6z");
+    svg.appendChild(moon);
+  } else {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("cx", "8");
+    c.setAttribute("cy", "8");
+    c.setAttribute("r", "5.4");
+    svg.appendChild(c);
+    const half = document.createElementNS(SVG_NS, "path");
+    half.setAttribute("d", "M8 2.6a5.4 5.4 0 0 1 0 10.8V2.6z");
+    half.setAttribute("fill", "currentColor");
+    half.setAttribute("stroke", "none");
+    svg.appendChild(half);
+  }
+  return svg;
+}
+
+function applyAppearance() {
+  const mode = normalizeThemeMode(prefs.theme);
+  const opacity = normalizeOpacity(prefs.opacity);
+  prefs.theme = mode;
+  prefs.opacity = opacity;
+
+  const resolved = resolvedTheme();
+  document.body.classList.toggle("resolved-light", resolved === "light");
+  document.body.classList.toggle("resolved-dark", resolved !== "light");
+  document.documentElement.style.setProperty("--card-alpha", (opacity / 100).toFixed(2));
+
+  if (btnTheme) {
+    btnTheme.replaceChildren(buildThemeIcon(mode));
+    const resolvedCn = resolved === "light" ? "浅色" : "深色";
+    btnTheme.title =
+      mode === "auto"
+        ? `外观：跟随系统（当前${resolvedCn}）· 点击切换`
+        : mode === "light"
+          ? "外观：浅色模式 · 点击切换"
+          : "外观：深色模式 · 点击切换";
+    btnTheme.classList.toggle("active", mode !== "auto");
+  }
+  if (themeSegEl) {
+    themeSegEl.querySelectorAll("[data-theme]").forEach((btn) => {
+      const on = btn.dataset.theme === mode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-checked", String(on));
+    });
+  }
+  if (optOpacity) optOpacity.value = String(opacity);
+  if (optOpacityVal) optOpacityVal.textContent = `${opacity}%`;
 }
 
 function readLocalStats() {
@@ -62,22 +164,15 @@ function readLocalStats() {
   }
 }
 
-function computeRank(keys, peakKpm, strikes, aiTotal, totalTokens) {
-  if (totalTokens >= 50_000_000) return "Token 焚烧炉 🔥";
-  if (totalTokens >= 10_000_000) return "赛博包工头 👑";
-  if (strikes >= 3 || peakKpm >= 260) return "把宠敲罢工了 💢";
-  if (totalTokens >= 1_000_000 || keys >= 5000) return "Vibe 架构师 ⚡";
-  if (totalTokens >= 100_000 || keys >= 1000 || aiTotal >= 2) return "人机合一中 ✨";
-  if (keys >= 100) return "热身写码中 ☕";
-  return "佛系陪伴中 🐾";
-}
-
 function applyPrefs(next) {
   if (!next) return;
-  prefs = { ...prefs, ...next };
-  const theme = THEMES.includes(prefs.theme) ? prefs.theme : "aurora";
-  document.body.classList.remove("theme-aurora", "theme-frost", "theme-obsidian");
-  document.body.classList.add(`theme-${theme}`);
+  prefs = {
+    ...prefs,
+    ...next,
+    theme: normalizeThemeMode(next.theme ?? prefs.theme),
+    opacity: normalizeOpacity(next.opacity ?? prefs.opacity),
+  };
+  applyAppearance();
   document.body.classList.toggle("compact", !!prefs.compact);
   btnTop.classList.toggle("active", !!prefs.always_on_top);
   btnTop.title = prefs.always_on_top ? "当前：悬浮置顶（点击贴合桌面）" : "当前：贴合桌面层（点击悬浮置顶）";
@@ -95,23 +190,42 @@ function renderMetrics() {
   const aiRoundsTotal = Object.values(st.aiRounds || {}).reduce((a, b) => a + (Number(b) || 0), 0);
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;
+  const inputTokens = Number(aiUsage?.input_tokens) || 0;
   const outputTokens = Number(aiUsage?.output_tokens) || 0;
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, aiRoundsTotal);
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
 
-  const rank = computeRank(keys, peakKpm, strikes, aiTurns, totalTokens);
-  rankEl.textContent = rank;
-  rankEl.title = rank;
+  const ach = computeVibeAchievements({
+    keys,
+    peakKpm,
+    pets,
+    strikes,
+    aiTurns,
+    totalTokens,
+    inputTokens,
+    outputTokens,
+    cacheTokens,
+    perspectiveIndex: perspectiveIdx,
+  });
+
+  lastShareCaption = buildShareCaption({
+    stats: { ...st, aiTotal: aiTurns },
+    aiUsage,
+    perspectiveIndex: ach.activeIndex,
+  });
+
+  rankEl.textContent = ach.badge;
+  rankEl.title = ach.badge;
 
   keysEl.textContent = keys.toLocaleString();
   keysSubEl.textContent = `峰值 ${peakKpm} KPM · 摸头 ${pets}`;
   keysSubEl.title = keysSubEl.textContent;
 
-  tokensEl.textContent = totalTokens > 0 ? fmtTokens(totalTokens) : "0";
+  tokensEl.textContent = totalTokens > 0 ? formatTokens(totalTokens) : "0";
   tokensSubEl.textContent =
     totalTokens > 0
-      ? `输出 ${fmtTokens(outputTokens)} · 缓存 ${fmtTokens(cacheTokens)}`
+      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}`
       : "使用 Claude / Codex 自动汇总";
   tokensSubEl.title = tokensSubEl.textContent;
 
@@ -121,9 +235,10 @@ function renderMetrics() {
         const seg = document.createElement("div");
         seg.className = "vw-seg";
         const pct = Math.max(4, Math.round((tool.total_tokens / totalTokens) * 100));
+        const baseColor = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
         seg.style.width = `${pct}%`;
-        seg.style.background = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
-        seg.title = `${tool.name}: ${fmtTokens(tool.total_tokens)} (${pct}%)`;
+        seg.style.background = `linear-gradient(90deg, ${baseColor}, color-mix(in srgb, ${baseColor} 78%, #ffffff))`;
+        seg.title = `${tool.name}: ${formatTokens(tool.total_tokens)} (${pct}%)`;
         return seg;
       }),
     );
@@ -144,13 +259,56 @@ function renderMetrics() {
     legendEl.textContent = "等待本机 Claude / Codex / Antigravity 对话活动…";
   }
 
-  let fact = "刚开机进入状态，桌宠陪你一起 Vibe Coding";
-  if (totalTokens >= 500_000) fact = `≈ AI 吞吐量相当于 ${(totalTokens / 500_000).toFixed(1)} 本《三体》全书`;
-  else if (outputTokens >= 3000) fact = `≈ AI 帮你生成了约 ${Math.round(outputTokens / 18).toLocaleString()} 行代码`;
-  else if (totalTokens > 0) fact = `AI 帮写约 ${fmtTokens(outputTokens)} · 省流缓存 ${fmtTokens(cacheTokens)}`;
-  else if (keys >= 200) fact = `纯手打输出约 ${(keys / 600).toFixed(1)} 页代码`;
-  factEl.textContent = fact;
-  factEl.title = fact;
+  if (leverageEl) {
+    if (ach.leverage >= 5) {
+      leverageEl.hidden = false;
+      leverageEl.textContent = `杠杆 ×${ach.leverage.toLocaleString()}`;
+      leverageEl.title = `每敲 1 键平均撬动 ${ach.leverage.toLocaleString()} 字 AI 输出`;
+    } else if (aiTurns > 0) {
+      leverageEl.hidden = false;
+      leverageEl.textContent = `共 ${aiTurns} 轮`;
+      leverageEl.title = `今日累计完成 ${aiTurns} 轮 AI 协同交互`;
+    } else {
+      leverageEl.hidden = true;
+    }
+  }
+
+  // 渲染「今日劳动成果换算」高光区（多阶梯多角度可切换）
+  const pList = ach.perspectives.length ? ach.perspectives : [ach.primary];
+  const curP = ach.primary;
+  if (payoffTagEl) payoffTagEl.textContent = curP.tag || "今日收获";
+  if (payoffCycleEl) {
+    payoffCycleEl.hidden = pList.length <= 1;
+    payoffCycleEl.textContent = `${ach.activeIndex + 1}/${pList.length} ↻`;
+  }
+  if (document.body.classList.contains("compact")) {
+    payoffHeadEl.textContent = ach.compactLine;
+  } else {
+    const emph = document.createElement("strong");
+    emph.textContent = curP.emphasis;
+    payoffHeadEl.replaceChildren(
+      document.createTextNode(curP.prefix),
+      emph,
+      document.createTextNode(curP.suffix || ""),
+    );
+  }
+  payoffHeadEl.title = `${curP.prefix}${curP.emphasis}${curP.suffix || ""}（点击切换 ${pList.length} 种成果换算视角）`;
+
+  payoffGridEl.replaceChildren(
+    ...ach.cards.map((c) => {
+      const chip = document.createElement("div");
+      chip.className = `vwp-chip tone-${c.tone || "sky"}`;
+      chip.title = `${c.label}：${c.value}（${c.sub}）`;
+      const v = document.createElement("strong");
+      v.className = "vwp-chip-val";
+      v.textContent = c.value;
+      const l = document.createElement("span");
+      l.className = "vwp-chip-lbl";
+      l.textContent = c.shortLabel || c.label;
+      chip.append(v, l);
+      return chip;
+    }),
+  );
 }
 
 async function refreshAiTokens() {
@@ -162,19 +320,81 @@ async function refreshAiTokens() {
 }
 
 async function updateOpts(patch) {
+  if (patch.theme !== undefined || patch.opacity !== undefined) {
+    applyPrefs({ ...prefs, ...patch });
+  }
   if (!T) {
     applyPrefs({ ...prefs, ...patch });
+    renderMetrics();
     return;
   }
   const next = await invoke("set_vibe_widget_options", patch).catch(() => null);
-  if (next) applyPrefs(next);
+  if (next) {
+    applyPrefs(next);
+    renderMetrics();
+  }
 }
 
-btnShare.addEventListener("click", () => emit("pet-command", "action:vibe-card"));
-btnTheme.addEventListener("click", () => {
-  const idx = THEMES.indexOf(prefs.theme);
-  updateOpts({ theme: THEMES[(idx + 1) % THEMES.length] });
+function openShareReport() {
+  emit("pet-command", `action:vibe-card:${resolvedTheme()}`);
+}
+
+async function copyShareCaption() {
+  const text = lastShareCaption || buildShareCaption({ stats: readLocalStats(), aiUsage });
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    btnFootCopy?.classList.add("copied");
+    if (btnFootCopyTxt) btnFootCopyTxt.textContent = "已复制 ✓";
+    clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => {
+      btnFootCopy?.classList.remove("copied");
+      if (btnFootCopyTxt) btnFootCopyTxt.textContent = "复制文案";
+    }, 1800);
+  } catch {}
+}
+
+btnShare.addEventListener("click", openShareReport);
+btnFootShare?.addEventListener("click", openShareReport);
+btnFootCopy?.addEventListener("click", copyShareCaption);
+payoffEl?.addEventListener("click", () => {
+  perspectiveIdx += 1;
+  try { localStorage.setItem(PAYOFF_IDX_KEY, String(perspectiveIdx)); } catch {}
+  renderMetrics();
 });
+
+btnTheme.addEventListener("click", () => {
+  const idx = THEME_MODES.indexOf(normalizeThemeMode(prefs.theme));
+  updateOpts({ theme: THEME_MODES[(idx + 1) % THEME_MODES.length] });
+});
+themeSegEl?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-theme]");
+  if (!btn) return;
+  updateOpts({ theme: btn.dataset.theme });
+});
+let opacitySaveTimer = 0;
+optOpacity?.addEventListener("input", () => {
+  const v = normalizeOpacity(optOpacity.value);
+  prefs.opacity = v;
+  applyAppearance();
+  clearTimeout(opacitySaveTimer);
+  opacitySaveTimer = setTimeout(() => updateOpts({ opacity: v }), 160);
+});
+optOpacity?.addEventListener("change", () => {
+  clearTimeout(opacitySaveTimer);
+  updateOpts({ opacity: normalizeOpacity(optOpacity.value) });
+});
+
 btnSize.addEventListener("click", () => updateOpts({ compact: !prefs.compact }));
 btnTop.addEventListener("click", () => updateOpts({ alwaysOnTop: !prefs.always_on_top }));
 btnOpts.addEventListener("click", () => {
@@ -199,6 +419,18 @@ let moveTimer = 0;
 if (T?.window?.getCurrentWindow) {
   try {
     const win = T.window.getCurrentWindow();
+    win.theme?.().then((t) => {
+      if (t === "light" || t === "dark") {
+        osThemeHint = t;
+        applyAppearance();
+      }
+    }).catch(() => {});
+    win.onThemeChanged?.(({ payload }) => {
+      if (payload === "light" || payload === "dark") {
+        osThemeHint = payload;
+        applyAppearance();
+      }
+    }).catch?.(() => {});
     win.onMoved(async ({ payload }) => {
       clearTimeout(moveTimer);
       moveTimer = setTimeout(async () => {
@@ -208,17 +440,29 @@ if (T?.window?.getCurrentWindow) {
     });
   } catch {}
 }
+darkMql?.addEventListener?.("change", (e) => {
+  osThemeHint = e.matches ? "dark" : "light";
+  applyAppearance();
+});
 
 document.getElementById("vw-card")?.addEventListener("mousedown", (e) => {
-  if (e.button !== 0 || e.target.closest("button, a, input, select, textarea, label, .vw-drawer")) return;
+  if (e.button !== 0 || e.target.closest("button, a, input, select, textarea, label, .vw-drawer, .vw-payoff")) return;
   e.preventDefault();
   invoke("start_drag").catch(() => {});
 });
 
 window.addEventListener("storage", (e) => {
-  if (e.key && e.key.startsWith(STATS_PREFIX)) renderMetrics();
+  if (e.key === PAYOFF_IDX_KEY) {
+    perspectiveIdx = Math.max(0, Number(e.newValue) || 0);
+    renderMetrics();
+  } else if (e.key && e.key.startsWith(STATS_PREFIX)) {
+    renderMetrics();
+  }
 });
-listen("vibe-widget-prefs", (e) => applyPrefs(e.payload));
+listen("vibe-widget-prefs", (e) => {
+  applyPrefs(e.payload);
+  renderMetrics();
+});
 
 window.__VIBEPAW_VIBE_WIDGET_DEBUG = {
   setDemo: (st, usage, nextPrefs) => {
@@ -227,10 +471,26 @@ window.__VIBEPAW_VIBE_WIDGET_DEBUG = {
     if (nextPrefs) applyPrefs(nextPrefs);
     renderMetrics();
   },
+  openDrawer: (on = true) => {
+    drawerEl.hidden = !on;
+    toolsEl.classList.toggle("force-show", !!on);
+  },
+  setSystemTheme: (t) => {
+    osThemeHint = t === "light" || t === "dark" ? t : null;
+    applyAppearance();
+  },
+  cyclePerspective: () => {
+    perspectiveIdx += 1;
+    renderMetrics();
+  },
 };
 
+applyAppearance();
 if (T) {
-  invoke("get_vibe_widget_prefs").then((p) => applyPrefs(p)).catch(() => {});
+  invoke("get_vibe_widget_prefs").then((p) => {
+    applyPrefs(p);
+    renderMetrics();
+  }).catch(() => {});
   refreshAiTokens();
 }
 renderMetrics();
