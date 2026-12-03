@@ -51,39 +51,21 @@
 
 ---
 
-## 💬 Zero-Config AI Prompts (Copy & Paste to Start)
+## 💬 One-Sentence Setup via Doubao or WorkBuddy
 
-No terminal commands or manual JSON editing needed—paste one sentence into your favorite AI assistant to install, configure MCP, or design a custom 3D companion:
+No manuals or manual config needed—just paste one short sentence:
 
-**🤝 WorkBuddy / Trae / Cursor / Antigravity (Auto-Install + MCP Setup)**
-
-```text
-Please install and configure the open-source 3D desktop typing pet VibePaw (https://github.com/Arongjun/VibePaw) on my machine: 1) Detect my OS/arch and install the latest v1.4.0 release; 2) Register VibePaw's --mcp server in my current AI client's MCP config; 3) Call pet_say ("Ready to Vibe Code together!") and trigger a celebrate reaction to verify it works.
-```
-
-**🫧 Doubao / ChatGPT / Any AI Chat (Beginner Guided Setup)**
+- **🫧 Send to Doubao:**
 
 ```text
-Check out the open-source 3D desktop typing pet VibePaw (https://github.com/Arongjun/VibePaw). Based on my OS (macOS Apple Silicon / Intel or Windows), walk me step-by-step through installing v1.4.0, enabling permissions, trying the Hello Kitty / Usagi 3D pets & animated cursor packs, and turning on the AI Quota card and Today's Vibe report.
+Walk me step-by-step through installing this free desktop pet: https://github.com/Arongjun/VibePaw, and show me how to switch to the Hello Kitty / Usagi pet and matching animated cursors.
 ```
 
-<details>
-<summary>⚡ <b>Claude Code / Codex CLI</b> (Connect Live Progress Bubbles & Cheer Reactions)</summary>
+- **🤝 Send to WorkBuddy (Auto-Install):**
 
 ```text
-Connect to my local VibePaw MCP server (/Applications/VibePaw.app/Contents/MacOS/VibePaw --mcp on macOS or C:\Program Files\VibePaw\VibePaw.exe --mcp on Windows). Whenever you start a long task, wait for my approval, or finish tests, call set_ai_progress, pet_say, and pet_react so my desktop pet reacts live.
+Please download, install, and open https://github.com/Arongjun/VibePaw on my computer, connect pet interactions for me, and make the pet say hi once it's ready.
 ```
-
-</details>
-
-<details>
-<summary>🎨 <b>Any AI Assistant</b> (Design a Custom 3D Pet Blueprint for You)</summary>
-
-```text
-Design a custom VibePaw 3D desktop typing pet for me (Workshop: https://arongjun.github.io/VibePaw/workshop.html). I want [describe your dream pet, e.g. a pastel ragdoll cat with pink headphones or a cyberpunk Shiba Inu]. Give me the palette and 3D block recipe—or output a .vibepaw-pet.json file—and tell me how to drag it onto VibePaw Desktop.
-```
-
-</details>
 
 ---
 
