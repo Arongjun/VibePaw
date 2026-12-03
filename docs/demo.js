@@ -496,7 +496,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.4.1",
+    appVersion: "1.5.0",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
   cmImg.src = lastCardUrl;

@@ -641,6 +641,78 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
   ctx.roundRect(x, y, w, h, r);
 }
 
+function hexToRgba(hex, alpha) {
+  const m = String(hex || "").trim().match(/^#?([0-9a-f]{6})$/i);
+  if (!m) return `rgba(56, 189, 248, ${alpha})`;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * 扫描桌宠画布的非透明像素包围盒，自动裁去四周空白并居中放大，
+ * 彻底避免 560×520 原画布左偏、过小或悬浮在空白区的问题。
+ */
+function extractTightPetSnapshot(petCanvas) {
+  if (!petCanvas || !petCanvas.width || !petCanvas.height) return null;
+  const w = petCanvas.width;
+  const h = petCanvas.height;
+  const buf = document.createElement("canvas");
+  buf.width = w;
+  buf.height = h;
+  const bctx = buf.getContext("2d", { willReadFrequently: true });
+  if (!bctx) return { canvas: petCanvas, sx: 0, sy: 0, sw: w, sh: h };
+  try {
+    bctx.drawImage(petCanvas, 0, 0, w, h);
+    const { data } = bctx.getImageData(0, 0, w, h);
+    const step = Math.max(1, Math.floor(Math.min(w, h) / 280));
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y += step) {
+      const row = y * w * 4;
+      for (let x = 0; x < w; x += step) {
+        if (data[row + x * 4 + 3] > 18) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX > minX + 8 && maxY > minY + 8) {
+      const bw = maxX - minX + step;
+      const bh = maxY - minY + step;
+      const padX = Math.round(bw * 0.035);
+      const padY = Math.round(bh * 0.035);
+      const sx = Math.max(0, minX - padX);
+      const sy = Math.max(0, minY - padY);
+      const sw = Math.min(w - sx, bw + padX * 2);
+      const sh = Math.min(h - sy, bh + padY * 2);
+      return { canvas: buf, sx, sy, sw, sh };
+    }
+  } catch {}
+  return { canvas: petCanvas, sx: 0, sy: 0, sw: w, sh: h };
+}
+
+function drawFourPointSparkle(ctx, cx, cy, r, color) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  ctx.moveTo(0, -r);
+  ctx.quadraticCurveTo(r * 0.14, -r * 0.14, r, 0);
+  ctx.quadraticCurveTo(r * 0.14, r * 0.14, 0, r);
+  ctx.quadraticCurveTo(-r * 0.14, r * 0.14, -r, 0);
+  ctx.quadraticCurveTo(-r * 0.14, -r * 0.14, 0, -r);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.restore();
+}
+
 const SKIN_CARD_THEME = {
   dimo: { a: "#0d1b3d", b: "#182d5e", glow: "#38bdf8", accent: "#fbbf24", sub: "迪莫 · Starlight Dimo" },
   doll: { a: "#111f3c", b: "#213c69", glow: "#60a5fa", accent: "#fb7185", sub: "帽兜娃娃 · Hoodie Doll" },
@@ -713,10 +785,10 @@ export function renderVibeCardDataUrl({
         dotGrid: "rgba(15, 23, 42, 0.045)",
         shellFill: "rgba(255, 255, 255, 0.72)",
         shellStroke: "rgba(255, 255, 255, 0.96)",
-        stageTop: "rgba(255, 255, 255, 0.92)",
-        stageBot: "rgba(226, 238, 254, 0.78)",
+        stageTop: "rgba(255, 255, 255, 0.94)",
+        stageBot: "rgba(232, 241, 254, 0.86)",
         stageStroke: "rgba(15, 23, 42, 0.09)",
-        pedGlow: "rgba(56, 189, 248, 0.26)",
+        pedGlow: hexToRgba(pal.glow, 0.28),
         pillBg: "rgba(15, 23, 42, 0.06)",
         pillText: "#334155",
         plaqueBg: "rgba(2, 132, 199, 0.11)",
@@ -764,10 +836,10 @@ export function renderVibeCardDataUrl({
         dotGrid: "rgba(255, 255, 255, 0.04)",
         shellFill: "rgba(10, 16, 32, 0.56)",
         shellStroke: "rgba(255, 255, 255, 0.16)",
-        stageTop: "rgba(255, 255, 255, 0.085)",
-        stageBot: "rgba(10, 16, 32, 0.68)",
-        stageStroke: "rgba(255, 255, 255, 0.14)",
-        pedGlow: `${pal.glow}62`,
+        stageTop: hexToRgba(pal.a, 0.72),
+        stageBot: "rgba(8, 12, 24, 0.86)",
+        stageStroke: "rgba(255, 255, 255, 0.15)",
+        pedGlow: hexToRgba(pal.glow, 0.34),
         pillBg: "rgba(255, 255, 255, 0.08)",
         pillText: "#cbd5e1",
         plaqueBg: "rgba(56, 189, 248, 0.15)",
@@ -859,39 +931,152 @@ export function renderVibeCardDataUrl({
 
   // 舞台顶部角标
   c.textBaseline = "middle";
-  drawRoundedRect(c, px + 16, py + 16, 134, 26, 13);
+  drawRoundedRect(c, px + 16, py + 16, 146, 26, 13);
   c.fillStyle = T.pillBg;
   c.fill();
   c.textAlign = "left";
   c.font = "700 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
   c.fillStyle = T.pillText;
-  c.fillText("🐾 VibePaw 3D 桌宠", px + 26, py + 29);
+  c.fillText("🐾 VibePaw 3D 键鼠宠", px + 26, py + 29);
 
   c.textAlign = "right";
   c.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
   c.fillStyle = T.text3;
   c.fillText(stats?.date || todayKey(), px + pw - 18, py + 29);
 
-  c.save();
-  drawRoundedRect(c, px, py, pw, ph, 22);
-  c.clip();
-  const pedGlow = c.createRadialGradient(px + pw / 2, py + ph * 0.56, 14, px + pw / 2, py + ph * 0.56, 168);
-  pedGlow.addColorStop(0, T.pedGlow);
-  pedGlow.addColorStop(1, "rgba(0,0,0,0)");
-  c.fillStyle = pedGlow;
-  c.fillRect(px, py, pw, ph);
+  // 精致手办陈列橱窗（内嵌柔光景深 + 圆弧光环 + 桌面落影 + 自动紧裁居中放大）
+  const ax = px + 16;
+  const ay = py + 52;
+  const aw = pw - 32;
+  const ah = ph - 166;
+  const acx = ax + aw * 0.5;
 
-  if (petCanvas && petCanvas.width > 0 && petCanvas.height > 0) {
-    const scale = Math.min((pw - 18) / petCanvas.width, (ph - 166) / petCanvas.height);
-    const dw = petCanvas.width * scale;
-    const dh = petCanvas.height * scale;
-    const dx = px + (pw - dw) * 0.5;
-    const dy = py + 44 + (ph - 162 - dh) * 0.5;
+  const snapPet = extractTightPetSnapshot(petCanvas);
+  let petRect = null;
+  if (snapPet && snapPet.sw > 0 && snapPet.sh > 0) {
+    const maxPetW = aw - 20;
+    const maxPetH = ah - 40;
+    const scale = Math.min(maxPetW / snapPet.sw, maxPetH / snapPet.sh);
+    const dw = snapPet.sw * scale;
+    const dh = snapPet.sh * scale;
+    const dx = acx - dw * 0.5;
+    // 视觉重心偏稳（居中略沉），底部为桌面台面留出自然纵深
+    const dy = Math.max(ay + 18, Math.min(ay + ah - 36 - dh, ay + (ah - 24 - dh) * 0.54));
+    petRect = { dx, dy, dw, dh };
+  }
+  // 桌面地平线精准贴合键盘后沿，让键鼠与角色真正「坐」在陈列台上，不悬空
+  const deskY = petRect
+    ? Math.max(ay + ah - 110, Math.min(ay + ah - 44, Math.round(petRect.dy + petRect.dh - 26)))
+    : ay + ah - 58;
+
+  c.save();
+  drawRoundedRect(c, ax, ay, aw, ah, 18);
+  c.clip();
+
+  // 橱窗内部柔光渐变壁纸（告别发灰底色）
+  const alcoveBg = c.createLinearGradient(ax, ay, ax, ay + ah);
+  if (isLight) {
+    alcoveBg.addColorStop(0, "#ffffff");
+    alcoveBg.addColorStop(0.55, hexToRgba(pal.glow, 0.10));
+    alcoveBg.addColorStop(1, hexToRgba(pal.accent, 0.14));
+  } else {
+    alcoveBg.addColorStop(0, hexToRgba(pal.b, 0.62));
+    alcoveBg.addColorStop(0.54, hexToRgba(pal.a, 0.90));
+    alcoveBg.addColorStop(1, "#090e1c");
+  }
+  c.fillStyle = alcoveBg;
+  c.fillRect(ax, ay, aw, ah);
+
+  // 主视觉聚光氛围光晕（正对角色中心，柔和立体）
+  const haloCy = petRect ? petRect.dy + petRect.dh * 0.42 : ay + ah * 0.43;
+  const spotGrad = c.createRadialGradient(acx, haloCy, 12, acx, haloCy, 178);
+  spotGrad.addColorStop(0, hexToRgba(pal.glow, isLight ? 0.24 : 0.34));
+  spotGrad.addColorStop(0.55, hexToRgba(pal.accent, isLight ? 0.10 : 0.14));
+  spotGrad.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = spotGrad;
+  c.fillRect(ax, ay, aw, ah);
+
+  // 精致盲盒光环纹饰（克制低透明）
+  c.lineWidth = 1;
+  c.strokeStyle = isLight ? hexToRgba(pal.accent, 0.18) : hexToRgba(pal.glow, 0.16);
+  c.beginPath();
+  c.arc(acx, haloCy, 94, 0, Math.PI * 2);
+  c.stroke();
+  c.strokeStyle = isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(255, 255, 255, 0.07)";
+  c.beginPath();
+  c.arc(acx, haloCy, 128, 0, Math.PI * 2);
+  c.stroke();
+
+  // 轻盈四角星芒点缀
+  const spColor = isLight ? hexToRgba(pal.accent, 0.55) : hexToRgba(pal.glow, 0.58);
+  drawFourPointSparkle(c, ax + 34, ay + 40, 6.2, spColor);
+  drawFourPointSparkle(c, ax + aw - 36, ay + 52, 5.0, isLight ? hexToRgba(pal.glow, 0.72) : "rgba(255,255,255,0.46)");
+  drawFourPointSparkle(c, ax + aw - 52, ay + 26, 3.2, spColor);
+
+  // 底部同色系磨砂桌面陈列台 + 高光棱线（色温与背景统一，不泛灰）
+  const shelfGrad = c.createLinearGradient(ax, deskY, ax, ay + ah);
+  if (isLight) {
+    shelfGrad.addColorStop(0, "rgba(255, 255, 255, 0.90)");
+    shelfGrad.addColorStop(1, hexToRgba(pal.accent, 0.12));
+  } else {
+    shelfGrad.addColorStop(0, hexToRgba(pal.b, 0.44));
+    shelfGrad.addColorStop(0.45, hexToRgba(pal.a, 0.76));
+    shelfGrad.addColorStop(1, "rgba(7, 10, 20, 0.88)");
+  }
+  c.fillStyle = shelfGrad;
+  c.fillRect(ax, deskY, aw, ay + ah - deskY);
+
+  const edgeGrad = c.createLinearGradient(ax + 12, deskY, ax + aw - 12, deskY);
+  edgeGrad.addColorStop(0, "rgba(255,255,255,0)");
+  edgeGrad.addColorStop(0.5, isLight ? hexToRgba(pal.accent, 0.45) : hexToRgba(pal.glow, 0.50));
+  edgeGrad.addColorStop(1, "rgba(255,255,255,0)");
+  c.fillStyle = edgeGrad;
+  c.fillRect(ax + 12, deskY, aw - 24, 1.5);
+
+  if (snapPet && petRect) {
+    const { dx, dy, dw, dh } = petRect;
+    // 真实椭圆接触落影（紧贴键盘底部投影在桌面陈列台上）
+    const shadowW = Math.min(aw * 0.86, Math.max(136, dw * 0.86));
+    const shadowCy = Math.min(ay + ah - 14, dy + dh - 4);
+    c.save();
+    c.translate(acx, shadowCy);
+    c.scale(1, 0.2);
+    const shGrad = c.createRadialGradient(0, 0, 8, 0, 0, shadowW * 0.5);
+    shGrad.addColorStop(0, isLight ? "rgba(15, 23, 42, 0.24)" : "rgba(0, 0, 0, 0.66)");
+    shGrad.addColorStop(0.62, isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(0, 0, 0, 0.22)");
+    shGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    c.fillStyle = shGrad;
+    c.beginPath();
+    c.arc(0, 0, shadowW * 0.5, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+
     try {
-      c.drawImage(petCanvas, dx, dy, dw, dh);
+      c.save();
+      c.shadowColor = isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(0, 0, 0, 0.44)";
+      c.shadowBlur = 16;
+      c.shadowOffsetY = 6;
+      c.drawImage(
+        snapPet.canvas,
+        snapPet.sx,
+        snapPet.sy,
+        snapPet.sw,
+        snapPet.sh,
+        dx,
+        dy,
+        dw,
+        dh,
+      );
+      c.restore();
     } catch {}
   }
   c.restore();
+
+  // 橱窗细腻外描边
+  drawRoundedRect(c, ax, ay, aw, ah, 18);
+  c.lineWidth = 1;
+  c.strokeStyle = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.13)";
+  c.stroke();
 
   // 左侧底部：人机杠杆/互动高光条 + 角色铭牌
   drawRoundedRect(c, px + 16, py + ph - 104, pw - 32, 34, 11);
@@ -1183,7 +1368,7 @@ export function renderVibeCardDataUrl({
   c.fillStyle = T.text3;
   c.fillText(`VibePaw v${appVersion} · 纯本地零上传 · 开源`, rx, footY);
 
-  const ctaTxt = "✨ 同款免费桌宠 · arongjun.github.io/VibePaw";
+  const ctaTxt = "✨ GitHub · Arongjun/VibePaw";
   c.font = "650 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', ui-monospace, monospace";
   const ctaW = c.measureText(ctaTxt).width + 22;
   drawRoundedRect(c, rx + rw - ctaW, footY - 14, ctaW, 28, 14);
