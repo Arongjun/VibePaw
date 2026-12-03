@@ -76,7 +76,7 @@ async function copyImage() {
 async function copyCaption() {
   const text =
     latestCaption ||
-    `今日 Vibe Coding 战报 🐾\n${summaryEl.textContent}\n开源 3D 桌面键盘宠 VibePaw：https://arongjun.github.io/VibePaw/`;
+    `今日 Vibe Coding 战报 🐾\n${summaryEl.textContent}\n开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`;
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);

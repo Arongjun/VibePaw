@@ -131,7 +131,7 @@ function updatePackUi() {
   packTitleEl.textContent = activePack.title;
   packSubtitleEl.textContent = activePack.subtitle;
   btnSyncPetText.textContent = `${activePack.petEmoji} 同步切换 ${activePack.name} 桌宠`;
-  chkSyncPetLabel.textContent = `应用指针时自动切换桌面 3D 键盘宠为「${activePack.name}」（整套同 IP 桌搭）`;
+  chkSyncPetLabel.textContent = `应用指针时自动切换桌面 3D 键鼠宠为「${activePack.name}」（整套同 IP 桌搭）`;
   testHintEl.textContent = activePack.testHint;
   if (testTextInput) testTextInput.value = activePack.textSample;
   if (brandTile) {
@@ -277,7 +277,7 @@ async function handleApply() {
     applyStatusSnapshot(status);
     setFeedback(
       petSwitched
-        ? `已整套应用「${pack.name}」动态指针（${sz.label} ${sz.px}px）并同步切换 3D ${pack.name} 键盘宠！快去体验区滑一滑，关闭 VibePaw 后指针依然会继续动 ✨`
+        ? `已整套应用「${pack.name}」动态指针（${sz.label} ${sz.px}px）并同步切换 3D ${pack.name} 键鼠宠！快去体验区滑一滑，关闭 VibePaw 后指针依然会继续动 ✨`
         : `已成功应用 ${pack.name} 动态指针（${sz.label} ${sz.px}px，17 种动态状态）！现在把鼠标滑过下方体验区试试吧 ✨`,
       "ok"
     );
@@ -292,12 +292,12 @@ async function handleSyncPet() {
   if (busy) return;
   const pack = activePack;
   if (!invoke) {
-    setFeedback(`当前处于浏览器预览模式，请在 VibePaw 桌面应用中切换 ${pack.name} 键盘宠。`, "err");
+    setFeedback(`当前处于浏览器预览模式，请在 VibePaw 桌面应用中切换 ${pack.name} 键鼠宠。`, "err");
     return;
   }
   try {
     await invoke("switch_pet_skin", { skin: pack.petSkin });
-    setFeedback(`已将桌面 3D 键盘宠切换为「${pack.name}」${pack.petEmoji}，现在是完整同 IP 桌搭啦！`, "ok");
+    setFeedback(`已将桌面 3D 键鼠宠切换为「${pack.name}」${pack.petEmoji}，现在是完整同 IP 桌搭啦！`, "ok");
   } catch (err) {
     setFeedback(`切换桌宠失败：${String(err)}`, "err");
   }

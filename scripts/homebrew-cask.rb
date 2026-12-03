@@ -2,7 +2,7 @@
 # 安装命令：brew install --cask arongjun/tap/vibepaw
 
 cask "vibepaw" do
-  version "1.4.4"
+  version "1.5.0"
 
   on_arm do
     sha256 :no_check # 发布 Release 后可替换为 aarch64 DMG 实际 sha256
@@ -14,7 +14,7 @@ cask "vibepaw" do
   end
 
   name "VibePaw"
-  desc "Lightweight 3D desktop typing pet & AI coding companion (MCP + OBS + Password Shield)"
+  desc "Lightweight 3D desktop keyboard & mouse pet, 17-state cursor studio & AI coding companion"
   homepage "https://github.com/Arongjun/VibePaw"
 
   auto_updates true

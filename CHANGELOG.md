@@ -2,6 +2,31 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.5.0] - 2026-12-03
+
+### Added
+- **Rilakkuma (轻松熊) 3D Keyboard & Mouse Pet + 17-State Animated Cursor Pack** (`src/pet/live3d-rilakkuma.js`, `src/cursor/rilakkuma-renderer.js`, `src/cursor/*`, `src-tauri/src/{lib.rs,mcp.rs,bridge.rs}`):
+  - Handcrafted vinyl-toy **Rilakkuma** 3D keyboard & mouse rig (caramel-honey brown fur, sunny yellow inner ears, cream muzzle/belly, signature back zipper, warm honey keyboard & mouse) with Edge-Peek listening, zero-clipping password shield, MCP `switch_skin("rilakkuma")`, OBS, and Daily Vibe Report support.
+  - Full 17-state animated **Rilakkuma** cursor pack (48/64/84px) with native macOS CoreGraphics & Windows `.ani` apply/restore and 1-click pet sync—expanding Cursor Studio to **3 coordinated IP packs (Rilakkuma, Hello Kitty, Usagi)** and **7 built-in 3D pets**.
+
+### Changed
+- **Brand Positioning Upgrade to "3D 桌面键鼠宠" (3D Desktop Keyboard & Mouse Pet)** (`README.md`, `README.en.md`, `docs/{index.html,demo.js,workshop.html,workshop.js}`, `src/{cursor-studio.*,vibe-card*,vibe-widget.html,pet/pet-blueprint.js}`, manifests & GitHub metadata):
+  - Unified product messaging across the app, docs, online Playground, and repository to highlight both 3D keyboard/mouse pets and native 17-state animated cursor studio on macOS & Windows.
+- **Symmetrical 7-Pet Control Center Layout** (`src/style.css`, `src-tauri/src/lib.rs`):
+  - Styled the 7th pet slot in `.seg` to span cleanly across row 3 (`grid-column: 1 / -1`) and raised the popover auto-height clamp to `760px` across macOS and Windows.
+
+## [1.4.2 – 1.4.4] - 2026-12-03
+
+### Added
+- **Gentle, Non-Intrusive GitHub Star Prompt** (`src/star-prompt.js`, `src/app.js`, `src/style.css`):
+  - Subtle golden toast pill triggered only at quiet delight moments after authorization (Vibe Report, Cursor Studio apply, 66+ keys & pause, or multi-pet interaction); hard 2-time lifetime cap, 14-day cooldown, permanent dismissal on click.
+
+### Fixed & Improved
+- **macOS 1-Click Atomic In-Place Auto-Updater** (`src-tauri/src/updater.rs`):
+  - Replaced manual DMG drag flow with APFS atomic bundle installation, `xattr -cr`, detached relaunch, and clean exit (`hard_quit`), eliminating Finder `"item is in use"` errors and non-occluding updater window layering.
+- **Windows Full Parity & WebView2 Deadlock Resolution** (`src-tauri/src/{lib.rs,input_win.rs,hit.rs,vibe_widget.rs,ai_quota.rs,updater.rs}`, `src/{app.js,style.css,updater.js}`):
+  - Converted secondary window openers to `async` / spawned tasks to fix Windows WebView2 deadlocks across Control Center, Updater, Cursor Studio, and Desktop Widgets; enabled left-click tray glass Control Center, HiDPI physical-pixel positioning/hit-testing, focus-grace blur guard, and zero console flashes (`CREATE_NO_WINDOW`).
+
 ## [1.4.1] - 2026-12-03
 
 ### Improved

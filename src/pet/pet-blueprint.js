@@ -254,10 +254,10 @@ export function serializePetBlueprint(raw) {
   return {
     format: "vibepaw-pet",
     version: 1,
-    poweredBy: "VibePaw — Open-Source 3D Desktop Typing Pet & AI Companion",
+    poweredBy: "VibePaw — Open-Source 3D Desktop Keyboard & Mouse Pet & AI Companion",
     workshopUrl: WORKSHOP_PUBLIC_URL,
     downloadUrl: RELEASES_PUBLIC_URL,
-    howToUse: "免费下载开源桌面键盘宠 VibePaw 后，直接将此文件拖进宠物窗口或粘贴分享链接即可变身！",
+    howToUse: "免费下载开源 3D 桌面键鼠宠 VibePaw 后，直接将此文件拖进宠物窗口或粘贴分享链接即可变身！",
     id: bp.id,
     name: bp.name,
     author: bp.author,

@@ -497,18 +497,18 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     return (
       `今日 Vibe Coding 战报 🐾【${ach.badge}】\n` +
       `手敲 ${keys.toLocaleString()} 键撬动 ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
-      `开源 3D 桌面键盘宠 VibePaw：https://arongjun.github.io/VibePaw/`
+      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
     );
   }
   if (keys > 0) {
     return (
       `今日桌面编码战报 🐾【${ach.badge}】\n` +
       `亲手敲击 ${keys.toLocaleString()} 键（峰值 ${peakKpm} KPM），${ach.headlineFull}！\n` +
-      `开源 3D 桌面键盘宠 VibePaw：https://arongjun.github.io/VibePaw/`
+      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
     );
   }
   return (
-    `今天由 3D 桌面键盘宠陪我一起 Vibe Coding 🐾\n` +
+    `今天由 3D 桌面键鼠宠陪我一起 Vibe Coding 🐾\n` +
     `纯本地统计敲键手速与 AI 算力战报：https://arongjun.github.io/VibePaw/`
   );
 }
@@ -666,7 +666,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.4.1",
+  appVersion = "1.5.0",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {

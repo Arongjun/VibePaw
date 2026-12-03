@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-//! VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion
+//! VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet + Animated Cursor Studio & AI Coding Companion
 
 mod ai_monitor;
 mod ai_quota;
@@ -694,7 +694,7 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     let Some(win) = app.get_webview_window("pet-menu") else {
         return;
     };
-    let h = height.clamp(380.0, 720.0);
+    let h = height.clamp(380.0, 760.0);
     if win.is_visible().unwrap_or(false) {
         let min_opened = now_epoch_ms().saturating_sub(PET_MENU_FOCUS_GRACE_MS.saturating_sub(180));
         let cur = PET_MENU_OPENED_AT.load(Ordering::SeqCst);

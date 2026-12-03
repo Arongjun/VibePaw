@@ -1,10 +1,10 @@
 {
   "name": "vibepaw",
   "private": true,
-  "version": "1.4.4",
+  "version": "1.5.0",
   "license": "GPL-3.0",
   "type": "module",
-  "description": "VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Progress Companion (macOS / Windows)",
+  "description": "VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet, 17-State Animated Cursor Studio & Pure-Local AI Coding Companion (macOS / Windows)",
   "homepage": "https://arongjun.github.io/VibePaw/",
   "repository": {
     "type": "git",
@@ -16,6 +16,9 @@
   "keywords": [
     "tauri",
     "desktop-pet",
+    "keyboard-mouse-pet",
+    "animated-cursor",
+    "mouse-cursor",
     "ai-coding",
     "mcp",
     "codex",

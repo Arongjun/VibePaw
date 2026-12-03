@@ -819,7 +819,7 @@ function renderCharacterPoster() {
 
   g.fillStyle = "#e0f2fe";
   g.font = "700 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText("免费开源桌面键盘宠 VibePaw (macOS / Windows)", 68, 850);
+  g.fillText("免费开源 3D 桌面键鼠宠 VibePaw (macOS / Windows)", 68, 850);
   g.fillStyle = "#cbd5e1";
   g.font = "500 16.5px monospace";
   g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 880);

@@ -858,7 +858,7 @@ body.resolved-dark .menu {
 .menu button[hidden] { display: none; }
 .menu button:focus-visible { outline: 2px solid rgba(56, 189, 248, 0.55); outline-offset: -2px; }
 
-/* 宠物：3x2 紧凑分段选择器（支持 6 款内置 3D 萌宠） */
+/* 宠物：紧凑分段选择器（3 列网格，7 宠时末项自动满行居中对称） */
 .seg {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -867,6 +867,9 @@ body.resolved-dark .menu {
   border-radius: 11px;
   background: var(--pm-surface);
   border: 0.5px solid var(--pm-surface-border);
+}
+.seg > button:last-child:nth-child(3n + 1) {
+  grid-column: 1 / -1;
 }
 .seg button {
   justify-content: center;
