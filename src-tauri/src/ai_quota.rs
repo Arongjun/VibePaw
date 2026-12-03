@@ -3002,8 +3002,7 @@ fn apply_widget_layer(win: &tauri::WebviewWindow, always_on_top: bool) {
     }
 }
 
-#[tauri::command]
-pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), String> {
+pub fn open_quota_widget_inner(app: &AppHandle, mode: Option<String>) -> Result<(), String> {
     let mode_str = mode.unwrap_or_else(|| "card".to_string());
     let home_opt = user_home();
     let mut store = home_opt
@@ -3031,7 +3030,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
 
     let h = if prefs.compact { WIDGET_H_MINI } else { WIDGET_H_FULL };
     let url = format!("quota-widget.html?mode={mode_str}");
-    let mut builder = WebviewWindowBuilder::new(&app, "quota-widget", WebviewUrl::App(url.into()))
+    let mut builder = WebviewWindowBuilder::new(app, "quota-widget", WebviewUrl::App(url.into()))
         .title("VibePaw · AI 额度与桌面卡片")
         .inner_size(WIDGET_W, h)
         .transparent(true)
@@ -3047,7 +3046,7 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
 
     if let (Some(x), Some(y)) = (prefs.x, prefs.y) {
         builder = builder.position(x, y);
-    } else if let Some((px, py)) = default_widget_position(&app, WIDGET_W, h, Some("top-right")) {
+    } else if let Some((px, py)) = default_widget_position(app, WIDGET_W, h, Some("top-right")) {
         builder = builder.position(px, py);
     }
 
@@ -3060,6 +3059,11 @@ pub fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), Str
         let _ = win.set_focus();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_quota_widget(app: AppHandle, mode: Option<String>) -> Result<(), String> {
+    open_quota_widget_inner(&app, mode)
 }
 
 #[tauri::command]

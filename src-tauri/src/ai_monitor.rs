@@ -3046,24 +3046,32 @@ pub fn focus_ai_tool(
     }
     #[cfg(target_os = "windows")]
     {
-        let exe = match id.as_str() {
-            "antigravity" => "Antigravity",
-            "workbuddy" => "WorkBuddy",
-            "trae" => "Trae",
-            "devin" => "Devin",
-            "deepseek_harness" => "DeepSeek Harness",
-            "codex" => "ChatGPT",
-            "claude" => "Claude",
-            "doubao" => "Doubao",
-            "doubao_work" => "DoubaoWork",
-            _ => "",
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let titles: &[&str] = match id.as_str() {
+            "antigravity" => &["Antigravity"],
+            "workbuddy" => &["WorkBuddy"],
+            "trae" => &["Trae CN", "Trae"],
+            "devin" => &["Devin"],
+            "deepseek_harness" => &["DeepSeek Harness"],
+            "codex" => &["Codex", "ChatGPT"],
+            "claude" => &["Claude"],
+            "doubao" => &["豆包", "Doubao"],
+            "doubao_work" => &["豆包工作", "DoubaoWork"],
+            _ => &[],
         };
-        if !exe.is_empty() {
+        if !titles.is_empty() {
+            let quoted = titles
+                .iter()
+                .map(|t| format!("'{}'", t.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(",");
             let ps = format!(
-                "(New-Object -ComObject WScript.Shell).AppActivate('{exe}')"
+                "$s = New-Object -ComObject WScript.Shell; foreach ($n in @({quoted})) {{ if ($s.AppActivate($n)) {{ break }} }}"
             );
             let _ = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         }
     }

@@ -1049,8 +1049,7 @@ mod win_impl {
 
 /* ==================== TAURI COMMANDS & WINDOW MANAGEMENT ==================== */
 
-#[tauri::command]
-pub fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
+pub fn open_cursor_studio_inner(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("cursor-studio") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -1060,7 +1059,7 @@ pub fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
     }
 
     let win = WebviewWindowBuilder::new(
-        &app,
+        app,
         "cursor-studio",
         WebviewUrl::App("cursor-studio.html".into()),
     )
@@ -1080,52 +1079,60 @@ pub fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
+    open_cursor_studio_inner(&app)
+}
+
+#[tauri::command]
 pub fn get_cursor_theme_status(app: AppHandle) -> CursorThemeStatus {
     build_status(&app)
 }
 
 #[tauri::command]
-pub fn apply_cursor_pack(
+pub async fn apply_cursor_pack(
     app: AppHandle,
     payload: CursorPackPayload,
 ) -> Result<CursorThemeStatus, String> {
-    if payload.states.is_empty() {
-        return Err("指针状态列表不能为空".to_string());
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        if payload.states.is_empty() {
+            return Err("指针状态列表不能为空".to_string());
+        }
 
-    #[cfg(target_os = "macos")]
-    {
-        mac_impl::apply(&payload)?;
-        crate::input_mac::try_reenable_tap();
-    }
+        #[cfg(target_os = "macos")]
+        {
+            mac_impl::apply(&payload)?;
+            crate::input_mac::try_reenable_tap();
+        }
 
-    #[cfg(target_os = "windows")]
-    {
-        win_impl::apply(&app, &payload)?;
-    }
+        #[cfg(target_os = "windows")]
+        {
+            win_impl::apply(&app, &payload)?;
+        }
 
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        return Err("当前操作系统暂不支持系统级鼠标指针美化".to_string());
-    }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        {
+            return Err("当前操作系统暂不支持系统级鼠标指针美化".to_string());
+        }
 
-    let persisted = PersistedCursorState {
-        active: true,
-        pack_id: Some(payload.pack_id),
-        pack_name: Some(payload.pack_name),
-        size_id: Some(payload.size_id),
-        size_px: Some(payload.size_px),
-        applied_at: Some(now_unix_secs()),
-    };
-    save_persisted(&app, &persisted);
+        let persisted = PersistedCursorState {
+            active: true,
+            pack_id: Some(payload.pack_id),
+            pack_name: Some(payload.pack_name),
+            size_id: Some(payload.size_id),
+            size_px: Some(payload.size_px),
+            applied_at: Some(now_unix_secs()),
+        };
+        save_persisted(&app, &persisted);
 
-    let status = build_status(&app);
-    let _ = app.emit("cursor-theme-changed", &status);
-    Ok(status)
+        let status = build_status(&app);
+        let _ = app.emit("cursor-theme-changed", &status);
+        Ok(status)
+    })
+    .await
+    .map_err(|e| format!("应用指针任务异常: {e}"))?
 }
 
-#[tauri::command]
-pub fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus, String> {
+pub fn restore_system_cursors_inner(app: &AppHandle) -> Result<CursorThemeStatus, String> {
     #[cfg(target_os = "macos")]
     {
         mac_impl::restore()?;
@@ -1134,7 +1141,7 @@ pub fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus, Strin
 
     #[cfg(target_os = "windows")]
     {
-        win_impl::restore(&app)?;
+        win_impl::restore(app)?;
     }
 
     let persisted = PersistedCursorState {
@@ -1145,32 +1152,43 @@ pub fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus, Strin
         size_px: None,
         applied_at: None,
     };
-    save_persisted(&app, &persisted);
+    save_persisted(app, &persisted);
 
-    let status = build_status(&app);
+    let status = build_status(app);
     let _ = app.emit("cursor-theme-changed", &status);
     Ok(status)
 }
 
 #[tauri::command]
-pub fn export_cursor_ani_pack(
+pub async fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || restore_system_cursors_inner(&app))
+        .await
+        .map_err(|e| format!("恢复指针任务异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_cursor_ani_pack(
     app: AppHandle,
     payload: CursorPackPayload,
 ) -> Result<String, String> {
-    let base_dir = app
-        .path()
-        .desktop_dir()
-        .or_else(|_| app.path().download_dir())
-        .or_else(|_| app.path().app_data_dir())
-        .map_err(|e| e.to_string())?;
-    let folder = base_dir.join(format!(
-        "VibePaw-Cursor-{}-{}px",
-        payload.pack_id, payload.size_px
-    ));
-    write_windows_ani_directory(&folder, &payload)?;
-    let out_str = folder.to_string_lossy().to_string();
-    let _ = crate::reveal_path(out_str.clone());
-    Ok(out_str)
+    tauri::async_runtime::spawn_blocking(move || {
+        let base_dir = app
+            .path()
+            .desktop_dir()
+            .or_else(|_| app.path().download_dir())
+            .or_else(|_| app.path().app_data_dir())
+            .map_err(|e| e.to_string())?;
+        let folder = base_dir.join(format!(
+            "VibePaw-Cursor-{}-{}px",
+            payload.pack_id, payload.size_px
+        ));
+        write_windows_ani_directory(&folder, &payload)?;
+        let out_str = folder.to_string_lossy().to_string();
+        let _ = crate::reveal_path(out_str.clone());
+        Ok(out_str)
+    })
+    .await
+    .map_err(|e| format!("导出 .ani 指针包异常: {e}"))?
 }
 
 #[cfg(test)]

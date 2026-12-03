@@ -5,6 +5,7 @@ const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});
 const curWin = T?.window?.getCurrentWindow?.();
+const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 const GITHUB_URL = "https://github.com/Arongjun/VibePaw/releases";
 
 const titleEl = document.getElementById("up-title");
@@ -27,7 +28,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.4.1",
+  current: "1.4.2",
   version: null,
   notes: "",
   source: null,
@@ -134,10 +135,12 @@ function render() {
     subtitleEl.textContent = `当前版本 v${S.current}`;
     const pct = S.percent ?? 0;
     if (S.phase === "installing") {
-      progTextEl.textContent = "校验完成，正在准备安装界面…";
+      progTextEl.textContent = isMac ? "校验完成，正在准备安装界面…" : "校验完成，正在启动 Windows 安装程序…";
       progPctEl.textContent = "100%";
       progFillEl.style.width = "100%";
-      progSubEl.textContent = "正在生成并挂载安装镜像…";
+      progSubEl.textContent = isMac
+        ? "正在生成并挂载安装镜像…"
+        : "如弹出系统权限确认（UAC），请点击「是」完成静默升级并自动重启";
     } else if (S.phase === "restarting") {
       progTextEl.textContent = "安装完成，正在重启 VibePaw…";
       progPctEl.textContent = "100%";
@@ -157,12 +160,16 @@ function render() {
   }
 
   if (S.mode === "opened") {
-    titleEl.textContent = "安装界面已打开";
+    titleEl.textContent = isMac ? "安装界面已打开" : "安装程序已启动";
     subtitleEl.textContent = S.version ? `VibePaw v${S.version} 已准备就绪` : `当前版本 v${S.current}`;
     stateBadgeEl.className = "up-state-badge ok";
     stateBadgeEl.textContent = "✓";
-    stateTitleEl.textContent = "请将 VibePaw 拖入「应用程序」文件夹完成升级";
-    stateDescEl.textContent = "如果正在运行旧版，覆盖后重新打开即可使用新版本。";
+    stateTitleEl.textContent = isMac
+      ? "请将 VibePaw 拖入「应用程序」文件夹完成升级"
+      : "请按系统提示完成 VibePaw 安装升级";
+    stateDescEl.textContent = isMac
+      ? "如果正在运行旧版，覆盖后重新打开即可使用新版本。"
+      : "如弹出管理员权限确认请点击「是」，安装完成后将自动启动新版本。";
     showOnly(viewState);
     actionsEl.replaceChildren(makeBtn("完成", "btn-primary", closeWindow));
     return;

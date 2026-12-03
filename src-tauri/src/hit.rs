@@ -20,6 +20,11 @@ pub struct Geo {
     pub y: f64,
     /// 窗口宽（逻辑像素）
     pub w: f64,
+    /// 窗口左上角与尺寸（物理像素，用于 Windows 多 DPI 精确命中测试）
+    pub phys_x: f64,
+    pub phys_y: f64,
+    pub phys_w: f64,
+    pub phys_h: f64,
     /// 屏幕缩放
     pub scale: f64,
     pub ready: bool,
@@ -65,20 +70,47 @@ pub fn refresh(app: &tauri::AppHandle) {
         return;
     }
     let mut g = GEO.lock().unwrap();
-    g.x = pos.x as f64 / scale;
-    g.y = pos.y as f64 / scale;
-    g.w = size.width as f64 / scale;
+    g.phys_x = pos.x as f64;
+    g.phys_y = pos.y as f64;
+    g.phys_w = size.width as f64;
+    g.phys_h = size.height as f64;
+    g.x = g.phys_x / scale;
+    g.y = g.phys_y / scale;
+    g.w = g.phys_w / scale;
     g.scale = scale;
     g.ready = true;
 }
 
-/// 在输入回调线程调用：只读缓存，命中则取消穿透
-pub fn update(app: &tauri::AppHandle, sx: f64, sy: f64) {
-    let g = *GEO.lock().unwrap();
-    update_with_geo(app, g, sx, sy);
+fn logical_to_local(g: Geo, sx: f64, sy: f64) -> Option<(f64, f64)> {
+    if !g.ready || g.w <= 1.0 {
+        return None;
+    }
+    let ui = g.w / BASE_W;
+    Some(((sx - g.x) / ui, (sy - g.y) / ui))
 }
 
-fn update_with_geo(app: &tauri::AppHandle, g: Geo, sx: f64, sy: f64) {
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn physical_to_local(g: Geo, px: f64, py: f64) -> Option<(f64, f64)> {
+    if !g.ready || g.phys_w <= 1.0 || g.phys_h <= 1.0 {
+        return None;
+    }
+    let ui = (g.phys_w / BASE_W).min(g.phys_h / BASE_H);
+    if ui <= 0.0 {
+        return None;
+    }
+    let off_x = (g.phys_w - BASE_W * ui) * 0.5;
+    let off_y = (g.phys_h - BASE_H * ui) * 0.5;
+    Some(((px - g.phys_x - off_x) / ui, (py - g.phys_y - off_y) / ui))
+}
+
+/// 在输入回调线程调用：只读缓存，命中则取消穿透
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn update(app: &tauri::AppHandle, sx: f64, sy: f64) {
+    let g = *GEO.lock().unwrap();
+    update_with_local(app, logical_to_local(g, sx, sy));
+}
+
+fn update_with_local(app: &tauri::AppHandle, local: Option<(f64, f64)>) {
     if LOCKED.load(Ordering::Relaxed) {
         return;
     }
@@ -88,13 +120,9 @@ fn update_with_geo(app: &tauri::AppHandle, g: Geo, sx: f64, sy: f64) {
         }
         return;
     }
-    if !g.ready || g.w <= 1.0 {
+    let Some((lx, ly)) = local else {
         return;
-    }
-
-    let ui = g.w / BASE_W;
-    let lx = (sx - g.x) / ui;
-    let ly = (sy - g.y) / ui;
+    };
 
     let inside = if MENU_OPEN.load(Ordering::Relaxed) {
         true
@@ -139,15 +167,15 @@ pub fn set_ignore(app: &tauri::AppHandle, ignore: bool) {
     }
 }
 
-/// Windows 钩子给的是物理像素，只加锁一次换算成逻辑坐标并返回给调用方
+/// Windows 钩子给的是物理像素：直接按物理坐标做命中测试避免多 DPI 舍入误差，
+/// 同时返回换算后的逻辑坐标供前端抬头跟随与拖动使用。
 #[cfg(target_os = "windows")]
 pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) -> (f64, f64) {
     let g = *GEO.lock().unwrap();
     let scale = if g.scale > 0.0 { g.scale } else { 1.0 };
-    let sx = px / scale;
-    let sy = py / scale;
-    update_with_geo(app, g, sx, sy);
-    (sx, sy)
+    let local = physical_to_local(g, px, py).or_else(|| logical_to_local(g, px / scale, py / scale));
+    update_with_local(app, local);
+    (px / scale, py / scale)
 }
 
 pub fn set_locked(locked: bool) {
@@ -193,7 +221,7 @@ pub fn set_menu_open(app: &tauri::AppHandle, open: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::should_latch_button_down;
+    use super::{physical_to_local, should_latch_button_down, Geo, BASE_H, BASE_W};
 
     #[test]
     fn latch_button_down_only_when_unlocked_and_cursor_inside() {
@@ -201,5 +229,30 @@ mod tests {
         assert!(!should_latch_button_down(true, false));
         assert!(!should_latch_button_down(false, true));
         assert!(!should_latch_button_down(true, true));
+    }
+
+    #[test]
+    fn physical_hit_coords_stay_exact_across_windows_dpi_and_multi_monitor() {
+        // 150% DPI monitor, window scaled to 0.65x, positioned on a secondary monitor at x = -600
+        let scale = 1.5;
+        let ui_scale = 0.65;
+        let phys_w = BASE_W * ui_scale * scale;
+        let phys_h = BASE_H * ui_scale * scale;
+        let g = Geo {
+            x: -600.0 / scale,
+            y: 420.0 / scale,
+            w: BASE_W * ui_scale,
+            phys_x: -600.0,
+            phys_y: 420.0,
+            phys_w,
+            phys_h,
+            scale,
+            ready: true,
+        };
+        let center_px = -600.0 + phys_w * 0.5;
+        let center_py = 420.0 + phys_h * 0.5;
+        let (lx, ly) = physical_to_local(g, center_px, center_py).expect("valid local coords");
+        assert!((lx - BASE_W * 0.5).abs() < 1e-6);
+        assert!((ly - BASE_H * 0.5).abs() < 1e-6);
     }
 }

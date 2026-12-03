@@ -12,6 +12,7 @@ const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
 const aiListEl = document.getElementById("ai-menu-list");
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
+const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 let osThemeHint = null;
 let moreOpen = false;
 
@@ -27,7 +28,6 @@ function applyMenuTheme() {
 }
 
 {
-  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
   const quitKbd = menuEl.querySelector("[data-quit-kbd]");
   if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
   const bossKbd = menuEl.querySelector("[data-boss-kbd]");
@@ -81,7 +81,7 @@ function applyState(st) {
   if (!st || typeof st !== "object") return;
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.4.1"}`;
+    verEl.textContent = `v${st.appVersion || "1.4.2"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -201,11 +201,11 @@ function applyState(st) {
     if (u?.installing) {
       upLabel.textContent =
         u.phase === "opened"
-          ? "安装界面已打开…"
+          ? (isMac ? "安装界面已打开…" : "安装程序已启动…")
           : u.phase === "restarting"
             ? "安装完成，正在重启…"
             : u.phase === "installing"
-              ? "正在打开安装界面…"
+              ? (isMac ? "正在打开安装界面…" : "正在启动安装程序…")
               : u.percent != null
                 ? `正在下载更新 ${u.percent}%…`
                 : "正在下载更新…";

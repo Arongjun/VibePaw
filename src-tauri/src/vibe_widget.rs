@@ -206,7 +206,7 @@ pub fn open_vibe_widget_inner(
 }
 
 #[tauri::command]
-pub fn open_vibe_widget(app: AppHandle, always_on_top: Option<bool>) -> Result<(), String> {
+pub async fn open_vibe_widget(app: AppHandle, always_on_top: Option<bool>) -> Result<(), String> {
     open_vibe_widget_inner(&app, always_on_top, None)
 }
 
@@ -270,8 +270,7 @@ pub fn set_vibe_widget_options(
     Ok(prefs)
 }
 
-#[tauri::command]
-pub fn open_both_desktop_widgets(app: AppHandle) -> Result<(), String> {
+pub fn open_both_desktop_widgets_inner(app: &AppHandle) -> Result<(), String> {
     let _ = crate::ai_quota::set_quota_widget_options(
         app.clone(),
         Some(false),
@@ -282,8 +281,13 @@ pub fn open_both_desktop_widgets(app: AppHandle) -> Result<(), String> {
         None,
         None,
     );
-    crate::ai_quota::open_quota_widget(app.clone(), Some("desktop".to_string()))?;
-    open_vibe_widget_inner(&app, Some(false), Some("bottom-left"))
+    crate::ai_quota::open_quota_widget_inner(app, Some("desktop".to_string()))?;
+    open_vibe_widget_inner(app, Some(false), Some("bottom-left"))
+}
+
+#[tauri::command]
+pub async fn open_both_desktop_widgets(app: AppHandle) -> Result<(), String> {
+    open_both_desktop_widgets_inner(&app)
 }
 
 #[tauri::command]

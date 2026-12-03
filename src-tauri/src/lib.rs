@@ -26,8 +26,11 @@ use input_win as input;
 
 use ai_monitor::AiMonitorState;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "windows")]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -46,7 +49,7 @@ struct TrayUi {
     ai_menu: Submenu<Wry>,
     ai_items: Vec<(String, MenuItem<Wry>)>,
     size_menu: Submenu<Wry>,
-    permission: MenuItem<Wry>,
+    permission: Option<MenuItem<Wry>>,
     update_item: MenuItem<Wry>,
 }
 
@@ -173,6 +176,8 @@ fn copy_png_to_clipboard(path: &std::path::Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let status = std::process::Command::new("powershell")
             .args([
                 "-NoProfile",
@@ -181,6 +186,7 @@ fn copy_png_to_clipboard(path: &std::path::Path) -> Result<(), String> {
                 "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $img=[System.Drawing.Image]::FromFile($env:VIBEPAW_CLIP_PATH); [System.Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()",
             ])
             .env("VIBEPAW_CLIP_PATH", path)
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("复制图片失败: {e}"))?;
         if !status.success() {
@@ -195,7 +201,7 @@ fn copy_png_to_clipboard(path: &std::path::Path) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_vibe_card_window(
+async fn open_vibe_card_window(
     app: tauri::AppHandle,
     pending: tauri::State<'_, PendingVibeCard>,
     data: String,
@@ -429,10 +435,71 @@ const MENU_WIN_W: f64 = 276.0;
 const MENU_WIN_H: f64 = 560.0;
 const PERM_WIN_W: f64 = 352.0;
 const PERM_WIN_H: f64 = 292.0;
+const PET_MENU_FOCUS_GRACE_MS: u64 = 450;
 static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
+static PET_MENU_OPENED_AT: AtomicU64 = AtomicU64::new(0);
+static PET_MENU_BUILDING: AtomicBool = AtomicBool::new(false);
 
-fn compute_side_window_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64, gap: f64, bottom_offset: f64) -> Option<(f64, f64)> {
+struct BoolResetGuard(&'static AtomicBool);
+impl Drop for BoolResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn should_close_menu_on_blur(opened_at_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(opened_at_ms) >= PET_MENU_FOCUS_GRACE_MS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_side_pos_physical(
+    area_x: f64,
+    area_y: f64,
+    area_w: f64,
+    area_h: f64,
+    pet_x: f64,
+    pet_y: f64,
+    pet_w: f64,
+    pet_h: f64,
+    win_w_phys: f64,
+    win_h_phys: f64,
+    gap_phys: f64,
+    bottom_offset_phys: f64,
+    scale: f64,
+) -> (i32, i32) {
+    let left_x = pet_x - win_w_phys - gap_phys;
+    let right_x = pet_x + pet_w + gap_phys;
+    let raw_x = if left_x >= area_x { left_x } else { right_x };
+    let x = raw_x.clamp(area_x, (area_x + area_w - win_w_phys).max(area_x));
+
+    let pad_y = 4.0 * scale.max(1.0);
+    let raw_y = pet_y + pet_h - win_h_phys + bottom_offset_phys;
+    let y = raw_y.clamp(area_y + pad_y, (area_y + area_h - win_h_phys).max(area_y + pad_y));
+    (x.round() as i32, y.round() as i32)
+}
+
+struct SideWindowPos {
+    phys_x: i32,
+    phys_y: i32,
+    logical_x: f64,
+    logical_y: f64,
+}
+
+fn compute_side_window_pos(
+    app: &tauri::AppHandle,
+    win_w: f64,
+    win_h: f64,
+    gap: f64,
+    bottom_offset: f64,
+) -> Option<SideWindowPos> {
     let main_win = app.get_webview_window("main")?;
     let scale = main_win.scale_factor().ok()?.max(1.0);
     let pos = main_win.outer_position().ok()?;
@@ -443,41 +510,45 @@ fn compute_side_window_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64, gap: 
         .flatten()
         .or_else(|| main_win.primary_monitor().ok().flatten())?;
     let area = mon.work_area();
-    let ax = area.position.x as f64 / scale;
-    let ay = area.position.y as f64 / scale;
-    let aw = area.size.width as f64 / scale;
-    let ah = area.size.height as f64 / scale;
-
-    let pet_x = pos.x as f64 / scale;
-    let pet_y = pos.y as f64 / scale;
-    let pet_w = size.width as f64 / scale;
-    let pet_h = size.height as f64 / scale;
-
-    let left_x = pet_x - win_w - gap;
-    let right_x = pet_x + pet_w + gap;
-    let raw_x = if left_x >= ax { left_x } else { right_x };
-    let x = raw_x.clamp(ax, (ax + aw - win_w).max(ax));
-
-    let raw_y = pet_y + pet_h - win_h + bottom_offset;
-    let y = raw_y.clamp(ay + 4.0, (ay + ah - win_h).max(ay + 4.0));
-    Some((x, y))
+    let (phys_x, phys_y) = compute_side_pos_physical(
+        area.position.x as f64,
+        area.position.y as f64,
+        area.size.width as f64,
+        area.size.height as f64,
+        pos.x as f64,
+        pos.y as f64,
+        size.width as f64,
+        size.height as f64,
+        win_w * scale,
+        win_h * scale,
+        gap * scale,
+        bottom_offset * scale,
+        scale,
+    );
+    Some(SideWindowPos {
+        phys_x,
+        phys_y,
+        logical_x: phys_x as f64 / scale,
+        logical_y: phys_y as f64 / scale,
+    })
 }
 
-fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Option<(f64, f64)> {
+fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Option<SideWindowPos> {
     compute_side_window_pos(app, win_w, win_h, -8.0, 16.0)
 }
 
 #[tauri::command]
-fn open_permission_guide(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_permission_guide(app: tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("perm-guide") {
         let _ = win.set_size(tauri::LogicalSize::new(PERM_WIN_W, PERM_WIN_H));
-        if let Some((px, py)) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
-            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+        if let Some(p) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
+            let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.show();
         return Ok(());
     }
 
+    let pos = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0);
     let mut builder =
         WebviewWindowBuilder::new(&app, "perm-guide", WebviewUrl::App("perm-guide.html".into()))
             .title("VibePaw · 权限引导")
@@ -492,13 +563,16 @@ fn open_permission_guide(app: tauri::AppHandle) -> Result<(), String> {
             .always_on_top(true)
             .focused(false);
 
-    if let Some((px, py)) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
-        builder = builder.position(px, py);
+    if let Some(ref p) = pos {
+        builder = builder.position(p.logical_x, p.logical_y);
     }
 
     let win = builder
         .build()
         .map_err(|e| format!("无法打开权限引导卡片: {e}"))?;
+    if let Some(p) = pos {
+        let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
+    }
     let _ = win.show();
     Ok(())
 }
@@ -511,7 +585,7 @@ fn close_permission_guide(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
+async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
     if let Some(perm_win) = app.get_webview_window("perm-guide") {
         let _ = perm_win.hide();
     }
@@ -519,16 +593,30 @@ fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), 
         *g = state.clone();
     }
     if let Some(win) = app.get_webview_window("pet-menu") {
+        PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+        let _ = win.unminimize();
+        let _ = win.set_always_on_top(true);
         let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, MENU_WIN_H));
-        if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
-            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+        if let Some(p) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
+            let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.emit("pet-menu-state", &state);
         let _ = win.show();
         let _ = win.set_focus();
+        PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
         return Ok(());
     }
 
+    if PET_MENU_BUILDING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _build_guard = BoolResetGuard(&PET_MENU_BUILDING);
+    PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+
+    let pos = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H);
     let mut builder =
         WebviewWindowBuilder::new(&app, "pet-menu", WebviewUrl::App("pet-menu.html".into()))
             .title("VibePaw · 控制中心")
@@ -543,23 +631,33 @@ fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), 
             .always_on_top(true)
             .focused(true);
 
-    if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
-        builder = builder.position(px, py);
+    if let Some(ref p) = pos {
+        builder = builder.position(p.logical_x, p.logical_y);
     }
 
     let win = builder
         .build()
         .map_err(|e| format!("无法打开控制中心菜单: {e}"))?;
+    if let Some(p) = pos {
+        let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
+    }
     let win_clone = win.clone();
     let app_clone = app.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
+            // Windows WebView2 刚创建或右键释放瞬间可能触发短暂失焦事件；宽限期内忽略避免菜单闪退
+            let opened_at = PET_MENU_OPENED_AT.load(Ordering::SeqCst);
+            if !should_close_menu_on_blur(opened_at, now_epoch_ms()) {
+                return;
+            }
             let _ = win_clone.hide();
             let _ = app_clone.emit_to("main", "pet-menu-closed", true);
         }
     });
+    PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
     let _ = win.show();
     let _ = win.set_focus();
+    PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
     Ok(())
 }
 
@@ -568,6 +666,7 @@ fn close_pet_menu(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("pet-menu") {
         let _ = win.hide();
     }
+    let _ = app.emit_to("main", "pet-menu-closed", true);
 }
 
 #[tauri::command]
@@ -596,9 +695,16 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
         return;
     };
     let h = height.clamp(380.0, 720.0);
+    if win.is_visible().unwrap_or(false) {
+        let min_opened = now_epoch_ms().saturating_sub(PET_MENU_FOCUS_GRACE_MS.saturating_sub(180));
+        let cur = PET_MENU_OPENED_AT.load(Ordering::SeqCst);
+        if min_opened > cur {
+            PET_MENU_OPENED_AT.store(min_opened, Ordering::SeqCst);
+        }
+    }
     let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, h));
-    if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, h) {
-        let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+    if let Some(p) = compute_pet_menu_pos(&app, MENU_WIN_W, h) {
+        let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
     }
 }
 
@@ -629,9 +735,13 @@ fn get_obs_url(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
 
 #[tauri::command]
 fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
+    #[cfg(target_os = "windows")]
+    let default_exe = "C:\\Program Files\\VibePaw\\VibePaw.exe";
+    #[cfg(not(target_os = "windows"))]
+    let default_exe = "/Applications/VibePaw.app/Contents/MacOS/VibePaw";
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "/Applications/VibePaw.app/Contents/MacOS/VibePaw".to_string());
+        .unwrap_or_else(|_| default_exe.to_string());
     let port = bridge.port();
     let entry = if port == bridge::DEFAULT_PORT {
         serde_json::json!({
@@ -670,8 +780,11 @@ fn read_clipboard_text() -> Result<String, String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法读取剪贴板: {e}"))?;
         if !out.status.success() {
@@ -796,12 +909,14 @@ fn sync_tray_state(
     let _ = ui
         .size_menu
         .set_text(format!("大小与位置 · {}%", (scale * 100.0).round() as i32));
-    let _ = ui.permission.set_text(if permission {
-        "输入监控：已授权"
-    } else {
-        "授予输入监控权限"
-    });
-    let _ = ui.permission.set_enabled(!permission);
+    if let Some(ref perm_item) = ui.permission {
+        let _ = perm_item.set_text(if permission {
+            "输入监控：已授权"
+        } else {
+            "授予输入监控权限"
+        });
+        let _ = perm_item.set_enabled(!permission);
+    }
     if let Some(label) = update_label.filter(|s| !s.trim().is_empty()) {
         let _ = ui.update_item.set_text(label);
     } else if let Some(ver) = update_version {
@@ -935,6 +1050,7 @@ pub fn run() {
 
             let ver = app.package_info().version.to_string();
             let header = MenuItem::with_id(app, "header:ver", format!("VibePaw v{ver}"), false, None::<&str>)?;
+            let open_cc = MenuItem::with_id(app, "action:open-menu", "打开控制中心面板", true, None::<&str>)?;
             let sep0 = PredefinedMenuItem::separator(app)?;
 
             // Section 1: 核心高频功能（额度规划 / 战报 / 桌面卡片 / AI 进度）
@@ -1009,8 +1125,18 @@ pub fn run() {
                 &[&cat, &dimo, &snow, &doll, &usagi, &hellokitty, &pet_sep, &workshop_item, &workshop_paste],
             )?;
 
-            let cursor_studio_item = MenuItem::with_id(app, "action:cursor-studio", "✨ 鼠标指针美化（Hello Kitty / 乌萨奇）", true, None::<&str>)?;
-            let cursor_restore_item = MenuItem::with_id(app, "action:cursor-restore", "↺ 恢复默认鼠标指针", true, None::<&str>)?;
+            #[cfg(target_os = "macos")]
+            let (cur_open_lbl, cur_restore_lbl) = (
+                "✨ 鼠标指针美化（Hello Kitty / 乌萨奇）",
+                "↺ 恢复默认鼠标指针",
+            );
+            #[cfg(not(target_os = "macos"))]
+            let (cur_open_lbl, cur_restore_lbl) = (
+                "打开鼠标指针工坊（Hello Kitty / 乌萨奇）",
+                "恢复默认鼠标指针",
+            );
+            let cursor_studio_item = MenuItem::with_id(app, "action:cursor-studio", cur_open_lbl, true, None::<&str>)?;
+            let cursor_restore_item = MenuItem::with_id(app, "action:cursor-restore", cur_restore_lbl, true, None::<&str>)?;
             let cursor_menu = Submenu::with_items(
                 app,
                 "鼠标指针美化",
@@ -1047,14 +1173,28 @@ pub fn run() {
             let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
             let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
             let tools_sep = PredefinedMenuItem::separator(app)?;
-            let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
             let github_item = MenuItem::with_id(app, "action:github", "GitHub 开源主页", true, None::<&str>)?;
-            let tools_menu = Submenu::with_items(
-                app,
-                "更多工具",
-                true,
-                &[&obs_copy, &mcp_copy, &tools_sep, &perms, &github_item],
-            )?;
+            #[cfg(target_os = "macos")]
+            let (tools_menu, permission_item) = {
+                let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
+                let m = Submenu::with_items(
+                    app,
+                    "更多工具",
+                    true,
+                    &[&obs_copy, &mcp_copy, &tools_sep, &perms, &github_item],
+                )?;
+                (m, Some(perms))
+            };
+            #[cfg(not(target_os = "macos"))]
+            let (tools_menu, permission_item) = {
+                let m = Submenu::with_items(
+                    app,
+                    "更多工具",
+                    true,
+                    &[&obs_copy, &mcp_copy, &tools_sep, &github_item],
+                )?;
+                (m, None)
+            };
             let update_item = MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
@@ -1063,7 +1203,7 @@ pub fn run() {
             let menu = Menu::with_items(
                 app,
                 &[
-                    &header, &sep0,
+                    &header, &open_cc, &sep0,
                     &quota_item, &vibe_card, &widget_menu, &ai_menu,
                     &sep1,
                     &pet_menu, &cursor_menu, &size_menu, &peek,
@@ -1077,9 +1217,9 @@ pub fn run() {
             )?;
 
             let mut builder = TrayIconBuilder::with_id("main-tray")
-                .tooltip("VibePaw")
+                .tooltip("VibePaw · 左键打开控制中心 / 右键托盘菜单")
                 .menu(&menu)
-                .show_menu_on_left_click(true)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_menu_event(|app, event| {
                     let id = event.id().as_ref().to_string();
                     if id == "action:quit" {
@@ -1091,15 +1231,24 @@ pub fn run() {
                         return;
                     }
                     if id == "action:quota-widget-desktop" {
-                        let _ = ai_quota::open_quota_widget(app.clone(), Some("desktop".to_string()));
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = ai_quota::open_quota_widget_inner(&h, Some("desktop".to_string()));
+                        });
                         return;
                     }
                     if id == "action:vibe-widget-desktop" {
-                        let _ = vibe_widget::open_vibe_widget(app.clone(), Some(false));
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = vibe_widget::open_vibe_widget_inner(&h, Some(false), None);
+                        });
                         return;
                     }
                     if id == "action:both-widgets-desktop" {
-                        let _ = vibe_widget::open_both_desktop_widgets(app.clone());
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = vibe_widget::open_both_desktop_widgets_inner(&h);
+                        });
                         return;
                     }
                     if id == "action:close-desktop-widgets" {
@@ -1107,11 +1256,17 @@ pub fn run() {
                         return;
                     }
                     if id == "action:cursor-studio" {
-                        let _ = cursor_theme::open_cursor_studio(app.clone());
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = cursor_theme::open_cursor_studio_inner(&h);
+                        });
                         return;
                     }
                     if id == "action:cursor-restore" {
-                        let _ = cursor_theme::restore_system_cursors(app.clone());
+                        let h = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = cursor_theme::restore_system_cursors_inner(&h);
+                        });
                         return;
                     }
                     if id == "action:workshop-open" {
@@ -1126,7 +1281,7 @@ pub fn run() {
                             .ok()
                             .and_then(|g| g.last_info.as_ref().map(|i| !i.available))
                             .unwrap_or(true);
-                        let _ = updater::open_updater_window(app.clone(), st, Some(auto_check));
+                        updater::open_updater_window_detached(app.clone(), auto_check);
                         return;
                     }
                     if let Some(tool_id) = id.strip_prefix("ai:focus:") {
@@ -1136,8 +1291,24 @@ pub fn run() {
                     }
                     let _ = app.emit("pet-command", id);
                 });
+            #[cfg(target_os = "windows")]
+            {
+                // Windows：左键托盘图标直接弹出磨砂玻璃控制中心，右键弹出系统托盘菜单
+                builder = builder.on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        let _ = app.emit_to("main", "pet-command", "action:open-menu");
+                    }
+                });
+            }
             #[cfg(target_os = "macos")]
             {
+                builder = builder.tooltip("VibePaw");
                 match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
                     Ok(icon) => builder = builder.icon(icon).icon_as_template(true),
                     Err(_) => {
@@ -1198,7 +1369,7 @@ pub fn run() {
                     ("doubao_work".to_string(), ai_doubao_work),
                 ],
                 size_menu,
-                permission: perms,
+                permission: permission_item,
                 update_item,
             }))));
 
@@ -1234,13 +1405,13 @@ pub fn run() {
             if ai_quota::should_auto_open_widget() {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = ai_quota::open_quota_widget(h, Some("card".to_string()));
+                    let _ = ai_quota::open_quota_widget_inner(&h, Some("card".to_string()));
                 });
             }
             if vibe_widget::should_auto_open() {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = vibe_widget::open_vibe_widget(h, None);
+                    let _ = vibe_widget::open_vibe_widget_inner(&h, None, None);
                 });
             }
             Ok(())
@@ -1341,5 +1512,37 @@ mod tests {
         assert_eq!(sanitize_card_filename("VibePaw-Report-2026-11-28.png"), "VibePaw-Report-2026-11-28.png");
         assert_eq!(sanitize_card_filename("../../evil"), "evil.png");
         assert_eq!(sanitize_card_filename("///"), "VibePaw-Report.png");
+    }
+
+    #[test]
+    fn pet_menu_blur_respects_windows_focus_grace_window() {
+        assert!(!should_close_menu_on_blur(10_000, 10_000));
+        assert!(!should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS - 1));
+        assert!(should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS));
+        assert!(should_close_menu_on_blur(10_000, 11_000));
+    }
+
+    #[test]
+    fn side_window_pos_places_left_of_pet_and_clamps_on_hidpi() {
+        // 150% DPI 2560x1440 monitor, pet near bottom-right corner
+        let (x, y) = compute_side_pos_physical(
+            0.0, 0.0, 2560.0, 1380.0,
+            1950.0, 820.0, 546.0, 507.0,
+            276.0 * 1.5, 560.0 * 1.5,
+            -8.0 * 1.5, 16.0 * 1.5,
+            1.5,
+        );
+        assert_eq!(x, 1548); // 1950 - 414 - (-12) = 1548
+        assert!(y >= 6 && y <= 1380 - 840);
+
+        // Pet near left edge of secondary monitor at x = -1920 -> opens to the right of pet
+        let (rx, _ry) = compute_side_pos_physical(
+            -1920.0, 0.0, 1920.0, 1040.0,
+            -1900.0, 500.0, 364.0, 338.0,
+            276.0, 560.0,
+            -8.0, 16.0,
+            1.0,
+        );
+        assert_eq!(rx, -1544); // -1900 + 364 + (-8) = -1544
     }
 }

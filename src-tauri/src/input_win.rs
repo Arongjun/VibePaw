@@ -6,13 +6,13 @@
 //! 钩子回调运行在系统输入关键路径上：回调内仅做无锁节流与去重，
 //! 通过有界 channel 异步投递给后台线程执行命中测试和 Tauri IPC，避免拖慢全局鼠标与键盘。
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
     SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE, KBDLLHOOKSTRUCT,
     MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -58,6 +58,7 @@ enum HookEvent {
 
 static TX: OnceLock<SyncSender<HookEvent>> = OnceLock::new();
 static LAST_MOVE_MS: AtomicU32 = AtomicU32::new(0);
+static LAST_HOOK_EVENT_MS: AtomicI64 = AtomicI64::new(0);
 static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static KEY_DOWN_BITS: [AtomicU64; 4] = [
     AtomicU64::new(0),
@@ -65,6 +66,24 @@ static KEY_DOWN_BITS: [AtomicU64; 4] = [
     AtomicU64::new(0),
     AtomicU64::new(0),
 ];
+
+fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn poll_cursor_physical() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    unsafe {
+        if GetCursorPos(&mut pt).is_ok() {
+            return Some((pt.x, pt.y));
+        }
+    }
+    None
+}
 
 fn mark_key_down(vk: u32) -> bool {
     if vk >= 256 {
@@ -120,7 +139,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
         if let Some(tx) = TX.get() {
             match msg {
                 WM_MOUSEMOVE => {
-                    let interval = if LEFT_DOWN.load(Ordering::Relaxed) { 16 } else { 33 };
+                    let interval = if LEFT_DOWN.load(Ordering::Relaxed) { 12 } else { 16 };
                     let last = LAST_MOVE_MS.load(Ordering::Relaxed);
                     if ms.time.wrapping_sub(last) >= interval {
                         LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
@@ -203,12 +222,13 @@ pub fn spawn(app: AppHandle) {
     });
 
     let worker_app = app.clone();
-    let worker_bridge = bridge;
+    let worker_bridge = bridge.clone();
     std::thread::spawn(move || {
         let ev_ready = InputEvent::key("ready", "");
         let _ = worker_app.emit("pet-input", &ev_ready);
         worker_bridge.broadcast_input(&ev_ready);
         while let Ok(ev) = rx.recv() {
+            LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
             match ev {
                 HookEvent::Key { kind, vk } => {
                     if worker_bridge.is_shield_active() || is_secure_input() {
@@ -230,17 +250,23 @@ pub fn spawn(app: AppHandle) {
                     px,
                     py,
                 } => {
-                    let ev_mouse = InputEvent::mouse(kind, button);
-                    let _ = worker_app.emit("pet-input", &ev_mouse);
-                    worker_bridge.broadcast_input(&ev_mouse);
+                    // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
                     match left_down {
-                        Some(true) => crate::hit::set_button_down(&worker_app, true),
+                        Some(true) => {
+                            let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
+                            crate::hit::set_button_down(&worker_app, true);
+                        }
                         Some(false) => {
                             crate::hit::set_button_down(&worker_app, false);
                             let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
                         }
-                        None => {}
+                        None => {
+                            let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
+                        }
                     }
+                    let ev_mouse = InputEvent::mouse(kind, button);
+                    let _ = worker_app.emit("pet-input", &ev_mouse);
+                    worker_bridge.broadcast_input(&ev_mouse);
                 }
                 HookEvent::MouseMove { px, py } => {
                     let (lx, ly) = crate::hit::update_physical(&worker_app, px as f64, py as f64);
@@ -251,6 +277,38 @@ pub fn spawn(app: AppHandle) {
                     worker_bridge.broadcast_pointer(lx, ly);
                 }
             }
+        }
+    });
+
+    // 兜底光标追踪：若系统因 UAC / 钩子超时导致 WH_MOUSE_LL 静默，仍保持宠物命中测试与右键交互可用
+    let fallback_app = app.clone();
+    let fallback_bridge = bridge;
+    std::thread::spawn(move || {
+        let mut last_pt: Option<(i32, i32)> = None;
+        let mut tick: u32 = 0;
+        loop {
+            let hook_fresh = now_ms() - LAST_HOOK_EVENT_MS.load(Ordering::Relaxed) < 600;
+            if hook_fresh {
+                tick = tick.wrapping_add(1);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                continue;
+            }
+            if let Some((px, py)) = poll_cursor_physical() {
+                let moved = last_pt != Some((px, py));
+                if moved {
+                    last_pt = Some((px, py));
+                    let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
+                    let _ = fallback_app.emit(
+                        "pet-pointer",
+                        serde_json::json!({ "x": lx, "y": ly }),
+                    );
+                    fallback_bridge.broadcast_pointer(lx, ly);
+                } else if tick % 6 == 0 {
+                    let _ = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
+                }
+            }
+            tick = tick.wrapping_add(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
 

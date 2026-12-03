@@ -1259,9 +1259,11 @@ button.on .dot::after { transform: translateX(11px); }
 [data-perf="low"] .update-toast {
   background: linear-gradient(180deg, rgba(18, 24, 38, 0.95) 0%, rgba(12, 16, 26, 0.97) 100%);
 }
-[data-perf="low"] .tip,
-[data-perf="low"] .menu {
+[data-perf="low"] .tip {
   background: rgba(248, 250, 254, 0.98);
+}
+[data-perf="low"] .menu {
+  background: linear-gradient(168deg, var(--pm-bg-top) 0%, var(--pm-bg-bot) 100%);
 }
 [data-perf="low"] .key-badge.show,
 [data-perf="low"] .key-badge.leaving {

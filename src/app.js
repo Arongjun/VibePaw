@@ -36,6 +36,7 @@ let live = null;
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
+const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent);
 let traySyncTimer = 0;
 
 /* ---------------- 状态 ---------------- */
@@ -86,7 +87,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.4.1",
+  appVersion: "1.4.2",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -405,6 +406,11 @@ window.addEventListener("mousemove", (e) => {
 
 listen("pet-command", (e) => {
   const cmd = e.payload;
+  if (cmd === "action:open-menu") {
+    if (S.menuOpen) closeMenu();
+    else openMenu(BASE_W * 0.5, BASE_H * 0.5);
+    return;
+  }
   if (cmd.startsWith("skin:")) {
     switchSkin(cmd.slice(5));
   } else if (cmd === "toggle:keyboard") {
@@ -674,10 +680,24 @@ function endPress() {
   }
 }
 
+let rightDownOnCanvas = false;
+let lastRightMenuAt = -1e9;
+function togglePetContextMenu(clientX, clientY) {
+  const now = performance.now();
+  if (now - lastRightMenuAt < 180) return;
+  lastRightMenuAt = now;
+  if (S.menuOpen) closeMenu();
+  else openMenu(clientX, clientY);
+}
+
 canvas.addEventListener("mousedown", (e) => {
   if (e.button === 2) {
-    if (S.menuOpen) closeMenu();
-    else openMenu(e.clientX, e.clientY);
+    if (isMacPlatform) {
+      togglePetContextMenu(e.clientX, e.clientY);
+    } else {
+      // Windows：等待右键抬起（contextmenu / mouseup）再弹出控制中心，避免 WM_RBUTTONUP 把焦点抢回主窗口导致菜单瞬间关闭
+      rightDownOnCanvas = true;
+    }
     return;
   }
   if (e.button !== 0) return;
@@ -736,8 +756,23 @@ window.addEventListener("mousemove", (e) => {
   if (downAt && !dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) beginDrag();
 });
 
-window.addEventListener("mouseup", endPress);
+window.addEventListener("mouseup", (e) => {
+  if (e.button === 2 && rightDownOnCanvas) {
+    rightDownOnCanvas = false;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    // 若 WebView2 未触发 contextmenu，兜底在右键抬起后打开控制中心
+    setTimeout(() => {
+      if (performance.now() - lastRightMenuAt >= 180) {
+        togglePetContextMenu(cx, cy);
+      }
+    }, 24);
+    return;
+  }
+  endPress();
+});
 window.addEventListener("blur", () => {
+  rightDownOnCanvas = false;
   if (!dragging) endPress();
   if (S.menuOpen && !T) closeMenu();
 });
@@ -1235,7 +1270,9 @@ async function copyMcpConfig() {
     {
       mcpServers: {
         vibepaw: {
-          command: "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+          command: isMacPlatform
+            ? "/Applications/VibePaw.app/Contents/MacOS/VibePaw"
+            : "C:\\Program Files\\VibePaw\\VibePaw.exe",
           args: ["--mcp"],
         },
       },
@@ -1673,15 +1710,15 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
 function trayUpdateLabel(u) {
   if (!u) return null;
   if (u.installing) {
-    if (u.phase === "opened") return "安装界面已打开…";
+    if (u.phase === "opened") return isMacPlatform ? "安装界面已打开…" : "安装程序已启动…";
     if (u.phase === "restarting") return "安装完成，正在重启…";
-    if (u.phase === "installing") return "正在打开安装界面…";
+    if (u.phase === "installing") return isMacPlatform ? "正在打开安装界面…" : "正在启动安装程序…";
     return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在下载更新…";
   }
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.1"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.2"}）`;
   return null;
 }
 
@@ -2357,11 +2394,10 @@ function stepScale(dir) {
   if (next != null) applyScale(next);
 }
 {
-  const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
   const quitKbd = menuEl.querySelector("[data-quit-kbd]");
-  if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
+  if (quitKbd && !isMacPlatform) quitKbd.textContent = "Ctrl+Shift+Q";
   const bossKbd = menuEl.querySelector("[data-boss-kbd]");
-  if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
+  if (bossKbd && !isMacPlatform) bossKbd.textContent = "Ctrl+Shift+H";
 }
 function buildMenuStateSnapshot() {
   const scale = S.uiScaleTarget || 1;
@@ -2371,7 +2407,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.4.1",
+    appVersion: S.appVersion || "1.4.2",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2436,7 +2472,13 @@ function closeMenu() {
   menuEl.classList.remove("open");
   if (S.peekSide) updatePeekBodyClasses();
 }
-window.addEventListener("contextmenu", (e) => e.preventDefault());
+window.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (e.target === canvas || e.target === canvas3d) {
+    rightDownOnCanvas = false;
+    togglePetContextMenu(e.clientX, e.clientY);
+  }
+});
 window.addEventListener("mousedown", (e) => {
   // 画布上的右键由画布自己开关菜单；不跳过的话，刚打开的菜单会被同一次冒泡关掉
   if (e.target === canvas && e.button === 2) return;
@@ -2449,7 +2491,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.4.1"}`;
+    verEl.textContent = `v${S.appVersion || "1.4.2"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2535,11 +2577,11 @@ function updateMenuState() {
     if (u?.installing) {
       upLabel.textContent =
         u.phase === "opened"
-          ? "安装界面已打开…"
+          ? (isMacPlatform ? "安装界面已打开…" : "安装程序已启动…")
           : u.phase === "restarting"
             ? "安装完成，正在重启…"
             : u.phase === "installing"
-              ? "正在打开安装界面…"
+              ? (isMacPlatform ? "正在打开安装界面…" : "正在启动安装程序…")
               : u.percent != null
                 ? `正在下载更新 ${u.percent}%…`
                 : "正在下载更新…";
@@ -3201,7 +3243,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.1"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.2"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

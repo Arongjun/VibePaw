@@ -16,7 +16,6 @@ const RELEASE_LATEST_URL: &str =
 const MIRROR_PREFIXES: &[&str] = &[
     "https://gh-proxy.com/",
     "https://ghfast.top/",
-    "https://ghproxy.net/",
     "",
 ];
 
@@ -304,17 +303,7 @@ pub fn get_updater_snapshot(
     })
 }
 
-#[tauri::command]
-pub fn open_updater_window(
-    app: AppHandle,
-    pending: State<'_, PendingUpdate>,
-    auto_check: Option<bool>,
-) -> Result<(), String> {
-    let should_check = auto_check.unwrap_or(true);
-    if let Ok(mut guard) = pending.0.lock() {
-        guard.auto_check = should_check;
-    }
-
+fn open_updater_window_inner(app: &AppHandle, should_check: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("updater") {
         let _ = win.unminimize();
         let _ = win.show();
@@ -332,7 +321,7 @@ pub fn open_updater_window(
     } else {
         "updater.html?autoCheck=0"
     };
-    let win = WebviewWindowBuilder::new(&app, "updater", WebviewUrl::App(url.into()))
+    let win = WebviewWindowBuilder::new(app, "updater", WebviewUrl::App(url.into()))
         .title("VibePaw 软件更新")
         .inner_size(430.0, 320.0)
         .resizable(false)
@@ -348,6 +337,31 @@ pub fn open_updater_window(
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
+}
+
+/// 供托盘菜单事件回调调用：切到异步工作线程创建窗口，避免 Windows WebView2 死锁。
+pub fn open_updater_window_detached(app: AppHandle, auto_check: bool) {
+    if let Some(pending) = app.try_state::<PendingUpdate>() {
+        if let Ok(mut guard) = pending.0.lock() {
+            guard.auto_check = auto_check;
+        }
+    }
+    tauri::async_runtime::spawn(async move {
+        let _ = open_updater_window_inner(&app, auto_check);
+    });
+}
+
+#[tauri::command]
+pub async fn open_updater_window(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+    auto_check: Option<bool>,
+) -> Result<(), String> {
+    let should_check = auto_check.unwrap_or(true);
+    if let Ok(mut guard) = pending.0.lock() {
+        guard.auto_check = should_check;
+    }
+    open_updater_window_inner(&app, should_check)
 }
 
 #[tauri::command]
@@ -574,7 +588,7 @@ pub async fn install_update(
                 guard.installing = false;
                 guard.phase = None;
             }
-            return Err(format!("自动安装失败: {e}"));
+            return Err(format!("自动安装失败（如弹出系统权限确认请点击「是」）: {e}"));
         }
 
         if let Ok(mut guard) = pending.0.lock() {
@@ -589,11 +603,15 @@ pub async fn install_update(
     }
 }
 
+fn is_allowed_external_url(url: &str) -> bool {
+    url.starts_with("https://github.com/Arongjun/VibePaw")
+        || url.starts_with("https://github.com/Arongjun/KeyPet")
+        || url.starts_with("https://arongjun.github.io/VibePaw")
+}
+
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/Arongjun/VibePaw")
-        && !url.starts_with("https://github.com/Arongjun/KeyPet")
-    {
+    if !is_allowed_external_url(&url) {
         return Err("不允许打开该链接".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -605,8 +623,11 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::process::Command::new("cmd")
             .args(["/C", "start", "", &url])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -615,7 +636,7 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_mirror_url, dmg_volume_name, ordered_prefixes_with};
+    use super::{build_mirror_url, dmg_volume_name, is_allowed_external_url, ordered_prefixes_with};
 
     #[test]
     fn dmg_volume_name_formats_version() {
@@ -647,5 +668,13 @@ mod tests {
             list.iter().filter(|p| p.as_str() == "https://ghfast.top/").count(),
             1
         );
+    }
+
+    #[test]
+    fn allowed_external_urls_cover_repo_and_workshop() {
+        assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw"));
+        assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw/releases"));
+        assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/workshop.html"));
+        assert!(!is_allowed_external_url("https://example.com/phishing"));
     }
 }
