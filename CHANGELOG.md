@@ -2,6 +2,18 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.4.1] - 2026-12-03
+
+### Improved
+- **Zero-Friction macOS Drag-to-Authorize Permission Guide** (`src-tauri/src/{input_mac.rs,lib.rs}`, `src/perm-guide.{html,js}`):
+  - Clicking **「去授权（设置 + 访达）」** now automatically opens **System Settings → Input Monitoring** AND reveals & highlights `VibePaw.app` in **Finder** (`open -R`) so non-technical users can drag VibePaw straight into the list without hunting through folders or triggering extra Automation prompts.
+  - Redesigned the side floating guide card (`352×292`, Light/Dark adaptive) with an animated visual drag diagram (`VibePaw ━━▶ 输入监控`) and explicit post-upgrade removal tip (`−` then drag back).
+- **Live `CGEventTap` Auto-Retry & Proper Bundle ID Binding** (`src-tauri/src/input_mac.rs`, `scripts/package.mjs`):
+  - Rebuilds `CGEventTap` automatically once macOS grants Input Monitoring instead of letting the tap thread exit permanently.
+  - Binds `Info.plist` (`Identifier=com.arong.vibepaw`) during macOS ad-hoc packaging for reliable TCC recognition.
+- **Plain-Language Doubao & WorkBuddy Quick-Start Prompts** (`README.md`, `README.en.md`, `docs/{index.html,demo.js}`):
+  - Simplified onboarding copy to two short jargon-free sentences tailored for **豆包** and **WorkBuddy**.
+
 ## [1.4.0] - 2026-12-03
 
 ### Added

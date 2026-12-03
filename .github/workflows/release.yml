@@ -47,7 +47,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -72,17 +72,16 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 陪你 Vibe Coding 的轻量 3D 桌面键盘宠与 AI 编程伴侣
+            VibePaw ${{ github.ref_name }} — 6+ 程序化 3D 桌面键盘宠、17 态动态鼠标指针工坊与纯本地 AI 编程伴侣
 
             本次更新亮点：
-            - **桌面双卡片系统（AI 额度 + 今日 Vibe 战况）**：全新 Apple Sonoma 玻璃质感双卡片，支持跟随系统深浅色 / 手动切换主题与 65%–100% 透明度调节、原生拖拽、智能避让与一键关闭；AI 额度卡片筛选标签支持滚轮/触控板横滑与左右箭头翻页
-            - **6 维「今日劳动成果换算」& 裂变版 Vibe 战报**：支持一键切换 6 种趣味劳动换算视角（《三体》/《小王子》/《哈利·波特》/ 早期 Linux 内核 / 估省工作日 / 咖啡算力回本 / 人机杠杆），战报弹窗支持深色极光 / 浅色霜白双主题高清海报与一键复制晒图配文
-            - **3D 角色创意工坊（零代码捏宠 & 分享裂变）**：在浏览器零代码搭建原创 3D 宠物 + 自由积木，生成炫耀海报 PNG、`.vibepaw-pet.json` 与 `#pet=vp1...` 分享短链，一键粘贴导入桌面端
-            - **Control Center v2 重塑 & 状态栏精简**：右键侧边控制中心全面升级明暗自适应磨砂面板（Hero 快捷入口 + 2 列桌面卡片磁贴 + 胶囊缩放器），系统托盘菜单精简为 4 大清爽分组
-            - **贴边躲猫猫打字优化 & 密码捂眼防穿模修复**：全 5 套 3D 宠物贴边或隐藏键盘时停止空打字，转为好奇探头倾听 + 节奏点头/歪头/立耳/摆尾；输密码捂眼手部改为头部坐标系实时锚定与外弧抬手，彻底杜绝穿模
+            - **macOS 零门槛拖拽授权引导**：点击「去授权（设置 + 访达）」同时打开「系统设置 → 输入监控」与已高亮选中 `VibePaw.app` 的访达窗口，附带动态拖拽示意图与升级覆盖防踩坑指引，并修复授权后自动重建全局键盘监听
+            - **Hello Kitty & 乌萨奇 3D 键鼠桌宠 + 17 态动态鼠标指针工坊（Cursor Studio）**：内置 6 款 3D 萌宠（迪莫 / Hello Kitty / 乌萨奇 / 帽兜娃娃 / 雪怪 / 小黑）+ 创意工坊无限自创，全员支持贴边好奇探头与零穿模密码捂眼；鼠标指针支持 macOS & Windows 一键美化、随时恢复默认与导出 `.ani`
+            - **Sonoma 明暗双桌面卡片 & 6 维劳动成果战报**：AI 额度规划 + 今日 Vibe 战况双磨砂卡片，支持跟随系统深浅色与透明度调节；战报一键切换 6 种劳动成果换算视角，直发微信 / QQ
+            - **按需懒加载与低配核显省电**：3D 角色引擎动态按需加载，显著降低启动内存与待机功耗
 
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
-            > 原 **KeyPet** 已正式更名为 **VibePaw**，旧版配置与数据保持兼容。
+            > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

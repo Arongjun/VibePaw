@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 
-[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.4.0**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.4.1**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
@@ -182,11 +182,11 @@ flowchart LR
 
 ## 📦 Download & Development
 
-| Platform | Latest Release (`v1.4.0`) | Notes |
+| Platform | Latest Release (`v1.4.1`) | Notes |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.4.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_aarch64.dmg) | Drag to Applications; grant Input Monitoring permission on first launch |
-| **macOS Intel (x64)** | [VibePaw_1.4.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_x64.dmg) | Native Intel build with built-in signed auto-updater |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.4.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_x64-setup.exe) | NSIS installer; click **More info → Run anyway** on SmartScreen |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.4.1_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_aarch64.dmg) | Drag to Applications; click Authorize to drag VibePaw into Input Monitoring |
+| **macOS Intel (x64)** | [VibePaw_1.4.1_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_x64.dmg) | Native Intel build with built-in signed auto-updater |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.4.1_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_x64-setup.exe) | NSIS installer; click **More info → Run anyway** on SmartScreen |
 | **Browser Live Playground** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | Zero-install live 3D pets (all 6 rigs), Workshop, and 1-click AI prompts |
 
 <details>

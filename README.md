@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 
-[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.4.0**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.4.1**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
@@ -182,11 +182,11 @@ flowchart LR
 
 ## 📦 下载安装与本地开发
 
-| 平台 | 最新版本（v1.4.0） | 说明 |
+| 平台 | 最新版本（v1.4.1） | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.4.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_aarch64.dmg) | 拖入 Applications，首次运行在系统设置中授予输入监控权限 |
-| **macOS Intel (x64)** | [VibePaw_1.4.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_x64.dmg) | 原生通用兼容包，支持应用内一键检查更新 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.4.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.4.0/VibePaw_1.4.0_x64-setup.exe) | 简体中文向导；SmartScreen 提示请点 **更多信息 → 仍要运行** |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.4.1_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_aarch64.dmg) | 拖入 Applications，首次运行点「去授权」按指引拖入输入监控 |
+| **macOS Intel (x64)** | [VibePaw_1.4.1_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_x64.dmg) | 原生通用兼容包，支持应用内一键检查更新 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.4.1_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.4.1/VibePaw_1.4.1_x64-setup.exe) | 简体中文向导；SmartScreen 提示请点 **更多信息 → 仍要运行** |
 | **浏览器免安装试玩** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | 无需下载即可体验全部 6 款 3D 宠物、创意工坊与 AI 提示词 |
 
 <details>
