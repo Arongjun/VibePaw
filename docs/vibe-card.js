@@ -698,39 +698,274 @@ function extractTightPetSnapshot(petCanvas) {
   return { canvas: petCanvas, sx: 0, sy: 0, sw: w, sh: h };
 }
 
-function drawFourPointSparkle(ctx, cx, cy, r, color) {
+const SKIN_CARD_THEME = {
+  dimo: {
+    edition: "NO.01 · STARLIGHT",
+    cnName: "迪莫",
+    enName: "Starlight Dimo",
+    dark: {
+      mat: "#090c14",
+      sheet: "#101521",
+      stageA: "#1a243b",
+      stageB: "#0c111d",
+      accent: "#e2b866",
+      glow: "#6ca6e8",
+      ink1: "#f5f4f0",
+      ink2: "#cfd4de",
+      ink3: "#828b9c",
+    },
+    light: {
+      mat: "#e7ebf1",
+      sheet: "#f8f9fb",
+      stageA: "#ffffff",
+      stageB: "#edf2f9",
+      accent: "#284b82",
+      glow: "#7ca8df",
+      ink1: "#181c24",
+      ink2: "#3d4656",
+      ink3: "#737d8f",
+    },
+  },
+  cat: {
+    edition: "NO.02 · KURO NOIR",
+    cnName: "小黑",
+    enName: "Classic Kuro",
+    dark: {
+      mat: "#0b0b0d",
+      sheet: "#131317",
+      stageA: "#242228",
+      stageB: "#0f0f12",
+      accent: "#dfb058",
+      glow: "#e6ba65",
+      ink1: "#f5f1e8",
+      ink2: "#d0cbc2",
+      ink3: "#87827b",
+    },
+    light: {
+      mat: "#e8e4dc",
+      sheet: "#f8f6f1",
+      stageA: "#ffffff",
+      stageB: "#f0ece3",
+      accent: "#8c5c17",
+      glow: "#d6a954",
+      ink1: "#1d1b18",
+      ink2: "#47423a",
+      ink3: "#7c756b",
+    },
+  },
+  snow: {
+    edition: "NO.03 · ALPINE FROST",
+    cnName: "雪怪",
+    enName: "Frosty Snow",
+    dark: {
+      mat: "#0a0f15",
+      sheet: "#111922",
+      stageA: "#1c2c3c",
+      stageB: "#0d141c",
+      accent: "#8cc8e6",
+      glow: "#92cde8",
+      ink1: "#f3f6f8",
+      ink2: "#cbd6df",
+      ink3: "#7d8d9b",
+    },
+    light: {
+      mat: "#e6edf2",
+      sheet: "#f7fafc",
+      stageA: "#ffffff",
+      stageB: "#ebf2f7",
+      accent: "#1f5a7a",
+      glow: "#82bddc",
+      ink1: "#172129",
+      ink2: "#3d4d59",
+      ink3: "#708290",
+    },
+  },
+  doll: {
+    edition: "NO.04 · COZY HOODIE",
+    cnName: "帽兜娃娃",
+    enName: "Hoodie Doll",
+    dark: {
+      mat: "#0c0f17",
+      sheet: "#141925",
+      stageA: "#222b40",
+      stageB: "#10141f",
+      accent: "#e89282",
+      glow: "#7ca5e0",
+      ink1: "#f6f2ed",
+      ink2: "#d2cdd6",
+      ink3: "#888796",
+    },
+    light: {
+      mat: "#ebe7e2",
+      sheet: "#f9f7f4",
+      stageA: "#ffffff",
+      stageB: "#f1ece6",
+      accent: "#a84a3d",
+      glow: "#7ea1d4",
+      ink1: "#1f1c1a",
+      ink2: "#4b4540",
+      ink3: "#7d766f",
+    },
+  },
+  usagi: {
+    edition: "NO.05 · YAHA! SERIES",
+    cnName: "乌萨奇",
+    enName: "YAHA! Usagi",
+    dark: {
+      mat: "#100c09",
+      sheet: "#191410",
+      stageA: "#2f2319",
+      stageB: "#14100c",
+      accent: "#efc563",
+      glow: "#f4cd74",
+      ink1: "#faf4ea",
+      ink2: "#dad0c3",
+      ink3: "#94887a",
+    },
+    light: {
+      mat: "#eee6d8",
+      sheet: "#fbf8f1",
+      stageA: "#ffffff",
+      stageB: "#f5ecd9",
+      accent: "#a46212",
+      glow: "#ecc25d",
+      ink1: "#231c14",
+      ink2: "#514537",
+      ink3: "#867969",
+    },
+  },
+  hellokitty: {
+    edition: "NO.06 · SANRIO CLASSIC",
+    cnName: "Hello Kitty",
+    enName: "Sanrio Classic",
+    dark: {
+      mat: "#120b0f",
+      sheet: "#1b1117",
+      stageA: "#341b27",
+      stageB: "#160d12",
+      accent: "#f0859f",
+      glow: "#f294ab",
+      ink1: "#fbf3f5",
+      ink2: "#decad0",
+      ink3: "#988189",
+    },
+    light: {
+      mat: "#f0e5e8",
+      sheet: "#fcf8f9",
+      stageA: "#ffffff",
+      stageB: "#f7eaee",
+      accent: "#b52d52",
+      glow: "#ed8fa7",
+      ink1: "#24171b",
+      ink2: "#543f46",
+      ink3: "#8a737b",
+    },
+  },
+  rilakkuma: {
+    edition: "NO.07 · HONEY CAFE",
+    cnName: "轻松熊",
+    enName: "Honey Cafe Rilakkuma",
+    dark: {
+      mat: "#0f0b08",
+      sheet: "#18120d",
+      stageA: "#312113",
+      stageB: "#130e09",
+      accent: "#e6b868",
+      glow: "#f0c878",
+      ink1: "#f9f3e9",
+      ink2: "#d8cec0",
+      ink3: "#918475",
+    },
+    light: {
+      mat: "#ede4d5",
+      sheet: "#fbf7ef",
+      stageA: "#ffffff",
+      stageB: "#f3e8d4",
+      accent: "#985a14",
+      glow: "#e6b65e",
+      ink1: "#231910",
+      ink2: "#524234",
+      ink3: "#877666",
+    },
+  },
+};
+
+const EDITORIAL_TOOL_COLORS_DARK = {
+  antigravity: "#d8b46c",
+  claude: "#d4856a",
+  codex: "#7cb59a",
+};
+
+const EDITORIAL_TOOL_COLORS_LIGHT = {
+  antigravity: "#9d6b26",
+  claude: "#b8563c",
+  codex: "#36785d",
+};
+
+let cachedGrainDark = null;
+let cachedGrainLight = null;
+
+function getPaperGrainTile(isLight) {
+  if (isLight && cachedGrainLight) return cachedGrainLight;
+  if (!isLight && cachedGrainDark) return cachedGrainDark;
+  const tile = document.createElement("canvas");
+  tile.width = 96;
+  tile.height = 96;
+  const g = tile.getContext("2d");
+  if (!g) return tile;
+  const img = g.createImageData(96, 96);
+  const d = img.data;
+  // 确定性伪随机细颗粒纸纹，消除生硬电子平滑渐变感
+  let seed = isLight ? 1337 : 7331;
+  for (let i = 0; i < d.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = (seed >>> 24) & 255;
+    if (isLight) {
+      const dark = v < 128;
+      d[i] = dark ? 40 : 255;
+      d[i + 1] = dark ? 32 : 252;
+      d[i + 2] = dark ? 24 : 246;
+      d[i + 3] = dark ? 6 : 8;
+    } else {
+      d[i] = 255;
+      d[i + 1] = 248;
+      d[i + 2] = 236;
+      d[i + 3] = v > 140 ? 7 : 0;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  if (isLight) cachedGrainLight = tile;
+  else cachedGrainDark = tile;
+  return tile;
+}
+
+function stripEmojiNoise(str) {
+  return String(str || "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function drawCornerTicks(ctx, x, y, w, h, len, color) {
   ctx.save();
-  ctx.translate(cx, cy);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(0, -r);
-  ctx.quadraticCurveTo(r * 0.14, -r * 0.14, r, 0);
-  ctx.quadraticCurveTo(r * 0.14, r * 0.14, 0, r);
-  ctx.quadraticCurveTo(-r * 0.14, r * 0.14, -r, 0);
-  ctx.quadraticCurveTo(-r * 0.14, -r * 0.14, 0, -r);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
+  // 左上
+  ctx.moveTo(x, y + len); ctx.lineTo(x, y); ctx.lineTo(x + len, y);
+  // 右上
+  ctx.moveTo(x + w - len, y); ctx.lineTo(x + w, y); ctx.lineTo(x + w, y + len);
+  // 左下
+  ctx.moveTo(x, y + h - len); ctx.lineTo(x, y + h); ctx.lineTo(x + len, y + h);
+  // 右下
+  ctx.moveTo(x + w - len, y + h); ctx.lineTo(x + w, y + h); ctx.lineTo(x + w, y + h - len);
+  ctx.stroke();
   ctx.restore();
 }
 
-const SKIN_CARD_THEME = {
-  dimo: { a: "#0d1b3d", b: "#182d5e", glow: "#38bdf8", accent: "#fbbf24", sub: "迪莫 · Starlight Dimo" },
-  doll: { a: "#111f3c", b: "#213c69", glow: "#60a5fa", accent: "#fb7185", sub: "帽兜娃娃 · Hoodie Doll" },
-  usagi: { a: "#3a2216", b: "#5d3926", glow: "#fed564", accent: "#fbcac4", sub: "乌萨奇 · YAHA! Usagi" },
-  hellokitty: { a: "#4a1224", b: "#781d38", glow: "#ff88aa", accent: "#ffd426", sub: "Hello Kitty · Sanrio Classic" },
-  rilakkuma: { a: "#3a2210", b: "#623916", glow: "#ffd829", accent: "#f5a623", sub: "轻松熊 · Honey Cafe Rilakkuma" },
-  snow: { a: "#0e1d38", b: "#1b3661", glow: "#7dd3fc", accent: "#fb923c", sub: "雪怪 · Frosty Snow" },
-  cat: { a: "#121521", b: "#222636", glow: "#fbbf24", accent: "#f59e0b", sub: "小黑 · Classic Kuro" },
-};
-
-const TOOL_COLORS = {
-  antigravity: "#38bdf8",
-  claude: "#fb923c",
-  codex: "#34d399",
-};
-
 /**
- * 在离屏 Canvas 上绘制 960x600「今日 Vibe Coding 战报」高清分享 PNG（支持深色极光 / 浅色霜白双风格）。
+ * 在离屏 Canvas 上绘制 960x600「今日 Vibe Coding 战报」高清分享 PNG（黑曜典藏 / 纸感画廊双风格）。
+ * 采用去 AI 仪表盘化的「左盲盒肖像画幅 + 右杂志瑞士细线网格」排版，配合真实微粒纸纹与角色统一色盘。
  */
 export function renderVibeCardDataUrl({
   stats,
@@ -751,7 +986,8 @@ export function renderVibeCardDataUrl({
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
   const skinId = skin?.id || "dimo";
-  const pal = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.dimo;
+  const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.dimo;
+  const pal = isLight ? theme.light : theme.dark;
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;
   const inputTokens = Number(aiUsage?.input_tokens) || 0;
@@ -775,275 +1011,148 @@ export function renderVibeCardDataUrl({
     perspectiveIndex,
   });
 
-  const T = isLight
-    ? {
-        bg0: "#f0f6ff",
-        bg1: "#e8f1fc",
-        bg2: "#f5eefb",
-        glow1: "rgba(56, 189, 248, 0.24)",
-        glow2: "rgba(251, 191, 36, 0.22)",
-        dotGrid: "rgba(15, 23, 42, 0.045)",
-        shellFill: "rgba(255, 255, 255, 0.72)",
-        shellStroke: "rgba(255, 255, 255, 0.96)",
-        stageTop: "rgba(255, 255, 255, 0.94)",
-        stageBot: "rgba(232, 241, 254, 0.86)",
-        stageStroke: "rgba(15, 23, 42, 0.09)",
-        pedGlow: hexToRgba(pal.glow, 0.28),
-        pillBg: "rgba(15, 23, 42, 0.06)",
-        pillText: "#334155",
-        plaqueBg: "rgba(2, 132, 199, 0.11)",
-        plaqueStroke: "rgba(2, 132, 199, 0.25)",
-        plaqueText: "#0369a1",
-        nameBg: "rgba(255, 255, 255, 0.88)",
-        nameStroke: "rgba(15, 23, 42, 0.09)",
-        kicker: "#0284c7",
-        text1: "#0f172a",
-        text2: "#334155",
-        text3: "#64748b",
-        badgeBg: "rgba(245, 158, 11, 0.16)",
-        badgeStroke: "rgba(217, 119, 6, 0.34)",
-        badgeText: "#b45309",
-        heroGradA: "rgba(255, 255, 255, 0.96)",
-        heroGradB: "rgba(235, 245, 255, 0.92)",
-        heroStroke: "rgba(2, 132, 199, 0.20)",
-        heroDiv: "rgba(15, 23, 42, 0.10)",
-        tokLabel: "#0369a1",
-        keyLabel: "#b45309",
-        payoffBgA: "rgba(255, 251, 235, 0.96)",
-        payoffBgB: "rgba(239, 246, 255, 0.94)",
-        payoffStroke: "rgba(217, 119, 6, 0.28)",
-        payoffTagBg: "rgba(245, 158, 11, 0.18)",
-        payoffTagText: "#b45309",
-        payoffEmph: "#0369a1",
-        payoffColBg: "rgba(255, 255, 255, 0.84)",
-        payoffColStroke: "rgba(15, 23, 42, 0.08)",
-        cardBg: "rgba(255, 255, 255, 0.84)",
-        cardStroke: "rgba(15, 23, 42, 0.09)",
-        trackBg: "rgba(15, 23, 42, 0.09)",
-        toneSky: "#0284c7",
-        toneAmber: "#d97706",
-        toneEmerald: "#059669",
-        ctaBg: "rgba(2, 132, 199, 0.12)",
-        ctaStroke: "rgba(2, 132, 199, 0.28)",
-        ctaText: "#0369a1",
-      }
-    : {
-        bg0: "#070c1a",
-        bg1: pal.a,
-        bg2: pal.b,
-        glow1: `${pal.glow}4d`,
-        glow2: `${pal.accent}36`,
-        dotGrid: "rgba(255, 255, 255, 0.04)",
-        shellFill: "rgba(10, 16, 32, 0.56)",
-        shellStroke: "rgba(255, 255, 255, 0.16)",
-        stageTop: hexToRgba(pal.a, 0.72),
-        stageBot: "rgba(8, 12, 24, 0.86)",
-        stageStroke: "rgba(255, 255, 255, 0.15)",
-        pedGlow: hexToRgba(pal.glow, 0.34),
-        pillBg: "rgba(255, 255, 255, 0.08)",
-        pillText: "#cbd5e1",
-        plaqueBg: "rgba(56, 189, 248, 0.15)",
-        plaqueStroke: "rgba(125, 211, 252, 0.30)",
-        plaqueText: "#e0f2fe",
-        nameBg: "rgba(11, 17, 34, 0.84)",
-        nameStroke: "rgba(255, 255, 255, 0.14)",
-        kicker: "#7dd3fc",
-        text1: "#ffffff",
-        text2: "#e2e8f0",
-        text3: "#94a3b8",
-        badgeBg: `${pal.accent}2e`,
-        badgeStroke: `${pal.accent}8c`,
-        badgeText: "#fde68a",
-        heroGradA: "rgba(56, 189, 248, 0.18)",
-        heroGradB: "rgba(99, 102, 241, 0.16)",
-        heroStroke: "rgba(125, 211, 252, 0.32)",
-        heroDiv: "rgba(255, 255, 255, 0.14)",
-        tokLabel: "#bae6fd",
-        keyLabel: "#fde68a",
-        payoffBgA: "rgba(245, 158, 11, 0.16)",
-        payoffBgB: "rgba(56, 189, 248, 0.13)",
-        payoffStroke: "rgba(251, 191, 36, 0.36)",
-        payoffTagBg: "rgba(245, 158, 11, 0.24)",
-        payoffTagText: "#fde68a",
-        payoffEmph: "#7dd3fc",
-        payoffColBg: "rgba(9, 14, 28, 0.56)",
-        payoffColStroke: "rgba(255, 255, 255, 0.11)",
-        cardBg: "rgba(15, 23, 42, 0.58)",
-        cardStroke: "rgba(255, 255, 255, 0.11)",
-        trackBg: "rgba(255, 255, 255, 0.09)",
-        toneSky: "#38bdf8",
-        toneAmber: "#fbbf24",
-        toneEmerald: "#34d399",
-        ctaBg: "rgba(56, 189, 248, 0.16)",
-        ctaStroke: "rgba(125, 211, 252, 0.34)",
-        ctaText: "#bae6fd",
-      };
+  const hairline = isLight ? "rgba(28, 22, 16, 0.11)" : "rgba(255, 248, 236, 0.11)";
+  const hairlineStrong = isLight ? "rgba(28, 22, 16, 0.19)" : "rgba(255, 248, 236, 0.19)";
+  const calloutFill = isLight ? hexToRgba(pal.accent, 0.065) : hexToRgba(pal.accent, 0.09);
+  const calloutStroke = isLight ? hexToRgba(pal.accent, 0.22) : hexToRgba(pal.accent, 0.26);
+  const trackBg = isLight ? "rgba(28, 22, 16, 0.08)" : "rgba(255, 248, 236, 0.09)";
+  const toolColors = isLight ? EDITORIAL_TOOL_COLORS_LIGHT : EDITORIAL_TOOL_COLORS_DARK;
 
-  // 背景氛围渐变
-  const bgGrad = c.createLinearGradient(0, 0, W, H);
-  bgGrad.addColorStop(0, T.bg0);
-  bgGrad.addColorStop(0.52, T.bg1);
-  bgGrad.addColorStop(1, T.bg2);
-  c.fillStyle = bgGrad;
+  const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif";
+  const DISPLAY = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif";
+  const MONO = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, monospace";
+
+  // 1) 外框衬底（克制哑光相框留白）
+  c.fillStyle = pal.mat;
   c.fillRect(0, 0, W, H);
 
-  const glow1 = c.createRadialGradient(205, 290, 20, 205, 290, 330);
-  glow1.addColorStop(0, T.glow1);
-  glow1.addColorStop(1, "rgba(0,0,0,0)");
-  c.fillStyle = glow1;
+  // 柔和角落氛围光（极克制，避免霓虹溢出）
+  const matAura = c.createRadialGradient(210, 290, 20, 210, 290, 420);
+  matAura.addColorStop(0, hexToRgba(pal.glow, isLight ? 0.14 : 0.16));
+  matAura.addColorStop(1, "rgba(0,0,0,0)");
+  c.fillStyle = matAura;
   c.fillRect(0, 0, W, H);
 
-  const glow2 = c.createRadialGradient(820, 110, 14, 820, 110, 320);
-  glow2.addColorStop(0, T.glow2);
-  glow2.addColorStop(1, "rgba(0,0,0,0)");
-  c.fillStyle = glow2;
-  c.fillRect(0, 0, W, H);
+  // 2) 主体收藏画册卡（一体成型单张卡纸，告别多层套娃）
+  const sx = 18;
+  const sy = 18;
+  const sw = W - 36;
+  const sh = H - 36;
+  const splitX = 376;
 
-  c.fillStyle = T.dotGrid;
-  for (let gx = 24; gx < W; gx += 26) {
-    for (let gy = 24; gy < H; gy += 26) {
-      c.fillRect(gx, gy, 1.5, 1.5);
-    }
-  }
-
-  // 外层玻璃画框
-  drawRoundedRect(c, 20, 20, W - 40, H - 40, 28);
-  c.fillStyle = T.shellFill;
+  c.save();
+  drawRoundedRect(c, sx, sy, sw, sh, 20);
+  c.shadowColor = isLight ? "rgba(24, 18, 12, 0.10)" : "rgba(0, 0, 0, 0.45)";
+  c.shadowBlur = 24;
+  c.shadowOffsetY = 8;
+  c.fillStyle = pal.sheet;
   c.fill();
-  c.lineWidth = 1.2;
-  c.strokeStyle = T.shellStroke;
-  c.stroke();
+  c.restore();
 
-  // ========== 左侧：3D 桌宠收藏展示台 ==========
-  const px = 38;
-  const py = 38;
-  const pw = 340;
-  const ph = 524;
-  drawRoundedRect(c, px, py, pw, ph, 22);
-  const stageBg = c.createLinearGradient(px, py, px, py + ph);
-  stageBg.addColorStop(0, T.stageTop);
-  stageBg.addColorStop(1, T.stageBot);
+  c.save();
+  drawRoundedRect(c, sx, sy, sw, sh, 20);
+  c.clip();
+
+  // ========== 左侧：盲盒手办肖像画幅（无内框套娃，与右栏以细线书脊相连） ==========
+  const leftW = splitX - sx;
+  const stageBg = c.createLinearGradient(sx, sy, sx, sy + sh);
+  stageBg.addColorStop(0, pal.stageA);
+  stageBg.addColorStop(0.68, pal.stageB);
+  stageBg.addColorStop(1, pal.sheet);
   c.fillStyle = stageBg;
-  c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.stageStroke;
-  c.stroke();
+  c.fillRect(sx, sy, leftW, sh);
 
-  // 舞台顶部角标
+  // 顶部栏：极简版次 + 出版日期
   c.textBaseline = "middle";
-  drawRoundedRect(c, px + 16, py + 16, 146, 26, 13);
-  c.fillStyle = T.pillBg;
-  c.fill();
   c.textAlign = "left";
-  c.font = "700 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.pillText;
-  c.fillText("🐾 VibePaw 3D 键鼠宠", px + 26, py + 29);
+  c.font = `650 10.5px ${MONO}`;
+  c.fillStyle = pal.ink3;
+  c.fillText("VIBEPAW · 3D", sx + 26, sy + 28);
 
   c.textAlign = "right";
-  c.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-  c.fillStyle = T.text3;
-  c.fillText(stats?.date || todayKey(), px + pw - 18, py + 29);
+  c.font = `500 10.5px ${MONO}`;
+  c.fillStyle = pal.ink3;
+  const dateDot = String(stats?.date || todayKey()).replace(/-/g, ".");
+  c.fillText(dateDot, splitX - 24, sy + 28);
 
-  // 精致手办陈列橱窗（内嵌柔光景深 + 圆弧光环 + 桌面落影 + 自动紧裁居中放大）
-  const ax = px + 16;
-  const ay = py + 52;
-  const aw = pw - 32;
-  const ah = ph - 166;
-  const acx = ax + aw * 0.5;
+  // 顶部细分割线
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(sx + 24, sy + 46);
+  c.lineTo(splitX - 24, sy + 46);
+  c.stroke();
+
+  // 中央肖像展台区（y = sy+52 .. sy+sh-104）
+  const portTop = sy + 52;
+  const portBot = sy + sh - 102;
+  const portH = portBot - portTop;
+  const acx = sx + leftW * 0.5;
 
   const snapPet = extractTightPetSnapshot(petCanvas);
   let petRect = null;
   if (snapPet && snapPet.sw > 0 && snapPet.sh > 0) {
-    const maxPetW = aw - 20;
-    const maxPetH = ah - 40;
+    const maxPetW = leftW - 52;
+    const maxPetH = portH - 42;
     const scale = Math.min(maxPetW / snapPet.sw, maxPetH / snapPet.sh);
     const dw = snapPet.sw * scale;
     const dh = snapPet.sh * scale;
     const dx = acx - dw * 0.5;
-    // 视觉重心偏稳（居中略沉），底部为桌面台面留出自然纵深
-    const dy = Math.max(ay + 18, Math.min(ay + ah - 36 - dh, ay + (ah - 24 - dh) * 0.54));
+    const dy = Math.max(portTop + 16, Math.min(portBot - 28 - dh, portTop + (portH - 18 - dh) * 0.53));
     petRect = { dx, dy, dw, dh };
   }
-  // 桌面地平线精准贴合键盘后沿，让键鼠与角色真正「坐」在陈列台上，不悬空
   const deskY = petRect
-    ? Math.max(ay + ah - 110, Math.min(ay + ah - 44, Math.round(petRect.dy + petRect.dh - 26)))
-    : ay + ah - 58;
+    ? Math.max(portBot - 108, Math.min(portBot - 36, Math.round(petRect.dy + petRect.dh - 26)))
+    : portBot - 56;
+  const haloCy = petRect ? petRect.dy + petRect.dh * 0.42 : portTop + portH * 0.44;
 
-  c.save();
-  drawRoundedRect(c, ax, ay, aw, ah, 18);
-  c.clip();
-
-  // 橱窗内部柔光渐变壁纸（告别发灰底色）
-  const alcoveBg = c.createLinearGradient(ax, ay, ax, ay + ah);
-  if (isLight) {
-    alcoveBg.addColorStop(0, "#ffffff");
-    alcoveBg.addColorStop(0.55, hexToRgba(pal.glow, 0.10));
-    alcoveBg.addColorStop(1, hexToRgba(pal.accent, 0.14));
-  } else {
-    alcoveBg.addColorStop(0, hexToRgba(pal.b, 0.62));
-    alcoveBg.addColorStop(0.54, hexToRgba(pal.a, 0.90));
-    alcoveBg.addColorStop(1, "#090e1c");
-  }
-  c.fillStyle = alcoveBg;
-  c.fillRect(ax, ay, aw, ah);
-
-  // 主视觉聚光氛围光晕（正对角色中心，柔和立体）
-  const haloCy = petRect ? petRect.dy + petRect.dh * 0.42 : ay + ah * 0.43;
-  const spotGrad = c.createRadialGradient(acx, haloCy, 12, acx, haloCy, 178);
-  spotGrad.addColorStop(0, hexToRgba(pal.glow, isLight ? 0.24 : 0.34));
-  spotGrad.addColorStop(0.55, hexToRgba(pal.accent, isLight ? 0.10 : 0.14));
+  // 单一克制棚拍柔光 + 极细画廊定焦圆环
+  const spotGrad = c.createRadialGradient(acx, haloCy, 8, acx, haloCy, 172);
+  spotGrad.addColorStop(0, hexToRgba(pal.glow, isLight ? 0.22 : 0.26));
+  spotGrad.addColorStop(0.55, hexToRgba(pal.accent, isLight ? 0.08 : 0.09));
   spotGrad.addColorStop(1, "rgba(0,0,0,0)");
   c.fillStyle = spotGrad;
-  c.fillRect(ax, ay, aw, ah);
+  c.fillRect(sx, portTop, leftW, portH);
 
-  // 精致盲盒光环纹饰（克制低透明）
-  c.lineWidth = 1;
-  c.strokeStyle = isLight ? hexToRgba(pal.accent, 0.18) : hexToRgba(pal.glow, 0.16);
+  c.strokeStyle = hexToRgba(pal.accent, isLight ? 0.20 : 0.18);
+  c.lineWidth = 0.85;
   c.beginPath();
-  c.arc(acx, haloCy, 94, 0, Math.PI * 2);
-  c.stroke();
-  c.strokeStyle = isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(255, 255, 255, 0.07)";
-  c.beginPath();
-  c.arc(acx, haloCy, 128, 0, Math.PI * 2);
+  c.arc(acx, haloCy, 114, 0, Math.PI * 2);
   c.stroke();
 
-  // 轻盈四角星芒点缀
-  const spColor = isLight ? hexToRgba(pal.accent, 0.55) : hexToRgba(pal.glow, 0.58);
-  drawFourPointSparkle(c, ax + 34, ay + 40, 6.2, spColor);
-  drawFourPointSparkle(c, ax + aw - 36, ay + 52, 5.0, isLight ? hexToRgba(pal.glow, 0.72) : "rgba(255,255,255,0.46)");
-  drawFourPointSparkle(c, ax + aw - 52, ay + 26, 3.2, spColor);
+  // 画廊内框极简定位十字角标
+  drawCornerTicks(c, sx + 24, portTop + 8, leftW - 48, portH - 16, 7, hairlineStrong);
 
-  // 底部同色系磨砂桌面陈列台 + 高光棱线（色温与背景统一，不泛灰）
-  const shelfGrad = c.createLinearGradient(ax, deskY, ax, ay + ah);
+  // 同色系桌面台面 + 极细反光地平线
+  const shelfGrad = c.createLinearGradient(sx, deskY, sx, portBot);
   if (isLight) {
-    shelfGrad.addColorStop(0, "rgba(255, 255, 255, 0.90)");
-    shelfGrad.addColorStop(1, hexToRgba(pal.accent, 0.12));
+    shelfGrad.addColorStop(0, hexToRgba(pal.accent, 0.055));
+    shelfGrad.addColorStop(1, hexToRgba(pal.accent, 0.015));
   } else {
-    shelfGrad.addColorStop(0, hexToRgba(pal.b, 0.44));
-    shelfGrad.addColorStop(0.45, hexToRgba(pal.a, 0.76));
-    shelfGrad.addColorStop(1, "rgba(7, 10, 20, 0.88)");
+    shelfGrad.addColorStop(0, hexToRgba(pal.stageA, 0.55));
+    shelfGrad.addColorStop(1, "rgba(0, 0, 0, 0.25)");
   }
   c.fillStyle = shelfGrad;
-  c.fillRect(ax, deskY, aw, ay + ah - deskY);
+  c.fillRect(sx, deskY, leftW, portBot - deskY);
 
-  const edgeGrad = c.createLinearGradient(ax + 12, deskY, ax + aw - 12, deskY);
+  const edgeGrad = c.createLinearGradient(sx + 24, deskY, splitX - 24, deskY);
   edgeGrad.addColorStop(0, "rgba(255,255,255,0)");
-  edgeGrad.addColorStop(0.5, isLight ? hexToRgba(pal.accent, 0.45) : hexToRgba(pal.glow, 0.50));
+  edgeGrad.addColorStop(0.5, hexToRgba(pal.accent, isLight ? 0.34 : 0.38));
   edgeGrad.addColorStop(1, "rgba(255,255,255,0)");
   c.fillStyle = edgeGrad;
-  c.fillRect(ax + 12, deskY, aw - 24, 1.5);
+  c.fillRect(sx + 24, deskY, leftW - 48, 1);
 
   if (snapPet && petRect) {
     const { dx, dy, dw, dh } = petRect;
-    // 真实椭圆接触落影（紧贴键盘底部投影在桌面陈列台上）
-    const shadowW = Math.min(aw * 0.86, Math.max(136, dw * 0.86));
-    const shadowCy = Math.min(ay + ah - 14, dy + dh - 4);
+    // 紧贴键鼠底部的自然椭圆落影
+    const shadowW = Math.min(leftW - 56, Math.max(144, dw * 0.86));
+    const shadowCy = Math.min(portBot - 12, dy + dh - 4);
     c.save();
     c.translate(acx, shadowCy);
-    c.scale(1, 0.2);
+    c.scale(1, 0.19);
     const shGrad = c.createRadialGradient(0, 0, 8, 0, 0, shadowW * 0.5);
-    shGrad.addColorStop(0, isLight ? "rgba(15, 23, 42, 0.24)" : "rgba(0, 0, 0, 0.66)");
-    shGrad.addColorStop(0.62, isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(0, 0, 0, 0.22)");
+    shGrad.addColorStop(0, isLight ? "rgba(24, 18, 12, 0.22)" : "rgba(0, 0, 0, 0.65)");
+    shGrad.addColorStop(0.62, isLight ? "rgba(24, 18, 12, 0.07)" : "rgba(0, 0, 0, 0.20)");
     shGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
     c.fillStyle = shGrad;
     c.beginPath();
@@ -1053,333 +1162,353 @@ export function renderVibeCardDataUrl({
 
     try {
       c.save();
-      c.shadowColor = isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(0, 0, 0, 0.44)";
-      c.shadowBlur = 16;
-      c.shadowOffsetY = 6;
-      c.drawImage(
-        snapPet.canvas,
-        snapPet.sx,
-        snapPet.sy,
-        snapPet.sw,
-        snapPet.sh,
-        dx,
-        dy,
-        dw,
-        dh,
-      );
+      c.shadowColor = isLight ? "rgba(24, 18, 12, 0.12)" : "rgba(0, 0, 0, 0.42)";
+      c.shadowBlur = 14;
+      c.shadowOffsetY = 5;
+      c.drawImage(snapPet.canvas, snapPet.sx, snapPet.sy, snapPet.sw, snapPet.sh, dx, dy, dw, dh);
       c.restore();
     } catch {}
   }
+
+  // 底部画廊铭牌区（去除突兀蓝条，回归出版物收藏铭牌）
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(sx + 24, portBot);
+  c.lineTo(splitX - 24, portBot);
+  c.stroke();
+
+  const plaqueClean = stripEmojiNoise(ach.stagePlaque);
+  c.textAlign = "left";
+  c.font = `700 18px ${DISPLAY}`;
+  c.fillStyle = pal.ink1;
+  c.fillText(theme.cnName, sx + 26, portBot + 28);
+
+  c.textAlign = "right";
+  c.font = `500 10.5px ${MONO}`;
+  c.fillStyle = pal.accent;
+  c.fillText(themeName ? themeName : theme.edition, splitX - 24, portBot + 29, 175);
+
+  c.textAlign = "left";
+  c.font = `500 11px ${SANS}`;
+  c.fillStyle = pal.ink3;
+  c.fillText(theme.enName, sx + 26, portBot + 51, leftW - 110);
+
+  c.textAlign = "right";
+  c.font = `500 11px ${SANS}`;
+  c.fillStyle = pal.ink3;
+  c.fillText(`摸头 ${stats?.pets || 0} 次`, splitX - 24, portBot + 51);
+
+  // 铭牌底部极简杠杆/亮点注脚
+  c.strokeStyle = hairline;
+  c.beginPath();
+  c.moveTo(sx + 24, portBot + 67);
+  c.lineTo(splitX - 24, portBot + 67);
+  c.stroke();
+  c.textAlign = "left";
+  c.font = `550 11px ${SANS}`;
+  c.fillStyle = pal.ink2;
+  c.fillText(plaqueClean, sx + 26, portBot + 84, leftW - 52);
+
+  // 书脊中线（左右两栏唯一分界线）
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(splitX, sy + 18);
+  c.lineTo(splitX, sy + sh - 18);
+  c.stroke();
+
+  // ========== 右侧：瑞士网格杂志战报区（零嵌套盒、纯排版层级） ==========
+  const rx = splitX + 34;
+  const rw = sx + sw - 30 - rx; // ~502px
+
+  // 1) 刊头 Masthead
+  const headY = sy + 28;
+  c.textAlign = "left";
+  c.font = `650 10.5px ${MONO}`;
+  c.fillStyle = pal.accent;
+  c.fillText("VIBE CODING · DAILY ARCHIVE", rx, headY);
+
+  c.font = `800 26px ${DISPLAY}`;
+  c.fillStyle = pal.ink1;
+  c.fillText("今日桌面编码战报", rx, headY + 32);
+
+  // 右上角印章式段位铭牌（去 Emoji、克制线框 + 几何菱形）
+  const badgeClean = stripEmojiNoise(ach.badge) || "桌面拍档";
+  c.font = `650 11.5px ${SANS}`;
+  const badgeTextW = c.measureText(badgeClean).width;
+  const badgeW = Math.max(96, badgeTextW + 34);
+  const badgeX = rx + rw - badgeW;
+  const badgeY = headY + 12;
+  drawRoundedRect(c, badgeX, badgeY, badgeW, 28, 7);
+  c.fillStyle = calloutFill;
+  c.fill();
+  c.lineWidth = 0.9;
+  c.strokeStyle = calloutStroke;
+  c.stroke();
+
+  // 极简几何菱形印记
+  c.save();
+  c.translate(badgeX + 13, badgeY + 14);
+  c.rotate(Math.PI / 4);
+  c.fillStyle = pal.accent;
+  c.fillRect(-3, -3, 6, 6);
   c.restore();
 
-  // 橱窗细腻外描边
-  drawRoundedRect(c, ax, ay, aw, ah, 18);
-  c.lineWidth = 1;
-  c.strokeStyle = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.13)";
-  c.stroke();
-
-  // 左侧底部：人机杠杆/互动高光条 + 角色铭牌
-  drawRoundedRect(c, px + 16, py + ph - 104, pw - 32, 34, 11);
-  c.fillStyle = T.plaqueBg;
-  c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.plaqueStroke;
-  c.stroke();
-  c.textAlign = "center";
-  c.font = "650 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.plaqueText;
-  c.fillText(ach.stagePlaque, px + pw / 2, py + ph - 87, pw - 48);
-
-  drawRoundedRect(c, px + 16, py + ph - 60, pw - 32, 42, 13);
-  c.fillStyle = T.nameBg;
-  c.fill();
-  c.strokeStyle = T.nameStroke;
-  c.stroke();
   c.textAlign = "left";
-  c.font = "650 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text1;
-  c.fillText(pal.sub, px + 28, py + ph - 39);
-  if (themeName) {
-    c.textAlign = "right";
-    c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.kicker;
-    c.fillText(`🎨 ${themeName}`, px + pw - 28, py + ph - 39);
-  } else {
-    c.textAlign = "right";
-    c.font = "600 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.text3;
-    c.fillText(`摸头 ${stats?.pets || 0} 次`, px + pw - 28, py + ph - 39);
-  }
+  c.fillStyle = pal.ink1;
+  c.fillText(badgeClean, badgeX + 23, badgeY + 14.5);
 
-  // ========== 右侧：核心战绩 + 重点突出「今日劳动成果换算」 ==========
-  const rx = 402;
-  const ry = 42;
-  const rw = 520;
+  const rule1Y = sy + 94;
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(rx, rule1Y);
+  c.lineTo(rx + rw, rule1Y);
+  c.stroke();
+
+  // 2) 核心双数字雕塑区（去渐变盒，纯字体体量与呼吸感）
+  const numTop = rule1Y + 24;
+  const numSplitX = rx + 298;
 
   c.textAlign = "left";
-  c.font = "700 11px -apple-system, BlinkMacSystemFont, sans-serif";
-  c.fillStyle = T.kicker;
-  c.fillText("VIBE CODING DAILY REPORT", rx, ry + 11);
+  c.font = `600 11px ${SANS}`;
+  c.fillStyle = pal.ink3;
+  c.fillText("今日 AI 实测吞吐 · TOKEN", rx, numTop);
 
-  c.font = "800 25px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text1;
-  c.fillText("今日桌面编码战报", rx, ry + 40);
+  c.font = `800 48px ${DISPLAY}`;
+  c.fillStyle = totalTokens > 0 ? pal.ink1 : pal.ink3;
+  c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx, numTop + 44, 284);
 
-  // 荣耀段位徽章
-  c.font = "700 12.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  const badgeW = Math.max(122, c.measureText(ach.badge).width + 28);
-  drawRoundedRect(c, rx + rw - badgeW, ry + 12, badgeW, 32, 16);
-  c.fillStyle = T.badgeBg;
-  c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.badgeStroke;
-  c.stroke();
-  c.fillStyle = T.badgeText;
-  c.textAlign = "center";
-  c.fillText(ach.badge, rx + rw - badgeW / 2, ry + 28);
-
-  // 1) 双主指标卡：今日消耗 Token + 今日亲手敲键
-  const heroY = ry + 66;
-  const heroH = 122;
-  drawRoundedRect(c, rx, heroY, rw, heroH, 18);
-  const heroGrad = c.createLinearGradient(rx, heroY, rx + rw, heroY + heroH);
-  heroGrad.addColorStop(0, T.heroGradA);
-  heroGrad.addColorStop(1, T.heroGradB);
-  c.fillStyle = heroGrad;
-  c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.heroStroke;
-  c.stroke();
-
-  c.textAlign = "left";
-  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.tokLabel;
-  c.fillText("今日 AI 消耗 Token（纯本地实测）", rx + 20, heroY + 24);
-
-  const tokGrad = c.createLinearGradient(rx + 20, heroY + 46, rx + 220, heroY + 86);
-  tokGrad.addColorStop(0, isLight ? "#0284c7" : "#38bdf8");
-  tokGrad.addColorStop(1, isLight ? "#6366f1" : "#818cf8");
-  c.font = "850 42px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
-  c.fillStyle = totalTokens > 0 ? tokGrad : T.text3;
-  c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx + 20, heroY + 67);
-
-  c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text3;
+  c.font = `500 11.5px ${SANS}`;
+  c.fillStyle = pal.ink3;
   c.fillText(
     totalTokens > 0
-      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)} (${ach.cacheHitPct}% 复用)`
+      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}（${ach.cacheHitPct}% 复用）`
       : "使用 Claude / Codex / Antigravity 自动统计",
-    rx + 20,
-    heroY + 102,
-    246,
+    rx,
+    numTop + 82,
+    284,
   );
 
-  // 中间分割线
-  c.strokeStyle = T.heroDiv;
+  // 竖直细线分隔
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
   c.beginPath();
-  c.moveTo(rx + 278, heroY + 20);
-  c.lineTo(rx + 278, heroY + heroH - 20);
+  c.moveTo(numSplitX, numTop - 4);
+  c.lineTo(numSplitX, numTop + 90);
   c.stroke();
 
-  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.keyLabel;
-  c.fillText("今日亲手敲击按键", rx + 298, heroY + 24);
+  const keyX = numSplitX + 24;
+  c.font = `600 11px ${SANS}`;
+  c.fillStyle = pal.ink3;
+  c.fillText("亲手敲击按键", keyX, numTop);
 
-  c.font = "850 40px -apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif";
-  c.fillStyle = T.text1;
-  c.fillText(keys.toLocaleString(), rx + 298, heroY + 67, 200);
+  c.font = `800 48px ${DISPLAY}`;
+  c.fillStyle = pal.accent;
+  c.fillText(keys.toLocaleString(), keyX, numTop + 44, rx + rw - keyX);
 
-  c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text3;
-  c.fillText(`巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮 AI 协同`, rx + 298, heroY + 102, 206);
+  c.font = `500 11.5px ${SANS}`;
+  c.fillStyle = pal.ink3;
+  c.fillText(`巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`, keyX, numTop + 82, rx + rw - keyX);
 
-  // 2) ★ 核心主角：今日辛勤劳动 · 成果换算卡片
-  const payY = heroY + heroH + 14;
-  const payH = 166;
-  drawRoundedRect(c, rx, payY, rw, payH, 18);
-  const payGrad = c.createLinearGradient(rx, payY, rx + rw, payY + payH);
-  payGrad.addColorStop(0, T.payoffBgA);
-  payGrad.addColorStop(1, T.payoffBgB);
-  c.fillStyle = payGrad;
-  c.fill();
-  c.lineWidth = 1.2;
-  c.strokeStyle = T.payoffStroke;
+  const rule2Y = numTop + 106;
+  c.strokeStyle = hairline;
+  c.beginPath();
+  c.moveTo(rx, rule2Y);
+  c.lineTo(rx + rw, rule2Y);
   c.stroke();
 
-  // 左侧高光竖条
-  drawRoundedRect(c, rx + 1, payY + 14, 4, payH - 28, 2);
-  const stripeGrad = c.createLinearGradient(rx, payY + 14, rx, payY + payH - 14);
-  stripeGrad.addColorStop(0, "#fbbf24");
-  stripeGrad.addColorStop(1, "#38bdf8");
-  c.fillStyle = stripeGrad;
+  // 3) 杂志金句条 + 开放式三栏数据（去发光竖条、去三套娃盒子、去彩点）
+  const quoteY = rule2Y + 18;
+  const quoteH = 44;
+  drawRoundedRect(c, rx, quoteY, rw, quoteH, 10);
+  c.fillStyle = calloutFill;
   c.fill();
+  c.lineWidth = 0.75;
+  c.strokeStyle = calloutStroke;
+  c.stroke();
 
-  // 顶行：动态标签徽标 + 吸睛主换算金句
-  const payTagTxt = `🏆 ${ach.primary.tag || "今日劳动成果"}`;
-  c.font = "700 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  const payTagW = Math.max(92, c.measureText(payTagTxt).width + 20);
-  drawRoundedRect(c, rx + 18, payY + 15, payTagW, 24, 8);
-  c.fillStyle = T.payoffTagBg;
+  const payTagTxt = stripEmojiNoise(ach.primary.tag || "今日成果");
+  c.font = `700 10.5px ${SANS}`;
+  const payTagW = Math.max(66, c.measureText(payTagTxt).width + 18);
+  drawRoundedRect(c, rx + 12, quoteY + 11, payTagW, 22, 5);
+  c.fillStyle = isLight ? hexToRgba(pal.accent, 0.14) : hexToRgba(pal.accent, 0.20);
   c.fill();
   c.textAlign = "center";
-  c.fillStyle = T.payoffTagText;
-  c.fillText(payTagTxt, rx + 18 + payTagW / 2, payY + 27);
+  c.fillStyle = pal.accent;
+  c.fillText(payTagTxt, rx + 12 + payTagW / 2, quoteY + 22.5);
 
-  // 分段高亮主标语（普通文字 + 加亮核心换算值）
+  // 金句分段渲染（强调词使用角色主色 + 细腻底划线，克制高级）
   c.textAlign = "left";
-  const hx = rx + 26 + payTagW;
-  const hy = payY + 27;
-  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const hx = rx + 22 + payTagW;
+  const hy = quoteY + 22.5;
+  c.font = `600 14.5px ${SANS}`;
   const pW = c.measureText(ach.primary.prefix).width;
-  c.font = "800 16.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.font = `750 15.5px ${SANS}`;
   const eW = c.measureText(ach.primary.emphasis).width;
-  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  c.font = `600 14.5px ${SANS}`;
   const sW = ach.primary.suffix ? c.measureText(ach.primary.suffix).width : 0;
-  const maxHeadW = rw - (hx - rx) - 16;
+  const maxHeadW = rw - (hx - rx) - 14;
   const headScale = pW + eW + sW > maxHeadW ? maxHeadW / (pW + eW + sW) : 1;
 
   c.save();
   c.translate(hx, hy);
   c.scale(headScale, headScale);
-  c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text2;
+  c.font = `600 14.5px ${SANS}`;
+  c.fillStyle = pal.ink2;
   c.fillText(ach.primary.prefix, 0, 0);
-  c.font = "800 16.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.payoffEmph;
+
+  // 强调词下方细腻书摘荧光底线
+  c.fillStyle = hexToRgba(pal.accent, isLight ? 0.20 : 0.22);
+  c.fillRect(pW - 1, 6, eW + 2, 3);
+
+  c.font = `750 15.5px ${SANS}`;
+  c.fillStyle = pal.ink1;
   c.fillText(ach.primary.emphasis, pW, 0);
   if (ach.primary.suffix) {
-    c.font = "650 15px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.text2;
+    c.font = `600 14.5px ${SANS}`;
+    c.fillStyle = pal.ink2;
     c.fillText(ach.primary.suffix, pW + eW, 0);
   }
   c.restore();
 
-  // 3 列具象劳动成果子卡
-  const colGap = 10;
-  const colW = (rw - 36 - colGap * 2) / 3;
-  const colH = 98;
-  const colY = payY + 52;
-  const toneColors = { sky: T.toneSky, amber: T.toneAmber, emerald: T.toneEmerald };
-
+  // 三列开放式排版指标（仅用 2 条细竖线分隔，零套娃盒、零彩点）
+  const colY = quoteY + quoteH + 22;
+  const colW = rw / 3;
   ach.cards.forEach((item, idx) => {
-    const cx = rx + 18 + idx * (colW + colGap);
-    drawRoundedRect(c, cx, colY, colW, colH, 13);
-    c.fillStyle = T.payoffColBg;
-    c.fill();
-    c.lineWidth = 1;
-    c.strokeStyle = T.payoffColStroke;
-    c.stroke();
-
-    const dotColor = toneColors[item.tone] || T.toneSky;
-    c.beginPath();
-    c.arc(cx + 14, colY + 20, 3.8, 0, Math.PI * 2);
-    c.fillStyle = dotColor;
-    c.fill();
-
+    const cx = rx + idx * colW;
+    const padL = idx === 0 ? 2 : 16;
+    if (idx > 0) {
+      c.strokeStyle = hairline;
+      c.lineWidth = 0.75;
+      c.beginPath();
+      c.moveTo(cx, colY - 2);
+      c.lineTo(cx, colY + 66);
+      c.stroke();
+    }
     c.textAlign = "left";
-    c.font = "600 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.text3;
-    c.fillText(item.label, cx + 23, colY + 20, colW - 30);
+    c.font = `550 11px ${SANS}`;
+    c.fillStyle = pal.ink3;
+    c.fillText(item.label, cx + padL, colY + 6, colW - padL - 8);
 
-    c.font = "850 23px -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif";
-    c.fillStyle = dotColor;
-    c.fillText(item.value, cx + 13, colY + 54, colW - 22);
+    c.font = `800 24px ${DISPLAY}`;
+    c.fillStyle = idx === 0 ? pal.ink1 : idx === 1 ? pal.accent : pal.ink1;
+    c.fillText(item.value, cx + padL, colY + 36, colW - padL - 8);
 
-    c.font = "550 10.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.text3;
-    c.fillText(item.sub, cx + 13, colY + 80, colW - 22);
+    c.font = `500 10.5px ${SANS}`;
+    c.fillStyle = pal.ink3;
+    c.fillText(item.sub, cx + padL, colY + 60, colW - padL - 8);
   });
 
-  // 3) AI 战力分布条
-  const barY = payY + payH + 14;
-  const barH = 84;
-  drawRoundedRect(c, rx, barY, rw, barH, 16);
-  c.fillStyle = T.cardBg;
-  c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.cardStroke;
+  const rule3Y = colY + 84;
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(rx, rule3Y);
+  c.lineTo(rx + rw, rule3Y);
   c.stroke();
 
+  // 4) 极简 AI 引擎分布条（无多余圆角盒子，配色与卡片浑然一体）
+  const barTop = rule3Y + 20;
   c.textAlign = "left";
-  c.font = "650 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text2;
-  c.fillText("AI 战力分布", rx + 18, barY + 22);
+  c.font = `600 11.5px ${SANS}`;
+  c.fillStyle = pal.ink2;
+  c.fillText("AI 引擎分布", rx, barTop);
 
   c.textAlign = "right";
-  c.font = "550 11px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text3;
+  c.font = `500 11px ${SANS}`;
+  c.fillStyle = pal.ink3;
   c.fillText(
-    tools.length ? `主力引擎：${topToolName} · 100% 本地统计` : "本地自动探测 9+ AI 助手 · 零上传隐私保护",
-    rx + rw - 18,
-    barY + 22,
+    tools.length ? `主力 ${topToolName} · 100% 本地统计` : "自动探测 9+ 本机 AI 助手 · 零上传",
+    rx + rw,
+    barTop,
   );
 
-  const trackX = rx + 18;
-  const trackY = barY + 38;
-  const trackW = rw - 36;
-  const trackH = 11;
-  drawRoundedRect(c, trackX, trackY, trackW, trackH, 5.5);
-  c.fillStyle = T.trackBg;
+  const trackY = barTop + 16;
+  const trackH = 7;
+  drawRoundedRect(c, rx, trackY, rw, trackH, 3.5);
+  c.fillStyle = trackBg;
   c.fill();
 
   if (tools.length && totalTokens > 0) {
     c.save();
-    drawRoundedRect(c, trackX, trackY, trackW, trackH, 5.5);
+    drawRoundedRect(c, rx, trackY, rw, trackH, 3.5);
     c.clip();
-    let curX = trackX;
+    let curX = rx;
+    const paletteFallback = [pal.accent, pal.glow, pal.ink3];
     tools.slice(0, 3).forEach((tool, idx) => {
-      const segW = Math.max(8, (tool.total_tokens / totalTokens) * trackW);
-      const base = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
-      const sg = c.createLinearGradient(curX, trackY, curX + segW, trackY);
-      sg.addColorStop(0, base);
-      sg.addColorStop(1, isLight ? base : `${base}cc`);
-      c.fillStyle = sg;
+      const segW = Math.max(8, (tool.total_tokens / totalTokens) * rw);
+      c.fillStyle = toolColors[tool.id] || paletteFallback[idx % paletteFallback.length];
       c.fillRect(curX, trackY, segW, trackH);
       curX += segW + 2;
     });
     c.restore();
 
     c.textAlign = "left";
-    let lx = trackX;
+    let lx = rx;
+    const paletteLegendFallback = [pal.accent, pal.glow, pal.ink3];
     tools.slice(0, 3).forEach((tool, idx) => {
-      const col = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
-      c.beginPath();
-      c.arc(lx + 4, barY + 66, 4, 0, Math.PI * 2);
+      const col = toolColors[tool.id] || paletteLegendFallback[idx % paletteLegendFallback.length];
+      drawRoundedRect(c, lx, barTop + 37, 7, 7, 2);
       c.fillStyle = col;
       c.fill();
-      c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-      c.fillStyle = T.text2;
+      c.font = `550 11px ${SANS}`;
+      c.fillStyle = pal.ink2;
       const pct = Math.max(1, Math.round((tool.total_tokens / totalTokens) * 100));
       const label = `${tool.name} ${formatTokens(tool.total_tokens)} (${pct}%)`;
-      c.fillText(label, lx + 13, barY + 66);
-      lx += Math.min(185, c.measureText(label).width + 26);
+      c.fillText(label, lx + 12, barTop + 41);
+      lx += Math.min(182, c.measureText(label).width + 26);
     });
   } else {
     c.textAlign = "left";
-    c.font = "550 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    c.fillStyle = T.text3;
-    c.fillText("暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示", trackX, barY + 66);
+    c.font = `500 11px ${SANS}`;
+    c.fillStyle = pal.ink3;
+    c.fillText("暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示", rx, barTop + 41);
   }
 
-  // 4) 底部传播引导水印栏
-  const footY = barY + barH + 28;
-  c.textAlign = "left";
-  c.font = "600 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  c.fillStyle = T.text3;
-  c.fillText(`VibePaw v${appVersion} · 纯本地零上传 · 开源`, rx, footY);
+  // 5) 底部出版物版权页脚（极简精炼）
+  const footRuleY = sy + sh - 52;
+  c.strokeStyle = hairline;
+  c.lineWidth = 0.75;
+  c.beginPath();
+  c.moveTo(rx, footRuleY);
+  c.lineTo(rx + rw, footRuleY);
+  c.stroke();
 
-  const ctaTxt = "✨ GitHub · Arongjun/VibePaw";
-  c.font = "650 11.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', ui-monospace, monospace";
+  const footY = sy + sh - 26;
+  c.textAlign = "left";
+  c.font = `500 10.5px ${MONO}`;
+  c.fillStyle = pal.ink3;
+  c.fillText(`VIBEPAW v${appVersion} · LOCAL ONLY · GPL-3.0`, rx, footY);
+
+  const ctaTxt = "GitHub · Arongjun/VibePaw ↗";
+  c.font = `600 11px ${MONO}`;
   const ctaW = c.measureText(ctaTxt).width + 22;
-  drawRoundedRect(c, rx + rw - ctaW, footY - 14, ctaW, 28, 14);
-  c.fillStyle = T.ctaBg;
+  drawRoundedRect(c, rx + rw - ctaW, footY - 12, ctaW, 24, 6);
+  c.fillStyle = calloutFill;
   c.fill();
-  c.lineWidth = 1;
-  c.strokeStyle = T.ctaStroke;
+  c.lineWidth = 0.8;
+  c.strokeStyle = calloutStroke;
   c.stroke();
   c.textAlign = "center";
-  c.fillStyle = T.ctaText;
-  c.fillText(ctaTxt, rx + rw - ctaW / 2, footY);
+  c.fillStyle = pal.ink2;
+  c.fillText(ctaTxt, rx + rw - ctaW / 2, footY + 0.5);
+
+  // 6) 全局微颗粒纸感/哑光胶片噪点层（赋予实体印刷质感）
+  const grainPat = c.createPattern(getPaperGrainTile(isLight), "repeat");
+  if (grainPat) {
+    c.fillStyle = grainPat;
+    c.fillRect(sx, sy, sw, sh);
+  }
+
+  c.restore();
+
+  // 主画册外缘极细描边
+  drawRoundedRect(c, sx, sy, sw, sh, 20);
+  c.lineWidth = 1;
+  c.strokeStyle = hairlineStrong;
+  c.stroke();
 
   return out.toDataURL("image/png");
 }
