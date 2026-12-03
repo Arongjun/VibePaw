@@ -1032,17 +1032,20 @@ document.querySelector(".qw-head")?.addEventListener("mousedown", (e) => {
   invoke("start_drag").catch(() => {});
 });
 
-setInterval(() => {
+function tickQuotaClocks() {
+  if (document.hidden) return;
   const now = Date.now() + skewMs;
   document.querySelectorAll(".qi-clock-txt").forEach((el) => {
     const ms = Number(el.dataset.resetMs || 0);
     const parent = el.closest(".qi-reset-clock");
     if (ms > now) {
       const left = ms - now;
-      el.textContent = `重置 ${formatClock(left)}`;
+      const next = `重置 ${formatClock(left)}`;
+      if (el.textContent !== next) el.textContent = next;
       parent?.classList.toggle("soon", left <= 3 * 3600 * 1000);
     } else {
-      el.textContent = el.dataset.fallbackLabel || "纯本地观测";
+      const next = el.dataset.fallbackLabel || "纯本地观测";
+      if (el.textContent !== next) el.textContent = next;
       parent?.classList.remove("soon");
     }
   });
@@ -1051,10 +1054,20 @@ setInterval(() => {
     const exp = Number(el.dataset.expMs || 0);
     const lbl = el.dataset.rcLabel || "重置卡";
     const cnt = Number(el.dataset.rcCount || 0);
-    if (cd > now) el.textContent = `冷却 ${formatClock(cd - now)}`;
-    else if (cnt > 0 && exp > now) el.textContent = `${lbl} ×${cnt} · ${formatClock(exp - now)} 过期`;
+    if (cd > now) {
+      const next = `冷却 ${formatClock(cd - now)}`;
+      if (el.textContent !== next) el.textContent = next;
+    } else if (cnt > 0 && exp > now) {
+      const next = `${lbl} ×${cnt} · ${formatClock(exp - now)} 过期`;
+      if (el.textContent !== next) el.textContent = next;
+    }
   });
-}, 1000);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) tickQuotaClocks();
+});
+setInterval(tickQuotaClocks, 1000);
 
 listen("quota-widget-mode", (e) => {
   const mode = e.payload;

@@ -81,7 +81,7 @@ function applyState(st) {
   if (!st || typeof st !== "object") return;
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.5.0"}`;
+    verEl.textContent = `v${st.appVersion || "1.5.1"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {

@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 
-[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.5.0**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.5.1**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
@@ -200,11 +200,11 @@ flowchart LR
 
 ## 📦 Download & Development
 
-| Platform | Latest Release (`v1.5.0`) | Notes |
+| Platform | Latest Release (`v1.5.1`) | Notes |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.5.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.0/VibePaw_1.5.0_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
-| **macOS Intel (x64)** | [VibePaw_1.5.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.0/VibePaw_1.5.0_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.5.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.5.0/VibePaw_1.5.0_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.5.1_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.1/VibePaw_1.5.1_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
+| **macOS Intel (x64)** | [VibePaw_1.5.1_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.1/VibePaw_1.5.1_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.5.1_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.5.1/VibePaw_1.5.1_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
 | **Browser Live Playground** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | Zero-install live 3D pets (all 7 rigs), Workshop, and 1-click AI prompts |
 
 <details>

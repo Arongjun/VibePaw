@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.5.1] - 2026-12-03
+
+### Changed
+- **Editorial Collector-Card Redesign Across All Cards & Control Center** (`src/vibe-card.js`, `src/vibe-card-win.{html,css}`, `src/vibe-widget.{html,css,js}`, `src/quota-widget.{css,js}`, `src/style.css`, `src/grain.png`):
+  - Replaced AI-dashboard neon gradients, left glow stripes, and nested card clutter with a unified **Obsidian Collector (黑曜典藏)** & **Cotton Gallery (纸感画廊)** design system featuring tactile paper micro-grain, Swiss hairline typography, and character-matched color palettes across all 7 built-in 3D pets.
+  - Upgraded the Daily Vibe Report left portrait with automatic tight alpha bounding-box cropping, centered studio lighting, grounded desk shelf shadows, collector edition nameplate, and a compact `GitHub · Arongjun/VibePaw ↗` colophon.
+  - Unified the Desktop Vibe Card, Desktop AI Quota Card, Report Preview Window, and Right-Click Control Center across macOS and Windows.
+
+### Performance
+- **Zero-Visual-Compromise CPU & GPU Efficiency** (`src/grain.png`, `src/{vibe-widget,quota-widget}.{css,js}`, `src/app.js`):
+  - Replaced runtime CSS SVG `<feTurbulence>` + `mix-blend-mode` overlays with a pre-baked 3 KB static `grain.png` repeating texture (zero compositor filter rasterization during drag/scroll).
+  - Added render-signature memoization to `vibe-widget.js` and diff-guarded countdown updates to `quota-widget.js` while pausing both widget intervals when `document.hidden`.
+  - Truly paused the main pet `requestAnimationFrame` / timer loop whenever `document.hidden` (e.g. Boss Key hide or display sleep), waking instantly on `visibilitychange`.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

@@ -92,7 +92,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.5.0",
+  appVersion: "1.5.1",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -1798,7 +1798,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.5.0"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.5.1"}）`;
   return null;
 }
 
@@ -2490,7 +2490,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.5.0",
+    appVersion: S.appVersion || "1.5.1",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2574,7 +2574,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.5.0"}`;
+    verEl.textContent = `v${S.appVersion || "1.5.1"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2910,18 +2910,19 @@ let last = performance.now();
 let frameRaf = 0;
 let frameTimer = 0;
 function scheduleNextFrame(gap, active) {
-  if (frameRaf || frameTimer) return;
-  if (!document.hidden && active && gap <= 18) {
+  if (document.hidden || frameRaf || frameTimer) return;
+  if (active && gap <= 18) {
     frameRaf = requestAnimationFrame(frame);
     return;
   }
   const wait = Math.max(4, Math.floor((gap || 16) - 6));
   frameTimer = setTimeout(() => {
     frameTimer = 0;
-    if (!frameRaf) frameRaf = requestAnimationFrame(frame);
+    if (!document.hidden && !frameRaf) frameRaf = requestAnimationFrame(frame);
   }, wait);
 }
 function wakeFrame() {
+  if (document.hidden) return;
   if (frameTimer) {
     clearTimeout(frameTimer);
     frameTimer = 0;
@@ -2929,7 +2930,16 @@ function wakeFrame() {
   if (!frameRaf) frameRaf = requestAnimationFrame(frame);
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
+  if (document.hidden) {
+    if (frameTimer) {
+      clearTimeout(frameTimer);
+      frameTimer = 0;
+    }
+    if (frameRaf) {
+      cancelAnimationFrame(frameRaf);
+      frameRaf = 0;
+    }
+  } else {
     last = performance.now();
     wakeFrame();
   }
@@ -3328,7 +3338,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.5.0"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.5.1"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

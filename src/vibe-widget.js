@@ -181,7 +181,9 @@ function applyPrefs(next) {
   optCompact.checked = !!prefs.compact;
 }
 
-function renderMetrics() {
+let lastRenderSig = "";
+
+function renderMetrics(force = false) {
   const st = readLocalStats();
   const keys = Number(st.keys) || 0;
   const peakKpm = Number(st.peakKpm) || 0;
@@ -195,6 +197,11 @@ function renderMetrics() {
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, aiRoundsTotal);
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
+  const compact = document.body.classList.contains("compact") ? 1 : 0;
+  const toolsSig = tools.slice(0, 3).map((t) => `${t.id}:${t.total_tokens}`).join(",");
+  const sig = `${st.date || ""}|${keys}|${peakKpm}|${pets}|${strikes}|${aiTurns}|${totalTokens}|${outputTokens}|${cacheTokens}|${toolsSig}|${perspectiveIdx}|${compact}`;
+  if (!force && sig === lastRenderSig) return;
+  lastRenderSig = sig;
 
   const ach = computeVibeAchievements({
     keys,
@@ -494,6 +501,16 @@ if (T) {
   }).catch(() => {});
   refreshAiTokens();
 }
-renderMetrics();
-setInterval(renderMetrics, 1500);
-setInterval(refreshAiTokens, 15000);
+renderMetrics(true);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    renderMetrics(true);
+    refreshAiTokens();
+  }
+});
+setInterval(() => {
+  if (!document.hidden) renderMetrics();
+}, 1500);
+setInterval(() => {
+  if (!document.hidden) refreshAiTokens();
+}, 15000);
