@@ -10,7 +10,7 @@
  * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）、雪怪（live3d-snow.js）完全独立。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ---------- 帽兜娃娃专属自适应键鼠配色 ---------- */
 const KEY = 0xfafcff;
@@ -1218,6 +1218,7 @@ export function createDollLive(canvas) {
   const held = new Set(), heldAt = new Map();
   let lastSpace = "L", mouseNow = false, lastKeyAt = -1e9, lastKeyX = DESK_DX, lastTick = performance.now(), jolt = -1e9;
   const hitColor = new THREE.Color(KEY_HIT), mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "doll",
     head,
@@ -1444,8 +1445,6 @@ export function createDollLive(canvas) {
       if (typeof viewDbg.yaw === "number") baseYaw = viewDbg.yaw;
       if (viewDbg.board === false) boardVis = false;
     }
-    board.visible = boardVis;
-    mouse.visible = boardVis;
 
     if (S.annoy > 0) {
       const calmRate = state.petting ? 1.85 : now - lastKeyAt > 900 ? 0.14 : 0.025;
@@ -1838,6 +1837,8 @@ export function createDollLive(canvas) {
     themeCtrl.update(t * 0.001);
 
     // 分层渲染：先渲染键鼠底层，再清除深度缓冲渲染娃娃与动态长耳图层，确保耳朵在任何摆动与操鼠角度下均位于键鼠图层上方，绝不穿模或被键盘遮挡
+    const dbgHideBoard = !!(viewDbg && typeof viewDbg === "object" && viewDbg.board === false);
+    kbReveal.apply(boardVis, dt, dbgHideBoard);
     renderer.info.autoReset = false;
     renderer.info.reset();
     if (board.visible || mouse.visible) {
@@ -1861,6 +1862,7 @@ export function createDollLive(canvas) {
       renderer.autoClear = true;
       renderer.render(scene, camera);
     }
+    kbReveal.restore();
   }
 
   let deskRect = null;

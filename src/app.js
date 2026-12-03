@@ -74,6 +74,7 @@ const S = {
   sfxEnabled: false,
   peekSide: null,     // null | "left" | "right"
   peekPopped: false,
+  peekToggleAt: -1e9,
   peekListening: false,
   rhythmBeat: 0,
   rhythmSide: 1,
@@ -92,7 +93,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.5.1",
+  appVersion: "1.5.2",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -274,6 +275,10 @@ function releaseAllLiveKeys() {
 
 function pressKey(label, x) {
   if (S.passwordShield) return;
+  // 贴边待机时只要用户开启了键盘显示，敲击任意键即平滑滑出并召出 3D 键鼠陪打字；停敲约 3.6 秒后自动收键盘退回屏边
+  if (S.peekSide && S.showKeyboard) {
+    popPeekTemporarily(3600);
+  }
   if (!label) {
     // 未识别的键也给一点反应
     S.bobV -= isKeyboardVisible() ? 34 : 16;
@@ -421,7 +426,9 @@ listen("pet-command", (e) => {
     switchSkin(cmd.slice(5));
   } else if (cmd === "toggle:keyboard") {
     S.showKeyboard = !S.showKeyboard;
+    S.peekToggleAt = performance.now();
     if (!S.showKeyboard) releaseAllLiveKeys();
+    wakeFrame();
   } else if (cmd === "toggle:privacy") {
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
@@ -1798,7 +1805,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.5.1"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.5.2"}）`;
   return null;
 }
 
@@ -1927,7 +1934,14 @@ function setSfxEnabled(next) {
 }
 
 let peekPopTimer = 0;
+let peekPopUntil = 0;
+let lastPeekVisualKey = "";
 function updatePeekBodyClasses() {
+  const visualKey = `${S.peekSide || ""}:${S.peekPopped ? 1 : 0}:${S.menuOpen ? 1 : 0}`;
+  if (visualKey !== lastPeekVisualKey) {
+    lastPeekVisualKey = visualKey;
+    S.peekToggleAt = performance.now();
+  }
   document.body.classList.toggle("peeking", !!S.peekSide);
   document.body.classList.toggle("peeking-left", S.peekSide === "left");
   document.body.classList.toggle("peeking-right", S.peekSide === "right");
@@ -1942,26 +1956,48 @@ function setPeekPopped(popped) {
   const next = !!popped && !!S.peekSide;
   if (S.peekPopped === next) return;
   S.peekPopped = next;
+  S.peekToggleAt = performance.now();
   if (!next) releaseAllLiveKeys();
   updatePeekBodyClasses();
   syncHitShape();
   wakeFrame();
 }
 
-function popPeekTemporarily(ms = 2200) {
-  if (!S.peekSide) return;
+function schedulePeekRetractCheck() {
   clearTimeout(peekPopTimer);
-  setPeekPopped(true);
+  const wait = Math.max(220, Math.round(peekPopUntil - performance.now()));
   peekPopTimer = setTimeout(() => {
     peekPopTimer = 0;
-    if (!S.menuOpen) setPeekPopped(false);
-  }, ms);
+    if (!S.peekSide || !S.peekPopped) return;
+    const now = performance.now();
+    if (now < peekPopUntil - 40) {
+      schedulePeekRetractCheck();
+      return;
+    }
+    // 菜单打开、正在摸头/按住/拖拽时暂缓退回，避免在鼠标下方溜走
+    if (S.menuOpen || dragging || downAt || S.headHover) {
+      peekPopUntil = now + 900;
+      schedulePeekRetractCheck();
+      return;
+    }
+    setPeekPopped(false);
+  }, wait);
+}
+
+function popPeekTemporarily(ms = 2200) {
+  if (!S.peekSide) return;
+  const now = performance.now();
+  peekPopUntil = Math.max(peekPopUntil, now + ms);
+  setPeekPopped(true);
+  schedulePeekRetractCheck();
 }
 
 async function setPeekMode(side) {
   const next = side === "left" || side === "right" ? side : null;
   clearTimeout(peekPopTimer);
   peekPopTimer = 0;
+  peekPopUntil = 0;
+  S.peekToggleAt = performance.now();
   if (next === S.peekSide) {
     if (next && S.peekPopped) setPeekPopped(false);
     return;
@@ -2490,7 +2526,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.5.1",
+    appVersion: S.appVersion || "1.5.2",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2574,7 +2610,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.5.1"}`;
+    verEl.textContent = `v${S.appVersion || "1.5.2"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2770,7 +2806,9 @@ async function handleMenuAction(act, data = {}) {
   else if (act === "recenter") await recenter();
   else if (act === "keyboard") {
     S.showKeyboard = !S.showKeyboard;
+    S.peekToggleAt = performance.now();
     if (!S.showKeyboard) releaseAllLiveKeys();
+    wakeFrame();
   }
   else if (act === "privacy") {
     S.privacy = !S.privacy;
@@ -2952,6 +2990,7 @@ function isFrameActive(now) {
     now - S.lastInput < 3000 ||
     now - S.lastMouseMove < 3000 ||
     now - (S.ptrAt || -1e9) < 1500 ||
+    now - (S.peekToggleAt || -1e9) < 950 ||
     downAt ||
     dragging ||
     S.menuOpen ||
@@ -3338,7 +3377,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.5.1"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.5.2"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

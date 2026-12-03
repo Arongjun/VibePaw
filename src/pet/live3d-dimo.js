@@ -7,7 +7,7 @@
  * 打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。和小黑（live3d-cat.js）互不共用代码。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 const KEY = 0xf7f8fc;
 const KEY_MOD = 0xc8defa;
@@ -2247,6 +2247,7 @@ export function createDimoLive(canvas) {
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
   };
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "dimo",
     head,
@@ -2476,8 +2477,6 @@ export function createDimoLive(canvas) {
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
 
-    board.visible = show;
-    mouse.visible = show;
     cat.visible = true;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
@@ -3166,7 +3165,10 @@ export function createDimoLive(canvas) {
     }
 
     themeCtrl.update(t * 0.001);
+    const dbgHideBoard = state.viewDebug?.board === false;
+    kbReveal.apply(show && !dbgHideBoard, dt, dbgHideBoard);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   // 预览页专用：转动整只迪莫、换个机位看（对照官方模型的正、侧、背面图），可以藏起键盘鼠标。

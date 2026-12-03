@@ -12,7 +12,7 @@
  * - 奶昔蜂蜜机械键盘 + 奶油无线鼠标（带迷你轻松熊头徽章）+ 灵动伸展小熊手敲键。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ==================== 轻松熊经典焦糖 × 蜂蜜明黄 × 奶油白配色 ==================== */
 const RILAKKUMA_PAL = {
@@ -1162,6 +1162,7 @@ export function createRilakkumaLive(canvas) {
 
   const hit = new THREE.Color(KB_PAL.hit);
   const mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "rilakkuma",
     head,
@@ -1394,9 +1395,6 @@ export function createRilakkumaLive(canvas) {
       const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
-
-    board.visible = show;
-    mouse.visible = show;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;
@@ -1719,7 +1717,9 @@ export function createRilakkumaLive(canvas) {
     }
 
     themeCtrl.update(t * 0.001);
+    kbReveal.apply(show, dt);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   function dispose() {

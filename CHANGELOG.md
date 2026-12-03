@@ -2,6 +2,14 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.5.2] - 2026-12-03
+
+### Added
+- **Smooth Edge-Peek Typing Wake-Up & 3D Spring Keyboard/Mouse Transition** (`src/pet/theme-kit.js`, `src/pet/live3d-*.js`, `src/app.js`, `src/style.css`, `docs/demo.{js,css}`):
+  - When a pet is resting in Edge-Peek standby (`peekSide = left | right`) and the user starts typing (with Show Keyboard enabled), the pet now smoothly glides back onto the desktop (`0.44s cubic-bezier(.22, 1.08, .36, 1)`) and summons its 3D keyboard & mouse with a 2nd-order spring animation (bouncy ~3.4% settle, mouse following a beat behind) to type along in real time.
+  - After 3.6 seconds of idle pause (deferring while hovering, dragging, or menu open), the 3D keyboard & mouse smoothly tilt and shrink away with critically-damped zero-bounce physics while the pet glides gently back into edge-peek standby (`0.56s cubic-bezier(.32, .72, 0, 1)`).
+  - Wired across all 8 3D pet engines (`dimo`, `cat`, `snow`, `doll`, `usagi`, `hellokitty`, `rilakkuma`, `custom`, including Doll's 2-pass ear depth layer), kept at a full 60fps during transitions (`950ms` active window), and mirrored in the Online Playground.
+
 ## [1.5.1] - 2026-12-03
 
 ### Changed

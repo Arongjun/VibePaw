@@ -8,7 +8,7 @@
  */
 
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 import { normalizePetBlueprint, petToThemeExtract } from "./pet-blueprint.js";
 
 const DEFAULT_KB = {
@@ -637,6 +637,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   }
 
   rebuildCharacter();
+  const kbReveal = createKeyboardReveal(board, mouse);
 
   /* ---------- 状态机 ---------- */
   const held = new Set();
@@ -815,9 +816,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
 
     stageRoot.rotation.y += (orbitAngle - stageRoot.rotation.y) * ease(12);
-
-    board.visible = show;
-    mouse.visible = show;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;
@@ -1043,7 +1041,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
 
     themeCtrl?.update(t * 0.001);
+    kbReveal.apply(show, dt);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   function dispose() {

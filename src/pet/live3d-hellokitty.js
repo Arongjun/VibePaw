@@ -14,7 +14,7 @@
  * - 配套樱花粉奶昔机械键盘 + 顶置精致 3D 红蝴蝶结纯白无线鼠标。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ==================== 经典三丽鸥蓝黄背带 × 樱桃红蝴蝶结配色 ==================== */
 const KITTY_PAL = {
@@ -1129,6 +1129,7 @@ export function createHelloKittyLive(canvas) {
 
   const hit = new THREE.Color(KB_PAL.hit);
   const mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "hellokitty",
     head,
@@ -1362,9 +1363,6 @@ export function createHelloKittyLive(canvas) {
       const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
-
-    board.visible = show;
-    mouse.visible = show;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;
@@ -1688,7 +1686,9 @@ export function createHelloKittyLive(canvas) {
     }
 
     themeCtrl.update(t * 0.001);
+    kbReveal.apply(show, dt);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   function dispose() {

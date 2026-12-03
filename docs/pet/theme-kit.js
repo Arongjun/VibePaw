@@ -402,3 +402,114 @@ export function createThemeController({
     dispose,
   };
 }
+
+/**
+ * 3D 键鼠平滑展开 / 收起弹簧过渡控制器（全 8 套 3D 角色共享）。
+ * 采用 apply() -> renderer.render() -> restore() 无入侵包装，绝不干扰各角色原有的 IK 爪子定位与命中检测。
+ */
+export function createKeyboardReveal(board, mouse) {
+  let val = null;
+  let vel = 0;
+  let saved = null;
+
+  function apply(targetVisible, dt, instant = false) {
+    const target = targetVisible ? 1 : 0;
+    if (val === null || instant) {
+      val = target;
+      vel = 0;
+    } else {
+      const rawDt = Number.isFinite(dt) ? dt : 0.016;
+      const stepDt = rawDt > 0 ? Math.min(rawDt, 0.032) : 0;
+      if (stepDt > 0) {
+        // 唤出：轻弹性欢快跃出（约 3~4% 柔和回弹）；收起：临界阻尼无回弹丝滑隐入
+        const k = target > 0.5 ? 210 : 165;
+        const d = target > 0.5 ? 18.2 : 26.2;
+        vel += ((target - val) * k - vel * d) * stepDt;
+        val += vel * stepDt;
+        if (target === 0 && val <= 0.004 && Math.abs(vel) < 0.04) {
+          val = 0;
+          vel = 0;
+        } else if (target === 1 && Math.abs(1 - val) <= 0.003 && Math.abs(vel) < 0.04) {
+          val = 1;
+          vel = 0;
+        }
+      }
+    }
+
+    if (val <= 0.004) {
+      if (board) board.visible = false;
+      if (mouse) mouse.visible = false;
+      saved = null;
+      return false;
+    }
+
+    if (board) board.visible = true;
+    if (mouse) mouse.visible = true;
+
+    if (Math.abs(1 - val) <= 0.003 && vel === 0) {
+      saved = null;
+      return true;
+    }
+
+    saved = {
+      by: board ? board.position.y : 0,
+      brx: board ? board.rotation.x : 0,
+      bsx: board ? board.scale.x : 1,
+      bsy: board ? board.scale.y : 1,
+      bsz: board ? board.scale.z : 1,
+      my: mouse ? mouse.position.y : 0,
+      mrx: mouse ? mouse.rotation.x : 0,
+      msx: mouse ? mouse.scale.x : 1,
+      msy: mouse ? mouse.scale.y : 1,
+      msz: mouse ? mouse.scale.z : 1,
+    };
+
+    const u = Math.max(0.001, Math.min(1.08, val));
+    const hidden = Math.max(0, 1 - u);
+    const over = Math.max(0, u - 1);
+    if (board) {
+      const uClamped = Math.min(1, u);
+      const sXZ = (0.02 + 0.98 * Math.pow(uClamped, 0.65)) * (1 + over * 0.65);
+      const sY = 0.02 + 0.98 * u;
+      board.scale.set(saved.bsx * sXZ, saved.bsy * sY, saved.bsz * sXZ);
+      board.position.y = saved.by - hidden * 0.68;
+      board.rotation.x = saved.brx + hidden * 0.34;
+    }
+    if (mouse) {
+      // 鼠标比键盘慢半拍轻盈跟出，收起时同步隐入，层次更灵动
+      const um = target > 0.5
+        ? Math.max(0, Math.min(1.08, (val - 0.14) / 0.86))
+        : u;
+      if (um <= 0.008) {
+        mouse.visible = false;
+      } else {
+        const umClamped = Math.min(1, um);
+        const mOver = Math.max(0, um - 1);
+        const mHidden = Math.max(0, 1 - um);
+        const msXZ = (0.02 + 0.98 * Math.pow(umClamped, 0.65)) * (1 + mOver * 0.75);
+        const msY = 0.02 + 0.98 * um;
+        mouse.scale.set(saved.msx * msXZ, saved.msy * msY, saved.msz * msXZ);
+        mouse.position.y = saved.my - mHidden * 0.60;
+        mouse.rotation.x = saved.mrx + mHidden * 0.28;
+      }
+    }
+    return true;
+  }
+
+  function restore() {
+    if (!saved) return;
+    if (board) {
+      board.position.y = saved.by;
+      board.rotation.x = saved.brx;
+      board.scale.set(saved.bsx, saved.bsy, saved.bsz);
+    }
+    if (mouse) {
+      mouse.position.y = saved.my;
+      mouse.rotation.x = saved.mrx;
+      mouse.scale.set(saved.msx, saved.msy, saved.msz);
+    }
+    saved = null;
+  }
+
+  return { apply, restore };
+}

@@ -235,6 +235,7 @@ const S = {
   waiting: false,
   strike: false,
   peeking: false,
+  peekPopped: false,
   celebrateAt: 0,
   celebrateUntil: -1e9,
   petUntil: -1e9,
@@ -326,17 +327,26 @@ function keyLabel(code) {
   return "";
 }
 
+let demoPeekTimer = 0;
+function popDemoPeek(ms = 3200) {
+  if (!S.peeking) return;
+  clearTimeout(demoPeekTimer);
+  S.peekPopped = true;
+  stageWrap.classList.add("peek-popped");
+  demoPeekTimer = setTimeout(() => {
+    demoPeekTimer = 0;
+    S.peekPopped = false;
+    stageWrap.classList.remove("peek-popped");
+  }, ms);
+}
+
 function tapKey(label) {
   if (!label || S.shield) return;
   stats.recordKey();
   if (sfx.isEnabled()) sfx.playKey(label);
   S.lastKeyAt = performance.now();
   if (S.peeking) {
-    S.rhythmSide = -(S.rhythmSide || 1);
-    S.rhythmBeat = Math.min(1, (S.rhythmBeat || 0) + 0.65);
-    S.hop = Math.min(0.35, S.hop + 0.16);
-    S.swayV += S.rhythmSide * 0.45;
-    return;
+    popDemoPeek(3200);
   }
   S.hop = Math.min(1, S.hop + 0.55);
   S.groove += 1.1;
@@ -454,9 +464,13 @@ btnType.addEventListener("click", () => {
 });
 
 btnPeek.addEventListener("click", () => {
+  clearTimeout(demoPeekTimer);
+  demoPeekTimer = 0;
   S.peeking = !S.peeking;
+  S.peekPopped = false;
   btnPeek.classList.toggle("active", S.peeking);
   stageWrap.classList.toggle("peeking", S.peeking);
+  stageWrap.classList.remove("peek-popped");
 });
 
 btnSfx.addEventListener("click", () => {
@@ -496,7 +510,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.5.1",
+    appVersion: "1.5.2",
     posterTheme: stageWrap.classList.contains("light") ? "light" : "dark",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
@@ -751,19 +765,20 @@ function renderSceneFrame(now) {
   const h = stageWrap.clientHeight || 440;
   if (canvas2d.width !== Math.round(w * Math.min(2, window.devicePixelRatio || 1))) resize2d();
 
-  live?.frame?.({
+    const kbVis = !S.peeking || S.peekPopped;
+    live?.frame?.({
     t: S.t,
     now,
     sleep: 0,
     close: 0,
     squint: 0,
-    showKeyboard: !S.peeking,
-    peekSide: S.peeking ? "right" : null,
+    showKeyboard: kbVis,
+    peekSide: kbVis ? null : "right",
     rhythmBeat: S.rhythmBeat || 0,
     rhythmSide: S.rhythmSide || 1,
-    rhythmActive: S.peeking && now - (S.lastKeyAt || -1e9) < 1200,
-    mouseDown: !S.peeking && S.mouseDown,
-    lastMouse: S.peeking ? -1e9 : S.lastMouse,
+    rhythmActive: !kbVis && now - (S.lastKeyAt || -1e9) < 1200,
+    mouseDown: kbVis && S.mouseDown,
+    lastMouse: kbVis ? S.lastMouse : -1e9,
     hop: S.hop,
     sway: S.sway,
     pointer: S.pointer && now - S.ptrAt < 4000 ? S.pointer : null,

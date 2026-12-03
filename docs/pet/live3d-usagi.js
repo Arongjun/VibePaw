@@ -14,7 +14,7 @@
  * - 短胖软萌弧形手臂 + 全身顺势左右平移前倾敲键与摸鼠标，彻底告别细长面条手。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ==================== 同 IP 奶黄 × 蜜桃粉 × 天蓝配色 ==================== */
 const USAGI_PAL = {
@@ -1176,6 +1176,7 @@ export function createUsagiLive(canvas) {
 
   const hit = new THREE.Color(KB_PAL.hit);
   const mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "usagi",
     head,
@@ -1409,9 +1410,6 @@ export function createUsagiLive(canvas) {
       const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
-
-    board.visible = show;
-    mouse.visible = show;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;
@@ -1772,7 +1770,9 @@ export function createUsagiLive(canvas) {
     }
 
     themeCtrl.update(t * 0.001);
+    kbReveal.apply(show, dt);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   function dispose() {

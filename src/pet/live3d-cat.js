@@ -8,7 +8,7 @@
  * 猫坐在键盘后面，打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 const FUR = 0x141414;
 const LINE = 0x8b8f86;
@@ -624,6 +624,7 @@ export function createCatLive(canvas) {
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0, lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiNextWaveAt: 0,
   };
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "cat",
     head,
@@ -794,8 +795,6 @@ export function createCatLive(canvas) {
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
 
-    board.visible = show;
-    mouse.visible = show;
     cat.visible = true;
 
     const sleep = clamp(state.sleep || 0, 0, 1);
@@ -1072,7 +1071,9 @@ export function createCatLive(canvas) {
     }
 
     themeCtrl.update(t * 0.001);
+    kbReveal.apply(show, dt);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   function dispose() {

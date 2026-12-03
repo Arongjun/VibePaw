@@ -21,7 +21,8 @@ html, body {
   height: 100%;
   background: transparent;
   transform-origin: 50% 58%;
-  transition: transform .36s cubic-bezier(.22, 1, .36, 1);
+  transition: transform .56s cubic-bezier(.32, .72, 0, 1);
+  will-change: transform;
 }
 body.peeking-left #stage3d,
 body.peeking-left #stage {
@@ -30,6 +31,7 @@ body.peeking-left #stage {
 body.peeking-left.peek-listening #stage3d,
 body.peeking-left.peek-listening #stage {
   transform: translateX(-26%) rotate(19deg);
+  transition: transform .34s cubic-bezier(.22, 1, .36, 1);
 }
 body.peeking-right #stage3d,
 body.peeking-right #stage {
@@ -38,10 +40,15 @@ body.peeking-right #stage {
 body.peeking-right.peek-listening #stage3d,
 body.peeking-right.peek-listening #stage {
   transform: translateX(26%) rotate(-19deg);
+  transition: transform .34s cubic-bezier(.22, 1, .36, 1);
 }
 body.peeking.peek-popped #stage3d,
 body.peeking.peek-popped #stage {
   transform: translateX(0) rotate(0deg);
+  transition: transform .44s cubic-bezier(.22, 1.08, .36, 1);
+}
+body.peeking #key-badge {
+  transition: opacity .22s ease;
 }
 body.peeking:not(.peek-popped) #key-badge {
   opacity: 0 !important;

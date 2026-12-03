@@ -12,7 +12,7 @@
  * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）完全独立。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createThemeController } from "./theme-kit.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ---------- 雪怪专属自适应键鼠配色（冰白 / 冰川蓝 / 胡萝卜橙） ---------- */
 const KEY = 0xf4f8ff;
@@ -1094,6 +1094,7 @@ export function createSnowLive(canvas) {
   const held = new Set(), heldAt = new Map();
   let lastSpace = "L", mouseNow = false, lastKeyAt = -1e9, lastKeyX = DESK_DX, lastTick = performance.now(), jolt = -1e9;
   const hitColor = new THREE.Color(KEY_HIT), mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
   const themeCtrl = createThemeController({
     skinId: "snow",
     head,
@@ -1315,8 +1316,6 @@ export function createSnowLive(canvas) {
       if (typeof viewDbg.yaw === "number") baseYaw = viewDbg.yaw;
       if (viewDbg.board === false) boardVis = false;
     }
-    board.visible = boardVis;
-    mouse.visible = boardVis;
 
     if (S.annoy > 0) {
       const calmRate = state.petting ? 0.55 : now - lastKeyAt > 900 ? 0.14 : 0.025;
@@ -1609,7 +1608,10 @@ export function createSnowLive(canvas) {
     sharedHeadMat.uniforms.uLook.value.set(S.gazeX, S.gazeY);
 
     themeCtrl.update(t * 0.001);
+    const dbgHideBoard = !!(viewDbg && typeof viewDbg === "object" && viewDbg.board === false);
+    kbReveal.apply(boardVis, dt, dbgHideBoard);
     renderer.render(scene, camera);
+    kbReveal.restore();
   }
 
   let deskRect = null;
