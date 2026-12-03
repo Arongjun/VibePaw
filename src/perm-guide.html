@@ -7,8 +7,44 @@
   <title>输入监控权限引导</title>
   <style>
     :root {
-      color-scheme: light;
+      color-scheme: light dark;
+      --bg: rgba(255, 255, 255, 0.96);
+      --border: rgba(15, 23, 42, 0.10);
+      --shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+      --text-1: #0f172a;
+      --text-2: #475569;
+      --text-3: #64748b;
+      --stage-bg: linear-gradient(135deg, #f1f5ff 0%, #f8fafc 100%);
+      --stage-border: rgba(59, 130, 246, 0.18);
+      --tile-bg: #ffffff;
+      --tile-border: rgba(15, 23, 42, 0.08);
+      --hint-bg: rgba(245, 158, 11, 0.10);
+      --hint-border: rgba(245, 158, 11, 0.28);
+      --hint-fg: #92400e;
+      --btn-sec-bg: #eef2f7;
+      --btn-sec-fg: #334155;
+      --btn-sec-hover: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: rgba(22, 27, 38, 0.96);
+        --border: rgba(255, 255, 255, 0.14);
+        --shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+        --text-1: #f8fafc;
+        --text-2: #cbd5e1;
+        --text-3: #94a3b8;
+        --stage-bg: linear-gradient(135deg, rgba(37, 99, 235, 0.18) 0%, rgba(15, 23, 42, 0.72) 100%);
+        --stage-border: rgba(96, 165, 250, 0.28);
+        --tile-bg: rgba(30, 41, 59, 0.92);
+        --tile-border: rgba(255, 255, 255, 0.12);
+        --hint-bg: rgba(245, 158, 11, 0.14);
+        --hint-border: rgba(251, 191, 36, 0.30);
+        --hint-fg: #fde68a;
+        --btn-sec-bg: rgba(255, 255, 255, 0.10);
+        --btn-sec-fg: #e2e8f0;
+        --btn-sec-hover: rgba(255, 255, 255, 0.16);
+      }
     }
     * { box-sizing: border-box; }
     html, body {
@@ -25,28 +61,29 @@
       position: relative;
       width: 100%;
       height: 100%;
-      padding: 13px 14px 12px;
+      padding: 13px 14px 13px;
       border-radius: 16px;
-      background: rgba(255, 255, 255, 0.96);
-      border: 1px solid rgba(15, 23, 42, 0.08);
-      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
-      justify-content: space-between;
+      gap: 8px;
     }
     .pg-head {
       display: flex;
       align-items: center;
-      justify-content: space-between;
       gap: 8px;
-      padding-right: 22px;
+      padding-right: 24px;
+      cursor: grab;
     }
+    .pg-head:active { cursor: grabbing; }
     .pg-title {
       margin: 0;
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 700;
-      line-height: 1.3;
-      color: #1e293b;
+      line-height: 1.25;
+      color: var(--text-1);
       letter-spacing: -0.01em;
     }
     .pg-close {
@@ -57,8 +94,8 @@
       height: 22px;
       border: none;
       border-radius: 999px;
-      background: rgba(100, 116, 139, 0.12);
-      color: #475569;
+      background: rgba(100, 116, 139, 0.14);
+      color: var(--text-2);
       font-size: 14px;
       line-height: 1;
       display: inline-flex;
@@ -68,77 +105,191 @@
       transition: background 140ms ease, color 140ms ease;
     }
     .pg-close:hover {
-      background: rgba(100, 116, 139, 0.22);
-      color: #0f172a;
+      background: rgba(100, 116, 139, 0.26);
+      color: var(--text-1);
     }
-    .pg-desc {
-      margin: 5px 0 9px;
+
+    /* 可视化拖拽示意图 */
+    .pg-visual {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: var(--stage-bg);
+      border: 1px solid var(--stage-border);
+    }
+    .pv-box {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 8px;
+      border-radius: 10px;
+      background: var(--tile-bg);
+      border: 1px solid var(--tile-border);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+      min-width: 0;
+    }
+    .pv-app img {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      display: block;
+      flex-shrink: 0;
+    }
+    .pv-meta {
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+    .pv-meta b { font-size: 11px; color: var(--text-1); }
+    .pv-meta span { font-size: 9.5px; color: var(--text-3); }
+
+    .pv-arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      color: #2f7cf6;
+      font-size: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .pv-arrow .track {
+      display: inline-flex;
+      align-items: center;
+      font-size: 13px;
+      line-height: 1;
+      animation: dragNudge 1.5s ease-in-out infinite;
+    }
+    @keyframes dragNudge {
+      0%, 100% { transform: translateX(-2px); opacity: 0.72; }
+      50% { transform: translateX(3px); opacity: 1; }
+    }
+
+    .pv-toggle {
+      width: 24px;
+      height: 14px;
+      border-radius: 999px;
+      background: #2f7cf6;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .pv-toggle::after {
+      content: "";
+      position: absolute;
+      right: 2px;
+      top: 2px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+
+    .pg-steps {
+      margin: 0;
+      padding: 0 0 0 16px;
       font-size: 11.5px;
-      line-height: 1.45;
-      color: #5b6476;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      -webkit-box-orient: vertical;
-      overflow: hidden;
+      line-height: 1.5;
+      color: var(--text-2);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
     }
+    .pg-steps strong { color: var(--text-1); font-weight: 650; }
+
+    .pg-hint {
+      margin: 0;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: var(--hint-bg);
+      border: 1px solid var(--hint-border);
+      color: var(--hint-fg);
+      font-size: 10.5px;
+      line-height: 1.4;
+    }
+
     .pg-actions {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
+      margin-top: auto;
     }
     .pg-btn {
-      flex: 1;
-      height: 30px;
-      padding: 0 10px;
+      height: 31px;
+      padding: 0 11px;
       border: none;
       border-radius: 999px;
-      font-size: 12px;
-      font-weight: 600;
+      font-size: 11.5px;
+      font-weight: 650;
       line-height: 1;
       white-space: nowrap;
       cursor: pointer;
       transition: transform 120ms ease, filter 140ms ease, background 160ms ease, color 160ms ease;
     }
-    .pg-btn:active:not(:disabled) {
-      transform: scale(0.97);
-    }
-    .pg-btn:disabled {
-      opacity: 0.65;
-      cursor: default;
-    }
+    .pg-btn:active:not(:disabled) { transform: scale(0.97); }
+    .pg-btn:disabled { opacity: 0.65; cursor: default; }
     .pg-btn-pri {
-      background: #2f7cf6;
+      flex: 1.35;
+      background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
       color: #ffffff;
+      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
     }
-    .pg-btn-pri:hover:not(:disabled) {
-      filter: brightness(1.06);
-    }
+    .pg-btn-pri:hover:not(:disabled) { filter: brightness(1.06); }
     .pg-btn-sec {
-      background: #eef1f5;
-      color: #334155;
+      flex: 1;
+      background: var(--btn-sec-bg);
+      color: var(--btn-sec-fg);
     }
-    .pg-btn-sec:hover:not(:disabled) {
-      background: #e2e7ef;
-    }
+    .pg-btn-sec:hover:not(:disabled) { background: var(--btn-sec-hover); }
     .pg-btn.is-warn {
-      background: #fb4d6e;
+      background: linear-gradient(180deg, #fb4d6e 0%, #e11d48 100%);
       color: #ffffff;
+      box-shadow: 0 3px 10px rgba(225, 29, 72, 0.28);
     }
-    .pg-btn.is-warn:hover:not(:disabled) {
-      filter: brightness(1.05);
-    }
+    .pg-btn.is-warn:hover:not(:disabled) { filter: brightness(1.05); }
   </style>
 </head>
 <body>
   <div class="pg-card">
-    <div class="pg-head">
-      <h1 class="pg-title">需要「输入监控」权限</h1>
+    <div class="pg-head" data-tauri-drag-region>
+      <h1 class="pg-title" data-tauri-drag-region>需要开启「输入监控」才能跟着打字</h1>
     </div>
     <button id="pg-close" class="pg-close" type="button" aria-label="关闭">×</button>
-    <p id="pg-desc" class="pg-desc">在「输入监控」中开启 VibePaw，即可实时同步全局打字。</p>
+
+    <div class="pg-visual" aria-hidden="true">
+      <div class="pv-box pv-app">
+        <img src="logo.png" alt="" />
+        <div class="pv-meta">
+          <b>VibePaw</b>
+          <span>访达已选中</span>
+        </div>
+      </div>
+      <div class="pv-arrow">
+        <span>拖进列表</span>
+        <span class="track">━━▶</span>
+      </div>
+      <div class="pv-box">
+        <div class="pv-meta">
+          <b>输入监控</b>
+          <span>打开开关</span>
+        </div>
+        <span class="pv-toggle"></span>
+      </div>
+    </div>
+
+    <ol class="pg-steps" id="pg-steps">
+      <li>点下方<strong>「去授权」</strong>，会同时打开<strong>「输入监控」</strong>和已选好 <strong>VibePaw</strong> 的访达窗口。</li>
+      <li>把访达里的 <strong>VibePaw</strong> 直接<strong>拖进「输入监控」列表</strong>，确保开关打开。</li>
+    </ol>
+
+    <p id="pg-hint" class="pg-hint">更新软件后若列表里已有旧的 VibePaw，请先点中它按左下角 <b>−</b> 删掉，再重新拖入后点「重启生效」。</p>
+
     <div class="pg-actions">
-      <button id="pg-open" class="pg-btn pg-btn-pri" type="button">前往授权 →</button>
-      <button id="pg-recheck" class="pg-btn pg-btn-sec" type="button">重新检测</button>
+      <button id="pg-open" class="pg-btn pg-btn-pri" type="button">去授权（设置 + 访达）</button>
+      <button id="pg-recheck" class="pg-btn pg-btn-sec" type="button">我已拖好 · 检测</button>
     </div>
   </div>
   <script type="module" src="./perm-guide.js"></script>

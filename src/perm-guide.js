@@ -2,7 +2,7 @@
 const tauriCore = window.__TAURI__?.core;
 const tauriEvent = window.__TAURI__?.event;
 
-const descEl = document.getElementById("pg-desc");
+const hintEl = document.getElementById("pg-hint");
 const openBtn = document.getElementById("pg-open");
 const recheckBtn = document.getElementById("pg-recheck");
 const closeBtn = document.getElementById("pg-close");
@@ -19,8 +19,9 @@ openBtn?.addEventListener("click", async () => {
   try {
     await tauriCore?.invoke("open_accessibility_settings");
   } catch (_) {}
-  if (descEl) {
-    descEl.textContent = "开启开关后点右侧生效（若原本已开，请先关再开）。";
+  if (hintEl) {
+    hintEl.innerHTML =
+      "已同时打开「输入监控」与访达！把高亮的 <b>VibePaw</b> 拖进列表（若原本已有旧的，先点左下角 <b>−</b> 删掉再拖）。";
   }
 });
 
@@ -42,7 +43,7 @@ recheckBtn?.addEventListener("click", async () => {
   recheckBtn.disabled = true;
   recheckBtn.textContent = "检测中…";
   try {
-    const trusted = await tauriCore?.invoke("accessibility_trusted", { prompt: false });
+    const trusted = await tauriCore?.invoke("accessibility_trusted");
     if (trusted) {
       try {
         await tauriEvent?.emitTo("main", "pet-permission", { accessibility: true });
@@ -56,8 +57,9 @@ recheckBtn?.addEventListener("click", async () => {
   recheckBtn.disabled = false;
   recheckBtn.classList.add("is-warn");
   recheckBtn.textContent = "重启生效";
-  if (descEl) {
-    descEl.textContent = "权限尚未生效，确认开关已开后点击「重启生效」。";
+  if (hintEl) {
+    hintEl.innerHTML =
+      "macOS 授权后通常需重启一次才能生效；确认已拖入并打开开关后，直接点右侧 <b>重启生效</b>。";
   }
 });
 

@@ -23,6 +23,10 @@ if (!existsSync(APP)) {
   console.error("未找到 VibePaw.app，请先运行 npm run build");
   process.exit(1);
 }
+// 绑定 Info.plist（Bundle ID = com.arong.vibepaw）到临时签名，提升 macOS 输入监控识别稳定性
+try {
+  execFileSync("codesign", ["--force", "--deep", "--sign", "-", APP], { stdio: "pipe" });
+} catch {}
 mkdirSync(DIST, { recursive: true });
 
 // zip

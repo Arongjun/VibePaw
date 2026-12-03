@@ -11,9 +11,10 @@ use core_graphics::event::{
 };
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPortRef;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering};
-use std::sync::mpsc::sync_channel;
-use std::sync::Arc;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bridge::BridgeState;
@@ -87,6 +88,10 @@ enum MacTapEvent {
 
 /// tap 的 mach port：系统因回调超时或安全输入把 tap 停掉后，用它重新打开。
 static TAP_PORT: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+static TAP_RUNNING: AtomicBool = AtomicBool::new(false);
+static TAP_SPAWNING: AtomicBool = AtomicBool::new(false);
+static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
+static EVENT_TX: OnceLock<SyncSender<MacTapEvent>> = OnceLock::new();
 
 /// 只有真实收到过键盘事件或通过系统输入监控/辅助功能检查才算已授权（仅鼠标能收事件不算）。
 static SAW_KEY_EVENT: AtomicBool = AtomicBool::new(false);
@@ -102,6 +107,8 @@ pub fn try_reenable_tap() {
     let port = TAP_PORT.load(Ordering::Relaxed);
     if !port.is_null() {
         unsafe { CGEventTapEnable(port as CFMachPortRef, true) };
+    } else if is_trusted() {
+        try_start_tap();
     }
 }
 
@@ -113,14 +120,49 @@ pub fn is_tap_enabled() -> bool {
     unsafe { CGEventTapIsEnabled(port as CFMachPortRef) }
 }
 
+/// 定位当前运行中的 `.app` 包路径（开发态或未打包时回退 `/Applications/VibePaw.app`）。
+pub fn resolve_app_bundle_path() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(app_bundle) = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+        {
+            return Some(app_bundle.to_path_buf());
+        }
+    }
+    let fallback = PathBuf::from("/Applications/VibePaw.app");
+    if fallback.exists() {
+        return Some(fallback);
+    }
+    None
+}
+
+/// 在访达中打开并高亮选中 `VibePaw.app`，方便零基础用户直接拖进「输入监控」列表。
+pub fn reveal_app_in_finder() {
+    if let Some(bundle) = resolve_app_bundle_path() {
+        let _ = std::process::Command::new("open")
+            .args(["-R", &bundle.to_string_lossy()])
+            .spawn();
+    } else {
+        let _ = std::process::Command::new("open")
+            .arg("/Applications")
+            .spawn();
+    }
+}
+
 pub fn open_privacy_settings() {
-    // 先走系统标准申请流程（会把 VibePaw 加进列表），再打开「输入监控」页面。
+    // 1. 先走系统标准申请流程，并打开「系统设置 → 隐私与安全性 → 输入监控」
     unsafe {
         CGRequestListenEventAccess();
     }
     let _ = std::process::Command::new("open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
         .spawn();
+    // 2. 紧接着自动在访达中定位并高亮 VibePaw.app，零基础用户一眼就能直接拖进左侧/右侧授权列表
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(380));
+        reveal_app_in_finder();
+    });
 }
 
 static LAST_MOVE: AtomicI64 = AtomicI64::new(0);
@@ -134,9 +176,181 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+fn try_start_tap() {
+    if TAP_RUNNING.load(Ordering::Relaxed) {
+        return;
+    }
+    if TAP_SPAWNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let (Some(app), Some(tx)) = (APP_HANDLE.get().cloned(), EVENT_TX.get().cloned()) else {
+        TAP_SPAWNING.store(false, Ordering::SeqCst);
+        return;
+    };
+    let cb_app = app.clone();
+    let cb_bridge = app.state::<Arc<BridgeState>>().inner().clone();
+    std::thread::spawn(move || {
+        let mask = vec![
+            CGEventType::KeyDown,
+            CGEventType::KeyUp,
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+            CGEventType::RightMouseDown,
+            CGEventType::RightMouseUp,
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDragged,
+        ];
+
+        let tap = CGEventTap::new(
+            CGEventTapLocation::HID,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::ListenOnly,
+            mask,
+            move |_proxy: CGEventTapProxy, etype: CGEventType, event: &CGEvent| -> Option<CGEvent> {
+                match etype {
+                    // 系统停掉了 tap（回调超时 / 安全输入）：不重开的话宠物就再也收不到输入
+                    CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
+                        let port = TAP_PORT.load(Ordering::Relaxed);
+                        if !port.is_null() {
+                            unsafe { CGEventTapEnable(port as CFMachPortRef, true) };
+                            let why = if matches!(etype, CGEventType::TapDisabledByTimeout) {
+                                "超时"
+                            } else {
+                                "安全输入"
+                            };
+                            eprintln!("[vibepaw] 全局输入监听被系统暂停（{why}），已重新开启");
+                        }
+                        if matches!(etype, CGEventType::TapDisabledByUserInput) {
+                            cb_bridge.set_shield(Some(&cb_app), is_secure_input());
+                        }
+                    }
+                    CGEventType::KeyDown | CGEventType::KeyUp => {
+                        let code = event
+                            .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
+                            as u16;
+                        let repeated = event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT);
+                        let kind = if matches!(etype, CGEventType::KeyDown) {
+                            "keydown"
+                        } else {
+                            "keyup"
+                        };
+                        // 长按重复不重复播动画
+                        if !(kind == "keydown" && repeated != 0) {
+                            let _ = tx.try_send(MacTapEvent::Key { kind, code });
+                        }
+                    }
+                    CGEventType::LeftMouseDown => {
+                        let p = event.location();
+                        let _ = tx.try_send(MacTapEvent::MouseBtn {
+                            kind: "mousedown",
+                            button: "left",
+                            left_down: Some(true),
+                            x: p.x,
+                            y: p.y,
+                        });
+                    }
+                    CGEventType::LeftMouseUp => {
+                        let p = event.location();
+                        let _ = tx.try_send(MacTapEvent::MouseBtn {
+                            kind: "mouseup",
+                            button: "left",
+                            left_down: Some(false),
+                            x: p.x,
+                            y: p.y,
+                        });
+                    }
+                    CGEventType::RightMouseDown => {
+                        let p = event.location();
+                        let _ = tx.try_send(MacTapEvent::MouseBtn {
+                            kind: "mousedown",
+                            button: "right",
+                            left_down: None,
+                            x: p.x,
+                            y: p.y,
+                        });
+                    }
+                    CGEventType::RightMouseUp => {
+                        let p = event.location();
+                        let _ = tx.try_send(MacTapEvent::MouseBtn {
+                            kind: "mouseup",
+                            button: "right",
+                            left_down: None,
+                            x: p.x,
+                            y: p.y,
+                        });
+                    }
+                    CGEventType::MouseMoved | CGEventType::LeftMouseDragged => {
+                        let t = now_ms();
+                        let last = LAST_MOVE.load(Ordering::Relaxed);
+                        let interval = if matches!(etype, CGEventType::LeftMouseDragged) { 16 } else { 33 };
+                        if t - last >= interval {
+                            LAST_MOVE.store(t, Ordering::Relaxed);
+                            let p = event.location();
+                            let _ = tx.try_send(MacTapEvent::MouseMove { x: p.x, y: p.y });
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            },
+        );
+
+        match tap {
+            Ok(tap) => {
+                if let Ok(source) = tap.mach_port.create_runloop_source(0) {
+                    let current = CFRunLoop::get_current();
+                    unsafe {
+                        current.add_source(&source, kCFRunLoopCommonModes);
+                    }
+                    TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut _, Ordering::Relaxed);
+                    TAP_RUNNING.store(true, Ordering::SeqCst);
+                    TAP_SPAWNING.store(false, Ordering::SeqCst);
+                    tap.enable();
+                    eprintln!("[vibepaw] 全局输入监听已启动");
+                    if is_trusted() {
+                        let _ = app.emit("pet-input", InputEvent::key("ready", ""));
+                        let _ = app.emit(
+                            "pet-permission",
+                            serde_json::json!({ "accessibility": true }),
+                        );
+                    } else {
+                        eprintln!("[vibepaw] 未获得「输入监控」权限：鼠标可见，但系统会屏蔽全局键盘事件");
+                        let _ = app.emit(
+                            "pet-permission",
+                            serde_json::json!({ "accessibility": false }),
+                        );
+                    }
+                    CFRunLoop::run_current();
+                    TAP_RUNNING.store(false, Ordering::SeqCst);
+                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Relaxed);
+                } else {
+                    TAP_SPAWNING.store(false, Ordering::SeqCst);
+                }
+            }
+            Err(_) => {
+                TAP_SPAWNING.store(false, Ordering::SeqCst);
+                eprintln!("[vibepaw] 全局输入监听启动失败：缺少输入监控权限");
+                let _ = app.emit(
+                    "pet-permission",
+                    serde_json::json!({ "accessibility": false }),
+                );
+            }
+        }
+    });
+}
+
 pub fn spawn(app: AppHandle) {
+    if APP_HANDLE.set(app.clone()).is_err() {
+        return;
+    }
     let bridge = app.state::<Arc<BridgeState>>().inner().clone();
     let (tx, rx) = sync_channel::<MacTapEvent>(256);
+    if EVENT_TX.set(tx).is_err() {
+        return;
+    }
 
     // 后台轻量轮询系统安全输入状态（密码框 / 钥匙串 / sudo 提示）
     let shield_app = app.clone();
@@ -281,145 +495,7 @@ pub fn spawn(app: AppHandle) {
         }
     });
 
-    let cb_app = app.clone();
-    let cb_bridge = bridge;
-    std::thread::spawn(move || {
-        let mask = vec![
-            CGEventType::KeyDown,
-            CGEventType::KeyUp,
-            CGEventType::LeftMouseDown,
-            CGEventType::LeftMouseUp,
-            CGEventType::RightMouseDown,
-            CGEventType::RightMouseUp,
-            CGEventType::MouseMoved,
-            CGEventType::LeftMouseDragged,
-        ];
-
-        let tap = CGEventTap::new(
-            CGEventTapLocation::HID,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
-            mask,
-            move |_proxy: CGEventTapProxy, etype: CGEventType, event: &CGEvent| -> Option<CGEvent> {
-                match etype {
-                    // 系统停掉了 tap（回调超时 / 安全输入）：不重开的话宠物就再也收不到输入
-                    CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
-                        let port = TAP_PORT.load(Ordering::Relaxed);
-                        if !port.is_null() {
-                            unsafe { CGEventTapEnable(port as CFMachPortRef, true) };
-                            let why = if matches!(etype, CGEventType::TapDisabledByTimeout) {
-                                "超时"
-                            } else {
-                                "安全输入"
-                            };
-                            eprintln!("[vibepaw] 全局输入监听被系统暂停（{why}），已重新开启");
-                        }
-                        if matches!(etype, CGEventType::TapDisabledByUserInput) {
-                            cb_bridge.set_shield(Some(&cb_app), is_secure_input());
-                        }
-                    }
-                    CGEventType::KeyDown | CGEventType::KeyUp => {
-                        let code = event
-                            .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
-                            as u16;
-                        let repeated = event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT);
-                        let kind = if matches!(etype, CGEventType::KeyDown) {
-                            "keydown"
-                        } else {
-                            "keyup"
-                        };
-                        // 长按重复不重复播动画
-                        if !(kind == "keydown" && repeated != 0) {
-                            let _ = tx.try_send(MacTapEvent::Key { kind, code });
-                        }
-                    }
-                    CGEventType::LeftMouseDown => {
-                        let p = event.location();
-                        let _ = tx.try_send(MacTapEvent::MouseBtn {
-                            kind: "mousedown",
-                            button: "left",
-                            left_down: Some(true),
-                            x: p.x,
-                            y: p.y,
-                        });
-                    }
-                    CGEventType::LeftMouseUp => {
-                        let p = event.location();
-                        let _ = tx.try_send(MacTapEvent::MouseBtn {
-                            kind: "mouseup",
-                            button: "left",
-                            left_down: Some(false),
-                            x: p.x,
-                            y: p.y,
-                        });
-                    }
-                    CGEventType::RightMouseDown => {
-                        let p = event.location();
-                        let _ = tx.try_send(MacTapEvent::MouseBtn {
-                            kind: "mousedown",
-                            button: "right",
-                            left_down: None,
-                            x: p.x,
-                            y: p.y,
-                        });
-                    }
-                    CGEventType::RightMouseUp => {
-                        let p = event.location();
-                        let _ = tx.try_send(MacTapEvent::MouseBtn {
-                            kind: "mouseup",
-                            button: "right",
-                            left_down: None,
-                            x: p.x,
-                            y: p.y,
-                        });
-                    }
-                    CGEventType::MouseMoved | CGEventType::LeftMouseDragged => {
-                        let t = now_ms();
-                        let last = LAST_MOVE.load(Ordering::Relaxed);
-                        let interval = if matches!(etype, CGEventType::LeftMouseDragged) { 16 } else { 33 };
-                        if t - last >= interval {
-                            LAST_MOVE.store(t, Ordering::Relaxed);
-                            let p = event.location();
-                            let _ = tx.try_send(MacTapEvent::MouseMove { x: p.x, y: p.y });
-                        }
-                    }
-                    _ => {}
-                }
-                None
-            },
-        );
-
-        match tap {
-            Ok(tap) => {
-                if let Ok(source) = tap.mach_port.create_runloop_source(0) {
-                    let current = CFRunLoop::get_current();
-                    unsafe {
-                        current.add_source(&source, kCFRunLoopCommonModes);
-                    }
-                    TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut _, Ordering::Relaxed);
-                    tap.enable();
-                    eprintln!("[vibepaw] 全局输入监听已启动");
-                    if is_trusted() {
-                        let _ = app.emit("pet-input", InputEvent::key("ready", ""));
-                    } else {
-                        eprintln!("[vibepaw] 未获得「输入监控」权限：鼠标可见，但系统会屏蔽全局键盘事件");
-                        let _ = app.emit(
-                            "pet-permission",
-                            serde_json::json!({ "accessibility": false }),
-                        );
-                    }
-                    CFRunLoop::run_current();
-                }
-            }
-            Err(_) => {
-                eprintln!("[vibepaw] 全局输入监听启动失败：缺少输入监控权限");
-                let _ = app.emit(
-                    "pet-permission",
-                    serde_json::json!({ "accessibility": false }),
-                );
-            }
-        }
-    });
+    try_start_tap();
 }
 
 #[cfg(test)]

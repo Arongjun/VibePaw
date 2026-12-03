@@ -427,8 +427,8 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 
 const MENU_WIN_W: f64 = 276.0;
 const MENU_WIN_H: f64 = 560.0;
-const PERM_WIN_W: f64 = 264.0;
-const PERM_WIN_H: f64 = 132.0;
+const PERM_WIN_W: f64 = 352.0;
+const PERM_WIN_H: f64 = 292.0;
 static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 
@@ -846,6 +846,12 @@ fn open_accessibility_settings() {
 }
 
 #[tauri::command]
+fn reveal_app_in_finder() {
+    #[cfg(target_os = "macos")]
+    input::reveal_app_in_finder();
+}
+
+#[tauri::command]
 fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
     if !matches!(skin.as_str(), "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty") {
         return Err(format!("不支持的宠物皮肤: {skin}"));
@@ -1252,6 +1258,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accessibility_trusted,
             open_accessibility_settings,
+            reveal_app_in_finder,
             relaunch_app,
             set_ignore_cursor,
             resize_window,
