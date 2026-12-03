@@ -71,7 +71,7 @@ fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
 }
 
 /// 彻底退出：先走正常流程，兜底强制结束进程
-fn hard_quit(app: &tauri::AppHandle) {
+pub(crate) fn hard_quit(app: &tauri::AppHandle) {
     app.exit(0);
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(700));

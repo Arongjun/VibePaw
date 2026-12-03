@@ -81,7 +81,7 @@ function applyState(st) {
   if (!st || typeof st !== "object") return;
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.4.2"}`;
+    verEl.textContent = `v${st.appVersion || "1.4.3"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -201,11 +201,11 @@ function applyState(st) {
     if (u?.installing) {
       upLabel.textContent =
         u.phase === "opened"
-          ? (isMac ? "安装界面已打开…" : "安装程序已启动…")
+          ? (isMac ? "安装镜像已打开…" : "安装程序已启动…")
           : u.phase === "restarting"
             ? "安装完成，正在重启…"
             : u.phase === "installing"
-              ? (isMac ? "正在打开安装界面…" : "正在启动安装程序…")
+              ? (isMac ? "正在自动安装更新…" : "正在启动安装程序…")
               : u.percent != null
                 ? `正在下载更新 ${u.percent}%…`
                 : "正在下载更新…";

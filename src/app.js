@@ -87,7 +87,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.4.2",
+  appVersion: "1.4.3",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -1710,15 +1710,15 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
 function trayUpdateLabel(u) {
   if (!u) return null;
   if (u.installing) {
-    if (u.phase === "opened") return isMacPlatform ? "安装界面已打开…" : "安装程序已启动…";
+    if (u.phase === "opened") return isMacPlatform ? "安装镜像已打开…" : "安装程序已启动…";
     if (u.phase === "restarting") return "安装完成，正在重启…";
-    if (u.phase === "installing") return isMacPlatform ? "正在打开安装界面…" : "正在启动安装程序…";
+    if (u.phase === "installing") return isMacPlatform ? "正在自动安装更新…" : "正在启动安装程序…";
     return u.percent != null ? `正在下载更新 ${u.percent}%…` : "正在下载更新…";
   }
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.2"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.3"}）`;
   return null;
 }
 
@@ -2407,7 +2407,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.4.2",
+    appVersion: S.appVersion || "1.4.3",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2491,7 +2491,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.4.2"}`;
+    verEl.textContent = `v${S.appVersion || "1.4.3"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2577,11 +2577,11 @@ function updateMenuState() {
     if (u?.installing) {
       upLabel.textContent =
         u.phase === "opened"
-          ? (isMacPlatform ? "安装界面已打开…" : "安装程序已启动…")
+          ? (isMacPlatform ? "安装镜像已打开…" : "安装程序已启动…")
           : u.phase === "restarting"
             ? "安装完成，正在重启…"
             : u.phase === "installing"
-              ? (isMacPlatform ? "正在打开安装界面…" : "正在启动安装程序…")
+              ? (isMacPlatform ? "正在自动安装更新…" : "正在启动安装程序…")
               : u.percent != null
                 ? `正在下载更新 ${u.percent}%…`
                 : "正在下载更新…";
@@ -3243,7 +3243,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.2"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.3"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

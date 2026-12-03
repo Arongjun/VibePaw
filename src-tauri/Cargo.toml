@@ -1,6 +1,6 @@
 [package]
 name = "vibepaw"
-version = "1.4.2"
+version = "1.4.3"
 description = "VibePaw — Lightweight 3D Desktop Typing Pet & AI Coding Companion"
 authors = ["Arong"]
 license = "GPL-3.0"

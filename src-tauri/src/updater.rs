@@ -330,7 +330,7 @@ fn open_updater_window_inner(app: &AppHandle, should_check: bool) -> Result<(), 
         .skip_taskbar(true)
         .decorations(true)
         .center()
-        .always_on_top(true)
+        .always_on_top(false)
         .focused(true)
         .build()
         .map_err(|e| format!("无法打开更新窗口: {e}"))?;
@@ -449,6 +449,39 @@ fn dmg_volume_name(version: &str) -> String {
     format!("VibePaw v{version}")
 }
 
+/// 判断当前 macOS 可执行文件路径是否适合原地自动替换安装：
+/// 必须位于 `.app` 包内，且不能运行在只读挂载卷（`/Volumes/`）或 AppTranslocation 沙盒路径中。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn resolve_inplace_macos_bundle(exe_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let raw = exe_path.to_string_lossy();
+    if raw.starts_with("/Volumes/") || raw.contains("/AppTranslocation/") {
+        return None;
+    }
+    exe_path
+        .ancestors()
+        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+        .map(std::path::Path::to_path_buf)
+}
+
+#[cfg(target_os = "macos")]
+fn relaunch_macos_bundle_and_quit(app: &AppHandle, bundle: &std::path::Path) {
+    let bundle_str = bundle.to_string_lossy().to_string();
+    let _ = std::process::Command::new("xattr")
+        .args(["-cr", &bundle_str])
+        .status();
+    let _ = std::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 0.55; open -n \"$1\"", "_", &bundle_str])
+        .spawn();
+    if let Some(win) = app.get_webview_window("updater") {
+        let _ = win.hide();
+    }
+    let quit_app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(220));
+        crate::hard_quit(&quit_app);
+    });
+}
+
 #[cfg(target_os = "macos")]
 fn open_macos_dmg_installer(bytes: &[u8], version: &str) -> Result<(), String> {
     use std::os::unix::fs::symlink;
@@ -525,6 +558,9 @@ fn open_macos_dmg_installer(bytes: &[u8], version: &str) -> Result<(), String> {
     }
 
     let _ = Command::new("open").arg(&mount_path).spawn();
+    let _ = Command::new("osascript")
+        .args(["-e", "tell application \"Finder\" to activate"])
+        .spawn();
     Ok(())
 }
 
@@ -564,6 +600,38 @@ pub async fn install_update(
 
     #[cfg(target_os = "macos")]
     {
+        // 优先走 APFS 原子原地替换 + 自动退出并重启新版，零拖拽、绝不提示「正在使用中」
+        let bundle_opt = std::env::current_exe()
+            .ok()
+            .and_then(|exe| resolve_inplace_macos_bundle(&exe));
+
+        if let Some(bundle) = bundle_opt {
+            let update_for_install = cached.update.clone();
+            let bytes_for_install = bytes.clone();
+            let inplace_res = tauri::async_runtime::spawn_blocking(move || {
+                update_for_install.install(&bytes_for_install)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+
+            if inplace_res.is_ok() {
+                if let Ok(mut guard) = pending.0.lock() {
+                    guard.cached = None;
+                    guard.installing = false;
+                    guard.phase = Some("restarting".to_string());
+                    guard.percent = Some(100);
+                }
+                emit_phase(&app, "restarting", Some(100), true);
+                relaunch_macos_bundle_and_quit(&app, &bundle);
+                return Ok(());
+            } else if let Err(err) = inplace_res {
+                eprintln!("[updater] macOS in-place install failed, falling back to DMG: {err}");
+            }
+        }
+
+        // 兜底（如直接从只读 DMG / AppTranslocation 运行）：打开安装镜像、关闭更新窗并自动退出旧进程，
+        // 既不会遮挡访达「替换」确认窗，也不会提示「项目 VibePaw 正在使用中」
         if let Err(e) = open_macos_dmg_installer(&bytes, &cached.update.version) {
             if let Ok(mut guard) = pending.0.lock() {
                 guard.installing = false;
@@ -578,6 +646,15 @@ pub async fn install_update(
             guard.percent = Some(100);
         }
         emit_phase(&app, "opened", Some(100), true);
+        if let Some(win) = app.get_webview_window("updater") {
+            let _ = win.set_always_on_top(false);
+            let _ = win.hide();
+        }
+        let quit_app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(650));
+            crate::hard_quit(&quit_app);
+        });
         return Ok(());
     }
 
@@ -636,7 +713,11 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_mirror_url, dmg_volume_name, is_allowed_external_url, ordered_prefixes_with};
+    use super::{
+        build_mirror_url, dmg_volume_name, is_allowed_external_url, ordered_prefixes_with,
+        resolve_inplace_macos_bundle,
+    };
+    use std::path::Path;
 
     #[test]
     fn dmg_volume_name_formats_version() {
@@ -676,5 +757,28 @@ mod tests {
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw/releases"));
         assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/workshop.html"));
         assert!(!is_allowed_external_url("https://example.com/phishing"));
+    }
+
+    #[test]
+    fn resolves_inplace_macos_bundle_safely() {
+        assert_eq!(
+            resolve_inplace_macos_bundle(Path::new("/Applications/VibePaw.app/Contents/MacOS/VibePaw"))
+                .as_deref(),
+            Some(Path::new("/Applications/VibePaw.app"))
+        );
+        assert_eq!(
+            resolve_inplace_macos_bundle(Path::new("/Volumes/VibePaw v1.4.2/VibePaw.app/Contents/MacOS/VibePaw")),
+            None
+        );
+        assert_eq!(
+            resolve_inplace_macos_bundle(Path::new(
+                "/private/var/folders/xx/AppTranslocation/abc/d/VibePaw.app/Contents/MacOS/VibePaw"
+            )),
+            None
+        );
+        assert_eq!(
+            resolve_inplace_macos_bundle(Path::new("/Users/dev/project/target/debug/vibepaw")),
+            None
+        );
     }
 }

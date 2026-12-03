@@ -28,7 +28,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.4.2",
+  current: "1.4.3",
   version: null,
   notes: "",
   source: null,
@@ -135,17 +135,17 @@ function render() {
     subtitleEl.textContent = `当前版本 v${S.current}`;
     const pct = S.percent ?? 0;
     if (S.phase === "installing") {
-      progTextEl.textContent = isMac ? "校验完成，正在准备安装界面…" : "校验完成，正在启动 Windows 安装程序…";
+      progTextEl.textContent = isMac ? "校验完成，正在自动安装新版本…" : "校验完成，正在启动 Windows 安装程序…";
       progPctEl.textContent = "100%";
       progFillEl.style.width = "100%";
       progSubEl.textContent = isMac
-        ? "正在生成并挂载安装镜像…"
+        ? "正在原地替换新版并准备自动重启，无需手动拖拽…"
         : "如弹出系统权限确认（UAC），请点击「是」完成静默升级并自动重启";
     } else if (S.phase === "restarting") {
-      progTextEl.textContent = "安装完成，正在重启 VibePaw…";
+      progTextEl.textContent = "安装完成，正在自动重启 VibePaw…";
       progPctEl.textContent = "100%";
       progFillEl.style.width = "100%";
-      progSubEl.textContent = "稍后将自动以新版本启动";
+      progSubEl.textContent = "旧版将自动退出，稍后即以新版本启动";
     } else {
       progTextEl.textContent = "正在下载安装包…";
       progPctEl.textContent = `${pct}%`;
@@ -155,20 +155,22 @@ function render() {
       progSubEl.textContent = dl && tot ? `已下载 ${dl} / ${tot}（${S.source || "镜像加速"}）` : `已启用${S.source || "镜像加速"}并自动校验签名`;
     }
     showOnly(viewProgress);
-    actionsEl.replaceChildren(makeBtn("正在下载…", "btn-secondary", () => {}, true));
+    actionsEl.replaceChildren(
+      makeBtn(S.phase === "restarting" ? "正在重启…" : "正在更新…", "btn-secondary", () => {}, true),
+    );
     return;
   }
 
   if (S.mode === "opened") {
-    titleEl.textContent = isMac ? "安装界面已打开" : "安装程序已启动";
+    titleEl.textContent = isMac ? "安装镜像已打开" : "安装程序已启动";
     subtitleEl.textContent = S.version ? `VibePaw v${S.version} 已准备就绪` : `当前版本 v${S.current}`;
     stateBadgeEl.className = "up-state-badge ok";
     stateBadgeEl.textContent = "✓";
     stateTitleEl.textContent = isMac
-      ? "请将 VibePaw 拖入「应用程序」文件夹完成升级"
+      ? "旧版即将自动退出，直接拖入「应用程序」替换即可"
       : "请按系统提示完成 VibePaw 安装升级";
     stateDescEl.textContent = isMac
-      ? "如果正在运行旧版，覆盖后重新打开即可使用新版本。"
+      ? "旧版会自动退出，替换时不会再提示「正在使用中」。"
       : "如弹出管理员权限确认请点击「是」，安装完成后将自动启动新版本。";
     showOnly(viewState);
     actionsEl.replaceChildren(makeBtn("完成", "btn-primary", closeWindow));
@@ -255,8 +257,10 @@ async function startInstall() {
   render();
   try {
     await invoke("install_update");
-    S.mode = "opened";
-    render();
+    if (S.phase !== "restarting") {
+      S.mode = "opened";
+      render();
+    }
   } catch (err) {
     S.mode = "error";
     S.errorMsg = String(err || "安装界面打开失败，请重试");
