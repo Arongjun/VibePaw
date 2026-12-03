@@ -53,6 +53,7 @@ const I18N = {
     skinDoll: "帽兜娃娃",
     skinUsagi: "乌萨奇",
     skinHelloKitty: "Hello Kitty",
+    skinRilakkuma: "轻松熊",
     skinSnow: "雪怪",
     skinCat: "小黑",
     toggleBg: "切换深浅壁纸",
@@ -140,6 +141,7 @@ const I18N = {
     skinDoll: "Hoodie Doll",
     skinUsagi: "Usagi",
     skinHelloKitty: "Hello Kitty",
+    skinRilakkuma: "Rilakkuma",
     skinSnow: "Snow",
     skinCat: "Kuro",
     toggleBg: "Toggle Theme",
@@ -265,7 +267,7 @@ let bubbleTimer = 0;
 
 let mountGen = 0;
 async function mountSkin(id) {
-  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty"].includes(id)) id = "dimo";
+  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma"].includes(id)) id = "dimo";
   const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
@@ -719,7 +721,7 @@ document.getElementById("copy-mcp").addEventListener("click", async () => {
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
-  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" ? 48 : 42);
+  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" || S.skinId === "rilakkuma" ? 48 : 42);
   const cy = hp.y + 8;
   ctx.save();
   ctx.translate(cx, cy + Math.sin(S.t * 5.2) * 2.5);

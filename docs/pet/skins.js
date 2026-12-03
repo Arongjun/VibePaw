@@ -83,4 +83,17 @@ export const SKINS = [
       glow: "255,154,186",
     },
   },
+  {
+    id: "rilakkuma",
+    name: "轻松熊",
+    tag: "轻松熊 · 焦糖蜂蜜",
+    live3d: "rilakkuma",
+    accent: {
+      main: "#C6831A",
+      soft: "#FFF3D1",
+      line: "rgba(86,52,28,0.82)",
+      text: "#56341C",
+      glow: "255,216,41",
+    },
+  },
 ];

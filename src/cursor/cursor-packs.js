@@ -38,6 +38,24 @@ export const CURSOR_STATES = [
 
 export const CURSOR_PACKS = [
   {
+    id: "rilakkuma",
+    name: "轻松熊",
+    petSkin: "rilakkuma",
+    petEmoji: "🐻",
+    title: "轻松熊动态鼠标指针",
+    subtitle: "焦糖蜂蜜棕 × 明黄内耳 × 奶油肚皮 · 17 种动态故事动作",
+    tagline: "轻松熊 懒萌治愈动态鼠标指针",
+    brandTitle: "RILAKKUMA",
+    brandSub: "HONEY CAFE",
+    testHint: "应用后把鼠标滑过下方元素，立刻体验轻松熊切换各种懒萌动作！",
+    textSample: "文本选择 (Text) · 划过看轻松熊敲蜂蜜电脑",
+    frameCount: 8,
+    frameDurationMs: 135,
+    accent: "#C6831A",
+    cream: "#FFF7E4",
+    ink: "#4E2E18",
+  },
+  {
     id: "hellokitty",
     name: "Hello Kitty",
     petSkin: "hellokitty",

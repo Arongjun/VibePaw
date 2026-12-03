@@ -968,7 +968,7 @@ fn reveal_app_in_finder() {
 
 #[tauri::command]
 fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
-    if !matches!(skin.as_str(), "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty") {
+    if !matches!(skin.as_str(), "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty" | "rilakkuma") {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
     let _ = app.emit("pet-command", format!("skin:{skin}"));
@@ -1115,6 +1115,7 @@ pub fn run() {
             let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
             let usagi = CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
             let hellokitty = CheckMenuItem::with_id(app, "skin:hellokitty", "Hello Kitty", true, false, None::<&str>)?;
+            let rilakkuma = CheckMenuItem::with_id(app, "skin:rilakkuma", "轻松熊", true, false, None::<&str>)?;
             let pet_sep = PredefinedMenuItem::separator(app)?;
             let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
             let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
@@ -1122,17 +1123,17 @@ pub fn run() {
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &snow, &doll, &usagi, &hellokitty, &pet_sep, &workshop_item, &workshop_paste],
+                &[&cat, &dimo, &snow, &doll, &usagi, &hellokitty, &rilakkuma, &pet_sep, &workshop_item, &workshop_paste],
             )?;
 
             #[cfg(target_os = "macos")]
             let (cur_open_lbl, cur_restore_lbl) = (
-                "✨ 鼠标指针美化（Hello Kitty / 乌萨奇）",
+                "✨ 鼠标指针美化（轻松熊 / Kitty / 乌萨奇）",
                 "↺ 恢复默认鼠标指针",
             );
             #[cfg(not(target_os = "macos"))]
             let (cur_open_lbl, cur_restore_lbl) = (
-                "打开鼠标指针工坊（Hello Kitty / 乌萨奇）",
+                "打开鼠标指针工坊（轻松熊 / Kitty / 乌萨奇）",
                 "恢复默认鼠标指针",
             );
             let cursor_studio_item = MenuItem::with_id(app, "action:cursor-studio", cur_open_lbl, true, None::<&str>)?;
@@ -1341,6 +1342,7 @@ pub fn run() {
                     ("doll".to_string(), doll),
                     ("usagi".to_string(), usagi),
                     ("hellokitty".to_string(), hellokitty),
+                    ("rilakkuma".to_string(), rilakkuma),
                 ],
                 scales: vec![
                     (0.4, s40),

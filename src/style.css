@@ -90,7 +90,8 @@ body.peeking:not(.peek-popped) #key-badge {
   top: clamp(14px, 8%, 46px);
 }
 .ai-bar[data-design="usagi"],
-.ai-bar[data-design="hellokitty"] {
+.ai-bar[data-design="hellokitty"],
+.ai-bar[data-design="rilakkuma"] {
   top: clamp(12px, 7%, 42px);
 }
 .ai-bar[hidden] { display: none !important; }
@@ -588,6 +589,13 @@ body.peeking:not(.peek-popped) #key-badge {
     0 2px 7px rgba(176, 35, 68, 0.22),
     0 0 0 1.2px rgba(242, 59, 91, 0.55) inset;
   color: #7c1830;
+}
+.key-badge[data-design="rilakkuma"] {
+  background: linear-gradient(180deg, rgba(255, 251, 238, 0.96) 0%, rgba(255, 237, 192, 0.96) 100%);
+  box-shadow:
+    0 2px 7px rgba(86, 52, 28, 0.22),
+    0 0 0 1.2px rgba(198, 131, 26, 0.58) inset;
+  color: #56341c;
 }
 .key-badge.show { animation: key-badge-rise 0.38s cubic-bezier(0.2, 0.75, 0.25, 1) both; }
 .key-badge.leaving { animation: key-badge-settle 0.46s cubic-bezier(0.4, 0, 0.55, 1) both; }
@@ -1233,6 +1241,7 @@ kbd {
 .s-doll { background: linear-gradient(155deg, #ffffff 0%, #68a8f0 56%, #c82830 100%); }
 .s-usagi { background: linear-gradient(155deg, #fcf0cc 0%, #fed564 46%, #f2988f 100%); }
 .s-hellokitty { background: linear-gradient(155deg, #ffffff 0%, #ffc2d4 46%, #f22943 100%); }
+.s-rilakkuma { background: linear-gradient(155deg, #ffd829 0%, #c6831a 52%, #7a4512 100%); }
 
 .dot {
   margin-left: auto;

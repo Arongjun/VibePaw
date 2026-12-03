@@ -9,6 +9,7 @@
 import { CURSOR_STATES, getSizeById, getPackById } from "./cursor-packs.js";
 
 const RENDERER_LOADERS = {
+  rilakkuma: () => import("./rilakkuma-renderer.js").then((m) => m.drawRilakkumaCursorFrame),
   hellokitty: () => import("./hellokitty-renderer.js").then((m) => m.drawHelloKittyCursorFrame),
   usagi: () => import("./usagi-renderer.js").then((m) => m.drawUsagiCursorFrame),
 };
