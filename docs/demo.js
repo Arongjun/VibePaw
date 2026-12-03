@@ -677,12 +677,12 @@ document.getElementById("lang-btn").addEventListener("click", () => {
 
 const USER_PROMPTS = {
   zh: {
-    doubao: "教我装这个桌宠：https://github.com/Arongjun/VibePaw",
-    workbuddy: "帮我装好并打开这个桌宠：https://github.com/Arongjun/VibePaw",
+    doubao: "教我装 Arongjun/VibePaw 的项目",
+    workbuddy: "帮我装好并打开 Arongjun/VibePaw",
   },
   en: {
-    doubao: "Show me how to install this desktop pet: https://github.com/Arongjun/VibePaw",
-    workbuddy: "Install and open this desktop pet for me: https://github.com/Arongjun/VibePaw",
+    doubao: "Show me how to install Arongjun/VibePaw",
+    workbuddy: "Install and open Arongjun/VibePaw for me",
   },
 };
 let activePromptKey = "doubao";
