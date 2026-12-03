@@ -56,14 +56,35 @@ const edTitle = document.getElementById("ed-title");
 const edDiscoveredWrap = document.getElementById("ed-discovered-wrap");
 const edDiscoveredList = document.getElementById("ed-discovered-list");
 
+const EDITORIAL_PROVIDER_COLORS = {
+  codex: "#5f9c80",
+  antigravity: "#c99a4c",
+  claude: "#c87158",
+  devin: "#5c87ad",
+  workbuddy: "#7b8db8",
+  trae: "#b97182",
+  doubao: "#6b8ca8",
+  cursor: "#917eb0",
+  copilot: "#6f8a8c",
+};
+
+function editorialProviderColor(item) {
+  const key = String(item?.provider || item?.id || "").toLowerCase();
+  if (EDITORIAL_PROVIDER_COLORS[key]) return EDITORIAL_PROVIDER_COLORS[key];
+  for (const [k, v] of Object.entries(EDITORIAL_PROVIDER_COLORS)) {
+    if (key.includes(k)) return v;
+  }
+  return "#c99a4c";
+}
+
 const TEMPLATES = {
-  codex: { provider: "codex", name: "Codex", plan: "Pro · 5h/7d 窗", color: "#34d399", cycle: "5h", resetHours: 5, strengths: "快速迭代 / 终端工程" },
-  antigravity: { provider: "antigravity", name: "Antigravity", plan: "Google AI Pro", color: "#38bdf8", cycle: "5h", resetHours: 5, strengths: "全栈深度任务 / 长上下文" },
-  claude: { provider: "claude", name: "Claude Code", plan: "Max · 5h 窗口", color: "#fb923c", cycle: "5h", resetHours: 5, strengths: "复杂重构 / 架构决策", rc: true },
-  devin: { provider: "devin", name: "Devin", plan: "7天周期", color: "#22d3ee", cycle: "weekly", resetHours: 24 * 7, strengths: "异步 PR / 远程重构" },
-  workbuddy: { provider: "workbuddy", name: "WorkBuddy", plan: "积分套餐", color: "#38bdf8", cycle: "monthly", resetHours: 24 * 15, strengths: "多端协同 / 积分池" },
-  trae: { provider: "trae", name: "Trae CN", plan: "Credits 月度积分", color: "#f472b6", cycle: "monthly", resetHours: 24 * 15, strengths: "IDE 多文件协作" },
-  doubao: { provider: "doubao", name: "豆包", plan: "桌面端", color: "#60a5fa", cycle: "daily", resetHours: 24, strengths: "日常对话 / 长文档辅助" },
+  codex: { provider: "codex", name: "Codex", plan: "Pro · 5h/7d 窗", color: "#5f9c80", cycle: "5h", resetHours: 5, strengths: "快速迭代 / 终端工程" },
+  antigravity: { provider: "antigravity", name: "Antigravity", plan: "Google AI Pro", color: "#c99a4c", cycle: "5h", resetHours: 5, strengths: "全栈深度任务 / 长上下文" },
+  claude: { provider: "claude", name: "Claude Code", plan: "Max · 5h 窗口", color: "#c87158", cycle: "5h", resetHours: 5, strengths: "复杂重构 / 架构决策", rc: true },
+  devin: { provider: "devin", name: "Devin", plan: "7天周期", color: "#5c87ad", cycle: "weekly", resetHours: 24 * 7, strengths: "异步 PR / 远程重构" },
+  workbuddy: { provider: "workbuddy", name: "WorkBuddy", plan: "积分套餐", color: "#7b8db8", cycle: "monthly", resetHours: 24 * 15, strengths: "多端协同 / 积分池" },
+  trae: { provider: "trae", name: "Trae CN", plan: "Credits 月度积分", color: "#b97182", cycle: "monthly", resetHours: 24 * 15, strengths: "IDE 多文件协作" },
+  doubao: { provider: "doubao", name: "豆包", plan: "桌面端", color: "#6b8ca8", cycle: "daily", resetHours: 24, strengths: "日常对话 / 长文档辅助" },
 };
 
 const PROVIDER_LABELS = {
@@ -236,15 +257,14 @@ function pctToneClass(pct, stale = false) {
 }
 
 function barColor(pct, fallback) {
-  if (pct <= 15) return "#fb7185";
-  if (pct <= 35) return "#f59e0b";
-  return fallback || "#38bdf8";
+  if (pct <= 15) return "#c95d57";
+  if (pct <= 35) return "#d49338";
+  return fallback || "#c99a4c";
 }
 
 function barFillBackground(pct, fallback, stale = false) {
-  if (stale) return "#64748b";
-  const c = barColor(pct, fallback);
-  return `linear-gradient(90deg, ${c}, color-mix(in srgb, ${c} 78%, #ffffff))`;
+  if (stale) return "#7c7267";
+  return barColor(pct, fallback);
 }
 
 function isExpiringSoon(item, now) {
@@ -387,7 +407,8 @@ function renderDashboard(data) {
       title.className = "qi-title";
       const dot = document.createElement("i");
       dot.className = "qi-dot";
-      dot.style.background = item.color || "#38bdf8";
+      const itemColor = editorialProviderColor(item);
+      dot.style.background = itemColor;
       const nm = document.createElement("span");
       nm.className = "qi-name";
       nm.textContent = item.name;
@@ -480,7 +501,7 @@ function renderDashboard(data) {
         const fill = document.createElement("div");
         fill.className = "qi-fill";
         fill.style.width = `${pct}%`;
-        fill.style.background = barFillBackground(pct, item.color || "#38bdf8", stale);
+        fill.style.background = barFillBackground(pct, itemColor, stale);
         if (stale) fill.style.opacity = "0.42";
         track.append(fill);
         barRow.append(track);
@@ -502,7 +523,7 @@ function renderDashboard(data) {
           const swFill = document.createElement("div");
           swFill.className = "qi-sec-fill";
           swFill.style.width = `${swPct}%`;
-          swFill.style.background = barFillBackground(swPct, item.color || "#38bdf8", false);
+          swFill.style.background = barFillBackground(swPct, itemColor, false);
           swTrack.append(swFill);
 
           const swPctEl = document.createElement("span");

@@ -12,7 +12,7 @@ const STATS_PREFIX = "vibepaw.stats.";
 const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const THEME_MODES = ["auto", "light", "dark"];
-const TOOL_COLORS = { antigravity: "#38bdf8", claude: "#fb923c", codex: "#34d399" };
+const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80" };
 
 const rankEl = document.getElementById("vw-rank");
 const keysEl = document.getElementById("vw-keys");
@@ -215,8 +215,9 @@ function renderMetrics() {
     perspectiveIndex: ach.activeIndex,
   });
 
-  rankEl.textContent = ach.badge;
-  rankEl.title = ach.badge;
+  const cleanBadge = String(ach.badge || "").replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, "").trim() || "桌面拍档";
+  rankEl.textContent = cleanBadge;
+  rankEl.title = cleanBadge;
 
   keysEl.textContent = keys.toLocaleString();
   keysSubEl.textContent = `峰值 ${peakKpm} KPM · 摸头 ${pets}`;
@@ -235,9 +236,9 @@ function renderMetrics() {
         const seg = document.createElement("div");
         seg.className = "vw-seg";
         const pct = Math.max(4, Math.round((tool.total_tokens / totalTokens) * 100));
-        const baseColor = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
+        const baseColor = TOOL_COLORS[tool.id] || (idx === 0 ? "#c99a4c" : "#8b7c6e");
         seg.style.width = `${pct}%`;
-        seg.style.background = `linear-gradient(90deg, ${baseColor}, color-mix(in srgb, ${baseColor} 78%, #ffffff))`;
+        seg.style.background = baseColor;
         seg.title = `${tool.name}: ${formatTokens(tool.total_tokens)} (${pct}%)`;
         return seg;
       }),
@@ -248,7 +249,7 @@ function renderMetrics() {
         item.className = "vw-leg-item";
         const dot = document.createElement("i");
         dot.className = "vw-leg-dot";
-        dot.style.background = TOOL_COLORS[tool.id] || (idx === 0 ? "#38bdf8" : "#a855f7");
+        dot.style.background = TOOL_COLORS[tool.id] || (idx === 0 ? "#c99a4c" : "#8b7c6e");
         const pct = Math.max(1, Math.round((tool.total_tokens / totalTokens) * 100));
         item.append(dot, document.createTextNode(`${tool.name} ${pct}%`));
         return item;
