@@ -51,6 +51,8 @@ const I18N = {
     chromeTitle: "VibePaw Live 3D Interactive Stage — 试着敲击你的实体键盘！",
     skinDimo: "迪莫",
     skinDoll: "帽兜娃娃",
+    skinUsagi: "乌萨奇",
+    skinHelloKitty: "Hello Kitty",
     skinSnow: "雪怪",
     skinCat: "小黑",
     toggleBg: "切换深浅壁纸",
@@ -139,6 +141,8 @@ const I18N = {
     chromeTitle: "VibePaw Live 3D Interactive Stage — Type on your keyboard!",
     skinDimo: "Dimo",
     skinDoll: "Hoodie Doll",
+    skinUsagi: "Usagi",
+    skinHelloKitty: "Hello Kitty",
     skinSnow: "Snow",
     skinCat: "Kuro",
     toggleBg: "Toggle Theme",
@@ -265,16 +269,24 @@ const BUBBLES = [
 let bubbleIdx = 0;
 let bubbleTimer = 0;
 
-function mountSkin(id) {
-  if (!["dimo", "cat", "snow", "doll"].includes(id)) id = "dimo";
+let mountGen = 0;
+async function mountSkin(id) {
+  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty"].includes(id)) id = "dimo";
+  const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
+  live = null;
   const fresh = c3.cloneNode(false);
   c3.replaceWith(fresh);
   c3 = fresh;
-  live = createLiveCat(c3, id);
-  if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
   document.querySelectorAll(".skin-btn").forEach((b) => b.classList.toggle("active", b.dataset.skin === id));
+  const next = await createLiveCat(c3, id);
+  if (gen !== mountGen) {
+    next?.dispose?.();
+    return;
+  }
+  live = next;
+  if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
 }
 
 function resize2d() {
@@ -488,7 +500,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.3.0",
+    appVersion: "1.4.0",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
   cmImg.src = lastCardUrl;
@@ -719,7 +731,7 @@ document.getElementById("copy-mcp").addEventListener("click", async () => {
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
-  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" ? 48 : 42);
+  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" ? 48 : 42);
   const cy = hp.y + 8;
   ctx.save();
   ctx.translate(cx, cy + Math.sin(S.t * 5.2) * 2.5);

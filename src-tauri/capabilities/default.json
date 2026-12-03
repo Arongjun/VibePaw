@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "主窗口与更新弹窗：接收全局输入事件、读写窗口位置、拖动/关闭窗口、在线升级",
-  "windows": ["main", "updater", "vibe-card", "quota-widget", "pet-menu", "vibe-widget"],
+  "windows": ["main", "updater", "vibe-card", "quota-widget", "pet-menu", "vibe-widget", "cursor-studio", "perm-guide"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

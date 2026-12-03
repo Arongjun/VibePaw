@@ -1,0 +1,146 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>输入监控权限引导</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .pg-card {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      padding: 13px 14px 12px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.96);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .pg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-right: 22px;
+    }
+    .pg-title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #1e293b;
+      letter-spacing: -0.01em;
+    }
+    .pg-close {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      width: 22px;
+      height: 22px;
+      border: none;
+      border-radius: 999px;
+      background: rgba(100, 116, 139, 0.12);
+      color: #475569;
+      font-size: 14px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .pg-close:hover {
+      background: rgba(100, 116, 139, 0.22);
+      color: #0f172a;
+    }
+    .pg-desc {
+      margin: 5px 0 9px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #5b6476;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .pg-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pg-btn {
+      flex: 1;
+      height: 30px;
+      padding: 0 10px;
+      border: none;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: transform 120ms ease, filter 140ms ease, background 160ms ease, color 160ms ease;
+    }
+    .pg-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+    .pg-btn:disabled {
+      opacity: 0.65;
+      cursor: default;
+    }
+    .pg-btn-pri {
+      background: #2f7cf6;
+      color: #ffffff;
+    }
+    .pg-btn-pri:hover:not(:disabled) {
+      filter: brightness(1.06);
+    }
+    .pg-btn-sec {
+      background: #eef1f5;
+      color: #334155;
+    }
+    .pg-btn-sec:hover:not(:disabled) {
+      background: #e2e7ef;
+    }
+    .pg-btn.is-warn {
+      background: #fb4d6e;
+      color: #ffffff;
+    }
+    .pg-btn.is-warn:hover:not(:disabled) {
+      filter: brightness(1.05);
+    }
+  </style>
+</head>
+<body>
+  <div class="pg-card">
+    <div class="pg-head">
+      <h1 class="pg-title">需要「输入监控」权限</h1>
+    </div>
+    <button id="pg-close" class="pg-close" type="button" aria-label="关闭">×</button>
+    <p id="pg-desc" class="pg-desc">在「输入监控」中开启 VibePaw，即可实时同步全局打字。</p>
+    <div class="pg-actions">
+      <button id="pg-open" class="pg-btn pg-btn-pri" type="button">前往授权 →</button>
+      <button id="pg-recheck" class="pg-btn pg-btn-sec" type="button">重新检测</button>
+    </div>
+  </div>
+  <script type="module" src="./perm-guide.js"></script>
+</body>
+</html>

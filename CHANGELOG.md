@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.4.0] - 2026-12-03
+
+### Added
+- **Two Brand-New Procedural 3D Keyboard Pets: Hello Kitty & Chiikawa Usagi** (`src/pet/{live3d-hellokitty.js,live3d-usagi.js}`, `src/pet/{live3d.js,skins.js,theme-kit.js}`, `src/vibe-card.js`, `docs/*`):
+  - Handcrafted 3D **Hello Kitty** (classic red bow bounce, winking eyes, custom pink mechanical keyboard) and **Usagi (乌萨奇)** (YAHA! floppy ear physics, sparkle accents, butter-cream keyboard), bringing the built-in roster to **6 procedural 3D pets** plus unlimited 3D Workshop builds.
+  - Full support for **Edge-Peek Curious Listening** (zero air-typing when tucked near screen edges), **Head-Anchored Zero-Clipping Password Shield**, MCP `switch_skin`, Daily Vibe Report posters, and the online Playground.
+- **Animated Cursor Theme Studio (17-State Hello Kitty & Usagi Pointer Packs)** (`src-tauri/src/cursor_theme.rs`, `src/cursor-studio.{html,css,js}`, `src/cursor/*`):
+  - Full 17-state animated cursor packs for **Hello Kitty** and **Usagi** in Small (48px), Medium (64px), and Large (84px) sizes with live interactive preview.
+  - Supports 1-click apply & instant restore to system defaults on Windows/macOS and portable `.ani` cursor pack export, accessible from both the System Tray (`鼠标指针美化`) and Control Center v2.
+
+### Improved
+- **On-Demand 3D Skin Lazy Loading & Low-Tier GPU Adaptive Quality** (`src/pet/{live3d.js,live3d-cat.js,live3d-custom.js}`, `src/app.js`):
+  - Switched `createLiveCat` to dynamic `import()` so only the active 3D pet engine is parsed and initialized at startup, cutting boot memory and idle GPU load; extended adaptive low-tier DPR/antialiasing scaling across Cat, Custom, Usagi, and Hello Kitty.
+- **macOS Input Monitoring Resilience & Non-Occluding Permission Guide** (`src-tauri/src/input_mac.rs`, `src/perm-guide.{html,js}`):
+  - Added macOS cursor-polling fallback (`poll_cursor_location`) and automatic `CGEventTap` re-enable recovery after timeout/secure-input pauses, plus a non-occluding side floating permission guide window with 1-click relaunch.
+- **Control Center v2 3×2 Pet Selector**:
+  - Updated the pet segmented switcher to a crisp 3×2 grid for all 6 built-in 3D pets alongside a prominent **鼠标指针美化** action row.
+
 ## [1.3.0] - 2026-12-02
 
 ### Added

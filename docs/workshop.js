@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { createLiveCat } from "./pet/live3d.js";
+import { createCustomLive } from "./pet/live3d-custom.js";
 import { THEME_PRESETS } from "./pet/theme-kit.js";
 import {
   DEFAULT_BLUEPRINT,
@@ -317,7 +317,7 @@ const S = {
   stars: [],
 };
 
-const live = createLiveCat(canvas3d, "custom", bp);
+const live = createCustomLive(canvas3d, bp);
 
 function showToast(msg) {
   wsToast.textContent = msg;

@@ -57,4 +57,30 @@ export const SKINS = [
       glow: "169,200,242",
     },
   },
+  {
+    id: "usagi",
+    name: "乌萨奇",
+    tag: "乌萨奇 · 奶黄蜜桃",
+    live3d: "usagi",
+    accent: {
+      main: "#F2988F",
+      soft: "#FCF0CC",
+      line: "rgba(78,47,29,0.78)",
+      text: "#4E2F1D",
+      glow: "254,213,100",
+    },
+  },
+  {
+    id: "hellokitty",
+    name: "Hello Kitty",
+    tag: "Hello Kitty · 经典红蝴蝶结",
+    live3d: "hellokitty",
+    accent: {
+      main: "#F23B5B",
+      soft: "#FFE1EC",
+      line: "rgba(45,28,34,0.80)",
+      text: "#8F142C",
+      glow: "255,154,186",
+    },
+  },
 ];

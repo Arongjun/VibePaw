@@ -6,6 +6,7 @@
 mod ai_monitor;
 mod ai_quota;
 pub mod bridge;
+mod cursor_theme;
 mod hit;
 mod keys;
 pub mod mcp;
@@ -425,11 +426,13 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 }
 
 const MENU_WIN_W: f64 = 276.0;
-const MENU_WIN_H: f64 = 520.0;
+const MENU_WIN_H: f64 = 560.0;
+const PERM_WIN_W: f64 = 264.0;
+const PERM_WIN_H: f64 = 132.0;
 static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 
-fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Option<(f64, f64)> {
+fn compute_side_window_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64, gap: f64, bottom_offset: f64) -> Option<(f64, f64)> {
     let main_win = app.get_webview_window("main")?;
     let scale = main_win.scale_factor().ok()?.max(1.0);
     let pos = main_win.outer_position().ok()?;
@@ -450,18 +453,68 @@ fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Optio
     let pet_w = size.width as f64 / scale;
     let pet_h = size.height as f64 / scale;
 
-    let left_x = pet_x - win_w + 8.0;
-    let right_x = pet_x + pet_w - 8.0;
+    let left_x = pet_x - win_w - gap;
+    let right_x = pet_x + pet_w + gap;
     let raw_x = if left_x >= ax { left_x } else { right_x };
     let x = raw_x.clamp(ax, (ax + aw - win_w).max(ax));
 
-    let raw_y = pet_y + pet_h - win_h + 16.0;
+    let raw_y = pet_y + pet_h - win_h + bottom_offset;
     let y = raw_y.clamp(ay + 4.0, (ay + ah - win_h).max(ay + 4.0));
     Some((x, y))
 }
 
+fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Option<(f64, f64)> {
+    compute_side_window_pos(app, win_w, win_h, -8.0, 16.0)
+}
+
+#[tauri::command]
+fn open_permission_guide(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("perm-guide") {
+        let _ = win.set_size(tauri::LogicalSize::new(PERM_WIN_W, PERM_WIN_H));
+        if let Some((px, py)) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
+            let _ = win.set_position(tauri::LogicalPosition::new(px, py));
+        }
+        let _ = win.show();
+        return Ok(());
+    }
+
+    let mut builder =
+        WebviewWindowBuilder::new(&app, "perm-guide", WebviewUrl::App("perm-guide.html".into()))
+            .title("VibePaw · 权限引导")
+            .inner_size(PERM_WIN_W, PERM_WIN_H)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .focused(false);
+
+    if let Some((px, py)) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
+        builder = builder.position(px, py);
+    }
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("无法打开权限引导卡片: {e}"))?;
+    let _ = win.show();
+    Ok(())
+}
+
+#[tauri::command]
+fn close_permission_guide(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("perm-guide") {
+        let _ = win.hide();
+    }
+}
+
 #[tauri::command]
 fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
+    if let Some(perm_win) = app.get_webview_window("perm-guide") {
+        let _ = perm_win.hide();
+    }
     if let Ok(mut g) = PET_MENU_STATE.lock() {
         *g = state.clone();
     }
@@ -542,7 +595,7 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     let Some(win) = app.get_webview_window("pet-menu") else {
         return;
     };
-    let h = height.clamp(380.0, 620.0);
+    let h = height.clamp(380.0, 720.0);
     let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, h));
     if let Some((px, py)) = compute_pet_menu_pos(&app, MENU_WIN_W, h) {
         let _ = win.set_position(tauri::LogicalPosition::new(px, py));
@@ -761,12 +814,44 @@ fn sync_tray_state(
 
 #[tauri::command]
 fn accessibility_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    input::try_reenable_tap();
     input::is_trusted()
+}
+
+#[tauri::command]
+fn relaunch_app(app: tauri::AppHandle) {
+    if let Ok(exe) = std::env::current_exe() {
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(app_bundle) = exe
+                .ancestors()
+                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+            {
+                let _ = std::process::Command::new("open")
+                    .args(["-n", &app_bundle.to_string_lossy()])
+                    .spawn();
+                hard_quit(&app);
+            }
+        }
+        let _ = std::process::Command::new(&exe).spawn();
+        hard_quit(&app);
+    }
+    app.restart();
 }
 
 #[tauri::command]
 fn open_accessibility_settings() {
     input::open_privacy_settings();
+}
+
+#[tauri::command]
+fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
+    if !matches!(skin.as_str(), "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty") {
+        return Err(format!("不支持的宠物皮肤: {skin}"));
+    }
+    let _ = app.emit("pet-command", format!("skin:{skin}"));
+    Ok(())
 }
 
 #[tauri::command]
@@ -900,12 +985,14 @@ pub fn run() {
                 &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
             )?;
 
-            // Section 2: 宠物外观、创意工坊与位置
+            // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
             let sep1 = PredefinedMenuItem::separator(app)?;
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
             let snow = CheckMenuItem::with_id(app, "skin:snow", "雪怪", true, false, None::<&str>)?;
             let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
+            let usagi = CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
+            let hellokitty = CheckMenuItem::with_id(app, "skin:hellokitty", "Hello Kitty", true, false, None::<&str>)?;
             let pet_sep = PredefinedMenuItem::separator(app)?;
             let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
             let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
@@ -913,7 +1000,16 @@ pub fn run() {
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &snow, &doll, &pet_sep, &workshop_item, &workshop_paste],
+                &[&cat, &dimo, &snow, &doll, &usagi, &hellokitty, &pet_sep, &workshop_item, &workshop_paste],
+            )?;
+
+            let cursor_studio_item = MenuItem::with_id(app, "action:cursor-studio", "✨ 鼠标指针美化（Hello Kitty / 乌萨奇）", true, None::<&str>)?;
+            let cursor_restore_item = MenuItem::with_id(app, "action:cursor-restore", "↺ 恢复默认鼠标指针", true, None::<&str>)?;
+            let cursor_menu = Submenu::with_items(
+                app,
+                "鼠标指针美化",
+                true,
+                &[&cursor_studio_item, &cursor_restore_item],
             )?;
 
             let s40 = CheckMenuItem::with_id(app, "scale:0.4", "40%", true, false, None::<&str>)?;
@@ -964,7 +1060,7 @@ pub fn run() {
                     &header, &sep0,
                     &quota_item, &vibe_card, &widget_menu, &ai_menu,
                     &sep1,
-                    &pet_menu, &size_menu, &peek,
+                    &pet_menu, &cursor_menu, &size_menu, &peek,
                     &sep2,
                     &kbd, &privacy, &sfx, &lock,
                     &sep3,
@@ -1002,6 +1098,14 @@ pub fn run() {
                     }
                     if id == "action:close-desktop-widgets" {
                         vibe_widget::close_all_desktop_widgets(app.clone());
+                        return;
+                    }
+                    if id == "action:cursor-studio" {
+                        let _ = cursor_theme::open_cursor_studio(app.clone());
+                        return;
+                    }
+                    if id == "action:cursor-restore" {
+                        let _ = cursor_theme::restore_system_cursors(app.clone());
                         return;
                     }
                     if id == "action:workshop-open" {
@@ -1057,6 +1161,8 @@ pub fn run() {
                     ("dimo".to_string(), dimo),
                     ("snow".to_string(), snow),
                     ("doll".to_string(), doll),
+                    ("usagi".to_string(), usagi),
+                    ("hellokitty".to_string(), hellokitty),
                 ],
                 scales: vec![
                     (0.4, s40),
@@ -1146,6 +1252,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accessibility_trusted,
             open_accessibility_settings,
+            relaunch_app,
             set_ignore_cursor,
             resize_window,
             start_drag,
@@ -1156,6 +1263,8 @@ pub fn run() {
             sync_tray_state,
             set_lock,
             set_menu_open,
+            open_permission_guide,
+            close_permission_guide,
             open_pet_menu,
             close_pet_menu,
             sync_pet_menu_state,
@@ -1184,6 +1293,12 @@ pub fn run() {
             vibe_widget::set_vibe_widget_options,
             vibe_widget::open_both_desktop_widgets,
             vibe_widget::close_all_desktop_widgets,
+            cursor_theme::open_cursor_studio,
+            cursor_theme::get_cursor_theme_status,
+            cursor_theme::apply_cursor_pack,
+            cursor_theme::restore_system_cursors,
+            cursor_theme::export_cursor_ani_pack,
+            switch_pet_skin,
             get_app_version,
             get_obs_url,
             get_mcp_config,

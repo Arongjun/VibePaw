@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-// 3D 键盘宠入口：小黑、迪莫、雪怪、帽兜娃娃各自一份独立实现，互不影响。
-//   小黑     -> ./live3d-cat.js
-//   迪莫     -> ./live3d-dimo.js
-//   雪怪     -> ./live3d-snow.js
-//   帽兜娃娃 -> ./live3d-doll.js
-import { createCatLive } from "./live3d-cat.js";
-import { createDimoLive } from "./live3d-dimo.js";
-import { createSnowLive } from "./live3d-snow.js";
-import { createDollLive } from "./live3d-doll.js";
-import { createCustomLive } from "./live3d-custom.js";
+// 3D 键盘宠按需动态加载入口：只加载当前激活皮肤的 3D 引擎，显著降低启动内存、包解析耗时与空闲功耗。
+//   小黑        -> ./live3d-cat.js
+//   迪莫        -> ./live3d-dimo.js
+//   雪怪        -> ./live3d-snow.js
+//   帽兜娃娃    -> ./live3d-doll.js
+//   乌萨奇      -> ./live3d-usagi.js
+//   Hello Kitty -> ./live3d-hellokitty.js
+const SKIN_LOADERS = {
+  dimo: () => import("./live3d-dimo.js").then((m) => m.createDimoLive),
+  snow: () => import("./live3d-snow.js").then((m) => m.createSnowLive),
+  doll: () => import("./live3d-doll.js").then((m) => m.createDollLive),
+  usagi: () => import("./live3d-usagi.js").then((m) => m.createUsagiLive),
+  hellokitty: () => import("./live3d-hellokitty.js").then((m) => m.createHelloKittyLive),
+  custom: () => import("./live3d-custom.js").then((m) => m.createCustomLive),
+  cat: () => import("./live3d-cat.js").then((m) => m.createCatLive),
+};
 
-export function createLiveCat(canvas, design = "dimo", blueprint = null) {
-  if (design === "dimo") return createDimoLive(canvas);
-  if (design === "snow") return createSnowLive(canvas);
-  if (design === "doll") return createDollLive(canvas);
-  if (design === "custom") return createCustomLive(canvas, blueprint);
-  return createCatLive(canvas);
+export async function createLiveCat(canvas, design = "dimo", blueprint = null) {
+  const loader = SKIN_LOADERS[design] || SKIN_LOADERS.cat;
+  const create = await loader();
+  return design === "custom" ? create(canvas, blueprint) : create(canvas);
 }

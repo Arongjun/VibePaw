@@ -125,15 +125,38 @@ function createBlockGeometry(shape) {
 
 export function createCustomLive(canvas, initialBlueprint = null) {
   let bp = normalizePetBlueprint(initialBlueprint);
+  const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
+  let initialTier = urlPerf === "low" || urlPerf === "high"
+    ? urlPerf
+    : ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 ? "low" : "high");
   let renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: initialTier !== "low",
+      powerPreference: initialTier === "low" ? "low-power" : "default",
+    });
   } catch (err) {
     console.warn("live3d-custom unavailable", err);
     return null;
   }
+  if (!urlPerf && initialTier === "high") {
+    try {
+      const gl = renderer.getContext();
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        const gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+        if (/swiftshader|llvmpipe|software|basic render|intel.*(hd|uhd) graphics|mali-4/i.test(gpu)) {
+          initialTier = "low";
+        }
+      }
+    } catch {}
+  }
+  let curTier = initialTier;
+  let maxDpr = curTier === "low" ? 1.25 : 2;
   renderer.setClearColor(0x000000, 0);
-  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(31, 1, 0.1, 60);
@@ -723,7 +746,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const w = canvas.clientWidth || window.innerWidth || 560;
     const h = canvas.clientHeight || window.innerHeight || 520;
     if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.fov = w / h < 1 ? 38 : 31;
@@ -787,7 +810,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
     if (viewW > 2 && viewH > 2) {
-      const pr = Math.min(2, window.devicePixelRatio || 1);
+      const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
       if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
     }
 
@@ -1042,6 +1065,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   resize();
   return {
     id: "custom",
+    tier: initialTier,
+    setQuality: (q) => {
+      curTier = q === "low" ? "low" : "high";
+      maxDpr = curTier === "low" ? 1.25 : 2;
+      resize();
+    },
     hit: {
       ellipses: [[276, 214, 118, 198]],
       rects: [[40, 368, 536, 500]],

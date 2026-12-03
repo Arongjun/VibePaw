@@ -38,6 +38,32 @@ extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+    fn CGEventTapIsEnabled(tap: CFMachPortRef) -> bool;
+    fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CGEventGetLocation(event: *const std::ffi::c_void) -> core_graphics::geometry::CGPoint;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+/// 无需「输入监控」或「辅助功能」权限即可读取当前全局光标逻辑坐标，
+/// 用于未授权状态下维持宠物命中测试、右键菜单、拖动及抬头跟随。
+pub fn poll_cursor_location() -> Option<(f64, f64)> {
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        if pt.x.is_finite() && pt.y.is_finite() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -64,10 +90,27 @@ static TAP_PORT: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut
 
 /// 只有真实收到过键盘事件或通过系统输入监控/辅助功能检查才算已授权（仅鼠标能收事件不算）。
 static SAW_KEY_EVENT: AtomicBool = AtomicBool::new(false);
+/// 最近一次由 CGEventTap 收到任何输入事件的时间戳（毫秒），用于检测 tap 静默并自动启用兜底光标追踪。
+static LAST_TAP_EVENT_MS: AtomicI64 = AtomicI64::new(0);
 
 pub fn is_trusted() -> bool {
     SAW_KEY_EVENT.load(Ordering::Relaxed)
         || unsafe { CGPreflightListenEventAccess() || AXIsProcessTrusted() == 1 }
+}
+
+pub fn try_reenable_tap() {
+    let port = TAP_PORT.load(Ordering::Relaxed);
+    if !port.is_null() {
+        unsafe { CGEventTapEnable(port as CFMachPortRef, true) };
+    }
+}
+
+pub fn is_tap_enabled() -> bool {
+    let port = TAP_PORT.load(Ordering::Relaxed);
+    if port.is_null() {
+        return false;
+    }
+    unsafe { CGEventTapIsEnabled(port as CFMachPortRef) }
 }
 
 pub fn open_privacy_settings() {
@@ -105,6 +148,18 @@ pub fn spawn(app: AppHandle) {
             if active != prev {
                 prev = active;
                 shield_bridge.set_shield(Some(&shield_app), active);
+                if !active {
+                    try_reenable_tap();
+                }
+            } else if !active
+                && is_trusted()
+                && !TAP_PORT.load(Ordering::Relaxed).is_null()
+                && !is_tap_enabled()
+            {
+                try_reenable_tap();
+                if is_tap_enabled() {
+                    eprintln!("[vibepaw] 检测到事件监听处于暂停状态，已自动恢复");
+                }
             }
             std::thread::sleep(std::time::Duration::from_millis(350));
         }
@@ -114,6 +169,7 @@ pub fn spawn(app: AppHandle) {
     let worker_bridge = bridge.clone();
     std::thread::spawn(move || {
         while let Ok(ev) = rx.recv() {
+            LAST_TAP_EVENT_MS.store(now_ms(), Ordering::Relaxed);
             if FIRST_EVENT.swap(false, Ordering::Relaxed) {
                 eprintln!("[vibepaw] 全局输入已收到第一条事件");
             }
@@ -164,6 +220,64 @@ pub fn spawn(app: AppHandle) {
                     worker_bridge.broadcast_pointer(x, y);
                 }
             }
+        }
+    });
+
+    let fallback_app = app.clone();
+    let fallback_bridge = bridge.clone();
+    std::thread::spawn(move || {
+        let mut last_pt: Option<(f64, f64)> = None;
+        let mut tick: u32 = 0;
+        let mut notified_trusted = false;
+        loop {
+            let tap_fresh = now_ms() - LAST_TAP_EVENT_MS.load(Ordering::Relaxed) < 600;
+            if tap_fresh {
+                if tick % 5 == 0 && !notified_trusted && is_trusted() {
+                    notified_trusted = true;
+                    try_reenable_tap();
+                    let _ = fallback_app.emit("pet-input", InputEvent::key("ready", ""));
+                    let _ = fallback_app.emit(
+                        "pet-permission",
+                        serde_json::json!({ "accessibility": true }),
+                    );
+                }
+                tick = tick.wrapping_add(1);
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                continue;
+            }
+            if let Some((x, y)) = poll_cursor_location() {
+                let moved = match last_pt {
+                    Some((lx, ly)) => (x - lx).abs() > 0.5 || (y - ly).abs() > 0.5,
+                    None => true,
+                };
+                if moved {
+                    last_pt = Some((x, y));
+                    crate::hit::update(&fallback_app, x, y);
+                    let _ = fallback_app.emit(
+                        "pet-pointer",
+                        serde_json::json!({ "x": x, "y": y }),
+                    );
+                    fallback_bridge.broadcast_pointer(x, y);
+                } else if tick % 6 == 0 {
+                    // 周期同步窗口位置变化后的命中穿透状态
+                    crate::hit::update(&fallback_app, x, y);
+                }
+            }
+            if tick % 30 == 0 {
+                if !notified_trusted && is_trusted() {
+                    notified_trusted = true;
+                    try_reenable_tap();
+                    let _ = fallback_app.emit("pet-input", InputEvent::key("ready", ""));
+                    let _ = fallback_app.emit(
+                        "pet-permission",
+                        serde_json::json!({ "accessibility": true }),
+                    );
+                } else if is_trusted() && !is_secure_input() && !is_tap_enabled() {
+                    try_reenable_tap();
+                }
+            }
+            tick = tick.wrapping_add(1);
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     });
 
@@ -289,6 +403,10 @@ pub fn spawn(app: AppHandle) {
                         let _ = app.emit("pet-input", InputEvent::key("ready", ""));
                     } else {
                         eprintln!("[vibepaw] 未获得「输入监控」权限：鼠标可见，但系统会屏蔽全局键盘事件");
+                        let _ = app.emit(
+                            "pet-permission",
+                            serde_json::json!({ "accessibility": false }),
+                        );
                     }
                     CFRunLoop::run_current();
                 }
@@ -302,4 +420,21 @@ pub fn spawn(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_tap_enabled, poll_cursor_location};
+
+    #[test]
+    fn poll_cursor_location_returns_finite_coords() {
+        if let Some((x, y)) = poll_cursor_location() {
+            assert!(x.is_finite() && y.is_finite());
+        }
+    }
+
+    #[test]
+    fn is_tap_enabled_false_without_tap() {
+        assert!(!is_tap_enabled());
+    }
 }

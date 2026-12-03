@@ -644,6 +644,8 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
 const SKIN_CARD_THEME = {
   dimo: { a: "#0d1b3d", b: "#182d5e", glow: "#38bdf8", accent: "#fbbf24", sub: "迪莫 · Starlight Dimo" },
   doll: { a: "#111f3c", b: "#213c69", glow: "#60a5fa", accent: "#fb7185", sub: "帽兜娃娃 · Hoodie Doll" },
+  usagi: { a: "#3a2216", b: "#5d3926", glow: "#fed564", accent: "#fbcac4", sub: "乌萨奇 · YAHA! Usagi" },
+  hellokitty: { a: "#4a1224", b: "#781d38", glow: "#ff88aa", accent: "#ffd426", sub: "Hello Kitty · Sanrio Classic" },
   snow: { a: "#0e1d38", b: "#1b3661", glow: "#7dd3fc", accent: "#fb923c", sub: "雪怪 · Frosty Snow" },
   cat: { a: "#121521", b: "#222636", glow: "#fbbf24", accent: "#f59e0b", sub: "小黑 · Classic Kuro" },
 };
@@ -663,7 +665,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.3.0",
+  appVersion = "1.4.0",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {

@@ -86,7 +86,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.3.0",
+  appVersion: "1.4.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -190,7 +190,8 @@ const easeDt = (dt, k) => 1 - Math.exp(-dt * k);
 
 /* ---------------- 尺寸 ---------------- */
 function fit() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const maxDpr = document.documentElement.dataset.perf === "low" ? 1.25 : 2;
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const w = window.innerWidth || document.documentElement.clientWidth || BASE_W;
   const h = window.innerHeight || document.documentElement.clientHeight || BASE_H;
   if (!w || !h) return;
@@ -365,6 +366,7 @@ listen("pet-input", (e) => {
     if (p.button === "right") S.mouseRight = false;
   } else if (p.kind === "ready") {
     S.permission = true;
+    hidePermissionTip();
     scheduleTraySync();
   }
 });
@@ -417,6 +419,8 @@ listen("pet-command", (e) => {
     setSfxEnabled(!S.sfxEnabled);
   } else if (cmd === "toggle:peek") {
     togglePeekMode();
+  } else if (cmd === "action:cursor-studio") {
+    if (T) invoke("open_cursor_studio").catch(() => {});
   } else if (cmd === "action:vibe-card" || cmd.startsWith("action:vibe-card:")) {
     const themeArg = cmd.includes(":light") ? "light" : cmd.includes(":dark") ? "dark" : null;
     const nextAngle = cmd.endsWith(":next");
@@ -504,7 +508,8 @@ listen("update-status", (e) => {
 
 listen("pet-permission", (e) => {
   S.permission = !!e.payload.accessibility;
-  if (!S.permission) showPermissionTip();
+  if (S.permission) hidePermissionTip();
+  else showPermissionTip();
 });
 
 listen("pet-menu-action", (e) => {
@@ -869,8 +874,9 @@ function drawAngerMark(mood) {
     const p = live.headPoint();
     const isSnow = live.id === "snow";
     const isDoll = live.id === "doll";
-    const dx = isSnow ? 52 : isDoll ? 56 : 48;
-    const dy = isSnow ? 14 : isDoll ? 12 : 14;
+    const isUsagi = live.id === "usagi" || live.id === "hellokitty";
+    const dx = isSnow ? 52 : isDoll ? 56 : isUsagi ? 54 : 48;
+    const dy = isSnow ? 14 : isDoll ? 12 : isUsagi ? 14 : 14;
     cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
     cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
   }
@@ -916,7 +922,8 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
 function drawAiWaitMark() {
   const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
-  const { cx, cy } = getHeadStageAnchor(isSnow ? 52 : isDoll ? 54 : 46, isSnow ? 14 : 10);
+  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty";
+  const { cx, cy } = getHeadStageAnchor(isSnow ? 52 : isDoll ? 54 : isUsagi ? 54 : 46, isSnow || isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 6.5) * 3.5;
   const pulse = 1 + Math.sin(S.t * 7.5) * 0.08;
   ctx.save();
@@ -944,7 +951,8 @@ function drawAiWaitMark() {
 function drawShieldMark() {
   const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
-  const { cx, cy } = getHeadStageAnchor(isSnow ? 50 : isDoll ? 52 : 44, isSnow ? 14 : 10);
+  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty";
+  const { cx, cy } = getHeadStageAnchor(isSnow ? 50 : isDoll ? 52 : isUsagi ? 54 : 44, isSnow || isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 4.2) * 2.2;
   ctx.save();
   ctx.translate(cx, cy + bob);
@@ -1007,6 +1015,8 @@ function syncHitShape() {
   if (aiBar && !aiBar.hidden && aiPillMap.size > 0) pushElRect(aiBar);
   if (petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show")) pushElRect(petBubbleEl);
   if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) pushElRect(updateToastEl);
+  const tipEl = document.getElementById("tip");
+  if (tipEl && tipEl.classList.contains("show")) pushElRect(tipEl);
   invoke("set_hit_shape", {
     live: liveOn(),
     ellipses: S.peekSide && !S.peekPopped ? [] : (live?.hit?.ellipses ?? []),
@@ -1671,7 +1681,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.3.0"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.0"}）`;
   return null;
 }
 
@@ -1746,10 +1756,12 @@ let perfFastSince = 0;
 let perfBootAt = performance.now();
 
 function applyPerfTier(next) {
+  const prev = perfTier;
   const target = forcedPerf || (next === "low" ? "low" : "high");
   perfTier = target;
   document.documentElement.dataset.perf = target;
   live?.setQuality?.(target);
+  if (prev !== target) fit();
 }
 
 function updatePerfGovernor(now, workMs, isActive) {
@@ -1924,7 +1936,7 @@ async function switchToCustomPet(petId) {
     live.setBlueprint(found);
     if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
   } else {
-    mountLive("custom", found);
+    await mountLive("custom", found);
   }
   hideKeyBadge();
   S.pressed.clear();
@@ -2191,7 +2203,9 @@ window.__VIBEPAW_AI_DEBUG = {
 };
 
 /* 3D 皮肤：旧实例先释放，再换一个新 canvas，保证拿到干净的 WebGL 上下文 */
-function mountLive(id, blueprint = null) {
+let liveMountGen = 0;
+async function mountLive(id, blueprint = null) {
+  const gen = ++liveMountGen;
   try {
     live?.dispose?.();
   } catch (err) {
@@ -2207,12 +2221,18 @@ function mountLive(id, blueprint = null) {
   if (keyBadge) keyBadge.dataset.design = id || "";
   if (id) {
     try {
-      live = createLiveCat(canvas3d, id, blueprint);
+      const nextLive = await createLiveCat(canvas3d, id, blueprint);
+      if (gen !== liveMountGen) {
+        nextLive?.dispose?.();
+        return;
+      }
+      live = nextLive;
       if (live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
     } catch (err) {
       console.error("live3d create failed", id, err);
     }
   }
+  if (gen !== liveMountGen) return;
   canvas3d.hidden = !live;
   basePerfTier = forcedPerf || live?.tier || detectBasePerfTier();
   perfEma = 4;
@@ -2230,7 +2250,7 @@ async function switchSkin(id) {
   const skin = SKINS[i];
   S.skinIndex = i;
   // 先换 3D 实例再等图片，免得新皮肤配着旧模型渲染几帧；旧版 live3d 没有 id，也会重建
-  if (skin.live3d !== live?.id) mountLive(skin.live3d);
+  if (skin.live3d !== live?.id) await mountLive(skin.live3d);
   hideKeyBadge();
   S.pressed.clear();
   S.hearts.length = 0;
@@ -2317,6 +2337,8 @@ async function checkPermission(interactive) {
   if (!ok) {
     if (interactive) invoke("open_accessibility_settings");
     showPermissionTip();
+  } else {
+    hidePermissionTip();
   }
   scheduleTraySync();
   return ok;
@@ -2349,7 +2371,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.3.0",
+    appVersion: S.appVersion || "1.4.0",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2427,7 +2449,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.3.0"}`;
+    verEl.textContent = `v${S.appVersion || "1.4.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2631,6 +2653,11 @@ async function handleMenuAction(act, data = {}) {
     setSfxEnabled(!S.sfxEnabled);
   } else if (act === "peek") {
     togglePeekMode();
+  } else if (act === "cursor-studio") {
+    closeMenu();
+    if (T) invoke("open_cursor_studio").catch(() => {});
+    else window.open("cursor-studio.html", "_blank");
+    return;
   } else if (act === "vibe-card") {
     closeMenu();
     await generateVibeCard();
@@ -2705,11 +2732,51 @@ menuEl.addEventListener("click", (e) => {
 });
 
 
-function showPermissionTip() {
-  const el = document.getElementById("tip");
-  el.classList.add("show");
-  setTimeout(() => el.classList.remove("show"), 9000);
+const tipEl = document.getElementById("tip");
+const tipDescEl = document.getElementById("tip-desc");
+const DEFAULT_TIP_DESC =
+  "右键菜单与拖动已可用；前往「系统设置 → 隐私与安全性 → 输入监控」勾选 VibePaw（调试版勾选当前终端 / IDE）即可同步敲键盘。";
+
+function showPermissionTip(subText = null) {
+  if (T) {
+    if (tipEl) tipEl.classList.remove("show");
+    invoke("open_permission_guide").catch(() => {});
+    return;
+  }
+  if (!tipEl) return;
+  if (tipDescEl) tipDescEl.textContent = subText || DEFAULT_TIP_DESC;
+  tipEl.classList.add("show");
+  requestAnimationFrame(() => syncHitShape());
 }
+
+function hidePermissionTip() {
+  if (T) invoke("close_permission_guide").catch(() => {});
+  if (!tipEl || !tipEl.classList.contains("show")) return;
+  tipEl.classList.remove("show");
+  requestAnimationFrame(() => syncHitShape());
+}
+
+document.getElementById("tip-open-perm")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (T) invoke("open_accessibility_settings").catch(() => {});
+  showPermissionTip("已为你打开「输入监控」设置页，勾选后点击「重新检测」（如系统提示需重启，重启应用即可生效）。");
+});
+
+document.getElementById("tip-recheck")?.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const ok = await checkPermission(false);
+  if (ok) {
+    hidePermissionTip();
+    showPetBubble({ title: "输入监控已就绪", text: "现在可以实时同步敲键啦 ✨", ttlMs: 3600 });
+  } else {
+    showPermissionTip("暂未检测到键盘权限；确认在系统设置勾选后，重启应用即可生效。");
+  }
+});
+
+document.getElementById("tip-close")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  hidePermissionTip();
+});
 
 /* ---------------- 循环 ---------------- */
 let last = performance.now();
@@ -2767,7 +2834,7 @@ function frameInterval(now, active) {
   if (document.hidden) return 250;
   if (perfTier === "low") {
     if (active) return 1000 / 40;
-    return S.sleep > 0.9 ? 1000 / 10 : 1000 / 15;
+    return S.sleep > 0.9 ? 1000 / 8 : 1000 / 15;
   }
   if (active) return 1000 / 60;
   return S.sleep > 0.9 ? 1000 / 12 : 1000 / 20;
@@ -2909,7 +2976,8 @@ function frame(now) {
 }
 
 function applyTransform() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const maxDpr = document.documentElement.dataset.perf === "low" ? 1.25 : 2;
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX || 0, S.offY || 0);
   ctx.scale(S.uiScale || 1, S.uiScale || 1);
@@ -2942,6 +3010,7 @@ function render(aiArg = null) {
       lastMouse: kbVisible ? S.lastMouseMove : -1e9,
       hop: S.hop || 0,
       sway: S.sway || 0,
+      earKick: S.earKick || 0,
       pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? S.ptrLocal : null,
       petting: now < (S.petUntil || 0),
       petSide: S.petSide || -1,
@@ -3108,7 +3177,7 @@ async function start() {
     if (i >= 0) S.skinIndex = i;
     else localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
-  mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
+  await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
   if (monArea) S.mon = monArea;
   const autoScale = monArea ? recommendedScale(monArea.w, monArea.h) : (T ? 0.65 : 1);
@@ -3132,7 +3201,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.3.0"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.0"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

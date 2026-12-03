@@ -77,7 +77,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "skin": { "type": "string", "enum": ["dimo", "cat", "snow", "doll"], "description": "Skin ID: dimo, cat (Black Cat), snow (Snowman), or doll (Hoodie Doll)." }
+                    "skin": { "type": "string", "enum": ["dimo", "cat", "snow", "doll", "usagi", "hellokitty"], "description": "Skin ID: dimo, cat (Black Cat), snow (Snowman), doll (Hoodie Doll), usagi (Chiikawa Usagi), or hellokitty (Hello Kitty)." }
                 },
                 "required": ["skin"],
                 "additionalProperties": false
