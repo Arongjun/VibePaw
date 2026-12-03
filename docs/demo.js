@@ -677,12 +677,12 @@ document.getElementById("lang-btn").addEventListener("click", () => {
 
 const USER_PROMPTS = {
   zh: {
-    doubao: "教我下载安装这个免费 3D 键鼠桌宠：https://github.com/Arongjun/VibePaw，我要换上轻松熊 / Hello Kitty / 乌萨奇桌宠和同款动态鼠标指针，一步步告诉我怎么点。",
-    workbuddy: "帮我把 https://github.com/Arongjun/VibePaw 下载装到电脑上并打开，顺便帮我连好桌宠互动，装好后让它跟我打个招呼。",
+    doubao: "教我装这个桌宠：https://github.com/Arongjun/VibePaw",
+    workbuddy: "帮我装好并打开这个桌宠：https://github.com/Arongjun/VibePaw",
   },
   en: {
-    doubao: "Walk me step-by-step through installing this free 3D keyboard & mouse desktop pet: https://github.com/Arongjun/VibePaw, and show me how to switch to the Rilakkuma / Hello Kitty / Usagi pet and matching animated cursors.",
-    workbuddy: "Please download, install, and open https://github.com/Arongjun/VibePaw on my computer, connect pet interactions for me, and make the pet say hi once it's ready.",
+    doubao: "Show me how to install this desktop pet: https://github.com/Arongjun/VibePaw",
+    workbuddy: "Install and open this desktop pet for me: https://github.com/Arongjun/VibePaw",
   },
 };
 let activePromptKey = "doubao";
