@@ -1173,7 +1173,7 @@ pub fn run() {
             let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
             let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
             let tools_sep = PredefinedMenuItem::separator(app)?;
-            let github_item = MenuItem::with_id(app, "action:github", "GitHub 开源主页", true, None::<&str>)?;
+            let github_item = MenuItem::with_id(app, "action:github", "GitHub 开源主页 · 点 Star", true, None::<&str>)?;
             #[cfg(target_os = "macos")]
             let (tools_menu, permission_item) = {
                 let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
@@ -1228,6 +1228,7 @@ pub fn run() {
                     }
                     if id == "action:github" {
                         let _ = updater::open_external_url("https://github.com/Arongjun/VibePaw".to_string());
+                        let _ = app.emit_to("main", "github-opened", true);
                         return;
                     }
                     if id == "action:quota-widget-desktop" {

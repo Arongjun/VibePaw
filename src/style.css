@@ -380,6 +380,14 @@ body.peeking:not(.peek-popped) #key-badge {
     0 0 0 0.5px rgba(74, 222, 128, 0.38) inset,
     0 1px 0 rgba(167, 243, 208, 0.18) inset;
 }
+.update-toast.star {
+  background: linear-gradient(180deg, rgba(36, 30, 18, 0.92) 0%, rgba(22, 18, 12, 0.95) 100%);
+  box-shadow:
+    0 8px 22px rgba(18, 12, 4, 0.34),
+    0 0 14px rgba(251, 191, 36, 0.14),
+    0 0 0 0.5px rgba(251, 191, 36, 0.36) inset,
+    0 1px 0 rgba(254, 243, 199, 0.18) inset;
+}
 .update-toast .ut-dot {
   width: 6.5px;
   height: 6.5px;
@@ -396,6 +404,10 @@ body.peeking:not(.peek-popped) #key-badge {
 }
 .update-toast.available .ut-dot {
   background: #fbbf24;
+}
+.update-toast.star .ut-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.72);
 }
 .update-toast.error .ut-dot {
   background: #fb7185;
@@ -425,6 +437,11 @@ body.peeking:not(.peek-popped) #key-badge {
 .update-toast .ut-btn.upgrade {
   background: #22c55e;
   color: #052e16;
+}
+.update-toast .ut-btn.star {
+  background: linear-gradient(180deg, #fde68a 0%, #f59e0b 100%);
+  color: #291802;
+  font-weight: 700;
 }
 .update-toast .ut-btn.link {
   background: rgba(255, 255, 255, 0.15);

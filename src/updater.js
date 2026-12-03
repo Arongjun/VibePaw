@@ -6,7 +6,7 @@ const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});
 const curWin = T?.window?.getCurrentWindow?.();
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
-const GITHUB_URL = "https://github.com/Arongjun/VibePaw/releases";
+const GITHUB_URL = "https://github.com/Arongjun/VibePaw";
 
 const titleEl = document.getElementById("up-title");
 const sourceEl = document.getElementById("up-source");
@@ -28,7 +28,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.4.3",
+  current: "1.4.4",
   version: null,
   notes: "",
   source: null,

@@ -7,6 +7,7 @@ import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatT
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
 import { WORKSHOP_PUBLIC_URL, decodePetInput, normalizePetBlueprint } from "./pet/pet-blueprint.js";
+import { createStarPromptController } from "./star-prompt.js";
 
 const BASE_W = 560;
 const BASE_H = 520;
@@ -26,6 +27,10 @@ const dropHintEl = document.getElementById("drop-hint");
 const themeFileInput = document.getElementById("theme-file-input");
 const stats = createStatsTracker();
 const sfx = createSfxEngine();
+const starPrompt = createStarPromptController();
+const sessionStartedAt = performance.now();
+let sessionPets = 0;
+let userSwitchedSkin = false;
 const isObsMode =
   location.pathname === "/obs" ||
   location.pathname === "/obs/" ||
@@ -87,7 +92,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.4.3",
+  appVersion: "1.4.4",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -412,6 +417,7 @@ listen("pet-command", (e) => {
     return;
   }
   if (cmd.startsWith("skin:")) {
+    userSwitchedSkin = true;
     switchSkin(cmd.slice(5));
   } else if (cmd === "toggle:keyboard") {
     S.showKeyboard = !S.showKeyboard;
@@ -532,6 +538,16 @@ listen("pet-menu-closed", () => {
   }
 });
 
+listen("cursor-theme-changed", (e) => {
+  if (e.payload?.active) {
+    setTimeout(() => maybePromptStar("delight"), 2200);
+  }
+});
+
+listen("github-opened", () => {
+  starPrompt.markStarred();
+});
+
 /* 浏览器本地降级 */
 if (!T) {
   window.addEventListener("keydown", (e) => {
@@ -568,6 +584,7 @@ const liveOn = () => !!(live && SKIN().live3d);
 
 function petHead(side) {
   const t = performance.now();
+  sessionPets += 1;
   S.petSide = side || -1;
   S.petUntil = t + 1400;
   S.lastInput = t;
@@ -1656,7 +1673,7 @@ function hideUpdateToast() {
   }, 240);
 }
 
-function showUpdateToast({ kind = "latest", text = "", action = null, actions = null, autoHideMs = 0 }) {
+function showUpdateToast({ kind = "latest", text = "", action = null, actions = null, autoHideMs = 0, onClose = null }) {
   if (!updateToastEl || !text) return;
   clearTimeout(updateToastTimer);
   clearTimeout(updateToastHideTimer);
@@ -1687,10 +1704,11 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ut-close";
-  closeBtn.setAttribute("aria-label", "关闭更新提示");
+  closeBtn.setAttribute("aria-label", "关闭提示");
   closeBtn.textContent = "×";
   closeBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
+    if (typeof onClose === "function") onClose();
     hideUpdateToast();
   });
   nodes.push(closeBtn);
@@ -1707,6 +1725,68 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
   }
 }
 
+function openGithubStarPage({ celebrate = false } = {}) {
+  starPrompt.markStarred();
+  if (T) invoke("open_external_url", { url: GITHUB_URL }).catch(() => {});
+  else window.open(GITHUB_URL, "_blank");
+  if (celebrate) {
+    spawnHearts(5);
+    spawnAiHeadStars(7);
+    showPetBubble({
+      text: "谢谢你的 Star！我会继续陪你写代码 ✨",
+      tone: "cheer",
+      durationMs: 3600,
+    });
+  }
+}
+
+function showStarPromptToast() {
+  starPrompt.markShown();
+  showUpdateToast({
+    kind: "star",
+    text: "开源免费，喜欢 VibePaw 求个 Star",
+    action: {
+      label: "★ 点 Star",
+      variant: "star",
+      onClick: () => {
+        hideUpdateToast();
+        openGithubStarPage({ celebrate: true });
+      },
+    },
+    autoHideMs: 14000,
+    onClose: () => {
+      starPrompt.markDismissed();
+    },
+  });
+}
+
+function maybePromptStar(reason = "milestone") {
+  if (starPrompt.isFinished()) return false;
+  const now = performance.now();
+  const snap = stats.getSnapshot();
+  const toastVisible = !!(updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show"));
+  const ok = starPrompt.canShow({
+    isDesktop: !!T,
+    isObs: isObsMode,
+    permission: !!S.permission,
+    privacy: !!S.privacy,
+    shield: !!S.passwordShield,
+    menuOpen: !!S.menuOpen,
+    peekHidden: isPeekingHidden(),
+    toastVisible,
+    dragging: !!dragging,
+    uptimeMs: now - sessionStartedAt,
+    idleSinceKeyMs: now - (S.lastKeyAt || -1e9),
+    keys: snap.keys || 0,
+    pets: sessionPets,
+    switchedSkin: userSwitchedSkin,
+    reason,
+  });
+  if (!ok) return false;
+  showStarPromptToast();
+  return true;
+}
+
 function trayUpdateLabel(u) {
   if (!u) return null;
   if (u.installing) {
@@ -1718,7 +1798,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.3"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.4.4"}）`;
   return null;
 }
 
@@ -2188,6 +2268,7 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
         posterTheme,
         angleLabel,
       });
+      setTimeout(() => maybePromptStar("delight"), 2400);
       return { ok: true, filename, dataUrl, aiUsage, caption, posterTheme, angleLabel };
     } catch (err) {
       console.warn("open_vibe_card_window failed", err);
@@ -2220,6 +2301,8 @@ window.__VIBEPAW_AI_DEBUG = {
   },
   bubble: (opts) => showPetBubble(opts),
   react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
+  previewStarPrompt: () => showStarPromptToast(),
+  starState: () => starPrompt.getState(),
   state: () => {
     const now = performance.now();
     return {
@@ -2407,7 +2490,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.4.3",
+    appVersion: S.appVersion || "1.4.4",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2491,7 +2574,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.4.3"}`;
+    verEl.textContent = `v${S.appVersion || "1.4.4"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -2665,7 +2748,10 @@ async function handleMenuAction(act, data = {}) {
     if (!T) openMenu(S.menuAt.x, S.menuAt.y);
     return;
   }
-  if (act === "skin") await switchSkin(data.skin);
+  if (act === "skin") {
+    userSwitchedSkin = true;
+    await switchSkin(data.skin);
+  }
   else if (act === "custom-pet" && data.petId) await switchToCustomPet(data.petId);
   else if (act === "custom-pet-del" && data.petId) {
     await removeCustomPet(data.petId);
@@ -2760,8 +2846,7 @@ async function handleMenuAction(act, data = {}) {
     await handleUpdateAction();
     return;
   } else if (act === "github") {
-    if (T) invoke("open_external_url", { url: GITHUB_URL }).catch(() => {});
-    else window.open(GITHUB_URL, "_blank");
+    openGithubStarPage({ celebrate: false });
   } else if (act === "quit") invoke("quit_app");
   updateMenuState();
   if (act !== "perm") closeMenu();
@@ -3243,12 +3328,21 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.3"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.4.4"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }
     setTimeout(() => checkUpdates(true), 8000);
+    if (!isObsMode && !starPrompt.isFinished()) {
+      const starTimer = setInterval(() => {
+        if (starPrompt.isFinished()) {
+          clearInterval(starTimer);
+          return;
+        }
+        maybePromptStar("milestone");
+      }, 25000);
+    }
   }
   await checkPermission(false);
   updateMenuState();
