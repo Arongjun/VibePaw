@@ -74,6 +74,7 @@ const S = {
   sfxEnabled: false,
   peekSide: null,     // null | "left" | "right"
   peekPopped: false,
+  peekHover: false,
   peekToggleAt: -1e9,
   peekListening: false,
   rhythmBeat: 0,
@@ -770,7 +771,6 @@ window.addEventListener("mousemove", (e) => {
   S.ptrLocal = { x: e.clientX, y: e.clientY };
   S.lastLocal = { x: e.clientX, y: e.clientY };
   S.ptrAt = performance.now();
-  if (S.peekSide && !S.menuOpen) popPeekTemporarily(1800);
   wakeFrame();
   if (downAt && e.buttons === 0) {
     endPress();
@@ -1041,6 +1041,47 @@ function drawShieldMark() {
   ctx.restore();
 }
 
+function drawPeekBezelOverlay(side, hover, beat) {
+  if (side !== "left" && side !== "right") return;
+  const isLeft = side === "left";
+  const edgeX = isLeft ? 0 : BASE_W;
+  const cy = 265;
+  const alpha = hover ? 0.24 : 0.19;
+  ctx.save();
+  ctx.translate(edgeX, cy);
+  ctx.scale(18, 128);
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  g.addColorStop(0, `rgba(15, 23, 42, ${alpha})`);
+  g.addColorStop(0.55, `rgba(15, 23, 42, ${(alpha * 0.45).toFixed(3)})`);
+  g.addColorStop(1, "rgba(15, 23, 42, 0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, isLeft ? -Math.PI / 2 : Math.PI / 2, isLeft ? Math.PI / 2 : Math.PI * 1.5);
+  ctx.fill();
+  ctx.restore();
+
+  if (beat > 0.45) {
+    const k = clampNum((beat - 0.45) / 0.55, 0, 1);
+    const sx = isLeft ? 12 : BASE_W - 12;
+    const sy = 258;
+    const dir = isLeft ? 1 : -1;
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(k * 0.85).toFixed(3)})`;
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    for (let i = -1; i <= 1; i++) {
+      const ang = i * 0.42;
+      const r0 = 5 + (1 - k) * 4;
+      const r1 = 11 + (1 - k) * 6;
+      ctx.beginPath();
+      ctx.moveTo(sx + dir * Math.cos(ang) * r0, sy + Math.sin(ang) * r0);
+      ctx.lineTo(sx + dir * Math.cos(ang) * r1, sy + Math.sin(ang) * r1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 /* 窗口在屏幕上的位置（逻辑像素），把全局光标换算成窗口内坐标 */
 async function refreshWinPos() {
   if (!T?.window?.getCurrentWindow) return;
@@ -1055,7 +1096,7 @@ async function refreshWinPos() {
 function syncHitShape() {
   if (!T) return;
   const rects = S.peekSide && !S.peekPopped
-    ? [S.peekSide === "left" ? [0, 40, 225, 470] : [335, 40, 560, 470]]
+    ? [S.peekSide === "left" ? [0, 64, 200, 450] : [360, 64, 560, 450]]
     : [...(live?.hit?.rects ?? [])];
   const pushElRect = (el) => {
     const r = el.getBoundingClientRect();
@@ -2991,6 +3032,7 @@ function isFrameActive(now) {
     now - S.lastMouseMove < 3000 ||
     now - (S.ptrAt || -1e9) < 1500 ||
     now - (S.peekToggleAt || -1e9) < 950 ||
+    S.peekHover ||
     downAt ||
     dragging ||
     S.menuOpen ||
@@ -3099,6 +3141,16 @@ function frame(now) {
     S.peekListening = wantPeekListen;
     document.body.classList.toggle("peek-listening", wantPeekListen);
   }
+  let wantPeekHover = false;
+  if (isPeekingHidden() && !S.menuOpen && S.ptrLocal && nowMs2 - (S.ptrAt || -1e9) < 1200) {
+    const ui = S.uiScale || 1;
+    const lx = (S.ptrLocal.x - (S.offX || 0)) / ui;
+    const ly = (S.ptrLocal.y - (S.offY || 0)) / ui;
+    if (ly >= 45 && ly <= 465) {
+      wantPeekHover = S.peekSide === "left" ? lx >= -12 && lx <= 205 : lx >= 355 && lx <= 572;
+    }
+  }
+  S.peekHover = wantPeekHover;
   // 摇摆振荡器 + 弹簧：打字时有节奏地左右晃（无键盘/贴边时保持柔和微律动）
   if (pureTyping) S.groovePhase += dt * (4.8 + S.typingEnergy * 5.2);
   const wave = Math.sin(S.groovePhase) * (0.58 + S.typingEnergy * 0.44);
@@ -3167,6 +3219,7 @@ function render(aiArg = null) {
   const effectiveAi = now < (S.mcpWaveUntil || 0) ? { ...ai, waiting: true } : ai;
   const moodDebug =
     (now < (S.mcpGrumpyUntil || 0) ? "grumpy" : null) || window.__DIMO_MOOD_DEBUG || null;
+  document.body.classList.toggle("fallback-2d", !liveOn());
   if (skin.live3d && live) {
     canvas3d.hidden = false;
     const kbVisible = isKeyboardVisible();
@@ -3179,6 +3232,7 @@ function render(aiArg = null) {
       squint: 0,
       showKeyboard: kbVisible,
       peekSide: peekHidden ? S.peekSide : null,
+      peekHover: peekHidden && !!S.peekHover,
       rhythmBeat: S.rhythmBeat || 0,
       rhythmSide: S.rhythmSide || 1,
       rhythmActive: !kbVisible && now - (S.lastKeyAt || -1e9) < 1200,
@@ -3215,11 +3269,13 @@ function render(aiArg = null) {
     const showAnger = mood.grumpy > 0.55 || mood.strike > 0.05;
     const showShield = !!S.passwordShield;
     const showAiWait = effectiveAi.waiting && !showAnger && !showShield;
-    // 仅在需要画爱心/星光/气鼓鼓粒子/AI提示/护盾或调试文字时触碰 2D canvas，减少每帧双层合成开销
-    if (S.hearts.length || S.stars.length || S.puffs.length || showAnger || showShield || showAiWait || window.__DBG) {
+    const showPeekEdge = peekHidden && !S.menuOpen;
+    // 仅在需要画爱心/星光/气鼓鼓粒子/AI提示/护盾/贴边阴影或调试文字时触碰 2D canvas，减少每帧双层合成开销
+    if (S.hearts.length || S.stars.length || S.puffs.length || showAnger || showShield || showAiWait || showPeekEdge || window.__DBG) {
       stageHad2d = true;
       applyTransform();
       ctx.clearRect(0, 0, BASE_W, BASE_H);
+      if (showPeekEdge) drawPeekBezelOverlay(S.peekSide, !!S.peekHover, S.rhythmBeat || 0);
       drawHearts(S.hearts);
       drawStars(S.stars);
       drawPuffs(S.puffs);

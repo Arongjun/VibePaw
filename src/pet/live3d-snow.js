@@ -12,7 +12,7 @@
  * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）完全独立。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ---------- 雪怪专属自适应键鼠配色（冰白 / 冰川蓝 / 胡萝卜橙） ---------- */
 const KEY = 0xf4f8ff;
@@ -1095,6 +1095,27 @@ export function createSnowLive(canvas) {
   let lastSpace = "L", mouseNow = false, lastKeyAt = -1e9, lastKeyX = DESK_DX, lastTick = performance.now(), jolt = -1e9;
   const hitColor = new THREE.Color(KEY_HIT), mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
+  const edgePeek = createEdgePeekController({
+    camera,
+    petZ: SNOW_Z,
+    petScale: SNOW_SCALE,
+    basePoke: 0.08,
+    liftY: 0.24,
+    leanZ: 0.26,
+    turnY: 0.26,
+    headTurn: 0.30,
+    upperGripY: 1.06,
+    lowerGripY: 0.60,
+    gripInsetUpper: 0.14,
+    gripInsetLower: 0.22,
+    gripFwdZ: 0.88,
+    lowerFwdZ: 0.94,
+    waveOutX: 1.46,
+    waveY: 1.42,
+    waveZ: 0.84,
+    maxReach: 1.25,
+  });
+  const peekPawGoal = V(0, 0, 0);
   const themeCtrl = createThemeController({
     skinId: "snow",
     head,
@@ -1347,6 +1368,7 @@ export function createSnowLive(canvas) {
     S.grab = mix(S.grab, state.grabbed ? 1 : 0, clamp(dt * 14, 0, 1));
     S.shield = mix(S.shield, shielding ? 1 : 0, clamp(dt * (shielding ? 14 : 9), 0, 1));
     const asleep = sleep > 0.72;
+    const ep = edgePeek.update(state, dt, t, { asleep });
     const close = state.close || 0;
     const ai = state.ai || null;
     const aiWaiting = !!ai?.waiting && !asleep && !state.grabbed && !state.petting && S.strikeAmt < 0.2;
@@ -1388,8 +1410,8 @@ export function createSnowLive(canvas) {
     const breath = Math.sin(S.phase) * (asleep ? 0.015 : 0.025);
     const sleepSink = asleep ? -0.14 : -0.14 * smooth(0.3, 0.9, sleep);
 
-    snow.position.set(S.shiftX, 0, SNOW_Z);
-    rig.position.set(0, Math.max(-0.16, sleepSink + jumpY + breath * 0.5 + (state.hop || 0) * 0.05), 0);
+    snow.position.set(S.shiftX * (1 - ep.amt) + ep.rootX * ep.amt, ep.rootY * ep.amt, SNOW_Z);
+    rig.position.set(0, Math.max(-0.16, sleepSink + jumpY * (1 - ep.amt * 0.5) + breath * 0.5 + (state.hop || 0) * 0.05 * (1 - ep.amt)), 0);
     // 计算实时窗口光标相对雪怪头部的偏移（用于转头与眼神追随鼠标）
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
@@ -1402,9 +1424,9 @@ export function createSnowLive(canvas) {
     }
     const bodyFollowYaw = follow && !(held.size > 0 || now - lastKeyAt < 650) ? Math.tanh(pdx * 0.55) * 0.22 : 0;
     rig.rotation.set(
-      S.strikeAmt * -0.05,
-      baseYaw + spinYaw + S.strikeAmt * S.strikeDir * 0.16 + huffShake * 0.08 + bodyFollowYaw + clamp(S.turn * 0.18, -0.14, 0.14),
-      clamp(S.shiftX * -0.08, -0.08, 0.08) + S.pet * Math.sin(t * 0.008) * 0.05,
+      (S.strikeAmt * -0.05) * (1 - ep.amt),
+      (baseYaw + spinYaw + S.strikeAmt * S.strikeDir * 0.16 + huffShake * 0.08 + bodyFollowYaw + clamp(S.turn * 0.18, -0.14, 0.14)) * (1 - ep.amt) + ep.rootRotY * ep.amt,
+      (clamp(S.shiftX * -0.08, -0.08, 0.08) + S.pet * Math.sin(t * 0.008) * 0.05) * (1 - ep.amt) + ep.rootRotZ * ep.amt,
     );
 
     for (let i = 0; i < feet.length; i++) {
@@ -1447,6 +1469,9 @@ export function createSnowLive(canvas) {
         const lift = Math.sin(waveU * Math.PI);
         goal.set(REST[side].x + sSign * (0.18 + Math.sin(t * 0.015) * 0.16) * lift, 0.92 + 0.72 * lift, 0.40 + 0.14 * lift);
         paw.pos.lerp(goal, clamp(dt * 15, 0, 1));
+      } else if (ep.amt > 0.02 && !showKb) {
+        ep.getPawTarget(side, rig, SHOULDER[side], peekPawGoal);
+        paw.pos.lerp(peekPawGoal, clamp(dt * (ep.waveAmt > 0.05 ? 16 : 12), 0, 1));
       } else if (showKb && mouseNow && side === "L") {
         // 控鼠标：左侧雪球悬空飞至鼠标上方随动
         worldToRig(MOUSE_AT.x, 0.34 + (state.mouseDown ? -0.02 : 0.02 * Math.sin(t * 0.009)), MOUSE_AT.z + 0.04, goal);
@@ -1480,6 +1505,10 @@ export function createSnowLive(canvas) {
         // 用完顺滑收回木棍顶端停靠
         const bob = Math.sin(S.phase + (side === "L" ? 0 : 0.7)) * 0.025;
         goal.set(REST[side].x, REST[side].y + bob, REST[side].z);
+        if (ep.amt > 0.02) {
+          ep.getPawTarget(side, rig, SHOULDER[side], peekPawGoal);
+          goal.lerp(peekPawGoal, ep.amt);
+        }
         paw.pos.lerp(goal, clamp(dt * 7.5, 0, 1));
       }
 
@@ -1532,7 +1561,9 @@ export function createSnowLive(canvas) {
             ? clamp((lastKeyX - DESK_DX) * 0.46, -0.54, 0.54)
             : aiWaiting
               ? 0.10
-              : rhythmActive && !asleep
+              : ep.amt > 0.02 && !showKb
+                ? ep.headTurn + (follow ? Math.tanh(pdx * 0.40) * 0.22 : 0)
+                : rhythmActive && !asleep
                 ? (peeking ? peekDir * (0.28 + rhythmBeat * 0.08) : rhythmSide * 0.14 + Math.sin(t * 0.004) * 0.06)
                 : follow
                   ? Math.tanh(pdx * 0.72) * 0.62
@@ -1551,7 +1582,9 @@ export function createSnowLive(canvas) {
             ? 0.14
             : aiWaiting
               ? -0.14
-              : rhythmActive
+              : ep.amt > 0.02 && !showKb
+                ? ep.headNod + (follow ? Math.tanh(pdy * 0.35) * 0.16 : 0)
+                : rhythmActive
                 ? -0.04 + rhythmBeat * 0.15
                 : follow
                   ? Math.tanh(pdy * 0.62) * 0.34
@@ -1568,7 +1601,9 @@ export function createSnowLive(canvas) {
           ? S.earTiltSide * 0.14
           : aiWaiting
             ? 0.12 + Math.sin(t * 0.006) * 0.05
-            : rhythmActive && !asleep
+            : ep.amt > 0.02 && !showKb
+              ? ep.headTilt
+              : rhythmActive && !asleep
               ? (peeking ? -peekDir * 0.09 + rhythmSide * (0.05 + rhythmBeat * 0.07) : rhythmSide * (0.08 + rhythmBeat * 0.08))
               : follow
                 ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
@@ -1595,8 +1630,8 @@ export function createSnowLive(canvas) {
     const lidTarget = asleep ? 1 : shielding || S.shield > 0.45 ? 1 : close > 0.3 ? 1 : blinking ? 1 : squint * 0.55 + Math.max(0, (sleep - 0.1) * 0.9);
     S.lid = mix(S.lid, clamp(lidTarget, 0, 1), clamp(dt * 24, 0, 1));
 
-    const gxTarget = peeking && rhythmActive ? peekDir * 0.56 : follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : peeking ? peekDir * 0.44 : clamp(-S.turn * 0.9, -0.6, 0.6);
-    const gyTarget = peeking && rhythmActive ? -0.05 + rhythmBeat * 0.08 : follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : -0.05;
+    const gxTarget = ep.amt > 0.02 && !showKb ? clamp(ep.gazeX * 2.4 + (follow ? Math.tanh(pdx * 0.5) * 0.25 : 0), -0.7, 0.7) : peeking && rhythmActive ? peekDir * 0.56 : follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : peeking ? peekDir * 0.44 : clamp(-S.turn * 0.9, -0.6, 0.6);
+    const gyTarget = ep.amt > 0.02 && !showKb ? clamp(ep.gazeY * 2.4 + (follow ? -Math.tanh(pdy * 0.5) * 0.20 : 0), -0.5, 0.5) : peeking && rhythmActive ? -0.05 + rhythmBeat * 0.08 : follow ? clamp(-Math.tanh(pdy * 0.75) * 0.62, -0.6, 0.6) : -0.05;
     S.gazeX = mix(S.gazeX, gxTarget, clamp(dt * 12, 0, 1));
     S.gazeY = mix(S.gazeY, gyTarget, clamp(dt * 12, 0, 1));
 

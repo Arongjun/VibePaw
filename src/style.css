@@ -24,26 +24,21 @@ html, body {
   transition: transform .56s cubic-bezier(.32, .72, 0, 1);
   will-change: transform;
 }
-body.peeking-left #stage3d,
-body.peeking-left #stage {
+body.fallback-2d.peeking-left #stage {
   transform: translateX(-33%) rotate(16deg);
 }
-body.peeking-left.peek-listening #stage3d,
-body.peeking-left.peek-listening #stage {
+body.fallback-2d.peeking-left.peek-listening #stage {
   transform: translateX(-26%) rotate(19deg);
   transition: transform .34s cubic-bezier(.22, 1, .36, 1);
 }
-body.peeking-right #stage3d,
-body.peeking-right #stage {
+body.fallback-2d.peeking-right #stage {
   transform: translateX(33%) rotate(-16deg);
 }
-body.peeking-right.peek-listening #stage3d,
-body.peeking-right.peek-listening #stage {
+body.fallback-2d.peeking-right.peek-listening #stage {
   transform: translateX(26%) rotate(-19deg);
   transition: transform .34s cubic-bezier(.22, 1, .36, 1);
 }
-body.peeking.peek-popped #stage3d,
-body.peeking.peek-popped #stage {
+body.fallback-2d.peeking.peek-popped #stage {
   transform: translateX(0) rotate(0deg);
   transition: transform .44s cubic-bezier(.22, 1.08, .36, 1);
 }

@@ -14,7 +14,7 @@
  * - 短胖软萌弧形手臂 + 全身顺势左右平移前倾敲键与摸鼠标，彻底告别细长面条手。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
 
 /* ==================== 同 IP 奶黄 × 蜜桃粉 × 天蓝配色 ==================== */
 const USAGI_PAL = {
@@ -895,7 +895,7 @@ export function createUsagiLive(canvas) {
     const foot = addStencilPart(torso, footGeo, furMat, outLimbMat, hitBodyMeshes);
     foot.position.set(s * 0.20, -0.49, 0.14);
     foot.rotation.y = s * 0.18;
-    footNodes.push({ grp: foot, baseY: -0.49 });
+    footNodes.push({ side: s, grp: foot, baseY: -0.49 });
   }
 
   // 蓬松圆兔尾
@@ -1159,14 +1159,14 @@ export function createUsagiLive(canvas) {
 
   const UP_VEC = V(0, 1, 0);
   const armDir = V(0, 0, 0);
-  function poseArm(arm, tipPt) {
+  function poseArm(arm, tipPt, maxStretch = 1.32) {
     armDir.subVectors(tipPt, arm.pivot.position);
     const dist = armDir.length();
     if (dist > 1e-5) {
       armDir.divideScalar(dist);
       arm.pivot.quaternion.setFromUnitVectors(UP_VEC, armDir);
     }
-    const sy = clamp(dist / ARM_LEN, 0.88, 1.32);
+    const sy = clamp(dist / ARM_LEN, 0.88, maxStretch);
     arm.pivot.scale.set(1, sy, 1);
   }
 
@@ -1177,6 +1177,27 @@ export function createUsagiLive(canvas) {
   const hit = new THREE.Color(KB_PAL.hit);
   const mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
+  const edgePeek = createEdgePeekController({
+    camera,
+    petZ: PET_Z,
+    petScale: PET_SCALE,
+    basePoke: 0.16,
+    liftY: 0.16,
+    leanZ: 0.28,
+    turnY: 0.26,
+    headTurn: 0.30,
+    upperGripY: 0.70,
+    lowerGripY: 0.46,
+    gripInsetUpper: 0.14,
+    gripInsetLower: 0.78,
+    gripFwdZ: 0.70,
+    lowerFwdZ: 0.76,
+    waveOutX: 1.48,
+    waveY: 1.08,
+    waveZ: 0.72,
+    maxReach: 0.64,
+  });
+  const restGoal = V(0, 0, 0);
   const themeCtrl = createThemeController({
     skinId: "usagi",
     head,
@@ -1448,6 +1469,7 @@ export function createUsagiLive(canvas) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const ep = edgePeek.update(state, dt, t, { asleep });
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
@@ -1527,20 +1549,26 @@ export function createUsagiLive(canvas) {
       1 + breath * 0.018 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.045 : rhythmBeat * 0.042;
+    const baseRootY = (state.hop || 0) * 0.26 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
     pet.position.set(
-      S.shiftX,
-      (state.hop || 0) * 0.26 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025),
-      PET_Z + S.shiftZ,
+      mix(S.shiftX, ep.rootX, ep.amt),
+      mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
+      PET_Z + S.shiftZ * (1 - ep.amt),
+    );
+    pet.rotation.set(
+      0,
+      mix(state.previewYaw || 0, ep.rootRotY, ep.amt),
+      mix(0, ep.rootRotZ, ep.amt),
     );
 
     const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
     const leanTargetX = (keyCount > 0 && show ? 0.10 : mousing && !lookUpLift ? 0.06 : rhythmActive ? 0.04 + rhythmBeat * 0.05 : 0) + lookUpLift + (asleep ? 0.08 : 0);
-    const leanTargetY = keyCount > 0 && show
+    const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.22, -0.22, 0.22)
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0;
+      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.055 : rhythmActive ? rhythmSide * rhythmBeat * 0.045 : 0;
-    const leanTargetZ = clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08;
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
@@ -1549,6 +1577,9 @@ export function createUsagiLive(canvas) {
       const f = footNodes[i];
       const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.04 + jumpY * 0.12;
       f.grp.position.y = f.baseY + kick;
+      const isOuter = f.side === ep.outDir;
+      const targetRz = ep.amt * (isOuter ? ep.outDir * ep.legSwing : -ep.outDir * 0.05);
+      f.grp.rotation.z += (targetRz - f.grp.rotation.z) * ease(12);
     }
 
     const tailWag =
@@ -1605,6 +1636,13 @@ export function createUsagiLive(canvas) {
     } else {
       turnT = Math.sin(t / 2500) * 0.05;
       tiltT = Math.sin(t / 3200) * 0.025;
+    }
+    if (ep.amt > 0.01 && !asleep && !shielding && !grabbed && !aiCelebrating) {
+      const peekTurn = follow ? ep.headTurn + clamp(Math.tanh(pdx * 0.22) * 0.14, -0.14, 0.14) : ep.headTurn;
+      const peekNod = BASE_HEAD_PITCH + ep.headNod + (follow ? clamp(-Math.tanh(pdy * 0.22) * 0.10, -0.10, 0.10) : 0);
+      turnT = mix(turnT, peekTurn, ep.amt);
+      nodT = mix(nodT, peekNod, ep.amt);
+      tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
     S.turn += (turnT - S.turn) * ease(7.5);
@@ -1738,6 +1776,13 @@ export function createUsagiLive(canvas) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.86, 0.86 + Math.sin(t / 78 + s) * 0.09, 0.24);
             p.pos.lerp(goal, ease(16));
+          } else if (!show && ep.amt > 0.02) {
+            ep.getPawTarget(side, upper, SHOULDER[side], goal);
+            if (ep.amt < 0.995) {
+              restGoal.copy(REST[side]);
+              goal.lerpVectors(restGoal, goal, ep.amt);
+            }
+            p.pos.lerp(goal, ease(14));
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.86 + Math.sin(t / 72) * 0.12, 0.86 + Math.cos(t / 72) * 0.06, 0.24);
             p.pos.lerp(goal, ease(18));
@@ -1766,7 +1811,7 @@ export function createUsagiLive(canvas) {
         }
       }
 
-      poseArm(p, p.pos);
+      poseArm(p, p.pos, mix(1.32, 1.68, ep.amt));
     }
 
     themeCtrl.update(t * 0.001);

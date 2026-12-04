@@ -8,7 +8,7 @@
  */
 
 import * as THREE from "../vendor/three.module.js";
-import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
 import { normalizePetBlueprint, petToThemeExtract } from "./pet-blueprint.js";
 
 const DEFAULT_KB = {
@@ -638,6 +638,27 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   rebuildCharacter();
   const kbReveal = createKeyboardReveal(board, mouse);
+  const edgePeek = createEdgePeekController({
+    camera,
+    petZ: PET_Z,
+    petScale: PET_SCALE,
+    basePoke: 0.06,
+    liftY: 0.16,
+    leanZ: 0.28,
+    turnY: 0.28,
+    headTurn: 0.32,
+    upperGripY: 1.40,
+    lowerGripY: 0.88,
+    gripInsetUpper: 0.12,
+    gripInsetLower: 0.24,
+    gripFwdZ: 0.82,
+    lowerFwdZ: 0.88,
+    waveOutX: 1.40,
+    waveY: 1.72,
+    waveZ: 0.82,
+    maxReach: 1.05,
+  });
+  const peekPawGoal = V(0, 0, 0);
 
   /* ---------- 状态机 ---------- */
   const held = new Set();
@@ -881,12 +902,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const jumpY = ju >= 0 && ju < 1 ? Math.sin(Math.PI * ju) * 0.40 : 0;
     const jumpSquash = ju >= 0 && ju < 1 ? (ju < 0.2 || ju > 0.8 ? 0.04 : -0.03) : 0;
 
+    const ep = edgePeek.update(state, dt, t, { asleep });
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
       1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.3,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
-    pet.position.y = (state.hop || 0) * 0.28 + jumpY + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    pet.position.x = ep.rootX * ep.amt;
+    pet.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5)
+      + ep.rootY * ep.amt + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    pet.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
 
     const aiWag = aiCelebrating ? Math.sin(t / 75) * 0.4 : 0;
     const rhythmWag = rhythmActive && !asleep ? Math.sin(t / 135) * (0.14 + rhythmBeat * 0.18) : 0;
@@ -937,6 +962,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     } else {
       turnT = Math.sin(t / 2600) * 0.05;
     }
+    if (ep.amt > 0.02 && !show && !asleep && !shielding && S.shield <= 0.35 && !petting && !aiCelebrating && !aiWaiting) {
+      const lookWeight = state.pointer ? 0.22 : 0;
+      turnT = mix(turnT, mix(ep.headTurn, turnT, lookWeight), ep.amt);
+      nodT = mix(nodT, mix(ep.headNod, nodT, lookWeight), ep.amt);
+      tiltT = mix(tiltT, ep.headTilt, ep.amt);
+    }
     S.turn += (turnT - S.turn) * ease(7);
     S.nod += (nodT - S.nod) * ease(6);
     S.tilt += (tiltT - S.tilt) * ease(5);
@@ -957,8 +988,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0, petting ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
     const shut = S.lid > 0.65 || bp.parts.eyes === "sleepy";
-    const pupilDx = peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : 0;
-    const pupilDy = peeking && rhythmActive ? -0.004 : follow ? clamp(pdy * 0.06, -0.03, 0.03) : 0;
+    const pupilDx = ep.amt > 0.02 && !show ? clamp(ep.gazeX * 0.11 + (follow ? clamp(pdx * 0.03, -0.015, 0.015) : 0), -0.032, 0.032) : peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : 0;
+    const pupilDy = ep.amt > 0.02 && !show ? clamp(ep.gazeY * 0.10, -0.025, 0.025) : peeking && rhythmActive ? -0.004 : follow ? clamp(pdy * 0.06, -0.03, 0.03) : 0;
     for (const e of eyeNodes) {
       if (e.isVisor) continue;
       e.open.visible = !shut;
@@ -969,7 +1000,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
-    if (S.shield > 0.01) pet.updateMatrixWorld(true);
+    if (S.shield > 0.01 || ep.amt > 0.01) stageRoot.updateMatrixWorld(true);
     const shieldHold = shielding || S.shield > 0.12;
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
@@ -1013,12 +1044,21 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.68, 1.48 + Math.sin(t / 80 + s) * 0.09, 0.72);
             p.pos.lerp(goal, ease(16));
+          } else if (ep.amt > 0.02 && !show) {
+            shWorld.copy(SHOULDER[side]).multiplyScalar(bp.body.bodyScale);
+            ep.getPawTarget(side, upper, shWorld, peekPawGoal, 1.05 * bp.body.bodyScale);
+            p.pos.lerp(peekPawGoal, ease(ep.waveAmt > 0.05 ? 20 : 14));
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.70 + Math.sin(t / 72) * 0.16, 1.48 + Math.cos(t / 72) * 0.06, 0.76);
             p.pos.lerp(goal, ease(18));
           } else if (show && hover) {
             goal.copy(HOVER[side]);
             p.pos.lerp(goal, ease(20));
+          } else if (ep.amt > 0.02) {
+            shWorld.copy(SHOULDER[side]).multiplyScalar(bp.body.bodyScale);
+            ep.getPawTarget(side, upper, shWorld, peekPawGoal, 1.05 * bp.body.bodyScale);
+            goal.copy(REST[side]).lerp(peekPawGoal, ep.amt);
+            p.pos.lerp(goal, ease(14));
           } else {
             p.pos.lerp(REST[side], ease(9));
           }

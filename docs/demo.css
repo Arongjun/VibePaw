@@ -389,15 +389,6 @@ a { color: inherit; text-decoration: none; }
 }
 #stage3d { z-index: 1; pointer-events: none; }
 #stage2d { z-index: 2; }
-.stage-wrap.peeking #stage3d,
-.stage-wrap.peeking #stage2d {
-  transform: translateX(33%) rotate(-16deg);
-}
-.stage-wrap.peeking.peek-popped #stage3d,
-.stage-wrap.peeking.peek-popped #stage2d {
-  transform: translateX(0) rotate(0deg);
-  transition: transform .44s cubic-bezier(.22, 1.08, .36, 1);
-}
 
 .ai-pill {
   position: absolute;

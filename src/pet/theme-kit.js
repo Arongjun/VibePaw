@@ -513,3 +513,224 @@ export function createKeyboardReveal(board, mouse) {
 
   return { apply, restore };
 }
+
+/**
+ * 3D 屏幕边缘攀附交互控制器：计算相机视锥屏幕边界并驱动抓边、探头、挥手、缩头与敲击动画。
+ */
+export function createEdgePeekController(opts = {}) {
+  const {
+    camera,
+    petZ = -0.22,
+    petScale = 1.0,
+    basePoke = 0.04,
+    liftY = 0.14,
+    leanZ = 0.28,
+    turnY = 0.28,
+    headTurn = 0.32,
+    upperGripY = 1.24,
+    lowerGripY = 0.74,
+    gripInsetUpper = 0.12,
+    gripInsetLower = 0.20,
+    gripFwdZ = 0.72,
+    lowerFwdZ = 0.78,
+    waveOutX = 1.24,
+    waveY = 1.38,
+    waveZ = 0.72,
+    maxReach = 0.78,
+  } = opts;
+
+  const PEEK_ACTS = ["spy_lean", "edge_wave", "shy_duck", "edge_tap"];
+  const _ndc = new THREE.Vector3();
+  const _ray = new THREE.Vector3();
+  const _wPt = new THREE.Vector3();
+  const _wavePt = new THREE.Vector3();
+  const _shDelta = new THREE.Vector3();
+
+  let activeSide = "left";
+  let amt = 0;
+  let vel = 0;
+  let hoverAmt = 0;
+  let actKind = null;
+  let actStart = -1e9;
+  let actDur = 2300;
+  let actNextAt = 0;
+  let lastActIdx = -1;
+
+  function clamp(v, a, b) {
+    return v < a ? a : v > b ? b : v;
+  }
+
+  function wallXAtZ(sideSign, z) {
+    if (!camera) return sideSign * 2.5;
+    camera.updateMatrixWorld();
+    _ndc.set(sideSign, 0, 0.5).unproject(camera);
+    _ray.subVectors(_ndc, camera.position);
+    const dz = Math.abs(_ray.z) > 1e-5 ? _ray.z : -1;
+    const tPlane = (z - camera.position.z) / dz;
+    return camera.position.x + _ray.x * tPlane;
+  }
+
+  function dampSpring(v, vVel, target, freq, dt) {
+    const f = 1 + 2 * dt * freq;
+    const oo = freq * freq;
+    const hoo = dt * oo;
+    const hhoo = dt * hoo;
+    const inv = 1 / (f + hhoo);
+    return [(f * v + dt * vVel + hhoo * target) * inv, (vVel + hoo * (target - v)) * inv];
+  }
+
+  function update(state = {}, dt = 0.016, t = performance.now(), extra = {}) {
+    const rawSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;
+    const peeking = !!rawSide;
+    if (peeking) activeSide = rawSide;
+    else if (amt < 0.002) hoverAmt = 0;
+
+    const targetAmt = peeking ? 1 : 0;
+    [amt, vel] = dampSpring(amt, vel, targetAmt, peeking ? 10.5 : 12.0, dt);
+    if (!peeking && amt < 0.002 && Math.abs(vel) < 0.02) {
+      amt = 0;
+      vel = 0;
+      actKind = null;
+      actNextAt = 0;
+    } else if (peeking && Math.abs(1 - amt) < 0.002 && Math.abs(vel) < 0.02) {
+      amt = 1;
+      vel = 0;
+    }
+
+    const asleep = !!extra.asleep || (state.sleep || 0) > 0.5;
+    const grabbed = !!state.grabbed;
+    const shielding = !!state.shield && !asleep && !grabbed;
+    const rhythmBeat = clamp(state.rhythmBeat || 0, 0, 1);
+    const rhythmActive = peeking && (!!state.rhythmActive || rhythmBeat > 0.02);
+    const wantHover = peeking && !!state.peekHover && !asleep && !grabbed && !shielding;
+    const easeHover = 1 - Math.exp(-dt * (wantHover ? 11 : 7.5));
+    hoverAmt += ((wantHover ? 1 : 0) - hoverAmt) * easeHover;
+
+    const dbg = state.peekActDebug;
+    let curAct = null;
+    let actU = 0;
+    let actEnv = 0;
+    if (peeking && dbg && typeof dbg.kind === "string") {
+      curAct = dbg.kind;
+      actU = clamp(dbg.u ?? 0.5, 0, 1);
+      actEnv = Math.sin(actU * Math.PI);
+    } else if (peeking && amt > 0.72 && !asleep && !grabbed && !shielding && hoverAmt < 0.25 && !rhythmActive && !state.ai?.waiting) {
+      if (!actNextAt) actNextAt = t + 3600 + Math.random() * 2600;
+      if (!actKind && t >= actNextAt) {
+        let idx = Math.floor(Math.random() * PEEK_ACTS.length);
+        if (idx === lastActIdx) idx = (idx + 1) % PEEK_ACTS.length;
+        lastActIdx = idx;
+        actKind = PEEK_ACTS[idx];
+        actStart = t;
+        actDur = actKind === "shy_duck" ? 2400 : actKind === "edge_tap" ? 1900 : 2300;
+      }
+      if (actKind) {
+        const u = (t - actStart) / actDur;
+        if (u >= 1) {
+          actKind = null;
+          actNextAt = t + 5000 + Math.random() * 4000;
+        } else {
+          curAct = actKind;
+          actU = u;
+          actEnv = Math.sin(u * Math.PI);
+        }
+      }
+    } else if (!peeking) {
+      actKind = null;
+    }
+
+    const blend = clamp(amt, 0, 1);
+    const sideSign = activeSide === "left" ? -1 : 1;
+    const outDir = -sideSign;
+    const spyAmt = curAct === "spy_lean" ? actEnv : 0;
+    const duckAmt = curAct === "shy_duck" ? actEnv : 0;
+    const waveAmt = clamp(Math.max(hoverAmt, curAct === "edge_wave" ? actEnv : 0), 0, 1);
+    const tapBeat = curAct === "edge_tap"
+      ? Math.max(0, Math.sin(actU * Math.PI * 6)) * actEnv
+      : rhythmActive ? rhythmBeat : 0;
+    const leanAmt = hoverAmt * 0.16 + spyAmt * 0.18 - duckAmt * 0.14 + rhythmBeat * 0.05;
+
+    const rootX = blend > 0.001 ? wallXAtZ(sideSign, petZ) + outDir * (basePoke + leanAmt) : 0;
+    const rootY = liftY + Math.sin(t / 950) * 0.018 - duckAmt * 0.12 + tapBeat * 0.032;
+    const rootRotY = -outDir * (turnY - hoverAmt * 0.06 + duckAmt * 0.06);
+    const rootRotZ = -outDir * (leanZ + spyAmt * 0.06 + hoverAmt * 0.04 - duckAmt * 0.08 + Math.sin(t / 1350) * 0.018);
+
+    const lookSign = curAct === "spy_lean" ? Math.sin(actU * Math.PI * 2) * 0.14 : 0;
+    const curHeadTurn = outDir * (headTurn + spyAmt * 0.12 - duckAmt * 0.08 + tapBeat * 0.05) + lookSign + Math.sin(t / 2400) * 0.035;
+    const curHeadTilt = outDir * (0.09 + hoverAmt * 0.06 + (curAct === "edge_wave" ? actEnv * 0.07 : 0) - duckAmt * 0.05) + Math.sin(t / 3000) * 0.025;
+    const curHeadNod = -0.02 + tapBeat * 0.08 - hoverAmt * 0.04 + duckAmt * 0.07;
+
+    const gazeX = clamp(outDir * (0.16 + spyAmt * 0.06 + (curAct === "spy_lean" ? Math.sin(actU * Math.PI * 2) * 0.08 : 0)), -0.24, 0.24);
+    const gazeY = clamp(-0.04 + (rhythmActive ? rhythmBeat * 0.05 : 0) + (hoverAmt > 0.2 ? 0.03 : 0), -0.24, 0.13);
+    const legSwing = Math.sin(t / 460) * (0.08 + hoverAmt * 0.08 + rhythmBeat * 0.12) + hoverAmt * 0.14;
+
+    function getPawTarget(side, localObj, shoulderLocal, outVec, reachLimit = maxReach) {
+      const wallSide = sideSign < 0 ? "L" : "R";
+      const wz = petZ + (side === wallSide ? gripFwdZ : lowerFwdZ);
+      const wxEdge = wallXAtZ(sideSign, wz);
+      if (side === wallSide) {
+        _wPt.set(
+          wxEdge + outDir * gripInsetUpper,
+          (upperGripY - duckAmt * 0.05 + Math.sin(t / 1100) * 0.012) * petScale,
+          wz,
+        );
+      } else {
+        _wPt.set(
+          wxEdge + outDir * (gripInsetLower - tapBeat * 0.14),
+          (lowerGripY + tapBeat * 0.09 + Math.sin(t / 900) * 0.012) * petScale,
+          wz,
+        );
+        if (waveAmt > 0.01) {
+          const wuz = petZ + waveZ;
+          const wxWaveBase = wallXAtZ(sideSign, wuz);
+          _wavePt.set(
+            wxWaveBase + outDir * (waveOutX + Math.sin(t / 85) * 0.10 * waveAmt),
+            (waveY + Math.cos(t / 85) * 0.06 * waveAmt) * petScale,
+            wuz,
+          );
+          _wPt.lerp(_wavePt, waveAmt);
+        }
+      }
+      localObj.worldToLocal(outVec.copy(_wPt));
+      _shDelta.subVectors(outVec, shoulderLocal);
+      const d = _shDelta.length();
+      if (d > reachLimit && d > 1e-5) {
+        _shDelta.multiplyScalar(reachLimit / d);
+        outVec.copy(shoulderLocal).add(_shDelta);
+      }
+      return outVec;
+    }
+
+    return {
+      amt: blend,
+      active: blend > 0.01,
+      peeking,
+      side: activeSide,
+      sideSign,
+      outDir,
+      hoverAmt,
+      act: curAct,
+      actU,
+      actEnv,
+      waveAmt,
+      tapBeat,
+      duckAmt,
+      spyAmt,
+      leanAmt,
+      rootX,
+      rootY,
+      rootRotY,
+      rootRotZ,
+      headTurn: curHeadTurn,
+      headTilt: curHeadTilt,
+      headNod: curHeadNod,
+      gazeX,
+      gazeY,
+      happyBoost: clamp(hoverAmt * 0.85 + (curAct === "edge_wave" ? actEnv * 0.75 : 0), 0, 1),
+      legSwing,
+      getPawTarget,
+    };
+  }
+
+  return { update, wallXAtZ };
+}

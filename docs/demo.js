@@ -238,6 +238,7 @@ const S = {
   strike: false,
   peeking: false,
   peekPopped: false,
+  peekHover: false,
   celebrateAt: 0,
   celebrateUntil: -1e9,
   petUntil: -1e9,
@@ -347,8 +348,9 @@ function tapKey(label) {
   stats.recordKey();
   if (sfx.isEnabled()) sfx.playKey(label);
   S.lastKeyAt = performance.now();
-  if (S.peeking) {
-    popDemoPeek(3200);
+  if (S.peeking && !S.peekPopped) {
+    S.rhythmBeat = Math.min(1, (S.rhythmBeat || 0) + 0.85);
+    S.rhythmSide = -(S.rhythmSide || 1);
   }
   S.hop = Math.min(1, S.hop + 0.55);
   S.groove += 1.1;
@@ -367,6 +369,10 @@ canvas2d.addEventListener("mousemove", (e) => {
   const r = canvas2d.getBoundingClientRect();
   S.pointer = { x: e.clientX - r.left, y: e.clientY - r.top };
   S.ptrAt = performance.now();
+  S.peekHover = S.peeking && !S.peekPopped && S.pointer.x >= r.width - 200 && S.pointer.x <= r.width + 8 && S.pointer.y >= 40 && S.pointer.y <= r.height - 30;
+});
+canvas2d.addEventListener("mouseleave", () => {
+  S.peekHover = false;
 });
 
 canvas2d.addEventListener("mousedown", (e) => {
@@ -470,6 +476,7 @@ btnPeek.addEventListener("click", () => {
   demoPeekTimer = 0;
   S.peeking = !S.peeking;
   S.peekPopped = false;
+  S.peekHover = false;
   btnPeek.classList.toggle("active", S.peeking);
   stageWrap.classList.toggle("peeking", S.peeking);
   stageWrap.classList.remove("peek-popped");
@@ -776,6 +783,7 @@ function renderSceneFrame(now) {
     squint: 0,
     showKeyboard: kbVis,
     peekSide: kbVis ? null : "right",
+    peekHover: !kbVis && !!S.peekHover,
     rhythmBeat: S.rhythmBeat || 0,
     rhythmSide: S.rhythmSide || 1,
     rhythmActive: !kbVis && now - (S.lastKeyAt || -1e9) < 1200,
@@ -809,6 +817,42 @@ function loop(now) {
   renderSceneFrame(now);
 
   ctx.clearRect(0, 0, w, h);
+  if (S.peeking && !S.peekPopped) {
+    const cy = h * 0.525;
+    const ry = h * 0.255;
+    const alpha = S.peekHover ? 0.24 : 0.19;
+    ctx.save();
+    ctx.translate(w, cy);
+    ctx.scale(18, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0, `rgba(15, 23, 42, ${alpha})`);
+    g.addColorStop(0.55, `rgba(15, 23, 42, ${(alpha * 0.45).toFixed(3)})`);
+    g.addColorStop(1, "rgba(15, 23, 42, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, Math.PI / 2, Math.PI * 1.5);
+    ctx.fill();
+    ctx.restore();
+    if ((S.rhythmBeat || 0) > 0.45) {
+      const k = Math.min(1, Math.max(0, (S.rhythmBeat - 0.45) / 0.55));
+      const sx = w - 12;
+      const sy = h * 0.5;
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(k * 0.85).toFixed(3)})`;
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      for (let i = -1; i <= 1; i++) {
+        const ang = i * 0.42;
+        const r0 = 5 + (1 - k) * 4;
+        const r1 = 11 + (1 - k) * 6;
+        ctx.beginPath();
+        ctx.moveTo(sx - Math.cos(ang) * r0, sy + Math.sin(ang) * r0);
+        ctx.lineTo(sx - Math.cos(ang) * r1, sy + Math.sin(ang) * r1);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
   S.hearts = S.hearts.filter((p) => { p.t += dt * 1.1; p.y += p.vy * dt; p.x += Math.sin(p.t * 6) * 12 * dt; return p.t < 1; });
   S.stars = S.stars.filter((p) => { p.t += dt * 1.75; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 65 * dt; return p.t < 1; });
 
