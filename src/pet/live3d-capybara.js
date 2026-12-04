@@ -13,7 +13,7 @@
  * - 自然内收贴身长弧手臂（欢呼态高举过头呈 V 字，张嘴露出圆润宽扁单颗小白上牙与粉舌）。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 /* ==================== 水豚噜噜明黄 × 橘红吻部 × 陶土橘短裤配色 ==================== */
 const CAPY_PAL = {
@@ -33,7 +33,6 @@ const KB_PAL = {
   hit: "#ff702a",
 };
 
-const MOUSE_BODY = 0xfffaf0;
 const MOUSE_RIM = 0x7a461c;
 
 const UNIT = 0.188;
@@ -305,9 +304,20 @@ function createCapyHeadMaterial() {
         float mouthFront = smoothstep(0.30, 0.46, vLocalPos.z);
         if (mouthFront > 0.001 && vLocalPos.y < 0.14) {
           vec3 mouthInk = vec3(0.22, 0.09, 0.02);
-          if (uShock > 0.25 && uLaugh < 0.35 && uCheeky < 0.35) {
+          float openAmt = max(uLaugh, max(uCheeky, uShock));
+          float smileFade = 1.0 - smoothstep(0.02, 0.24, openAmt);
+          if (smileFade > 0.001) {
+            // Ref 1 实测微笑底点位于 y=-0.255 (f=48.5%)，唇角上扬至 y=-0.205
+            float mx = vLocalPos.x / 0.172;
+            float curveY = -0.205 - 0.050 * (1.0 - clamp(mx * mx, 0.0, 1.0));
+            float thick = mix(0.0042, 0.0014, smoothstep(0.35, 1.0, abs(mx)));
+            float dSmile = min(thick - abs(vLocalPos.y - curveY), (1.0 - abs(mx)) * 0.06);
+            col = mix(col, mouthInk, aa(dSmile) * mouthFront * smileFade);
+          }
+          if (uShock > 0.22 && uLaugh < 0.35 && uCheeky < 0.35) {
             // Ref 4 实测波浪皱眉豆子惊讶嘴 + 右上微露齿
-            float ms = smoothstep(0.25, 0.75, uShock);
+            float ms = mix(0.38, 1.0, smoothstep(0.22, 0.75, uShock));
+            float shockAlpha = smoothstep(0.22, 0.48, uShock) * (1.0 - smoothstep(0.20, 0.35, max(uLaugh, uCheeky)));
             vec2 spM = (vLocalPos.xy - vec2(0.0, -0.185)) / vec2(0.215 * ms, 0.105 * ms);
             float waveTop = 0.55 + 0.28 * spM.x - 0.85 * spM.x * spM.x;
             float waveBot = -0.42 + 0.20 * cos(spM.x * 3.14159) + 0.22 * pow(spM.x, 4.0);
@@ -322,10 +332,11 @@ function createCapyHeadMaterial() {
             float sToothBot = waveTop - 0.30 * sqrt(max(0.0, 1.0 - xtS * xtS));
             float dSTooth = (spM.y - sToothBot) * 0.24;
             sCol = mix(sCol, vec3(0.95, 0.96, 0.98), aa(dSTooth) * step(-0.25, spM.x) * step(spM.x, 0.58));
-            col = mix(col, sCol, shockMask);
-          } else if (uCheeky > 0.04 && uLaugh < 0.35) {
+            col = mix(col, sCol, shockMask * shockAlpha);
+          } else if (uCheeky > 0.02 && uLaugh < 0.35) {
             // Ref 3 实测斜翘俏皮笑嘴：右嘴角上扬 + 弧形小白上牙 + 暖棕粉舌
-            float ms = mix(0.45, 1.0, smoothstep(0.04, 0.32, uCheeky));
+            float ms = mix(0.45, 1.0, smoothstep(0.02, 0.32, uCheeky));
+            float cAlpha = smoothstep(0.02, 0.26, uCheeky) * (1.0 - smoothstep(0.20, 0.35, uLaugh));
             vec2 dxy = vLocalPos.xy - vec2(0.015, -0.155);
             float ca = 0.9872;
             float sa = -0.1593;
@@ -345,17 +356,11 @@ function createCapyHeadMaterial() {
             float cToothBot = topLip - 0.28 * sqrt(max(0.0, 1.0 - xtC * xtC));
             float dCTooth = min((cp.y - cToothBot) * 0.26, (topLip + 0.04 - cp.y) * 0.26);
             cCol = mix(cCol, vec3(0.97, 0.97, 0.98), aa(dCTooth) * step(abs(cp.x), 0.56));
-            col = mix(col, cCol, cMask);
-          } else if (uLaugh < 0.04) {
-            // Ref 1 实测微笑底点位于 y=-0.255 (f=48.5%)，唇角上扬至 y=-0.205
-            float mx = vLocalPos.x / 0.172;
-            float curveY = -0.205 - 0.050 * (1.0 - clamp(mx * mx, 0.0, 1.0));
-            float thick = mix(0.0042, 0.0014, smoothstep(0.35, 1.0, abs(mx)));
-            float dSmile = min(thick - abs(vLocalPos.y - curveY), (1.0 - abs(mx)) * 0.06);
-            col = mix(col, mouthInk, aa(dSmile) * mouthFront);
-          } else {
+            col = mix(col, cCol, cMask * cAlpha);
+          } else if (uLaugh > 0.02) {
             // Ref 2 实测圆厚 U 型大笑：上唇略高 + 圆底U碗 + 居中雪白弧形上牙 + 珊瑚粉舌
-            float ms = mix(0.42, 1.0, smoothstep(0.04, 0.32, uLaugh));
+            float ms = mix(0.42, 1.0, smoothstep(0.02, 0.32, uLaugh));
+            float lAlpha = smoothstep(0.02, 0.26, uLaugh);
             vec2 mp = (vLocalPos.xy - vec2(0.0, -0.035)) / vec2(0.255 * ms, 0.235 * ms);
             float dBowl = (1.0 - length(vec2(mp.x, mp.y / 0.96))) * 0.24;
             float topLip = 0.05 - 0.14 * mp.x * mp.x;
@@ -372,7 +377,7 @@ function createCapyHeadMaterial() {
             float dTooth = min((mp.y - toothBot) * 0.26, (topLip + 0.04 - mp.y) * 0.26);
             innerCol = mix(innerCol, vec3(0.98, 0.98, 0.99), aa(dTooth) * step(abs(mp.x), 0.43));
 
-            col = mix(col, innerCol, mouthMask);
+            col = mix(col, innerCol, mouthMask * lAlpha);
           }
         }
 
@@ -428,17 +433,6 @@ function createCapyEyeMaterial(side) {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec2 ep = vLocal.xy;
 
-        if (uHappy > 0.5 || uLid > 0.78) {
-          float arcY = uHappy > 0.5
-            ? (0.16 - 0.52 * ep.x * ep.x)
-            : (-0.18 + 0.34 * ep.x * ep.x);
-          float dArc = min(0.085 - abs(ep.y - arcY), 0.62 - abs(ep.x));
-          vec3 col = mix(furCol, vec3(0.18, 0.09, 0.05), aa(dArc) * step(0.0, vLocal.z));
-          gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
-          #include <colorspace_fragment>
-          return;
-        }
-
         // 正圆明亮皇家天蓝虹膜 (0.80) + 饱满黑瞳孔 (0.60)，支持灵动广域凝视与双高光点亮
         float sk = clamp(uShock, 0.0, 1.0);
         vec2 lookShift = clamp(uLook, vec2(-0.34, -0.34), vec2(0.34, 0.16));
@@ -466,16 +460,30 @@ function createCapyEyeMaterial(side) {
         float g2 = aa(0.075 - length(ip - vec2(-0.22, -0.24))) * 0.55;
         eyeCol = mix(eyeCol, vec3(1.0), g2);
 
-        // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）
-        float lidLevel = mix(1.08, -0.92, clamp(uLid, 0.0, 1.0)) - 0.12 * ep.x * ep.x * uLid;
+        // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）与闭合笑眼/睡眠弧线平滑叠化（零跳变）
+        float lidProg = clamp(uLid / 0.82, 0.0, 1.0);
+        float lidLevel = mix(1.08, -1.08, lidProg) - 0.12 * ep.x * ep.x * uLid;
         float zenLevel = mix(1.12, 0.08, clamp(uZen, 0.0, 1.0));
         float activeLid = min(lidLevel, zenLevel);
         float lidMask = 1.0 - aa(activeLid - ep.y);
         vec3 col = mix(eyeCol, furCol, lidMask);
 
-        if (uZen > 0.08 || uLid > 0.08) {
+        float creaseFade = smoothstep(0.06, 0.18, max(uZen, uLid)) * (1.0 - smoothstep(0.74, 0.86, uLid));
+        if (creaseFade > 0.001) {
           float creaseLine = exp(-pow((ep.y - activeLid) / 0.045, 2.0)) * smoothstep(0.88, 0.60, abs(ep.x));
-          col = mix(col, vec3(0.20, 0.10, 0.05), creaseLine * clamp(max(uZen, uLid * 0.8), 0.0, 1.0));
+          col = mix(col, vec3(0.20, 0.10, 0.05), creaseLine * creaseFade * 0.9);
+        }
+
+        float sleepArcAmt = smoothstep(0.76, 0.92, uLid);
+        float happyArcAmt = smoothstep(0.35, 0.68, uHappy);
+        float closedOverlay = max(sleepArcAmt, happyArcAmt);
+        if (closedOverlay > 0.001) {
+          float sleepArcY = -0.18 + 0.34 * ep.x * ep.x;
+          float happyArcY = 0.16 - 0.52 * ep.x * ep.x;
+          float arcY = mix(sleepArcY, happyArcY, happyArcAmt / max(closedOverlay, 1e-4));
+          float dArc = min(0.085 - abs(ep.y - arcY), 0.62 - abs(ep.x));
+          vec3 closedCol = mix(furCol, vec3(0.18, 0.09, 0.05), aa(dArc) * step(0.0, vLocal.z));
+          col = mix(col, closedCol, closedOverlay);
         }
 
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
@@ -1504,18 +1512,209 @@ function createCitrusLeafMesh(size = 0.11) {
   return mesh;
 }
 
+const MOUSE_RZ = 0.340;
+const MOUSE_RX_BASE = 0.214;
+const MOUSE_SKIRT_Y = 0.038;
+
+function mouseWidthFactor(uz) {
+  return (
+    1.0 +
+    0.075 * smooth(0.15, -0.75, uz) -
+    0.045 * Math.exp(-(((uz - 0.10) / 0.34) ** 2)) -
+    0.11 * smooth(0.25, 0.96, uz)
+  );
+}
+
+function mouseArchH(uz) {
+  return 0.228 * (1 - 0.34 * smooth(-0.22, 0.95, uz));
+}
+
+function evalMouseShellUpperY(x, z) {
+  const uz = clamp(z / MOUSE_RZ, -0.995, 0.995);
+  const rx = MOUSE_RX_BASE * mouseWidthFactor(uz);
+  const ux = clamp(x / rx, -0.995, 0.995);
+  const uy = Math.sqrt(Math.max(0.0001, 1 - ux * ux - uz * uz));
+  return MOUSE_SKIRT_Y + Math.pow(uy, 0.86) * (mouseArchH(uz) - MOUSE_SKIRT_Y);
+}
+
+function createCapyMouseShellGeometry(isLow) {
+  const wSeg = isLow ? 22 : 36;
+  const hSeg = isLow ? 16 : 24;
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const len = Math.hypot(vx, vy, vz) || 1;
+    const ux = vx / len;
+    const uy = vy / len;
+    const uz = vz / len;
+    const z = uz * MOUSE_RZ;
+    const rx = MOUSE_RX_BASE * mouseWidthFactor(uz);
+    const x = ux * rx;
+    const archH = mouseArchH(uz);
+    const y =
+      uy >= 0
+        ? MOUSE_SKIRT_Y + Math.pow(uy, 0.86) * (archH - MOUSE_SKIRT_Y)
+        : MOUSE_SKIRT_Y * (1 - Math.pow(-uy, 0.68));
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  weldSphereSeamNormals(geo, wSeg, hSeg);
+  return geo;
+}
+
+function createCapyMouseRimGeometry(shellGeo, thickness = 0.016) {
+  const rimGeo = shellGeo.clone();
+  const pos = rimGeo.attributes.position;
+  const nor = rimGeo.attributes.normal;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) + nor.getX(i) * thickness;
+    const y = Math.max(-0.008, pos.getY(i) + nor.getY(i) * thickness);
+    const z = pos.getZ(i) + nor.getZ(i) * thickness;
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  return rimGeo;
+}
+
+function createCapyMouseMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+      uClick: { value: 0.0 },
+      uHitColor: { value: new THREE.Color(KB_PAL.hit) },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      uniform float uClick;
+      uniform vec3 uHitColor;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      ${CAPY_GLSL_COMMON}
+
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        float creaseZ = 0.042 - 0.22 * vLocalPos.x * vLocalPos.x;
+
+        vec3 skirtCol = shadeVinyl(
+          vec3(0.996, 0.875, 0.495),
+          vec3(0.915, 0.725, 0.295),
+          vec3(1.000, 0.945, 0.690),
+          vec3(0.840, 0.610, 0.215),
+          ndl,
+          ndv,
+          0.20
+        );
+        vec3 palmCol = shadeVinyl(
+          vec3(1.000, 0.942, 0.785),
+          vec3(0.945, 0.815, 0.575),
+          vec3(1.000, 0.985, 0.900),
+          vec3(0.885, 0.695, 0.405),
+          ndl,
+          ndv,
+          0.18
+        );
+        vec3 btnCol = shadeVinyl(
+          vec3(1.000, 0.988, 0.945),
+          vec3(0.942, 0.865, 0.735),
+          vec3(1.000, 1.000, 0.995),
+          vec3(0.900, 0.780, 0.590),
+          ndl,
+          ndv,
+          0.15
+        );
+
+        vec3 hitSrgb = pow(clamp(uHitColor, 0.0, 1.0), vec3(1.0 / 2.2));
+        vec3 clickLit = shadeVinyl(
+          mix(vec3(1.000, 0.988, 0.945), hitSrgb, 0.42),
+          mix(vec3(0.942, 0.865, 0.735), hitSrgb * 0.84, 0.42),
+          vec3(1.000, 0.975, 0.935),
+          mix(vec3(0.900, 0.780, 0.590), hitSrgb * 0.78, 0.42),
+          ndl,
+          ndv,
+          0.16
+        );
+        btnCol = mix(btnCol, clickLit, clamp(uClick, 0.0, 1.0));
+
+        float upperMask = aa(vLocalPos.y - 0.058);
+        float frontMask = aa(vLocalPos.z - creaseZ);
+        vec3 col = mix(skirtCol, mix(palmCol, btnCol, frontMask), upperMask);
+
+        float citrusAO = smoothstep(0.04, 0.12, vLocalPos.y)
+          * (1.0 - smoothstep(0.45, 1.15, length((vLocalPos.xz - vec2(0.0, -0.110)) / vec2(0.088, 0.088))));
+        col = mix(col, vec3(0.86, 0.64, 0.32), citrusAO * 0.26 * upperMask * (1.0 - frontMask));
+
+        float dSkirt = 0.0038 - abs(vLocalPos.y - 0.058);
+        float dCrease = min(0.0046 - abs(vLocalPos.z - creaseZ), vLocalPos.y - 0.056);
+        float dSplit = min(0.0046 - abs(vLocalPos.x), min(vLocalPos.z - creaseZ, vLocalPos.y - 0.054));
+        float seamD = max(dSkirt, max(dCrease, dSplit));
+
+        col = mix(col, col * vec3(0.91, 0.86, 0.81), aa(seamD + 0.0055) * 0.55);
+        col = mix(col, vec3(0.55, 0.31, 0.13), aa(seamD));
+
+        float spec = smoothstep(0.68, 0.96, ndl) * smoothstep(0.08, 0.18, vLocalPos.y);
+        col = mix(col, vec3(1.0, 0.995, 0.97), spec * 0.16);
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
 function buildMiniTangerineEmblem3D(orangeMat, stemMat, inkMat) {
   const grp = new THREE.Group();
-  const bodyGeo = new THREE.SphereGeometry(0.068, 14, 10);
+  const bodyGeo = createTangerineGeometry(16, 12);
   const rim = new THREE.Mesh(bodyGeo, inkMat);
-  rim.scale.set(1.24, 0.96, 0.72);
+  rim.scale.set(0.405, 0.34, 0.405);
   const orange = new THREE.Mesh(bodyGeo, orangeMat);
-  orange.scale.set(1.12, 0.85, 0.66);
-  orange.position.z = 0.004;
-  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.036, 8), stemMat);
-  stem.position.set(0.004, 0.064, 0.006);
-  stem.rotation.z = -0.22;
-  grp.add(rim, orange, stem);
+  orange.scale.set(0.36, 0.30, 0.36);
+
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.0055, 0.0075, 0.022, 8), stemMat);
+  stem.position.set(0.002, 0.041, 0);
+  stem.rotation.z = -0.18;
+
+  const leafShape = new THREE.Shape();
+  leafShape.moveTo(0, 0);
+  leafShape.bezierCurveTo(0.018, 0.006, 0.032, 0.024, 0.026, 0.036);
+  leafShape.bezierCurveTo(0.012, 0.032, -0.002, 0.016, 0, 0);
+  const leafGeo = new THREE.ExtrudeGeometry(leafShape, { depth: 0.007, bevelEnabled: false, curveSegments: 6 });
+  const leafMat = createCapyVelvetMaterial(
+    "vec3(0.485, 0.745, 0.245)",
+    "vec3(0.325, 0.560, 0.145)",
+    "vec3(0.625, 0.860, 0.360)",
+    "vec3(0.265, 0.440, 0.110)",
+    0.18,
+  );
+  const leaf = new THREE.Mesh(leafGeo, leafMat);
+  leaf.position.set(0.004, 0.036, -0.002);
+  leaf.rotation.set(0.18, 0.15, -0.35);
+  const leafRim = new THREE.Mesh(leafGeo, inkMat);
+  leafRim.position.copy(leaf.position);
+  leafRim.rotation.copy(leaf.rotation);
+  leafRim.scale.set(1.22, 1.18, 1.35);
+
+  grp.add(rim, orange, stem, leafRim, leaf);
   return grp;
 }
 
@@ -1534,6 +1733,7 @@ export function createCapybaraLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -1657,27 +1857,68 @@ export function createCapybaraLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
+  const tangerineMat = createCapyVelvetMaterial(
+    "vec3(1.000, 0.695, 0.110)",
+    "vec3(0.955, 0.495, 0.035)",
+    "vec3(1.000, 0.845, 0.340)",
+    "vec3(0.880, 0.430, 0.030)",
+    0.20,
+  );
+  const stemMat = createCapyVelvetMaterial(
+    "vec3(0.435, 0.620, 0.220)",
+    "vec3(0.290, 0.445, 0.130)",
+    "vec3(0.560, 0.750, 0.320)",
+    "vec3(0.240, 0.370, 0.100)",
+    0.18,
+  );
+
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
   const mouse = new THREE.Group();
   mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(MOUSE_BODY);
-  const mouseGeo = new THREE.SphereGeometry(0.28, isLow ? 16 : 24, isLow ? 12 : 16);
+  const mouseMat = createCapyMouseMaterial();
+  const mouseGeo = createCapyMouseShellGeometry(isLow);
   const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.74, 0.42, 1.18);
-  mouseBody.position.y = 0.096;
-  const mouseRim = new THREE.Mesh(mouseGeo, new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
-  mouseRim.scale.set(0.81, 0.47, 1.25);
-  mouseRim.position.y = 0.096;
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.03, 0.08), flat(KB_PAL.accent));
-  wheel.position.set(0, 0.205, 0.09);
-  const mouseCitrus = buildMiniTangerineEmblem3D(
-    flat(CAPY_PAL.TANGERINE),
-    flat(CAPY_PAL.STEM),
+  const mouseRim = new THREE.Mesh(
+    createCapyMouseRimGeometry(mouseGeo, 0.016),
     new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }),
   );
-  mouseCitrus.position.set(0, 0.21, -0.10);
-  mouseCitrus.rotation.set(-0.55, 0, 0);
-  mouse.add(mouseBody, mouseRim, wheel, mouseCitrus);
+
+  const wz = 0.160;
+  const wy = evalMouseShellUpperY(0, wz);
+  const wSlope = Math.atan2(
+    evalMouseShellUpperY(0, wz - 0.025) - evalMouseShellUpperY(0, wz + 0.025),
+    0.05,
+  );
+  const wheelMount = new THREE.Group();
+  wheelMount.position.set(0, wy, wz);
+  wheelMount.rotation.x = wSlope;
+  const wheelBezel = new THREE.Mesh(roundedSlab(0.058, 0.112, 0.028, 0.014, 6), flat(0x7a461c));
+  wheelBezel.position.y = -0.008;
+  const wheelChannel = new THREE.Mesh(roundedSlab(0.044, 0.096, 0.021, 0.015, 6), flat(0x522a0f));
+  wheelChannel.position.y = -0.007;
+  const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.034, isLow ? 12 : 18), flat(KB_PAL.accent));
+  wheel.rotation.z = Math.PI / 2;
+  wheel.position.set(0, 0.002, 0);
+  const wheelRingGeo = new THREE.TorusGeometry(0.0244, 0.0020, 6, isLow ? 12 : 16);
+  const wheelRingMat = flat(0xc85810);
+  for (const ry of [-0.009, 0, 0.009]) {
+    const ring = new THREE.Mesh(wheelRingGeo, wheelRingMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = ry;
+    wheel.add(ring);
+  }
+  wheelMount.add(wheelBezel, wheelChannel, wheel);
+
+  const cz = -0.110;
+  const cy = evalMouseShellUpperY(0, cz);
+  const mouseCitrus = buildMiniTangerineEmblem3D(
+    tangerineMat,
+    stemMat,
+    new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }),
+  );
+  mouseCitrus.position.set(0, cy + 0.014, cz);
+  mouseCitrus.rotation.set(0.28, 0.08, 0);
+  mouse.add(mouseBody, mouseRim, wheelMount, mouseCitrus);
   scene.add(mouse);
 
   /* ==================== 水豚噜噜柔雾 3D 一体式骨架 ==================== */
@@ -1693,20 +1934,6 @@ export function createCapybaraLive(canvas) {
   const headFurMat = createCapyHeadMaterial();
   const bodyMat = createCapyBodyMaterial();
   const legMat = createCapyLegMaterial();
-  const tangerineMat = createCapyVelvetMaterial(
-    "vec3(1.000, 0.695, 0.110)",
-    "vec3(0.955, 0.495, 0.035)",
-    "vec3(1.000, 0.845, 0.340)",
-    "vec3(0.880, 0.430, 0.030)",
-    0.20,
-  );
-  const stemMat = createCapyVelvetMaterial(
-    "vec3(0.435, 0.620, 0.220)",
-    "vec3(0.290, 0.445, 0.130)",
-    "vec3(0.560, 0.750, 0.320)",
-    "vec3(0.240, 0.370, 0.100)",
-    0.18,
-  );
 
   const hitHeadMeshes = [];
   const hitBodyMeshes = [];
@@ -1891,17 +2118,14 @@ export function createCapybaraLive(canvas) {
       if (armQuat.w < 0) {
         armQuat.set(-armQuat.x, -armQuat.y, -armQuat.z, -armQuat.w);
       }
+      const sSign = arm.side === "L" ? -1 : 1;
+      const zSign = -sSign;
       const fwdAmt = smooth(0.22, 0.70, armUp.z) * smooth(0.15, -0.25, armUp.y);
-      armRef.set(0, fwdAmt, 1 - fwdAmt).normalize();
+      armRef.set(0, zSign * fwdAmt, zSign * (1 - fwdAmt)).normalize();
       armSide.crossVectors(armUp, armRef);
-      if (armSide.lengthSq() < 1e-5) armSide.set(arm.side === "L" ? -1 : 1, 0, 0);
+      if (armSide.lengthSq() < 1e-5) armSide.set(sSign, 0, 0);
       else armSide.normalize();
       armFwd.crossVectors(armSide, armUp).normalize();
-      const sSign = arm.side === "L" ? -1 : 1;
-      if (armSide.x * sSign + armSide.y * 0.35 * (1 - fwdAmt) < 0) {
-        armSide.negate();
-        armFwd.negate();
-      }
       armMat4.makeBasis(armSide, armUp, armFwd);
       arm.pivot.quaternion.setFromRotationMatrix(armMat4);
     } else {
@@ -1925,7 +2149,6 @@ export function createCapybaraLive(canvas) {
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
-  const mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -2129,14 +2352,7 @@ export function createCapybaraLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -2219,17 +2435,18 @@ export function createCapybaraLive(canvas) {
 
     if (aiCelebrateAt > 0 && aiCelebrateAt !== S.lastAiCelebrateAt && !grabbed) {
       S.lastAiCelebrateAt = aiCelebrateAt;
-      S.aiCelebrateUntil = t + 1600;
-      S.jumpAt = t;
-      S.aiSecondHopAt = t + 620;
-      triggerCheer(t, 1600);
+      const wakeDelay = sleep > 0.45 ? 110 : 0;
+      S.aiCelebrateUntil = t + 1600 + wakeDelay;
+      S.jumpAt = t + wakeDelay;
+      S.aiSecondHopAt = t + 620 + wakeDelay;
+      triggerCheer(t, 1600 + wakeDelay);
     }
     if (S.aiSecondHopAt > 0 && t >= S.aiSecondHopAt) {
       S.aiSecondHopAt = 0;
       if (!grabbed && !asleep) S.jumpAt = t;
     }
     const aiCelebrating = t < S.aiCelebrateUntil && !grabbed && !asleep;
-    const cheering = aiCelebrating || t < S.cheerUntil;
+    const cheering = (aiCelebrating || t < S.cheerUntil) && !grabbed && !asleep;
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const ep = edgePeek.update(state, dt, t, { asleep });
@@ -2323,7 +2540,11 @@ export function createCapybaraLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
+    mouseMat.uniforms.uClick.value += ((state.mouseDown && mousing ? 1 : 0) - mouseMat.uniforms.uClick.value) * ease(18);
+    mouseMat.uniforms.uHitColor.value.copy(hit);
+    if (mousing) {
+      wheel.rotation.x += dt * (state.mouseDown ? 5.5 : 2.6);
+    }
 
     let keySumX = 0;
     let keySumZ = 0;
@@ -2355,11 +2576,13 @@ export function createCapybaraLive(canvas) {
     const breath = Math.sin(S.phase);
     const ju = (t - S.jumpAt) / 560;
     const jumpY = ju >= 0 && ju < 1 ? Math.sin(Math.PI * ju) * 0.34 : 0;
-    const jumpSquash = ju >= 0 && ju < 1 ? (ju < 0.2 || ju > 0.8 ? 0.045 : -0.03) : 0;
+    const jumpSquash = ju >= 0 && ju < 1
+      ? Math.sin(Math.PI * ju) * (Math.cos(Math.PI * 2 * ju) * 0.045 + 0.005)
+      : 0;
 
     upper.scale.set(
       1 + breath * 0.012 + jumpSquash - stretchEnv * 0.022,
-      1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.35 + stretchEnv * 0.045,
+      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35 + stretchEnv * 0.045,
       1 + breath * 0.014 + jumpSquash * 0.5,
     );
     if (state.mouseDown && !S.prevMouseDown && show && !asleep) {

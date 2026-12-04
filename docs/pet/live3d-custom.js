@@ -8,7 +8,7 @@
  */
 
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 import { normalizePetBlueprint, petToThemeExtract } from "./pet-blueprint.js";
 
 const DEFAULT_KB = {
@@ -135,6 +135,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       canvas,
       alpha: true,
       antialias: initialTier !== "low",
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -208,19 +209,24 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   board.add(boardDeck, boardBase);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 0.62 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(0xf7f8fc);
-  const mouseGeo = new THREE.SphereGeometry(0.31, 24, 16);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.72, 0.4, 1.18);
-  mouseBody.position.y = 0.1;
-  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(0x1f2b44));
-  mouseRim.scale.set(0.79, 0.45, 1.25);
-  mouseRim.position.y = 0.1;
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.03, 0.08), flat(DEFAULT_KB.accent));
-  wheel.position.set(0, 0.212, 0.1);
-  mouse.add(mouseBody, mouseRim, wheel);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    scale: 1.07,
+    rim: 0x1f2b44,
+    skirt: "#3c588d",
+    palm: "#d8e6fa",
+    button: "#f8faff",
+    seam: "#475f8c",
+    ao: "#94b2de",
+    bezel: "#1f2b44",
+    channel: "#121b2e",
+    wheel: DEFAULT_KB.accent,
+    wheelRing: "#cca222",
+    hit: DEFAULT_KB.hit,
+    emblem: "star",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   stageRoot.add(mouse);
 
   /* ---------- 宠物根节点与骨架 ---------- */
@@ -283,7 +289,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   let orbitAngle = 0;
 
   const hit = new THREE.Color(DEFAULT_KB.hit);
-  const mouseColor = new THREE.Color(0xf7f8fc);
 
   function addOutlinedMesh(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1], outScale = 1.06) {
     const grp = new THREE.Group();
@@ -765,14 +770,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -894,7 +892,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.7 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     S.phase += dt * (asleep ? 0.9 : 1.7);
     const breath = Math.sin(S.phase);
@@ -905,7 +903,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const ep = edgePeek.update(state, dt, t, { asleep });
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
-      1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.3,
+      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.3,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
     pet.position.x = ep.rootX * ep.amt;

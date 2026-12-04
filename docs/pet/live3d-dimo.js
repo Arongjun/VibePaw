@@ -7,7 +7,7 @@
  * 打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。和小黑（live3d-cat.js）互不共用代码。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 const KEY = 0xf7f8fc;
 const KEY_MOD = 0xc8defa;
@@ -17,7 +17,6 @@ const KEY_SPACE = 0xf0f6ff;
 const KEY_HIT = 0x7ce3ff;
 const BOARD = 0x233963;
 const BOARD_DECK = 0x335087;
-const MOUSE_BODY = 0xf7f8fc;
 const MOUSE_RIM = 0x233963;
 
 const UNIT = 0.188;
@@ -847,6 +846,7 @@ export function createDimoLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -983,24 +983,23 @@ export function createDimoLive(canvas) {
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧（同步星光海蓝配色） ---------- */
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.24, 0, Z0 + 0.58 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(MOUSE_BODY);
-  const mouseGeo = new THREE.SphereGeometry(0.28, 28, 18);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.72, 0.4, 1.18);
-  mouseBody.position.y = 0.095;
-  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(MOUSE_RIM));
-  mouseRim.scale.set(0.79, 0.45, 1.25);
-  mouseRim.position.y = 0.095;
-  const split = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.14), flat(0x6c86b5));
-  split.position.set(0, 0.19, 0.155);
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.075), flat(KEY_ACCENT));
-  wheel.position.set(0, 0.197, 0.09);
-  const mouseBadge = new THREE.Mesh(new THREE.SphereGeometry(0.032, 16, 12), flat(0x74afff));
-  mouseBadge.scale.set(1, 0.25, 1);
-  mouseBadge.position.set(0, 0.195, -0.14);
-  mouse.add(mouseBody, mouseRim, split, wheel, mouseBadge);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    rim: MOUSE_RIM,
+    skirt: "#3b5d9c",
+    palm: "#d4e6fc",
+    button: "#f7f9ff",
+    seam: "#486599",
+    ao: "#89ace0",
+    bezel: "#233963",
+    channel: "#162645",
+    wheel: KEY_ACCENT,
+    wheelRing: "#d4a21c",
+    hit: KEY_HIT,
+    emblem: "dimo",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ---------- 猫 ---------- */
@@ -2234,7 +2233,6 @@ export function createDimoLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
   const hit = new THREE.Color(KEY_HIT);
-  const mouseColor = new THREE.Color(MOUSE_BODY);
   const S = {
     k: 0, kV: 0, lie: 0, lieV: 0, stretch: 0, stretchV: 0, lickAmt: 0, lickV: 0,
     x: 0, shiftX: 0, yaw: 0, yawV: 0, v: 0, vV: 0, gait: 0, gaitAmp: 0, tailWalk: 0, chase: 0, chaseDir: 1,
@@ -2387,14 +2385,7 @@ export function createDimoLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function setQuality(nextTier) {
@@ -2603,7 +2594,7 @@ export function createDimoLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, (state.mouseDown || t < S.mousePokeUntil) && mousing ? 0.45 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!(state.mouseDown || t < S.mousePokeUntil), hitColor: hit });
 
     // 身体：呼吸、往爪子去的方向倾斜
     S.phase += dt * (asleep ? 0.9 : 1.7);

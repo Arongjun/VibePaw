@@ -10,7 +10,7 @@
  * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）、雪怪（live3d-snow.js）完全独立。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 /* ---------- 帽兜娃娃专属自适应键鼠配色 ---------- */
 const KEY = 0xfafcff;
@@ -21,7 +21,6 @@ const KEY_SPACE = 0xffffff;
 const KEY_HIT = 0xffc8b8;
 const BOARD = 0x465d8a;
 const BOARD_DECK = 0xa9c8f2;
-const MOUSE_BODY = 0xfafcff;
 const MOUSE_RIM = 0x465d8a;
 
 const UNIT = 0.188;
@@ -619,6 +618,7 @@ export function createDollLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -738,21 +738,23 @@ export function createDollLive(canvas) {
   board.add(boardBase, boardDeck);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.19, 0, Z0 + 0.58 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseGeo = new THREE.SphereGeometry(0.28, 22, 16);
-  const mouseMat = srgbMat(MOUSE_BODY);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.72, 0.4, 1.18); mouseBody.position.y = 0.095;
-  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(MOUSE_RIM));
-  mouseRim.scale.set(0.79, 0.45, 1.25); mouseRim.position.y = 0.095;
-  const split = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.02, 0.14), srgbMat(0x7c93ba));
-  split.position.set(0, 0.19, 0.155);
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.028, 0.075), srgbMat(KEY_ACCENT));
-  wheel.position.set(0, 0.197, 0.09);
-  const mouseBadge = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), srgbMat(KEY_RET));
-  mouseBadge.scale.set(1, 0.25, 1); mouseBadge.position.set(0, 0.195, -0.14);
-  mouse.add(mouseBody, mouseRim, split, wheel, mouseBadge);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    rim: MOUSE_RIM,
+    skirt: "#9dc0ef",
+    palm: "#e6f0fc",
+    button: "#ffffff",
+    seam: "#5d74a3",
+    ao: "#a9c4e8",
+    bezel: "#465d8a",
+    channel: "#2c3d61",
+    wheel: KEY_ACCENT,
+    wheelRing: "#961820",
+    hit: KEY_HIT,
+    emblem: "doll",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ---------- 官方 3D 帽兜娃娃本体 ---------- */
@@ -1217,7 +1219,7 @@ export function createDollLive(canvas) {
   /* ---------- 状态与交互 ---------- */
   const held = new Set(), heldAt = new Map();
   let lastSpace = "L", mouseNow = false, lastKeyAt = -1e9, lastKeyX = DESK_DX, lastTick = performance.now(), jolt = -1e9;
-  const hitColor = new THREE.Color(KEY_HIT), mouseColor = new THREE.Color(MOUSE_BODY);
+  const hitColor = new THREE.Color(KEY_HIT);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -1419,13 +1421,7 @@ export function createDollLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560, h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function setQuality(nextTier) {
@@ -1666,7 +1662,7 @@ export function createDollLive(canvas) {
 
     mouse.position.x = MOUSE_AT.x + (mouseNow ? Math.sin(t * 0.008) * 0.04 : 0);
     mouse.position.y = state.mouseDown ? -0.012 : 0;
-    mouseMat.color.lerpColors(mouseColor, hitColor, mouseNow && state.mouseDown ? 0.5 : 0);
+    mouseRig.update(dt, { mousing: mouseNow, pressed: !!state.mouseDown, hitColor });
 
     for (let i = 0; i < keyList.length; i++) {
       const k = keyList[i];

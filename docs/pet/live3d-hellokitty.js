@@ -14,7 +14,7 @@
  * - 配套樱花粉奶昔机械键盘 + 顶置精致 3D 红蝴蝶结纯白无线鼠标。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 /* ==================== 经典三丽鸥蓝黄背带 × 樱桃红蝴蝶结配色 ==================== */
 const KITTY_PAL = {
@@ -49,7 +49,6 @@ const KB_PAL = {
   hit: "#ff7296",
 };
 
-const MOUSE_BODY = 0xfffdfe;
 const MOUSE_RIM = 0x3b222a;
 
 const UNIT = 0.188;
@@ -635,30 +634,6 @@ function createSparkleDiamondMesh(size = 0.095) {
   return mesh;
 }
 
-function buildMiniMouseBow3D(bowMat, inkMat) {
-  const grp = new THREE.Group();
-  const loopGeo = new THREE.SphereGeometry(1, 14, 10);
-  for (const s of [-1, 1]) {
-    const loop = new THREE.Mesh(loopGeo, bowMat);
-    loop.scale.set(0.072, 0.052, 0.036);
-    loop.position.set(s * 0.068, 0, 0);
-    loop.rotation.z = -s * 0.16;
-    const rim = new THREE.Mesh(loopGeo, inkMat);
-    rim.scale.set(0.084, 0.064, 0.046);
-    rim.position.copy(loop.position);
-    rim.rotation.copy(loop.rotation);
-    grp.add(rim, loop);
-  }
-  const knotGeo = new THREE.SphereGeometry(0.036, 12, 10);
-  const knotRim = new THREE.Mesh(knotGeo, inkMat);
-  knotRim.scale.setScalar(1.22);
-  knotRim.position.z = 0.012;
-  const knot = new THREE.Mesh(knotGeo, bowMat);
-  knot.position.z = 0.014;
-  grp.add(knotRim, knot);
-  return grp;
-}
-
 /* ==================== 3D Hello Kitty 键盘宠主入口 ==================== */
 
 export function createHelloKittyLive(canvas) {
@@ -674,6 +649,7 @@ export function createHelloKittyLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -798,22 +774,24 @@ export function createHelloKittyLive(canvas) {
   board.add(boardDeck, boardBase);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(MOUSE_BODY);
-  const mouseGeo = new THREE.SphereGeometry(0.28, isLow ? 16 : 24, isLow ? 12 : 16);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.74, 0.42, 1.18);
-  mouseBody.position.y = 0.096;
-  const mouseRim = new THREE.Mesh(mouseGeo, new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
-  mouseRim.scale.set(0.81, 0.47, 1.25);
-  mouseRim.position.y = 0.096;
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.03, 0.08), flat(KB_PAL.hit));
-  wheel.position.set(0, 0.205, 0.09);
-  const mouseBow = buildMiniMouseBow3D(flat(KITTY_PAL.BOW), new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
-  mouseBow.position.set(0.055, 0.195, -0.09);
-  mouseBow.rotation.set(-0.32, 0.16, -0.22);
-  mouse.add(mouseBody, mouseRim, wheel, mouseBow);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    isLow,
+    rim: MOUSE_RIM,
+    skirt: "#ff9ec0",
+    palm: "#ffe4ee",
+    button: "#fffdfe",
+    seam: "#8f3b58",
+    ao: "#df799e",
+    bezel: "#4e2c39",
+    channel: "#321923",
+    wheel: KB_PAL.accent,
+    wheelRing: "#b81834",
+    hit: KB_PAL.hit,
+    emblem: "bow",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ==================== Hello Kitty 3D 一体式骨架 ==================== */
@@ -1128,7 +1106,6 @@ export function createHelloKittyLive(canvas) {
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
-  const mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -1308,14 +1285,7 @@ export function createHelloKittyLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -1461,7 +1431,7 @@ export function createHelloKittyLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     let keySumX = 0;
     let keySumZ = 0;
@@ -1497,7 +1467,7 @@ export function createHelloKittyLive(canvas) {
 
     upper.scale.set(
       1 + breath * 0.012 + jumpSquash,
-      1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.35,
+      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35,
       1 + breath * 0.014 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038;

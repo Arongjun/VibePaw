@@ -90,6 +90,7 @@ const S = {
   aiCelebrateAt: 0,
   aiCelebrateUntil: -1e9,
   aiWaitSince: -1e9,
+  aiBarAnimUntil: -1e9,
   passwordShield: false,
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
@@ -203,8 +204,12 @@ function fit() {
   const w = window.innerWidth || document.documentElement.clientWidth || BASE_W;
   const h = window.innerHeight || document.documentElement.clientHeight || BASE_H;
   if (!w || !h) return;
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
   const s = Math.max(0.2, Math.min(w / BASE_W, h / BASE_H));
@@ -1201,6 +1206,8 @@ function startPillLeave(id, entry) {
     clearTimeout(entry.enterTimer);
     entry.enterTimer = 0;
   }
+  S.aiBarAnimUntil = Math.max(S.aiBarAnimUntil || 0, performance.now() + 520);
+  wakeFrame(true);
   entry.el.classList.remove("entering");
   entry.el.classList.add("leaving");
   entry.leaveTimer = setTimeout(() => {
@@ -1487,13 +1494,13 @@ function applyAiStatuses(rawList) {
     if (S.peekSide) popPeekTemporarily(3200);
     if (S.hearts.length < 10) spawnHearts(3);
     spawnAiHeadStars(8);
-    wakeFrame();
+    wakeFrame(true);
   } else if (newlyWaiting) {
     S.aiWaitSince = performance.now();
     if (S.sfxEnabled && !S.passwordShield) sfx.playAiWait();
     if (S.peekSide) popPeekTemporarily(3200);
     spawnAiHeadStars(4);
-    wakeFrame();
+    wakeFrame(true);
   }
 
   renderAiBar();
@@ -1646,6 +1653,10 @@ function renderAiBar(forceImmediateLeaveIds = null) {
   if (aiPillMap.size === 0) {
     aiBar.hidden = true;
   } else if (layoutChanged || marqueeQueue.length) {
+    if (layoutChanged) {
+      S.aiBarAnimUntil = Math.max(S.aiBarAnimUntil || 0, performance.now() + 520);
+      wakeFrame(true);
+    }
     requestAnimationFrame(() => {
       for (const entry of marqueeQueue) syncPillMarquee(entry);
       if (layoutChanged) syncHitShape();
@@ -1923,10 +1934,17 @@ let perfBootAt = performance.now();
 function applyPerfTier(next) {
   const prev = perfTier;
   const target = forcedPerf || (next === "low" ? "low" : "high");
+  const changed = prev !== target;
   perfTier = target;
   document.documentElement.dataset.perf = target;
-  live?.setQuality?.(target);
-  if (prev !== target) fit();
+  if (changed || (live && live.tier !== target)) {
+    live?.setQuality?.(target);
+  }
+  if (changed) {
+    fit();
+    // 切换清晰度导致底层 WebGL 重建画布尺寸后立即同步补绘，避免帧末清空后出现整帧空白闪烁
+    if (!document.hidden && live) render();
+  }
 }
 
 function updatePerfGovernor(now, workMs, isActive) {
@@ -2988,6 +3006,7 @@ document.getElementById("tip-close")?.addEventListener("click", (e) => {
 let last = performance.now();
 let frameRaf = 0;
 let frameTimer = 0;
+let forceRenderNext = false;
 function scheduleNextFrame(gap, active) {
   if (document.hidden || frameRaf || frameTimer) return;
   if (active && gap <= 18) {
@@ -3000,8 +3019,9 @@ function scheduleNextFrame(gap, active) {
     if (!document.hidden && !frameRaf) frameRaf = requestAnimationFrame(frame);
   }, wait);
 }
-function wakeFrame() {
+function wakeFrame(force = false) {
   if (document.hidden) return;
+  if (force) forceRenderNext = true;
   if (frameTimer) {
     clearTimeout(frameTimer);
     frameTimer = 0;
@@ -3044,6 +3064,7 @@ function isFrameActive(now) {
     S.passwordShield ||
     now < (S.mcpWaveUntil || 0) ||
     now < (S.mcpGrumpyUntil || 0) ||
+    now < (S.aiBarAnimUntil || 0) ||
     ai.waiting ||
     ai.celebrating
   );
@@ -3061,12 +3082,13 @@ function frame(now) {
   frameRaf = 0;
   const active = isFrameActive(now);
   const gap = frameInterval(now, active);
-  if (gap && now - last < gap - 2.5) {
+  if (!forceRenderNext && gap && now - last < gap - 2.5) {
     scheduleNextFrame(gap - (now - last), active);
     return;
   }
+  forceRenderNext = false;
   const tWorkStart = performance.now();
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
   last = now;
   S.t += dt;
 
@@ -3084,7 +3106,8 @@ function frame(now) {
   const idle = (now - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
   const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || aiNow < (S.mcpWaveUntil || 0);
   S.sleepRaw = idle > 75 && !aiAwake ? 1 : 0;
-  S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * 2.2);
+  const sleepRate = S.sleepRaw < S.sleep ? 6.5 : 2.2;
+  S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * sleepRate);
 
   // 摸头 / 眯眼回落
   if (!S.headHover && !downAt) S.squint += (0 - S.squint) * Math.min(1, dt * 5);

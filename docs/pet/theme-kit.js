@@ -734,3 +734,612 @@ export function createEdgePeekController(opts = {}) {
 
   return { update, wallXAtZ };
 }
+
+/* ==================== 共享高工艺 3D 设计师无线鼠标生成器 ==================== */
+
+const DM_RZ = 0.340;
+const DM_RX_BASE = 0.214;
+const DM_SKIRT_Y = 0.038;
+const DM_LIGHT_DIR = new THREE.Vector3(0.08, 0.56, 0.82).normalize();
+
+function dmClamp(v, a, b) {
+  return Math.max(a, Math.min(b, v));
+}
+
+function dmSmooth(a, b, v) {
+  const t = dmClamp((v - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function dmWidthFactor(uz) {
+  return (
+    1.0 +
+    0.075 * dmSmooth(0.15, -0.75, uz) -
+    0.045 * Math.exp(-(((uz - 0.10) / 0.34) ** 2)) -
+    0.11 * dmSmooth(0.25, 0.96, uz)
+  );
+}
+
+function dmArchH(uz) {
+  return 0.228 * (1 - 0.34 * dmSmooth(-0.22, 0.95, uz));
+}
+
+function dmEvalUpperY(x, z) {
+  const uz = dmClamp(z / DM_RZ, -0.995, 0.995);
+  const rx = DM_RX_BASE * dmWidthFactor(uz);
+  const ux = dmClamp(x / rx, -0.995, 0.995);
+  const uy = Math.sqrt(Math.max(0.0001, 1 - ux * ux - uz * uz));
+  return DM_SKIRT_Y + Math.pow(uy, 0.86) * (dmArchH(uz) - DM_SKIRT_Y);
+}
+
+function dmWeldSeamNormals(geo, wSeg, hSeg) {
+  const nor = geo.attributes.normal;
+  for (let j = 0; j <= hSeg; j++) {
+    const i0 = j * (wSeg + 1);
+    const i1 = i0 + wSeg;
+    const nx = nor.getX(i0) + nor.getX(i1);
+    const ny = nor.getY(i0) + nor.getY(i1);
+    const nz = nor.getZ(i0) + nor.getZ(i1);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nor.setXYZ(i0, nx / len, ny / len, nz / len);
+    nor.setXYZ(i1, nx / len, ny / len, nz / len);
+  }
+  nor.needsUpdate = true;
+}
+
+function dmCreateShellGeo(isLow) {
+  const wSeg = isLow ? 22 : 34;
+  const hSeg = isLow ? 16 : 22;
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i);
+    const vz = pos.getZ(i);
+    const len = Math.hypot(vx, vy, vz) || 1;
+    const ux = vx / len;
+    const uy = vy / len;
+    const uz = vz / len;
+    const z = uz * DM_RZ;
+    const rx = DM_RX_BASE * dmWidthFactor(uz);
+    const x = ux * rx;
+    const archH = dmArchH(uz);
+    const y =
+      uy >= 0
+        ? DM_SKIRT_Y + Math.pow(uy, 0.86) * (archH - DM_SKIRT_Y)
+        : DM_SKIRT_Y * (1 - Math.pow(-uy, 0.68));
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  dmWeldSeamNormals(geo, wSeg, hSeg);
+  return geo;
+}
+
+function dmCreateRimGeo(shellGeo, thickness = 0.016) {
+  const rimGeo = shellGeo.clone();
+  const pos = rimGeo.attributes.position;
+  const nor = rimGeo.attributes.normal;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) + nor.getX(i) * thickness;
+    const y = Math.max(-0.008, pos.getY(i) + nor.getY(i) * thickness);
+    const z = pos.getZ(i) + nor.getZ(i) * thickness;
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  return rimGeo;
+}
+
+function dmRoundedSlab(w, d, r, height, curveSegments = 6) {
+  const shape = new THREE.Shape();
+  const x = w / 2;
+  const y = d / 2;
+  const rad = Math.min(r, x, y);
+  shape.moveTo(-x + rad, -y);
+  shape.lineTo(x - rad, -y);
+  shape.quadraticCurveTo(x, -y, x, -y + rad);
+  shape.lineTo(x, y - rad);
+  shape.quadraticCurveTo(x, y, x - rad, y);
+  shape.lineTo(-x + rad, y);
+  shape.quadraticCurveTo(-x, y, -x, y - rad);
+  shape.lineTo(-x, -y + rad);
+  shape.quadraticCurveTo(-x, -y, -x + rad, -y);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments });
+  geo.rotateX(-Math.PI / 2);
+  return geo;
+}
+
+function dmHexToSrgb(val) {
+  let n = 0xffffff;
+  if (typeof val === "number") {
+    n = val >>> 0;
+  } else if (typeof val === "string") {
+    const clean = val.trim().replace(/^#/, "");
+    n = clean.length === 3
+      ? parseInt(clean.replace(/(.)/g, "$1$1"), 16)
+      : parseInt(clean.slice(0, 6), 16);
+  }
+  if (!Number.isFinite(n)) n = 0xffffff;
+  return new THREE.Vector3(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
+}
+
+function dmShadeTriplet(hex, shadeMul = 0.86, hiMix = 0.28) {
+  const base = dmHexToSrgb(hex);
+  const shade = new THREE.Vector3(base.x * shadeMul, base.y * shadeMul * 0.96, base.z * shadeMul * 0.90);
+  const hi = base.clone().lerp(new THREE.Vector3(1, 1, 1), hiMix);
+  const rim = new THREE.Vector3(base.x * shadeMul * 0.92, base.y * shadeMul * 0.86, base.z * shadeMul * 0.78);
+  return { base, shade, hi, rim };
+}
+
+const DM_GLSL_SHADE = `
+float aa(float d) { float w = fwidth(d) + 1e-4; return smoothstep(-w, w, d); }
+vec3 shadeVinyl(vec3 baseCol, vec3 shadeCol, vec3 hiCol, vec3 rimCol, float ndl, float ndv, float rimAmt) {
+  float lit = smoothstep(-0.46, 0.36, ndl);
+  float spec = smoothstep(0.55, 0.94, ndl);
+  vec3 c = mix(shadeCol, baseCol, lit * 0.85 + 0.15);
+  c = mix(c, hiCol, spec * 0.22);
+  float rim = pow(1.0 - max(ndv, 0.0), 3.0);
+  c = mix(c, rimCol, rim * rimAmt);
+  return c;
+}
+`;
+
+function dmCreateVelvetMat(hex, rimAmt = 0.18, shadeMul = 0.84, hiMix = 0.28) {
+  const t = dmShadeTriplet(hex, shadeMul, hiMix);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: DM_LIGHT_DIR },
+      uBase: { value: t.base },
+      uShade: { value: t.shade },
+      uHi: { value: t.hi },
+      uRim: { value: t.rim },
+      uRimAmt: { value: rimAmt },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      uniform vec3 uBase;
+      uniform vec3 uShade;
+      uniform vec3 uHi;
+      uniform vec3 uRim;
+      uniform float uRimAmt;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      ${DM_GLSL_SHADE}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+        vec3 col = shadeVinyl(uBase, uShade, uHi, uRim, ndl, ndv, uRimAmt);
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function dmCreateMouseShellMat(pal) {
+  const skirt = dmShadeTriplet(pal.skirt, 0.85, 0.24);
+  const palm = dmShadeTriplet(pal.palm, 0.87, 0.30);
+  const btn = dmShadeTriplet(pal.button, 0.89, 0.35);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: DM_LIGHT_DIR },
+      uClick: { value: 0.0 },
+      uHitColor: { value: new THREE.Color(pal.hit) },
+      uSkirtBase: { value: skirt.base },
+      uSkirtShade: { value: skirt.shade },
+      uSkirtHi: { value: skirt.hi },
+      uSkirtRim: { value: skirt.rim },
+      uPalmBase: { value: palm.base },
+      uPalmShade: { value: palm.shade },
+      uPalmHi: { value: palm.hi },
+      uPalmRim: { value: palm.rim },
+      uBtnBase: { value: btn.base },
+      uBtnShade: { value: btn.shade },
+      uBtnHi: { value: btn.hi },
+      uBtnRim: { value: btn.rim },
+      uSeamCol: { value: dmHexToSrgb(pal.seam) },
+      uAoCol: { value: dmHexToSrgb(pal.ao) },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      uniform float uClick;
+      uniform vec3 uHitColor;
+      uniform vec3 uSkirtBase, uSkirtShade, uSkirtHi, uSkirtRim;
+      uniform vec3 uPalmBase, uPalmShade, uPalmHi, uPalmRim;
+      uniform vec3 uBtnBase, uBtnShade, uBtnHi, uBtnRim;
+      uniform vec3 uSeamCol, uAoCol;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      ${DM_GLSL_SHADE}
+
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        float creaseZ = 0.042 - 0.22 * vLocalPos.x * vLocalPos.x;
+
+        vec3 skirtCol = shadeVinyl(uSkirtBase, uSkirtShade, uSkirtHi, uSkirtRim, ndl, ndv, 0.20);
+        vec3 palmCol = shadeVinyl(uPalmBase, uPalmShade, uPalmHi, uPalmRim, ndl, ndv, 0.18);
+        vec3 btnCol = shadeVinyl(uBtnBase, uBtnShade, uBtnHi, uBtnRim, ndl, ndv, 0.15);
+
+        vec3 hitSrgb = pow(clamp(uHitColor, 0.0, 1.0), vec3(1.0 / 2.2));
+        vec3 clickLit = shadeVinyl(
+          mix(uBtnBase, hitSrgb, 0.44),
+          mix(uBtnShade, hitSrgb * 0.84, 0.44),
+          uBtnHi,
+          mix(uBtnRim, hitSrgb * 0.78, 0.44),
+          ndl,
+          ndv,
+          0.16
+        );
+        btnCol = mix(btnCol, clickLit, clamp(uClick, 0.0, 1.0));
+
+        float upperMask = aa(vLocalPos.y - 0.058);
+        float frontMask = aa(vLocalPos.z - creaseZ);
+        vec3 col = mix(skirtCol, mix(palmCol, btnCol, frontMask), upperMask);
+
+        float badgeAO = smoothstep(0.04, 0.12, vLocalPos.y)
+          * (1.0 - smoothstep(0.45, 1.15, length((vLocalPos.xz - vec2(0.0, -0.108)) / vec2(0.088, 0.088))));
+        col = mix(col, uAoCol, badgeAO * 0.26 * upperMask * (1.0 - frontMask));
+
+        float dSkirt = 0.0038 - abs(vLocalPos.y - 0.058);
+        float dCrease = min(0.0046 - abs(vLocalPos.z - creaseZ), vLocalPos.y - 0.056);
+        float dSplit = min(0.0046 - abs(vLocalPos.x), min(vLocalPos.z - creaseZ, vLocalPos.y - 0.054));
+        float seamD = max(dSkirt, max(dCrease, dSplit));
+
+        col = mix(col, col * vec3(0.91, 0.86, 0.81), aa(seamD + 0.0055) * 0.55);
+        col = mix(col, uSeamCol, aa(seamD));
+
+        float spec = smoothstep(0.68, 0.96, ndl) * smoothstep(0.08, 0.18, vLocalPos.y);
+        col = mix(col, vec3(1.0, 0.995, 0.97), spec * 0.16);
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function dmStarGeo(outerR = 0.058, innerR = 0.022, depth = 0.016) {
+  const shape = new THREE.Shape();
+  for (let i = 0; i < 8; i++) {
+    const r = i % 2 === 0 ? outerR : innerR;
+    const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) shape.moveTo(px, py);
+    else shape.lineTo(px, py);
+  }
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, curveSegments: 4 });
+  geo.translate(0, 0, -depth * 0.5);
+  return geo;
+}
+
+function dmBuildEmblem(kind, rimHex, isLow) {
+  const grp = new THREE.Group();
+  const inkMat = new THREE.MeshBasicMaterial({ color: rimHex, side: THREE.BackSide });
+  const seg = isLow ? 10 : 14;
+  const sphGeo = new THREE.SphereGeometry(1, seg, Math.max(8, seg - 4));
+
+  const addSph = (mat, sx, sy, sz, px = 0, py = 0, pz = 0, rz = 0, pad = 1.15) => {
+    const r = new THREE.Mesh(sphGeo, inkMat);
+    r.scale.set(sx * pad, sy * pad, sz * pad);
+    r.position.set(px, py, pz);
+    r.rotation.z = rz;
+    const m = new THREE.Mesh(sphGeo, mat);
+    m.scale.set(sx, sy, sz);
+    m.position.set(px, py, pz + 0.002);
+    m.rotation.z = rz;
+    grp.add(r, m);
+  };
+
+  if (kind === "bow") {
+    const bowMat = dmCreateVelvetMat("#f22846", 0.22);
+    const pleatMat = dmCreateVelvetMat("#c91633", 0.16);
+    for (const s of [-1, 1]) {
+      addSph(bowMat, 0.068, 0.048, 0.034, s * 0.056, 0, 0, -s * 0.16, 1.16);
+      const pl = new THREE.Mesh(sphGeo, pleatMat);
+      pl.scale.set(0.018, 0.013, 0.012);
+      pl.position.set(s * 0.022, 0, 0.020);
+      pl.rotation.z = -s * 0.18;
+      grp.add(pl);
+    }
+    addSph(bowMat, 0.032, 0.032, 0.028, 0, 0, 0.012, 0, 1.20);
+    grp.rotation.set(0.32, 0.06, -0.10);
+    return grp;
+  }
+
+  if (kind === "bear") {
+    const furMat = dmCreateVelvetMat("#c6831a", 0.20);
+    const earInMat = dmCreateVelvetMat("#ffd829", 0.14);
+    const muzzleMat = dmCreateVelvetMat("#fffdf7", 0.14);
+    const noseMat = dmCreateVelvetMat("#3f2312", 0.12);
+    for (const s of [-1, 1]) {
+      addSph(furMat, 0.028, 0.028, 0.018, s * 0.052, 0.036, 0, 0, 1.20);
+      const ein = new THREE.Mesh(sphGeo, earInMat);
+      ein.scale.set(0.016, 0.016, 0.009);
+      ein.position.set(s * 0.051, 0.035, 0.014);
+      grp.add(ein);
+    }
+    addSph(furMat, 0.072, 0.056, 0.042, 0, 0, 0, 0, 1.14);
+    const muz = new THREE.Mesh(sphGeo, muzzleMat);
+    muz.scale.set(0.032, 0.022, 0.016);
+    muz.position.set(0, -0.010, 0.034);
+    const nose = new THREE.Mesh(sphGeo, noseMat);
+    nose.scale.set(0.009, 0.007, 0.008);
+    nose.position.set(0, -0.004, 0.047);
+    grp.add(muz, nose);
+    grp.rotation.set(0.30, 0, 0);
+    return grp;
+  }
+
+  if (kind === "usagi") {
+    const furMat = dmCreateVelvetMat("#fff4c9", 0.18);
+    const innerMat = dmCreateVelvetMat("#fbc2c8", 0.14);
+    const blushMat = dmCreateVelvetMat("#f9a9b7", 0.12);
+    for (const s of [-1, 1]) {
+      addSph(furMat, 0.018, 0.048, 0.014, s * 0.024, 0.056, 0, -s * 0.18, 1.24);
+      const ein = new THREE.Mesh(sphGeo, innerMat);
+      ein.scale.set(0.010, 0.032, 0.009);
+      ein.position.set(s * 0.025, 0.056, 0.010);
+      ein.rotation.z = -s * 0.18;
+      grp.add(ein);
+    }
+    addSph(furMat, 0.064, 0.048, 0.038, 0, 0, 0, 0, 1.15);
+    for (const s of [-1, 1]) {
+      const b = new THREE.Mesh(sphGeo, blushMat);
+      b.scale.set(0.012, 0.008, 0.007);
+      b.position.set(s * 0.032, -0.008, 0.034);
+      grp.add(b);
+    }
+    grp.rotation.set(0.28, 0, 0);
+    return grp;
+  }
+
+  if (kind === "cat") {
+    const furMat = dmCreateVelvetMat("#1f201d", 0.24, 0.68, 0.26);
+    const eyeMat = dmCreateVelvetMat("#e2b93b", 0.15);
+    const earGeo = new THREE.ConeGeometry(0.024, 0.042, 6);
+    for (const s of [-1, 1]) {
+      const er = new THREE.Mesh(earGeo, inkMat);
+      er.scale.set(1.22, 1.16, 1.22);
+      er.position.set(s * 0.042, 0.046, 0);
+      er.rotation.z = -s * 0.26;
+      const e = new THREE.Mesh(earGeo, furMat);
+      e.position.set(s * 0.042, 0.046, 0.002);
+      e.rotation.z = -s * 0.26;
+      grp.add(er, e);
+    }
+    addSph(furMat, 0.070, 0.054, 0.040, 0, 0, 0, 0, 1.15);
+    for (const s of [-1, 1]) {
+      const eye = new THREE.Mesh(sphGeo, eyeMat);
+      eye.scale.set(0.014, 0.009, 0.006);
+      eye.position.set(s * 0.026, 0.004, 0.037);
+      eye.rotation.z = s * 0.12;
+      grp.add(eye);
+    }
+    grp.rotation.set(0.30, 0, 0);
+    return grp;
+  }
+
+  if (kind === "dimo") {
+    const starMat = dmCreateVelvetMat("#ffdd57", 0.20);
+    const wingMat = dmCreateVelvetMat("#74afff", 0.18);
+    const sGeo = dmStarGeo(0.058, 0.022, 0.016);
+    for (const s of [-1, 1]) {
+      addSph(wingMat, 0.026, 0.044, 0.012, s * 0.052, -0.004, -0.004, -s * 0.28, 1.22);
+    }
+    const sr = new THREE.Mesh(sGeo, inkMat);
+    sr.scale.set(1.18, 1.18, 1.28);
+    const sm = new THREE.Mesh(sGeo, starMat);
+    sm.position.z = 0.002;
+    grp.add(sr, sm);
+    grp.rotation.set(0.34, 0, 0);
+    return grp;
+  }
+
+  if (kind === "snow") {
+    const iceMat = dmCreateVelvetMat("#7bc8f6", 0.20);
+    const coreMat = dmCreateVelvetMat("#f6f7fd", 0.16);
+    const gemMat = dmCreateVelvetMat("#eb8428", 0.18);
+    const barGeo = new THREE.BoxGeometry(0.020, 0.112, 0.012);
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI) / 3;
+      const br = new THREE.Mesh(barGeo, inkMat);
+      br.scale.set(1.30, 1.09, 1.38);
+      br.rotation.z = a;
+      const bm = new THREE.Mesh(barGeo, iceMat);
+      bm.position.z = 0.002;
+      bm.rotation.z = a;
+      grp.add(br, bm);
+    }
+    const hexGeo = new THREE.CylinderGeometry(0.030, 0.030, 0.016, 6);
+    hexGeo.rotateX(Math.PI / 2);
+    const hr = new THREE.Mesh(hexGeo, inkMat);
+    hr.scale.set(1.20, 1.20, 1.25);
+    const hm = new THREE.Mesh(hexGeo, coreMat);
+    hm.position.z = 0.003;
+    const gem = new THREE.Mesh(sphGeo, gemMat);
+    gem.scale.set(0.013, 0.013, 0.010);
+    gem.position.z = 0.011;
+    grp.add(hr, hm, gem);
+    grp.rotation.set(0.36, 0, 0);
+    return grp;
+  }
+
+  if (kind === "doll") {
+    const hoodMat = dmCreateVelvetMat("#fafcff", 0.18);
+    const earInMat = dmCreateVelvetMat("#6faef7", 0.18);
+    const bowMat = dmCreateVelvetMat("#c82830", 0.20);
+    for (const s of [-1, 1]) {
+      addSph(hoodMat, 0.024, 0.044, 0.015, s * 0.052, 0.008, 0.002, s * 0.42, 1.20);
+      const ein = new THREE.Mesh(sphGeo, earInMat);
+      ein.scale.set(0.014, 0.029, 0.009);
+      ein.position.set(s * 0.050, 0.006, 0.014);
+      ein.rotation.z = s * 0.42;
+      grp.add(ein);
+    }
+    addSph(hoodMat, 0.068, 0.052, 0.040, 0, 0, 0, 0, 1.15);
+    for (const s of [-1, 1]) {
+      addSph(bowMat, 0.022, 0.015, 0.011, s * 0.018, 0.043, 0.026, -s * 0.16, 1.24);
+    }
+    const knot = new THREE.Mesh(sphGeo, bowMat);
+    knot.scale.set(0.011, 0.011, 0.010);
+    knot.position.set(0, 0.043, 0.032);
+    grp.add(knot);
+    grp.rotation.set(0.30, 0, 0);
+    return grp;
+  }
+
+  // "star" (自定义工坊 Custom)
+  const medMat = dmCreateVelvetMat("#486da8", 0.20);
+  const goldMat = dmCreateVelvetMat("#ffdd57", 0.22);
+  const discGeo = new THREE.CylinderGeometry(0.058, 0.060, 0.014, 18);
+  discGeo.rotateX(Math.PI / 2);
+  const dr = new THREE.Mesh(discGeo, inkMat);
+  dr.scale.set(1.16, 1.16, 1.26);
+  const dm = new THREE.Mesh(discGeo, medMat);
+  dm.position.z = 0.002;
+  const sGeo = dmStarGeo(0.044, 0.017, 0.014);
+  const sr = new THREE.Mesh(sGeo, inkMat);
+  sr.scale.set(1.18, 1.18, 1.25);
+  sr.position.z = 0.006;
+  const sm = new THREE.Mesh(sGeo, goldMat);
+  sm.position.z = 0.009;
+  grp.add(dr, dm, sr, sm);
+  grp.rotation.set(0.36, 0, 0);
+  return grp;
+}
+
+/**
+ * 创建统一工艺、分 IP 配饰的 3D 设计师无线鼠标组合：
+ * 含人体工学双拼壳体、无断线着色分隔缝、前倾胶囊滚轮槽与掌托 3D 角色徽章。
+ */
+export function createDesignerMouse3D(opts = {}) {
+  const {
+    at,
+    scale = 1.0,
+    isLow = false,
+    rim = 0x223344,
+    skirt = "#d8e6fa",
+    palm = "#f4f7ff",
+    button = "#ffffff",
+    seam = "#4b628c",
+    ao = "#9db9e2",
+    bezel = "#243554",
+    channel = "#142038",
+    wheel: wheelHex = "#ffdd57",
+    wheelRing = "#cc9f20",
+    hit = "#7ce3ff",
+    emblem = "star",
+  } = opts;
+
+  const group = new THREE.Group();
+  if (at) group.position.copy(at);
+  if (scale !== 1.0) group.scale.setScalar(scale);
+
+  const shellGeo = dmCreateShellGeo(isLow);
+  const mouseMat = dmCreateMouseShellMat({ skirt, palm, button, seam, ao, hit });
+  const mouseBody = new THREE.Mesh(shellGeo, mouseMat);
+  const mouseRim = new THREE.Mesh(
+    dmCreateRimGeo(shellGeo, 0.016),
+    new THREE.MeshBasicMaterial({ color: rim, side: THREE.BackSide }),
+  );
+
+  const wz = 0.160;
+  const wy = dmEvalUpperY(0, wz);
+  const wSlope = Math.atan2(
+    dmEvalUpperY(0, wz - 0.025) - dmEvalUpperY(0, wz + 0.025),
+    0.05,
+  );
+  const wheelMount = new THREE.Group();
+  wheelMount.position.set(0, wy, wz);
+  wheelMount.rotation.x = wSlope;
+  const wheelBezel = new THREE.Mesh(dmRoundedSlab(0.058, 0.112, 0.028, 0.014, 6), new THREE.MeshBasicMaterial({ color: bezel }));
+  wheelBezel.position.y = -0.008;
+  const wheelChannel = new THREE.Mesh(dmRoundedSlab(0.044, 0.096, 0.021, 0.015, 6), new THREE.MeshBasicMaterial({ color: channel }));
+  wheelChannel.position.y = -0.007;
+  const wheel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.024, 0.024, 0.034, isLow ? 12 : 18),
+    new THREE.MeshBasicMaterial({ color: wheelHex }),
+  );
+  wheel.rotation.z = Math.PI / 2;
+  wheel.position.set(0, 0.002, 0);
+  const wheelRingGeo = new THREE.TorusGeometry(0.0244, 0.0020, 6, isLow ? 12 : 16);
+  const wheelRingMat = new THREE.MeshBasicMaterial({ color: wheelRing });
+  for (const ry of [-0.009, 0, 0.009]) {
+    const ring = new THREE.Mesh(wheelRingGeo, wheelRingMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = ry;
+    wheel.add(ring);
+  }
+  wheelMount.add(wheelBezel, wheelChannel, wheel);
+
+  const cz = -0.108;
+  const cy = dmEvalUpperY(0, cz);
+  const emblemGrp = dmBuildEmblem(emblem, rim, isLow);
+  emblemGrp.position.set(0, cy + 0.012, cz);
+
+  group.add(mouseBody, mouseRim, wheelMount, emblemGrp);
+
+  function update(dt = 0.016, { mousing = false, pressed = false, hitColor = null } = {}) {
+    const k = 1 - Math.exp(-Math.max(0.001, dt) * 18);
+    mouseMat.uniforms.uClick.value += ((pressed && mousing ? 1 : 0) - mouseMat.uniforms.uClick.value) * k;
+    if (hitColor) mouseMat.uniforms.uHitColor.value.copy(hitColor);
+    if (mousing) wheel.rotation.x += dt * (pressed ? 5.5 : 2.6);
+  }
+
+  return { group, wheel, material: mouseMat, update };
+}
+
+/**
+ * 3D WebGL 视图尺寸同步（全 9 套 3D 角色共享）。
+ * 当实际画布像素尺寸与 pixelRatio 未变化时跳过 renderer.setSize，避免冗余 resize() 清空画布缓冲区造成闪烁。
+ */
+export function syncWebGLViewSize(renderer, canvas, camera, maxDpr) {
+  const w = canvas.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0) || 560;
+  const h = canvas.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 520;
+  if (!w || !h) return;
+  const pr = Math.min(maxDpr, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
+  const pw = Math.round(w * pr);
+  const ph = Math.round(h * pr);
+  if (canvas.width !== pw || canvas.height !== ph || renderer.getPixelRatio() !== pr) {
+    renderer.setPixelRatio(pr);
+    renderer.setSize(w, h, false);
+  }
+  const aspect = w / h;
+  const fov = aspect < 1 ? 38 : 31;
+  if (Math.abs(camera.aspect - aspect) > 1e-4 || camera.fov !== fov) {
+    camera.aspect = aspect;
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  }
+}

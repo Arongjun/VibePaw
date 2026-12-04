@@ -14,7 +14,7 @@
  * - 短胖软萌弧形手臂 + 全身顺势左右平移前倾敲键与摸鼠标，彻底告别细长面条手。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 /* ==================== 同 IP 奶黄 × 蜜桃粉 × 天蓝配色 ==================== */
 const USAGI_PAL = {
@@ -40,7 +40,6 @@ const KB_PAL = {
   hit: "#ff9b8a",
 };
 
-const MOUSE_BODY = 0xfff4c9;
 const MOUSE_RIM = 0x382419;
 
 const UNIT = 0.188;
@@ -689,6 +688,7 @@ export function createUsagiLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -813,19 +813,24 @@ export function createUsagiLive(canvas) {
   board.add(boardDeck, boardBase);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(MOUSE_BODY);
-  const mouseGeo = new THREE.SphereGeometry(0.28, isLow ? 16 : 24, isLow ? 12 : 16);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.74, 0.42, 1.18);
-  mouseBody.position.y = 0.096;
-  const mouseRim = new THREE.Mesh(mouseGeo, new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
-  mouseRim.scale.set(0.81, 0.47, 1.25);
-  mouseRim.position.y = 0.096;
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.03, 0.08), flat(KB_PAL.accent));
-  wheel.position.set(0, 0.205, 0.09);
-  mouse.add(mouseBody, mouseRim, wheel);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    isLow,
+    rim: MOUSE_RIM,
+    skirt: "#8ec6ea",
+    palm: "#fff0ba",
+    button: "#fffbf0",
+    seam: "#7a5036",
+    ao: "#d9b060",
+    bezel: "#5e3a26",
+    channel: "#3b2316",
+    wheel: KB_PAL.accent,
+    wheelRing: "#d89d22",
+    hit: KB_PAL.hit,
+    emblem: "usagi",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ==================== 乌萨奇 3D 一体式卡通骨架（stencilRef = 1 无内部黑线） ==================== */
@@ -1175,7 +1180,6 @@ export function createUsagiLive(canvas) {
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
-  const mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -1355,14 +1359,7 @@ export function createUsagiLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -1508,7 +1505,7 @@ export function createUsagiLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.55 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     // 全身随按键 / 鼠标位置顺势平滑挪动与前倾，让短胖小手始终自然灵动够到目标
     let keySumX = 0;
@@ -1545,7 +1542,7 @@ export function createUsagiLive(canvas) {
 
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
-      1 + breath * 0.016 - (asleep ? 0.05 : 0) - jumpSquash * 1.35,
+      1 + breath * 0.016 - sleep * 0.05 - jumpSquash * 1.35,
       1 + breath * 0.018 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.045 : rhythmBeat * 0.042;

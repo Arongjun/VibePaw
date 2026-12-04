@@ -20,6 +20,8 @@ html, body {
   width: 100%;
   height: 100%;
   background: transparent;
+}
+body.fallback-2d #stage {
   transform-origin: 50% 58%;
   transition: transform .56s cubic-bezier(.32, .72, 0, 1);
   will-change: transform;
@@ -62,8 +64,12 @@ body.peeking:not(.peek-popped) #key-badge {
 }
 #stage3d[data-design="dimo"],
 #stage3d[data-design="snow"],
-#stage3d[data-design="doll"] {
-  /* 迪莫、雪怪与帽兜娃娃自身均具备完整 3D 几何轮廓描边，免去全画布 4 次 drop-shadow 滤镜开销 */
+#stage3d[data-design="doll"],
+#stage3d[data-design="usagi"],
+#stage3d[data-design="hellokitty"],
+#stage3d[data-design="rilakkuma"],
+#stage3d[data-design="capybara"] {
+  /* 以上 3D 角色均具备原生 3D 几何/材质描边，免去全画布 4 次 drop-shadow CoreImage 滤镜开销与 WebGL 合成闪烁 */
   filter: none;
 }
 #stage3d[hidden] { display: none !important; }
@@ -81,6 +87,7 @@ body.peeking:not(.peek-popped) #key-badge {
   justify-content: center;
   gap: 5px;
   z-index: 18;
+  isolation: isolate;
   pointer-events: none;
   transition: top .25s ease;
 }
@@ -110,6 +117,8 @@ body.peeking:not(.peek-popped) #key-badge {
   align-items: center;
   gap: 5.5px;
   pointer-events: auto;
+  transform: translateZ(0);
+  backface-visibility: hidden;
   background: linear-gradient(180deg, rgba(22, 28, 42, 0.86) 0%, rgba(14, 19, 30, 0.91) 100%);
   box-shadow:
     0 5px 16px rgba(8, 12, 24, 0.26),
@@ -167,11 +176,9 @@ body.peeking:not(.peek-popped) #key-badge {
   pointer-events: none;
 }
 .ai-pill.entering {
-  will-change: transform, opacity;
   animation: ai-pill-in .32s cubic-bezier(.22, 1, .36, 1) both;
 }
 .ai-pill.leaving {
-  will-change: transform, opacity;
   pointer-events: none;
   animation: ai-pill-out .42s cubic-bezier(.4, 0, .2, 1) forwards;
 }

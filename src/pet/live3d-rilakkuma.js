@@ -12,7 +12,7 @@
  * - 奶昔蜂蜜机械键盘 + 奶油无线鼠标（带迷你轻松熊头徽章）+ 灵动伸展小熊手敲键。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 /* ==================== 轻松熊经典焦糖 × 蜂蜜明黄 × 奶油白配色 ==================== */
 const RILAKKUMA_PAL = {
@@ -39,7 +39,6 @@ const KB_PAL = {
   hit: "#ff9b6a",
 };
 
-const MOUSE_BODY = 0xfff9ec;
 const MOUSE_RIM = 0x56341c;
 
 const UNIT = 0.188;
@@ -711,31 +710,6 @@ function createSparkleDiamondMesh(size = 0.095) {
   return mesh;
 }
 
-function buildMiniBearEmblem3D(furMat, earYellowMat, inkMat) {
-  const grp = new THREE.Group();
-  const earGeo = new THREE.SphereGeometry(0.030, 12, 8);
-  for (const s of [-1, 1]) {
-    const earRim = new THREE.Mesh(earGeo, inkMat);
-    earRim.scale.set(1.22, 1.22, 0.72);
-    earRim.position.set(s * 0.056, 0.042, 0);
-    const ear = new THREE.Mesh(earGeo, furMat);
-    ear.scale.set(1.0, 1.0, 0.65);
-    ear.position.set(s * 0.056, 0.042, 0.004);
-    const earIn = new THREE.Mesh(earGeo, earYellowMat);
-    earIn.scale.set(0.55, 0.55, 0.45);
-    earIn.position.set(s * 0.054, 0.040, 0.015);
-    grp.add(earRim, ear, earIn);
-  }
-  const headGeo = new THREE.SphereGeometry(0.068, 14, 10);
-  const headRim = new THREE.Mesh(headGeo, inkMat);
-  headRim.scale.set(1.30, 1.04, 0.68);
-  const head = new THREE.Mesh(headGeo, furMat);
-  head.scale.set(1.18, 0.92, 0.62);
-  head.position.z = 0.004;
-  grp.add(headRim, head);
-  return grp;
-}
-
 /* ==================== 3D 轻松熊键盘宠主入口 ==================== */
 
 export function createRilakkumaLive(canvas) {
@@ -751,6 +725,7 @@ export function createRilakkumaLive(canvas) {
       alpha: true,
       antialias: initialTier !== "low",
       stencil: true,
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -875,26 +850,24 @@ export function createRilakkumaLive(canvas) {
   board.add(boardDeck, boardBase);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(MOUSE_BODY);
-  const mouseGeo = new THREE.SphereGeometry(0.28, isLow ? 16 : 24, isLow ? 12 : 16);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.74, 0.42, 1.18);
-  mouseBody.position.y = 0.096;
-  const mouseRim = new THREE.Mesh(mouseGeo, new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
-  mouseRim.scale.set(0.81, 0.47, 1.25);
-  mouseRim.position.y = 0.096;
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.03, 0.08), flat(KB_PAL.accent));
-  wheel.position.set(0, 0.205, 0.09);
-  const mouseBear = buildMiniBearEmblem3D(
-    flat(RILAKKUMA_PAL.FUR),
-    flat(RILAKKUMA_PAL.EAR_INNER),
-    new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }),
-  );
-  mouseBear.position.set(0, 0.21, -0.10);
-  mouseBear.rotation.set(-0.55, 0, 0);
-  mouse.add(mouseBody, mouseRim, wheel, mouseBear);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    isLow,
+    rim: MOUSE_RIM,
+    skirt: "#f5c768",
+    palm: "#f7d8a8",
+    button: "#fffdf6",
+    seam: "#784926",
+    ao: "#c98b44",
+    bezel: "#56341c",
+    channel: "#3b2210",
+    wheel: KB_PAL.accent,
+    wheelRing: "#bf760d",
+    hit: KB_PAL.hit,
+    emblem: "bear",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ==================== 轻松熊 3D 一体式骨架 ==================== */
@@ -1161,7 +1134,6 @@ export function createRilakkumaLive(canvas) {
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
-  const mouseColor = new THREE.Color(MOUSE_BODY);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -1339,14 +1311,7 @@ export function createRilakkumaLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -1493,7 +1458,7 @@ export function createRilakkumaLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     let keySumX = 0;
     let keySumZ = 0;
@@ -1529,7 +1494,7 @@ export function createRilakkumaLive(canvas) {
 
     upper.scale.set(
       1 + breath * 0.012 + jumpSquash,
-      1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.35,
+      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35,
       1 + breath * 0.014 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038;

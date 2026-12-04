@@ -8,7 +8,7 @@
  * 猫坐在键盘后面，打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController } from "./theme-kit.js";
+import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
 
 const FUR = 0x141414;
 const LINE = 0x8b8f86;
@@ -266,6 +266,7 @@ export function createCatLive(canvas) {
       canvas,
       alpha: true,
       antialias: initialTier !== "low",
+      preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
   } catch (err) {
@@ -335,21 +336,24 @@ export function createCatLive(canvas) {
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧 ---------- */
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 0.62 * UNIT);
-  const mouse = new THREE.Group();
-  mouse.position.copy(MOUSE_AT);
-  const mouseMat = flat(0xf7f4ea);
-  const mouseGeo = new THREE.SphereGeometry(0.31, 28, 18);
-  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
-  mouseBody.scale.set(0.72, 0.4, 1.18);
-  mouseBody.position.y = 0.1;
-  const mouseRim = new THREE.Mesh(mouseGeo, rimMat(0x1c1d1a));
-  mouseRim.scale.set(0.79, 0.45, 1.25);
-  mouseRim.position.y = 0.1;
-  const split = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.02, 0.15), flat(0x1c1d1a));
-  split.position.set(0, 0.205, 0.17);
-  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.03, 0.08), flat(KEY_ACCENT));
-  wheel.position.set(0, 0.212, 0.1);
-  mouse.add(mouseBody, mouseRim, split, wheel);
+  const mouseRig = createDesignerMouse3D({
+    at: MOUSE_AT,
+    scale: 1.07,
+    rim: 0x7a7e75,
+    skirt: "#343630",
+    palm: "#ece7d9",
+    button: "#fbfbf3",
+    seam: "#3c3e38",
+    ao: "#b8b1a0",
+    bezel: "#22231f",
+    channel: "#111210",
+    wheel: KEY_ACCENT,
+    wheelRing: "#c07f2b",
+    hit: KEY_HIT,
+    emblem: "cat",
+  });
+  const mouse = mouseRig.group;
+  const wheel = mouseRig.wheel;
   scene.add(mouse);
 
   /* ---------- 猫 ---------- */
@@ -618,7 +622,6 @@ export function createCatLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
   const hit = new THREE.Color(KEY_HIT);
-  const mouseColor = new THREE.Color(0xf7f4ea);
   const S = {
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
@@ -752,14 +755,7 @@ export function createCatLive(canvas) {
   }
 
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth || 560;
-    const h = canvas.clientHeight || window.innerHeight || 520;
-    if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
-    renderer.setSize(w, h, false);
-    camera.aspect = w / h;
-    camera.fov = w / h < 1 ? 38 : 31;
-    camera.updateProjectionMatrix();
+    syncWebGLViewSize(renderer, canvas, camera, maxDpr);
   }
 
   function press(label) {
@@ -878,7 +874,7 @@ export function createCatLive(canvas) {
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
     mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.7 : 0);
+    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     // 身体：呼吸、往爪子去的方向倾斜
     S.phase += dt * (asleep ? 0.9 : 1.7);
@@ -908,7 +904,7 @@ export function createCatLive(canvas) {
     const jumpSquash = ju >= 0 && ju < 1 ? (ju < 0.2 || ju > 0.8 ? 0.04 : -0.03) : 0;
     torso.scale.set(
       1 + breath * 0.012 + jumpSquash,
-      1 + breath * 0.012 - (asleep ? 0.04 : 0) - jumpSquash * 1.4,
+      1 + breath * 0.012 - sleep * 0.04 - jumpSquash * 1.4,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
     cat.position.x = ep.rootX * ep.amt;

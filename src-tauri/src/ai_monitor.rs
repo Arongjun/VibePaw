@@ -498,12 +498,49 @@ fn default_statuses() -> Vec<AiToolStatus> {
     ]
 }
 
+fn cached_antigravity_status(
+    cache: &mut MonitorCache,
+    now: u64,
+    dismissed_at: u64,
+    mut out: AiToolStatus,
+) -> AiToolStatus {
+    if let Some(attn) = &cache.agy_attention {
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+            return out;
+        }
+        cache.agy_attention = None;
+    }
+    if let Some(prev) = cache.prev_state.get("antigravity") {
+        if prev == "working" {
+            if now.saturating_sub(cache.agy_working_seen_ms) <= WORKING_STALE_MS {
+                out.state = "working".into();
+                out.detail = cache
+                    .agy_running_ids
+                    .values()
+                    .next()
+                    .map(|t| {
+                        let s = short_label(t, 44);
+                        if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
+                    })
+                    .unwrap_or_else(|| "执行中…".into());
+                out.updated_at = cache.agy_working_seen_ms;
+            } else {
+                cache.agy_running_ids.clear();
+            }
+        }
+    }
+    out
+}
+
 fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
     let base = home.join(".gemini").join("antigravity");
     let db = base.join("conversation_summaries.db");
     let wal = base.join("conversation_summaries.db-wal");
     let installed = base.exists();
-    let mut out = AiToolStatus {
+    let out = AiToolStatus {
         id: "antigravity".into(),
         name: "Antigravity".into(),
         state: "idle".into(),
@@ -518,39 +555,11 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     let dismissed_at = *cache.dismissed.get("antigravity").unwrap_or(&0);
     let stamp = max_stamp(&[db.clone(), wal]).unwrap_or_default();
     if stamp == cache.agy_stamp && cache.initialized {
-        if let Some(attn) = &cache.agy_attention {
-            if attn.is_alive(now, dismissed_at) {
-                out.state = "attention".into();
-                out.detail = attn.detail.clone();
-                out.updated_at = attn.at;
-                return out;
-            }
-            cache.agy_attention = None;
-        }
-        if let Some(prev) = cache.prev_state.get("antigravity") {
-            if prev == "working" {
-                if now.saturating_sub(cache.agy_working_seen_ms) <= WORKING_STALE_MS {
-                    out.state = "working".into();
-                    out.detail = cache
-                        .agy_running_ids
-                        .values()
-                        .next()
-                        .map(|t| {
-                            let s = short_label(t, 44);
-                            if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
-                        })
-                        .unwrap_or_else(|| "执行中…".into());
-                    out.updated_at = cache.agy_working_seen_ms;
-                } else {
-                    cache.agy_running_ids.clear();
-                }
-            }
-        }
-        return out;
+        return cached_antigravity_status(cache, now, dismissed_at, out);
     }
 
     let Some(conn) = open_ro_db(&db) else {
-        return out;
+        return cached_antigravity_status(cache, now, dismissed_at, out);
     };
     let mut stmt = match conn.prepare(
         "SELECT conversation_id, title, preview, status, not_fully_idle \
@@ -558,8 +567,9 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
          ORDER BY last_modified_time DESC LIMIT 6",
     ) {
         Ok(s) => s,
-        Err(_) => return out,
+        Err(_) => return cached_antigravity_status(cache, now, dismissed_at, out),
     };
+    let mut out = out;
 
     let mut running_now: HashMap<String, String> = HashMap::new();
     let mut waiting_item: Option<(String, String, String)> = None;
@@ -670,12 +680,47 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     out
 }
 
+fn cached_workbuddy_status(
+    cache: &mut MonitorCache,
+    now: u64,
+    dismissed_at: u64,
+    mut out: AiToolStatus,
+) -> AiToolStatus {
+    if let Some(attn) = &cache.wb_attention {
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+            return out;
+        }
+        cache.wb_attention = None;
+    }
+    if cache.prev_state.get("workbuddy").map(|s| s == "working").unwrap_or(false) {
+        if now.saturating_sub(cache.wb_working_seen_ms) <= WORKING_STALE_MS {
+            out.state = "working".into();
+            out.detail = cache
+                .wb_running_ids
+                .values()
+                .next()
+                .map(|t| {
+                    let s = clean_snippet(t, 44);
+                    if s.is_empty() { "处理中…".into() } else { format!("处理中 · {s}") }
+                })
+                .unwrap_or_else(|| "处理中…".into());
+            out.updated_at = cache.wb_working_seen_ms;
+        } else {
+            cache.wb_running_ids.clear();
+        }
+    }
+    out
+}
+
 fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
     let base = home.join(".workbuddy");
     let db = base.join("workbuddy.db");
     let wal = base.join("workbuddy.db-wal");
     let installed = base.exists();
-    let mut out = AiToolStatus {
+    let out = AiToolStatus {
         id: "workbuddy".into(),
         name: "WorkBuddy".into(),
         state: "idle".into(),
@@ -690,45 +735,20 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
     let dismissed_at = *cache.dismissed.get("workbuddy").unwrap_or(&0);
     let stamp = max_stamp(&[db.clone(), wal]).unwrap_or_default();
     if stamp == cache.wb_stamp && cache.initialized {
-        if let Some(attn) = &cache.wb_attention {
-            if attn.is_alive(now, dismissed_at) {
-                out.state = "attention".into();
-                out.detail = attn.detail.clone();
-                out.updated_at = attn.at;
-                return out;
-            }
-            cache.wb_attention = None;
-        }
-        if cache.prev_state.get("workbuddy").map(|s| s == "working").unwrap_or(false) {
-            if now.saturating_sub(cache.wb_working_seen_ms) <= WORKING_STALE_MS {
-                out.state = "working".into();
-                out.detail = cache
-                    .wb_running_ids
-                    .values()
-                    .next()
-                    .map(|t| {
-                        let s = clean_snippet(t, 44);
-                        if s.is_empty() { "处理中…".into() } else { format!("处理中 · {s}") }
-                    })
-                    .unwrap_or_else(|| "处理中…".into());
-                out.updated_at = cache.wb_working_seen_ms;
-            } else {
-                cache.wb_running_ids.clear();
-            }
-        }
-        return out;
+        return cached_workbuddy_status(cache, now, dismissed_at, out);
     }
 
     let Some(conn) = open_ro_db(&db) else {
-        return out;
+        return cached_workbuddy_status(cache, now, dismissed_at, out);
     };
     let mut stmt = match conn.prepare(
         "SELECT id, coalesce(nullif(custom_title,''), title, ''), status, coalesce(unread, 0), updated_at \
          FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 8",
     ) {
         Ok(s) => s,
-        Err(_) => return out,
+        Err(_) => return cached_workbuddy_status(cache, now, dismissed_at, out),
     };
+    let mut out = out;
 
     let mut running_now: HashMap<String, String> = HashMap::new();
     let mut new_unread: HashMap<String, i64> = HashMap::new();
@@ -3081,9 +3101,10 @@ pub fn focus_ai_tool(
 mod tests {
     use super::{
         has_real_agent_infra_activity, parse_devin_acp_message, parse_devin_cli_node,
-        parse_dsh_projcache, parse_saman_frontend_tail, probe_deepseek_harness_at,
-        probe_devin_at, scan_once, AiMonitorState, DeepSeekHarnessCache, DevinAcpKind,
-        DevinCache, DevinCliKind, SamanFrontendSignals,
+        parse_dsh_projcache, parse_saman_frontend_tail, probe_antigravity,
+        probe_deepseek_harness_at, probe_devin_at, probe_workbuddy, scan_once, AiMonitorState,
+        CachedAttention, DeepSeekHarnessCache, DevinAcpKind, DevinCache, DevinCliKind,
+        MonitorCache, SamanFrontendSignals,
     };
     use rusqlite::Connection;
     use std::fs;
@@ -3465,5 +3486,93 @@ mod tests {
         assert_eq!(work.state, "idle");
         assert_ne!(devin.state, "attention");
         assert_eq!(dsh.state, "idle");
+    }
+
+    #[test]
+    fn probe_antigravity_and_workbuddy_preserve_cached_state_on_transient_lock() {
+        let root = std::env::temp_dir().join(format!("vibepaw_db_lock_test_{}", super::now_ms()));
+        let agy_dir = root.join(".gemini").join("antigravity");
+        let wb_dir = root.join(".workbuddy");
+        fs::create_dir_all(&agy_dir).expect("mkdir agy");
+        fs::create_dir_all(&wb_dir).expect("mkdir wb");
+
+        let agy_db = agy_dir.join("conversation_summaries.db");
+        let wb_db = wb_dir.join("workbuddy.db");
+
+        {
+            let c = Connection::open(&agy_db).expect("create agy db");
+            c.execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, status TEXT, not_fully_idle INTEGER, last_modified_time INTEGER);
+                 INSERT INTO conversation_summaries VALUES ('c1', 'Refactor task', 'Working on it', 'RUNNING', 1, 100);",
+            )
+            .expect("seed agy db");
+        }
+        {
+            let c = Connection::open(&wb_db).expect("create wb db");
+            c.execute_batch(
+                "CREATE TABLE sessions (id TEXT, custom_title TEXT, title TEXT, status TEXT, unread INTEGER, updated_at INTEGER, deleted_at INTEGER);
+                 INSERT INTO sessions VALUES ('w1', '', 'Stream session', 'streaming', 0, 100, NULL);",
+            )
+            .expect("seed wb db");
+        }
+
+        let now = 1_000_000u64;
+        let mut cache = MonitorCache::default();
+
+        // 首轮扫描命中 RUNNING / streaming -> working
+        let a0 = probe_antigravity(&root, &mut cache, now);
+        let w0 = probe_workbuddy(&root, &mut cache, now);
+        assert_eq!(a0.state, "working");
+        assert_eq!(w0.state, "working");
+        cache.prev_state.insert(a0.id.clone(), a0.state.clone());
+        cache.prev_state.insert(w0.id.clone(), w0.state.clone());
+        cache.initialized = true;
+
+        // 模拟并发写入期间 SQLite 独占锁导致只读查询失败，同时清空 stamp 强迫进入重新查询分支
+        let agy_lock = Connection::open(&agy_db).expect("open agy lock");
+        agy_lock.execute_batch("BEGIN EXCLUSIVE;").expect("lock agy");
+        let wb_lock = Connection::open(&wb_db).expect("open wb lock");
+        wb_lock.execute_batch("BEGIN EXCLUSIVE;").expect("lock wb");
+        cache.agy_stamp = Default::default();
+        cache.wb_stamp = Default::default();
+
+        let a1 = probe_antigravity(&root, &mut cache, now + 2_500);
+        let w1 = probe_workbuddy(&root, &mut cache, now + 2_500);
+        assert_eq!(a1.state, "working");
+        assert!(a1.detail.contains("Working on it"));
+        assert_eq!(w1.state, "working");
+        assert!(w1.detail.contains("Stream session"));
+
+        // 也验证 attention 缓存态在短暂锁表时不会被洗成 idle
+        agy_lock.execute_batch("ROLLBACK;").expect("unlock agy");
+        wb_lock.execute_batch("ROLLBACK;").expect("unlock wb");
+        drop(agy_lock);
+        drop(wb_lock);
+        cache.prev_state.insert("antigravity".into(), "attention".into());
+        cache.prev_state.insert("workbuddy".into(), "attention".into());
+        cache.agy_attention = Some(CachedAttention {
+            detail: "已完成 · Done A".into(),
+            at: now + 3_000,
+            is_wait: false,
+        });
+        cache.wb_attention = Some(CachedAttention {
+            detail: "待确认 · Confirm W".into(),
+            at: now + 3_000,
+            is_wait: true,
+        });
+        // 写入损坏占位触发 prepare/open 失败
+        fs::write(&agy_db, b"not a sqlite db").expect("corrupt agy db");
+        fs::write(&wb_db, b"not a sqlite db").expect("corrupt wb db");
+        cache.agy_stamp = Default::default();
+        cache.wb_stamp = Default::default();
+
+        let a2 = probe_antigravity(&root, &mut cache, now + 5_000);
+        let w2 = probe_workbuddy(&root, &mut cache, now + 5_000);
+        assert_eq!(a2.state, "attention");
+        assert_eq!(a2.detail, "已完成 · Done A");
+        assert_eq!(w2.state, "attention");
+        assert_eq!(w2.detail, "待确认 · Confirm W");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
