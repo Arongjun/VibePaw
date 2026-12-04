@@ -22,6 +22,23 @@ import {
   buildCursorPackPayloadAsync,
   buildWindowsAniPackPayloadAsync,
 } from "./pack-builder.js";
+import {
+  renderStickerFrame,
+  drawThemedArrow,
+  drawThemedPointingHand,
+  drawThemedIBeam,
+  drawThemedCrosshair,
+  drawThemedProhibition,
+  drawThemedDoubleArrow,
+  drawThemedMoveArrows,
+  drawThemedUpArrow,
+  drawThemedPen,
+  drawThemedSpinRing,
+  drawThemedBadge,
+  drawThemedStar,
+  drawThemedTicks,
+  drawCleanMittenPaw,
+} from "./cursor-kit.js";
 
 const PAL = {
   ink: "#4E2F1D",
@@ -48,365 +65,41 @@ const PAL = {
   personBg: "#DF9287",
 };
 
+const USAGI_CURSOR_THEME = {
+  style: "comic",
+  charm: "star",
+  ink: PAL.ink,
+  white: PAL.white,
+  top: "#FFFBE6",
+  mid: PAL.goldHi,
+  bot: "#F8BA50",
+  accent: PAL.heart,
+  accentHi: PAL.goldHi,
+  coral: PAL.pin,
+  sparkle: PAL.gold,
+  blue: PAL.blue,
+  body: PAL.body,
+  pillow: PAL.pillow,
+};
+
 const INK_W = 3.7;
+
+function drawUsagiMittenPaw(ctx, x, y, rot = 0, scale = 1) {
+  drawCleanMittenPaw(ctx, x, y, rot, {
+    fill: PAL.body,
+    shade: "#F0DFAD",
+    ink: PAL.ink,
+    rx: 5.6 * scale,
+    ry: 4.4 * scale,
+    lineW: 2.8,
+  });
+}
 
 function setInk(ctx, w = INK_W) {
   ctx.strokeStyle = PAL.ink;
   ctx.lineWidth = w;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-}
-
-function drawDiamond(ctx, x, y, r, alpha = 0.92) {
-  if (r <= 0.2 || alpha <= 0.02) return;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = PAL.sparkle;
-  ctx.beginPath();
-  ctx.moveTo(x, y - r * 1.65);
-  ctx.quadraticCurveTo(x + r * 0.14, y - r * 0.14, x + r, y);
-  ctx.quadraticCurveTo(x + r * 0.14, y + r * 0.14, x, y + r * 1.65);
-  ctx.quadraticCurveTo(x - r * 0.14, y + r * 0.14, x - r, y);
-  ctx.quadraticCurveTo(x - r * 0.14, y - r * 0.14, x, y - r * 1.65);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-function drawSparkles(ctx, f) {
-  const p1 = 0.72 + 0.28 * Math.sin((f / 8) * Math.PI * 2);
-  const p2 = 0.72 + 0.28 * Math.cos((f / 8) * Math.PI * 2);
-  drawDiamond(ctx, 114, 21, 3.8 * p1, 0.72 + 0.25 * p1);
-  drawDiamond(ctx, 41, 112, 2.9 * p2, 0.60 + 0.30 * p2);
-}
-
-/* ========================= 17 TOP-LEFT CURSOR ICONS ========================= */
-
-function drawPointerArrow(ctx, x = 7, y = 6, scale = 1.0) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale, scale);
-
-  // Clean sharp classic arrow matching hero poster silhouette
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(27.5, 20.5);
-  ctx.lineTo(15.2, 21.8);
-  ctx.lineTo(21.4, 34.8);
-  ctx.lineTo(14.5, 38.2);
-  ctx.lineTo(8.5, 25.2);
-  ctx.lineTo(0.8, 32.8);
-  ctx.closePath();
-
-  const grad = ctx.createLinearGradient(0, 0, 22, 36);
-  grad.addColorStop(0, PAL.goldHi);
-  grad.addColorStop(1, PAL.gold);
-  ctx.fillStyle = grad;
-  ctx.fill();
-  setInk(ctx, 3.3);
-  ctx.lineJoin = "miter";
-  ctx.miterLimit = 4;
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawDoubleArrow(ctx, cx, cy, angleRad, len = 19) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angleRad);
-
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, -len);
-    ctx.lineTo(7.2, -len + 7.6);
-    ctx.lineTo(2.7, -len + 7.6);
-    ctx.lineTo(2.7, len - 7.6);
-    ctx.lineTo(7.2, len - 7.6);
-    ctx.lineTo(0, len);
-    ctx.lineTo(-7.2, len - 7.6);
-    ctx.lineTo(-2.7, len - 7.6);
-    ctx.lineTo(-2.7, -len + 7.6);
-    ctx.lineTo(-7.2, -len + 7.6);
-    ctx.closePath();
-  };
-
-  trace();
-  ctx.fillStyle = PAL.gold;
-  ctx.fill();
-  setInk(ctx, 2.6);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawCursorIcon(ctx, stateId, f) {
-  switch (stateId) {
-    case "normal":
-    case "handwriting":
-      drawPointerArrow(ctx, 7, 6, 1.0);
-      break;
-
-    case "help": {
-      drawPointerArrow(ctx, 7, 6, 0.96);
-      ctx.save();
-      ctx.translate(35.5, 15);
-      ctx.strokeStyle = PAL.ink;
-      ctx.lineWidth = 5.6;
-      ctx.lineCap = "round";
-      ctx.beginPath();
-      ctx.arc(0, -4.5, 4.5, Math.PI * 1.05, Math.PI * 0.25, false);
-      ctx.quadraticCurveTo(3.2, 0.2, 0.2, 1.7);
-      ctx.lineTo(0.2, 3.3);
-      ctx.stroke();
-
-      ctx.strokeStyle = PAL.heart;
-      ctx.lineWidth = 2.6;
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.ink;
-      ctx.beginPath();
-      ctx.arc(0.2, 8.6, 2.7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = PAL.heart;
-      ctx.beginPath();
-      ctx.arc(0.2, 8.6, 1.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      break;
-    }
-
-    case "working": {
-      drawPointerArrow(ctx, 7, 6, 0.96);
-      const cx = 23, cy = 17, R = 12.0;
-      for (let i = 0; i < 8; i++) {
-        const ang = ((i - f) / 8) * Math.PI * 2 - Math.PI / 2;
-        const step = (i - f + 8) % 8;
-        const alpha = 0.24 + (step / 7) * 0.76;
-        const rad = 1.8 + (step / 7) * 1.25;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = PAL.dotRing;
-        ctx.beginPath();
-        ctx.arc(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-      break;
-    }
-
-    case "busy": {
-      const cx = 24, cy = 24, R = 13.5;
-      for (let i = 0; i < 8; i++) {
-        const ang = ((i + f) / 8) * Math.PI * 2 - Math.PI / 2;
-        const alpha = 0.22 + (i / 7) * 0.78;
-        const rad = 2.0 + (i / 7) * 1.5;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.fillStyle = PAL.dotRing;
-        ctx.beginPath();
-        ctx.arc(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-      break;
-    }
-
-    case "precision": {
-      const cx = 24, cy = 24, gap = 3.5, arm = 17.5, d = 2.4;
-      const drawBars = (color, w) => {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = w;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(cx - d, cy - arm); ctx.lineTo(cx - d, cy - gap);
-        ctx.moveTo(cx + d, cy - arm); ctx.lineTo(cx + d, cy - gap);
-        ctx.moveTo(cx - d, cy + gap); ctx.lineTo(cx - d, cy + arm);
-        ctx.moveTo(cx + d, cy + gap); ctx.lineTo(cx + d, cy + arm);
-        ctx.moveTo(cx - arm, cy - d); ctx.lineTo(cx - gap, cy - d);
-        ctx.moveTo(cx - arm, cy + d); ctx.lineTo(cx - gap, cy + d);
-        ctx.moveTo(cx + gap, cy - d); ctx.lineTo(cx + arm, cy - d);
-        ctx.moveTo(cx + gap, cy + d); ctx.lineTo(cx + arm, cy + d);
-        ctx.stroke();
-      };
-      drawBars("rgba(255,255,255,0.85)", 4.2);
-      drawBars(PAL.ink, 2.0);
-      break;
-    }
-
-    case "text": {
-      const cx = 22, cy = 24, h = 15, sw = 9.0;
-      const drawBeam = (color, w) => {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = w;
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(cx - sw, cy - h - 2.2); ctx.lineTo(cx + sw, cy - h - 2.2);
-        ctx.moveTo(cx - sw, cy - h + 1.2); ctx.lineTo(cx + sw, cy - h + 1.2);
-        ctx.moveTo(cx - sw, cy + h - 1.2); ctx.lineTo(cx + sw, cy + h - 1.2);
-        ctx.moveTo(cx - sw, cy + h + 2.2); ctx.lineTo(cx + sw, cy + h + 2.2);
-        ctx.moveTo(cx - 2.2, cy - h + 1.2); ctx.lineTo(cx - 2.2, cy + h - 1.2);
-        ctx.moveTo(cx + 2.2, cy - h + 1.2); ctx.lineTo(cx + 2.2, cy + h - 1.2);
-        ctx.stroke();
-      };
-      drawBeam("rgba(255,255,255,0.85)", 4.0);
-      drawBeam(PAL.ink, 1.9);
-      break;
-    }
-
-    case "unavailable": {
-      const cx = 22, cy = 22, R = 13.8, r = 9.0;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(cx, cy, R, 0, Math.PI * 2);
-      ctx.fillStyle = PAL.forbid;
-      ctx.fill();
-      setInk(ctx, 2.7);
-      ctx.stroke();
-
-      ctx.save();
-      ctx.globalCompositeOperation = "destination-out";
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      setInk(ctx, 2.3);
-      ctx.stroke();
-
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(Math.PI / 4);
-      ctx.fillStyle = PAL.forbid;
-      ctx.beginPath();
-      ctx.rect(-R + 1.2, -2.6, (R - 1.2) * 2, 5.2);
-      ctx.fill();
-      setInk(ctx, 2.2);
-      ctx.beginPath();
-      ctx.moveTo(-r + 0.5, -2.6); ctx.lineTo(r - 0.5, -2.6);
-      ctx.moveTo(-r + 0.5, 2.6); ctx.lineTo(r - 0.5, 2.6);
-      ctx.stroke();
-      ctx.restore();
-      ctx.restore();
-      break;
-    }
-
-    case "vertical":
-      drawDoubleArrow(ctx, 20, 24, 0, 18.5);
-      break;
-
-    case "horizontal":
-      drawDoubleArrow(ctx, 24, 20, Math.PI / 2, 18.5);
-      break;
-
-    case "diagonal1":
-      drawDoubleArrow(ctx, 24, 24, -Math.PI / 4, 19.5);
-      break;
-
-    case "diagonal2":
-      drawDoubleArrow(ctx, 24, 24, Math.PI / 4, 19.5);
-      break;
-
-    case "move": {
-      ctx.save();
-      ctx.translate(24, 24);
-      const L = 17.5, H = 6.2, S = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(0, -L);
-      ctx.lineTo(H, -L + 6.4); ctx.lineTo(S, -L + 6.4);
-      ctx.lineTo(S, -S);
-      ctx.lineTo(L - 6.4, -S); ctx.lineTo(L - 6.4, -H);
-      ctx.lineTo(L, 0);
-      ctx.lineTo(L - 6.4, H); ctx.lineTo(L - 6.4, S);
-      ctx.lineTo(S, S);
-      ctx.lineTo(S, L - 6.4); ctx.lineTo(H, L - 6.4);
-      ctx.lineTo(0, L);
-      ctx.lineTo(-H, L - 6.4); ctx.lineTo(-S, L - 6.4);
-      ctx.lineTo(-S, S);
-      ctx.lineTo(-L + 6.4, S); ctx.lineTo(-L + 6.4, H);
-      ctx.lineTo(-L, 0);
-      ctx.lineTo(-L + 6.4, -H); ctx.lineTo(-L + 6.4, -S);
-      ctx.lineTo(-S, -S);
-      ctx.lineTo(-S, -L + 6.4); ctx.lineTo(-H, -L + 6.4);
-      ctx.closePath();
-      ctx.fillStyle = PAL.gold;
-      ctx.fill();
-      setInk(ctx, 2.3);
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-
-    case "alternate": {
-      ctx.save();
-      ctx.translate(18, 6);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.lineTo(8.2, 10.0);
-      ctx.lineTo(3.0, 10.0);
-      ctx.lineTo(3.0, 34);
-      ctx.lineTo(-3.0, 34);
-      ctx.lineTo(-3.0, 10.0);
-      ctx.lineTo(-8.2, 10.0);
-      ctx.closePath();
-      ctx.fillStyle = PAL.gold;
-      ctx.fill();
-      setInk(ctx, 2.6);
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-
-    case "link": {
-      drawPointerArrow(ctx, 7, 6, 0.96);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(35.5, 14.5, 5.5, 0, Math.PI * 2);
-      ctx.fillStyle = PAL.heart;
-      ctx.fill();
-      setInk(ctx, 2.4);
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-
-    case "pin": {
-      drawPointerArrow(ctx, 7, 6, 0.96);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(35.5, 14.5, 5.8, 0, Math.PI * 2);
-      ctx.fillStyle = PAL.heart;
-      ctx.fill();
-      setInk(ctx, 2.3);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(35.5, 14.5, 2.1, 0, Math.PI * 2);
-      ctx.fillStyle = PAL.ink;
-      ctx.fill();
-      ctx.restore();
-      break;
-    }
-
-    case "person": {
-      drawPointerArrow(ctx, 7, 6, 0.96);
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(35.5, 14.5, 6.2, 0, Math.PI * 2);
-      ctx.fillStyle = PAL.personBg;
-      ctx.fill();
-      setInk(ctx, 2.2);
-      ctx.stroke();
-      ctx.fillStyle = PAL.ink;
-      ctx.beginPath();
-      ctx.arc(35.5, 12.6, 2.0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(35.5, 18.8, 3.6, Math.PI * 1.12, Math.PI * 1.88, false);
-      ctx.fill();
-      ctx.restore();
-      break;
-    }
-  }
 }
 
 /* ========================= FAITHFUL CHIIKAWA USAGI ANATOMY ========================= */
@@ -960,67 +653,73 @@ function drawUsagi(ctx, opts = {}) {
 /* ========================= ALL 17 STATE ANIMATION CHOREOGRAPHIES ========================= */
 
 function drawStateUsagi(ctx, stateId, f) {
+  const phase = (f / 8) * Math.PI * 2;
+  const wave = Math.sin(phase);
+  const cosWave = Math.cos(phase);
+  const bounce = Math.abs(wave);
+  const tickScale = 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(phase * 2));
+
   switch (stateId) {
-    /* 01 普通选择 Normal: iconic right-ear flop + left-ear lean + wink '<' + joyful arm pop! */
     case "normal": {
-      const cfg = [
-        { cy: 76, earLTilt: -0.04, earLBend: 0,  earRTilt: 0.06, earRBend: 0,  eyeR: "open",  armL: "down", armR: "down", accentR: 0, accentL: 0 },
-        { cy: 75, earLTilt: 0.04,  earLBend: 1,  earRTilt: 0.16, earRBend: 4,  eyeR: "open",  armL: "down", armR: "down", accentR: 0, accentL: 0 },
-        { cy: 74, earLTilt: 0.16,  earLBend: 4,  earRTilt: 0.52, earRBend: 14, eyeR: "open",  armL: "down", armR: "down", accentR: 2, accentL: 0 },
-        { cy: 74, earLTilt: 0.20,  earLBend: 5,  earRTilt: 0.62, earRBend: 16, eyeR: "winkR", armL: "down", armR: "down", accentR: 3, accentL: 0 },
-        { cy: 72, earLTilt: -0.05, earLBend: 0,  earRTilt: 0.08, earRBend: 1,  eyeR: "winkR", armL: "up",   armR: "up",   accentR: 2, accentL: 2 },
-        { cy: 74, earLTilt: 0.18,  earLBend: 4,  earRTilt: 0.60, earRBend: 15, eyeR: "winkR", armL: "down", armR: "down", accentR: 3, accentL: 0 },
-        { cy: 75, earLTilt: 0.12,  earLBend: 3,  earRTilt: 0.42, earRBend: 11, eyeR: "winkR", armL: "down", armR: "down", accentR: 2, accentL: 0 },
-        { cy: 76, earLTilt: 0.04,  earLBend: 1,  earRTilt: 0.15, earRBend: 3,  eyeR: "open",  armL: "down", armR: "down", accentR: 0, accentL: 0 },
-      ][f];
+      const winkNow = f === 3 || f === 5 || f === 6;
+      drawThemedArrow(ctx, USAGI_CURSOR_THEME, 10, 8, 1.0);
       drawUsagi(ctx, {
-        cx: 75,
-        cy: cfg.cy,
-        earLTilt: cfg.earLTilt,
-        earLBend: cfg.earLBend,
-        earRTilt: cfg.earRTilt,
-        earRBend: cfg.earRBend,
+        cx: 72,
+        cy: 73 - bounce * 2.4,
+        sx: 0.84,
+        sy: 0.84,
+        rot: wave * 0.07,
+        earLTilt: -0.08 + wave * 0.16,
+        earLBend: Math.max(-4, wave * 5),
+        earRTilt: 0.12 + Math.max(0, wave) * 0.42,
+        earRBend: Math.max(0, wave * 13),
         eyeL: "open",
-        eyeR: cfg.eyeR,
+        eyeR: winkNow ? "winkR" : "open",
         mouth: "open",
-        armL: cfg.armL,
-        armR: cfg.armR,
-        accentR: cfg.accentR,
-        accentL: cfg.accentL,
+        legPose: f % 2 === 0 ? "trotA" : "trotB",
+        armL: winkNow ? "up" : "wave",
+        armR: winkNow ? "up" : "wave",
+        accentR: 2,
       });
+      drawThemedTicks(ctx, 103, 29 - bounce * 1.6, 0.45 + wave * 0.14, PAL.heart, tickScale);
       break;
     }
 
-    /* 02 帮助选择 Help: curious head tilt left + paw on chin + 'o' mouth */
     case "help": {
-      const rots = [0, -0.04, -0.10, -0.16, -0.22, -0.20, -0.12, -0.04];
-      const chin = f >= 2 && f <= 6;
+      const tilt = wave * 0.06 - 0.14;
+      const badgeBob = -wave * 3.2;
+      drawThemedArrow(ctx, USAGI_CURSOR_THEME, 10, 8, 0.98);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 76 - (chin ? 1 : 0),
-        rot: rots[f],
-        earLTilt: -0.08 + rots[f] * 0.35,
-        earRTilt: 0.04 + rots[f] * 0.35,
+        cx: 71,
+        cy: 74 - bounce * 1.6,
+        sx: 0.84,
+        sy: 0.84,
+        rot: tilt,
+        earLTilt: -0.18 + wave * 0.08,
+        earLBend: -5,
+        earRTilt: 0.12,
+        earRBend: 4,
         brows: "curious",
         eyeL: "open",
         eyeR: "open",
         mouth: "o",
-        armL: chin ? "chin" : "down",
+        armL: "chin",
         armR: "down",
-        accentR: f === 4 || f === 5 ? 2 : 0,
+        faceX: 1.4,
       });
+      drawThemedBadge(ctx, USAGI_CURSOR_THEME, 99, 36, "question", badgeBob, wave * 0.16, 1.0);
       break;
     }
 
-    /* 03 后台工作 Working: energetic keyboard typing */
     case "working": {
-      const bob = f % 2 === 0 ? 0 : -1.8;
       const leftTap = f % 2 === 0;
+      const badgeBob = -wave * 2.0;
+      drawThemedArrow(ctx, USAGI_CURSOR_THEME, 10, 8, 0.98);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 72 + bob,
-        sx: 0.90,
-        sy: 0.90,
+        cx: 73,
+        cy: 71 - (leftTap ? 0 : 1.8),
+        sx: 0.82,
+        sy: 0.82,
         legPose: "hidden",
         armL: "hidden",
         armR: "hidden",
@@ -1030,450 +729,302 @@ function drawStateUsagi(ctx, stateId, f) {
         faceY: -2,
         afterFace: (c) => {
           c.save();
-          c.translate(0, 33);
+          c.translate(0, 32);
           c.beginPath();
-          c.roundRect(-30, -8, 60, 18, 6.5);
+          c.roundRect(-27, -7, 54, 16, 5.5);
           c.fillStyle = PAL.blue;
           c.fill();
-          setInk(c, 3.0);
+          setInk(c, 2.8);
           c.stroke();
 
           c.fillStyle = PAL.creamPaper;
           c.beginPath();
-          c.roundRect(-23.5, -5.2, 47, 8.2, 2.5);
+          c.roundRect(-21, -4.5, 42, 7.2, 2.2);
           c.fill();
-          setInk(c, 2.0);
+          setInk(c, 1.8);
           c.stroke();
 
-          for (let kx = -15.5; kx <= 15.5; kx += 7.75) {
+          for (let kx = -14; kx <= 14; kx += 7) {
             c.beginPath();
-            c.moveTo(kx, -5.2);
-            c.lineTo(kx, 3.0);
+            c.moveTo(kx, -4.5);
+            c.lineTo(kx, 2.7);
             c.stroke();
           }
 
-          const lY = leftTap ? -5.0 : -10.5;
-          const rY = leftTap ? -10.5 : -5.0;
+          const lY = leftTap ? -4.5 : -9.5;
+          const rY = leftTap ? -9.5 : -4.5;
           c.fillStyle = PAL.body;
-          setInk(c, 2.8);
+          setInk(c, 2.6);
           c.beginPath();
-          c.ellipse(-12, lY, 5.4, 4.4, 0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-          c.beginPath();
-          c.ellipse(12, rY, 5.4, 4.4, -0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-
-          if (f === 3 || f === 5 || f === 7) {
-            drawMotionArcs(c, leftTap ? -30 : 30, -6, leftTap ? -1 : 1);
-          }
-          c.restore();
-        },
-      });
-      break;
-    }
-
-    /* 04 忙碌 Busy: frantic running in place with flying sweat drops */
-    case "busy": {
-      const lean = [0.02, 0.05, 0.10, 0.12, 0.08, 0.12, 0.08, 0.04][f];
-      const bob = [0, -2, -1, -3, 0, -3, -1, -2][f];
-      const leg = f % 2 === 0 ? "runA" : "runB";
-      drawUsagi(ctx, {
-        cx: 76,
-        cy: 76 + bob,
-        rot: lean,
-        earLTilt: -0.10,
-        earRTilt: 0.12,
-        armL: f % 2 === 0 ? "up" : "down",
-        armR: f % 2 === 0 ? "down" : "up",
-        legPose: leg,
-        eyeL: "open",
-        eyeR: "open",
-        mouth: "open",
-        sweat: (f === 4 || f === 5) ? 2 : 1,
-        afterFace: (c) => {
-          if (f >= 2 && f <= 6) {
-            setInk(c, 2.1);
-            c.beginPath();
-            c.moveTo(-24, 38); c.lineTo(-19, 41);
-            c.moveTo(20, 41);  c.lineTo(25, 37);
-            c.stroke();
-          }
-        },
-      });
-      break;
-    }
-
-    /* 05 精确选择 Precision: raises magnifying glass over right eye! */
-    case "precision": {
-      const lensFrames = [
-        { show: false },
-        { show: false },
-        { show: true, lx: 28, ly: 12, r: 9.5,  eyeL: "open",  inEye: null,    acc: 2 },
-        { show: true, lx: 19, ly: 4,  r: 11.2, eyeL: "open",  inEye: "open",  acc: 2 },
-        { show: true, lx: 13, ly: 0,  r: 12.5, eyeL: "winkL", inEye: "winkR", acc: 3 },
-        { show: true, lx: 13, ly: 0,  r: 12.5, eyeL: "open",  inEye: "big",   acc: 3 },
-        { show: true, lx: 19, ly: 5,  r: 10.8, eyeL: "open",  inEye: null,    acc: 2 },
-        { show: true, lx: 27, ly: 13, r: 9.2,  eyeL: "open",  inEye: null,    acc: 2 },
-      ][f];
-      drawUsagi(ctx, {
-        cx: 74,
-        cy: 76,
-        eyeL: lensFrames.show ? lensFrames.eyeL : "open",
-        eyeR: lensFrames.show && lensFrames.inEye ? "closed" : "open",
-        mouth: "open",
-        armL: "down",
-        armR: lensFrames.show ? "out" : "down",
-        accentR: lensFrames.show ? lensFrames.acc : 0,
-        afterFace: (c) => {
-          if (!lensFrames.show) return;
-          const { lx, ly, r, inEye } = lensFrames;
-          c.save();
-          setInk(c, 4.0);
-          c.beginPath();
-          c.moveTo(lx + r * 0.50, ly + r * 0.72);
-          c.lineTo(lx + r * 1.00, ly + r * 1.55);
-          c.stroke();
-
-          c.beginPath();
-          c.arc(lx, ly, r, 0, Math.PI * 2);
-          c.fillStyle = "rgba(205, 236, 252, 0.90)";
+          c.ellipse(-10.5, lY, 5.0, 4.0, 0.2, 0, Math.PI * 2);
           c.fill();
-
-          if (inEye) {
-            drawEye(c, lx - 0.6, ly, inEye);
-          }
-
-          c.strokeStyle = "rgba(255,255,255,0.92)";
-          c.lineWidth = 2.1;
-          c.beginPath();
-          c.arc(lx, ly, r * 0.68, Math.PI * 1.15, Math.PI * 1.55);
           c.stroke();
-
           c.beginPath();
-          c.arc(lx, ly, r, 0, Math.PI * 2);
-          setInk(c, 3.0);
+          c.ellipse(10.5, rY, 5.0, 4.0, -0.2, 0, Math.PI * 2);
+          c.fill();
           c.stroke();
           c.restore();
         },
       });
+      drawThemedBadge(ctx, USAGI_CURSOR_THEME, 98, 36, "clock", badgeBob, wave * 0.1, 0.96);
       break;
     }
 
-    /* 06 文本选择 Text: reading sky-blue open book + flipping white page */
-    case "text": {
-      const pageFlip = [0, 0, 0.55, 0.9, 0.25, 0, 0.45, 0.15][f];
-      const nod = [0, 0.6, 0, -0.6, 0, 0.6, 0, 0][f];
+    case "busy": {
+      drawThemedSpinRing(ctx, USAGI_CURSOR_THEME, 64, 64, 43, f);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 75 + nod,
-        eyeL: "down",
-        eyeR: "down",
-        mouth: f === 4 || f === 5 ? "open" : "w",
+        cx: 64 + wave * 1.8,
+        cy: 70 - Math.abs(Math.sin(phase * 2)) * 2.2,
+        sx: 0.64,
+        sy: 0.64,
+        rot: wave * 0.12,
+        earLTilt: -0.4,
+        earLBend: -9,
+        earRTilt: 0.4,
+        earRBend: 9,
+        earLen: 18,
+        legPose: f % 2 === 0 ? "runA" : "runB",
+        armL: "out",
+        armR: "out",
+        eyeL: f % 6 === 5 ? "happy" : "big",
+        eyeR: "big",
+        mouth: "open",
+        sweat: 2,
+        accentL: 2,
+        accentR: 2,
+      });
+      break;
+    }
+
+    case "precision": {
+      drawThemedCrosshair(ctx, USAGI_CURSOR_THEME, 38, 44, 21 + wave * 0.8, 0.9 + bounce * 0.22);
+      drawUsagi(ctx, {
+        cx: 81,
+        cy: 72 - bounce * 1.8,
+        sx: 0.84,
+        sy: 0.84,
+        brows: "curious",
+        eyeL: f === 4 ? "winkL" : "big",
+        eyeR: "big",
+        mouth: "w",
+        armL: "chin",
+        armR: "out",
+        faceX: -1.6,
+        faceY: -0.3,
+      });
+      drawThemedStar(ctx, 102, 28, 4.6 + bounce * 2.2, phase * 0.45, PAL.goldHi, PAL.ink);
+      break;
+    }
+
+    case "text": {
+      const pageFlip = f / 8;
+      drawThemedIBeam(ctx, USAGI_CURSOR_THEME, 30, 60, 42, wave * 0.4, f % 4 < 2 ? 1.0 : 0.0);
+      drawUsagi(ctx, {
+        cx: 75,
+        cy: 73 - bounce * 1.4,
+        sx: 0.8,
+        sy: 0.8,
+        rot: 0.02 + wave * 0.04,
+        earLTilt: -0.06,
+        earRTilt: 0.1,
+        eyeL: f === 4 ? "happy" : "down",
+        eyeR: f === 4 ? "happy" : "down",
+        mouth: f === 4 ? "open" : "w",
         armL: "hidden",
         armR: "hidden",
-        faceY: -3,
+        faceX: -1.0 + wave * 0.8,
         afterFace: (c) => {
           c.save();
-          c.translate(0, 29);
+          c.translate(-1, 29);
           c.beginPath();
           c.moveTo(0, -5);
-          c.lineTo(-22, -10);
-          c.lineTo(-20, 10);
-          c.lineTo(0, 14);
-          c.lineTo(20, 10);
-          c.lineTo(22, -10);
+          c.lineTo(-22, -9);
+          c.lineTo(-23, 10);
+          c.lineTo(0, 13);
+          c.lineTo(23, 10);
+          c.lineTo(22, -9);
           c.closePath();
           c.fillStyle = PAL.blue;
           c.fill();
-          setInk(c, 2.9);
+          setInk(c, 2.6);
           c.stroke();
-
           c.beginPath();
           c.moveTo(0, -5);
-          c.lineTo(0, 14);
+          c.lineTo(0, 13);
           c.stroke();
 
           if (pageFlip > 0.1) {
-            const px = (0.5 - pageFlip) * 28;
+            const px = (0.5 - pageFlip) * 26;
             c.beginPath();
-            c.moveTo(0, 12);
-            c.quadraticCurveTo(px * 0.7, -12 - pageFlip * 6, px, -13 - pageFlip * 4);
+            c.moveTo(0, 11);
+            c.quadraticCurveTo(px * 0.7, -11 - pageFlip * 5, px, -12 - pageFlip * 4);
             c.quadraticCurveTo(px * 0.4, -5, 0, -5);
             c.closePath();
             c.fillStyle = PAL.white;
             c.fill();
-            setInk(c, 2.2);
+            setInk(c, 2.0);
             c.stroke();
           }
 
           c.fillStyle = PAL.body;
-          setInk(c, 2.7);
+          setInk(c, 2.5);
           c.beginPath();
-          c.ellipse(-20, -1, 4.6, 5.0, 0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(-18, -1, 4.4, 4.8, 0.2, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.beginPath();
-          c.ellipse(20, -1, 4.6, 5.0, -0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-
-          if (f === 3 || f === 6) {
-            drawMotionArcs(c, 27, 4, 1);
-          }
+          c.ellipse(18, -1, 4.4, 4.8, -0.2, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.restore();
         },
       });
+      drawThemedStar(ctx, 101, 28, 4.4 + Math.abs(cosWave) * 2.0, phase * 0.35, PAL.goldHi, PAL.ink);
       break;
     }
 
-    /* 07 手写 HandWriting: scribbling in open notebook + proud happy look up */
     case "handwriting": {
+      const drawWobble = Math.sin(phase * 2) * 0.11;
+      const press = Math.abs(Math.sin(phase * 2)) * 1.4;
       const proud = f === 4;
-      const penX = [-9, -2, 6, -4, -17, -8, 1, 8][f];
-      const penY = [27, 29, 27, 29, 20, 28, 27, 29][f];
+      drawThemedPen(ctx, USAGI_CURSOR_THEME, 10, 10, drawWobble, press, phase);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 74 + (proud ? -1.5 : 0),
+        cx: 75,
+        cy: 72 - bounce * 2.0,
+        sx: 0.84,
+        sy: 0.84,
+        rot: -0.05 + wave * 0.05,
         brows: proud ? "happy" : "normal",
-        eyeL: proud ? "happy" : "down",
-        eyeR: proud ? "happy" : "down",
+        eyeL: proud ? "happy" : "big",
+        eyeR: proud ? "happy" : "big",
         mouth: proud ? "open" : "w",
-        armL: "hidden",
-        armR: "down",
-        faceY: proud ? -3 : -1,
-        accentR: proud ? 3 : 0,
-        afterFace: (c) => {
-          c.save();
-          c.translate(0, 34);
-          c.beginPath();
-          c.moveTo(0, -4.5);
-          c.lineTo(-24, -6.5);
-          c.lineTo(-25, 8);
-          c.lineTo(0, 10);
-          c.lineTo(25, 8);
-          c.lineTo(24, -6.5);
-          c.closePath();
-          c.fillStyle = PAL.white;
-          c.fill();
-          setInk(c, 2.7);
-          c.stroke();
-          c.beginPath();
-          c.moveTo(0, -4.5);
-          c.lineTo(0, 10);
-          c.stroke();
-
-          c.strokeStyle = "#B59C8C";
-          c.lineWidth = 1.5;
-          c.beginPath();
-          c.moveTo(-17, -1); c.lineTo(-5, -1);
-          c.moveTo(-17, 3.5); c.lineTo(-7, 3.5);
-          c.moveTo(5, -1); c.lineTo(16, -1);
-          c.stroke();
-          c.restore();
-
-          c.save();
-          c.translate(penX, penY);
-          c.rotate(proud ? -0.75 : -0.45);
-          c.fillStyle = PAL.gold;
-          c.beginPath();
-          c.roundRect(-2.4, -12, 4.8, 16, 1.5);
-          c.fill();
-          setInk(c, 2.1);
-          c.stroke();
-          c.fillStyle = PAL.ink;
-          c.beginPath();
-          c.moveTo(-2.2, 4); c.lineTo(2.2, 4); c.lineTo(0, 9);
-          c.closePath();
-          c.fill();
-          c.fillStyle = PAL.body;
-          c.beginPath();
-          c.ellipse(-2.8, -2, 4.8, 4.5, 0, 0, Math.PI * 2);
-          c.fill();
-          setInk(c, 2.6);
-          c.stroke();
-          c.restore();
-
-          if (f === 2 || f === 7) {
-            drawMotionArcs(c, -29, 26, -1);
-          }
-        },
+        armL: "out",
+        armR: "wave",
+        legPose: f % 2 === 0 ? "trotA" : "trotB",
+        accentR: 2,
+        faceX: -1.5,
+        faceY: -0.4,
       });
+      drawThemedTicks(ctx, 101, 29 - bounce * 1.5, 0.5, PAL.heart, tickScale * 0.88);
       break;
     }
 
-    /* 08 不可用 Unavailable: arms crossed X + vigorous head shake */
     case "unavailable": {
-      const fx = [0, 0, -6.5, -1.5, 1.5, 6.5, 1.5, -5.5][f];
-      const rot = [0, 0, -0.09, -0.02, 0.02, 0.09, 0.02, -0.08][f];
+      const shake = Math.sin(phase * 2) * 2.0;
+      drawThemedProhibition(ctx, USAGI_CURSOR_THEME, 38 + shake, 44, 20, shake * 0.06);
       drawUsagi(ctx, {
-        cx: 76 + fx * 0.45,
-        cy: 76,
-        rot,
-        eyeL: "open",
+        cx: 82 + shake * 0.6,
+        cy: 72,
+        sx: 0.84,
+        sy: 0.84,
+        rot: 0.06 + shake * 0.04,
+        earLTilt: -0.2,
+        earLBend: -5,
+        earRTilt: 0.2,
+        earRBend: 5,
+        brows: "curious",
+        eyeL: f % 2 === 0 ? "winkL" : "open",
         eyeR: "open",
         mouth: "w",
-        faceX: fx * 0.55,
-        armL: "hidden",
-        armR: "hidden",
         armsCrossed: true,
-        shakeL: f === 2 || f === 7,
-        shakeR: f === 5,
-      });
-      break;
-    }
-
-    /* 09 垂直调整 Vertical: joyful vertical jump + squash-and-stretch landing! */
-    case "vertical": {
-      const frames = [
-        { cy: 77, sx: 0.92, sy: 0.92, arm: "down",  eye: "open",  mouth: "w",    acc: 0, dust: false },
-        { cy: 77, sx: 0.94, sy: 0.90, arm: "down",  eye: "open",  mouth: "w",    acc: 0, dust: false },
-        { cy: 69, sx: 0.87, sy: 0.98, arm: "up",    eye: "open",  mouth: "open", acc: 2, dust: false },
-        { cy: 65, sx: 0.86, sy: 1.00, arm: "up",    eye: "happy", mouth: "open", acc: 2, dust: false },
-        { cy: 84, sx: 1.03, sy: 0.78, arm: "front", eye: "happy", mouth: "w",    acc: 0, dust: true  },
-        { cy: 76, sx: 0.92, sy: 0.92, arm: "down",  eye: "open",  mouth: "w",    acc: 0, dust: false },
-        { cy: 67, sx: 0.87, sy: 0.98, arm: "up",    eye: "happy", mouth: "open", acc: 2, dust: false },
-        { cy: 72, sx: 0.90, sy: 0.95, arm: "up",    eye: "open",  mouth: "open", acc: 2, dust: false },
-      ][f];
-      drawUsagi(ctx, {
-        cx: 76,
-        cy: frames.cy,
-        sx: frames.sx,
-        sy: frames.sy,
-        brows: frames.eye === "happy" ? "happy" : "normal",
-        eyeL: frames.eye,
-        eyeR: frames.eye,
-        mouth: frames.mouth,
-        armL: frames.arm,
-        armR: frames.arm,
-        accentR: frames.acc,
-        accentL: frames.acc,
-        afterFace: (c) => {
-          if (!frames.dust) return;
-          setInk(c, 2.2);
-          c.beginPath();
-          c.moveTo(-34, 34); c.lineTo(-34, 41);
-          c.moveTo(-29, 35); c.lineTo(-29, 41);
-          c.moveTo(29, 35);  c.lineTo(29, 41);
-          c.moveTo(34, 34);  c.lineTo(34, 41);
-          c.stroke();
-        },
-      });
-      break;
-    }
-
-    /* 10 水平调整 Horizontal: stretching peach-pink bowtie horizontally */
-    case "horizontal": {
-      const stretch = [0, 0.1, 0.65, 1.0, 1.0, 0.9, 0.55, 0.15][f];
-      const happy = f === 4 || f === 5;
-      drawUsagi(ctx, {
-        cx: 76,
-        cy: 76,
-        sx: 0.92 * (1 + stretch * 0.05),
-        sy: 0.92 * (1 - stretch * 0.025),
-        brows: happy ? "happy" : "normal",
-        eyeL: happy ? "happy" : "open",
-        eyeR: happy ? "happy" : "open",
-        mouth: f >= 2 && f <= 6 ? "open" : "w",
         armL: "hidden",
         armR: "hidden",
-        accentR: stretch > 0.7 ? 2 : 0,
-        accentL: stretch > 0.7 ? 2 : 0,
-        afterFace: (c) => {
-          const bw = 9.5 + stretch * 12.5;
-          c.save();
-          c.translate(0, 26);
-          if (stretch > 0.25) {
-            c.fillStyle = PAL.blush;
-            setInk(c, 2.5);
-            c.beginPath();
-            c.roundRect(-bw - 8, -2.8, (bw + 8) * 2, 5.6, 2.6);
-            c.fill();
-            c.stroke();
-          }
-          c.fillStyle = PAL.heart;
-          setInk(c, 2.6);
-          c.beginPath();
-          c.ellipse(-7.2, 0, 6.6, 5.0, -0.15, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-          c.beginPath();
-          c.ellipse(7.2, 0, 6.6, 5.0, 0.15, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-          c.beginPath();
-          c.arc(0, 0, 3.6, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-
-          c.fillStyle = PAL.body;
-          setInk(c, 2.7);
-          const px = 12 + stretch * 16;
-          c.beginPath();
-          c.ellipse(-px, 0.5, 4.6, 4.3, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-          c.beginPath();
-          c.ellipse(px, 0.5, 4.6, 4.3, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
-          c.restore();
-        },
+        shakeL: f === 2 || f === 5,
+        shakeR: true,
       });
+      drawThemedTicks(ctx, 104, 27, 0.5 + shake * 0.08, PAL.pin, tickScale * 0.88);
       break;
     }
 
-    /* 11 对角调整 1 Diagonal1 (NW-SE): swishing golden star magic wand NW <-> SE */
-    case "diagonal1": {
-      const starX = [-36, -34, -27, -15, 16, 4, -24, -34][f];
-      const starY = [-14, -12, 10, 27, 34, 30, 12, -10][f];
-      const wandAng = [-0.65, -0.58, -1.25, -1.75, -2.25, -1.9, -1.3, -0.78][f];
-      const happy = f === 4;
+    case "vertical": {
+      const pogo = wave;
+      const stretch = 1 + pogo * 0.1;
+      const sx = 0.84 / Math.sqrt(stretch);
+      const sy = 0.84 * stretch;
+      drawThemedDoubleArrow(ctx, USAGI_CURSOR_THEME, 30, 62, Math.PI / 2, 43 + pogo * 2.8);
       drawUsagi(ctx, {
-        cx: 83,
-        cy: 76,
-        sx: 0.90,
-        sy: 0.90,
-        rot: f <= 1 ? -0.05 : f === 4 ? 0.08 : 0,
-        brows: happy ? "happy" : "normal",
-        eyeL: happy ? "happy" : "open",
-        eyeR: happy ? "happy" : "open",
-        mouth: f >= 3 && f <= 5 ? "w" : "open",
-        armL: "front",
-        armR: "down",
-        afterFace: (c) => {
-          c.save();
-          setInk(c, 3.1);
-          c.beginPath();
-          c.moveTo(-12, 23);
-          c.lineTo(starX, starY);
-          c.stroke();
-
-          c.translate(starX, starY);
-          c.rotate(wandAng * 0.4);
-          c.beginPath();
-          for (let i = 0; i < 10; i++) {
-            const rad = i % 2 === 0 ? 8.8 : 4.4;
-            const a = (i * Math.PI) / 5 - Math.PI / 2;
-            if (i === 0) c.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
-            else c.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
-          }
-          c.closePath();
-          c.fillStyle = PAL.goldHi;
-          c.fill();
-          setInk(c, 2.4);
-          c.stroke();
-
-          if (f >= 2 && f <= 6) {
-            drawAccentLines(c, 6, -4, 1, 2);
-          }
-          c.restore();
-        },
+        cx: 75,
+        cy: 74 - pogo * 4.0,
+        sx,
+        sy,
+        earLTilt: -0.1,
+        earLBend: -pogo * 6,
+        earRTilt: 0.1,
+        earRBend: pogo * 8,
+        brows: pogo > 0.2 ? "happy" : "normal",
+        eyeL: pogo > 0.3 ? "happy" : "open",
+        eyeR: pogo > 0.3 ? "happy" : "open",
+        mouth: pogo > 0 ? "open" : "w",
+        armL: "up",
+        armR: "up",
+        legPose: pogo > 0 ? "runA" : "stand",
       });
+      drawThemedTicks(ctx, 99, 27 - pogo * 1.2, 0.48, PAL.heart, tickScale * 0.88);
       break;
     }
 
-    /* 12 对角调整 2 Diagonal2 (NE-SW): hugging fluffy pink pillow diagonally */
+    case "horizontal": {
+      const slideX = wave * 2.5;
+      const barX = 46 + slideX * 0.35;
+      const r = 0.72 + wave * 0.08;
+      drawThemedDoubleArrow(ctx, USAGI_CURSOR_THEME, barX, 62, 0, 30 + cosWave * 1.8);
+      drawUsagi(ctx, {
+        cx: 90 + slideX * 0.4,
+        cy: 62 + wave * 2.8,
+        sx: 0.76,
+        sy: 0.76,
+        rot: r,
+        earLTilt: -0.35,
+        earLBend: 6,
+        earRTilt: 0.28,
+        earRBend: 10,
+        earLen: 22,
+        brows: "happy",
+        eyeL: "big",
+        eyeR: f % 3 === 0 ? "winkR" : "big",
+        mouth: "open",
+        armL: "hidden",
+        armR: "wave",
+        legPose: f % 2 === 0 ? "runA" : "runB",
+        accentR: 2,
+      });
+      drawUsagiMittenPaw(ctx, barX + 18, 62, 0.2, 0.78);
+      drawThemedStar(ctx, 18, 40 - wave * 1.8, 4.0 + bounce * 1.5, phase * 0.4, PAL.goldHi, PAL.ink);
+      break;
+    }
+
+    case "diagonal1": {
+      const d = wave;
+      drawThemedDoubleArrow(ctx, USAGI_CURSOR_THEME, 38, 44, Math.PI / 4, 26 + d * 2.2);
+      drawUsagi(ctx, {
+        cx: 80 - d * 2.0,
+        cy: 72 - d * 2.0,
+        sx: 0.83,
+        sy: 0.83,
+        rot: -0.09 + d * 0.06,
+        earLBend: -5,
+        earRBend: 8,
+        eyeL: f === 4 ? "happy" : "open",
+        eyeR: f === 4 ? "happy" : "open",
+        mouth: "open",
+        armL: "out",
+        armR: "wave",
+        legPose: f % 2 === 0 ? "runA" : "runB",
+      });
+      drawThemedStar(ctx, 99, 27, 4.6 + bounce * 2.2, phase * 0.5, PAL.goldHi, PAL.ink);
+      break;
+    }
+
     case "diagonal2": {
+      const d = wave;
       const lift = [0, 0.08, 0.35, 0.72, 1.0, 0.85, 0.45, 0.12][f];
       const happy = f >= 3 && f <= 5;
+      drawThemedDoubleArrow(ctx, USAGI_CURSOR_THEME, 38, 44, -Math.PI / 4, 26 + d * 2.2);
       drawUsagi(ctx, {
-        cx: 82 - lift * 2,
-        cy: 76 - lift * 3,
-        sx: 0.90,
-        sy: 0.90,
+        cx: 81 - lift * 1.5,
+        cy: 73 - lift * 2.5,
+        sx: 0.8,
+        sy: 0.8,
         rot: lift * 0.14,
         brows: happy ? "happy" : "normal",
         eyeL: happy ? "happy" : "open",
@@ -1481,374 +1032,239 @@ function drawStateUsagi(ctx, stateId, f) {
         mouth: happy ? "open" : "w",
         armL: "hidden",
         armR: "hidden",
-        faceX: 3,
-        faceY: -3,
-        accentR: f === 4 ? 3 : 0,
+        faceX: 2,
+        faceY: -2,
+        accentR: f === 4 ? 2 : 0,
         afterFace: (c) => {
           c.save();
-          c.translate(-21 + lift * 2, 34 - lift * 7);
-          c.rotate(-0.15 - lift * 0.24);
+          c.translate(-17 + lift * 2, 32 - lift * 6);
+          c.rotate(-0.15 - lift * 0.22);
           c.beginPath();
-          c.roundRect(-16, -10, 32, 20, 8.5);
+          c.roundRect(-14, -9, 28, 18, 7.5);
           c.fillStyle = PAL.pillow;
           c.fill();
-          setInk(c, 2.8);
+          setInk(c, 2.5);
           c.stroke();
-          for (const [nx, ny] of [[-14, -8.5], [14, -8.5], [-14, 8.5], [14, 8.5]]) {
-            c.beginPath();
-            c.arc(nx, ny, 2.8, 0, Math.PI * 2);
-            c.fillStyle = PAL.pillow;
-            c.fill();
-            setInk(c, 2.2);
-            c.stroke();
-          }
           c.fillStyle = PAL.body;
-          setInk(c, 2.6);
+          setInk(c, 2.4);
           c.beginPath();
-          c.ellipse(12, -1.5, 4.6, 4.3, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(10, -1.5, 4.2, 4.0, 0, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.beginPath();
-          c.ellipse(10, 6.8, 4.5, 4.1, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(8.5, 6.0, 4.1, 3.8, 0, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.restore();
         },
       });
+      drawThemedStar(ctx, 99, 27, 4.4 + bounce * 2.0, -phase * 0.5, PAL.heart, PAL.ink);
       break;
     }
 
-    /* 13 移动 Move: trotting happily carrying a caramel pudding box! */
     case "move": {
       const bob = [0, -1, -2.5, -1, 0, -2.5, -1.5, -0.5][f];
       const tilt = [0, 0.04, 0.09, 0.06, -0.04, 0.09, 0.06, 0.02][f];
-      const leg = f % 2 === 0 ? "trotA" : "trotB";
+      drawThemedMoveArrows(ctx, USAGI_CURSOR_THEME, 38, 44, 21.5 + wave * 1.8);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 75 + bob,
+        cx: 81,
+        cy: 73 + bob,
+        sx: 0.8,
+        sy: 0.8,
         rot: tilt,
-        legPose: leg,
+        legPose: f % 2 === 0 ? "trotA" : "trotB",
         armL: "hidden",
         armR: "hidden",
         eyeL: "open",
         eyeR: "open",
         mouth: "open",
-        faceY: -3,
+        faceY: -2,
         afterFace: (c) => {
           c.save();
-          c.translate(-1, 27);
+          c.translate(-1, 26);
           c.rotate(tilt * 0.6);
           c.fillStyle = PAL.creamPaper;
           c.beginPath();
-          c.roundRect(-15, -9.5, 30, 19, 3.8);
+          c.roundRect(-14, -8.5, 28, 17, 3.5);
           c.fill();
-          setInk(c, 2.7);
+          setInk(c, 2.5);
           c.stroke();
-
           c.fillStyle = PAL.pudding;
           c.beginPath();
-          c.moveTo(-6.5, 5.5);
-          c.lineTo(-4.8, -3.2);
-          c.lineTo(4.8, -3.2);
-          c.lineTo(6.5, 5.5);
+          c.moveTo(-6.0, 5.0);
+          c.lineTo(-4.4, -3.0);
+          c.lineTo(4.4, -3.0);
+          c.lineTo(6.0, 5.0);
           c.closePath();
           c.fill();
           setInk(c, 1.8);
           c.stroke();
           c.fillStyle = PAL.caramel;
           c.beginPath();
-          c.ellipse(0, -3.2, 5.0, 2.3, 0, 0, Math.PI * 2);
+          c.ellipse(0, -3.0, 4.6, 2.0, 0, 0, Math.PI * 2);
           c.fill();
-
           c.fillStyle = PAL.body;
-          setInk(c, 2.6);
+          setInk(c, 2.4);
           c.beginPath();
-          c.ellipse(-15.5, 0, 4.3, 4.6, 0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(-14, 0, 4.0, 4.2, 0.2, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.beginPath();
-          c.ellipse(15.5, 0, 4.3, 4.6, -0.2, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(14, 0, 4.0, 4.2, -0.2, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.restore();
-
-          if (f === 2 || f === 3 || f === 5 || f === 6) {
-            drawMotionArcs(c, 22, 38, 1);
-          }
         },
       });
+      drawThemedTicks(ctx, 102, 26 + bob * 0.7, 0.45, PAL.pin, tickScale * 0.86);
       break;
     }
 
-    /* 14 候选选择 Alternate: peek-a-boo up & down in an arched wooden window! */
     case "alternate": {
-      const peekY = [110, 108, 90, 86, 108, 90, 85, 92][f];
-      const isUp = peekY < 96;
-      const winCx = 76, winBot = 109, winW = 35, winArchY = 66;
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(winCx - winW, winBot);
-      ctx.lineTo(winCx - winW, winArchY);
-      ctx.arc(winCx, winArchY, winW, Math.PI, 0, false);
-      ctx.lineTo(winCx + winW, winBot);
-      ctx.closePath();
-      ctx.fillStyle = PAL.glass;
-      ctx.fill();
-
-      ctx.strokeStyle = PAL.wood;
-      ctx.lineWidth = 4.2;
-      ctx.beginPath();
-      ctx.moveTo(winCx, winArchY - winW + 2);
-      ctx.lineTo(winCx, winBot);
-      ctx.moveTo(winCx - winW + 2, winArchY + 2);
-      ctx.lineTo(winCx + winW - 2, winArchY + 2);
-      ctx.stroke();
-
-      setInk(ctx, 2.0);
-      ctx.beginPath();
-      ctx.moveTo(winCx - 2.1, winArchY - winW + 3); ctx.lineTo(winCx - 2.1, winBot);
-      ctx.moveTo(winCx + 2.1, winArchY - winW + 3); ctx.lineTo(winCx + 2.1, winBot);
-      ctx.moveTo(winCx - winW + 3, winArchY); ctx.lineTo(winCx + winW - 3, winArchY);
-      ctx.moveTo(winCx - winW + 3, winArchY + 4.2); ctx.lineTo(winCx + winW - 3, winArchY + 4.2);
-      ctx.stroke();
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(winCx - winW + 2, winBot);
-      ctx.lineTo(winCx - winW + 2, winArchY);
-      ctx.arc(winCx, winArchY, winW - 2, Math.PI, 0, false);
-      ctx.lineTo(winCx + winW - 2, winBot);
-      ctx.closePath();
-      ctx.clip();
-
+      const jump = Math.abs(wave);
+      const arrowY = 14 - jump * 2.6;
+      drawThemedUpArrow(ctx, USAGI_CURSOR_THEME, 34, arrowY, 44.5);
       drawUsagi(ctx, {
-        cx: winCx,
-        cy: peekY,
-        sx: 0.86,
-        sy: 0.86,
-        earLen: 27,
-        legPose: "hidden",
-        armL: "hidden",
-        armR: "hidden",
-        eyeL: "open",
-        eyeR: "open",
+        cx: 77,
+        cy: 72 - jump * 3.8,
+        sx: 0.83,
+        sy: 0.83,
+        rot: -0.07,
+        earLTilt: -0.15,
+        earLBend: -8,
+        earRTilt: 0.22,
+        earRBend: 10,
+        brows: "happy",
+        eyeL: "big",
+        eyeR: "happy",
         mouth: "open",
-        faceY: 2,
-        accentR: isUp ? 3 : (f === 4 ? 2 : 0),
+        armL: "wave",
+        armR: "up",
+        legPose: f % 2 === 0 ? "runA" : "runB",
+        accentR: 2,
       });
-      ctx.restore();
-
-      ctx.strokeStyle = PAL.wood;
-      ctx.lineWidth = 6.2;
-      ctx.beginPath();
-      ctx.moveTo(winCx - winW, winBot);
-      ctx.lineTo(winCx - winW, winArchY);
-      ctx.arc(winCx, winArchY, winW, Math.PI, 0, false);
-      ctx.lineTo(winCx + winW, winBot);
-      ctx.stroke();
-
-      setInk(ctx, 2.4);
-      ctx.beginPath();
-      ctx.moveTo(winCx - winW - 3, winBot);
-      ctx.lineTo(winCx - winW - 3, winArchY);
-      ctx.arc(winCx, winArchY, winW + 3, Math.PI, 0, false);
-      ctx.lineTo(winCx + winW + 3, winBot);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(winCx - winW + 3, winBot);
-      ctx.lineTo(winCx - winW + 3, winArchY);
-      ctx.arc(winCx, winArchY, winW - 3, Math.PI, 0, false);
-      ctx.lineTo(winCx + winW - 3, winBot);
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.wood;
-      ctx.beginPath();
-      ctx.roundRect(winCx - winW - 6, winBot - 2, (winW + 6) * 2, 7.5, 2.5);
-      ctx.fill();
-      setInk(ctx, 2.5);
-      ctx.stroke();
-
-      if (isUp) {
-        ctx.fillStyle = PAL.body;
-        setInk(ctx, 2.5);
-        ctx.beginPath();
-        ctx.ellipse(winCx - 15, winBot - 1, 4.8, 3.8, 0, 0, Math.PI * 2);
-        ctx.fill(); ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(winCx + 15, winBot - 1, 4.8, 3.8, 0, 0, Math.PI * 2);
-        ctx.fill(); ctx.stroke();
-      }
-      ctx.restore();
+      drawThemedStar(ctx, 25 + wave * 2.0, 84 + jump * 2.5, 4.4, phase * 0.5, PAL.goldHi, PAL.ink);
+      drawThemedStar(ctx, 43 - wave * 2.0, 85 + jump * 2.0, 4.0, -phase * 0.5, PAL.heart, PAL.ink);
       break;
     }
 
-    /* 15 链接选择 Link: reaching joyfully toward a floating coral-pink heart! */
     case "link": {
-      const heartY = [70, 68, 66, 67, 69, 66, 65, 69][f];
-      const heartS = [0.95, 1.0, 1.08, 1.12, 1.0, 1.15, 1.1, 0.98][f];
-      const shy = f === 4;
-      const reach = f === 2 || f === 3 || f === 5 || f === 6;
-      const happy = f === 4 || f === 5;
+      const clickWave = Math.max(0, Math.sin(phase * 2)) * 1.4;
+      const burst = f === 2 || f === 3 ? 1.0 : 0;
+      drawThemedPointingHand(ctx, USAGI_CURSOR_THEME, 32, 12, clickWave, burst);
       drawUsagi(ctx, {
-        cx: 66,
-        cy: 77 + (reach ? -1.5 : 0),
-        sx: 0.90,
-        sy: 0.90,
-        rot: reach ? 0.05 : 0,
-        brows: happy ? "happy" : "normal",
-        eyeL: happy ? "happy" : "open",
-        eyeR: happy ? "happy" : "open",
-        mouth: f >= 2 && f <= 6 ? "open" : "w",
-        armL: shy ? "front" : "down",
-        armR: shy ? "front" : reach ? "wave" : "down",
-        accentR: f === 4 ? 2 : 0,
+        cx: 75,
+        cy: 73 - bounce * 2.2,
+        sx: 0.85,
+        sy: 0.85,
+        brows: "happy",
+        eyeL: f === 3 || f === 4 ? "winkL" : "big",
+        eyeR: "happy",
+        mouth: "open",
+        armL: "up",
+        armR: "wave",
+        legPose: f % 2 === 0 ? "trotA" : "trotB",
+        accentR: 2,
+        faceX: -1.4,
       });
-
-      ctx.save();
-      ctx.translate(111, heartY);
-      ctx.scale(heartS, heartS);
-      ctx.beginPath();
-      ctx.moveTo(0, 7.8);
-      ctx.bezierCurveTo(-11.5, 1, -11.5, -8.2, -4.6, -8.8);
-      ctx.bezierCurveTo(-1.5, -9.0, 0, -5.8, 0, -4.2);
-      ctx.bezierCurveTo(0, -5.8, 1.5, -9.0, 4.6, -8.8);
-      ctx.bezierCurveTo(11.5, -8.2, 11.5, 1, 0, 7.8);
-      ctx.closePath();
-      ctx.fillStyle = PAL.heart;
-      ctx.fill();
-      setInk(ctx, 2.5);
-      ctx.stroke();
-      ctx.restore();
+      drawThemedTicks(ctx, 100, 29 - bounce * 1.6, 0.42 + wave * 0.12, PAL.heart, tickScale);
       break;
     }
 
-    /* 16 位置选择 Pin: unfolding cream map + coral location pin pops up! */
     case "pin": {
-      const openAmt = [0.2, 0.25, 0.85, 0.95, 1.0, 1.0, 0.85, 0.6][f];
+      const hop = Math.abs(wave);
+      const pinSq = hop < 0.25 ? 0.88 : 1 + hop * 0.08;
+      const pinBob = -hop * 5.2;
+      const openAmt = [0.4, 0.55, 0.85, 0.95, 1.0, 1.0, 0.85, 0.65][f];
       const showPin = f === 4 || f === 5;
-      const pinPop = f === 4 ? 1.0 : f === 5 ? 1.12 : 0;
+      drawThemedArrow(ctx, USAGI_CURSOR_THEME, 10, 8, 0.98);
       drawUsagi(ctx, {
-        cx: 76,
-        cy: 75,
+        cx: 71,
+        cy: 74 - bounce * 1.6,
+        sx: 0.81,
+        sy: 0.81,
         brows: showPin ? "happy" : "normal",
         eyeL: showPin ? "happy" : "open",
         eyeR: showPin ? "happy" : "open",
         mouth: showPin ? "open" : "w",
         armL: "hidden",
         armR: "hidden",
-        faceY: -3,
-        accentR: showPin ? 2 : 0,
+        faceY: -2,
         afterFace: (c) => {
-          const mw = 14 + openAmt * 13;
+          const mw = 13 + openAmt * 10;
           c.save();
           c.translate(0, 29);
           c.beginPath();
-          c.moveTo(-mw, -9.5);
-          c.lineTo(-mw * 0.33, -7.2);
-          c.lineTo(mw * 0.33, -10.0);
-          c.lineTo(mw, -7.2);
-          c.lineTo(mw - 1.5, 10.5);
-          c.lineTo(mw * 0.33, 8.2);
-          c.lineTo(-mw * 0.33, 11.0);
-          c.lineTo(-mw + 1.5, 8.2);
+          c.moveTo(-mw, -8.5);
+          c.lineTo(-mw * 0.33, -6.5);
+          c.lineTo(mw * 0.33, -9.0);
+          c.lineTo(mw, -6.5);
+          c.lineTo(mw - 1.5, 9.5);
+          c.lineTo(mw * 0.33, 7.5);
+          c.lineTo(-mw * 0.33, 10.0);
+          c.lineTo(-mw + 1.5, 7.5);
           c.closePath();
           c.fillStyle = PAL.creamPaper;
           c.fill();
-          setInk(c, 2.6);
+          setInk(c, 2.4);
           c.stroke();
-
-          c.strokeStyle = "#CDBBA8";
-          c.lineWidth = 1.6;
-          c.beginPath();
-          c.moveTo(-mw * 0.33, -7.2); c.lineTo(-mw * 0.33, 10.5);
-          c.moveTo(mw * 0.33, -9.5);  c.lineTo(mw * 0.33, 8.2);
-          c.stroke();
-
-          if (openAmt > 0.5) {
-            c.save();
-            c.strokeStyle = "#9C8470";
-            c.lineWidth = 1.7;
-            c.setLineDash([3, 3]);
-            c.beginPath();
-            c.moveTo(-mw * 0.65, 3);
-            c.quadraticCurveTo(0, -3.5, mw * 0.6, 2);
-            c.stroke();
-            c.restore();
-          }
-
-          if (showPin) {
-            c.save();
-            c.translate(2, -1 - (pinPop - 1) * 8);
-            c.scale(pinPop, pinPop);
-            c.beginPath();
-            c.moveTo(0, 6.5);
-            c.bezierCurveTo(-5.8, 1, -6.5, -5.8, 0, -6.8);
-            c.bezierCurveTo(6.5, -5.8, 5.8, 1, 0, 6.5);
-            c.closePath();
-            c.fillStyle = PAL.pin;
-            c.fill();
-            setInk(c, 2.2);
-            c.stroke();
-            c.fillStyle = PAL.white;
-            c.beginPath();
-            c.arc(0, -2, 1.9, 0, Math.PI * 2);
-            c.fill();
-            c.restore();
-          }
 
           c.fillStyle = PAL.body;
-          setInk(c, 2.6);
+          setInk(c, 2.4);
           c.beginPath();
-          c.ellipse(-mw - 0.5, 0, 4.3, 4.6, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(-mw - 0.5, 0, 4.0, 4.2, 0, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.beginPath();
-          c.ellipse(mw + 0.5, 0, 4.3, 4.6, 0, 0, Math.PI * 2);
-          c.fill(); c.stroke();
+          c.ellipse(mw + 0.5, 0, 4.0, 4.2, 0, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
           c.restore();
         },
       });
+      drawThemedBadge(ctx, USAGI_CURSOR_THEME, 98, 40, "pin", pinBob, wave * 0.14, pinSq);
       break;
     }
 
-    /* 17 人员选择 Person: cheerful wave + polite bow! */
-    case "person": {
-      const frames = [
-        { cy: 76, sy: 0.92, eye: "open",   mouth: "w",    armR: "down", earTilt: 0.05, faceY: 0, acc: 0 },
-        { cy: 76, sy: 0.92, eye: "open",   mouth: "w",    armR: "down", earTilt: 0.05, faceY: 0, acc: 0 },
-        { cy: 75, sy: 0.94, eye: "open",   mouth: "open", armR: "wave", earTilt: 0.09, faceY: 0, acc: 3 },
-        { cy: 74, sy: 0.95, eye: "happy",  mouth: "open", armR: "wave", earTilt: 0.12, faceY: 0, acc: 3 },
-        { cy: 82, sy: 0.84, eye: "closed", mouth: "w",    armR: "down", earTilt: 0.22, faceY: 7, acc: 0 },
-        { cy: 80, sy: 0.88, eye: "closed", mouth: "w",    armR: "down", earTilt: 0.14, faceY: 4, acc: 0 },
-        { cy: 74, sy: 0.95, eye: "happy",  mouth: "open", armR: "wave", earTilt: 0.10, faceY: 0, acc: 3 },
-        { cy: 75, sy: 0.93, eye: "open",   mouth: "open", armR: "wave", earTilt: 0.07, faceY: 0, acc: 2 },
-      ][f];
+    case "person":
+    default: {
+      const u = f / 8;
+      const bow = f >= 4 && f <= 6 ? 0.15 : wave * 0.04;
+      const heartY = 58 - u * 10;
+      const heartR = 2.0 + Math.sin(u * Math.PI) * 3.4;
+      drawThemedArrow(ctx, USAGI_CURSOR_THEME, 10, 8, 0.98);
       drawUsagi(ctx, {
-        cx: 74,
-        cy: frames.cy,
-        sx: 0.92,
-        sy: frames.sy,
-        earLTilt: -frames.earTilt,
-        earRTilt: frames.earTilt,
-        brows: frames.eye === "happy" ? "happy" : "normal",
-        eyeL: frames.eye,
-        eyeR: frames.eye,
-        mouth: frames.mouth,
-        armL: "down",
-        armR: frames.armR,
-        faceY: frames.faceY,
-        accentR: frames.acc,
+        cx: 71,
+        cy: 73 - bounce * 2.2,
+        sx: 0.84,
+        sy: 0.84,
+        rot: bow,
+        earLTilt: -0.06,
+        earRTilt: 0.14,
+        earRBend: 6,
+        brows: "happy",
+        eyeL: "happy",
+        eyeR: "happy",
+        mouth: "open",
+        armL: "wave",
+        armR: "wave",
+        legPose: f % 2 === 0 ? "trotA" : "trotB",
+        accentR: 2,
       });
+      drawThemedBadge(ctx, USAGI_CURSOR_THEME, 97, 36, "person", wave * 2.2, wave * 0.09, 0.98);
+      if (heartR > 0.3) {
+        drawThemedStar(ctx, 109 + wave * 1.6, heartY, heartR, phase * 0.5, PAL.heart, PAL.ink);
+      }
       break;
     }
-
-    default:
-      drawUsagi(ctx, { cx: 76, cy: 76 });
-      break;
   }
 }
 
 /* ========================= PUBLIC RENDERING & EXPORT API ========================= */
 
 /**
- * Draws a single frame of a given Usagi cursor state onto any 2D canvas context.
+ * Draws a single frame of a given Usagi cursor state onto any 2D canvas context
+ * with unified outer white vinyl sticker rim via cursor-kit.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex  0..7
@@ -1856,15 +1272,7 @@ function drawStateUsagi(ctx, stateId, f) {
  */
 export function drawUsagiCursorFrame(ctx, stateId, frameIndex, sizePx = 128) {
   const f = ((frameIndex % 8) + 8) % 8;
-  ctx.save();
-  ctx.clearRect(0, 0, sizePx, sizePx);
-  const scale = sizePx / 128;
-  ctx.scale(scale, scale);
-
-  drawSparkles(ctx, f);
-  drawStateUsagi(ctx, stateId, f);
-  drawCursorIcon(ctx, stateId, f);
-  ctx.restore();
+  renderStickerFrame(ctx, sizePx, (sCtx) => drawStateUsagi(sCtx, stateId, f), PAL.white);
 }
 
 export function drawCursorFrame(ctx, stateId, frameIndex, sizePx = 128) {

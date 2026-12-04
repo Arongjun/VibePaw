@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import {
+  renderStickerFrame,
+  drawThemedArrow,
+  drawThemedPointingHand,
+  drawThemedIBeam,
+  drawThemedCrosshair,
+  drawThemedProhibition,
+  drawThemedDoubleArrow,
+  drawThemedMoveArrows,
+  drawThemedUpArrow,
+  drawThemedPen,
+  drawThemedSpinRing,
+  drawThemedBadge,
+  drawThemedTicks,
+  drawCleanMittenPaw,
+} from "./cursor-kit.js";
+
 /**
  * Faithful 2D sticker-style vector animation renderer for the Rilakkuma (轻松熊) 17-state
  * animated cursor pack (焦糖蜂蜜棕 × 明黄内耳 × 奶油吻部肚皮 × 蜂蜜咖啡馆故事场景).
@@ -43,7 +60,32 @@ const PAL = {
   dangoGreen: "#A7DCA0",
 };
 
+const RILAKKUMA_CURSOR_THEME = {
+  style: "honey",
+  charm: "honey",
+  ink: PAL.ink,
+  white: PAL.white,
+  top: "#FFF7D4",
+  mid: PAL.honeyTop,
+  bot: PAL.honeyBot,
+  accent: PAL.honeyDeep,
+  accentHi: PAL.earYellow,
+  coral: PAL.berry,
+  sparkle: PAL.chickYellow,
+};
+
 const INK_W = 3.0;
+
+function drawBearMittenPaw(ctx, x, y, rot = 0, scale = 1) {
+  drawCleanMittenPaw(ctx, x, y, rot, {
+    fill: PAL.fur,
+    shade: PAL.furShade,
+    ink: PAL.ink,
+    rx: 5.8 * scale,
+    ry: 4.5 * scale,
+    lineW: 2.5,
+  });
+}
 
 function setInk(ctx, w = INK_W) {
   ctx.strokeStyle = PAL.ink;
@@ -94,470 +136,6 @@ function drawMiniStar(ctx, x, y, r, rot = 0, fill = PAL.earYellow) {
   setInk(ctx, 2.2);
   ctx.stroke();
   ctx.restore();
-}
-
-function drawDiamond(ctx, x, y, r, alpha = 0.9, fill = PAL.earYellow) {
-  if (r <= 0.2 || alpha <= 0.02) return;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.moveTo(x, y - r * 1.45);
-  ctx.quadraticCurveTo(x + r * 0.16, y - r * 0.16, x + r, y);
-  ctx.quadraticCurveTo(x + r * 0.16, y + r * 0.16, x, y + r * 1.45);
-  ctx.quadraticCurveTo(x - r * 0.16, y + r * 0.16, x - r, y);
-  ctx.quadraticCurveTo(x - r * 0.16, y - r * 0.16, x, y - r * 1.45);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}
-
-/* ========================= 17 TOP-LEFT HONEY-GOLD POINTER ICONS ========================= */
-
-function drawHoneyArrow(ctx, x = 7, y = 6) {
-  ctx.save();
-  ctx.translate(x, y);
-
-  const traceArrow = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(27.0, 19.8);
-    ctx.lineTo(14.8, 21.2);
-    ctx.lineTo(20.6, 33.8);
-    ctx.lineTo(14.0, 37.0);
-    ctx.lineTo(8.2, 24.4);
-    ctx.lineTo(0.8, 32.0);
-    ctx.closePath();
-  };
-
-  ctx.strokeStyle = PAL.white;
-  ctx.lineWidth = 6.0;
-  ctx.lineJoin = "miter";
-  ctx.miterLimit = 4;
-  traceArrow();
-  ctx.stroke();
-
-  const grad = ctx.createLinearGradient(0, 0, 22, 36);
-  grad.addColorStop(0, PAL.honeyTop);
-  grad.addColorStop(1, PAL.honeyBot);
-  ctx.fillStyle = grad;
-  traceArrow();
-  ctx.fill();
-
-  setInk(ctx, 3.0);
-  ctx.lineJoin = "miter";
-  ctx.miterLimit = 4;
-  traceArrow();
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(4.0, 5.6);
-  ctx.lineTo(18.2, 16.0);
-  ctx.strokeStyle = PAL.white;
-  ctx.lineWidth = 1.6;
-  ctx.lineCap = "round";
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawHoneySpinner(ctx, cx, cy, r, f) {
-  ctx.save();
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
-    const dist = (i - f + 8) % 8;
-    const alpha = Math.max(0.20, 1 - dist * 0.12);
-    const dotR = dist === 0 ? 3.2 : dist < 3 ? 2.5 : 1.9;
-    const px = cx + Math.cos(a) * r;
-    const py = cy + Math.sin(a) * r;
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = PAL.white;
-    ctx.beginPath();
-    ctx.arc(px, py, dotR + 1.1, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = dist <= 1 ? PAL.honeyDeep : PAL.honeyBot;
-    ctx.beginPath();
-    ctx.arc(px, py, dotR, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function drawDoubleArrowIcon(ctx, cx, cy, angle, len = 17) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-
-  const traceShape = () => {
-    const h = len;
-    const w = 3.0;
-    const head = 7.4;
-    const wing = 7.2;
-    ctx.beginPath();
-    ctx.moveTo(0, -h);
-    ctx.lineTo(-wing, -h + head);
-    ctx.lineTo(-w, -h + head);
-    ctx.lineTo(-w, h - head);
-    ctx.lineTo(-wing, h - head);
-    ctx.lineTo(0, h);
-    ctx.lineTo(wing, h - head);
-    ctx.lineTo(w, h - head);
-    ctx.lineTo(w, -h + head);
-    ctx.lineTo(wing, -h + head);
-    ctx.closePath();
-  };
-
-  ctx.strokeStyle = PAL.white;
-  ctx.lineWidth = 5.4;
-  ctx.lineJoin = "miter";
-  ctx.miterLimit = 4;
-  traceShape();
-  ctx.stroke();
-
-  const grad = ctx.createLinearGradient(0, -len, 0, len);
-  grad.addColorStop(0, PAL.honeyTop);
-  grad.addColorStop(1, PAL.honeyBot);
-  ctx.fillStyle = grad;
-  traceShape();
-  ctx.fill();
-
-  setInk(ctx, 2.5);
-  ctx.lineJoin = "miter";
-  ctx.miterLimit = 4;
-  traceShape();
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawHoneyHand(ctx, x = 8, y = 6) {
-  ctx.save();
-  ctx.translate(x, y);
-
-  const traceHand = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, 2);
-    ctx.quadraticCurveTo(0, -1, 3.2, -1);
-    ctx.quadraticCurveTo(6.4, -1, 6.4, 2);
-    ctx.lineTo(6.4, 12);
-    ctx.quadraticCurveTo(10.5, 10.4, 11.4, 13.8);
-    ctx.quadraticCurveTo(15.2, 12.2, 16.2, 15.6);
-    ctx.quadraticCurveTo(20.0, 14.4, 20.5, 18.2);
-    ctx.lineTo(19.6, 26.8);
-    ctx.quadraticCurveTo(17.8, 31.8, 10.6, 31.8);
-    ctx.quadraticCurveTo(4.0, 31.8, 1.0, 25.5);
-    ctx.lineTo(-4.8, 18.8);
-    ctx.quadraticCurveTo(-7.2, 15.8, -4.6, 13.8);
-    ctx.quadraticCurveTo(-2.4, 12.2, 0, 15.0);
-    ctx.closePath();
-  };
-
-  ctx.strokeStyle = PAL.white;
-  ctx.lineWidth = 5.6;
-  ctx.lineJoin = "round";
-  traceHand();
-  ctx.stroke();
-
-  ctx.fillStyle = PAL.honeySoft;
-  traceHand();
-  ctx.fill();
-
-  setInk(ctx, 2.6);
-  traceHand();
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawCursorIcon(ctx, stateId, f) {
-  switch (stateId) {
-    case "normal":
-      drawHoneyArrow(ctx, 7, 6);
-      break;
-
-    case "help": {
-      drawHoneyArrow(ctx, 7, 6);
-      const bob = Math.sin((f / 8) * Math.PI * 2) * 1.4;
-      ctx.save();
-      ctx.font = "900 22px -apple-system, BlinkMacSystemFont, sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 5.2;
-      ctx.strokeText("?", 39, 19 + bob);
-      ctx.strokeStyle = PAL.ink;
-      ctx.lineWidth = 3.2;
-      ctx.strokeText("?", 39, 19 + bob);
-      ctx.fillStyle = PAL.honeyBot;
-      ctx.fillText("?", 39, 19 + bob);
-      ctx.restore();
-      break;
-    }
-
-    case "working":
-      drawHoneyArrow(ctx, 7, 6);
-      drawHoneySpinner(ctx, 41, 21, 8.2, f);
-      break;
-
-    case "busy":
-      drawHoneySpinner(ctx, 24, 24, 12.5, f);
-      break;
-
-    case "precision": {
-      const cx = 24;
-      const cy = 24;
-      const traceCross = () => {
-        const w = 3.2;
-        const arm = 16;
-        ctx.beginPath();
-        ctx.moveTo(cx - w, cy - arm);
-        ctx.lineTo(cx + w, cy - arm);
-        ctx.lineTo(cx + w, cy - w);
-        ctx.lineTo(cx + arm, cy - w);
-        ctx.lineTo(cx + arm, cy + w);
-        ctx.lineTo(cx + w, cy + w);
-        ctx.lineTo(cx + w, cy + arm);
-        ctx.lineTo(cx - w, cy + arm);
-        ctx.lineTo(cx - w, cy + w);
-        ctx.lineTo(cx - arm, cy + w);
-        ctx.lineTo(cx - arm, cy - w);
-        ctx.lineTo(cx - w, cy - w);
-        ctx.closePath();
-      };
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 5.4;
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceCross();
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.honeyTop;
-      traceCross();
-      ctx.fill();
-
-      setInk(ctx, 2.5);
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceCross();
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.honeyDeep;
-      ctx.beginPath();
-      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    }
-
-    case "text": {
-      const cx = 22;
-      const cy = 24;
-      const traceIBeam = () => {
-        ctx.beginPath();
-        ctx.moveTo(cx - 9, cy - 15);
-        ctx.lineTo(cx + 9, cy - 15);
-        ctx.lineTo(cx + 9, cy - 10.5);
-        ctx.lineTo(cx + 2.6, cy - 10.5);
-        ctx.lineTo(cx + 2.6, cy + 10.5);
-        ctx.lineTo(cx + 9, cy + 10.5);
-        ctx.lineTo(cx + 9, cy + 15);
-        ctx.lineTo(cx - 9, cy + 15);
-        ctx.lineTo(cx - 9, cy + 10.5);
-        ctx.lineTo(cx - 2.6, cy + 10.5);
-        ctx.lineTo(cx - 2.6, cy - 10.5);
-        ctx.lineTo(cx - 9, cy - 10.5);
-        ctx.closePath();
-      };
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 5.4;
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceIBeam();
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.honeySoft;
-      traceIBeam();
-      ctx.fill();
-      setInk(ctx, 2.5);
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceIBeam();
-      ctx.stroke();
-      break;
-    }
-
-    case "handwriting": {
-      ctx.save();
-      ctx.translate(8, 6);
-      const traceNib = () => {
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(18, 6);
-        ctx.lineTo(24, 21);
-        ctx.lineTo(19, 26);
-        ctx.lineTo(6, 18);
-        ctx.closePath();
-      };
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 5.5;
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceNib();
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.honeyTop;
-      traceNib();
-      ctx.fill();
-      setInk(ctx, 2.6);
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceNib();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(2, 2);
-      ctx.lineTo(11.5, 11.5);
-      setInk(ctx, 2.1);
-      ctx.stroke();
-      ctx.fillStyle = PAL.honeyDeep;
-      ctx.beginPath();
-      ctx.arc(12.2, 12.2, 2.3, 0, Math.PI * 2);
-      ctx.fill();
-
-      drawMiniHeart(ctx, 27, 13, 3.4, 0.9, PAL.berry);
-      ctx.restore();
-      break;
-    }
-
-    case "unavailable": {
-      const cx = 22;
-      const cy = 22;
-      const r = 13.5;
-      ctx.save();
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 10.2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      setInk(ctx, 7.6);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.strokeStyle = PAL.honeyBot;
-      ctx.lineWidth = 3.8;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(cx - 8.5, cy - 8.5);
-      ctx.lineTo(cx + 8.5, cy + 8.5);
-      setInk(ctx, 6.8);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(cx - 8.5, cy - 8.5);
-      ctx.lineTo(cx + 8.5, cy + 8.5);
-      ctx.strokeStyle = PAL.honeyBot;
-      ctx.lineWidth = 3.2;
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-
-    case "vertical":
-      drawDoubleArrowIcon(ctx, 20, 24, 0, 17);
-      break;
-
-    case "horizontal":
-      drawDoubleArrowIcon(ctx, 24, 20, Math.PI / 2, 17);
-      break;
-
-    case "diagonal1":
-      drawDoubleArrowIcon(ctx, 24, 24, -Math.PI / 4, 17);
-      break;
-
-    case "diagonal2":
-      drawDoubleArrowIcon(ctx, 24, 24, Math.PI / 4, 17);
-      break;
-
-    case "move":
-      drawDoubleArrowIcon(ctx, 24, 24, 0, 16);
-      drawDoubleArrowIcon(ctx, 24, 24, Math.PI / 2, 16);
-      ctx.fillStyle = PAL.honeyDeep;
-      ctx.beginPath();
-      ctx.arc(24, 24, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-
-    case "alternate": {
-      ctx.save();
-      ctx.translate(18, 6);
-      const traceUp = () => {
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(10.5, 13.5);
-        ctx.lineTo(4.0, 13.5);
-        ctx.lineTo(4.0, 28);
-        ctx.lineTo(-4.0, 28);
-        ctx.lineTo(-4.0, 13.5);
-        ctx.lineTo(-10.5, 13.5);
-        ctx.closePath();
-      };
-      ctx.strokeStyle = PAL.white;
-      ctx.lineWidth = 5.4;
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceUp();
-      ctx.stroke();
-      ctx.fillStyle = PAL.honeyTop;
-      traceUp();
-      ctx.fill();
-      setInk(ctx, 2.5);
-      ctx.lineJoin = "miter";
-      ctx.miterLimit = 4;
-      traceUp();
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-
-    case "link":
-      drawHoneyHand(ctx, 10, 6);
-      break;
-
-    case "pin": {
-      drawHoneyHand(ctx, 10, 6);
-      ctx.save();
-      ctx.translate(32, 15);
-      ctx.beginPath();
-      ctx.arc(0, -2, 6.2, Math.PI * 0.85, Math.PI * 2.15);
-      ctx.lineTo(0, 7.2);
-      ctx.closePath();
-      ctx.fillStyle = PAL.white;
-      ctx.fill();
-      setInk(ctx, 2.1);
-      ctx.stroke();
-      drawMiniHeart(ctx, 0, -2.0, 3.0, 0.95, PAL.honeyDeep);
-      ctx.restore();
-      break;
-    }
-
-    case "person": {
-      drawHoneyHand(ctx, 10, 6);
-      ctx.save();
-      ctx.translate(32, 16);
-      ctx.fillStyle = PAL.honeyTop;
-      setInk(ctx, 2.1);
-      ctx.beginPath();
-      ctx.arc(0, -4.5, 3.8, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(0, 5.2, 6.0, Math.PI, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-      break;
-    }
-  }
 }
 
 /* ========================= RILAKKUMA PROPS & CHARACTER HELPERS ========================= */
@@ -1055,672 +633,448 @@ function drawStateRilakkuma(ctx, stateId, f) {
   const phase = (f / 8) * Math.PI * 2;
   const wave = Math.sin(phase);
   const cosWave = Math.cos(phase);
+  const bounce = Math.abs(wave);
+  const tickScale = 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(phase * 2));
 
   switch (stateId) {
-    /* 01 普通选择 Normal: Calm wave with gentle blink/wink */
     case "normal": {
       const winkNow = f === 3 || f === 4;
       const blinkNow = f === 6;
+      drawThemedArrow(ctx, RILAKKUMA_CURSOR_THEME, 10, 8, 1.0);
       drawRilakkuma(ctx, {
-        cx: 76,
-        cy: 67 + Math.abs(wave) * -1.2,
-        sx: 1.00,
-        sy: 1.00,
+        cx: 70,
+        cy: 69 - bounce * 1.8,
+        sx: 0.88,
+        sy: 0.88,
         headRot: wave * 0.035,
         eyeL: blinkNow ? "closed" : "open",
         eyeR: blinkNow ? "closed" : winkNow ? "happy" : "open",
         armL: "wave",
         armR: "down",
-        accentR: winkNow ? 3.4 : 0,
+        legPose: "sit",
+        accentR: winkNow ? 3.2 : 0,
       });
+      drawKiiroitori(ctx, 99, 93 - bounce * 1.6, 0.74, wave * 0.08);
+      drawThemedTicks(ctx, 100, 28 - bounce * 1.5, 0.45 + wave * 0.14, PAL.honeyDeep, tickScale * 0.9);
       break;
     }
 
-    /* 02 帮助选择 Help: Curious tilt with little Kiiroitori chick helper */
     case "help": {
-      const bob = Math.sin(phase * 2) * 1.4;
+      const badgeBob = -wave * 3.0;
+      drawThemedArrow(ctx, RILAKKUMA_CURSOR_THEME, 10, 8, 0.98);
       drawRilakkuma(ctx, {
-        cx: 74,
-        cy: 67,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: -0.05 + wave * 0.03,
+        cx: 69,
+        cy: 69 - bounce * 1.5,
+        sx: 0.87,
+        sy: 0.87,
+        headRot: -0.06 + wave * 0.04,
         armL: "reachFront",
         armR: "down",
-        frontProp: (c) => {
-          drawKiiroitori(c, 24, 30 - bob * 1.1, 0.78, wave * 0.08);
-        },
+        legPose: "sit",
+        faceX: 1.4,
+        faceY: -0.4,
       });
+      drawKiiroitori(ctx, 99, 71 + badgeBob * 0.4, 0.7, -0.08 + wave * 0.08);
+      drawThemedBadge(ctx, RILAKKUMA_CURSOR_THEME, 98, 36, "question", badgeBob, wave * 0.12, 1.0);
       break;
     }
 
-    /* 03 后台工作 Working: Stirring golden honey pot with wooden dipper */
     case "working": {
-      const stir = wave * 3.0;
+      const stir = wave * 2.8;
+      const badgeBob = -wave * 2.0;
+      drawThemedArrow(ctx, RILAKKUMA_CURSOR_THEME, 10, 8, 0.98);
       drawRilakkuma(ctx, {
-        cx: 75,
-        cy: 68,
-        sx: 0.90,
-        sy: 0.90,
+        cx: 73,
+        cy: 70 - bounce * 1.4,
+        sx: 0.86,
+        sy: 0.86,
         headRot: -0.04 + wave * 0.03,
         eyeL: f === 4 ? "happy" : "open",
         eyeR: f === 4 ? "happy" : "open",
         armL: "reachFront",
         armR: "down",
+        legPose: "sit",
+        faceX: 1.0,
         frontProp: (c) => {
-          drawHoneyPot(c, -18, 34, 0.88, 0);
-          // Wooden honey dipper stirring inside pot
+          drawHoneyPot(c, -18, 35, 0.84, 0);
           c.save();
-          c.translate(-16 + stir * 0.4, 21);
-          c.rotate(-0.35 + wave * 0.10);
-          setInk(c, 2.2);
+          c.translate(-16 + stir * 0.35, 22);
+          c.rotate(-0.32 + wave * 0.1);
+          setInk(c, 2.1);
           c.fillStyle = PAL.wood;
           c.beginPath();
-          c.roundRect(-1.8, -10, 3.6, 18, 1.8);
+          c.roundRect(-1.8, -9, 3.6, 16, 1.8);
           c.fill();
           c.stroke();
           c.fillStyle = PAL.earYellow;
           c.beginPath();
-          c.ellipse(0, 7, 4.2, 3.2, 0, 0, Math.PI * 2);
+          c.ellipse(0, 6.5, 4.0, 3.0, 0, 0, Math.PI * 2);
           c.fill();
           c.stroke();
           c.restore();
         },
       });
+      drawThemedBadge(ctx, RILAKKUMA_CURSOR_THEME, 98, 34, "clock", badgeBob, wave * 0.08, 0.96);
       break;
     }
 
-    /* 04 忙碌 Busy: Lounging cozily on sunny yellow cushion with Kiiroitori */
     case "busy": {
-      const sway = wave * 0.04;
+      drawThemedSpinRing(ctx, RILAKKUMA_CURSOR_THEME, 64, 64, 43, f);
       drawRilakkuma(ctx, {
-        cx: 74,
-        cy: 67 + cosWave * 1.0,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: sway,
-        eyeL: f % 6 === 5 ? "closed" : "happy",
-        eyeR: f % 6 === 5 ? "closed" : "happy",
-        armL: "hug",
-        armR: "hug",
-        legPose: "sit",
-        beforeBody: (c) => {
-          c.save();
-          c.fillStyle = PAL.cushion;
-          setInk(c, 2.6);
-          c.beginPath();
-          c.ellipse(2, 41, 28, 10, 0, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.cushionShade;
-          c.beginPath();
-          c.ellipse(0, 42, 20, 4.5, 0, 0, Math.PI * 2);
-          c.fill();
-          c.restore();
-        },
-        frontProp: (c) => {
-          drawKiiroitori(c, 22, 31, 0.74, 0.08 - sway * 0.5);
-          // Cozy floating 'z'
-          c.save();
-          c.fillStyle = PAL.honeyDeep;
-          c.font = "800 10px -apple-system, BlinkMacSystemFont, sans-serif";
-          c.textAlign = "center";
-          c.globalAlpha = 0.72 + 0.25 * wave;
-          c.fillText("z", 27, -14 - Math.abs(wave) * 2.5);
-          c.font = "800 7.5px -apple-system, BlinkMacSystemFont, sans-serif";
-          c.fillText("z", 33, -20 - Math.abs(wave) * 2.5);
-          c.restore();
-        },
-      });
-      break;
-    }
-
-    /* 05 精确选择 Precision: Inspecting a ripe strawberry with magnifying glass */
-    case "precision": {
-      const inspectTilt = -0.06 + wave * 0.04;
-      drawRilakkuma(ctx, {
-        cx: 72,
-        cy: 67,
-        sx: 0.90,
-        sy: 0.90,
-        headRot: inspectTilt,
-        armL: "reachFront",
-        armR: "down",
-        frontProp: (c) => {
-          // Strawberry on right
-          c.save();
-          c.translate(25, 34 + wave * 1.0);
-          setInk(c, 2.2);
-          c.fillStyle = PAL.berry;
-          c.beginPath();
-          c.moveTo(0, 8);
-          c.bezierCurveTo(-8, 4, -8, -6, 0, -6);
-          c.bezierCurveTo(8, -6, 8, 4, 0, 8);
-          c.closePath();
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.mint;
-          c.beginPath();
-          c.ellipse(0, -6.5, 5.2, 2.4, 0, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          // Tiny yellow strawberry seeds
-          c.fillStyle = PAL.earYellow;
-          for (const [sx, sy] of [[-2.4, -1.5], [2.2, -1.2], [-1.0, 2.2], [1.6, 2.4]]) {
-            c.beginPath();
-            c.arc(sx, sy, 0.85, 0, Math.PI * 2);
-            c.fill();
-          }
-          c.restore();
-
-          // Magnifying glass
-          c.save();
-          c.translate(14, 24);
-          c.rotate(-0.4 + wave * 0.06);
-          setInk(c, 2.4);
-          c.fillStyle = PAL.honeyDeep;
-          c.beginPath();
-          c.roundRect(-2, 6, 4, 11, 2);
-          c.fill();
-          c.stroke();
-          c.fillStyle = "rgba(255, 250, 230, 0.88)";
-          c.beginPath();
-          c.arc(0, 0, 7.6, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.white;
-          c.beginPath();
-          c.ellipse(-2.4, -2.4, 2.0, 1.0, -0.5, 0, Math.PI * 2);
-          c.fill();
-          c.restore();
-        },
-      });
-      break;
-    }
-
-    /* 06 文本选择 Text: Sitting at café desk typing on honey-cream laptop */
-    case "text": {
-      const tapL = f % 2 === 0 ? 1 : -1;
-      drawRilakkuma(ctx, {
-        cx: 78,
-        cy: 66,
-        sx: 0.90,
-        sy: 0.90,
-        headRot: wave * 0.04,
-        eyeL: f === 5 ? "happy" : "open",
-        eyeR: f === 5 ? "happy" : "open",
-        armL: "typing",
-        armR: "typing",
-        legPose: "sit",
-        frontProp: (c) => {
-          c.save();
-          setInk(c, 2.4);
-          c.fillStyle = PAL.wood;
-          c.beginPath();
-          c.roundRect(-26, 35, 52, 8, 3.5);
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.woodDark;
-          c.fillRect(-21, 43, 4.5, 7);
-          c.strokeRect(-21, 43, 4.5, 7);
-          c.fillRect(16.5, 43, 4.5, 7);
-          c.strokeRect(16.5, 43, 4.5, 7);
-
-          const screenTilt = Math.sin(phase) * 0.03;
-          c.save();
-          c.translate(0, 35);
-          c.fillStyle = PAL.honeySoft;
-          c.beginPath();
-          c.roundRect(-14, -3.5, 28, 4.2, 2);
-          c.fill();
-          c.stroke();
-
-          c.rotate(screenTilt);
-          c.fillStyle = PAL.honeyBot;
-          c.beginPath();
-          c.roundRect(-13, -18, 26, 15, 3.5);
-          c.fill();
-          c.stroke();
-          // Cute mini bear emblem on laptop lid
-          c.fillStyle = PAL.cream;
-          c.beginPath();
-          c.arc(-3.5, -13.8, 2.1, 0, Math.PI * 2);
-          c.arc(3.5, -13.8, 2.1, 0, Math.PI * 2);
-          c.ellipse(0, -10.2, 4.6, 3.4, 0, 0, Math.PI * 2);
-          c.fill();
-
-          c.fillStyle = PAL.fur;
-          c.beginPath();
-          c.arc(-7, -3.5 + tapL * 1.8, 3.8, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.beginPath();
-          c.arc(7, -3.5 - tapL * 1.8, 3.8, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.restore();
-          c.restore();
-        },
-      });
-      break;
-    }
-
-    /* 07 手写 HandWriting: Honey-gold brush drawing on cream memo pad */
-    case "handwriting": {
-      const brushSweep = wave * 3.0;
-      drawRilakkuma(ctx, {
-        cx: 78,
-        cy: 67,
-        sx: 0.90,
-        sy: 0.90,
-        headRot: -0.04 + wave * 0.04,
-        armL: "reachFront",
-        armR: "down",
-        frontProp: (c) => {
-          c.save();
-          c.translate(16, 29);
-          c.rotate(0.14);
-          setInk(c, 2.3);
-          c.fillStyle = PAL.cream;
-          c.beginPath();
-          c.roundRect(-12, -10, 24, 18, 3);
-          c.fill();
-          c.stroke();
-          drawMiniHeart(c, 1, -1, 3.8, 0.95, PAL.honeyDeep);
-          c.restore();
-
-          c.save();
-          c.translate(-15 + brushSweep, 23);
-          c.rotate(-0.55 + wave * 0.12);
-          setInk(c, 2.2);
-          c.fillStyle = PAL.wood;
-          c.beginPath();
-          c.roundRect(-2.2, -2, 4.4, 22, 2);
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.honeyBot;
-          c.beginPath();
-          c.ellipse(0, -6.5, 3.6, 5.4, 0, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.restore();
-        },
-      });
-      break;
-    }
-
-    /* 08 不可用 Unavailable: Shaking head gently hugging yellow pillow */
-    case "unavailable": {
-      const shake = Math.sin(phase * 2) * 2.2;
-      drawRilakkuma(ctx, {
-        cx: 76 + shake,
-        cy: 68,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: Math.sin(phase * 2) * 0.08,
+        cx: 63,
+        cy: 63 - Math.sin(phase) * 1.0,
+        sx: 0.65,
+        sy: 0.65,
+        rot: Math.sin(phase) * 0.04,
         eyeL: "closed",
         eyeR: "closed",
         armL: "hug",
-        armR: "wave",
-        frontProp: (c) => {
+        armR: "hug",
+        legPose: "sit",
+        beforeBody: (c) => {
           c.save();
-          c.translate(0, 30);
-          c.rotate(-Math.sin(phase * 2) * 0.08);
-          setInk(c, 2.4);
           c.fillStyle = PAL.cushion;
+          setInk(c, 2.5);
           c.beginPath();
-          c.roundRect(-12, -9, 24, 18, 7);
+          c.ellipse(1, 41, 25, 9, 0, 0, Math.PI * 2);
           c.fill();
           c.stroke();
-          drawMiniHeart(c, 0, 0, 3.4, 0.9, PAL.honeyDeep);
           c.restore();
         },
       });
+      drawKiiroitori(ctx, 77, 43 - Math.abs(wave) * 1.0, 0.56, wave * 0.08);
+      const zy = 41 - (f % 4) * 1.8;
+      ctx.save();
+      ctx.strokeStyle = PAL.ink;
+      ctx.lineWidth = 1.9;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(86, zy - 3.5);
+      ctx.lineTo(91, zy - 3.5);
+      ctx.lineTo(86, zy + 1.5);
+      ctx.lineTo(91, zy + 1.5);
+      ctx.stroke();
+      ctx.restore();
       break;
     }
 
-    /* 09 垂直调整 Vertical: On tiptoe tapping floating sunny-yellow bear balloon */
-    case "vertical": {
-      const tipY = -Math.abs(wave) * 3.8;
+    case "precision": {
+      drawThemedCrosshair(ctx, RILAKKUMA_CURSOR_THEME, 38, 44, 21 + wave * 0.8, 0.9 + bounce * 0.22);
+      drawKiiroitori(ctx, 38, 15 - Math.abs(wave) * 1.0, 0.58, wave * 0.08);
       drawRilakkuma(ctx, {
-        cx: 82,
-        cy: 67 + tipY,
-        sx: 0.90,
-        sy: 0.90,
-        headRot: -0.05,
+        cx: 79,
+        cy: 69 - bounce * 1.5,
+        sx: 0.86,
+        sy: 0.86,
+        headRot: -0.04 + wave * 0.03,
+        armL: "reachFront",
+        armR: "down",
+        legPose: "sit",
+        faceX: -1.6,
+        faceY: -0.3,
+      });
+      drawMiniStar(ctx, 102, 26, 4.4 + bounce * 2.0, phase * 0.45, PAL.earYellow);
+      break;
+    }
+
+    case "text": {
+      drawThemedIBeam(ctx, RILAKKUMA_CURSOR_THEME, 30, 60, 42, wave * 0.08, f % 4 < 2 ? 1.0 : 0.0);
+      drawRilakkuma(ctx, {
+        cx: 72,
+        cy: 70 - bounce * 1.5,
+        sx: 0.87,
+        sy: 0.87,
+        headRot: wave * 0.04,
+        eyeL: f === 5 ? "happy" : "open",
+        eyeR: f === 5 ? "happy" : "open",
+        armL: "reachOut",
+        armR: "down",
+        legPose: "sit",
+        faceX: -0.8 + wave * 1.2,
+      });
+      drawKiiroitori(ctx, 99, 91 - bounce * 1.4, 0.7, wave * 0.1);
+      drawMiniStar(ctx, 99, 26, 4.2 + Math.abs(cosWave) * 2.0, phase * 0.35, PAL.earYellow);
+      break;
+    }
+
+    case "handwriting": {
+      const drawWobble = Math.sin(phase * 2) * 0.11;
+      const press = Math.abs(Math.sin(phase * 2)) * 1.4;
+      drawThemedPen(ctx, RILAKKUMA_CURSOR_THEME, 10, 10, drawWobble, press, phase);
+      drawRilakkuma(ctx, {
+        cx: 74,
+        cy: 69 - bounce * 1.6,
+        sx: 0.87,
+        sy: 0.87,
+        headRot: -0.04 + wave * 0.04,
+        armL: "reachFront",
+        armR: "down",
+        legPose: "sit",
+        faceX: -1.5,
+        faceY: -0.4,
+      });
+      drawKiiroitori(ctx, 100, 91 - bounce * 1.4, 0.7, -wave * 0.1);
+      drawThemedTicks(ctx, 99, 27 - bounce * 1.6, 0.5, PAL.honeyDeep, tickScale * 0.88);
+      break;
+    }
+
+    case "unavailable": {
+      const shake = Math.sin(phase * 2) * 1.8;
+      drawThemedProhibition(ctx, RILAKKUMA_CURSOR_THEME, 38 + shake, 44, 20, shake * 0.05);
+      drawRilakkuma(ctx, {
+        cx: 80 + shake * 0.4,
+        cy: 68,
+        sx: 0.86,
+        sy: 0.86,
+        headRot: Math.sin(phase * 2) * 0.06,
+        eyeL: "closed",
+        eyeR: "closed",
+        armL: "hug",
+        armR: "hug",
+        legPose: "sit",
+        frontProp: (c) => {
+          c.save();
+          c.fillStyle = PAL.cushion;
+          setInk(c, 2.2);
+          c.beginPath();
+          c.roundRect(-12, 23, 24, 15, 6);
+          c.fill();
+          c.stroke();
+          c.restore();
+        },
+      });
+      drawKiiroitori(ctx, 100, 34 - Math.abs(shake) * 1.2, 0.68, shake * 0.12);
+      break;
+    }
+
+    case "vertical": {
+      const dy = wave * 2.4;
+      drawThemedDoubleArrow(ctx, RILAKKUMA_CURSOR_THEME, 30, 62, Math.PI / 2, 43 + wave * 2.8);
+      drawRilakkuma(ctx, {
+        cx: 73,
+        cy: 67 - dy,
+        sx: 0.88,
+        sy: 0.88,
+        rot: 0.03,
+        headRot: -0.04,
+        eyeL: f === 3 || f === 4 ? "happy" : "open",
+        eyeR: "open",
         armL: "up",
         armR: "down",
         legPose: "tiptoe",
-        frontProp: (c) => {
-          const bY = 12 + wave * 4.2;
-          c.save();
-          setInk(c, 1.8);
-          c.beginPath();
-          c.moveTo(-25, bY + 10);
-          c.quadraticCurveTo(-28, bY + 22, -24, bY + 34);
-          c.stroke();
-          // Bear-eared yellow balloon
-          setInk(c, 2.2);
-          c.fillStyle = PAL.earYellow;
-          for (const dir of [-1, 1]) {
-            c.beginPath();
-            c.arc(-25 + dir * 7, bY - 7, 3.5, 0, Math.PI * 2);
-            c.fill();
-            c.stroke();
-          }
-          c.beginPath();
-          c.arc(-25, bY, 9.5, 0, Math.PI * 2);
-          c.fill();
-          c.stroke();
-          c.fillStyle = PAL.white;
-          c.beginPath();
-          c.ellipse(-28, bY - 3, 2.2, 1.2, -0.5, 0, Math.PI * 2);
-          c.fill();
-          c.restore();
-        },
       });
+      drawKiiroitori(ctx, 100, 91 - dy * 0.6, 0.7, -wave * 0.08);
       break;
     }
 
-    /* 10 水平调整 Horizontal: Stretching wavy golden honey ribbon horizontally */
     case "horizontal": {
-      const pull = wave * 3.8;
+      const slideX = wave * 3.5;
+      const barX = 64 + slideX * 0.4;
       drawRilakkuma(ctx, {
-        cx: 76,
-        cy: 67,
-        sx: 0.90,
-        sy: 0.90,
+        cx: 60 + slideX * 0.55,
+        cy: 47 - Math.abs(Math.sin(phase * 2)) * 1.0,
+        sx: 0.78,
+        sy: 0.78,
+        rot: -0.06 + wave * 0.03,
         headRot: wave * 0.04,
-        armL: "reachOut",
-        armR: "reachOut",
-        frontProp: (c) => {
-          c.save();
-          setInk(c, 2.2);
-          c.fillStyle = PAL.earYellow;
-          c.beginPath();
-          c.moveTo(-34 - pull, 25);
-          c.bezierCurveTo(-18, 21 + wave * 3, 18, 31 - wave * 3, 34 + pull, 25);
-          c.lineTo(34 + pull, 32);
-          c.bezierCurveTo(18, 38 - wave * 3, -18, 28 + wave * 3, -34 - pull, 32);
-          c.closePath();
-          c.fill();
-          c.stroke();
-          c.restore();
-        },
+        eyeL: f === 4 ? "closed" : "happy",
+        eyeR: f === 4 ? "closed" : "open",
+        armL: "hidden",
+        armR: "hidden",
+        legPose: "sit",
+        faceX: wave * 1.1,
       });
+      drawThemedDoubleArrow(ctx, RILAKKUMA_CURSOR_THEME, barX, 86, 0, 44 + cosWave * 2.0);
+      drawBearMittenPaw(ctx, barX - 18, 84, 0.14, 0.82);
+      drawBearMittenPaw(ctx, barX + 12, 84, -0.14, 0.82);
+      drawKiiroitori(ctx, barX + 27, 72 - Math.abs(wave) * 1.3, 0.66, wave * 0.1);
       break;
     }
 
-    /* 11 对角调整 1 Diagonal1: Pushing plump honey pot up cream diagonal ramp */
     case "diagonal1": {
-      const push = wave * 2.5;
+      const d = wave;
+      drawThemedDoubleArrow(ctx, RILAKKUMA_CURSOR_THEME, 38, 44, Math.PI / 4, 26 + d * 2.2);
       drawRilakkuma(ctx, {
-        cx: 72 + push,
-        cy: 68 - push * 0.5,
-        sx: 0.88,
-        sy: 0.88,
-        rot: 0.08,
-        headRot: -0.06,
-        armL: "down",
-        armR: "reachOut",
-        legPose: "walk",
-        beforeBody: (c) => {
-          c.save();
-          setInk(c, 2.4);
-          c.fillStyle = PAL.honeySoft;
-          c.beginPath();
-          c.moveTo(-10, 48);
-          c.lineTo(36, 48);
-          c.lineTo(36, 26);
-          c.closePath();
-          c.fill();
-          c.stroke();
-          c.restore();
-        },
-        frontProp: (c) => {
-          drawHoneyPot(c, 24, 22, 0.86, -0.2);
-        },
-      });
-      break;
-    }
-
-    /* 12 对角调整 2 Diagonal2: Joyful jump reaching for twinkling golden star */
-    case "diagonal2": {
-      const jump = Math.max(0, Math.sin(phase)) * 6.5;
-      drawRilakkuma(ctx, {
-        cx: 72,
-        cy: 68 - jump,
-        sx: 0.88,
-        sy: 0.88,
-        rot: -0.06,
-        headRot: 0.06,
-        eyeL: "happy",
-        eyeR: "happy",
-        armL: "down",
-        armR: "up",
-        legPose: "tiptoe",
-        frontProp: (c) => {
-          drawMiniStar(c, 33, -14 + jump * 0.4, 9.5, phase * 0.5, PAL.earYellow);
-          drawDiamond(c, 21, -24 + jump * 0.3, 3.0, 0.9, PAL.honeyBot);
-        },
-      });
-      break;
-    }
-
-    /* 13 移动 Move: Waddling happily carrying plate of buttered pancakes */
-    case "move": {
-      const stepBob = Math.abs(wave) * 2.4;
-      drawRilakkuma(ctx, {
-        cx: 78,
-        cy: 67 - stepBob,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: wave * 0.05,
+        cx: 79 - d * 1.8,
+        cy: 68 - d * 1.8,
+        sx: 0.86,
+        sy: 0.86,
+        rot: -0.06 + d * 0.04,
+        headRot: -0.04,
         armL: "reachFront",
         armR: "down",
-        legPose: "walk",
-        frontProp: (c) => {
-          drawPancakeStack(c, -21, 31 + wave * 1.4, 0.85, wave * 0.06);
-        },
+        legPose: "sit",
+        frontProp: (c) => drawHoneyPot(c, -18, 34, 0.78, -0.15),
       });
+      drawKiiroitori(ctx, 99, 34 - d * 1.5, 0.66, wave * 0.12);
       break;
     }
 
-    /* 14 候选选择 Alternate: Peeking from cozy café window sill */
-    case "alternate": {
-      const peekY = Math.sin(phase) * 3.8;
-      ctx.save();
-      ctx.translate(76, 82);
-      setInk(ctx, 2.5);
-      ctx.fillStyle = PAL.honeySoft;
-      ctx.beginPath();
-      ctx.roundRect(-34, -26, 68, 52, [28, 28, 6, 6]);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = PAL.earYellow;
-      ctx.beginPath();
-      ctx.moveTo(-34, -12);
-      ctx.quadraticCurveTo(-18, 2, -16, -24);
-      ctx.lineTo(-34, -24);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(34, -12);
-      ctx.quadraticCurveTo(18, 2, 16, -24);
-      ctx.lineTo(34, -24);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-
+    case "diagonal2": {
+      const d = wave;
+      drawThemedDoubleArrow(ctx, RILAKKUMA_CURSOR_THEME, 38, 44, -Math.PI / 4, 26 + d * 2.2);
       drawRilakkuma(ctx, {
-        cx: 76,
-        cy: 80 - peekY,
-        sx: 0.80,
-        sy: 0.80,
-        showBody: false,
-        eyeL: peekY > 1 ? "happy" : "open",
-        eyeR: peekY > 1 ? "happy" : "open",
+        cx: 79 + d * 1.8,
+        cy: 68 - d * 1.8,
+        sx: 0.86,
+        sy: 0.86,
+        rot: 0.05 - d * 0.04,
+        headRot: 0.04,
+        armL: "reachOut",
+        armR: "up",
+        legPose: "sit",
       });
-
-      ctx.save();
-      ctx.translate(76, 82);
-      setInk(ctx, 2.5);
-      ctx.fillStyle = PAL.cream;
-      ctx.beginPath();
-      ctx.roundRect(-37, 20, 74, 9, 4);
-      ctx.fill();
-      ctx.stroke();
-
-      for (const px of [-10, 10]) {
-        ctx.fillStyle = PAL.fur;
-        setInk(ctx, 2.2);
-        ctx.beginPath();
-        ctx.arc(px, 20, 4.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      for (const fx of [-27, 27]) {
-        ctx.fillStyle = PAL.earYellow;
-        ctx.beginPath();
-        ctx.arc(fx, 19, 5.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = PAL.honeyDeep;
-        ctx.beginPath();
-        ctx.arc(fx, 19, 1.9, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
+      drawKiiroitori(ctx, 100, 92 - Math.abs(d) * 1.4, 0.68, -wave * 0.12);
+      drawMiniStar(ctx, 99, 25, 4.4 + bounce * 2.0, -phase * 0.5, PAL.honeyBot);
       break;
     }
 
-    /* 15 链接选择 Link: Warmly hugging Kiiroitori chick with floating heart */
-    case "link": {
-      const sway = wave * 0.05;
+    case "move": {
+      const stepBob = Math.abs(Math.sin(phase * 2)) * 1.6;
+      drawThemedMoveArrows(ctx, RILAKKUMA_CURSOR_THEME, 38, 44, 21.5 + wave * 1.8);
+      drawKiiroitori(ctx, 38, 15 - Math.abs(wave) * 1.0, 0.58, wave * 0.08);
       drawRilakkuma(ctx, {
-        cx: 74,
-        cy: 67,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: sway,
-        eyeL: f === 3 || f === 4 ? "happy" : "open",
-        eyeR: f === 3 || f === 4 ? "happy" : "open",
-        armL: "down",
-        armR: "hug",
-        frontProp: (c) => {
-          drawKiiroitori(c, 16, 30, 0.80, -0.06 - sway * 0.6);
-          drawMiniHeart(c, 26, 7 + wave * 2, 3.8, 0.95, PAL.berry);
-        },
-      });
-      break;
-    }
-
-    /* 16 位置选择 Pin: Holding open folded café map with golden heart pin */
-    case "pin": {
-      drawRilakkuma(ctx, {
-        cx: 76,
-        cy: 67,
-        sx: 0.92,
-        sy: 0.92,
-        headRot: wave * 0.04,
+        cx: 80,
+        cy: 67 - stepBob,
+        sx: 0.86,
+        sy: 0.86,
+        headRot: -0.04 + wave * 0.04,
         armL: "reachFront",
         armR: "reachFront",
-        frontProp: (c) => {
-          c.save();
-          c.translate(0, 30 + wave * 1.0);
-          setInk(c, 2.3);
-          c.fillStyle = PAL.honeySoft;
-          c.beginPath();
-          c.moveTo(-16, -6);
-          c.lineTo(-5, -9);
-          c.lineTo(5, -6);
-          c.lineTo(16, -9);
-          c.lineTo(16, 10);
-          c.lineTo(5, 13);
-          c.lineTo(-5, 10);
-          c.lineTo(-16, 13);
-          c.closePath();
-          c.fill();
-          c.stroke();
-
-          setInk(c, 1.5);
-          c.beginPath();
-          c.moveTo(-5, -9);
-          c.lineTo(-5, 10);
-          c.moveTo(5, -6);
-          c.lineTo(5, 13);
-          c.stroke();
-
-          drawMiniHeart(c, 0, 2, 3.6, 0.95, PAL.honeyDeep);
-          c.restore();
-        },
+        legPose: "walk",
+        faceX: -1.2,
+        frontProp: (c) => drawPancakeStack(c, -2, 33, 0.82, wave * 0.05),
       });
+      drawThemedTicks(ctx, 102, 24 - stepBob * 0.7, 0.45, PAL.berry, tickScale * 0.84);
       break;
     }
 
-    /* 17 人员选择 Person: Holding retro caramel-cream camera taking snapshot */
-    case "person": {
-      const flash = f === 3 || f === 4;
+    case "alternate": {
+      const jump = Math.abs(wave);
+      const arrowY = 14 - jump * 2.2;
+      drawThemedUpArrow(ctx, RILAKKUMA_CURSOR_THEME, 42, arrowY, 44.5);
+      drawKiiroitori(ctx, 20, 72 - jump * 2.0, 0.72, 0.12);
+      drawRilakkuma(ctx, {
+        cx: 80,
+        cy: 68 - jump * 2.5,
+        sx: 0.86,
+        sy: 0.86,
+        headRot: wave * 0.04,
+        eyeL: "happy",
+        eyeR: "happy",
+        armL: "up",
+        armR: "wave",
+        legPose: "sit",
+      });
+      drawMiniStar(ctx, 107, 30 + wave * 2.0, 4.0 + (1 - jump) * 1.8, -phase * 0.45, PAL.honeyBot);
+      break;
+    }
+
+    case "link": {
+      const clickWave = Math.max(0, Math.sin(phase * 2)) * 1.4;
+      const burst = f === 2 || f === 3 ? 1.0 : 0;
+      drawThemedPointingHand(ctx, RILAKKUMA_CURSOR_THEME, 32, 12, clickWave, burst);
       drawRilakkuma(ctx, {
         cx: 76,
-        cy: 67,
-        sx: 0.92,
-        sy: 0.92,
+        cy: 68 - bounce * 1.6,
+        sx: 0.87,
+        sy: 0.87,
+        headRot: -0.05 + wave * 0.04,
+        eyeL: "happy",
+        eyeR: "happy",
+        armL: "hug",
+        armR: "hug",
+        legPose: "sit",
+        faceX: -1.0,
+        frontProp: (c) => drawKiiroitori(c, 1, 31, 0.78, wave * 0.08),
+      });
+      drawMiniHeart(ctx, 99, 32 - bounce * 2.8, 4.8, 1.0, PAL.berry, true);
+      break;
+    }
+
+    case "pin": {
+      const hop = Math.abs(wave);
+      const pinSq = hop < 0.25 ? 0.88 : 1 + hop * 0.08;
+      const pinBob = -hop * 5.2;
+      drawThemedArrow(ctx, RILAKKUMA_CURSOR_THEME, 10, 8, 0.98);
+      drawRilakkuma(ctx, {
+        cx: 68,
+        cy: 69 - bounce * 1.5,
+        sx: 0.87,
+        sy: 0.87,
+        headRot: 0.03 + hop * 0.04,
+        armL: "reachFront",
+        armR: "down",
+        legPose: "sit",
+        faceX: 1.4,
+        faceY: -0.4,
+      });
+      drawKiiroitori(ctx, 98, 70, 0.72, wave * 0.08);
+      drawThemedBadge(ctx, RILAKKUMA_CURSOR_THEME, 98, 39, "pin", pinBob, wave * 0.12, pinSq);
+      break;
+    }
+
+    case "person":
+    default: {
+      const u = f / 8;
+      const flash = f === 3 || f === 4;
+      const heartY = 54 - u * 9;
+      const heartR = 2.0 + Math.sin(u * Math.PI) * 3.4;
+      drawThemedArrow(ctx, RILAKKUMA_CURSOR_THEME, 10, 8, 0.98);
+      drawRilakkuma(ctx, {
+        cx: 69,
+        cy: 69 - bounce * 1.6,
+        sx: 0.87,
+        sy: 0.87,
         headRot: wave * 0.04,
         eyeL: flash ? "happy" : "open",
         eyeR: "open",
         armL: "reachFront",
         armR: "reachFront",
+        legPose: "sit",
         frontProp: (c) => {
           c.save();
-          c.translate(0, 30);
-          setInk(c, 2.35);
+          c.translate(0, 31);
+          setInk(c, 2.3);
           c.fillStyle = PAL.honeySoft;
           c.beginPath();
-          c.roundRect(-13, -8, 26, 17, 4.5);
+          c.roundRect(-12, -7.5, 24, 15.5, 4.2);
           c.fill();
           c.stroke();
-
           c.fillStyle = PAL.white;
           c.beginPath();
-          c.arc(0, 0.5, 6.2, 0, Math.PI * 2);
+          c.arc(0, 0.5, 5.6, 0, Math.PI * 2);
           c.fill();
           c.stroke();
           c.fillStyle = PAL.fur;
           c.beginPath();
-          c.arc(0, 0.5, 3.4, 0, Math.PI * 2);
+          c.arc(0, 0.5, 3.0, 0, Math.PI * 2);
           c.fill();
-
           c.fillStyle = flash ? PAL.earYellow : PAL.honeyBot;
           c.beginPath();
-          c.roundRect(-10, -11, 6, 3.5, 1.5);
+          c.roundRect(-9.5, -10.5, 5.5, 3.2, 1.4);
           c.fill();
           c.stroke();
-
           if (flash) {
-            drawDiamond(c, -8, -17, 5.2, 0.95, PAL.earYellow);
+            drawMiniStar(c, -8, -16, 4.8, 0, PAL.earYellow);
           }
           c.restore();
         },
       });
+      drawThemedBadge(ctx, RILAKKUMA_CURSOR_THEME, 97, 33, "person", wave * 2.0, wave * 0.09, 0.94);
+      drawKiiroitori(ctx, 98, 70 - bounce * 1.2, 0.68, -wave * 0.08);
+      drawMiniHeart(ctx, 111 + wave * 1.4, heartY, heartR, 1.0, PAL.berry, true);
       break;
     }
-
-    default:
-      drawRilakkuma(ctx, { cx: 76, cy: 67 });
-      break;
   }
 }
 
 /* ========================= PUBLIC RENDERING API ========================= */
 
 /**
- * Draws a single frame of a given Rilakkuma cursor state onto any 2D canvas context.
+ * Draws a single frame of a given Rilakkuma cursor state onto any 2D canvas context
+ * with unified outer white vinyl sticker rim via cursor-kit.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex  0..7
@@ -1728,16 +1082,5 @@ function drawStateRilakkuma(ctx, stateId, f) {
  */
 export function drawRilakkumaCursorFrame(ctx, stateId, frameIndex, sizePx = 128) {
   const f = ((frameIndex % 8) + 8) % 8;
-  ctx.save();
-  ctx.clearRect(0, 0, sizePx, sizePx);
-  const scale = sizePx / 128;
-  ctx.scale(scale, scale);
-
-  drawStateRilakkuma(ctx, stateId, f);
-  drawCursorIcon(ctx, stateId, f);
-
-  const pulse = 0.72 + 0.28 * Math.sin((f / 8) * Math.PI * 2);
-  drawMiniHeart(ctx, 114, 22, 3.3 * pulse, 0.78, PAL.honeyDeep);
-
-  ctx.restore();
+  renderStickerFrame(ctx, sizePx, (sCtx) => drawStateRilakkuma(sCtx, stateId, f), PAL.white);
 }

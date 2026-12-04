@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import {
+  renderStickerFrame,
+  drawThemedArrow,
+  drawThemedPointingHand,
+  drawThemedIBeam,
+  drawThemedCrosshair,
+  drawThemedProhibition,
+  drawThemedDoubleArrow,
+  drawThemedMoveArrows,
+  drawThemedUpArrow,
+  drawThemedPen,
+  drawThemedSpinRing,
+  drawThemedBadge,
+} from "./cursor-kit.js";
+
 /**
  * 2D sticker-style animated cursor renderer for 水豚噜噜 (Capybara Lulu) — 17 states.
  *
@@ -49,6 +64,20 @@ const PAL = {
   goldTick: "#FFB71B",
   laptopShell: "#EBF4EC",
   laptopShade: "#C5DCC9",
+};
+
+const CAPY_CURSOR_THEME = {
+  style: "citrus",
+  charm: "tangerine",
+  ink: PAL.ink,
+  white: PAL.white,
+  top: "#F2FFF0",
+  mid: PAL.cursorMid,
+  bot: "#74D872",
+  accent: PAL.tangerine,
+  accentHi: PAL.tangerineHi,
+  coral: PAL.coral,
+  sparkle: PAL.fur,
 };
 
 const INK_W = 2.8;
@@ -162,498 +191,6 @@ function drawCitrusBlossom(ctx, cx, cy, r, rot = 0) {
   ctx.arc(-r * 0.10, -r * 0.10, r * 0.11, 0, Math.PI * 2);
   ctx.fillStyle = PAL.tangerineHi;
   ctx.fill();
-  ctx.restore();
-}
-
-/* ==================== 改造款：柑橘薄荷奶油光标本体 ==================== */
-
-function fillMintCursorPath(ctx, traceFn, x0, y0, x1, y1, inkW = 3.2) {
-  const grad = ctx.createLinearGradient(x0, y0, x1, y1);
-  grad.addColorStop(0, PAL.cursorTop);
-  grad.addColorStop(0.55, PAL.cursorMid);
-  grad.addColorStop(1, PAL.cursorBot);
-  ctx.fillStyle = grad;
-  traceFn();
-  ctx.fill();
-
-  setInk(ctx, inkW);
-  traceFn();
-  ctx.stroke();
-}
-
-function drawChunkyMintArrow(ctx, tipX = 10, tipY = 8, scale = 1.0) {
-  ctx.save();
-  ctx.translate(tipX, tipY);
-  ctx.scale(scale, scale);
-
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(44, 34);
-    ctx.quadraticCurveTo(47, 36.5, 43.5, 38.2);
-    ctx.lineTo(27.5, 40.5);
-    ctx.lineTo(35.5, 57.5);
-    ctx.quadraticCurveTo(37, 61, 33.2, 62.6);
-    ctx.lineTo(25.2, 66.0);
-    ctx.quadraticCurveTo(21.6, 67.4, 20.0, 63.8);
-    ctx.lineTo(12.2, 46.8);
-    ctx.lineTo(3.4, 56.2);
-    ctx.quadraticCurveTo(0.2, 59.0, 0, 54.4);
-    ctx.closePath();
-  };
-
-  fillMintCursorPath(ctx, trace, 0, 0, 38, 62, 3.4);
-
-  ctx.beginPath();
-  ctx.moveTo(5.2, 9.4);
-  ctx.lineTo(27.5, 26.8);
-  ctx.strokeStyle = PAL.white;
-  ctx.lineWidth = 2.4;
-  ctx.lineCap = "round";
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawChunkyPointingHand(ctx, tipX = 30, tipY = 12, tapAmt = 0, clickBurst = 0) {
-  ctx.save();
-  ctx.translate(tipX, tipY);
-  if (tapAmt) {
-    ctx.rotate(tapAmt * 0.05);
-    ctx.scale(1 - tapAmt * 0.03, 1 - tapAmt * 0.075);
-  }
-
-  const traceHand = () => {
-    ctx.beginPath();
-    ctx.moveTo(-5.8, 4.8);
-    ctx.quadraticCurveTo(-5.8, -0.4, 0, -0.4);
-    ctx.quadraticCurveTo(5.8, -0.4, 5.8, 4.8);
-    ctx.lineTo(5.8, 22);
-    ctx.quadraticCurveTo(13.5, 19.2, 16.2, 24.8);
-    ctx.quadraticCurveTo(23.5, 22.0, 26.0, 27.8);
-    ctx.quadraticCurveTo(33.0, 26.2, 34.4, 32.5);
-    ctx.lineTo(32.5, 49.5);
-    ctx.quadraticCurveTo(30.0, 58.2, 19.5, 59.6);
-    ctx.lineTo(19.5, 65.5);
-    ctx.quadraticCurveTo(19.5, 69.2, 15.2, 69.2);
-    ctx.lineTo(-4.0, 69.2);
-    ctx.quadraticCurveTo(-8.2, 69.2, -8.2, 65.5);
-    ctx.lineTo(-8.2, 58.5);
-    ctx.quadraticCurveTo(-13.8, 53.5, -17.5, 44.5);
-    ctx.lineTo(-22.5, 36.2);
-    ctx.quadraticCurveTo(-25.8, 30.8, -20.5, 27.6);
-    ctx.quadraticCurveTo(-16.0, 25.0, -11.8, 29.8);
-    ctx.lineTo(-5.8, 36.8);
-    ctx.closePath();
-  };
-
-  fillMintCursorPath(ctx, traceHand, -10, 0, 28, 68, 3.2);
-
-  setInk(ctx, 2.2);
-  ctx.beginPath();
-  ctx.moveTo(6.0, 24.5);
-  ctx.lineTo(6.0, 34.0);
-  ctx.moveTo(15.5, 27.5);
-  ctx.lineTo(15.2, 35.5);
-  ctx.moveTo(24.5, 30.8);
-  ctx.lineTo(24.0, 37.5);
-  ctx.moveTo(-7.0, 59.0);
-  ctx.lineTo(18.5, 59.0);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(11.5, 64.0, 2.2, 0, Math.PI * 2);
-  ctx.fillStyle = PAL.tangerine;
-  ctx.fill();
-  ctx.restore();
-
-  if (clickBurst > 0.05) {
-    ctx.save();
-    ctx.translate(tipX, tipY);
-    ctx.globalAlpha = clickBurst;
-    ctx.strokeStyle = PAL.pinkTick;
-    ctx.lineWidth = 2.2;
-    ctx.lineCap = "round";
-    for (const a of [-2.45, -1.57, -0.70]) {
-      const r0 = 3.5 + (1 - clickBurst) * 2.5;
-      const r1 = r0 + 4.0;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
-      ctx.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-}
-
-function drawChunkyIBeam(ctx, cx = 28, cy = 58, halfH = 44, leafRot = 0.45, caretAlpha = 0) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  const w = 13;
-  const sw = 4.2;
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(-w, -halfH);
-    ctx.lineTo(-w, -halfH + 7.5);
-    ctx.quadraticCurveTo(-w, -halfH + 10, -sw, -halfH + 10);
-    ctx.lineTo(-sw, halfH - 10);
-    ctx.quadraticCurveTo(-w, halfH - 10, -w, halfH - 7.5);
-    ctx.lineTo(-w, halfH);
-    ctx.lineTo(-3, halfH);
-    ctx.lineTo(0, halfH - 4.5);
-    ctx.lineTo(3, halfH);
-    ctx.lineTo(w, halfH);
-    ctx.lineTo(w, halfH - 7.5);
-    ctx.quadraticCurveTo(w, halfH - 10, sw, halfH - 10);
-    ctx.lineTo(sw, -halfH + 10);
-    ctx.quadraticCurveTo(w, -halfH + 10, w, -halfH + 7.5);
-    ctx.lineTo(w, -halfH);
-    ctx.lineTo(3, -halfH);
-    ctx.lineTo(0, -halfH + 4.5);
-    ctx.lineTo(-3, -halfH);
-    ctx.closePath();
-  };
-
-  fillMintCursorPath(ctx, trace, 0, -halfH, 0, halfH, 3.0);
-
-  if (caretAlpha > 0.05) {
-    ctx.save();
-    ctx.globalAlpha = caretAlpha;
-    ctx.strokeStyle = PAL.tangerineHi;
-    ctx.lineWidth = 2.0;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(0, -11);
-    ctx.lineTo(0, 11);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.save();
-  ctx.translate(w - 1, -halfH + 1);
-  ctx.rotate(leafRot);
-  ctx.beginPath();
-  ctx.ellipse(3.5, -3.5, 5.2, 3.0, -0.5, 0, Math.PI * 2);
-  ctx.fillStyle = PAL.leaf;
-  ctx.fill();
-  setInk(ctx, 2.0);
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.restore();
-}
-
-function drawChunkyCrosshair(ctx, cx = 34, cy = 34, arm = 22, dotPulse = 1.0) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  const w = 4.4;
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(-w, -arm);
-    ctx.lineTo(w, -arm);
-    ctx.lineTo(w, -w);
-    ctx.lineTo(arm, -w);
-    ctx.lineTo(arm, w);
-    ctx.lineTo(w, w);
-    ctx.lineTo(w, arm);
-    ctx.lineTo(-w, arm);
-    ctx.lineTo(-w, w);
-    ctx.lineTo(-arm, w);
-    ctx.lineTo(-arm, -w);
-    ctx.lineTo(-w, -w);
-    ctx.closePath();
-  };
-  fillMintCursorPath(ctx, trace, -arm, -arm, arm, arm, 3.0);
-  ctx.beginPath();
-  ctx.arc(0, 0, 3.2 * dotPulse, 0, Math.PI * 2);
-  ctx.fillStyle = PAL.tangerine;
-  ctx.fill();
-  setInk(ctx, 1.8);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawChunkyProhibition(ctx, cx = 36, cy = 36, r = 21, rot = 0) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(rot);
-
-  const drawRing = () => {
-    ctx.beginPath();
-    ctx.arc(0, 0, r, 0, Math.PI * 2);
-    ctx.moveTo(r - 6.2, 0);
-    ctx.arc(0, 0, r - 6.2, 0, Math.PI * 2, true);
-  };
-
-  ctx.fillStyle = PAL.cursorMid;
-  drawRing();
-  ctx.fill("evenodd");
-  setInk(ctx, 3.0);
-  ctx.beginPath();
-  ctx.arc(0, 0, r, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(0, 0, r - 6.2, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.save();
-  ctx.rotate(Math.PI / 4);
-  ctx.beginPath();
-  ctx.roundRect(-r + 4.5, -3.2, (r - 4.5) * 2, 6.4, 3);
-  ctx.fillStyle = PAL.coral;
-  ctx.fill();
-  setInk(ctx, 2.8);
-  ctx.stroke();
-  ctx.restore();
-
-  ctx.restore();
-}
-
-function drawChunkyDoubleArrow(ctx, cx, cy, angle, halfLen = 46) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-  const w = 4.6;
-  const head = 12.5;
-  const wing = 11.5;
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, -halfLen);
-    ctx.lineTo(-wing, -halfLen + head);
-    ctx.lineTo(-w, -halfLen + head);
-    ctx.lineTo(-w, halfLen - head);
-    ctx.lineTo(-wing, halfLen - head);
-    ctx.lineTo(0, halfLen);
-    ctx.lineTo(wing, halfLen - head);
-    ctx.lineTo(w, halfLen - head);
-    ctx.lineTo(w, -halfLen + head);
-    ctx.lineTo(wing, -halfLen + head);
-    ctx.closePath();
-  };
-  fillMintCursorPath(ctx, trace, -wing, -halfLen, wing, halfLen, 3.0);
-  ctx.restore();
-}
-
-function drawChunkyMoveArrows(ctx, cx = 34, cy = 34, span = 22) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  const w = 3.8;
-  const tip = 8.4;
-  const neck = span - 7.8;
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, -span);
-    ctx.lineTo(-tip, -neck);
-    ctx.lineTo(-w, -neck);
-    ctx.lineTo(-w, -w);
-    ctx.lineTo(-neck, -w);
-    ctx.lineTo(-neck, -tip);
-    ctx.lineTo(-span, 0);
-    ctx.lineTo(-neck, tip);
-    ctx.lineTo(-neck, w);
-    ctx.lineTo(-w, w);
-    ctx.lineTo(-w, neck);
-    ctx.lineTo(-tip, neck);
-    ctx.lineTo(0, span);
-    ctx.lineTo(tip, neck);
-    ctx.lineTo(w, neck);
-    ctx.lineTo(w, w);
-    ctx.lineTo(neck, w);
-    ctx.lineTo(neck, tip);
-    ctx.lineTo(span, 0);
-    ctx.lineTo(neck, -tip);
-    ctx.lineTo(neck, -w);
-    ctx.lineTo(w, -w);
-    ctx.lineTo(w, -neck);
-    ctx.lineTo(tip, -neck);
-    ctx.closePath();
-  };
-  fillMintCursorPath(ctx, trace, -span, -span, span, span, 2.8);
-  ctx.restore();
-}
-
-function drawChunkyUpArrow(ctx, tipX = 64, tipY = 14) {
-  ctx.save();
-  ctx.translate(tipX, tipY);
-  ctx.scale(0.88, 0.88);
-  const trace = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(19, 21);
-    ctx.quadraticCurveTo(21, 24, 17.5, 24.5);
-    ctx.lineTo(8.0, 24.5);
-    ctx.lineTo(8.0, 39);
-    ctx.quadraticCurveTo(8.0, 42.5, 4.2, 42.5);
-    ctx.lineTo(-4.2, 42.5);
-    ctx.quadraticCurveTo(-8.0, 42.5, -8.0, 39);
-    ctx.lineTo(-8.0, 24.5);
-    ctx.lineTo(-17.5, 24.5);
-    ctx.quadraticCurveTo(-21, 24, -19, 21);
-    ctx.closePath();
-  };
-  fillMintCursorPath(ctx, trace, -19, 0, 19, 42.5, 3.2);
-  ctx.restore();
-}
-
-function drawCitrusCrayonPen(ctx, nibX = 10, nibY = 10, wobbleRot = 0, press = 0, phase = 0) {
-  ctx.save();
-  ctx.translate(nibX, nibY);
-  ctx.rotate(Math.PI / 4 + wobbleRot);
-  ctx.scale(1 - press * 0.04, 1);
-  const traceBody = () => {
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(14, -7.2);
-    ctx.lineTo(62, -7.2);
-    ctx.quadraticCurveTo(67, -7.2, 67, 0);
-    ctx.quadraticCurveTo(67, 7.2, 62, 7.2);
-    ctx.lineTo(14, 7.2);
-    ctx.closePath();
-  };
-
-  ctx.fillStyle = PAL.cursorMid;
-  traceBody();
-  ctx.fill();
-
-  ctx.save();
-  traceBody();
-  ctx.clip();
-  ctx.fillStyle = PAL.tangerine;
-  ctx.fillRect(22, -9, 12, 18);
-  ctx.fillStyle = PAL.tangerine;
-  ctx.fillRect(46, -9, 10, 18);
-  ctx.fillStyle = PAL.fur;
-  ctx.fillRect(0, -9, 14, 18);
-  ctx.fillStyle = PAL.ink;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(7, -4.2);
-  ctx.lineTo(7, 4.2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  setInk(ctx, 2.8);
-  traceBody();
-  ctx.stroke();
-  ctx.restore();
-
-  // Animated cute golden ink squiggle below/beside nib without moving hotspot
-  ctx.save();
-  ctx.translate(nibX, nibY);
-  ctx.strokeStyle = PAL.tangerine;
-  ctx.lineWidth = 2.4;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  for (let i = 0; i <= 5; i++) {
-    const t = i / 5;
-    const sx = 2 + t * 24;
-    const sy = 14 + Math.sin(t * Math.PI * 2.2 + phase) * 2.8;
-    if (i === 0) ctx.moveTo(sx, sy);
-    else ctx.lineTo(sx, sy);
-  }
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawSpinningCapsuleRing(ctx, cx = 64, cy = 64, r = 46, f = 0) {
-  ctx.save();
-  ctx.translate(cx, cy);
-  const count = 8;
-  for (let i = 0; i < count; i++) {
-    const a = (i / count) * Math.PI * 2 - Math.PI / 2;
-    const dist = (i - f + count) % count;
-    const isActive = dist === 0;
-    const isNear = dist === 1 || dist === 7;
-    const px = Math.cos(a) * r;
-    const py = Math.sin(a) * r;
-
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(a + Math.PI / 2);
-    const w = isActive ? 15.2 : 12.2;
-    const h = isActive ? 8.2 : 6.4;
-
-    ctx.beginPath();
-    ctx.roundRect(-w / 2, -h / 2, w, h, h / 2);
-    ctx.fillStyle = isActive ? PAL.tangerine : isNear ? PAL.tangerineHi : PAL.cursorMid;
-    ctx.fill();
-
-    setInk(ctx, 2.4);
-    ctx.stroke();
-    ctx.restore();
-  }
-  ctx.restore();
-}
-
-function drawTangerineBadge(ctx, cx, cy, kind, bob = 0, rot = 0, sqY = 1.0) {
-  ctx.save();
-  ctx.translate(cx, cy + bob);
-  if (rot) ctx.rotate(rot);
-  if (sqY !== 1.0) {
-    ctx.translate(0, 14);
-    ctx.scale(1 / Math.sqrt(sqY), sqY);
-    ctx.translate(0, -14);
-  }
-
-  if (kind === "help") {
-    ctx.font = "900 32px -apple-system, BlinkMacSystemFont, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    setInk(ctx, 3.6);
-    ctx.strokeText("?", 0, 2);
-    ctx.fillStyle = PAL.tangerine;
-    ctx.fillText("?", 0, 2);
-    ctx.save();
-    ctx.translate(5, -13);
-    ctx.rotate(0.35);
-    ctx.beginPath();
-    ctx.ellipse(3, -2, 5.0, 2.8, -0.4, 0, Math.PI * 2);
-    ctx.fillStyle = PAL.leaf;
-    ctx.fill();
-    setInk(ctx, 1.9);
-    ctx.stroke();
-    ctx.restore();
-  } else if (kind === "pin") {
-    const tracePin = () => {
-      ctx.beginPath();
-      ctx.moveTo(0, 14);
-      ctx.bezierCurveTo(-13, 3, -13, -12, 0, -12);
-      ctx.bezierCurveTo(13, -12, 13, 3, 0, 14);
-      ctx.closePath();
-    };
-    ctx.fillStyle = PAL.tangerine;
-    tracePin();
-    ctx.fill();
-    setInk(ctx, 2.6);
-    tracePin();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, -3, 3.8, 0, Math.PI * 2);
-    ctx.fillStyle = PAL.white;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(0, -12);
-    ctx.lineTo(1.5, -16.5);
-    ctx.strokeStyle = PAL.leafDark;
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-  } else if (kind === "person") {
-    const trace = () => {
-      ctx.beginPath();
-      ctx.arc(0, -7, 6.2, 0, Math.PI * 2);
-      ctx.moveTo(-10.5, 11);
-      ctx.quadraticCurveTo(-10.5, 1.5, 0, 1.5);
-      ctx.quadraticCurveTo(10.5, 1.5, 10.5, 11);
-      ctx.closePath();
-    };
-    ctx.fillStyle = PAL.tangerine;
-    trace();
-    ctx.fill();
-    setInk(ctx, 2.4);
-    trace();
-    ctx.stroke();
-  }
-
   ctx.restore();
 }
 
@@ -1329,70 +866,72 @@ function drawLulu(ctx, opts = {}) {
 
 function drawStateCapybara(ctx, stateId, f) {
   const phase = (f / 8) * Math.PI * 2;
-  const bob = Math.sin(phase) * 3.4;
+  const bob = Math.sin(phase) * 3.0;
   const bounce = Math.abs(Math.sin(phase));
-  const tanBob = -Math.abs(Math.sin(phase - 0.85)) * 4.2;
-  const tanRot = Math.sin(phase - 0.7) * 0.24;
+  const tanBob = -Math.abs(Math.sin(phase - 0.85)) * 3.8;
+  const tanRot = Math.sin(phase - 0.7) * 0.22;
   const earKick = Math.sin(phase - 0.4) * 0.16;
-  const tickScale = 0.62 + 0.48 * (0.5 + 0.5 * Math.sin(phase * 2));
-  const stretch = 1 + (bounce - 0.5) * 0.11;
+  const tickScale = 0.65 + 0.35 * (0.5 + 0.5 * Math.sin(phase * 2));
+  const stretch = 1 + (bounce - 0.5) * 0.09;
 
   switch (stateId) {
     case "normal": {
-      drawChunkyMintArrow(ctx, 10, 8, 1.0);
+      drawThemedArrow(ctx, CAPY_CURSOR_THEME, 10, 8, 1.0);
       drawLulu(ctx, {
-        cx: 71,
-        cy: 81 - bounce * 3.8,
-        scale: 0.99,
+        cx: 73,
+        cy: 79 - bounce * 2.8,
+        scale: 0.94,
         armL: "rest",
         armR: "wave",
-        armRotL: -Math.sin(phase) * 0.16,
-        armRotR: Math.sin(phase * 2) * 0.30,
+        armRotL: -Math.sin(phase) * 0.14,
+        armRotR: Math.sin(phase * 2) * 0.28,
         earKick,
         eyeL: f === 4 || f === 5 ? "happy" : "normal",
         eyeR: f === 4 || f === 5 ? "happy" : "normal",
+        gazeX: -0.65,
+        gazeY: -0.35,
         squashX: 1 / Math.sqrt(stretch),
         squashY: stretch,
         tanRot,
         tanBob,
-        headRot: Math.sin(phase) * 0.095,
+        headRot: Math.sin(phase) * 0.08,
       });
-      drawTicks(ctx, 94, 27 - bounce * 2.2, 0.45 + Math.sin(phase) * 0.14, PAL.goldTick, tickScale);
+      drawTicks(ctx, 96, 27 - bounce * 2.0, 0.45 + Math.sin(phase) * 0.14, PAL.goldTick, tickScale);
       break;
     }
 
     case "help": {
-      drawChunkyMintArrow(ctx, 10, 8, 0.98);
+      drawThemedArrow(ctx, CAPY_CURSOR_THEME, 10, 8, 0.98);
       drawLulu(ctx, {
         cx: 71,
-        cy: 81 - bounce * 2.4,
-        scale: 0.98,
+        cy: 79 - bounce * 2.2,
+        scale: 0.94,
         armL: "rest",
         armR: "rest",
-        armRotR: Math.sin(phase * 2) * 0.18,
+        armRotR: Math.sin(phase * 2) * 0.16,
         earKick,
-        headRot: -0.16 + Math.sin(phase) * 0.12,
-        gazeX: 0.75 + Math.sin(phase) * 0.35,
-        gazeY: -0.55 + Math.cos(phase) * 0.25,
+        headRot: -0.15 + Math.sin(phase) * 0.1,
+        gazeX: 0.78 + Math.sin(phase) * 0.3,
+        gazeY: -0.5 + Math.cos(phase) * 0.2,
         tanRot,
         tanBob,
       });
-      drawTangerineBadge(ctx, 96, 31, "help", -Math.sin(phase) * 4.6, Math.sin(phase) * 0.18);
+      drawThemedBadge(ctx, CAPY_CURSOR_THEME, 97, 32, "question", -Math.sin(phase) * 3.8, Math.sin(phase) * 0.16);
       break;
     }
 
     case "working": {
-      drawChunkyMintArrow(ctx, 10, 8, 0.98);
+      drawThemedArrow(ctx, CAPY_CURSOR_THEME, 10, 8, 0.98);
       drawLulu(ctx, {
         cx: 71,
-        cy: 81 - bounce * 3.2,
-        scale: 0.99,
+        cy: 79 - bounce * 2.6,
+        scale: 0.94,
         armL: "rest",
         armR: "rest",
-        armRotL: Math.sin(phase * 2) * 0.14,
-        armRotR: -Math.sin(phase * 2) * 0.14,
+        armRotL: Math.sin(phase * 2) * 0.12,
+        armRotR: -Math.sin(phase * 2) * 0.12,
         earKick,
-        headRot: Math.sin(phase) * 0.11,
+        headRot: Math.sin(phase) * 0.09,
         cool: true,
         glintT: (f % 4) / 3,
         squashX: 1 / Math.sqrt(stretch),
@@ -1400,246 +939,235 @@ function drawStateCapybara(ctx, stateId, f) {
         tanRot,
         tanBob,
       });
-      drawCitrusBlossom(ctx, 95, 29, 14.5 + Math.sin(phase * 2) * 1.4, phase);
+      drawCitrusBlossom(ctx, 97, 30, 12.5 + Math.sin(phase * 2) * 1.2, phase * 0.45);
       break;
     }
 
     case "busy": {
-      drawSpinningCapsuleRing(ctx, 64, 64, 46, f);
+      drawThemedSpinRing(ctx, CAPY_CURSOR_THEME, 64, 64, 44, f);
       drawLulu(ctx, {
-        cx: 64 + Math.sin(phase) * 1.5,
-        cy: 64 - bounce * 2.4,
-        scale: 0.80,
+        cx: 64 + Math.sin(phase) * 1.2,
+        cy: 65 - bounce * 1.8,
+        scale: 0.76,
         armL: "rest",
         armR: "rest",
-        armRotL: Math.sin(phase) * 0.16,
-        armRotR: Math.sin(phase) * 0.16,
-        earKick,
-        bodyRot: Math.sin(phase) * 0.12,
-        eyeL: f >= 3 && f <= 5 ? "zen" : "normal",
-        eyeR: f >= 3 && f <= 5 ? "zen" : "normal",
+        armRotL: Math.sin(phase) * 0.1,
+        armRotR: Math.sin(phase) * 0.1,
+        earKick: earKick * 0.6,
+        bodyRot: Math.sin(phase) * 0.07,
+        eyeL: "zen",
+        eyeR: "zen",
         tanRot: tanRot * 0.85,
         tanBob: tanBob * 0.72,
       });
-      drawTicks(ctx, 104, 22 - bounce * 1.5, 0.6, PAL.goldTick, tickScale * 0.84);
       break;
     }
 
     case "precision": {
-      drawChunkyCrosshair(ctx, 34, 34, 21.5 + Math.sin(phase) * 1.2, 0.9 + bounce * 0.3);
+      drawThemedCrosshair(ctx, CAPY_CURSOR_THEME, 38, 44, 21 + Math.sin(phase) * 1.0, 0.9 + bounce * 0.25);
       drawLulu(ctx, {
-        cx: 76,
-        cy: 81 - bounce * 2.4,
-        scale: 0.97,
-        armL: "rest",
+        cx: 80,
+        cy: 80 - bounce * 2.0,
+        scale: 0.92,
+        armL: "lean",
         armR: "rest",
-        armRotL: -0.10 + Math.sin(phase) * 0.16,
+        armRotL: -0.08 + Math.sin(phase) * 0.14,
         earKick,
-        headRot: -0.05 + Math.sin(phase) * 0.08,
-        gazeX: -0.8 + Math.sin(phase) * 0.45,
-        gazeY: -0.6 + Math.cos(phase) * 0.30,
+        headRot: -0.05 + Math.sin(phase) * 0.07,
+        gazeX: -0.85 + Math.sin(phase) * 0.35,
+        gazeY: -0.55 + Math.cos(phase) * 0.25,
         tanRot,
         tanBob,
       });
-      drawFourPointStar(ctx, 98, 25, 4.6 + bounce * 3.8, phase * 0.45, PAL.fur);
+      drawFourPointStar(ctx, 102, 26, 4.4 + bounce * 2.8, phase * 0.45, PAL.fur);
       break;
     }
 
     case "text": {
       const scan = Math.sin(phase);
-      drawChunkyIBeam(ctx, 28, 58, 44, 0.45 + Math.sin(phase) * 0.28, f % 4 < 2 ? 0.9 : 0.15);
+      drawThemedIBeam(ctx, CAPY_CURSOR_THEME, 30, 60, 44, 0.45 + scan * 0.25, f % 4 < 2 ? 1.0 : 0.0);
       drawLulu(ctx, {
-        cx: 74,
-        cy: 80 - bounce * 2.2,
-        scale: 0.98,
-        armL: "rest",
-        armR: "rest",
-        armRotL: scan * 0.12,
-        armRotR: -scan * 0.12,
+        cx: 77,
+        cy: 74 - bounce * 1.8,
+        scale: 0.86,
+        armL: "type",
+        armR: "type",
+        armRotL: -0.1 + Math.sin(phase * 2) * 0.18,
+        armRotR: 0.1 - Math.sin(phase * 2) * 0.18,
         earKick,
         eyeL: f === 5 || f === 6 ? "zen" : "normal",
         eyeR: f === 5 || f === 6 ? "zen" : "normal",
-        gazeX: -0.35 + scan * 1.05,
-        gazeY: Math.cos(phase) * 0.35,
-        headRot: scan * 0.09,
+        gazeX: -0.55 + scan * 0.75,
+        gazeY: Math.cos(phase) * 0.25,
+        headRot: scan * 0.07,
         tanRot,
         tanBob,
       });
-      drawFourPointStar(ctx, 98, 26, 4.8 + Math.abs(Math.cos(phase)) * 3.6, phase * 0.35, PAL.fur);
+      drawMiniLaptop(ctx, 81, 98, f);
       break;
     }
 
     case "handwriting": {
-      const drawWobble = Math.sin(phase * 2) * 0.13;
-      drawCitrusCrayonPen(ctx, 10, 10, drawWobble, Math.abs(Math.sin(phase * 2)), phase);
+      const drawWobble = Math.sin(phase * 2) * 0.11;
+      const press = Math.abs(Math.sin(phase * 2)) * 1.4;
+      drawThemedPen(ctx, CAPY_CURSOR_THEME, 10, 10, drawWobble, press, phase);
       drawLulu(ctx, {
-        cx: 74,
-        cy: 80 - bounce * 3.0,
-        scale: 0.98,
+        cx: 76,
+        cy: 79 - bounce * 2.0,
+        scale: 0.92,
         armL: "lean",
         armR: "rest",
-        armRotL: Math.sin(phase * 2) * 0.22,
-        armRotR: -Math.sin(phase * 2) * 0.12,
+        armRotL: -Math.sin(phase * 2) * 0.16,
         earKick,
         eyeL: "sparkle",
         eyeR: "sparkle",
-        gazeX: -0.95 + Math.sin(phase) * 0.3,
-        gazeY: -0.55,
-        headRot: -0.07 + Math.sin(phase) * 0.08,
+        gazeX: -0.9 + Math.sin(phase) * 0.28,
+        gazeY: -0.42,
+        headRot: -0.06 + Math.sin(phase) * 0.06,
         tanRot,
         tanBob,
       });
-      drawFourPointStar(ctx, 29, 44 + bob * 0.65, 3.6 + bounce * 2.2, phase * 0.5, PAL.tangerineHi);
-      drawTicks(ctx, 100, 27 - bounce * 1.6, 0.5, PAL.goldTick, tickScale * 0.9);
+      drawTicks(ctx, 99, 27 - bounce * 1.6, 0.5, PAL.goldTick, tickScale * 0.88);
       break;
     }
 
     case "unavailable": {
       const panic = Math.sin(phase * 2);
-      drawChunkyProhibition(ctx, 36 + panic * 3.0, 36, 20.5, panic * 0.12);
+      drawThemedProhibition(ctx, CAPY_CURSOR_THEME, 38 + panic * 1.8, 44, 20.5, panic * 0.09);
       drawLulu(ctx, {
-        cx: 78,
-        cy: 81 - Math.abs(panic) * 2.6,
-        scale: 0.96,
-        armL: "spread",
+        cx: 80,
+        cy: 79 - Math.abs(panic) * 2.0,
+        scale: 0.91,
+        armL: "rest",
         armR: "spread",
-        armRotL: -panic * 0.24,
-        armRotR: panic * 0.24,
-        earKick: panic * 0.20,
+        armRotR: panic * 0.22,
+        earKick: panic * 0.18,
         eyeL: "shock",
         eyeR: "shock",
         mouth: "shock",
-        headRot: panic * 0.10,
-        tanRot: panic * 0.26,
-        tanBob: -Math.abs(panic) * 3.4,
+        headRot: panic * 0.09,
+        tanRot: panic * 0.22,
+        tanBob: -Math.abs(panic) * 2.8,
       });
-      drawTicks(ctx, 102, 26, 0.5 + panic * 0.15, PAL.pinkTick, tickScale * 0.92);
+      drawTicks(ctx, 104, 26, 0.5 + panic * 0.15, PAL.pinkTick, tickScale * 0.88);
       break;
     }
 
     case "vertical": {
-      const stretchY = 1 + Math.sin(phase) * 0.11;
-      drawChunkyDoubleArrow(ctx, 26, 62, 0, 43.5 + Math.sin(phase) * 4.5);
+      const stretchY = 1 + Math.sin(phase) * 0.09;
+      const dy = Math.sin(phase) * 2.4;
+      drawThemedDoubleArrow(ctx, CAPY_CURSOR_THEME, 30, 62, Math.PI / 2, 43 + Math.sin(phase) * 2.8);
       drawLulu(ctx, {
-        cx: 75,
-        cy: 80 - Math.sin(phase) * 2.4,
-        scale: 0.98,
+        cx: 74,
+        cy: 79 - dy,
+        scale: 0.94,
         armL: "rest",
         armR: "rest",
-        armRotL: -Math.sin(phase) * 0.16,
-        armRotR: Math.sin(phase) * 0.16,
+        armRotR: Math.sin(phase) * 0.15,
         earKick,
         squashX: 1 / Math.sqrt(stretchY),
         squashY: stretchY,
         tanRot,
-        tanBob: -Math.max(0, Math.sin(phase - 0.6)) * 4.8,
+        tanBob: -Math.max(0, Math.sin(phase - 0.6)) * 4.2,
       });
-      drawTicks(ctx, 98, 25 - Math.sin(phase) * 2.5, 0.48, PAL.goldTick, tickScale * 0.9);
+      drawTicks(ctx, 98, 25 - dy * 0.8, 0.48, PAL.goldTick, tickScale * 0.88);
       break;
     }
 
     case "horizontal": {
-      const slideX = Math.sin(phase) * 6.5;
-      drawChunkyDoubleArrow(ctx, 64 + slideX * 0.45, 28, Math.PI / 2, 43 + Math.cos(phase) * 3.5);
+      const slideX = Math.sin(phase) * 4.5;
+      const barX = 64 + slideX * 0.38;
       drawLulu(ctx, {
-        cx: 64 + slideX * 0.72,
-        cy: 84 - Math.abs(Math.sin(phase * 2)) * 2.0,
-        scale: 0.92,
+        cx: 64 + slideX * 0.55,
+        cy: 67 - Math.abs(Math.sin(phase * 2)) * 1.6,
+        scale: 0.87,
         armL: "rest",
         armR: "rest",
-        armRotL: Math.sin(phase) * 0.22,
-        armRotR: -Math.sin(phase) * 0.22,
         earKick,
-        bodyRot: Math.sin(phase) * 0.11,
-        gazeX: Math.sin(phase) * 1.4,
-        gazeY: -0.7,
-        squashX: 1 + Math.abs(Math.sin(phase)) * 0.06,
-        squashY: 1 - Math.abs(Math.sin(phase)) * 0.04,
-        tanRot: Math.sin(phase - 0.5) * 0.26,
-        tanBob,
+        bodyRot: Math.sin(phase) * 0.07,
+        gazeX: Math.sin(phase) * 1.2,
+        headRot: Math.sin(phase) * 0.06,
+        tanRot: Math.sin(phase - 0.5) * 0.2,
+        tanBob: tanBob * 0.8,
       });
-      drawTicks(ctx, 103, 50, 0.65, PAL.goldTick, tickScale * 0.88);
+      drawThemedDoubleArrow(ctx, CAPY_CURSOR_THEME, barX, 86, 0, 44 + Math.cos(phase) * 2.0);
       break;
     }
 
     case "diagonal1": {
       const d = Math.sin(phase);
-      drawChunkyDoubleArrow(ctx, 36, 36, -Math.PI / 4, 26.5 + d * 4.0);
+      drawThemedDoubleArrow(ctx, CAPY_CURSOR_THEME, 38, 44, Math.PI / 4, 25 + d * 2.2);
       drawLulu(ctx, {
-        cx: 77 - d * 2.4,
-        cy: 80 - d * 2.4,
-        scale: 0.96,
+        cx: 80 - d * 2.0,
+        cy: 79 - d * 2.0,
+        scale: 0.91,
         armL: "rest",
         armR: "rest",
-        armRotL: d * 0.18,
-        armRotR: -d * 0.18,
+        armRotR: -d * 0.16,
         earKick,
-        bodyRot: -0.13 + d * 0.10,
+        bodyRot: -0.09 + d * 0.07,
         tanRot,
         tanBob,
       });
-      drawFourPointStar(ctx, 98, 25, 4.6 + bounce * 3.4, phase * 0.5, PAL.fur);
+      drawFourPointStar(ctx, 100, 25, 4.4 + bounce * 2.4, phase * 0.5, PAL.fur);
       break;
     }
 
     case "diagonal2": {
       const d = Math.sin(phase);
-      drawChunkyDoubleArrow(ctx, 36, 36, Math.PI / 4, 26.5 + d * 4.0);
+      drawThemedDoubleArrow(ctx, CAPY_CURSOR_THEME, 38, 44, -Math.PI / 4, 25 + d * 2.2);
       drawLulu(ctx, {
-        cx: 77 + d * 2.4,
-        cy: 80 - d * 2.4,
-        scale: 0.96,
+        cx: 80 + d * 2.0,
+        cy: 79 - d * 2.0,
+        scale: 0.91,
         armL: "rest",
         armR: "rest",
-        armRotL: -d * 0.18,
-        armRotR: d * 0.18,
+        armRotR: d * 0.16,
         earKick,
-        bodyRot: 0.13 - d * 0.10,
+        bodyRot: 0.09 - d * 0.07,
         tanRot,
         tanBob,
       });
-      drawFourPointStar(ctx, 98, 25, 4.6 + bounce * 3.4, -phase * 0.5, PAL.tangerineHi);
+      drawFourPointStar(ctx, 100, 25, 4.4 + bounce * 2.4, -phase * 0.5, PAL.tangerineHi);
       break;
     }
 
     case "move": {
       const pat = Math.sin(phase * 2);
-      drawChunkyMoveArrows(ctx, 34, 34, 19.5 + Math.sin(phase) * 3.2);
+      drawThemedMoveArrows(ctx, CAPY_CURSOR_THEME, 38, 44, 21.5 + Math.sin(phase) * 1.8);
       drawLulu(ctx, {
-        cx: 86,
-        cy: 79 - Math.abs(pat) * 2.2,
-        scale: 0.92,
+        cx: 80,
+        cy: 79 - Math.abs(pat) * 1.8,
+        scale: 0.91,
         armL: "type",
         armR: "rest",
-        armRotL: pat * 0.28,
-        armRotR: -pat * 0.18,
+        armRotL: pat * 0.22,
+        armRotR: -pat * 0.16,
         earKick: pat * 0.12,
-        gazeX: -0.95,
-        gazeY: 0.45,
-        headRot: -0.05 + Math.sin(phase) * 0.06,
+        gazeX: -0.9,
+        gazeY: -0.25,
+        headRot: -0.05 + Math.sin(phase) * 0.05,
         tanRot: tanRot * 0.9,
-        tanBob: -Math.abs(pat) * 2.8,
+        tanBob: -Math.abs(pat) * 2.4,
       });
-      drawMiniLaptop(ctx, 48, 99, f);
-      drawTicks(ctx, 102, 24 - Math.abs(pat) * 1.4, 0.45, PAL.pinkTick, tickScale * 0.88);
+      drawTicks(ctx, 104, 24 - Math.abs(pat) * 1.4, 0.45, PAL.pinkTick, tickScale * 0.86);
       break;
     }
 
     case "alternate": {
       const jump = Math.abs(Math.sin(phase));
-      const jSquash = 1 + (jump - 0.35) * 0.12;
-      drawChunkyUpArrow(ctx, 64, 14 - jump * 3.0);
+      const jSquash = 1 + (jump - 0.35) * 0.11;
+      drawThemedUpArrow(ctx, CAPY_CURSOR_THEME, 34, 14 - jump * 2.2, 44.5);
       drawLulu(ctx, {
-        cx: 64,
-        cy: 91 - jump * 5.6,
-        scale: 0.84,
+        cx: 78,
+        cy: 76 - jump * 3.2,
+        scale: 0.89,
         legMode: "cheer",
         legKick: jump,
-        armL: "cheer",
+        armL: "rest",
         armR: "cheer",
-        armRotL: Math.sin(phase * 2) * 0.18,
         armRotR: -Math.sin(phase * 2) * 0.18,
-        earKick: jump * 0.20,
+        earKick: jump * 0.18,
         eyeL: "sparkle",
         eyeR: "sparkle",
         mouth: "laugh",
@@ -1647,24 +1175,24 @@ function drawStateCapybara(ctx, stateId, f) {
         squashX: 1 / Math.sqrt(jSquash),
         squashY: jSquash,
         tanRot,
-        tanBob: -jump * 5.0,
+        tanBob: -jump * 3.6,
       });
-      drawFourPointStar(ctx, 22, 46 - bob * 0.6, 4.2 + jump * 3.4, phase * 0.45, PAL.fur);
-      drawFourPointStar(ctx, 106, 46 + bob * 0.6, 4.2 + (1 - jump) * 3.4, -phase * 0.45, PAL.tangerineHi);
+      drawFourPointStar(ctx, 20, 48 - bob * 0.6, 3.8 + jump * 2.2, phase * 0.45, PAL.fur);
+      drawFourPointStar(ctx, 107, 30 + bob * 0.6, 4.0 + (1 - jump) * 2.2, -phase * 0.45, PAL.tangerineHi);
       break;
     }
 
     case "link": {
-      const clickWave = Math.max(0, Math.sin(phase * 2));
-      const burst = f === 2 || f === 3 ? 0.95 : f === 4 ? 0.5 : 0;
-      drawChunkyPointingHand(ctx, 30, 12, clickWave, burst);
+      const clickWave = Math.max(0, Math.sin(phase * 2)) * 1.4;
+      const burst = f === 2 || f === 3 ? 1.0 : 0;
+      drawThemedPointingHand(ctx, CAPY_CURSOR_THEME, 32, 12, clickWave, burst);
       drawLulu(ctx, {
-        cx: 72,
-        cy: 81 - bounce * 3.2,
-        scale: 0.96,
+        cx: 75,
+        cy: 79 - bounce * 2.4,
+        scale: 0.92,
         armL: "rest",
         armR: "wave",
-        armRotR: Math.sin(phase * 2) * 0.28,
+        armRotR: Math.sin(phase * 2) * 0.26,
         earKick,
         eyeL: f === 5 ? "happy" : "sparkle",
         eyeR: "sparkle",
@@ -1681,75 +1209,60 @@ function drawStateCapybara(ctx, stateId, f) {
 
     case "pin": {
       const hop = Math.abs(Math.sin(phase));
-      const pinSq = hop < 0.25 ? 0.88 : 1 + hop * 0.10;
-      drawChunkyMintArrow(ctx, 10, 8, 0.98);
+      const pinSq = hop < 0.25 ? 0.88 : 1 + hop * 0.08;
+      const pinBob = -hop * 5.2;
+      drawThemedArrow(ctx, CAPY_CURSOR_THEME, 10, 8, 0.98);
+      drawThemedBadge(ctx, CAPY_CURSOR_THEME, 97, 36, "pin", pinBob, Math.sin(phase) * 0.12, pinSq);
       drawLulu(ctx, {
         cx: 71,
-        cy: 81 - bounce * 3.0,
-        scale: 0.97,
+        cy: 79 - bounce * 2.2,
+        scale: 0.93,
         armL: "rest",
         armR: "rest",
-        armRotR: Math.sin(phase * 2) * 0.20,
+        armRotR: Math.sin(phase) * 0.08,
         earKick,
-        gazeX: 0.7,
-        gazeY: -0.55 - hop * 0.35,
-        headRot: 0.03 + hop * 0.10,
+        gazeX: 0.75,
+        gazeY: -0.48 - hop * 0.25,
+        headRot: 0.04 + hop * 0.07,
         tanRot,
         tanBob,
       });
-      drawTangerineBadge(ctx, 96, 33, "pin", -hop * 7.2, Math.sin(phase) * 0.12, pinSq);
       break;
     }
 
     case "person":
     default: {
       const u = f / 8;
-      const heartY = 58 - u * 13;
-      const heartAlpha = Math.sin(u * Math.PI) * 0.96;
-      drawChunkyMintArrow(ctx, 10, 8, 0.98);
+      const heartY = 58 - u * 10;
+      const heartR = 2.0 + Math.sin(u * Math.PI) * 3.6;
+      drawThemedArrow(ctx, CAPY_CURSOR_THEME, 10, 8, 0.98);
+      drawThemedBadge(ctx, CAPY_CURSOR_THEME, 96, 34, "person", Math.sin(phase) * 2.4, Math.sin(phase) * 0.09, 1.0);
       drawLulu(ctx, {
         cx: 71,
-        cy: 81 - bounce * 3.6,
-        scale: 0.97,
+        cy: 79 - bounce * 2.4,
+        scale: 0.93,
         armL: "rest",
         armR: "wave",
-        armRotL: -Math.sin(phase) * 0.14,
-        armRotR: Math.sin(phase * 2) * 0.30,
+        armRotR: Math.sin(phase * 2) * 0.26,
         earKick,
         eyeL: "sparkle",
         eyeR: "sparkle",
         mouth: "laugh",
-        headRot: Math.sin(phase) * 0.09,
+        headRot: Math.sin(phase) * 0.08,
         squashX: 1 / Math.sqrt(stretch),
         squashY: stretch,
         tanRot,
         tanBob,
       });
-      drawTangerineBadge(ctx, 96, 31, "person", Math.sin(phase) * 3.0, Math.sin(phase) * 0.10);
-      drawMiniHeart(ctx, 107 + Math.sin(phase) * 2.2, heartY, 4.8 + bounce * 2.0, heartAlpha, PAL.pinkTick);
+      drawMiniHeart(ctx, 108 + Math.sin(phase) * 1.8, heartY, heartR, 1.0, PAL.pinkTick);
       break;
     }
   }
 }
 
-let _sceneCanvas = null;
-let _whiteCanvas = null;
-
-function ensureScratch(sizePx) {
-  if (!_sceneCanvas) _sceneCanvas = document.createElement("canvas");
-  if (!_whiteCanvas) _whiteCanvas = document.createElement("canvas");
-  if (_sceneCanvas.width !== sizePx || _sceneCanvas.height !== sizePx) {
-    _sceneCanvas.width = sizePx;
-    _sceneCanvas.height = sizePx;
-    _whiteCanvas.width = sizePx;
-    _whiteCanvas.height = sizePx;
-  }
-  return { scene: _sceneCanvas, white: _whiteCanvas };
-}
-
 /**
  * Draws a single frame of a given 水豚噜噜 cursor state onto any 2D canvas context.
- * Uses offscreen compositing to emit a crisp, uniform outer white sticker rim without internal bite-outs.
+ * Uses offscreen compositing via cursor-kit to emit a crisp, uniform outer white sticker rim.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex
@@ -1757,36 +1270,5 @@ function ensureScratch(sizePx) {
  */
 export function drawCapybaraCursorFrame(ctx, stateId, frameIndex, sizePx = 128) {
   const f = ((frameIndex % 8) + 8) % 8;
-  const { scene, white } = ensureScratch(sizePx);
-  const sCtx = scene.getContext("2d", { alpha: true });
-  const wCtx = white.getContext("2d", { alpha: true });
-
-  sCtx.save();
-  sCtx.clearRect(0, 0, sizePx, sizePx);
-  sCtx.scale(sizePx / 128, sizePx / 128);
-  drawStateCapybara(sCtx, stateId, f);
-  sCtx.restore();
-
-  wCtx.save();
-  wCtx.globalCompositeOperation = "copy";
-  wCtx.drawImage(scene, 0, 0);
-  wCtx.globalCompositeOperation = "source-in";
-  wCtx.fillStyle = PAL.white;
-  wCtx.fillRect(0, 0, sizePx, sizePx);
-  wCtx.restore();
-
-  ctx.save();
-  ctx.clearRect(0, 0, sizePx, sizePx);
-  const rim = Math.max(1.15, (sizePx / 128) * 1.9);
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    ctx.drawImage(white, Math.cos(a) * rim, Math.sin(a) * rim);
-  }
-  const innerRim = rim * 0.52;
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.drawImage(white, Math.cos(a) * innerRim, Math.sin(a) * innerRim);
-  }
-  ctx.drawImage(scene, 0, 0);
-  ctx.restore();
+  renderStickerFrame(ctx, sizePx, (sCtx) => drawStateCapybara(sCtx, stateId, f), PAL.white);
 }
