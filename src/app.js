@@ -44,6 +44,10 @@ const listen = T?.event?.listen ?? (async () => () => {});
 const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent);
 let traySyncTimer = 0;
 
+const DEFAULT_SKIN_ID = "capybara";
+const LEGACY_DEFAULT_SKIN_ID = "dimo";
+const DEFAULT_SKIN_INDEX = Math.max(0, SKINS.findIndex((s) => s.id === DEFAULT_SKIN_ID));
+
 /* ---------------- 状态 ---------------- */
 const S = {
   t: 0,
@@ -68,7 +72,7 @@ const S = {
   lastInput: performance.now(),
   headHover: false,
   pointer: null,
-  skinIndex: 1,
+  skinIndex: DEFAULT_SKIN_INDEX,
   showKeyboard: true,
   privacy: false,
   sfxEnabled: false,
@@ -95,7 +99,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.5.3",
+  appVersion: "1.6.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -1739,12 +1743,17 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
   updateToastAutoMs = autoHideMs;
 
   updateToastEl.className = `update-toast ${kind}`;
+  const head = document.createElement("span");
+  head.className = "ut-head";
   const dot = document.createElement("i");
   dot.className = "ut-dot";
   const span = document.createElement("span");
   span.className = "ut-text";
   span.textContent = text;
-  const nodes = [dot, span];
+  head.append(dot, span);
+
+  const actionsWrap = document.createElement("span");
+  actionsWrap.className = "ut-actions";
 
   const actionList = Array.isArray(actions) ? actions : action ? [action] : [];
   for (const act of actionList) {
@@ -1757,7 +1766,7 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
       ev.stopPropagation();
       act.onClick();
     });
-    nodes.push(btn);
+    actionsWrap.append(btn);
   }
 
   const closeBtn = document.createElement("button");
@@ -1770,14 +1779,19 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
     if (typeof onClose === "function") onClose();
     hideUpdateToast();
   });
-  nodes.push(closeBtn);
+  actionsWrap.append(closeBtn);
 
-  updateToastEl.replaceChildren(...nodes);
+  updateToastEl.replaceChildren(head, actionsWrap);
   const wasHidden = updateToastEl.hidden;
   updateToastEl.hidden = false;
   if (wasHidden) void updateToastEl.offsetWidth;
   updateToastEl.classList.add("show");
   requestAnimationFrame(() => syncHitShape());
+  setTimeout(() => {
+    if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) {
+      syncHitShape();
+    }
+  }, 260);
 
   if (autoHideMs > 0 && !updateToastHovered) {
     updateToastTimer = setTimeout(hideUpdateToast, autoHideMs);
@@ -1803,7 +1817,7 @@ function showStarPromptToast() {
   starPrompt.markShown();
   showUpdateToast({
     kind: "star",
-    text: "开源免费，喜欢 VibePaw 求个 Star",
+    text: "开源免费 · 喜欢求个 Star",
     action: {
       label: "★ 点 Star",
       variant: "star",
@@ -1857,7 +1871,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.5.3"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.6.0"}）`;
   return null;
 }
 
@@ -2585,7 +2599,7 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   return {
-    appVersion: S.appVersion || "1.5.3",
+    appVersion: S.appVersion || "1.6.0",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -2669,7 +2683,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.5.3"}`;
+    verEl.textContent = `v${S.appVersion || "1.6.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
   }
   menuEl.querySelectorAll("[data-skin]").forEach((el) => {
@@ -3396,6 +3410,18 @@ function startObsEventStream() {
   };
 }
 
+function hasPriorInstallStorage() {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || "";
+      if (k.startsWith("vibepaw.") || k.startsWith("keypet.") || k.startsWith("starpet.")) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 /* ---------------- 启动 ---------------- */
 window.__DBG = false;
 async function start() {
@@ -3403,6 +3429,7 @@ async function start() {
     document.body.classList.add("obs-mode");
   }
   fit();
+  const hadPriorInstall = hasPriorInstallStorage();
   const rawSavedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
   const savedSkin = rawSavedSkin === "elk" ? "snow" : rawSavedSkin;
   if (rawSavedSkin === "elk") localStorage.setItem("vibepaw.skin", "snow");
@@ -3430,7 +3457,14 @@ async function start() {
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
-    else localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
+    else if (!isObsMode) localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
+  } else if (!isObsMode) {
+    if (hadPriorInstall) {
+      // 老用户此前一直沿用旧版默认角色（迪莫）且未手动切换过皮肤：更新后保留原配置不强行替换
+      const legacyIdx = SKINS.findIndex((s) => s.id === LEGACY_DEFAULT_SKIN_ID);
+      if (legacyIdx >= 0) S.skinIndex = legacyIdx;
+    }
+    localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
@@ -3456,7 +3490,7 @@ async function start() {
     } catch {}
   }
   if (T) {
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.5.3"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.0"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

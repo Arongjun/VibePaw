@@ -11,7 +11,6 @@ import {
 import {
   loadCursorRenderer,
   buildCursorPackPayloadAsync,
-  buildWindowsAniPackPayloadAsync,
 } from "./cursor/pack-builder.js";
 
 const T = window.__TAURI__;
@@ -49,7 +48,6 @@ const btnApplyText = document.getElementById("btn-apply-text");
 const btnSyncPet = document.getElementById("btn-sync-pet");
 const chkSyncPet = document.getElementById("chk-sync-pet");
 const btnRestore = document.getElementById("btn-restore");
-const btnExport = document.getElementById("btn-export");
 
 const urlPack = new URLSearchParams(location.search).get("pack");
 let activePack = getPackById(urlPack || localStorage.getItem("vibepaw.cursor.pack") || "capybara");
@@ -108,7 +106,6 @@ function setBusy(nextBusy, label = null) {
   btnApply.disabled = nextBusy;
   if (btnSyncPet) btnSyncPet.disabled = nextBusy;
   btnRestore.disabled = nextBusy;
-  btnExport.disabled = nextBusy;
   packTabsEl.querySelectorAll("button").forEach((b) => {
     b.disabled = nextBusy;
   });
@@ -407,30 +404,6 @@ async function handleRestore() {
   }
 }
 
-async function handleExportAni() {
-  if (busy) return;
-  if (!invoke) {
-    setFeedback("请在 VibePaw 桌面应用中导出 .ani 指针包。", "err");
-    return;
-  }
-  const pack = activePack;
-  const sz = resolveCursorSize(selectedSizePx);
-  setBusy(true);
-  setFeedback(`正在打包 ${pack.name} 17 个 Windows .ani 指针文件（${sz.px}px）…`);
-  await new Promise((r) => requestAnimationFrame(r));
-  try {
-    const payload = await buildWindowsAniPackPayloadAsync(pack.id, sz.px, (done, total, st) => {
-      setFeedback(`正在生成第 ${done}/${total} 个 Windows .ani（${st.num} ${st.zh}）…`);
-    });
-    const outDir = await invoke("export_cursor_ani_pack", { payload });
-    setFeedback(`已导出 ${pack.name} 17 个 .ani 动画指针与 install.inf 到：${outDir}`, "ok");
-  } catch (err) {
-    setFeedback(`导出失败：${String(err)}`, "err");
-  } finally {
-    setBusy(false, "一键应用指针");
-  }
-}
-
 sizeSeg.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-size]");
   if (!btn) return;
@@ -451,7 +424,6 @@ if (sizeSlider) {
 btnApply.addEventListener("click", handleApply);
 if (btnSyncPet) btnSyncPet.addEventListener("click", handleSyncPet);
 btnRestore.addEventListener("click", handleRestore);
-btnExport.addEventListener("click", handleExportAni);
 
 buildPackTabs();
 buildGrid();

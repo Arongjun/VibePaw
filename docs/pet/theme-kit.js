@@ -121,7 +121,7 @@ export function normalizeTheme(raw) {
   };
 }
 
-export function serializeTheme(theme, skinId = "dimo") {
+export function serializeTheme(theme, skinId = "capybara") {
   const norm = normalizeTheme(theme) || {
     format: "vibepaw-theme",
     version: 1,

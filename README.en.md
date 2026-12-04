@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 
-[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.5.3**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.6.0**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
@@ -41,10 +41,10 @@
   </tr>
 </table>
 
-| Pillar | What's New in v1.5.0 (macOS & Windows in Full Parity) |
+| Pillar | What's New in v1.6.0 (macOS & Windows in Full Parity) |
 | :--- | :--- |
-| 🐾 **7+ 3D Keyboard & Mouse Pets** | **Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, Snow, and Kuro** procedural Three.js rigs + unlimited Workshop builds—live keystrokes, cursor gaze & clicks, lazy loading, and edge-peek listening with zero air-typing. |
-| 🎀 **3 × 17-State Cursor Studio** | Built-in **Cursor Theme Studio** featuring **Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs in 48/64/84px—1-click native apply & instant restore on **macOS & Windows**, portable `.ani` export, and 1-click pet sync. |
+| 🐾 **8+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (new default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, Snow, and Kuro** procedural Three.js rigs + unlimited Workshop builds—9 custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up. |
+| 🎀 **4 × 17-State Cursor Studio** | Built-in **Cursor Theme Studio** featuring redesigned **Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs with live `32–112px` sizing—1-click native apply, Windows anti-reset guard & instant restore on **macOS & Windows**, plus 1-click pet sync. |
 | 🛡️ **Shield & Anti-Ban** | Entering any password box instantly halts key hooks and triggers head-anchored eye covering across all 3D rigs; AI Quota Radar is **100% local read-only with zero proxies or remote probes**. |
 | 🪟 **Cross-Platform Glass UI** | Floating **AI Quota Planner** + **Today's Vibe** cards and Sonoma/Aurora Control Center v2 (left-click tray direct open on Windows) with auto Light/Dark themes and `65%–100%` glass opacity. |
 | 🚀 **Atomic Auto-Update & MCP** | macOS **APFS atomic in-place 1-click upgrade & relaunch** + native Windows NSIS updater; includes 6-angle Vibe Report posters, **7 MCP tools**, and zero-chroma **OBS** streaming. |
@@ -83,19 +83,20 @@ Install and open Arongjun/VibePaw for me
 
 ---
 
-## 🎀 Rilakkuma · Hello Kitty · Usagi 3D Keyboard & Mouse Sets · 17-State Cursor Studio
+## 🎀 Capybara Lulu · Rilakkuma · Hello Kitty · Usagi 3D Keyboard & Mouse Sets · 17-State Cursor Studio
 
 <div align="center">
-  <img src="assets/showcase-cursor.png" width="100%" alt="VibePaw Cursor Theme Studio with Rilakkuma, Hello Kitty and Usagi 17-State Animated Cursors and Matching 3D Pets" />
+  <img src="assets/showcase-cursor.png" width="100%" alt="VibePaw Cursor Theme Studio with Capybara Lulu, Rilakkuma, Hello Kitty and Usagi 17-State Animated Cursors and Matching 3D Pets" />
 </div>
 
-- **3 Coordinated IP Keyboard & Mouse Desk Sets**:
-  - **🐻 Rilakkuma (NEW in v1.5.0)**: Caramel-honey vinyl-toy finish, sunny yellow inner ears, cream muzzle & belly, signature back zipper, warm honey keyboard & mouse rig, plus 17-state honey pancake / Kiiroitori animated cursors.
+- **4 Coordinated IP Keyboard & Mouse Desk Sets**:
+  - **🍊 Capybara Lulu (NEW in v1.6.0 · New Default Pet)**: Chill yuzu-on-head vinyl figurine with citrus-orange sculpted 3D keyboard & mouse rig and redesigned 17-state animated cursors (existing users keep their saved pet automatically on upgrade).
+  - **🐻 Rilakkuma**: Caramel-honey vinyl-toy finish, sunny yellow inner ears, cream muzzle & belly, signature back zipper, warm honey keyboard & mouse rig, plus 17-state honey pancake / Kiiroitori animated cursors.
   - **🎀 Hello Kitty**: Bouncing classic red bow, blue overalls + sunny shirt figurine craft, strawberry-pink keyboard & 17-state animated cursors.
   - **🐰 Usagi**: YAHA! floppy ear physics, butter-cream peach rig & 17-state energetic animated cursors.
   - Keep **Sync Desktop Pet** checked to switch both your 17-state animated cursor and matching 3D keyboard & mouse pet in a single click.
-- **17 Individual Animated Cursor States**: Covers Normal, Help, Working, Busy, Precision, Text, Handwriting, Unavailable, Resize arrows, Move, Link, and more in **Small (48px) / Medium (64px) / Large (84px)** with true 1:1 size preview.
-- **Native macOS & Windows Support**: macOS registers animated cursors natively via CoreGraphics; Windows compiles standards-compliant 17-state RIFF `.ani` cursors into the active scheme (persisting even after VibePaw closes). Restore OS defaults anytime or export a portable `.ani` + `install.inf` bundle.
+- **17 Individual Animated Cursor States**: Covers Normal, Help, Working, Busy, Precision, Text, Handwriting, Unavailable, Resize arrows, Move, Link, and more with `36 / 48 / 64 / 84px` presets and a live `32–112px` slider.
+- **Native macOS & Windows Support**: macOS registers animated cursors natively via CoreGraphics; Windows compiles HiDPI 17-state RIFF `.ani` cursors with live `CursorBaseSize` scaling and auto-guard protection (persisting even after VibePaw closes). Restore OS defaults anytime in 1 click.
 
 ---
 
@@ -153,8 +154,8 @@ flowchart LR
   Quotas --> Core
   Workshop --> Core
 
-  Core --> Pet["7+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nRilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
-  Core --> Cursor["17-State Cursor Theme Studio\n(Rilakkuma / Hello Kitty / Usagi · macOS & Windows · .ani Export)"]
+  Core --> Pet["8+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
+  Core --> Cursor["17-State Cursor Theme Studio\n(Capybara Lulu / Rilakkuma / Hello Kitty / Usagi · macOS & Windows · Live 32–112px)"]
   Core --> Cards["Sonoma Light/Dark Cards & Control Center v2\nAI Quota Planner & Today's Vibe Payoff"]
   Core --> Bridge["Local HTTP, OBS & 7-Tool MCP Bridge\n(127.0.0.1:27520 / /obs / --mcp)"]
 ```
@@ -200,11 +201,11 @@ flowchart LR
 
 ## 📦 Download & Development
 
-| Platform | Latest Release (`v1.5.3`) | Notes |
+| Platform | Latest Release (`v1.6.0`) | Notes |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.5.3_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
-| **macOS Intel (x64)** | [VibePaw_1.5.3_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.5.3_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
+| **macOS Intel (x64)** | [VibePaw_1.6.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
 | **Browser Live Playground** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | Zero-install live 3D pets (all 7 rigs), Workshop, and 1-click AI prompts |
 
 <details>

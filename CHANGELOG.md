@@ -2,6 +2,27 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.0] - 2026-12-04
+
+### Added
+- **Capybara Lulu (水豚噜噜) 3D Keyboard & Mouse Pet + Default Pet for Fresh Installs** (`src/pet/live3d-capybara.js`, `src/cursor/capybara-renderer.js`, `src/app.js`, `src-tauri/src/{bridge.rs,lib.rs,mcp.rs}`, `docs/demo.js`):
+  - Added the 8th built-in 3D keyboard & mouse pet **Capybara Lulu (水豚噜噜)** with a yuzu-on-head sculpted figurine, custom citrus keyboard & mouse rig, 6-track symmetric 8-pet Control Center layout, and full MCP / OBS / Daily Vibe Report support.
+  - Set **Capybara Lulu (`capybara`)** as the default pet for brand-new installations and Online Playground visitors while guaranteeing **existing upgraded users keep their original pet untouched** (both users with a saved `vibepaw.skin` and legacy users who remained on the previous `dimo` default).
+- **Sculpted Designer 3D Mice Across All 9 Pet Engines** (`src/pet/theme-kit.js`, `src/pet/live3d-*.js`):
+  - Replaced the generic mouse mesh with character-specific sculpted 3D mice tailored to all 8 built-in pets and Workshop custom pets.
+- **True 3D Screen-Edge Cling & Peek Across All 9 Pets** (`src/pet/theme-kit.js`, `src/pet/live3d-*.js`, `src/app.js`, `src/style.css`, `docs/demo.{js,css}`):
+  - Replaced legacy 2D CSS edge tilting with genuine 3D screen-edge clinging and peeking physics, paired with smooth typing wake-up and 3D spring keyboard/mouse reveal.
+- **Redesigned 4 × 17-State Animated Cursor Packs** (`src/cursor/{cursor-kit,capybara-renderer,rilakkuma-renderer,hellokitty-renderer,usagi-renderer,cursor-packs}.js`):
+  - Completely redesigned all 4 IP cursor packs (**Capybara Lulu, Rilakkuma, Hello Kitty, Usagi**) with cohesive sticker aesthetics, lively 8-frame animations, and pixel-aligned hotspots.
+
+### Fixed & Changed
+- **Fixed GitHub Star Prompt Ellipsis Truncation** (`src/style.css`, `src/app.js`):
+  - Converted `#update-toast` to a responsive two-group flex layout (`.ut-head` + `.ut-actions`) that stays single-line on wide windows and wraps cleanly onto two centered rows on narrow pet scales (`0.5x–0.8x`) with zero ellipsis clipping.
+- **Fixed AI Refresh Wake-Up Flicker** (`src-tauri/src/ai_monitor.rs`, `src/app.js`):
+  - Eliminated unnecessary wake/flicker cycles during periodic AI monitor refreshes.
+- **Removed Standalone `.ani` Pack Export** (`src/cursor-studio.{html,css,js}`, `src/cursor/{pack-builder,usagi-renderer}.js`, `src-tauri/src/{cursor_theme.rs,lib.rs}`):
+  - Simplified Cursor Studio by removing the user-facing "导出 .ani 包" button, Tauri command, and `install.inf` export while retaining native Windows `.ani` compilation for 1-click system apply.
+
 ## [1.5.3] - 2026-12-04
 
 ### Fixed

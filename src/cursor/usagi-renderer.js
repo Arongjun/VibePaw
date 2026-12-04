@@ -20,7 +20,6 @@ import {
   renderStateVerticalStripPngBase64 as renderStripShared,
   renderStateFramesPngBase64 as renderFramesShared,
   buildCursorPackPayloadAsync,
-  buildWindowsAniPackPayloadAsync,
 } from "./pack-builder.js";
 import {
   renderStickerFrame,
@@ -1287,4 +1286,4 @@ export function renderStateFramesPngBase64(stateId, sizePx, frameCount = 8, scra
   return renderFramesShared(drawUsagiCursorFrame, stateId, sizePx, frameCount, scratchFrame);
 }
 
-export { buildCursorPackPayloadAsync, buildWindowsAniPackPayloadAsync };
+export { buildCursorPackPayloadAsync };

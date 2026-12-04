@@ -1000,7 +1000,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.5.3",
+  appVersion = "1.6.0",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {
@@ -1012,7 +1012,7 @@ export function renderVibeCardDataUrl({
   const c = out.getContext("2d");
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
-  const skinId = skin?.id || "dimo";
+  const skinId = skin?.id || "capybara";
   const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.dimo;
   const pal = isLight ? theme.light : theme.dark;
 

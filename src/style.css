@@ -353,29 +353,33 @@ body.peeking:not(.peek-popped) #key-badge {
 .update-toast {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: 12px;
   transform: translate(-50%, 8px);
-  height: 28px;
-  max-width: calc(100% - 16px);
-  padding: 0 7px 0 9px;
-  border-radius: 999px;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  min-height: 28px;
+  padding: 5px 8px 5px 10px;
+  border-radius: 14px;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  row-gap: 5px;
+  column-gap: 6px;
   z-index: 24;
   opacity: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(22, 28, 42, 0.90) 0%, rgba(14, 19, 30, 0.94) 100%);
+  background: linear-gradient(180deg, rgba(22, 26, 36, 0.93) 0%, rgba(14, 17, 24, 0.96) 100%);
   box-shadow:
-    0 8px 22px rgba(8, 12, 24, 0.30),
-    0 1px 2px rgba(8, 12, 24, 0.16),
-    0 0 0 0.5px rgba(255, 255, 255, 0.22) inset,
-    0 1px 0 rgba(255, 255, 255, 0.16) inset;
-  backdrop-filter: blur(10px) saturate(1.35);
-  -webkit-backdrop-filter: blur(10px) saturate(1.35);
+    0 8px 22px rgba(8, 10, 16, 0.34),
+    0 1px 2px rgba(8, 10, 16, 0.18),
+    0 0 0 0.5px rgba(255, 255, 255, 0.18) inset,
+    0 1px 0 rgba(255, 255, 255, 0.12) inset;
+  backdrop-filter: blur(10px) saturate(1.25);
+  -webkit-backdrop-filter: blur(10px) saturate(1.25);
   color: #f8fafc;
   font-size: 11px;
-  line-height: 1;
+  line-height: 1.3;
   transition: opacity .22s ease, transform .24s cubic-bezier(.22, 1, .36, 1);
 }
 .update-toast[hidden] { display: none !important; }
@@ -385,23 +389,37 @@ body.peeking:not(.peek-popped) #key-badge {
   pointer-events: auto;
 }
 .update-toast.available {
-  background: linear-gradient(180deg, rgba(16, 44, 38, 0.92) 0%, rgba(12, 32, 28, 0.95) 100%);
+  background: linear-gradient(180deg, rgba(16, 40, 34, 0.94) 0%, rgba(11, 28, 24, 0.97) 100%);
   box-shadow:
-    0 8px 22px rgba(8, 20, 16, 0.32),
-    0 0 0 0.5px rgba(74, 222, 128, 0.38) inset,
-    0 1px 0 rgba(167, 243, 208, 0.18) inset;
+    0 8px 22px rgba(8, 20, 16, 0.34),
+    0 0 0 0.5px rgba(74, 222, 128, 0.36) inset,
+    0 1px 0 rgba(167, 243, 208, 0.16) inset;
 }
 .update-toast.star {
-  background: linear-gradient(180deg, rgba(36, 30, 18, 0.92) 0%, rgba(22, 18, 12, 0.95) 100%);
+  background: linear-gradient(180deg, rgba(28, 24, 18, 0.95) 0%, rgba(18, 16, 12, 0.97) 100%);
   box-shadow:
-    0 8px 22px rgba(18, 12, 4, 0.34),
-    0 0 14px rgba(251, 191, 36, 0.14),
-    0 0 0 0.5px rgba(251, 191, 36, 0.36) inset,
-    0 1px 0 rgba(254, 243, 199, 0.18) inset;
+    0 10px 24px rgba(10, 8, 4, 0.40),
+    0 0 0 0.5px rgba(244, 193, 82, 0.38) inset,
+    0 1px 0 rgba(254, 243, 199, 0.14) inset;
+}
+.update-toast .ut-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.update-toast .ut-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
 }
 .update-toast .ut-dot {
-  width: 6.5px;
-  height: 6.5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex: 0 0 auto;
   background: #38bdf8;
@@ -417,30 +435,34 @@ body.peeking:not(.peek-popped) #key-badge {
   background: #fbbf24;
 }
 .update-toast.star .ut-dot {
-  background: #fbbf24;
-  box-shadow: 0 0 6px rgba(251, 191, 36, 0.72);
+  background: #f4c152;
 }
 .update-toast.error .ut-dot {
   background: #fb7185;
 }
 .update-toast .ut-text {
   min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #f8fafc;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.32;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  color: #f6f4ee;
   font-weight: 500;
 }
 .update-toast .ut-btn {
   appearance: none;
   border: 0;
-  height: 19px;
-  padding: 0 8px;
+  height: 20px;
+  padding: 0 9px;
   border-radius: 999px;
   font: inherit;
   font-size: 10.5px;
   font-weight: 600;
-  line-height: 19px;
+  line-height: 20px;
+  white-space: nowrap;
   flex: 0 0 auto;
   cursor: pointer;
   transition: filter .15s ease, transform .15s ease;
@@ -450,8 +472,8 @@ body.peeking:not(.peek-popped) #key-badge {
   color: #052e16;
 }
 .update-toast .ut-btn.star {
-  background: linear-gradient(180deg, #fde68a 0%, #f59e0b 100%);
-  color: #291802;
+  background: linear-gradient(180deg, #f8d675 0%, #e7a92c 100%);
+  color: #241502;
   font-weight: 700;
 }
 .update-toast .ut-btn.link {
@@ -1315,6 +1337,9 @@ button.on .dot::after { transform: translateX(11px); }
 [data-perf="low"] .pet-bubble,
 [data-perf="low"] .update-toast {
   background: linear-gradient(180deg, rgba(18, 24, 38, 0.95) 0%, rgba(12, 16, 26, 0.97) 100%);
+}
+[data-perf="low"] .update-toast.star {
+  background: linear-gradient(180deg, rgba(28, 24, 18, 0.96) 0%, rgba(18, 16, 12, 0.98) 100%);
 }
 [data-perf="low"] .tip {
   background: rgba(248, 250, 254, 0.98);

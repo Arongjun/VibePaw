@@ -275,6 +275,7 @@ pub fn is_windows_default_or_empty_cursor(val: &str) -> bool {
         || lower.ends_with("\\aero_arrow_xl.cur")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn write_windows_ani_directory(dir: &Path, payload: &CursorPackPayload) -> Result<Vec<(String, PathBuf)>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建指针目录: {e}"))?;
     let frame_px = payload.bitmap_px.unwrap_or(payload.size_px).clamp(32, 256);
@@ -301,18 +302,6 @@ fn write_windows_ani_directory(dir: &Path, payload: &CursorPackPayload) -> Resul
         written.push((st.win_key.clone(), path));
     }
 
-    // Write a convenient Windows right-click install.inf alongside the .ani files
-    let scheme_name = format!("VibePaw - {} ({}px)", payload.pack_name, payload.size_px);
-    let inf = format!(
-        "[Version]\r\nsignature=\"$CHICAGO$\"\r\n\r\n\
-         [DefaultInstall]\r\nCopyFiles = Scheme.Cur\r\nAddReg    = Scheme.Reg\r\n\r\n\
-         [DestinationDirs]\r\nScheme.Cur = 10,\"%CUR_DIR%\"\r\n\r\n\
-         [Scheme.Reg]\r\nHKCU,\"Control Panel\\Cursors\\Schemes\",\"%SCHEME_NAME%\",,\"%10%\\%CUR_DIR%\\normal.ani,%10%\\%CUR_DIR%\\help.ani,%10%\\%CUR_DIR%\\working.ani,%10%\\%CUR_DIR%\\busy.ani,%10%\\%CUR_DIR%\\precision.ani,%10%\\%CUR_DIR%\\text.ani,%10%\\%CUR_DIR%\\handwriting.ani,%10%\\%CUR_DIR%\\unavailable.ani,%10%\\%CUR_DIR%\\vertical.ani,%10%\\%CUR_DIR%\\horizontal.ani,%10%\\%CUR_DIR%\\diagonal1.ani,%10%\\%CUR_DIR%\\diagonal2.ani,%10%\\%CUR_DIR%\\move.ani,%10%\\%CUR_DIR%\\alternate.ani,%10%\\%CUR_DIR%\\link.ani,%10%\\%CUR_DIR%\\pin.ani,%10%\\%CUR_DIR%\\person.ani\"\r\n\r\n\
-         [Scheme.Cur]\r\nnormal.ani\r\nhelp.ani\r\nworking.ani\r\nbusy.ani\r\nprecision.ani\r\ntext.ani\r\nhandwriting.ani\r\nunavailable.ani\r\nvertical.ani\r\nhorizontal.ani\r\ndiagonal1.ani\r\ndiagonal2.ani\r\nmove.ani\r\nalternate.ani\r\nlink.ani\r\npin.ani\r\nperson.ani\r\n\r\n\
-         [Strings]\r\nCUR_DIR     = \"Cursors\\VibePaw_{}\"\r\nSCHEME_NAME = \"{}\"\r\n",
-        payload.pack_id, scheme_name
-    );
-    let _ = std::fs::write(dir.join("install.inf"), inf);
     Ok(written)
 }
 
@@ -1615,31 +1604,6 @@ pub async fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus,
     tauri::async_runtime::spawn_blocking(move || restore_system_cursors_inner(&app))
         .await
         .map_err(|e| format!("恢复指针任务异常: {e}"))?
-}
-
-#[tauri::command]
-pub async fn export_cursor_ani_pack(
-    app: AppHandle,
-    payload: CursorPackPayload,
-) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let base_dir = app
-            .path()
-            .desktop_dir()
-            .or_else(|_| app.path().download_dir())
-            .or_else(|_| app.path().app_data_dir())
-            .map_err(|e| e.to_string())?;
-        let folder = base_dir.join(format!(
-            "VibePaw-Cursor-{}-{}px",
-            payload.pack_id, payload.size_px
-        ));
-        write_windows_ani_directory(&folder, &payload)?;
-        let out_str = folder.to_string_lossy().to_string();
-        let _ = crate::reveal_path(out_str.clone());
-        Ok(out_str)
-    })
-    .await
-    .map_err(|e| format!("导出 .ani 指针包异常: {e}"))?
 }
 
 #[cfg(test)]

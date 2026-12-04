@@ -14,7 +14,7 @@
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 
-[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.5.3**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.6.0**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
@@ -41,10 +41,10 @@
   </tr>
 </table>
 
-| 核心模块 | v1.5.0 亮点能力（macOS & Windows 双平台同步） |
+| 核心模块 | v1.6.0 亮点能力（macOS & Windows 双平台同步） |
 | :--- | :--- |
-| 🐾 **7+ 3D 键鼠萌宠** | **轻松熊 (Rilakkuma)、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、雪怪、小黑** 7 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，敲键盘实时击键、滑鼠标追视按键，按需懒加载且贴边自动收键盘零空打字。 |
-| 🎀 **3 套 17 态动态指针** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **轻松熊 / Hello Kitty / 乌萨奇** 3 套完整 17 态动态光标、三档大小可选，支持 **macOS & Windows 原生一键应用、随时恢复默认与导出 `.ani`**，并可联动切换同款 3D 键鼠宠。 |
+| 🐾 **8+ 3D 键鼠萌宠** | **水豚噜噜（全新默认）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、雪怪、小黑** 8 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，全 9 套定制设计师 3D 鼠标 + 真正 3D 屏边贴靠探头，贴边打字丝滑回弹。 |
+| 🎀 **4 套 17 态动态指针** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇** 4 套全新重绘 17 态动态光标与 `32–112px` 实时大小调节，支持 **macOS & Windows 原生一键应用、防系统重置守护与随时恢复默认**，并可联动切换同款 3D 键鼠宠。 |
 | 🛡️ **隐私捂眼 & 防封** | 系统焦点切入密码框瞬间触发监听熔断，全系列 3D 角色按头部姿态实时捂眼零穿模；AI 额度雷达 **100% 纯本地只读、零反代、零云端探测**。 |
 | 🪟 **双平台玻璃卡片** | **AI 额度规划** + **今日 Vibe 战况**双桌面卡片与侧边磨砂控制中心（Windows 支持左键托盘直开），自适应系统明暗、`65%–100%` 透明度调节与贴桌置底。 |
 | 🚀 **原生一键升级 & 生态** | macOS 支持 **APFS 原子原地一键自动升级重启**，Windows 全原生 NSIS 升级；内置 6 维成果战报、**7 项 MCP 工具**与零抠像 **OBS** 透明直播源。 |
@@ -83,19 +83,20 @@
 
 ---
 
-## 🎀 轻松熊 · Hello Kitty · 乌萨奇 3D 键鼠套装 & 17 态指针工坊
+## 🎀 水豚噜噜 · 轻松熊 · Hello Kitty · 乌萨奇 3D 键鼠套装 & 17 态指针工坊
 
 <div align="center">
-  <img src="assets/showcase-cursor.png" width="100%" alt="VibePaw 鼠标指针美化工坊 Cursor Studio 与轻松熊 / Hello Kitty / 乌萨奇 3D 键鼠桌宠" />
+  <img src="assets/showcase-cursor.png" width="100%" alt="VibePaw 鼠标指针美化工坊 Cursor Studio 与水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇 3D 键鼠桌宠" />
 </div>
 
-- **3 套完整同 IP 治愈键鼠桌搭**：
-  - **🐻 轻松熊 Rilakkuma（v1.5.0 NEW）**：焦糖蜂蜜棕手办质感 + 明黄内耳 + 奶油肚皮 + 背后拉链细节，配套暖棕蜂蜜键鼠与 17 态蜂蜜松饼/小鸡动态鼠标指针。
+- **4 套完整同 IP 治愈键鼠桌搭**：
+  - **🍊 水豚噜噜 Capybara Lulu（v1.6.0 NEW · 新装默认角色）**：头顶小橘子 + 情绪稳定呆萌圆团手办质感 + 橘系定制 3D 键鼠，配套 17 态水豚橘子动态鼠标指针（老用户升级完整保留原角色配置）。
+  - **🐻 轻松熊 Rilakkuma**：焦糖蜂蜜棕手办质感 + 明黄内耳 + 奶油肚皮 + 背后拉链细节，配套暖棕蜂蜜键鼠与 17 态蜂蜜松饼/小鸡动态鼠标指针。
   - **🎀 Hello Kitty**：经典红蝴蝶结物理弹跳 + 草莓粉蓝背带裤手办质感 + 17 态蝴蝶结樱桃动态指针。
   - **🐰 乌萨奇 Usagi**：YAHA! 软耳物理摆动 + 奶黄蜜桃键鼠 + 17 态活力星星动态指针。
   - 勾选联动即可在应用鼠标指针时**一键同步切换桌面同款 3D 键鼠宠**，真正实现“桌面萌宠 + 鼠标指针”整套同 IP 搭配。
-- **17 种独立动态指针状态**：覆盖普通选择、后台工作、忙碌、文本、手写、链接、双向调整等全部 **17 种系统光标态**，支持 `48px / 64px / 84px` 三档尺寸与 1:1 实时尺寸预览。
-- **macOS & Windows 双平台原生生效**：**macOS** 通过 CoreGraphics 原生注入系统动画光标，**Windows** 自动编码 17 份标准 RIFF `.ani` 动态指针并写入系统方案，关闭 VibePaw 后指针依然持续生效，随时可一键恢复系统默认或导出含 `install.inf` 的 `.ani` 指针包。
+- **17 种独立动态指针状态**：覆盖普通选择、后台工作、忙碌、文本、手写、链接、双向调整等全部 **17 种系统光标态**，支持 `36 / 48 / 64 / 84px` 快捷档位与 `32–112px` 精细实时调节。
+- **macOS & Windows 双平台原生生效**：**macOS** 通过 CoreGraphics 原生注入系统动画光标，**Windows** 自动编码 17 份标准 RIFF `.ani` 动态指针并同步 `CursorBaseSize` 实时缩放（含防系统设置重置守护），关闭 VibePaw 后指针依然持续生效，随时可一键恢复系统默认。
 
 ---
 
@@ -153,8 +154,8 @@ flowchart LR
   Quotas --> Core
   Workshop --> Core
 
-  Core --> Pet["7+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nRilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
-  Core --> Cursor["17-State Cursor Theme Studio\n(Rilakkuma / Hello Kitty / Usagi · macOS & Windows · .ani Export)"]
+  Core --> Pet["8+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
+  Core --> Cursor["17-State Cursor Theme Studio\n(Capybara Lulu / Rilakkuma / Hello Kitty / Usagi · macOS & Windows · Live 32–112px)"]
   Core --> Cards["Sonoma Light/Dark Cards & Control Center v2\nAI Quota Planner & Today's Vibe Payoff"]
   Core --> Bridge["Local HTTP, OBS & 7-Tool MCP Bridge\n(127.0.0.1:27520 / /obs / --mcp)"]
 ```
@@ -200,11 +201,11 @@ flowchart LR
 
 ## 📦 下载安装与本地开发
 
-| 平台 | 最新版本（v1.5.3） | 说明 |
+| 平台 | 最新版本（v1.6.0） | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.5.3_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
-| **macOS Intel (x64)** | [VibePaw_1.5.3_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.5.3_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.5.3/VibePaw_1.5.3_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.0_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
+| **macOS Intel (x64)** | [VibePaw_1.6.0_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.0_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.0/VibePaw_1.6.0_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
 | **浏览器免安装试玩** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | 无需下载即可体验全部 7 款 3D 键鼠宠、创意工坊与 AI 提示词 |
 
 <details>

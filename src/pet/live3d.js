@@ -22,7 +22,7 @@ const SKIN_LOADERS = {
   cat: () => import("./live3d-cat.js").then((m) => m.createCatLive),
 };
 
-export async function createLiveCat(canvas, design = "dimo", blueprint = null) {
+export async function createLiveCat(canvas, design = "capybara", blueprint = null) {
   const loader = SKIN_LOADERS[design] || SKIN_LOADERS.cat;
   const create = await loader();
   return design === "custom" ? create(canvas, blueprint) : create(canvas);

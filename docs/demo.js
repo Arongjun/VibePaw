@@ -110,7 +110,7 @@ const I18N = {
     f4Title: "⚡ 双桌面卡片 · 纯本地防封 AI 额度",
     f4Desc: "AI 额度规划 + 今日 Vibe 战况双桌面磨砂卡片，支持系统深浅色与透明度调节、滚轮横滑筛选及官方重置卡倒计时，100% 纯本地只读防封。",
     f5Title: "🎀 4 套 17 态动态鼠标指针 · 整套键鼠桌搭",
-    f5Desc: "内置水豚噜噜、轻松熊、Hello Kitty、乌萨奇 4 套完整 17 态动态光标（48/64/84px），macOS & Windows 一键生效并同步切换同款 3D 键鼠宠，随时还原系统默认。",
+    f5Desc: "内置水豚噜噜、轻松熊、Hello Kitty、乌萨奇 4 套完整 17 态动态光标（32–112px 实时调节），macOS & Windows 一键生效并同步切换同款 3D 键鼠宠，随时还原系统默认。",
     f6Title: "📊 6 维成果战报 & 贴边探头倾听",
     f6Desc: "6 种今日劳动成果换算与深浅双主题战报海报，一键复制晒图配文；贴边躲猫猫自动收键盘防空打字，转头好奇倾听敲键节奏。",
     promptTitle: "💬 不会折腾？发给豆包或 WorkBuddy 一句话搞定",
@@ -199,7 +199,7 @@ const I18N = {
     f4Title: "⚡ Dual Desktop Cards · Anti-Ban Quota Radar",
     f4Desc: "Sonoma-glass AI Quota & Today's Vibe desktop cards with auto Light/Dark + opacity slider, scrollable filter tabs, and reset-card countdowns—100% local read-only.",
     f5Title: "🎀 4 × 17-State Animated Cursor Studio",
-    f5Desc: "Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi 17-state animated cursor packs (48/64/84px) with 1-click native macOS & Windows apply, instant pet sync, default restore, and .ani export.",
+    f5Desc: "Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi 17-state animated cursor packs with live 32–112px sizing, 1-click native macOS & Windows apply, instant pet sync, and 1-click default restore.",
     f6Title: "📊 6-Angle Vibe Report & Edge-Peek Listening",
     f6Desc: "6 switchable labor payoff perspectives with Dark/Light PNG posters & 1-click social copy; edge-peek hides the keyboard and stops air-typing with curious head nods.",
     promptTitle: "💬 One-Sentence Setup via Doubao or WorkBuddy",
@@ -232,7 +232,7 @@ let c3 = canvas3d;
 let live = null;
 const S = {
   t: 0,
-  skinId: "dimo",
+  skinId: "capybara",
   shield: false,
   waiting: false,
   strike: false,
@@ -271,7 +271,7 @@ let bubbleTimer = 0;
 
 let mountGen = 0;
 async function mountSkin(id) {
-  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "dimo";
+  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
   const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
@@ -519,7 +519,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.5.3",
+    appVersion: "1.6.0",
     posterTheme: stageWrap.classList.contains("light") ? "light" : "dark",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
@@ -875,7 +875,7 @@ function loop(now) {
 
 const hashTheme = tryLoadHashTheme();
 applyLang();
-mountSkin(hashTheme?.skin || "dimo");
+mountSkin(hashTheme?.skin || "capybara");
 if (hashTheme) applyWorkshopTheme(hashTheme, true);
 resize2d();
 window.addEventListener("resize", resize2d);

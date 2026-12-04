@@ -659,19 +659,6 @@ html, body {
   cursor: pointer;
 }
 
-.cs-btn-ghost {
-  background: transparent;
-  color: var(--ink-soft);
-  border: 1px solid var(--ghost-border);
-  padding: 8px 12px;
-  font-size: 12px;
-}
-
-.cs-btn-ghost:hover:not(:disabled) {
-  background: var(--ghost-hover);
-  color: var(--ink);
-}
-
 .cs-feedback {
   font-size: 12px;
   line-height: 1.45;

@@ -1481,7 +1481,6 @@ pub fn run() {
             cursor_theme::get_cursor_theme_status,
             cursor_theme::apply_cursor_pack,
             cursor_theme::restore_system_cursors,
-            cursor_theme::export_cursor_ani_pack,
             switch_pet_skin,
             get_app_version,
             get_obs_url,

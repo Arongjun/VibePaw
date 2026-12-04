@@ -60,7 +60,7 @@ impl BridgeState {
             port: AtomicU16::new(DEFAULT_PORT),
             shield_active: AtomicBool::new(false),
             snapshot: Mutex::new(BridgeSnapshot {
-                skin: "dimo".to_string(),
+                skin: "capybara".to_string(),
                 show_keyboard: true,
                 privacy: false,
                 shield: false,
@@ -431,7 +431,7 @@ impl BridgeState {
                         snap.privacy = enabled;
                         (snap.skin.clone(), snap.show_keyboard)
                     } else {
-                        ("dimo".to_string(), true)
+                        ("capybara".to_string(), true)
                     };
                     let payload = json!({ "action": "set_privacy", "enabled": enabled });
                     if let Some(app) = app {
