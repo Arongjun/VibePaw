@@ -43,7 +43,7 @@ const btnRestore = document.getElementById("btn-restore");
 const btnExport = document.getElementById("btn-export");
 
 const urlPack = new URLSearchParams(location.search).get("pack");
-let activePack = getPackById(urlPack || localStorage.getItem("vibepaw.cursor.pack") || "rilakkuma");
+let activePack = getPackById(urlPack || localStorage.getItem("vibepaw.cursor.pack") || "capybara");
 let selectedSizeId = localStorage.getItem("vibepaw.cursor.size") || "md";
 let selectedStateId = "normal";
 let busy = false;

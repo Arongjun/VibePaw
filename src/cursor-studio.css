@@ -59,6 +59,64 @@
   --shadow: 0 8px 26px rgba(114, 72, 36, 0.09);
 }
 
+body[data-pack="capybara"] {
+  --bg: #fffbe8;
+  --bg-glow-a: rgba(150, 232, 152, 0.28);
+  --bg-glow-b: rgba(255, 146, 20, 0.18);
+  --card: #fffef9;
+  --card-border: #eadbb2;
+  --ink: #4a2610;
+  --ink-soft: #856141;
+  --cream: #fff5ce;
+  --peach: #ffe2b3;
+  --peach-deep: #ff8a1e;
+  --gold: #ffeb5e;
+  --gold-deep: #ff8a1e;
+  --spot-a: #f6fff5;
+  --spot-b: #e6fae3;
+  --spot-border: #aee2ab;
+  --spot-halo: rgba(150, 232, 152, 0.26);
+  --tag-bg: #ffe5a6;
+  --tag-border: #e5b762;
+  --seg-bg: #faf0d4;
+  --seg-border: #ead29c;
+  --btn-pri-a: #ffa826;
+  --btn-pri-b: #ff7c14;
+  --btn-pri-ink: #ffffff;
+  --btn-pri-border: #a84908;
+  --btn-pri-shadow: rgba(255, 138, 30, 0.30);
+  --btn-peach-a: #f1fdec;
+  --btn-peach-b: #daf7d4;
+  --btn-peach-border: #8bc988;
+  --card-bg: #fffef9;
+  --card-hover-border: #9fd89c;
+  --card-sel-bg: #f6fff4;
+  --brand-a: #fff2b8;
+  --brand-b: #ffd982;
+  --brand-border: #e7b55c;
+  --pill-bg: #f8efd3;
+  --pill-border: #e8d39f;
+  --badge-bg: #f4fdef;
+  --badge-border: #bde4b9;
+  --badge-warm-bg: #fff1d6;
+  --badge-warm-border: #f2c47d;
+  --badge-warm-ink: #8a4310;
+  --true-bg: #f7fef4;
+  --true-border: #b6dfa9;
+  --ghost-border: #e6d1a4;
+  --ghost-hover: #fff8e2;
+  --feed-bg: #fdf5dc;
+  --feed-border: #ede0b9;
+  --chip-bg: #f6fef2;
+  --chip-border: #c2e6bd;
+  --chip-hover-bg: #e7fae2;
+  --chip-hover-border: #8dcf89;
+  --input-border: #c2e6bd;
+  --card-en: #947657;
+  --brand-sub: #7a4212;
+  --shadow: 0 8px 26px rgba(114, 72, 24, 0.10);
+}
+
 body[data-pack="rilakkuma"] {
   --bg: #fff9eb;
   --bg-glow-a: rgba(255, 216, 41, 0.25);

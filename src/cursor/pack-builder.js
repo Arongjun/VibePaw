@@ -9,6 +9,7 @@
 import { CURSOR_STATES, getSizeById, getPackById } from "./cursor-packs.js";
 
 const RENDERER_LOADERS = {
+  capybara: () => import("./capybara-renderer.js").then((m) => m.drawCapybaraCursorFrame),
   rilakkuma: () => import("./rilakkuma-renderer.js").then((m) => m.drawRilakkumaCursorFrame),
   hellokitty: () => import("./hellokitty-renderer.js").then((m) => m.drawHelloKittyCursorFrame),
   usagi: () => import("./usagi-renderer.js").then((m) => m.drawUsagiCursorFrame),
@@ -102,8 +103,11 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId 
   try {
     for (let i = 0; i < CURSOR_STATES.length; i++) {
       const st = CURSOR_STATES[i];
-      const hotX = Math.max(0, Math.min(px - 1, Math.round((st.hotX / 128) * px)));
-      const hotY = Math.max(0, Math.min(px - 1, Math.round((st.hotY / 128) * px)));
+      const customHot = pack.hotspots?.[st.id];
+      const rawHotX = customHot ? customHot.hotX : st.hotX;
+      const rawHotY = customHot ? customHot.hotY : st.hotY;
+      const hotX = Math.max(0, Math.min(px - 1, Math.round((rawHotX / 128) * px)));
+      const hotY = Math.max(0, Math.min(px - 1, Math.round((rawHotY / 128) * px)));
 
       if (isMac) {
         const strip1xPng = renderStateVerticalStripPngBase64(drawFrame, st.id, px, frameCount, scratch1x);
@@ -169,11 +173,14 @@ export async function buildWindowsAniPackPayloadAsync(packId = "hellokitty", siz
   try {
     for (let i = 0; i < CURSOR_STATES.length; i++) {
       const st = CURSOR_STATES[i];
+      const customHot = pack.hotspots?.[st.id];
+      const rawHotX = customHot ? customHot.hotX : st.hotX;
+      const rawHotY = customHot ? customHot.hotY : st.hotY;
       states.push({
         id: st.id,
         winKey: st.winKey,
-        hotX: Math.max(0, Math.min(px - 1, Math.round((st.hotX / 128) * px))),
-        hotY: Math.max(0, Math.min(px - 1, Math.round((st.hotY / 128) * px))),
+        hotX: Math.max(0, Math.min(px - 1, Math.round((rawHotX / 128) * px))),
+        hotY: Math.max(0, Math.min(px - 1, Math.round((rawHotY / 128) * px))),
         strip1xPng: null,
         strip2xPng: null,
         framesPng: renderStateFramesPngBase64(drawFrame, st.id, px, frameCount, frameCanvas),

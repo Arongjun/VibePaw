@@ -933,7 +933,7 @@ function drawAngerMark(mood) {
     const p = live.headPoint();
     const isSnow = live.id === "snow";
     const isDoll = live.id === "doll";
-    const isUsagi = live.id === "usagi" || live.id === "hellokitty" || live.id === "rilakkuma";
+    const isUsagi = live.id === "usagi" || live.id === "hellokitty" || live.id === "rilakkuma" || live.id === "capybara";
     const dx = isSnow ? 52 : isDoll ? 56 : isUsagi ? 54 : 48;
     const dy = isSnow ? 14 : isDoll ? 12 : isUsagi ? 14 : 14;
     cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
@@ -981,7 +981,7 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
 function drawAiWaitMark() {
   const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
-  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma";
+  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
   const { cx, cy } = getHeadStageAnchor(isSnow ? 52 : isDoll ? 54 : isUsagi ? 54 : 46, isSnow || isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 6.5) * 3.5;
   const pulse = 1 + Math.sin(S.t * 7.5) * 0.08;
@@ -1010,7 +1010,7 @@ function drawAiWaitMark() {
 function drawShieldMark() {
   const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
-  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma";
+  const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
   const { cx, cy } = getHeadStageAnchor(isSnow ? 50 : isDoll ? 52 : isUsagi ? 54 : 44, isSnow || isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 4.2) * 2.2;
   ctx.save();

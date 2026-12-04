@@ -396,8 +396,8 @@ impl BridgeState {
                 let skin = args
                     .get("skin")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| "skin is required (dimo|cat|snow|doll|usagi|hellokitty|rilakkuma)".to_string())?;
-                if !matches!(skin, "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty" | "rilakkuma") {
+                    .ok_or_else(|| "skin is required (dimo|cat|snow|doll|usagi|hellokitty|rilakkuma|capybara)".to_string())?;
+                if !matches!(skin, "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
                     return Err(format!("unknown skin: {skin}"));
                 }
                 let (show_keyboard, privacy) = if let Ok(mut snap) = self.snapshot.lock() {

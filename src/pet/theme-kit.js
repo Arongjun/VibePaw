@@ -114,7 +114,7 @@ export function normalizeTheme(raw) {
     version: 1,
     id: typeof raw.id === "string" ? raw.id.slice(0, 32) : "custom",
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 32) : "自定义主题",
-    skin: typeof raw.skin === "string" && ["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma"].includes(raw.skin) ? raw.skin : undefined,
+    skin: typeof raw.skin === "string" && ["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(raw.skin) ? raw.skin : undefined,
     keyboard: hasKb ? kb : null,
     accessory: acc,
     accessoryColor: cleanHex(raw.accessoryColor, "#38bdf8"),

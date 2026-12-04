@@ -25,6 +25,7 @@ const FILES = [
   "pet/live3d-usagi.js",
   "pet/live3d-hellokitty.js",
   "pet/live3d-rilakkuma.js",
+  "pet/live3d-capybara.js",
   "pet/live3d-custom.js",
 ];
 

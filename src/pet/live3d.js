@@ -9,6 +9,7 @@
 //   乌萨奇      -> ./live3d-usagi.js
 //   Hello Kitty -> ./live3d-hellokitty.js
 //   轻松熊      -> ./live3d-rilakkuma.js
+//   水豚噜噜    -> ./live3d-capybara.js
 const SKIN_LOADERS = {
   dimo: () => import("./live3d-dimo.js").then((m) => m.createDimoLive),
   snow: () => import("./live3d-snow.js").then((m) => m.createSnowLive),
@@ -16,6 +17,7 @@ const SKIN_LOADERS = {
   usagi: () => import("./live3d-usagi.js").then((m) => m.createUsagiLive),
   hellokitty: () => import("./live3d-hellokitty.js").then((m) => m.createHelloKittyLive),
   rilakkuma: () => import("./live3d-rilakkuma.js").then((m) => m.createRilakkumaLive),
+  capybara: () => import("./live3d-capybara.js").then((m) => m.createCapybaraLive),
   custom: () => import("./live3d-custom.js").then((m) => m.createCustomLive),
   cat: () => import("./live3d-cat.js").then((m) => m.createCatLive),
 };

@@ -888,6 +888,33 @@ const SKIN_CARD_THEME = {
       ink3: "#877666",
     },
   },
+  capybara: {
+    edition: "NO.08 · CITRUS ZEN",
+    cnName: "水豚噜噜",
+    enName: "Citrus Zen Lulu",
+    dark: {
+      mat: "#110c07",
+      sheet: "#1b140d",
+      stageA: "#352312",
+      stageB: "#140e08",
+      accent: "#f7b948",
+      glow: "#ffd55a",
+      ink1: "#faf4e8",
+      ink2: "#dbd0bf",
+      ink3: "#948673",
+    },
+    light: {
+      mat: "#f1e9d8",
+      sheet: "#fdfaf2",
+      stageA: "#ffffff",
+      stageB: "#f8eed6",
+      accent: "#b85a0c",
+      glow: "#f2aa36",
+      ink1: "#24190e",
+      ink2: "#544332",
+      ink3: "#8a7865",
+    },
+  },
 };
 
 const EDITORIAL_TOOL_COLORS_DARK = {

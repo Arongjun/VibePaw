@@ -98,7 +98,8 @@ body.peeking:not(.peek-popped) #key-badge {
 }
 .ai-bar[data-design="usagi"],
 .ai-bar[data-design="hellokitty"],
-.ai-bar[data-design="rilakkuma"] {
+.ai-bar[data-design="rilakkuma"],
+.ai-bar[data-design="capybara"] {
   top: clamp(12px, 7%, 42px);
 }
 .ai-bar[hidden] { display: none !important; }
@@ -604,6 +605,13 @@ body.peeking:not(.peek-popped) #key-badge {
     0 0 0 1.2px rgba(198, 131, 26, 0.58) inset;
   color: #56341c;
 }
+.key-badge[data-design="capybara"] {
+  background: linear-gradient(180deg, rgba(255, 253, 240, 0.96) 0%, rgba(255, 239, 194, 0.96) 100%);
+  box-shadow:
+    0 2px 7px rgba(107, 61, 24, 0.22),
+    0 0 0 1.2px rgba(255, 138, 30, 0.56) inset;
+  color: #5c3415;
+}
 .key-badge.show { animation: key-badge-rise 0.38s cubic-bezier(0.2, 0.75, 0.25, 1) both; }
 .key-badge.leaving { animation: key-badge-settle 0.46s cubic-bezier(0.4, 0, 0.55, 1) both; }
 @keyframes key-badge-rise {
@@ -874,18 +882,25 @@ body.resolved-dark .menu {
 .menu button[hidden] { display: none; }
 .menu button:focus-visible { outline: 2px solid rgba(56, 189, 248, 0.55); outline-offset: -2px; }
 
-/* 宠物：紧凑分段选择器（3 列网格，7 宠时末项自动满行居中对称） */
+/* 宠物：紧凑分段选择器（6 轨响应式网格，8 宠时自动呈 3+3+2 对称居中排布） */
 .seg {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
   border-radius: 11px;
   background: var(--pm-surface);
   border: 0.5px solid var(--pm-surface-border);
 }
+.seg > button {
+  grid-column: span 2;
+}
 .seg > button:last-child:nth-child(3n + 1) {
   grid-column: 1 / -1;
+}
+.seg > button:nth-last-child(2):nth-child(3n + 1),
+.seg > button:last-child:nth-child(3n + 2) {
+  grid-column: span 3;
 }
 .seg button {
   justify-content: center;
@@ -1255,6 +1270,7 @@ kbd {
 .s-usagi { background: linear-gradient(155deg, #fcf0cc 0%, #fed564 46%, #f2988f 100%); }
 .s-hellokitty { background: linear-gradient(155deg, #ffffff 0%, #ffc2d4 46%, #f22943 100%); }
 .s-rilakkuma { background: linear-gradient(155deg, #ffd829 0%, #c6831a 52%, #7a4512 100%); }
+.s-capybara { background: linear-gradient(155deg, #ffeb5e 0%, #ff9314 54%, #69b342 100%); }
 
 .dot {
   margin-left: auto;

@@ -1,0 +1,2767 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+/**
+ * 皮肤「水豚噜噜」(Capybara Lulu)：严格 1:1 对照原版三视图雕塑的 3D 桌面键盘宠。
+ *
+ * 核心特征还原：
+ * - 纯正全凸梨形豚头（上颅平滑收窄至全宽 62%，下颊丰盈展开，零内凹腮袋）+ 几乎包裹整个下半张脸（92% 宽度）的
+ *   柔雾空气感橘红大鼻头 + 纤细优雅弧线微笑；
+ * - 高位贴颅斜切杏圆大眼（蓝虹膜与大黑瞳靠鼻梁内侧紧贴，仅外上眼角留亮白眼白新月，双瞳统一右上角单高光）；
+ * - 颅顶两侧钝圆小翘耳 + 正中扁圆饱满小橘子与直立小绿蒂；
+ * - 饱满长黄胸腹（占总高 22%）+ 立体阶梯裤脚陶土橘短裤 + 窄柱状平底小黄短腿；
+ * - 自然内收贴身长弧手臂（欢呼态高举过头呈 V 字，张嘴露出圆润宽扁单颗小白上牙与粉舌）。
+ */
+import * as THREE from "../vendor/three.module.js";
+import { createKeyboardReveal, createThemeController } from "./theme-kit.js";
+
+/* ==================== 水豚噜噜明黄 × 橘红吻部 × 陶土橘短裤配色 ==================== */
+const CAPY_PAL = {
+  TANGERINE: 0xff9c16,
+  STEM: 0x6f9e38,
+  INK: 0x7a461c,
+  SPARKLE: 0xffc636,
+  LEAF_ACCENT: 0x69b342,
+};
+
+const KB_PAL = {
+  board: "#7a461c",
+  deck: "#ffe082",
+  key: "#fffdf2",
+  mod: "#ffb74d",
+  accent: "#ff8a1e",
+  hit: "#ff702a",
+};
+
+const MOUSE_BODY = 0xfffaf0;
+const MOUSE_RIM = 0x7a461c;
+
+const UNIT = 0.188;
+const Z0 = 0.28;
+const DESK_DX = 0.22;
+const KEY_TOP = 0.11;
+
+const PET_SCALE = 0.96;
+const PET_Z = -0.22;
+
+const HEAD_RX = 0.724;
+const HEAD_RY = 0.538;
+const HEAD_RZ = 0.680;
+
+const BASE_HEAD_PITCH = -0.04;
+const ARM_LEN = 0.54;
+const TORSO_TILT_X = -0.04;
+const BIND_SHOULDER_X = 0.42;
+const BIND_SHOULDER_Y = 0.24;
+const BIND_SHOULDER_Z = 0.01;
+const BIND_DIR_X = 0.990;
+const BIND_DIR_Y = -0.138;
+const BIND_DIR_Z = 0.030;
+const BIND_DIR_LEN = Math.hypot(BIND_DIR_X, BIND_DIR_Y, BIND_DIR_Z);
+const BIND_DX = BIND_DIR_X / BIND_DIR_LEN;
+const BIND_DY = BIND_DIR_Y / BIND_DIR_LEN;
+const BIND_DZ = BIND_DIR_Z / BIND_DIR_LEN;
+const BIND_ARM_SEG = 0.365;
+const BODY_BLEND_K = 0.17;
+
+const ROWS = [
+  [["`", 1], ["1", 1], ["2", 1], ["3", 1], ["4", 1], ["5", 1], ["6", 1], ["7", 1], ["8", 1], ["9", 1], ["0", 1], ["-", 1], ["=", 1], ["del", 2]],
+  [["tab", 1.5], ["q", 1], ["w", 1], ["e", 1], ["r", 1], ["t", 1], ["y", 1], ["u", 1], ["i", 1], ["o", 1], ["p", 1], ["[", 1], ["]", 1], ["\\", 1.5]],
+  [["caps", 1.75], ["a", 1], ["s", 1], ["d", 1], ["f", 1], ["g", 1], ["h", 1], ["j", 1], ["k", 1], ["l", 1], [";", 1], ["'", 1], ["ret", 2.25]],
+  [["shift", 2.25], ["z", 1], ["x", 1], ["c", 1], ["v", 1], ["b", 1], ["n", 1], ["m", 1], [",", 1], [".", 1], ["/", 1], ["shift", 2.75]],
+  [["ctrl", 1.25], ["alt", 1.25], ["cmd", 1.25], ["space", 6.75], ["cmd", 1.25], ["alt", 1.25], ["ctrl", 1.25]],
+];
+
+const SHOW = {
+  "`": "`", del: "⌫", tab: "tab", caps: "caps", ret: "⏎",
+  shift: "⇧", ctrl: "ctrl", alt: "alt", cmd: "⌘", space: "",
+};
+
+const OWNER_LEFT = new Set([
+  "`", "1", "2", "3", "4", "5", "tab", "q", "w", "e", "r", "t",
+  "caps", "a", "s", "d", "f", "g", "shift", "z", "x", "c", "v", "b",
+  "ctrl", "alt", "cmd", "esc",
+]);
+
+const RISE = 32;
+const FALL = 46;
+const STRIKE = RISE + FALL;
+
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => {
+  const t = clamp((v - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+function damp(v, vel, target, freq, dt) {
+  const f = 1 + 2 * dt * freq;
+  const oo = freq * freq;
+  const hoo = dt * oo;
+  const hhoo = dt * hoo;
+  const inv = 1 / (f + hhoo);
+  return [(f * v + dt * vel + hhoo * target) * inv, (vel + hoo * (target - v)) * inv];
+}
+const flat = (color) => new THREE.MeshBasicMaterial({ color });
+
+/* ==================== 键盘几何与图集 ==================== */
+
+function roundedSlab(w, d, r, height, curveSegments = 5) {
+  const shape = new THREE.Shape();
+  const x = w / 2;
+  const y = d / 2;
+  const rad = Math.min(r, x, y);
+  shape.moveTo(-x + rad, -y);
+  shape.lineTo(x - rad, -y);
+  shape.quadraticCurveTo(x, -y, x, -y + rad);
+  shape.lineTo(x, y - rad);
+  shape.quadraticCurveTo(x, y, x - rad, y);
+  shape.lineTo(-x + rad, y);
+  shape.quadraticCurveTo(-x, y, -x, y - rad);
+  shape.lineTo(-x, -y + rad);
+  shape.quadraticCurveTo(-x, -y, -x + rad, -y);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments });
+  geo.rotateX(-Math.PI / 2);
+  return geo;
+}
+
+function buildLegendAtlas(items, size = 1024) {
+  const cols = 8;
+  const rows = 8;
+  const cell = size / cols;
+  const scale = cell / 128;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  g.fillStyle = "#5c3415";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  items.forEach((item, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const ox = col * cell;
+    const oy = row * cell;
+    const wide = item.text.length > 1;
+    g.font = wide
+      ? `700 ${Math.round(36 * scale)}px sans-serif`
+      : `800 ${Math.round(64 * scale)}px sans-serif`;
+    g.fillText(item.text, ox + cell * 0.5, oy + cell * (72 / 128));
+  });
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return { tex, cols, rows, size };
+}
+
+function weldSphereSeamNormals(geo, wSeg, hSeg) {
+  const nor = geo.attributes.normal;
+  for (let j = 0; j <= hSeg; j++) {
+    const i0 = j * (wSeg + 1);
+    const i1 = i0 + wSeg;
+    const nx = nor.getX(i0) + nor.getX(i1);
+    const ny = nor.getY(i0) + nor.getY(i1);
+    const nz = nor.getZ(i0) + nor.getZ(i1);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nor.setXYZ(i0, nx / len, ny / len, nz / len);
+    nor.setXYZ(i1, nx / len, ny / len, nz / len);
+  }
+  nor.needsUpdate = true;
+}
+
+/* ==================== 柔雾潮玩 sRGB 着色器（精确对照原版配色） ==================== */
+
+const CAPY_GLSL_COMMON = `
+float aa(float d) { float w = fwidth(d) + 1e-4; return smoothstep(-w, w, d); }
+float smin(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+vec3 shadeVinyl(vec3 baseCol, vec3 shadeCol, vec3 hiCol, vec3 rimCol, float ndl, float ndv, float rimAmt) {
+  float lit = smoothstep(-0.46, 0.36, ndl);
+  float spec = smoothstep(0.55, 0.94, ndl);
+  vec3 c = mix(shadeCol, baseCol, lit * 0.85 + 0.15);
+  c = mix(c, hiCol, spec * 0.22);
+  float rim = pow(1.0 - max(ndv, 0.0), 3.0);
+  c = mix(c, rimCol, rim * rimAmt);
+  return c;
+}
+`;
+
+const CAPY_LIGHT_DIR = () => new THREE.Vector3(0.08, 0.56, 0.82).normalize();
+
+// 精确对齐 Ref 1~4 暖奶油蜂蜜黄（告别偏绿荧光柠檬黄）
+const FUR_BASE = "vec3(0.992, 0.892, 0.425)";
+const FUR_SHADE = "vec3(0.935, 0.728, 0.295)";
+const FUR_HI = "vec3(1.000, 0.945, 0.560)";
+const FUR_RIM = "vec3(0.885, 0.655, 0.235)";
+
+// 原版柔和陶土珊瑚橘短裤
+const SHORTS_BASE = "vec3(0.945, 0.525, 0.242)";
+const SHORTS_SHADE = "vec3(0.818, 0.402, 0.155)";
+const SHORTS_HI = "vec3(0.976, 0.596, 0.320)";
+const SHORTS_RIM = "vec3(0.745, 0.348, 0.128)";
+const SHORTS_SEAM = "vec3(0.755, 0.365, 0.138)";
+
+function createCapyVelvetMaterial(baseExpr, shadeExpr, hiExpr, rimExpr, rimAmt = 0.20) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      ${CAPY_GLSL_COMMON}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+        vec3 col = shadeVinyl(${baseExpr}, ${shadeExpr}, ${hiExpr}, ${rimExpr}, ndl, ndv, ${rimAmt.toFixed(2)});
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyHeadMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+      uLaugh: { value: 0 },
+      uCheeky: { value: 0 },
+      uShock: { value: 0 },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      void main() {
+        vLocalPos = position;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      uniform float uLaugh;
+      uniform float uCheeky;
+      uniform float uShock;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocalPos;
+      ${CAPY_GLSL_COMMON}
+
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+
+        // 1. 实测 92% 脸宽柔雾空气感橘红大鼻头（和谐衔接暖奶油蜂蜜黄）
+        vec3 snoutBase = vec3(0.992, 0.608, 0.055);
+        vec3 snoutMid = vec3(0.996, 0.725, 0.165);
+        vec3 snoutShade = vec3(0.935, 0.468, 0.025);
+        vec3 snoutHi = vec3(1.000, 0.775, 0.245);
+        vec3 snoutRim = vec3(0.900, 0.485, 0.050);
+        vec3 snoutLit = shadeVinyl(snoutBase, snoutShade, snoutHi, snoutRim, ndl, ndv, 0.16);
+        vec3 snoutMidLit = shadeVinyl(snoutMid, mix(${FUR_SHADE}, snoutShade, 0.56), snoutHi, snoutRim, ndl, ndv, 0.16);
+
+        float frontFade = smoothstep(-0.28, 0.14, vLocalPos.z);
+        float snoutRx = mix(0.62, 0.77, smoothstep(0.24, -0.32, vLocalPos.y));
+        float snoutRy = vLocalPos.y < -0.105 ? 0.485 : 0.400;
+        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.105)) / vec2(snoutRx, snoutRy);
+        float dSnout = length(sp);
+        float haloMask = (1.0 - smoothstep(0.64, 1.08, dSnout)) * frontFade;
+        float coreMask = (1.0 - smoothstep(0.40, 0.94, dSnout)) * frontFade;
+        vec3 col = mix(furCol, snoutMidLit, haloMask * 0.92);
+        col = mix(col, snoutLit, coreMask * 0.97);
+
+        // 2. 头顶小橘子柔和接触阴影（零眼袋脏圈）
+        float tanDist = length(vLocalPos.xz) / 0.22;
+        float tanAO = smoothstep(0.38, 0.52, vLocalPos.y) * (1.0 - smoothstep(0.55, 1.25, tanDist));
+        col = mix(col, vec3(0.92, 0.72, 0.18), tanAO * 0.26);
+
+        // 3. 四款原版实测嘴型：Ref 1 微笑 / Ref 2 U型兜底大笑 / Ref 3 斜嘴角露白牙 / Ref 4 波浪豆子惊讶嘴
+        float mouthFront = smoothstep(0.30, 0.46, vLocalPos.z);
+        if (mouthFront > 0.001 && vLocalPos.y < 0.14) {
+          vec3 mouthInk = vec3(0.22, 0.09, 0.02);
+          if (uShock > 0.25 && uLaugh < 0.35 && uCheeky < 0.35) {
+            // Ref 4 实测波浪皱眉豆子惊讶嘴 + 右上微露齿
+            float ms = smoothstep(0.25, 0.75, uShock);
+            vec2 spM = (vLocalPos.xy - vec2(0.0, -0.185)) / vec2(0.215 * ms, 0.105 * ms);
+            float waveTop = 0.55 + 0.28 * spM.x - 0.85 * spM.x * spM.x;
+            float waveBot = -0.42 + 0.20 * cos(spM.x * 3.14159) + 0.22 * pow(spM.x, 4.0);
+            float dShock = smin(
+              smin((waveTop - spM.y) * 0.22, (spM.y - waveBot) * 0.22, 0.03),
+              (1.0 - spM.x * spM.x) * 0.25,
+              0.035
+            );
+            float shockMask = aa(dShock) * mouthFront * step(abs(spM.x), 1.2) * step(abs(spM.y), 1.4);
+            vec3 sCol = mouthInk;
+            float xtS = clamp((spM.x - 0.165) / 0.415, -1.0, 1.0);
+            float sToothBot = waveTop - 0.30 * sqrt(max(0.0, 1.0 - xtS * xtS));
+            float dSTooth = (spM.y - sToothBot) * 0.24;
+            sCol = mix(sCol, vec3(0.95, 0.96, 0.98), aa(dSTooth) * step(-0.25, spM.x) * step(spM.x, 0.58));
+            col = mix(col, sCol, shockMask);
+          } else if (uCheeky > 0.04 && uLaugh < 0.35) {
+            // Ref 3 实测斜翘俏皮笑嘴：右嘴角上扬 + 弧形小白上牙 + 暖棕粉舌
+            float ms = mix(0.45, 1.0, smoothstep(0.04, 0.32, uCheeky));
+            vec2 dxy = vLocalPos.xy - vec2(0.015, -0.155);
+            float ca = 0.9872;
+            float sa = -0.1593;
+            vec2 cp = vec2(dxy.x * ca - dxy.y * sa, dxy.x * sa + dxy.y * ca) / vec2(0.235 * ms, 0.115 * ms);
+            float topLip = -0.02 + 0.32 * cp.x * cp.x;
+            float botLip = -0.92 + 1.22 * cp.x * cp.x;
+            float dCheeky = smin(
+              smin((topLip - cp.y) * 0.22, (cp.y - botLip) * 0.22, 0.025),
+              (1.0 - cp.x * cp.x) * 0.22,
+              0.025
+            );
+            float cMask = aa(dCheeky) * mouthFront * step(abs(cp.x), 1.2) * step(abs(cp.y), 1.4);
+            vec3 cCol = mouthInk;
+            float dCTongue = (1.0 - length((cp - vec2(0.0, -0.82)) / vec2(0.58, 0.38))) * 0.22;
+            cCol = mix(cCol, vec3(0.48, 0.20, 0.16), aa(dCTongue));
+            float xtC = clamp(cp.x / 0.56, -1.0, 1.0);
+            float cToothBot = topLip - 0.28 * sqrt(max(0.0, 1.0 - xtC * xtC));
+            float dCTooth = min((cp.y - cToothBot) * 0.26, (topLip + 0.04 - cp.y) * 0.26);
+            cCol = mix(cCol, vec3(0.97, 0.97, 0.98), aa(dCTooth) * step(abs(cp.x), 0.56));
+            col = mix(col, cCol, cMask);
+          } else if (uLaugh < 0.04) {
+            // Ref 1 实测微笑底点位于 y=-0.255 (f=48.5%)，唇角上扬至 y=-0.205
+            float mx = vLocalPos.x / 0.172;
+            float curveY = -0.205 - 0.050 * (1.0 - clamp(mx * mx, 0.0, 1.0));
+            float thick = mix(0.0042, 0.0014, smoothstep(0.35, 1.0, abs(mx)));
+            float dSmile = min(thick - abs(vLocalPos.y - curveY), (1.0 - abs(mx)) * 0.06);
+            col = mix(col, mouthInk, aa(dSmile) * mouthFront);
+          } else {
+            // Ref 2 实测圆厚 U 型大笑：上唇略高 + 圆底U碗 + 居中雪白弧形上牙 + 珊瑚粉舌
+            float ms = mix(0.42, 1.0, smoothstep(0.04, 0.32, uLaugh));
+            vec2 mp = (vLocalPos.xy - vec2(0.0, -0.035)) / vec2(0.255 * ms, 0.235 * ms);
+            float dBowl = (1.0 - length(vec2(mp.x, mp.y / 0.96))) * 0.24;
+            float topLip = 0.05 - 0.14 * mp.x * mp.x;
+            float dTop = (topLip - mp.y) * 0.24;
+            float dMouth = smin(dBowl, dTop, 0.025);
+            float mouthMask = aa(dMouth) * mouthFront * step(abs(mp.x), 1.2) * step(abs(mp.y), 1.25);
+
+            vec3 innerCol = mouthInk;
+            float dTongue = (1.0 - length((mp - vec2(0.0, -0.78)) / vec2(0.62, 0.36))) * 0.22;
+            innerCol = mix(innerCol, vec3(0.68, 0.34, 0.28), aa(dTongue));
+
+            float xTooth = clamp(mp.x / 0.42, -1.0, 1.0);
+            float toothBot = topLip - 0.23 * sqrt(max(0.0, 1.0 - xTooth * xTooth));
+            float dTooth = min((mp.y - toothBot) * 0.26, (topLip + 0.04 - mp.y) * 0.26);
+            innerCol = mix(innerCol, vec3(0.98, 0.98, 0.99), aa(dTooth) * step(abs(mp.x), 0.43));
+
+            col = mix(col, innerCol, mouthMask);
+          }
+        }
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyEyeMaterial(side) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSide: { value: side },
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+      uLook: { value: new THREE.Vector2(0, 0) },
+      uLid: { value: 0 },
+      uHappy: { value: 0 },
+      uZen: { value: 0 },
+      uShock: { value: 0 },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocal;
+      void main() {
+        vLocal = position;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uSide;
+      uniform vec3 uLightDir;
+      uniform vec2 uLook;
+      uniform float uLid;
+      uniform float uHappy;
+      uniform float uZen;
+      uniform float uShock;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vLocal;
+      ${CAPY_GLSL_COMMON}
+
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+        vec2 ep = vLocal.xy;
+
+        if (uHappy > 0.5 || uLid > 0.78) {
+          float arcY = uHappy > 0.5
+            ? (0.16 - 0.52 * ep.x * ep.x)
+            : (-0.18 + 0.34 * ep.x * ep.x);
+          float dArc = min(0.085 - abs(ep.y - arcY), 0.62 - abs(ep.x));
+          vec3 col = mix(furCol, vec3(0.18, 0.09, 0.05), aa(dArc) * step(0.0, vLocal.z));
+          gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+          #include <colorspace_fragment>
+          return;
+        }
+
+        // 正圆明亮皇家天蓝虹膜 (0.80) + 饱满黑瞳孔 (0.60)，支持灵动广域凝视与双高光点亮
+        float sk = clamp(uShock, 0.0, 1.0);
+        vec2 lookShift = clamp(uLook, vec2(-0.34, -0.34), vec2(0.34, 0.16));
+        vec2 ic = mix(vec2(-uSide * 0.30, -0.05), vec2(-uSide * 0.12, 0.04), sk) + lookShift;
+        vec2 ip = vec2((ep.x - ic.x) * 1.15, (ep.y - ic.y) * 0.94);
+        float rIris = length(ip);
+
+        // 纯净亮白眼球底色（仅极顶部轻柔过渡）
+        vec3 eyeCol = mix(vec3(1.000, 1.000, 1.000), vec3(0.92, 0.95, 0.99), smoothstep(0.60, 0.98, ep.y));
+
+        float irisR = mix(0.80, 0.68, sk);
+        float pupilR = mix(0.60, 0.48, sk);
+
+        float irisMask = aa(irisR - rIris);
+        vec3 irisCol = mix(vec3(0.11, 0.34, 0.78), vec3(0.32, 0.62, 0.96), smoothstep(pupilR, irisR, rIris));
+        irisCol = mix(irisCol, vec3(0.36, 0.48, 0.82), sk * 0.55);
+        eyeCol = mix(eyeCol, irisCol, irisMask);
+
+        float pupilMask = aa(pupilR - rIris);
+        eyeCol = mix(eyeCol, vec3(0.03, 0.04, 0.07), pupilMask);
+
+        // 双眼瞳孔统一右上 1:30 方向主高光 + 左下角微反光，使眼神通透明亮
+        float g1 = aa(0.19 - length(ip - vec2(0.22, 0.24)));
+        eyeCol = mix(eyeCol, vec3(1.0), g1);
+        float g2 = aa(0.075 - length(ip - vec2(-0.22, -0.24))) * 0.55;
+        eyeCol = mix(eyeCol, vec3(1.0), g2);
+
+        // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）
+        float lidLevel = mix(1.08, -0.92, clamp(uLid, 0.0, 1.0)) - 0.12 * ep.x * ep.x * uLid;
+        float zenLevel = mix(1.12, 0.08, clamp(uZen, 0.0, 1.0));
+        float activeLid = min(lidLevel, zenLevel);
+        float lidMask = 1.0 - aa(activeLid - ep.y);
+        vec3 col = mix(eyeCol, furCol, lidMask);
+
+        if (uZen > 0.08 || uLid > 0.08) {
+          float creaseLine = exp(-pow((ep.y - activeLid) / 0.045, 2.0)) * smoothstep(0.88, 0.60, abs(ep.x));
+          col = mix(col, vec3(0.20, 0.10, 0.05), creaseLine * clamp(max(uZen, uLid * 0.8), 0.0, 1.0));
+        }
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyEarMaterial(side) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSide: { value: side },
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+    },
+    vertexShader: `
+      varying vec3 vLocal;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vLocal = position;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uSide;
+      uniform vec3 uLightDir;
+      varying vec3 vLocal;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      ${CAPY_GLSL_COMMON}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+        vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+        if (vLocal.z > -0.01) {
+          vec2 p = (vLocal.xy - vec2(-uSide * 0.006, -0.006)) / vec2(0.044, 0.082);
+          float inner = (1.0 - smoothstep(0.24, 0.88, length(p))) * smoothstep(-0.01, 0.026, vLocal.z);
+          col = mix(col, vec3(0.89, 0.65, 0.12), inner * 0.56);
+        }
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyBodyMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+      uRestCrease: { value: 1.0 },
+      uPivotBindL: { value: new THREE.Vector3(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
+      uPivotBindR: { value: new THREE.Vector3(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
+      uPivotCurrL: { value: new THREE.Vector3(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
+      uPivotCurrR: { value: new THREE.Vector3(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
+      uDirBindL: { value: new THREE.Vector3(-BIND_DX, BIND_DY, BIND_DZ) },
+      uDirBindR: { value: new THREE.Vector3(BIND_DX, BIND_DY, BIND_DZ) },
+      uQuatL: { value: new THREE.Vector4(0, 0, 0, 1) },
+      uQuatR: { value: new THREE.Vector4(0, 0, 0, 1) },
+      uScaleL: { value: new THREE.Vector2(1, 1) },
+      uScaleR: { value: new THREE.Vector2(1, 1) },
+    },
+    vertexShader: `
+      attribute float aWeightL;
+      attribute float aWeightR;
+      uniform vec3 uPivotBindL;
+      uniform vec3 uPivotBindR;
+      uniform vec3 uPivotCurrL;
+      uniform vec3 uPivotCurrR;
+      uniform vec3 uDirBindL;
+      uniform vec3 uDirBindR;
+      uniform vec4 uQuatL;
+      uniform vec4 uQuatR;
+      uniform vec2 uScaleL;
+      uniform vec2 uScaleR;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vBindPos;
+      varying float vArmW;
+
+      vec3 qRotate(vec4 q, vec3 v) {
+        return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+      }
+
+      vec4 qSlerpId(vec4 q, float t) {
+        float w = clamp(q.w, 0.0, 1.0);
+        float halfAngle = acos(w);
+        if (halfAngle < 1e-4) {
+          return normalize(mix(vec4(0.0, 0.0, 0.0, 1.0), q, t));
+        }
+        float s0 = sin((1.0 - t) * halfAngle);
+        float s1 = sin(t * halfAngle);
+        float invSin = 1.0 / sin(halfAngle);
+        return normalize(vec4(q.xyz * (s1 * invSin), (s0 + w * s1) * invSin));
+      }
+
+      void deformArm(
+        inout vec3 p,
+        inout vec3 n,
+        float w,
+        vec3 pivBind,
+        vec3 pivCurr,
+        vec3 dirBind,
+        vec4 qArm,
+        vec2 sc
+      ) {
+        if (w <= 1e-4) return;
+        float sy = mix(1.0, sc.y, smoothstep(0.30, 0.92, w));
+        float sx = mix(1.0, sc.x, smoothstep(0.30, 0.92, w));
+        vec4 qv = qSlerpId(qArm, w);
+        vec3 rel = p - pivBind;
+        float proj = dot(rel, dirBind);
+        vec3 axial = dirBind * proj;
+        vec3 radial = rel - axial;
+        float axialScale = proj > 0.0 ? sy : 1.0;
+        vec3 scaledRel = axial * axialScale + radial * sx;
+        p = mix(pivBind, pivCurr, w) + qRotate(qv, scaledRel);
+
+        float nProj = dot(n, dirBind);
+        vec3 nAxial = dirBind * (nProj / max(axialScale, 0.2));
+        vec3 nRadial = (n - dirBind * nProj) / max(sx, 0.2);
+        n = qRotate(qv, normalize(nAxial + nRadial));
+      }
+
+      void main() {
+        vBindPos = position;
+        vArmW = clamp(aWeightL + aWeightR, 0.0, 1.0);
+        vec3 p = position;
+        vec3 n = normalize(normal);
+        deformArm(p, n, aWeightL, uPivotBindL, uPivotCurrL, uDirBindL, uQuatL, uScaleL);
+        deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR);
+        vNormalView = normalize(normalMatrix * n);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      uniform float uRestCrease;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying vec3 vBindPos;
+      varying float vArmW;
+      ${CAPY_GLSL_COMMON}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+        vec3 shortsCol = shadeVinyl(${SHORTS_BASE}, ${SHORTS_SHADE}, ${SHORTS_HI}, ${SHORTS_RIM}, ndl, ndv, 0.20);
+
+        // 裤腰微拱于 y = -0.055，配合 vArmW 严格防护确保橘色短裤绝不染上手臂
+        float waistY = -0.055 - 0.012 * cos(vBindPos.x * 2.0) * smoothstep(-0.10, 0.35, vBindPos.z);
+        float fw = fwidth(vBindPos.y) + 0.006;
+        float isShorts = (1.0 - smoothstep(waistY - fw, waistY + fw, vBindPos.y))
+          * (1.0 - smoothstep(0.20, 0.45, vArmW));
+        vec3 col = mix(furCol, shortsCol, isShorts);
+
+        // 裤腰极柔细暗缝 + 前侧斜口袋微暗缝
+        float waistSeam = exp(-pow((vBindPos.y - (waistY - 0.004)) / 0.0065, 2.0)) * (1.0 - smoothstep(0.20, 0.45, vArmW));
+        col = mix(col, ${SHORTS_SEAM}, waistSeam * 0.12);
+
+        if (vBindPos.z > 0.14 && vBindPos.y < waistY - 0.02 && vBindPos.y > waistY - 0.18 && vArmW < 0.35) {
+          float ax = abs(vBindPos.x);
+          float pocketLineY = waistY - 0.024 - clamp(ax - 0.34, 0.0, 0.26) * 0.60;
+          float pocketMask = exp(-pow((vBindPos.y - pocketLineY) / 0.006, 2.0))
+            * smoothstep(0.34, 0.39, ax)
+            * smoothstep(0.58, 0.51, ax)
+            * smoothstep(0.14, 0.25, vBindPos.z);
+          col = mix(col, ${SHORTS_SEAM}, pocketMask * 0.24);
+        }
+
+        // 背面短裤居中缝线
+        if (vBindPos.z < -0.14 && vBindPos.y < waistY - 0.02 && vBindPos.y > -0.45 && vArmW < 0.35) {
+          float backSeam = exp(-pow(vBindPos.x / 0.007, 2.0)) * smoothstep(-0.14, -0.28, vBindPos.z);
+          col = mix(col, ${SHORTS_SEAM}, backSeam * 0.32);
+        }
+
+        // 柔润暖蜂蜜下颌投影与仅限腋下暗沟的轻柔阴影，肩头与正面过渡保持 100% 浑然一体明黄
+        float chinAO = smoothstep(0.16, 0.48, vBindPos.y)
+          * smoothstep(-0.15, 0.38, vBindPos.z)
+          * (1.0 - smoothstep(0.35, 0.70, vArmW));
+        col = mix(col, vec3(0.940, 0.725, 0.295), chinAO * 0.38);
+
+        float armpitFold = 4.0 * vArmW * (1.0 - vArmW)
+          * smoothstep(0.20, 0.08, vBindPos.y)
+          * smoothstep(-0.04, 0.06, vBindPos.y);
+        col = mix(col, vec3(0.925, 0.705, 0.265), armpitFold * (1.0 - isShorts) * uRestCrease * 0.34);
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyLegMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+    },
+    vertexShader: `
+      attribute float legT;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vLegT;
+      void main() {
+        vLegT = legT;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vLegT;
+      ${CAPY_GLSL_COMMON}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+
+        vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+        vec3 shortsCol = shadeVinyl(${SHORTS_BASE}, ${SHORTS_SHADE}, ${SHORTS_HI}, ${SHORTS_RIM}, ndl, ndv, 0.20);
+
+        // 柔和圆弧卷边短裤脚垂至 f=93.6%，下方露出微收锥形矮小黄短脚
+        float w = fwidth(vLegT) + 0.010;
+        float inShorts = 1.0 - smoothstep(0.625 - w, 0.625 + w, vLegT);
+        float underShadow = smoothstep(0.615, 0.650, vLegT) * (1.0 - smoothstep(0.74, 0.82, vLegT));
+        furCol = mix(furCol, vec3(0.935, 0.728, 0.295), underShadow * 0.42);
+
+        vec3 col = mix(furCol, shortsCol, inShorts);
+        float cuffLine = exp(-pow((vLegT - 0.625) / 0.012, 2.0));
+        col = mix(col, ${SHORTS_SEAM}, cuffLine * 0.14);
+
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+function createCapyHandMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uLightDir: { value: CAPY_LIGHT_DIR() },
+    },
+    vertexShader: `
+      attribute float aCrease;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vCrease;
+      void main() {
+        vCrease = aCrease;
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uLightDir;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      varying float vCrease;
+      ${CAPY_GLSL_COMMON}
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndl = dot(n, normalize(uLightDir));
+        float ndv = max(dot(n, v), 0.0);
+        vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
+        col = mix(col, vec3(0.900, 0.655, 0.215), clamp(vCrease, 0.0, 1.0) * 0.38);
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/* ==================== 严格按 Ref 1 实测比例塑形：全凸梨形头、长翘耳、紧贴橘、厚胸宽短裤矮脚与粗臂 ==================== */
+
+function evalCapyHeadPoint(ux, uy, uz) {
+  const p = 2.15;
+  const q = mix(2.25, 2.58, smooth(0.20, -0.78, uy));
+  const hz = (Math.abs(ux) ** p + Math.abs(uz) ** p) ** (1 / p);
+  const s = (hz ** q + Math.abs(uy) ** q) ** (-1 / q);
+
+  // V6 饱满前突 3D 颅顶与吻部：正面保持 Ref 1 梨形曲线 (±0.008H)，侧视拥有立体前突豚吻
+  let wMul;
+  if (uy >= -0.34) {
+    const t = clamp((uy + 0.34) / 1.34, 0, 1);
+    wMul = 0.59 + 0.41 * Math.pow(Math.cos(t * Math.PI * 0.5), 1.02);
+  } else {
+    const t = clamp((-0.34 - uy) / 0.66, 0, 1);
+    wMul = 0.81 + 0.19 * Math.pow(Math.cos(t * Math.PI * 0.5), 0.85);
+  }
+  const dMul = mix(0.94, 1.00, smooth(0.85, -0.15, uy));
+  const topFlat = uy > 0.78 ? smooth(0.78, 1.0, uy) * 0.014 : 0;
+
+  const x = ux * s * HEAD_RX * wMul;
+  const y = uy * s * HEAD_RY - topFlat;
+  let z = uz * s * HEAD_RZ * dMul;
+  z += 0.125 * smooth(0.32, -0.14, uy) * smooth(-0.96, -0.42, uy) * (Math.max(0, uz) ** 1.25);
+  return [x, y, z];
+}
+
+function createCapyHeadGeometry(wSeg = 72, hSeg = 56) {
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const ux0 = pos.getX(i);
+    const uy0 = pos.getY(i);
+    const uz0 = pos.getZ(i);
+    const len = Math.hypot(ux0, uy0, uz0) || 1;
+    const [x, y, z] = evalCapyHeadPoint(ux0 / len, uy0 / len, uz0 / len);
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  weldSphereSeamNormals(geo, wSeg, hSeg);
+  return geo;
+}
+
+function createCapyEarGeometry(wSeg = 20, hSeg = 16) {
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    // 全参考图统一的圆润钝头小拇指耳（绝不尖缩成猫耳）
+    const rx = mix(0.088, 0.095, smooth(-0.45, 0.35, y));
+    const rz = mix(0.056, 0.052, smooth(-0.45, 0.70, y));
+    const cup = z > 0 ? Math.max(0, 1 - (x * x * 1.35 + y * y * 1.15)) : 0;
+    pos.setXYZ(i, x * rx, y * 0.148, z * rz - 0.018 * cup);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createTangerineGeometry(wSeg = 26, hSeg = 20) {
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const ux = pos.getX(i);
+    const uy = pos.getY(i);
+    const uz = pos.getZ(i);
+    const len = Math.hypot(ux, uy, uz) || 1;
+    const nx = ux / len;
+    const ny = uy / len;
+    const nz = uz / len;
+    const r = Math.hypot(nx, nz);
+    const dimple = ny > 0.65 ? Math.exp(-((r / 0.28) ** 2)) * 0.018 : 0;
+    // V8 底部柔平坐垫化（squircle botFull），使金橘宽厚贴服嵌入头顶弧面不悬空
+    const botFull = ny < 0 ? Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, r), 2.4)), 1 / 2.4) : ny;
+    const effY = ny >= 0 ? ny * 0.132 - dimple : -botFull * 0.096;
+    pos.setXYZ(i, nx * 0.184, effY, nz * 0.178);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function sminPoly(a, b, k) {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - h * h * h * k * (1 / 6);
+}
+
+function smaxPoly(a, b, k) {
+  return -sminPoly(-a, -b, k);
+}
+
+function evalTorsoSDF(x, y, z) {
+  const vertScale = y >= 0 ? 0.560 : 0.405;
+  const nyApprox = clamp(y / vertScale, -1, 1);
+  const widthT = mix(0.585, 0.465, smooth(-0.15, 0.85, nyApprox));
+  const depthT = mix(0.465, 0.400, smooth(-0.15, 0.85, nyApprox));
+  const ax = Math.abs(x) / widthT;
+  const ay = Math.abs(y) / vertScale;
+  const az = Math.abs(z) / depthT;
+  const p = 2.30;
+  const q = y < 0 ? 2.65 : 2.15;
+  const hz = (ax ** p + az ** p) ** (1 / p);
+  const f = (hz ** q + ay ** q) ** (1 / q);
+  const refScale = Math.min(widthT, depthT, mix(0.405, 0.560, smooth(-0.08, 0.08, y)));
+  return (f - 1.0) * refScale;
+}
+
+function evalArmSDF(x, y, z, side) {
+  const sx = side * BIND_SHOULDER_X;
+  const sy = BIND_SHOULDER_Y;
+  const sz = BIND_SHOULDER_Z;
+  const dx = side * BIND_DX;
+  const dy = BIND_DY;
+  const dz = BIND_DZ;
+  const px = x - sx;
+  const py = y - sy;
+  const pz = z - sz;
+  const sAxial = px * dx + py * dy + pz * dz;
+  const t = clamp(sAxial / BIND_ARM_SEG, 0, 1);
+  const bowY = 0.020 * Math.sin(t * Math.PI);
+  const cx = sx + dx * (t * BIND_ARM_SEG);
+  const cy = sy + dy * (t * BIND_ARM_SEG) + bowY;
+  const cz = sz + dz * (t * BIND_ARM_SEG);
+  const zSquash = mix(1.04, 1.00, smooth(0.45, 0.85, t));
+  const dist = Math.hypot(x - cx, y - cy, (z - cz) * zSquash);
+  const r = mix(0.126, 0.095, smooth(0.05, 0.96, t));
+  const dCap = dist - r;
+  return smaxPoly(dCap, sAxial - (BIND_ARM_SEG + 0.022), 0.016);
+}
+
+function evalBodySDF(x, y, z) {
+  return sminPoly(
+    evalTorsoSDF(x, y, z),
+    Math.min(evalArmSDF(x, y, z, -1), evalArmSDF(x, y, z, 1)),
+    BODY_BLEND_K,
+  );
+}
+
+function createCapyUpperBodyGeometry(isLow = false) {
+  const nx = isLow ? 40 : 54;
+  const ny = isLow ? 26 : 34;
+  const nz = isLow ? 24 : 32;
+  const minX = -1.08, maxX = 1.08;
+  const minY = -0.48, maxY = 0.62;
+  const minZ = -0.54, maxZ = 0.54;
+  const stepX = (maxX - minX) / nx;
+  const stepY = (maxY - minY) / ny;
+  const stepZ = (maxZ - minZ) / nz;
+  const strideY = nx + 1;
+  const strideZ = (nx + 1) * (ny + 1);
+  const field = new Float32Array((nx + 1) * (ny + 1) * (nz + 1));
+  for (let iz = 0; iz <= nz; iz++) {
+    const z = minZ + iz * stepZ;
+    for (let iy = 0; iy <= ny; iy++) {
+      const y = minY + iy * stepY;
+      const base = iz * strideZ + iy * strideY;
+      for (let ix = 0; ix <= nx; ix++) {
+        field[base + ix] = evalBodySDF(minX + ix * stepX, y, z);
+      }
+    }
+  }
+
+  const cellVert = new Int32Array(nx * ny * nz).fill(-1);
+  const verts = [];
+  const edges = [
+    [0, 1], [2, 3], [4, 5], [6, 7],
+    [0, 2], [1, 3], [4, 6], [5, 7],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const off = [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
+    [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+  ];
+  const d = new Float32Array(8);
+  for (let iz = 0; iz < nz; iz++) {
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        let mask = 0;
+        for (let c = 0; c < 8; c++) {
+          const val = field[(iz + off[c][2]) * strideZ + (iy + off[c][1]) * strideY + (ix + off[c][0])];
+          d[c] = val;
+          if (val < 0) mask |= (1 << c);
+        }
+        if (mask === 0 || mask === 255) continue;
+        let sx = 0, sy = 0, sz = 0, cnt = 0;
+        for (let e = 0; e < 12; e++) {
+          const a = edges[e][0], b = edges[e][1];
+          if ((d[a] < 0) !== (d[b] < 0)) {
+            const u = d[a] / (d[a] - d[b]);
+            sx += mix(off[a][0], off[b][0], u);
+            sy += mix(off[a][1], off[b][1], u);
+            sz += mix(off[a][2], off[b][2], u);
+            cnt++;
+          }
+        }
+        cellVert[(iz * ny + iy) * nx + ix] = verts.length / 3;
+        verts.push(
+          minX + (ix + sx / cnt) * stepX,
+          minY + (iy + sy / cnt) * stepY,
+          minZ + (iz + sz / cnt) * stepZ,
+        );
+      }
+    }
+  }
+
+  const cidx = (ix, iy, iz) => cellVert[(iz * ny + iy) * nx + ix];
+  const index = [];
+  function emitQuad(a, b, c, dIdx, flip) {
+    if (a < 0 || b < 0 || c < 0 || dIdx < 0) return;
+    if (flip) index.push(a, c, b, a, dIdx, c);
+    else index.push(a, b, c, a, c, dIdx);
+  }
+  for (let iz = 1; iz < nz; iz++) {
+    for (let iy = 1; iy < ny; iy++) {
+      for (let ix = 1; ix < nx; ix++) {
+        const f0 = field[iz * strideZ + iy * strideY + ix] < 0;
+        if (f0 !== (field[iz * strideZ + iy * strideY + (ix + 1)] < 0)) {
+          emitQuad(cidx(ix, iy - 1, iz - 1), cidx(ix, iy, iz - 1), cidx(ix, iy, iz), cidx(ix, iy - 1, iz), !f0);
+        }
+        if (f0 !== (field[iz * strideZ + (iy + 1) * strideY + ix] < 0)) {
+          emitQuad(cidx(ix - 1, iy, iz - 1), cidx(ix - 1, iy, iz), cidx(ix, iy, iz), cidx(ix, iy, iz - 1), !f0);
+        }
+        if (f0 !== (field[(iz + 1) * strideZ + iy * strideY + ix] < 0)) {
+          emitQuad(cidx(ix - 1, iy - 1, iz), cidx(ix, iy - 1, iz), cidx(ix, iy, iz), cidx(ix - 1, iy, iz), !f0);
+        }
+      }
+    }
+  }
+
+  const vCount = verts.length / 3;
+  const pos = new Float32Array(verts);
+  const nbrs = Array.from({ length: vCount }, () => []);
+  const linkEdge = (u, v) => {
+    if (!nbrs[u].includes(v)) nbrs[u].push(v);
+    if (!nbrs[v].includes(u)) nbrs[v].push(u);
+  };
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t], b = index[t + 1], c = index[t + 2];
+    linkEdge(a, b);
+    linkEdge(b, c);
+    linkEdge(c, a);
+  }
+
+  // 两轮拉普拉斯柔化体素纹 + 两轮精确 SDF 牛顿回投，保证丝滑陶土流形曲面
+  const nextPos = new Float32Array(pos.length);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < vCount; i++) {
+      const nb = nbrs[i];
+      if (!nb.length) {
+        nextPos[i * 3] = pos[i * 3];
+        nextPos[i * 3 + 1] = pos[i * 3 + 1];
+        nextPos[i * 3 + 2] = pos[i * 3 + 2];
+        continue;
+      }
+      let ax = 0, ay = 0, az = 0;
+      for (let k = 0; k < nb.length; k++) {
+        const vi = nb[k] * 3;
+        ax += pos[vi];
+        ay += pos[vi + 1];
+        az += pos[vi + 2];
+      }
+      const inv = 1 / nb.length;
+      nextPos[i * 3] = mix(pos[i * 3], ax * inv, 0.35);
+      nextPos[i * 3 + 1] = mix(pos[i * 3 + 1], ay * inv, 0.35);
+      nextPos[i * 3 + 2] = mix(pos[i * 3 + 2], az * inv, 0.35);
+    }
+    pos.set(nextPos);
+  }
+
+  const eps = 0.002;
+  for (let step = 0; step < 2; step++) {
+    for (let i = 0; i < vCount; i++) {
+      const o = i * 3;
+      const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+      const f = evalBodySDF(x, y, z);
+      const gx = (evalBodySDF(x + eps, y, z) - evalBodySDF(x - eps, y, z)) / (2 * eps);
+      const gy = (evalBodySDF(x, y + eps, z) - evalBodySDF(x, y - eps, z)) / (2 * eps);
+      const gz = (evalBodySDF(x, y, z + eps) - evalBodySDF(x, y, z - eps)) / (2 * eps);
+      const g2 = gx * gx + gy * gy + gz * gz;
+      if (g2 > 1e-8) {
+        const delta = clamp(f / g2, -0.03, 0.03);
+        pos[o] = x - gx * delta;
+        pos[o + 1] = y - gy * delta;
+        pos[o + 2] = z - gz * delta;
+      }
+    }
+  }
+
+  const nor = new Float32Array(vCount * 3);
+  const aWeightL = new Float32Array(vCount);
+  const aWeightR = new Float32Array(vCount);
+  for (let i = 0; i < vCount; i++) {
+    const o = i * 3;
+    const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+    const gx = evalBodySDF(x + eps, y, z) - evalBodySDF(x - eps, y, z);
+    const gy = evalBodySDF(x, y + eps, z) - evalBodySDF(x, y - eps, z);
+    const gz = evalBodySDF(x, y, z + eps) - evalBodySDF(x, y, z - eps);
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    nor[o] = gx / gl;
+    nor[o + 1] = gy / gl;
+    nor[o + 2] = gz / gl;
+
+    const dt = evalTorsoSDF(x, y, z);
+    const dl = evalArmSDF(x, y, z, -1);
+    const dr = evalArmSDF(x, y, z, 1);
+    const hL = clamp(0.5 + 0.5 * (dt - dl) / BODY_BLEND_K, 0, 1);
+    const hR = clamp(0.5 + 0.5 * (dt - dr) / BODY_BLEND_K, 0, 1);
+    aWeightL[i] = hL * hL * (3 - 2 * hL) * smooth(0.12, 0.34, -x);
+    aWeightR[i] = hR * hR * (3 - 2 * hR) * smooth(0.12, 0.34, x);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute("aWeightL", new THREE.BufferAttribute(aWeightL, 1));
+  geo.setAttribute("aWeightR", new THREE.BufferAttribute(aWeightR, 1));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createCapyLegGeometry(nu = 20, nv = 22) {
+  const pos = new Float32Array((nu + 1) * (nv + 1) * 3);
+  const legT = new Float32Array((nu + 1) * (nv + 1));
+  const index = [];
+  let ptr = 0;
+
+  for (let j = 0; j <= nv; j++) {
+    const v = j / nv; // 0 = 胯部实心顶球 (+0.02), 1 = 平稳小脚底 (-0.51)
+    legT.fill(v, j * (nu + 1), (j + 1) * (nu + 1));
+    let y;
+    let r;
+    let sq = 2.18;
+    if (v < 0.14) {
+      // 向上无缝埋入髋兜，高踢腿时绝不露缝
+      const a = (v / 0.14) * (Math.PI / 2);
+      y = 0.02 - 0.06 * (1 - Math.cos(a));
+      r = 0.258 * Math.max(0.01, Math.sin(a));
+      sq = 2.18;
+    } else if (v <= 0.56) {
+      // 柔圆丰满的陶土橘休闲短裤大腿
+      const s = (v - 0.14) / 0.42;
+      y = -0.04 - s * 0.225;
+      r = mix(0.258, 0.246, s);
+      sq = 2.18;
+    } else if (v <= 0.65) {
+      // 柔顺圆弧裤脚收拢
+      const s = (v - 0.56) / 0.09;
+      y = -0.265 - s * 0.035;
+      r = mix(0.246, 0.180, smooth(0, 1, s));
+      sq = 2.08;
+    } else if (v <= 0.90) {
+      // 微收锥形胖乎小黄脚
+      const s = (v - 0.65) / 0.25;
+      y = -0.300 - s * 0.175;
+      r = mix(0.180, 0.156, s);
+      sq = 2.04;
+    } else {
+      const alpha = ((v - 0.90) / 0.10) * (Math.PI / 2);
+      y = -0.475 - 0.035 * Math.sin(alpha);
+      r = 0.156 * Math.max(0.001, Math.cos(alpha));
+      sq = 2.04;
+    }
+    for (let i = 0; i <= nu; i++) {
+      const a = (i / nu) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const scaleSq = 1 / Math.pow(Math.abs(ca) ** sq + Math.abs(sa) ** sq, 1 / sq);
+      pos[ptr++] = ca * scaleSq * r;
+      pos[ptr++] = y;
+      pos[ptr++] = sa * scaleSq * r * 1.04;
+    }
+  }
+
+  for (let j = 0; j < nv; j++) {
+    for (let i = 0; i < nu; i++) {
+      const a = j * (nu + 1) + i;
+      const b = a + 1;
+      const c = a + nu + 1;
+      const d = c + 1;
+      index.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("legT", new THREE.BufferAttribute(legT, 1));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
+
+  const nor = geo.attributes.normal;
+  for (let j = 0; j <= nv; j++) {
+    const i0 = j * (nu + 1);
+    const i1 = i0 + nu;
+    const nx = nor.getX(i0) + nor.getX(i1);
+    const ny = nor.getY(i0) + nor.getY(i1);
+    const nz = nor.getZ(i0) + nor.getZ(i1);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nor.setXYZ(i0, nx / len, ny / len, nz / len);
+    nor.setXYZ(i1, nx / len, ny / len, nz / len);
+  }
+  for (let i = 0; i <= nu; i++) {
+    nor.setXYZ(i, 0, 1, 0);
+    nor.setXYZ(nv * (nu + 1) + i, 0, -1, 0);
+  }
+  nor.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function sdCapsule(x, y, z, ax, ay, az, bx, by, bz, ra, rb) {
+  const pax = x - ax, pay = y - ay, paz = z - az;
+  const bax = bx - ax, bay = by - ay, baz = bz - az;
+  const h = clamp((pax * bax + pay * bay + paz * baz) / (bax * bax + bay * bay + baz * baz + 1e-8), 0, 1);
+  return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - mix(ra, rb, h);
+}
+
+function sdEllipsoid(x, y, z, cx, cy, cz, rx, ry, rz) {
+  const ex = (x - cx) / rx, ey = (y - cy) / ry, ez = (z - cz) / rz;
+  const k0 = Math.hypot(ex, ey, ez);
+  if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+  const k1 = Math.hypot(ex / rx, ey / ry, ez / rz);
+  return (k0 * (k0 - 1.0)) / k1;
+}
+
+function sdOvalWrist(x, y, z) {
+  return sdCapsule(x, y, z, 0, -0.012, 0, 0, 0.026, 0, 0.092, 0.088);
+}
+
+function evalRelaxedHand(x, y, z) {
+  const dWrist = sdOvalWrist(x, y, z);
+  // 顺滑单调收窄的圆润手掌（与前臂零收腰、零鼓包无缝衔接）
+  const dPalm = sdCapsule(x, y, z * 1.16, 0.008, 0.024, 0.002, 0.012, 0.076, -0.006, 0.084, 0.066);
+  const dBase = sminPoly(dWrist, dPalm, 0.024);
+  // 三根自然并拢、轻柔微弯的胖圆小指（不强行张开，但保留清晰可爱的指尖弧度层次）
+  const dF1 = sdCapsule(x, y, z, -0.014, 0.072, -0.006, -0.014, 0.124, -0.020, 0.024, 0.020);
+  const dF2 = sdCapsule(x, y, z,  0.014, 0.076, -0.006,  0.014, 0.132, -0.022, 0.025, 0.021);
+  const dF3 = sdCapsule(x, y, z,  0.042, 0.068, -0.008,  0.038, 0.118, -0.020, 0.023, 0.019);
+  const dFingers = sminPoly(sminPoly(dF1, dF2, 0.006), dF3, 0.006);
+  const dMain = sminPoly(dBase, dFingers, 0.016);
+  // 内侧完全收拢于手腕宽度内的圆钝小拇指（绝不外翻成铲或下垂成刺，复刻 Ref 1 柔和虎口）
+  const dTh1 = sdCapsule(x, y, z, -0.044, 0.026, -0.006, -0.064, 0.066, -0.010, 0.028, 0.024);
+  const dTh2 = sdCapsule(x, y, z, -0.064, 0.066, -0.010, -0.058, 0.095, -0.014, 0.024, 0.023);
+  const dThumb = sminPoly(dTh1, dTh2, 0.010);
+  const d = sminPoly(dMain, dThumb, 0.010);
+
+  const cThumb = 1 - smooth(0, 0.026, Math.abs(dThumb - dMain));
+  const fingerMask = smooth(0.066, 0.112, y) * mix(0.42, 1.0, smooth(0.010, -0.022, z));
+  const cF12 = (1 - smooth(0, 0.016, Math.abs(dF1 - dF2))) * fingerMask;
+  const cF23 = (1 - smooth(0, 0.016, Math.abs(dF2 - dF3))) * fingerMask;
+  const crease = Math.max(cThumb * 0.62, cF12 * 0.34, cF23 * 0.34) * smooth(0.032, 0.072, y);
+  return { d, crease };
+}
+
+function evalClenchedFist(x, y, z) {
+  const dWrist = sdOvalWrist(x, y, z);
+  const dCore = sdEllipsoid(x, y, z, 0.006, 0.082, 0, 0.118, 0.098, 0.102);
+  const dK1 = sdEllipsoid(x, y, z, -0.048, 0.136, 0, 0.046, 0.044, 0.052);
+  const dK2 = sdEllipsoid(x, y, z, 0.006, 0.144, 0, 0.048, 0.046, 0.054);
+  const dK3 = sdEllipsoid(x, y, z, 0.058, 0.130, 0, 0.044, 0.042, 0.050);
+  const dKn = sminPoly(sminPoly(dK1, dK2, 0.013), dK3, 0.013);
+  const dThumb = sdCapsule(x, y, z, -0.088, 0.054, 0, -0.068, 0.126, 0, 0.046, 0.038);
+  const dTuckF = sdEllipsoid(x, y, z, -0.030, 0.100, 0.066, 0.044, 0.036, 0.036);
+  const dTuckB = sdEllipsoid(x, y, z, -0.030, 0.100, -0.066, 0.044, 0.036, 0.036);
+  const dFistCore = sminPoly(sminPoly(dWrist, dCore, 0.034), dKn, 0.018);
+  const dThumbWrap = sminPoly(dThumb, Math.min(dTuckF, dTuckB), 0.018);
+  const d = sminPoly(dFistCore, dThumbWrap, 0.018);
+
+  const cK12 = 1 - smooth(0, 0.024, Math.abs(dK1 - dK2));
+  const cK23 = 1 - smooth(0, 0.024, Math.abs(dK2 - dK3));
+  const cThumb = 1 - smooth(0, 0.032, Math.abs(dThumb - dFistCore));
+  const cTuck = 1 - smooth(0, 0.028, Math.abs(Math.min(dTuckF, dTuckB) - dFistCore));
+  const crease = Math.max(cK12 * 0.88, cK23 * 0.88, cThumb, cTuck * 0.85) * smooth(0.032, 0.068, y);
+  return { d, crease };
+}
+
+function evalSpreadHand(x, y, z) {
+  const dWrist = sdOvalWrist(x, y, z);
+  const dPalm = sdEllipsoid(x, y, z, 0, 0.048, 0, 0.102, 0.072, 0.074);
+  const dBase = sminPoly(dWrist, dPalm, 0.030);
+  const d0 = sdCapsule(x, y, z, -0.055, 0.034, 0, -0.132, 0.090, 0, 0.035, 0.028);
+  const d1 = sdCapsule(x, y, z, -0.036, 0.068, 0, -0.062, 0.158, 0, 0.035, 0.028);
+  const d2 = sdCapsule(x, y, z, 0.016, 0.072, 0, 0.030, 0.164, 0, 0.035, 0.028);
+  const d3 = sdCapsule(x, y, z, 0.062, 0.052, 0, 0.118, 0.124, 0, 0.034, 0.027);
+  const dDigs = sminPoly(sminPoly(d0, d1, 0.016), sminPoly(d2, d3, 0.016), 0.016);
+  const d = sminPoly(dBase, dDigs, 0.022);
+
+  const c01 = 1 - smooth(0, 0.030, Math.abs(d0 - d1));
+  const c12 = 1 - smooth(0, 0.028, Math.abs(d1 - d2));
+  const c23 = 1 - smooth(0, 0.028, Math.abs(d2 - d3));
+  const crease = Math.max(c01, c12, c23) * 0.85 * smooth(0.022, 0.058, y);
+  return { d, crease };
+}
+
+function buildSculptedHandGeometry(evalHand, isLow = false) {
+  const nx = isLow ? 22 : 30;
+  const ny = isLow ? 22 : 30;
+  const nz = isLow ? 16 : 22;
+  const minX = -0.18, maxX = 0.18;
+  const minY = -0.12, maxY = 0.23;
+  const minZ = -0.14, maxZ = 0.14;
+  const stepX = (maxX - minX) / nx;
+  const stepY = (maxY - minY) / ny;
+  const stepZ = (maxZ - minZ) / nz;
+  const strideY = nx + 1;
+  const strideZ = (nx + 1) * (ny + 1);
+  const field = new Float32Array((nx + 1) * (ny + 1) * (nz + 1));
+  for (let iz = 0; iz <= nz; iz++) {
+    const z = minZ + iz * stepZ;
+    for (let iy = 0; iy <= ny; iy++) {
+      const y = minY + iy * stepY;
+      const base = iz * strideZ + iy * strideY;
+      for (let ix = 0; ix <= nx; ix++) {
+        field[base + ix] = evalHand(minX + ix * stepX, y, z).d;
+      }
+    }
+  }
+
+  const cellVert = new Int32Array(nx * ny * nz).fill(-1);
+  const verts = [];
+  const edges = [
+    [0, 1], [2, 3], [4, 5], [6, 7],
+    [0, 2], [1, 3], [4, 6], [5, 7],
+    [0, 4], [1, 5], [2, 6], [3, 7],
+  ];
+  const off = [
+    [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
+    [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
+  ];
+  const dCorner = new Float32Array(8);
+  for (let iz = 0; iz < nz; iz++) {
+    for (let iy = 0; iy < ny; iy++) {
+      for (let ix = 0; ix < nx; ix++) {
+        let mask = 0;
+        for (let c = 0; c < 8; c++) {
+          const val = field[(iz + off[c][2]) * strideZ + (iy + off[c][1]) * strideY + (ix + off[c][0])];
+          dCorner[c] = val;
+          if (val < 0) mask |= (1 << c);
+        }
+        if (mask === 0 || mask === 255) continue;
+        let sx = 0, sy = 0, sz = 0, cnt = 0;
+        for (let e = 0; e < 12; e++) {
+          const a = edges[e][0], b = edges[e][1];
+          if ((dCorner[a] < 0) !== (dCorner[b] < 0)) {
+            const u = dCorner[a] / (dCorner[a] - dCorner[b]);
+            sx += mix(off[a][0], off[b][0], u);
+            sy += mix(off[a][1], off[b][1], u);
+            sz += mix(off[a][2], off[b][2], u);
+            cnt++;
+          }
+        }
+        cellVert[(iz * ny + iy) * nx + ix] = verts.length / 3;
+        verts.push(
+          minX + (ix + sx / cnt) * stepX,
+          minY + (iy + sy / cnt) * stepY,
+          minZ + (iz + sz / cnt) * stepZ,
+        );
+      }
+    }
+  }
+
+  const cidx = (ix, iy, iz) => cellVert[(iz * ny + iy) * nx + ix];
+  const index = [];
+  function emitQuad(a, b, c, dIdx, flip) {
+    if (a < 0 || b < 0 || c < 0 || dIdx < 0) return;
+    if (flip) index.push(a, c, b, a, dIdx, c);
+    else index.push(a, b, c, a, c, dIdx);
+  }
+  for (let iz = 1; iz < nz; iz++) {
+    for (let iy = 1; iy < ny; iy++) {
+      for (let ix = 1; ix < nx; ix++) {
+        const f0 = field[iz * strideZ + iy * strideY + ix] < 0;
+        if (f0 !== (field[iz * strideZ + iy * strideY + (ix + 1)] < 0)) {
+          emitQuad(cidx(ix, iy - 1, iz - 1), cidx(ix, iy, iz - 1), cidx(ix, iy, iz), cidx(ix, iy - 1, iz), !f0);
+        }
+        if (f0 !== (field[iz * strideZ + (iy + 1) * strideY + ix] < 0)) {
+          emitQuad(cidx(ix - 1, iy, iz - 1), cidx(ix - 1, iy, iz), cidx(ix, iy, iz), cidx(ix, iy, iz - 1), !f0);
+        }
+        if (f0 !== (field[(iz + 1) * strideZ + iy * strideY + ix] < 0)) {
+          emitQuad(cidx(ix - 1, iy - 1, iz), cidx(ix, iy - 1, iz), cidx(ix, iy, iz), cidx(ix - 1, iy, iz), !f0);
+        }
+      }
+    }
+  }
+
+  const vCount = verts.length / 3;
+  const pos = new Float32Array(verts);
+  const nbrs = Array.from({ length: vCount }, () => []);
+  const linkEdge = (u, v) => {
+    if (!nbrs[u].includes(v)) nbrs[u].push(v);
+    if (!nbrs[v].includes(u)) nbrs[v].push(u);
+  };
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t], b = index[t + 1], c = index[t + 2];
+    linkEdge(a, b);
+    linkEdge(b, c);
+    linkEdge(c, a);
+  }
+
+  const nextPos = new Float32Array(pos.length);
+  for (let i = 0; i < vCount; i++) {
+    const nb = nbrs[i];
+    if (!nb.length) {
+      nextPos[i * 3] = pos[i * 3];
+      nextPos[i * 3 + 1] = pos[i * 3 + 1];
+      nextPos[i * 3 + 2] = pos[i * 3 + 2];
+      continue;
+    }
+    let ax = 0, ay = 0, az = 0;
+    for (let k = 0; k < nb.length; k++) {
+      const vi = nb[k] * 3;
+      ax += pos[vi];
+      ay += pos[vi + 1];
+      az += pos[vi + 2];
+    }
+    const inv = 1 / nb.length;
+    nextPos[i * 3] = mix(pos[i * 3], ax * inv, 0.28);
+    nextPos[i * 3 + 1] = mix(pos[i * 3 + 1], ay * inv, 0.28);
+    nextPos[i * 3 + 2] = mix(pos[i * 3 + 2], az * inv, 0.28);
+  }
+  pos.set(nextPos);
+
+  const eps = 0.001;
+  for (let step = 0; step < 2; step++) {
+    for (let i = 0; i < vCount; i++) {
+      const o = i * 3;
+      const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+      const f = evalHand(x, y, z).d;
+      const gx = (evalHand(x + eps, y, z).d - evalHand(x - eps, y, z).d) / (2 * eps);
+      const gy = (evalHand(x, y + eps, z).d - evalHand(x, y - eps, z).d) / (2 * eps);
+      const gz = (evalHand(x, y, z + eps).d - evalHand(x, y, z - eps).d) / (2 * eps);
+      const g2 = gx * gx + gy * gy + gz * gz;
+      if (g2 > 1e-8) {
+        const delta = clamp(f / g2, -0.015, 0.015);
+        pos[o] = x - gx * delta;
+        pos[o + 1] = y - gy * delta;
+        pos[o + 2] = z - gz * delta;
+      }
+    }
+  }
+
+  const nor = new Float32Array(vCount * 3);
+  const aCrease = new Float32Array(vCount);
+  for (let i = 0; i < vCount; i++) {
+    const o = i * 3;
+    const x = pos[o], y = pos[o + 1], z = pos[o + 2];
+    const res = evalHand(x, y, z);
+    const gx = evalHand(x + eps, y, z).d - evalHand(x - eps, y, z).d;
+    const gy = evalHand(x, y + eps, z).d - evalHand(x, y - eps, z).d;
+    const gz = evalHand(x, y, z + eps).d - evalHand(x, y, z - eps).d;
+    const gl = Math.hypot(gx, gy, gz) || 1;
+    nor[o] = gx / gl;
+    nor[o + 1] = gy / gl;
+    nor[o + 2] = gz / gl;
+    aCrease[i] = res.crease;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute("aCrease", new THREE.BufferAttribute(aCrease, 1));
+  geo.setIndex(index);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function mirrorHandGeometryZ(src) {
+  const geo = src.clone();
+  const posArr = new Float32Array(src.attributes.position.array);
+  const norArr = new Float32Array(src.attributes.normal.array);
+  for (let i = 2; i < posArr.length; i += 3) {
+    posArr[i] = -posArr[i];
+    norArr[i] = -norArr[i];
+  }
+  geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(norArr, 3));
+  if (src.attributes.aCrease) {
+    geo.setAttribute("aCrease", new THREE.BufferAttribute(new Float32Array(src.attributes.aCrease.array), 1));
+  }
+  if (src.index) {
+    const idxArr = new src.index.array.constructor(src.index.array);
+    for (let i = 0; i < idxArr.length; i += 3) {
+      const tmp = idxArr[i + 1];
+      idxArr[i + 1] = idxArr[i + 2];
+      idxArr[i + 2] = tmp;
+    }
+    geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
+  }
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+function createSparkleDiamondMesh(size = 0.092, colorHex = CAPY_PAL.SPARKLE) {
+  const shape = new THREE.Shape();
+  const r = size;
+  shape.moveTo(0, r * 1.55);
+  shape.quadraticCurveTo(r * 0.15, r * 0.15, r, 0);
+  shape.quadraticCurveTo(r * 0.15, -r * 0.15, 0, -r * 1.55);
+  shape.quadraticCurveTo(-r * 0.15, -r * 0.15, -r, 0);
+  shape.quadraticCurveTo(-r * 0.15, r * 0.15, 0, r * 1.55);
+  const geo = new THREE.ShapeGeometry(shape, 6);
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.90,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 4;
+  return mesh;
+}
+
+function createCitrusLeafMesh(size = 0.11) {
+  const shape = new THREE.Shape();
+  const s = size;
+  shape.moveTo(0, -s * 0.6);
+  shape.bezierCurveTo(s * 0.95, -s * 0.15, s * 0.85, s * 0.85, 0, s * 1.15);
+  shape.bezierCurveTo(-s * 0.85, s * 0.85, -s * 0.95, -s * 0.15, 0, -s * 0.6);
+  const geo = new THREE.ShapeGeometry(shape, 8);
+  const mat = new THREE.MeshBasicMaterial({
+    color: CAPY_PAL.LEAF_ACCENT,
+    transparent: true,
+    opacity: 0.90,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 4;
+  return mesh;
+}
+
+function buildMiniTangerineEmblem3D(orangeMat, stemMat, inkMat) {
+  const grp = new THREE.Group();
+  const bodyGeo = new THREE.SphereGeometry(0.068, 14, 10);
+  const rim = new THREE.Mesh(bodyGeo, inkMat);
+  rim.scale.set(1.24, 0.96, 0.72);
+  const orange = new THREE.Mesh(bodyGeo, orangeMat);
+  orange.scale.set(1.12, 0.85, 0.66);
+  orange.position.z = 0.004;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.036, 8), stemMat);
+  stem.position.set(0.004, 0.064, 0.006);
+  stem.rotation.z = -0.22;
+  grp.add(rim, orange, stem);
+  return grp;
+}
+
+/* ==================== 3D 水豚噜噜键盘宠主入口 ==================== */
+
+export function createCapybaraLive(canvas) {
+  const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
+  let initialTier = urlPerf === "low" || urlPerf === "high"
+    ? urlPerf
+    : ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 4 ? "low" : "high");
+
+  let renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: initialTier !== "low",
+      stencil: true,
+      powerPreference: initialTier === "low" ? "low-power" : "default",
+    });
+  } catch (err) {
+    console.warn("live3d-capybara unavailable", err);
+    return null;
+  }
+  if (!urlPerf && initialTier === "high") {
+    try {
+      const gl = renderer.getContext();
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        const gpu = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "");
+        if (/swiftshader|llvmpipe|software|basic render|intel.*(hd|uhd) graphics|mali-4/i.test(gpu)) {
+          initialTier = "low";
+        }
+      }
+    } catch {}
+  }
+
+  let curTier = initialTier;
+  let maxDpr = curTier === "low" ? 1.25 : 2;
+  const isLow = curTier === "low";
+  const curveSegs = isLow ? 3 : 5;
+  renderer.setClearColor(0x000000, 0);
+  renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(31, 1, 0.1, 60);
+  camera.position.set(0, 2.68, 8.05);
+  camera.lookAt(0, 1.22, 0.08);
+
+  /* ---------- 水豚噜噜柑橘禅意键鼠桌搭 ---------- */
+  const keyList = [];
+  const board = new THREE.Group();
+  scene.add(board);
+
+  const unitGeo = roundedSlab(UNIT - 0.024, UNIT - 0.024, 0.04, 0.086, curveSegs);
+  const accentLabels = new Set(["ret", "`"]);
+  const modLabels = new Set(["tab", "caps", "shift", "ctrl", "alt", "cmd", "del"]);
+  const keySpecs = [];
+
+  ROWS.forEach((row, r) => {
+    const units = row.reduce((sum, [, w]) => sum + w, 0);
+    let cursor = -units / 2;
+    for (const [label, w] of row) {
+      const sx = DESK_DX - (cursor + w / 2) * UNIT;
+      const sz = Z0 + (ROWS.length - 1 - r + 0.5) * UNIT;
+      const base = accentLabels.has(label)
+        ? KB_PAL.accent
+        : modLabels.has(label)
+          ? KB_PAL.mod
+          : KB_PAL.key;
+      keySpecs.push({
+        label,
+        x: sx,
+        z: sz,
+        w,
+        baseColor: new THREE.Color(base),
+        text: SHOW[label] ?? label,
+        faceW: Math.min(w * UNIT - 0.042, 0.42),
+        faceD: UNIT - 0.042,
+      });
+      cursor += w;
+    }
+  });
+
+  const capMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const capMesh = new THREE.InstancedMesh(unitGeo, capMat, keySpecs.length);
+  capMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const keyDummy = new THREE.Object3D();
+  const atlas = buildLegendAtlas(keySpecs, isLow ? 512 : 1024);
+  const legendPos = new Float32Array(keySpecs.length * 4 * 3);
+  const legendUv = new Float32Array(keySpecs.length * 4 * 2);
+  const legendIdx = [];
+  const eps = 1.5 / atlas.size;
+
+  keySpecs.forEach((s, idx) => {
+    keyDummy.position.set(s.x, 0.02, s.z);
+    keyDummy.scale.set(s.w, 1, 1);
+    keyDummy.updateMatrix();
+    capMesh.setMatrixAt(idx, keyDummy.matrix);
+    capMesh.setColorAt(idx, s.baseColor);
+
+    const col = idx % atlas.cols;
+    const row = Math.floor(idx / atlas.cols);
+    const u0 = col / atlas.cols + eps;
+    const u1 = (col + 1) / atlas.cols - eps;
+    const v1 = 1 - row / atlas.rows - eps;
+    const v0 = 1 - (row + 1) / atlas.rows + eps;
+    const hw = s.faceW * 0.5;
+    const hd = s.faceD * 0.5;
+    const fy = 0.02 + 0.090;
+    const pOff = idx * 12;
+    legendPos[pOff + 0] = s.x - hw; legendPos[pOff + 1] = fy; legendPos[pOff + 2] = s.z - hd;
+    legendPos[pOff + 3] = s.x + hw; legendPos[pOff + 4] = fy; legendPos[pOff + 5] = s.z - hd;
+    legendPos[pOff + 6] = s.x - hw; legendPos[pOff + 7] = fy; legendPos[pOff + 8] = s.z + hd;
+    legendPos[pOff + 9] = s.x + hw; legendPos[pOff + 10] = fy; legendPos[pOff + 11] = s.z + hd;
+    const uOff = idx * 8;
+    legendUv[uOff + 0] = u1; legendUv[uOff + 1] = v0;
+    legendUv[uOff + 2] = u0; legendUv[uOff + 3] = v0;
+    legendUv[uOff + 4] = u1; legendUv[uOff + 5] = v1;
+    legendUv[uOff + 6] = u0; legendUv[uOff + 7] = v1;
+    const vb = idx * 4;
+    legendIdx.push(vb, vb + 2, vb + 1, vb + 1, vb + 2, vb + 3);
+    keyList.push({ label: s.label, x: s.x, z: s.z, w: s.w, base: s.baseColor, lit: false, prevLit: false });
+  });
+  capMesh.instanceMatrix.needsUpdate = true;
+  if (capMesh.instanceColor) capMesh.instanceColor.needsUpdate = true;
+
+  const legendGeo = new THREE.BufferGeometry();
+  legendGeo.setAttribute("position", new THREE.BufferAttribute(legendPos, 3));
+  legendGeo.setAttribute("uv", new THREE.BufferAttribute(legendUv, 2));
+  legendGeo.setIndex(legendIdx);
+  board.add(capMesh, new THREE.Mesh(legendGeo, new THREE.MeshBasicMaterial({ map: atlas.tex, transparent: true })));
+
+  const boardW = 15.2 * UNIT + 0.24;
+  const boardD = 5 * UNIT + 0.24;
+  const boardDeck = new THREE.Mesh(roundedSlab(boardW + 0.08, boardD + 0.08, 0.15, 0.05, curveSegs), flat(KB_PAL.board));
+  boardDeck.position.set(DESK_DX, -0.022, Z0 + 2.5 * UNIT);
+  const boardBase = new THREE.Mesh(roundedSlab(boardW, boardD, 0.13, 0.072, curveSegs), flat(KB_PAL.deck));
+  boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
+  board.add(boardDeck, boardBase);
+
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
+  const mouse = new THREE.Group();
+  mouse.position.copy(MOUSE_AT);
+  const mouseMat = flat(MOUSE_BODY);
+  const mouseGeo = new THREE.SphereGeometry(0.28, isLow ? 16 : 24, isLow ? 12 : 16);
+  const mouseBody = new THREE.Mesh(mouseGeo, mouseMat);
+  mouseBody.scale.set(0.74, 0.42, 1.18);
+  mouseBody.position.y = 0.096;
+  const mouseRim = new THREE.Mesh(mouseGeo, new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }));
+  mouseRim.scale.set(0.81, 0.47, 1.25);
+  mouseRim.position.y = 0.096;
+  const wheel = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.03, 0.08), flat(KB_PAL.accent));
+  wheel.position.set(0, 0.205, 0.09);
+  const mouseCitrus = buildMiniTangerineEmblem3D(
+    flat(CAPY_PAL.TANGERINE),
+    flat(CAPY_PAL.STEM),
+    new THREE.MeshBasicMaterial({ color: MOUSE_RIM, side: THREE.BackSide }),
+  );
+  mouseCitrus.position.set(0, 0.21, -0.10);
+  mouseCitrus.rotation.set(-0.55, 0, 0);
+  mouse.add(mouseBody, mouseRim, wheel, mouseCitrus);
+  scene.add(mouse);
+
+  /* ==================== 水豚噜噜柔雾 3D 一体式骨架 ==================== */
+  const pet = new THREE.Group();
+  pet.position.set(0, 0, PET_Z);
+  pet.scale.setScalar(PET_SCALE);
+  scene.add(pet);
+
+  const upper = new THREE.Group();
+  pet.add(upper);
+
+  const handMat = createCapyHandMaterial();
+  const headFurMat = createCapyHeadMaterial();
+  const bodyMat = createCapyBodyMaterial();
+  const legMat = createCapyLegMaterial();
+  const tangerineMat = createCapyVelvetMaterial(
+    "vec3(1.000, 0.695, 0.110)",
+    "vec3(0.955, 0.495, 0.035)",
+    "vec3(1.000, 0.845, 0.340)",
+    "vec3(0.880, 0.430, 0.030)",
+    0.20,
+  );
+  const stemMat = createCapyVelvetMaterial(
+    "vec3(0.435, 0.620, 0.220)",
+    "vec3(0.290, 0.445, 0.130)",
+    "vec3(0.560, 0.750, 0.320)",
+    "vec3(0.240, 0.370, 0.100)",
+    0.18,
+  );
+
+  const hitHeadMeshes = [];
+  const hitBodyMeshes = [];
+
+  function addPart(parent, geo, mat, targetList = null, order = 1) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = order;
+    parent.add(mesh);
+    if (targetList) targetList.push(mesh);
+    return mesh;
+  }
+
+  // 1. 实测饱满厚胸与双臂一体成型流形（SDF Surface Nets + 轻柔陶土肩线）+ 短裤 + 矮黄短腿
+  const TORSO_POS = V(0, 0.76, 0.01);
+  const TORSO_INV_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-TORSO_TILT_X, 0, 0));
+  function upperToTorso(vIn, vOut) {
+    return vOut.copy(vIn).sub(TORSO_POS).applyQuaternion(TORSO_INV_QUAT);
+  }
+
+  const torso = new THREE.Group();
+  torso.position.copy(TORSO_POS);
+  torso.rotation.x = TORSO_TILT_X;
+  upper.add(torso);
+
+  const torsoGeo = createCapyUpperBodyGeometry(isLow);
+  const bodyMesh = addPart(torso, torsoGeo, bodyMat, hitBodyMeshes, 1);
+  bodyMesh.frustumCulled = false;
+
+  const legGeo = createCapyLegGeometry(isLow ? 14 : 20, isLow ? 14 : 22);
+  const legNodes = [];
+  for (const s of [-1, 1]) {
+    const leg = new THREE.Group();
+    leg.position.set(s * 0.285, -0.22, 0.01);
+    leg.rotation.set(0.02, s * 0.04, 0);
+    addPart(leg, legGeo, legMat, hitBodyMeshes, 1);
+    torso.add(leg);
+    legNodes.push({ side: s, grp: leg, baseY: -0.22, baseRx: 0.02, baseRz: 0 });
+  }
+
+  // 2. 纯正全凸梨形豚头 + 独立 3D 球面眼球 + 圆润钝头小拇指耳 + 紧贴饱满金橘
+  const head = new THREE.Group();
+  head.position.set(0, 1.620, 0.02);
+  head.rotation.set(BASE_HEAD_PITCH, 0, 0);
+  upper.add(head);
+
+  const headGeo = createCapyHeadGeometry(isLow ? 52 : 72, isLow ? 40 : 56);
+  addPart(head, headGeo, headFurMat, hitHeadMeshes, 1);
+
+  // 2.0 左右独立 3D 球面眼球（饱满前突额面贴合，平视正前方，外侧留足纯白新月）
+  const eyeGeo = new THREE.SphereGeometry(1, isLow ? 16 : 24, isLow ? 12 : 18);
+  const eyeMats = [];
+  for (const side of [-1, 1]) {
+    const eMat = createCapyEyeMaterial(side);
+    const eyeMesh = addPart(head, eyeGeo, eMat, hitHeadMeshes, 2);
+    eyeMesh.position.set(side * 0.270, 0.300, 0.456);
+    eyeMesh.rotation.set(-0.82, side * 0.42, 0);
+    eyeMesh.scale.set(0.124, 0.130, 0.052);
+    eyeMats.push(eMat);
+  }
+
+  // 2.1 上颅两侧圆润钝头小拇指耳（绝不尖缩成猫耳）
+  const earGeo = createCapyEarGeometry(isLow ? 14 : 20, isLow ? 12 : 16);
+  const earNodes = [];
+  for (const side of [-1, 1]) {
+    const earPivot = new THREE.Group();
+    earPivot.position.set(side * 0.435, 0.335, -0.02);
+    earPivot.rotation.set(0.04, -side * 0.12, -side * 0.64);
+    const eMat = createCapyEarMaterial(side);
+    addPart(earPivot, earGeo, eMat, hitHeadMeshes, 1);
+    head.add(earPivot);
+    earNodes.push({
+      side,
+      pivot: earPivot,
+      baseRz: -side * 0.64,
+      rz: -side * 0.64,
+      rzVel: 0,
+    });
+  }
+
+  // 2.2 头顶正中紧贴饱满金橘 + 俏皮短绿蒂
+  const tangerinePivot = new THREE.Group();
+  tangerinePivot.position.set(0, HEAD_RY + 0.036, 0.0);
+  head.add(tangerinePivot);
+
+  const tangerineGeo = createTangerineGeometry(isLow ? 18 : 26, isLow ? 14 : 20);
+  addPart(tangerinePivot, tangerineGeo, tangerineMat, hitHeadMeshes, 2);
+
+  const stemGeo = new THREE.CylinderGeometry(0.015, 0.020, 0.054, 10);
+  const stemMesh = addPart(tangerinePivot, stemGeo, stemMat, hitHeadMeshes, 2);
+  stemMesh.position.set(0.004, 0.138, 0);
+  stemMesh.rotation.z = -0.14;
+
+  const tanState = { rx: 0, rxVel: 0, rz: 0, rzVel: 0, y: HEAD_RY + 0.036, yVel: 0 };
+
+  // 3. 头侧悬浮小柑橘星光与嫩叶
+  const sparklesGroup = new THREE.Group();
+  head.add(sparklesGroup);
+  const sp1 = createSparkleDiamondMesh(0.092, CAPY_PAL.SPARKLE);
+  sp1.position.set(0.94, 0.42, 0.14);
+  const sp2 = createCitrusLeafMesh(0.088);
+  sp2.position.set(-0.92, -0.12, 0.16);
+  sp2.rotation.z = 0.42;
+  sparklesGroup.add(sp1, sp2);
+
+  // 4. GPU 四元数 SLERP 驱动的一体生长肩臂蒙皮 + 拳头/四指爪挂载代理 + 隐藏射线检测体
+  const SHOULDER = { L: V(-0.42, 1.00, 0.02), R: V(0.42, 1.00, 0.02) };
+  const BIND_SHOULDER = {
+    L: V(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
+    R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
+  };
+  const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
+  const BIND_DIR = {
+    L: V(-BIND_DX, BIND_DY, BIND_DZ),
+    R: V(BIND_DX, BIND_DY, BIND_DZ),
+  };
+  const REST = { L: V(-0.63, 0.50, 0.06), R: V(0.63, 0.50, 0.06) };
+  const DESK_IDLE = { L: V(-0.68, 0.62, 0.30), R: V(0.65, 0.58, 0.24) };
+  const HOVER = { L: V(-0.56, 0.58, 0.36), R: V(0.56, 0.58, 0.36) };
+
+  const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
+  armHitGeo.translate(0, ARM_LEN * 0.5, 0);
+  const armHitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const relaxedHandGeoL = buildSculptedHandGeometry(evalRelaxedHand, isLow);
+  const relaxedHandGeoR = mirrorHandGeometryZ(relaxedHandGeoL);
+  const relaxedHandGeo = { L: relaxedHandGeoL, R: relaxedHandGeoR };
+  const clenchedFistGeo = buildSculptedHandGeometry(evalClenchedFist, isLow);
+  const spreadHandGeo = buildSculptedHandGeometry(evalSpreadHand, isLow);
+
+  const pawRig = {};
+  for (const side of ["L", "R"]) {
+    const pivot = new THREE.Group();
+    pivot.position.copy(BIND_SHOULDER[side]);
+    addPart(pivot, armHitGeo, armHitMat, hitBodyMeshes, 1);
+
+    const relaxedGrp = addPart(pivot, relaxedHandGeo[side], handMat, null, 2);
+    relaxedGrp.position.set(0, BIND_ARM_SEG, 0);
+
+    const fistGrp = addPart(pivot, clenchedFistGeo, handMat, null, 2);
+    fistGrp.position.set(0, BIND_ARM_SEG, 0);
+    fistGrp.visible = false;
+
+    const spreadHandGrp = addPart(pivot, spreadHandGeo, handMat, null, 2);
+    spreadHandGrp.position.set(0, BIND_ARM_SEG, 0);
+    spreadHandGrp.visible = false;
+
+    torso.add(pivot);
+    pawRig[side] = {
+      side,
+      pivot,
+      relaxedGrp,
+      fistGrp,
+      spreadHandGrp,
+      scaleXZ: 1,
+      scaleY: 1,
+      pos: REST[side].clone(),
+      from: REST[side].clone(),
+      to: REST[side].clone(),
+      tapAt: -1e9,
+      keys: new Set(),
+      landed: true,
+      worldX: 0,
+      worldZ: 0,
+    };
+  }
+
+  const armRef = V(0, 0, 1);
+  const armUp = V(0, 0, 0);
+  const armSide = V(0, 0, 0);
+  const armFwd = V(0, 0, 0);
+  const armTipLocal = V(0, 0, 0);
+  const armPivCurr = V(0, 0, 0);
+  const armQuat = new THREE.Quaternion();
+  const armMat4 = new THREE.Matrix4();
+  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0) {
+    upperToTorso(tipPtUpper, armTipLocal);
+    armPivCurr.lerpVectors(BIND_SHOULDER[arm.side], CHEER_SHOULDER[arm.side], cheerAmt);
+    armUp.subVectors(armTipLocal, armPivCurr);
+    const dist = armUp.length();
+    if (dist > 1e-5) {
+      armUp.divideScalar(dist);
+      armQuat.setFromUnitVectors(BIND_DIR[arm.side], armUp);
+      if (armQuat.w < 0) {
+        armQuat.set(-armQuat.x, -armQuat.y, -armQuat.z, -armQuat.w);
+      }
+      const fwdAmt = smooth(0.22, 0.70, armUp.z) * smooth(0.15, -0.25, armUp.y);
+      armRef.set(0, fwdAmt, 1 - fwdAmt).normalize();
+      armSide.crossVectors(armUp, armRef);
+      if (armSide.lengthSq() < 1e-5) armSide.set(arm.side === "L" ? -1 : 1, 0, 0);
+      else armSide.normalize();
+      armFwd.crossVectors(armSide, armUp).normalize();
+      const sSign = arm.side === "L" ? -1 : 1;
+      if (armSide.x * sSign + armSide.y * 0.35 * (1 - fwdAmt) < 0) {
+        armSide.negate();
+        armFwd.negate();
+      }
+      armMat4.makeBasis(armSide, armUp, armFwd);
+      arm.pivot.quaternion.setFromRotationMatrix(armMat4);
+    } else {
+      armQuat.set(0, 0, 0, 1);
+    }
+    const sy = clamp(dist / ARM_LEN, 0.85, maxStretch);
+    const sx = thickBoost * mix(1.0, 1.06, smooth(1.12, 1.46, sy));
+    const isL = arm.side === "L";
+    bodyMat.uniforms[isL ? "uPivotCurrL" : "uPivotCurrR"].value.copy(armPivCurr);
+    bodyMat.uniforms[isL ? "uQuatL" : "uQuatR"].value.set(armQuat.x, armQuat.y, armQuat.z, armQuat.w);
+    bodyMat.uniforms[isL ? "uScaleL" : "uScaleR"].value.set(sx, sy);
+
+    arm.pivot.position.copy(armPivCurr);
+    arm.pivot.scale.set(sx, sy, sx);
+    arm.scaleXZ = sx;
+    arm.scaleY = sy;
+  }
+
+  for (const side of ["L", "R"]) {
+    poseArm(pawRig[side], REST[side], 1.0, 1.14, 0);
+  }
+
+  const hit = new THREE.Color(KB_PAL.hit);
+  const mouseColor = new THREE.Color(MOUSE_BODY);
+  const kbReveal = createKeyboardReveal(board, mouse);
+  const themeCtrl = createThemeController({
+    skinId: "capybara",
+    head,
+    boardBase,
+    boardDeck,
+    wheel,
+    keyList,
+    capMesh,
+    hitColor: hit,
+    modLabels,
+    accentLabels,
+    anchor: { rx: HEAD_RX, topY: HEAD_RY + 0.24, eyeY: 0.16, frontZ: HEAD_RZ, scale: 1.0 },
+  });
+
+  /* ==================== 情绪与动作状态机 ==================== */
+  const held = new Set();
+  const heldAt = new Map();
+  let lastSpace = "L";
+  let mouseNow = false;
+  let lastKeyAt = -1e9;
+  let lastSide = "L";
+  let lastTick = performance.now();
+  let jolt = -1e9;
+
+  const S = {
+    shiftX: 0,
+    shiftZ: 0,
+    turn: 0,
+    nod: BASE_HEAD_PITCH,
+    tilt: 0,
+    lid: 0,
+    happy: 0,
+    zen: 0,
+    laugh: 0,
+    cheeky: 0,
+    shock: 0,
+    cheer: 0,
+    gazeX: 0,
+    gazeY: 0,
+    phase: 0,
+    blinkAt: performance.now() + 3400,
+    blinkUntil: 0,
+    doubleBlinkAt: 0,
+    glanceAt: performance.now() + 2600,
+    ambGazeX: 0,
+    ambGazeY: 0,
+    ambTurn: 0,
+    ambTilt: 0,
+    earFlickAt: performance.now() + 3400,
+    prevMouseDown: false,
+    clickBounceAt: -1e9,
+    idleActKind: null,
+    idleActStart: -1e9,
+    idleActDur: 2400,
+    idleActNextAt: performance.now() + 3000,
+    lastIdleIdx: -1,
+    cheerUntil: 0,
+    cheekyUntil: 0,
+    zenAt: performance.now() + 7600,
+    zenUntil: 0,
+    pet: 0,
+    grab: 0,
+    shield: 0,
+    jumpAt: -1e9,
+    aiSecondHopAt: 0,
+    waveAt: -1e9,
+    waveAmt: 0,
+    lastAiCelebrateAt: 0,
+    aiCelebrateUntil: -1e9,
+    aiNextWaveAt: 0,
+  };
+
+  function triggerCheer(now, dur = 1100) {
+    S.cheerUntil = Math.max(S.cheerUntil, now + dur);
+    tanState.yVel += 0.24;
+    tanState.rzVel += (Math.random() > 0.5 ? 1 : -1) * 1.4;
+  }
+
+  const goal = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
+  const localTarget = V(0, 0, 0);
+
+  function keysNamed(label) {
+    return keyList.filter((key) => key.label === label);
+  }
+
+  function choose(label, mousing) {
+    const list = keysNamed(label);
+    if (!list.length) return null;
+    let side;
+    if (label === "space") side = mousing ? "R" : (lastSpace = lastSpace === "L" ? "R" : "L");
+    else side = OWNER_LEFT.has(label) ? "R" : "L";
+    if (mousing && side === "L") side = "R";
+    let key = list[0];
+    if (list.length > 1) {
+      const sorted = list.slice().sort((a, b) => a.x - b.x);
+      key = side === "R" ? sorted[sorted.length - 1] : sorted[0];
+    }
+    return { key, side, x: label === "space" ? key.x + (side === "L" ? -0.24 : 0.24) : key.x };
+  }
+
+  function worldToUpperClamped(side, wx, wy, wz, out) {
+    localTarget.set(wx, wy, wz);
+    upper.worldToLocal(localTarget);
+    const sSign = side === "L" ? -1 : 1;
+    const sx = SHOULDER[side].x;
+    const sy = SHOULDER[side].y;
+    const clampedX = sSign < 0
+      ? clamp(localTarget.x, sx - 0.24, -0.34)
+      : clamp(localTarget.x, 0.34, sx + 0.24);
+    out.set(
+      clampedX,
+      clamp(localTarget.y, 0.46, sy + 0.04),
+      clamp(localTarget.z, 0.32, 0.50),
+    );
+  }
+
+  function strike(paw, x, z) {
+    const now = performance.now();
+    paw.from.copy(paw.pos);
+    paw.worldX = x;
+    paw.worldZ = z;
+    worldToUpperClamped(paw.side, x, KEY_TOP + 0.05, z, paw.to);
+    paw.tapAt = now;
+    paw.landed = false;
+    lastKeyAt = now;
+    lastSide = paw.side;
+    tanState.yVel += 0.09;
+    tanState.rzVel += (paw.side === "L" ? 1 : -1) * 0.45;
+  }
+
+  function isMousing(state) {
+    if (state.grabbed || state.petting) return false;
+    return state.showKeyboard !== false && (state.mouseDown || (state.now ?? 0) - (state.lastMouse ?? -1e9) < 1600) && (state.sleep || 0) < 0.35;
+  }
+
+  const ray = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  const headWorld = V(0, 0, 0);
+  const pawWorld = V(0, 0, 0);
+  const keyWorld = V(0, 0, 0);
+
+  function hitTest(x, y) {
+    const w = canvas.clientWidth || 1;
+    const h = canvas.clientHeight || 1;
+    ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    if (ray.intersectObjects(hitHeadMeshes, true).length) {
+      head.getWorldPosition(headWorld).project(camera);
+      return { part: "head", side: ndc.x < headWorld.x ? -1 : 1 };
+    }
+    if (ray.intersectObjects(hitBodyMeshes, true).length) return { part: "body", side: 0 };
+    if (board.visible && ray.intersectObjects([board, mouse], true).length) return { part: "desk", side: 0 };
+    return null;
+  }
+
+  function headPoint() {
+    const w = canvas.clientWidth || 1;
+    const h = canvas.clientHeight || 1;
+    head.localToWorld(headWorld.set(0, HEAD_RY + 0.28, 0)).project(camera);
+    return { x: (headWorld.x + 1) * 0.5 * w, y: (1 - headWorld.y) * 0.5 * h };
+  }
+
+  function pawPoint(side) {
+    const p = pawRig[side];
+    if (!p) return null;
+    const w = canvas.clientWidth || 1;
+    const h = canvas.clientHeight || 1;
+    p.pivot.localToWorld(pawWorld.set(0, ARM_LEN, 0)).project(camera);
+    return { x: (pawWorld.x + 1) * 0.5 * w, y: (1 - pawWorld.y) * 0.5 * h };
+  }
+
+  function keyPoint(key) {
+    if (!key) return null;
+    const w = canvas.clientWidth || 1;
+    const h = canvas.clientHeight || 1;
+    board.localToWorld(keyWorld.set(key.x, 0.11, key.z)).project(camera);
+    return { x: (keyWorld.x + 1) * 0.5 * w, y: (1 - keyWorld.y) * 0.5 * h };
+  }
+
+  function resize() {
+    const w = canvas.clientWidth || window.innerWidth || 560;
+    const h = canvas.clientHeight || window.innerHeight || 520;
+    if (!w || !h) return;
+    renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.fov = w / h < 1 ? 38 : 31;
+    camera.updateProjectionMatrix();
+  }
+
+  function press(label) {
+    if (!label) return null;
+    const now = performance.now();
+    held.add(label);
+    heldAt.set(label, now);
+    const pick = choose(label, mouseNow);
+    if (!pick) return null;
+    const paw = pawRig[pick.side];
+    pick.key.lit = true;
+    paw.keys.add(label);
+    strike(paw, pick.x, pick.key.z);
+    if (label === "ret") {
+      S.cheekyUntil = Math.max(S.cheekyUntil, now + 950);
+      tanState.yVel += 0.35;
+    }
+    return { side: pick.side, label, delay: STRIKE + 68, point: keyPoint(pick.key) };
+  }
+
+  function release(label) {
+    held.delete(label);
+    heldAt.delete(label);
+    for (const key of keysNamed(label)) key.lit = false;
+    for (const side of ["L", "R"]) {
+      const paw = pawRig[side];
+      if (!paw.keys.delete(label)) continue;
+      if (paw.keys.size) {
+        const next = [...paw.keys].pop();
+        const pick = choose(next, mouseNow);
+        if (pick) strike(paw, pick.x, pick.key.z);
+      }
+    }
+  }
+
+  function poke(part) {
+    const now = performance.now();
+    if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.jumpAt = now;
+      for (const e of earNodes) e.rzVel += e.side * 1.6;
+      triggerCheer(now, 1250);
+    }
+  }
+
+  let disposed = false;
+  function frame(state = {}) {
+    if (disposed) return;
+    const t = state.now ?? performance.now();
+    for (const [label, at] of heldAt) {
+      if (t - at > 3500) release(label);
+    }
+    const dt = Math.min(0.05, Math.max(0.001, (t - lastTick) / 1000));
+    lastTick = t;
+    const ease = (k) => 1 - Math.exp(-dt * k);
+    const show = state.showKeyboard !== false;
+    const peekSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;
+    const peeking = !!peekSide;
+    const peekDir = peekSide === "left" ? 1 : peekSide === "right" ? -1 : 0;
+    const rhythmBeat = !show ? clamp(state.rhythmBeat || 0, 0, 1) : 0;
+    const rhythmSide = state.rhythmSide < 0 ? -1 : 1;
+    const rhythmActive = !show && (!!state.rhythmActive || rhythmBeat > 0.02);
+    const mousing = show && isMousing(state);
+    mouseNow = mousing;
+
+    const viewW = canvas.clientWidth || 0;
+    const viewH = canvas.clientHeight || 0;
+    if (viewW > 2 && viewH > 2) {
+      const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
+      if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
+    }
+
+    const sleep = clamp(state.sleep || 0, 0, 1);
+    const asleep = sleep > 0.5;
+    const petting = !!state.petting && !asleep;
+    const grabbed = !!state.grabbed;
+    const shielding = !!state.shield && !asleep && !grabbed;
+    const ai = state.ai || null;
+    const aiWaiting = !!ai?.waiting && !asleep && !grabbed && !petting;
+    const aiCelebrateAt = ai?.celebrateAt || 0;
+
+    if (aiCelebrateAt > 0 && aiCelebrateAt !== S.lastAiCelebrateAt && !grabbed) {
+      S.lastAiCelebrateAt = aiCelebrateAt;
+      S.aiCelebrateUntil = t + 1600;
+      S.jumpAt = t;
+      S.aiSecondHopAt = t + 620;
+      triggerCheer(t, 1600);
+    }
+    if (S.aiSecondHopAt > 0 && t >= S.aiSecondHopAt) {
+      S.aiSecondHopAt = 0;
+      if (!grabbed && !asleep) S.jumpAt = t;
+    }
+    const aiCelebrating = t < S.aiCelebrateUntil && !grabbed && !asleep;
+    const cheering = aiCelebrating || t < S.cheerUntil;
+    const typing = show && t - lastKeyAt < 3000;
+    const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+
+    const IDLE_ACTS = ["swing", "balance", "wave_hi", "stretch", "peek_mouse"];
+    const idleCalm = show && !asleep && !shielding && !grabbed && !petting && !cheering && !typing && !mousing && !hover && !aiWaiting && !aiCelebrating;
+    let actKind = null;
+    let actU = 0;
+    let actEnv = 0;
+    if (state.idleActDebug?.kind) {
+      actKind = state.idleActDebug.kind;
+      actU = clamp(state.idleActDebug.u ?? 0.5, 0, 1);
+      actEnv = 1;
+    } else if (idleCalm) {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * IDLE_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % IDLE_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = IDLE_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = 2300 + Math.random() * 700;
+        S.idleActNextAt = t + S.idleActDur + 3600 + Math.random() * 3400;
+      }
+      if (S.idleActKind) {
+        const u = (t - S.idleActStart) / S.idleActDur;
+        if (u >= 1) {
+          S.idleActKind = null;
+        } else {
+          actKind = S.idleActKind;
+          actU = u;
+          actEnv = smooth(0, 0.20, u) * (1 - smooth(0.76, 1.0, u));
+        }
+      }
+    } else {
+      S.idleActKind = null;
+      S.idleActNextAt = Math.max(S.idleActNextAt, t + 2800);
+    }
+    const idleGroove = idleCalm ? 1 : 0;
+    const idleCheeky = (actKind === "balance" || actKind === "wave_hi") ? actEnv : 0;
+    const stretchEnv = actKind === "stretch" ? actEnv : 0;
+    const cheekyActive = !asleep && !shielding && !grabbed && !cheering && (!!state.cheeky || t < S.cheekyUntil || idleCheeky > 0.35);
+
+    if (aiWaiting) {
+      if (t >= S.aiNextWaveAt) {
+        S.waveAt = t;
+        S.aiNextWaveAt = t + 1320;
+      }
+    } else {
+      S.aiNextWaveAt = 0;
+    }
+    const wu = (t - S.waveAt) / 940;
+    const waveGoal = aiWaiting && wu >= 0 && wu < 1 ? 1 : 0;
+    S.waveAmt += (waveGoal - S.waveAmt) * ease(waveGoal ? 16 : 9);
+
+    const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding && !cheekyActive;
+    S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
+    S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
+    S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+    S.cheer += ((cheering ? 1 : 0) - S.cheer) * ease(cheering ? 16 : 9);
+    S.cheeky += ((cheekyActive ? 1 : 0) - S.cheeky) * ease(cheekyActive ? 16 : 9);
+
+    // V8 禁用随机半眯眼 zenActive，避免日常待机触发呆滞/睡眼惺忪观感
+    const zenActive = false;
+
+    let follow = false;
+    let pdx = 0;
+    let pdy = 0;
+    if (state.pointer && !asleep && !looking && viewW > 2 && viewH > 2) {
+      head.getWorldPosition(headWorld).project(camera);
+      pdx = (state.pointer.x / viewW) * 2 - 1 - headWorld.x;
+      pdy = headWorld.y - (1 - (state.pointer.y / viewH) * 2);
+      follow = true;
+    }
+
+    board.position.y = -0.024 * Math.exp(-(t - jolt) / 55);
+    for (let i = 0; i < keyList.length; i++) {
+      const key = keyList[i];
+      const on = !!key.lit;
+      if (on !== key.prevLit) {
+        key.prevLit = on;
+        keyDummy.position.set(key.x, on ? -0.015 : 0.02, key.z);
+        keyDummy.scale.set(key.w, 1, 1);
+        keyDummy.updateMatrix();
+        capMesh.setMatrixAt(i, keyDummy.matrix);
+        capMesh.setColorAt(i, on ? hit : key.base);
+        capMesh.instanceMatrix.needsUpdate = true;
+        if (capMesh.instanceColor) capMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
+    const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
+    mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
+    mouseMat.color.copy(mouseColor).lerp(hit, state.mouseDown && mousing ? 0.45 : 0);
+
+    let keySumX = 0;
+    let keySumZ = 0;
+    let keyCount = 0;
+    for (const side of ["L", "R"]) {
+      const p = pawRig[side];
+      if (p.keys.size > 0 || t - p.tapAt < 340) {
+        keySumX += p.worldX;
+        keySumZ += p.worldZ;
+        keyCount++;
+      }
+    }
+    let shiftTargetX = 0;
+    let shiftTargetZ = 0;
+    if (keyCount > 0 && show) {
+      shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.72, -0.84, 0.84);
+      shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.08, 0.04, 0.16);
+    } else if (mousing && show) {
+      shiftTargetX = -0.32;
+      shiftTargetZ = 0.08;
+    } else if (hover && show) {
+      shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
+      shiftTargetZ = 0.06;
+    }
+    S.shiftX += (shiftTargetX - S.shiftX) * ease(keyCount ? 14 : mousing ? 10 : 4);
+    S.shiftZ += (shiftTargetZ - S.shiftZ) * ease(keyCount ? 12 : mousing ? 10 : 4);
+
+    S.phase += dt * (asleep ? 0.90 : 1.75);
+    const breath = Math.sin(S.phase);
+    const ju = (t - S.jumpAt) / 560;
+    const jumpY = ju >= 0 && ju < 1 ? Math.sin(Math.PI * ju) * 0.34 : 0;
+    const jumpSquash = ju >= 0 && ju < 1 ? (ju < 0.2 || ju > 0.8 ? 0.045 : -0.03) : 0;
+
+    upper.scale.set(
+      1 + breath * 0.012 + jumpSquash - stretchEnv * 0.022,
+      1 + breath * 0.014 - (asleep ? 0.05 : 0) - jumpSquash * 1.35 + stretchEnv * 0.045,
+      1 + breath * 0.014 + jumpSquash * 0.5,
+    );
+    if (state.mouseDown && !S.prevMouseDown && show && !asleep) {
+      S.clickBounceAt = t;
+      tanState.rzVel += (Math.random() > 0.5 ? 1 : -1) * 0.75;
+      tanState.yVel += 0.06;
+      earNodes[0].rzVel -= 0.85;
+      earNodes[1].rzVel += 0.85;
+    }
+    S.prevMouseDown = !!state.mouseDown;
+    const clickBounce = Math.exp(-(t - S.clickBounceAt) / 90) * 0.022;
+
+    if (!follow && !asleep && !looking && !petting && !grabbed && !cheering && !cheekyActive) {
+      if (t >= S.glanceAt) {
+        S.glanceAt = t + 2400 + Math.random() * 2600;
+        if (Math.random() < 0.35) {
+          S.ambGazeX = 0;
+          S.ambGazeY = 0;
+          S.ambTurn = 0;
+          S.ambTilt = 0;
+        } else {
+          const dir = Math.random() * 2 - 1;
+          S.ambGazeX = dir * (0.14 + Math.random() * 0.10);
+          S.ambGazeY = (Math.random() - 0.58) * 0.22;
+          S.ambTurn = dir * (0.10 + Math.random() * 0.09);
+          S.ambTilt = -dir * (0.04 + Math.random() * 0.04);
+        }
+      }
+    } else if (follow || asleep || looking || cheering || grabbed) {
+      const decay = ease(6);
+      S.ambGazeX += (0 - S.ambGazeX) * decay;
+      S.ambGazeY += (0 - S.ambGazeY) * decay;
+      S.ambTurn += (0 - S.ambTurn) * decay;
+      S.ambTilt += (0 - S.ambTilt) * decay;
+    }
+
+    if (!asleep && !grabbed && t >= S.earFlickAt) {
+      S.earFlickAt = t + 3200 + Math.random() * 3800;
+      const e = earNodes[Math.random() < 0.5 ? 0 : 1];
+      e.rzVel += e.side * 2.4;
+    }
+
+    const patBounce = (keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038) + clickBounce + idleGroove * Math.abs(Math.sin(t / 1150)) * 0.014;
+    pet.position.set(
+      S.shiftX,
+      (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025),
+      PET_Z + S.shiftZ,
+    );
+    pet.rotation.y = state.previewYaw || 0;
+
+    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 : 0;
+    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 : 0;
+    const leanTargetX = (keyCount > 0 && show ? 0.08 : mousing && !lookUpLift ? 0.05 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
+    const leanTargetY = (keyCount > 0 && show
+      ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
+      : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
+      : follow ? Math.tanh(pdx * 0.32) * 0.08
+      : mousing ? -0.10
+      : S.ambTurn * 0.35) + (actKind === "peek_mouse" ? -0.08 * actEnv : 0);
+    const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.05 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0;
+    const cheerTiltZ = S.cheer * -0.08 + S.cheeky * 0.04;
+    const leanTargetZ = clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 + idleGroove * Math.sin(t / 1150) * 0.048 + (actKind === "swing" ? Math.sin(actU * Math.PI * 4) * 0.055 * actEnv : 0) + (actKind === "balance" ? Math.sin(actU * Math.PI * 3) * 0.045 * actEnv : 0) + (state.sway || 0) * 0.08;
+    upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
+    upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
+    upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
+
+    // Ref 1 站立 / 桌面休闲踏步重心晃 / Ref 2 欢呼无缝高踢腿 / Ref 4 惊吓微顿小腿
+    const cheerKick = S.cheer;
+    for (let i = 0; i < legNodes.length; i++) {
+      const f = legNodes[i];
+      const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.025 + jumpY * 0.02;
+      const grabSpread = f.side * S.grab * 0.05;
+      const playLift = f.side < 0 ? cheerKick * 0.12 : 0;
+      const playRotZ = f.side < 0 ? -cheerKick * 0.58 : cheerKick * 0.08;
+      const playRotX = f.side < 0 ? -cheerKick * 0.22 : 0;
+      const idleFoot = idleGroove ? (f.side < 0 ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024 : 0;
+      const swingTap = actKind === "swing" ? (f.side < 0 ? Math.max(0, Math.sin(actU * Math.PI * 4)) : Math.max(0, -Math.sin(actU * Math.PI * 4))) * 0.045 * actEnv : 0;
+      const footLift = idleFoot + swingTap;
+      f.grp.position.y = f.baseY + kick + playLift + footLift;
+      f.grp.rotation.z += (playRotZ + grabSpread - f.grp.rotation.z) * ease(14);
+      f.grp.rotation.x += (f.baseRx + playRotX - footLift * 2.2 - f.grp.rotation.x) * ease(14);
+    }
+
+    const petSide = state.petSide || -1;
+    let turnT = 0;
+    let nodT = BASE_HEAD_PITCH;
+    let tiltT = 0;
+    if (asleep) {
+      nodT = BASE_HEAD_PITCH + 0.28;
+      tiltT = 0.09;
+    } else if (shielding || S.shield > 0.35) {
+      turnT = -0.06;
+      nodT = BASE_HEAD_PITCH + 0.04;
+      tiltT = 0.06;
+    } else if (aiCelebrating) {
+      nodT = BASE_HEAD_PITCH - 0.03;
+      tiltT = Math.sin(t / 140) * 0.08;
+    } else if (cheekyActive) {
+      turnT = 0.06;
+      nodT = BASE_HEAD_PITCH + 0.02;
+      tiltT = 0.16;
+    } else if (petting) {
+      turnT = -petSide * 0.08;
+      nodT = BASE_HEAD_PITCH - 0.04;
+      tiltT = petSide * 0.13 + Math.sin(t / 300) * 0.05;
+    } else if (rhythmActive) {
+      turnT = peeking ? peekDir * (0.24 + rhythmBeat * 0.08) : rhythmSide * 0.14;
+      nodT = BASE_HEAD_PITCH - 0.03 + rhythmBeat * 0.09;
+      tiltT = -peekDir * 0.10 + rhythmSide * (0.06 + rhythmBeat * 0.08);
+    } else if (looking) {
+      turnT = lastSide === "L" ? -0.22 : 0.22;
+      nodT = BASE_HEAD_PITCH + 0.22;
+    } else if (aiWaiting) {
+      turnT = 0.10;
+      nodT = BASE_HEAD_PITCH - 0.03;
+      tiltT = 0.11 + Math.sin(t / 360) * 0.05;
+    } else if (peeking && !follow) {
+      turnT = peekDir * 0.22 + Math.sin(t / 2400) * 0.04;
+      nodT = BASE_HEAD_PITCH - 0.02;
+      tiltT = -peekDir * 0.09 + Math.sin(t / 3000) * 0.03;
+    } else if (follow) {
+      turnT = Math.tanh(pdx * 0.36) * 0.25;
+      nodT = pdy >= 0
+        ? clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.72) * 0.42, BASE_HEAD_PITCH, BASE_HEAD_PITCH + 0.40)
+        : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.18, BASE_HEAD_PITCH - 0.16, BASE_HEAD_PITCH);
+      tiltT = clamp(-Math.tanh(pdx * 0.38) * 0.08, -0.08, 0.08);
+    } else if (mousing) {
+      turnT = -0.22;
+      nodT = BASE_HEAD_PITCH + 0.20;
+      tiltT = 0.05;
+    } else {
+      turnT = S.ambTurn + Math.sin(t / 2400) * 0.055;
+      nodT = BASE_HEAD_PITCH + Math.sin(t / 3100) * 0.03 - S.ambGazeY * 0.22;
+      tiltT = S.ambTilt + Math.sin(t / 1150) * 0.055 * idleGroove + Math.sin(t / 3000) * 0.03;
+    }
+
+    if (actKind && actEnv > 0.05 && !asleep && !grabbed && !cheering && !shielding && !looking && !petting) {
+      if (actKind === "balance") {
+        tiltT += Math.sin(actU * Math.PI * 3) * 0.16 * actEnv;
+        nodT += -0.04 * actEnv;
+      } else if (actKind === "stretch") {
+        nodT = mix(nodT, BASE_HEAD_PITCH - 0.12, actEnv);
+        tiltT += Math.sin(actU * Math.PI * 2) * 0.05 * actEnv;
+      } else if (actKind === "wave_hi") {
+        tiltT = mix(tiltT, 0.13, actEnv);
+        turnT = mix(turnT, 0.08, actEnv);
+      } else if (actKind === "swing") {
+        tiltT += Math.sin(actU * Math.PI * 4) * 0.09 * actEnv;
+        nodT += Math.abs(Math.sin(actU * Math.PI * 4)) * 0.04 * actEnv;
+      } else if (actKind === "peek_mouse") {
+        turnT = mix(turnT, -0.18, actEnv);
+        nodT = mix(nodT, BASE_HEAD_PITCH + 0.24, actEnv);
+        tiltT = mix(tiltT, 0.10, actEnv);
+      }
+    }
+
+    S.turn += (turnT - S.turn) * ease(9.5);
+    S.nod += (nodT - S.nod) * ease(9.5);
+    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(7.5);
+    head.rotation.set(S.nod, S.turn, S.tilt);
+
+    for (const e of earNodes) {
+      const targetRz = e.baseRz + (typing ? Math.sin(t / 110 + e.side) * 0.05 : 0) + (jumpY > 0.02 ? e.side * 0.08 : 0) - S.tilt * 0.30 - (S.nod - BASE_HEAD_PITCH) * e.side * 0.20;
+      [e.rz, e.rzVel] = damp(e.rz, e.rzVel, targetRz, 12, dt);
+      e.pivot.rotation.z = e.rz;
+    }
+
+    // 头顶小橘子弹性跟晃（紧贴头冠不悬空）
+    const tanTargetRz = -S.tilt * (actKind === "balance" ? 0.85 : 0.55) + (typing ? Math.sin(t / 120) * 0.04 : 0);
+    const tanTargetRx = -(S.nod - BASE_HEAD_PITCH) * 0.32;
+    const tanTargetY = HEAD_RY + 0.036 + jumpY * 0.03 + patBounce * 0.14;
+    [tanState.rz, tanState.rzVel] = damp(tanState.rz, tanState.rzVel, tanTargetRz, 10, dt);
+    [tanState.rx, tanState.rxVel] = damp(tanState.rx, tanState.rxVel, tanTargetRx, 10, dt);
+    [tanState.y, tanState.yVel] = damp(tanState.y, tanState.yVel, tanTargetY, 14, dt);
+    tangerinePivot.rotation.set(tanState.rx, 0, tanState.rz);
+    tangerinePivot.position.y = clamp(tanState.y, HEAD_RY + 0.030, HEAD_RY + 0.056);
+
+    const spBoost = petting ? 1.0 : 0.0;
+    const spPulse1 = 0.72 + 0.28 * Math.sin(t / 290);
+    const spPulse2 = 0.72 + 0.28 * Math.cos(t / 330);
+    sp1.visible = sp2.visible = spBoost > 0.01 && sleep < 0.95;
+    sp1.scale.setScalar(spPulse1 * 0.85);
+    sp2.scale.setScalar(spPulse2 * 0.78);
+    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * (1 - sleep);
+    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * (1 - sleep);
+
+    if (t > S.blinkAt) {
+      S.blinkUntil = t + 115;
+      S.blinkAt = t + 2800 + Math.random() * 3000;
+      if (Math.random() < 0.22) S.doubleBlinkAt = t + 220;
+    }
+    if (S.doubleBlinkAt > 0 && t >= S.doubleBlinkAt) {
+      S.doubleBlinkAt = 0;
+      S.blinkUntil = t + 110;
+    }
+    const blinking = t < S.blinkUntil && !grabbed && !cheering && !cheekyActive;
+    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0);
+    S.lid += (lidT - S.lid) * ease(22);
+    S.happy += ((petting ? 1 : 0) - S.happy) * ease(18);
+    S.zen += ((zenActive ? 1 : 0) - S.zen) * ease(12);
+
+    // 灵动广域眼球注视（向上限制在 +0.13 防止翻白眼，向下放开至 -0.30 清楚低眸追随鼠标/键盘）
+    let gx = follow
+      ? clamp(Math.tanh(pdx * 0.55) * 0.24, -0.24, 0.24)
+      : looking ? (lastSide === "L" ? -0.22 : 0.22)
+      : mousing ? -0.22
+      : S.ambGazeX;
+    let gy = follow
+      ? (pdy >= 0 ? -Math.tanh(pdy * 1.15) * 0.30 : Math.tanh(-pdy * 0.70) * 0.13)
+      : looking ? -0.22
+      : mousing ? -0.20
+      : S.ambGazeY;
+    if (actKind === "peek_mouse" && actEnv > 0.05 && !follow && !looking && !asleep) {
+      gx = mix(gx, -0.22, actEnv);
+      gy = mix(gy, -0.24, actEnv);
+    }
+    S.gazeX += (gx - S.gazeX) * ease(16);
+    S.gazeY += (gy - S.gazeY) * ease(16);
+
+    const showShock = !asleep && !shielding && grabbed && !cheering;
+    const showLaugh = !asleep && !shielding && (cheering || petting || jumpY > 0.04) && !grabbed && !cheekyActive;
+    S.laugh += ((showLaugh ? 1 : 0) - S.laugh) * ease(20);
+    S.shock = (S.shock || 0) + (((showShock ? 1 : 0) - (S.shock || 0)) * ease(20));
+
+    headFurMat.uniforms.uLaugh.value = S.laugh;
+    headFurMat.uniforms.uCheeky.value = S.cheeky * (1 - S.laugh) * (1 - S.shock);
+    headFurMat.uniforms.uShock.value = S.shock;
+    const restCrease = clamp(1 - Math.max(S.cheer, S.grab), 0, 1);
+    bodyMat.uniforms.uRestCrease.value = restCrease;
+    for (const em of eyeMats) {
+      em.uniforms.uLook.value.set(S.gazeX, S.gazeY);
+      em.uniforms.uLid.value = S.lid;
+      em.uniforms.uHappy.value = S.happy;
+      em.uniforms.uZen.value = S.zen;
+      em.uniforms.uShock.value = S.shock;
+    }
+
+    pet.updateMatrixWorld(true);
+
+    for (const side of ["L", "R"]) {
+      const p = pawRig[side];
+      const since = t - p.tapAt;
+      const sSign = side === "L" ? -1 : 1;
+      const otherSide = side === "L" ? "R" : "L";
+      const otherActive = t - pawRig[otherSide].tapAt < STRIKE + 40;
+
+      if (show && since < RISE) {
+        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
+        const u = since / RISE;
+        p.pos.lerpVectors(p.from, p.to, smooth(0, 1, u));
+        p.pos.y += Math.sin(u * Math.PI) * 0.25;
+        p.pos.x += sSign * Math.sin(u * Math.PI) * 0.09;
+      } else if (show && since < STRIKE) {
+        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
+        if (!p.landed) {
+          p.landed = true;
+          jolt = t;
+        }
+        const u = (since - RISE) / FALL;
+        p.pos.lerpVectors(p.to, HOVER[side], smooth(0, 1, u) * 0.55);
+      } else {
+        if (!p.landed) {
+          p.landed = true;
+          if (show) jolt = t;
+        }
+        if (show && p.keys.size) {
+          worldToUpperClamped(side, p.worldX, KEY_TOP + 0.03, p.worldZ, p.to);
+          p.pos.lerp(p.to, ease(24));
+        } else if (!show || since > STRIKE + 100) {
+          if (side === "L" && mousing && !shielding) {
+            goal.set(
+              -0.74 + clamp(pdx * 0.05, -0.06, 0.06) + Math.min(wigX, 0.04) * 0.85,
+              0.70 - (state.mouseDown ? 0.07 : 0) - clamp(pdy * 0.03, -0.04, 0.04),
+              0.44 + clamp(pdy * 0.04, -0.04, 0.05) + wigZ * 0.85,
+            );
+            p.pos.lerp(goal, ease(16));
+          } else if (S.grab > 0.05) {
+            const s = side === "L" ? -1 : 1;
+            goal.set(s * 0.84, 0.72 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.03, 0.10);
+            p.pos.lerp(goal, ease(14));
+          } else if (S.shield > 0.03) {
+            const s = side === "L" ? -1 : 1;
+            goal.set(s * 0.42, 0.24 + Math.sin(t / 300 + s) * 0.015, HEAD_RZ + 0.22);
+            head.localToWorld(goal);
+            upper.worldToLocal(goal);
+            p.pos.lerp(goal, ease(16));
+          } else if (cheering) {
+            if (side === "L") {
+              goal.set(-0.82, 1.93 + Math.sin(t / 78 - 1) * 0.04, 0.12);
+            } else {
+              goal.set(0.84, 1.88 + Math.sin(t / 78 + 1) * 0.04, 0.12);
+            }
+            p.pos.lerp(goal, ease(16));
+          } else if (side === "R" && S.waveAmt > 0.05) {
+            goal.set(0.86 + Math.sin(t / 72) * 0.12, 1.56 + Math.cos(t / 72) * 0.06, 0.16);
+            p.pos.lerp(goal, ease(18));
+          } else if (hover) {
+            goal.copy(HOVER[side]);
+            if (otherActive) {
+              goal.y += 0.09;
+              goal.x += sSign * 0.05;
+            }
+            p.pos.lerp(goal, ease(18));
+          } else if (show) {
+            const chill = Math.sin(t / 760 + (side === "L" ? 0 : 1.7));
+            const chill2 = Math.cos(t / 940 + (side === "L" ? 0.6 : 2.3));
+            goal.copy(DESK_IDLE[side]);
+            goal.y += chill * 0.032 + breath * 0.014;
+            goal.x += sSign * (0.015 + chill2 * 0.024);
+            goal.z += chill2 * 0.032;
+            if (actKind && actEnv > 0.02) {
+              if (actKind === "swing") {
+                const sw = Math.sin(actU * Math.PI * 4 + (side === "L" ? 0 : Math.PI));
+                actGoal.set(sSign * (0.70 + Math.abs(sw) * 0.05), 0.66 + Math.max(0, sw) * 0.14, 0.28 + sw * 0.16);
+              } else if (actKind === "balance") {
+                actGoal.set(sSign * 0.82, 0.78 + Math.sin(actU * Math.PI * 3 + sSign) * 0.07, 0.20);
+              } else if (actKind === "wave_hi") {
+                if (side === "R") {
+                  actGoal.set(0.76 + Math.sin(actU * Math.PI * 6) * 0.10, 1.36 + Math.cos(actU * Math.PI * 6) * 0.04, 0.22);
+                } else {
+                  actGoal.set(-0.68, 0.64, 0.28);
+                }
+              } else if (actKind === "stretch") {
+                actGoal.set(sSign * 0.84, 1.48, 0.22);
+              } else if (actKind === "peek_mouse") {
+                if (side === "L") {
+                  actGoal.set(-0.72, 0.66 + Math.sin(actU * Math.PI * 5) * 0.04, 0.40);
+                } else {
+                  actGoal.copy(DESK_IDLE.R);
+                }
+              } else {
+                actGoal.copy(goal);
+              }
+              goal.lerp(actGoal, actEnv);
+            }
+            p.pos.lerp(goal, ease(9));
+          } else {
+            goal.copy(REST[side]);
+            goal.y += breath * 0.014;
+            goal.x += sSign * breath * 0.008;
+            goal.z += breath * 0.008;
+            if (rhythmActive) {
+              goal.y += rhythmBeat * 0.065;
+              goal.z += 0.05;
+            }
+            p.pos.lerp(goal, ease(9));
+          }
+        }
+      }
+
+      poseArm(p, p.pos, 1.0 + 0.12 * S.grab * (1 - S.cheer), Math.max(mix(1.14, 1.46, S.cheer), mix(1.14, 1.26, stretchEnv)), S.cheer);
+      const sy = p.scaleY || 1;
+      const fAmt = S.cheer;
+      const gAmt = S.grab * (1 - S.cheer);
+      const rAmt = clamp(1 - Math.max(fAmt, gAmt), 0, 1);
+      p.relaxedGrp.visible = rAmt > 0.04;
+      if (p.relaxedGrp.visible) {
+        p.relaxedGrp.scale.set(rAmt, rAmt / sy, rAmt);
+      }
+      p.fistGrp.visible = fAmt > 0.04;
+      if (p.fistGrp.visible) {
+        p.fistGrp.scale.set(fAmt, fAmt / sy, fAmt);
+      }
+      p.spreadHandGrp.visible = gAmt > 0.04;
+      if (p.spreadHandGrp.visible) {
+        p.spreadHandGrp.scale.set(gAmt, gAmt / sy, gAmt);
+      }
+    }
+
+    themeCtrl.update(t * 0.001);
+    kbReveal.apply(show, dt);
+    renderer.render(scene, camera);
+    kbReveal.restore();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    themeCtrl.dispose();
+    scene.traverse((o) => {
+      o.geometry?.dispose?.();
+      const list = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of list) {
+        m.map?.dispose?.();
+        m.dispose?.();
+      }
+    });
+    renderer.dispose();
+    renderer.forceContextLoss?.();
+  }
+
+  resize();
+  return {
+    id: "capybara",
+    tier: initialTier,
+    hit: {
+      ellipses: [[278, 200, 140, 212]],
+      rects: [[38, 362, 536, 502]],
+    },
+    dispose,
+    resize,
+    frame,
+    press,
+    release,
+    isMousing,
+    hitTest,
+    poke,
+    headPoint,
+    pawPoint,
+    moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
+    setQuality: (q) => {
+      curTier = q === "low" ? "low" : "high";
+      maxDpr = curTier === "low" ? 1.25 : 2;
+      resize();
+    },
+    setTheme: (raw) => themeCtrl.apply(raw),
+    getTheme: () => themeCtrl.get(),
+    stats: () => ({
+      id: "capybara",
+      tier: curTier,
+      dpr: renderer.getPixelRatio(),
+      drawCalls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+      textures: renderer.info.memory.textures,
+    }),
+  };
+}

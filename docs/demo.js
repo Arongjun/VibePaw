@@ -54,6 +54,7 @@ const I18N = {
     skinUsagi: "乌萨奇",
     skinHelloKitty: "Hello Kitty",
     skinRilakkuma: "轻松熊",
+    skinCapybara: "水豚噜噜",
     skinSnow: "雪怪",
     skinCat: "小黑",
     toggleBg: "切换深浅壁纸",
@@ -108,8 +109,8 @@ const I18N = {
     f3Desc: "开机即在本地提供 `http://127.0.0.1:27520/obs` 透明浏览器源，一键复制放进 OBS / 直播伴侣即可实时镜像操作且自动同步密码防护。",
     f4Title: "⚡ 双桌面卡片 · 纯本地防封 AI 额度",
     f4Desc: "AI 额度规划 + 今日 Vibe 战况双桌面磨砂卡片，支持系统深浅色与透明度调节、滚轮横滑筛选及官方重置卡倒计时，100% 纯本地只读防封。",
-    f5Title: "🎀 3 套 17 态动态鼠标指针 · 整套键鼠桌搭",
-    f5Desc: "内置轻松熊、Hello Kitty、乌萨奇 3 套完整 17 态动态光标（48/64/84px），macOS & Windows 一键生效并同步切换同款 3D 键鼠宠，随时还原系统默认。",
+    f5Title: "🎀 4 套 17 态动态鼠标指针 · 整套键鼠桌搭",
+    f5Desc: "内置水豚噜噜、轻松熊、Hello Kitty、乌萨奇 4 套完整 17 态动态光标（48/64/84px），macOS & Windows 一键生效并同步切换同款 3D 键鼠宠，随时还原系统默认。",
     f6Title: "📊 6 维成果战报 & 贴边探头倾听",
     f6Desc: "6 种今日劳动成果换算与深浅双主题战报海报，一键复制晒图配文；贴边躲猫猫自动收键盘防空打字，转头好奇倾听敲键节奏。",
     promptTitle: "💬 不会折腾？发给豆包或 WorkBuddy 一句话搞定",
@@ -128,7 +129,7 @@ const I18N = {
     navDownload: "Download App",
     heroEyebrow: "Tauri v2 + Rust Native Engine · macOS / Windows · GPL-3.0 Open Source",
     heroTitle: "Lightweight 3D Desktop Keyboard & Mouse Pet",
-    heroSub: "Live keystroke & mouse sync — Rilakkuma / Hello Kitty / Usagi 17-state animated cursor studio · Auto password eye-cover shield · Pure-local anti-ban AI quota planner · 3D Workshop",
+    heroSub: "Live keystroke & mouse sync — Capybara Lulu / Rilakkuma / Hello Kitty / Usagi 17-state animated cursor studio · Auto password eye-cover shield · Pure-local anti-ban AI quota planner · 3D Workshop",
     heroCtaDownload: "⬇ Download Desktop App",
     heroCtaWorkshop: "🎨 Open 3D Pet Workshop",
     heroCtaRepo: "★ GitHub Repo",
@@ -142,6 +143,7 @@ const I18N = {
     skinUsagi: "Usagi",
     skinHelloKitty: "Hello Kitty",
     skinRilakkuma: "Rilakkuma",
+    skinCapybara: "Capybara Lulu",
     skinSnow: "Snow",
     skinCat: "Kuro",
     toggleBg: "Toggle Theme",
@@ -196,8 +198,8 @@ const I18N = {
     f3Desc: "Built-in `http://127.0.0.1:27520/obs` transparent loopback source mirrors keystrokes, MCP bubbles, and password protection live in OBS.",
     f4Title: "⚡ Dual Desktop Cards · Anti-Ban Quota Radar",
     f4Desc: "Sonoma-glass AI Quota & Today's Vibe desktop cards with auto Light/Dark + opacity slider, scrollable filter tabs, and reset-card countdowns—100% local read-only.",
-    f5Title: "🎀 3 × 17-State Animated Cursor Studio",
-    f5Desc: "Rilakkuma, Hello Kitty, and Usagi 17-state animated cursor packs (48/64/84px) with 1-click native macOS & Windows apply, instant pet sync, default restore, and .ani export.",
+    f5Title: "🎀 4 × 17-State Animated Cursor Studio",
+    f5Desc: "Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi 17-state animated cursor packs (48/64/84px) with 1-click native macOS & Windows apply, instant pet sync, default restore, and .ani export.",
     f6Title: "📊 6-Angle Vibe Report & Edge-Peek Listening",
     f6Desc: "6 switchable labor payoff perspectives with Dark/Light PNG posters & 1-click social copy; edge-peek hides the keyboard and stops air-typing with curious head nods.",
     promptTitle: "💬 One-Sentence Setup via Doubao or WorkBuddy",
@@ -268,7 +270,7 @@ let bubbleTimer = 0;
 
 let mountGen = 0;
 async function mountSkin(id) {
-  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma"].includes(id)) id = "dimo";
+  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "dimo";
   const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
@@ -736,7 +738,7 @@ document.getElementById("copy-mcp").addEventListener("click", async () => {
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
-  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" || S.skinId === "rilakkuma" ? 48 : 42);
+  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" || S.skinId === "rilakkuma" || S.skinId === "capybara" ? 48 : 42);
   const cy = hp.y + 8;
   ctx.save();
   ctx.translate(cx, cy + Math.sin(S.t * 5.2) * 2.5);

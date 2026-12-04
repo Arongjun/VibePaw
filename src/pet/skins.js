@@ -96,4 +96,17 @@ export const SKINS = [
       glow: "255,216,41",
     },
   },
+  {
+    id: "capybara",
+    name: "水豚噜噜",
+    tag: "水豚噜噜 · 头顶小橘子",
+    live3d: "capybara",
+    accent: {
+      main: "#FF8A1E",
+      soft: "#FFF5CE",
+      line: "rgba(107,61,24,0.82)",
+      text: "#5C3415",
+      glow: "255,200,56",
+    },
+  },
 ];
