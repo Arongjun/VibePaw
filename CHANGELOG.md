@@ -2,6 +2,19 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.5.3] - 2026-12-04
+
+### Fixed
+- **Windows Native Real-Time Cursor Sizing & Anti-Reset Protection** (`src-tauri/src/cursor_theme.rs`, `src-tauri/src/lib.rs`, `src/cursor/pack-builder.js`):
+  - Fixed Windows ignoring cursor size selections (`48px` / `64px` / `84px`): now updates `HKCU\Control Panel\Cursors\CursorBaseSize`, syncs `HKCU\Software\Microsoft\Accessibility\CursorSize`, invokes `SystemParametersInfoW(0x2029)` (`SPI_SETMOUSECURSORSIZE`) + `SPI_SETCURSORS` live without requiring sign-out, and renders crisp HiDPI `.ani` bitmaps matching the monitor's DPI scale factor.
+  - Backs up the user's original Windows `CursorBaseSize` and `Accessibility\CursorSize` alongside original cursor slots and restores both cleanly on one-click Reset.
+  - Added a zero-CPU kernel-blocking Windows Registry Guard (`RegNotifyChangeKeyValue` on `HKCU\Control Panel\Cursors`) so even if the user adjusts the pointer size slider in Windows Settings (which normally wipes custom cursors back to default Aero pointers), VibePaw automatically restores all 17 animated `.ani` cursors at the user's newly chosen size.
+
+### Added
+- **Live One-Tap Cursor Resizing & 32–112px Precision Slider** (`src/cursor/cursor-packs.js`, `src/cursor-studio.{html,css,js}`):
+  - Added `超小 36px` preset alongside `小 48px` / `中 64px` / `大 84px` plus a continuous `32–112px` precision slider on both macOS and Windows.
+  - Changing cursor size while a pack is already active now re-applies immediately in real time (with serialized rapid-click queuing) instead of requiring a manual second click on "一键应用指针".
+
 ## [1.5.2] - 2026-12-03
 
 ### Added

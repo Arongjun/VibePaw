@@ -396,10 +396,62 @@ html, body {
   padding-top: 4px;
 }
 
+.cs-size-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+}
+
 .cs-size-block {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.cs-size-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cs-slider-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+#size-slider {
+  flex: 1 1 160px;
+  max-width: 240px;
+  height: 5px;
+  accent-color: var(--peach-deep);
+  cursor: pointer;
+}
+
+#size-slider:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.cs-slider-val {
+  min-width: 44px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--seg-bg);
+  border: 1px solid var(--seg-border);
+  color: var(--ink);
+}
+
+.cs-slider-tip {
+  font-size: 11px;
+  color: var(--ink-soft);
 }
 
 .cs-field-label {
@@ -445,17 +497,19 @@ html, body {
 .cs-true-preview {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px 3px 6px;
+  gap: 7px;
+  min-height: 46px;
+  padding: 3px 10px 3px 7px;
   background: var(--true-bg);
   border: 1px dashed var(--true-border);
   border-radius: 10px;
 }
 
 #true-size-canvas {
-  width: 34px;
-  height: 34px;
+  width: 42px;
+  height: 42px;
   display: block;
+  transition: width 0.14s ease, height 0.14s ease;
 }
 
 .cs-true-preview small {

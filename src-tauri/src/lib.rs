@@ -1401,10 +1401,11 @@ pub fn run() {
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
 
-            // OBS 透明源 & MCP 本地桥接服务、输入监听 & 轻量 AI 对话进度监控
+            // OBS 透明源 & MCP 本地桥接服务、输入监听、轻量 AI 对话进度监控与 Windows 指针守护
             bridge::spawn(app.handle().clone(), bridge_for_setup);
             input::spawn(app.handle().clone());
             ai_monitor::spawn(app.handle().clone());
+            cursor_theme::spawn_guard(app.handle().clone());
             if ai_quota::should_auto_open_widget() {
                 let h = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
