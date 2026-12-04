@@ -6,7 +6,7 @@
  * Lazily loads only the selected pack's 2D renderer module.
  */
 
-import { CURSOR_STATES, getSizeById, getPackById } from "./cursor-packs.js";
+import { CURSOR_STATES, resolveCursorSize, getPackById } from "./cursor-packs.js";
 
 const RENDERER_LOADERS = {
   capybara: () => import("./capybara-renderer.js").then((m) => m.drawCapybaraCursorFrame),
@@ -82,14 +82,16 @@ export function renderStateFramesPngBase64(drawFrame, stateId, sizePx, frameCoun
   }
 }
 
-export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId = "md", onProgress = null) {
+export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeOrPx = "md", onProgress = null) {
   const pack = getPackById(packId);
   const drawFrame = await loadCursorRenderer(pack.id);
-  const size = getSizeById(sizeId);
+  const size = resolveCursorSize(sizeOrPx);
   const frameCount = pack.frameCount || 8;
   const frameDurationMs = pack.frameDurationMs || 135;
   const px = size.px;
   const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+  const winDpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const winBitmapPx = Math.min(256, Math.max(px, Math.round(px * winDpr)));
 
   const scratch1x = isMac
     ? { strip: createScratchCanvas(px, px * frameCount), frame: createScratchCanvas(px, px) }
@@ -97,7 +99,7 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId 
   const scratch2x = isMac
     ? { strip: createScratchCanvas(px * 2, px * 2 * frameCount), frame: createScratchCanvas(px * 2, px * 2) }
     : null;
-  const winFrame = isMac ? null : createScratchCanvas(px, px);
+  const winFrame = isMac ? null : createScratchCanvas(winBitmapPx, winBitmapPx);
 
   const states = [];
   try {
@@ -106,8 +108,9 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId 
       const customHot = pack.hotspots?.[st.id];
       const rawHotX = customHot ? customHot.hotX : st.hotX;
       const rawHotY = customHot ? customHot.hotY : st.hotY;
-      const hotX = Math.max(0, Math.min(px - 1, Math.round((rawHotX / 128) * px)));
-      const hotY = Math.max(0, Math.min(px - 1, Math.round((rawHotY / 128) * px)));
+      const hotBase = isMac ? px : winBitmapPx;
+      const hotX = Math.max(0, Math.min(hotBase - 1, Math.round((rawHotX / 128) * hotBase)));
+      const hotY = Math.max(0, Math.min(hotBase - 1, Math.round((rawHotY / 128) * hotBase)));
 
       if (isMac) {
         const strip1xPng = renderStateVerticalStripPngBase64(drawFrame, st.id, px, frameCount, scratch1x);
@@ -122,7 +125,7 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId 
           framesPng: [],
         });
       } else {
-        const framesPng = renderStateFramesPngBase64(drawFrame, st.id, px, frameCount, winFrame);
+        const framesPng = renderStateFramesPngBase64(drawFrame, st.id, winBitmapPx, frameCount, winFrame);
         states.push({
           id: st.id,
           winKey: st.winKey,
@@ -154,20 +157,22 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeId 
     packName: pack.name,
     sizeId: size.id,
     sizePx: px,
+    bitmapPx: isMac ? px : winBitmapPx,
     frameCount,
     frameDurationMs,
     states,
   };
 }
 
-export async function buildWindowsAniPackPayloadAsync(packId = "hellokitty", sizeId = "md", onProgress = null) {
+export async function buildWindowsAniPackPayloadAsync(packId = "hellokitty", sizeOrPx = "md", onProgress = null) {
   const pack = getPackById(packId);
   const drawFrame = await loadCursorRenderer(pack.id);
-  const size = getSizeById(sizeId);
+  const size = resolveCursorSize(sizeOrPx);
   const frameCount = pack.frameCount || 8;
   const frameDurationMs = pack.frameDurationMs || 135;
   const px = size.px;
-  const frameCanvas = createScratchCanvas(px, px);
+  const bitmapPx = Math.min(256, Math.max(px, Math.round(px * 1.5)));
+  const frameCanvas = createScratchCanvas(bitmapPx, bitmapPx);
 
   const states = [];
   try {
@@ -179,11 +184,11 @@ export async function buildWindowsAniPackPayloadAsync(packId = "hellokitty", siz
       states.push({
         id: st.id,
         winKey: st.winKey,
-        hotX: Math.max(0, Math.min(px - 1, Math.round((rawHotX / 128) * px))),
-        hotY: Math.max(0, Math.min(px - 1, Math.round((rawHotY / 128) * px))),
+        hotX: Math.max(0, Math.min(bitmapPx - 1, Math.round((rawHotX / 128) * bitmapPx))),
+        hotY: Math.max(0, Math.min(bitmapPx - 1, Math.round((rawHotY / 128) * bitmapPx))),
         strip1xPng: null,
         strip2xPng: null,
-        framesPng: renderStateFramesPngBase64(drawFrame, st.id, px, frameCount, frameCanvas),
+        framesPng: renderStateFramesPngBase64(drawFrame, st.id, bitmapPx, frameCount, frameCanvas),
       });
       if (typeof onProgress === "function") {
         onProgress(i + 1, CURSOR_STATES.length, st);
@@ -201,6 +206,7 @@ export async function buildWindowsAniPackPayloadAsync(packId = "hellokitty", siz
     packName: pack.name,
     sizeId: size.id,
     sizePx: px,
+    bitmapPx,
     frameCount,
     frameDurationMs,
     states,

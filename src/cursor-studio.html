@@ -35,22 +35,31 @@
 
         <div class="cs-badges">
           <span class="cs-badge">17 种动态状态</span>
-          <span class="cs-badge">三档大小可选</span>
+          <span class="cs-badge">32–112px 实时调大小</span>
           <span class="cs-badge" id="platform-badge">Windows &amp; macOS 双平台</span>
           <span class="cs-badge is-warm">关掉软件，指针也会继续动</span>
         </div>
 
         <div class="cs-controls">
-          <div class="cs-size-block">
-            <span class="cs-field-label">指针大小</span>
-            <div class="cs-size-seg" id="size-seg" role="radiogroup" aria-label="指针大小">
-              <button type="button" data-size="sm" role="radio" aria-checked="false">小 <span>48px</span></button>
-              <button type="button" data-size="md" role="radio" aria-checked="true" class="active">中 <span>64px</span></button>
-              <button type="button" data-size="lg" role="radio" aria-checked="false">大 <span>84px</span></button>
+          <div class="cs-size-panel">
+            <div class="cs-size-block">
+              <span class="cs-field-label">指针大小</span>
+              <div class="cs-size-seg" id="size-seg" role="radiogroup" aria-label="指针大小">
+                <button type="button" data-size="xs" role="radio" aria-checked="false">超小 <span>36</span></button>
+                <button type="button" data-size="sm" role="radio" aria-checked="false">小 <span>48</span></button>
+                <button type="button" data-size="md" role="radio" aria-checked="true" class="active">中 <span>64</span></button>
+                <button type="button" data-size="lg" role="radio" aria-checked="false">大 <span>84</span></button>
+              </div>
+              <div class="cs-true-preview" title="实际屏幕显示大小预览">
+                <canvas id="true-size-canvas" width="168" height="168"></canvas>
+                <small id="true-size-label">中号 64px</small>
+              </div>
             </div>
-            <div class="cs-true-preview" title="1:1 实际屏幕显示尺寸预览">
-              <canvas id="true-size-canvas" width="168" height="168"></canvas>
-              <small id="true-size-label">1:1 实际大小</small>
+            <div class="cs-size-slider-row">
+              <span class="cs-slider-label">精细调节</span>
+              <input type="range" id="size-slider" min="32" max="112" step="4" value="64" aria-label="指针像素大小微调" />
+              <span class="cs-slider-val" id="size-slider-val">64px</span>
+              <span class="cs-slider-tip" id="size-live-tip">应用后切换尺寸将自动实时生效</span>
             </div>
           </div>
 

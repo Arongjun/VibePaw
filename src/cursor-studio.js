@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { CURSOR_PACKS, CURSOR_STATES, getSizeById, getPackById } from "./cursor/cursor-packs.js";
+import {
+  CURSOR_PACKS,
+  CURSOR_STATES,
+  clampCursorPx,
+  resolveCursorSize,
+  getPackById,
+} from "./cursor/cursor-packs.js";
 import {
   loadCursorRenderer,
   buildCursorPackPayloadAsync,
@@ -32,6 +38,9 @@ const trueLabel = document.getElementById("true-size-label");
 const statusPill = document.getElementById("status-pill");
 const platformBadge = document.getElementById("platform-badge");
 const sizeSeg = document.getElementById("size-seg");
+const sizeSlider = document.getElementById("size-slider");
+const sizeSliderVal = document.getElementById("size-slider-val");
+const sizeLiveTip = document.getElementById("size-live-tip");
 const statesGrid = document.getElementById("states-grid");
 const feedbackBar = document.getElementById("feedback-bar");
 
@@ -44,7 +53,11 @@ const btnExport = document.getElementById("btn-export");
 
 const urlPack = new URLSearchParams(location.search).get("pack");
 let activePack = getPackById(urlPack || localStorage.getItem("vibepaw.cursor.pack") || "capybara");
-let selectedSizeId = localStorage.getItem("vibepaw.cursor.size") || "md";
+let selectedSizePx = resolveCursorSize(
+  localStorage.getItem("vibepaw.cursor.sizePx") || localStorage.getItem("vibepaw.cursor.size") || "md"
+).px;
+let appliedStatus = null;
+let pendingResizePx = null;
 let selectedStateId = "normal";
 let busy = false;
 let frameIdx = 0;
@@ -150,20 +163,40 @@ async function selectPack(packId) {
   const drawFn = await loadCursorRenderer(next.id);
   if (gen !== loadGen) return;
   activeDrawFrame = drawFn;
+  updateLiveTip();
   renderAllCanvases();
 }
 
+function isCurrentPackActive() {
+  return !!(appliedStatus?.active && appliedStatus.packId === activePack.id);
+}
+
+function updateLiveTip() {
+  if (!sizeLiveTip) return;
+  if (isCurrentPackActive()) {
+    sizeLiveTip.textContent = "✨ 当前已启用：调整尺寸自动实时生效，无需再去系统设置";
+  } else if (appliedStatus?.active) {
+    sizeLiveTip.textContent = "切换预览尺寸后，点击「一键应用指针」即可换装生效";
+  } else {
+    sizeLiveTip.textContent = "应用后切换尺寸将自动实时生效";
+  }
+}
+
 function updateSizeUi() {
-  const sz = getSizeById(selectedSizeId);
+  const sz = resolveCursorSize(selectedSizePx);
+  selectedSizePx = sz.px;
   sizeSeg.querySelectorAll("button[data-size]").forEach((btn) => {
     const active = btn.dataset.size === sz.id;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-checked", String(active));
   });
-  const previewCssPx = Math.round(sz.px * 0.58);
+  if (sizeSlider) sizeSlider.value = String(sz.px);
+  if (sizeSliderVal) sizeSliderVal.textContent = `${sz.px}px`;
+  const previewCssPx = Math.max(24, Math.min(72, Math.round(sz.px * 0.68)));
   trueCanvas.style.width = `${previewCssPx}px`;
   trueCanvas.style.height = `${previewCssPx}px`;
-  trueLabel.textContent = `${sz.label} ${sz.px}px`;
+  trueLabel.textContent = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
+  updateLiveTip();
 }
 
 function selectState(stateId) {
@@ -230,61 +263,112 @@ function renderAllCanvases() {
 
 function applyStatusSnapshot(st) {
   if (!st) return;
+  appliedStatus = st;
   if (st.platform === "macos") {
     platformBadge.textContent = "macOS 原生动态引擎";
   } else if (st.platform === "windows") {
-    platformBadge.textContent = "Windows .ani 原生引擎";
+    platformBadge.textContent = "Windows .ani 原生引擎 · 支持实时调大小";
   }
   if (st.active) {
-    const sz = getSizeById(st.sizeId || "md");
-    statusPill.textContent = `已应用 · ${st.packName || activePack.name} (${sz.label})`;
+    const sz = resolveCursorSize(st.sizePx || st.sizeId || "md");
+    const sizeText = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
+    statusPill.textContent = `已应用 · ${st.packName || activePack.name} (${sizeText})`;
     statusPill.classList.add("is-active");
-    if (st.sizeId && st.sizeId !== selectedSizeId) {
-      selectedSizeId = st.sizeId;
+    if (!busy && pendingResizePx == null && sz.px !== selectedSizePx) {
+      selectedSizePx = sz.px;
+      localStorage.setItem("vibepaw.cursor.sizePx", String(sz.px));
       updateSizeUi();
+    } else {
+      updateLiveTip();
     }
   } else {
     statusPill.textContent = "当前：系统默认";
     statusPill.classList.remove("is-active");
+    updateLiveTip();
   }
 }
 
-async function handleApply() {
-  if (busy) return;
+async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}) {
   if (!invoke) {
     setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中点击「一键应用指针」。", "err");
     return;
   }
-
   const pack = activePack;
-  const sz = getSizeById(selectedSizeId);
-  setBusy(true, "正在渲染 17 种动画…");
-  setFeedback(`正在生成 ${pack.name} ${sz.label} (${sz.px}px) 17 种高清动态指针帧…`);
+  const sz = resolveCursorSize(selectedSizePx);
+  const sizeLabel = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
+  setBusy(true, reason === "resize" ? "正在调整大小…" : "正在渲染 17 种动画…");
+  setFeedback(
+    reason === "resize"
+      ? `正在实时将「${pack.name}」指针调整为 ${sizeLabel}…`
+      : `正在生成 ${pack.name}（${sizeLabel}）17 种高清动态指针帧…`
+  );
 
   await new Promise((r) => requestAnimationFrame(r));
 
   try {
-    const payload = await buildCursorPackPayloadAsync(pack.id, sz.id, (done, total, st) => {
-      setFeedback(`正在渲染第 ${done}/${total} 种指针动作（${st.num} ${st.zh}）…`);
+    const payload = await buildCursorPackPayloadAsync(pack.id, sz.px, (done, total, st) => {
+      setFeedback(
+        reason === "resize"
+          ? `正在按 ${sz.px}px 重绘第 ${done}/${total} 种指针动作（${st.num} ${st.zh}）…`
+          : `正在渲染第 ${done}/${total} 种指针动作（${st.num} ${st.zh}）…`
+      );
     });
     btnApplyText.textContent = "正在应用到系统…";
     const status = await invoke("apply_cursor_pack", { payload });
     let petSwitched = false;
-    if (chkSyncPet?.checked) {
+    if (syncPet && chkSyncPet?.checked) {
       await invoke("switch_pet_skin", { skin: pack.petSkin }).catch(() => {});
       petSwitched = true;
     }
     applyStatusSnapshot(status);
     setFeedback(
-      petSwitched
-        ? `已整套应用「${pack.name}」动态指针（${sz.label} ${sz.px}px）并同步切换 3D ${pack.name} 键鼠宠！快去体验区滑一滑，关闭 VibePaw 后指针依然会继续动 ✨`
-        : `已成功应用 ${pack.name} 动态指针（${sz.label} ${sz.px}px，17 种动态状态）！现在把鼠标滑过下方体验区试试吧 ✨`,
+      reason === "resize"
+        ? `已实时将「${pack.name}」指针调整为 ${sizeLabel} ✨（无需再去系统设置，指针不会消失）`
+        : petSwitched
+          ? `已整套应用「${pack.name}」动态指针（${sizeLabel}）并同步切换 3D ${pack.name} 键鼠宠！关闭软件后指针依然会继续动 ✨`
+          : `已成功应用「${pack.name}」动态指针（${sizeLabel}，17 种动态状态）！现在把鼠标滑过下方体验区试试吧 ✨`,
       "ok"
     );
   } catch (err) {
-    setFeedback(`应用失败：${String(err)}`, "err");
+    setFeedback(`${reason === "resize" ? "调整大小失败" : "应用失败"}：${String(err)}`, "err");
   } finally {
     setBusy(false, "一键应用指针");
+    if (pendingResizePx != null) {
+      const nextPx = pendingResizePx;
+      pendingResizePx = null;
+      if (isCurrentPackActive() && appliedStatus?.sizePx !== nextPx) {
+        selectedSizePx = nextPx;
+        updateSizeUi();
+        void applyCursorPackInternal({ syncPet: false, reason: "resize" });
+      }
+    }
+  }
+}
+
+async function handleApply() {
+  if (busy) return;
+  pendingResizePx = null;
+  await applyCursorPackInternal({ syncPet: true, reason: "apply" });
+}
+
+function commitSizeSelection(nextPx) {
+  const sz = resolveCursorSize(nextPx);
+  selectedSizePx = sz.px;
+  localStorage.setItem("vibepaw.cursor.sizePx", String(sz.px));
+  localStorage.setItem("vibepaw.cursor.size", sz.id);
+  updateSizeUi();
+
+  if (invoke && isCurrentPackActive()) {
+    if (appliedStatus?.sizePx === sz.px && pendingResizePx == null) return;
+    if (busy) {
+      pendingResizePx = sz.px;
+      setFeedback(`已排队调整为 ${sz.px}px，当前步骤完成后立即生效…`);
+      return;
+    }
+    void applyCursorPackInternal({ syncPet: false, reason: "resize" });
+  } else {
+    const sizeLabel = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
+    setFeedback(`已选择指针大小 ${sizeLabel}，点击「一键应用指针」立即生效。`);
   }
 }
 
@@ -305,6 +389,7 @@ async function handleSyncPet() {
 
 async function handleRestore() {
   if (busy) return;
+  pendingResizePx = null;
   if (!invoke) {
     setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中恢复系统默认指针。", "err");
     return;
@@ -329,12 +414,12 @@ async function handleExportAni() {
     return;
   }
   const pack = activePack;
-  const sz = getSizeById(selectedSizeId);
+  const sz = resolveCursorSize(selectedSizePx);
   setBusy(true);
   setFeedback(`正在打包 ${pack.name} 17 个 Windows .ani 指针文件（${sz.px}px）…`);
   await new Promise((r) => requestAnimationFrame(r));
   try {
-    const payload = await buildWindowsAniPackPayloadAsync(pack.id, sz.id, (done, total, st) => {
+    const payload = await buildWindowsAniPackPayloadAsync(pack.id, sz.px, (done, total, st) => {
       setFeedback(`正在生成第 ${done}/${total} 个 Windows .ani（${st.num} ${st.zh}）…`);
     });
     const outDir = await invoke("export_cursor_ani_pack", { payload });
@@ -348,11 +433,20 @@ async function handleExportAni() {
 
 sizeSeg.addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-size]");
-  if (!btn || busy) return;
-  selectedSizeId = btn.dataset.size;
-  localStorage.setItem("vibepaw.cursor.size", selectedSizeId);
-  updateSizeUi();
+  if (!btn) return;
+  const sz = resolveCursorSize(btn.dataset.size);
+  commitSizeSelection(sz.px);
 });
+
+if (sizeSlider) {
+  sizeSlider.addEventListener("input", () => {
+    selectedSizePx = clampCursorPx(Number(sizeSlider.value));
+    updateSizeUi();
+  });
+  sizeSlider.addEventListener("change", () => {
+    commitSizeSelection(Number(sizeSlider.value));
+  });
+}
 
 btnApply.addEventListener("click", handleApply);
 if (btnSyncPet) btnSyncPet.addEventListener("click", handleSyncPet);

@@ -6,8 +6,16 @@
  * Extensible architecture: each pack binds to its own lazy 2D renderer & 3D keyboard pet skin.
  */
 
+export const CURSOR_SIZE_RANGE = {
+  min: 32,
+  max: 112,
+  step: 4,
+  defaultPx: 64,
+};
+
 export const CURSOR_SIZES = [
-  { id: "sm", label: "小号", px: 48, desc: "精致小巧 · 48px" },
+  { id: "xs", label: "超小", px: 36, desc: "紧凑精致 · 36px" },
+  { id: "sm", label: "小号", px: 48, desc: "轻巧顺手 · 48px" },
   { id: "md", label: "中号", px: 64, desc: "均衡推荐 · 64px" },
   { id: "lg", label: "大号", px: 84, desc: "高辨识度 · 84px" },
 ];
@@ -130,8 +138,32 @@ export const CURSOR_PACKS = [
   },
 ];
 
+export function clampCursorPx(px) {
+  const n = Number(px);
+  if (!Number.isFinite(n)) return CURSOR_SIZE_RANGE.defaultPx;
+  const clamped = Math.max(CURSOR_SIZE_RANGE.min, Math.min(CURSOR_SIZE_RANGE.max, n));
+  return Math.round(clamped / 2) * 2;
+}
+
 export function getSizeById(sizeId) {
-  return CURSOR_SIZES.find((s) => s.id === sizeId) || CURSOR_SIZES[1];
+  return CURSOR_SIZES.find((s) => s.id === sizeId) || CURSOR_SIZES.find((s) => s.id === "md") || CURSOR_SIZES[0];
+}
+
+export function resolveCursorSize(sizeIdOrPx) {
+  if (typeof sizeIdOrPx === "number" && Number.isFinite(sizeIdOrPx)) {
+    const px = clampCursorPx(sizeIdOrPx);
+    const preset = CURSOR_SIZES.find((s) => s.px === px);
+    if (preset) return preset;
+    return { id: "custom", label: "自定义", px, desc: `自定义 · ${px}px` };
+  }
+  if (typeof sizeIdOrPx === "string") {
+    const asNum = Number(sizeIdOrPx);
+    if (sizeIdOrPx.trim() !== "" && Number.isFinite(asNum)) {
+      return resolveCursorSize(asNum);
+    }
+    return getSizeById(sizeIdOrPx);
+  }
+  return getSizeById("md");
 }
 
 export function getPackById(packId) {
