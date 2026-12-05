@@ -50,6 +50,8 @@ const HEAD_RZ = 0.680;
 const BASE_HEAD_PITCH = -0.04;
 const ARM_LEN = 0.54;
 const TORSO_TILT_X = -0.04;
+const WAIST_PIVOT_Y = -0.06;
+const WAIST_PIVOT_Z = 0.14;
 const BIND_SHOULDER_X = 0.42;
 const BIND_SHOULDER_Y = 0.24;
 const BIND_SHOULDER_Z = 0.01;
@@ -82,8 +84,8 @@ const OWNER_LEFT = new Set([
   "ctrl", "alt", "cmd", "esc",
 ]);
 
-const RISE = 32;
-const FALL = 46;
+const RISE = 46;
+const FALL = 66;
 const STRIKE = RISE + FALL;
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -541,6 +543,9 @@ function createCapyBodyMaterial() {
     uniforms: {
       uLightDir: { value: CAPY_LIGHT_DIR() },
       uRestCrease: { value: 1.0 },
+      uTypeAmt: { value: 0.0 },
+      uWaistPivot: { value: new THREE.Vector3(0, WAIST_PIVOT_Y, WAIST_PIVOT_Z) },
+      uWaistQuat: { value: new THREE.Vector4(0, 0, 0, 1) },
       uPivotBindL: { value: new THREE.Vector3(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
       uPivotBindR: { value: new THREE.Vector3(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
       uPivotCurrL: { value: new THREE.Vector3(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
@@ -555,6 +560,8 @@ function createCapyBodyMaterial() {
     vertexShader: `
       attribute float aWeightL;
       attribute float aWeightR;
+      uniform vec3 uWaistPivot;
+      uniform vec4 uWaistQuat;
       uniform vec3 uPivotBindL;
       uniform vec3 uPivotBindR;
       uniform vec3 uPivotCurrL;
@@ -621,6 +628,12 @@ function createCapyBodyMaterial() {
         vec3 n = normalize(normal);
         deformArm(p, n, aWeightL, uPivotBindL, uPivotCurrL, uDirBindL, uQuatL, uScaleL);
         deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR);
+        float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
+        if (waistW > 1e-4) {
+          vec4 qw = qSlerpId(uWaistQuat, waistW);
+          p = uWaistPivot + qRotate(qw, p - uWaistPivot);
+          n = normalize(qRotate(qw, n));
+        }
         vNormalView = normalize(normalMatrix * n);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         vViewDir = normalize(-mv.xyz);
@@ -630,6 +643,7 @@ function createCapyBodyMaterial() {
     fragmentShader: `
       uniform vec3 uLightDir;
       uniform float uRestCrease;
+      uniform float uTypeAmt;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying vec3 vBindPos;
@@ -682,6 +696,17 @@ function createCapyBodyMaterial() {
           * smoothstep(-0.04, 0.06, vBindPos.y);
         col = mix(col, vec3(0.925, 0.705, 0.265), armpitFold * (1.0 - isShorts) * uRestCrease * 0.34);
 
+        // 打字/握鼠俯身时前腹柔和受影与手臂柔和轮廓分离，避免黄手黄腹糊成一团
+        float bellyDepthAO = (1.0 - smoothstep(0.18, 0.55, vArmW))
+          * (1.0 - isShorts)
+          * smoothstep(-0.08, 0.24, vBindPos.y)
+          * smoothstep(0.05, 0.40, vBindPos.z)
+          * uTypeAmt;
+        col = mix(col, vec3(0.920, 0.680, 0.235), bellyDepthAO * 0.22);
+
+        float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * uTypeAmt;
+        col = mix(col, vec3(0.900, 0.620, 0.185), armRimSep * 0.24);
+
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
@@ -693,16 +718,39 @@ function createCapyLegMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
       uLightDir: { value: CAPY_LIGHT_DIR() },
+      uKneeBend: { value: 0.0 },
+      uKneeCounterZ: { value: 0.0 },
     },
     vertexShader: `
       attribute float legT;
+      uniform float uKneeBend;
+      uniform float uKneeCounterZ;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying float vLegT;
       void main() {
         vLegT = legT;
-        vNormalView = normalize(normalMatrix * normal);
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vec3 p = position;
+        vec3 n = normalize(normal);
+        float kw = smoothstep(0.30, 0.72, legT);
+        if (kw > 1e-4 && (abs(uKneeBend) > 1e-4 || abs(uKneeCounterZ) > 1e-4)) {
+          vec3 piv = vec3(0.0, -0.26, -0.07);
+          vec3 rel = p - piv;
+          float ax = uKneeBend * kw;
+          float cx = cos(ax), sx = sin(ax);
+          rel = vec3(rel.x, rel.y * cx - rel.z * sx, rel.y * sx + rel.z * cx);
+          n = vec3(n.x, n.y * cx - n.z * sx, n.y * sx + n.z * cx);
+
+          float az = uKneeCounterZ * kw;
+          float cz = cos(az), sz = sin(az);
+          rel = vec3(rel.x * cz - rel.y * sz, rel.x * sz + rel.y * cz, rel.z);
+          n = vec3(n.x * cz - n.y * sz, n.x * sz + n.y * cz, n.z);
+
+          p = piv + rel;
+          n = normalize(n);
+        }
+        vNormalView = normalize(normalMatrix * n);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
         vViewDir = normalize(-mv.xyz);
         gl_Position = projectionMatrix * mv;
       }
@@ -770,6 +818,8 @@ function createCapyHandMaterial() {
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         col = mix(col, vec3(0.900, 0.655, 0.215), clamp(vCrease, 0.0, 1.0) * 0.38);
+        float handContour = pow(1.0 - ndv, 2.3) * 0.16;
+        col = mix(col, vec3(0.900, 0.625, 0.195), handContour);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
@@ -1933,7 +1983,6 @@ export function createCapybaraLive(canvas) {
   const handMat = createCapyHandMaterial();
   const headFurMat = createCapyHeadMaterial();
   const bodyMat = createCapyBodyMaterial();
-  const legMat = createCapyLegMaterial();
 
   const hitHeadMeshes = [];
   const hitBodyMeshes = [];
@@ -1949,6 +1998,7 @@ export function createCapybaraLive(canvas) {
   // 1. 实测饱满厚胸与双臂一体成型流形（SDF Surface Nets + 轻柔陶土肩线）+ 短裤 + 矮黄短腿
   const TORSO_POS = V(0, 0.76, 0.01);
   const TORSO_INV_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-TORSO_TILT_X, 0, 0));
+  const WAIST_PIV = V(0, WAIST_PIVOT_Y, WAIST_PIVOT_Z);
   function upperToTorso(vIn, vOut) {
     return vOut.copy(vIn).sub(TORSO_POS).applyQuaternion(TORSO_INV_QUAT);
   }
@@ -1958,6 +2008,10 @@ export function createCapybaraLive(canvas) {
   torso.rotation.x = TORSO_TILT_X;
   upper.add(torso);
 
+  const waistPivot = new THREE.Group();
+  waistPivot.position.copy(WAIST_PIV);
+  torso.add(waistPivot);
+
   const torsoGeo = createCapyUpperBodyGeometry(isLow);
   const bodyMesh = addPart(torso, torsoGeo, bodyMat, hitBodyMeshes, 1);
   bodyMesh.frustumCulled = false;
@@ -1966,18 +2020,32 @@ export function createCapybaraLive(canvas) {
   const legNodes = [];
   for (const s of [-1, 1]) {
     const leg = new THREE.Group();
+    const lMat = createCapyLegMaterial();
     leg.position.set(s * 0.285, -0.22, 0.01);
     leg.rotation.set(0.02, s * 0.04, 0);
-    addPart(leg, legGeo, legMat, hitBodyMeshes, 1);
+    const legMesh = addPart(leg, legGeo, lMat, hitBodyMeshes, 1);
+    legMesh.frustumCulled = false;
     torso.add(leg);
-    legNodes.push({ side: s, grp: leg, baseY: -0.22, baseRx: 0.02, baseRz: 0 });
+    legNodes.push({
+      side: s,
+      grp: leg,
+      mat: lMat,
+      baseX: s * 0.285,
+      baseY: -0.22,
+      baseRx: 0.02,
+      baseRy: s * 0.04,
+      baseRz: 0,
+      kneeBend: 0,
+      kneeCounterZ: 0,
+    });
   }
 
   // 2. 纯正全凸梨形豚头 + 独立 3D 球面眼球 + 圆润钝头小拇指耳 + 紧贴饱满金橘
+  const HEAD_IN_WAIST = upperToTorso(V(0, 1.620, 0.02), V(0, 0, 0)).sub(WAIST_PIV);
   const head = new THREE.Group();
-  head.position.set(0, 1.620, 0.02);
-  head.rotation.set(BASE_HEAD_PITCH, 0, 0);
-  upper.add(head);
+  head.position.copy(HEAD_IN_WAIST);
+  head.rotation.set(BASE_HEAD_PITCH - TORSO_TILT_X, 0, 0);
+  waistPivot.add(head);
 
   const headGeo = createCapyHeadGeometry(isLow ? 52 : 72, isLow ? 40 : 56);
   addPart(head, headGeo, headFurMat, hitHeadMeshes, 1);
@@ -2044,6 +2112,7 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
     R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
   };
+  const TYPE_SHOULDER = { L: V(-0.42, 0.20, 0.14), R: V(0.42, 0.20, 0.14) };
   const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
   const BIND_DIR = {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
@@ -2051,7 +2120,7 @@ export function createCapybaraLive(canvas) {
   };
   const REST = { L: V(-0.63, 0.50, 0.06), R: V(0.63, 0.50, 0.06) };
   const DESK_IDLE = { L: V(-0.68, 0.62, 0.30), R: V(0.65, 0.58, 0.24) };
-  const HOVER = { L: V(-0.56, 0.58, 0.36), R: V(0.56, 0.58, 0.36) };
+  const HOVER = { L: V(-0.62, 0.84, 0.52), R: V(0.62, 0.84, 0.52) };
 
   const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
   armHitGeo.translate(0, ARM_LEN * 0.5, 0);
@@ -2065,7 +2134,7 @@ export function createCapybaraLive(canvas) {
   const pawRig = {};
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
-    pivot.position.copy(BIND_SHOULDER[side]);
+    pivot.position.copy(BIND_SHOULDER[side]).sub(WAIST_PIV);
     addPart(pivot, armHitGeo, armHitMat, hitBodyMeshes, 1);
 
     const relaxedGrp = addPart(pivot, relaxedHandGeo[side], handMat, null, 2);
@@ -2079,7 +2148,7 @@ export function createCapybaraLive(canvas) {
     spreadHandGrp.position.set(0, BIND_ARM_SEG, 0);
     spreadHandGrp.visible = false;
 
-    torso.add(pivot);
+    waistPivot.add(pivot);
     pawRig[side] = {
       side,
       pivot,
@@ -2096,6 +2165,7 @@ export function createCapybaraLive(canvas) {
       landed: true,
       worldX: 0,
       worldZ: 0,
+      wristRx: 0,
     };
   }
 
@@ -2103,13 +2173,18 @@ export function createCapybaraLive(canvas) {
   const armUp = V(0, 0, 0);
   const armSide = V(0, 0, 0);
   const armFwd = V(0, 0, 0);
+  const armTipWorld = V(0, 0, 0);
   const armTipLocal = V(0, 0, 0);
   const armPivCurr = V(0, 0, 0);
   const armQuat = new THREE.Quaternion();
   const armMat4 = new THREE.Matrix4();
-  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0) {
-    upperToTorso(tipPtUpper, armTipLocal);
-    armPivCurr.lerpVectors(BIND_SHOULDER[arm.side], CHEER_SHOULDER[arm.side], cheerAmt);
+  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0, typeAmt = 0) {
+    armTipWorld.copy(tipPtUpper);
+    upper.localToWorld(armTipWorld);
+    waistPivot.worldToLocal(armTipLocal.copy(armTipWorld));
+    armTipLocal.add(WAIST_PIV);
+    armPivCurr.lerpVectors(BIND_SHOULDER[arm.side], TYPE_SHOULDER[arm.side], typeAmt * (1 - cheerAmt));
+    armPivCurr.lerp(CHEER_SHOULDER[arm.side], cheerAmt);
     armUp.subVectors(armTipLocal, armPivCurr);
     const dist = armUp.length();
     if (dist > 1e-5) {
@@ -2120,7 +2195,7 @@ export function createCapybaraLive(canvas) {
       }
       const sSign = arm.side === "L" ? -1 : 1;
       const zSign = -sSign;
-      const fwdAmt = smooth(0.22, 0.70, armUp.z) * smooth(0.15, -0.25, armUp.y);
+      const fwdAmt = smooth(0.18, 0.55, armUp.z) * smooth(0.48, -0.05, armUp.y);
       armRef.set(0, zSign * fwdAmt, zSign * (1 - fwdAmt)).normalize();
       armSide.crossVectors(armUp, armRef);
       if (armSide.lengthSq() < 1e-5) armSide.set(sSign, 0, 0);
@@ -2131,19 +2206,21 @@ export function createCapybaraLive(canvas) {
     } else {
       armQuat.set(0, 0, 0, 1);
     }
-    const sy = clamp(dist / ARM_LEN, 0.85, maxStretch);
-    const sx = thickBoost * mix(1.0, 1.06, smooth(1.12, 1.46, sy));
+    const HAND_TIP = 0.132;
+    const sy = clamp((dist - HAND_TIP) / BIND_ARM_SEG, 0.84, maxStretch);
+    const sx = thickBoost * mix(1.0, 1.12, smooth(1.10, 1.95, sy));
     const isL = arm.side === "L";
     bodyMat.uniforms[isL ? "uPivotCurrL" : "uPivotCurrR"].value.copy(armPivCurr);
     bodyMat.uniforms[isL ? "uQuatL" : "uQuatR"].value.set(armQuat.x, armQuat.y, armQuat.z, armQuat.w);
     bodyMat.uniforms[isL ? "uScaleL" : "uScaleR"].value.set(sx, sy);
 
-    arm.pivot.position.copy(armPivCurr);
+    arm.pivot.position.copy(armPivCurr).sub(WAIST_PIV);
     arm.pivot.scale.set(sx, sy, sx);
     arm.scaleXZ = sx;
     arm.scaleY = sy;
   }
 
+  pet.updateMatrixWorld(true);
   for (const side of ["L", "R"]) {
     poseArm(pawRig[side], REST[side], 1.0, 1.14, 0);
   }
@@ -2241,7 +2318,24 @@ export function createCapybaraLive(canvas) {
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
+    typeAmt: 0,
+    mouseAmt: 0,
+    squatAmt: 0,
+    pelvisPitch: 0,
+    pelvisYaw: 0,
+    pelvisRoll: 0,
+    waistBend: 0,
+    waistYaw: 0,
+    waistRoll: 0,
+    stepPhase: 0,
+    stepEnergy: 0,
+    prevShiftX: 0,
+    lastTapSide: 0,
+    tapImpulse: 0,
   };
+
+  const waistEuler = new THREE.Euler(0, 0, 0, "YXZ");
+  const waistQuat = new THREE.Quaternion();
 
   function triggerCheer(now, dur = 1100) {
     S.cheerUntil = Math.max(S.cheerUntil, now + dur);
@@ -2276,15 +2370,13 @@ export function createCapybaraLive(canvas) {
     localTarget.set(wx, wy, wz);
     upper.worldToLocal(localTarget);
     const sSign = side === "L" ? -1 : 1;
-    const sx = SHOULDER[side].x;
-    const sy = SHOULDER[side].y;
     const clampedX = sSign < 0
-      ? clamp(localTarget.x, sx - 0.24, -0.34)
-      : clamp(localTarget.x, 0.34, sx + 0.24);
+      ? clamp(localTarget.x, -0.96, -0.24)
+      : clamp(localTarget.x, 0.24, 0.96);
     out.set(
       clampedX,
-      clamp(localTarget.y, 0.46, sy + 0.04),
-      clamp(localTarget.z, 0.32, 0.50),
+      clamp(localTarget.y, 0.26, 1.02),
+      clamp(localTarget.z, 0.54, 1.04),
     );
   }
 
@@ -2293,11 +2385,13 @@ export function createCapybaraLive(canvas) {
     paw.from.copy(paw.pos);
     paw.worldX = x;
     paw.worldZ = z;
-    worldToUpperClamped(paw.side, x, KEY_TOP + 0.05, z, paw.to);
+    worldToUpperClamped(paw.side, x, KEY_TOP + 0.04, z, paw.to);
     paw.tapAt = now;
     paw.landed = false;
     lastKeyAt = now;
     lastSide = paw.side;
+    S.lastTapSide = paw.side === "L" ? -1 : 1;
+    S.tapImpulse = 1.0;
     tanState.yVel += 0.09;
     tanState.rzVel += (paw.side === "L" ? 1 : -1) * 0.45;
   }
@@ -2557,20 +2651,36 @@ export function createCapybaraLive(canvas) {
         keyCount++;
       }
     }
+    const typingPose = show && !asleep && !shielding && !grabbed && !cheering && (keyCount > 0 || hover);
+    const mousingPose = show && mousing && !typingPose && !asleep && !shielding && !grabbed && !cheering && !petting;
+    S.typeAmt += ((typingPose ? 1 : 0) - S.typeAmt) * ease(typingPose ? 13 : 5.5);
+    S.mouseAmt += ((mousingPose ? 1 : 0) - S.mouseAmt) * ease(mousingPose ? 11 : 5.5);
+    const groundMask = (1 - ep.amt) * (1 - S.grab) * (1 - S.cheer);
+    S.squatAmt = clamp(S.typeAmt + S.mouseAmt * 0.60, 0, 1) * groundMask;
+
     let shiftTargetX = 0;
     let shiftTargetZ = 0;
     if (keyCount > 0 && show) {
-      shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.72, -0.84, 0.84);
-      shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.08, 0.04, 0.16);
+      shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.52, -0.62, 0.62);
+      shiftTargetZ = -0.05;
     } else if (mousing && show) {
-      shiftTargetX = -0.32;
-      shiftTargetZ = 0.08;
+      shiftTargetX = -0.78;
+      shiftTargetZ = 0.00;
     } else if (hover && show) {
-      shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
-      shiftTargetZ = 0.06;
+      shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.38, -0.46, 0.46);
+      shiftTargetZ = -0.04;
     }
     S.shiftX += (shiftTargetX - S.shiftX) * ease(keyCount ? 14 : mousing ? 10 : 4);
     S.shiftZ += (shiftTargetZ - S.shiftZ) * ease(keyCount ? 12 : mousing ? 10 : 4);
+    const dxShift = S.shiftX - S.prevShiftX;
+    S.prevShiftX = S.shiftX;
+    S.stepPhase += Math.abs(dxShift) * 14.5 + (keyCount > 0 && show ? dt * 9.5 : typingPose ? dt * 4.2 : 0);
+    const stepTarget = Math.min(
+      1,
+      (Math.abs(dxShift) / Math.max(dt, 0.008)) * 0.65 + (keyCount > 0 && show ? 0.85 : typingPose ? 0.35 : mousingPose ? 0.25 : 0),
+    );
+    S.stepEnergy += (stepTarget - S.stepEnergy) * ease(12);
+    S.tapImpulse *= Math.exp(-dt * 10);
 
     S.phase += dt * (asleep ? 0.90 : 1.75);
     const breath = Math.sin(S.phase);
@@ -2579,11 +2689,15 @@ export function createCapybaraLive(canvas) {
     const jumpSquash = ju >= 0 && ju < 1
       ? Math.sin(Math.PI * ju) * (Math.cos(Math.PI * 2 * ju) * 0.045 + 0.005)
       : 0;
+    const typeCrouch = (-0.135 * S.typeAmt - 0.125 * S.mouseAmt) * groundMask;
+    const crouchPump = (-S.tapImpulse * 0.024 + Math.sin(S.stepPhase * 2.0) * 0.016 * S.stepEnergy) * S.typeAmt * groundMask;
+    const tapSquash = S.tapImpulse * 0.028 * groundMask;
+    const crouchSquashY = 0.028 * S.typeAmt * groundMask;
 
     upper.scale.set(
-      1 + breath * 0.012 + jumpSquash - stretchEnv * 0.022,
-      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35 + stretchEnv * 0.045,
-      1 + breath * 0.014 + jumpSquash * 0.5,
+      1 + breath * 0.012 + jumpSquash + tapSquash + crouchSquashY * 0.6 - stretchEnv * 0.022,
+      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35 - tapSquash * 1.35 - crouchSquashY + stretchEnv * 0.045,
+      1 + breath * 0.014 + jumpSquash * 0.5 + tapSquash * 0.6 + crouchSquashY * 0.5,
     );
     if (state.mouseDown && !S.prevMouseDown && show && !asleep) {
       S.clickBounceAt = t;
@@ -2625,8 +2739,9 @@ export function createCapybaraLive(canvas) {
       e.rzVel += e.side * 2.4;
     }
 
-    const patBounce = (keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038) + clickBounce + idleGroove * Math.abs(Math.sin(t / 1150)) * 0.014;
-    const baseRootY = (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    const hopLift = (state.hop || 0) * mix(0.18, 0.025, S.squatAmt);
+    const patBounce = (keyCount > 0 && show ? -Math.exp(-(t - lastKeyAt) / 65) * 0.016 : rhythmBeat * 0.038) + clickBounce + idleGroove * Math.abs(Math.sin(t / 1150)) * 0.014;
+    const baseRootY = hopLift + jumpY + patBounce + typeCrouch + crouchPump + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
     pet.position.set(
       mix(S.shiftX, ep.rootX, ep.amt),
       mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
@@ -2638,24 +2753,44 @@ export function createCapybaraLive(canvas) {
       mix(0, ep.rootRotZ, ep.amt),
     );
 
-    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 : 0;
-    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 : 0;
-    const leanTargetX = (keyCount > 0 && show ? 0.08 : mousing && !lookUpLift ? 0.05 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
-    const leanTargetY = ((keyCount > 0 && show
-      ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
-      : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.32) * 0.08
-      : mousing ? -0.10
-      : S.ambTurn * 0.35) + (actKind === "peek_mouse" ? -0.08 * actEnv : 0)) * (1 - ep.amt);
-    const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.05 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0;
+    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 * (1 - S.squatAmt) : 0;
+    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 * (1 - S.squatAmt) : 0;
+    const leanTargetX = (rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
+    const leanTargetY = ((peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
+      : follow ? Math.tanh(pdx * 0.32) * 0.08 * (1 - S.squatAmt)
+      : S.ambTurn * 0.35 * (1 - S.squatAmt)) + (actKind === "peek_mouse" ? -0.08 * actEnv : 0)) * (1 - ep.amt);
     const cheerTiltZ = S.cheer * -0.08 + S.cheeky * 0.04;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 + idleGroove * Math.sin(t / 1150) * 0.048 + (actKind === "swing" ? Math.sin(actU * Math.PI * 4) * 0.055 * actEnv : 0) + (actKind === "balance" ? Math.sin(actU * Math.PI * 3) * 0.045 * actEnv : 0) + (state.sway || 0) * 0.08) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 * (1 - S.squatAmt) + idleGroove * Math.sin(t / 1150) * 0.048 + (actKind === "swing" ? Math.sin(actU * Math.PI * 4) * 0.055 * actEnv : 0) + (actKind === "balance" ? Math.sin(actU * Math.PI * 3) * 0.045 * actEnv : 0) + (state.sway || 0) * 0.08 * (1 - S.squatAmt)) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
 
-    // Ref 1 站立 / 桌面休闲踏步重心晃 / Ref 2 欢呼无缝高踢腿 / Ref 4 惊吓微顿小腿 / 贴边外侧腿悠闲轻晃
+    // 两段式脊柱 articulation：骨盆/短裤（torso）+ 裤腰以上（waistPivot & GPU uWaistQuat）
+    const pelvisPitchT = (0.06 * S.typeAmt + 0.08 * S.mouseAmt + S.tapImpulse * 0.030 * S.typeAmt) * groundMask;
+    const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.16, -0.16, 0.16) : mousingPose ? -0.18 : 0) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt) * groundMask;
+    const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.10, -0.10, 0.10) + (state.sway || 0) * 0.09) * S.squatAmt) * groundMask;
+    S.pelvisPitch += (pelvisPitchT - S.pelvisPitch) * ease(13);
+    S.pelvisYaw += (pelvisYawT - S.pelvisYaw) * ease(13);
+    S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * ease(13);
+    torso.rotation.set(TORSO_TILT_X + S.pelvisPitch, S.pelvisYaw, S.pelvisRoll);
+
+    const waistBendT = (0.42 * S.typeAmt + 0.26 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt) * groundMask;
+    const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.24, -0.24, 0.24) : mousingPose ? -0.24 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt) * groundMask;
+    const waistRollT = (-S.pelvisRoll * 0.55 + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0)) * groundMask;
+    S.waistBend += (waistBendT - S.waistBend) * ease(13);
+    S.waistYaw += (waistYawT - S.waistYaw) * ease(13);
+    S.waistRoll += (waistRollT - S.waistRoll) * ease(13);
+
+    waistQuat.setFromEuler(waistEuler.set(S.waistBend, S.waistYaw, S.waistRoll));
+    if (waistQuat.w < 0) waistQuat.set(-waistQuat.x, -waistQuat.y, -waistQuat.z, -waistQuat.w);
+    waistPivot.quaternion.copy(waistQuat);
+    bodyMat.uniforms.uWaistQuat.value.set(waistQuat.x, waistQuat.y, waistQuat.z, waistQuat.w);
+    bodyMat.uniforms.uTypeAmt.value = clamp(S.typeAmt + S.mouseAmt * 0.7, 0, 1);
+
+    // 清晰可见的外八短腿 + 明显外踢/点拍交替舞步 + 短裤动态晃动
     const cheerKick = S.cheer;
+    const standGround = groundMask;
+    const sq = S.squatAmt;
     for (let i = 0; i < legNodes.length; i++) {
       const f = legNodes[i];
       const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.025 + jumpY * 0.02;
@@ -2664,16 +2799,37 @@ export function createCapybaraLive(canvas) {
       const isOuterPeekLeg = f.side === ep.outDir;
       const peekLegZ = ep.amt * (isOuterPeekLeg ? ep.outDir * ep.legSwing : -ep.outDir * 0.06);
       const peekLegX = ep.amt * (isOuterPeekLeg ? Math.sin(t / 520) * 0.14 : 0.06);
+      const stepWave = Math.sin(S.stepPhase + (f.side < 0 ? 0 : Math.PI));
+      const kickAmt = clamp(Math.max(0, stepWave) * S.stepEnergy + (f.side === -S.lastTapSide ? S.tapImpulse * 0.60 : 0), 0, 1.15) * sq;
+      const plantAmt = Math.max(0, -stepWave) * S.stepEnergy * sq;
+      const mouseWeight = mousingPose ? (f.side < 0 ? 0.22 : -0.12) * S.mouseAmt : 0;
+      const squatRx = -0.32 * sq - 0.14 * kickAmt + 0.04 * plantAmt;
+      const squatRz = f.side * (0.44 * sq + 0.34 * kickAmt - 0.06 * plantAmt) + mouseWeight;
+      const squatRy = f.side * (0.04 + 0.24 * sq + 0.09 * kickAmt) + stepWave * 0.06 * S.stepEnergy * sq;
+      const pelvisCounterRoll = -S.pelvisRoll * 0.65 * (1 - 0.6 * kickAmt) * sq * standGround;
       const playRotZ = (f.side < 0 ? -cheerKick * 0.58 : cheerKick * 0.08) + peekLegZ;
       const playRotX = (f.side < 0 ? -cheerKick * 0.22 : 0) + peekLegX;
       const idleFoot = idleGroove ? (f.side < 0 ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024 : 0;
       const swingTap = actKind === "swing" ? (f.side < 0 ? Math.max(0, Math.sin(actU * Math.PI * 4)) : Math.max(0, -Math.sin(actU * Math.PI * 4))) * 0.045 * actEnv : 0;
-      const footLift = idleFoot + swingTap;
-      f.grp.position.y = f.baseY + kick + playLift + footLift;
-      f.grp.rotation.z += (playRotZ + grabSpread - f.grp.rotation.z) * ease(14);
-      f.grp.rotation.x += (f.baseRx + playRotX - footLift * 2.2 - f.grp.rotation.x) * ease(14);
+      f.grp.position.x = f.baseX + f.side * (0.022 * sq + 0.030 * kickAmt);
+      f.grp.position.y = f.baseY + kick + playLift + idleFoot + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt;
+      f.grp.position.z = 0.01 - 0.010 * sq + 0.018 * kickAmt;
+      const legSy = mix(1.0, 0.93, sq) + 0.05 * kickAmt - 0.03 * plantAmt;
+      const legSxz = mix(1.0, 1.04, sq) - 0.02 * kickAmt + 0.02 * plantAmt;
+      f.grp.scale.set(legSxz, legSy, legSxz);
+      f.grp.rotation.z += (playRotZ + grabSpread + squatRz + pelvisCounterRoll - f.grp.rotation.z) * ease(14);
+      f.grp.rotation.x += (f.baseRx + playRotX + squatRx - (idleFoot + swingTap) * 2.2 - f.grp.rotation.x) * ease(14);
+      f.grp.rotation.y += (squatRy - f.grp.rotation.y) * ease(12);
+
+      const kneeBendTarget = (0.34 * sq - 0.08 * kickAmt + 0.06 * plantAmt) * standGround;
+      const kneeCounterZTarget = -f.side * (0.32 * sq - 0.22 * kickAmt + 0.04 * plantAmt) * standGround;
+      f.kneeBend += (kneeBendTarget - f.kneeBend) * ease(15);
+      f.kneeCounterZ += (kneeCounterZTarget - f.kneeCounterZ) * ease(15);
+      f.mat.uniforms.uKneeBend.value = f.kneeBend;
+      f.mat.uniforms.uKneeCounterZ.value = f.kneeCounterZ;
     }
 
+    const spinePitch = S.pelvisPitch + S.waistBend;
     const petSide = state.petSide || -1;
     let turnT = 0;
     let nodT = BASE_HEAD_PITCH;
@@ -2701,8 +2857,8 @@ export function createCapybaraLive(canvas) {
       nodT = BASE_HEAD_PITCH - 0.03 + rhythmBeat * 0.09;
       tiltT = -peekDir * 0.10 + rhythmSide * (0.06 + rhythmBeat * 0.08);
     } else if (looking) {
-      turnT = lastSide === "L" ? -0.22 : 0.22;
-      nodT = BASE_HEAD_PITCH + 0.22;
+      turnT = (lastSide === "L" ? -0.18 : 0.18) * (1 - 0.3 * S.typeAmt);
+      nodT = BASE_HEAD_PITCH + 0.24 - spinePitch * 0.92;
     } else if (aiWaiting) {
       turnT = 0.10;
       nodT = BASE_HEAD_PITCH - 0.03;
@@ -2713,17 +2869,17 @@ export function createCapybaraLive(canvas) {
       tiltT = -peekDir * 0.09 + Math.sin(t / 3000) * 0.03;
     } else if (follow) {
       turnT = Math.tanh(pdx * 0.36) * 0.25;
-      nodT = pdy >= 0
+      nodT = (pdy >= 0
         ? clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.72) * 0.42, BASE_HEAD_PITCH, BASE_HEAD_PITCH + 0.40)
-        : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.18, BASE_HEAD_PITCH - 0.16, BASE_HEAD_PITCH);
+        : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.18, BASE_HEAD_PITCH - 0.16, BASE_HEAD_PITCH)) - spinePitch * 0.78;
       tiltT = clamp(-Math.tanh(pdx * 0.38) * 0.08, -0.08, 0.08);
     } else if (mousing) {
-      turnT = -0.22;
-      nodT = BASE_HEAD_PITCH + 0.20;
+      turnT = -0.16;
+      nodT = BASE_HEAD_PITCH + 0.22 - spinePitch * 0.85;
       tiltT = 0.05;
     } else {
       turnT = S.ambTurn + Math.sin(t / 2400) * 0.055;
-      nodT = BASE_HEAD_PITCH + Math.sin(t / 3100) * 0.03 - S.ambGazeY * 0.22;
+      nodT = BASE_HEAD_PITCH + Math.sin(t / 3100) * 0.03 - S.ambGazeY * 0.22 - spinePitch * 0.78;
       tiltT = S.ambTilt + Math.sin(t / 1150) * 0.055 * idleGroove + Math.sin(t / 3000) * 0.03;
     }
 
@@ -2757,7 +2913,8 @@ export function createCapybaraLive(canvas) {
     S.turn += (turnT - S.turn) * ease(9.5);
     S.nod += (nodT - S.nod) * ease(9.5);
     S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(7.5);
-    head.rotation.set(S.nod, S.turn, S.tilt);
+    head.position.y = HEAD_IN_WAIST.y - 0.085 * S.typeAmt * groundMask;
+    head.rotation.set(S.nod - TORSO_TILT_X, S.turn, S.tilt);
 
     for (const e of earNodes) {
       const targetRz = e.baseRz + (typing ? Math.sin(t / 110 + e.side) * 0.05 : 0) + (jumpY > 0.02 ? e.side * 0.08 : 0) - S.tilt * 0.30 - (S.nod - BASE_HEAD_PITCH) * e.side * 0.20;
@@ -2849,21 +3006,24 @@ export function createCapybaraLive(canvas) {
       const sSign = side === "L" ? -1 : 1;
       const otherSide = side === "L" ? "R" : "L";
       const otherActive = t - pawRig[otherSide].tapAt < STRIKE + 40;
+      let wristPitchTarget = 0;
 
       if (show && since < RISE) {
-        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
+        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.04, p.worldZ, p.to);
         const u = since / RISE;
         p.pos.lerpVectors(p.from, p.to, smooth(0, 1, u));
-        p.pos.y += Math.sin(u * Math.PI) * 0.25;
-        p.pos.x += sSign * Math.sin(u * Math.PI) * 0.09;
+        p.pos.y += Math.sin(u * Math.PI) * 0.26;
+        p.pos.x += sSign * Math.sin(u * Math.PI) * 0.08;
+        wristPitchTarget = 0.26;
       } else if (show && since < STRIKE) {
-        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
+        worldToUpperClamped(side, p.worldX, KEY_TOP + 0.04, p.worldZ, p.to);
         if (!p.landed) {
           p.landed = true;
           jolt = t;
         }
         const u = (since - RISE) / FALL;
-        p.pos.lerpVectors(p.to, HOVER[side], smooth(0, 1, u) * 0.55);
+        p.pos.lerpVectors(p.to, HOVER[side], smooth(0, 1, u) * 0.48);
+        wristPitchTarget = -0.24;
       } else {
         if (!p.landed) {
           p.landed = true;
@@ -2872,14 +3032,22 @@ export function createCapybaraLive(canvas) {
         if (show && p.keys.size) {
           worldToUpperClamped(side, p.worldX, KEY_TOP + 0.03, p.worldZ, p.to);
           p.pos.lerp(p.to, ease(24));
+          wristPitchTarget = -0.24;
         } else if (!show || since > STRIKE + 100) {
           if (side === "L" && mousing && !shielding) {
             goal.set(
-              -0.74 + clamp(pdx * 0.05, -0.06, 0.06) + Math.min(wigX, 0.04) * 0.85,
-              0.70 - (state.mouseDown ? 0.07 : 0) - clamp(pdy * 0.03, -0.04, 0.04),
-              0.44 + clamp(pdy * 0.04, -0.04, 0.05) + wigZ * 0.85,
+              mouse.position.x + 0.10 + clamp(pdx * 0.05, -0.05, 0.05),
+              0.22 - (state.mouseDown ? 0.05 : 0) - clamp(pdy * 0.03, -0.04, 0.04),
+              mouse.position.z + clamp(pdy * 0.04, -0.04, 0.05),
+            );
+            upper.worldToLocal(goal);
+            goal.set(
+              clamp(goal.x, -1.22, -0.45),
+              clamp(goal.y, 0.30, 0.72),
+              clamp(goal.z, 0.46, 0.86),
             );
             p.pos.lerp(goal, ease(16));
+            wristPitchTarget = state.mouseDown ? -0.14 : 0.16;
           } else if (S.grab > 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.72 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.03, 0.10);
@@ -2911,10 +3079,15 @@ export function createCapybaraLive(canvas) {
           } else if (hover) {
             goal.copy(HOVER[side]);
             if (otherActive) {
-              goal.y += 0.09;
-              goal.x += sSign * 0.05;
+              goal.y += 0.14;
+              goal.x += sSign * 0.08;
             }
             p.pos.lerp(goal, ease(18));
+            wristPitchTarget = 0.20;
+          } else if (side === "R" && mousingPose) {
+            goal.set(0.56, 0.64, 0.56);
+            p.pos.lerp(goal, ease(12));
+            wristPitchTarget = 0.08;
           } else if (show) {
             const chill = Math.sin(t / 760 + (side === "L" ? 0 : 1.7));
             const chill2 = Math.cos(t / 940 + (side === "L" ? 0.6 : 2.3));
@@ -2962,7 +3135,15 @@ export function createCapybaraLive(canvas) {
         }
       }
 
-      poseArm(p, p.pos, 1.0 + 0.12 * S.grab * (1 - S.cheer), Math.max(mix(1.14, 1.46, S.cheer), mix(1.14, 1.26, stretchEnv), mix(1.14, 1.42, ep.amt)), S.cheer);
+      const armMaxStretch = Math.max(
+        mix(1.14, 2.08, Math.max(S.typeAmt, S.mouseAmt)),
+        mix(1.14, 1.46, S.cheer),
+        mix(1.14, 1.26, stretchEnv),
+        mix(1.14, 1.42, ep.amt),
+      );
+      poseArm(p, p.pos, 1.0 + 0.12 * S.grab * (1 - S.cheer), armMaxStretch, S.cheer, Math.max(S.typeAmt, S.mouseAmt * 0.75));
+      p.wristRx += (wristPitchTarget - (p.wristRx || 0)) * ease(20);
+      p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
       const sy = p.scaleY || 1;
       const fAmt = S.cheer;
       const gAmt = S.grab * (1 - S.cheer);
