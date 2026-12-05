@@ -95,6 +95,10 @@ const smooth = (a, b, v) => {
   const t = clamp((v - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 };
+const smootherstep = (a, b, v) => {
+  const t = clamp((v - a) / (b - a), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+};
 function damp(v, vel, target, freq, dt) {
   const f = 1 + 2 * dt * freq;
   const oo = freq * freq;
@@ -1768,6 +1772,135 @@ function buildMiniTangerineEmblem3D(orangeMat, stemMat, inkMat) {
   return grp;
 }
 
+/* ==================== 待机打盹 Zzz / 梦想泡泡 / 呼噜鼻泡 ==================== */
+
+function createZzzTexture() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  g.save();
+  g.translate(size * 0.5, size * 0.52);
+  g.rotate(-0.10);
+
+  // 胖润手绘卡通 Z
+  g.beginPath();
+  g.moveTo(-54, -58);
+  g.lineTo(54, -58);
+  g.lineTo(-52, 56);
+  g.lineTo(56, 56);
+  g.lineJoin = "round";
+  g.lineCap = "round";
+  g.lineWidth = 52;
+  g.strokeStyle = "#8a4614";
+  g.stroke();
+
+  const grad = g.createLinearGradient(0, -76, 0, 76);
+  grad.addColorStop(0, "#fffef6");
+  grad.addColorStop(0.55, "#ffe9a8");
+  grad.addColorStop(1, "#ffca5c");
+  g.lineWidth = 30;
+  g.strokeStyle = grad;
+  g.stroke();
+
+  // 顶部可爱小高光
+  g.beginPath();
+  g.moveTo(-42, -62);
+  g.lineTo(22, -62);
+  g.lineWidth = 8;
+  g.strokeStyle = "rgba(255, 255, 255, 0.85)";
+  g.stroke();
+  g.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function createDreamBubbleTexture() {
+  const size = 128;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const r = size * 0.42;
+
+  const fill = g.createRadialGradient(cx - r * 0.25, cy - r * 0.28, r * 0.08, cx, cy, r);
+  fill.addColorStop(0, "rgba(255, 255, 255, 0.14)");
+  fill.addColorStop(0.58, "rgba(232, 248, 255, 0.24)");
+  fill.addColorStop(0.84, "rgba(255, 244, 214, 0.62)");
+  fill.addColorStop(0.96, "rgba(255, 255, 255, 0.88)");
+  fill.addColorStop(1, "rgba(255, 255, 255, 0.0)");
+  g.fillStyle = fill;
+  g.beginPath();
+  g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.fill();
+
+  g.beginPath();
+  g.arc(cx, cy, r - 2.5, -Math.PI * 0.82, -Math.PI * 0.36);
+  g.lineCap = "round";
+  g.lineWidth = 6.5;
+  g.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  g.stroke();
+
+  g.beginPath();
+  g.arc(cx + r * 0.36, cy + r * 0.36, r * 0.11, 0, Math.PI * 2);
+  g.fillStyle = "rgba(255, 255, 255, 0.72)";
+  g.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function createSnoreBubbleMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uOpacity: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vNormalView = normalize(normalMatrix * normalize(normal));
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndv = max(dot(n, v), 0.0);
+        float fresnel = pow(1.0 - ndv, 2.0);
+        float spec1 = pow(max(dot(n, normalize(vec3(-0.42, 0.64, 0.64))), 0.0), 30.0);
+        float spec2 = pow(max(dot(n, normalize(vec3(0.45, -0.35, 0.82))), 0.0), 18.0) * 0.35;
+        vec3 col = mix(vec3(0.90, 0.96, 1.0), vec3(1.0, 0.95, 0.82), smoothstep(-0.3, 0.7, n.y));
+        col = mix(col, vec3(1.0), clamp(spec1 + spec2, 0.0, 1.0));
+        float alpha = clamp((0.18 + fresnel * 0.70 + spec1 * 0.80) * uOpacity, 0.0, 0.94);
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
 /* ==================== 3D 水豚噜噜键盘宠主入口 ==================== */
 
 export function createCapybaraLive(canvas) {
@@ -1901,6 +2034,20 @@ export function createCapybaraLive(canvas) {
 
   const boardW = 15.2 * UNIT + 0.24;
   const boardD = 5 * UNIT + 0.24;
+  const KB_CX = DESK_DX;
+  const KB_CZ = Z0 + 2.5 * UNIT;
+  const KB_CORNERS = [];
+  for (const sx of [-1, 1]) {
+    for (const sy of [-0.02, 0.11]) {
+      for (const sz of [-1, 1]) {
+        KB_CORNERS.push(V(KB_CX + sx * (boardW * 0.5), sy, KB_CZ + sz * (boardD * 0.5)));
+      }
+    }
+  }
+  const kbEuler = new THREE.Euler(0, 0, 0, "YXZ");
+  const kbQuat = new THREE.Quaternion();
+  const kbTmpCorner = V(0, 0, 0);
+  const kbCenterRot = V(0, 0, 0);
   const boardDeck = new THREE.Mesh(roundedSlab(boardW + 0.08, boardD + 0.08, 0.15, 0.05, curveSegs), flat(KB_PAL.board));
   boardDeck.position.set(DESK_DX, -0.022, Z0 + 2.5 * UNIT);
   const boardBase = new THREE.Mesh(roundedSlab(boardW, boardD, 0.13, 0.072, curveSegs), flat(KB_PAL.deck));
@@ -2096,7 +2243,7 @@ export function createCapybaraLive(canvas) {
 
   const tanState = { rx: 0, rxVel: 0, rz: 0, rzVel: 0, y: HEAD_RY + 0.036, yVel: 0 };
 
-  // 3. 头侧悬浮小柑橘星光与嫩叶
+  // 3. 头侧悬浮小柑橘星光与嫩叶 + 打盹鼻泡与世界空间 Zzz / 梦想泡泡
   const sparklesGroup = new THREE.Group();
   head.add(sparklesGroup);
   const sp1 = createSparkleDiamondMesh(0.092, CAPY_PAL.SPARKLE);
@@ -2105,6 +2252,54 @@ export function createCapybaraLive(canvas) {
   sp2.position.set(-0.92, -0.12, 0.16);
   sp2.rotation.z = 0.42;
   sparklesGroup.add(sp1, sp2);
+
+  const snoreBubbleMat = createSnoreBubbleMaterial();
+  const snoreBubbleMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.145, isLow ? 14 : 22, isLow ? 12 : 18),
+    snoreBubbleMat,
+  );
+  snoreBubbleMesh.position.set(0.22, -0.04, 0.89);
+  snoreBubbleMesh.renderOrder = 6;
+  snoreBubbleMesh.visible = false;
+  head.add(snoreBubbleMesh);
+
+  const zzzTex = createZzzTexture();
+  const dreamBubbleTex = createDreamBubbleTexture();
+  const sleepFxGroup = new THREE.Group();
+  sleepFxGroup.visible = false;
+  scene.add(sleepFxGroup);
+
+  const zzzSprites = [];
+  for (let i = 0; i < 3; i++) {
+    const sp = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: zzzTex,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+        opacity: 0,
+      }),
+    );
+    sp.renderOrder = 8;
+    sleepFxGroup.add(sp);
+    zzzSprites.push(sp);
+  }
+  const dreamBubbles = [];
+  for (let i = 0; i < 2; i++) {
+    const sp = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: dreamBubbleTex,
+        transparent: true,
+        depthWrite: false,
+        depthTest: false,
+        opacity: 0,
+      }),
+    );
+    sp.renderOrder = 7;
+    sleepFxGroup.add(sp);
+    dreamBubbles.push(sp);
+  }
+  const zzzAnchor = V(0, 0, 0);
 
   // 4. GPU 四元数 SLERP 驱动的一体生长肩臂蒙皮 + 拳头/四指爪挂载代理 + 隐藏射线检测体
   const SHOULDER = { L: V(-0.42, 1.00, 0.02), R: V(0.42, 1.00, 0.02) };
@@ -2304,6 +2499,27 @@ export function createCapybaraLive(canvas) {
     idleActDur: 2400,
     idleActNextAt: performance.now() + 3000,
     lastIdleIdx: -1,
+    loungeKind: null,
+    loungeStart: -1e9,
+    loungeDur: 14000,
+    loungeNextAt: performance.now() + 5000,
+    lastLoungeIdx: -1,
+    loungeCycleCount: 0,
+    loungeAnimating: false,
+    sleepPoseIdx: 2,
+    wasAsleep: false,
+    napAmt: 0,
+    napRollAmt: 0,
+    knightAmt: 0,
+    knightLeanAmt: 0,
+    pillowAmt: 0,
+    pillowRestAmt: 0,
+    zenSitAmt: 0,
+    lastZenJoltAt: -1e9,
+    zzzAmt: 0,
+    snoreAmt: 0,
+    drowsyLid: 0,
+    coolZen: 0,
     cheerUntil: 0,
     cheekyUntil: 0,
     zenAt: performance.now() + 7600,
@@ -2345,6 +2561,7 @@ export function createCapybaraLive(canvas) {
 
   const goal = V(0, 0, 0);
   const actGoal = V(0, 0, 0);
+  const loungeGoal = V(0, 0, 0);
   const localTarget = V(0, 0, 0);
 
   function keysNamed(label) {
@@ -2452,6 +2669,9 @@ export function createCapybaraLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
+    S.loungeKind = null;
+    S.idleActKind = null;
+    S.loungeNextAt = Math.max(S.loungeNextAt, now + 6000);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -2485,11 +2705,24 @@ export function createCapybaraLive(canvas) {
   function poke(part) {
     const now = performance.now();
     if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.loungeKind = null;
+      S.idleActKind = null;
+      S.loungeNextAt = Math.max(S.loungeNextAt, now + 6000);
       S.jumpAt = now;
       for (const e of earNodes) e.rzVel += e.side * 1.6;
       triggerCheer(now, 1250);
     }
   }
+
+  const DEFAULT_HIT = {
+    ellipses: [[278, 200, 140, 212]],
+    rects: [[38, 362, 536, 502]],
+  };
+  const hitProjPt = V(0, 0, 0);
+  let lastHitKey = "";
+  let lastHitAt = -1e9;
+  let hitCustomActive = false;
+  let api = null;
 
   let disposed = false;
   function frame(state = {}) {
@@ -2546,39 +2779,147 @@ export function createCapybaraLive(canvas) {
     const ep = edgePeek.update(state, dt, t, { asleep });
 
     const IDLE_ACTS = ["swing", "balance", "wave_hi", "stretch", "peek_mouse"];
+    const IDLE_LOUNGES = ["keyboard_knight", "keyboard_pillow", "nap_floor", "zen_sit"];
+    const SLEEP_LOUNGES = ["nap_floor", "keyboard_pillow", "zen_sit"];
+    const IDLE_LOUNGE_SET = new Set(IDLE_LOUNGES);
     const idleCalm = show && !asleep && !shielding && !grabbed && !petting && !cheering && !typing && !mousing && !hover && !aiWaiting && !aiCelebrating;
     let actKind = null;
     let actU = 0;
     let actEnv = 0;
-    if (state.idleActDebug?.kind) {
-      actKind = state.idleActDebug.kind;
-      actU = clamp(state.idleActDebug.u ?? 0.5, 0, 1);
-      actEnv = 1;
-    } else if (idleCalm) {
-      if (!S.idleActKind && t >= S.idleActNextAt) {
-        let idx = Math.floor(Math.random() * IDLE_ACTS.length);
-        if (idx === S.lastIdleIdx) idx = (idx + 1) % IDLE_ACTS.length;
-        S.lastIdleIdx = idx;
-        S.idleActKind = IDLE_ACTS[idx];
-        S.idleActStart = t;
-        S.idleActDur = 2300 + Math.random() * 700;
-        S.idleActNextAt = t + S.idleActDur + 3600 + Math.random() * 3400;
+    let activeLounge = null;
+    let loungeU = 0.5;
+    let loungeDebugU = null;
+
+    if (asleep && !grabbed && !peeking && show) {
+      if (!S.wasAsleep) {
+        S.wasAsleep = true;
+        S.sleepPoseIdx = (S.sleepPoseIdx + 1) % SLEEP_LOUNGES.length;
       }
-      if (S.idleActKind) {
-        const u = (t - S.idleActStart) / S.idleActDur;
-        if (u >= 1) {
-          S.idleActKind = null;
-        } else {
-          actKind = S.idleActKind;
-          actU = u;
-          actEnv = smooth(0, 0.20, u) * (1 - smooth(0.76, 1.0, u));
-        }
-      }
-    } else {
+      S.loungeKind = null;
       S.idleActKind = null;
-      S.idleActNextAt = Math.max(S.idleActNextAt, t + 2800);
+      const dbgSleep = state.sleepPoseDebug;
+      activeLounge = SLEEP_LOUNGES.includes(dbgSleep) ? dbgSleep : SLEEP_LOUNGES[S.sleepPoseIdx];
+      loungeU = 0.5;
+    } else {
+      S.wasAsleep = false;
+      if (state.idleActDebug?.kind) {
+        const dbgKind = state.idleActDebug.kind;
+        const dbgU = clamp(state.idleActDebug.u ?? 0.5, 0, 1);
+        if (IDLE_LOUNGE_SET.has(dbgKind)) {
+          activeLounge = dbgKind;
+          loungeU = dbgU;
+          loungeDebugU = dbgU;
+        } else {
+          actKind = dbgKind;
+          actU = dbgU;
+          actEnv = 1;
+        }
+      } else if (idleCalm) {
+        if (!S.loungeKind && !S.idleActKind && t >= S.loungeNextAt) {
+          const cycle = S.loungeCycleCount;
+          S.loungeCycleCount += 1;
+          if (cycle < IDLE_LOUNGES.length) {
+            S.lastLoungeIdx = cycle;
+            S.loungeKind = IDLE_LOUNGES[cycle];
+            S.loungeStart = t;
+            S.loungeDur = 13500 + Math.random() * 2500;
+            S.loungeNextAt = t + S.loungeDur + 3600 + Math.random() * 2400;
+          } else if ((cycle - IDLE_LOUNGES.length) % 4 === 3) {
+            let idx = Math.floor(Math.random() * IDLE_ACTS.length);
+            if (idx === S.lastIdleIdx) idx = (idx + 1) % IDLE_ACTS.length;
+            S.lastIdleIdx = idx;
+            S.idleActKind = IDLE_ACTS[idx];
+            S.idleActStart = t;
+            S.idleActDur = 2400 + Math.random() * 600;
+            S.loungeNextAt = t + S.idleActDur + 3400 + Math.random() * 2400;
+          } else {
+            let idx = Math.floor(Math.random() * IDLE_LOUNGES.length);
+            if (idx === S.lastLoungeIdx) idx = (idx + 1) % IDLE_LOUNGES.length;
+            S.lastLoungeIdx = idx;
+            S.loungeKind = IDLE_LOUNGES[idx];
+            S.loungeStart = t;
+            S.loungeDur = 13500 + Math.random() * 3500;
+            S.loungeNextAt = t + S.loungeDur + 3800 + Math.random() * 2600;
+          }
+        }
+        if (S.loungeKind) {
+          const lu = (t - S.loungeStart) / S.loungeDur;
+          if (lu >= 1) {
+            S.loungeKind = null;
+          } else {
+            activeLounge = S.loungeKind;
+            loungeU = lu;
+          }
+        } else if (S.idleActKind) {
+          const u = (t - S.idleActStart) / S.idleActDur;
+          if (u >= 1) {
+            S.idleActKind = null;
+          } else {
+            actKind = S.idleActKind;
+            actU = u;
+            actEnv = smootherstep(0, 0.20, u) * (1 - smootherstep(0.76, 1.0, u));
+          }
+        }
+      } else {
+        S.loungeKind = null;
+        S.idleActKind = null;
+        S.loungeNextAt = Math.max(S.loungeNextAt, t + 5400);
+        S.idleActNextAt = Math.max(S.idleActNextAt, t + 3200);
+      }
     }
-    const idleGroove = idleCalm ? 1 : 0;
+
+    let knT1 = 0, knT2 = 0, pilT1 = 0, pilT2 = 0, napT1 = 0, napT2 = 0, zenT1 = 0;
+    if (activeLounge === "keyboard_knight") {
+      knT1 = asleep ? 1 : smootherstep(0.00, 0.17, loungeU) * (1 - smootherstep(0.83, 1.00, loungeU));
+      knT2 = asleep ? 1 : smootherstep(0.13, 0.28, loungeU) * (1 - smootherstep(0.72, 0.87, loungeU));
+    } else if (activeLounge === "keyboard_pillow") {
+      pilT1 = asleep ? 1 : smootherstep(0.00, 0.15, loungeU) * (1 - smootherstep(0.85, 1.00, loungeU));
+      pilT2 = asleep ? 1 : smootherstep(0.11, 0.26, loungeU) * (1 - smootherstep(0.74, 0.89, loungeU));
+    } else if (activeLounge === "nap_floor") {
+      napT1 = asleep ? 1 : smootherstep(0.00, 0.15, loungeU) * (1 - smootherstep(0.85, 1.00, loungeU));
+      napT2 = asleep ? 1 : smootherstep(0.10, 0.27, loungeU) * (1 - smootherstep(0.73, 0.90, loungeU));
+    } else if (activeLounge === "zen_sit") {
+      zenT1 = asleep ? 1 : smootherstep(0.00, 0.20, loungeU) * (1 - smootherstep(0.80, 1.00, loungeU));
+    }
+
+    const quickWake = typing || mousing || grabbed || petting || cheering || shielding;
+    const snapLounge = !!state.idleActDebug?.instant;
+    const trackLounge = (cur, target) => (
+      snapLounge ? target : cur + (target - cur) * ease(target >= cur ? 12 : (quickWake ? 20 : 12))
+    );
+    S.napAmt = trackLounge(S.napAmt, napT1);
+    S.napRollAmt = trackLounge(S.napRollAmt, napT2);
+    S.knightAmt = trackLounge(S.knightAmt, knT1);
+    S.knightLeanAmt = trackLounge(S.knightLeanAmt, knT2);
+    S.pillowAmt = trackLounge(S.pillowAmt, pilT1);
+    S.pillowRestAmt = trackLounge(S.pillowRestAmt, pilT2);
+    S.zenSitAmt = trackLounge(S.zenSitAmt, zenT1);
+
+    const loungeAnyRamp = !!activeLounge && !asleep && (loungeU < 0.32 || loungeU > 0.68);
+    const loungeAnyDelta = (
+      Math.abs(napT1 - S.napAmt) > 0.005
+      || Math.abs(napT2 - S.napRollAmt) > 0.005
+      || Math.abs(knT1 - S.knightAmt) > 0.005
+      || Math.abs(knT2 - S.knightLeanAmt) > 0.005
+      || Math.abs(pilT1 - S.pillowAmt) > 0.005
+      || Math.abs(pilT2 - S.pillowRestAmt) > 0.005
+      || Math.abs(zenT1 - S.zenSitAmt) > 0.005
+    );
+
+    const loungeWeightsRaw = S.napAmt + S.knightAmt + S.pillowAmt + S.zenSitAmt;
+    const loungeMask = (1 - ep.amt) * (1 - S.grab) * (1 - S.cheer) * (1 - S.shield);
+    const loungeTotal = clamp(loungeWeightsRaw, 0, 1) * loungeMask;
+    const lNorm = loungeWeightsRaw > 1.0 ? 1.0 / loungeWeightsRaw : 1.0;
+    const napW = S.napAmt * lNorm * loungeMask;
+    const napRollW = clamp(S.napRollAmt, 0, S.napAmt) * lNorm * loungeMask;
+    const napCrouch = napW * (1 - napRollW);
+    const knightW = S.knightAmt * lNorm * loungeMask;
+    const knightLeanW = clamp(S.knightLeanAmt, 0, S.knightAmt) * lNorm * loungeMask;
+    const pillowW = S.pillowAmt * lNorm * loungeMask;
+    const pillowRestW = clamp(S.pillowRestAmt, 0, S.pillowAmt) * lNorm * loungeMask;
+    const zenSitW = S.zenSitAmt * lNorm * loungeMask;
+
+    const idleGroove = idleCalm && loungeTotal < 0.12 ? 1 : 0;
     const idleCheeky = (actKind === "balance" || actKind === "wave_hi") ? actEnv : 0;
     const stretchEnv = actKind === "stretch" ? actEnv : 0;
     const cheekyActive = !asleep && !shielding && !grabbed && !cheering && (!!state.cheeky || t < S.cheekyUntil || idleCheeky > 0.35 || ep.happyBoost > 0.35);
@@ -2615,7 +2956,30 @@ export function createCapybaraLive(canvas) {
       follow = true;
     }
 
-    board.position.y = -0.024 * Math.exp(-(t - jolt) / 55);
+    const kbJoltY = -0.024 * Math.exp(-(t - jolt) / 55);
+    const kStandAmt = knightW * (show ? 1 : 0);
+    if (kStandAmt > 0.001) {
+      const ke = smootherstep(0, 1, kStandAmt);
+      kbEuler.set(0, 0.72 * ke, 1.32 * ke, "YXZ");
+      kbQuat.setFromEuler(kbEuler);
+      const kbScale = mix(1.0, 0.90, ke);
+      let kbMinY = 1e9;
+      for (let i = 0; i < KB_CORNERS.length; i++) {
+        kbTmpCorner.copy(KB_CORNERS[i]).multiplyScalar(kbScale).applyQuaternion(kbQuat);
+        if (kbTmpCorner.y < kbMinY) kbMinY = kbTmpCorner.y;
+      }
+      kbCenterRot.set(KB_CX, 0.03, KB_CZ).multiplyScalar(kbScale).applyQuaternion(kbQuat);
+      const tx = mix(KB_CX, 1.06, ke);
+      const tz = mix(KB_CZ, 0.08, ke);
+      const liftArc = Math.sin(ke * Math.PI) * 0.14;
+      board.position.set(tx - kbCenterRot.x, mix(kbJoltY, 0.02 - kbMinY, ke) + liftArc, tz - kbCenterRot.z);
+      board.quaternion.copy(kbQuat);
+      board.scale.setScalar(kbScale);
+    } else {
+      board.position.set(0, kbJoltY, 0);
+      board.rotation.set(0, 0, 0);
+      board.scale.setScalar(1);
+    }
     for (let i = 0; i < keyList.length; i++) {
       const key = keyList[i];
       const on = !!key.lit;
@@ -2677,12 +3041,14 @@ export function createCapybaraLive(canvas) {
     S.stepPhase += Math.abs(dxShift) * 14.5 + (keyCount > 0 && show ? dt * 9.5 : typingPose ? dt * 4.2 : 0);
     const stepTarget = Math.min(
       1,
-      (Math.abs(dxShift) / Math.max(dt, 0.008)) * 0.65 + (keyCount > 0 && show ? 0.85 : typingPose ? 0.35 : mousingPose ? 0.25 : 0),
+      (Math.abs(dxShift) / Math.max(dt, 0.008)) * 0.65
+      + (keyCount > 0 && show ? 0.85 : typingPose ? 0.35 : mousingPose ? 0.25 : 0),
     );
     S.stepEnergy += (stepTarget - S.stepEnergy) * ease(12);
     S.tapImpulse *= Math.exp(-dt * 10);
 
-    S.phase += dt * (asleep ? 0.90 : 1.75);
+    const drowsyRate = clamp(Math.max(sleep, napRollW, pillowRestW, zenSitW * 0.85), 0, 1);
+    S.phase += dt * mix(1.75, 0.92, drowsyRate);
     const breath = Math.sin(S.phase);
     const ju = (t - S.jumpAt) / 560;
     const jumpY = ju >= 0 && ju < 1 ? Math.sin(Math.PI * ju) * 0.34 : 0;
@@ -2696,7 +3062,7 @@ export function createCapybaraLive(canvas) {
 
     upper.scale.set(
       1 + breath * 0.012 + jumpSquash + tapSquash + crouchSquashY * 0.6 - stretchEnv * 0.022,
-      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.35 - tapSquash * 1.35 - crouchSquashY + stretchEnv * 0.045,
+      1 + breath * 0.014 - Math.max(sleep, napRollW * 0.4, pillowRestW * 0.35, zenSitW * 0.3) * 0.045 - jumpSquash * 1.35 - tapSquash * 1.35 - crouchSquashY + stretchEnv * 0.045,
       1 + breath * 0.014 + jumpSquash * 0.5 + tapSquash * 0.6 + crouchSquashY * 0.5,
     );
     if (state.mouseDown && !S.prevMouseDown && show && !asleep) {
@@ -2739,47 +3105,61 @@ export function createCapybaraLive(canvas) {
       e.rzVel += e.side * 2.4;
     }
 
-    const hopLift = (state.hop || 0) * mix(0.18, 0.025, S.squatAmt);
+    const hopLift = (state.hop || 0) * mix(0.18, 0.025, S.squatAmt) * (1 - loungeTotal);
     const patBounce = (keyCount > 0 && show ? -Math.exp(-(t - lastKeyAt) / 65) * 0.016 : rhythmBeat * 0.038) + clickBounce + idleGroove * Math.abs(Math.sin(t / 1150)) * 0.014;
     const baseRootY = hopLift + jumpY + patBounce + typeCrouch + crouchPump + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    const zenNodCycle = zenSitW > 0.2
+      ? (loungeDebugU !== null && activeLounge === "zen_sit" ? clamp((loungeDebugU - 0.18) / 0.60, 0, 1) : ((t * 0.001) % 4.6) / 4.6)
+      : 0;
+    const knightStepBounce = Math.abs(Math.sin(knightW * Math.PI)) * 0.025 * (1 - knightLeanW);
+    const loungePosX = (-0.30 * napW - 0.46 * napRollW) + (-0.34) * knightW + 0.12 * pillowW;
+    const loungePosY = (-0.16 * napCrouch + 0.44 * napRollW) + knightStepBounce + (-0.16 * pillowW - 0.08 * pillowRestW) + (-0.19) * zenSitW;
+    const loungePosZ = (-0.14) * napW + 0.04 * knightW + 0.02 * pillowW + (-0.14) * zenSitW;
+    const loungeRotY = 0.08 * napRollW + 0.18 * knightLeanW;
+    const loungeRotZ = (-1.52) * napRollW + (-0.14) * knightLeanW + Math.sin(S.phase * 0.6) * 0.022 * zenSitW;
+
+    const activeRootX = S.shiftX * (1 - loungeTotal) + loungePosX;
+    const activeRootY = baseRootY + loungePosY;
+    const activeRootZ = S.shiftZ * (1 - loungeTotal) + loungePosZ;
     pet.position.set(
-      mix(S.shiftX, ep.rootX, ep.amt),
-      mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
-      PET_Z + S.shiftZ * (1 - ep.amt),
+      mix(activeRootX, ep.rootX, ep.amt),
+      mix(activeRootY, ep.rootY + jumpY * 0.45, ep.amt),
+      PET_Z + activeRootZ * (1 - ep.amt),
     );
     pet.rotation.set(
       0,
-      mix(state.previewYaw || 0, ep.rootRotY, ep.amt),
-      mix(0, ep.rootRotZ, ep.amt),
+      mix((state.previewYaw || 0) + loungeRotY, ep.rootRotY, ep.amt),
+      mix(loungeRotZ, ep.rootRotZ, ep.amt),
     );
 
-    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 * (1 - S.squatAmt) : 0;
-    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 * (1 - S.squatAmt) : 0;
-    const leanTargetX = (rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
+    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 * (1 - S.squatAmt) * (1 - loungeTotal) : 0;
+    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal) : 0;
+    const leanTargetX = (rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep && loungeTotal < 0.2 ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
     const leanTargetY = ((peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.32) * 0.08 * (1 - S.squatAmt)
-      : S.ambTurn * 0.35 * (1 - S.squatAmt)) + (actKind === "peek_mouse" ? -0.08 * actEnv : 0)) * (1 - ep.amt);
+      : follow ? Math.tanh(pdx * 0.32) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal)
+      : S.ambTurn * 0.35 * (1 - S.squatAmt) * (1 - loungeTotal)) + (actKind === "peek_mouse" ? -0.08 * actEnv : 0)) * (1 - ep.amt);
     const cheerTiltZ = S.cheer * -0.08 + S.cheeky * 0.04;
-    const leanTargetZ = (cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 * (1 - S.squatAmt) + idleGroove * Math.sin(t / 1150) * 0.048 + (actKind === "swing" ? Math.sin(actU * Math.PI * 4) * 0.055 * actEnv : 0) + (actKind === "balance" ? Math.sin(actU * Math.PI * 3) * 0.045 * actEnv : 0) + (state.sway || 0) * 0.08 * (1 - S.squatAmt)) * (1 - ep.amt * 0.72);
-    upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
-    upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
-    upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
+    const leanTargetZ = (cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 * (1 - S.squatAmt) * (1 - loungeTotal) + idleGroove * Math.sin(t / 1150) * 0.048 + (actKind === "swing" ? Math.sin(actU * Math.PI * 4) * 0.055 * actEnv : 0) + (actKind === "balance" ? Math.sin(actU * Math.PI * 3) * 0.045 * actEnv : 0) + (state.sway || 0) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal)) * (1 - ep.amt * 0.72);
+    const jEase = (k) => (snapLounge ? 1 : ease(k));
+    upper.rotation.x += (leanTargetX - upper.rotation.x) * jEase(11);
+    upper.rotation.y += (leanTargetY - upper.rotation.y) * jEase(10);
+    upper.rotation.z += (leanTargetZ - upper.rotation.z) * jEase(10);
 
     // 两段式脊柱 articulation：骨盆/短裤（torso）+ 裤腰以上（waistPivot & GPU uWaistQuat）
-    const pelvisPitchT = (0.06 * S.typeAmt + 0.08 * S.mouseAmt + S.tapImpulse * 0.030 * S.typeAmt) * groundMask;
-    const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.16, -0.16, 0.16) : mousingPose ? -0.18 : 0) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt) * groundMask;
-    const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.10, -0.10, 0.10) + (state.sway || 0) * 0.09) * S.squatAmt) * groundMask;
-    S.pelvisPitch += (pelvisPitchT - S.pelvisPitch) * ease(13);
-    S.pelvisYaw += (pelvisYawT - S.pelvisYaw) * ease(13);
-    S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * ease(13);
+    const pelvisPitchT = (0.06 * S.typeAmt + 0.08 * S.mouseAmt + S.tapImpulse * 0.030 * S.typeAmt + 0.18 * napCrouch + 0.12 * pillowW + 0.30 * pillowRestW + 0.06 * zenSitW) * groundMask;
+    const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.16, -0.16, 0.16) : mousingPose ? -0.18 : 0) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt + (-0.08) * knightLeanW) * groundMask;
+    const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.10, -0.10, 0.10) + (state.sway || 0) * 0.09) * S.squatAmt + (-0.05) * knightLeanW) * groundMask;
+    S.pelvisPitch += (pelvisPitchT - S.pelvisPitch) * jEase(13);
+    S.pelvisYaw += (pelvisYawT - S.pelvisYaw) * jEase(13);
+    S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * jEase(13);
     torso.rotation.set(TORSO_TILT_X + S.pelvisPitch, S.pelvisYaw, S.pelvisRoll);
 
-    const waistBendT = (0.42 * S.typeAmt + 0.26 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt) * groundMask;
-    const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.24, -0.24, 0.24) : mousingPose ? -0.24 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt) * groundMask;
-    const waistRollT = (-S.pelvisRoll * 0.55 + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0)) * groundMask;
-    S.waistBend += (waistBendT - S.waistBend) * ease(13);
-    S.waistYaw += (waistYawT - S.waistYaw) * ease(13);
-    S.waistRoll += (waistRollT - S.waistRoll) * ease(13);
+    const waistBendT = (0.42 * S.typeAmt + 0.26 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
+    const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.24, -0.24, 0.24) : mousingPose ? -0.24 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt + (-0.10) * knightLeanW) * groundMask;
+    const waistRollT = (-S.pelvisRoll * 0.55 + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0) + 0.10 * napRollW) * groundMask;
+    S.waistBend += (waistBendT - S.waistBend) * jEase(13);
+    S.waistYaw += (waistYawT - S.waistYaw) * jEase(13);
+    S.waistRoll += (waistRollT - S.waistRoll) * jEase(13);
 
     waistQuat.setFromEuler(waistEuler.set(S.waistBend, S.waistYaw, S.waistRoll));
     if (waistQuat.w < 0) waistQuat.set(-waistQuat.x, -waistQuat.y, -waistQuat.z, -waistQuat.w);
@@ -2787,44 +3167,81 @@ export function createCapybaraLive(canvas) {
     bodyMat.uniforms.uWaistQuat.value.set(waistQuat.x, waistQuat.y, waistQuat.z, waistQuat.w);
     bodyMat.uniforms.uTypeAmt.value = clamp(S.typeAmt + S.mouseAmt * 0.7, 0, 1);
 
-    // 清晰可见的外八短腿 + 明显外踢/点拍交替舞步 + 短裤动态晃动
+    // 打字青蛙蹲/踢腿 + 4套待机休息剧场腿部演绎（双脚落地零悬空）/ 欢呼 / 抓起 / 贴边轻晃
     const cheerKick = S.cheer;
     const standGround = groundMask;
     const sq = S.squatAmt;
+    const napFootSoft = Math.sin(S.phase * 0.7) * 0.04;
+    const zenToeWiggle = Math.sin(t / 950);
     for (let i = 0; i < legNodes.length; i++) {
       const f = legNodes[i];
+      const isLeft = f.side < 0;
       const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.025 + jumpY * 0.02;
       const grabSpread = f.side * S.grab * 0.05;
-      const playLift = f.side < 0 ? cheerKick * 0.12 : 0;
+      const playLift = isLeft ? cheerKick * 0.12 : 0;
       const isOuterPeekLeg = f.side === ep.outDir;
       const peekLegZ = ep.amt * (isOuterPeekLeg ? ep.outDir * ep.legSwing : -ep.outDir * 0.06);
       const peekLegX = ep.amt * (isOuterPeekLeg ? Math.sin(t / 520) * 0.14 : 0.06);
-      const stepWave = Math.sin(S.stepPhase + (f.side < 0 ? 0 : Math.PI));
+      const stepWave = Math.sin(S.stepPhase + (isLeft ? 0 : Math.PI));
       const kickAmt = clamp(Math.max(0, stepWave) * S.stepEnergy + (f.side === -S.lastTapSide ? S.tapImpulse * 0.60 : 0), 0, 1.15) * sq;
       const plantAmt = Math.max(0, -stepWave) * S.stepEnergy * sq;
-      const mouseWeight = mousingPose ? (f.side < 0 ? 0.22 : -0.12) * S.mouseAmt : 0;
+      const mouseWeight = mousingPose ? (isLeft ? 0.22 : -0.12) * S.mouseAmt : 0;
       const squatRx = -0.32 * sq - 0.14 * kickAmt + 0.04 * plantAmt;
       const squatRz = f.side * (0.44 * sq + 0.34 * kickAmt - 0.06 * plantAmt) + mouseWeight;
       const squatRy = f.side * (0.04 + 0.24 * sq + 0.09 * kickAmt) + stepWave * 0.06 * S.stepEnergy * sq;
       const pelvisCounterRoll = -S.pelvisRoll * 0.65 * (1 - 0.6 * kickAmt) * sq * standGround;
-      const playRotZ = (f.side < 0 ? -cheerKick * 0.58 : cheerKick * 0.08) + peekLegZ;
-      const playRotX = (f.side < 0 ? -cheerKick * 0.22 : 0) + peekLegX;
-      const idleFoot = idleGroove ? (f.side < 0 ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024 : 0;
-      const swingTap = actKind === "swing" ? (f.side < 0 ? Math.max(0, Math.sin(actU * Math.PI * 4)) : Math.max(0, -Math.sin(actU * Math.PI * 4))) * 0.045 * actEnv : 0;
-      f.grp.position.x = f.baseX + f.side * (0.022 * sq + 0.030 * kickAmt);
-      f.grp.position.y = f.baseY + kick + playLift + idleFoot + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt;
-      f.grp.position.z = 0.01 - 0.010 * sq + 0.018 * kickAmt;
+
+      // 休息剧场四形态腿部增量：侧躺双脚合拢落地，倚键盘左脚点地交叉，趴键盘后跪屈膝，禅坐盘脚
+      const napPosX = isLeft ? 0.22 * napRollW : 0;
+      const napPosY = 0.06 * napCrouch + (isLeft ? -0.04 * napRollW : 0);
+      const napPosZ = isLeft ? 0.14 * napRollW : 0;
+      const napLegX = -0.34 * napCrouch + (isLeft ? (-0.36 + napFootSoft) * napRollW : (-0.10) * napRollW);
+      const napLegZ = f.side * 0.36 * napCrouch + (isLeft ? 0.66 * napRollW : 0.04 * napRollW);
+      const napKnee = 0.26 * napCrouch + (isLeft ? 0.26 * napRollW : 0.06 * napRollW);
+
+      const knPosX = isLeft ? 0.16 * knightLeanW : 0;
+      const knPosY = isLeft ? -0.02 * knightLeanW : 0;
+      const knPosZ = isLeft ? 0.12 * knightLeanW : 0;
+      const knRotZ = isLeft ? 0.44 * knightLeanW : 0.12 * knightLeanW;
+      const knRotX = isLeft ? -0.18 * knightLeanW : 0;
+      const knRotY = isLeft ? -0.14 * knightLeanW : 0;
+      const knKnee = isLeft ? 0.14 * knightLeanW : 0;
+
+      const pilPosX = f.side * 0.04 * pillowW;
+      const pilPosY = 0.08 * pillowW;
+      const pilPosZ = -0.04 * pillowW;
+      const pilRotX = 0.50 * pillowW;
+      const pilRotY = f.side * 0.18 * pillowW;
+      const pilRotZ = f.side * 0.44 * pillowW;
+      const pilKnee = 0.36 * pillowW;
+
+      const zenPosX = f.side * 0.015 * zenSitW;
+      const zenPosY = 0.080 * zenSitW;
+      const zenPosZ = 0.01 * zenSitW;
+      const zenRotX = (-1.12 + zenToeWiggle * f.side * 0.05) * zenSitW;
+      const zenRotZ = f.side * 0.68 * zenSitW;
+      const zenRotY = f.side * 0.14 * zenSitW;
+      const zenKnee = 0.06 * zenSitW;
+
+      const playRotZ = (isLeft ? -cheerKick * 0.58 : cheerKick * 0.08) + peekLegZ;
+      const playRotX = (isLeft ? -cheerKick * 0.22 : 0) + peekLegX;
+      const idleFoot = idleGroove ? (isLeft ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024 : 0;
+      const swingTap = actKind === "swing" ? (isLeft ? Math.max(0, Math.sin(actU * Math.PI * 4)) : Math.max(0, -Math.sin(actU * Math.PI * 4))) * 0.045 * actEnv : 0;
+
+      f.grp.position.x = f.baseX + f.side * (0.022 * sq + 0.030 * kickAmt) + napPosX + knPosX + pilPosX + zenPosX;
+      f.grp.position.y = f.baseY + kick + playLift + idleFoot + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt + napPosY + knPosY + pilPosY + zenPosY;
+      f.grp.position.z = 0.01 - 0.010 * sq + 0.018 * kickAmt + napPosZ + knPosZ + pilPosZ + zenPosZ;
       const legSy = mix(1.0, 0.93, sq) + 0.05 * kickAmt - 0.03 * plantAmt;
       const legSxz = mix(1.0, 1.04, sq) - 0.02 * kickAmt + 0.02 * plantAmt;
       f.grp.scale.set(legSxz, legSy, legSxz);
-      f.grp.rotation.z += (playRotZ + grabSpread + squatRz + pelvisCounterRoll - f.grp.rotation.z) * ease(14);
-      f.grp.rotation.x += (f.baseRx + playRotX + squatRx - (idleFoot + swingTap) * 2.2 - f.grp.rotation.x) * ease(14);
-      f.grp.rotation.y += (squatRy - f.grp.rotation.y) * ease(12);
+      f.grp.rotation.z += (playRotZ + grabSpread + squatRz + pelvisCounterRoll + napLegZ + knRotZ + pilRotZ + zenRotZ - f.grp.rotation.z) * jEase(14);
+      f.grp.rotation.x += (f.baseRx + playRotX + squatRx - (idleFoot + swingTap) * 2.2 + napLegX + knRotX + pilRotX + zenRotX - f.grp.rotation.x) * jEase(14);
+      f.grp.rotation.y += (squatRy + knRotY + pilRotY + zenRotY - f.grp.rotation.y) * jEase(12);
 
-      const kneeBendTarget = (0.34 * sq - 0.08 * kickAmt + 0.06 * plantAmt) * standGround;
+      const kneeBendTarget = (0.34 * sq - 0.08 * kickAmt + 0.06 * plantAmt) * standGround + napKnee + knKnee + pilKnee + zenKnee;
       const kneeCounterZTarget = -f.side * (0.32 * sq - 0.22 * kickAmt + 0.04 * plantAmt) * standGround;
-      f.kneeBend += (kneeBendTarget - f.kneeBend) * ease(15);
-      f.kneeCounterZ += (kneeCounterZTarget - f.kneeCounterZ) * ease(15);
+      f.kneeBend += (kneeBendTarget - f.kneeBend) * jEase(15);
+      f.kneeCounterZ += (kneeCounterZTarget - f.kneeCounterZ) * jEase(15);
       f.mat.uniforms.uKneeBend.value = f.kneeBend;
       f.mat.uniforms.uKneeCounterZ.value = f.kneeCounterZ;
     }
@@ -2883,6 +3300,49 @@ export function createCapybaraLive(canvas) {
       tiltT = S.ambTilt + Math.sin(t / 1150) * 0.055 * idleGroove + Math.sin(t / 3000) * 0.03;
     }
 
+    const zenHeadW = smootherstep(0.25, 0.85, zenSitW);
+    let zenNodDelta = 0;
+    let zenJoltLid = 0.96;
+    if (zenHeadW > 0.01) {
+      if (zenNodCycle < 0.70) {
+        zenNodDelta = smooth(0.05, 0.70, zenNodCycle) * 0.24;
+        zenJoltLid = 0.96;
+      } else {
+        const joltU = clamp((zenNodCycle - 0.70) / 0.16, 0, 1);
+        zenNodDelta = 0.24 * (1 - smooth(0.0, 0.45, joltU)) - Math.sin(joltU * Math.PI) * 0.10;
+        zenJoltLid = mix(0.28, 0.92, smooth(0.45, 1.0, joltU));
+        if (zenHeadW > 0.8 && zenNodCycle >= 0.71 && zenNodCycle < 0.76 && t - S.lastZenJoltAt > 1200 && loungeDebugU === null) {
+          S.lastZenJoltAt = t;
+          tanState.yVel += 0.14;
+          tanState.rzVel += 0.9;
+          for (const e of earNodes) e.rzVel += e.side * 1.1;
+        }
+      }
+    }
+    const headRawSum = napRollW + knightLeanW + pillowRestW + zenHeadW;
+    const headDeny = (grabbed || cheering || shielding || petting) ? 0 : (1 - smooth(0.0, 0.18, ep.amt));
+    const loungeHeadW = smootherstep(0, 1, clamp(headRawSum, 0, 1)) * headDeny;
+    if (loungeHeadW > 0.001) {
+      const hNorm = headRawSum > 1e-4 ? 1 / headRawSum : 1;
+      const lwTurn = ((-0.14) * knightLeanW + 0.06 * pillowRestW) * hNorm;
+      const lwNod = (
+        (BASE_HEAD_PITCH + 0.08 - spinePitch * 0.35) * napRollW
+        + (BASE_HEAD_PITCH + 0.05 - spinePitch * 0.35) * knightLeanW
+        + (TORSO_TILT_X - 0.74) * pillowRestW
+        + (BASE_HEAD_PITCH + 0.04 + zenNodDelta * zenHeadW - spinePitch * 0.35) * zenHeadW
+      ) * hNorm;
+      const lwTilt = (0.32 * napRollW + (-0.10) * knightLeanW + 0.28 * pillowRestW) * hNorm;
+      turnT = mix(turnT, lwTurn, loungeHeadW);
+      nodT = mix(nodT, lwNod, loungeHeadW);
+      tiltT = mix(tiltT, lwTilt, loungeHeadW);
+    }
+    const drowsyLidTarget = headDeny > 0.01
+      ? clamp(napRollW * 0.96 + pillowRestW * 0.96 + zenHeadW * zenJoltLid, 0, 1) * headDeny
+      : 0;
+    const coolZenTarget = headDeny > 0.01
+      ? clamp(knightLeanW * 0.78, 0, 1) * headDeny
+      : 0;
+
     if (actKind && actEnv > 0.05 && !asleep && !grabbed && !cheering && !shielding && !looking && !petting) {
       if (actKind === "balance") {
         tiltT += Math.sin(actU * Math.PI * 3) * 0.16 * actEnv;
@@ -2910,10 +3370,11 @@ export function createCapybaraLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
-    S.turn += (turnT - S.turn) * ease(9.5);
-    S.nod += (nodT - S.nod) * ease(9.5);
-    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(7.5);
-    head.position.y = HEAD_IN_WAIST.y - 0.085 * S.typeAmt * groundMask;
+    S.turn += (turnT - S.turn) * jEase(9.5);
+    S.nod += (nodT - S.nod) * jEase(9.5);
+    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * jEase(7.5);
+    head.position.y = HEAD_IN_WAIST.y - (0.085 * S.typeAmt + 0.15 * pillowRestW) * groundMask;
+    head.position.z = HEAD_IN_WAIST.z + 0.06 * pillowRestW * groundMask;
     head.rotation.set(S.nod - TORSO_TILT_X, S.turn, S.tilt);
 
     for (const e of earNodes) {
@@ -2923,7 +3384,7 @@ export function createCapybaraLive(canvas) {
     }
 
     // 头顶小橘子弹性跟晃（紧贴头冠不悬空）
-    const tanTargetRz = -S.tilt * (actKind === "balance" ? 0.85 : 0.55) + (typing ? Math.sin(t / 120) * 0.04 : 0);
+    const tanTargetRz = -S.tilt * (actKind === "balance" ? 0.85 : 0.45) + (typing ? Math.sin(t / 120) * 0.04 : 0);
     const tanTargetRx = -(S.nod - BASE_HEAD_PITCH) * 0.32;
     const tanTargetY = HEAD_RY + 0.036 + jumpY * 0.03 + patBounce * 0.14;
     [tanState.rz, tanState.rzVel] = damp(tanState.rz, tanState.rzVel, tanTargetRz, 10, dt);
@@ -2950,22 +3411,27 @@ export function createCapybaraLive(canvas) {
       S.doubleBlinkAt = 0;
       S.blinkUntil = t + 110;
     }
-    const blinking = t < S.blinkUntil && !grabbed && !cheering && !cheekyActive;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0);
-    S.lid += (lidT - S.lid) * ease(22);
+    S.drowsyLid += (drowsyLidTarget - S.drowsyLid) * jEase(drowsyLidTarget ? 8 : 16);
+    S.coolZen += (coolZenTarget - S.coolZen) * jEase(coolZenTarget ? 8 : 14);
+    const blinking = t < S.blinkUntil && !grabbed && !cheering && !cheekyActive && S.coolZen < 0.3 && S.drowsyLid < 0.3;
+    const lidT = Math.max(sleep, state.close || 0, S.shield, S.drowsyLid, blinking ? 1 : 0);
+    S.lid += (lidT - S.lid) * jEase(22);
     S.happy += ((petting ? 1 : 0) - S.happy) * ease(18);
-    S.zen += ((zenActive ? 1 : 0) - S.zen) * ease(12);
+    const zenTarget = zenActive ? 1 : clamp(S.coolZen * (1 - S.lid), 0, 1);
+    S.zen += (zenTarget - S.zen) * jEase(12);
 
     // 灵动广域眼球注视（向上限制在 +0.13 防止翻白眼，向下放开至 -0.30 清楚低眸追随鼠标/键盘）
     let gx = follow
       ? clamp(Math.tanh(pdx * 0.55) * 0.24, -0.24, 0.24)
       : looking ? (lastSide === "L" ? -0.22 : 0.22)
       : mousing ? -0.22
+      : S.coolZen > 0.3 ? -0.14
       : S.ambGazeX;
     let gy = follow
       ? (pdy >= 0 ? -Math.tanh(pdy * 1.15) * 0.30 : Math.tanh(-pdy * 0.70) * 0.13)
       : looking ? -0.22
       : mousing ? -0.20
+      : S.coolZen > 0.3 ? -0.05
       : S.ambGazeY;
     if (actKind === "peek_mouse" && actEnv > 0.05 && !follow && !looking && !asleep) {
       gx = mix(gx, -0.22, actEnv);
@@ -3120,7 +3586,35 @@ export function createCapybaraLive(canvas) {
               }
               goal.lerp(actGoal, actEnv);
             }
-            p.pos.lerp(goal, ease(9));
+            if (loungeTotal > 0.01) {
+              const napArmCrouchX = sSign * 0.52;
+              const napArmCrouchY = 0.56;
+              const napArmCrouchZ = 0.42;
+              const napArmX = side === "R" ? mix(napArmCrouchX, 0.62, napRollW) : mix(napArmCrouchX, -0.14, napRollW);
+              const napArmY = side === "R" ? mix(napArmCrouchY, 1.24, napRollW) : mix(napArmCrouchY, 0.66 + breath * 0.025, napRollW);
+              const napArmZ = side === "R" ? mix(napArmCrouchZ, 0.18, napRollW) : mix(napArmCrouchZ, 0.48, napRollW);
+
+              const knArmX = side === "R" ? mix(0.84, 0.82, knightLeanW) : -0.46;
+              const knArmY = side === "R" ? mix(1.18, 1.46, knightLeanW) : 0.64;
+              const knArmZ = side === "R" ? mix(0.30, 0.14, knightLeanW) : 0.34;
+
+              const pilArmX = side === "L" ? -0.18 : 0.22;
+              const pilArmY = (side === "L" ? 0.48 : 0.46) + breath * 0.012;
+              const pilArmZ = side === "L" ? 0.72 : 0.68;
+
+              const zenArmX = sSign * 0.28;
+              const zenArmY = 0.58 + breath * 0.018;
+              const zenArmZ = 0.54;
+
+              const denom = Math.max(napW + knightW + pillowW + zenSitW, 1e-4);
+              loungeGoal.set(
+                (napArmX * napW + knArmX * knightW + pilArmX * pillowW + zenArmX * zenSitW) / denom,
+                (napArmY * napW + knArmY * knightW + pilArmY * pillowW + zenArmY * zenSitW) / denom,
+                (napArmZ * napW + knArmZ * knightW + pilArmZ * pillowW + zenArmZ * zenSitW) / denom,
+              );
+              goal.lerp(loungeGoal, loungeTotal);
+            }
+            p.pos.lerp(goal, jEase(9));
           } else {
             goal.copy(REST[side]);
             goal.y += breath * 0.014;
@@ -3137,6 +3631,7 @@ export function createCapybaraLive(canvas) {
 
       const armMaxStretch = Math.max(
         mix(1.14, 2.08, Math.max(S.typeAmt, S.mouseAmt)),
+        mix(1.14, Math.max(1.56, mix(1.14, 1.72, pillowW)), loungeTotal),
         mix(1.14, 1.46, S.cheer),
         mix(1.14, 1.26, stretchEnv),
         mix(1.14, 1.42, ep.amt),
@@ -3159,6 +3654,135 @@ export function createCapybaraLive(canvas) {
       p.spreadHandGrp.visible = gAmt > 0.04;
       if (p.spreadHandGrp.visible) {
         p.spreadHandGrp.scale.set(gAmt, gAmt / sy, gAmt);
+      }
+    }
+
+    // 呼吸呼噜鼻泡 + 头右上方飘浮 Zzz / 梦想泡泡
+    const fxBlocked = grabbed || cheering || shielding || petting || typing || mousing || ep.amt > 0.12;
+    const zenAwakeDip = zenSitW * (zenNodCycle >= 0.70 && zenNodCycle < 0.80 ? 0.25 : 1.0);
+    const zzzGoal = fxBlocked ? 0 : asleep ? 1 : clamp(napRollW + pillowRestW + zenAwakeDip + knightLeanW * 0.82, 0, 1);
+    const snoreGoal = fxBlocked ? 0 : asleep ? 1 : clamp(napRollW + pillowRestW + zenAwakeDip, 0, 1);
+    S.zzzAmt += (zzzGoal - S.zzzAmt) * jEase(zzzGoal ? 4.5 : 16);
+    S.snoreAmt += (snoreGoal - S.snoreAmt) * jEase(snoreGoal ? 4.5 : 16);
+
+    const zzzMoving = Math.abs(zzzGoal - S.zzzAmt) > 0.015 || Math.abs(snoreGoal - S.snoreAmt) > 0.015;
+    const zenJolting = zenSitW > 0.5 && zenNodCycle >= 0.68 && zenNodCycle <= 0.88;
+    S.loungeAnimating = loungeAnyRamp || loungeAnyDelta || !!actKind || zzzMoving || zenJolting;
+
+    snoreBubbleMesh.visible = S.snoreAmt > 0.02;
+    if (snoreBubbleMesh.visible) {
+      const snorePulse = 0.54 + 0.46 * Math.sin(S.phase - 0.55);
+      const sB = (0.40 + 0.66 * snorePulse) * S.snoreAmt;
+      snoreBubbleMesh.scale.set(sB * 1.08, sB * 0.96, sB * 1.08);
+      snoreBubbleMat.uniforms.uOpacity.value = clamp(S.snoreAmt * (0.72 + 0.24 * snorePulse), 0, 0.94);
+    }
+
+    sleepFxGroup.visible = S.zzzAmt > 0.02;
+    if (sleepFxGroup.visible) {
+      head.getWorldPosition(zzzAnchor);
+      const ax = clamp(zzzAnchor.x + mix(0.46, -0.12, knightLeanW), -1.50, 1.48);
+      const ay = clamp(zzzAnchor.y + mix(0.42, 0.64, knightLeanW), 0.75, 2.34);
+      const az = clamp(zzzAnchor.z + 0.30, -0.20, 0.90);
+      const driftX = mix(0.62, -0.16, knightLeanW);
+      for (let i = 0; i < zzzSprites.length; i++) {
+        const sp = zzzSprites[i];
+        const zp = ((t * 0.00038 + i / zzzSprites.length) % 1 + 1) % 1;
+        const zAlpha = smooth(0.0, 0.18, zp) * (1 - smooth(0.68, 1.0, zp)) * S.zzzAmt;
+        const zScale = mix(0.19, 0.42, smooth(0.0, 0.58, zp)) * (1 - 0.16 * smooth(0.76, 1.0, zp));
+        sp.position.set(
+          ax + mix(0.10, -0.06, knightLeanW) + zp * driftX + Math.sin(zp * Math.PI * 2 + i * 1.7) * 0.08,
+          ay + zp * 0.78,
+          az + zp * 0.14,
+        );
+        sp.scale.setScalar(zScale);
+        sp.material.rotation = Math.sin(zp * Math.PI * 2 + i * 1.4) * 0.16 - 0.06;
+        sp.material.opacity = zAlpha;
+        sp.visible = zAlpha > 0.01;
+      }
+      for (let i = 0; i < dreamBubbles.length; i++) {
+        const sp = dreamBubbles[i];
+        const bp = ((t * 0.00046 + i * 0.5 + 0.22) % 1 + 1) % 1;
+        const bAlpha = smooth(0.0, 0.16, bp) * (1 - smooth(0.66, 1.0, bp)) * S.zzzAmt * 0.88;
+        const bScale = mix(0.12, 0.25, bp);
+        sp.position.set(
+          ax + (i === 0 ? 0.02 : 0.24 * (1 - knightLeanW)) + bp * (driftX * 0.72) + Math.cos(bp * Math.PI * 2 + i) * 0.06,
+          ay - 0.08 + bp * 0.72,
+          az + 0.12 + bp * 0.12,
+        );
+        sp.scale.setScalar(bScale);
+        sp.material.opacity = bAlpha;
+        sp.visible = bAlpha > 0.01;
+      }
+    }
+
+    // 躺卧/靠边/立键盘等休眠形态动态更新交互命中区，避免透明穿透框错位
+    if (loungeTotal > 0.05 && show && ep.amt < 0.1) {
+      if (t - lastHitAt > 220) {
+        const qH = `${Math.round(pet.position.x * 40)},${Math.round(pet.position.y * 40)},${Math.round(pet.rotation.z * 40)},${Math.round(kStandAmt * 40)}`;
+        if (qH !== lastHitKey) {
+          lastHitKey = qH;
+          lastHitAt = t;
+          hitCustomActive = true;
+          const pts = [
+            head.localToWorld(hitProjPt.set(0, 0, 0)).clone(),
+            head.localToWorld(hitProjPt.set(-0.68, 0.25, 0)).clone(),
+            head.localToWorld(hitProjPt.set(0.68, 0.48, 0)).clone(),
+            torso.localToWorld(hitProjPt.set(0, 0, 0)).clone(),
+            torso.localToWorld(hitProjPt.set(-0.52, -0.58, 0)).clone(),
+            torso.localToWorld(hitProjPt.set(0.52, -0.58, 0)).clone(),
+          ];
+          let minPx = 560;
+          let maxPx = 0;
+          let minPy = 520;
+          let maxPy = 0;
+          for (const wp of pts) {
+            wp.project(camera);
+            const sx = (wp.x + 1) * 280;
+            const sy = (1 - wp.y) * 260;
+            if (sx < minPx) minPx = sx;
+            if (sx > maxPx) maxPx = sx;
+            if (sy < minPy) minPy = sy;
+            if (sy > maxPy) maxPy = sy;
+          }
+          const hCx = Math.round(clamp((minPx + maxPx) * 0.5, 40, 520));
+          const hCy = Math.round(clamp((minPy + maxPy) * 0.5, 40, 480));
+          const hRx = Math.round(clamp((maxPx - minPx) * 0.5 + 48, 95, 250));
+          const hRy = Math.round(clamp((maxPy - minPy) * 0.5 + 44, 95, 230));
+          const rects = [[38, 362, 536, 502]];
+          if (kStandAmt > 0.25) {
+            let kMinX = 560;
+            let kMaxX = 0;
+            let kMinY = 520;
+            let kMaxY = 0;
+            board.updateMatrixWorld(true);
+            for (const kc of KB_CORNERS) {
+              hitProjPt.copy(kc).applyMatrix4(board.matrixWorld).project(camera);
+              const kx = (hitProjPt.x + 1) * 280;
+              const ky = (1 - hitProjPt.y) * 260;
+              if (kx < kMinX) kMinX = kx;
+              if (kx > kMaxX) kMaxX = kx;
+              if (ky < kMinY) kMinY = ky;
+              if (ky > kMaxY) kMaxY = ky;
+            }
+            rects.push([
+              Math.round(clamp(kMinX - 10, 0, 560)),
+              Math.round(clamp(kMinY - 10, 0, 520)),
+              Math.round(clamp(kMaxX + 10, 0, 560)),
+              Math.round(clamp(kMaxY + 10, 0, 520)),
+            ]);
+          }
+          if (api) {
+            api.hit = { ellipses: [[hCx, hCy, hRx, hRy]], rects };
+            api.hitVersion++;
+          }
+        }
+      }
+    } else if (hitCustomActive) {
+      hitCustomActive = false;
+      lastHitKey = "";
+      if (api) {
+        api.hit = DEFAULT_HIT;
+        api.hitVersion++;
       }
     }
 
@@ -3185,13 +3809,11 @@ export function createCapybaraLive(canvas) {
   }
 
   resize();
-  return {
+  api = {
     id: "capybara",
     tier: initialTier,
-    hit: {
-      ellipses: [[278, 200, 140, 212]],
-      rects: [[38, 362, 536, 502]],
-    },
+    hit: DEFAULT_HIT,
+    hitVersion: 0,
     dispose,
     resize,
     frame,
@@ -3202,6 +3824,7 @@ export function createCapybaraLive(canvas) {
     poke,
     headPoint,
     pawPoint,
+    isAnimating: () => S.loungeAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";
@@ -3219,4 +3842,5 @@ export function createCapybaraLive(canvas) {
       textures: renderer.info.memory.textures,
     }),
   };
+  return api;
 }

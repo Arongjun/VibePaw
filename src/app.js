@@ -3074,6 +3074,7 @@ function isFrameActive(now) {
     S.stars.length > 0 ||
     S.puffs.length > 0 ||
     (live?.moodState?.()?.strike ?? 0) > 0.08 ||
+    !!live?.isAnimating?.() ||
     now < (S.petUntil || 0) ||
     S.passwordShield ||
     now < (S.mcpWaveUntil || 0) ||
