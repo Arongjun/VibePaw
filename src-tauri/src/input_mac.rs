@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bridge::BridgeState;
@@ -72,6 +73,7 @@ enum MacTapEvent {
     Key {
         kind: &'static str,
         code: u16,
+        captured: Instant,
     },
     MouseBtn {
         kind: &'static str,
@@ -228,6 +230,7 @@ fn try_start_tap() {
                         }
                     }
                     CGEventType::KeyDown | CGEventType::KeyUp => {
+                        let captured = Instant::now();
                         let code = event
                             .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
                             as u16;
@@ -242,7 +245,7 @@ fn try_start_tap() {
                             && !cb_bridge.is_shield_active()
                             && !is_secure_input()
                         {
-                            let _ = tx.try_send(MacTapEvent::Key { kind, code });
+                            let _ = tx.try_send(MacTapEvent::Key { kind, code, captured });
                         }
                     }
                     CGEventType::LeftMouseDown => {
@@ -391,11 +394,11 @@ pub fn spawn(app: AppHandle) {
                 eprintln!("[vibepaw] 全局输入已收到第一条事件");
             }
             match ev {
-                MacTapEvent::Key { kind, code } => {
+                MacTapEvent::Key { kind, code, captured } => {
                     if !SAW_KEY_EVENT.swap(true, Ordering::Relaxed) {
                         let ev_ready = InputEvent::key("ready", "");
                         let _ = worker_app.emit("pet-input", &ev_ready);
-                        worker_bridge.broadcast_input(&ev_ready);
+                        worker_bridge.broadcast_input(&ev_ready, None);
                     }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
@@ -406,7 +409,7 @@ pub fn spawn(app: AppHandle) {
                     if let Some(label) = mac_label(code) {
                         let ev_key = InputEvent::key(kind, label);
                         let _ = worker_app.emit("pet-input", &ev_key);
-                        worker_bridge.broadcast_input(&ev_key);
+                        worker_bridge.broadcast_input(&ev_key, Some((u32::from(code), captured)));
                     }
                 }
                 MacTapEvent::MouseBtn {
@@ -426,7 +429,7 @@ pub fn spawn(app: AppHandle) {
                     }
                     let ev_mouse = InputEvent::mouse(kind, button);
                     let _ = worker_app.emit("pet-input", &ev_mouse);
-                    worker_bridge.broadcast_input(&ev_mouse);
+                    worker_bridge.broadcast_input(&ev_mouse, None);
                 }
                 MacTapEvent::MouseMove { x, y } => {
                     crate::hit::update(&worker_app, x, y);

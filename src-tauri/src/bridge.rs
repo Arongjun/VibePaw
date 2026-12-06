@@ -8,14 +8,14 @@
 //! - `POST /api/mcp`：供 `vibepaw --mcp` 或外部脚本直接驱动桌宠气泡、动作、AI 进度与换肤
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 pub const DEFAULT_PORT: u16 = 27520;
@@ -119,6 +119,8 @@ pub struct BridgeSnapshot {
     pub shield: bool,
     system_shield: bool,
     manual_shield: bool,
+    public_keys_down: HashSet<u32>,
+    names_visible_since: Option<Instant>,
     pub theme: Option<Value>,
     pub custom_pet: Option<Value>,
     pub ai_statuses: Vec<Value>,
@@ -153,6 +155,8 @@ impl BridgeState {
                 shield: false,
                 system_shield: false,
                 manual_shield: false,
+                public_keys_down: HashSet::new(),
+                names_visible_since: None,
                 theme: None,
                 custom_pet: None,
                 ai_statuses: Vec::new(),
@@ -191,6 +195,8 @@ impl BridgeState {
         let active = snap.manual_shield || snap.system_shield;
         if snap.shield != active {
             snap.shield = active;
+            snap.public_keys_down.clear();
+            snap.names_visible_since = Some(Instant::now());
             self.shield_active.store(active, Ordering::Release);
             if let Some(app) = app {
                 let _ = app.emit("pet-privacy-shield", json!({ "active": active }));
@@ -199,14 +205,29 @@ impl BridgeState {
         }
     }
 
-    pub fn broadcast_input(&self, ev: &crate::keys::InputEvent) {
-        let Ok(snap) = self.snapshot.lock() else {
+    pub fn broadcast_input(&self, ev: &crate::keys::InputEvent, key: Option<(u32, Instant)>) {
+        let Ok(mut snap) = self.snapshot.lock() else {
             return;
         };
         if !ev.label.is_empty() && snap.shield {
             return;
         }
-        let payload = if !ev.label.is_empty() && snap.privacy {
+        // Release a named physical key only if its press was public in this visibility period.
+        let public = key.is_some_and(|(code, captured)| {
+            if snap.privacy || snap.names_visible_since.is_some_and(|start| captured < start) {
+                snap.public_keys_down.remove(&code);
+                return false;
+            }
+            match ev.kind {
+                "keydown" => {
+                    snap.public_keys_down.insert(code);
+                    true
+                }
+                "keyup" => snap.public_keys_down.remove(&code),
+                _ => false,
+            }
+        });
+        let payload = if !ev.label.is_empty() && !public {
             json!({ "kind": ev.kind, "label": "" })
         } else if let Ok(payload) = serde_json::to_value(ev) {
             payload
@@ -224,7 +245,11 @@ impl BridgeState {
         let Ok(mut snap) = self.snapshot.lock() else {
             return;
         };
-        snap.privacy = enabled;
+        if snap.privacy != enabled {
+            snap.privacy = enabled;
+            snap.public_keys_down.clear();
+            snap.names_visible_since = Some(Instant::now());
+        }
         if let Some(app) = app {
             let _ = app.emit(
                 "pet-mcp",
@@ -885,6 +910,7 @@ fn handle_connection(app: Option<&AppHandle>, state: &BridgeState, mut stream: T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::InputEvent;
 
     #[test]
     fn mcp_tools_update_snapshot_and_validate() {
@@ -954,7 +980,7 @@ mod tests {
         state.set_privacy(None, true);
         rx.recv().unwrap();
         for kind in ["keydown", "keyup"] {
-            state.broadcast_input(&crate::keys::InputEvent::key(kind, "space"));
+            state.broadcast_input(&InputEvent::key(kind, "space"), Some((32, Instant::now())));
             let event: Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
             assert_eq!(event["payload"], json!({ "kind": kind, "label": "" }));
         }
@@ -972,6 +998,33 @@ mod tests {
         assert!(state.is_shield_active());
         state.set_system_shield(None, false);
         assert!(!state.is_shield_active());
+    }
+
+    #[test]
+    fn privacy_release_only_names_keys_pressed_publicly() {
+        let state = BridgeState::new();
+        let (_, rx) = state.subscribe().unwrap();
+        let edge = |kind, code, captured, expected| {
+            let event = InputEvent::key(kind, "shift");
+            state.broadcast_input(&event, Some((code, captured)));
+            let msg: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(msg["payload"], json!({"kind": kind, "label": expected}));
+        };
+        state.set_privacy(None, true);
+        rx.try_recv().unwrap();
+        edge("keydown", 160, Instant::now(), "");
+        // A worker may process a private press after the user has turned privacy off.
+        let queued = Instant::now() - Duration::from_millis(1);
+        state.set_privacy(None, false);
+        rx.try_recv().unwrap();
+        edge("keydown", 161, queued, "");
+        edge("keyup", 161, Instant::now(), "");
+        // A public right Shift cannot authorize the release of a private left Shift.
+        edge("keydown", 161, Instant::now(), "shift");
+        edge("keyup", 160, Instant::now(), "");
+        edge("keyup", 161, Instant::now(), "shift");
+        edge("keydown", 160, Instant::now(), "shift");
+        edge("keyup", 160, Instant::now(), "shift");
     }
 
     #[test]
@@ -1092,7 +1145,7 @@ mod tests {
             if line.starts_with("data: ") { break; }
         }
         assert!(line.contains("\"snapshot\"") && !line.contains(key));
-        state.broadcast_input(&crate::keys::InputEvent::key("keydown", "fixture-key"));
+        state.broadcast_input(&InputEvent::key("keydown", "fixture-key"), Some((1, Instant::now())));
         line.clear();
         reader.read_line(&mut line).unwrap(); // SSE packet separator
         line.clear();
@@ -1109,7 +1162,7 @@ mod tests {
         let (slow, queue) = sync_channel(1);
         state.sse_clients.lock().unwrap().push(slow);
         let (_, healthy) = state.subscribe().unwrap();
-        state.broadcast_input(&crate::keys::InputEvent::key("keydown", "space"));
+        state.broadcast_input(&InputEvent::key("keydown", "space"), Some((32, Instant::now())));
         state.set_system_shield(None, true);
         assert!(queue.recv().unwrap().contains("keydown"));
         assert!(matches!(queue.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
@@ -1117,7 +1170,7 @@ mod tests {
         assert!(healthy.recv().unwrap().contains(r#""active":true"#));
         let (snapshot, resumed) = state.subscribe().unwrap();
         assert_eq!(snapshot["shield"], true);
-        state.broadcast_input(&crate::keys::InputEvent::key("keyup", "space"));
+        state.broadcast_input(&InputEvent::key("keyup", "space"), Some((32, Instant::now())));
         assert!(resumed.try_recv().is_err());
         state.set_system_shield(None, false);
         assert!(resumed.recv().unwrap().contains(r#""active":false"#));
@@ -1134,12 +1187,12 @@ mod tests {
         assert!(msg1.contains("\"shield\""));
 
         // 密码框输入保护激活时，按键不得通过 SSE 广播出去
-        st.broadcast_input(&crate::keys::InputEvent::key("keydown", "a"));
+        st.broadcast_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())));
         assert!(rx.try_recv().is_err());
 
         st.set_system_shield(None, false);
         let _ = rx.recv().unwrap();
-        st.broadcast_input(&crate::keys::InputEvent::key("keydown", "a"));
+        st.broadcast_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())));
         let msg2 = rx.recv().unwrap();
         assert!(msg2.contains("\"label\":\"a\""));
     }

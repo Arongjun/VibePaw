@@ -191,8 +191,11 @@ fn app_support_candidates(home: &Path) -> Vec<PathBuf> {
     }
     #[cfg(target_os = "windows")]
     {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            dirs.push(PathBuf::from(appdata));
+        // A redirected roaming folder belongs to the signed-in Windows profile.
+        if std::env::var_os("USERPROFILE").as_deref().map(Path::new) == Some(home) {
+            if let Some(appdata) = std::env::var_os("APPDATA") {
+                dirs.push(PathBuf::from(appdata));
+            }
         }
         dirs.push(home.join("AppData").join("Roaming"));
     }
@@ -3200,6 +3203,23 @@ pub fn set_quota_widget_options(
 mod tests {
     use super::*;
 
+    fn fixture_app_support(home: &Path) -> PathBuf {
+        if cfg!(windows) {
+            home.join("AppData/Roaming")
+        } else {
+            home.join("Library/Application Support")
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn alternate_profile_only_searches_its_own_app_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = app_support_candidates(dir.path());
+        assert_eq!(roots[0], fixture_app_support(dir.path()));
+        assert!(roots.iter().all(|root| root.starts_with(dir.path())));
+    }
+
     #[test]
     fn unreadable_store_is_preserved_for_recovery() {
         let dir = tempfile::tempdir().unwrap();
@@ -3476,9 +3496,10 @@ mod tests {
     #[test]
     fn puts_uncommon_tools_in_discovered_extras_and_parses_workbuddy_credits() {
         let now = now_ms();
-        let tmp = std::env::temp_dir().join(format!("vibepaw_wb_extras_{now}"));
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
         let wb_dir = tmp.join(".wb-switch");
-        let trae_dir = tmp.join("Library/Application Support/Trae CN/User/globalStorage");
+        let trae_dir = fixture_app_support(tmp).join("Trae CN/User/globalStorage");
         std::fs::create_dir_all(&wb_dir).unwrap();
         std::fs::create_dir_all(&trae_dir).unwrap();
         std::fs::write(
@@ -3502,11 +3523,11 @@ mod tests {
                 {"id": "trae-cn", "provider": "trae", "name": "Trae CN", "source": "local-obs"}
             ]
         });
-        let cfg = store_path(&tmp);
+        let cfg = store_path(tmp);
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(&cfg, v2_store.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
+        let dash = build_dashboard_in(tmp, now - 3600_000, now).unwrap();
         assert!(dash.items.is_empty());
         assert!(dash.discovered_extras.iter().any(|e| e.id == "trae-cn"));
         let wb = dash
@@ -3520,11 +3541,10 @@ mod tests {
         assert_eq!(wb.source, "local-live");
 
         // 一旦用户手动点选加入 workbuddy::wb-1，后续刷新自动实时更新其积分余额
-        let mut st = load_or_init_store(&tmp, now).unwrap();
+        let mut st = load_or_init_store(tmp, now).unwrap();
         st.items.push(wb);
-        write_store(&tmp, &st).unwrap();
-        let dash2 = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
+        write_store(tmp, &st).unwrap();
+        let dash2 = build_dashboard_in(tmp, now - 3600_000, now).unwrap();
         assert!(dash2.items.iter().any(|i| i.id == "workbuddy::wb-1"));
         assert!(dash2
             .discovered_extras
@@ -3535,8 +3555,9 @@ mod tests {
     #[test]
     fn detects_antigravity_without_fabricating_pct_and_migrates_v1_dummies() {
         let now = now_ms();
-        let tmp = std::env::temp_dir().join(format!("vibepaw_ag_mig_{now}"));
-        let ag_app = tmp.join("Library/Application Support/Antigravity");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
+        let ag_app = fixture_app_support(tmp).join("Antigravity");
         let ag_dir = tmp.join(".gemini/antigravity");
         std::fs::create_dir_all(&ag_app).unwrap();
         std::fs::create_dir_all(&ag_dir).unwrap();
@@ -3559,13 +3580,11 @@ mod tests {
                 {"id": "cursor", "name": "Cursor", "remaining_pct": 64.0, "source": "manual", "note": "按月额度，点击右侧编辑可填账单日剩余天数"}
             ]
         });
-        let cfg = store_path(&tmp);
+        let cfg = store_path(tmp);
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(&cfg, v1_store.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
-
+        let dash = build_dashboard_in(tmp, now - 3600_000, now).unwrap();
         assert!(dash.items.iter().all(|i| i.id != "cursor"));
         let ag = dash.items.iter().find(|i| i.id == "antigravity").unwrap();
         assert_eq!(ag.account_label, "alice@gmail.com");
@@ -3577,7 +3596,8 @@ mod tests {
     #[test]
     fn parses_magpie_quotas_codex_reset_cards_devin_workbuddy_trae_and_filters_extras() {
         let now = 1_795_858_000_000u64;
-        let tmp = std::env::temp_dir().join(format!("vibepaw_magpie_{now}"));
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path();
         let magpie_dir = tmp.join(".config/magpie");
         let codex_dir = tmp.join(".codex");
         std::fs::create_dir_all(&magpie_dir).unwrap();
@@ -3685,9 +3705,7 @@ mod tests {
         });
         std::fs::write(magpie_dir.join("quotas.json"), quotas.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
-
+        let dash = build_dashboard_in(tmp, now - 3600_000, now).unwrap();
         let codex = dash.items.iter().find(|i| i.id == "codex::main@outlook.com").unwrap();
         assert!(codex.is_active);
         assert!((codex.remaining_pct - 26.0).abs() < 0.1);

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 param(
-    [ValidateSet("Native", "Driver")] [string]$Action,
+    [ValidateSet("Native", "Driver", "ReleaseAfterCrash")] [string]$Action,
     [ValidatePattern("^VPTest-[a-f0-9]{16}$")] [string]$Tag
 )
 $ErrorActionPreference = "Stop"
@@ -20,10 +20,12 @@ if ($Action -eq "Native") {
     $plain.TabIndex = 0
     $secret.TabIndex = 1
     $form.Controls.AddRange(@($plain, $secret))
+    $script:plainUps = 0
     $update = {
         $fieldName = if ($secret.Focused) { "secret" } else { "plain" }
-        $form.Text = "$Tag/$fieldName/$($plain.TextLength)/$($secret.TextLength)"
+        $form.Text = "$Tag/$fieldName/$($plain.TextLength)/$($secret.TextLength)/$script:plainUps"
     }
+    $plain.Add_KeyUp({ if ($_.KeyCode -eq [Windows.Forms.Keys]::D7) { $script:plainUps++; & $update } })
     foreach ($box in @($plain, $secret)) {
         $box.Add_GotFocus($update)
         $box.Add_TextChanged($update)
@@ -46,6 +48,7 @@ public static class FixtureWindow {
     [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void ActivateVisibleCaption(IntPtr window) {
         Rect r;
         Point previous;
@@ -65,6 +68,10 @@ public static class FixtureWindow {
     public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int size);
 }
 "@
+if ($Action -eq "ReleaseAfterCrash") {
+    [FixtureWindow]::keybd_event(0x37, 0, 2, [UIntPtr]::Zero)
+    exit
+}
 function Invoke-FixtureAction([string]$Action, [string]$Field) {
     $text = New-Object Text.StringBuilder 256
     [void][FixtureWindow]::GetWindowText([FixtureWindow]::GetForegroundWindow(), $text, 256)
@@ -78,15 +85,24 @@ function Invoke-FixtureAction([string]$Action, [string]$Field) {
     }
     $text = New-Object Text.StringBuilder 256
     [void][FixtureWindow]::GetWindowText([FixtureWindow]::GetForegroundWindow(), $text, 256)
-    if (($text.ToString() -replace '\p{Cf}', '') -notmatch "^$Tag/(plain|secret)/(\d+)/(\d+)\b") {
+    if (($text.ToString() -replace '\p{Cf}', '') -notmatch "^$Tag/((?:plain|secret)/\d+/\d+(?:/\d+)*)\b") {
         if ($Action -in @("Title", "Activate")) { return "waiting" }
         throw "Test fixture lost foreground focus"
     }
-    $role = $Matches[1]
+    $status = $Matches[1]
+    $role = $status.Split('/')[0]
     if ($Action -in @("Title", "Activate")) {
-        Write-Output "$role/$($Matches[2])/$($Matches[3])"
+        Write-Output $status
     } elseif ($role -ne $Field) {
         throw "Unexpected test field"
+    } elseif ($Action -eq "Hold") {
+        if ($script:holding) { throw "Test key already held" }
+        $script:holding = $true
+        [FixtureWindow]::keybd_event(0x37, 0, 0, [UIntPtr]::Zero)
+    } elseif ($Action -eq "Release") {
+        if (-not $script:holding) { throw "Test key was not held" }
+        [FixtureWindow]::keybd_event(0x37, 0, 2, [UIntPtr]::Zero)
+        $script:holding = $false
     } elseif ($Action -eq "Tab" -or $Action -eq "TabProbe") {
         [Windows.Forms.SendKeys]::SendWait("{TAB}")
         if ($Action -eq "TabProbe") {
@@ -107,14 +123,19 @@ function Invoke-FixtureAction([string]$Action, [string]$Field) {
     }
 }
 
-while ($null -ne ($line = [Console]::ReadLine())) {
-    try {
-        if ($line -notmatch '^(Activate|Title|Tab|TabProbe|Probe) (plain|secret)$') {
-            throw "Invalid fixture command"
+$script:holding = $false
+try {
+    while ($null -ne ($line = [Console]::ReadLine())) {
+        try {
+            if ($line -notmatch '^(Activate|Title|Tab|TabProbe|Probe|Hold|Release) (plain|secret)$') {
+                throw "Invalid fixture command"
+            }
+            $result = Invoke-FixtureAction $Matches[1] $Matches[2]
+            [Console]::WriteLine("OK $result")
+        } catch {
+            [Console]::WriteLine("FAIL $($_.Exception.Message)")
         }
-        $result = Invoke-FixtureAction $Matches[1] $Matches[2]
-        [Console]::WriteLine("OK $result")
-    } catch {
-        [Console]::WriteLine("FAIL $($_.Exception.Message)")
     }
+} finally {
+    if ($script:holding) { [FixtureWindow]::keybd_event(0x37, 0, 2, [UIntPtr]::Zero) }
 }
