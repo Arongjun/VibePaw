@@ -1967,7 +1967,7 @@ export function createDimoLive(canvas) {
   const limbCurve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
   const tip = V(0, 0, 0);
   const limbMid = V(0, 0, 0);
-  function drawLimb(paw, shoulder, straight = 0) {
+  function drawLimb(paw, shoulder, straight, coverEyes) {
     const s = paw.side === "L" ? -1 : 1;
     const qpx = Math.round(paw.pos.x * 1e3);
     const qpy = Math.round(paw.pos.y * 1e3);
@@ -1980,7 +1980,7 @@ export function createDimoLive(canvas) {
     const poseDirty =
       qpx !== paw.lx || qpy !== paw.ly || qpz !== paw.lz ||
       qsx !== paw.lsx || qsy !== paw.lsy || qsz !== paw.lsz ||
-      qst !== paw.lst || qlt !== paw.llt;
+      qst !== paw.lst || qlt !== paw.llt || coverEyes !== paw.coverEyes;
     tip.copy(paw.pos);
     tip.y += 0.05 * FOOT;
     tip.z -= 0.1 * FOOT;
@@ -1991,7 +1991,8 @@ export function createDimoLive(canvas) {
     const far = Math.hypot(dx, dz);
     const out = smooth(0.6, 1.0, far);
     const lifted = smooth(0.25, 0.7, paw.pos.y);
-    const nearChest = 1 - smooth(0.42, 0.76, Math.abs(paw.pos.x));
+    // 遮眼时头会偏转，两边的肘部都要绕过下巴，直到爪子放低。
+    const nearChest = coverEyes ? 1 : 1 - smooth(0.42, 0.76, Math.abs(paw.pos.x));
     const highLift = smooth(0.52, 0.9, paw.pos.y) * nearChest;
 
     // 深度层级按手部动作精细区分；先算目标值，静止且已收敛时跳过后续所有管子重算
@@ -2012,7 +2013,7 @@ export function createDimoLive(canvas) {
     if (!poseDirty) return;
     paw.lx = qpx; paw.ly = qpy; paw.lz = qpz;
     paw.lsx = qsx; paw.lsy = qsy; paw.lsz = qsz;
-    paw.lst = qst; paw.llt = qlt;
+    paw.lst = qst; paw.llt = qlt; paw.coverEyes = coverEyes;
 
     paw.foot.position.copy(paw.pos);
     footScale(paw.foot, straight);
@@ -2250,7 +2251,7 @@ export function createDimoLive(canvas) {
     lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0,
     ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
-    gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
+    gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0, pawShield: 0,
   };
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
@@ -2530,6 +2531,7 @@ export function createDimoLive(canvas) {
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+    const shieldHold = shielding || S.shield > 0.12;
 
     // 烦躁 / 小生气 / 罢工状态演化与消气
     while (S.keyBurst.length && t - S.keyBurst[0] > 1600) S.keyBurst.shift();
@@ -2630,7 +2632,8 @@ export function createDimoLive(canvas) {
     // 身体：呼吸、往爪子去的方向倾斜
     S.phase += dt * (asleep ? 0.9 : 1.7);
     const breath = Math.sin(S.phase);
-    S.lean += ((mousing ? 1 : 0) - S.lean) * ease(6);
+    const reachForMouse = mousing && !shieldHold;
+    S.lean += ((reachForMouse ? 1 : 0) - S.lean) * ease(6);
     let farZ = 0;
     if (show) {
       for (const side of ["L", "R"]) {
@@ -2639,7 +2642,7 @@ export function createDimoLive(canvas) {
       }
     }
     if (farZ) S.fwdGoal = clamp(0.14 + (farZ - 0.95) * 0.3, 0.14, 0.42);
-    S.fwd += ((asleep ? 0 : S.strikeAmt > 0.2 ? -0.08 * S.strikeAmt : mousing ? 0.2 : show && (hover || held.size) ? S.fwdGoal : 0) - S.fwd) * ease(7);
+    S.fwd += ((asleep ? 0 : S.strikeAmt > 0.2 ? -0.08 * S.strikeAmt : reachForMouse ? 0.2 : show && (hover || held.size) ? S.fwdGoal : 0) - S.fwd) * ease(7);
     const reach = show
       ? (paws.L.pos.z > 0.9 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.9 ? paws.R.pos.x - REST.R.x : 0)
       : 0;
@@ -3081,8 +3084,11 @@ export function createDimoLive(canvas) {
   
     // 爪子
     const home = atHome();
-    if (S.shield > 0.01 || ep.amt > 0.01) cat.updateMatrixWorld(true);
-    const shieldHold = shielding || S.shield > 0.12;
+    // 走动时护盾立即生效，等迪莫坐下才从头播放抬爪弧线。
+    const raisePaws = shielding && kE < 0.35;
+    S.pawShield += ((raisePaws ? 1 : 0) - S.pawShield) * ease(raisePaws ? 14 : 9);
+    const coverEyes = S.pawShield > 0.03 && !grabbed;
+    if (coverEyes || ep.amt > 0.01) cat.updateMatrixWorld(true);
     for (const side of ["L", "R"]) {
       const p = paws[side];
       const since = t - p.tapAt;
@@ -3108,7 +3114,7 @@ export function createDimoLive(canvas) {
           p.pos.z += (p.to.z - p.pos.z) * ease(30);
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
         } else if (!show || shieldHold || since > STRIKE + 110 || S.strikeAmt >= 0.35 || dbgMood === "strike") {
-          if (show && !shieldHold && side === "L" && mousing && home && !shielding) {
+          if (side === "L" && reachForMouse && home) {
             goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown || t < S.mousePokeUntil ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
@@ -3126,14 +3132,13 @@ export function createDimoLive(canvas) {
             famPos(famV, "PAW", side, wl, ws).add(gaitOffset(side === "L" ? 0.25 : 0.75, gaitV));
             famV.y += tuck * 0.3;
             standPaw.lerpVectors(REST[side], famV, kE);
-            if (S.shield > 0.03 && kE < 0.35 && !grabbed) {
-              // 按头部实时姿态在双眼正前方计算捂眼坐标，并留出爪体厚度安全余量，任何转头/呼吸都不穿模
+            if (coverEyes) {
               const s = side === "L" ? -1 : 1;
               goal.set(s * 0.36, 0.14 + Math.sin(t / 320 + s) * 0.014, HEAD_R[2] + 0.36);
               head.localToWorld(goal);
               cat.worldToLocal(goal);
-              standPaw.lerp(goal, S.shield);
-              standPaw.z += Math.sin(S.shield * Math.PI) * 0.22;
+              standPaw.lerp(goal, S.pawShield);
+              standPaw.z += Math.sin(S.pawShield * Math.PI) * 0.28;
             } else if (side === "L" && S.lickAmt > 0.002) {
               // 舔爪：左前爪平滑抬到嘴边前方，柔和轻点节奏，起落丝滑无跳变
               goal.set(-0.22, 0.96 + Math.sin(t / 220) * 0.035, 1.04);
@@ -3176,7 +3181,7 @@ export function createDimoLive(canvas) {
       shoulderNow.lerp(famPos(famV, "SHOULDER", side, wl, ws), kE);
       shoulderNow.y += cur.lift + bob;
       legThick = 1 + 0.08 * kE;
-      drawLimb(p, shoulderNow, kE * (1 - 0.75 * swingOf(side === "L" ? 0.25 : 0.75)));
+      drawLimb(p, shoulderNow, kE * (1 - 0.75 * swingOf(side === "L" ? 0.25 : 0.75)), coverEyes);
     }
     // 高抬手（舔爪/抓举/罢工抱胸/输密码捂眼）时平滑降低胸口白毛领深度提拉，确保爪子清晰留在白毛前方
     {
