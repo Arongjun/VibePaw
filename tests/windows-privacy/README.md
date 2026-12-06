@@ -1,6 +1,6 @@
 # Windows 密码护盾桌面实测
 
-在已登录、已解锁的 Windows x64 测试账号中运行。使用当前工作区编出的 VibePaw、WebView2 Runtime、Node.js 22 或更高版本、Microsoft Edge 和独立的 Electron 运行时。Edge 使用临时用户目录，Electron 只加载本地测试页。测试期间让三个临时窗口依次取得焦点。
+在已登录、已解锁的 Windows x64 测试账号中运行。使用当前工作区编出的 VibePaw、WebView2 Runtime、Node.js 22 或更高版本、Microsoft Edge 和独立的 Electron 运行时。Edge 使用访客模式和临时用户目录，避免个人配置在启动时另开窗口抢走焦点。Electron 只加载本地测试页。测试期间让三个临时窗口依次取得焦点。
 
 先启动待测的 `vibepaw.exe`。保持普通隐私模式和手动护盾均为关闭状态，然后在测试包所在目录运行以下命令，按实际安装位置替换路径。
 

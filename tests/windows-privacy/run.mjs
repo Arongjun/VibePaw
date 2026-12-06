@@ -157,6 +157,7 @@ async function testApp(kind, tmp, confirmSourceFocus) {
   } else if (kind === "Edge") {
     cmd = edge;
     args = [
+      "--guest",
       "--no-first-run",
       "--no-default-browser-check",
       "--user-data-dir=" + path.join(tmp, "edge"),
@@ -231,9 +232,9 @@ async function testApp(kind, tmp, confirmSourceFocus) {
         false,
         "Independent privacy redaction would invalidate this test",
       );
+      const after = (await action("Title")).split("/");
+      assert.equal(after[0], field, kind + " fixture lost foreground focus after input");
       if (phase) {
-        const after = (await action("Title")).split("/");
-        assert.equal(after[0], "plain", "Electron fixture lost focus");
         const domDown = Number(after[4]) - Number(before[4]);
         const domUp = Number(after[3]) - Number(before[3]);
         const blurs = Number(after[5]) - Number(before[5]);
