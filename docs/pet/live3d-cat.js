@@ -371,6 +371,8 @@ export function createCatLive(canvas) {
   scene.add(cat);
 
   const furMat = flat(FUR);
+  const armFur = flat(FUR);
+  const liftedArmColor = new THREE.Color(0x30302e);
   const furTwoSide = new THREE.MeshBasicMaterial({ color: FUR, side: THREE.DoubleSide });
   const lineMat = rimMat(LINE);
   const sockMat = flat(SOCK);
@@ -562,13 +564,13 @@ export function createCatLive(canvas) {
   const legRadius = (t) => LEG_R * mix(1.6, 0.8, smooth(0, 0.8, t));
   let rimW = 0.03;
   const rimRadius = (t) => {
-    const k = smooth(0.3, 0.6, t);
+    const k = mix(smooth(0.3, 0.6, t), smooth(0.04, 0.30, t), S.shield);
     return legRadius(t) * (1 - 0.04 * (1 - k)) + rimW * k;
   };
   const paws = {};
   for (const side of ["L", "R"]) {
     const rim = makeTube(lineMat);
-    const core = makeTube(furMat);
+    const core = makeTube(armFur);
     const root = ball(1, furMat, 1, 1, 1);
     const foot = new THREE.Group();
     const footRim = sock(foot);
@@ -612,7 +614,7 @@ export function createCatLive(canvas) {
       tip.y + drop * (0.5 - 0.35 * slack) + 0.16 * far,
       mix(Math.max(ctrlZ, tip.z + 0.32), ctrlZ, Math.max(out, lifted)),
     );
-    rimW = mix(0.03, 0.013, Math.max(out, lifted));
+    rimW = mix(mix(0.03, 0.013, Math.max(out, lifted)), 0.038, S.shield);
     paw.footRim.position.set(0, (-0.012 - 0.024 * lifted) * FOOT, 0.022 * (1 - lifted) * FOOT);
     shapeTube(paw.core, limbCurve, legRadius);
     shapeTube(paw.rim, limbCurve, rimRadius);
@@ -1121,6 +1123,7 @@ export function createCatLive(canvas) {
     // 爪子
     if (S.shield > 0.01 || ep.amt > 0.01) cat.updateMatrixWorld(true);
     const shieldHold = shielding || S.shield > 0.12;
+    armFur.color.lerpColors(furMat.color, liftedArmColor, S.shield);
     for (const side of ["L", "R"]) {
       const p = paws[side];
       const since = t - p.tapAt;

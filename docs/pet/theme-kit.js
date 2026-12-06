@@ -514,6 +514,35 @@ export function createKeyboardReveal(board, mouse) {
   return { apply, restore };
 }
 
+// 两段前肢共用一枚模板值：遮眼时脸允许描边通过，肘关节的内部交界仍会被裁掉。
+export function createPlushArmOutline(limbOutline, armFill, addStencilPart) {
+  const material = limbOutline.clone();
+  const bodyRef = armFill.stencilRef;
+  const coverRef = 5; // 身体为 1，蝴蝶结及其褶、结心使用 2～4。
+  material.uniforms.uCover = { value: 0 };
+  material.vertexShader = `
+    uniform float uThickness;
+    uniform float uCover;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vec3 restOffset = mat3(modelViewMatrix) * normalize(normal) * uThickness;
+      // 手肘和前臂有不同的非均匀缩放，用视图空间宽度保持脸前的线条连续。
+      vec3 coverOffset = normalize(normalMatrix * normal) * 0.030;
+      mv.xyz += mix(restOffset, coverOffset, uCover);
+      gl_Position = projectionMatrix * mv;
+    }
+  `;
+  function addPart(parent, geometry, hitMeshes) {
+    return addStencilPart(parent, geometry, armFill, material, hitMeshes);
+  }
+  function update(cover) {
+    const weight = THREE.MathUtils.smoothstep(cover, 0.03, 0.35);
+    material.uniforms.uCover.value = weight;
+    material.stencilRef = armFill.stencilRef = weight > 0 ? coverRef : bodyRef;
+  }
+  return { addPart, update };
+}
+
 // 短臂玩偶平时用整条手臂伸向键盘。遮眼时肩膀仍连在身体上，肘移到脸前，圆爪盖住对应的眼睛。
 export function createPlushArmPose({ camera, upper, eye, shoulder, elbow, upperArm, forearm, armLength }) {
   const up = new THREE.Vector3(0, 1, 0);

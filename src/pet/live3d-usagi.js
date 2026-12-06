@@ -19,6 +19,7 @@ import {
   createEdgePeekController,
   createIpVfxController,
   createKeyboardReveal,
+  createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
   smootherstep,
@@ -857,6 +858,7 @@ export function createUsagiLive(canvas) {
   const tailFurMat = createUsagiFurMaterial(USAGI_PAL.TAIL, USAGI_PAL.FUR, USAGI_PAL.TAIL);
   const outMat = createStencilOutlineMaterial(0.026, USAGI_PAL.INK);
   const outLimbMat = createStencilOutlineMaterial(0.023, USAGI_PAL.INK);
+  const armOutline = createPlushArmOutline(outLimbMat, armFurMat, addStencilPart);
 
   const hitHeadMeshes = [];
   const hitBodyMeshes = [];
@@ -1157,9 +1159,9 @@ export function createUsagiLive(canvas) {
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
     pivot.position.copy(SHOULDER[side]);
-    addStencilPart(pivot, armGeo, armFurMat, outLimbMat, hitBodyMeshes);
+    armOutline.addPart(pivot, armGeo, hitBodyMeshes);
     upper.add(pivot);
-    const upperArm = addStencilPart(upper, upperArmGeo, armFurMat, outLimbMat);
+    const upperArm = armOutline.addPart(upper, upperArmGeo);
     const left = side === "L";
     const pose = createPlushArmPose({
       camera, upper, eye: eyeRig[left ? 0 : 1].socket, shoulder: SHOULDER[side],
@@ -1513,6 +1515,7 @@ export function createUsagiLive(canvas) {
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+    armOutline.update(S.shield);
 
     // 乌萨奇专属调皮剧场：YAHA 魔性扭扭舞 / 鬼祟探头雷达耳 / 呆萌垂耳大鼻泡打盹
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;

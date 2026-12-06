@@ -926,6 +926,7 @@ export function createDollLive(canvas) {
       paw.lx1 = qx1; paw.ly1 = qy1; paw.lz1 = qz1;
       paw.lsh = qsh;
       const tipR = mix(0.038, 0.068, shieldAmt);
+      const inkWidth = 0.012 + 0.016 * S.shield;
       shapeTube(paw.core, new THREE.CatmullRomCurve3([armA, armMid, armB]), (t) => mix(0.112, tipR, Math.pow(t, 0.85)));
       const srcPos = paw.core.geometry.attributes.position;
       const srcNor = paw.core.geometry.attributes.normal;
@@ -933,9 +934,9 @@ export function createDollLive(canvas) {
       for (let i = 0; i < srcPos.count; i++) {
         dstPos.setXYZ(
           i,
-          srcPos.getX(i) + srcNor.getX(i) * 0.012,
-          srcPos.getY(i) + srcNor.getY(i) * 0.012,
-          srcPos.getZ(i) + srcNor.getZ(i) * 0.012,
+          srcPos.getX(i) + srcNor.getX(i) * inkWidth,
+          srcPos.getY(i) + srcNor.getY(i) * inkWidth,
+          srcPos.getZ(i) + srcNor.getZ(i) * inkWidth,
         );
       }
       dstPos.needsUpdate = true;
@@ -1656,8 +1657,11 @@ export function createDollLive(canvas) {
     doll.updateMatrixWorld(true);
 
     let anyTyping = false;
+    // 遮眼时在脸部之后画袖线，保留深度检测，交叠处也能看清袖口。
+    armRimMat.stencilWrite = S.shield <= 0.03;
     for (const side of ["L", "R"]) {
       const paw = paws[side];
+      paw.rim.renderOrder = S.shield > 0.03 ? 20 : 2;
       const sSign = side === "L" ? -1 : 1;
       const u = clamp((t - paw.tapAt) / STRIKE, 0, 1);
       const waveU = side === S.waveSide ? clamp((t - S.waveAt) / (aiWaiting ? 860 : 720), 0, 1) : 1;

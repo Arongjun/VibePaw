@@ -17,6 +17,7 @@ import {
   createEdgePeekController,
   createIpVfxController,
   createKeyboardReveal,
+  createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
   smootherstep,
@@ -895,6 +896,7 @@ export function createRilakkumaLive(canvas) {
 
   const outMat = createStencilOutlineMaterial(0.024, RILAKKUMA_PAL.INK, 1);
   const outLimbMat = createStencilOutlineMaterial(0.021, RILAKKUMA_PAL.INK, 1);
+  const armOutline = createPlushArmOutline(outLimbMat, armFurMat, addStencilPart);
 
   const hitHeadMeshes = [];
   const hitBodyMeshes = [];
@@ -1111,9 +1113,9 @@ export function createRilakkumaLive(canvas) {
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
     pivot.position.copy(SHOULDER[side]);
-    addStencilPart(pivot, armGeo, armFurMat, outLimbMat, hitBodyMeshes, 1, 2);
+    armOutline.addPart(pivot, armGeo, hitBodyMeshes);
     upper.add(pivot);
-    const upperArm = addStencilPart(upper, upperArmGeo, armFurMat, outLimbMat);
+    const upperArm = armOutline.addPart(upper, upperArmGeo);
     const left = side === "L";
     const pose = createPlushArmPose({
       camera, upper, eye: eyeRig[left ? 0 : 1].socket, shoulder: SHOULDER[side],
@@ -1466,6 +1468,7 @@ export function createRilakkumaLive(canvas) {
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+    armOutline.update(S.shield);
 
     // 轻松熊专属慵懒待机剧场：惬意拍圆肚皮 / 趴键盘枕手打盹 / 招牌歪头侧躺摸鱼
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;

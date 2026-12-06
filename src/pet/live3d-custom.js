@@ -301,6 +301,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   let orbitAngle = 0;
 
   const hit = new THREE.Color(DEFAULT_KB.hit);
+  const coverInkAmount = { value: 0 };
 
   function addOutlinedMesh(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1], outScale = 1.06) {
     const grp = new THREE.Group();
@@ -626,6 +627,31 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const armRadius = 0.145;
     const armGeo = new THREE.CapsuleGeometry(armRadius, 1 - 2 * armRadius, 8, 14);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
+    // 把线画在爪子自身的可见表面，浅色袖子贴住同色脸时也能看到边界。
+    const ink = mOutline.color.clone();
+    const luminance = (color) => 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+    const faceLight = luminance(mPrimary.color), inkLight = luminance(ink);
+    if ((Math.max(faceLight, inkLight) + 0.05) / (Math.min(faceLight, inkLight) + 0.05) < 3) {
+      ink.setHex(faceLight > 0.18 ? 0x302a27 : 0xd6d3cb);
+    }
+    const armFill = mPrimary.clone(), handFill = mSecondary.clone();
+    for (const mat of [armFill, handFill]) {
+      mat.onBeforeCompile = (shader) => {
+        shader.uniforms.coverInk = { value: ink };
+        shader.uniforms.coverAmount = coverInkAmount;
+        const varyings = "varying vec3 vArmNormal; varying vec3 vArmView;\n";
+        shader.vertexShader = varyings + shader.vertexShader.replace("#include <project_vertex>", `
+          #include <project_vertex>
+          vArmNormal = normalMatrix * normal;
+          vArmView = -mvPosition.xyz;`);
+        shader.fragmentShader = varyings + "uniform vec3 coverInk; uniform float coverAmount;\n" +
+          shader.fragmentShader.replace("#include <color_fragment>", `
+            #include <color_fragment>
+            float facing = abs(dot(normalize(vArmNormal), normalize(vArmView)));
+            float edge = 1.0 - smoothstep(1.5, 3.5, facing / max(fwidth(facing), 0.0001));
+            diffuseColor.rgb = mix(diffuseColor.rgb, coverInk, coverAmount * edge);`);
+      };
+    }
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       // 在蓝图躯干的前胸取肩点，头和身体独立缩放时手臂仍然接在身上。
@@ -634,8 +660,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         torso.position.y + bodyR[1] * 0.4,
         torso.position.z + bodyR[2] * 0.72,
       );
-      const armGrp = addOutlinedMesh(p.group, armGeo, mPrimary, mOutline, [1, 1, 1], 1.12);
-      const handGrp = addOutlinedMesh(p.group, handGeo, mSecondary, mOutline, [0.21 * bs, 0.13 * bs, 0.25 * bs], 1.1);
+      const armGrp = addOutlinedMesh(p.group, armGeo, armFill, mOutline, [1, 1, 1], 1.12);
+      const handGrp = addOutlinedMesh(p.group, handGeo, handFill, mOutline, [0.21 * bs, 0.13 * bs, 0.25 * bs], 1.1);
       p.armMesh = armGrp;
       p.armRim = null;
       p.handMesh = handGrp;
@@ -1089,6 +1115,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     if (S.shield > 0.01 || ep.amt > 0.01) stageRoot.updateMatrixWorld(true);
     const shieldHold = shielding || S.shield > 0.12;
     const bodyScale = bp.body.bodyScale;
+    coverInkAmount.value = S.shield;
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       const since = t - p.tapAt;

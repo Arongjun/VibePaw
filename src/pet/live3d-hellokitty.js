@@ -19,6 +19,7 @@ import {
   createEdgePeekController,
   createIpVfxController,
   createKeyboardReveal,
+  createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
   smootherstep,
@@ -820,6 +821,7 @@ export function createHelloKittyLive(canvas) {
 
   const outMat = createStencilOutlineMaterial(0.023, KITTY_PAL.INK, 1);
   const outLimbMat = createStencilOutlineMaterial(0.020, KITTY_PAL.INK, 1);
+  const armOutline = createPlushArmOutline(outLimbMat, armFurMat, addStencilPart);
   const bowOutMat = createStencilOutlineMaterial(0.023, KITTY_PAL.INK, 2);
 
   const hitHeadMeshes = [];
@@ -1083,9 +1085,9 @@ export function createHelloKittyLive(canvas) {
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
     pivot.position.copy(SHOULDER[side]);
-    addStencilPart(pivot, armGeo, armFurMat, outLimbMat, hitBodyMeshes, 1, 2);
+    armOutline.addPart(pivot, armGeo, hitBodyMeshes);
     upper.add(pivot);
-    const upperArm = addStencilPart(upper, upperArmGeo, armFurMat, outLimbMat);
+    const upperArm = armOutline.addPart(upper, upperArmGeo);
     const left = side === "L";
     const pose = createPlushArmPose({
       camera, upper, eye: eyeRig[left ? 0 : 1].socket, shoulder: SHOULDER[side],
@@ -1436,6 +1438,7 @@ export function createHelloKittyLive(canvas) {
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
+    armOutline.update(S.shield);
 
     // Hello Kitty 优雅专属待机剧场：托腮甜笑 / 轻理红蝴蝶结 / 优雅趴键盘小憩
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;

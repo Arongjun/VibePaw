@@ -3,8 +3,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Group, PerspectiveCamera, Ray, Vector3 } from "../src/vendor/three.module.js";
-import { createPlushArmPose } from "../src/pet/theme-kit.js";
+import { Group, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
+import { createPlushArmOutline, createPlushArmPose } from "../src/pet/theme-kit.js";
 
 // Model-local right eye socket, shoulder and elbow positions from the three short-arm rigs.
 const rigs = [
@@ -55,3 +55,25 @@ for (const rig of rigs) {
   checkArm(rig, -1);
   checkArm(rig, 1);
 }
+
+test("raised arm segments share a contour stencil independent of the body", () => {
+  const bodyOutline = new ShaderMaterial({ stencilRef: 1 });
+  const armFill = new ShaderMaterial({ stencilRef: 1 });
+  const arm = createPlushArmOutline(bodyOutline, armFill, (_parent, _geometry, fill, outline) => ({ fill, outline }));
+  const upper = arm.addPart(), forearm = arm.addPart();
+  assert.equal(upper.fill, forearm.fill);
+  assert.equal(upper.outline, forearm.outline);
+  assert.notEqual(upper.outline, bodyOutline);
+
+  arm.update(1);
+  assert.notEqual(armFill.stencilRef, bodyOutline.stencilRef);
+  assert.equal(upper.outline.stencilRef, armFill.stencilRef);
+  assert.equal(upper.outline.uniforms.uCover.value, 1);
+  assert.equal(bodyOutline.stencilRef, 1);
+  assert.equal(bodyOutline.uniforms.uCover, undefined);
+
+  arm.update(0);
+  assert.equal(armFill.stencilRef, bodyOutline.stencilRef);
+  assert.equal(upper.outline.stencilRef, bodyOutline.stencilRef);
+  assert.equal(upper.outline.uniforms.uCover.value, 0);
+});

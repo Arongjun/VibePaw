@@ -194,6 +194,10 @@ vec3 shadeVinyl(vec3 baseCol, vec3 shadeCol, vec3 hiCol, vec3 rimCol, float ndl,
   c = mix(c, rimCol, rim * rimAmt);
   return c;
 }
+vec3 coverOutline(vec3 col, float ndv, float amount) {
+  float edge = 1.0 - smoothstep(0.30, 0.58, ndv);
+  return mix(col, vec3(0.53, 0.30, 0.13), amount * edge);
+}
 `;
 
 const CAPY_LIGHT_DIR = () => new THREE.Vector3(0.08, 0.56, 0.82).normalize();
@@ -542,12 +546,13 @@ function createCapyEarMaterial(side) {
   });
 }
 
-function createCapyBodyMaterial() {
+function createCapyBodyMaterial(coverInk) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uLightDir: { value: CAPY_LIGHT_DIR() },
       uRestCrease: { value: 1.0 },
       uTypeAmt: { value: 0.0 },
+      uCoverInk: coverInk,
       uWaistPivot: { value: new THREE.Vector3(0, WAIST_PIVOT_Y, WAIST_PIVOT_Z) },
       uWaistQuat: { value: new THREE.Vector4(0, 0, 0, 1) },
       uPivotBindL: { value: new THREE.Vector3(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z) },
@@ -648,6 +653,7 @@ function createCapyBodyMaterial() {
       uniform vec3 uLightDir;
       uniform float uRestCrease;
       uniform float uTypeAmt;
+      uniform float uCoverInk;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying vec3 vBindPos;
@@ -710,6 +716,7 @@ function createCapyBodyMaterial() {
 
         float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * uTypeAmt;
         col = mix(col, vec3(0.900, 0.620, 0.185), armRimSep * 0.24);
+        col = coverOutline(col, ndv, uCoverInk * smoothstep(0.32, 0.78, vArmW));
 
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -791,10 +798,11 @@ function createCapyLegMaterial() {
   });
 }
 
-function createCapyHandMaterial() {
+function createCapyHandMaterial(coverInk) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uLightDir: { value: CAPY_LIGHT_DIR() },
+      uCoverInk: coverInk,
     },
     vertexShader: `
       attribute float aCrease;
@@ -811,6 +819,7 @@ function createCapyHandMaterial() {
     `,
     fragmentShader: `
       uniform vec3 uLightDir;
+      uniform float uCoverInk;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying float vCrease;
@@ -824,6 +833,7 @@ function createCapyHandMaterial() {
         col = mix(col, vec3(0.900, 0.655, 0.215), clamp(vCrease, 0.0, 1.0) * 0.38);
         float handContour = pow(1.0 - ndv, 2.3) * 0.16;
         col = mix(col, vec3(0.900, 0.625, 0.195), handContour);
+        col = coverOutline(col, ndv, uCoverInk);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
@@ -2127,9 +2137,10 @@ export function createCapybaraLive(canvas) {
   const upper = new THREE.Group();
   pet.add(upper);
 
-  const handMat = createCapyHandMaterial();
+  const coverInk = { value: 0 };
+  const handMat = createCapyHandMaterial(coverInk);
   const headFurMat = createCapyHeadMaterial();
-  const bodyMat = createCapyBodyMaterial();
+  const bodyMat = createCapyBodyMaterial(coverInk);
 
   const hitHeadMeshes = [];
   const hitBodyMeshes = [];
@@ -3478,6 +3489,7 @@ export function createCapybaraLive(canvas) {
     pet.updateMatrixWorld(true);
 
     const cover = smooth(0.01, 0.98, S.shield);
+    coverInk.value = cover;
     if (cover > 0) head.worldToLocal(coverView.copy(camera.position));
     for (const side of ["L", "R"]) {
       const p = pawRig[side];

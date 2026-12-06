@@ -349,6 +349,9 @@ uniform float uSinkEnd;
 #ifdef COLLAR_LIFT
 uniform float uCollarLift;
 #endif
+#ifdef COVER_RIM
+uniform vec2 uCoverRimNdc;
+#endif
 void main() {
   vPos = position;
 #if defined(USE_REST)
@@ -377,6 +380,13 @@ void main() {
   // 同时远小于身体厚度且受头部模板（stencil != 1）裁切，绝不反向透穿后脑或下巴。
   vec4 front = projectionMatrix * vec4(mv.xyz - normalize(mv.xyz) * uCollarLift, 1.0);
   gl_Position.z = front.z / front.w * gl_Position.w;
+#endif
+#ifdef COVER_RIM
+  vec2 offset = uCoverRimNdc * vN.xy / max(length(vN.xy), 0.001);
+  #ifdef ROOT_SINK
+    offset *= smoothstep(0.10, 0.50, tubeT);
+  #endif
+  gl_Position.xy += offset * gl_Position.w;
 #endif
 }`;
 const ZONE_FRAG = /* glsl */ `
@@ -1018,20 +1028,22 @@ export function createDimoLive(canvas) {
   const furMat = zoneMat("PLAIN", DIMO.BLUE, THREE.FrontSide, { NO_FRES: "" });
   // 前腿的管子：腿根那一段深度轻柔微压，与身躯同色且关闭内边缘暗圈，消除臂肩交界接缝线。
   // 描边管用同一组压深度的参数一起压，避免深蓝描边线从白毛前面透出。
+  const coverRimNdc = { value: new THREE.Vector2() };
+  const frontRimMaterial = (sink) => new THREE.ShaderMaterial({
+    vertexShader: ZONE_VERT,
+    fragmentShader: `uniform vec3 cBase; void main() { gl_FragColor = vec4(cBase, 1.0);
+  #include <colorspace_fragment>
+}`,
+    defines: sink ? { ROOT_SINK: "", COVER_RIM: "" } : { COVER_RIM: "" },
+    side: THREE.BackSide,
+    uniforms: { cBase: { value: new THREE.Color(DIMO.NAVY) }, uCoverRimNdc: coverRimNdc, ...sink },
+  });
+  const pawRimMat = frontRimMaterial();
   const legMats = () => {
     const sink = { uSink: { value: 0.18 }, uSinkEnd: { value: 0.56 } };
     const core = zoneMat("PLAIN", DIMO.BLUE, THREE.FrontSide, { ROOT_SINK: "", NO_FRES: "" });
     Object.assign(core.uniforms, sink);
-    const rim = new THREE.ShaderMaterial({
-      vertexShader: ZONE_VERT,
-      fragmentShader: `uniform vec3 cBase; void main() { gl_FragColor = vec4(cBase, 1.0);
-  #include <colorspace_fragment>
-}`,
-      defines: { ROOT_SINK: "" },
-      side: THREE.BackSide,
-      uniforms: { cBase: { value: new THREE.Color(DIMO.NAVY) }, ...sink },
-    });
-    return { core, rim };
+    return { core, rim: frontRimMaterial(sink) };
   };
   const furTwoSide = zoneMat("PLAIN", DIMO.BLUE, THREE.DoubleSide);
   const lineMat = rimMat(DIMO.NAVY);
@@ -1404,8 +1416,8 @@ export function createDimoLive(canvas) {
     m.scale.set(sx, sy, sz);
     return m;
   };
-  const sock = (parent) => {
-    const rim = ball(1, lineMat, 0.216 * FOOT, 0.118 * FOOT, 0.325 * FOOT);
+  const sock = (parent, outline = lineMat) => {
+    const rim = ball(1, outline, 0.216 * FOOT, 0.118 * FOOT, 0.325 * FOOT);
     rim.position.set(0, -0.012 * FOOT, 0.022 * FOOT);
     const foot = ball(1, sockMat, 0.2 * FOOT, 0.11 * FOOT, 0.31 * FOOT);
     parent.add(rim, foot);
@@ -1941,10 +1953,10 @@ export function createDimoLive(canvas) {
     rootGeo.setAttribute("tubeT", new THREE.BufferAttribute(new Float32Array(rootGeo.attributes.position.count), 1));
     const root = new THREE.Mesh(rootGeo, lm.core);
     const foot = new THREE.Group();
-    const footRim = sock(foot);
+    const footRim = sock(foot, pawRimMat);
     // 手腕：腿末端和爪子之间垫一个圆球，把两条描边接成一条顺滑的弧线，伸远时不会在交界处折一下。
     const wrist = ball(1, furMat, 1, 1, 1);
-    const wristRim = ball(1, lineMat, 1, 1, 1);
+    const wristRim = ball(1, pawRimMat, 1, 1, 1);
     cat.add(rim, core, root, foot, wristRim, wrist);
     paws[side] = {
       side,
@@ -2032,13 +2044,15 @@ export function createDimoLive(canvas) {
     );
     // 站着撑地：腿是直的
     if (straight > 0) limbCurve.v1.lerp(limbMid.copy(tip).lerp(shoulder, 0.5), straight);
+    const coverInk = coverEyes ? smooth(0.85, 1.45, paw.pos.y) : 0;
     rimW = mix(0.03, 0.013, Math.max(out, lifted));
-    paw.footRim.position.set(0, (-0.012 - 0.024 * lifted) * FOOT, 0.022 * (1 - lifted) * FOOT);
+    // 桌面上的袜爪描边偏下；抬到脸前时收回偏移，让上沿也露出深蓝线。
+    paw.footRim.position.set(0, (-0.012 - 0.024 * lifted) * FOOT * (1 - coverInk), 0.022 * (1 - lifted) * FOOT);
     shapeTube(paw.core, limbCurve, legRadius);
     shapeTube(paw.rim, limbCurve, rimRadius);
     paw.wrist.position.set(paw.pos.x, paw.pos.y + 0.06 * FOOT, paw.pos.z - 0.05 * FOOT);
     paw.wrist.scale.set(0.2 * FOOT, 0.13 * FOOT, 0.24 * FOOT);
-    paw.wristRim.position.set(paw.wrist.position.x, paw.wrist.position.y - 0.012 * FOOT, paw.wrist.position.z + 0.01 * FOOT);
+    paw.wristRim.position.set(paw.wrist.position.x, paw.wrist.position.y - 0.012 * FOOT * (1 - coverInk), paw.wrist.position.z + 0.01 * FOOT);
     paw.wristRim.scale.set(0.216 * FOOT, 0.138 * FOOT, 0.255 * FOOT);
     paw.root.position.copy(shoulder);
     paw.root.scale.setScalar(legRadius(0) * 1.02);
@@ -3088,6 +3102,9 @@ export function createDimoLive(canvas) {
     const raisePaws = shielding && kE < 0.35;
     S.pawShield += ((raisePaws ? 1 : 0) - S.pawShield) * ease(raisePaws ? 14 : 9);
     const coverEyes = S.pawShield > 0.03 && !grabbed;
+    // 原有描边按模型尺寸缩放，额外这一像素让小窗也能看清两只爪子。
+    const rimPixels = coverEyes ? smooth(0.12, 0.85, S.pawShield) : 0;
+    coverRimNdc.value.set(2 * rimPixels / Math.max(1, viewW), 2 * rimPixels / Math.max(1, viewH));
     if (coverEyes || ep.amt > 0.01) cat.updateMatrixWorld(true);
     for (const side of ["L", "R"]) {
       const p = paws[side];
