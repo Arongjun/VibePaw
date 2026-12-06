@@ -7,10 +7,18 @@
  * 饱满超长下垂圆桨兔耳（宽白滚边内嵌浅天蓝耳窝）、宽平柔和方圆萌脸、
  * 分片立体天蓝斜刘海与饱满水滴状双侧大鬓角、高位天蓝小豆眉、紧凑宽距大眼与细巧微笑嘴、
  * 圆胖白连体衣配柔和锥形短袖手、全局鼠标指针实时转头跟随与配套键鼠。
- * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）、雪怪（live3d-snow.js）完全独立。
+ * 与小黑（live3d-cat.js）、迪莫（live3d-dimo.js）等角色完全独立。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 /* ---------- 帽兜娃娃专属自适应键鼠配色 ---------- */
 const KEY = 0xfafcff;
@@ -1256,6 +1264,27 @@ export function createDollLive(canvas) {
     anchor: { rx: 0.58, topY: 0.53, eyeY: -0.01, frontZ: 0.44, scale: 0.74 },
   });
 
+  // 帽兜娃娃专属冰晶雪花 / 冰蓝薰衣草 Zzz（温柔小精灵气质，严格关闭呼噜鼻泡）
+  const ipVfx = createIpVfxController(scene, {
+    motif: "frost",
+    scale: 1.04,
+    bounds: { minX: -1.85, maxX: 1.85, minY: 0.70, maxY: 3.35, minZ: -0.95, maxZ: 1.25 },
+    snoreEnabled: false,
+    palette: {
+      zzzStroke: "#3c5b99",
+      zzzTop: "#ffffff",
+      zzzMid: "#d9edff",
+      zzzBot: "#a4c6ff",
+      bubbleTint: "#c4e2ff",
+      motifStroke: "#3c5b99",
+      motifFillA: "#ffffff",
+      motifFillB: "#9bcaff",
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
+
+  const DOLL_ACTS = ["ear_cuddle", "hood_doze"];
   const S = {
     shiftX: 0,
     shiftZ: 0,
@@ -1271,6 +1300,14 @@ export function createDollLive(canvas) {
     autoEarAt: performance.now() + 1800, autoEarUntil: 0, autoEarSide: 1,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4200, blinkUntil: 0, pet: 0, grab: 0, shield: 0,
     idleLookGoal: 0, idleLookAt: performance.now() + 3600, idleLookUntil: 0,
+    idleActKind: null,
+    idleActStart: -1e9,
+    idleActDur: 6400,
+    idleActNextAt: performance.now() + 5800,
+    lastIdleIdx: -1,
+    cuddleAmt: 0,
+    dozeAmt: 0,
+    actAnimating: false,
   };
   const goal = V(0, 0, 0), shNow = V(0, 0, 0);
   const keysNamed = (label) => keyList.filter((key) => key.label === label);
@@ -1323,6 +1360,8 @@ export function createDollLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -1537,6 +1576,41 @@ export function createDollLive(canvas) {
       S.aiNextWaveAt = 0;
     }
 
+    // 帽兜娃娃专属待机剧场：羞怯轻抱软耳 / 缩进兔帽兜乖巧打盹
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && showKb && !asleep && !busy && !shielding && !aiWaiting && !aiCelebrating && S.strikeAmt < 0.15 && ep.amt < 0.05 && !viewDbg;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6000 + Math.random() * 4200;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * DOLL_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % DOLL_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = DOLL_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "hood_doze" ? 9400 : 6200;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6400 + Math.random() * 4500;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
+    const cuddleGoal = S.idleActKind === "ear_cuddle" ? actEnv : 0;
+    const dozeGoal = S.idleActKind === "hood_doze" ? actEnv : 0;
+    S.cuddleAmt += (cuddleGoal - S.cuddleAmt) * clamp(dt * (cuddleGoal ? 5.2 : 11), 0, 1);
+    S.dozeAmt += (dozeGoal - S.dozeAmt) * clamp(dt * (dozeGoal ? 4.2 : 12), 0, 1);
+    const cuddleW = smootherstep(0, 1, S.cuddleAmt);
+    const dozeW = smootherstep(0, 1, S.dozeAmt);
+    const dozeRestW = smootherstep(0.28, 0.85, dozeW);
+    const dollActSum = clamp(cuddleW + dozeW, 0, 1);
+
     const happyHold = (S.pet > 0.4 || aiCelebrating) && S.strikeAmt < 0.2 && !shielding && S.shield < 0.25;
     const squint = Math.max(state.squint || 0, S.pet * 0.85, S.grab * 0.65);
 
@@ -1549,7 +1623,7 @@ export function createDollLive(canvas) {
 
     S.phase += dt * (asleep ? 1.8 : 2.9);
     const breath = Math.sin(S.phase) * (asleep ? 0.015 : 0.025);
-    const sleepSink = asleep ? -0.16 : -0.16 * smooth(0.3, 0.9, sleep);
+    const sleepSink = asleep ? -0.16 : -0.16 * smooth(0.3, 0.9, sleep) - dozeW * 0.085;
 
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
@@ -1645,6 +1719,22 @@ export function createDollLive(canvas) {
       } else {
         const sway = Math.sin(S.phase + sSign * 0.4) * 0.022;
         goal.set(REST[side].x, REST[side].y + sway, REST[side].z);
+        if (dollActSum > 0.01) {
+          const dNorm = 1 / Math.max(cuddleW + dozeW, 1e-4);
+          // 轻抱软耳：双短袖优雅合拢于胸前抱住长兔耳；乖巧打盹：双袖柔顺收放身前
+          const cuX = sSign * 0.24;
+          const cuY = 0.56 + Math.sin(S.phase + sSign * 0.4) * 0.014;
+          const cuZ = 0.30;
+          const dzX = sSign * 0.32;
+          const dzY = 0.38;
+          const dzZ = 0.24;
+          actGoal.set(
+            (cuX * cuddleW + dzX * dozeW) * dNorm,
+            (cuY * cuddleW + dzY * dozeW) * dNorm,
+            (cuZ * cuddleW + dzZ * dozeW) * dNorm,
+          );
+          goal.lerp(actGoal, dollActSum);
+        }
         if (ep.amt > 0.02) {
           ep.getPawTarget(side, rig, SHOULDER[side], peekPawGoal);
           goal.lerp(peekPawGoal, ep.amt);
@@ -1733,7 +1823,7 @@ export function createDollLive(canvas) {
                     ? -0.15 + Math.tanh(pdy * 0.62) * 0.34
                     : peeking
                       ? -0.16
-                      : -0.15;
+                      : -0.15 + cuddleW * 0.04 + dozeW * 0.22;
     [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, 11, dt);
     [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, 9, dt);
     const tiltGoal = shielding || S.shield > 0.35
@@ -1752,7 +1842,7 @@ export function createDollLive(canvas) {
                 ? clamp(-Math.tanh(pdx * 0.60) * 0.15, -0.15, 0.15)
                 : peeking
                   ? -peekDir * 0.08 + Math.sin(t * 0.0015) * 0.03
-                  : S.turn * 0.12;
+                  : S.turn * 0.12 + cuddleW * (0.14 + Math.sin(t * 0.0022) * 0.04) + dozeW * 0.12;
     [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, 11, dt);
     head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0) + rhythmBeat * 0.05, S.turn, S.tilt);
 
@@ -1824,26 +1914,26 @@ export function createDollLive(canvas) {
       const eu = clamp((t - earAt) / 560, 0, 1);
       const twitch = earAt > 0 && eu < 1 ? Math.sin(eu * Math.PI * 3) * (1 - eu) * 0.42 : 0;
       const perk = i === 0 ? S.earPerkL : S.earPerkR;
-      const waveZ = S.earSwingZ + Math.sin(S.phase + i * 0.7) * 0.055;
-      const waveX = -(S.nod + 0.15) * 0.18 + S.earSwingX;
+      const waveZ = S.earSwingZ + Math.sin(S.phase + i * 0.7) * 0.055 - s * cuddleW * 0.14;
+      const waveX = -(S.nod + 0.15) * 0.18 + S.earSwingX + cuddleW * 0.24;
       earObj.group.rotation.set(
-        0.04 - perk * 0.06,
-        s * (0.54 - perk * 0.08),
-        s * (0.04 + perk * 0.08 + twitch * 0.15) + S.earSwingZ * 0.25,
+        0.04 - perk * 0.06 + cuddleW * 0.08,
+        s * (0.54 - perk * 0.08 - cuddleW * 0.14),
+        s * (0.04 + perk * 0.08 + twitch * 0.15 - cuddleW * 0.06) + S.earSwingZ * 0.25,
       );
-      updateSoftEar(earObj, i === 0 ? S.earMouse : 0, waveX, waveZ, perk, twitch, tapPulse, asleep ? 1 : 0, state.mouseDown, S.phase, t);
+      updateSoftEar(earObj, i === 0 ? S.earMouse : 0, waveX, waveZ, perk, twitch, tapPulse, Math.max(asleep ? 1 : 0, dozeRestW), state.mouseDown, S.phase, t);
     }
 
     const tailU = clamp((t - S.tailFlickAt) / 600, 0, 1);
     const tailFlick = S.tailFlickAt > 0 && tailU < 1 ? Math.sin(tailU * Math.PI * 3) * (1 - tailU) * 0.35 : 0;
     tailPivot.rotation.set(0.05 * Math.sin(S.phase), tailFlick + Math.sin(t * 0.005) * (0.08 + S.pet * 0.25 + (rhythmActive && !asleep ? 0.18 + rhythmBeat * 0.18 : 0)), 0);
 
-    if (!state.noBlink && t > S.blinkAt && !asleep) {
+    if (!state.noBlink && t > S.blinkAt && !asleep && dozeRestW < 0.35) {
       S.blinkUntil = t + 135;
       S.blinkAt = t + 2600 + Math.random() * 3400;
     }
     const blinking = !state.noBlink && t < S.blinkUntil;
-    const lidTarget = asleep ? 1 : shielding || S.shield > 0.45 ? 1 : close > 0.3 ? 1 : blinking ? 1 : squint * 0.55 + Math.max(0, (sleep - 0.1) * 0.9);
+    const lidTarget = asleep ? 1 : shielding || S.shield > 0.45 ? 1 : close > 0.3 ? 1 : dozeRestW > 0.4 ? dozeRestW : blinking ? 1 : squint * 0.55 + Math.max(0, (sleep - 0.1) * 0.9);
     S.lid = mix(S.lid, clamp(lidTarget, 0, 1), clamp(dt * 24, 0, 1));
 
     const gxTarget = ep.amt > 0.02 && !showKb ? clamp(ep.gazeX * 2.4 + (follow ? Math.tanh(pdx * 0.5) * 0.25 : 0), -0.7, 0.7) : peeking && rhythmActive ? peekDir * 0.54 : follow ? clamp(Math.tanh(pdx * 0.85) * 0.82, -0.8, 0.8) : peeking ? peekDir * 0.42 : clamp(-S.turn * 0.9, -0.6, 0.6);
@@ -1856,15 +1946,38 @@ export function createDollLive(canvas) {
     fu.uLook.value.set(S.gazeX, S.gazeY);
     fu.uLid.value = S.lid;
     fu.uAngry.value = S.grumpy;
-    fu.uHappy.value = happyHold ? 1 : 0;
+    fu.uHappy.value = happyHold || cuddleW > 0.45 ? 1 : 0;
     fu.uSqueeze.value = Math.max(mMood.squeeze, S.pet * 0.8, S.shield > 0.35 ? 1 : 0);
-    fu.uPet.value = Math.max(S.pet, aiCelebrating ? 0.45 : 0, S.shield * 0.38);
+    fu.uPet.value = Math.max(S.pet, cuddleW * 0.55, aiCelebrating ? 0.45 : 0, S.shield * 0.38);
     fu.uGrumpy.value = S.grumpy;
     fu.uOpen.value = (S.strikeAmt > 0.25 || S.shield > 0.35) ? 0 : Math.max(mMood.open, aiCelebrating ? 0.65 : aiWaiting ? 0.22 : 0);
     fu.uWide.value = S.strikeAmt > 0.25 ? 0.92 : mMood.wide;
     fu.uFrown.value = clamp(S.grumpy * 1.15, 0, 1);
     fu.uTongue.value = S.strikeAmt > 0.25 ? 0 : mMood.tongue;
     fu.uTongueX.value = mMood.tongueX;
+
+    // 帽兜娃娃冰晶雪花 / 冰蓝 Zzz 特效更新（Pass 1 键鼠层隐藏，仅在 Pass 2 娃娃层绘制避免双重叠加）
+    const fxBlocked = state.grabbed || shielding || S.strikeAmt > 0.2 || ep.amt > 0.12 || !!viewDbg;
+    const dollSleepFx = fxBlocked ? 0 : (asleep ? 1 : dozeRestW);
+    const dollMoodFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : clamp(cuddleW + (state.petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: dollSleepFx,
+      snoreAmt: 0,
+      moodAmt: dollMoodFx,
+      offsetX: 0.68,
+      offsetY: 0.42,
+      haloX: 0.88,
+      haloY: 0.40,
+      driftX: 0.42,
+      driftY: 0.54,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    const actDelta = Math.abs(cuddleGoal - S.cuddleAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "ear_cuddle" || (S.idleActKind === "hood_doze" && (actU < 0.20 || actU > 0.80)) || (jumpU > 0 && jumpU < 1) || (spinU > 0 && spinU < 1) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
 
@@ -1875,10 +1988,13 @@ export function createDollLive(canvas) {
     renderer.info.reset();
     if (board.visible || mouse.visible) {
       const dVis = doll.visible;
+      const fxVis = ipVfx.group.visible;
       doll.visible = false;
+      ipVfx.group.visible = false;
       renderer.autoClear = true;
       renderer.render(scene, camera);
       doll.visible = dVis;
+      ipVfx.group.visible = fxVis;
       if (dVis) {
         const bVis = board.visible, mVis = mouse.visible;
         board.visible = false;
@@ -1923,6 +2039,8 @@ export function createDollLive(canvas) {
 
   function poke(part = "body", side = 0, combo = 1) {
     const t = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, t + 6200);
     S.pokedAt = t;
     if (part === "ear") {
       if (side < 0) S.earAtL = t; else S.earAtR = t;
@@ -1953,6 +2071,7 @@ export function createDollLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1974,6 +2093,7 @@ export function createDollLive(canvas) {
       dpr: renderer.getPixelRatio(), tier: curTier,
     }),
     dispose, resize, frame, press, release, isMousing, hitTest, headPoint, pawPoint, poke,
+    isAnimating: () => S.actAnimating,
     setTheme: (raw) => themeCtrl.apply(raw),
     getTheme: () => themeCtrl.get(),
     moodState: () => ({ annoy: +S.annoy.toFixed(2), grumpy: +S.grumpy.toFixed(2), strike: +S.strikeAmt.toFixed(2), dir: S.strikeDir }),

@@ -14,7 +14,15 @@
  * - 短胖软萌弧形手臂 + 全身顺势左右平移前倾敲键与摸鼠标，彻底告别细长面条手。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 /* ==================== 同 IP 奶黄 × 蜜桃粉 × 天蓝配色 ==================== */
 const USAGI_PAL = {
@@ -1216,6 +1224,29 @@ export function createUsagiLive(canvas) {
     anchor: { rx: HEAD_RX, topY: HEAD_RY + 0.04, eyeY: 0.05, frontZ: HEAD_RZ, scale: 1.0 },
   });
 
+  // 乌萨奇专属 YAHA 活力五角星/音符 + 奶黄蜜桃 Zzz + 憨态呼噜大鼻泡
+  const ipVfx = createIpVfxController(scene, {
+    motif: "yaha",
+    scale: 1.02,
+    snoreEnabled: true,
+    snoreParent: head,
+    snoreOffset: [0.12, -0.05, HEAD_RZ + 0.15],
+    snoreScale: 0.16,
+    palette: {
+      zzzStroke: "#9c5624",
+      zzzTop: "#fffef4",
+      zzzMid: "#ffe18d",
+      zzzBot: "#ffa66b",
+      bubbleTint: "#ffdbb5",
+      motifStroke: "#9c5624",
+      motifFillA: "#fff8c4",
+      motifFillB: "#ffad73",
+      snoreTint: [0.84, 0.94, 1.0],
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
+
   /* ==================== 情绪与动作状态机 ==================== */
   const held = new Set();
   const heldAt = new Map();
@@ -1226,6 +1257,7 @@ export function createUsagiLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
 
+  const USAGI_ACTS = ["yaha_groove", "sneaky_peek", "goofy_nap"];
   const S = {
     shiftX: 0,
     shiftZ: 0,
@@ -1252,6 +1284,15 @@ export function createUsagiLive(canvas) {
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
+    idleActKind: null,
+    idleActStart: -1e9,
+    idleActDur: 6000,
+    idleActNextAt: performance.now() + 4800,
+    lastIdleIdx: -1,
+    grooveAmt: 0,
+    sneakAmt: 0,
+    napAmt: 0,
+    actAnimating: false,
   };
 
   function triggerYaha(now, dur = 1250) {
@@ -1365,6 +1406,8 @@ export function createUsagiLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 5600);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -1397,6 +1440,8 @@ export function createUsagiLive(canvas) {
   function poke(part) {
     const now = performance.now();
     if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.idleActKind = null;
+      S.idleActNextAt = Math.max(S.idleActNextAt, now + 5600);
       S.jumpAt = now;
       triggerYaha(now, 1350);
     }
@@ -1471,10 +1516,49 @@ export function createUsagiLive(canvas) {
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
 
-    if (!asleep && !shielding && !grabbed && t >= S.yahaAt) {
+    // 乌萨奇专属调皮剧场：YAHA 魔性扭扭舞 / 鬼祟探头雷达耳 / 呆萌垂耳大鼻泡打盹
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && !state.forceYaha;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 5000 + Math.random() * 3800;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * USAGI_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % USAGI_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = USAGI_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "yaha_groove" ? 5600 : S.idleActKind === "sneaky_peek" ? 6200 : 9600;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 5400 + Math.random() * 4000;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.14, actU) * (1 - smootherstep(0.86, 1.0, actU)) : 0;
+
+    const grooveGoal = S.idleActKind === "yaha_groove" ? actEnv : 0;
+    const sneakGoal = S.idleActKind === "sneaky_peek" ? actEnv : 0;
+    const napGoal = asleep ? (show && !grabbed && !shielding && ep.amt < 0.05 ? 1 : 0) : (S.idleActKind === "goofy_nap" ? actEnv : 0);
+    S.grooveAmt += (grooveGoal - S.grooveAmt) * ease(grooveGoal ? 7.0 : 13);
+    S.sneakAmt += (sneakGoal - S.sneakAmt) * ease(sneakGoal ? 6.2 : 13);
+    S.napAmt += (napGoal - S.napAmt) * ease(napGoal ? 4.2 : 13);
+    const grooveW = smootherstep(0, 1, S.grooveAmt);
+    const sneakW = smootherstep(0, 1, S.sneakAmt);
+    const napW = smootherstep(0, 1, S.napAmt);
+    const napRestW = smootherstep(0.26, 0.84, napW);
+    const usagiActSum = clamp(grooveW + sneakW + napW, 0, 1);
+
+    if (!asleep && !shielding && !grabbed && t >= S.yahaAt && napRestW < 0.3 && sneakW < 0.3) {
       triggerYaha(t, 1300);
     }
-    const yahaActive = (t < S.yahaUntil || !!state.forceYaha) && !asleep && !shielding && !grabbed;
+    const yahaActive = (t < S.yahaUntil || !!state.forceYaha || grooveW > 0.35) && !asleep && !shielding && !grabbed && napRestW < 0.35 && sneakW < 0.35;
 
     let follow = false;
     let pdx = 0;
@@ -1546,11 +1630,12 @@ export function createUsagiLive(canvas) {
       1 + breath * 0.018 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.045 : rhythmBeat * 0.042;
-    const baseRootY = (state.hop || 0) * 0.26 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    const grooveBounce = grooveW * Math.abs(Math.sin(t / 155)) * 0.12;
+    const baseRootY = (state.hop || 0) * 0.26 + jumpY + patBounce + grooveBounce - sneakW * 0.18 - napW * 0.06 + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
     pet.position.set(
-      mix(S.shiftX, ep.rootX, ep.amt),
+      mix(S.shiftX + grooveW * Math.sin(t / 155) * 0.08, ep.rootX, ep.amt),
       mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
-      PET_Z + S.shiftZ * (1 - ep.amt),
+      PET_Z + (S.shiftZ + sneakW * 0.05 + napW * 0.04) * (1 - ep.amt),
     );
     pet.rotation.set(
       0,
@@ -1559,20 +1644,21 @@ export function createUsagiLive(canvas) {
     );
 
     const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
-    const leanTargetX = (keyCount > 0 && show ? 0.10 : mousing && !lookUpLift ? 0.06 : rhythmActive ? 0.04 + rhythmBeat * 0.05 : 0) + lookUpLift + (asleep ? 0.08 : 0);
+    const leanTargetX = (keyCount > 0 && show ? 0.10 : mousing && !lookUpLift ? 0.06 : rhythmActive ? 0.04 + rhythmBeat * 0.05 : 0) + lookUpLift + (asleep ? 0.08 : 0) + sneakW * 0.12 + napW * 0.16;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.22, -0.22, 0.22)
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt);
+      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt) * (1 - usagiActSum * 0.8);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.055 : rhythmActive ? rhythmSide * rhythmBeat * 0.045 : 0;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08 + grooveW * Math.sin(t / 155) * 0.14 + napW * 0.05) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
 
     for (let i = 0; i < footNodes.length; i++) {
       const f = footNodes[i];
-      const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.04 + jumpY * 0.12;
+      const grooveTap = grooveW * Math.max(0, Math.sin(t / 155 + i * Math.PI)) * 0.055;
+      const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.04 + jumpY * 0.12 + grooveTap;
       f.grp.position.y = f.baseY + kick;
       const isOuter = f.side === ep.outDir;
       const targetRz = ep.amt * (isOuter ? ep.outDir * ep.legSwing : -ep.outDir * 0.05);
@@ -1634,6 +1720,15 @@ export function createUsagiLive(canvas) {
       turnT = Math.sin(t / 2500) * 0.05;
       tiltT = Math.sin(t / 3200) * 0.025;
     }
+    if (usagiActSum > 0.01 && !grabbed && !shielding && !petting && !aiCelebrating && ep.amt < 0.08) {
+      const uNorm = 1 / Math.max(grooveW + sneakW + napW, 1e-4);
+      const actTurn = (Math.sin(t / 155) * 0.16 * grooveW + Math.sin(actU * Math.PI * 2.2) * 0.34 * sneakW + 0.06 * napW) * uNorm;
+      const actNod = ((BASE_HEAD_PITCH - 0.05 + Math.abs(Math.sin(t / 155)) * 0.08) * grooveW + (BASE_HEAD_PITCH + 0.04) * sneakW + (BASE_HEAD_PITCH + 0.30) * napW) * uNorm;
+      const actTilt = (Math.sin(t / 155) * 0.14 * grooveW + (-Math.sin(actU * Math.PI * 2.2) * 0.09) * sneakW + 0.15 * napW) * uNorm;
+      turnT = mix(turnT, actTurn, usagiActSum);
+      nodT = mix(nodT, actNod, usagiActSum);
+      tiltT = mix(tiltT, actTilt, usagiActSum);
+    }
     if (ep.amt > 0.01 && !asleep && !shielding && !grabbed && !aiCelebrating) {
       const peekTurn = follow ? ep.headTurn + clamp(Math.tanh(pdx * 0.22) * 0.14, -0.14, 0.14) : ep.headTurn;
       const peekNod = BASE_HEAD_PITCH + ep.headNod + (follow ? clamp(-Math.tanh(pdy * 0.22) * 0.10, -0.10, 0.10) : 0);
@@ -1653,12 +1748,18 @@ export function createUsagiLive(canvas) {
 
     for (const en of earNodes) {
       const isRight = en.side > 0;
-      const relax = (sleep * 0.16 + S.pet * 0.12 + S.shield * 0.12) * (-en.side);
+      const napEar = Math.max(sleep, napRestW);
+      const relax = (napEar * 0.22 + S.pet * 0.12 + S.shield * 0.12) * (-en.side);
       const celebrateWiggle = aiCelebrating ? Math.sin(t / 85 + en.side) * 0.11 : 0;
       const typingBounce = typing ? Math.sin(t / 110 + en.side * 1.4) * 0.045 : rhythmBeat * 0.09 * en.side;
+      const grooveWave = grooveW * Math.max(0, Math.sin(t / 155 + (isRight ? 0 : Math.PI)));
+      const sneakTwitch = sneakW * Math.sin(t / 220 + en.side * 1.5) * 0.06;
       const yahaTilt = isRight ? -S.earFlop * 0.30 : -S.earFlop * 0.14;
-      const rzTarget = en.baseRz + relax + celebrateWiggle + typingBounce + yahaTilt + earKick * en.side;
-      const bendTarget = isRight ? S.earFlop * 0.96 : S.earFlop * 0.16;
+      const rzTarget = en.baseRz + relax + celebrateWiggle + typingBounce + yahaTilt + earKick * en.side + sneakTwitch - en.side * grooveWave * 0.18;
+      // 扭扭舞双耳交替大幅甩动；探头时双耳直立如雷达；打盹时双耳软软垂落
+      const bendTarget = sneakW > 0.2
+        ? mix(isRight ? S.earFlop * 0.96 : S.earFlop * 0.16, 0.0, sneakW)
+        : Math.max(isRight ? S.earFlop * 0.96 : S.earFlop * 0.16, grooveWave * 1.02, napEar * 0.68);
 
       if (state.forceYaha) {
         en.rz = rzTarget;
@@ -1671,31 +1772,33 @@ export function createUsagiLive(canvas) {
       }
 
       en.pivot.rotation.z = en.rz - S.tilt * 0.12;
-      en.pivot.rotation.x = en.baseRx + sleep * 0.18 + (typing ? 0.04 : 0);
+      en.pivot.rotation.x = en.baseRx + napEar * 0.24 + (typing ? 0.04 : 0) - sneakW * 0.06;
       en.mat.uniforms.uBend.value = en.bend;
       en.out.uniforms.uBend.value = en.bend;
     }
 
-    const spBoost = yahaActive || aiCelebrating || petting ? 1.0 : 0.38;
+    const spBoost = yahaActive || aiCelebrating || petting || grooveW > 0.2 ? 1.0 : 0.38;
     const spPulse1 = 0.72 + 0.28 * Math.sin(t / 280);
     const spPulse2 = 0.72 + 0.28 * Math.cos(t / 320);
-    sp1.scale.setScalar(spPulse1 * (yahaActive || aiCelebrating ? 1.25 : 0.85));
-    sp2.scale.setScalar(spPulse2 * (yahaActive || aiCelebrating ? 1.15 : 0.75));
-    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * (1 - sleep);
-    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * (1 - sleep);
+    sp1.scale.setScalar(spPulse1 * (yahaActive || aiCelebrating || grooveW > 0.2 ? 1.25 : 0.85));
+    sp2.scale.setScalar(spPulse2 * (yahaActive || aiCelebrating || grooveW > 0.2 ? 1.15 : 0.75));
+    const spQuiet = clamp(1 - Math.max(sleep, napRestW * 0.9), 0, 1);
+    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * spQuiet;
+    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * spQuiet;
 
     if (t > S.blinkAt) {
       S.blinkUntil = t + 135;
       S.blinkAt = t + 2700 + Math.random() * 2900;
     }
-    const blinking = t < S.blinkUntil && !grabbed && !yahaActive;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0);
+    const blinking = t < S.blinkUntil && !grabbed && !yahaActive && napRestW < 0.35;
+    const lidT = Math.max(sleep, napRestW, state.close || 0, S.shield, blinking ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
 
     const happyEye = petting || aiCelebrating;
     const winkR = (yahaActive || aiWaiting) && !happyEye;
-    const gx = follow ? clamp(Math.tanh(pdx * 0.35) * 0.024, -0.024, 0.024) : looking ? (lastSide === "L" ? -0.015 : 0.015) : 0;
-    const gy = follow ? clamp(-Math.tanh(pdy * 0.45) * 0.026, -0.026, 0.026) : looking ? -0.012 : 0;
+    const sneakGaze = sneakW * Math.sin(actU * Math.PI * 2.2) * 0.022;
+    const gx = sneakW > 0.25 ? sneakGaze : (follow ? clamp(Math.tanh(pdx * 0.35) * 0.024, -0.024, 0.024) : looking ? (lastSide === "L" ? -0.015 : 0.015) : 0);
+    const gy = sneakW > 0.25 ? 0.008 : (follow ? clamp(-Math.tanh(pdy * 0.45) * 0.026, -0.026, 0.026) : looking ? -0.012 : 0);
     S.gazeX += (gx - S.gazeX) * ease(12);
     S.gazeY += (gy - S.gazeY) * ease(12);
 
@@ -1713,12 +1816,12 @@ export function createUsagiLive(canvas) {
       }
     }
 
-    const browLift = yahaActive || aiCelebrating ? 0.012 : follow && pdy < -0.5 ? 0.010 : petting ? -0.005 : 0;
+    const browLift = yahaActive || aiCelebrating || grooveW > 0.2 ? 0.014 : sneakW > 0.2 ? 0.008 : follow && pdy < -0.5 ? 0.010 : petting ? -0.005 : 0;
     for (const b of browRig) {
       b.grp.position.y = browLift;
     }
 
-    const mouthTarget = asleep ? 0.0 : (yahaActive || aiCelebrating || petting) ? 0.96 : typing ? 0.72 : 0.56;
+    const mouthTarget = (asleep || napRestW > 0.4) ? 0.0 : sneakW > 0.35 ? 0.14 : (yahaActive || aiCelebrating || petting) ? 0.96 : typing ? 0.72 : 0.56;
     S.mouthOpen += (mouthTarget - S.mouthOpen) * ease(state.forceYaha ? 100 : 12);
     mouthOpenGrp.visible = S.mouthOpen > 0.08;
     mouthOpenGrp.scale.set(mix(0.72, 1.0, S.mouthOpen), Math.max(0.01, S.mouthOpen), 1);
@@ -1790,7 +1893,7 @@ export function createUsagiLive(canvas) {
               goal.x += sSign * 0.05;
             }
             p.pos.lerp(goal, ease(18));
-          } else if (follow && pdy < -0.5) {
+          } else if (follow && pdy < -0.5 && usagiActSum < 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.86, 0.60, 0.24);
             p.pos.lerp(goal, ease(10));
@@ -1803,13 +1906,60 @@ export function createUsagiLive(canvas) {
               const s = side === "L" ? -1 : 1;
               goal.set(s * 0.86, 0.86, 0.24);
             }
+            if (usagiActSum > 0.01) {
+              const s = side === "L" ? -1 : 1;
+              // 1. YAHA 魔性扭扭舞：双短爪交替欢快挥举摇摆
+              const pump = Math.sin(t / 155 + (side === "L" ? 0 : Math.PI));
+              const grX = s * (0.86 + pump * 0.08);
+              const grY = 0.78 + pump * 0.16;
+              const grZ = 0.30 + Math.abs(pump) * 0.08;
+              // 2. 鬼祟探头：双爪抓着键盘后沿暗中观察
+              const snX = s * 0.54;
+              const snY = 0.62;
+              const snZ = 0.56;
+              // 3. 呆萌垂耳打瞌睡：双爪轻垂搭键盘边
+              const npX = s * 0.44;
+              const npY = 0.46 + breath * 0.012;
+              const npZ = 0.52;
+              const uNorm = 1 / Math.max(grooveW + sneakW + napW, 1e-4);
+              actGoal.set(
+                (grX * grooveW + snX * sneakW + npX * napW) * uNorm,
+                (grY * grooveW + snY * sneakW + npY * napW) * uNorm,
+                (grZ * grooveW + snZ * sneakW + npZ * napW) * uNorm,
+              );
+              goal.lerp(actGoal, usagiActSum);
+            }
             p.pos.lerp(goal, ease(9));
           }
         }
       }
 
-      poseArm(p, p.pos, mix(1.32, 1.68, ep.amt));
+      const armStretch = Math.max(mix(1.32, 1.68, ep.amt), mix(1.32, 1.56, grooveW));
+      poseArm(p, p.pos, armStretch);
     }
+
+    // 乌萨奇 YAHA 星符 / 奶黄蜜桃 Zzz / 呼噜大鼻泡特效更新
+    const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
+    const usagiSleepFx = fxBlocked ? 0 : (asleep ? 1 : napRestW);
+    const usagiMoodFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : clamp(grooveW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: usagiSleepFx,
+      snoreAmt: usagiSleepFx,
+      moodAmt: usagiMoodFx,
+      offsetX: 0.78,
+      offsetY: 0.56,
+      haloX: 1.08,
+      haloY: 0.36,
+      driftX: 0.44,
+      driftY: 0.54,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    const actDelta = Math.abs(grooveGoal - S.grooveAmt) > 0.01 || Math.abs(sneakGoal - S.sneakAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "yaha_groove" || S.idleActKind === "sneaky_peek" || (S.idleActKind === "goofy_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
@@ -1820,6 +1970,7 @@ export function createUsagiLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1851,6 +2002,7 @@ export function createUsagiLive(canvas) {
     poke,
     headPoint,
     pawPoint,
+    isAnimating: () => S.actAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";

@@ -14,7 +14,15 @@
  * - 配套樱花粉奶昔机械键盘 + 顶置精致 3D 红蝴蝶结纯白无线鼠标。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 /* ==================== 经典三丽鸥蓝黄背带 × 樱桃红蝴蝶结配色 ==================== */
 const KITTY_PAL = {
@@ -1142,6 +1150,26 @@ export function createHelloKittyLive(canvas) {
     anchor: { rx: HEAD_RX, topY: HEAD_RY + 0.04, eyeY: -0.02, frontZ: HEAD_RZ, scale: 1.0 },
   });
 
+  // Hello Kitty 专属三丽鸥樱花与粉心特效（严格不加呼噜鼻泡，保持优雅甜美气质）
+  const ipVfx = createIpVfxController(scene, {
+    motif: "sakura",
+    scale: 0.98,
+    snoreEnabled: false,
+    palette: {
+      zzzStroke: "#c93b6b",
+      zzzTop: "#fff8fb",
+      zzzMid: "#ffd1e3",
+      zzzBot: "#ff8eb8",
+      bubbleTint: "#ffc4dc",
+      motifStroke: "#c93b6b",
+      motifFillA: "#fff2f7",
+      motifFillB: "#ff8db8",
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
+  const bowTargetTmp = V(0, 0, 0);
+
   /* ==================== 情绪与动作状态机 ==================== */
   const held = new Set();
   const heldAt = new Map();
@@ -1152,6 +1180,7 @@ export function createHelloKittyLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
 
+  const KITTY_ACTS = ["chin_rest", "bow_pat", "graceful_nap"];
   const S = {
     shiftX: 0,
     shiftZ: 0,
@@ -1178,6 +1207,15 @@ export function createHelloKittyLive(canvas) {
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
+    idleActKind: null,
+    idleActStart: -1e9,
+    idleActDur: 6000,
+    idleActNextAt: performance.now() + 5500,
+    lastIdleIdx: -1,
+    chinAmt: 0,
+    bowPatAmt: 0,
+    napAmt: 0,
+    actAnimating: false,
   };
 
   function triggerWink(now, dur = 1150) {
@@ -1291,6 +1329,8 @@ export function createHelloKittyLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 6500);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -1323,6 +1363,8 @@ export function createHelloKittyLive(canvas) {
   function poke(part) {
     const now = performance.now();
     if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.idleActKind = null;
+      S.idleActNextAt = Math.max(S.idleActNextAt, now + 6500);
       S.jumpAt = now;
       triggerWink(now, 1300);
     }
@@ -1397,10 +1439,49 @@ export function createHelloKittyLive(canvas) {
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
 
+    // Hello Kitty 优雅专属待机剧场：托腮甜笑 / 轻理红蝴蝶结 / 优雅趴键盘小憩
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6000 + Math.random() * 4000;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * KITTY_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % KITTY_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = KITTY_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "graceful_nap" ? 9600 : S.idleActKind === "chin_rest" ? 6400 : 5400;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6500 + Math.random() * 4500;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
+
+    const chinGoal = S.idleActKind === "chin_rest" ? actEnv : 0;
+    const bowPatGoal = S.idleActKind === "bow_pat" ? actEnv : 0;
+    const napGoal = asleep ? (show && !grabbed && !shielding && ep.amt < 0.05 ? 1 : 0) : (S.idleActKind === "graceful_nap" ? actEnv : 0);
+    S.chinAmt += (chinGoal - S.chinAmt) * ease(chinGoal ? 5.2 : 12);
+    S.bowPatAmt += (bowPatGoal - S.bowPatAmt) * ease(bowPatGoal ? 5.8 : 12);
+    S.napAmt += (napGoal - S.napAmt) * ease(napGoal ? 4.2 : 13);
+    const chinW = smootherstep(0, 1, S.chinAmt);
+    const bowPatW = smootherstep(0, 1, S.bowPatAmt);
+    const napW = smootherstep(0, 1, S.napAmt);
+    const napRestW = smootherstep(0.28, 0.85, napW);
+    const kittyActSum = clamp(chinW + bowPatW + napW, 0, 1);
+
     if (!asleep && !shielding && !grabbed && t >= S.winkAt) {
       triggerWink(t, 1200);
     }
-    const winkActive = t < S.winkUntil && !asleep && !shielding && !grabbed;
+    const winkActive = (t < S.winkUntil || chinW > 0.45) && !asleep && !shielding && !grabbed && napRestW < 0.35;
 
     let follow = false;
     let pdx = 0;
@@ -1471,11 +1552,11 @@ export function createHelloKittyLive(canvas) {
       1 + breath * 0.014 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038;
-    const baseRootY = (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    const baseRootY = (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025) - napW * 0.055;
     pet.position.set(
       mix(S.shiftX, ep.rootX, ep.amt),
       mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
-      PET_Z + S.shiftZ * (1 - ep.amt),
+      PET_Z + (S.shiftZ + napW * 0.06) * (1 - ep.amt),
     );
     pet.rotation.set(
       0,
@@ -1484,13 +1565,13 @@ export function createHelloKittyLive(canvas) {
     );
 
     const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
-    const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0);
+    const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) + chinW * 0.05 + napW * 0.14;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt);
+      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt) * (1 - kittyActSum * 0.75);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.05 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08 - chinW * 0.03 + bowPatW * 0.03 + napW * 0.04) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
@@ -1498,6 +1579,7 @@ export function createHelloKittyLive(canvas) {
     for (let i = 0; i < footNodes.length; i++) {
       const f = footNodes[i];
       const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.04 + jumpY * 0.04;
+      f.grp.position.x = f.side * (0.21 - (chinW + bowPatW + napW) * 0.018);
       f.grp.position.y = f.baseY + kick;
       const isOuter = f.side === ep.outDir;
       const targetRz = ep.amt * (isOuter ? ep.outDir * ep.legSwing : -ep.outDir * 0.05);
@@ -1559,6 +1641,15 @@ export function createHelloKittyLive(canvas) {
       turnT = Math.sin(t / 2500) * 0.05;
       tiltT = Math.sin(t / 3200) * 0.025;
     }
+    if (kittyActSum > 0.01 && !grabbed && !shielding && !petting && !aiCelebrating && ep.amt < 0.08) {
+      const kNorm = 1 / Math.max(chinW + bowPatW + napW, 1e-4);
+      const actTurn = (0.08 * chinW - 0.08 * bowPatW + 0.05 * napW) * kNorm;
+      const actNod = ((BASE_HEAD_PITCH - 0.03) * chinW + (BASE_HEAD_PITCH - 0.04) * bowPatW + (BASE_HEAD_PITCH + 0.14) * napW) * kNorm;
+      const actTilt = ((-0.15 + Math.sin(t / 820) * 0.03) * chinW + (0.12 + Math.sin(t / 460) * 0.03) * bowPatW + 0.18 * napW) * kNorm;
+      turnT = mix(turnT, actTurn, kittyActSum);
+      nodT = mix(nodT, actNod, kittyActSum);
+      tiltT = mix(tiltT, actTilt, kittyActSum);
+    }
     if (ep.amt > 0.01 && !asleep && !shielding && !grabbed && !aiCelebrating) {
       const peekTurn = follow ? ep.headTurn + clamp(Math.tanh(pdx * 0.22) * 0.14, -0.14, 0.14) : ep.headTurn;
       const peekNod = BASE_HEAD_PITCH + ep.headNod + (follow ? clamp(-Math.tanh(pdy * 0.22) * 0.10, -0.10, 0.10) : 0);
@@ -1570,33 +1661,37 @@ export function createHelloKittyLive(canvas) {
     S.turn += (turnT - S.turn) * ease(7.5);
     S.nod += (nodT - S.nod) * ease(8.5);
     S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(5.5);
+    head.position.set(0, 1.20 - napRestW * 0.06, 0.03 + napRestW * 0.05);
     head.rotation.set(S.nod, S.turn, S.tilt);
 
+    const bowPatPulse = bowPatW * Math.sin(actU * Math.PI * 6) * 0.14;
     const bowBounce =
       (typing ? Math.sin(t / 100) * 0.06 : rhythmBeat > 0.02 ? rhythmBeat * 0.12 * rhythmSide : Math.sin(t / 920) * 0.02) +
       (aiCelebrating || petting ? Math.sin(t / 95) * 0.11 : 0) +
+      bowPatPulse +
       (jumpY > 0.02 ? 0.10 : 0) -
       S.tilt * 0.25;
     [S.bowRz, S.bowRzVel] = damp(S.bowRz, S.bowRzVel, -0.40 + bowBounce, 11, dt);
     bowPivot.rotation.z = S.bowRz;
 
-    const spBoost = winkActive || aiCelebrating || petting ? 1.0 : 0.44;
+    const spBoost = winkActive || aiCelebrating || petting || chinW > 0.2 || bowPatW > 0.2 ? 1.0 : 0.44;
     const spPulse1 = 0.72 + 0.28 * Math.sin(t / 280);
     const spPulse2 = 0.72 + 0.28 * Math.cos(t / 320);
-    sp1.scale.setScalar(spPulse1 * (winkActive || aiCelebrating ? 1.25 : 0.88));
-    sp2.scale.setScalar(spPulse2 * (winkActive || aiCelebrating ? 1.15 : 0.78));
-    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * (1 - sleep);
-    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * (1 - sleep);
+    sp1.scale.setScalar(spPulse1 * (winkActive || aiCelebrating || chinW > 0.2 ? 1.25 : 0.88));
+    sp2.scale.setScalar(spPulse2 * (winkActive || aiCelebrating || bowPatW > 0.2 ? 1.15 : 0.78));
+    const spQuiet = clamp(1 - Math.max(sleep, napRestW * 0.85), 0, 1);
+    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * spQuiet;
+    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * spQuiet;
 
     if (t > S.blinkAt) {
       S.blinkUntil = t + 135;
       S.blinkAt = t + 2700 + Math.random() * 2900;
     }
-    const blinking = t < S.blinkUntil && !grabbed && !winkActive;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0);
+    const blinking = t < S.blinkUntil && !grabbed && !winkActive && napRestW < 0.35;
+    const lidT = Math.max(sleep, napRestW, state.close || 0, S.shield, blinking ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
 
-    const happyEye = petting || aiCelebrating;
+    const happyEye = petting || aiCelebrating || bowPatW > 0.45;
     const winkR = (winkActive || aiWaiting) && !happyEye;
     const gx = follow ? clamp(Math.tanh(pdx * 0.35) * 0.020, -0.020, 0.020) : looking ? (lastSide === "L" ? -0.012 : 0.012) : 0;
     const gy = follow ? clamp(-Math.tanh(pdy * 0.45) * 0.022, -0.022, 0.022) : looking ? -0.010 : 0;
@@ -1682,7 +1777,7 @@ export function createHelloKittyLive(canvas) {
               goal.x += sSign * 0.05;
             }
             p.pos.lerp(goal, ease(18));
-          } else if (follow && pdy < -0.5) {
+          } else if (follow && pdy < -0.5 && kittyActSum < 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.56, 0.24);
             p.pos.lerp(goal, ease(10));
@@ -1692,13 +1787,64 @@ export function createHelloKittyLive(canvas) {
               goal.y += rhythmBeat * 0.065;
               goal.z += 0.05;
             }
+            if (kittyActSum > 0.01) {
+              const s = side === "L" ? -1 : 1;
+              // 1. 托腮甜笑：双小白爪轻托双颊下方外侧（清晰可见又不穿脸）
+              const chX = s * 0.50;
+              const chY = 1.02 + Math.sin(t / 680 + s) * 0.016;
+              const chZ = 0.60;
+              // 2. 轻理红蝴蝶结：右爪沿右颊外侧前上方优雅抬起轻拍红蝴蝶结，左爪端庄轻放胸前
+              let bpX = -0.34;
+              let bpY = 0.46 + breath * 0.01;
+              let bpZ = 0.46;
+              if (side === "R") {
+                bpX = 0.94 + Math.cos(actU * Math.PI * 6) * 0.03;
+                bpY = 1.18 + Math.sin(actU * Math.PI * 6) * 0.06;
+                bpZ = 0.68;
+              }
+              // 3. 优雅趴键盘小憩：双爪整齐交叠垫于键盘边缘
+              const npX = s * 0.22;
+              const npY = 0.42 + breath * 0.012;
+              const npZ = 0.60;
+              const kNorm = 1 / Math.max(chinW + bowPatW + napW, 1e-4);
+              actGoal.set(
+                (chX * chinW + bpX * bowPatW + npX * napW) * kNorm,
+                (chY * chinW + bpY * bowPatW + npY * napW) * kNorm,
+                (chZ * chinW + bpZ * bowPatW + npZ * napW) * kNorm,
+              );
+              goal.lerp(actGoal, kittyActSum);
+            }
             p.pos.lerp(goal, ease(9));
           }
         }
       }
 
-      poseArm(p, p.pos, mix(1.48, 1.72, ep.amt));
+      const armStretch = Math.max(mix(1.48, 1.72, ep.amt), mix(1.48, 2.15, bowPatW), mix(1.48, 1.92, chinW));
+      poseArm(p, p.pos, armStretch);
     }
+
+    // 樱花与粉心 / 柔粉 Zzz 特效更新（严格零呼噜鼻泡，外圈环绕绝不遮挡蝴蝶结与猫耳）
+    const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
+    const kittySleepFx = fxBlocked ? 0 : (asleep ? 1 : napRestW);
+    const kittyMoodFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : clamp(chinW + bowPatW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: kittySleepFx,
+      snoreAmt: 0,
+      moodAmt: kittyMoodFx,
+      offsetX: 0.84,
+      offsetY: 0.52,
+      haloX: 1.14,
+      haloY: 0.34,
+      driftX: 0.42,
+      driftY: 0.56,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    const actDelta = Math.abs(chinGoal - S.chinAmt) > 0.01 || Math.abs(bowPatGoal - S.bowPatAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "chin_rest" || S.idleActKind === "bow_pat" || (S.idleActKind === "graceful_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
@@ -1709,6 +1855,7 @@ export function createHelloKittyLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1740,6 +1887,7 @@ export function createHelloKittyLive(canvas) {
     poke,
     headPoint,
     pawPoint,
+    isAnimating: () => S.actAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";

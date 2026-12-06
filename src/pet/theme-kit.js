@@ -114,7 +114,7 @@ export function normalizeTheme(raw) {
     version: 1,
     id: typeof raw.id === "string" ? raw.id.slice(0, 32) : "custom",
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 32) : "自定义主题",
-    skin: typeof raw.skin === "string" && ["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(raw.skin) ? raw.skin : undefined,
+    skin: typeof raw.skin === "string" && ["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(raw.skin) ? raw.skin : undefined,
     keyboard: hasKb ? kb : null,
     accessory: acc,
     accessoryColor: cleanHex(raw.accessoryColor, "#38bdf8"),
@@ -1166,35 +1166,6 @@ function dmBuildEmblem(kind, rimHex, isLow) {
     return grp;
   }
 
-  if (kind === "snow") {
-    const iceMat = dmCreateVelvetMat("#7bc8f6", 0.20);
-    const coreMat = dmCreateVelvetMat("#f6f7fd", 0.16);
-    const gemMat = dmCreateVelvetMat("#eb8428", 0.18);
-    const barGeo = new THREE.BoxGeometry(0.020, 0.112, 0.012);
-    for (let i = 0; i < 3; i++) {
-      const a = (i * Math.PI) / 3;
-      const br = new THREE.Mesh(barGeo, inkMat);
-      br.scale.set(1.30, 1.09, 1.38);
-      br.rotation.z = a;
-      const bm = new THREE.Mesh(barGeo, iceMat);
-      bm.position.z = 0.002;
-      bm.rotation.z = a;
-      grp.add(br, bm);
-    }
-    const hexGeo = new THREE.CylinderGeometry(0.030, 0.030, 0.016, 6);
-    hexGeo.rotateX(Math.PI / 2);
-    const hr = new THREE.Mesh(hexGeo, inkMat);
-    hr.scale.set(1.20, 1.20, 1.25);
-    const hm = new THREE.Mesh(hexGeo, coreMat);
-    hm.position.z = 0.003;
-    const gem = new THREE.Mesh(sphGeo, gemMat);
-    gem.scale.set(0.013, 0.013, 0.010);
-    gem.position.z = 0.011;
-    grp.add(hr, hm, gem);
-    grp.rotation.set(0.36, 0, 0);
-    return grp;
-  }
-
   if (kind === "doll") {
     const hoodMat = dmCreateVelvetMat("#fafcff", 0.18);
     const earInMat = dmCreateVelvetMat("#6faef7", 0.18);
@@ -1321,7 +1292,7 @@ export function createDesignerMouse3D(opts = {}) {
 }
 
 /**
- * 3D WebGL 视图尺寸同步（全 9 套 3D 角色共享）。
+ * 3D WebGL 视图尺寸同步（全系列 3D 角色共享）。
  * 当实际画布像素尺寸与 pixelRatio 未变化时跳过 renderer.setSize，避免冗余 resize() 清空画布缓冲区造成闪烁。
  */
 export function syncWebGLViewSize(renderer, canvas, camera, maxDpr) {
@@ -1342,4 +1313,706 @@ export function syncWebGLViewSize(renderer, canvas, camera, maxDpr) {
     camera.fov = fov;
     camera.updateProjectionMatrix();
   }
+}
+
+/* ==================== 共享五次缓动 & 分 IP 专属 3D 氛围特效套件 ==================== */
+
+export function smootherstep(a, b, v) {
+  const t = dmClamp((v - a) / (b - a), 0, 1);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+
+function vfxLerpHex(hexA, hexB, t) {
+  const ca = new THREE.Color(hexA);
+  const cb = new THREE.Color(hexB);
+  ca.lerp(cb, dmClamp(t, 0, 1));
+  return `#${ca.getHexString()}`;
+}
+
+export function deriveVfxPalette(accentHex = "#6aa8ff", primaryHex = "#ffffff") {
+  const acc = cleanHex(accentHex, "#6aa8ff");
+  const pri = cleanHex(primaryHex, "#ffffff");
+  return {
+    zzzStroke: vfxLerpHex(acc, "#1a1426", 0.56),
+    zzzTop: "#ffffff",
+    zzzMid: vfxLerpHex(acc, "#ffffff", 0.55),
+    zzzBot: vfxLerpHex(acc, pri, 0.18),
+    bubbleTint: vfxLerpHex(acc, "#ffffff", 0.45),
+    motifStroke: vfxLerpHex(acc, "#1a1426", 0.54),
+    motifFillA: vfxLerpHex(acc, "#ffffff", 0.58),
+    motifFillB: acc,
+    snoreTint: dmHexToSrgb(vfxLerpHex(acc, "#ffffff", 0.65)),
+  };
+}
+
+function vfxCreateZzzTex(pal) {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, size, size);
+  g.save();
+  g.translate(size * 0.5, size * 0.52);
+  g.rotate(-0.10);
+
+  g.beginPath();
+  g.moveTo(-54, -58);
+  g.lineTo(54, -58);
+  g.lineTo(-52, 56);
+  g.lineTo(56, 56);
+  g.lineJoin = "round";
+  g.lineCap = "round";
+  g.lineWidth = 52;
+  g.strokeStyle = pal.zzzStroke || "#7a4212";
+  g.stroke();
+
+  const grad = g.createLinearGradient(0, -76, 0, 76);
+  grad.addColorStop(0, pal.zzzTop || "#fffef6");
+  grad.addColorStop(0.55, pal.zzzMid || "#ffe9a8");
+  grad.addColorStop(1, pal.zzzBot || "#ffca5c");
+  g.lineWidth = 30;
+  g.strokeStyle = grad;
+  g.stroke();
+
+  g.beginPath();
+  g.moveTo(-42, -62);
+  g.lineTo(22, -62);
+  g.lineWidth = 8;
+  g.strokeStyle = "rgba(255, 255, 255, 0.86)";
+  g.stroke();
+  g.restore();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function vfxCreateBubbleTex(pal) {
+  const size = 128;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const r = size * 0.42;
+  const tc = new THREE.Color(pal.bubbleTint || "#ffe8cc");
+  const tr = Math.round(tc.r * 255);
+  const tg = Math.round(tc.g * 255);
+  const tb = Math.round(tc.b * 255);
+
+  const fill = g.createRadialGradient(cx - r * 0.25, cy - r * 0.28, r * 0.08, cx, cy, r);
+  fill.addColorStop(0, "rgba(255, 255, 255, 0.16)");
+  fill.addColorStop(0.58, `rgba(${tr}, ${tg}, ${tb}, 0.26)`);
+  fill.addColorStop(0.84, `rgba(${tr}, ${tg}, ${tb}, 0.64)`);
+  fill.addColorStop(0.96, "rgba(255, 255, 255, 0.90)");
+  fill.addColorStop(1, "rgba(255, 255, 255, 0.0)");
+  g.fillStyle = fill;
+  g.beginPath();
+  g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.fill();
+
+  g.beginPath();
+  g.arc(cx, cy, r - 2.5, -Math.PI * 0.82, -Math.PI * 0.36);
+  g.lineCap = "round";
+  g.lineWidth = 6.5;
+  g.strokeStyle = "rgba(255, 255, 255, 0.92)";
+  g.stroke();
+
+  g.beginPath();
+  g.arc(cx + r * 0.36, cy + r * 0.36, r * 0.11, 0, Math.PI * 2);
+  g.fillStyle = "rgba(255, 255, 255, 0.74)";
+  g.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function vfxCreateMotifTex(kind, variant, pal) {
+  const size = 192;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const stroke = pal.motifStroke || "#7a4212";
+  const fillA = pal.motifFillA || "#fff6cc";
+  const fillB = pal.motifFillB || "#ffca5c";
+
+  g.save();
+  g.translate(cx, cy);
+  g.lineJoin = "round";
+  g.lineCap = "round";
+
+  const makeGrad = (y0 = -58, y1 = 58) => {
+    const gr = g.createLinearGradient(0, y0, 0, y1);
+    gr.addColorStop(0, fillA);
+    gr.addColorStop(1, fillB);
+    return gr;
+  };
+
+  const drawHeart = () => {
+    g.rotate(variant ? 0.10 : -0.10);
+    g.beginPath();
+    g.moveTo(0, 48);
+    g.bezierCurveTo(-66, 8, -68, -48, -28, -50);
+    g.bezierCurveTo(-8, -52, 0, -32, 0, -24);
+    g.bezierCurveTo(0, -32, 8, -52, 28, -50);
+    g.bezierCurveTo(68, -48, 66, 8, 0, 48);
+    g.closePath();
+    g.lineWidth = 18;
+    g.strokeStyle = stroke;
+    g.stroke();
+    g.fillStyle = makeGrad(-52, 50);
+    g.fill();
+    g.beginPath();
+    g.arc(-26, -24, 10, Math.PI * 1.1, Math.PI * 1.75);
+    g.lineWidth = 7;
+    g.strokeStyle = "rgba(255, 255, 255, 0.88)";
+    g.stroke();
+  };
+
+  const drawFourStar = (rOut = 58, rIn = 18) => {
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? rOut : rIn;
+      const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) g.moveTo(px, py);
+      else g.lineTo(px, py);
+    }
+    g.closePath();
+    g.lineWidth = 18;
+    g.strokeStyle = stroke;
+    g.stroke();
+    g.fillStyle = makeGrad(-rOut, rOut);
+    g.fill();
+    g.beginPath();
+    g.arc(-10, -14, 7, 0, Math.PI * 2);
+    g.fillStyle = "rgba(255, 255, 255, 0.90)";
+    g.fill();
+  };
+
+  if (kind === "sakura") {
+    if (variant === 0) {
+      // 5 瓣柔粉樱花
+      g.save();
+      for (let i = 0; i < 5; i++) {
+        g.save();
+        g.rotate((i / 5) * Math.PI * 2 - Math.PI / 2);
+        g.beginPath();
+        g.moveTo(0, -6);
+        g.bezierCurveTo(-24, -22, -26, -54, -6, -60);
+        g.lineTo(0, -50);
+        g.lineTo(6, -60);
+        g.bezierCurveTo(26, -54, 24, -22, 0, -6);
+        g.closePath();
+        g.lineWidth = 14;
+        g.strokeStyle = stroke;
+        g.stroke();
+        g.restore();
+      }
+      for (let i = 0; i < 5; i++) {
+        g.save();
+        g.rotate((i / 5) * Math.PI * 2 - Math.PI / 2);
+        g.beginPath();
+        g.moveTo(0, -6);
+        g.bezierCurveTo(-24, -22, -26, -54, -6, -60);
+        g.lineTo(0, -50);
+        g.lineTo(6, -60);
+        g.bezierCurveTo(26, -54, 24, -22, 0, -6);
+        g.closePath();
+        g.fillStyle = makeGrad(-60, -4);
+        g.fill();
+        g.restore();
+      }
+      g.beginPath();
+      g.arc(0, 0, 12, 0, Math.PI * 2);
+      g.fillStyle = "#ffe066";
+      g.fill();
+      g.lineWidth = 4;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.restore();
+    } else {
+      drawHeart();
+    }
+  } else if (kind === "honey") {
+    if (variant === 0) {
+      // 圆润暖蜂蜜滴
+      g.beginPath();
+      g.moveTo(0, -60);
+      g.bezierCurveTo(36, -16, 50, 14, 42, 34);
+      g.bezierCurveTo(34, 56, -34, 56, -42, 34);
+      g.bezierCurveTo(-50, 14, -36, -16, 0, -60);
+      g.closePath();
+      g.lineWidth = 18;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.fillStyle = makeGrad(-56, 52);
+      g.fill();
+      g.beginPath();
+      g.arc(-16, 16, 9, 0, Math.PI * 2);
+      g.fillStyle = "rgba(255, 255, 255, 0.88)";
+      g.fill();
+    } else {
+      drawFourStar(56, 20);
+    }
+  } else if (kind === "yaha") {
+    if (variant === 0) {
+      // 活力圆润五角星
+      g.rotate(-0.12);
+      g.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 58 : 28;
+        const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.closePath();
+      g.lineWidth = 18;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.fillStyle = makeGrad(-58, 56);
+      g.fill();
+      g.beginPath();
+      g.arc(-14, -14, 8, 0, Math.PI * 2);
+      g.fillStyle = "rgba(255, 255, 255, 0.88)";
+      g.fill();
+    } else {
+      // 俏皮音符 ♪
+      g.rotate(-0.08);
+      g.beginPath();
+      g.moveTo(4, 34);
+      g.lineTo(4, -52);
+      g.bezierCurveTo(28, -50, 52, -32, 46, -8);
+      g.lineWidth = 24;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.beginPath();
+      g.ellipse(-16, 36, 26, 20, -0.32, 0, Math.PI * 2);
+      g.lineWidth = 16;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.fillStyle = makeGrad(-52, 54);
+      g.fill();
+      g.beginPath();
+      g.moveTo(4, 34);
+      g.lineTo(4, -52);
+      g.bezierCurveTo(28, -50, 52, -32, 46, -8);
+      g.lineWidth = 12;
+      g.strokeStyle = makeGrad(-52, 54);
+      g.stroke();
+      g.beginPath();
+      g.arc(-22, 30, 6, 0, Math.PI * 2);
+      g.fillStyle = "rgba(255, 255, 255, 0.86)";
+      g.fill();
+    }
+  } else if (kind === "light") {
+    if (variant === 0) {
+      drawFourStar(62, 16);
+    } else {
+      // 光系暖金星尘球
+      const glow = g.createRadialGradient(0, 0, 6, 0, 0, 60);
+      glow.addColorStop(0, "rgba(255, 255, 240, 1)");
+      glow.addColorStop(0.45, fillA);
+      glow.addColorStop(0.75, fillB);
+      glow.addColorStop(1, "rgba(255, 232, 130, 0)");
+      g.fillStyle = glow;
+      g.beginPath();
+      g.arc(0, 0, 60, 0, Math.PI * 2);
+      g.fill();
+      g.beginPath();
+      g.arc(0, 0, 26, 0, Math.PI * 2);
+      g.lineWidth = 8;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.fillStyle = "#ffffff";
+      g.fill();
+    }
+  } else if (kind === "frost") {
+    if (variant === 0) {
+      // 柔和六角冰晶雪花
+      for (const pass of [0, 1]) {
+        g.lineWidth = pass === 0 ? 22 : 11;
+        g.strokeStyle = pass === 0 ? stroke : makeGrad(-56, 56);
+        for (let i = 0; i < 6; i++) {
+          g.save();
+          g.rotate((i / 6) * Math.PI * 2);
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.lineTo(0, -54);
+          g.moveTo(-14, -32);
+          g.lineTo(0, -42);
+          g.lineTo(14, -32);
+          g.stroke();
+          g.restore();
+        }
+      }
+      g.beginPath();
+      g.arc(0, 0, 11, 0, Math.PI * 2);
+      g.fillStyle = "#ffffff";
+      g.fill();
+    } else {
+      drawFourStar(54, 17);
+    }
+  } else if (kind === "moon") {
+    if (variant === 0) {
+      // 月光金弯月
+      g.rotate(-0.18);
+      g.beginPath();
+      g.arc(0, 0, 48, 0.42 * Math.PI, 1.58 * Math.PI, false);
+      g.arc(20, -4, 38, 1.46 * Math.PI, 0.54 * Math.PI, true);
+      g.closePath();
+      g.lineWidth = 18;
+      g.strokeStyle = stroke;
+      g.stroke();
+      g.fillStyle = makeGrad(-50, 50);
+      g.fill();
+      g.beginPath();
+      g.arc(-28, -14, 6.5, 0, Math.PI * 2);
+      g.fillStyle = "rgba(255, 255, 255, 0.88)";
+      g.fill();
+    } else {
+      drawFourStar(52, 16);
+    }
+  } else {
+    // 默认自定义工坊：星芒 + 小爱心
+    if (variant === 0) drawFourStar(56, 18);
+    else drawHeart();
+  }
+
+  g.restore();
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  return tex;
+}
+
+function vfxCreateSnoreMaterial(tintVec) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uOpacity: { value: 0.0 },
+      uTint: { value: tintVec ? tintVec.clone() : new THREE.Vector3(0.84, 0.94, 1.0) },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vNormalView = normalize(normalMatrix * normalize(normal));
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      uniform vec3 uTint;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        float ndv = max(dot(n, v), 0.0);
+        float fresnel = pow(1.0 - ndv, 1.85);
+        float rimBand = smoothstep(0.55, 0.92, 1.0 - ndv);
+        float spec1 = pow(max(dot(n, normalize(vec3(-0.42, 0.64, 0.64))), 0.0), 26.0);
+        float spec2 = pow(max(dot(n, normalize(vec3(0.45, -0.35, 0.82))), 0.0), 16.0) * 0.42;
+        vec3 bodyCol = mix(vec3(0.76, 0.90, 1.0), uTint, smoothstep(-0.35, 0.65, n.y));
+        vec3 rimCol = mix(vec3(0.42, 0.66, 0.92), uTint * 0.62, 0.35);
+        vec3 col = mix(bodyCol, rimCol, rimBand * 0.72);
+        col = mix(col, vec3(1.0), clamp(spec1 * 1.15 + spec2, 0.0, 1.0));
+        float alpha = clamp((0.28 + fresnel * 0.68 + rimBand * 0.28 + spec1 * 0.85) * uOpacity, 0.0, 0.96);
+        gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), alpha);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}
+
+/**
+ * 共享分 IP 3D 氛围特效控制器：
+ * - 按 IP 定制配色的手绘 Zzz + 梦境气泡（睡眠 / 打盹剧场）
+ * - 按 IP 定制图形的漂浮情绪特效（樱花爱心 / 蜂蜜星 / YAHA音符星 / 光尘 / 冰晶雪花 / 月牙）
+ * - 可选 3D 呼吸呼噜鼻泡（严格按角色气质开关：Kitty 与帽兜娃娃强制关闭）
+ */
+export function createIpVfxController(scene, opts = {}) {
+  const {
+    motif = "sparkle",
+    palette: initPalette = {},
+    scale = 1.0,
+    renderOrder = 6,
+    snoreEnabled = false,
+    snoreParent = null,
+    snoreOffset = [0, 0, 0.55],
+    snoreScale = 0.12,
+    bounds = { minX: -1.55, maxX: 1.55, minY: 0.65, maxY: 2.38, minZ: -0.25, maxZ: 1.05 },
+  } = opts;
+
+  let curPalette = { ...initPalette };
+  const fxGroup = new THREE.Group();
+  fxGroup.visible = false;
+  scene.add(fxGroup);
+
+  let zzzTex = vfxCreateZzzTex(curPalette);
+  let bubbleTex = vfxCreateBubbleTex(curPalette);
+  let motifTexA = vfxCreateMotifTex(motif, 0, curPalette);
+  let motifTexB = vfxCreateMotifTex(motif, 1, curPalette);
+
+  const zzzSprites = [];
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: zzzTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.renderOrder = renderOrder + 1;
+    sp.visible = false;
+    fxGroup.add(sp);
+    zzzSprites.push(sp);
+  }
+
+  const dreamBubbles = [];
+  for (let i = 0; i < 2; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: bubbleTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.renderOrder = renderOrder;
+    sp.visible = false;
+    fxGroup.add(sp);
+    dreamBubbles.push(sp);
+  }
+
+  const motifSprites = [];
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: i % 2 === 0 ? motifTexA : motifTexB,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.renderOrder = renderOrder + 2;
+    sp.visible = false;
+    fxGroup.add(sp);
+    motifSprites.push(sp);
+  }
+
+  let snoreMesh = null;
+  let snoreMat = null;
+  let snoreGeo = null;
+  if (snoreEnabled && snoreParent) {
+    snoreGeo = new THREE.SphereGeometry(snoreScale, 16, 12);
+    const tintVec = curPalette.snoreTint instanceof THREE.Vector3
+      ? curPalette.snoreTint
+      : Array.isArray(curPalette.snoreTint)
+        ? new THREE.Vector3(curPalette.snoreTint[0], curPalette.snoreTint[1], curPalette.snoreTint[2])
+        : new THREE.Vector3(1.0, 0.96, 0.86);
+    snoreMat = vfxCreateSnoreMaterial(tintVec);
+    snoreMesh = new THREE.Mesh(snoreGeo, snoreMat);
+    snoreMesh.position.set(snoreOffset[0], snoreOffset[1], snoreOffset[2]);
+    snoreMesh.renderOrder = renderOrder + 1;
+    snoreMesh.visible = false;
+    snoreParent.add(snoreMesh);
+  }
+
+  let zzzVal = 0;
+  let snoreVal = 0;
+  let moodVal = 0;
+
+  function setPalette(nextPalette = {}) {
+    curPalette = { ...curPalette, ...nextPalette };
+    const nextZzz = vfxCreateZzzTex(curPalette);
+    const nextBub = vfxCreateBubbleTex(curPalette);
+    const nextMA = vfxCreateMotifTex(motif, 0, curPalette);
+    const nextMB = vfxCreateMotifTex(motif, 1, curPalette);
+    for (const sp of zzzSprites) {
+      sp.material.map = nextZzz;
+      sp.material.needsUpdate = true;
+    }
+    for (const sp of dreamBubbles) {
+      sp.material.map = nextBub;
+      sp.material.needsUpdate = true;
+    }
+    for (let i = 0; i < motifSprites.length; i++) {
+      motifSprites[i].material.map = i % 2 === 0 ? nextMA : nextMB;
+      motifSprites[i].material.needsUpdate = true;
+    }
+    zzzTex.dispose();
+    bubbleTex.dispose();
+    motifTexA.dispose();
+    motifTexB.dispose();
+    zzzTex = nextZzz;
+    bubbleTex = nextBub;
+    motifTexA = nextMA;
+    motifTexB = nextMB;
+    if (snoreMat && curPalette.snoreTint) {
+      const tv = curPalette.snoreTint instanceof THREE.Vector3
+        ? curPalette.snoreTint
+        : new THREE.Vector3(curPalette.snoreTint[0], curPalette.snoreTint[1], curPalette.snoreTint[2]);
+      snoreMat.uniforms.uTint.value.copy(tv);
+    }
+  }
+
+  function update({
+    anchor,
+    sleepAmt = 0,
+    snoreAmt = 0,
+    moodAmt = 0,
+    driftX = 0.54,
+    driftY = 0.68,
+    offsetX = 0.68,
+    offsetY = 0.44,
+    haloX = 0.98,
+    haloY = 0.36,
+    t = performance.now(),
+    phase = 0,
+    dt = 0.016,
+  } = {}) {
+    const safeDt = Math.min(0.05, Math.max(0.001, dt));
+    const ez = (k) => 1 - Math.exp(-safeDt * k);
+    const zGoal = dmClamp(sleepAmt, 0, 1);
+    const sGoal = snoreMesh ? dmClamp(snoreAmt, 0, 1) : 0;
+    const mGoal = dmClamp(moodAmt, 0, 1);
+
+    zzzVal += (zGoal - zzzVal) * ez(zGoal > zzzVal ? 4.8 : 16);
+    snoreVal += (sGoal - snoreVal) * ez(sGoal > snoreVal ? 4.8 : 16);
+    moodVal += (mGoal - moodVal) * ez(mGoal > moodVal ? 7.5 : 15);
+    if (zzzVal < 0.005 && zGoal === 0) zzzVal = 0;
+    if (snoreVal < 0.005 && sGoal === 0) snoreVal = 0;
+    if (moodVal < 0.005 && mGoal === 0) moodVal = 0;
+
+    if (snoreMesh && snoreMat) {
+      snoreMesh.visible = snoreVal > 0.02;
+      if (snoreMesh.visible) {
+        const snorePulse = 0.54 + 0.46 * Math.sin(phase - 0.55);
+        const sB = (0.46 + 0.62 * snorePulse) * snoreVal;
+        snoreMesh.scale.set(sB * 1.08, sB * 0.96, sB * 1.08);
+        snoreMat.uniforms.uOpacity.value = dmClamp(snoreVal * (0.78 + 0.20 * snorePulse), 0, 0.95);
+      }
+    }
+
+    const anyFx = zzzVal > 0.015 || moodVal > 0.015;
+    fxGroup.visible = anyFx && !!anchor;
+    if (fxGroup.visible && anchor) {
+      const ax = dmClamp(anchor.x + offsetX * scale, bounds.minX, bounds.maxX);
+      const ay = dmClamp(anchor.y + offsetY * scale, bounds.minY, bounds.maxY);
+      const az = dmClamp(anchor.z + 0.30 * scale, bounds.minZ, bounds.maxZ);
+
+      for (let i = 0; i < zzzSprites.length; i++) {
+        const sp = zzzSprites[i];
+        if (zzzVal <= 0.015) {
+          sp.visible = false;
+          continue;
+        }
+        const zp = ((t * 0.00038 + i / zzzSprites.length) % 1 + 1) % 1;
+        const zAlpha = dmSmooth(0.0, 0.18, zp) * (1 - dmSmooth(0.68, 1.0, zp)) * zzzVal;
+        const zScale = (0.19 + 0.21 * dmSmooth(0.0, 0.58, zp)) * (1 - 0.16 * dmSmooth(0.76, 1.0, zp)) * scale;
+        sp.position.set(
+          dmClamp(ax + (0.06 + zp * driftX + Math.sin(zp * Math.PI * 2 + i * 1.7) * 0.06) * scale, bounds.minX, bounds.maxX),
+          dmClamp(ay + zp * driftY * scale, bounds.minY, bounds.maxY),
+          az + zp * 0.14 * scale,
+        );
+        sp.scale.setScalar(zScale);
+        sp.material.rotation = Math.sin(zp * Math.PI * 2 + i * 1.4) * 0.15 - 0.06;
+        sp.material.opacity = zAlpha;
+        sp.visible = zAlpha > 0.01;
+      }
+
+      for (let i = 0; i < dreamBubbles.length; i++) {
+        const sp = dreamBubbles[i];
+        if (zzzVal <= 0.015) {
+          sp.visible = false;
+          continue;
+        }
+        const bp = ((t * 0.00046 + i * 0.5 + 0.22) % 1 + 1) % 1;
+        const bAlpha = dmSmooth(0.0, 0.16, bp) * (1 - dmSmooth(0.66, 1.0, bp)) * zzzVal * 0.86;
+        const bScale = (0.11 + 0.13 * bp) * scale;
+        sp.position.set(
+          dmClamp(ax + ((i === 0 ? 0.04 : 0.22) + bp * driftX * 0.68 + Math.cos(bp * Math.PI * 2 + i) * 0.05) * scale, bounds.minX, bounds.maxX),
+          dmClamp(ay + (-0.06 + bp * driftY * 0.92) * scale, bounds.minY, bounds.maxY),
+          az + (0.10 + bp * 0.12) * scale,
+        );
+        sp.scale.setScalar(bScale);
+        sp.material.opacity = bAlpha;
+        sp.visible = bAlpha > 0.01;
+      }
+
+      // 外圈环绕光环坐标：严格远离脸部、耳朵与蝴蝶结，绝不贴在额头或耳朵上
+      const mxBase = dmClamp(anchor.x, bounds.minX, bounds.maxX);
+      const myBase = dmClamp(anchor.y + haloY * scale, bounds.minY, bounds.maxY);
+      const sideSlots = [-haloX, haloX, haloX * 0.82];
+      const ySlots = [0.06, 0.16, 0.44];
+      for (let i = 0; i < motifSprites.length; i++) {
+        const sp = motifSprites[i];
+        if (moodVal <= 0.015) {
+          sp.visible = false;
+          continue;
+        }
+        const mp = ((t * 0.00056 + i / motifSprites.length) % 1 + 1) % 1;
+        const mAlpha = dmSmooth(0.0, 0.18, mp) * (1 - dmSmooth(0.68, 1.0, mp)) * moodVal;
+        const mScale = (0.19 + 0.16 * dmSmooth(0.0, 0.45, mp)) * (1 - 0.18 * dmSmooth(0.75, 1.0, mp)) * scale;
+        sp.position.set(
+          dmClamp(mxBase + (sideSlots[i] + Math.sin(mp * Math.PI * 2 + i * 2.1) * 0.09) * scale, bounds.minX, bounds.maxX),
+          dmClamp(myBase + (ySlots[i] + mp * driftY * 0.72) * scale, bounds.minY, bounds.maxY),
+          az + 0.16 * scale,
+        );
+        sp.scale.setScalar(mScale);
+        sp.material.rotation = Math.sin(mp * Math.PI * 2 + i * 1.9) * 0.20;
+        sp.material.opacity = mAlpha;
+        sp.visible = mAlpha > 0.01;
+      }
+    }
+
+    const animating =
+      Math.abs(zGoal - zzzVal) > 0.015 ||
+      Math.abs(sGoal - snoreVal) > 0.015 ||
+      Math.abs(mGoal - moodVal) > 0.015 ||
+      moodVal > 0.04;
+
+    return { animating, zzzAmt: zzzVal, snoreAmt: snoreVal, moodAmt: moodVal };
+  }
+
+  function dispose() {
+    scene.remove(fxGroup);
+    for (const sp of [...zzzSprites, ...dreamBubbles, ...motifSprites]) {
+      sp.material.dispose();
+    }
+    zzzTex.dispose();
+    bubbleTex.dispose();
+    motifTexA.dispose();
+    motifTexB.dispose();
+    if (snoreMesh && snoreParent) {
+      snoreParent.remove(snoreMesh);
+      snoreGeo?.dispose();
+      snoreMat?.dispose();
+    }
+  }
+
+  return { group: fxGroup, update, setPalette, dispose };
 }

@@ -6,11 +6,12 @@ VibePaw (**桌面键盘宠**) operates at the desktop-utility boundary where tru
 
 1. **Zero Keystroke Logging / Zero Key-Value Exfiltration**
    - Keyboard and mouse hooks only record anonymous key-label cadence and spatial targets locally to drive the 3D pet animation and daily key-count counters.
-   - Password / sensitive input fields trigger automatic **Password Eye-Cover Shield (`shield`)** on macOS/Windows, immediately suppressing key-label broadcast over SSE.
+   - The automatic shield uses macOS Secure Input and, on Windows, native password edit controls and the focused UI Automation element’s password property. Windows suppresses input when this property cannot be determined. Apps that misreport the field type can limit detection. The manual shield remains active until explicitly released. Privacy mode also removes key labels from OBS events.
 2. **100% Pure-Local AI Quota Analysis (Zero Reverse-Proxy / Anti-Ban)**
    - VibePaw **never** initiates HTTP reverse proxies, OAuth impersonation, token replay, or cloud quota polling endpoints (especially against Google Antigravity, OpenAI Codex, or Anthropic Claude).
    - It reads **only already-persisted local files** on disk (`~/.codex/auth.json`, `~/.codex/sessions`, `~/.gemini/antigravity`, `~/.claude`, `~/.config/magpie/quotas.json`, etc.).
 3. **Sanitized Local Bridge & MCP Boundary**
+   - OBS uses a private read-only source URL. MCP and direct HTTP clients use a separate bearer credential in the OS user profile. Programs with access to that profile can read its credentials. HTTP requests must use the loopback Host and browser requests must be same-origin.
    - `GET http://127.0.0.1:27520/api/quotas` and MCP tool `get_ai_quotas` bind exclusively to `127.0.0.1`, redact/mask account identifiers (`us***@domain.com`), and never expose API keys, session tokens, cookies, or refresh credentials.
 
 ## Reporting a Vulnerability

@@ -77,7 +77,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "skin": { "type": "string", "enum": ["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"], "description": "Skin ID: dimo, cat (Black Cat), snow (Snowman), doll (Hoodie Doll), usagi (Chiikawa Usagi), hellokitty (Hello Kitty), rilakkuma (Rilakkuma), or capybara (Capybara Lulu)." }
+                    "skin": { "type": "string", "enum": ["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"], "description": "Skin ID: dimo, cat (Black Cat), doll (Hoodie Doll), usagi (Chiikawa Usagi), hellokitty (Hello Kitty), rilakkuma (Rilakkuma), or capybara (Capybara Lulu)." }
                 },
                 "required": ["skin"],
                 "additionalProperties": false
@@ -109,56 +109,78 @@ fn tool_definitions() -> Value {
 }
 
 fn call_bridge(tool: &str, args: &Value) -> Result<Value, String> {
+    let dir = crate::bridge::bridge_dir().map_err(|e| e.to_string())?;
+    let files = if let Ok(raw) = std::env::var("VIBEPAW_PORT") {
+        let port = raw
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "invalid VIBEPAW_PORT")?;
+        vec![dir.join(format!("mcp-{port}.json"))]
+    } else {
+        let mut files = vec![dir.join("mcp.json")];
+        // The most recently started instance may have closed while another is still running.
+        files.extend(
+            crate::bridge::candidate_ports()
+                .iter()
+                .map(|port| dir.join(format!("mcp-{port}.json"))),
+        );
+        files
+    };
+    call_bridge_at(&files, tool, args)
+}
+
+pub(crate) fn call_bridge_at(
+    files: &[std::path::PathBuf],
+    tool: &str,
+    args: &Value,
+) -> Result<Value, String> {
     let body = serde_json::to_vec(&json!({ "tool": tool, "args": args }))
         .map_err(|e| format!("serialize failed: {e}"))?;
-
-    let mut last_err = String::from("VibePaw desktop app is not running");
-    for port in crate::bridge::candidate_ports() {
-        let addr = format!("127.0.0.1:{port}");
-        let Ok(mut stream) = TcpStream::connect_timeout(
-            &addr.parse().unwrap(),
-            Duration::from_millis(350),
-        ) else {
-            continue;
-        };
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let req = format!(
-            "POST /api/mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        if stream.write_all(req.as_bytes()).is_err() || stream.write_all(&body).is_err() {
-            last_err = format!("failed writing to VibePaw bridge on port {port}");
-            continue;
-        }
-        let _ = stream.flush();
-
-        let mut raw = Vec::new();
-        if stream.read_to_end(&mut raw).is_err() || raw.is_empty() {
-            last_err = format!("empty response from VibePaw bridge on port {port}");
-            continue;
-        }
-        let text = String::from_utf8_lossy(&raw);
-        let Some((head, resp_body)) = text.split_once("\r\n\r\n") else {
-            last_err = "malformed HTTP response".to_string();
-            continue;
-        };
-        let parsed: Value = serde_json::from_str(resp_body.trim())
-            .map_err(|e| format!("invalid JSON response from bridge: {e}"))?;
-        if head.contains(" 200 ") || parsed.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-            return Ok(parsed);
-        }
-        let err_msg = parsed
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("bridge tool error")
-            .to_string();
-        return Err(err_msg);
+    let (mut stream, port, token) = files
+        .iter()
+        .find_map(|path| {
+            let raw = std::fs::read(path).ok()?;
+            let endpoint: crate::bridge::McpEndpoint = serde_json::from_slice(&raw).ok()?;
+            let token = uuid::Uuid::parse_str(&endpoint.token).ok()?.simple();
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], endpoint.port));
+            let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(350)).ok()?;
+            Some((stream, endpoint.port, token))
+        })
+        .ok_or("Launch VibePaw to initialize its local bridge")?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "POST /api/mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if stream.write_all(req.as_bytes()).is_err() || stream.write_all(&body).is_err() {
+        return Err(format!("failed writing to VibePaw bridge on port {port}"));
     }
+    let _ = stream.flush();
 
-    Err(format!(
-        "{last_err}. Launch the VibePaw desktop app first so the local bridge is listening on 127.0.0.1."
-    ))
+    let mut raw = Vec::new();
+    if stream.read_to_end(&mut raw).is_err() || raw.is_empty() {
+        return Err(format!("empty response from VibePaw bridge on port {port}"));
+    }
+    let text = String::from_utf8_lossy(&raw);
+    let Some((head, resp_body)) = text.split_once("\r\n\r\n") else {
+        return Err("malformed HTTP response".to_string());
+    };
+    let parsed: Value = serde_json::from_str(resp_body.trim())
+        .map_err(|e| format!("invalid JSON response from bridge: {e}"))?;
+    if head
+        .lines()
+        .next()
+        .is_some_and(|line| line.starts_with("HTTP/1.1 200 "))
+    {
+        return Ok(parsed);
+    }
+    let err_msg = parsed
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("bridge tool error")
+        .to_string();
+    Err(err_msg)
 }
 
 pub fn handle_jsonrpc_line(line: &str) -> Option<Value> {

@@ -7,7 +7,14 @@
  * 打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。和小黑（live3d-cat.js）互不共用代码。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 const KEY = 0xf7f8fc;
 const KEY_MOD = 0xc8defa;
@@ -2281,6 +2288,30 @@ export function createDimoLive(canvas) {
     anchor: { rx: HEAD_R[0], topY: HEAD_R[1], eyeY: 0.05, frontZ: HEAD_R[2], scale: 1.0 },
   });
 
+  // 迪莫光系精灵专属特效：暖金星光光尘 + 星蓝光金 Zzz + 深度熟睡呼噜泡泡
+  const ipVfx = createIpVfxController(scene, {
+    motif: "light",
+    scale: 1.08,
+    bounds: { minX: -1.95, maxX: 1.95, minY: 0.70, maxY: 3.35, minZ: -0.95, maxZ: 1.25 },
+    snoreEnabled: true,
+    snoreParent: head,
+    snoreOffset: [0.10, -0.22, HEAD_R[2] + 0.26],
+    snoreScale: 0.135,
+    palette: {
+      zzzStroke: "#31549c",
+      zzzTop: "#ffffff",
+      zzzMid: "#ffe98a",
+      zzzBot: "#84c5ff",
+      bubbleTint: "#bfe2ff",
+      motifStroke: "#31549c",
+      motifFillA: "#ffffe6",
+      motifFillB: "#ffd94a",
+      snoreTint: [0.84, 0.94, 1.0],
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  let dimoAnimating = false;
+
   const goal = V(0, 0, 0);
   const shoulderNow = V(0, 0, 0);
 
@@ -3192,6 +3223,52 @@ export function createDimoLive(canvas) {
       }
     }
 
+    // 迪莫光系精灵氛围特效：趴睡/熟睡飘浮星蓝金 Zzz（熟睡吹温和泡泡），伸懒腰/追尾/舔爪/摸头/庆祝飘浮光系星芒光尘
+    const fxBlocked = grabbed || shielding || S.strikeAmt > 0.25 || ep.amt > 0.12 || !!state.viewDebug;
+    const dimoSleepFx = fxBlocked ? 0 : asleep ? 1 : ((g.act === "lie" || (pd?.lie ?? 0) > 0.55) && wl * kE > 0.55 && !follow ? 0.85 : 0);
+    const dimoSnoreFx = fxBlocked ? 0 : (asleep && sleep > 0.55 ? 1 : 0);
+    const dimoMoodFx = fxBlocked || asleep || dimoSleepFx > 0.25
+      ? 0
+      : clamp(
+          (ws * kE > 0.25 ? ws * kE : 0) +
+            (g.act === "chase" ? Math.max(0.65, S.chase) : 0) +
+            (S.lickAmt > 0.35 ? S.lickAmt * 0.8 : 0) +
+            (petting ? 0.85 : 0) +
+            (aiCelebrating ? 0.95 : 0) +
+            (jumping ? 0.8 : 0),
+          0,
+          1,
+        );
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: dimoSleepFx,
+      snoreAmt: dimoSnoreFx,
+      moodAmt: dimoMoodFx,
+      offsetX: 0.88,
+      offsetY: 0.44,
+      haloX: 1.12,
+      haloY: 0.42,
+      driftX: 0.42,
+      driftY: 0.54,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    dimoAnimating =
+      Math.abs(S.kV) > 0.01 ||
+      Math.abs(S.lieV) > 0.01 ||
+      Math.abs(S.stretchV) > 0.01 ||
+      Math.abs(S.yawV) > 0.02 ||
+      S.v > 0.015 ||
+      S.gaitAmp > 0.02 ||
+      g.act === "chase" ||
+      g.act === "stretch" ||
+      S.lickAmt > 0.02 ||
+      jumping ||
+      (su >= 0 && su < 1) ||
+      vfxRes.animating;
+
     themeCtrl.update(t * 0.001);
     const dbgHideBoard = state.viewDebug?.board === false;
     kbReveal.apply(show && !dbgHideBoard, dt, dbgHideBoard);
@@ -3263,6 +3340,7 @@ export function createDimoLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -3352,6 +3430,7 @@ export function createDimoLive(canvas) {
     headPoint,
     pawPoint,
     poke,
+    isAnimating: () => dimoAnimating,
     setTheme: (raw) => themeCtrl.apply(raw),
     getTheme: () => themeCtrl.get(),
     moodState: () => ({ annoy: +S.annoy.toFixed(2), grumpy: +S.grumpy.toFixed(2), strike: +S.strikeAmt.toFixed(2), dir: S.strikeDir }),

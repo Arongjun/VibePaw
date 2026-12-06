@@ -224,7 +224,7 @@ fn try_start_tap() {
                             eprintln!("[vibepaw] 全局输入监听被系统暂停（{why}），已重新开启");
                         }
                         if matches!(etype, CGEventType::TapDisabledByUserInput) {
-                            cb_bridge.set_shield(Some(&cb_app), is_secure_input());
+                            cb_bridge.set_system_shield(Some(&cb_app), is_secure_input());
                         }
                     }
                     CGEventType::KeyDown | CGEventType::KeyUp => {
@@ -238,7 +238,10 @@ fn try_start_tap() {
                             "keyup"
                         };
                         // 长按重复不重复播动画
-                        if !(kind == "keydown" && repeated != 0) {
+                        if !(kind == "keydown" && repeated != 0)
+                            && !cb_bridge.is_shield_active()
+                            && !is_secure_input()
+                        {
                             let _ = tx.try_send(MacTapEvent::Key { kind, code });
                         }
                     }
@@ -359,9 +362,9 @@ pub fn spawn(app: AppHandle) {
         let mut prev = false;
         loop {
             let active = is_secure_input();
+            shield_bridge.set_system_shield(Some(&shield_app), active);
             if active != prev {
                 prev = active;
-                shield_bridge.set_shield(Some(&shield_app), active);
                 if !active {
                     try_reenable_tap();
                 }
@@ -396,7 +399,7 @@ pub fn spawn(app: AppHandle) {
                     }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
-                            worker_bridge.set_shield(Some(&worker_app), true);
+                            worker_bridge.set_system_shield(Some(&worker_app), true);
                         }
                         continue;
                     }

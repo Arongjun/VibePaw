@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
     SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE, KBDLLHOOKSTRUCT,
     MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -23,18 +23,73 @@ use crate::keys::{win_label, InputEvent};
 
 const ES_PASSWORD: i32 = 0x0020;
 
-pub fn is_secure_input() -> bool {
-    unsafe {
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        if GetGUIThreadInfo(0, &mut info).is_ok() && !info.hwndFocus.is_invalid() {
-            let style = GetWindowLongW(info.hwndFocus, GWL_STYLE);
-            return (style & ES_PASSWORD) != 0;
+// Construct and use each UIA client on its own MTA worker, outside the low-level hook.
+struct FocusPrivacy {
+    automation: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
+    initialized: bool,
+}
+
+impl FocusPrivacy {
+    fn new() -> Self {
+        use windows::Win32::{System::Com::*, UI::Accessibility::CUIAutomation};
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let automation = if initialized {
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+            } else {
+                None
+            };
+            Self {
+                automation,
+                initialized,
+            }
         }
     }
-    false
+
+    fn protected(&self) -> bool {
+        use windows::Win32::UI::{
+            Accessibility::UIA_IsPasswordPropertyId, WindowsAndMessaging::GetClassNameW,
+        };
+        unsafe {
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
+                return true;
+            }
+            let mut class = [0u16; 128];
+            let len = GetClassNameW(info.hwndFocus, &mut class);
+            let class = String::from_utf16_lossy(&class[..len as usize]).to_ascii_lowercase();
+            if (class == "edit" || class.starts_with("richedit"))
+                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_PASSWORD != 0
+            {
+                return true;
+            }
+            let Some(client) = &self.automation else {
+                return true;
+            };
+            let result = client.GetFocusedElement().and_then(|element| {
+                let property = element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)?;
+                if client.CheckNotSupported(&property)?.as_bool() {
+                    return Ok(true);
+                }
+                bool::try_from(&property)
+            });
+            result.unwrap_or(true)
+        }
+    }
+}
+
+impl Drop for FocusPrivacy {
+    fn drop(&mut self) {
+        self.automation.take();
+        if self.initialized {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +97,8 @@ enum HookEvent {
     Key {
         kind: &'static str,
         vk: u32,
+        captured: std::time::Instant,
+        foreground: usize,
     },
     MouseBtn {
         kind: &'static str,
@@ -56,7 +113,11 @@ enum HookEvent {
     },
 }
 
-static TX: OnceLock<SyncSender<HookEvent>> = OnceLock::new();
+struct InputHook {
+    tx: SyncSender<HookEvent>,
+    bridge: Arc<BridgeState>,
+}
+static HOOK: OnceLock<InputHook> = OnceLock::new();
 static LAST_MOVE_MS: AtomicU32 = AtomicU32::new(0);
 static LAST_HOOK_EVENT_MS: AtomicI64 = AtomicI64::new(0);
 static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
@@ -121,10 +182,12 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
             _ => None,
         };
         if let Some(kind) = kind {
-            if let Some(tx) = TX.get() {
-                let _ = tx.try_send(HookEvent::Key {
+            if let Some(hook) = HOOK.get().filter(|hook| !hook.bridge.is_shield_active()) {
+                let _ = hook.tx.try_send(HookEvent::Key {
                     kind,
                     vk: kb.vkCode,
+                    captured: std::time::Instant::now(),
+                    foreground: GetForegroundWindow().0 as usize,
                 });
             }
         }
@@ -136,7 +199,8 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
     if code >= 0 {
         let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
-        if let Some(tx) = TX.get() {
+        if let Some(hook) = HOOK.get() {
+            let tx = &hook.tx;
             match msg {
                 WM_MOUSEMOVE => {
                     let interval = if LEFT_DOWN.load(Ordering::Relaxed) { 12 } else { 16 };
@@ -203,20 +267,22 @@ pub fn open_privacy_settings() {}
 pub fn spawn(app: AppHandle) {
     let bridge = app.state::<Arc<BridgeState>>().inner().clone();
     let (tx, rx) = sync_channel::<HookEvent>(256);
-    if TX.set(tx).is_err() {
+    if HOOK
+        .set(InputHook {
+            tx,
+            bridge: bridge.clone(),
+        })
+        .is_err()
+    {
         return;
     }
 
     let shield_app = app.clone();
     let shield_bridge = bridge.clone();
     std::thread::spawn(move || {
-        let mut prev = false;
+        let focus = FocusPrivacy::new();
         loop {
-            let active = is_secure_input();
-            if active != prev {
-                prev = active;
-                shield_bridge.set_shield(Some(&shield_app), active);
-            }
+            shield_bridge.set_system_shield(Some(&shield_app), focus.protected());
             std::thread::sleep(std::time::Duration::from_millis(350));
         }
     });
@@ -224,17 +290,31 @@ pub fn spawn(app: AppHandle) {
     let worker_app = app.clone();
     let worker_bridge = bridge.clone();
     std::thread::spawn(move || {
+        let focus = FocusPrivacy::new();
         let ev_ready = InputEvent::key("ready", "");
         let _ = worker_app.emit("pet-input", &ev_ready);
         worker_bridge.broadcast_input(&ev_ready);
         while let Ok(ev) = rx.recv() {
             LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
             match ev {
-                HookEvent::Key { kind, vk } => {
-                    if worker_bridge.is_shield_active() || is_secure_input() {
-                        if !worker_bridge.is_shield_active() {
-                            worker_bridge.set_shield(Some(&worker_app), true);
-                        }
+                HookEvent::Key {
+                    kind,
+                    vk,
+                    captured,
+                    foreground,
+                } => {
+                    if worker_bridge.is_shield_active() {
+                        continue;
+                    }
+                    if focus.protected() {
+                        worker_bridge.set_system_shield(Some(&worker_app), true);
+                        continue;
+                    }
+                    // A queued key may belong to a control that has already lost focus.
+                    if foreground == 0
+                        || foreground != unsafe { GetForegroundWindow() }.0 as usize
+                        || captured.elapsed() > std::time::Duration::from_millis(100)
+                    {
                         continue;
                     }
                     if let Some(label) = win_label(vk) {

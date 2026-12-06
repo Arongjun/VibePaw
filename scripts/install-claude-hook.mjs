@@ -21,7 +21,7 @@ const MARKER = "# vibepaw-claude-hook";
 
 function parseArgs(argv) {
   const opts = {
-    port: Number(process.env.VIBEPAW_PORT || 27520),
+    port: Number(process.env.VIBEPAW_PORT || 0),
     settingsPath: path.join(os.homedir(), ".claude", "settings.json"),
     dryRun: false,
     uninstall: false,
@@ -38,7 +38,8 @@ function parseArgs(argv) {
 
 function makeCurlHook(port, bodyObj) {
   const payload = JSON.stringify(bodyObj).replace(/'/g, "'\\''");
-  const command = `curl -sS --max-time 1 -X POST http://127.0.0.1:${port}/api/mcp -H 'Content-Type: application/json' -d '${payload}' >/dev/null 2>&1 || true ${MARKER}`;
+  const config = port ? `mcp-${port}.curl` : "mcp.curl";
+  const command = `curl -fsS --max-time 2 -K "$HOME/.config/vibepaw/bridge/${config}" -X POST -H 'Content-Type: application/json' -d '${payload}' >/dev/null 2>&1 || true ${MARKER}`;
   return {
     hooks: [{ type: "command", command, timeout: 3 }],
   };
@@ -109,7 +110,7 @@ function main() {
   console.log(
     opts.uninstall
       ? `[vibepaw] 已从 ${opts.settingsPath} 清理 VibePaw Claude Code Hook`
-      : `[vibepaw] 已安装 Claude Code Hook 到 ${opts.settingsPath}（端口 127.0.0.1:${opts.port}）`,
+      : `[vibepaw] 已安装 Claude Code Hook 到 ${opts.settingsPath}（使用本机桥接凭据）`,
   );
 }
 

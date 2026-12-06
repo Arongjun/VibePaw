@@ -55,7 +55,6 @@ const I18N = {
     skinHelloKitty: "Hello Kitty",
     skinRilakkuma: "轻松熊",
     skinCapybara: "水豚噜噜",
-    skinSnow: "雪怪",
     skinCat: "小黑",
     toggleBg: "切换深浅壁纸",
     hintTip: "💡 敲键盘 / 晃鼠标 / 点脑袋摸头 / 点耳朵尾巴",
@@ -106,7 +105,7 @@ const I18N = {
     f2Title: "🤖 VibePaw MCP Server & 9+ AI 监控",
     f2Desc: "内置 `--mcp` 标准协议服务（7 个工具含脱敏 `get_ai_quotas`），Claude Code / Devin / Cursor 可直接发气泡、触发庆祝或汇报进度。",
     f3Title: "🎥 OBS 原生零抠像透明直播源",
-    f3Desc: "开机即在本地提供 `http://127.0.0.1:27520/obs` 透明浏览器源，一键复制放进 OBS / 直播伴侣即可实时镜像操作且自动同步密码防护。",
+    f3Desc: "在桌宠菜单复制专属 OBS 地址，粘贴到浏览器源即可实时镜像操作并同步密码防护。",
     f4Title: "⚡ 双桌面卡片 · 纯本地防封 AI 额度",
     f4Desc: "AI 额度规划 + 今日 Vibe 战况双桌面磨砂卡片，支持系统深浅色与透明度调节、滚轮横滑筛选及官方重置卡倒计时，100% 纯本地只读防封。",
     f5Title: "🎀 4 套 17 态动态鼠标指针 · 整套键鼠桌搭",
@@ -144,7 +143,6 @@ const I18N = {
     skinHelloKitty: "Hello Kitty",
     skinRilakkuma: "Rilakkuma",
     skinCapybara: "Capybara Lulu",
-    skinSnow: "Snow",
     skinCat: "Kuro",
     toggleBg: "Toggle Theme",
     hintTip: "💡 Type keys · Move cursor · Click head to pet · Click ears/tail",
@@ -195,7 +193,7 @@ const I18N = {
     f2Title: "🤖 VibePaw MCP Server & 9+ AI Monitors",
     f2Desc: "Built-in `--mcp` JSON-RPC server (7 tools including masked `get_ai_quotas`) lets Claude Code / Devin / Cursor push live bubbles & progress.",
     f3Title: "🎥 Zero-Chroma OBS Browser Overlay",
-    f3Desc: "Built-in `http://127.0.0.1:27520/obs` transparent loopback source mirrors keystrokes, MCP bubbles, and password protection live in OBS.",
+    f3Desc: "Copy the private OBS URL from the pet menu to mirror keyboard activity, MCP bubbles, and password protection in OBS.",
     f4Title: "⚡ Dual Desktop Cards · Anti-Ban Quota Radar",
     f4Desc: "Sonoma-glass AI Quota & Today's Vibe desktop cards with auto Light/Dark + opacity slider, scrollable filter tabs, and reset-card countdowns—100% local read-only.",
     f5Title: "🎀 4 × 17-State Animated Cursor Studio",
@@ -271,7 +269,7 @@ let bubbleTimer = 0;
 
 let mountGen = 0;
 async function mountSkin(id) {
-  if (!["dimo", "cat", "snow", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
+  if (!["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
   const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
@@ -745,7 +743,7 @@ document.getElementById("copy-mcp").addEventListener("click", async () => {
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
-  const cx = hp.x + (S.skinId === "snow" || S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" || S.skinId === "rilakkuma" || S.skinId === "capybara" ? 48 : 42);
+  const cx = hp.x + (S.skinId === "doll" || S.skinId === "usagi" || S.skinId === "hellokitty" || S.skinId === "rilakkuma" || S.skinId === "capybara" ? 48 : 42);
   const cy = hp.y + 8;
   ctx.save();
   ctx.translate(cx, cy + Math.sin(S.t * 5.2) * 2.5);

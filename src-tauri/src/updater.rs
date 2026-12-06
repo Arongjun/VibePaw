@@ -681,9 +681,13 @@ pub async fn install_update(
 }
 
 fn is_allowed_external_url(url: &str) -> bool {
-    url.starts_with("https://github.com/Arongjun/VibePaw")
-        || url.starts_with("https://github.com/Arongjun/KeyPet")
-        || url.starts_with("https://arongjun.github.io/VibePaw")
+    matches!(
+        url,
+        "https://github.com/Arongjun/VibePaw"
+            | "https://github.com/Arongjun/VibePaw/releases"
+            | "https://github.com/Arongjun/KeyPet"
+            | "https://arongjun.github.io/VibePaw/workshop.html"
+    )
 }
 
 #[tauri::command]
@@ -700,13 +704,22 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let url = HSTRING::from(url);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &url,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err("无法打开系统浏览器".into());
+        }
     }
     Ok(())
 }
@@ -757,6 +770,9 @@ mod tests {
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw/releases"));
         assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/workshop.html"));
         assert!(!is_allowed_external_url("https://example.com/phishing"));
+        assert!(!is_allowed_external_url(
+            "https://github.com/Arongjun/VibePaw-extra"
+        ));
     }
 
     #[test]

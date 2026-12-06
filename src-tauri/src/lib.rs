@@ -79,36 +79,53 @@ pub(crate) fn hard_quit(app: &tauri::AppHandle) {
     });
 }
 
-#[tauri::command]
-fn debug_shot_path() -> Option<String> {
-    std::env::var("VIBEPAW_SHOT")
-        .or_else(|_| std::env::var("KEYPET_SHOT"))
-        .ok()
+#[cfg(debug_assertions)]
+fn debug_shot_base() -> Option<std::path::PathBuf> {
+    std::env::var_os("VIBEPAW_SHOT")
+        .or_else(|| std::env::var_os("KEYPET_SHOT"))
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
-fn save_frame(app: tauri::AppHandle, data: String, path: Option<String>) -> Result<(), String> {
-    use base64::Engine;
-    let b64 = data.split(',').nth(1).ok_or("bad data url")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|e| e.to_string())?;
-    let path = path
-        .or_else(|| {
-            std::env::var("VIBEPAW_SHOT")
-                .or_else(|_| std::env::var("KEYPET_SHOT"))
-                .ok()
-        })
-        .ok_or("no path")?;
-    let p = if path.starts_with('/') {
-        std::path::PathBuf::from(path)
+fn debug_shot_enabled() -> bool {
+    debug_shot_base().is_some()
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn save_frame(app: tauri::AppHandle, data: String, index: u8) -> Result<(), String> {
+    let base = debug_shot_base().ok_or("debug capture disabled")?;
+    let base = if base.is_absolute() {
+        base
     } else {
-        app.path().app_data_dir().map_err(|e| e.to_string())?.join(path)
+        app.path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(base)
     };
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    write_debug_frame(&base, &data, index)
+}
+
+#[cfg(debug_assertions)]
+fn write_debug_frame(base: &std::path::Path, data: &str, index: u8) -> Result<(), String> {
+    if index > 3 || data.len() > 16 * 1024 * 1024 || !data.starts_with("data:image/png;base64,") {
+        return Err("invalid debug frame".into());
     }
-    std::fs::write(&p, bytes).map_err(|e| e.to_string())
+    let stem = base
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid capture path")?;
+    let file = base.with_file_name(format!("{stem}-{index}.png"));
+    let bytes = decode_png_data_url(data)?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("invalid PNG".into());
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(file, bytes).map_err(|e| e.to_string())
 }
 
 fn sanitize_card_filename(raw: &str) -> String {
@@ -729,7 +746,7 @@ fn get_app_version(app: tauri::AppHandle) -> String {
 }
 
 #[tauri::command]
-fn get_obs_url(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
+fn get_obs_url(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> Option<String> {
     bridge.obs_url()
 }
 
@@ -797,15 +814,23 @@ fn read_clipboard_text() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn set_bridge_privacy(
+    app: tauri::AppHandle,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    enabled: bool,
+) {
+    bridge.set_privacy(Some(&app), enabled);
+}
+
+#[tauri::command]
 fn sync_bridge_state(
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     skin: String,
     keyboard: bool,
-    privacy: bool,
     theme: Option<serde_json::Value>,
     custom_pet: Option<serde_json::Value>,
 ) {
-    bridge.update_ui_state(&skin, keyboard, privacy, theme, custom_pet);
+    bridge.update_ui_state(&skin, keyboard, theme, custom_pet);
 }
 
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
@@ -968,7 +993,7 @@ fn reveal_app_in_finder() {
 
 #[tauri::command]
 fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
-    if !matches!(skin.as_str(), "dimo" | "cat" | "snow" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
+    if !matches!(skin.as_str(), "dimo" | "cat" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
     let _ = app.emit("pet-command", format!("skin:{skin}"));
@@ -1110,13 +1135,12 @@ pub fn run() {
             // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
             let sep1 = PredefinedMenuItem::separator(app)?;
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
-            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, true, None::<&str>)?;
-            let snow = CheckMenuItem::with_id(app, "skin:snow", "雪怪", true, false, None::<&str>)?;
+            let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
             let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
             let usagi = CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
             let hellokitty = CheckMenuItem::with_id(app, "skin:hellokitty", "Hello Kitty", true, false, None::<&str>)?;
             let rilakkuma = CheckMenuItem::with_id(app, "skin:rilakkuma", "轻松熊", true, false, None::<&str>)?;
-            let capybara = CheckMenuItem::with_id(app, "skin:capybara", "水豚噜噜", true, false, None::<&str>)?;
+            let capybara = CheckMenuItem::with_id(app, "skin:capybara", "水豚噜噜", true, true, None::<&str>)?;
             let pet_sep = PredefinedMenuItem::separator(app)?;
             let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
             let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
@@ -1124,7 +1148,7 @@ pub fn run() {
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &snow, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste],
+                &[&cat, &dimo, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste],
             )?;
 
             #[cfg(target_os = "macos")]
@@ -1339,7 +1363,6 @@ pub fn run() {
                 skins: vec![
                     ("cat".to_string(), cat),
                     ("dimo".to_string(), dimo),
-                    ("snow".to_string(), snow),
                     ("doll".to_string(), doll),
                     ("usagi".to_string(), usagi),
                     ("hellokitty".to_string(), hellokitty),
@@ -1455,7 +1478,9 @@ pub fn run() {
             get_pet_menu_state,
             resize_pet_menu,
             dispatch_pet_menu_action,
-            debug_shot_path,
+            #[cfg(debug_assertions)]
+            debug_shot_enabled,
+            #[cfg(debug_assertions)]
             save_frame,
             save_vibe_card,
             reveal_path,
@@ -1487,6 +1512,7 @@ pub fn run() {
             get_mcp_config,
             read_clipboard_text,
             sync_bridge_state,
+            set_bridge_privacy,
             updater::open_updater_window,
             updater::get_updater_snapshot,
             updater::check_for_update,
@@ -1510,6 +1536,19 @@ mod tests {
         let quit_sc = Shortcut::from_str("CommandOrControl+Shift+Q").unwrap();
         let boss_sc = Shortcut::from_str("CommandOrControl+Shift+H").unwrap();
         assert_ne!(quit_sc, boss_sc);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_frames_use_numbered_pngs_at_the_configured_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("capture.png");
+        let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+        write_debug_frame(&base, data, 2).unwrap();
+        assert!(dir.path().join("capture-2.png").is_file());
+        assert!(write_debug_frame(&base, data, 4).is_err());
+        assert!(write_debug_frame(&base, "data:image/png;base64,YWJj", 0).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

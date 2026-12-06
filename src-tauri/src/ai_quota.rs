@@ -161,6 +161,18 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+fn user_home() -> Option<PathBuf> {
+    static PROFILE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    Some(
+        PROFILE
+            .get_or_init(|| tempfile::tempdir().unwrap())
+            .path()
+            .to_owned(),
+    )
+}
+
+#[cfg(not(test))]
 fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -235,41 +247,61 @@ fn is_v1_dummy_seed(item: &QuotaItem) -> bool {
         && item.note.contains("点击右侧编辑可填账单日剩余天数")
 }
 
-fn load_or_init_store(home: &Path, now: u64) -> QuotaStore {
-    let p = store_path(home);
-    if let Ok(raw) = std::fs::read_to_string(&p) {
-        if let Ok(mut parsed) = serde_json::from_str::<QuotaStore>(&raw) {
-            if parsed.version < STORE_VERSION {
-                parsed.items.retain(|it| {
-                    if is_v1_dummy_seed(it) {
-                        return false;
-                    }
-                    let has_manual_rc = it.data_origin != "magpie"
-                        && it.reset_card.as_ref().map(|rc| rc.enabled).unwrap_or(false);
-                    it.source == "manual" || has_manual_rc
-                });
-                for it in &mut parsed.items {
-                    if it.provider.is_empty() {
-                        it.provider = infer_provider_from_id(&it.id);
-                    }
-                    if it.source == "manual" {
-                        it.quota_known = true;
-                        if it.data_origin.is_empty() {
-                            it.data_origin = "manual".into();
-                        }
-                    }
-                }
-                parsed.version = STORE_VERSION;
-                let _ = write_store(home, &parsed);
-            }
-            parsed.widget.theme = sanitize_widget_theme(&parsed.widget.theme);
-            parsed.widget.opacity = sanitize_widget_opacity(parsed.widget.opacity);
-            return parsed;
+fn load_or_init_store(home: &Path, now: u64) -> Result<QuotaStore, String> {
+    let raw = match std::fs::read_to_string(store_path(home)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let store = default_store(now);
+            write_store(home, &store)?;
+            return Ok(store);
         }
+        Err(e) => return Err(format!("无法读取额度设置: {e}")),
+    };
+    let mut parsed: QuotaStore =
+        serde_json::from_str(&raw).map_err(|e| format!("额度设置格式错误: {e}"))?;
+    if parsed.version < STORE_VERSION {
+        parsed.items.retain(|it| {
+            if is_v1_dummy_seed(it) {
+                return false;
+            }
+            let has_manual_rc = it.data_origin != "magpie"
+                && it.reset_card.as_ref().map(|rc| rc.enabled).unwrap_or(false);
+            it.source == "manual" || has_manual_rc
+        });
+        for it in &mut parsed.items {
+            if it.provider.is_empty() {
+                it.provider = infer_provider_from_id(&it.id);
+            }
+            if it.source == "manual" {
+                it.quota_known = true;
+                if it.data_origin.is_empty() {
+                    it.data_origin = "manual".into();
+                }
+            }
+        }
+        parsed.version = STORE_VERSION;
+        write_store(home, &parsed)?;
     }
-    let st = default_store(now);
-    let _ = write_store(home, &st);
-    st
+    parsed.widget.theme = sanitize_widget_theme(&parsed.widget.theme);
+    parsed.widget.opacity = sanitize_widget_opacity(parsed.widget.opacity);
+    Ok(parsed)
+}
+
+// A separate lock file survives atomic replacement of the JSON file. All desktop
+// instances take this lock before loading a store they may initialize or update.
+fn lock_store(home: &Path) -> Result<std::fs::File, String> {
+    let path = store_path(home).with_extension("lock");
+    std::fs::create_dir_all(path.parent().ok_or("invalid store path")?)
+        .map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|e| e.to_string())?;
+    Ok(lock)
 }
 
 fn write_store(home: &Path, store: &QuotaStore) -> Result<(), String> {
@@ -277,8 +309,12 @@ fn write_store(home: &Path, store: &QuotaStore) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let text = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
-    std::fs::write(&p, format!("{text}\n")).map_err(|e| e.to_string())
+    let mut tmp = tempfile::NamedTempFile::new_in(p.parent().ok_or("invalid store path")?)
+        .map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(tmp.as_file_mut(), store).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(p).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn infer_provider_from_id(id: &str) -> String {
@@ -2655,8 +2691,12 @@ pub fn compute_recommendation(items: &[QuotaItem], now: u64) -> QuotaRecommendat
     }
 }
 
-pub fn build_dashboard_in(home: &Path, since_ms: u64, now: u64) -> QuotaDashboard {
-    let mut store = load_or_init_store(home, now);
+pub fn build_dashboard_in(home: &Path, since_ms: u64, now: u64) -> Result<QuotaDashboard, String> {
+    // The slow scan runs outside the transaction. Merge into the latest user settings.
+    let (core_active, opt_in_extras) = collect_all_local_quotas(home, since_ms, now);
+    let token_report = scan_daily_tokens_in(home, since_ms);
+    let _lock = lock_store(home)?;
+    let mut store = load_or_init_store(home, now)?;
     let mut dirty = false;
 
     // 1. 滚转用户手动启用了 auto_reset 且已到期的周期重置窗口
@@ -2683,7 +2723,6 @@ pub fn build_dashboard_in(home: &Path, since_ms: u64, now: u64) -> QuotaDashboar
     }
 
     // 2. 纯本地只读扫描：主流活跃账号进入主列表，其余历史号与小众工具放入「本机发现（点选加入）」
-    let (core_active, opt_in_extras) = collect_all_local_quotas(home, since_ms, now);
     if merge_detected_items(&mut store, core_active) {
         dirty = true;
     }
@@ -2699,7 +2738,6 @@ pub fn build_dashboard_in(home: &Path, since_ms: u64, now: u64) -> QuotaDashboar
     }
 
     // 3. 融合本地今日真实 Token 消耗（归属到对应工具的当前活跃账号，或唯一账号）
-    let token_report = scan_daily_tokens_in(home, since_ms);
     let active_providers: HashSet<String> = store
         .items
         .iter()
@@ -2723,23 +2761,26 @@ pub fn build_dashboard_in(home: &Path, since_ms: u64, now: u64) -> QuotaDashboar
     }
 
     if dirty {
-        let _ = write_store(home, &store);
+        write_store(home, &store)?;
     }
 
     sort_quotas_soonest_first(&mut store.items, now);
     let recommendation = compute_recommendation(&store.items, now);
-    QuotaDashboard {
+    Ok(QuotaDashboard {
         now_ms: now,
         items: store.items,
         discovered_extras,
         recommendation,
         widget: store.widget,
-    }
+    })
 }
 
 pub fn should_auto_open_widget() -> bool {
     user_home()
-        .map(|h| load_or_init_store(&h, now_ms()).widget.auto_open)
+        .and_then(|h| {
+            let _lock = lock_store(&h).ok()?;
+            Some(load_or_init_store(&h, now_ms()).ok()?.widget.auto_open)
+        })
         .unwrap_or(false)
 }
 
@@ -2748,7 +2789,15 @@ pub fn mask_account_label(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if let Some((local, domain)) = trimmed.split_once('@') {
+    // A leading @ is a user handle, while an email may be followed by an organization label.
+    if let Some(handle) = trimmed.strip_prefix('@') {
+        return format!("@{}***", handle.chars().take(2).collect::<String>());
+    }
+    if let Some((local, domain)) = trimmed
+        .split_whitespace()
+        .next()
+        .and_then(|label| label.split_once('@'))
+    {
         let prefix: String = local.chars().take(2).collect();
         if domain.is_empty() {
             return format!("{prefix}***");
@@ -2775,12 +2824,24 @@ pub fn mask_account_label(raw: &str) -> String {
     format!("{prefix}***{suffix}")
 }
 
-pub fn build_local_quota_summary_json_in(home: &Path, since_ms: u64, now: u64) -> Value {
-    let dash = build_dashboard_in(home, since_ms, now);
+// Keyed per process: callers can correlate refreshes without receiving a login or UUID.
+fn public_quota_id(id: &str) -> String {
+    use std::hash::{BuildHasher, RandomState};
+    static KEY: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
+    format!("quota-{:016x}", KEY.hash_one(id))
+}
+
+pub fn build_local_quota_summary_json_in(
+    home: &Path,
+    since_ms: u64,
+    now: u64,
+) -> Result<Value, String> {
+    let dash = build_dashboard_in(home, since_ms, now)?;
     let sanitized_items: Vec<QuotaItem> = dash
         .items
         .into_iter()
         .map(|mut it| {
+            it.id = public_quota_id(&it.id);
             it.account_label = mask_account_label(&it.account_label);
             it
         })
@@ -2811,7 +2872,7 @@ pub fn build_local_quota_summary_json_in(home: &Path, since_ms: u64, now: u64) -
         })
         .collect();
 
-    json!({
+    Ok(json!({
         "ok": true,
         "now_ms": dash.now_ms,
         "pure_local": true,
@@ -2824,15 +2885,15 @@ pub fn build_local_quota_summary_json_in(home: &Path, since_ms: u64, now: u64) -
             "secondary_tip": rec.secondary_tip,
         },
         "items": items_json,
-    })
+    }))
 }
 
-pub fn get_local_quota_summary_json() -> Value {
+pub fn get_local_quota_summary_json() -> Result<Value, String> {
     let now = now_ms();
     let since_ms = now.saturating_sub(DAY_MS);
     match user_home() {
         Some(home) => build_local_quota_summary_json_in(&home, since_ms, now),
-        None => json!({
+        None => Ok(json!({
             "ok": true,
             "now_ms": now,
             "pure_local": true,
@@ -2845,19 +2906,19 @@ pub fn get_local_quota_summary_json() -> Value {
                 "secondary_tip": "",
             },
             "items": [],
-        }),
+        })),
     }
 }
 
 #[tauri::command]
-pub async fn get_ai_quotas(since_ms: u64) -> QuotaDashboard {
+pub async fn get_ai_quotas(since_ms: u64) -> Result<QuotaDashboard, String> {
     let now = now_ms();
     tauri::async_runtime::spawn_blocking(move || match user_home() {
         Some(home) => build_dashboard_in(&home, since_ms, now),
-        None => QuotaDashboard::default(),
+        None => Ok(QuotaDashboard::default()),
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2865,7 +2926,8 @@ pub async fn save_ai_quota_item(item: QuotaItem, since_ms: u64) -> Result<QuotaD
     let now = now_ms();
     tauri::async_runtime::spawn_blocking(move || {
         let home = user_home().ok_or_else(|| "无法定位用户主目录".to_string())?;
-        let mut store = load_or_init_store(&home, now);
+        let lock = lock_store(&home)?;
+        let mut store = load_or_init_store(&home, now)?;
         let mut clean = item;
         let clean_id: String = clean
             .id
@@ -2904,7 +2966,8 @@ pub async fn save_ai_quota_item(item: QuotaItem, since_ms: u64) -> Result<QuotaD
             store.items.push(clean);
         }
         write_store(&home, &store)?;
-        Ok(build_dashboard_in(&home, since_ms, now))
+        drop(lock);
+        build_dashboard_in(&home, since_ms, now)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2915,13 +2978,15 @@ pub async fn delete_ai_quota_item(id: String, since_ms: u64) -> Result<QuotaDash
     let now = now_ms();
     tauri::async_runtime::spawn_blocking(move || {
         let home = user_home().ok_or_else(|| "无法定位用户主目录".to_string())?;
-        let mut store = load_or_init_store(&home, now);
+        let lock = lock_store(&home)?;
+        let mut store = load_or_init_store(&home, now)?;
         store.items.retain(|x| x.id != id);
         if !id.is_empty() && !store.hidden_ids.contains(&id) {
             store.hidden_ids.push(id);
         }
         write_store(&home, &store)?;
-        Ok(build_dashboard_in(&home, since_ms, now))
+        drop(lock);
+        build_dashboard_in(&home, since_ms, now)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2957,13 +3022,15 @@ pub async fn use_ai_reset_card(id: String, since_ms: u64) -> Result<QuotaDashboa
     let now = now_ms();
     tauri::async_runtime::spawn_blocking(move || {
         let home = user_home().ok_or_else(|| "无法定位用户主目录".to_string())?;
-        let mut store = load_or_init_store(&home, now);
+        let lock = lock_store(&home)?;
+        let mut store = load_or_init_store(&home, now)?;
         let Some(item) = store.items.iter_mut().find(|x| x.id == id) else {
             return Err("未找到对应 AI 订阅".to_string());
         };
         apply_reset_card(item, now)?;
         write_store(&home, &store)?;
-        Ok(build_dashboard_in(&home, since_ms, now))
+        drop(lock);
+        build_dashboard_in(&home, since_ms, now)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3005,16 +3072,19 @@ fn apply_widget_layer(win: &tauri::WebviewWindow, always_on_top: bool) {
 pub fn open_quota_widget_inner(app: &AppHandle, mode: Option<String>) -> Result<(), String> {
     let mode_str = mode.unwrap_or_else(|| "card".to_string());
     let home_opt = user_home();
+    let lock = home_opt.as_deref().map(lock_store).transpose()?;
     let mut store = home_opt
         .as_ref()
         .map(|h| load_or_init_store(h, now_ms()))
+        .transpose()?
         .unwrap_or_default();
     if mode_str == "desktop" {
         store.widget.always_on_top = false;
         if let Some(ref h) = home_opt {
-            let _ = write_store(h, &store);
+            write_store(h, &store)?;
         }
     }
+    drop(lock);
     let prefs = store.widget;
 
     if let Some(win) = app.get_webview_window("quota-widget") {
@@ -3078,7 +3148,8 @@ pub fn set_quota_widget_options(
     opacity: Option<u8>,
 ) -> Result<WidgetPrefs, String> {
     let home = user_home().ok_or_else(|| "无法定位用户主目录".to_string())?;
-    let mut store = load_or_init_store(&home, now_ms());
+    let _lock = lock_store(&home)?;
+    let mut store = load_or_init_store(&home, now_ms())?;
 
     if let Some(v) = always_on_top {
         store.widget.always_on_top = v;
@@ -3128,6 +3199,60 @@ pub fn set_quota_widget_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_store_is_preserved_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_store(dir.path()).unwrap();
+        let path = store_path(dir.path());
+        std::fs::write(&path, b"{").unwrap();
+        drop(lock);
+        assert!(build_dashboard_in(dir.path(), 0, 42).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"{");
+    }
+
+    #[test]
+    fn public_summary_masks_ids_in_items_and_recommendations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = default_store(42);
+        store.items.push(QuotaItem {
+            id: "codex::private-account-123".into(),
+            provider: "codex".into(),
+            account_id: "private-account-123".into(),
+            account_label: "alice@example.com".into(),
+            name: "Codex".into(),
+            source: "manual".into(),
+            quota_known: true,
+            remaining_pct: 75.0,
+            ..Default::default()
+        });
+        write_store(dir.path(), &store).unwrap();
+        let summary = build_local_quota_summary_json_in(dir.path(), 0, 42).unwrap();
+        let raw = summary.to_string();
+        assert!(!raw.contains("private-account-123") && !raw.contains("alice@example.com"));
+        assert_eq!(mask_account_label("@private-login"), "@pr***");
+        let id = &summary["items"][0]["id"];
+        assert_eq!(summary["recommendation"]["primary_id"], *id);
+        assert_eq!(id, &public_quota_id("codex::private-account-123"));
+        assert_eq!(summary["items"][0]["account_label"], "al***@example.com");
+    }
+
+    #[test]
+    fn dashboard_refresh_reads_widget_changes_after_acquiring_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_owned();
+        let lock = lock_store(dir.path()).unwrap();
+        let mut store = load_or_init_store(dir.path(), 42).unwrap();
+        let refresh = std::thread::spawn(move || build_dashboard_in(&home, 0, 42));
+        store.widget.opacity = 77;
+        write_store(dir.path(), &store).unwrap();
+        drop(lock);
+        assert_eq!(refresh.join().unwrap().unwrap().widget.opacity, 77);
+        assert_eq!(
+            load_or_init_store(dir.path(), 42).unwrap().widget.opacity,
+            77
+        );
+    }
 
     #[test]
     fn sorts_soonest_expiring_with_remaining_quota_first() {
@@ -3325,7 +3450,7 @@ mod tests {
             .unwrap();
         }
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now);
+        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
 
         let active = dash.items.iter().find(|i| i.id == "codex::acc-1111-active").unwrap();
@@ -3381,7 +3506,7 @@ mod tests {
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(&cfg, v2_store.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now);
+        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
         assert!(dash.items.is_empty());
         assert!(dash.discovered_extras.iter().any(|e| e.id == "trae-cn"));
         let wb = dash
@@ -3395,10 +3520,10 @@ mod tests {
         assert_eq!(wb.source, "local-live");
 
         // 一旦用户手动点选加入 workbuddy::wb-1，后续刷新自动实时更新其积分余额
-        let mut st = load_or_init_store(&tmp, now);
+        let mut st = load_or_init_store(&tmp, now).unwrap();
         st.items.push(wb);
         write_store(&tmp, &st).unwrap();
-        let dash2 = build_dashboard_in(&tmp, now - 3600_000, now);
+        let dash2 = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
         assert!(dash2.items.iter().any(|i| i.id == "workbuddy::wb-1"));
         assert!(dash2
@@ -3438,7 +3563,7 @@ mod tests {
         std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
         std::fs::write(&cfg, v1_store.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now);
+        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
 
         assert!(dash.items.iter().all(|i| i.id != "cursor"));
@@ -3560,7 +3685,7 @@ mod tests {
         });
         std::fs::write(magpie_dir.join("quotas.json"), quotas.to_string()).unwrap();
 
-        let dash = build_dashboard_in(&tmp, now - 3600_000, now);
+        let dash = build_dashboard_in(&tmp, now - 3600_000, now).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
 
         let codex = dash.items.iter().find(|i| i.id == "codex::main@outlook.com").unwrap();

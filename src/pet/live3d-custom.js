@@ -8,7 +8,16 @@
  */
 
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  deriveVfxPalette,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 import { normalizePetBlueprint, petToThemeExtract } from "./pet-blueprint.js";
 
 const DEFAULT_KB = {
@@ -286,6 +295,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   let customHitMeshesHead = [];
   let customHitMeshesBody = [];
   let themeCtrl = null;
+  let ipVfx = null;
   let orbitAngle = 0;
 
   const hit = new THREE.Color(DEFAULT_KB.hit);
@@ -639,6 +649,18 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     });
     const extracted = petToThemeExtract(bp);
     themeCtrl.apply(extracted);
+    const vfxPal = deriveVfxPalette(bp.colors.accent, bp.colors.primary);
+    if (ipVfx) {
+      ipVfx.setPalette(vfxPal);
+    } else {
+      ipVfx = createIpVfxController(scene, {
+        motif: "sparkle",
+        scale: 1.08,
+        bounds: { minX: -1.85, maxX: 1.85, minY: 0.70, maxY: 3.55, minZ: -0.95, maxZ: 1.25 },
+        snoreEnabled: false,
+        palette: vfxPal,
+      });
+    }
   }
 
   rebuildCharacter();
@@ -675,13 +697,18 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   let lastTick = performance.now();
   let jolt = -1e9;
 
+  const CUSTOM_ACTS = ["happy_sway", "pillow_doze"];
   const S = {
     sx: 0, fwd: 0, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4200, blinkUntil: 0,
     pet: 0, grab: 0, shield: 0, tail: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0,
     lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiNextWaveAt: 0,
+    idleActKind: null, idleActStart: -1e9, idleActDur: 6000, idleActNextAt: performance.now() + 5800, lastIdleIdx: -1,
+    swayAmt: 0, dozeAmt: 0, actAnimating: false,
   };
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
   const goal = V(0, 0, 0);
   const shWorld = V(0, 0, 0);
   const midVec = V(0, 0, 0);
@@ -775,8 +802,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   function press(label) {
     if (!label) return null;
+    const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
     held.add(label);
-    heldAt.set(label, performance.now());
+    heldAt.set(label, now);
     const pick = choose(label, mouseNow);
     if (!pick) return null;
     const paw = pawRig[pick.side];
@@ -802,8 +832,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   }
 
   function poke(part) {
-    if (part === "body" || part === "ear" || part === "tail") {
-      S.jumpAt = performance.now();
+    const now = performance.now();
+    if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.idleActKind = null;
+      S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
+      if (part !== "head") S.jumpAt = now;
     }
   }
 
@@ -901,9 +934,45 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const jumpSquash = ju >= 0 && ju < 1 ? (ju < 0.2 || ju > 0.8 ? 0.04 : -0.03) : 0;
 
     const ep = edgePeek.update(state, dt, t, { asleep });
+
+    // 创意工坊自定义宠全原型安全待机剧场：元气摇摆招手 / 乖巧靠键盘打盹（自动匹配蓝图主色/点缀色特效）
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && Math.abs(orbitAngle) < 0.05;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 5800 + Math.random() * 4400;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * CUSTOM_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % CUSTOM_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = CUSTOM_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "pillow_doze" ? 9400 : 5800;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6200 + Math.random() * 4500;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
+    const swayGoal = S.idleActKind === "happy_sway" ? actEnv : 0;
+    const dozeGoal = S.idleActKind === "pillow_doze" ? actEnv : 0;
+    S.swayAmt += (swayGoal - S.swayAmt) * ease(swayGoal ? 5.8 : 12);
+    S.dozeAmt += (dozeGoal - S.dozeAmt) * ease(dozeGoal ? 4.2 : 12);
+    const swayW = smootherstep(0, 1, S.swayAmt);
+    const dozeW = smootherstep(0, 1, S.dozeAmt);
+    const dozeRestW = smootherstep(0.28, 0.85, dozeW);
+    const customActSum = clamp(swayW + dozeW, 0, 1);
+
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
-      1 + breath * 0.014 - sleep * 0.05 - jumpSquash * 1.3,
+      1 + breath * 0.014 - Math.max(sleep, dozeRestW * 0.8) * 0.05 - jumpSquash * 1.3,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
     pet.position.x = ep.rootX * ep.amt;
@@ -960,6 +1029,15 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     } else {
       turnT = Math.sin(t / 2600) * 0.05;
     }
+    if (customActSum > 0.01 && !grabbed && !shielding && !petting && !aiCelebrating && ep.amt < 0.08) {
+      const mNorm = 1 / Math.max(swayW + dozeW, 1e-4);
+      const actTurn = (Math.sin(t / 320) * 0.14 * swayW + 0.04 * dozeW) * mNorm;
+      const actNod = (-0.06 * swayW + 0.34 * dozeW) * mNorm;
+      const actTilt = (Math.sin(t / 320) * 0.14 * swayW + 0.14 * dozeW) * mNorm;
+      turnT = mix(turnT, actTurn, customActSum);
+      nodT = mix(nodT, actNod, customActSum);
+      tiltT = mix(tiltT, actTilt, customActSum);
+    }
     if (ep.amt > 0.02 && !show && !asleep && !shielding && S.shield <= 0.35 && !petting && !aiCelebrating && !aiWaiting) {
       const lookWeight = state.pointer ? 0.22 : 0;
       turnT = mix(turnT, mix(ep.headTurn, turnT, lookWeight), ep.amt);
@@ -974,16 +1052,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const rhythmEarPerk = rhythmActive && !asleep ? 0.05 + rhythmBeat * 0.12 : peeking && !asleep ? 0.04 : 0;
     for (const en of earNodes) {
       const sgn = en.position.x < 0 ? -1 : 1;
-      const relax = (sleep * 0.14 + S.pet * 0.18 + 0.14 * S.shield - rhythmEarPerk) * sgn;
-      en.rotation.z = (en.userData.baseRz || 0) + relax + (aiCelebrating ? Math.sin(t / 90) * 0.08 : 0) + (rhythmActive && !asleep ? rhythmSide * rhythmBeat * 0.06 : 0);
+      const relax = (Math.max(sleep, dozeRestW * 0.85) * 0.14 + S.pet * 0.18 + 0.14 * S.shield - rhythmEarPerk) * sgn;
+      en.rotation.z = (en.userData.baseRz || 0) + relax + ((aiCelebrating || swayW > 0.2) ? Math.sin(t / 110) * 0.08 * Math.max(aiCelebrating ? 1 : 0, swayW) : 0) + (rhythmActive && !asleep ? rhythmSide * rhythmBeat * 0.06 : 0);
     }
 
     if (t > S.blinkAt) {
       S.blinkUntil = t + 130;
       S.blinkAt = t + 2600 + Math.random() * 2800;
     }
-    const blinking = t < S.blinkUntil && !grabbed;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0, petting ? 1 : 0);
+    const blinking = t < S.blinkUntil && !grabbed && dozeRestW < 0.35;
+    const lidT = Math.max(sleep, dozeRestW, state.close || 0, S.shield, blinking ? 1 : 0, petting ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
     const shut = S.lid > 0.65 || bp.parts.eyes === "sleepy";
     const pupilDx = ep.amt > 0.02 && !show ? clamp(ep.gazeX * 0.11 + (follow ? clamp(pdx * 0.03, -0.015, 0.015) : 0), -0.032, 0.032) : peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : 0;
@@ -1058,7 +1136,26 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             goal.copy(REST[side]).lerp(peekPawGoal, ep.amt);
             p.pos.lerp(goal, ease(14));
           } else {
-            p.pos.lerp(REST[side], ease(9));
+            goal.copy(REST[side]);
+            if (customActSum > 0.01) {
+              const s = side === "L" ? -1 : 1;
+              // 1. 元气摇摆招手：右爪明显外扬欢快招手，左爪轻松摆动
+              const swX = side === "R" ? 0.88 + Math.sin(t / 110) * 0.10 : -0.36 + Math.sin(t / 220) * 0.05;
+              const swY = side === "R" ? 1.52 + Math.cos(t / 110) * 0.06 : 0.28 + Math.abs(Math.sin(t / 220)) * 0.06;
+              const swZ = side === "R" ? 0.66 : 0.80;
+              // 2. 乖巧靠键盘打盹：双爪稳稳收靠键盘边缘
+              const dzX = s * 0.22;
+              const dzY = 0.22;
+              const dzZ = 0.74;
+              const mNorm = 1 / Math.max(swayW + dozeW, 1e-4);
+              actGoal.set(
+                (swX * swayW + dzX * dozeW) * mNorm,
+                (swY * swayW + dzY * dozeW) * mNorm,
+                (swZ * swayW + dzZ * dozeW) * mNorm,
+              );
+              goal.lerp(actGoal, customActSum);
+            }
+            p.pos.lerp(goal, ease(9));
           }
         }
       }
@@ -1078,6 +1175,31 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
+    // 自定义工坊宠蓝图自适应星心 / Zzz 特效更新（外圈环绕避开兔耳与触角）
+    const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
+    const customSleepFx = fxBlocked ? 0 : (asleep ? 1 : dozeRestW);
+    const customMoodFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : clamp(swayW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx
+      ? ipVfx.update({
+          anchor: vfxAnchor,
+          sleepAmt: customSleepFx,
+          snoreAmt: 0,
+          moodAmt: customMoodFx,
+          offsetX: 0.74,
+          offsetY: 0.34,
+          haloX: 1.02,
+          haloY: 0.32,
+          driftX: 0.42,
+          driftY: 0.52,
+          t,
+          phase: S.phase,
+          dt,
+        })
+      : { animating: false };
+    const actDelta = Math.abs(swayGoal - S.swayAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "happy_sway" || (S.idleActKind === "pillow_doze" && (actU < 0.20 || actU > 0.80)) || (ju >= 0 && ju < 1) || vfxRes.animating;
+
     themeCtrl?.update(t * 0.001);
     kbReveal.apply(show, dt);
     renderer.render(scene, camera);
@@ -1087,6 +1209,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx?.dispose();
     themeCtrl?.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1123,6 +1246,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     poke,
     headPoint,
     pawPoint,
+    isAnimating: () => S.actAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
     setTheme: (raw) => themeCtrl?.apply(raw),
     getTheme: () => themeCtrl?.get() || null,

@@ -36,6 +36,7 @@ function walk(dir, results = []) {
 const jsFiles = [
   ...walk(path.join(root, "src")).filter((f) => f.endsWith(".js")),
   ...walk(path.join(root, "scripts")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
+  ...walk(path.join(root, "tests")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
   ...walk(path.join(root, "docs")).filter((f) => f.endsWith(".js")),
 ];
 for (const file of jsFiles) {
@@ -71,7 +72,6 @@ const SYNC_FILES = [
   "pet/live3d.js",
   "pet/live3d-dimo.js",
   "pet/live3d-cat.js",
-  "pet/live3d-snow.js",
   "pet/live3d-doll.js",
   "pet/live3d-usagi.js",
   "pet/live3d-hellokitty.js",

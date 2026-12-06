@@ -10,7 +10,7 @@
 
 ## Highlights
 
-- **8 Built-in 3D Keyboard & Mouse Pets (Default: Capybara Lulu)**: Capybara Lulu, Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, Snow, and Kuro (each with a custom sculpted 3D mouse & 3D screen-edge cling peek) + unlimited custom 3D pets via the browser Workshop.
+- **7 Built-in 3D Keyboard & Mouse Pets (Default: Capybara Lulu)**: Capybara Lulu, Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, and Kuro (each with a custom sculpted 3D mouse & 3D screen-edge cling peek) + unlimited custom 3D pets via the browser Workshop.
 - **4 × 17-State Animated Cursor Studio**: Redesigned Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi 17-state animated cursor packs with live `32–112px` sizing, native apply, Windows anti-reset guard & 1-click default restore on both macOS and Windows, with optional pet sync.
 - **Privacy & Local AI Companion**: Automatic password eye-cover shield, 100% pure-local read-only AI Quota & Daily Vibe cards (zero proxies, zero cloud probes), 7 MCP tools, and zero-chroma OBS overlay.
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * skins.js — 皮肤定义（四套皮肤均为独立 3D 实现：小黑 live3d-cat.js、迪莫 live3d-dimo.js、雪怪 live3d-snow.js、帽兜娃娃 live3d-doll.js）
+ * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（小黑、迪莫、帽兜娃娃、乌萨奇、Hello Kitty、轻松熊、水豚噜噜）
  */
 export const SKINS = [
   {
@@ -29,19 +29,6 @@ export const SKINS = [
       line: "rgba(44,108,192,0.8)",
       text: "#1F4F8E",
       glow: "254,204,51",
-    },
-  },
-  {
-    id: "snow",
-    name: "雪怪",
-    tag: "雪怪 · 冰系",
-    live3d: "snow",
-    accent: {
-      main: "#5B8FD4",
-      soft: "#DCEBFF",
-      line: "rgba(78,93,132,0.82)",
-      text: "#364A70",
-      glow: "156,230,255",
     },
   },
   {

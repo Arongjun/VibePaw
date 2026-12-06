@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center">
       <img src="assets/demo-skins.webp" width="100%" alt="7 Original Procedural 3D Keyboard & Mouse Pets & Edge-Peek Listening Mode" /><br/>
-      <sub><b>7 Procedural 3D Keyboard & Mouse Pets & Edge-Peek</b><br/>Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Synced keystroke & mouse tracking</sub>
+      <sub><b>7 Procedural 3D Keyboard & Mouse Pets & Edge-Peek</b><br/>Capybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Kuro · Synced keystroke & mouse tracking</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI Progress Bubbles & Zero-Clipping Password Privacy Shield" /><br/>
@@ -43,7 +43,7 @@
 
 | Pillar | What's New in v1.6.0 (macOS & Windows in Full Parity) |
 | :--- | :--- |
-| 🐾 **8+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (new default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, Snow, and Kuro** procedural Three.js rigs + unlimited Workshop builds—9 custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up. |
+| 🐾 **7+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (new default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, and Kuro** procedural Three.js rigs + unlimited Workshop builds—custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up. |
 | 🎀 **4 × 17-State Cursor Studio** | Built-in **Cursor Theme Studio** featuring redesigned **Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs with live `32–112px` sizing—1-click native apply, Windows anti-reset guard & instant restore on **macOS & Windows**, plus 1-click pet sync. |
 | 🛡️ **Shield & Anti-Ban** | Entering any password box instantly halts key hooks and triggers head-anchored eye covering across all 3D rigs; AI Quota Radar is **100% local read-only with zero proxies or remote probes**. |
 | 🪟 **Cross-Platform Glass UI** | Floating **AI Quota Planner** + **Today's Vibe** cards and Sonoma/Aurora Control Center v2 (left-click tray direct open on Windows) with auto Light/Dark themes and `65%–100%` glass opacity. |
@@ -154,7 +154,7 @@ flowchart LR
   Quotas --> Core
   Workshop --> Core
 
-  Core --> Pet["8+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
+  Core --> Pet["7+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Kuro · Custom"]
   Core --> Cursor["17-State Cursor Theme Studio\n(Capybara Lulu / Rilakkuma / Hello Kitty / Usagi · macOS & Windows · Live 32–112px)"]
   Core --> Cards["Sonoma Light/Dark Cards & Control Center v2\nAI Quota Planner & Today's Vibe Payoff"]
   Core --> Bridge["Local HTTP, OBS & 7-Tool MCP Bridge\n(127.0.0.1:27520 / /obs / --mcp)"]
@@ -178,8 +178,9 @@ flowchart LR
 ```
 
 - **Windows Path**: Set `"command"` to `C:\\Program Files\\VibePaw\\VibePaw.exe`.
-- **7 Built-in MCP Tools**: `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin` (`dimo / cat / snow / doll / usagi / hellokitty / rilakkuma`), `set_privacy_shield`, and masked read-only `get_ai_quotas`.
-- **Loopback HTTP & Zero-Chroma OBS**: Listens on `http://127.0.0.1:27520` (`GET /api/quotas` and transparent browser source `http://127.0.0.1:27520/obs`).
+- **7 Built-in MCP Tools**: `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin` (`capybara / dimo / cat / doll / usagi / hellokitty / rilakkuma`), `set_privacy_shield`, and masked read-only `get_ai_quotas`.
+- **OBS browser source**: Copy the OBS URL from the pet menu and paste it into OBS. Replace the old URL once after upgrading. The link includes a read-only stream credential and survives restarts on the same port and OS account.
+- **Local MCP and HTTP**: `--mcp` reads the current user's bridge credentials automatically. Direct clients of `/api/state`, `/api/quotas` and `/api/mcp` read the port and token from `~/.config/vibepaw/bridge/mcp.json` and send `Authorization: Bearer <token>`. MCP credentials rotate on app startup. Re-run `npm run hook:claude` to migrate an existing Claude Hook.
 
 </details>
 

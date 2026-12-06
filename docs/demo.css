@@ -323,7 +323,6 @@ a { color: inherit; text-decoration: none; }
 .swatch { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
 .s-cat { background: linear-gradient(160deg, #f2c43a 0%, #151515 45%); }
 .s-dimo { background: linear-gradient(160deg, #fecc33 0%, #5c9ff5 42%, #3f7fd8 100%); }
-.s-snow { background: linear-gradient(155deg, #f4f8ff 0%, #9fd8f8 48%, #547bb8 100%); }
 .s-doll { background: linear-gradient(155deg, #ffffff 0%, #68a8f0 56%, #c82830 100%); }
 .s-usagi { background: linear-gradient(155deg, #fcf0cc 0%, #fed564 46%, #f2988f 100%); }
 .s-hellokitty { background: linear-gradient(155deg, #ffffff 0%, #ffc2d4 46%, #f22943 100%); }

@@ -440,6 +440,10 @@ listen("pet-command", (e) => {
     if (!S.showKeyboard) releaseAllLiveKeys();
     wakeFrame();
   } else if (cmd === "toggle:privacy") {
+    if (T) {
+      invoke("set_bridge_privacy", { enabled: !S.privacy }).catch(console.error);
+      return;
+    }
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
     renderAiBar();
@@ -940,11 +944,10 @@ function drawAngerMark(mood) {
   let cy = 96;
   if (liveOn() && live.headPoint) {
     const p = live.headPoint();
-    const isSnow = live.id === "snow";
     const isDoll = live.id === "doll";
     const isUsagi = live.id === "usagi" || live.id === "hellokitty" || live.id === "rilakkuma" || live.id === "capybara";
-    const dx = isSnow ? 52 : isDoll ? 56 : isUsagi ? 54 : 48;
-    const dy = isSnow ? 14 : isDoll ? 12 : isUsagi ? 14 : 14;
+    const dx = isDoll ? 56 : isUsagi ? 54 : 48;
+    const dy = isDoll ? 12 : 14;
     cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
     cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
   }
@@ -988,10 +991,9 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
 }
 
 function drawAiWaitMark() {
-  const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
   const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
-  const { cx, cy } = getHeadStageAnchor(isSnow ? 52 : isDoll ? 54 : isUsagi ? 54 : 46, isSnow || isUsagi ? 14 : 10);
+  const { cx, cy } = getHeadStageAnchor(isDoll ? 54 : isUsagi ? 54 : 46, isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 6.5) * 3.5;
   const pulse = 1 + Math.sin(S.t * 7.5) * 0.08;
   ctx.save();
@@ -1017,10 +1019,9 @@ function drawAiWaitMark() {
 }
 
 function drawShieldMark() {
-  const isSnow = live?.id === "snow";
   const isDoll = live?.id === "doll";
   const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
-  const { cx, cy } = getHeadStageAnchor(isSnow ? 50 : isDoll ? 52 : isUsagi ? 54 : 44, isSnow || isUsagi ? 14 : 10);
+  const { cx, cy } = getHeadStageAnchor(isDoll ? 52 : isUsagi ? 54 : 44, isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 4.2) * 2.2;
   ctx.save();
   ctx.translate(cx, cy + bob);
@@ -1332,11 +1333,11 @@ async function copyTextSafe(text) {
 }
 
 async function copyObsUrl() {
-  const url = T ? await invoke("get_obs_url").catch(() => "http://127.0.0.1:27520/obs") : "http://127.0.0.1:27520/obs";
-  const ok = await copyTextSafe(url);
+  const url = T && await invoke("get_obs_url").catch(() => null);
+  const ok = url && await copyTextSafe(url);
   showUpdateToast({
     kind: ok ? "latest" : "error",
-    text: ok ? `已复制 OBS 透明源：${url}` : `OBS 地址：${url}`,
+    text: ok ? "已复制专属 OBS 地址，请粘贴到浏览器源" : "无法复制 OBS 地址，请确认桌面桥接已启动",
     autoHideMs: 3600,
   });
 }
@@ -2804,7 +2805,6 @@ function scheduleTraySync(delay = 60) {
     invoke("sync_bridge_state", {
       skin: S.activeCustomPet ? "custom" : SKIN().id,
       keyboard: !!S.showKeyboard,
-      privacy: !!S.privacy,
       theme: S.customTheme,
       customPet: S.activeCustomPet,
     }).catch(() => {});
@@ -2884,6 +2884,10 @@ async function handleMenuAction(act, data = {}) {
     wakeFrame();
   }
   else if (act === "privacy") {
+    if (T) {
+      invoke("set_bridge_privacy", { enabled: !S.privacy }).catch(console.error);
+      return;
+    }
     S.privacy = !S.privacy;
     if (S.privacy) hideKeyBadge();
     renderAiBar();
@@ -3344,27 +3348,56 @@ function render(aiArg = null) {
     ctx.clearRect(0, 0, BASE_W, BASE_H);
   }
 }
+async function syncObsSkin(config) {
+  if (config.skin === "custom" && config.customPet) {
+    await importCustomPetBlueprint(config.customPet, { activate: true, toast: false });
+  } else if (config.skin && (S.activeCustomPet || config.skin !== live?.id)) {
+    await switchSkin(config.skin);
+  }
+}
+
 function startObsEventStream() {
   if (typeof EventSource === "undefined") return;
-  const es = new EventSource("/events");
-  es.onmessage = async (ev) => {
+  const key = new URLSearchParams(location.hash.slice(1)).get("key");
+  if (!key) {
+    document.body.classList.add("obs-needs-key");
+    showUpdateToast({ kind: "error", text: "请在桌宠菜单复制专属 OBS 地址，再更新浏览器源" });
+    return;
+  }
+  const es = new EventSource("/events?key=" + encodeURIComponent(key));
+  es.onerror = () => {
+    releaseAllLiveKeys();
+    S.mouseLeft = false;
+    S.mouseRight = false;
+    wakeFrame();
+  };
+  let appearance = Promise.resolve();
+  es.onmessage = (ev) => {
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     if (!msg) return;
-    if (msg.type === "snapshot" && msg.payload) {
-      const s = msg.payload;
-      if (s.skin === "custom" && s.customPet) {
-        await importCustomPetBlueprint(s.customPet, { activate: true, toast: false });
-      } else if (s.skin && s.skin !== SKIN().id) {
-        await switchSkin(s.skin);
+    if (msg.type === "snapshot" || msg.type === "config") {
+      const config = msg.type === "snapshot" ? msg.payload : msg;
+      if (!config) return;
+      if (typeof config.privacy === "boolean" && config.privacy !== S.privacy) {
+        releaseAllLiveKeys();
+        S.privacy = config.privacy;
       }
-      if ("theme" in s) await applyCustomTheme(s.theme, { persist: false, toast: false });
-      if (typeof s.showKeyboard === "boolean") S.showKeyboard = s.showKeyboard;
-      if (typeof s.privacy === "boolean") S.privacy = s.privacy;
-      setPasswordShield(!!s.shield);
-      if (Array.isArray(s.aiStatuses)) applyAiStatuses(s.aiStatuses);
-      if (s.lastBubble && s.lastBubble.action === "say") showPetBubble(s.lastBubble);
+      if (typeof config.showKeyboard === "boolean") S.showKeyboard = config.showKeyboard;
+      if (typeof config.shield === "boolean") setPasswordShield(config.shield);
+      if (Array.isArray(config.aiStatuses)) applyAiStatuses(config.aiStatuses);
+      if (config.lastBubble?.action === "say") showPetBubble(config.lastBubble);
+      renderAiBar();
       wakeFrame();
+      // Finish appearance changes in stream order. Privacy and shield take effect immediately.
+      if (config.skin || "theme" in config) {
+        appearance = appearance.then(async () => {
+          await syncObsSkin(config);
+          if ("theme" in config) await applyCustomTheme(config.theme, { persist: false, toast: false });
+          wakeFrame();
+        }).catch((error) => console.error("OBS appearance update failed", error));
+        return appearance;
+      }
     } else if (msg.type === "input" && msg.payload) {
       const p = msg.payload;
       if (p.kind === "keydown") pressKey(p.label);
@@ -3388,17 +3421,6 @@ function startObsEventStream() {
         S.mouseOffT.x = clampNum((nx - 0.5) * 30, -15, 15);
         S.mouseOffT.y = clampNum((ny - 0.5) * 18, -9, 9);
       }
-      wakeFrame();
-    } else if (msg.type === "config") {
-      if (msg.skin === "custom" && msg.customPet) {
-        await importCustomPetBlueprint(msg.customPet, { activate: true, toast: false });
-      } else if (msg.skin && msg.skin !== SKIN().id) {
-        await switchSkin(msg.skin);
-      }
-      if ("theme" in msg) await applyCustomTheme(msg.theme, { persist: false, toast: false });
-      if (typeof msg.showKeyboard === "boolean") S.showKeyboard = msg.showKeyboard;
-      if (typeof msg.privacy === "boolean") S.privacy = msg.privacy;
-      renderAiBar();
       wakeFrame();
     } else if (msg.type === "shield") {
       setPasswordShield(!!msg.active);
@@ -3432,8 +3454,7 @@ async function start() {
   fit();
   const hadPriorInstall = hasPriorInstallStorage();
   const rawSavedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
-  const savedSkin = rawSavedSkin === "elk" ? "snow" : rawSavedSkin;
-  if (rawSavedSkin === "elk") localStorage.setItem("vibepaw.skin", "snow");
+  const savedSkin = rawSavedSkin;
   const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
   const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
@@ -3519,10 +3540,8 @@ async function start() {
 async function maybeDebugShot() {
   if (!T) return;
   try {
-    const p = await invoke("debug_shot_path");
-    if (!p) return;
-    const base = p.replace(/\.png$/, "");
-    const snap = (i) => invoke("save_frame", { data: canvas.toDataURL("image/png"), path: `${base}-${i}.png` });
+    if (!await invoke("debug_shot_enabled")) return;
+    const snap = (index) => invoke("save_frame", { data: canvas.toDataURL("image/png"), index });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     (async () => {
       await sleep(1600);

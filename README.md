@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center">
       <img src="assets/demo-skins.webp" width="100%" alt="7 款程序化 3D 键鼠萌宠自由切换与贴边躲猫猫" /><br/>
-      <sub><b>7 款程序化 3D 键鼠萌宠 & 贴边好奇探头</b><br/>轻松熊 · Hello Kitty · 乌萨奇 · 迪莫 · 帽兜娃娃 · 雪怪 · 小黑 · 敲键追鼠双联动</sub>
+      <sub><b>7 款程序化 3D 键鼠萌宠 & 贴边好奇探头</b><br/>水豚噜噜 · 轻松熊 · Hello Kitty · 乌萨奇 · 迪莫 · 帽兜娃娃 · 小黑 · 敲键追鼠双联动</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/demo-ai-privacy.webp" width="100%" alt="AI 进度气泡与头部锚定零穿模密码捂眼盾" /><br/>
@@ -43,7 +43,7 @@
 
 | 核心模块 | v1.6.0 亮点能力（macOS & Windows 双平台同步） |
 | :--- | :--- |
-| 🐾 **8+ 3D 键鼠萌宠** | **水豚噜噜（全新默认）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、雪怪、小黑** 8 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，全 9 套定制设计师 3D 鼠标 + 真正 3D 屏边贴靠探头，贴边打字丝滑回弹。 |
+| 🐾 **7+ 3D 键鼠萌宠** | **水豚噜噜（全新默认）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、小黑** 7 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，全套定制设计师 3D 鼠标 + 真正 3D 屏边贴靠探头，贴边打字丝滑回弹。 |
 | 🎀 **4 套 17 态动态指针** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇** 4 套全新重绘 17 态动态光标与 `32–112px` 实时大小调节，支持 **macOS & Windows 原生一键应用、防系统重置守护与随时恢复默认**，并可联动切换同款 3D 键鼠宠。 |
 | 🛡️ **隐私捂眼 & 防封** | 系统焦点切入密码框瞬间触发监听熔断，全系列 3D 角色按头部姿态实时捂眼零穿模；AI 额度雷达 **100% 纯本地只读、零反代、零云端探测**。 |
 | 🪟 **双平台玻璃卡片** | **AI 额度规划** + **今日 Vibe 战况**双桌面卡片与侧边磨砂控制中心（Windows 支持左键托盘直开），自适应系统明暗、`65%–100%` 透明度调节与贴桌置底。 |
@@ -154,7 +154,7 @@ flowchart LR
   Quotas --> Core
   Workshop --> Core
 
-  Core --> Pet["8+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Snow · Kuro · Custom"]
+  Core --> Pet["7+ Procedural 3D Keyboard & Mouse Pets (Lazy-Loaded Three.js)\nCapybara Lulu · Rilakkuma · Hello Kitty · Usagi · Dimo · Doll · Kuro · Custom"]
   Core --> Cursor["17-State Cursor Theme Studio\n(Capybara Lulu / Rilakkuma / Hello Kitty / Usagi · macOS & Windows · Live 32–112px)"]
   Core --> Cards["Sonoma Light/Dark Cards & Control Center v2\nAI Quota Planner & Today's Vibe Payoff"]
   Core --> Bridge["Local HTTP, OBS & 7-Tool MCP Bridge\n(127.0.0.1:27520 / /obs / --mcp)"]
@@ -178,8 +178,9 @@ flowchart LR
 ```
 
 - **Windows 路径**：将 `"command"` 替换为 `C:\\Program Files\\VibePaw\\VibePaw.exe`。
-- **7 项内置 MCP 工具**：`get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`（支持 `dimo / cat / snow / doll / usagi / hellokitty / rilakkuma`）、`set_privacy_shield`、脱敏只读 `get_ai_quotas`。
-- **本地 HTTP & OBS 零抠像直播源**：监听 `http://127.0.0.1:27520`（提供 `GET /api/quotas` 与透明背景源 `http://127.0.0.1:27520/obs`）。
+- **7 项内置 MCP 工具**：`get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`（支持 `capybara / dimo / cat / doll / usagi / hellokitty / rilakkuma`）、`set_privacy_shield`、脱敏只读 `get_ai_quotas`。
+- **OBS 直播源**：在桌宠菜单点「复制 OBS 透明源」，粘贴到 OBS 浏览器源。升级后请替换一次旧地址。新地址含只读直播凭据，同一用户、同一端口下重启后仍有效。
+- **本地 MCP 与 HTTP**：`--mcp` 自动读取当前用户的桥接凭据。直接访问 `/api/state`、`/api/quotas`、`/api/mcp` 的客户端，从 `~/.config/vibepaw/bridge/mcp.json` 读取当前端口和 token，使用 `Authorization: Bearer <token>`。桌宠启动时更新 MCP 凭据。以前安装过 Claude Hook 的用户，请重新运行 `npm run hook:claude`。
 
 </details>
 

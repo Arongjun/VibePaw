@@ -12,7 +12,15 @@
  * - 奶昔蜂蜜机械键盘 + 奶油无线鼠标（带迷你轻松熊头徽章）+ 灵动伸展小熊手敲键。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 /* ==================== 轻松熊经典焦糖 × 蜂蜜明黄 × 奶油白配色 ==================== */
 const RILAKKUMA_PAL = {
@@ -1170,6 +1178,29 @@ export function createRilakkumaLive(canvas) {
     anchor: { rx: HEAD_RX, topY: HEAD_RY + 0.04, eyeY: -0.02, frontZ: HEAD_RZ, scale: 1.0 },
   });
 
+  // 轻松熊专属暖蜂蜜星光 / 焦糖金 Zzz / 慵懒呼噜鼻泡
+  const ipVfx = createIpVfxController(scene, {
+    motif: "honey",
+    scale: 1.0,
+    snoreEnabled: true,
+    snoreParent: head,
+    snoreOffset: [0.12, -0.18, HEAD_RZ + 0.14],
+    snoreScale: 0.15,
+    palette: {
+      zzzStroke: "#7a4212",
+      zzzTop: "#fffef4",
+      zzzMid: "#ffe694",
+      zzzBot: "#f4b63d",
+      bubbleTint: "#ffdf99",
+      motifStroke: "#7a4212",
+      motifFillA: "#fff8cc",
+      motifFillB: "#f5aa28",
+      snoreTint: [0.84, 0.94, 1.0],
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
+
   /* ==================== 情绪与动作状态机 ==================== */
   const held = new Set();
   const heldAt = new Map();
@@ -1180,6 +1211,7 @@ export function createRilakkumaLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
 
+  const RILA_ACTS = ["belly_pat", "keyboard_nap", "side_lounge"];
   const S = {
     shiftX: 0,
     shiftZ: 0,
@@ -1204,6 +1236,15 @@ export function createRilakkumaLive(canvas) {
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
+    idleActKind: null,
+    idleActStart: -1e9,
+    idleActDur: 9000,
+    idleActNextAt: performance.now() + 5200,
+    lastIdleIdx: -1,
+    bellyAmt: 0,
+    napAmt: 0,
+    loungeAmt: 0,
+    actAnimating: false,
   };
 
   function triggerWink(now, dur = 1150) {
@@ -1317,6 +1358,8 @@ export function createRilakkumaLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -1349,6 +1392,8 @@ export function createRilakkumaLive(canvas) {
   function poke(part) {
     const now = performance.now();
     if (part === "body" || part === "ear" || part === "tail" || part === "head") {
+      S.idleActKind = null;
+      S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
       S.jumpAt = now;
       for (const e of earNodes) e.rzVel += e.side * 1.4;
       triggerWink(now, 1250);
@@ -1424,10 +1469,50 @@ export function createRilakkumaLive(canvas) {
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
 
+    // 轻松熊专属慵懒待机剧场：惬意拍圆肚皮 / 趴键盘枕手打盹 / 招牌歪头侧躺摸鱼
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 5600 + Math.random() * 4200;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * RILA_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % RILA_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = RILA_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "belly_pat" ? 6800 : S.idleActKind === "keyboard_nap" ? 10200 : 11200;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6000 + Math.random() * 4500;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
+
+    const bellyGoal = S.idleActKind === "belly_pat" ? actEnv : 0;
+    const napGoal = asleep ? (show && !grabbed && !shielding && ep.amt < 0.05 ? 1 : 0) : (S.idleActKind === "keyboard_nap" ? actEnv : 0);
+    const loungeGoal = S.idleActKind === "side_lounge" ? actEnv : 0;
+    S.bellyAmt += (bellyGoal - S.bellyAmt) * ease(bellyGoal ? 5.2 : 12);
+    S.napAmt += (napGoal - S.napAmt) * ease(napGoal ? 4.0 : 13);
+    S.loungeAmt += (loungeGoal - S.loungeAmt) * ease(loungeGoal ? 3.8 : 13);
+    const bellyW = smootherstep(0, 1, S.bellyAmt);
+    const napW = smootherstep(0, 1, S.napAmt);
+    const napRestW = smootherstep(0.28, 0.85, napW);
+    const loungeW = smootherstep(0, 1, S.loungeAmt);
+    const loungeRestW = smootherstep(0.32, 0.88, loungeW);
+    const rilaActSum = clamp(bellyW + napW + loungeW, 0, 1);
+
     if (!asleep && !shielding && !grabbed && t >= S.winkAt) {
       triggerWink(t, 1150);
     }
-    const winkActive = t < S.winkUntil && !asleep && !shielding && !grabbed;
+    const winkActive = t < S.winkUntil && !asleep && !shielding && !grabbed && napRestW < 0.35 && loungeRestW < 0.35;
 
     let follow = false;
     let pdx = 0;
@@ -1498,26 +1583,26 @@ export function createRilakkumaLive(canvas) {
       1 + breath * 0.014 + jumpSquash * 0.5,
     );
     const patBounce = keyCount > 0 && show ? Math.exp(-(t - lastKeyAt) / 70) * 0.042 : rhythmBeat * 0.038;
-    const baseRootY = (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    const baseRootY = (state.hop || 0) * 0.24 + jumpY + patBounce + S.grab * (0.08 + Math.sin(t / 120) * 0.025) - bellyW * 0.025 - napW * 0.065 - loungeW * 0.045;
     pet.position.set(
-      mix(S.shiftX, ep.rootX, ep.amt),
+      mix(S.shiftX - loungeW * 0.18, ep.rootX, ep.amt),
       mix(baseRootY, ep.rootY + jumpY * 0.45, ep.amt),
-      PET_Z + S.shiftZ * (1 - ep.amt),
+      PET_Z + (S.shiftZ + napW * 0.06 - loungeW * 0.02) * (1 - ep.amt),
     );
     pet.rotation.set(
       0,
       mix(state.previewYaw || 0, ep.rootRotY, ep.amt),
-      mix(0, ep.rootRotZ, ep.amt),
+      mix(-loungeRestW * 0.46, ep.rootRotZ, ep.amt),
     );
 
     const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
-    const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0);
+    const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) - bellyW * 0.10 + napW * 0.20 + loungeW * 0.04;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt);
+      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt) * (1 - rilaActSum * 0.8);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.05 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08 + Math.sin(t / 760) * 0.03 * bellyW + napW * 0.04) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
@@ -1525,10 +1610,17 @@ export function createRilakkumaLive(canvas) {
     for (let i = 0; i < footNodes.length; i++) {
       const f = footNodes[i];
       const kick = S.grab * Math.sin(t / 110 + i * Math.PI) * 0.04 + jumpY * 0.04;
-      f.grp.position.y = f.baseY + kick;
+      const isLeft = f.side < 0;
+      // 侧躺时双脚贴地收拢微摆，绝不悬空翘脚
+      const loungeFootX = isLeft ? 0.09 * loungeRestW : -0.04 * loungeRestW;
+      const loungeFootY = isLeft ? 0.02 * loungeRestW : 0.05 * loungeRestW;
+      const loungeFootZ = isLeft ? 0.08 * loungeRestW : 0.02 * loungeRestW;
+      f.grp.position.set(f.side * 0.235 + loungeFootX, f.baseY + kick + loungeFootY, 0.04 + loungeFootZ);
       const isOuter = f.side === ep.outDir;
-      const targetRz = ep.amt * (isOuter ? ep.outDir * ep.legSwing : -ep.outDir * 0.05);
+      const targetRz = ep.amt * (isOuter ? ep.outDir * ep.legSwing : -ep.outDir * 0.05) + loungeRestW * (isLeft ? 0.34 : 0.26);
+      const targetRx = 0.04 - bellyW * 0.14 + loungeRestW * (isLeft ? -0.18 : -0.06);
       f.grp.rotation.z += (targetRz - f.grp.rotation.z) * ease(12);
+      f.grp.rotation.x += (targetRx - f.grp.rotation.x) * ease(12);
     }
 
     const tailWag =
@@ -1586,6 +1678,15 @@ export function createRilakkumaLive(canvas) {
       turnT = Math.sin(t / 2700) * 0.04;
       tiltT = Math.sin(t / 3400) * 0.025;
     }
+    if (rilaActSum > 0.01 && !grabbed && !shielding && !petting && !aiCelebrating && ep.amt < 0.08) {
+      const rNorm = 1 / Math.max(bellyW + napW + loungeW, 1e-4);
+      const actTurn = (Math.sin(t / 1200) * 0.08 * bellyW + 0.06 * napW - 0.06 * loungeW) * rNorm;
+      const actNod = ((BASE_HEAD_PITCH - 0.05) * bellyW + (BASE_HEAD_PITCH + 0.18) * napW + (BASE_HEAD_PITCH + 0.06) * loungeW) * rNorm;
+      const actTilt = ((Math.sin(t / 920) * 0.08) * bellyW + 0.22 * napW + 0.14 * loungeW) * rNorm;
+      turnT = mix(turnT, actTurn, rilaActSum);
+      nodT = mix(nodT, actNod, rilaActSum);
+      tiltT = mix(tiltT, actTilt, rilaActSum);
+    }
     if (ep.amt > 0.01 && !asleep && !shielding && !grabbed && !aiCelebrating) {
       const peekTurn = follow ? ep.headTurn + clamp(Math.tanh(pdx * 0.22) * 0.14, -0.14, 0.14) : ep.headTurn;
       const peekNod = BASE_HEAD_PITCH + ep.headNod + (follow ? clamp(-Math.tanh(pdy * 0.22) * 0.10, -0.10, 0.10) : 0);
@@ -1597,31 +1698,35 @@ export function createRilakkumaLive(canvas) {
     S.turn += (turnT - S.turn) * ease(7.5);
     S.nod += (nodT - S.nod) * ease(8.5);
     S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(5.5);
+    head.position.set(0, 1.28 - napRestW * 0.08, 0.03 + napRestW * 0.06);
     head.rotation.set(S.nod, S.turn, S.tilt);
 
     for (const e of earNodes) {
-      const targetRz = e.baseRz + (typing ? Math.sin(t / 110 + e.side) * 0.035 : 0) + (jumpY > 0.02 ? e.side * 0.06 : 0) - S.tilt * 0.25;
+      const bellyEar = bellyW * Math.sin(t / 460 + e.side) * 0.05;
+      const targetRz = e.baseRz + (typing ? Math.sin(t / 110 + e.side) * 0.035 : 0) + bellyEar + (jumpY > 0.02 ? e.side * 0.06 : 0) - S.tilt * 0.25;
       [e.rz, e.rzVel] = damp(e.rz, e.rzVel, targetRz, 12, dt);
       e.pivot.rotation.z = e.rz;
     }
 
-    const spBoost = winkActive || aiCelebrating || petting ? 1.0 : 0.42;
+    const spBoost = winkActive || aiCelebrating || petting || bellyW > 0.2 ? 1.0 : 0.42;
     const spPulse1 = 0.72 + 0.28 * Math.sin(t / 290);
     const spPulse2 = 0.72 + 0.28 * Math.cos(t / 330);
-    sp1.scale.setScalar(spPulse1 * (winkActive || aiCelebrating ? 1.22 : 0.86));
-    sp2.scale.setScalar(spPulse2 * (winkActive || aiCelebrating ? 1.12 : 0.78));
-    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * (1 - sleep);
-    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * (1 - sleep);
+    sp1.scale.setScalar(spPulse1 * (winkActive || aiCelebrating || bellyW > 0.2 ? 1.22 : 0.86));
+    sp2.scale.setScalar(spPulse2 * (winkActive || aiCelebrating || bellyW > 0.2 ? 1.12 : 0.78));
+    const spQuiet = clamp(1 - Math.max(sleep, napRestW * 0.88, loungeRestW * 0.88), 0, 1);
+    sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * spQuiet;
+    sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * spQuiet;
 
     if (t > S.blinkAt) {
       S.blinkUntil = t + 135;
       S.blinkAt = t + 2900 + Math.random() * 2900;
     }
-    const blinking = t < S.blinkUntil && !grabbed && !winkActive;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, blinking ? 1 : 0);
+    const drowsyClose = Math.max(napRestW, loungeRestW);
+    const blinking = t < S.blinkUntil && !grabbed && !winkActive && drowsyClose < 0.35;
+    const lidT = Math.max(sleep, drowsyClose, state.close || 0, S.shield, blinking ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
 
-    const happyEye = petting || aiCelebrating;
+    const happyEye = petting || aiCelebrating || bellyW > 0.45;
     const winkR = (winkActive || aiWaiting) && !happyEye;
     const gx = follow ? clamp(Math.tanh(pdx * 0.35) * 0.018, -0.018, 0.018) : looking ? (lastSide === "L" ? -0.010 : 0.010) : 0;
     const gy = follow ? clamp(-Math.tanh(pdy * 0.45) * 0.018, -0.018, 0.018) : looking ? -0.008 : 0;
@@ -1707,7 +1812,7 @@ export function createRilakkumaLive(canvas) {
               goal.x += sSign * 0.05;
             }
             p.pos.lerp(goal, ease(18));
-          } else if (follow && pdy < -0.5) {
+          } else if (follow && pdy < -0.5 && rilaActSum < 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.64, 0.24);
             p.pos.lerp(goal, ease(10));
@@ -1717,13 +1822,60 @@ export function createRilakkumaLive(canvas) {
               goal.y += rhythmBeat * 0.065;
               goal.z += 0.05;
             }
+            if (rilaActSum > 0.01) {
+              const s = side === "L" ? -1 : 1;
+              // 1. 拍圆肚皮：左右熊爪交替轻拍奶油白椭圆肚皮
+              const patWave = Math.max(0, Math.sin(t / 220 + (side === "L" ? 0 : Math.PI)));
+              const blX = s * (0.24 + (1 - patWave) * 0.05);
+              const blY = 0.56 + patWave * 0.06;
+              const blZ = 0.44 + patWave * 0.05;
+              // 2. 趴键盘枕手打盹：双熊爪交叠垫于键盘前沿
+              const npX = s * 0.22;
+              const npY = 0.46 + breath * 0.012;
+              const npZ = 0.62;
+              // 3. 招牌侧躺摸鱼：右爪前探优雅托住面颊、左爪慵懒搭奶油肚皮
+              const lgX = side === "R" ? 0.72 : -0.18;
+              const lgY = side === "R" ? 0.96 : 0.56 + breath * 0.015;
+              const lgZ = side === "R" ? 0.60 : 0.50;
+              const rNorm = 1 / Math.max(bellyW + napW + loungeW, 1e-4);
+              actGoal.set(
+                (blX * bellyW + npX * napW + lgX * loungeW) * rNorm,
+                (blY * bellyW + npY * napW + lgY * loungeW) * rNorm,
+                (blZ * bellyW + npZ * napW + lgZ * loungeW) * rNorm,
+              );
+              goal.lerp(actGoal, rilaActSum);
+            }
             p.pos.lerp(goal, ease(9));
           }
         }
       }
 
-      poseArm(p, p.pos, mix(1.46, 1.72, ep.amt));
+      const armStretch = Math.max(mix(1.46, 1.72, ep.amt), mix(1.46, 1.88, loungeW));
+      poseArm(p, p.pos, armStretch);
     }
+
+    // 蜂蜜星光 / 焦糖金 Zzz / 呼噜鼻泡特效更新（外圈环绕远离双耳）
+    const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
+    const rilaSleepFx = fxBlocked ? 0 : (asleep ? 1 : clamp(napRestW + loungeRestW, 0, 1));
+    const rilaMoodFx = fxBlocked || asleep || rilaSleepFx > 0.25 ? 0 : clamp(bellyW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: rilaSleepFx,
+      snoreAmt: rilaSleepFx,
+      moodAmt: rilaMoodFx,
+      offsetX: 0.78,
+      offsetY: 0.54,
+      haloX: 1.08,
+      haloY: 0.34,
+      driftX: 0.44,
+      driftY: 0.56,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    const actDelta = Math.abs(bellyGoal - S.bellyAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01 || Math.abs(loungeGoal - S.loungeAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "belly_pat" || ((S.idleActKind === "keyboard_nap" || S.idleActKind === "side_lounge") && (actU < 0.22 || actU > 0.78)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
@@ -1734,6 +1886,7 @@ export function createRilakkumaLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1765,6 +1918,7 @@ export function createRilakkumaLive(canvas) {
     poke,
     headPoint,
     pawPoint,
+    isAnimating: () => S.actAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";

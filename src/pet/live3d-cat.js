@@ -8,7 +8,15 @@
  * 猫坐在键盘后面，打字时前爪落到键帽上，摸鼠标时身体往鼠标那边倾。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createDesignerMouse3D, createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createDesignerMouse3D,
+  createEdgePeekController,
+  createIpVfxController,
+  createKeyboardReveal,
+  createThemeController,
+  smootherstep,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 const FUR = 0x141414;
 const LINE = 0x8b8f86;
@@ -622,11 +630,37 @@ export function createCatLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
   const hit = new THREE.Color(KEY_HIT);
+  const CAT_ACTS = ["groom_paw", "cat_loaf", "curious_tail"];
   const S = {
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0, lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiNextWaveAt: 0,
+    idleActKind: null, idleActStart: -1e9, idleActDur: 6400, idleActNextAt: performance.now() + 5600, lastIdleIdx: -1,
+    groomAmt: 0, loafAmt: 0, tailWatchAmt: 0, actAnimating: false,
   };
+  // 小黑高冷猫系专属特效：月光金弯月星辉 + 银金 Zzz + 轻柔微小珍珠呼噜泡
+  const ipVfx = createIpVfxController(scene, {
+    motif: "moon",
+    scale: 1.06,
+    bounds: { minX: -1.95, maxX: 1.95, minY: 0.70, maxY: 3.12, minZ: -0.95, maxZ: 1.25 },
+    snoreEnabled: true,
+    snoreParent: head,
+    snoreOffset: [0.08, -0.06, HEAD_R[2] + 0.15],
+    snoreScale: 0.115,
+    palette: {
+      zzzStroke: "#4c3b73",
+      zzzTop: "#fffef5",
+      zzzMid: "#f5e396",
+      zzzBot: "#c2cff0",
+      bubbleTint: "#dde3ff",
+      motifStroke: "#584486",
+      motifFillA: "#fffce0",
+      motifFillB: "#ffd54f",
+      snoreTint: [0.88, 0.94, 1.0],
+    },
+  });
+  const vfxAnchor = V(0, 0, 0);
+  const actGoal = V(0, 0, 0);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
@@ -760,8 +794,11 @@ export function createCatLive(canvas) {
 
   function press(label) {
     if (!label) return null;
+    const now = performance.now();
+    S.idleActKind = null;
+    S.idleActNextAt = Math.max(S.idleActNextAt, now + 6200);
     held.add(label);
-    heldAt.set(label, performance.now());
+    heldAt.set(label, now);
     const pick = choose(label, mouseNow);
     if (!pick) return null;
     const paw = paws[pick.side];
@@ -854,6 +891,44 @@ export function createCatLive(canvas) {
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
 
+    // 小黑真实猫系待机剧场：舔爪洗脸 / 揣手手打盹 / 警觉歪头盯尾巴尖
+    const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && state.turnDebug == null;
+    if (actDbg) {
+      S.idleActKind = actDbg.kind;
+    } else if (!canIdleAct) {
+      if (S.idleActKind) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 5800 + Math.random() * 4400;
+      }
+    } else {
+      if (!S.idleActKind && t >= S.idleActNextAt) {
+        let idx = Math.floor(Math.random() * CAT_ACTS.length);
+        if (idx === S.lastIdleIdx) idx = (idx + 1) % CAT_ACTS.length;
+        S.lastIdleIdx = idx;
+        S.idleActKind = CAT_ACTS[idx];
+        S.idleActStart = t;
+        S.idleActDur = S.idleActKind === "cat_loaf" ? 10200 : S.idleActKind === "groom_paw" ? 6400 : 5600;
+      }
+      if (S.idleActKind && t - S.idleActStart >= S.idleActDur) {
+        S.idleActKind = null;
+        S.idleActNextAt = t + 6200 + Math.random() * 4600;
+      }
+    }
+    const actU = actDbg ? clamp(actDbg.u ?? 0.5, 0, 1) : (S.idleActKind ? clamp((t - S.idleActStart) / S.idleActDur, 0, 1) : 0);
+    const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
+    const groomGoal = S.idleActKind === "groom_paw" ? actEnv : 0;
+    const loafGoal = asleep ? (show && !grabbed && !shielding && ep.amt < 0.05 ? 1 : 0) : (S.idleActKind === "cat_loaf" ? actEnv : 0);
+    const tailWatchGoal = S.idleActKind === "curious_tail" ? actEnv : 0;
+    S.groomAmt += (groomGoal - S.groomAmt) * ease(groomGoal ? 5.6 : 12);
+    S.loafAmt += (loafGoal - S.loafAmt) * ease(loafGoal ? 4.2 : 12);
+    S.tailWatchAmt += (tailWatchGoal - S.tailWatchAmt) * ease(tailWatchGoal ? 6.2 : 12);
+    const groomW = smootherstep(0, 1, S.groomAmt);
+    const loafW = smootherstep(0, 1, S.loafAmt);
+    const loafRestW = smootherstep(0.28, 0.85, loafW);
+    const tailWatchW = smootherstep(0, 1, S.tailWatchAmt);
+    const catActSum = clamp(groomW + loafW + tailWatchW, 0, 1);
+
     // 光标在哪儿：换算成相对头部的方向（屏幕归一化坐标）
     let follow = false;
     let pdx = 0;
@@ -911,11 +986,12 @@ export function createCatLive(canvas) {
     cat.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5) + ep.rootY * ep.amt;
     cat.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
 
-    S.tail += ((asleep ? 1 : 0) - S.tail) * ease(2.6);
+    S.tail += ((asleep || loafRestW > 0.4 ? 1 : 0) - S.tail) * ease(2.6);
     const aiWag = aiCelebrating ? Math.sin(t / 75) * 0.65 : 0;
     const rhythmWag = rhythmActive && !asleep ? Math.sin(t / 135) * (0.16 + rhythmBeat * 0.22) : 0;
     const peekWag = ep.active && !asleep ? Math.sin(t / 320) * (0.10 + ep.hoverAmt * 0.22) : 0;
-    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + aiWag + rhythmWag + peekWag;
+    const tailPlayWag = tailWatchW * Math.sin(t / 150) * 0.85 + groomW * Math.sin(t / 620) * 0.22;
+    const wag = S.grab * Math.sin(t / 95) * 0.7 + S.pet * Math.sin(t / 260) * 0.35 + aiWag + rhythmWag + peekWag + tailPlayWag;
     poseTail(S.tail < 0.003 ? 0 : S.tail > 0.997 ? 1 : S.tail, wag);
     tailGroup.rotation.z = Math.sin(t / 900) * 0.05 * (1 - S.tail) + (typing || rhythmActive ? Math.sin(t / 160) * 0.028 : 0);
     cat.position.y += S.grab * (0.06 + Math.sin(t / 120) * 0.025);
@@ -976,19 +1052,28 @@ export function createCatLive(canvas) {
       nodT = 0;
       tiltT = grabbed ? Math.sin(t / 140) * 0.08 : 0;
     }
+    if (catActSum > 0.01 && !grabbed && !shielding && !petting && !aiCelebrating && ep.amt < 0.08 && state.turnDebug == null) {
+      const cNorm = 1 / Math.max(groomW + loafW + tailWatchW, 1e-4);
+      const actTurn = (0.24 * groomW + 0.04 * loafW + 0.44 * tailWatchW) * cNorm;
+      const actNod = ((0.22 + Math.sin(t / 210) * 0.05) * groomW + 0.36 * loafW + 0.14 * tailWatchW) * cNorm;
+      const actTilt = (-0.14 * groomW + 0.12 * loafW + (-0.16 + Math.sin(t / 420) * 0.04) * tailWatchW) * cNorm;
+      turnT = mix(turnT, actTurn, catActSum);
+      nodT = mix(nodT, actNod, catActSum);
+      tiltT = mix(tiltT, actTilt, catActSum);
+    }
     if (state.turnDebug != null) turnT = state.turnDebug; // 预览页专用：固定转头角度
     S.turn += (turnT - S.turn) * ease(7);
     S.nod += (nodT - S.nod) * ease(6);
     S.tilt += (tiltT - S.tilt) * ease(5);
     head.rotation.set(S.nod, S.turn, S.tilt);
     head.position.z = HEAD_Z - fwd * 0.5;
-    head.position.y = HEAD_Y + breath * 0.018 - sleep * 0.14;
+    head.position.y = HEAD_Y + breath * 0.018 - Math.max(sleep, loafRestW * 0.78) * 0.14;
     const py = head.position.y;
     headFix.matrix.set(1, -sx, 0, sx * py, 0, 1, 0, 0, 0, -fwd, 1, fwd * py, 0, 0, 0, 1);
     headFix.matrixWorldNeedsUpdate = true;
-    const rhythmEarPerk = (rhythmActive && !asleep ? 0.06 + rhythmBeat * 0.13 : peeking && !asleep ? 0.05 : 0) + ep.amt * (ep.waveAmt * 0.06 + ep.tapBeat * 0.05);
+    const rhythmEarPerk = (rhythmActive && !asleep ? 0.06 + rhythmBeat * 0.13 : peeking && !asleep ? 0.05 : 0) + ep.amt * (ep.waveAmt * 0.06 + ep.tapBeat * 0.05) + tailWatchW * 0.12;
     const rhythmEarTilt = rhythmActive && !asleep ? rhythmSide * rhythmBeat * 0.07 : 0;
-    const relax = sleep * 0.15 + S.pet * 0.2 - S.grab * 0.12 + 0.16 * S.shield - (aiWaiting || aiCelebrating ? 0.12 : 0) - rhythmEarPerk;
+    const relax = Math.max(sleep, loafRestW * 0.85) * 0.15 + S.pet * 0.2 - S.grab * 0.12 + 0.16 * S.shield - (aiWaiting || aiCelebrating ? 0.12 : 0) - rhythmEarPerk;
     ears[0].rotation.z = EAR_TILT + relax + rhythmEarTilt;
     ears[1].rotation.z = -EAR_TILT - relax + rhythmEarTilt;
 
@@ -998,12 +1083,12 @@ export function createCatLive(canvas) {
       S.blinkUntil = t + 130;
       S.blinkAt = t + 2600 + Math.random() * 3000;
     }
-    const happy = (S.pet > 0.5 || aiCelebrating) && !shielding && S.shield < 0.25;
-    const blinking = t < S.blinkUntil && !grabbed;
-    const lidT = Math.max(sleep, state.close || 0, (state.squint || 0) * 0.6, S.shield, blinking ? 1 : 0, petting ? 1 : 0, aiCelebrating ? 0.92 : 0);
+    const happy = (S.pet > 0.5 || aiCelebrating || groomW > 0.45) && !shielding && S.shield < 0.25;
+    const blinking = t < S.blinkUntil && !grabbed && loafRestW < 0.35;
+    const lidT = Math.max(sleep, loafRestW, groomW * 0.78, state.close || 0, (state.squint || 0) * 0.6, S.shield, blinking ? 1 : 0, petting ? 1 : 0, aiCelebrating ? 0.92 : 0);
     S.lid += (lidT - S.lid) * (1 - Math.exp(-dt * (lidT > S.lid ? 34 : 16)));
-    const gx = looking ? (lastSide === "L" ? -0.5 : 0.5) : aiWaiting ? 0.06 : ep.amt > 0.02 && !show ? clamp(ep.gazeX * 2.2 + (follow ? clamp(pdx * 0.45, -0.2, 0.2) : 0), -0.65, 0.65) : peeking && rhythmActive ? peekDir * 0.6 : follow ? clamp(pdx * 2.4, -1, 1) : peeking ? peekDir * 0.45 : mousing ? -0.8 : 0;
-    const gy = looking ? 1 : aiWaiting ? -0.35 : ep.amt > 0.02 && !show ? clamp(ep.gazeY * 2.2 + (follow ? clamp(pdy * 0.45, -0.2, 0.2) : 0), -0.45, 0.45) : peeking && rhythmActive ? -0.06 + rhythmBeat * 0.12 : follow ? clamp(pdy * 2.4, -1, 1) : peeking ? -0.04 : mousing ? 1 : 0;
+    const gx = tailWatchW > 0.25 ? 0.88 : looking ? (lastSide === "L" ? -0.5 : 0.5) : aiWaiting ? 0.06 : ep.amt > 0.02 && !show ? clamp(ep.gazeX * 2.2 + (follow ? clamp(pdx * 0.45, -0.2, 0.2) : 0), -0.65, 0.65) : peeking && rhythmActive ? peekDir * 0.6 : follow ? clamp(pdx * 2.4, -1, 1) : peeking ? peekDir * 0.45 : mousing ? -0.8 : 0;
+    const gy = tailWatchW > 0.25 ? 0.48 : looking ? 1 : aiWaiting ? -0.35 : ep.amt > 0.02 && !show ? clamp(ep.gazeY * 2.2 + (follow ? clamp(pdy * 0.45, -0.2, 0.2) : 0), -0.45, 0.45) : peeking && rhythmActive ? -0.06 + rhythmBeat * 0.12 : follow ? clamp(pdy * 2.4, -1, 1) : peeking ? -0.04 : mousing ? 1 : 0;
     S.gazeX += (gx - S.gazeX) * ease(9);
     S.gazeY += (gy - S.gazeY) * ease(9);
     const ex = 0.27;
@@ -1099,7 +1184,26 @@ export function createCatLive(canvas) {
             goal.copy(REST[side]).lerp(peekPawGoal, ep.amt);
             p.pos.lerp(goal, ease(14));
           } else {
-            p.pos.lerp(REST[side], ease(9));
+            goal.copy(REST[side]);
+            if (catActSum > 0.01) {
+              const s = side === "L" ? -1 : 1;
+              // 1. 舔爪洗脸：右白袜爪抬至右脸颊外侧柔和画圈洗脸，清晰呈现猫臂弧线不与下巴混淆
+              const grX = side === "R" ? 0.58 + Math.sin(t / 210) * 0.06 : REST.L.x;
+              const grY = side === "R" ? 2.04 + Math.cos(t / 210) * 0.08 : REST.L.y;
+              const grZ = side === "R" ? 0.78 + Math.sin(t / 210) * 0.04 : REST.L.z;
+              // 2. 揣手手（Cat Loaf）：双白袜爪向胸口下方内收揣起
+              const lfX = s * 0.13;
+              const lfY = 0.14;
+              const lfZ = 0.46;
+              const cNorm = 1 / Math.max(groomW + loafW + tailWatchW, 1e-4);
+              actGoal.set(
+                (grX * groomW + lfX * loafW + REST[side].x * tailWatchW) * cNorm,
+                (grY * groomW + lfY * loafW + REST[side].y * tailWatchW) * cNorm,
+                (grZ * groomW + lfZ * loafW + REST[side].z * tailWatchW) * cNorm,
+              );
+              goal.lerp(actGoal, catActSum);
+            }
+            p.pos.lerp(goal, ease(9));
           }
         }
       }
@@ -1110,6 +1214,29 @@ export function createCatLive(canvas) {
       drawLimb(p, shoulderNow);
     }
 
+    // 小黑月光弯月 / 银金 Zzz / 微小珍珠呼噜泡特效更新（严控顶边高度零裁切）
+    const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12 || state.turnDebug != null;
+    const catSleepFx = fxBlocked ? 0 : (asleep ? 1 : loafRestW);
+    const catMoodFx = fxBlocked || asleep || loafRestW > 0.25 ? 0 : clamp(groomW * 0.85 + tailWatchW * 0.75 + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    head.getWorldPosition(vfxAnchor);
+    const vfxRes = ipVfx.update({
+      anchor: vfxAnchor,
+      sleepAmt: catSleepFx,
+      snoreAmt: catSleepFx,
+      moodAmt: catMoodFx,
+      offsetX: 0.68,
+      offsetY: 0.12,
+      haloX: 0.96,
+      haloY: 0.18,
+      driftX: 0.42,
+      driftY: 0.46,
+      t,
+      phase: S.phase,
+      dt,
+    });
+    const actDelta = Math.abs(groomGoal - S.groomAmt) > 0.01 || Math.abs(loafGoal - S.loafAmt) > 0.01 || Math.abs(tailWatchGoal - S.tailWatchAmt) > 0.01;
+    S.actAnimating = actDelta || S.idleActKind === "groom_paw" || S.idleActKind === "curious_tail" || (S.idleActKind === "cat_loaf" && (actU < 0.20 || actU > 0.80)) || (ju >= 0 && ju < 1) || vfxRes.animating;
+
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
     renderer.render(scene, camera);
@@ -1119,6 +1246,7 @@ export function createCatLive(canvas) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ipVfx.dispose();
     themeCtrl.dispose();
     scene.traverse((o) => {
       o.geometry?.dispose?.();
@@ -1149,6 +1277,7 @@ export function createCatLive(canvas) {
     hitTest,
     headPoint,
     pawPoint,
+    isAnimating: () => S.actAnimating,
     setTheme: (raw) => themeCtrl.apply(raw),
     getTheme: () => themeCtrl.get(),
   };
