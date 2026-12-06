@@ -2,6 +2,25 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.1] - 2026-12-07
+
+### Added & Improved
+- **Capybara Lulu (水豚噜噜) Articulated Typing & Idle Lounge Theater** (`src/pet/live3d-capybara.js`):
+  - Overhauled typing crouch posture with articulated waist/knees and enhanced hand contrast.
+  - Added idle lounge theater animations, sleep Zzz / snore bubbles, and smooth 60fps transition pacing.
+- **Hardened Password Privacy Shield, OBS Delivery & Windows Input Pipeline** (`src-tauri/src/{bridge.rs,focus_policy.rs,input_win.rs,input_mac.rs,mcp.rs}`, `src/app.js`, `tests/windows-privacy/`):
+  - Scoped OBS browser source credentials and preserved shield/privacy independence across reconnects, skin switches, and MCP actions.
+  - Paired physical keydown/keyup events across shield and privacy boundaries on both macOS and Windows so releasing a key held during protected input never leaks its key label.
+  - Refined Windows UI Automation focus privacy: guards WinForms, Edge, and cold-starting Electron password fields while preventing false eye-covering during normal web browsing, VS Code/IDE coding, terminals, and games; decoupled mouse hit-testing from UIA onto its own worker thread and prevented stuck 3D keycaps across focus/shield changes.
+  - Added automated Windows desktop privacy regression fixtures (`tests/windows-privacy/`) and cross-platform focus policy unit tests (`focus_policy.rs`).
+- **Eye-Covering Poses & Seamless Hand Outlines Across All Built-In Pets & Workshop** (`src/pet/{theme-kit.js,live3d-*.js}`, `tests/plush-arm-pose.test.mjs`):
+  - Reworked eye-covering arcs and hand silhouettes across Dimo, Usagi, Hello Kitty, Rilakkuma, Hoodie Doll, Capybara Lulu, Kuro, and Workshop custom pets (including shared stencil outlines `stencilRef = 5`, elbow/chin clearance, and adaptive soft-contrast contours for pastel/dark custom palettes).
+
+### Fixed
+- **Windows Path & External URL Hardening** (`src-tauri/src/{ai_quota.rs,updater.rs,lib.rs}`):
+  - Switched Windows external browser launches to native `ShellExecuteW`, preserved unreadable quota stores for recovery, and hardened Windows `USERPROFILE`/`APPDATA` matching.
+  - Cleaned up legacy removed skin references and kept `src/` ↔ `docs/` assets synchronized.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
