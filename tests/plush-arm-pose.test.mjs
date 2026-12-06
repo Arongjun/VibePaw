@@ -3,8 +3,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Group, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
-import { createPlushArmOutline, createPlushArmPose } from "../src/pet/theme-kit.js";
+import { Color, Group, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
+import { createPlushArmOutline, createPlushArmPose, deriveCoverInkColor } from "../src/pet/theme-kit.js";
 
 // Model-local right eye socket, shoulder and elbow positions from the three short-arm rigs.
 const rigs = [
@@ -76,4 +76,24 @@ test("raised arm segments share a contour stencil independent of the body", () =
   assert.equal(armFill.stencilRef, bodyOutline.stencilRef);
   assert.equal(upper.outline.stencilRef, bodyOutline.stencilRef);
   assert.equal(upper.outline.uniforms.uCover.value, 0);
+});
+
+test("cover ink preserves high-contrast outlines and softly adapts low-contrast pastel or dark palettes", () => {
+  const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+
+  const highFace = new Color("#fff5f0");
+  const highInk = new Color("#2b1f27");
+  assert.equal(deriveCoverInkColor(highFace, highInk).getHex(), highInk.getHex());
+
+  const pastelFace = new Color("#fff6f2");
+  const pastelOut = new Color("#fde8e1");
+  const adaptedPastel = deriveCoverInkColor(pastelFace, pastelOut);
+  assert.ok(contrast(pastelFace, adaptedPastel) >= 3.4);
+  assert.ok(lum(adaptedPastel) > 0.12); //柔和加深而非突兀纯黑
+
+  const darkFace = new Color("#15161c");
+  const darkOut = new Color("#1e2028");
+  const adaptedDark = deriveCoverInkColor(darkFace, darkOut);
+  assert.ok(contrast(darkFace, adaptedDark) >= 3.4);
 });

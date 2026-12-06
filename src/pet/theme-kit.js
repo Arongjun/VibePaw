@@ -514,6 +514,31 @@ export function createKeyboardReveal(board, mouse) {
   return { apply, restore };
 }
 
+// 根据脸部与描边色推导遮眼时的清晰手部描边色：已有足够对比度时保留原色，
+// 浅色/深色低对比度配色下沿原色相柔和加深或提亮，避免在浅色工坊角色上突兀变纯黑。
+export function deriveCoverInkColor(faceColor, outlineColor) {
+  const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const ink = outlineColor.clone();
+  const faceL = lum(faceColor);
+  if (contrast(faceL, lum(ink)) >= 3.0) return ink;
+
+  const faceHsl = { h: 0, s: 0, l: 0 };
+  const outHsl = { h: 0, s: 0, l: 0 };
+  faceColor.getHSL(faceHsl);
+  ink.getHSL(outHsl);
+  const h = outHsl.s >= 0.04 ? outHsl.h : faceHsl.h;
+  const s = Math.min(Math.max(outHsl.s, faceHsl.s * 0.65), 0.34);
+  const darken = faceL > 0.18;
+  const candidate = new THREE.Color();
+  for (let step = 0; step <= 40; step++) {
+    const l = darken ? 0.56 - step * 0.011 : 0.44 + step * 0.011;
+    candidate.setHSL(h, s, THREE.MathUtils.clamp(l, 0.08, 0.90));
+    if (contrast(faceL, lum(candidate)) >= 3.4) return candidate;
+  }
+  return candidate.setHex(darken ? 0x3b3330 : 0xd6d3cb);
+}
+
 // 两段前肢共用一枚模板值：遮眼时脸允许描边通过，肘关节的内部交界仍会被裁掉。
 export function createPlushArmOutline(limbOutline, armFill, addStencilPart) {
   const material = limbOutline.clone();

@@ -14,6 +14,8 @@ mod token_stats;
 mod updater;
 mod vibe_widget;
 
+#[cfg(any(target_os = "windows", test))]
+mod focus_policy;
 #[cfg(target_os = "macos")]
 mod input_mac;
 #[cfg(target_os = "windows")]

@@ -172,11 +172,30 @@ fn user_home() -> Option<PathBuf> {
     )
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), target_os = "windows"))]
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+#[cfg(all(not(test), not(target_os = "windows")))]
 fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn same_windows_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let na = norm(a);
+    !na.is_empty() && na == norm(b)
 }
 
 fn store_path(home: &Path) -> PathBuf {
@@ -192,7 +211,9 @@ fn app_support_candidates(home: &Path) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         // A redirected roaming folder belongs to the signed-in Windows profile.
-        if std::env::var_os("USERPROFILE").as_deref().map(Path::new) == Some(home) {
+        if std::env::var_os("USERPROFILE")
+            .is_some_and(|profile| same_windows_path(Path::new(&profile), home))
+        {
             if let Some(appdata) = std::env::var_os("APPDATA") {
                 dirs.push(PathBuf::from(appdata));
             }
@@ -3209,6 +3230,18 @@ mod tests {
         } else {
             home.join("Library/Application Support")
         }
+    }
+
+    #[test]
+    fn windows_path_comparison_ignores_case_and_separators() {
+        assert!(same_windows_path(
+            Path::new(r"C:\Users\Alice\"),
+            Path::new("c:/users/alice")
+        ));
+        assert!(!same_windows_path(
+            Path::new(r"C:\Users\Alice"),
+            Path::new(r"C:\Temp\fixture")
+        ));
     }
 
     #[cfg(windows)]

@@ -52,6 +52,7 @@ const DEFAULT_SKIN_INDEX = Math.max(0, SKINS.findIndex((s) => s.id === DEFAULT_S
 const S = {
   t: 0,
   pressed: new Set(),
+  liveHeld: new Set(),
   hearts: [],
   stars: [],
   puffs: [],
@@ -275,11 +276,20 @@ function isPeekingHidden() {
   return !!S.peekSide && !S.peekPopped && !S.menuOpen;
 }
 
+function releaseKey(label) {
+  if (!label) return;
+  S.pressed.delete(label);
+  S.liveHeld.delete(label);
+  if (live && SKIN().live3d) live.release(label);
+}
+
 function releaseAllLiveKeys() {
   if (live && SKIN().live3d) {
-    for (const lbl of S.pressed) live.release(lbl);
+    const held = new Set([...S.pressed, ...S.liveHeld]);
+    for (const lbl of held) live.release(lbl);
   }
   S.pressed.clear();
+  S.liveHeld.clear();
   hideKeyBadge();
 }
 
@@ -332,6 +342,7 @@ function pressKey(label, x) {
   }
 
   const livePress = live && SKIN().live3d ? live.press(label) : null;
+  if (livePress && !livePress.strike) S.liveHeld.add(label);
   const onStrike = !!livePress?.strike;
   if (!onStrike && S.sfxEnabled && !S.privacy) sfx.playKey(label);
   if (livePress?.side && !onStrike) scheduleKeyBadge(label, livePress.side, livePress.delay, livePress.point);
@@ -371,8 +382,7 @@ listen("pet-input", (e) => {
   if (p.kind === "keydown") {
     pressKey(p.label);
   } else if (p.kind === "keyup") {
-    S.pressed.delete(p.label);
-    if (live && SKIN().live3d) live.release(p.label);
+    releaseKey(p.label);
   } else if (p.kind === "mousedown") {
     // 点的是猫自己（窗口内），不当成用鼠标
     if (downAt || performance.now() - (S.localPressAt || -1e9) < 400) return;
@@ -575,9 +585,7 @@ if (!T) {
     pressKey(codeToLabel(e.code));
   });
   window.addEventListener("keyup", (e) => {
-    const label = codeToLabel(e.code);
-    S.pressed.delete(label);
-    if (label && live && SKIN().live3d) live.release(label);
+    releaseKey(codeToLabel(e.code));
   });
   window.addEventListener("mousedown", (e) => {
     if (e.button === 0) S.mouseLeft = true;
@@ -1301,12 +1309,8 @@ function setPasswordShield(active) {
   if (S.passwordShield === next) return;
   S.passwordShield = next;
   if (next) {
-    hideKeyBadge();
+    releaseAllLiveKeys();
     hidePetBubble();
-    for (const label of S.pressed) {
-      if (live && SKIN().live3d) live.release(label);
-    }
-    S.pressed.clear();
   }
   wakeFrame();
 }
@@ -2167,6 +2171,7 @@ async function switchToCustomPet(petId) {
   }
   hideKeyBadge();
   S.pressed.clear();
+  S.liveHeld.clear();
   S.hearts.length = 0;
   S.stars.length = 0;
   S.puffs.length = 0;
@@ -2483,6 +2488,7 @@ async function switchSkin(id) {
   if (skin.live3d !== live?.id) await mountLive(skin.live3d);
   hideKeyBadge();
   S.pressed.clear();
+  S.liveHeld.clear();
   S.hearts.length = 0;
   S.stars.length = 0;
   S.puffs.length = 0;
@@ -3402,8 +3408,7 @@ function startObsEventStream() {
       const p = msg.payload;
       if (p.kind === "keydown") pressKey(p.label);
       else if (p.kind === "keyup") {
-        S.pressed.delete(p.label);
-        if (live && SKIN().live3d) live.release(p.label);
+        releaseKey(p.label);
       } else if (p.kind === "mousedown") {
         if (p.button === "left") S.mouseLeft = true;
         if (p.button === "right") S.mouseRight = true;

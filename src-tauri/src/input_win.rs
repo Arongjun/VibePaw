@@ -8,8 +8,9 @@
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,14 +21,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bridge::BridgeState;
+use crate::focus_policy::{FocusObservation, FocusPolicy, PasswordProperty};
 use crate::keys::{win_label, InputEvent};
 
 const ES_PASSWORD: i32 = 0x0020;
 
-// Construct and use each UIA client on its own MTA worker, outside the low-level hook.
+// Construct and use the UIA client on its own MTA keyboard/privacy worker, outside the low-level hook.
 struct FocusPrivacy {
     automation: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
     initialized: bool,
+    policy: FocusPolicy,
 }
 
 impl FocusPrivacy {
@@ -43,11 +46,12 @@ impl FocusPrivacy {
             Self {
                 automation,
                 initialized,
+                policy: FocusPolicy::new(),
             }
         }
     }
 
-    fn protected(&self) -> bool {
+    fn protected(&mut self, now: Instant) -> bool {
         use windows::Win32::UI::{
             Accessibility::{
                 UIA_CustomControlTypeId, UIA_DocumentControlTypeId, UIA_IsPasswordPropertyId,
@@ -60,48 +64,89 @@ impl FocusPrivacy {
                 cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
                 ..Default::default()
             };
-            if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
+            if GetGUIThreadInfo(0, &mut info).is_err() {
                 return true;
             }
+            let fg = GetForegroundWindow();
+            let has_focus_hwnd = !info.hwndFocus.is_invalid();
+            let target_hwnd = if has_focus_hwnd {
+                info.hwndFocus
+            } else if !info.hwndActive.is_invalid() {
+                info.hwndActive
+            } else if !fg.is_invalid() {
+                fg
+            } else {
+                return false;
+            };
+            let window_hwnd = if !fg.is_invalid() {
+                fg.0 as usize
+            } else {
+                target_hwnd.0 as usize
+            };
             let mut class = [0u16; 128];
-            let len = GetClassNameW(info.hwndFocus, &mut class);
+            let len = GetClassNameW(target_hwnd, &mut class);
             if len == 0 {
                 return true;
             }
             let class = String::from_utf16_lossy(&class[..len as usize]).to_ascii_lowercase();
             if (class == "edit" || class.starts_with("richedit"))
-                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_PASSWORD != 0
+                && GetWindowLongW(target_hwnd, GWL_STYLE) & ES_PASSWORD != 0
             {
                 return true;
             }
-            let Some(client) = &self.automation else {
-                return true;
+            let is_chromium =
+                class.starts_with("chrome_widgetwin_") || class == "chrome_renderwidgethosthwnd";
+            let obs = {
+                let Some(client) = &self.automation else {
+                    return true;
+                };
+                let result: windows::core::Result<FocusObservation> =
+                    client.GetFocusedElement().and_then(|element| {
+                        let property =
+                            element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)?;
+                        let is_password = if client.CheckNotSupported(&property)?.as_bool() {
+                            PasswordProperty::NotSupported
+                        } else if bool::try_from(&property)? {
+                            PasswordProperty::True
+                        } else {
+                            PasswordProperty::False
+                        };
+                        let (owner_pid, element_pid, has_keyboard_focus, is_container) =
+                            if is_chromium && is_password != PasswordProperty::True {
+                                let mut owner = 0u32;
+                                GetWindowThreadProcessId(target_hwnd, Some(&mut owner));
+                                let containers = [
+                                    UIA_DocumentControlTypeId,
+                                    UIA_WindowControlTypeId,
+                                    UIA_PaneControlTypeId,
+                                    UIA_CustomControlTypeId,
+                                ];
+                                (
+                                    owner,
+                                    element.CurrentProcessId()? as u32,
+                                    element.CurrentHasKeyboardFocus()?.as_bool(),
+                                    containers.contains(&element.CurrentControlType()?),
+                                )
+                            } else {
+                                (0, 0, true, false)
+                            };
+                        Ok(FocusObservation {
+                            window_hwnd,
+                            has_focus_hwnd,
+                            is_chromium,
+                            owner_pid,
+                            element_pid,
+                            has_keyboard_focus,
+                            is_container,
+                            is_password,
+                        })
+                    });
+                match result {
+                    Ok(obs) => obs,
+                    Err(_) => return true,
+                }
             };
-            let result = client.GetFocusedElement().and_then(|element| {
-                if class.starts_with("chrome_widgetwin_") || class == "chrome_renderwidgethosthwnd" {
-                    // During startup Chromium can report a focused, non-password Document
-                    // while its actual password Edit is already receiving keystrokes.
-                    let mut owner = 0;
-                    GetWindowThreadProcessId(info.hwndFocus, Some(&mut owner));
-                    let containers = [
-                        UIA_DocumentControlTypeId, UIA_WindowControlTypeId,
-                        UIA_PaneControlTypeId, UIA_CustomControlTypeId,
-                    ];
-                    if containers.contains(&element.CurrentControlType()?)
-                        || !element.CurrentHasKeyboardFocus()?.as_bool()
-                        || owner == 0
-                        || element.CurrentProcessId()? as u32 != owner
-                    {
-                        return Ok(true);
-                    }
-                }
-                let property = element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)?;
-                if client.CheckNotSupported(&property)?.as_bool() {
-                    return Ok(true);
-                }
-                bool::try_from(&property)
-            });
-            result.unwrap_or(true)
+            self.policy.is_protected(obs, now)
         }
     }
 }
@@ -118,29 +163,32 @@ impl Drop for FocusPrivacy {
 }
 
 #[derive(Clone, Copy)]
-enum HookEvent {
-    Key {
-        down: bool,
-        press: u64,
-        vk: u32,
-        captured: std::time::Instant,
-        foreground: usize,
-    },
-    MouseBtn {
+struct KeyEvent {
+    down: bool,
+    press: u64,
+    vk: u32,
+    captured: Instant,
+    foreground: usize,
+}
+
+#[derive(Clone, Copy)]
+enum MouseEvent {
+    Btn {
         kind: &'static str,
         button: &'static str,
         left_down: Option<bool>,
         px: i32,
         py: i32,
     },
-    MouseMove {
+    Move {
         px: i32,
         py: i32,
     },
 }
 
 struct InputHook {
-    tx: SyncSender<HookEvent>,
+    key_tx: SyncSender<KeyEvent>,
+    mouse_tx: SyncSender<MouseEvent>,
     bridge: Arc<BridgeState>,
 }
 static HOOK: OnceLock<InputHook> = OnceLock::new();
@@ -213,11 +261,11 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
         });
         if let Some(press) = press {
             if let Some(hook) = HOOK.get().filter(|hook| !hook.bridge.is_shield_active()) {
-                let _ = hook.tx.try_send(HookEvent::Key {
+                let _ = hook.key_tx.try_send(KeyEvent {
                     down,
                     press,
                     vk: kb.vkCode,
-                    captured: std::time::Instant::now(),
+                    captured: Instant::now(),
                     foreground: GetForegroundWindow().0 as usize,
                 });
             }
@@ -231,14 +279,14 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
         let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
         if let Some(hook) = HOOK.get() {
-            let tx = &hook.tx;
+            let tx = &hook.mouse_tx;
             match msg {
                 WM_MOUSEMOVE => {
                     let interval = if LEFT_DOWN.load(Ordering::Relaxed) { 12 } else { 16 };
                     let last = LAST_MOVE_MS.load(Ordering::Relaxed);
                     if ms.time.wrapping_sub(last) >= interval {
                         LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
-                        let _ = tx.try_send(HookEvent::MouseMove {
+                        let _ = tx.try_send(MouseEvent::Move {
                             px: ms.pt.x,
                             py: ms.pt.y,
                         });
@@ -246,7 +294,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                 }
                 WM_LBUTTONDOWN => {
                     LEFT_DOWN.store(true, Ordering::Relaxed);
-                    let _ = tx.try_send(HookEvent::MouseBtn {
+                    let _ = tx.try_send(MouseEvent::Btn {
                         kind: "mousedown",
                         button: "left",
                         left_down: Some(true),
@@ -256,7 +304,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                 }
                 WM_LBUTTONUP => {
                     LEFT_DOWN.store(false, Ordering::Relaxed);
-                    let _ = tx.try_send(HookEvent::MouseBtn {
+                    let _ = tx.try_send(MouseEvent::Btn {
                         kind: "mouseup",
                         button: "left",
                         left_down: Some(false),
@@ -265,7 +313,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                     });
                 }
                 WM_RBUTTONDOWN => {
-                    let _ = tx.try_send(HookEvent::MouseBtn {
+                    let _ = tx.try_send(MouseEvent::Btn {
                         kind: "mousedown",
                         button: "right",
                         left_down: None,
@@ -274,7 +322,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                     });
                 }
                 WM_RBUTTONUP => {
-                    let _ = tx.try_send(HookEvent::MouseBtn {
+                    let _ = tx.try_send(MouseEvent::Btn {
                         kind: "mouseup",
                         button: "right",
                         left_down: None,
@@ -297,10 +345,12 @@ pub fn open_privacy_settings() {}
 
 pub fn spawn(app: AppHandle) {
     let bridge = app.state::<Arc<BridgeState>>().inner().clone();
-    let (tx, rx) = sync_channel::<HookEvent>(256);
+    let (key_tx, key_rx) = sync_channel::<KeyEvent>(128);
+    let (mouse_tx, mouse_rx) = sync_channel::<MouseEvent>(256);
     if HOOK
         .set(InputHook {
-            tx,
+            key_tx,
+            mouse_tx,
             bridge: bridge.clone(),
         })
         .is_err()
@@ -308,60 +358,14 @@ pub fn spawn(app: AppHandle) {
         return;
     }
 
-    let shield_app = app.clone();
-    let shield_bridge = bridge.clone();
+    // 独立鼠标通道：命中测试与拖拽完全不经过 UIA，避免慢速前台进程阻塞鼠标交互
+    let mouse_app = app.clone();
+    let mouse_bridge = bridge.clone();
     std::thread::spawn(move || {
-        let focus = FocusPrivacy::new();
-        loop {
-            shield_bridge.set_system_shield(Some(&shield_app), focus.protected());
-            std::thread::sleep(std::time::Duration::from_millis(350));
-        }
-    });
-
-    let worker_app = app.clone();
-    let worker_bridge = bridge.clone();
-    std::thread::spawn(move || {
-        let focus = FocusPrivacy::new();
-        let ev_ready = InputEvent::key("ready", "");
-        let mut public_presses = [None; 256];
-        let _ = worker_app.emit("pet-input", &ev_ready);
-        worker_bridge.broadcast_input(&ev_ready, None);
-        while let Ok(ev) = rx.recv() {
+        while let Ok(ev) = mouse_rx.recv() {
             LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
             match ev {
-                HookEvent::Key {
-                    down,
-                    press,
-                    vk,
-                    captured,
-                    foreground,
-                } => {
-                    if worker_bridge.is_shield_active() {
-                        continue;
-                    }
-                    if focus.protected() {
-                        worker_bridge.set_system_shield(Some(&worker_app), true);
-                        continue;
-                    }
-                    // A queued key may belong to a control that has already lost focus.
-                    if foreground == 0
-                        || foreground != unsafe { GetForegroundWindow() }.0 as usize
-                        || captured.elapsed() > std::time::Duration::from_millis(100)
-                    {
-                        continue;
-                    }
-                    if let Some(label) = win_label(vk) {
-                        // Releasing after leaving a protected field must not name a private press.
-                        if !public_edge(&mut public_presses[vk as usize], down, press) {
-                            continue;
-                        }
-                        let kind = if down { "keydown" } else { "keyup" };
-                        let ev_key = InputEvent::key(kind, label);
-                        let _ = worker_app.emit("pet-input", &ev_key);
-                        worker_bridge.broadcast_input(&ev_key, Some((vk, captured)));
-                    }
-                }
-                HookEvent::MouseBtn {
+                MouseEvent::Btn {
                     kind,
                     button,
                     left_down,
@@ -371,29 +375,119 @@ pub fn spawn(app: AppHandle) {
                     // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
                     match left_down {
                         Some(true) => {
-                            let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
-                            crate::hit::set_button_down(&worker_app, true);
+                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
+                            crate::hit::set_button_down(&mouse_app, true);
                         }
                         Some(false) => {
-                            crate::hit::set_button_down(&worker_app, false);
-                            let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
+                            crate::hit::set_button_down(&mouse_app, false);
+                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
                         }
                         None => {
-                            let _ = crate::hit::update_physical(&worker_app, px as f64, py as f64);
+                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
                         }
                     }
                     let ev_mouse = InputEvent::mouse(kind, button);
-                    let _ = worker_app.emit("pet-input", &ev_mouse);
-                    worker_bridge.broadcast_input(&ev_mouse, None);
+                    let _ = mouse_app.emit("pet-input", &ev_mouse);
+                    mouse_bridge.broadcast_input(&ev_mouse, None);
                 }
-                HookEvent::MouseMove { px, py } => {
-                    let (lx, ly) = crate::hit::update_physical(&worker_app, px as f64, py as f64);
-                    let _ = worker_app.emit(
+                MouseEvent::Move { px, py } => {
+                    let (lx, ly) = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
+                    let _ = mouse_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": lx, "y": ly }),
                     );
-                    worker_bridge.broadcast_pointer(lx, ly);
+                    mouse_bridge.broadcast_pointer(lx, ly);
                 }
+            }
+        }
+    });
+
+    // 单一键盘 + 焦点隐私工作线程：共享同一份 UIA 客户端与 Chromium 预热状态，兼顾即时首键拦截与 350ms 周期轮询
+    let key_app = app.clone();
+    let key_bridge = bridge.clone();
+    std::thread::spawn(move || {
+        const POLL_INTERVAL: Duration = Duration::from_millis(350);
+        let mut focus = FocusPrivacy::new();
+        let ev_ready = InputEvent::key("ready", "");
+        let mut public_presses = [None; 256];
+        let mut last_shield_gen = key_bridge.shield_generation();
+        let mut next_poll = Instant::now();
+        let _ = key_app.emit("pet-input", &ev_ready);
+        key_bridge.broadcast_input(&ev_ready, None);
+        loop {
+            let now = Instant::now();
+            if now >= next_poll {
+                let protected = focus.protected(now);
+                key_bridge.set_system_shield(Some(&key_app), protected);
+                let gen = key_bridge.shield_generation();
+                if gen != last_shield_gen {
+                    public_presses = [None; 256];
+                    last_shield_gen = gen;
+                }
+                next_poll = Instant::now() + POLL_INTERVAL;
+            }
+            let wait = next_poll.saturating_duration_since(Instant::now());
+            match key_rx.recv_timeout(wait) {
+                Ok(KeyEvent {
+                    down,
+                    press,
+                    vk,
+                    captured,
+                    foreground,
+                }) => {
+                    LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
+                    let gen = key_bridge.shield_generation();
+                    if gen != last_shield_gen {
+                        public_presses = [None; 256];
+                        last_shield_gen = gen;
+                    }
+                    if key_bridge.is_shield_active() {
+                        continue;
+                    }
+                    let check_now = Instant::now();
+                    let protected = focus.protected(check_now);
+                    next_poll = check_now + POLL_INTERVAL;
+                    if protected {
+                        key_bridge.set_system_shield(Some(&key_app), true);
+                        public_presses = [None; 256];
+                        last_shield_gen = key_bridge.shield_generation();
+                        continue;
+                    }
+                    key_bridge.set_system_shield(Some(&key_app), false);
+                    let gen = key_bridge.shield_generation();
+                    if gen != last_shield_gen {
+                        public_presses = [None; 256];
+                        last_shield_gen = gen;
+                    }
+                    if key_bridge.is_shield_active() {
+                        continue;
+                    }
+                    let Some(slot) = public_presses.get_mut(vk as usize) else {
+                        continue;
+                    };
+                    let paired_public_up = !down && *slot == Some(press);
+                    // A queued keydown may belong to a control that has already lost focus.
+                    // Allow releasing an already-public press on unprotected focus so dialog-closing keys do not stick.
+                    if !paired_public_up
+                        && (foreground == 0
+                            || foreground != unsafe { GetForegroundWindow() }.0 as usize
+                            || captured.elapsed() > Duration::from_millis(100))
+                    {
+                        continue;
+                    }
+                    if let Some(label) = win_label(vk) {
+                        // Releasing after leaving a protected field must not name a private press.
+                        if !public_edge(slot, down, press) {
+                            continue;
+                        }
+                        let kind = if down { "keydown" } else { "keyup" };
+                        let ev_key = InputEvent::key(kind, label);
+                        let _ = key_app.emit("pet-input", &ev_key);
+                        key_bridge.broadcast_input(&ev_key, Some((vk, captured)));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
         }
     });

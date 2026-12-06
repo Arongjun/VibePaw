@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -131,6 +131,7 @@ pub struct BridgeSnapshot {
 pub struct BridgeState {
     port: AtomicU16,
     shield_active: AtomicBool,
+    shield_generation: AtomicU64,
     access: OnceLock<BridgeAccess>,
     snapshot: Mutex<BridgeSnapshot>,
     sse_clients: Mutex<Vec<SyncSender<String>>>,
@@ -147,6 +148,7 @@ impl BridgeState {
         Self {
             port: AtomicU16::new(DEFAULT_PORT),
             shield_active: AtomicBool::new(false),
+            shield_generation: AtomicU64::new(0),
             access: OnceLock::new(),
             snapshot: Mutex::new(BridgeSnapshot {
                 skin: "capybara".to_string(),
@@ -180,6 +182,10 @@ impl BridgeState {
         self.shield_active.load(Ordering::Acquire)
     }
 
+    pub fn shield_generation(&self) -> u64 {
+        self.shield_generation.load(Ordering::Acquire)
+    }
+
     pub fn set_system_shield(&self, app: Option<&AppHandle>, active: bool) {
         self.update_shield(app, active, ShieldSource::System);
     }
@@ -198,6 +204,7 @@ impl BridgeState {
             snap.public_keys_down.clear();
             snap.names_visible_since = Some(Instant::now());
             self.shield_active.store(active, Ordering::Release);
+            self.shield_generation.fetch_add(1, Ordering::Release);
             if let Some(app) = app {
                 let _ = app.emit("pet-privacy-shield", json!({ "active": active }));
             }

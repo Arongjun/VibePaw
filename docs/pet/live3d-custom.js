@@ -14,6 +14,7 @@ import {
   createIpVfxController,
   createKeyboardReveal,
   createThemeController,
+  deriveCoverInkColor,
   deriveVfxPalette,
   smootherstep,
   syncWebGLViewSize,
@@ -144,6 +145,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       canvas,
       alpha: true,
       antialias: initialTier !== "low",
+      stencil: true,
       preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
     });
@@ -302,6 +304,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   const hit = new THREE.Color(DEFAULT_KB.hit);
   const coverInkAmount = { value: 0 };
+  let armOutlineState = null;
 
   function addOutlinedMesh(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1], outScale = 1.06) {
     const grp = new THREE.Group();
@@ -309,6 +312,19 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     m.scale.set(scaleArr[0], scaleArr[1], scaleArr[2]);
     const o = new THREE.Mesh(geo, outMat);
     o.scale.set(scaleArr[0] * outScale, scaleArr[1] * outScale, scaleArr[2] * outScale);
+    grp.add(m, o);
+    parent.add(grp);
+    return grp;
+  }
+
+  function addStenciledLimbPart(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1]) {
+    const grp = new THREE.Group();
+    const m = new THREE.Mesh(geo, fillMat);
+    m.scale.set(scaleArr[0], scaleArr[1], scaleArr[2]);
+    m.renderOrder = 1;
+    const o = new THREE.Mesh(geo, outMat);
+    o.scale.set(scaleArr[0], scaleArr[1], scaleArr[2]);
+    o.renderOrder = 2;
     grp.add(m, o);
     parent.add(grp);
     return grp;
@@ -623,35 +639,58 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       else customHitMeshesHead.push(blkGrp);
     }
 
-    // 8. 前臂与小爪爪
+    // 8. 前臂与小爪爪（共享模板值 stencilRef = 5，合并前臂与手掌的外轮廓并消除手腕交界黑圈）
     const armRadius = 0.145;
     const armGeo = new THREE.CapsuleGeometry(armRadius, 1 - 2 * armRadius, 8, 14);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
-    // 把线画在爪子自身的可见表面，浅色袖子贴住同色脸时也能看到边界。
-    const ink = mOutline.color.clone();
-    const luminance = (color) => 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
-    const faceLight = luminance(mPrimary.color), inkLight = luminance(ink);
-    if ((Math.max(faceLight, inkLight) + 0.05) / (Math.min(faceLight, inkLight) + 0.05) < 3) {
-      ink.setHex(faceLight > 0.18 ? 0x302a27 : 0xd6d3cb);
-    }
+    const coverInk = deriveCoverInkColor(mPrimary.color, mOutline.color);
+    const coverColorUniform = { value: mOutline.color.clone() };
+    armOutlineState = {
+      baseColor: mOutline.color.clone(),
+      coverColor: coverInk,
+      colorUniform: coverColorUniform,
+    };
     const armFill = mPrimary.clone(), handFill = mSecondary.clone();
     for (const mat of [armFill, handFill]) {
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.coverInk = { value: ink };
-        shader.uniforms.coverAmount = coverInkAmount;
-        const varyings = "varying vec3 vArmNormal; varying vec3 vArmView;\n";
-        shader.vertexShader = varyings + shader.vertexShader.replace("#include <project_vertex>", `
-          #include <project_vertex>
-          vArmNormal = normalMatrix * normal;
-          vArmView = -mvPosition.xyz;`);
-        shader.fragmentShader = varyings + "uniform vec3 coverInk; uniform float coverAmount;\n" +
-          shader.fragmentShader.replace("#include <color_fragment>", `
-            #include <color_fragment>
-            float facing = abs(dot(normalize(vArmNormal), normalize(vArmView)));
-            float edge = 1.0 - smoothstep(1.5, 3.5, facing / max(fwidth(facing), 0.0001));
-            diffuseColor.rgb = mix(diffuseColor.rgb, coverInk, coverAmount * edge);`);
-      };
+      mat.stencilWrite = true;
+      mat.stencilRef = 5;
+      mat.stencilFunc = THREE.AlwaysStencilFunc;
+      mat.stencilZPass = THREE.ReplaceStencilOp;
     }
+    const makeLimbOutlineMat = (restScale) => new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilRef: 5,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      uniforms: {
+        uColor: coverColorUniform,
+        uCover: coverInkAmount,
+        uRestScale: { value: restScale },
+      },
+      vertexShader: `
+        uniform float uCover;
+        uniform float uRestScale;
+        void main() {
+          vec4 mvRest = modelViewMatrix * vec4(position * uRestScale, 1.0);
+          vec4 mvBase = modelViewMatrix * vec4(position, 1.0);
+          vec3 nView = normalMatrix * normal;
+          float nLen = length(nView);
+          vec3 coverDir = nLen > 1e-5 ? nView / nLen : vec3(0.0, 0.0, 1.0);
+          vec4 mvCover = vec4(mvBase.xyz + coverDir * 0.028, 1.0);
+          gl_Position = projectionMatrix * mix(mvRest, mvCover, uCover);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        void main() {
+          gl_FragColor = vec4(uColor, 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+    const armOutMat = makeLimbOutlineMat(1.12);
+    const handOutMat = makeLimbOutlineMat(1.10);
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       // 在蓝图躯干的前胸取肩点，头和身体独立缩放时手臂仍然接在身上。
@@ -660,8 +699,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         torso.position.y + bodyR[1] * 0.4,
         torso.position.z + bodyR[2] * 0.72,
       );
-      const armGrp = addOutlinedMesh(p.group, armGeo, armFill, mOutline, [1, 1, 1], 1.12);
-      const handGrp = addOutlinedMesh(p.group, handGeo, handFill, mOutline, [0.21 * bs, 0.13 * bs, 0.25 * bs], 1.1);
+      const armGrp = addStenciledLimbPart(p.group, armGeo, armFill, armOutMat, [1, 1, 1]);
+      const handGrp = addStenciledLimbPart(p.group, handGeo, handFill, handOutMat, [0.21 * bs, 0.13 * bs, 0.25 * bs]);
       p.armMesh = armGrp;
       p.armRim = null;
       p.handMesh = handGrp;
@@ -1115,7 +1154,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     if (S.shield > 0.01 || ep.amt > 0.01) stageRoot.updateMatrixWorld(true);
     const shieldHold = shielding || S.shield > 0.12;
     const bodyScale = bp.body.bodyScale;
-    coverInkAmount.value = S.shield;
+    const coverPose = S.shield * (1 - S.grab);
+    const coverWeight = smootherstep(0.03, 0.35, coverPose);
+    coverInkAmount.value = coverWeight;
+    if (armOutlineState) {
+      armOutlineState.colorUniform.value.lerpColors(
+        armOutlineState.baseColor,
+        armOutlineState.coverColor,
+        coverWeight,
+      );
+    }
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       const since = t - p.tapAt;
@@ -1197,7 +1245,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         }
       }
 
-      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale).lerp(p.coverShoulder, S.shield);
+      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale).lerp(p.coverShoulder, coverPose);
       if (p.handMesh) {
         p.handMesh.position.copy(p.pos);
       }

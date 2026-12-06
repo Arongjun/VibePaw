@@ -11,6 +11,7 @@ use core_graphics::event::{
 };
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPortRef;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -348,6 +349,17 @@ fn try_start_tap() {
     });
 }
 
+fn public_key_edge(public_keys_down: &mut HashSet<u16>, kind: &str, code: u16) -> bool {
+    match kind {
+        "keydown" => {
+            public_keys_down.insert(code);
+            true
+        }
+        "keyup" => public_keys_down.remove(&code),
+        _ => false,
+    }
+}
+
 pub fn spawn(app: AppHandle) {
     if APP_HANDLE.set(app.clone()).is_err() {
         return;
@@ -388,6 +400,8 @@ pub fn spawn(app: AppHandle) {
     let worker_app = app.clone();
     let worker_bridge = bridge.clone();
     std::thread::spawn(move || {
+        let mut public_keys_down = HashSet::<u16>::new();
+        let mut last_shield_gen = worker_bridge.shield_generation();
         while let Ok(ev) = rx.recv() {
             LAST_TAP_EVENT_MS.store(now_ms(), Ordering::Relaxed);
             if FIRST_EVENT.swap(false, Ordering::Relaxed) {
@@ -400,13 +414,23 @@ pub fn spawn(app: AppHandle) {
                         let _ = worker_app.emit("pet-input", &ev_ready);
                         worker_bridge.broadcast_input(&ev_ready, None);
                     }
+                    let gen = worker_bridge.shield_generation();
+                    if gen != last_shield_gen {
+                        public_keys_down.clear();
+                        last_shield_gen = gen;
+                    }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
                             worker_bridge.set_system_shield(Some(&worker_app), true);
                         }
+                        public_keys_down.clear();
+                        last_shield_gen = worker_bridge.shield_generation();
                         continue;
                     }
                     if let Some(label) = mac_label(code) {
+                        if !public_key_edge(&mut public_keys_down, kind, code) {
+                            continue;
+                        }
                         let ev_key = InputEvent::key(kind, label);
                         let _ = worker_app.emit("pet-input", &ev_key);
                         worker_bridge.broadcast_input(&ev_key, Some((u32::from(code), captured)));
@@ -506,7 +530,8 @@ pub fn spawn(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_tap_enabled, poll_cursor_location};
+    use super::{is_tap_enabled, poll_cursor_location, public_key_edge};
+    use std::collections::HashSet;
 
     #[test]
     fn poll_cursor_location_returns_finite_coords() {
@@ -518,5 +543,18 @@ mod tests {
     #[test]
     fn is_tap_enabled_false_without_tap() {
         assert!(!is_tap_enabled());
+    }
+
+    #[test]
+    fn orphan_keyup_after_shield_reset_is_dropped() {
+        let mut down = HashSet::new();
+        assert!(!public_key_edge(&mut down, "keyup", 26));
+        assert!(public_key_edge(&mut down, "keydown", 26));
+        // 模拟护盾切换清空公开按键表后松开之前按住的键
+        down.clear();
+        assert!(!public_key_edge(&mut down, "keyup", 26));
+        assert!(public_key_edge(&mut down, "keydown", 26));
+        assert!(public_key_edge(&mut down, "keyup", 26));
+        assert!(!public_key_edge(&mut down, "keyup", 26));
     }
 }
