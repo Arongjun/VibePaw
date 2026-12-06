@@ -916,7 +916,7 @@ export function createDollLive(canvas) {
     armMid.set(
       mix(armA.x, armB.x, 0.45) + sSign * 0.10 * shieldAmt,
       mix(armA.y, armB.y, 0.45) + 0.02 - 0.05 * shieldAmt,
-      mix(armA.z, armB.z, 0.45) + 0.18 * shieldAmt,
+      mix(armA.z, armB.z, 0.45) + 0.18 * shieldAmt + 0.14 * S.shield,
     );
     const qx0 = (armA.x * 500) | 0, qy0 = (armA.y * 500) | 0, qz0 = (armA.z * 500) | 0;
     const qx1 = (armB.x * 500) | 0, qy1 = (armB.y * 500) | 0, qz1 = (armB.z * 500) | 0;
@@ -1666,17 +1666,20 @@ export function createDollLive(canvas) {
       const typing = showKb && !isStrike && !aiWaveNow && !shielding && S.shield <= 0.12 && (paw.keys.size > 0 || t - paw.tapAt < 340);
       if (typing) anyTyping = true;
 
-      if (S.strikeAmt > 0.25) {
-        const cross = side === (S.strikeDir > 0 ? "L" : "R") ? 0.06 : -0.04;
-        goal.set(sSign * 0.20 + cross, 0.56 + Math.sin(t * 0.012 + sSign) * 0.04, 0.30);
-        paw.pos.lerp(goal, clamp(dt * 12, 0, 1));
-      } else if (S.shield > 0.05) {
-        // 按头部实时姿态在双眼正前方计算捂眼袖端坐标，彻底避开脸颊、下巴与鬓发穿模
+      if (shielding || S.shield > 0.03) {
+        // 先向前伸出袖口再抬高，放下时沿相同弧线绕过下巴和帽沿。
         goal.set(sSign * 0.17, 0.11 + Math.sin(t * 0.005 + sSign) * 0.014, 0.59);
         head.localToWorld(goal);
         rig.worldToLocal(goal);
-        goal.z += Math.sin(S.shield * Math.PI) * 0.14;
-        paw.pos.lerp(goal, clamp(dt * 14, 0, 1));
+        const rest = REST[side];
+        goal.x = mix(rest.x, goal.x, S.shield);
+        goal.y = mix(rest.y, goal.y, S.shield * S.shield);
+        goal.z = mix(rest.z, goal.z, S.shield) + Math.sin(S.shield * Math.PI) * 0.36;
+        paw.pos.lerp(goal, clamp(dt * 20, 0, 1));
+      } else if (S.strikeAmt > 0.25) {
+        const cross = side === (S.strikeDir > 0 ? "L" : "R") ? 0.06 : -0.04;
+        goal.set(sSign * 0.20 + cross, 0.56 + Math.sin(t * 0.012 + sSign) * 0.04, 0.30);
+        paw.pos.lerp(goal, clamp(dt * 12, 0, 1));
       } else if (happyHold) {
         const wave = Math.sin(t * 0.014 + sSign) * 0.07;
         goal.set(sSign * 0.50, 0.66 + wave, 0.20);
@@ -1743,10 +1746,7 @@ export function createDollLive(canvas) {
       }
 
       shNow.copy(SHOULDER[side]);
-      if (S.shield > 0.01) {
-        shNow.y += 0.09 * S.shield;
-        shNow.z += 0.09 * S.shield;
-      }
+      shNow.z += 0.14 * S.shield;
       drawSleeve(paw, shNow, paw.pos, Math.max(S.shield, ep.amt * 0.42));
     }
 

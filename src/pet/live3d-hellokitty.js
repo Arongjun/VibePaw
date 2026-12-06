@@ -19,6 +19,7 @@ import {
   createEdgePeekController,
   createIpVfxController,
   createKeyboardReveal,
+  createPlushArmPose,
   createThemeController,
   smootherstep,
   syncWebGLViewSize,
@@ -967,7 +968,7 @@ export function createHelloKittyLive(canvas) {
       head.add(winkGrp);
     }
 
-    eyeRig.push({ side, openGrp, hi1, happyGrp, shutGrp, winkGrp });
+    eyeRig.push({ side, socket, openGrp, hi1, happyGrp, shutGrp, winkGrp });
   }
 
   // 2.2 干净纯正的鹅黄横椭圆小鼻（strictly NO mouth）
@@ -1076,13 +1077,22 @@ export function createHelloKittyLive(canvas) {
   const HOVER = { L: V(-0.68, 0.52, 0.44), R: V(0.68, 0.52, 0.44) };
 
   const armGeo = createKittyArmGeometry(isLow ? 12 : 16, isLow ? 14 : 18);
+  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 12 : 16, 10);
+  upperArmGeo.setAttribute("armT", new THREE.BufferAttribute(new Float32Array(upperArmGeo.attributes.position.count), 1));
   const pawRig = {};
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
     pivot.position.copy(SHOULDER[side]);
     addStencilPart(pivot, armGeo, armFurMat, outLimbMat, hitBodyMeshes, 1, 2);
     upper.add(pivot);
+    const upperArm = addStencilPart(upper, upperArmGeo, armFurMat, outLimbMat);
+    const left = side === "L";
+    const pose = createPlushArmPose({
+      camera, upper, eye: eyeRig[left ? 0 : 1].socket, shoulder: SHOULDER[side],
+      elbow: V(left ? -0.52 : 0.52, 0.67, 0.8), upperArm, forearm: pivot, armLength: ARM_LEN,
+    });
     pawRig[side] = {
+      pose,
       side,
       pivot,
       pos: REST[side].clone(),
@@ -1096,21 +1106,8 @@ export function createHelloKittyLive(canvas) {
     };
   }
 
-  const UP_VEC = V(0, 1, 0);
-  const armDir = V(0, 0, 0);
-  function poseArm(arm, tipPt, maxStretch = 1.48) {
-    armDir.subVectors(tipPt, arm.pivot.position);
-    const dist = armDir.length();
-    if (dist > 1e-5) {
-      armDir.divideScalar(dist);
-      arm.pivot.quaternion.setFromUnitVectors(UP_VEC, armDir);
-    }
-    const sy = clamp(dist / ARM_LEN, 0.88, maxStretch);
-    arm.pivot.scale.set(1, sy, 1);
-  }
-
   for (const side of ["L", "R"]) {
-    poseArm(pawRig[side], REST[side]);
+    pawRig[side].pose(REST[side], 1.48);
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
@@ -1126,6 +1123,7 @@ export function createHelloKittyLive(canvas) {
     headTurn: 0.30,
     upperGripY: 0.66,
     lowerGripY: 0.44,
+    shortArmGrip: true,
     gripInsetUpper: 0.14,
     gripInsetLower: 0.72,
     gripFwdZ: 0.70,
@@ -1750,12 +1748,6 @@ export function createHelloKittyLive(canvas) {
             goal.copy(HOVER[side]);
             goal.y += 0.14 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.05;
             p.pos.lerp(goal, ease(14));
-          } else if (S.shield > 0.03) {
-            const s = side === "L" ? -1 : 1;
-            goal.set(s * 0.44, -0.02 + Math.sin(t / 300 + s) * 0.015, HEAD_RZ + 0.26);
-            head.localToWorld(goal);
-            upper.worldToLocal(goal);
-            p.pos.lerp(goal, ease(16));
           } else if (aiCelebrating) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.84 + Math.sin(t / 78 + s) * 0.09, 0.24);
@@ -1820,7 +1812,7 @@ export function createHelloKittyLive(canvas) {
       }
 
       const armStretch = Math.max(mix(1.48, 1.72, ep.amt), mix(1.48, 2.15, bowPatW), mix(1.48, 1.92, chinW));
-      poseArm(p, p.pos, armStretch);
+      p.pose(p.pos, armStretch, S.shield);
     }
 
     // 樱花与粉心 / 柔粉 Zzz 特效更新（严格零呼噜鼻泡，外圈环绕绝不遮挡蝴蝶结与猫耳）

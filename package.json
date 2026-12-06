@@ -31,8 +31,8 @@
     "build": "tauri build",
     "package": "node scripts/package.mjs",
     "demo:sync": "node scripts/sync-demo.mjs",
-    "check": "node scripts/check.mjs",
-    "test": "node scripts/check.mjs && cargo test --manifest-path src-tauri/Cargo.toml",
+    "check": "node scripts/check.mjs && node --test tests/plush-arm-pose.test.mjs",
+    "test": "npm run check && cargo test --manifest-path src-tauri/Cargo.toml",
     "hook:claude": "node scripts/install-claude-hook.mjs",
     "release": "npm run demo:sync && npm run build && npm run package",
     "tauri": "tauri"

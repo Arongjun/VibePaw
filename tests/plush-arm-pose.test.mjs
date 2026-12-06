@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw)
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Group, PerspectiveCamera, Ray, Vector3 } from "../src/vendor/three.module.js";
+import { createPlushArmPose } from "../src/pet/theme-kit.js";
+
+// Model-local right eye socket, shoulder and elbow positions from the three short-arm rigs.
+const rigs = [
+  ["usagi", 0.38, 1.14, [0.2493, 0.0482, 0.6689], [0.55, 0.64, 0.16], [0.51, 0.66, 0.82]],
+  ["rilakkuma", 0.37, 1.28, [0.3645, -0.0495, 0.6446], [0.44, 0.72, 0.14], [0.51, 0.70, 0.76]],
+  ["hellokitty", 0.36, 1.20, [0.4112, -0.0522, 0.6321], [0.44, 0.60, 0.14], [0.52, 0.67, 0.80]],
+];
+
+function checkArm([name, armLength, headY, socket, base, bend], side) {
+  test(`${name} covers its ${side < 0 ? "left" : "right"} eye and recovers its normal reach`, () => {
+    const upper = new Group(), head = new Group(), eye = new Group();
+    const forearm = new Group(), upperArm = new Group();
+    const camera = new PerspectiveCamera();
+    camera.position.set(0, 3.85, 7.8);
+    upper.add(head, forearm, upperArm);
+    head.add(eye);
+    head.position.set(0, headY, 0.03);
+    head.rotation.set(-0.14, -0.06, 0.06);
+    eye.position.fromArray(socket);
+    eye.position.x *= side;
+    const shoulder = new Vector3(...base), elbow = new Vector3(...bend);
+    shoulder.x *= side;
+    elbow.x *= side;
+    const pose = createPlushArmPose({ camera, upper, eye, shoulder, elbow, forearm, upperArm, armLength });
+    const farKey = new Vector3(side * 1.5, 0.1, 2);
+
+    for (const yaw of [0, Math.PI / 2, Math.PI]) {
+      upper.rotation.y = yaw;
+      pose(farKey, 1.4, 1);
+      assert.ok(upperArm.visible && forearm.position.distanceTo(elbow) < 1e-8);
+      const palm = forearm.localToWorld(new Vector3(0, armLength / 1.2, 0));
+      const socketWorld = eye.getWorldPosition(new Vector3());
+      assert.ok(palm.distanceTo(socketWorld) < 0.25);
+      if (yaw === 0) {
+        const sight = new Ray(camera.position, socketWorld.clone().sub(camera.position).normalize());
+        assert.ok(sight.distanceToPoint(palm) < 1e-7);
+      }
+      assert.ok(head.worldToLocal(palm).z > eye.position.z + 0.10);
+    }
+    pose(farKey, 1.4, 0);
+    assert.equal(upperArm.visible, false);
+    assert.ok(forearm.position.distanceTo(shoulder) < 1e-8);
+    assert.ok(Math.abs(forearm.scale.y - 1.4) < 1e-8);
+  });
+}
+
+for (const rig of rigs) {
+  checkArm(rig, -1);
+  checkArm(rig, 1);
+}

@@ -2200,10 +2200,12 @@ export function createCapybaraLive(canvas) {
   // 2.0 左右独立 3D 球面眼球（饱满前突额面贴合，平视正前方，外侧留足纯白新月）
   const eyeGeo = new THREE.SphereGeometry(1, isLow ? 16 : 24, isLow ? 12 : 18);
   const eyeMats = [];
+  const eyeCenters = {};
   for (const side of [-1, 1]) {
     const eMat = createCapyEyeMaterial(side);
     const eyeMesh = addPart(head, eyeGeo, eMat, hitHeadMeshes, 2);
     eyeMesh.position.set(side * 0.270, 0.300, 0.456);
+    eyeCenters[side < 0 ? "L" : "R"] = eyeMesh.position;
     eyeMesh.rotation.set(-0.82, side * 0.42, 0);
     eyeMesh.scale.set(0.124, 0.130, 0.052);
     eyeMats.push(eMat);
@@ -2307,8 +2309,10 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
     R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
   };
-  const TYPE_SHOULDER = { L: V(-0.42, 0.20, 0.14), R: V(0.42, 0.20, 0.14) };
+  const TYPE_SHOULDER = { L: V(-0.42, 0.12, 0.20), R: V(0.42, 0.12, 0.20) };
   const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
+  // 肩缝蒙皮权重为零。遮眼时把前臂的旋转支点移到吻部前方，肘部从胸前抬起。
+  const COVER_PIVOT = { L: V(-0.63, 0.36, 1.22), R: V(0.63, 0.36, 1.22) };
   const BIND_DIR = {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
@@ -2373,13 +2377,19 @@ export function createCapybaraLive(canvas) {
   const armPivCurr = V(0, 0, 0);
   const armQuat = new THREE.Quaternion();
   const armMat4 = new THREE.Matrix4();
-  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0, typeAmt = 0) {
+  const coverView = V(0, 0, 0);
+  const coverTip = V(0, 0, 0);
+  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0, typeAmt = 0, cover = 0, peek = 0) {
     armTipWorld.copy(tipPtUpper);
     upper.localToWorld(armTipWorld);
     waistPivot.worldToLocal(armTipLocal.copy(armTipWorld));
     armTipLocal.add(WAIST_PIV);
     armPivCurr.lerpVectors(BIND_SHOULDER[arm.side], TYPE_SHOULDER[arm.side], typeAmt * (1 - cheerAmt));
     armPivCurr.lerp(CHEER_SHOULDER[arm.side], cheerAmt);
+    // 贴边握墙时低肩前伸，让上臂从下颊下方进出。
+    armPivCurr.y -= 0.14 * peek;
+    armPivCurr.z += 0.12 * peek;
+    armPivCurr.lerp(COVER_PIVOT[arm.side], cover);
     armUp.subVectors(armTipLocal, armPivCurr);
     const dist = armUp.length();
     if (dist > 1e-5) {
@@ -2402,7 +2412,8 @@ export function createCapybaraLive(canvas) {
       armQuat.set(0, 0, 0, 1);
     }
     const HAND_TIP = 0.132;
-    const sy = clamp((dist - HAND_TIP) / BIND_ARM_SEG, 0.84, maxStretch);
+    const targetStretch = Math.max(0.84, (dist - HAND_TIP) / BIND_ARM_SEG);
+    const sy = mix(Math.min(targetStretch, maxStretch), targetStretch, smooth(0, 0.25, cover));
     const sx = thickBoost * mix(1.0, 1.12, smooth(1.10, 1.95, sy));
     const isL = arm.side === "L";
     bodyMat.uniforms[isL ? "uPivotCurrL" : "uPivotCurrR"].value.copy(armPivCurr);
@@ -3466,6 +3477,8 @@ export function createCapybaraLive(canvas) {
 
     pet.updateMatrixWorld(true);
 
+    const cover = smooth(0.01, 0.98, S.shield);
+    if (cover > 0) head.worldToLocal(coverView.copy(camera.position));
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       const since = t - p.tapAt;
@@ -3518,12 +3531,6 @@ export function createCapybaraLive(canvas) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.72 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.03, 0.10);
             p.pos.lerp(goal, ease(14));
-          } else if (S.shield > 0.03) {
-            const s = side === "L" ? -1 : 1;
-            goal.set(s * 0.42, 0.24 + Math.sin(t / 300 + s) * 0.015, HEAD_RZ + 0.22);
-            head.localToWorld(goal);
-            upper.worldToLocal(goal);
-            p.pos.lerp(goal, ease(16));
           } else if (cheering) {
             if (side === "L") {
               goal.set(-0.82, 1.93 + Math.sin(t / 78 - 1) * 0.04, 0.12);
@@ -3636,8 +3643,27 @@ export function createCapybaraLive(canvas) {
         mix(1.14, 1.26, stretchEnv),
         mix(1.14, 1.42, ep.amt),
       );
-      poseArm(p, p.pos, 1.0 + 0.12 * S.grab * (1 - S.cheer), armMaxStretch, S.cheer, Math.max(S.typeAmt, S.mouseAmt * 0.75));
-      p.wristRx += (wristPitchTarget - (p.wristRx || 0)) * ease(20);
+      let tip = p.pos;
+      if (cover > 0) {
+        // 仅按朝向微调手心。侧身或背向镜头时，目标仍留在眼旁。
+        const eye = eyeCenters[side];
+        const planeZ = HEAD_RZ - 0.04;
+        coverTip.subVectors(coverView, eye).normalize();
+        const parallax = (planeZ - eye.z) * smooth(0.10, 0.55, coverTip.z) / Math.max(0.40, coverTip.z);
+        coverTip.set(
+          eye.x + clamp(coverTip.x * parallax, -0.17, 0.17) - sSign * 0.02,
+          eye.y + clamp(coverTip.y * parallax, -0.17, 0.17) + 0.065,
+          planeZ,
+        );
+        head.localToWorld(coverTip);
+        upper.worldToLocal(coverTip);
+        coverTip.lerpVectors(p.pos, coverTip, cover);
+        // 抬手和放手时先从吻部前方绕过。
+        coverTip.z += 0.60 * Math.sin(Math.PI * cover);
+        tip = coverTip;
+      }
+      poseArm(p, tip, 1.0 + 0.12 * S.grab * (1 - S.cheer), armMaxStretch, S.cheer, Math.max(S.typeAmt, S.mouseAmt * 0.75), cover, show ? 0 : ep.amt);
+      p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
       p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
       const sy = p.scaleY || 1;
       const fAmt = S.cheer;

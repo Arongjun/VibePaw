@@ -19,6 +19,7 @@ import {
   createEdgePeekController,
   createIpVfxController,
   createKeyboardReveal,
+  createPlushArmPose,
   createThemeController,
   smootherstep,
   syncWebGLViewSize,
@@ -1019,7 +1020,7 @@ export function createUsagiLive(canvas) {
       head.add(winkGrp);
     }
 
-    eyeRig.push({ side, openGrp, hi1, hi2, happyGrp, shutGrp, winkGrp });
+    eyeRig.push({ side, socket, openGrp, hi1, hi2, happyGrp, shutGrp, winkGrp });
   }
 
   // 2.3 清晰醒目的腮红四斜杠 ////
@@ -1150,13 +1151,22 @@ export function createUsagiLive(canvas) {
   const HOVER = { L: V(-0.80, 0.60, 0.44), R: V(0.80, 0.60, 0.44) };
 
   const armGeo = createUsagiArmGeometry(isLow ? 12 : 16, isLow ? 14 : 18);
+  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 12 : 16, 10);
+  upperArmGeo.setAttribute("armT", new THREE.BufferAttribute(new Float32Array(upperArmGeo.attributes.position.count), 1));
   const pawRig = {};
   for (const side of ["L", "R"]) {
     const pivot = new THREE.Group();
     pivot.position.copy(SHOULDER[side]);
     addStencilPart(pivot, armGeo, armFurMat, outLimbMat, hitBodyMeshes);
     upper.add(pivot);
+    const upperArm = addStencilPart(upper, upperArmGeo, armFurMat, outLimbMat);
+    const left = side === "L";
+    const pose = createPlushArmPose({
+      camera, upper, eye: eyeRig[left ? 0 : 1].socket, shoulder: SHOULDER[side],
+      elbow: V(left ? -0.51 : 0.51, 0.66, 0.82), upperArm, forearm: pivot, armLength: ARM_LEN,
+    });
     pawRig[side] = {
+      pose,
       side,
       pivot,
       pos: REST[side].clone(),
@@ -1170,21 +1180,8 @@ export function createUsagiLive(canvas) {
     };
   }
 
-  const UP_VEC = V(0, 1, 0);
-  const armDir = V(0, 0, 0);
-  function poseArm(arm, tipPt, maxStretch = 1.32) {
-    armDir.subVectors(tipPt, arm.pivot.position);
-    const dist = armDir.length();
-    if (dist > 1e-5) {
-      armDir.divideScalar(dist);
-      arm.pivot.quaternion.setFromUnitVectors(UP_VEC, armDir);
-    }
-    const sy = clamp(dist / ARM_LEN, 0.88, maxStretch);
-    arm.pivot.scale.set(1, sy, 1);
-  }
-
   for (const side of ["L", "R"]) {
-    poseArm(pawRig[side], REST[side]);
+    pawRig[side].pose(REST[side], 1.32);
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
@@ -1200,6 +1197,7 @@ export function createUsagiLive(canvas) {
     headTurn: 0.30,
     upperGripY: 0.70,
     lowerGripY: 0.46,
+    shortArmGrip: true,
     gripInsetUpper: 0.14,
     gripInsetLower: 0.78,
     gripFwdZ: 0.70,
@@ -1866,12 +1864,6 @@ export function createUsagiLive(canvas) {
             goal.copy(HOVER[side]);
             goal.y += 0.14 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.05;
             p.pos.lerp(goal, ease(14));
-          } else if (S.shield > 0.03) {
-            const s = side === "L" ? -1 : 1;
-            goal.set(s * 0.42, 0.02 + Math.sin(t / 300 + s) * 0.015, HEAD_RZ + 0.26);
-            head.localToWorld(goal);
-            upper.worldToLocal(goal);
-            p.pos.lerp(goal, ease(16));
           } else if (aiCelebrating) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.86, 0.86 + Math.sin(t / 78 + s) * 0.09, 0.24);
@@ -1904,7 +1896,7 @@ export function createUsagiLive(canvas) {
               goal.z += 0.05;
             } else if (yahaActive && !show) {
               const s = side === "L" ? -1 : 1;
-              goal.set(s * 0.86, 0.86, 0.24);
+              goal.set(s * 0.98, 0.78, 0.40);
             }
             if (usagiActSum > 0.01) {
               const s = side === "L" ? -1 : 1;
@@ -1935,7 +1927,7 @@ export function createUsagiLive(canvas) {
       }
 
       const armStretch = Math.max(mix(1.32, 1.68, ep.amt), mix(1.32, 1.56, grooveW));
-      poseArm(p, p.pos, armStretch);
+      p.pose(p.pos, armStretch, S.shield);
     }
 
     // 乌萨奇 YAHA 星符 / 奶黄蜜桃 Zzz / 呼噜大鼻泡特效更新

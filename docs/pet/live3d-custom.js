@@ -279,6 +279,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       armRim: null,
       handMesh: null,
       handRim: null,
+      coverShoulder: V(0, 0, 0),
       pos: REST[side].clone(),
       from: REST[side].clone(),
       to: REST[side].clone(),
@@ -289,6 +290,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   }
 
   let headAnchors = { rx: 0.72, topY: 0.64, eyeY: 0.04, frontZ: 0.64, scale: 0.88 };
+  const rightEye = V(0, 0, 0);
   let eyeNodes = [];
   let earNodes = [];
   let tailBaseRot = new THREE.Euler(0, 0, 0);
@@ -451,6 +453,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const faceZ = headR[2] * (arch.boxy ? 0.78 : 0.96);
     const eyeY = headR[1] * 0.08;
     const eyeX = headR[0] * 0.36;
+    rightEye.set(eyeX, eyeY, faceZ);
 
     if (bp.parts.eyes === "visor") {
       const visor = new THREE.Mesh(
@@ -620,10 +623,17 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
 
     // 8. 前臂与小爪爪
-    const armGeo = new THREE.CapsuleGeometry(0.145 * bs, 0.72 * bs, 8, 14);
+    const armRadius = 0.145;
+    const armGeo = new THREE.CapsuleGeometry(armRadius, 1 - 2 * armRadius, 8, 14);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
+      // 在蓝图躯干的前胸取肩点，头和身体独立缩放时手臂仍然接在身上。
+      p.coverShoulder.set(
+        (side === "L" ? -1 : 1) * bodyR[0] * 0.46,
+        torso.position.y + bodyR[1] * 0.4,
+        torso.position.z + bodyR[2] * 0.72,
+      );
       const armGrp = addOutlinedMesh(p.group, armGeo, mPrimary, mOutline, [1, 1, 1], 1.12);
       const handGrp = addOutlinedMesh(p.group, handGeo, mSecondary, mOutline, [0.21 * bs, 0.13 * bs, 0.25 * bs], 1.1);
       p.armMesh = armGrp;
@@ -1078,6 +1088,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
     if (S.shield > 0.01 || ep.amt > 0.01) stageRoot.updateMatrixWorld(true);
     const shieldHold = shielding || S.shield > 0.12;
+    const bodyScale = bp.body.bodyScale;
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       const since = t - p.tapAt;
@@ -1104,17 +1115,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             goal.y += 0.12 + Math.sin(t / 130 + (side === "L" ? 0 : 1.6)) * 0.05;
             p.pos.lerp(goal, ease(14));
           } else if (S.shield > 0.03) {
-            // 按头部蓝图尺寸与实时旋转计算双眼正前方捂眼坐标，兼容任意工坊体型不穿模
-            const s = side === "L" ? -1 : 1;
-            const bs = bp.body.bodyScale;
+            // 眼位随头型变化，眼前留出的距离随爪子的尺寸变化。
             goal.set(
-              s * (headAnchors.rx * 0.42),
-              headAnchors.eyeY + 0.12 + Math.sin(t / 320 + s) * 0.015,
-              headAnchors.frontZ + 0.28 * bs + 0.14,
+              side === "L" ? -rightEye.x : rightEye.x,
+              rightEye.y + 0.06 * bodyScale,
+              rightEye.z + 0.25 * bodyScale + 0.055,
             );
             head.localToWorld(goal);
-            pet.worldToLocal(goal);
-            goal.z += Math.sin(S.shield * Math.PI) * 0.18;
+            upper.worldToLocal(goal);
+            goal.lerpVectors(REST[side], goal, S.shield);
+            goal.z += Math.sin(S.shield * Math.PI) * 0.32 * bp.body.headScale;
             p.pos.lerp(goal, ease(16));
           } else if (aiCelebrating) {
             const s = side === "L" ? -1 : 1;
@@ -1160,7 +1170,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         }
       }
 
-      shWorld.copy(SHOULDER[side]).multiplyScalar(bp.body.bodyScale);
+      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale).lerp(p.coverShoulder, S.shield);
       if (p.handMesh) {
         p.handMesh.position.copy(p.pos);
       }
@@ -1171,7 +1181,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         dirVec.normalize();
         p.armMesh.position.copy(midVec);
         p.armMesh.quaternion.setFromUnitVectors(upVec, dirVec);
-        p.armMesh.scale.set(1, len / 1.1, 1);
+        p.armMesh.scale.set(bodyScale, len, bodyScale);
       }
     }
 

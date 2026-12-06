@@ -514,6 +514,54 @@ export function createKeyboardReveal(board, mouse) {
   return { apply, restore };
 }
 
+// 短臂玩偶平时用整条手臂伸向键盘。遮眼时肩膀仍连在身体上，肘移到脸前，圆爪盖住对应的眼睛。
+export function createPlushArmPose({ camera, upper, eye, shoulder, elbow, upperArm, forearm, armLength }) {
+  const up = new THREE.Vector3(0, 1, 0);
+  const direction = new THREE.Vector3();
+  const tip = new THREE.Vector3();
+  const armRoot = new THREE.Vector3();
+  const eyePoint = new THREE.Vector3();
+  const head = eye.parent;
+
+  return (target, maxStretch, cover = 0) => {
+    direction.subVectors(target, shoulder);
+    direction.clampLength(armLength * 0.88, armLength * maxStretch);
+    tip.copy(shoulder).add(direction);
+    forearm.position.copy(shoulder);
+    upperArm.visible = cover > 0.001;
+
+    if (upperArm.visible) {
+      forearm.position.lerp(elbow, cover);
+      armRoot.copy(shoulder);
+      armRoot.y -= 0.22 * cover;
+      direction.subVectors(forearm.position, armRoot);
+      const length = direction.length();
+      upperArm.position.copy(armRoot).addScaledVector(direction, 0.5);
+      upperArm.quaternion.setFromUnitVectors(up, direction.divideScalar(length));
+      const radius = 0.12 * Math.min(1, cover * 5);
+      upperArm.scale.set(radius, length * 0.5 + radius * 0.8, radius);
+
+      eyePoint.copy(eye.position);
+      // 从眼窝向镜头方向留出爪厚，侧视时仍将手保持在脸前。
+      head.worldToLocal(camera.getWorldPosition(direction)).sub(eyePoint).normalize();
+      direction.x = THREE.MathUtils.clamp(direction.x, -0.45, 0.45);
+      direction.y = THREE.MathUtils.clamp(direction.y, 0, 0.7);
+      direction.z = Math.max(direction.z, 0.75);
+      eyePoint.addScaledVector(direction.normalize(), 0.21);
+      upper.worldToLocal(head.localToWorld(eyePoint));
+      // 爪尖前约六分之一处最宽，令这一段对准闭眼线。
+      eyePoint.sub(elbow).multiplyScalar(1.2).add(elbow);
+      tip.lerp(eyePoint, cover);
+      tip.z += Math.sin(Math.PI * cover) * 0.45;
+    }
+
+    direction.subVectors(tip, forearm.position);
+    const length = direction.length();
+    if (length > 1e-5) forearm.quaternion.setFromUnitVectors(up, direction.divideScalar(length));
+    forearm.scale.set(1, Math.max(0.88, length / armLength), 1);
+  };
+}
+
 /**
  * 3D 屏幕边缘攀附交互控制器：计算相机视锥屏幕边界并驱动抓边、探头、挥手、缩头与敲击动画。
  */
@@ -537,6 +585,7 @@ export function createEdgePeekController(opts = {}) {
     waveY = 1.38,
     waveZ = 0.72,
     maxReach = 0.78,
+    shortArmGrip = false,
   } = opts;
 
   const PEEK_ACTS = ["spy_lean", "edge_wave", "shy_duck", "edge_tap"];
@@ -692,6 +741,12 @@ export function createEdgePeekController(opts = {}) {
         }
       }
       localObj.worldToLocal(outVec.copy(_wPt));
+      if (shortArmGrip && side === wallSide) {
+        // 宽脸玩偶的贴墙爪留在同侧肩下，避开下巴。
+        const sign = side === "L" ? -1 : 1;
+        outVec.x = sign * Math.max(sign * shoulderLocal.x - 0.06, sign * outVec.x);
+        outVec.y = Math.min(outVec.y, shoulderLocal.y - 0.25);
+      }
       _shDelta.subVectors(outVec, shoulderLocal);
       const d = _shDelta.length();
       if (d > reachLimit && d > 1e-5) {
