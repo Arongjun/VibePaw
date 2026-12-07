@@ -479,7 +479,7 @@ listen("pet-command", (e) => {
   } else if (cmd === "action:widget-guide") {
     if (T) invoke("open_quota_widget", { mode: "guide" }).catch(() => {});
   } else if (cmd === "action:vibe-widget") {
-    if (T) invoke("open_vibe_widget", { alwaysOnTop: false }).catch(() => {});
+    if (T) invoke("open_vibe_widget", { alwaysOnTop: null }).catch(() => {});
   } else if (cmd === "action:both-widgets") {
     if (T) invoke("open_both_desktop_widgets").catch(() => {});
   } else if (cmd === "action:workshop-paste") {
@@ -1158,6 +1158,63 @@ const AI_PILL_ENTER_MS = 340;
 const AI_PILL_LEAVE_MS = 430;
 let aiBarHovered = false;
 
+function formatRateNum(tps) {
+  const n = Math.max(0, Number(tps) || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  if (n >= 100) return String(Math.round(n));
+  return n.toFixed(1);
+}
+
+function describeToolRate(s) {
+  const tp = s?.throughput;
+  if (!tp) return null;
+  const outTps = Math.max(0, Number(tp.output_tps) || 0);
+  if (outTps > 0) {
+    const tier = outTps >= 60 ? "tier-blaze" : outTps >= 30 ? "tier-fast" : "tier-cool";
+    const charsPerSec = Math.max(1, Math.round(outTps * 0.8));
+    return {
+      num: formatRateNum(outTps),
+      unit: "tok/s",
+      tier,
+      warming: false,
+      tip: `输出 ${formatRateNum(outTps)} tok/s（约 ${charsPerSec} 字/秒）`,
+    };
+  }
+  if (tp.supported && s.state === "working") {
+    return {
+      num: "测速中",
+      unit: "",
+      tier: "tier-warm",
+      warming: true,
+      tip: "等待首轮输出日志…",
+    };
+  }
+  return null;
+}
+
+function applyPillRate(entry, rateInfo) {
+  if (!entry?.rateEl) return false;
+  const prevSig = entry.rateSig || "";
+  if (!rateInfo) {
+    entry.rateSig = "";
+    if (!entry.rateEl.hidden) {
+      entry.rateEl.hidden = true;
+      return true;
+    }
+    return false;
+  }
+  const nextSig = `${rateInfo.num}|${rateInfo.unit}|${rateInfo.tier}|${rateInfo.warming ? 1 : 0}`;
+  const changed = entry.rateEl.hidden || prevSig !== nextSig;
+  entry.rateSig = nextSig;
+  entry.rateEl.hidden = false;
+  entry.rateEl.className = `ai-rate ${rateInfo.tier}${rateInfo.warming ? " is-warming" : ""}`;
+  entry.rateEl.title = rateInfo.tip;
+  if (entry.rateNumEl.textContent !== rateInfo.num) entry.rateNumEl.textContent = rateInfo.num;
+  entry.rateUnitEl.hidden = !rateInfo.unit;
+  if (entry.rateUnitEl.textContent !== rateInfo.unit) entry.rateUnitEl.textContent = rateInfo.unit;
+  return changed;
+}
+
 const AI_WAIT_RE = /待确认|等你确认|等待交互|待审批|需确认|等待确认|等待批准|confirm|approv|permission|waiting/i;
 function isAiWaitingDetail(detail) {
   return typeof detail === "string" && AI_WAIT_RE.test(detail);
@@ -1569,10 +1626,21 @@ function renderAiBar(forceImmediateLeaveIds = null) {
   if (active.length > 0) {
     aiBar.hidden = false;
   }
+  const nextMulti = active.length > 1;
+  const multiChanged = aiBar.classList.contains("multi") !== nextMulti;
+  aiBar.classList.toggle("multi", nextMulti);
+  if (multiChanged) {
+    layoutChanged = true;
+    for (const existing of aiPillMap.values()) marqueeQueue.push(existing);
+  }
 
   for (const s of active) {
     const detailText = formatAiDetail(s);
-    const pillTitle = S.privacy ? `点击切回 ${s.name}` : `${s.name} · ${detailText}\n点击切回 ${s.name}`;
+    const rateInfo = describeToolRate(s);
+    const rateHint = rateInfo && !rateInfo.warming ? ` · ${rateInfo.tip}` : "";
+    const pillTitle = S.privacy
+      ? `点击切回 ${s.name}${rateHint}`
+      : `${s.name} · ${detailText}${rateHint}\n点击切回 ${s.name}`;
     let entry = aiPillMap.get(s.id);
     if (entry) {
       if (entry.leaveTimer) {
@@ -1590,6 +1658,10 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       }
       if (entry.detailTrack.textContent !== detailText) {
         entry.detailTrack.textContent = detailText;
+        marqueeQueue.push(entry);
+        layoutChanged = true;
+      }
+      if (applyPillRate(entry, rateInfo)) {
         marqueeQueue.push(entry);
         layoutChanged = true;
       }
@@ -1622,6 +1694,19 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     detailTrack.textContent = detailText;
     detail.append(detailTrack);
 
+    const rate = document.createElement("span");
+    rate.className = "ai-rate";
+    rate.hidden = true;
+    const rateWave = document.createElement("span");
+    rateWave.className = "ai-rate-wave";
+    rateWave.setAttribute("aria-hidden", "true");
+    for (let i = 0; i < 3; i++) rateWave.append(document.createElement("i"));
+    const rateNum = document.createElement("span");
+    rateNum.className = "ai-rate-num";
+    const rateUnit = document.createElement("span");
+    rateUnit.className = "ai-rate-unit";
+    rate.append(rateWave, rateNum, rateUnit);
+
     const close = document.createElement("button");
     close.type = "button";
     close.className = "ai-close";
@@ -1633,7 +1718,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       triggerLocalDismiss(s.id);
     });
 
-    pill.append(dot, name, sep, detail, close);
+    pill.append(dot, name, sep, detail, rate, close);
     pill.addEventListener("click", () => {
       if (pill.classList.contains("attention")) {
         triggerLocalDismiss(s.id);
@@ -1646,10 +1731,15 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       nameEl: name,
       detailWrap: detail,
       detailTrack,
+      rateEl: rate,
+      rateNumEl: rateNum,
+      rateUnitEl: rateUnit,
+      rateSig: "",
       closeEl: close,
       enterTimer: 0,
       leaveTimer: 0,
     };
+    applyPillRate(entry, rateInfo);
     entry.enterTimer = setTimeout(() => {
       entry.enterTimer = 0;
       pill.classList.remove("entering");
@@ -2433,7 +2523,8 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
   });
   const filename = `VibePaw-Report-${snap.date}.png`;
   const tokText = aiUsage?.total_tokens ? `${formatTokens(aiUsage.total_tokens)} Token · ` : "";
-  const summary = `${snap.date} · ${tokText}${snap.keys.toLocaleString()} 键 · 峰值 ${snap.peakKpm} KPM`;
+  const wordsText = snap.keys > 0 && ach.handWordsText ? `（约 ${ach.handWordsText}）` : "";
+  const summary = `${snap.date} · ${tokText}${snap.keys.toLocaleString()} 键${wordsText} · 峰值 ${snap.peakKpm} KPM`;
   const caption = buildShareCaption({ stats: snap, aiUsage, perspectiveIndex: ach.activeIndex });
 
   if (T) {
@@ -2492,6 +2583,7 @@ window.__VIBEPAW_AI_DEBUG = {
       sfxEnabled: S.sfxEnabled,
       themeName: S.customTheme?.name || null,
       bubbleVisible: !!(petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show")),
+      rateCount: [...aiPillMap.values()].filter((e) => e.rateEl && !e.rateEl.hidden).length,
       keyBadgeVisible: !!(keyBadge && keyBadge.classList.contains("show")),
       sleep: +S.sleep.toFixed(3),
       hearts: S.hearts.length,

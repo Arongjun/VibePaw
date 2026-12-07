@@ -23,7 +23,7 @@ const ATTENTION_DONE_TTL_MS: u64 = 35_000;
 const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
 const WORKING_STALE_MS: u64 = 90_000;
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct AiToolStatus {
     pub id: String,
     pub name: String,
@@ -31,6 +31,8 @@ pub struct AiToolStatus {
     pub detail: String,
     pub updated_at: u64,
     pub installed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throughput: Option<crate::token_stats::LiveTokenRate>,
 }
 
 #[derive(Clone, Debug)]
@@ -422,79 +424,25 @@ fn open_ro_db_safe(p: &Path) -> Option<Connection> {
 }
 
 fn default_statuses() -> Vec<AiToolStatus> {
+    let idle = |id: &str, name: &str| AiToolStatus {
+        id: id.into(),
+        name: name.into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed: false,
+        throughput: None,
+    };
     vec![
-        AiToolStatus {
-            id: "antigravity".into(),
-            name: "Antigravity".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "workbuddy".into(),
-            name: "WorkBuddy".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "claude".into(),
-            name: "Claude Code".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "codex".into(),
-            name: "Codex".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "trae".into(),
-            name: "Trae".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "devin".into(),
-            name: "Devin".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "deepseek_harness".into(),
-            name: "DeepSeek Harness".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "doubao".into(),
-            name: "豆包".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
-        AiToolStatus {
-            id: "doubao_work".into(),
-            name: "豆包工作".into(),
-            state: "idle".into(),
-            detail: String::new(),
-            updated_at: 0,
-            installed: false,
-        },
+        idle("antigravity", "Antigravity"),
+        idle("workbuddy", "WorkBuddy"),
+        idle("claude", "Claude Code"),
+        idle("codex", "Codex"),
+        idle("trae", "Trae"),
+        idle("devin", "Devin"),
+        idle("deepseek_harness", "DeepSeek Harness"),
+        idle("doubao", "豆包"),
+        idle("doubao_work", "豆包工作"),
     ]
 }
 
@@ -547,6 +495,7 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
     if !db.exists() {
         return out;
@@ -727,6 +676,7 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
     if !db.exists() {
         return out;
@@ -864,6 +814,7 @@ fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
     if !projects.exists() {
         return out;
@@ -1011,6 +962,7 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
         detail: String::new(),
         updated_at: 0,
         installed: chatgpt_app,
+        throughput: None,
     };
 
     // 1. 检测 ~/.codex/.codex-global-state.json 未读数量增加
@@ -1157,6 +1109,7 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
 
     let mut watch_paths = Vec::new();
@@ -1407,6 +1360,7 @@ fn probe_saman_doubao(
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
     let existing_dirs: Vec<&PathBuf> = dirs.iter().filter(|d| d.exists()).collect();
     if existing_dirs.is_empty() {
@@ -1823,6 +1777,7 @@ fn probe_deepseek_harness_at(
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
 
     let proj_dir = dsh_dir.join("storages").join("session_projcache").join("sessions");
@@ -2514,6 +2469,7 @@ fn probe_devin_at(
         detail: String::new(),
         updated_at: 0,
         installed,
+        throughput: None,
     };
 
     let newest_acp = find_newest_devin_acp_db(acp_dirs);
@@ -2875,6 +2831,28 @@ fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<
                 detail: clean_snippet(&entry.detail, 56),
                 updated_at: ts,
                 installed: true,
+                throughput: None,
+            });
+        }
+    }
+}
+
+fn attach_live_throughput(home: &Path, list: &mut [AiToolStatus], now: u64) {
+    for s in list.iter_mut() {
+        if s.state != "working" && s.state != "attention" {
+            s.throughput = None;
+            continue;
+        }
+        if !matches!(s.id.as_str(), "antigravity" | "claude" | "codex") {
+            s.throughput = None;
+            continue;
+        }
+        if let Some(rate) = crate::token_stats::scan_tool_live_throughput_at(home, &s.id, now) {
+            s.throughput = Some(rate);
+        } else {
+            s.throughput = Some(crate::token_stats::LiveTokenRate {
+                supported: true,
+                ..Default::default()
             });
         }
     }
@@ -2901,6 +2879,7 @@ pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
         probe_doubao_work(&home, &mut cache, now),
     ];
     apply_custom_overrides(&home, &mut cache, &mut list, now);
+    attach_live_throughput(&home, &mut list, now);
 
     for s in &list {
         cache.prev_state.insert(s.id.clone(), s.state.clone());
@@ -2932,18 +2911,27 @@ pub fn spawn(app: AppHandle) {
             }
 
             let next = scan_once(&state);
-            let changed = {
+            let (changed, tray_changed) = {
                 let mut cur = state.statuses.lock().unwrap();
-                if *cur != next {
+                let any_diff = *cur != next;
+                let tray_diff = cur.len() != next.len()
+                    || cur.iter().zip(next.iter()).any(|(a, b)| {
+                        a.id != b.id
+                            || a.name != b.name
+                            || a.state != b.state
+                            || a.detail != b.detail
+                            || a.installed != b.installed
+                    });
+                if any_diff {
                     *cur = next.clone();
-                    true
-                } else {
-                    false
                 }
+                (any_diff, tray_diff)
             };
 
-            if changed {
+            if tray_changed {
                 crate::sync_ai_tray(&app, &next);
+            }
+            if changed {
                 let _ = app.emit("ai-status", &next);
             }
 
@@ -3574,5 +3562,72 @@ mod tests {
         assert_eq!(w2.detail, "待确认 · Confirm W");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_live_throughput_populates_active_tools_and_skips_idle() {
+        let root = std::env::temp_dir().join(format!(
+            "vibepaw_ai_rate_attach_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cc_log = root.join(".claude/projects/demo/session.jsonl");
+        fs::create_dir_all(cc_log.parent().unwrap()).unwrap();
+        fs::write(
+            &cc_log,
+            concat!(
+                "{\"type\":\"assistant\",\"requestId\":\"r1\",\"timestamp\":\"2026-11-28T03:00:50Z\",\"message\":{\"usage\":{\"input_tokens\":800,\"cache_read_input_tokens\":4000,\"output_tokens\":20}}}\n",
+                "{\"type\":\"assistant\",\"requestId\":\"r1\",\"timestamp\":\"2026-11-28T03:00:54Z\",\"message\":{\"usage\":{\"input_tokens\":800,\"cache_read_input_tokens\":4000,\"output_tokens\":160}}}\n"
+            ),
+        )
+        .unwrap();
+        let now = crate::token_stats::parse_iso8601_ms("2026-11-28T03:01:00Z").unwrap();
+
+        let mut idle_list = super::default_statuses();
+        super::attach_live_throughput(&root, &mut idle_list, now);
+        assert!(idle_list.iter().all(|s| s.throughput.is_none()));
+
+        let mut active_list = super::default_statuses();
+        let claude = active_list.iter_mut().find(|s| s.id == "claude").unwrap();
+        claude.state = "working".into();
+        claude.detail = "执行中…".into();
+        let codex = active_list.iter_mut().find(|s| s.id == "codex").unwrap();
+        codex.state = "working".into();
+        codex.detail = "运行中…".into();
+        let doubao = active_list.iter_mut().find(|s| s.id == "doubao").unwrap();
+        doubao.state = "working".into();
+
+        super::attach_live_throughput(&root, &mut active_list, now);
+        let _ = fs::remove_dir_all(&root);
+
+        let claude_rate = active_list
+            .iter()
+            .find(|s| s.id == "claude")
+            .unwrap()
+            .throughput
+            .as_ref()
+            .expect("claude should have measured rate");
+        assert!(claude_rate.supported);
+        assert!((claude_rate.output_tps - 40.0).abs() < 0.2);
+
+        let codex_rate = active_list
+            .iter()
+            .find(|s| s.id == "codex")
+            .unwrap()
+            .throughput
+            .as_ref()
+            .expect("codex should report supported warmup state");
+        assert!(codex_rate.supported);
+        assert_eq!(codex_rate.output_tps, 0.0);
+
+        // 不提供本地 Token 日志的工具保持 None
+        assert!(active_list
+            .iter()
+            .find(|s| s.id == "doubao")
+            .unwrap()
+            .throughput
+            .is_none());
     }
 }

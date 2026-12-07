@@ -100,10 +100,10 @@ impl FocusPolicy {
         currently_shielded: bool,
         now: Instant,
     ) -> FocusDecision {
-        let win_pid = if obs.owner_pid != 0 {
-            obs.owner_pid
-        } else {
+        let win_pid = if obs.foreground_pid != 0 {
             obs.foreground_pid
+        } else {
+            obs.owner_pid
         };
 
         // 1. 明确密码框：无条件立即开启护盾与遮眼。
@@ -515,6 +515,56 @@ mod tests {
             policy.evaluate(obs, FocusCheckKind::TextKeyDown, false, t0),
             FocusDecision::Allow
         );
+    }
+
+    #[test]
+    fn webview2_host_and_child_focus_share_known_chromium_entry() {
+        let mut policy = FocusPolicy::new();
+        let t0 = Instant::now();
+
+        // 1. 先在宿主顶层窗口内解析为普通非密码控件（foreground_pid == owner_pid == 1000）
+        let host_obs = FocusObservation {
+            window_hwnd: 0x710,
+            foreground_pid: 1000,
+            has_focus_hwnd: true,
+            is_chromium: true,
+            owner_pid: 1000,
+            has_element: true,
+            element_pid: 1000,
+            has_keyboard_focus: true,
+            is_container: false,
+            is_password: PasswordProperty::False,
+        };
+        assert_eq!(
+            policy.evaluate(host_obs, FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
+        assert_eq!(policy.known_chromium.len(), 1);
+
+        // 2. 焦点切入同窗口内嵌 WebView2 子 HWND（owner_pid 变为 2000，foreground_pid 仍为 1000），
+        //    即使瞬时命中容器节点也应复用同一 known_chromium 记录，不重复冷启动预热遮眼。
+        let child_container = FocusObservation {
+            window_hwnd: 0x710,
+            foreground_pid: 1000,
+            has_focus_hwnd: true,
+            is_chromium: true,
+            owner_pid: 2000,
+            has_element: true,
+            element_pid: 2000,
+            has_keyboard_focus: true,
+            is_container: true,
+            is_password: PasswordProperty::False,
+        };
+        assert_eq!(
+            policy.evaluate(
+                child_container,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0 + Duration::from_millis(50)
+            ),
+            FocusDecision::Allow
+        );
+        assert_eq!(policy.known_chromium.len(), 1);
     }
 
     #[test]

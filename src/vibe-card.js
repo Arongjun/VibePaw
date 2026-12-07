@@ -20,6 +20,33 @@ export function formatTokens(n) {
   return String(num);
 }
 
+/**
+ * 估算纯手敲有效字数（按中英/代码混合约 2.5 键/字折算，兼顾拼音选字、退格与符号快捷键）。
+ */
+export function estimateTypedChars(keys) {
+  const safe = Math.max(0, Number(keys) || 0);
+  if (safe <= 0) return 0;
+  return Math.max(1, Math.round(safe / 2.5));
+}
+
+/**
+ * 估算 AI 输出有效字数（按中英/代码混合约 0.8 等效字/Output Token 折算）。
+ */
+export function estimateAiOutputChars(outputTokens) {
+  const safe = Math.max(0, Number(outputTokens) || 0);
+  if (safe <= 0) return 0;
+  return Math.max(1, Math.round(safe * 0.8));
+}
+
+export function formatChineseWords(n, { compact = false } = {}) {
+  const num = Math.max(0, Math.round(Number(n) || 0));
+  if (num === 0) return "0 字";
+  if (num >= 100_000) return `${(num / 10_000).toFixed(1)}万字`;
+  if (num >= 10_000) return `${(num / 10_000).toFixed(compact ? 1 : 2)}万字`;
+  if (compact && num >= 1_000) return `${(num / 1_000).toFixed(1)}千字`;
+  return `${num.toLocaleString()} 字`;
+}
+
 function formatCompactCount(n) {
   const num = Math.max(0, Math.round(Number(n) || 0));
   if (num >= 10_000) return `${(num / 1_000).toFixed(1)}K`;
@@ -119,7 +146,19 @@ export function computeVibeAchievements({
     totalTokens: safeTotal,
   });
 
-  // 1) 代码/文档产出估算：AI 输出约 18 tok/行 + 手敲约 38 键/行
+  // 1) 直观字数与代码/文档产出估算：
+  //    手敲按中英/代码混合约 2.5 键/字；AI 输出按约 0.8 字/Output Token；
+  //    代码行数按 AI 输出约 18 tok/行 + 手敲约 38 键/行（两者同为 ~15 字/行，口径一致）
+  const handChars = estimateTypedChars(safeKeys);
+  const aiOutputChars = estimateAiOutputChars(safeOut);
+  const totalOutputChars = handChars + aiOutputChars;
+  const handWordsText = formatChineseWords(handChars);
+  const handWordsCompact = formatChineseWords(handChars, { compact: true });
+  const aiWordsText = formatChineseWords(aiOutputChars);
+  const aiWordsCompact = formatChineseWords(aiOutputChars, { compact: true });
+  const totalWordsText = formatChineseWords(totalOutputChars);
+  const totalWordsCompact = formatChineseWords(totalOutputChars, { compact: true });
+
   const aiLines = Math.round(safeOut / 18);
   const handLines = Math.round(safeKeys / 38);
   const totalLines = aiLines + handLines;
@@ -146,8 +185,8 @@ export function computeVibeAchievements({
   const cacheSavedUsd = (safeCache * 2.7) / 1_000_000;
   const cacheHitPct = safeTotal > 0 ? Math.min(99, Math.round((safeCache / safeTotal) * 100)) : 0;
 
-  // 5) 人机杠杆（每敲 1 键平均撬动 AI 输出字符数，1 output tok ≈ 3 字符）
-  const leverage = safeOut > 0 && safeKeys > 0 ? Math.max(1, Math.round((safeOut * 3) / safeKeys)) : 0;
+  // 5) 人机杠杆（手打 1 字平均撬动 AI 写多少字）
+  const leverage = aiOutputChars > 0 && handChars > 0 ? Math.max(1, Math.round(aiOutputChars / handChars)) : 0;
 
   const hasAi = safeTotal > 0;
   const hasWork = hasAi || safeKeys > 0;
@@ -158,73 +197,94 @@ export function computeVibeAchievements({
   let stagePlaque = "🐾 桌宠已就位 · 100% 纯本地统计";
 
   if (hasAi) {
-    // 视角 1：按今日吞吐体量自动匹配最契合的文化/阅读标尺
+    const wrotePrefix = totalOutputChars > 0 ? `共写 ${totalWordsCompact} · ≈ ` : "吞吐相当于 ";
+    const wroteCompactLead = totalOutputChars > 0 ? `共写 ${totalWordsCompact} · ` : "";
+
+    // 视角 1：先锚定实际产出字数，再换算上下文文化/阅读标尺
     if (britannicaSets >= 1.5) {
       perspectives.push({
         id: "scale",
         tag: "巨量吞吐",
-        prefix: "吞吐相当于 ",
-        emphasis: `${britannicaSets} 套《大英百科全书》`,
+        prefix: wrotePrefix,
+        emphasis: `${britannicaSets} 套《大英百科》`,
         suffix: "",
-        compact: `≈ ${britannicaSets} 套百科全书`,
+        compact: `${wroteCompactLead}≈ ${britannicaSets} 套百科`,
       });
     } else if (zizhiSets >= 6) {
       perspectives.push({
         id: "scale",
         tag: "史诗吞吐",
-        prefix: "吞吐相当于 ",
+        prefix: wrotePrefix,
         emphasis: `${zizhiSets} 部《资治通鉴》`,
         suffix: "",
-        compact: `≈ ${zizhiSets} 部《资治通鉴》`,
+        compact: `${wroteCompactLead}≈ ${zizhiSets} 部通鉴`,
       });
     } else if (harryPotterSets >= 2) {
       perspectives.push({
         id: "scale",
         tag: "知识吞吐",
-        prefix: "吞吐相当于 ",
-        emphasis: `${harryPotterSets} 套《哈利·波特》全集`,
+        prefix: wrotePrefix,
+        emphasis: `${harryPotterSets} 套《哈利·波特》`,
         suffix: "",
-        compact: `≈ ${harryPotterSets} 套哈利波特`,
+        compact: `${wroteCompactLead}≈ ${harryPotterSets} 套哈利波特`,
       });
     } else if (books > 0) {
       perspectives.push({
         id: "scale",
         tag: "知识吞吐",
-        prefix: "吞吐相当于 ",
-        emphasis: `${books} 本《三体》全书`,
+        prefix: wrotePrefix,
+        emphasis: `${books} 本《三体》`,
         suffix: "",
-        compact: `≈ ${books} 本《三体》`,
+        compact: `${wroteCompactLead}≈ ${books} 本《三体》`,
       });
     } else if (littlePrinceBooks > 0) {
       perspectives.push({
         id: "scale",
         tag: "阅读换算",
-        prefix: "AI 吞吐相当于精读 ",
+        prefix: wrotePrefix,
         emphasis: `${littlePrinceBooks} 本《小王子》`,
         suffix: "",
-        compact: `≈ ${littlePrinceBooks} 本《小王子》`,
+        compact: `${wroteCompactLead}≈ ${littlePrinceBooks} 本《小王子》`,
       });
     } else if (articles > 0) {
       perspectives.push({
         id: "scale",
         tag: "阅读换算",
-        prefix: "今日 AI 吞吐相当于精读 ",
+        prefix: wrotePrefix,
         emphasis: `${articles} 篇万字长文`,
         suffix: "",
-        compact: `≈ ${articles} 篇万字长文`,
+        compact: `${wroteCompactLead}≈ ${articles} 篇万字长文`,
       });
     } else {
       perspectives.push({
         id: "scale",
-        tag: "代码产出",
-        prefix: "今日人机协同输出约 ",
-        emphasis: `${formatCompactCount(Math.max(1, totalLines))} 行代码`,
+        tag: "字数产出",
+        prefix:
+          safeKeys > 0 && aiOutputChars > 0
+            ? `手打 ${handWordsCompact} + AI 写 ${aiWordsCompact} · `
+            : `今日共产出约 ${totalWordsCompact} · `,
+        emphasis: `≈ ${formatCompactCount(Math.max(1, totalLines))} 行代码`,
         suffix: "",
-        compact: `≈ ${formatCompactCount(Math.max(1, totalLines))} 行产出`,
+        compact: `共写 ${totalWordsCompact} · ≈ ${formatCompactCount(Math.max(1, totalLines))} 行`,
       });
     }
 
-    // 视角 2：硬核工程师工程规模换算
+    // 视角 2：直观字数明细（手敲字数 + AI 输出字数 → 行数）
+    if (totalOutputChars > 0 && !perspectives.some((p) => p.id === "scale" && p.tag === "字数产出")) {
+      perspectives.push({
+        id: "words",
+        tag: "字数明细",
+        prefix:
+          safeKeys > 0 && aiOutputChars > 0
+            ? `手打 ${handWordsCompact} + AI ${aiWordsCompact} · `
+            : `AI 输出约 ${aiWordsCompact} · `,
+        emphasis: `约 ${formatCompactCount(Math.max(1, totalLines))} 行代码`,
+        suffix: "",
+        compact: `共写 ${totalWordsCompact} · ≈ ${formatCompactCount(Math.max(1, totalLines))} 行`,
+      });
+    }
+
+    // 视角 3：硬核工程师工程规模换算
     if (linuxKernels >= 1) {
       perspectives.push({
         id: "eng",
@@ -238,14 +298,14 @@ export function computeVibeAchievements({
       perspectives.push({
         id: "eng",
         tag: "工程量级",
-        prefix: "今日产出相当于写完 ",
+        prefix: `共写 ${totalWordsCompact} · 相当于 `,
         emphasis: `${miniApps} 个独立小项目`,
         suffix: "",
         compact: `≈ ${miniApps} 个独立小项目`,
       });
     }
 
-    // 视角 3：省下的纯手写工作日 / 时间自由
+    // 视角 4：省下的纯手写工作日 / 时间自由
     if (savedWorkdays >= 0.8) {
       perspectives.push({
         id: "time",
@@ -266,7 +326,7 @@ export function computeVibeAchievements({
       });
     }
 
-    // 视角 4：算力回本 / 咖啡换算
+    // 视角 5：算力回本 / 咖啡换算
     if (coffees >= 1) {
       perspectives.push({
         id: "roi",
@@ -287,31 +347,47 @@ export function computeVibeAchievements({
       });
     }
 
-    // 视角 5：人机杠杆倍数
-    if (leverage >= 5) {
+    // 视角 6：人机杠杆倍数（手打 1 字撬动 AI 写 N 字）
+    if (leverage >= 2) {
       perspectives.push({
         id: "leverage",
         tag: "人机杠杆",
-        prefix: "每敲 1 键平均撬动 ",
-        emphasis: `${leverage.toLocaleString()} 字 AI 输出`,
+        prefix: "手打 1 字平均撬动 ",
+        emphasis: `AI 写 ${leverage.toLocaleString()} 字`,
         suffix: "",
-        compact: `1 键撬动 ${leverage.toLocaleString()} 字`,
+        compact: `1 字撬动 AI ${leverage.toLocaleString()} 字`,
       });
     }
 
-    // 视角 6：经典《三体》梗保留在轮换池中（当主标尺升级为更大量级时仍可一键切换）
+    // 视角 7：经典《三体》梗保留在轮换池中（当主标尺升级为更大量级时仍可一键切换）
     if (books >= 1 && !perspectives.some((p) => p.emphasis.includes("《三体》"))) {
       perspectives.push({
         id: "threebody",
         tag: "经典标尺",
-        prefix: "吞吐相当于 ",
+        prefix: wrotePrefix,
         emphasis: `${books} 本《三体》全书`,
         suffix: "",
-        compact: `≈ ${books} 本《三体》`,
+        compact: `${wroteCompactLead}≈ ${books} 本《三体》`,
       });
     }
 
     const linesVal = totalLines > 0 ? `≈ ${formatCompactCount(totalLines)} 行` : `≈ ${formatTokens(safeOut)}`;
+    const wordsVal = totalOutputChars > 0 ? `≈ ${totalWordsCompact}` : linesVal;
+    const outputSub =
+      totalLines > 0
+        ? `约 ${formatCompactCount(totalLines)} 行代码`
+        : safeKeys > 0
+          ? `手打 ${handWordsCompact}`
+          : "纯 AI 协同生成";
+    const outputPosterSub =
+      safeKeys > 0 && aiOutputChars > 0
+        ? `手 ${handWordsCompact} + AI ${aiWordsCompact} · ≈ ${formatCompactCount(Math.max(1, totalLines))} 行`
+        : outputSub;
+    const outputTooltip =
+      safeKeys > 0 && aiOutputChars > 0
+        ? `手打约 ${handWordsText}（${safeKeys.toLocaleString()} 键）+ AI 输出约 ${aiWordsText}，共约 ${totalWordsText}（折合 ≈ ${formatCompactCount(Math.max(1, totalLines))} 行代码/文档）`
+        : `今日估算产出约 ${totalWordsText}（折合 ≈ ${formatCompactCount(Math.max(1, totalLines))} 行代码/文档）`;
+
     const timeVal = savedHours > 0 ? `≈ ${formatDuration(savedHours)}` : `${focusMinutes}m`;
     const timeSub = savedWorkdays >= 0.8 ? `相当于 ${savedWorkdays} 工作日` : "估省纯手写时间";
     const valueVal = `≈ ${formatUsd(apiUsd)}`;
@@ -325,10 +401,12 @@ export function computeVibeAchievements({
     cards = [
       {
         icon: "code",
-        label: "代码/文档产出",
-        shortLabel: "代码产出",
-        value: linesVal,
-        sub: miniApps >= 1 ? `约 ${miniApps} 个独立小工具` : safeKeys > 0 ? "AI 协同 + 亲手输出" : "纯 AI 协同生成",
+        label: "人机实际产出",
+        shortLabel: "人机产出",
+        value: wordsVal,
+        sub: outputSub,
+        posterSub: outputPosterSub,
+        tooltip: outputTooltip,
         tone: "sky",
       },
       {
@@ -350,49 +428,74 @@ export function computeVibeAchievements({
     ];
 
     stagePlaque =
-      leverage >= 5
-        ? `⚡ 人机杠杆 ×${leverage.toLocaleString()} · 1 键撬动 ${leverage.toLocaleString()} 字输出`
+      leverage >= 2
+        ? `⚡ 人机杠杆 ×${leverage.toLocaleString()} · 手打 1 字撬动 AI 写 ${leverage.toLocaleString()} 字`
         : cacheHitPct >= 40
           ? `💎 缓存命中 ${cacheHitPct}% · 省流约 ${formatUsd(cacheSavedUsd)}`
-          : `✨ 共 ${safeTurns} 轮协同 · 摸头 ${safePets} 次`;
+          : `✨ 共写约 ${totalWordsCompact} · ${safeTurns} 轮协同`;
   } else if (safeKeys > 0) {
-    const pages = Math.max(0.1, safeKeys / 600).toFixed(1);
-    const shortStories = Number((safeKeys / 2500).toFixed(1));
-    perspectives.push({
-      id: "hand-pages",
-      tag: "手打产出",
-      prefix: "纯手打稳步推进 · 已输出约 ",
-      emphasis: `${pages} 页代码`,
-      suffix: "",
-      compact: `手敲 ≈ ${pages} 页 · 专注 ${focusMinutes}m`,
-    });
-    if (safePeak >= 80) {
+    const pages = Math.max(0.1, handChars / 450).toFixed(1);
+    const thousandEssays = Number((handChars / 1000).toFixed(1));
+    const shortStories = Number((handChars / 2500).toFixed(1));
+
+    if (shortStories >= 1.0) {
+      perspectives.push({
+        id: "hand-story",
+        tag: "手打字量",
+        prefix: `手打约 ${handWordsText} · 相当于 `,
+        emphasis: `${shortStories} 篇短篇小说`,
+        suffix: "",
+        compact: `手打 ${handWordsCompact} · ≈ ${shortStories} 篇小说`,
+      });
+    } else if (thousandEssays >= 0.8) {
+      perspectives.push({
+        id: "hand-essay",
+        tag: "手打字量",
+        prefix: `手打约 ${handWordsText} · 相当于 `,
+        emphasis: `${thousandEssays} 篇千字长文`,
+        suffix: "",
+        compact: `手打 ${handWordsCompact} · ≈ ${thousandEssays} 篇千字文`,
+      });
+    } else {
+      perspectives.push({
+        id: "hand-code",
+        tag: "手打产出",
+        prefix: `手打约 ${handWordsText} · 折合约 `,
+        emphasis: `${formatCompactCount(Math.max(1, handLines))} 行代码`,
+        suffix: "",
+        compact: `手打 ${handWordsCompact} · ≈ ${formatCompactCount(Math.max(1, handLines))} 行`,
+      });
+    }
+
+    if (!perspectives.some((p) => p.id === "hand-code")) {
+      perspectives.push({
+        id: "hand-code",
+        tag: "代码行数",
+        prefix: `手打约 ${handWordsText} · 折合约 `,
+        emphasis: `${formatCompactCount(Math.max(1, handLines))} 行代码`,
+        suffix: `（≈ ${pages} 屏）`,
+        compact: `手打 ${handWordsCompact} · ≈ ${formatCompactCount(Math.max(1, handLines))} 行`,
+      });
+    }
+    if (safePeak >= 60) {
       perspectives.push({
         id: "hand-speed",
         tag: "手速爆发",
         prefix: "今日爆发巅峰手速 ",
         emphasis: `${safePeak} KPM`,
-        suffix: " · 火力全开",
-        compact: `巅峰 ${safePeak} KPM · ${safeKeys} 键`,
-      });
-    }
-    if (shortStories >= 0.5) {
-      perspectives.push({
-        id: "hand-story",
-        tag: "字数换算",
-        prefix: "纯手敲字量相当于 ",
-        emphasis: `${shortStories} 篇短篇小说`,
-        suffix: "",
-        compact: `≈ ${shortStories} 篇短篇小说`,
+        suffix: ` · 专注约 ${focusMinutes}m`,
+        compact: `巅峰 ${safePeak} KPM · ${handWordsCompact}`,
       });
     }
     cards = [
       {
         icon: "code",
-        label: "纯手敲产出",
-        shortLabel: "手敲产出",
-        value: `≈ ${pages} 页`,
-        sub: `约 ${formatCompactCount(Math.max(1, handLines))} 行输入`,
+        label: "手打估算字数",
+        shortLabel: "手打字数",
+        value: `≈ ${handWordsCompact}`,
+        sub: `约 ${formatCompactCount(Math.max(1, handLines))} 行代码`,
+        posterSub: `按 2.5 键/字 · 约 ${formatCompactCount(Math.max(1, handLines))} 行`,
+        tooltip: `手敲 ${safeKeys.toLocaleString()} 键，按中英/代码混合约 2.5 键/字估算 ≈ ${handWordsText}（折合约 ${formatCompactCount(Math.max(1, handLines))} 行 / ${pages} 屏）`,
         tone: "sky",
       },
       {
@@ -412,7 +515,7 @@ export function computeVibeAchievements({
         tone: "emerald",
       },
     ];
-    stagePlaque = `⌨️ 纯手敲 ${safeKeys.toLocaleString()} 键 · 巅峰 ${safePeak} KPM`;
+    stagePlaque = `⌨️ 手敲 ${safeKeys.toLocaleString()} 键 ≈ ${handWordsText} · 巅峰 ${safePeak} KPM`;
   } else {
     perspectives.push({
       id: "idle",
@@ -423,7 +526,7 @@ export function computeVibeAchievements({
       compact: "敲键或对话实时换算成果",
     });
     cards = [
-      { icon: "code", label: "代码/文档产出", shortLabel: "代码产出", value: "待触发", sub: "实时统计产出", tone: "sky" },
+      { icon: "code", label: "人机实际产出", shortLabel: "人机产出", value: "待触发", sub: "敲键自动估字", tone: "sky" },
       { icon: "clock", label: "估省手写耗时", shortLabel: "估省手写", value: "待触发", sub: "自动换算省时", tone: "amber" },
       { icon: "bolt", label: "等效算力价值", shortLabel: "等效算力", value: "待触发", sub: "纯本地零上传", tone: "emerald" },
     ];
@@ -438,13 +541,24 @@ export function computeVibeAchievements({
   compactLine =
     active?.compact ||
     (hasAi
-      ? `≈ ${formatCompactCount(Math.max(1, totalLines))} 行 · 省 ${formatDuration(savedHours)}`
+      ? `共写 ${totalWordsCompact} · 省 ${formatDuration(savedHours)}`
       : compactLine);
 
   return {
     badge,
     hasAi,
     hasWork,
+    handChars,
+    aiOutputChars,
+    totalOutputChars,
+    handWordsText,
+    handWordsCompact,
+    aiWordsText,
+    aiWordsCompact,
+    totalWordsText,
+    totalWordsCompact,
+    handLines,
+    aiLines,
     totalLines,
     savedHours,
     savedWorkdays,
@@ -490,20 +604,25 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
 
   if (ach.hasAi) {
     const parts = [
+      ach.totalOutputChars > 0 ? `共写约 ${ach.totalWordsText}` : "",
       `约 ${formatCompactCount(Math.max(1, ach.totalLines))} 行产出`,
       ach.savedHours > 0 ? `估省手写 ${formatDuration(ach.savedHours)}` : "",
       ach.apiUsd >= 0.05 ? `等效算力 ${formatUsd(ach.apiUsd)}` : "",
     ].filter(Boolean);
+    const handPart =
+      keys > 0
+        ? `手敲 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}）撬动`
+        : "今日协同撬动";
     return (
       `今日 Vibe Coding 战报 🐾【${ach.badge}】\n` +
-      `手敲 ${keys.toLocaleString()} 键撬动 ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
+      `${handPart} ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
       `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
     );
   }
   if (keys > 0) {
     return (
       `今日桌面编码战报 🐾【${ach.badge}】\n` +
-      `亲手敲击 ${keys.toLocaleString()} 键（峰值 ${peakKpm} KPM），${ach.headlineFull}！\n` +
+      `亲手敲击 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}，峰值 ${peakKpm} KPM），${ach.headlineFull}！\n` +
       `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
     );
   }
@@ -1284,7 +1403,7 @@ export function renderVibeCardDataUrl({
   c.fillStyle = pal.ink3;
   c.fillText(
     totalTokens > 0
-      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}（${ach.cacheHitPct}% 复用）`
+      ? `输出 ${formatTokens(outputTokens)}${ach.aiOutputChars > 0 ? `（写 ≈ ${ach.aiWordsCompact}）` : ""} · 缓存 ${ach.cacheHitPct}% 复用`
       : "使用 Claude / Codex / Antigravity 自动统计",
     rx,
     numTop + 82,
@@ -1310,7 +1429,14 @@ export function renderVibeCardDataUrl({
 
   c.font = `500 11.5px ${SANS}`;
   c.fillStyle = pal.ink3;
-  c.fillText(`巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`, keyX, numTop + 82, rx + rw - keyX);
+  c.fillText(
+    keys > 0
+      ? `约 ${ach.handWordsText} · 巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`
+      : `巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`,
+    keyX,
+    numTop + 82,
+    rx + rw - keyX,
+  );
 
   const rule2Y = numTop + 106;
   c.strokeStyle = hairline;
@@ -1398,7 +1524,7 @@ export function renderVibeCardDataUrl({
 
     c.font = `500 10.5px ${SANS}`;
     c.fillStyle = pal.ink3;
-    c.fillText(item.sub, cx + padL, colY + 60, colW - padL - 8);
+    c.fillText(item.posterSub || item.sub, cx + padL, colY + 60, colW - padL - 8);
   });
 
   const rule3Y = colY + 84;

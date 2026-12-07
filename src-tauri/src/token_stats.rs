@@ -24,6 +24,106 @@ pub struct ToolTokenUsage {
     pub turns: u64,
 }
 
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct LiveTokenRate {
+    /// Output generation speed in tokens/sec (rounded to 1 decimal)
+    pub output_tps: f64,
+    /// Output tokens generated in the current active burst
+    pub recent_output: u64,
+    /// Number of turns sampled in the current active burst
+    pub recent_turns: u64,
+    /// Timestamp of most recent turn sample (ms)
+    pub last_turn_ms: u64,
+    /// Whether this tool writes local token usage logs
+    pub supported: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TurnSample {
+    ts_ms: u64,
+    total_tokens: u64,
+    output_tokens: u64,
+    span_ms: u64,
+}
+
+const LIVE_LOOKBACK_MS: u64 = 10 * 60_000;
+const BURST_IDLE_GAP_MS: u64 = 3 * 60_000;
+const MAX_BURST_TURNS: usize = 10;
+const DEFAULT_SINGLE_TURN_MS: u64 = 15_000;
+const MIN_BURST_ACTIVE_MS: u64 = 2_000;
+const MAX_TURN_SPAN_MS: u64 = 60_000;
+
+fn round1(v: f64) -> f64 {
+    if !v.is_finite() || v <= 0.0 {
+        0.0
+    } else {
+        (v * 10.0).round() / 10.0
+    }
+}
+
+fn compute_live_rate(samples: &[TurnSample], now_ms: u64) -> Option<LiveTokenRate> {
+    let min_ts = now_ms.saturating_sub(LIVE_LOOKBACK_MS);
+    let max_ts = now_ms.saturating_add(60_000);
+    let mut recent: Vec<TurnSample> = samples
+        .iter()
+        .copied()
+        .filter(|s| s.ts_ms >= min_ts && s.ts_ms <= max_ts && s.total_tokens > 0)
+        .collect();
+    if recent.is_empty() {
+        return None;
+    }
+    recent.sort_by_key(|s| s.ts_ms);
+
+    // 仅取最近一段连续活跃突发（轮间间隔 <= 3 分钟，最多 10 轮），让速率对当前对话体感灵敏
+    let mut start = recent.len() - 1;
+    while start > 0 && (recent.len() - start) < MAX_BURST_TURNS {
+        let gap = recent[start].ts_ms.saturating_sub(recent[start - 1].ts_ms);
+        if gap > BURST_IDLE_GAP_MS {
+            break;
+        }
+        start -= 1;
+    }
+    let burst = &recent[start..];
+    let last_turn_ms = burst.last().map(|s| s.ts_ms).unwrap_or(0);
+    // 若最近一次输出已超过 3 分钟，说明属于上一轮历史对话，不再把旧速率带入新对话
+    if now_ms.saturating_sub(last_turn_ms) > BURST_IDLE_GAP_MS {
+        return None;
+    }
+    let burst_output: u64 = burst.iter().map(|s| s.output_tokens).sum();
+    if burst_output == 0 {
+        return None;
+    }
+
+    let mut active_ms: u64 = if burst[0].span_ms >= 500 {
+        burst[0].span_ms.clamp(MIN_BURST_ACTIVE_MS, MAX_TURN_SPAN_MS)
+    } else if burst.len() >= 2 {
+        let inter_sum: u64 = burst
+            .windows(2)
+            .map(|w| w[1].ts_ms.saturating_sub(w[0].ts_ms).max(1_000))
+            .sum();
+        let avg_gap = inter_sum / ((burst.len() - 1) as u64);
+        avg_gap.clamp(5_000, 25_000)
+    } else {
+        DEFAULT_SINGLE_TURN_MS
+    };
+
+    for w in burst.windows(2) {
+        let dt = w[1].ts_ms.saturating_sub(w[0].ts_ms);
+        active_ms = active_ms.saturating_add(dt.max(1_000));
+    }
+    let active_ms = active_ms.max(MIN_BURST_ACTIVE_MS);
+
+    let output_tps = round1((burst_output as f64) * 1_000.0 / (active_ms as f64));
+
+    Some(LiveTokenRate {
+        output_tps,
+        recent_output: burst_output,
+        recent_turns: burst.len() as u64,
+        last_turn_ms,
+        supported: true,
+    })
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct DailyTokenReport {
     pub total_tokens: u64,
@@ -139,62 +239,78 @@ fn json_u64(v: Option<&Value>) -> u64 {
     v.and_then(|x| x.as_u64()).unwrap_or(0)
 }
 
-fn scan_antigravity(home: &Path, since_ms: u64) -> ToolTokenUsage {
+fn scan_antigravity_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
     let mut usage = ToolTokenUsage {
         id: "antigravity".into(),
         name: "Antigravity".into(),
         ..Default::default()
     };
-    let brain_dir = home.join(".gemini").join("antigravity").join("brain");
-    let Ok(entries) = std::fs::read_dir(brain_dir) else {
-        return usage;
-    };
+    let mut samples = Vec::new();
+    let brain_dirs = [
+        home.join(".gemini").join("antigravity").join("brain"),
+        home.join(".gemini").join("antigravity-cli").join("brain"),
+    ];
 
-    for entry in entries.flatten() {
-        let log_path = entry.path().join(".system_generated").join("logs").join("transcript.jsonl");
-        if !log_path.is_file() || file_modified_ms(&log_path) < since_ms {
-            continue;
-        }
-        let Ok(file) = File::open(&log_path) else {
+    for brain_dir in &brain_dirs {
+        let Ok(entries) = std::fs::read_dir(brain_dir) else {
             continue;
         };
-        let reader = BufReader::new(file);
-        for line in reader.lines().map_while(Result::ok) {
-            if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
+        for entry in entries.flatten() {
+            let log_path = entry
+                .path()
+                .join(".system_generated")
+                .join("logs")
+                .join("transcript.jsonl");
+            if !log_path.is_file() || file_modified_ms(&log_path) < since_ms {
                 continue;
             }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            let Ok(file) = File::open(&log_path) else {
                 continue;
             };
-            if v.get("type").and_then(|x| x.as_str()) != Some("PLANNER_RESPONSE") {
-                continue;
+            let reader = BufReader::new(file);
+            for line in reader.lines().map_while(Result::ok) {
+                if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if v.get("type").and_then(|x| x.as_str()) != Some("PLANNER_RESPONSE") {
+                    continue;
+                }
+                let ts = v
+                    .get("created_at")
+                    .and_then(|x| x.as_str())
+                    .and_then(parse_iso8601_ms)
+                    .unwrap_or(0);
+                if ts < since_ms {
+                    continue;
+                }
+                let inp = json_u64(v.get("input_tokens"));
+                let cache = json_u64(v.get("cache_read_tokens"));
+                let out = json_u64(v.get("output_tokens"));
+                let tot = inp.saturating_add(cache).saturating_add(out);
+                if tot == 0 {
+                    continue;
+                }
+                usage.input_tokens += inp;
+                usage.cache_tokens += cache;
+                usage.output_tokens += out;
+                usage.total_tokens += tot;
+                usage.turns += 1;
+                samples.push(TurnSample {
+                    ts_ms: ts,
+                    total_tokens: tot,
+                    output_tokens: out,
+                    span_ms: 0,
+                });
             }
-            let ts = v
-                .get("created_at")
-                .and_then(|x| x.as_str())
-                .and_then(parse_iso8601_ms)
-                .unwrap_or(0);
-            if ts < since_ms {
-                continue;
-            }
-            let inp = json_u64(v.get("input_tokens"));
-            let cache = json_u64(v.get("cache_read_tokens"));
-            let out = json_u64(v.get("output_tokens"));
-            let tot = inp.saturating_add(cache).saturating_add(out);
-            if tot == 0 {
-                continue;
-            }
-            usage.input_tokens += inp;
-            usage.cache_tokens += cache;
-            usage.output_tokens += out;
-            usage.total_tokens += tot;
-            usage.turns += 1;
         }
     }
-    usage
+    (usage, samples)
 }
 
-fn scan_claude(home: &Path, since_ms: u64) -> ToolTokenUsage {
+fn scan_claude_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
     let mut usage = ToolTokenUsage {
         id: "claude".into(),
         name: "Claude Code".into(),
@@ -204,8 +320,17 @@ fn scan_claude(home: &Path, since_ms: u64) -> ToolTokenUsage {
     let mut files = Vec::new();
     collect_jsonl_files(&projects_dir, 4, since_ms, &mut files);
 
-    // Claude 会按流式 chunk 追加多条同 requestId / message.id 记录，按峰值去重避免重复累加
-    let mut seen: HashMap<String, (u64, u64, u64, u64)> = HashMap::new();
+    // Claude 会按流式 chunk 追加多条同 requestId / message.id 记录，按峰值去重并保留首末时间戳跨度
+    struct ClaudeReq {
+        inp: u64,
+        cache: u64,
+        out: u64,
+        tot: u64,
+        first_ts: u64,
+        last_ts: u64,
+        thinking_ms: u64,
+    }
+    let mut seen: HashMap<String, ClaudeReq> = HashMap::new();
     for path in files {
         let Ok(file) = File::open(&path) else {
             continue;
@@ -240,30 +365,58 @@ fn scan_claude(home: &Path, since_ms: u64) -> ToolTokenUsage {
             if tot == 0 {
                 continue;
             }
+            let thinking_ms = json_u64(v.get("thinkingDurationMs"));
             let dedup_key = v
                 .get("requestId")
                 .and_then(|x| x.as_str())
                 .or_else(|| v.get("message").and_then(|m| m.get("id")).and_then(|x| x.as_str()))
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("{}:{idx}", path.display()));
-            let entry = seen.entry(dedup_key).or_insert((0, 0, 0, 0));
-            if tot >= entry.3 {
-                *entry = (inp, cache, out, tot);
+            let entry = seen.entry(dedup_key).or_insert(ClaudeReq {
+                inp: 0,
+                cache: 0,
+                out: 0,
+                tot: 0,
+                first_ts: ts,
+                last_ts: ts,
+                thinking_ms: 0,
+            });
+            entry.first_ts = entry.first_ts.min(ts);
+            entry.last_ts = entry.last_ts.max(ts);
+            entry.thinking_ms = entry.thinking_ms.max(thinking_ms);
+            if tot >= entry.tot {
+                entry.inp = inp;
+                entry.cache = cache;
+                entry.out = out;
+                entry.tot = tot;
             }
         }
     }
 
-    for (inp, cache, out, tot) in seen.into_values() {
-        usage.input_tokens += inp;
-        usage.cache_tokens += cache;
-        usage.output_tokens += out;
-        usage.total_tokens += tot;
+    let mut samples = Vec::with_capacity(seen.len());
+    for req in seen.into_values() {
+        usage.input_tokens += req.inp;
+        usage.cache_tokens += req.cache;
+        usage.output_tokens += req.out;
+        usage.total_tokens += req.tot;
         usage.turns += 1;
+        let stream_span = req.last_ts.saturating_sub(req.first_ts);
+        let span_ms = if stream_span >= 500 {
+            stream_span
+        } else {
+            req.thinking_ms
+        };
+        samples.push(TurnSample {
+            ts_ms: req.last_ts,
+            total_tokens: req.tot,
+            output_tokens: req.out,
+            span_ms,
+        });
     }
-    usage
+    (usage, samples)
 }
 
-fn scan_codex(home: &Path, since_ms: u64) -> ToolTokenUsage {
+fn scan_codex_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
     let mut usage = ToolTokenUsage {
         id: "codex".into(),
         name: "Codex".into(),
@@ -273,12 +426,25 @@ fn scan_codex(home: &Path, since_ms: u64) -> ToolTokenUsage {
     let mut files = Vec::new();
     collect_jsonl_files(&sessions_dir, 5, since_ms, &mut files);
 
-    let mut seen_resp: HashMap<String, (u64, u64, u64, u64)> = HashMap::new();
+    struct CodexRec {
+        inp: u64,
+        cache: u64,
+        out: u64,
+        tot: u64,
+        first_ts: u64,
+        last_ts: u64,
+    }
+    let mut all_recs: Vec<CodexRec> = Vec::new();
     for path in files {
         let Ok(file) = File::open(&path) else {
             continue;
         };
         let reader = BufReader::new(file);
+        // 新版 Codex 同时写出 token_usage_record（带 response_id）与紧随其后的 event_msg/token_count；
+        // 单文件内若已出现 token_usage_record，则仅采信它避免同一轮次被重复计入两次。
+        let mut resp_records: HashMap<String, CodexRec> = HashMap::new();
+        let mut fallback_records: Vec<CodexRec> = Vec::new();
+
         for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
             if !line.contains("token_usage_record") && !line.contains("token_count") {
                 continue;
@@ -296,14 +462,14 @@ fn scan_codex(home: &Path, since_ms: u64) -> ToolTokenUsage {
             }
             let kind = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
             let payload = v.get("payload").unwrap_or(&Value::Null);
-            let usage_obj = if kind == "token_usage_record" {
-                payload.get("usage")
+            let (usage_obj, is_primary) = if kind == "token_usage_record" {
+                (payload.get("usage"), true)
             } else if kind == "event_msg"
                 && payload.get("type").and_then(|x| x.as_str()) == Some("token_count")
             {
-                payload.get("info").and_then(|i| i.get("last_token_usage"))
+                (payload.get("info").and_then(|i| i.get("last_token_usage")), false)
             } else {
-                None
+                (None, false)
             };
             let Some(u) = usage_obj else {
                 continue;
@@ -316,33 +482,69 @@ fn scan_codex(home: &Path, since_ms: u64) -> ToolTokenUsage {
             if tot == 0 {
                 continue;
             }
-            let key = payload
-                .get("response_id")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{}:{idx}", path.display()));
-            let entry = seen_resp.entry(key).or_insert((0, 0, 0, 0));
-            if tot >= entry.3 {
-                *entry = (inp, cache, out, tot);
+            if is_primary {
+                let key = payload
+                    .get("response_id")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{}:{idx}", path.display()));
+                let entry = resp_records.entry(key).or_insert(CodexRec {
+                    inp: 0,
+                    cache: 0,
+                    out: 0,
+                    tot: 0,
+                    first_ts: ts,
+                    last_ts: ts,
+                });
+                entry.first_ts = entry.first_ts.min(ts);
+                entry.last_ts = entry.last_ts.max(ts);
+                if tot >= entry.tot {
+                    entry.inp = inp;
+                    entry.cache = cache;
+                    entry.out = out;
+                    entry.tot = tot;
+                }
+            } else {
+                fallback_records.push(CodexRec {
+                    inp,
+                    cache,
+                    out,
+                    tot,
+                    first_ts: ts,
+                    last_ts: ts,
+                });
             }
+        }
+
+        if !resp_records.is_empty() {
+            all_recs.extend(resp_records.into_values());
+        } else {
+            all_recs.extend(fallback_records);
         }
     }
 
-    for (inp, cache, out, tot) in seen_resp.into_values() {
-        usage.input_tokens += inp;
-        usage.cache_tokens += cache;
-        usage.output_tokens += out;
-        usage.total_tokens += tot;
+    let mut samples = Vec::with_capacity(all_recs.len());
+    for rec in all_recs {
+        usage.input_tokens += rec.inp;
+        usage.cache_tokens += rec.cache;
+        usage.output_tokens += rec.out;
+        usage.total_tokens += rec.tot;
         usage.turns += 1;
+        samples.push(TurnSample {
+            ts_ms: rec.last_ts,
+            total_tokens: rec.tot,
+            output_tokens: rec.out,
+            span_ms: rec.last_ts.saturating_sub(rec.first_ts),
+        });
     }
-    usage
+    (usage, samples)
 }
 
 pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
     let mut tools = vec![
-        scan_antigravity(home, since_ms),
-        scan_claude(home, since_ms),
-        scan_codex(home, since_ms),
+        scan_antigravity_with_samples(home, since_ms).0,
+        scan_claude_with_samples(home, since_ms).0,
+        scan_codex_with_samples(home, since_ms).0,
     ];
     tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
     tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
@@ -359,6 +561,37 @@ pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
     report
 }
 
+/// 仅针对指定工具按需扫描近 10 分钟内更新的本地 JSONL 日志，避免无关目录磁盘 I/O。
+pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> Option<LiveTokenRate> {
+    let since_ms = now_ms.saturating_sub(LIVE_LOOKBACK_MS);
+    let samples = match tool_id {
+        "antigravity" => scan_antigravity_with_samples(home, since_ms).1,
+        "claude" => scan_claude_with_samples(home, since_ms).1,
+        "codex" => scan_codex_with_samples(home, since_ms).1,
+        _ => return None,
+    };
+    compute_live_rate(&samples, now_ms)
+}
+
+#[cfg(test)]
+pub fn scan_live_throughput_at(home: &Path, now_ms: u64) -> HashMap<String, LiveTokenRate> {
+    let mut out = HashMap::new();
+    for id in ["antigravity", "claude", "codex"] {
+        if let Some(rate) = scan_tool_live_throughput_at(home, id, now_ms) {
+            out.insert(id.to_string(), rate);
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -446,5 +679,84 @@ mod tests {
         assert_eq!(report.tools[0].id, "antigravity");
         assert_eq!(report.tools[1].id, "codex");
         assert_eq!(report.tools[2].id, "claude");
+    }
+
+    #[test]
+    fn computes_live_burst_throughput_and_deduplicates_codex_events() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibepaw_live_rate_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let now_ms = parse_iso8601_ms("2026-11-28T03:01:00Z").unwrap();
+
+        // 1. Antigravity CLI path: earlier turn (>3m gap, excluded from burst) + 2 recent turns 10s apart
+        let ag_log = tmp.join(".gemini/antigravity-cli/brain/conv-live/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(ag_log.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ag_log,
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T02:55:00Z\",\"input_tokens\":1000,\"cache_read_tokens\":0,\"output_tokens\":900}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T03:00:40Z\",\"input_tokens\":10000,\"cache_read_tokens\":20000,\"output_tokens\":500}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T03:00:50Z\",\"input_tokens\":10000,\"cache_read_tokens\":20000,\"output_tokens\":500}\n"
+            ),
+        )
+        .unwrap();
+
+        // 2. Claude streaming chunks spanning 4s for 200 output tokens -> 50.0 tok/s
+        let cc_log = tmp.join(".claude/projects/demo/live.jsonl");
+        std::fs::create_dir_all(cc_log.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cc_log,
+            concat!(
+                "{\"type\":\"assistant\",\"requestId\":\"req-live\",\"timestamp\":\"2026-11-28T03:00:50Z\",\"message\":{\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":5000,\"output_tokens\":40}}}\n",
+                "{\"type\":\"assistant\",\"requestId\":\"req-live\",\"timestamp\":\"2026-11-28T03:00:54Z\",\"message\":{\"usage\":{\"input_tokens\":1000,\"cache_read_input_tokens\":5000,\"output_tokens\":200}}}\n"
+            ),
+        )
+        .unwrap();
+
+        // 3. Codex file containing paired token_usage_record + event_msg/token_count (must NOT double count!)
+        let cx_log = tmp.join(".codex/sessions/2026/11/28/live.jsonl");
+        std::fs::create_dir_all(cx_log.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cx_log,
+            concat!(
+                "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-11-28T03:00:40Z\",\"payload\":{\"response_id\":\"r1\",\"usage\":{\"input_tokens\":20000,\"cached_input_tokens\":15000,\"output_tokens\":300,\"total_tokens\":20300}}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-28T03:00:40.200Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":20000,\"cached_input_tokens\":15000,\"output_tokens\":300,\"total_tokens\":20300}}}}\n",
+                "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-11-28T03:00:50Z\",\"payload\":{\"response_id\":\"r2\",\"usage\":{\"input_tokens\":20000,\"cached_input_tokens\":15000,\"output_tokens\":300,\"total_tokens\":20300}}}\n",
+                "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-28T03:00:50.150Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":20000,\"cached_input_tokens\":15000,\"output_tokens\":300,\"total_tokens\":20300}}}}\n"
+            ),
+        )
+        .unwrap();
+
+        let rates = scan_live_throughput_at(&tmp, now_ms);
+        let stale_rates = scan_live_throughput_at(&tmp, now_ms + 4 * 60_000);
+        let daily = scan_daily_tokens_in(&tmp, parse_iso8601_ms("2026-11-28T00:00:00Z").unwrap());
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // 超过 3 分钟无新输出后，旧突发速率不应泄漏到下一轮新对话
+        assert!(stale_rates.is_empty());
+
+        // Antigravity: only the 2 recent burst turns (10s gap -> active_ms = 10s avg + 10s = 20s, out = 1000 -> 50.0 tok/s)
+        let ag = rates.get("antigravity").expect("antigravity live rate");
+        assert_eq!(ag.recent_turns, 2);
+        assert_eq!(ag.recent_output, 1000);
+        assert!((ag.output_tps - 50.0).abs() < 0.2, "got {}", ag.output_tps);
+
+        // Claude: 200 out / 4s = 50.0 tok/s
+        let cc = rates.get("claude").expect("claude live rate");
+        assert_eq!(cc.recent_turns, 1);
+        assert!((cc.output_tps - 50.0).abs() < 0.2, "got {}", cc.output_tps);
+
+        // Codex: deduped to 2 turns (not 4!), out = 600 / 20s = 30.0 tok/s
+        let cx = rates.get("codex").expect("codex live rate");
+        assert_eq!(cx.recent_turns, 2);
+        assert_eq!(cx.recent_output, 600);
+        assert!((cx.output_tps - 30.0).abs() < 0.2, "got {}", cx.output_tps);
+        let cx_daily = daily.tools.iter().find(|t| t.id == "codex").unwrap();
+        assert_eq!(cx_daily.turns, 2);
+        assert_eq!(cx_daily.total_tokens, 40_600);
     }
 }

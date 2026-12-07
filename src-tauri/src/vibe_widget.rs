@@ -61,6 +61,14 @@ pub fn widget_dimensions(compact: bool) -> (f64, f64) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn user_home() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn user_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))

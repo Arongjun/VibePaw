@@ -289,17 +289,45 @@ body {
 }
 .vw-metric.is-accent .vw-lbl svg { color: var(--accent); opacity: 0.95; }
 
+.vw-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
 .vw-val {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
-  font-size: 27px;
+  font-size: 24px;
   font-weight: 800;
   line-height: 1.08;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   color: var(--text-1);
+  flex-shrink: 0;
 }
 .vw-val.accent {
   color: var(--accent);
+}
+.vw-words-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 620;
+  line-height: 1.35;
+  padding: 1px 4.5px;
+  border-radius: 5px;
+  background: var(--chip-surface);
+  border: 0.75px solid var(--hairline-strong);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.vw-words-pill.is-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
 }
 .vw-sub {
   font-size: 10px;
@@ -589,6 +617,7 @@ body.compact .vw-metric.is-accent {
   border-top: 1px solid var(--hairline);
 }
 body.compact .vw-val { font-size: 20px; }
+body.compact .vw-words-pill { font-size: 9.5px; padding: 1px 5px; }
 body.compact .vw-sub { font-size: 9.5px; }
 body.compact .vw-payoff {
   flex: 0 0 auto;

@@ -16,8 +16,10 @@ const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80
 
 const rankEl = document.getElementById("vw-rank");
 const keysEl = document.getElementById("vw-keys");
+const keysWordsEl = document.getElementById("vw-keys-words");
 const keysSubEl = document.getElementById("vw-keys-sub");
 const tokensEl = document.getElementById("vw-tokens");
+const tokensWordsEl = document.getElementById("vw-tokens-words");
 const tokensSubEl = document.getElementById("vw-tokens-sub");
 const trackEl = document.getElementById("vw-track");
 const legendEl = document.getElementById("vw-legend");
@@ -227,10 +229,31 @@ function renderMetrics(force = false) {
   rankEl.title = cleanBadge;
 
   keysEl.textContent = keys.toLocaleString();
+  if (keysWordsEl) {
+    if (keys > 0 && ach.handChars > 0) {
+      keysWordsEl.hidden = false;
+      keysWordsEl.textContent = `≈${ach.handWordsCompact}`;
+      keysWordsEl.title = `按中英/代码混合约 2.5 键/字估算：${keys.toLocaleString()} 键 ≈ ${ach.handWordsText}（约 ${ach.handLines} 行输入）`;
+    } else {
+      keysWordsEl.hidden = true;
+    }
+  }
   keysSubEl.textContent = `峰值 ${peakKpm} KPM · 摸头 ${pets}`;
-  keysSubEl.title = keysSubEl.textContent;
+  keysSubEl.title =
+    keys > 0
+      ? `今日手敲 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}）· 峰值 ${peakKpm} KPM · 摸头 ${pets}`
+      : keysSubEl.textContent;
 
   tokensEl.textContent = totalTokens > 0 ? formatTokens(totalTokens) : "0";
+  if (tokensWordsEl) {
+    if (outputTokens > 0 && ach.aiOutputChars > 0) {
+      tokensWordsEl.hidden = false;
+      tokensWordsEl.textContent = `写${ach.aiWordsCompact}`;
+      tokensWordsEl.title = `AI 今日共输出 ${formatTokens(outputTokens)} Token，按约 0.8 字/Token 估算约 ${ach.aiWordsText}（约 ${ach.aiLines} 行代码/文档）`;
+    } else {
+      tokensWordsEl.hidden = true;
+    }
+  }
   tokensSubEl.textContent =
     totalTokens > 0
       ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}`
@@ -268,10 +291,10 @@ function renderMetrics(force = false) {
   }
 
   if (leverageEl) {
-    if (ach.leverage >= 5) {
+    if (ach.leverage >= 2) {
       leverageEl.hidden = false;
-      leverageEl.textContent = `杠杆 ×${ach.leverage.toLocaleString()}`;
-      leverageEl.title = `每敲 1 键平均撬动 ${ach.leverage.toLocaleString()} 字 AI 输出`;
+      leverageEl.textContent = `1字⇄AI ${ach.leverage.toLocaleString()}字`;
+      leverageEl.title = `手打约 ${ach.handWordsText}，撬动 AI 输出约 ${ach.aiWordsText}（平均手打 1 字撬动 AI 写 ${ach.leverage.toLocaleString()} 字）`;
     } else if (aiTurns > 0) {
       leverageEl.hidden = false;
       leverageEl.textContent = `共 ${aiTurns} 轮`;
@@ -306,7 +329,7 @@ function renderMetrics(force = false) {
     ...ach.cards.map((c) => {
       const chip = document.createElement("div");
       chip.className = `vwp-chip tone-${c.tone || "sky"}`;
-      chip.title = `${c.label}：${c.value}（${c.sub}）`;
+      chip.title = c.tooltip || `${c.label}：${c.value}（${c.sub}）`;
       const v = document.createElement("strong");
       v.className = "vwp-chip-val";
       v.textContent = c.value;
