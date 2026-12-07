@@ -13,13 +13,20 @@
 [![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+<a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
 [**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.6.3**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
 <a href="https://arongjun.github.io/VibePaw/">
-  <img src="assets/hero-desktop.png" width="100%" alt="VibePaw v1.5.0 实机桌面全景 — 3D 桌面键鼠宠、动态鼠标指针、Sonoma 明暗双卡片与 AI 进度胶囊" />
+  <img src="assets/vibepaw-hero.svg" width="100%" alt="VibePaw 动态展示横幅 — 3D 桌面键鼠宠、零基础创意工坊、17 态动态指针与纯本地防封 AI 管家" />
+</a>
+
+<br/>
+
+<a href="https://arongjun.github.io/VibePaw/">
+  <img src="assets/hero-desktop.png" width="100%" alt="VibePaw 实机桌面全景 — 3D 桌面键鼠宠、动态鼠标指针、Sonoma 明暗双卡片与 AI 进度胶囊" />
 </a>
 
 </div>
@@ -124,17 +131,23 @@
 
 ---
 
-## 🎨 零代码 3D 角色创意工坊
+## 🎨 零基础 3D 角色创意工坊（桌面 & 手机畅玩 · 1 秒导入桌宠）
 
 <div align="center">
+  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+    <img src="assets/workshop-showcase.svg" width="100%" alt="VibePaw 零基础 3D 角色创意工坊 3 步创作与一键导入动态流程展示图" />
+  </a>
+  <br/>
   <a href="https://arongjun.github.io/VibePaw/workshop.html">
     <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw 浏览器零代码 3D 角色创意工坊" />
   </a>
 </div>
 
-- **像捏脸 + 搭乐高一样创作 3D 键鼠萌宠**：打开 **[VibePaw 3D 创意工坊](https://arongjun.github.io/VibePaw/workshop.html)**，自由组合 **4 种体型 + 8 种耳朵头角 + 5 种眼神 + 5 种嘴型 + 6 种尾巴背翼 + 7 款头饰 + 键鼠配色**，外加最多 **16 个 3D 积木**（球体 / 方块 / 胶囊 / 圆锥 / 圆环 / 星芒）一键镜像对称。
-- **短链试玩 & 一键导入桌面**：支持生成 `#pet=vp1...` 分享短链让好友免安装在线试玩；整段复制微信/QQ 推广文案，在桌面端点击 **「粘贴工坊链接导入」** 自动提取短码秒换新宠。
-- **`1–3 KB` 轻量蓝图永久收藏**：导出自带开源署名与教程的 `.vibepaw-pet.json` 或炫耀海报 PNG，直接拖入桌面宠物窗口即刻收藏并同步推送至 OBS。
+- **零 3D / AI 基础也能捏出盲盒手办级桌面宠**：打开 **[VibePaw 3D 创意工坊](https://arongjun.github.io/VibePaw/workshop.html)**，提供 **16 套官方盲盒模板 + 10 套一键审美配色 + 4 种手办表面质感**，自由混搭 **6 种体型 · 14 种耳朵头角 · 11 种眼眸 · 10 种嘴型 · 8 种毛色花纹 · 17 款头饰帽子 · 8 款眼镜面饰 · 9 款围巾穿搭 · 12 种尾翼背饰**，外加 **6 款一键快捷装饰贴片** 与最多 **24 块自由 3D 积木**（含爱心/圆柱/星芒），无线鼠标同步自动配色。
+- **网页端 & 移动端深度优化**：支持在画布上**直接拖拽 360° 旋转预览**、撤销/重做与自动存草稿；手机端配备**顶部吸顶实时 3D 舞台**与底部快捷分享栏，躺着刷手机也能边点边看实时变身。
+- **零门槛一键导入桌面键盘宠**：
+  - **短链秒导入**：在工坊点 **「🔗 复制桌宠导入链接」** → 打开 VibePaw 控制中心点击 **「📥 导入自创宠」→「📋 读剪贴板」** 或直接粘贴即可 1 秒变身；
+  - **本地文件导入**：导出仅 `1–3 KB` 的 `.vibepaw-pet.json`，直接**拖入桌面宠物窗口**或点击 **「📁 选文件」** 永久收藏（最多保存 24 只），并同步支持每日战报与 OBS 直播源。
 
 ---
 
@@ -225,7 +238,7 @@ npm test           # 运行 JS 语法、SPDX 头、docs 同步校验及 cargo te
 
 <div align="center">
 
-基于 **[GNU GPL-3.0-only](LICENSE)** 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全机制](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md)
+基于 **[GNU GPL-3.0-only](LICENSE)** 开源 · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全机制](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md) · [LINUX DO 社区](https://linux.do)
 
 欢迎到 **[GitHub Discussions](https://github.com/Arongjun/VibePaw/discussions)** 晒出你的 3D 键鼠萌宠、鼠标指针桌搭与今日 Vibe 战报 ✨
 

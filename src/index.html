@@ -58,6 +58,23 @@
       <button type="button" class="skin-collapse-bar" id="skin-collapse-btn" data-act="toggle-skins" aria-expanded="true" hidden>
         <span data-skin-collapse-label>收起角色</span><span class="skin-caret" aria-hidden="true">▴</span>
       </button>
+      <div class="ws-quick-bar" role="group" aria-label="3D 角色创意工坊">
+        <button type="button" class="ws-qbtn" data-act="workshop-open" title="在浏览器零代码捏出你的专属 3D 键鼠宠">
+          <span>🎨 3D 创意工坊</span>
+        </button>
+        <button type="button" class="ws-qbtn is-import" data-act="toggle-import" id="ws-import-toggle" aria-expanded="false" title="粘贴工坊链接、分享文案或导入 .vibepaw-pet.json">
+          <span>📥 导入自创宠</span>
+        </button>
+      </div>
+      <div id="workshop-import-panel" class="ws-import-panel" hidden>
+        <div class="ws-imp-hint" id="ws-imp-hint">粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：</div>
+        <textarea id="ws-imp-text" class="ws-imp-text" rows="2" placeholder="可直接 Ctrl/⌘+V 粘贴链接、短码或 JSON…"></textarea>
+        <div class="ws-imp-actions">
+          <button type="button" class="ws-imp-btn pri" data-act="import-submit">✨ 立即变身</button>
+          <button type="button" class="ws-imp-btn" data-act="import-clip" title="读取剪贴板自动识别导入">📋 读剪贴板</button>
+          <button type="button" class="ws-imp-btn" data-act="theme-import" title="选择本地 .vibepaw-pet.json 文件">📁 选文件</button>
+        </div>
+      </div>
     </div>
 
     <!-- 高频入口：Apple 菜单列表行 + 桌面卡片双瓷砖 -->

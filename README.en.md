@@ -13,13 +13,20 @@
 [![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0-0ea5e9?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+<a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
 [**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.6.3**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
 <a href="https://arongjun.github.io/VibePaw/">
-  <img src="assets/hero-desktop.png" width="100%" alt="VibePaw v1.5.0 Live Desktop Overview — 3D Keyboard & Mouse Pet, Animated Cursors, Dual Sonoma Light/Dark Cards & AI Progress Pill" />
+  <img src="assets/vibepaw-hero.svg" width="100%" alt="VibePaw Animated Showcase Banner — 3D Desktop Keyboard & Mouse Pet, Zero-Code Workshop, 17-State Animated Cursors & Pure-Local Anti-Ban AI Companion" />
+</a>
+
+<br/>
+
+<a href="https://arongjun.github.io/VibePaw/">
+  <img src="assets/hero-desktop.png" width="100%" alt="VibePaw Live Desktop Overview — 3D Keyboard & Mouse Pet, Animated Cursors, Dual Sonoma Light/Dark Cards & AI Progress Pill" />
 </a>
 
 </div>
@@ -124,17 +131,23 @@ Install and open Arongjun/VibePaw for me
 
 ---
 
-## 🎨 Zero-Code 3D Pet Creative Workshop
+## 🎨 Zero-Code 3D Pet Creative Workshop (Desktop & Mobile · 1-Click Import)
 
 <div align="center">
+  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+    <img src="assets/workshop-showcase.svg" width="100%" alt="VibePaw Zero-Code 3D Character Creative Workshop 3-Step Creation and Import Animated Flow" />
+  </a>
+  <br/>
   <a href="https://arongjun.github.io/VibePaw/workshop.html">
     <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw Browser Zero-Code 3D Pet Creative Workshop" />
   </a>
 </div>
 
-- **Sculpt Like LEGO in Your Browser**: Open **[VibePaw 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)** to mix **4 archetypes, 8 ears/horns, 5 eyes, 5 mouths, 6 tails/wings, 7 headwear items, custom keyboard & mouse palettes**, plus up to **16 freeform 3D blocks** with 1-click X-axis symmetry.
-- **Instant Share Codes & Zero-Friction Import**: Share `#pet=vp1...` links for instant browser play, or paste any shared chat message into **VibePaw Desktop → Switch Pet → Paste Workshop Link** to summon it locally.
-- **Tiny `1–3 KB` `.vibepaw-pet.json` Blueprints**: Export portable pet files or showcase posters with embedded VibePaw credit, drag-and-drop onto the desktop pet window, and mirror live to OBS.
+- **Blind-Box Figurine Sculpting for Everyone (Zero 3D or AI Skills Needed)**: Open **[VibePaw 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)** to pick from **16 curated blind-box presets, 10 one-click harmonious palettes & 4 surface finishes (Vinyl / Matte / Glossy / Flat)**, then freely mix **6 archetypes, 14 ears/horns, 11 eyes, 10 mouths, 8 fur markings, 17 headwear items, 8 eyewear styles, 9 outfits/neckwear, 12 tails/back items**, plus **6 one-click 3D stamps** and up to **24 free-form blocks** (including Hearts & Cylinders) with an auto-matched 3D wireless mouse.
+- **Crafted for Both Desktop & Mobile**: Supports **direct 360° drag-to-orbit on canvas**, Undo/Redo history, and auto-saved drafts; on mobile devices, a **sticky live 3D stage** and bottom quick-share bar let you sculpt and watch every change live on your phone.
+- **Effortless Desktop Pet Import**:
+  - **1-Click Share Code**: Click **Copy Desktop Import URL**, then open VibePaw Desktop Control Center → **📥 导入自创宠 (Import Pet)** → **Read Clipboard** or paste directly;
+  - **Portable `.vibepaw-pet.json` (`1–3 KB`)**: Export and drag straight onto the desktop pet window (or pick via the native file dialog) to save up to 24 custom pets, complete with Vibe Report posters and OBS mirroring.
 
 ---
 
@@ -225,7 +238,7 @@ npm test           # Run JS syntax, SPDX, docs sync checks + cargo test
 
 <div align="center">
 
-Licensed under **[GNU GPL-3.0-only](LICENSE)** · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+Licensed under **[GNU GPL-3.0-only](LICENSE)** · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [LINUX DO Community](https://linux.do)
 
 Share your custom Workshop 3D keyboard & mouse pets, cursor setups, and daily Vibe reports in **[GitHub Discussions](https://github.com/Arongjun/VibePaw/discussions)** ✨
 

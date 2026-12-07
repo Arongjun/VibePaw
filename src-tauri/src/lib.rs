@@ -785,6 +785,82 @@ fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String 
     serde_json::to_string_pretty(&entry).unwrap_or_default()
 }
 
+#[derive(serde::Serialize)]
+struct PickedImportFile {
+    name: String,
+    content: String,
+}
+
+const MAX_IMPORT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+fn read_picked_import_path(path: &std::path::Path) -> Result<PickedImportFile, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取文件信息: {e}"))?;
+    if !meta.is_file() {
+        return Err("请选择有效的角色或主题文件".to_string());
+    }
+    if meta.len() > MAX_IMPORT_FILE_BYTES {
+        return Err("文件过大（上限 2 MB），请确认是有效的 VibePaw 蓝图或主题文件".to_string());
+    }
+    let content = std::fs::read_to_string(path).map_err(|e| format!("无法读取文件内容: {e}"))?;
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "import.json".to_string());
+    Ok(PickedImportFile { name, content })
+}
+
+#[tauri::command]
+async fn pick_import_file() -> Result<Option<PickedImportFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<Option<PickedImportFile>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"
+try
+  set f to choose file with prompt "选择 VibePaw 3D 角色 (.vibepaw-pet.json) 或主题 (.vibepaw.json)" of type {"public.json", "json", "vibepaw", "public.plain-text"}
+  POSIX path of f
+on error number -128
+  ""
+end try
+"#;
+            let out = std::process::Command::new("osascript")
+                .args(["-e", script])
+                .output()
+                .map_err(|e| format!("无法打开文件选择器: {e}"))?;
+            if !out.status.success() {
+                return Err("打开文件选择器失败".to_string());
+            }
+            let raw_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if raw_path.is_empty() {
+                return Ok(None);
+            }
+            return read_picked_import_path(std::path::Path::new(&raw_path)).map(Some);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let ps = r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Title = '选择 VibePaw 角色或主题文件'; $dlg.Filter = 'VibePaw 角色与主题 (*.json;*.vibepaw)|*.json;*.vibepaw|所有文件 (*.*)|*.*'; if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }"#;
+            let out = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("无法打开文件选择器: {e}"))?;
+            if !out.status.success() {
+                return Err("打开文件选择器失败".to_string());
+            }
+            let raw_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if raw_path.is_empty() {
+                return Ok(None);
+            }
+            return read_picked_import_path(std::path::Path::new(&raw_path)).map(Some);
+        }
+        #[allow(unreachable_code)]
+        Err("当前平台暂不支持原生文件选择器".to_string())
+    })
+    .await
+    .map_err(|e| format!("文件选择任务异常: {e}"))?
+}
+
 #[tauri::command]
 fn read_clipboard_text() -> Result<String, String> {
     #[cfg(target_os = "macos")]
@@ -802,7 +878,11 @@ fn read_clipboard_text() -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
+            .args([
+                "-NoProfile",
+                "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("无法读取剪贴板: {e}"))?;
@@ -1145,11 +1225,12 @@ pub fn run() {
             let pet_sep = PredefinedMenuItem::separator(app)?;
             let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
             let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
+            let workshop_file = MenuItem::with_id(app, "action:theme-import", "导入本地角色 / 主题文件 (.json)", true, None::<&str>)?;
             let pet_menu = Submenu::with_items(
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste],
+                &[&cat, &dimo, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste, &workshop_file],
             )?;
 
             #[cfg(target_os = "macos")]
@@ -1512,6 +1593,7 @@ pub fn run() {
             get_app_version,
             get_obs_url,
             get_mcp_config,
+            pick_import_file,
             read_clipboard_text,
             sync_bridge_state,
             set_bridge_privacy,

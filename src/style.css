@@ -1059,6 +1059,14 @@ body.resolved-dark .menu button.ver-pill.has-update:hover {
   flex: 0 0 auto;
   border: 1px solid rgba(15, 23, 42, 0.22);
 }
+.menu .cp-edit {
+  padding: 0 3px;
+  font-size: 10.5px;
+  width: auto;
+  color: var(--pm-text-muted);
+  border-radius: 4px;
+}
+.menu .cp-edit:hover { color: var(--pm-accent-fg); background: var(--pm-accent-bg); }
 .menu .cp-del {
   padding: 0 3px;
   font-size: 11px;
@@ -1067,6 +1075,99 @@ body.resolved-dark .menu button.ver-pill.has-update:hover {
   border-radius: 4px;
 }
 .menu .cp-del:hover { color: #ef4444; background: rgba(239, 68, 68, 0.14); }
+
+.ws-quick-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-top: 0.5px solid var(--pm-divider);
+}
+.menu .ws-qbtn {
+  justify-content: center;
+  padding: 4.5px 6px;
+  font-size: 10.5px;
+  font-weight: 620;
+  border-radius: 7px;
+  color: var(--pm-text-2);
+  background: var(--pm-surface);
+  border: 0.5px solid var(--pm-surface-border);
+}
+.menu .ws-qbtn:hover {
+  background: var(--pm-surface-hover);
+  color: var(--pm-text);
+}
+.menu .ws-qbtn.is-import {
+  color: var(--pm-accent-fg);
+  background: var(--pm-accent-bg);
+  border-color: var(--pm-accent-border);
+}
+.menu .ws-qbtn.is-import:hover,
+.menu .ws-qbtn.is-import[aria-expanded="true"] {
+  background: var(--pm-accent-hover);
+}
+.ws-import-panel {
+  padding: 6px;
+  border-top: 0.5px solid var(--pm-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ws-import-panel[hidden] { display: none; }
+.ws-imp-hint {
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--pm-text-muted);
+}
+.ws-imp-hint.is-err {
+  color: #f43f5e;
+  font-weight: 600;
+}
+.ws-imp-text {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  border-radius: 7px;
+  padding: 5px 7px;
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--pm-text);
+  background: var(--pm-surface);
+  border: 0.5px solid var(--pm-surface-border);
+  outline: none;
+}
+.ws-imp-text:focus {
+  border-color: var(--pm-accent-border);
+  box-shadow: 0 0 0 2px var(--pm-accent-bg);
+}
+.ws-imp-actions {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 0.9fr;
+  gap: 4px;
+}
+.menu .ws-imp-btn {
+  justify-content: center;
+  padding: 4.5px 4px;
+  font-size: 10px;
+  font-weight: 620;
+  border-radius: 6.5px;
+  color: var(--pm-text-2);
+  background: var(--pm-surface);
+  border: 0.5px solid var(--pm-surface-border);
+}
+.menu .ws-imp-btn:hover {
+  background: var(--pm-surface-hover);
+  color: var(--pm-text);
+}
+.menu .ws-imp-btn.pri {
+  background: var(--pm-accent-bg);
+  border-color: var(--pm-accent-border);
+  color: var(--pm-accent-fg);
+}
+.menu .ws-imp-btn.pri:hover {
+  background: var(--pm-accent-hover);
+}
 
 /* 列表行矢量图标、高光胶囊与双列桌面卡片瓷砖 */
 .m-ico {

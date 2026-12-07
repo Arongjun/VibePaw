@@ -151,6 +151,14 @@ export function applySkinPickerDOM({
           lbl.textContent = cp.name;
           btn.append(dot, lbl);
 
+          const edit = document.createElement("button");
+          edit.type = "button";
+          edit.className = "cp-edit";
+          edit.dataset.act = "custom-pet-edit";
+          edit.dataset.petId = cp.id;
+          edit.title = "在 3D 创意工坊中继续编辑或分享";
+          edit.textContent = "✎";
+
           const del = document.createElement("button");
           del.type = "button";
           del.className = "cp-del";
@@ -158,7 +166,7 @@ export function applySkinPickerDOM({
           del.dataset.petId = cp.id;
           del.title = "移除该角色";
           del.textContent = "×";
-          wrap.append(btn, del);
+          wrap.append(btn, edit, del);
           return wrap;
         }),
       );

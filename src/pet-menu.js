@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import { applySkinPickerDOM } from "./skin-picker.js";
+import { decodePetInput } from "./pet/pet-blueprint.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -13,13 +14,37 @@ const scaleValue = document.getElementById("scale-value");
 const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
 const aiListEl = document.getElementById("ai-menu-list");
+const importPanelEl = document.getElementById("workshop-import-panel");
+const importToggleBtn = document.getElementById("ws-import-toggle");
+const importHintEl = document.getElementById("ws-imp-hint");
+const importTextEl = document.getElementById("ws-imp-text");
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+const DEFAULT_IMPORT_HINT = "粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：";
 let osThemeHint = null;
 let moreOpen = false;
 let skinsOpen = false;
+let importOpen = false;
 let lastState = null;
+
+function setImportHint(msg, isErr = false) {
+  if (!importHintEl) return;
+  importHintEl.textContent = msg || DEFAULT_IMPORT_HINT;
+  importHintEl.classList.toggle("is-err", !!isErr);
+}
+
+function setImportPanelOpen(open, { focus = false, hint = null, isErr = false } = {}) {
+  importOpen = !!open;
+  if (importPanelEl) importPanelEl.hidden = !importOpen;
+  if (importToggleBtn) importToggleBtn.setAttribute("aria-expanded", String(importOpen));
+  if (hint !== null) setImportHint(hint, isErr);
+  else if (!importOpen) setImportHint(DEFAULT_IMPORT_HINT, false);
+  syncMenuHeight();
+  if (importOpen && focus && importTextEl) {
+    requestAnimationFrame(() => importTextEl.focus());
+  }
+}
 
 function applyMenuTheme() {
   const resolved =
@@ -135,6 +160,20 @@ function applyState(st) {
   if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
   if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
 
+  if (typeof st.menuImportOpen === "boolean") {
+    importOpen = st.menuImportOpen;
+    if (importPanelEl) importPanelEl.hidden = !importOpen;
+    if (importToggleBtn) importToggleBtn.setAttribute("aria-expanded", String(importOpen));
+    if (st.menuImportHint) {
+      setImportHint(st.menuImportHint, !!st.menuImportHintErr);
+    } else if (!importOpen) {
+      setImportHint(DEFAULT_IMPORT_HINT, false);
+    }
+    if (importOpen && importTextEl) {
+      requestAnimationFrame(() => importTextEl.focus());
+    }
+  }
+
   const aiCountEl = document.getElementById("ai-menu-count");
   if (aiCountEl) {
     const total = st.aiCount || 0;
@@ -208,9 +247,40 @@ function applyState(st) {
   syncMenuHeight();
 }
 
-const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "toggle-skins", "perm", "custom-pet-del"]);
+const KEEP_OPEN_ACTS = new Set([
+  "size-down",
+  "size-up",
+  "size-reset",
+  "toggle-more",
+  "toggle-skins",
+  "toggle-import",
+  "import-submit",
+  "import-clip",
+  "perm",
+  "custom-pet-del",
+]);
 
-menuEl.addEventListener("click", (e) => {
+function submitImportText(rawText) {
+  const txt = String(rawText || "").trim();
+  if (!txt) {
+    setImportHint("请先粘贴工坊链接、分享文案或 JSON，或点右侧「读剪贴板 / 选文件」", true);
+    importTextEl?.focus();
+    return false;
+  }
+  const decoded = decodePetInput(txt);
+  if (!decoded) {
+    setImportHint("未识别到有效的 VibePaw 角色链接 (#pet=vp1...) 或 JSON，请重新复制", true);
+    importTextEl?.focus();
+    return false;
+  }
+  if (importTextEl) importTextEl.value = "";
+  setImportPanelOpen(false);
+  invoke("dispatch_pet_menu_action", { payload: { act: "workshop-import-text", text: txt } }).catch(() => {});
+  if (T) invoke("close_pet_menu").catch(() => {});
+  return true;
+}
+
+menuEl.addEventListener("click", async (e) => {
   const t = e.target.closest("[data-act]");
   if (!t) return;
   const act = t.dataset.act;
@@ -229,6 +299,29 @@ menuEl.addEventListener("click", (e) => {
     invoke("dispatch_pet_menu_action", { payload: { act: "toggle-more", open: moreOpen } }).catch(() => {});
     return;
   }
+  if (act === "toggle-import") {
+    setImportPanelOpen(!importOpen, { focus: !importOpen });
+    invoke("dispatch_pet_menu_action", { payload: { act: "toggle-import", open: importOpen } }).catch(() => {});
+    return;
+  }
+  if (act === "import-submit") {
+    submitImportText(importTextEl?.value || "");
+    return;
+  }
+  if (act === "import-clip") {
+    let raw = "";
+    if (T) raw = (await invoke("read_clipboard_text").catch(() => "")) || "";
+    if (!raw && navigator.clipboard?.readText) {
+      raw = (await navigator.clipboard.readText().catch(() => "")) || "";
+    }
+    if (!raw.trim()) {
+      setImportHint("剪贴板为空，请先去工坊点「复制链接」再回来点我哦", true);
+      return;
+    }
+    if (importTextEl) importTextEl.value = raw.trim();
+    submitImportText(raw);
+    return;
+  }
 
   const payload = { act };
   if (t.dataset.skin) payload.skin = t.dataset.skin;
@@ -237,6 +330,29 @@ menuEl.addEventListener("click", (e) => {
   invoke("dispatch_pet_menu_action", { payload }).catch(() => {});
   if (!KEEP_OPEN_ACTS.has(act) && T) {
     invoke("close_pet_menu").catch(() => {});
+  }
+});
+
+if (importTextEl) {
+  importTextEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitImportText(importTextEl.value);
+    }
+  });
+}
+
+window.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();
+});
+window.addEventListener("drop", async (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (!file || !/\.(json|vibepaw)$/i.test(file.name)) return;
+  e.preventDefault();
+  const txt = await file.text().catch(() => "");
+  if (txt) {
+    invoke("dispatch_pet_menu_action", { payload: { act: "workshop-import-text", text: txt, fileName: file.name } }).catch(() => {});
+    if (T) invoke("close_pet_menu").catch(() => {});
   }
 });
 

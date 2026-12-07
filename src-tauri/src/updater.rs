@@ -681,13 +681,23 @@ pub async fn install_update(
 }
 
 fn is_allowed_external_url(url: &str) -> bool {
-    matches!(
+    if matches!(
         url,
         "https://github.com/Arongjun/VibePaw"
             | "https://github.com/Arongjun/VibePaw/releases"
             | "https://github.com/Arongjun/KeyPet"
             | "https://arongjun.github.io/VibePaw/workshop.html"
-    )
+    ) {
+        return true;
+    }
+    if let Some(code) = url.strip_prefix("https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.") {
+        return !code.is_empty()
+            && code.len() <= 8192
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    }
+    false
 }
 
 #[tauri::command]
@@ -769,6 +779,15 @@ mod tests {
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw"));
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw/releases"));
         assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/workshop.html"));
+        assert!(is_allowed_external_url(
+            "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1."
+        ));
+        assert!(!is_allowed_external_url(
+            "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.abc?evil=1"
+        ));
         assert!(!is_allowed_external_url("https://example.com/phishing"));
         assert!(!is_allowed_external_url(
             "https://github.com/Arongjun/VibePaw-extra"

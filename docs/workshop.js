@@ -4,10 +4,10 @@
 import { createCustomLive } from "./pet/live3d-custom.js";
 import { THEME_PRESETS } from "./pet/theme-kit.js";
 import {
-  DEFAULT_BLUEPRINT,
   PET_PRESETS,
-  WORKSHOP_PUBLIC_URL,
-  REPO_PUBLIC_URL,
+  QUICK_PALETTES,
+  BLOCK_STAMPS,
+  MAX_BLOCKS,
   normalizePetBlueprint,
   serializePetBlueprint,
   buildWorkshopShareUrl,
@@ -19,11 +19,18 @@ import {
   MOUTH_STYLES,
   TAIL_STYLES,
   WORKSHOP_ACCESSORIES,
-  BLOCK_SHAPES,
+  FACEWEAR_STYLES,
+  OUTFIT_STYLES,
+  PATTERN_STYLES,
+  FINISH_STYLES,
 } from "./pet/pet-blueprint.js";
 import { createSfxEngine } from "./sfx.js";
 
+const DRAFT_STORAGE_KEY = "vibepaw.workshop.draft.v2";
+
+const stagePane = document.getElementById("stage-pane");
 const stageWrap = document.getElementById("stage-wrap");
+const stageTip = document.getElementById("stage-tip");
 const canvas3d = document.getElementById("stage3d");
 const canvas2d = document.getElementById("stage2d");
 const ctx2d = canvas2d.getContext("2d", { alpha: true });
@@ -32,90 +39,187 @@ const sbTitle = document.getElementById("sb-title");
 const tagName = document.getElementById("tag-pet-name");
 const tagAuthor = document.getElementById("tag-pet-author");
 const wsToast = document.getElementById("ws-toast");
+const btnUndo = document.getElementById("btn-undo");
+const btnRedo = document.getElementById("btn-redo");
 const sfx = createSfxEngine();
 
-const SHAPE_NAMES = { sphere: "球体", box: "方块", capsule: "胶囊", cone: "圆锥", torus: "圆环", star: "星芒" };
-const ARCH_LABELS = { chubby: "圆润团子", cat: "经典猫型", tall: "修长软萌", cube: "方块机甲" };
+const isTouchDevice = window.matchMedia?.("(pointer: coarse)")?.matches || "ontouchstart" in window;
+
+const SHAPE_NAMES = {
+  zh: { sphere: "球体", box: "方块", capsule: "胶囊", cone: "圆锥", torus: "圆环", star: "星芒", heart: "爱心", cylinder: "圆柱" },
+  en: { sphere: "Sphere", box: "Box", capsule: "Capsule", cone: "Cone", torus: "Torus", star: "Star", heart: "Heart", cylinder: "Cylinder" },
+};
+const ARCH_LABELS = {
+  zh: { chubby: "圆润团子", cat: "经典猫型", tall: "修长软萌", cube: "方块机甲", pear: "梨形萌团", plush: "大头玩偶" },
+  en: { chubby: "Chubby", cat: "Classic Cat", tall: "Tall", cube: "Cube Mecha", pear: "Pear Chubby", plush: "Plush Doll" },
+};
+
+const BLOCK_SNAPS = {
+  top: { attach: "head", x: 0, y: 0.72, z: 0.04 },
+  forehead: { attach: "head", x: 0, y: 0.34, z: 0.62 },
+  cheekL: { attach: "head", x: -0.48, y: -0.10, z: 0.60 },
+  chest: { attach: "body", x: 0, y: 0.14, z: 0.72 },
+  back: { attach: "body", x: 0, y: 0.16, z: -0.76 },
+};
 
 const WS_I18N = {
   zh: {
     wsNavBadge: "🎨 3D 角色创意工坊",
     navPlayground: "在线试玩广场",
-    navDownload: "免费下载桌面版",
+    navDownload: "下载桌面版",
     sbPill: "好友作品直达",
-    sbSub: "直接在左侧敲键盘即可互动；点击右侧复制链接，粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
+    sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
     sbCopyImport: "🔗 复制桌面导入链接",
     sbGetApp: "⬇ 获取 VibePaw",
-    orbLabel: "视角旋转",
+    orbLabel: "视角",
     viewFront: "正面",
     viewSide: "侧面",
     viewBack: "背面",
-    toggleBg: "切换亮/暗背景",
-    stageTip: "💡 直接敲击键盘打字 / 晃鼠标对视 / 点脑袋摸头互动",
+    stageTip: "💡 拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头互动",
+    stageTipTouch: "👆 左右滑旋转 360° · 点击摸头互动",
     actType: "⌨️ 模拟打字",
     actPet: "💗 摸头",
-    actShield: "🙈 输密码捂眼",
-    actCheer: "🎉 AI 庆祝",
-    actRandom: "🎲 随机灵感",
-    shareTitle: "🚀 一键分享 & 放进 VibePaw 桌面软件",
-    shareSub: "普通用户无需懂代码：复制链接到微信/QQ，或直接把 .vibepaw-pet.json 拖进桌面宠物",
-    btnCopyPromo: "🚀 复制推广文案+链接",
-    btnCopyUrl: "🔗 仅复制链接",
+    actShield: "🙈 捂眼盾",
+    actCheer: "🎉 庆祝",
+    actRandom: "🎲 灵感盲盒",
+    shareTitle: "🚀 导入到 VibePaw 桌面键盘宠 & 晒图分享",
+    shareSub: "零门槛：复制链接在桌宠控制中心点「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠",
+    btnGuide: "❓ 导入步骤",
+    btnCopyUrl: "🔗 复制桌宠导入链接",
+    btnCopyPromo: "🚀 复制微信/QQ安利文案",
     btnPoster: "🖼️ 生成炫耀海报",
-    btnExport: "⬇ 导出 .vibepaw-pet.json",
+    btnExport: "⬇ 导出文件",
     btnImport: "📂 导入/二创",
-    tabPresets: "灵感预设",
-    tabBody: "体型部件",
-    tabColors: "配色键鼠",
-    tabBlocks: "3D 积木",
-    presetNote: "点选任意官方灵感模板作为起点，再自由调整五官、配色与 3D 积木拼装：",
+    mbCopy: "🔗 复制导入链接",
+    mbPoster: "🖼️ 海报",
+    mbExport: "⬇ 导出",
+    mbGuide: "❓ 教程",
+    tabPresets: "✨ 灵感模板",
+    tabBody: "🐾 外形五官",
+    tabStyle: "🎀 穿搭装饰",
+    tabColors: "🎨 配色键鼠",
+    tabBlocks: "🧩 积木拼装",
+    presetNote: "无需任何 3D 或 AI 基础：先挑一只喜欢的官方盲盒模板作为起点，再自由换耳朵、帽子、眼镜和配色！",
+    catAll: "✨ 全部 (16)",
+    catAnimals: "🐾 萌宠动物",
+    catCute: "🎀 软萌治愈",
+    catFantasy: "🔮 奇幻童话",
+    catCyber: "🤖 赛博酷玩",
     fName: "角色名称",
     fAuthor: "创作者署名",
-    fArch: "基础体型",
+    fArch: "基础体型 (6)",
     archChubby: "🍙 圆润团子",
+    archPlush: "🧸 大头玩偶",
+    archPear: "🍐 梨形萌团",
     archCat: "🐱 经典猫咪",
     archTall: "🐰 修长软萌",
     archCube: "🤖 方块机甲",
     sHead: "头部大小",
     sBody: "身体大小",
     sChubby: "圆润度",
-    fEars: "耳朵 / 头角",
+    fEars: "耳朵 / 头角 (14)",
     earCat: "🐱 猫耳",
     earBunny: "🐰 竖兔耳",
-    earLop: "🐶 垂耳",
+    earLop: "🐰 垂耳",
+    earPuppy: "🐶 软狗耳",
     earBear: "🐻 熊耳",
+    earPanda: "🐼 熊猫耳",
     earFox: "🦊 狐耳",
+    earMouse: "🐭 大圆耳",
+    earCapy: "🍊 水豚耳",
     earHorns: "😈 恶魔角",
+    earDragon: "🐉 小龙角",
     earAntenna: "📡 呆毛天线",
+    earSprout: "🌱 小嫩芽",
     noneLabel: "无",
     sEarSize: "耳角大小",
     sEarSpread: "耳角间距",
-    fFace: "眼睛与表情",
+    fEyes: "眼睛神态 (11)",
     eyeRound: "圆豆眼",
-    eyeStar: "✨ 星星眼",
+    eyeSparkle: "✨ 水灵大眼",
+    eyeStar: "⭐ 星星眼",
+    eyeHeart: "💗 爱心眼",
     eyeHappy: "⌒ 笑眼",
+    eyeWink: "😉 俏皮眨眼",
+    eyeCat: "🐱 酷猫瞳",
+    eyeDot: "• 豆豆呆萌",
+    eyeAngry: "😤 奶凶眼",
     eyeVisor: "🕶️ 机甲目镜",
     eyeSleepy: "😴 慵懒眼",
+    fMouth: "嘴巴表情 (10)",
     mCat: ":3 猫嘴",
     mSmile: "◡ 微笑",
     mOpen: "😮 开心张嘴",
+    mFang: "😈 小虎牙",
+    mTongue: "😋 吐舌卖萌",
     mBeak: "🐤 小尖喙",
+    mMustache: "🥸 绅士胡子",
+    mKiss: "😗 嘟嘟嘴",
+    mWavy: "〰️ 波浪嘴",
     mFlat: "😐 一字口",
     fBlush: "元气腮红",
-    fTail: "尾巴 / 背翼",
+    fPattern: "毛色花纹 / 印记 (8)",
+    patNone: "纯色",
+    patPanda: "🐼 熊猫眼圈",
+    patCalico: "🐱 三花斑块",
+    patTabby: "🐯 虎斑额纹",
+    patTuxedo: "🤵 礼服猫",
+    patSpots: "🐄 奶牛斑点",
+    patHeart: "💗 爱心肚皮",
+    patStar: "⭐ 星星肚皮",
+    fTail: "尾巴 / 背部装饰 (12)",
     tailCat: "长猫尾",
     tailFox: "蓬松狐尾",
+    tailShiba: "🐕 柴犬卷尾",
     tailBunny: "圆绒球",
     tailDevil: "恶魔尾",
-    tailWings: "👼 小翅膀",
-    fAcc: "头饰配饰",
-    accHeadphones: "🎧 耳机",
-    accVisor: "🕶️ 护目镜",
-    accHalo: "✨ 光环",
-    accCrown: "👑 皇冠",
-    accBow: "🎀 蝴蝶结",
+    tailDragon: "🐉 小龙尾",
+    tailMermaid: "🧜 小鱼尾",
+    tailWings: "👼 天使翼",
+    tailBat: "🦇 蝙蝠翼",
+    tailBackpack: "🎒 小书包",
+    tailRibbon: "🎀 背后蝴蝶结",
+    fFinish: "手办表面质感 (4)",
+    finVinyl: "✨ 盲盒手办",
+    finMatte: "🧶 绒毛哑光",
+    finGlossy: "🍬 瓷釉光泽",
+    finFlat: "🎨 平面卡通",
+    fAcc: "头饰 / 帽子 (17)",
+    accOrange: "🍊 小橘子",
+    accSprout: "🌱 双叶小草",
+    accFlower: "🌸 小花朵",
+    accBow: "🎀 头顶蝴蝶结",
+    accRibbonSide: "🎀 侧边蝴蝶结",
     accBeret: "🧢 贝雷帽",
-    cCharTitle: "角色身体配色",
+    accCap: "🧢 棒球帽",
+    accWitch: "🧙 巫师帽",
+    accTophat: "🎩 绅士礼帽",
+    accChef: "👨‍🍳 小厨师帽",
+    accSanta: "🎅 圣诞帽",
+    accCrown: "👑 皇冠",
+    accHalo: "✨ 光环",
+    accHeadphones: "🎧 耳机",
+    accCatPhones: "🐱 猫耳耳机",
+    accVisor: "🕶️ 护目镜",
+    fFacewear: "眼镜 / 面部配饰 (8)",
+    fwRound: "👓 圆框学霸",
+    fwSquare: "🤓 极客方框",
+    fwSun: "🕶️ 酷炫墨镜",
+    fwStar: "⭐ 星形眼镜",
+    fwMonocle: "🧐 绅士单片镜",
+    fwBandaid: "🩹 脸颊创可贴",
+    fwMask: "😷 萌系口罩",
+    fOutfit: "颈饰 / 穿搭服装 (9)",
+    ofScarf: "🧣 暖冬围巾",
+    ofBowtie: "🎀 绅士领结",
+    ofBell: "🔔 招财铃铛",
+    ofTie: "👔 打工人领带",
+    ofBib: "🍼 可爱围兜",
+    ofCape: "🦸 魔法披风",
+    ofOveralls: "👖 背带裤",
+    ofHoodie: "🧥 卫衣兜帽",
+    cQuickTitle: "✨ 一键审美配色方案（推荐新手）",
+    cCharTitle: "角色精细调色",
     cPrimary: "主毛色",
     cSecondary: "肚皮/面罩",
     cAccent: "耳内/点缀",
@@ -123,7 +227,9 @@ const WS_I18N = {
     cEye: "眼眸色",
     cCheek: "腮红色",
     cAccCol: "头饰色",
-    cKbPresetTitle: "键鼠桌搭预设",
+    cFwCol: "面饰色",
+    cOutfitCol: "穿搭色",
+    cKbPresetTitle: "键鼠桌搭预设（无线鼠标同步变色）",
     cKbCustomTitle: "键盘自定义调色",
     kBoard: "底壳",
     kDeck: "内框",
@@ -131,15 +237,26 @@ const WS_I18N = {
     kMod: "功能键",
     kAccent: "高亮键",
     kHit: "击键光",
-    blkNote: "像搭乐高一样在头部或身体添加自由 3D 几何积木（最多 16 个），支持一键左右镜像对称！",
+    stampTitle: "⚡ 一键快捷装饰（无需调坐标）",
+    blkCustomTitle: "🧩 自由 3D 积木（最多 24 个）",
+    blkClear: "清空全部",
     addSphere: "+ 球体",
     addBox: "+ 方块",
     addCapsule: "+ 胶囊",
     addCone: "+ 圆锥",
     addTorus: "+ 圆环",
     addStar: "+ 星芒",
-    biMirror: "🪞 对称复制",
+    addHeart: "+ 爱心",
+    addCyl: "+ 圆柱",
+    biMirror: "🪞 对称",
+    biDup: "📋 复制",
     biDel: "删除",
+    biSnap: "快捷定位",
+    snapTop: "头顶",
+    snapFore: "额头",
+    snapCheek: "脸颊",
+    snapChest: "胸前",
+    snapBack: "背后",
     biAttach: "挂载部位",
     optHead: "跟随头部",
     optBody: "跟随身体",
@@ -150,6 +267,8 @@ const WS_I18N = {
     biSX: "缩放 X",
     biSY: "缩放 Y",
     biSZ: "缩放 Z",
+    biRX: "旋转 X",
+    biRY: "旋转 Y",
     biRZ: "旋转 Z",
     pmTitle: "🖼️ 原创 3D 角色炫耀海报",
     pmTip: "海报附带作品名、VibePaw 开源下载地址与工坊网址，发群里即可吸引好友试玩！",
@@ -159,93 +278,183 @@ const WS_I18N = {
     imNote: "粘贴好友发来的整段微信/QQ分享文案、#pet=vp1... 链接、vp1... 短码，或直接选择 .vibepaw-pet.json 文件：",
     imPick: "📁 选择 .vibepaw-pet.json 文件",
     imApply: "立即加载角色",
+    gmTitle: "🐾 3 步把你捏的 3D 角色养进桌面键盘宠",
+    gs1Title: "复制导入链接（最简单 · 推荐）",
+    gs1Desc: "点击下方「复制桌宠导入链接」；如果你正在用手机捏宠，可以发到微信/QQ 文件传输助手再在电脑上复制。",
+    gs2Title: "打开 VibePaw 桌面端控制中心",
+    gs2Desc: "右键桌面宠物（Windows 也可左键点右下角托盘图标），点击顶部蓝色按钮「📥 导入自创宠」。",
+    gs3Title: "一键粘贴或拖入文件立即变身",
+    gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
+    gmCopyNow: "🔗 立刻复制当前角色导入链接",
+    gmDownload: "⬇ 下载桌面端 (Mac/Win)",
   },
   en: {
     wsNavBadge: "🎨 3D Character Workshop",
     navPlayground: "Live Playground",
     navDownload: "Download App",
     sbPill: "Shared Pet Ready",
-    sbSub: "Type right on the stage to interact; copy the import URL and paste it into open-source desktop VibePaw!",
+    sbSub: "Drag to spin 360° or type on the stage; copy the import URL and paste it into open-source desktop VibePaw!",
     sbCopyImport: "🔗 Copy Desktop Import URL",
     sbGetApp: "⬇ Get VibePaw App",
     orbLabel: "Orbit",
     viewFront: "Front",
     viewSide: "Side",
     viewBack: "Back",
-    toggleBg: "Toggle Backdrop",
-    stageTip: "💡 Type keys · Move cursor · Click head to pet",
-    actType: "⌨️ Demo Typing",
-    actPet: "💗 Pet Head",
-    actShield: "🙈 Privacy Shield",
-    actCheer: "🎉 AI Cheer",
-    actRandom: "🎲 Randomize",
-    shareTitle: "🚀 Share & Import Into Desktop VibePaw",
-    shareSub: "No coding required: share URL to chat or drag .vibepaw-pet.json onto your desktop pet",
-    btnCopyPromo: "🚀 Copy Share Copy + URL",
-    btnCopyUrl: "🔗 Copy URL Only",
-    btnPoster: "🖼️ Generate Poster PNG",
-    btnExport: "⬇ Export .vibepaw-pet.json",
+    stageTip: "💡 Drag to spin 360° · Type keys · Click head to pet",
+    stageTipTouch: "👆 Swipe to spin 360° · Tap pet to interact",
+    actType: "⌨️ Type",
+    actPet: "💗 Pet",
+    actShield: "🙈 Shield",
+    actCheer: "🎉 Cheer",
+    actRandom: "🎲 Lucky Mix",
+    shareTitle: "🚀 Send to Desktop VibePaw & Share",
+    shareSub: "Zero coding: copy URL → Desktop Control Center → Import Pet, or drag .vibepaw-pet.json onto your pet",
+    btnGuide: "❓ How to Import",
+    btnCopyUrl: "🔗 Copy Desktop Import URL",
+    btnCopyPromo: "🚀 Copy Share Message",
+    btnPoster: "🖼️ Showcase Poster",
+    btnExport: "⬇ Export File",
     btnImport: "📂 Import / Remix",
-    tabPresets: "Presets",
-    tabBody: "Body & Parts",
-    tabColors: "Palette",
-    tabBlocks: "3D Blocks",
-    presetNote: "Pick any curated template as a starting point, then customize parts, palette & 3D blocks:",
+    mbCopy: "🔗 Copy Import URL",
+    mbPoster: "🖼️ Poster",
+    mbExport: "⬇ Export",
+    mbGuide: "❓ Guide",
+    tabPresets: "✨ Presets",
+    tabBody: "🐾 Body",
+    tabStyle: "🎀 Style",
+    tabColors: "🎨 Palette",
+    tabBlocks: "🧩 3D Blocks",
+    presetNote: "Zero 3D or AI skills needed: start from any curated figurine preset, then swap ears, hats, glasses & outfits!",
+    catAll: "✨ All (16)",
+    catAnimals: "🐾 Animals",
+    catCute: "🎀 Cute",
+    catFantasy: "🔮 Fantasy",
+    catCyber: "🤖 Cyber",
     fName: "Pet Name",
     fAuthor: "Creator",
-    fArch: "Archetype",
+    fArch: "Archetype (6)",
     archChubby: "🍙 Chubby",
+    archPlush: "🧸 Plush Doll",
+    archPear: "🍐 Pear Cute",
     archCat: "🐱 Classic Cat",
     archTall: "🐰 Tall Bunny",
     archCube: "🤖 Cube Mecha",
     sHead: "Head Scale",
     sBody: "Body Scale",
     sChubby: "Chubbiness",
-    fEars: "Ears & Horns",
+    fEars: "Ears & Horns (14)",
     earCat: "🐱 Cat",
     earBunny: "🐰 Bunny",
-    earLop: "🐶 Lop",
+    earLop: "🐰 Lop",
+    earPuppy: "🐶 Puppy",
     earBear: "🐻 Bear",
+    earPanda: "🐼 Panda",
     earFox: "🦊 Fox",
+    earMouse: "🐭 Mouse",
+    earCapy: "🍊 Capy",
     earHorns: "😈 Horns",
+    earDragon: "🐉 Dragon",
     earAntenna: "📡 Antenna",
+    earSprout: "🌱 Sprout",
     noneLabel: "None",
     sEarSize: "Ear Size",
     sEarSpread: "Ear Spread",
-    fFace: "Eyes & Mouth",
+    fEyes: "Eyes (11)",
     eyeRound: "Round",
-    eyeStar: "✨ Starry",
+    eyeSparkle: "✨ Sparkle",
+    eyeStar: "⭐ Starry",
+    eyeHeart: "💗 Heart",
     eyeHappy: "⌒ Happy",
+    eyeWink: "😉 Wink",
+    eyeCat: "🐱 Cat Slit",
+    eyeDot: "• Minimal Dot",
+    eyeAngry: "😤 Fierce",
     eyeVisor: "🕶️ Visor",
     eyeSleepy: "😴 Sleepy",
+    fMouth: "Mouth (10)",
     mCat: ":3 Kitty",
     mSmile: "◡ Smile",
     mOpen: "😮 Open",
+    mFang: "😈 Fang",
+    mTongue: "😋 Tongue",
     mBeak: "🐤 Beak",
+    mMustache: "🥸 Mustache",
+    mKiss: "😗 Kiss",
+    mWavy: "〰️ Wavy",
     mFlat: "😐 Flat",
     fBlush: "Rosy Blush",
-    fTail: "Tail & Wings",
+    fPattern: "Fur Markings (8)",
+    patNone: "Solid",
+    patPanda: "🐼 Panda",
+    patCalico: "🐱 Calico",
+    patTabby: "🐯 Tabby",
+    patTuxedo: "🤵 Tuxedo",
+    patSpots: "🐄 Cow Spots",
+    patHeart: "💗 Heart Belly",
+    patStar: "⭐ Star Belly",
+    fTail: "Tail & Back (12)",
     tailCat: "Cat Tail",
     tailFox: "Fluffy Fox",
+    tailShiba: "🐕 Shiba Curl",
     tailBunny: "Puff Ball",
     tailDevil: "Devil Tail",
-    tailWings: "👼 Mini Wings",
-    fAcc: "Headwear",
-    accHeadphones: "🎧 Headphones",
-    accVisor: "🕶️ Visor",
-    accHalo: "✨ Halo",
-    accCrown: "👑 Crown",
-    accBow: "🎀 Ribbon Bow",
+    tailDragon: "🐉 Dragon",
+    tailMermaid: "🧜 Mermaid",
+    tailWings: "👼 Angel Wings",
+    tailBat: "🦇 Bat Wings",
+    tailBackpack: "🎒 Backpack",
+    tailRibbon: "🎀 Back Bow",
+    fFinish: "Surface Finish (4)",
+    finVinyl: "✨ Blind-Box Vinyl",
+    finMatte: "🧶 Plush Matte",
+    finGlossy: "🍬 Candy Gloss",
+    finFlat: "🎨 Cel Flat",
+    fAcc: "Headwear (17)",
+    accOrange: "🍊 Yuzu Orange",
+    accSprout: "🌱 Twin Sprout",
+    accFlower: "🌸 Flower",
+    accBow: "🎀 Top Bow",
+    accRibbonSide: "🎀 Side Bow",
     accBeret: "🧢 Beret",
-    cCharTitle: "Character Colors",
+    accCap: "🧢 Cap",
+    accWitch: "🧙 Witch Hat",
+    accTophat: "🎩 Top Hat",
+    accChef: "👨‍🍳 Chef Hat",
+    accSanta: "🎅 Santa Hat",
+    accCrown: "👑 Crown",
+    accHalo: "✨ Halo",
+    accHeadphones: "🎧 Headphones",
+    accCatPhones: "🐱 Cat Phones",
+    accVisor: "🕶️ Visor",
+    fFacewear: "Eyewear & Face (8)",
+    fwRound: "👓 Round Glasses",
+    fwSquare: "🤓 Geek Frames",
+    fwSun: "🕶️ Sunglasses",
+    fwStar: "⭐ Star Shades",
+    fwMonocle: "🧐 Monocle",
+    fwBandaid: "🩹 Band-Aid",
+    fwMask: "😷 Cute Mask",
+    fOutfit: "Neckwear & Outfit (9)",
+    ofScarf: "🧣 Cozy Scarf",
+    ofBowtie: "🎀 Bowtie",
+    ofBell: "🔔 Bell Collar",
+    ofTie: "👔 Office Tie",
+    ofBib: "🍼 Cute Bib",
+    ofCape: "🦸 Magic Cape",
+    ofOveralls: "👖 Overalls",
+    ofHoodie: "🧥 Hoodie",
+    cQuickTitle: "✨ 1-Click Curated Palettes",
+    cCharTitle: "Fine-Tune Colors",
     cPrimary: "Primary",
     cSecondary: "Belly/Mask",
     cAccent: "Accent",
     cOutline: "Outline",
     cEye: "Eyes",
     cCheek: "Blush",
-    cAccCol: "Accessory",
-    cKbPresetTitle: "Desk Theme Presets",
+    cAccCol: "Headwear",
+    cFwCol: "Facewear",
+    cOutfitCol: "Outfit",
+    cKbPresetTitle: "Desk Theme Presets (Syncs Mouse)",
     cKbCustomTitle: "Custom Keyboard Palette",
     kBoard: "Case",
     kDeck: "Plate",
@@ -253,15 +462,26 @@ const WS_I18N = {
     kMod: "Mods",
     kAccent: "Accent",
     kHit: "Glow",
-    blkNote: "Snap up to 16 free-form 3D blocks onto head or body with 1-click X-axis symmetry!",
+    stampTitle: "⚡ 1-Click Cute Stamps (No Coordinates)",
+    blkCustomTitle: "🧩 Free-Form 3D Blocks (Up to 24)",
+    blkClear: "Clear All",
     addSphere: "+ Sphere",
     addBox: "+ Box",
     addCapsule: "+ Capsule",
     addCone: "+ Cone",
     addTorus: "+ Torus",
     addStar: "+ Star",
-    biMirror: "🪞 Mirror X",
+    addHeart: "+ Heart",
+    addCyl: "+ Cylinder",
+    biMirror: "🪞 Mirror",
+    biDup: "📋 Clone",
     biDel: "Delete",
+    biSnap: "Quick Place",
+    snapTop: "Top",
+    snapFore: "Forehead",
+    snapCheek: "Cheek",
+    snapChest: "Chest",
+    snapBack: "Back",
     biAttach: "Attach To",
     optHead: "Head",
     optBody: "Body",
@@ -272,15 +492,26 @@ const WS_I18N = {
     biSX: "Scale X",
     biSY: "Scale Y",
     biSZ: "Scale Z",
+    biRX: "Rot X",
+    biRY: "Rot Y",
     biRZ: "Rot Z",
     pmTitle: "🖼️ 3D Character Showcase Poster",
-    pmTip: "Includes pet title, VibePaw download link & Workshop URL—ready for social chat!",
+    pmTip: "Includes pet title, VibePaw download link & Workshop URL—ready to share!",
     pmCopy: "📋 Copy Poster",
     pmDownload: "⬇ Save Poster PNG",
     imTitle: "📂 Import Character File or Share Text",
     imNote: "Paste full chat share text, #pet=vp1... URL, vp1... code, or pick a .vibepaw-pet.json file:",
     imPick: "📁 Choose .vibepaw-pet.json",
     imApply: "Load Pet",
+    gmTitle: "🐾 3 Steps to Summon Your Pet in Desktop VibePaw",
+    gs1Title: "Copy the Desktop Import URL",
+    gs1Desc: "Click 'Copy Desktop Import URL' below (if sculpting on mobile, send the link to your desktop via chat).",
+    gs2Title: "Open VibePaw Desktop Control Center",
+    gs2Desc: "Right-click your desktop pet (or left-click the tray icon on Windows), then click '📥 导入自创宠'.",
+    gs3Title: "Paste or Drop to Morph Instantly",
+    gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
+    gmCopyNow: "🔗 Copy Current Pet URL Now",
+    gmDownload: "⬇ Download Desktop App",
   },
 };
 
@@ -288,6 +519,36 @@ const logoImg = new Image();
 logoImg.src = "logo.png";
 
 let lang = /^en/i.test(navigator.language) ? "en" : "zh";
+let activeCat = "all";
+let bp = normalizePetBlueprint(PET_PRESETS[0]);
+let activeBlkId = null;
+let toastTimer = 0;
+let curOrbitDeg = 0;
+
+// 撤销 / 重做历史栈
+const MAX_HISTORY = 40;
+let undoStack = [];
+let redoStack = [];
+let lastHistoryPushAt = 0;
+
+function updateHistoryButtons() {
+  if (btnUndo) btnUndo.disabled = undoStack.length === 0;
+  if (btnRedo) btnRedo.disabled = redoStack.length === 0;
+}
+
+function pushUndoSnapshot(prevBp, { coalesce = false } = {}) {
+  const now = performance.now();
+  if (coalesce && undoStack.length > 0 && now - lastHistoryPushAt < 500) {
+    lastHistoryPushAt = now;
+    return;
+  }
+  undoStack.push(structuredClone(prevBp));
+  if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  redoStack = [];
+  lastHistoryPushAt = now;
+  updateHistoryButtons();
+}
+
 function applyWorkshopLang() {
   const dict = WS_I18N[lang];
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
@@ -295,11 +556,16 @@ function applyWorkshopLang() {
     const k = el.dataset.i18n;
     if (dict[k]) el.textContent = dict[k];
   });
+  if (stageTip) {
+    stageTip.textContent = isTouchDevice ? dict.stageTipTouch : dict.stageTip;
+  }
   document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
+  renderPresetGrid();
+  renderQuickPalettes();
+  renderStamps();
+  renderKbPresets();
+  renderBlockList();
 }
-let bp = normalizePetBlueprint(PET_PRESETS[0]);
-let activeBlkId = null;
-let toastTimer = 0;
 
 const S = {
   t: 0,
@@ -323,7 +589,7 @@ function showToast(msg) {
   wsToast.textContent = msg;
   wsToast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { wsToast.hidden = true; }, 2800);
+  toastTimer = setTimeout(() => { wsToast.hidden = true; }, 3000);
 }
 
 async function copyText(txt) {
@@ -331,7 +597,19 @@ async function copyText(txt) {
     await navigator.clipboard.writeText(txt);
     return true;
   } catch {
-    return false;
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -342,7 +620,14 @@ function syncUrlHash() {
   } catch {}
 }
 
-function applyBlueprint(next, { keepSelection = true, updateUrl = true } = {}) {
+function saveDraft() {
+  try {
+    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(bp));
+  } catch {}
+}
+
+function applyBlueprint(next, { keepSelection = true, updateUrl = true, recordHistory = true, coalesce = false } = {}) {
+  if (recordHistory) pushUndoSnapshot(bp, { coalesce });
   bp = normalizePetBlueprint(next);
   live?.setBlueprint?.(bp);
   if (!keepSelection || !bp.blocks.some((b) => b.id === activeBlkId)) {
@@ -352,7 +637,29 @@ function applyBlueprint(next, { keepSelection = true, updateUrl = true } = {}) {
   tagAuthor.textContent = `by ${bp.author}`;
   syncEditorUI();
   if (updateUrl) syncUrlHash();
+  saveDraft();
 }
+
+function undo() {
+  if (!undoStack.length) return;
+  redoStack.push(structuredClone(bp));
+  const prev = undoStack.pop();
+  updateHistoryButtons();
+  applyBlueprint(prev, { recordHistory: false });
+  showToast(lang === "en" ? "Undone" : "已撤销上一步");
+}
+
+function redo() {
+  if (!redoStack.length) return;
+  undoStack.push(structuredClone(bp));
+  const next = redoStack.pop();
+  updateHistoryButtons();
+  applyBlueprint(next, { recordHistory: false });
+  showToast(lang === "en" ? "Redone" : "已重做");
+}
+
+btnUndo?.addEventListener("click", undo);
+btnRedo?.addEventListener("click", redo);
 
 function resize2d() {
   const r = stageWrap.getBoundingClientRect();
@@ -378,20 +685,94 @@ function spawnStars(x, y, n = 6) {
   }
 }
 
-/* ---------------- 左侧预览交互 ---------------- */
+/* ---------------- 左侧 / 顶部 3D 预览交互（支持 360° 拖拽旋转 + 点击摸头） ---------------- */
 const orbitSlider = document.getElementById("orbit-slider");
-function setOrbitDeg(deg) {
-  const d = Math.max(-180, Math.min(180, Number(deg) || 0));
-  orbitSlider.value = String(d);
-  live?.setOrbitAngle?.((d * Math.PI) / 180);
-  document.querySelectorAll(".orb-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.deg) === d));
+function normalizeDeg(deg) {
+  let d = Number(deg) || 0;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return Math.round(d);
 }
-orbitSlider.addEventListener("input", () => setOrbitDeg(orbitSlider.value));
-document.querySelectorAll(".orb-btn").forEach((b) => b.addEventListener("click", () => setOrbitDeg(b.dataset.deg)));
+function setOrbitDeg(deg) {
+  curOrbitDeg = normalizeDeg(deg);
+  if (orbitSlider) orbitSlider.value = String(curOrbitDeg);
+  live?.setOrbitAngle?.((curOrbitDeg * Math.PI) / 180);
+  document.querySelectorAll(".orb-btn[data-deg]").forEach((b) => {
+    b.classList.toggle("active", Math.abs(Number(b.dataset.deg) - curOrbitDeg) <= 3);
+  });
+}
+orbitSlider?.addEventListener("input", () => setOrbitDeg(orbitSlider.value));
+document.querySelectorAll(".orb-btn[data-deg]").forEach((b) => {
+  b.addEventListener("click", () => setOrbitDeg(b.dataset.deg));
+});
 
-document.getElementById("stage-bg-btn").addEventListener("click", () => {
-  stageWrap.classList.toggle("light");
-  stageWrap.classList.toggle("dark");
+// 4 套预览背景切换
+const BG_CLASSES = ["dark", "light", "sakura", "cream"];
+document.querySelectorAll(".bg-dot[data-bg]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const bg = btn.dataset.bg;
+    for (const c of BG_CLASSES) stageWrap.classList.toggle(c, c === bg);
+    document.querySelectorAll(".bg-dot[data-bg]").forEach((b) => b.classList.toggle("active", b === btn));
+  });
+});
+
+// 移动端舞台高度切换
+const mobileStageToggle = document.getElementById("mobile-stage-toggle");
+mobileStageToggle?.addEventListener("click", () => {
+  const expanded = stagePane.classList.toggle("is-expanded");
+  mobileStageToggle.setAttribute("aria-expanded", String(expanded));
+  mobileStageToggle.textContent = expanded ? (lang === "en" ? "⤡ Compact" : "⤡ 收起") : (lang === "en" ? "⤢ Zoom" : "⤢ 放大");
+  setTimeout(resize2d, 240);
+});
+
+// 画布直接指针拖拽 360° 旋转（点击 <= 6px 触发摸头互动）
+let dragState = null;
+stageWrap.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("button")) return;
+  dragState = {
+    id: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    startDeg: curOrbitDeg,
+    moved: false,
+  };
+  stageWrap.setPointerCapture?.(e.pointerId);
+});
+stageWrap.addEventListener("pointermove", (e) => {
+  const r = stageWrap.getBoundingClientRect();
+  S.pointer = { x: e.clientX - r.left, y: e.clientY - r.top };
+  S.lastMouse = performance.now();
+  if (!dragState || dragState.id !== e.pointerId) return;
+  const dx = e.clientX - dragState.startX;
+  const dy = e.clientY - dragState.startY;
+  if (!dragState.moved && Math.abs(dx) > 6 && Math.abs(dx) >= Math.abs(dy) * 0.85) {
+    dragState.moved = true;
+    stageWrap.classList.add("is-dragging");
+  }
+  if (dragState.moved) {
+    setOrbitDeg(dragState.startDeg + dx * 0.68);
+  }
+});
+function finishStagePointer(e) {
+  if (!dragState || dragState.id !== e.pointerId) return;
+  const wasDrag = dragState.moved;
+  dragState = null;
+  stageWrap.classList.remove("is-dragging");
+  if (!wasDrag) {
+    const r = stageWrap.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    const y = e.clientY - r.top;
+    S.petUntil = performance.now() + 900;
+    S.petSide = x < r.width / 2 ? -1 : 1;
+    spawnHearts(3);
+    spawnStars(x, y, 5);
+    live?.poke?.("body");
+  }
+}
+stageWrap.addEventListener("pointerup", finishStagePointer);
+stageWrap.addEventListener("pointercancel", () => {
+  dragState = null;
+  stageWrap.classList.remove("is-dragging");
 });
 
 const CODE_MAP = { Space: "space", Enter: "ret", Backspace: "del", Tab: "tab", Escape: "esc", ShiftLeft: "shift", ShiftRight: "shift" };
@@ -403,6 +784,25 @@ function codeToLabel(code) {
 }
 
 window.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+    if (e.key.toLowerCase() === "z" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (e.key.toLowerCase() === "y" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) {
+      e.preventDefault();
+      redo();
+      return;
+    }
+  }
+  if (e.key === "Escape") {
+    posterModal.hidden = true;
+    importModal.hidden = true;
+    guideModal.hidden = true;
+    return;
+  }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   const lbl = codeToLabel(e.code);
   if (!lbl) return;
@@ -413,22 +813,6 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => {
   const lbl = codeToLabel(e.code);
   if (lbl) live?.release?.(lbl);
-});
-
-stageWrap.addEventListener("mousemove", (e) => {
-  const r = stageWrap.getBoundingClientRect();
-  S.pointer = { x: e.clientX - r.left, y: e.clientY - r.top };
-  S.lastMouse = performance.now();
-});
-stageWrap.addEventListener("mousedown", (e) => {
-  const r = stageWrap.getBoundingClientRect();
-  const x = e.clientX - r.left;
-  const y = e.clientY - r.top;
-  S.petUntil = performance.now() + 900;
-  S.petSide = x < r.width / 2 ? -1 : 1;
-  spawnHearts(3);
-  spawnStars(x, y, 5);
-  live?.poke?.("body");
 });
 
 document.getElementById("act-type").addEventListener("click", async () => {
@@ -454,37 +838,53 @@ document.getElementById("act-cheer").addEventListener("click", () => {
   spawnHearts(5);
   spawnStars(stageWrap.clientWidth * 0.5, stageWrap.clientHeight * 0.32, 8);
 });
+
+// 审美协调版「灵感盲盒」：每次随机都基于高颜值协调配色，确保零基础用户随手一抽就好看！
 document.getElementById("act-random").addEventListener("click", () => {
   const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-  const hues = ["#f7c873", "#ffd9e8", "#95c48d", "#bae6fd", "#ddd6fe", "#fde047", "#fda4af", "#334155"];
-  const pri = pick(hues);
-  const accs = ["#ef4444", "#38bdf8", "#f97316", "#ec4899", "#22c55e", "#eab308"];
+  const pal = pick(QUICK_PALETTES);
+  const cuteNamesZh = ["奶泡团子", "星光布丁", "橘子小宝", "软糖星灵", "抹茶糯米", "云朵脆脆", "元气小汪", "极光喵星"];
+  const cuteNamesEn = ["Mochi Puff", "Starry Pudding", "Yuzu Pal", "Matcha Bean", "Cloud Pop", "Honey Cub", "Aurora Kitty"];
+  const niceEyes = EYE_STYLES.filter((x) => x !== "visor");
+  const arch = pick(ARCHETYPES);
+  const useFace = Math.random() < 0.45 ? pick(FACEWEAR_STYLES.filter((x) => x !== "none")) : "none";
+  const useOutfit = Math.random() < 0.72 ? pick(OUTFIT_STYLES.filter((x) => x !== "none")) : "none";
+  const usePattern = Math.random() < 0.42 ? pick(PATTERN_STYLES.filter((x) => x !== "none")) : "none";
+
   applyBlueprint({
     ...bp,
     id: `rand-${Date.now().toString(36)}`,
-    name: `灵感${pick(["团子", "星灵", "奶泡", "酷猫", "布丁", "云朵"])}`,
+    name: lang === "en" ? pick(cuteNamesEn) : pick(cuteNamesZh),
     body: {
-      archetype: pick(ARCHETYPES),
-      headScale: +(0.9 + Math.random() * 0.25).toFixed(2),
-      bodyScale: +(0.88 + Math.random() * 0.24).toFixed(2),
-      chubbiness: +(0.92 + Math.random() * 0.28).toFixed(2),
+      archetype: arch,
+      headScale: +(0.96 + Math.random() * 0.16).toFixed(2),
+      bodyScale: +(0.92 + Math.random() * 0.14).toFixed(2),
+      chubbiness: +(0.98 + Math.random() * 0.20).toFixed(2),
     },
-    colors: {
-      ...bp.colors,
-      primary: pri,
-      accent: pick(accs),
-    },
+    colors: { ...pal.colors },
     parts: {
       ...bp.parts,
       ears: pick(EAR_STYLES),
-      eyes: pick(EYE_STYLES),
+      earSize: +(0.92 + Math.random() * 0.22).toFixed(2),
+      earSpread: +(0.94 + Math.random() * 0.14).toFixed(2),
+      eyes: arch === "cube" && Math.random() < 0.5 ? "visor" : pick(niceEyes),
       mouth: pick(MOUTH_STYLES),
+      blush: true,
       tail: pick(TAIL_STYLES),
       accessory: pick(WORKSHOP_ACCESSORIES),
-      accessoryColor: pick(accs),
+      accessoryColor: pal.accessoryColor,
+      facewear: useFace,
+      facewearColor: pal.facewearColor,
+      outfit: useOutfit,
+      outfitColor: pal.outfitColor,
+      pattern: usePattern,
+      finish: pick(["vinyl", "vinyl", "matte", "glossy"]),
     },
+    blocks: [],
+    keyboard: pal.keyboard ? { ...pal.keyboard } : null,
   });
-  showToast("已为你生成随机灵感造型！");
+  spawnStars(stageWrap.clientWidth * 0.5, stageWrap.clientHeight * 0.35, 8);
+  showToast(lang === "en" ? `Rolled "${bp.name}"! Click Undo anytime.` : `🎲 抽中灵感盲盒「${bp.name}」！不满意可点左上角撤销`);
 });
 
 /* ---------------- 右侧编辑器双向绑定 ---------------- */
@@ -496,16 +896,90 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   });
 });
 
+document.getElementById("preset-cats")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-cat]");
+  if (!b) return;
+  activeCat = b.dataset.cat;
+  document.querySelectorAll("#preset-cats [data-cat]").forEach((x) => x.classList.toggle("active", x === b));
+  renderPresetGrid();
+});
+
 function renderPresetGrid() {
   const grid = document.getElementById("preset-grid");
+  const list = activeCat === "all" ? PET_PRESETS : PET_PRESETS.filter((p) => p.category === activeCat);
+  const archMap = ARCH_LABELS[lang] || ARCH_LABELS.zh;
   grid.replaceChildren(
-    ...PET_PRESETS.map((p) => {
+    ...list.map((p) => {
       const card = document.createElement("button");
       card.type = "button";
       card.className = `preset-card${bp.id === p.id ? " active" : ""}`;
-      card.innerHTML = `<div class="pc-top"><strong>${p.name}</strong><span class="pc-swatches"><i style="background:${p.colors.primary}"></i><i style="background:${p.colors.accent}"></i></span></div><small>${ARCH_LABELS[p.body.archetype] || p.body.archetype} · ${p.blocks?.length || 0} 积木</small>`;
-      card.addEventListener("click", () => applyBlueprint(structuredClone(p)));
+      const title = lang === "en" ? (p.nameEn || p.name) : p.name;
+      const tags = [archMap[p.body.archetype] || p.body.archetype];
+      if (p.parts?.outfit && p.parts.outfit !== "none") tags.push(lang === "en" ? "Outfit" : "含穿搭");
+      if (p.parts?.facewear && p.parts.facewear !== "none") tags.push(lang === "en" ? "Eyewear" : "含面饰");
+      card.innerHTML = `<div class="pc-top"><strong>${title}</strong><span class="pc-swatches"><i style="background:${p.colors.primary}"></i><i style="background:${p.colors.accent}"></i><i style="background:${p.parts?.outfitColor || p.parts?.accessoryColor || p.colors.secondary}"></i></span></div><small>${tags.join(" · ")}</small>`;
+      card.addEventListener("click", () => {
+        const clone = structuredClone(p);
+        if (lang === "en" && clone.nameEn) clone.name = clone.nameEn;
+        applyBlueprint(clone);
+      });
       return card;
+    }),
+  );
+}
+
+function renderQuickPalettes() {
+  const wrap = document.getElementById("quick-palettes");
+  if (!wrap) return;
+  wrap.replaceChildren(
+    ...QUICK_PALETTES.map((pal) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "palette-card";
+      const label = lang === "en" ? pal.nameEn : pal.name;
+      b.innerHTML = `<span>${label}</span><span class="pal-dots"><i style="background:${pal.colors.primary}"></i><i style="background:${pal.colors.accent}"></i><i style="background:${pal.outfitColor}"></i></span>`;
+      b.addEventListener("click", () => {
+        applyBlueprint({
+          ...bp,
+          colors: { ...pal.colors },
+          parts: {
+            ...bp.parts,
+            accessoryColor: pal.accessoryColor,
+            outfitColor: pal.outfitColor,
+            facewearColor: pal.facewearColor,
+          },
+          keyboard: pal.keyboard ? { ...pal.keyboard } : bp.keyboard,
+        });
+        showToast(lang === "en" ? `Applied "${label}" palette!` : `已一键套用「${label}」配色与键鼠！`);
+      });
+      return b;
+    }),
+  );
+}
+
+function renderStamps() {
+  const wrap = document.getElementById("stamp-grid");
+  if (!wrap) return;
+  wrap.replaceChildren(
+    ...BLOCK_STAMPS.map((st) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.textContent = `${st.icon} ${lang === "en" ? st.nameEn : st.name}`;
+      b.addEventListener("click", () => {
+        if (bp.blocks.length + st.blocks.length > MAX_BLOCKS) {
+          return showToast(lang === "en" ? `Max ${MAX_BLOCKS} blocks reached` : `最多支持拼装 ${MAX_BLOCKS} 个积木哦`);
+        }
+        const now = Date.now().toString(36);
+        const added = st.blocks.map((item, idx) => ({
+          ...item,
+          id: `st-${now}-${idx}`,
+        }));
+        activeBlkId = added[0]?.id || activeBlkId;
+        applyBlueprint({ ...bp, blocks: [...bp.blocks, ...added] });
+        showToast(lang === "en" ? `Added ${st.nameEn}!` : `已添加「${st.name}」，可继续微调位置或颜色！`);
+      });
+      return b;
     }),
   );
 }
@@ -517,7 +991,7 @@ function renderKbPresets() {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "chip";
-      b.textContent = t.name;
+      b.textContent = lang === "en" ? (t.nameEn || t.name) : t.name;
       b.addEventListener("click", () => {
         applyBlueprint({ ...bp, keyboard: t.keyboard ? { ...t.keyboard } : null });
       });
@@ -529,8 +1003,11 @@ function renderKbPresets() {
 function renderBlockList() {
   const list = document.getElementById("blk-list");
   const insp = document.getElementById("blk-inspector");
+  const clearBtn = document.getElementById("blk-clear-all");
+  const shapes = SHAPE_NAMES[lang] || SHAPE_NAMES.zh;
+  if (clearBtn) clearBtn.hidden = bp.blocks.length === 0;
   if (!bp.blocks.length) {
-    list.innerHTML = `<div class="panel-note">暂无积木，点上方按钮添加 3D 几何部件拼装吧！</div>`;
+    list.innerHTML = `<div class="panel-note">${lang === "en" ? "No blocks yet. Tap a 1-click stamp or add a 3D shape above!" : "暂无积木，点上方一键装饰贴片或添加 3D 几何部件吧！"}</div>`;
     insp.hidden = true;
     return;
   }
@@ -539,7 +1016,8 @@ function renderBlockList() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `blk-item${b.id === activeBlkId ? " active" : ""}`;
-      btn.innerHTML = `<span><i class="blk-dot" style="background:${b.color}"></i>#${i + 1} ${SHAPE_NAMES[b.shape] || b.shape}</span><small>${b.attach === "body" ? "身体" : "头部"}</small>`;
+      const attachLbl = b.attach === "body" ? (lang === "en" ? "Body" : "身体") : (lang === "en" ? "Head" : "头部");
+      btn.innerHTML = `<span><i class="blk-dot" style="background:${b.color}"></i>#${i + 1} ${shapes[b.shape] || b.shape}</span><small>${attachLbl}</small>`;
       btn.addEventListener("click", () => {
         activeBlkId = b.id;
         renderBlockList();
@@ -550,12 +1028,16 @@ function renderBlockList() {
   const cur = bp.blocks.find((b) => b.id === activeBlkId) || bp.blocks[0];
   activeBlkId = cur.id;
   insp.hidden = false;
-  document.getElementById("bi-title").textContent = `编辑 ${SHAPE_NAMES[cur.shape] || cur.shape}`;
+  document.getElementById("bi-title").textContent = `${lang === "en" ? "Edit" : "编辑"} ${shapes[cur.shape] || cur.shape}`;
   document.getElementById("bi-attach").value = cur.attach;
   document.getElementById("bi-color").value = cur.color;
-  for (const [k, outId] of [["x", "bo-x"], ["y", "bo-y"], ["z", "bo-z"], ["sx", "bo-sx"], ["sy", "bo-sy"], ["sz", "bo-sz"], ["rz", "bo-rz"]]) {
-    document.getElementById(`bi-${k}`).value = String(cur[k]);
-    document.getElementById(outId).textContent = Number(cur[k]).toFixed(2);
+  for (const [k, outId] of [
+    ["x", "bo-x"], ["y", "bo-y"], ["z", "bo-z"],
+    ["sx", "bo-sx"], ["sy", "bo-sy"], ["sz", "bo-sz"],
+    ["rx", "bo-rx"], ["ry", "bo-ry"], ["rz", "bo-rz"],
+  ]) {
+    document.getElementById(`bi-${k}`).value = String(cur[k] ?? 0);
+    document.getElementById(outId).textContent = Number(cur[k] ?? 0).toFixed(2);
   }
 }
 
@@ -578,8 +1060,12 @@ function syncEditorUI() {
   document.querySelectorAll("#eye-chips [data-eye]").forEach((b) => b.classList.toggle("active", b.dataset.eye === bp.parts.eyes));
   document.querySelectorAll("#mouth-chips [data-mouth]").forEach((b) => b.classList.toggle("active", b.dataset.mouth === bp.parts.mouth));
   document.getElementById("in-blush").checked = !!bp.parts.blush;
+  document.querySelectorAll("#pattern-chips [data-pattern]").forEach((b) => b.classList.toggle("active", b.dataset.pattern === bp.parts.pattern));
   document.querySelectorAll("#tail-chips [data-tail]").forEach((b) => b.classList.toggle("active", b.dataset.tail === bp.parts.tail));
+  document.querySelectorAll("#finish-chips [data-finish]").forEach((b) => b.classList.toggle("active", b.dataset.finish === bp.parts.finish));
   document.querySelectorAll("#acc-chips [data-acc]").forEach((b) => b.classList.toggle("active", b.dataset.acc === bp.parts.accessory));
+  document.querySelectorAll("#facewear-chips [data-fw]").forEach((b) => b.classList.toggle("active", b.dataset.fw === bp.parts.facewear));
+  document.querySelectorAll("#outfit-chips [data-outfit]").forEach((b) => b.classList.toggle("active", b.dataset.outfit === bp.parts.outfit));
 
   for (const [id, val] of [
     ["c-primary", bp.colors.primary],
@@ -589,8 +1075,14 @@ function syncEditorUI() {
     ["c-eye", bp.colors.eye],
     ["c-cheek", bp.colors.cheek],
     ["c-acc", bp.parts.accessoryColor],
+    ["c-acc-inline", bp.parts.accessoryColor],
+    ["c-fw", bp.parts.facewearColor],
+    ["c-fw-inline", bp.parts.facewearColor],
+    ["c-outfit", bp.parts.outfitColor],
+    ["c-outfit-inline", bp.parts.outfitColor],
   ]) {
-    document.getElementById(id).value = val;
+    const el = document.getElementById(id);
+    if (el) el.value = val;
   }
   const kb = bp.keyboard || {};
   document.getElementById("k-board").value = kb.board || "#233963";
@@ -603,21 +1095,21 @@ function syncEditorUI() {
 }
 
 // 表单事件监听
-document.getElementById("in-name").addEventListener("input", (e) => applyBlueprint({ ...bp, name: e.target.value }));
-document.getElementById("in-author").addEventListener("input", (e) => applyBlueprint({ ...bp, author: e.target.value }));
+document.getElementById("in-name").addEventListener("input", (e) => applyBlueprint({ ...bp, name: e.target.value }, { coalesce: true }));
+document.getElementById("in-author").addEventListener("input", (e) => applyBlueprint({ ...bp, author: e.target.value }, { coalesce: true }));
 document.getElementById("arch-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-arch]");
   if (b) applyBlueprint({ ...bp, body: { ...bp.body, archetype: b.dataset.arch } });
 });
 for (const [id, key] of [["in-head-scale", "headScale"], ["in-body-scale", "bodyScale"], ["in-chubby", "chubbiness"]]) {
-  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, body: { ...bp.body, [key]: Number(e.target.value) } }));
+  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, body: { ...bp.body, [key]: Number(e.target.value) } }, { coalesce: true }));
 }
 document.getElementById("ear-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-ear]");
   if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, ears: b.dataset.ear } });
 });
 for (const [id, key] of [["in-ear-size", "earSize"], ["in-ear-spread", "earSpread"]]) {
-  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, [key]: Number(e.target.value) } }));
+  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, [key]: Number(e.target.value) } }, { coalesce: true }));
 }
 document.getElementById("eye-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-eye]");
@@ -628,22 +1120,47 @@ document.getElementById("mouth-chips").addEventListener("click", (e) => {
   if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, mouth: b.dataset.mouth } });
 });
 document.getElementById("in-blush").addEventListener("change", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, blush: e.target.checked } }));
+document.getElementById("pattern-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-pattern]");
+  if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, pattern: b.dataset.pattern } });
+});
 document.getElementById("tail-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-tail]");
   if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, tail: b.dataset.tail } });
+});
+document.getElementById("finish-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-finish]");
+  if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, finish: b.dataset.finish } });
 });
 document.getElementById("acc-chips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-acc]");
   if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, accessory: b.dataset.acc } });
 });
+document.getElementById("facewear-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-fw]");
+  if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, facewear: b.dataset.fw } });
+});
+document.getElementById("outfit-chips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-outfit]");
+  if (b) applyBlueprint({ ...bp, parts: { ...bp.parts, outfit: b.dataset.outfit } });
+});
+
 for (const [id, key] of [["c-primary", "primary"], ["c-secondary", "secondary"], ["c-accent", "accent"], ["c-outline", "outline"], ["c-eye", "eye"], ["c-cheek", "cheek"]]) {
-  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, colors: { ...bp.colors, [key]: e.target.value } }));
+  document.getElementById(id).addEventListener("input", (e) => applyBlueprint({ ...bp, colors: { ...bp.colors, [key]: e.target.value } }, { coalesce: true }));
 }
-document.getElementById("c-acc").addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, accessoryColor: e.target.value } }));
+for (const id of ["c-acc", "c-acc-inline"]) {
+  document.getElementById(id)?.addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, accessoryColor: e.target.value } }, { coalesce: true }));
+}
+for (const id of ["c-fw", "c-fw-inline"]) {
+  document.getElementById(id)?.addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, facewearColor: e.target.value } }, { coalesce: true }));
+}
+for (const id of ["c-outfit", "c-outfit-inline"]) {
+  document.getElementById(id)?.addEventListener("input", (e) => applyBlueprint({ ...bp, parts: { ...bp.parts, outfitColor: e.target.value } }, { coalesce: true }));
+}
 for (const [id, key] of [["k-board", "board"], ["k-deck", "deck"], ["k-key", "key"], ["k-mod", "mod"], ["k-accent", "accent"], ["k-hit", "hit"]]) {
   document.getElementById(id).addEventListener("input", (e) => {
     const kb = bp.keyboard || { board: "#233963", deck: "#335087", key: "#f7f8fc", mod: "#c8defa", accent: "#ffdd57", hit: "#7ce3ff" };
-    applyBlueprint({ ...bp, keyboard: { ...kb, [key]: e.target.value } });
+    applyBlueprint({ ...bp, keyboard: { ...kb, [key]: e.target.value } }, { coalesce: true });
   });
 }
 
@@ -651,7 +1168,7 @@ for (const [id, key] of [["k-board", "board"], ["k-deck", "deck"], ["k-key", "ke
 document.querySelector(".blk-add-bar").addEventListener("click", (e) => {
   const b = e.target.closest("[data-add-blk]");
   if (!b) return;
-  if (bp.blocks.length >= 16) return showToast("最多支持拼装 16 个 3D 积木哦");
+  if (bp.blocks.length >= MAX_BLOCKS) return showToast(lang === "en" ? `Max ${MAX_BLOCKS} blocks reached` : `最多支持拼装 ${MAX_BLOCKS} 个 3D 积木哦`);
   const newBlk = {
     id: `blk-${Date.now().toString(36)}`,
     attach: "head",
@@ -671,42 +1188,70 @@ document.querySelector(".blk-add-bar").addEventListener("click", (e) => {
   applyBlueprint({ ...bp, blocks: [...bp.blocks, newBlk] });
 });
 
-function updateActiveBlock(patch) {
+document.getElementById("blk-clear-all")?.addEventListener("click", () => {
+  if (!bp.blocks.length) return;
+  applyBlueprint({ ...bp, blocks: [] }, { keepSelection: false });
+  showToast(lang === "en" ? "Cleared all blocks" : "已清空全部 3D 积木（可点撤销恢复）");
+});
+
+function updateActiveBlock(patch, coalesce = false) {
   const blocks = bp.blocks.map((b) => (b.id === activeBlkId ? { ...b, ...patch } : b));
-  applyBlueprint({ ...bp, blocks });
+  applyBlueprint({ ...bp, blocks }, { coalesce });
 }
 document.getElementById("bi-attach").addEventListener("change", (e) => updateActiveBlock({ attach: e.target.value }));
-document.getElementById("bi-color").addEventListener("input", (e) => updateActiveBlock({ color: e.target.value }));
-for (const k of ["x", "y", "z", "sx", "sy", "sz", "rz"]) {
-  document.getElementById(`bi-${k}`).addEventListener("input", (e) => updateActiveBlock({ [k]: Number(e.target.value) }));
+document.getElementById("bi-color").addEventListener("input", (e) => updateActiveBlock({ color: e.target.value }, true));
+for (const k of ["x", "y", "z", "sx", "sy", "sz", "rx", "ry", "rz"]) {
+  document.getElementById(`bi-${k}`).addEventListener("input", (e) => updateActiveBlock({ [k]: Number(e.target.value) }, true));
 }
+document.getElementById("bi-snaps")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-snap]");
+  if (!b) return;
+  const preset = BLOCK_SNAPS[b.dataset.snap];
+  if (preset) updateActiveBlock(preset);
+});
 document.getElementById("bi-mirror").addEventListener("click", () => {
   const cur = bp.blocks.find((b) => b.id === activeBlkId);
   if (!cur) return;
-  if (bp.blocks.length >= 16) return showToast("已达 16 个积木上限");
-  const clone = { ...cur, id: `blk-${Date.now().toString(36)}`, x: -cur.x, rz: -cur.rz };
+  if (bp.blocks.length >= MAX_BLOCKS) return showToast(lang === "en" ? `Max ${MAX_BLOCKS} blocks reached` : `已达 ${MAX_BLOCKS} 个积木上限`);
+  const clone = { ...cur, id: `blk-${Date.now().toString(36)}`, x: -cur.x, ry: -cur.ry, rz: -cur.rz };
   activeBlkId = clone.id;
   applyBlueprint({ ...bp, blocks: [...bp.blocks, clone] });
-  showToast("已生成左右对称积木！");
+  showToast(lang === "en" ? "Mirrored block across X!" : "已生成左右对称积木！");
+});
+document.getElementById("bi-dup")?.addEventListener("click", () => {
+  const cur = bp.blocks.find((b) => b.id === activeBlkId);
+  if (!cur) return;
+  if (bp.blocks.length >= MAX_BLOCKS) return showToast(lang === "en" ? `Max ${MAX_BLOCKS} blocks reached` : `已达 ${MAX_BLOCKS} 个积木上限`);
+  const clone = { ...cur, id: `blk-${Date.now().toString(36)}`, y: Math.min(1.4, +(cur.y + 0.14).toFixed(2)) };
+  activeBlkId = clone.id;
+  applyBlueprint({ ...bp, blocks: [...bp.blocks, clone] });
+  showToast(lang === "en" ? "Duplicated block!" : "已复制积木！");
 });
 document.getElementById("bi-del").addEventListener("click", () => {
   applyBlueprint({ ...bp, blocks: bp.blocks.filter((b) => b.id !== activeBlkId) }, { keepSelection: false });
 });
 
-/* ---------------- 病毒式分享文案 / 海报 / 导入导出 ---------------- */
-document.getElementById("btn-copy-promo").addEventListener("click", async () => {
-  const ok = await copyText(buildViralShareCopy(bp, lang));
-  showToast(ok ? "已复制推广文案+链接！直接发微信/QQ，好友可点开试玩或一键导入桌面！" : "复制失败，请手动复制地址栏链接");
-});
+/* ---------------- 病毒式分享文案 / 海报 / 导入导出 / 新手教程 ---------------- */
 const copyDirectUrl = async () => {
   const url = buildWorkshopShareUrl(bp);
   const ok = await copyText(url);
-  showToast(ok ? "已复制工坊分享链接！在桌面版点「粘贴工坊链接导入」即可变身！" : "复制失败");
+  showToast(
+    ok
+      ? (lang === "en"
+          ? "Copied! Paste inside Desktop VibePaw → Import Pet to summon it!"
+          : "已复制导入链接！打开 VibePaw 控制中心 →「📥 导入自创宠」→「读剪贴板」即可秒变身！")
+      : (lang === "en" ? "Copy failed — please copy the address bar URL" : "复制失败，请手动复制地址栏链接"),
+  );
 };
-document.getElementById("btn-copy-url").addEventListener("click", copyDirectUrl);
-document.getElementById("sb-copy-code").addEventListener("click", copyDirectUrl);
-
-document.getElementById("btn-export-file").addEventListener("click", () => {
+const copyPromoCopy = async () => {
+  const ok = await copyText(buildViralShareCopy(bp, lang));
+  showToast(
+    ok
+      ? (lang === "en" ? "Copied share message + URL!" : "已复制推广文案+链接！发给好友或自己电脑微信即可秒导入！")
+      : (lang === "en" ? "Copy failed" : "复制失败"),
+  );
+};
+const exportPetFile = () => {
   const json = JSON.stringify(serializePetBlueprint(bp), null, 2);
   const blob = new Blob([json], { type: "application/json" });
   const a = document.createElement("a");
@@ -714,8 +1259,16 @@ document.getElementById("btn-export-file").addEventListener("click", () => {
   a.download = `VibePaw-Pet-${(bp.name || "custom").replace(/[^\w\u4e00-\u9fa5-]+/g, "-")}.vibepaw-pet.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  showToast("已导出 .vibepaw-pet.json，拖到桌面宠物窗口即可导入！");
-});
+  showToast(lang === "en" ? "Exported .vibepaw-pet.json! Drag onto VibePaw Desktop." : "已导出 .vibepaw-pet.json，拖到桌面宠物窗口或点「选文件」即可导入！");
+};
+
+document.getElementById("btn-copy-promo").addEventListener("click", copyPromoCopy);
+document.getElementById("btn-copy-url").addEventListener("click", copyDirectUrl);
+document.getElementById("sb-copy-code").addEventListener("click", copyDirectUrl);
+document.getElementById("gm-copy-url").addEventListener("click", copyDirectUrl);
+document.getElementById("mb-copy-url").addEventListener("click", copyDirectUrl);
+document.getElementById("btn-export-file").addEventListener("click", exportPetFile);
+document.getElementById("mb-export").addEventListener("click", exportPetFile);
 
 // 炫耀海报 PNG 生成器
 const posterModal = document.getElementById("poster-modal");
@@ -745,7 +1298,6 @@ function renderCharacterPoster() {
   g.fillStyle = glow;
   g.fillRect(0, 0, W, H);
 
-  // Header brand + logo.png
   if (logoImg.complete && logoImg.naturalWidth > 0) {
     g.save();
     g.beginPath();
@@ -759,9 +1311,8 @@ function renderCharacterPoster() {
   g.fillText("VibePaw", 98, 56);
   g.fillStyle = "#7dd3fc";
   g.font = "600 14px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText("3D 角色创意工坊原创作品", 98, 76);
+  g.fillText(lang === "en" ? "3D Character Creative Workshop Original" : "3D 角色创意工坊原创盲盒作品", 98, 76);
 
-  // Character 3D snapshot card
   g.fillStyle = "rgba(255,255,255,0.045)";
   g.beginPath();
   g.roundRect(44, 100, W - 88, 516, 28);
@@ -770,7 +1321,6 @@ function renderCharacterPoster() {
   g.lineWidth = 2;
   g.stroke();
 
-  // Spotlight floor ellipse inside card
   const ped = g.createRadialGradient(W * 0.5, 534, 10, W * 0.5, 534, 210);
   ped.addColorStop(0, "rgba(125, 211, 252, 0.26)");
   ped.addColorStop(1, "rgba(125, 211, 252, 0)");
@@ -784,17 +1334,16 @@ function renderCharacterPoster() {
   const dh = ch * scale;
   g.drawImage(canvas3d, (W - dw) / 2, 100 + (516 - dh) / 2, dw, dh);
 
-  // Character Info
+  const archMap = ARCH_LABELS[lang] || ARCH_LABELS.zh;
   g.fillStyle = "#f8fafc";
   g.font = "800 42px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
   g.fillText(bp.name, 48, 680);
 
   g.fillStyle = "#94a3b8";
-  g.font = "600 19px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText(`Creator: ${bp.author}  ·  ${ARCH_LABELS[bp.body.archetype] || bp.body.archetype}  ·  ${bp.blocks.length} 个 3D 积木`, 48, 718);
+  g.font = "600 18.5px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  g.fillText(`Creator: ${bp.author}  ·  ${archMap[bp.body.archetype] || bp.body.archetype}  ·  ${bp.blocks.length} ${lang === "en" ? "Blocks" : "个积木"}`, 48, 718);
 
-  // Palette swatches
-  const sw = [bp.colors.primary, bp.colors.secondary, bp.colors.accent, bp.parts.accessoryColor];
+  const sw = [bp.colors.primary, bp.colors.secondary, bp.colors.accent, bp.parts.accessoryColor, bp.parts.outfitColor];
   sw.forEach((col, idx) => {
     g.fillStyle = col;
     g.beginPath();
@@ -805,7 +1354,6 @@ function renderCharacterPoster() {
     g.stroke();
   });
 
-  // Footer Viral CTA Box
   const ctaGrad = g.createLinearGradient(44, 810, W - 44, 920);
   ctaGrad.addColorStop(0, "rgba(37, 99, 235, 0.22)");
   ctaGrad.addColorStop(1, "rgba(236, 72, 153, 0.16)");
@@ -828,11 +1376,13 @@ function renderCharacterPoster() {
   return c.toDataURL("image/png");
 }
 
-document.getElementById("btn-poster").addEventListener("click", () => {
+function openPosterModal() {
   posterDataUrl = renderCharacterPoster();
   pmImg.src = posterDataUrl;
   posterModal.hidden = false;
-});
+}
+document.getElementById("btn-poster").addEventListener("click", openPosterModal);
+document.getElementById("mb-poster").addEventListener("click", openPosterModal);
 document.getElementById("pm-close").addEventListener("click", () => { posterModal.hidden = true; });
 document.getElementById("pm-download").addEventListener("click", () => {
   const a = document.createElement("a");
@@ -844,50 +1394,73 @@ document.getElementById("pm-copy").addEventListener("click", async () => {
   try {
     const blob = await (await fetch(posterDataUrl)).blob();
     await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    showToast("已复制海报图片！直接粘贴发朋友圈 / QQ / 微信群！");
+    showToast(lang === "en" ? "Poster image copied to clipboard!" : "已复制海报图片！直接粘贴发朋友圈 / QQ / 微信群！");
   } catch {
-    showToast("当前浏览器不支持直接写剪贴板图片，请点下载 PNG");
+    showToast(lang === "en" ? "Clipboard image unsupported — click Save PNG" : "当前浏览器不支持直接写剪贴板图片，请点下载 PNG");
   }
 });
 
-// 导入 / 二次创作弹窗
+// 导入 / 二次创作弹窗 & 新手导入指引弹窗
 const importModal = document.getElementById("import-modal");
+const guideModal = document.getElementById("guide-modal");
 const imText = document.getElementById("im-text");
 const imFile = document.getElementById("im-file");
 document.getElementById("btn-import-open").addEventListener("click", () => { importModal.hidden = false; });
 document.getElementById("im-close").addEventListener("click", () => { importModal.hidden = true; });
+document.getElementById("btn-guide-open").addEventListener("click", () => { guideModal.hidden = false; });
+document.getElementById("mb-guide").addEventListener("click", () => { guideModal.hidden = false; });
+document.getElementById("gm-close").addEventListener("click", () => { guideModal.hidden = true; });
+for (const m of [posterModal, importModal, guideModal]) {
+  m.addEventListener("click", (e) => {
+    if (e.target === m) m.hidden = true;
+  });
+}
+
 document.getElementById("im-pick-file").addEventListener("click", () => imFile.click());
 imFile.addEventListener("change", async () => {
   const f = imFile.files?.[0];
   imFile.value = "";
   if (!f) return;
   const decoded = decodePetInput(await f.text());
-  if (!decoded) return showToast("无法识别角色文件，请确认是 .vibepaw-pet.json");
+  if (!decoded) return showToast(lang === "en" ? "Unrecognized pet file" : "无法识别角色文件，请确认是 .vibepaw-pet.json");
   applyBlueprint(decoded);
   importModal.hidden = true;
-  showToast(`已导入角色「${decoded.name}」，可继续二次创作！`);
+  showToast(lang === "en" ? `Loaded "${decoded.name}" for remixing!` : `已导入角色「${decoded.name}」，可继续二次创作！`);
 });
 document.getElementById("im-apply").addEventListener("click", () => {
   const decoded = decodePetInput(imText.value);
-  if (!decoded) return showToast("未识别到有效的 VibePaw 角色短码或 JSON");
+  if (!decoded) return showToast(lang === "en" ? "No valid VibePaw pet code or JSON found" : "未识别到有效的 VibePaw 角色短码或 JSON");
   applyBlueprint(decoded);
   importModal.hidden = true;
   imText.value = "";
-  showToast(`已加载角色「${decoded.name}」！`);
+  showToast(lang === "en" ? `Loaded "${decoded.name}"!` : `已加载角色「${decoded.name}」！`);
 });
 
-// 从 URL Hash / Query 加载好友分享角色
-function tryLoadFromLocation() {
+// 从 URL Hash / Query 或本地草稿恢复角色
+function tryLoadInitialPet() {
   const hashMatch = location.hash.match(/pet=([^&]+)/);
   const queryVal = new URLSearchParams(location.search).get("pet");
   const raw = hashMatch ? decodeURIComponent(hashMatch[1]) : queryVal;
-  if (!raw) return;
-  const decoded = decodePetInput(raw);
-  if (decoded) {
-    applyBlueprint(decoded, { keepSelection: false, updateUrl: false });
-    sbTitle.textContent = `正在试玩共享 3D 角色「${decoded.name}」`;
-    sharedBanner.hidden = false;
+  if (raw) {
+    const decoded = decodePetInput(raw);
+    if (decoded) {
+      applyBlueprint(decoded, { keepSelection: false, updateUrl: false, recordHistory: false });
+      sbTitle.textContent = lang === "en" ? `Playing shared 3D pet "${decoded.name}"` : `正在试玩共享 3D 角色「${decoded.name}」`;
+      sharedBanner.hidden = false;
+      return;
+    }
   }
+  try {
+    const draftRaw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (draftRaw) {
+      const draft = decodePetInput(draftRaw);
+      if (draft) {
+        applyBlueprint(draft, { keepSelection: false, updateUrl: false, recordHistory: false });
+        return;
+      }
+    }
+  } catch {}
+  applyBlueprint(PET_PRESETS[0], { keepSelection: false, updateUrl: false, recordHistory: false });
 }
 
 document.getElementById("ws-lang").addEventListener("click", () => {
@@ -898,10 +1471,9 @@ document.getElementById("ws-lang").addEventListener("click", () => {
 
 window.addEventListener("resize", resize2d);
 applyWorkshopLang();
-renderKbPresets();
 resize2d();
-tryLoadFromLocation();
-syncEditorUI();
+tryLoadInitialPet();
+updateHistoryButtons();
 
 let last = performance.now();
 function loop(now) {
@@ -962,13 +1534,12 @@ window.__VIBEPAW_WORKSHOP_DEBUG = {
     if (p) applyBlueprint(structuredClone(p));
   },
   openPoster: () => {
-    posterDataUrl = renderCharacterPoster();
-    pmImg.src = posterDataUrl;
-    posterModal.hidden = false;
+    openPosterModal();
     return posterDataUrl.length;
   },
   setTab: (tab) => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
     document.querySelectorAll(".tab-panel").forEach((p) => { p.hidden = p.dataset.panel !== tab; });
   },
+  setOrbitDeg,
 };

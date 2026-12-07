@@ -6,7 +6,12 @@ import { createLiveCat } from "./pet/live3d.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
-import { WORKSHOP_PUBLIC_URL, decodePetInput, normalizePetBlueprint } from "./pet/pet-blueprint.js";
+import {
+  WORKSHOP_PUBLIC_URL,
+  buildWorkshopShareUrl,
+  decodePetInput,
+  normalizePetBlueprint,
+} from "./pet/pet-blueprint.js";
 import { createStarPromptController } from "./star-prompt.js";
 import { applySkinPickerDOM } from "./skin-picker.js";
 
@@ -479,6 +484,8 @@ listen("pet-command", (e) => {
     if (T) invoke("open_both_desktop_widgets").catch(() => {});
   } else if (cmd === "action:workshop-paste") {
     importWorkshopFromClipboard();
+  } else if (cmd === "action:theme-import") {
+    openNativeImportPicker();
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
   } else if (cmd === "toggle:lock") {
@@ -2151,9 +2158,11 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
   }
 }
 
+const MAX_SAVED_CUSTOM_PETS = 24;
+
 function saveCustomPets() {
   try {
-    localStorage.setItem("vibepaw.customPets", JSON.stringify(S.customPets.slice(0, 16)));
+    localStorage.setItem("vibepaw.customPets", JSON.stringify(S.customPets.slice(0, MAX_SAVED_CUSTOM_PETS)));
     if (S.activeCustomPetId) localStorage.setItem("vibepaw.activeCustomPetId", S.activeCustomPetId);
     else localStorage.removeItem("vibepaw.activeCustomPetId");
   } catch {}
@@ -2167,7 +2176,6 @@ async function switchToCustomPet(petId) {
   saveCustomPets();
   if (live?.id === "custom" && live?.setBlueprint) {
     live.setBlueprint(found);
-    if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
   } else {
     await mountLive("custom", found);
   }
@@ -2192,7 +2200,7 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true }
     S.customPets[idx] = norm;
   } else {
     S.customPets.unshift(norm);
-    if (S.customPets.length > 16) S.customPets.length = 16;
+    if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
   }
   if (activate) {
     await switchToCustomPet(norm.id);
@@ -2222,52 +2230,82 @@ async function removeCustomPet(petId) {
   else updateMenuState();
 }
 
-async function importWorkshopFromClipboard() {
-  let raw = "";
-  if (T) {
-    raw = await invoke("read_clipboard_text").catch(() => "");
-  }
-  if (!raw && navigator.clipboard?.readText) {
-    raw = await navigator.clipboard.readText().catch(() => "");
-  }
-  let decoded = decodePetInput(raw);
-  if (!decoded) {
-    const pasted = window.prompt("请粘贴好友分享的 VibePaw 角色链接、口令或 JSON：", "");
-    if (!pasted) return false;
-    decoded = decodePetInput(pasted);
-  }
-  if (!decoded) {
+async function loadThemeOrPetText(text, _fileName = "") {
+  const raw = String(text || "").trim();
+  if (!raw) return false;
+  try {
+    const pet = decodePetInput(raw);
+    if (pet) {
+      await importCustomPetBlueprint(pet, { activate: true, toast: true });
+      return true;
+    }
+    const parsed = JSON.parse(raw);
+    const norm = normalizeTheme(parsed);
+    if (!norm) {
+      await applyCustomTheme(null, { persist: true, toast: true });
+      return true;
+    }
+    await applyCustomTheme(norm, { persist: true, toast: true, switchIfSpecified: true });
+    return true;
+  } catch {
     showUpdateToast({
       kind: "error",
-      text: "未在剪贴板中识别到有效的 VibePaw 角色链接或口令",
+      text: "解析失败，请确认是有效的工坊链接、.vibepaw-pet.json 或 .vibepaw.json",
       autoHideMs: 3600,
     });
     return false;
   }
-  await importCustomPetBlueprint(decoded, { activate: true, toast: true });
+}
+
+async function openNativeImportPicker() {
+  if (T) {
+    try {
+      const picked = await invoke("pick_import_file");
+      if (!picked || !picked.content) return false;
+      return await loadThemeOrPetText(picked.content, picked.name || "");
+    } catch (err) {
+      showUpdateToast({
+        kind: "error",
+        text: `打开文件选择器失败：${String(err || "")}`,
+        autoHideMs: 3600,
+      });
+      return false;
+    }
+  }
+  themeFileInput?.click();
   return true;
+}
+
+async function importWorkshopFromClipboard() {
+  let raw = "";
+  if (T) {
+    raw = (await invoke("read_clipboard_text").catch(() => "")) || "";
+  }
+  if (!raw && navigator.clipboard?.readText) {
+    raw = (await navigator.clipboard.readText().catch(() => "")) || "";
+  }
+  const decoded = decodePetInput(raw);
+  if (decoded) {
+    await importCustomPetBlueprint(decoded, { activate: true, toast: true });
+    return true;
+  }
+  // 剪贴板中尚未识别到工坊短码：自动展开控制中心内的可聚焦粘贴导入面板（避开 WKWebView 失效的 window.prompt）
+  S.menuImportOpen = true;
+  S.menuImportHint = "剪贴板未检测到工坊链接，请直接粘贴下方或点「选文件」导入：";
+  S.menuImportHintErr = true;
+  openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40);
+  return false;
 }
 
 async function loadThemeFromFile(file) {
   if (!file) return;
   try {
     const text = await file.text();
-    const pet = decodePetInput(text);
-    if (pet) {
-      await importCustomPetBlueprint(pet, { activate: true, toast: true });
-      return;
-    }
-    const parsed = JSON.parse(text);
-    const norm = normalizeTheme(parsed);
-    if (!norm) {
-      await applyCustomTheme(null, { persist: true, toast: true });
-      return;
-    }
-    await applyCustomTheme(norm, { persist: true, toast: true, switchIfSpecified: true });
+    await loadThemeOrPetText(text, file.name || "");
   } catch {
     showUpdateToast({
       kind: "error",
-      text: "文件解析失败，请确认是有效的 .vibepaw-pet.json 或 .vibepaw.json",
+      text: "文件读取失败，请确认是有效的 .vibepaw-pet.json 或 .vibepaw.json",
       autoHideMs: 3400,
     });
   }
@@ -2282,14 +2320,18 @@ if (themeFileInput) {
 }
 
 let dragFileDepth = 0;
+function hasDropPayload(dt) {
+  const types = dt?.types ? Array.from(dt.types) : [];
+  return types.includes("Files") || types.includes("text/uri-list") || types.includes("text/plain");
+}
 window.addEventListener("dragenter", (e) => {
-  if (e.dataTransfer?.types?.includes("Files")) {
+  if (hasDropPayload(e.dataTransfer)) {
     dragFileDepth++;
     if (dropHintEl) dropHintEl.hidden = false;
   }
 });
 window.addEventListener("dragover", (e) => {
-  if (e.dataTransfer?.types?.includes("Files")) {
+  if (hasDropPayload(e.dataTransfer)) {
     e.preventDefault();
   }
 });
@@ -2304,6 +2346,12 @@ window.addEventListener("drop", (e) => {
   if (file && /\.(json|vibepaw)$/i.test(file.name)) {
     e.preventDefault();
     loadThemeFromFile(file);
+    return;
+  }
+  const droppedText = e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "";
+  if (droppedText && decodePetInput(droppedText)) {
+    e.preventDefault();
+    loadThemeOrPetText(droppedText);
   }
 });
 
@@ -2359,12 +2407,26 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
 
   // 确保 WebGL canvas 在同一同步帧内拥有有效绘制缓冲
   render();
+  const activeSkinMeta = S.activeCustomPet
+    ? {
+        id: "custom",
+        name: S.activeCustomPet.name || "自创工坊宠",
+        tag: `${S.activeCustomPet.name || "自创工坊宠"} · 3D 创意工坊`,
+        accent: {
+          main: S.activeCustomPet.colors?.accent || "#38bdf8",
+          soft: S.activeCustomPet.colors?.secondary || "#e0f2fe",
+          line: S.activeCustomPet.colors?.outline || "#2b211a",
+          text: S.activeCustomPet.colors?.outline || "#1e293b",
+          glow: "56,189,248",
+        },
+      }
+    : SKIN();
   const dataUrl = renderVibeCardDataUrl({
     stats: snap,
     aiUsage,
-    skin: SKIN(),
+    skin: activeSkinMeta,
     petCanvas: canvas3d && !canvas3d.hidden ? canvas3d : canvas,
-    themeName: S.customTheme?.name || "",
+    themeName: S.activeCustomPet ? "" : (S.customTheme?.name || ""),
     appVersion: S.appVersion,
     posterTheme,
     perspectiveIndex: ach.activeIndex,
@@ -2464,7 +2526,8 @@ async function mountLive(id, blueprint = null) {
         return;
       }
       live = nextLive;
-      if (live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
+      // 仅内置皮肤叠加全局自定义主题，避免覆盖工坊自创角色的专属键鼠与头饰
+      if (id !== "custom" && live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
     } catch (err) {
       console.error("live3d create failed", id, err);
     }
@@ -2626,6 +2689,9 @@ function buildMenuStateSnapshot() {
     activeCustomPetId: S.activeCustomPetId || "",
     menuMoreOpen: !!S.menuMoreOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
+    menuImportOpen: !!S.menuImportOpen,
+    menuImportHint: S.menuImportHint || "",
+    menuImportHintErr: !!S.menuImportHintErr,
     aiCount: attnN + workN,
     aiWorkingOnly: attnN === 0 && workN > 0,
     aiItems: active.map((s) => ({
@@ -2670,6 +2736,9 @@ function closeMenu() {
   S.menuOpen = false;
   S.menuMoreOpen = false;
   S.menuSkinsOpen = false;
+  S.menuImportOpen = false;
+  S.menuImportHint = "";
+  S.menuImportHintErr = false;
   if (T) invoke("close_pet_menu").catch(() => {});
   invoke("set_menu_open", { open: false });
   menuEl.classList.remove("open");
@@ -2728,6 +2797,15 @@ function updateMenuState() {
   const moreEl = document.getElementById("menu-more");
   const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
   if (moreEl) moreEl.hidden = !S.menuMoreOpen;
+  const impPanel = document.getElementById("workshop-import-panel");
+  const impBtn = document.getElementById("ws-import-toggle");
+  const impHint = document.getElementById("ws-imp-hint");
+  if (impPanel) impPanel.hidden = !S.menuImportOpen;
+  if (impBtn) impBtn.setAttribute("aria-expanded", String(!!S.menuImportOpen));
+  if (impHint && S.menuImportHint) {
+    impHint.textContent = S.menuImportHint;
+    impHint.classList.toggle("is-err", !!S.menuImportHintErr);
+  }
   if (moreBtn) moreBtn.setAttribute("aria-expanded", String(!!S.menuMoreOpen));
   // AI 计数小徽章
   const aiCountEl = document.getElementById("ai-menu-count");
@@ -2842,8 +2920,46 @@ async function handleMenuAction(act, data = {}) {
     await switchSkin(data.skin);
   }
   else if (act === "custom-pet" && data.petId) await switchToCustomPet(data.petId);
+  else if (act === "custom-pet-edit" && data.petId) {
+    const found = S.customPets.find((p) => p.id === data.petId);
+    closeMenu();
+    const url = found ? buildWorkshopShareUrl(found) : WORKSHOP_PUBLIC_URL;
+    if (T) invoke("open_external_url", { url }).catch(() => {});
+    else window.open(url, "_blank");
+    return;
+  }
   else if (act === "custom-pet-del" && data.petId) {
     await removeCustomPet(data.petId);
+    return;
+  }
+  else if (act === "toggle-import") {
+    S.menuImportOpen = typeof data.open === "boolean" ? data.open : !S.menuImportOpen;
+    if (!S.menuImportOpen) {
+      S.menuImportHint = "";
+      S.menuImportHintErr = false;
+    }
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    return;
+  }
+  else if (act === "workshop-import-text") {
+    closeMenu();
+    await loadThemeOrPetText(data.text || "", data.fileName || "");
+    return;
+  }
+  else if (act === "import-submit") {
+    const txtEl = document.getElementById("ws-imp-text");
+    const raw = txtEl?.value || "";
+    const ok = await loadThemeOrPetText(raw);
+    if (ok) {
+      if (txtEl) txtEl.value = "";
+      closeMenu();
+    }
+    return;
+  }
+  else if (act === "import-clip") {
+    closeMenu();
+    await importWorkshopFromClipboard();
     return;
   }
   else if (act === "workshop-open") {
@@ -2930,7 +3046,9 @@ async function handleMenuAction(act, data = {}) {
     }
     return;
   } else if (act === "theme-import") {
-    themeFileInput?.click();
+    closeMenu();
+    await openNativeImportPicker();
+    return;
   } else if (act === "theme-reset") {
     await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
@@ -3452,7 +3570,7 @@ async function start() {
   } catch {}
   try {
     const rawPets = JSON.parse(localStorage.getItem("vibepaw.customPets") || "[]");
-    if (Array.isArray(rawPets)) S.customPets = rawPets.map((p) => normalizePetBlueprint(p)).slice(0, 16);
+    if (Array.isArray(rawPets)) S.customPets = rawPets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
     const activeCid = localStorage.getItem("vibepaw.activeCustomPetId");
     if (activeCid) {
       const found = S.customPets.find((p) => p.id === activeCid);

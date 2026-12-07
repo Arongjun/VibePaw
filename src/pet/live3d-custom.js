@@ -3,7 +3,8 @@
 
 /**
  * VibePaw 3D 角色创意工坊通用渲染引擎 (`live3d-custom.js`)：
- * 根据 `pet-blueprint.js` 参数蓝图 + 自由 3D 积木实时程序化装配角色，
+ * 根据 `pet-blueprint.js` 参数蓝图 + 丰富预设组件（6 体型 / 14 耳角 / 11 眼神 / 10 嘴型 /
+ * 8 花纹 / 17 头饰 / 8 面饰 / 9 穿搭 / 12 尾翼 / 4 材质质感）+ 自由 3D 积木实时程序化装配角色，
  * 复用完整的机械键鼠桌搭、打字手臂运动学、光标追随、眨眼、遮眼盾与 AI 情绪状态机。
  */
 
@@ -57,10 +58,12 @@ const OWNER_LEFT = new Set([
 ]);
 
 const ARCH_PRESETS = {
-  chubby: { headR: [0.76, 0.64, 0.64], bodyR: [0.84, 0.96, 0.72], headY: 2.18, boxy: false },
-  cat: { headR: [0.70, 0.57, 0.60], bodyR: [0.74, 0.94, 0.66], headY: 2.20, boxy: false },
-  tall: { headR: [0.68, 0.62, 0.58], bodyR: [0.64, 1.04, 0.58], headY: 2.34, boxy: false },
-  cube: { headR: [0.68, 0.62, 0.62], bodyR: [0.70, 0.90, 0.60], headY: 2.16, boxy: true },
+  chubby: { headR: [0.76, 0.64, 0.64], bodyR: [0.84, 0.96, 0.72], boxy: false, pear: false },
+  cat: { headR: [0.70, 0.57, 0.60], bodyR: [0.74, 0.94, 0.66], boxy: false, pear: false },
+  tall: { headR: [0.68, 0.62, 0.58], bodyR: [0.64, 1.04, 0.58], boxy: false, pear: false },
+  cube: { headR: [0.68, 0.62, 0.62], bodyR: [0.70, 0.90, 0.60], boxy: true, pear: false },
+  pear: { headR: [0.74, 0.62, 0.66], bodyR: [0.86, 0.96, 0.74], boxy: false, pear: true },
+  plush: { headR: [0.84, 0.68, 0.66], bodyR: [0.72, 0.84, 0.64], boxy: false, pear: false },
 };
 
 const RISE = 34;
@@ -70,8 +73,99 @@ const STRIKE = RISE + FALL;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => {
+  const t = clamp((v - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const flat = (color) => new THREE.MeshBasicMaterial({ color });
 const rimMat = (color) => new THREE.MeshBasicMaterial({ color, side: THREE.BackSide });
+
+const VINYL_LIGHT_DIR = new THREE.Vector3(0.24, 0.74, 0.63).normalize();
+
+/**
+ * 根据材质质感（vinyl 手办柔光 / matte 绒毛哑光 / glossy 瓷釉光泽 / flat 平面卡通）
+ * 自动推导暗部柔影、反光高光与轮廓补光，让任意普通用户的配色都具备盲盒手办级立体质感。
+ */
+function createSurfaceMat(hex, finish = "vinyl", { stencilRef = 0 } = {}) {
+  const base = new THREE.Color(hex || "#ffffff");
+  if (finish === "flat") {
+    const m = new THREE.MeshBasicMaterial({ color: base });
+    if (stencilRef > 0) {
+      m.stencilWrite = true;
+      m.stencilRef = stencilRef;
+      m.stencilFunc = THREE.AlwaysStencilFunc;
+      m.stencilZPass = THREE.ReplaceStencilOp;
+    }
+    return m;
+  }
+
+  const hsl = { h: 0, s: 0, l: 0 };
+  base.getHSL(hsl);
+  const shadeL = hsl.l < 0.14 ? Math.max(0.02, hsl.l * 0.68) : Math.max(0.04, hsl.l - (finish === "matte" ? 0.11 : 0.14));
+  const shadeS = Math.min(1, hsl.s * 1.12 + 0.03);
+  const shade = new THREE.Color().setHSL(hsl.h, shadeS, shadeL);
+  const hiMix = finish === "glossy" ? 0.56 : finish === "matte" ? 0.12 : 0.28;
+  const hi = base.clone().lerp(new THREE.Color(0xfffaf2), hiMix);
+  const specAmt = finish === "glossy" ? 0.42 : finish === "matte" ? 0.04 : 0.15;
+  const rimAmt = finish === "glossy" ? 0.24 : finish === "matte" ? 0.14 : 0.16;
+  const litFloor = finish === "matte" ? 0.26 : 0.18;
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uBase: { value: base.clone() },
+      uShade: { value: shade },
+      uHi: { value: hi },
+      uLightDir: { value: VINYL_LIGHT_DIR },
+      uSpecAmt: { value: specAmt },
+      uRimAmt: { value: rimAmt },
+      uLitFloor: { value: litFloor },
+    },
+    vertexShader: `
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vNormalView = normalize(normalMatrix * normal);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vViewDir = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uBase;
+      uniform vec3 uShade;
+      uniform vec3 uHi;
+      uniform vec3 uLightDir;
+      uniform float uSpecAmt;
+      uniform float uRimAmt;
+      uniform float uLitFloor;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      void main() {
+        vec3 n = normalize(vNormalView);
+        vec3 v = normalize(vViewDir);
+        vec3 l = normalize(uLightDir);
+        float ndl = dot(n, l);
+        float litBand = smoothstep(-0.38, 0.28, ndl);
+        vec3 col = mix(uShade, uBase, litBand * (1.0 - uLitFloor) + uLitFloor);
+        vec3 h = normalize(l + v);
+        float spec = smoothstep(0.76, 0.96, max(dot(n, h), 0.0));
+        col = mix(col, uHi, spec * uSpecAmt);
+        float rim = pow(1.0 - max(dot(n, v), 0.0), 2.8) * smoothstep(-0.15, 0.65, n.y);
+        col = mix(col, uHi, rim * uRimAmt);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  mat.color = base;
+  if (stencilRef > 0) {
+    mat.stencilWrite = true;
+    mat.stencilRef = stencilRef;
+    mat.stencilFunc = THREE.AlwaysStencilFunc;
+    mat.stencilZPass = THREE.ReplaceStencilOp;
+  }
+  return mat;
+}
 
 function roundedSlab(w, d, r, height) {
   const shape = new THREE.Shape();
@@ -89,6 +183,42 @@ function roundedSlab(w, d, r, height) {
   shape.quadraticCurveTo(-x, -y, -x + rad, -y);
   const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments: 5 });
   geo.rotateX(-Math.PI / 2);
+  return geo;
+}
+
+function createHeartGeometry(scale = 1) {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.44 * scale);
+  s.bezierCurveTo(0.42 * scale, -0.16 * scale, 0.58 * scale, 0.24 * scale, 0.28 * scale, 0.42 * scale);
+  s.bezierCurveTo(0.12 * scale, 0.52 * scale, 0.02 * scale, 0.36 * scale, 0, 0.24 * scale);
+  s.bezierCurveTo(-0.02 * scale, 0.36 * scale, -0.12 * scale, 0.52 * scale, -0.28 * scale, 0.42 * scale);
+  s.bezierCurveTo(-0.58 * scale, 0.24 * scale, -0.42 * scale, -0.16 * scale, 0, -0.44 * scale);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.24 * scale,
+    bevelEnabled: true,
+    bevelThickness: 0.08 * scale,
+    bevelSize: 0.06 * scale,
+    bevelSegments: 4,
+    curveSegments: 14,
+  });
+  geo.center();
+  return geo;
+}
+
+function createPearSphereGeo(wSeg = 36, hSeg = 26) {
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = clamp((y + 1) * 0.5, 0, 1);
+    const wMul = 1.07 - 0.25 * smooth(0.38, 1.0, t);
+    const zMul = 1.05 - 0.14 * smooth(0.45, 1.0, t);
+    pos.setXYZ(i, x * wMul, y, z * zMul);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -130,11 +260,14 @@ function createBlockGeometry(shape) {
   if (shape === "cone") return new THREE.ConeGeometry(0.58, 1.2, 16);
   if (shape === "torus") return new THREE.TorusGeometry(0.5, 0.18, 12, 24);
   if (shape === "star") return new THREE.OctahedronGeometry(0.65, 0);
+  if (shape === "heart") return createHeartGeometry(1.15);
+  if (shape === "cylinder") return new THREE.CylinderGeometry(0.48, 0.48, 1.0, 20);
   return new THREE.SphereGeometry(0.6, 20, 16);
 }
 
 export function createCustomLive(canvas, initialBlueprint = null) {
   let bp = normalizePetBlueprint(initialBlueprint);
+  let externalTheme = null;
   const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
   let initialTier = urlPerf === "low" || urlPerf === "high"
     ? urlPerf
@@ -178,7 +311,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const stageRoot = new THREE.Group();
   scene.add(stageRoot);
 
-  /* ---------- 键盘 & 鼠标 ---------- */
+  /* ---------- 键盘 & 自适应配色 3D 鼠标 ---------- */
   const keyList = [];
   const board = new THREE.Group();
   stageRoot.add(board);
@@ -220,25 +353,42 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   board.add(boardDeck, boardBase);
 
   const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 0.62 * UNIT);
-  const mouseRig = createDesignerMouse3D({
-    at: MOUSE_AT,
-    scale: 1.07,
-    rim: 0x1f2b44,
-    skirt: "#3c588d",
-    palm: "#d8e6fa",
-    button: "#f8faff",
-    seam: "#475f8c",
-    ao: "#94b2de",
-    bezel: "#1f2b44",
-    channel: "#121b2e",
-    wheel: DEFAULT_KB.accent,
-    wheelRing: "#cca222",
-    hit: DEFAULT_KB.hit,
-    emblem: "star",
-  });
-  const mouse = mouseRig.group;
-  const wheel = mouseRig.wheel;
-  stageRoot.add(mouse);
+  const mouseContainer = new THREE.Group();
+  mouseContainer.position.copy(MOUSE_AT);
+  stageRoot.add(mouseContainer);
+  let mouseRig = null;
+  let wheel = null;
+
+  function rebuildMouseRig() {
+    disposeGroupChildren(mouseContainer);
+    const kb = bp.keyboard || DEFAULT_KB;
+    const outlineHex = bp.colors.outline || "#1f2b44";
+    const skirtHex = kb.board || DEFAULT_KB.board;
+    const palmHex = kb.mod || bp.colors.primary || DEFAULT_KB.mod;
+    const btnHex = kb.key || DEFAULT_KB.key;
+    const deckHex = kb.deck || DEFAULT_KB.deck;
+    const accHex = kb.accent || bp.colors.accent || DEFAULT_KB.accent;
+    const hitHex = kb.hit || DEFAULT_KB.hit;
+
+    mouseRig = createDesignerMouse3D({
+      at: V(0, 0, 0),
+      scale: 1.07,
+      rim: outlineHex,
+      skirt: skirtHex,
+      palm: palmHex,
+      button: btnHex,
+      seam: outlineHex,
+      ao: deckHex,
+      bezel: outlineHex,
+      channel: outlineHex,
+      wheel: accHex,
+      wheelRing: deckHex,
+      hit: hitHex,
+      emblem: "star",
+    });
+    wheel = mouseRig.wheel;
+    mouseContainer.add(mouseRig.group);
+  }
 
   /* ---------- 宠物根节点与骨架 ---------- */
   const pet = new THREE.Group();
@@ -250,9 +400,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   pet.add(upper);
 
   const torso = new THREE.Group();
+  const outfitGroup = new THREE.Group();
   const tailGroup = new THREE.Group();
   const bodyBlocksGroup = new THREE.Group();
-  upper.add(torso, tailGroup, bodyBlocksGroup);
+  upper.add(torso, outfitGroup, tailGroup, bodyBlocksGroup);
 
   const head = new THREE.Group();
   const headPartsGroup = new THREE.Group();
@@ -332,6 +483,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   function rebuildCharacter() {
     disposeGroupChildren(torso);
+    disposeGroupChildren(outfitGroup);
     disposeGroupChildren(tailGroup);
     disposeGroupChildren(bodyBlocksGroup);
     disposeGroupChildren(headPartsGroup);
@@ -345,29 +497,39 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     customHitMeshesHead = [];
     customHitMeshesBody = [];
 
+    rebuildMouseRig();
+
     const arch = ARCH_PRESETS[bp.body.archetype] || ARCH_PRESETS.chubby;
     const hs = bp.body.headScale;
     const bs = bp.body.bodyScale;
     const ch = bp.body.chubbiness;
+    const finish = bp.parts.finish || "vinyl";
 
     const headR = [arch.headR[0] * hs * (0.9 + ch * 0.1), arch.headR[1] * hs, arch.headR[2] * hs * (0.9 + ch * 0.1)];
     const bodyR = [arch.bodyR[0] * bs * ch, arch.bodyR[1] * bs, arch.bodyR[2] * bs * ch];
     const headY = 0.6 + bodyR[1] * 1.48;
+    const torsoY = bodyR[1] * 0.88;
     head.position.set(0, headY, 0.14);
     headAnchors = { rx: headR[0], topY: headR[1], eyeY: 0.04, frontZ: headR[2], scale: hs * 0.9 };
 
-    const mPrimary = flat(bp.colors.primary);
-    const mSecondary = flat(bp.colors.secondary);
-    const mAccent = flat(bp.colors.accent);
+    const mPrimary = createSurfaceMat(bp.colors.primary, finish);
+    const mSecondary = createSurfaceMat(bp.colors.secondary, finish);
+    const mAccent = createSurfaceMat(bp.colors.accent, finish);
     const mOutline = rimMat(bp.colors.outline);
     const mEye = flat(bp.colors.eye);
     const mCheek = flat(bp.colors.cheek);
-    const mDark = flat(bp.colors.outline);
+    const mDark = createSurfaceMat(bp.colors.outline, finish);
+    const mDarkFlat = flat(bp.colors.outline);
+    const mAccCol = createSurfaceMat(bp.parts.accessoryColor || "#38bdf8", finish);
+    const mOutfit = createSurfaceMat(bp.parts.outfitColor || "#f43f5e", finish);
+    const mFacewear = createSurfaceMat(bp.parts.facewearColor || "#1e293b", finish);
+    const mWhite = createSurfaceMat("#ffffff", finish);
+    const mGold = createSurfaceMat("#fbbf24", finish);
 
     // 1. 躯干与肚皮 + 小脚脚
     const bodyGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.56, 1.48) : new THREE.SphereGeometry(1, 32, 24);
     const bodyMesh = addOutlinedMesh(torso, bodyGeo, mPrimary, mOutline, bodyR, 1.055);
-    torso.position.set(0, bodyR[1] * 0.88, -0.04);
+    torso.position.set(0, torsoY, -0.04);
     customHitMeshesBody.push(bodyMesh);
 
     const bellyGeo = arch.boxy ? new THREE.BoxGeometry(1.12, 1.15, 0.45) : new THREE.SphereGeometry(1, 24, 18);
@@ -383,7 +545,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
 
     // 2. 头部轮廓
-    const headGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.52, 1.50) : new THREE.SphereGeometry(1, 36, 26);
+    const headGeo = arch.boxy
+      ? new THREE.BoxGeometry(1.56, 1.52, 1.50)
+      : arch.pear
+        ? createPearSphereGeo(36, 26)
+        : new THREE.SphereGeometry(1, 36, 26);
     const headMesh = addOutlinedMesh(headPartsGroup, headGeo, mPrimary, mOutline, headR, 1.055);
     customHitMeshesHead.push(headMesh);
 
@@ -391,14 +557,112 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const muzzleGeo = arch.boxy ? new THREE.BoxGeometry(1.05, 0.66, 0.36) : new THREE.SphereGeometry(1, 24, 18);
     const muzzle = new THREE.Mesh(muzzleGeo, mSecondary);
     muzzle.scale.set(headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32);
-    muzzle.position.set(0, -headR[1] * 0.24, headR[2] * 0.76);
+    muzzle.position.set(0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76));
     headPartsGroup.add(muzzle);
 
-    // 3. 耳朵 / 头角
+    // 2.5 花纹与斑点 (pattern)
+    const pattern = bp.parts.pattern || "none";
+    const faceZ = headR[2] * (arch.boxy ? 0.78 : arch.pear ? 0.99 : 0.96);
+    const eyeY = headR[1] * 0.08;
+    const eyeX = headR[0] * 0.36;
+
+    if (pattern === "panda") {
+      for (const s of [-1, 1]) {
+        const patch = new THREE.Mesh(new THREE.SphereGeometry(0.21 * hs, 18, 14), mDark);
+        patch.scale.set(1.12, 0.88, 0.36);
+        patch.rotation.z = s * -0.26;
+        patch.position.set(s * eyeX * 0.96, eyeY - 0.01 * hs, faceZ * 0.92);
+        headPartsGroup.add(patch);
+      }
+      const band = new THREE.Mesh(new THREE.TorusGeometry(bodyR[0] * 0.82, bodyR[1] * 0.16, 12, 28), mDark);
+      band.rotation.x = Math.PI / 2;
+      band.scale.set(1.0, bodyR[2] / Math.max(0.2, bodyR[0]), 1.0);
+      band.position.set(0, bodyR[1] * 0.48, 0);
+      torso.add(band);
+    } else if (pattern === "calico") {
+      const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.32 * hs, 18, 14), mAccent);
+      p1.scale.set(1.05, 0.85, 0.52);
+      p1.position.set(-headR[0] * 0.46, headR[1] * 0.48, headR[2] * 0.56);
+      const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.26 * hs, 18, 14), mDark);
+      p2.scale.set(1.0, 0.82, 0.48);
+      p2.position.set(headR[0] * 0.50, headR[1] * 0.40, headR[2] * 0.48);
+      headPartsGroup.add(p1, p2);
+      const bSpot = new THREE.Mesh(new THREE.SphereGeometry(0.28 * bs, 16, 14), mAccent);
+      bSpot.scale.set(0.85, 1.05, 0.45);
+      bSpot.position.set(bodyR[0] * 0.54, bodyR[1] * 0.12, bodyR[2] * 0.62);
+      torso.add(bSpot);
+    } else if (pattern === "tabby") {
+      for (const i of [-1, 0, 1]) {
+        const stripe = new THREE.Mesh(new THREE.CapsuleGeometry(0.028 * hs, 0.16 * hs, 6, 10), mAccent);
+        stripe.position.set(i * 0.11 * hs, headR[1] * 0.56, faceZ * 0.82);
+        stripe.rotation.x = -0.35;
+        stripe.rotation.z = -i * 0.14;
+        headPartsGroup.add(stripe);
+      }
+      for (const s of [-1, 1]) {
+        for (const r of [-1, 1]) {
+          const wh = new THREE.Mesh(new THREE.CapsuleGeometry(0.018 * hs, 0.13 * hs, 6, 8), mDarkFlat);
+          wh.rotation.z = Math.PI / 2 + s * r * 0.16;
+          wh.position.set(s * headR[0] * 0.72, -headR[1] * (0.12 + r * 0.08), faceZ * 0.78);
+          headPartsGroup.add(wh);
+        }
+      }
+    } else if (pattern === "tuxedo") {
+      const bib = new THREE.Mesh(new THREE.ConeGeometry(bodyR[0] * 0.44, bodyR[1] * 0.76, 16), mWhite);
+      bib.rotation.z = Math.PI;
+      bib.scale.set(1, 1, 0.24);
+      bib.position.set(0, bodyR[1] * 0.22, bodyR[2] * 0.80);
+      torso.add(bib);
+      for (const s of [-1, 1]) {
+        const mask = new THREE.Mesh(new THREE.SphereGeometry(0.26 * hs, 16, 12), mSecondary);
+        mask.scale.set(0.95, 0.55, 0.32);
+        mask.position.set(s * headR[0] * 0.36, -headR[1] * 0.28, faceZ * 0.88);
+        headPartsGroup.add(mask);
+      }
+    } else if (pattern === "spots") {
+      const spotSpecs = [
+        [headPartsGroup, -headR[0] * 0.48, headR[1] * 0.34, faceZ * 0.78, 0.20 * hs, 0.17 * hs, 0.09 * hs],
+        [headPartsGroup, headR[0] * 0.54, -headR[1] * 0.12, faceZ * 0.70, 0.15 * hs, 0.13 * hs, 0.08 * hs],
+        [torso, -bodyR[0] * 0.54, bodyR[1] * 0.22, bodyR[2] * 0.64, 0.22 * bs, 0.18 * bs, 0.10 * bs],
+        [torso, bodyR[0] * 0.48, -bodyR[1] * 0.26, bodyR[2] * 0.68, 0.19 * bs, 0.16 * bs, 0.09 * bs],
+      ];
+      for (const [par, x, y, z, sx, sy, sz] of spotSpecs) {
+        const sp = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), mAccent);
+        sp.scale.set(sx, sy, sz);
+        sp.position.set(x, y, z);
+        par.add(sp);
+      }
+    } else if (pattern === "heart-belly") {
+      const hMesh = new THREE.Mesh(createHeartGeometry(0.36 * bs), mAccent);
+      hMesh.scale.set(1, 1, 0.45);
+      hMesh.position.set(0, -bodyR[1] * 0.06, bodyR[2] * 1.02);
+      torso.add(hMesh);
+    } else if (pattern === "star-belly") {
+      const st = new THREE.Mesh(new THREE.OctahedronGeometry(0.20 * bs, 0), mAccent);
+      st.scale.set(1.0, 1.0, 0.42);
+      st.position.set(0, -bodyR[1] * 0.06, bodyR[2] * 1.03);
+      torso.add(st);
+    }
+
+    // 3. 耳朵 / 头角（14 款）
     const earType = bp.parts.ears;
     const eSize = bp.parts.earSize;
     const eSpread = bp.parts.earSpread;
-    if (earType !== "none") {
+    if (earType === "sprout") {
+      const g = new THREE.Group();
+      g.position.set(0, headR[1] * 0.94, 0.02);
+      const stem = addOutlinedMesh(g, new THREE.CylinderGeometry(0.032 * eSize, 0.04 * eSize, 0.32 * eSize, 10), mAccent, mOutline, [1, 1, 1], 1.12);
+      stem.position.y = 0.14 * eSize;
+      for (const s of [-1, 1]) {
+        const leaf = addOutlinedMesh(g, new THREE.SphereGeometry(0.14 * eSize, 14, 10), mAccent, mOutline, [1.45, 0.55, 0.62], 1.09);
+        leaf.position.set(s * 0.15 * eSize, 0.30 * eSize, 0);
+        leaf.rotation.z = s * 0.42;
+      }
+      g.userData.baseRz = 0;
+      earNodes.push(g);
+      earsGroup.add(g);
+      customHitMeshesHead.push(g);
+    } else if (earType !== "none") {
       for (const s of [-1, 1]) {
         const g = new THREE.Group();
         if (earType === "cat" || earType === "fox") {
@@ -427,18 +691,51 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           customHitMeshesHead.push(ear);
         } else if (earType === "lop") {
           const earGeo = new THREE.CapsuleGeometry(0.15 * eSize, 0.56 * eSize, 8, 16);
-          g.position.set(s * headR[0] * 0.88 * eSpread, headR[1] * 0.28, 0.02);
-          g.rotation.set(0.12, 0, s * 2.55);
-          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1, 1, 0.62], 1.08);
-          ear.position.y = 0.28 * eSize;
+          g.position.set(s * headR[0] * 0.88 * eSpread, headR[1] * 0.36, 0.04);
+          g.rotation.set(0.08, 0, -s * 2.68);
+          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.02, 1, 0.62], 1.08);
+          ear.position.y = 0.34 * eSize;
+          const inner = new THREE.Mesh(earGeo, mAccent);
+          inner.scale.set(0.54, 0.66, 0.42);
+          inner.position.set(0, 0.36 * eSize, 0.06 * eSize);
+          g.add(inner);
           customHitMeshesHead.push(ear);
-        } else if (earType === "bear") {
+        } else if (earType === "puppy") {
+          const earGeo = new THREE.SphereGeometry(0.22 * eSize, 18, 14);
+          g.position.set(s * headR[0] * 0.82 * eSpread, headR[1] * 0.46, 0.04);
+          g.rotation.set(0.12, 0, s * 0.42);
+          const ear = addOutlinedMesh(g, earGeo, mAccent, mOutline, [0.76, 1.55, 0.52], 1.08);
+          ear.position.y = -0.18 * eSize;
+          customHitMeshesHead.push(ear);
+        } else if (earType === "bear" || earType === "panda") {
           const earGeo = new THREE.SphereGeometry(0.24 * eSize, 20, 16);
           g.position.set(s * headR[0] * 0.66 * eSpread, headR[1] * 0.78, -0.04);
-          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1, 1, 0.62], 1.08);
-          const inner = new THREE.Mesh(earGeo, mSecondary);
-          inner.scale.set(0.56, 0.56, 0.45);
-          inner.position.set(0, 0, 0.08 * eSize);
+          const earFill = earType === "panda" ? mDark : mPrimary;
+          const ear = addOutlinedMesh(g, earGeo, earFill, mOutline, [1, 1, 0.62], 1.08);
+          if (earType === "bear") {
+            const inner = new THREE.Mesh(earGeo, mSecondary);
+            inner.scale.set(0.56, 0.56, 0.45);
+            inner.position.set(0, 0, 0.08 * eSize);
+            g.add(inner);
+          }
+          customHitMeshesHead.push(ear);
+        } else if (earType === "mouse") {
+          const earGeo = new THREE.SphereGeometry(0.32 * eSize, 22, 16);
+          g.position.set(s * headR[0] * 0.72 * eSpread, headR[1] * 0.82, -0.04);
+          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1, 1, 0.34], 1.07);
+          const inner = new THREE.Mesh(earGeo, mAccent);
+          inner.scale.set(0.62, 0.62, 0.30);
+          inner.position.set(0, 0, 0.06 * eSize);
+          g.add(inner);
+          customHitMeshesHead.push(ear);
+        } else if (earType === "capy") {
+          const earGeo = new THREE.SphereGeometry(0.15 * eSize, 16, 12);
+          g.position.set(s * headR[0] * 0.58 * eSpread, headR[1] * 0.74, -0.06);
+          g.rotation.z = -s * 0.32;
+          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.05, 0.86, 0.56], 1.09);
+          const inner = new THREE.Mesh(earGeo, mDark);
+          inner.scale.set(0.52, 0.48, 0.36);
+          inner.position.set(0, -0.01 * eSize, 0.05 * eSize);
           g.add(inner);
           customHitMeshesHead.push(ear);
         } else if (earType === "horns") {
@@ -448,12 +745,22 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           const horn = addOutlinedMesh(g, hornGeo, mAccent, mOutline, [1, 1, 1], 1.09);
           horn.position.y = 0.20 * eSize;
           customHitMeshesHead.push(horn);
+        } else if (earType === "dragon") {
+          const baseHorn = new THREE.ConeGeometry(0.12 * eSize, 0.46 * eSize, 14);
+          g.position.set(s * headR[0] * 0.48 * eSpread, headR[1] * 0.82, -0.02);
+          g.rotation.set(-0.32, 0, -s * 0.34);
+          const h1 = addOutlinedMesh(g, baseHorn, mAccent, mOutline, [1, 1, 1], 1.09);
+          h1.position.y = 0.22 * eSize;
+          const fin = addOutlinedMesh(g, new THREE.ConeGeometry(0.10 * eSize, 0.24 * eSize, 10), mPrimary, mOutline, [0.45, 1, 0.8], 1.09);
+          fin.position.set(s * 0.22 * eSize, -0.26 * eSize, -0.04);
+          fin.rotation.z = -s * 1.15;
+          customHitMeshesHead.push(h1);
         } else if (earType === "antenna") {
           const stemGeo = new THREE.CylinderGeometry(0.032 * eSize, 0.032 * eSize, 0.40 * eSize, 10);
           const tipGeo = new THREE.SphereGeometry(0.11 * eSize, 16, 12);
           g.position.set(s * headR[0] * 0.34 * eSpread, headR[1] * 0.88, 0.02);
           g.rotation.z = -s * 0.22;
-          const stem = new THREE.Mesh(stemGeo, mDark);
+          const stem = new THREE.Mesh(stemGeo, mDarkFlat);
           stem.position.y = 0.18 * eSize;
           const bulb = addOutlinedMesh(g, tipGeo, mAccent, mOutline, [1, 1, 1], 1.09);
           bulb.position.y = 0.40 * eSize;
@@ -466,13 +773,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
-    // 4. 五官（眼睛 / 腮红 / 嘴巴）
-    const faceZ = headR[2] * (arch.boxy ? 0.78 : 0.96);
-    const eyeY = headR[1] * 0.08;
-    const eyeX = headR[0] * 0.36;
+    // 4. 五官（11 款眼睛 / 腮红 / 10 款嘴巴）
     rightEye.set(eyeX, eyeY, faceZ);
+    const eyeStyle = bp.parts.eyes;
 
-    if (bp.parts.eyes === "visor") {
+    if (eyeStyle === "visor") {
       const visor = new THREE.Mesh(
         new THREE.BoxGeometry(headR[0] * 1.18, headR[1] * 0.34, 0.14),
         flat(bp.colors.eye),
@@ -487,91 +792,256 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         const eg = new THREE.Group();
         eg.position.set(s * eyeX, eyeY, faceZ);
         const openGroup = new THREE.Group();
-        const ballEye = new THREE.Mesh(new THREE.SphereGeometry(0.115 * hs, 16, 14), mEye);
-        ballEye.scale.set(0.95, 1.12, 0.45);
+
+        const isDot = eyeStyle === "dot";
+        const isSparkle = eyeStyle === "sparkle";
+        const eyeRad = (isDot ? 0.072 : isSparkle ? 0.132 : 0.115) * hs;
+        const ballEye = new THREE.Mesh(new THREE.SphereGeometry(eyeRad, 18, 14), mEye);
+        ballEye.scale.set(isDot ? 1.0 : 0.96, isDot ? 1.0 : 1.12, 0.45);
         openGroup.add(ballEye);
 
-        const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.048 * hs, 12, 10), flat("#ffffff"));
-        pupil.scale.set(1, 1, 0.5);
-        pupil.position.set(-0.035 * hs, 0.035 * hs, 0.048 * hs);
-        openGroup.add(pupil);
-
-        if (bp.parts.eyes === "star") {
-          const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.055 * hs, 0), flat("#fde047"));
-          star.position.set(0.02 * hs, -0.02 * hs, 0.052 * hs);
-          openGroup.add(star);
+        let pupil = null;
+        if (!isDot) {
+          pupil = new THREE.Mesh(new THREE.SphereGeometry((isSparkle ? 0.052 : 0.046) * hs, 12, 10), flat("#ffffff"));
+          pupil.scale.set(1, 1, 0.5);
+          pupil.position.set(-0.036 * hs, 0.038 * hs, 0.052 * hs);
+          openGroup.add(pupil);
+        } else {
+          pupil = new THREE.Mesh(new THREE.SphereGeometry(0.022 * hs, 10, 8), flat("#ffffff"));
+          pupil.scale.set(1, 1, 0.5);
+          pupil.position.set(0.022 * hs, 0.024 * hs, 0.034 * hs);
+          openGroup.add(pupil);
         }
 
-        const shutLine = new THREE.Mesh(new THREE.BoxGeometry(0.21 * hs, 0.042 * hs, 0.06), mDark);
-        shutLine.rotation.z = s * (bp.parts.eyes === "happy" ? -0.14 : 0.10);
-        shutLine.visible = bp.parts.eyes === "sleepy";
-        if (bp.parts.eyes === "happy") {
+        if (isSparkle) {
+          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.082 * hs, 14, 10), flat(bp.colors.accent));
+          iris.scale.set(0.95, 0.72, 0.42);
+          iris.position.set(0, -0.042 * hs, 0.032 * hs);
+          const subDot = new THREE.Mesh(new THREE.SphereGeometry(0.024 * hs, 10, 8), flat("#ffffff"));
+          subDot.position.set(0.044 * hs, -0.042 * hs, 0.058 * hs);
+          openGroup.add(iris, subDot);
+        } else if (eyeStyle === "star") {
+          const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.056 * hs, 0), flat("#fde047"));
+          star.position.set(0.02 * hs, -0.02 * hs, 0.055 * hs);
+          openGroup.add(star);
+        } else if (eyeStyle === "heart") {
+          const ht = new THREE.Mesh(createHeartGeometry(0.11 * hs), flat("#fb7185"));
+          ht.position.set(0.015 * hs, -0.02 * hs, 0.056 * hs);
+          openGroup.add(ht);
+        } else if (eyeStyle === "cat") {
+          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.105 * hs, 14, 12), flat(bp.colors.accent));
+          iris.scale.set(0.96, 1.08, 0.42);
+          iris.position.z = 0.014 * hs;
+          const slit = new THREE.Mesh(new THREE.CapsuleGeometry(0.024 * hs, 0.11 * hs, 6, 8), flat("#111111"));
+          slit.position.z = 0.048 * hs;
+          openGroup.add(iris, slit);
+        }
+
+        if (eyeStyle === "angry") {
+          const brow = new THREE.Mesh(new THREE.BoxGeometry(0.22 * hs, 0.044 * hs, 0.06), mDarkFlat);
+          brow.position.set(0, 0.14 * hs, 0.03 * hs);
+          brow.rotation.z = s * 0.28;
+          eg.add(brow);
+        }
+
+        const shutLine = new THREE.Mesh(new THREE.BoxGeometry(0.21 * hs, 0.042 * hs, 0.06), mDarkFlat);
+        shutLine.rotation.z = s * (eyeStyle === "happy" || (eyeStyle === "wink" && s === 1) ? -0.18 : 0.10);
+        const alwaysShut = eyeStyle === "sleepy" || (eyeStyle === "wink" && s === 1);
+        shutLine.visible = alwaysShut;
+        if (eyeStyle === "happy") {
           openGroup.scale.set(1.05, 0.45, 1);
-        } else if (bp.parts.eyes === "sleepy") {
+        } else if (alwaysShut) {
           openGroup.visible = false;
         }
         eg.add(openGroup, shutLine);
         faceGroup.add(eg);
-        eyeNodes.push({ open: openGroup, shut: shutLine, pupil, baseX: s * eyeX, baseY: eyeY, s });
+        eyeNodes.push({ open: openGroup, shut: shutLine, pupil, baseX: s * eyeX, baseY: eyeY, s, alwaysShut });
       }
     }
 
     if (bp.parts.blush) {
       for (const s of [-1, 1]) {
-        const ch = new THREE.Mesh(new THREE.SphereGeometry(0.11 * hs, 14, 10), mCheek);
-        ch.scale.set(1.15, 0.65, 0.35);
-        ch.position.set(s * headR[0] * 0.54, -headR[1] * 0.14, faceZ * 0.94);
-        faceGroup.add(ch);
+        const chMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11 * hs, 14, 10), mCheek);
+        chMesh.scale.set(1.18, 0.64, 0.35);
+        chMesh.position.set(s * headR[0] * 0.54, -headR[1] * 0.14, faceZ * 0.94);
+        faceGroup.add(chMesh);
       }
     }
 
     const mouthY = -headR[1] * 0.22;
-    const mouthZ = faceZ + 0.02;
-    if (bp.parts.mouth === "beak") {
+    const muzzleFrontZ = headR[2] * ((arch.pear ? 0.80 : 0.76) + (arch.boxy ? 0.18 : 0.32));
+    const mouthZ = Math.max(faceZ + 0.03, muzzleFrontZ + 0.012);
+    const mStyle = bp.parts.mouth;
+    if (mStyle === "beak") {
       const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14 * hs, 0.24 * hs, 14), mAccent);
       beak.rotation.x = Math.PI / 2;
       beak.scale.set(1.2, 1, 0.72);
       beak.position.set(0, mouthY, mouthZ + 0.08);
       faceGroup.add(beak);
-    } else if (bp.parts.mouth === "open") {
+    } else if (mStyle === "open") {
       const op = new THREE.Mesh(new THREE.SphereGeometry(0.095 * hs, 14, 12), flat("#d94862"));
       op.scale.set(1.1, 1.0, 0.36);
       op.position.set(0, mouthY - 0.02, mouthZ);
-      faceGroup.add(op);
-    } else if (bp.parts.mouth === "flat") {
-      const fl = new THREE.Mesh(new THREE.BoxGeometry(0.18 * hs, 0.036 * hs, 0.05), mDark);
+      const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.062 * hs, 12, 10), flat("#fda4af"));
+      tongue.scale.set(1.0, 0.72, 0.32);
+      tongue.position.set(0, mouthY - 0.055 * hs, mouthZ + 0.015);
+      faceGroup.add(op, tongue);
+    } else if (mStyle === "flat") {
+      const fl = new THREE.Mesh(new THREE.BoxGeometry(0.18 * hs, 0.036 * hs, 0.05), mDarkFlat);
       fl.position.set(0, mouthY, mouthZ);
       faceGroup.add(fl);
+    } else if (mStyle === "kiss") {
+      const o = new THREE.Mesh(new THREE.TorusGeometry(0.048 * hs, 0.018 * hs, 8, 16), flat("#e11d48"));
+      o.position.set(0, mouthY - 0.01 * hs, mouthZ + 0.01);
+      faceGroup.add(o);
+    } else if (mStyle === "wavy") {
+      for (let i = -1; i <= 1; i++) {
+        const seg = new THREE.Mesh(new THREE.BoxGeometry(0.075 * hs, 0.03 * hs, 0.05), mDarkFlat);
+        seg.position.set(i * 0.065 * hs, mouthY + (i === 0 ? 0.015 : -0.01) * hs, mouthZ);
+        seg.rotation.z = i === 0 ? 0 : i * -0.35;
+        faceGroup.add(seg);
+      }
+    } else if (mStyle === "mustache") {
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
+      nose.scale.set(1.2, 0.78, 0.55);
+      nose.position.set(0, mouthY + 0.055 * hs, mouthZ + 0.015);
+      faceGroup.add(nose);
+      for (const s of [-1, 1]) {
+        const st = new THREE.Mesh(new THREE.CapsuleGeometry(0.036 * hs, 0.14 * hs, 8, 10), mDark);
+        st.rotation.z = Math.PI / 2 + s * 0.22;
+        st.position.set(s * 0.095 * hs, mouthY - 0.015 * hs, mouthZ + 0.025);
+        faceGroup.add(st);
+      }
     } else {
-      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDark);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
       nose.scale.set(1.2, 0.78, 0.55);
       nose.position.set(0, mouthY + 0.045 * hs, mouthZ + 0.01);
       faceGroup.add(nose);
       for (const s of [-1, 1]) {
-        const sm = new THREE.Mesh(new THREE.BoxGeometry(0.11 * hs, 0.032 * hs, 0.05), mDark);
-        sm.rotation.z = s * (bp.parts.mouth === "cat" ? -0.45 : -0.25);
+        const sm = new THREE.Mesh(new THREE.BoxGeometry(0.11 * hs, 0.032 * hs, 0.05), mDarkFlat);
+        sm.rotation.z = s * (mStyle === "cat" || mStyle === "fang" ? -0.45 : -0.25);
         sm.position.set(s * 0.055 * hs, mouthY - 0.02 * hs, mouthZ);
         faceGroup.add(sm);
       }
+      if (mStyle === "fang") {
+        const fang = new THREE.Mesh(new THREE.ConeGeometry(0.032 * hs, 0.075 * hs, 8), flat("#ffffff"));
+        fang.rotation.z = Math.PI;
+        fang.position.set(0.068 * hs, mouthY - 0.058 * hs, mouthZ + 0.012);
+        faceGroup.add(fang);
+      } else if (mStyle === "tongue") {
+        const tng = new THREE.Mesh(new THREE.SphereGeometry(0.056 * hs, 12, 10), flat("#fb7185"));
+        tng.scale.set(0.95, 1.15, 0.42);
+        tng.position.set(0.015 * hs, mouthY - 0.068 * hs, mouthZ + 0.015);
+        faceGroup.add(tng);
+      }
     }
 
-    // 5. 尾巴 / 背翼
+    // 4.5 独立面饰 / 眼镜 (facewear)
+    const fw = bp.parts.facewear || "none";
+    const fwZ = faceZ + 0.075;
+    if (fw === "round-glasses" || fw === "square-glasses" || fw === "sunglasses" || fw === "star-glasses") {
+      const gGrp = new THREE.Group();
+      const lensOpacity = fw === "sunglasses" ? 0.86 : 0.22;
+      const lensCol = fw === "sunglasses" ? bp.parts.facewearColor : "#e0f2fe";
+      const mLens = new THREE.MeshBasicMaterial({ color: lensCol, transparent: true, opacity: lensOpacity, side: THREE.DoubleSide });
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(eyeX * 0.72, 0.032 * hs, 0.032 * hs), mFacewear);
+      bridge.position.set(0, eyeY + 0.01 * hs, fwZ);
+      gGrp.add(bridge);
+
+      for (const s of [-1, 1]) {
+        if (fw === "round-glasses") {
+          const rim = new THREE.Mesh(new THREE.TorusGeometry(0.18 * hs, 0.024 * hs, 10, 24), mFacewear);
+          rim.position.set(s * eyeX, eyeY, fwZ);
+          const lens = new THREE.Mesh(new THREE.CircleGeometry(0.165 * hs, 20), mLens);
+          lens.position.set(s * eyeX, eyeY, fwZ - 0.006);
+          gGrp.add(rim, lens);
+        } else if (fw === "square-glasses" || fw === "sunglasses") {
+          const w = 0.34 * hs;
+          const h = 0.24 * hs;
+          const top = new THREE.Mesh(new THREE.BoxGeometry(w, 0.034 * hs, 0.035 * hs), mFacewear);
+          top.position.set(s * eyeX, eyeY + h * 0.5, fwZ);
+          const bot = top.clone();
+          bot.position.y = eyeY - h * 0.5;
+          const lBar = new THREE.Mesh(new THREE.BoxGeometry(0.034 * hs, h, 0.035 * hs), mFacewear);
+          lBar.position.set(s * eyeX - w * 0.5 + 0.015 * hs, eyeY, fwZ);
+          const rBar = lBar.clone();
+          rBar.position.x = s * eyeX + w * 0.5 - 0.015 * hs;
+          const lens = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.04 * hs, h - 0.04 * hs), mLens);
+          lens.position.set(s * eyeX, eyeY, fwZ - 0.005);
+          gGrp.add(top, bot, lBar, rBar, lens);
+          if (fw === "sunglasses") {
+            const glint = new THREE.Mesh(new THREE.BoxGeometry(0.14 * hs, 0.028 * hs, 0.01), flat("#ffffff"));
+            glint.rotation.z = 0.65;
+            glint.position.set(s * eyeX - 0.04 * hs, eyeY + 0.02 * hs, fwZ + 0.012);
+            gGrp.add(glint);
+          }
+        } else if (fw === "star-glasses") {
+          const rim = new THREE.Mesh(new THREE.TorusGeometry(0.18 * hs, 0.028 * hs, 6, 5), mFacewear);
+          rim.rotation.z = Math.PI * 0.1;
+          rim.position.set(s * eyeX, eyeY, fwZ);
+          const lens = new THREE.Mesh(new THREE.CircleGeometry(0.16 * hs, 5), new THREE.MeshBasicMaterial({ color: bp.parts.facewearColor, transparent: true, opacity: 0.32 }));
+          lens.rotation.z = Math.PI * 0.1;
+          lens.position.set(s * eyeX, eyeY, fwZ - 0.006);
+          gGrp.add(rim, lens);
+        }
+        // 眼镜腿
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.026 * hs, 0.026 * hs, headR[2] * 0.82), mFacewear);
+        arm.position.set(s * (eyeX + 0.17 * hs), eyeY + 0.02 * hs, fwZ - headR[2] * 0.42);
+        gGrp.add(arm);
+      }
+      faceGroup.add(gGrp);
+    } else if (fw === "monocle") {
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.17 * hs, 0.022 * hs, 10, 24), mFacewear);
+      rim.position.set(eyeX, eyeY, fwZ);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.155 * hs, 20), new THREE.MeshBasicMaterial({ color: "#bae6fd", transparent: true, opacity: 0.25 }));
+      lens.position.set(eyeX, eyeY, fwZ - 0.005);
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.01 * hs, 0.01 * hs, 0.34 * hs, 6), mFacewear);
+      chain.position.set(eyeX + 0.17 * hs, eyeY - 0.18 * hs, fwZ - 0.01);
+      chain.rotation.z = -0.18;
+      faceGroup.add(rim, lens, chain);
+    } else if (fw === "bandaid") {
+      const pl = addOutlinedMesh(faceGroup, new THREE.BoxGeometry(0.24 * hs, 0.095 * hs, 0.032 * hs), mFacewear, mOutline, [1, 1, 1], 1.12);
+      pl.position.set(headR[0] * 0.46, -headR[1] * 0.12, faceZ + 0.015);
+      pl.rotation.set(0, 0.34, -0.22);
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(0.09 * hs, 0.072 * hs, 0.036 * hs), mWhite);
+      pad.position.set(headR[0] * 0.46, -headR[1] * 0.12, faceZ + 0.02);
+      pad.rotation.set(0, 0.34, -0.22);
+      faceGroup.add(pad);
+    } else if (fw === "mask") {
+      const maskGeo = new THREE.SphereGeometry(1, 20, 14);
+      const mk = addOutlinedMesh(faceGroup, maskGeo, mFacewear, mOutline, [headR[0] * 0.56, headR[1] * 0.32, headR[2] * 0.24], 1.08);
+      mk.position.set(0, -headR[1] * 0.24, faceZ - 0.04);
+      const pleat = new THREE.Mesh(new THREE.BoxGeometry(headR[0] * 0.72, 0.02 * hs, 0.03), mWhite);
+      pleat.position.set(0, -headR[1] * 0.24, faceZ + headR[2] * 0.20);
+      faceGroup.add(pleat);
+    }
+
+    // 5. 尾巴 / 背部挂件（12 款）
     const tailType = bp.parts.tail;
     tailBaseRot.set(0, 0, 0);
-    if (tailType === "cat" || tailType === "devil") {
+    if (tailType === "cat" || tailType === "devil" || tailType === "dragon") {
       const curve = new THREE.CatmullRomCurve3([
         V(0, 0.25, -bodyR[2] * 0.75),
         V(0.45, 0.22, -bodyR[2] - 0.25),
         V(0.86, 0.55, -bodyR[2] - 0.15),
         V(0.98, 0.96, -bodyR[2]),
       ]);
-      const tGeo = new THREE.TubeGeometry(curve, 18, tailType === "devil" ? 0.065 : 0.11, 10, false);
-      const tm = addOutlinedMesh(tailGroup, tGeo, tailType === "devil" ? mDark : mPrimary, mOutline, [1, 1, 1], 1.12);
+      const radius = tailType === "devil" ? 0.065 : tailType === "dragon" ? 0.125 : 0.11;
+      const tGeo = new THREE.TubeGeometry(curve, 18, radius, 10, false);
+      const tMat = tailType === "devil" ? mDark : mPrimary;
+      const tm = addOutlinedMesh(tailGroup, tGeo, tMat, mOutline, [1, 1, 1], 1.12);
       customHitMeshesBody.push(tm);
       if (tailType === "devil") {
-        const spear = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.24, 4), mAccent);
+        const spear = addOutlinedMesh(tailGroup, new THREE.ConeGeometry(0.16, 0.24, 4), mAccent, mOutline, [1, 1, 1], 1.12);
         spear.position.set(0.98, 1.06, -bodyR[2]);
-        tailGroup.add(spear);
+      } else if (tailType === "dragon") {
+        for (const u of [0.32, 0.58, 0.84]) {
+          const pt = curve.getPoint(u);
+          const sp = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.18, 6), mAccent);
+          sp.position.set(pt.x, pt.y + 0.14, pt.z);
+          sp.rotation.z = -0.35;
+          tailGroup.add(sp);
+        }
       }
     } else if (tailType === "fox") {
       const fGeo = new THREE.SphereGeometry(0.36 * bs, 20, 16);
@@ -582,42 +1052,277 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       tip.position.set(0.92 * bs, 0.92 * bs, -bodyR[2] - 0.24);
       tailGroup.add(tip);
       customHitMeshesBody.push(puff);
+    } else if (tailType === "shiba") {
+      const curl = addOutlinedMesh(tailGroup, new THREE.TorusGeometry(0.22 * bs, 0.11 * bs, 12, 22, Math.PI * 1.55), mPrimary, mOutline, [1, 1, 1], 1.10);
+      curl.position.set(0, 0.62 * bs, -bodyR[2] * 0.98);
+      curl.rotation.y = Math.PI / 2;
+      curl.rotation.z = 0.6;
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.115 * bs, 12, 10), mSecondary);
+      tip.position.set(0, 0.80 * bs, -bodyR[2] * 0.98 - 0.08 * bs);
+      tailGroup.add(tip);
+      customHitMeshesBody.push(curl);
     } else if (tailType === "bunny") {
       const bGeo = new THREE.SphereGeometry(0.24 * bs, 16, 14);
       const puff = addOutlinedMesh(tailGroup, bGeo, mSecondary, mOutline, [1, 1, 1], 1.09);
       puff.position.set(0, 0.38 * bs, -bodyR[2] * 0.92);
       customHitMeshesBody.push(puff);
-    } else if (tailType === "wings") {
-      const wGeo = new THREE.SphereGeometry(0.36 * bs, 16, 12);
+    } else if (tailType === "mermaid") {
+      const stem = addOutlinedMesh(tailGroup, new THREE.ConeGeometry(0.20 * bs, 0.68 * bs, 14), mAccent, mOutline, [1, 1, 0.65], 1.09);
+      stem.position.set(0, 0.38 * bs, -bodyR[2] - 0.18 * bs);
+      stem.rotation.x = -1.1;
       for (const s of [-1, 1]) {
-        const wing = addOutlinedMesh(tailGroup, wGeo, mSecondary, mOutline, [1.35, 0.68, 0.25], 1.08);
-        wing.position.set(s * (bodyR[0] + 0.34 * bs), bodyR[1] * 0.88, -bodyR[2] * 0.55);
-        wing.rotation.set(0.2, s * 0.4, s * 0.28);
+        const fin = addOutlinedMesh(tailGroup, new THREE.SphereGeometry(0.22 * bs, 14, 10), mAccent, mOutline, [1.25, 0.58, 0.25], 1.09);
+        fin.position.set(s * 0.18 * bs, 0.24 * bs, -bodyR[2] - 0.56 * bs);
+        fin.rotation.set(0.3, s * 0.25, s * -0.45);
+      }
+      customHitMeshesBody.push(stem);
+    } else if (tailType === "wings" || tailType === "bat-wings") {
+      const wGeo = tailType === "bat-wings"
+        ? new THREE.ConeGeometry(0.34 * bs, 0.62 * bs, 4)
+        : new THREE.SphereGeometry(0.36 * bs, 16, 12);
+      const wMat = tailType === "bat-wings" ? mDark : mSecondary;
+      for (const s of [-1, 1]) {
+        const wing = addOutlinedMesh(
+          tailGroup,
+          wGeo,
+          wMat,
+          mOutline,
+          tailType === "bat-wings" ? [1.25, 0.85, 0.22] : [1.35, 0.68, 0.25],
+          1.08,
+        );
+        wing.position.set(s * (bodyR[0] + 0.32 * bs), bodyR[1] * 0.92, -bodyR[2] * 0.55);
+        wing.rotation.set(0.2, s * 0.4, s * (tailType === "bat-wings" ? -0.95 : 0.28));
         customHitMeshesBody.push(wing);
+      }
+    } else if (tailType === "backpack") {
+      const bag = addOutlinedMesh(tailGroup, new THREE.BoxGeometry(0.68 * bs, 0.72 * bs, 0.36 * bs), mAccent, mOutline, [1, 1, 1], 1.08);
+      bag.position.set(0, torsoY + 0.05 * bs, -bodyR[2] - 0.16 * bs);
+      const flap = addOutlinedMesh(tailGroup, new THREE.BoxGeometry(0.70 * bs, 0.22 * bs, 0.38 * bs), mOutfit, mOutline, [1, 1, 1], 1.08);
+      flap.position.set(0, torsoY + 0.28 * bs, -bodyR[2] - 0.16 * bs);
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.12 * bs, 0.10 * bs, 0.06 * bs), mGold);
+      buckle.position.set(0, torsoY + 0.16 * bs, -bodyR[2] - 0.36 * bs);
+      tailGroup.add(buckle);
+      customHitMeshesBody.push(bag);
+    } else if (tailType === "ribbon-back") {
+      const y = torsoY + 0.14 * bs;
+      const z = -bodyR[2] - 0.12 * bs;
+      for (const s of [-1, 1]) {
+        const wing = addOutlinedMesh(tailGroup, new THREE.SphereGeometry(0.24 * bs, 14, 12), mAccent, mOutline, [1.35, 0.82, 0.45], 1.09);
+        wing.position.set(s * 0.24 * bs, y, z);
+        wing.rotation.z = s * 0.18;
+        const tailR = addOutlinedMesh(tailGroup, new THREE.BoxGeometry(0.12 * bs, 0.42 * bs, 0.06 * bs), mAccent, mOutline, [1, 1, 1], 1.12);
+        tailR.position.set(s * 0.14 * bs, y - 0.28 * bs, z);
+        tailR.rotation.z = s * -0.22;
+      }
+      const knot = addOutlinedMesh(tailGroup, new THREE.SphereGeometry(0.11 * bs, 12, 10), mAccent, mOutline, [1, 1, 0.7], 1.12);
+      knot.position.set(0, y, z - 0.03);
+      customHitMeshesBody.push(knot);
+    }
+
+    // 5.5 独立穿搭 / 颈饰 (outfit)
+    const outfit = bp.parts.outfit || "none";
+    const neckY = headY - headR[1] * 0.86;
+    const neckR = Math.min(bodyR[0], headR[0]) * 0.72;
+    if (outfit === "scarf") {
+      const wrap = addOutlinedMesh(outfitGroup, new THREE.TorusGeometry(neckR, 0.13 * bs, 12, 26), mOutfit, mOutline, [1, 1, 0.88], 1.09);
+      wrap.rotation.x = Math.PI / 2;
+      wrap.position.set(0, neckY, 0.06);
+      const drape = addOutlinedMesh(outfitGroup, new THREE.BoxGeometry(0.22 * bs, 0.50 * bs, 0.09 * bs), mOutfit, mOutline, [1, 1, 1], 1.10);
+      drape.position.set(neckR * 0.42, neckY - 0.28 * bs, bodyR[2] * 0.82);
+      drape.rotation.set(-0.14, 0, -0.15);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.23 * bs, 0.06 * bs, 0.10 * bs), mSecondary);
+      stripe.position.set(neckR * 0.44, neckY - 0.42 * bs, bodyR[2] * 0.84);
+      stripe.rotation.set(-0.14, 0, -0.15);
+      outfitGroup.add(stripe);
+    } else if (outfit === "bowtie") {
+      const bz = bodyR[2] * 0.86;
+      for (const s of [-1, 1]) {
+        const loop = addOutlinedMesh(outfitGroup, new THREE.ConeGeometry(0.14 * bs, 0.24 * bs, 12), mOutfit, mOutline, [1, 1, 0.62], 1.10);
+        loop.rotation.z = s * Math.PI * 0.5;
+        loop.position.set(s * 0.15 * bs, neckY - 0.04 * bs, bz);
+      }
+      const knot = addOutlinedMesh(outfitGroup, new THREE.SphereGeometry(0.075 * bs, 12, 10), mOutfit, mOutline, [1, 1, 0.8], 1.12);
+      knot.position.set(0, neckY - 0.04 * bs, bz + 0.02);
+    } else if (outfit === "bell-collar") {
+      const band = addOutlinedMesh(outfitGroup, new THREE.TorusGeometry(neckR * 0.96, 0.062 * bs, 10, 24), mOutfit, mOutline, [1, 1, 0.9], 1.12);
+      band.rotation.x = Math.PI / 2;
+      band.position.set(0, neckY, 0.05);
+      const bell = addOutlinedMesh(outfitGroup, new THREE.SphereGeometry(0.115 * bs, 14, 12), mGold, mOutline, [1, 1, 1], 1.12);
+      bell.position.set(0, neckY - 0.11 * bs, bodyR[2] * 0.84);
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.10 * bs, 0.025 * bs, 0.04), mDarkFlat);
+      slot.position.set(0, neckY - 0.14 * bs, bodyR[2] * 0.84 + 0.10 * bs);
+      outfitGroup.add(slot);
+    } else if (outfit === "tie") {
+      const collar = addOutlinedMesh(outfitGroup, new THREE.TorusGeometry(neckR * 0.92, 0.048 * bs, 8, 22), mWhite, mOutline, [1, 1, 0.9], 1.12);
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(0, neckY + 0.02 * bs, 0.06);
+      const knot = addOutlinedMesh(outfitGroup, new THREE.BoxGeometry(0.14 * bs, 0.11 * bs, 0.08 * bs), mOutfit, mOutline, [1, 1, 1], 1.12);
+      knot.position.set(0, neckY - 0.05 * bs, bodyR[2] * 0.96);
+      const blade = addOutlinedMesh(outfitGroup, new THREE.ConeGeometry(0.125 * bs, 0.48 * bs, 4), mOutfit, mOutline, [1, 1, 0.42], 1.10);
+      blade.rotation.z = Math.PI;
+      blade.position.set(0, neckY - 0.33 * bs, bodyR[2] * 1.02);
+    } else if (outfit === "bib") {
+      const bib = addOutlinedMesh(outfitGroup, new THREE.SphereGeometry(0.42 * bs, 18, 14), mOutfit, mOutline, [1.05, 0.88, 0.34], 1.09);
+      bib.position.set(0, neckY - 0.24 * bs, bodyR[2] * 0.82);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.08 * bs, 12, 10), mWhite);
+      dot.scale.set(1, 1, 0.4);
+      dot.position.set(0, neckY - 0.26 * bs, bodyR[2] * 0.96);
+      outfitGroup.add(dot);
+    } else if (outfit === "cape") {
+      const cape = addOutlinedMesh(
+        outfitGroup,
+        new THREE.CylinderGeometry(neckR * 0.96, bodyR[0] * 1.16, bodyR[1] * 1.25, 22, 1, true, Math.PI * 0.42, Math.PI * 1.16),
+        mOutfit,
+        mOutline,
+        [1, 1, 1],
+        1.05,
+      );
+      cape.position.set(0, neckY - bodyR[1] * 0.62, -0.06);
+      const clasp = addOutlinedMesh(outfitGroup, new THREE.SphereGeometry(0.095 * bs, 12, 10), mGold, mOutline, [1, 1, 0.6], 1.14);
+      clasp.position.set(0, neckY - 0.04 * bs, bodyR[2] * 0.84);
+    } else if (outfit === "overalls") {
+      const front = addOutlinedMesh(outfitGroup, new THREE.BoxGeometry(bodyR[0] * 0.96, bodyR[1] * 0.72, 0.14 * bs), mOutfit, mOutline, [1, 1, 1], 1.08);
+      front.position.set(0, torsoY - bodyR[1] * 0.14, bodyR[2] * 0.88);
+      for (const s of [-1, 1]) {
+        const strap = addOutlinedMesh(outfitGroup, new THREE.BoxGeometry(0.14 * bs, bodyR[1] * 0.56, 0.12 * bs), mOutfit, mOutline, [1, 1, 1], 1.10);
+        strap.position.set(s * bodyR[0] * 0.36, torsoY + bodyR[1] * 0.34, bodyR[2] * 0.72);
+        strap.rotation.x = 0.28;
+        const btn = new THREE.Mesh(new THREE.SphereGeometry(0.055 * bs, 10, 8), mGold);
+        btn.position.set(s * bodyR[0] * 0.34, torsoY + bodyR[1] * 0.14, bodyR[2] * 0.96);
+        outfitGroup.add(btn);
+      }
+    } else if (outfit === "hoodie") {
+      const collar = addOutlinedMesh(outfitGroup, new THREE.TorusGeometry(neckR * 1.02, 0.11 * bs, 10, 24), mOutfit, mOutline, [1, 1, 0.92], 1.09);
+      collar.rotation.x = Math.PI / 2;
+      collar.position.set(0, neckY - 0.02 * bs, 0.04);
+      const pocket = addOutlinedMesh(outfitGroup, new THREE.BoxGeometry(bodyR[0] * 0.84, bodyR[1] * 0.36, 0.12 * bs), mOutfit, mOutline, [1, 1, 1], 1.09);
+      pocket.position.set(0, torsoY - bodyR[1] * 0.26, bodyR[2] * 0.92);
+      for (const s of [-1, 1]) {
+        const string = new THREE.Mesh(new THREE.CylinderGeometry(0.018 * bs, 0.018 * bs, 0.34 * bs, 8), mWhite);
+        string.position.set(s * 0.12 * bs, neckY - 0.22 * bs, bodyR[2] * 0.88);
+        outfitGroup.add(string);
       }
     }
 
-    // 6. 工坊拓展头饰（bow / beret），其余 4 款交由 themeCtrl
+    // 6. 工坊拓展头饰（17 款：其中 headphones / visor / halo / crown 交由 themeCtrl，其余 12 款在此渲染）
     const accType = bp.parts.accessory;
-    const accColor = bp.parts.accessoryColor || "#38bdf8";
-    const mAccCol = flat(accColor);
     if (accType === "bow") {
       for (const s of [-1, 1]) {
-        const loop = new THREE.Mesh(new THREE.ConeGeometry(0.16 * hs, 0.26 * hs, 14), mAccCol);
+        const loop = addOutlinedMesh(headAccExtraGroup, new THREE.ConeGeometry(0.16 * hs, 0.26 * hs, 14), mAccCol, mOutline, [1, 1, 0.72], 1.10);
         loop.rotation.z = s * Math.PI * 0.5;
         loop.position.set(s * 0.18 * hs, headR[1] * 0.98, 0.08);
-        headAccExtraGroup.add(loop);
       }
-      const knot = new THREE.Mesh(new THREE.SphereGeometry(0.08 * hs, 12, 10), mAccCol);
+      const knot = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.085 * hs, 12, 10), mAccCol, mOutline, [1, 1, 0.8], 1.12);
       knot.position.set(0, headR[1] * 0.98, 0.10);
-      headAccExtraGroup.add(knot);
+    } else if (accType === "ribbon-side") {
+      const grp = new THREE.Group();
+      grp.position.set(headR[0] * 0.54, headR[1] * 0.72, headR[2] * 0.36);
+      grp.rotation.set(-0.12, 0.28, -0.42);
+      for (const s of [-1, 1]) {
+        const loop = addOutlinedMesh(grp, new THREE.SphereGeometry(0.15 * hs, 14, 12), mAccCol, mOutline, [1.22, 0.88, 0.62], 1.10);
+        loop.position.set(s * 0.14 * hs, 0, 0);
+      }
+      addOutlinedMesh(grp, new THREE.SphereGeometry(0.085 * hs, 12, 10), mAccCol, mOutline, [1, 1, 0.8], 1.12);
+      headAccExtraGroup.add(grp);
     } else if (accType === "beret") {
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.48 * hs, 0.38 * hs, 0.14 * hs, 24), mAccCol);
+      const brim = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.50 * hs, 0.38 * hs, 0.15 * hs, 24), mAccCol, mOutline, [1, 1, 1], 1.07);
       brim.position.set(-0.08 * hs, headR[1] * 0.96, 0.02);
       brim.rotation.z = 0.18;
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * hs, 0.03 * hs, 0.10 * hs, 8), mDark);
-      stem.position.set(-0.10 * hs, headR[1] * 1.07, 0.02);
-      headAccExtraGroup.add(brim, stem);
+      const stem = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.03 * hs, 0.03 * hs, 0.11 * hs, 8), mDark, mOutline, [1, 1, 1], 1.14);
+      stem.position.set(-0.10 * hs, headR[1] * 1.08, 0.02);
+    } else if (accType === "orange") {
+      const yuzu = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.22 * hs, 20, 16), mAccCol, mOutline, [1.14, 0.86, 1.14], 1.08);
+      yuzu.position.set(0, headR[1] * 1.08, 0.04);
+      const mLeaf = createSurfaceMat("#4ade80", finish);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.028 * hs, 0.10 * hs, 8), mLeaf);
+      stem.position.set(0, headR[1] * 1.08 + 0.20 * hs, 0.04);
+      const leaf = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.085 * hs, 12, 10), mLeaf, mOutline, [1.55, 0.42, 0.72], 1.12);
+      leaf.position.set(0.10 * hs, headR[1] * 1.08 + 0.21 * hs, 0.04);
+      leaf.rotation.z = 0.36;
+      headAccExtraGroup.add(stem);
+    } else if (accType === "sprout-leaf") {
+      const stem = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.028 * hs, 0.035 * hs, 0.28 * hs, 10), mAccCol, mOutline, [1, 1, 1], 1.12);
+      stem.position.set(0, headR[1] * 1.06, 0.02);
+      for (const s of [-1, 1]) {
+        const lf = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.13 * hs, 14, 10), mAccCol, mOutline, [1.5, 0.48, 0.68], 1.10);
+        lf.position.set(s * 0.14 * hs, headR[1] * 1.18, 0.02);
+        lf.rotation.z = s * 0.44;
+      }
+    } else if (accType === "flower") {
+      const fGrp = new THREE.Group();
+      fGrp.position.set(-headR[0] * 0.46, headR[1] * 0.82, headR[2] * 0.34);
+      fGrp.rotation.set(-0.22, -0.25, 0.32);
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const petl = addOutlinedMesh(fGrp, new THREE.SphereGeometry(0.095 * hs, 12, 10), mAccCol, mOutline, [1, 1, 0.55], 1.12);
+        petl.position.set(Math.cos(a) * 0.11 * hs, Math.sin(a) * 0.11 * hs, 0);
+      }
+      const core = addOutlinedMesh(fGrp, new THREE.SphereGeometry(0.08 * hs, 12, 10), mGold, mOutline, [1, 1, 0.65], 1.12);
+      core.position.z = 0.03 * hs;
+      headAccExtraGroup.add(fGrp);
+    } else if (accType === "cap") {
+      const dome = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(headR[0] * 0.78, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52), mAccCol, mOutline, [1, 0.68, 0.96], 1.06);
+      dome.position.set(0, headR[1] * 0.62, 0.02);
+      const brim = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(headR[0] * 0.56, headR[0] * 0.60, 0.048 * hs, 20), mAccCol, mOutline, [1, 1, 0.82], 1.08);
+      brim.position.set(0, headR[1] * 0.66, headR[2] * 0.56);
+      brim.rotation.x = 0.14;
+      const btn = new THREE.Mesh(new THREE.SphereGeometry(0.06 * hs, 10, 8), mWhite);
+      btn.position.set(0, headR[1] * 1.14, 0.02);
+      headAccExtraGroup.add(btn);
+    } else if (accType === "witch-hat") {
+      const brim = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.68 * hs, 0.72 * hs, 0.055 * hs, 26), mAccCol, mOutline, [1, 1, 1], 1.06);
+      brim.position.set(0, headR[1] * 0.94, 0);
+      brim.rotation.z = -0.06;
+      const cone = addOutlinedMesh(headAccExtraGroup, new THREE.ConeGeometry(0.42 * hs, 0.86 * hs, 22), mAccCol, mOutline, [1, 1, 1], 1.06);
+      cone.position.set(0.04 * hs, headR[1] * 0.94 + 0.42 * hs, -0.02);
+      cone.rotation.z = -0.14;
+      const band = new THREE.Mesh(new THREE.TorusGeometry(0.39 * hs, 0.045 * hs, 10, 24), mGold);
+      band.rotation.x = Math.PI / 2;
+      band.position.set(0.01 * hs, headR[1] * 1.01, 0);
+      headAccExtraGroup.add(band);
+    } else if (accType === "tophat") {
+      const brim = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.54 * hs, 0.54 * hs, 0.05 * hs, 24), mAccCol, mOutline, [1, 1, 1], 1.07);
+      brim.position.set(0, headR[1] * 0.94, 0.02);
+      const cyl = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.38 * hs, 0.34 * hs, 0.52 * hs, 22), mAccCol, mOutline, [1, 1, 1], 1.07);
+      cyl.position.set(0, headR[1] * 0.94 + 0.26 * hs, 0.02);
+      const ribbon = new THREE.Mesh(new THREE.CylinderGeometry(0.355 * hs, 0.348 * hs, 0.11 * hs, 22), mGold);
+      ribbon.position.set(0, headR[1] * 0.94 + 0.09 * hs, 0.02);
+      headAccExtraGroup.add(ribbon);
+    } else if (accType === "chef-hat") {
+      const band = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.38 * hs, 0.36 * hs, 0.20 * hs, 20), mWhite, mOutline, [1, 1, 1], 1.08);
+      band.position.set(0, headR[1] * 1.0, 0.02);
+      const puffs = [[0, 0.24, 0, 0.30], [-0.22, 0.16, 0.04, 0.22], [0.22, 0.16, 0.04, 0.22], [0, 0.18, -0.16, 0.22]];
+      for (const [px, py, pz, pr] of puffs) {
+        const pf = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(pr * hs, 16, 12), mWhite, mOutline, [1, 1, 1], 1.08);
+        pf.position.set(px * hs, headR[1] * 1.0 + py * hs, 0.02 + pz * hs);
+      }
+    } else if (accType === "santa-hat") {
+      const trim = addOutlinedMesh(headAccExtraGroup, new THREE.TorusGeometry(headR[0] * 0.58, 0.095 * hs, 10, 24), mWhite, mOutline, [1, 1, 0.92], 1.09);
+      trim.rotation.x = Math.PI / 2;
+      trim.position.set(0, headR[1] * 0.92, 0.02);
+      const cone = addOutlinedMesh(headAccExtraGroup, new THREE.ConeGeometry(0.42 * hs, 0.72 * hs, 20), mAccCol, mOutline, [1, 1, 1], 1.07);
+      cone.position.set(0.10 * hs, headR[1] * 1.24, 0);
+      cone.rotation.z = -0.34;
+      const pom = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.12 * hs, 14, 12), mWhite, mOutline, [1, 1, 1], 1.12);
+      pom.position.set(0.28 * hs, headR[1] * 1.54, 0);
+    } else if (accType === "cat-phones") {
+      const archR = headR[0] + 0.08 * hs;
+      const band = addOutlinedMesh(headAccExtraGroup, new THREE.TorusGeometry(archR, 0.056 * hs, 10, 28, Math.PI * 0.96), mDark, mOutline, [1, 1, 1], 1.12);
+      band.rotation.z = Math.PI * 0.02;
+      band.position.set(0, Math.max(0.06 * hs, headR[1] - archR + 0.11 * hs), 0.02);
+      for (const s of [-1, 1]) {
+        const cup = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.19 * hs, 0.19 * hs, 0.10 * hs, 20), mAccCol, mOutline, [1, 1, 1], 1.10);
+        cup.rotation.z = Math.PI / 2;
+        cup.position.set(s * (headR[0] + 0.06 * hs), eyeY + 0.02 * hs, 0.02);
+        const catEar = addOutlinedMesh(headAccExtraGroup, new THREE.ConeGeometry(0.14 * hs, 0.28 * hs, 14), mDark, mOutline, [1, 1, 0.56], 1.10);
+        catEar.position.set(s * headR[0] * 0.56, headR[1] * 1.06, 0.02);
+        catEar.rotation.z = -s * 0.26;
+        const glow = new THREE.Mesh(new THREE.ConeGeometry(0.08 * hs, 0.17 * hs, 12), flat(bp.parts.accessoryColor || "#38bdf8"));
+        glow.scale.set(1, 1, 0.5);
+        glow.position.set(s * headR[0] * 0.56, headR[1] * 1.05, 0.08);
+        glow.rotation.z = -s * 0.26;
+        headAccExtraGroup.add(glow);
+      }
     }
 
     // 7. 自由 3D 积木挂件（blocks）
@@ -627,7 +1332,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const blkGrp = addOutlinedMesh(
         parent,
         geo,
-        flat(blk.color || "#38bdf8"),
+        createSurfaceMat(blk.color || "#38bdf8", finish),
         mOutline,
         [blk.sx, blk.sy, blk.sz],
         1.08,
@@ -643,20 +1348,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const armRadius = 0.145;
     const armGeo = new THREE.CapsuleGeometry(armRadius, 1 - 2 * armRadius, 8, 14);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
-    const coverInk = deriveCoverInkColor(mPrimary.color, mOutline.color);
+    const primaryCol = new THREE.Color(bp.colors.primary);
+    const coverInk = deriveCoverInkColor(primaryCol, mOutline.color);
     const coverColorUniform = { value: mOutline.color.clone() };
     armOutlineState = {
       baseColor: mOutline.color.clone(),
       coverColor: coverInk,
       colorUniform: coverColorUniform,
     };
-    const armFill = mPrimary.clone(), handFill = mSecondary.clone();
-    for (const mat of [armFill, handFill]) {
-      mat.stencilWrite = true;
-      mat.stencilRef = 5;
-      mat.stencilFunc = THREE.AlwaysStencilFunc;
-      mat.stencilZPass = THREE.ReplaceStencilOp;
-    }
+    const armFill = createSurfaceMat(bp.colors.primary, finish, { stencilRef: 5 });
+    const handFill = createSurfaceMat(bp.colors.secondary, finish, { stencilRef: 5 });
     const makeLimbOutlineMat = (restScale) => new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -693,7 +1394,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const handOutMat = makeLimbOutlineMat(1.10);
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
-      // 在蓝图躯干的前胸取肩点，头和身体独立缩放时手臂仍然接在身上。
       p.coverShoulder.set(
         (side === "L" ? -1 : 1) * bodyR[0] * 0.46,
         torso.position.y + bodyR[1] * 0.4,
@@ -722,8 +1422,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       accentLabels,
       anchor: headAnchors,
     });
-    const extracted = petToThemeExtract(bp);
-    themeCtrl.apply(extracted);
+    const ownTheme = petToThemeExtract(bp);
+    themeCtrl.apply(externalTheme || ownTheme);
     const vfxPal = deriveVfxPalette(bp.colors.accent, bp.colors.primary);
     if (ipVfx) {
       ipVfx.setPalette(vfxPal);
@@ -739,7 +1439,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   }
 
   rebuildCharacter();
-  const kbReveal = createKeyboardReveal(board, mouse);
+  const kbReveal = createKeyboardReveal(board, mouseContainer);
   const edgePeek = createEdgePeekController({
     camera,
     petZ: PET_Z,
@@ -843,7 +1543,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       return { part: "head", side: ndc.x < headWorld.x ? -1 : 1 };
     }
     if (ray.intersectObjects(customHitMeshesBody, true).length) return { part: "body", side: 0 };
-    if (board.visible && ray.intersectObjects([board, mouse], true).length) return { part: "desk", side: 0 };
+    if (board.visible && ray.intersectObjects([board, mouseContainer], true).length) return { part: "desk", side: 0 };
     return null;
   }
 
@@ -999,8 +1699,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
     const wigX = mousing ? Math.sin(t / 170) * 0.05 + Math.sin(t / 410) * 0.03 : 0;
     const wigZ = mousing ? Math.cos(t / 230) * 0.04 : 0;
-    mouse.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
-    mouseRig.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
+    mouseContainer.position.set(MOUSE_AT.x + Math.min(wigX, 0.04), 0, MOUSE_AT.z + wigZ);
+    mouseRig?.update(dt, { mousing, pressed: !!state.mouseDown, hitColor: hit });
 
     S.phase += dt * (asleep ? 0.9 : 1.7);
     const breath = Math.sin(S.phase);
@@ -1010,7 +1710,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
     const ep = edgePeek.update(state, dt, t, { asleep });
 
-    // 创意工坊自定义宠全原型安全待机剧场：元气摇摆招手 / 乖巧靠键盘打盹（自动匹配蓝图主色/点缀色特效）
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
     const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && Math.abs(orbitAngle) < 0.05;
     if (actDbg) {
@@ -1139,11 +1838,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const blinking = t < S.blinkUntil && !grabbed && dozeRestW < 0.35;
     const lidT = Math.max(sleep, dozeRestW, state.close || 0, S.shield, blinking ? 1 : 0, petting ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
-    const shut = S.lid > 0.65 || bp.parts.eyes === "sleepy";
+    const globalShut = S.lid > 0.65 || bp.parts.eyes === "sleepy";
     const pupilDx = ep.amt > 0.02 && !show ? clamp(ep.gazeX * 0.11 + (follow ? clamp(pdx * 0.03, -0.015, 0.015) : 0), -0.032, 0.032) : peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : 0;
     const pupilDy = ep.amt > 0.02 && !show ? clamp(ep.gazeY * 0.10, -0.025, 0.025) : peeking && rhythmActive ? -0.004 : follow ? clamp(pdy * 0.06, -0.03, 0.03) : 0;
     for (const e of eyeNodes) {
       if (e.isVisor) continue;
+      const shut = globalShut || !!e.alwaysShut;
       e.open.visible = !shut;
       e.shut.visible = shut;
       if (!shut && e.pupil) {
@@ -1184,14 +1884,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
         } else if (!show || shieldHold || since > STRIKE + 110) {
           if (show && !shieldHold && side === "L" && mousing && !shielding) {
-            goal.set(toLocalX(mouse.position.x), (0.28 - (state.mouseDown ? 0.05 : 0)) / PET_SCALE, toLocalZ(mouse.position.z) + 0.02);
+            goal.set(toLocalX(mouseContainer.position.x), (0.28 - (state.mouseDown ? 0.05 : 0)) / PET_SCALE, toLocalZ(mouseContainer.position.z) + 0.02);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
             goal.copy(HOVER[side]);
             goal.y += 0.12 + Math.sin(t / 130 + (side === "L" ? 0 : 1.6)) * 0.05;
             p.pos.lerp(goal, ease(14));
           } else if (S.shield > 0.03) {
-            // 眼位随头型变化，眼前留出的距离随爪子的尺寸变化。
             goal.set(
               side === "L" ? -rightEye.x : rightEye.x,
               rightEye.y + 0.06 * bodyScale,
@@ -1225,11 +1924,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             goal.copy(REST[side]);
             if (customActSum > 0.01) {
               const s = side === "L" ? -1 : 1;
-              // 1. 元气摇摆招手：右爪明显外扬欢快招手，左爪轻松摆动
               const swX = side === "R" ? 0.88 + Math.sin(t / 110) * 0.10 : -0.36 + Math.sin(t / 220) * 0.05;
               const swY = side === "R" ? 1.52 + Math.cos(t / 110) * 0.06 : 0.28 + Math.abs(Math.sin(t / 220)) * 0.06;
               const swZ = side === "R" ? 0.66 : 0.80;
-              // 2. 乖巧靠键盘打盹：双爪稳稳收靠键盘边缘
               const dzX = s * 0.22;
               const dzY = 0.22;
               const dzZ = 0.74;
@@ -1261,7 +1958,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
-    // 自定义工坊宠蓝图自适应星心 / Zzz 特效更新（外圈环绕避开兔耳与触角）
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
     const customSleepFx = fxBlocked ? 0 : (asleep ? 1 : dozeRestW);
     const customMoodFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : clamp(swayW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
@@ -1334,10 +2030,14 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     pawPoint,
     isAnimating: () => S.actAnimating,
     moodState: () => ({ annoy: 0, grumpy: 0, strike: 0, dir: 1 }),
-    setTheme: (raw) => themeCtrl?.apply(raw),
+    setTheme: (raw) => {
+      externalTheme = raw || null;
+      themeCtrl?.apply(externalTheme || petToThemeExtract(bp));
+    },
     getTheme: () => themeCtrl?.get() || null,
     setBlueprint: (raw) => {
       bp = normalizePetBlueprint(raw);
+      externalTheme = null;
       rebuildCharacter();
     },
     getBlueprint: () => bp,
