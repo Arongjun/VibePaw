@@ -52,9 +52,9 @@ const ARM_LEN = 0.54;
 const TORSO_TILT_X = -0.04;
 const WAIST_PIVOT_Y = -0.06;
 const WAIST_PIVOT_Z = 0.14;
-const BIND_SHOULDER_X = 0.45;
-const BIND_SHOULDER_Y = 0.21;
-const BIND_SHOULDER_Z = 0.04;
+const BIND_SHOULDER_X = 0.47;
+const BIND_SHOULDER_Y = 0.18;
+const BIND_SHOULDER_Z = 0.03;
 const BIND_DIR_X = 0.920;
 const BIND_DIR_Y = -0.390;
 const BIND_DIR_Z = 0.030;
@@ -454,33 +454,33 @@ function createCapyEyeMaterial(side) {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec2 ep = vLocal.xy;
 
-        // 100% 保留 1.6.4 正圆明亮皇家天蓝虹膜 (0.80) + 饱满黑瞳孔 (0.60) + 双高光点亮（仅加侧视防斗鸡眼阻尼）
+        // 1:1 对齐参考图：清澈雾天蓝虹膜环 + 饱满深黑瞳孔 + 单颗干净白高光 + 轻柔上眼眶细边
         float sk = clamp(uShock, 0.0, 1.0);
         float inwardDamp = (uLook.x * uSide < 0.0) ? 0.42 : 1.0;
-        vec2 lookShift = vec2(clamp(uLook.x * inwardDamp, -0.22, 0.22), clamp(uLook.y, -0.18, 0.16));
-        vec2 ic = mix(vec2(-uSide * 0.30, -0.05), vec2(-uSide * 0.12, 0.04), sk) + lookShift;
-        vec2 ip = vec2((ep.x - ic.x) * 1.15, (ep.y - ic.y) * 0.94);
+        vec2 lookShift = vec2(clamp(uLook.x * inwardDamp, -0.20, 0.20), clamp(uLook.y, -0.16, 0.16));
+        vec2 ic = mix(vec2(-uSide * 0.12, -0.05), vec2(-uSide * 0.08, 0.03), sk) + lookShift;
+        vec2 ip = vec2((ep.x - ic.x) * 1.04, (ep.y - ic.y) * 1.02);
         float rIris = length(ip);
 
-        // 纯净亮白眼球底色（仅极顶部轻柔过渡）
-        vec3 eyeCol = mix(vec3(1.000, 1.000, 1.000), vec3(0.92, 0.95, 0.99), smoothstep(0.60, 0.98, ep.y));
+        // 纯净亮白眼白底色 + 顶部极细清晰上眼眶轮廓线（复刻参考图干净清澈大眼）
+        vec3 eyeCol = mix(vec3(0.998, 0.998, 1.000), vec3(0.94, 0.96, 0.99), smoothstep(0.76, 0.98, ep.y));
+        float topRim = smoothstep(0.84, 0.97, ep.y) * smoothstep(0.96, 0.45, abs(ep.x));
+        eyeCol = mix(eyeCol, vec3(0.32, 0.26, 0.22), topRim * 0.42);
 
-        float irisR = mix(0.80, 0.68, sk);
-        float pupilR = mix(0.60, 0.48, sk);
+        float irisR = mix(0.79, 0.66, sk);
+        float pupilR = mix(0.56, 0.45, sk);
 
         float irisMask = aa(irisR - rIris);
-        vec3 irisCol = mix(vec3(0.11, 0.34, 0.78), vec3(0.32, 0.62, 0.96), smoothstep(pupilR, irisR, rIris));
-        irisCol = mix(irisCol, vec3(0.36, 0.48, 0.82), sk * 0.55);
+        vec3 irisCol = mix(vec3(0.30, 0.56, 0.86), vec3(0.46, 0.70, 0.94), smoothstep(pupilR, irisR, rIris));
+        irisCol = mix(irisCol, vec3(0.38, 0.54, 0.84), sk * 0.45);
         eyeCol = mix(eyeCol, irisCol, irisMask);
 
         float pupilMask = aa(pupilR - rIris);
         eyeCol = mix(eyeCol, vec3(0.03, 0.04, 0.07), pupilMask);
 
-        // 双眼瞳孔统一右上 1:30 方向主高光 + 左下角微反光，使眼神通透明亮
-        float g1 = aa(0.19 - length(ip - vec2(0.22, 0.24)));
+        // 单颗干脆利落的右上角纯白点睛高光（复刻参考图潮玩水贴感清澈眼神）
+        float g1 = aa(0.155 - length(ip - vec2(0.18, 0.22)));
         eyeCol = mix(eyeCol, vec3(1.0), g1);
-        float g2 = aa(0.075 - length(ip - vec2(-0.22, -0.24))) * 0.55;
-        eyeCol = mix(eyeCol, vec3(1.0), g2);
 
         // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）与闭合笑眼/睡眠弧线平滑叠化（零跳变）
         float lidProg = clamp(uLid / 0.82, 0.0, 1.0);
@@ -547,9 +547,9 @@ function createCapyEarMaterial(side) {
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         if (vLocal.z > -0.01) {
-          vec2 p = (vLocal.xy - vec2(-uSide * 0.006, -0.006)) / vec2(0.044, 0.082);
-          float inner = (1.0 - smoothstep(0.24, 0.88, length(p))) * smoothstep(-0.01, 0.026, vLocal.z);
-          col = mix(col, vec3(0.89, 0.65, 0.12), inner * 0.56);
+          vec2 p = (vLocal.xy - vec2(-uSide * 0.006, -0.008)) / vec2(0.038, 0.078);
+          float inner = (1.0 - smoothstep(0.28, 0.90, length(p))) * smoothstep(-0.01, 0.026, vLocal.z);
+          col = mix(col, vec3(0.92, 0.72, 0.18), inner * 0.28);
         }
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -807,66 +807,65 @@ function createCapyBodyMaterial(coverInk) {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec3 shortsCol = shadeVinyl(${SHORTS_BASE}, ${SHORTS_SHADE}, ${SHORTS_HI}, ${SHORTS_RIM}, ndl, ndv, 0.20);
 
-        // 裤腰微拱于 y = -0.055，配合 vArmW 严格防护确保橘色短裤绝不染上手臂
-        float waistY = -0.055 - 0.012 * cos(vBindPos.x * 2.0) * smoothstep(-0.10, 0.35, vBindPos.z);
+        // 裤腰微补偿俯视透视使其正面观感平直利落（对齐参考图水平清爽腰线，零前口袋斜线）
+        float waistY = -0.020 + 0.024 * cos(vBindPos.x * 2.2) * smoothstep(-0.10, 0.32, vBindPos.z);
         float fw = fwidth(vBindPos.y) + 0.006;
         float isShorts = (1.0 - smoothstep(waistY - fw, waistY + fw, vBindPos.y))
           * (1.0 - smoothstep(0.20, 0.45, vArmW));
         vec3 col = mix(furCol, shortsCol, isShorts);
 
-        // 裤腰极柔细暗缝 + 前侧斜口袋微暗缝
-        float waistSeam = exp(-pow((vBindPos.y - (waistY - 0.004)) / 0.0065, 2.0)) * (1.0 - smoothstep(0.20, 0.45, vArmW));
-        col = mix(col, ${SHORTS_SEAM}, waistSeam * 0.12);
-
-        if (vBindPos.z > 0.14 && vBindPos.y < waistY - 0.02 && vBindPos.y > waistY - 0.18 && vArmW < 0.35) {
-          float ax = abs(vBindPos.x);
-          float pocketLineY = waistY - 0.024 - clamp(ax - 0.34, 0.0, 0.26) * 0.60;
-          float pocketMask = exp(-pow((vBindPos.y - pocketLineY) / 0.006, 2.0))
-            * smoothstep(0.34, 0.39, ax)
-            * smoothstep(0.58, 0.51, ax)
-            * smoothstep(0.14, 0.25, vBindPos.z);
-          col = mix(col, ${SHORTS_SEAM}, pocketMask * 0.24);
-        }
+        // 裤腰极柔微暗边（无前口袋斜线，100% 还原参考图干净圆润短裤正面）
+        float waistSeam = exp(-pow((vBindPos.y - (waistY - 0.004)) / 0.006, 2.0)) * (1.0 - smoothstep(0.20, 0.45, vArmW));
+        col = mix(col, ${SHORTS_SEAM}, waistSeam * 0.14);
 
         // 背面短裤居中缝线
         if (vBindPos.z < -0.14 && vBindPos.y < waistY - 0.02 && vBindPos.y > -0.45 && vArmW < 0.35) {
           float backSeam = exp(-pow(vBindPos.x / 0.007, 2.0)) * smoothstep(-0.14, -0.28, vBindPos.z);
-          col = mix(col, ${SHORTS_SEAM}, backSeam * 0.32);
+          col = mix(col, ${SHORTS_SEAM}, backSeam * 0.30);
         }
 
-        // 柔润暖蜂蜜下颌投影与仅限腋下暗沟的轻柔阴影，肩头与正面过渡保持 100% 浑然一体明黄
+        // 柔润暖蜂蜜下颌投影
         float chinAO = smoothstep(0.16, 0.48, vBindPos.y)
-          * smoothstep(-0.15, 0.38, vBindPos.z)
+          * smoothstep(-0.15, 0.36, vBindPos.z)
           * (1.0 - smoothstep(0.35, 0.70, vArmW));
         col = mix(col, vec3(0.940, 0.725, 0.295), chinAO * 0.38);
 
         float sideRest = vBindPos.x < 0.0 ? uRestCrease.x : uRestCrease.y;
         float armpitFold = 4.0 * vArmW * (1.0 - vArmW)
-          * smoothstep(0.28, 0.14, vBindPos.y)
+          * smoothstep(0.24, 0.12, vBindPos.y)
           * smoothstep(-0.08, 0.02, vBindPos.y);
-        col = mix(col, vec3(0.560, 0.295, 0.045), armpitFold * (1.0 - isShorts) * sideRest * 0.86);
+        col = mix(col, vec3(0.470, 0.225, 0.028), armpitFold * (1.0 - isShorts) * sideRest * 0.92);
 
-        // 垂臂贴身时内臂与肚侧之间的连续暖焦糖立体分界沟影（复刻实拍潮玩自腋下直落裤腰的清晰窄折线）
+        // 1:1 复刻参考图红框内从腋下直落短裤腰角的连续利落竖直模压分界折线
         vec3 dn = normalize(vDeformedNor);
         float sideSign = vArmSide >= 0.0 ? 1.0 : -1.0;
         float armInward = clamp(-sideSign * dn.x, 0.0, 1.0);
-        float armHanging = smoothstep(0.24, 0.10, vDeformedPos.y)
-          * smoothstep(0.32, 0.16, vDeformedPos.z)
-          * smoothstep(-0.14, 0.04, vDeformedPos.z);
-        float innerArmValley = smoothstep(0.28, 0.78, vArmW)
-          * pow(armInward, 1.55)
+        float armHanging = smoothstep(0.20, 0.10, vDeformedPos.y)
+          * smoothstep(0.30, 0.12, vDeformedPos.z)
+          * smoothstep(-0.14, 0.02, vDeformedPos.z);
+        float innerArmValley = smoothstep(0.24, 0.74, vArmW)
+          * pow(armInward, 1.65)
           * armHanging
           * (1.0 - isShorts)
           * sideRest;
-        col = mix(col, vec3(0.580, 0.310, 0.048), innerArmValley * 0.78);
+        col = mix(col, vec3(0.460, 0.220, 0.026), innerArmValley * 0.90);
 
-        float torsoFlankAO = (1.0 - smoothstep(0.16, 0.44, vArmW))
+        float creaseLineX = exp(-pow((abs(vDeformedPos.x) - 0.492) / 0.022, 2.0));
+        float torsoFlankAO = (1.0 - smoothstep(0.18, 0.46, vArmW))
           * (1.0 - isShorts)
-          * smoothstep(0.42, 0.51, abs(vDeformedPos.x))
-          * smoothstep(0.22, 0.06, vDeformedPos.y)
-          * smoothstep(-0.04, 0.18, vDeformedPos.z)
+          * creaseLineX
+          * smoothstep(0.19, 0.11, vDeformedPos.y)
+          * smoothstep(-0.08, 0.08, vDeformedPos.z)
           * sideRest * (1.0 - smoothstep(0.0, 0.5, uTypeAmt));
-        col = mix(col, vec3(0.640, 0.365, 0.068), torsoFlankAO * 0.62);
+        col = mix(col, vec3(0.480, 0.235, 0.030), torsoFlankAO * 0.86);
+
+        // 短裤腰角受垂臂紧贴产生的细微外缘接触影
+        float shortsCornerAO = isShorts
+          * exp(-pow((abs(vDeformedPos.x) - 0.502) / 0.026, 2.0))
+          * smoothstep(-0.14, -0.02, vDeformedPos.y)
+          * smoothstep(-0.06, 0.10, vDeformedPos.z)
+          * sideRest * (1.0 - smoothstep(0.0, 0.5, uTypeAmt));
+        col = mix(col, vec3(0.60, 0.26, 0.08), shortsCornerAO * 0.52);
 
         // 打字/握鼠时手臂边缘轻柔暖蜜分离影，避免臂身与肚皮糊成一片
         float bellyDepthAO = (1.0 - smoothstep(0.18, 0.55, vArmW))
@@ -943,14 +942,14 @@ function createCapyLegMaterial() {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec3 shortsCol = shadeVinyl(${SHORTS_BASE}, ${SHORTS_SHADE}, ${SHORTS_HI}, ${SHORTS_RIM}, ndl, ndv, 0.20);
 
-        // 柔和圆弧卷边短裤脚垂至 f=93.6%，下方露出微收锥形矮小黄短脚
+        // 对齐参考图短裤脚收口高度（略微提收，清晰露出可爱胖黄短腿与裤口柔和投影）
         float w = fwidth(vLegT) + 0.010;
-        float inShorts = 1.0 - smoothstep(0.625 - w, 0.625 + w, vLegT);
-        float underShadow = smoothstep(0.615, 0.650, vLegT) * (1.0 - smoothstep(0.74, 0.82, vLegT));
-        furCol = mix(furCol, vec3(0.935, 0.728, 0.295), underShadow * 0.42);
+        float inShorts = 1.0 - smoothstep(0.575 - w, 0.575 + w, vLegT);
+        float underShadow = smoothstep(0.565, 0.610, vLegT) * (1.0 - smoothstep(0.71, 0.80, vLegT));
+        furCol = mix(furCol, vec3(0.905, 0.675, 0.220), underShadow * 0.50);
 
         vec3 col = mix(furCol, shortsCol, inShorts);
-        float cuffLine = exp(-pow((vLegT - 0.625) / 0.012, 2.0));
+        float cuffLine = exp(-pow((vLegT - 0.575) / 0.012, 2.0));
         col = mix(col, ${SHORTS_SEAM}, cuffLine * 0.14);
 
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
@@ -1052,14 +1051,21 @@ function createCapyEarGeometry(wSeg = 20, hSeg = 16) {
   const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    // 100% 保留 1.6.4 圆润钝头小拇指耳
-    const rx = mix(0.088, 0.095, smooth(-0.45, 0.35, y));
-    const rz = mix(0.056, 0.052, smooth(-0.45, 0.70, y));
-    const cup = z > 0 ? Math.max(0, 1 - (x * x * 1.35 + y * y * 1.15)) : 0;
-    pos.setXYZ(i, x * rx, y * 0.148, z * rz - 0.018 * cup);
+    const ux0 = pos.getX(i);
+    const uy0 = pos.getY(i);
+    const uz0 = pos.getZ(i);
+    const len = Math.hypot(ux0, uy0, uz0) || 1;
+    const ux = ux0 / len;
+    const uy = uy0 / len;
+    const uz = uz0 / len;
+    // 1:1 复刻参考图短胖钝圆小豆瓣耳（超椭圆圆润耳顶，告别尖长狐狸/猫耳）
+    const rXZ = Math.hypot(ux, uz);
+    const q = 2.45;
+    const s = Math.pow(Math.pow(rXZ, q) + Math.pow(Math.abs(uy), q), -1 / q);
+    const rx = mix(0.080, 0.068, smooth(-0.30, 0.82, uy));
+    const rz = mix(0.050, 0.042, smooth(-0.30, 0.82, uy));
+    const cup = uz > 0 ? Math.max(0, 1 - (ux * ux * 1.45 + uy * uy * 1.15)) : 0;
+    pos.setXYZ(i, ux * s * rx, uy * s * 0.132, uz * s * rz - 0.012 * cup);
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
@@ -1079,10 +1085,10 @@ function createTangerineGeometry(wSeg = 26, hSeg = 20) {
     const nz = uz / len;
     const r = Math.hypot(nx, nz);
     const dimple = ny > 0.65 ? Math.exp(-((r / 0.28) ** 2)) * 0.018 : 0;
-    // 100% 保留 1.6.4 金橘比例与底部柔平坐垫化
+    // 1:1 复刻参考图饱满立挺的大圆金橘（更高更润，告别扁塌煎饼）
     const botFull = ny < 0 ? Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, r), 2.4)), 1 / 2.4) : ny;
-    const effY = ny >= 0 ? ny * 0.132 - dimple : -botFull * 0.096;
-    pos.setXYZ(i, nx * 0.184, effY, nz * 0.178);
+    const effY = ny >= 0 ? ny * 0.168 - dimple : -botFull * 0.104;
+    pos.setXYZ(i, nx * 0.194, effY, nz * 0.186);
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
@@ -1099,19 +1105,19 @@ function smaxPoly(a, b, k) {
 }
 
 function evalTorsoSDF(x, y, z) {
-  const vertScale = y >= 0 ? 0.560 : 0.405;
+  // 前腹厚度与双侧短裤管精准相切，q=3.40 让裤臀侧面保持顺直平滑过渡（零侧凸台阶、零正面横折线）
+  const vertScale = y >= 0 ? 0.560 : 0.345;
   const nyApprox = clamp(y / vertScale, -1, 1);
-  // 严格对齐标准图近直筒可爱小肚肚与短裤（腰宽占脸宽 ~71%），双臂可垂直紧贴零空洞且完整露出内侧小拇指
-  const widthT = mix(0.514, 0.458, smooth(-0.15, 0.85, nyApprox));
-  const depthT = mix(0.446, 0.392, smooth(-0.15, 0.85, nyApprox));
+  const widthT = mix(0.512, 0.466, smooth(-0.15, 0.85, nyApprox));
+  const depthT = mix(0.378, 0.348, smooth(-0.15, 0.85, nyApprox));
   const ax = Math.abs(x) / widthT;
   const ay = Math.abs(y) / vertScale;
   const az = Math.abs(z) / depthT;
-  const p = 2.30;
-  const q = y < 0 ? 2.65 : 2.15;
+  const p = 2.35;
+  const q = y < 0 ? 3.40 : 2.15;
   const hz = (ax ** p + az ** p) ** (1 / p);
   const f = (hz ** q + ay ** q) ** (1 / q);
-  const refScale = Math.min(widthT, depthT, mix(0.405, 0.560, smooth(-0.08, 0.08, y)));
+  const refScale = Math.min(widthT, depthT, mix(0.345, 0.560, smooth(-0.08, 0.08, y)));
   return (f - 1.0) * refScale;
 }
 
@@ -1140,8 +1146,8 @@ function evalArmSDF(x, y, z, side) {
 }
 
 function evalBodyBlendK(y) {
-  // 肩顶顺滑斜溜过渡 (0.145)，腋下收紧成清晰利落的潮玩模压竖折线 (0.048)
-  return mix(0.048, BODY_BLEND_K, smooth(0.02, 0.24, y));
+  // 肩顶顺滑斜溜过渡 (0.128)，腋下极紧收成清晰利落的潮玩模压竖折线 (0.028)
+  return mix(0.028, 0.128, smooth(0.08, 0.28, y));
 }
 
 function evalBodySDF(x, y, z) {
@@ -1343,39 +1349,48 @@ function createCapyLegGeometry(nu = 20, nv = 22) {
   let ptr = 0;
 
   for (let j = 0; j <= nv; j++) {
-    const v = j / nv; // 0 = 胯部实心顶球 (+0.02), 1 = 平稳小脚底 (-0.51)
+    const v = j / nv; // 0 = 胯部实心顶球 (+0.07), 1 = 平稳小脚底 (-0.54)
     legT.fill(v, j * (nu + 1), (j + 1) * (nu + 1));
     let y;
-    let r;
+    let rx;
+    let rz;
     let sq = 2.18;
     if (v < 0.14) {
-      // 向上无缝埋入髋兜，高踢腿时绝不露缝
+      // 向上无缝埋入髋兜，在 y_local=-0.02 (y_torso=-0.21) 处外缘 0.486 与躯干 0.487 严丝合缝零凸阶
       const a = (v / 0.14) * (Math.PI / 2);
-      y = 0.02 - 0.06 * (1 - Math.cos(a));
-      r = 0.242 * Math.max(0.01, Math.sin(a));
+      y = 0.07 - 0.09 * (1 - Math.cos(a));
+      const s = Math.max(0.01, Math.sin(a));
+      rx = 0.222 * s;
+      rz = 0.280 * s;
+      sq = 2.24;
+    } else if (v <= 0.52) {
+      // 一体顺滑微收短裤管（外侧由 0.486 柔收至 0.468 零台阶，内侧自然留出参考图宽爽倒 U 裤裆）
+      const s = (v - 0.14) / 0.38;
+      y = -0.02 - s * 0.228;
+      rx = mix(0.222, 0.204, s);
+      rz = mix(0.280, 0.226, s);
       sq = 2.18;
-    } else if (v <= 0.56) {
-      // 柔圆丰满的陶土橘休闲短裤大腿
-      const s = (v - 0.14) / 0.42;
-      y = -0.04 - s * 0.225;
-      r = mix(0.242, 0.232, s);
-      sq = 2.18;
-    } else if (v <= 0.65) {
+    } else if (v <= 0.60) {
       // 柔顺圆弧裤脚收拢
-      const s = (v - 0.56) / 0.09;
-      y = -0.265 - s * 0.035;
-      r = mix(0.232, 0.170, smooth(0, 1, s));
+      const s = (v - 0.52) / 0.08;
+      y = -0.248 - s * 0.030;
+      const sm = smooth(0, 1, s);
+      rx = mix(0.204, 0.148, sm);
+      rz = mix(0.226, 0.156, sm);
       sq = 2.08;
     } else if (v <= 0.90) {
-      // 微收锥形胖乎小黄脚
-      const s = (v - 0.65) / 0.25;
-      y = -0.300 - s * 0.175;
-      r = mix(0.170, 0.148, s);
+      // 干净舒展的胖乎小黄短脚（总落地高度严格保持 y_torso=-0.730 不变）
+      const s = (v - 0.60) / 0.30;
+      y = -0.278 - s * 0.227;
+      rx = mix(0.148, 0.132, s);
+      rz = mix(0.156, 0.140, s);
       sq = 2.04;
     } else {
       const alpha = ((v - 0.90) / 0.10) * (Math.PI / 2);
-      y = -0.475 - 0.035 * Math.sin(alpha);
-      r = 0.148 * Math.max(0.001, Math.cos(alpha));
+      y = -0.505 - 0.035 * Math.sin(alpha);
+      const c = Math.max(0.001, Math.cos(alpha));
+      rx = 0.132 * c;
+      rz = 0.140 * c;
       sq = 2.04;
     }
     for (let i = 0; i <= nu; i++) {
@@ -1383,9 +1398,9 @@ function createCapyLegGeometry(nu = 20, nv = 22) {
       const ca = Math.cos(a);
       const sa = Math.sin(a);
       const scaleSq = 1 / Math.pow(Math.abs(ca) ** sq + Math.abs(sa) ** sq, 1 / sq);
-      pos[ptr++] = ca * scaleSq * r;
+      pos[ptr++] = ca * scaleSq * rx;
       pos[ptr++] = y;
-      pos[ptr++] = sa * scaleSq * r * 1.04;
+      pos[ptr++] = sa * scaleSq * rz;
     }
   }
 
@@ -2348,7 +2363,7 @@ export function createCapybaraLive(canvas) {
   for (const s of [-1, 1]) {
     const leg = new THREE.Group();
     const lMat = createCapyLegMaterial();
-    leg.position.set(s * 0.246, -0.22, 0.01);
+    leg.position.set(s * 0.264, -0.19, 0.02);
     leg.rotation.set(0.02, s * 0.04, 0);
     const legMesh = addPart(leg, legGeo, lMat, hitBodyMeshes, 1);
     legMesh.frustumCulled = false;
@@ -2357,8 +2372,8 @@ export function createCapybaraLive(canvas) {
       side: s,
       grp: leg,
       mat: lMat,
-      baseX: s * 0.246,
-      baseY: -0.22,
+      baseX: s * 0.264,
+      baseY: -0.19,
       baseRx: 0.02,
       baseRy: s * 0.04,
       baseRz: 0,
@@ -2377,42 +2392,42 @@ export function createCapybaraLive(canvas) {
   const headGeo = createCapyHeadGeometry(isLow ? 52 : 72, isLow ? 40 : 56);
   addPart(head, headGeo, headFurMat, hitHeadMeshes, 1);
 
-  // 2.0 左右独立 3D 球面眼球（100% 沿用 1.6.4 明亮水润大眼造型与比例，仅随脑门微贴合）
+  // 2.0 左右独立 3D 球面眼球（1:1 对齐参考图宽眼距清澈圆润温润萌眼）
   const eyeGeo = new THREE.SphereGeometry(1, isLow ? 16 : 24, isLow ? 12 : 18);
   const eyeMats = [];
   const eyeCenters = {};
   for (const side of [-1, 1]) {
     const eMat = createCapyEyeMaterial(side);
     const eyeMesh = addPart(head, eyeGeo, eMat, hitHeadMeshes, 2);
-    eyeMesh.position.set(side * 0.274, 0.309, 0.472);
+    eyeMesh.position.set(side * 0.304, 0.300, 0.479);
     eyeCenters[side < 0 ? "L" : "R"] = eyeMesh.position;
-    eyeMesh.rotation.set(-0.82, side * 0.42, 0);
-    eyeMesh.scale.set(0.124, 0.130, 0.052);
+    eyeMesh.rotation.set(-0.40, side * 0.34, 0);
+    eyeMesh.scale.set(0.114, 0.112, 0.040);
     eyeMats.push(eMat);
   }
 
-  // 2.1 上颅两侧圆润钝头小拇指耳（100% 保持 1.6.4 造型与位置）
+  // 2.1 上颅两侧短胖钝圆小豆瓣耳（1:1 复刻参考图温润钝顶与克制外展角度）
   const earGeo = createCapyEarGeometry(isLow ? 14 : 20, isLow ? 12 : 16);
   const earNodes = [];
   for (const side of [-1, 1]) {
     const earPivot = new THREE.Group();
-    earPivot.position.set(side * 0.435, 0.344, -0.02);
-    earPivot.rotation.set(0.04, -side * 0.12, -side * 0.64);
+    earPivot.position.set(side * 0.464, 0.340, -0.02);
+    earPivot.rotation.set(0.04, -side * 0.12, -side * 0.74);
     const eMat = createCapyEarMaterial(side);
     addPart(earPivot, earGeo, eMat, hitHeadMeshes, 1);
     head.add(earPivot);
     earNodes.push({
       side,
       pivot: earPivot,
-      baseRz: -side * 0.64,
-      rz: -side * 0.64,
+      baseRz: -side * 0.74,
+      rz: -side * 0.74,
       rzVel: 0,
     });
   }
 
-  // 2.2 头顶正中紧贴饱满金橘 + 俏皮短绿蒂（100% 保持 1.6.4 比例）
+  // 2.2 头顶正中饱满立挺金橘 + 胖润嫩绿芽蒂（1:1 复刻参考图圆润高度与饱满绿蒂）
   const headCrownY = evalCapyHeadPoint(0, 1, 0)[1];
-  const tanBaseY = headCrownY + 0.036;
+  const tanBaseY = headCrownY + 0.066;
   const tangerinePivot = new THREE.Group();
   tangerinePivot.position.set(0, tanBaseY, 0.0);
   head.add(tangerinePivot);
@@ -2420,10 +2435,18 @@ export function createCapybaraLive(canvas) {
   const tangerineGeo = createTangerineGeometry(isLow ? 18 : 26, isLow ? 14 : 20);
   addPart(tangerinePivot, tangerineGeo, tangerineMat, hitHeadMeshes, 2);
 
-  const stemGeo = new THREE.CylinderGeometry(0.015, 0.020, 0.054, 10);
+  const stemGeo = new THREE.SphereGeometry(1, 12, 10);
+  const stemPos = stemGeo.attributes.position;
+  for (let i = 0; i < stemPos.count; i++) {
+    const sx = stemPos.getX(i), sy = stemPos.getY(i), sz = stemPos.getZ(i);
+    const sr = mix(0.017, 0.025, smooth(-0.85, 0.55, sy));
+    stemPos.setXYZ(i, sx * sr, sy * 0.044, sz * sr * 0.90);
+  }
+  stemPos.needsUpdate = true;
+  stemGeo.computeVertexNormals();
   const stemMesh = addPart(tangerinePivot, stemGeo, stemMat, hitHeadMeshes, 2);
-  stemMesh.position.set(0.004, 0.138, 0);
-  stemMesh.rotation.z = -0.14;
+  stemMesh.position.set(0.005, 0.172, 0);
+  stemMesh.rotation.z = -0.10;
 
   const tanState = { rx: 0, rxVel: 0, rz: 0, rzVel: 0, y: tanBaseY, yVel: 0 };
 
@@ -2500,8 +2523,8 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
   };
-  const REST = { L: V(-0.606, 0.52, 0.15), R: V(0.606, 0.52, 0.15) };
-  const DESK_IDLE = { L: V(-0.612, 0.53, 0.16), R: V(0.612, 0.53, 0.16) };
+  const REST = { L: V(-0.572, 0.482, 0.11), R: V(0.572, 0.482, 0.11) };
+  const DESK_IDLE = { L: V(-0.578, 0.492, 0.12), R: V(0.578, 0.492, 0.12) };
   const HOVER = { L: V(-0.62, 0.84, 0.52), R: V(0.62, 0.84, 0.52) };
 
   const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
@@ -2695,7 +2718,7 @@ export function createCapybaraLive(canvas) {
     hitColor: hit,
     modLabels,
     accentLabels,
-    anchor: { rx: HEAD_RX, topY: headCrownY + 0.22, eyeY: 0.31, frontZ: HEAD_RZ + 0.14, scale: 1.0 },
+    anchor: { rx: HEAD_RX, topY: headCrownY + 0.26, eyeY: 0.295, frontZ: HEAD_RZ + 0.14, scale: 1.0 },
   });
 
   /* ==================== 情绪与动作状态机 ==================== */
@@ -3475,7 +3498,7 @@ export function createCapybaraLive(canvas) {
 
       f.grp.position.x = f.baseX + f.side * (0.022 * sq + 0.030 * kickAmt) + napPosX + knPosX + pilPosX + zenPosX;
       f.grp.position.y = f.baseY + kick + playLift + idleFoot + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt + napPosY + knPosY + pilPosY + zenPosY;
-      f.grp.position.z = 0.01 - 0.010 * sq + 0.018 * kickAmt + napPosZ + knPosZ + pilPosZ + zenPosZ;
+      f.grp.position.z = 0.02 - 0.010 * sq + 0.018 * kickAmt + napPosZ + knPosZ + pilPosZ + zenPosZ;
       const legSy = mix(1.0, 0.93, sq) + 0.05 * kickAmt - 0.03 * plantAmt;
       const legSxz = mix(1.0, 1.04, sq) - 0.02 * kickAmt + 0.02 * plantAmt;
       f.grp.scale.set(legSxz, legSy, legSxz);
@@ -3922,8 +3945,8 @@ export function createCapybaraLive(canvas) {
       } else if (S.typeAmt > 0.15) {
         armBendGoal.set(sSign * 0.016, 0.006, -0.004).multiplyScalar(bendMask);
       } else {
-        // 复刻参考图待机近竖直贴身软垂臂（零腋下空洞，手尖微内收贴于短裤前外侧，完整露出胖圆主手与内侧小拇指虎口）
-        armBendGoal.set(sSign * 0.032, 0.002, 0.004).multiplyScalar(bendMask);
+        // 复刻参考图红框内紧贴肚侧的竖直垂臂（零外弓空隙，手尖微内收贴于短裤角，完整露出胖圆主手与小拇指虎口）
+        armBendGoal.set(sSign * 0.008, 0.002, 0.002).multiplyScalar(bendMask);
       }
       p.bend.lerp(armBendGoal, jEase(14));
 
