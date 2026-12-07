@@ -893,9 +893,9 @@ function createCapyHandMaterial(coverInk) {
         float ndl = dot(n, normalize(uLightDir));
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
-        col = mix(col, vec3(0.675, 0.385, 0.080), clamp(vCrease, 0.0, 1.0) * (1.0 - uCoverInk * 0.55) * 0.68);
-        float handContour = pow(1.0 - ndv, 2.2) * 0.20;
-        col = mix(col, vec3(0.845, 0.555, 0.145), handContour);
+        col = mix(col, vec3(0.760, 0.480, 0.105), clamp(vCrease, 0.0, 1.0) * (1.0 - uCoverInk * 0.50) * 0.62);
+        float handContour = pow(1.0 - ndv, 2.2) * 0.18;
+        col = mix(col, vec3(0.865, 0.585, 0.165), handContour);
         col = coverOutline(col, ndv, uCoverInk);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -1033,7 +1033,7 @@ function evalArmSDF(x, y, z, side) {
   const cz = sz + dz * (t * BIND_ARM_SEG);
   const zSquash = mix(1.04, 1.00, smooth(0.45, 0.85, t));
   const dist = Math.hypot(x - cx, y - cy, (z - cz) * zSquash);
-  const r = mix(0.135, 0.104, smooth(0.05, 0.96, t));
+  const r = mix(0.124, 0.100, smooth(0.05, 0.96, t));
   const dCap = dist - r;
   return smaxPoly(dCap, sAxial - (BIND_ARM_SEG + 0.022), 0.016);
 }
@@ -1334,27 +1334,21 @@ function sdEllipsoid(x, y, z, cx, cy, cz, rx, ry, rz) {
 }
 
 function sdOvalWrist(x, y, z) {
-  return sdCapsule(x, y, z, 0, -0.014, 0, 0, 0.026, 0, 0.103, 0.098);
+  return sdCapsule(x, y, z, 0, -0.014, 0, 0, 0.026, 0, 0.099, 0.095);
 }
 
 function evalRelaxedHand(x, y, z) {
   const dWrist = sdOvalWrist(x, y, z);
-  // 严格复刻参考图潮玩顺滑圆润连指胖胖手：外侧浑圆饱满主掌团 + 内侧竖直紧贴小胖拇指芽
-  const dPalm = sdCapsule(x, y, z * 1.03, 0.006, 0.014, 0.0, 0.024, 0.072, -0.002, 0.098, 0.076);
-  const dTip = sdEllipsoid(x, y, z, 0.022, 0.090, -0.002, 0.070, 0.068, 0.065);
-  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.024), dTip, 0.022);
-  // 内侧竖直微前倾圆润小胖拇指芽（沿掌侧自然垂落而不横叉，与圆润主掌间留干净小虎口）
-  const dThBase = sdCapsule(x, y, z, -0.052, 0.008, 0.014, -0.068, 0.056, 0.028, 0.036, 0.034);
-  const dThTip = sdEllipsoid(x, y, z, -0.070, 0.072, 0.030, 0.035, 0.042, 0.035);
+  // 严格复刻潮玩手办超顺滑圆润连指胖胖手：饱满圆团主掌 + 内侧小巧紧贴圆拇指芽
+  const dPalm = sdCapsule(x, y, z * 1.04, 0.004, 0.012, 0.0, 0.018, 0.068, -0.002, 0.095, 0.072);
+  const dTip = sdEllipsoid(x, y, z, 0.018, 0.088, -0.002, 0.068, 0.066, 0.062);
+  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.026), dTip, 0.024);
+  // 内侧精巧紧贴、自然垂落的小胖拇指芽（不过度外翻凸起，留干净柔美的小虎口凹槽）
+  const dThBase = sdCapsule(x, y, z, -0.044, 0.012, 0.010, -0.060, 0.054, 0.020, 0.030, 0.028);
+  const dThTip = sdEllipsoid(x, y, z, -0.062, 0.068, 0.022, 0.030, 0.036, 0.030);
   const dThumb = sminPoly(dThBase, dThTip, 0.011);
-  const d = sminPoly(dMain, dThumb, 0.005);
-
-  // 在虎口夹缝雕刻精致暖焦糖短暗影，清晰勾勒胖圆主手与内侧小拇指的潮玩分界
-  const cThumb = (1 - smooth(0, 0.026, Math.abs(dThumb - dMain)))
-    * smooth(0.012, 0.048, y)
-    * smooth(0.002, -0.032, x);
-  const crease = clamp(cThumb * 0.96, 0, 1);
-  return { d, crease };
+  const d = sminPoly(dMain, dThumb, 0.006);
+  return { d, crease: 0 };
 }
 
 function evalClenchedFist(x, y, z) {
@@ -1554,10 +1548,19 @@ function buildSculptedHandGeometry(evalHand, isLow = false) {
     const gy = evalHand(x, y + eps, z).d - evalHand(x, y - eps, z).d;
     const gz = evalHand(x, y, z + eps).d - evalHand(x, y, z - eps).d;
     const gl = Math.hypot(gx, gy, gz) || 1;
-    nor[o] = gx / gl;
-    nor[o + 1] = gy / gl;
-    nor[o + 2] = gz / gl;
-    aCrease[i] = res.crease;
+    const nxv = gx / gl;
+    const nyv = gy / gl;
+    const nzv = gz / gl;
+    nor[o] = nxv;
+    nor[o + 1] = nyv;
+    nor[o + 2] = nzv;
+    // 真实 3D SDF 凹槽环境光遮蔽：仅在凹陷虎口/指缝自然柔暗，凸面手背/掌面 100% 干净零暗斑
+    const h1 = 0.016;
+    const h2 = 0.034;
+    const d1 = evalHand(x + nxv * h1, y + nyv * h1, z + nzv * h1).d;
+    const d2 = evalHand(x + nxv * h2, y + nyv * h2, z + nzv * h2).d;
+    const ao = clamp(((h1 - d1) / h1) * 0.58 + ((h2 - d2) / h2) * 0.42, 0, 1) * smooth(0.016, 0.044, y);
+    aCrease[i] = Math.max(res.crease * 0.65, Math.pow(ao, 0.85));
   }
 
   const geo = new THREE.BufferGeometry();
@@ -2381,8 +2384,8 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
     R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
   };
-  const TYPE_SHOULDER = { L: V(-0.43, 0.08, 0.22), R: V(0.43, 0.08, 0.22) };
-  const MOUSE_SHOULDER = { L: V(-0.47, 0.14, 0.20), R: V(0.43, 0.18, 0.08) };
+  const TYPE_SHOULDER = { L: V(-0.42, 0.18, 0.09), R: V(0.42, 0.18, 0.09) };
+  const MOUSE_SHOULDER = { L: V(-0.42, 0.22, 0.05), R: V(0.42, 0.23, 0.02) };
   const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
   // 肩缝蒙皮权重为零。遮眼时把前臂的旋转支点移到宽大吻部前侧，肘部从胸前抬起。
   const COVER_PIVOT = { L: V(-0.70, 0.42, 1.14), R: V(0.70, 0.42, 1.14) };
@@ -2390,8 +2393,8 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
   };
-  const REST = { L: V(-0.706, 0.51, 0.20), R: V(0.706, 0.51, 0.20) };
-  const DESK_IDLE = { L: V(-0.712, 0.52, 0.21), R: V(0.712, 0.52, 0.21) };
+  const REST = { L: V(-0.665, 0.53, 0.17), R: V(0.665, 0.53, 0.17) };
+  const DESK_IDLE = { L: V(-0.670, 0.54, 0.18), R: V(0.670, 0.54, 0.18) };
   const HOVER = { L: V(-0.62, 0.84, 0.52), R: V(0.62, 0.84, 0.52) };
 
   const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
@@ -2709,12 +2712,12 @@ export function createCapybaraLive(canvas) {
     upper.worldToLocal(localTarget);
     const sSign = side === "L" ? -1 : 1;
     const clampedX = sSign < 0
-      ? clamp(localTarget.x, -0.82, -0.24)
-      : clamp(localTarget.x, 0.24, 0.82);
+      ? clamp(localTarget.x, -0.76, -0.28)
+      : clamp(localTarget.x, 0.28, 0.76);
     out.set(
       clampedX,
-      clamp(localTarget.y, 0.26, 0.96),
-      clamp(localTarget.z, 0.46, 0.82),
+      clamp(localTarget.y, 0.46, 0.96),
+      clamp(localTarget.z, 0.38, 0.58),
     );
   }
 
@@ -3152,9 +3155,9 @@ export function createCapybaraLive(canvas) {
     } else if (mousing && show) {
       const ptrBiasX = follow ? clamp(pdx * 0.05, -0.04, 0.04) : 0;
       const ptrBiasZ = follow ? clamp(pdy * 0.03, -0.03, 0.03) : 0;
-      // 平衡舒适的握鼠身位：留在桌前协调偏左区域，既露出俏皮短腿，又让左臂呈自然弧度正搭鼠背
-      shiftTargetX = -0.86 + ptrBiasX;
-      shiftTargetZ = 0.08 + ptrBiasZ;
+      // 保持俏皮短臂原比例与舒适站位，轻轻偏向鼠标侧呼应，绝不硬拉长手臂去强行够鼠标
+      shiftTargetX = -0.44 + ptrBiasX;
+      shiftTargetZ = 0.04 + ptrBiasZ;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
       shiftTargetZ = 0.04;
@@ -3180,7 +3183,7 @@ export function createCapybaraLive(canvas) {
     const jumpSquash = ju >= 0 && ju < 1
       ? Math.sin(Math.PI * ju) * (Math.cos(Math.PI * 2 * ju) * 0.045 + 0.005)
       : 0;
-    const typeCrouch = (-0.175 * S.typeAmt - 0.095 * S.mouseAmt) * groundMask;
+    const typeCrouch = (-0.120 * S.typeAmt - 0.025 * S.mouseAmt) * groundMask;
     const crouchPump = (-S.tapImpulse * 0.024 + Math.sin(S.stepPhase * 2.0) * 0.016 * S.stepEnergy) * S.typeAmt * groundMask;
     const tapSquash = S.tapImpulse * 0.028 * groundMask;
     const crouchSquashY = 0.028 * S.typeAmt * groundMask;
@@ -3279,7 +3282,7 @@ export function createCapybaraLive(canvas) {
     S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * jEase(13);
     torso.rotation.set(TORSO_TILT_X + S.pelvisPitch, S.pelvisYaw, S.pelvisRoll);
 
-    const waistBendT = (0.42 * S.typeAmt + 0.24 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
+    const waistBendT = (0.30 * S.typeAmt + 0.10 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
     const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20) : mousingPose ? -0.08 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt + (-0.10) * knightLeanW) * groundMask;
     const waistRollT = (-S.pelvisRoll * 0.45 + 0.05 * S.mouseAmt + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0) + 0.10 * napRollW) * groundMask;
     S.waistBend += (waistBendT - S.waistBend) * jEase(13);
@@ -3632,20 +3635,14 @@ export function createCapybaraLive(canvas) {
           wristPitchTarget = -0.24;
         } else if (!show || since > STRIKE + 100) {
           if (side === "L" && mousing && !shielding) {
-            // 小胖爪轻柔正搭在鼠标顶弧面（零悬空偏差、绝不垂直插穿鼠标壳体）
+            // 保持手办短胖手臂原比例：自然朝鼠标方向轻举呼应，点击时利落轻按，不强行拉长或弯钩去碰鼠标
             goal.set(
-              mouse.position.x + 0.015 + clamp(pdx * 0.035, -0.035, 0.035),
-              0.248 - (state.mouseDown ? 0.034 : 0) - clamp(pdy * 0.015, -0.015, 0.015),
-              mouse.position.z - 0.02 + clamp(pdy * 0.025, -0.025, 0.03),
-            );
-            upper.worldToLocal(goal);
-            goal.set(
-              clamp(goal.x, -0.90, -0.40),
-              clamp(goal.y, 0.28, 0.72),
-              clamp(goal.z, 0.34, 0.74),
+              -0.68 + clamp(pdx * 0.06, -0.05, 0.05),
+              0.64 - (state.mouseDown ? 0.075 : 0) - clamp(pdy * 0.04, -0.04, 0.04),
+              0.34 + clamp(pdy * 0.04, -0.035, 0.04),
             );
             p.pos.lerp(goal, ease(16));
-            wristPitchTarget = state.mouseDown ? -0.18 : -0.04;
+            wristPitchTarget = state.mouseDown ? -0.16 : 0.04;
           } else if (S.grab > 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.72 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.03, 0.10);
@@ -3677,9 +3674,10 @@ export function createCapybaraLive(canvas) {
             p.pos.lerp(goal, ease(18));
             wristPitchTarget = 0.20;
           } else if (side === "R" && mousingPose) {
-            goal.set(0.64, 0.56, 0.28);
+            goal.copy(DESK_IDLE.R);
+            goal.y += breath * 0.012;
             p.pos.lerp(goal, ease(12));
-            wristPitchTarget = 0.06;
+            wristPitchTarget = 0.0;
           } else if (show) {
             const chill = Math.sin(t / 760 + (side === "L" ? 0 : 1.7));
             const chill2 = Math.cos(t / 940 + (side === "L" ? 0.6 : 2.3));
@@ -3756,12 +3754,12 @@ export function createCapybaraLive(canvas) {
       }
 
       const armMaxStretch = Math.max(
-        mix(1.14, 1.18, S.typeAmt),
-        mix(1.14, 1.16, S.mouseAmt),
-        mix(1.14, Math.max(1.48, mix(1.14, 1.62, pillowW)), loungeTotal),
-        mix(1.14, 1.38, S.cheer),
-        mix(1.14, 1.24, stretchEnv),
-        mix(1.14, 1.36, ep.amt),
+        mix(1.06, 1.10, S.typeAmt),
+        mix(1.06, 1.06, S.mouseAmt),
+        mix(1.06, Math.max(1.48, mix(1.06, 1.62, pillowW)), loungeTotal),
+        mix(1.06, 1.38, S.cheer),
+        mix(1.06, 1.22, stretchEnv),
+        mix(1.06, 1.36, ep.amt),
       );
       let tip = p.pos;
       if (cover > 0) {
@@ -3782,17 +3780,17 @@ export function createCapybaraLive(canvas) {
         coverTip.z += 0.60 * Math.sin(Math.PI * cover);
         tip = coverTip;
       }
-      // 柔和自然肘弯弧度（告别直棍臂！握鼠呈优美弧线轻搭、待机呈可爱微弯、遮眼/休息剧场/贴边归零）
+      // 克制柔顺的微弧软臂（始终保持潮玩短胖小手原比例，绝不弯折成大钩子或细长面条）
       const bendMask = (1 - cover) * (1 - loungeTotal) * (1 - ep.amt) * (1 - S.grab);
       if (side === "L" && mousing && !shielding && S.typeAmt < 0.5) {
-        armBendGoal.set(-0.088, 0.038, -0.016).multiplyScalar(bendMask);
+        armBendGoal.set(-0.016, 0.008, 0.006).multiplyScalar(bendMask);
       } else if (S.cheer > 0.15) {
-        armBendGoal.set(sSign * 0.048, -0.028, 0.015).multiplyScalar(bendMask);
+        armBendGoal.set(sSign * 0.032, -0.020, 0.012).multiplyScalar(bendMask);
       } else if (S.typeAmt > 0.15) {
-        armBendGoal.set(sSign * 0.052, 0.022, -0.014).multiplyScalar(bendMask);
+        armBendGoal.set(sSign * 0.016, 0.006, -0.004).multiplyScalar(bendMask);
       } else {
-        // 复刻参考图待机贴身微拱 ( ) 柔和抱腰软臂曲线（零腋下空洞，胖手与小拇指紧贴短裤前外侧）
-        armBendGoal.set(sSign * 0.046, 0.006, 0.010).multiplyScalar(bendMask);
+        // 复刻参考图待机贴身微拱 ( ) 柔和短胖臂曲线（肩头收顺不鼓包，胖手与小拇指紧贴短裤前外侧）
+        armBendGoal.set(sSign * 0.032, 0.004, 0.008).multiplyScalar(bendMask);
       }
       p.bend.lerp(armBendGoal, jEase(14));
 
