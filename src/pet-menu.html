@@ -140,6 +140,23 @@
         <span class="ai-count" id="ai-menu-count" hidden>0</span>
         <i class="dot"></i>
       </button>
+      <div class="encourage-box" id="encourage-box">
+        <div class="encourage-head">
+          <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 13.4s-4.8-3-4.8-6.4a2.8 2.8 0 0 1 4.8-2 2.8 2.8 0 0 1 4.8 2c0 3.4-4.8 6.4-4.8 6.4z"/>
+          </svg>
+          <span class="encourage-title">暖心鼓励</span>
+        </div>
+        <div class="encourage-seg" id="encourage-mode-seg" role="radiogroup" aria-label="暖心鼓励模式">
+          <button type="button" data-act="encourage-mode" data-encourage-mode="gentle" role="radio" aria-checked="true" title="默认温柔开启：AI 完工欢呼、敲字里程碑、久坐提醒与摸头夸夸（绝不打断打字）">温柔开启</button>
+          <button type="button" data-act="encourage-mode" data-encourage-mode="ai_only" role="radio" aria-checked="false" title="仅在 AI 助手完成任务时弹出简短欢呼气泡">仅 AI 完工</button>
+          <button type="button" data-act="encourage-mode" data-encourage-mode="off" role="radio" aria-checked="false" title="完全关闭所有鼓励与提醒气泡">关闭</button>
+        </div>
+        <button type="button" class="encourage-break-btn" id="encourage-break-btn" data-act="encourage-break" data-toggle="breakReminder" role="menuitemcheckbox" title="连续专注满 50 分钟后在停顿间隙温柔提醒喝水休息">
+          <span class="m-label">久坐喝水提醒 (50m)</span>
+          <i class="dot"></i>
+        </button>
+      </div>
       <div class="size-row" title="双击百分比可恢复按屏幕比例自动缩放">
         <span>大小</span>
         <div class="size-stepper">

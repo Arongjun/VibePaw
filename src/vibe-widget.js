@@ -157,12 +157,14 @@ function applyAppearance() {
 
 function readLocalStats() {
   if (demoStats) return demoStats;
+  const fallback = { keys: 0, clicks: 0, peakKpm: 0, pets: 0, strikes: 0, focusMins: 0, streakDays: 0, milestones: [], aiRounds: {} };
   try {
     const raw = localStorage.getItem(STATS_PREFIX + todayKey());
-    if (!raw) return { keys: 0, peakKpm: 0, pets: 0, strikes: 0, aiRounds: {} };
-    return JSON.parse(raw) || { keys: 0, peakKpm: 0, pets: 0, strikes: 0, aiRounds: {} };
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? { ...fallback, ...parsed } : fallback;
   } catch {
-    return { keys: 0, peakKpm: 0, pets: 0, strikes: 0, aiRounds: {} };
+    return fallback;
   }
 }
 
@@ -188,9 +190,12 @@ let lastRenderSig = "";
 function renderMetrics(force = false) {
   const st = readLocalStats();
   const keys = Number(st.keys) || 0;
+  const clicks = Number(st.clicks) || 0;
   const peakKpm = Number(st.peakKpm) || 0;
   const pets = Number(st.pets) || 0;
   const strikes = Number(st.strikes) || 0;
+  const focusMins = Number(st.focusMins) || 0;
+  const streakDays = Number(st.streakDays) || 0;
   const aiRoundsTotal = Object.values(st.aiRounds || {}).reduce((a, b) => a + (Number(b) || 0), 0);
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;
@@ -201,15 +206,18 @@ function renderMetrics(force = false) {
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
   const compact = document.body.classList.contains("compact") ? 1 : 0;
   const toolsSig = tools.slice(0, 3).map((t) => `${t.id}:${t.total_tokens}`).join(",");
-  const sig = `${st.date || ""}|${keys}|${peakKpm}|${pets}|${strikes}|${aiTurns}|${totalTokens}|${outputTokens}|${cacheTokens}|${toolsSig}|${perspectiveIdx}|${compact}`;
+  const sig = `${st.date || ""}|${keys}|${clicks}|${peakKpm}|${pets}|${strikes}|${focusMins}|${streakDays}|${aiTurns}|${totalTokens}|${outputTokens}|${cacheTokens}|${toolsSig}|${perspectiveIdx}|${compact}`;
   if (!force && sig === lastRenderSig) return;
   lastRenderSig = sig;
 
   const ach = computeVibeAchievements({
     keys,
+    clicks,
     peakKpm,
     pets,
     strikes,
+    focusMins,
+    streakDays,
     aiTurns,
     totalTokens,
     inputTokens,
@@ -238,10 +246,15 @@ function renderMetrics(force = false) {
       keysWordsEl.hidden = true;
     }
   }
-  keysSubEl.textContent = `峰值 ${peakKpm} KPM · 摸头 ${pets}`;
+  keysSubEl.textContent =
+    clicks > 0
+      ? `峰值 ${peakKpm} KPM · 点击 ${clicks.toLocaleString()}`
+      : focusMins > 0
+        ? `峰值 ${peakKpm} KPM · 专注 ${focusMins}m`
+        : `峰值 ${peakKpm} KPM · 摸头 ${pets}`;
   keysSubEl.title =
-    keys > 0
-      ? `今日手敲 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}）· 峰值 ${peakKpm} KPM · 摸头 ${pets}`
+    keys > 0 || clicks > 0
+      ? `今日手敲 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}）· 鼠标点击 ${clicks.toLocaleString()} 次 · 峰值 ${peakKpm} KPM · 摸头 ${pets}`
       : keysSubEl.textContent;
 
   tokensEl.textContent = totalTokens > 0 ? formatTokens(totalTokens) : "0";
@@ -257,7 +270,11 @@ function renderMetrics(force = false) {
   tokensSubEl.textContent =
     totalTokens > 0
       ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}`
-      : "使用 Claude / Codex 自动汇总";
+      : focusMins > 0
+        ? `专注 ${focusMins}m · 自动汇总 AI`
+        : streakDays >= 2
+          ? `陪伴第 ${streakDays} 天 · 自动汇总 AI`
+          : "使用 Claude / Codex 自动汇总";
   tokensSubEl.title = tokensSubEl.textContent;
 
   if (tools.length && totalTokens > 0) {
@@ -287,7 +304,10 @@ function renderMetrics(force = false) {
     );
   } else {
     trackEl.replaceChildren();
-    legendEl.textContent = "等待本机 Claude / Codex / Antigravity 对话活动…";
+    legendEl.textContent =
+      focusMins > 0 || clicks > 0
+        ? `今日专注 ${focusMins}m · 鼠标点击 ${clicks.toLocaleString()} 次`
+        : "等待本机 Claude / Codex / Antigravity 对话活动…";
   }
 
   if (leverageEl) {
@@ -299,6 +319,10 @@ function renderMetrics(force = false) {
       leverageEl.hidden = false;
       leverageEl.textContent = `共 ${aiTurns} 轮`;
       leverageEl.title = `今日累计完成 ${aiTurns} 轮 AI 协同交互`;
+    } else if (streakDays >= 2) {
+      leverageEl.hidden = false;
+      leverageEl.textContent = `陪伴第 ${streakDays} 天`;
+      leverageEl.title = `已连续陪伴第 ${streakDays} 天`;
     } else {
       leverageEl.hidden = true;
     }

@@ -13,6 +13,7 @@ import {
   normalizePetBlueprint,
 } from "./pet/pet-blueprint.js";
 import { createStarPromptController } from "./star-prompt.js";
+import { createEncourageEngine } from "./encourage-engine.js";
 import { applySkinPickerDOM } from "./skin-picker.js";
 
 const BASE_W = 560;
@@ -34,9 +35,16 @@ const themeFileInput = document.getElementById("theme-file-input");
 const stats = createStatsTracker();
 const sfx = createSfxEngine();
 const starPrompt = createStarPromptController();
+const encourage = createEncourageEngine({
+  onMilestoneRecorded: (id) => stats.recordMilestone(id),
+});
 const sessionStartedAt = performance.now();
 let sessionPets = 0;
 let userSwitchedSkin = false;
+let peakKpmRefreshedInSession = false;
+let activeBubbleKind = null;
+let lastExternalBubbleAt = -1e9;
+let lastFocusPointerRecordAt = -1e9;
 const isObsMode =
   location.pathname === "/obs" ||
   location.pathname === "/obs/" ||
@@ -314,7 +322,9 @@ function pressKey(label, x) {
   }
   if (S.pressed.has(label)) return;
   S.pressed.add(label);
-  stats.recordKey();
+  const keyRes = stats.recordKey();
+  if (keyRes?.peakRefreshed) peakKpmRefreshedInSession = true;
+  trackFocusActivity();
   wakeFrame();
 
   const t = performance.now();
@@ -396,6 +406,10 @@ listen("pet-input", (e) => {
     if (p.button === "right") S.mouseRight = true;
     S.lastInput = performance.now();
     S.lastMouseMove = performance.now();
+    if (!S.passwordShield) {
+      stats.recordClick();
+      trackFocusActivity();
+    }
     S.bobV -= 22;
   } else if (p.kind === "mouseup") {
     if (p.button === "left" && (downAt || dragging)) endPress();
@@ -424,6 +438,7 @@ listen("pet-pointer", (e) => {
   }
   if (downAt || dragging) return;
   S.lastMouseMove = performance.now();
+  trackFocusActivity({ isPointerMove: true });
   // 画中鼠标跟随全局光标位置小范围挪动（归一化到主显示器，参考 KuroCat (nx-0.5)*32）
   if (S.mon) {
     const nx = (p.x - S.mon.x) / S.mon.w;
@@ -488,6 +503,10 @@ listen("pet-command", (e) => {
     openNativeImportPicker();
   } else if (cmd === "toggle:ai") {
     setAiMonitorEnabled(!S.aiEnabled);
+  } else if (cmd.startsWith("encourage:")) {
+    setEncourageMode(cmd.slice(10));
+  } else if (cmd === "toggle:break-reminder") {
+    setBreakReminder(!encourage.getPrefs().breakReminder);
   } else if (cmd === "toggle:lock") {
     S.locked = !S.locked;
     invoke("set_lock", { locked: S.locked });
@@ -599,6 +618,10 @@ if (!T) {
   window.addEventListener("mousedown", (e) => {
     if (e.button === 0) S.mouseLeft = true;
     if (e.button === 2) S.mouseRight = true;
+    if (!S.passwordShield && e.target !== canvas && !e.target.closest("#menu")) {
+      stats.recordClick();
+      trackFocusActivity();
+    }
   });
   window.addEventListener("mouseup", (e) => {
     if (e.button === 0) S.mouseLeft = false;
@@ -620,7 +643,7 @@ let dragTarget = null;
 const LONG_PRESS = 300;
 const liveOn = () => !!(live && SKIN().live3d);
 
-function petHead(side) {
+function petHead(side, combo = 1) {
   const t = performance.now();
   sessionPets += 1;
   S.petSide = side || -1;
@@ -630,6 +653,13 @@ function petHead(side) {
   stats.recordPet();
   if (S.sfxEnabled && !S.passwordShield && !S.privacy) sfx.playPet();
   spawnHearts(3);
+  if (combo >= 3) {
+    const petEv = encourage.onPetHead(
+      { combo, skinId: getActiveSkinId() },
+      buildEncourageContext({ wokenByEvent: true }),
+    );
+    if (petEv) emitEncourageBubble(petEv);
+  }
   wakeFrame();
 }
 
@@ -772,7 +802,7 @@ canvas.addEventListener("mousedown", (e) => {
       S.lastClickAt = t;
       S.lastClickPart = "head";
       S.clickCombo = combo;
-      petHead(hit.side);
+      petHead(hit.side, combo);
       if (combo >= 2) {
         spawnStars(e.clientX, e.clientY, 4);
         live.poke?.("head", hit.side, combo);
@@ -1306,6 +1336,9 @@ let petBubbleHideTimer = 0;
 if (petBubbleEl) {
   petBubbleEl.addEventListener("click", (ev) => {
     ev.stopPropagation();
+    if (activeBubbleKind === "break") {
+      encourage.acknowledgeBreak();
+    }
     hidePetBubble();
   });
 }
@@ -1313,6 +1346,7 @@ if (petBubbleEl) {
 function hidePetBubble() {
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
+  activeBubbleKind = null;
   if (!petBubbleEl || petBubbleEl.hidden) return;
   petBubbleEl.classList.remove("show");
   syncHitShape();
@@ -1339,10 +1373,14 @@ function positionPetBubble() {
   petBubbleEl.style.top = `${top}px`;
 }
 
-function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 5200 } = {}) {
+function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 5200, kind = "external" } = {}) {
   if (!petBubbleEl || !text || S.passwordShield) return;
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
+  activeBubbleKind = kind || "external";
+  if (activeBubbleKind === "external") {
+    lastExternalBubbleAt = performance.now();
+  }
   const displayText = S.privacy ? "收到一条新消息" : text;
   const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
   petBubbleEl.className = `pet-bubble ${validTone}`;
@@ -1368,6 +1406,83 @@ function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 520
     petBubbleTimer = setTimeout(hidePetBubble, durationMs);
   }
   wakeFrame();
+}
+
+function getActiveSkinId() {
+  return S.activeCustomPet ? "custom" : SKIN().id;
+}
+
+function isPetBubbleVisible() {
+  return !!(petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show"));
+}
+
+function buildEncourageContext(overrides = {}) {
+  const nowPerf = performance.now();
+  const hasRecentExternal = isPetBubbleVisible() && activeBubbleKind === "external";
+  return {
+    isObs: isObsMode,
+    shield: !!S.passwordShield,
+    privacy: !!S.privacy,
+    dragging: !!dragging || !!S.grabbed,
+    menuOpen: !!S.menuOpen,
+    sleeping: S.sleep > 0.5,
+    wokenByEvent: false,
+    idleSinceKeyMs: nowPerf - (S.lastKeyAt || -1e9),
+    hasExternalMessage: hasRecentExternal,
+    ...overrides,
+  };
+}
+
+function emitEncourageBubble(ev) {
+  if (!ev || !ev.text) return;
+  showPetBubble({
+    text: ev.text,
+    sender: ev.sender || "",
+    tone: ev.tone || "info",
+    durationMs: ev.durationMs || 5200,
+    kind: ev.kind || "encourage",
+  });
+  if (ev.effect === "happy") {
+    if (S.hearts.length < 10) spawnHearts(3);
+    spawnAiHeadStars(5);
+    if (liveOn() && live.poke) live.poke("body", 0, 1);
+    else S.bobV -= 28;
+  } else if (ev.effect === "hearts") {
+    if (S.hearts.length < 10) spawnHearts(3);
+    spawnAiHeadStars(4);
+  }
+  wakeFrame();
+}
+
+function trackFocusActivity({ isPointerMove = false } = {}) {
+  if (S.passwordShield || isObsMode) return;
+  const nowPerf = performance.now();
+  if (isPointerMove) {
+    if (nowPerf - lastFocusPointerRecordAt < 5000) return;
+    lastFocusPointerRecordAt = nowPerf;
+  }
+  const res = encourage.recordActivity();
+  if (res && res.deltaMs > 0) {
+    stats.recordFocusMs(res.deltaMs);
+  }
+}
+
+function setEncourageMode(mode) {
+  const next = encourage.setMode(mode);
+  if (next.mode === "off" && activeBubbleKind && activeBubbleKind !== "external") {
+    hidePetBubble();
+  }
+  updateMenuState();
+  return next;
+}
+
+function setBreakReminder(enabled) {
+  const next = encourage.setBreakReminder(!!enabled);
+  if (!next.breakReminder && activeBubbleKind === "break") {
+    hidePetBubble();
+  }
+  updateMenuState();
+  return next;
 }
 
 function setPasswordShield(active) {
@@ -1454,12 +1569,15 @@ function handleMcpPayload(p) {
   if (action === "ai_progress") {
     if (p.entry && p.id) S.mcpAiMap.set(p.id, p.entry);
     else if (p.id) S.mcpAiMap.delete(p.id);
-    applyAiStatuses(Array.isArray(p.statuses) ? p.statuses : S.aiStatuses);
+    applyAiStatuses(Array.isArray(p.statuses) ? p.statuses : S.aiStatuses, {
+      hasExternalMessage: !!p.say,
+    });
     if (p.say) {
       showPetBubble({
         text: p.say,
         sender: p.name || p.id || "AI",
         tone: p.entry?.state === "working" ? "info" : p.entry?.detail?.includes("待确认") ? "warn" : "success",
+        kind: "external",
       });
     }
     return;
@@ -1525,7 +1643,7 @@ function setAiMonitorEnabled(next) {
   scheduleTraySync();
 }
 
-function applyAiStatuses(rawList) {
+function applyAiStatuses(rawList, opts = {}) {
   let list = Array.isArray(rawList) ? rawList.slice() : [];
   if (S.mcpAiMap.size) {
     const idxById = new Map(list.map((s, idx) => [s.id, idx]));
@@ -1538,6 +1656,7 @@ function applyAiStatuses(rawList) {
   let newlyDone = false;
   let newlyWaiting = false;
   const doneTools = [];
+  const doneEntries = [];
   const seenIds = new Set();
 
   for (const s of list) {
@@ -1548,6 +1667,7 @@ function applyAiStatuses(rawList) {
     if (nextKey === "done" && prev !== "done") {
       newlyDone = true;
       doneTools.push(s.name || s.id);
+      doneEntries.push(s);
     } else if (nextKey === "waiting" && prev !== "waiting") {
       newlyWaiting = true;
     }
@@ -1569,6 +1689,23 @@ function applyAiStatuses(rawList) {
     if (S.peekSide) popPeekTemporarily(3200);
     if (S.hearts.length < 10) spawnHearts(3);
     spawnAiHeadStars(8);
+    const primaryDone = doneEntries[0];
+    const hasExternalMessage =
+      !!opts.hasExternalMessage || now - lastExternalBubbleAt < 10_000;
+    const snap = stats.getSnapshot();
+    const cheer = encourage.onAiDone(
+      {
+        toolName: primaryDone?.name || primaryDone?.id || doneTools[0] || "AI",
+        todayRounds: snap.aiTotal || 1,
+        outputTokens: Number(primaryDone?.throughput?.recent_output) || 0,
+        skinId: getActiveSkinId(),
+      },
+      buildEncourageContext({
+        wokenByEvent: true,
+        hasExternalMessage,
+      }),
+    );
+    if (cheer) emitEncourageBubble(cheer);
     wakeFrame(true);
   } else if (newlyWaiting) {
     S.aiWaitSince = performance.now();
@@ -2483,9 +2620,12 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
   const perspectiveIndex = resolvePayoffIndex(advanceAngle);
   const ach = computeVibeAchievements({
     keys: snap.keys || 0,
+    clicks: snap.clicks || 0,
     peakKpm: snap.peakKpm || 0,
     pets: snap.pets || 0,
     strikes: snap.strikes || 0,
+    focusMins: snap.focusMins || 0,
+    streakDays: snap.streakDays || 0,
     aiTurns: Math.max(Number(aiUsage?.total_turns) || 0, snap.aiTotal || 0),
     totalTokens: Number(aiUsage?.total_tokens) || 0,
     inputTokens: Number(aiUsage?.input_tokens) || 0,
@@ -2523,8 +2663,10 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
   });
   const filename = `VibePaw-Report-${snap.date}.png`;
   const tokText = aiUsage?.total_tokens ? `${formatTokens(aiUsage.total_tokens)} Token · ` : "";
+  const focusText = !aiUsage?.total_tokens && snap.focusMins > 0 ? `专注 ${snap.focusMins}m · ` : "";
+  const clickText = !aiUsage?.total_tokens && snap.clicks > 0 ? `点击 ${snap.clicks.toLocaleString()} 次 · ` : "";
   const wordsText = snap.keys > 0 && ach.handWordsText ? `（约 ${ach.handWordsText}）` : "";
-  const summary = `${snap.date} · ${tokText}${snap.keys.toLocaleString()} 键${wordsText} · 峰值 ${snap.peakKpm} KPM`;
+  const summary = `${snap.date} · ${tokText}${focusText}${clickText}${snap.keys.toLocaleString()} 键${wordsText} · 峰值 ${snap.peakKpm} KPM`;
   const caption = buildShareCaption({ stats: snap, aiUsage, perspectiveIndex: ach.activeIndex });
 
   if (T) {
@@ -2573,6 +2715,9 @@ window.__VIBEPAW_AI_DEBUG = {
   react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
   previewStarPrompt: () => showStarPromptToast(),
   starState: () => starPrompt.getState(),
+  encourageState: () => encourage.getState(),
+  setEncourageMode: (mode) => setEncourageMode(mode),
+  setBreakReminder: (enabled) => setBreakReminder(enabled),
   state: () => {
     const now = performance.now();
     return {
@@ -2762,6 +2907,7 @@ function buildMenuStateSnapshot() {
     : [];
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
+  const encPrefs = encourage.getPrefs();
   return {
     appVersion: S.appVersion || "1.6.3",
     skin: SKIN().id,
@@ -2775,6 +2921,11 @@ function buildMenuStateSnapshot() {
       peek: !!S.peekSide,
       ai: !!S.aiEnabled,
       lock: !!S.locked,
+      breakReminder: !!encPrefs.breakReminder,
+    },
+    encourage: {
+      mode: encPrefs.mode,
+      breakReminder: !!encPrefs.breakReminder,
     },
     customThemeName: S.customTheme ? S.customTheme.name : "",
     customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
@@ -2874,12 +3025,28 @@ function updateMenuState() {
   const up = menuEl.querySelector('[data-act="size-up"]');
   if (down) down.disabled = scale <= SCALE_STEPS[0] + 0.005;
   if (up) up.disabled = scale >= SCALE_STEPS[SCALE_STEPS.length - 1] - 0.005;
-  const map = { keyboard: S.showKeyboard, privacy: S.privacy, sfx: S.sfxEnabled, peek: !!S.peekSide, ai: S.aiEnabled, lock: S.locked };
+  const encPrefs = encourage.getPrefs();
+  const map = {
+    keyboard: S.showKeyboard,
+    privacy: S.privacy,
+    sfx: S.sfxEnabled,
+    peek: !!S.peekSide,
+    ai: S.aiEnabled,
+    lock: S.locked,
+    breakReminder: !!encPrefs.breakReminder,
+  };
   menuEl.querySelectorAll("[data-toggle]").forEach((el) => {
     const on = !!map[el.dataset.toggle];
     el.classList.toggle("on", on);
     el.setAttribute("aria-checked", String(on));
   });
+  menuEl.querySelectorAll("[data-encourage-mode]").forEach((el) => {
+    const on = el.dataset.encourageMode === encPrefs.mode;
+    el.classList.toggle("active", on);
+    el.setAttribute("aria-checked", String(on));
+  });
+  const breakBtn = document.getElementById("encourage-break-btn");
+  if (breakBtn) breakBtn.classList.toggle("is-muted", encPrefs.mode !== "gentle");
   const themeResetBtn = document.getElementById("menu-theme-reset");
   const themeLabelEl = document.getElementById("theme-label");
   const themeKbdEl = document.getElementById("theme-kbd");
@@ -3145,6 +3312,12 @@ async function handleMenuAction(act, data = {}) {
     await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
     setAiMonitorEnabled(!S.aiEnabled);
+  } else if (act === "encourage-mode" && data.mode) {
+    setEncourageMode(data.mode);
+    return;
+  } else if (act === "encourage-break") {
+    setBreakReminder(!encourage.getPrefs().breakReminder);
+    return;
   } else if (act === "lock") {
     S.locked = !S.locked;
     invoke("set_lock", { locked: S.locked });
@@ -3167,7 +3340,11 @@ async function handleMenuAction(act, data = {}) {
 menuEl.addEventListener("click", (e) => {
   const t = e.target.closest("[data-act]");
   if (!t) return;
-  handleMenuAction(t.dataset.act, { skin: t.dataset.skin, petId: t.dataset.petId });
+  handleMenuAction(t.dataset.act, {
+    skin: t.dataset.skin,
+    petId: t.dataset.petId,
+    mode: t.dataset.encourageMode,
+  });
 });
 
 
@@ -3723,6 +3900,49 @@ async function start() {
         maybePromptStar("milestone");
       }, 25000);
     }
+  }
+  if (!isObsMode) {
+    setInterval(() => {
+      if (document.hidden) return;
+      const nowPerf = performance.now();
+      const ctx = buildEncourageContext();
+      const snap = stats.getSnapshot();
+      const skinId = getActiveSkinId();
+
+      const breakEv = encourage.checkFocusBreak({ skinId }, ctx);
+      if (breakEv) {
+        emitEncourageBubble(breakEv);
+        return;
+      }
+
+      const milestoneEv = encourage.checkMilestones(
+        {
+          keys: snap.keys,
+          peakKpm: snap.peakKpm,
+          milestones: snap.milestones,
+          peakKpmRefreshed: peakKpmRefreshedInSession,
+          skinId,
+        },
+        ctx,
+      );
+      if (milestoneEv) {
+        emitEncourageBubble(milestoneEv);
+        return;
+      }
+
+      const greetEv = encourage.checkDailyGreeting(
+        {
+          skinId,
+          streakDays: snap.streakDays,
+          milestones: snap.milestones,
+          uptimeMs: nowPerf - sessionStartedAt,
+        },
+        ctx,
+      );
+      if (greetEv) {
+        emitEncourageBubble(greetEv);
+      }
+    }, 2500);
   }
   await checkPermission(false);
   updateMenuState();

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 const STATS_PREFIX = "vibepaw.stats.";
+const STREAK_KEY = "vibepaw.streak.v1";
 const MAX_KEEP_DAYS = 7;
 
 export function todayKey(d = new Date()) {
@@ -69,43 +70,139 @@ function formatDuration(hours) {
   return `${mins}m`;
 }
 
-function emptyDay(date) {
+function formatFocusDuration(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  if (m >= 60) {
+    const h = m / 60;
+    return Number.isInteger(h) ? `${h}h` : `${h.toFixed(1)}h`;
+  }
+  return `${m}m`;
+}
+
+function parseDateKey(str) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ""));
+  if (!m) return null;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function diffDateDays(fromStr, toStr) {
+  const a = parseDateKey(fromStr);
+  const b = parseDateKey(toStr);
+  if (!a || !b) return NaN;
+  return Math.round((b.getTime() - a.getTime()) / 86_400_000);
+}
+
+function emptyDay(date, nowMs = Date.now()) {
   return {
     date,
     keys: 0,
+    clicks: 0,
     peakKpm: 0,
     pets: 0,
     strikes: 0,
+    focusMs: 0,
+    focusMins: 0,
+    streakDays: 1,
+    milestones: [],
     aiRounds: {},
-    firstAt: Date.now(),
-    lastAt: Date.now(),
+    firstAt: nowMs,
+    lastAt: nowMs,
   };
 }
 
-function pruneOldStats(currentKey) {
+function pruneOldStats(currentKey, store) {
+  if (!store) return;
   try {
     const keys = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
+    for (let i = 0; i < store.length; i++) {
+      const k = store.key(i);
       if (k && k.startsWith(STATS_PREFIX)) keys.push(k);
     }
     keys.sort();
     while (keys.length > MAX_KEEP_DAYS) {
       const oldest = keys.shift();
       if (oldest && oldest !== STATS_PREFIX + currentKey) {
-        localStorage.removeItem(oldest);
+        store.removeItem(oldest);
       }
     }
   } catch {}
 }
 
-export function computeBadge({ keys = 0, peakKpm = 0, strikes = 0, aiTotal = 0, totalTokens = 0 } = {}) {
-  if (totalTokens >= 50_000_000) return "Token 焚烧炉 🔥";
-  if (totalTokens >= 10_000_000) return "赛博包工头 👑";
+function computeStreakForDay(store, targetDay, parsedToday = null) {
+  let streak = 1;
+  if (store) {
+    let stored = null;
+    try {
+      const raw = store.getItem(STREAK_KEY);
+      if (raw) stored = JSON.parse(raw);
+    } catch {}
+
+    if (stored && typeof stored.lastDate === "string" && Number(stored.days) >= 1) {
+      const prevDays = Math.max(1, Math.floor(Number(stored.days) || 1));
+      const diff = diffDateDays(stored.lastDate, targetDay);
+      if (diff === 0) streak = prevDays;
+      else if (diff === 1) streak = prevDays + 1;
+      else if (diff > 1) streak = 1;
+      else streak = prevDays;
+    } else {
+      // 平滑兼容老版本存储：回溯已有 vibepaw.stats.YYYY-MM-DD 连续天数
+      try {
+        const daySet = new Set();
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i);
+          if (k && k.startsWith(STATS_PREFIX)) {
+            const dStr = k.slice(STATS_PREFIX.length);
+            if (parseDateKey(dStr)) daySet.add(dStr);
+          }
+        }
+        const cursor = parseDateKey(targetDay);
+        if (cursor) {
+          let count = 1;
+          for (let step = 1; step <= MAX_KEEP_DAYS; step++) {
+            const prev = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() - step);
+            if (daySet.has(todayKey(prev))) count += 1;
+            else break;
+          }
+          streak = count;
+        }
+      } catch {}
+    }
+  }
+  const parsedStreak = Math.floor(Number(parsedToday?.streakDays) || 0);
+  if (parsedStreak > streak) streak = parsedStreak;
+  if (store) {
+    try {
+      store.setItem(STREAK_KEY, JSON.stringify({ lastDate: targetDay, days: streak }));
+    } catch {}
+  }
+  return streak;
+}
+
+export function computeBadge({
+  keys = 0,
+  clicks = 0,
+  peakKpm = 0,
+  strikes = 0,
+  focusMins = 0,
+  aiTotal = 0,
+  totalTokens = 0,
+} = {}) {
+  const hasAiActivity = (Number(totalTokens) || 0) > 0 || (Number(aiTotal) || 0) > 0;
+  if (hasAiActivity) {
+    if (totalTokens >= 50_000_000) return "Token 焚烧炉 🔥";
+    if (totalTokens >= 10_000_000) return "赛博包工头 👑";
+    if (strikes >= 3 || peakKpm >= 260) return "把宠敲罢工了 💢";
+    if (totalTokens >= 1_000_000 || keys >= 5000) return "Vibe 架构师 ⚡";
+    if (totalTokens >= 100_000 || keys >= 1000 || aiTotal >= 2) return "人机合一中 ✨";
+    if (keys >= 100 || aiTotal >= 1) return "热身写码中 ☕";
+    return "佛系陪伴中 🐾";
+  }
+  // 无 AI 编程活动（纯办公 / 码字 / 学习场景）：更温暖贴合日常的专属称号
   if (strikes >= 3 || peakKpm >= 260) return "把宠敲罢工了 💢";
-  if (totalTokens >= 1_000_000 || keys >= 5000) return "Vibe 架构师 ⚡";
-  if (totalTokens >= 100_000 || keys >= 1000 || aiTotal >= 2) return "人机合一中 ✨";
-  if (keys >= 100) return "热身写码中 ☕";
+  if (peakKpm >= 160) return "手速小马达 ⚡";
+  if (keys >= 5000 || focusMins >= 180) return "高能输出达人 🌟";
+  if (keys >= 1000 || focusMins >= 50) return "专注码字中 ✨";
+  if (keys >= 100 || clicks >= 200) return "稳步推进中 ☕";
   return "佛系陪伴中 🐾";
 }
 
@@ -115,9 +212,12 @@ export function computeBadge({ keys = 0, peakKpm = 0, strikes = 0, aiTotal = 0, 
  */
 export function computeVibeAchievements({
   keys = 0,
+  clicks = 0,
   peakKpm = 0,
   pets = 0,
   strikes = 0,
+  focusMins = 0,
+  streakDays = 0,
   aiTurns = 0,
   totalTokens = 0,
   inputTokens = 0,
@@ -126,9 +226,12 @@ export function computeVibeAchievements({
   perspectiveIndex = 0,
 } = {}) {
   const safeKeys = Math.max(0, Number(keys) || 0);
+  const safeClicks = Math.max(0, Math.floor(Number(clicks) || 0));
   const safePeak = Math.max(0, Number(peakKpm) || 0);
   const safePets = Math.max(0, Number(pets) || 0);
   const safeStrikes = Math.max(0, Number(strikes) || 0);
+  const safeFocusMins = Math.max(0, Math.floor(Number(focusMins) || 0));
+  const safeStreakDays = Math.max(0, Math.floor(Number(streakDays) || 0));
   const safeTurns = Math.max(0, Number(aiTurns) || 0);
   const safeTotal = Math.max(0, Number(totalTokens) || 0);
   const safeOut = Math.max(0, Number(outputTokens) || 0);
@@ -140,8 +243,10 @@ export function computeVibeAchievements({
 
   const badge = computeBadge({
     keys: safeKeys,
+    clicks: safeClicks,
     peakKpm: safePeak,
     strikes: safeStrikes,
+    focusMins: safeFocusMins,
     aiTotal: safeTurns,
     totalTokens: safeTotal,
   });
@@ -166,7 +271,7 @@ export function computeVibeAchievements({
   // 2) 估省纯手写耗时：每 12,000 output tokens ≈ 1 小时从零编写/排查
   const savedHours = safeOut > 0 ? safeOut / 12_000 : 0;
   const savedWorkdays = savedHours >= 4 ? Number((savedHours / 8).toFixed(1)) : 0;
-  const focusMinutes = safeKeys > 0 ? Math.max(1, Math.round(safeKeys / 95)) : 0;
+  const focusMinutes = safeFocusMins > 0 ? safeFocusMins : safeKeys > 0 ? Math.max(1, Math.round(safeKeys / 95)) : 0;
 
   // 3) 多阶梯文化与工程吞吐标尺（随体量自动升级，不单一重复）
   const books = safeTotal >= 500_000 ? Number((safeTotal / 500_000).toFixed(1)) : 0;
@@ -189,7 +294,7 @@ export function computeVibeAchievements({
   const leverage = aiOutputChars > 0 && handChars > 0 ? Math.max(1, Math.round(aiOutputChars / handChars)) : 0;
 
   const hasAi = safeTotal > 0;
-  const hasWork = hasAi || safeKeys > 0;
+  const hasWork = hasAi || safeKeys > 0 || safeClicks > 0 || safeFocusMins > 0;
 
   let perspectives = [];
   let cards = [];
@@ -483,8 +588,25 @@ export function computeVibeAchievements({
         tag: "手速爆发",
         prefix: "今日爆发巅峰手速 ",
         emphasis: `${safePeak} KPM`,
-        suffix: ` · 专注约 ${focusMinutes}m`,
+        suffix: ` · 专注约 ${formatFocusDuration(focusMinutes)}`,
         compact: `巅峰 ${safePeak} KPM · ${handWordsCompact}`,
+      });
+    }
+    if (safeFocusMins >= 15 || safeClicks >= 100) {
+      perspectives.push({
+        id: "office-focus",
+        tag: "专注节奏",
+        prefix: safeStreakDays >= 2 ? `陪伴第 ${safeStreakDays} 天 · ` : "今日办公节奏 · ",
+        emphasis:
+          safeFocusMins >= 15
+            ? `专注 ${formatFocusDuration(safeFocusMins)}`
+            : `鼠标点击 ${formatCompactCount(safeClicks)} 次`,
+        suffix:
+          safeFocusMins >= 15 && safeClicks > 0 ? ` · 点击 ${formatCompactCount(safeClicks)} 次` : "",
+        compact:
+          safeFocusMins >= 15
+            ? `专注 ${formatFocusDuration(safeFocusMins)} · ${handWordsCompact}`
+            : `点击 ${formatCompactCount(safeClicks)} · ${handWordsCompact}`,
       });
     }
     cards = [
@@ -500,37 +622,121 @@ export function computeVibeAchievements({
       },
       {
         icon: "clock",
-        label: "专注击键时长",
-        shortLabel: "专注击键",
-        value: `≈ ${focusMinutes}m`,
-        sub: `峰值手速 ${safePeak} KPM`,
+        label: safeFocusMins > 0 ? "今日专注时长" : "专注击键时长",
+        shortLabel: safeFocusMins > 0 ? "专注时长" : "专注击键",
+        value: safeFocusMins > 0 ? formatFocusDuration(safeFocusMins) : `≈ ${focusMinutes}m`,
+        sub:
+          safeClicks > 0
+            ? `点击 ${formatCompactCount(safeClicks)} · ${safePeak} KPM`
+            : `峰值手速 ${safePeak} KPM`,
+        tone: "amber",
+      },
+      safeStreakDays >= 2
+        ? {
+            icon: "bolt",
+            label: "桌宠陪伴连签",
+            shortLabel: "陪伴天数",
+            value: `第 ${safeStreakDays} 天`,
+            sub:
+              safeClicks > 0
+                ? `点击 ${formatCompactCount(safeClicks)} · 摸头 ${safePets}`
+                : safeStrikes > 0
+                  ? `摸头 ${safePets} · 罢工 ${safeStrikes}`
+                  : `今日摸头 ${safePets} 次 · 情绪稳定`,
+            tone: "emerald",
+          }
+        : safeClicks > 0
+          ? {
+              icon: "bolt",
+              label: "鼠标互动点击",
+              shortLabel: "鼠标点击",
+              value: `${formatCompactCount(safeClicks)} 次`,
+              sub: safeStrikes > 0 ? `摸头 ${safePets} · 罢工 ${safeStrikes}` : `摸头 ${safePets} 次 · 情绪稳定`,
+              tone: "emerald",
+            }
+          : {
+              icon: "bolt",
+              label: "桌宠互动陪伴",
+              shortLabel: "桌宠互动",
+              value: `摸头 ${safePets}`,
+              sub: safeStrikes > 0 ? `敲罢工 ${safeStrikes} 次` : "情绪稳定 · 0 罢工",
+              tone: "emerald",
+            },
+    ];
+    stagePlaque =
+      safeStreakDays >= 2
+        ? `🐾 陪伴第 ${safeStreakDays} 天 · 手敲 ${safeKeys.toLocaleString()} 键 ≈ ${handWordsText}`
+        : safeClicks > 0
+          ? `⌨️ 手敲 ${safeKeys.toLocaleString()} 键 · 鼠标 ${formatCompactCount(safeClicks)} 次`
+          : `⌨️ 手敲 ${safeKeys.toLocaleString()} 键 ≈ ${handWordsText} · 巅峰 ${safePeak} KPM`;
+  } else if (safeClicks > 0 || safeFocusMins > 0) {
+    perspectives.push({
+      id: "office-companion",
+      tag: "办公陪伴",
+      prefix: safeStreakDays >= 2 ? `陪伴第 ${safeStreakDays} 天 · 今日` : "今日桌面专注 · ",
+      emphasis:
+        safeFocusMins > 0
+          ? `专注 ${formatFocusDuration(safeFocusMins)}`
+          : `鼠标点击 ${formatCompactCount(safeClicks)} 次`,
+      suffix:
+        safeFocusMins > 0 && safeClicks > 0 ? ` · 点击 ${formatCompactCount(safeClicks)} 次` : "",
+      compact:
+        safeFocusMins > 0
+          ? `专注 ${formatFocusDuration(safeFocusMins)}${safeClicks > 0 ? ` · 点击 ${formatCompactCount(safeClicks)}` : ""}`
+          : `鼠标点击 ${formatCompactCount(safeClicks)} 次`,
+    });
+    cards = [
+      {
+        icon: "code",
+        label: "鼠标互动点击",
+        shortLabel: "鼠标点击",
+        value: `${formatCompactCount(safeClicks)} 次`,
+        sub: "纯本地键鼠记录",
+        tone: "sky",
+      },
+      {
+        icon: "clock",
+        label: "今日专注时长",
+        shortLabel: "专注时长",
+        value: safeFocusMins > 0 ? formatFocusDuration(safeFocusMins) : "<1m",
+        sub: "连续活跃自动累计",
         tone: "amber",
       },
       {
         icon: "bolt",
-        label: "桌宠互动陪伴",
-        shortLabel: "桌宠互动",
-        value: `摸头 ${safePets}`,
-        sub: safeStrikes > 0 ? `敲罢工 ${safeStrikes} 次` : "情绪稳定 · 0 罢工",
+        label: safeStreakDays >= 2 ? "桌宠陪伴连签" : "桌宠互动陪伴",
+        shortLabel: safeStreakDays >= 2 ? "陪伴天数" : "桌宠互动",
+        value: safeStreakDays >= 2 ? `第 ${safeStreakDays} 天` : `摸头 ${safePets}`,
+        sub: safeStreakDays >= 2 ? `今日摸头 ${safePets} 次` : "温暖陪伴零打扰",
         tone: "emerald",
       },
     ];
-    stagePlaque = `⌨️ 手敲 ${safeKeys.toLocaleString()} 键 ≈ ${handWordsText} · 巅峰 ${safePeak} KPM`;
+    stagePlaque = `🐾 鼠标 ${formatCompactCount(safeClicks)} 次${safeFocusMins > 0 ? ` · 专注 ${formatFocusDuration(safeFocusMins)}` : ""}${safeStreakDays >= 2 ? ` · 陪伴第 ${safeStreakDays} 天` : ""}`;
   } else {
     perspectives.push({
       id: "idle",
       tag: "今日收获",
-      prefix: "刚开机进入状态 · ",
-      emphasis: "开始写码即可实时换算成果",
+      prefix: safeStreakDays >= 2 ? `陪伴第 ${safeStreakDays} 天 · ` : "刚开机进入状态 · ",
+      emphasis: "开始办公或写码即可实时换算成果",
       suffix: "",
-      compact: "敲键或对话实时换算成果",
+      compact: safeStreakDays >= 2 ? `陪伴第 ${safeStreakDays} 天 · 随时记录` : "敲键或对话实时换算成果",
     });
     cards = [
       { icon: "code", label: "人机实际产出", shortLabel: "人机产出", value: "待触发", sub: "敲键自动估字", tone: "sky" },
-      { icon: "clock", label: "估省手写耗时", shortLabel: "估省手写", value: "待触发", sub: "自动换算省时", tone: "amber" },
-      { icon: "bolt", label: "等效算力价值", shortLabel: "等效算力", value: "待触发", sub: "纯本地零上传", tone: "emerald" },
+      { icon: "clock", label: "今日专注时长", shortLabel: "专注时长", value: "待触发", sub: "连续活跃累计", tone: "amber" },
+      {
+        icon: "bolt",
+        label: safeStreakDays >= 2 ? "桌宠陪伴连签" : "等效算力价值",
+        shortLabel: safeStreakDays >= 2 ? "陪伴天数" : "等效算力",
+        value: safeStreakDays >= 2 ? `第 ${safeStreakDays} 天` : "待触发",
+        sub: "纯本地零上传",
+        tone: "emerald",
+      },
     ];
-    stagePlaque = "🐾 桌宠已就位 · 100% 纯本地隐私统计";
+    stagePlaque =
+      safeStreakDays >= 2
+        ? `🐾 陪伴第 ${safeStreakDays} 天 · 100% 纯本地隐私统计`
+        : "🐾 桌宠已就位 · 100% 纯本地隐私统计";
   }
 
   const normalizedIdx =
@@ -548,6 +754,10 @@ export function computeVibeAchievements({
     badge,
     hasAi,
     hasWork,
+    clicks: safeClicks,
+    focusMins: safeFocusMins,
+    focusMinutes,
+    streakDays: safeStreakDays,
     handChars,
     aiOutputChars,
     totalOutputChars,
@@ -587,13 +797,19 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, Number(stats?.aiTotal) || 0);
   const keys = Number(stats?.keys) || 0;
+  const clicks = Number(stats?.clicks) || 0;
   const peakKpm = Number(stats?.peakKpm) || 0;
+  const focusMins = Number(stats?.focusMins) || 0;
+  const streakDays = Number(stats?.streakDays) || 0;
 
   const ach = computeVibeAchievements({
     keys,
+    clicks,
     peakKpm,
     pets: stats?.pets || 0,
     strikes: stats?.strikes || 0,
+    focusMins,
+    streakDays,
     aiTurns,
     totalTokens,
     inputTokens,
@@ -620,63 +836,106 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     );
   }
   if (keys > 0) {
+    const extras = [
+      ach.focusMins > 0 ? `专注 ${formatFocusDuration(ach.focusMins)}` : "",
+      ach.clicks > 0 ? `鼠标 ${ach.clicks.toLocaleString()} 次` : "",
+      ach.streakDays >= 2 ? `陪伴第 ${ach.streakDays} 天` : "",
+    ].filter(Boolean);
+    const extraPart = extras.length ? `（${extras.join(" · ")}）` : "";
     return (
-      `今日桌面编码战报 🐾【${ach.badge}】\n` +
-      `亲手敲击 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}，峰值 ${peakKpm} KPM），${ach.headlineFull}！\n` +
+      `今日桌面专注战报 🐾【${ach.badge}】\n` +
+      `亲手敲击 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}，峰值 ${peakKpm} KPM）${extraPart}，${ach.headlineFull}！\n` +
+      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
+    );
+  }
+  if (ach.clicks > 0 || ach.focusMins > 0) {
+    const parts = [
+      ach.focusMins > 0 ? `专注 ${formatFocusDuration(ach.focusMins)}` : "",
+      ach.clicks > 0 ? `鼠标点击 ${ach.clicks.toLocaleString()} 次` : "",
+      ach.streakDays >= 2 ? `已陪伴第 ${ach.streakDays} 天` : "",
+    ].filter(Boolean);
+    return (
+      `今日桌面专注战报 🐾【${ach.badge}】\n` +
+      `今天有桌宠温柔陪伴：${parts.join(" · ")}！\n` +
       `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
     );
   }
   return (
-    `今天由 3D 桌面键鼠宠陪我一起 Vibe Coding 🐾\n` +
+    `今天由 3D 桌面键鼠宠陪我一起专注办公与写码 🐾\n` +
     `纯本地统计敲键手速与 AI 算力战报：https://arongjun.github.io/VibePaw/`
   );
 }
 
 /**
- * 纯本地统计追踪器：仅统计每日敲键次数/峰值速度/摸头/AI 轮次，绝不记录任何按键内容。
+ * 纯本地统计追踪器：仅统计每日敲键/点击/峰值速度/专注时长/连签天数/摸头/AI 轮次，绝不记录任何按键内容。
  */
-export function createStatsTracker() {
-  let day = todayKey();
-  let data = emptyDay(day);
+export function createStatsTracker({ storage = null, now = () => Date.now() } = {}) {
+  const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
+  let day = todayKey(new Date(now()));
+  let data = emptyDay(day, now());
   const rolling60s = [];
   const lastAiDoneAt = new Map();
   let saveTimer = 0;
 
   function load(targetDay) {
     day = targetDay;
-    try {
-      const raw = localStorage.getItem(STATS_PREFIX + day);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          data = {
-            ...emptyDay(day),
-            ...parsed,
-            date: day,
-            aiRounds: parsed.aiRounds && typeof parsed.aiRounds === "object" ? { ...parsed.aiRounds } : {},
-          };
-          return;
+    const curNow = now();
+    let parsed = null;
+    if (store) {
+      try {
+        const raw = store.getItem(STATS_PREFIX + day);
+        if (raw) {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj === "object") parsed = obj;
         }
-      }
-    } catch {}
-    data = emptyDay(day);
-    pruneOldStats(day);
+      } catch {}
+    }
+    const streakDays = computeStreakForDay(store, day, parsed);
+    if (parsed) {
+      const parsedFocusMins = Math.max(0, Math.floor(Number(parsed.focusMins) || 0));
+      const parsedFocusMs = Math.max(Number(parsed.focusMs) || 0, parsedFocusMins * 60_000);
+      const parsedMilestones = Array.isArray(parsed.milestones)
+        ? [...new Set(parsed.milestones.filter((m) => typeof m === "string" && m.trim()))]
+        : [];
+      data = {
+        ...emptyDay(day, curNow),
+        ...parsed,
+        date: day,
+        keys: Math.max(0, Math.floor(Number(parsed.keys) || 0)),
+        clicks: Math.max(0, Math.floor(Number(parsed.clicks) || 0)),
+        peakKpm: Math.max(0, Math.floor(Number(parsed.peakKpm) || 0)),
+        pets: Math.max(0, Math.floor(Number(parsed.pets) || 0)),
+        strikes: Math.max(0, Math.floor(Number(parsed.strikes) || 0)),
+        focusMs: parsedFocusMs,
+        focusMins: Math.floor(parsedFocusMs / 60_000),
+        streakDays,
+        milestones: parsedMilestones,
+        aiRounds: parsed.aiRounds && typeof parsed.aiRounds === "object" ? { ...parsed.aiRounds } : {},
+      };
+      return;
+    }
+    data = { ...emptyDay(day, curNow), streakDays };
+    pruneOldStats(day, store);
   }
 
   function flush() {
-    saveTimer = 0;
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+    }
+    if (!store) return;
     try {
-      localStorage.setItem(STATS_PREFIX + day, JSON.stringify(data));
+      store.setItem(STATS_PREFIX + day, JSON.stringify(data));
     } catch {}
   }
 
   function scheduleSave() {
-    if (saveTimer) return;
+    if (saveTimer || !store) return;
     saveTimer = setTimeout(flush, 900);
   }
 
   function ensureToday() {
-    const nowDay = todayKey();
+    const nowDay = todayKey(new Date(now()));
     if (nowDay !== day) {
       flush();
       rolling60s.length = 0;
@@ -694,55 +953,101 @@ export function createStatsTracker() {
   return {
     recordKey() {
       ensureToday();
-      const now = Date.now();
-      rolling60s.push(now);
-      trimRolling(now);
+      const t = now();
+      rolling60s.push(t);
+      trimRolling(t);
       data.keys += 1;
-      if (rolling60s.length > data.peakKpm) data.peakKpm = rolling60s.length;
-      data.lastAt = now;
+      let peakRefreshed = false;
+      if (rolling60s.length > data.peakKpm) {
+        data.peakKpm = rolling60s.length;
+        peakRefreshed = true;
+      }
+      data.lastAt = t;
       scheduleSave();
+      return { keys: data.keys, peakKpm: data.peakKpm, peakRefreshed };
+    },
+
+    recordClick() {
+      ensureToday();
+      const t = now();
+      data.clicks = (data.clicks || 0) + 1;
+      data.lastAt = t;
+      scheduleSave();
+      return data.clicks;
+    },
+
+    recordFocusMs(deltaMs) {
+      ensureToday();
+      const safeDelta = Math.max(0, Math.min(5 * 60_000, Number(deltaMs) || 0));
+      if (safeDelta <= 0) return data.focusMins || 0;
+      data.focusMs = (data.focusMs || 0) + safeDelta;
+      data.focusMins = Math.floor(data.focusMs / 60_000);
+      data.lastAt = now();
+      scheduleSave();
+      return data.focusMins;
+    },
+
+    recordMilestone(id) {
+      ensureToday();
+      const key = String(id || "").trim();
+      if (!key) return false;
+      if (!Array.isArray(data.milestones)) data.milestones = [];
+      if (data.milestones.includes(key)) return false;
+      data.milestones.push(key);
+      flush();
+      return true;
+    },
+
+    hasMilestone(id) {
+      ensureToday();
+      const key = String(id || "").trim();
+      return Array.isArray(data.milestones) && data.milestones.includes(key);
     },
 
     recordPet() {
       ensureToday();
       data.pets += 1;
-      data.lastAt = Date.now();
+      data.lastAt = now();
       scheduleSave();
     },
 
     recordStrike() {
       ensureToday();
       data.strikes += 1;
-      data.lastAt = Date.now();
+      data.lastAt = now();
       scheduleSave();
     },
 
     recordAiDone(toolName = "AI") {
       ensureToday();
       const key = String(toolName || "AI").trim() || "AI";
-      const now = Date.now();
+      const t = now();
       const prev = lastAiDoneAt.get(key) || 0;
-      if (now - prev < 25_000) return;
-      lastAiDoneAt.set(key, now);
+      if (t - prev < 25_000) return;
+      lastAiDoneAt.set(key, t);
       data.aiRounds[key] = (data.aiRounds[key] || 0) + 1;
-      data.lastAt = now;
+      data.lastAt = t;
       flush();
     },
 
     getSnapshot() {
       ensureToday();
-      const now = Date.now();
-      trimRolling(now);
+      const t = now();
+      trimRolling(t);
       const entries = Object.entries(data.aiRounds || {}).sort((a, b) => b[1] - a[1]);
       const aiTotal = entries.reduce((sum, [, n]) => sum + n, 0);
       const topAi = entries[0]?.[0] || "待触发";
       const snap = {
         date: data.date,
         keys: data.keys || 0,
+        clicks: data.clicks || 0,
         liveKpm: rolling60s.length,
         peakKpm: data.peakKpm || 0,
         pets: data.pets || 0,
         strikes: data.strikes || 0,
+        focusMins: data.focusMins || 0,
+        streakDays: data.streakDays || 1,
+        milestones: Array.isArray(data.milestones) ? [...data.milestones] : [],
         aiTotal,
         topAi,
         aiRounds: { ...data.aiRounds },
@@ -1119,9 +1424,12 @@ export function renderVibeCardDataUrl({
 
   const ach = computeVibeAchievements({
     keys,
+    clicks: stats?.clicks || 0,
     peakKpm: stats?.peakKpm || 0,
     pets: stats?.pets || 0,
     strikes: stats?.strikes || 0,
+    focusMins: stats?.focusMins || 0,
+    streakDays: stats?.streakDays || 0,
     aiTurns,
     totalTokens,
     inputTokens,
@@ -1316,7 +1624,11 @@ export function renderVibeCardDataUrl({
   c.textAlign = "right";
   c.font = `500 11px ${SANS}`;
   c.fillStyle = pal.ink3;
-  c.fillText(`摸头 ${stats?.pets || 0} 次`, splitX - 24, portBot + 51);
+  const petMeta =
+    ach.streakDays >= 2
+      ? `陪伴 ${ach.streakDays} 天 · 摸头 ${stats?.pets || 0} 次`
+      : `摸头 ${stats?.pets || 0} 次`;
+  c.fillText(petMeta, splitX - 24, portBot + 51, 175);
 
   // 铭牌底部极简杠杆/亮点注脚
   c.strokeStyle = hairline;
@@ -1346,11 +1658,11 @@ export function renderVibeCardDataUrl({
   c.textAlign = "left";
   c.font = `650 10.5px ${MONO}`;
   c.fillStyle = pal.accent;
-  c.fillText("VIBE CODING · DAILY ARCHIVE", rx, headY);
+  c.fillText(ach.hasAi ? "VIBE CODING · DAILY ARCHIVE" : "DAILY FOCUS · DESK ARCHIVE", rx, headY);
 
   c.font = `800 26px ${DISPLAY}`;
   c.fillStyle = pal.ink1;
-  c.fillText("今日桌面编码战报", rx, headY + 32);
+  c.fillText(ach.hasAi ? "今日桌面编码战报" : "今日桌面专注战报", rx, headY + 32);
 
   // 右上角印章式段位铭牌（去 Emoji、克制线框 + 几何菱形）
   const badgeClean = stripEmojiNoise(ach.badge) || "桌面拍档";
@@ -1393,22 +1705,44 @@ export function renderVibeCardDataUrl({
   c.textAlign = "left";
   c.font = `600 11px ${SANS}`;
   c.fillStyle = pal.ink3;
-  c.fillText("今日 AI 实测吞吐 · TOKEN", rx, numTop);
+  const officeLeftMode = totalTokens <= 0 && (ach.focusMins > 0 || ach.clicks > 0);
+  if (officeLeftMode) {
+    c.fillText(ach.focusMins > 0 ? "今日累计专注时长" : "今日鼠标互动点击", rx, numTop);
+    c.font = `800 48px ${DISPLAY}`;
+    c.fillStyle = pal.ink1;
+    c.fillText(
+      ach.focusMins > 0 ? formatFocusDuration(ach.focusMins) : ach.clicks.toLocaleString(),
+      rx,
+      numTop + 44,
+      284,
+    );
+    c.font = `500 11.5px ${SANS}`;
+    c.fillStyle = pal.ink3;
+    const leftSub =
+      ach.focusMins > 0
+        ? ach.clicks > 0
+          ? `鼠标点击 ${ach.clicks.toLocaleString()} 次 · 陪伴第 ${Math.max(1, ach.streakDays)} 天`
+          : `陪伴第 ${Math.max(1, ach.streakDays)} 天 · 100% 纯本地统计`
+        : `陪伴第 ${Math.max(1, ach.streakDays)} 天 · 使用 AI 助手自动统计 Token`;
+    c.fillText(leftSub, rx, numTop + 82, 284);
+  } else {
+    c.fillText("今日 AI 实测吞吐 · TOKEN", rx, numTop);
 
-  c.font = `800 48px ${DISPLAY}`;
-  c.fillStyle = totalTokens > 0 ? pal.ink1 : pal.ink3;
-  c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx, numTop + 44, 284);
+    c.font = `800 48px ${DISPLAY}`;
+    c.fillStyle = totalTokens > 0 ? pal.ink1 : pal.ink3;
+    c.fillText(totalTokens > 0 ? formatTokens(totalTokens) : "0", rx, numTop + 44, 284);
 
-  c.font = `500 11.5px ${SANS}`;
-  c.fillStyle = pal.ink3;
-  c.fillText(
-    totalTokens > 0
-      ? `输出 ${formatTokens(outputTokens)}${ach.aiOutputChars > 0 ? `（写 ≈ ${ach.aiWordsCompact}）` : ""} · 缓存 ${ach.cacheHitPct}% 复用`
-      : "使用 Claude / Codex / Antigravity 自动统计",
-    rx,
-    numTop + 82,
-    284,
-  );
+    c.font = `500 11.5px ${SANS}`;
+    c.fillStyle = pal.ink3;
+    c.fillText(
+      totalTokens > 0
+        ? `输出 ${formatTokens(outputTokens)}${ach.aiOutputChars > 0 ? `（写 ≈ ${ach.aiWordsCompact}）` : ""} · 缓存 ${ach.cacheHitPct}% 复用`
+        : "使用 Claude / Codex / Antigravity 自动统计",
+      rx,
+      numTop + 82,
+      284,
+    );
+  }
 
   // 竖直细线分隔
   c.strokeStyle = hairline;
@@ -1430,9 +1764,13 @@ export function renderVibeCardDataUrl({
   c.font = `500 11.5px ${SANS}`;
   c.fillStyle = pal.ink3;
   c.fillText(
-    keys > 0
-      ? `约 ${ach.handWordsText} · 巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`
-      : `巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`,
+    ach.hasAi
+      ? keys > 0
+        ? `约 ${ach.handWordsText} · 巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`
+        : `巅峰 ${stats?.peakKpm || 0} KPM · ${aiTurns} 轮协同`
+      : keys > 0
+        ? `约 ${ach.handWordsText} · 巅峰 ${stats?.peakKpm || 0} KPM`
+        : `巅峰 ${stats?.peakKpm || 0} KPM · 摸头 ${stats?.pets || 0} 次`,
     keyX,
     numTop + 82,
     rx + rw - keyX,
@@ -1590,7 +1928,11 @@ export function renderVibeCardDataUrl({
     c.textAlign = "left";
     c.font = `500 11px ${SANS}`;
     c.fillStyle = pal.ink3;
-    c.fillText("暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示", rx, barTop + 41);
+    const officeEmptyNote =
+      ach.clicks > 0 || ach.focusMins > 0 || ach.streakDays >= 2
+        ? `点击 ${ach.clicks.toLocaleString()} 次 · 专注 ${formatFocusDuration(ach.focusMins)} · 陪伴第 ${Math.max(1, ach.streakDays)} 天（AI 对话后自动汇总 Token）`
+        : "暂无今日 AI Token 记录 — 开始一段 AI 对话后会实时汇总展示";
+    c.fillText(officeEmptyNote, rx, barTop + 41, rw);
   }
 
   // 5) 底部出版物版权页脚（极简精炼）

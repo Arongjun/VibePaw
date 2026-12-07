@@ -147,6 +147,24 @@ function applyState(st) {
     el.setAttribute("aria-checked", String(on));
   });
 
+  const encMode = st.encourage?.mode || "gentle";
+  const breakOn = st.encourage ? !!st.encourage.breakReminder : toggles.breakReminder !== false;
+  menuEl.querySelectorAll("[data-encourage-mode]").forEach((el) => {
+    const on = el.dataset.encourageMode === encMode;
+    el.classList.toggle("active", on);
+    el.setAttribute("aria-checked", String(on));
+  });
+  const breakBtn = document.getElementById("encourage-break-btn");
+  if (breakBtn) {
+    breakBtn.classList.toggle("on", breakOn);
+    breakBtn.setAttribute("aria-checked", String(breakOn));
+    breakBtn.classList.toggle("is-muted", encMode !== "gentle");
+    breakBtn.title =
+      encMode === "gentle"
+        ? "连续专注满 50 分钟后在停顿间隙温柔提醒喝水休息"
+        : "需先将暖心鼓励设为「温柔开启」才会生效";
+  }
+
   const themeResetBtn = document.getElementById("menu-theme-reset");
   const themeLabelEl = document.getElementById("theme-label");
   const themeKbdEl = document.getElementById("theme-kbd");
@@ -258,6 +276,8 @@ const KEEP_OPEN_ACTS = new Set([
   "import-clip",
   "perm",
   "custom-pet-del",
+  "encourage-mode",
+  "encourage-break",
 ]);
 
 function submitImportText(rawText) {
@@ -327,6 +347,28 @@ menuEl.addEventListener("click", async (e) => {
   if (t.dataset.skin) payload.skin = t.dataset.skin;
   if (t.dataset.aiId) payload.aiId = t.dataset.aiId;
   if (t.dataset.petId) payload.petId = t.dataset.petId;
+  if (t.dataset.encourageMode) payload.mode = t.dataset.encourageMode;
+  if (act === "encourage-mode" && t.dataset.encourageMode) {
+    applyState({
+      ...(lastState || {}),
+      encourage: {
+        mode: t.dataset.encourageMode,
+        breakReminder: lastState?.encourage ? !!lastState.encourage.breakReminder : true,
+      },
+    });
+  } else if (act === "encourage-break") {
+    const curBreak = lastState?.encourage
+      ? !!lastState.encourage.breakReminder
+      : (lastState?.toggles?.breakReminder ?? true);
+    applyState({
+      ...(lastState || {}),
+      toggles: { ...(lastState?.toggles || {}), breakReminder: !curBreak },
+      encourage: {
+        mode: lastState?.encourage?.mode || "gentle",
+        breakReminder: !curBreak,
+      },
+    });
+  }
   invoke("dispatch_pet_menu_action", { payload }).catch(() => {});
   if (!KEEP_OPEN_ACTS.has(act) && T) {
     invoke("close_pet_menu").catch(() => {});

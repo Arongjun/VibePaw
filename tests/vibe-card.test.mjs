@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildShareCaption,
+  computeBadge,
   computeVibeAchievements,
   estimateAiOutputChars,
   estimateTypedChars,
@@ -87,4 +88,58 @@ test("AI + hand mode exposes hand words, AI output words, word-to-word leverage,
   });
   assert.match(caption, /2,500 键（约 1,000 字）/);
   assert.match(caption, /共写约 5\.57万字/);
+});
+
+test("computeBadge differentiates office-friendly warm badges from AI Vibe Coding badges", () => {
+  // Pure office / writing / study (no AI tokens, no AI rounds)
+  assert.equal(computeBadge({ keys: 0, clicks: 0 }), "佛系陪伴中 🐾");
+  assert.equal(computeBadge({ keys: 1500, peakKpm: 110 }), "专注码字中 ✨");
+  assert.equal(computeBadge({ keys: 5200, peakKpm: 130 }), "高能输出达人 🌟");
+  assert.equal(computeBadge({ keys: 900, peakKpm: 175 }), "手速小马达 ⚡");
+
+  // With AI activity: preserves original Vibe Coding badges
+  assert.equal(computeBadge({ keys: 1500, totalTokens: 200_000 }), "人机合一中 ✨");
+  assert.equal(computeBadge({ keys: 5200, totalTokens: 2_000_000 }), "Vibe 架构师 ⚡");
+  assert.equal(computeBadge({ keys: 500, totalTokens: 12_000_000 }), "赛博包工头 👑");
+  assert.equal(computeBadge({ keys: 500, totalTokens: 60_000_000 }), "Token 焚烧炉 🔥");
+});
+
+test("office mode surfaces clicks, focusMins, and streakDays cleanly in achievements and caption", () => {
+  const ach = computeVibeAchievements({
+    keys: 2400,
+    clicks: 680,
+    peakKpm: 135,
+    pets: 2,
+    focusMins: 90,
+    streakDays: 5,
+    totalTokens: 0,
+  });
+  assert.equal(ach.hasAi, false);
+  assert.equal(ach.badge, "专注码字中 ✨");
+  assert.equal(ach.cards[1].label, "今日专注时长");
+  assert.equal(ach.cards[1].value, "1.5h");
+  assert.equal(ach.cards[2].label, "桌宠陪伴连签");
+  assert.equal(ach.cards[2].value, "第 5 天");
+  assert.match(ach.stagePlaque, /陪伴第 5 天/);
+
+  const caption = buildShareCaption({
+    stats: { keys: 2400, clicks: 680, peakKpm: 135, pets: 2, focusMins: 90, streakDays: 5 },
+  });
+  assert.match(caption, /专注码字中/);
+  assert.match(caption, /专注 1\.5h/);
+  assert.match(caption, /鼠标 680 次/);
+  assert.match(caption, /陪伴第 5 天/);
+
+  // Pure mouse/focus user with 0 keys
+  const mouseOnly = computeVibeAchievements({
+    keys: 0,
+    clicks: 320,
+    focusMins: 55,
+    streakDays: 3,
+    totalTokens: 0,
+  });
+  assert.equal(mouseOnly.hasWork, true);
+  assert.equal(mouseOnly.badge, "专注码字中 ✨");
+  assert.equal(mouseOnly.cards[0].label, "鼠标互动点击");
+  assert.equal(mouseOnly.cards[1].value, "55m");
 });
