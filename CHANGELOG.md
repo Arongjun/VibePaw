@@ -2,6 +2,26 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.4] - 2026-12-07
+
+### Added
+- **Gentle Encouragement Engine (暖心鼓励激励引擎)** (`src/encourage-engine.js`, `src/{app.js,pet-menu.html,pet-menu.js,style.css}`, `tests/encourage-engine.test.mjs`):
+  - Added 4 cozy desktop companion scenarios with character-specific dialogue pools (Capybara Lulu, Rilakkuma, Usagi, Hello Kitty, and others): AI completion celebration bubbles, daily keystroke/speed milestone cheers, gentle 50-minute focus hydration reminders, and persona greetings / petting-combo easter eggs.
+  - Built zero-interruption silence gates that never pop up during password eye-covering, privacy mode, OBS overlay mode, or high-speed burst typing.
+  - Added Control Center controls for a 3-mode **暖心鼓励** switch (Gentle On / AI Finish Only / Off) and an independent **久坐喝水提醒** toggle.
+- **Daily Report & Office Companion Upgrades** (`src/{vibe-card.js,vibe-widget.js,vibe-widget.html}`, `src-tauri/src/{token_stats.rs,ai_monitor.rs,vibe_widget.rs}`, `tests/vibe-card.test.mjs`):
+  - Added daily mouse click count, cumulative focus minutes, and companion streak days, automatically adapting titles for everyday office/writing sessions when no AI coding activity is present.
+  - Added word-count conversion angles and inline AI output `tok/s` metrics.
+- **Official `vibepaw.app` Website & `dl.vibepaw.app` Edge Update Route** (`src-tauri/src/{updater.rs,lib.rs}`, `src-tauri/tauri.conf.json`, `.github/workflows/release.yml`, `docs/{download-helper.js,index.html,workshop.html,demo.js,workshop.js,_headers,robots.txt,sitemap.xml}`, `tests/download-helper.test.mjs`):
+  - Upgraded tray entry links, 3D Workshop share short-links (`vibepaw.app/workshop`), and report posters to `vibepaw.app` with 100% backward compatibility for legacy GitHub Pages share links and allowlists, plus UA-based smart CDN download detection on the website.
+  - Prioritized direct `dl.vibepaw.app` Cloudflare R2 edge updates in the in-app updater with seamless 3-second fallback to existing mirror/GitHub routes, and automated R2 release asset mirroring in the release workflow.
+- **3D Workshop Parts, Mobile UX & Desktop Import** (`src/pet/{live3d-custom.js,pet-blueprint.js}`, `docs/{workshop.html,workshop.js,workshop.css}`, `tests/pet-blueprint.test.mjs`):
+  - Expanded 3D creator presets, headwear/eyewear/outfit parts, mobile touch ergonomics, and 1-click desktop import via share URL or `.vibepaw-pet.json`.
+
+### Improved
+- **Brand Positioning, Docs & Detail Polish** (`README.md`, `README.en.md`, `llms.txt`, `SECURITY.md`, `assets/vibepaw-hero*.svg`, `assets/workshop-showcase*.svg`, `docs/`):
+  - Unified website, bilingual READMEs, and animated SVG showcases around the **3D Desktop Companion for Work & Coding** positioning, and fixed 5 documentation drifts including Capybara Lulu default-pet docs and first-frame alignment.
+
 ## [1.6.3] - 2026-12-07
 
 ### Fixed

@@ -665,7 +665,7 @@ btnCard.addEventListener("click", () => {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.6.3",
+    appVersion: "1.6.4",
     posterTheme: stageWrap.classList.contains("light") ? "light" : "dark",
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;
