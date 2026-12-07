@@ -343,7 +343,7 @@ export function createCatLive(canvas) {
   board.add(boardBase);
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧 ---------- */
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 0.62 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.25, 0, Z0 + 0.60 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     scale: 1.07,
@@ -588,14 +588,28 @@ export function createCatLive(canvas) {
       tapAt: -1e9,
       keys: new Set(),
       landed: true,
+      worldX: null,
+      worldZ: null,
     };
   }
   const limbCurve = new THREE.QuadraticBezierCurve3(V(0, 0, 0), V(0, 0, 0), V(0, 0, 0));
   const tip = V(0, 0, 0);
-  function drawLimb(paw, shoulder) {
+  const clampedPaw = V(0, 0, 0);
+  function drawLimb(paw, shoulder, peekAmt = 0) {
     const s = paw.side === "L" ? -1 : 1;
-    paw.foot.position.copy(paw.pos);
-    tip.copy(paw.pos);
+    clampedPaw.copy(paw.pos);
+    // 握鼠标或同时敲击键盘远端键时柔和限长，杜绝小黑前腿被拉成过长高跷
+    const maxDeskLen = mix(1.66, 2.35, Math.max(S.shield, peekAmt));
+    const pdxL = clampedPaw.x - shoulder.x;
+    const pdyL = clampedPaw.y - shoulder.y;
+    const pdzL = clampedPaw.z - shoulder.z;
+    const plen = Math.hypot(pdxL, pdyL, pdzL);
+    if (plen > maxDeskLen && plen > 1e-5) {
+      const k = maxDeskLen / plen;
+      clampedPaw.set(shoulder.x + pdxL * k, shoulder.y + pdyL * k, shoulder.z + pdzL * k);
+    }
+    paw.foot.position.copy(clampedPaw);
+    tip.copy(clampedPaw);
     tip.y += 0.05 * FOOT;
     tip.z -= 0.1 * FOOT;
     const dx = tip.x - shoulder.x;
@@ -634,7 +648,7 @@ export function createCatLive(canvas) {
   const hit = new THREE.Color(KEY_HIT);
   const CAT_ACTS = ["groom_paw", "cat_loaf", "curious_tail"];
   const S = {
-    sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
+    sx: 0, shiftX: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0, lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiNextWaveAt: 0,
     idleActKind: null, idleActStart: -1e9, idleActDur: 6400, idleActNextAt: performance.now() + 5600, lastIdleIdx: -1,
@@ -727,6 +741,8 @@ export function createCatLive(canvas) {
   function strike(paw, x, z) {
     const now = performance.now();
     paw.from.copy(paw.pos);
+    paw.worldX = x;
+    paw.worldZ = z;
     paw.to.set(toLocalX(x), KEY_TOP / CAT_SCALE + 0.09, toLocalZ(z));
     paw.tapAt = now;
     paw.landed = false;
@@ -984,7 +1000,29 @@ export function createCatLive(canvas) {
       1 + breath * 0.012 - sleep * 0.04 - jumpSquash * 1.4,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
-    cat.position.x = ep.rootX * ep.amt;
+    let shiftGoal = 0;
+    if (show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating) {
+      let keySumX = 0;
+      let keyCount = 0;
+      for (const side of ["L", "R"]) {
+        const q = paws[side];
+        if (q.worldX != null && (q.keys.size || t - q.tapAt < 340)) {
+          keySumX += q.worldX;
+          keyCount++;
+        }
+      }
+      if (keyCount > 0) {
+        shiftGoal = clamp((keySumX / keyCount - DESK_DX) * 0.48, -0.58, 0.58);
+        if (mousing) shiftGoal = clamp(mix(shiftGoal, -0.44, 0.45), -0.58, 0.18);
+      } else if (mousing) {
+        shiftGoal = -0.50;
+      } else if (hover && paws[lastSide].worldX != null) {
+        shiftGoal = clamp((paws[lastSide].worldX - DESK_DX) * 0.32, -0.36, 0.36);
+      }
+    }
+    S.shiftX += (shiftGoal - S.shiftX) * ease(mousing ? 9 : 7);
+    if (Math.abs(S.shiftX) < 0.001 && !shiftGoal) S.shiftX = 0;
+    cat.position.x = S.shiftX * (1 - ep.amt) + ep.rootX * ep.amt;
     cat.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5) + ep.rootY * ep.amt;
     cat.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
 
@@ -1128,6 +1166,12 @@ export function createCatLive(canvas) {
     for (const side of ["L", "R"]) {
       const p = paws[side];
       const since = t - p.tapAt;
+      if (show && !shieldHold && p.worldX != null && (p.keys.size || since < STRIKE + 110)) {
+        const rawX = toLocalX(p.worldX);
+        const s = side === "L" ? -1 : 1;
+        const maxReach = SHOULDER[side].x + s * 1.05;
+        p.to.x = side === "R" ? Math.min(rawX, maxReach) : Math.max(rawX, maxReach);
+      }
       if (show && !shieldHold && since < STRIKE) {
         const k = 1 - Math.pow(1 - Math.min(1, since / 64), 3);
         p.pos.lerpVectors(p.from, p.to, k);
@@ -1215,7 +1259,7 @@ export function createCatLive(canvas) {
       shoulderNow.x += sx * shoulderNow.y;
       shoulderNow.z += fwd * shoulderNow.y;
       shoulderNow.y = shoulderNow.y * squash + breath * 0.02;
-      drawLimb(p, shoulderNow);
+      drawLimb(p, shoulderNow, ep.amt);
     }
 
     // 小黑月光弯月 / 银金 Zzz / 微小珍珠呼噜泡特效更新（严控顶边高度零裁切）

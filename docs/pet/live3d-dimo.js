@@ -2803,13 +2803,15 @@ export function createDimoLive(canvas) {
     const jumping = ju >= 0 && ju < 1;
     poseBody(kE, wl * kE, ws * kE, bob);
     if (pd?.x != null) S.x = pd.x;
-    // 坐着摸鼠标或敲最右侧键时，身子顺势柔和侧移分担手长；两边同时够时居中折中，告别橡皮人长手臂
+    // 坐着摸鼠标或敲远端键时，身子顺势柔和侧移分担手长；两边同时够时居中折中，告别橡皮人长手臂
     let shiftGoal = 0;
     if (show && atHome() && kE < 0.15) {
-      const farRight = paws.R.worldX != null && (paws.R.keys.size || t - paws.R.tapAt < 400) && paws.R.worldX > 0.5;
-      if (mousing && farRight) shiftGoal = clamp(-0.12 + (paws.R.worldX - 0.5) * 0.16, -0.16, 0.14);
-      else if (mousing) shiftGoal = -0.32;
-      else if (farRight) shiftGoal = clamp((paws.R.worldX - 0.4) * 0.32, 0, 0.36);
+      const farRight = paws.R.worldX != null && (paws.R.keys.size || t - paws.R.tapAt < 400) && paws.R.worldX > 0.45;
+      const farLeft = paws.L.worldX != null && (paws.L.keys.size || t - paws.L.tapAt < 400) && paws.L.worldX < -0.35;
+      if (mousing && farRight) shiftGoal = clamp(-0.18 + (paws.R.worldX - 0.5) * 0.16, -0.24, 0.12);
+      else if (mousing) shiftGoal = -0.46;
+      else if (farRight && !farLeft) shiftGoal = clamp((paws.R.worldX - 0.35) * 0.40, 0, 0.46);
+      else if (farLeft && !farRight) shiftGoal = clamp((paws.L.worldX + 0.25) * 0.40, -0.46, 0);
     }
     S.shiftX += (shiftGoal - S.shiftX) * ease(7);
     if (Math.abs(S.shiftX) < 0.001 && !shiftGoal) S.shiftX = 0;
@@ -3114,7 +3116,7 @@ export function createDimoLive(canvas) {
       if (show && !shieldHold && p.worldX != null && (p.keys.size || since < STRIKE + 110)) {
         const rawX = toLocalX(p.worldX);
         const s = side === "L" ? -1 : 1;
-        const maxReach = SHOULDER[side].x + s * 1.15;
+        const maxReach = SHOULDER[side].x + s * 0.88;
         p.to.x = side === "R" ? Math.min(rawX, maxReach) : Math.max(rawX, maxReach);
       }
       if (show && !shieldHold && since < STRIKE) {
@@ -3198,6 +3200,17 @@ export function createDimoLive(canvas) {
       shoulderNow.y = shoulderNow.y * squash + breath * 0.02;
       shoulderNow.lerp(famPos(famV, "SHOULDER", side, wl, ws), kE);
       shoulderNow.y += cur.lift + bob;
+      if (show && kE < 0.15 && !coverEyes && ep.amt < 0.05 && !aiCelebrating && S.waveAmt < 0.05) {
+        const pdxD = p.pos.x - shoulderNow.x;
+        const pdyD = p.pos.y - shoulderNow.y;
+        const pdzD = p.pos.z - shoulderNow.z;
+        const plenD = Math.hypot(pdxD, pdyD, pdzD);
+        const maxSitLen = 1.54;
+        if (plenD > maxSitLen && plenD > 1e-5) {
+          const k = maxSitLen / plenD;
+          p.pos.set(shoulderNow.x + pdxD * k, shoulderNow.y + pdyD * k, shoulderNow.z + pdzD * k);
+        }
+      }
       legThick = 1 + 0.08 * kE;
       drawLimb(p, shoulderNow, kE * (1 - 0.75 * swingOf(side === "L" ? 0.25 : 0.75)), coverEyes);
     }

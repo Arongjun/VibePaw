@@ -51,6 +51,7 @@ function checkArm([name, armLength, headY, socket, base, bend], side) {
     assert.equal(upperArm.visible, false);
     assert.ok(forearm.position.distanceTo(shoulder) < 1e-8);
     assert.ok(Math.abs(forearm.scale.y - 1.4) < 1e-8);
+    assert.ok(forearm.scale.x > 1.0 && Math.abs(forearm.scale.x - forearm.scale.z) < 1e-8);
   });
 }
 

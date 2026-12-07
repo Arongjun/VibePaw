@@ -632,7 +632,10 @@ export function createPlushArmPose({ camera, upper, eye, shoulder, elbow, upperA
     direction.subVectors(tip, forearm.position);
     const length = direction.length();
     if (length > 1e-5) forearm.quaternion.setFromUnitVectors(up, direction.divideScalar(length));
-    forearm.scale.set(1, Math.max(0.88, length / armLength), 1);
+    const sy = Math.max(0.88, length / armLength);
+    // 轻度伸展时保持圆润粗细补偿，杜绝 Q 版玩偶短手拉长变细；遮眼态保持原宽以维持眼罩贴合。
+    const sxz = cover > 0.001 ? 1 : 1 + Math.max(0, sy - 1) * 0.22;
+    forearm.scale.set(sxz, sy, sxz);
   };
 }
 

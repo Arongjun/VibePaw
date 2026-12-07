@@ -783,7 +783,7 @@ export function createHelloKittyLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.24, 0, Z0 + 0.60 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     isLow,
@@ -1109,7 +1109,7 @@ export function createHelloKittyLive(canvas) {
   }
 
   for (const side of ["L", "R"]) {
-    pawRig[side].pose(REST[side], 1.48);
+    pawRig[side].pose(REST[side], 1.18);
   }
 
   const hit = new THREE.Color(KB_PAL.hit);
@@ -1252,12 +1252,12 @@ export function createHelloKittyLive(canvas) {
     const sx = SHOULDER[side].x;
     const sy = SHOULDER[side].y;
     const clampedX = sSign < 0
-      ? clamp(localTarget.x, sx - 0.42, -0.32)
-      : clamp(localTarget.x, 0.32, sx + 0.42);
+      ? clamp(localTarget.x, sx - 0.30, -0.30)
+      : clamp(localTarget.x, 0.30, sx + 0.30);
     out.set(
       clampedX,
-      clamp(localTarget.y, 0.18, sy + 0.22),
-      clamp(localTarget.z, 0.54, 0.72),
+      clamp(localTarget.y, 0.20, sy + 0.20),
+      clamp(localTarget.z, 0.44, 0.64),
     );
   }
 
@@ -1529,11 +1529,12 @@ export function createHelloKittyLive(canvas) {
     let shiftTargetX = 0;
     let shiftTargetZ = 0;
     if (keyCount > 0 && show) {
-      shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.72, -0.84, 0.84);
-      shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.08, 0.04, 0.16);
+      shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.76, -0.88, 0.88);
+      if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.78, 0.50), -0.96, 0.24);
+      shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.10, 0.06, 0.18);
     } else if (mousing && show) {
-      shiftTargetX = -0.34;
-      shiftTargetZ = 0.08;
+      shiftTargetX = -0.92;
+      shiftTargetZ = 0.16;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
       shiftTargetZ = 0.06;
@@ -1566,13 +1567,13 @@ export function createHelloKittyLive(canvas) {
     );
 
     const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) * (1 - S.shield) : 0;
-    const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) + chinW * 0.05 + napW * 0.14;
+    const leanTargetX = (keyCount > 0 && show ? 0.08 : mousing && !lookUpLift ? 0.11 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) + chinW * 0.05 + napW * 0.14;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
-      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.08 : 0) * (1 - ep.amt) * (1 - kittyActSum * 0.75);
+      : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.06 : 0) * (1 - ep.amt) * (1 - kittyActSum * 0.75);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.05 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + strikeRock + (state.sway || 0) * 0.08 - chinW * 0.03 + bowPatW * 0.03 + napW * 0.04) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + (mousing && !keyCount ? 0.07 : 0) + strikeRock + (state.sway || 0) * 0.08 - chinW * 0.03 + bowPatW * 0.03 + napW * 0.04) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
@@ -1815,7 +1816,7 @@ export function createHelloKittyLive(canvas) {
         }
       }
 
-      const armStretch = Math.max(mix(1.48, 1.72, ep.amt), mix(1.48, 2.15, bowPatW), mix(1.48, 1.92, chinW));
+      const armStretch = Math.max(mix(1.18, 1.72, ep.amt), mix(1.18, 2.15, bowPatW), mix(1.18, 1.92, chinW));
       p.pose(p.pos, armStretch, S.shield);
     }
 

@@ -352,7 +352,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 0.62 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.25, 0, Z0 + 0.60 * UNIT);
   const mouseContainer = new THREE.Group();
   mouseContainer.position.copy(MOUSE_AT);
   stageRoot.add(mouseContainer);
@@ -439,6 +439,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       tapAt: -1e9,
       keys: new Set(),
       landed: true,
+      worldX: null,
+      worldZ: null,
     };
   }
 
@@ -729,13 +731,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           g.add(inner);
           customHitMeshesHead.push(ear);
         } else if (earType === "capy") {
-          const earGeo = new THREE.SphereGeometry(0.15 * eSize, 16, 12);
-          g.position.set(s * headR[0] * 0.58 * eSpread, headR[1] * 0.74, -0.06);
-          g.rotation.z = -s * 0.32;
-          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.05, 0.86, 0.56], 1.09);
+          const earGeo = new THREE.SphereGeometry(0.175 * eSize, 16, 12);
+          g.position.set(s * headR[0] * 0.62 * eSpread, headR[1] * 0.76, -0.06);
+          g.rotation.z = -s * 0.44;
+          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.06, 0.90, 0.58], 1.09);
           const inner = new THREE.Mesh(earGeo, mDark);
           inner.scale.set(0.52, 0.48, 0.36);
-          inner.position.set(0, -0.01 * eSize, 0.05 * eSize);
+          inner.position.set(0, -0.01 * eSize, 0.055 * eSize);
           g.add(inner);
           customHitMeshesHead.push(ear);
         } else if (earType === "horns") {
@@ -1474,7 +1476,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   const CUSTOM_ACTS = ["happy_sway", "pillow_doze"];
   const S = {
-    sx: 0, fwd: 0, lean: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
+    sx: 0, fwd: 0, lean: 0, shiftX: 0, shiftZ: 0, leanX: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4200, blinkUntil: 0,
     pet: 0, grab: 0, shield: 0, tail: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0,
@@ -1491,7 +1493,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const dirVec = V(0, 0, 0);
 
   const toLocalX = (x) => (x - pet.position.x) / PET_SCALE;
-  const toLocalZ = (z) => (z - PET_Z) / PET_SCALE;
+  const toLocalZ = (z) => (z - pet.position.z) / PET_SCALE;
 
   function keysNamed(label) {
     return keyList.filter((key) => key.label === label);
@@ -1515,6 +1517,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   function strike(paw, x, z) {
     const now = performance.now();
     paw.from.copy(paw.pos);
+    paw.worldX = x;
+    paw.worldZ = z;
     paw.to.set(toLocalX(x), KEY_TOP / PET_SCALE + 0.09, toLocalZ(z));
     paw.tapAt = now;
     paw.landed = false;
@@ -1744,14 +1748,49 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const dozeRestW = smootherstep(0.28, 0.85, dozeW);
     const customActSum = clamp(swayW + dozeW, 0, 1);
 
+    let keySumX = 0;
+    let keyCount = 0;
+    if (show) {
+      for (const side of ["L", "R"]) {
+        const p = pawRig[side];
+        if (p.worldX != null && (p.keys.size > 0 || t - p.tapAt < 340)) {
+          keySumX += p.worldX;
+          keyCount++;
+        }
+      }
+    }
+    let shiftTargetX = 0;
+    let shiftTargetZ = 0;
+    if (show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating) {
+      if (keyCount > 0) {
+        shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.64, -0.78, 0.78);
+        if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.72, 0.50), -0.90, 0.20);
+        shiftTargetZ = 0.12;
+      } else if (mousing) {
+        shiftTargetX = -0.84;
+        shiftTargetZ = 0.14;
+      } else if (hover && pawRig[lastSide].worldX != null) {
+        shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.40, -0.48, 0.48);
+        shiftTargetZ = 0.06;
+      }
+    }
+    S.shiftX += (shiftTargetX - S.shiftX) * ease(keyCount ? 14 : mousing ? 10 : 4);
+    S.shiftZ += (shiftTargetZ - S.shiftZ) * ease(keyCount ? 12 : mousing ? 10 : 4);
+    const leanTargetX = show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating
+      ? (keyCount > 0 ? 0.10 : mousing ? 0.11 : 0)
+      : 0;
+    S.leanX += (leanTargetX - S.leanX) * ease(10);
+
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
       1 + breath * 0.014 - Math.max(sleep, dozeRestW * 0.8) * 0.05 - jumpSquash * 1.3,
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
-    pet.position.x = ep.rootX * ep.amt;
+    upper.rotation.x = S.leanX * (1 - ep.amt) * (1 - S.shield);
+    pet.position.x = mix(S.shiftX, ep.rootX, ep.amt);
     pet.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5)
       + ep.rootY * ep.amt + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
+    pet.position.z = PET_Z + S.shiftZ * (1 - ep.amt);
     pet.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
 
     const aiWag = aiCelebrating ? Math.sin(t / 75) * 0.4 : 0;
@@ -1868,6 +1907,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
       const since = t - p.tapAt;
+      if (show && !shieldHold && p.worldX != null && (p.keys.size || since < STRIKE + 110)) {
+        p.to.set(toLocalX(p.worldX), KEY_TOP / PET_SCALE + 0.09, toLocalZ(p.worldZ));
+      }
       if (show && !shieldHold && since < STRIKE) {
         const k = 1 - Math.pow(1 - Math.min(1, since / 64), 3);
         p.pos.lerpVectors(p.from, p.to, k);
@@ -1944,17 +1986,23 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
 
       shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale).lerp(p.coverShoulder, coverPose);
+      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
+      const allowLong = Math.max(coverPose, ep.amt, aiCelebrating ? 0.35 : 0, S.waveAmt * 0.3);
+      const maxArmLen = mix(restLen * 1.12, 2.35 * bodyScale, allowLong);
+      dirVec.subVectors(p.pos, shWorld);
+      const rawLen = dirVec.length();
+      const clampedLen = clamp(rawLen, 0.15, maxArmLen);
+      if (rawLen > 1e-5) dirVec.divideScalar(rawLen);
+      else dirVec.set(0, -1, 0);
       if (p.handMesh) {
-        p.handMesh.position.copy(p.pos);
+        p.handMesh.position.copy(shWorld).addScaledVector(dirVec, clampedLen);
       }
       if (p.armMesh) {
-        midVec.addVectors(shWorld, p.pos).multiplyScalar(0.5);
-        dirVec.subVectors(p.pos, shWorld);
-        const len = Math.max(0.15, dirVec.length());
-        dirVec.normalize();
+        midVec.copy(shWorld).addScaledVector(dirVec, clampedLen * 0.5);
+        const armThick = bodyScale * (coverPose > 0.02 ? 1 : 1 + Math.max(0, clampedLen / restLen - 1) * 0.18);
         p.armMesh.position.copy(midVec);
         p.armMesh.quaternion.setFromUnitVectors(upVec, dirVec);
-        p.armMesh.scale.set(bodyScale, len, bodyScale);
+        p.armMesh.scale.set(armThick, clampedLen, armThick);
       }
     }
 
