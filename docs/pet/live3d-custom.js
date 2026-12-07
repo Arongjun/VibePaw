@@ -352,7 +352,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.25, 0, Z0 + 0.60 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.21, 0, Z0 + 0.56 * UNIT);
   const mouseContainer = new THREE.Group();
   mouseContainer.position.copy(MOUSE_AT);
   stageRoot.add(mouseContainer);
@@ -417,6 +417,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const REST = { L: V(-0.26, 0.14, 0.80), R: V(0.26, 0.14, 0.80) };
   const HOVER = { L: V(-0.46, 1.06, 0.90), R: V(0.46, 1.06, 0.90) };
   const SHOULDER = { L: V(-0.44, 1.44, 0.22), R: V(0.44, 1.44, 0.22) };
+  const DESK_SHOULDER = { L: V(-0.48, 1.18, 0.26), R: V(0.48, 1.18, 0.26) };
 
   const limbsGroup = new THREE.Group();
   upper.add(limbsGroup);
@@ -429,6 +430,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       side,
       group: g,
       armMesh: null,
+      forearmMesh: null,
+      elbowMesh: null,
+      shoulderCapMesh: null,
       armRim: null,
       handMesh: null,
       handRim: null,
@@ -1346,9 +1350,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       else customHitMeshesHead.push(blkGrp);
     }
 
-    // 8. 前臂与小爪爪（共享模板值 stencilRef = 5，合并前臂与手掌的外轮廓并消除手腕交界黑圈）
+    // 8. 两段式软弧上臂 + 圆肘球 + 前臂 + 小爪爪（共享模板值 stencilRef = 5，无缝合并轮廓并自然屈肘，告别直棍臂）
     const armRadius = 0.145;
-    const armGeo = new THREE.CapsuleGeometry(armRadius, 1 - 2 * armRadius, 8, 14);
+    const upperSegGeo = new THREE.CylinderGeometry(armRadius, armRadius, 1, 14);
+    const forearmSegGeo = new THREE.CylinderGeometry(armRadius * 0.94, armRadius, 1, 14);
+    const jointSphereGeo = new THREE.SphereGeometry(armRadius, 14, 12);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
     const primaryCol = new THREE.Color(bp.colors.primary);
     const coverInk = deriveCoverInkColor(primaryCol, mOutline.color);
@@ -1401,9 +1407,15 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         torso.position.y + bodyR[1] * 0.4,
         torso.position.z + bodyR[2] * 0.72,
       );
-      const armGrp = addStenciledLimbPart(p.group, armGeo, armFill, armOutMat, [1, 1, 1]);
+      const upperGrp = addStenciledLimbPart(p.group, upperSegGeo, armFill, armOutMat, [1, 1, 1]);
+      const forearmGrp = addStenciledLimbPart(p.group, forearmSegGeo, armFill, armOutMat, [1, 1, 1]);
+      const elbowGrp = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
+      const shCapGrp = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
       const handGrp = addStenciledLimbPart(p.group, handGeo, handFill, handOutMat, [0.21 * bs, 0.13 * bs, 0.25 * bs]);
-      p.armMesh = armGrp;
+      p.armMesh = upperGrp;
+      p.forearmMesh = forearmGrp;
+      p.elbowMesh = elbowGrp;
+      p.shoulderCapMesh = shCapGrp;
       p.armRim = null;
       p.handMesh = handGrp;
       p.handRim = null;
@@ -1476,7 +1488,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   const CUSTOM_ACTS = ["happy_sway", "pillow_doze"];
   const S = {
-    sx: 0, fwd: 0, lean: 0, shiftX: 0, shiftZ: 0, leanX: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
+    sx: 0, fwd: 0, lean: 0, shiftX: 0, shiftZ: 0, leanX: 0, leanZ: 0, deskAmt: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4200, blinkUntil: 0,
     pet: 0, grab: 0, shield: 0, tail: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0,
@@ -1488,6 +1500,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const actGoal = V(0, 0, 0);
   const goal = V(0, 0, 0);
   const shWorld = V(0, 0, 0);
+  const deskShTmp = V(0, 0, 0);
+  const pawEnd = V(0, 0, 0);
+  const elbowVec = V(0, 0, 0);
+  const segDir = V(0, 0, 0);
   const midVec = V(0, 0, 0);
   const upVec = V(0, 1, 0);
   const dirVec = V(0, 0, 0);
@@ -1767,7 +1783,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.72, 0.50), -0.90, 0.20);
         shiftTargetZ = 0.12;
       } else if (mousing) {
-        shiftTargetX = -0.84;
+        shiftTargetX = -0.68;
         shiftTargetZ = 0.14;
       } else if (hover && pawRig[lastSide].worldX != null) {
         shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.40, -0.48, 0.48);
@@ -1776,10 +1792,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     }
     S.shiftX += (shiftTargetX - S.shiftX) * ease(keyCount ? 14 : mousing ? 10 : 4);
     S.shiftZ += (shiftTargetZ - S.shiftZ) * ease(keyCount ? 12 : mousing ? 10 : 4);
-    const leanTargetX = show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating
-      ? (keyCount > 0 ? 0.10 : mousing ? 0.11 : 0)
-      : 0;
+    const deskEngage = show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating && (keyCount > 0 || mousing);
+    S.deskAmt += ((deskEngage ? 1 : 0) - S.deskAmt) * ease(deskEngage ? 11 : 6);
+    const leanTargetX = deskEngage ? (keyCount > 0 ? 0.10 : 0.11) : 0;
+    const leanTargetZ = show && !shielding && S.shield < 0.12 && !asleep && !grabbed && !aiCelebrating && mousing && !keyCount ? 0.06 : 0;
     S.leanX += (leanTargetX - S.leanX) * ease(10);
+    S.leanZ += (leanTargetZ - S.leanZ) * ease(10);
 
     upper.scale.set(
       1 + breath * 0.014 + jumpSquash,
@@ -1787,8 +1805,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       1 + breath * 0.02 + jumpSquash * 0.5,
     );
     upper.rotation.x = S.leanX * (1 - ep.amt) * (1 - S.shield);
+    upper.rotation.z = S.leanZ * (1 - ep.amt) * (1 - S.shield);
     pet.position.x = mix(S.shiftX, ep.rootX, ep.amt);
-    pet.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5)
+    pet.position.y = ((state.hop || 0) * 0.28 - 0.06 * S.deskAmt) * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5)
       + ep.rootY * ep.amt + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
     pet.position.z = PET_Z + S.shiftZ * (1 - ep.amt);
     pet.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
@@ -1926,7 +1945,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
         } else if (!show || shieldHold || since > STRIKE + 110) {
           if (show && !shieldHold && side === "L" && mousing && !shielding) {
-            goal.set(toLocalX(mouseContainer.position.x), (0.28 - (state.mouseDown ? 0.05 : 0)) / PET_SCALE, toLocalZ(mouseContainer.position.z) + 0.02);
+            goal.set(
+              toLocalX(mouseContainer.position.x + 0.05),
+              (0.29 - (state.mouseDown ? 0.04 : 0)) / PET_SCALE,
+              toLocalZ(mouseContainer.position.z - 0.03),
+            );
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
             goal.copy(HOVER[side]);
@@ -1985,7 +2008,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         }
       }
 
-      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale).lerp(p.coverShoulder, coverPose);
+      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale);
+      if (S.deskAmt > 0.001) {
+        deskShTmp.copy(DESK_SHOULDER[side]).multiplyScalar(bodyScale);
+        shWorld.lerp(deskShTmp, S.deskAmt * (1 - coverPose) * (1 - ep.amt));
+      }
+      shWorld.lerp(p.coverShoulder, coverPose);
       const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
       const allowLong = Math.max(coverPose, ep.amt, aiCelebrating ? 0.35 : 0, S.waveAmt * 0.3);
       const maxArmLen = mix(restLen * 1.12, 2.35 * bodyScale, allowLong);
@@ -1994,15 +2022,48 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const clampedLen = clamp(rawLen, 0.15, maxArmLen);
       if (rawLen > 1e-5) dirVec.divideScalar(rawLen);
       else dirVec.set(0, -1, 0);
+      pawEnd.copy(shWorld).addScaledVector(dirVec, clampedLen);
       if (p.handMesh) {
-        p.handMesh.position.copy(shWorld).addScaledVector(dirVec, clampedLen);
+        p.handMesh.position.copy(pawEnd);
+      }
+      const armThick = bodyScale * (coverPose > 0.02 ? 1 : 1 + Math.max(0, clampedLen / restLen - 1) * 0.16);
+      const sSign = side === "L" ? -1 : 1;
+      const isMouseArm = show && !shieldHold && side === "L" && mousing && !shielding;
+      const isDeskArm = isMouseArm || (show && !shieldHold && (p.keys.size > 0 || since < STRIKE + 110));
+      const bendW = (1 - coverPose) * (1 - ep.amt) * smooth(0.26, 0.72, clampedLen);
+      const bendOut = (isMouseArm ? 0.24 : isDeskArm ? 0.14 : 0.08) * bodyScale * bendW;
+      const bendY = (isMouseArm ? 0.08 : 0.02) * bodyScale * bendW;
+      const bendZ = (isMouseArm ? 0.08 : 0.16) * bodyScale * bendW;
+      elbowVec.copy(shWorld).add(pawEnd).multiplyScalar(0.5);
+      elbowVec.x += sSign * bendOut;
+      elbowVec.y += bendY;
+      elbowVec.z += bendZ;
+
+      if (p.shoulderCapMesh) {
+        p.shoulderCapMesh.position.copy(shWorld);
+        p.shoulderCapMesh.scale.setScalar(armThick);
+      }
+      if (p.elbowMesh) {
+        p.elbowMesh.position.copy(elbowVec);
+        p.elbowMesh.scale.setScalar(armThick);
       }
       if (p.armMesh) {
-        midVec.copy(shWorld).addScaledVector(dirVec, clampedLen * 0.5);
-        const armThick = bodyScale * (coverPose > 0.02 ? 1 : 1 + Math.max(0, clampedLen / restLen - 1) * 0.18);
+        segDir.subVectors(elbowVec, shWorld);
+        const segLen = Math.max(0.05, segDir.length());
+        segDir.divideScalar(segLen);
+        midVec.copy(shWorld).add(elbowVec).multiplyScalar(0.5);
         p.armMesh.position.copy(midVec);
-        p.armMesh.quaternion.setFromUnitVectors(upVec, dirVec);
-        p.armMesh.scale.set(armThick, clampedLen, armThick);
+        p.armMesh.quaternion.setFromUnitVectors(upVec, segDir);
+        p.armMesh.scale.set(armThick, segLen, armThick);
+      }
+      if (p.forearmMesh) {
+        segDir.subVectors(pawEnd, elbowVec);
+        const segLen = Math.max(0.05, segDir.length());
+        segDir.divideScalar(segLen);
+        midVec.copy(elbowVec).add(pawEnd).multiplyScalar(0.5);
+        p.forearmMesh.position.copy(midVec);
+        p.forearmMesh.quaternion.setFromUnitVectors(upVec, segDir);
+        p.forearmMesh.scale.set(armThick, segLen, armThick);
       }
     }
 

@@ -343,7 +343,7 @@ export function createCatLive(canvas) {
   board.add(boardBase);
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧 ---------- */
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.25, 0, Z0 + 0.60 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.21, 0, Z0 + 0.56 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     scale: 1.07,
@@ -621,11 +621,12 @@ export function createCatLive(canvas) {
     const lifted = smooth(0.25, 0.7, paw.pos.y);
     limbCurve.v0.copy(shoulder);
     limbCurve.v2.copy(tip);
-    // 爪子在正下方时腿是直的；抬起或伸远时肘部自然弯出来。
-    const ctrlZ = shoulder.z + dz * 0.5 + 0.08 + 0.45 * slack + 0.1 * far;
+    // 爪子在正下方时轻柔垂落；握鼠或前伸敲键时猫肘自然外拱微曲，告别僵直斜棍
+    const deskReach = smooth(0.32, 0.92, far) * (1 - Math.max(S.shield, peekAmt));
+    const ctrlZ = shoulder.z + dz * 0.5 + 0.08 + 0.45 * slack + 0.14 * far + 0.12 * deskReach;
     limbCurve.v1.set(
-      shoulder.x + dx * 0.5 + s * (0.1 * slack + 0.04 * far),
-      tip.y + drop * (0.5 - 0.35 * slack) + 0.16 * far,
+      shoulder.x + dx * 0.5 + s * (0.12 * slack + 0.05 * far + 0.22 * deskReach),
+      tip.y + drop * (0.5 - 0.35 * slack) + 0.16 * far + 0.10 * deskReach,
       mix(Math.max(ctrlZ, tip.z + 0.32), ctrlZ, Math.max(out, lifted)),
     );
     rimW = mix(mix(0.03, 0.013, Math.max(out, lifted)), 0.038, S.shield);
@@ -981,7 +982,7 @@ export function createCatLive(canvas) {
       }
     }
     if (farZ) S.fwdGoal = clamp(0.14 + (farZ - 0.95) * 0.3, 0.14, 0.42);
-    S.fwd += ((asleep ? 0 : mousing ? 0.2 : show && (hover || held.size) ? S.fwdGoal : 0) - S.fwd) * ease(7);
+    S.fwd += ((asleep ? 0 : mousing ? 0.25 : show && (hover || held.size) ? S.fwdGoal : 0) - S.fwd) * ease(7);
     const reach = show
       ? (paws.L.pos.z > 0.9 ? paws.L.pos.x - REST.L.x : 0) + (paws.R.pos.z > 0.9 ? paws.R.pos.x - REST.R.x : 0)
       : 0;
@@ -1015,7 +1016,7 @@ export function createCatLive(canvas) {
         shiftGoal = clamp((keySumX / keyCount - DESK_DX) * 0.48, -0.58, 0.58);
         if (mousing) shiftGoal = clamp(mix(shiftGoal, -0.44, 0.45), -0.58, 0.18);
       } else if (mousing) {
-        shiftGoal = -0.50;
+        shiftGoal = -0.56;
       } else if (hover && paws[lastSide].worldX != null) {
         shiftGoal = clamp((paws[lastSide].worldX - DESK_DX) * 0.32, -0.36, 0.36);
       }
@@ -1023,7 +1024,7 @@ export function createCatLive(canvas) {
     S.shiftX += (shiftGoal - S.shiftX) * ease(mousing ? 9 : 7);
     if (Math.abs(S.shiftX) < 0.001 && !shiftGoal) S.shiftX = 0;
     cat.position.x = S.shiftX * (1 - ep.amt) + ep.rootX * ep.amt;
-    cat.position.y = (state.hop || 0) * 0.28 * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5) + ep.rootY * ep.amt;
+    cat.position.y = ((state.hop || 0) * 0.28 - 0.07 * S.lean) * (1 - ep.amt) + jumpY * (1 - ep.amt * 0.5) + ep.rootY * ep.amt;
     cat.rotation.set(0, ep.rootRotY * ep.amt, ep.rootRotZ * ep.amt);
 
     S.tail += ((asleep || loafRestW > 0.4 ? 1 : 0) - S.tail) * ease(2.6);
@@ -1188,7 +1189,11 @@ export function createCatLive(canvas) {
           p.pos.y += (p.to.y - 0.04 - p.pos.y) * ease(30);
         } else if (!show || shieldHold || since > STRIKE + 110) {
           if (show && !shieldHold && side === "L" && mousing && !shielding) {
-            goal.set(toLocalX(mouse.position.x), (0.3 - (state.mouseDown ? 0.05 : 0)) / CAT_SCALE, toLocalZ(mouse.position.z) + 0.02);
+            goal.set(
+              toLocalX(mouse.position.x + 0.04),
+              (0.28 - (state.mouseDown ? 0.04 : 0)) / CAT_SCALE,
+              toLocalZ(mouse.position.z - 0.03),
+            );
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
             // 被拎起来：两只前爪缩到胸前晃悠

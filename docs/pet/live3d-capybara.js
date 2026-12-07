@@ -296,10 +296,10 @@ function createCapyHeadMaterial() {
         vec3 snoutMidLit = shadeVinyl(snoutMid, mix(${FUR_SHADE}, snoutShade, 0.54), snoutHi, snoutRim, ndl, ndv, 0.16);
 
         float frontFade = smoothstep(-0.26, 0.20, vLocalPos.z);
-        float browFade = 1.0 - smoothstep(0.18, 0.33, vLocalPos.y);
-        float snoutRx = mix(0.72, 0.88, smoothstep(0.28, -0.26, vLocalPos.y));
-        float snoutRy = vLocalPos.y < -0.09 ? 0.470 : 0.385;
-        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.088)) / vec2(snoutRx, snoutRy);
+        float browFade = 1.0 - smoothstep(0.15, 0.27, vLocalPos.y);
+        float snoutRx = mix(0.72, 0.88, smoothstep(0.24, -0.28, vLocalPos.y));
+        float snoutRy = vLocalPos.y < -0.11 ? 0.460 : 0.365;
+        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.110)) / vec2(snoutRx, snoutRy);
         float dSnout = length(sp);
         float haloMask = (1.0 - smoothstep(0.60, 1.08, dSnout)) * frontFade * browFade;
         float coreMask = (1.0 - smoothstep(0.38, 0.94, dSnout)) * frontFade * browFade;
@@ -308,21 +308,21 @@ function createCapyHeadMaterial() {
 
         // 2. 头顶小橘子柔和接触阴影（零眼袋脏圈）
         float tanDist = length(vLocalPos.xz) / 0.24;
-        float tanAO = smoothstep(0.45, 0.59, vLocalPos.y) * (1.0 - smoothstep(0.55, 1.25, tanDist));
+        float tanAO = smoothstep(0.46, 0.61, vLocalPos.y) * (1.0 - smoothstep(0.55, 1.25, tanDist));
         col = mix(col, vec3(0.92, 0.72, 0.18), tanAO * 0.24);
 
         // 3. 四款原版实测嘴型：柔萌浅棕短弧微笑 / U型兜底大笑 / 斜嘴角露白牙 / 波浪豆子惊讶嘴
         float mouthFront = smoothstep(0.42, 0.62, vLocalPos.z);
         if (mouthFront > 0.001 && vLocalPos.y < 0.14) {
           vec3 mouthInk = vec3(0.22, 0.09, 0.02);
-          vec3 smileInk = vec3(0.60, 0.27, 0.04);
+          vec3 smileInk = vec3(0.58, 0.25, 0.04);
           float openAmt = max(uLaugh, max(uCheeky, uShock));
           float smileFade = 1.0 - smoothstep(0.02, 0.24, openAmt);
           if (smileFade > 0.001) {
             // 位于饱满大吻部偏中下位置的柔萌温润短弧微笑（浅柔温暖，贴合参考图二/图三）
-            float mx = vLocalPos.x / 0.175;
-            float curveY = -0.158 - 0.036 * (1.0 - clamp(mx * mx, 0.0, 1.0));
-            float thick = mix(0.0056, 0.0018, smoothstep(0.28, 1.0, abs(mx)));
+            float mx = vLocalPos.x / 0.172;
+            float curveY = -0.174 - 0.032 * (1.0 - clamp(mx * mx, 0.0, 1.0));
+            float thick = mix(0.0054, 0.0018, smoothstep(0.28, 1.0, abs(mx)));
             float dSmile = min(thick - abs(vLocalPos.y - curveY), (1.0 - abs(mx)) * 0.06);
             col = mix(col, smileInk, aa(dSmile) * mouthFront * smileFade * 0.76);
           }
@@ -445,31 +445,35 @@ function createCapyEyeMaterial(side) {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec2 ep = vLocal.xy;
 
-        // 柔和雾蓝/灰蓝虹膜 + 饱满大黑瞳孔 + 温润白高光（贴合参考图二/三，下缘 15%～20% 被吻部自然轻托）
+        // 严格对齐图二/图三温润萌眼：饱满雾蓝虹膜与大黑瞳靠内下轻落、仅外上留亮白新月，杜绝 360° 惊恐白环与斗鸡眼
         float sk = clamp(uShock, 0.0, 1.0);
-        vec2 lookShift = clamp(uLook, vec2(-0.30, -0.15), vec2(0.30, 0.18));
-        vec2 ic = mix(vec2(-uSide * 0.24, 0.02), vec2(-uSide * 0.10, 0.06), sk) + lookShift;
-        vec2 ip = vec2((ep.x - ic.x) * 1.10, (ep.y - ic.y) * 0.98);
+        float inwardDamp = (uLook.x * uSide < 0.0) ? 0.35 : 1.0;
+        vec2 lookShift = vec2(clamp(uLook.x * inwardDamp, -0.16, 0.16), clamp(uLook.y, -0.06, 0.14));
+        vec2 baseIc = mix(vec2(-uSide * 0.24, -0.05), vec2(-uSide * 0.10, 0.04), sk);
+        vec2 ic = clamp(baseIc + lookShift, vec2(-0.32, -0.10), vec2(0.32, 0.14));
+        vec2 ip = vec2((ep.x - ic.x) * 1.02, (ep.y - ic.y) * 0.96);
         float rIris = length(ip);
+        vec2 pp = ip - vec2(-uSide * 0.065, -0.025);
+        float rPupil = length(pp);
 
-        // 温润柔白眼球底色
-        vec3 eyeCol = mix(vec3(0.985, 0.990, 0.996), vec3(0.89, 0.92, 0.96), smoothstep(0.55, 0.98, ep.y));
+        // 清亮纯白眼白新月底色
+        vec3 eyeCol = mix(vec3(0.996, 0.998, 1.000), vec3(0.935, 0.955, 0.985), smoothstep(0.62, 0.98, ep.y));
 
-        float irisR = mix(0.84, 0.70, sk);
-        float pupilR = mix(0.64, 0.50, sk);
+        float irisR = mix(0.88, 0.72, sk);
+        float pupilR = mix(0.66, 0.50, sk);
 
         float irisMask = aa(irisR - rIris);
-        vec3 irisCol = mix(vec3(0.32, 0.43, 0.59), vec3(0.47, 0.58, 0.74), smoothstep(pupilR, irisR, rIris));
-        irisCol = mix(irisCol, vec3(0.44, 0.54, 0.70), sk * 0.45);
+        vec3 irisCol = mix(vec3(0.28, 0.40, 0.60), vec3(0.42, 0.56, 0.76), smoothstep(pupilR * 0.85, irisR, rIris));
+        irisCol = mix(irisCol, vec3(0.40, 0.54, 0.74), sk * 0.40);
         eyeCol = mix(eyeCol, irisCol, irisMask);
 
-        float pupilMask = aa(pupilR - rIris);
-        eyeCol = mix(eyeCol, vec3(0.05, 0.06, 0.09), pupilMask);
+        float pupilMask = aa(pupilR - rPupil);
+        eyeCol = mix(eyeCol, vec3(0.04, 0.05, 0.08), pupilMask);
 
-        // 双眼瞳孔柔和右上主高光 + 极微弱左下反光，软萌温润不刺眼
-        float g1 = smoothstep(-0.04, 0.06, 0.165 - length(ip - vec2(0.22, 0.24)));
-        eyeCol = mix(eyeCol, vec3(1.0), g1 * 0.95);
-        float g2 = smoothstep(-0.04, 0.05, 0.055 - length(ip - vec2(-0.20, -0.18))) * 0.26;
+        // 清晰亮白右上圆高光 + 极柔左下微反光，温润治愈不呆滞
+        float g1 = smoothstep(-0.035, 0.045, 0.175 - length(pp - vec2(0.22, 0.24)));
+        eyeCol = mix(eyeCol, vec3(1.0), g1 * 0.98);
+        float g2 = smoothstep(-0.035, 0.045, 0.055 - length(pp - vec2(-0.20, -0.18))) * 0.24;
         eyeCol = mix(eyeCol, vec3(1.0), g2);
 
         // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）与闭合笑眼/睡眠弧线平滑叠化（零跳变）
@@ -567,6 +571,8 @@ function createCapyBodyMaterial(coverInk) {
       uQuatR: { value: new THREE.Vector4(0, 0, 0, 1) },
       uScaleL: { value: new THREE.Vector2(1, 1) },
       uScaleR: { value: new THREE.Vector2(1, 1) },
+      uBendL: { value: new THREE.Vector3(0, 0, 0) },
+      uBendR: { value: new THREE.Vector3(0, 0, 0) },
     },
     vertexShader: `
       attribute float aWeightL;
@@ -583,6 +589,8 @@ function createCapyBodyMaterial(coverInk) {
       uniform vec4 uQuatR;
       uniform vec2 uScaleL;
       uniform vec2 uScaleR;
+      uniform vec3 uBendL;
+      uniform vec3 uBendR;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying vec3 vBindPos;
@@ -590,6 +598,13 @@ function createCapyBodyMaterial(coverInk) {
 
       vec3 qRotate(vec4 q, vec3 v) {
         return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+      }
+
+      vec4 qFromTo(vec3 a, vec3 b) {
+        float d = clamp(dot(a, b), -0.9999, 1.0);
+        vec3 c = cross(a, b);
+        float s = sqrt(max(2.0 * (1.0 + d), 1e-6));
+        return normalize(vec4(c / s, s * 0.5));
       }
 
       vec4 qSlerpId(vec4 q, float t) {
@@ -612,7 +627,8 @@ function createCapyBodyMaterial(coverInk) {
         vec3 pivCurr,
         vec3 dirBind,
         vec4 qArm,
-        vec2 sc
+        vec2 sc,
+        vec3 bendVec
       ) {
         if (w <= 1e-4) return;
         float sy = mix(1.0, sc.y, smoothstep(0.30, 0.92, w));
@@ -623,13 +639,31 @@ function createCapyBodyMaterial(coverInk) {
         vec3 axial = dirBind * proj;
         vec3 radial = rel - axial;
         float axialScale = proj > 0.0 ? sy : 1.0;
-        vec3 scaledRel = axial * axialScale + radial * sx;
-        p = mix(pivBind, pivCurr, w) + qRotate(qv, scaledRel);
 
         float nProj = dot(n, dirBind);
         vec3 nAxial = dirBind * (nProj / max(axialScale, 0.2));
         vec3 nRadial = (n - dirBind * nProj) / max(sx, 0.2);
-        n = qRotate(qv, normalize(nAxial + nRadial));
+        vec3 nRot = qRotate(qv, normalize(nAxial + nRadial));
+
+        float bw = smoothstep(0.22, 0.68, w);
+        if (bw > 1e-4 && dot(bendVec, bendVec) > 1e-7 && proj > 0.0) {
+          vec3 axisDir = normalize(qRotate(qv, dirBind));
+          float projBase = min(proj, 0.365);
+          float projCap = max(proj - 0.365, 0.0);
+          float tArm = clamp(projBase / 0.365, 0.0, 1.0);
+          vec3 bend = bendVec * bw;
+          vec3 bendOff = (4.0 * tArm * (1.0 - tArm)) * bend;
+          vec3 tang = normalize(axisDir * (0.365 * sy) + (4.0 * (1.0 - 2.0 * tArm)) * bend);
+          vec4 qBend = qFromTo(axisDir, tang);
+          vec3 centerStraight = mix(pivBind, pivCurr, w) + axisDir * (projBase * axialScale);
+          vec3 radPlusCap = qRotate(qv, radial * sx + dirBind * (projCap * axialScale));
+          p = centerStraight + bendOff + qRotate(qBend, radPlusCap);
+          n = normalize(qRotate(qBend, nRot));
+        } else {
+          vec3 scaledRel = axial * axialScale + radial * sx;
+          p = mix(pivBind, pivCurr, w) + qRotate(qv, scaledRel);
+          n = nRot;
+        }
       }
 
       void main() {
@@ -637,8 +671,8 @@ function createCapyBodyMaterial(coverInk) {
         vArmW = clamp(aWeightL + aWeightR, 0.0, 1.0);
         vec3 p = position;
         vec3 n = normalize(normal);
-        deformArm(p, n, aWeightL, uPivotBindL, uPivotCurrL, uDirBindL, uQuatL, uScaleL);
-        deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR);
+        deformArm(p, n, aWeightL, uPivotBindL, uPivotCurrL, uDirBindL, uQuatL, uScaleL, uBendL);
+        deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR, uBendR);
         float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
         if (waistW > 1e-4) {
           vec4 qw = qSlerpId(uWaistQuat, waistW);
@@ -856,13 +890,13 @@ function sdSuperEllipsoid(x, y, z, cx, cy, cz, rx, ry, rz, p, q) {
 
 function evalCapyHeadSDF(x, y, z) {
   // 1. 圆润饱满棉花糖小脑门与颅顶（告别扁斜坡，额头宽润饱满，顶部柔平弧面托住小糖橘）
-  const dSkull = sdSuperEllipsoid(x, y, z, 0.0, 0.122, -0.065, 0.635, 0.485, 0.568, 2.35, 2.66);
+  const dSkull = sdSuperEllipsoid(x, y, z, 0.0, 0.128, -0.065, 0.640, 0.490, 0.570, 2.35, 2.66);
   // 2. 饱满圆润侧颊与下颌（与颅骨平滑衔接，消除正视图两侧收腰僵硬台阶）
-  const dCheek = sdSuperEllipsoid(x, y, z, 0.0, -0.120, -0.020, 0.748, 0.385, 0.558, 2.26, 2.38);
-  const dBaseHead = sminPoly(dSkull, dCheek, 0.240);
-  // 3. 超宽厚实圆钝大面包吻（垂直丰满上托至眼眶下缘，前端厚钝圆润不尖突，与额头形成清晰柔和凹折过渡）
-  const dSnout = sdSuperEllipsoid(x, y, z, 0.0, -0.095, 0.232, 0.726, 0.395, 0.548, 2.68, 2.58);
-  return sminPoly(dBaseHead, dSnout, 0.115);
+  const dCheek = sdSuperEllipsoid(x, y, z, 0.0, -0.128, -0.020, 0.750, 0.380, 0.556, 2.26, 2.38);
+  const dBaseHead = sminPoly(dSkull, dCheek, 0.235);
+  // 3. 超宽厚实圆钝大面包吻（上缘柔托至眼眶下缘 15~18%，使 82%+ 大眼清晰柔亮且告别悬空惊恐感）
+  const dSnout = sdSuperEllipsoid(x, y, z, 0.0, -0.118, 0.232, 0.728, 0.368, 0.542, 2.68, 2.58);
+  return sminPoly(dBaseHead, dSnout, 0.104);
 }
 
 function evalCapyHeadPoint(ux, uy, uz) {
@@ -1293,26 +1327,26 @@ function sdOvalWrist(x, y, z) {
 
 function evalRelaxedHand(x, y, z) {
   const dWrist = sdOvalWrist(x, y, z);
-  // 顺滑单调收窄的圆润手掌（与前臂零收腰、零鼓包无缝衔接）
-  const dPalm = sdCapsule(x, y, z * 1.16, 0.008, 0.024, 0.002, 0.012, 0.076, -0.006, 0.084, 0.066);
+  // 饱满圆润小胖手掌（与前臂零收腰无缝衔接）
+  const dPalm = sdCapsule(x, y, z * 1.12, 0.008, 0.024, 0.002, 0.012, 0.074, -0.006, 0.086, 0.068);
   const dBase = sminPoly(dWrist, dPalm, 0.024);
-  // 三根自然并拢、轻柔微弯的胖圆小指（不强行张开，但保留清晰可爱的指尖弧度层次）
-  const dF1 = sdCapsule(x, y, z, -0.014, 0.072, -0.006, -0.014, 0.124, -0.020, 0.024, 0.020);
-  const dF2 = sdCapsule(x, y, z,  0.014, 0.076, -0.006,  0.014, 0.132, -0.022, 0.025, 0.021);
-  const dF3 = sdCapsule(x, y, z,  0.042, 0.068, -0.008,  0.038, 0.118, -0.020, 0.023, 0.019);
-  const dFingers = sminPoly(sminPoly(dF1, dF2, 0.006), dF3, 0.006);
-  const dMain = sminPoly(dBase, dFingers, 0.016);
-  // 内侧完全收拢于手腕宽度内的圆钝小拇指（绝不外翻成铲或下垂成刺，复刻 Ref 1 柔和虎口）
-  const dTh1 = sdCapsule(x, y, z, -0.044, 0.026, -0.006, -0.064, 0.066, -0.010, 0.028, 0.024);
-  const dTh2 = sdCapsule(x, y, z, -0.064, 0.066, -0.010, -0.058, 0.095, -0.014, 0.024, 0.023);
+  // 三根胖乎清晰微弯圆指（贴合图二/图三软萌小圆爪轮廓，避免尖端棍状糊在一起）
+  const dF1 = sdCapsule(x, y, z, -0.022, 0.070, -0.006, -0.024, 0.128, -0.024, 0.026, 0.023);
+  const dF2 = sdCapsule(x, y, z,  0.012, 0.074, -0.006,  0.012, 0.136, -0.026, 0.027, 0.024);
+  const dF3 = sdCapsule(x, y, z,  0.046, 0.066, -0.008,  0.044, 0.122, -0.022, 0.025, 0.022);
+  const dFingers = sminPoly(sminPoly(dF1, dF2, 0.0045), dF3, 0.0045);
+  const dMain = sminPoly(dBase, dFingers, 0.015);
+  // 胖润可爱内侧小圆拇指（柔和虎口轮廓，自然搭在鼠标/键盘侧）
+  const dTh1 = sdCapsule(x, y, z, -0.046, 0.028, -0.006, -0.070, 0.066, -0.012, 0.029, 0.025);
+  const dTh2 = sdCapsule(x, y, z, -0.070, 0.066, -0.012, -0.064, 0.098, -0.018, 0.025, 0.024);
   const dThumb = sminPoly(dTh1, dTh2, 0.010);
   const d = sminPoly(dMain, dThumb, 0.010);
 
-  const cThumb = 1 - smooth(0, 0.026, Math.abs(dThumb - dMain));
-  const fingerMask = smooth(0.066, 0.112, y) * mix(0.42, 1.0, smooth(0.010, -0.022, z));
-  const cF12 = (1 - smooth(0, 0.016, Math.abs(dF1 - dF2))) * fingerMask;
-  const cF23 = (1 - smooth(0, 0.016, Math.abs(dF2 - dF3))) * fingerMask;
-  const crease = Math.max(cThumb * 0.62, cF12 * 0.34, cF23 * 0.34) * smooth(0.032, 0.072, y);
+  const cThumb = 1 - smooth(0, 0.028, Math.abs(dThumb - dMain));
+  const fingerMask = smooth(0.064, 0.114, y) * mix(0.48, 1.0, smooth(0.012, -0.024, z));
+  const cF12 = (1 - smooth(0, 0.018, Math.abs(dF1 - dF2))) * fingerMask;
+  const cF23 = (1 - smooth(0, 0.018, Math.abs(dF2 - dF3))) * fingerMask;
+  const crease = Math.max(cThumb * 0.66, cF12 * 0.44, cF23 * 0.44) * smooth(0.032, 0.070, y);
   return { d, crease };
 }
 
@@ -2097,7 +2131,7 @@ export function createCapybaraLive(canvas) {
     0.18,
   );
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.28, 0, Z0 + 0.62 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.21, 0, Z0 + 0.54 * UNIT);
   const mouse = new THREE.Group();
   mouse.position.copy(MOUSE_AT);
   const mouseMat = createCapyMouseMaterial();
@@ -2226,42 +2260,42 @@ export function createCapybaraLive(canvas) {
   const headGeo = createCapyHeadGeometry(isLow ? 52 : 72, isLow ? 40 : 56);
   addPart(head, headGeo, headFurMat, hitHeadMeshes, 1);
 
-  // 2.0 左右独立 3D 球面眼球（贴合圆润小脑门，下缘 15%～20% 被宽大饱满面包吻自然轻托遮掩，零外凸感）
+  // 2.0 左右独立 3D 球面眼球（饱满温润圆拱大眼，80~85% 清晰露出、下缘 15~18% 轻托于面包吻上脊）
   const eyeGeo = new THREE.SphereGeometry(1, isLow ? 16 : 24, isLow ? 12 : 18);
   const eyeMats = [];
   const eyeCenters = {};
   for (const side of [-1, 1]) {
     const eMat = createCapyEyeMaterial(side);
     const eyeMesh = addPart(head, eyeGeo, eMat, hitHeadMeshes, 2);
-    eyeMesh.position.set(side * 0.304, 0.290, 0.440);
+    eyeMesh.position.set(side * 0.290, 0.298, 0.434);
     eyeCenters[side < 0 ? "L" : "R"] = eyeMesh.position;
-    eyeMesh.rotation.set(-0.28, side * 0.40, 0);
-    eyeMesh.scale.set(0.124, 0.118, 0.036);
+    eyeMesh.rotation.set(-0.36, side * 0.38, 0);
+    eyeMesh.scale.set(0.148, 0.136, 0.048);
     eyeMats.push(eMat);
   }
 
-  // 2.1 上颅两侧饱满圆瓣小耳（明显外翘、厚实圆润，正视与 3/4 侧视均一眼可见）
+  // 2.1 上颅两侧饱满圆瓣小耳（略向上外翘起、厚实圆润，正视与 3/4 侧视均与图二/图三比例一致）
   const earGeo = createCapyEarGeometry(isLow ? 16 : 22, isLow ? 14 : 18);
   const earNodes = [];
   for (const side of [-1, 1]) {
     const earPivot = new THREE.Group();
-    earPivot.position.set(side * 0.552, 0.402, -0.085);
-    earPivot.rotation.set(0.05, -side * 0.22, -side * 0.74);
+    earPivot.position.set(side * 0.540, 0.428, -0.075);
+    earPivot.rotation.set(0.05, -side * 0.20, -side * 0.58);
     const eMat = createCapyEarMaterial(side);
     addPart(earPivot, earGeo, eMat, hitHeadMeshes, 1);
     head.add(earPivot);
     earNodes.push({
       side,
       pivot: earPivot,
-      baseRz: -side * 0.74,
-      rz: -side * 0.74,
+      baseRz: -side * 0.58,
+      rz: -side * 0.58,
       rzVel: 0,
     });
   }
 
   // 2.2 头顶正中紧贴饱满金橘 + 俏皮短绿蒂（稳坐圆润脑门正上方，不浮空不穿模）
   const headCrownY = evalCapyHeadPoint(0, 1, 0)[1];
-  const tanBaseY = headCrownY + 0.048;
+  const tanBaseY = headCrownY + 0.036;
   const tangerinePivot = new THREE.Group();
   tangerinePivot.position.set(0, tanBaseY, -0.05);
   head.add(tangerinePivot);
@@ -2341,6 +2375,7 @@ export function createCapybaraLive(canvas) {
     R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
   };
   const TYPE_SHOULDER = { L: V(-0.43, 0.08, 0.22), R: V(0.43, 0.08, 0.22) };
+  const MOUSE_SHOULDER = { L: V(-0.47, 0.14, 0.20), R: V(0.43, 0.18, 0.08) };
   const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
   // 肩缝蒙皮权重为零。遮眼时把前臂的旋转支点移到宽大吻部前侧，肘部从胸前抬起。
   const COVER_PIVOT = { L: V(-0.70, 0.42, 1.14), R: V(0.70, 0.42, 1.14) };
@@ -2367,21 +2402,27 @@ export function createCapybaraLive(canvas) {
     pivot.position.copy(BIND_SHOULDER[side]).sub(WAIST_PIV);
     addPart(pivot, armHitGeo, armHitMat, hitBodyMeshes, 1);
 
-    const relaxedGrp = addPart(pivot, relaxedHandGeo[side], handMat, null, 2);
-    relaxedGrp.position.set(0, BIND_ARM_SEG, 0);
+    const wristMount = new THREE.Group();
+    wristMount.position.set(0, BIND_ARM_SEG, 0);
+    pivot.add(wristMount);
 
-    const fistGrp = addPart(pivot, clenchedFistGeo, handMat, null, 2);
-    fistGrp.position.set(0, BIND_ARM_SEG, 0);
+    const wristJoint = new THREE.Group();
+    wristMount.add(wristJoint);
+
+    const relaxedGrp = addPart(wristJoint, relaxedHandGeo[side], handMat, null, 2);
+
+    const fistGrp = addPart(wristJoint, clenchedFistGeo, handMat, null, 2);
     fistGrp.visible = false;
 
-    const spreadHandGrp = addPart(pivot, spreadHandGeo, handMat, null, 2);
-    spreadHandGrp.position.set(0, BIND_ARM_SEG, 0);
+    const spreadHandGrp = addPart(wristJoint, spreadHandGeo, handMat, null, 2);
     spreadHandGrp.visible = false;
 
     waistPivot.add(pivot);
     pawRig[side] = {
       side,
       pivot,
+      wristMount,
+      wristJoint,
       relaxedGrp,
       fistGrp,
       spreadHandGrp,
@@ -2396,6 +2437,7 @@ export function createCapybaraLive(canvas) {
       worldX: 0,
       worldZ: 0,
       wristRx: 0,
+      bend: V(0, 0, 0),
     };
   }
 
@@ -2408,14 +2450,33 @@ export function createCapybaraLive(canvas) {
   const armPivCurr = V(0, 0, 0);
   const armQuat = new THREE.Quaternion();
   const armMat4 = new THREE.Matrix4();
+  const armEndTang = V(0, 0, 0);
+  const armEndQuat = new THREE.Quaternion();
+  const armPivotInvQ = new THREE.Quaternion();
+  const armBendZero = V(0, 0, 0);
+  const armBendGoal = V(0, 0, 0);
   const coverView = V(0, 0, 0);
   const coverTip = V(0, 0, 0);
-  function poseArm(arm, tipPtUpper, thickBoost = 1.0, maxStretch = 1.14, cheerAmt = 0, typeAmt = 0, cover = 0, peek = 0) {
+  function poseArm(
+    arm,
+    tipPtUpper,
+    thickBoost = 1.0,
+    maxStretch = 1.14,
+    cheerAmt = 0,
+    typeAmt = 0,
+    cover = 0,
+    peek = 0,
+    mouseAmt = 0,
+    bendVec = armBendZero,
+  ) {
     armTipWorld.copy(tipPtUpper);
     upper.localToWorld(armTipWorld);
     waistPivot.worldToLocal(armTipLocal.copy(armTipWorld));
     armTipLocal.add(WAIST_PIV);
     armPivCurr.lerpVectors(BIND_SHOULDER[arm.side], TYPE_SHOULDER[arm.side], typeAmt * (1 - cheerAmt));
+    if (mouseAmt > 0.001) {
+      armPivCurr.lerp(MOUSE_SHOULDER[arm.side], mouseAmt * (1 - typeAmt) * (1 - cheerAmt));
+    }
     armPivCurr.lerp(CHEER_SHOULDER[arm.side], cheerAmt);
     // 贴边握墙时低肩前伸，让上臂从下颊下方进出。
     armPivCurr.y -= 0.14 * peek;
@@ -2450,9 +2511,20 @@ export function createCapybaraLive(canvas) {
     bodyMat.uniforms[isL ? "uPivotCurrL" : "uPivotCurrR"].value.copy(armPivCurr);
     bodyMat.uniforms[isL ? "uQuatL" : "uQuatR"].value.set(armQuat.x, armQuat.y, armQuat.z, armQuat.w);
     bodyMat.uniforms[isL ? "uScaleL" : "uScaleR"].value.set(sx, sy);
+    bodyMat.uniforms[isL ? "uBendL" : "uBendR"].value.copy(bendVec);
 
     arm.pivot.position.copy(armPivCurr).sub(WAIST_PIV);
     arm.pivot.scale.set(sx, sy, sx);
+    // 先在 wristMount 抵消非均匀伸缩使手腕恢复各向同性比例，再于 wristJoint 对齐贝塞尔曲线末端切线，杜绝切变与接缝
+    arm.wristMount.scale.set(1, sx / sy, 1);
+    if (dist > 1e-5 && bendVec.lengthSq() > 1e-7) {
+      armEndTang.copy(armUp).multiplyScalar(BIND_ARM_SEG * sy).addScaledVector(bendVec, -4.0).normalize();
+      armEndQuat.setFromUnitVectors(armUp, armEndTang);
+      armPivotInvQ.copy(arm.pivot.quaternion).invert();
+      arm.wristJoint.quaternion.copy(armPivotInvQ).multiply(armEndQuat).multiply(arm.pivot.quaternion);
+    } else {
+      arm.wristJoint.quaternion.identity();
+    }
     arm.scaleXZ = sx;
     arm.scaleY = sy;
   }
@@ -2496,7 +2568,7 @@ export function createCapybaraLive(canvas) {
     hitColor: hit,
     modLabels,
     accentLabels,
-    anchor: { rx: HEAD_RX, topY: headCrownY + 0.25, eyeY: 0.30, frontZ: HEAD_RZ, scale: 1.0 },
+    anchor: { rx: HEAD_RX, topY: headCrownY + 0.25, eyeY: 0.31, frontZ: HEAD_RZ, scale: 1.0 },
   });
 
   /* ==================== 情绪与动作状态机 ==================== */
@@ -3071,10 +3143,11 @@ export function createCapybaraLive(canvas) {
       if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.78, 0.48), -0.98, 0.24);
       shiftTargetZ = 0.08;
     } else if (mousing && show) {
-      const ptrBiasX = follow ? clamp(pdx * 0.06, -0.05, 0.05) : 0;
-      const ptrBiasZ = follow ? clamp(pdy * 0.04, -0.04, 0.04) : 0;
-      shiftTargetX = -1.12 + ptrBiasX;
-      shiftTargetZ = 0.12 + ptrBiasZ;
+      const ptrBiasX = follow ? clamp(pdx * 0.05, -0.04, 0.04) : 0;
+      const ptrBiasZ = follow ? clamp(pdy * 0.03, -0.03, 0.03) : 0;
+      // 平衡舒适的握鼠身位：留在桌前协调偏左区域，既露出俏皮短腿，又让左臂呈自然弧度正搭鼠背
+      shiftTargetX = -0.86 + ptrBiasX;
+      shiftTargetZ = 0.08 + ptrBiasZ;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
       shiftTargetZ = 0.04;
@@ -3100,7 +3173,7 @@ export function createCapybaraLive(canvas) {
     const jumpSquash = ju >= 0 && ju < 1
       ? Math.sin(Math.PI * ju) * (Math.cos(Math.PI * 2 * ju) * 0.045 + 0.005)
       : 0;
-    const typeCrouch = (-0.175 * S.typeAmt - 0.195 * S.mouseAmt) * groundMask;
+    const typeCrouch = (-0.175 * S.typeAmt - 0.095 * S.mouseAmt) * groundMask;
     const crouchPump = (-S.tapImpulse * 0.024 + Math.sin(S.stepPhase * 2.0) * 0.016 * S.stepEnergy) * S.typeAmt * groundMask;
     const tapSquash = S.tapImpulse * 0.028 * groundMask;
     const crouchSquashY = 0.028 * S.typeAmt * groundMask;
@@ -3191,16 +3264,16 @@ export function createCapybaraLive(canvas) {
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * jEase(10);
 
     // 两段式脊柱 articulation：骨盆/短裤（torso）+ 裤腰以上（waistPivot & GPU uWaistQuat）
-    const pelvisPitchT = (0.07 * S.typeAmt + 0.09 * S.mouseAmt + S.tapImpulse * 0.030 * S.typeAmt + 0.18 * napCrouch + 0.12 * pillowW + 0.30 * pillowRestW + 0.06 * zenSitW) * groundMask;
-    const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.14, -0.14, 0.14) : mousingPose ? -0.04 : 0) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt + (-0.08) * knightLeanW) * groundMask;
-    const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.08, -0.08, 0.08) + (state.sway || 0) * 0.09) * S.squatAmt + 0.06 * S.mouseAmt + (-0.05) * knightLeanW) * groundMask;
+    const pelvisPitchT = (0.07 * S.typeAmt + 0.05 * S.mouseAmt + S.tapImpulse * 0.030 * S.typeAmt + 0.18 * napCrouch + 0.12 * pillowW + 0.30 * pillowRestW + 0.06 * zenSitW) * groundMask;
+    const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.14, -0.14, 0.14) : mousingPose ? -0.06 : 0) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt + (-0.08) * knightLeanW) * groundMask;
+    const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.08, -0.08, 0.08) + (state.sway || 0) * 0.09) * S.squatAmt + 0.07 * S.mouseAmt + (-0.05) * knightLeanW) * groundMask;
     S.pelvisPitch += (pelvisPitchT - S.pelvisPitch) * jEase(13);
     S.pelvisYaw += (pelvisYawT - S.pelvisYaw) * jEase(13);
     S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * jEase(13);
     torso.rotation.set(TORSO_TILT_X + S.pelvisPitch, S.pelvisYaw, S.pelvisRoll);
 
-    const waistBendT = (0.42 * S.typeAmt + 0.36 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
-    const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20) : mousingPose ? -0.06 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt + (-0.10) * knightLeanW) * groundMask;
+    const waistBendT = (0.42 * S.typeAmt + 0.24 * S.mouseAmt + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
+    const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20) : mousingPose ? -0.08 : 0) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt + (-0.10) * knightLeanW) * groundMask;
     const waistRollT = (-S.pelvisRoll * 0.45 + 0.05 * S.mouseAmt + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : rhythmActive ? rhythmSide * rhythmBeat * 0.042 : 0) + 0.10 * napRollW) * groundMask;
     S.waistBend += (waistBendT - S.waistBend) * jEase(13);
     S.waistYaw += (waistYawT - S.waistYaw) * jEase(13);
@@ -3319,8 +3392,8 @@ export function createCapybaraLive(canvas) {
       nodT = BASE_HEAD_PITCH - 0.03 + rhythmBeat * 0.09;
       tiltT = -peekDir * 0.10 + rhythmSide * (0.06 + rhythmBeat * 0.08);
     } else if (looking) {
-      turnT = (lastSide === "L" ? -0.18 : 0.18) * (1 - 0.3 * S.typeAmt);
-      nodT = BASE_HEAD_PITCH + 0.24 - spinePitch * 0.92;
+      turnT = (lastSide === "L" ? -0.15 : 0.15) * (1 - 0.3 * S.typeAmt);
+      nodT = BASE_HEAD_PITCH + 0.14 - spinePitch * 0.92;
     } else if (aiWaiting) {
       turnT = 0.10;
       nodT = BASE_HEAD_PITCH - 0.03;
@@ -3330,14 +3403,14 @@ export function createCapybaraLive(canvas) {
       nodT = BASE_HEAD_PITCH - 0.02;
       tiltT = -peekDir * 0.09 + Math.sin(t / 3000) * 0.03;
     } else if (follow) {
-      turnT = Math.tanh(pdx * 0.36) * 0.25;
+      turnT = Math.tanh(pdx * 0.34) * 0.22;
       nodT = (pdy >= 0
-        ? clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.72) * 0.42, BASE_HEAD_PITCH, BASE_HEAD_PITCH + 0.40)
-        : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.18, BASE_HEAD_PITCH - 0.16, BASE_HEAD_PITCH)) - spinePitch * 0.78;
+        ? clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.56) * 0.28, BASE_HEAD_PITCH, BASE_HEAD_PITCH + 0.26)
+        : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.16, BASE_HEAD_PITCH - 0.15, BASE_HEAD_PITCH)) - spinePitch * 0.78;
       tiltT = clamp(-Math.tanh(pdx * 0.38) * 0.08, -0.08, 0.08);
     } else if (mousing) {
-      turnT = -0.16;
-      nodT = BASE_HEAD_PITCH + 0.22 - spinePitch * 0.85;
+      turnT = -0.13;
+      nodT = BASE_HEAD_PITCH + 0.13 - spinePitch * 0.88;
       tiltT = 0.05;
     } else {
       turnT = S.ambTurn + Math.sin(t / 2400) * 0.055;
@@ -3466,22 +3539,22 @@ export function createCapybaraLive(canvas) {
     const zenTarget = zenActive ? 1 : clamp(S.coolZen * (1 - S.lid), 0, 1);
     S.zen += (zenTarget - S.zen) * jEase(12);
 
-    // 灵动广域眼球注视（向上限制在 +0.13 防止翻白眼，向下放开至 -0.30 清楚低眸追随鼠标/键盘）
+    // 灵动眼球注视（温和下视上限避免瞳孔沉入大吻部，水平柔限避免斗鸡眼）
     let gx = follow
-      ? clamp(Math.tanh(pdx * 0.55) * 0.24, -0.24, 0.24)
-      : looking ? (lastSide === "L" ? -0.22 : 0.22)
-      : mousing ? -0.22
-      : S.coolZen > 0.3 ? -0.14
-      : S.ambGazeX;
+      ? clamp(Math.tanh(pdx * 0.48) * 0.16, -0.16, 0.16)
+      : looking ? (lastSide === "L" ? -0.14 : 0.14)
+      : mousing ? -0.14
+      : S.coolZen > 0.3 ? -0.12
+      : clamp(S.ambGazeX, -0.15, 0.15);
     let gy = follow
-      ? (pdy >= 0 ? -Math.tanh(pdy * 1.15) * 0.30 : Math.tanh(-pdy * 0.70) * 0.13)
-      : looking ? -0.22
-      : mousing ? -0.20
-      : S.coolZen > 0.3 ? -0.05
-      : S.ambGazeY;
+      ? (pdy >= 0 ? -Math.tanh(pdy * 0.72) * 0.11 : Math.tanh(-pdy * 0.65) * 0.12)
+      : looking ? -0.08
+      : mousing ? -0.08
+      : S.coolZen > 0.3 ? -0.04
+      : clamp(S.ambGazeY, -0.08, 0.12);
     if (actKind === "peek_mouse" && actEnv > 0.05 && !follow && !looking && !asleep) {
-      gx = mix(gx, -0.22, actEnv);
-      gy = mix(gy, -0.24, actEnv);
+      gx = mix(gx, -0.15, actEnv);
+      gy = mix(gy, -0.09, actEnv);
     }
     if (ep.amt > 0.01 && !asleep) {
       const pGx = follow ? clamp(ep.gazeX + Math.tanh(pdx * 0.35) * 0.10, -0.24, 0.24) : ep.gazeX;
@@ -3550,19 +3623,20 @@ export function createCapybaraLive(canvas) {
           wristPitchTarget = -0.24;
         } else if (!show || since > STRIKE + 100) {
           if (side === "L" && mousing && !shielding) {
+            // 小胖爪轻柔正搭在鼠标顶弧面（零悬空偏差、绝不垂直插穿鼠标壳体）
             goal.set(
-              mouse.position.x + 0.02 + clamp(pdx * 0.04, -0.04, 0.04),
-              0.21 - (state.mouseDown ? 0.04 : 0) - clamp(pdy * 0.02, -0.02, 0.02),
-              mouse.position.z - 0.04 + clamp(pdy * 0.03, -0.03, 0.04),
+              mouse.position.x + 0.015 + clamp(pdx * 0.035, -0.035, 0.035),
+              0.248 - (state.mouseDown ? 0.034 : 0) - clamp(pdy * 0.015, -0.015, 0.015),
+              mouse.position.z - 0.02 + clamp(pdy * 0.025, -0.025, 0.03),
             );
             upper.worldToLocal(goal);
             goal.set(
-              clamp(goal.x, -0.92, -0.44),
-              clamp(goal.y, 0.30, 0.72),
-              clamp(goal.z, 0.36, 0.76),
+              clamp(goal.x, -0.90, -0.40),
+              clamp(goal.y, 0.28, 0.72),
+              clamp(goal.z, 0.34, 0.74),
             );
             p.pos.lerp(goal, ease(16));
-            wristPitchTarget = state.mouseDown ? -0.16 : 0.14;
+            wristPitchTarget = state.mouseDown ? -0.18 : -0.04;
           } else if (S.grab > 0.05) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.84, 0.72 + Math.sin(t / 120 + (side === "L" ? 0 : 1.6)) * 0.03, 0.10);
@@ -3594,9 +3668,9 @@ export function createCapybaraLive(canvas) {
             p.pos.lerp(goal, ease(18));
             wristPitchTarget = 0.20;
           } else if (side === "R" && mousingPose) {
-            goal.set(0.56, 0.64, 0.56);
+            goal.set(0.64, 0.56, 0.28);
             p.pos.lerp(goal, ease(12));
-            wristPitchTarget = 0.08;
+            wristPitchTarget = 0.06;
           } else if (show) {
             const chill = Math.sin(t / 760 + (side === "L" ? 0 : 1.7));
             const chill2 = Math.cos(t / 940 + (side === "L" ? 0.6 : 2.3));
@@ -3699,24 +3773,47 @@ export function createCapybaraLive(canvas) {
         coverTip.z += 0.60 * Math.sin(Math.PI * cover);
         tip = coverTip;
       }
-      poseArm(p, tip, 1.0 + 0.12 * S.grab * (1 - S.cheer), armMaxStretch, S.cheer, Math.max(S.typeAmt, S.mouseAmt * 0.90), cover, show ? 0 : ep.amt);
+      // 柔和自然肘弯弧度（告别直棍臂！握鼠呈优美弧线轻搭、待机呈可爱微弯、遮眼/休息剧场/贴边归零）
+      const bendMask = (1 - cover) * (1 - loungeTotal) * (1 - ep.amt) * (1 - S.grab);
+      if (side === "L" && mousing && !shielding && S.typeAmt < 0.5) {
+        armBendGoal.set(-0.088, 0.038, -0.016).multiplyScalar(bendMask);
+      } else if (S.cheer > 0.15) {
+        armBendGoal.set(sSign * 0.048, -0.028, 0.015).multiplyScalar(bendMask);
+      } else if (S.typeAmt > 0.15) {
+        armBendGoal.set(sSign * 0.052, 0.022, -0.014).multiplyScalar(bendMask);
+      } else {
+        armBendGoal.set(sSign * 0.054, -0.018, 0.022).multiplyScalar(bendMask);
+      }
+      p.bend.lerp(armBendGoal, jEase(14));
+
+      poseArm(
+        p,
+        tip,
+        1.0 + 0.12 * S.grab * (1 - S.cheer),
+        armMaxStretch,
+        S.cheer,
+        S.typeAmt,
+        cover,
+        show ? 0 : ep.amt,
+        S.mouseAmt,
+        p.bend,
+      );
       p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
       p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
-      const sy = p.scaleY || 1;
       const fAmt = S.cheer;
       const gAmt = S.grab * (1 - S.cheer);
       const rAmt = clamp(1 - Math.max(fAmt, gAmt), 0, 1);
       p.relaxedGrp.visible = rAmt > 0.04;
       if (p.relaxedGrp.visible) {
-        p.relaxedGrp.scale.set(rAmt, rAmt / sy, rAmt);
+        p.relaxedGrp.scale.setScalar(rAmt);
       }
       p.fistGrp.visible = fAmt > 0.04;
       if (p.fistGrp.visible) {
-        p.fistGrp.scale.set(fAmt, fAmt / sy, fAmt);
+        p.fistGrp.scale.setScalar(fAmt);
       }
       p.spreadHandGrp.visible = gAmt > 0.04;
       if (p.spreadHandGrp.visible) {
-        p.spreadHandGrp.scale.set(gAmt, gAmt / sy, gAmt);
+        p.spreadHandGrp.scale.setScalar(gAmt);
       }
     }
 

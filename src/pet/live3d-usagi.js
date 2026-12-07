@@ -824,7 +824,7 @@ export function createUsagiLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.24, 0, Z0 + 0.60 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.20, 0, Z0 + 0.54 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     isLow,
@@ -1613,8 +1613,8 @@ export function createUsagiLive(canvas) {
       if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.74, 0.50), -0.94, 0.24);
       shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.10, 0.06, 0.18);
     } else if (mousing && show) {
-      shiftTargetX = -0.84;
-      shiftTargetZ = 0.15;
+      shiftTargetX = -0.74;
+      shiftTargetZ = 0.14;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.45, -0.55, 0.55);
       shiftTargetZ = 0.06;
@@ -1654,7 +1654,7 @@ export function createUsagiLive(canvas) {
       : peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
       : follow ? Math.tanh(pdx * 0.25) * 0.08 : mousing ? -0.06 : 0) * (1 - ep.amt) * (1 - usagiActSum * 0.8);
     const strikeRock = keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.055 : rhythmActive ? rhythmSide * rhythmBeat * 0.045 : 0;
-    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + (mousing && !keyCount ? 0.07 : 0) + strikeRock + (state.sway || 0) * 0.08 + grooveW * Math.sin(t / 155) * 0.14 + napW * 0.05) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (clamp(-S.shiftX * 0.05, -0.05, 0.05) + (mousing && !keyCount ? 0.09 : 0) + strikeRock + (state.sway || 0) * 0.08 + grooveW * Math.sin(t / 155) * 0.14 + napW * 0.05) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * ease(11);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * ease(10);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * ease(10);
@@ -1865,7 +1865,7 @@ export function createUsagiLive(canvas) {
           p.pos.lerp(p.to, ease(24));
         } else if (!show || since > STRIKE + 100) {
           if (side === "L" && mousing && !shielding) {
-            worldToUpperClamped(side, mouse.position.x, 0.20 - (state.mouseDown ? 0.04 : 0), mouse.position.z + 0.02, goal);
+            worldToUpperClamped(side, mouse.position.x + 0.02, 0.23 - (state.mouseDown ? 0.035 : 0), mouse.position.z - 0.02, goal);
             p.pos.lerp(goal, ease(16));
           } else if (S.grab > 0.05) {
             goal.copy(HOVER[side]);
