@@ -860,17 +860,23 @@ mod win_impl {
     use windows::Win32::System::Registry::{
         RegCloseKey, RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, KEY_WRITE, REG_DWORD,
-        REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE,
+        REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETCURSORS,
-        SYSTEM_PARAMETERS_INFO_ACTION,
+        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     };
 
     /// Undocumented Win32 `SystemParametersInfoW` action (`SPI_SETMOUSECURSORSIZE`) used by
     /// Windows 10/11 Settings to update `CursorBaseSize` live without signing out.
     const SPI_SETMOUSECURSORSIZE: SYSTEM_PARAMETERS_INFO_ACTION =
         SYSTEM_PARAMETERS_INFO_ACTION(0x2029);
+
+    /// Flags for `SPI_SETCURSORS`: MUST omit `SPIF_UPDATEINIFILE` because `SPI_SETCURSORS`
+    /// reloads cursors *from* the registry rather than writing back to the user profile.
+    /// Passing `SPIF_UPDATEINIFILE` fails on Windows 11 with `ERROR_INVALID_HANDLE (0x80070006)`.
+    pub(super) const SPI_SETCURSORS_BROADCAST_FLAGS: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =
+        SPIF_SENDCHANGE;
 
     const WIN_CURSOR_SLOTS: &[(&str, &str)] = &[
         ("Arrow", "normal"),
@@ -980,7 +986,12 @@ mod win_impl {
         }
     }
 
-    fn write_reg_string(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
+    fn write_reg_string_typed(
+        hkey: HKEY,
+        name: &str,
+        value: &str,
+        reg_type: REG_VALUE_TYPE,
+    ) -> Result<(), String> {
         let wname = to_wide(name);
         let wval = to_wide(value);
         let bytes: Vec<u8> = wval.iter().flat_map(|u| u.to_le_bytes()).collect();
@@ -989,12 +1000,20 @@ mod win_impl {
                 hkey,
                 PCWSTR(wname.as_ptr()),
                 0,
-                REG_SZ,
+                reg_type,
                 Some(&bytes),
             )
             .ok()
             .map_err(|e| format!("写入注册表 {name} 失败: {e}"))
         }
+    }
+
+    fn write_reg_string(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
+        write_reg_string_typed(hkey, name, value, REG_SZ)
+    }
+
+    fn write_reg_expand_string(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
+        write_reg_string_typed(hkey, name, value, REG_EXPAND_SZ)
     }
 
     fn write_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), String> {
@@ -1076,11 +1095,17 @@ mod win_impl {
 
     fn broadcast_cursors_changed() -> Result<(), String> {
         unsafe {
+            if SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPI_SETCURSORS_BROADCAST_FLAGS)
+                .is_ok()
+            {
+                return Ok(());
+            }
+            // Fallback without broadcast flags in case a stalled top-level window blocks WM_SETTINGCHANGE
             SystemParametersInfoW(
                 SPI_SETCURSORS,
                 0,
                 None,
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             )
             .map_err(|e| format!("刷新 Windows 系统指针失败: {e}"))
         }
@@ -1176,7 +1201,7 @@ mod win_impl {
         let _ = write_reg_dword(hkey, "CursorBaseSize", base_size);
 
         for (win_key, path) in written {
-            write_reg_string(hkey, win_key, &path.to_string_lossy())?;
+            write_reg_expand_string(hkey, win_key, &path.to_string_lossy())?;
         }
         unsafe {
             let _ = RegCloseKey(hkey);
@@ -1315,19 +1340,20 @@ mod win_impl {
         let _ = write_reg_dword(hkey, "CursorBaseSize", orig_base_size);
         for &(win_key, _) in WIN_CURSOR_SLOTS {
             let val = saved.get(win_key).map(|s| s.as_str()).unwrap_or("");
-            let _ = write_reg_string(hkey, win_key, val);
+            let _ = write_reg_expand_string(hkey, win_key, val);
         }
         unsafe {
             let _ = RegCloseKey(hkey);
         }
 
         sync_accessibility_cursor_size(meta.accessibility_cursor_size);
-        let _ = std::fs::remove_file(bak_path);
-        let _ = std::fs::remove_file(meta_path);
 
         apply_win_cursor_size_live(orig_base_size);
         broadcast_cursors_changed()?;
         mark_self_write();
+
+        let _ = std::fs::remove_file(bak_path);
+        let _ = std::fs::remove_file(meta_path);
 
         if let Ok(app_dir) = app.path().app_data_dir() {
             prune_cursor_cache(&app_dir.join("cursors"), None);
@@ -1671,5 +1697,20 @@ mod tests {
         assert!(is_windows_default_or_empty_cursor("C:\\Windows\\Cursors\\aero_arrow_xl.cur"));
         assert!(!is_windows_default_or_empty_cursor("C:\\Users\\arong\\AppData\\Roaming\\com.arong.vibepaw\\cursors\\rilakkuma_64px\\normal.ani"));
         assert!(!is_windows_default_or_empty_cursor("D:\\MyCustomPack\\pointer.ani"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn spi_setcursors_flags_omit_updateinifile() {
+        use windows::Win32::UI::WindowsAndMessaging::{SPIF_SENDCHANGE, SPIF_UPDATEINIFILE};
+        assert_eq!(
+            win_impl::SPI_SETCURSORS_BROADCAST_FLAGS.0 & SPIF_UPDATEINIFILE.0,
+            0,
+            "SPI_SETCURSORS must not pass SPIF_UPDATEINIFILE (fails with ERROR_INVALID_HANDLE 0x80070006 on Windows 11)"
+        );
+        assert_ne!(
+            win_impl::SPI_SETCURSORS_BROADCAST_FLAGS.0 & SPIF_SENDCHANGE.0,
+            0
+        );
     }
 }
