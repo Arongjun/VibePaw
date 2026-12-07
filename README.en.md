@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/logo.png" width="84" height="84" alt="VibePaw Logo" />
 </a>
 
@@ -17,17 +17,17 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 Online Playground**](https://arongjun.github.io/VibePaw/) · [**🎨 3D Pet Workshop**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ Download v1.6.3**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://vibepaw.app) · [**🎨 3D Pet Workshop**](https://vibepaw.app/workshop) · [**⬇️ Download v1.6.3**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/vibepaw-hero.en.svg" width="100%" alt="VibePaw Animated Showcase Banner — Your Cozy 3D Desktop Companion for Work &amp; Coding: 3D Keyboard &amp; Mouse Pets, 17-State Animated Cursors, Zero-Code 3D Workshop &amp; Gentle AI/Work Nudges" />
 </a>
 
 <br/>
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/hero-desktop.png" width="100%" alt="VibePaw Live Desktop Overview — 3D Desktop Companion, 17-State Animated Cursors, Dual Sonoma Light/Dark Cards &amp; Cozy AI Progress Pill" />
 </a>
 
@@ -113,16 +113,16 @@ Install and open Arongjun/VibePaw for me
 ## 🎨 Zero-Code 3D Pet Creative Workshop (Desktop & Mobile · 1-Click Import)
 
 <div align="center">
-  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+  <a href="https://vibepaw.app/workshop">
     <img src="assets/workshop-showcase.en.svg" width="100%" alt="VibePaw Zero-Code 3D Character Creative Workshop 3-Step Creation and Import Animated Flow" />
   </a>
   <br/>
-  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+  <a href="https://vibepaw.app/workshop">
     <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw Browser Zero-Code 3D Pet Creative Workshop" />
   </a>
 </div>
 
-- **Blind-Box Figurine Sculpting for Everyone (Zero 3D or AI Skills Needed)**: Open **[VibePaw 3D Pet Workshop](https://arongjun.github.io/VibePaw/workshop.html)** to pick from **16 curated blind-box presets, 10 one-click harmonious palettes & 4 surface finishes (Vinyl / Matte / Glossy / Flat)**, then freely mix **6 archetypes, 14 ears/horns, 11 eyes, 10 mouths, 8 fur markings, 17 headwear items, 8 eyewear styles, 9 outfits/neckwear, 12 tails/back items**, plus **6 one-click 3D stamps** and up to **24 free-form blocks** (including Hearts & Cylinders) with an auto-matched 3D wireless mouse.
+- **Blind-Box Figurine Sculpting for Everyone (Zero 3D or AI Skills Needed)**: Open **[VibePaw 3D Pet Workshop](https://vibepaw.app/workshop)** to pick from **16 curated blind-box presets, 10 one-click harmonious palettes & 4 surface finishes (Vinyl / Matte / Glossy / Flat)**, then freely mix **6 archetypes, 14 ears/horns, 11 eyes, 10 mouths, 8 fur markings, 17 headwear items, 8 eyewear styles, 9 outfits/neckwear, 12 tails/back items**, plus **6 one-click 3D stamps** and up to **24 free-form blocks** (including Hearts & Cylinders) with an auto-matched 3D wireless mouse.
 - **Crafted for Both Desktop & Mobile**: Supports **direct 360° drag-to-orbit on canvas**, Undo/Redo history, and auto-saved drafts; on mobile devices, a **sticky live 3D stage** and bottom quick-share bar let you sculpt and watch every change live on your phone.
 - **Effortless Desktop Companion Import**:
   - **1-Click Share Code**: Click **Copy Desktop Import URL**, then open VibePaw Desktop Control Center → **📥 导入自创宠 (Import Pet)** → **Read Clipboard** or paste directly;
@@ -224,7 +224,7 @@ flowchart LR
 | **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.3_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
 | **macOS Intel (x64)** | [VibePaw_1.6.3_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
 | **Windows 10 / 11 (x64)** | [VibePaw_1.6.3_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
-| **Browser Live Playground** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | Zero-install live 3D pets (all 7 rigs), Workshop, and 1-click AI prompts |
+| **Website & Live Playground** | [vibepaw.app](https://vibepaw.app) | Auto-detected 1-click download, zero-install 3D pets (all 7 rigs), and Workshop |
 
 <details>
 <summary>🛠️ <b>Build from Source & Local Development</b></summary>

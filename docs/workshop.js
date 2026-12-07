@@ -25,6 +25,13 @@ import {
   FINISH_STYLES,
 } from "./pet/pet-blueprint.js";
 import { createSfxEngine } from "./sfx.js";
+import {
+  GITHUB_RELEASES_LATEST_URL,
+  applyDownloadAnchor,
+  detectPlatform,
+  fetchDownloadManifest,
+  resolveDownloadPlan,
+} from "./download-helper.js";
 
 const DRAFT_STORAGE_KEY = "vibepaw.workshop.draft.v2";
 
@@ -287,6 +294,8 @@ const WS_I18N = {
     gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 立刻复制当前角色导入链接",
     gmDownload: "⬇ 下载桌面端 (Mac/Win)",
+    gmOtherPlatforms: "其他平台 / GitHub Releases",
+    gmOtherPrefix: "其他平台：",
   },
   en: {
     wsNavBadge: "🎨 3D Character Workshop",
@@ -512,6 +521,8 @@ const WS_I18N = {
     gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
     gmCopyNow: "🔗 Copy Current Pet URL Now",
     gmDownload: "⬇ Download Desktop App",
+    gmOtherPlatforms: "Other platforms / GitHub Releases",
+    gmOtherPrefix: "Other platforms:",
   },
 };
 
@@ -549,6 +560,78 @@ function pushUndoSnapshot(prevBp, { coalesce = false } = {}) {
   updateHistoryButtons();
 }
 
+const wsNavDownloadEl = document.getElementById("ws-nav-download");
+const sbGetAppEl = document.getElementById("sb-get-app");
+const gmDownloadEl = document.getElementById("gm-download");
+const gmDlAltsEl = document.getElementById("gm-dl-alts");
+
+const wsSmartDl = {
+  ready: false,
+  platform: null,
+  manifest: null,
+};
+
+function renderWorkshopDownload() {
+  if (!wsSmartDl.ready) return;
+  const dict = WS_I18N[lang];
+  const plan = resolveDownloadPlan(wsSmartDl.platform, wsSmartDl.manifest, lang);
+  applyDownloadAnchor(wsNavDownloadEl, plan, plan.navLabel);
+  applyDownloadAnchor(sbGetAppEl, plan, plan.workshopLabel);
+  applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
+  if (gmDlAltsEl) {
+    const nodes = [];
+    const alts = Array.isArray(plan.alternates) ? plan.alternates : [];
+    if (wsSmartDl.manifest && alts.length > 0) {
+      const prefix = document.createElement("span");
+      prefix.textContent = dict.gmOtherPrefix;
+      nodes.push(prefix);
+      alts.forEach((item, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement("span");
+          sep.className = "dl-alt-sep";
+          sep.textContent = "·";
+          nodes.push(sep);
+        }
+        const a = document.createElement("a");
+        a.href = item.href;
+        a.textContent = item.label;
+        if (item.isDirect) {
+          a.rel = "noopener";
+        } else {
+          a.target = "_blank";
+          a.rel = "noopener";
+        }
+        nodes.push(a);
+      });
+    } else {
+      const a = document.createElement("a");
+      a.href = GITHUB_RELEASES_LATEST_URL;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = dict.gmOtherPlatforms;
+      nodes.push(a);
+    }
+    gmDlAltsEl.replaceChildren(...nodes);
+  }
+}
+
+async function initWorkshopDownload() {
+  try {
+    const [platform, manifest] = await Promise.all([
+      detectPlatform(),
+      fetchDownloadManifest(),
+    ]);
+    wsSmartDl.platform = platform;
+    wsSmartDl.manifest = manifest;
+    wsSmartDl.ready = true;
+    if (manifest || platform.os === "mobile" || platform.os === "linux") {
+      renderWorkshopDownload();
+    }
+  } catch {
+    // 静默降级：保持默认 GitHub Releases 链接
+  }
+}
+
 function applyWorkshopLang() {
   const dict = WS_I18N[lang];
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
@@ -565,6 +648,7 @@ function applyWorkshopLang() {
   renderStamps();
   renderKbPresets();
   renderBlockList();
+  renderWorkshopDownload();
 }
 
 const S = {
@@ -1379,11 +1463,18 @@ function renderCharacterPoster() {
   );
   g.fillStyle = "#cbd5e1";
   g.font = "500 16.5px monospace";
-  g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 880, W - 136);
   g.fillText(
     lang === "en"
-      ? "Workshop: arongjun.github.io/VibePaw/workshop.html"
-      : "在线捏宠: arongjun.github.io/VibePaw/workshop.html",
+      ? "Website: vibepaw.app  ·  GitHub: Arongjun/VibePaw"
+      : "官网下载: vibepaw.app  ·  GitHub: Arongjun/VibePaw",
+    68,
+    880,
+    W - 136,
+  );
+  g.fillText(
+    lang === "en"
+      ? "Workshop: vibepaw.app/workshop"
+      : "在线捏宠: vibepaw.app/workshop",
     68,
     904,
     W - 136,
@@ -1487,6 +1578,7 @@ document.getElementById("ws-lang").addEventListener("click", () => {
 
 window.addEventListener("resize", resize2d);
 applyWorkshopLang();
+initWorkshopDownload();
 resize2d();
 tryLoadInitialPet();
 updateHistoryButtons();

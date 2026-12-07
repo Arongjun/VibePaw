@@ -17,7 +17,9 @@ import {
   PET_PRESETS,
   QUICK_PALETTES,
   TAIL_STYLES,
+  WEBSITE_PUBLIC_URL,
   WORKSHOP_ACCESSORIES,
+  WORKSHOP_PUBLIC_URL,
   buildViralShareCopy,
   buildWorkshopShareUrl,
   decodePetInput,
@@ -76,7 +78,7 @@ test("round-trip encode/decode preserves new facewear, outfit, pattern, finish a
   assert.equal(decoded.blocks[0].rz, 0.3);
 });
 
-test("decodes legacy v1 share code without extended parts array safely", () => {
+test("decodes legacy v1 share code and supports both vibepaw.app and legacy GitHub Pages URLs", () => {
   const legacyCompact = {
     n: "老版本柴犬",
     a: "Tester",
@@ -87,26 +89,44 @@ test("decodes legacy v1 share code without extended parts array safely", () => {
     x: [],
   };
   const b64u = Buffer.from(JSON.stringify(legacyCompact), "utf8").toString("base64url");
-  const decoded = decodePetInput(`https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.${b64u}`);
-  assert.ok(decoded);
-  assert.equal(decoded.name, "老版本柴犬");
-  assert.equal(decoded.parts.ears, "fox");
-  assert.equal(decoded.parts.accessory, "crown");
-  assert.equal(decoded.parts.facewear, "none");
-  assert.equal(decoded.parts.outfit, "none");
-  assert.equal(decoded.parts.pattern, "none");
-  assert.equal(decoded.parts.finish, "vinyl");
+  const urls = [
+    `https://vibepaw.app/workshop#pet=vp1.${b64u}`,
+    `https://vibepaw.app/workshop.html#pet=vp1.${b64u}`,
+    `https://vibepaw.app/workshop?pet=vp1.${b64u}`,
+    `https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.${b64u}`,
+  ];
+  for (const sampleUrl of urls) {
+    const decoded = decodePetInput(sampleUrl);
+    assert.ok(decoded, `failed to decode ${sampleUrl}`);
+    assert.equal(decoded.name, "老版本柴犬");
+    assert.equal(decoded.parts.ears, "fox");
+    assert.equal(decoded.parts.accessory, "crown");
+    assert.equal(decoded.parts.facewear, "none");
+    assert.equal(decoded.parts.outfit, "none");
+    assert.equal(decoded.parts.pattern, "none");
+    assert.equal(decoded.parts.finish, "vinyl");
+  }
 });
 
-test("decodes viral chat share copy even when wrapped across lines, and serialized JSON files", () => {
+test("decodes viral chat share copy even when wrapped across lines, uses vibepaw.app URLs, and reads serialized JSON", () => {
+  assert.equal(WEBSITE_PUBLIC_URL, "https://vibepaw.app");
+  assert.equal(WORKSHOP_PUBLIC_URL, "https://vibepaw.app/workshop");
+
   const panda = PET_PRESETS.find((p) => p.id === "panda-bao");
-  const shareText = buildViralShareCopy(panda, "zh");
-  const decodedFromShare = decodePetInput(shareText);
+  const shareTextZh = buildViralShareCopy(panda, "zh");
+  const shareTextEn = buildViralShareCopy(panda, "en");
+  assert.ok(shareTextZh.includes("https://vibepaw.app/workshop#pet=vp1."));
+  assert.ok(shareTextZh.includes("https://vibepaw.app\n") || shareTextZh.endsWith("https://vibepaw.app"));
+  assert.ok(shareTextEn.includes("https://vibepaw.app/workshop#pet=vp1."));
+  assert.ok(shareTextEn.endsWith("https://vibepaw.app"));
+
+  const decodedFromShare = decodePetInput(shareTextZh);
   assert.ok(decodedFromShare);
   assert.equal(decodedFromShare.name, panda.name);
   assert.equal(decodedFromShare.parts.pattern, "panda");
 
   const url = buildWorkshopShareUrl(panda);
+  assert.ok(url.startsWith("https://vibepaw.app/workshop#pet=vp1."));
   const splitUrl = `${url.slice(0, 70)}\n${url.slice(70)}`;
   const decodedSplit = decodePetInput(splitUrl);
   assert.ok(decodedSplit);

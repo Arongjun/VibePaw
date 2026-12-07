@@ -832,7 +832,7 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     return (
       `今日 Vibe Coding 战报 🐾【${ach.badge}】\n` +
       `${handPart} ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
-      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
+      `开源 3D 桌面键鼠宠 VibePaw：https://vibepaw.app`
     );
   }
   if (keys > 0) {
@@ -845,7 +845,7 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     return (
       `今日桌面专注战报 🐾【${ach.badge}】\n` +
       `亲手敲击 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}，峰值 ${peakKpm} KPM）${extraPart}，${ach.headlineFull}！\n` +
-      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
+      `开源 3D 桌面键鼠宠 VibePaw：https://vibepaw.app`
     );
   }
   if (ach.clicks > 0 || ach.focusMins > 0) {
@@ -857,12 +857,12 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     return (
       `今日桌面专注战报 🐾【${ach.badge}】\n` +
       `今天有桌宠温柔陪伴：${parts.join(" · ")}！\n` +
-      `开源 3D 桌面键鼠宠 VibePaw：https://arongjun.github.io/VibePaw/`
+      `开源 3D 桌面键鼠宠 VibePaw：https://vibepaw.app`
     );
   }
   return (
     `今天由 3D 桌面键鼠宠陪我一起专注办公与写码 🐾\n` +
-    `纯本地统计敲键手速与 AI 算力战报：https://arongjun.github.io/VibePaw/`
+    `纯本地统计敲键手速与 AI 算力战报：https://vibepaw.app`
   );
 }
 
@@ -1950,7 +1950,7 @@ export function renderVibeCardDataUrl({
   c.fillStyle = pal.ink3;
   c.fillText(`VIBEPAW v${appVersion} · LOCAL ONLY · GPL-3.0`, rx, footY);
 
-  const ctaTxt = "GitHub · Arongjun/VibePaw ↗";
+  const ctaTxt = "vibepaw.app ↗";
   c.font = `600 11px ${MONO}`;
   const ctaW = c.measureText(ctaTxt).width + 22;
   drawRoundedRect(c, rx + rw - ctaW, footY - 12, ctaW, 24, 6);

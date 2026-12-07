@@ -6,6 +6,14 @@ import { createLiveCat } from "./pet/live3d.js";
 import { THEME_PRESETS, normalizeTheme, serializeTheme } from "./pet/theme-kit.js";
 import { createSfxEngine } from "./sfx.js";
 import { createStatsTracker, renderVibeCardDataUrl } from "./vibe-card.js";
+import {
+  WEBSITE_URL,
+  GITHUB_RELEASES_LATEST_URL,
+  applyDownloadAnchor,
+  detectPlatform,
+  fetchDownloadManifest,
+  resolveDownloadPlan,
+} from "./download-helper.js";
 
 const stageWrap = document.getElementById("stage-wrap");
 const canvas3d = document.getElementById("stage3d");
@@ -44,6 +52,13 @@ const I18N = {
     heroCtaDownload: "⬇ 免费下载桌面版",
     heroCtaWorkshop: "🎨 进入 3D 角色创意工坊（从零捏新宠）",
     heroCtaRepo: "★ GitHub 源码",
+    heroDlHint: "支持 macOS (Apple Silicon / Intel) 与 Windows 10/11 · 开源免费 GPL-3.0",
+    dlOtherPlatforms: "其他平台 / GitHub Releases",
+    dlOtherPrefix: "其他平台：",
+    dlCopySite: "📋 复制 vibepaw.app 到电脑下载",
+    dlSiteCopied: "✓ 已复制 vibepaw.app",
+    dlBannerTitle: "🐾 立刻把 3D 桌面陪伴搭子请回你的电脑",
+    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · 自动识别 macOS (Apple Silicon / Intel) 与 Windows 10/11",
     stat1Val: "7+ 款 3D 桌宠",
     stat1: "水豚 · 轻松熊 · Kitty 等实时键鼠互动",
     stat2Val: "4×17 态动态光标",
@@ -136,6 +151,13 @@ const I18N = {
     heroCtaDownload: "⬇ Download Desktop App",
     heroCtaWorkshop: "🎨 Open 3D Pet Workshop (Build from Scratch)",
     heroCtaRepo: "★ GitHub Repo",
+    heroDlHint: "Supports macOS (Apple Silicon & Intel) and Windows 10/11 · Open Source GPL-3.0",
+    dlOtherPlatforms: "Other platforms / GitHub Releases",
+    dlOtherPrefix: "Other platforms:",
+    dlCopySite: "📋 Copy vibepaw.app for Desktop",
+    dlSiteCopied: "✓ Copied vibepaw.app",
+    dlBannerTitle: "🐾 Bring Your 3D Desktop Companion Home",
+    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Auto-detects macOS (Apple Silicon / Intel) & Windows 10/11",
     stat1Val: "7+ 3D Pets",
     stat1: "Live key & mouse sync + edge-peek",
     stat2Val: "4×17 Cursors",
@@ -220,6 +242,123 @@ const I18N = {
   },
 };
 
+const navVersionBadge = document.getElementById("nav-version-badge");
+const navDownloadEl = document.getElementById("nav-download");
+const heroDownloadEl = document.getElementById("hero-download");
+const bottomDownloadEl = document.getElementById("bottom-download");
+const heroDlHintEl = document.getElementById("hero-dl-hint");
+const heroDlAltsEl = document.getElementById("hero-dl-alts");
+const bottomDlAltsEl = document.getElementById("bottom-dl-alts");
+
+const smartDl = {
+  ready: false,
+  platform: null,
+  manifest: null,
+};
+
+function renderAltLinks(container, plan) {
+  if (!container) return;
+  const dict = I18N[lang];
+  const nodes = [];
+
+  if (plan.copySiteOnMobile) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "dl-alt-btn";
+    btn.textContent = dict.dlCopySite;
+    btn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard?.writeText?.(WEBSITE_URL);
+        btn.textContent = dict.dlSiteCopied;
+        setTimeout(() => { btn.textContent = I18N[lang].dlCopySite; }, 1800);
+      } catch {}
+    });
+    nodes.push(btn);
+  }
+
+  const alts = Array.isArray(plan.alternates) ? plan.alternates : [];
+  if (smartDl.manifest && alts.length > 0) {
+    if (nodes.length > 0) {
+      const sep = document.createElement("span");
+      sep.className = "dl-alt-sep";
+      sep.textContent = "·";
+      nodes.push(sep);
+    } else {
+      const prefix = document.createElement("span");
+      prefix.className = "dl-alt-prefix";
+      prefix.textContent = dict.dlOtherPrefix;
+      nodes.push(prefix);
+    }
+    alts.forEach((item, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "dl-alt-sep";
+        sep.textContent = "·";
+        nodes.push(sep);
+      }
+      const a = document.createElement("a");
+      a.href = item.href;
+      a.textContent = item.label;
+      if (item.isDirect) {
+        a.rel = "noopener";
+      } else {
+        a.target = "_blank";
+        a.rel = "noopener";
+      }
+      nodes.push(a);
+    });
+  } else {
+    if (nodes.length > 0) {
+      const sep = document.createElement("span");
+      sep.className = "dl-alt-sep";
+      sep.textContent = "·";
+      nodes.push(sep);
+    }
+    const a = document.createElement("a");
+    a.href = GITHUB_RELEASES_LATEST_URL;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = dict.dlOtherPlatforms;
+    nodes.push(a);
+  }
+
+  container.replaceChildren(...nodes);
+}
+
+function renderSmartDownload() {
+  if (!smartDl.ready) return;
+  const plan = resolveDownloadPlan(smartDl.platform, smartDl.manifest, lang);
+  if (navVersionBadge && plan.versionTag) {
+    navVersionBadge.textContent = plan.versionTag;
+  }
+  applyDownloadAnchor(navDownloadEl, plan, plan.navLabel);
+  applyDownloadAnchor(heroDownloadEl, plan, plan.heroLabel);
+  applyDownloadAnchor(bottomDownloadEl, plan, plan.heroLabel);
+  if (heroDlHintEl && plan.hintText) {
+    heroDlHintEl.textContent = plan.hintText;
+  }
+  renderAltLinks(heroDlAltsEl, plan);
+  renderAltLinks(bottomDlAltsEl, plan);
+}
+
+async function initSmartDownload() {
+  try {
+    const [platform, manifest] = await Promise.all([
+      detectPlatform(),
+      fetchDownloadManifest(),
+    ]);
+    smartDl.platform = platform;
+    smartDl.manifest = manifest;
+    smartDl.ready = true;
+    // R2 未上线时，桌面平台保持默认 HTML 状态避免闪烁；仅在清单就绪或移动端/Linux 需修正引导文案时更新 DOM
+    if (manifest || platform.os === "mobile" || platform.os === "linux") {
+      renderSmartDownload();
+    }
+  } catch {
+    // 静默降级：保持默认 GitHub Releases 链接
+  }
+}
+
 let lang = /^en/i.test(navigator.language) ? "en" : "zh";
 function applyLang() {
   const dict = I18N[lang];
@@ -232,6 +371,7 @@ function applyLang() {
   document.getElementById("lang-btn").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetButtons();
   renderPromptPreview();
+  renderSmartDownload();
 }
 
 let c3 = canvas3d;
@@ -655,7 +795,9 @@ wsAccEl.addEventListener("click", (e) => {
 
 document.getElementById("ws-reset").addEventListener("click", () => {
   applyWorkshopTheme(null, true);
-  if (location.hash.startsWith("#vibe=")) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash.startsWith("#vibe=")) {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  }
 });
 
 document.getElementById("ws-export").addEventListener("click", () => {
@@ -677,8 +819,8 @@ document.getElementById("ws-share").addEventListener("click", async () => {
   let bin = "";
   bytes.forEach((b) => { bin += String.fromCharCode(b); });
   const encoded = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  const shareUrl = `${location.origin}${location.pathname}#vibe=${encoded}`;
-  history.replaceState(null, "", `#vibe=${encoded}`);
+  const shareUrl = `${WEBSITE_URL}/#vibe=${encoded}`;
+  try { history.replaceState(null, "", `#vibe=${encoded}`); } catch {}
   try { await navigator.clipboard.writeText(shareUrl); } catch {}
   const btn = document.getElementById("ws-share");
   btn.textContent = I18N[lang].wsShareCopied;
@@ -881,6 +1023,7 @@ function loop(now) {
 
 const hashTheme = tryLoadHashTheme();
 applyLang();
+initSmartDownload();
 mountSkin(hashTheme?.skin || "capybara");
 if (hashTheme) applyWorkshopTheme(hashTheme, true);
 resize2d();

@@ -422,6 +422,11 @@ async function copyShareCaption() {
 btnShare.addEventListener("click", openShareReport);
 btnFootShare?.addEventListener("click", openShareReport);
 btnFootCopy?.addEventListener("click", copyShareCaption);
+document.querySelector(".vw-promo")?.addEventListener("click", (e) => {
+  if (!T) return;
+  e.preventDefault();
+  invoke("open_external_url", { url: "https://vibepaw.app" }).catch(() => {});
+});
 payoffEl?.addEventListener("click", () => {
   perspectiveIdx += 1;
   try { localStorage.setItem(PAYOFF_IDX_KEY, String(perspectiveIdx)); } catch {}

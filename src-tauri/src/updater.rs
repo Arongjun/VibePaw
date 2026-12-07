@@ -12,6 +12,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 const OFFICIAL_DL_HOST: &str = "dl.vibepaw.app";
 const OFFICIAL_LATEST_URL: &str = "https://dl.vibepaw.app/latest/latest.json";
 const OFFICIAL_RELEASES_PREFIX: &str = "https://dl.vibepaw.app/releases/";
+pub const OFFICIAL_WORKSHOP_URL: &str = "https://vibepaw.app/workshop";
 const GITHUB_RELEASES_DOWNLOAD_PREFIX: &str =
     "https://github.com/Arongjun/VibePaw/releases/download/";
 const RELEASE_LATEST_URL: &str =
@@ -997,7 +998,7 @@ mod tests {
         build_mirror_url, dmg_volume_name, download_candidates_with, is_allowed_external_url,
         is_official_dl_url, official_dl_to_github_url, ordered_routes_with,
         resolve_inplace_macos_bundle, UpdateRoute, FALLBACK_CHECK_TIMEOUT, OFFICIAL_CHECK_TIMEOUT,
-        OFFICIAL_LATEST_URL, RELEASE_LATEST_URL,
+        OFFICIAL_LATEST_URL, OFFICIAL_WORKSHOP_URL, RELEASE_LATEST_URL,
     };
     use std::path::Path;
 
@@ -1207,7 +1208,8 @@ mod tests {
             "https://arongjun.github.io/VibePaw/workshop.html?pet=vp1.eyJuIjoiYWJjIn0"
         ));
 
-        // vibepaw.app 正例
+        // vibepaw.app 正例（含导出常量）
+        assert!(is_allowed_external_url(OFFICIAL_WORKSHOP_URL));
         assert!(is_allowed_external_url("https://vibepaw.app"));
         assert!(is_allowed_external_url("https://vibepaw.app/"));
         assert!(is_allowed_external_url("https://vibepaw.app/index.html"));

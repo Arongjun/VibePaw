@@ -8,14 +8,28 @@
   <meta property="og:type" content="website" />
   <meta property="og:title" content="VibePaw 3D 角色创意工坊 — 捏出你的专属 VibePaw 3D 桌面陪伴搭子" />
   <meta property="og:description" content="点开链接即可在浏览器或手机 360° 试玩好友捏的 3D 角色，复制链接或导出 .vibepaw-pet.json 一键养进免费开源桌面搭子 VibePaw！" />
-  <meta property="og:url" content="https://arongjun.github.io/VibePaw/workshop.html" />
-  <meta property="og:image" content="https://arongjun.github.io/VibePaw/og-cover.png" />
+  <meta property="og:url" content="https://vibepaw.app/workshop" />
+  <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="VibePaw 3D 角色创意工坊 — 捏出你的专属 VibePaw 3D 桌面陪伴搭子" />
   <meta name="twitter:description" content="零代码可视化搭建原创 VibePaw 3D 桌面陪伴搭子，支持桌面端与手机端实时捏宠，一键导入 VibePaw！" />
-  <meta name="twitter:image" content="https://arongjun.github.io/VibePaw/og-cover.png" />
+  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png" />
+  <link rel="canonical" href="https://vibepaw.app/workshop" />
   <link rel="icon" href="logo.png" type="image/png" />
   <link rel="stylesheet" href="workshop.css" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "VibePaw 3D Character Creative Workshop",
+      "url": "https://vibepaw.app/workshop",
+      "image": "https://vibepaw.app/og-cover.png",
+      "description": "Zero-code 3D character creator for VibePaw desktop companions. Mix 16 blind-box presets, headwear, eyewear, outfits and 3D blocks on desktop or mobile and import in 1 click.",
+      "applicationCategory": "DesignApplication",
+      "operatingSystem": "Any (Web), macOS, Windows",
+      "isAccessibleForFree": true
+    }
+  </script>
 </head>
 <body>
   <div class="bg-ambient" aria-hidden="true">
@@ -42,7 +56,7 @@
         <a class="ghost-btn hide-sm" href="index.html" data-i18n="navPlayground">在线试玩广场</a>
         <a class="ghost-btn hide-md" href="https://linux.do" target="_blank" rel="noopener">LINUX DO</a>
         <a class="ghost-btn hide-sm" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub ⭐</a>
-        <a class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
+        <a id="ws-nav-download" class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
       </nav>
     </div>
   </header>
@@ -56,7 +70,7 @@
     </div>
     <div class="sb-cta">
       <button id="sb-copy-code" class="mini-btn accent" type="button" data-i18n="sbCopyImport">🔗 复制桌面导入链接</button>
-      <a class="mini-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="sbGetApp">⬇ 获取 VibePaw</a>
+      <a id="sb-get-app" class="mini-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="sbGetApp">⬇ 获取 VibePaw</a>
     </div>
   </section>
 
@@ -505,7 +519,10 @@
       </div>
       <div class="im-row">
         <button id="gm-copy-url" class="primary-btn" type="button" data-i18n="gmCopyNow">🔗 立刻复制当前角色导入链接</button>
-        <a class="mini-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="gmDownload">⬇ 下载桌面端 (Mac/Win)</a>
+        <a id="gm-download" class="mini-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="gmDownload">⬇ 下载桌面端 (Mac/Win)</a>
+      </div>
+      <div class="gm-dl-alts" id="gm-dl-alts">
+        <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="gmOtherPlatforms">其他平台 / GitHub Releases</a>
       </div>
     </div>
   </div>

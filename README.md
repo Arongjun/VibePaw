@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/logo.png" width="84" height="84" alt="VibePaw Logo" />
 </a>
 
@@ -17,17 +17,17 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 在线试玩广场**](https://arongjun.github.io/VibePaw/) · [**🎨 3D 角色创意工坊**](https://arongjun.github.io/VibePaw/workshop.html) · [**⬇️ 下载 v1.6.3**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+[**🌐 在线试玩广场**](https://vibepaw.app) · [**🎨 3D 角色创意工坊**](https://vibepaw.app/workshop) · [**⬇️ 下载 v1.6.3**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/vibepaw-hero.svg" width="100%" alt="VibePaw 动态展示横幅 — 陪你工作与写代码的 3D 桌面陪伴搭子：3D 键鼠桌宠、17 态动态鼠标光标、零基础 3D 捏宠工坊与暖心办公/AI 激励" />
 </a>
 
 <br/>
 
-<a href="https://arongjun.github.io/VibePaw/">
+<a href="https://vibepaw.app">
   <img src="assets/hero-desktop.png" width="100%" alt="VibePaw 实机桌面全景 — 3D 桌面陪伴搭子、17 态动态鼠标光标、Sonoma 明暗双卡片与暖心 AI 进度胶囊" />
 </a>
 
@@ -113,16 +113,16 @@
 ## 🎨 零基础 3D 捏宠创意工坊（桌面 & 手机畅玩 · 1 秒导入桌宠）
 
 <div align="center">
-  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+  <a href="https://vibepaw.app/workshop">
     <img src="assets/workshop-showcase.svg" width="100%" alt="VibePaw 零基础 3D 角色创意工坊 3 步创作与一键导入动态流程展示图" />
   </a>
   <br/>
-  <a href="https://arongjun.github.io/VibePaw/workshop.html">
+  <a href="https://vibepaw.app/workshop">
     <img src="assets/showcase-workshop.png" width="100%" alt="VibePaw 浏览器零代码 3D 角色创意工坊" />
   </a>
 </div>
 
-- **零 3D / AI 基础也能捏出盲盒手办级桌面搭子**：打开 **[VibePaw 3D 创意工坊](https://arongjun.github.io/VibePaw/workshop.html)**，提供 **16 套官方盲盒模板 + 10 套一键审美配色 + 4 种手办表面质感**，自由混搭 **6 种体型 · 14 种耳朵头角 · 11 种眼眸 · 10 种嘴型 · 8 种毛色花纹 · 17 款头饰帽子 · 8 款眼镜面饰 · 9 款围巾穿搭 · 12 种尾翼背饰**，外加 **6 款一键快捷装饰贴片** 与最多 **24 块自由 3D 积木**（含爱心/圆柱/星芒），无线鼠标同步自动配色。
+- **零 3D / AI 基础也能捏出盲盒手办级桌面搭子**：打开 **[VibePaw 3D 创意工坊](https://vibepaw.app/workshop)**，提供 **16 套官方盲盒模板 + 10 套一键审美配色 + 4 种手办表面质感**，自由混搭 **6 种体型 · 14 种耳朵头角 · 11 种眼眸 · 10 种嘴型 · 8 种毛色花纹 · 17 款头饰帽子 · 8 款眼镜面饰 · 9 款围巾穿搭 · 12 种尾翼背饰**，外加 **6 款一键快捷装饰贴片** 与最多 **24 块自由 3D 积木**（含爱心/圆柱/星芒），无线鼠标同步自动配色。
 - **网页端 & 移动端深度优化**：支持在画布上**直接拖拽 360° 旋转预览**、撤销/重做与自动存草稿；手机端配备**顶部吸顶实时 3D 舞台**与底部快捷分享栏，躺着刷手机也能边点边看实时变身。
 - **零门槛一键导入 VibePaw 桌面搭子**：
   - **短链秒导入**：在工坊点 **「🔗 复制桌宠导入链接」** → 打开 VibePaw 控制中心点击 **「📥 导入自创宠」→「📋 读剪贴板」** 或直接粘贴即可 1 秒变身；
@@ -224,7 +224,7 @@ flowchart LR
 | **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.3_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
 | **macOS Intel (x64)** | [VibePaw_1.6.3_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
 | **Windows 10 / 11 (x64)** | [VibePaw_1.6.3_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
-| **浏览器免安装试玩** | [arongjun.github.io/VibePaw](https://arongjun.github.io/VibePaw/) | 无需下载即可体验全部 7 款 3D 键鼠宠、创意工坊与 AI 提示词 |
+| **官网与免安装试玩** | [vibepaw.app](https://vibepaw.app) | 智能识别平台一键下载，或无需安装直接体验全部 7 款 3D 键鼠宠与创意工坊 |
 
 <details>
 <summary>🛠️ <b>从源码构建与本地开发命令</b></summary>

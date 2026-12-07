@@ -47,6 +47,8 @@ test("pure hand-typing mode bridges keystrokes to estimated words before equival
 
   const caption = buildShareCaption({ stats: { keys: 3200, peakKpm: 145, pets: 3 } });
   assert.match(caption, /3,200 键（约 1,280 字/);
+  assert.ok(caption.includes("https://vibepaw.app"));
+  assert.ok(!caption.includes("arongjun.github.io"));
 });
 
 test("AI + hand mode exposes hand words, AI output words, word-to-word leverage, and grounded cards", () => {

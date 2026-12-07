@@ -5,7 +5,7 @@
   "license": "GPL-3.0",
   "type": "module",
   "description": "VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet, 17-State Animated Cursor Studio & Pure-Local AI Coding Companion (macOS / Windows)",
-  "homepage": "https://arongjun.github.io/VibePaw/",
+  "homepage": "https://vibepaw.app",
   "repository": {
     "type": "git",
     "url": "https://github.com/Arongjun/VibePaw.git"
@@ -31,7 +31,7 @@
     "build": "tauri build",
     "package": "node scripts/package.mjs",
     "demo:sync": "node scripts/sync-demo.mjs",
-    "check": "node scripts/check.mjs && node --test tests/plush-arm-pose.test.mjs tests/skin-picker.test.mjs tests/pet-blueprint.test.mjs tests/vibe-card.test.mjs",
+    "check": "node scripts/check.mjs && node --test tests/plush-arm-pose.test.mjs tests/skin-picker.test.mjs tests/pet-blueprint.test.mjs tests/vibe-card.test.mjs tests/encourage-engine.test.mjs tests/download-helper.test.mjs",
     "test": "npm run check && cargo test --manifest-path src-tauri/Cargo.toml",
     "hook:claude": "node scripts/install-claude-hook.mjs",
     "release": "npm run demo:sync && npm run build && npm run package",

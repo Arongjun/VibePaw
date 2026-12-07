@@ -4,8 +4,8 @@
 
 - Repository: https://github.com/Arongjun/VibePaw
 - Latest Releases: https://github.com/Arongjun/VibePaw/releases/latest
-- Online Playground: https://arongjun.github.io/VibePaw/
-- 3D Character Workshop: https://arongjun.github.io/VibePaw/workshop.html
+- Online Playground: https://vibepaw.app
+- 3D Character Workshop: https://vibepaw.app/workshop
 - Security Whitepaper: https://github.com/Arongjun/VibePaw/blob/main/SECURITY.md
 
 ## Highlights

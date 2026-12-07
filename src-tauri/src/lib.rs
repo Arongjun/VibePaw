@@ -1380,7 +1380,7 @@ pub fn run() {
                         return;
                     }
                     if id == "action:workshop-open" {
-                        let _ = updater::open_external_url("https://arongjun.github.io/VibePaw/workshop.html".to_string());
+                        let _ = updater::open_external_url(updater::OFFICIAL_WORKSHOP_URL.to_string());
                         return;
                     }
                     if id == "action:update" {

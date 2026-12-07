@@ -10,7 +10,8 @@
 
 import { ACCESSORY_TYPES } from "./theme-kit.js";
 
-export const WORKSHOP_PUBLIC_URL = "https://arongjun.github.io/VibePaw/workshop.html";
+export const WEBSITE_PUBLIC_URL = "https://vibepaw.app";
+export const WORKSHOP_PUBLIC_URL = "https://vibepaw.app/workshop";
 export const REPO_PUBLIC_URL = "https://github.com/Arongjun/VibePaw";
 export const RELEASES_PUBLIC_URL = "https://github.com/Arongjun/VibePaw/releases";
 
@@ -801,14 +802,14 @@ export function buildViralShareCopy(raw, lang = "zh") {
       `🐾 I crafted "${bp.name}" in the VibePaw 3D Pet Workshop!`,
       `✨ Play in browser right now or paste this message into VibePaw Desktop to summon it on your screen:`,
       `🔗 ${url}`,
-      `💻 Free & Open-Source (macOS / Windows): ${REPO_PUBLIC_URL}`,
+      `💻 Free & Open-Source (macOS / Windows): ${WEBSITE_PUBLIC_URL}`,
     ].join("\n");
   }
   return [
     `🐾 我在 VibePaw 3D 创意工坊捏了一只「${bp.name}」！`,
     `✨ 点链接立刻在浏览器/手机互动试玩；整段复制粘贴到开源桌面宠「VibePaw」里就能直接养在桌面（支持 macOS / Windows）：`,
     `🔗 ${url}`,
-    `⭐ 开源项目免费下载：${REPO_PUBLIC_URL}`,
+    `⭐ 官网免费下载（macOS / Windows）：${WEBSITE_PUBLIC_URL}`,
   ].join("\n");
 }
 

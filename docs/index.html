@@ -8,14 +8,32 @@
   <meta property="og:type" content="website" />
   <meta property="og:title" content="VibePaw — 陪你工作与写代码的 3D 桌面陪伴搭子" />
   <meta property="og:description" content="macOS / Windows 开源桌面搭子 · 7+ 款 3D 键鼠桌宠 · 4×17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励与隐私捂眼盾" />
-  <meta property="og:url" content="https://arongjun.github.io/VibePaw/" />
-  <meta property="og:image" content="https://arongjun.github.io/VibePaw/og-cover.png" />
+  <meta property="og:url" content="https://vibepaw.app/" />
+  <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="VibePaw — 陪你工作与写代码的 3D 桌面陪伴搭子" />
   <meta name="twitter:description" content="3D 键鼠桌宠 · 17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励" />
-  <meta name="twitter:image" content="https://arongjun.github.io/VibePaw/og-cover.png" />
+  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png" />
+  <link rel="canonical" href="https://vibepaw.app/" />
   <link rel="icon" href="logo.png" type="image/png" />
   <link rel="stylesheet" href="demo.css" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "VibePaw",
+      "url": "https://vibepaw.app/",
+      "image": "https://vibepaw.app/og-cover.png",
+      "description": "Your Cozy 3D Desktop Companion for Work & Coding — open-source (GPL-3.0) 3D keyboard & mouse pets, 17-state animated cursor studio, zero-code 3D workshop and gentle work/AI nudges for macOS & Windows.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": "macOS, Windows",
+      "isAccessibleForFree": true,
+      "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+      "softwareVersion": "1.6.3",
+      "downloadUrl": "https://github.com/Arongjun/VibePaw/releases/latest",
+      "codeRepository": "https://github.com/Arongjun/VibePaw"
+    }
+  </script>
 </head>
 <body>
   <div class="bg-ambient" aria-hidden="true">
@@ -30,13 +48,13 @@
       <a class="brand" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
         <img src="logo.png" width="30" height="30" alt="VibePaw Logo" />
         <span>VibePaw</span>
-        <span class="badge">v1.6.3</span>
+        <span id="nav-version-badge" class="badge">v1.6.3</span>
       </a>
       <nav class="nav-actions">
         <a class="workshop-pill-btn" href="workshop.html" data-i18n="navWorkshop">🎨 3D 角色创意工坊</a>
         <button id="lang-btn" class="ghost-btn" type="button">EN</button>
         <a class="ghost-btn" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener" data-i18n="navGithub">GitHub ⭐</a>
-        <a class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
+        <a id="nav-download" class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
       </nav>
     </div>
   </header>
@@ -52,9 +70,16 @@
         3D 键鼠桌宠 · 17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励 —— 敲键追鼠实时互动，输密码自动捂眼，附带纯本地 AI 额度卡片
       </p>
       <div class="hero-cta">
-        <a class="primary-btn lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ 免费下载桌面版</a>
+        <a id="hero-download" class="primary-btn lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ 免费下载桌面版</a>
         <a class="workshop-cta lg" href="workshop.html" data-i18n="heroCtaWorkshop">🎨 进入 3D 角色创意工坊（从零捏新宠）</a>
         <a class="ghost-btn lg" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener" data-i18n="heroCtaRepo">★ GitHub 源码</a>
+      </div>
+
+      <div class="hero-dl-meta" id="hero-dl-meta">
+        <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">支持 macOS (Apple Silicon / Intel) 与 Windows 10/11 · 开源免费 GPL-3.0</span>
+        <div class="dl-alt-links" id="hero-dl-alts">
+          <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
+        </div>
       </div>
 
       <div class="hero-stats" role="list">
@@ -277,6 +302,18 @@
     }
   }
 }</code></pre>
+    </section>
+    <section class="download-banner" aria-label="Download VibePaw">
+      <div class="dl-banner-copy">
+        <strong data-i18n="dlBannerTitle">🐾 立刻把 3D 桌面陪伴搭子请回你的电脑</strong>
+        <p data-i18n="dlBannerDesc">免费开源（GPL-3.0）· 原生轻量不卡顿 · 自动识别 macOS (Apple Silicon / Intel) 与 Windows 10/11</p>
+      </div>
+      <div class="dl-banner-actions">
+        <a id="bottom-download" class="primary-btn lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ 免费下载桌面版</a>
+        <div class="dl-alt-links" id="bottom-dl-alts">
+          <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
+        </div>
+      </div>
     </section>
   </main>
 

@@ -904,6 +904,29 @@ body {
   }
 }
 
+.gm-dl-alts {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.gm-dl-alts a {
+  color: #7dd3fc;
+  text-decoration: none;
+}
+.gm-dl-alts a:hover {
+  color: #bae6fd;
+  text-decoration: underline;
+}
+.gm-dl-alts .dl-alt-sep {
+  opacity: 0.45;
+  user-select: none;
+}
+
 @media (max-width: 560px) {
   .ws-badge { display: none; }
   .brand { font-size: 15px; }
