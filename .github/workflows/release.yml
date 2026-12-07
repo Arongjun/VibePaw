@@ -90,3 +90,215 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  sync-r2:
+    name: Sync release assets to Cloudflare R2
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check Cloudflare R2 configuration
+        id: check-r2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ] || [ -z "$R2_BUCKET" ]; then
+            echo "Cloudflare R2 secrets not fully configured; skipping R2 mirror sync."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Cloudflare R2 secrets detected; proceeding with R2 mirror sync."
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download GitHub Release assets
+        if: steps.check-r2.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release-assets /tmp/r2-generated
+          gh release download "$RELEASE_TAG" \
+            --repo "${{ github.repository }}" \
+            --dir /tmp/release-assets \
+            --clobber \
+            --pattern '*.dmg' \
+            --pattern '*-setup.exe' \
+            --pattern '*.app.tar.gz' \
+            --pattern '*.nsis.zip' \
+            --pattern '*.sig' \
+            --pattern 'latest.json'
+          ls -la /tmp/release-assets
+
+      - name: Rewrite latest.json and generate website download index
+        if: steps.check-r2.outputs.enabled == 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          DL_BASE_URL: https://dl.vibepaw.app
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import unquote, urlparse
+
+          tag = os.environ["RELEASE_TAG"]
+          base_url = os.environ["DL_BASE_URL"].rstrip("/")
+          asset_dir = Path("/tmp/release-assets")
+          out_dir = Path("/tmp/r2-generated")
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          files = sorted(p.name for p in asset_dir.iterdir() if p.is_file())
+          version = tag.lstrip("v")
+          pub_date = None
+
+          latest_src = asset_dir / "latest.json"
+          if latest_src.is_file():
+              manifest = json.loads(latest_src.read_text(encoding="utf-8"))
+              version = manifest.get("version") or version
+              pub_date = manifest.get("pub_date")
+              platforms = manifest.get("platforms")
+              if isinstance(platforms, dict):
+                  for target, entry in platforms.items():
+                      if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"]:
+                          basename = urlparse(entry["url"]).path.rsplit("/", 1)[-1]
+                          if not basename:
+                              raise SystemExit(f"Cannot extract basename from URL for {target}: {entry['url']}")
+                          local_name = unquote(basename)
+                          if not (asset_dir / local_name).is_file():
+                              print(f"Warning: manifest asset {local_name} not found in downloaded assets")
+                          entry["url"] = f"{base_url}/releases/{tag}/{basename}"
+                          print(f"Rewrote {target} -> {entry['url']}")
+              (out_dir / "latest.json").write_text(
+                  json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                  encoding="utf-8",
+              )
+          else:
+              print("Warning: latest.json not found in release assets; skipping updater manifest rewrite.")
+
+          def first_match(pattern: str):
+              for name in files:
+                  if fnmatch.fnmatch(name, pattern):
+                      return name
+              return None
+
+          mac_arm64 = first_match("*_aarch64.dmg")
+          mac_intel = first_match("*_x64.dmg")
+          win_x64 = first_match("*-setup.exe")
+
+          downloads = {}
+          aliases = {}
+          if mac_arm64:
+              downloads["mac_arm64"] = f"{base_url}/releases/{tag}/{mac_arm64}"
+              aliases["mac_arm64"] = f"{base_url}/latest/VibePaw-macOS-arm64.dmg"
+          if mac_intel:
+              downloads["mac_intel"] = f"{base_url}/releases/{tag}/{mac_intel}"
+              aliases["mac_intel"] = f"{base_url}/latest/VibePaw-macOS-intel.dmg"
+          if win_x64:
+              downloads["windows_x64"] = f"{base_url}/releases/{tag}/{win_x64}"
+              aliases["windows_x64"] = f"{base_url}/latest/VibePaw-Windows-x64-setup.exe"
+
+          index_payload = {
+              "version": version,
+              "tag": tag,
+              "pub_date": pub_date,
+              "base_url": base_url,
+              "downloads": downloads,
+              "aliases": aliases,
+              "updater_manifest": f"{base_url}/latest/latest.json",
+          }
+          (out_dir / "downloads.json").write_text(
+              json.dumps(index_payload, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          print("Generated downloads.json:", json.dumps(index_payload, ensure_ascii=False))
+          PY
+
+      - name: Upload assets and manifests to Cloudflare R2
+        if: steps.check-r2.outputs.enabled == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+
+          # 1. 先上传不可变版本产物到 releases/${TAG}/（长缓存 1 年），确保指针更新前文件已就绪
+          for filepath in /tmp/release-assets/*; do
+            fname="$(basename "$filepath")"
+            if [ "$fname" = "latest.json" ]; then
+              continue
+            fi
+            content_type="application/octet-stream"
+            if [[ "$fname" == *.sig ]]; then
+              content_type="text/plain; charset=utf-8"
+            fi
+            echo "Uploading releases/${RELEASE_TAG}/${fname} ..."
+            aws s3 cp "$filepath" "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/${fname}" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "$content_type" \
+              --cache-control "public, max-age=31536000, immutable" \
+              --only-show-errors
+          done
+
+          # 2. 上传固定下载别名到 latest/（短缓存 60s，便于官网直连）
+          for filepath in /tmp/release-assets/*_aarch64.dmg; do
+            aws s3 cp "$filepath" "s3://${R2_BUCKET}/latest/VibePaw-macOS-arm64.dmg" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/octet-stream" \
+              --cache-control "public, max-age=60" \
+              --only-show-errors
+            break
+          done
+          for filepath in /tmp/release-assets/*_x64.dmg; do
+            aws s3 cp "$filepath" "s3://${R2_BUCKET}/latest/VibePaw-macOS-intel.dmg" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/octet-stream" \
+              --cache-control "public, max-age=60" \
+              --only-show-errors
+            break
+          done
+          for filepath in /tmp/release-assets/*-setup.exe; do
+            aws s3 cp "$filepath" "s3://${R2_BUCKET}/latest/VibePaw-Windows-x64-setup.exe" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/octet-stream" \
+              --cache-control "public, max-age=60" \
+              --only-show-errors
+            break
+          done
+
+          # 3. 最后原子切换 latest.json（客户端更新清单）与 downloads.json（官网版本索引）
+          if [ -f /tmp/r2-generated/latest.json ]; then
+            aws s3 cp /tmp/r2-generated/latest.json "s3://${R2_BUCKET}/releases/${RELEASE_TAG}/latest.json" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=300" \
+              --only-show-errors
+            aws s3 cp /tmp/r2-generated/latest.json "s3://${R2_BUCKET}/latest/latest.json" \
+              --endpoint-url "$ENDPOINT" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60" \
+              --only-show-errors
+          fi
+
+          aws s3 cp /tmp/r2-generated/downloads.json "s3://${R2_BUCKET}/latest/downloads.json" \
+            --endpoint-url "$ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=60" \
+            --only-show-errors
+
+          echo "Cloudflare R2 sync completed for ${RELEASE_TAG}."
