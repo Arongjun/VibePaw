@@ -72,18 +72,14 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 水豚噜噜慵懒剧场升级、全角色遮眼姿势与手部描边精修、Windows/macOS 隐私护盾与 OBS 投屏安全全面加固（macOS & Windows 双平台同步发布）
+            VibePaw ${{ github.ref_name }} — 修复 Windows 11 动态鼠标指针应用/恢复报错 `0x80070006`（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **🍊 水豚噜噜动作与慵懒待机剧场焕新**：
-              - 重做打字前倾姿态、关节腰部/膝部运动学与手部层次对比度；新增慵懒待机小剧场、睡眠 Zzz / 呼噜气泡与丝滑 60fps 过渡节奏
-            - **🙈 全内置角色与工坊自定义宠遮眼动作 & 描边精修**：
-              - 全面修复**迪莫、乌萨奇、Hello Kitty、轻松熊、帽兜娃娃、水豚噜噜、小黑及工坊自定义宠**在捂眼、放手与贴边握墙时的穿模与轮廓融合问题
-              - 乌萨奇 / Hello Kitty / 轻松熊与工坊自定义宠采用共享模板外轮廓，消除肘部/手腕内部接缝线，并为浅色/深色低对比度工坊配色自适应推导柔和清晰的手部描边
-            - **🛡️ 隐私护盾、OBS 投屏与 Windows 输入管线深度加固**：
-              - 强化 OBS 浏览器源专属凭证与重连状态同步；双端引入物理按键公开按下与松开配对机制，杜绝受保护期间按住、离开后松开泄露键名
-              - 重构 Windows UI Automation 焦点隐私策略并拆分独立鼠标工作线程：完整守护 WinForms / Edge / Electron 冷启动密码框的同时，消除日常浏览网页正文、使用 VS Code/终端/IDE/游戏时的误触发捂眼与拖拽阻塞，并修复切护盾/关弹窗偶发卡键
-              - Windows 外部链接改用原生 `ShellExecuteW` 打开，强化 AI 额度存储损坏恢复与路径环境变量兼容
+            - **🖱️ 修复 Windows 11 动态鼠标指针应用/恢复报「句柄无效 (0x80070006)」**：
+              - 修正 `SystemParametersInfoW(SPI_SETCURSORS)` 传入 `SPIF_UPDATEINIFILE` 在 Windows 11 下触发 `ERROR_INVALID_HANDLE (0x80070006)` 的问题，改为仅传 `SPIF_SENDCHANGE` 并增加兜底重试，17 态动态指针「一键应用」「实时调大小」与「一键恢复默认」均恢复正常
+              - 注册表 17 个指针槽位改为写入 Windows 原生 `REG_EXPAND_SZ` 类型（完美兼容 `%SystemRoot%\cursors\...` 还原），并在确认刷新成功后再清理备份文件，补充 Windows 回归单元测试
+            - **✨ 完整包含 v1.6.1 全部升级**：
+              - 水豚噜噜慵懒剧场与关节打字动作升级、全内置角色与创意工坊遮眼姿势及手部描边精修、Windows/macOS 隐私护盾与 OBS 投屏安全全面加固
 
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
             > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。

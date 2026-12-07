@@ -2,6 +2,14 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.2] - 2026-12-07
+
+### Fixed
+- **Windows 11 Cursor Apply & Restore `0x80070006` (`ERROR_INVALID_HANDLE`) Error** (`src-tauri/src/cursor_theme.rs`):
+  - Fixed `SystemParametersInfoW(SPI_SETCURSORS, ...)` failing with `句柄无效。 (0x80070006)` on Windows 11 by omitting `SPIF_UPDATEINIFILE` (using `SPIF_SENDCHANGE` with a `0`-flag fallback), because `SPI_SETCURSORS` reloads cursors from the registry rather than persisting a parameter back to the user profile.
+  - Switched Windows cursor slot writes under `HKCU\Control Panel\Cursors` to `REG_EXPAND_SZ` to match Windows' native schema (ensuring clean `%SystemRoot%\cursors\...` expansion on restore) and deferred deleting backup files until after the cursor reload succeeds.
+  - Added a Windows regression unit test asserting `SPI_SETCURSORS_BROADCAST_FLAGS` never includes `SPIF_UPDATEINIFILE`.
+
 ## [1.6.1] - 2026-12-07
 
 ### Added & Improved
