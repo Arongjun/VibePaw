@@ -43,9 +43,9 @@ const KEY_TOP = 0.11;
 const PET_SCALE = 0.96;
 const PET_Z = -0.22;
 
-const HEAD_RX = 0.760;
-const HEAD_RY = 0.590;
-const HEAD_RZ = 0.790;
+const HEAD_RX = 0.735;
+const HEAD_RY = 0.580;
+const HEAD_RZ = 0.680;
 
 const BASE_HEAD_PITCH = -0.04;
 const ARM_LEN = 0.54;
@@ -286,45 +286,44 @@ function createCapyHeadMaterial() {
 
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
 
-        // 1. 实测宽厚饱满大面包吻柔雾橘红腮红（温和包裹整个大吻部及双颊，边缘丝滑融入暖奶油黄）
-        vec3 snoutBase = vec3(0.992, 0.548, 0.048);
-        vec3 snoutMid = vec3(0.996, 0.708, 0.175);
-        vec3 snoutShade = vec3(0.922, 0.425, 0.022);
-        vec3 snoutHi = vec3(1.000, 0.760, 0.245);
-        vec3 snoutRim = vec3(0.892, 0.460, 0.045);
+        // 1. 保留原版 92% 脸宽空气感橘红大鼻头（柔雾渐变丝滑融入暖奶油蜂蜜黄）
+        vec3 snoutBase = vec3(0.992, 0.585, 0.050);
+        vec3 snoutMid = vec3(0.996, 0.718, 0.170);
+        vec3 snoutShade = vec3(0.928, 0.448, 0.024);
+        vec3 snoutHi = vec3(1.000, 0.768, 0.245);
+        vec3 snoutRim = vec3(0.896, 0.472, 0.048);
         vec3 snoutLit = shadeVinyl(snoutBase, snoutShade, snoutHi, snoutRim, ndl, ndv, 0.16);
-        vec3 snoutMidLit = shadeVinyl(snoutMid, mix(${FUR_SHADE}, snoutShade, 0.54), snoutHi, snoutRim, ndl, ndv, 0.16);
+        vec3 snoutMidLit = shadeVinyl(snoutMid, mix(${FUR_SHADE}, snoutShade, 0.55), snoutHi, snoutRim, ndl, ndv, 0.16);
 
-        float frontFade = smoothstep(-0.26, 0.20, vLocalPos.z);
-        float browFade = 1.0 - smoothstep(0.15, 0.27, vLocalPos.y);
-        float snoutRx = mix(0.72, 0.88, smoothstep(0.24, -0.28, vLocalPos.y));
-        float snoutRy = vLocalPos.y < -0.11 ? 0.460 : 0.365;
-        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.110)) / vec2(snoutRx, snoutRy);
+        float frontFade = smoothstep(-0.28, 0.16, vLocalPos.z);
+        float browFade = 1.0 - smoothstep(0.18, 0.34, vLocalPos.y);
+        float snoutRx = mix(0.64, 0.80, smoothstep(0.24, -0.32, vLocalPos.y));
+        float snoutRy = vLocalPos.y < -0.105 ? 0.485 : 0.395;
+        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.105)) / vec2(snoutRx, snoutRy);
         float dSnout = length(sp);
-        float haloMask = (1.0 - smoothstep(0.60, 1.08, dSnout)) * frontFade * browFade;
-        float coreMask = (1.0 - smoothstep(0.38, 0.94, dSnout)) * frontFade * browFade;
-        vec3 col = mix(furCol, snoutMidLit, haloMask * 0.93);
+        float haloMask = (1.0 - smoothstep(0.62, 1.08, dSnout)) * frontFade * browFade;
+        float coreMask = (1.0 - smoothstep(0.39, 0.94, dSnout)) * frontFade * browFade;
+        vec3 col = mix(furCol, snoutMidLit, haloMask * 0.92);
         col = mix(col, snoutLit, coreMask * 0.96);
 
         // 2. 头顶小橘子柔和接触阴影（零眼袋脏圈）
-        float tanDist = length(vLocalPos.xz) / 0.24;
-        float tanAO = smoothstep(0.46, 0.61, vLocalPos.y) * (1.0 - smoothstep(0.55, 1.25, tanDist));
+        float tanDist = length(vLocalPos.xz) / 0.22;
+        float tanAO = smoothstep(0.42, 0.56, vLocalPos.y) * (1.0 - smoothstep(0.55, 1.25, tanDist));
         col = mix(col, vec3(0.92, 0.72, 0.18), tanAO * 0.24);
 
-        // 3. 四款原版实测嘴型：柔萌浅棕短弧微笑 / U型兜底大笑 / 斜嘴角露白牙 / 波浪豆子惊讶嘴
-        float mouthFront = smoothstep(0.42, 0.62, vLocalPos.z);
+        // 3. 四款原版实测嘴型：柔萌浅棕微笑 / U型兜底大笑 / 斜嘴角露白牙 / 波浪豆子惊讶嘴
+        float mouthFront = smoothstep(0.34, 0.52, vLocalPos.z);
         if (mouthFront > 0.001 && vLocalPos.y < 0.14) {
           vec3 mouthInk = vec3(0.22, 0.09, 0.02);
-          vec3 smileInk = vec3(0.58, 0.25, 0.04);
+          vec3 smileInk = vec3(0.46, 0.19, 0.03);
           float openAmt = max(uLaugh, max(uCheeky, uShock));
           float smileFade = 1.0 - smoothstep(0.02, 0.24, openAmt);
           if (smileFade > 0.001) {
-            // 位于饱满大吻部偏中下位置的柔萌温润短弧微笑（浅柔温暖，贴合参考图二/图三）
             float mx = vLocalPos.x / 0.172;
-            float curveY = -0.174 - 0.032 * (1.0 - clamp(mx * mx, 0.0, 1.0));
-            float thick = mix(0.0054, 0.0018, smoothstep(0.28, 1.0, abs(mx)));
+            float curveY = -0.195 - 0.044 * (1.0 - clamp(mx * mx, 0.0, 1.0));
+            float thick = mix(0.0046, 0.0015, smoothstep(0.32, 1.0, abs(mx)));
             float dSmile = min(thick - abs(vLocalPos.y - curveY), (1.0 - abs(mx)) * 0.06);
-            col = mix(col, smileInk, aa(dSmile) * mouthFront * smileFade * 0.76);
+            col = mix(col, smileInk, aa(dSmile) * mouthFront * smileFade * 0.84);
           }
           if (uShock > 0.22 && uLaugh < 0.35 && uCheeky < 0.35) {
             // Ref 4 实测波浪皱眉豆子惊讶嘴 + 右上微露齿
@@ -445,35 +444,33 @@ function createCapyEyeMaterial(side) {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         vec2 ep = vLocal.xy;
 
-        // 严格对齐图二/图三温润萌眼：饱满雾蓝虹膜与大黑瞳靠内下轻落、仅外上留亮白新月，杜绝 360° 惊恐白环与斗鸡眼
+        // 保留原版噜噜经典灵动大眼基因并消除瞳孔下方多余眼白（外上清亮新月 + 温润雾蓝虹膜 + 饱满黑瞳 + 防斗鸡眼阻尼）
         float sk = clamp(uShock, 0.0, 1.0);
-        float inwardDamp = (uLook.x * uSide < 0.0) ? 0.35 : 1.0;
-        vec2 lookShift = vec2(clamp(uLook.x * inwardDamp, -0.16, 0.16), clamp(uLook.y, -0.06, 0.14));
-        vec2 baseIc = mix(vec2(-uSide * 0.24, -0.05), vec2(-uSide * 0.10, 0.04), sk);
-        vec2 ic = clamp(baseIc + lookShift, vec2(-0.32, -0.10), vec2(0.32, 0.14));
-        vec2 ip = vec2((ep.x - ic.x) * 1.02, (ep.y - ic.y) * 0.96);
+        float inwardDamp = (uLook.x * uSide < 0.0) ? 0.38 : 1.0;
+        vec2 lookShift = vec2(clamp(uLook.x * inwardDamp, -0.18, 0.18), clamp(uLook.y, -0.08, 0.14));
+        vec2 baseIc = mix(vec2(-uSide * 0.27, -0.11), vec2(-uSide * 0.12, 0.02), sk);
+        vec2 ic = clamp(baseIc + lookShift, vec2(-0.34, -0.18), vec2(0.34, 0.12));
+        vec2 ip = vec2((ep.x - ic.x) * 1.10, (ep.y - ic.y) * 0.94);
         float rIris = length(ip);
-        vec2 pp = ip - vec2(-uSide * 0.065, -0.025);
-        float rPupil = length(pp);
 
-        // 清亮纯白眼白新月底色
-        vec3 eyeCol = mix(vec3(0.996, 0.998, 1.000), vec3(0.935, 0.955, 0.985), smoothstep(0.62, 0.98, ep.y));
+        // 纯净亮白眼球底色（仅极顶部轻柔过渡）
+        vec3 eyeCol = mix(vec3(1.000, 1.000, 1.000), vec3(0.925, 0.950, 0.985), smoothstep(0.60, 0.98, ep.y));
 
-        float irisR = mix(0.88, 0.72, sk);
-        float pupilR = mix(0.66, 0.50, sk);
+        float irisR = mix(0.84, 0.68, sk);
+        float pupilR = mix(0.63, 0.48, sk);
 
         float irisMask = aa(irisR - rIris);
-        vec3 irisCol = mix(vec3(0.28, 0.40, 0.60), vec3(0.42, 0.56, 0.76), smoothstep(pupilR * 0.85, irisR, rIris));
-        irisCol = mix(irisCol, vec3(0.40, 0.54, 0.74), sk * 0.40);
+        vec3 irisCol = mix(vec3(0.24, 0.39, 0.64), vec3(0.40, 0.56, 0.80), smoothstep(pupilR, irisR, rIris));
+        irisCol = mix(irisCol, vec3(0.38, 0.50, 0.76), sk * 0.45);
         eyeCol = mix(eyeCol, irisCol, irisMask);
 
-        float pupilMask = aa(pupilR - rPupil);
-        eyeCol = mix(eyeCol, vec3(0.04, 0.05, 0.08), pupilMask);
+        float pupilMask = aa(pupilR - rIris);
+        eyeCol = mix(eyeCol, vec3(0.035, 0.045, 0.075), pupilMask);
 
-        // 清晰亮白右上圆高光 + 极柔左下微反光，温润治愈不呆滞
-        float g1 = smoothstep(-0.035, 0.045, 0.175 - length(pp - vec2(0.22, 0.24)));
-        eyeCol = mix(eyeCol, vec3(1.0), g1 * 0.98);
-        float g2 = smoothstep(-0.035, 0.045, 0.055 - length(pp - vec2(-0.20, -0.18))) * 0.24;
+        // 双眼瞳孔统一右上主高光 + 柔和小反光，保持原版水灵清透眼神
+        float g1 = aa(0.185 - length(ip - vec2(0.22, 0.24)));
+        eyeCol = mix(eyeCol, vec3(1.0), g1);
+        float g2 = aa(0.065 - length(ip - vec2(-0.22, -0.22))) * 0.38;
         eyeCol = mix(eyeCol, vec3(1.0), g2);
 
         // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）与闭合笑眼/睡眠弧线平滑叠化（零跳变）
@@ -541,9 +538,9 @@ function createCapyEarMaterial(side) {
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         if (vLocal.z > -0.01) {
-          vec2 p = (vLocal.xy - vec2(-uSide * 0.008, -0.008)) / vec2(0.062, 0.105);
-          float inner = (1.0 - smoothstep(0.24, 0.88, length(p))) * smoothstep(-0.01, 0.032, vLocal.z);
-          col = mix(col, vec3(0.88, 0.63, 0.14), inner * 0.58);
+          vec2 p = (vLocal.xy - vec2(-uSide * 0.006, -0.006)) / vec2(0.050, 0.092);
+          float inner = (1.0 - smoothstep(0.24, 0.88, length(p))) * smoothstep(-0.01, 0.028, vLocal.z);
+          col = mix(col, vec3(0.89, 0.64, 0.13), inner * 0.56);
         }
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -877,45 +874,40 @@ function createCapyHandMaterial(coverInk) {
   });
 }
 
-/* ==================== 严格对照正视 & 3/4 侧视参考图 SDF 塑形：圆润饱满小脑门 + 超宽圆钝大面包吻 + 大圆瓣耳 ==================== */
-
-function sdSuperEllipsoid(x, y, z, cx, cy, cz, rx, ry, rz, p, q) {
-  const dx = Math.abs(x - cx) / rx;
-  const dy = Math.abs(y - cy) / ry;
-  const dz = Math.abs(z - cz) / rz;
-  const hz = (dx ** p + dz ** p) ** (1 / p);
-  const f = (hz ** q + dy ** q) ** (1 / q);
-  return (f - 1.0) * Math.min(rx, ry, rz);
-}
-
-function evalCapyHeadSDF(x, y, z) {
-  // 1. 圆润饱满棉花糖小脑门与颅顶（告别扁斜坡，额头宽润饱满，顶部柔平弧面托住小糖橘）
-  const dSkull = sdSuperEllipsoid(x, y, z, 0.0, 0.128, -0.065, 0.640, 0.490, 0.570, 2.35, 2.66);
-  // 2. 饱满圆润侧颊与下颌（与颅骨平滑衔接，消除正视图两侧收腰僵硬台阶）
-  const dCheek = sdSuperEllipsoid(x, y, z, 0.0, -0.128, -0.020, 0.750, 0.380, 0.556, 2.26, 2.38);
-  const dBaseHead = sminPoly(dSkull, dCheek, 0.235);
-  // 3. 超宽厚实圆钝大面包吻（上缘柔托至眼眶下缘 15~18%，使 82%+ 大眼清晰柔亮且告别悬空惊恐感）
-  const dSnout = sdSuperEllipsoid(x, y, z, 0.0, -0.118, 0.232, 0.728, 0.368, 0.542, 2.68, 2.58);
-  return sminPoly(dBaseHead, dSnout, 0.104);
-}
+/* ==================== 保留原版纯正全凸梨形正面轮廓 + 精修 3/4 侧视饱满颅顶与宽钝圆吻 ==================== */
 
 function evalCapyHeadPoint(ux, uy, uz) {
-  let lo = 0.15;
-  let hi = 1.25;
-  for (let i = 0; i < 18; i++) {
-    const mid = 0.5 * (lo + hi);
-    if (evalCapyHeadSDF(ux * mid, uy * mid, uz * mid) < 0) lo = mid;
-    else hi = mid;
+  const frontSnout = smooth(0.0, 0.55, uz) * smooth(0.32, -0.06, uy);
+  const p = mix(2.15, 2.72, frontSnout);
+  const q = mix(2.26, 2.72, smooth(0.24, -0.78, uy) * mix(0.55, 1.0, smooth(0.0, 0.50, uz)));
+  const hz = (Math.abs(ux) ** p + Math.abs(uz) ** p) ** (1 / p);
+  const s = (hz ** q + Math.abs(uy) ** q) ** (-1 / q);
+
+  // 完整保留原版噜噜正视水滴/梨形曲线（上颅柔收、下颊宽润丰满），绝不变宽方熊头
+  let wMul;
+  if (uy >= -0.34) {
+    const t = clamp((uy + 0.34) / 1.34, 0, 1);
+    wMul = 0.58 + 0.42 * Math.pow(Math.cos(t * Math.PI * 0.5), 1.02);
+  } else {
+    const t = clamp((-0.34 - uy) / 0.66, 0, 1);
+    wMul = 0.81 + 0.19 * Math.pow(Math.cos(t * Math.PI * 0.5), 0.85);
   }
-  const r = 0.5 * (lo + hi);
-  return [ux * r, uy * r, uz * r];
+  // 仅针对 3/4 侧视修复“头扁嘴尖”：额顶圆润、眼下有柔和额-吻凹折，前端大吻宽厚圆钝不尖突
+  const browStep = 1.0 - 0.085 * smooth(0.05, 0.55, uz) * smooth(0.10, 0.38, uy) * smooth(0.88, 0.52, uy);
+  const dMul = mix(0.89, 1.00, smooth(0.85, -0.10, uy)) * browStep;
+  const topFlat = uy > 0.80 ? smooth(0.80, 1.0, uy) * 0.014 : 0;
+
+  const x = ux * s * HEAD_RX * wMul;
+  const y = uy * s * HEAD_RY - topFlat;
+  let z = uz * s * HEAD_RZ * dMul;
+  const snoutPush = smooth(0.30, 0.02, uy) * smooth(-0.96, -0.56, uy) * smooth(0.06, 0.62, Math.max(0, uz));
+  z += 0.108 * snoutPush;
+  return [x, y, z];
 }
 
 function createCapyHeadGeometry(wSeg = 72, hSeg = 56) {
   const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
   const pos = geo.attributes.position;
-  const nor = new Float32Array(pos.count * 3);
-  const eps = 0.0025;
   for (let i = 0; i < pos.count; i++) {
     const ux0 = pos.getX(i);
     const uy0 = pos.getY(i);
@@ -923,32 +915,25 @@ function createCapyHeadGeometry(wSeg = 72, hSeg = 56) {
     const len = Math.hypot(ux0, uy0, uz0) || 1;
     const [x, y, z] = evalCapyHeadPoint(ux0 / len, uy0 / len, uz0 / len);
     pos.setXYZ(i, x, y, z);
-    const gx = evalCapyHeadSDF(x + eps, y, z) - evalCapyHeadSDF(x - eps, y, z);
-    const gy = evalCapyHeadSDF(x, y + eps, z) - evalCapyHeadSDF(x, y - eps, z);
-    const gz = evalCapyHeadSDF(x, y, z + eps) - evalCapyHeadSDF(x, y, z - eps);
-    const gl = Math.hypot(gx, gy, gz) || 1;
-    nor[i * 3] = gx / gl;
-    nor[i * 3 + 1] = gy / gl;
-    nor[i * 3 + 2] = gz / gl;
   }
   pos.needsUpdate = true;
-  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  geo.computeVertexNormals();
   weldSphereSeamNormals(geo, wSeg, hSeg);
   return geo;
 }
 
-function createCapyEarGeometry(wSeg = 22, hSeg = 18) {
+function createCapyEarGeometry(wSeg = 20, hSeg = 16) {
   const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    // 饱满清晰圆瓣小耳（正视呈柔润圆椭微翘，3/4 侧视浑圆厚实清晰立现）
-    const rx = mix(0.118, 0.138, smooth(-0.45, 0.42, y));
-    const rz = mix(0.080, 0.072, smooth(-0.45, 0.70, y));
-    const cup = z > 0 ? Math.max(0, 1 - (x * x * 1.28 + y * y * 1.10)) : 0;
-    pos.setXYZ(i, x * rx, y * 0.200, z * rz - 0.022 * cup);
+    // 保留原版灵巧钝头小拇指耳，适度饱满加厚 ~16%，正视贴合梨形上颅、3/4 侧视清晰立现（不变大熊耳）
+    const rx = mix(0.098, 0.108, smooth(-0.45, 0.35, y));
+    const rz = mix(0.064, 0.060, smooth(-0.45, 0.70, y));
+    const cup = z > 0 ? Math.max(0, 1 - (x * x * 1.32 + y * y * 1.12)) : 0;
+    pos.setXYZ(i, x * rx, y * 0.168, z * rz - 0.019 * cup);
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
@@ -967,11 +952,11 @@ function createTangerineGeometry(wSeg = 26, hSeg = 20) {
     const ny = uy / len;
     const nz = uz / len;
     const r = Math.hypot(nx, nz);
-    const dimple = ny > 0.65 ? Math.exp(-((r / 0.28) ** 2)) * 0.020 : 0;
-    // 底部柔平坐垫化（squircle botFull），使饱满小糖橘稳稳贴坐于圆润脑门正上方
+    const dimple = ny > 0.65 ? Math.exp(-((r / 0.28) ** 2)) * 0.018 : 0;
+    // 底部柔平坐垫化（squircle botFull），小巧饱满稳坐于梨形颅顶正上方
     const botFull = ny < 0 ? Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, r), 2.4)), 1 / 2.4) : ny;
-    const effY = ny >= 0 ? ny * 0.168 - dimple : -botFull * 0.106;
-    pos.setXYZ(i, nx * 0.206, effY, nz * 0.198);
+    const effY = ny >= 0 ? ny * 0.144 - dimple : -botFull * 0.098;
+    pos.setXYZ(i, nx * 0.192, effY, nz * 0.184);
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
@@ -2260,53 +2245,53 @@ export function createCapybaraLive(canvas) {
   const headGeo = createCapyHeadGeometry(isLow ? 52 : 72, isLow ? 40 : 56);
   addPart(head, headGeo, headFurMat, hitHeadMeshes, 1);
 
-  // 2.0 左右独立 3D 球面眼球（饱满温润圆拱大眼，80~85% 清晰露出、下缘 15~18% 轻托于面包吻上脊）
+  // 2.0 左右独立 3D 球面眼球（沿用原版梨形上颅精准眼距与柔和斜贴角，自然融入圆润脑门与大吻过渡）
   const eyeGeo = new THREE.SphereGeometry(1, isLow ? 16 : 24, isLow ? 12 : 18);
   const eyeMats = [];
   const eyeCenters = {};
   for (const side of [-1, 1]) {
     const eMat = createCapyEyeMaterial(side);
     const eyeMesh = addPart(head, eyeGeo, eMat, hitHeadMeshes, 2);
-    eyeMesh.position.set(side * 0.290, 0.298, 0.434);
+    eyeMesh.position.set(side * 0.264, 0.306, 0.452);
     eyeCenters[side < 0 ? "L" : "R"] = eyeMesh.position;
-    eyeMesh.rotation.set(-0.36, side * 0.38, 0);
-    eyeMesh.scale.set(0.148, 0.136, 0.048);
+    eyeMesh.rotation.set(-0.66, side * 0.40, 0);
+    eyeMesh.scale.set(0.126, 0.120, 0.046);
     eyeMats.push(eMat);
   }
 
-  // 2.1 上颅两侧饱满圆瓣小耳（略向上外翘起、厚实圆润，正视与 3/4 侧视均与图二/图三比例一致）
-  const earGeo = createCapyEarGeometry(isLow ? 16 : 22, isLow ? 14 : 18);
+  // 2.1 上颅两侧灵巧圆润小翘耳（原版窄上颅定位 + 适度饱满，正视贴合图二梨形耳位、3/4 侧视清晰立现）
+  const earGeo = createCapyEarGeometry(isLow ? 14 : 20, isLow ? 12 : 16);
   const earNodes = [];
   for (const side of [-1, 1]) {
     const earPivot = new THREE.Group();
-    earPivot.position.set(side * 0.540, 0.428, -0.075);
-    earPivot.rotation.set(0.05, -side * 0.20, -side * 0.58);
+    earPivot.position.set(side * 0.450, 0.378, -0.045);
+    earPivot.rotation.set(0.04, -side * 0.14, -side * 0.60);
     const eMat = createCapyEarMaterial(side);
     addPart(earPivot, earGeo, eMat, hitHeadMeshes, 1);
     head.add(earPivot);
     earNodes.push({
       side,
       pivot: earPivot,
-      baseRz: -side * 0.58,
-      rz: -side * 0.58,
+      baseRz: -side * 0.60,
+      rz: -side * 0.60,
       rzVel: 0,
     });
   }
 
-  // 2.2 头顶正中紧贴饱满金橘 + 俏皮短绿蒂（稳坐圆润脑门正上方，不浮空不穿模）
+  // 2.2 头顶正中紧贴饱满金橘 + 俏皮短绿蒂
   const headCrownY = evalCapyHeadPoint(0, 1, 0)[1];
-  const tanBaseY = headCrownY + 0.036;
+  const tanBaseY = headCrownY + 0.034;
   const tangerinePivot = new THREE.Group();
-  tangerinePivot.position.set(0, tanBaseY, -0.05);
+  tangerinePivot.position.set(0, tanBaseY, -0.015);
   head.add(tangerinePivot);
 
   const tangerineGeo = createTangerineGeometry(isLow ? 18 : 26, isLow ? 14 : 20);
   addPart(tangerinePivot, tangerineGeo, tangerineMat, hitHeadMeshes, 2);
 
-  const stemGeo = new THREE.CylinderGeometry(0.017, 0.023, 0.072, 10);
+  const stemGeo = new THREE.CylinderGeometry(0.015, 0.021, 0.060, 10);
   const stemMesh = addPart(tangerinePivot, stemGeo, stemMat, hitHeadMeshes, 2);
-  stemMesh.position.set(0.006, 0.174, 0);
-  stemMesh.rotation.z = -0.15;
+  stemMesh.position.set(0.004, 0.148, 0);
+  stemMesh.rotation.z = -0.14;
 
   const tanState = { rx: 0, rxVel: 0, rz: 0, rzVel: 0, y: tanBaseY, yVel: 0 };
 
@@ -2568,7 +2553,7 @@ export function createCapybaraLive(canvas) {
     hitColor: hit,
     modLabels,
     accentLabels,
-    anchor: { rx: HEAD_RX, topY: headCrownY + 0.25, eyeY: 0.31, frontZ: HEAD_RZ, scale: 1.0 },
+    anchor: { rx: HEAD_RX, topY: headCrownY + 0.22, eyeY: 0.31, frontZ: HEAD_RZ + 0.14, scale: 1.0 },
   });
 
   /* ==================== 情绪与动作状态机 ==================== */
@@ -3758,7 +3743,7 @@ export function createCapybaraLive(canvas) {
       if (cover > 0) {
         // 仅按朝向微调手心；平面放在前突吻部前方，避免手掌和指尖穿进颊面。
         const eye = eyeCenters[side];
-        const planeZ = HEAD_RZ + 0.14;
+        const planeZ = HEAD_RZ + 0.26;
         coverTip.subVectors(coverView, eye).normalize();
         const parallax = (planeZ - eye.z) * smooth(0.10, 0.55, coverTip.z) / Math.max(0.40, coverTip.z);
         coverTip.set(
