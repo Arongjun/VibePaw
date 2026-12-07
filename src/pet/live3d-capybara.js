@@ -53,7 +53,7 @@ const TORSO_TILT_X = -0.04;
 const WAIST_PIVOT_Y = -0.06;
 const WAIST_PIVOT_Z = 0.14;
 const BIND_SHOULDER_X = 0.498;
-const BIND_SHOULDER_Y = 0.225;
+const BIND_SHOULDER_Y = 0.250;
 const BIND_SHOULDER_Z = 0.03;
 const BIND_DIR_X = 0.920;
 const BIND_DIR_Y = -0.390;
@@ -623,6 +623,7 @@ function createCapyBodyMaterial(coverInk) {
       varying float vArmSide;
       varying vec3 vDeformedPos;
       varying vec3 vDeformedNor;
+      varying float vArmProx;
 
       vec3 qRotate(vec4 q, vec3 v) {
         return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
@@ -764,6 +765,18 @@ function createCapyBodyMaterial(coverInk) {
         }
       }
 
+      float armContact(vec3 p, vec3 piv, vec4 q, vec3 dirBind, vec2 sc) {
+        // 当前姿态下手臂轴线（含胖手延伸）对躯干/短裤的接触遮蔽，用于臂侧软阴影与手腰夹线
+        vec3 dir = normalize(qRotate(q, dirBind));
+        vec3 a = piv + dir * 0.10;
+        vec3 b = piv + dir * (${BIND_ARM_SEG.toFixed(3)} * sc.y + 0.13);
+        vec3 ab = b - a;
+        float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
+        float d = length(p - (a + ab * h));
+        float r = mix(0.112, 0.124, h);
+        return 1.0 - smoothstep(r - 0.004, r + 0.085, d);
+      }
+
       void main() {
         vBindPos = position;
         vArmW = clamp(aWeightL + aWeightR, 0.0, 1.0);
@@ -774,6 +787,9 @@ function createCapyBodyMaterial(coverInk) {
         deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR, uBendR, uC0R, uC1R, uC2R, uC3R);
         vDeformedPos = p;
         vDeformedNor = n;
+        float proxL = armContact(p, uPivotCurrL, uQuatL, uDirBindL, uScaleL) * (1.0 - smoothstep(0.05, 0.35, aWeightL));
+        float proxR = armContact(p, uPivotCurrR, uQuatR, uDirBindR, uScaleR) * (1.0 - smoothstep(0.05, 0.35, aWeightR));
+        vArmProx = max(proxL, proxR) * (1.0 - uCubicW);
         float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
         if (waistW > 1e-4) {
           vec4 qw = qSlerpId(uWaistQuat, waistW);
@@ -798,6 +814,7 @@ function createCapyBodyMaterial(coverInk) {
       varying float vArmSide;
       varying vec3 vDeformedPos;
       varying vec3 vDeformedNor;
+      varying float vArmProx;
       ${CAPY_GLSL_COMMON}
       void main() {
         vec3 n = normalize(vNormalView);
@@ -832,44 +849,27 @@ function createCapyBodyMaterial(coverInk) {
         col = mix(col, vec3(0.955, 0.735, 0.275), chinAO * 0.44);
 
         float sideRest = vBindPos.x < 0.0 ? uRestCrease.x : uRestCrease.y;
-        // 1:1 复刻参考图红框内：上肩腋窝柔和渐起（零黑点），向下越靠近短裤腰角越清晰锐利的连续竖直模压分界折线
+        // 1:1 复刻参考图：手臂是独立圆柱体量贴在身侧——臂内侧柔和转暗、紧贴处一条细暖棕接触线、
+        // 身体/短裤被手臂遮挡处落下柔软暖橘接触阴影（随手臂实时姿态计算，打字/握鼠/欢呼全姿态通用）
+        float sideFall = 1.0 - smoothstep(0.10, 0.72, ndv);
+        vec3 sideTint = mix(vec3(0.930, 0.700, 0.255), vec3(0.800, 0.360, 0.120), isShorts);
+        col = mix(col, sideTint, sideFall * 0.42);
+
+        float prox = clamp(vArmProx, 0.0, 1.0);
+        vec3 contactFur = vec3(0.900, 0.640, 0.210);
+        vec3 contactShorts = vec3(0.660, 0.275, 0.085);
+        col = mix(col, mix(contactFur, contactShorts, isShorts), pow(prox, 1.35) * 0.62);
+        // 紧贴最深处的细暖棕夹线（手与腰夹线）
+        float tightLine = smoothstep(0.86, 0.985, prox);
+        col = mix(col, mix(vec3(0.640, 0.390, 0.095), vec3(0.500, 0.190, 0.055), isShorts), tightLine * 0.55);
+
+        // 腋窝根部柔和收暗（零黑点）
         float armpitFold = 4.0 * vArmW * (1.0 - vArmW)
-          * smoothstep(0.17, 0.04, vBindPos.y)
+          * smoothstep(0.20, 0.06, vBindPos.y)
           * smoothstep(-0.14, 0.00, vBindPos.y);
-        col = mix(col, vec3(0.590, 0.355, 0.070), armpitFold * (1.0 - isShorts) * sideRest * 0.36);
+        col = mix(col, vec3(0.760, 0.500, 0.140), armpitFold * (1.0 - isShorts) * 0.50);
 
-        vec3 dn = normalize(vDeformedNor);
-        float sideSign = vArmSide >= 0.0 ? 1.0 : -1.0;
-        float armInward = clamp(-sideSign * dn.x, 0.0, 1.0);
-        float armDepthFade = smoothstep(0.15, -0.01, vDeformedPos.y);
-        float armHanging = armDepthFade
-          * smoothstep(0.30, 0.12, vDeformedPos.z)
-          * smoothstep(-0.14, 0.02, vDeformedPos.z);
-        float innerArmValley = smoothstep(0.28, 0.80, vArmW)
-          * pow(armInward, 1.95)
-          * armHanging
-          * (1.0 - isShorts)
-          * sideRest;
-        col = mix(col, vec3(0.470, 0.230, 0.028), innerArmValley * 0.90);
-
-        float creaseTargetX = mix(0.522, 0.578, smoothstep(0.14, -0.11, vDeformedPos.y));
-        float creaseLineX = exp(-pow((abs(vDeformedPos.x) - creaseTargetX) / 0.015, 2.0));
-        float creaseDepth = mix(0.32, 0.94, smoothstep(0.13, -0.09, vDeformedPos.y));
-        float torsoFlankAO = (1.0 - smoothstep(0.18, 0.48, vArmW))
-          * (1.0 - isShorts)
-          * creaseLineX
-          * smoothstep(0.15, 0.07, vDeformedPos.y)
-          * smoothstep(-0.08, 0.10, vDeformedPos.z)
-          * sideRest * (1.0 - smoothstep(0.0, 0.5, uTypeAmt));
-        col = mix(col, vec3(0.460, 0.220, 0.026), torsoFlankAO * creaseDepth);
-
-        // 短裤腰角受垂臂与小拇指紧贴产生的清晰外缘接触影
-        float shortsCornerAO = isShorts
-          * exp(-pow((abs(vDeformedPos.x) - 0.582) / 0.024, 2.0))
-          * smoothstep(-0.24, -0.10, vDeformedPos.y)
-          * smoothstep(-0.06, 0.12, vDeformedPos.z)
-          * sideRest * (1.0 - smoothstep(0.0, 0.5, uTypeAmt));
-        col = mix(col, vec3(0.55, 0.22, 0.05), shortsCornerAO * 0.64);
+        // 手臂自身内侧圆柱转暗由 sideFall 统一提供（与手部材质一致，腕部零色差接缝）
 
         // 打字/握鼠时手臂边缘轻柔暖蜜分离影，避免臂身与肚皮糊成一片
         float bellyDepthAO = (1.0 - smoothstep(0.18, 0.55, vArmW))
@@ -879,7 +879,7 @@ function createCapyBodyMaterial(coverInk) {
           * uTypeAmt;
         col = mix(col, vec3(0.920, 0.680, 0.235), bellyDepthAO * 0.22);
 
-        float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * max(uTypeAmt, sideRest * 0.28);
+        float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * max(uTypeAmt, sideRest * 0.20);
         col = mix(col, vec3(0.855, 0.565, 0.155), armRimSep * 0.25);
         col = coverOutline(col, ndv, uCoverInk * 0.68 * smoothstep(0.60, 0.94, vArmW));
 
@@ -996,7 +996,9 @@ function createCapyHandMaterial(coverInk) {
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         col = mix(col, vec3(0.500, 0.235, 0.035), clamp(vCrease, 0.0, 1.0) * (1.0 - uCoverInk * 0.60) * 0.86);
-        float handContour = pow(1.0 - ndv, 2.2) * 0.18;
+        float sideFall = 1.0 - smoothstep(0.10, 0.72, ndv);
+        col = mix(col, vec3(0.930, 0.700, 0.255), sideFall * 0.42 * (1.0 - uCoverInk));
+        float handContour = pow(1.0 - ndv, 2.2) * 0.12;
         col = mix(col, vec3(0.865, 0.585, 0.165), handContour);
         col = coverOutline(col, ndv, uCoverInk);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
@@ -1112,7 +1114,7 @@ function evalTorsoSDF(x, y, z) {
   // 1:1 复刻参考图自然梨形胖身躯：上胸顺溜收窄零方肩，腹臀饱满宽润 0.598，depthT=0.382 与双裤管正面彻底无缝相切
   const lowT = smooth(0.14, -0.18, y);
   const vertScale = mix(0.560, 0.430, lowT);
-  const widthT = mix(0.488, 0.598, smooth(0.42, -0.14, y)) * mix(1.0, 0.96, smooth(-0.14, -0.43, y));
+  const widthT = mix(0.512, 0.590, smooth(0.40, -0.12, y)) * mix(1.0, 0.97, smooth(-0.14, -0.43, y));
   const depthT = mix(0.352, 0.382, smooth(0.42, -0.14, y));
   const ax = Math.abs(x) / widthT;
   const ay = Math.abs(y) / vertScale;
@@ -1151,7 +1153,7 @@ function evalArmSDF(x, y, z, side) {
 
 function evalBodyBlendK(y) {
   // 肩顶大圆弧自然斜溜承接颊下 (0.170)，腋下干净收紧成利落竖折线 (0.026)
-  return mix(0.026, 0.170, smooth(0.08, 0.30, y));
+  return mix(0.026, 0.200, smooth(0.08, 0.32, y));
 }
 
 function evalBodySDF(x, y, z) {
@@ -1465,16 +1467,16 @@ function sdOvalWrist(x, y, z) {
 }
 
 function evalRelaxedHand(x, y, z) {
-  const dWrist = sdOvalWrist(x, y, z);
-  // 1:1 复刻标准图圆润敦实水滴连指手套手：饱满圆蛋外掌团 + 内侧清晰短胖圆拇指 + 真实物理凹陷倒 V 虎口
-  const dPalm = sdCapsule(x, y, z * 1.04, 0.010, 0.008, 0.0, 0.028, 0.064, -0.002, 0.102, 0.074);
-  const dTip = sdEllipsoid(x, y, z, 0.030, 0.086, -0.002, 0.066, 0.072, 0.064);
-  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.026), dTip, 0.022);
-  // 内侧短胖圆润小拇指球（清晰立于短裤边外侧，与主掌间留出利落物理凹槽虎口）
-  const dThBase = sdCapsule(x, y, z, -0.058, 0.006, 0.008, -0.078, 0.048, 0.018, 0.033, 0.031);
-  const dThTip = sdEllipsoid(x, y, z, -0.080, 0.058, 0.020, 0.032, 0.040, 0.032);
-  const dThumb = sminPoly(dThBase, dThTip, 0.009);
-  const d = sminPoly(dMain, dThumb, 0.004);
+  // 1:1 复刻参考图垂放胖手：本地 +y 指尖方向、-x 朝身体内侧、+z 朝前（右手为 Z 镜像几何）
+  // 圆润掌团 + 指尖团向内微勾贴住短裤腰角 + 内前侧独立小拇指球（与指尖团之间形成清晰虚口折线）
+  const dWrist = sdCapsule(x, y, z, 0, -0.016, 0, 0, 0.020, 0, 0.114, 0.110);
+  const dPalm = sdCapsule(x, y, z, 0, 0.000, 0.002, -0.018, 0.064, 0.012, 0.112, 0.102);
+  const dFingers = sdEllipsoid(x, y, z, -0.044, 0.112, 0.022, 0.084, 0.060, 0.084);
+  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.030), dFingers, 0.034);
+  const dThBase = sdCapsule(x, y, z, -0.066, 0.020, 0.046, -0.100, 0.054, 0.072, 0.037, 0.036);
+  const dThTip = sdEllipsoid(x, y, z, -0.106, 0.064, 0.076, 0.041, 0.048, 0.041);
+  const dThumb = sminPoly(dThBase, dThTip, 0.012);
+  const d = sminPoly(dMain, dThumb, 0.007);
   return { d, crease: 0 };
 }
 
@@ -2528,8 +2530,8 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
   };
-  const REST = { L: V(-0.640, 0.476, 0.09), R: V(0.640, 0.476, 0.09) };
-  const DESK_IDLE = { L: V(-0.646, 0.484, 0.10), R: V(0.646, 0.484, 0.10) };
+  const REST = { L: V(-0.664, 0.470, 0.16), R: V(0.664, 0.470, 0.16) };
+  const DESK_IDLE = { L: V(-0.670, 0.478, 0.17), R: V(0.670, 0.478, 0.17) };
   const HOVER = { L: V(-0.68, 0.84, 0.52), R: V(0.68, 0.84, 0.52) };
 
   const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
