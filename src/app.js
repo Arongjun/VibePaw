@@ -8,6 +8,7 @@ import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
 import { WORKSHOP_PUBLIC_URL, decodePetInput, normalizePetBlueprint } from "./pet/pet-blueprint.js";
 import { createStarPromptController } from "./star-prompt.js";
+import { applySkinPickerDOM } from "./skin-picker.js";
 
 const BASE_W = 560;
 const BASE_H = 520;
@@ -565,6 +566,7 @@ listen("pet-menu-closed", () => {
   if (S.menuOpen) {
     S.menuOpen = false;
     S.menuMoreOpen = false;
+    S.menuSkinsOpen = false;
     invoke("set_menu_open", { open: false }).catch(() => {});
   }
 });
@@ -2623,6 +2625,7 @@ function buildMenuStateSnapshot() {
     customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
     activeCustomPetId: S.activeCustomPetId || "",
     menuMoreOpen: !!S.menuMoreOpen,
+    menuSkinsOpen: !!S.menuSkinsOpen,
     aiCount: attnN + workN,
     aiWorkingOnly: attnN === 0 && workN > 0,
     aiItems: active.map((s) => ({
@@ -2666,6 +2669,7 @@ function closeMenu() {
   if (!S.menuOpen) return;
   S.menuOpen = false;
   S.menuMoreOpen = false;
+  S.menuSkinsOpen = false;
   if (T) invoke("close_pet_menu").catch(() => {});
   invoke("set_menu_open", { open: false });
   menuEl.classList.remove("open");
@@ -2692,47 +2696,17 @@ function updateMenuState() {
   if (verEl) {
     verEl.textContent = `v${S.appVersion || "1.6.2"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
+    verEl.title = S.updateInfo?.available && S.updateInfo?.version
+      ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
+      : "点击检查版本更新";
   }
-  menuEl.querySelectorAll("[data-skin]").forEach((el) => {
-    const on = !S.activeCustomPetId && el.dataset.skin === SKIN().id;
-    el.classList.toggle("active", on);
-    el.setAttribute("aria-checked", String(on));
+  applySkinPickerDOM({
+    pickerEl: document.getElementById("skin-picker"),
+    activeSkin: SKIN().id,
+    customPets: S.customPets,
+    activeCustomPetId: S.activeCustomPetId || "",
+    expanded: !!S.menuSkinsOpen,
   });
-  const cpBar = document.getElementById("custom-pets-bar");
-  if (cpBar) {
-    if (!S.customPets.length) {
-      cpBar.hidden = true;
-      cpBar.innerHTML = "";
-    } else {
-      cpBar.hidden = false;
-      cpBar.replaceChildren(
-        ...S.customPets.map((cp) => {
-          const wrap = document.createElement("div");
-          wrap.className = `cp-chip${cp.id === S.activeCustomPetId ? " active" : ""}`;
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "cp-chip-btn";
-          btn.dataset.act = "custom-pet";
-          btn.dataset.petId = cp.id;
-          const dot = document.createElement("i");
-          dot.className = "cp-dot";
-          dot.style.background = cp.colors?.primary || "#38bdf8";
-          const lbl = document.createElement("span");
-          lbl.textContent = cp.name;
-          btn.append(dot, lbl);
-          const del = document.createElement("button");
-          del.type = "button";
-          del.className = "cp-del";
-          del.dataset.act = "custom-pet-del";
-          del.dataset.petId = cp.id;
-          del.title = "移除该角色";
-          del.textContent = "×";
-          wrap.append(btn, del);
-          return wrap;
-        }),
-      );
-    }
-  }
   const scale = S.uiScaleTarget || 1;
   if (scaleValue) scaleValue.textContent = `${Math.round(scale * 100)}%`;
   const down = menuEl.querySelector('[data-act="size-down"]');
@@ -2791,7 +2765,7 @@ function updateMenuState() {
     } else if (u?.message) {
       upLabel.textContent = u.message;
     } else {
-      upLabel.textContent = "检查更新…";
+      upLabel.textContent = "检查更新";
     }
   }
   // 有权限时不占一行；没权限才显示成醒目的橙色入口
@@ -2925,7 +2899,7 @@ async function handleMenuAction(act, data = {}) {
     return;
   } else if (act === "vibe-widget") {
     closeMenu();
-    if (T) invoke("open_vibe_widget", { alwaysOnTop: false }).catch(() => {});
+    if (T) invoke("open_vibe_widget", { alwaysOnTop: null }).catch(() => {});
     return;
   } else if (act === "both-widgets") {
     closeMenu();
@@ -2934,6 +2908,13 @@ async function handleMenuAction(act, data = {}) {
   } else if (act === "close-widgets") {
     closeMenu();
     if (T) invoke("close_all_desktop_widgets").catch(() => {});
+    return;
+  } else if (act === "toggle-skins") {
+    S.menuSkinsOpen = typeof data.open === "boolean" ? data.open : !S.menuSkinsOpen;
+    updateMenuState();
+    if (!T) {
+      openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    }
     return;
   } else if (act === "toggle-more") {
     S.menuMoreOpen = typeof data.open === "boolean" ? data.open : !S.menuMoreOpen;

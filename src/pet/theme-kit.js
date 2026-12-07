@@ -544,6 +544,7 @@ export function createPlushArmOutline(limbOutline, armFill, addStencilPart) {
   const material = limbOutline.clone();
   const bodyRef = armFill.stencilRef;
   const coverRef = 5; // 身体为 1，蝴蝶结及其褶、结心使用 2～4。
+  const trackedParts = [];
   material.uniforms.uCover = { value: 0 };
   material.vertexShader = `
     uniform float uThickness;
@@ -551,19 +552,37 @@ export function createPlushArmOutline(limbOutline, armFill, addStencilPart) {
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       vec3 restOffset = mat3(modelViewMatrix) * normalize(normal) * uThickness;
-      // 手肘和前臂有不同的非均匀缩放，用视图空间宽度保持脸前的线条连续。
-      vec3 coverOffset = normalize(normalMatrix * normal) * 0.030;
+      // 手肘和前臂有不同的非均匀缩放，用视图空间宽度保持脸前的线条连续；
+      // 遮眼时微向前推视图深度，避免贴脸/贴胸时背面轮廓线被脸颊或躯干深度截断。
+      vec3 coverOffset = normalize(normalMatrix * normal) * 0.028;
       mv.xyz += mix(restOffset, coverOffset, uCover);
+      mv.z += 0.045 * uCover;
       gl_Position = projectionMatrix * mv;
     }
   `;
   function addPart(parent, geometry, hitMeshes) {
-    return addStencilPart(parent, geometry, armFill, material, hitMeshes);
+    const part = addStencilPart(parent, geometry, armFill, material, hitMeshes);
+    if (part && Array.isArray(part.children)) {
+      for (const child of part.children) {
+        if (child && (child.material === armFill || child.material === material)) {
+          trackedParts.push({
+            mesh: child,
+            isOutline: child.material === material,
+            baseOrder: child.renderOrder ?? (child.material === material ? 2 : 1),
+          });
+        }
+      }
+    }
+    return part;
   }
   function update(cover) {
     const weight = THREE.MathUtils.smoothstep(cover, 0.03, 0.35);
     material.uniforms.uCover.value = weight;
+    if (armFill.uniforms?.uCover) armFill.uniforms.uCover.value = weight;
     material.stencilRef = armFill.stencilRef = weight > 0 ? coverRef : bodyRef;
+    for (const item of trackedParts) {
+      item.mesh.renderOrder = weight > 0 ? (item.isOutline ? 11 : 10) : item.baseOrder;
+    }
   }
   return { addPart, update };
 }
@@ -587,21 +606,22 @@ export function createPlushArmPose({ camera, upper, eye, shoulder, elbow, upperA
     if (upperArm.visible) {
       forearm.position.lerp(elbow, cover);
       armRoot.copy(shoulder);
-      armRoot.y -= 0.22 * cover;
+      armRoot.y -= 0.20 * cover;
+      armRoot.z += 0.22 * cover;
       direction.subVectors(forearm.position, armRoot);
       const length = direction.length();
       upperArm.position.copy(armRoot).addScaledVector(direction, 0.5);
       upperArm.quaternion.setFromUnitVectors(up, direction.divideScalar(length));
       const radius = 0.12 * Math.min(1, cover * 5);
-      upperArm.scale.set(radius, length * 0.5 + radius * 0.8, radius);
+      upperArm.scale.set(radius, length * 0.5 + radius * 0.85, radius);
 
       eyePoint.copy(eye.position);
-      // 从眼窝向镜头方向留出爪厚，侧视时仍将手保持在脸前。
+      // 从眼窝向镜头方向留出爪厚，抬头与侧视时仍将手保持在脸前并遮住双眼。
       head.worldToLocal(camera.getWorldPosition(direction)).sub(eyePoint).normalize();
       direction.x = THREE.MathUtils.clamp(direction.x, -0.45, 0.45);
-      direction.y = THREE.MathUtils.clamp(direction.y, 0, 0.7);
+      direction.y = THREE.MathUtils.clamp(direction.y, -0.45, 0.7);
       direction.z = Math.max(direction.z, 0.75);
-      eyePoint.addScaledVector(direction.normalize(), 0.21);
+      eyePoint.addScaledVector(direction.normalize(), 0.23);
       upper.worldToLocal(head.localToWorld(eyePoint));
       // 爪尖前约六分之一处最宽，令这一段对准闭眼线。
       eyePoint.sub(elbow).multiplyScalar(1.2).add(elbow);

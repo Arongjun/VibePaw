@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Color, Group, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
+import { BufferGeometry, Color, Group, Mesh, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
 import { createPlushArmOutline, createPlushArmPose, deriveCoverInkColor } from "../src/pet/theme-kit.js";
 
 // Model-local right eye socket, shoulder and elbow positions from the three short-arm rigs.
@@ -31,18 +31,21 @@ function checkArm([name, armLength, headY, socket, base, bend], side) {
     const pose = createPlushArmPose({ camera, upper, eye, shoulder, elbow, forearm, upperArm, armLength });
     const farKey = new Vector3(side * 1.5, 0.1, 2);
 
-    for (const yaw of [0, Math.PI / 2, Math.PI]) {
-      upper.rotation.y = yaw;
-      pose(farKey, 1.4, 1);
-      assert.ok(upperArm.visible && forearm.position.distanceTo(elbow) < 1e-8);
-      const palm = forearm.localToWorld(new Vector3(0, armLength / 1.2, 0));
-      const socketWorld = eye.getWorldPosition(new Vector3());
-      assert.ok(palm.distanceTo(socketWorld) < 0.25);
-      if (yaw === 0) {
-        const sight = new Ray(camera.position, socketWorld.clone().sub(camera.position).normalize());
-        assert.ok(sight.distanceToPoint(palm) < 1e-7);
+    for (const pitch of [-0.14, -0.45]) {
+      head.rotation.set(pitch, -0.06, 0.06);
+      for (const yaw of [0, Math.PI / 2, Math.PI]) {
+        upper.rotation.y = yaw;
+        pose(farKey, 1.4, 1);
+        assert.ok(upperArm.visible && forearm.position.distanceTo(elbow) < 1e-8);
+        const palm = forearm.localToWorld(new Vector3(0, armLength / 1.2, 0));
+        const socketWorld = eye.getWorldPosition(new Vector3());
+        assert.ok(palm.distanceTo(socketWorld) < 0.25);
+        if (yaw === 0) {
+          const sight = new Ray(camera.position, socketWorld.clone().sub(camera.position).normalize());
+          assert.ok(sight.distanceToPoint(palm) < 1e-7);
+        }
+        assert.ok(head.worldToLocal(palm).z > eye.position.z + 0.10);
       }
-      assert.ok(head.worldToLocal(palm).z > eye.position.z + 0.10);
     }
     pose(farKey, 1.4, 0);
     assert.equal(upperArm.visible, false);
@@ -76,6 +79,34 @@ test("raised arm segments share a contour stencil independent of the body", () =
   assert.equal(armFill.stencilRef, bodyOutline.stencilRef);
   assert.equal(upper.outline.stencilRef, bodyOutline.stencilRef);
   assert.equal(upper.outline.uniforms.uCover.value, 0);
+});
+
+test("raised arm parts lift renderOrder above facial overlays and sync armFill uCover", () => {
+  const bodyOutline = new ShaderMaterial({ stencilRef: 1 });
+  const armFill = new ShaderMaterial({ stencilRef: 1, uniforms: { uCover: { value: 0 } } });
+  const arm = createPlushArmOutline(bodyOutline, armFill, (parent, geometry, fillMat, outMat) => {
+    const grp = new Group();
+    const fill = new Mesh(geometry, fillMat);
+    fill.renderOrder = 1;
+    const out = new Mesh(geometry, outMat);
+    out.renderOrder = 2;
+    grp.add(fill, out);
+    parent.add(grp);
+    return grp;
+  });
+  const root = new Group();
+  const part = arm.addPart(root, new BufferGeometry());
+  const [fillMesh, outMesh] = part.children;
+
+  arm.update(1);
+  assert.equal(fillMesh.renderOrder, 10);
+  assert.equal(outMesh.renderOrder, 11);
+  assert.equal(armFill.uniforms.uCover.value, 1);
+
+  arm.update(0);
+  assert.equal(fillMesh.renderOrder, 1);
+  assert.equal(outMesh.renderOrder, 2);
+  assert.equal(armFill.uniforms.uCover.value, 0);
 });
 
 test("cover ink preserves high-contrast outlines and softly adapts low-contrast pastel or dark palettes", () => {

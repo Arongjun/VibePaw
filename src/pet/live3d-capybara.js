@@ -195,8 +195,8 @@ vec3 shadeVinyl(vec3 baseCol, vec3 shadeCol, vec3 hiCol, vec3 rimCol, float ndl,
   return c;
 }
 vec3 coverOutline(vec3 col, float ndv, float amount) {
-  float edge = 1.0 - smoothstep(0.30, 0.58, ndv);
-  return mix(col, vec3(0.53, 0.30, 0.13), amount * edge);
+  float edge = 1.0 - smoothstep(0.14, 0.34, ndv);
+  return mix(col, vec3(0.58, 0.34, 0.15), amount * edge * 0.72);
 }
 `;
 
@@ -2322,8 +2322,8 @@ export function createCapybaraLive(canvas) {
   };
   const TYPE_SHOULDER = { L: V(-0.42, 0.12, 0.20), R: V(0.42, 0.12, 0.20) };
   const CHEER_SHOULDER = { L: V(-0.44, 0.36, 0.01), R: V(0.44, 0.36, 0.01) };
-  // 肩缝蒙皮权重为零。遮眼时把前臂的旋转支点移到吻部前方，肘部从胸前抬起。
-  const COVER_PIVOT = { L: V(-0.63, 0.36, 1.22), R: V(0.63, 0.36, 1.22) };
+  // 肩缝蒙皮权重为零。遮眼时把前臂的旋转支点移到吻部前侧，肘部从胸前抬起。
+  const COVER_PIVOT = { L: V(-0.66, 0.42, 1.06), R: V(0.66, 0.42, 1.06) };
   const BIND_DIR = {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
@@ -3154,8 +3154,8 @@ export function createCapybaraLive(canvas) {
       mix(loungeRotZ, ep.rootRotZ, ep.amt),
     );
 
-    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 * (1 - S.squatAmt) * (1 - loungeTotal) : 0;
-    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal) : 0;
+    const lookDownLean = follow && pdy > 0.25 ? Math.tanh((pdy - 0.25) * 0.65) * 0.11 * (1 - S.squatAmt) * (1 - loungeTotal) * (1 - S.shield) : 0;
+    const lookUpLift = follow && pdy < -0.45 ? -Math.tanh((-pdy - 0.45) * 0.45) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal) * (1 - S.shield) : 0;
     const leanTargetX = (rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookDownLean + lookUpLift + (asleep && loungeTotal < 0.2 ? 0.08 : 0) + (actKind === "peek_mouse" ? 0.07 * actEnv : 0);
     const leanTargetY = ((peeking ? peekDir * (0.14 + rhythmBeat * 0.05)
       : follow ? Math.tanh(pdx * 0.32) * 0.08 * (1 - S.squatAmt) * (1 - loungeTotal)
@@ -3276,9 +3276,9 @@ export function createCapybaraLive(canvas) {
     if (asleep) {
       nodT = BASE_HEAD_PITCH + 0.28;
       tiltT = 0.09;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.06;
-      nodT = BASE_HEAD_PITCH + 0.04;
+      nodT = BASE_HEAD_PITCH + 0.08;
       tiltT = 0.06;
     } else if (aiCelebrating) {
       nodT = BASE_HEAD_PITCH - 0.03;
@@ -3392,9 +3392,10 @@ export function createCapybaraLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
-    S.turn += (turnT - S.turn) * jEase(9.5);
-    S.nod += (nodT - S.nod) * jEase(9.5);
-    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * jEase(7.5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * jEase(shieldHead ? 16 : 9.5);
+    S.nod += (nodT - S.nod) * jEase(shieldHead ? 16 : 9.5);
+    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * jEase(shieldHead ? 13 : 7.5);
     head.position.y = HEAD_IN_WAIST.y - (0.085 * S.typeAmt + 0.15 * pillowRestW) * groundMask;
     head.position.z = HEAD_IN_WAIST.z + 0.06 * pillowRestW * groundMask;
     head.rotation.set(S.nod - TORSO_TILT_X, S.turn, S.tilt);
@@ -3657,14 +3658,14 @@ export function createCapybaraLive(canvas) {
       );
       let tip = p.pos;
       if (cover > 0) {
-        // 仅按朝向微调手心。侧身或背向镜头时，目标仍留在眼旁。
+        // 仅按朝向微调手心；平面放在前突吻部前方，避免手掌和指尖穿进颊面。
         const eye = eyeCenters[side];
-        const planeZ = HEAD_RZ - 0.04;
+        const planeZ = HEAD_RZ + 0.14;
         coverTip.subVectors(coverView, eye).normalize();
         const parallax = (planeZ - eye.z) * smooth(0.10, 0.55, coverTip.z) / Math.max(0.40, coverTip.z);
         coverTip.set(
-          eye.x + clamp(coverTip.x * parallax, -0.17, 0.17) - sSign * 0.02,
-          eye.y + clamp(coverTip.y * parallax, -0.17, 0.17) + 0.065,
+          eye.x + clamp(coverTip.x * parallax, -0.17, 0.17) + sSign * 0.01,
+          eye.y + clamp(coverTip.y * parallax, -0.17, 0.17) + 0.105,
           planeZ,
         );
         head.localToWorld(coverTip);

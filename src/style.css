@@ -845,24 +845,56 @@ body.resolved-dark .menu {
   object-fit: cover;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22);
 }
-.ver-pill {
+.ver-pill,
+.menu button.ver-pill {
+  width: auto;
   font-size: 10px;
   font-weight: 650;
-  padding: 1.5px 7px;
+  padding: 2px 7.5px;
   border-radius: 999px;
   color: var(--pm-text-3);
   background: var(--pm-surface);
   border: 0.5px solid var(--pm-surface-border);
   flex: 0 0 auto;
+  gap: 3px;
 }
-.ver-pill.has-update {
+.menu button.ver-pill:hover {
+  background: var(--pm-surface-hover);
+  border-color: var(--pm-accent-border);
+  color: var(--pm-accent-fg);
+}
+.ver-pill.has-update,
+.menu button.ver-pill.has-update {
   color: #16a34a;
   background: rgba(34, 197, 94, 0.16);
   border-color: rgba(34, 197, 94, 0.34);
 }
+.menu button.ver-pill.has-update:hover {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: rgba(34, 197, 94, 0.52);
+  color: #15803d;
+}
+body.resolved-dark .ver-pill.has-update,
+body.resolved-dark .menu button.ver-pill.has-update,
+body.resolved-dark .menu button.update-ready {
+  color: #4ade80;
+}
+body.resolved-dark .menu button.ver-pill.has-update:hover {
+  color: #86efac;
+}
+@media (prefers-color-scheme: dark) {
+  body:not(.resolved-light) .ver-pill.has-update,
+  body:not(.resolved-light) .menu button.ver-pill.has-update,
+  body:not(.resolved-light) .menu button.update-ready {
+    color: #4ade80;
+  }
+  body:not(.resolved-light) .menu button.ver-pill.has-update:hover {
+    color: #86efac;
+  }
+}
 
 .group { display: flex; flex-direction: column; gap: 2.5px; padding: 2px 0; min-width: 0; }
-.seg + .group, .custom-pets-bar + .group, .cc-bar + .group, .group + .group {
+.skin-picker + .group, .seg + .group, .custom-pets-bar + .group, .cc-bar + .group, .group + .group {
   border-top: 1px solid var(--pm-divider);
   margin-top: 4px;
   padding-top: 5px;
@@ -897,24 +929,42 @@ body.resolved-dark .menu {
 .menu button[hidden] { display: none; }
 .menu button:focus-visible { outline: 2px solid rgba(56, 189, 248, 0.55); outline-offset: -2px; }
 
-/* 宠物：紧凑分段选择器（6 轨响应式网格，8 宠时自动呈 3+3+2 对称居中排布） */
+/* 宠物：可折叠紧凑分段选择器（默认收起至 2 行 6 格，展开后内部限高滚动，兼容后续不断扩充的角色） */
+.skin-picker {
+  border-radius: 11px;
+  background: var(--pm-surface);
+  border: 0.5px solid var(--pm-surface-border);
+  overflow: hidden;
+}
+.skin-picker-body {
+  padding: 3px;
+}
+.skin-picker.is-expanded .skin-picker-body {
+  max-height: 204px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pm-scroll) transparent;
+}
+.skin-picker-body::-webkit-scrollbar { width: 3px; }
+.skin-picker-body::-webkit-scrollbar-track { background: transparent; }
+.skin-picker-body::-webkit-scrollbar-thumb {
+  background: var(--pm-scroll);
+  border-radius: 999px;
+}
 .seg {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 3px;
-  padding: 3px;
-  border-radius: 11px;
-  background: var(--pm-surface);
-  border: 0.5px solid var(--pm-surface-border);
 }
 .seg > button {
   grid-column: span 2;
 }
-.seg > button:last-child:nth-child(3n + 1) {
+.seg > button.is-span-full {
   grid-column: 1 / -1;
 }
-.seg > button:nth-last-child(2):nth-child(3n + 1),
-.seg > button:last-child:nth-child(3n + 2) {
+.seg > button.is-span-half {
   grid-column: span 3;
 }
 .seg button {
@@ -933,12 +983,48 @@ body.resolved-dark .menu {
   font-weight: 660;
   box-shadow: var(--pm-seg-active-shadow);
 }
+.menu .seg button.skin-more-btn {
+  gap: 2.5px;
+  color: var(--pm-accent-fg);
+  background: var(--pm-accent-bg);
+  border: 0.5px dashed var(--pm-accent-border);
+  font-weight: 620;
+  padding: 4.5px 3px;
+}
+.menu .seg button.skin-more-btn:hover {
+  background: var(--pm-accent-hover);
+  color: var(--pm-accent-fg);
+}
+.skin-caret {
+  font-size: 9.5px;
+  line-height: 1;
+  opacity: 0.85;
+  flex: 0 0 auto;
+}
+.menu button.skin-collapse-bar {
+  width: 100%;
+  justify-content: center;
+  gap: 4px;
+  padding: 4.5px 6px;
+  border-radius: 0;
+  border-top: 0.5px solid var(--pm-divider);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pm-text-3);
+  background: transparent;
+}
+.menu button.skin-collapse-bar:hover {
+  background: var(--pm-surface-hover);
+  color: var(--pm-accent-fg);
+}
 
 .custom-pets-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 5px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 0.5px solid var(--pm-divider);
 }
 .custom-pets-bar[hidden] { display: none; }
 .cp-chip {

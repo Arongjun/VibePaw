@@ -2858,9 +2858,9 @@ export function createDimoLive(canvas) {
       turnT = 0;
       nodT = -0.15;
       tiltT = 0;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.18;
-      nodT = 0.04;
+      nodT = 0.06;
       tiltT = 0.09;
     } else if (petting) {
       turnT = -petSide * 0.08;
@@ -2979,12 +2979,13 @@ export function createDimoLive(canvas) {
       nodT = mix(nodT, -0.08, S.strikeAmt);
       tiltT = mix(tiltT, -0.14 * S.strikeDir + Math.sin(t / 130) * 0.04 * huffEnv, S.strikeAmt);
     }
+    const shieldHead = shielding || S.shield > 0.08;
     if (state.turnDebug != null) { S.turn = state.turnDebug; S.turnV = 0; }
-    else [S.turn, S.turnV] = damp(S.turn, S.turnV, turnT, 6.8, dt);
+    else [S.turn, S.turnV] = damp(S.turn, S.turnV, turnT, shieldHead ? 14 : 6.8, dt);
     if (state.nodDebug != null) { S.nod = state.nodDebug; S.nodV = 0; }
-    else [S.nod, S.nodV] = damp(S.nod, S.nodV, nodT, 6.0, dt);
+    else [S.nod, S.nodV] = damp(S.nod, S.nodV, nodT, shieldHead ? 14 : 6.0, dt);
     if (state.tiltDebug != null) { S.tilt = state.tiltDebug; S.tiltV = 0; }
-    else [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltT, 5.2, dt);
+    else [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltT, shieldHead ? 11 : 5.2, dt);
     head.rotation.set(S.nod, S.turn, S.tilt);
     famPos(famV, "HEAD", null, wl, ws);
     head.position.z = mix(HEAD_Z, famV.z, kE) - fwd * 0.5 + 0.08 * gaitAmp * strideK;
@@ -3100,7 +3101,7 @@ export function createDimoLive(canvas) {
     const home = atHome();
     // 走动时护盾立即生效，等迪莫坐下才从头播放抬爪弧线。
     const raisePaws = shielding && kE < 0.35;
-    S.pawShield += ((raisePaws ? 1 : 0) - S.pawShield) * ease(raisePaws ? 14 : 9);
+    S.pawShield += ((raisePaws ? 1 : 0) - S.pawShield) * ease(raisePaws ? 18 : 10);
     const coverEyes = S.pawShield > 0.03 && !grabbed;
     // 原有描边按模型尺寸缩放，额外这一像素让小窗也能看清两只爪子。
     const rimPixels = coverEyes ? smooth(0.12, 0.85, S.pawShield) : 0;
@@ -3151,7 +3152,7 @@ export function createDimoLive(canvas) {
             standPaw.lerpVectors(REST[side], famV, kE);
             if (coverEyes) {
               const s = side === "L" ? -1 : 1;
-              goal.set(s * 0.36, 0.14 + Math.sin(t / 320 + s) * 0.014, HEAD_R[2] + 0.36);
+              goal.set(s * 0.37, 0.18 + Math.sin(t / 320 + s) * 0.014, HEAD_R[2] + 0.39);
               head.localToWorld(goal);
               cat.worldToLocal(goal);
               standPaw.lerp(goal, S.pawShield);
@@ -3186,7 +3187,7 @@ export function createDimoLive(canvas) {
               ep.getPawTarget(side, cat, shoulderNow, peekPawGoal);
               standPaw.lerp(peekPawGoal, !show ? 1 : ep.amt);
             }
-            const quick = state.standDebug != null || pd ? 1000 : S.shield > 0.05 ? 18 : ep.amt > 0.02 ? (ep.waveAmt > 0.05 ? 20 : 14) : S.strikeAmt > 0.1 ? 14 : aiCelebrating ? 26 : S.waveAmt > 0.05 ? 24 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
+            const quick = state.standDebug != null || pd ? 1000 : S.shield > 0.05 ? 28 : ep.amt > 0.02 ? (ep.waveAmt > 0.05 ? 20 : 14) : S.strikeAmt > 0.1 ? 14 : aiCelebrating ? 26 : S.waveAmt > 0.05 ? 24 : jumping ? 35 : mix(8.5, 30, smooth(0.01, 0.22, gaitAmp));
             p.pos.lerp(standPaw, ease(quick));
           }
         }

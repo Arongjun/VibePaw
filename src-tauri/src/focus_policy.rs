@@ -2,15 +2,22 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 //! Windows 焦点隐私策略：
-//! - 明确的密码框（`ES_PASSWORD` 或 UIA `IsPassword == true`）无条件开启保护；
-//! - 非 Chromium 控件（终端、游戏、IDE、文件管理器等）在 `IsPassword` 返回 `NotSupported` 时遵循 UIA 默认语义（非密码框），避免日常使用频繁误触发捂眼；
-//! - Chromium / Electron 窗口仅在首次冷启动预热期（默认 3s 内、尚未解析出具体非容器控件前）对 `Document`/`Window`/`Pane`/`Custom` 与 `NotSupported` 采用 fail-closed 保护，
-//!   并在焦点刚切入 Chromium 窗口的短暂过渡期（400ms）防御跨进程陈旧 UIA 焦点；预热完成后正常浏览网页正文或使用 IDE/终端不再误捂眼。
+//! - 明确的密码框（单行 `ES_PASSWORD` 或 UIA `IsPassword == true`）无条件开启护盾与遮眼动画；
+//! - 非 Chromium 控件（桌面、任务栏、资源管理器、终端、游戏、提权窗口、IDE/工控软件等）在
+//!   `IsPassword` 为 `NotSupported` 或 UIA 不可用时绝不误触发遮眼；
+//! - Chromium / Electron / WebView2 窗口：
+//!   - 后台空转轮询与非文本按键（如 `Alt+Tab` 松键、方向键、快捷键）绝不因预热期、切窗过渡
+//!     或瞬态 UIA 报错（例如中文输入法候选框关闭、切标签页）而主动拉起遮眼动画；
+//!   - 仅在冷启动预热期收到真实文本输入按下时开启护盾以防护冷启动密码框首键，切窗过渡或瞬态
+//!     UIA 抖动时静默抑制该单次存疑按键而不误闪遮眼；
+//!   - 已经处于密码框护盾状态时，允许在短暂（500ms）瞬态 UIA 抖动内平滑保持护盾，超时或切窗
+//!     即刻解除，绝不卡死在遮眼状态。
 
 use std::time::{Duration, Instant};
 
-pub const CHROMIUM_WARMUP: Duration = Duration::from_millis(3000);
+pub const CHROMIUM_WARMUP: Duration = Duration::from_millis(2000);
 pub const CHROMIUM_SWITCH_GUARD: Duration = Duration::from_millis(400);
+pub const TRANSIENT_UIA_HOLD: Duration = Duration::from_millis(500);
 const MAX_KNOWN_CHROMIUM: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,14 +27,38 @@ pub enum PasswordProperty {
     NotSupported,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusCheckKind {
+    /// 后台周期轮询（当前没有按键事件到达）。
+    Poll,
+    /// 修饰键、导航键、功能键或按键抬起（例如 `Alt+Tab` 松键、`Ctrl`、`Esc`、方向键）。
+    NonTextKey,
+    /// 可输入字符或编辑键的按下事件（字母、数字、符号、空格、退格、IME 组合键等）。
+    TextKeyDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusDecision {
+    /// 明确非密码框或已稳定的普通焦点：关闭系统护盾并正常派发按键。
+    Allow,
+    /// 切窗过渡或瞬态 UIA 抖动：静默抑制本次存疑按键以防泄漏，但不拉起视觉遮眼动画。
+    SuppressKeyQuietly,
+    /// 明确密码框，或冷启动未解析 Chromium 窗口收到真实文本按键：开启系统护盾并遮眼。
+    Shield,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FocusObservation {
     /// 顶层前景窗口句柄（无顶层句柄时回退目标句柄），用于区分同一浏览器内的子控件切换与全新窗口。
     pub window_hwnd: usize,
+    /// 顶层前景窗口所属 PID（兼容 WebView2 / 嵌入式 Chromium 宿主与渲染子进程不同 PID）。
+    pub foreground_pid: u32,
     /// `GUITHREADINFO.hwndFocus` 是否有效（启动过渡期可能暂为空）。
     pub has_focus_hwnd: bool,
     pub is_chromium: bool,
     pub owner_pid: u32,
+    /// UIA 是否成功获取到当前焦点元素。
+    pub has_element: bool,
     pub element_pid: u32,
     pub has_keyboard_focus: bool,
     pub is_container: bool,
@@ -46,6 +77,8 @@ struct ChromiumWindowState {
 pub struct FocusPolicy {
     known_chromium: Vec<ChromiumWindowState>,
     active_chromium: Option<((usize, u32), Instant)>,
+    last_shield_window: Option<(usize, u32)>,
+    transient_error_since: Option<Instant>,
 }
 
 impl FocusPolicy {
@@ -53,19 +86,55 @@ impl FocusPolicy {
         Self::default()
     }
 
-    pub fn is_protected(&mut self, obs: FocusObservation, now: Instant) -> bool {
+    /// 切离 Chromium（如桌面、无前景窗口、自身窗口或窗口已销毁）时重置瞬态切换状态。
+    pub fn reset_non_chromium(&mut self) {
+        self.active_chromium = None;
+        self.last_shield_window = None;
+        self.transient_error_since = None;
+    }
+
+    pub fn evaluate(
+        &mut self,
+        obs: FocusObservation,
+        kind: FocusCheckKind,
+        currently_shielded: bool,
+        now: Instant,
+    ) -> FocusDecision {
+        let win_pid = if obs.owner_pid != 0 {
+            obs.owner_pid
+        } else {
+            obs.foreground_pid
+        };
+
+        // 1. 明确密码框：无条件立即开启护盾与遮眼。
         if obs.is_password == PasswordProperty::True {
-            return true;
-        }
-        if !obs.is_chromium {
-            self.active_chromium = None;
-            return false;
-        }
-        if obs.window_hwnd == 0 || obs.owner_pid == 0 {
-            return true;
+            self.last_shield_window = if obs.window_hwnd != 0 {
+                Some((obs.window_hwnd, win_pid))
+            } else {
+                None
+            };
+            self.transient_error_since = None;
+            return FocusDecision::Shield;
         }
 
-        let key = (obs.window_hwnd, obs.owner_pid);
+        // 2. 非 Chromium 窗口：未命中 ES_PASSWORD / UIA IsPassword == true 即直接放行，绝不误遮眼。
+        if !obs.is_chromium {
+            self.reset_non_chromium();
+            return FocusDecision::Allow;
+        }
+
+        // 3. 窗口句柄或 PID 无效（窗口关闭瞬间等）：轮询直接放行，存疑按键静默抑制不闪遮眼。
+        if obs.window_hwnd == 0 || win_pid == 0 {
+            self.transient_error_since = None;
+            return match kind {
+                FocusCheckKind::Poll => FocusDecision::Allow,
+                FocusCheckKind::NonTextKey | FocusCheckKind::TextKeyDown => {
+                    FocusDecision::SuppressKeyQuietly
+                }
+            };
+        }
+
+        let key = (obs.window_hwnd, win_pid);
         let active_since = match self.active_chromium {
             Some((prev, since)) if prev == key => since,
             _ => {
@@ -101,17 +170,85 @@ impl FocusPolicy {
         let entry = &mut self.known_chromium[idx];
         let is_warming =
             !entry.resolved && now.saturating_duration_since(entry.first_seen) < CHROMIUM_WARMUP;
-        let pid_matches = obs.element_pid == obs.owner_pid;
+        let pid_matches = obs.has_element
+            && (obs.element_pid == obs.owner_pid
+                || (obs.foreground_pid != 0 && obs.element_pid == obs.foreground_pid));
 
+        // 4. Chromium 瞬态 UIA 查询失败（例如中文 IME 候选框消失、切标签页、DOM 重绘）：
+        //    - 未在密码框时绝不因 UIA 报错主动拉起遮眼；
+        //    - 已在同窗口密码框内时仅短暂保持护盾（<= 500ms），避免抖动脱保且绝不卡死。
+        if !obs.has_element {
+            if currently_shielded && self.last_shield_window == Some(key) {
+                let first_err = *self.transient_error_since.get_or_insert(now);
+                if now.saturating_duration_since(first_err) < TRANSIENT_UIA_HOLD {
+                    return FocusDecision::Shield;
+                }
+                self.last_shield_window = None;
+                self.transient_error_since = None;
+                return FocusDecision::Allow;
+            }
+            self.transient_error_since = None;
+            return match kind {
+                FocusCheckKind::Poll => FocusDecision::Allow,
+                FocusCheckKind::TextKeyDown if is_warming => {
+                    self.last_shield_window = Some(key);
+                    FocusDecision::Shield
+                }
+                FocusCheckKind::TextKeyDown | FocusCheckKind::NonTextKey => {
+                    FocusDecision::SuppressKeyQuietly
+                }
+            };
+        }
+
+        self.transient_error_since = None;
+
+        // 5. 焦点句柄未就绪 / 跨进程陈旧 UIA 焦点 / 缺少键盘焦点：
         if !obs.has_focus_hwnd || !pid_matches || !obs.has_keyboard_focus {
-            return is_warming || is_switching;
-        }
-        if obs.is_container || obs.is_password == PasswordProperty::NotSupported {
-            return is_warming;
+            if currently_shielded
+                && self.last_shield_window == Some(key)
+                && (is_warming || is_switching)
+            {
+                return FocusDecision::Shield;
+            }
+            if is_warming || is_switching {
+                return match kind {
+                    FocusCheckKind::Poll => FocusDecision::Allow,
+                    FocusCheckKind::TextKeyDown if is_warming => {
+                        self.last_shield_window = Some(key);
+                        FocusDecision::Shield
+                    }
+                    FocusCheckKind::TextKeyDown | FocusCheckKind::NonTextKey => {
+                        FocusDecision::SuppressKeyQuietly
+                    }
+                };
+            }
+            self.last_shield_window = None;
+            return FocusDecision::Allow;
         }
 
+        // 6. 同进程容器节点（Document/Window/Pane/Custom）或 IsPassword == NotSupported：
+        if obs.is_container || obs.is_password == PasswordProperty::NotSupported {
+            if currently_shielded && self.last_shield_window == Some(key) && is_warming {
+                return FocusDecision::Shield;
+            }
+            if is_warming {
+                return match kind {
+                    FocusCheckKind::Poll => FocusDecision::Allow,
+                    FocusCheckKind::TextKeyDown => {
+                        self.last_shield_window = Some(key);
+                        FocusDecision::Shield
+                    }
+                    FocusCheckKind::NonTextKey => FocusDecision::SuppressKeyQuietly,
+                };
+            }
+            self.last_shield_window = None;
+            return FocusDecision::Allow;
+        }
+
+        // 7. 已明确解析到同进程具体非密码控件（普通 Edit/Button/Link 等）。
         entry.resolved = true;
-        false
+        self.last_shield_window = None;
+        FocusDecision::Allow
     }
 }
 
@@ -122,9 +259,11 @@ mod tests {
     fn chromium_obs(window_hwnd: usize, pid: u32) -> FocusObservation {
         FocusObservation {
             window_hwnd,
+            foreground_pid: pid,
             has_focus_hwnd: true,
             is_chromium: true,
             owner_pid: pid,
+            has_element: true,
             element_pid: pid,
             has_keyboard_focus: true,
             is_container: false,
@@ -132,129 +271,281 @@ mod tests {
         }
     }
 
-    #[test]
-    fn non_chromium_not_supported_does_not_false_trigger_shield() {
-        let mut policy = FocusPolicy::new();
-        let t0 = Instant::now();
-        let terminal = FocusObservation {
-            window_hwnd: 0x100,
+    fn non_chromium_obs(window_hwnd: usize, pid: u32) -> FocusObservation {
+        FocusObservation {
+            window_hwnd,
+            foreground_pid: pid,
             has_focus_hwnd: true,
             is_chromium: false,
-            owner_pid: 42,
-            element_pid: 42,
+            owner_pid: pid,
+            has_element: true,
+            element_pid: pid,
             has_keyboard_focus: true,
-            is_container: true,
+            is_container: false,
             is_password: PasswordProperty::NotSupported,
-        };
-        assert!(!policy.is_protected(terminal, t0));
-
-        let mut wpf_password = terminal;
-        wpf_password.is_password = PasswordProperty::True;
-        assert!(policy.is_protected(wpf_password, t0));
+        }
     }
 
     #[test]
-    fn electron_cold_password_is_protected_before_uia_resolves() {
+    fn non_chromium_not_supported_or_missing_uia_never_false_triggers_shield() {
         let mut policy = FocusPolicy::new();
         let t0 = Instant::now();
 
-        // 从普通 WinForms 切入全新冷启动 Electron 密码窗口
-        assert!(!policy.is_protected(
-            FocusObservation {
-                window_hwnd: 0x10,
-                has_focus_hwnd: true,
-                is_chromium: false,
-                owner_pid: 1,
-                element_pid: 1,
-                has_keyboard_focus: true,
-                is_container: false,
-                is_password: PasswordProperty::False,
-            },
-            t0
-        ));
+        let terminal = non_chromium_obs(0x100, 42);
+        assert_eq!(
+            policy.evaluate(terminal, FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(terminal, FocusCheckKind::TextKeyDown, false, t0),
+            FocusDecision::Allow
+        );
 
-        // Electron 刚聚焦时先报告非密码 Document / NotSupported / 上一进程残留焦点
+        // Elevated app / game / desktop where UIA GetFocusedElement fails
+        let mut no_uia = terminal;
+        no_uia.has_element = false;
+        assert_eq!(
+            policy.evaluate(no_uia, FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(no_uia, FocusCheckKind::TextKeyDown, false, t0),
+            FocusDecision::Allow
+        );
+
+        // Real WPF/WinForms password box still shields immediately
+        let mut wpf_password = terminal;
+        wpf_password.is_password = PasswordProperty::True;
+        assert_eq!(
+            policy.evaluate(wpf_password, FocusCheckKind::Poll, false, t0),
+            FocusDecision::Shield
+        );
+    }
+
+    #[test]
+    fn opening_or_switching_chromium_does_not_cover_eyes_during_idle_or_alt_tab() {
+        let mut policy = FocusPolicy::new();
+        let t0 = Instant::now();
+
+        // 1. Opening a brand-new Chrome/Electron window on a normal webpage (Document):
+        //    Idle polling must NEVER falsely raise eye-covering during warmup!
+        let mut doc = chromium_obs(0x300, 500);
+        doc.is_container = true;
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::Poll, false, t0 + Duration::from_millis(500)),
+            FocusDecision::Allow
+        );
+
+        // Non-text key (e.g. Alt+Tab release or ArrowDown) must not flash visual eye-covering
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::NonTextKey, false, t0 + Duration::from_millis(600)),
+            FocusDecision::SuppressKeyQuietly
+        );
+
+        // 2. After warmup, browsing and typing on Document are completely unobstructed
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t0 + CHROMIUM_WARMUP),
+            FocusDecision::Allow
+        );
+
+        // 3. Switch away to non-Chromium app, then Alt+Tab back into Chrome with stale PID:
+        //    Idle poll allows; immediate key during 400ms switch guard is quietly suppressed
+        //    without flashing eye-covering; once UIA catches up it delivers normally.
+        let t1 = t0 + Duration::from_secs(10);
+        assert_eq!(
+            policy.evaluate(non_chromium_obs(0x400, 600), FocusCheckKind::Poll, false, t1),
+            FocusDecision::Allow
+        );
+        let mut stale_switch = doc;
+        stale_switch.element_pid = 600;
+        assert_eq!(
+            policy.evaluate(stale_switch, FocusCheckKind::Poll, false, t1 + Duration::from_millis(10)),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(
+                stale_switch,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t1 + Duration::from_millis(15)
+            ),
+            FocusDecision::SuppressKeyQuietly
+        );
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t1 + Duration::from_millis(30)),
+            FocusDecision::Allow
+        );
+    }
+
+    #[test]
+    fn electron_cold_password_is_protected_on_first_keystroke_before_uia_resolves() {
+        let mut policy = FocusPolicy::new();
+        let t0 = Instant::now();
+
+        // Start from ordinary WinForms field
+        assert_eq!(
+            policy.evaluate(non_chromium_obs(0x10, 1), FocusCheckKind::TextKeyDown, false, t0),
+            FocusDecision::Allow
+        );
+
+        // Brand-new Electron password window opens; UIA temporarily reports Document / NotSupported / stale PID
         let mut doc = chromium_obs(0x200, 999);
         doc.is_container = true;
-        assert!(policy.is_protected(doc, t0 + Duration::from_millis(50)));
+        // First real character typed during cold-start warmup MUST shield immediately (0 leaked keys)
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t0 + Duration::from_millis(50)),
+            FocusDecision::Shield
+        );
+        // Subsequent poll while still warming holds the active shield smoothly (no flicker)
+        assert_eq!(
+            policy.evaluate(doc, FocusCheckKind::Poll, true, t0 + Duration::from_millis(130)),
+            FocusDecision::Shield
+        );
 
         let mut not_supported = chromium_obs(0x200, 999);
         not_supported.is_password = PasswordProperty::NotSupported;
-        assert!(policy.is_protected(not_supported, t0 + Duration::from_millis(120)));
+        assert_eq!(
+            policy.evaluate(
+                not_supported,
+                FocusCheckKind::TextKeyDown,
+                true,
+                t0 + Duration::from_millis(160)
+            ),
+            FocusDecision::Shield
+        );
 
-        let mut stale_pid = chromium_obs(0x200, 999);
-        stale_pid.element_pid = 1;
-        assert!(policy.is_protected(stale_pid, t0 + Duration::from_millis(180)));
-
-        // UIA 就绪后识别为密码 Edit，持续保持保护
+        // UIA resolves password Edit -> stays shielded
         let mut pwd_edit = chromium_obs(0x200, 999);
         pwd_edit.is_password = PasswordProperty::True;
-        assert!(policy.is_protected(pwd_edit, t0 + Duration::from_millis(600)));
+        assert_eq!(
+            policy.evaluate(pwd_edit, FocusCheckKind::Poll, true, t0 + Duration::from_millis(600)),
+            FocusDecision::Shield
+        );
 
-        // Tab 切回普通输入框后立即放行
-        assert!(!policy.is_protected(chromium_obs(0x200, 999), t0 + Duration::from_millis(900)));
+        // Tab to ordinary Edit -> immediately clears shield
+        assert_eq!(
+            policy.evaluate(
+                chromium_obs(0x200, 999),
+                FocusCheckKind::Poll,
+                true,
+                t0 + Duration::from_millis(900)
+            ),
+            FocusDecision::Allow
+        );
     }
 
     #[test]
-    fn settled_chromium_document_allows_browsing_and_alt_tab_without_flash() {
+    fn transient_uia_error_never_raises_shield_and_never_sticks_shield() {
         let mut policy = FocusPolicy::new();
         let t0 = Instant::now();
 
-        // 1. 新 Chrome 窗口直接落到网页正文：预热期内保护，满 3s 后放行
-        let mut doc = chromium_obs(0x300, 500);
-        doc.is_container = true;
-        assert!(policy.is_protected(doc, t0));
-        assert!(policy.is_protected(doc, t0 + Duration::from_millis(1500)));
-        assert!(!policy.is_protected(doc, t0 + CHROMIUM_WARMUP));
+        // Settled Chrome window
+        assert_eq!(
+            policy.evaluate(chromium_obs(0x500, 777), FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
 
-        // 2. 切去非 Chromium 应用，再 Alt+Tab 切回同一 Chrome 网页正文：
-        // 若 UIA 已追上（同进程、有键盘焦点），不再误捂眼；仅跨进程陈旧焦点瞬间受 400ms 防护。
-        let t1 = t0 + Duration::from_secs(10);
-        assert!(!policy.is_protected(
-            FocusObservation {
-                window_hwnd: 0x400,
-                has_focus_hwnd: true,
-                is_chromium: false,
-                owner_pid: 600,
-                element_pid: 600,
-                has_keyboard_focus: true,
-                is_container: false,
-                is_password: PasswordProperty::NotSupported,
-            },
-            t1
-        ));
+        // Transient UIA_E_ELEMENTNOTAVAILABLE (e.g. Chinese IME commit / tab switch) while NOT shielded
+        let mut missing = chromium_obs(0x500, 777);
+        missing.has_element = false;
+        assert_eq!(
+            policy.evaluate(missing, FocusCheckKind::Poll, false, t0 + Duration::from_millis(50)),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(
+                missing,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0 + Duration::from_millis(60)
+            ),
+            FocusDecision::SuppressKeyQuietly
+        );
 
-        let mut stale_switch = doc;
-        stale_switch.element_pid = 600;
-        assert!(policy.is_protected(stale_switch, t1 + Duration::from_millis(10)));
-        assert!(!policy.is_protected(doc, t1 + Duration::from_millis(30)));
-
-        // 3. 预热完成的窗口点进密码框依然立即受保护
-        let mut pwd = chromium_obs(0x300, 500);
+        // Inside a real password box, a brief transient UIA error holds the shield...
+        let mut pwd = chromium_obs(0x500, 777);
         pwd.is_password = PasswordProperty::True;
-        assert!(policy.is_protected(pwd, t1 + Duration::from_millis(100)));
+        assert_eq!(
+            policy.evaluate(pwd, FocusCheckKind::Poll, false, t0 + Duration::from_secs(1)),
+            FocusDecision::Shield
+        );
+        assert_eq!(
+            policy.evaluate(
+                missing,
+                FocusCheckKind::Poll,
+                true,
+                t0 + Duration::from_millis(1100)
+            ),
+            FocusDecision::Shield
+        );
+        // ...but persistent UIA failure clears after TRANSIENT_UIA_HOLD so it never gets stuck
+        assert_eq!(
+            policy.evaluate(
+                missing,
+                FocusCheckKind::Poll,
+                true,
+                t0 + Duration::from_millis(1100) + TRANSIENT_UIA_HOLD
+            ),
+            FocusDecision::Allow
+        );
     }
 
     #[test]
-    fn resolved_chromium_edit_tolerates_transient_not_supported_on_keyup() {
+    fn webview2_host_and_child_pid_both_match_and_resolve() {
         let mut policy = FocusPolicy::new();
         let t0 = Instant::now();
-        // 普通输入框已成功解析一次后，紧随其后的偶发 NotSupported 不应截断 keyup
-        assert!(!policy.is_protected(chromium_obs(0x500, 777), t0));
-        let mut blip = chromium_obs(0x500, 777);
-        blip.is_password = PasswordProperty::NotSupported;
-        assert!(!policy.is_protected(blip, t0 + Duration::from_millis(20)));
+        // Host foreground PID = 1000, WebView2 child HWND PID = 2000, UIA element reports host PID 1000
+        let obs = FocusObservation {
+            window_hwnd: 0x700,
+            foreground_pid: 1000,
+            has_focus_hwnd: true,
+            is_chromium: true,
+            owner_pid: 2000,
+            has_element: true,
+            element_pid: 1000,
+            has_keyboard_focus: true,
+            is_container: false,
+            is_password: PasswordProperty::False,
+        };
+        assert_eq!(
+            policy.evaluate(obs, FocusCheckKind::TextKeyDown, false, t0),
+            FocusDecision::Allow
+        );
     }
 
     #[test]
     fn recycled_hwnd_with_new_pid_gets_fresh_warmup() {
         let mut policy = FocusPolicy::new();
         let t0 = Instant::now();
-        assert!(!policy.is_protected(chromium_obs(0x600, 1001), t0));
+        assert_eq!(
+            policy.evaluate(chromium_obs(0x600, 1001), FocusCheckKind::Poll, false, t0),
+            FocusDecision::Allow
+        );
 
-        // 同一 HWND 被新进程复用（例如 Electron 多轮冷启动测试）
         let mut new_proc_doc = chromium_obs(0x600, 1002);
         new_proc_doc.is_container = true;
-        assert!(policy.is_protected(new_proc_doc, t0 + Duration::from_secs(5)));
+        // Idle poll still doesn't falsely cover eyes, but a real keystroke during cold warmup shields!
+        assert_eq!(
+            policy.evaluate(
+                new_proc_doc,
+                FocusCheckKind::Poll,
+                false,
+                t0 + Duration::from_secs(5)
+            ),
+            FocusDecision::Allow
+        );
+        assert_eq!(
+            policy.evaluate(
+                new_proc_doc,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0 + Duration::from_secs(5)
+            ),
+            FocusDecision::Shield
+        );
     }
 }

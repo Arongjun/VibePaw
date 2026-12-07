@@ -247,6 +247,7 @@ function createRilakkumaArmMaterial() {
       uBounce: { value: new THREE.Color(RILAKKUMA_PAL.FUR_BOUNCE) },
       uInk: { value: new THREE.Color(RILAKKUMA_PAL.INK) },
       uLightDir: { value: new THREE.Vector3(0.24, 0.72, 0.65).normalize() },
+      uCover: { value: 0 },
     },
     vertexShader: `
       attribute float armT;
@@ -267,6 +268,7 @@ function createRilakkumaArmMaterial() {
       uniform vec3 uBounce;
       uniform vec3 uInk;
       uniform vec3 uLightDir;
+      uniform float uCover;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying float vArmT;
@@ -284,7 +286,7 @@ function createRilakkumaArmMaterial() {
         float rim = pow(1.0 - ndv, 2.8) * smoothstep(-0.1, 0.6, n.y);
         col = mix(col, vec3(1.0, 0.96, 0.88), rim * 0.10 * bounceBand);
         // 远端爪尖柔焦轮廓描边，在白色肚皮前与敲键时轮廓清晰
-        float pawEdge = smoothstep(0.42, 0.75, vArmT) * smoothstep(0.50, 0.16, ndv);
+        float pawEdge = smoothstep(0.42, 0.75, vArmT) * smoothstep(0.50, 0.16, ndv) * (1.0 - uCover);
         col = mix(col, uInk, pawEdge * 0.86);
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
@@ -1107,7 +1109,7 @@ export function createRilakkumaLive(canvas) {
   const HOVER = { L: V(-0.66, 0.58, 0.44), R: V(0.66, 0.58, 0.44) };
 
   const armGeo = createRilakkumaArmGeometry(isLow ? 12 : 16, isLow ? 14 : 18);
-  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 12 : 16, 10);
+  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 14 : 20, isLow ? 12 : 16);
   upperArmGeo.setAttribute("armT", new THREE.BufferAttribute(new Float32Array(upperArmGeo.attributes.position.count), 1));
   const pawRig = {};
   for (const side of ["L", "R"]) {
@@ -1596,7 +1598,7 @@ export function createRilakkumaLive(canvas) {
       mix(-loungeRestW * 0.46, ep.rootRotZ, ep.amt),
     );
 
-    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
+    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) * (1 - S.shield) : 0;
     const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) - bellyW * 0.10 + napW * 0.20 + loungeW * 0.04;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
@@ -1638,9 +1640,9 @@ export function createRilakkumaLive(canvas) {
     if (asleep) {
       nodT = -0.06;
       tiltT = 0.10;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.06;
-      nodT = BASE_HEAD_PITCH + 0.06;
+      nodT = BASE_HEAD_PITCH + 0.10;
       tiltT = 0.06;
     } else if (aiCelebrating) {
       nodT = BASE_HEAD_PITCH - 0.06;
@@ -1696,9 +1698,10 @@ export function createRilakkumaLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
-    S.turn += (turnT - S.turn) * ease(7.5);
-    S.nod += (nodT - S.nod) * ease(8.5);
-    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(5.5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
+    S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
+    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(shieldHead ? 13 : 5.5);
     head.position.set(0, 1.28 - napRestW * 0.08, 0.03 + napRestW * 0.06);
     head.rotation.set(S.nod, S.turn, S.tilt);
 

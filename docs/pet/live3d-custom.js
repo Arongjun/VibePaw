@@ -677,7 +677,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           vec3 nView = normalMatrix * normal;
           float nLen = length(nView);
           vec3 coverDir = nLen > 1e-5 ? nView / nLen : vec3(0.0, 0.0, 1.0);
-          vec4 mvCover = vec4(mvBase.xyz + coverDir * 0.028, 1.0);
+          vec4 mvCover = vec4(mvBase.xyz + coverDir * 0.028 + vec3(0.0, 0.0, 0.045), 1.0);
           gl_Position = projectionMatrix * mix(mvRest, mvCover, uCover);
         }
       `,
@@ -1067,9 +1067,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     if (asleep) {
       nodT = 0.44;
       tiltT = 0.14;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.18;
-      nodT = 0.04;
+      nodT = 0.06;
       tiltT = 0.09;
     } else if (aiCelebrating) {
       nodT = -0.14;
@@ -1113,15 +1113,16 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       nodT = mix(nodT, actNod, customActSum);
       tiltT = mix(tiltT, actTilt, customActSum);
     }
-    if (ep.amt > 0.02 && !show && !asleep && !shielding && S.shield <= 0.35 && !petting && !aiCelebrating && !aiWaiting) {
+    if (ep.amt > 0.02 && !show && !asleep && !shielding && S.shield <= 0.08 && !petting && !aiCelebrating && !aiWaiting) {
       const lookWeight = state.pointer ? 0.22 : 0;
       turnT = mix(turnT, mix(ep.headTurn, turnT, lookWeight), ep.amt);
       nodT = mix(nodT, mix(ep.headNod, nodT, lookWeight), ep.amt);
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
-    S.turn += (turnT - S.turn) * ease(7);
-    S.nod += (nodT - S.nod) * ease(6);
-    S.tilt += (tiltT - S.tilt) * ease(5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7);
+    S.nod += (nodT - S.nod) * ease(shieldHead ? 15 : 6);
+    S.tilt += (tiltT - S.tilt) * ease(shieldHead ? 12 : 5);
     head.rotation.set(S.nod, S.turn, S.tilt);
 
     const rhythmEarPerk = rhythmActive && !asleep ? 0.05 + rhythmBeat * 0.12 : peeking && !asleep ? 0.04 : 0;
@@ -1200,7 +1201,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             upper.worldToLocal(goal);
             goal.lerpVectors(REST[side], goal, S.shield);
             goal.z += Math.sin(S.shield * Math.PI) * 0.32 * bp.body.headScale;
-            p.pos.lerp(goal, ease(16));
+            p.pos.lerp(goal, ease(28));
           } else if (aiCelebrating) {
             const s = side === "L" ? -1 : 1;
             goal.set(s * 0.68, 1.48 + Math.sin(t / 80 + s) * 0.09, 0.72);

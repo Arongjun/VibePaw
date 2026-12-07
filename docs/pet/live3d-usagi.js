@@ -248,6 +248,7 @@ function createUsagiArmMaterial() {
       uBounce: { value: new THREE.Color(USAGI_PAL.FUR_BOUNCE) },
       uInk: { value: new THREE.Color(USAGI_PAL.INK) },
       uLightDir: { value: new THREE.Vector3(0.24, 0.72, 0.65).normalize() },
+      uCover: { value: 0 },
     },
     vertexShader: `
       attribute float armT;
@@ -268,6 +269,7 @@ function createUsagiArmMaterial() {
       uniform vec3 uBounce;
       uniform vec3 uInk;
       uniform vec3 uLightDir;
+      uniform float uCover;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying float vArmT;
@@ -284,7 +286,7 @@ function createUsagiArmMaterial() {
         float ndv = max(dot(n, v), 0.0);
         float rim = pow(1.0 - ndv, 2.8) * smoothstep(-0.1, 0.6, n.y);
         col = mix(col, vec3(1.0, 0.992, 0.95), rim * 0.12 * bounceBand);
-        float pawEdge = smoothstep(0.42, 0.75, vArmT) * smoothstep(0.50, 0.16, ndv);
+        float pawEdge = smoothstep(0.42, 0.75, vArmT) * smoothstep(0.50, 0.16, ndv) * (1.0 - uCover);
         col = mix(col, uInk, pawEdge * 0.88);
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
@@ -1153,7 +1155,7 @@ export function createUsagiLive(canvas) {
   const HOVER = { L: V(-0.80, 0.60, 0.44), R: V(0.80, 0.60, 0.44) };
 
   const armGeo = createUsagiArmGeometry(isLow ? 12 : 16, isLow ? 14 : 18);
-  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 12 : 16, 10);
+  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 14 : 20, isLow ? 12 : 16);
   upperArmGeo.setAttribute("armT", new THREE.BufferAttribute(new Float32Array(upperArmGeo.attributes.position.count), 1));
   const pawRig = {};
   for (const side of ["L", "R"]) {
@@ -1644,7 +1646,7 @@ export function createUsagiLive(canvas) {
       mix(0, ep.rootRotZ, ep.amt),
     );
 
-    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
+    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) * (1 - S.shield) : 0;
     const leanTargetX = (keyCount > 0 && show ? 0.10 : mousing && !lookUpLift ? 0.06 : rhythmActive ? 0.04 + rhythmBeat * 0.05 : 0) + lookUpLift + (asleep ? 0.08 : 0) + sneakW * 0.12 + napW * 0.16;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.22, -0.22, 0.22)
@@ -1680,9 +1682,9 @@ export function createUsagiLive(canvas) {
     if (asleep) {
       nodT = 0.20;
       tiltT = 0.12;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.06;
-      nodT = BASE_HEAD_PITCH + 0.06;
+      nodT = BASE_HEAD_PITCH + 0.12;
       tiltT = 0.06;
     } else if (aiCelebrating) {
       nodT = BASE_HEAD_PITCH - 0.06;
@@ -1738,9 +1740,10 @@ export function createUsagiLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
-    S.turn += (turnT - S.turn) * ease(7.5);
-    S.nod += (nodT - S.nod) * ease(8.5);
-    S.tilt += (tiltT - S.tilt) * ease(5.5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
+    S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
+    S.tilt += (tiltT - S.tilt) * ease(shieldHead ? 13 : 5.5);
     head.rotation.set(S.nod, S.turn, S.tilt);
 
     const flopTarget = yahaActive || aiCelebrating ? 0.92 : petting ? 0.46 : 0;
@@ -1817,7 +1820,7 @@ export function createUsagiLive(canvas) {
       }
     }
 
-    const browLift = yahaActive || aiCelebrating || grooveW > 0.2 ? 0.014 : sneakW > 0.2 ? 0.008 : follow && pdy < -0.5 ? 0.010 : petting ? -0.005 : 0;
+    const browLift = yahaActive || aiCelebrating || grooveW > 0.2 ? 0.014 : sneakW > 0.2 ? 0.008 : !shielding && S.shield < 0.08 && follow && pdy < -0.5 ? 0.010 : petting ? -0.005 : 0;
     for (const b of browRig) {
       b.grp.position.y = browLift;
     }

@@ -1637,7 +1637,7 @@ export function createDollLive(canvas) {
     }
 
     const typingNow = !isStrike && keyCount > 0;
-    const bodyFollowYaw = follow && !typingNow ? Math.tanh(pdx * 0.55) * 0.22 : 0;
+    const bodyFollowYaw = follow && !typingNow ? Math.tanh(pdx * 0.55) * 0.22 * (1 - S.shield) : 0;
     doll.position.set(S.shiftX * (1 - ep.amt) + ep.rootX * ep.amt, ep.rootY * ep.amt, DOLL_Z + S.shiftZ * (1 - ep.amt));
     rig.position.set(0, Math.max(-0.18, sleepSink + jumpY * (1 - ep.amt * 0.5) + breath * 0.45 + (state.hop || 0) * 0.05 * (1 - ep.amt)), 0);
     rig.rotation.set(
@@ -1657,11 +1657,15 @@ export function createDollLive(canvas) {
     doll.updateMatrixWorld(true);
 
     let anyTyping = false;
-    // 遮眼时在脸部之后画袖线，保留深度检测，交叠处也能看清袖口。
-    armRimMat.stencilWrite = S.shield <= 0.03;
+    // 遮眼时为双袖分配独立模板值 5，并在脸部之后按深度绘制核心与外轮廓，
+    // 既避免背面描边线切穿白色袖面，又能在脸颊与刘海前保持清晰袖口轮廓。
+    const shieldArmLayer = S.shield > 0.03;
+    armBodyMat.stencilRef = armRimMat.stencilRef = shieldArmLayer ? 5 : 1;
+    armRimMat.stencilWrite = true;
     for (const side of ["L", "R"]) {
       const paw = paws[side];
-      paw.rim.renderOrder = S.shield > 0.03 ? 20 : 2;
+      paw.core.renderOrder = shieldArmLayer ? 19 : 1;
+      paw.rim.renderOrder = shieldArmLayer ? 20 : 2;
       const sSign = side === "L" ? -1 : 1;
       const u = clamp((t - paw.tapAt) / STRIKE, 0, 1);
       const waveU = side === S.waveSide ? clamp((t - S.waveAt) / (aiWaiting ? 860 : 720), 0, 1) : 1;
@@ -1672,7 +1676,7 @@ export function createDollLive(canvas) {
 
       if (shielding || S.shield > 0.03) {
         // 先向前伸出袖口再抬高，放下时沿相同弧线绕过下巴和帽沿。
-        goal.set(sSign * 0.17, 0.11 + Math.sin(t * 0.005 + sSign) * 0.014, 0.59);
+        goal.set(sSign * 0.185, 0.14 + Math.sin(t * 0.005 + sSign) * 0.014, 0.67);
         head.localToWorld(goal);
         rig.worldToLocal(goal);
         const rest = REST[side];
@@ -1786,9 +1790,10 @@ export function createDollLive(canvas) {
       S.idleLookGoal = 0;
     }
 
+    const shieldHead = shielding || S.shield > 0.08;
     const headTurnGoal = typeof viewDbg?.headYaw === "number"
       ? viewDbg.headYaw
-      : shielding || S.shield > 0.35
+      : shieldHead
         ? -0.16
         : S.strikeAmt > 0.25
           ? -S.strikeDir * 0.42
@@ -1809,8 +1814,8 @@ export function createDollLive(canvas) {
                       : S.idleLookGoal;
     const headNodGoal = viewDbg
       ? -0.12
-      : shielding || S.shield > 0.35
-        ? -0.08
+      : shieldHead
+        ? -0.04
         : S.strikeAmt > 0.25
           ? -0.18
           : asleep
@@ -1828,9 +1833,9 @@ export function createDollLive(canvas) {
                     : peeking
                       ? -0.16
                       : -0.15 + cuddleW * 0.04 + dozeW * 0.22;
-    [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, 11, dt);
-    [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, 9, dt);
-    const tiltGoal = shielding || S.shield > 0.35
+    [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, shieldHead ? 16 : 11, dt);
+    [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, shieldHead ? 16 : 9, dt);
+    const tiltGoal = shieldHead
       ? 0.08
       : S.strikeAmt > 0.25
         ? S.strikeDir * 0.12
@@ -1847,7 +1852,7 @@ export function createDollLive(canvas) {
                 : peeking
                   ? -peekDir * 0.08 + Math.sin(t * 0.0015) * 0.03
                   : S.turn * 0.12 + cuddleW * (0.14 + Math.sin(t * 0.0022) * 0.04) + dozeW * 0.12;
-    [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, 11, dt);
+    [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, shieldHead ? 14 : 11, dt);
     head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0) + rhythmBeat * 0.05, S.turn, S.tilt);
 
     const joltPulse = t - jolt < 160 ? Math.sin(((t - jolt) / 160) * Math.PI) : 0;

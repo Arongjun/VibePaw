@@ -1080,15 +1080,14 @@ pub fn run() {
             let open_cc = MenuItem::with_id(app, "action:open-menu", "打开控制中心面板", true, None::<&str>)?;
             let sep0 = PredefinedMenuItem::separator(app)?;
 
-            // Section 1: 核心高频功能（额度规划 / 战报 / 桌面卡片 / AI 进度）
-            let quota_item = MenuItem::with_id(app, "action:quota-widget", "AI 额度规划", true, None::<&str>)?;
-            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报", true, None::<&str>)?;
+            // Section 1: 核心高频功能（战报出图 / 桌面组件 / AI 进度）
+            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报（一键晒图）", true, None::<&str>)?;
 
             #[cfg(target_os = "macos")]
             let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
                 "桌面独立卡片",
-                "打开 AI 额度卡片",
-                "打开今日战况卡片",
+                "AI 额度卡片（规划防浪费）",
+                "今日战况卡片（实时算成果）",
                 "双卡片同屏显示",
                 "卡片外观与贴桌设置",
                 "关闭全部桌面卡片",
@@ -1096,13 +1095,13 @@ pub fn run() {
             #[cfg(not(target_os = "macos"))]
             let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
                 "桌面小组件",
-                "打开 AI 额度小组件",
-                "打开今日战况小组件",
+                "AI 额度小组件（规划防浪费）",
+                "今日战况小组件（实时算成果）",
                 "双小组件同屏显示",
                 "小组件外观与贴桌设置",
                 "关闭全部桌面小组件",
             );
-            let w_quota = MenuItem::with_id(app, "action:quota-widget-desktop", w_q_txt, true, None::<&str>)?;
+            let w_quota = MenuItem::with_id(app, "action:quota-widget", w_q_txt, true, None::<&str>)?;
             let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", w_v_txt, true, None::<&str>)?;
             let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", w_b_txt, true, None::<&str>)?;
             let w_sep = PredefinedMenuItem::separator(app)?;
@@ -1232,15 +1231,15 @@ pub fn run() {
                 app,
                 &[
                     &header, &open_cc, &sep0,
-                    &quota_item, &vibe_card, &widget_menu, &ai_menu,
+                    &vibe_card, &widget_menu, &ai_menu,
                     &sep1,
                     &pet_menu, &cursor_menu, &size_menu, &peek,
                     &sep2,
                     &kbd, &privacy, &sfx, &lock,
                     &sep3,
-                    &tools_menu, &update_item,
+                    &tools_menu,
                     &sep4,
-                    &quit,
+                    &update_item, &quit,
                 ],
             )?;
 
@@ -1259,17 +1258,18 @@ pub fn run() {
                         let _ = app.emit_to("main", "github-opened", true);
                         return;
                     }
-                    if id == "action:quota-widget-desktop" {
+                    if id == "action:quota-widget" || id == "action:quota-widget-desktop" {
                         let h = app.clone();
+                        let mode = if id == "action:quota-widget-desktop" { "desktop" } else { "card" };
                         tauri::async_runtime::spawn(async move {
-                            let _ = ai_quota::open_quota_widget_inner(&h, Some("desktop".to_string()));
+                            let _ = ai_quota::open_quota_widget_inner(&h, Some(mode.to_string()));
                         });
                         return;
                     }
                     if id == "action:vibe-widget-desktop" {
                         let h = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = vibe_widget::open_vibe_widget_inner(&h, Some(false), None);
+                            let _ = vibe_widget::open_vibe_widget_inner(&h, None, None);
                         });
                         return;
                     }

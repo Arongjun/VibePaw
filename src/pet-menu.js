@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import { applySkinPickerDOM } from "./skin-picker.js";
+
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});
 
 const menuEl = document.getElementById("menu");
+const skinPickerEl = document.getElementById("skin-picker");
 const scaleValue = document.getElementById("scale-value");
 const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
@@ -15,6 +18,8 @@ const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 let osThemeHint = null;
 let moreOpen = false;
+let skinsOpen = false;
+let lastState = null;
 
 function applyMenuTheme() {
   const resolved =
@@ -72,62 +77,38 @@ applyMenuTheme();
 function syncMenuHeight() {
   if (!T) return;
   requestAnimationFrame(() => {
-    const h = Math.ceil((menuEl.scrollHeight || 420) + 34);
+    // body 上下内边距共 34px，加上 .menu 上下 2px 边框与 2px 富余避免 Windows 出现幽灵滚动条
+    const contentH = Math.max(menuEl.scrollHeight || 420, menuEl.offsetHeight || 0);
+    const h = Math.ceil(contentH + 38);
     invoke("resize_pet_menu", { height: h }).catch(() => {});
+  });
+}
+
+function renderSkinPicker(st) {
+  applySkinPickerDOM({
+    pickerEl: skinPickerEl,
+    activeSkin: st?.skin || "",
+    customPets: Array.isArray(st?.customPets) ? st.customPets : [],
+    activeCustomPetId: st?.activeCustomPetId || "",
+    expanded: skinsOpen,
   });
 }
 
 function applyState(st) {
   if (!st || typeof st !== "object") return;
+  lastState = st;
   const verEl = document.getElementById("app-version");
   if (verEl) {
     verEl.textContent = `v${st.appVersion || "1.6.2"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
+    verEl.title = st.updateInfo?.available && st.updateInfo?.version
+      ? `发现新版本 v${st.updateInfo.version}，点击立即升级`
+      : "点击检查版本更新";
   }
-  menuEl.querySelectorAll("[data-skin]").forEach((el) => {
-    const on = !st.activeCustomPetId && el.dataset.skin === st.skin;
-    el.classList.toggle("active", on);
-    el.setAttribute("aria-checked", String(on));
-  });
-
-  const cpBar = document.getElementById("custom-pets-bar");
-  const customPets = Array.isArray(st.customPets) ? st.customPets : [];
-  if (cpBar) {
-    if (!customPets.length) {
-      cpBar.hidden = true;
-      cpBar.innerHTML = "";
-    } else {
-      cpBar.hidden = false;
-      cpBar.replaceChildren(
-        ...customPets.map((cp) => {
-          const wrap = document.createElement("div");
-          wrap.className = `cp-chip${cp.id === st.activeCustomPetId ? " active" : ""}`;
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "cp-chip-btn";
-          btn.dataset.act = "custom-pet";
-          btn.dataset.petId = cp.id;
-          btn.title = `切换到工坊角色：${cp.name}`;
-          const dot = document.createElement("i");
-          dot.className = "cp-dot";
-          dot.style.background = cp.color || "#38bdf8";
-          const lbl = document.createElement("span");
-          lbl.textContent = cp.name;
-          btn.append(dot, lbl);
-
-          const del = document.createElement("button");
-          del.type = "button";
-          del.className = "cp-del";
-          del.dataset.act = "custom-pet-del";
-          del.dataset.petId = cp.id;
-          del.title = "移除该角色";
-          del.textContent = "×";
-          wrap.append(btn, del);
-          return wrap;
-        }),
-      );
-    }
+  if (typeof st.menuSkinsOpen === "boolean") {
+    skinsOpen = st.menuSkinsOpen;
   }
+  renderSkinPicker(st);
   if (scaleValue) scaleValue.textContent = `${Math.round((st.scale || 1) * 100)}%`;
   const down = menuEl.querySelector('[data-act="size-down"]');
   const up = menuEl.querySelector('[data-act="size-up"]');
@@ -227,12 +208,19 @@ function applyState(st) {
   syncMenuHeight();
 }
 
-const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "perm", "custom-pet-del"]);
+const KEEP_OPEN_ACTS = new Set(["size-down", "size-up", "size-reset", "toggle-more", "toggle-skins", "perm", "custom-pet-del"]);
 
 menuEl.addEventListener("click", (e) => {
   const t = e.target.closest("[data-act]");
   if (!t) return;
   const act = t.dataset.act;
+  if (act === "toggle-skins") {
+    skinsOpen = !skinsOpen;
+    renderSkinPicker(lastState);
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "toggle-skins", open: skinsOpen } }).catch(() => {});
+    return;
+  }
   if (act === "toggle-more") {
     moreOpen = !moreOpen;
     if (menuMoreEl) menuMoreEl.hidden = !moreOpen;

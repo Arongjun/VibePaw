@@ -1079,7 +1079,7 @@ export function createHelloKittyLive(canvas) {
   const HOVER = { L: V(-0.68, 0.52, 0.44), R: V(0.68, 0.52, 0.44) };
 
   const armGeo = createKittyArmGeometry(isLow ? 12 : 16, isLow ? 14 : 18);
-  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 12 : 16, 10);
+  const upperArmGeo = new THREE.SphereGeometry(1, isLow ? 14 : 20, isLow ? 12 : 16);
   upperArmGeo.setAttribute("armT", new THREE.BufferAttribute(new Float32Array(upperArmGeo.attributes.position.count), 1));
   const pawRig = {};
   for (const side of ["L", "R"]) {
@@ -1565,7 +1565,7 @@ export function createHelloKittyLive(canvas) {
       mix(0, ep.rootRotZ, ep.amt),
     );
 
-    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) : 0;
+    const lookUpLift = follow && pdy < -0.50 ? -0.10 * smooth(-0.50, -3.0, pdy) * (1 - S.shield) : 0;
     const leanTargetX = (keyCount > 0 && show ? 0.06 : mousing && !lookUpLift ? 0.04 : rhythmActive ? 0.03 + rhythmBeat * 0.04 : 0) + lookUpLift + (asleep ? 0.02 : 0) + chinW * 0.05 + napW * 0.14;
     const leanTargetY = (keyCount > 0 && show
       ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20)
@@ -1601,9 +1601,9 @@ export function createHelloKittyLive(canvas) {
     if (asleep) {
       nodT = -0.06;
       tiltT = 0.09;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.06;
-      nodT = BASE_HEAD_PITCH + 0.06;
+      nodT = BASE_HEAD_PITCH + 0.10;
       tiltT = 0.06;
     } else if (aiCelebrating) {
       nodT = BASE_HEAD_PITCH - 0.06;
@@ -1659,9 +1659,10 @@ export function createHelloKittyLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
-    S.turn += (turnT - S.turn) * ease(7.5);
-    S.nod += (nodT - S.nod) * ease(8.5);
-    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(5.5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
+    S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
+    S.tilt += (tiltT + (state.earKick || 0) * 0.05 - S.tilt) * ease(shieldHead ? 13 : 5.5);
     head.position.set(0, 1.20 - napRestW * 0.06, 0.03 + napRestW * 0.05);
     head.rotation.set(S.nod, S.turn, S.tilt);
 

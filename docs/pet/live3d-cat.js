@@ -1007,9 +1007,9 @@ export function createCatLive(canvas) {
       turnT = 0;
       nodT = 0.5;
       tiltT = 0.16;
-    } else if (shielding || S.shield > 0.35) {
+    } else if (shielding || S.shield > 0.08) {
       turnT = -0.18;
-      nodT = 0.04;
+      nodT = 0.06;
       tiltT = 0.09;
     } else if (aiCelebrating) {
       turnT = 0;
@@ -1064,9 +1064,10 @@ export function createCatLive(canvas) {
       tiltT = mix(tiltT, actTilt, catActSum);
     }
     if (state.turnDebug != null) turnT = state.turnDebug; // 预览页专用：固定转头角度
-    S.turn += (turnT - S.turn) * ease(7);
-    S.nod += (nodT - S.nod) * ease(6);
-    S.tilt += (tiltT - S.tilt) * ease(5);
+    const shieldHead = shielding || S.shield > 0.08;
+    S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7);
+    S.nod += (nodT - S.nod) * ease(shieldHead ? 15 : 6);
+    S.tilt += (tiltT - S.tilt) * ease(shieldHead ? 12 : 5);
     head.rotation.set(S.nod, S.turn, S.tilt);
     head.position.z = HEAD_Z - fwd * 0.5;
     head.position.y = HEAD_Y + breath * 0.018 - Math.max(sleep, loafRestW * 0.78) * 0.14;
@@ -1154,11 +1155,11 @@ export function createCatLive(canvas) {
           } else if (S.shield > 0.03) {
             // 按头部实时姿态将双爪精准悬停于双眼正前方并预留爪体厚度余量，避免穿入脸部
             const s = side === "L" ? -1 : 1;
-            goal.set(s * 0.28, 0.21 + Math.sin(t / 320 + s) * 0.015, HEAD_R[2] + 0.36);
+            goal.set(s * 0.27, 0.09 + Math.sin(t / 320 + s) * 0.015, HEAD_R[2] + 0.26);
             head.localToWorld(goal);
             cat.worldToLocal(goal);
             goal.z += Math.sin(S.shield * Math.PI) * 0.20;
-            p.pos.lerp(goal, ease(16));
+            p.pos.lerp(goal, ease(24));
           } else if (ep.amt > 0.02 && !show) {
             shoulderNow.copy(SHOULDER[side]);
             shoulderNow.x += sx * shoulderNow.y;
