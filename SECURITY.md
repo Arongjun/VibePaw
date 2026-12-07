@@ -1,6 +1,6 @@
 # Security Policy / 安全与隐私策略
 
-VibePaw (**桌面键盘宠**) operates at the desktop-utility boundary where trust and transparency matter most. This document explains our security guarantees and how to report vulnerabilities.
+VibePaw (**3D 桌面陪伴搭子**) operates at the desktop-utility boundary where trust and transparency matter most. This document explains our security guarantees and how to report vulnerabilities.
 
 ## Core Privacy & Anti-Ban Guarantees
 
@@ -24,5 +24,5 @@ VibePaw (**桌面键盘宠**) operates at the desktop-utility boundary where tru
 
 | Version | Supported |
 | --- | --- |
-| `1.2.x` | Yes |
-| `< 1.2.0` | Upgrade recommended |
+| `1.6.x` | Yes |
+| `< 1.6.0` | Upgrade recommended |

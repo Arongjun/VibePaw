@@ -6,7 +6,7 @@
  * Repository preflight checker:
  * 1. JS/MJS syntax check (`node --check`) across src/, scripts/, and docs/
  * 2. SPDX GPL-3.0-only header check on source & script files
- * 3. Byte-for-byte sync parity between src/ and docs/ for shared runtime assets
+ * 3. Byte-for-byte sync parity between src/ (and root docs like llms.txt) and docs/ for shared assets
  * 4. Version parity across package.json, Cargo.toml, tauri.conf.json, and homebrew-cask.rb
  */
 
@@ -79,6 +79,9 @@ const SYNC_FILES = [
   "pet/live3d-capybara.js",
   "pet/live3d-custom.js",
 ];
+const ROOT_SYNC_FILES = [
+  "llms.txt",
+];
 for (const rel of SYNC_FILES) {
   const srcFile = path.join(root, "src", rel);
   const docsFile = path.join(root, "docs", rel);
@@ -90,6 +93,19 @@ for (const rel of SYNC_FILES) {
   const b = fs.readFileSync(docsFile);
   if (!a.equals(b)) {
     failures.push(`Out-of-sync docs asset: docs/${rel} differs from src/${rel} (run npm run demo:sync)`);
+  }
+}
+for (const rel of ROOT_SYNC_FILES) {
+  const rootFile = path.join(root, rel);
+  const docsFile = path.join(root, "docs", rel);
+  if (!fs.existsSync(rootFile) || !fs.existsSync(docsFile)) {
+    failures.push(`Missing synced root asset pair for ${rel}`);
+    continue;
+  }
+  const a = fs.readFileSync(rootFile);
+  const b = fs.readFileSync(docsFile);
+  if (!a.equals(b)) {
+    failures.push(`Out-of-sync docs asset: docs/${rel} differs from ${rel} (run npm run demo:sync)`);
   }
 }
 
@@ -119,5 +135,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length} docs/ assets synced, version ${pkg.version}`
+  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, version ${pkg.version}`
 );

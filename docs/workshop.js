@@ -82,7 +82,7 @@ const WS_I18N = {
     actShield: "🙈 捂眼盾",
     actCheer: "🎉 庆祝",
     actRandom: "🎲 灵感盲盒",
-    shareTitle: "🚀 导入到 VibePaw 桌面键盘宠 & 晒图分享",
+    shareTitle: "🚀 导入到 VibePaw 桌面搭子 & 晒图分享",
     shareSub: "零门槛：复制链接在桌宠控制中心点「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠",
     btnGuide: "❓ 导入步骤",
     btnCopyUrl: "🔗 复制桌宠导入链接",
@@ -278,7 +278,7 @@ const WS_I18N = {
     imNote: "粘贴好友发来的整段微信/QQ分享文案、#pet=vp1... 链接、vp1... 短码，或直接选择 .vibepaw-pet.json 文件：",
     imPick: "📁 选择 .vibepaw-pet.json 文件",
     imApply: "立即加载角色",
-    gmTitle: "🐾 3 步把你捏的 3D 角色养进桌面键盘宠",
+    gmTitle: "🐾 3 步把你捏的 3D 角色养进 VibePaw 桌面搭子",
     gs1Title: "复制导入链接（最简单 · 推荐）",
     gs1Desc: "点击下方「复制桌宠导入链接」；如果你正在用手机捏宠，可以发到微信/QQ 文件传输助手再在电脑上复制。",
     gs2Title: "打开 VibePaw 桌面端控制中心",
@@ -307,7 +307,7 @@ const WS_I18N = {
     actShield: "🙈 Shield",
     actCheer: "🎉 Cheer",
     actRandom: "🎲 Lucky Mix",
-    shareTitle: "🚀 Send to Desktop VibePaw & Share",
+    shareTitle: "🚀 Send to VibePaw Desktop Companion & Share",
     shareSub: "Zero coding: copy URL → Desktop Control Center → Import Pet, or drag .vibepaw-pet.json onto your pet",
     btnGuide: "❓ How to Import",
     btnCopyUrl: "🔗 Copy Desktop Import URL",
@@ -503,7 +503,7 @@ const WS_I18N = {
     imNote: "Paste full chat share text, #pet=vp1... URL, vp1... code, or pick a .vibepaw-pet.json file:",
     imPick: "📁 Choose .vibepaw-pet.json",
     imApply: "Load Pet",
-    gmTitle: "🐾 3 Steps to Summon Your Pet in Desktop VibePaw",
+    gmTitle: "🐾 3 Steps to Summon Your Companion in Desktop VibePaw",
     gs1Title: "Copy the Desktop Import URL",
     gs1Desc: "Click 'Copy Desktop Import URL' below (if sculpting on mobile, send the link to your desktop via chat).",
     gs2Title: "Open VibePaw Desktop Control Center",
@@ -1366,12 +1366,28 @@ function renderCharacterPoster() {
   g.stroke();
 
   g.fillStyle = "#e0f2fe";
-  g.font = "700 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText("免费开源 3D 桌面键鼠宠 VibePaw (macOS / Windows)", 68, 850);
+  g.font = lang === "en"
+    ? "700 18.5px -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif"
+    : "700 20px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  g.fillText(
+    lang === "en"
+      ? "Open-Source 3D Desktop Companion · VibePaw (Mac / Win)"
+      : "免费开源 3D 桌面陪伴搭子 VibePaw (macOS / Windows)",
+    68,
+    850,
+    W - 136,
+  );
   g.fillStyle = "#cbd5e1";
   g.font = "500 16.5px monospace";
-  g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 880);
-  g.fillText("在线捏宠: arongjun.github.io/VibePaw/workshop.html", 68, 904);
+  g.fillText("GitHub: github.com/Arongjun/VibePaw", 68, 880, W - 136);
+  g.fillText(
+    lang === "en"
+      ? "Workshop: arongjun.github.io/VibePaw/workshop.html"
+      : "在线捏宠: arongjun.github.io/VibePaw/workshop.html",
+    68,
+    904,
+    W - 136,
+  );
 
   return c.toDataURL("image/png");
 }

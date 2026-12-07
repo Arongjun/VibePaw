@@ -28,6 +28,10 @@ const FILES = [
   "pet/live3d-custom.js",
 ];
 
+const ROOT_FILES = [
+  "llms.txt",
+];
+
 for (const rel of FILES) {
   const from = path.join(srcDir, rel);
   const to = path.join(docsDir, rel);
@@ -35,4 +39,11 @@ for (const rel of FILES) {
   fs.copyFileSync(from, to);
 }
 
-console.log(`[vibepaw] Synced ${FILES.length} runtime assets into docs/`);
+for (const rel of ROOT_FILES) {
+  const from = path.join(root, rel);
+  const to = path.join(docsDir, rel);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.copyFileSync(from, to);
+}
+
+console.log(`[vibepaw] Synced ${FILES.length + ROOT_FILES.length} assets into docs/`);
