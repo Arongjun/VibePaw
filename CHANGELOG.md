@@ -2,6 +2,21 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.3] - 2026-12-07
+
+### Fixed
+- **Windows False-Positive Privacy Shield (Eye-Covering)** (`src-tauri/src/{focus_policy.rs,input_win.rs}`):
+  - Refactored Windows focus protection into a 3-state `FocusDecision` (`Allow`, `SuppressKeyQuietly`, `Shield`) with explicit `FocusCheckKind` (`Poll`, `NonTextKey`, `TextKeyDown`), so idle background polls, window switches (`Alt+Tab`), transient UIA lookup errors, and multiline `RichEdit` controls no longer falsely trigger visual eye-covering when not typing a password, while keeping real password inputs and cold-start Electron/WebView2 password keystrokes fully shielded.
+- **3D Eye-Covering Head-Up Clipping & Hand Details Across All 8 Pets** (`src/pet/{theme-kit.js,live3d-*.js}`, `tests/plush-arm-pose.test.mjs`):
+  - Fixed short-arm sight-ray clamping on upward head pitches (`direction.y` lowered to `[-0.45, 0.7]`), lifted raised-arm `renderOrder` (`10/11`) above facial overlays with a gentle view-space Z bias (`0.045 * uCover`) to eliminate elbow outline notches, disabled `lookUpLift` torso lean during shielding, and faded Usagi/Rilakkuma `pawEdge` double-border smear on cover.
+  - Pulled Capybara Lulu's cover plane forward (`HEAD_RZ + 0.14`) clear of its snout and tightened its rim highlight to preserve sculpted 3-finger hand details; isolated Hoodie Doll's raised sleeves with `stencilRef = 5` to remove cuff outline slashes; tuned Kuro's paw height and Dimo/Custom Pet lift responsiveness.
+
+### Improved
+- **Control Center & Tray Menu UX** (`src/{pet-menu.html,pet-menu.js,index.html,app.js,skin-picker.js,style.css}`, `src-tauri/src/lib.rs`, `tests/skin-picker.test.mjs`):
+  - Promoted **检查更新 (Check for Updates)** out of "更多工具" to top level in both the Control Center / right-click menu (plus clickable header version pill) and the native macOS status bar / Windows tray menu.
+  - Capped the character picker to a compact **2-row (6-slot)** grid with an inline `更多 +N ▾` expand toggle (always keeping the active built-in or custom pet visible) and an internally scrollable expanded list (`max-height: 204px`) with a pinned collapse bar.
+  - Deduplicated overlapping `AI 额度规划` vs `AI 额度组件` entries in both the Control Center and native tray menu, preserving each widget's saved always-on-top/desktop layer preference and eliminating the 2px overflow scrollbar on Windows.
+
 ## [1.6.2] - 2026-12-07
 
 ### Fixed
