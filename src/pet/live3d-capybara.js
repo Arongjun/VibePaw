@@ -63,7 +63,7 @@ const BIND_DX = BIND_DIR_X / BIND_DIR_LEN;
 const BIND_DY = BIND_DIR_Y / BIND_DIR_LEN;
 const BIND_DZ = BIND_DIR_Z / BIND_DIR_LEN;
 const BIND_ARM_SEG = 0.365;
-const BODY_BLEND_K = 0.17;
+const BODY_BLEND_K = 0.140;
 
 const ROWS = [
   [["`", 1], ["1", 1], ["2", 1], ["3", 1], ["4", 1], ["5", 1], ["6", 1], ["7", 1], ["8", 1], ["9", 1], ["0", 1], ["-", 1], ["=", 1], ["del", 2]],
@@ -551,7 +551,7 @@ function createCapyBodyMaterial(coverInk) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uLightDir: { value: CAPY_LIGHT_DIR() },
-      uRestCrease: { value: 1.0 },
+      uRestCrease: { value: new THREE.Vector2(1.0, 1.0) },
       uTypeAmt: { value: 0.0 },
       uCoverInk: coverInk,
       uWaistPivot: { value: new THREE.Vector3(0, WAIST_PIVOT_Y, WAIST_PIVOT_Z) },
@@ -590,6 +590,9 @@ function createCapyBodyMaterial(coverInk) {
       varying vec3 vViewDir;
       varying vec3 vBindPos;
       varying float vArmW;
+      varying float vArmSide;
+      varying vec3 vDeformedPos;
+      varying vec3 vDeformedNor;
 
       vec3 qRotate(vec4 q, vec3 v) {
         return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
@@ -664,10 +667,13 @@ function createCapyBodyMaterial(coverInk) {
       void main() {
         vBindPos = position;
         vArmW = clamp(aWeightL + aWeightR, 0.0, 1.0);
+        vArmSide = aWeightR - aWeightL;
         vec3 p = position;
         vec3 n = normalize(normal);
         deformArm(p, n, aWeightL, uPivotBindL, uPivotCurrL, uDirBindL, uQuatL, uScaleL, uBendL);
         deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR, uBendR);
+        vDeformedPos = p;
+        vDeformedNor = n;
         float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
         if (waistW > 1e-4) {
           vec4 qw = qSlerpId(uWaistQuat, waistW);
@@ -682,13 +688,16 @@ function createCapyBodyMaterial(coverInk) {
     `,
     fragmentShader: `
       uniform vec3 uLightDir;
-      uniform float uRestCrease;
+      uniform vec2 uRestCrease;
       uniform float uTypeAmt;
       uniform float uCoverInk;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying vec3 vBindPos;
       varying float vArmW;
+      varying float vArmSide;
+      varying vec3 vDeformedPos;
+      varying vec3 vDeformedNor;
       ${CAPY_GLSL_COMMON}
       void main() {
         vec3 n = normalize(vNormalView);
@@ -732,12 +741,35 @@ function createCapyBodyMaterial(coverInk) {
           * (1.0 - smoothstep(0.35, 0.70, vArmW));
         col = mix(col, vec3(0.940, 0.725, 0.295), chinAO * 0.38);
 
+        float sideRest = vBindPos.x < 0.0 ? uRestCrease.x : uRestCrease.y;
         float armpitFold = 4.0 * vArmW * (1.0 - vArmW)
-          * smoothstep(0.20, 0.08, vBindPos.y)
-          * smoothstep(-0.04, 0.06, vBindPos.y);
-        col = mix(col, vec3(0.925, 0.705, 0.265), armpitFold * (1.0 - isShorts) * uRestCrease * 0.34);
+          * smoothstep(0.26, 0.12, vBindPos.y)
+          * smoothstep(-0.08, 0.04, vBindPos.y);
+        col = mix(col, vec3(0.710, 0.420, 0.085), armpitFold * (1.0 - isShorts) * sideRest * 0.62);
 
-        // 打字/握鼠俯身时前腹柔和受影与手臂柔和轮廓分离，避免黄手黄腹糊成一团
+        // 垂臂贴身时内臂与肚侧之间的连续暖焦糖立体分界沟影（按左右臂独立控制，抬臂/挥手/握鼠/打字自动淡出）
+        vec3 dn = normalize(vDeformedNor);
+        float sideSign = vArmSide >= 0.0 ? 1.0 : -1.0;
+        float armInward = clamp(-sideSign * dn.x, 0.0, 1.0);
+        float armHanging = smoothstep(0.26, 0.10, vDeformedPos.y)
+          * smoothstep(0.36, 0.20, vDeformedPos.z)
+          * smoothstep(-0.16, 0.02, vDeformedPos.z);
+        float innerArmValley = smoothstep(0.36, 0.85, vArmW)
+          * pow(armInward, 1.65)
+          * armHanging
+          * (1.0 - isShorts)
+          * sideRest;
+        col = mix(col, vec3(0.735, 0.435, 0.085), innerArmValley * 0.54);
+
+        float torsoFlankAO = (1.0 - smoothstep(0.18, 0.45, vArmW))
+          * (1.0 - isShorts)
+          * smoothstep(0.42, 0.56, abs(vDeformedPos.x))
+          * smoothstep(0.24, 0.10, vDeformedPos.y)
+          * smoothstep(-0.06, 0.14, vDeformedPos.z)
+          * sideRest * (1.0 - smoothstep(0.0, 0.5, uTypeAmt));
+        col = mix(col, vec3(0.785, 0.510, 0.125), torsoFlankAO * 0.38);
+
+        // 打字/握鼠时手臂边缘轻柔暖蜜分离影，避免臂身与肚皮糊成一片
         float bellyDepthAO = (1.0 - smoothstep(0.18, 0.55, vArmW))
           * (1.0 - isShorts)
           * smoothstep(-0.08, 0.24, vBindPos.y)
@@ -745,8 +777,8 @@ function createCapyBodyMaterial(coverInk) {
           * uTypeAmt;
         col = mix(col, vec3(0.920, 0.680, 0.235), bellyDepthAO * 0.22);
 
-        float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * uTypeAmt;
-        col = mix(col, vec3(0.900, 0.620, 0.185), armRimSep * 0.24);
+        float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * max(uTypeAmt, sideRest * 0.62);
+        col = mix(col, vec3(0.855, 0.565, 0.155), armRimSep * 0.25);
         col = coverOutline(col, ndv, uCoverInk * smoothstep(0.32, 0.78, vArmW));
 
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
@@ -861,9 +893,9 @@ function createCapyHandMaterial(coverInk) {
         float ndl = dot(n, normalize(uLightDir));
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
-        col = mix(col, vec3(0.900, 0.655, 0.215), clamp(vCrease, 0.0, 1.0) * 0.38);
-        float handContour = pow(1.0 - ndv, 2.3) * 0.16;
-        col = mix(col, vec3(0.900, 0.625, 0.195), handContour);
+        col = mix(col, vec3(0.675, 0.385, 0.080), clamp(vCrease, 0.0, 1.0) * (1.0 - uCoverInk * 0.55) * 0.68);
+        float handContour = pow(1.0 - ndv, 2.2) * 0.20;
+        col = mix(col, vec3(0.845, 0.555, 0.145), handContour);
         col = coverOutline(col, ndv, uCoverInk);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -1001,7 +1033,7 @@ function evalArmSDF(x, y, z, side) {
   const cz = sz + dz * (t * BIND_ARM_SEG);
   const zSquash = mix(1.04, 1.00, smooth(0.45, 0.85, t));
   const dist = Math.hypot(x - cx, y - cy, (z - cz) * zSquash);
-  const r = mix(0.126, 0.095, smooth(0.05, 0.96, t));
+  const r = mix(0.135, 0.104, smooth(0.05, 0.96, t));
   const dCap = dist - r;
   return smaxPoly(dCap, sAxial - (BIND_ARM_SEG + 0.022), 0.016);
 }
@@ -1302,31 +1334,26 @@ function sdEllipsoid(x, y, z, cx, cy, cz, rx, ry, rz) {
 }
 
 function sdOvalWrist(x, y, z) {
-  return sdCapsule(x, y, z, 0, -0.012, 0, 0, 0.026, 0, 0.092, 0.088);
+  return sdCapsule(x, y, z, 0, -0.014, 0, 0, 0.026, 0, 0.103, 0.098);
 }
 
 function evalRelaxedHand(x, y, z) {
   const dWrist = sdOvalWrist(x, y, z);
-  // 饱满圆润小胖手掌（与前臂零收腰无缝衔接）
-  const dPalm = sdCapsule(x, y, z * 1.12, 0.008, 0.024, 0.002, 0.012, 0.074, -0.006, 0.086, 0.068);
-  const dBase = sminPoly(dWrist, dPalm, 0.024);
-  // 三根胖乎清晰微弯圆指（贴合图二/图三软萌小圆爪轮廓，避免尖端棍状糊在一起）
-  const dF1 = sdCapsule(x, y, z, -0.022, 0.070, -0.006, -0.024, 0.128, -0.024, 0.026, 0.023);
-  const dF2 = sdCapsule(x, y, z,  0.012, 0.074, -0.006,  0.012, 0.136, -0.026, 0.027, 0.024);
-  const dF3 = sdCapsule(x, y, z,  0.046, 0.066, -0.008,  0.044, 0.122, -0.022, 0.025, 0.022);
-  const dFingers = sminPoly(sminPoly(dF1, dF2, 0.0045), dF3, 0.0045);
-  const dMain = sminPoly(dBase, dFingers, 0.015);
-  // 胖润可爱内侧小圆拇指（柔和虎口轮廓，自然搭在鼠标/键盘侧）
-  const dTh1 = sdCapsule(x, y, z, -0.046, 0.028, -0.006, -0.070, 0.066, -0.012, 0.029, 0.025);
-  const dTh2 = sdCapsule(x, y, z, -0.070, 0.066, -0.012, -0.064, 0.098, -0.018, 0.025, 0.024);
-  const dThumb = sminPoly(dTh1, dTh2, 0.010);
-  const d = sminPoly(dMain, dThumb, 0.010);
+  // 严格复刻参考图潮玩顺滑圆润连指胖胖手：外侧浑圆饱满主掌团 + 内侧竖直紧贴小胖拇指芽
+  const dPalm = sdCapsule(x, y, z * 1.03, 0.006, 0.014, 0.0, 0.024, 0.072, -0.002, 0.098, 0.076);
+  const dTip = sdEllipsoid(x, y, z, 0.022, 0.090, -0.002, 0.070, 0.068, 0.065);
+  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.024), dTip, 0.022);
+  // 内侧竖直微前倾圆润小胖拇指芽（沿掌侧自然垂落而不横叉，与圆润主掌间留干净小虎口）
+  const dThBase = sdCapsule(x, y, z, -0.052, 0.008, 0.014, -0.068, 0.056, 0.028, 0.036, 0.034);
+  const dThTip = sdEllipsoid(x, y, z, -0.070, 0.072, 0.030, 0.035, 0.042, 0.035);
+  const dThumb = sminPoly(dThBase, dThTip, 0.011);
+  const d = sminPoly(dMain, dThumb, 0.005);
 
-  const cThumb = 1 - smooth(0, 0.028, Math.abs(dThumb - dMain));
-  const fingerMask = smooth(0.064, 0.114, y) * mix(0.48, 1.0, smooth(0.012, -0.024, z));
-  const cF12 = (1 - smooth(0, 0.018, Math.abs(dF1 - dF2))) * fingerMask;
-  const cF23 = (1 - smooth(0, 0.018, Math.abs(dF2 - dF3))) * fingerMask;
-  const crease = Math.max(cThumb * 0.66, cF12 * 0.44, cF23 * 0.44) * smooth(0.032, 0.070, y);
+  // 在虎口夹缝雕刻精致暖焦糖短暗影，清晰勾勒胖圆主手与内侧小拇指的潮玩分界
+  const cThumb = (1 - smooth(0, 0.026, Math.abs(dThumb - dMain)))
+    * smooth(0.012, 0.048, y)
+    * smooth(0.002, -0.032, x);
+  const crease = clamp(cThumb * 0.96, 0, 1);
   return { d, crease };
 }
 
@@ -1348,7 +1375,7 @@ function evalClenchedFist(x, y, z) {
   const cK23 = 1 - smooth(0, 0.024, Math.abs(dK2 - dK3));
   const cThumb = 1 - smooth(0, 0.032, Math.abs(dThumb - dFistCore));
   const cTuck = 1 - smooth(0, 0.028, Math.abs(Math.min(dTuckF, dTuckB) - dFistCore));
-  const crease = Math.max(cK12 * 0.88, cK23 * 0.88, cThumb, cTuck * 0.85) * smooth(0.032, 0.068, y);
+  const crease = Math.max(cK12 * 0.88, cK23 * 0.88, cThumb, cTuck * 0.85) * smooth(0.032, 0.068, y) * 0.52;
   return { d, crease };
 }
 
@@ -1366,14 +1393,14 @@ function evalSpreadHand(x, y, z) {
   const c01 = 1 - smooth(0, 0.030, Math.abs(d0 - d1));
   const c12 = 1 - smooth(0, 0.028, Math.abs(d1 - d2));
   const c23 = 1 - smooth(0, 0.028, Math.abs(d2 - d3));
-  const crease = Math.max(c01, c12, c23) * 0.85 * smooth(0.022, 0.058, y);
+  const crease = Math.max(c01, c12, c23) * 0.55 * smooth(0.022, 0.058, y);
   return { d, crease };
 }
 
 function buildSculptedHandGeometry(evalHand, isLow = false) {
-  const nx = isLow ? 22 : 30;
-  const ny = isLow ? 22 : 30;
-  const nz = isLow ? 16 : 22;
+  const nx = isLow ? 24 : 36;
+  const ny = isLow ? 24 : 36;
+  const nz = isLow ? 18 : 26;
   const minX = -0.18, maxX = 0.18;
   const minY = -0.12, maxY = 0.23;
   const minZ = -0.14, maxZ = 0.14;
@@ -1492,9 +1519,9 @@ function buildSculptedHandGeometry(evalHand, isLow = false) {
       az += pos[vi + 2];
     }
     const inv = 1 / nb.length;
-    nextPos[i * 3] = mix(pos[i * 3], ax * inv, 0.28);
-    nextPos[i * 3 + 1] = mix(pos[i * 3 + 1], ay * inv, 0.28);
-    nextPos[i * 3 + 2] = mix(pos[i * 3 + 2], az * inv, 0.28);
+    nextPos[i * 3] = mix(pos[i * 3], ax * inv, 0.20);
+    nextPos[i * 3 + 1] = mix(pos[i * 3 + 1], ay * inv, 0.20);
+    nextPos[i * 3 + 2] = mix(pos[i * 3 + 2], az * inv, 0.20);
   }
   pos.set(nextPos);
 
@@ -2363,8 +2390,8 @@ export function createCapybaraLive(canvas) {
     L: V(-BIND_DX, BIND_DY, BIND_DZ),
     R: V(BIND_DX, BIND_DY, BIND_DZ),
   };
-  const REST = { L: V(-0.63, 0.50, 0.06), R: V(0.63, 0.50, 0.06) };
-  const DESK_IDLE = { L: V(-0.68, 0.62, 0.30), R: V(0.65, 0.58, 0.24) };
+  const REST = { L: V(-0.706, 0.51, 0.20), R: V(0.706, 0.51, 0.20) };
+  const DESK_IDLE = { L: V(-0.712, 0.52, 0.21), R: V(0.712, 0.52, 0.21) };
   const HOVER = { L: V(-0.62, 0.84, 0.52), R: V(0.62, 0.84, 0.52) };
 
   const armHitGeo = new THREE.CylinderGeometry(0.11, 0.10, ARM_LEN, 8);
@@ -2472,7 +2499,7 @@ export function createCapybaraLive(canvas) {
       }
       const sSign = arm.side === "L" ? -1 : 1;
       const zSign = -sSign;
-      const fwdAmt = smooth(0.18, 0.55, armUp.z) * smooth(0.48, -0.05, armUp.y);
+      const fwdAmt = smooth(0.35, 0.68, armUp.z) * smooth(0.48, -0.05, armUp.y);
       armRef.set(0, zSign * fwdAmt, zSign * (1 - fwdAmt)).normalize();
       armSide.crossVectors(armUp, armRef);
       if (armSide.lengthSq() < 1e-5) armSide.set(sSign, 0, 0);
@@ -3553,8 +3580,10 @@ export function createCapybaraLive(canvas) {
     headFurMat.uniforms.uLaugh.value = S.laugh;
     headFurMat.uniforms.uCheeky.value = S.cheeky * (1 - S.laugh) * (1 - S.shock);
     headFurMat.uniforms.uShock.value = S.shock;
-    const restCrease = clamp(1 - Math.max(S.cheer, S.grab), 0, 1);
-    bodyMat.uniforms.uRestCrease.value = restCrease;
+    const restBase = clamp(1 - Math.max(S.cheer, S.grab, S.shield, loungeTotal), 0, 1);
+    const restCreaseL = restBase * (1 - S.mouseAmt);
+    const restCreaseR = restBase * (1 - S.waveAmt);
+    bodyMat.uniforms.uRestCrease.value.set(restCreaseL, restCreaseR);
     for (const em of eyeMats) {
       em.uniforms.uLook.value.set(S.gazeX, S.gazeY);
       em.uniforms.uLid.value = S.lid;
@@ -3727,12 +3756,12 @@ export function createCapybaraLive(canvas) {
       }
 
       const armMaxStretch = Math.max(
-        mix(1.10, 1.18, S.typeAmt),
-        mix(1.10, 1.14, S.mouseAmt),
-        mix(1.10, Math.max(1.48, mix(1.10, 1.62, pillowW)), loungeTotal),
-        mix(1.10, 1.38, S.cheer),
-        mix(1.10, 1.24, stretchEnv),
-        mix(1.10, 1.36, ep.amt),
+        mix(1.14, 1.18, S.typeAmt),
+        mix(1.14, 1.16, S.mouseAmt),
+        mix(1.14, Math.max(1.48, mix(1.14, 1.62, pillowW)), loungeTotal),
+        mix(1.14, 1.38, S.cheer),
+        mix(1.14, 1.24, stretchEnv),
+        mix(1.14, 1.36, ep.amt),
       );
       let tip = p.pos;
       if (cover > 0) {
@@ -3762,8 +3791,8 @@ export function createCapybaraLive(canvas) {
       } else if (S.typeAmt > 0.15) {
         armBendGoal.set(sSign * 0.052, 0.022, -0.014).multiplyScalar(bendMask);
       } else {
-        // 待机态保持 1.6.4 自然垂臂，握鼠与敲键时才启柔弧肘弯
-        armBendGoal.set(0, 0, 0);
+        // 复刻参考图待机贴身微拱 ( ) 柔和抱腰软臂曲线（零腋下空洞，胖手与小拇指紧贴短裤前外侧）
+        armBendGoal.set(sSign * 0.046, 0.006, 0.010).multiplyScalar(bendMask);
       }
       p.bend.lerp(armBendGoal, jEase(14));
 
