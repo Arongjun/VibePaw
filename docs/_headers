@@ -1,0 +1,43 @@
+# Global security headers
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# HTML, scripts, styles, and text manifests: short cache for fast updates
+/
+  Cache-Control: public, max-age=300, must-revalidate
+
+/workshop
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.html
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.css
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.txt
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*.xml
+  Cache-Control: public, max-age=300, must-revalidate
+
+# Static image assets: 7-day cache with stale-while-revalidate
+/*.png
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/*.webp
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/*.svg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+# Vendored libraries (e.g. Three.js): detach /*.js short cache and apply 30-day cache
+/vendor/*
+  ! Cache-Control
+  Cache-Control: public, max-age=2592000, stale-while-revalidate=86400

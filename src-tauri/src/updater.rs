@@ -9,20 +9,63 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+const OFFICIAL_DL_HOST: &str = "dl.vibepaw.app";
+const OFFICIAL_LATEST_URL: &str = "https://dl.vibepaw.app/latest/latest.json";
+const OFFICIAL_RELEASES_PREFIX: &str = "https://dl.vibepaw.app/releases/";
+const GITHUB_RELEASES_DOWNLOAD_PREFIX: &str =
+    "https://github.com/Arongjun/VibePaw/releases/download/";
 const RELEASE_LATEST_URL: &str =
     "https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json";
 
-/// 多线路顺序：国内镜像加速优先，GitHub 官方直连兜底
-const MIRROR_PREFIXES: &[&str] = &[
+/// GitHub 镜像加速回退前缀顺序（自有专线不可用时依次回退，最后直连 GitHub）
+const GITHUB_MIRROR_PREFIXES: &[&str] = &[
     "https://gh-proxy.com/",
     "https://ghfast.top/",
-    "",
 ];
+
+/// 自有专线使用更短超时，域名未部署或网络异常时快速无感回退到 GitHub 镜像链
+const OFFICIAL_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const FALLBACK_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateRoute {
+    /// 自有 Cloudflare R2 专线直连（`https://dl.vibepaw.app/...`）
+    OfficialDirect,
+    /// GitHub 镜像前缀代理（如 `https://gh-proxy.com/`、`https://ghfast.top/` 或 `VIBEPAW_UPDATE_MIRROR`）
+    GithubMirror(String),
+    /// GitHub Releases 官方直连兜底
+    GithubDirect,
+}
+
+impl UpdateRoute {
+    fn check_endpoint(&self) -> String {
+        match self {
+            UpdateRoute::OfficialDirect => OFFICIAL_LATEST_URL.to_string(),
+            UpdateRoute::GithubMirror(prefix) => build_mirror_url(prefix, RELEASE_LATEST_URL),
+            UpdateRoute::GithubDirect => RELEASE_LATEST_URL.to_string(),
+        }
+    }
+
+    fn check_timeout(&self) -> Duration {
+        match self {
+            UpdateRoute::OfficialDirect => OFFICIAL_CHECK_TIMEOUT,
+            UpdateRoute::GithubMirror(_) | UpdateRoute::GithubDirect => FALLBACK_CHECK_TIMEOUT,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            UpdateRoute::OfficialDirect => "官方专线",
+            UpdateRoute::GithubMirror(_) => "镜像加速",
+            UpdateRoute::GithubDirect => "GitHub 直连",
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct CachedUpdate {
     pub update: Update,
-    pub mirror_prefix: String,
+    pub route: UpdateRoute,
 }
 
 #[derive(Default)]
@@ -75,6 +118,56 @@ fn ensure_trailing_slash(prefix: &str) -> String {
     }
 }
 
+fn has_unsafe_url_chars(raw: &str) -> bool {
+    raw.bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+}
+
+/// 严格校验 URL 是否属于自有下载专线 `https://dl.vibepaw.app`（拒绝非 HTTPS、子域伪造、userinfo、显式端口等）。
+fn is_official_dl_url(raw: &str) -> bool {
+    if has_unsafe_url_chars(raw) {
+        return false;
+    }
+    let Some(after_host) = raw.strip_prefix("https://dl.vibepaw.app") else {
+        return false;
+    };
+    if !after_host.is_empty() && !after_host.starts_with('/') {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        && parsed.host_str() == Some(OFFICIAL_DL_HOST)
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+}
+
+/// 将自有专线 `https://dl.vibepaw.app/releases/<tag>/<filename>` 安全映射回对应的 GitHub Release 资产直链，
+/// 用于专线下载失败时回退到 GitHub 镜像链（下载产物仍由 minisign 公钥强制验签）。
+fn official_dl_to_github_url(raw: &str) -> Option<String> {
+    if !is_official_dl_url(raw) {
+        return None;
+    }
+    let rest = raw.strip_prefix(OFFICIAL_RELEASES_PREFIX)?;
+    if rest.contains('?') || rest.contains('#') {
+        return None;
+    }
+    let (tag, filename) = rest.split_once('/')?;
+    if tag.is_empty()
+        || filename.is_empty()
+        || filename.contains('/')
+        || tag == "."
+        || tag == ".."
+        || filename == "."
+        || filename == ".."
+    {
+        return None;
+    }
+    Some(format!("{GITHUB_RELEASES_DOWNLOAD_PREFIX}{tag}/{filename}"))
+}
+
 fn strip_known_mirror(raw: &str) -> &str {
     if let Some(rest) = raw.strip_prefix("https://") {
         if let Some(idx) = rest.find("https://github.com/") {
@@ -85,47 +178,130 @@ fn strip_known_mirror(raw: &str) -> &str {
 }
 
 fn build_mirror_url(prefix: &str, raw: &str) -> String {
+    // 自有专线直连地址绝不再套一层 GitHub 代理前缀（如 gh-proxy.com）
+    if is_official_dl_url(raw) {
+        return raw.to_string();
+    }
     let clean = strip_known_mirror(raw);
-    if prefix.is_empty() {
+    if prefix.is_empty() || !clean.starts_with("https://github.com/") {
         clean.to_string()
     } else {
         format!("{}{}", ensure_trailing_slash(prefix), clean)
     }
 }
 
-fn ordered_prefixes_with(preferred: Option<&str>, custom_env: Option<&str>) -> Vec<String> {
-    let mut list: Vec<String> = Vec::with_capacity(MIRROR_PREFIXES.len() + 2);
-    let mut push_unique = |p: String| {
-        if !list.iter().any(|existing| existing == &p) {
-            list.push(p);
+fn parse_custom_mirror_route(raw: &str) -> Option<UpdateRoute> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("https://") || has_unsafe_url_chars(trimmed) {
+        return None;
+    }
+    if is_official_dl_url(trimmed) {
+        return Some(UpdateRoute::OfficialDirect);
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+        return None;
+    }
+    Some(UpdateRoute::GithubMirror(ensure_trailing_slash(trimmed)))
+}
+
+fn ordered_routes_with(
+    preferred: Option<&UpdateRoute>,
+    custom_env: Option<&str>,
+) -> Vec<UpdateRoute> {
+    let mut list: Vec<UpdateRoute> = Vec::with_capacity(GITHUB_MIRROR_PREFIXES.len() + 4);
+    let mut push_unique = |route: UpdateRoute| {
+        if !list.iter().any(|existing| existing == &route) {
+            list.push(route);
         }
     };
 
     if let Some(pref) = preferred {
-        push_unique(ensure_trailing_slash(pref));
+        push_unique(pref.clone());
     }
-    if let Some(custom) = custom_env.map(str::trim).filter(|s| s.starts_with("https://")) {
-        push_unique(ensure_trailing_slash(custom));
+    if let Some(custom) = custom_env.and_then(parse_custom_mirror_route) {
+        push_unique(custom);
     }
-    for &p in MIRROR_PREFIXES {
-        push_unique(ensure_trailing_slash(p));
+    push_unique(UpdateRoute::OfficialDirect);
+    for &p in GITHUB_MIRROR_PREFIXES {
+        push_unique(UpdateRoute::GithubMirror(ensure_trailing_slash(p)));
     }
+    push_unique(UpdateRoute::GithubDirect);
     list
 }
 
-fn ordered_prefixes(preferred: Option<&str>) -> Vec<String> {
+fn ordered_routes(preferred: Option<&UpdateRoute>) -> Vec<UpdateRoute> {
     let env_val = std::env::var("VIBEPAW_UPDATE_MIRROR")
         .or_else(|_| std::env::var("KEYPET_UPDATE_MIRROR"))
         .ok();
-    ordered_prefixes_with(preferred, env_val.as_deref())
+    ordered_routes_with(preferred, env_val.as_deref())
 }
 
-fn route_label(prefix: &str) -> String {
-    if prefix.is_empty() {
-        "GitHub 直连".to_string()
-    } else {
-        "镜像加速".to_string()
+fn download_candidates_with(
+    raw_download_url: &str,
+    preferred: Option<&UpdateRoute>,
+    custom_env: Option<&str>,
+) -> Vec<(UpdateRoute, String)> {
+    let routes = ordered_routes_with(preferred, custom_env);
+    let mut candidates: Vec<(UpdateRoute, String)> = Vec::with_capacity(routes.len());
+    let mut push_unique = |route: UpdateRoute, url: String| {
+        if !candidates.iter().any(|(_, existing)| existing == &url) {
+            candidates.push((route, url));
+        }
+    };
+
+    if is_official_dl_url(raw_download_url) {
+        // 1. 优先自有专线直连，绝不套 gh-proxy.com / ghfast.top 前缀
+        push_unique(UpdateRoute::OfficialDirect, raw_download_url.to_string());
+        // 2. 若符合标准 /releases/<tag>/<filename> 路径，专线失败时可回退到 GitHub 镜像链
+        if let Some(github_url) = official_dl_to_github_url(raw_download_url) {
+            for route in routes {
+                match route {
+                    UpdateRoute::OfficialDirect => {}
+                    UpdateRoute::GithubMirror(ref prefix) => {
+                        let url = build_mirror_url(prefix, &github_url);
+                        push_unique(route, url);
+                    }
+                    UpdateRoute::GithubDirect => {
+                        push_unique(route, github_url.clone());
+                    }
+                }
+            }
+        }
+        return candidates;
     }
+
+    let clean = strip_known_mirror(raw_download_url);
+    if clean.starts_with("https://github.com/") {
+        for route in routes {
+            match route {
+                // download_url 为 GitHub 资产时沿用原 GitHub 镜像与直连策略
+                UpdateRoute::OfficialDirect => {}
+                UpdateRoute::GithubMirror(ref prefix) => {
+                    let url = build_mirror_url(prefix, clean);
+                    push_unique(route, url);
+                }
+                UpdateRoute::GithubDirect => {
+                    push_unique(route, clean.to_string());
+                }
+            }
+        }
+        return candidates;
+    }
+
+    // 兜底：非 GitHub / 非自有专线直链保持原样，不拼接 GitHub 代理前缀
+    push_unique(UpdateRoute::GithubDirect, clean.to_string());
+    candidates
+}
+
+fn download_candidates(
+    raw_download_url: &str,
+    preferred: Option<&UpdateRoute>,
+) -> Vec<(UpdateRoute, String)> {
+    let env_val = std::env::var("VIBEPAW_UPDATE_MIRROR")
+        .or_else(|_| std::env::var("KEYPET_UPDATE_MIRROR"))
+        .ok();
+    download_candidates_with(raw_download_url, preferred, env_val.as_deref())
 }
 
 fn classify_check_error(err: &str) -> String {
@@ -165,17 +341,19 @@ fn emit_phase(app: &AppHandle, phase: &str, percent: Option<u8>, finished: bool)
     );
 }
 
-async fn check_across_mirrors(app: &AppHandle) -> Result<(Option<CachedUpdate>, String), String> {
+async fn check_across_mirrors(
+    app: &AppHandle,
+) -> Result<(Option<CachedUpdate>, UpdateRoute), String> {
     let mut last_err = String::new();
-    for prefix in ordered_prefixes(None) {
-        let endpoint_str = build_mirror_url(&prefix, RELEASE_LATEST_URL);
+    for route in ordered_routes(None) {
+        let endpoint_str = route.check_endpoint();
         let Ok(url) = Url::parse(&endpoint_str) else {
             continue;
         };
         let updater = match app
             .updater_builder()
             .endpoints(vec![url])
-            .and_then(|b| b.timeout(Duration::from_secs(6)).build())
+            .and_then(|b| b.timeout(route.check_timeout()).build())
         {
             Ok(u) => u,
             Err(e) => {
@@ -189,17 +367,22 @@ async fn check_across_mirrors(app: &AppHandle) -> Result<(Option<CachedUpdate>, 
                 return Ok((
                     Some(CachedUpdate {
                         update,
-                        mirror_prefix: prefix.clone(),
+                        route: route.clone(),
                     }),
-                    prefix,
+                    route,
                 ));
             }
             Ok(None) => {
-                return Ok((None, prefix));
+                return Ok((None, route));
             }
             Err(e) => {
                 last_err = e.to_string();
-                eprintln!("[updater] route '{}' failed: {}", route_label(&prefix), last_err);
+                eprintln!(
+                    "[updater] route '{}' ({}) failed: {}",
+                    route.label(),
+                    endpoint_str,
+                    last_err
+                );
             }
         }
     }
@@ -213,11 +396,11 @@ async fn check_across_mirrors(app: &AppHandle) -> Result<(Option<CachedUpdate>, 
 async fn download_with_mirrors(
     app: &AppHandle,
     base_update: &Update,
-    preferred_prefix: &str,
+    preferred_route: &UpdateRoute,
 ) -> Result<Vec<u8>, String> {
     let mut last_err = String::new();
-    for prefix in ordered_prefixes(Some(preferred_prefix)) {
-        let dl_str = build_mirror_url(&prefix, base_update.download_url.as_str());
+    for (route, dl_str) in download_candidates(base_update.download_url.as_str(), Some(preferred_route))
+    {
         let Ok(dl_url) = Url::parse(&dl_str) else {
             continue;
         };
@@ -279,7 +462,12 @@ async fn download_with_mirrors(
             Ok(bytes) => return Ok(bytes),
             Err(e) => {
                 last_err = e.to_string();
-                eprintln!("[updater] download via '{}' failed: {}", dl_str, last_err);
+                eprintln!(
+                    "[updater] download via '{}' ({}) failed: {}",
+                    route.label(),
+                    dl_str,
+                    last_err
+                );
             }
         }
     }
@@ -372,10 +560,10 @@ pub async fn check_for_update(
     let current = app.package_info().version.to_string();
 
     let info = match check_across_mirrors(&app).await {
-        Ok((Some(cached), prefix)) => {
+        Ok((Some(cached), route)) => {
             let version = cached.update.version.clone();
             let notes = cached.update.body.clone();
-            let source = Some(route_label(&prefix));
+            let source = Some(route.label().to_string());
             let res = UpdateInfo {
                 available: true,
                 current,
@@ -390,13 +578,13 @@ pub async fn check_for_update(
             }
             res
         }
-        Ok((None, prefix)) => {
+        Ok((None, route)) => {
             let res = UpdateInfo {
                 available: false,
                 current,
                 version: None,
                 notes: None,
-                source: Some(route_label(&prefix)),
+                source: Some(route.label().to_string()),
                 message: "已是最新版本".to_string(),
             };
             if let Ok(mut guard) = pending.0.lock() {
@@ -585,7 +773,7 @@ pub async fn install_update(
             return Err(e);
         }
     };
-    let bytes = match download_with_mirrors(&app, &cached.update, &cached.mirror_prefix).await {
+    let bytes = match download_with_mirrors(&app, &cached.update, &cached.route).await {
         Ok(b) => b,
         Err(e) => {
             if let Ok(mut guard) = pending.0.lock() {
@@ -680,24 +868,93 @@ pub async fn install_update(
     }
 }
 
+fn is_valid_share_token(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 8192
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_allowed_vibepaw_app_url(url: &str) -> bool {
+    if has_unsafe_url_chars(url) {
+        return false;
+    }
+    let Some(after_host) = url.strip_prefix("https://vibepaw.app") else {
+        return false;
+    };
+    // 严格校验主机名边界：拒绝 vibepaw.app.evil.com、vibepaw.app@evil.com、显式端口等绕过
+    if !after_host.is_empty()
+        && !after_host.starts_with('/')
+        && !after_host.starts_with('?')
+        && !after_host.starts_with('#')
+    {
+        return false;
+    }
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("vibepaw.app")
+        || parsed.port().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+
+    let split_idx = after_host.find(['?', '#']).unwrap_or(after_host.len());
+    let raw_path = &after_host[..split_idx];
+    let raw_suffix = &after_host[split_idx..];
+
+    if !matches!(
+        raw_path,
+        "" | "/" | "/index.html" | "/workshop" | "/workshop.html"
+    ) {
+        return false;
+    }
+
+    if raw_suffix.is_empty() {
+        return true;
+    }
+    if let Some(code) = raw_suffix.strip_prefix("#pet=vp1.") {
+        return is_valid_share_token(code);
+    }
+    if let Some(code) = raw_suffix.strip_prefix("?pet=vp1.") {
+        return is_valid_share_token(code);
+    }
+    if let Some(code) = raw_suffix.strip_prefix("#vibe=") {
+        return is_valid_share_token(code);
+    }
+    false
+}
+
 fn is_allowed_external_url(url: &str) -> bool {
+    if has_unsafe_url_chars(url) {
+        return false;
+    }
     if matches!(
         url,
         "https://github.com/Arongjun/VibePaw"
             | "https://github.com/Arongjun/VibePaw/releases"
             | "https://github.com/Arongjun/KeyPet"
+            | "https://arongjun.github.io/VibePaw"
+            | "https://arongjun.github.io/VibePaw/"
             | "https://arongjun.github.io/VibePaw/workshop.html"
     ) {
         return true;
     }
-    if let Some(code) = url.strip_prefix("https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.") {
-        return !code.is_empty()
-            && code.len() <= 8192
-            && code
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if let Some(code) =
+        url.strip_prefix("https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.")
+    {
+        return is_valid_share_token(code);
     }
-    false
+    if let Some(code) =
+        url.strip_prefix("https://arongjun.github.io/VibePaw/workshop.html?pet=vp1.")
+    {
+        return is_valid_share_token(code);
+    }
+    is_allowed_vibepaw_app_url(url)
 }
 
 #[tauri::command]
@@ -737,8 +994,10 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_mirror_url, dmg_volume_name, is_allowed_external_url, ordered_prefixes_with,
-        resolve_inplace_macos_bundle,
+        build_mirror_url, dmg_volume_name, download_candidates_with, is_allowed_external_url,
+        is_official_dl_url, official_dl_to_github_url, ordered_routes_with,
+        resolve_inplace_macos_bundle, UpdateRoute, FALLBACK_CHECK_TIMEOUT, OFFICIAL_CHECK_TIMEOUT,
+        OFFICIAL_LATEST_URL, RELEASE_LATEST_URL,
     };
     use std::path::Path;
 
@@ -748,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn build_mirror_url_wraps_and_deduplicates() {
+    fn build_mirror_url_wraps_deduplicates_and_preserves_official_dl() {
         let orig = "https://github.com/Arongjun/VibePaw/releases/download/v1.2.0/VibePaw.tar.gz";
         assert_eq!(build_mirror_url("", orig), orig);
         assert_eq!(
@@ -761,37 +1020,268 @@ mod tests {
             format!("https://gh-proxy.com/{orig}")
         );
         assert_eq!(build_mirror_url("", &wrapped), orig);
+
+        // 自有专线直链绝不套一层 gh-proxy.com / ghfast.top
+        let official =
+            "https://dl.vibepaw.app/releases/v1.6.3/VibePaw_aarch64.app.tar.gz";
+        assert_eq!(build_mirror_url("https://gh-proxy.com/", official), official);
+        assert_eq!(build_mirror_url("https://ghfast.top", official), official);
+        assert_eq!(build_mirror_url("", official), official);
     }
 
     #[test]
-    fn ordered_prefixes_prefers_route_and_keeps_direct_fallback() {
-        let list = ordered_prefixes_with(Some("https://ghfast.top"), None);
-        assert_eq!(list.first().map(String::as_str), Some("https://ghfast.top/"));
-        assert_eq!(list.last().map(String::as_str), Some(""));
+    fn official_dl_detection_and_github_mapping_are_strict() {
+        assert!(is_official_dl_url("https://dl.vibepaw.app"));
+        assert!(is_official_dl_url("https://dl.vibepaw.app/latest/latest.json"));
+        assert!(is_official_dl_url(
+            "https://dl.vibepaw.app/releases/v1.6.3/VibePaw_aarch64.app.tar.gz"
+        ));
+
+        // 严格拒绝伪造域名 / 非 HTTPS / userinfo / 端口 / 控制字符
+        assert!(!is_official_dl_url("http://dl.vibepaw.app/latest/latest.json"));
+        assert!(!is_official_dl_url(
+            "https://dl.vibepaw.app.evil.com/latest/latest.json"
+        ));
+        assert!(!is_official_dl_url(
+            "https://dl.vibepaw.app@evil.com/latest/latest.json"
+        ));
+        assert!(!is_official_dl_url(
+            "https://dl.vibepaw.app:8443/latest/latest.json"
+        ));
+        assert!(!is_official_dl_url("https://evil.dl.vibepaw.app/latest/latest.json"));
+
         assert_eq!(
-            list.iter().filter(|p| p.as_str() == "https://ghfast.top/").count(),
+            official_dl_to_github_url(
+                "https://dl.vibepaw.app/releases/v1.6.3/VibePaw_aarch64.app.tar.gz"
+            )
+            .as_deref(),
+            Some("https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_aarch64.app.tar.gz")
+        );
+        assert_eq!(
+            official_dl_to_github_url(
+                "https://dl.vibepaw.app/releases/v1.6.3/VibePaw_1.6.3_x64-setup.exe"
+            )
+            .as_deref(),
+            Some("https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_1.6.3_x64-setup.exe")
+        );
+        // 非标准路径、目录穿越、附带查询参数均不映射
+        assert_eq!(
+            official_dl_to_github_url("https://dl.vibepaw.app/latest/latest.json"),
+            None
+        );
+        assert_eq!(
+            official_dl_to_github_url("https://dl.vibepaw.app/releases/v1.6.3/sub/file.tar.gz"),
+            None
+        );
+        assert_eq!(
+            official_dl_to_github_url("https://dl.vibepaw.app/releases/../v1.6.3/file.tar.gz"),
+            None
+        );
+        assert_eq!(
+            official_dl_to_github_url("https://dl.vibepaw.app/releases/v1.6.3/file.tar.gz?x=1"),
+            None
+        );
+    }
+
+    #[test]
+    fn ordered_routes_prioritizes_official_direct_and_supports_env_override() {
+        // 默认顺序：自有专线 -> gh-proxy -> ghfast -> GitHub 直连
+        let default_routes = ordered_routes_with(None, None);
+        assert_eq!(
+            default_routes,
+            vec![
+                UpdateRoute::OfficialDirect,
+                UpdateRoute::GithubMirror("https://gh-proxy.com/".to_string()),
+                UpdateRoute::GithubMirror("https://ghfast.top/".to_string()),
+                UpdateRoute::GithubDirect,
+            ]
+        );
+        assert_eq!(default_routes[0].check_endpoint(), OFFICIAL_LATEST_URL);
+        assert_eq!(
+            default_routes[1].check_endpoint(),
+            format!("https://gh-proxy.com/{RELEASE_LATEST_URL}")
+        );
+        assert_eq!(default_routes[3].check_endpoint(), RELEASE_LATEST_URL);
+        assert!(default_routes[0].check_timeout() < default_routes[1].check_timeout());
+        assert_eq!(default_routes[0].check_timeout(), OFFICIAL_CHECK_TIMEOUT);
+        assert_eq!(default_routes[1].check_timeout(), FALLBACK_CHECK_TIMEOUT);
+
+        // VIBEPAW_UPDATE_MIRROR 环境变量保持最高覆盖优先级
+        let custom_routes = ordered_routes_with(None, Some("https://my-mirror.example.com"));
+        assert_eq!(
+            custom_routes.first(),
+            Some(&UpdateRoute::GithubMirror(
+                "https://my-mirror.example.com/".to_string()
+            ))
+        );
+        assert_eq!(custom_routes.get(1), Some(&UpdateRoute::OfficialDirect));
+        assert_eq!(custom_routes.last(), Some(&UpdateRoute::GithubDirect));
+
+        // 环境变量指向 dl.vibepaw.app 时识别为 OfficialDirect 且不重复
+        let official_env = ordered_routes_with(None, Some("https://dl.vibepaw.app/"));
+        assert_eq!(official_env.first(), Some(&UpdateRoute::OfficialDirect));
+        assert_eq!(
+            official_env
+                .iter()
+                .filter(|r| **r == UpdateRoute::OfficialDirect)
+                .count(),
+            1
+        );
+
+        // preferred 线路排在最前并自动去重
+        let ghfast = UpdateRoute::GithubMirror("https://ghfast.top/".to_string());
+        let preferred_routes = ordered_routes_with(Some(&ghfast), None);
+        assert_eq!(preferred_routes.first(), Some(&ghfast));
+        assert_eq!(preferred_routes.last(), Some(&UpdateRoute::GithubDirect));
+        assert_eq!(
+            preferred_routes.iter().filter(|r| *r == &ghfast).count(),
             1
         );
     }
 
     #[test]
-    fn allowed_external_urls_cover_repo_and_workshop() {
+    fn download_candidates_handle_official_direct_and_fallback_cleanly() {
+        // 1. 自有专线资产：首选直连（不套代理），失败时回退到对应 GitHub Release 镜像链
+        let official_asset =
+            "https://dl.vibepaw.app/releases/v1.6.3/VibePaw_aarch64.app.tar.gz";
+        let expected_gh =
+            "https://github.com/Arongjun/VibePaw/releases/download/v1.6.3/VibePaw_aarch64.app.tar.gz";
+        let cands = download_candidates_with(
+            official_asset,
+            Some(&UpdateRoute::OfficialDirect),
+            None,
+        );
+        let urls: Vec<&str> = cands.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                official_asset,
+                &format!("https://gh-proxy.com/{expected_gh}"),
+                &format!("https://ghfast.top/{expected_gh}"),
+                expected_gh,
+            ]
+        );
+        assert!(urls.iter().all(|u| !u.contains("gh-proxy.com/https://dl.vibepaw.app")));
+        assert!(urls.iter().all(|u| !u.contains("ghfast.top/https://dl.vibepaw.app")));
+
+        // 2. 自有专线非标准路径：仅直连，不套代理也不错误拼接
+        let custom_official = "https://dl.vibepaw.app/custom/VibePaw.tar.gz";
+        let custom_cands = download_candidates_with(
+            custom_official,
+            Some(&UpdateRoute::OfficialDirect),
+            None,
+        );
+        assert_eq!(
+            custom_cands,
+            vec![(UpdateRoute::OfficialDirect, custom_official.to_string())]
+        );
+
+        // 3. GitHub 资产（如专线未部署回退后拿到的 latest.json）：沿用原镜像策略，不盲试专线
+        let preferred = UpdateRoute::GithubMirror("https://ghfast.top/".to_string());
+        let gh_cands = download_candidates_with(expected_gh, Some(&preferred), None);
+        let gh_urls: Vec<&str> = gh_cands.iter().map(|(_, u)| u.as_str()).collect();
+        assert_eq!(
+            gh_urls,
+            vec![
+                &format!("https://ghfast.top/{expected_gh}"),
+                &format!("https://gh-proxy.com/{expected_gh}"),
+                expected_gh,
+            ]
+        );
+        assert!(gh_urls.iter().all(|u| !u.contains("dl.vibepaw.app")));
+    }
+
+    #[test]
+    fn allowed_external_urls_cover_repo_workshop_and_vibepaw_app() {
+        // 现有白名单完整保留
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw"));
         assert!(is_allowed_external_url("https://github.com/Arongjun/VibePaw/releases"));
+        assert!(is_allowed_external_url("https://github.com/Arongjun/KeyPet"));
+        assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw"));
+        assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/"));
         assert!(is_allowed_external_url("https://arongjun.github.io/VibePaw/workshop.html"));
         assert!(is_allowed_external_url(
             "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.eyJuIjoiYWJjIn0"
         ));
+        assert!(is_allowed_external_url(
+            "https://arongjun.github.io/VibePaw/workshop.html?pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+
+        // vibepaw.app 正例
+        assert!(is_allowed_external_url("https://vibepaw.app"));
+        assert!(is_allowed_external_url("https://vibepaw.app/"));
+        assert!(is_allowed_external_url("https://vibepaw.app/index.html"));
+        assert!(is_allowed_external_url("https://vibepaw.app/workshop"));
+        assert!(is_allowed_external_url("https://vibepaw.app/workshop.html"));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/workshop#pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/workshop.html#pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/workshop?pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/workshop.html?pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/#pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/?pet=vp1.eyJuIjoiYWJjIn0"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/#vibe=eyJ0aGVtZSI6Im1hdGNoYSJ9"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app#vibe=eyJ0aGVtZSI6Im1hdGNoYSJ9"
+        ));
+        assert!(is_allowed_external_url(
+            "https://vibepaw.app/index.html#vibe=eyJ0aGVtZSI6Im1hdGNoYSJ9"
+        ));
+
+        // 反例：空参数 / 非法字符 / 额外参数
         assert!(!is_allowed_external_url(
             "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1."
         ));
         assert!(!is_allowed_external_url(
             "https://arongjun.github.io/VibePaw/workshop.html#pet=vp1.abc?evil=1"
         ));
-        assert!(!is_allowed_external_url("https://example.com/phishing"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop#pet=vp1."));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop?pet=vp1."));
+        assert!(!is_allowed_external_url("https://vibepaw.app/#vibe="));
         assert!(!is_allowed_external_url(
-            "https://github.com/Arongjun/VibePaw-extra"
+            "https://vibepaw.app/workshop?pet=vp1.abc&evil=1"
         ));
+        assert!(!is_allowed_external_url(
+            "https://vibepaw.app/workshop#pet=vp1.abc?evil=1"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://vibepaw.app/#vibe=abc&evil=1"
+        ));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop?evil=1"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop#other=1"));
+
+        // 反例：非 HTTPS / 子域与前缀绕过 / userinfo / 端口 / 路径穿越 / 非常规路径
+        assert!(!is_allowed_external_url("http://vibepaw.app"));
+        assert!(!is_allowed_external_url("http://vibepaw.app/workshop"));
+        assert!(!is_allowed_external_url("https://vibepaw.app.evil.com"));
+        assert!(!is_allowed_external_url("https://vibepaw.app.evil.com/workshop"));
+        assert!(!is_allowed_external_url("https://evil.vibepaw.app/workshop"));
+        assert!(!is_allowed_external_url("https://vibepaw.app@evil.com"));
+        assert!(!is_allowed_external_url("https://vibepaw.app@evil.com/workshop"));
+        assert!(!is_allowed_external_url("https://user@vibepaw.app/workshop"));
+        assert!(!is_allowed_external_url("https://vibepaw.app:443/workshop"));
+        assert!(!is_allowed_external_url("https://vibepaw.app:8443/workshop"));
+        assert!(!is_allowed_external_url("https://vibepaw.app\\@evil.com"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop\n"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/other"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop-evil"));
+        assert!(!is_allowed_external_url("https://vibepaw.app/workshop/../secret"));
+        assert!(!is_allowed_external_url("https://example.com/phishing"));
+        assert!(!is_allowed_external_url("https://github.com/Arongjun/VibePaw-extra"));
+        assert!(!is_allowed_external_url("javascript:alert(1)"));
     }
 
     #[test]

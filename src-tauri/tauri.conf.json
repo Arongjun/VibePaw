@@ -37,6 +37,7 @@
         "installMode": "passive"
       },
       "endpoints": [
+        "https://dl.vibepaw.app/latest/latest.json",
         "https://gh-proxy.com/https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json",
         "https://ghfast.top/https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json",
         "https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json"
