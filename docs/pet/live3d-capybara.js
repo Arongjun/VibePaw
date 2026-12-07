@@ -289,21 +289,27 @@ function createCapyHeadMaterial() {
         vec3 furCol = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
 
         // 1. 1:1 复刻参考图宽大饱满柔雾橘红大鼻头（饱满延伸至宽颊边缘，柔雾过渡到清透奶油明黄）
-        vec3 snoutBase = vec3(0.996, 0.588, 0.035);
-        vec3 snoutMid = vec3(1.000, 0.715, 0.145);
+        vec3 snoutBase = vec3(0.996, 0.628, 0.048);
+        vec3 snoutMid = vec3(1.000, 0.672, 0.105);
         vec3 snoutShade = vec3(0.945, 0.455, 0.018);
         vec3 snoutHi = vec3(1.000, 0.768, 0.225);
         vec3 snoutRim = vec3(0.918, 0.475, 0.040);
         vec3 snoutLit = shadeVinyl(snoutBase, snoutShade, snoutHi, snoutRim, ndl, ndv, 0.14);
         vec3 snoutMidLit = shadeVinyl(snoutMid, mix(${FUR_SHADE}, snoutShade, 0.56), snoutHi, snoutRim, ndl, ndv, 0.14);
 
+        // 像素反推标定：中心 y=-0.15，上半径 0.392（顶缘紧贴眼下、上部收窄），下半径 0.50（包裹下巴底面），
+        // 横向 0.70 → 0.66，两颊外缘留出约 0.075 宽的奶油黄颊边（与参考图一致）
         float frontFade = smoothstep(-0.26, 0.16, vLocalPos.z);
-        float snoutRx = mix(0.65, 0.80, smoothstep(0.26, -0.30, vLocalPos.y));
-        float snoutRy = vLocalPos.y < -0.088 ? 0.495 : 0.425;
-        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.088)) / vec2(snoutRx, snoutRy);
+        float snoutRx = mix(0.665, 0.630, smoothstep(-0.15, -0.35, vLocalPos.y)) + 0.14 * smoothstep(-0.38, -0.54, vLocalPos.y) - 0.07 * smoothstep(0.02, 0.20, vLocalPos.y);
+        float snoutRy = vLocalPos.y < -0.15 ? 0.520 : 0.425;
+        vec2 sp = (vLocalPos.xy - vec2(0.0, -0.15)) / vec2(snoutRx, snoutRy);
         float dSnout = length(sp);
-        float haloMask = (1.0 - smoothstep(0.74, 1.03, dSnout)) * frontFade;
-        float coreMask = (1.0 - smoothstep(0.56, 0.92, dSnout)) * frontFade;
+        float haloMask = (1.0 - smoothstep(0.80, 1.06, dSnout)) * frontFade;
+        float coreMask = (1.0 - smoothstep(0.58, 0.96, dSnout)) * frontFade;
+        // 参考图鼻头上半更金亮、下巴收口处更深
+        float topGlow = smoothstep(-0.12, 0.16, vLocalPos.y);
+        snoutLit = mix(snoutLit, snoutMidLit, topGlow * 0.36);
+        snoutLit = mix(snoutLit, snoutLit * vec3(0.99, 0.90, 0.80), smoothstep(-0.34, -0.50, vLocalPos.y) * 0.6);
         vec3 col = mix(furCol, snoutMidLit, haloMask * 0.94);
         col = mix(col, snoutLit, coreMask * 0.99);
 
@@ -773,7 +779,7 @@ function createCapyBodyMaterial(coverInk) {
         vec3 ab = b - a;
         float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
         float d = length(p - (a + ab * h));
-        float r = mix(0.112, 0.124, h);
+        float r = mix(0.100, 0.110, h);
         return 1.0 - smoothstep(r - 0.004, r + 0.085, d);
       }
 
@@ -998,6 +1004,8 @@ function createCapyHandMaterial(coverInk) {
         col = mix(col, vec3(0.500, 0.235, 0.035), clamp(vCrease, 0.0, 1.0) * (1.0 - uCoverInk * 0.60) * 0.86);
         float sideFall = 1.0 - smoothstep(0.10, 0.72, ndv);
         col = mix(col, vec3(0.930, 0.700, 0.255), sideFall * 0.42 * (1.0 - uCoverInk));
+        // 掌底/指尖朝下的面柔和转为暖橘黄（参考图胖手底部的立体暗面）
+        col = mix(col, vec3(0.925, 0.665, 0.215), smoothstep(-0.10, -0.75, n.y) * 0.50 * (1.0 - uCoverInk));
         float handContour = pow(1.0 - ndv, 2.2) * 0.12;
         col = mix(col, vec3(0.865, 0.585, 0.165), handContour);
         col = coverOutline(col, ndv, uCoverInk);
@@ -1145,8 +1153,8 @@ function evalArmSDF(x, y, z, side) {
   const cz = sz + dz * (t * BIND_ARM_SEG);
   const zSquash = mix(1.03, 1.00, smooth(0.45, 0.85, t));
   const dist = Math.hypot(x - cx, y - cy, (z - cz) * zSquash);
-  // 严格复刻参考图顺滑溜肩水滴垂臂（0.108 -> 0.118，贴紧宽胖大肚形成自然竖直凹槽）
-  const r = mix(0.108, 0.118, smooth(0.10, 0.92, t));
+  // 严格复刻参考图顺滑溜肩水滴垂臂（0.096 -> 0.105，与参考图前臂粗细一致）
+  const r = mix(0.096, 0.105, smooth(0.10, 0.92, t));
   const dCap = dist - r;
   return smaxPoly(dCap, sAxial - (BIND_ARM_SEG + 0.018), 0.014);
 }
@@ -1467,16 +1475,28 @@ function sdOvalWrist(x, y, z) {
 }
 
 function evalRelaxedHand(x, y, z) {
+  // 整体按 0.89 缩放以对齐参考图手臂/手掌粗细（参考图手掌与前臂同宽，不外鼓成大桨）
+  const S = 0.89;
+  const r = evalRelaxedHandUnit(x / S, y / S, z / S);
+  return { d: r.d * S, crease: r.crease };
+}
+
+function evalRelaxedHandUnit(x, y, z) {
   // 1:1 复刻参考图垂放胖手：本地 +y 指尖方向、-x 朝身体内侧、+z 朝前（右手为 Z 镜像几何）
   // 圆润掌团 + 指尖团向内微勾贴住短裤腰角 + 内前侧独立小拇指球（与指尖团之间形成清晰虚口折线）
-  const dWrist = sdCapsule(x, y, z, 0, -0.016, 0, 0, 0.020, 0, 0.114, 0.110);
-  const dPalm = sdCapsule(x, y, z, 0, 0.000, 0.002, -0.018, 0.064, 0.012, 0.112, 0.102);
-  const dFingers = sdEllipsoid(x, y, z, -0.044, 0.112, 0.022, 0.084, 0.060, 0.084);
-  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.030), dFingers, 0.034);
-  const dThBase = sdCapsule(x, y, z, -0.066, 0.020, 0.046, -0.100, 0.054, 0.072, 0.037, 0.036);
-  const dThTip = sdEllipsoid(x, y, z, -0.106, 0.064, 0.076, 0.041, 0.048, 0.041);
+  const dWrist = sdCapsule(x, y, z, 0, -0.030, 0, 0, 0.020, 0, 0.118, 0.116);
+  const dPalm = sdCapsule(x, y, z, 0.000, 0.000, 0.004, -0.014, 0.066, 0.012, 0.114, 0.094);
+  // 指尖团：掌底圆润收口，内下角向身体微勾（参考图内侧轮廓“拇指球 + 指尖勾”双鼓包）
+  const dFingers = sdEllipsoid(x, y, z, -0.030, 0.128, 0.022, 0.080, 0.054, 0.078);
+  const dHook = sdEllipsoid(x, y, z, -0.090, 0.146, 0.046, 0.044, 0.036, 0.044);
+  const dFingerMass = sminPoly(dFingers, dHook, 0.022);
+  const dMain = sminPoly(sminPoly(dWrist, dPalm, 0.030), dFingerMass, 0.030);
+  // 拇指球：竖向小鼓包立于内前侧（在短裤腰角前方可见），上半与掌面圆滑融合，仅下缘与指尖勾之间压出利落折痕
+  const dThBase = sdCapsule(x, y, z, -0.080, 0.000, 0.050, -0.110, 0.074, 0.070, 0.042, 0.044);
+  const dThTip = sdEllipsoid(x, y, z, -0.114, 0.090, 0.072, 0.044, 0.046, 0.044);
   const dThumb = sminPoly(dThBase, dThTip, 0.012);
-  const d = sminPoly(dMain, dThumb, 0.007);
+  const thumbK = mix(0.026, 0.004, smooth(0.080, 0.118, y));
+  const d = sminPoly(dMain, dThumb, thumbK);
   return { d, crease: 0 };
 }
 
@@ -1521,9 +1541,9 @@ function evalSpreadHand(x, y, z) {
 }
 
 function buildSculptedHandGeometry(evalHand, isLow = false) {
-  const nx = isLow ? 24 : 36;
-  const ny = isLow ? 24 : 36;
-  const nz = isLow ? 18 : 26;
+  const nx = isLow ? 30 : 54;
+  const ny = isLow ? 30 : 54;
+  const nz = isLow ? 22 : 40;
   const minX = -0.18, maxX = 0.18;
   const minY = -0.12, maxY = 0.23;
   const minZ = -0.14, maxZ = 0.14;
@@ -1688,8 +1708,20 @@ function buildSculptedHandGeometry(evalHand, isLow = false) {
     const h2 = 0.034;
     const d1 = evalHand(x + nxv * h1, y + nyv * h1, z + nzv * h1).d;
     const d2 = evalHand(x + nxv * h2, y + nyv * h2, z + nzv * h2).d;
-    const ao = clamp(((h1 - d1) / h1) * 0.62 + ((h2 - d2) / h2) * 0.38, 0, 1) * smooth(0.014, 0.040, y);
-    aCrease[i] = Math.max(res.crease * 0.65, Math.pow(ao, 0.68));
+    const ao = clamp(((h1 - d1) / h1) * 0.62 + ((h2 - d2) / h2) * 0.38, 0, 1) * smooth(0.0, 0.050, y);
+    // 只保留真正深凹的折痕（虎口/指缝），浅弧面的宽幅环境遮蔽一律清零，杜绝手腕处出现色带台阶
+    aCrease[i] = Math.max(res.crease * 0.65, smooth(0.12, 0.70, ao) * 0.9);
+  }
+  // 折痕遮蔽沿网格邻接做两轮柔化，消除体素锯齿感，得到参考图那种干净柔和的单道虎口折线
+  const creaseTmp = new Float32Array(vCount);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let i = 0; i < vCount; i++) {
+      const nb = nbrs[i];
+      let acc = aCrease[i];
+      for (let k = 0; k < nb.length; k++) acc += aCrease[nb[k]];
+      creaseTmp[i] = acc / (nb.length + 1);
+    }
+    aCrease.set(creaseTmp);
   }
 
   const geo = new THREE.BufferGeometry();
