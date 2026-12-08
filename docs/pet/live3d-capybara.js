@@ -211,11 +211,6 @@ vec3 shadeVinyl(vec3 baseCol, vec3 shadeCol, vec3 hiCol, vec3 rimCol, float ndl,
   c = mix(c, rimCol, rim * rimAmt);
   return c;
 }
-vec3 vinylEdge(vec3 col, vec3 edgeCol, float ndv, float strength) {
-  // 极薄温润焦糖边缘收口，消除浅色壁纸下的柔焦发虚感，绝非生硬黑粗线
-  float edge = 1.0 - smoothstep(0.05, 0.27, ndv);
-  return mix(col, edgeCol, edge * strength);
-}
 vec3 coverOutline(vec3 col, float ndv, float amount) {
   float edge = 1.0 - smoothstep(0.16, 0.38, ndv);
   return mix(col, vec3(0.74, 0.46, 0.12), amount * edge * 0.58);
@@ -263,7 +258,6 @@ function createCapyVelvetMaterial(baseExpr, shadeExpr, hiExpr, rimExpr, rimAmt =
         float ndl = dot(n, normalize(uLightDir));
         float ndv = max(dot(n, v), 0.0);
         vec3 col = shadeVinyl(${baseExpr}, ${shadeExpr}, ${hiExpr}, ${rimExpr}, ndl, ndv, ${rimAmt.toFixed(2)});
-        col = vinylEdge(col, ${rimExpr} * vec3(0.78, 0.72, 0.62), ndv, 0.62);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
@@ -340,9 +334,6 @@ function createCapyHeadMaterial() {
         col = mix(col, snoutLit, coreMask * 0.99);
         float chinUnder = smoothstep(-0.36, -0.52, vLocalPos.y) * (1.0 - smoothstep(0.20, 0.75, ndv));
         col = mix(col, mix(snoutMidLit, furCol, 0.30), chinUnder * 0.55);
-        // 温润焦糖外缘清晰收边（头颊与下巴轮廓通透利落，告别浅底柔焦发虚）
-        vec3 headEdgeCol = mix(vec3(0.72, 0.46, 0.13), vec3(0.76, 0.35, 0.04), coreMask);
-        col = vinylEdge(col, headEdgeCol, ndv, 0.68);
 
         // 2. 头顶小橘子柔和接触阴影 + 密码捂眼时小胖手投在眼周的轻柔层次影（避免黄手与黄额头视觉糊成一片）
         float tanDist = length(vLocalPos.xz) / 0.22;
@@ -604,7 +595,6 @@ function createCapyEarMaterial(side) {
           float rimLight = smoothstep(0.75, 1.05, length(p)) * (1.0 - smoothstep(1.05, 1.35, length(p)));
           col = mix(col, vec3(1.0, 0.95, 0.52), rimLight * 0.28);
         }
-        col = vinylEdge(col, vec3(0.70, 0.44, 0.12), ndv, 0.68);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
@@ -954,9 +944,6 @@ function createCapyBodyMaterial(coverInk) {
         float armRimSep = smoothstep(0.35, 0.85, vArmW) * pow(1.0 - ndv, 2.2) * max(uTypeAmt, sideRest * 0.20);
         col = mix(col, vec3(0.855, 0.565, 0.155), armRimSep * 0.25);
         col = coverOutline(col, ndv, uCoverInk * 0.68 * smoothstep(0.60, 0.94, vArmW));
-        // 身体/手臂/短裤外缘温润清晰收口（保持柔和潮玩质感同时消除浅底发虚）
-        vec3 bodyEdgeCol = mix(vec3(0.71, 0.45, 0.13), vec3(0.62, 0.24, 0.07), isShorts);
-        col = vinylEdge(col, bodyEdgeCol, ndv, mix(0.64, 0.56, isShorts) * (1.0 - uCoverInk * 0.5));
 
         col = mix(col, col * vec3(0.86, 0.74, 0.55), backFace * 0.85);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
@@ -1042,8 +1029,6 @@ function createCapyLegMaterial() {
         vec3 col = mix(furCol, shortsCol, inShorts);
         float cuffLine = exp(-pow((vLegT - 0.685) / 0.011, 2.0));
         col = mix(col, ${SHORTS_SEAM}, cuffLine * 0.28);
-        vec3 legEdgeCol = mix(vec3(0.71, 0.45, 0.13), vec3(0.62, 0.24, 0.07), inShorts);
-        col = vinylEdge(col, legEdgeCol, ndv, 0.62);
 
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -1092,7 +1077,6 @@ function createCapyHandMaterial(coverInk) {
         col = mix(col, vec3(0.925, 0.665, 0.215), smoothstep(-0.10, -0.75, n.y) * 0.50 * (1.0 - uCoverInk));
         float handContour = pow(1.0 - ndv, 2.2) * 0.12;
         col = mix(col, vec3(0.865, 0.585, 0.165), handContour);
-        col = vinylEdge(col, vec3(0.71, 0.45, 0.13), ndv, 0.62 * (1.0 - uCoverInk * 0.45));
         col = coverOutline(col, ndv, uCoverInk);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
