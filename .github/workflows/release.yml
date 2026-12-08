@@ -153,19 +153,15 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 修复 macOS 发布包规范 Ad-Hoc Bundle 签名与 CI 验签门禁，上线零依赖免「已损坏」终端直装脚本，官网与 README 升级国内直连 + GitHub 双通道下载（macOS & Windows 双平台同步发布）
+            VibePaw ${{ github.ref_name }} — 水豚噜噜肩臂连接与贴边躲猫猫底层几何彻底打磨，官网 `vibepaw.app` 全面重构与下载区极简收口（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **🔐 修复 macOS 发布包规范 Ad-Hoc 签名与验签门禁**：
-              - 补齐 `Identifier=com.arong.vibepaw` 与 `Sealed Resources version=2` 完整 Bundle 封印（含 `Contents/_CodeSignature/CodeResources`），彻底解决旧版 `code has no resources` 畸形半签名与 Intel 无签名缺陷，提升「输入监控」权限稳定性
-              - 发版流水线新增严格 `codesign --verify --deep --strict` 双产物门禁（同时校验 `.dmg` 与自动更新 `.app.tar.gz`），验签未通过绝不发版
-              - 修正文档与 Homebrew Cask 中 macOS MCP 二进制路径大小写为 `/Applications/VibePaw.app/Contents/MacOS/vibepaw`
-            - **🍎 上线零依赖免「已损坏」终端直装脚本 `https://vibepaw.app/install.sh`**：
-              - 纯 POSIX `sh` 零依赖实现，自动识别 Apple Silicon (M 芯片) 与 Intel Mac，并内置 Rosetta 终端纠偏（在 x86_64 终端里运行 M 芯片 Mac 仍精准安装原生 `aarch64` 包）
-              - 国内免梯子直连 `dl.vibepaw.app` 下载安装至 `/Applications`，自动执行 `xattr -cr` 清除隔离属性并启动，零「已损坏」拦截
-            - **⚡ 官网与 README 升级为「国内高速直连 + GitHub 下载」双通道并列入口**：
-              - `vibepaw.app` 首屏、创意工坊弹窗、三平台下载卡片与中英文 README 并列提供 `dl.vibepaw.app` 免代理高速直连与 GitHub Releases 精确版本包
-              - 新增 macOS 一行直装与 `xattr -cr` 一键复制指引，开箱更顺手
+            - **🍊 水豚噜噜贴边躲猫猫与肩臂连接底层彻底打磨**：
+              - 彻底消除肩部亚体素细缝（`kb=0.062` / `kw=0.135` + 肩带拉普拉斯平滑）、臂根倒锥与肩顶凹陷台阶，贴边探头与日常键鼠姿态过渡更圆润连贯
+              - 全模式达成 `FLIP = 0`、`headPen = 0`、`torsoPen = 0` 与 `wristRoll = 0`，新增 4816 顶点 Surface Nets 自动化防回归门禁（桌面日常姿态零回归）
+            - **✨ VibePaw 官网（`vibepaw.app`）重构与下载区极简收口**：
+              - 将原分散在 4 处的 22 个下载控件四合一收拢为底部单张 OS 分段 Tab 卡（桌面高度 `-65.8%`、移动端 `-71.6%`），内嵌默认折叠的 macOS 一行免隔离直装与豆包电脑版 / WorkBuddy AI 一句话安装抽屉
+              - 升级 7 款 3D 手办画廊 + 网页内 60fps 实时 17 态动态光标实验室 + 2×2 互动 Bento 墙（真实密码框捂眼、三态桌角 AI HUD、贴边躲猫猫、内嵌双主题 960×600 今日战报零弹窗）+ 4 款盲盒 3D 捏宠直达展架
 
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。

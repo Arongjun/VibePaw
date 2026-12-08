@@ -2,6 +2,16 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.12] - 2026-12-09
+
+### Fixed & Improved
+- **Capybara Lulu 贴边躲猫猫与肩臂连接底层彻底打磨** (`src/pet/live3d-capybara.js`, `docs/pet/live3d-capybara.js`, `tests/capybara-edge-peek.test.mjs`):
+  - 消除肩部亚体素细缝（`kb=0.062` / `kw=0.135` + 肩带拉普拉斯平滑）、臂根倒锥与肩顶凹陷台阶，贴边躲猫猫与日常姿态肩臂过渡更圆润自然。
+  - 全模式达成 `FLIP = 0`、`headPen = 0`、`torsoPen = 0` 与 `wristRoll = 0`，新增 4816 顶点 Surface Nets 自动化防回归门禁，确保桌面日常姿态零回归。
+- **VibePaw 官网（`vibepaw.app`）重构与下载区极简收口** (`docs/{index.html,demo.css,demo.js,workshop.html,workshop.js,download-helper.js}`):
+  - 将分散在 4 处的 22 个下载控件四合一收拢为底部单张 OS 分段 Tab 卡（桌面高度 `-65.8%`、移动 `-71.6%`），内嵌默认折叠的 macOS 一行免隔离直装与豆包电脑版 / WorkBuddy AI 一句话安装抽屉。
+  - 中部全面升级为 7 款 3D 手办画廊 + 网页内 60fps 实时 17 态动态光标实验室 + 2×2 互动 Bento 墙（真实密码框捂眼、三态桌角 AI HUD、贴边躲猫猫、内嵌双主题 960×600 今日战报 0 弹窗）+ 4 款盲盒 3D 捏宠直达展架。
+
 ## [1.6.11] - 2026-12-08
 
 ### Fixed & Hardened

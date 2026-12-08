@@ -143,7 +143,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.6.11",
+  appVersion: "1.6.12",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -2478,7 +2478,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.6.11"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.6.12"}）`;
   return null;
 }
 
@@ -3286,7 +3286,7 @@ function buildMenuStateSnapshot() {
   const workN = active.filter((s) => s.state === "working").length;
   const encPrefs = encourage.getPrefs();
   return {
-    appVersion: S.appVersion || "1.6.11",
+    appVersion: S.appVersion || "1.6.12",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -3386,7 +3386,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.6.11"}`;
+    verEl.textContent = `v${S.appVersion || "1.6.12"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -4287,7 +4287,7 @@ async function start() {
   if (T) {
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.11"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.12"; updateMenuState(); }).catch(() => {});
     syncAiMonitorBackend();
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
