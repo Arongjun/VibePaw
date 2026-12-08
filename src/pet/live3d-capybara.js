@@ -4045,11 +4045,11 @@ export function createCapybaraLive(canvas) {
       p.relaxedGrp.visible = true;
     }
 
-    // 呼吸呼噜鼻泡 + 头右上方飘浮 Zzz / 梦想泡泡
+    // 呼吸呼噜鼻泡 + 头右上方飘浮 Zzz / 梦想泡泡（keyboard_knight 为半眯眼倚键盘发呆耍酷，不触发睡眠 Zzz）
     const fxBlocked = grabbed || cheering || shielding || petting || typing || mousing || ep.amt > 0.12;
     const zenAwakeDip = zenSitW * (zenNodCycle >= 0.70 && zenNodCycle < 0.80 ? 0.25 : 1.0);
-    const zzzGoal = fxBlocked ? 0 : asleep ? 1 : clamp(napRollW + pillowRestW + zenAwakeDip + knightLeanW * 0.82, 0, 1);
-    const snoreGoal = fxBlocked ? 0 : asleep ? 1 : clamp(napRollW + pillowRestW + zenAwakeDip, 0, 1);
+    const zzzGoal = fxBlocked ? 0 : asleep ? 1 : clamp(napRollW + pillowRestW + zenAwakeDip, 0, 1);
+    const snoreGoal = zzzGoal;
     S.zzzAmt += (zzzGoal - S.zzzAmt) * jEase(zzzGoal ? 4.5 : 16);
     S.snoreAmt += (snoreGoal - S.snoreAmt) * jEase(snoreGoal ? 4.5 : 16);
 
