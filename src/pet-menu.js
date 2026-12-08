@@ -157,7 +157,7 @@ function applyState(st) {
   lastState = st;
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.6.7"}`;
+    verEl.textContent = `v${st.appVersion || "1.6.8"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
     verEl.title = st.updateInfo?.available && st.updateInfo?.version
       ? `发现新版本 v${st.updateInfo.version}，点击立即升级`

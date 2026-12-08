@@ -2,6 +2,14 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.8] - 2026-12-08
+
+### Fixed & Improved
+- **Capybara Lulu Monotonic Single-Origin Pointer Gaze & Centered Upright Mousing Gesture** (`src/pet/live3d-capybara.js`, `docs/pet/live3d-capybara.js`, `src/app.js`, `tests/capybara-mouse.test.mjs`, `package.json`):
+  - Replaced mixed desktop `pointer` + `screenPtr` gaze blending with a strictly monotonic single-origin desktop pointer follow curve (`CAPY_FOLLOW_PARAMS`, `evalCapybaraFollowX`, `resolveCapybaraPointerCoords`, `computeCapybaraFollowTargets`), eliminating mid-screen head/eye reversal and fighting across bottom-right, center, and bottom-left docks (`0` reversals across a 1440×900 sweep, exact `0.00°` at pet center, `+19.3°`–`+24.2°` clear rightward gaze near the right edge) while retaining symmetric `screenPtr` fallback exclusively for OBS browser-source mode.
+  - Restored a centered, 100% upright standing posture during mousing (`squatAmt = 0`, `waistBend = 0`, `pelvisPitch = 0`, `rootDrop = 0`, symmetric `|shiftX| <= 0.10`) paired with a natural short-arm slightly-raised left-hand gesture toward the mouse (`computeCapybaraMouseGestureGoal`, `armRatioL <= 1.12x`), synchronized cursor sway, crisp downward click press + warm-orange mouse highlight, smooth ~820ms idle release, balanced keyboard-mouse spacing (`+12.2px` rest / `+8.9px` max-slide), and seamless right-hand keystroke routing while mousing (plus `S.menuOpen` guards in `src/app.js` so menu clicks never trigger false mousing).
+  - Added automated regression unit tests (`tests/capybara-mouse.test.mjs`, wired into `npm run check`) asserting zero-reversal 1440×900 fullscreen monotonicity across three docks, desktop `screenPtr` isolation, upright posture invariants, short-arm ratio bounds, keyboard-mouse gap clearance, and idle release timing.
+
 ## [1.6.7] - 2026-12-08
 
 ### Added

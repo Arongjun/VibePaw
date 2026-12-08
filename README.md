@@ -31,7 +31,7 @@
   <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-macos-zh.svg" height="54" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-windows-zh.svg" height="54" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-zh.svg" height="54" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
 </p>
 
-<sub>当前版本 <b>v1.6.7</b> · 纯本地零订阅 · 支持应用内一键自动更新 · 跨平台静默开机自启</sub>
+<sub>当前版本 <b>v1.6.8</b> · 纯本地零订阅 · 支持应用内一键自动更新 · 跨平台静默开机自启</sub>
 
 <br/><br/>
 
@@ -77,9 +77,9 @@
   </tr>
 </table>
 
-| 核心模块 | v1.6.7 亮点能力（macOS & Windows 双平台同步） |
+| 核心模块 | v1.6.8 亮点能力（macOS & Windows 双平台同步） |
 | :--- | :--- |
-| 🐾 **7+ 款 3D 键鼠桌宠** | **水豚噜噜（高清无描边 · 100% 对称跟随 · 默认主角）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、小黑** 7 款内置 3D 宠 + 工坊自创宠，全 8 套 3D 引擎均优化清爽键鼠间距、定制 3D 鼠标与 60fps 原生 vsync 流畅动态，真 3D 贴边躲猫猫打字丝滑回弹不挡画面。 |
+| 🐾 **7+ 款 3D 键鼠桌宠** | **水豚噜噜（高清无描边 · 全屏零折返单调追鼠 · 居中直立轻抬手势 · 默认主角）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、小黑** 7 款内置 3D 宠 + 工坊自创宠，全 8 套 3D 引擎均优化清爽键鼠间距、定制 3D 鼠标与 60fps 原生 vsync 流畅动态，真 3D 贴边躲猫猫打字丝滑回弹不挡画面。 |
 | 🎀 **4 套 17 态动态光标** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇** 4 套全新重绘 17 态动态鼠标光标与 `32–112px` 实时大小调节，支持 **macOS & Windows 原生一键应用、防系统重置守护与随时恢复默认**，并可联动切换同款 3D 桌宠。 |
 | 🎨 **零基础 3D 捏宠工坊** | 无需任何 3D 或 AI 基础，打开浏览器或手机即可混搭 **16 套官方盲盒模板 + 10 套一键审美配色**，360° 实时拖拽预览，复制短链或导出 `.vibepaw-pet.json` 1 秒导入桌面永久陪伴。 |
 | ✨ **暖心鼓励 & 无遮挡 HUD** | 专属顶部透明净空与防重叠排版求解器，**双行玻璃 AI 速率卡**与**暖心鼓励气泡**始终稳居头饰上方绝不遮挡萌宠；支持 **温柔开启 / 仅 AI 完工 / 关闭** 三态开关、**50 分钟久坐喝水提醒**、**多维今日成果换算（至多 7 维）** 与双主题 `960×600` 高清战报海报。 |
@@ -162,7 +162,7 @@
   <img src="assets/showcase-vibe.png" width="100%" alt="今日 Vibe 战报浅色霜白（Hello Kitty）与深色极光（迪莫）双主题高清海报" />
 </div>
 
-- **Orca 多智能体进度监控 & 待拍板提醒（v1.6.7 NEW）**：按需纯本地只读监测 **Orca** 多智能体对话进度，正在干活时亮起青绿专属状态卡，遇到待拍板 / 需决策节点立刻招手提醒，完工自动举手欢呼；并自动读取本地 `agy-sessions` 汇总每日会话 Token 与实时 `tok/s`（自动与 Antigravity 去重，绝不重复计算）。控制中心新增可折叠 **「监控子项」**，支持对 Orca、Antigravity、Claude Code、Codex 等 10 款 AI 工具逐项独立开关。
+- **Orca 多智能体进度监控 & 待拍板提醒**：按需纯本地只读监测 **Orca** 多智能体对话进度，正在干活时亮起青绿专属状态卡，遇到待拍板 / 需决策节点立刻招手提醒，完工自动举手欢呼；并自动读取本地 `agy-sessions` 汇总每日会话 Token 与实时 `tok/s`（自动与 Antigravity 去重，绝不重复计算）。控制中心新增可折叠 **「监控子项」**，支持对 Orca、Antigravity、Claude Code、Codex 等 10 款 AI 工具逐项独立开关。
 - **无遮挡玻璃 AI 卡片 & 暖心鼓励气泡**：采用独立顶部透明 HUD 净空与防重叠布局求解器，长文案或带 `tok/s` 速率的 AI 状态自动舒展为**两行磨砂玻璃卡片**，并与暖心鼓励气泡自动避让叠放——水豚头顶小橘子、长耳朵或工坊头饰永不被遮挡。控制中心提供 **温柔开启 / 仅 AI 完工 / 关闭** 三态开关与独立 **50 分钟久坐喝水提醒**，绝不打断高速打字。
 - **多维今日成果换算（至多 7 维）& 双主题 `960×600` 高清战报**：AI 协作模式将实测敲键与本机 Orca / Antigravity / Claude Code / Codex Token 换算为至多 **7 种激励视角**（经典读物标尺 · 手敲+AI 输出字数明细 · 早期 Linux 内核量级 · 估省工作日 · 咖啡回本 · 人机杠杆 · 经典标尺），纯办公模式亦提供至多 **4 维**手打字量、代码行数、峰值手速与专注节奏视角，一键复制发 **微信 / QQ**。
 
@@ -245,11 +245,11 @@ flowchart LR
 
 ## 📦 下载安装
 
-| 平台 | 最新版本（v1.6.7） | 说明 |
+| 平台 | 最新版本（v1.6.8） | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.7_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_aarch64.dmg) | 拖入 Applications；支持 APFS 原地一键自动更新与 `LaunchAgent` 静默开机自启 |
-| **macOS Intel (x64)** | [VibePaw_1.6.7_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64.dmg) | 原生通用兼容包；支持应用内一键原地自动更新与 `LaunchAgent` 静默开机自启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.7_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针、左键托盘控制中心与 `Run` 静默自启；SmartScreen 请点 **更多信息 → 仍要运行** |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.8_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.8/VibePaw_1.6.8_aarch64.dmg) | 拖入 Applications；支持 APFS 原地一键自动更新与 `LaunchAgent` 静默开机自启 |
+| **macOS Intel (x64)** | [VibePaw_1.6.8_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.8/VibePaw_1.6.8_x64.dmg) | 原生通用兼容包；支持应用内一键原地自动更新与 `LaunchAgent` 静默开机自启 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.8_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.8/VibePaw_1.6.8_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针、左键托盘控制中心与 `Run` 静默自启；SmartScreen 请点 **更多信息 → 仍要运行** |
 | **官网与免安装试玩** | [vibepaw.app](https://vibepaw.app) | 智能识别平台一键下载，或无需安装直接体验全部 7 款 3D 键鼠宠与创意工坊 |
 
 <details>

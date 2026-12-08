@@ -28,7 +28,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.6.7",
+  current: "1.6.8",
   version: null,
   notes: "",
   source: null,
