@@ -1679,20 +1679,21 @@ a {
 
 .peek-pet-img {
   position: absolute;
-  right: -2px;
+  right: 0;
   bottom: 4px;
-  width: 196px;
-  height: 196px;
+  width: 204px;
+  height: 204px;
   object-fit: contain;
   z-index: 2;
-  transform: translateX(10px);
+  transform-origin: right center;
+  transform: translateX(18px) rotate(1.5deg);
   transition: transform .28s cubic-bezier(.22,1.18,.36,1);
   pointer-events: none;
 }
 
 .bento-peek-scene:hover .peek-pet-img,
 .bento-peek-scene.is-popped .peek-pet-img {
-  transform: translateX(-8px);
+  transform: translateX(0) rotate(-1.5deg) scale(1.03);
 }
 
 .spec-pills {
