@@ -267,7 +267,7 @@ function applyState(st) {
               btn.dataset.aiId = s.id;
               const dot = document.createElement("i");
               dot.className = "ai-dot";
-              dot.style.background = s.state === "attention" ? "#f59e0b" : getAiToolColor(s.id);
+              dot.style.background = s.state === "attention" ? "#df8446" : getAiToolColor(s.id);
               const nm = document.createElement("span");
               nm.textContent = s.name;
               const dt = document.createElement("span");

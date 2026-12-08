@@ -1,43 +1,42 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="248" height="56" viewBox="0 0 248 56" role="img" aria-label="Download for Windows — Windows 10/11 x64 .exe">
   <defs>
-    <linearGradient id="bg-win-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#14233b"/>
-      <stop offset="55%" stop-color="#0f1b30"/>
-      <stop offset="100%" stop-color="#0a1324"/>
+    <linearGradient id="bg-win-en" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="55%" stop-color="#FFFBF3"/>
+      <stop offset="100%" stop-color="#FBF2E4"/>
     </linearGradient>
-    <linearGradient id="border-win-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.62"/>
-      <stop offset="50%" stop-color="#94a3b8" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.50"/>
+    <linearGradient id="tile-win-en" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FAF0DF"/>
+      <stop offset="100%" stop-color="#F2E2CA"/>
     </linearGradient>
-    <linearGradient id="tile-win-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.26"/>
-      <stop offset="100%" stop-color="#0284c7" stop-opacity="0.14"/>
-    </linearGradient>
-    <linearGradient id="win-logo-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7dd3fc"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
-    </linearGradient>
-    <linearGradient id="sheen-win-en" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="win-pane-en" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C87A35"/>
+      <stop offset="100%" stop-color="#9B5720"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="4" width="244" height="50" rx="13" fill="#020617" fill-opacity="0.24"/>
-  <rect x="1" y="1" width="246" height="51" rx="13" fill="url(#bg-win-en)" stroke="url(#border-win-en)" stroke-width="1.2"/>
-  <rect x="2" y="2" width="244" height="24" rx="12" fill="url(#sheen-win-en)"/>
-  <rect x="11" y="8.5" width="36" height="36" rx="10" fill="url(#tile-win-en)" stroke="#38bdf8" stroke-opacity="0.34" stroke-width="1"/>
-  <g transform="translate(20.5, 18)" fill="url(#win-logo-en)">
-    <rect x="0" y="0" width="7.6" height="7.6" rx="1.2"/>
-    <rect x="9.4" y="0" width="7.6" height="7.6" rx="1.2"/>
-    <rect x="0" y="9.4" width="7.6" height="7.6" rx="1.2"/>
-    <rect x="9.4" y="9.4" width="7.6" height="7.6" rx="1.2"/>
+  <!-- Soft warm sand-biscuit base lip -->
+  <rect x="2" y="4.5" width="244" height="50" rx="15" fill="#DFC39F" fill-opacity="0.72"/>
+  <!-- Main warm cream stationery card -->
+  <rect x="1" y="1" width="246" height="50" rx="15" fill="url(#bg-win-en)" stroke="#D9BE9C" stroke-width="1.35"/>
+  <!-- Subtle warm white paper sheen -->
+  <line x1="16" y1="2.4" x2="232" y2="2.4" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="1" stroke-linecap="round"/>
+  <!-- Icon badge -->
+  <rect x="10" y="8.5" width="35" height="35" rx="10.5" fill="url(#tile-win-en)" stroke="#DFC39F" stroke-width="1"/>
+  <!-- Warm 4-pane rounded Windows icon -->
+  <g transform="translate(19.2, 17.7)" fill="url(#win-pane-en)">
+    <rect x="0" y="0" width="7.4" height="7.4" rx="1.7"/>
+    <rect x="9.2" y="0" width="7.4" height="7.4" rx="1.7"/>
+    <rect x="0" y="9.2" width="7.4" height="7.4" rx="1.7"/>
+    <rect x="9.2" y="9.2" width="7.4" height="7.4" rx="1.7"/>
   </g>
-  <text x="57" y="24.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="13.3" font-weight="700" fill="#f8fafc" letter-spacing="-0.15">Download Windows</text>
-  <text x="57" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="10.1" font-weight="500" fill="#94a3b8">Windows 10/11 x64 · .exe</text>
-  <g transform="translate(222, 19.5)" stroke="#7dd3fc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.88">
-    <path d="M6 1.5v8.5"/>
-    <path d="M2.5 7L6 10.5 9.5 7"/>
-    <path d="M2 13h8"/>
+  <!-- Typography -->
+  <text x="54.5" y="23.8" font-family="'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="13.3" font-weight="700" fill="#4A3321" letter-spacing="-0.15">Download Windows</text>
+  <text x="54.5" y="38.8" font-family="'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="10" font-weight="500" fill="#8C6D52">Windows 10/11 x64 · .exe</text>
+  <!-- Soft round download arrow -->
+  <circle cx="226.5" cy="26" r="10.5" fill="#F5E7D2" stroke="#E0C5A2" stroke-width="0.9"/>
+  <g transform="translate(220.5, 19.6)" stroke="#9A5F2D" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M6 1.8v7.4"/>
+    <path d="M3 6.5L6 9.5 9 6.5"/>
+    <path d="M2.6 11.8h6.8"/>
   </g>
 </svg>

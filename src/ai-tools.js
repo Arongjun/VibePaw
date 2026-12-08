@@ -4,16 +4,16 @@
 export const AI_DISABLED_TOOLS_KEY = "vibepaw.aiDisabledTools";
 
 export const AI_TOOLS_CATALOG = Object.freeze([
-  Object.freeze({ id: "orca", name: "Orca", shortName: "Orca", color: "#14b8a6" }),
-  Object.freeze({ id: "antigravity", name: "Antigravity", shortName: "Antigravity", color: "#d8b46c" }),
-  Object.freeze({ id: "claude", name: "Claude Code", shortName: "Claude", color: "#d4856a" }),
-  Object.freeze({ id: "codex", name: "Codex", shortName: "Codex", color: "#5f9c80" }),
-  Object.freeze({ id: "workbuddy", name: "WorkBuddy", shortName: "WorkBuddy", color: "#7b8db8" }),
-  Object.freeze({ id: "trae", name: "Trae", shortName: "Trae", color: "#34d399" }),
-  Object.freeze({ id: "devin", name: "Devin", shortName: "Devin", color: "#60a5fa" }),
-  Object.freeze({ id: "deepseek_harness", name: "DeepSeek Harness", shortName: "DeepSeek", color: "#818cf8" }),
-  Object.freeze({ id: "doubao", name: "豆包", shortName: "豆包", color: "#38bdf8" }),
-  Object.freeze({ id: "doubao_work", name: "豆包工作", shortName: "豆包工作", color: "#0ea5e9" }),
+  Object.freeze({ id: "orca", name: "Orca", shortName: "Orca", color: "#569f87" }),
+  Object.freeze({ id: "antigravity", name: "Antigravity", shortName: "Antigravity", color: "#df9a57" }),
+  Object.freeze({ id: "claude", name: "Claude Code", shortName: "Claude", color: "#d47e63" }),
+  Object.freeze({ id: "codex", name: "Codex", shortName: "Codex", color: "#6b9d7b" }),
+  Object.freeze({ id: "workbuddy", name: "WorkBuddy", shortName: "WorkBuddy", color: "#8594b8" }),
+  Object.freeze({ id: "trae", name: "Trae", shortName: "Trae", color: "#72ae8e" }),
+  Object.freeze({ id: "devin", name: "Devin", shortName: "Devin", color: "#7b9ec4" }),
+  Object.freeze({ id: "deepseek_harness", name: "DeepSeek Harness", shortName: "DeepSeek", color: "#9691c4" }),
+  Object.freeze({ id: "doubao", name: "豆包", shortName: "豆包", color: "#6ea7bc" }),
+  Object.freeze({ id: "doubao_work", name: "豆包工作", shortName: "豆包工作", color: "#5c94ae" }),
 ]);
 
 const CATALOG_MAP = new Map(AI_TOOLS_CATALOG.map((t) => [t.id, t]));
@@ -24,7 +24,7 @@ export function getAiToolMeta(id) {
     id: key,
     name: key || "AI",
     shortName: key || "AI",
-    color: "#38bdf8",
+    color: "#d89655",
   };
 }
 

@@ -1,32 +1,48 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="248" height="56" viewBox="0 0 248 56" role="img" aria-label="Try Online in Browser — 3D Pets &amp; Workshop, No Install">
   <defs>
-    <linearGradient id="bg-web-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#f97316"/>
-      <stop offset="52%" stop-color="#ea580c"/>
-      <stop offset="100%" stop-color="#c2410c"/>
+    <linearGradient id="bg-web-en" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF2E0"/>
+      <stop offset="52%" stop-color="#FDEBD3"/>
+      <stop offset="100%" stop-color="#FBE0BE"/>
     </linearGradient>
-    <linearGradient id="border-web-en" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.72"/>
-      <stop offset="100%" stop-color="#fb923c" stop-opacity="0.50"/>
+    <linearGradient id="tile-web-en" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFBF5"/>
+      <stop offset="100%" stop-color="#FEF3E3"/>
     </linearGradient>
-    <linearGradient id="sheen-web-en" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    <linearGradient id="orange-body-en" x1="25%" y1="15%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#FFB257"/>
+      <stop offset="55%" stop-color="#F38D31"/>
+      <stop offset="100%" stop-color="#DE701D"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="4" width="244" height="50" rx="13" fill="#7c2d12" fill-opacity="0.26"/>
-  <rect x="1" y="1" width="246" height="51" rx="13" fill="url(#bg-web-en)" stroke="url(#border-web-en)" stroke-width="1.2"/>
-  <rect x="2" y="2" width="244" height="24" rx="12" fill="url(#sheen-web-en)"/>
-  <rect x="11" y="8.5" width="36" height="36" rx="10" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1"/>
-  <g transform="translate(18.5, 16)" stroke="#ffffff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <circle cx="10.5" cy="10.5" r="8.2"/>
-    <ellipse cx="10.5" cy="10.5" rx="3.8" ry="8.2"/>
-    <path d="M2.6 10.5h15.8"/>
+  <!-- Soft toasted-apricot base lip -->
+  <rect x="2" y="4.5" width="244" height="50" rx="15" fill="#DDA164" fill-opacity="0.68"/>
+  <!-- Main honey-tangerine milk cream stationery card -->
+  <rect x="1" y="1" width="246" height="50" rx="15" fill="url(#bg-web-en)" stroke="#E3A96B" stroke-width="1.35"/>
+  <!-- Subtle warm cream top sheen -->
+  <line x1="16" y1="2.4" x2="232" y2="2.4" stroke="#FFFBF4" stroke-opacity="0.88" stroke-width="1" stroke-linecap="round"/>
+  <!-- Icon badge -->
+  <rect x="10" y="8.5" width="35" height="35" rx="10.5" fill="url(#tile-web-en)" stroke="#E9B882" stroke-width="1"/>
+  <!-- Capybara tangerine & 3D craft sparkle icon -->
+  <g transform="translate(15.5, 13.5)">
+    <!-- Tangerine body -->
+    <ellipse cx="12" cy="14.2" rx="8.4" ry="7.2" fill="url(#orange-body-en)" stroke="#B85B17" stroke-width="0.9"/>
+    <!-- Soft glossy cream highlight -->
+    <path d="M7.6 11.4c.9-1.6 2.6-2.5 4.5-2.5" fill="none" stroke="#FFE8C8" stroke-width="1.5" stroke-linecap="round" opacity="0.88"/>
+    <!-- Stem -->
+    <path d="M12 7.1c-.1-1.5.4-2.6 1.2-3.2" fill="none" stroke="#784B28" stroke-width="1.5" stroke-linecap="round"/>
+    <!-- Sage green leaf -->
+    <path d="M12.7 5.7c2.4-2 5.4-1.7 6.2.1-1.8 1.6-4.4 1.6-6.2-.1z" fill="#6DA761" stroke="#4D7E44" stroke-width="0.75" stroke-linejoin="round"/>
+    <!-- Cute 4-point craft sparkle -->
+    <path d="M4.2 3.2l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" fill="#E39237"/>
   </g>
-  <text x="57" y="24.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="13.3" font-weight="700" fill="#ffffff" letter-spacing="-0.15">Try in Browser</text>
-  <text x="57" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="10.1" font-weight="500" fill="#ffedd5">3D Pets &amp; Workshop · Free</text>
-  <g transform="translate(222, 20)" stroke="#fff7ed" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">
-    <path d="M2.5 10.5L10.5 2.5"/>
-    <path d="M4.5 2.5h6v6"/>
+  <!-- Typography -->
+  <text x="54.5" y="23.8" font-family="'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="13.3" font-weight="700" fill="#522F15" letter-spacing="-0.15">Try in Browser</text>
+  <text x="54.5" y="38.8" font-family="'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="10" font-weight="500" fill="#965D2D">3D Pets &amp; Workshop · Free</text>
+  <!-- Soft round external launch arrow -->
+  <circle cx="226.5" cy="26" r="10.5" fill="#FAD7AE" stroke="#E4A96B" stroke-width="0.9"/>
+  <g transform="translate(221.4, 20.8)" stroke="#9B4E19" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M1.8 8.6L8.6 1.8"/>
+    <path d="M3.6 1.8h5v5"/>
   </g>
 </svg>

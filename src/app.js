@@ -1334,7 +1334,7 @@ function applyPillRate(entry, rateInfo) {
   return changed;
 }
 
-const AI_WAIT_RE = /待确认|等你确认|等待交互|待审批|需确认|等待确认|等待批准|confirm|approv|permission|waiting/i;
+const AI_WAIT_RE = /待确认|待拍板|等你确认|等待交互|待审批|需确认|等待确认|等待批准|confirm|approv|permission|waiting/i;
 function isAiWaitingDetail(detail) {
   return typeof detail === "string" && AI_WAIT_RE.test(detail);
 }
@@ -2086,6 +2086,19 @@ function renderAiBar(forceImmediateLeaveIds = null) {
         entry.closeEl.hidden = hideClose;
         layoutChanged = true;
       }
+      if (entry.attnBadgeEl) {
+        const showAttn = s.state === "attention" && !rateInfo;
+        const attnLabel = isAiWaitingDetail(detailText) ? "待拍板" : "已完成";
+        if (entry.attnBadgeEl.hidden !== !showAttn) {
+          entry.attnBadgeEl.hidden = !showAttn;
+          layoutChanged = true;
+        }
+        if (showAttn && entry.attnBadgeEl.textContent !== attnLabel) {
+          entry.attnBadgeEl.textContent = attnLabel;
+          layoutChanged = true;
+        }
+        entry.attnBadgeEl.classList.toggle("is-done", !isAiWaitingDetail(detailText));
+      }
       continue;
     }
 
@@ -2133,6 +2146,12 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     rateUnit.className = "ai-rate-unit";
     rate.append(rateWave, rateNum, rateUnit);
 
+    const attnBadge = document.createElement("span");
+    const waitingNow = isAiWaitingDetail(detailText);
+    attnBadge.className = `ai-attn-badge${waitingNow ? "" : " is-done"}`;
+    attnBadge.textContent = waitingNow ? "待拍板" : "已完成";
+    attnBadge.hidden = !(s.state === "attention" && !rateInfo);
+
     const close = document.createElement("button");
     close.type = "button";
     close.className = "ai-close";
@@ -2144,7 +2163,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       triggerLocalDismiss(s.id);
     });
 
-    meta.append(rate, close);
+    meta.append(rate, attnBadge, close);
     pill.append(brand, detail, meta);
     pill.addEventListener("click", () => {
       if (pill.classList.contains("attention")) {
@@ -2162,6 +2181,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       rateNumEl: rateNum,
       rateUnitEl: rateUnit,
       rateSig: "",
+      attnBadgeEl: attnBadge,
       closeEl: close,
       enterTimer: 0,
       leaveTimer: 0,
@@ -2247,7 +2267,7 @@ function renderAiMenuList(syncRemote = true) {
           });
           const dot = document.createElement("i");
           dot.className = "ai-dot";
-          dot.style.background = s.state === "attention" ? "#f57c20" : getAiToolColor(s.id);
+          dot.style.background = s.state === "attention" ? "#df8446" : getAiToolColor(s.id);
           const nm = document.createElement("span");
           nm.textContent = s.name;
           const dt = document.createElement("span");
