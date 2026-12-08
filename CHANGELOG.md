@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.9] - 2026-12-08
+
+### Added & Improved
+- **Capybara Lulu Organic Non-Uniform Pacing Director & Seamless Sleep Handoff** (`src/pet/live3d-capybara.js`, `docs/pet/live3d-capybara.js`, `src/app.js`, `tests/capybara-pacing.test.mjs`, `package.json`):
+  - Introduced `createCapybaraPacingDirector` (`CAPY_PACING_CONFIG`), a 4-tier progressive idle pacing director: zero spontaneous distractions during active typing/mousing/interaction and a 12–18.5s quiet post-input buffer, gentle light-idle micro-motions (subtle ear flicks & glances), restrained medium-idle acts (`balance`, `stretch`, `peek_mouse`, `swing`, `wave_hi`) with heavy-tailed non-uniform cooldowns (`13.5–58s`, `0%` consecutive repeats, natural CV ≥ 0.28), unhurried deep-idle lounge poses (`21–49s` dwell), and seamless `270s` sleep handoff (`live.sleepIdleSec`) that preserves compatible lounge poses without jarring posture snaps.
+  - Unified blinking onto a single organic biological clock with occasional natural double-blinks, made `zen_sit` drowsy nods organically variable (`5.2–9.6s`), and integrated smart tangerine awareness (`hasTangerine`) so `balance` (tangerine balancing) is automatically skipped or smoothly exited whenever headwear hides the native tangerine.
+  - Fixed a runtime `ReferenceError` / lexical shadowing bug in AI waiting-wave reminders by renaming the conflicting `waveGoal` bindings to `waveTarget` and `wavePawGoal`.
+  - Added `tests/capybara-pacing.test.mjs` (5 comprehensive tests wired into `npm run check`) covering 10-minute office timelines, pure awake idle diversity, graceful interruption & sleep handoff, biological blink/nod timing, and tangerine-hidden `balance` exclusion.
+- **Smart Native Headwear Replacement Without Stacking Across 3D Pets** (`src/pet/{theme-kit,live3d-capybara,live3d-hellokitty,live3d-doll}.js`, `docs/pet/`, `tests/plush-arm-pose.test.mjs`):
+  - Added `resolveHeadwearState` and per-type anchor overrides (`resolveAccessoryAnchor`, `anchor.byType`, `onAccessoryChange`) in `theme-kit.js`: Capybara Lulu automatically stows its native tangerine and re-anchors crowns, headphones, and halos flush onto the smooth skull crown (while preserving the tangerine with zero collision when wearing a visor); Hello Kitty automatically stows its red bow under headphones and crowns to eliminate clipping (keeping the bow for halos and visors); Hoodie Doll refines hood anchor alignment for clean headwear seating.
+  - Added headwear unit tests to `tests/plush-arm-pose.test.mjs` verifying native replacement rules, visibility callbacks, and lowered crown anchors.
+- **Warm Paper Editorial Gallery Website & Version-Free GitHub Storefront** (`docs/{index.html,demo.css,demo.js,workshop.html,workshop.css,workshop.js,og-cover.png,workshop-preview.png}`, `README.md`, `README.en.md`, `assets/`):
+  - Redesigned `vibepaw.app` and the 3D Pet Workshop into a warm paper editorial figurine-gallery aesthetic with an immediate above-the-fold 2x Retina live 3D interactive stage, clean headwear replacement feedback, and refreshed version-free static preview artwork across `docs/` and `assets/` for zero-maintenance releases.
+
 ## [1.6.8] - 2026-12-08
 
 ### Fixed & Improved
