@@ -30,7 +30,7 @@ cask "vibepaw" do
   caveats <<~EOS
     首次启动请在「系统设置 → 隐私与安全性 → 输入监控」中开启 VibePaw。
     OBS overlay: copy your private browser-source URL from the pet menu.
-    Built-in MCP Server: #{appdir}/VibePaw.app/Contents/MacOS/VibePaw --mcp
+    Built-in MCP Server: #{appdir}/VibePaw.app/Contents/MacOS/vibepaw --mcp
   EOS
 
   zap trash: [

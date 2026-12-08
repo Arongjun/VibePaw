@@ -71,13 +71,85 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      - name: Build macOS release artifacts
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build ${{ matrix.args }}
+
+      - name: Verify macOS bundle codesign gate
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          mount_dir="$tmp_dir/dmg-mount"
+          tar_dir="$tmp_dir/tar-extract"
+          mkdir -p "$mount_dir" "$tar_dir"
+          cleanup() {
+            hdiutil detach "$mount_dir" -force >/dev/null 2>&1 || true
+            rm -rf "$tmp_dir"
+          }
+          trap cleanup EXIT
+
+          verify_app() {
+            local label="$1"
+            local app_path="$2"
+            if [ ! -d "$app_path" ]; then
+              echo "::error::[$label] VibePaw.app not found at $app_path"
+              exit 1
+            fi
+            echo "=== Verifying codesign ($label): $app_path ==="
+            codesign --verify --deep --strict --verbose=4 "$app_path"
+            local info
+            info="$(codesign -dvvv "$app_path" 2>&1)"
+            echo "$info"
+            echo "$info" | grep -Fq "Identifier=com.arong.vibepaw" || {
+              echo "::error::[$label] Missing expected Identifier=com.arong.vibepaw in codesign metadata"
+              exit 1
+            }
+            echo "$info" | grep -Fq "Sealed Resources version=2" || {
+              echo "::error::[$label] Missing expected Sealed Resources version=2 in codesign metadata"
+              exit 1
+            }
+            test -f "$app_path/Contents/_CodeSignature/CodeResources" || {
+              echo "::error::[$label] Missing Contents/_CodeSignature/CodeResources"
+              exit 1
+            }
+            echo "[$label] codesign gate PASSED."
+          }
+
+          dmg_path="$(find src-tauri/target -path '*/release/bundle/dmg/*.dmg' -type f | head -n 1)"
+          tar_path="$(find src-tauri/target -path '*/release/bundle/macos/*.app.tar.gz' -type f | head -n 1)"
+          if [ -z "$dmg_path" ]; then
+            echo "::error::No generated .dmg found under src-tauri/target/*/release/bundle/dmg/"
+            exit 1
+          fi
+          if [ -z "$tar_path" ]; then
+            echo "::error::No generated .app.tar.gz found under src-tauri/target/*/release/bundle/macos/"
+            exit 1
+          fi
+
+          echo "Found DMG: $dmg_path"
+          hdiutil attach "$dmg_path" -nobrowse -readonly -mountpoint "$mount_dir" >/dev/null
+          verify_app "dmg" "$mount_dir/VibePaw.app"
+          hdiutil detach "$mount_dir" -force >/dev/null
+
+          echo "Found updater archive: $tar_path"
+          tar -xzf "$tar_path" -C "$tar_dir"
+          verify_app "app.tar.gz" "$tar_dir/VibePaw.app"
+
       - name: Build and publish release
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          tauriScript: ${{ runner.os == 'macOS' && 'true' || '' }}
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
@@ -92,6 +164,7 @@ jobs:
               - 重绘中英双语 6 枚下载按键 SVG（深焦糖可可 macOS 主按钮、暖奶油纸白 Windows 手账卡、柔蜜橘奶霜在线试玩卡配水豚小橘子图标），0 硬编码版本号，适配 GitHub 浅/深色双模式
               - 同步刷新中英文主视觉与体验画廊中的水豚头顶 HUD 气泡为同源暖奶油风格，端到端零割裂
 
+            > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
             > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。
           releaseDraft: false

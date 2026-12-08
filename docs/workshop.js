@@ -82,7 +82,8 @@ const WS_I18N = {
     sbPill: "好友作品直达",
     sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
     sbCopyImport: "复制桌面导入链接",
-    sbGetApp: "获取 VibePaw",
+    sbGetApp: "国内直连获取",
+    sbGithubApp: "GitHub 下载",
     orbLabel: "视角",
     viewFront: "正面",
     viewSide: "侧面",
@@ -301,10 +302,12 @@ const WS_I18N = {
     gs3Title: "一键粘贴或拖入文件立即变身",
     gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 立刻复制当前角色导入链接",
-    gmDownload: "⬇ 下载桌面端 (Mac/Win)",
-    gmGithubBackup: "GitHub 备用",
-    gmOtherPlatforms: "其他平台 / GitHub 备用",
-    gmOtherPrefix: "直连安装：",
+    gmDownload: "⬇ 国内高速直连",
+    gmGithubDownload: "GitHub 下载",
+    gmAllDownloads: "全部平台直连",
+    gmGithubBackup: "GitHub 下载",
+    gmOtherPlatforms: "其他平台 / GitHub 下载",
+    gmOtherPrefix: "其他平台：",
   },
   en: {
     wsNavBadge: "3D Workshop",
@@ -313,7 +316,8 @@ const WS_I18N = {
     sbPill: "Shared Pet Ready",
     sbSub: "Drag to spin 360° or type on the stage; copy the import URL and paste it into open-source desktop VibePaw!",
     sbCopyImport: "Copy Desktop Import URL",
-    sbGetApp: "Get VibePaw App",
+    sbGetApp: "Direct Download",
+    sbGithubApp: "GitHub Download",
     orbLabel: "Orbit",
     viewFront: "Front",
     viewSide: "Side",
@@ -529,10 +533,12 @@ const WS_I18N = {
     gs3Title: "Paste or Drop to Morph Instantly",
     gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
     gmCopyNow: "🔗 Copy Current Pet URL Now",
-    gmDownload: "⬇ Download Desktop App",
-    gmGithubBackup: "GitHub Mirror",
-    gmOtherPlatforms: "Other platforms / GitHub Mirror",
-    gmOtherPrefix: "Direct links:",
+    gmDownload: "⬇ Direct Download",
+    gmGithubDownload: "GitHub Download",
+    gmAllDownloads: "All Platforms",
+    gmGithubBackup: "GitHub Download",
+    gmOtherPlatforms: "Other platforms / GitHub Download",
+    gmOtherPrefix: "Other platforms:",
     stageFallbackTitle: "3D Workshop Stage Unavailable",
     stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
     stageFallbackRetry: "Refresh & Retry",
@@ -575,7 +581,9 @@ function pushUndoSnapshot(prevBp, { coalesce = false } = {}) {
 
 const wsNavDownloadEl = document.getElementById("ws-nav-download");
 const sbGetAppEl = document.getElementById("sb-get-app");
+const sbGithubAppEl = document.getElementById("sb-github-app");
 const gmDownloadEl = document.getElementById("gm-download");
+const gmGithubDownloadEl = document.getElementById("gm-github-download");
 const gmDlAltsEl = document.getElementById("gm-dl-alts");
 
 const wsSmartDl = {
@@ -593,6 +601,14 @@ function renderWorkshopDownload() {
   applyDownloadAnchor(wsNavDownloadEl, plan, plan.navLabel);
   applyDownloadAnchor(sbGetAppEl, plan, plan.workshopLabel);
   applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
+  for (const ghEl of [sbGithubAppEl, gmGithubDownloadEl]) {
+    if (ghEl && plan.githubHref) {
+      ghEl.href = plan.githubHref;
+      ghEl.textContent = plan.githubLabel;
+      ghEl.setAttribute("target", "_blank");
+      ghEl.setAttribute("rel", "noopener");
+    }
+  }
   if (gmDlAltsEl) {
     const nodes = [];
     const alts = Array.isArray(plan.alternates) ? plan.alternates : [];

@@ -2,11 +2,12 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * VibePaw 官网 & 创意工坊智能高速下载助手（零依赖、纯静态、浏览器 & Node 单测通用）：
+ * VibePaw 官网 & 创意工坊双通道智能下载助手（零依赖、纯静态、浏览器 & Node 单测通用）：
  * - 自动识别 macOS (Apple Silicon / Intel / 未知芯片)、Windows、Linux 与移动设备（iOS / Android）
- * - 内置受 scripts/check.mjs 版本校验保护的 BUILTIN_FALLBACK_MANIFEST（dl.vibepaw.app 直链），
- *   0ms 同步生效：即使 downloads.json 断网或超时，也绝不退回 GitHub Releases
- * - 同时后台异步拉取 https://dl.vibepaw.app/latest/downloads.json（默认 6s 超时），拉到新版本后静默热更新
+ * - 内置受 scripts/check.mjs 版本校验保护的 BUILTIN_FALLBACK_MANIFEST，
+ *   同时提供「国内高速直连 (dl.vibepaw.app)」与「GitHub Releases 精确安装包」双通道，0ms 同步生效
+ * - 同时后台异步拉取 https://dl.vibepaw.app/latest/downloads.json（默认 6s 超时），拉到新版本后
+ *   自动同步更新国内直连与 GitHub Releases 精确版本包链接
  * - 严格校验所有外部下载地址必须为 https://dl.vibepaw.app/ 或 https://github.com/Arongjun/VibePaw/
  */
 
@@ -16,6 +17,7 @@ export const DOWNLOADS_SECTION_HASH = "#downloads";
 export const WORKSHOP_URL = "https://vibepaw.app/workshop";
 export const DOWNLOAD_MANIFEST_URL = "https://dl.vibepaw.app/latest/downloads.json";
 export const GITHUB_RELEASES_LATEST_URL = "https://github.com/Arongjun/VibePaw/releases/latest";
+export const GITHUB_RELEASE_DOWNLOAD_BASE = "https://github.com/Arongjun/VibePaw/releases/download";
 export const DEFAULT_FETCH_TIMEOUT_MS = 6000;
 
 export const BUILTIN_FALLBACK_MANIFEST = Object.freeze({
@@ -28,6 +30,11 @@ export const BUILTIN_FALLBACK_MANIFEST = Object.freeze({
     mac_arm64: "https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg",
     mac_intel: "https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg",
     windows_x64: "https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe",
+  }),
+  githubDownloads: Object.freeze({
+    mac_arm64: "https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg",
+    mac_intel: "https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg",
+    windows_x64: "https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe",
   }),
 });
 
@@ -77,6 +84,26 @@ export function formatVersionTag(raw) {
   if (typeof raw !== "string") return "";
   const m = raw.trim().match(VERSION_RE);
   return m ? `v${m[1]}` : "";
+}
+
+/**
+ * 按版本号生成三平台精确 GitHub Releases 安装包直链。
+ */
+export function buildGithubDownloads(rawVersion) {
+  const vTag = formatVersionTag(rawVersion);
+  if (!vTag) {
+    return {
+      mac_arm64: "",
+      mac_intel: "",
+      windows_x64: "",
+    };
+  }
+  const ver = vTag.slice(1);
+  return {
+    mac_arm64: `${GITHUB_RELEASE_DOWNLOAD_BASE}/${vTag}/VibePaw_${ver}_aarch64.dmg`,
+    mac_intel: `${GITHUB_RELEASE_DOWNLOAD_BASE}/${vTag}/VibePaw_${ver}_x64.dmg`,
+    windows_x64: `${GITHUB_RELEASE_DOWNLOAD_BASE}/${vTag}/VibePaw_${ver}_x64-setup.exe`,
+  };
 }
 
 /**
@@ -218,6 +245,7 @@ export async function detectPlatform(env = null) {
 
 /**
  * 解析并安全清洗 downloads.json 清单；仅保留通过严格白名单校验的下载地址。
+ * 自动按最新版本号派生对应的精确 GitHub Releases 下载地址。
  * 若清单无效或不包含任何有效安装包地址，返回 null，调用方将自动保持内置 BUILTIN_FALLBACK_MANIFEST。
  */
 export function parseDownloadManifest(raw) {
@@ -225,6 +253,10 @@ export function parseDownloadManifest(raw) {
 
   const downloadsRaw = raw.downloads && typeof raw.downloads === "object" ? raw.downloads : {};
   const aliasesRaw = raw.aliases && typeof raw.aliases === "object" ? raw.aliases : {};
+  const githubRaw =
+    raw.githubDownloads && typeof raw.githubDownloads === "object"
+      ? raw.githubDownloads
+      : (raw.github_downloads && typeof raw.github_downloads === "object" ? raw.github_downloads : {});
 
   const pickSafe = (key) => {
     const primary = downloadsRaw[key];
@@ -245,11 +277,25 @@ export function parseDownloadManifest(raw) {
   }
 
   const versionTag = formatVersionTag(raw.version) || formatVersionTag(raw.tag) || formatVersionTag(raw.versionTag);
+  const derivedGithub = buildGithubDownloads(versionTag);
+  const pickSafeGithub = (key) => {
+    const explicit = githubRaw[key];
+    if (isAllowedDownloadUrl(explicit)) return explicit.trim();
+    const derived = derivedGithub[key];
+    if (isAllowedDownloadUrl(derived)) return derived;
+    return "";
+  };
+
   return {
     version: versionTag ? versionTag.slice(1) : "",
     versionTag,
     pubDate: typeof raw.pub_date === "string" ? raw.pub_date : (typeof raw.pubDate === "string" ? raw.pubDate : ""),
     downloads,
+    githubDownloads: {
+      mac_arm64: pickSafeGithub("mac_arm64"),
+      mac_intel: pickSafeGithub("mac_intel"),
+      windows_x64: pickSafeGithub("windows_x64"),
+    },
   };
 }
 
@@ -262,20 +308,29 @@ export function getEffectiveManifest(manifest) {
 }
 
 /**
- * 返回全平台直连卡片所需的 3 条规范化下载条目（单平台缺失时由 BUILTIN_FALLBACK_MANIFEST 补齐）。
+ * 返回全平台双通道卡片所需的 3 条规范化下载条目（单平台缺失时由 BUILTIN_FALLBACK_MANIFEST 补齐）。
  */
 export function getDownloadCards(manifest = BUILTIN_FALLBACK_MANIFEST) {
   const effective = getEffectiveManifest(manifest);
   const vTag = effective.versionTag || BUILTIN_FALLBACK_MANIFEST.versionTag;
   const fallbackDl = BUILTIN_FALLBACK_MANIFEST.downloads;
+  const fallbackGh = BUILTIN_FALLBACK_MANIFEST.githubDownloads;
+  const derivedForVersion = buildGithubDownloads(vTag);
   const keys = ["mac_arm64", "mac_intel", "windows_x64"];
+
   return keys.map((key) => {
+    const hasDirect = Boolean(effective.downloads[key]);
     const href = effective.downloads[key] || fallbackDl[key];
+    const ghExplicit = effective.githubDownloads?.[key];
+    const githubHref = hasDirect
+      ? ((isAllowedDownloadUrl(ghExplicit) && ghExplicit) || derivedForVersion[key] || fallbackGh[key] || GITHUB_RELEASES_LATEST_URL)
+      : (fallbackGh[key] || GITHUB_RELEASES_LATEST_URL);
     return {
       key,
       href,
+      githubHref,
       filename: extractFilenameFromUrl(href),
-      versionTag: effective.downloads[key] ? vTag : BUILTIN_FALLBACK_MANIFEST.versionTag,
+      versionTag: hasDirect ? vTag : BUILTIN_FALLBACK_MANIFEST.versionTag,
     };
   });
 }
@@ -326,74 +381,83 @@ function resolveDownloadsTarget(rawHref) {
 
 /**
  * 根据平台检测结果、已清洗的直连清单（传 null 时自动回落至内置 BUILTIN_FALLBACK_MANIFEST）和当前语言，
- * 生成完整按钮链接、文案与备选平台入口。所有平台主按钮均绝不回退强跳 GitHub Releases。
+ * 生成完整双通道按钮链接（「国内高速直连」+「GitHub 下载」）、精简不折行文案与次级平台入口。
  */
 export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MANIFEST, lang = "zh", options = {}) {
   const isEn = lang === "en";
   const info = platformInfo || { os: "unknown", arch: "unknown", confidentArch: false };
   const effectiveManifest = getEffectiveManifest(manifest);
   const dl = effectiveManifest.downloads;
+  const gh = effectiveManifest.githubDownloads || BUILTIN_FALLBACK_MANIFEST.githubDownloads;
   const vTag = effectiveManifest.versionTag || BUILTIN_FALLBACK_MANIFEST.versionTag;
   const vSuffix = vTag ? ` · ${vTag}` : "";
   const downloadsTarget = resolveDownloadsTarget(options?.downloadsHref);
   const isAnchorTarget = downloadsTarget.startsWith("#");
+  const githubLabel = isEn ? "GitHub Download" : "GitHub 下载";
 
   const altEntries = [];
-  const pushAlt = (id, labelZh, labelEn, href, isDirect = true) => {
+  const pushAlt = (id, labelZh, labelEn, href, { isDirect = true, isAnchor = false } = {}) => {
     if (!href) return;
-    altEntries.push({ id, label: isEn ? labelEn : labelZh, href, isDirect });
+    altEntries.push({ id, label: isEn ? labelEn : labelZh, href, isDirect, isAnchor });
   };
-  const pushGithubBackup = () => {
-    pushAlt("releases", "GitHub 备用", "GitHub Mirror", GITHUB_RELEASES_LATEST_URL, false);
+  const pushAllDownloads = () => {
+    pushAlt("all_downloads", "全部平台直连", "All Platforms", downloadsTarget, {
+      isDirect: false,
+      isAnchor: isAnchorTarget,
+    });
+  };
+  const pickGhHref = (key) => {
+    const candidate = gh?.[key];
+    return isAllowedDownloadUrl(candidate) ? candidate : GITHUB_RELEASES_LATEST_URL;
   };
 
   // 移动端：引导至站内 #downloads 全平台直连下载区，保留复制网址 + 3 条 dl.vibepaw.app 直链
   if (info.os === "mobile") {
-    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (Apple Silicon)", dl.mac_arm64, true);
-    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel, true);
-    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows (x64)", dl.windows_x64, true);
-    pushGithubBackup();
+    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)", dl.mac_arm64);
+    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel);
+    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64);
+    pushAllDownloads();
     return {
       href: downloadsTarget,
+      githubHref: GITHUB_RELEASES_LATEST_URL,
+      githubLabel,
       isDirect: false,
       isAnchor: isAnchorTarget,
       versionTag: vTag,
       platformKey: "mobile",
       recommendedCard: "",
-      heroLabel: isEn
-        ? `⬇ Direct Downloads (Mac / Win${vSuffix})`
-        : `⬇ 查看全平台直连下载${vSuffix}`,
+      heroLabel: isEn ? "⬇ Direct Downloads" : "⬇ 国内高速直连",
       navLabel: isEn ? "Downloads" : "直连下载",
-      workshopLabel: isEn ? "⬇ Direct Downloads (Mac / Win)" : "⬇ 查看全平台直连 (Mac / Win)",
+      workshopLabel: isEn ? "⬇ Direct Downloads (Mac / Win)" : "⬇ 国内直连 (Mac / Win)",
       hintText: isEn
-        ? "Direct Mirror (no proxy needed) · Sculpt here on mobile, or copy vibepaw.app / installer links for your computer."
+        ? "Direct Mirror & GitHub · Sculpt on mobile now, or copy vibepaw.app / installer links for desktop."
         : "国内免代理高速直连 · 手机可先畅玩 3D 捏宠工坊，或复制网址与直链到电脑下载",
       copySiteOnMobile: true,
       alternates: altEntries,
     };
   }
 
-  // Linux：不强推 macOS/Windows 安装包，也不强跳 GitHub，引导至 #downloads 查看全平台直连
+  // Linux：引导至 #downloads 查看全平台直连，旁配 GitHub Releases
   if (info.os === "linux") {
-    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (Apple Silicon)", dl.mac_arm64, true);
-    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel, true);
-    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows (x64)", dl.windows_x64, true);
-    pushGithubBackup();
+    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)", dl.mac_arm64);
+    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel);
+    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64);
+    pushAllDownloads();
     return {
       href: downloadsTarget,
+      githubHref: GITHUB_RELEASES_LATEST_URL,
+      githubLabel,
       isDirect: false,
       isAnchor: isAnchorTarget,
       versionTag: vTag,
       platformKey: "linux",
       recommendedCard: "",
-      heroLabel: isEn
-        ? `⬇ Direct Downloads (Mac / Win${vSuffix})`
-        : `⬇ 查看全平台免代理直连${vSuffix}`,
+      heroLabel: isEn ? "⬇ Direct Downloads" : "⬇ 全平台直连下载",
       navLabel: isEn ? "Downloads" : "直连下载",
-      workshopLabel: isEn ? "⬇ Direct Downloads (Mac / Win)" : "⬇ 全平台直连下载 (Mac / Win)",
+      workshopLabel: isEn ? "⬇ Direct Downloads (Mac / Win)" : "⬇ 全平台直连 (Mac / Win)",
       hintText: isEn
-        ? "Direct Mirror installers support macOS & Windows; the browser playground & 3D Workshop work right here."
-        : "桌面安装包提供 macOS / Windows 免代理高速直连；浏览器试玩与 3D 捏宠工坊可直接在当前设备体验",
+        ? "Direct Mirror & GitHub builds for macOS & Windows · Browser playground & 3D Workshop run right here."
+        : "桌面端支持 macOS / Windows 国内直连与 GitHub 下载；浏览器试玩与 3D 工坊可直接体验",
       copySiteOnMobile: false,
       alternates: altEntries,
     };
@@ -401,26 +465,24 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
 
   // macOS (Intel)
   if (info.os === "macos" && info.arch === "x64" && dl.mac_intel) {
-    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "Apple Silicon", dl.mac_arm64, true);
-    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64, true);
-    pushGithubBackup();
+    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)", dl.mac_arm64);
+    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64);
+    pushAllDownloads();
     return {
       href: dl.mac_intel,
+      githubHref: pickGhHref("mac_intel"),
+      githubLabel,
       isDirect: true,
       isAnchor: false,
       versionTag: vTag,
       platformKey: "mac_intel",
       recommendedCard: "mac_intel",
-      heroLabel: isEn
-        ? `⬇ Direct Mirror · macOS (Intel)${vSuffix}`
-        : `⬇ 免代理直连 · macOS (Intel)${vSuffix}`,
+      heroLabel: isEn ? "⬇ Direct · macOS (Intel)" : "⬇ 国内直连 · macOS (Intel)",
       navLabel: isEn ? `Download macOS${vSuffix}` : `下载 macOS${vSuffix}`,
-      workshopLabel: isEn
-        ? `⬇ Direct Mirror · macOS (Intel)${vSuffix}`
-        : `⬇ 直连下载 macOS (Intel)${vSuffix}`,
+      workshopLabel: isEn ? `⬇ Direct · macOS (Intel)${vSuffix}` : `⬇ 国内直连 macOS (Intel)${vSuffix}`,
       hintText: isEn
-        ? "Direct Mirror · Global edge download for Intel Macs, no proxy needed"
-        : "国内免代理高速直连 · Cloudflare 边缘加速，Intel Mac 点击即下",
+        ? "Direct edge mirror (no proxy) or GitHub Releases · Intel Mac .dmg"
+        : "国内免代理高速直连（无需梯子）或 GitHub 官方源 · Intel Mac 原生 .dmg",
       copySiteOnMobile: false,
       alternates: altEntries,
     };
@@ -435,32 +497,29 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
         archUncertain ? "Intel Mac (.dmg)" : "macOS (Intel)",
         archUncertain ? "Intel Mac (.dmg)" : "macOS (Intel)",
         dl.mac_intel,
-        true,
       );
     }
-    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64, true);
-    pushGithubBackup();
+    if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64);
+    pushAllDownloads();
     return {
       href: dl.mac_arm64,
+      githubHref: pickGhHref("mac_arm64"),
+      githubLabel,
       isDirect: true,
       isAnchor: false,
       versionTag: vTag,
       platformKey: "mac_arm64",
       recommendedCard: "mac_arm64",
-      heroLabel: isEn
-        ? `⬇ Direct Mirror · macOS (Apple Silicon)${vSuffix}`
-        : `⬇ 免代理直连 · macOS (M 芯片)${vSuffix}`,
+      heroLabel: isEn ? "⬇ Direct · macOS (M-Series)" : "⬇ 国内直连 · macOS (M 芯片)",
       navLabel: isEn ? `Download macOS${vSuffix}` : `下载 macOS${vSuffix}`,
-      workshopLabel: isEn
-        ? `⬇ Direct Mirror · macOS (M-Series)${vSuffix}`
-        : `⬇ 直连下载 macOS (M 芯片)${vSuffix}`,
+      workshopLabel: isEn ? `⬇ Direct · macOS (M-Series)${vSuffix}` : `⬇ 国内直连 macOS (M 芯片)${vSuffix}`,
       hintText: archUncertain
         ? (isEn
-            ? "Direct Mirror · Recommended for Apple Silicon (M1–M4); Intel Mac users pick Intel below"
-            : "国内免代理高速直连 · 默认推荐 M 芯片版，Intel Mac 请直接点下方 Intel 版")
+            ? "Direct edge mirror or GitHub · Recommended for M1–M4; Intel Mac users pick Intel below"
+            : "国内免代理直连或 GitHub 下载 · 默认推荐 M 芯片版，Intel Mac 请点下方")
         : (isEn
-            ? "Direct Mirror · Native Apple Silicon .dmg via global edge CDN"
-            : "国内免代理高速直连 · 原生 Apple Silicon .dmg 安装包，无需梯子"),
+            ? "Direct edge mirror (no proxy) or GitHub Releases · Native Apple Silicon .dmg"
+            : "国内免代理高速直连（无需梯子）或 GitHub 官方源 · 原生 M 芯片 .dmg"),
       copySiteOnMobile: false,
       alternates: altEntries,
     };
@@ -468,52 +527,50 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
 
   // Windows
   if (info.os === "windows" && dl.windows_x64) {
-    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (Apple Silicon)", dl.mac_arm64, true);
-    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel, true);
-    pushGithubBackup();
+    if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)", dl.mac_arm64);
+    if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel);
+    pushAllDownloads();
     return {
       href: dl.windows_x64,
+      githubHref: pickGhHref("windows_x64"),
+      githubLabel,
       isDirect: true,
       isAnchor: false,
       versionTag: vTag,
       platformKey: "windows_x64",
       recommendedCard: "windows_x64",
-      heroLabel: isEn
-        ? `⬇ Direct Mirror · Windows${vSuffix}`
-        : `⬇ 免代理直连 · Windows 版${vSuffix}`,
+      heroLabel: isEn ? "⬇ Direct · Windows" : "⬇ 国内直连 · Windows 版",
       navLabel: isEn ? `Download Windows${vSuffix}` : `下载 Windows${vSuffix}`,
-      workshopLabel: isEn
-        ? `⬇ Direct Mirror · Windows${vSuffix}`
-        : `⬇ 直连下载 Windows 版${vSuffix}`,
+      workshopLabel: isEn ? `⬇ Direct · Windows${vSuffix}` : `⬇ 国内直连 Windows 版${vSuffix}`,
       hintText: isEn
-        ? "Direct Mirror · Windows 10 / 11 (x64) native installer, no proxy needed"
-        : "国内免代理高速直连 · Windows 10 / 11 (x64) 原生安装向导，无需梯子",
+        ? "Direct edge mirror (no proxy) or GitHub Releases · Windows 10 / 11 (x64) installer"
+        : "国内免代理高速直连（无需梯子）或 GitHub 官方源 · Windows 10 / 11 (x64)",
       copySiteOnMobile: false,
       alternates: altEntries,
     };
   }
 
-  // 未知平台 / 对应平台直链缺失：引导至 #downloads 全平台直连区，绝不强跳 GitHub
-  if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (Apple Silicon)", dl.mac_arm64, true);
-  if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel, true);
-  if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows (x64)", dl.windows_x64, true);
-  pushGithubBackup();
+  // 未知平台 / 对应平台直链缺失：引导至 #downloads 全平台直连区，同时旁边提供 GitHub Releases
+  if (dl.mac_arm64) pushAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)", dl.mac_arm64);
+  if (dl.mac_intel) pushAlt("mac_intel", "macOS (Intel)", "macOS (Intel)", dl.mac_intel);
+  if (dl.windows_x64) pushAlt("windows_x64", "Windows 版", "Windows", dl.windows_x64);
+  pushAllDownloads();
 
   return {
     href: downloadsTarget,
+    githubHref: GITHUB_RELEASES_LATEST_URL,
+    githubLabel,
     isDirect: false,
     isAnchor: isAnchorTarget,
     versionTag: vTag,
     platformKey: "fallback",
     recommendedCard: "",
-    heroLabel: isEn
-      ? `⬇ Direct Mirror Downloads${vSuffix}`
-      : `⬇ 免代理高速直连下载${vSuffix}`,
+    heroLabel: isEn ? "⬇ Direct Downloads" : "⬇ 国内高速直连",
     navLabel: isEn ? `Downloads${vSuffix}` : `直连下载${vSuffix}`,
-    workshopLabel: isEn ? `⬇ Direct Downloads (Mac / Win)${vSuffix}` : `⬇ 免代理直连下载 (Mac / Win)${vSuffix}`,
+    workshopLabel: isEn ? `⬇ Direct Downloads (Mac / Win)${vSuffix}` : `⬇ 国内直连下载 (Mac / Win)${vSuffix}`,
     hintText: isEn
-      ? "Direct Mirror · Native builds for macOS (Apple Silicon / Intel) and Windows 10/11"
-      : "国内免代理高速直连 · 支持 macOS (Apple Silicon / Intel) 与 Windows 10/11",
+      ? "Direct edge mirror or GitHub Releases · Native builds for macOS (M1–M4 / Intel) & Windows 10/11"
+      : "国内免代理高速直连或 GitHub 下载 · 支持 macOS (M 芯片 / Intel) 与 Windows 10/11",
     copySiteOnMobile: false,
     alternates: altEntries,
   };

@@ -74,11 +74,17 @@
 
 ## 📦 Download & Guides
 
-| Platform | Direct Mirror (`v1.6.10` · Edge CDN) | Notes |
+| Platform | Direct Mirror &amp; GitHub Downloads (`v1.6.10`) | Notes |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | [**Apple Silicon (.dmg)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel (.dmg)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg) ([GitHub Mirror](https://github.com/Arongjun/VibePaw/releases/latest)) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
-| **Windows 10 / 11 (x64)** | [**Windows x64 (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe) ([GitHub Mirror](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe)) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
+| **macOS (Apple / Intel)** | **Direct CDN**: [**Apple Silicon**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg)<br/>**GitHub**: [Apple Silicon](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [Intel](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
+| **Windows 10 / 11 (x64)** | **Direct CDN**: [**Windows x64 (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe)<br/>**GitHub**: [Windows x64 (.exe)](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
 | **No-Install Web & Workshop** | [vibepaw.app](https://vibepaw.app) · [Direct Downloads](https://vibepaw.app/#downloads) · [3D Pet Workshop](https://vibepaw.app/workshop) | Try all 7 built-in 3D pets &amp; 16 blind-box presets in browser; import in 1 click via URL or `.vibepaw-pet.json` |
+
+> **🍎 macOS Quarantine-Free 1-Line Install** (auto-detects Apple Silicon / Intel, installs to `/Applications` & clears quarantine):
+> ```bash
+> curl -fsSL https://vibepaw.app/install.sh | sh
+> ```
+> If a manually dragged `.dmg` shows *"VibePaw is damaged and can't be opened"* (open-source build without paid Apple notarization), run `xattr -cr /Applications/VibePaw.app` in Terminal.
 
 <details>
 <summary>💬 <b>One-Line Setup via Doubao or WorkBuddy (Includes AI Agent Guide)</b></summary>
@@ -96,7 +102,7 @@
 {
   "mcpServers": {
     "vibepaw": {
-      "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+      "command": "/Applications/VibePaw.app/Contents/MacOS/vibepaw",
       "args": ["--mcp"]
     }
   }

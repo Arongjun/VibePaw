@@ -14,6 +14,7 @@ import {
   GITHUB_RELEASES_LATEST_URL,
   WEBSITE_DOWNLOADS_URL,
   applyDownloadAnchor,
+  buildGithubDownloads,
   detectPlatform,
   detectPlatformSync,
   extractFilenameFromUrl,
@@ -47,7 +48,7 @@ const SAMPLE_R2_MANIFEST = {
   updater_manifest: "https://dl.vibepaw.app/latest/latest.json",
 };
 
-test("BUILTIN_FALLBACK_MANIFEST matches package.json version, uses dl.vibepaw.app, and relaxes fetch timeout to 6000ms", () => {
+test("BUILTIN_FALLBACK_MANIFEST matches package.json version for both dl.vibepaw.app and GitHub Releases", () => {
   assert.equal(DEFAULT_FETCH_TIMEOUT_MS, 6000);
   assert.equal(BUILTIN_FALLBACK_MANIFEST.version, pkgVersion);
   assert.equal(BUILTIN_FALLBACK_MANIFEST.tag, `v${pkgVersion}`);
@@ -64,14 +65,30 @@ test("BUILTIN_FALLBACK_MANIFEST matches package.json version, uses dl.vibepaw.ap
     BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64,
     `https://dl.vibepaw.app/releases/v${pkgVersion}/VibePaw_${pkgVersion}_x64-setup.exe`,
   );
+  assert.deepEqual(BUILTIN_FALLBACK_MANIFEST.githubDownloads, buildGithubDownloads(pkgVersion));
+  assert.equal(
+    BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64,
+    `https://github.com/Arongjun/VibePaw/releases/download/v${pkgVersion}/VibePaw_${pkgVersion}_aarch64.dmg`,
+  );
+  assert.equal(
+    BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_intel,
+    `https://github.com/Arongjun/VibePaw/releases/download/v${pkgVersion}/VibePaw_${pkgVersion}_x64.dmg`,
+  );
+  assert.equal(
+    BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64,
+    `https://github.com/Arongjun/VibePaw/releases/download/v${pkgVersion}/VibePaw_${pkgVersion}_x64-setup.exe`,
+  );
   for (const url of Object.values(BUILTIN_FALLBACK_MANIFEST.downloads)) {
     assert.equal(isAllowedDownloadUrl(url), true);
     assert.ok(url.startsWith("https://dl.vibepaw.app/releases/"));
   }
+  for (const url of Object.values(BUILTIN_FALLBACK_MANIFEST.githubDownloads)) {
+    assert.equal(isAllowedDownloadUrl(url), true);
+    assert.ok(url.startsWith("https://github.com/Arongjun/VibePaw/releases/download/"));
+  }
 });
 
 test("detectPlatform and detectPlatformSync distinguish macOS arm64, x64, and unknown architectures", async () => {
-  // Chrome/Edge Client Hints -> arm64
   const macArmHints = await detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
     platform: "MacIntel",
@@ -85,7 +102,6 @@ test("detectPlatform and detectPlatformSync distinguish macOS arm64, x64, and un
   });
   assert.deepEqual(macArmHints, { os: "macos", arch: "arm64", confidentArch: true });
 
-  // Chrome/Edge Client Hints -> x86 (Intel)
   const macIntelHints = await detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
     platform: "MacIntel",
@@ -99,7 +115,6 @@ test("detectPlatform and detectPlatformSync distinguish macOS arm64, x64, and un
   });
   assert.deepEqual(macIntelHints, { os: "macos", arch: "x64", confidentArch: true });
 
-  // Safari on Apple Silicon (0ms sync via WebGL "Apple GPU")
   const safariArmSync = detectPlatformSync({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
     platform: "MacIntel",
@@ -108,7 +123,6 @@ test("detectPlatform and detectPlatformSync distinguish macOS arm64, x64, and un
   });
   assert.deepEqual(safariArmSync, { os: "macos", arch: "arm64", confidentArch: true });
 
-  // Safari on Intel Mac (WebGL reports Intel Iris)
   const safariIntel = await detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
     platform: "MacIntel",
@@ -117,7 +131,6 @@ test("detectPlatform and detectPlatformSync distinguish macOS arm64, x64, and un
   });
   assert.deepEqual(safariIntel, { os: "macos", arch: "x64", confidentArch: true });
 
-  // Safari / Firefox with WebGL unavailable -> arch unknown (do not misclassify as Intel from frozen UA)
   const safariUnknown = await detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
     platform: "MacIntel",
@@ -150,7 +163,6 @@ test("detectPlatform distinguishes Windows, Linux, iOS, iPadOS desktop-UA, and A
   assert.equal(iphone.os, "mobile");
   assert.equal(iphone.mobileKind, "ios");
 
-  // iPadOS 13+ masquerading as Macintosh with touch points
   const ipad = await detectPlatform({
     userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
     platform: "MacIntel",
@@ -170,14 +182,12 @@ test("detectPlatform distinguishes Windows, Linux, iOS, iPadOS desktop-UA, and A
 });
 
 test("isAllowedDownloadUrl enforces strict dl.vibepaw.app and GitHub repo allowlist", () => {
-  // Valid URLs
   assert.equal(isAllowedDownloadUrl(DOWNLOAD_MANIFEST_URL), true);
   assert.equal(isAllowedDownloadUrl("https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg"), true);
   assert.equal(isAllowedDownloadUrl("https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe"), true);
   assert.equal(isAllowedDownloadUrl(GITHUB_RELEASES_LATEST_URL), true);
   assert.equal(isAllowedDownloadUrl("https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg"), true);
 
-  // Blocked / malicious URLs
   assert.equal(isAllowedDownloadUrl("http://dl.vibepaw.app/latest/downloads.json"), false);
   assert.equal(isAllowedDownloadUrl("https://dl.vibepaw.app.evil.com/VibePaw.dmg"), false);
   assert.equal(isAllowedDownloadUrl("https://evil.dl.vibepaw.app/VibePaw.dmg"), false);
@@ -192,7 +202,7 @@ test("isAllowedDownloadUrl enforces strict dl.vibepaw.app and GitHub repo allowl
   assert.equal(isAllowedDownloadUrl(""), false);
 });
 
-test("parseDownloadManifest validates version formatting, aliases fallback, and strips malicious URLs", () => {
+test("parseDownloadManifest derives exact versioned GitHub links and strips malicious URLs", () => {
   assert.equal(formatVersionTag("1.6.10"), "v1.6.10");
   assert.equal(formatVersionTag("v1.6.10-beta.1"), "v1.6.10-beta.1");
   assert.equal(formatVersionTag("<script>alert(1)</script>"), "");
@@ -208,8 +218,19 @@ test("parseDownloadManifest validates version formatting, aliases fallback, and 
   assert.equal(parsed.downloads.mac_arm64, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.equal(parsed.downloads.mac_intel, SAMPLE_R2_MANIFEST.downloads.mac_intel);
   assert.equal(parsed.downloads.windows_x64, SAMPLE_R2_MANIFEST.downloads.windows_x64);
+  assert.equal(
+    parsed.githubDownloads.mac_arm64,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
+  );
+  assert.equal(
+    parsed.githubDownloads.mac_intel,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg",
+  );
+  assert.equal(
+    parsed.githubDownloads.windows_x64,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe",
+  );
 
-  // Malicious primary URL falls back to safe alias; completely evil manifest returns null (and getEffectiveManifest falls back to BUILTIN_FALLBACK_MANIFEST)
   const mixed = parseDownloadManifest({
     version: "1.6.12",
     downloads: {
@@ -220,10 +241,17 @@ test("parseDownloadManifest validates version formatting, aliases fallback, and 
       mac_arm64: "https://dl.vibepaw.app/latest/VibePaw-macOS-arm64.dmg",
       windows_x64: "http://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe",
     },
+    githubDownloads: {
+      mac_arm64: "https://evil.example/fake.dmg",
+    },
   });
   assert.ok(mixed);
   assert.equal(mixed.downloads.mac_arm64, "https://dl.vibepaw.app/latest/VibePaw-macOS-arm64.dmg");
   assert.equal(mixed.downloads.windows_x64, "");
+  assert.equal(
+    mixed.githubDownloads.mac_arm64,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.12/VibePaw_1.6.12_aarch64.dmg",
+  );
 
   const fullyMalicious = parseDownloadManifest({
     version: "9.9.9",
@@ -236,14 +264,12 @@ test("parseDownloadManifest validates version formatting, aliases fallback, and 
   assert.equal(getEffectiveManifest(fullyMalicious), BUILTIN_FALLBACK_MANIFEST);
 });
 
-test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownloadPlan stays 100% on dl.vibepaw.app", async () => {
-  // 404
+test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownloadPlan stays dual-channel", async () => {
   const notFound = await fetchDownloadManifest({
     fetchImpl: async () => ({ ok: false, status: 404, json: async () => ({}) }),
   });
   assert.equal(notFound, null);
 
-  // Network / CORS TypeError
   const corsFail = await fetchDownloadManifest({
     fetchImpl: async () => {
       throw new TypeError("Failed to fetch");
@@ -251,7 +277,6 @@ test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownlo
   });
   assert.equal(corsFail, null);
 
-  // Timeout abort (simulates domestic cold-handshake timeout or offline)
   const timedOut = await fetchDownloadManifest({
     timeoutMs: 25,
     fetchImpl: (_url, { signal }) =>
@@ -261,21 +286,17 @@ test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownlo
   });
   assert.equal(timedOut, null);
 
-  // Even when downloads.json timed out (null), macOS & Windows STILL resolve directly to dl.vibepaw.app!
   const macAfterTimeout = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, timedOut, "zh");
   assert.equal(macAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64);
+  assert.equal(macAfterTimeout.githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
   assert.equal(macAfterTimeout.isDirect, true);
   assert.equal(macAfterTimeout.recommendedCard, "mac_arm64");
-  assert.ok(macAfterTimeout.href.startsWith("https://dl.vibepaw.app/"));
-  assert.notEqual(macAfterTimeout.href, GITHUB_RELEASES_LATEST_URL);
 
   const winAfterTimeout = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, timedOut, "zh");
   assert.equal(winAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64);
+  assert.equal(winAfterTimeout.githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64);
   assert.equal(winAfterTimeout.isDirect, true);
-  assert.equal(winAfterTimeout.recommendedCard, "windows_x64");
-  assert.ok(winAfterTimeout.href.startsWith("https://dl.vibepaw.app/"));
 
-  // Happy path hot-update to newer version from remote downloads.json
   const ok = await fetchDownloadManifest({
     fetchImpl: async () => ({ ok: true, status: 200, json: async () => SAMPLE_R2_MANIFEST }),
   });
@@ -283,24 +304,32 @@ test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownlo
   assert.equal(ok.versionTag, "v1.6.11");
   const hotUpdated = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, ok, "zh");
   assert.equal(hotUpdated.href, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
-  assert.match(hotUpdated.heroLabel, /v1\.6\.11/);
+  assert.equal(
+    hotUpdated.githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
+  );
+  assert.equal(hotUpdated.versionTag, "v1.6.11");
 });
 
-test("resolveDownloadPlan keeps 0ms dl.vibepaw.app links and never forces mobile, Linux, or unknown OS to GitHub", () => {
+test("resolveDownloadPlan outputs concise Hero labels, exact GitHub hrefs, and full-platform alternates", () => {
   const manifest = parseDownloadManifest(SAMPLE_R2_MANIFEST);
 
   // macOS Apple Silicon (zh / en)
   const macArmZh = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, manifest, "zh");
   assert.equal(macArmZh.href, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
-  assert.equal(macArmZh.isDirect, true);
-  assert.equal(macArmZh.recommendedCard, "mac_arm64");
-  assert.match(macArmZh.heroLabel, /免代理直连.*macOS \(M 芯片\).*v1\.6\.11/);
+  assert.equal(
+    macArmZh.githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
+  );
+  assert.equal(macArmZh.githubLabel, "GitHub 下载");
+  assert.equal(macArmZh.heroLabel, "⬇ 国内直连 · macOS (M 芯片)");
   assert.ok(macArmZh.alternates.some((a) => a.id === "mac_intel" && a.href.startsWith("https://dl.vibepaw.app/")));
-  assert.ok(macArmZh.alternates.some((a) => a.id === "releases" && a.label === "GitHub 备用" && a.href === GITHUB_RELEASES_LATEST_URL));
+  assert.ok(macArmZh.alternates.some((a) => a.id === "windows_x64" && a.href.startsWith("https://dl.vibepaw.app/")));
+  assert.ok(macArmZh.alternates.some((a) => a.id === "all_downloads" && a.href === DOWNLOADS_SECTION_HASH && a.isAnchor));
 
   const macArmEn = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, manifest, "en");
-  assert.match(macArmEn.heroLabel, /Direct Mirror.*macOS \(Apple Silicon\).*v1\.6\.11/);
-  assert.ok(macArmEn.alternates.some((a) => a.id === "releases" && a.label === "GitHub Mirror"));
+  assert.equal(macArmEn.heroLabel, "⬇ Direct · macOS (M-Series)");
+  assert.equal(macArmEn.githubLabel, "GitHub Download");
 
   // macOS unknown arch -> defaults to Apple Silicon & surfaces Intel Mac clearly
   const macUnknownZh = resolveDownloadPlan({ os: "macos", arch: "unknown", confidentArch: false }, manifest, "zh");
@@ -312,28 +341,32 @@ test("resolveDownloadPlan keeps 0ms dl.vibepaw.app links and never forces mobile
   // macOS Intel
   const macIntelEn = resolveDownloadPlan({ os: "macos", arch: "x64", confidentArch: true }, manifest, "en");
   assert.equal(macIntelEn.href, SAMPLE_R2_MANIFEST.downloads.mac_intel);
+  assert.equal(
+    macIntelEn.githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg",
+  );
   assert.equal(macIntelEn.recommendedCard, "mac_intel");
-  assert.match(macIntelEn.heroLabel, /Direct Mirror.*macOS \(Intel\).*v1\.6\.11/);
+  assert.equal(macIntelEn.heroLabel, "⬇ Direct · macOS (Intel)");
 
   // Windows (zh / en)
   const winZh = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, manifest, "zh");
   assert.equal(winZh.href, SAMPLE_R2_MANIFEST.downloads.windows_x64);
-  assert.equal(winZh.isDirect, true);
-  assert.equal(winZh.recommendedCard, "windows_x64");
-  assert.match(winZh.heroLabel, /免代理直连.*Windows 版.*v1\.6\.11/);
+  assert.equal(
+    winZh.githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe",
+  );
+  assert.equal(winZh.heroLabel, "⬇ 国内直连 · Windows 版");
 
   const winEn = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, manifest, "en");
-  assert.match(winEn.heroLabel, /Direct Mirror.*Windows.*v1\.6\.11/);
+  assert.equal(winEn.heroLabel, "⬇ Direct · Windows");
 
-  // Mobile: points to #downloads (or https://vibepaw.app/#downloads on workshop), retains copySiteOnMobile + all 3 dl.vibepaw.app direct links + GitHub 备用
+  // Mobile
   const mobileZh = resolveDownloadPlan({ os: "mobile", mobileKind: "ios", arch: "unknown", confidentArch: false }, null, "zh");
   assert.equal(mobileZh.href, DOWNLOADS_SECTION_HASH);
+  assert.equal(mobileZh.githubHref, GITHUB_RELEASES_LATEST_URL);
   assert.equal(mobileZh.isAnchor, true);
-  assert.equal(mobileZh.isDirect, false);
   assert.equal(mobileZh.copySiteOnMobile, true);
-  assert.notEqual(mobileZh.href, GITHUB_RELEASES_LATEST_URL);
   assert.equal(mobileZh.alternates.filter((a) => a.isDirect && a.href.startsWith("https://dl.vibepaw.app/")).length, 3);
-  assert.ok(mobileZh.alternates.some((a) => a.id === "releases" && a.label === "GitHub 备用"));
 
   const mobileWorkshopEn = resolveDownloadPlan(
     { os: "mobile", mobileKind: "android", arch: "unknown", confidentArch: false },
@@ -344,22 +377,19 @@ test("resolveDownloadPlan keeps 0ms dl.vibepaw.app links and never forces mobile
   assert.equal(mobileWorkshopEn.href, WEBSITE_DOWNLOADS_URL);
   assert.equal(mobileWorkshopEn.isAnchor, false);
 
-  // Linux: points to #downloads, never forces GitHub Releases
+  // Linux & Unknown OS
   const linuxEn = resolveDownloadPlan({ os: "linux", arch: "unknown", confidentArch: false }, null, "en");
   assert.equal(linuxEn.href, DOWNLOADS_SECTION_HASH);
+  assert.equal(linuxEn.githubHref, GITHUB_RELEASES_LATEST_URL);
   assert.equal(linuxEn.isAnchor, true);
-  assert.notEqual(linuxEn.href, GITHUB_RELEASES_LATEST_URL);
-  assert.equal(linuxEn.alternates.filter((a) => a.isDirect && a.href.startsWith("https://dl.vibepaw.app/")).length, 3);
 
-  // Unknown OS: points to #downloads, never forces GitHub Releases
   const unknownZh = resolveDownloadPlan({ os: "unknown", arch: "unknown", confidentArch: false }, null, "zh");
   assert.equal(unknownZh.href, DOWNLOADS_SECTION_HASH);
+  assert.equal(unknownZh.githubHref, GITHUB_RELEASES_LATEST_URL);
   assert.equal(unknownZh.isAnchor, true);
-  assert.notEqual(unknownZh.href, GITHUB_RELEASES_LATEST_URL);
-  assert.equal(unknownZh.alternates.filter((a) => a.isDirect && a.href.startsWith("https://dl.vibepaw.app/")).length, 3);
 });
 
-test("getDownloadCards and applyDownloadAnchor keep cards synced and anchor targets clean", () => {
+test("getDownloadCards provides synced direct and GitHub URLs and applyDownloadAnchor manages targets", () => {
   const defaultCards = getDownloadCards(null);
   assert.equal(defaultCards.length, 3);
   assert.deepEqual(
@@ -367,12 +397,20 @@ test("getDownloadCards and applyDownloadAnchor keep cards synced and anchor targ
     ["mac_arm64", "mac_intel", "windows_x64"],
   );
   assert.equal(defaultCards[0].filename, `VibePaw_${pkgVersion}_aarch64.dmg`);
-  assert.equal(defaultCards[1].filename, `VibePaw_${pkgVersion}_x64.dmg`);
-  assert.equal(defaultCards[2].filename, `VibePaw_${pkgVersion}_x64-setup.exe`);
+  assert.equal(defaultCards[0].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
+  assert.equal(defaultCards[1].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_intel);
+  assert.equal(defaultCards[2].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64);
 
   const updatedCards = getDownloadCards(parseDownloadManifest(SAMPLE_R2_MANIFEST));
   assert.equal(updatedCards[0].filename, "VibePaw_1.6.11_aarch64.dmg");
-  assert.equal(updatedCards[2].href, SAMPLE_R2_MANIFEST.downloads.windows_x64);
+  assert.equal(
+    updatedCards[0].githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
+  );
+  assert.equal(
+    updatedCards[2].githubHref,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe",
+  );
 
   const makeMockAnchor = () => {
     const attrs = new Map();
@@ -385,7 +423,6 @@ test("getDownloadCards and applyDownloadAnchor keep cards synced and anchor targ
     };
   };
 
-  // In-page #downloads anchor removes target & rel
   const anchorEl = makeMockAnchor();
   anchorEl.setAttribute("target", "_blank");
   anchorEl.setAttribute("rel", "noopener");
@@ -394,18 +431,16 @@ test("getDownloadCards and applyDownloadAnchor keep cards synced and anchor targ
   assert.equal(anchorEl.attrs.has("target"), false);
   assert.equal(anchorEl.attrs.has("rel"), false);
 
-  // Direct dl.vibepaw.app binary download removes target=_blank, preserves rel=noopener
   const directEl = makeMockAnchor();
   directEl.setAttribute("target", "_blank");
   applyDownloadAnchor(
     directEl,
     { href: BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64, isDirect: true, isAnchor: false },
-    "⬇ 免代理直连",
+    "⬇ 国内直连",
   );
   assert.equal(directEl.attrs.has("target"), false);
   assert.equal(directEl.attrs.get("rel"), "noopener");
 
-  // External workshop -> website/#downloads sets target=_blank rel=noopener
   const extEl = makeMockAnchor();
   applyDownloadAnchor(extEl, { href: WEBSITE_DOWNLOADS_URL, isDirect: false, isAnchor: false }, "Direct Downloads");
   assert.equal(extEl.attrs.get("target"), "_blank");

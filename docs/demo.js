@@ -63,12 +63,15 @@ const I18N = {
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
     heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 角色、17 态动态光标，以及零打扰的本地 AI 与 Orca 陪伴。",
-    heroCtaDownload: "⬇ 免代理高速直连下载",
-    heroCtaWorkshop: "3D 捏宠工坊",
-    heroDlHint: "国内免代理高速直连 · 支持 macOS (Apple Silicon / Intel) 与 Windows 10/11",
-    dlGithubBackup: "GitHub 备用",
-    dlOtherPlatforms: "其他平台 / GitHub 备用",
-    dlOtherPrefix: "其他直连：",
+    heroCtaDownload: "⬇ 国内高速直连",
+    heroCtaGithub: "GitHub 下载",
+    heroCtaWorkshop: "3D 捏宠工坊 ↗",
+    heroMacQuickJump: "🍎 macOS 免隔离一行直装 ↓",
+    heroDlHint: "国内免代理高速直连或 GitHub 下载 · 支持 macOS (M 芯片 / Intel) 与 Windows 10/11",
+    dlAllPlatforms: "全部平台直连",
+    dlGithubBackup: "GitHub 下载",
+    dlOtherPlatforms: "其他平台 / GitHub 下载",
+    dlOtherPrefix: "其他平台：",
     dlCopySite: "复制 vibepaw.app 到电脑下载",
     dlSiteCopied: "已复制 vibepaw.app",
     heroCue: "实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。",
@@ -166,23 +169,34 @@ const I18N = {
     copiedBtn: "已复制",
     obsTitle: "OBS 透明源与自定义事件",
     obsDesc: "桌面版内置本地透明画布模式，无需绿幕抠像即可直接作为 OBS Browser Source 叠加到直播或录屏画面；接入 MCP 后，AI Agent 可直接让桌宠发送气泡消息、表达情绪或触发庆祝动效。",
-    dlBandEyebrow: "全平台免梯子高速直连",
+    dlBandEyebrow: "全平台双通道 · 国内直连 & GitHub",
     dlBannerTitle: "把这只 3D 小搭子请到你的桌角",
-    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · Cloudflare 全球边缘节点直连，国内无需代理满速下载",
+    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · 同时提供 Cloudflare 边缘国内高速直连与 GitHub Releases 官方双通道",
     dlMobileBarTip: "正在手机浏览？可一键复制官网网址或下方直链发到电脑下载",
     dlRecBadge: "推荐 · 当前设备",
     dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "M 系列芯片原生构建 · 拖入 Applications 即可运行",
+    dlCardArmSub: "M 系列芯片原生构建 · 拖入应用或下方一行直装",
     dlCardIntelTitle: "macOS · Intel 芯片",
     dlCardIntelSub: "Intel 处理器 Mac 专用 · 同样支持一键自动更新",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
     dlCardWinSub: "原生安装向导 · 附 17 态动态指针与托盘控制中心",
-    dlCardMirror: "直连 dl.vibepaw.app · 免代理",
-    dlCardAction: "高速直连下载",
+    dlCardMirror: "国内直连 dl.vibepaw.app · 支持 GitHub",
+    dlCardAction: "国内高速直连",
+    dlCardGithub: "GitHub 下载",
     dlCopyDirect: "复制直链",
     dlCopiedDirect: "已复制 ✓",
-    dlFootNote: "国内免梯子高速直连（Cloudflare 全球边缘加速，无需代理）· 如需历史版本或源码核验：",
-    dlFootGh: "GitHub Releases 备用源 ↗",
+    dlMacGuideTitle: "macOS 一键免「已损坏」安装与解封提示",
+    dlMacGuideWhy: "开源项目暂未购 Apple 年费公证，任选下方一种方式即可顺畅打开",
+    dlMacTagA: "推荐",
+    dlMacTagB: "手动 DMG",
+    dlMacMethodATitle: "方式 A · 终端一行免隔离直装（零「已损坏」弹窗）",
+    dlMacMethodADesc: "自动识别 M 芯片 / Intel 并从国内直连源下载安装、清除隔离属性并直接启动：",
+    dlMacMethodBTitle: "方式 B · 拖入 .dmg 如提示「已损坏，无法打开」",
+    dlMacMethodBDesc: "开源项目暂未购 Apple 年费公证，拖入「应用程序」后终端运行一行即可解封：",
+    dlCopyCmd: "复制命令",
+    dlCopiedCmd: "已复制 ✓",
+    dlFootNote: "国内高速直连由 Cloudflare 全球边缘加速（免梯子），与 GitHub Releases 产物哈希完全一致 · 查看历史版本与更新日志：",
+    dlFootGh: "GitHub Releases 全部版本 ↗",
     sponsorEyebrow: "☕ 支持独立开源",
     sponsorTitle: "请作者喝杯咖啡，给噜噜买颗小橘子 🍊",
     sponsorDesc: "VibePaw 永久免费开源、100% 纯本地运行、零云端付费服务。如果这只桌角小搭子陪你度过了开心的工作与写代码时光，欢迎随心赞赏支持持续打磨，或在 GitHub 点一颗 Star。",
@@ -204,12 +218,15 @@ const I18N = {
     heroKicker: "macOS & Windows · Open Source GPL-3.0",
     heroTitle: "A quiet 3D companion for the corner of your desk.",
     heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and ships with 7 original pets, 17-state animated cursors, and local AI & Orca alerts.",
-    heroCtaDownload: "⬇ Direct Mirror Downloads",
-    heroCtaWorkshop: "3D Pet Workshop",
-    heroDlHint: "Direct Mirror · Native builds for macOS (Apple Silicon / Intel) and Windows 10/11",
-    dlGithubBackup: "GitHub Mirror",
-    dlOtherPlatforms: "Other platforms / GitHub Mirror",
-    dlOtherPrefix: "Direct links:",
+    heroCtaDownload: "⬇ Direct Downloads",
+    heroCtaGithub: "GitHub Download",
+    heroCtaWorkshop: "3D Pet Workshop ↗",
+    heroMacQuickJump: "🍎 macOS 1-line install ↓",
+    heroDlHint: "Direct edge mirror or GitHub Releases · Native builds for macOS (M1–M4 / Intel) & Windows 10/11",
+    dlAllPlatforms: "All Platforms",
+    dlGithubBackup: "GitHub Download",
+    dlOtherPlatforms: "Other platforms / GitHub Download",
+    dlOtherPrefix: "Other platforms:",
     dlCopySite: "Copy vibepaw.app for desktop",
     dlSiteCopied: "Copied vibepaw.app",
     heroCue: "Live WebGL stage — move your cursor, type a few keys, or click the capybara's head to pet.",
@@ -307,23 +324,34 @@ const I18N = {
     copiedBtn: "Copied",
     obsTitle: "OBS Transparent Source & Custom Events",
     obsDesc: "Includes a local transparent canvas mode ready for OBS Browser Source without chroma key. Connect MCP so AI agents can send pet bubbles, switch moods, or trigger celebratory hops directly from your workflow.",
-    dlBandEyebrow: "Global Edge Direct Downloads",
+    dlBandEyebrow: "Dual-Channel · Direct CDN & GitHub",
     dlBannerTitle: "Bring a quiet 3D companion to your desk.",
-    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Direct edge downloads with no GitHub proxy needed",
+    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Global Cloudflare edge mirror alongside official GitHub Releases",
     dlMobileBarTip: "Browsing on mobile? Copy vibepaw.app or any direct installer link below for your computer.",
     dlRecBadge: "Recommended",
     dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "Native Apple Silicon .dmg · Drag into Applications to run",
+    dlCardArmSub: "Native Apple Silicon .dmg · Drag into Applications or 1-line install below",
     dlCardIntelTitle: "macOS · Intel",
     dlCardIntelSub: "Dedicated Intel Mac .dmg · Includes 1-click in-app updates",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
     dlCardWinSub: "Native installer · Includes 17-state cursors & tray center",
-    dlCardMirror: "Direct via dl.vibepaw.app",
+    dlCardMirror: "Direct dl.vibepaw.app · GitHub available",
     dlCardAction: "Direct Download",
+    dlCardGithub: "GitHub",
     dlCopyDirect: "Copy link",
     dlCopiedDirect: "Copied ✓",
-    dlFootNote: "Global edge direct downloads (no GitHub proxy needed) · Older builds & checksums:",
-    dlFootGh: "GitHub Releases ↗",
+    dlMacGuideTitle: "macOS Quarantine-Free 1-Line Install & Unblock Tip",
+    dlMacGuideWhy: "Open-source build without paid Apple notarization — either option below opens cleanly",
+    dlMacTagA: "Recommended",
+    dlMacTagB: "Manual DMG",
+    dlMacMethodATitle: "Option A · 1-Line Terminal Install (Zero 'Damaged' Alert)",
+    dlMacMethodADesc: "Auto-detects Apple Silicon / Intel, installs into /Applications, clears quarantine & launches:",
+    dlMacMethodBTitle: "Option B · Dragged .dmg Shows 'App is Damaged'?",
+    dlMacMethodBDesc: "After dragging VibePaw.app into Applications, run one command in Terminal to clear quarantine:",
+    dlCopyCmd: "Copy",
+    dlCopiedCmd: "Copied ✓",
+    dlFootNote: "Global edge direct downloads match GitHub Releases hashes identically · Changelog & older versions:",
+    dlFootGh: "All GitHub Releases ↗",
     sponsorEyebrow: "☕ Support Indie Open Source",
     sponsorTitle: "Buy the Author a Coffee & Lulu a Tangerine 🍊",
     sponsorDesc: "VibePaw is forever free, open-source, and 100% local-first. If this cozy desk buddy brightened your workday, feel free to leave a small tip or star us on GitHub.",
@@ -344,6 +372,7 @@ const I18N = {
 const navVersionBadge = document.getElementById("nav-version-badge");
 const navDownloadEl = document.getElementById("nav-download");
 const heroDownloadEl = document.getElementById("hero-download");
+const heroGithubDownloadEl = document.getElementById("hero-github-download");
 const heroDlHintEl = document.getElementById("hero-dl-hint");
 const heroDlAltsEl = document.getElementById("hero-dl-alts");
 const dlBandVerEl = document.getElementById("dl-band-ver");
@@ -426,7 +455,9 @@ function renderAltLinks(container, plan) {
       const a = document.createElement("a");
       a.href = item.href;
       a.textContent = item.label;
-      if (item.isDirect) {
+      if (item.isAnchor || item.href.startsWith("#")) {
+        // In-page anchor (#downloads): smooth scroll without blank tab
+      } else if (item.isDirect) {
         a.rel = "noopener";
       } else {
         a.target = "_blank";
@@ -467,6 +498,12 @@ function renderDownloadCards(plan) {
       linkEl.classList.toggle("btn-accent", isRec);
       linkEl.classList.toggle("btn-ink", !isRec);
     }
+    const ghLinkEl = cardEl.querySelector(`[data-dl-github="${item.key}"]`);
+    if (ghLinkEl && item.githubHref) {
+      ghLinkEl.href = item.githubHref;
+      ghLinkEl.setAttribute("target", "_blank");
+      ghLinkEl.setAttribute("rel", "noopener");
+    }
     const fileEl = cardEl.querySelector(`[data-dl-file="${item.key}"]`);
     if (fileEl && item.filename) {
       fileEl.textContent = item.filename;
@@ -495,6 +532,23 @@ document.querySelectorAll("[data-dl-copy]").forEach((btn) => {
   });
 });
 
+document.querySelectorAll("[data-cmd-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const cmd = btn.dataset.cmdCopy || "";
+    const ok = await copyTextWithFallback(cmd);
+    if (!ok) return;
+    const labelEl = btn.querySelector("span");
+    btn.classList.add("is-copied");
+    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedCmd;
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    const timer = setTimeout(() => {
+      btn.classList.remove("is-copied");
+      if (labelEl) labelEl.textContent = I18N[lang].dlCopyCmd;
+    }, 1800);
+    btn.dataset.copyTimer = String(timer);
+  });
+});
+
 dlMobileCopySiteBtn?.addEventListener("click", async () => {
   const ok = await copyTextWithFallback(WEBSITE_URL);
   if (!ok) return;
@@ -510,6 +564,15 @@ function renderSmartDownload() {
   }
   applyDownloadAnchor(navDownloadEl, plan, plan.navLabel);
   applyDownloadAnchor(heroDownloadEl, plan, plan.heroLabel);
+  if (heroGithubDownloadEl && plan.githubHref) {
+    heroGithubDownloadEl.href = plan.githubHref;
+    heroGithubDownloadEl.setAttribute("target", "_blank");
+    heroGithubDownloadEl.setAttribute("rel", "noopener");
+    const ghLabelEl = heroGithubDownloadEl.querySelector("span");
+    if (ghLabelEl && plan.githubLabel) {
+      ghLabelEl.textContent = plan.githubLabel;
+    }
+  }
   if (heroDlHintEl && plan.hintText) {
     heroDlHintEl.textContent = plan.hintText;
   }

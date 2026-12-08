@@ -9,7 +9,8 @@
  * 3. Byte-for-byte sync parity between src/ (and root docs like llms.txt) and docs/ for shared assets
  * 4. Version parity across package.json, Cargo.toml, tauri.conf.json, and homebrew-cask.rb
  * 5. Website ES module importmap & version query parity in docs/index.html and docs/workshop.html
- * 6. Builtin direct-download manifest & static dl.vibepaw.app release URL parity with package.json version
+ * 6. Builtin dual-channel download manifest (dl.vibepaw.app & GitHub Releases) and static HTML URL parity with package.json version
+ * 7. macOS installer script (docs/install.sh) POSIX syntax & fallback version parity with package.json version
  */
 
 import fs from "node:fs";
@@ -185,11 +186,16 @@ for (const { file, entry } of websitePages) {
   }
 }
 
-// 6. Direct-download manifest & static dl.vibepaw.app URL version parity
+// 6. Dual-channel download manifest (dl.vibepaw.app + GitHub Releases) & static URL version parity
 const expectedDirectUrls = {
   mac_arm64: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_aarch64.dmg`,
   mac_intel: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_x64.dmg`,
   windows_x64: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_x64-setup.exe`,
+};
+const expectedGithubUrls = {
+  mac_arm64: `https://github.com/Arongjun/VibePaw/releases/download/v${pkg.version}/VibePaw_${pkg.version}_aarch64.dmg`,
+  mac_intel: `https://github.com/Arongjun/VibePaw/releases/download/v${pkg.version}/VibePaw_${pkg.version}_x64.dmg`,
+  windows_x64: `https://github.com/Arongjun/VibePaw/releases/download/v${pkg.version}/VibePaw_${pkg.version}_x64-setup.exe`,
 };
 
 try {
@@ -216,12 +222,21 @@ try {
         );
       }
     }
+    for (const [k, expectedUrl] of Object.entries(expectedGithubUrls)) {
+      const actual = builtin.githubDownloads?.[k];
+      if (actual !== expectedUrl) {
+        failures.push(
+          `docs/download-helper.js: BUILTIN_FALLBACK_MANIFEST.githubDownloads.${k} should be "${expectedUrl}" (got ${JSON.stringify(actual)})`
+        );
+      }
+    }
   }
 } catch (err) {
   failures.push(`docs/download-helper.js: failed to import for version parity check: ${err.message}`);
 }
 
 const directUrlRe = /https:\/\/dl\.vibepaw\.app\/releases\/v([^/"'\s<>]+)\/([^"'\s<>]+)/g;
+const githubReleaseUrlRe = /https:\/\/github\.com\/Arongjun\/VibePaw\/releases\/download\/v([^/"'\s<>]+)\/([^"'\s<>]+)/g;
 for (const file of ["docs/index.html", "docs/workshop.html"]) {
   const html = fs.readFileSync(path.join(root, file), "utf8");
   const matches = [...html.matchAll(directUrlRe)];
@@ -243,6 +258,47 @@ for (const file of ["docs/index.html", "docs/workshop.html"]) {
       failures.push(`${file}: missing expected static direct link for ${k}: ${expectedUrl}`);
     }
   }
+  const ghMatches = [...html.matchAll(githubReleaseUrlRe)];
+  for (const m of ghMatches) {
+    const dirVer = m[1];
+    const filename = m[2];
+    if (dirVer !== pkg.version) {
+      failures.push(`${file}: static GitHub link "${m[0]}" version v${dirVer} !== v${pkg.version}`);
+    }
+    if (!filename.startsWith(`VibePaw_${pkg.version}_`)) {
+      failures.push(`${file}: static GitHub link filename "${filename}" does not match package.json version ${pkg.version}`);
+    }
+  }
+  if (file === "docs/index.html") {
+    for (const [k, expectedUrl] of Object.entries(expectedGithubUrls)) {
+      if (!html.includes(expectedUrl)) {
+        failures.push(`${file}: missing expected static GitHub link for ${k}: ${expectedUrl}`);
+      }
+    }
+  }
+}
+
+// 7. docs/install.sh POSIX syntax & fallback version parity
+const installShPath = path.join(root, "docs", "install.sh");
+if (!fs.existsSync(installShPath)) {
+  failures.push("docs/install.sh: missing macOS installer script");
+} else {
+  const installSh = fs.readFileSync(installShPath, "utf8");
+  const fallbackMatch = installSh.match(/^FALLBACK_VERSION="([^"]+)"/m);
+  if (!fallbackMatch) {
+    failures.push('docs/install.sh: missing FALLBACK_VERSION="<version>" declaration');
+  } else if (fallbackMatch[1] !== pkg.version) {
+    failures.push(
+      `docs/install.sh: FALLBACK_VERSION (${fallbackMatch[1]}) !== package.json (${pkg.version})`
+    );
+  }
+  if (process.platform !== "win32") {
+    try {
+      execFileSync("/bin/sh", ["-n", installShPath], { stdio: "pipe" });
+    } catch (err) {
+      failures.push(`docs/install.sh: POSIX sh syntax check failed: ${err.stderr?.toString() || err.message}`);
+    }
+  }
 }
 
 if (failures.length > 0) {
@@ -252,5 +308,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, ${allDocsJsRel.length} importmap entries × ${websitePages.length} pages, direct-download parity, version ${pkg.version}`
+  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, ${allDocsJsRel.length} importmap entries × ${websitePages.length} pages, dual-channel download & install.sh parity, version ${pkg.version}`
 );

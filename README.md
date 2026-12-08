@@ -74,11 +74,17 @@
 
 ## 📦 下载与进阶
 
-| 平台 | 高速直连（v1.6.10 · 免梯子） | 说明 |
+| 平台 | 国内高速直连 &amp; GitHub 下载（v1.6.10） | 说明 |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | [**M 芯片直连**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel 直连**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg)（[GitHub 备用](https://github.com/Arongjun/VibePaw/releases/latest)） | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
-| **Windows 10 / 11 (x64)** | [**Windows 直连 (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe)（[GitHub 备用](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe)） | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
+| **macOS (Apple / Intel)** | **国内直连**：[**M 芯片**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg)<br/>**GitHub**：[M 芯片](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [Intel](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg) | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
+| **Windows 10 / 11 (x64)** | **国内直连**：[**Windows (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe)<br/>**GitHub**：[Windows (.exe)](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe) | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
 | **免安装在线试玩 & 工坊** | [vibepaw.app](https://vibepaw.app) · [全平台直连](https://vibepaw.app/#downloads) · [3D 捏宠工坊](https://vibepaw.app/workshop) | 浏览器直玩 7 款 3D 宠与 16 套盲盒模板，短链或 `.vibepaw-pet.json` 1 秒导入桌面 |
+
+> **🍎 macOS 一键免「已损坏」直装**（自动识别 M 芯片 / Intel、免梯子下载并清除隔离属性）：
+> ```bash
+> curl -fsSL https://vibepaw.app/install.sh | sh
+> ```
+> 若手动拖入 `.dmg` 后提示「已损坏，无法打开」（开源项目暂未购 Apple 年费公证），终端运行一行即可解封：`xattr -cr /Applications/VibePaw.app`
 
 <details>
 <summary>💬 <b>不会折腾？发给豆包或 WorkBuddy 一句话搞定（含 AI Agent 安装指引）</b></summary>
@@ -96,7 +102,7 @@
 {
   "mcpServers": {
     "vibepaw": {
-      "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
+      "command": "/Applications/VibePaw.app/Contents/MacOS/vibepaw",
       "args": ["--mcp"]
     }
   }

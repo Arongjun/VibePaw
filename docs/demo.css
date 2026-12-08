@@ -287,11 +287,80 @@ a {
 }
 
 .hero-actions {
-  margin-top: 28px;
+  margin-top: 26px;
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: nowrap;
+}
+
+.hero-cta-btn {
+  padding: 11px 17px;
+  font-size: 14px;
+  border-radius: 12px;
+  line-height: 1.3;
+}
+
+.hero-gh-btn {
+  padding: 11px 16px;
+}
+
+.hero-gh-btn .ico {
+  width: 15px;
+  height: 15px;
+  opacity: 0.85;
+}
+
+.hero-sub-actions {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.hero-workshop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(228, 104, 30, 0.085);
+  border: 1px solid rgba(228, 104, 30, 0.24);
+  color: #b85116;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  transition: background .15s ease, border-color .15s ease, transform .15s ease;
+}
+
+.hero-workshop-pill .ico {
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
+}
+
+.hero-workshop-pill:hover {
+  background: rgba(228, 104, 30, 0.14);
+  border-color: rgba(228, 104, 30, 0.42);
+  transform: translateY(-1px);
+}
+
+.hero-mac-jump {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink-body);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: rgba(28, 23, 20, 0.22);
+  text-underline-offset: 3px;
+  transition: color .15s ease, text-decoration-color .15s ease;
+}
+
+.hero-mac-jump:hover {
+  color: var(--accent);
+  text-decoration-color: var(--accent);
 }
 
 .hero-dl-meta {
@@ -1666,32 +1735,68 @@ a {
 
 .dl-card-actions {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
   padding-top: 4px;
 }
 
 .dl-card-btn {
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
-  padding: 9.5px 13px;
-  font-size: 13px;
+  padding: 10px 14px;
+  font-size: 13.5px;
   border-radius: 10px;
 }
 
 .dl-card-btn .ico {
-  width: 14px;
-  height: 14px;
+  width: 14.5px;
+  height: 14.5px;
+}
+
+.dl-card-sub-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr);
+  gap: 7px;
+}
+
+.dl-gh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5.5px;
+  min-width: 0;
+  padding: 8.5px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--ivory);
+  color: var(--ink);
+  font-size: 12.2px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--shadow-xs);
+  transition: background .15s ease, color .15s ease, border-color .15s ease, transform .15s ease;
+}
+
+.dl-gh-btn .ico {
+  width: 13.5px;
+  height: 13.5px;
+  opacity: 0.84;
+}
+
+.dl-gh-btn:hover {
+  background: var(--paper-soft);
+  border-color: rgba(28, 23, 20, 0.28);
+  transform: translateY(-1px);
 }
 
 .dl-copy-btn {
   appearance: none;
-  flex: 0 0 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 9.5px 11px;
+  padding: 8.5px 9px;
   border-radius: 10px;
   border: 1px solid var(--line-strong);
   background: var(--paper);
@@ -1718,6 +1823,177 @@ a {
 .dl-copy-btn.is-copied {
   background: rgba(47, 158, 91, 0.10);
   border-color: rgba(47, 158, 91, 0.34);
+  color: #1f7a44;
+}
+
+/* ==================== macOS 免「已损坏」一键直装与解封提示条 ==================== */
+.dl-macos-guide {
+  margin-top: 18px;
+  scroll-margin-top: 84px;
+  padding: 20px 22px;
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse 46% 90% at 6% 0%, rgba(228, 104, 30, 0.065), transparent 65%),
+    linear-gradient(180deg, rgba(255, 254, 251, 0.96) 0%, rgba(251, 246, 237, 0.96) 100%);
+  border: 1px solid rgba(196, 122, 62, 0.24);
+  box-shadow: var(--shadow-xs), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dl-mac-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.dl-mac-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dl-mac-badge {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.dl-mac-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.dl-mac-why {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.dl-mac-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dl-mac-method {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 15px;
+  border-radius: 13px;
+  background: var(--ivory);
+  border: 1px solid var(--line);
+}
+
+.dl-mac-method.is-recommended {
+  border-color: rgba(228, 104, 30, 0.34);
+  background: linear-gradient(180deg, #fffefb 0%, #fffaf2 100%);
+}
+
+.dl-mac-m-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.dl-mac-m-head strong {
+  font-weight: 680;
+}
+
+.dl-mac-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: rgba(228, 104, 30, 0.12);
+  border: 1px solid rgba(228, 104, 30, 0.28);
+  color: #b85116;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.dl-mac-tag.is-soft {
+  background: var(--paper-soft);
+  border-color: var(--line-strong);
+  color: var(--ink-body);
+}
+
+.dl-mac-m-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-body);
+}
+
+.dl-cmd-box {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 6px 6px 11px;
+  border-radius: 10px;
+  background: var(--paper-soft);
+  border: 1px solid var(--line);
+}
+
+.dl-cmd-box code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-size: 11.8px;
+  color: #2b231d;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.dl-cmd-box code::-webkit-scrollbar {
+  display: none;
+}
+
+.dl-cmd-copy {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--ivory);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.dl-cmd-copy .ico {
+  width: 12.5px;
+  height: 12.5px;
+}
+
+.dl-cmd-copy:hover {
+  background: var(--paper);
+  border-color: rgba(28, 23, 20, 0.28);
+}
+
+.dl-cmd-copy.is-copied {
+  background: rgba(47, 158, 91, 0.12);
+  border-color: rgba(47, 158, 91, 0.36);
   color: #1f7a44;
 }
 
@@ -2025,9 +2301,10 @@ a {
   }
 
   .calm-columns,
-  .dl-cards-grid {
+  .dl-cards-grid,
+  .dl-mac-grid {
     grid-template-columns: 1fr;
-    gap: 16px;
+    gap: 14px;
   }
 }
 
@@ -2102,13 +2379,19 @@ a {
   .hero-actions {
     margin-top: 20px;
     width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
-  .hero-actions .btn-ink,
-  .hero-actions .btn-paper {
-    flex: 1 1 auto;
-    padding: 11px 16px;
-    font-size: 14px;
+  .hero-actions .hero-cta-btn {
+    flex: 1 1 150px;
+    padding: 10.5px 13px;
+    font-size: 13.5px;
+  }
+
+  .hero-sub-actions {
+    margin-top: 10px;
+    gap: 8px 12px;
   }
 
   .hero-cue {
@@ -2220,12 +2503,57 @@ a {
   }
 
   .dl-card-btn {
-    padding: 9px 11px;
-    font-size: 12.5px;
+    padding: 9.5px 12px;
+    font-size: 13px;
+  }
+
+  .dl-gh-btn {
+    padding: 8.5px 9px;
+    font-size: 12px;
   }
 
   .dl-copy-btn {
-    padding: 9px 10px;
+    padding: 8.5px 8px;
+    font-size: 11.5px;
+  }
+
+  .dl-macos-guide {
+    margin-top: 14px;
+    padding: 16px 14px;
+    border-radius: 15px;
+  }
+
+  .dl-mac-title-wrap {
+    align-items: flex-start;
+  }
+
+  .dl-mac-title {
+    font-size: 13.5px;
+    line-height: 1.4;
+  }
+
+  .dl-mac-method {
+    padding: 12px 12px;
+  }
+
+  .dl-cmd-box {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 10px;
+    gap: 7px;
+  }
+
+  .dl-cmd-box code {
+    font-size: 11.2px;
+    line-height: 1.45;
+    white-space: normal;
+    word-break: break-all;
+    overflow-x: visible;
+  }
+
+  .dl-cmd-copy {
+    align-self: flex-end;
+    padding: 5.5px 10px;
     font-size: 11.5px;
   }
 

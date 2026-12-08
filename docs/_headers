@@ -33,6 +33,10 @@
 /*.xml
   Cache-Control: public, max-age=0, must-revalidate
 
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=0, must-revalidate
+
 # Static image assets: 7-day cache with stale-while-revalidate
 /*.png
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
