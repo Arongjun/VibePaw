@@ -573,8 +573,11 @@ function createCapyEarMaterial(side) {
         vec3 col = shadeVinyl(${FUR_BASE}, ${FUR_SHADE}, ${FUR_HI}, ${FUR_RIM}, ndl, ndv, 0.20);
         if (vLocal.z > -0.01) {
           vec2 p = (vLocal.xy - vec2(-uSide * 0.006, -0.030)) / vec2(0.066, 0.096);
-          float inner = (1.0 - smoothstep(0.15, 1.00, length(p))) * smoothstep(-0.02, 0.016, vLocal.z);
-          col = mix(col, vec3(0.92, 0.66, 0.20), inner * 0.58);
+          float inner = (1.0 - smoothstep(0.10, 1.00, length(p))) * smoothstep(-0.02, 0.016, vLocal.z);
+          col = mix(col, vec3(0.90, 0.62, 0.18), inner * 0.72);
+          // 耳窝靠耳根处最深，耳廓外缘留一圈亮边
+          float rimLight = smoothstep(0.75, 1.05, length(p)) * (1.0 - smoothstep(1.05, 1.35, length(p)));
+          col = mix(col, vec3(1.0, 0.95, 0.52), rimLight * 0.30);
         }
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
@@ -842,6 +845,9 @@ function createCapyBodyMaterial(coverInk) {
       ${CAPY_GLSL_COMMON}
       void main() {
         vec3 n = normalize(vNormalView);
+        // 大幅抬臂时肩窝蒙皮可能翻出背面：背面按内凹褶皱着色，杜绝露出背景的“破洞”
+        float backFace = gl_FrontFacing ? 0.0 : 1.0;
+        if (backFace > 0.5) n = -n;
         vec3 v = normalize(vViewDir);
         float ndl = dot(n, normalize(uLightDir));
         float ndv = max(dot(n, v), 0.0);
@@ -878,7 +884,13 @@ function createCapyBodyMaterial(coverInk) {
         float chinAO = smoothstep(0.04, 0.42, vBindPos.y + 0.20 * vBindPos.x)
           * smoothstep(-0.15, 0.38, vBindPos.z)
           * (1.0 - smoothstep(0.35, 0.70, vArmW));
-        col = mix(col, vec3(0.950, 0.705, 0.245), chinAO * 0.58);
+        col = mix(col, vec3(0.950, 0.705, 0.245), chinAO * 0.40);
+
+        // 参考图胸口：大头在左上方投下一道柔和斜影（左高右低的分界），右下方肚皮受光更亮
+        float frontBody = (1.0 - isShorts) * (1.0 - smoothstep(0.35, 0.80, vArmW)) * smoothstep(-0.10, 0.22, vBindPos.z);
+        float headShade = smoothstep(-0.05, 0.05, vBindPos.y - (0.165 + 0.31 * vBindPos.x)) * frontBody;
+        col = mix(col, vec3(0.915, 0.760, 0.300), headShade * 0.62);
+        col = mix(col, vec3(1.000, 0.955, 0.470), (1.0 - headShade) * frontBody * smoothstep(-0.12, 0.08, vBindPos.y) * 0.60);
 
         float sideRest = vBindPos.x < 0.0 ? uRestCrease.x : uRestCrease.y;
         // 1:1 复刻参考图：手臂是独立圆柱体量贴在身侧——臂内侧柔和转暗、紧贴处一条细暖棕接触线、
@@ -917,10 +929,12 @@ function createCapyBodyMaterial(coverInk) {
         col = mix(col, vec3(0.855, 0.565, 0.155), armRimSep * 0.25);
         col = coverOutline(col, ndv, uCoverInk * 0.68 * smoothstep(0.60, 0.94, vArmW));
 
+        col = mix(col, col * vec3(0.86, 0.74, 0.55), backFace * 0.85);
         gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         #include <colorspace_fragment>
       }
     `,
+    side: THREE.DoubleSide,
   });
 }
 
@@ -1114,13 +1128,13 @@ function createCapyEarGeometry(wSeg = 20, hSeg = 16) {
     const uz = uz0 / len;
     // 1:1 复刻参考图饱满钝圆小豆瓣耳（q=2.65 圆润 U 型耳顶，绝无尖刺三角感）
     const rXZ = Math.hypot(ux, uz);
-    const q = 2.45;
+    const q = 2.60;
     const s = Math.pow(Math.pow(rXZ, q) + Math.pow(Math.abs(uy), q), -1 / q);
     // 参考图：宽厚耳根 → 圆钝收窄耳尖的小三角豆瓣耳
-    const rx = mix(0.118, 0.072, smooth(-0.60, 0.95, uy));
+    const rx = mix(0.118, 0.092, smooth(-0.60, 0.95, uy));
     const rz = mix(0.054, 0.040, smooth(-0.55, 0.92, uy));
     const cup = uz > 0 ? Math.max(0, 1 - (ux * ux * 1.6 + Math.max(0, -uy) * 1.4 + uy * uy * 0.9)) : 0;
-    pos.setXYZ(i, ux * s * rx, uy * s * 0.132, uz * s * rz - 0.030 * cup);
+    pos.setXYZ(i, ux * s * rx, uy * s * 0.132, uz * s * rz - 0.042 * cup);
   }
   pos.needsUpdate = true;
   geo.computeVertexNormals();
@@ -1171,7 +1185,7 @@ function evalTorsoSDF(x, y, z) {
   const az = Math.abs(z) / depthT;
   const p = 2.35;
   // 下腹/裤臀用更方正的超椭圆：短裤正面一整块平顺到裆底，消除裤腿与裤臀交界的 U 形暗弧
-  const q = mix(2.15, 4.60, lowT);
+  const q = mix(2.15, 5.40, lowT);
   const hz = (ax ** p + az ** p) ** (1 / p);
   const f = (hz ** q + ay ** q) ** (1 / q);
   const refScale = Math.min(widthT, depthT, vertScale);
@@ -1385,8 +1399,10 @@ function createCapyUpperBodyGeometry(isLow = false) {
     const kb = evalBodyBlendK(y);
     const hL = clamp(0.5 + 0.5 * (dt - dl) / kb, 0, 1);
     const hR = clamp(0.5 + 0.5 * (dt - dr) / kb, 0, 1);
-    aWeightL[i] = hL * hL * (3 - 2 * hL) * smooth(0.12, 0.34, -x);
-    aWeightR[i] = hR * hR * (3 - 2 * hR) * smooth(0.12, 0.34, x);
+    // 肩顶上方的溜肩皮肤主要归属躯干：抬臂时肩窝不被整块带走，头肩之间不再露出背景缺口
+    const shoulderKeep = 1 - 0.85 * smooth(BIND_SHOULDER_Y - 0.04, BIND_SHOULDER_Y + 0.14, y) * smooth(0.66, 0.40, Math.abs(x));
+    aWeightL[i] = hL * hL * (3 - 2 * hL) * smooth(0.12, 0.34, -x) * shoulderKeep;
+    aWeightR[i] = hR * hR * (3 - 2 * hR) * smooth(0.12, 0.34, x) * shoulderKeep;
   }
 
   const geo = new THREE.BufferGeometry();
@@ -2454,16 +2470,16 @@ export function createCapybaraLive(canvas) {
   const earNodes = [];
   for (const side of [-1, 1]) {
     const earPivot = new THREE.Group();
-    earPivot.position.set(side * 0.490, 0.354, -0.02);
-    earPivot.rotation.set(0.06, side * 0.36, -side * 0.44);
+    earPivot.position.set(side * 0.478, 0.350, -0.02);
+    earPivot.rotation.set(0.06, side * 0.40, -side * 0.60);
     const eMat = createCapyEarMaterial(side);
     addPart(earPivot, earGeo, eMat, hitHeadMeshes, 1);
     head.add(earPivot);
     earNodes.push({
       side,
       pivot: earPivot,
-      baseRz: -side * 0.44,
-      rz: -side * 0.44,
+      baseRz: -side * 0.60,
+      rz: -side * 0.60,
       rzVel: 0,
     });
   }
@@ -3526,7 +3542,7 @@ export function createCapybaraLive(canvas) {
       const zenRotY = f.side * 0.14 * zenSitW;
       const zenKnee = 0.06 * zenSitW;
 
-      const playRotZ = (isLeft ? -cheerKick * 0.58 : cheerKick * 0.08) + peekLegZ;
+      const playRotZ = (isLeft ? -cheerKick * 0.40 : cheerKick * 0.08) + peekLegZ;
       const playRotX = (isLeft ? -cheerKick * 0.22 : 0) + peekLegX;
       const idleFoot = idleGroove ? (isLeft ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024 : 0;
       const swingTap = actKind === "swing" ? (isLeft ? Math.max(0, Math.sin(actU * Math.PI * 4)) : Math.max(0, -Math.sin(actU * Math.PI * 4))) * 0.045 * actEnv : 0;
