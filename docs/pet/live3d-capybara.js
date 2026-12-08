@@ -2060,18 +2060,20 @@ export const CAPY_DESK_LAYOUT = Object.freeze({
 });
 
 /**
- * 贴边探头（edge-peek）手臂与姿态配置：
- * - 启用 shortArmGrip 使短胖水豚的贴墙爪稳稳留在同侧肩下，避免跨越中线或穿透胸腔；
- * - 配合 BIND_SHOULDER 零低肩偏置与 mouseArmMaxStretch (1.12) 上限，确保左右贴边完全镜像且保持短臂原比例。
+ * 贴边探头（edge-peek）姿态与 upper 局部手臂配置：
+ * - 零轴向手腕旋转（wristRoll === 0），直接复用桌面端 aiWaiting 招手（Ref 0B）的自然圆润胖手姿态；
+ * - 贴墙臂与待机外侧臂自然贴身垂放于橘短裤旁（(±0.74, 0.48, 0.16)），彻底消除僵硬 A-pose 与贴墙横伸翼；
+ * - 招手外侧臂以斜上对角圆弧（(±1.20, 1.54, 0.14)）配合轻盈反向歪头（+0.12 rad），保证 3D 颊部零穿模与清晰透光缝。
  */
 export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   petZ: PET_Z,
   petScale: PET_SCALE,
-  basePoke: 0.18,
+  basePoke: 0.26,
   liftY: 0.16,
-  leanZ: 0.22,
-  turnY: 0.26,
-  headTurn: 0.30,
+  leanZ: 0.08,
+  turnY: 0.18,
+  headTurn: 0.20,
+  waveHeadTiltBoost: 0.12,
   upperGripY: 1.06,
   lowerGripY: 0.48,
   shortArmGrip: true,
@@ -2083,9 +2085,14 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   waveOutX: 1.66,
   waveY: 1.26,
   waveZ: 0.44,
-  waveAmpX: 0.05,
+  waveAmpX: 0.04,
   waveAmpY: 0.04,
-  waveWristRollRad: 2.18,
+  restLocalX: 0.74,
+  restLocalY: 0.48,
+  restLocalZ: 0.16,
+  waveLocalX: 1.20,
+  waveLocalY: 1.54,
+  waveLocalZ: 0.14,
   maxReach: 0.56,
 });
 
@@ -2093,27 +2100,47 @@ export function shouldApplyCapybaraAiWave({ side, show = true, epAmt = 0, waveAm
   return side === "R" && waveAmt > 0.002 && (show || epAmt <= 0.02);
 }
 
+const _capyEdgeWaveGoalTmp = new THREE.Vector3();
+
 /**
- * 贴边招手时对外侧胖手施加柔顺的轴向掌心朝前微旋（仅在 edge-peek 招手期间生效，桌面模式严格归零）：
- * 将原版垂放手模中位于内侧（-x）的小拇指与微勾指尖顺滑旋至贴近脸颊的内上方，杜绝抬手时手腕向下折弯感。
+ * 计算水豚贴边探头时的 upper 局部手臂目标（严格镜像、零腕部扭转）：
+ * - 贴墙臂（全状态）与外侧臂（steady / spy_lean / shy_duck / edge_tap）：自然贴身垂放于橘短裤旁；
+ * - 外侧招手臂（hover / edge_wave）：按 waveAmt 平滑过渡至 Ref 0B 风格斜上对角圆弧挥手。
  */
-export function computeCapybaraEdgeWaveWristRoll({
+export function computeCapybaraEdgePeekPawGoal({
   side,
-  show = true,
-  epAmt = 0,
-  waveAmt = 0,
   sideSign = -1,
-  cover = 0,
-  cheer = 0,
-  grab = 0,
-} = {}) {
-  if (show || epAmt <= 0.002 || waveAmt <= 0.002) return 0;
-  const isOuterWaveArm = (sideSign < 0 && side === "R") || (sideSign > 0 && side === "L");
-  if (!isOuterWaveArm) return 0;
+  waveAmt = 0,
+  tapBeat = 0,
+  duckAmt = 0,
+  t = 0,
+} = {}, outVec = new THREE.Vector3()) {
   const sSign = side === "L" ? -1 : 1;
-  const blend = clamp(epAmt, 0, 1) * clamp(waveAmt, 0, 1) * (1 - clamp(Math.max(cover, cheer, grab), 0, 1));
-  if (blend <= 0) return 0;
-  return -sSign * CAPY_EDGE_PEEK_CONFIG.waveWristRollRad * blend;
+  const wallSide = sideSign < 0 ? "L" : "R";
+  const isWall = side === wallSide;
+  const tap = clamp(tapBeat, 0, 1);
+  const duck = clamp(duckAmt, 0, 1);
+  const restX = sSign * CAPY_EDGE_PEEK_CONFIG.restLocalX;
+  const restY = CAPY_EDGE_PEEK_CONFIG.restLocalY
+    + Math.sin(t / 1100) * 0.010
+    - duck * 0.020
+    + (!isWall ? tap * 0.070 : 0);
+  const restZ = CAPY_EDGE_PEEK_CONFIG.restLocalZ + (!isWall ? tap * 0.050 : 0);
+  outVec.set(restX, restY, restZ);
+
+  const w = clamp(waveAmt, 0, 1);
+  if (!isWall && w > 0.002) {
+    const sw = Math.sin(t / 85);
+    _capyEdgeWaveGoalTmp.set(
+      sSign * (CAPY_EDGE_PEEK_CONFIG.waveLocalX + sw * CAPY_EDGE_PEEK_CONFIG.waveAmpX),
+      CAPY_EDGE_PEEK_CONFIG.waveLocalY + sw * CAPY_EDGE_PEEK_CONFIG.waveAmpY,
+      CAPY_EDGE_PEEK_CONFIG.waveLocalZ,
+    );
+    outVec.lerp(_capyEdgeWaveGoalTmp, w);
+    // Swing along a natural circular arc around the shoulder during steady <-> hover lift (zero mid-lift arm shrinkage)
+    outVec.x += sSign * Math.sin(w * Math.PI) * 0.16;
+  }
+  return outVec;
 }
 
 export function computeCapybaraMousePadTargets({ mousing = false, dirX = 0, dirY = 0, mouseClickAmt = 0 } = {}) {
@@ -3552,7 +3579,6 @@ export function createCapybaraLive(canvas) {
       worldX: 0,
       worldZ: 0,
       wristRx: 0,
-      wristRy: 0,
       bend: V(0, 0, 0),
     };
   }
@@ -4699,7 +4725,7 @@ export function createCapybaraLive(canvas) {
       const peekNod = BASE_HEAD_PITCH + ep.headNod + (follow ? clamp(Math.tanh(pdy * 0.35) * 0.14, -0.10, 0.14) : 0);
       turnT = mix(turnT, peekTurn, peekHeadW);
       nodT = mix(nodT, peekNod, peekHeadW);
-      tiltT = mix(tiltT, ep.headTilt, peekHeadW);
+      tiltT = mix(tiltT, ep.headTilt + ep.outDir * CAPY_EDGE_PEEK_CONFIG.waveHeadTiltBoost * ep.waveAmt, peekHeadW);
     }
     if (S.shield > 0.002) {
       // 轻柔害羞微低头（完整保留圆润橘吻与清晰甜美微笑，同时让短胖小手紧凑自然捂眼）
@@ -4963,7 +4989,14 @@ export function createCapybaraLive(canvas) {
             goal.x += sSign * breath * 0.008;
             goal.z += breath * 0.008 + S.rhythmAmt * 0.05;
             if (ep.amt > 0.002) {
-              ep.getPawTarget(side, upper, SHOULDER[side], peekGoal);
+              computeCapybaraEdgePeekPawGoal({
+                side,
+                sideSign: ep.sideSign,
+                waveAmt: ep.waveAmt,
+                tapBeat: ep.tapBeat,
+                duckAmt: ep.duckAmt,
+                t,
+              }, peekGoal);
               goal.lerp(peekGoal, ep.amt);
             }
           }
@@ -5050,19 +5083,7 @@ export function createCapybaraLive(canvas) {
       );
       p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
       p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
-      const wristRollTarget = computeCapybaraEdgeWaveWristRoll({
-        side,
-        show,
-        epAmt: ep.amt,
-        waveAmt: ep.waveAmt,
-        sideSign: ep.sideSign,
-        cover,
-        cheer: S.cheer,
-        grab: S.grab,
-      });
-      p.wristRy += (wristRollTarget - (p.wristRy || 0)) * ease(18);
-      if (Math.abs(wristRollTarget - p.wristRy) > 0.005) pawsMoving = true;
-      p.relaxedGrp.rotation.y = p.wristRy;
+      p.relaxedGrp.rotation.y = 0;
       p.relaxedGrp.rotation.z = 0;
 
       if (cubicActive) {
