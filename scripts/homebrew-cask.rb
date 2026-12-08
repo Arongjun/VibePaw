@@ -15,7 +15,7 @@ cask "vibepaw" do
 
   name "VibePaw"
   desc "Lightweight 3D desktop keyboard & mouse pet, 17-state cursor studio & AI coding companion"
-  homepage "https://github.com/Arongjun/VibePaw"
+  homepage "https://vibepaw.app"
 
   auto_updates true
   depends_on macos: ">= :catalina"

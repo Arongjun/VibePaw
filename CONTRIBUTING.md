@@ -18,15 +18,15 @@ npm run dev
 
 ## Required Checks Before Opening a PR / 提交前必跑检查
 
-1. **Sync runtime assets into `docs/`** (if you edited shared pet / audio / card files):
+1. **Sync shared assets into `docs/`** (if you edited shared pet / audio / card files, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt`):
    ```bash
    npm run demo:sync
    ```
-2. **Run syntax, SPDX license header, docs sync, and version parity checks + Rust tests**:
+2. **Run syntax, SPDX license header, docs sync, version parity checks, Node unit tests, and Rust tests**:
    ```bash
    npm test
    ```
-   This executes both `node scripts/check.mjs` and `cargo test --manifest-path src-tauri/Cargo.toml`.
+   This executes `npm run check` (`node scripts/check.mjs` plus the Node unit test suites in `tests/*.test.mjs`) and `cargo test --manifest-path src-tauri/Cargo.toml`.
 
 ## Code & Privacy Guidelines / 代码与安全规范
 
@@ -41,7 +41,7 @@ npm run dev
 
 ## Pull Request Checklist
 
-- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/vibe-card.js`, or `src/sfx.js` changed)
-- [ ] `npm test` (`npm run check` + `cargo test`) passed with zero warnings/errors
+- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt` changed)
+- [ ] `npm test` (`npm run check` [including Node unit tests] + `cargo test`) passed with zero warnings/errors
 - [ ] New UI changes visually verified on macOS/Windows WebView or headless Chromium
 - [ ] No real email addresses, tokens, or local user paths committed

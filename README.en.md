@@ -55,7 +55,7 @@
 | 🐾 **7+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, and Kuro** procedural Three.js rigs + unlimited Workshop builds—custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up without blocking work. |
 | 🎀 **4 × 17-State Animated Cursors** | Built-in **Cursor Theme Studio** featuring redesigned **Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs with live `32–112px` sizing—1-click native apply, Windows anti-reset guard & instant restore on **macOS & Windows**, plus 1-click pet sync. |
 | 🎨 **Zero-Code 3D Pet Workshop** | Sculpt blind-box figurine companions on desktop or mobile with **16 presets, 10 curated palettes & 4 finishes**, live 360° drag orbit, and 1-click desktop import via share URL or `.vibepaw-pet.json`. |
-| ✨ **Gentle Work & AI Nudges** | Pet for hearts and warm desk cheers; when coding with AI, your companion waves on pending approval, celebrates completions, and exports **6-angle daily report posters** in Light/Dark themes. |
+| ✨ **Gentle Work & AI Nudges** | Features a **3-mode encouragement switch (Gentle On / AI Finish Only / Off)** and **50m hydration break reminder**; pets for hearts, waves on AI approval, cheers on completion, and exports **multi-angle (up to 7-angle) daily report posters** in Light/Dark themes. |
 | 🛡️ **Password Shield & Anti-Ban Cards** | Entering any password field instantly halts key capture and triggers head-anchored zero-clipping eye cover; adaptive Light/Dark glass cards scan **9+ local AI tools read-only with zero proxies or remote probes**. |
 | 🔌 **Auto-Update & Dev Extensions** | macOS **APFS atomic in-place 1-click upgrade & relaunch** + native Windows NSIS updater (left-click tray direct open); includes **7 MCP tools** and zero-chroma **OBS** browser overlay. |
 
@@ -130,16 +130,16 @@ Install and open Arongjun/VibePaw for me
 
 ---
 
-## ✨ Gentle Work & AI Nudges · Today's Vibe Report & 6-Angle Payoff Converter
+## ✨ Gentle Work & AI Nudges · Today's Vibe Report & Multi-Angle Payoff Converter
 
 <div align="center">
   <img src="assets/showcase-vibe.png" width="100%" alt="Dual Light Frost (Hello Kitty) and Dark Aurora (Dimo) 960x600 Daily Companion & Vibe Report Posters" />
 </div>
 
-- **Cozy Daily Encouragement**: Click to pet for hearts and warm desk reactions; when pairing with AI coding tools, your companion waves whenever an agent awaits confirmation and cheers on task completion.
-- **6 Switchable Payoff Perspectives**: Translates real daily keystrokes and AI tokens into relatable milestones—classic novels, Early Linux Kernel, **saved workdays**, **compute/coffee payback**, and **human-AI leverage**—synced live across widget and report.
-- **Dual-Theme `960×600` HD Share Posters**: Export crisp Dark Aurora or Light Frost posters featuring any of the 7 built-in or Workshop companions with 1-click social copy and clipboard handoff.
-- **Honest Local Telemetry**: Aggregates real peak KPM, petting stats, and local session usage from Antigravity, Claude Code, Codex, and Devin—never fabricated.
+- **Cozy Daily Encouragement (3 Modes + 50m Break Reminder)**: Control Center offers a **Gentle On / AI Finish Only / Off** switch plus an independent **50-minute hydration break reminder**, with petting hearts, keystroke/speed milestone cheers (never interrupting burst typing), AI approval waves, and completion celebrations.
+- **Multi-Angle Payoff Perspectives (Up to 7 Angles)**: In AI mode, translates real daily keystrokes and AI tokens into **up to 7 switchable perspectives**—classic book scales, **hand-typed + AI output word breakdown**, Early Linux Kernel scale, **saved workdays**, **compute/coffee payback**, **human-AI leverage**, and the classic *Three-Body* benchmark—plus **up to 4 office-mode perspectives** (word count, code lines, peak speed, focus rhythm) when working without AI, synced live across widget and report.
+- **Dual-Theme `960×600` HD Share Posters**: Export crisp Dark Aurora or Light Frost posters featuring any of the 7 built-in or Workshop companions with 1-click social copy and WeChat / QQ sharing (auto-launches the app on macOS; copies directly to the clipboard to paste on Windows).
+- **Honest Local Telemetry**: Aggregates real local keystrokes, mouse clicks, focus minutes, companion streak days, peak KPM, petting stats, and daily session tokens (plus inline output `tok/s`) from Antigravity, Claude Code, and Codex—never fabricated.
 
 ---
 
@@ -149,7 +149,7 @@ Install and open Arongjun/VibePaw for me
   <img src="assets/showcase-cards.png" width="100%" alt="Sonoma Frost Light & Midnight Aurora Dark Dual Desktop Cards and Control Center v2" />
 </div>
 
-- **Non-Occluding Control Center v2 (macOS & Windows)**: Upgraded with a balanced **7-pet switcher grid** and prominent **Cursor Studio (4 packs: Capybara Lulu, Rilakkuma, Hello Kitty & Usagi)** launch row; Windows supports both pet right-click and left-click tray icon launch with crisp HiDPI positioning and zero console flashes.
+- **Non-Occluding Control Center v2 (macOS & Windows)**: Upgraded with a compact **2-row (6-slot) collapsible character switcher** (showing 5 pet avatars + an inline **`更多 +N ▾`** toggle to expand all 7 built-in pets and imported Workshop companions into an internally scrollable list with a pinned **`收起角色`** collapse bar) and prominent **Cursor Studio (4 packs: Capybara Lulu, Rilakkuma, Hello Kitty & Usagi)** launch row; Windows supports both pet right-click and left-click tray icon launch with crisp HiDPI positioning and zero console flashes.
 - **Sonoma Frost & Midnight Aurora Glass**: Both desktop cards and Control Center v2 follow system appearance or switch manually, with `65%–100%` glass opacity and top/bottom desktop layering.
 - **Pure-Local Anti-Waste Quota Planner**: Optional local scanner highlights expiring accounts and **Codex official reset-card** deadlines first, with horizontally scrollable filter tabs, compact fold mode, and manual calibration.
 
@@ -206,10 +206,10 @@ flowchart LR
 
 | Provider / Tool | Local Data Sources | Quota & Countdown Support | Safety Model |
 | :--- | :--- | :--- | :--- |
-| **Codex (OpenAI)** | `~/.codex/auth.json`, SQLite state, `sessions/` | Live `rate_limits` %, 5h/7d timers, **official reset-card count & expiry**, multi-account | 100% local read-only |
+| **Codex (OpenAI)** | `~/.codex/auth.json`, `.codex-global-state.sqlite`, `sessions/` | Live `rate_limits` %, 5h/7d timers, **official reset-card count & expiry**, multi-account | 100% local read-only |
 | **Antigravity (Google)** | `~/.gemini/antigravity`, `app_storage.json`, PB state | Active & historical accounts, **5h rolling token observation**, honest calibration | Zero cloud probing (anti-ban) |
 | **Claude Code** | `~/.claude/` config & session logs | Active instance status, real daily token stats, manual calibration | 100% local read-only |
-| **Devin** | Local state & Magpie `quotas.json` | 7-day window %, USD balance detail, reset timer | 100% local read-only |
+| **Devin** | Magpie `quotas.json` (progress monitor reads local ACP/CLI state) | 7-day window %, USD balance detail, reset timer | 100% local read-only |
 | **WorkBuddy / Trae** | `~/.wb-switch`, Trae / Trae CN local caches | Monthly & bonus credits, **expiring credit countdown** | 100% local read-only |
 | **Cursor / Copilot / Doubao** | Local caches & Magpie quota reuse | Opt-in discovery drawer without cluttering main cards | 100% local read-only |
 
@@ -232,8 +232,8 @@ flowchart LR
 ```bash
 npm install
 npm run dev        # Launch Tauri v2 dev app
-npm run demo:sync  # Sync shared src/ modules to docs/
-npm test           # Run JS syntax, SPDX, docs sync checks + cargo test
+npm run demo:sync  # Sync shared src/ modules & llms.txt to docs/
+npm test           # Run JS syntax, SPDX, docs sync checks, Node unit tests + cargo test
 ```
 
 </details>
