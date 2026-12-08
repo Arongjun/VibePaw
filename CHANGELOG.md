@@ -2,6 +2,19 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.5] - 2026-12-08
+
+### Improved
+- **Capybara Lulu (水豚噜噜) 3D Sculpt & Full-Pose Polish** (`src/pet/live3d-capybara.js`, `docs/pet/live3d-capybara.js`):
+  - Pixel-aligned full-body proportions to the studio IP reference: natural sloping shoulders, free-standing plush arms with live torso contact shadows, rounded thumb-bud mitten hands, calibrated orange snout gradient and finer smile line, tilted almond eyes with steel-blue iris and oval pupil, tilted hollow leaf ears, top tangerine proportions, seamless matte orange shorts with square flat crotch and waistband lip, flared flat feet, and diagonal head-cast chest shading.
+  - Refined full-pose articulation and shader details: native one-piece GPU cubic Bezier password-shield arms, torso shoulder skin retention when arms lift (no see-through gap) with double-sided body shading, unified mitten hands across cheer/grab/idle poses, kick-leg waist masking, flat closed-eye lids without lens-ring artifacts, and removed the mismatched sleep `Zzz` effect during the half-lidded `keyboard_knight` lounge pose.
+- **Anti-Stretch Arm Clamping & Curved Plush Elbows Across All 8 3D Pets + Workshop** (`src/pet/{live3d-capybara,live3d-cat,live3d-custom,live3d-dimo,live3d-hellokitty,live3d-rilakkuma,live3d-usagi,theme-kit}.js`, `tests/plush-arm-pose.test.mjs`):
+  - Constrained maximum reach and introduced natural bent-elbow plush arm arcs during mousing and typing across all 8 built-in pets and Workshop custom pets, eliminating rubber-arm stretching artifacts.
+
+### Fixed
+- **Deterministic Multi-Platform Release `latest.json` Merge** (`.github/workflows/release.yml`):
+  - Added a post-matrix `finalize-latest-json` job (`needs: [release]`, chained before `sync-r2`) that downloads the actual Release asset list and `.sig` signature files, deterministically merges and strictly validates all 6 required updater keys (`darwin-aarch64`, `darwin-aarch64-app`, `darwin-x86_64`, `darwin-x86_64-app`, `windows-x86_64`, `windows-x86_64-nsis`), and uploads the complete `latest.json` via `gh release upload --clobber` to eliminate parallel matrix overwrite races.
+
 ## [1.6.4] - 2026-12-07
 
 ### Added

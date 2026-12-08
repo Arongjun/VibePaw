@@ -72,20 +72,16 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 全新定位「3D 桌面陪伴搭子」、新增暖心办公 & AI 鼓励激励引擎，并启用 vibepaw.app 官网与 dl.vibepaw.app 高速更新专线（macOS & Windows 双平台同步发布）
+            VibePaw ${{ github.ref_name }} — 水豚噜噜 3D 造型与动作细节全面精修、全 8 款 3D 角色握鼠标/敲键自然弯肘防拉长升级，并加固多平台发版清单防竞态校验（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **✨ 新增「暖心鼓励激励引擎」（默认温柔开启、零打扰、一键可关）**：
-              - 支持 4 大暖心陪伴场景：AI 完工角色化成就欢呼气泡、当日敲键/手速里程碑夸夸、连续专注 50 分钟温柔喝水提醒、角色专属人设问候与摸头连击彩蛋（水豚噜噜/轻松熊/乌萨奇/Hello Kitty 独立语库）
-              - 内置零打扰静默门控：密码捂眼、隐私模式、OBS 直播、高速连击打字期间绝不弹窗打扰
-              - 控制中心新增「暖心鼓励」三档开关（温柔开启 / 仅 AI 完工 / 关闭）与「久坐喝水提醒」独立开关
-            - **📊 每日战报升级（更懂日常办公与创作）**：
-              - 新增今日鼠标点击数、累计专注分钟数、连续陪伴天数统计；无 AI 编程活动时自动切换为办公/码字友好称号
-            - **🌐 启用全新官网 `vibepaw.app` 与高速更新专线 `dl.vibepaw.app`**：
-              - 托盘入口、3D 创意工坊分享短链（`vibepaw.app/workshop`）与战报海报全面升级新域名，同时 100% 向后兼容旧版 GitHub Pages 分享短链与白名单
-              - 应用内自动更新优先直连 `dl.vibepaw.app` 边缘加速专线（3 秒无感回退现有线路），国内外更新更顺滑
-            - **🎨 官网、文档与细节打磨**：
-              - 全站文案与中英文 README / 动态 SVG 全面升级为「主桌面陪伴 × 暖心办公/AI 激励」，补齐水豚噜噜默认角色文档与首帧对齐等 5 处细节修复
+            - **🍊 水豚噜噜（Capybara Lulu）3D 造型与全动作细节精修**：
+              - 像素级校准正面梨形轮廓、自然溜肩曲线、圆润连指胖手（带内侧小拇指芽）、吻部橘色过渡与微笑线、倾斜蓝眸与椭圆瞳孔、内凹倾斜叶片耳、头顶小橘子与无缝一体橘色短裤（平底裤裆、腰边层次、微外八脚掌）
+              - 全面修复动作与着色细节：原生一体式 GPU 贝塞尔曲线密码捂眼手臂、举手保留肩部皮肤无透空、欢呼/被抓全程统一圆润连指手不穿模、踢腿短裤不露腰、闭眼平贴无镜片轮廓，并移除扶竖键盘半眯眼发呆动作（`keyboard_knight`）误触发的 `Zzz` 睡眠特效
+            - **🐾 全 8 款 3D 角色与创意工坊握鼠标 / 敲键防手臂拉长升级**：
+              - 统一优化水豚噜噜、Dimo、黑猫 Kuro、白猫、轻松熊、乌萨奇、Hello Kitty 及自定义角色的握鼠标与敲键盘臂长约束和自然弧形弯肘姿态，告别“橡皮筋拉长手臂”穿模问题
+            - **🛡️ 多平台发版清单（`latest.json`）自动汇总防竞态加固**：
+              - 发布流水线新增矩阵后确定性汇总校验任务 `finalize-latest-json`，基于实际上传的产物与 `.sig` 签名文件重新合并并强校验全部 6 个平台更新键（macOS Apple Silicon / Intel + Windows x64），确保应用内自动更新全平台稳定可用
 
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
             > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。
@@ -93,9 +89,235 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
+  finalize-latest-json:
+    name: Finalize and validate latest.json
+    needs: [release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release metadata, signatures, and existing latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/finalize-latest
+          mkdir -p /tmp/finalize-latest/assets /tmp/finalize-latest/out
+
+          gh release view "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --json tagName,body,publishedAt,createdAt,assets \
+            > /tmp/finalize-latest/release.json
+
+          gh release download "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --dir /tmp/finalize-latest/assets \
+            --clobber \
+            --pattern 'VibePaw_aarch64.app.tar.gz.sig' \
+            --pattern 'VibePaw_x64.app.tar.gz.sig' \
+            --pattern 'VibePaw_*_x64-setup.exe.sig'
+
+          gh release download "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --dir /tmp/finalize-latest/assets \
+            --clobber \
+            --pattern 'latest.json' \
+            || echo "Notice: existing latest.json not found; reconstructing from release metadata and .sig files."
+
+          ls -la /tmp/finalize-latest/assets
+
+      - name: Deterministically build, validate, and upload complete latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import fnmatch
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.parse import quote, unquote
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          repo = os.environ["RELEASE_REPO"].strip()
+          if not tag or not repo:
+              raise SystemExit("RELEASE_TAG and RELEASE_REPO must be set")
+
+          work_dir = Path("/tmp/finalize-latest")
+          asset_dir = work_dir / "assets"
+          out_path = work_dir / "out" / "latest.json"
+
+          release_meta = json.loads((work_dir / "release.json").read_text(encoding="utf-8"))
+          release_assets = {
+              a["name"]: a
+              for a in release_meta.get("assets", [])
+              if isinstance(a, dict) and isinstance(a.get("name"), str)
+          }
+          if not release_assets:
+              raise SystemExit(f"No release assets found for {repo}@{tag}")
+
+          existing_manifest = {}
+          existing_latest_path = asset_dir / "latest.json"
+          if existing_latest_path.is_file():
+              try:
+                  parsed = json.loads(existing_latest_path.read_text(encoding="utf-8"))
+                  if isinstance(parsed, dict):
+                      existing_manifest = parsed
+              except json.JSONDecodeError as exc:
+                  print(f"Warning: existing latest.json is invalid JSON ({exc}); rebuilding from scratch.")
+
+          tag_version = tag.lstrip("v")
+          raw_version = existing_manifest.get("version")
+          version = raw_version.strip() if isinstance(raw_version, str) and raw_version.strip() else tag_version
+
+          raw_notes = existing_manifest.get("notes")
+          notes = raw_notes if isinstance(raw_notes, str) and raw_notes.strip() else (release_meta.get("body") or "")
+
+          raw_pub = existing_manifest.get("pub_date")
+          pub_date = (
+              raw_pub.strip()
+              if isinstance(raw_pub, str) and raw_pub.strip()
+              else (
+                  release_meta.get("publishedAt")
+                  or release_meta.get("createdAt")
+                  or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              )
+          )
+
+          def read_valid_sig(sig_filename: str) -> str:
+              sig_path = asset_dir / sig_filename
+              if not sig_path.is_file():
+                  raise SystemExit(f"Missing required signature file: {sig_filename}")
+              sig = sig_path.read_text(encoding="utf-8").strip()
+              if not sig:
+                  raise SystemExit(f"Signature file is empty: {sig_filename}")
+              try:
+                  decoded = base64.b64decode(sig, validate=True)
+              except Exception as exc:
+                  raise SystemExit(f"Invalid base64 signature in {sig_filename}: {exc}") from exc
+              if b"untrusted comment:" not in decoded:
+                  raise SystemExit(f"Signature in {sig_filename} is not a valid Tauri minisign payload")
+              return sig
+
+          def require_exact_asset(asset_name: str) -> str:
+              if asset_name not in release_assets:
+                  raise SystemExit(
+                      f"Required release asset missing from {repo}@{tag}: {asset_name} "
+                      f"(available: {sorted(release_assets)})"
+                  )
+              return asset_name
+
+          def require_pattern_asset(pattern: str, preferred=None) -> str:
+              matches = sorted(name for name in release_assets if fnmatch.fnmatch(name, pattern))
+              if not matches:
+                  raise SystemExit(
+                      f"No release asset matches {pattern!r} in {repo}@{tag} "
+                      f"(available: {sorted(release_assets)})"
+                  )
+              if preferred and preferred in matches:
+                  return preferred
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"Ambiguous release assets matching {pattern!r} in {repo}@{tag}: {matches}"
+                  )
+              return matches[0]
+
+          def asset_download_url(asset_name: str) -> str:
+              return f"https://github.com/{repo}/releases/download/{tag}/{quote(asset_name)}"
+
+          mac_arm_asset = require_exact_asset("VibePaw_aarch64.app.tar.gz")
+          mac_arm_sig = read_valid_sig(require_exact_asset("VibePaw_aarch64.app.tar.gz.sig"))
+          mac_arm_entry = {"signature": mac_arm_sig, "url": asset_download_url(mac_arm_asset)}
+
+          mac_x64_asset = require_exact_asset("VibePaw_x64.app.tar.gz")
+          mac_x64_sig = read_valid_sig(require_exact_asset("VibePaw_x64.app.tar.gz.sig"))
+          mac_x64_entry = {"signature": mac_x64_sig, "url": asset_download_url(mac_x64_asset)}
+
+          win_asset = require_pattern_asset(
+              "VibePaw_*_x64-setup.exe",
+              preferred=f"VibePaw_{version}_x64-setup.exe",
+          )
+          win_sig_name = require_exact_asset(f"{win_asset}.sig")
+          win_sig = read_valid_sig(win_sig_name)
+          win_entry = {"signature": win_sig, "url": asset_download_url(win_asset)}
+
+          platforms = {}
+          existing_platforms = existing_manifest.get("platforms")
+          if isinstance(existing_platforms, dict):
+              for key, val in existing_platforms.items():
+                  if isinstance(key, str) and isinstance(val, dict):
+                      platforms[key] = dict(val)
+
+          platforms.update({
+              "darwin-aarch64": dict(mac_arm_entry),
+              "darwin-aarch64-app": dict(mac_arm_entry),
+              "darwin-x86_64": dict(mac_x64_entry),
+              "darwin-x86_64-app": dict(mac_x64_entry),
+              "windows-x86_64": dict(win_entry),
+              "windows-x86_64-nsis": dict(win_entry),
+          })
+
+          required_keys = [
+              "darwin-aarch64",
+              "darwin-aarch64-app",
+              "darwin-x86_64",
+              "darwin-x86_64-app",
+              "windows-x86_64",
+              "windows-x86_64-nsis",
+          ]
+          ordered_platforms = {key: platforms[key] for key in required_keys}
+          for key in sorted(platforms):
+              if key not in ordered_platforms:
+                  ordered_platforms[key] = platforms[key]
+
+          manifest = {
+              "version": version,
+              "notes": notes,
+              "pub_date": pub_date,
+              "platforms": ordered_platforms,
+          }
+
+          expected_prefix = f"https://github.com/{repo}/releases/download/{tag}/"
+          for key in required_keys:
+              entry = manifest["platforms"].get(key)
+              if not isinstance(entry, dict):
+                  raise SystemExit(f"Validation failed: missing platform entry {key}")
+              sig = entry.get("signature")
+              url = entry.get("url")
+              if not isinstance(sig, str) or not sig.strip():
+                  raise SystemExit(f"Validation failed: empty signature for {key}")
+              if not isinstance(url, str) or not url.startswith(expected_prefix):
+                  raise SystemExit(f"Validation failed: unexpected url for {key}: {url!r}")
+              asset_name = unquote(url[len(expected_prefix):])
+              if asset_name not in release_assets:
+                  raise SystemExit(f"Validation failed: asset {asset_name!r} for {key} not in release")
+
+          out_path.parent.mkdir(parents=True, exist_ok=True)
+          out_path.write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          print(
+              f"Validated complete latest.json for {repo}@{tag} "
+              f"(version={version}, platforms={list(ordered_platforms.keys())})"
+          )
+          PY
+
+          cd /tmp/finalize-latest/out
+          gh release upload "$RELEASE_TAG" latest.json \
+            --repo "$RELEASE_REPO" \
+            --clobber
+          echo "Uploaded finalized latest.json to ${RELEASE_REPO}@${RELEASE_TAG}."
+
   sync-r2:
     name: Sync release assets to Cloudflare R2
-    needs: [release]
+    needs: [finalize-latest-json]
     runs-on: ubuntu-latest
     permissions:
       contents: read

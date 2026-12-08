@@ -17,7 +17,7 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 Online Playground**](https://vibepaw.app) · [**🎨 3D Pet Workshop**](https://vibepaw.app/workshop) · [**⬇️ Download v1.6.4**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://vibepaw.app) · [**🎨 3D Pet Workshop**](https://vibepaw.app/workshop) · [**⬇️ Download v1.6.5**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
@@ -50,7 +50,7 @@
   </tr>
 </table>
 
-| Pillar | What's New in v1.6.4 (macOS & Windows in Full Parity) |
+| Pillar | What's New in v1.6.5 (macOS & Windows in Full Parity) |
 | :--- | :--- |
 | 🐾 **7+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, and Kuro** procedural Three.js rigs + unlimited Workshop builds—custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up without blocking work. |
 | 🎀 **4 × 17-State Animated Cursors** | Built-in **Cursor Theme Studio** featuring redesigned **Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs with live `32–112px` sizing—1-click native apply, Windows anti-reset guard & instant restore on **macOS & Windows**, plus 1-click pet sync. |
@@ -219,11 +219,11 @@ flowchart LR
 
 ## 📦 Download & Development
 
-| Platform | Latest Release (`v1.6.4`) | Notes |
+| Platform | Latest Release (`v1.6.5`) | Notes |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.4_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.4/VibePaw_1.6.4_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
-| **macOS Intel (x64)** | [VibePaw_1.6.4_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.4/VibePaw_1.6.4_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.4_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.4/VibePaw_1.6.4_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.5_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
+| **macOS Intel (x64)** | [VibePaw_1.6.5_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.5_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
 | **Website & Live Playground** | [vibepaw.app](https://vibepaw.app) | Auto-detected 1-click download, zero-install 3D pets (all 7 rigs), and Workshop |
 
 <details>
