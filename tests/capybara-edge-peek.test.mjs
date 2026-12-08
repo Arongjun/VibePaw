@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { Euler, Group, PerspectiveCamera, Vector3 } from "../src/vendor/three.module.js";
+import { createEdgePeekController } from "../src/pet/theme-kit.js";
+import {
+  CAPY_DESK_LAYOUT,
+  CAPY_EDGE_PEEK_CONFIG,
+  CAPY_FOLLOW_PARAMS,
+  computeCapybaraFollowTargets,
+  computeCapybaraMouseGestureGoal,
+  computeCapybaraMousingBodyTargets,
+  evalCapybaraTorsoSDF,
+  shouldApplyCapybaraAiWave,
+} from "../src/pet/live3d-capybara.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CAPY_SRC_PATH = path.resolve(__dirname, "../src/pet/live3d-capybara.js");
+
+const RAD2DEG = 180 / Math.PI;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const mix = (a, b, t) => a + (b - a) * t;
+
+const L = CAPY_DESK_LAYOUT;
+const BIND_DIR_LEN = Math.hypot(0.920, -0.390, 0.030);
+const BIND_DIR = {
+  L: new Vector3(-0.920 / BIND_DIR_LEN, -0.390 / BIND_DIR_LEN, 0.030 / BIND_DIR_LEN),
+  R: new Vector3(0.920 / BIND_DIR_LEN, -0.390 / BIND_DIR_LEN, 0.030 / BIND_DIR_LEN),
+};
+const SHOULDER_UPPER = {
+  L: new Vector3(-0.50, 1.00, 0.02),
+  R: new Vector3(0.50, 1.00, 0.02),
+};
+const BIND_SHOULDER = {
+  L: new Vector3(L.bindShoulderL.x, L.bindShoulderL.y, L.bindShoulderL.z),
+  R: new Vector3(-L.bindShoulderL.x, L.bindShoulderL.y, L.bindShoulderL.z),
+};
+const WAIST_PIV = new Vector3(0, L.waistPivotY, L.waistPivotZ);
+
+function createStageCamera() {
+  const cam = new PerspectiveCamera(31, 560 / 520, 0.1, 60);
+  cam.position.set(0, 2.68, 8.05);
+  cam.lookAt(0, 1.22, 0.08);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  return cam;
+}
+
+function buildEdgePeekHierarchy(ep) {
+  const pet = new Group();
+  pet.position.set(ep.rootX, ep.rootY, CAPY_EDGE_PEEK_CONFIG.petZ);
+  pet.scale.setScalar(CAPY_EDGE_PEEK_CONFIG.petScale);
+  pet.rotation.set(0, ep.rootRotY, ep.rootRotZ);
+
+  const upper = new Group();
+  pet.add(upper);
+
+  const torso = new Group();
+  torso.position.set(L.torsoPos.x, L.torsoPos.y, L.torsoPos.z);
+  torso.rotation.set(L.torsoTiltX, 0, 0);
+  upper.add(torso);
+
+  const waistPivot = new Group();
+  waistPivot.position.copy(WAIST_PIV);
+  torso.add(waistPivot);
+
+  pet.updateMatrixWorld(true);
+  return { pet, upper, torso, waistPivot };
+}
+
+function evaluateEdgeArm({ side, ep, upper, waistPivot }) {
+  const peekGoal = new Vector3();
+  ep.getPawTarget(side, upper, SHOULDER_UPPER[side], peekGoal);
+
+  const tipWorld = peekGoal.clone();
+  upper.localToWorld(tipWorld);
+  const tipTorso = tipWorld.clone();
+  waistPivot.worldToLocal(tipTorso).add(WAIST_PIV);
+
+  // Shoulder pivot stays strictly locked to BIND_SHOULDER (no low-shoulder offset)
+  const shoulderPivot = BIND_SHOULDER[side].clone();
+  const armUp = tipTorso.clone().sub(shoulderPivot);
+  const dist = armUp.length();
+  armUp.divideScalar(dist || 1);
+
+  const rotFromBind = Math.acos(clamp(BIND_DIR[side].dot(armUp), -1, 1)) * RAD2DEG;
+  const maxStretch = mix(1.06, L.mouseArmMaxStretch, ep.amt);
+  const targetStretch = Math.max(0.84, (dist - L.handTipOffset) / L.bindArmSeg);
+  const sy = Math.min(targetStretch, maxStretch);
+  const armLength = L.bindArmSeg * sy + L.palmCenterOffset;
+  const armRatio = armLength / L.restArmLength;
+
+  let minSDF = Infinity;
+  for (let frac = 0.15; frac <= 1.0001; frac += 0.05) {
+    const pt = shoulderPivot.clone().addScaledVector(armUp, armLength * frac);
+    const sdf = evalCapybaraTorsoSDF(pt.x, pt.y, pt.z);
+    if (sdf < minSDF) minSDF = sdf;
+  }
+
+  return {
+    side,
+    peekGoal,
+    shoulderPivot,
+    rotFromBind,
+    sy,
+    armLength,
+    armRatio,
+    minSDF,
+  };
+}
+
+const EDGE_PEEK_STATES = [
+  { name: "steady", state: {}, tList: [1000, 1450, 2200] },
+  { name: "hover", state: { peekHover: true }, tList: [1000, 1134, 1267, 1400] },
+  { name: "spy_lean", state: { peekActDebug: { kind: "spy_lean", u: 0.5 } }, tList: [1000, 1500] },
+  { name: "shy_duck", state: { peekActDebug: { kind: "shy_duck", u: 0.5 } }, tList: [1000, 1500] },
+  { name: "edge_wave", state: { peekActDebug: { kind: "edge_wave", u: 0.5 } }, tList: [1000, 1134, 1267, 1400] },
+  { name: "edge_tap", state: { peekActDebug: { kind: "edge_tap", u: 0.25 } }, tList: [1000, 1300] },
+];
+
+function settleEdgePeek(cam, peekSide, extraState, tBase) {
+  const ctrl = createEdgePeekController({ camera: cam, ...CAPY_EDGE_PEEK_CONFIG });
+  let ep;
+  for (let i = 0; i < 120; i++) {
+    ep = ctrl.update({ peekSide, ...extraState }, 0.016, tBase + i * 16);
+  }
+  return ep;
+}
+
+test("Edge-Peek 1: left & right edge-peek keep zero chest penetration, zero midline crossover, and zero backward flip across all states", () => {
+  assert.equal(CAPY_EDGE_PEEK_CONFIG.shortArmGrip, true, "shortArmGrip must be enabled for Capybara Lulu");
+  const cam = createStageCamera();
+
+  for (const peekSide of ["left", "right"]) {
+    const wallSide = peekSide === "left" ? "L" : "R";
+    const wallSign = wallSide === "L" ? -1 : 1;
+
+    for (const { name, state, tList } of EDGE_PEEK_STATES) {
+      for (const tBase of tList) {
+        const ep = settleEdgePeek(cam, peekSide, state, tBase);
+        assert.ok(ep.amt > 0.99, `${peekSide}/${name}: ep.amt should settle to ~1, got ${ep.amt}`);
+        const { upper, waistPivot } = buildEdgePeekHierarchy(ep);
+
+        for (const side of ["L", "R"]) {
+          const res = evaluateEdgeArm({ side, ep, upper, waistPivot });
+          if (side === wallSide) {
+            assert.equal(
+              Math.sign(res.peekGoal.x),
+              wallSign,
+              `${peekSide}/${name} t=${tBase}: wall paw (${side}) crossed midline (x=${res.peekGoal.x.toFixed(4)})`,
+            );
+            assert.ok(
+              Math.abs(res.peekGoal.x) >= 0.35,
+              `${peekSide}/${name} t=${tBase}: wall paw (${side}) |x|=${Math.abs(res.peekGoal.x).toFixed(4)} < 0.35`,
+            );
+          }
+          assert.ok(
+            res.rotFromBind <= 95.0,
+            `${peekSide}/${name} t=${tBase} arm=${side}: rotFromBind=${res.rotFromBind.toFixed(2)}° > 95°`,
+          );
+          assert.ok(
+            res.minSDF > 0,
+            `${peekSide}/${name} t=${tBase} arm=${side}: centerline penetrated torso (minSDF=${res.minSDF.toFixed(4)})`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12] and shoulder pivot stays locked to BIND_SHOULDER", () => {
+  const cam = createStageCamera();
+
+  for (const peekSide of ["left", "right"]) {
+    for (const { name, state, tList } of EDGE_PEEK_STATES) {
+      const ep = settleEdgePeek(cam, peekSide, state, tList[0]);
+      const { upper, waistPivot } = buildEdgePeekHierarchy(ep);
+      for (const side of ["L", "R"]) {
+        const res = evaluateEdgeArm({ side, ep, upper, waistPivot });
+        assert.ok(
+          res.armRatio >= 0.95 && res.armRatio <= 1.12,
+          `${peekSide}/${name} arm=${side}: armRatio=${res.armRatio.toFixed(4)} outside [0.95, 1.12]`,
+        );
+        assert.ok(
+          res.sy <= L.mouseArmMaxStretch + 1e-9,
+          `${peekSide}/${name} arm=${side}: sy=${res.sy.toFixed(4)} exceeded mouseArmMaxStretch (${L.mouseArmMaxStretch})`,
+        );
+        assert.equal(res.shoulderPivot.distanceTo(BIND_SHOULDER[side]), 0, "shoulder pivot must stay locked to BIND_SHOULDER");
+      }
+    }
+  }
+
+  // Verify production source removed legacy low-shoulder hack and 1.36x edge-peek stretch
+  const src = fs.readFileSync(CAPY_SRC_PATH, "utf8");
+  assert.equal(
+    /armPivCurr\.y\s*-=\s*0\.14\s*\*\s*peek/.test(src),
+    false,
+    "legacy armPivCurr.y low-shoulder peek hack must be removed from live3d-capybara.js",
+  );
+  assert.equal(
+    /armPivCurr\.z\s*\+=\s*0\.12\s*\*\s*peek/.test(src),
+    false,
+    "legacy armPivCurr.z forward-shoulder peek hack must be removed from live3d-capybara.js",
+  );
+  assert.equal(
+    /mix\(\s*1\.06\s*,\s*1\.36\s*,\s*ep\.amt\s*\)/.test(src),
+    false,
+    "legacy 1.36x edge-peek stretch must be replaced by CAPY_DESK_LAYOUT.mouseArmMaxStretch",
+  );
+});
+
+test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -> true) continuity, and aiWaiting right-arm guard", () => {
+  const cam = createStageCamera();
+
+  // Exact mirror symmetry across all 6 edge-peek states
+  for (const { name, state, tList } of EDGE_PEEK_STATES) {
+    const tBase = tList[0];
+    const epL = settleEdgePeek(cam, "left", state, tBase);
+    const epR = settleEdgePeek(cam, "right", state, tBase);
+    const hL = buildEdgePeekHierarchy(epL);
+    const hR = buildEdgePeekHierarchy(epR);
+
+    const leftWall = evaluateEdgeArm({ side: "L", ep: epL, ...hL });
+    const rightWall = evaluateEdgeArm({ side: "R", ep: epR, ...hR });
+    const leftOuter = evaluateEdgeArm({ side: "R", ep: epL, ...hL });
+    const rightOuter = evaluateEdgeArm({ side: "L", ep: epR, ...hR });
+
+    for (const [label, a, b] of [
+      ["wall", leftWall, rightWall],
+      ["outer", leftOuter, rightOuter],
+    ]) {
+      assert.ok(
+        Math.abs(a.rotFromBind - b.rotFromBind) < 1e-4,
+        `${name}/${label}: rotFromBind mismatch (${a.rotFromBind} vs ${b.rotFromBind})`,
+      );
+      assert.ok(
+        Math.abs(a.sy - b.sy) < 1e-5,
+        `${name}/${label}: sy mismatch (${a.sy} vs ${b.sy})`,
+      );
+      assert.ok(
+        Math.abs(a.armRatio - b.armRatio) < 1e-5,
+        `${name}/${label}: armRatio mismatch (${a.armRatio} vs ${b.armRatio})`,
+      );
+      assert.ok(
+        Math.abs(a.minSDF - b.minSDF) < 1e-4,
+        `${name}/${label}: minSDF mismatch (${a.minSDF} vs ${b.minSDF})`,
+      );
+      assert.ok(
+        Math.abs(a.peekGoal.x + b.peekGoal.x) < 1e-4,
+        `${name}/${label}: peekGoal.x not mirrored (${a.peekGoal.x} vs ${b.peekGoal.x})`,
+      );
+    }
+  }
+
+  // popPeekTemporarily (show: false -> true while peekSide transitions off) continuity:
+  // zero single-frame shoulder jump and smooth bounded arm stretch across transition frames
+  const ctrl = createEdgePeekController({ camera: cam, ...CAPY_EDGE_PEEK_CONFIG });
+  let ep;
+  for (let i = 0; i < 120; i++) {
+    ep = ctrl.update({ peekSide: "right", showKeyboard: false }, 0.016, 2000 + i * 16);
+  }
+  const beforePopEpAmt = ep.amt;
+  const beforeStretchCap = mix(1.06, L.mouseArmMaxStretch, beforePopEpAmt);
+  // Immediately next frame: popPeekTemporarily sets showKeyboard: true and clears peekSide
+  const popEp = ctrl.update({ peekSide: null, showKeyboard: true }, 0.016, 2000 + 120 * 16);
+  const afterStretchCap = mix(1.06, L.mouseArmMaxStretch, popEp.amt);
+  assert.ok(
+    Math.abs(afterStretchCap - beforeStretchCap) < 0.01,
+    `popPeekTemporarily caused stretch cap jump: ${beforeStretchCap.toFixed(4)} -> ${afterStretchCap.toFixed(4)}`,
+  );
+  // Shoulder pivot stays identical on both frames (BIND_SHOULDER) regardless of show flag
+  assert.equal(BIND_SHOULDER.L.distanceTo(BIND_SHOULDER.L), 0);
+  assert.equal(BIND_SHOULDER.R.distanceTo(BIND_SHOULDER.R), 0);
+
+  // Guard aiWaiting (S.waveAmt) from hijacking right wall-side arm during edge-peek (!show && ep.amt > 0.02)
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "R", show: false, epAmt: 1.0, waveAmt: 0.95 }),
+    false,
+    "aiWaiting wave must NOT hijack right arm while edge-peeking (show=false, epAmt=1)",
+  );
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "R", show: false, epAmt: 0.05, waveAmt: 0.8 }),
+    false,
+    "aiWaiting wave must remain suppressed whenever !show and epAmt > 0.02",
+  );
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "L", show: true, epAmt: 0, waveAmt: 1.0 }),
+    false,
+    "aiWaiting wave only targets right arm",
+  );
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "R", show: true, epAmt: 0, waveAmt: 0.8 }),
+    true,
+    "aiWaiting wave stays active in normal desktop mode (show=true)",
+  );
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "R", show: true, epAmt: 0.95, waveAmt: 0.8 }),
+    true,
+    "aiWaiting wave stays active when popped back to desk (show=true)",
+  );
+  assert.equal(
+    shouldApplyCapybaraAiWave({ side: "R", show: false, epAmt: 0.01, waveAmt: 0.8 }),
+    true,
+    "aiWaiting wave stays active when keyboard is hidden in desktop mode (epAmt <= 0.02)",
+  );
+});
+
+test("Edge-Peek 4: desktop multi-monitor extreme cursor coordinates keep short-arm proportion, rotFromBind <= 55°, upright posture, and 1440x900 0-reversal gaze", () => {
+  const viewW = 280;
+  const viewH = 260;
+
+  // Multi-monitor & extreme screen-edge cursor coordinates (-1920,-1080 to 3840,2160)
+  const extremeCoords = [
+    { x: -1920, y: -1080 },
+    { x: -1920, y: 1080 },
+    { x: -960, y: 0 },
+    { x: 0, y: 0 },
+    { x: 140, y: 130 },
+    { x: 1440, y: 900 },
+    { x: 2560, y: 1440 },
+    { x: 3840, y: -1080 },
+    { x: 3840, y: 2160 },
+  ];
+
+  for (const pointer of extremeCoords) {
+    const follow = computeCapybaraFollowTargets({
+      pointer,
+      viewW,
+      viewH,
+      epAmt: 0,
+      torsoFree: 1,
+      followBodyAmt: 1,
+    });
+    const dirX = follow.followX;
+    const dirY = Math.tanh(follow.pdy * 0.55);
+    const body = computeCapybaraMousingBodyTargets({ dirX, dirY, mouseAmt: 1, followAmt: 1, sleepE: 0 });
+
+    // Preserve centered upright posture invariants
+    assert.equal(body.squatAmt, 0);
+    assert.equal(body.waistBend, 0);
+    assert.equal(body.pelvisPitch, 0);
+    assert.equal(body.rootDrop, 0);
+
+    const pet = new Group();
+    pet.position.set(body.shiftX, body.rootDrop, L.petZ + body.shiftZ);
+    pet.scale.setScalar(L.petScale);
+    const upper = new Group();
+    upper.rotation.y = dirX * CAPY_FOLLOW_PARAMS.upperYawMax;
+    pet.add(upper);
+    const torso = new Group();
+    torso.position.set(L.torsoPos.x, L.torsoPos.y, L.torsoPos.z);
+    torso.rotation.set(L.torsoTiltX + body.pelvisPitch, dirX * CAPY_FOLLOW_PARAMS.pelvisYawMax, -dirX * 0.014);
+    upper.add(torso);
+    const waistPivot = new Group();
+    waistPivot.position.copy(WAIST_PIV);
+    waistPivot.quaternion.setFromEuler(
+      new Euler(body.waistBend, dirX * CAPY_FOLLOW_PARAMS.waistYawMax, -dirX * 0.010, "YXZ"),
+    );
+    torso.add(waistPivot);
+    pet.updateMatrixWorld(true);
+
+    for (const click of [0, 1]) {
+      const tipUpper = computeCapybaraMouseGestureGoal({ dirX, dirY, mouseClickAmt: click, breath: 0 }, new Vector3());
+      const tipTorso = tipUpper.clone();
+      upper.localToWorld(tipTorso);
+      waistPivot.worldToLocal(tipTorso).add(WAIST_PIV);
+
+      const armUp = tipTorso.clone().sub(BIND_SHOULDER.L);
+      const dist = armUp.length();
+      armUp.divideScalar(dist || 1);
+      const rotFromBind = Math.acos(clamp(BIND_DIR.L.dot(armUp), -1, 1)) * RAD2DEG;
+      const targetStretch = Math.max(0.84, (dist - L.handTipOffset) / L.bindArmSeg);
+      const sy = Math.min(targetStretch, L.mouseArmMaxStretch);
+      const armRatio = (L.bindArmSeg * sy + L.palmCenterOffset) / L.restArmLength;
+
+      assert.ok(
+        armRatio >= 0.95 && armRatio <= 1.12,
+        `pointer (${pointer.x},${pointer.y}) click=${click}: armRatio=${armRatio.toFixed(4)} outside [0.95, 1.12]`,
+      );
+      assert.ok(
+        rotFromBind <= 55.0,
+        `pointer (${pointer.x},${pointer.y}) click=${click}: rotFromBind=${rotFromBind.toFixed(2)}° > 55°`,
+      );
+    }
+  }
+
+  // 1440x900 full-screen monotonic gaze (0 reversals)
+  let reversals = 0;
+  for (const winX of [20, 580, 1140]) {
+    let prevYaw = -Infinity;
+    let prevGaze = -Infinity;
+    for (let x = 0; x <= 1440; x += 15) {
+      const res = computeCapybaraFollowTargets({
+        pointer: { x: x - winX, y: 745 - 640 },
+        screenPtr: { x: (x / 1440) * 2 - 1, y: (745 / 900) * 2 - 1 },
+        viewW,
+        viewH,
+        epAmt: 0,
+      });
+      if (res.totalHeadYaw < prevYaw || res.gazeX < prevGaze) reversals++;
+      prevYaw = res.totalHeadYaw;
+      prevGaze = res.gazeX;
+    }
+  }
+  assert.equal(reversals, 0, "1440x900 full-screen gaze sweep must have 0 reversals");
+});

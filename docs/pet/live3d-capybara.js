@@ -1339,6 +1339,10 @@ function evalTorsoSDF(x, y, z) {
   return (f - 1.0) * refScale;
 }
 
+export function evalCapybaraTorsoSDF(x, y, z) {
+  return evalTorsoSDF(x, y, z);
+}
+
 function evalArmSDF(x, y, z, side) {
   const sx = side * BIND_SHOULDER_X;
   const sy = BIND_SHOULDER_Y;
@@ -2044,6 +2048,36 @@ export const CAPY_DESK_LAYOUT = Object.freeze({
   mouseWaistBend: 0,
   mouseRootDrop: 0,
 });
+
+/**
+ * 贴边探头（edge-peek）手臂与姿态配置：
+ * - 启用 shortArmGrip 使短胖水豚的贴墙爪稳稳留在同侧肩下，避免跨越中线或穿透胸腔；
+ * - 配合 BIND_SHOULDER 零低肩偏置与 mouseArmMaxStretch (1.12) 上限，确保左右贴边完全镜像且保持短臂原比例。
+ */
+export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
+  petZ: PET_Z,
+  petScale: PET_SCALE,
+  basePoke: 0.18,
+  liftY: 0.16,
+  leanZ: 0.28,
+  turnY: 0.26,
+  headTurn: 0.30,
+  upperGripY: 0.92,
+  lowerGripY: 0.62,
+  shortArmGrip: true,
+  gripInsetUpper: 0.14,
+  gripInsetLower: 0.66,
+  gripFwdZ: 0.70,
+  lowerFwdZ: 0.74,
+  waveOutX: 1.24,
+  waveY: 1.36,
+  waveZ: 0.66,
+  maxReach: 0.56,
+});
+
+export function shouldApplyCapybaraAiWave({ side, show = true, epAmt = 0, waveAmt = 0 } = {}) {
+  return side === "R" && waveAmt > 0.002 && (show || epAmt <= 0.02);
+}
 
 export function computeCapybaraMousePadTargets({ mousing = false, dirX = 0, dirY = 0, mouseClickAmt = 0 } = {}) {
   return {
@@ -3522,7 +3556,6 @@ export function createCapybaraLive(canvas) {
     cheerAmt = 0,
     typeAmt = 0,
     cover = 0,
-    peek = 0,
     mouseAmt = 0,
     bendVec = armBendZero,
   ) {
@@ -3535,9 +3568,6 @@ export function createCapybaraLive(canvas) {
       armPivCurr.lerp(MOUSE_SHOULDER[arm.side], mouseAmt * (1 - typeAmt) * (1 - cheerAmt));
     }
     armPivCurr.lerp(CHEER_SHOULDER[arm.side], cheerAmt);
-    // 贴边握墙时低肩前伸，让上臂从下颊下方进出。
-    armPivCurr.y -= 0.14 * peek;
-    armPivCurr.z += 0.12 * peek;
     armPivCurr.lerp(COVER_PIVOT[arm.side], cover);
     armUp.subVectors(armTipLocal, armPivCurr);
     const dist = armUp.length();
@@ -3595,23 +3625,7 @@ export function createCapybaraLive(canvas) {
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
     camera,
-    petZ: PET_Z,
-    petScale: PET_SCALE,
-    basePoke: 0.06,
-    liftY: 0.16,
-    leanZ: 0.28,
-    turnY: 0.28,
-    headTurn: 0.32,
-    upperGripY: 1.02,
-    lowerGripY: 0.66,
-    gripInsetUpper: 0.14,
-    gripInsetLower: 0.62,
-    gripFwdZ: 0.72,
-    lowerFwdZ: 0.76,
-    waveOutX: 1.32,
-    waveY: 1.56,
-    waveZ: 0.72,
-    maxReach: 0.78,
+    ...CAPY_EDGE_PEEK_CONFIG,
   });
   const restGoal = V(0, 0, 0);
   const themeCtrl = createThemeController({
@@ -4916,7 +4930,7 @@ export function createCapybaraLive(canvas) {
             }
           }
 
-          if (side === "R" && S.waveAmt > 0.002) {
+          if (shouldApplyCapybaraAiWave({ side, show, epAmt: ep.amt, waveAmt: S.waveAmt })) {
             wavePawGoal.set(0.86 + Math.sin(t / 72) * 0.12, 1.56 + Math.cos(t / 72) * 0.06, 0.16);
             goal.lerp(wavePawGoal, S.waveAmt);
           }
@@ -4945,7 +4959,7 @@ export function createCapybaraLive(canvas) {
         mix(1.06, Math.max(1.48, mix(1.06, 1.62, pillowW)), loungeTotal),
         mix(1.06, 1.38, S.cheer),
         mix(1.06, 1.22, stretchEnv),
-        mix(1.06, 1.36, ep.amt),
+        mix(1.06, CAPY_DESK_LAYOUT.mouseArmMaxStretch, ep.amt),
       );
       let tip = p.pos;
       let cubicActive = false;
@@ -4993,7 +5007,6 @@ export function createCapybaraLive(canvas) {
         S.cheer,
         S.typeAmt,
         cover,
-        show ? 0 : ep.amt,
         S.mouseAmt * (1 - S.typeAmt),
         p.bend,
       );
