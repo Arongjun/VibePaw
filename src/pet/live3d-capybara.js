@@ -1251,6 +1251,10 @@ function evalCapyHeadPoint(ux, uy, uz) {
   return [x, y, z];
 }
 
+export function evalCapybaraHeadPoint(ux, uy, uz) {
+  return evalCapyHeadPoint(ux, uy, uz);
+}
+
 function createCapyHeadGeometry(wSeg = 72, hSeg = 56) {
   const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
   const pos = geo.attributes.position;
@@ -2065,7 +2069,7 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   petScale: PET_SCALE,
   basePoke: 0.18,
   liftY: 0.16,
-  leanZ: 0.28,
+  leanZ: 0.22,
   turnY: 0.26,
   headTurn: 0.30,
   upperGripY: 1.06,
@@ -2073,12 +2077,12 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   shortArmGrip: true,
   followLean: true,
   gripInsetUpper: -0.86,
-  gripInsetLower: 0.92,
+  gripInsetLower: 1.22,
   gripFwdZ: 0.04,
   lowerFwdZ: 0.44,
-  waveOutX: 1.26,
-  waveY: 1.42,
-  waveZ: 0.42,
+  waveOutX: 1.66,
+  waveY: 1.26,
+  waveZ: 0.44,
   waveAmpX: 0.05,
   waveAmpY: 0.04,
   waveWristRollRad: 2.18,
