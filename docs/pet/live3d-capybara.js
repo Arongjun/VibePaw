@@ -165,9 +165,9 @@ export function computeCapybaraFollowTargets({
   };
 }
 
-const UNIT = 0.160;
+const UNIT = 0.172;
 const Z0 = 0.28;
-const DESK_DX = 0.48;
+const DESK_DX = 0.26;
 const KEY_TOP = 0.11;
 
 const PET_SCALE = 0.96;
@@ -1991,22 +1991,21 @@ export function evalMouseShellUpperY(x, z) {
 }
 
 const CAPY_BOARD_W = 15.2 * UNIT + 0.24;
-const CAPY_MOUSE_GAP_WORLD = 0.385;
-const CAPY_MOUSE_Z = Z0 + 0.24 * UNIT;
-const CAPY_MOUSE_SCALE_Y = 1.15;
+const CAPY_MOUSE_GAP_WORLD = 0.38;
+const CAPY_MOUSE_Z = Z0 + 1.60 * UNIT;
+const CAPY_MOUSE_SCALE_Y = 1.0;
 const CAPY_MOUSE_PAW_LOCAL_X = 0.012;
 const CAPY_MOUSE_PAW_LOCAL_Z = 0.015;
 const CAPY_MOUSE_PAW_SURF_Y = evalMouseShellUpperY(CAPY_MOUSE_PAW_LOCAL_X, CAPY_MOUSE_PAW_LOCAL_Z);
-const CAPY_MOUSE_PALM_LIFT = 0.038;
-const CAPY_MOUSE_PALM_CLICK_DIP = 0.022;
 const CAPY_PALM_CENTER_OFFSET = 0.082;
 const CAPY_REST_ARM_LENGTH = BIND_ARM_SEG * 1.06 + CAPY_PALM_CENTER_OFFSET;
 const CAPY_MOUSE_HOLD_MS = 820;
 const CAPY_MOUSE_SHOULDER_L = Object.freeze({
   x: -BIND_SHOULDER_X,
-  y: BIND_SHOULDER_Y - 0.050,
-  z: BIND_SHOULDER_Z + 0.060,
+  y: BIND_SHOULDER_Y,
+  z: BIND_SHOULDER_Z,
 });
+const CAPY_DESK_IDLE_L = Object.freeze({ x: -0.684, y: 0.470, z: 0.170 });
 
 export const CAPY_DESK_LAYOUT = Object.freeze({
   unit: UNIT,
@@ -2020,54 +2019,69 @@ export const CAPY_DESK_LAYOUT = Object.freeze({
   mouseRxBase: MOUSE_RX_BASE,
   mouseRz: MOUSE_RZ,
   mouseRim: 0.016,
-  mousePadMinX: -0.064,
-  mousePadMaxX: 0.024,
-  mousePadMaxZ: 0.064,
+  mousePadMinX: -0.072,
+  mousePadMaxX: 0.028,
+  mousePadMaxZ: 0.085,
   mousePawLocalX: CAPY_MOUSE_PAW_LOCAL_X,
   mousePawLocalZ: CAPY_MOUSE_PAW_LOCAL_Z,
   mousePawSurfY: CAPY_MOUSE_PAW_SURF_Y,
-  mousePalmLift: CAPY_MOUSE_PALM_LIFT,
-  mousePalmClickDip: CAPY_MOUSE_PALM_CLICK_DIP,
   palmCenterOffset: CAPY_PALM_CENTER_OFFSET,
   restArmLength: CAPY_REST_ARM_LENGTH,
+  mouseArmMaxStretch: 1.12,
   mouseHoldMs: CAPY_MOUSE_HOLD_MS,
   petScale: PET_SCALE,
   petZ: PET_Z,
+  deskIdleL: CAPY_DESK_IDLE_L,
   bindShoulderL: Object.freeze({ x: -BIND_SHOULDER_X, y: BIND_SHOULDER_Y, z: BIND_SHOULDER_Z }),
   mouseShoulderL: CAPY_MOUSE_SHOULDER_L,
+  bindArmSeg: BIND_ARM_SEG,
+  handTipOffset: 0.132,
   torsoPos: Object.freeze({ x: 0, y: 0.76, z: 0.01 }),
   torsoTiltX: TORSO_TILT_X,
   waistPivotY: WAIST_PIVOT_Y,
   waistPivotZ: WAIST_PIVOT_Z,
-  mousePelvisPitch: 0.08,
-  mouseWaistBend: 0.28,
-  mouseRootDrop: -0.185,
+  mousePelvisPitch: 0,
+  mouseWaistBend: 0,
+  mouseRootDrop: 0,
 });
 
 export function computeCapybaraMousePadTargets({ mousing = false, dirX = 0, dirY = 0, mouseClickAmt = 0 } = {}) {
   return {
-    x: mousing ? clamp(dirX * 0.056, CAPY_DESK_LAYOUT.mousePadMinX, CAPY_DESK_LAYOUT.mousePadMaxX) : 0,
+    x: mousing ? clamp(dirX * 0.068, CAPY_DESK_LAYOUT.mousePadMinX, CAPY_DESK_LAYOUT.mousePadMaxX) : 0,
     y: -0.016 * clamp(mouseClickAmt, 0, 1),
-    z: mousing ? clamp(dirY * 0.064, -CAPY_DESK_LAYOUT.mousePadMaxZ, CAPY_DESK_LAYOUT.mousePadMaxZ) : 0,
-    yaw: mousing ? -dirX * 0.10 : 0,
+    z: mousing ? clamp(dirY * 0.085, -CAPY_DESK_LAYOUT.mousePadMaxZ, CAPY_DESK_LAYOUT.mousePadMaxZ) : 0,
+    yaw: mousing ? -dirX * 0.12 : 0,
   };
 }
 
 export function computeCapybaraMousingBodyTargets({ dirX = 0, dirY = 0, mouseAmt = 1, followAmt = 1, sleepE = 0 } = {}) {
-  // 直立小碎步轻移靠近鼠标（绝不 82% 青蛙蹲、绝不固定左拧左歪脊柱）：
-  // 保持正面端正短胖轮廓，让左肩自然靠近小鼠标，左手臂长严格控制在原臂长 <= 1.35x 以内
+  // 居中端正直立站姿（零下蹲、零弯腰、零左移偏置）：仅随光标方向轻柔对称微摆，保持潮玩水豚圆润正面轮廓
   const m = clamp(mouseAmt, 0, 1);
   const f = clamp(followAmt, 0, 1);
   const awake = 1 - clamp(sleepE, 0, 1);
-  const padX = clamp(dirX * 0.056, CAPY_DESK_LAYOUT.mousePadMinX, CAPY_DESK_LAYOUT.mousePadMaxX);
-  const padZ = clamp(dirY * 0.064, -CAPY_DESK_LAYOUT.mousePadMaxZ, CAPY_DESK_LAYOUT.mousePadMaxZ);
-  const mouseShiftX = -0.62 + padX * 0.85;
-  const mouseShiftZ = 0.12 + padZ * 0.45 - dirX * 0.024;
-  const shiftX = mix(dirX * 0.09, mouseShiftX, m) * awake;
-  const shiftZ = mix(clamp(dirY * 0.020, -0.020, 0.025) * f * 0.72, mouseShiftZ, m) * awake;
-  const squatAmt = 0.08 * m;
-  const rootDrop = CAPY_DESK_LAYOUT.mouseRootDrop * m * awake;
-  return { shiftX, shiftZ, squatAmt, rootDrop };
+  const swayW = Math.max(m, f * 0.72);
+  const shiftX = clamp(dirX * 0.09, -0.10, 0.10) * swayW * awake;
+  const shiftZ = clamp(dirY * 0.020, -0.020, 0.025) * swayW * awake;
+  return {
+    shiftX,
+    shiftZ,
+    squatAmt: 0,
+    pelvisPitch: 0,
+    waistBend: 0,
+    rootDrop: 0,
+  };
+}
+
+export function computeCapybaraMouseGestureGoal({ dirX = 0, dirY = 0, mouseClickAmt = 0, breath = 0 } = {}, out = null) {
+  // 轻抬短胖左手朝向左侧小鼠标（不强求硬摸到鼠背、绝不拉长变形）：随光标轻摆，点击时利落下压反馈
+  const click = clamp(mouseClickAmt, 0, 1);
+  const dx = clamp(dirX, -1, 1);
+  const dy = clamp(dirY, -1, 1);
+  const x = -0.88 + dx * 0.055 - click * 0.015;
+  const y = 0.72 - dy * 0.035 - click * 0.155 + breath * 0.012;
+  const z = 0.36 + dy * 0.050 + click * 0.045;
+  if (out) return out.set(x, y, z);
+  return { x, y, z };
 }
 
 export function evalCapybaraMousing(state = {}) {
@@ -2101,23 +2115,6 @@ export function evalCubicArcLength(c0, c1, c2, c3, steps = 32) {
     pz = nz;
   }
   return len;
-}
-
-export function computeCapybaraMouseArmCubic(shoulderL, palmTorso, outC0, outC1, outC2, outC3, outTang) {
-  outC0.copy(shoulderL);
-  // 短胖自然垂弧弯肘：近距离轻柔弯肘把小萌爪稳贴鼠背，臂长严格 <= 1.35x 原臂长（绝不拉成橡胶长臂）
-  outC1.lerpVectors(shoulderL, palmTorso, 0.36);
-  outC1.x -= 0.04;
-  outC1.y -= 0.02;
-  outC1.z += 0.03;
-  outC2.lerpVectors(shoulderL, palmTorso, 0.72);
-  outC2.x -= 0.02;
-  outC2.y += 0.04;
-  outC2.z += 0.04;
-  outTang.subVectors(palmTorso, outC2);
-  if (outTang.lengthSq() < 1e-6) outTang.set(-0.24, -0.82, 0.52);
-  outTang.normalize();
-  outC3.copy(palmTorso).addScaledVector(outTang, -CAPY_PALM_CENTER_OFFSET);
 }
 
 function createCapyMouseShellGeometry(isLow) {
@@ -2889,7 +2886,7 @@ export function createCapybaraLive(canvas) {
   const TYPE_SHOULDER = { L: V(-0.50, 0.20, 0.09), R: V(0.50, 0.20, 0.09) };
   const MOUSE_SHOULDER = {
     L: V(CAPY_MOUSE_SHOULDER_L.x, CAPY_MOUSE_SHOULDER_L.y, CAPY_MOUSE_SHOULDER_L.z),
-    R: V(0.50, 0.24, 0.04),
+    R: V(BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z),
   };
   const CHEER_SHOULDER = { L: V(-0.52, 0.36, 0.01), R: V(0.52, 0.36, 0.01) };
   // 捂眼时原生肩根锁死于 BIND_SHOULDER，用一体三次贝塞尔曲线自然绕圆颊温柔捂眼（零外贴肘部零件）
@@ -2969,15 +2966,6 @@ export function createCapybaraLive(canvas) {
   const cubC1 = V(0, 0, 0);
   const cubC2 = V(0, 0, 0);
   const cubC3 = V(0, 0, 0);
-  const mouseCubC0 = V(0, 0, 0);
-  const mouseCubC1 = V(0, 0, 0);
-  const mouseCubC2 = V(0, 0, 0);
-  const mouseCubC3 = V(0, 0, 0);
-  const mouseCubTang = V(0, 0, 0);
-  const mousePalmLocal = V(0, 0, 0);
-  const mousePalmWorld = V(0, 0, 0);
-  const mousePalmUpper = V(0, 0, 0);
-  const mousePalmTorso = V(0, 0, 0);
   const dbgPalmWorldL = V(0, 0, 0);
   const dbgPalmWorldR = V(0, 0, 0);
   const dbgMouseTopWorld = V(0, 0, 0);
@@ -3781,8 +3769,8 @@ export function createCapybaraLive(canvas) {
       followAmt: S.followAmt,
       sleepE,
     });
-    // 严格守住端正可爱轮廓：纯动鼠标仅极轻 8% 微沉（<= 0.20）；边打字边摸鼠标保持柔和 42% 微蹲，纯打字保留完整动感
-    const effTypeSquat = S.typeAmt * mix(1.0, 0.42, S.mouseAmt);
+    // 纯动鼠标严格保持居中端正直立（squatAmt === 0）；边打字边动鼠标保持柔和微蹲，纯打字保留完整动感
+    const effTypeSquat = S.typeAmt * mix(1.0, 0.48, S.mouseAmt);
     S.squatAmt = clamp(effTypeSquat + mouseBody.squatAmt, 0, 1) * groundMask;
     const followBodyAmt = clamp(Math.max(S.mouseAmt, S.followAmt * 0.72), 0, 1) * (1 - S.typeAmt) * (1 - loungeTotal) * (1 - S.shield) * (1 - sleepE) * groundMask;
 
@@ -3790,12 +3778,12 @@ export function createCapybaraLive(canvas) {
     let shiftTargetZ = 0;
     if (keyCount > 0 && show) {
       const rawKeyShift = clamp((keySumX / keyCount - DESK_DX) * 0.68, -0.84, 0.84);
-      shiftTargetX = mousingActive ? clamp(mix(rawKeyShift, -0.60, 0.80), -0.68, -0.46) : rawKeyShift;
-      shiftTargetZ = mousingActive ? 0.12 : 0.08;
+      shiftTargetX = mousingActive ? clamp(rawKeyShift * 0.55, -0.34, 0.34) : rawKeyShift;
+      shiftTargetZ = 0.08;
     } else if (hover && show) {
       const rawHoverShift = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
-      shiftTargetX = mousingActive ? clamp(mix(rawHoverShift, -0.60, 0.82), -0.68, -0.48) : rawHoverShift;
-      shiftTargetZ = mousingActive ? 0.12 : 0.04;
+      shiftTargetX = mousingActive ? clamp(rawHoverShift * 0.55, -0.26, 0.26) : rawHoverShift;
+      shiftTargetZ = 0.04;
     } else if ((mousingActive || follow) && show && !shielding && !petting && !asleep) {
       shiftTargetX = mouseBody.shiftX;
       shiftTargetZ = mouseBody.shiftZ;
@@ -3822,7 +3810,7 @@ export function createCapybaraLive(canvas) {
     const jumpSquash = ju >= 0 && ju < 1
       ? Math.sin(Math.PI * ju) * (Math.cos(Math.PI * 2 * ju) * 0.045 + 0.005)
       : 0;
-    const typeCrouch = (-0.120 * S.typeAmt * (1 - S.mouseAmt) + CAPY_DESK_LAYOUT.mouseRootDrop * S.mouseAmt) * groundMask;
+    const typeCrouch = (-0.120 * S.typeAmt + mouseBody.rootDrop) * groundMask;
     const crouchPump = (-S.tapImpulse * 0.024 + Math.sin(S.stepPhase * 2.0) * 0.016 * S.stepEnergy) * S.typeAmt * groundMask;
     const tapSquash = S.tapImpulse * 0.028 * groundMask;
     const crouchSquashY = 0.028 * S.typeAmt * groundMask;
@@ -3917,9 +3905,8 @@ export function createCapybaraLive(canvas) {
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * jEase(13);
 
     // 两段式脊柱 articulation：骨盆/短裤（torso）+ 裤腰以上（waistPivot & GPU uWaistQuat）
-    // 严格保持端正正面基准，零固定向左拧/歪偏置，仅随真实光标 S.dirX 轻柔呼应
-    const pureMouseAmt = S.mouseAmt * (1 - S.typeAmt);
-    const pelvisPitchT = (0.07 * S.typeAmt + CAPY_DESK_LAYOUT.mousePelvisPitch * pureMouseAmt + S.tapImpulse * 0.030 * S.typeAmt + 0.18 * napCrouch + 0.12 * pillowW + 0.30 * pillowRestW + 0.06 * zenSitW) * groundMask;
+    // 纯动鼠标严格保持零前倾零弯腰的居中端正站姿，仅随真实光标 S.dirX 轻柔呼应
+    const pelvisPitchT = (0.07 * S.typeAmt + mouseBody.pelvisPitch + S.tapImpulse * 0.030 * S.typeAmt + 0.18 * napCrouch + 0.12 * pillowW + 0.30 * pillowRestW + 0.06 * zenSitW) * groundMask;
     const pelvisYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.14, -0.14, 0.14) : S.dirX * CAPY_FOLLOW_PARAMS.pelvisYawMax * followBodyAmt) + Math.sin(S.stepPhase) * 0.06 * S.stepEnergy * S.typeAmt + (-0.08) * knightLeanW) * groundMask;
     const pelvisRollT = ((S.lastTapSide * S.tapImpulse * 0.075 + Math.sin(S.stepPhase) * 0.090 * S.stepEnergy + clamp(-S.shiftX * 0.08, -0.08, 0.08) + (state.sway || 0) * 0.09) * S.typeAmt + (-S.dirX * 0.014) * followBodyAmt + (-0.05) * knightLeanW) * groundMask;
     S.pelvisPitch += (pelvisPitchT - S.pelvisPitch) * jEase(14);
@@ -3927,7 +3914,7 @@ export function createCapybaraLive(canvas) {
     S.pelvisRoll += (pelvisRollT - S.pelvisRoll) * jEase(14);
     torso.rotation.set(TORSO_TILT_X + S.pelvisPitch, S.pelvisYaw, S.pelvisRoll);
 
-    const waistBendT = (0.30 * S.typeAmt + CAPY_DESK_LAYOUT.mouseWaistBend * pureMouseAmt + 0.08 * S.shield + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
+    const waistBendT = (0.30 * S.typeAmt + mouseBody.waistBend + 0.08 * S.shield + S.tapImpulse * 0.040 * S.typeAmt + (state.hop || 0) * 0.055 * S.typeAmt + 0.24 * napCrouch + 0.08 * napRollW + 0.05 * knightLeanW + 0.18 * pillowW + 0.46 * pillowRestW + 0.14 * zenSitW) * groundMask;
     const waistYawT = ((keyCount > 0 && show ? clamp((keySumX / keyCount - S.shiftX) * 0.20, -0.20, 0.20) : S.dirX * CAPY_FOLLOW_PARAMS.waistYawMax * followBodyAmt) - Math.sin(S.stepPhase) * 0.05 * S.stepEnergy * S.typeAmt + (-0.10) * knightLeanW) * groundMask;
     const waistRollT = (-S.pelvisRoll * 0.45 + (-S.dirX * 0.010) * followBodyAmt + (keyCount > 0 && show && t - lastKeyAt < 180 ? (lastSide === "L" ? -1 : 1) * 0.065 : S.rhythmAmt * rhythmSide * rhythmBeat * 0.042) + 0.10 * napRollW) * groundMask;
     S.waistBend += (waistBendT - S.waistBend) * jEase(14);
@@ -3938,7 +3925,7 @@ export function createCapybaraLive(canvas) {
     if (waistQuat.w < 0) waistQuat.set(-waistQuat.x, -waistQuat.y, -waistQuat.z, -waistQuat.w);
     waistPivot.quaternion.copy(waistQuat);
     bodyMat.uniforms.uWaistQuat.value.set(waistQuat.x, waistQuat.y, waistQuat.z, waistQuat.w);
-    bodyMat.uniforms.uTypeAmt.value = clamp(S.typeAmt + S.mouseAmt * 0.18, 0, 1);
+    bodyMat.uniforms.uTypeAmt.value = S.typeAmt;
 
     // 打字青蛙蹲/踢腿 + 4套待机休息剧场腿部演绎（双脚落地零悬空）/ 欢呼 / 抓起 / 贴边轻晃
     const cheerKick = S.cheer;
@@ -4286,26 +4273,9 @@ export function createCapybaraLive(canvas) {
 
     const cover = smooth(0.01, 0.98, S.shield);
     coverInk.value = cover;
-    const mouseReachL = show
-      ? smootherstep(0.01, 0.96, S.mouseAmt) * (1 - cover) * (1 - loungeTotal) * (1 - ep.amt) * (1 - S.grab) * (1 - S.cheer)
-      : 0;
-    const cubicWL = clamp(cover + mouseReachL, 0, 1);
-    const cubicWR = cover;
-    bodyMat.uniforms.uCubicW.value.set(cubicWL, cubicWR);
+    // 三次贝塞尔曲线仅用于密码盾捂眼；动鼠标时保持原生短胖手臂自然轻抬趋势，零拉伸零变形
+    bodyMat.uniforms.uCubicW.value.set(cover, cover);
     if (cover > 0) head.worldToLocal(coverView.copy(camera.position));
-
-    // 计算当前帧小鼠标表面真实接触点（左手掌中心稳稳落于鼠背，随鼠标移动与点击 1:1 同步零悬空）
-    mousePalmLocal.set(
-      CAPY_DESK_LAYOUT.mousePawLocalX,
-      CAPY_DESK_LAYOUT.mousePawSurfY + CAPY_DESK_LAYOUT.mousePalmLift - CAPY_DESK_LAYOUT.mousePalmClickDip * S.mouseClickAmt,
-      CAPY_DESK_LAYOUT.mousePawLocalZ,
-    );
-    mousePalmWorld.copy(mousePalmLocal);
-    mouse.localToWorld(mousePalmWorld);
-    mousePalmUpper.copy(mousePalmWorld);
-    upper.worldToLocal(mousePalmUpper);
-    mousePalmTorso.copy(mousePalmWorld);
-    waistPivot.worldToLocal(mousePalmTorso).add(WAIST_PIV);
 
     let pawsMoving = false;
     for (const side of ["L", "R"]) {
@@ -4356,16 +4326,20 @@ export function createCapybaraLive(canvas) {
             goal.x += sSign * (0.015 * idleSwayScale + chill2 * 0.024);
             goal.z += chill2 * 0.032;
 
-            // 鼠标互动姿态：左手真实伸到左侧小鼠标背部随动与按压，右手自然放松搭在键盘/桌边（边打字边摸鼠标不冲突）
+            // 鼠标互动姿态：左手自然向左侧小鼠标轻轻抬起并随光标微摆、点击利落下压；右手自然放松垂放（边打字边动鼠标互不冲突）
             if (S.mouseAmt > 0.002) {
               if (side === "L") {
-                goal.lerp(mousePalmUpper, S.mouseAmt);
-                wristPitchTarget = mix(wristPitchTarget, 0.04, S.mouseAmt);
+                computeCapybaraMouseGestureGoal(
+                  { dirX: S.dirX, dirY: S.dirY, mouseClickAmt: S.mouseClickAmt, breath },
+                  mousePawGoal,
+                );
+                goal.lerp(mousePawGoal, S.mouseAmt);
+                wristPitchTarget = mix(wristPitchTarget, 0.12 - 0.34 * S.mouseClickAmt, S.mouseAmt);
               } else {
                 mousePawGoal.set(
-                  DESK_IDLE.R.x - 0.016,
-                  DESK_IDLE.R.y + breath * 0.012,
-                  DESK_IDLE.R.z + 0.075,
+                  DESK_IDLE.R.x,
+                  DESK_IDLE.R.y + breath * 0.014,
+                  DESK_IDLE.R.z + 0.025,
                 );
                 goal.lerp(mousePawGoal, S.mouseAmt * (1 - S.hoverAmt));
               }
@@ -4472,62 +4446,34 @@ export function createCapybaraLive(canvas) {
 
       const armMaxStretch = Math.max(
         mix(1.06, 1.10, S.typeAmt),
-        mix(1.06, side === "L" ? 1.32 : 1.06, S.mouseAmt),
+        mix(1.06, side === "L" ? CAPY_DESK_LAYOUT.mouseArmMaxStretch : 1.06, S.mouseAmt),
         mix(1.06, Math.max(1.48, mix(1.06, 1.62, pillowW)), loungeTotal),
         mix(1.06, 1.38, S.cheer),
         mix(1.06, 1.22, stretchEnv),
         mix(1.06, 1.36, ep.amt),
       );
       let tip = p.pos;
-      const sideCubicW = side === "L" ? cubicWL : cubicWR;
-      const sideMouseW = side === "L" ? mouseReachL : 0;
       let cubicActive = false;
-      if (sideCubicW > 0.001) {
-        if (cover > 0.001) {
-          // 一体成型原生三次贝塞尔捂眼：真肩根零移位长出圆润弧臂，绕过圆颊轻覆双眼，原版胖手无缝衔接腕端
-          const eye = eyeCenters[side];
-          const planeZ = HEAD_RZ + 0.16;
-          coverTip.subVectors(coverView, eye).normalize();
-          const parallax = (planeZ - eye.z) * smooth(0.10, 0.55, coverTip.z) / Math.max(0.40, coverTip.z);
-          coverTip.set(
-            eye.x + clamp(coverTip.x * parallax, -0.15, 0.15) - sSign * 0.006,
-            eye.y + clamp(coverTip.y * parallax, -0.15, 0.15) + 0.090,
-            planeZ,
-          );
-          head.localToWorld(coverTip);
-          waistPivot.worldToLocal(shieldTipTorso.copy(coverTip)).add(WAIST_PIV);
+      if (cover > 0.001) {
+        // 一体成型原生三次贝塞尔捂眼：真肩根零移位长出圆润弧臂，绕过圆颊轻覆双眼，原版胖手无缝衔接腕端
+        const eye = eyeCenters[side];
+        const planeZ = HEAD_RZ + 0.16;
+        coverTip.subVectors(coverView, eye).normalize();
+        const parallax = (planeZ - eye.z) * smooth(0.10, 0.55, coverTip.z) / Math.max(0.40, coverTip.z);
+        coverTip.set(
+          eye.x + clamp(coverTip.x * parallax, -0.15, 0.15) - sSign * 0.006,
+          eye.y + clamp(coverTip.y * parallax, -0.15, 0.15) + 0.090,
+          planeZ,
+        );
+        head.localToWorld(coverTip);
+        waistPivot.worldToLocal(shieldTipTorso.copy(coverTip)).add(WAIST_PIV);
 
-          // 末端腕点 P3 退回一个胖手长度，使原生胖手圆掌中心稳覆双眼
-          cubC0.copy(BIND_SHOULDER[side]);
-          cubC1.set(sSign * 0.60, 0.26, 0.44);
-          cubC2.set(sSign * 0.49, 0.58, 0.86);
-          cubTang.subVectors(shieldTipTorso, cubC2).normalize();
-          cubC3.copy(shieldTipTorso).addScaledVector(cubTang, -0.138);
-        }
-        if (sideMouseW > 0.001) {
-          // 一体成型原生三次贝塞尔短胖弯肘摸鼠标：肩根自然微降前探（零破洞、零拉长），胖掌稳贴鼠背
-          computeCapybaraMouseArmCubic(
-            MOUSE_SHOULDER.L,
-            mousePalmTorso,
-            mouseCubC0,
-            mouseCubC1,
-            mouseCubC2,
-            mouseCubC3,
-            mouseCubTang,
-          );
-          if (cover > 0.001) {
-            const toShield = cover / Math.max(cover + sideMouseW, 1e-4);
-            cubC0.lerpVectors(mouseCubC0, cubC0, toShield);
-            cubC1.lerpVectors(mouseCubC1, cubC1, toShield);
-            cubC2.lerpVectors(mouseCubC2, cubC2, toShield);
-            cubC3.lerpVectors(mouseCubC3, cubC3, toShield);
-          } else {
-            cubC0.copy(mouseCubC0);
-            cubC1.copy(mouseCubC1);
-            cubC2.copy(mouseCubC2);
-            cubC3.copy(mouseCubC3);
-          }
-        }
+        // 末端腕点 P3 退回一个胖手长度，使原生胖手圆掌中心稳覆双眼
+        cubC0.copy(BIND_SHOULDER[side]);
+        cubC1.set(sSign * 0.60, 0.26, 0.44);
+        cubC2.set(sSign * 0.49, 0.58, 0.86);
+        cubTang.subVectors(shieldTipTorso, cubC2).normalize();
+        cubC3.copy(shieldTipTorso).addScaledVector(cubTang, -0.138);
         const suf = side === "L" ? "L" : "R";
         bodyMat.uniforms[`uC0${suf}`].value.copy(cubC0);
         bodyMat.uniforms[`uC1${suf}`].value.copy(cubC1);
@@ -4536,38 +4482,36 @@ export function createCapybaraLive(canvas) {
         cubicActive = true;
       }
       // 克制柔顺的微弧软臂（连续权重混合，无阈值跳变，始终保持潮玩短胖小手原比例）
-      const bendMask = (1 - sideCubicW) * (1 - loungeTotal) * (1 - ep.amt) * (1 - S.grab);
-      const bx = mix(mix(sSign * 0.008, sSign * 0.016, S.typeAmt), sSign * 0.032, S.cheer);
-      const by = mix(mix(0.002, 0.006, S.typeAmt), -0.020, S.cheer);
-      const bz = mix(mix(0.002, -0.004, S.typeAmt), 0.012, S.cheer);
+      const bendMask = (1 - cover) * (1 - loungeTotal) * (1 - ep.amt) * (1 - S.grab);
+      const mouseBendL = side === "L" ? S.mouseAmt * (1 - S.cheer) : 0;
+      const bx = mix(mix(sSign * 0.008, sSign * 0.016, S.typeAmt), sSign * 0.032, S.cheer) - 0.010 * mouseBendL;
+      const by = mix(mix(0.002, 0.006, S.typeAmt), -0.020, S.cheer) + 0.016 * mouseBendL;
+      const bz = mix(mix(0.002, -0.004, S.typeAmt), 0.012, S.cheer) + 0.010 * mouseBendL;
       armBendGoal.set(bx, by, bz).multiplyScalar(bendMask);
       p.bend.lerp(armBendGoal, jEase(14));
 
       poseArm(
         p,
         tip,
-        1.0 + 0.12 * S.grab * (1 - S.cheer) + 0.08 * cover + 0.06 * sideMouseW,
+        1.0 + 0.12 * S.grab * (1 - S.cheer) + 0.08 * cover,
         armMaxStretch,
         S.cheer,
         S.typeAmt,
         cover,
         show ? 0 : ep.amt,
-        side === "L" ? sideMouseW : S.mouseAmt * (1 - S.typeAmt),
+        S.mouseAmt * (1 - S.typeAmt),
         p.bend,
       );
-      p.wristRx += (wristPitchTarget * (1 - sideCubicW) - (p.wristRx || 0)) * ease(20);
-      // 短胖垂弧摸鼠标时点击令指尖朝鼠键清脆下压，零扭腕
-      p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx - (side === "L" ? (0.08 + 0.24 * S.mouseClickAmt) * sideMouseW : 0);
+      p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
+      p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
       p.relaxedGrp.rotation.z = 0;
 
       if (cubicActive) {
         // 将原生胖手（pivot + wristMount）无缝精准锁定在三次贝塞尔腕端 B(1)=P3 与末端切线 T(1)
         const stdWrist = shieldTipTorso.copy(armPivCurr).addScaledVector(armUp, BIND_ARM_SEG * p.scaleY);
-        const wristPos = cubC0.lerpVectors(stdWrist, cubC3, sideCubicW).sub(WAIST_PIV);
+        const wristPos = cubC0.lerpVectors(stdWrist, cubC3, cover).sub(WAIST_PIV);
         cubTang.subVectors(cubC3, cubC2).normalize();
-        const shieldMix = side === "L" ? cover / Math.max(cover + sideMouseW, 1e-4) : 1;
-        // 短臂自然垂落贴鼠：手背朝左外上、掌心朝下内稳贴鼠背；捂眼时掌心朝后轻覆双眼
-        cubRef.set(mix(0.25, 0, shieldMix), mix(0.25, 0, shieldMix), mix(0.94, sSign, shieldMix)).normalize();
+        cubRef.set(0, 0, sSign);
         cubSide.crossVectors(cubTang, cubRef);
         if (cubSide.lengthSq() < 1e-5) cubSide.set(sSign, 0, 0);
         else cubSide.normalize();
@@ -4576,20 +4520,15 @@ export function createCapybaraLive(canvas) {
         armEndQuat.setFromRotationMatrix(cubMat4);
 
         p.pivot.position.copy(wristPos);
-        p.pivot.quaternion.slerp(armEndQuat, sideCubicW);
+        p.pivot.quaternion.slerp(armEndQuat, cover);
         p.pivot.scale.setScalar(p.scaleXZ);
         p.wristMount.position.set(0, 0, 0);
         p.wristMount.scale.set(1, 1, 1);
         p.wristJoint.quaternion.identity();
         if (side === "L") {
           const stdLenL = BIND_ARM_SEG * p.scaleY + CAPY_PALM_CENTER_OFFSET;
-          const cubLenL = evalCubicArcLength(
-            sideMouseW > 0.001 && cover <= 0.001 ? mouseCubC0 : BIND_SHOULDER.L,
-            sideMouseW > 0.001 && cover <= 0.001 ? mouseCubC1 : cubC1,
-            sideMouseW > 0.001 && cover <= 0.001 ? mouseCubC2 : cubC2,
-            sideMouseW > 0.001 && cover <= 0.001 ? mouseCubC3 : cubC3,
-          ) + CAPY_PALM_CENTER_OFFSET;
-          S.armLengthL = mix(stdLenL, cubLenL, sideCubicW);
+          const cubLenL = evalCubicArcLength(BIND_SHOULDER.L, cubC1, cubC2, cubC3) + CAPY_PALM_CENTER_OFFSET;
+          S.armLengthL = mix(stdLenL, cubLenL, cover);
         }
       } else {
         p.wristMount.position.set(0, BIND_ARM_SEG, 0);
@@ -4838,10 +4777,13 @@ export function createCapybaraLive(canvas) {
         gazeX: S.gazeX,
         gazeY: S.gazeY,
         upperYaw: upper.rotation.y,
+        pelvisPitch: S.pelvisPitch,
         pelvisYaw: S.pelvisYaw,
+        waistBend: S.waistBend,
         waistYaw: S.waistYaw,
         pelvisRoll: S.pelvisRoll,
         waistRoll: S.waistRoll,
+        rootY: pet.position.y,
         totalHeadYaw: upper.rotation.y + S.pelvisYaw + S.waistYaw + S.turn,
         squatAmt: S.squatAmt,
         mousing: mouseNow,
