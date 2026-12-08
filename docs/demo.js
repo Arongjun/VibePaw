@@ -140,13 +140,6 @@ const I18N = {
     copyBtn: "复制配置 JSON",
     copiedBtn: "✓ 已复制",
     footerWorkshop: "3D 角色创意工坊",
-    sponsorBtn: "☕ 赞赏支持",
-    footerSponsor: "☕ 赞赏支持",
-    sponsorTitle: "☕ 请作者喝杯咖啡 / 给噜噜买颗小橘子 🍊",
-    sponsorSubtitle: "VibePaw 完全免费开源、纯本地零付费云服务。如果它陪你度过了开心的工作与编程时光，点一颗 ⭐ Star 或用微信扫一扫请作者喝杯咖啡，都是最大的鼓励。",
-    sponsorCaption: "微信扫一扫 · 薛定谔的猫 的赞赏码",
-    sponsorStarBtn: "⭐ 去 GitHub 点 Star",
-    sponsorClose: "好的，继续试玩",
   },
   en: {
     navWorkshop: "🎨 3D Pet Workshop",
@@ -246,13 +239,6 @@ const I18N = {
     copyBtn: "Copy MCP JSON",
     copiedBtn: "✓ Copied",
     footerWorkshop: "3D Pet Workshop",
-    sponsorBtn: "☕ Support",
-    footerSponsor: "☕ Support",
-    sponsorTitle: "☕ Buy the Author a Coffee / Tangerine for Lulu 🍊",
-    sponsorSubtitle: "VibePaw is completely free, open-source & pure-local with zero paid cloud services. If it brightened your work or coding hours, a ⭐ Star or a WeChat coffee tip means the world.",
-    sponsorCaption: "Scan with WeChat · 薛定谔的猫's Sponsor QR",
-    sponsorStarBtn: "⭐ Star on GitHub",
-    sponsorClose: "Back to Playground",
   },
 };
 
@@ -520,17 +506,10 @@ function tapKey(label) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    if (sponsorModal && !sponsorModal.hidden) {
-      sponsorModal.hidden = true;
-      return;
-    }
-    if (cardModal && !cardModal.hidden) {
-      cardModal.hidden = true;
-      return;
-    }
+  if (e.key === "Escape" && cardModal && !cardModal.hidden) {
+    cardModal.hidden = true;
+    return;
   }
-  if (sponsorModal && !sponsorModal.hidden) return;
   if (e.repeat) return;
   const label = keyLabel(e.code);
   if (label) tapKey(label);
@@ -703,21 +682,6 @@ document.getElementById("cm-close").addEventListener("click", () => {
 });
 cardModal.addEventListener("click", (e) => {
   if (e.target === cardModal) cardModal.hidden = true;
-});
-
-const sponsorModal = document.getElementById("sponsor-modal");
-const openSponsorModal = () => {
-  if (sponsorModal) sponsorModal.hidden = false;
-};
-const closeSponsorModal = () => {
-  if (sponsorModal) sponsorModal.hidden = true;
-};
-document.getElementById("banner-sponsor-btn")?.addEventListener("click", openSponsorModal);
-document.getElementById("footer-sponsor-btn")?.addEventListener("click", openSponsorModal);
-document.getElementById("sponsor-close-x")?.addEventListener("click", closeSponsorModal);
-document.getElementById("sponsor-close-btn")?.addEventListener("click", closeSponsorModal);
-sponsorModal?.addEventListener("click", (e) => {
-  if (e.target === sponsorModal) closeSponsorModal();
 });
 cmDownload.addEventListener("click", () => {
   if (!lastCardUrl) return;

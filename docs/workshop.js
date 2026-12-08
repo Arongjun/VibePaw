@@ -73,7 +73,6 @@ const WS_I18N = {
   zh: {
     wsNavBadge: "🎨 3D 角色创意工坊",
     navPlayground: "在线试玩广场",
-    navSponsor: "☕ 赞赏支持",
     navDownload: "下载桌面版",
     sbPill: "好友作品直达",
     sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
@@ -297,17 +296,10 @@ const WS_I18N = {
     gmDownload: "⬇ 下载桌面端 (Mac/Win)",
     gmOtherPlatforms: "其他平台 / GitHub Releases",
     gmOtherPrefix: "其他平台：",
-    footerSponsor: "☕ 赞赏支持",
-    sponsorTitle: "☕ 请作者喝杯咖啡 / 给噜噜买颗小橘子 🍊",
-    sponsorSubtitle: "VibePaw 完全免费开源、纯本地零付费云服务。如果它陪你度过了开心的工作与编程时光，点一颗 ⭐ Star 或用微信扫一扫请作者喝杯咖啡，都是最大的鼓励。",
-    sponsorCaption: "微信扫一扫 · 薛定谔的猫 的赞赏码",
-    sponsorStarBtn: "⭐ 去 GitHub 点 Star",
-    sponsorClose: "好的，继续捏宠",
   },
   en: {
     wsNavBadge: "🎨 3D Character Workshop",
     navPlayground: "Live Playground",
-    navSponsor: "☕ Support",
     navDownload: "Download App",
     sbPill: "Shared Pet Ready",
     sbSub: "Drag to spin 360° or type on the stage; copy the import URL and paste it into open-source desktop VibePaw!",
@@ -531,12 +523,6 @@ const WS_I18N = {
     gmDownload: "⬇ Download Desktop App",
     gmOtherPlatforms: "Other platforms / GitHub Releases",
     gmOtherPrefix: "Other platforms:",
-    footerSponsor: "☕ Support",
-    sponsorTitle: "☕ Buy the Author a Coffee / Tangerine for Lulu 🍊",
-    sponsorSubtitle: "VibePaw is completely free, open-source & pure-local with zero paid cloud services. If it brightened your work or coding hours, a ⭐ Star or a WeChat coffee tip means the world.",
-    sponsorCaption: "Scan with WeChat · 薛定谔的猫's Sponsor QR",
-    sponsorStarBtn: "⭐ Star on GitHub",
-    sponsorClose: "Back to Workshop",
   },
 };
 
@@ -899,7 +885,6 @@ window.addEventListener("keydown", (e) => {
     posterModal.hidden = true;
     importModal.hidden = true;
     guideModal.hidden = true;
-    if (sponsorModal) sponsorModal.hidden = true;
     return;
   }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
@@ -1522,10 +1507,9 @@ document.getElementById("pm-copy").addEventListener("click", async () => {
   }
 });
 
-// 导入 / 二次创作弹窗 & 新手导入指引弹窗 & 赞赏弹窗
+// 导入 / 二次创作弹窗 & 新手导入指引弹窗
 const importModal = document.getElementById("import-modal");
 const guideModal = document.getElementById("guide-modal");
-const sponsorModal = document.getElementById("sponsor-modal");
 const imText = document.getElementById("im-text");
 const imFile = document.getElementById("im-file");
 document.getElementById("btn-import-open").addEventListener("click", () => { importModal.hidden = false; });
@@ -1533,11 +1517,7 @@ document.getElementById("im-close").addEventListener("click", () => { importModa
 document.getElementById("btn-guide-open").addEventListener("click", () => { guideModal.hidden = false; });
 document.getElementById("mb-guide").addEventListener("click", () => { guideModal.hidden = false; });
 document.getElementById("gm-close").addEventListener("click", () => { guideModal.hidden = true; });
-document.getElementById("ws-sponsor-btn")?.addEventListener("click", () => { if (sponsorModal) sponsorModal.hidden = false; });
-document.getElementById("ws-footer-sponsor-btn")?.addEventListener("click", () => { if (sponsorModal) sponsorModal.hidden = false; });
-document.getElementById("ws-sponsor-close-x")?.addEventListener("click", () => { if (sponsorModal) sponsorModal.hidden = true; });
-document.getElementById("ws-sponsor-close-btn")?.addEventListener("click", () => { if (sponsorModal) sponsorModal.hidden = true; });
-for (const m of [posterModal, importModal, guideModal, sponsorModal].filter(Boolean)) {
+for (const m of [posterModal, importModal, guideModal]) {
   m.addEventListener("click", (e) => {
     if (e.target === m) m.hidden = true;
   });
