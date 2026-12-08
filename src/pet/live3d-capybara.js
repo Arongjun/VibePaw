@@ -863,8 +863,12 @@ function createCapyBodyMaterial(coverInk) {
         float cubicW
       ) {
         if (w <= 1e-4) return;
+        vec3 armDir = normalize(qRotate(qArm, dirBind));
+        float liftW = smoothstep(0.0, 0.45, armDir.y);
+        float sockZone = sin(clamp((w - 0.10) / 0.80, 0.0, 1.0) * 3.14159265);
+        float pinchComp = 1.0 + 0.12 * liftW * sockZone;
         float sy = mix(1.0, sc.y, smoothstep(0.30, 0.92, w));
-        float sx = mix(1.0, sc.x, smoothstep(0.30, 0.92, w));
+        float sx = mix(1.0, sc.x, smoothstep(0.30, 0.92, w)) * pinchComp;
         vec3 rel = p - pivBind;
         float proj = dot(rel, dirBind);
         vec3 axial = dirBind * proj;
@@ -936,6 +940,7 @@ function createCapyBodyMaterial(coverInk) {
         } else {
           vec3 scaledRel = axial * axialScale + radial * sx;
           p = mix(pivBind, pivCurr, w) + qRotate(qv, scaledRel);
+          p.y += 0.012 * liftW * sockZone * smoothstep(-0.02, 0.08, radial.y);
           n = nRot;
         }
       }
@@ -962,11 +967,11 @@ function createCapyBodyMaterial(coverInk) {
         deformArm(p, n, aWeightR, uPivotBindR, uPivotCurrR, uDirBindR, uQuatR, uScaleR, uBendR, uC0R, uC1R, uC2R, uC3R, uCubicW.y);
         vDeformedPos = p;
         vDeformedNor = n;
-        float proxL = armContact(p, uPivotCurrL, uQuatL, uDirBindL, uScaleL) * (1.0 - smoothstep(0.05, 0.35, aWeightL)) * (1.0 - uCubicW.x);
-        float proxR = armContact(p, uPivotCurrR, uQuatR, uDirBindR, uScaleR) * (1.0 - smoothstep(0.05, 0.35, aWeightR)) * (1.0 - uCubicW.y);
-        vArmProx = max(proxL, proxR);
         float liftL = smoothstep(-0.15, 0.25, normalize(qRotate(uQuatL, uDirBindL)).y);
         float liftR = smoothstep(-0.15, 0.25, normalize(qRotate(uQuatR, uDirBindR)).y);
+        float proxL = armContact(p, uPivotCurrL, uQuatL, uDirBindL, uScaleL) * (1.0 - smoothstep(0.05, 0.35, aWeightL)) * (1.0 - uCubicW.x) * (1.0 - liftL);
+        float proxR = armContact(p, uPivotCurrR, uQuatR, uDirBindR, uScaleR) * (1.0 - smoothstep(0.05, 0.35, aWeightR)) * (1.0 - uCubicW.y) * (1.0 - liftR);
+        vArmProx = max(proxL, proxR);
         vArmLift = mix(liftL, liftR, smoothstep(-0.08, 0.08, position.x));
         float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
         if (waistW > 1e-4) {
@@ -1369,17 +1374,25 @@ function evalArmSDF(x, y, z, side) {
   const cx = sx + dx * (t * BIND_ARM_SEG);
   const cy = sy + dy * (t * BIND_ARM_SEG) + bowY;
   const cz = sz + dz * (t * BIND_ARM_SEG);
-  const zSquash = mix(1.03, 1.00, smooth(0.45, 0.85, t));
+  const zSquash = 1.0;
   const dist = Math.hypot(x - cx, y - cy, (z - cz) * zSquash);
-  // 严格复刻参考图顺滑溜肩水滴垂臂（0.096 -> 0.105，与参考图前臂粗细一致）
-  const r = mix(0.106, 0.116, smooth(0.10, 0.92, t));
+  // 顺滑饱满肩根与前臂（根部 0.115 消除肩根倒锥与细颈，腕部保持 0.116 无缝衔接原生胖手）
+  const r = mix(0.115, 0.116, smooth(0.10, 0.92, t));
   const dCap = dist - r;
   return smaxPoly(dCap, sAxial - (BIND_ARM_SEG + 0.018), 0.014);
 }
 
+export function evalCapybaraArmSDF(x, y, z, side) {
+  return evalArmSDF(x, y, z, side);
+}
+
 function evalBodyBlendK(y) {
-  // 肩顶大圆弧自然斜溜承接颊下 (0.170)，腋下干净收紧成利落竖折线 (0.026)
-  return mix(0.026, 0.200, smooth(0.08, 0.32, y));
+  // 肩顶大圆弧自然斜溜承接颊下 (0.200)，腋下跨约 2 个体素 (0.062) 彻底消除亚体素折脊与虚线腋缝
+  return mix(0.062, 0.200, smooth(0.08, 0.32, y));
+}
+
+export function evalCapybaraBodyBlendK(y) {
+  return evalBodyBlendK(y);
 }
 
 function evalBodySDF(x, y, z) {
@@ -1558,12 +1571,40 @@ function createCapyUpperBodyGeometry(isLow = false) {
     const dl = evalArmSDF(x, y, z, -1);
     const dr = evalArmSDF(x, y, z, 1);
     const kb = evalBodyBlendK(y);
-    const hL = clamp(0.5 + 0.5 * (dt - dl) / kb, 0, 1);
-    const hR = clamp(0.5 + 0.5 * (dt - dr) / kb, 0, 1);
+    const kw = Math.max(kb, 0.135);
+    const hL = clamp(0.5 + 0.5 * (dt - dl) / kw, 0, 1);
+    const hR = clamp(0.5 + 0.5 * (dt - dr) / kw, 0, 1);
     // 肩顶上方的溜肩皮肤主要归属躯干：抬臂时肩窝不被整块带走，头肩之间不再露出背景缺口
     const shoulderKeep = 1 - 0.85 * smooth(BIND_SHOULDER_Y - 0.04, BIND_SHOULDER_Y + 0.14, y) * smooth(0.66, 0.40, Math.abs(x));
     aWeightL[i] = hL * hL * (3 - 2 * hL) * smooth(0.12, 0.34, -x) * shoulderKeep;
     aWeightR[i] = hR * hR * (3 - 2 * hR) * smooth(0.12, 0.34, x) * shoulderKeep;
+  }
+
+  // 局部肩带 3 轮拉普拉斯权重柔化（严格限于 |x|∈[0.34,0.78]，躯干中线保持 0.000、前臂腕部保持 1.000）
+  const tmpWL = new Float32Array(vCount);
+  const tmpWR = new Float32Array(vCount);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < vCount; i++) {
+      const nb = nbrs[i];
+      const ax = Math.abs(pos[i * 3]);
+      const m = smooth(0.34, 0.42, ax) * (1 - smooth(0.68, 0.78, ax));
+      if (!nb.length || m <= 1e-5) {
+        tmpWL[i] = aWeightL[i];
+        tmpWR[i] = aWeightR[i];
+        continue;
+      }
+      let sL = 0;
+      let sR = 0;
+      for (let k = 0; k < nb.length; k++) {
+        sL += aWeightL[nb[k]];
+        sR += aWeightR[nb[k]];
+      }
+      const inv = 1 / nb.length;
+      tmpWL[i] = mix(aWeightL[i], sL * inv, 0.5 * m);
+      tmpWR[i] = mix(aWeightR[i], sR * inv, 0.5 * m);
+    }
+    aWeightL.set(tmpWL);
+    aWeightR.set(tmpWR);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -2060,20 +2101,21 @@ export const CAPY_DESK_LAYOUT = Object.freeze({
 });
 
 /**
- * 贴边探头（edge-peek）姿态与 upper 局部手臂配置：
+ * 贴边探头（edge-peek）姿态与 upper 局部手臂配置（Cand J2 + 连续肩窝蒙皮）：
+ * - 正面舒展微倾身姿（turnY=0.04, leanZ=0.04, waveHeadTiltBoost=+0.04），外肩稳居上胸正侧而非藏于肚后；
  * - 零轴向手腕旋转（wristRoll === 0），直接复用桌面端 aiWaiting 招手（Ref 0B）的自然圆润胖手姿态；
- * - 贴墙臂与待机外侧臂自然贴身垂放于橘短裤旁（(±0.74, 0.48, 0.16)），彻底消除僵硬 A-pose 与贴墙横伸翼；
- * - 招手外侧臂以斜上对角圆弧（(±1.20, 1.54, 0.14)）配合轻盈反向歪头（+0.12 rad），保证 3D 颊部零穿模与清晰透光缝。
+ * - 贴墙臂与待机外侧臂自然贴身垂放于橘短裤旁（(±0.74, 0.48, 0.16)），招手外侧臂搭配平滑上肩枢轴抬升 (+0.06, +0.04, +0.03)
+ *   与斜上对角圆弧（(±1.34, 1.61, 0.16)），保证 3D 颊部零穿模、零细颈凹阶与清晰透光缝。
  */
 export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   petZ: PET_Z,
   petScale: PET_SCALE,
-  basePoke: 0.26,
+  basePoke: 0.30,
   liftY: 0.16,
-  leanZ: 0.08,
-  turnY: 0.18,
-  headTurn: 0.20,
-  waveHeadTiltBoost: 0.12,
+  leanZ: 0.04,
+  turnY: 0.04,
+  headTurn: 0.16,
+  waveHeadTiltBoost: 0.04,
   upperGripY: 1.06,
   lowerGripY: 0.48,
   shortArmGrip: true,
@@ -2090,14 +2132,42 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   restLocalX: 0.74,
   restLocalY: 0.48,
   restLocalZ: 0.16,
-  waveLocalX: 1.20,
-  waveLocalY: 1.54,
-  waveLocalZ: 0.14,
+  waveLocalX: 1.34,
+  waveLocalY: 1.61,
+  waveLocalZ: 0.16,
+  waveShoulderLiftX: 0.06,
+  waveShoulderLiftY: 0.04,
+  waveShoulderLiftZ: 0.03,
   maxReach: 0.56,
 });
 
 export function shouldApplyCapybaraAiWave({ side, show = true, epAmt = 0, waveAmt = 0 } = {}) {
   return side === "R" && waveAmt > 0.002 && (show || epAmt <= 0.02);
+}
+
+/**
+ * 计算水豚贴边招手时的外侧上肩枢轴平滑偏移（严格限定在贴边外侧挥手期间生效）：
+ * - 桌面模式（epAmt === 0）、贴墙侧手臂、及非招手待机态（waveAmt === 0）严格返回 BIND_SHOULDER（零偏移）；
+ * - 仅外侧招手臂按 epAmt * waveAmt 平滑微抬至真上肩正位 (+0.06, +0.04, +0.03)，左右严格镜像。
+ */
+export function computeCapybaraEdgeShoulderPivot({
+  side,
+  sideSign = -1,
+  epAmt = 0,
+  waveAmt = 0,
+  cheer = 0,
+  cover = 0,
+} = {}, outVec = new THREE.Vector3()) {
+  const sSign = side === "L" ? -1 : 1;
+  outVec.set(sSign * BIND_SHOULDER_X, BIND_SHOULDER_Y, BIND_SHOULDER_Z);
+  const wallSide = sideSign < 0 ? "L" : "R";
+  if (side === wallSide) return outVec;
+  const w = clamp(epAmt, 0, 1) * clamp(waveAmt, 0, 1) * (1 - clamp(cheer, 0, 1)) * (1 - clamp(cover, 0, 1));
+  if (w <= 0.0001) return outVec;
+  outVec.x += sSign * CAPY_EDGE_PEEK_CONFIG.waveShoulderLiftX * w;
+  outVec.y += CAPY_EDGE_PEEK_CONFIG.waveShoulderLiftY * w;
+  outVec.z += CAPY_EDGE_PEEK_CONFIG.waveShoulderLiftZ * w;
+  return outVec;
 }
 
 const _capyEdgeWaveGoalTmp = new THREE.Vector3();
@@ -3597,6 +3667,7 @@ export function createCapybaraLive(canvas) {
   const armPivotInvQ = new THREE.Quaternion();
   const armBendZero = V(0, 0, 0);
   const armBendGoal = V(0, 0, 0);
+  const edgeShoulderTmp = V(0, 0, 0);
   const coverView = V(0, 0, 0);
   const coverTip = V(0, 0, 0);
   const shieldTipTorso = V(0, 0, 0);
@@ -3622,6 +3693,7 @@ export function createCapybaraLive(canvas) {
     cover = 0,
     mouseAmt = 0,
     bendVec = armBendZero,
+    edgeShoulderPiv = null,
   ) {
     armTipWorld.copy(tipPtUpper);
     upper.localToWorld(armTipWorld);
@@ -3632,6 +3704,9 @@ export function createCapybaraLive(canvas) {
       armPivCurr.lerp(MOUSE_SHOULDER[arm.side], mouseAmt * (1 - typeAmt) * (1 - cheerAmt));
     }
     armPivCurr.lerp(CHEER_SHOULDER[arm.side], cheerAmt);
+    if (edgeShoulderPiv) {
+      armPivCurr.add(edgeShoulderPiv).sub(BIND_SHOULDER[arm.side]);
+    }
     armPivCurr.lerp(COVER_PIVOT[arm.side], cover);
     armUp.subVectors(armTipLocal, armPivCurr);
     const dist = armUp.length();
@@ -5070,6 +5145,16 @@ export function createCapybaraLive(canvas) {
       armBendGoal.set(bx, by, bz).multiplyScalar(bendMask);
       p.bend.lerp(armBendGoal, jEase(14));
 
+      const edgeShoulderPiv = ep.amt > 0.002
+        ? computeCapybaraEdgeShoulderPivot({
+          side,
+          sideSign: ep.sideSign,
+          epAmt: ep.amt,
+          waveAmt: ep.waveAmt,
+          cheer: S.cheer,
+          cover,
+        }, edgeShoulderTmp)
+        : null;
       poseArm(
         p,
         tip,
@@ -5080,6 +5165,7 @@ export function createCapybaraLive(canvas) {
         cover,
         S.mouseAmt * (1 - S.typeAmt),
         p.bend,
+        edgeShoulderPiv,
       );
       p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
       p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
