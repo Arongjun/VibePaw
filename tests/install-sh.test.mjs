@@ -13,6 +13,10 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const installScript = path.join(rootDir, "docs", "install.sh");
 const headersFile = path.join(rootDir, "docs", "_headers");
 const pkgVersion = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")).version;
+const POSIX_SH_SKIP =
+  process.platform === "win32" || !fs.existsSync("/bin/sh")
+    ? "POSIX /bin/sh runtime tests require macOS/Linux"
+    : false;
 
 function writeExe(filePath, content) {
   fs.writeFileSync(filePath, content, { mode: 0o755 });
@@ -81,14 +85,20 @@ exit ${curlExitCode || 7}
   }
 }
 
-test("docs/install.sh passes POSIX sh syntax check and stays version-synced with package.json", () => {
-  execFileSync("/bin/sh", ["-n", installScript], { stdio: "pipe" });
+test("docs/install.sh stays version-synced with package.json and enforces strict safety & URL allowlist guards", () => {
   const content = fs.readFileSync(installScript, "utf8");
   const verMatch = content.match(/^FALLBACK_VERSION="([^"]+)"/m);
   assert.ok(verMatch, "FALLBACK_VERSION declaration must exist in docs/install.sh");
   assert.equal(verMatch[1], pkgVersion);
   assert.match(content, /^set -eu$/m);
   assert.match(content, /\/usr\/bin\/xattr -cr/);
+  assert.match(content, /^is_allowed_url\(\)\s*\{/m);
+  assert.match(content, /https:\/\/dl\.vibepaw\.app\/\?\*/);
+  assert.match(content, /https:\/\/github\.com\/Arongjun\/VibePaw\/\?\*/);
+});
+
+test("docs/install.sh passes POSIX /bin/sh -n syntax check", { skip: POSIX_SH_SKIP }, () => {
+  execFileSync("/bin/sh", ["-n", installScript], { stdio: "pipe" });
 });
 
 test("docs/_headers configures /install.sh as plain UTF-8 text with must-revalidate", () => {
@@ -99,7 +109,10 @@ test("docs/_headers configures /install.sh as plain UTF-8 text with must-revalid
   );
 });
 
-test("docs/install.sh --dry-run resolves arm64, x86_64, and Rosetta Apple Silicon accurately", () => {
+test(
+  "docs/install.sh --dry-run resolves arm64, x86_64, and Rosetta Apple Silicon accurately",
+  { skip: POSIX_SH_SKIP },
+  () => {
   const manifest = JSON.stringify(
     {
       version: "1.6.11",
@@ -138,7 +151,10 @@ test("docs/install.sh --dry-run resolves arm64, x86_64, and Rosetta Apple Silico
   assert.doesNotMatch(rosetta.stdout, /_x64\.dmg/);
 });
 
-test("docs/install.sh --dry-run falls back cleanly on offline/malicious manifests and rejects non-macOS", () => {
+test(
+  "docs/install.sh --dry-run falls back cleanly on offline/malicious manifests and rejects non-macOS",
+  { skip: POSIX_SH_SKIP },
+  () => {
   // Network failure -> smooth fallback to built-in dl.vibepaw.app version
   const offline = runDryRun({ osName: "Darwin", machine: "arm64", curlResponse: null, curlExitCode: 28 });
   assert.equal(offline.status, 0);

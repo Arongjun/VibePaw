@@ -287,15 +287,22 @@ test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownlo
   assert.equal(timedOut, null);
 
   const macAfterTimeout = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, timedOut, "zh");
-  assert.equal(macAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64);
+  assert.equal(macAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
   assert.equal(macAfterTimeout.githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
-  assert.equal(macAfterTimeout.isDirect, true);
+  assert.equal(macAfterTimeout.directHref, BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64);
+  assert.equal(macAfterTimeout.directLabel, "⚡ 国内优化直连");
+  assert.equal(macAfterTimeout.isGithubPrimary, true);
+  assert.equal(macAfterTimeout.isDirect, false);
+  assert.equal(macAfterTimeout.secondaryIsDirect, true);
   assert.equal(macAfterTimeout.recommendedCard, "mac_arm64");
 
   const winAfterTimeout = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, timedOut, "zh");
-  assert.equal(winAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64);
+  assert.equal(winAfterTimeout.href, BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64);
   assert.equal(winAfterTimeout.githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64);
-  assert.equal(winAfterTimeout.isDirect, true);
+  assert.equal(winAfterTimeout.directHref, BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64);
+  assert.equal(winAfterTimeout.isGithubPrimary, true);
+  assert.equal(winAfterTimeout.isDirect, false);
+  assert.equal(winAfterTimeout.secondaryIsDirect, true);
 
   const ok = await fetchDownloadManifest({
     fetchImpl: async () => ({ ok: true, status: 200, json: async () => SAMPLE_R2_MANIFEST }),
@@ -303,70 +310,116 @@ test("fetchDownloadManifest returns null on 404/CORS/timeout while resolveDownlo
   assert.ok(ok);
   assert.equal(ok.versionTag, "v1.6.11");
   const hotUpdated = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, ok, "zh");
-  assert.equal(hotUpdated.href, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.equal(
-    hotUpdated.githubHref,
+    hotUpdated.href,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
   );
+  assert.equal(hotUpdated.githubHref, hotUpdated.href);
+  assert.equal(hotUpdated.directHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.equal(hotUpdated.versionTag, "v1.6.11");
 });
 
-test("resolveDownloadPlan outputs concise Hero labels, exact GitHub hrefs, and full-platform alternates", () => {
+test("resolveDownloadPlan prioritizes GitHub primary button with domestic optimized direct secondary button", () => {
   const manifest = parseDownloadManifest(SAMPLE_R2_MANIFEST);
 
   // macOS Apple Silicon (zh / en)
   const macArmZh = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, manifest, "zh");
-  assert.equal(macArmZh.href, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.equal(
-    macArmZh.githubHref,
+    macArmZh.href,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
   );
-  assert.equal(macArmZh.githubLabel, "GitHub 下载");
-  assert.equal(macArmZh.heroLabel, "⬇ 国内直连 · macOS (M 芯片)");
-  assert.ok(macArmZh.alternates.some((a) => a.id === "mac_intel" && a.href.startsWith("https://dl.vibepaw.app/")));
-  assert.ok(macArmZh.alternates.some((a) => a.id === "windows_x64" && a.href.startsWith("https://dl.vibepaw.app/")));
+  assert.equal(macArmZh.githubHref, macArmZh.href);
+  assert.equal(macArmZh.directHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
+  assert.equal(macArmZh.directLabel, "⚡ 国内优化直连");
+  assert.equal(macArmZh.secondaryHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
+  assert.equal(macArmZh.secondaryLabel, "⚡ 国内优化直连");
+  assert.equal(macArmZh.secondaryIsDirect, true);
+  assert.equal(macArmZh.isGithubPrimary, true);
+  assert.equal(macArmZh.isDirect, false);
+  assert.equal(macArmZh.heroLabel, "⬇ GitHub 下载 · macOS (M 芯片)");
+  assert.equal(macArmZh.navLabel, "GitHub 下载 · v1.6.11");
+  assert.equal(macArmZh.workshopLabel, "⬇ GitHub 下载 macOS (M 芯片) · v1.6.11");
+  assert.match(macArmZh.hintText, /默认优先 GitHub 官方源.*国内优化直连/);
+  assert.ok(macArmZh.alternates.some((a) => a.id === "mac_intel" && a.href.startsWith("https://github.com/Arongjun/VibePaw/releases/download/")));
+  assert.ok(macArmZh.alternates.some((a) => a.id === "windows_x64" && a.href.startsWith("https://github.com/Arongjun/VibePaw/releases/download/")));
   assert.ok(macArmZh.alternates.some((a) => a.id === "all_downloads" && a.href === DOWNLOADS_SECTION_HASH && a.isAnchor));
 
   const macArmEn = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, manifest, "en");
-  assert.equal(macArmEn.heroLabel, "⬇ Direct · macOS (M-Series)");
-  assert.equal(macArmEn.githubLabel, "GitHub Download");
+  assert.equal(macArmEn.heroLabel, "⬇ GitHub · macOS (M-Series)");
+  assert.equal(macArmEn.navLabel, "Download · v1.6.11");
+  assert.equal(macArmEn.directLabel, "⚡ Direct CDN Mirror");
+  assert.equal(macArmEn.directHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
 
   // macOS unknown arch -> defaults to Apple Silicon & surfaces Intel Mac clearly
   const macUnknownZh = resolveDownloadPlan({ os: "macos", arch: "unknown", confidentArch: false }, manifest, "zh");
-  assert.equal(macUnknownZh.href, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
+  assert.equal(
+    macUnknownZh.href,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
+  );
+  assert.equal(macUnknownZh.directHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.match(macUnknownZh.hintText, /Intel Mac/);
   assert.equal(macUnknownZh.alternates[0].id, "mac_intel");
   assert.match(macUnknownZh.alternates[0].label, /Intel Mac/);
 
   // macOS Intel
   const macIntelEn = resolveDownloadPlan({ os: "macos", arch: "x64", confidentArch: true }, manifest, "en");
-  assert.equal(macIntelEn.href, SAMPLE_R2_MANIFEST.downloads.mac_intel);
   assert.equal(
-    macIntelEn.githubHref,
+    macIntelEn.href,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg",
   );
+  assert.equal(macIntelEn.directHref, SAMPLE_R2_MANIFEST.downloads.mac_intel);
+  assert.equal(macIntelEn.directLabel, "⚡ Direct CDN Mirror");
   assert.equal(macIntelEn.recommendedCard, "mac_intel");
-  assert.equal(macIntelEn.heroLabel, "⬇ Direct · macOS (Intel)");
+  assert.equal(macIntelEn.heroLabel, "⬇ GitHub · macOS (Intel)");
 
   // Windows (zh / en)
   const winZh = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, manifest, "zh");
-  assert.equal(winZh.href, SAMPLE_R2_MANIFEST.downloads.windows_x64);
   assert.equal(
-    winZh.githubHref,
+    winZh.href,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe",
   );
-  assert.equal(winZh.heroLabel, "⬇ 国内直连 · Windows 版");
+  assert.equal(winZh.directHref, SAMPLE_R2_MANIFEST.downloads.windows_x64);
+  assert.equal(winZh.directLabel, "⚡ 国内优化直连");
+  assert.equal(winZh.heroLabel, "⬇ GitHub 下载 · Windows 版");
+  assert.equal(winZh.navLabel, "GitHub 下载 · v1.6.11");
 
   const winEn = resolveDownloadPlan({ os: "windows", arch: "x64", confidentArch: true }, manifest, "en");
-  assert.equal(winEn.heroLabel, "⬇ Direct · Windows");
+  assert.equal(winEn.heroLabel, "⬇ GitHub · Windows");
+  assert.equal(winEn.navLabel, "Download · v1.6.11");
+  assert.equal(winEn.directLabel, "⚡ Direct CDN Mirror");
 
-  // Mobile
+  // Hot-update to future version updates BOTH GitHub primary & domestic direct secondary
+  const futureManifest = parseDownloadManifest({
+    version: "1.7.0",
+    downloads: {
+      mac_arm64: "https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_aarch64.dmg",
+      mac_intel: "https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_x64.dmg",
+      windows_x64: "https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_x64-setup.exe",
+    },
+  });
+  const futurePlan = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, futureManifest, "zh");
+  assert.equal(
+    futurePlan.href,
+    "https://github.com/Arongjun/VibePaw/releases/download/v1.7.0/VibePaw_1.7.0_aarch64.dmg",
+  );
+  assert.equal(
+    futurePlan.directHref,
+    "https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_aarch64.dmg",
+  );
+  assert.equal(futurePlan.navLabel, "GitHub 下载 · v1.7.0");
+
+  // Mobile -> primary guides to #downloads, parallel secondary is GitHub Releases
   const mobileZh = resolveDownloadPlan({ os: "mobile", mobileKind: "ios", arch: "unknown", confidentArch: false }, null, "zh");
   assert.equal(mobileZh.href, DOWNLOADS_SECTION_HASH);
   assert.equal(mobileZh.githubHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(mobileZh.secondaryHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(mobileZh.secondaryLabel, "GitHub Releases");
+  assert.equal(mobileZh.secondaryIsDirect, false);
+  assert.equal(mobileZh.directHref, "");
   assert.equal(mobileZh.isAnchor, true);
   assert.equal(mobileZh.copySiteOnMobile, true);
-  assert.equal(mobileZh.alternates.filter((a) => a.isDirect && a.href.startsWith("https://dl.vibepaw.app/")).length, 3);
+  assert.equal(mobileZh.alternates.filter((a) => a.href.startsWith("https://github.com/Arongjun/VibePaw/releases/download/")).length, 3);
+  assert.equal(mobileZh.alternates.filter((a) => a.directHref && a.directHref.startsWith("https://dl.vibepaw.app/")).length, 3);
 
   const mobileWorkshopEn = resolveDownloadPlan(
     { os: "mobile", mobileKind: "android", arch: "unknown", confidentArch: false },
@@ -375,21 +428,27 @@ test("resolveDownloadPlan outputs concise Hero labels, exact GitHub hrefs, and f
     { downloadsHref: WEBSITE_DOWNLOADS_URL },
   );
   assert.equal(mobileWorkshopEn.href, WEBSITE_DOWNLOADS_URL);
+  assert.equal(mobileWorkshopEn.secondaryHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(mobileWorkshopEn.secondaryLabel, "GitHub Releases");
   assert.equal(mobileWorkshopEn.isAnchor, false);
 
-  // Linux & Unknown OS
+  // Linux & Unknown OS -> primary guides to #downloads, parallel secondary is GitHub Releases
   const linuxEn = resolveDownloadPlan({ os: "linux", arch: "unknown", confidentArch: false }, null, "en");
   assert.equal(linuxEn.href, DOWNLOADS_SECTION_HASH);
   assert.equal(linuxEn.githubHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(linuxEn.secondaryHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(linuxEn.secondaryLabel, "GitHub Releases");
   assert.equal(linuxEn.isAnchor, true);
 
   const unknownZh = resolveDownloadPlan({ os: "unknown", arch: "unknown", confidentArch: false }, null, "zh");
   assert.equal(unknownZh.href, DOWNLOADS_SECTION_HASH);
   assert.equal(unknownZh.githubHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(unknownZh.secondaryHref, GITHUB_RELEASES_LATEST_URL);
+  assert.equal(unknownZh.secondaryLabel, "GitHub Releases");
   assert.equal(unknownZh.isAnchor, true);
 });
 
-test("getDownloadCards provides synced direct and GitHub URLs and applyDownloadAnchor manages targets", () => {
+test("getDownloadCards provides GitHub primary and domestic direct mirror URLs and applyDownloadAnchor manages targets", () => {
   const defaultCards = getDownloadCards(null);
   assert.equal(defaultCards.length, 3);
   assert.deepEqual(
@@ -397,20 +456,26 @@ test("getDownloadCards provides synced direct and GitHub URLs and applyDownloadA
     ["mac_arm64", "mac_intel", "windows_x64"],
   );
   assert.equal(defaultCards[0].filename, `VibePaw_${pkgVersion}_aarch64.dmg`);
+  assert.equal(defaultCards[0].href, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
   assert.equal(defaultCards[0].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64);
+  assert.equal(defaultCards[0].directHref, BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64);
   assert.equal(defaultCards[1].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_intel);
+  assert.equal(defaultCards[1].directHref, BUILTIN_FALLBACK_MANIFEST.downloads.mac_intel);
   assert.equal(defaultCards[2].githubHref, BUILTIN_FALLBACK_MANIFEST.githubDownloads.windows_x64);
+  assert.equal(defaultCards[2].directHref, BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64);
 
   const updatedCards = getDownloadCards(parseDownloadManifest(SAMPLE_R2_MANIFEST));
   assert.equal(updatedCards[0].filename, "VibePaw_1.6.11_aarch64.dmg");
   assert.equal(
-    updatedCards[0].githubHref,
+    updatedCards[0].href,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg",
   );
+  assert.equal(updatedCards[0].directHref, SAMPLE_R2_MANIFEST.downloads.mac_arm64);
   assert.equal(
     updatedCards[2].githubHref,
     "https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe",
   );
+  assert.equal(updatedCards[2].directHref, SAMPLE_R2_MANIFEST.downloads.windows_x64);
 
   const makeMockAnchor = () => {
     const attrs = new Map();
@@ -426,7 +491,7 @@ test("getDownloadCards provides synced direct and GitHub URLs and applyDownloadA
   const anchorEl = makeMockAnchor();
   anchorEl.setAttribute("target", "_blank");
   anchorEl.setAttribute("rel", "noopener");
-  applyDownloadAnchor(anchorEl, { href: "#downloads", isDirect: false, isAnchor: true }, "直连下载");
+  applyDownloadAnchor(anchorEl, { href: "#downloads", isDirect: false, isAnchor: true }, "查看全平台下载");
   assert.equal(anchorEl.href, "#downloads");
   assert.equal(anchorEl.attrs.has("target"), false);
   assert.equal(anchorEl.attrs.has("rel"), false);
@@ -436,13 +501,22 @@ test("getDownloadCards provides synced direct and GitHub URLs and applyDownloadA
   applyDownloadAnchor(
     directEl,
     { href: BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64, isDirect: true, isAnchor: false },
-    "⬇ 国内直连",
+    "⚡ 国内优化直连",
   );
   assert.equal(directEl.attrs.has("target"), false);
   assert.equal(directEl.attrs.get("rel"), "noopener");
 
+  const ghEl = makeMockAnchor();
+  applyDownloadAnchor(
+    ghEl,
+    { href: BUILTIN_FALLBACK_MANIFEST.githubDownloads.mac_arm64, isDirect: false, isAnchor: false },
+    "⬇ GitHub 下载 · macOS (M 芯片)",
+  );
+  assert.equal(ghEl.attrs.get("target"), "_blank");
+  assert.equal(ghEl.attrs.get("rel"), "noopener");
+
   const extEl = makeMockAnchor();
-  applyDownloadAnchor(extEl, { href: WEBSITE_DOWNLOADS_URL, isDirect: false, isAnchor: false }, "Direct Downloads");
+  applyDownloadAnchor(extEl, { href: WEBSITE_DOWNLOADS_URL, isDirect: false, isAnchor: false }, "All Downloads");
   assert.equal(extEl.attrs.get("target"), "_blank");
   assert.equal(extEl.attrs.get("rel"), "noopener");
 });

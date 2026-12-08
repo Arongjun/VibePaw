@@ -78,12 +78,13 @@ const WS_I18N = {
   zh: {
     wsNavBadge: "3D 捏宠工坊",
     navPlayground: "返回官网",
-    navDownload: "下载桌面版",
+    navDownload: "GitHub 下载",
+    navDirect: "⚡ 国内优化直连",
     sbPill: "好友作品直达",
     sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
     sbCopyImport: "复制桌面导入链接",
-    sbGetApp: "国内直连获取",
-    sbGithubApp: "GitHub 下载",
+    sbGetApp: "⬇ GitHub 官方下载",
+    sbDirectApp: "⚡ 国内优化直连",
     orbLabel: "视角",
     viewFront: "正面",
     viewSide: "侧面",
@@ -302,22 +303,23 @@ const WS_I18N = {
     gs3Title: "一键粘贴或拖入文件立即变身",
     gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 立刻复制当前角色导入链接",
-    gmDownload: "⬇ 国内高速直连",
-    gmGithubDownload: "GitHub 下载",
-    gmAllDownloads: "全部平台直连",
-    gmGithubBackup: "GitHub 下载",
-    gmOtherPlatforms: "其他平台 / GitHub 下载",
+    gmDownload: "⬇ GitHub 官方下载",
+    gmDirectDownload: "⚡ 国内优化直连",
+    gmAllDownloads: "全部下载通道",
+    gmGithubBackup: "GitHub Releases",
+    gmOtherPlatforms: "其他平台 / GitHub Releases",
     gmOtherPrefix: "其他平台：",
   },
   en: {
     wsNavBadge: "3D Workshop",
     navPlayground: "Back Home",
-    navDownload: "Download App",
+    navDownload: "Download",
+    navDirect: "⚡ Direct CDN Mirror",
     sbPill: "Shared Pet Ready",
     sbSub: "Drag to spin 360° or type on the stage; copy the import URL and paste it into open-source desktop VibePaw!",
     sbCopyImport: "Copy Desktop Import URL",
-    sbGetApp: "Direct Download",
-    sbGithubApp: "GitHub Download",
+    sbGetApp: "⬇ GitHub Download",
+    sbDirectApp: "⚡ Direct CDN Mirror",
     orbLabel: "Orbit",
     viewFront: "Front",
     viewSide: "Side",
@@ -533,11 +535,11 @@ const WS_I18N = {
     gs3Title: "Paste or Drop to Morph Instantly",
     gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
     gmCopyNow: "🔗 Copy Current Pet URL Now",
-    gmDownload: "⬇ Direct Download",
-    gmGithubDownload: "GitHub Download",
-    gmAllDownloads: "All Platforms",
-    gmGithubBackup: "GitHub Download",
-    gmOtherPlatforms: "Other platforms / GitHub Download",
+    gmDownload: "⬇ GitHub Download",
+    gmDirectDownload: "⚡ Direct CDN Mirror",
+    gmAllDownloads: "All Downloads",
+    gmGithubBackup: "GitHub Releases",
+    gmOtherPlatforms: "Other platforms / GitHub Releases",
     gmOtherPrefix: "Other platforms:",
     stageFallbackTitle: "3D Workshop Stage Unavailable",
     stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
@@ -580,10 +582,11 @@ function pushUndoSnapshot(prevBp, { coalesce = false } = {}) {
 }
 
 const wsNavDownloadEl = document.getElementById("ws-nav-download");
+const wsNavDirectEl = document.getElementById("ws-nav-direct");
 const sbGetAppEl = document.getElementById("sb-get-app");
-const sbGithubAppEl = document.getElementById("sb-github-app");
+const sbDirectAppEl = document.getElementById("sb-direct-app");
 const gmDownloadEl = document.getElementById("gm-download");
-const gmGithubDownloadEl = document.getElementById("gm-github-download");
+const gmDirectDownloadEl = document.getElementById("gm-direct-download");
 const gmDlAltsEl = document.getElementById("gm-dl-alts");
 
 const wsSmartDl = {
@@ -599,14 +602,32 @@ function renderWorkshopDownload() {
     downloadsHref: WEBSITE_DOWNLOADS_URL,
   });
   applyDownloadAnchor(wsNavDownloadEl, plan, plan.navLabel);
+  if (wsNavDirectEl) {
+    if (plan.directHref) {
+      wsNavDirectEl.hidden = false;
+      applyDownloadAnchor(
+        wsNavDirectEl,
+        { href: plan.directHref, isDirect: true, isAnchor: false },
+        plan.directLabel,
+      );
+    } else {
+      wsNavDirectEl.hidden = true;
+    }
+  }
   applyDownloadAnchor(sbGetAppEl, plan, plan.workshopLabel);
   applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
-  for (const ghEl of [sbGithubAppEl, gmGithubDownloadEl]) {
-    if (ghEl && plan.githubHref) {
-      ghEl.href = plan.githubHref;
-      ghEl.textContent = plan.githubLabel;
-      ghEl.setAttribute("target", "_blank");
-      ghEl.setAttribute("rel", "noopener");
+  for (const secEl of [sbDirectAppEl, gmDirectDownloadEl]) {
+    if (secEl && plan.secondaryHref) {
+      applyDownloadAnchor(
+        secEl,
+        {
+          href: plan.secondaryHref,
+          isDirect: Boolean(plan.secondaryIsDirect),
+          isAnchor: false,
+        },
+        plan.secondaryLabel,
+      );
+      secEl.classList.toggle("accent", Boolean(plan.secondaryIsDirect));
     }
   }
   if (gmDlAltsEl) {
@@ -647,7 +668,7 @@ function renderWorkshopDownload() {
 }
 
 function initWorkshopDownload() {
-  // 1. 0ms 立即生效：用内置 dl.vibepaw.app 清单与同步平台检测升级全部下载入口
+  // 1. 0ms 立即生效：用内置双通道清单与同步平台检测升级全部下载入口（优先 GitHub + 并列国内优化直连）
   wsSmartDl.platform = detectPlatformSync();
   wsSmartDl.manifest = BUILTIN_FALLBACK_MANIFEST;
   wsSmartDl.ready = true;
@@ -668,7 +689,7 @@ function initWorkshopDownload() {
     })
     .catch(() => {});
 
-  // 3. 后台静默拉取 downloads.json 热更新（断网或超时始终保持 BUILTIN_FALLBACK_MANIFEST，绝不退回 GitHub）
+  // 3. 后台静默拉取 downloads.json 热更新（断网或超时始终保持 BUILTIN_FALLBACK_MANIFEST 双通道可用）
   fetchDownloadManifest()
     .then((remoteManifest) => {
       if (remoteManifest) {
