@@ -177,7 +177,15 @@
       </div>
     </div>
 
-    <div class="group ai-menu-list" id="ai-menu-list" hidden></div>
+    <div class="group ai-menu-list" id="ai-menu-list" hidden>
+      <div id="ai-active-list" class="ai-active-list" hidden></div>
+      <button type="button" class="ai-tools-toggle" id="ai-tools-toggle" data-act="toggle-ai-tools" aria-expanded="false" title="单独开启或关闭各 AI 助手监控开关">
+        <span class="m-label" id="ai-tools-summary">监控子项 · 10/10</span>
+        <span class="m-hint" id="ai-tools-hint">Orca 等</span>
+        <span class="more-caret" id="ai-tools-caret">▾</span>
+      </button>
+      <div id="ai-tools-grid" class="ai-tools-grid" hidden role="group" aria-label="AI 监控工具开关"></div>
+    </div>
 
     <div class="group">
       <button class="warn" data-act="perm" data-perm hidden><span>授予输入监控权限…</span></button>

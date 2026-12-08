@@ -23,6 +23,14 @@ import {
   resolveAutostartLocale,
 } from "./autostart-ui.js";
 import {
+  buildAiToolsMenuEntries,
+  filterEnabledAiStatuses,
+  getAiToolColor,
+  loadDisabledAiTools,
+  saveDisabledAiTools,
+  toggleDisabledAiTool,
+} from "./ai-tools.js";
+import {
   BASE_H,
   BASE_W,
   MAX_SCALE,
@@ -123,7 +131,10 @@ const S = {
   activeCustomPet: null,
   locked: false,
   aiEnabled: true,
+  aiDisabledTools: new Set(),
+  aiRawStatuses: [],
   aiStatuses: [],
+  menuAiToolsOpen: false,
   aiCelebrateAt: 0,
   aiCelebrateUntil: -1e9,
   aiWaitSince: -1e9,
@@ -1828,6 +1839,7 @@ function triggerLocalDismiss(id) {
   const entry = aiPillMap.get(id);
   if (entry) startPillLeave(id, entry);
   S.mcpAiMap.delete(id);
+  S.aiRawStatuses = S.aiRawStatuses.map((s) => (s.id === id ? { ...s, state: "idle", detail: "" } : s));
   S.aiStatuses = S.aiStatuses.map((s) => (s.id === id ? { ...s, state: "idle", detail: "" } : s));
   prevAiStates.set(id, "idle");
   renderAiMenuList();
@@ -1835,17 +1847,55 @@ function triggerLocalDismiss(id) {
   if (T) invoke("dismiss_ai_tool", { id }).catch(() => {});
 }
 
+function syncAiMonitorBackend() {
+  if (T) {
+    invoke("set_ai_monitor_enabled", {
+      enabled: S.aiEnabled,
+      disabledTools: [...S.aiDisabledTools],
+    }).catch(() => {});
+  }
+}
+
 function setAiMonitorEnabled(next) {
   S.aiEnabled = !!next;
   localStorage.setItem("vibepaw.aiMonitor", S.aiEnabled ? "1" : "0");
-  if (T) invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
-  if (!S.aiEnabled) applyAiStatuses([]);
+  syncAiMonitorBackend();
+  if (!S.aiEnabled) {
+    applyAiStatuses(
+      S.aiRawStatuses.map((s) => ({ ...s, state: "idle", detail: "", throughput: null })),
+    );
+  }
   updateMenuState();
   scheduleTraySync();
 }
 
+function toggleAiToolMonitor(id, explicitEnabled = null) {
+  const key = String(id || "").trim();
+  if (!key) return;
+  let nextSet;
+  if (typeof explicitEnabled === "boolean") {
+    nextSet = new Set(S.aiDisabledTools);
+    if (explicitEnabled) nextSet.delete(key);
+    else nextSet.add(key);
+  } else {
+    nextSet = toggleDisabledAiTool(S.aiDisabledTools, key).disabledSet;
+  }
+  S.aiDisabledTools = nextSet;
+  saveDisabledAiTools(S.aiDisabledTools);
+  if (S.aiDisabledTools.has(key)) {
+    const entry = aiPillMap.get(key);
+    if (entry) startPillLeave(key, entry);
+    prevAiStates.set(key, "idle");
+  }
+  syncAiMonitorBackend();
+  applyAiStatuses(S.aiRawStatuses);
+  updateMenuState();
+}
+
 function applyAiStatuses(rawList, opts = {}) {
-  let list = Array.isArray(rawList) ? rawList.slice() : [];
+  const baseRaw = Array.isArray(rawList) ? rawList.slice() : [];
+  S.aiRawStatuses = baseRaw;
+  let list = baseRaw.slice();
   if (S.mcpAiMap.size) {
     const idxById = new Map(list.map((s, idx) => [s.id, idx]));
     for (const [id, entry] of S.mcpAiMap.entries()) {
@@ -1854,6 +1904,7 @@ function applyAiStatuses(rawList, opts = {}) {
       else list.push(entry);
     }
   }
+  list = filterEnabledAiStatuses(list, S.aiDisabledTools);
   let newlyDone = false;
   let newlyWaiting = false;
   const doneTools = [];
@@ -2041,6 +2092,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     const pill = document.createElement("div");
     pill.className = `ai-pill ${s.state} entering`;
     pill.dataset.toolId = s.id;
+    pill.style.setProperty("--ai-brand-color", getAiToolColor(s.id));
     pill.title = pillTitle;
 
     const brand = document.createElement("span");
@@ -2152,39 +2204,90 @@ function renderAiBar(forceImmediateLeaveIds = null) {
   }
 }
 
-function renderAiMenuList() {
+function renderAiMenuList(syncRemote = true) {
   const listEl = document.getElementById("ai-menu-list");
   if (!listEl) return;
+  const activeEl = document.getElementById("ai-active-list");
+  const toggleBtn = document.getElementById("ai-tools-toggle");
+  const summaryEl = document.getElementById("ai-tools-summary");
+  const hintEl = document.getElementById("ai-tools-hint");
+  const gridEl = document.getElementById("ai-tools-grid");
   const active = S.aiEnabled
     ? S.aiStatuses.filter((s) => s.state === "working" || s.state === "attention")
     : [];
-  if (!active.length) {
+  const tools = buildAiToolsMenuEntries(S.aiRawStatuses, S.aiDisabledTools);
+
+  if (!S.aiEnabled) {
     listEl.hidden = true;
-    listEl.innerHTML = "";
+    if (activeEl) {
+      activeEl.hidden = true;
+      activeEl.innerHTML = "";
+    }
+    if (gridEl) gridEl.hidden = true;
+    if (syncRemote && T && S.menuOpen) {
+      invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
+    }
     return;
   }
+
   listEl.hidden = false;
-  listEl.replaceChildren(
-    ...active.map((s) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.addEventListener("click", () => {
-        if (T) invoke("focus_ai_tool", { id: s.id }).catch(() => {});
-        closeMenu();
-      });
-      const dot = document.createElement("i");
-      dot.className = "ai-dot";
-      dot.style.background = s.state === "attention" ? "#f57c20" : "#4d8ef2";
-      const nm = document.createElement("span");
-      nm.textContent = s.name;
-      const dt = document.createElement("span");
-      dt.className = "ai-detail";
-      dt.textContent = formatAiDetail(s);
-      btn.append(dot, nm, dt);
-      return btn;
-    }),
-  );
-  if (T && S.menuOpen) {
+  if (activeEl) {
+    if (!active.length) {
+      activeEl.hidden = true;
+      activeEl.innerHTML = "";
+    } else {
+      activeEl.hidden = false;
+      activeEl.replaceChildren(
+        ...active.map((s) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.addEventListener("click", () => {
+            if (T) invoke("focus_ai_tool", { id: s.id }).catch(() => {});
+            closeMenu();
+          });
+          const dot = document.createElement("i");
+          dot.className = "ai-dot";
+          dot.style.background = s.state === "attention" ? "#f57c20" : getAiToolColor(s.id);
+          const nm = document.createElement("span");
+          nm.textContent = s.name;
+          const dt = document.createElement("span");
+          dt.className = "ai-detail";
+          dt.textContent = formatAiDetail(s);
+          btn.append(dot, nm, dt);
+          return btn;
+        }),
+      );
+    }
+  }
+  const enabledCount = tools.filter((t) => t.enabled).length;
+  const installedCount = tools.filter((t) => t.installed).length;
+  if (summaryEl) summaryEl.textContent = `监控子项 · ${enabledCount}/${tools.length}`;
+  if (hintEl) hintEl.textContent = installedCount > 0 ? `已检 ${installedCount} 款` : "单独开关";
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(!!S.menuAiToolsOpen));
+  if (gridEl) {
+    gridEl.hidden = !S.menuAiToolsOpen;
+    gridEl.replaceChildren(
+      ...tools.map((tool) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `ai-tool-chip${tool.enabled ? " on" : ""}${tool.installed ? " is-installed" : ""}`;
+        btn.dataset.act = "ai-tool-toggle";
+        btn.dataset.aiId = tool.id;
+        btn.setAttribute("role", "menuitemcheckbox");
+        btn.setAttribute("aria-checked", String(tool.enabled));
+        btn.title = `${tool.name}（${tool.installed ? "本机已检测到" : "未检测到"} · 点击${tool.enabled ? "关闭" : "开启"}监控）`;
+        const dot = document.createElement("i");
+        dot.className = "ai-tool-dot";
+        dot.style.background = tool.enabled ? tool.color : "currentColor";
+        const label = document.createElement("span");
+        label.className = "ai-tool-name";
+        label.textContent = tool.shortName || tool.name;
+        btn.append(dot, label);
+        return btn;
+      }),
+    );
+  }
+  if (syncRemote && T && S.menuOpen) {
     invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
   }
 }
@@ -2940,6 +3043,7 @@ window.__VIBEPAW_AI_DEBUG = {
     applyAiStatuses(Array.isArray(list) ? list : []);
   },
   dismiss: (id) => triggerLocalDismiss(id),
+  setToolEnabled: (id, enabled) => toggleAiToolMonitor(id, !!enabled),
   switchSkin: (id) => switchSkin(id),
   pressKey: (label) => pressKey(label),
   setShield: (active) => setPasswordShield(active),
@@ -3186,6 +3290,7 @@ function buildMenuStateSnapshot() {
     menuMoreOpen: !!S.menuMoreOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
     menuImportOpen: !!S.menuImportOpen,
+    menuAiToolsOpen: !!S.menuAiToolsOpen,
     menuImportHint: S.menuImportHint || "",
     menuImportHintErr: !!S.menuImportHintErr,
     aiCount: attnN + workN,
@@ -3196,6 +3301,7 @@ function buildMenuStateSnapshot() {
       state: s.state,
       detail: formatAiDetail(s),
     })),
+    aiTools: buildAiToolsMenuEntries(S.aiRawStatuses, S.aiDisabledTools),
     updateInfo: S.updateInfo || null,
     permission: !!S.permission,
   };
@@ -3233,6 +3339,7 @@ function closeMenu() {
   S.menuMoreOpen = false;
   S.menuSkinsOpen = false;
   S.menuImportOpen = false;
+  S.menuAiToolsOpen = false;
   S.menuImportHint = "";
   S.menuImportHintErr = false;
   if (T) invoke("close_pet_menu").catch(() => {});
@@ -3329,6 +3436,7 @@ function updateMenuState() {
     aiCountEl.textContent = String(total);
     aiCountEl.classList.toggle("working", attnN === 0 && workN > 0);
   }
+  renderAiMenuList(false);
   // 在线升级按钮
   const upBtn = document.getElementById("menu-update");
   const upLabel = document.getElementById("update-label");
@@ -3415,6 +3523,18 @@ async function handleMenuAction(act, data = {}) {
   if (act === "ai-focus") {
     if (T && data.aiId) invoke("focus_ai_tool", { id: data.aiId }).catch(() => {});
     closeMenu();
+    return;
+  }
+  if (act === "toggle-ai-tools") {
+    S.menuAiToolsOpen = typeof data.open === "boolean" ? data.open : !S.menuAiToolsOpen;
+    renderAiMenuList();
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    return;
+  }
+  if (act === "ai-tool-toggle" && data.aiId) {
+    toggleAiToolMonitor(data.aiId);
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
     return;
   }
   if (act === "size-reset") {
@@ -3599,6 +3719,7 @@ menuEl.addEventListener("click", (e) => {
   if (!t) return;
   handleMenuAction(t.dataset.act, {
     skin: t.dataset.skin,
+    aiId: t.dataset.aiId,
     petId: t.dataset.petId,
     mode: t.dataset.encourageMode,
   });
@@ -4088,6 +4209,7 @@ async function start() {
   const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
   const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
+  S.aiDisabledTools = loadDisabledAiTools();
   S.sfxEnabled = localStorage.getItem("vibepaw.sfx") === "1";
   sfx.setEnabled(S.sfxEnabled);
   try {
@@ -4145,7 +4267,7 @@ async function start() {
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
     invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.6"; updateMenuState(); }).catch(() => {});
-    invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
+    syncAiMonitorBackend();
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }

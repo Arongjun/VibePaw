@@ -4,6 +4,7 @@
 import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
+import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -15,6 +16,11 @@ const scaleValue = document.getElementById("scale-value");
 const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
 const aiListEl = document.getElementById("ai-menu-list");
+const aiActiveListEl = document.getElementById("ai-active-list");
+const aiToolsToggleBtn = document.getElementById("ai-tools-toggle");
+const aiToolsSummaryEl = document.getElementById("ai-tools-summary");
+const aiToolsHintEl = document.getElementById("ai-tools-hint");
+const aiToolsGridEl = document.getElementById("ai-tools-grid");
 const importPanelEl = document.getElementById("workshop-import-panel");
 const importToggleBtn = document.getElementById("ws-import-toggle");
 const importHintEl = document.getElementById("ws-imp-hint");
@@ -30,6 +36,7 @@ let osThemeHint = null;
 let moreOpen = false;
 let skinsOpen = false;
 let importOpen = false;
+let aiToolsOpen = false;
 let lastState = null;
 let lastAutostartFocusRefreshAt = 0;
 
@@ -226,32 +233,88 @@ function applyState(st) {
     aiCountEl.classList.toggle("working", !!st.aiWorkingOnly);
   }
 
+  if (typeof st.menuAiToolsOpen === "boolean") {
+    aiToolsOpen = st.menuAiToolsOpen;
+  }
+
+  const aiEnabled = toggles.ai !== false;
   const items = Array.isArray(st.aiItems) ? st.aiItems : [];
+  const toolsList = Array.isArray(st.aiTools) && st.aiTools.length
+    ? st.aiTools
+    : AI_TOOLS_CATALOG.map((t) => ({ ...t, installed: false, enabled: true, state: "idle" }));
+
   if (aiListEl) {
-    if (!items.length) {
+    if (!aiEnabled) {
       aiListEl.hidden = true;
-      aiListEl.innerHTML = "";
+      if (aiActiveListEl) {
+        aiActiveListEl.hidden = true;
+        aiActiveListEl.innerHTML = "";
+      }
+      if (aiToolsGridEl) aiToolsGridEl.hidden = true;
     } else {
       aiListEl.hidden = false;
-      aiListEl.replaceChildren(
-        ...items.map((s) => {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.dataset.act = "ai-focus";
-          btn.dataset.aiId = s.id;
-          const dot = document.createElement("i");
-          dot.className = "ai-dot";
-          dot.style.background = s.state === "attention" ? "#f59e0b" : "#38bdf8";
-          const nm = document.createElement("span");
-          nm.textContent = s.name;
-          const dt = document.createElement("span");
-          dt.className = "ai-detail";
-          dt.textContent = s.detail || "";
-          btn.title = s.detail ? `${s.name} · ${s.detail}` : s.name;
-          btn.append(dot, nm, dt);
-          return btn;
-        }),
-      );
+      if (aiActiveListEl) {
+        if (!items.length) {
+          aiActiveListEl.hidden = true;
+          aiActiveListEl.innerHTML = "";
+        } else {
+          aiActiveListEl.hidden = false;
+          aiActiveListEl.replaceChildren(
+            ...items.map((s) => {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.dataset.act = "ai-focus";
+              btn.dataset.aiId = s.id;
+              const dot = document.createElement("i");
+              dot.className = "ai-dot";
+              dot.style.background = s.state === "attention" ? "#f59e0b" : getAiToolColor(s.id);
+              const nm = document.createElement("span");
+              nm.textContent = s.name;
+              const dt = document.createElement("span");
+              dt.className = "ai-detail";
+              dt.textContent = s.detail || "";
+              btn.title = s.detail ? `${s.name} · ${s.detail}` : s.name;
+              btn.append(dot, nm, dt);
+              return btn;
+            }),
+          );
+        }
+      }
+      const enabledCount = toolsList.filter((t) => t.enabled !== false).length;
+      const installedCount = toolsList.filter((t) => !!t.installed).length;
+      if (aiToolsSummaryEl) {
+        aiToolsSummaryEl.textContent = `监控子项 · ${enabledCount}/${toolsList.length}`;
+      }
+      if (aiToolsHintEl) {
+        aiToolsHintEl.textContent = installedCount > 0 ? `已检 ${installedCount} 款` : "单独开关";
+      }
+      if (aiToolsToggleBtn) {
+        aiToolsToggleBtn.setAttribute("aria-expanded", String(aiToolsOpen));
+      }
+      if (aiToolsGridEl) {
+        aiToolsGridEl.hidden = !aiToolsOpen;
+        aiToolsGridEl.replaceChildren(
+          ...toolsList.map((tool) => {
+            const on = tool.enabled !== false;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `ai-tool-chip${on ? " on" : ""}${tool.installed ? " is-installed" : ""}`;
+            btn.dataset.act = "ai-tool-toggle";
+            btn.dataset.aiId = tool.id;
+            btn.setAttribute("role", "menuitemcheckbox");
+            btn.setAttribute("aria-checked", String(on));
+            btn.title = `${tool.name}（${tool.installed ? "本机已检测到" : "未检测到"} · 点击${on ? "关闭" : "开启"}监控）`;
+            const dot = document.createElement("i");
+            dot.className = "ai-tool-dot";
+            dot.style.background = on ? (tool.color || getAiToolColor(tool.id)) : "currentColor";
+            const label = document.createElement("span");
+            label.className = "ai-tool-name";
+            label.textContent = tool.shortName || tool.name;
+            btn.append(dot, label);
+            return btn;
+          }),
+        );
+      }
     }
   }
 
@@ -340,6 +403,35 @@ menuEl.addEventListener("click", async (e) => {
   }
   if (act === "autostart") {
     await autostartCtrl.toggle();
+    return;
+  }
+  if (act === "toggle-ai-tools") {
+    aiToolsOpen = !aiToolsOpen;
+    if (aiToolsGridEl) aiToolsGridEl.hidden = !aiToolsOpen;
+    if (aiToolsToggleBtn) aiToolsToggleBtn.setAttribute("aria-expanded", String(aiToolsOpen));
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "toggle-ai-tools", open: aiToolsOpen } }).catch(() => {});
+    return;
+  }
+  if (act === "ai-tool-toggle" && t.dataset.aiId) {
+    const targetId = t.dataset.aiId;
+    const prevTools = Array.isArray(lastState?.aiTools)
+      ? lastState.aiTools
+      : AI_TOOLS_CATALOG.map((item) => ({ ...item, installed: false, enabled: true, state: "idle" }));
+    const nextTools = prevTools.map((item) =>
+      item.id === targetId ? { ...item, enabled: item.enabled === false } : item,
+    );
+    const nextItems = Array.isArray(lastState?.aiItems)
+      ? lastState.aiItems.filter((item) => item.id !== targetId || nextTools.find((x) => x.id === targetId)?.enabled)
+      : [];
+    applyState({
+      ...(lastState || {}),
+      menuAiToolsOpen: aiToolsOpen,
+      aiTools: nextTools,
+      aiItems: nextItems,
+      aiCount: nextItems.length,
+    });
+    invoke("dispatch_pet_menu_action", { payload: { act: "ai-tool-toggle", aiId: targetId } }).catch(() => {});
     return;
   }
   if (act === "toggle-more") {

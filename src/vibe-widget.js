@@ -12,7 +12,7 @@ const STATS_PREFIX = "vibepaw.stats.";
 const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const THEME_MODES = ["auto", "light", "dark"];
-const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80" };
+const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80", orca: "#2da89b" };
 
 const rankEl = document.getElementById("vw-rank");
 const keysEl = document.getElementById("vw-keys");
@@ -307,7 +307,7 @@ function renderMetrics(force = false) {
     legendEl.textContent =
       focusMins > 0 || clicks > 0
         ? `今日专注 ${focusMins}m · 鼠标点击 ${clicks.toLocaleString()} 次`
-        : "等待本机 Claude / Codex / Antigravity 对话活动…";
+        : "等待本机 Claude / Codex / Antigravity / Orca 对话活动…";
   }
 
   if (leverageEl) {

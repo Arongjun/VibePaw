@@ -31,7 +31,7 @@
     "build": "tauri build",
     "package": "node scripts/package.mjs",
     "demo:sync": "node scripts/sync-demo.mjs",
-    "check": "node scripts/check.mjs && node --test tests/plush-arm-pose.test.mjs tests/skin-picker.test.mjs tests/pet-blueprint.test.mjs tests/vibe-card.test.mjs tests/encourage-engine.test.mjs tests/hud-layout.test.mjs tests/download-helper.test.mjs tests/finalize-latest-json.test.mjs tests/autostart-ui.test.mjs",
+    "check": "node scripts/check.mjs && node --test tests/plush-arm-pose.test.mjs tests/skin-picker.test.mjs tests/pet-blueprint.test.mjs tests/vibe-card.test.mjs tests/encourage-engine.test.mjs tests/hud-layout.test.mjs tests/ai-tools.test.mjs tests/download-helper.test.mjs tests/finalize-latest-json.test.mjs tests/autostart-ui.test.mjs",
     "test": "npm run check && cargo test --manifest-path src-tauri/Cargo.toml",
     "hook:claude": "node scripts/install-claude-hook.mjs",
     "release": "npm run demo:sync && npm run build && npm run package",

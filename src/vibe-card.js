@@ -1318,12 +1318,14 @@ const EDITORIAL_TOOL_COLORS_DARK = {
   antigravity: "#d8b46c",
   claude: "#d4856a",
   codex: "#7cb59a",
+  orca: "#5eead4",
 };
 
 const EDITORIAL_TOOL_COLORS_LIGHT = {
   antigravity: "#9d6b26",
   claude: "#b8563c",
   codex: "#36785d",
+  orca: "#0f766e",
 };
 
 let cachedGrainDark = null;
@@ -1737,7 +1739,7 @@ export function renderVibeCardDataUrl({
     c.fillText(
       totalTokens > 0
         ? `输出 ${formatTokens(outputTokens)}${ach.aiOutputChars > 0 ? `（写 ≈ ${ach.aiWordsCompact}）` : ""} · 缓存 ${ach.cacheHitPct}% 复用`
-        : "使用 Claude / Codex / Antigravity 自动统计",
+        : "使用 Claude / Codex / Antigravity / Orca 自动统计",
       rx,
       numTop + 82,
       284,
@@ -1884,7 +1886,7 @@ export function renderVibeCardDataUrl({
   c.font = `500 11px ${SANS}`;
   c.fillStyle = pal.ink3;
   c.fillText(
-    tools.length ? `主力 ${topToolName} · 100% 本地统计` : "自动探测 9+ 本机 AI 助手 · 零上传",
+    tools.length ? `主力 ${topToolName} · 100% 本地统计` : "自动探测 10+ 本机 AI 助手 · 零上传",
     rx + rw,
     barTop,
   );
