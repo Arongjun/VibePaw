@@ -20,7 +20,7 @@
 <br/>
 
 <a href="https://vibepaw.app">
-  <img src="assets/vibepaw-hero.en.png" width="100%" alt="VibePaw v1.6.8 Hero — 2x Retina borderless Capybara Lulu, zero-occlusion glass AI rate card & warm encouragement bubble, 4x17-state animated cursors and 3D figurine gallery" />
+  <img src="assets/vibepaw-hero.en.png" width="100%" alt="VibePaw Hero — 2x Retina borderless Capybara Lulu, zero-occlusion glass AI rate card & warm encouragement bubble, 4x17-state animated cursors and 3D figurine gallery" />
 </a>
 
 <p align="center">
@@ -57,10 +57,10 @@
 ## ✨ Visual Showcase
 
 <div align="center">
-  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw v1.6.8 all 7 built-in procedural 3D keyboard & mouse pets and 4x17-state animated cursor packs" /><br/>
+  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw all 7 built-in procedural 3D keyboard & mouse pets and 4x17-state animated cursor packs" /><br/>
   <sub><b>All 7 Built-In 3D Desk Pets &amp; 4×17-State Animated Cursors</b> · Retina 2x keycaps &amp; clean desk spacing · Native on macOS &amp; Windows (live 32–112px scaling)</sub>
   <br/><br/>
-  <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw v1.6.8 zero-occlusion AI HUD, instant password privacy shield, zero-code 3D Pet Workshop & multi-angle daily Vibe report poster" /><br/>
+  <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw zero-occlusion AI HUD, instant password privacy shield, zero-code 3D Pet Workshop & multi-angle daily Vibe report poster" /><br/>
   <sub><b>4 Core Experiences Captured Live</b> · Zero-occlusion glass AI HUD · Instant password eye-cover shield · Zero-code 3D Workshop · Daily Vibe Report poster</sub>
 </div>
 

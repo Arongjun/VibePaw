@@ -20,7 +20,7 @@
 <br/>
 
 <a href="https://vibepaw.app">
-  <img src="assets/vibepaw-hero.png" width="100%" alt="VibePaw v1.6.8 主视觉 — 2x Retina 无描边水豚噜噜、无遮挡玻璃 AI 速率卡与暖心气泡、4×17 态动态鼠标光标及手办级 3D 萌宠画廊" />
+  <img src="assets/vibepaw-hero.png" width="100%" alt="VibePaw 主视觉 — 2x Retina 无描边水豚噜噜、无遮挡玻璃 AI 速率卡与暖心气泡、4×17 态动态鼠标光标及手办级 3D 萌宠画廊" />
 </a>
 
 <p align="center">
@@ -57,10 +57,10 @@
 ## ✨ 视觉画廊
 
 <div align="center">
-  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw v1.6.8 全 7 款程序化 3D 键鼠萌宠与 4 套 17 态动态鼠标光标实拍" /><br/>
+  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw 全 7 款程序化 3D 键鼠萌宠与 4 套 17 态动态鼠标光标实拍" /><br/>
   <sub><b>全 7 款内置 3D 键鼠萌宠 &amp; 4×17 态动态鼠标光标</b> · Retina 2x 清晰键帽与清爽键鼠间距 · macOS &amp; Windows 原生生效（32–112px 实时缩放）</sub>
   <br/><br/>
-  <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw v1.6.8 无遮挡 AI HUD、密码框零穿模捂眼盾、3D 捏宠工坊与今日多维战报海报实拍" /><br/>
+  <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw 无遮挡 AI HUD、密码框零穿模捂眼盾、3D 捏宠工坊与今日多维战报海报实拍" /><br/>
   <sub><b>四大核心体验实拍</b> · 无遮挡双行玻璃 AI 速率卡 · 密码框瞬间熔断捂眼 · 零基础 3D 捏宠工坊 · 今日多维 Vibe 战报海报</sub>
 </div>
 
