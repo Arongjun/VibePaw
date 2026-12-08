@@ -3856,10 +3856,11 @@ function frame(now) {
 
   const ai = getAiPerf(frameNow);
 
-  // 睡眠判定（75 秒无键鼠输入；AI 等确认 / 庆祝 / 密码护盾 / MCP 反应时不睡着）
+  // 睡眠判定（默认 75 秒无键鼠输入；水豚等分层节奏皮肤由 live.sleepIdleSec 接管，AI 等确认 / 庆祝 / 密码护盾 / MCP 反应时不睡着）
   const idle = (frameNow - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
+  const sleepIdleSec = Number.isFinite(live?.sleepIdleSec) ? live.sleepIdleSec : 75;
   const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || frameNow < (S.mcpWaveUntil || 0);
-  S.sleepRaw = idle > 75 && !aiAwake ? 1 : 0;
+  S.sleepRaw = idle > sleepIdleSec && !aiAwake ? 1 : 0;
   const sleepRate = S.sleepRaw < S.sleep ? 6.5 : 2.2;
   S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * sleepRate);
 

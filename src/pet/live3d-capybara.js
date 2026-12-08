@@ -2094,6 +2094,541 @@ export function evalCapybaraMousing(state = {}) {
   return now - lm < CAPY_MOUSE_HOLD_MS;
 }
 
+/* ==================== 动画导演级节奏状态机（Pacing Director） ==================== */
+
+export const CAPY_IDLE_ACTS = Object.freeze(["balance", "stretch", "peek_mouse", "swing", "wave_hi"]);
+export const CAPY_IDLE_LOUNGES = Object.freeze(["keyboard_knight", "zen_sit", "keyboard_pillow", "nap_floor"]);
+export const CAPY_SLEEP_LOUNGES = Object.freeze(["nap_floor", "keyboard_pillow", "zen_sit"]);
+const CAPY_IDLE_LOUNGE_SET = new Set(CAPY_IDLE_LOUNGES);
+const CAPY_SLEEP_LOUNGE_SET = new Set(CAPY_SLEEP_LOUNGES);
+
+/**
+ * 水豚噜噜「适当适时 + 长短错落随机 + 克制不乱切」节奏参数：
+ * - 专注交互期：零自发待机动作/微动作抢戏，仅响应真实键鼠、密码捂眼、摸头与 AI 交互；
+ * - 交互后安静缓冲期（12–18.5s）：只保留柔和呼吸与自然眨眼，绝不刚停手就抢戏换姿态；
+ * - 轻度空闲（~15s–42s）：仅偶尔轻抖耳朵或柔和张望，不惊扰眼角余光；
+ * - 中度空闲（~42s–2min）：偶尔穿插平衡小橘子、伸懒腰、瞧鼠标等完整舒展小动作，每次结束强制进入 13.5–58s 重尾随机静默呼吸冷却；
+ * - 深度空闲（~2min–4.5min）：从容进入扶键盘发呆 / 禅坐 / 趴键盘 / 侧躺等 21–49s 长驻留惬意姿态，直至 4.5min 自然安稳入睡。
+ */
+export const CAPY_PACING_CONFIG = Object.freeze({
+  typingHoldMs: 1800,
+  quietBufferMinMs: 12000,
+  quietBufferMaxMs: 18500,
+  lightIdleStartMs: 12000,
+  mediumIdleStartMs: 40000,
+  deepIdleStartMs: 120000,
+  sleepAfterSec: 270,
+  firstActExtraMinMs: 2500,
+  firstActExtraMaxMs: 14500,
+  explicitCooldownFloorMs: 13500,
+  explicitCooldownBands: Object.freeze([
+    Object.freeze({ weight: 0.36, minMs: 13500, maxMs: 20500 }),
+    Object.freeze({ weight: 0.40, minMs: 23000, maxMs: 36000 }),
+    Object.freeze({ weight: 0.24, minMs: 40000, maxMs: 58000 }),
+  ]),
+  actDurationsMs: Object.freeze({
+    balance: Object.freeze([3400, 4600]),
+    stretch: Object.freeze([3600, 4900]),
+    peek_mouse: Object.freeze([3000, 4100]),
+    swing: Object.freeze([3200, 4300]),
+    wave_hi: Object.freeze([2800, 3800]),
+  }),
+  loungeDwellBands: Object.freeze([
+    Object.freeze({ weight: 0.32, minMs: 21000, maxMs: 28000 }),
+    Object.freeze({ weight: 0.44, minMs: 29000, maxMs: 39000 }),
+    Object.freeze({ weight: 0.24, minMs: 40000, maxMs: 49000 }),
+  ]),
+  deepIdleLoungeProb: 0.70,
+  earFlickBands: Object.freeze([
+    Object.freeze({ weight: 0.32, minMs: 9500, maxMs: 15500 }),
+    Object.freeze({ weight: 0.46, minMs: 17000, maxMs: 27000 }),
+    Object.freeze({ weight: 0.22, minMs: 29000, maxMs: 44000 }),
+  ]),
+  glanceWaitBands: Object.freeze([
+    Object.freeze({ weight: 0.34, minMs: 8000, maxMs: 13500 }),
+    Object.freeze({ weight: 0.44, minMs: 15000, maxMs: 24500 }),
+    Object.freeze({ weight: 0.22, minMs: 26500, maxMs: 40000 }),
+  ]),
+  glanceHoldMinMs: 2400,
+  glanceHoldMaxMs: 5200,
+  blinkBands: Object.freeze([
+    Object.freeze({ weight: 0.22, minMs: 2400, maxMs: 3400 }),
+    Object.freeze({ weight: 0.56, minMs: 3500, maxMs: 5600 }),
+    Object.freeze({ weight: 0.22, minMs: 5800, maxMs: 8200 }),
+  ]),
+  doubleBlinkProb: 0.12,
+  doubleBlinkGapMinMs: 195,
+  doubleBlinkGapMaxMs: 255,
+  blinkCloseMinMs: 105,
+  blinkCloseMaxMs: 135,
+  zenNodMinMs: 5200,
+  zenNodMaxMs: 9600,
+});
+
+function sampleRange(min, max, rng) {
+  return min + rng() * (max - min);
+}
+
+function sampleTriangular(min, max, rng) {
+  return min + (rng() + rng()) * 0.5 * (max - min);
+}
+
+function sampleBandAntiClump(bands, lastBandIdx, rng) {
+  let sum = 0;
+  const weights = new Array(bands.length);
+  for (let i = 0; i < bands.length; i++) {
+    const w = i === lastBandIdx ? bands[i].weight * 0.42 : bands[i].weight;
+    weights[i] = w;
+    sum += w;
+  }
+  let r = rng() * sum;
+  for (let i = 0; i < bands.length; i++) {
+    if (r <= weights[i] || i === bands.length - 1) {
+      const b = bands[i];
+      return { value: sampleRange(b.minMs, b.maxMs, rng), bandIdx: i };
+    }
+    r -= weights[i];
+  }
+  const last = bands[bands.length - 1];
+  return { value: sampleRange(last.minMs, last.maxMs, rng), bandIdx: bands.length - 1 };
+}
+
+function pickWeightedNonRepeating(pool, { lastKind = null, prevKind = null, lastExplicit = null, boost = null } = {}, rng) {
+  const weights = new Array(pool.length);
+  let total = 0;
+  for (let i = 0; i < pool.length; i++) {
+    const item = pool[i];
+    if (item === lastKind || item === lastExplicit) {
+      weights[i] = 0;
+      continue;
+    }
+    let w = 1.0;
+    if (item === prevKind) w *= 0.35;
+    if (boost && boost[item]) w *= boost[item];
+    weights[i] = w;
+    total += w;
+  }
+  if (total <= 0) {
+    const fallback = pool.find((k) => k !== lastKind && k !== lastExplicit) || pool[0];
+    return fallback;
+  }
+  let r = rng() * total;
+  for (let i = 0; i < pool.length; i++) {
+    if (weights[i] <= 0) continue;
+    if (r <= weights[i] || i === pool.length - 1) return pool[i];
+    r -= weights[i];
+  }
+  return pool[0];
+}
+
+export function createCapybaraPacingDirector({ now = 0, rng = Math.random, config = {} } = {}) {
+  const cfg = { ...CAPY_PACING_CONFIG, ...config };
+  const rand = typeof rng === "function" ? rng : Math.random;
+
+  let lastActiveAt = now;
+  let wasActiveBusy = false;
+  let wasAsleep = false;
+
+  let quietBufferMs = sampleTriangular(cfg.quietBufferMinMs, cfg.quietBufferMaxMs, rand);
+  let quietUntil = now + quietBufferMs;
+  let nextExplicitAt = now + cfg.mediumIdleStartMs + sampleRange(cfg.firstActExtraMinMs, cfg.firstActExtraMaxMs, rand);
+
+  let lastCooldownBand = -1;
+  let lastLoungeBand = -1;
+  let lastEarBand = -1;
+  let lastGlanceBand = -1;
+  let lastBlinkBand = -1;
+
+  let nextEarFlickAt = quietUntil + sampleBandAntiClump(cfg.earFlickBands, -1, rand).value * 0.55;
+  let nextGlanceAt = quietUntil + sampleBandAntiClump(cfg.glanceWaitBands, -1, rand).value * 0.55;
+  let glanceHoldUntil = -1e12;
+  let lastGlanceSign = 0;
+  let glance = { active: false, gazeX: 0, gazeY: 0, turn: 0, tilt: 0 };
+
+  let activeAct = null;     // { kind, start, dur }
+  let activeLounge = null;  // { kind, start, dur }
+  let activeSleepPose = null;
+  let deepLoungeCount = 0;
+
+  let lastExplicitKind = null;
+  let lastCompletedType = null;
+  let lastActKind = null;
+  let prevActKind = null;
+  let lastLoungeKind = null;
+  let prevLoungeKind = null;
+  let lastSleepPose = null;
+
+  let blinkAt = now + sampleBandAntiClump(cfg.blinkBands, -1, rand).value * 0.72;
+  let blinkUntil = -1e12;
+  let doubleBlinkAt = 0;
+
+  let wasZenSit = false;
+  let zenNodStart = now;
+  let zenNodDur = sampleRange(cfg.zenNodMinMs, cfg.zenNodMaxMs, rand);
+  let lastTier = "buffer";
+
+  function clearGlance() {
+    glance = { active: false, gazeX: 0, gazeY: 0, turn: 0, tilt: 0 };
+    glanceHoldUntil = -1e12;
+  }
+
+  function armQuietBuffer(t) {
+    lastActiveAt = Math.max(lastActiveAt, t);
+    quietBufferMs = Math.max(cfg.quietBufferMinMs, sampleTriangular(cfg.quietBufferMinMs, cfg.quietBufferMaxMs, rand));
+    quietUntil = t + quietBufferMs;
+    nextExplicitAt = Math.max(
+      quietUntil + 1000,
+      t + cfg.mediumIdleStartMs + sampleRange(cfg.firstActExtraMinMs, cfg.firstActExtraMaxMs, rand),
+    );
+    const earSample = sampleBandAntiClump(cfg.earFlickBands, lastEarBand, rand);
+    lastEarBand = earSample.bandIdx;
+    nextEarFlickAt = quietUntil + earSample.value * 0.55;
+
+    const glanceSample = sampleBandAntiClump(cfg.glanceWaitBands, lastGlanceBand, rand);
+    lastGlanceBand = glanceSample.bandIdx;
+    nextGlanceAt = quietUntil + glanceSample.value * 0.55;
+    deepLoungeCount = 0;
+  }
+
+  function sampleExplicitCooldown() {
+    const res = sampleBandAntiClump(cfg.explicitCooldownBands, lastCooldownBand, rand);
+    lastCooldownBand = res.bandIdx;
+    return Math.max(cfg.explicitCooldownFloorMs, res.value);
+  }
+
+  function notifyInteraction(t) {
+    activeAct = null;
+    activeLounge = null;
+    activeSleepPose = null;
+    wasAsleep = false;
+    wasActiveBusy = false;
+    clearGlance();
+    armQuietBuffer(t);
+  }
+
+  function stepBlink(t) {
+    if (t >= blinkAt) {
+      const closeDur = sampleRange(cfg.blinkCloseMinMs, cfg.blinkCloseMaxMs, rand);
+      blinkUntil = t + closeDur;
+      const nextInt = sampleBandAntiClump(cfg.blinkBands, lastBlinkBand, rand);
+      lastBlinkBand = nextInt.bandIdx;
+      blinkAt = t + nextInt.value;
+      if (rand() < cfg.doubleBlinkProb && nextInt.value >= 3400) {
+        doubleBlinkAt = t + sampleRange(cfg.doubleBlinkGapMinMs, cfg.doubleBlinkGapMaxMs, rand);
+      }
+    }
+    if (doubleBlinkAt > 0 && t >= doubleBlinkAt) {
+      doubleBlinkAt = 0;
+      blinkUntil = t + sampleRange(98, 122, rand);
+    }
+    return {
+      blinkClosed: t < blinkUntil,
+      doubleBlinkPending: doubleBlinkAt > 0,
+    };
+  }
+
+  function stepZenNod(t, zenActive) {
+    if (!zenActive) {
+      wasZenSit = false;
+      return 0;
+    }
+    if (!wasZenSit) {
+      wasZenSit = true;
+      zenNodStart = t;
+      zenNodDur = sampleRange(cfg.zenNodMinMs, cfg.zenNodMaxMs, rand);
+    }
+    let u = (t - zenNodStart) / Math.max(1000, zenNodDur);
+    if (u >= 1) {
+      const mid = (cfg.zenNodMinMs + cfg.zenNodMaxMs) * 0.5;
+      const preferLong = zenNodDur < mid;
+      zenNodStart = t;
+      zenNodDur = preferLong
+        ? sampleRange(mid, cfg.zenNodMaxMs, rand)
+        : sampleRange(cfg.zenNodMinMs, mid, rand);
+      u = 0;
+    }
+    return clamp(u, 0, 1);
+  }
+
+  function step(t, ctx = {}) {
+    const show = ctx.show !== false;
+    const sleep = clamp(ctx.sleep || 0, 0, 1);
+    const sleepEntering = sleep > 0.15 && !ctx.grabbed && !ctx.peeking && show;
+    const activeBusy = Boolean(
+      ctx.typing
+      || ctx.mousing
+      || ctx.hover
+      || ctx.petting
+      || ctx.grabbed
+      || ctx.shielding
+      || ctx.cheering
+      || ctx.aiWaiting
+      || ctx.aiCelebrating
+      || ctx.peeking
+      || ctx.rhythmActive,
+    );
+
+    const recentInputAt = Math.max(
+      Number.isFinite(ctx.lastKeyAt) ? ctx.lastKeyAt : -1e12,
+      Number.isFinite(ctx.lastMouseAt) ? ctx.lastMouseAt : -1e12,
+    );
+    if (recentInputAt > lastActiveAt && recentInputAt <= t && !activeBusy) {
+      // 捕捉帧间发生过的瞬时点击/轻敲，确保即使未持续跨帧也严格重布安静缓冲期
+      activeAct = null;
+      activeLounge = null;
+      clearGlance();
+      armQuietBuffer(recentInputAt);
+    }
+
+    let event = null;
+    let earFlickSide = 0;
+    let tier = "buffer";
+    let actKind = null;
+    let actU = 0;
+    let actEnv = 0;
+    let loungeKind = null;
+    let loungeU = 0.5;
+    let loungeElapsedMs = 0;
+    let loungeRemainingMs = 0;
+
+    if (activeBusy) {
+      wasActiveBusy = true;
+      wasAsleep = false;
+      activeSleepPose = null;
+      lastActiveAt = Math.max(lastActiveAt, t);
+      if (activeAct || activeLounge) {
+        activeAct = null;
+        activeLounge = null;
+      }
+      if (glance.active) clearGlance();
+      tier = "active";
+    } else if (sleepEntering) {
+      wasActiveBusy = false;
+      if (!wasAsleep) {
+        wasAsleep = true;
+        if (activeLounge && CAPY_SLEEP_LOUNGE_SET.has(activeLounge.kind)) {
+          // 已经处在可入睡休息姿态中时，就地安稳睡着，绝不生硬跳切另一姿势
+          activeSleepPose = activeLounge.kind;
+        } else {
+          activeSleepPose = pickWeightedNonRepeating(
+            CAPY_SLEEP_LOUNGES,
+            { lastKind: lastSleepPose },
+            rand,
+          );
+        }
+        lastSleepPose = activeSleepPose;
+        activeAct = null;
+        activeLounge = null;
+        clearGlance();
+        event = { type: "sleep", kind: activeSleepPose, at: t, durationMs: null, tier: "sleep" };
+      }
+      tier = "sleep";
+      loungeKind = activeSleepPose;
+      loungeU = 0.5;
+    } else {
+      if (wasAsleep) {
+        wasAsleep = false;
+        activeSleepPose = null;
+        armQuietBuffer(t);
+      } else if (wasActiveBusy) {
+        wasActiveBusy = false;
+        armQuietBuffer(t);
+      }
+
+      const idleMs = Math.max(0, t - lastActiveAt);
+      if (!show) {
+        activeAct = null;
+        activeLounge = null;
+        clearGlance();
+        tier = "buffer";
+      } else if (t < quietUntil) {
+        tier = "buffer";
+      } else if (idleMs < cfg.mediumIdleStartMs) {
+        tier = "light";
+      } else if (idleMs < cfg.deepIdleStartMs) {
+        tier = "medium";
+      } else {
+        tier = "deep";
+      }
+
+      if (show) {
+        // 1. 正在进行的显性动作完整播完（最小驻留与防抢断，绝不被另一待机动作打断）
+        if (activeLounge) {
+          const u = (t - activeLounge.start) / activeLounge.dur;
+          if (u >= 1) {
+            lastCompletedType = "lounge";
+            activeLounge = null;
+            const cooldown = sampleExplicitCooldown();
+            nextExplicitAt = t + cooldown;
+            nextEarFlickAt = Math.max(nextEarFlickAt, t + 4500);
+            nextGlanceAt = Math.max(nextGlanceAt, t + 4500);
+          } else {
+            loungeKind = activeLounge.kind;
+            loungeU = u;
+            loungeElapsedMs = Math.max(0, t - activeLounge.start);
+            loungeRemainingMs = Math.max(0, activeLounge.dur - loungeElapsedMs);
+          }
+        } else if (activeAct) {
+          const u = (t - activeAct.start) / activeAct.dur;
+          if (u >= 1) {
+            lastCompletedType = "act";
+            activeAct = null;
+            const cooldown = sampleExplicitCooldown();
+            nextExplicitAt = t + cooldown;
+            nextEarFlickAt = Math.max(nextEarFlickAt, t + 4000);
+            nextGlanceAt = Math.max(nextGlanceAt, t + 4000);
+          } else {
+            actKind = activeAct.kind;
+            actU = u;
+            actEnv = smootherstep(0, 0.20, u) * (1 - smootherstep(0.76, 1.0, u));
+          }
+        } else if ((tier === "medium" || tier === "deep") && t >= nextExplicitAt) {
+          // 2. 适时触发下一显性动作：中度空闲仅温和中动作，深度空闲从容切入长驻留休息态
+          let wantLounge = false;
+          if (tier === "deep") {
+            if (deepLoungeCount === 0) {
+              wantLounge = idleMs >= cfg.deepIdleStartMs + 22000 || rand() < 0.85;
+            } else {
+              wantLounge = rand() < cfg.deepIdleLoungeProb;
+            }
+          }
+
+          if (wantLounge) {
+            const firstLoungeBoost = deepLoungeCount === 0
+              ? { keyboard_knight: 1.35, zen_sit: 1.30 }
+              : null;
+            const kind = pickWeightedNonRepeating(
+              CAPY_IDLE_LOUNGES,
+              { lastKind: lastLoungeKind, prevKind: prevLoungeKind, lastExplicit: lastExplicitKind, boost: firstLoungeBoost },
+              rand,
+            );
+            const dwell = sampleBandAntiClump(cfg.loungeDwellBands, lastLoungeBand, rand);
+            lastLoungeBand = dwell.bandIdx;
+            prevLoungeKind = lastLoungeKind;
+            lastLoungeKind = kind;
+            lastExplicitKind = kind;
+            deepLoungeCount += 1;
+            activeLounge = { kind, start: t, dur: dwell.value };
+            clearGlance();
+            loungeKind = kind;
+            loungeU = 0;
+            loungeElapsedMs = 0;
+            loungeRemainingMs = dwell.value;
+            event = { type: "lounge", kind, at: t, durationMs: dwell.value, tier };
+          } else {
+            const postLoungeBoost = lastCompletedType === "lounge"
+              ? { stretch: 1.65, balance: 1.25 }
+              : null;
+            const kind = pickWeightedNonRepeating(
+              CAPY_IDLE_ACTS,
+              { lastKind: lastActKind, prevKind: prevActKind, lastExplicit: lastExplicitKind, boost: postLoungeBoost },
+              rand,
+            );
+            const [dMin, dMax] = cfg.actDurationsMs[kind] || [3200, 4400];
+            const dur = sampleRange(dMin, dMax, rand);
+            prevActKind = lastActKind;
+            lastActKind = kind;
+            lastExplicitKind = kind;
+            activeAct = { kind, start: t, dur };
+            clearGlance();
+            actKind = kind;
+            actU = 0;
+            actEnv = 0;
+            event = { type: "act", kind, at: t, durationMs: dur, tier };
+          }
+        }
+
+        // 3. 轻度及间隙微动作（轻抖耳、柔和张望）：仅在安静直立呼吸期偶发，零打扰专注与缓冲期
+        const microAllowed = (tier === "light" || tier === "medium" || tier === "deep") && !activeAct && !activeLounge;
+        if (microAllowed && t >= nextEarFlickAt) {
+          earFlickSide = rand() < 0.5 ? -1 : 1;
+          const earNext = sampleBandAntiClump(cfg.earFlickBands, lastEarBand, rand);
+          lastEarBand = earNext.bandIdx;
+          nextEarFlickAt = t + earNext.value;
+          if (!event) {
+            event = { type: "ear_flick", kind: earFlickSide < 0 ? "ear_l" : "ear_r", at: t, durationMs: 380, tier };
+          }
+        }
+
+        if (!microAllowed || ctx.follow) {
+          if (glance.active) clearGlance();
+        } else if (glance.active && t >= glanceHoldUntil) {
+          clearGlance();
+          const gWait = sampleBandAntiClump(cfg.glanceWaitBands, lastGlanceBand, rand);
+          lastGlanceBand = gWait.bandIdx;
+          nextGlanceAt = t + gWait.value;
+        } else if (!glance.active && t >= nextGlanceAt) {
+          const dir = lastGlanceSign !== 0 && rand() < 0.65
+            ? -lastGlanceSign
+            : (rand() < 0.5 ? -1 : 1);
+          lastGlanceSign = dir;
+          const mag = 0.55 + rand() * 0.45;
+          glance = {
+            active: true,
+            gazeX: dir * (0.09 + mag * 0.08),
+            gazeY: (rand() - 0.56) * 0.14,
+            turn: dir * (0.06 + mag * 0.065),
+            tilt: -dir * (0.024 + mag * 0.026),
+          };
+          const holdMs = sampleRange(cfg.glanceHoldMinMs, cfg.glanceHoldMaxMs, rand);
+          glanceHoldUntil = t + holdMs;
+          if (!event) {
+            event = { type: "glance", kind: dir < 0 ? "glance_l" : "glance_r", at: t, durationMs: holdMs, tier };
+          }
+        }
+      }
+    }
+
+    lastTier = tier;
+    const blink = stepBlink(t);
+    const zenActive = Boolean(ctx.zenSitActive || loungeKind === "zen_sit");
+    const zenNodCycle = stepZenNod(t, zenActive);
+
+    return {
+      tier,
+      idleMs: Math.max(0, t - lastActiveAt),
+      quietBufferMs,
+      quietBufferRemainingMs: Math.max(0, quietUntil - t),
+      actKind,
+      actU,
+      actEnv,
+      loungeKind,
+      loungeU,
+      loungeElapsedMs,
+      loungeRemainingMs,
+      sleepPose: activeSleepPose,
+      blinkClosed: blink.blinkClosed,
+      doubleBlinkPending: blink.doubleBlinkPending,
+      earFlickSide,
+      glance,
+      zenNodCycle,
+      event,
+    };
+  }
+
+  return {
+    notifyInteraction,
+    step,
+    stepZenNod,
+    getState: () => ({
+      tier: lastTier,
+      lastActiveAt,
+      quietBufferMs,
+      quietUntil,
+      nextExplicitAt,
+      activeAct: activeAct ? { ...activeAct } : null,
+      activeLounge: activeLounge ? { ...activeLounge } : null,
+      activeSleepPose,
+      lastExplicitKind,
+      lastActKind,
+      lastLoungeKind,
+      lastSleepPose,
+      deepLoungeCount,
+      glance: { ...glance },
+    }),
+  };
+}
+
 export function evalCubicArcLength(c0, c1, c2, c3, steps = 32) {
   let len = 0;
   let px = c0.x;
@@ -3122,6 +3657,9 @@ export function createCapybaraLive(canvas) {
   let lastTick = performance.now();
   let jolt = -1e9;
 
+  const initNow = performance.now();
+  const pacing = createCapybaraPacingDirector({ now: initNow });
+
   const S = {
     shiftX: 0,
     shiftZ: 0,
@@ -3138,35 +3676,17 @@ export function createCapybaraLive(canvas) {
     gazeX: 0,
     gazeY: 0,
     phase: 0,
-    blinkAt: performance.now() + 3400,
-    blinkUntil: 0,
-    doubleBlinkAt: 0,
-    glanceAt: performance.now() + 2600,
     ambGazeX: 0,
     ambGazeY: 0,
     ambTurn: 0,
     ambTilt: 0,
-    earFlickAt: performance.now() + 3400,
     prevMouseDown: false,
     clickBounceAt: -1e9,
-    idleActKind: null,
-    idleActStart: -1e9,
-    idleActDur: 2400,
-    idleActNextAt: performance.now() + 3000,
-    lastIdleIdx: -1,
     actKindActive: null,
     actU: 0,
     actAmt: 0,
-    loungeKind: null,
-    loungeStart: -1e9,
-    loungeDur: 14000,
-    loungeNextAt: performance.now() + 5000,
-    lastLoungeIdx: -1,
-    loungeCycleCount: 0,
     loungeAnimating: false,
     animating: false,
-    sleepPoseIdx: 2,
-    wasAsleep: false,
     napAmt: 0,
     napRollAmt: 0,
     knightAmt: 0,
@@ -3174,8 +3694,6 @@ export function createCapybaraLive(canvas) {
     pillowAmt: 0,
     pillowRestAmt: 0,
     zenSitAmt: 0,
-    wasZenSit: false,
-    zenEnteredAt: -1e9,
     lastZenJoltAt: -1e9,
     zzzAmt: 0,
     snoreAmt: 0,
@@ -3183,8 +3701,6 @@ export function createCapybaraLive(canvas) {
     coolZen: 0,
     cheerUntil: 0,
     cheekyUntil: 0,
-    zenAt: performance.now() + 7600,
-    zenUntil: 0,
     pet: 0,
     grab: 0,
     shield: 0,
@@ -3202,8 +3718,11 @@ export function createCapybaraLive(canvas) {
     lookAmt: 0,
     aiWaitAmt: 0,
     aiCelAmt: 0,
-    idleGrooveAmt: 0,
     rhythmAmt: 0,
+    pacingTier: "buffer",
+    pacingIdleMs: 0,
+    pacingActiveAct: null,
+    pacingActiveLounge: null,
     dirX: 0,
     dirY: 0,
     prevDirX: 0,
@@ -3242,7 +3761,7 @@ export function createCapybaraLive(canvas) {
   const loungeGoal = V(0, 0, 0);
   const mousePawGoal = V(0, 0, 0);
   const hoverGoal = V(0, 0, 0);
-  const waveGoal = V(0, 0, 0);
+  const wavePawGoal = V(0, 0, 0);
   const peekGoal = V(0, 0, 0);
   const cheerGoal = V(0, 0, 0);
   const grabGoal = V(0, 0, 0);
@@ -3357,9 +3876,7 @@ export function createCapybaraLive(canvas) {
   function press(label) {
     if (!label) return null;
     const now = performance.now();
-    S.loungeKind = null;
-    S.idleActKind = null;
-    S.loungeNextAt = Math.max(S.loungeNextAt, now + 6000);
+    pacing.notifyInteraction(now);
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -3393,9 +3910,7 @@ export function createCapybaraLive(canvas) {
   function poke(part) {
     const now = performance.now();
     if (part === "body" || part === "ear" || part === "tail" || part === "head") {
-      S.loungeKind = null;
-      S.idleActKind = null;
-      S.loungeNextAt = Math.max(S.loungeNextAt, now + 6000);
+      pacing.notifyInteraction(now);
       S.jumpAt = now;
       for (const e of earNodes) e.rzVel += e.side * 1.6;
       triggerCheer(now, 1250);
@@ -3465,99 +3980,69 @@ export function createCapybaraLive(canvas) {
     }
     const aiCelebrating = t < S.aiCelebrateUntil && !grabbed && !asleep;
     const cheering = (aiCelebrating || t < S.cheerUntil) && !grabbed && !asleep;
-    const typing = show && t - lastKeyAt < 1800;
+    const typing = show && (held.size > 0 || t - lastKeyAt < CAPY_PACING_CONFIG.typingHoldMs);
     const hover = show && t - lastKeyAt < 750 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const ep = edgePeek.update(state, dt, t, { asleep });
 
-    const IDLE_ACTS = ["swing", "balance", "wave_hi", "stretch", "peek_mouse"];
-    const IDLE_LOUNGES = ["keyboard_knight", "keyboard_pillow", "nap_floor", "zen_sit"];
-    const SLEEP_LOUNGES = ["nap_floor", "keyboard_pillow", "zen_sit"];
-    const IDLE_LOUNGE_SET = new Set(IDLE_LOUNGES);
-    const idleCalm = show && !sleepEntering && !shielding && !grabbed && !petting && !cheering && !typing && !mousing && !hover && !aiWaiting && !aiCelebrating;
-    let actKind = null;
-    let actU = 0;
-    let actEnv = 0;
-    let activeLounge = null;
-    let loungeU = 0.5;
+    // 预先计算指针跟随状态，确保节奏导演准确感知注视上下文
+    const pointerFollowHint = sleepE < 0.85 && !(show && t - lastKeyAt < 850) && (
+      (!!state.pointer && Number.isFinite(state.pointer.x) && Number.isFinite(state.pointer.y) && viewW > 2 && viewH > 2)
+      || (!!state.screenPtr && Number.isFinite(state.screenPtr.x) && Number.isFinite(state.screenPtr.y))
+      || (Number.isFinite(state.screenPtrX) && Number.isFinite(state.screenPtrY))
+    );
+
+    const pacingFrame = pacing.step(t, {
+      show,
+      typing,
+      mousing,
+      hover,
+      follow: pointerFollowHint,
+      petting,
+      grabbed,
+      shielding,
+      cheering,
+      aiWaiting,
+      aiCelebrating,
+      peeking,
+      rhythmActive,
+      sleep,
+      lastKeyAt,
+      lastMouseAt: show && Number.isFinite(state.lastMouse) ? state.lastMouse : -1e12,
+      zenSitActive: S.zenSitAmt > 0.2,
+    });
+    S.pacingTier = pacingFrame.tier;
+    S.pacingIdleMs = pacingFrame.idleMs;
+
+    let actKind = pacingFrame.actKind;
+    let actU = pacingFrame.actU;
+    let actEnv = pacingFrame.actEnv;
+    let activeLounge = pacingFrame.loungeKind;
+    let loungeU = pacingFrame.loungeU;
     let loungeDebugU = null;
 
     if (sleepEntering && !grabbed && !peeking && show) {
-      if (!S.wasAsleep) {
-        S.wasAsleep = true;
-        S.sleepPoseIdx = (S.sleepPoseIdx + 1) % SLEEP_LOUNGES.length;
-      }
-      S.loungeKind = null;
-      S.idleActKind = null;
       const dbgSleep = state.sleepPoseDebug;
-      activeLounge = SLEEP_LOUNGES.includes(dbgSleep) ? dbgSleep : SLEEP_LOUNGES[S.sleepPoseIdx];
+      activeLounge = CAPY_SLEEP_LOUNGE_SET.has(dbgSleep) ? dbgSleep : pacingFrame.sleepPose;
       loungeU = 0.5;
-    } else {
-      S.wasAsleep = false;
-      if (state.idleActDebug?.kind) {
-        const dbgKind = state.idleActDebug.kind;
-        const dbgU = clamp(state.idleActDebug.u ?? 0.5, 0, 1);
-        if (IDLE_LOUNGE_SET.has(dbgKind)) {
-          activeLounge = dbgKind;
-          loungeU = dbgU;
-          loungeDebugU = dbgU;
-        } else {
-          actKind = dbgKind;
-          actU = dbgU;
-          actEnv = 1;
-        }
-      } else if (idleCalm) {
-        if (!S.loungeKind && !S.idleActKind && t >= S.loungeNextAt) {
-          const cycle = S.loungeCycleCount;
-          S.loungeCycleCount += 1;
-          if (cycle < IDLE_LOUNGES.length) {
-            S.lastLoungeIdx = cycle;
-            S.loungeKind = IDLE_LOUNGES[cycle];
-            S.loungeStart = t;
-            S.loungeDur = 13500 + Math.random() * 2500;
-            S.loungeNextAt = t + S.loungeDur + 3600 + Math.random() * 2400;
-          } else if ((cycle - IDLE_LOUNGES.length) % 4 === 3) {
-            let idx = Math.floor(Math.random() * IDLE_ACTS.length);
-            if (idx === S.lastIdleIdx) idx = (idx + 1) % IDLE_ACTS.length;
-            S.lastIdleIdx = idx;
-            S.idleActKind = IDLE_ACTS[idx];
-            S.idleActStart = t;
-            S.idleActDur = 2400 + Math.random() * 600;
-            S.loungeNextAt = t + S.idleActDur + 3400 + Math.random() * 2400;
-          } else {
-            let idx = Math.floor(Math.random() * IDLE_LOUNGES.length);
-            if (idx === S.lastLoungeIdx) idx = (idx + 1) % IDLE_LOUNGES.length;
-            S.lastLoungeIdx = idx;
-            S.loungeKind = IDLE_LOUNGES[idx];
-            S.loungeStart = t;
-            S.loungeDur = 13500 + Math.random() * 3500;
-            S.loungeNextAt = t + S.loungeDur + 3800 + Math.random() * 2600;
-          }
-        }
-        if (S.loungeKind) {
-          const lu = (t - S.loungeStart) / S.loungeDur;
-          if (lu >= 1) {
-            S.loungeKind = null;
-          } else {
-            activeLounge = S.loungeKind;
-            loungeU = lu;
-          }
-        } else if (S.idleActKind) {
-          const u = (t - S.idleActStart) / S.idleActDur;
-          if (u >= 1) {
-            S.idleActKind = null;
-          } else {
-            actKind = S.idleActKind;
-            actU = u;
-            actEnv = smootherstep(0, 0.20, u) * (1 - smootherstep(0.76, 1.0, u));
-          }
-        }
+    } else if (state.idleActDebug?.kind) {
+      const dbgKind = state.idleActDebug.kind;
+      const dbgU = clamp(state.idleActDebug.u ?? 0.5, 0, 1);
+      if (CAPY_IDLE_LOUNGE_SET.has(dbgKind)) {
+        activeLounge = dbgKind;
+        loungeU = dbgU;
+        loungeDebugU = dbgU;
+        actKind = null;
+        actU = 0;
+        actEnv = 0;
       } else {
-        S.loungeKind = null;
-        S.idleActKind = null;
-        S.loungeNextAt = Math.max(S.loungeNextAt, t + 5400);
-        S.idleActNextAt = Math.max(S.idleActNextAt, t + 3200);
+        actKind = dbgKind;
+        actU = dbgU;
+        actEnv = 1;
+        activeLounge = null;
       }
     }
+    S.pacingActiveAct = actKind;
+    S.pacingActiveLounge = activeLounge;
 
     const snapLounge = !!state.idleActDebug?.instant;
     const jEase = (k) => (snapLounge ? 1 : ease(k));
@@ -3577,19 +4062,27 @@ export function createCapybaraLive(canvas) {
     const effActEnv = S.actAmt;
     const effActU = S.actU;
 
-    // 睡眠休息姿态由连续 sleepE 驱动（彻底消除 sleep = 0.5 阈值单帧跳变）
+    // 睡眠休息姿态由连续 sleepE 驱动（彻底消除 sleep = 0.5 阈值单帧跳变）；
+    // 长驻留休息态入/出动画采用真实时间（~2.2–4.0s），确保 21–49s 惬意驻留依然从容优雅不拖慢成慢动作
+    const loungeStage = (uA, uB, msA, msB) => {
+      if (loungeDebugU !== null) {
+        return smootherstep(uA, uB, loungeU) * (1 - smootherstep(1 - uB, 1 - uA, loungeU));
+      }
+      return smootherstep(msA, msB, pacingFrame.loungeElapsedMs)
+        * smootherstep(msA, msB, pacingFrame.loungeRemainingMs);
+    };
     let knT1 = 0, knT2 = 0, pilT1 = 0, pilT2 = 0, napT1 = 0, napT2 = 0, zenT1 = 0;
     if (activeLounge === "keyboard_knight") {
-      knT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : smootherstep(0.00, 0.17, loungeU) * (1 - smootherstep(0.83, 1.00, loungeU));
-      knT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : smootherstep(0.13, 0.28, loungeU) * (1 - smootherstep(0.72, 0.87, loungeU));
+      knT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : loungeStage(0.00, 0.17, 0, 2400);
+      knT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : loungeStage(0.13, 0.28, 1800, 3900);
     } else if (activeLounge === "keyboard_pillow") {
-      pilT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : smootherstep(0.00, 0.15, loungeU) * (1 - smootherstep(0.85, 1.00, loungeU));
-      pilT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : smootherstep(0.11, 0.26, loungeU) * (1 - smootherstep(0.74, 0.89, loungeU));
+      pilT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : loungeStage(0.00, 0.15, 0, 2200);
+      pilT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : loungeStage(0.11, 0.26, 1600, 3800);
     } else if (activeLounge === "nap_floor") {
-      napT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : smootherstep(0.00, 0.15, loungeU) * (1 - smootherstep(0.85, 1.00, loungeU));
-      napT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : smootherstep(0.10, 0.27, loungeU) * (1 - smootherstep(0.73, 0.90, loungeU));
+      napT1 = sleepEntering ? smooth(0.0, 0.65, sleepE) : loungeStage(0.00, 0.15, 0, 2200);
+      napT2 = sleepEntering ? smooth(0.25, 1.0, sleepE) : loungeStage(0.10, 0.27, 1500, 3900);
     } else if (activeLounge === "zen_sit") {
-      zenT1 = sleepEntering ? smooth(0.0, 0.90, sleepE) : smootherstep(0.00, 0.20, loungeU) * (1 - smootherstep(0.80, 1.00, loungeU));
+      zenT1 = sleepEntering ? smooth(0.0, 0.90, sleepE) : loungeStage(0.00, 0.20, 0, 2800);
     }
 
     const quickWake = typing || mousing || grabbed || petting || cheering || shielding;
@@ -3604,7 +4097,11 @@ export function createCapybaraLive(canvas) {
     S.pillowRestAmt = trackLounge(S.pillowRestAmt, pilT2);
     S.zenSitAmt = trackLounge(S.zenSitAmt, zenT1);
 
-    const loungeAnyRamp = !!activeLounge && !sleepEntering && (loungeU < 0.32 || loungeU > 0.68);
+    const loungeAnyRamp = !!activeLounge && !sleepEntering && (
+      loungeDebugU !== null
+        ? (loungeU < 0.32 || loungeU > 0.68)
+        : (pacingFrame.loungeElapsedMs < 4400 || pacingFrame.loungeRemainingMs < 4400)
+    );
     const loungeAnyDelta = (
       Math.abs(napT1 - S.napAmt) > 0.004
       || Math.abs(napT2 - S.napRollAmt) > 0.004
@@ -3628,17 +4125,6 @@ export function createCapybaraLive(canvas) {
     const pillowRestW = clamp(S.pillowRestAmt, 0, S.pillowAmt) * lNorm * loungeMask;
     const zenSitW = S.zenSitAmt * lNorm * loungeMask;
 
-    if (zenSitW > 0.08) {
-      if (!S.wasZenSit) {
-        S.wasZenSit = true;
-        S.zenEnteredAt = t;
-      }
-    } else {
-      S.wasZenSit = false;
-    }
-
-    const idleGrooveTarget = idleCalm && loungeTotal < 0.12 ? 1 : 0;
-    S.idleGrooveAmt += (idleGrooveTarget - S.idleGrooveAmt) * ease(idleGrooveTarget ? 8 : 14);
     const idleCheeky = (effActKind === "balance" || effActKind === "wave_hi") ? effActEnv : 0;
     const stretchEnv = effActKind === "stretch" ? effActEnv : 0;
     const cheekyActive = !asleep && !shielding && !grabbed && !cheering && (!!state.cheeky || t < S.cheekyUntil || idleCheeky > 0.35 || ep.happyBoost > 0.35);
@@ -3652,8 +4138,8 @@ export function createCapybaraLive(canvas) {
       S.aiNextWaveAt = 0;
     }
     const wu = (t - S.waveAt) / 940;
-    const waveGoal = aiWaiting && wu >= 0 && wu < 1 ? 1 : 0;
-    S.waveAmt += (waveGoal - S.waveAmt) * ease(waveGoal ? 16 : 11);
+    const waveTarget = aiWaiting && wu >= 0 && wu < 1 ? 1 : 0;
+    S.waveAmt += (waveTarget - S.waveAmt) * ease(waveTarget ? 16 : 11);
 
     const looking = show && t - lastKeyAt < 850 && !asleep && !aiWaiting && !aiCelebrating && !shielding && !cheekyActive;
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 12 : 9);
@@ -3858,44 +4344,26 @@ export function createCapybaraLive(canvas) {
     S.prevMouseDown = !!state.mouseDown;
     const clickBounce = Math.exp(-Math.max(0, t - S.clickBounceAt) / 90) * 0.022;
 
-    if (!follow && !asleep && !looking && !petting && !grabbed && !cheering && !cheekyActive) {
-      if (t >= S.glanceAt) {
-        S.glanceAt = t + 2400 + Math.random() * 2600;
-        if (Math.random() < 0.35) {
-          S.ambGazeX = 0;
-          S.ambGazeY = 0;
-          S.ambTurn = 0;
-          S.ambTilt = 0;
-        } else {
-          const dir = Math.random() * 2 - 1;
-          S.ambGazeX = dir * (0.14 + Math.random() * 0.10);
-          S.ambGazeY = (Math.random() - 0.58) * 0.22;
-          S.ambTurn = dir * (0.10 + Math.random() * 0.09);
-          S.ambTilt = -dir * (0.04 + Math.random() * 0.04);
-        }
-      }
-    } else if (follow || sleepEntering || looking || cheering || grabbed) {
-      const decay = ease(9);
-      S.ambGazeX += (0 - S.ambGazeX) * decay;
-      S.ambGazeY += (0 - S.ambGazeY) * decay;
-      S.ambTurn += (0 - S.ambTurn) * decay;
-      S.ambTilt += (0 - S.ambTilt) * decay;
-    }
+    const allowAmbGlance = !follow && !asleep && !looking && !petting && !grabbed && !cheering && !cheekyActive && pacingFrame.glance.active;
+    const ambRate = allowAmbGlance ? ease(4.2) : ease(9);
+    S.ambGazeX += ((allowAmbGlance ? pacingFrame.glance.gazeX : 0) - S.ambGazeX) * ambRate;
+    S.ambGazeY += ((allowAmbGlance ? pacingFrame.glance.gazeY : 0) - S.ambGazeY) * ambRate;
+    S.ambTurn += ((allowAmbGlance ? pacingFrame.glance.turn : 0) - S.ambTurn) * ambRate;
+    S.ambTilt += ((allowAmbGlance ? pacingFrame.glance.tilt : 0) - S.ambTilt) * ambRate;
 
-    if (!asleep && !grabbed && t >= S.earFlickAt) {
-      S.earFlickAt = t + 3200 + Math.random() * 3800;
-      const e = earNodes[Math.random() < 0.5 ? 0 : 1];
-      e.rzVel += e.side * 2.4;
+    if (pacingFrame.earFlickSide !== 0 && !asleep && !grabbed) {
+      const e = earNodes[pacingFrame.earFlickSide < 0 ? 0 : 1];
+      e.rzVel += e.side * 1.55;
     }
 
     const hopLift = (state.hop || 0) * mix(0.18, 0.025, S.squatAmt) * (1 - loungeTotal);
     const keyTapBounce = -Math.exp(-Math.max(0, t - lastKeyAt) / 65) * 0.016 * S.typeAmt;
-    const patBounce = keyTapBounce + S.rhythmAmt * rhythmBeat * 0.038 + clickBounce + S.idleGrooveAmt * Math.abs(Math.sin(t / 1150)) * 0.014;
+    const patBounce = keyTapBounce + S.rhythmAmt * rhythmBeat * 0.038 + clickBounce;
     const baseRootY = hopLift + jumpY + patBounce + typeCrouch + crouchPump + S.grab * (0.08 + Math.sin(t / 120) * 0.025);
     const zenNodCycle = zenSitW > 0.2
       ? (loungeDebugU !== null && activeLounge === "zen_sit"
         ? clamp((loungeDebugU - 0.18) / 0.60, 0, 1)
-        : ((Math.max(0, t - S.zenEnteredAt) * 0.001) % 4.6) / 4.6)
+        : pacingFrame.zenNodCycle)
       : 0;
     const knightStepBounce = Math.abs(Math.sin(knightW * Math.PI)) * 0.025 * (1 - knightLeanW);
     const loungePosX = (-0.30 * napW - 0.46 * napRollW) + (-0.34) * knightW + 0.12 * pillowW;
@@ -3927,7 +4395,7 @@ export function createCapybaraLive(canvas) {
     const ambLeanY = S.ambTurn * 0.35 * (1 - S.followAmt) * torsoFree;
     const leanTargetY = ((peeking ? peekDir * (0.14 + rhythmBeat * 0.05) : followLeanY + ambLeanY) + (effActKind === "peek_mouse" ? -0.08 * effActEnv : 0)) * (1 - ep.amt);
     const cheerTiltZ = S.cheer * -0.08 + S.cheeky * 0.04;
-    const leanTargetZ = (cheerTiltZ + Math.sin(S.phase * 0.5) * 0.015 * torsoFree + S.idleGrooveAmt * Math.sin(t / 1150) * 0.048 + (effActKind === "swing" ? Math.sin(effActU * Math.PI * 4) * 0.055 * effActEnv : 0) + (effActKind === "balance" ? Math.sin(effActU * Math.PI * 3) * 0.045 * effActEnv : 0) + (state.sway || 0) * 0.08 * torsoFree) * (1 - ep.amt * 0.72);
+    const leanTargetZ = (cheerTiltZ + Math.sin(S.phase * 0.5) * 0.010 * torsoFree + (effActKind === "swing" ? Math.sin(effActU * Math.PI * 4) * 0.055 * effActEnv : 0) + (effActKind === "balance" ? Math.sin(effActU * Math.PI * 3) * 0.045 * effActEnv : 0) + (state.sway || 0) * 0.08 * torsoFree) * (1 - ep.amt * 0.72);
     upper.rotation.x += (leanTargetX - upper.rotation.x) * jEase(13);
     upper.rotation.y += (leanTargetY - upper.rotation.y) * jEase(13);
     upper.rotation.z += (leanTargetZ - upper.rotation.z) * jEase(13);
@@ -3960,7 +4428,7 @@ export function createCapybaraLive(canvas) {
     const standGround = groundMask;
     const sq = S.squatAmt;
     const napFootSoft = Math.sin(S.phase * 0.7) * 0.04;
-    const zenToeWiggle = Math.sin(t / 950);
+    const zenToeWiggle = Math.sin(S.phase * 0.65);
     for (let i = 0; i < legNodes.length; i++) {
       const f = legNodes[i];
       const isLeft = f.side < 0;
@@ -4013,11 +4481,10 @@ export function createCapybaraLive(canvas) {
 
       const playRotZ = (isLeft ? -cheerKick * 0.40 : cheerKick * 0.08) + peekLegZ;
       const playRotX = (isLeft ? -cheerKick * 0.22 : 0) + peekLegX;
-      const idleFoot = S.idleGrooveAmt * (isLeft ? Math.max(0, Math.sin(t / 1150)) : Math.max(0, -Math.sin(t / 1150))) * 0.024;
       const swingTap = effActKind === "swing" ? (isLeft ? Math.max(0, Math.sin(effActU * Math.PI * 4)) : Math.max(0, -Math.sin(effActU * Math.PI * 4))) * 0.045 * effActEnv : 0;
 
       const legTargetX = f.baseX + f.side * (0.022 * sq + 0.030 * kickAmt) + napPosX + knPosX + pilPosX + zenPosX;
-      const legTargetY = f.baseY + kick + playLift + idleFoot + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt + napPosY + knPosY + pilPosY + zenPosY;
+      const legTargetY = f.baseY + kick + playLift + swingTap + 0.070 * sq + 0.062 * kickAmt - 0.010 * plantAmt + napPosY + knPosY + pilPosY + zenPosY;
       const legTargetZ = 0.02 - 0.010 * sq + 0.018 * kickAmt + napPosZ + knPosZ + pilPosZ + zenPosZ;
       const legSyTarget = mix(1.0, 0.93, sq) + 0.05 * kickAmt - 0.03 * plantAmt;
       const legSxzTarget = mix(1.0, 1.04, sq) - 0.02 * kickAmt + 0.02 * plantAmt;
@@ -4030,7 +4497,7 @@ export function createCapybaraLive(canvas) {
       f.grp.position.set(f.posX, f.posY, f.posZ);
       f.grp.scale.set(f.scaleXZ, f.scaleY, f.scaleXZ);
       f.grp.rotation.z += (playRotZ + grabSpread + squatRz + pelvisCounterRoll + napLegZ + knRotZ + pilRotZ + zenRotZ - f.grp.rotation.z) * jEase(15);
-      f.grp.rotation.x += (f.baseRx + playRotX + squatRx - (idleFoot + swingTap) * 2.2 + napLegX + knRotX + pilRotX + zenRotX - f.grp.rotation.x) * jEase(15);
+      f.grp.rotation.x += (f.baseRx + playRotX + squatRx - swingTap * 2.2 + napLegX + knRotX + pilRotX + zenRotX - f.grp.rotation.x) * jEase(15);
       f.grp.rotation.y += (squatRy + knRotY + pilRotY + zenRotY - f.grp.rotation.y) * jEase(14);
 
       const kneeBendTarget = (0.34 * sq - 0.08 * kickAmt + 0.06 * plantAmt) * standGround + napKnee + knKnee + pilKnee + zenKnee;
@@ -4046,10 +4513,11 @@ export function createCapybaraLive(canvas) {
     const spinePitch = S.pelvisPitch + S.waistBend;
     const petSide = state.petSide || -1;
 
-    // 头部姿态统一由单一连续严格单调曲线 followX 驱动（零折返、零跳变、右下角停靠偏右清晰自然）
-    const idleTurn = S.ambTurn + Math.sin(t / 2400) * 0.055;
-    const idleNod = BASE_HEAD_PITCH + Math.sin(t / 3100) * 0.03 - S.ambGazeY * 0.22 - spinePitch * 0.78;
-    const idleTilt = S.ambTilt + Math.sin(t / 1150) * 0.055 * S.idleGrooveAmt + Math.sin(t / 3000) * 0.03;
+    // 头部姿态统一由单一连续严格单调曲线 followX 驱动（零折返、零跳变、右下角停靠偏右清晰自然）；
+    // 待机仅保留柔和呼吸微伏与节奏导演触发的偶发轻柔张望，彻底告别机械周期晃头
+    const idleTurn = S.ambTurn;
+    const idleNod = BASE_HEAD_PITCH + breath * 0.012 - S.ambGazeY * 0.22 - spinePitch * 0.78;
+    const idleTilt = S.ambTilt + Math.sin(S.phase * 0.5) * 0.010;
     const followTurn = followX * CAPY_FOLLOW_PARAMS.headTurnMax;
     const followNod = (pdy >= 0
       ? clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.56) * 0.26, BASE_HEAD_PITCH, BASE_HEAD_PITCH + 0.24)
@@ -4228,19 +4696,11 @@ export function createCapybaraLive(canvas) {
     sp1.material.opacity = spBoost * (0.55 + 0.42 * spPulse1) * (1 - sleep);
     sp2.material.opacity = spBoost * (0.45 + 0.42 * spPulse2) * (1 - sleep);
 
-    if (t > S.blinkAt) {
-      S.blinkUntil = t + 115;
-      S.blinkAt = t + 2800 + Math.random() * 3000;
-      if (Math.random() < 0.22) S.doubleBlinkAt = t + 220;
-    }
-    if (S.doubleBlinkAt > 0 && t >= S.doubleBlinkAt) {
-      S.doubleBlinkAt = 0;
-      S.blinkUntil = t + 110;
-    }
     S.drowsyLid += (drowsyLidTarget - S.drowsyLid) * jEase(drowsyLidTarget ? 10 : 16);
     S.coolZen += (coolZenTarget - S.coolZen) * jEase(coolZenTarget ? 10 : 14);
-    const blinking = t < S.blinkUntil && !grabbed && !cheering && !cheekyActive && S.coolZen < 0.3 && S.drowsyLid < 0.3;
-    const lidT = Math.max(sleep, state.close || 0, S.shield, S.drowsyLid, blinking ? 1 : 0);
+    // 单一权威生物眨眼时钟（不再叠加 app.js 的 2D state.close 导致双时钟抢拍乱眨）
+    const blinking = pacingFrame.blinkClosed && !grabbed && !cheering && !cheekyActive && S.coolZen < 0.3 && S.drowsyLid < 0.3;
+    const lidT = Math.max(sleep, S.shield, S.drowsyLid, blinking ? 1 : 0);
     S.lid += (lidT - S.lid) * jEase(22);
     S.happy += ((petting ? 1 : 0) - S.happy) * ease(18);
     const zenTarget = zenActive ? 1 : clamp(S.coolZen * (1 - S.lid), 0, 1);
@@ -4350,12 +4810,10 @@ export function createCapybaraLive(canvas) {
           // 彻底消除 STRIKE(112ms) -> STRIKE+100(212ms) 的 100ms 悬空死区，且全状态目标按连续权重丝滑融合
           if (show) {
             const idleSwayScale = (1 - (side === "L" ? S.mouseAmt : S.mouseAmt * 0.45)) * (1 - S.hoverAmt) * (1 - loungeTotal);
-            const chill = Math.sin(t / 760 + (side === "L" ? 0 : 1.7)) * idleSwayScale;
-            const chill2 = Math.cos(t / 940 + (side === "L" ? 0.6 : 2.3)) * idleSwayScale;
             goal.copy(DESK_IDLE[side]);
-            goal.y += chill * 0.032 + breath * 0.014;
-            goal.x += sSign * (0.015 * idleSwayScale + chill2 * 0.024);
-            goal.z += chill2 * 0.032;
+            goal.y += breath * 0.014;
+            goal.x += sSign * (0.008 + breath * 0.004) * idleSwayScale;
+            goal.z += breath * 0.008 * idleSwayScale;
 
             // 鼠标互动姿态：左手自然向左侧小鼠标轻轻抬起并随光标微摆、点击利落下压；右手自然放松垂放（边打字边动鼠标互不冲突）
             if (S.mouseAmt > 0.002) {
@@ -4453,8 +4911,8 @@ export function createCapybaraLive(canvas) {
           }
 
           if (side === "R" && S.waveAmt > 0.002) {
-            waveGoal.set(0.86 + Math.sin(t / 72) * 0.12, 1.56 + Math.cos(t / 72) * 0.06, 0.16);
-            goal.lerp(waveGoal, S.waveAmt);
+            wavePawGoal.set(0.86 + Math.sin(t / 72) * 0.12, 1.56 + Math.cos(t / 72) * 0.06, 0.16);
+            goal.lerp(wavePawGoal, S.waveAmt);
           }
           if (S.cheer > 0.002) {
             cheerGoal.set(
@@ -4594,7 +5052,7 @@ export function createCapybaraLive(canvas) {
       || Math.abs((petting ? 1 : 0) - S.pet) > 0.004
       || Math.abs((grabbed ? 1 : 0) - S.grab) > 0.004
       || Math.abs((shielding ? 1 : 0) - S.shield) > 0.004
-      || Math.abs(waveGoal - S.waveAmt) > 0.004
+      || Math.abs(waveTarget - S.waveAmt) > 0.004
       || Math.abs(actTarget - S.actAmt) > 0.004
       || Math.abs((hover ? 1 : 0) - S.hoverAmt) > 0.004
       || Math.abs((looking ? 1 : 0) - S.lookAmt) > 0.004
@@ -4629,7 +5087,7 @@ export function createCapybaraLive(canvas) {
     );
     const transientFx = (
       blinking
-      || S.doubleBlinkAt > 0
+      || pacingFrame.doubleBlinkPending
       || (ju >= 0 && ju < 1)
       || S.tapImpulse > 0.01
       || clickBounce > 0.001
@@ -4781,6 +5239,7 @@ export function createCapybaraLive(canvas) {
   api = {
     id: "capybara",
     tier: initialTier,
+    sleepIdleSec: CAPY_PACING_CONFIG.sleepAfterSec,
     hit: DEFAULT_HIT,
     hitVersion: 0,
     dispose,
@@ -4834,6 +5293,10 @@ export function createCapybaraLive(canvas) {
         armLengthL: S.armLengthL,
         restArmLength: CAPY_REST_ARM_LENGTH,
         armRatioL: S.armLengthL / CAPY_REST_ARM_LENGTH,
+        pacingTier: S.pacingTier,
+        pacingIdleMs: S.pacingIdleMs,
+        activeAct: S.pacingActiveAct,
+        activeLounge: S.pacingActiveLounge,
         animating: S.animating,
       };
     },
