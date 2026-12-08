@@ -35,7 +35,14 @@
         "./pet/live3d-dimo.js": "./pet/live3d-dimo.js?v=1.6.11",
         "./pet/live3d-doll.js": "./pet/live3d-doll.js?v=1.6.11",
         "./pet/live3d-cat.js": "./pet/live3d-cat.js?v=1.6.11",
-        "./pet/live3d-custom.js": "./pet/live3d-custom.js?v=1.6.11"
+        "./pet/live3d-custom.js": "./pet/live3d-custom.js?v=1.6.11",
+        "./cursor/cursor-kit.js": "./cursor/cursor-kit.js?v=1.6.11",
+        "./cursor/cursor-packs.js": "./cursor/cursor-packs.js?v=1.6.11",
+        "./cursor/pack-builder.js": "./cursor/pack-builder.js?v=1.6.11",
+        "./cursor/capybara-renderer.js": "./cursor/capybara-renderer.js?v=1.6.11",
+        "./cursor/rilakkuma-renderer.js": "./cursor/rilakkuma-renderer.js?v=1.6.11",
+        "./cursor/hellokitty-renderer.js": "./cursor/hellokitty-renderer.js?v=1.6.11",
+        "./cursor/usagi-renderer.js": "./cursor/usagi-renderer.js?v=1.6.11"
       }
     }
   </script>
@@ -74,48 +81,32 @@
           </svg>
           <span>GitHub</span>
         </a>
-        <a id="nav-download" class="btn-ink sm" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">GitHub 下载</a>
+        <a id="nav-download" class="btn-ink sm" href="#downloads" data-i18n="navDownload">免费下载</a>
       </nav>
     </div>
   </header>
 
   <main class="page">
-    <!-- 首屏：左侧克制编辑排版 + 右侧实时高清 v1.6.11 3D 桌宠画廊舞台 -->
+    <!-- 首屏：极简编辑排版 + 实时 2x Retina 3D 桌宠画廊舞台 -->
     <section class="hero-gallery" id="live-stage" aria-label="VibePaw Live 3D Companion">
       <div class="hero-copy">
         <p class="hero-kicker" data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</p>
         <h1 data-i18n="heroTitle">桌角那只，陪你认真工作的 3D 小搭子</h1>
         <p class="hero-lead" data-i18n="heroSub">
-          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 角色、17 态动态光标，以及零打扰的本地 AI 与 Orca 陪伴。
+          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。
         </p>
 
         <div class="hero-actions">
-          <a id="hero-download" class="btn-ink hero-cta-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ GitHub 官方下载</a>
-          <a id="hero-direct-download" class="btn-paper hero-cta-btn hero-direct-btn is-direct-mirror" href="#downloads" data-i18n="heroCtaDirect">⚡ 国内优化直连</a>
-        </div>
-
-        <div class="hero-sub-actions">
-          <a class="hero-workshop-pill" href="workshop.html">
+          <a id="hero-download" class="btn-ink hero-cta-btn" href="#downloads" data-i18n="heroCtaDownload">⬇ 免费下载 · macOS / Windows</a>
+          <a class="btn-paper hero-workshop-btn" href="workshop.html">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3l1.9 4.8L19 9.7l-5.1 1.9L12 16.5l-1.9-4.9L5 9.7l5.1-1.9L12 3z"/>
             </svg>
             <span data-i18n="heroCtaWorkshop">3D 捏宠工坊 ↗</span>
           </a>
-          <a class="hero-mac-jump" href="#macos-install-guide" data-i18n="heroMacQuickJump">🍎 macOS 免隔离一行直装 ↓</a>
         </div>
 
-        <div class="hero-dl-meta" id="hero-dl-meta">
-          <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">默认优先 GitHub 官方源，国内无代理可直接点右侧「国内优化直连」免梯子下载</span>
-          <div class="dl-alt-links" id="hero-dl-alts">
-            <a href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg" target="_blank" rel="noopener">macOS (M 芯片)</a>
-            <span class="dl-alt-sep">·</span>
-            <a href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg" target="_blank" rel="noopener">macOS (Intel)</a>
-            <span class="dl-alt-sep">·</span>
-            <a href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe" target="_blank" rel="noopener">Windows 版</a>
-            <span class="dl-alt-sep">·</span>
-            <a href="#downloads" data-i18n="dlAllPlatforms">全部下载通道</a>
-          </div>
-        </div>
+        <p class="hero-meta-line" data-i18n="heroMetaLine">免费开源 (GPL-3.0) · macOS &amp; Windows 原生轻量 · 100% 纯本地零云端</p>
 
         <div class="hero-cue">
           <span class="cue-line" aria-hidden="true"></span>
@@ -145,7 +136,7 @@
             </button>
           </div>
 
-          <!-- v1.6.11 无遮挡双行玻璃 AI / Orca 状态卡 -->
+          <!-- 无遮挡双行玻璃 AI / Orca 状态卡 -->
           <div id="ai-pill" class="ai-pill is-stacked" hidden role="status" aria-live="polite">
             <div class="ai-brand">
               <i id="ai-pill-dot" class="ai-dot"></i>
@@ -155,7 +146,7 @@
               <span id="ai-pill-rate" class="ai-rate">128 tok/s</span>
               <button id="ai-pill-close" class="ai-close" type="button" title="Close" aria-label="Close">×</button>
             </div>
-            <span id="ai-pill-detail" class="ai-detail">待确认 · Run cargo test &amp; check?</span>
+            <span id="ai-pill-detail" class="ai-detail">待确认 · Worker 任务已完成</span>
           </div>
 
           <!-- 暖心鼓励 / MCP 气泡 -->
@@ -178,7 +169,7 @@
           <div class="stage-caption" id="stage-caption" data-i18n="stageCaption">敲键盘 · 移动鼠标 · 点击摸头</div>
         </div>
 
-        <!-- 7 款内置 3D 角色胶囊切换 -->
+        <!-- 7 款内置 3D 角色胶囊切换（全端完整换行无裁切） -->
         <div class="skin-tabs" role="tablist" aria-label="3D Characters">
           <button class="skin-btn active" data-skin="capybara" type="button" role="tab" aria-selected="true"><i class="swatch s-capybara"></i><span data-i18n="skinCapybara">水豚噜噜</span></button>
           <button class="skin-btn" data-skin="rilakkuma" type="button" role="tab" aria-selected="false"><i class="swatch s-rilakkuma"></i><span data-i18n="skinRilakkuma">轻松熊</span></button>
@@ -189,15 +180,11 @@
           <button class="skin-btn" data-skin="cat" type="button" role="tab" aria-selected="false"><i class="swatch s-cat"></i><span data-i18n="skinCat">小黑</span></button>
         </div>
 
-        <!-- 极简交互体验胶囊条 -->
+        <!-- 精炼单行 5 枚核心交互体验胶囊 -->
         <div class="action-bar" role="group" aria-label="Live Interactions">
           <button id="btn-type" class="act-btn" type="button">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
             <span data-i18n="actType">模拟打字</span>
-          </button>
-          <button id="btn-pet-quick" class="act-btn" type="button">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4.2 4.2 0 0 1 7-3.1A4.2 4.2 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
-            <span data-i18n="actPet">摸头撒花</span>
           </button>
           <button id="btn-shield" class="act-btn" type="button">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
@@ -205,15 +192,7 @@
           </button>
           <button id="btn-wait" class="act-btn" type="button">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-            <span data-i18n="actWait">AI / Orca 卡片</span>
-          </button>
-          <button id="btn-celebrate" class="act-btn" type="button">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.8L19 9.7l-5.1 1.9L12 16.5l-1.9-4.9L5 9.7l5.1-1.9L12 3z"/></svg>
-            <span data-i18n="actCelebrate">完工欢呼</span>
-          </button>
-          <button id="btn-bubble" class="act-btn" type="button">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 21l1.5-4.9A8.5 8.5 0 1 1 21 12z"/></svg>
-            <span data-i18n="actBubble">暖心气泡</span>
+            <span data-i18n="actWait">AI 卡片</span>
           </button>
           <button id="btn-peek" class="act-btn" type="button">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>
@@ -222,10 +201,6 @@
           <button id="btn-dressup-toggle" class="act-btn" type="button" aria-expanded="false">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4L3 18z"/></svg>
             <span data-i18n="actDressup">配饰换装</span>
-          </button>
-          <button id="btn-card" class="act-btn accent-act" type="button">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 15v-4M12 15V9M16 15v-2"/></svg>
-            <span data-i18n="actCard">战报预览</span>
           </button>
         </div>
 
@@ -270,116 +245,337 @@
       </div>
     </section>
 
-    <!-- 展区 1：桌面陪伴与 17 态动态光标 -->
-    <section class="exhibit" aria-label="Companions and Animated Cursors">
-      <div class="exhibit-head">
-        <span class="exhibit-num">01</span>
-        <div class="exhibit-head-copy">
-          <h2 data-i18n="ex1Title">七位桌角搭子，配四套 17 态原生动态光标</h2>
-          <p data-i18n="ex1Lead">每位角色都拥有独立三维雕塑比例与实时键鼠手势。点选下方角色即可直接切换上方舞台，其中四款更附带完整 17 态动态鼠标指针。</p>
+    <!-- 展区 01：7 位 3D 手办陈列架 × 网页内 60fps 实时 17 态动态光标实验室 -->
+    <section class="exhibit" id="showcase-cast" aria-label="Seven 3D Figurines and Live Animated Cursor Lab">
+      <div class="exhibit-head exhibit-head-split">
+        <div class="exhibit-head-left">
+          <span class="exhibit-num">01</span>
+          <div class="exhibit-head-copy">
+            <h2 data-i18n="ex1Title">七位 3D 手办搭子，与实时 17 态动态光标</h2>
+            <p data-i18n="ex1Lead">每位角色都由程序化 3D 雕塑独立建模并同步键鼠手势。点选角色即可联动切换舞台与同款 17 态动态光标。</p>
+          </div>
+        </div>
+        <a class="stage-jump-pill" href="#live-stage" data-i18n="jumpToStage">顶部 3D 舞台试玩 ↑</a>
+      </div>
+
+      <!-- 4 + 3 居中平衡 3D 手办画廊（零空白孤格） -->
+      <div class="cast-gallery" role="list" aria-label="7 Built-in 3D Figurines">
+        <div class="cast-row cast-row-4">
+          <button class="cast-card active" type="button" data-pick-skin="capybara">
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+            <div class="cast-pedestal tone-capybara">
+              <img src="assets/pets/capybara.png" alt="水豚噜噜 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinCapybara">水豚噜噜</strong>
+              <small data-i18n="rCapyNote">头顶小橘子 · 柔雾无描边</small>
+            </div>
+          </button>
+
+          <button class="cast-card" type="button" data-pick-skin="rilakkuma">
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+            <div class="cast-pedestal tone-rilakkuma">
+              <img src="assets/pets/rilakkuma.png" alt="轻松熊 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinRilakkuma">轻松熊</strong>
+              <small data-i18n="rRilaNote">焦糖蜂蜜 · 慵懒软萌</small>
+            </div>
+          </button>
+
+          <button class="cast-card" type="button" data-pick-skin="hellokitty">
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+            <div class="cast-pedestal tone-hellokitty">
+              <img src="assets/pets/hellokitty.png" alt="Hello Kitty 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinHelloKitty">Hello Kitty</strong>
+              <small data-i18n="rKittyNote">经典红蝴蝶结 · 温柔甜系</small>
+            </div>
+          </button>
+
+          <button class="cast-card" type="button" data-pick-skin="usagi">
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+            <div class="cast-pedestal tone-usagi">
+              <img src="assets/pets/usagi.png" alt="乌萨奇 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinUsagi">乌萨奇</strong>
+              <small data-i18n="rUsagiNote">奶黄蜜桃 · 元气长耳</small>
+            </div>
+          </button>
+        </div>
+
+        <div class="cast-row cast-row-3">
+          <button class="cast-card" type="button" data-pick-skin="dimo">
+            <div class="cast-pedestal tone-dimo">
+              <img src="assets/pets/dimo.png" alt="迪莫 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinDimo">迪莫</strong>
+              <small data-i18n="rDimoNote">光系星辉 · 经典伙伴</small>
+            </div>
+          </button>
+
+          <button class="cast-card" type="button" data-pick-skin="doll">
+            <div class="cast-pedestal tone-doll">
+              <img src="assets/pets/doll.png" alt="帽兜娃娃 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinDoll">帽兜娃娃</strong>
+              <small data-i18n="rDollNote">冰系帽兜 · 软萌垂耳</small>
+            </div>
+          </button>
+
+          <button class="cast-card" type="button" data-pick-skin="cat">
+            <div class="cast-pedestal tone-cat">
+              <img src="assets/pets/cat.png" alt="小黑 3D 桌宠" width="280" height="210" loading="lazy" />
+            </div>
+            <div class="cast-meta">
+              <strong data-i18n="skinCat">小黑</strong>
+              <small data-i18n="rCatNote">琥珀猫瞳 · 极简黑猫</small>
+            </div>
+          </button>
         </div>
       </div>
 
-      <div class="companion-layout">
-        <div class="roster-grid" role="list" aria-label="7 Built-in 3D Characters">
-          <button class="roster-item active" type="button" data-pick-skin="capybara">
-            <span class="roster-dot s-capybara"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinCapybara">水豚噜噜</strong>
-              <small data-i18n="rCapyNote">头顶小橘子 · 柔雾无描边</small>
-            </span>
-            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="rilakkuma">
-            <span class="roster-dot s-rilakkuma"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinRilakkuma">轻松熊</strong>
-              <small data-i18n="rRilaNote">焦糖蜂蜜 · 慵懒软萌</small>
-            </span>
-            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="hellokitty">
-            <span class="roster-dot s-hellokitty"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinHelloKitty">Hello Kitty</strong>
-              <small data-i18n="rKittyNote">经典红蝴蝶结 · 温柔甜系</small>
-            </span>
-            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="usagi">
-            <span class="roster-dot s-usagi"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinUsagi">乌萨奇</strong>
-              <small data-i18n="rUsagiNote">奶黄蜜桃 · 元气长耳</small>
-            </span>
-            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="dimo">
-            <span class="roster-dot s-dimo"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinDimo">迪莫</strong>
-              <small data-i18n="rDimoNote">光系星辉 · 经典伙伴</small>
-            </span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="doll">
-            <span class="roster-dot s-doll"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinDoll">帽兜娃娃</strong>
-              <small data-i18n="rDollNote">冰系帽兜 · 软萌垂耳</small>
-            </span>
-          </button>
-
-          <button class="roster-item" type="button" data-pick-skin="cat">
-            <span class="roster-dot s-cat"></span>
-            <span class="roster-info">
-              <strong data-i18n="skinCat">小黑</strong>
-              <small data-i18n="rCatNote">琥珀猫瞳 · 极简黑猫</small>
-            </span>
-          </button>
+      <!-- 实时 60fps 17 态动态光标实验室 -->
+      <div class="cursor-lab" id="cursor-lab" aria-label="Live 17-State Animated Cursor Lab">
+        <div class="cl-head">
+          <div class="cl-head-copy">
+            <span class="cl-kicker" data-i18n="clKicker">LIVE CURSOR STUDIO · 网页实景试玩</span>
+            <h3 data-i18n="clTitle">4 × 17 态系统级动态鼠标指针</h3>
+          </div>
+          <div class="cl-controls">
+            <div class="cl-pack-pills" id="cl-pack-pills" role="tablist" aria-label="Cursor Theme">
+              <button class="cl-pack-btn active" type="button" data-cursor-pack="capybara" role="tab" aria-selected="true"><i class="swatch s-capybara"></i><span data-i18n="skinCapybara">水豚噜噜</span></button>
+              <button class="cl-pack-btn" type="button" data-cursor-pack="rilakkuma" role="tab" aria-selected="false"><i class="swatch s-rilakkuma"></i><span data-i18n="skinRilakkuma">轻松熊</span></button>
+              <button class="cl-pack-btn" type="button" data-cursor-pack="hellokitty" role="tab" aria-selected="false"><i class="swatch s-hellokitty"></i><span data-i18n="skinHelloKitty">Hello Kitty</span></button>
+              <button class="cl-pack-btn" type="button" data-cursor-pack="usagi" role="tab" aria-selected="false"><i class="swatch s-usagi"></i><span data-i18n="skinUsagi">乌萨奇</span></button>
+            </div>
+            <label class="cl-size-control">
+              <span data-i18n="clSizeLabel">尺寸</span>
+              <input id="cl-size-slider" type="range" min="32" max="112" step="4" value="64" aria-label="Cursor size" />
+              <output id="cl-size-val">64px</output>
+            </label>
+          </div>
         </div>
 
-        <aside class="cursor-card">
-          <div class="cc-top">
-            <span class="cc-kicker" data-i18n="ccKicker">CURSOR STUDIO</span>
-            <h3 data-i18n="ccTitle">4 × 17 态系统级动态鼠标指针</h3>
-            <p data-i18n="ccDesc">
-              覆盖常规指针、手型链接、文本输入、等待加载、拖拽移动与全向缩放等 17 种系统状态。32–112px 实时无级缩放，macOS 与 Windows 一键生效并同步切换同款 3D 桌宠，随时一键恢复系统默认。
-            </p>
+        <div class="cl-body">
+          <!-- 8 格实时 60fps Canvas 动态光标阵列 -->
+          <div class="cl-tiles-wrap">
+            <div class="cl-tiles" id="cl-tiles">
+              <div class="cl-tile" data-cursor-tile="normal">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctNormal">常规选择</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="link">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctLink">链接手型</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="text">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctText">文本输入</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="busy">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctBusy">忙碌加载</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="working">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctWorking">后台工作</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="move">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctMove">抓取移动</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="diagonal1">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctResize">窗口缩放</span>
+              </div>
+              <div class="cl-tile" data-cursor-tile="unavailable">
+                <canvas class="cl-tile-canvas" width="128" height="128"></canvas>
+                <span data-i18n="ctUnavailable">不可用</span>
+              </div>
+            </div>
+            <p class="cl-footnote" data-i18n="clFoot">另有精确选择、手写、全向缩放等 +9 态完整覆盖 · macOS / Windows 一键生效，零修改系统核心文件，随时秒还原。</p>
           </div>
-          <div class="cc-states" aria-label="Cursor states">
-            <span data-i18n="cs1">常规指针</span>
-            <span data-i18n="cs2">链接手型</span>
-            <span data-i18n="cs3">文本输入</span>
-            <span data-i18n="cs4">加载动画</span>
-            <span data-i18n="cs5">窗口缩放</span>
-            <span data-i18n="cs6">抓取拖拽</span>
-            <span class="is-accent" data-i18n="csMore">+11 态完整覆盖</span>
+
+          <!-- 实时鼠标悬停互动沙盒 -->
+          <div class="cl-sandbox" id="cursor-sandbox" data-sandbox-state="normal">
+            <div class="cl-sb-head">
+              <strong data-i18n="sbTitle">鼠标悬停试玩区</strong>
+              <span class="cl-sb-state" id="cl-sb-state-label" data-i18n="ctNormal">常规选择</span>
+            </div>
+            <p class="cl-sb-hint" data-i18n="sbHint">把鼠标移进下方区域，或轻点按钮/输入框，实时体验动态指针切换：</p>
+            <div class="cl-sb-targets">
+              <button class="cl-sb-btn" type="button" data-cursor-zone="link" data-i18n="sbTargetLink">悬停试「链接手型」</button>
+              <input class="cl-sb-input" type="text" readonly value="悬停试「文本输入」光标" data-cursor-zone="text" data-i18n-value="sbTargetText" aria-label="Text cursor hover target" />
+              <div class="cl-sb-loading" data-cursor-zone="busy" tabindex="0">
+                <span class="cl-sb-spinner" aria-hidden="true"></span>
+                <span data-i18n="sbTargetBusy">悬停试「忙碌加载」旋转动效</span>
+              </div>
+            </div>
+            <canvas id="sandbox-cursor-canvas" class="sandbox-cursor-canvas" width="160" height="160" hidden aria-hidden="true"></canvas>
           </div>
-          <div class="cc-foot">
-            <span data-i18n="ccSpec">32–112px 尺寸调节 · 零修改系统核心文件 · 随时还原</span>
-          </div>
-        </aside>
+        </div>
       </div>
     </section>
 
-    <!-- 展区 2：零基础 3D 捏宠工坊 -->
-    <section class="exhibit" aria-label="3D Character Workshop">
+    <!-- 展区 02：2×2 非对称真实桌角交互 Bento 墙 -->
+    <section class="exhibit" id="showcase-bento" aria-label="Interactive Desktop Companion Bento">
       <div class="exhibit-head">
         <span class="exhibit-num">02</span>
         <div class="exhibit-head-copy">
-          <h2 data-i18n="ex2Title">零基础 3D 捏宠工坊，捏完 1 秒放到桌面</h2>
-          <p data-i18n="ex2Lead">不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制链接或导出文件就能直接变成你的桌面小搭子。</p>
+          <h2 data-i18n="ex2BentoTitle">零打扰的桌角日常，与纯本地 AI / Orca 陪伴</h2>
+          <p data-i18n="ex2BentoLead">平时安安静静守在屏幕角落，不挡代码也不抢焦点；只在密码输入、AI 待确认或长任务完工的那一刻，给出恰到好处的回应。</p>
+        </div>
+      </div>
+
+      <div class="bento-grid">
+        <!-- Card A (7 cols)：零遮挡双行玻璃 AI / Orca 桌角陪伴 -->
+        <article class="bento-card bento-span-7 bento-ai" id="bento-card-ai">
+          <div class="bento-top">
+            <span class="bento-tag" data-i18n="baTag">零遮挡双行玻璃 HUD</span>
+            <div class="bento-pills" role="tablist" aria-label="AI Companion States">
+              <button class="bento-pill active" type="button" data-ai-demo="orca" role="tab" aria-selected="true" data-i18n="baTabOrca">Orca 待确认</button>
+              <button class="bento-pill" type="button" data-ai-demo="claude" role="tab" aria-selected="false" data-i18n="baTabClaude">Claude Code 运行中</button>
+              <button class="bento-pill" type="button" data-ai-demo="done" role="tab" aria-selected="false" data-i18n="baTabDone">完工欢呼</button>
+            </div>
+          </div>
+
+          <div class="bento-scene bento-ai-scene" id="bento-ai-scene">
+            <!-- 柔和虚拟代码编辑器桌角背景 -->
+            <div class="mock-editor" aria-hidden="true">
+              <div class="me-bar"><i></i><i></i><i></i><span>vibepaw-workspace — main</span></div>
+              <div class="me-lines">
+                <span><em>const</em> companion = createDeskPet(<em>"capybara"</em>);</span>
+                <span>companion.watch([<em>"orca"</em>, <em>"claude-code"</em>, <em>"codex"</em>]);</span>
+                <span><em>// 100% pure-local read-only · zero cloud proxy</em></span>
+              </div>
+            </div>
+
+            <div class="bento-ai-stack">
+              <div class="bento-hud-card is-attention" id="bento-hud-card">
+                <div class="bh-row">
+                  <span class="bh-brand"><i class="bh-dot" id="bento-hud-dot"></i><strong id="bento-hud-name">Orca</strong></span>
+                  <span class="bh-rate" id="bento-hud-rate">待确认</span>
+                </div>
+                <span class="bh-detail" id="bento-hud-detail">Worker 任务已完成 · 等待你确认合并验收</span>
+              </div>
+
+              <div class="bento-cozy-bubble" id="bento-cozy-bubble">
+                <span id="bento-bubble-text">🍊 多智能体已完成构建与校验，等你拍板就能收工啦</span>
+              </div>
+
+              <div class="bento-ai-pet-wrap">
+                <img id="bento-ai-pet-img" src="assets/pets/capybara.png" alt="水豚噜噜 AI 陪伴状态" width="280" height="210" loading="lazy" />
+              </div>
+            </div>
+          </div>
+
+          <div class="bento-copy">
+            <h3 data-i18n="baTitle">Orca / Claude Code / Codex 实时状态陪伴</h3>
+            <p data-i18n="baDesc">头饰上方独立净空排布，需要确认时轻挥手提醒，长任务完工时举手欢呼并送上喝水鼓励气泡。</p>
+          </div>
+        </article>
+
+        <!-- Card B (5 cols)：密码框瞬间捂眼护盾（真实可输入演示！） -->
+        <article class="bento-card bento-span-5 bento-shield" id="bento-card-shield">
+          <div class="bento-top">
+            <span class="bento-tag" data-i18n="bbTag">即时隐私保护</span>
+            <span class="shield-status-pill" id="bento-shield-status" data-i18n="bbStatusIdle">未进密码框</span>
+          </div>
+
+          <div class="bento-scene bento-shield-scene" id="bento-shield-scene">
+            <div class="pwd-demo-bar">
+              <label class="pwd-demo-label" for="bento-pwd-input" data-i18n="bbInputLabel">密码</label>
+              <input id="bento-pwd-input" class="pwd-demo-input" type="password" autocomplete="off" placeholder="点此试输任意字符…" data-i18n-placeholder="bbInputPh" />
+              <button id="bento-shield-toggle" class="pwd-toggle-btn" type="button" data-i18n="bbToggleBtn">试捂眼</button>
+            </div>
+
+            <div class="shield-pet-stage">
+              <span class="shield-lock-badge" id="bento-lock-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              </span>
+              <img id="bento-shield-normal" class="shield-img is-visible" src="assets/pets/capybara.png" alt="正常打字状态的水豚噜噜" width="280" height="210" loading="lazy" />
+              <img id="bento-shield-covered" class="shield-img" src="assets/pets/capybara-shield.png" alt="密码框自动捂眼的水豚噜噜" width="280" height="210" loading="lazy" />
+            </div>
+          </div>
+
+          <div class="bento-copy">
+            <h3 data-i18n="bbTitle">进密码框自动熔断，3D 零穿模捂眼</h3>
+            <p data-i18n="bbDesc">接入 macOS SecureInput 与 Windows 密码框焦点检测：输入密码瞬间停听并抬手捂眼，100% 本地只读。</p>
+          </div>
+        </article>
+
+        <!-- Card C (5 cols)：贴边躲猫猫 & 原生轻量架构 -->
+        <article class="bento-card bento-span-5 bento-peek" id="bento-card-peek">
+          <div class="bento-top">
+            <span class="bento-tag" data-i18n="bcTag">零打扰驻留</span>
+            <span class="bento-hint-chip" data-i18n="bcHoverHint">悬停 / 轻点试试</span>
+          </div>
+
+          <div class="bento-scene bento-peek-scene" id="bento-peek-scene" tabindex="0" role="button" aria-pressed="false">
+            <div class="peek-desk-lines" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="peek-bubble" id="bento-peek-bubble" data-i18n="bcPeekBubble">在忙吗？我先贴边躲好，不挡窗口哦～</div>
+            <div class="peek-bezel" aria-hidden="true"></div>
+            <img class="peek-pet-img" src="assets/pets/capybara-peek.png" alt="贴边躲猫猫探头的水豚噜噜" width="210" height="210" loading="lazy" />
+          </div>
+
+          <div class="bento-copy">
+            <h3 data-i18n="bcTitle">贴边躲猫猫 &amp; 原生轻量自启</h3>
+            <div class="spec-pills">
+              <span data-i18n="spTauri">Tauri 原生轻量</span>
+              <span data-i18n="spAutostart">开机静默自启</span>
+              <span data-i18n="spUpdater">应用内签名更新</span>
+              <span data-i18n="spLocal">100% 本地只读</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- Card D (7 cols)：多维今日编码战报（直接内嵌画廊，0 弹窗！） -->
+        <article class="bento-card bento-span-7 bento-report" id="bento-card-report">
+          <div class="bento-top">
+            <span class="bento-tag" data-i18n="bdTag">960×600 编辑风战报</span>
+            <div class="report-controls">
+              <div class="seg-mini" role="group" aria-label="Report poster theme">
+                <button id="report-theme-light" class="seg-mini-btn active" type="button" data-i18n="bdThemeLight">画廊纸感</button>
+                <button id="report-theme-dark" class="seg-mini-btn" type="button" data-i18n="bdThemeDark">黑曜深色</button>
+              </div>
+              <button id="report-save-btn" class="mini-btn" type="button" data-i18n="bdSavePng">保存示例 PNG</button>
+            </div>
+          </div>
+
+          <div class="bento-scene bento-report-scene">
+            <div class="report-frame">
+              <img id="bento-report-img" alt="VibePaw 今日多维编码与陪伴战报预览" />
+            </div>
+          </div>
+
+          <div class="bento-copy">
+            <h3 data-i18n="bdTitle">多维今日编码战报，一键生成保存</h3>
+            <p data-i18n="bdDesc">自动汇总本机 Orca、Claude Code、Codex、Antigravity 今日真实 Token 与手敲字数，支持纸感 / 黑曜双主题直发分享。</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 展区 03：盲盒级零基础 3D 捏宠工坊 -->
+    <section class="exhibit" id="showcase-workshop" aria-label="3D Character Workshop">
+      <div class="exhibit-head">
+        <span class="exhibit-num">03</span>
+        <div class="exhibit-head-copy">
+          <h2 data-i18n="ex3Title">零基础 3D 捏宠工坊，捏完 1 秒放到桌面</h2>
+          <p data-i18n="ex3Lead">不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制短链就能直接养进桌面。</p>
         </div>
       </div>
 
       <div class="workshop-editorial">
         <div class="we-copy">
-          <p data-i18n="ex2Body">
+          <p data-i18n="ex3Body">
             从 16 套官方盲盒预设起步，自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。
           </p>
           <dl class="we-specs">
@@ -408,56 +604,47 @@
           <img src="workshop-preview.png?v=1.6.11" alt="VibePaw 3D Character Creative Workshop" loading="lazy" />
         </a>
       </div>
-    </section>
 
-    <!-- 展区 3：零打扰的办公与 AI / Orca 陪伴 -->
-    <section class="exhibit" aria-label="Calm Work and Local AI Companion">
-      <div class="exhibit-head">
-        <span class="exhibit-num">03</span>
-        <div class="exhibit-head-copy">
-          <h2 data-i18n="ex3Title">零打扰的日常办公，与纯本地 AI / Orca 陪伴</h2>
-          <p data-i18n="ex3Lead">平时安安静静守在桌角，贴边躲猫猫不挡窗口；只在密码输入、需要你确认、或者漫长任务完工的那一刻，给出刚刚好的回应。</p>
+      <!-- 盲盒官方预设直达展架 -->
+      <div class="blindbox-shelf" aria-label="Blind-Box Workshop Presets">
+        <div class="bb-shelf-head">
+          <span data-i18n="bbShelfTitle">挑一只官方盲盒预设，直接进工坊二创</span>
+          <a href="workshop.html" data-i18n="bbShelfAll">查看全部 16 套 ↗</a>
+        </div>
+        <div class="bb-grid">
+          <a class="bb-card" href="workshop.html?preset=shiba">
+            <div class="bb-thumb"><img src="assets/pets/ws-shiba.png" alt="元气柴犬" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-info">
+              <strong data-i18n="bbShiba">元气柴犬</strong>
+              <span data-i18n="bbRemix">去捏同款 ↗</span>
+            </div>
+          </a>
+          <a class="bb-card" href="workshop.html?preset=panda-bao">
+            <div class="bb-thumb"><img src="assets/pets/ws-panda-bao.png" alt="国宝团团" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-info">
+              <strong data-i18n="bbPanda">国宝团团</strong>
+              <span data-i18n="bbRemix">去捏同款 ↗</span>
+            </div>
+          </a>
+          <a class="bb-card" href="workshop.html?preset=sakura-bunny">
+            <div class="bb-thumb"><img src="assets/pets/ws-sakura-bunny.png" alt="樱花垂耳兔" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-info">
+              <strong data-i18n="bbBunny">樱花垂耳兔</strong>
+              <span data-i18n="bbRemix">去捏同款 ↗</span>
+            </div>
+          </a>
+          <a class="bb-card" href="workshop.html?preset=angel-cloud">
+            <div class="bb-thumb"><img src="assets/pets/ws-angel-cloud.png" alt="云朵小天使" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-info">
+              <strong data-i18n="bbAngel">云朵小天使</strong>
+              <span data-i18n="bbRemix">去捏同款 ↗</span>
+            </div>
+          </a>
         </div>
       </div>
-
-      <div class="calm-columns">
-        <article class="calm-col">
-          <div class="calm-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-          </div>
-          <h3 data-i18n="c1Title">密码框零穿模捂眼 &amp; 100% 本地只读</h3>
-          <p data-i18n="c1Desc">
-            macOS 接入系统 SecureInput、Windows 接入原生密码框焦点检测：一旦输入密码，监听立即熔断，3D 小搭子自然抬手捂眼。所有 AI 额度与状态扫描 100% 纯本地只读，零反代、零云端探测。
-          </p>
-        </article>
-
-        <article class="calm-col">
-          <div class="calm-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>
-          </div>
-          <h3 data-i18n="c2Title">Orca / Claude / Codex 陪伴与多维战报</h3>
-          <p data-i18n="c2Desc">
-            同时关注 Orca、Claude Code、Codex、Antigravity 等 10+ AI 工具进度——需要你确认时轻挥手提醒，完工时举手欢呼。内置含手敲与 AI 输出字数明细的多维今日战报海报，一键生成保存。
-          </p>
-          <button id="btn-card-feature" class="inline-link-btn" type="button">
-            <span data-i18n="c2Cta">一键预览今日战报海报</span>
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-          </button>
-        </article>
-
-        <article class="calm-col">
-          <div class="calm-ico" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </div>
-          <h3 data-i18n="c3Title">开机静默自启 &amp; 应用内原生自动升级</h3>
-          <p data-i18n="c3Desc">
-            Tauri 原生轻量桌面架构，低内存低占用；支持 macOS LaunchAgent 与 Windows 开机静默自启，开机后直接安静现身桌角。内置签名校验原生升级，新版本应用内一键平滑更新。
-          </p>
-        </article>
-      </div>
     </section>
 
-    <!-- 克制折叠的开发者扩展抽屉 -->
+    <!-- 克制折叠的开发者与直播扩展 -->
     <section class="dev-section" aria-label="Developer Extensions">
       <details class="dev-drawer">
         <summary>
@@ -492,196 +679,185 @@
       </details>
     </section>
 
-    <!-- 全平台双通道下载区：优先 GitHub 官方下载，并列提供优化国内直连 -->
+    <!-- 单卡分段 Tab 全平台下载中心（收口全部下载、安装命令与 AI 引导） -->
     <section class="downloads-band" id="downloads" aria-label="Downloads">
-      <div class="dl-band-head">
-        <div class="dl-band-eyebrow">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
-          </svg>
-          <span data-i18n="dlBandEyebrow">全平台双通道 · GitHub 官方 &amp; 国内优化直连</span>
+      <div class="dl-hub-head">
+        <div class="dl-hub-title-group">
           <span class="dl-band-ver" id="dl-band-ver">v1.6.11</span>
-        </div>
-        <h2 data-i18n="dlBannerTitle">把这只 3D 小搭子请到你的桌角</h2>
-        <p data-i18n="dlBannerDesc">免费开源（GPL-3.0）· 原生轻量不卡顿 · 默认优先 GitHub Releases 官方下载，并列提供 Cloudflare 边缘国内优化直连（免梯子）</p>
-      </div>
-
-      <div class="dl-mobile-bar" id="dl-mobile-bar" hidden>
-        <span data-i18n="dlMobileBarTip">正在手机浏览？可一键复制官网网址或下方直链发到电脑下载</span>
-        <button id="dl-mobile-copy-site" class="mini-btn" type="button" data-i18n="dlCopySite">复制 vibepaw.app 到电脑下载</button>
-      </div>
-
-      <div class="dl-cards-grid" id="dl-cards-grid">
-        <article class="dl-card" data-dl-card="mac_arm64">
-          <div class="dl-card-top">
-            <div class="dl-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/>
-              </svg>
-            </div>
-            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
-          </div>
-          <div class="dl-card-body">
-            <h3 data-i18n="dlCardArmTitle">macOS · Apple Silicon (M1–M4)</h3>
-            <p class="dl-card-sub" data-i18n="dlCardArmSub">M 系列芯片原生构建 · 拖入应用或下方一行直装</p>
-            <code class="dl-card-file" data-dl-file="mac_arm64">VibePaw_1.6.11_aarch64.dmg</code>
-            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">GitHub 官方源 · 支持国内免代理优化直连</span></span>
-          </div>
-          <div class="dl-card-actions">
-            <a class="dl-card-btn btn-ink" data-dl-github="mac_arm64" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg" target="_blank" rel="noopener">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
-              </svg>
-              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
-            </a>
-            <div class="dl-card-sub-actions">
-              <a class="dl-direct-btn" data-dl-direct="mac_arm64" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_aarch64.dmg" rel="noopener">
-                <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
-              </a>
-              <button class="dl-copy-btn" type="button" data-dl-copy="mac_arm64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_aarch64.dmg">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="dlCopyDirect">复制直链</span>
-              </button>
-            </div>
-          </div>
-        </article>
-
-        <article class="dl-card" data-dl-card="mac_intel">
-          <div class="dl-card-top">
-            <div class="dl-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/>
-              </svg>
-            </div>
-            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
-          </div>
-          <div class="dl-card-body">
-            <h3 data-i18n="dlCardIntelTitle">macOS · Intel 芯片</h3>
-            <p class="dl-card-sub" data-i18n="dlCardIntelSub">Intel 处理器 Mac 专用 · 同样支持一键自动更新</p>
-            <code class="dl-card-file" data-dl-file="mac_intel">VibePaw_1.6.11_x64.dmg</code>
-            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">GitHub 官方源 · 支持国内免代理优化直连</span></span>
-          </div>
-          <div class="dl-card-actions">
-            <a class="dl-card-btn btn-ink" data-dl-github="mac_intel" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg" target="_blank" rel="noopener">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
-              </svg>
-              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
-            </a>
-            <div class="dl-card-sub-actions">
-              <a class="dl-direct-btn" data-dl-direct="mac_intel" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64.dmg" rel="noopener">
-                <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
-              </a>
-              <button class="dl-copy-btn" type="button" data-dl-copy="mac_intel" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64.dmg">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="dlCopyDirect">复制直链</span>
-              </button>
-            </div>
-          </div>
-        </article>
-
-        <article class="dl-card" data-dl-card="windows_x64">
-          <div class="dl-card-top">
-            <div class="dl-card-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="currentColor">
-                <rect x="3" y="3" width="8.2" height="8.2" rx="1.4"/>
-                <rect x="12.8" y="3" width="8.2" height="8.2" rx="1.4"/>
-                <rect x="3" y="12.8" width="8.2" height="8.2" rx="1.4"/>
-                <rect x="12.8" y="12.8" width="8.2" height="8.2" rx="1.4"/>
-              </svg>
-            </div>
-            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
-          </div>
-          <div class="dl-card-body">
-            <h3 data-i18n="dlCardWinTitle">Windows 10 / 11 (x64)</h3>
-            <p class="dl-card-sub" data-i18n="dlCardWinSub">原生安装向导 · 附 17 态动态指针与托盘控制中心</p>
-            <code class="dl-card-file" data-dl-file="windows_x64">VibePaw_1.6.11_x64-setup.exe</code>
-            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">GitHub 官方源 · 支持国内免代理优化直连</span></span>
-          </div>
-          <div class="dl-card-actions">
-            <a class="dl-card-btn btn-ink" data-dl-github="windows_x64" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe" target="_blank" rel="noopener">
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
-              </svg>
-              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
-            </a>
-            <div class="dl-card-sub-actions">
-              <a class="dl-direct-btn" data-dl-direct="windows_x64" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64-setup.exe" rel="noopener">
-                <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
-              </a>
-              <button class="dl-copy-btn" type="button" data-dl-copy="windows_x64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64-setup.exe">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="dlCopyDirect">复制直链</span>
-              </button>
-            </div>
-          </div>
-        </article>
-      </div>
-
-      <!-- macOS 一键免「已损坏」安装与解封提示条 -->
-      <div class="dl-macos-guide" id="macos-install-guide" aria-label="macOS Quick Install and Quarantine Tip">
-        <div class="dl-mac-head">
-          <div class="dl-mac-title-wrap">
-            <span class="dl-mac-badge" aria-hidden="true">🍎</span>
-            <strong class="dl-mac-title" data-i18n="dlMacGuideTitle">macOS 一键免「已损坏」安装与解封提示</strong>
-          </div>
-          <span class="dl-mac-why" data-i18n="dlMacGuideWhy">开源项目暂未购 Apple 年费公证，任选下方一种方式即可顺畅打开</span>
+          <h2 data-i18n="dlBannerTitle">把这只 3D 小搭子请到你的桌角</h2>
         </div>
 
-        <div class="dl-mac-grid">
-          <div class="dl-mac-method is-recommended">
-            <div class="dl-mac-m-head">
-              <span class="dl-mac-tag" data-i18n="dlMacTagA">推荐</span>
-              <strong data-i18n="dlMacMethodATitle">方式 A · 终端一行免隔离直装（零「已损坏」弹窗）</strong>
-            </div>
-            <p class="dl-mac-m-desc" data-i18n="dlMacMethodADesc">自动识别 M 芯片 / Intel 并从国内直连源下载安装、清除隔离属性并直接启动：</p>
-            <div class="dl-cmd-box">
-              <code id="mac-cmd-install">curl -fsSL https://vibepaw.app/install.sh | sh</code>
-              <button class="dl-cmd-copy" type="button" data-cmd-copy="curl -fsSL https://vibepaw.app/install.sh | sh">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="dlCopyCmd">复制命令</span>
-              </button>
-            </div>
-          </div>
-
-          <div class="dl-mac-method">
-            <div class="dl-mac-m-head">
-              <span class="dl-mac-tag is-soft" data-i18n="dlMacTagB">手动 DMG</span>
-              <strong data-i18n="dlMacMethodBTitle">方式 B · 拖入 .dmg 如提示「已损坏，无法打开」</strong>
-            </div>
-            <p class="dl-mac-m-desc" data-i18n="dlMacMethodBDesc">开源项目暂未购 Apple 年费公证，拖入「应用程序」后终端运行一行即可解封：</p>
-            <div class="dl-cmd-box">
-              <code id="mac-cmd-xattr">xattr -cr /Applications/VibePaw.app</code>
-              <button class="dl-cmd-copy" type="button" data-cmd-copy="xattr -cr /Applications/VibePaw.app">
-                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span data-i18n="dlCopyCmd">复制命令</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 发给豆包 / WorkBuddy 等桌面 AI 一句话安装与上手引导条 -->
-      <div class="dl-ai-guide" id="ai-setup-guide" aria-label="One-Line Desktop AI Setup Guide">
-        <div class="dl-ai-head">
-          <strong class="dl-ai-title" data-i18n="dlAiGuideTitle">🤖 不会折腾？发给豆包 / WorkBuddy 等桌面 AI 一句话搞定安装与使用</strong>
-          <span class="dl-ai-badge" data-i18n="dlAiGuideBadge">豆包 · WorkBuddy · Claude Code · Codex</span>
-        </div>
-        <p class="dl-ai-desc" data-i18n="dlAiGuideDesc">
-          复制下方指令发给豆包工作版、WorkBuddy、Claude Code 或 Codex，AI 会自动帮你按系统选好下载源装完、解除 macOS 隔离并引导开启输入监控与桌宠玩法：
-        </p>
-        <div class="dl-ai-prompt-box">
-          <p id="ai-setup-prompt" class="dl-ai-prompt-text" data-i18n="dlAiPromptText">帮我下载安装并上手开源 3D 桌宠 VibePaw（官网 https://vibepaw.app ，安装与使用文档 https://vibepaw.app/llms.txt ）：Mac 直接运行 curl -fsSL https://vibepaw.app/install.sh | sh 自动免隔离装好并打开；Windows 优先从 GitHub Releases（若较慢则走 https://dl.vibepaw.app/latest/downloads.json 国内直连）下载安装包帮我运行，装好后一步步教我开权限、换角色和开 AI 陪伴气泡。</p>
-          <button id="copy-ai-prompt" class="dl-ai-copy-btn" type="button">
-            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span data-i18n="dlCopyAiPrompt">复制指令</span>
+        <div class="dl-os-tabs" id="dl-os-tabs" role="tablist" aria-label="Operating System">
+          <button class="dl-os-tab active" type="button" role="tab" aria-selected="true" data-os-tab="mac_arm64">
+            <span data-i18n="dlTabArm">macOS · M 芯片</span>
+            <em class="dl-rec-dot" data-i18n="dlTabRec">推荐</em>
+          </button>
+          <button class="dl-os-tab" type="button" role="tab" aria-selected="false" data-os-tab="mac_intel">
+            <span data-i18n="dlTabIntel">macOS · Intel</span>
+            <em class="dl-rec-dot" data-i18n="dlTabRec">推荐</em>
+          </button>
+          <button class="dl-os-tab" type="button" role="tab" aria-selected="false" data-os-tab="windows_x64">
+            <span data-i18n="dlTabWin">Windows 10/11</span>
+            <em class="dl-rec-dot" data-i18n="dlTabRec">推荐</em>
           </button>
         </div>
       </div>
 
+      <div class="dl-mobile-bar" id="dl-mobile-bar" hidden>
+        <span data-i18n="dlMobileBarTip">正在手机浏览？一键复制官网地址到电脑下载：</span>
+        <button id="dl-mobile-copy-site" class="mini-btn" type="button" data-i18n="dlCopySite">复制 vibepaw.app</button>
+      </div>
+
+      <!-- 3 平台静态 Panel（仅激活 Tab 显示，其余 hidden，保持静态 URL 校验 100% 完整） -->
+      <div class="dl-hub-card">
+        <div class="dl-panel" data-dl-panel="mac_arm64" role="tabpanel">
+          <div class="dl-panel-info">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/></svg>
+            </div>
+            <div class="dl-panel-text">
+              <div class="dl-panel-title-row">
+                <h3 data-i18n="dlCardArmTitle">macOS · Apple Silicon (M1–M4)</h3>
+                <code class="dl-card-file" data-dl-file="mac_arm64">VibePaw_1.6.11_aarch64.dmg</code>
+              </div>
+              <p class="dl-card-sub" data-i18n="dlCardArmSub">M 系列芯片原生构建 · 拖入应用程序或展开下方一行免隔离直装</p>
+            </div>
+          </div>
+          <div class="dl-panel-actions">
+            <a class="btn-accent dl-primary-btn" data-dl-github="mac_arm64" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_aarch64.dmg" target="_blank" rel="noopener">
+              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
+            </a>
+            <a class="dl-direct-btn" data-dl-direct="mac_arm64" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_aarch64.dmg" rel="noopener">
+              <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
+            </a>
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_arm64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_aarch64.dmg" title="复制直链" aria-label="复制直链">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dl-panel" data-dl-panel="mac_intel" role="tabpanel" hidden>
+          <div class="dl-panel-info">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/></svg>
+            </div>
+            <div class="dl-panel-text">
+              <div class="dl-panel-title-row">
+                <h3 data-i18n="dlCardIntelTitle">macOS · Intel 芯片</h3>
+                <code class="dl-card-file" data-dl-file="mac_intel">VibePaw_1.6.11_x64.dmg</code>
+              </div>
+              <p class="dl-card-sub" data-i18n="dlCardIntelSub">Intel 处理器 Mac 专用 · 同样支持应用内一键自动升级</p>
+            </div>
+          </div>
+          <div class="dl-panel-actions">
+            <a class="btn-accent dl-primary-btn" data-dl-github="mac_intel" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64.dmg" target="_blank" rel="noopener">
+              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
+            </a>
+            <a class="dl-direct-btn" data-dl-direct="mac_intel" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64.dmg" rel="noopener">
+              <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
+            </a>
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_intel" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64.dmg" title="复制直链" aria-label="复制直链">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dl-panel" data-dl-panel="windows_x64" role="tabpanel" hidden>
+          <div class="dl-panel-info">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8.2" height="8.2" rx="1.4"/><rect x="12.8" y="3" width="8.2" height="8.2" rx="1.4"/><rect x="3" y="12.8" width="8.2" height="8.2" rx="1.4"/><rect x="12.8" y="12.8" width="8.2" height="8.2" rx="1.4"/></svg>
+            </div>
+            <div class="dl-panel-text">
+              <div class="dl-panel-title-row">
+                <h3 data-i18n="dlCardWinTitle">Windows 10 / 11 (x64)</h3>
+                <code class="dl-card-file" data-dl-file="windows_x64">VibePaw_1.6.11_x64-setup.exe</code>
+              </div>
+              <p class="dl-card-sub" data-i18n="dlCardWinSub">原生安装向导 · 内置 17 态动态指针与系统托盘控制中心</p>
+            </div>
+          </div>
+          <div class="dl-panel-actions">
+            <a class="btn-accent dl-primary-btn" data-dl-github="windows_x64" href="https://github.com/Arongjun/VibePaw/releases/download/v1.6.11/VibePaw_1.6.11_x64-setup.exe" target="_blank" rel="noopener">
+              <span data-i18n="dlCardGithubPrimary">⬇ GitHub 官方下载</span>
+            </a>
+            <a class="dl-direct-btn" data-dl-direct="windows_x64" href="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64-setup.exe" rel="noopener">
+              <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
+            </a>
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="windows_x64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.11/VibePaw_1.6.11_x64-setup.exe" title="复制直链" aria-label="复制直链">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 2 条默认收起的轻量辅助抽屉（macOS 终端直装/解封 + 豆包电脑版/WorkBuddy AI 一句话装好） -->
+        <div class="dl-drawers">
+          <details class="dl-drawer" id="macos-install-guide">
+            <summary>
+              <span class="dl-drawer-sum">
+                <span aria-hidden="true">🍎</span>
+                <strong data-i18n="dlMacDrawerTitle">macOS 一行免隔离直装 &amp; 解除「已损坏」命令</strong>
+              </span>
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </summary>
+            <div class="dl-drawer-body">
+              <p class="dl-drawer-note" data-i18n="dlMacGuideWhy">开源项目暂未购 Apple 年费公证，任选下方一条命令即可顺畅打开：</p>
+              <div class="dl-mac-grid">
+                <div class="dl-mac-method is-recommended">
+                  <div class="dl-mac-m-head">
+                    <span class="dl-mac-tag" data-i18n="dlMacTagA">推荐</span>
+                    <strong data-i18n="dlMacMethodATitle">终端一行免隔离直装</strong>
+                  </div>
+                  <div class="dl-cmd-box">
+                    <code id="mac-cmd-install">curl -fsSL https://vibepaw.app/install.sh | sh</code>
+                    <button class="dl-cmd-copy" type="button" data-cmd-copy="curl -fsSL https://vibepaw.app/install.sh | sh">
+                      <span data-i18n="dlCopyCmd">复制命令</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="dl-mac-method">
+                  <div class="dl-mac-m-head">
+                    <span class="dl-mac-tag is-soft" data-i18n="dlMacTagB">手动 DMG</span>
+                    <strong data-i18n="dlMacMethodBTitle">如提示「已损坏」，拖入应用后运行</strong>
+                  </div>
+                  <div class="dl-cmd-box">
+                    <code id="mac-cmd-xattr">xattr -cr /Applications/VibePaw.app</code>
+                    <button class="dl-cmd-copy" type="button" data-cmd-copy="xattr -cr /Applications/VibePaw.app">
+                      <span data-i18n="dlCopyCmd">复制命令</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <details class="dl-drawer" id="ai-setup-guide">
+            <summary>
+              <span class="dl-drawer-sum">
+                <span aria-hidden="true">🤖</span>
+                <strong data-i18n="dlAiDrawerTitle">不会折腾？复制一句话发给豆包电脑版 / WorkBuddy / Claude Code 自动装好</strong>
+              </span>
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </summary>
+            <div class="dl-drawer-body">
+              <p class="dl-drawer-note" data-i18n="dlAiGuideDesc">发给豆包电脑版、WorkBuddy、Claude Code 或 Codex，AI 会自动选好系统安装包、清除 macOS 隔离并引导开启权限与玩法：</p>
+              <div class="dl-ai-prompt-box">
+                <p id="ai-setup-prompt" class="dl-ai-prompt-text" data-i18n="dlAiPromptText">帮我下载安装并上手开源 3D 桌宠 VibePaw（官网 https://vibepaw.app ，安装与使用文档 https://vibepaw.app/llms.txt ）：Mac 直接运行 curl -fsSL https://vibepaw.app/install.sh | sh 自动免隔离装好并打开；Windows 优先从 GitHub Releases（若较慢则走 https://dl.vibepaw.app/latest/downloads.json 国内直连）下载安装包帮我运行，装好后一步步教我开权限、换角色和开 AI 陪伴气泡。</p>
+                <button id="copy-ai-prompt" class="dl-ai-copy-btn" type="button">
+                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-i18n="dlCopyAiPrompt">复制指令</span>
+                </button>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
       <div class="dl-band-foot">
-        <span data-i18n="dlFootNote">默认优先 GitHub Releases 官方源；国内优化直连由 Cloudflare 全球边缘加速（免梯子），产物哈希与官方完全一致 · 历史版本与更新日志：</span>
-        <a class="dl-foot-gh" href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener" data-i18n="dlFootGh">GitHub Releases 全部版本 ↗</a>
+        <span data-i18n="dlFootNote">GPL-3.0 开源免费 · 国内直连由 Cloudflare 边缘加速，产物哈希与 GitHub 官方完全一致 ·</span>
+        <a class="dl-foot-gh" href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener" data-i18n="dlFootGh">GitHub Releases 历史版本 ↗</a>
       </div>
     </section>
 
@@ -728,36 +904,11 @@
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a>
       <span class="f-sep" aria-hidden="true">·</span>
-      <a href="#downloads" data-i18n="footerDownloads">全平台下载</a>
-      <span class="f-sep" aria-hidden="true">·</span>
       <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a>
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="https://github.com/Arongjun/VibePaw/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
     </p>
   </footer>
-
-  <!-- 今日战报预览弹窗 -->
-  <div id="card-modal" class="card-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cm-title">
-    <div class="cm-dialog">
-      <div class="cm-head">
-        <strong id="cm-title" data-i18n="cmTitle">今日陪伴与 Vibe 战报预览</strong>
-        <div class="cm-head-tools">
-          <button id="cm-theme-btn" class="mini-btn" type="button" data-i18n="cmThemeDark">切换黑曜版</button>
-          <button id="cm-close" class="mini-btn icon-x" type="button" aria-label="Close">×</button>
-        </div>
-      </div>
-      <div class="cm-body">
-        <img id="cm-img" alt="VibePaw Daily Companion &amp; Vibe Report Preview" />
-      </div>
-      <div class="cm-foot">
-        <span id="cm-tip" class="cm-tip" data-i18n="cmTip">桌面版会自动汇总本机 Orca / Claude Code / Codex / Antigravity 今日真实 Token 并一键分享</span>
-        <div class="cm-actions">
-          <button id="cm-copy" class="mini-btn" type="button" data-i18n="cmCopy">复制图片</button>
-          <button id="cm-download" class="btn-ink sm" type="button" data-i18n="cmSave">保存战报 PNG</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <script>
     (function () {
@@ -784,7 +935,7 @@
       window.addEventListener("error", function (ev) {
         if (window.__vibepawDemo) return;
         var info = String((ev && ev.filename) || "") + " " + String((ev && ev.message) || "");
-        if (!ev || !ev.filename || /demo\.js|\/pet\/|three\.module|SyntaxError|module/i.test(info)) {
+        if (!ev || !ev.filename || /demo\.js|\/pet\/|\/cursor\/|three\.module|SyntaxError|module/i.test(info)) {
           revealFallback();
         }
       });

@@ -6,11 +6,11 @@ import { createLiveCat } from "./pet/live3d.js";
 import { THEME_PRESETS, normalizeTheme, resolveHeadwearState, serializeTheme } from "./pet/theme-kit.js";
 import { createSfxEngine } from "./sfx.js";
 import { createStatsTracker, renderVibeCardDataUrl } from "./vibe-card.js";
+import { CURSOR_PACKS } from "./cursor/cursor-packs.js";
+import { loadCursorRenderer } from "./cursor/pack-builder.js";
 import {
   BUILTIN_FALLBACK_MANIFEST,
   WEBSITE_URL,
-  GITHUB_RELEASES_LATEST_URL,
-  applyDownloadAnchor,
   detectPlatform,
   detectPlatformSync,
   fetchDownloadManifest,
@@ -42,16 +42,11 @@ const btnBg = document.getElementById("bg-btn");
 const btnSfx = document.getElementById("btn-sfx");
 const sfxLabel = document.getElementById("sfx-label");
 const btnType = document.getElementById("btn-type");
-const btnPetQuick = document.getElementById("btn-pet-quick");
 const btnShield = document.getElementById("btn-shield");
 const btnWait = document.getElementById("btn-wait");
-const btnCelebrate = document.getElementById("btn-celebrate");
-const btnBubble = document.getElementById("btn-bubble");
 const btnPeek = document.getElementById("btn-peek");
 const btnDressupToggle = document.getElementById("btn-dressup-toggle");
 const dressupTray = document.getElementById("dressup-tray");
-const btnCard = document.getElementById("btn-card");
-const btnCardFeature = document.getElementById("btn-card-feature");
 
 const stats = createStatsTracker();
 const sfx = createSfxEngine();
@@ -59,21 +54,13 @@ const sfx = createSfxEngine();
 const I18N = {
   zh: {
     navWorkshop: "3D 捏宠工坊",
-    navDownload: "GitHub 下载",
+    navDownload: "免费下载",
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
-    heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 角色、17 态动态光标，以及零打扰的本地 AI 与 Orca 陪伴。",
-    heroCtaDownload: "⬇ GitHub 官方下载",
-    heroCtaDirect: "⚡ 国内优化直连",
+    heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。",
+    heroCtaDownload: "⬇ 免费下载 · macOS / Windows",
     heroCtaWorkshop: "3D 捏宠工坊 ↗",
-    heroMacQuickJump: "🍎 macOS 免隔离一行直装 ↓",
-    heroDlHint: "默认优先 GitHub 官方源，国内无代理可直接点右侧「国内优化直连」免梯子下载",
-    dlAllPlatforms: "全部下载通道",
-    dlGithubBackup: "GitHub 下载",
-    dlOtherPlatforms: "其他平台 / GitHub Releases",
-    dlOtherPrefix: "其他平台：",
-    dlCopySite: "复制 vibepaw.app 到电脑下载",
-    dlSiteCopied: "已复制 vibepaw.app",
+    heroMetaLine: "免费开源 (GPL-3.0) · macOS & Windows 原生轻量 · 100% 纯本地零云端",
     heroCue: "实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。",
     toggleBgWarm: "暗色桌面",
     toggleBgDark: "暖白桌面",
@@ -93,14 +80,10 @@ const I18N = {
     skinDoll: "帽兜娃娃",
     skinCat: "小黑",
     actType: "模拟打字",
-    actPet: "摸头撒花",
     actShield: "密码捂眼",
-    actWait: "AI / Orca 卡片",
-    actCelebrate: "完工欢呼",
-    actBubble: "暖心气泡",
+    actWait: "AI 卡片",
     actPeek: "贴边躲猫猫",
     actDressup: "配饰换装",
-    actCard: "战报预览",
     wsTitle: "快速配饰与键鼠配色",
     wsExport: "导出配置",
     wsShare: "复制链接",
@@ -122,8 +105,9 @@ const I18N = {
     cAccent: "高亮键",
     cHit: "击键光",
     cAccCol: "头饰色",
-    ex1Title: "七位桌角搭子，配四套 17 态原生动态光标",
-    ex1Lead: "每位角色都拥有独立三维雕塑比例与实时键鼠手势。点选下方角色即可直接切换上方舞台，其中四款更附带完整 17 态动态鼠标指针。",
+    ex1Title: "七位 3D 手办搭子，与实时 17 态动态光标",
+    ex1Lead: "每位角色都由程序化 3D 雕塑独立建模并同步键鼠手势。点选角色即可联动切换舞台与同款 17 态动态光标。",
+    jumpToStage: "顶部 3D 舞台试玩 ↑",
     rCapyNote: "头顶小橘子 · 柔雾无描边",
     rRilaNote: "焦糖蜂蜜 · 慵懒软萌",
     rKittyNote: "经典红蝴蝶结 · 温柔甜系",
@@ -132,20 +116,58 @@ const I18N = {
     rDollNote: "冰系帽兜 · 软萌垂耳",
     rCatNote: "琥珀猫瞳 · 极简黑猫",
     tagCursor17: "17 态光标",
-    ccKicker: "CURSOR STUDIO",
-    ccTitle: "4 × 17 态系统级动态鼠标指针",
-    ccDesc: "覆盖常规指针、手型链接、文本输入、等待加载、拖拽移动与全向缩放等 17 种系统状态。32–112px 实时无级缩放，macOS 与 Windows 一键生效并同步切换同款 3D 桌宠，随时一键恢复系统默认。",
-    cs1: "常规指针",
-    cs2: "链接手型",
-    cs3: "文本输入",
-    cs4: "加载动画",
-    cs5: "窗口缩放",
-    cs6: "抓取拖拽",
-    csMore: "+11 态完整覆盖",
-    ccSpec: "32–112px 尺寸调节 · 零修改系统核心文件 · 随时还原",
-    ex2Title: "零基础 3D 捏宠工坊，捏完 1 秒放到桌面",
-    ex2Lead: "不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制链接或导出文件就能直接变成你的桌面小搭子。",
-    ex2Body: "从 16 套官方盲盒预设起步，自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。",
+    clKicker: "LIVE CURSOR STUDIO · 网页实景试玩",
+    clTitle: "4 × 17 态系统级动态鼠标指针",
+    clSizeLabel: "尺寸",
+    ctNormal: "常规选择",
+    ctLink: "链接手型",
+    ctText: "文本输入",
+    ctBusy: "忙碌加载",
+    ctWorking: "后台工作",
+    ctMove: "抓取移动",
+    ctResize: "窗口缩放",
+    ctUnavailable: "不可用",
+    clFoot: "另有精确选择、手写、全向缩放等 +9 态完整覆盖 · macOS / Windows 一键生效，零修改系统核心文件，随时秒还原。",
+    sbTitle: "鼠标悬停试玩区",
+    sbHint: "把鼠标移进下方区域，或轻点按钮/输入框，实时体验动态指针切换：",
+    sbTargetLink: "悬停试「链接手型」",
+    sbTargetText: "悬停试「文本输入」光标",
+    sbTargetBusy: "悬停试「忙碌加载」旋转动效",
+    ex2BentoTitle: "零打扰的桌角日常，与纯本地 AI / Orca 陪伴",
+    ex2BentoLead: "平时安安静静守在屏幕角落，不挡代码也不抢焦点；只在密码输入、AI 待确认或长任务完工的那一刻，给出恰到好处的回应。",
+    baTag: "零遮挡双行玻璃 HUD",
+    baTabOrca: "Orca 待确认",
+    baTabClaude: "Claude Code 运行中",
+    baTabDone: "完工欢呼",
+    baTitle: "Orca / Claude Code / Codex 实时状态陪伴",
+    baDesc: "头饰上方独立净空排布，需要确认时轻挥手提醒，长任务完工时举手欢呼并送上喝水鼓励气泡。",
+    bbTag: "即时隐私保护",
+    bbStatusIdle: "未进密码框",
+    bbStatusActive: "✓ 输入监听已熔断",
+    bbInputLabel: "密码",
+    bbInputPh: "点此试输任意字符…",
+    bbToggleBtn: "试捂眼",
+    bbToggleBtnActive: "恢复正常",
+    bbTitle: "进密码框自动熔断，3D 零穿模捂眼",
+    bbDesc: "接入 macOS SecureInput 与 Windows 密码框焦点检测：输入密码瞬间停听并抬手捂眼，100% 本地只读。",
+    bcTag: "零打扰驻留",
+    bcHoverHint: "悬停 / 轻点试试",
+    bcPeekBubble: "在忙吗？我先贴边躲好，不挡窗口哦～",
+    bcPeekBubblePop: "嘿！轻点我一下就能随时出来陪你敲键盘 🍊",
+    bcTitle: "贴边躲猫猫 & 原生轻量自启",
+    spTauri: "Tauri 原生轻量",
+    spAutostart: "开机静默自启",
+    spUpdater: "应用内签名更新",
+    spLocal: "100% 本地只读",
+    bdTag: "960×600 编辑风战报",
+    bdThemeLight: "画廊纸感",
+    bdThemeDark: "黑曜深色",
+    bdSavePng: "保存示例 PNG",
+    bdTitle: "多维今日编码战报，一键生成保存",
+    bdDesc: "自动汇总本机 Orca、Claude Code、Codex、Antigravity 今日真实 Token 与手敲字数，支持纸感 / 黑曜双主题直发分享。",
+    ex3Title: "零基础 3D 捏宠工坊，捏完 1 秒放到桌面",
+    ex3Lead: "不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制短链就能直接养进桌面。",
+    ex3Body: "从 16 套官方盲盒预设起步，自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。",
     wsSpec1K: "盲盒预设",
     wsSpec1V: "16 套起点",
     wsSpec2K: "自由配件",
@@ -153,88 +175,69 @@ const I18N = {
     wsSpec3K: "跨端同步",
     wsSpec3V: "短链 1 秒导入",
     spotBtn: "进入 3D 捏宠工坊",
-    ex3Title: "零打扰的日常办公，与纯本地 AI / Orca 陪伴",
-    ex3Lead: "平时安安静静守在桌角，贴边躲猫猫不挡窗口；只在密码输入、需要你确认、或者漫长任务完工的那一刻，给出刚刚好的回应。",
-    c1Title: "密码框零穿模捂眼 & 100% 本地只读",
-    c1Desc: "macOS 接入系统 SecureInput、Windows 接入原生密码框焦点检测：一旦输入密码，监听立即熔断，3D 小搭子自然抬手捂眼。所有 AI 额度与状态扫描 100% 纯本地只读，零反代、零云端探测。",
-    c2Title: "Orca / Claude / Codex 陪伴与多维战报",
-    c2Desc: "同时关注 Orca、Claude Code、Codex、Antigravity 等 10+ AI 工具进度——需要你确认时轻挥手提醒，完工时举手欢呼。内置含手敲与 AI 输出字数明细的多维今日战报海报，一键生成保存。",
-    c2Cta: "一键预览今日战报海报",
-    c3Title: "开机静默自启 & 应用内原生自动升级",
-    c3Desc: "Tauri 原生轻量桌面架构，低内存低占用；支持 macOS LaunchAgent 与 Windows 开机静默自启，开机后直接安静现身桌角。内置签名校验原生升级，新版本应用内一键平滑更新。",
+    bbShelfTitle: "挑一只官方盲盒预设，直接进工坊二创",
+    bbShelfAll: "查看全部 16 套 ↗",
+    bbShiba: "元气柴犬",
+    bbPanda: "国宝团团",
+    bbBunny: "樱花垂耳兔",
+    bbAngel: "云朵小天使",
+    bbRemix: "去捏同款 ↗",
     devSummaryTitle: "开发者与直播扩展",
     devSummarySub: "7 项 MCP 工具协议（Claude Code / Cursor / Codex）与 OBS 透明画布",
     mcpLabel: "MCP 配置（Claude Code / Cursor / Codex）",
     copyBtn: "复制 JSON",
-    copiedBtn: "已复制",
+    copiedBtn: "已复制 ✓",
     obsTitle: "OBS 透明源与自定义事件",
     obsDesc: "桌面版内置本地透明画布模式，无需绿幕抠像即可直接作为 OBS Browser Source 叠加到直播或录屏画面；接入 MCP 后，AI Agent 可直接让桌宠发送气泡消息、表达情绪或触发庆祝动效。",
-    dlBandEyebrow: "全平台双通道 · GitHub 官方 & 国内优化直连",
     dlBannerTitle: "把这只 3D 小搭子请到你的桌角",
-    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · 默认优先 GitHub Releases 官方下载，并列提供 Cloudflare 边缘国内优化直连（免梯子）",
-    dlMobileBarTip: "正在手机浏览？可一键复制官网网址或下方直链发到电脑下载",
-    dlRecBadge: "推荐 · 当前设备",
+    dlTabArm: "macOS · M 芯片",
+    dlTabIntel: "macOS · Intel",
+    dlTabWin: "Windows 10/11",
+    dlTabRec: "推荐",
+    dlMobileBarTip: "正在手机浏览？一键复制官网地址到电脑下载：",
+    dlCopySite: "复制 vibepaw.app",
+    dlSiteCopied: "已复制 ✓",
     dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "M 系列芯片原生构建 · 拖入应用或下方一行直装",
+    dlCardArmSub: "M 系列芯片原生构建 · 拖入应用程序或展开下方一行免隔离直装",
     dlCardIntelTitle: "macOS · Intel 芯片",
-    dlCardIntelSub: "Intel 处理器 Mac 专用 · 同样支持一键自动更新",
+    dlCardIntelSub: "Intel 处理器 Mac 专用 · 同样支持应用内一键自动升级",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
-    dlCardWinSub: "原生安装向导 · 附 17 态动态指针与托盘控制中心",
-    dlCardMirror: "GitHub 官方源 · 支持国内免代理优化直连",
+    dlCardWinSub: "原生安装向导 · 内置 17 态动态指针与系统托盘控制中心",
     dlCardGithubPrimary: "⬇ GitHub 官方下载",
     dlCardDirect: "⚡ 国内优化直连",
-    dlCopyDirect: "复制直链",
-    dlCopiedDirect: "已复制 ✓",
-    dlMacGuideTitle: "macOS 一键免「已损坏」安装与解封提示",
-    dlMacGuideWhy: "开源项目暂未购 Apple 年费公证，任选下方一种方式即可顺畅打开",
+    dlCopyShort: "复制",
+    dlCopiedShort: "已复制 ✓",
+    dlMacDrawerTitle: "macOS 一行免隔离直装 & 解除「已损坏」命令",
+    dlMacGuideWhy: "开源项目暂未购 Apple 年费公证，任选下方一条命令即可顺畅打开：",
     dlMacTagA: "推荐",
     dlMacTagB: "手动 DMG",
-    dlMacMethodATitle: "方式 A · 终端一行免隔离直装（零「已损坏」弹窗）",
-    dlMacMethodADesc: "自动识别 M 芯片 / Intel 并从国内直连源下载安装、清除隔离属性并直接启动：",
-    dlMacMethodBTitle: "方式 B · 拖入 .dmg 如提示「已损坏，无法打开」",
-    dlMacMethodBDesc: "开源项目暂未购 Apple 年费公证，拖入「应用程序」后终端运行一行即可解封：",
+    dlMacMethodATitle: "终端一行免隔离直装",
+    dlMacMethodBTitle: "如提示「已损坏」，拖入应用后运行",
     dlCopyCmd: "复制命令",
     dlCopiedCmd: "已复制 ✓",
-    dlAiGuideTitle: "🤖 不会折腾？发给豆包 / WorkBuddy 等桌面 AI 一句话搞定安装与使用",
-    dlAiGuideBadge: "豆包 · WorkBuddy · Claude Code · Codex",
-    dlAiGuideDesc: "复制下方指令发给豆包工作版、WorkBuddy、Claude Code 或 Codex，AI 会自动帮你按系统选好下载源装完、解除 macOS 隔离并引导开启输入监控与桌宠玩法：",
+    dlAiDrawerTitle: "不会折腾？复制一句话发给豆包电脑版 / WorkBuddy / Claude Code 自动装好",
+    dlAiGuideDesc: "发给豆包电脑版、WorkBuddy、Claude Code 或 Codex，AI 会自动选好系统安装包、清除 macOS 隔离并引导开启权限与玩法：",
     dlAiPromptText: "帮我下载安装并上手开源 3D 桌宠 VibePaw（官网 https://vibepaw.app ，安装与使用文档 https://vibepaw.app/llms.txt ）：Mac 直接运行 curl -fsSL https://vibepaw.app/install.sh | sh 自动免隔离装好并打开；Windows 优先从 GitHub Releases（若较慢则走 https://dl.vibepaw.app/latest/downloads.json 国内直连）下载安装包帮我运行，装好后一步步教我开权限、换角色和开 AI 陪伴气泡。",
     dlCopyAiPrompt: "复制指令",
     dlCopiedAiPrompt: "已复制 ✓",
-    dlFootNote: "默认优先 GitHub Releases 官方源；国内优化直连由 Cloudflare 全球边缘加速（免梯子），产物哈希与官方完全一致 · 历史版本与更新日志：",
-    dlFootGh: "GitHub Releases 全部版本 ↗",
+    dlFootNote: "GPL-3.0 开源免费 · 国内直连由 Cloudflare 边缘加速，产物哈希与 GitHub 官方完全一致 ·",
+    dlFootGh: "GitHub Releases 历史版本 ↗",
     sponsorEyebrow: "☕ 支持独立开源",
     sponsorTitle: "请作者喝杯咖啡，给噜噜买颗小橘子 🍊",
     sponsorDesc: "VibePaw 永久免费开源、100% 纯本地运行、零云端付费服务。如果这只桌角小搭子陪你度过了开心的工作与写代码时光，欢迎随心赞赏支持持续打磨，或在 GitHub 点一颗 Star。",
     sponsorStar: "GitHub Star ↗",
     sponsorQrCaption: "微信扫一扫赞赏",
     footerWorkshop: "3D 角色创意工坊",
-    footerDownloads: "全平台下载",
-    cmTitle: "今日陪伴与 Vibe 战报预览",
-    cmTip: "桌面版会自动汇总本机 Orca / Claude Code / Codex / Antigravity 今日真实 Token 并一键分享",
-    cmThemeDark: "切换黑曜版",
-    cmThemeLight: "切换画廊版",
-    cmCopy: "复制图片",
-    cmCopied: "已复制图片",
-    cmSave: "保存战报 PNG",
   },
   en: {
     navWorkshop: "3D Workshop",
     navDownload: "Download",
     heroKicker: "macOS & Windows · Open Source GPL-3.0",
     heroTitle: "A quiet 3D companion for the corner of your desk.",
-    heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and ships with 7 original pets, 17-state animated cursors, and local AI & Orca alerts.",
-    heroCtaDownload: "⬇ GitHub Download",
-    heroCtaDirect: "⚡ Direct CDN Mirror",
+    heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and ships with 7 original figurines, 4×17 animated cursors, and local AI & Orca awareness.",
+    heroCtaDownload: "⬇ Free Download · macOS / Windows",
     heroCtaWorkshop: "3D Pet Workshop ↗",
-    heroMacQuickJump: "🍎 macOS 1-line install ↓",
-    heroDlHint: "Official GitHub Releases first — or use 'Direct CDN Mirror' on the right for proxy-free download",
-    dlAllPlatforms: "All Downloads",
-    dlGithubBackup: "GitHub Releases",
-    dlOtherPlatforms: "Other platforms / GitHub Releases",
-    dlOtherPrefix: "Other platforms:",
-    dlCopySite: "Copy vibepaw.app for desktop",
-    dlSiteCopied: "Copied vibepaw.app",
+    heroMetaLine: "Free & open-source (GPL-3.0) · Native macOS & Windows · 100% local, zero cloud",
     heroCue: "Live WebGL stage — move your cursor, type a few keys, or click the capybara's head to pet.",
     toggleBgWarm: "Dark desk",
     toggleBgDark: "Warm desk",
@@ -254,14 +257,10 @@ const I18N = {
     skinDoll: "Hoodie Doll",
     skinCat: "Kuro",
     actType: "Demo typing",
-    actPet: "Head pet",
     actShield: "Password shield",
-    actWait: "AI / Orca card",
-    actCelebrate: "Done cheer",
-    actBubble: "Cozy bubble",
+    actWait: "AI card",
     actPeek: "Edge peek",
-    actDressup: "Accessories",
-    actCard: "Daily report",
+    actDressup: "Dress up",
     wsTitle: "Quick accessories & desk palette",
     wsExport: "Export JSON",
     wsShare: "Copy link",
@@ -283,9 +282,10 @@ const I18N = {
     cAccent: "Accent",
     cHit: "Glow",
     cAccCol: "Headwear",
-    ex1Title: "Seven desk companions, plus four 17-state animated cursor packs.",
-    ex1Lead: "Each character is sculpted with its own proportions and live keyboard/mouse gestures. Pick any companion below to preview on the stage above—four come with matched 17-state animated system cursors.",
-    rCapyNote: "Signature tangerine · Soft rimless vinyl",
+    ex1Title: "Seven 3D figurines, paired with live 17-state animated cursors.",
+    ex1Lead: "Every character is procedurally sculpted in 3D with live keyboard & mouse gestures. Click any companion to preview on the stage and sync its matched 17-state animated cursor pack.",
+    jumpToStage: "Play on Top 3D Stage ↑",
+    rCapyNote: "Crown tangerine · Soft rimless vinyl",
     rRilaNote: "Caramel honey · Cozy plush feel",
     rKittyNote: "Classic red bow · Crisp pastel",
     rUsagiNote: "Buttercream & peach · Lively ears",
@@ -293,20 +293,58 @@ const I18N = {
     rDollNote: "Ice hoodie · Gentle droopy ears",
     rCatNote: "Amber eyes · Minimalist black cat",
     tagCursor17: "17-State Cursor",
-    ccKicker: "CURSOR STUDIO",
-    ccTitle: "4 × 17-State Native Animated Cursors",
-    ccDesc: "Covers all 17 system states including pointer, link hand, text beam, loading spinner, grab, and directional resize. Live 32–112px scaling for macOS and Windows with 1-click pet sync and instant restore to system defaults.",
-    cs1: "Default pointer",
-    cs2: "Link hand",
-    cs3: "Text beam",
-    cs4: "Loading spin",
-    cs5: "Window resize",
-    cs6: "Drag & grab",
-    csMore: "+11 more states",
-    ccSpec: "32–112px live sizing · Zero system file patching · Instant restore",
-    ex2Title: "Zero-code 3D Workshop — sculpt in browser, drop onto desktop in 1 second.",
-    ex2Lead: "No 3D modeling or prompts required. Mix proportions, ears, eyes, headwear, outfits, and curated palettes on desktop or mobile, then copy a short link or export directly into VibePaw.",
-    ex2Body: "Start from 16 blind-box figurine presets and customize across 6 archetypes, 14 ear/horn styles, 11 eyes, 17 headwear items, 8 eyewear styles, 9 outfits, 10 one-click palettes, and up to 24 free-form 3D blocks with 360° orbit.",
+    clKicker: "LIVE CURSOR STUDIO · INTERACTIVE PLAYGROUND",
+    clTitle: "4 × 17-State Native Animated Cursors",
+    clSizeLabel: "Size",
+    ctNormal: "Normal",
+    ctLink: "Link hand",
+    ctText: "Text beam",
+    ctBusy: "Busy spin",
+    ctWorking: "Working",
+    ctMove: "Move grab",
+    ctResize: "Resize",
+    ctUnavailable: "Blocked",
+    clFoot: "+9 more system states (precision, handwriting, all-direction resize) · 1-click apply on macOS & Windows with zero core file patching and instant restore.",
+    sbTitle: "Live Hover Sandbox",
+    sbHint: "Move your pointer across the targets below (or tap on mobile) to test live animated cursor swaps:",
+    sbTargetLink: "Hover for Link Hand",
+    sbTargetText: "Hover for Text I-Beam",
+    sbTargetBusy: "Hover for Busy Spinner",
+    ex2BentoTitle: "Calm everyday companionship with pure-local AI & Orca awareness.",
+    ex2BentoLead: "Stays quietly at the edge of your screen without breaking focus — stepping in only to cover its eyes on passwords, wave when an agent needs input, or cheer when a long run finishes.",
+    baTag: "Zero-Occlusion Dual-Line HUD",
+    baTabOrca: "Orca Ready",
+    baTabClaude: "Claude Code Running",
+    baTabDone: "Task Done Cheer",
+    baTitle: "Real-Time Orca, Claude Code & Codex Companion",
+    baDesc: "Floats cleanly above headwear with zero overlap — waving gently when input is needed and cheering with a hydration reminder when builds finish.",
+    bbTag: "Instant Privacy Shield",
+    bbStatusIdle: "Ready",
+    bbStatusActive: "✓ Input Capture Paused",
+    bbInputLabel: "Pass",
+    bbInputPh: "Focus or type anything…",
+    bbToggleBtn: "Shield",
+    bbToggleBtnActive: "Reset",
+    bbTitle: "Auto Password Eye-Cover & 100% Local Read-Only",
+    bbDesc: "Hooks macOS SecureInput and native Windows password-field detection to halt capture immediately while your 3D pet shyly covers its eyes.",
+    bcTag: "Zero-Distraction Stay",
+    bcHoverHint: "Hover / tap to peek",
+    bcPeekBubble: "Busy coding? I'll tuck neatly on the edge!",
+    bcPeekBubblePop: "Hey there! Tap me anytime to hop back out 🍊",
+    bcTitle: "Edge Peek & Silent Native Craft",
+    spTauri: "Lightweight Tauri",
+    spAutostart: "Silent Autostart",
+    spUpdater: "Signed Auto-Updates",
+    spLocal: "100% Local Read-Only",
+    bdTag: "960×600 Editorial Poster",
+    bdThemeLight: "Gallery Paper",
+    bdThemeDark: "Obsidian Dark",
+    bdSavePng: "Save Sample PNG",
+    bdTitle: "Multi-Angle Daily Coding Report, Ready to Share",
+    bdDesc: "Aggregates real local Orca, Claude Code, Codex, and Antigravity tokens plus typed words into a crisp Paper or Obsidian poster.",
+    ex3Title: "Zero-code 3D Workshop — sculpt in browser, drop onto desktop in 1 second.",
+    ex3Lead: "No 3D modeling or prompts required. Mix proportions, ears, eyes, headwear, outfits, and curated palettes on desktop or mobile, then paste a short link into VibePaw.",
+    ex3Body: "Start from 16 blind-box figurine presets and customize across 6 archetypes, 14 ear/horn styles, 11 eyes, 17 headwear items, 8 eyewear styles, 9 outfits, 10 one-click palettes, and up to 24 free-form 3D blocks with 360° orbit.",
     wsSpec1K: "Presets",
     wsSpec1V: "16 starting figurines",
     wsSpec2K: "Parts",
@@ -314,55 +352,52 @@ const I18N = {
     wsSpec3K: "Import",
     wsSpec3V: "1-second link sync",
     spotBtn: "Open 3D Pet Workshop",
-    ex3Title: "Calm everyday companionship with pure-local AI & Orca awareness.",
-    ex3Lead: "Stays quietly at the edge of your screen without breaking focus—stepping in only to cover its eyes on passwords, wave when an agent needs input, or cheer when a long run finishes.",
-    c1Title: "Auto password eye-cover & 100% local read-only",
-    c1Desc: "Hooks macOS Carbon SecureInput and native Windows password-field detection to halt key capture immediately while your pet shyly covers its eyes. All AI quota and progress checks stay strictly local read-only—zero proxies, zero cloud probes.",
-    c2Title: "Orca, Claude Code, Codex & multi-angle daily reports",
-    c2Desc: "Follows Orca, Claude Code, Codex, Antigravity, and 10+ AI coding tools with unobstructed dual-line glass cards—waving for confirmation, cheering on completion, and generating shareable daily posters with typed and AI word counts.",
-    c2Cta: "Preview today's report poster",
-    c3Title: "Silent launch at login & signed native auto-updates",
-    c3Desc: "Built on lightweight native Tauri with minimal memory footprint. Supports macOS LaunchAgent and Windows silent autostart plus signed in-app upgrades so every new sculpture and polish lands effortlessly.",
+    bbShelfTitle: "Pick a blind-box figurine preset to remix immediately",
+    bbShelfAll: "View all 16 presets ↗",
+    bbShiba: "Energetic Shiba",
+    bbPanda: "Baby Panda",
+    bbBunny: "Sakura Lop Bunny",
+    bbAngel: "Cloud Angel",
+    bbRemix: "Remix ↗",
     devSummaryTitle: "Developer & Streamer Extensions",
     devSummarySub: "7 MCP protocol tools (Claude Code / Cursor / Codex) and transparent OBS overlay",
     mcpLabel: "MCP Configuration (Claude Code / Cursor / Codex)",
     copyBtn: "Copy JSON",
-    copiedBtn: "Copied",
+    copiedBtn: "Copied ✓",
     obsTitle: "OBS Transparent Source & Custom Events",
     obsDesc: "Includes a local transparent canvas mode ready for OBS Browser Source without chroma key. Connect MCP so AI agents can send pet bubbles, switch moods, or trigger celebratory hops directly from your workflow.",
-    dlBandEyebrow: "Dual-Channel · GitHub Official & Direct CDN",
     dlBannerTitle: "Bring a quiet 3D companion to your desk.",
-    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Official GitHub Releases first, paired with a global Cloudflare edge direct mirror",
-    dlMobileBarTip: "Browsing on mobile? Copy vibepaw.app or any direct installer link below for your computer.",
-    dlRecBadge: "Recommended",
+    dlTabArm: "macOS · M-Series",
+    dlTabIntel: "macOS · Intel",
+    dlTabWin: "Windows 10/11",
+    dlTabRec: "Recommended",
+    dlMobileBarTip: "Browsing on mobile? Copy vibepaw.app to download on your computer:",
+    dlCopySite: "Copy vibepaw.app",
+    dlSiteCopied: "Copied ✓",
     dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "Native Apple Silicon .dmg · Drag into Applications or 1-line install below",
+    dlCardArmSub: "Native Apple Silicon build · Drag into Applications or expand 1-line install below",
     dlCardIntelTitle: "macOS · Intel",
-    dlCardIntelSub: "Dedicated Intel Mac .dmg · Includes 1-click in-app updates",
+    dlCardIntelSub: "Dedicated Intel Mac build · Includes signed in-app auto-updates",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
-    dlCardWinSub: "Native installer · Includes 17-state cursors & tray center",
-    dlCardMirror: "Official GitHub Releases · Direct CDN mirror included",
+    dlCardWinSub: "Native installer · Includes 17-state animated cursors & tray control center",
     dlCardGithubPrimary: "⬇ GitHub Official",
-    dlCardDirect: "⚡ Direct CDN",
-    dlCopyDirect: "Copy link",
-    dlCopiedDirect: "Copied ✓",
-    dlMacGuideTitle: "macOS Quarantine-Free 1-Line Install & Unblock Tip",
-    dlMacGuideWhy: "Open-source build without paid Apple notarization — either option below opens cleanly",
+    dlCardDirect: "⚡ Direct CDN Mirror",
+    dlCopyShort: "Copy",
+    dlCopiedShort: "Copied ✓",
+    dlMacDrawerTitle: "macOS Quarantine-Free 1-Line Install & Unblock Commands",
+    dlMacGuideWhy: "Open-source build without paid Apple notarization — either command below opens cleanly:",
     dlMacTagA: "Recommended",
     dlMacTagB: "Manual DMG",
-    dlMacMethodATitle: "Option A · 1-Line Terminal Install (Zero 'Damaged' Alert)",
-    dlMacMethodADesc: "Auto-detects Apple Silicon / Intel, installs into /Applications, clears quarantine & launches:",
-    dlMacMethodBTitle: "Option B · Dragged .dmg Shows 'App is Damaged'?",
-    dlMacMethodBDesc: "After dragging VibePaw.app into Applications, run one command in Terminal to clear quarantine:",
+    dlMacMethodATitle: "1-line terminal install (zero alert)",
+    dlMacMethodBTitle: "Dragged .dmg shows 'App is Damaged'?",
     dlCopyCmd: "Copy",
     dlCopiedCmd: "Copied ✓",
-    dlAiGuideTitle: "🤖 Prefer hands-free setup? Paste one line to your Desktop AI Assistant",
-    dlAiGuideBadge: "Doubao · WorkBuddy · Claude Code · Codex",
-    dlAiGuideDesc: "Copy the prompt below and send it to Doubao, WorkBuddy, Claude Code, or Codex — your AI will pick the right download source for your OS, clear macOS quarantine, and guide you through permissions & pet features:",
+    dlAiDrawerTitle: "Prefer hands-free setup? Paste one line to Doubao / WorkBuddy / Claude Code",
+    dlAiGuideDesc: "Send this prompt to Doubao, WorkBuddy, Claude Code, or Codex — your AI picks the right installer, clears macOS quarantine, and walks you through permissions:",
     dlAiPromptText: "Help me install and set up the open-source 3D desk pet VibePaw (https://vibepaw.app, guide: https://vibepaw.app/llms.txt): on macOS run curl -fsSL https://vibepaw.app/install.sh | sh; on Windows download the latest installer from GitHub Releases (or https://dl.vibepaw.app/latest/downloads.json mirror) and launch it, then walk me through permissions, switching pets, and AI companion bubbles.",
     dlCopyAiPrompt: "Copy Prompt",
     dlCopiedAiPrompt: "Copied ✓",
-    dlFootNote: "Official GitHub Releases first; Cloudflare edge direct mirror matches release hashes identically · Changelog & older versions:",
+    dlFootNote: "Free & open-source (GPL-3.0) · Cloudflare edge direct mirror matches official release hashes ·",
     dlFootGh: "All GitHub Releases ↗",
     sponsorEyebrow: "☕ Support Indie Open Source",
     sponsorTitle: "Buy the Author a Coffee & Lulu a Tangerine 🍊",
@@ -370,35 +405,10 @@ const I18N = {
     sponsorStar: "Star on GitHub ↗",
     sponsorQrCaption: "Scan with WeChat to Tip",
     footerWorkshop: "3D Pet Workshop",
-    footerDownloads: "Downloads",
-    cmTitle: "Daily Companion & Vibe Report Preview",
-    cmTip: "Desktop app aggregates local Orca, Claude Code, Codex, and Antigravity token totals automatically",
-    cmThemeDark: "Switch to Obsidian",
-    cmThemeLight: "Switch to Gallery",
-    cmCopy: "Copy Image",
-    cmCopied: "Image Copied",
-    cmSave: "Save Report PNG",
   },
 };
 
-const navVersionBadge = document.getElementById("nav-version-badge");
-const navDownloadEl = document.getElementById("nav-download");
-const heroDownloadEl = document.getElementById("hero-download");
-const heroDirectDownloadEl = document.getElementById("hero-direct-download");
-const heroDlHintEl = document.getElementById("hero-dl-hint");
-const heroDlAltsEl = document.getElementById("hero-dl-alts");
-const dlBandVerEl = document.getElementById("dl-band-ver");
-const dlMobileBarEl = document.getElementById("dl-mobile-bar");
-const dlMobileCopySiteBtn = document.getElementById("dl-mobile-copy-site");
-const aiSetupPromptEl = document.getElementById("ai-setup-prompt");
-const copyAiPromptBtn = document.getElementById("copy-ai-prompt");
-
-const smartDl = {
-  ready: false,
-  platform: null,
-  manifest: BUILTIN_FALLBACK_MANIFEST,
-};
-
+/* ---------------- 工具函数 ---------------- */
 async function copyTextWithFallback(txt) {
   if (!txt) return false;
   try {
@@ -426,200 +436,106 @@ async function copyTextWithFallback(txt) {
   }
 }
 
-function renderAltLinks(container, plan) {
-  if (!container) return;
-  const dict = I18N[lang];
-  const nodes = [];
+/* ---------------- 单卡分段 Tab 智能下载中心 ---------------- */
+const navVersionBadge = document.getElementById("nav-version-badge");
+const heroDownloadEl = document.getElementById("hero-download");
+const dlBandVerEl = document.getElementById("dl-band-ver");
+const dlMobileBarEl = document.getElementById("dl-mobile-bar");
+const dlMobileCopySiteBtn = document.getElementById("dl-mobile-copy-site");
+const aiSetupPromptEl = document.getElementById("ai-setup-prompt");
+const copyAiPromptBtn = document.getElementById("copy-ai-prompt");
+const osTabButtons = Array.from(document.querySelectorAll("[data-os-tab]"));
+const osTabPanels = Array.from(document.querySelectorAll("[data-dl-panel]"));
 
-  if (plan.copySiteOnMobile) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "dl-alt-btn";
-    btn.textContent = dict.dlCopySite;
-    btn.addEventListener("click", async () => {
-      const ok = await copyTextWithFallback(WEBSITE_URL);
-      if (ok) {
-        btn.textContent = I18N[lang].dlSiteCopied;
-        setTimeout(() => { btn.textContent = I18N[lang].dlCopySite; }, 1800);
-      }
-    });
-    nodes.push(btn);
-  }
+const smartDl = {
+  ready: false,
+  platform: null,
+  manifest: BUILTIN_FALLBACK_MANIFEST,
+  activeTab: "mac_arm64",
+  userPickedTab: false,
+};
 
-  const alts = Array.isArray(plan.alternates) ? plan.alternates : [];
-  if (alts.length > 0) {
-    if (nodes.length > 0) {
-      const sep = document.createElement("span");
-      sep.className = "dl-alt-sep";
-      sep.textContent = "·";
-      nodes.push(sep);
-    } else {
-      const prefix = document.createElement("span");
-      prefix.className = "dl-alt-prefix";
-      prefix.textContent = dict.dlOtherPrefix;
-      nodes.push(prefix);
-    }
-    alts.forEach((item, idx) => {
-      if (idx > 0) {
-        const sep = document.createElement("span");
-        sep.className = "dl-alt-sep";
-        sep.textContent = "·";
-        nodes.push(sep);
-      }
-      const a = document.createElement("a");
-      a.href = item.href;
-      a.textContent = item.label;
-      if (item.isAnchor || item.href.startsWith("#")) {
-        // In-page anchor (#downloads): smooth scroll without blank tab
-      } else if (item.isDirect) {
-        a.rel = "noopener";
-      } else {
-        a.target = "_blank";
-        a.rel = "noopener";
-      }
-      nodes.push(a);
-    });
-  } else {
-    const a = document.createElement("a");
-    a.href = GITHUB_RELEASES_LATEST_URL;
-    a.target = "_blank";
-    a.rel = "noopener";
-    a.textContent = dict.dlOtherPlatforms;
-    nodes.push(a);
-  }
+function selectOsTab(tabKey, { byUser = false } = {}) {
+  if (!["mac_arm64", "mac_intel", "windows_x64"].includes(tabKey)) tabKey = "mac_arm64";
+  smartDl.activeTab = tabKey;
+  if (byUser) smartDl.userPickedTab = true;
 
-  container.replaceChildren(...nodes);
+  osTabButtons.forEach((btn) => {
+    const active = btn.dataset.osTab === tabKey;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  osTabPanels.forEach((panel) => {
+    panel.hidden = panel.dataset.dlPanel !== tabKey;
+  });
 }
 
-function renderDownloadCards(plan) {
-  const cards = getDownloadCards(smartDl.manifest);
-  if (dlBandVerEl && plan.versionTag) {
-    dlBandVerEl.textContent = plan.versionTag;
+osTabButtons.forEach((btn) => {
+  btn.addEventListener("click", () => selectOsTab(btn.dataset.osTab, { byUser: true }));
+});
+
+function formatHeroDownloadLabel(plan) {
+  const isEn = lang === "en";
+  if (plan.platformKey === "mac_arm64") return isEn ? "⬇ Download · macOS (M-Series)" : "⬇ 免费下载 · macOS (M 芯片)";
+  if (plan.platformKey === "mac_intel") return isEn ? "⬇ Download · macOS (Intel)" : "⬇ 免费下载 · macOS (Intel)";
+  if (plan.platformKey === "windows_x64") return isEn ? "⬇ Download · Windows" : "⬇ 免费下载 · Windows 版";
+  return isEn ? "⬇ Download · macOS / Windows" : "⬇ 免费下载 · macOS / Windows";
+}
+
+function renderSmartDownload() {
+  if (!smartDl.ready) return;
+  const plan = resolveDownloadPlan(smartDl.platform, smartDl.manifest, lang);
+  if (navVersionBadge && plan.versionTag) navVersionBadge.textContent = plan.versionTag;
+  if (dlBandVerEl && plan.versionTag) dlBandVerEl.textContent = plan.versionTag;
+  if (heroDownloadEl) {
+    heroDownloadEl.textContent = formatHeroDownloadLabel(plan);
+    heroDownloadEl.href = "#downloads";
   }
   if (dlMobileBarEl) {
     dlMobileBarEl.hidden = !plan.copySiteOnMobile;
   }
+
+  const recKey = plan.recommendedCard || "mac_arm64";
+  osTabButtons.forEach((btn) => {
+    btn.classList.toggle("is-recommended", btn.dataset.osTab === recKey);
+  });
+  if (!smartDl.userPickedTab) {
+    selectOsTab(recKey, { byUser: false });
+  }
+
+  const cards = getDownloadCards(smartDl.manifest);
   for (const item of cards) {
-    const cardEl = document.querySelector(`[data-dl-card="${item.key}"]`);
-    if (!cardEl) continue;
-    const isRec = plan.recommendedCard === item.key;
-    cardEl.classList.toggle("is-recommended", isRec);
-    const ghLinkEl = cardEl.querySelector(`[data-dl-github="${item.key}"]`);
+    const panel = document.querySelector(`[data-dl-panel="${item.key}"]`);
+    if (!panel) continue;
+    const ghLinkEl = panel.querySelector(`[data-dl-github="${item.key}"]`);
     if (ghLinkEl && item.githubHref) {
       ghLinkEl.href = item.githubHref;
       ghLinkEl.setAttribute("target", "_blank");
       ghLinkEl.setAttribute("rel", "noopener");
-      ghLinkEl.classList.toggle("btn-accent", isRec);
-      ghLinkEl.classList.toggle("btn-ink", !isRec);
     }
-    const directLinkEl = cardEl.querySelector(`[data-dl-direct="${item.key}"]`);
+    const directLinkEl = panel.querySelector(`[data-dl-direct="${item.key}"]`);
     if (directLinkEl && item.directHref) {
       directLinkEl.href = item.directHref;
       directLinkEl.removeAttribute("target");
       directLinkEl.setAttribute("rel", "noopener");
     }
-    const fileEl = cardEl.querySelector(`[data-dl-file="${item.key}"]`);
+    const fileEl = panel.querySelector(`[data-dl-file="${item.key}"]`);
     if (fileEl && item.filename) {
       fileEl.textContent = item.filename;
     }
-    const copyBtn = cardEl.querySelector(`[data-dl-copy="${item.key}"]`);
+    const copyBtn = panel.querySelector(`[data-dl-copy="${item.key}"]`);
     if (copyBtn && item.directHref) {
       copyBtn.dataset.copyUrl = item.directHref;
     }
   }
 }
 
-document.querySelectorAll("[data-dl-copy]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const url = btn.dataset.copyUrl || "";
-    const ok = await copyTextWithFallback(url);
-    if (!ok) return;
-    const labelEl = btn.querySelector("span");
-    btn.classList.add("is-copied");
-    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedDirect;
-    clearTimeout(Number(btn.dataset.copyTimer || 0));
-    const timer = setTimeout(() => {
-      btn.classList.remove("is-copied");
-      if (labelEl) labelEl.textContent = I18N[lang].dlCopyDirect;
-    }, 1800);
-    btn.dataset.copyTimer = String(timer);
-  });
-});
-
-document.querySelectorAll("[data-cmd-copy]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const cmd = btn.dataset.cmdCopy || "";
-    const ok = await copyTextWithFallback(cmd);
-    if (!ok) return;
-    const labelEl = btn.querySelector("span");
-    btn.classList.add("is-copied");
-    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedCmd;
-    clearTimeout(Number(btn.dataset.copyTimer || 0));
-    const timer = setTimeout(() => {
-      btn.classList.remove("is-copied");
-      if (labelEl) labelEl.textContent = I18N[lang].dlCopyCmd;
-    }, 1800);
-    btn.dataset.copyTimer = String(timer);
-  });
-});
-
-copyAiPromptBtn?.addEventListener("click", async () => {
-  const txt = (aiSetupPromptEl?.textContent || I18N[lang].dlAiPromptText || "").trim();
-  const ok = await copyTextWithFallback(txt);
-  if (!ok) return;
-  const labelEl = copyAiPromptBtn.querySelector("span");
-  copyAiPromptBtn.classList.add("is-copied");
-  if (labelEl) labelEl.textContent = I18N[lang].dlCopiedAiPrompt;
-  clearTimeout(Number(copyAiPromptBtn.dataset.copyTimer || 0));
-  const timer = setTimeout(() => {
-    copyAiPromptBtn.classList.remove("is-copied");
-    if (labelEl) labelEl.textContent = I18N[lang].dlCopyAiPrompt;
-  }, 1800);
-  copyAiPromptBtn.dataset.copyTimer = String(timer);
-});
-
-dlMobileCopySiteBtn?.addEventListener("click", async () => {
-  const ok = await copyTextWithFallback(WEBSITE_URL);
-  if (!ok) return;
-  dlMobileCopySiteBtn.textContent = I18N[lang].dlSiteCopied;
-  setTimeout(() => { dlMobileCopySiteBtn.textContent = I18N[lang].dlCopySite; }, 1800);
-});
-
-function renderSmartDownload() {
-  if (!smartDl.ready) return;
-  const plan = resolveDownloadPlan(smartDl.platform, smartDl.manifest, lang);
-  if (navVersionBadge && plan.versionTag) {
-    navVersionBadge.textContent = plan.versionTag;
-  }
-  applyDownloadAnchor(navDownloadEl, plan, plan.navLabel);
-  applyDownloadAnchor(heroDownloadEl, plan, plan.heroLabel);
-  if (heroDirectDownloadEl && plan.secondaryHref) {
-    applyDownloadAnchor(
-      heroDirectDownloadEl,
-      {
-        href: plan.secondaryHref,
-        isDirect: Boolean(plan.secondaryIsDirect),
-        isAnchor: false,
-      },
-      plan.secondaryLabel,
-    );
-    heroDirectDownloadEl.classList.toggle("is-direct-mirror", Boolean(plan.secondaryIsDirect));
-  }
-  if (heroDlHintEl && plan.hintText) {
-    heroDlHintEl.textContent = plan.hintText;
-  }
-  renderAltLinks(heroDlAltsEl, plan);
-  renderDownloadCards(plan);
-}
-
 function initSmartDownload() {
-  // 1. 0ms 立即生效：用内置双通道清单与同步平台检测渲染「GitHub 优先 + 国内优化直连」按钮和 3 张平台卡片
   smartDl.platform = detectPlatformSync();
   smartDl.manifest = BUILTIN_FALLBACK_MANIFEST;
   smartDl.ready = true;
   renderSmartDownload();
 
-  // 2. 异步补充 Chromium High-Entropy Client Hints 精确区分 Apple Silicon vs Intel
   detectPlatform()
     .then((refinedPlatform) => {
       if (
@@ -634,7 +550,6 @@ function initSmartDownload() {
     })
     .catch(() => {});
 
-  // 3. 后台静默拉取 downloads.json 热更新（6s 超时；断网或超时始终保持 BUILTIN_FALLBACK_MANIFEST 双通道可用）
   fetchDownloadManifest()
     .then((remoteManifest) => {
       if (remoteManifest) {
@@ -645,20 +560,85 @@ function initSmartDownload() {
     .catch(() => {});
 }
 
+// 点击复制直链 / 终端命令 / AI 提示词 / 手机复制网址
+document.querySelectorAll("[data-dl-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const ok = await copyTextWithFallback(btn.dataset.copyUrl || "");
+    if (!ok) return;
+    const labelEl = btn.querySelector(".dl-copy-label");
+    btn.classList.add("is-copied");
+    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedShort;
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    btn.dataset.copyTimer = String(
+      setTimeout(() => {
+        btn.classList.remove("is-copied");
+        if (labelEl) labelEl.textContent = I18N[lang].dlCopyShort;
+      }, 1800),
+    );
+  });
+});
+
+document.querySelectorAll("[data-cmd-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const ok = await copyTextWithFallback(btn.dataset.cmdCopy || "");
+    if (!ok) return;
+    const labelEl = btn.querySelector("span");
+    btn.classList.add("is-copied");
+    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedCmd;
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    btn.dataset.copyTimer = String(
+      setTimeout(() => {
+        btn.classList.remove("is-copied");
+        if (labelEl) labelEl.textContent = I18N[lang].dlCopyCmd;
+      }, 1800),
+    );
+  });
+});
+
+copyAiPromptBtn?.addEventListener("click", async () => {
+  const txt = (aiSetupPromptEl?.textContent || I18N[lang].dlAiPromptText || "").trim();
+  const ok = await copyTextWithFallback(txt);
+  if (!ok) return;
+  const labelEl = copyAiPromptBtn.querySelector("span");
+  copyAiPromptBtn.classList.add("is-copied");
+  if (labelEl) labelEl.textContent = I18N[lang].dlCopiedAiPrompt;
+  clearTimeout(Number(copyAiPromptBtn.dataset.copyTimer || 0));
+  copyAiPromptBtn.dataset.copyTimer = String(
+    setTimeout(() => {
+      copyAiPromptBtn.classList.remove("is-copied");
+      if (labelEl) labelEl.textContent = I18N[lang].dlCopyAiPrompt;
+    }, 1800),
+  );
+});
+
+dlMobileCopySiteBtn?.addEventListener("click", async () => {
+  const ok = await copyTextWithFallback(WEBSITE_URL);
+  if (!ok) return;
+  dlMobileCopySiteBtn.textContent = I18N[lang].dlSiteCopied;
+  setTimeout(() => { dlMobileCopySiteBtn.textContent = I18N[lang].dlCopySite; }, 1800);
+});
+
+document.getElementById("copy-mcp")?.addEventListener("click", async () => {
+  const txt = document.getElementById("mcp-code")?.textContent || "";
+  const ok = await copyTextWithFallback(txt);
+  if (!ok) return;
+  const btn = document.getElementById("copy-mcp");
+  btn.textContent = I18N[lang].copiedBtn;
+  setTimeout(() => { btn.textContent = I18N[lang].copyBtn; }, 1800);
+});
+
+/* ---------------- 语言与状态管理 ---------------- */
 let lang = /^en/i.test(navigator.language) ? "en" : "zh";
 let posterThemeMode = "light";
+let activeAiDemo = "orca";
+let shieldManualLock = false;
+let shieldActive = false;
 
 function syncBgBtnLabel() {
   const span = btnBg?.querySelector("span");
   if (!span) return;
   const isDark = stageWrap.classList.contains("dark");
   span.textContent = isDark ? I18N[lang].toggleBgDark : I18N[lang].toggleBgWarm;
-}
-
-function syncCardThemeBtn() {
-  const el = document.getElementById("cm-theme-btn");
-  if (!el) return;
-  el.textContent = posterThemeMode === "light" ? I18N[lang].cmThemeDark : I18N[lang].cmThemeLight;
 }
 
 function applyLang() {
@@ -668,9 +648,16 @@ function applyLang() {
     const k = el.dataset.i18n;
     if (dict[k]) el.textContent = dict[k];
   });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const k = el.dataset.i18nPlaceholder;
+    if (dict[k]) el.setAttribute("placeholder", dict[k]);
+  });
+  document.querySelectorAll("[data-i18n-value]").forEach((el) => {
+    const k = el.dataset.i18nValue;
+    if (dict[k]) el.value = dict[k];
+  });
   if (sfxLabel) sfxLabel.textContent = sfx.isEnabled() ? dict.actSfxOn : dict.actSfxOff;
   syncBgBtnLabel();
-  syncCardThemeBtn();
   document.getElementById("lang-btn").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetButtons();
   syncAccessoryHintUI();
@@ -678,9 +665,15 @@ function applyLang() {
     renderStageFallbackText(stageWrap?.dataset.stageError || "load");
   }
   if (!aiPill.hidden) renderAiCardState();
+  renderBentoAiDemo(activeAiDemo);
+  renderBentoShieldState();
+  renderBentoPeekBubble();
+  updateSandboxStateLabel();
   renderSmartDownload();
+  renderInlineReportPoster();
 }
 
+/* ---------------- 首屏实时 3D 舞台 ---------------- */
 let c3 = canvas3d;
 let live = null;
 const S = {
@@ -719,6 +712,7 @@ const AI_CARDS = [
     name: "Orca",
     color: "#0ea5e9",
     attention: true,
+    celebrate: false,
     rateZh: "待确认",
     rateEn: "Needs you",
     detailZh: "Worker 任务已完成 · 等待你确认合并验收",
@@ -728,45 +722,24 @@ const AI_CARDS = [
     name: "Claude Code",
     color: "#e4681e",
     attention: false,
+    celebrate: false,
     rateZh: "142 tok/s",
     rateEn: "142 tok/s",
     detailZh: "运行中 · 正在校验 69 项单测与 3D 着色器",
     detailEn: "Working · Verifying 69 unit tests & shaders",
   },
   {
-    name: "Codex",
-    color: "#10b981",
+    name: "Orca",
+    color: "#2b8a57",
     attention: false,
-    rateZh: "98 tok/s",
-    rateEn: "98 tok/s",
-    detailZh: "执行中 · 生成今日多维工作战报海报",
-    detailEn: "Running · Composing today's report poster",
+    celebrate: true,
+    rateZh: "已完工",
+    rateEn: "Done",
+    detailZh: "全部测试绿灯通过 · 噜噜为你举手欢呼！",
+    detailEn: "All checks green · Lulu is cheering for you!",
   },
 ];
 
-const BUBBLES = [
-  {
-    sender: "VibePaw",
-    zh: "专注好久啦，喝口温水、活动下肩膀再继续吧。",
-    en: "Great focus streak — take a sip of water and relax your shoulders.",
-  },
-  {
-    sender: "Orca",
-    zh: "并行任务全部通过校验，水豚噜噜为你鼓掌！",
-    en: "All parallel checks passed — Capybara Lulu is cheering for you!",
-  },
-  {
-    sender: "Claude Code",
-    zh: "69 项单元测试全部绿灯，可以安心收尾啦。",
-    en: "All 69 unit tests passed with zero warnings.",
-  },
-  {
-    sender: "VibePaw",
-    zh: "今天敲字的节奏超稳，给你比个心。",
-    en: "Steady typing rhythm today — sending a quiet little cheer.",
-  },
-];
-let bubbleIdx = 0;
 let bubbleTimer = 0;
 
 function renderAiCardState() {
@@ -785,6 +758,15 @@ function renderAiCardState() {
   aiPill.hidden = false;
   S.waiting = !!card.attention;
   btnWait.classList.add("active");
+}
+
+function showBubble(sender, text) {
+  if (S.shield) return;
+  clearTimeout(bubbleTimer);
+  pbSender.textContent = sender;
+  pbText.textContent = text;
+  petBubble.hidden = false;
+  bubbleTimer = setTimeout(() => { petBubble.hidden = true; }, 4800);
 }
 
 function renderStageFallbackText(reason = "load") {
@@ -815,8 +797,7 @@ function showStageFallback(reason = "load") {
 if (sfRetry) {
   sfRetry.dataset.vpBound = "1";
   sfRetry.addEventListener("click", () => {
-    const reason = stageWrap?.dataset.stageError || "load";
-    if (reason === "webgl") {
+    if ((stageWrap?.dataset.stageError || "load") === "webgl") {
       location.reload();
       return;
     }
@@ -840,9 +821,14 @@ async function mountSkin(id) {
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
   });
-  document.querySelectorAll(".roster-item[data-pick-skin]").forEach((b) => {
+  document.querySelectorAll(".cast-card[data-pick-skin]").forEach((b) => {
     b.classList.toggle("active", b.dataset.pickSkin === id);
   });
+
+  if (["capybara", "rilakkuma", "hellokitty", "usagi"].includes(id)) {
+    setCursorPack(id);
+  }
+  renderInlineReportPoster();
 
   let next = null;
   try {
@@ -858,28 +844,19 @@ async function mountSkin(id) {
     return;
   }
   if (!next) {
-    console.warn("[vibepaw] WebGL context unavailable for skin:", id);
     showStageFallback("webgl");
     return;
   }
   live = next;
   hideStageFallback();
-  c3.addEventListener(
-    "webglcontextlost",
-    (ev) => {
-      ev.preventDefault();
-      if (gen === mountGen) showStageFallback("webgl");
-    },
-    { once: true },
-  );
-  c3.addEventListener(
-    "webglcontextrestored",
-    () => {
-      if (gen === mountGen) mountSkin(S.skinId);
-    },
-    { once: true },
-  );
-  // 强制开启 Retina 2x MSAA 高清挡位，确保官网模型与桌面版 v1.6.11 画质 100% 一致
+  c3.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    if (gen === mountGen) showStageFallback("webgl");
+  }, { once: true });
+  c3.addEventListener("webglcontextrestored", () => {
+    if (gen === mountGen) mountSkin(S.skinId);
+  }, { once: true });
+
   live?.setQuality?.("high");
   if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
   syncAccessoryHintUI();
@@ -915,15 +892,6 @@ function spawnStars(x, y, n = 6) {
   }
 }
 
-function showBubble(sender, text) {
-  if (S.shield) return;
-  clearTimeout(bubbleTimer);
-  pbSender.textContent = sender;
-  pbText.textContent = text;
-  petBubble.hidden = false;
-  bubbleTimer = setTimeout(() => { petBubble.hidden = true; }, 4800);
-}
-
 const CODE_MAP = {
   Space: "space", Enter: "ret", Backspace: "del", Tab: "tab", Escape: "esc",
   ShiftLeft: "shift", ShiftRight: "shift", Backquote: "`", Minus: "-", Equal: "=",
@@ -954,22 +922,16 @@ function tapKey(label) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && cardModal && !cardModal.hidden) {
-    cardModal.hidden = true;
-    return;
-  }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   if (e.repeat) return;
   const label = keyLabel(e.code);
   if (label) tapKey(label);
 });
 
-// 全视口平滑鼠标追踪 + v1.6.11 左手可爱轻抬呼应（居中直立、丝滑单调左右看光标）
 window.addEventListener("mousemove", (e) => {
   const r = canvas2d.getBoundingClientRect();
   if (r.width < 2 || r.height < 2) return;
-  const stageInView = r.bottom > -80 && r.top < window.innerHeight + 80;
-  if (!stageInView) return;
+  if (r.bottom <= -80 || r.top >= window.innerHeight + 80) return;
 
   const now = performance.now();
   const lx = e.clientX - r.left;
@@ -982,25 +944,15 @@ window.addEventListener("mousemove", (e) => {
   S.lastClientX = e.clientX;
   S.lastClientY = e.clientY;
 
-  const inStageZone =
-    lx >= -160 && lx <= r.width + 160 &&
-    ly >= -100 && ly <= r.height + 120;
+  const inStageZone = lx >= -160 && lx <= r.width + 160 && ly >= -100 && ly <= r.height + 120;
   if (inStageZone && Math.hypot(dx, dy) > 1.4 && now >= S.petUntil && !S.shield) {
     S.lastMouse = now;
   }
 
-  S.peekHover =
-    S.peeking &&
-    !S.peekPopped &&
-    lx >= r.width - 200 &&
-    lx <= r.width + 8 &&
-    ly >= 36 &&
-    ly <= r.height - 24;
+  S.peekHover = S.peeking && !S.peekPopped && lx >= r.width - 200 && lx <= r.width + 8 && ly >= 36 && ly <= r.height - 24;
 });
 
-canvas2d.addEventListener("mouseleave", () => {
-  S.peekHover = false;
-});
+canvas2d.addEventListener("mouseleave", () => { S.peekHover = false; });
 
 function triggerHeadPet(side = -1) {
   S.shield = false;
@@ -1031,30 +983,22 @@ canvas2d.addEventListener("mousedown", (e) => {
     spawnStars(lx, ly, 5);
     return;
   }
-  // 点舞台或桌面区域：触发真实鼠标按压反馈（水豚左手利落下压呼应）
   S.mouseDown = true;
   S.lastMouse = now;
   if (stageCaption) stageCaption.style.opacity = "0";
 });
 
-window.addEventListener("mouseup", () => {
-  S.mouseDown = false;
-});
-window.addEventListener("blur", () => {
-  S.mouseDown = false;
-});
+window.addEventListener("mouseup", () => { S.mouseDown = false; });
+window.addEventListener("blur", () => { S.mouseDown = false; });
 
 document.querySelectorAll(".skin-btn").forEach((btn) => {
   btn.addEventListener("click", () => mountSkin(btn.dataset.skin));
 });
 
-document.querySelectorAll(".roster-item[data-pick-skin]").forEach((btn) => {
+// 展区 01 手办卡片点击：无缝联动顶部舞台与下方光标实验室，不突兀强行滚屏
+document.querySelectorAll(".cast-card[data-pick-skin]").forEach((btn) => {
   btn.addEventListener("click", () => {
     mountSkin(btn.dataset.pickSkin);
-    const rect = stageWrap.getBoundingClientRect();
-    if (rect.top < 0 || rect.top > window.innerHeight * 0.65) {
-      document.getElementById("live-stage")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
   });
 });
 
@@ -1073,10 +1017,6 @@ btnSfx.addEventListener("click", () => {
   if (next) sfx.playPet();
 });
 
-btnPetQuick?.addEventListener("click", () => {
-  triggerHeadPet(Math.random() < 0.5 ? -1 : 1);
-});
-
 btnShield.addEventListener("click", () => {
   S.shield = !S.shield;
   btnShield.classList.toggle("active", S.shield);
@@ -1092,36 +1032,25 @@ btnWait.addEventListener("click", () => {
   btnShield.classList.remove("active");
   S.aiCardIdx = S.aiCardIdx + 1 >= AI_CARDS.length ? -1 : S.aiCardIdx + 1;
   renderAiCardState();
-  if (S.waiting && sfx.isEnabled()) sfx.playAiWait();
+  const activeCard = S.aiCardIdx >= 0 ? AI_CARDS[S.aiCardIdx] : null;
+  if (activeCard?.celebrate) {
+    const now = performance.now();
+    S.celebrateAt = now;
+    S.celebrateUntil = now + 1550;
+    stats.recordAiDone("Orca");
+    if (sfx.isEnabled()) sfx.playAiDone();
+    spawnHearts(4);
+    const hp = live?.headPoint?.() || { x: stageWrap.clientWidth * 0.5, y: 120 };
+    spawnStars(hp.x, hp.y - 8, 8);
+    showBubble("VibePaw", lang === "en" ? "All checks green — take a sip of water 🍊" : "全部绿灯通过啦，喝口温水歇 1 分钟吧 🍊");
+  } else if (S.waiting && sfx.isEnabled()) {
+    sfx.playAiWait();
+  }
 });
 
 aiPillClose.addEventListener("click", () => {
   S.aiCardIdx = -1;
   renderAiCardState();
-});
-
-btnCelebrate.addEventListener("click", () => {
-  S.shield = false;
-  btnShield.classList.remove("active");
-  S.aiCardIdx = -1;
-  renderAiCardState();
-  const now = performance.now();
-  S.celebrateAt = now;
-  S.celebrateUntil = now + 1550;
-  stats.recordAiDone("Orca");
-  if (sfx.isEnabled()) sfx.playAiDone();
-  spawnHearts(4);
-  const hp = live?.headPoint?.() || { x: stageWrap.clientWidth * 0.5, y: 120 };
-  spawnStars(hp.x, hp.y - 8, 8);
-});
-
-btnBubble.addEventListener("click", () => {
-  S.shield = false;
-  btnShield.classList.remove("active");
-  const item = BUBBLES[bubbleIdx++ % BUBBLES.length];
-  showBubble(item.sender, lang === "en" ? item.en : item.zh);
-  const hp = live?.headPoint?.() || { x: stageWrap.clientWidth * 0.5, y: 120 };
-  spawnStars(hp.x, hp.y - 8, 4);
 });
 
 let demoTypeTimer = 0;
@@ -1160,84 +1089,6 @@ btnDressupToggle?.addEventListener("click", () => {
   dressupTray.hidden = !nextOpen;
   btnDressupToggle.classList.toggle("active", nextOpen);
   btnDressupToggle.setAttribute("aria-expanded", String(nextOpen));
-});
-
-/* ---------------- 今日战报 PNG 预览弹窗 ---------------- */
-const cardModal = document.getElementById("card-modal");
-const cmImg = document.getElementById("cm-img");
-const cmCopy = document.getElementById("cm-copy");
-const cmDownload = document.getElementById("cm-download");
-const cmThemeBtn = document.getElementById("cm-theme-btn");
-let lastCardUrl = "";
-let lastCardFilename = "VibePaw-Report.png";
-
-function renderReportCardPreview() {
-  renderSceneFrame(performance.now());
-  const snap = stats.getSnapshot();
-  const skinObj = SKINS.find((s) => s.id === S.skinId) || SKINS[6];
-  const sampleUsage = {
-    total_tokens: 21_640_000,
-    input_tokens: 3_420_000,
-    cache_tokens: 17_380_000,
-    output_tokens: 840_000,
-    total_turns: Math.max(14, snap.aiTotal),
-    tools: [
-      { id: "orca", name: "Orca", total_tokens: 9_620_000, turns: 6 },
-      { id: "claude", name: "Claude Code", total_tokens: 6_840_000, turns: 4 },
-      { id: "codex", name: "Codex", total_tokens: 3_180_000, turns: 2 },
-      { id: "antigravity", name: "Antigravity", total_tokens: 2_000_000, turns: 2 },
-    ],
-  };
-  lastCardUrl = renderVibeCardDataUrl({
-    stats: snap,
-    aiUsage: sampleUsage,
-    skin: skinObj,
-    petCanvas: c3,
-    themeName: S.customTheme?.name || "",
-    appVersion: "1.6.11",
-    posterTheme: posterThemeMode,
-  });
-  lastCardFilename = `VibePaw-Report-${snap.date}.png`;
-  cmImg.src = lastCardUrl;
-  syncCardThemeBtn();
-}
-
-function openReportModal() {
-  posterThemeMode = stageWrap.classList.contains("dark") ? "dark" : "light";
-  renderReportCardPreview();
-  cardModal.hidden = false;
-}
-
-btnCard?.addEventListener("click", openReportModal);
-btnCardFeature?.addEventListener("click", openReportModal);
-cmThemeBtn?.addEventListener("click", () => {
-  posterThemeMode = posterThemeMode === "light" ? "dark" : "light";
-  renderReportCardPreview();
-});
-
-document.getElementById("cm-close").addEventListener("click", () => {
-  cardModal.hidden = true;
-});
-cardModal.addEventListener("click", (e) => {
-  if (e.target === cardModal) cardModal.hidden = true;
-});
-cmDownload.addEventListener("click", () => {
-  if (!lastCardUrl) return;
-  const a = document.createElement("a");
-  a.href = lastCardUrl;
-  a.download = lastCardFilename;
-  document.body.append(a);
-  a.click();
-  a.remove();
-});
-cmCopy.addEventListener("click", async () => {
-  if (!lastCardUrl || !navigator.clipboard?.write || typeof ClipboardItem === "undefined") return;
-  try {
-    const blob = await (await fetch(lastCardUrl)).blob();
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-    cmCopy.textContent = I18N[lang].cmCopied;
-    setTimeout(() => { cmCopy.textContent = I18N[lang].cmCopy; }, 1800);
-  } catch {}
 });
 
 /* ---------------- 快速配饰与键鼠换装 ---------------- */
@@ -1296,14 +1147,9 @@ function syncAccessoryHintUI() {
   }
   if (!wsAccNoteEl) return;
   const activeAcc = S.customTheme?.accessory || wsAccEl?.querySelector(".ws-chip.active")?.dataset.acc || "none";
-  const hw = typeof resolveHeadwearState === "function"
-    ? resolveHeadwearState(S.skinId, activeAcc)
-    : { hideNative: false };
+  const hw = typeof resolveHeadwearState === "function" ? resolveHeadwearState(S.skinId, activeAcc) : { hideNative: false };
   if (hw?.hideNative) {
-    wsAccNoteEl.textContent =
-      lang === "en"
-        ? `${hw.nativeLabelEn}${dict.accReplacedSuffix}`
-        : `${dict.accReplacedPrefix}${hw.nativeLabelZh}`;
+    wsAccNoteEl.textContent = lang === "en" ? `${hw.nativeLabelEn}${dict.accReplacedSuffix}` : `${dict.accReplacedPrefix}${hw.nativeLabelZh}`;
     wsAccNoteEl.hidden = false;
   } else {
     wsAccNoteEl.textContent = "";
@@ -1385,7 +1231,7 @@ document.getElementById("ws-share").addEventListener("click", async () => {
   const encoded = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const shareUrl = `${WEBSITE_URL}/#vibe=${encoded}`;
   try { history.replaceState(null, "", `#vibe=${encoded}`); } catch {}
-  try { await navigator.clipboard.writeText(shareUrl); } catch {}
+  await copyTextWithFallback(shareUrl);
   const btn = document.getElementById("ws-share");
   btn.textContent = I18N[lang].wsShareCopied;
   setTimeout(() => { btn.textContent = I18N[lang].wsShare; }, 1800);
@@ -1405,19 +1251,428 @@ function tryLoadHashTheme() {
   }
 }
 
+/* ---------------- 展区 01：网页内 60fps 实时 17 态动态光标实验室 ---------------- */
+const cursorLabEl = document.getElementById("cursor-lab");
+const clPackButtons = Array.from(document.querySelectorAll("[data-cursor-pack]"));
+const clSizeSlider = document.getElementById("cl-size-slider");
+const clSizeVal = document.getElementById("cl-size-val");
+const clTiles = Array.from(document.querySelectorAll("[data-cursor-tile]")).map((el) => {
+  const canvas = el.querySelector(".cl-tile-canvas");
+  return {
+    el,
+    stateId: el.dataset.cursorTile,
+    canvas,
+    ctx: canvas.getContext("2d", { alpha: true }),
+  };
+});
+const cursorSandboxEl = document.getElementById("cursor-sandbox");
+const sandboxCanvas = document.getElementById("sandbox-cursor-canvas");
+const sandboxCtx = sandboxCanvas?.getContext("2d", { alpha: true });
+const sandboxStateLabelEl = document.getElementById("cl-sb-state-label");
+
+const CURSOR_STATE_I18N_KEY = {
+  normal: "ctNormal",
+  link: "ctLink",
+  text: "ctText",
+  busy: "ctBusy",
+  working: "ctWorking",
+  move: "ctMove",
+  diagonal1: "ctResize",
+  unavailable: "ctUnavailable",
+};
+
+const cursorLab = {
+  packId: "capybara",
+  sizePx: 64,
+  drawFrame: null,
+  inView: true,
+  frameIdx: 0,
+  lastFrameAt: 0,
+  sandboxActive: false,
+  sandboxState: "normal",
+  sandboxX: 0,
+  sandboxY: 0,
+};
+
+function getActiveCursorPack() {
+  return CURSOR_PACKS.find((p) => p.id === cursorLab.packId) || CURSOR_PACKS[0];
+}
+
+function updateSandboxStateLabel() {
+  if (!sandboxStateLabelEl) return;
+  const key = CURSOR_STATE_I18N_KEY[cursorLab.sandboxState] || "ctNormal";
+  sandboxStateLabelEl.textContent = I18N[lang][key] || I18N[lang].ctNormal;
+}
+
+function updateCursorTileVisualSizes() {
+  const tileCssPx = Math.max(36, Math.min(76, Math.round(cursorLab.sizePx * 0.92)));
+  for (const tile of clTiles) {
+    tile.canvas.style.width = `${tileCssPx}px`;
+    tile.canvas.style.height = `${tileCssPx}px`;
+  }
+  if (sandboxCanvas) {
+    const sbPx = cursorLab.sizePx;
+    sandboxCanvas.style.width = `${sbPx}px`;
+    sandboxCanvas.style.height = `${sbPx}px`;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const backing = Math.max(64, Math.round(sbPx * dpr));
+    if (sandboxCanvas.width !== backing || sandboxCanvas.height !== backing) {
+      sandboxCanvas.width = backing;
+      sandboxCanvas.height = backing;
+    }
+  }
+}
+
+function renderCursorLabFrame(frameIdx) {
+  if (!cursorLab.drawFrame) return;
+  for (const tile of clTiles) {
+    const px = tile.canvas.width;
+    tile.ctx.clearRect(0, 0, px, px);
+    cursorLab.drawFrame(tile.ctx, tile.stateId, frameIdx, px);
+  }
+  if (cursorLab.sandboxActive && sandboxCtx && sandboxCanvas) {
+    const px = sandboxCanvas.width;
+    sandboxCtx.clearRect(0, 0, px, px);
+    cursorLab.drawFrame(sandboxCtx, cursorLab.sandboxState, frameIdx, px);
+    positionSandboxCursor();
+  }
+}
+
+function positionSandboxCursor() {
+  if (!sandboxCanvas || !cursorLab.sandboxActive) return;
+  const pack = getActiveCursorPack();
+  const hs = pack.hotspots?.[cursorLab.sandboxState] || { hotX: 12, hotY: 10 };
+  const scale = cursorLab.sizePx / 128;
+  const x = cursorLab.sandboxX - hs.hotX * scale;
+  const y = cursorLab.sandboxY - hs.hotY * scale;
+  sandboxCanvas.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
+}
+
+let cursorLoadGen = 0;
+async function setCursorPack(packId) {
+  if (!["capybara", "rilakkuma", "hellokitty", "usagi"].includes(packId)) packId = "capybara";
+  cursorLab.packId = packId;
+  clPackButtons.forEach((btn) => {
+    const active = btn.dataset.cursorPack === packId;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  const gen = ++cursorLoadGen;
+  try {
+    const fn = await loadCursorRenderer(packId);
+    if (gen !== cursorLoadGen) return;
+    cursorLab.drawFrame = fn;
+    updateCursorTileVisualSizes();
+    renderCursorLabFrame(cursorLab.frameIdx);
+  } catch (err) {
+    console.warn("[vibepaw] Cursor renderer load failed:", packId, err);
+  }
+}
+
+clPackButtons.forEach((btn) => {
+  btn.addEventListener("click", () => setCursorPack(btn.dataset.cursorPack));
+});
+
+clSizeSlider?.addEventListener("input", () => {
+  cursorLab.sizePx = Number(clSizeSlider.value) || 64;
+  if (clSizeVal) clSizeVal.textContent = `${cursorLab.sizePx}px`;
+  updateCursorTileVisualSizes();
+  renderCursorLabFrame(cursorLab.frameIdx);
+});
+
+if (cursorSandboxEl && sandboxCanvas) {
+  const setSandboxZoneFromEvent = (e) => {
+    const rect = cursorSandboxEl.getBoundingClientRect();
+    cursorLab.sandboxX = e.clientX - rect.left;
+    cursorLab.sandboxY = e.clientY - rect.top;
+    const zoneEl = e.target.closest?.("[data-cursor-zone]");
+    const nextState = zoneEl?.dataset.cursorZone || "normal";
+    if (nextState !== cursorLab.sandboxState) {
+      cursorLab.sandboxState = nextState;
+      cursorSandboxEl.dataset.sandboxState = nextState;
+      updateSandboxStateLabel();
+    }
+    if (!cursorLab.sandboxActive) {
+      cursorLab.sandboxActive = true;
+      cursorSandboxEl.classList.add("is-custom-cursor");
+      sandboxCanvas.hidden = false;
+    }
+    renderCursorLabFrame(cursorLab.frameIdx);
+  };
+
+  cursorSandboxEl.addEventListener("mousemove", setSandboxZoneFromEvent);
+  cursorSandboxEl.addEventListener("mouseleave", () => {
+    cursorLab.sandboxActive = false;
+    cursorSandboxEl.classList.remove("is-custom-cursor");
+    sandboxCanvas.hidden = true;
+    cursorLab.sandboxState = "normal";
+    cursorSandboxEl.dataset.sandboxState = "normal";
+    updateSandboxStateLabel();
+  });
+  // 移动端轻点目标也能直观切换预览光标状态
+  cursorSandboxEl.querySelectorAll("[data-cursor-zone]").forEach((zoneEl) => {
+    zoneEl.addEventListener("click", () => {
+      const nextState = zoneEl.dataset.cursorZone || "normal";
+      cursorLab.sandboxState = nextState;
+      cursorSandboxEl.dataset.sandboxState = nextState;
+      updateSandboxStateLabel();
+      const sbRect = cursorSandboxEl.getBoundingClientRect();
+      const zRect = zoneEl.getBoundingClientRect();
+      cursorLab.sandboxX = zRect.right - sbRect.left - 24;
+      cursorLab.sandboxY = zRect.top - sbRect.top + zRect.height * 0.5;
+      cursorLab.sandboxActive = true;
+      sandboxCanvas.hidden = false;
+      renderCursorLabFrame(cursorLab.frameIdx);
+    });
+  });
+}
+
+if (typeof IntersectionObserver !== "undefined" && cursorLabEl) {
+  new IntersectionObserver(
+    (entries) => {
+      cursorLab.inView = entries.some((e) => e.isIntersecting);
+    },
+    { rootMargin: "160px 0px" },
+  ).observe(cursorLabEl);
+}
+
+/* ---------------- 展区 02：2×2 非对称交互 Bento 墙 ---------------- */
+// Card A: AI / Orca 双行玻璃 HUD 状态切换
+const bentoAiScene = document.getElementById("bento-ai-scene");
+const bentoHudCard = document.getElementById("bento-hud-card");
+const bentoHudDot = document.getElementById("bento-hud-dot");
+const bentoHudName = document.getElementById("bento-hud-name");
+const bentoHudRate = document.getElementById("bento-hud-rate");
+const bentoHudDetail = document.getElementById("bento-hud-detail");
+const bentoBubbleText = document.getElementById("bento-bubble-text");
+const bentoAiPetImg = document.getElementById("bento-ai-pet-img");
+const bentoAiTabs = Array.from(document.querySelectorAll("[data-ai-demo]"));
+
+const BENTO_AI_STATES = {
+  orca: {
+    dot: "#0ea5e9",
+    name: "Orca",
+    rateZh: "待确认",
+    rateEn: "Needs you",
+    detailZh: "Worker 任务已完成 · 等待你确认合并验收",
+    detailEn: "Worker finished · Ready for your merge approval",
+    bubbleZh: "🍊 多智能体已完成构建与校验，等你拍板就能收工啦",
+    bubbleEn: "🍊 Multi-agent build & checks passed — ready for your sign-off",
+    img: "assets/pets/capybara.png",
+    attention: true,
+    done: false,
+  },
+  claude: {
+    dot: "#e4681e",
+    name: "Claude Code",
+    rateZh: "142 tok/s",
+    rateEn: "142 tok/s",
+    detailZh: "运行中 · 正在重构官网 2×2 交互 Bento 展区",
+    detailEn: "Working · Refactoring interactive Bento showcase",
+    bubbleZh: "✨ 专注节奏超稳，噜噜在桌角安静陪你写代码",
+    bubbleEn: "✨ Steady focus streak — Lulu is quietly coding beside you",
+    img: "assets/pets/capybara.png",
+    attention: false,
+    done: false,
+  },
+  done: {
+    dot: "#2b8a57",
+    name: "Orca · Codex",
+    rateZh: "已完工",
+    rateEn: "All Green",
+    detailZh: "69 项单测全部通过 · 零报错构建完成",
+    detailEn: "All 69 unit tests passed · Clean build ready",
+    bubbleZh: "🎉 太棒啦！又交付一轮，喝口温水歇 1 分钟吧 🍊",
+    bubbleEn: "🎉 Awesome round! Grab a sip of water and stretch for a minute 🍊",
+    img: "assets/pets/capybara-cheer.png",
+    attention: false,
+    done: true,
+  },
+};
+
+function renderBentoAiDemo(key) {
+  const st = BENTO_AI_STATES[key] || BENTO_AI_STATES.orca;
+  activeAiDemo = key in BENTO_AI_STATES ? key : "orca";
+  bentoAiTabs.forEach((btn) => {
+    const active = btn.dataset.aiDemo === activeAiDemo;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  if (bentoHudDot) bentoHudDot.style.background = st.dot;
+  if (bentoHudName) bentoHudName.textContent = st.name;
+  if (bentoHudRate) bentoHudRate.textContent = lang === "en" ? st.rateEn : st.rateZh;
+  if (bentoHudDetail) bentoHudDetail.textContent = lang === "en" ? st.detailEn : st.detailZh;
+  if (bentoBubbleText) bentoBubbleText.textContent = lang === "en" ? st.bubbleEn : st.bubbleZh;
+  if (bentoAiPetImg) bentoAiPetImg.src = st.img;
+  bentoHudCard?.classList.toggle("is-attention", st.attention);
+  bentoHudCard?.classList.toggle("is-done", st.done);
+  bentoAiScene?.classList.toggle("is-cheering", st.done);
+}
+
+bentoAiTabs.forEach((btn) => {
+  btn.addEventListener("click", () => renderBentoAiDemo(btn.dataset.aiDemo));
+});
+
+// Card B: 密码框瞬间捂眼护盾（真实可聚焦输入！）
+const bentoShieldCard = document.getElementById("bento-card-shield");
+const bentoShieldStatus = document.getElementById("bento-shield-status");
+const bentoPwdInput = document.getElementById("bento-pwd-input");
+const bentoShieldToggle = document.getElementById("bento-shield-toggle");
+const bentoShieldNormal = document.getElementById("bento-shield-normal");
+const bentoShieldCovered = document.getElementById("bento-shield-covered");
+
+function renderBentoShieldState() {
+  const dict = I18N[lang];
+  bentoShieldCard?.classList.toggle("is-shielded", shieldActive);
+  bentoShieldNormal?.classList.toggle("is-visible", !shieldActive);
+  bentoShieldCovered?.classList.toggle("is-visible", shieldActive);
+  if (bentoShieldStatus) {
+    bentoShieldStatus.textContent = shieldActive ? dict.bbStatusActive : dict.bbStatusIdle;
+  }
+  if (bentoShieldToggle) {
+    bentoShieldToggle.textContent = shieldActive ? dict.bbToggleBtnActive : dict.bbToggleBtn;
+  }
+}
+
+function setBentoShieldDemo(active, manual = false) {
+  shieldActive = Boolean(active);
+  shieldManualLock = manual && shieldActive;
+  renderBentoShieldState();
+}
+
+bentoPwdInput?.addEventListener("focus", () => {
+  shieldActive = true;
+  renderBentoShieldState();
+});
+bentoPwdInput?.addEventListener("input", () => {
+  shieldActive = true;
+  renderBentoShieldState();
+});
+bentoPwdInput?.addEventListener("blur", () => {
+  if (!shieldManualLock && !bentoPwdInput.value) {
+    shieldActive = false;
+    renderBentoShieldState();
+  }
+});
+bentoShieldToggle?.addEventListener("click", () => {
+  if (shieldActive) {
+    shieldManualLock = false;
+    shieldActive = false;
+    if (bentoPwdInput) bentoPwdInput.value = "";
+  } else {
+    shieldManualLock = true;
+    shieldActive = true;
+  }
+  renderBentoShieldState();
+});
+
+// Card C: 贴边躲猫猫互动
+const bentoPeekScene = document.getElementById("bento-peek-scene");
+const bentoPeekBubble = document.getElementById("bento-peek-bubble");
+let bentoPeekPopped = false;
+
+function renderBentoPeekBubble() {
+  if (!bentoPeekBubble) return;
+  bentoPeekBubble.textContent = bentoPeekPopped ? I18N[lang].bcPeekBubblePop : I18N[lang].bcPeekBubble;
+}
+
+bentoPeekScene?.addEventListener("click", () => {
+  bentoPeekPopped = !bentoPeekPopped;
+  bentoPeekScene.classList.toggle("is-popped", bentoPeekPopped);
+  bentoPeekScene.setAttribute("aria-pressed", String(bentoPeekPopped));
+  renderBentoPeekBubble();
+});
+bentoPeekScene?.addEventListener("mouseenter", () => {
+  if (bentoPeekBubble) bentoPeekBubble.textContent = I18N[lang].bcPeekBubblePop;
+});
+bentoPeekScene?.addEventListener("mouseleave", () => {
+  if (!bentoPeekPopped && bentoPeekBubble) bentoPeekBubble.textContent = I18N[lang].bcPeekBubble;
+});
+
+// Card D: 直接内嵌每日编码战报（0 弹窗！）
+const bentoReportImg = document.getElementById("bento-report-img");
+const reportThemeLightBtn = document.getElementById("report-theme-light");
+const reportThemeDarkBtn = document.getElementById("report-theme-dark");
+const reportSaveBtn = document.getElementById("report-save-btn");
+
+const reportPortraitCache = new Map();
+let lastReportDataUrl = "";
+let lastReportFilename = "VibePaw-Report.png";
+
+function getPortraitImageForReport(skinId) {
+  const src = `assets/pets/${skinId}.png`;
+  let img = reportPortraitCache.get(src);
+  if (!img) {
+    img = new Image();
+    img.src = src;
+    img.addEventListener("load", () => {
+      if (S.skinId === skinId) renderInlineReportPoster();
+    }, { once: true });
+    reportPortraitCache.set(src, img);
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function renderInlineReportPoster() {
+  if (!bentoReportImg) return;
+  const snap = stats.getSnapshot();
+  const skinObj = SKINS.find((s) => s.id === S.skinId) || SKINS[6];
+  const petImg = getPortraitImageForReport(S.skinId) || c3;
+  const sampleUsage = {
+    total_tokens: 28_450_000,
+    input_tokens: 3_420_000,
+    cache_tokens: 24_190_000,
+    output_tokens: 840_000,
+    total_turns: Math.max(18, snap.aiTotal),
+    tools: [
+      { id: "orca", name: "Orca", total_tokens: 14_200_000, turns: 8 },
+      { id: "claude", name: "Claude Code", total_tokens: 8_950_000, turns: 6 },
+      { id: "codex", name: "Codex", total_tokens: 5_300_000, turns: 4 },
+    ],
+  };
+  lastReportDataUrl = renderVibeCardDataUrl({
+    stats: {
+      ...snap,
+      keys: Math.max(4860, snap.keys),
+      petCount: Math.max(18, snap.petCount || 0),
+    },
+    aiUsage: sampleUsage,
+    skin: skinObj,
+    petCanvas: petImg,
+    themeName: S.customTheme?.name || "",
+    appVersion: "1.6.11",
+    posterTheme: posterThemeMode,
+  });
+  lastReportFilename = `VibePaw-Report-${snap.date}.png`;
+  bentoReportImg.src = lastReportDataUrl;
+  reportThemeLightBtn?.classList.toggle("active", posterThemeMode === "light");
+  reportThemeDarkBtn?.classList.toggle("active", posterThemeMode === "dark");
+}
+
+function setReportTheme(mode) {
+  posterThemeMode = mode === "dark" ? "dark" : "light";
+  renderInlineReportPoster();
+}
+
+reportThemeLightBtn?.addEventListener("click", () => setReportTheme("light"));
+reportThemeDarkBtn?.addEventListener("click", () => setReportTheme("dark"));
+reportSaveBtn?.addEventListener("click", () => {
+  if (!lastReportDataUrl) renderInlineReportPoster();
+  const a = document.createElement("a");
+  a.href = lastReportDataUrl;
+  a.download = lastReportFilename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+});
+
+/* ---------------- 语言切换 ---------------- */
 document.getElementById("lang-btn").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
   applyLang();
 });
 
-document.getElementById("copy-mcp").addEventListener("click", async () => {
-  const txt = document.getElementById("mcp-code").textContent;
-  try { await navigator.clipboard.writeText(txt); } catch {}
-  const btn = document.getElementById("copy-mcp");
-  btn.textContent = I18N[lang].copiedBtn;
-  setTimeout(() => { btn.textContent = I18N[lang].copyBtn; }, 1800);
-});
-
+/* ---------------- 主渲染循环（3D 舞台 + 60fps 光标实验室节流同步） ---------------- */
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
@@ -1457,7 +1712,7 @@ function drawHeadBadge(kind) {
 
 function renderSceneFrame(now) {
   const w = stageWrap.clientWidth || 560;
-  const h = stageWrap.clientHeight || 452;
+  const h = stageWrap.clientHeight || 448;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   if (canvas2d.width !== Math.round(w * dpr) || canvas2d.height !== Math.round(h * dpr)) {
     resize2d();
@@ -1487,10 +1742,9 @@ function renderSceneFrame(now) {
     grabbed: false,
     shield: S.shield,
     ai: {
-      workingCount: activeCard && !activeCard.attention ? 1 : 0,
+      workingCount: activeCard && !activeCard.attention && !activeCard.celebrate ? 1 : 0,
       waitingCount: S.waiting ? 1 : 0,
       attentionCount: S.waiting ? 1 : 0,
-      // 规避 live3d-capybara.js 内置 waveGoal 同名遮蔽（待 src 侧单独修复），保持官网 0 报错与流畅动画
       waiting: S.skinId === "capybara" ? false : S.waiting,
       celebrating: now < S.celebrateUntil,
       celebrateAt: S.celebrateAt,
@@ -1510,7 +1764,7 @@ function loop(now) {
   S.sway = Math.max(-1, Math.min(1, S.sway + S.swayV * dt));
 
   const w = stageWrap.clientWidth || 560;
-  const h = stageWrap.clientHeight || 452;
+  const h = stageWrap.clientHeight || 448;
   renderSceneFrame(now);
 
   ctx.clearRect(0, 0, w, h);
@@ -1570,12 +1824,20 @@ function loop(now) {
   if (S.shield) drawHeadBadge("shield");
   else if (S.waiting) drawHeadBadge("wait");
 
+  // 实时动态光标实验室按帧步进（仅在视口内渲染）
+  if (cursorLab.inView && cursorLab.drawFrame && now - cursorLab.lastFrameAt >= 135) {
+    cursorLab.lastFrameAt = now;
+    cursorLab.frameIdx = (cursorLab.frameIdx + 1) % 8;
+    renderCursorLabFrame(cursorLab.frameIdx);
+  }
+
   requestAnimationFrame(loop);
 }
 
 const hashTheme = tryLoadHashTheme();
 applyLang();
 initSmartDownload();
+setCursorPack("capybara");
 mountSkin(hashTheme?.skin || "capybara");
 if (hashTheme) {
   applyWorkshopTheme(hashTheme, true);
@@ -1595,12 +1857,19 @@ window.__vibepawDemo = {
   hasLive: () => !!live,
   getStats: () => live?.stats?.() || null,
   getDebug: () => live?.debugState?.() || null,
+  setLang: (nextLang) => {
+    lang = nextLang === "en" ? "en" : "zh";
+    applyLang();
+  },
+  selectOsTab: (k) => selectOsTab(k, { byUser: true }),
+  setCursorPack,
+  setAiDemo: (k) => renderBentoAiDemo(k),
+  setShieldDemo: (active) => setBentoShieldDemo(active, true),
+  setReportTheme,
   getCanvasInfo: () => ({
     dpr: window.devicePixelRatio || 1,
     c3w: c3.width,
     c3h: c3.height,
-    c3cw: c3.clientWidth,
-    c3ch: c3.clientHeight,
     c2w: canvas2d.width,
     c2h: canvas2d.height,
   }),

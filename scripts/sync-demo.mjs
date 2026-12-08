@@ -26,6 +26,13 @@ const FILES = [
   "pet/live3d-rilakkuma.js",
   "pet/live3d-capybara.js",
   "pet/live3d-custom.js",
+  "cursor/cursor-kit.js",
+  "cursor/cursor-packs.js",
+  "cursor/pack-builder.js",
+  "cursor/capybara-renderer.js",
+  "cursor/rilakkuma-renderer.js",
+  "cursor/hellokitty-renderer.js",
+  "cursor/usagi-renderer.js",
 ];
 
 const ROOT_FILES = [

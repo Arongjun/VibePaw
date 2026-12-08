@@ -78,12 +78,12 @@ const WS_I18N = {
   zh: {
     wsNavBadge: "3D 捏宠工坊",
     navPlayground: "返回官网",
-    navDownload: "GitHub 下载",
+    navDownload: "下载桌面版",
     navDirect: "⚡ 国内优化直连",
     sbPill: "好友作品直达",
     sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
     sbCopyImport: "复制桌面导入链接",
-    sbGetApp: "⬇ GitHub 官方下载",
+    sbGetApp: "下载桌面版",
     sbDirectApp: "⚡ 国内优化直连",
     orbLabel: "视角",
     viewFront: "正面",
@@ -313,12 +313,12 @@ const WS_I18N = {
   en: {
     wsNavBadge: "3D Workshop",
     navPlayground: "Back Home",
-    navDownload: "Download",
+    navDownload: "Download Desktop",
     navDirect: "⚡ Direct CDN Mirror",
     sbPill: "Shared Pet Ready",
     sbSub: "Drag to spin 360° or type on the stage; copy the import URL and paste it into open-source desktop VibePaw!",
     sbCopyImport: "Copy Desktop Import URL",
-    sbGetApp: "⬇ GitHub Download",
+    sbGetApp: "Download Desktop",
     sbDirectApp: "⚡ Direct CDN Mirror",
     orbLabel: "Orbit",
     viewFront: "Front",
@@ -601,34 +601,30 @@ function renderWorkshopDownload() {
   const plan = resolveDownloadPlan(wsSmartDl.platform, wsSmartDl.manifest, lang, {
     downloadsHref: WEBSITE_DOWNLOADS_URL,
   });
-  applyDownloadAnchor(wsNavDownloadEl, plan, plan.navLabel);
-  if (wsNavDirectEl) {
-    if (plan.directHref) {
-      wsNavDirectEl.hidden = false;
-      applyDownloadAnchor(
-        wsNavDirectEl,
-        { href: plan.directHref, isDirect: true, isAnchor: false },
-        plan.directLabel,
-      );
-    } else {
-      wsNavDirectEl.hidden = true;
-    }
+  if (wsNavDownloadEl) {
+    wsNavDownloadEl.href = "index.html#downloads";
+    wsNavDownloadEl.removeAttribute("target");
+    wsNavDownloadEl.removeAttribute("rel");
+    wsNavDownloadEl.textContent = dict.navDownload;
   }
-  applyDownloadAnchor(sbGetAppEl, plan, plan.workshopLabel);
+  if (sbGetAppEl) {
+    sbGetAppEl.href = "index.html#downloads";
+    sbGetAppEl.removeAttribute("target");
+    sbGetAppEl.removeAttribute("rel");
+    sbGetAppEl.textContent = dict.sbGetApp;
+  }
   applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
-  for (const secEl of [sbDirectAppEl, gmDirectDownloadEl]) {
-    if (secEl && plan.secondaryHref) {
-      applyDownloadAnchor(
-        secEl,
-        {
-          href: plan.secondaryHref,
-          isDirect: Boolean(plan.secondaryIsDirect),
-          isAnchor: false,
-        },
-        plan.secondaryLabel,
-      );
-      secEl.classList.toggle("accent", Boolean(plan.secondaryIsDirect));
-    }
+  if (gmDirectDownloadEl && plan.secondaryHref) {
+    applyDownloadAnchor(
+      gmDirectDownloadEl,
+      {
+        href: plan.secondaryHref,
+        isDirect: Boolean(plan.secondaryIsDirect),
+        isAnchor: false,
+      },
+      plan.secondaryLabel,
+    );
+    gmDirectDownloadEl.classList.toggle("accent", Boolean(plan.secondaryIsDirect));
   }
   if (gmDlAltsEl) {
     const nodes = [];
@@ -1634,8 +1630,9 @@ document.getElementById("im-apply").addEventListener("click", () => {
 
 // 从 URL Hash / Query 或本地草稿恢复角色
 function tryLoadInitialPet() {
+  const params = new URLSearchParams(location.search);
   const hashMatch = location.hash.match(/pet=([^&]+)/);
-  const queryVal = new URLSearchParams(location.search).get("pet");
+  const queryVal = params.get("pet");
   const raw = hashMatch ? decodeURIComponent(hashMatch[1]) : queryVal;
   if (raw) {
     const decoded = decodePetInput(raw);
@@ -1643,6 +1640,14 @@ function tryLoadInitialPet() {
       applyBlueprint(decoded, { keepSelection: false, updateUrl: false, recordHistory: false });
       sbTitle.textContent = lang === "en" ? `Playing shared 3D pet "${decoded.name}"` : `正在试玩共享 3D 角色「${decoded.name}」`;
       sharedBanner.hidden = false;
+      return;
+    }
+  }
+  const presetId = params.get("preset");
+  if (presetId) {
+    const preset = PET_PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      applyBlueprint(structuredClone(preset), { keepSelection: false, updateUrl: false, recordHistory: false });
       return;
     }
   }
