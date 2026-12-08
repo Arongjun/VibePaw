@@ -1197,6 +1197,7 @@ pub fn run() {
             // AI 对话进度子菜单
             let ai_enabled = CheckMenuItem::with_id(app, "toggle:ai", "开启 AI 进度提醒", true, true, None::<&str>)?;
             let ai_sep = PredefinedMenuItem::separator(app)?;
+            let ai_orca = MenuItem::with_id(app, "ai:focus:orca", "○ Orca", true, None::<&str>)?;
             let ai_agy = MenuItem::with_id(app, "ai:focus:antigravity", "○ Antigravity", true, None::<&str>)?;
             let ai_wb = MenuItem::with_id(app, "ai:focus:workbuddy", "○ WorkBuddy", true, None::<&str>)?;
             let ai_cc = MenuItem::with_id(app, "ai:focus:claude", "○ Claude Code", true, None::<&str>)?;
@@ -1210,7 +1211,7 @@ pub fn run() {
                 app,
                 "AI 对话进度",
                 true,
-                &[&ai_enabled, &ai_sep, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
+                &[&ai_enabled, &ai_sep, &ai_orca, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
             )?;
 
             // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
@@ -1469,6 +1470,7 @@ pub fn run() {
                 ai_enabled,
                 ai_menu,
                 ai_items: vec![
+                    ("orca".to_string(), ai_orca),
                     ("antigravity".to_string(), ai_agy),
                     ("workbuddy".to_string(), ai_wb),
                     ("claude".to_string(), ai_cc),

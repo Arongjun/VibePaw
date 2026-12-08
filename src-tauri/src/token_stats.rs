@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 //! 本地轻量今日 AI Token 消耗统计模块：
-//! 按当日零点 (`since_ms`) 扫描 Antigravity、Claude Code、Codex 的本地会话元数据，
+//! 按当日零点 (`since_ms`) 扫描 Antigravity、Orca、Claude Code、Codex 的本地会话元数据，
 //! 仅读取纯数值 Token 统计，绝不上传或解析对话正文。
 
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -239,74 +239,215 @@ fn json_u64(v: Option<&Value>) -> u64 {
     v.and_then(|x| x.as_u64()).unwrap_or(0)
 }
 
-fn scan_antigravity_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
+pub(crate) fn orca_agy_sessions_roots(home: &Path) -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut roots = vec![
+        home.join("Library")
+            .join("Application Support")
+            .join("orca")
+            .join("agy-sessions"),
+        home.join("AppData")
+            .join("Roaming")
+            .join("orca")
+            .join("agy-sessions"),
+        home.join("AppData")
+            .join("Local")
+            .join("orca")
+            .join("agy-sessions"),
+        home.join(".config").join("orca").join("agy-sessions"),
+        home.join(".local")
+            .join("share")
+            .join("orca")
+            .join("agy-sessions"),
+        home.join(".orca").join("agy-sessions"),
+    ];
+    if user_home().as_deref() == Some(home) {
+        #[cfg(target_os = "windows")]
+        {
+            for key in ["APPDATA", "LOCALAPPDATA"] {
+                if let Some(dir) = std::env::var_os(key).filter(|s| !s.is_empty()) {
+                    let p = PathBuf::from(dir).join("orca").join("agy-sessions");
+                    if !roots.contains(&p) {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        {
+            for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME"] {
+                if let Some(dir) = std::env::var_os(key).filter(|s| !s.is_empty()) {
+                    let p = PathBuf::from(dir).join("orca").join("agy-sessions");
+                    if !roots.contains(&p) {
+                        roots.push(p);
+                    }
+                }
+            }
+        }
+    }
+    roots
+}
+
+pub(crate) fn orca_agy_brain_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut brain_dirs = Vec::new();
+    for root in orca_agy_sessions_roots(home) {
+        let Ok(sessions) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for sess in sessions.flatten() {
+            let brain = sess.path().join("brain");
+            if brain.is_dir() {
+                brain_dirs.push(brain);
+            }
+        }
+    }
+    brain_dirs
+}
+
+pub(crate) fn collect_orca_managed_conv_ids(home: &Path) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for brain_dir in orca_agy_brain_dirs(home) {
+        let Ok(entries) = std::fs::read_dir(&brain_dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.is_empty() {
+                    ids.insert(name);
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn scan_brain_dirs_with_samples(
+    id: &str,
+    name: &str,
+    brain_dirs: &[PathBuf],
+    since_ms: u64,
+    skip_conv_ids: Option<&HashSet<String>>,
+) -> (ToolTokenUsage, Vec<TurnSample>, HashSet<String>) {
     let mut usage = ToolTokenUsage {
-        id: "antigravity".into(),
-        name: "Antigravity".into(),
+        id: id.into(),
+        name: name.into(),
         ..Default::default()
     };
     let mut samples = Vec::new();
-    let brain_dirs = [
-        home.join(".gemini").join("antigravity").join("brain"),
-        home.join(".gemini").join("antigravity-cli").join("brain"),
-    ];
+    let mut all_conv_ids = HashSet::new();
+    // 按会话 ID 去重：若同一 conv_id 同时出现在多个 brain 目录中，仅取最新/最大的 transcript.jsonl
+    let mut best_logs: HashMap<String, (u64, u64, PathBuf)> = HashMap::new();
 
-    for brain_dir in &brain_dirs {
+    for brain_dir in brain_dirs {
         let Ok(entries) = std::fs::read_dir(brain_dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let log_path = entry
-                .path()
+            let entry_path = entry.path();
+            if !entry_path.is_dir() {
+                continue;
+            }
+            let conv_id = entry.file_name().to_string_lossy().into_owned();
+            if conv_id.is_empty() {
+                continue;
+            }
+            all_conv_ids.insert(conv_id.clone());
+            if skip_conv_ids.map(|s| s.contains(&conv_id)).unwrap_or(false) {
+                continue;
+            }
+            let log_path = entry_path
                 .join(".system_generated")
                 .join("logs")
                 .join("transcript.jsonl");
-            if !log_path.is_file() || file_modified_ms(&log_path) < since_ms {
-                continue;
-            }
-            let Ok(file) = File::open(&log_path) else {
+            let Ok(meta) = std::fs::metadata(&log_path) else {
                 continue;
             };
-            let reader = BufReader::new(file);
-            for line in reader.lines().map_while(Result::ok) {
-                if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                if v.get("type").and_then(|x| x.as_str()) != Some("PLANNER_RESPONSE") {
-                    continue;
-                }
-                let ts = v
-                    .get("created_at")
-                    .and_then(|x| x.as_str())
-                    .and_then(parse_iso8601_ms)
-                    .unwrap_or(0);
-                if ts < since_ms {
-                    continue;
-                }
-                let inp = json_u64(v.get("input_tokens"));
-                let cache = json_u64(v.get("cache_read_tokens"));
-                let out = json_u64(v.get("output_tokens"));
-                let tot = inp.saturating_add(cache).saturating_add(out);
-                if tot == 0 {
-                    continue;
-                }
-                usage.input_tokens += inp;
-                usage.cache_tokens += cache;
-                usage.output_tokens += out;
-                usage.total_tokens += tot;
-                usage.turns += 1;
-                samples.push(TurnSample {
-                    ts_ms: ts,
-                    total_tokens: tot,
-                    output_tokens: out,
-                    span_ms: 0,
-                });
+            if !meta.is_file() {
+                continue;
+            }
+            let mtime_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            if mtime_ms < since_ms {
+                continue;
+            }
+            let len = meta.len();
+            let replace = best_logs
+                .get(&conv_id)
+                .map(|(pm, pl, _)| mtime_ms > *pm || (mtime_ms == *pm && len > *pl))
+                .unwrap_or(true);
+            if replace {
+                best_logs.insert(conv_id, (mtime_ms, len, log_path));
             }
         }
     }
+
+    for (_, _, log_path) in best_logs.into_values() {
+        let Ok(file) = File::open(&log_path) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        for line in reader.lines().map_while(Result::ok) {
+            if !line.contains("\"input_tokens\"") && !line.contains("\"output_tokens\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v.get("type").and_then(|x| x.as_str()) != Some("PLANNER_RESPONSE") {
+                continue;
+            }
+            let ts = v
+                .get("created_at")
+                .and_then(|x| x.as_str())
+                .and_then(parse_iso8601_ms)
+                .unwrap_or(0);
+            if ts < since_ms {
+                continue;
+            }
+            let inp = json_u64(v.get("input_tokens"));
+            let cache = json_u64(v.get("cache_read_tokens"));
+            let out = json_u64(v.get("output_tokens"));
+            let tot = inp.saturating_add(cache).saturating_add(out);
+            if tot == 0 {
+                continue;
+            }
+            usage.input_tokens += inp;
+            usage.cache_tokens += cache;
+            usage.output_tokens += out;
+            usage.total_tokens += tot;
+            usage.turns += 1;
+            samples.push(TurnSample {
+                ts_ms: ts,
+                total_tokens: tot,
+                output_tokens: out,
+                span_ms: 0,
+            });
+        }
+    }
+    (usage, samples, all_conv_ids)
+}
+
+fn scan_orca_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>, HashSet<String>) {
+    let brain_dirs = orca_agy_brain_dirs(home);
+    scan_brain_dirs_with_samples("orca", "Orca", &brain_dirs, since_ms, None)
+}
+
+fn scan_antigravity_with_samples(
+    home: &Path,
+    since_ms: u64,
+    skip_conv_ids: Option<&HashSet<String>>,
+) -> (ToolTokenUsage, Vec<TurnSample>) {
+    let brain_dirs = [
+        home.join(".gemini").join("antigravity").join("brain"),
+        home.join(".gemini").join("antigravity-cli").join("brain"),
+    ];
+    let (usage, samples, _) =
+        scan_brain_dirs_with_samples("antigravity", "Antigravity", &brain_dirs, since_ms, skip_conv_ids);
     (usage, samples)
 }
 
@@ -541,8 +682,11 @@ fn scan_codex_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<T
 }
 
 pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
+    let (orca_usage, _, orca_conv_ids) = scan_orca_with_samples(home, since_ms);
+    let agy_usage = scan_antigravity_with_samples(home, since_ms, Some(&orca_conv_ids)).0;
     let mut tools = vec![
-        scan_antigravity_with_samples(home, since_ms).0,
+        agy_usage,
+        orca_usage,
         scan_claude_with_samples(home, since_ms).0,
         scan_codex_with_samples(home, since_ms).0,
     ];
@@ -565,7 +709,11 @@ pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
 pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> Option<LiveTokenRate> {
     let since_ms = now_ms.saturating_sub(LIVE_LOOKBACK_MS);
     let samples = match tool_id {
-        "antigravity" => scan_antigravity_with_samples(home, since_ms).1,
+        "antigravity" => {
+            let orca_ids = collect_orca_managed_conv_ids(home);
+            scan_antigravity_with_samples(home, since_ms, Some(&orca_ids)).1
+        }
+        "orca" => scan_orca_with_samples(home, since_ms).1,
         "claude" => scan_claude_with_samples(home, since_ms).1,
         "codex" => scan_codex_with_samples(home, since_ms).1,
         _ => return None,
@@ -576,7 +724,7 @@ pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> 
 #[cfg(test)]
 pub fn scan_live_throughput_at(home: &Path, now_ms: u64) -> HashMap<String, LiveTokenRate> {
     let mut out = HashMap::new();
-    for id in ["antigravity", "claude", "codex"] {
+    for id in ["antigravity", "orca", "claude", "codex"] {
         if let Some(rate) = scan_tool_live_throughput_at(home, id, now_ms) {
             out.insert(id.to_string(), rate);
         }
@@ -758,5 +906,98 @@ mod tests {
         let cx_daily = daily.tools.iter().find(|t| t.id == "codex").unwrap();
         assert_eq!(cx_daily.turns, 2);
         assert_eq!(cx_daily.total_tokens, 40_600);
+    }
+
+    #[test]
+    fn scans_orca_agy_sessions_and_deduplicates_against_antigravity() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibepaw_orca_token_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let since_ms = parse_iso8601_ms("2026-12-08T00:00:00Z").unwrap();
+        let now_ms = parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
+
+        // 1. 原生 Antigravity 独有会话
+        let ag_native = tmp.join(".gemini/antigravity/brain/conv-native/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(ag_native.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ag_native,
+            "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:40Z\",\"input_tokens\":1000,\"cache_read_tokens\":2000,\"output_tokens\":100}\n",
+        )
+        .unwrap();
+
+        // 2. 同时出现在原生 Antigravity 与 Orca agy-sessions 的重复 conv_id（只应计入 Orca 一次！）
+        let ag_dup = tmp.join(".gemini/antigravity/brain/conv-dup/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(ag_dup.parent().unwrap()).unwrap();
+        std::fs::write(
+            &ag_dup,
+            "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:45Z\",\"input_tokens\":500,\"cache_read_tokens\":500,\"output_tokens\":50}\n",
+        )
+        .unwrap();
+
+        let orca_dup = tmp.join(
+            "Library/Application Support/orca/agy-sessions/sess-a/brain/conv-dup/.system_generated/logs/transcript.jsonl",
+        );
+        std::fs::create_dir_all(orca_dup.parent().unwrap()).unwrap();
+        std::fs::write(
+            &orca_dup,
+            "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:45Z\",\"input_tokens\":500,\"cache_read_tokens\":500,\"output_tokens\":50}\n",
+        )
+        .unwrap();
+
+        // 3. 同一 conv-dup 在 Windows AppData 路径再次出现（同源去重）
+        let orca_win_dup = tmp.join(
+            "AppData/Roaming/orca/agy-sessions/sess-win/brain/conv-dup/.system_generated/logs/transcript.jsonl",
+        );
+        std::fs::create_dir_all(orca_win_dup.parent().unwrap()).unwrap();
+        std::fs::write(
+            &orca_win_dup,
+            "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:45Z\",\"input_tokens\":500,\"cache_read_tokens\":500,\"output_tokens\":50}\n",
+        )
+        .unwrap();
+
+        // 4. Orca 独有会话（两条近期输出，可用于实时 tok/s 计算）
+        let orca_only = tmp.join(
+            "Library/Application Support/orca/agy-sessions/sess-b/brain/conv-orca-only/.system_generated/logs/transcript.jsonl",
+        );
+        std::fs::create_dir_all(orca_only.parent().unwrap()).unwrap();
+        std::fs::write(
+            &orca_only,
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:40Z\",\"input_tokens\":1500,\"cache_read_tokens\":500,\"output_tokens\":200}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:50Z\",\"input_tokens\":1500,\"cache_read_tokens\":500,\"output_tokens\":250}\n"
+            ),
+        )
+        .unwrap();
+
+        let report = scan_daily_tokens_in(&tmp, since_ms);
+        let rates = scan_live_throughput_at(&tmp, now_ms);
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert_eq!(report.tools.len(), 2);
+        let orca = report.tools.iter().find(|t| t.id == "orca").expect("orca tool");
+        let agy = report.tools.iter().find(|t| t.id == "antigravity").expect("antigravity tool");
+        assert_eq!(orca.name, "Orca");
+        // Orca: conv-dup (1050) + conv-orca-only (2200 + 2250 = 4450) = 5500, 3 turns
+        assert_eq!(orca.total_tokens, 5500);
+        assert_eq!(orca.turns, 3);
+        // Antigravity: only conv-native (3100), conv-dup skipped!
+        assert_eq!(agy.total_tokens, 3100);
+        assert_eq!(agy.turns, 1);
+        assert_eq!(report.total_tokens, 8600);
+        assert_eq!(report.total_turns, 4);
+
+        let orca_rate = rates.get("orca").expect("orca live throughput");
+        assert!(orca_rate.supported);
+        assert!(orca_rate.output_tps > 0.0);
+        assert_eq!(orca_rate.recent_output, 500);
+        assert_eq!(orca_rate.recent_turns, 3);
+
+        let agy_rate = rates.get("antigravity").expect("antigravity live throughput");
+        assert_eq!(agy_rate.recent_turns, 1);
+        assert_eq!(agy_rate.recent_output, 100);
     }
 }

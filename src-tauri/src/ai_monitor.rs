@@ -3,17 +3,19 @@
 
 //! 轻量本地 AI 对话进度监控（单线程 2.5s 轮询 + mtime 缓存 + 启动基线去噪）。
 //!
-//! 仅读取本地数据库/日志元数据与末尾切片，绝不启动子进程，不发起网络请求。
+//! 默认仅读取本地数据库/日志元数据与末尾切片；对 Orca 仅在检测到本机安装且近期活跃时，
+//! 按节流与硬超时通过公开只读 CLI 获取工作区/待拍板状态，非 Orca 用户零子进程、零开销。
 
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(2500);
@@ -22,6 +24,13 @@ const ACTIVE_WRITE_WINDOW_SECS: u64 = 7;
 const ATTENTION_DONE_TTL_MS: u64 = 35_000;
 const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
 const WORKING_STALE_MS: u64 = 90_000;
+const ORCA_POLL_MIN_INTERVAL_MS: u64 = 2_800;
+const ORCA_IDLE_POLL_INTERVAL_MS: u64 = 10_000;
+const ORCA_ERROR_BACKOFF_MS: u64 = 15_000;
+const ORCA_BOT_ITEMS_POLL_INTERVAL_MS: u64 = 12_000;
+const ORCA_ACTIVITY_WINDOW_MS: u64 = 10 * 60_000;
+const ORCA_CLI_TIMEOUT_MS: u64 = 2_500;
+const ORCA_MAX_CLI_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct AiToolStatus {
@@ -120,6 +129,47 @@ struct MonitorCache {
     dsh: DeepSeekHarnessCache,
     // Devin (Desktop ACP + CLI)
     devin: DevinCache,
+    // Orca (multi-agent IDE)
+    orca: OrcaCache,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OrcaSessionBrief {
+    workspace: String,
+    summary: String,
+    updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OrcaNeedsYouItem {
+    key: String,
+    title: String,
+    updated_at: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OrcaPsSnapshot {
+    working: Vec<(String, OrcaSessionBrief)>,
+    waiting: Vec<(String, OrcaSessionBrief)>,
+    unread_done: Vec<(String, OrcaSessionBrief)>,
+    needs_you_items: Vec<OrcaNeedsYouItem>,
+    active_bots: Vec<String>,
+}
+
+#[derive(Default)]
+struct OrcaCache {
+    last_cli_poll_ms: u64,
+    last_cli_ok: bool,
+    last_dir_stamp: FileStamp,
+    last_bot_items_poll_ms: u64,
+    cached_bot_needs_you: Vec<OrcaNeedsYouItem>,
+    working_sessions: HashMap<String, OrcaSessionBrief>,
+    seen_unread: HashMap<String, u64>,
+    last_wait_sig: String,
+    dismissed_wait_sig: String,
+    working_seen_ms: u64,
+    working_detail: String,
+    attention: Option<CachedAttention>,
 }
 
 #[derive(Default)]
@@ -170,6 +220,7 @@ struct SamanDoubaoCache {
 pub struct AiMonitorState {
     pub enabled: AtomicBool,
     pub statuses: Mutex<Vec<AiToolStatus>>,
+    disabled_tools: Mutex<HashSet<String>>,
     wake: (Mutex<bool>, Condvar),
     cache: Mutex<MonitorCache>,
     app: Mutex<Option<AppHandle>>,
@@ -180,6 +231,7 @@ impl AiMonitorState {
         Self {
             enabled: AtomicBool::new(true),
             statuses: Mutex::new(default_statuses()),
+            disabled_tools: Mutex::new(HashSet::new()),
             wake: (Mutex::new(false), Condvar::new()),
             cache: Mutex::new(MonitorCache::default()),
             app: Mutex::new(None),
@@ -434,6 +486,7 @@ fn default_statuses() -> Vec<AiToolStatus> {
         throughput: None,
     };
     vec![
+        idle("orca", "Orca"),
         idle("antigravity", "Antigravity"),
         idle("workbuddy", "WorkBuddy"),
         idle("claude", "Claude Code"),
@@ -483,7 +536,12 @@ fn cached_antigravity_status(
     out
 }
 
-fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+fn probe_antigravity(
+    home: &Path,
+    cache: &mut MonitorCache,
+    now: u64,
+    skip_orca_sessions: bool,
+) -> AiToolStatus {
     let base = home.join(".gemini").join("antigravity");
     let db = base.join("conversation_summaries.db");
     let wal = base.join("conversation_summaries.db-wal");
@@ -519,6 +577,11 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
         Err(_) => return cached_antigravity_status(cache, now, dismissed_at, out),
     };
     let mut out = out;
+    let orca_conv_ids = if skip_orca_sessions {
+        crate::token_stats::collect_orca_managed_conv_ids(home)
+    } else {
+        HashSet::new()
+    };
 
     let mut running_now: HashMap<String, String> = HashMap::new();
     let mut waiting_item: Option<(String, String, String)> = None;
@@ -533,6 +596,9 @@ fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolS
     }) {
         for item in rows.flatten() {
             let (id, title, preview, status, nfi) = item;
+            if orca_conv_ids.contains(&id) {
+                continue;
+            }
             let up = status.to_uppercase();
             if up.contains("WAIT") || up.contains("APPROV") || up.contains("PENDING") || up.contains("ASK") {
                 if waiting_item.is_none() {
@@ -2787,6 +2853,1090 @@ fn probe_devin(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
     )
 }
 
+fn orca_data_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        dirs.push(home.join("Library").join("Application Support").join("orca"));
+        dirs.push(home.join(".orca"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ad) = appdata_dir() {
+            dirs.push(ad.join("orca"));
+        }
+        if let Some(lad) = local_appdata_dir() {
+            dirs.push(lad.join("orca"));
+        }
+        dirs.push(home.join("AppData").join("Roaming").join("orca"));
+        dirs.push(home.join("AppData").join("Local").join("orca"));
+        dirs.push(home.join(".orca"));
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(xdg).join("orca"));
+        }
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(xdg).join("orca"));
+        }
+        dirs.push(home.join(".config").join("orca"));
+        dirs.push(home.join(".local").join("share").join("orca"));
+        dirs.push(home.join(".orca"));
+    }
+    let mut uniq = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        if !uniq.contains(&d) {
+            uniq.push(d);
+        }
+    }
+    uniq
+}
+
+fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        for name in names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+fn find_orca_cli(home: &Path) -> Option<PathBuf> {
+    if let Some(env_cmd) = std::env::var_os("ORCA_CLI_COMMAND").filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(env_cmd);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            PathBuf::from("/Applications/Orca.app/Contents/Resources/bin/orca"),
+            home.join("Applications")
+                .join("Orca.app")
+                .join("Contents")
+                .join("Resources")
+                .join("bin")
+                .join("orca"),
+            PathBuf::from("/usr/local/bin/orca"),
+            PathBuf::from("/opt/homebrew/bin/orca"),
+            home.join(".local").join("bin").join("orca"),
+        ];
+        for p in candidates {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        find_in_path(&["orca"])
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        if let Some(lad) = local_appdata_dir() {
+            candidates.push(lad.join("Programs").join("Orca").join("resources").join("bin").join("orca.exe"));
+            candidates.push(lad.join("Programs").join("Orca").join("resources").join("bin").join("orca.cmd"));
+            candidates.push(lad.join("Orca").join("resources").join("bin").join("orca.exe"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").filter(|s| !s.is_empty()) {
+            candidates.push(PathBuf::from(pf).join("Orca").join("resources").join("bin").join("orca.exe"));
+        }
+        candidates.push(home.join(".local").join("bin").join("orca.exe"));
+        for p in candidates {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        find_in_path(&["orca.exe", "orca.cmd"])
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        // Linux 上绝不调用裸 `orca`（通常是 GNOME 屏幕阅读器 /usr/bin/orca），仅查找 `orca-ide`
+        let candidates = [
+            home.join(".local").join("bin").join("orca-ide"),
+            PathBuf::from("/usr/local/bin/orca-ide"),
+            PathBuf::from("/opt/Orca/resources/bin/orca-ide"),
+        ];
+        for p in candidates {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        find_in_path(&["orca-ide"])
+    }
+}
+
+fn orca_is_installed_at(home: &Path, data_dirs: &[PathBuf], cli_path: Option<&Path>) -> bool {
+    if cli_path.is_some() || data_dirs.iter().any(|d| d.exists()) {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Orca.app").exists()
+            || home.join("Applications").join("Orca.app").exists()
+        {
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = home;
+    false
+}
+
+/// 仅通过目录项元数据 mtime/len 计算 Orca 活跃指纹（绝不打开或读取内部私有文件）。
+fn orca_activity_stamp(data_dirs: &[PathBuf]) -> Option<FileStamp> {
+    let mut max_mt = 0u64;
+    let mut total_len = 0u64;
+    let mut any = false;
+
+    for dir in data_dirs {
+        if !dir.is_dir() {
+            continue;
+        }
+        if let Some(st) = file_stamp(dir) {
+            any = true;
+            max_mt = max_mt.max(st.mtime_ms);
+            total_len = total_len.saturating_add(st.len);
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Ok(meta) = entry.metadata() {
+                    let mt = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    any = true;
+                    max_mt = max_mt.max(mt);
+                    total_len = total_len.saturating_add(meta.len());
+                }
+                if entry.file_name().to_string_lossy() == "agy-sessions" && p.is_dir() {
+                    if let Ok(sessions) = fs::read_dir(&p) {
+                        for sess in sessions.flatten() {
+                            if let Ok(meta) = sess.metadata() {
+                                let mt = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                any = true;
+                                max_mt = max_mt.max(mt);
+                                total_len = total_len.saturating_add(meta.len());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if any {
+        Some(FileStamp {
+            mtime_ms: max_mt,
+            len: total_len,
+        })
+    } else {
+        None
+    }
+}
+
+/// 以严格只读方式执行公开 CLI 并带硬超时与防管道阻塞保护；Windows 下强制 CREATE_NO_WINDOW。
+fn run_readonly_cli_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // 清理可能从调试终端继承的 Orca Agent 会话上下文，确保始终以普通本地只读调用方身份查询
+        .env_remove("ORCA_AGENT_SESSION_ID")
+        .env_remove("ORCA_TERMINAL_HANDLE")
+        .env_remove("ORCA_STRUCTURED_SESSION")
+        .env_remove("ORCA_AGENT_SESSION_SPAWN_TOKEN");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::with_capacity(16 * 1024);
+        let mut limited = stdout.take(ORCA_MAX_CLI_BYTES);
+        let _ = limited.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let bytes = rx.recv_timeout(Duration::from_millis(250)).ok()?;
+                return String::from_utf8(bytes).ok();
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn is_orca_waiting_state(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    matches!(
+        low.as_str(),
+        "waiting"
+            | "waiting_for_input"
+            | "waiting-for-input"
+            | "needs_input"
+            | "needs-input"
+            | "needs_you"
+            | "needs-you"
+            | "needs you"
+            | "needs_approval"
+            | "needs-approval"
+            | "awaiting_approval"
+            | "awaiting-approval"
+            | "approval"
+            | "permission"
+            | "confirm"
+            | "question"
+            | "blocked"
+    ) || low.contains("wait")
+        || low.contains("approv")
+        || low.contains("needs_you")
+        || low.contains("needs-you")
+        || low.contains("needs_input")
+        || low.contains("needs-input")
+        || low.contains("permission")
+        || low.contains("confirm")
+}
+
+fn is_orca_working_state(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() || is_orca_waiting_state(&low) {
+        return false;
+    }
+    matches!(
+        low.as_str(),
+        "working" | "running" | "streaming" | "in_progress" | "in-progress" | "busy" | "starting" | "active" | "executing"
+    ) || low.contains("work")
+        || low.contains("run")
+        || low.contains("stream")
+}
+
+fn is_orca_needs_you_status(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    matches!(low.as_str(), "needs_you" | "needs-you" | "needs you")
+}
+
+fn extract_orca_question_text(v: &serde_json::Value) -> String {
+    if let Some(s) = v.get("question").and_then(|x| x.as_str()) {
+        let c = clean_snippet(s, 40);
+        if !c.is_empty() {
+            return c;
+        }
+    }
+    if let Some(q) = v.get("question").and_then(|x| x.as_object()) {
+        for key in ["text", "prompt", "question", "title"] {
+            if let Some(s) = q.get(key).and_then(|x| x.as_str()) {
+                let c = clean_snippet(s, 40);
+                if !c.is_empty() {
+                    return c;
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+        return None;
+    }
+    let worktrees = v
+        .pointer("/result/worktrees")
+        .or_else(|| v.get("worktrees"))?
+        .as_array()?;
+
+    let mut snap = OrcaPsSnapshot::default();
+    let mut seen_bots = HashSet::new();
+
+    for (wt_idx, wt) in worktrees.iter().enumerate() {
+        if wt.get("isArchived").and_then(|x| x.as_bool()) == Some(true) {
+            continue;
+        }
+
+        let wt_id = wt
+            .get("worktreeId")
+            .and_then(|x| x.as_str())
+            .or_else(|| wt.pointer("/identity/key").and_then(|x| x.as_str()))
+            .or_else(|| wt.get("path").and_then(|x| x.as_str()))
+            .or_else(|| wt.get("displayName").and_then(|x| x.as_str()))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("wt:{wt_idx}"));
+
+        let wt_name = wt
+            .get("displayName")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| wt.get("bot").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()))
+            .or_else(|| wt.get("repo").and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()))
+            .map(|s| clean_snippet(s, 24))
+            .unwrap_or_default();
+
+        if let Some(bot_name) = wt.get("bot").and_then(|x| x.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if seen_bots.insert(bot_name.to_string()) {
+                snap.active_bots.push(bot_name.to_string());
+            }
+        }
+
+        let wt_last_act = wt.get("lastActivityAt").and_then(|x| x.as_u64()).unwrap_or(0);
+        let wt_unread = wt.get("unread").and_then(|x| x.as_bool()).unwrap_or(false);
+        let wt_status = wt.get("status").and_then(|x| x.as_str()).unwrap_or("");
+        let wt_sidebar = wt.get("sidebarStatus").and_then(|x| x.as_str()).unwrap_or("");
+        let wt_verdict = wt.get("terminalVerdict").and_then(|x| x.as_str()).unwrap_or("");
+
+        // 直接从 linkedItems 提取可能存在的 Needs you 待拍板项（零额外子进程）
+        if let Some(linked) = wt.get("linkedItems").and_then(|x| x.as_array()) {
+            for (i_idx, item) in linked.iter().enumerate() {
+                let st = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
+                if is_orca_needs_you_status(st) {
+                    let uid = item
+                        .get("uid")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| item.get("number").and_then(|x| x.as_u64()).map(|n| format!("item:{n}")))
+                        .unwrap_or_else(|| format!("{wt_id}:item:{i_idx}"));
+                    let q_txt = extract_orca_question_text(item);
+                    let title = if !q_txt.is_empty() {
+                        q_txt
+                    } else {
+                        item.get("title")
+                            .and_then(|x| x.as_str())
+                            .map(|s| clean_snippet(s, 40))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| wt_name.clone())
+                    };
+                    let upd = item
+                        .get("updatedAt")
+                        .and_then(|x| x.as_u64())
+                        .or_else(|| item.get("lastActivityAt").and_then(|x| x.as_u64()))
+                        .unwrap_or(wt_last_act);
+                    snap.needs_you_items.push(OrcaNeedsYouItem {
+                        key: format!("item:{uid}:{title}"),
+                        title,
+                        updated_at: upd,
+                    });
+                }
+            }
+        }
+
+        let agents = wt.get("agents").and_then(|x| x.as_array());
+        if let Some(agents) = agents.filter(|a| !a.is_empty()) {
+            let mut matched_any_state = false;
+            for (ag_idx, ag) in agents.iter().enumerate() {
+                let ag_key = ag
+                    .get("orcaSessionId")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| ag.get("paneKey").and_then(|x| x.as_str()))
+                    .or_else(|| ag.get("address").and_then(|x| x.as_str()))
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{wt_id}#ag{ag_idx}"));
+
+                let ag_state = ag.get("state").and_then(|x| x.as_str()).unwrap_or("");
+                let main_state = ag.pointer("/mainAgent/state").and_then(|x| x.as_str()).unwrap_or("");
+                let act_status = ag.pointer("/activity/status").and_then(|x| x.as_str()).unwrap_or("");
+                let wait_verdict = ag
+                    .pointer("/agentWait/verdict")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| ag.get("waitVerdict").and_then(|x| x.as_str()))
+                    .unwrap_or("");
+
+                let is_waiting = is_orca_waiting_state(ag_state)
+                    || is_orca_waiting_state(main_state)
+                    || is_orca_waiting_state(act_status)
+                    || is_orca_waiting_state(wait_verdict)
+                    || is_orca_waiting_state(wt_verdict);
+
+                let is_working = !is_waiting
+                    && (is_orca_working_state(ag_state)
+                        || is_orca_working_state(main_state)
+                        || is_orca_working_state(act_status));
+
+                let ag_updated = [
+                    ag.get("updatedAt").and_then(|x| x.as_u64()).unwrap_or(0),
+                    ag.get("stateStartedAt").and_then(|x| x.as_u64()).unwrap_or(0),
+                    ag.pointer("/activity/sortAt").and_then(|x| x.as_u64()).unwrap_or(0),
+                    wt_last_act,
+                ]
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+
+                let title_candidate = [
+                    ag.get("taskTitle").and_then(|x| x.as_str()),
+                    ag.get("displayName").and_then(|x| x.as_str()),
+                    ag.pointer("/activity/title").and_then(|x| x.as_str()),
+                    ag.get("conversationName").and_then(|x| x.as_str()),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|s| clean_snippet(s, 36))
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
+
+                let reply_candidate = ag
+                    .get("lastAssistantMessage")
+                    .and_then(|x| x.as_str())
+                    .map(|s| clean_snippet(s, 36))
+                    .unwrap_or_default();
+
+                let wait_candidate = {
+                    let q = extract_orca_question_text(ag);
+                    if !q.is_empty() {
+                        q
+                    } else if let Some(r) = ag.get("waitReason").and_then(|x| x.as_str()).map(|s| clean_snippet(s, 36)).filter(|s| !s.is_empty()) {
+                        r
+                    } else {
+                        title_candidate.clone()
+                    }
+                };
+
+                let act_listed = ag.pointer("/activity/listed").and_then(|x| x.as_bool()).unwrap_or(true);
+                let ag_unread = ag.pointer("/activity/unread").and_then(|x| x.as_bool()).unwrap_or(false);
+
+                if is_waiting {
+                    matched_any_state = true;
+                    snap.waiting.push((
+                        ag_key,
+                        OrcaSessionBrief {
+                            workspace: wt_name.clone(),
+                            summary: wait_candidate,
+                            updated_at: ag_updated,
+                        },
+                    ));
+                } else if is_working {
+                    matched_any_state = true;
+                    snap.working.push((
+                        ag_key,
+                        OrcaSessionBrief {
+                            workspace: wt_name.clone(),
+                            summary: title_candidate,
+                            updated_at: ag_updated,
+                        },
+                    ));
+                } else if (ag_unread && act_listed) || wt_unread {
+                    snap.unread_done.push((
+                        ag_key,
+                        OrcaSessionBrief {
+                            workspace: wt_name.clone(),
+                            summary: first_non_empty(&reply_candidate, &title_candidate).to_string(),
+                            updated_at: ag_updated,
+                        },
+                    ));
+                }
+            }
+            // 若 worktree 自身标记为 waiting/working 但 agents 未给出状态，做兜底
+            if !matched_any_state {
+                let preview = wt
+                    .get("preview")
+                    .and_then(|x| x.as_str())
+                    .map(|s| clean_snippet(s, 36))
+                    .unwrap_or_default();
+                if is_orca_waiting_state(wt_status) || is_orca_waiting_state(wt_sidebar) || is_orca_waiting_state(wt_verdict) {
+                    snap.waiting.push((
+                        wt_id,
+                        OrcaSessionBrief {
+                            workspace: wt_name,
+                            summary: preview,
+                            updated_at: wt_last_act,
+                        },
+                    ));
+                } else if is_orca_working_state(wt_status) || is_orca_working_state(wt_sidebar) {
+                    snap.working.push((
+                        wt_id,
+                        OrcaSessionBrief {
+                            workspace: wt_name,
+                            summary: preview,
+                            updated_at: wt_last_act,
+                        },
+                    ));
+                }
+            }
+        } else {
+            let preview = wt
+                .get("preview")
+                .and_then(|x| x.as_str())
+                .map(|s| clean_snippet(s, 36))
+                .unwrap_or_default();
+            if is_orca_waiting_state(wt_status) || is_orca_waiting_state(wt_sidebar) || is_orca_waiting_state(wt_verdict) {
+                snap.waiting.push((
+                    wt_id,
+                    OrcaSessionBrief {
+                        workspace: wt_name,
+                        summary: preview,
+                        updated_at: wt_last_act,
+                    },
+                ));
+            } else if is_orca_working_state(wt_status) || is_orca_working_state(wt_sidebar) {
+                snap.working.push((
+                    wt_id,
+                    OrcaSessionBrief {
+                        workspace: wt_name,
+                        summary: preview,
+                        updated_at: wt_last_act,
+                    },
+                ));
+            } else if wt_unread {
+                snap.unread_done.push((
+                    wt_id,
+                    OrcaSessionBrief {
+                        workspace: wt_name,
+                        summary: preview,
+                        updated_at: wt_last_act,
+                    },
+                ));
+            }
+        }
+    }
+
+    let sort_sessions = |list: &mut Vec<(String, OrcaSessionBrief)>| {
+        list.sort_by(|a, b| {
+            b.1.updated_at
+                .cmp(&a.1.updated_at)
+                .then_with(|| a.1.workspace.cmp(&b.1.workspace))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    };
+    sort_sessions(&mut snap.working);
+    sort_sessions(&mut snap.waiting);
+    sort_sessions(&mut snap.unread_done);
+    snap.needs_you_items.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    Some(snap)
+}
+
+fn parse_orca_bot_items(raw: &str) -> Option<Vec<OrcaNeedsYouItem>> {
+    let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+        return None;
+    }
+    let items = v
+        .pointer("/result/items")
+        .or_else(|| v.get("items"))?
+        .as_array()?;
+    let bot_name = v
+        .pointer("/result/botName")
+        .and_then(|x| x.as_str())
+        .map(|s| clean_snippet(s, 20))
+        .unwrap_or_default();
+
+    let mut out = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let st = item.get("status").and_then(|x| x.as_str()).unwrap_or("");
+        if !is_orca_needs_you_status(st) {
+            continue;
+        }
+        let uid = item
+            .get("uid")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| item.get("number").and_then(|x| x.as_u64()).map(|n| format!("num:{n}")))
+            .unwrap_or_else(|| format!("bot-item:{idx}"));
+        let q = extract_orca_question_text(item);
+        let title = if !q.is_empty() {
+            q
+        } else {
+            item.get("title")
+                .and_then(|x| x.as_str())
+                .map(|s| clean_snippet(s, 40))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| bot_name.clone())
+        };
+        let upd = item
+            .get("updatedAt")
+            .and_then(|x| x.as_u64())
+            .or_else(|| item.get("lastActivityAt").and_then(|x| x.as_u64()))
+            .or_else(|| item.get("createdAt").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
+        out.push(OrcaNeedsYouItem {
+            key: format!("bot:{uid}:{title}"),
+            title,
+            updated_at: upd,
+        });
+    }
+    out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.key.cmp(&b.key)));
+    Some(out)
+}
+
+fn format_orca_working_detail(working: &[(String, OrcaSessionBrief)]) -> String {
+    if working.is_empty() {
+        return "运行中…".into();
+    }
+    let primary = &working[0].1;
+    let ws = primary.workspace.trim();
+    let sum = primary.summary.trim();
+    if working.len() >= 2 {
+        let label = first_non_empty(ws, sum);
+        if label.is_empty() {
+            format!("运行中 ({})", working.len())
+        } else {
+            short_label(&format!("运行中 ({}) · {label}", working.len()), 48)
+        }
+    } else if !ws.is_empty() && !sum.is_empty() && ws != sum {
+        short_label(&format!("{ws} · {sum}"), 48)
+    } else if !ws.is_empty() {
+        short_label(&format!("运行中 · {ws}"), 48)
+    } else if !sum.is_empty() {
+        short_label(&format!("运行中 · {sum}"), 48)
+    } else {
+        "运行中…".into()
+    }
+}
+
+fn cached_orca_status(
+    oc: &mut OrcaCache,
+    now: u64,
+    dismissed_at: u64,
+    mut out: AiToolStatus,
+) -> AiToolStatus {
+    if let Some(attn) = &oc.attention {
+        let wait_ok = !attn.is_wait
+            || (!oc.last_wait_sig.is_empty() && oc.last_wait_sig != oc.dismissed_wait_sig);
+        if wait_ok && attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+            return out;
+        }
+        if !attn.is_alive(now, dismissed_at) {
+            oc.attention = None;
+        }
+    }
+    if !oc.working_sessions.is_empty() {
+        if now.saturating_sub(oc.working_seen_ms) <= WORKING_STALE_MS {
+            out.state = "working".into();
+            out.detail = if oc.working_detail.is_empty() {
+                "运行中…".into()
+            } else {
+                oc.working_detail.clone()
+            };
+            out.updated_at = oc.working_seen_ms;
+            return out;
+        }
+        oc.working_sessions.clear();
+        oc.working_detail.clear();
+    }
+    out
+}
+
+fn apply_orca_snapshot(
+    snap: OrcaPsSnapshot,
+    bot_needs_you: &[OrcaNeedsYouItem],
+    oc: &mut OrcaCache,
+    dismissed_at: u64,
+    initialized: bool,
+    now: u64,
+    mut out: AiToolStatus,
+) -> AiToolStatus {
+    // 汇总所有待确认项（Needs you + waiting 会话），按 key 去重
+    let mut wait_entries: Vec<(String, String, u64)> = Vec::new();
+    let mut wait_seen = HashSet::new();
+    for item in snap.needs_you_items.iter().chain(bot_needs_you.iter()) {
+        if wait_seen.insert(item.key.clone()) {
+            wait_entries.push((item.key.clone(), item.title.clone(), item.updated_at));
+        }
+    }
+    for (k, brief) in &snap.waiting {
+        let wk = format!("wait:{k}");
+        if wait_seen.insert(wk.clone()) {
+            let label = first_non_empty(&brief.summary, &brief.workspace).to_string();
+            wait_entries.push((wk, label, brief.updated_at));
+        }
+    }
+    wait_entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+    let mut sig_keys: Vec<&str> = wait_entries.iter().map(|(k, _, _)| k.as_str()).collect();
+    sig_keys.sort_unstable();
+    let wait_sig = sig_keys.join(",");
+
+    let working_map: HashMap<String, OrcaSessionBrief> = snap.working.iter().cloned().collect();
+    let waiting_keys: HashSet<String> = snap.waiting.iter().map(|(k, _)| k.clone()).collect();
+
+    if !initialized {
+        // 启动首轮建基线：记录历史未读与历史待确认，绝不产生启动误报；当前正在运行的任务立即可见
+        for (k, brief) in &snap.unread_done {
+            oc.seen_unread.insert(k.clone(), brief.updated_at);
+        }
+        oc.working_sessions = working_map;
+        oc.last_wait_sig = wait_sig.clone();
+        oc.dismissed_wait_sig = wait_sig;
+        if !snap.working.is_empty() {
+            oc.working_seen_ms = now;
+            oc.working_detail = format_orca_working_detail(&snap.working);
+            out.state = "working".into();
+            out.detail = oc.working_detail.clone();
+            out.updated_at = now;
+        }
+        return out;
+    }
+
+    // 1) 捕捉 working -> idle/done 的刚完工任务
+    let mut just_finished: Vec<(String, OrcaSessionBrief)> = Vec::new();
+    for (prev_k, prev_brief) in &oc.working_sessions {
+        if !working_map.contains_key(prev_k) && !waiting_keys.contains(prev_k) {
+            just_finished.push((prev_k.clone(), prev_brief.clone()));
+        }
+    }
+    just_finished.sort_by(|a, b| {
+        b.1.updated_at
+            .cmp(&a.1.updated_at)
+            .then_with(|| a.1.workspace.cmp(&b.1.workspace))
+    });
+    let finished_keys: HashSet<String> = just_finished.iter().map(|(k, _)| k.clone()).collect();
+
+    // 2) 捕捉新出现的 unread 回复（排除刚完工已计入的会话，并相对基线防重复弹）
+    let mut newly_unread: Vec<(String, OrcaSessionBrief)> = Vec::new();
+    for (k, brief) in &snap.unread_done {
+        let is_new = match oc.seen_unread.get(k) {
+            None => true,
+            Some(&prev_ts) => brief.updated_at > prev_ts && brief.updated_at > 0,
+        };
+        if is_new && !finished_keys.contains(k) {
+            newly_unread.push((k.clone(), brief.clone()));
+        }
+    }
+
+    // 更新运行中与已见未读基线（正在运行的会话移出 seen_unread，避免下次完工被当成旧基线）
+    for k in working_map.keys() {
+        oc.seen_unread.remove(k);
+    }
+    for (k, brief) in &snap.unread_done {
+        oc.seen_unread.insert(k.clone(), brief.updated_at);
+    }
+    oc.working_sessions = working_map;
+
+    // 3) 维护等待确认 / Needs you 状态
+    oc.last_wait_sig = wait_sig.clone();
+    if wait_sig.is_empty() {
+        oc.dismissed_wait_sig.clear();
+        if oc.attention.as_ref().map(|a| a.is_wait).unwrap_or(false) {
+            oc.attention = None;
+        }
+    } else if wait_sig != oc.dismissed_wait_sig {
+        let primary_label = wait_entries
+            .first()
+            .map(|(_, title, _)| title.as_str())
+            .unwrap_or("");
+        let detail = if wait_entries.len() >= 2 {
+            if primary_label.is_empty() {
+                format!("待确认 ({})", wait_entries.len())
+            } else {
+                short_label(&format!("待确认 ({}) · {primary_label}", wait_entries.len()), 48)
+            }
+        } else if primary_label.is_empty() {
+            "待确认 · 等待处理".into()
+        } else {
+            short_label(&format!("待确认 · {primary_label}"), 48)
+        };
+        let keep_at = oc
+            .attention
+            .as_ref()
+            .filter(|a| a.is_wait && a.detail == detail)
+            .map(|a| a.at)
+            .unwrap_or(now);
+        oc.attention = Some(CachedAttention {
+            detail,
+            at: keep_at,
+            is_wait: true,
+        });
+    }
+
+    // 4) 按优先级输出最终状态：待拍板/待确认 > 运行中 > 刚完工 > 新未读 > 缓存提醒 > 空闲
+    if let Some(attn) = &oc.attention {
+        if attn.is_wait && !wait_sig.is_empty() && wait_sig != oc.dismissed_wait_sig {
+            if attn.is_alive(now, dismissed_at) {
+                out.state = "attention".into();
+                out.detail = attn.detail.clone();
+                out.updated_at = attn.at;
+                return out;
+            }
+            oc.dismissed_wait_sig = wait_sig;
+            oc.attention = None;
+        }
+    }
+
+    if !snap.working.is_empty() {
+        oc.working_seen_ms = now;
+        oc.working_detail = format_orca_working_detail(&snap.working);
+        if oc.attention.as_ref().map(|a| !a.is_wait).unwrap_or(false) {
+            oc.attention = None;
+        }
+        out.state = "working".into();
+        out.detail = oc.working_detail.clone();
+        out.updated_at = now;
+        return out;
+    }
+
+    oc.working_detail.clear();
+
+    if !just_finished.is_empty() {
+        let primary = &just_finished[0].1;
+        let label = first_non_empty(&primary.workspace, &primary.summary);
+        let detail = if just_finished.len() >= 2 {
+            if label.is_empty() {
+                format!("已完成 ({})", just_finished.len())
+            } else {
+                short_label(&format!("已完成 ({}) · {label}", just_finished.len()), 48)
+            }
+        } else if label.is_empty() {
+            "已完成".into()
+        } else {
+            short_label(&format!("已完成 · {label}"), 48)
+        };
+        let attn = CachedAttention {
+            detail: detail.clone(),
+            at: now,
+            is_wait: false,
+        };
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = detail;
+            out.updated_at = now;
+        }
+        oc.attention = Some(attn);
+        return out;
+    }
+
+    if !newly_unread.is_empty() {
+        let primary = &newly_unread[0].1;
+        let label = first_non_empty(&primary.workspace, &primary.summary);
+        let detail = if newly_unread.len() >= 2 {
+            if label.is_empty() {
+                format!("有新回复 ({})", newly_unread.len())
+            } else {
+                short_label(&format!("有新回复 ({}) · {label}", newly_unread.len()), 48)
+            }
+        } else if label.is_empty() {
+            "有新回复".into()
+        } else {
+            short_label(&format!("有新回复 · {label}"), 48)
+        };
+        let attn = CachedAttention {
+            detail: detail.clone(),
+            at: now,
+            is_wait: false,
+        };
+        if attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = detail;
+            out.updated_at = now;
+        }
+        oc.attention = Some(attn);
+        return out;
+    }
+
+    if let Some(attn) = &oc.attention {
+        if !attn.is_wait && attn.is_alive(now, dismissed_at) {
+            out.state = "attention".into();
+            out.detail = attn.detail.clone();
+            out.updated_at = attn.at;
+        } else {
+            oc.attention = None;
+        }
+    }
+
+    out
+}
+
+fn probe_orca_with<F, B>(
+    installed: bool,
+    has_cli: bool,
+    dir_stamp: Option<FileStamp>,
+    oc: &mut OrcaCache,
+    dismissed_at: u64,
+    initialized: bool,
+    now: u64,
+    mut fetch_ps: F,
+    mut fetch_bot_needs_you: B,
+) -> AiToolStatus
+where
+    F: FnMut() -> Option<String>,
+    B: FnMut(&str) -> Option<String>,
+{
+    let out = AiToolStatus {
+        id: "orca".into(),
+        name: "Orca".into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed,
+        throughput: None,
+    };
+
+    // 非 Orca 用户或未找到可执行 CLI 时直接静默返回，绝不拉起子进程
+    if !installed || !has_cli {
+        return out;
+    }
+
+    let recently_active = dir_stamp
+        .map(|st| now.saturating_sub(st.mtime_ms) <= ORCA_ACTIVITY_WINDOW_MS)
+        .unwrap_or(false);
+    let has_live_state = !oc.working_sessions.is_empty() || oc.attention.is_some();
+
+    // 空闲且近 10 分钟无目录活动时不空跑子进程
+    if !recently_active && !has_live_state {
+        return out;
+    }
+
+    let dir_changed = dir_stamp.map(|st| st != oc.last_dir_stamp).unwrap_or(false);
+    let elapsed = now.saturating_sub(oc.last_cli_poll_ms);
+    if oc.last_cli_poll_ms > 0 {
+        let min_gap = if !oc.last_cli_ok {
+            if dir_changed {
+                ORCA_POLL_MIN_INTERVAL_MS
+            } else {
+                ORCA_ERROR_BACKOFF_MS
+            }
+        } else if has_live_state || dir_changed {
+            ORCA_POLL_MIN_INTERVAL_MS
+        } else {
+            ORCA_IDLE_POLL_INTERVAL_MS
+        };
+        if elapsed < min_gap {
+            return cached_orca_status(oc, now, dismissed_at, out);
+        }
+    }
+
+    oc.last_cli_poll_ms = now;
+    if let Some(st) = dir_stamp {
+        oc.last_dir_stamp = st;
+    }
+
+    let Some(raw_ps) = fetch_ps() else {
+        oc.last_cli_ok = false;
+        return cached_orca_status(oc, now, dismissed_at, out);
+    };
+    let Some(snap) = parse_orca_worktree_ps(&raw_ps) else {
+        oc.last_cli_ok = false;
+        return cached_orca_status(oc, now, dismissed_at, out);
+    };
+    oc.last_cli_ok = true;
+
+    // 按需低频检查活跃 Bot 的 Needs you 待拍板项（最多 3 个活跃 Bot，每 12s 最多查一次）
+    if snap.active_bots.is_empty() {
+        oc.cached_bot_needs_you.clear();
+    } else {
+        let bot_elapsed = now.saturating_sub(oc.last_bot_items_poll_ms);
+        let should_poll_bots = oc.last_bot_items_poll_ms == 0
+            || bot_elapsed >= ORCA_BOT_ITEMS_POLL_INTERVAL_MS
+            || (dir_changed && bot_elapsed >= 5_000);
+        if should_poll_bots {
+            oc.last_bot_items_poll_ms = now;
+            let mut next_items = Vec::new();
+            let mut any_ok = false;
+            for bot_name in snap.active_bots.iter().take(3) {
+                if let Some(raw_items) = fetch_bot_needs_you(bot_name) {
+                    if let Some(parsed) = parse_orca_bot_items(&raw_items) {
+                        any_ok = true;
+                        next_items.extend(parsed);
+                    }
+                }
+            }
+            if any_ok {
+                oc.cached_bot_needs_you = next_items;
+            }
+        }
+    }
+
+    let bot_needs_you = oc.cached_bot_needs_you.clone();
+    apply_orca_snapshot(snap, &bot_needs_you, oc, dismissed_at, initialized, now, out)
+}
+
+fn probe_orca(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+    let data_dirs = orca_data_dirs(home);
+    let cli_path = find_orca_cli(home);
+    let installed = orca_is_installed_at(home, &data_dirs, cli_path.as_deref());
+    if !installed {
+        return AiToolStatus {
+            id: "orca".into(),
+            name: "Orca".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            updated_at: 0,
+            installed: false,
+            throughput: None,
+        };
+    }
+    let dir_stamp = orca_activity_stamp(&data_dirs);
+    let dismissed_at = *cache.dismissed.get("orca").unwrap_or(&0);
+    let initialized = cache.initialized;
+    let timeout = Duration::from_millis(ORCA_CLI_TIMEOUT_MS);
+    let cli_ref = cli_path.as_deref();
+
+    probe_orca_with(
+        installed,
+        cli_ref.is_some(),
+        dir_stamp,
+        &mut cache.orca,
+        dismissed_at,
+        initialized,
+        now,
+        || {
+            let cli = cli_ref?;
+            run_readonly_cli_with_timeout(
+                cli,
+                &["worktree", "ps", "--since", "30m", "--limit", "20", "--json"],
+                timeout,
+            )
+        },
+        |bot_name| {
+            let cli = cli_ref?;
+            run_readonly_cli_with_timeout(
+                cli,
+                &["bot", "item", "list", "--bot", bot_name, "--status", "needs-you", "--limit", "5", "--json"],
+                timeout,
+            )
+        },
+    )
+}
+
 fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<AiToolStatus>, now: u64) {
     let primary = home.join(".config").join("vibepaw").join("ai-status.json");
     let legacy = home.join(".config").join("keypet").join("ai-status.json");
@@ -2843,7 +3993,7 @@ fn attach_live_throughput(home: &Path, list: &mut [AiToolStatus], now: u64) {
             s.throughput = None;
             continue;
         }
-        if !matches!(s.id.as_str(), "antigravity" | "claude" | "codex") {
+        if !matches!(s.id.as_str(), "antigravity" | "orca" | "claude" | "codex") {
             s.throughput = None;
             continue;
         }
@@ -2858,27 +4008,129 @@ fn attach_live_throughput(home: &Path, list: &mut [AiToolStatus], now: u64) {
     }
 }
 
+fn disabled_tool_idle(home: &Path, id: &str, name: &str) -> AiToolStatus {
+    let installed = match id {
+        "orca" => {
+            let dirs = orca_data_dirs(home);
+            let cli = find_orca_cli(home);
+            orca_is_installed_at(home, &dirs, cli.as_deref())
+        }
+        "antigravity" => home.join(".gemini").join("antigravity").exists(),
+        "workbuddy" => home.join(".workbuddy").exists(),
+        "claude" => home.join(".claude").exists(),
+        "codex" => Path::new("/Applications/ChatGPT.app").exists() || home.join(".codex").exists(),
+        "trae" => {
+            trae_agent_paths(home).iter().any(|d| d.exists())
+                || home.join(".trae-cn").exists()
+                || home.join(".trae").exists()
+        }
+        "devin" => {
+            let acp = devin_acp_dirs(home);
+            let cli = devin_cli_db_path(home);
+            devin_installed(home, &acp, cli.as_deref())
+        }
+        "deepseek_harness" => {
+            let d = dsh_home_dir(home);
+            dsh_installed(home, &d)
+        }
+        "doubao" => {
+            let dirs = saman_data_dirs(home, "Doubao");
+            saman_installed(home, &dirs, &["Doubao.app", "豆包.app"])
+        }
+        "doubao_work" => {
+            let dirs = saman_data_dirs(home, "DoubaoWork");
+            saman_installed(home, &dirs, &["DoubaoWork.app", "豆包工作.app"])
+        }
+        _ => false,
+    };
+    AiToolStatus {
+        id: id.into(),
+        name: name.into(),
+        state: "idle".into(),
+        detail: String::new(),
+        updated_at: 0,
+        installed,
+        throughput: None,
+    }
+}
+
 pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
     let now = now_ms();
     let Some(home) = home_dir() else {
         return default_statuses();
     };
+    let disabled = state
+        .disabled_tools
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
     let Ok(mut cache) = state.cache.lock() else {
         return default_statuses();
     };
 
+    let orca_enabled = !disabled.contains("orca");
     let mut list = vec![
-        probe_antigravity(&home, &mut cache, now),
-        probe_workbuddy(&home, &mut cache, now),
-        probe_claude_code(&home, &mut cache, now),
-        probe_codex(&home, &mut cache, now),
-        probe_trae(&home, &mut cache, now),
-        probe_devin(&home, &mut cache, now),
-        probe_deepseek_harness(&home, &mut cache, now),
-        probe_doubao(&home, &mut cache, now),
-        probe_doubao_work(&home, &mut cache, now),
+        if orca_enabled {
+            probe_orca(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "orca", "Orca")
+        },
+        if !disabled.contains("antigravity") {
+            probe_antigravity(&home, &mut cache, now, orca_enabled)
+        } else {
+            disabled_tool_idle(&home, "antigravity", "Antigravity")
+        },
+        if !disabled.contains("workbuddy") {
+            probe_workbuddy(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "workbuddy", "WorkBuddy")
+        },
+        if !disabled.contains("claude") {
+            probe_claude_code(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "claude", "Claude Code")
+        },
+        if !disabled.contains("codex") {
+            probe_codex(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "codex", "Codex")
+        },
+        if !disabled.contains("trae") {
+            probe_trae(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "trae", "Trae")
+        },
+        if !disabled.contains("devin") {
+            probe_devin(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "devin", "Devin")
+        },
+        if !disabled.contains("deepseek_harness") {
+            probe_deepseek_harness(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "deepseek_harness", "DeepSeek Harness")
+        },
+        if !disabled.contains("doubao") {
+            probe_doubao(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "doubao", "豆包")
+        },
+        if !disabled.contains("doubao_work") {
+            probe_doubao_work(&home, &mut cache, now)
+        } else {
+            disabled_tool_idle(&home, "doubao_work", "豆包工作")
+        },
     ];
     apply_custom_overrides(&home, &mut cache, &mut list, now);
+    if !disabled.is_empty() {
+        for s in &mut list {
+            if disabled.contains(&s.id) {
+                s.state = "idle".into();
+                s.detail.clear();
+                s.throughput = None;
+            }
+        }
+    }
     attach_live_throughput(&home, &mut list, now);
 
     for s in &list {
@@ -2962,7 +4214,13 @@ pub fn set_ai_monitor_enabled(
     app: AppHandle,
     state: tauri::State<'_, Arc<AiMonitorState>>,
     enabled: bool,
+    disabled_tools: Option<Vec<String>>,
 ) {
+    if let Some(list) = disabled_tools {
+        if let Ok(mut guard) = state.disabled_tools.lock() {
+            *guard = list.into_iter().filter(|s| !s.trim().is_empty()).collect();
+        }
+    }
     state.enabled.store(enabled, Ordering::Relaxed);
     if !enabled {
         let idle = default_statuses();
@@ -2972,6 +4230,30 @@ pub fn set_ai_monitor_enabled(
         crate::sync_ai_tray(&app, &idle);
         let _ = app.emit("ai-status", &idle);
     } else {
+        let disabled = state
+            .disabled_tools
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        if !disabled.is_empty() {
+            if let Ok(mut cur) = state.statuses.lock() {
+                let mut changed = false;
+                for s in cur.iter_mut() {
+                    if disabled.contains(&s.id) && s.state != "idle" {
+                        s.state = "idle".into();
+                        s.detail.clear();
+                        s.throughput = None;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let snapshot = cur.clone();
+                    drop(cur);
+                    crate::sync_ai_tray(&app, &snapshot);
+                    let _ = app.emit("ai-status", &snapshot);
+                }
+            }
+        }
         state.notify_worker();
     }
 }
@@ -2985,7 +4267,12 @@ pub fn dismiss_ai_tool(
     let now = now_ms();
     if let Ok(mut cache) = state.cache.lock() {
         cache.dismissed.insert(id.clone(), now);
-        if id == "antigravity" {
+        if id == "orca" {
+            cache.orca.attention = None;
+            if !cache.orca.last_wait_sig.is_empty() {
+                cache.orca.dismissed_wait_sig = cache.orca.last_wait_sig.clone();
+            }
+        } else if id == "antigravity" {
             cache.agy_attention = None;
         } else if id == "workbuddy" {
             cache.wb_attention = None;
@@ -3033,6 +4320,7 @@ pub fn focus_ai_tool(
     #[cfg(target_os = "macos")]
     {
         let candidates: &[&str] = match id.as_str() {
+            "orca" => &["Orca"],
             "antigravity" => &["Antigravity"],
             "workbuddy" => &["WorkBuddy"],
             "trae" => &["Trae CN", "Trae"],
@@ -3057,6 +4345,7 @@ pub fn focus_ai_tool(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let titles: &[&str] = match id.as_str() {
+            "orca" => &["Orca"],
             "antigravity" => &["Antigravity"],
             "workbuddy" => &["WorkBuddy"],
             "trae" => &["Trae CN", "Trae"],
@@ -3089,10 +4378,11 @@ pub fn focus_ai_tool(
 mod tests {
     use super::{
         has_real_agent_infra_activity, parse_devin_acp_message, parse_devin_cli_node,
-        parse_dsh_projcache, parse_saman_frontend_tail, probe_antigravity,
-        probe_deepseek_harness_at, probe_devin_at, probe_workbuddy, scan_once, AiMonitorState,
-        CachedAttention, DeepSeekHarnessCache, DevinAcpKind, DevinCache, DevinCliKind,
-        MonitorCache, SamanFrontendSignals,
+        parse_dsh_projcache, parse_orca_bot_items, parse_orca_worktree_ps,
+        parse_saman_frontend_tail, probe_antigravity, probe_deepseek_harness_at, probe_devin_at,
+        probe_orca_with, probe_workbuddy, scan_once, AiMonitorState, CachedAttention,
+        DeepSeekHarnessCache, DevinAcpKind, DevinCache, DevinCliKind, FileStamp, MonitorCache,
+        OrcaCache, SamanFrontendSignals,
     };
     use rusqlite::Connection;
     use std::fs;
@@ -3508,7 +4798,7 @@ mod tests {
         let mut cache = MonitorCache::default();
 
         // 首轮扫描命中 RUNNING / streaming -> working
-        let a0 = probe_antigravity(&root, &mut cache, now);
+        let a0 = probe_antigravity(&root, &mut cache, now, true);
         let w0 = probe_workbuddy(&root, &mut cache, now);
         assert_eq!(a0.state, "working");
         assert_eq!(w0.state, "working");
@@ -3524,7 +4814,7 @@ mod tests {
         cache.agy_stamp = Default::default();
         cache.wb_stamp = Default::default();
 
-        let a1 = probe_antigravity(&root, &mut cache, now + 2_500);
+        let a1 = probe_antigravity(&root, &mut cache, now + 2_500, true);
         let w1 = probe_workbuddy(&root, &mut cache, now + 2_500);
         assert_eq!(a1.state, "working");
         assert!(a1.detail.contains("Working on it"));
@@ -3554,7 +4844,7 @@ mod tests {
         cache.agy_stamp = Default::default();
         cache.wb_stamp = Default::default();
 
-        let a2 = probe_antigravity(&root, &mut cache, now + 5_000);
+        let a2 = probe_antigravity(&root, &mut cache, now + 5_000, true);
         let w2 = probe_workbuddy(&root, &mut cache, now + 5_000);
         assert_eq!(a2.state, "attention");
         assert_eq!(a2.detail, "已完成 · Done A");
@@ -3629,5 +4919,545 @@ mod tests {
             .unwrap()
             .throughput
             .is_none());
+    }
+
+    #[test]
+    fn orca_parses_single_and_multi_working_and_bot_items() {
+        let single_json = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-1",
+                        "displayName": "feat-orca-monitor",
+                        "bot": "键盘宠产品经理",
+                        "status": "working",
+                        "sidebarStatus": "working",
+                        "unread": false,
+                        "lastActivityAt": 2000,
+                        "agents": [
+                            {
+                                "orcaSessionId": "sess-1",
+                                "state": "working",
+                                "taskTitle": "实现 Orca AI 对话进度监控",
+                                "updatedAt": 2100,
+                                "activity": { "listed": true, "status": "working", "unread": true }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let snap1 = parse_orca_worktree_ps(single_json).expect("parse single");
+        assert_eq!(snap1.working.len(), 1);
+        assert_eq!(snap1.active_bots, vec!["键盘宠产品经理"]);
+
+        let now = 1_000_000u64;
+        let stamp = Some(FileStamp { mtime_ms: now, len: 100 });
+        let mut oc = OrcaCache::default();
+        let st1 = probe_orca_with(
+            true,
+            true,
+            stamp,
+            &mut oc,
+            0,
+            true,
+            now,
+            || Some(single_json.to_string()),
+            |_| Some(r#"{"ok":true,"result":{"items":[]}}"#.to_string()),
+        );
+        assert_eq!(st1.state, "working");
+        assert!(st1.detail.starts_with("feat-orca-monitor · "));
+        assert!(st1.detail.contains("实现 Orca"));
+
+        // 多任务并行 working -> 运行中 (2) · <最新工作区名>
+        let multi_json = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-1",
+                        "displayName": "feat-orca-monitor",
+                        "status": "working",
+                        "lastActivityAt": 2000,
+                        "agents": [
+                            { "orcaSessionId": "sess-1", "state": "working", "taskTitle": "Task 1", "updatedAt": 2100 }
+                        ]
+                    },
+                    {
+                        "worktreeId": "wt-2",
+                        "displayName": "release-1-6-6",
+                        "status": "working",
+                        "lastActivityAt": 3000,
+                        "agents": [
+                            { "orcaSessionId": "sess-2", "state": "working", "taskTitle": "Task 2", "updatedAt": 3200 }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let st2 = probe_orca_with(
+            true,
+            true,
+            Some(FileStamp { mtime_ms: now + 3_500, len: 120 }),
+            &mut oc,
+            0,
+            true,
+            now + 3_500,
+            || Some(multi_json.to_string()),
+            |_| None,
+        );
+        assert_eq!(st2.state, "working");
+        assert_eq!(st2.detail, "运行中 (2) · release-1-6-6");
+
+        let bot_items_json = r#"{
+            "ok": true,
+            "result": {
+                "botName": "键盘宠产品经理",
+                "items": [
+                    { "uid": "u1", "number": 16, "title": "请确认 v1.6.7 发版方案", "status": "needs_you", "updatedAt": 5000 },
+                    { "uid": "u2", "number": 12, "title": "等待 CI", "status": "waiting", "updatedAt": 5100 }
+                ]
+            }
+        }"#;
+        let parsed_items = parse_orca_bot_items(bot_items_json).expect("parse bot items");
+        assert_eq!(parsed_items.len(), 1);
+        assert_eq!(parsed_items[0].title, "请确认 v1.6.7 发版方案");
+    }
+
+    #[test]
+    fn orca_probe_lifecycle_done_unread_waiting_and_dismiss() {
+        let now = 5_000_000u64;
+        let mut oc = OrcaCache::default();
+        let stamp = |dt: u64, len: u64| Some(FileStamp { mtime_ms: now + dt, len });
+
+        // 1. 冷启动基线：已有历史已完成且 unread=true 的会话，绝不误报 attention
+        let baseline_done_unread = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-old",
+                        "displayName": "old-release",
+                        "status": "inactive",
+                        "sidebarStatus": "done",
+                        "lastActivityAt": 1000,
+                        "agents": [
+                            {
+                                "orcaSessionId": "sess-old",
+                                "state": "done",
+                                "updatedAt": 1000,
+                                "activity": { "listed": true, "status": "done", "unread": true }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let s0 = probe_orca_with(
+            true,
+            true,
+            stamp(0, 10),
+            &mut oc,
+            0,
+            false,
+            now,
+            || Some(baseline_done_unread.to_string()),
+            |_| None,
+        );
+        assert_eq!(s0.state, "idle");
+
+        // 2. 新会话开始运行 -> working
+        let working_json = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-1",
+                        "displayName": "feat-orca-monitor",
+                        "bot": "键盘宠产品经理",
+                        "status": "working",
+                        "lastActivityAt": 2000,
+                        "agents": [
+                            {
+                                "orcaSessionId": "sess-1",
+                                "state": "working",
+                                "taskTitle": "编写 Orca 探针",
+                                "updatedAt": 2000,
+                                "activity": { "listed": true, "status": "working", "unread": true }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let s1 = probe_orca_with(
+            true,
+            true,
+            stamp(3_000, 20),
+            &mut oc,
+            0,
+            true,
+            now + 3_000,
+            || Some(working_json.to_string()),
+            |_| Some(r#"{"ok":true,"result":{"items":[]}}"#.to_string()),
+        );
+        assert_eq!(s1.state, "working");
+
+        // 3. working -> idle/done -> 触发 attention（已完成 · feat-orca-monitor）
+        let finished_json = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-1",
+                        "displayName": "feat-orca-monitor",
+                        "bot": "键盘宠产品经理",
+                        "status": "inactive",
+                        "sidebarStatus": "done",
+                        "lastActivityAt": 3000,
+                        "agents": [
+                            {
+                                "orcaSessionId": "sess-1",
+                                "state": "done",
+                                "updatedAt": 3000,
+                                "activity": { "listed": true, "status": "done", "unread": true }
+                            }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let s2 = probe_orca_with(
+            true,
+            true,
+            stamp(6_500, 30),
+            &mut oc,
+            0,
+            true,
+            now + 6_500,
+            || Some(finished_json.to_string()),
+            |_| Some(r#"{"ok":true,"result":{"items":[]}}"#.to_string()),
+        );
+        assert_eq!(s2.state, "attention");
+        assert_eq!(s2.detail, "已完成 · feat-orca-monitor");
+
+        // 4. 用户点 × 关闭（dismiss）后不再重复弹
+        let dismissed_at = now + 7_000;
+        oc.attention = None;
+        let s3 = probe_orca_with(
+            true,
+            true,
+            stamp(10_000, 35),
+            &mut oc,
+            dismissed_at,
+            true,
+            now + 10_000,
+            || Some(finished_json.to_string()),
+            |_| Some(r#"{"ok":true,"result":{"items":[]}}"#.to_string()),
+        );
+        assert_eq!(s3.state, "idle");
+
+        // 5. 空闲工作区收到全新 unread 回复 -> attention（有新回复 · bot-chat）
+        let new_unread_json = r#"{
+            "ok": true,
+            "result": {
+                "worktrees": [
+                    {
+                        "worktreeId": "wt-bot",
+                        "displayName": "bot-chat",
+                        "status": "inactive",
+                        "unread": true,
+                        "lastActivityAt": 9000,
+                        "agents": []
+                    }
+                ]
+            }
+        }"#;
+        let s4 = probe_orca_with(
+            true,
+            true,
+            stamp(13_500, 40),
+            &mut oc,
+            dismissed_at,
+            true,
+            now + 13_500,
+            || Some(new_unread_json.to_string()),
+            |_| None,
+        );
+        assert_eq!(s4.state, "attention");
+        assert_eq!(s4.detail, "有新回复 · bot-chat");
+
+        // 6. 出现 Needs you 待拍板项（且有工作区运行中）-> 优先提示 待确认 · ...
+        let s5 = probe_orca_with(
+            true,
+            true,
+            stamp(26_000, 50),
+            &mut oc,
+            now + 14_000,
+            true,
+            now + 26_000,
+            || Some(working_json.to_string()),
+            |_| {
+                Some(
+                    r#"{"ok":true,"result":{"items":[{"uid":"u99","title":"合并 v1.6.7 PR?","status":"needs_you","updatedAt":25000}]}}"#
+                        .to_string(),
+                )
+            },
+        );
+        assert_eq!(s5.state, "attention");
+        assert!(s5.detail.starts_with("待确认"));
+        assert!(s5.detail.contains("合并 v1.6.7 PR?"));
+
+        // 7. 关闭该待确认提醒后，若仍有任务在运行则平滑回落为 working，不反复重弹同一待确认
+        oc.attention = None;
+        oc.dismissed_wait_sig = oc.last_wait_sig.clone();
+        let s6 = probe_orca_with(
+            true,
+            true,
+            stamp(29_500, 55),
+            &mut oc,
+            now + 26_500,
+            true,
+            now + 29_500,
+            || Some(working_json.to_string()),
+            |_| {
+                Some(
+                    r#"{"ok":true,"result":{"items":[{"uid":"u99","title":"合并 v1.6.7 PR?","status":"needs_you","updatedAt":25000}]}}"#
+                        .to_string(),
+                )
+            },
+        );
+        assert_eq!(s6.state, "working");
+    }
+
+    #[test]
+    fn orca_probe_zero_process_when_uninstalled_or_idle_and_tolerates_bad_json() {
+        let now = 9_000_000u64;
+        let mut oc = OrcaCache::default();
+        let mut calls = 0usize;
+
+        // 1. 未安装 Orca：绝不调用 CLI
+        let s_uninstalled = probe_orca_with(
+            false,
+            false,
+            None,
+            &mut oc,
+            0,
+            true,
+            now,
+            || {
+                calls += 1;
+                None
+            },
+            |_| None,
+        );
+        assert_eq!(s_uninstalled.state, "idle");
+        assert!(!s_uninstalled.installed);
+        assert_eq!(calls, 0);
+
+        // 2. 已安装但目录超过 10 分钟无活动且无运行态：绝不空跑子进程
+        let stale_stamp = Some(FileStamp {
+            mtime_ms: now.saturating_sub(super::ORCA_ACTIVITY_WINDOW_MS + 60_000),
+            len: 50,
+        });
+        let s_inactive = probe_orca_with(
+            true,
+            true,
+            stale_stamp,
+            &mut oc,
+            0,
+            true,
+            now,
+            || {
+                calls += 1;
+                None
+            },
+            |_| None,
+        );
+        assert_eq!(s_inactive.state, "idle");
+        assert!(s_inactive.installed);
+        assert_eq!(calls, 0);
+
+        // 3. 空/异常 JSON：静默返回 idle 且不 panic
+        let fresh_stamp = Some(FileStamp { mtime_ms: now, len: 60 });
+        let s_bad = probe_orca_with(
+            true,
+            true,
+            fresh_stamp,
+            &mut oc,
+            0,
+            true,
+            now,
+            || {
+                calls += 1;
+                Some("{not valid json".into())
+            },
+            |_| None,
+        );
+        assert_eq!(s_bad.state, "idle");
+        assert_eq!(calls, 1);
+
+        // 4. 节流退避期内不重复调用 CLI
+        let s_throttled = probe_orca_with(
+            true,
+            true,
+            fresh_stamp,
+            &mut oc,
+            0,
+            true,
+            now + 1_000,
+            || {
+                calls += 1;
+                Some(r#"{"ok":true,"result":{"worktrees":[]}}"#.into())
+            },
+            |_| None,
+        );
+        assert_eq!(s_throttled.state, "idle");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn probe_antigravity_skips_orca_managed_conversations_to_prevent_double_report() {
+        let root = std::env::temp_dir().join(format!(
+            "vibepaw_agy_orca_dedup_{}_{}",
+            std::process::id(),
+            super::now_ms()
+        ));
+        let agy_dir = root.join(".gemini").join("antigravity");
+        let orca_conv = root.join("Library/Application Support/orca/agy-sessions/sess-1/brain/conv-shared");
+        fs::create_dir_all(&agy_dir).expect("mkdir agy");
+        fs::create_dir_all(&orca_conv).expect("mkdir orca conv");
+
+        let agy_db = agy_dir.join("conversation_summaries.db");
+        {
+            let c = Connection::open(&agy_db).expect("create agy db");
+            c.execute_batch(
+                "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, preview TEXT, status TEXT, not_fully_idle INTEGER, last_modified_time INTEGER);
+                 INSERT INTO conversation_summaries VALUES ('conv-shared', 'Orca Task', 'Running in Orca', 'RUNNING', 1, 200);",
+            )
+            .expect("seed agy db");
+        }
+
+        let mut cache = MonitorCache::default();
+        let st_dedup = probe_antigravity(&root, &mut cache, 1_000_000, true);
+        assert_eq!(st_dedup.state, "idle", "Orca-managed conv must be skipped by Antigravity probe");
+
+        // 加入原生 Antigravity 独有会话后，Antigravity 探针仍正常汇报原生会话
+        {
+            let c = Connection::open(&agy_db).expect("reopen agy db");
+            c.execute(
+                "INSERT INTO conversation_summaries VALUES ('conv-native', 'Native Task', 'Native working', 'RUNNING', 1, 300)",
+                [],
+            )
+            .expect("insert native");
+        }
+        cache.agy_stamp = Default::default();
+        let st_native = probe_antigravity(&root, &mut cache, 1_003_000, true);
+        assert_eq!(st_native.state, "working");
+        assert!(st_native.detail.contains("Native working"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn attach_live_throughput_populates_orca_from_agy_sessions() {
+        let root = std::env::temp_dir().join(format!(
+            "vibepaw_orca_rate_attach_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let orca_log = root.join(
+            "Library/Application Support/orca/agy-sessions/s1/brain/conv-live/.system_generated/logs/transcript.jsonl",
+        );
+        fs::create_dir_all(orca_log.parent().unwrap()).unwrap();
+        fs::write(
+            &orca_log,
+            concat!(
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:40Z\",\"input_tokens\":5000,\"cache_read_tokens\":10000,\"output_tokens\":400}\n",
+                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:50Z\",\"input_tokens\":5000,\"cache_read_tokens\":10000,\"output_tokens\":400}\n"
+            ),
+        )
+        .unwrap();
+        let now = crate::token_stats::parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
+
+        let mut list = super::default_statuses();
+        let orca = list.iter_mut().find(|s| s.id == "orca").expect("orca in default_statuses");
+        orca.state = "working".into();
+        orca.detail = "feat-orca-monitor · 实现探针".into();
+
+        super::attach_live_throughput(&root, &mut list, now);
+        let _ = fs::remove_dir_all(&root);
+
+        let tp = list
+            .iter()
+            .find(|s| s.id == "orca")
+            .unwrap()
+            .throughput
+            .as_ref()
+            .expect("orca should have measured live rate");
+        assert!(tp.supported);
+        assert!((tp.output_tps - 40.0).abs() < 0.2, "got {}", tp.output_tps);
+    }
+
+    #[test]
+    fn scan_once_includes_orca_and_respects_disabled_tools() {
+        let t0 = std::time::Instant::now();
+        let state = AiMonitorState::new();
+        let list = scan_once(&state);
+        let elapsed_ms = t0.elapsed().as_millis();
+        let orca = list
+            .iter()
+            .find(|s| s.id == "orca" && s.name == "Orca")
+            .expect("orca entry in scan_once");
+        println!(
+            "[live-orca-check] scan_once={}ms installed={} state={} detail={:?} throughput={:?}",
+            elapsed_ms, orca.installed, orca.state, orca.detail, orca.throughput
+        );
+        if let Some(home) = super::home_dir() {
+            let today_since = super::now_ms().saturating_sub(24 * 60 * 60 * 1000);
+            let report = crate::token_stats::scan_daily_tokens_in(&home, today_since);
+            if let Some(t) = report.tools.iter().find(|x| x.id == "orca") {
+                println!(
+                    "[live-orca-check] tokens_24h total={} input={} cache={} output={} turns={}",
+                    t.total_tokens, t.input_tokens, t.cache_tokens, t.output_tokens, t.turns
+                );
+            }
+        }
+        // 首轮基线扫描绝不误报 attention
+        assert_ne!(orca.state, "attention");
+
+        // 单独禁用 orca 后，立即返回 idle 且不触发告警
+        state.disabled_tools.lock().unwrap().insert("orca".into());
+        let list_disabled = scan_once(&state);
+        let orca_off = list_disabled.iter().find(|s| s.id == "orca").expect("orca disabled entry");
+        assert_eq!(orca_off.state, "idle");
+        assert!(orca_off.detail.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_cli_runner_enforces_hard_timeout_and_captures_stdout() {
+        let ok = super::run_readonly_cli_with_timeout(
+            std::path::Path::new("/bin/echo"),
+            &["vibepaw-orca-ok"],
+            std::time::Duration::from_millis(1_000),
+        );
+        assert_eq!(ok.as_deref().map(str::trim), Some("vibepaw-orca-ok"));
+
+        let t0 = std::time::Instant::now();
+        let timed_out = super::run_readonly_cli_with_timeout(
+            std::path::Path::new("/bin/sleep"),
+            &["5"],
+            std::time::Duration::from_millis(120),
+        );
+        assert!(timed_out.is_none());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(2),
+            "timeout kill took too long: {:?}",
+            t0.elapsed()
+        );
     }
 }
