@@ -57,7 +57,7 @@
 | 🎨 **Zero-Code 3D Pet Workshop** | Sculpt blind-box figurine companions on desktop or mobile with **16 presets, 10 curated palettes & 4 finishes**, live 360° drag orbit, and 1-click desktop import via share URL or `.vibepaw-pet.json`. |
 | ✨ **Gentle Work & AI Nudges** | Features a **3-mode encouragement switch (Gentle On / AI Finish Only / Off)** and **50m hydration break reminder**; pets for hearts, waves on AI approval, cheers on completion, and exports **multi-angle (up to 7-angle) daily report posters** in Light/Dark themes. |
 | 🛡️ **Password Shield & Anti-Ban Cards** | Entering any password field instantly halts key capture and triggers head-anchored zero-clipping eye cover; adaptive Light/Dark glass cards scan **9+ local AI tools read-only with zero proxies or remote probes**. |
-| 🔌 **Auto-Update & Dev Extensions** | macOS **APFS atomic in-place 1-click upgrade & relaunch** + native Windows NSIS updater (left-click tray direct open); includes **7 MCP tools** and zero-chroma **OBS** browser overlay. |
+| 🔌 **Auto-Update & Dev Extensions** | macOS **APFS atomic in-place 1-click upgrade & relaunch** + native Windows NSIS updater (left-click tray direct open); cross-platform **silent Launch at Login** (opt-in, live-synced between Control Center & tray); includes **7 MCP tools** and zero-chroma **OBS** browser overlay. |
 
 ---
 

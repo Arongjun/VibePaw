@@ -172,6 +172,17 @@
 
     <div class="group">
       <button class="warn" data-act="perm" data-perm hidden><span>授予输入监控权限…</span></button>
+      <div class="autostart-wrap" id="autostart-wrap">
+        <button type="button" class="autostart-btn" id="menu-autostart" data-act="autostart" role="menuitemcheckbox" aria-checked="false" title="开启后登录系统时自动在桌角静默启动 VibePaw">
+          <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.4v4.8"/>
+            <path d="M4.6 4.4a5.2 5.2 0 1 0 6.8 0"/>
+          </svg>
+          <span class="m-label" id="autostart-label">开机自启动</span>
+          <i class="dot"></i>
+        </button>
+        <div class="autostart-notice" id="autostart-notice" role="status" aria-live="polite" hidden></div>
+      </div>
       <button data-act="update" id="menu-update" title="检查 VibePaw 新版本并支持国内加速升级">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>

@@ -16,6 +16,13 @@ import { createStarPromptController } from "./star-prompt.js";
 import { createEncourageEngine } from "./encourage-engine.js";
 import { applySkinPickerDOM } from "./skin-picker.js";
 import {
+  applyAutostartDOM,
+  createAutostartController,
+  formatAutostartError,
+  getAutostartCopy,
+  resolveAutostartLocale,
+} from "./autostart-ui.js";
+import {
   BASE_H,
   BASE_W,
   MAX_SCALE,
@@ -65,6 +72,8 @@ const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
 const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent);
+const autostartLocale = resolveAutostartLocale();
+const autostartCopy = getAutostartCopy(autostartLocale);
 let traySyncTimer = 0;
 
 const DEFAULT_SKIN_ID = "capybara";
@@ -128,6 +137,7 @@ const S = {
   uiScale: 1,
   menuOpen: false,
   permission: true,
+  autostartSilent: false,
   leanX: 0,
   headTilt: 0,
   headNod: 0,
@@ -615,10 +625,44 @@ listen("update-status", (e) => {
   scheduleTraySync(40);
 });
 
+const autostartCtrl = createAutostartController({
+  invoke,
+  isDesktop: !!T,
+  locale: autostartLocale,
+  onChange: (st) => {
+    applyAutostartDOM({
+      btnEl: document.getElementById("menu-autostart"),
+      labelEl: document.getElementById("autostart-label"),
+      noticeEl: document.getElementById("autostart-notice"),
+      state: st,
+    });
+  },
+});
+applyAutostartDOM({
+  btnEl: document.getElementById("menu-autostart"),
+  labelEl: document.getElementById("autostart-label"),
+  noticeEl: document.getElementById("autostart-notice"),
+  state: autostartCtrl.getState(),
+});
+
+listen("autostart-changed", (e) => {
+  autostartCtrl.applyExternalState(e.payload);
+});
+
+listen("autostart-error", (e) => {
+  autostartCtrl.applyExternalError(e.payload);
+  showUpdateToast({
+    kind: "error",
+    text: formatAutostartError(e.payload, autostartLocale),
+    autoHideMs: 5200,
+  });
+});
+
 listen("pet-permission", (e) => {
   S.permission = !!e.payload.accessibility;
   if (S.permission) hidePermissionTip();
-  else showPermissionTip();
+  else if (!S.autostartSilent) showPermissionTip();
+  updateMenuState();
 });
 
 listen("pet-menu-action", (e) => {
@@ -2337,8 +2381,8 @@ async function checkUpdates(silent = false) {
       !res?.available &&
       (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
     S.updateInfo = { ...res, checking: false, checked: true, error: isError };
-    if (res?.available) {
-      // 启动后台检查发现新版本时，直接弹出屏幕居中的软件更新窗口
+    if (res?.available && !S.autostartSilent) {
+      // 启动后台检查发现新版本时，直接弹出屏幕居中的软件更新窗口（开机静默启动仅更新角标不弹窗）
       await invoke("open_updater_window", { autoCheck: false }).catch(() => {});
     }
   } catch {
@@ -3076,11 +3120,14 @@ async function recenter() {
 
 async function checkPermission(interactive) {
   if (!T) return true;
+  if (interactive) S.autostartSilent = false;
   const ok = await invoke("accessibility_trusted");
   S.permission = !!ok;
   if (!ok) {
     if (interactive) invoke("open_accessibility_settings");
-    showPermissionTip();
+    if (interactive || !S.autostartSilent) {
+      showPermissionTip(null, { interactive: !!interactive });
+    }
   } else {
     hidePermissionTip();
   }
@@ -3341,6 +3388,7 @@ function scheduleTraySync(delay = 60) {
       locked: !!S.locked,
       permission: !!S.permission,
       aiEnabled: !!S.aiEnabled,
+      autostartLabel: autostartCopy.trayLabel,
       updateVersion: S.updateInfo?.available ? S.updateInfo.version : null,
       updateLabel: trayUpdateLabel(S.updateInfo),
     }).catch(() => {});
@@ -3529,6 +3577,9 @@ async function handleMenuAction(act, data = {}) {
     invoke("set_lock", { locked: S.locked });
   } else if (act === "perm") {
     checkPermission(true);
+  } else if (act === "autostart") {
+    await autostartCtrl.toggle();
+    return;
   } else if (act === "obs-copy") {
     await copyObsUrl();
   } else if (act === "mcp-copy") {
@@ -3559,10 +3610,10 @@ const tipDescEl = document.getElementById("tip-desc");
 const DEFAULT_TIP_DESC =
   "右键菜单与拖动已可用；前往「系统设置 → 隐私与安全性 → 输入监控」勾选 VibePaw（调试版勾选当前终端 / IDE）即可同步敲键盘。";
 
-function showPermissionTip(subText = null) {
+function showPermissionTip(subText = null, { interactive = false } = {}) {
   if (T) {
     if (tipEl) tipEl.classList.remove("show");
-    invoke("open_permission_guide").catch(() => {});
+    invoke("open_permission_guide", { interactive: !!interactive }).catch(() => {});
     return;
   }
   if (!tipEl) return;
@@ -4091,6 +4142,8 @@ async function start() {
     } catch {}
   }
   if (T) {
+    const autoSt = await autostartCtrl.refresh();
+    S.autostartSilent = !!autoSt?.launchedByAutostart;
     invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.6"; updateMenuState(); }).catch(() => {});
     invoke("set_ai_monitor_enabled", { enabled: S.aiEnabled }).catch(() => {});
     if (S.aiEnabled) {
@@ -4136,17 +4189,19 @@ async function start() {
         return;
       }
 
-      const greetEv = encourage.checkDailyGreeting(
-        {
-          skinId,
-          streakDays: snap.streakDays,
-          milestones: snap.milestones,
-          uptimeMs: nowPerf - sessionStartedAt,
-        },
-        ctx,
-      );
-      if (greetEv) {
-        emitEncourageBubble(greetEv);
+      if (!S.autostartSilent) {
+        const greetEv = encourage.checkDailyGreeting(
+          {
+            skinId,
+            streakDays: snap.streakDays,
+            milestones: snap.milestones,
+            uptimeMs: nowPerf - sessionStartedAt,
+          },
+          ctx,
+        );
+        if (greetEv) {
+          emitEncourageBubble(greetEv);
+        }
       }
     }, 2500);
   }

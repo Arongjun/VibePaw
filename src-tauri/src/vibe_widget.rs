@@ -142,6 +142,15 @@ pub fn open_vibe_widget_inner(
     force_always_on_top: Option<bool>,
     snap_override: Option<&str>,
 ) -> Result<(), String> {
+    open_vibe_widget_inner_with_focus(app, force_always_on_top, snap_override, true)
+}
+
+pub fn open_vibe_widget_inner_with_focus(
+    app: &AppHandle,
+    force_always_on_top: Option<bool>,
+    snap_override: Option<&str>,
+    allow_focus: bool,
+) -> Result<(), String> {
     let home_opt = user_home();
     let mut prefs = home_opt
         .as_ref()
@@ -166,6 +175,7 @@ pub fn open_vibe_widget_inner(
             let _ = save_prefs_to(home, &prefs);
         }
     }
+    let should_focus = allow_focus && prefs.always_on_top;
 
     if let Some(win) = app.get_webview_window("vibe-widget") {
         let _ = win.unminimize();
@@ -175,7 +185,7 @@ pub fn open_vibe_widget_inner(
         }
         apply_widget_layer(&win, prefs.always_on_top);
         let _ = win.show();
-        if prefs.always_on_top {
+        if should_focus {
             let _ = win.set_focus();
         }
         let _ = win.emit("vibe-widget-prefs", &prefs);
@@ -194,7 +204,7 @@ pub fn open_vibe_widget_inner(
         .skip_taskbar(true)
         .always_on_top(prefs.always_on_top)
         .always_on_bottom(!prefs.always_on_top)
-        .focused(prefs.always_on_top);
+        .focused(should_focus);
 
     if let (Some(x), Some(y)) = (prefs.x, prefs.y) {
         builder = builder.position(x, y);
@@ -207,7 +217,7 @@ pub fn open_vibe_widget_inner(
         .map_err(|e| format!("无法打开今日战况小组件: {e}"))?;
     apply_widget_layer(&win, prefs.always_on_top);
     let _ = win.show();
-    if prefs.always_on_top {
+    if should_focus {
         let _ = win.set_focus();
     }
     Ok(())

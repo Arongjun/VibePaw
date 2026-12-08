@@ -1627,6 +1627,44 @@ body.resolved-dark .menu button.ver-pill.has-update:hover {
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.22);
 }
 
+/* 开机自启动开关与友好拦截提示 */
+.autostart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5px;
+  min-width: 0;
+}
+.menu button.autostart-btn {
+  width: 100%;
+}
+.menu button.autostart-btn.is-busy {
+  opacity: 0.68;
+  cursor: wait;
+}
+.menu button.autostart-btn.is-blocked:not(.on) .m-ico,
+.menu button.autostart-btn.is-blocked:not(.on) .m-label {
+  opacity: 0.78;
+}
+.autostart-notice {
+  margin: 0 2px 2px;
+  padding: 5.5px 8px;
+  border-radius: 8.5px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  word-break: break-word;
+  background: var(--pm-warm-bg);
+  border: 0.5px solid var(--pm-warm-border);
+  color: var(--pm-warm-fg);
+}
+.autostart-notice.is-error {
+  background: var(--pm-danger-hover-bg);
+  border-color: rgba(209, 106, 100, 0.34);
+  color: var(--pm-danger-hover-fg);
+}
+.autostart-notice[hidden] {
+  display: none;
+}
+
 /* 暖心鼓励：三档切换 + 久坐喝水提醒开关 */
 .encourage-box {
   display: flex;

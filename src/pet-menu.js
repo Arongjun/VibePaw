@@ -3,6 +3,7 @@
 
 import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput } from "./pet/pet-blueprint.js";
+import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -18,6 +19,9 @@ const importPanelEl = document.getElementById("workshop-import-panel");
 const importToggleBtn = document.getElementById("ws-import-toggle");
 const importHintEl = document.getElementById("ws-imp-hint");
 const importTextEl = document.getElementById("ws-imp-text");
+const autostartBtnEl = document.getElementById("menu-autostart");
+const autostartLabelEl = document.getElementById("autostart-label");
+const autostartNoticeEl = document.getElementById("autostart-notice");
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -27,6 +31,28 @@ let moreOpen = false;
 let skinsOpen = false;
 let importOpen = false;
 let lastState = null;
+let lastAutostartFocusRefreshAt = 0;
+
+const autostartCtrl = createAutostartController({
+  invoke,
+  isDesktop: !!T,
+  locale: resolveAutostartLocale(),
+  onChange: (st) => {
+    applyAutostartDOM({
+      btnEl: autostartBtnEl,
+      labelEl: autostartLabelEl,
+      noticeEl: autostartNoticeEl,
+      state: st,
+    });
+    syncMenuHeight();
+  },
+});
+applyAutostartDOM({
+  btnEl: autostartBtnEl,
+  labelEl: autostartLabelEl,
+  noticeEl: autostartNoticeEl,
+  state: autostartCtrl.getState(),
+});
 
 function setImportHint(msg, isErr = false) {
   if (!importHintEl) return;
@@ -278,6 +304,7 @@ const KEEP_OPEN_ACTS = new Set([
   "custom-pet-del",
   "encourage-mode",
   "encourage-break",
+  "autostart",
 ]);
 
 function submitImportText(rawText) {
@@ -309,6 +336,10 @@ menuEl.addEventListener("click", async (e) => {
     renderSkinPicker(lastState);
     syncMenuHeight();
     invoke("dispatch_pet_menu_action", { payload: { act: "toggle-skins", open: skinsOpen } }).catch(() => {});
+    return;
+  }
+  if (act === "autostart") {
+    await autostartCtrl.toggle();
     return;
   }
   if (act === "toggle-more") {
@@ -411,9 +442,22 @@ window.addEventListener("keydown", (e) => {
 });
 
 listen("pet-menu-state", (e) => applyState(e.payload));
+listen("pet-menu-opened", () => {
+  autostartCtrl.clearNotice();
+  autostartCtrl.refresh();
+});
+listen("autostart-changed", (e) => autostartCtrl.applyExternalState(e.payload));
+listen("autostart-error", (e) => autostartCtrl.applyExternalError(e.payload));
+window.addEventListener("focus", () => {
+  const now = performance.now();
+  if (now - lastAutostartFocusRefreshAt < 400) return;
+  lastAutostartFocusRefreshAt = now;
+  autostartCtrl.refresh();
+});
 
 window.__VIBEPAW_MENU_DEBUG = {
   applyState,
+  refreshAutostart: () => autostartCtrl.refresh(),
   setTheme: (t) => {
     osThemeHint = t === "light" || t === "dark" ? t : null;
     applyMenuTheme();
@@ -422,4 +466,5 @@ window.__VIBEPAW_MENU_DEBUG = {
 
 if (T) {
   invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});
+  autostartCtrl.refresh();
 }

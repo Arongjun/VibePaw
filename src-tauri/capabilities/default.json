@@ -15,6 +15,7 @@
     "core:window:allow-set-focus",
     "core:window:allow-show",
     "updater:default",
-    "process:default"
+    "process:default",
+    "autostart:default"
   ]
 }

@@ -5,6 +5,7 @@
 
 mod ai_monitor;
 mod ai_quota;
+mod autostart;
 pub mod bridge;
 mod cursor_theme;
 mod hit;
@@ -52,6 +53,7 @@ struct TrayUi {
     ai_items: Vec<(String, MenuItem<Wry>)>,
     size_menu: Submenu<Wry>,
     permission: Option<MenuItem<Wry>>,
+    autostart: CheckMenuItem<Wry>,
     update_item: MenuItem<Wry>,
 }
 
@@ -557,7 +559,15 @@ fn compute_pet_menu_pos(app: &tauri::AppHandle, win_w: f64, win_h: f64) -> Optio
 }
 
 #[tauri::command]
-async fn open_permission_guide(app: tauri::AppHandle) -> Result<(), String> {
+async fn open_permission_guide(
+    app: tauri::AppHandle,
+    interactive: Option<bool>,
+) -> Result<(), String> {
+    if interactive.unwrap_or(false) {
+        autostart::release_silent_boot_suppression();
+    } else if autostart::is_silent_boot_suppressed() {
+        return Ok(());
+    }
     if let Some(win) = app.get_webview_window("perm-guide") {
         let _ = win.set_size(tauri::LogicalSize::new(PERM_WIN_W, PERM_WIN_H));
         if let Some(p) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
@@ -620,6 +630,7 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.emit("pet-menu-state", &state);
+        let _ = win.emit("pet-menu-opened", true);
         let _ = win.show();
         let _ = win.set_focus();
         PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
@@ -974,6 +985,18 @@ pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus
     let _ = ui.tray.set_tooltip(Some(tip));
 }
 
+pub(crate) fn sync_tray_autostart(app: &tauri::AppHandle, enabled: bool) {
+    let Some(state) = app.try_state::<TrayUiState>() else {
+        return;
+    };
+    let Ok(guard) = state.0.lock() else {
+        return;
+    };
+    if let Some(ui) = guard.as_ref() {
+        let _ = ui.autostart.set_checked(enabled);
+    }
+}
+
 #[tauri::command]
 fn sync_tray_state(
     app: tauri::AppHandle,
@@ -986,6 +1009,7 @@ fn sync_tray_state(
     locked: bool,
     permission: bool,
     ai_enabled: Option<bool>,
+    autostart_label: Option<String>,
     update_version: Option<String>,
     update_label: Option<String>,
 ) -> Result<(), String> {
@@ -1023,6 +1047,9 @@ fn sync_tray_state(
             "授予输入监控权限"
         });
         let _ = perm_item.set_enabled(!permission);
+    }
+    if let Some(label) = autostart_label.filter(|s| !s.trim().is_empty()) {
+        let _ = ui.autostart.set_text(label);
     }
     if let Some(label) = update_label.filter(|s| !s.trim().is_empty()) {
         let _ = ui.update_item.set_text(label);
@@ -1129,6 +1156,7 @@ pub fn run() {
         .manage(PendingVibeCard::default())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(autostart::build_plugin())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -1144,6 +1172,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            let launched_by_autostart = autostart::init_launch_mode();
             // 退出热键：⌘⇧Q / Ctrl+Shift+Q；老板键贴边躲猫猫：⌘⇧H / Ctrl+Shift+H
             if let Err(e) = app.global_shortcut().register("CommandOrControl+Shift+Q") {
                 eprintln!("quit shortcut register failed: {e}");
@@ -1303,6 +1332,15 @@ pub fn run() {
                 )?;
                 (m, None)
             };
+            let autostart_enabled = autostart::read_real_enabled(app.handle());
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "toggle:autostart",
+                autostart::default_tray_label(),
+                true,
+                autostart_enabled,
+                None::<&str>,
+            )?;
             let update_item = MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
@@ -1320,7 +1358,7 @@ pub fn run() {
                     &sep3,
                     &tools_menu,
                     &sep4,
-                    &update_item, &quit,
+                    &autostart_item, &update_item, &quit,
                 ],
             )?;
 
@@ -1332,6 +1370,10 @@ pub fn run() {
                     let id = event.id().as_ref().to_string();
                     if id == "action:quit" {
                         hard_quit(app);
+                        return;
+                    }
+                    if id == "toggle:autostart" {
+                        autostart::toggle_from_tray(app.clone());
                         return;
                     }
                     if id == "action:github" {
@@ -1481,6 +1523,7 @@ pub fn run() {
                 ],
                 size_menu,
                 permission: permission_item,
+                autostart: autostart_item,
                 update_item,
             }))));
 
@@ -1515,14 +1558,20 @@ pub fn run() {
             cursor_theme::spawn_guard(app.handle().clone());
             if ai_quota::should_auto_open_widget() {
                 let h = app.handle().clone();
+                let allow_focus = !launched_by_autostart;
                 tauri::async_runtime::spawn(async move {
-                    let _ = ai_quota::open_quota_widget_inner(&h, Some("card".to_string()));
+                    let _ = ai_quota::open_quota_widget_inner_with_focus(
+                        &h,
+                        Some("card".to_string()),
+                        allow_focus,
+                    );
                 });
             }
             if vibe_widget::should_auto_open() {
                 let h = app.handle().clone();
+                let allow_focus = !launched_by_autostart;
                 tauri::async_runtime::spawn(async move {
-                    let _ = vibe_widget::open_vibe_widget_inner(&h, None, None);
+                    let _ = vibe_widget::open_vibe_widget_inner_with_focus(&h, None, None, allow_focus);
                 });
             }
             Ok(())
@@ -1601,6 +1650,8 @@ pub fn run() {
             updater::check_for_update,
             updater::install_update,
             updater::open_external_url,
+            autostart::get_autostart_state,
+            autostart::set_autostart_enabled,
             ai_monitor::get_ai_statuses,
             ai_monitor::set_ai_monitor_enabled,
             ai_monitor::dismiss_ai_tool,
