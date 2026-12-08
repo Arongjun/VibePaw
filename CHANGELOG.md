@@ -2,6 +2,22 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.11] - 2026-12-08
+
+### Fixed & Hardened
+- **Canonical macOS Ad-Hoc Bundle Codesign, CI Verification Gate & MCP Path Fix** (`src-tauri/tauri.conf.json`, `.github/workflows/release.yml`, `README.md`, `README.en.md`, `scripts/homebrew-cask.rb`):
+  - Enabled explicit Tauri bundle ad-hoc signing (`bundle.macOS.signingIdentity = "-"`, `APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}`) so both Apple Silicon (`aarch64`) and Intel (`x86_64`) `.dmg` and updater `.app.tar.gz` bundles ship with a complete bundle seal (`Identifier=com.arong.vibepaw`, `Sealed Resources version=2`, and `Contents/_CodeSignature/CodeResources`), eliminating the legacy `code has no resources` malformed linker half-signature and unsigned Intel bundle defect while improving macOS Input Monitoring permission stability.
+  - Added a strict `Verify macOS bundle codesign gate` CI step in `.github/workflows/release.yml` that mounts every generated `.dmg` and extracts every `.app.tar.gz` to assert `codesign --verify --deep --strict`, `Identifier=com.arong.vibepaw`, `Sealed Resources version=2`, and `CodeResources` before publishing any release artifact.
+  - Corrected the macOS MCP binary path casing across `README.md`, `README.en.md`, and `scripts/homebrew-cask.rb` to `/Applications/VibePaw.app/Contents/MacOS/vibepaw`.
+
+### Added & Improved
+- **Zero-Dependency Quarantine-Free macOS One-Line Installer (`https://vibepaw.app/install.sh`)** (`docs/install.sh`, `docs/_headers`, `scripts/check.mjs`, `tests/install-sh.test.mjs`):
+  - Launched a pure POSIX `sh` installer (`curl -fsSL https://vibepaw.app/install.sh | sh`) that auto-detects Apple Silicon and Intel Macs (including Rosetta `sysctl.proc_translated` correction so arm64 Macs running x86_64 shells still receive the native `aarch64` build), fetches the latest `dl.vibepaw.app` release manifest with strict URL allowlist validation and built-in fallback, installs cleanly into `/Applications/VibePaw.app`, strips quarantine attributes via `/usr/bin/xattr -cr`, and launches VibePaw without triggering the macOS "damaged" dialog.
+  - Configured `/install.sh` with `Content-Type: text/plain; charset=utf-8` and `Cache-Control: public, max-age=0, must-revalidate` in `docs/_headers`, and wired POSIX syntax, version parity, and 4 `--dry-run` regression tests into `scripts/check.mjs` and `tests/install-sh.test.mjs`.
+- **Dual-Channel Direct CDN + GitHub Releases Download Experience Across Website & README** (`docs/{index.html,workshop.html,demo.js,demo.css,workshop.js,download-helper.js}`, `README.md`, `README.en.md`, `scripts/check.mjs`, `tests/download-helper.test.mjs`):
+  - Upgraded the `vibepaw.app` hero, Workshop modal, three-platform download cards (macOS Apple Silicon, macOS Intel, Windows x64), and bilingual README download tables to display side-by-side **Direct CDN (`dl.vibepaw.app`, proxy-free)** and **GitHub Releases** exact versioned download links with 0ms built-in fallback parity and automated `check.mjs` enforcement.
+  - Added a dedicated macOS quick-install & quarantine-unlock banner on `vibepaw.app/#downloads` with one-click copy buttons for `curl -fsSL https://vibepaw.app/install.sh | sh` and `xattr -cr /Applications/VibePaw.app`.
+
 ## [1.6.10] - 2026-12-08
 
 ### Improved
