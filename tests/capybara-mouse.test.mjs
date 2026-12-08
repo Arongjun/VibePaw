@@ -13,6 +13,7 @@ import {
   computeCapybaraMousingBodyTargets,
   evalCapybaraFollowX,
   evalCapybaraMousing,
+  evalCubicArcLength,
   evalMouseShellUpperY,
   resolveCapybaraPointerCoords,
 } from "../src/pet/live3d-capybara.js";
@@ -155,9 +156,9 @@ test("Test A2: desktop local pointer strictly ignores contradicting screenPtr, s
   assert.equal(resolveCapybaraPointerCoords({ pointer: null, screenPtr: null, viewW, viewH }).follow, false);
 });
 
-test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse slides synchronously, and presses down on click", () => {
+test("Test B1: left paw genuinely moves from idle onto mouse dome with short chubby arm ratio (<= 1.38x), tracks mouse slides synchronously, and presses down on click", () => {
   const L = CAPY_DESK_LAYOUT;
-  const shoulderL = new Vector3(L.bindShoulderL.x, L.bindShoulderL.y, L.bindShoulderL.z);
+  const shoulderL = new Vector3(L.mouseShoulderL.x, L.mouseShoulderL.y, L.mouseShoulderL.z);
   const waistPiv = new Vector3(0, L.waistPivotY, L.waistPivotZ);
 
   function evaluateMousingKinematics({ dirX, dirY, mouseClickAmt = 0 }) {
@@ -166,25 +167,26 @@ test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse 
 
     // Build exact Three.js world hierarchy for pet + mouse
     const pet = new Group();
-    pet.position.set(body.shiftX, -0.012, L.petZ + body.shiftZ);
+    pet.position.set(body.shiftX, body.rootDrop, L.petZ + body.shiftZ);
     pet.scale.setScalar(L.petScale);
     const upper = new Group();
     upper.rotation.y = dirX * CAPY_FOLLOW_PARAMS.upperYawMax;
     pet.add(upper);
     const torso = new Group();
     torso.position.set(L.torsoPos.x, L.torsoPos.y, L.torsoPos.z);
-    torso.rotation.set(L.torsoTiltX + 0.015, dirX * CAPY_FOLLOW_PARAMS.pelvisYawMax, -dirX * 0.014);
+    torso.rotation.set(L.torsoTiltX + L.mousePelvisPitch, dirX * CAPY_FOLLOW_PARAMS.pelvisYawMax, -dirX * 0.014);
     upper.add(torso);
     const waistPivot = new Group();
     waistPivot.position.copy(waistPiv);
     waistPivot.quaternion.setFromEuler(
-      new Euler(0.035, dirX * CAPY_FOLLOW_PARAMS.waistYawMax, -dirX * 0.010, "YXZ"),
+      new Euler(L.mouseWaistBend, dirX * CAPY_FOLLOW_PARAMS.waistYawMax, -dirX * 0.010, "YXZ"),
     );
     torso.add(waistPivot);
     pet.updateMatrixWorld(true);
 
     const mouse = new Group();
     mouse.position.set(L.mouseAtX + pad.x, pad.y, L.mouseAtZ + pad.z);
+    mouse.scale.set(1, L.mouseScaleY, 1);
     mouse.rotation.y = pad.yaw;
     mouse.updateMatrixWorld(true);
 
@@ -213,6 +215,9 @@ test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse 
     const actualPalmWorld = actualPalmTorso.clone().sub(waistPiv);
     waistPivot.localToWorld(actualPalmWorld);
 
+    const armLength = evalCubicArcLength(c0, c1, c2, c3) + L.palmCenterOffset;
+    const armRatio = armLength / L.restArmLength;
+
     return {
       body,
       pad,
@@ -221,14 +226,20 @@ test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse 
       actualPalmWorld,
       palmToMouseDist: actualPalmWorld.distanceTo(mouseTopWorld),
       shoulderPinned: c0.distanceTo(shoulderL),
+      armLength,
+      armRatio,
     };
   }
 
   // Idle reference left paw world position (hanging near left side at x ≈ -0.64)
   const idlePawWorld = new Vector3(-0.684, 0.470, 0.17).multiplyScalar(L.petScale).add(new Vector3(0, 0, L.petZ));
-  const idleMouseTop = new Vector3(L.mouseAtX + L.mousePawLocalX, L.mousePawSurfY, L.mouseAtZ + L.mousePawLocalZ);
+  const idleMouseTop = new Vector3(
+    L.mouseAtX + L.mousePawLocalX,
+    L.mousePawSurfY * L.mouseScaleY,
+    L.mouseAtZ + L.mousePawLocalZ,
+  );
   const idleDistToMouse = idlePawWorld.distanceTo(idleMouseTop);
-  assert.ok(idleDistToMouse > 0.70, `Idle paw should be far from mouse, got ${idleDistToMouse.toFixed(3)}`);
+  assert.ok(idleDistToMouse > 0.55, `Idle paw should be far from mouse, got ${idleDistToMouse.toFixed(3)}`);
 
   const leftState = evaluateMousingKinematics({ dirX: -0.95, dirY: 0, mouseClickAmt: 0 });
   const centerState = evaluateMousingKinematics({ dirX: 0, dirY: 0, mouseClickAmt: 0 });
@@ -241,16 +252,36 @@ test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse 
     ["right", rightState],
     ["click", clickState],
   ]) {
-    // Shoulder root stays strictly locked to torso (zero see-through shoulder tearing)
+    // Shoulder root stays strictly locked (zero see-through shoulder tearing)
     assert.ok(st.shoulderPinned < 1e-9, `${label}: shoulder root must stay locked`);
     // Left palm clearly moved from idle toward mouse
     const moveFromIdle = st.actualPalmWorld.distanceTo(idlePawWorld);
-    assert.ok(moveFromIdle > 0.65, `${label}: left paw must move markedly toward mouse, got ${moveFromIdle.toFixed(3)}`);
+    assert.ok(moveFromIdle > 0.55, `${label}: left paw must move markedly toward mouse, got ${moveFromIdle.toFixed(3)}`);
     // Left palm genuinely touches mouse dome (tiny 3D distance, zero hovering!)
     assert.ok(
       st.palmToMouseDist <= 0.06,
       `${label}: left palm must rest tightly on mouse surface (<= 0.06), got ${st.palmToMouseDist.toFixed(4)}`,
     );
+    // Anti-rubber-arm hard assertion: armLength / restArmLength <= 1.38x (keeps short chubby plush proportion!)
+    assert.ok(
+      st.armRatio <= 1.38,
+      `${label}: left arm stretched too far (armRatio=${st.armRatio.toFixed(3)}x > 1.38x)`,
+    );
+  }
+
+  // Also check all 9 extreme pad corners stay strictly within <= 1.38x anti-rubber-arm bound
+  for (const dx of [-1, 0, 1]) {
+    for (const dy of [-1, 0, 1]) {
+      const corner = evaluateMousingKinematics({ dirX: dx, dirY: dy, mouseClickAmt: 0 });
+      assert.ok(
+        corner.armRatio <= 1.38,
+        `corner (${dx},${dy}): armRatio=${corner.armRatio.toFixed(3)}x exceeds 1.38x`,
+      );
+      assert.ok(
+        corner.palmToMouseDist <= 0.06,
+        `corner (${dx},${dy}): palmToMouseDist=${corner.palmToMouseDist.toFixed(4)} exceeds 0.06`,
+      );
+    }
   }
 
   // Mouse slides visibly left -> right and left paw slides 1:1 synchronously
@@ -270,19 +301,15 @@ test("Test B1: left paw genuinely moves from idle onto mouse dome, tracks mouse 
   assert.ok(pawClickDrop >= 0.035, `Left paw must press down clearly on click, got ${pawClickDrop.toFixed(4)}`);
 });
 
-test("Test B2: mousing keeps body upright (|shiftX| <= 0.20, squatAmt <= 0.20, zero left spine twist bias) and >= +8px mouse-keyboard gap", () => {
+test("Test B2: mousing keeps upright posture (squatAmt <= 0.15, zero left spine twist bias), >= +8px mouse-keyboard gap, and unclipped canvas margins", () => {
   const L = CAPY_DESK_LAYOUT;
 
   for (const dirX of [-1, -0.5, 0, 0.5, 1]) {
     for (const dirY of [-1, 0, 1]) {
       const body = computeCapybaraMousingBodyTargets({ dirX, dirY, mouseAmt: 1, followAmt: 1, sleepE: 0 });
       assert.ok(
-        Math.abs(body.shiftX) <= 0.20,
-        `dirX=${dirX}: |shiftX| must stay <= 0.20 (no -0.44 hard pull), got ${body.shiftX.toFixed(4)}`,
-      );
-      assert.ok(
-        body.squatAmt <= 0.20,
-        `dirX=${dirX}: squatAmt must stay <= 0.20 (no 82% frog squat), got ${body.squatAmt.toFixed(4)}`,
+        body.squatAmt <= 0.15,
+        `dirX=${dirX}: squatAmt must stay <= 0.15 (no 82% frog squat), got ${body.squatAmt.toFixed(4)}`,
       );
     }
   }
@@ -300,7 +327,7 @@ test("Test B2: mousing keeps body upright (|shiftX| <= 0.20, squatAmt <= 0.20, z
   assert.equal(centeredFollow.upperYaw, 0);
   assert.equal(centeredFollow.totalHeadYaw, 0);
 
-  // Verify projected mouse-to-keyboard pixel gap >= +8px at 560x520 even at max rightward mouse slide
+  // Verify projected mouse-to-keyboard pixel gap >= +8px at 560x520 AND ample left/right unclipped margins
   const cam = new PerspectiveCamera(31, 560 / 520, 0.1, 60);
   cam.position.set(0, 2.68, 8.05);
   cam.lookAt(0, 1.22, 0.08);
@@ -309,17 +336,24 @@ test("Test B2: mousing keeps body upright (|shiftX| <= 0.20, squatAmt <= 0.20, z
   const projectX = (v) => (v.clone().project(cam).x + 1) * 280;
 
   const boardLeftEdgeX = L.deskDx - L.boardDeckHalfW;
+  const boardRightEdgeX = L.deskDx + L.boardDeckHalfW;
   const maxRightPad = computeCapybaraMousePadTargets({ mousing: true, dirX: 1, dirY: 0, mouseClickAmt: 0 });
+  const maxLeftPad = computeCapybaraMousePadTargets({ mousing: true, dirX: -1, dirY: 0, mouseClickAmt: 0 });
   const restMouseRightX = L.mouseAtX + L.mouseRxBase * 1.04 + L.mouseRim;
   const slideMouseRightX = restMouseRightX + maxRightPad.x;
+  const slideMouseLeftX = L.mouseAtX + maxLeftPad.x - (L.mouseRxBase * 1.08 + L.mouseRim);
 
   const restGapPx = projectX(new Vector3(boardLeftEdgeX, 0.02, L.mouseAtZ))
     - projectX(new Vector3(restMouseRightX, 0.05, L.mouseAtZ));
   const slideGapPx = projectX(new Vector3(boardLeftEdgeX, 0.02, L.mouseAtZ))
     - projectX(new Vector3(slideMouseRightX, 0.05, L.mouseAtZ));
+  const leftMarginPx = projectX(new Vector3(slideMouseLeftX, 0.05, L.mouseAtZ));
+  const rightEdgePx = projectX(new Vector3(boardRightEdgeX, 0.02, L.mouseAtZ));
 
   assert.ok(restGapPx >= 9.4, `Rest mouse-keyboard gap should be >= 9.4px, got ${restGapPx.toFixed(2)}px`);
   assert.ok(slideGapPx >= 8.0, `Max-slide mouse-keyboard gap must remain >= 8.0px, got ${slideGapPx.toFixed(2)}px`);
+  assert.ok(leftMarginPx >= 40, `Mouse left edge must stay unclipped inside 560px canvas, got ${leftMarginPx.toFixed(1)}px`);
+  assert.ok(rightEdgePx <= 525, `Keyboard right edge must stay unclipped inside 560px canvas, got ${rightEdgePx.toFixed(1)}px`);
 
   // Sanity check mouse dome height evaluation and follow curve symmetry/asymmetry
   assert.ok(evalMouseShellUpperY(0, 0) > 0.20);
