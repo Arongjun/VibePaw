@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.6] - 2026-12-08
+
+### Improved
+- **Capybara Lulu 3D Motion, Retina HD Clarity & Desk Mouse Spacing Across All 3D Pets** (`src/pet/{live3d-capybara,live3d-cat,live3d-custom,live3d-dimo,live3d-doll,live3d-hellokitty,live3d-rilakkuma,live3d-usagi,theme-kit}.js`, `src/app.js`, `src-tauri/src/input_mac.rs`, `docs/pet/`):
+  - Upgraded Capybara Lulu to 100% symmetric left/right mouse-follow by blending local stage pointer and normalized screen coordinates (`screenPtr`), ensuring balanced gaze and head rotation even when docked at the bottom-right corner or used in OBS overlay mode.
+  - Replaced `setTimeout`-layered frame pacing with native vsync-aligned `requestAnimationFrame`, fixed-substep spring integration, unified `now` timestamps, and raised macOS global pointer sampling (`input_mac.rs`) from 24ms to 16ms (~60Hz) for fluid 60fps transitions and rapid typing/mousing recovery.
+  - Locked crisp 2x Retina DPR (`syncWebGLViewSize`) and MSAA for compact window scales (`w <= 380`), sculpted crisp high-contrast 3D keycaps, and removed the vinyl rim outline on Capybara Lulu for a soft, clean studio figurine silhouette.
+  - Narrowed Capybara Lulu's keyboard and increased desk mouse-to-keyboard clearance across all 7 built-in 3D pets (Capybara Lulu, Dimo, Kuro, Rilakkuma, Usagi, Hello Kitty, and Hoodie Doll) and Workshop custom pets so the sculpted mouse sits cleanly beside the keyboard without crowding or edge clipping.
+- **Zero-Occlusion Top HUD Headroom, Pet Bubble Solver & Stacked AI Rate Cards** (`src/hud-layout.js`, `src/app.js`, `src/style.css`, `docs/demo.css`, `src-tauri/src/{hit.rs,lib.rs}`, `src-tauri/tauri.conf.json`, `tests/hud-layout.test.mjs`):
+  - Reserved a transparent, click-through top HUD headroom (`HUD_HEADROOM = 116`) above the bottom-anchored 560×520 3D stage, synchronized across frontend layout and Rust hit-testing (`hit.rs`) for both logical and Windows physical multi-DPI coordinates.
+  - Added a pure-function HUD layout solver (`src/hud-layout.js`) that anchors encouragement and status bubbles strictly above each pet's safe top contour (accounting for Capybara's tangerine, tall ears, crowns, headphones, halos, and Workshop headwear) while automatically stacking the AI status bar above active bubbles with zero overlap.
+  - Redesigned AI status pills (`.ai-pill`) into adaptive two-row glass cards when throughput (`tok/s`) or multi-task/long status text is displayed, keeping tool name + rate badge on the header row and full-width AI status detail below with zero crowding.
+
+### Fixed & Hardened
+- **Release Supply-Chain & Documentation Hardening** (`.github/workflows/release.yml`, `scripts/finalize-latest-json.mjs`, `tests/finalize-latest-json.test.mjs`, `CHANGELOG.md`, `README.md`, `README.en.md`, `docs/`):
+  - Pinned all 11 third-party GitHub Actions references in `.github/workflows/release.yml` to immutable 40-char commit SHAs with `persist-credentials: false` and minimal per-job permissions, and added real Ed25519 Minisign signature verification against `src-tauri/tauri.conf.json`'s embedded updater public key in `finalize-latest-json`.
+  - Corrected factual pet roster and documentation drifts across release notes and project docs.
+
 ## [1.6.5] - 2026-12-08
 
 ### Improved

@@ -17,7 +17,7 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 在线试玩广场**](https://vibepaw.app) · [**🎨 3D 角色创意工坊**](https://vibepaw.app/workshop) · [**⬇️ 下载 v1.6.5**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+[**🌐 在线试玩广场**](https://vibepaw.app) · [**🎨 3D 角色创意工坊**](https://vibepaw.app/workshop) · [**⬇️ 下载 v1.6.6**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
@@ -50,7 +50,7 @@
   </tr>
 </table>
 
-| 核心模块 | v1.6.5 亮点能力（macOS & Windows 双平台同步） |
+| 核心模块 | v1.6.6 亮点能力（macOS & Windows 双平台同步） |
 | :--- | :--- |
 | 🐾 **7+ 款 3D 键鼠桌宠** | **水豚噜噜（默认主角）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、小黑** 7 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，全套定制设计师 3D 鼠标 + 真正 3D 屏边贴靠探头，贴边打字丝滑回弹不挡工作。 |
 | 🎀 **4 套 17 态动态光标** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇** 4 套全新重绘 17 态动态鼠标光标与 `32–112px` 实时大小调节，支持 **macOS & Windows 原生一键应用、防系统重置守护与随时恢复默认**，并可联动切换同款 3D 桌宠。 |
@@ -219,11 +219,11 @@ flowchart LR
 
 ## 📦 下载安装与本地开发
 
-| 平台 | 最新版本（v1.6.5） | 说明 |
+| 平台 | 最新版本（v1.6.6） | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.5_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
-| **macOS Intel (x64)** | [VibePaw_1.6.5_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.5_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.5/VibePaw_1.6.5_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.6_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
+| **macOS Intel (x64)** | [VibePaw_1.6.6_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.6_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
 | **官网与免安装试玩** | [vibepaw.app](https://vibepaw.app) | 智能识别平台一键下载，或无需安装直接体验全部 7 款 3D 键鼠宠与创意工坊 |
 
 <details>
