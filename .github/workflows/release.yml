@@ -6,17 +6,24 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: read
+
 jobs:
   preflight:
     name: Preflight checks & unit tests
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./src-tauri -> target"
       - name: Run repo checks and Rust tests
@@ -42,20 +49,22 @@ jobs:
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "./src-tauri -> target"
 
@@ -63,7 +72,7 @@ jobs:
         run: npm ci
 
       - name: Build and publish release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -96,7 +105,17 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download release metadata, signatures, and existing latest.json
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Download release metadata, updater bundles, signatures, and existing latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -115,200 +134,43 @@ jobs:
             --repo "$RELEASE_REPO" \
             --dir /tmp/finalize-latest/assets \
             --clobber \
-            --pattern 'VibePaw_aarch64.app.tar.gz.sig' \
-            --pattern 'VibePaw_x64.app.tar.gz.sig' \
-            --pattern 'VibePaw_*_x64-setup.exe.sig'
+            --pattern '*.app.tar.gz' \
+            --pattern '*-setup.exe' \
+            --pattern '*.nsis.zip' \
+            --pattern '*.msi' \
+            --pattern '*.sig'
 
           gh release download "$RELEASE_TAG" \
             --repo "$RELEASE_REPO" \
             --dir /tmp/finalize-latest/assets \
             --clobber \
             --pattern 'latest.json' \
-            || echo "Notice: existing latest.json not found; reconstructing from release metadata and .sig files."
+            || echo "Notice: existing latest.json not found; reconstructing from release metadata and verified bundles."
 
           ls -la /tmp/finalize-latest/assets
 
-      - name: Deterministically build, validate, and upload complete latest.json
+      - name: Verify Minisign signatures and build finalized latest.json
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          node scripts/finalize-latest-json.mjs \
+            --tag "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --release-json /tmp/finalize-latest/release.json \
+            --assets-dir /tmp/finalize-latest/assets \
+            --tauri-conf src-tauri/tauri.conf.json \
+            --out /tmp/finalize-latest/out/latest.json
+
+      - name: Upload validated latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import fnmatch
-          import json
-          import os
-          from datetime import datetime, timezone
-          from pathlib import Path
-          from urllib.parse import quote, unquote
-
-          tag = os.environ["RELEASE_TAG"].strip()
-          repo = os.environ["RELEASE_REPO"].strip()
-          if not tag or not repo:
-              raise SystemExit("RELEASE_TAG and RELEASE_REPO must be set")
-
-          work_dir = Path("/tmp/finalize-latest")
-          asset_dir = work_dir / "assets"
-          out_path = work_dir / "out" / "latest.json"
-
-          release_meta = json.loads((work_dir / "release.json").read_text(encoding="utf-8"))
-          release_assets = {
-              a["name"]: a
-              for a in release_meta.get("assets", [])
-              if isinstance(a, dict) and isinstance(a.get("name"), str)
-          }
-          if not release_assets:
-              raise SystemExit(f"No release assets found for {repo}@{tag}")
-
-          existing_manifest = {}
-          existing_latest_path = asset_dir / "latest.json"
-          if existing_latest_path.is_file():
-              try:
-                  parsed = json.loads(existing_latest_path.read_text(encoding="utf-8"))
-                  if isinstance(parsed, dict):
-                      existing_manifest = parsed
-              except json.JSONDecodeError as exc:
-                  print(f"Warning: existing latest.json is invalid JSON ({exc}); rebuilding from scratch.")
-
-          tag_version = tag.lstrip("v")
-          raw_version = existing_manifest.get("version")
-          version = raw_version.strip() if isinstance(raw_version, str) and raw_version.strip() else tag_version
-
-          raw_notes = existing_manifest.get("notes")
-          notes = raw_notes if isinstance(raw_notes, str) and raw_notes.strip() else (release_meta.get("body") or "")
-
-          raw_pub = existing_manifest.get("pub_date")
-          pub_date = (
-              raw_pub.strip()
-              if isinstance(raw_pub, str) and raw_pub.strip()
-              else (
-                  release_meta.get("publishedAt")
-                  or release_meta.get("createdAt")
-                  or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-              )
-          )
-
-          def read_valid_sig(sig_filename: str) -> str:
-              sig_path = asset_dir / sig_filename
-              if not sig_path.is_file():
-                  raise SystemExit(f"Missing required signature file: {sig_filename}")
-              sig = sig_path.read_text(encoding="utf-8").strip()
-              if not sig:
-                  raise SystemExit(f"Signature file is empty: {sig_filename}")
-              try:
-                  decoded = base64.b64decode(sig, validate=True)
-              except Exception as exc:
-                  raise SystemExit(f"Invalid base64 signature in {sig_filename}: {exc}") from exc
-              if b"untrusted comment:" not in decoded:
-                  raise SystemExit(f"Signature in {sig_filename} is not a valid Tauri minisign payload")
-              return sig
-
-          def require_exact_asset(asset_name: str) -> str:
-              if asset_name not in release_assets:
-                  raise SystemExit(
-                      f"Required release asset missing from {repo}@{tag}: {asset_name} "
-                      f"(available: {sorted(release_assets)})"
-                  )
-              return asset_name
-
-          def require_pattern_asset(pattern: str, preferred=None) -> str:
-              matches = sorted(name for name in release_assets if fnmatch.fnmatch(name, pattern))
-              if not matches:
-                  raise SystemExit(
-                      f"No release asset matches {pattern!r} in {repo}@{tag} "
-                      f"(available: {sorted(release_assets)})"
-                  )
-              if preferred and preferred in matches:
-                  return preferred
-              if len(matches) != 1:
-                  raise SystemExit(
-                      f"Ambiguous release assets matching {pattern!r} in {repo}@{tag}: {matches}"
-                  )
-              return matches[0]
-
-          def asset_download_url(asset_name: str) -> str:
-              return f"https://github.com/{repo}/releases/download/{tag}/{quote(asset_name)}"
-
-          mac_arm_asset = require_exact_asset("VibePaw_aarch64.app.tar.gz")
-          mac_arm_sig = read_valid_sig(require_exact_asset("VibePaw_aarch64.app.tar.gz.sig"))
-          mac_arm_entry = {"signature": mac_arm_sig, "url": asset_download_url(mac_arm_asset)}
-
-          mac_x64_asset = require_exact_asset("VibePaw_x64.app.tar.gz")
-          mac_x64_sig = read_valid_sig(require_exact_asset("VibePaw_x64.app.tar.gz.sig"))
-          mac_x64_entry = {"signature": mac_x64_sig, "url": asset_download_url(mac_x64_asset)}
-
-          win_asset = require_pattern_asset(
-              "VibePaw_*_x64-setup.exe",
-              preferred=f"VibePaw_{version}_x64-setup.exe",
-          )
-          win_sig_name = require_exact_asset(f"{win_asset}.sig")
-          win_sig = read_valid_sig(win_sig_name)
-          win_entry = {"signature": win_sig, "url": asset_download_url(win_asset)}
-
-          platforms = {}
-          existing_platforms = existing_manifest.get("platforms")
-          if isinstance(existing_platforms, dict):
-              for key, val in existing_platforms.items():
-                  if isinstance(key, str) and isinstance(val, dict):
-                      platforms[key] = dict(val)
-
-          platforms.update({
-              "darwin-aarch64": dict(mac_arm_entry),
-              "darwin-aarch64-app": dict(mac_arm_entry),
-              "darwin-x86_64": dict(mac_x64_entry),
-              "darwin-x86_64-app": dict(mac_x64_entry),
-              "windows-x86_64": dict(win_entry),
-              "windows-x86_64-nsis": dict(win_entry),
-          })
-
-          required_keys = [
-              "darwin-aarch64",
-              "darwin-aarch64-app",
-              "darwin-x86_64",
-              "darwin-x86_64-app",
-              "windows-x86_64",
-              "windows-x86_64-nsis",
-          ]
-          ordered_platforms = {key: platforms[key] for key in required_keys}
-          for key in sorted(platforms):
-              if key not in ordered_platforms:
-                  ordered_platforms[key] = platforms[key]
-
-          manifest = {
-              "version": version,
-              "notes": notes,
-              "pub_date": pub_date,
-              "platforms": ordered_platforms,
-          }
-
-          expected_prefix = f"https://github.com/{repo}/releases/download/{tag}/"
-          for key in required_keys:
-              entry = manifest["platforms"].get(key)
-              if not isinstance(entry, dict):
-                  raise SystemExit(f"Validation failed: missing platform entry {key}")
-              sig = entry.get("signature")
-              url = entry.get("url")
-              if not isinstance(sig, str) or not sig.strip():
-                  raise SystemExit(f"Validation failed: empty signature for {key}")
-              if not isinstance(url, str) or not url.startswith(expected_prefix):
-                  raise SystemExit(f"Validation failed: unexpected url for {key}: {url!r}")
-              asset_name = unquote(url[len(expected_prefix):])
-              if asset_name not in release_assets:
-                  raise SystemExit(f"Validation failed: asset {asset_name!r} for {key} not in release")
-
-          out_path.parent.mkdir(parents=True, exist_ok=True)
-          out_path.write_text(
-              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-              encoding="utf-8",
-          )
-          print(
-              f"Validated complete latest.json for {repo}@{tag} "
-              f"(version={version}, platforms={list(ordered_platforms.keys())})"
-          )
-          PY
-
+          test -s /tmp/finalize-latest/out/latest.json
           cd /tmp/finalize-latest/out
           gh release upload "$RELEASE_TAG" latest.json \
             --repo "$RELEASE_REPO" \
@@ -343,17 +205,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/release-assets /tmp/r2-generated
           gh release download "$RELEASE_TAG" \
-            --repo "${{ github.repository }}" \
+            --repo "$RELEASE_REPO" \
             --dir /tmp/release-assets \
             --clobber \
             --pattern '*.dmg' \
             --pattern '*-setup.exe' \
             --pattern '*.app.tar.gz' \
             --pattern '*.nsis.zip' \
+            --pattern '*.msi' \
             --pattern '*.sig' \
             --pattern 'latest.json'
           ls -la /tmp/release-assets
@@ -372,39 +236,43 @@ jobs:
           from pathlib import Path
           from urllib.parse import unquote, urlparse
 
-          tag = os.environ["RELEASE_TAG"]
+          tag = os.environ["RELEASE_TAG"].strip()
           base_url = os.environ["DL_BASE_URL"].rstrip("/")
           asset_dir = Path("/tmp/release-assets")
           out_dir = Path("/tmp/r2-generated")
           out_dir.mkdir(parents=True, exist_ok=True)
 
           files = sorted(p.name for p in asset_dir.iterdir() if p.is_file())
-          version = tag.lstrip("v")
+          version = tag[1:] if tag.startswith("v") else tag
           pub_date = None
 
           latest_src = asset_dir / "latest.json"
-          if latest_src.is_file():
-              manifest = json.loads(latest_src.read_text(encoding="utf-8"))
-              version = manifest.get("version") or version
-              pub_date = manifest.get("pub_date")
-              platforms = manifest.get("platforms")
-              if isinstance(platforms, dict):
-                  for target, entry in platforms.items():
-                      if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"]:
-                          basename = urlparse(entry["url"]).path.rsplit("/", 1)[-1]
-                          if not basename:
-                              raise SystemExit(f"Cannot extract basename from URL for {target}: {entry['url']}")
-                          local_name = unquote(basename)
-                          if not (asset_dir / local_name).is_file():
-                              print(f"Warning: manifest asset {local_name} not found in downloaded assets")
-                          entry["url"] = f"{base_url}/releases/{tag}/{basename}"
-                          print(f"Rewrote {target} -> {entry['url']}")
-              (out_dir / "latest.json").write_text(
-                  json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                  encoding="utf-8",
+          if not latest_src.is_file():
+              raise SystemExit(f"Validated latest.json missing from downloaded release assets for {tag}")
+          manifest = json.loads(latest_src.read_text(encoding="utf-8"))
+          manifest_version = str(manifest.get("version") or "").strip()
+          if manifest_version != version:
+              raise SystemExit(
+                  f"Version mismatch in latest.json during R2 sync: got {manifest_version!r}, expected {version!r}"
               )
-          else:
-              print("Warning: latest.json not found in release assets; skipping updater manifest rewrite.")
+          pub_date = manifest.get("pub_date")
+          platforms = manifest.get("platforms")
+          if not isinstance(platforms, dict) or not platforms:
+              raise SystemExit("Validated latest.json has empty or invalid platforms map")
+          for target, entry in platforms.items():
+              if isinstance(entry, dict) and isinstance(entry.get("url"), str) and entry["url"]:
+                  basename = urlparse(entry["url"]).path.rsplit("/", 1)[-1]
+                  if not basename:
+                      raise SystemExit(f"Cannot extract basename from URL for {target}: {entry['url']}")
+                  local_name = unquote(basename)
+                  if not (asset_dir / local_name).is_file():
+                      raise SystemExit(f"Manifest asset {local_name} not found in downloaded assets")
+                  entry["url"] = f"{base_url}/releases/{tag}/{basename}"
+                  print(f"Rewrote {target} -> {entry['url']}")
+          (out_dir / "latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
 
           def first_match(pattern: str):
               for name in files:
