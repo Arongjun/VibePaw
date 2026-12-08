@@ -33,7 +33,7 @@ const MOUSE_RIM = 0x465d8a;
 
 const UNIT = 0.188;
 const Z0 = 0.26;
-const DESK_DX = 0.26;
+const DESK_DX = 0.28;
 const KEY_TOP = 0.12;
 const DOLL_SCALE = 1.06;
 const DOLL_Z = -0.14;
@@ -745,7 +745,7 @@ export function createDollLive(canvas) {
   boardDeck.position.set(DESK_DX, 0.062, Z0 + 2.5 * UNIT);
   board.add(boardBase, boardDeck);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.19, 0, Z0 + 0.58 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.35, 0, Z0 + 1.50 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     rim: MOUSE_RIM,
@@ -1531,7 +1531,7 @@ export function createDollLive(canvas) {
       shiftTargetX = clamp((keySumX / keyCount - DESK_DX) * 0.88, -0.92, 0.92);
       shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.45 + 0.16, 0.08, 0.36);
     } else if (mouseNow) {
-      shiftTargetX = -0.38;
+      shiftTargetX = -0.48;
       shiftTargetZ = 0.14;
     }
     S.shiftX = mix(S.shiftX, shiftTargetX, clamp(dt * (keyCount ? 14 : mouseNow ? 9 : 3.2), 0, 1));

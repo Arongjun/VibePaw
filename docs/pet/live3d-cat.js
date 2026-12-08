@@ -343,7 +343,7 @@ export function createCatLive(canvas) {
   board.add(boardBase);
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧 ---------- */
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.21, 0, Z0 + 0.56 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.35, 0, Z0 + 1.50 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     scale: 1.07,
@@ -1016,7 +1016,7 @@ export function createCatLive(canvas) {
         shiftGoal = clamp((keySumX / keyCount - DESK_DX) * 0.48, -0.58, 0.58);
         if (mousing) shiftGoal = clamp(mix(shiftGoal, -0.44, 0.45), -0.58, 0.18);
       } else if (mousing) {
-        shiftGoal = -0.56;
+        shiftGoal = -0.66;
       } else if (hover && paws[lastSide].worldX != null) {
         shiftGoal = clamp((paws[lastSide].worldX - DESK_DX) * 0.32, -0.36, 0.36);
       }

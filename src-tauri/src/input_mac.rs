@@ -171,6 +171,19 @@ pub fn open_privacy_settings() {
 static LAST_MOVE: AtomicI64 = AtomicI64::new(0);
 static FIRST_EVENT: AtomicBool = AtomicBool::new(true);
 
+const MOUSE_MOVE_INTERVAL_MS: i64 = 16;
+const FALLBACK_ACTIVE_POLL_MS: u64 = 20;
+const FALLBACK_IDLE_POLL_MS: u64 = 50;
+const FALLBACK_ACTIVE_HOLD_MS: i64 = 800;
+
+fn fallback_poll_interval_ms(since_move_ms: i64) -> u64 {
+    if since_move_ms < FALLBACK_ACTIVE_HOLD_MS {
+        FALLBACK_ACTIVE_POLL_MS
+    } else {
+        FALLBACK_IDLE_POLL_MS
+    }
+}
+
 fn now_ms() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
@@ -292,8 +305,7 @@ fn try_start_tap() {
                     CGEventType::MouseMoved | CGEventType::LeftMouseDragged => {
                         let t = now_ms();
                         let last = LAST_MOVE.load(Ordering::Relaxed);
-                        let interval = if matches!(etype, CGEventType::LeftMouseDragged) { 16 } else { 33 };
-                        if t - last >= interval {
+                        if t - last >= MOUSE_MOVE_INTERVAL_MS {
                             LAST_MOVE.store(t, Ordering::Relaxed);
                             let p = event.location();
                             let _ = tx.try_send(MacTapEvent::MouseMove { x: p.x, y: p.y });
@@ -471,12 +483,16 @@ pub fn spawn(app: AppHandle) {
     let fallback_bridge = bridge.clone();
     std::thread::spawn(move || {
         let mut last_pt: Option<(f64, f64)> = None;
-        let mut tick: u32 = 0;
+        let mut last_move_ms: i64 = 0;
+        let mut last_hit_sync_ms: i64 = 0;
+        let mut last_trust_check_ms: i64 = 0;
         let mut notified_trusted = false;
         loop {
-            let tap_fresh = now_ms() - LAST_TAP_EVENT_MS.load(Ordering::Relaxed) < 600;
+            let now = now_ms();
+            let tap_fresh = now - LAST_TAP_EVENT_MS.load(Ordering::Relaxed) < 600;
             if tap_fresh {
-                if tick % 5 == 0 && !notified_trusted && is_trusted() {
+                if now - last_trust_check_ms >= 1500 && !notified_trusted && is_trusted() {
+                    last_trust_check_ms = now;
                     notified_trusted = true;
                     try_reenable_tap();
                     let _ = fallback_app.emit("pet-input", InputEvent::key("ready", ""));
@@ -485,7 +501,6 @@ pub fn spawn(app: AppHandle) {
                         serde_json::json!({ "accessibility": true }),
                     );
                 }
-                tick = tick.wrapping_add(1);
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 continue;
             }
@@ -496,18 +511,22 @@ pub fn spawn(app: AppHandle) {
                 };
                 if moved {
                     last_pt = Some((x, y));
+                    last_move_ms = now;
+                    last_hit_sync_ms = now;
                     crate::hit::update(&fallback_app, x, y);
                     let _ = fallback_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": x, "y": y }),
                     );
                     fallback_bridge.broadcast_pointer(x, y);
-                } else if tick % 6 == 0 {
+                } else if now - last_hit_sync_ms >= 300 {
                     // 周期同步窗口位置变化后的命中穿透状态
+                    last_hit_sync_ms = now;
                     crate::hit::update(&fallback_app, x, y);
                 }
             }
-            if tick % 30 == 0 {
+            if now - last_trust_check_ms >= 1500 {
+                last_trust_check_ms = now;
                 if !notified_trusted && is_trusted() {
                     notified_trusted = true;
                     try_reenable_tap();
@@ -520,8 +539,8 @@ pub fn spawn(app: AppHandle) {
                     try_reenable_tap();
                 }
             }
-            tick = tick.wrapping_add(1);
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let poll_ms = fallback_poll_interval_ms(now.saturating_sub(last_move_ms));
+            std::thread::sleep(std::time::Duration::from_millis(poll_ms));
         }
     });
 
@@ -530,8 +549,27 @@ pub fn spawn(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_tap_enabled, poll_cursor_location, public_key_edge};
+    use super::{
+        fallback_poll_interval_ms, is_tap_enabled, poll_cursor_location, public_key_edge,
+        FALLBACK_ACTIVE_HOLD_MS, FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS,
+        MOUSE_MOVE_INTERVAL_MS,
+    };
     use std::collections::HashSet;
+
+    #[test]
+    fn mouse_move_throttle_targets_60hz_and_fallback_adapts() {
+        assert_eq!(MOUSE_MOVE_INTERVAL_MS, 16);
+        assert_eq!(fallback_poll_interval_ms(0), FALLBACK_ACTIVE_POLL_MS);
+        assert_eq!(
+            fallback_poll_interval_ms(FALLBACK_ACTIVE_HOLD_MS - 1),
+            FALLBACK_ACTIVE_POLL_MS
+        );
+        assert_eq!(
+            fallback_poll_interval_ms(FALLBACK_ACTIVE_HOLD_MS),
+            FALLBACK_IDLE_POLL_MS
+        );
+        assert_eq!(fallback_poll_interval_ms(5_000), FALLBACK_IDLE_POLL_MS);
+    }
 
     #[test]
     fn poll_cursor_location_returns_finite_coords() {

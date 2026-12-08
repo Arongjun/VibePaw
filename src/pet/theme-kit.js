@@ -1431,7 +1431,10 @@ export function syncWebGLViewSize(renderer, canvas, camera, maxDpr) {
   const w = canvas.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0) || 560;
   const h = canvas.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 520;
   if (!w || !h) return;
-  const pr = Math.min(maxDpr, (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1);
+  const nativeDpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
+  // 小窗口缩放（0.4x / 0.5x / 0.65x，w <= 380）总像素开销极低，即使在 low 档也保留完整 2x Retina 清晰度
+  const effMaxDpr = w <= 380 ? Math.max(maxDpr, 2) : maxDpr;
+  const pr = Math.min(effMaxDpr, nativeDpr);
   const pw = Math.round(w * pr);
   const ph = Math.round(h * pr);
   if (canvas.width !== pw || canvas.height !== ph || renderer.getPixelRatio() !== pr) {

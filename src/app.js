@@ -152,6 +152,8 @@ const S = {
   mouseOff: { x: 0, y: 0 },   // 画中鼠标的平滑跟动偏移
   mouseOffT: { x: 0, y: 0 },  // 目标偏移（由全局光标位置驱动）
   mon: null,            // 主显示器尺寸缓存（归一化光标用）
+  screenPtr: null,      // 屏幕归一化光标 { x: -1..1, y: -1..1 }（供右下角停靠与 OBS 融合跟随）
+  screenPtrAt: -1e9,
 };
 
 const SKIN = () => SKINS[S.skinIndex];
@@ -242,11 +244,11 @@ const easeDt = (dt, k) => 1 - Math.exp(-dt * k);
 
 /* ---------------- 尺寸 ---------------- */
 function fit() {
-  const maxDpr = document.documentElement.dataset.perf === "low" ? 1.25 : 2;
-  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const w = window.innerWidth || document.documentElement.clientWidth || BASE_W;
   const h = window.innerHeight || document.documentElement.clientHeight || BASE_H;
   if (!w || !h) return;
+  const maxDpr = document.documentElement.dataset.perf === "low" ? (w <= 380 ? 2 : 1.5) : 2;
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const targetW = Math.round(w * dpr);
   const targetH = Math.round(h * dpr);
   if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -441,10 +443,12 @@ listen("pet-input", (e) => {
       trackFocusActivity();
     }
     S.bobV -= 22;
+    wakeFrame();
   } else if (p.kind === "mouseup") {
     if (p.button === "left" && (downAt || dragging)) endPress();
     if (p.button === "left") S.mouseLeft = false;
     if (p.button === "right") S.mouseRight = false;
+    wakeFrame();
   } else if (p.kind === "ready") {
     S.permission = true;
     hidePermissionTip();
@@ -467,15 +471,19 @@ listen("pet-pointer", (e) => {
     S.ptrAt = performance.now();
   }
   if (downAt || dragging) return;
-  S.lastMouseMove = performance.now();
+  const nowPtr = performance.now();
+  S.lastMouseMove = nowPtr;
   trackFocusActivity({ isPointerMove: true });
   // 画中鼠标跟随全局光标位置小范围挪动（归一化到主显示器，参考 KuroCat (nx-0.5)*32）
-  if (S.mon) {
+  if (S.mon && S.mon.w > 0 && S.mon.h > 0) {
     const nx = (p.x - S.mon.x) / S.mon.w;
     const ny = (p.y - S.mon.y) / S.mon.h;
     S.mouseOffT.x = clampNum((nx - 0.5) * 30, -15, 15);
     S.mouseOffT.y = clampNum((ny - 0.5) * 18, -9, 9);
+    S.screenPtr = { x: clampNum(nx * 2 - 1, -1, 1), y: clampNum(ny * 2 - 1, -1, 1) };
+    S.screenPtrAt = nowPtr;
   }
+  wakeFrame();
 });
 
 // 浏览器预览/窗口内直接移动鼠标时也刷新窗口本地指针坐标，确保头部实时跟随
@@ -483,6 +491,7 @@ window.addEventListener("mousemove", (e) => {
   if (dragging) return;
   S.ptrLocal = { x: e.clientX, y: e.clientY };
   S.ptrAt = performance.now();
+  wakeFrame();
 });
 
 listen("pet-command", (e) => {
@@ -2400,9 +2409,9 @@ function updatePerfGovernor(now, workMs, isActive) {
   }
   perfEma = perfEma * 0.92 + workMs * 0.08;
   if (perfTier === "high") {
-    if (perfEma > 13.5) {
+    if (perfEma > 16.0) {
       if (!perfSlowSince) perfSlowSince = now;
-      else if (now - perfSlowSince > 1800) {
+      else if (now - perfSlowSince > 2500) {
         perfSlowSince = 0;
         applyPerfTier("low");
       }
@@ -3594,46 +3603,29 @@ document.getElementById("tip-close")?.addEventListener("click", (e) => {
 /* ---------------- 循环 ---------------- */
 let last = performance.now();
 let frameRaf = 0;
-let frameTimer = 0;
 let forceRenderNext = false;
-function scheduleNextFrame(gap, active) {
-  if (document.hidden || frameRaf || frameTimer) return;
-  if (active && gap <= 18) {
-    frameRaf = requestAnimationFrame(frame);
-    return;
-  }
-  const wait = Math.max(4, Math.floor((gap || 16) - 6));
-  frameTimer = setTimeout(() => {
-    frameTimer = 0;
-    if (!document.hidden && !frameRaf) frameRaf = requestAnimationFrame(frame);
-  }, wait);
+function scheduleNextFrame() {
+  if (document.hidden || frameRaf) return;
+  frameRaf = requestAnimationFrame(frame);
 }
 function wakeFrame(force = false) {
   if (document.hidden) return;
   if (force) forceRenderNext = true;
-  if (frameTimer) {
-    clearTimeout(frameTimer);
-    frameTimer = 0;
-  }
   if (!frameRaf) frameRaf = requestAnimationFrame(frame);
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (frameTimer) {
-      clearTimeout(frameTimer);
-      frameTimer = 0;
-    }
     if (frameRaf) {
       cancelAnimationFrame(frameRaf);
       frameRaf = 0;
     }
   } else {
     last = performance.now();
-    wakeFrame();
+    wakeFrame(true);
   }
 });
-/* 分层限帧 + 隐身暂停：高配机器活跃期封顶 60fps（避免 120/144Hz 白白倍增 GPU 负载），
-   低配机器 40fps；待机 20/15fps；睡着 12/10fps；低帧率时用定时器休眠，免得空转 rAF。 */
+/* 原生 rAF 分频限帧 + 隐身暂停：去除 setTimeout 叠层早醒抖帧；
+   高配活跃 60fps / 待机 30fps / 深睡 15fps；低配活跃 40fps / 待机 20fps / 深睡 10fps。 */
 function isFrameActive(now) {
   const ai = getAiPerf(now);
   return (
@@ -3663,23 +3655,24 @@ function frameInterval(now, active) {
   if (document.hidden) return 250;
   if (perfTier === "low") {
     if (active) return 1000 / 40;
-    return S.sleep > 0.9 ? 1000 / 8 : 1000 / 15;
+    return S.sleep > 0.9 ? 1000 / 10 : 1000 / 20;
   }
   if (active) return 1000 / 60;
-  return S.sleep > 0.9 ? 1000 / 12 : 1000 / 20;
+  return S.sleep > 0.9 ? 1000 / 15 : 1000 / 30;
 }
 function frame(now) {
   frameRaf = 0;
-  const active = isFrameActive(now);
-  const gap = frameInterval(now, active);
-  if (!forceRenderNext && gap && now - last < gap - 2.5) {
-    scheduleNextFrame(gap - (now - last), active);
+  const frameNow = Number.isFinite(now) ? Math.max(now, last) : performance.now();
+  const active = isFrameActive(frameNow);
+  const gap = frameInterval(frameNow, active);
+  if (!forceRenderNext && gap && frameNow - last < gap - 4.0) {
+    scheduleNextFrame();
     return;
   }
   forceRenderNext = false;
   const tWorkStart = performance.now();
-  const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
-  last = now;
+  const dt = Math.min(0.11, Math.max(0.001, (frameNow - last) / 1000));
+  last = frameNow;
   S.t += dt;
 
   // 窗口尺寸变化时重建变换
@@ -3689,12 +3682,11 @@ function frame(now) {
     fit();
   }
 
-  const aiNow = performance.now();
-  const ai = getAiPerf(aiNow);
+  const ai = getAiPerf(frameNow);
 
   // 睡眠判定（75 秒无键鼠输入；AI 等确认 / 庆祝 / 密码护盾 / MCP 反应时不睡着）
-  const idle = (now - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
-  const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || aiNow < (S.mcpWaveUntil || 0);
+  const idle = (frameNow - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
+  const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || frameNow < (S.mcpWaveUntil || 0);
   S.sleepRaw = idle > 75 && !aiAwake ? 1 : 0;
   const sleepRate = S.sleepRaw < S.sleep ? 6.5 : 2.2;
   S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * sleepRate);
@@ -3716,21 +3708,23 @@ function frame(now) {
     S.close = 0;
   }
 
-  // 弹簧：弹跳
-  S.bobV += (-S.bobY * 180 - S.bobV * 15) * dt;
-  S.bobY += S.bobV * dt;
-  S.bobY = Math.max(-16, Math.min(6, S.bobY));
+  // 显式弹簧按固定最大子步 <= 1/60s 积分，放宽 dt 上限至 0.11s 同时杜绝低帧变慢动作或发散
+  const springSteps = Math.max(1, Math.ceil(dt * 60));
+  const subDt = dt / springSteps;
 
-  // 弹簧：倾斜
-  S.tiltV += (-S.tilt * 120 - S.tiltV * 13) * dt;
-  S.tilt += S.tiltV * dt;
-  S.tilt = Math.max(-0.06, Math.min(0.06, S.tilt));
+  // 弹簧：弹跳 & 倾斜
+  for (let i = 0; i < springSteps; i++) {
+    S.bobV += (-S.bobY * 180 - S.bobV * 15) * subDt;
+    S.bobY = Math.max(-16, Math.min(6, S.bobY + S.bobV * subDt));
+    S.tiltV += (-S.tilt * 120 - S.tiltV * 13) * subDt;
+    S.tilt = Math.max(-0.06, Math.min(0.06, S.tilt + S.tiltV * subDt));
+  }
 
   // —— 打字律动引擎（能量/摇摆/击晃/低头/弹跳） ——
-  const nowMs2 = performance.now();
+  const nowMs2 = frameNow;
   const kbVisNow = isKeyboardVisible();
   const isTyping = nowMs2 - S.lastKeyAt < 650;
-  const mousing = kbVisNow && nowMs2 - S.lastMouseMove < 1600 && S.sleep < 0.3;
+  const mousing = kbVisNow && nowMs2 - S.lastMouseMove < 850 && S.sleep < 0.3;
   const pureTyping = isTyping && !mousing;
 
   // 打字能量：近 950ms 的击键密度
@@ -3741,9 +3735,6 @@ function frame(now) {
 
   // 低头弓背（专注打字姿态）
   S.hunch += ((isTyping && kbVisNow ? 0.45 + S.typingEnergy * 0.55 : 0) - S.hunch) * easeDt(dt, 10);
-  // 击键晃动弹簧：每键给一脚，衰减回正
-  S.rockVel += (-S.rock * 140 - S.rockVel * 14) * dt;
-  S.rock = clampNum(S.rock + S.rockVel * dt, -1, 1);
   // 身体小跳 / 键盘下沉 / 无键盘听节奏律动与贴边探头倾听
   S.hop = Math.max(0, S.hop - dt * 11.5);
   S.kbBounce = Math.max(0, S.kbBounce - dt * 15);
@@ -3774,8 +3765,12 @@ function frame(now) {
     : mousing && isTyping
       ? Math.sin(S.groovePhase) * 0.12
       : 0;
-  S.swayVel += ((swayT - S.sway) * 118 - S.swayVel * 16) * dt;
-  S.sway = clampNum(S.sway + S.swayVel * dt, -1.2, 1.2);
+  for (let i = 0; i < springSteps; i++) {
+    S.rockVel += (-S.rock * 140 - S.rockVel * 14) * subDt;
+    S.rock = clampNum(S.rock + S.rockVel * subDt, -1, 1);
+    S.swayVel += ((swayT - S.sway) * 118 - S.swayVel * 16) * subDt;
+    S.sway = clampNum(S.sway + S.swayVel * subDt, -1.2, 1.2);
+  }
   S.earKick *= Math.exp(-dt * 8);
   // 画中鼠标跟动
   S.mouseOff.x += (S.mouseOffT.x - S.mouseOff.x) * easeDt(dt, 22);
@@ -3809,15 +3804,16 @@ function frame(now) {
   }
 
   if (!document.hidden) {
-    render(ai);
+    render(ai, frameNow);
     const workMs = performance.now() - tWorkStart;
     updatePerfGovernor(tWorkStart, workMs, active);
   }
-  scheduleNextFrame(gap, active);
+  scheduleNextFrame();
 }
 
 function applyTransform() {
-  const maxDpr = document.documentElement.dataset.perf === "low" ? 1.25 : 2;
+  const w = window.innerWidth || document.documentElement.clientWidth || BASE_W;
+  const maxDpr = document.documentElement.dataset.perf === "low" ? (w <= 380 ? 2 : 1.5) : 2;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX || 0, S.offY || 0);
@@ -3825,9 +3821,9 @@ function applyTransform() {
 }
 
 let stageHad2d = false;
-function render(aiArg = null) {
+function render(aiArg = null, frameNowArg = null) {
   const skin = SKIN();
-  const now = performance.now();
+  const now = Number.isFinite(frameNowArg) ? frameNowArg : performance.now();
   const ai = aiArg || getAiPerf(now);
   const effectiveAi = now < (S.mcpWaveUntil || 0) ? { ...ai, waiting: true } : ai;
   const moodDebug =
@@ -3837,6 +3833,7 @@ function render(aiArg = null) {
     canvas3d.hidden = false;
     const kbVisible = isKeyboardVisible();
     const peekHidden = isPeekingHidden();
+    const screenPtr = S.screenPtr && now - (S.screenPtrAt || -1e9) < 5000 ? S.screenPtr : null;
     live.frame({
       t: S.t,
       now,
@@ -3855,6 +3852,9 @@ function render(aiArg = null) {
       sway: S.sway || 0,
       earKick: S.earKick || 0,
       pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? toStage3dPoint(S.ptrLocal) : null,
+      screenPtr,
+      screenPtrX: screenPtr ? screenPtr.x : null,
+      screenPtrY: screenPtr ? screenPtr.y : null,
       petting: now < (S.petUntil || 0),
       petSide: S.petSide || -1,
       grabbed: !!S.grabbed,
@@ -3982,18 +3982,24 @@ function startObsEventStream() {
         if (p.button === "right") S.mouseRight = true;
         S.lastInput = performance.now();
         S.lastMouseMove = performance.now();
+        wakeFrame();
       } else if (p.kind === "mouseup") {
         if (p.button === "left") S.mouseLeft = false;
         if (p.button === "right") S.mouseRight = false;
+        wakeFrame();
       }
     } else if (msg.type === "pointer" && msg.payload) {
-      S.lastMouseMove = performance.now();
-      if (S.mon) {
-        const nx = (msg.payload.x - S.mon.x) / S.mon.w;
-        const ny = (msg.payload.y - S.mon.y) / S.mon.h;
-        S.mouseOffT.x = clampNum((nx - 0.5) * 30, -15, 15);
-        S.mouseOffT.y = clampNum((ny - 0.5) * 18, -9, 9);
-      }
+      const nowPtr = performance.now();
+      S.lastMouseMove = nowPtr;
+      const mon = S.mon && S.mon.w > 0 && S.mon.h > 0
+        ? S.mon
+        : { x: 0, y: 0, w: window.screen?.width || 1920, h: window.screen?.height || 1080 };
+      const nx = (msg.payload.x - mon.x) / mon.w;
+      const ny = (msg.payload.y - mon.y) / mon.h;
+      S.mouseOffT.x = clampNum((nx - 0.5) * 30, -15, 15);
+      S.mouseOffT.y = clampNum((ny - 0.5) * 18, -9, 9);
+      S.screenPtr = { x: clampNum(nx * 2 - 1, -1, 1), y: clampNum(ny * 2 - 1, -1, 1) };
+      S.screenPtrAt = nowPtr;
       wakeFrame();
     } else if (msg.type === "shield") {
       setPasswordShield(!!msg.active);

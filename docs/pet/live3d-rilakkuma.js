@@ -53,7 +53,7 @@ const MOUSE_RIM = 0x56341c;
 
 const UNIT = 0.188;
 const Z0 = 0.28;
-const DESK_DX = 0.22;
+const DESK_DX = 0.26;
 const KEY_TOP = 0.11;
 
 const PET_SCALE = 0.98;
@@ -861,7 +861,7 @@ export function createRilakkumaLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.20, 0, Z0 + 0.54 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 1.45 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     isLow,
@@ -1566,7 +1566,7 @@ export function createRilakkumaLive(canvas) {
       if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.78, 0.50), -0.96, 0.24);
       shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.10, 0.06, 0.18);
     } else if (mousing && show) {
-      shiftTargetX = -0.78;
+      shiftTargetX = -0.86;
       shiftTargetZ = 0.14;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.44, -0.52, 0.52);
