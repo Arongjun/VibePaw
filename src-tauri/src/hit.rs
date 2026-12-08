@@ -12,14 +12,22 @@ use tauri::Manager;
 
 pub const BASE_W: f64 = 560.0;
 pub const BASE_H: f64 = 520.0;
+/// 桌面主窗口顶部为 AI 状态条与激励气泡预留的透明留白（逻辑像素），与前端 `HUD_HEADROOM` 保持一致。
+pub const HUD_HEADROOM: f64 = 116.0;
+
+pub fn window_size_for_scale(scale: f64) -> (f64, f64) {
+    let s = scale.clamp(0.35, 2.0);
+    ((BASE_W * s).round(), (BASE_H * s).round() + HUD_HEADROOM)
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct Geo {
     /// 窗口左上角（逻辑坐标）
     pub x: f64,
     pub y: f64,
-    /// 窗口宽（逻辑像素）
+    /// 窗口宽高（逻辑像素）
     pub w: f64,
+    pub h: f64,
     /// 窗口左上角与尺寸（物理像素，用于 Windows 多 DPI 精确命中测试）
     pub phys_x: f64,
     pub phys_y: f64,
@@ -77,6 +85,7 @@ pub fn refresh(app: &tauri::AppHandle) {
     g.x = g.phys_x / scale;
     g.y = g.phys_y / scale;
     g.w = g.phys_w / scale;
+    g.h = g.phys_h / scale;
     g.scale = scale;
     g.ready = true;
 }
@@ -85,8 +94,14 @@ fn logical_to_local(g: Geo, sx: f64, sy: f64) -> Option<(f64, f64)> {
     if !g.ready || g.w <= 1.0 {
         return None;
     }
-    let ui = g.w / BASE_W;
-    Some(((sx - g.x) / ui, (sy - g.y) / ui))
+    let h = if g.h > 1.0 { g.h } else { g.w * (BASE_H / BASE_W) };
+    let ui = (g.w / BASE_W).min(h / BASE_H);
+    if ui <= 0.0 {
+        return None;
+    }
+    let off_x = (g.w - BASE_W * ui) * 0.5;
+    let off_y = (h - BASE_H * ui).max(0.0);
+    Some(((sx - g.x - off_x) / ui, (sy - g.y - off_y) / ui))
 }
 
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -99,7 +114,7 @@ fn physical_to_local(g: Geo, px: f64, py: f64) -> Option<(f64, f64)> {
         return None;
     }
     let off_x = (g.phys_w - BASE_W * ui) * 0.5;
-    let off_y = (g.phys_h - BASE_H * ui) * 0.5;
+    let off_y = (g.phys_h - BASE_H * ui).max(0.0);
     Some(((px - g.phys_x - off_x) / ui, (py - g.phys_y - off_y) / ui))
 }
 
@@ -221,7 +236,10 @@ pub fn set_menu_open(app: &tauri::AppHandle, open: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{physical_to_local, should_latch_button_down, Geo, BASE_H, BASE_W};
+    use super::{
+        logical_to_local, physical_to_local, should_latch_button_down, window_size_for_scale, Geo,
+        BASE_H, BASE_W, HUD_HEADROOM,
+    };
 
     #[test]
     fn latch_button_down_only_when_unlocked_and_cursor_inside() {
@@ -242,6 +260,7 @@ mod tests {
             x: -600.0 / scale,
             y: 420.0 / scale,
             w: BASE_W * ui_scale,
+            h: BASE_H * ui_scale,
             phys_x: -600.0,
             phys_y: 420.0,
             phys_w,
@@ -254,5 +273,47 @@ mod tests {
         let (lx, ly) = physical_to_local(g, center_px, center_py).expect("valid local coords");
         assert!((lx - BASE_W * 0.5).abs() < 1e-6);
         assert!((ly - BASE_H * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hud_headroom_anchors_stage_at_bottom_for_logical_and_physical_hits() {
+        let (w, h) = window_size_for_scale(0.5);
+        assert_eq!(w, 280.0);
+        assert_eq!(h, 260.0 + HUD_HEADROOM);
+
+        let scale = 2.0;
+        let g = Geo {
+            x: 100.0,
+            y: 200.0,
+            w,
+            h,
+            phys_x: 100.0 * scale,
+            phys_y: 200.0 * scale,
+            phys_w: w * scale,
+            phys_h: h * scale,
+            scale,
+            ready: true,
+        };
+
+        // Stage center in logical space sits below HUD_HEADROOM
+        let (lx, ly) = logical_to_local(g, 100.0 + w * 0.5, 200.0 + HUD_HEADROOM + 130.0)
+            .expect("logical stage hit");
+        assert!((lx - BASE_W * 0.5).abs() < 1e-6);
+        assert!((ly - BASE_H * 0.5).abs() < 1e-6);
+
+        // Point inside top HUD headroom maps to negative stage-local Y (matching JS syncHitShape)
+        let (_, hud_ly) = logical_to_local(g, 100.0 + w * 0.5, 200.0 + 16.0)
+            .expect("logical hud hit");
+        assert!((hud_ly - ((16.0 - HUD_HEADROOM) / 0.5)).abs() < 1e-6);
+
+        // Windows physical coordinates map identically
+        let (plx, ply) = physical_to_local(
+            g,
+            g.phys_x + g.phys_w * 0.5,
+            g.phys_y + (HUD_HEADROOM + 130.0) * scale,
+        )
+        .expect("physical stage hit");
+        assert!((plx - BASE_W * 0.5).abs() < 1e-6);
+        assert!((ply - BASE_H * 0.5).abs() < 1e-6);
     }
 }

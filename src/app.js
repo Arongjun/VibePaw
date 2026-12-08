@@ -15,11 +15,20 @@ import {
 import { createStarPromptController } from "./star-prompt.js";
 import { createEncourageEngine } from "./encourage-engine.js";
 import { applySkinPickerDOM } from "./skin-picker.js";
+import {
+  BASE_H,
+  BASE_W,
+  MAX_SCALE,
+  MIN_SCALE,
+  computeAiPillLayoutMode,
+  computeBubbleHorizontalLayout,
+  computeHudVerticalLayout,
+  computePetSafeTopY,
+  computeStageLayout,
+  formatRateNum,
+  windowSizeForScale,
+} from "./hud-layout.js";
 
-const BASE_W = 560;
-const BASE_H = 520;
-const MIN_SCALE = 0.35;
-const MAX_SCALE = 2;
 const PET_CX = 250;
 const PET_CY = 206;
 const GITHUB_URL = "https://github.com/Arongjun/VibePaw";
@@ -185,6 +194,21 @@ function positionKeyBadge() {
   keyBadge.style.top = restTop + "px";
   keyBadge.style.setProperty("--key-badge-lift", `-${lift}px`);
 }
+function applyStage3dRect() {
+  if (!canvas3d) return;
+  const stageW = S.stageW || Math.round(BASE_W * (S.uiScale || 1));
+  const stageH = S.stageH || Math.round(BASE_H * (S.uiScale || 1));
+  canvas3d.style.left = `${S.offX || 0}px`;
+  canvas3d.style.top = `${S.offY || 0}px`;
+  canvas3d.style.width = `${stageW}px`;
+  canvas3d.style.height = `${stageH}px`;
+}
+function fromStage3dPoint(p) {
+  return p ? { x: p.x + (S.offX || 0), y: p.y + (S.offY || 0) } : null;
+}
+function toStage3dPoint(p) {
+  return p ? { x: p.x - (S.offX || 0), y: p.y - (S.offY || 0) } : null;
+}
 function flashKeyBadge(label, side, point) {
   if (!keyBadge || S.privacy || !SKIN().live3d) return;
   const text = KEY_BADGE_TEXT[label] || (label.length === 1 ? label.toUpperCase() : label);
@@ -192,7 +216,7 @@ function flashKeyBadge(label, side, point) {
   keyBadge.style.fontSize = text.length > 3 ? "8px" : text.length > 1 ? "9px" : "10px";
   keyBadgeSide = side;
   keyBadgeUntil = performance.now() + 900;
-  keyBadgePoint = point || live?.pawPoint?.(side) || null;
+  keyBadgePoint = fromStage3dPoint(point || live?.pawPoint?.(side) || null);
   positionKeyBadge();
   clearTimeout(keyBadgeExitTimer);
   keyBadge.classList.remove("show", "leaving");
@@ -231,14 +255,20 @@ function fit() {
   }
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
-  const s = Math.max(0.2, Math.min(w / BASE_W, h / BASE_H));
-  S.uiScale = s;
-  S.offX = (w - BASE_W * s) / 2;
-  S.offY = (h - BASE_H * s) / 2;
+  const layout = computeStageLayout(w, h);
+  S.uiScale = layout.scale;
+  S.offX = Math.round(layout.offX);
+  S.offY = Math.round(layout.offY);
+  S.stageW = Math.round(layout.stageW);
+  S.stageH = Math.round(layout.stageH);
+  document.body.classList.toggle("compact-hud", w <= 300);
+  document.body.classList.toggle("mini-hud", w <= 236);
+  applyStage3dRect();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX, S.offY);
-  ctx.scale(s, s);
+  ctx.scale(S.uiScale, S.uiScale);
   if (live) live.resize();
+  layoutTopHud();
 }
 window.addEventListener("resize", fit);
 
@@ -796,7 +826,7 @@ canvas.addEventListener("mousedown", (e) => {
   S.mouseLeft = false;
   S.lastMouseMove = -1e9;
   if (liveOn()) {
-    const hit = live.hitTest(e.clientX, e.clientY);
+    const hit = live.hitTest(e.clientX - (S.offX || 0), e.clientY - (S.offY || 0));
     if (hit && hit.part === "head") {
       const combo = t - (S.lastClickAt || -1e9) < 950 && S.lastClickPart === "head" ? (S.clickCombo || 1) + 1 : 1;
       S.lastClickAt = t;
@@ -866,8 +896,8 @@ function spawnHearts(n) {
   let cy = 104;
   if (liveOn() && live.headPoint) {
     const p = live.headPoint();
-    cx = (p.x - (S.offX || 0)) / S.uiScale;
-    cy = (p.y - (S.offY || 0)) / S.uiScale - 6;
+    cx = p.x / (S.uiScale || 1);
+    cy = p.y / (S.uiScale || 1) - 6;
   }
   for (let i = 0; i < n; i++) {
     S.hearts.push({
@@ -946,8 +976,8 @@ function spawnPuffs(n = 2) {
   let cy = 92;
   if (liveOn() && live.headPoint) {
     const p = live.headPoint();
-    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1);
-    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + 4;
+    cx = p.x / (S.uiScale || 1);
+    cy = p.y / (S.uiScale || 1) + 4;
   }
   for (let i = 0; i < n; i++) {
     const side = i % 2 === 0 ? -1 : 1;
@@ -995,8 +1025,8 @@ function drawAngerMark(mood) {
     const isUsagi = live.id === "usagi" || live.id === "hellokitty" || live.id === "rilakkuma" || live.id === "capybara";
     const dx = isDoll ? 56 : isUsagi ? 54 : 48;
     const dy = isDoll ? 12 : 14;
-    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
-    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
+    cx = p.x / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
+    cy = p.y / (S.uiScale || 1) + dy;
   }
   const pulse = 1 + Math.sin(S.t * 11) * 0.09 * amt;
   const sc = (0.9 + amt * 0.34) * pulse;
@@ -1031,8 +1061,8 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
   let cy = 96 + dy;
   if (liveOn() && live.headPoint) {
     const p = live.headPoint();
-    cx = (p.x - (S.offX || 0)) / (S.uiScale || 1) + dx;
-    cy = (p.y - (S.offY || 0)) / (S.uiScale || 1) + dy;
+    cx = p.x / (S.uiScale || 1) + dx;
+    cy = p.y / (S.uiScale || 1) + dy;
   }
   return { cx, cy };
 }
@@ -1169,7 +1199,7 @@ function syncHitShape() {
       ]);
     }
   };
-  if (aiBar && !aiBar.hidden && aiPillMap.size > 0) pushElRect(aiBar);
+  if (aiBar && !aiBar.hidden && !aiBar.classList.contains("is-yielded") && aiPillMap.size > 0) pushElRect(aiBar);
   if (petBubbleEl && !petBubbleEl.hidden && petBubbleEl.classList.contains("show")) pushElRect(petBubbleEl);
   if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) pushElRect(updateToastEl);
   const tipEl = document.getElementById("tip");
@@ -1187,13 +1217,6 @@ const aiPillMap = new Map();
 const AI_PILL_ENTER_MS = 340;
 const AI_PILL_LEAVE_MS = 430;
 let aiBarHovered = false;
-
-function formatRateNum(tps) {
-  const n = Math.max(0, Number(tps) || 0);
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
-  if (n >= 100) return String(Math.round(n));
-  return n.toFixed(1);
-}
 
 function describeToolRate(s) {
   const tp = s?.throughput;
@@ -1227,6 +1250,7 @@ function applyPillRate(entry, rateInfo) {
   const prevSig = entry.rateSig || "";
   if (!rateInfo) {
     entry.rateSig = "";
+    entry.el?.classList.remove("has-rate");
     if (!entry.rateEl.hidden) {
       entry.rateEl.hidden = true;
       return true;
@@ -1237,6 +1261,7 @@ function applyPillRate(entry, rateInfo) {
   const changed = entry.rateEl.hidden || prevSig !== nextSig;
   entry.rateSig = nextSig;
   entry.rateEl.hidden = false;
+  entry.el?.classList.add("has-rate");
   entry.rateEl.className = `ai-rate ${rateInfo.tier}${rateInfo.warming ? " is-warming" : ""}`;
   entry.rateEl.title = rateInfo.tip;
   if (entry.rateNumEl.textContent !== rateInfo.num) entry.rateNumEl.textContent = rateInfo.num;
@@ -1252,7 +1277,7 @@ function isAiWaitingDetail(detail) {
 
 function spawnAiHeadStars(n = 6) {
   if (liveOn() && live.headPoint) {
-    const p = live.headPoint();
+    const p = fromStage3dPoint(live.headPoint());
     spawnStars(p.x, p.y - 6, n);
   } else {
     const cx = (S.offX || 0) + PET_CX * (S.uiScale || 1);
@@ -1325,13 +1350,27 @@ function startPillLeave(id, entry) {
     aiPillMap.delete(id);
     if (aiPillMap.size === 0 && aiBar) {
       aiBar.hidden = true;
+      aiBar.classList.remove("is-yielded");
     }
+    layoutTopHud(true);
     syncHitShape();
   }, AI_PILL_LEAVE_MS);
 }
 
 let petBubbleTimer = 0;
 let petBubbleHideTimer = 0;
+let lastHudAiTop = null;
+let lastHudBubbleTop = null;
+let hudHitSyncTimer = 0;
+
+function scheduleHudHitSync(delay = 250) {
+  if (!T) return;
+  clearTimeout(hudHitSyncTimer);
+  hudHitSyncTimer = setTimeout(() => {
+    hudHitSyncTimer = 0;
+    syncHitShape();
+  }, delay);
+}
 
 if (petBubbleEl) {
   petBubbleEl.addEventListener("click", (ev) => {
@@ -1349,28 +1388,125 @@ function hidePetBubble() {
   activeBubbleKind = null;
   if (!petBubbleEl || petBubbleEl.hidden) return;
   petBubbleEl.classList.remove("show");
+  layoutTopHud(true);
   syncHitShape();
+  scheduleHudHitSync(260);
   petBubbleHideTimer = setTimeout(() => {
-    if (!petBubbleEl.classList.contains("show")) petBubbleEl.hidden = true;
+    if (!petBubbleEl.classList.contains("show")) {
+      petBubbleEl.hidden = true;
+      layoutTopHud(true);
+      syncHitShape();
+    }
   }, 240);
 }
 
-function positionPetBubble() {
-  if (!petBubbleEl || petBubbleEl.hidden || !petBubbleEl.classList.contains("show")) return;
-  let x = (S.offX || 0) + PET_CX * (S.uiScale || 1);
-  let y = (S.offY || 0) + 102 * (S.uiScale || 1);
+function getHeadViewportPoint() {
   if (liveOn() && live.headPoint) {
-    const hp = live.headPoint();
-    x = hp.x;
-    y = hp.y - 16;
+    return fromStage3dPoint(live.headPoint());
   }
-  const w = petBubbleEl.offsetWidth || 160;
-  const h = petBubbleEl.offsetHeight || 34;
-  const minTop = aiBar && !aiBar.hidden ? (aiBar.getBoundingClientRect().bottom || 38) + 8 : 8;
-  const left = clampNum(x, w * 0.5 + 10, (window.innerWidth || BASE_W) - w * 0.5 - 10);
-  const top = clampNum(y - h - 18, minTop, Math.max(minTop, (window.innerHeight || BASE_H) - h - 36));
-  petBubbleEl.style.left = `${left}px`;
-  petBubbleEl.style.top = `${top}px`;
+  return {
+    x: (S.offX || 0) + PET_CX * (S.uiScale || 1),
+    y: (S.offY || 0) + 102 * (S.uiScale || 1),
+  };
+}
+
+function layoutTopHud(forceSyncHit = false) {
+  const bubbleVisible = isPetBubbleVisible();
+  const aiBarVisible = !!(aiBar && !aiBar.hidden && aiPillMap.size > 0);
+  if (!bubbleVisible && !aiBarVisible) {
+    if (aiBar) aiBar.classList.remove("is-yielded");
+    lastHudAiTop = null;
+    lastHudBubbleTop = null;
+    return;
+  }
+
+  const vw = window.innerWidth || BASE_W;
+  const vh = window.innerHeight || BASE_H;
+  const hp = getHeadViewportPoint();
+  const safePetTopY = computePetSafeTopY({
+    skinId: getActiveSkinId(),
+    accessory: S.customTheme?.accessory || "none",
+    customHeadwear: S.activeCustomPet?.headwear || "none",
+    stageOffY: S.offY || 0,
+    stageH: S.stageH || BASE_H * (S.uiScale || 1),
+    stageScale: S.uiScale || 1,
+    headPointY: hp?.y ?? null,
+  });
+
+  if (bubbleVisible && petBubbleEl) {
+    // 测量自然高度前先移除上次紧缩上限
+    petBubbleEl.style.maxHeight = "";
+    petBubbleEl.classList.remove("is-tight");
+  }
+
+  const aiBarH = aiBarVisible ? (aiBar.offsetHeight || 26) : 0;
+  let bubbleH = bubbleVisible && petBubbleEl ? (petBubbleEl.offsetHeight || 36) : 0;
+
+  let hud = computeHudVerticalLayout({
+    viewportH: vh,
+    safePetTopY,
+    bubbleVisible,
+    bubbleH,
+    aiBarVisible,
+    aiBarH,
+  });
+
+  if (bubbleVisible && petBubbleEl) {
+    const tight = hud.bubbleMaxHeight != null && hud.bubbleMaxHeight < 54;
+    petBubbleEl.classList.toggle("is-tight", tight);
+    petBubbleEl.style.maxHeight = hud.bubbleMaxHeight != null ? `${hud.bubbleMaxHeight}px` : "";
+    const measuredH = petBubbleEl.offsetHeight || bubbleH;
+    if (Math.abs(measuredH - bubbleH) > 1) {
+      bubbleH = measuredH;
+      hud = computeHudVerticalLayout({
+        viewportH: vh,
+        safePetTopY,
+        bubbleVisible,
+        bubbleH,
+        aiBarVisible,
+        aiBarH,
+      });
+    }
+    const bubbleW = petBubbleEl.offsetWidth || 160;
+    const horiz = computeBubbleHorizontalLayout({
+      viewportW: vw,
+      bubbleW,
+      headX: hp?.x ?? vw * 0.5,
+    });
+    petBubbleEl.style.left = `${horiz.left}px`;
+    petBubbleEl.style.top = `${hud.bubbleTop}px`;
+    petBubbleEl.style.setProperty("--pb-tail-x", `${horiz.tailX}px`);
+  }
+
+  let moved = false;
+  if (aiBarVisible && aiBar) {
+    const prevYield = aiBar.classList.contains("is-yielded");
+    aiBar.classList.toggle("is-yielded", hud.aiBarSuppressed);
+    if (prevYield !== hud.aiBarSuppressed) moved = true;
+    if (lastHudAiTop == null || Math.abs(lastHudAiTop - hud.aiBarTop) >= 0.5) {
+      if (lastHudAiTop == null || Math.abs(lastHudAiTop - hud.aiBarTop) > 2) moved = true;
+      lastHudAiTop = hud.aiBarTop;
+      aiBar.style.top = `${hud.aiBarTop}px`;
+    }
+  } else if (aiBar) {
+    aiBar.classList.remove("is-yielded");
+    lastHudAiTop = null;
+  }
+
+  if (bubbleVisible) {
+    if (lastHudBubbleTop == null || Math.abs(lastHudBubbleTop - hud.bubbleTop) > 2) moved = true;
+    lastHudBubbleTop = hud.bubbleTop;
+  } else {
+    lastHudBubbleTop = null;
+  }
+
+  if (forceSyncHit || moved) {
+    scheduleHudHitSync(240);
+  }
+}
+
+function positionPetBubble() {
+  layoutTopHud(false);
 }
 
 function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 5200, kind = "external" } = {}) {
@@ -1381,27 +1517,39 @@ function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 520
   if (activeBubbleKind === "external") {
     lastExternalBubbleAt = performance.now();
   }
-  const displayText = S.privacy ? "收到一条新消息" : text;
+  const rawText = S.privacy ? "收到一条新消息" : String(text);
+  const cleanSender = !S.privacy && sender ? String(sender).trim() : "";
+  // 避免「[Claude Code] Claude Code 刚帮你搞定了…」重复显示工具名并占多一行
+  let displayText = rawText;
+  if (cleanSender && displayText.startsWith(cleanSender)) {
+    const stripped = displayText.slice(cleanSender.length).replace(/^[\s·:：,，-]+/, "");
+    if (stripped) displayText = stripped;
+  }
   const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
   petBubbleEl.className = `pet-bubble ${validTone}`;
-  const nodes = [];
-  if (sender && !S.privacy) {
+  petBubbleEl.title = rawText;
+  const body = document.createElement("div");
+  body.className = "pb-body";
+  if (cleanSender) {
     const badge = document.createElement("span");
     badge.className = "pb-sender";
-    badge.textContent = sender;
-    nodes.push(badge);
+    badge.textContent = cleanSender;
+    body.append(badge);
   }
   const msg = document.createElement("span");
   msg.className = "pb-text";
   msg.textContent = displayText;
-  nodes.push(msg);
-  petBubbleEl.replaceChildren(...nodes);
+  body.append(msg);
+  petBubbleEl.replaceChildren(body);
   const wasHidden = petBubbleEl.hidden;
   petBubbleEl.hidden = false;
   if (wasHidden) void petBubbleEl.offsetWidth;
   petBubbleEl.classList.add("show");
-  positionPetBubble();
-  requestAnimationFrame(() => syncHitShape());
+  layoutTopHud(true);
+  requestAnimationFrame(() => {
+    layoutTopHud(true);
+    syncHitShape();
+  });
   if (durationMs > 0) {
     petBubbleTimer = setTimeout(hidePetBubble, durationMs);
   }
@@ -1726,6 +1874,19 @@ function formatAiDetail(s) {
   return s.detail || (s.state === "attention" ? "待处理" : "运行中…");
 }
 
+function syncPillLayoutMode(entry, multiCount = aiPillMap.size) {
+  if (!entry?.el) return false;
+  const mode = computeAiPillLayoutMode({
+    viewportW: window.innerWidth || BASE_W,
+    hasRate: !!(entry.rateEl && !entry.rateEl.hidden),
+    detailText: entry.detailTrack?.textContent || "",
+    multiCount,
+  });
+  const wasStacked = entry.el.classList.contains("is-stacked");
+  entry.el.classList.toggle("is-stacked", mode.stacked);
+  return wasStacked !== mode.stacked;
+}
+
 function syncPillMarquee(entry) {
   if (!entry?.detailWrap || !entry?.detailTrack) return;
   const wrap = entry.detailWrap;
@@ -1733,6 +1894,8 @@ function syncPillMarquee(entry) {
   wrap.classList.remove("scrolling");
   track.style.removeProperty("--ai-scroll-x");
   track.style.removeProperty("--ai-scroll-dur");
+  // 双行布局模式下正文独享 100% 满宽并自动换行，无需跑马灯遮罩
+  if (entry.el?.classList.contains("is-stacked")) return;
   const overflow = Math.ceil(track.scrollWidth - wrap.clientWidth);
   if (overflow > 2) {
     track.style.setProperty("--ai-scroll-x", `-${overflow + 6}px`);
@@ -1743,12 +1906,16 @@ function syncPillMarquee(entry) {
 
 let aiResizeTimer = 0;
 window.addEventListener("resize", () => {
-  if (!aiPillMap.size) return;
   clearTimeout(aiResizeTimer);
   aiResizeTimer = setTimeout(() => {
-    for (const entry of aiPillMap.values()) syncPillMarquee(entry);
+    const count = aiPillMap.size;
+    for (const entry of aiPillMap.values()) {
+      syncPillLayoutMode(entry, count);
+      syncPillMarquee(entry);
+    }
+    layoutTopHud(true);
     syncHitShape();
-  }, 120);
+  }, 100);
 });
 
 function renderAiBar(forceImmediateLeaveIds = null) {
@@ -1757,18 +1924,22 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     ? S.aiStatuses.filter((s) => s.state === "working" || s.state === "attention")
     : [];
   const activeMap = new Map(active.map((s) => [s.id, s]));
+  const activeCount = active.length;
   let layoutChanged = false;
   const marqueeQueue = [];
 
-  if (active.length > 0) {
+  if (activeCount > 0) {
     aiBar.hidden = false;
   }
-  const nextMulti = active.length > 1;
+  const nextMulti = activeCount > 1;
   const multiChanged = aiBar.classList.contains("multi") !== nextMulti;
   aiBar.classList.toggle("multi", nextMulti);
   if (multiChanged) {
     layoutChanged = true;
-    for (const existing of aiPillMap.values()) marqueeQueue.push(existing);
+    for (const existing of aiPillMap.values()) {
+      syncPillLayoutMode(existing, activeCount);
+      marqueeQueue.push(existing);
+    }
   }
 
   for (const s of active) {
@@ -1802,9 +1973,14 @@ function renderAiBar(forceImmediateLeaveIds = null) {
         marqueeQueue.push(entry);
         layoutChanged = true;
       }
+      if (syncPillLayoutMode(entry, activeCount)) {
+        marqueeQueue.push(entry);
+        layoutChanged = true;
+      }
       const hideClose = s.state !== "attention";
       if (entry.closeEl.hidden !== hideClose) {
         entry.closeEl.hidden = hideClose;
+        layoutChanged = true;
       }
       continue;
     }
@@ -1813,6 +1989,9 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     pill.className = `ai-pill ${s.state} entering`;
     pill.dataset.toolId = s.id;
     pill.title = pillTitle;
+
+    const brand = document.createElement("span");
+    brand.className = "ai-brand";
 
     const dot = document.createElement("i");
     dot.className = "ai-dot";
@@ -1824,12 +2003,17 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     const sep = document.createElement("span");
     sep.className = "ai-sep";
 
+    brand.append(dot, name, sep);
+
     const detail = document.createElement("span");
     detail.className = "ai-detail";
     const detailTrack = document.createElement("span");
     detailTrack.className = "ai-detail-track";
     detailTrack.textContent = detailText;
     detail.append(detailTrack);
+
+    const meta = document.createElement("span");
+    meta.className = "ai-meta";
 
     const rate = document.createElement("span");
     rate.className = "ai-rate";
@@ -1855,7 +2039,8 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       triggerLocalDismiss(s.id);
     });
 
-    pill.append(dot, name, sep, detail, rate, close);
+    meta.append(rate, close);
+    pill.append(brand, detail, meta);
     pill.addEventListener("click", () => {
       if (pill.classList.contains("attention")) {
         triggerLocalDismiss(s.id);
@@ -1877,6 +2062,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       leaveTimer: 0,
     };
     applyPillRate(entry, rateInfo);
+    syncPillLayoutMode(entry, activeCount);
     entry.enterTimer = setTimeout(() => {
       entry.enterTimer = 0;
       pill.classList.remove("entering");
@@ -1897,13 +2083,17 @@ function renderAiBar(forceImmediateLeaveIds = null) {
 
   if (aiPillMap.size === 0) {
     aiBar.hidden = true;
+    aiBar.classList.remove("is-yielded");
+    layoutTopHud(true);
   } else if (layoutChanged || marqueeQueue.length) {
+    layoutTopHud(true);
     if (layoutChanged) {
       S.aiBarAnimUntil = Math.max(S.aiBarAnimUntil || 0, performance.now() + 520);
       wakeFrame(true);
     }
     requestAnimationFrame(() => {
       for (const entry of marqueeQueue) syncPillMarquee(entry);
+      layoutTopHud(true);
       if (layoutChanged) syncHitShape();
     });
   }
@@ -2319,6 +2509,7 @@ async function setPeekMode(side) {
 
   const area = T ? ((await getMonitorArea()) || S.mon) : null;
   const s = S.uiScaleTarget || 1;
+  const winSize = windowSizeForScale(s);
   if (next) {
     if (!S.peekSide && S.winPos) S.prePeekPos = { ...S.winPos };
     S.peekSide = next;
@@ -2326,8 +2517,8 @@ async function setPeekMode(side) {
     S.peekListening = false;
     releaseAllLiveKeys();
     if (T && area) {
-      const x = next === "left" ? area.x : area.x + area.w - BASE_W * s;
-      const y = S.winPos ? clampNum(S.winPos.y, area.y + 8, area.y + area.h - BASE_H * s - 8) : area.y + Math.max(8, area.h - BASE_H * s - 28);
+      const x = next === "left" ? area.x : area.x + area.w - winSize.width;
+      const y = S.winPos ? clampNum(S.winPos.y, area.y + 8, area.y + area.h - winSize.height - 8) : area.y + Math.max(8, area.h - winSize.height - 28);
       await invoke("move_window", { x, y }).catch(() => {});
       await refreshWinPos();
     }
@@ -2338,9 +2529,9 @@ async function setPeekMode(side) {
       const restore = S.prePeekPos;
       S.prePeekPos = null;
       const x = restore
-        ? clampNum(restore.x, area.x + 28, Math.max(area.x + 28, area.x + area.w - BASE_W * s - 24))
-        : area.x + Math.max(8, area.w - BASE_W * s - 24);
-      const y = restore ? restore.y : area.y + Math.max(8, area.h - BASE_H * s - 8);
+        ? clampNum(restore.x, area.x + 28, Math.max(area.x + 28, area.x + area.w - winSize.width - 24))
+        : area.x + Math.max(8, area.w - winSize.width - 24);
+      const y = restore ? restore.y : area.y + Math.max(8, area.h - winSize.height - 8);
       await invoke("move_window", { x, y }).catch(() => {});
       await refreshWinPos();
     }
@@ -2374,6 +2565,7 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
   } else if (live?.setTheme) {
     live.setTheme(norm);
   }
+  layoutTopHud(true);
   updateMenuState();
   wakeFrame();
   if (toast) {
@@ -2752,6 +2944,7 @@ async function mountLive(id, blueprint = null) {
   const fresh = canvas3d.cloneNode(false);
   canvas3d.replaceWith(fresh);
   canvas3d = fresh;
+  applyStage3dRect();
   canvas3d.dataset.design = id || "";
   if (aiBar) aiBar.dataset.design = id || "";
   if (keyBadge) keyBadge.dataset.design = id || "";
@@ -2775,6 +2968,7 @@ async function mountLive(id, blueprint = null) {
   perfEma = 4;
   perfBootAt = performance.now();
   applyPerfTier(basePerfTier);
+  layoutTopHud(true);
 }
 
 /* ---------------- 皮肤 / 缩放 ---------------- */
@@ -2834,12 +3028,14 @@ async function applyScale(v, { persist = true } = {}) {
     return;
   }
   S.uiScaleTarget = next;
+  const prevSize = windowSizeForScale(prev);
+  const nextSize = windowSizeForScale(next);
   await invoke("resize_window", { scale: next });
   // 以脚底中点为锚缩放：宠物原地变大变小，不会往右下角长出屏幕
   if (S.winPos) {
     await invoke("move_window", {
-      x: S.winPos.x + (BASE_W * (prev - next)) / 2,
-      y: S.winPos.y + BASE_H * (prev - next),
+      x: S.winPos.x + (prevSize.width - nextSize.width) / 2,
+      y: S.winPos.y + (prevSize.height - nextSize.height),
     }).catch(() => {});
   }
   if (persist) localStorage.setItem("vibepaw.scale", String(next));
@@ -2861,8 +3057,9 @@ async function recenter() {
   if (!area) return;
   // 用可用区域（去掉菜单栏和程序坞），否则窗口下半截会钻到程序坞后面，右键菜单也被挡住
   const s = S.uiScaleTarget || 1;
-  const x = area.x + Math.max(8, area.w - BASE_W * s - 24);
-  const y = area.y + Math.max(8, area.h - BASE_H * s - 8);
+  const winSize = windowSizeForScale(s);
+  const x = area.x + Math.max(8, area.w - winSize.width - 24);
+  const y = area.y + Math.max(8, area.h - winSize.height - 8);
   await w.setPosition(new T.dpi.LogicalPosition(x, y));
   await refreshWinPos();
   if (T) invoke("sync_geometry");
@@ -3657,7 +3854,7 @@ function render(aiArg = null) {
       hop: S.hop || 0,
       sway: S.sway || 0,
       earKick: S.earKick || 0,
-      pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? S.ptrLocal : null,
+      pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? toStage3dPoint(S.ptrLocal) : null,
       petting: now < (S.petUntil || 0),
       petSide: S.petSide || -1,
       grabbed: !!S.grabbed,
@@ -3689,8 +3886,9 @@ function render(aiArg = null) {
     // 仅在需要画爱心/星光/气鼓鼓粒子/AI提示/护盾/贴边阴影或调试文字时触碰 2D canvas，减少每帧双层合成开销
     if (S.hearts.length || S.stars.length || S.puffs.length || showAnger || showShield || showAiWait || showPeekEdge || window.__DBG) {
       stageHad2d = true;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       applyTransform();
-      ctx.clearRect(0, 0, BASE_W, BASE_H);
       if (showPeekEdge) drawPeekBezelOverlay(S.peekSide, !!S.peekHover, S.rhythmBeat || 0);
       drawHearts(S.hearts);
       drawStars(S.stars);
@@ -3710,16 +3908,18 @@ function render(aiArg = null) {
       }
     } else if (stageHad2d) {
       stageHad2d = false;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       applyTransform();
-      ctx.clearRect(0, 0, BASE_W, BASE_H);
     }
     return;
   }
   if (canvas3d) canvas3d.hidden = true;
   if (stageHad2d) {
     stageHad2d = false;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
     applyTransform();
-    ctx.clearRect(0, 0, BASE_W, BASE_H);
   }
 }
 async function syncObsSkin(config) {

@@ -1090,9 +1090,9 @@ fn set_ignore_cursor(app: tauri::AppHandle, ignore: bool) -> Result<(), String> 
 
 #[tauri::command]
 fn resize_window(window: tauri::Window, scale: f64) -> Result<(), String> {
-    let s = scale.clamp(0.35, 2.0);
+    let (w, h) = hit::window_size_for_scale(scale);
     window
-        .set_size(tauri::LogicalSize::new(hit::BASE_W * s, hit::BASE_H * s))
+        .set_size(tauri::LogicalSize::new(w, h))
         .map_err(|e| e.to_string())
 }
 
@@ -1495,8 +1495,7 @@ pub fn run() {
                     let aw = area.size.width as f64 / f;
                     let ah = area.size.height as f64 / f;
                     let s = recommended_scale_for_monitor(aw, ah);
-                    let w = hit::BASE_W * s;
-                    let h = hit::BASE_H * s;
+                    let (w, h) = hit::window_size_for_scale(s);
                     let _ = win.set_size(tauri::LogicalSize::new(w, h));
                     let _ = win.set_position(tauri::LogicalPosition::new(
                         ax + (aw - w - 24.0).max(8.0),
