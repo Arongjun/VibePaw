@@ -9,21 +9,21 @@
   <meta property="og:title" content="VibePaw 3D 角色创意工坊 — 捏出你的专属 VibePaw 3D 桌面陪伴搭子" />
   <meta property="og:description" content="点开链接即可在浏览器或手机 360° 试玩好友捏的 3D 角色，复制链接或导出 .vibepaw-pet.json 一键养进免费开源桌面搭子 VibePaw！" />
   <meta property="og:url" content="https://vibepaw.app/workshop" />
-  <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
+  <meta property="og:image" content="https://vibepaw.app/og-cover.png?v=1.6.8" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="VibePaw 3D 角色创意工坊 — 捏出你的专属 VibePaw 3D 桌面陪伴搭子" />
   <meta name="twitter:description" content="零代码可视化搭建原创 VibePaw 3D 桌面陪伴搭子，支持桌面端与手机端实时捏宠，一键导入 VibePaw！" />
-  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png" />
+  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png?v=1.6.8" />
   <link rel="canonical" href="https://vibepaw.app/workshop" />
   <link rel="icon" href="logo.png" type="image/png" />
-  <link rel="stylesheet" href="workshop.css" />
+  <link rel="stylesheet" href="workshop.css?v=1.6.8" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "WebApplication",
       "name": "VibePaw 3D Character Creative Workshop",
       "url": "https://vibepaw.app/workshop",
-      "image": "https://vibepaw.app/og-cover.png",
+      "image": "https://vibepaw.app/og-cover.png?v=1.6.8",
       "description": "Zero-code 3D character creator for VibePaw desktop companions. Mix 16 blind-box presets, headwear, eyewear, outfits and 3D blocks on desktop or mobile and import in 1 click.",
       "applicationCategory": "DesignApplication",
       "operatingSystem": "Any (Web), macOS, Windows",
@@ -32,20 +32,14 @@
   </script>
 </head>
 <body>
-  <div class="bg-ambient" aria-hidden="true">
-    <span class="orb orb-1"></span>
-    <span class="orb orb-2"></span>
-    <span class="grid-mesh"></span>
-  </div>
-
   <header class="ws-topbar-shell">
     <div class="ws-topbar">
       <div class="brand-group">
         <a class="brand" href="index.html">
-          <img src="logo.png" width="30" height="30" alt="VibePaw Logo" />
+          <img src="logo.png" width="28" height="28" alt="VibePaw Logo" />
           <span>VibePaw</span>
         </a>
-        <span class="ws-badge" data-i18n="wsNavBadge">🎨 3D 角色创意工坊</span>
+        <span class="ws-badge" data-i18n="wsNavBadge">3D 捏宠工坊</span>
       </div>
       <nav class="top-actions">
         <div class="history-btns" role="group" aria-label="撤销与重做">
@@ -53,8 +47,8 @@
           <button id="btn-redo" class="ghost-btn icon-only" type="button" disabled title="重做 (⇧⌘/Ctrl+Y)" aria-label="重做">↪</button>
         </div>
         <button id="ws-lang" class="ghost-btn" type="button">EN</button>
-        <a class="ghost-btn hide-sm" href="index.html" data-i18n="navPlayground">在线试玩广场</a>
-        <a class="ghost-btn hide-sm" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub ⭐</a>
+        <a class="ghost-btn hide-sm" href="index.html" data-i18n="navPlayground">返回官网</a>
+        <a class="ghost-btn hide-sm" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a>
         <a id="ws-nav-download" class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
       </nav>
     </div>
@@ -89,50 +83,50 @@
         </div>
         <div class="stage-right-tools">
           <div class="bg-dots" role="group" aria-label="预览背景色">
-            <button class="bg-dot active" data-bg="dark" type="button" title="极光夜" aria-label="极光夜"></button>
-            <button class="bg-dot" data-bg="light" type="button" title="霜白晴空" aria-label="霜白晴空"></button>
-            <button class="bg-dot" data-bg="sakura" type="button" title="樱花粉雾" aria-label="樱花粉雾"></button>
-            <button class="bg-dot" data-bg="cream" type="button" title="奶油暖桌" aria-label="奶油暖桌"></button>
+            <button class="bg-dot active" data-bg="cream" type="button" title="奶油暖桌" aria-label="奶油暖桌"></button>
+            <button class="bg-dot" data-bg="light" type="button" title="柔白晴光" aria-label="柔白晴光"></button>
+            <button class="bg-dot" data-bg="sakura" type="button" title="浅粉瓷釉" aria-label="浅粉瓷釉"></button>
+            <button class="bg-dot" data-bg="dark" type="button" title="深炭展台" aria-label="深炭展台"></button>
           </div>
           <button id="mobile-stage-toggle" class="mini-btn show-mobile-only" type="button" aria-expanded="false">⤢ 放大</button>
         </div>
       </div>
 
-      <div id="stage-wrap" class="stage-wrap dark">
+      <div id="stage-wrap" class="stage-wrap cream">
         <div class="stage-spotlight" aria-hidden="true"></div>
         <div id="pet-name-tag" class="pet-name-tag">
           <span class="tag-dot"></span>
           <strong id="tag-pet-name">元气柴犬</strong>
           <small id="tag-pet-author">by VibePaw Studio</small>
         </div>
-        <div id="stage-tip" class="stage-tip" data-i18n="stageTip">💡 拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头互动</div>
+        <div id="stage-tip" class="stage-tip" data-i18n="stageTip">拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头</div>
         <canvas id="stage3d"></canvas>
         <canvas id="stage2d"></canvas>
       </div>
 
       <div class="demo-bar">
-        <button id="act-type" class="act-btn" type="button" data-i18n="actType">⌨️ 模拟打字</button>
-        <button id="act-pet" class="act-btn" type="button" data-i18n="actPet">💗 摸头</button>
-        <button id="act-shield" class="act-btn" type="button" data-i18n="actShield">🙈 捂眼盾</button>
-        <button id="act-cheer" class="act-btn" type="button" data-i18n="actCheer">🎉 庆祝</button>
-        <button id="act-random" class="act-btn gold" type="button" data-i18n="actRandom">🎲 灵感盲盒</button>
+        <button id="act-type" class="act-btn" type="button" data-i18n="actType">模拟打字</button>
+        <button id="act-pet" class="act-btn" type="button" data-i18n="actPet">摸头</button>
+        <button id="act-shield" class="act-btn" type="button" data-i18n="actShield">捂眼盾</button>
+        <button id="act-cheer" class="act-btn" type="button" data-i18n="actCheer">庆祝</button>
+        <button id="act-random" class="act-btn gold" type="button" data-i18n="actRandom">灵感盲盒</button>
       </div>
 
       <!-- 桌面端传播与一键导入操作台 -->
       <section class="share-dock">
         <div class="sd-head">
           <div class="sd-title-row">
-            <strong data-i18n="shareTitle">🚀 导入到 VibePaw 桌面搭子 &amp; 晒图分享</strong>
-            <button id="btn-guide-open" class="guide-pill" type="button" data-i18n="btnGuide">❓ 导入步骤</button>
+            <strong data-i18n="shareTitle">导入到 VibePaw 桌面端 &amp; 分享作品</strong>
+            <button id="btn-guide-open" class="guide-pill" type="button" data-i18n="btnGuide">导入步骤</button>
           </div>
-          <small data-i18n="shareSub">零门槛：复制链接在桌宠控制中心点「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠</small>
+          <small data-i18n="shareSub">复制链接在桌宠控制中心点「导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效</small>
         </div>
         <div class="sd-buttons">
-          <button id="btn-copy-url" class="primary-btn" type="button" data-i18n="btnCopyUrl">🔗 复制桌宠导入链接</button>
-          <button id="btn-copy-promo" class="mini-btn accent" type="button" data-i18n="btnCopyPromo">🚀 复制微信/QQ安利文案</button>
-          <button id="btn-poster" class="mini-btn" type="button" data-i18n="btnPoster">🖼️ 生成炫耀海报</button>
-          <button id="btn-export-file" class="mini-btn" type="button" data-i18n="btnExport">⬇ 导出文件</button>
-          <button id="btn-import-open" class="mini-btn" type="button" data-i18n="btnImport">📂 导入/二创</button>
+          <button id="btn-copy-url" class="primary-btn" type="button" data-i18n="btnCopyUrl">复制桌宠导入链接</button>
+          <button id="btn-copy-promo" class="mini-btn accent" type="button" data-i18n="btnCopyPromo">复制分享文案</button>
+          <button id="btn-poster" class="mini-btn" type="button" data-i18n="btnPoster">生成展示海报</button>
+          <button id="btn-export-file" class="mini-btn" type="button" data-i18n="btnExport">导出文件</button>
+          <button id="btn-import-open" class="mini-btn" type="button" data-i18n="btnImport">导入 / 二创</button>
         </div>
       </section>
     </section>
@@ -140,11 +134,11 @@
     <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板 -->
     <aside class="editor-pane">
       <div class="ed-tabs" role="tablist">
-        <button class="tab-btn active" data-tab="presets" type="button" data-i18n="tabPresets">✨ 灵感模板</button>
-        <button class="tab-btn" data-tab="body" type="button" data-i18n="tabBody">🐾 外形五官</button>
-        <button class="tab-btn" data-tab="style" type="button" data-i18n="tabStyle">🎀 穿搭装饰</button>
-        <button class="tab-btn" data-tab="colors" type="button" data-i18n="tabColors">🎨 配色键鼠</button>
-        <button class="tab-btn" data-tab="blocks" type="button" data-i18n="tabBlocks">🧩 积木拼装</button>
+        <button class="tab-btn active" data-tab="presets" type="button" data-i18n="tabPresets">灵感模板</button>
+        <button class="tab-btn" data-tab="body" type="button" data-i18n="tabBody">外形五官</button>
+        <button class="tab-btn" data-tab="style" type="button" data-i18n="tabStyle">穿搭装饰</button>
+        <button class="tab-btn" data-tab="colors" type="button" data-i18n="tabColors">配色键鼠</button>
+        <button class="tab-btn" data-tab="blocks" type="button" data-i18n="tabBlocks">积木拼装</button>
       </div>
 
       <!-- Tab 1: 灵感模板 (16 款分类预设) -->
@@ -528,6 +522,6 @@
 
   <div id="ws-toast" class="ws-toast" hidden></div>
 
-  <script type="module" src="workshop.js"></script>
+  <script type="module" src="workshop.js?v=1.6.8"></script>
 </body>
 </html>

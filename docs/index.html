@@ -3,28 +3,28 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>VibePaw — 陪你工作与写代码的 3D 桌面陪伴搭子 | Online Playground</title>
-  <meta name="description" content="陪你工作与写代码的 3D 桌面陪伴搭子：3D 键鼠桌宠、4 套 17 态动态鼠标光标、零基础 3D 捏宠工坊与暖心办公/AI 激励，在线免费试玩水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇等 7+ 款 3D 萌宠。" />
+  <title>VibePaw — 桌角那只，陪你认真工作的 3D 小搭子</title>
+  <meta name="description" content="免费开源的 macOS / Windows 3D 桌面陪伴搭子：实时键鼠联动水豚噜噜、轻松熊、Hello Kitty、乌萨奇等 7 款原创 3D 角色，4 套 17 态动态鼠标光标，零基础 3D 捏宠工坊，以及密码捂眼与 Orca / AI 本地陪伴。" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="VibePaw — 陪你工作与写代码的 3D 桌面陪伴搭子" />
-  <meta property="og:description" content="macOS / Windows 开源桌面搭子 · 7+ 款 3D 键鼠桌宠 · 4×17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励与隐私捂眼盾" />
+  <meta property="og:title" content="VibePaw — 桌角那只，陪你认真工作的 3D 小搭子" />
+  <meta property="og:description" content="macOS / Windows 开源 3D 键鼠桌宠 · 7 款原创角色 · 4×17 态动态光标 · 零基础 3D 捏宠工坊 · 密码捂眼护盾与本地 AI / Orca 陪伴" />
   <meta property="og:url" content="https://vibepaw.app/" />
-  <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
+  <meta property="og:image" content="https://vibepaw.app/og-cover.png?v=1.6.8" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="VibePaw — 陪你工作与写代码的 3D 桌面陪伴搭子" />
-  <meta name="twitter:description" content="3D 键鼠桌宠 · 17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励" />
-  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png" />
+  <meta name="twitter:title" content="VibePaw — 桌角那只，陪你认真工作的 3D 小搭子" />
+  <meta name="twitter:description" content="7 款原创 3D 键鼠桌宠 · 17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 本地 AI / Orca 陪伴" />
+  <meta name="twitter:image" content="https://vibepaw.app/og-cover.png?v=1.6.8" />
   <link rel="canonical" href="https://vibepaw.app/" />
   <link rel="icon" href="logo.png" type="image/png" />
-  <link rel="stylesheet" href="demo.css" />
+  <link rel="stylesheet" href="demo.css?v=1.6.8" />
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
       "name": "VibePaw",
       "url": "https://vibepaw.app/",
-      "image": "https://vibepaw.app/og-cover.png",
-      "description": "Your Cozy 3D Desktop Companion for Work & Coding — open-source (GPL-3.0) 3D keyboard & mouse pets, 17-state animated cursor studio, zero-code 3D workshop and gentle work/AI nudges for macOS & Windows.",
+      "image": "https://vibepaw.app/og-cover.png?v=1.6.8",
+      "description": "A quiet 3D desktop companion for work and coding — open-source (GPL-3.0) 3D keyboard & mouse pets, 17-state animated cursor packs, zero-code 3D character workshop, password privacy shield, and pure-local AI / Orca progress companion for macOS & Windows.",
       "applicationCategory": "UtilitiesApplication",
       "operatingSystem": "macOS, Windows",
       "isAccessibleForFree": true,
@@ -36,265 +36,397 @@
   </script>
 </head>
 <body>
-  <div class="bg-ambient" aria-hidden="true">
-    <span class="orb orb-1"></span>
-    <span class="orb orb-2"></span>
-    <span class="orb orb-3"></span>
-    <span class="grid-mesh"></span>
-  </div>
-
-  <header class="topbar-shell">
-    <div class="topbar">
-      <a class="brand" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
-        <img src="logo.png" width="30" height="30" alt="VibePaw Logo" />
-        <span>VibePaw</span>
-        <span id="nav-version-badge" class="badge">v1.6.8</span>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html">
+        <img src="logo.png" width="28" height="28" alt="VibePaw" />
+        <span class="brand-name">VibePaw</span>
+        <span id="nav-version-badge" class="ver-tag">v1.6.8</span>
       </a>
-      <nav class="nav-actions">
-        <a class="workshop-pill-btn" href="workshop.html" data-i18n="navWorkshop">🎨 3D 角色创意工坊</a>
-        <button id="lang-btn" class="ghost-btn" type="button">EN</button>
-        <a class="ghost-btn" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener" data-i18n="navGithub">GitHub ⭐</a>
-        <a id="nav-download" class="primary-btn" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载桌面版</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link nav-workshop" href="workshop.html" data-i18n="navWorkshop">3D 捏宠工坊</a>
+        <button id="lang-btn" class="nav-lang" type="button" aria-label="Switch language">EN</button>
+        <a class="nav-link nav-gh" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a id="nav-download" class="btn-ink sm" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载</a>
       </nav>
     </div>
   </header>
 
-  <main class="container">
-    <section class="hero">
-      <div class="hero-eyebrow">
-        <span class="pulse-dot"></span>
-        <span data-i18n="heroEyebrow">macOS / Windows 原生轻量桌面搭子 · 免费开源 GPL-3.0</span>
-      </div>
-      <h1 data-i18n="heroTitle">陪你工作与写代码的 3D 桌面陪伴搭子</h1>
-      <p class="subtitle" data-i18n="heroSub">
-        3D 键鼠桌宠 · 17 态动态鼠标光标 · 零基础 3D 捏宠工坊 · 暖心办公/AI 激励 —— 敲键追鼠实时互动，输密码自动捂眼，附带纯本地 AI 额度卡片
-      </p>
-      <div class="hero-cta">
-        <a id="hero-download" class="primary-btn lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ 免费下载桌面版</a>
-        <a class="workshop-cta lg" href="workshop.html" data-i18n="heroCtaWorkshop">🎨 进入 3D 角色创意工坊（从零捏新宠）</a>
-        <a class="ghost-btn lg" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener" data-i18n="heroCtaRepo">★ GitHub 源码</a>
-      </div>
-
-      <div class="hero-dl-meta" id="hero-dl-meta">
-        <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">支持 macOS (Apple Silicon / Intel) 与 Windows 10/11 · 开源免费 GPL-3.0</span>
-        <div class="dl-alt-links" id="hero-dl-alts">
-          <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
-        </div>
-      </div>
-
-      <div class="hero-stats" role="list">
-        <div class="stat-pill" role="listitem">
-          <strong data-i18n="stat1Val">7+ 款 3D 桌宠</strong>
-          <span data-i18n="stat1">水豚 · 轻松熊 · Kitty 等实时键鼠互动</span>
-        </div>
-        <div class="stat-pill" role="listitem">
-          <strong data-i18n="stat2Val">4×17 态动态光标</strong>
-          <span data-i18n="stat2">macOS / Win 原生同款动画鼠标指针</span>
-        </div>
-        <div class="stat-pill" role="listitem">
-          <strong data-i18n="stat3Val">零基础 3D 捏宠</strong>
-          <span data-i18n="stat3">16 套盲盒模板 · 手机电脑一键导桌宠</span>
-        </div>
-        <div class="stat-pill" role="listitem">
-          <strong data-i18n="stat4Val">暖心办公/AI 激励</strong>
-          <span data-i18n="stat4">日常陪伴欢呼 · AI 完工提醒与战报</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="playground-card">
-      <div class="chrome-bar">
-        <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-        <span class="chrome-title" data-i18n="chromeTitle">VibePaw Live 3D Interactive Stage — 试着敲击你的实体键盘！</span>
-        <span class="chrome-tag">Three.js WebGL</span>
-      </div>
-
-      <div class="stage-topbar">
-        <div class="skin-tabs" role="tablist" aria-label="3D Skins">
-          <button class="skin-btn active" data-skin="capybara" type="button"><i class="swatch s-capybara"></i><span data-i18n="skinCapybara">水豚噜噜</span></button>
-          <button class="skin-btn" data-skin="rilakkuma" type="button"><i class="swatch s-rilakkuma"></i><span data-i18n="skinRilakkuma">轻松熊</span></button>
-          <button class="skin-btn" data-skin="hellokitty" type="button"><i class="swatch s-hellokitty"></i><span data-i18n="skinHelloKitty">Hello Kitty</span></button>
-          <button class="skin-btn" data-skin="usagi" type="button"><i class="swatch s-usagi"></i><span data-i18n="skinUsagi">乌萨奇</span></button>
-          <button class="skin-btn" data-skin="dimo" type="button"><i class="swatch s-dimo"></i><span data-i18n="skinDimo">迪莫</span></button>
-          <button class="skin-btn" data-skin="doll" type="button"><i class="swatch s-doll"></i><span data-i18n="skinDoll">帽兜娃娃</span></button>
-          <button class="skin-btn" data-skin="cat" type="button"><i class="swatch s-cat"></i><span data-i18n="skinCat">小黑</span></button>
-        </div>
-
-        <div class="stage-meta">
-          <button id="bg-btn" class="mini-btn" type="button" data-i18n="toggleBg">切换深浅壁纸</button>
-          <span class="hint-chip" data-i18n="hintTip">💡 敲键盘 / 晃鼠标 / 点脑袋摸头 / 点耳朵尾巴</span>
-        </div>
-      </div>
-
-      <div id="stage-wrap" class="stage-wrap dark">
-        <div class="stage-spotlight" aria-hidden="true"></div>
-        <div id="ai-pill" class="ai-pill" hidden>
-          <i class="ai-dot"></i>
-          <span id="ai-pill-name" class="ai-name">Devin</span>
-          <span class="ai-sep"></span>
-          <span id="ai-pill-detail" class="ai-detail">待确认</span>
-          <button id="ai-pill-close" class="ai-close" type="button" title="Close">×</button>
-        </div>
-
-        <div id="pet-bubble" class="pet-bubble" hidden>
-          <span id="pb-sender" class="pb-sender">Claude Code</span>
-          <span id="pb-text" class="pb-text"></span>
-        </div>
-
-        <canvas id="stage3d"></canvas>
-        <canvas id="stage2d"></canvas>
-      </div>
-
-      <div class="action-bar">
-        <button id="btn-shield" class="act-btn" type="button" data-i18n="actShield">🙈 输密码捂眼</button>
-        <button id="btn-wait" class="act-btn" type="button" data-i18n="actWait">👋 AI 待确认提醒</button>
-        <button id="btn-celebrate" class="act-btn" type="button" data-i18n="actCelebrate">🎉 AI 完成庆祝</button>
-        <button id="btn-bubble" class="act-btn" type="button" data-i18n="actBubble">💬 暖心/MCP 气泡</button>
-        <button id="btn-strike" class="act-btn" type="button" data-i18n="actStrike">💢 敲太快罢工</button>
-        <button id="btn-type" class="act-btn" type="button" data-i18n="actType">⌨️ 模拟打字</button>
-        <button id="btn-peek" class="act-btn" type="button" data-i18n="actPeek">👀 贴边躲猫猫</button>
-        <button id="btn-sfx" class="act-btn" type="button" data-i18n="actSfx">🔇 治愈音效: 关</button>
-        <button id="btn-card" class="act-btn primary-act" type="button" data-i18n="actCard">📊 生成今日战报 PNG</button>
-      </div>
-
-      <section class="workshop-box" aria-label="Quick Dress-Up Workshop">
-        <div class="ws-head">
-          <div>
-            <strong data-i18n="wsTitle">🎀 现有角色快速换装（配饰与键鼠配色）</strong>
-            <small data-i18n="wsSub">为当前内置角色试戴 3D 头饰、调整键鼠配色，导出 .vibepaw.json 拖进桌面版生效；想从零捏新宠请进入下方「3D 角色创意工坊」</small>
-          </div>
-          <div class="ws-actions">
-            <button id="ws-export" class="mini-btn" type="button" data-i18n="wsExport">⬇ 导出 .vibepaw.json</button>
-            <button id="ws-share" class="mini-btn" type="button" data-i18n="wsShare">🔗 复制分享链接</button>
-            <button id="ws-reset" class="mini-btn" type="button" data-i18n="wsReset">↺ 恢复原版</button>
-          </div>
-        </div>
-
-        <div class="ws-row">
-          <span class="ws-label" data-i18n="wsPresets">精选主题</span>
-          <div id="ws-presets" class="ws-pills"></div>
-        </div>
-
-        <div class="ws-row">
-          <span class="ws-label" data-i18n="wsAcc">3D 头饰</span>
-          <div id="ws-accessories" class="ws-pills">
-            <button class="ws-chip active" data-acc="none" type="button" data-i18n="accNone">无</button>
-            <button class="ws-chip" data-acc="headphones" type="button" data-i18n="accHeadphones">🎧 耳机</button>
-            <button class="ws-chip" data-acc="visor" type="button" data-i18n="accVisor">🕶️ 护目镜</button>
-            <button class="ws-chip" data-acc="halo" type="button" data-i18n="accHalo">✨ 星环</button>
-            <button class="ws-chip" data-acc="crown" type="button" data-i18n="accCrown">👑 皇冠</button>
-          </div>
-        </div>
-
-        <div class="ws-colors">
-          <label><span data-i18n="cBoard">底壳</span><input id="c-board" type="color" value="#233963" /></label>
-          <label><span data-i18n="cDeck">内框</span><input id="c-deck" type="color" value="#335087" /></label>
-          <label><span data-i18n="cKey">键帽</span><input id="c-key" type="color" value="#f7f8fc" /></label>
-          <label><span data-i18n="cMod">功能键</span><input id="c-mod" type="color" value="#c8defa" /></label>
-          <label><span data-i18n="cAccent">高亮键</span><input id="c-accent" type="color" value="#ffdd57" /></label>
-          <label><span data-i18n="cHit">击键光</span><input id="c-hit" type="color" value="#7ce3ff" /></label>
-          <label><span data-i18n="cAccCol">头饰色</span><input id="c-acc" type="color" value="#38bdf8" /></label>
-        </div>
-      </section>
-    </section>
-
-    <!-- 3D 角色创意工坊 Spotlight -->
-    <section class="workshop-spotlight" aria-label="3D Character Creative Workshop">
-      <div class="spot-copy">
-        <span class="spot-badge" data-i18n="spotBadge">✨ 独立创意工坊 · 从零捏新宠</span>
-        <h2 data-i18n="spotTitle">像搭乐高一样，从零捏出你的专属 3D 桌面陪伴搭子</h2>
-        <p data-i18n="spotDesc">
-          零 3D 建模与 AI 基础也能轻松捏出盲盒手办级桌面搭子！自由搭配 6 种体型、14 种耳角、11 种眼神、10 种嘴型、8 种花纹、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键审美配色，电脑/手机实时 360° 拖拽预览，复制短链或导出 .vibepaw-pet.json 一键导入桌面端！
+  <main class="page">
+    <!-- 首屏：左侧克制编辑排版 + 右侧实时高清 v1.6.8 3D 桌宠画廊舞台 -->
+    <section class="hero-gallery" id="live-stage" aria-label="VibePaw Live 3D Companion">
+      <div class="hero-copy">
+        <p class="hero-kicker" data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</p>
+        <h1 data-i18n="heroTitle">桌角那只，陪你认真工作的 3D 小搭子</h1>
+        <p class="hero-lead" data-i18n="heroSub">
+          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 角色、17 态动态光标，以及零打扰的本地 AI 与 Orca 陪伴。
         </p>
-        <ul class="spot-list">
-          <li data-i18n="spotLi1">🎨 16 套盲盒预设模板 + 10 套一键审美配色 + 4 种手办质感</li>
-          <li data-i18n="spotLi2">📱 网页端 &amp; 移动端深度适配：吸顶 3D 舞台 + 360° 拖拽旋转</li>
-          <li data-i18n="spotLi3">📦 一键复制导入链接或导出 .vibepaw-pet.json 秒变桌宠</li>
-        </ul>
-        <div class="spot-actions">
-          <a class="workshop-cta" href="workshop.html" data-i18n="spotBtn">🚀 进入 3D 角色创意工坊（从零捏新宠）→</a>
+
+        <div class="hero-actions">
+          <a id="hero-download" class="btn-ink lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">下载桌面版</a>
+          <a class="btn-paper lg" href="workshop.html" data-i18n="heroCtaWorkshop">3D 捏宠工坊</a>
+        </div>
+
+        <div class="hero-dl-meta" id="hero-dl-meta">
+          <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">支持 macOS (Apple Silicon / Intel) 与 Windows 10/11</span>
+          <div class="dl-alt-links" id="hero-dl-alts">
+            <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
+          </div>
+        </div>
+
+        <div class="hero-cue">
+          <span class="cue-line" aria-hidden="true"></span>
+          <span data-i18n="heroCue">实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。</span>
         </div>
       </div>
-      <a class="spot-media" href="workshop.html" aria-label="Open 3D Workshop">
-        <img src="workshop-preview.png" alt="VibePaw 3D Character Creative Workshop Preview" loading="lazy" />
-      </a>
+
+      <div class="stage-card">
+        <div id="stage-wrap" class="stage-wrap warm">
+          <div class="stage-floor" aria-hidden="true"></div>
+
+          <!-- 顶栏轻量画布工具：深浅桌面底色 + 治愈音效 -->
+          <div class="stage-corner-tools">
+            <button id="bg-btn" class="corner-btn" type="button" title="切换深浅桌面底色" aria-label="切换深浅桌面底色">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+              </svg>
+              <span data-i18n="toggleBg">暗色桌面</span>
+            </button>
+            <button id="btn-sfx" class="corner-btn" type="button" aria-pressed="false">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+              </svg>
+              <span id="sfx-label" data-i18n="actSfxOff">音效关</span>
+            </button>
+          </div>
+
+          <!-- v1.6.8 无遮挡双行玻璃 AI / Orca 状态卡 -->
+          <div id="ai-pill" class="ai-pill is-stacked" hidden role="status" aria-live="polite">
+            <div class="ai-brand">
+              <i id="ai-pill-dot" class="ai-dot"></i>
+              <span id="ai-pill-name" class="ai-name">Orca</span>
+            </div>
+            <div class="ai-meta">
+              <span id="ai-pill-rate" class="ai-rate">128 tok/s</span>
+              <button id="ai-pill-close" class="ai-close" type="button" title="Close" aria-label="Close">×</button>
+            </div>
+            <span id="ai-pill-detail" class="ai-detail">待确认 · Run cargo test &amp; check?</span>
+          </div>
+
+          <!-- 暖心鼓励 / MCP 气泡 -->
+          <div id="pet-bubble" class="pet-bubble" hidden role="status" aria-live="polite">
+            <span id="pb-sender" class="pb-sender">VibePaw</span>
+            <span id="pb-text" class="pb-text"></span>
+          </div>
+
+          <canvas id="stage3d"></canvas>
+          <canvas id="stage2d"></canvas>
+
+          <div class="stage-caption" id="stage-caption" data-i18n="stageCaption">敲键盘 · 移动鼠标 · 点击摸头</div>
+        </div>
+
+        <!-- 7 款内置 3D 角色胶囊切换 -->
+        <div class="skin-tabs" role="tablist" aria-label="3D Characters">
+          <button class="skin-btn active" data-skin="capybara" type="button" role="tab" aria-selected="true"><i class="swatch s-capybara"></i><span data-i18n="skinCapybara">水豚噜噜</span></button>
+          <button class="skin-btn" data-skin="rilakkuma" type="button" role="tab" aria-selected="false"><i class="swatch s-rilakkuma"></i><span data-i18n="skinRilakkuma">轻松熊</span></button>
+          <button class="skin-btn" data-skin="hellokitty" type="button" role="tab" aria-selected="false"><i class="swatch s-hellokitty"></i><span data-i18n="skinHelloKitty">Hello Kitty</span></button>
+          <button class="skin-btn" data-skin="usagi" type="button" role="tab" aria-selected="false"><i class="swatch s-usagi"></i><span data-i18n="skinUsagi">乌萨奇</span></button>
+          <button class="skin-btn" data-skin="dimo" type="button" role="tab" aria-selected="false"><i class="swatch s-dimo"></i><span data-i18n="skinDimo">迪莫</span></button>
+          <button class="skin-btn" data-skin="doll" type="button" role="tab" aria-selected="false"><i class="swatch s-doll"></i><span data-i18n="skinDoll">帽兜娃娃</span></button>
+          <button class="skin-btn" data-skin="cat" type="button" role="tab" aria-selected="false"><i class="swatch s-cat"></i><span data-i18n="skinCat">小黑</span></button>
+        </div>
+
+        <!-- 极简交互体验胶囊条 -->
+        <div class="action-bar" role="group" aria-label="Live Interactions">
+          <button id="btn-type" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2.5"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            <span data-i18n="actType">模拟打字</span>
+          </button>
+          <button id="btn-pet-quick" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4.2 4.2 0 0 1 7-3.1A4.2 4.2 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
+            <span data-i18n="actPet">摸头撒花</span>
+          </button>
+          <button id="btn-shield" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span data-i18n="actShield">密码捂眼</span>
+          </button>
+          <button id="btn-wait" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span data-i18n="actWait">AI / Orca 卡片</span>
+          </button>
+          <button id="btn-celebrate" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 4.8L19 9.7l-5.1 1.9L12 16.5l-1.9-4.9L5 9.7l5.1-1.9L12 3z"/></svg>
+            <span data-i18n="actCelebrate">完工欢呼</span>
+          </button>
+          <button id="btn-bubble" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1L3 21l1.5-4.9A8.5 8.5 0 1 1 21 12z"/></svg>
+            <span data-i18n="actBubble">暖心气泡</span>
+          </button>
+          <button id="btn-peek" class="act-btn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <span data-i18n="actPeek">贴边躲猫猫</span>
+          </button>
+          <button id="btn-dressup-toggle" class="act-btn" type="button" aria-expanded="false">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18h18l-1.5-9-4.5 4-3-6-3 6-4.5-4L3 18z"/></svg>
+            <span data-i18n="actDressup">配饰换装</span>
+          </button>
+          <button id="btn-card" class="act-btn accent-act" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M8 15v-4M12 15V9M16 15v-2"/></svg>
+            <span data-i18n="actCard">战报预览</span>
+          </button>
+        </div>
+
+        <!-- 可展开的轻巧配饰与桌搭换装抽屉 -->
+        <div id="dressup-tray" class="dressup-tray" hidden aria-label="Quick Dress-Up">
+          <div class="dt-head">
+            <span class="dt-title" data-i18n="wsTitle">快速配饰与键鼠配色</span>
+            <div class="dt-actions">
+              <button id="ws-export" class="mini-btn" type="button" data-i18n="wsExport">导出配置</button>
+              <button id="ws-share" class="mini-btn" type="button" data-i18n="wsShare">复制链接</button>
+              <button id="ws-reset" class="mini-btn" type="button" data-i18n="wsReset">恢复原版</button>
+            </div>
+          </div>
+
+          <div class="dt-row">
+            <span class="dt-label" data-i18n="wsAcc">3D 头饰</span>
+            <div id="ws-accessories" class="dt-pills">
+              <button class="ws-chip active" data-acc="none" type="button" data-i18n="accNone">无</button>
+              <button class="ws-chip" data-acc="crown" type="button" data-i18n="accCrown">小皇冠</button>
+              <button class="ws-chip" data-acc="headphones" type="button" data-i18n="accHeadphones">头戴耳机</button>
+              <button class="ws-chip" data-acc="halo" type="button" data-i18n="accHalo">星光环</button>
+              <button class="ws-chip" data-acc="visor" type="button" data-i18n="accVisor">护目镜</button>
+            </div>
+          </div>
+
+          <div class="dt-row">
+            <span class="dt-label" data-i18n="wsPresets">桌搭主题</span>
+            <div id="ws-presets" class="dt-pills"></div>
+          </div>
+
+          <div class="dt-colors">
+            <label><span data-i18n="cBoard">底壳</span><input id="c-board" type="color" value="#6e3c15" /></label>
+            <label><span data-i18n="cDeck">内框</span><input id="c-deck" type="color" value="#f2be52" /></label>
+            <label><span data-i18n="cKey">键帽</span><input id="c-key" type="color" value="#fffef7" /></label>
+            <label><span data-i18n="cMod">功能键</span><input id="c-mod" type="color" value="#ffb347" /></label>
+            <label><span data-i18n="cAccent">高亮键</span><input id="c-accent" type="color" value="#ff8619" /></label>
+            <label><span data-i18n="cHit">击键光</span><input id="c-hit" type="color" value="#ff6d24" /></label>
+            <label><span data-i18n="cAccCol">头饰色</span><input id="c-acc" type="color" value="#e4681e" /></label>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <!-- Bento 核心能力网格 -->
-    <section class="bento-grid" aria-label="Core Features">
-      <article class="feat-card accent-amber">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8.5" r="1.8"/><circle cx="16" cy="8.5" r="1.8"/><circle cx="5.2" cy="13" r="1.6"/><circle cx="18.8" cy="13" r="1.6"/><path d="M8 17.6c0-2.6 1.8-4.4 4-4.4s4 1.8 4 4.4c0 1.5-1.5 2.4-4 2.4s-4-.9-4-2.4z"/></svg>
+    <!-- 展区 1：桌面陪伴与 17 态动态光标 -->
+    <section class="exhibit" aria-label="Companions and Animated Cursors">
+      <div class="exhibit-head">
+        <span class="exhibit-num">01</span>
+        <div class="exhibit-head-copy">
+          <h2 data-i18n="ex1Title">七位桌角搭子，配四套 17 态原生动态光标</h2>
+          <p data-i18n="ex1Lead">每位角色都拥有独立三维雕塑比例与实时键鼠手势。点选下方角色即可直接切换上方舞台，其中四款更附带完整 17 态动态鼠标指针。</p>
         </div>
-        <h3 data-i18n="f1Title">🐾 3D 键鼠互动与贴边陪伴</h3>
-        <p data-i18n="f1Desc">内置水豚噜噜、轻松熊、Hello Kitty、乌萨奇等 7 款手办级 3D 萌宠，实时同步你的敲键节奏与鼠标轨迹；贴边躲猫猫自动收键盘，转头好奇倾听不挡工作画面。</p>
-      </article>
+      </div>
 
-      <article class="feat-card accent-pink">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 3l13 9.5-5.6 1 2.9 6.2-2.3 1.1-2.9-6.2L5 18.5V3z"/></svg>
-        </div>
-        <h3 data-i18n="f2Title">🎀 4 套 17 态同款动态鼠标光标</h3>
-        <p data-i18n="f2Desc">内置鼠标指针美化工坊，覆盖水豚噜噜、轻松熊、Hello Kitty、乌萨奇 4 套完整 17 态动态光标（32–112px 实时调节），macOS &amp; Windows 一键生效并同步切换同款 3D 桌宠，随时恢复默认。</p>
-      </article>
+      <div class="companion-layout">
+        <div class="roster-grid" role="list" aria-label="7 Built-in 3D Characters">
+          <button class="roster-item active" type="button" data-pick-skin="capybara">
+            <span class="roster-dot s-capybara"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinCapybara">水豚噜噜</strong>
+              <small data-i18n="rCapyNote">头顶小橘子 · 柔雾无描边</small>
+            </span>
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+          </button>
 
-      <article class="feat-card accent-violet">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.2 5.4L19.6 10.6l-5.4 2.2L12 18.2l-2.2-5.4-5.4-2.2 5.4-2.2L12 3z"/><path d="M18.5 16l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9.9-2.1z"/></svg>
-        </div>
-        <h3 data-i18n="f3Title">🎨 零基础 3D 捏宠创意工坊</h3>
-        <p data-i18n="f3Desc">零 3D 与 AI 基础也能轻松创作盲盒手办级桌面搭子，电脑与手机 360° 实时拖拽预览，16 套模板与 10 套审美配色自由混搭，短链或文件 1 秒导入桌面。</p>
-      </article>
+          <button class="roster-item" type="button" data-pick-skin="rilakkuma">
+            <span class="roster-dot s-rilakkuma"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinRilakkuma">轻松熊</strong>
+              <small data-i18n="rRilaNote">焦糖蜂蜜 · 慵懒软萌</small>
+            </span>
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+          </button>
 
-      <article class="feat-card accent-cyan">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7-4.5-7-10.2A4.3 4.3 0 0 1 12 7a4.3 4.3 0 0 1 7 3.3c0 5.7-7 10.2-7 10.2z"/></svg>
-        </div>
-        <h3 data-i18n="f4Title">✨ 暖心办公/AI 鼓励与完工欢呼</h3>
-        <p data-i18n="f4Desc">日常工作摸头撒花、三态暖心鼓励与久坐提醒；搭配 AI 编程时自动在待确认招手、完工举手欢呼，内置含字数明细的多维（至多 7 维）今日成果战报海报一键晒图。</p>
-      </article>
+          <button class="roster-item" type="button" data-pick-skin="hellokitty">
+            <span class="roster-dot s-hellokitty"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinHelloKitty">Hello Kitty</strong>
+              <small data-i18n="rKittyNote">经典红蝴蝶结 · 温柔甜系</small>
+            </span>
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+          </button>
 
-      <article class="feat-card accent-blue">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
-        </div>
-        <h3 data-i18n="f5Title">🔒 密码自动捂眼隐私护盾</h3>
-        <p data-i18n="f5Desc">macOS 通过 Carbon SecureInput、Windows 通过原生密码框焦点检测：一旦焦点进入密码框，键盘监听瞬间熔断，3D 萌宠按头部姿态自动捂眼转身。</p>
-      </article>
+          <button class="roster-item" type="button" data-pick-skin="usagi">
+            <span class="roster-dot s-usagi"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinUsagi">乌萨奇</strong>
+              <small data-i18n="rUsagiNote">奶黄蜜桃 · 元气长耳</small>
+            </span>
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
+          </button>
 
-      <article class="feat-card accent-emerald">
-        <div class="feat-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19h16M6 15l4-4 3 3 5-6"/><circle cx="18" cy="8" r="1.5"/></svg>
+          <button class="roster-item" type="button" data-pick-skin="dimo">
+            <span class="roster-dot s-dimo"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinDimo">迪莫</strong>
+              <small data-i18n="rDimoNote">光系星辉 · 经典伙伴</small>
+            </span>
+          </button>
+
+          <button class="roster-item" type="button" data-pick-skin="doll">
+            <span class="roster-dot s-doll"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinDoll">帽兜娃娃</strong>
+              <small data-i18n="rDollNote">冰系帽兜 · 软萌垂耳</small>
+            </span>
+          </button>
+
+          <button class="roster-item" type="button" data-pick-skin="cat">
+            <span class="roster-dot s-cat"></span>
+            <span class="roster-info">
+              <strong data-i18n="skinCat">小黑</strong>
+              <small data-i18n="rCatNote">琥珀猫瞳 · 极简黑猫</small>
+            </span>
+          </button>
         </div>
-        <h3 data-i18n="f6Title">⚡ 纯本地防封 AI 额度与战况卡片</h3>
-        <p data-i18n="f6Desc">明暗自适应双桌面磨砂卡片，100% 纯本地只读扫描 Orca / Codex / Claude Code / Antigravity 等 10+ AI 工具额度与官方重置卡倒计时，零反代、零云端探测。</p>
-      </article>
+
+        <aside class="cursor-card">
+          <div class="cc-top">
+            <span class="cc-kicker" data-i18n="ccKicker">CURSOR STUDIO</span>
+            <h3 data-i18n="ccTitle">4 × 17 态系统级动态鼠标指针</h3>
+            <p data-i18n="ccDesc">
+              覆盖常规指针、手型链接、文本输入、等待加载、拖拽移动与全向缩放等 17 种系统状态。32–112px 实时无级缩放，macOS 与 Windows 一键生效并同步切换同款 3D 桌宠，随时一键恢复系统默认。
+            </p>
+          </div>
+          <div class="cc-states" aria-label="Cursor states">
+            <span data-i18n="cs1">常规指针</span>
+            <span data-i18n="cs2">链接手型</span>
+            <span data-i18n="cs3">文本输入</span>
+            <span data-i18n="cs4">加载动画</span>
+            <span data-i18n="cs5">窗口缩放</span>
+            <span data-i18n="cs6">抓取拖拽</span>
+            <span class="is-accent" data-i18n="csMore">+11 态完整覆盖</span>
+          </div>
+          <div class="cc-foot">
+            <span data-i18n="ccSpec">32–112px 尺寸调节 · 零修改系统核心文件 · 随时还原</span>
+          </div>
+        </aside>
+      </div>
     </section>
 
-    <section class="prompt-box" aria-label="One-Line AI Prompts">
-      <div class="prompt-head">
-        <div class="mcp-title-wrap">
-          <div class="win-dots sm" aria-hidden="true"><span></span><span></span><span></span></div>
-          <span data-i18n="promptTitle">💬 不会折腾？发给豆包或 WorkBuddy 一句话搞定</span>
+    <!-- 展区 2：零基础 3D 捏宠工坊 -->
+    <section class="exhibit" aria-label="3D Character Workshop">
+      <div class="exhibit-head">
+        <span class="exhibit-num">02</span>
+        <div class="exhibit-head-copy">
+          <h2 data-i18n="ex2Title">零基础 3D 捏宠工坊，捏完 1 秒放到桌面</h2>
+          <p data-i18n="ex2Lead">不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制链接或导出文件就能直接变成你的桌面小搭子。</p>
         </div>
-        <button id="copy-prompt" class="mini-btn accent-btn" type="button" data-i18n="copyPromptBtn">📋 一键复制</button>
       </div>
-      <div class="prompt-tabs" role="tablist" aria-label="AI Prompt Presets">
-        <button class="ws-chip active" data-prompt="doubao" type="button" data-i18n="ptDoubao">🫧 发给豆包</button>
-        <button class="ws-chip" data-prompt="workbuddy" type="button" data-i18n="ptWorkbuddy">🤝 发给 WorkBuddy（自动装）</button>
+
+      <div class="workshop-editorial">
+        <div class="we-copy">
+          <p data-i18n="ex2Body">
+            从 16 套官方盲盒预设起步，自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。
+          </p>
+          <dl class="we-specs">
+            <div>
+              <dt data-i18n="wsSpec1K">盲盒预设</dt>
+              <dd data-i18n="wsSpec1V">16 套起点</dd>
+            </div>
+            <div>
+              <dt data-i18n="wsSpec2K">自由配件</dt>
+              <dd data-i18n="wsSpec2V">80+ 部件混搭</dd>
+            </div>
+            <div>
+              <dt data-i18n="wsSpec3K">跨端同步</dt>
+              <dd data-i18n="wsSpec3V">短链 1 秒导入</dd>
+            </div>
+          </dl>
+          <div class="we-cta">
+            <a class="btn-accent" href="workshop.html">
+              <span data-i18n="spotBtn">进入 3D 捏宠工坊</span>
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+          </div>
+        </div>
+
+        <a class="we-frame" href="workshop.html" aria-label="Open 3D Pet Workshop">
+          <img src="workshop-preview.png?v=1.6.8" alt="VibePaw 3D Character Creative Workshop" loading="lazy" />
+        </a>
       </div>
-      <div id="prompt-preview" class="prompt-preview"></div>
     </section>
 
-    <section class="mcp-box">
-      <div class="mcp-head">
-        <div class="mcp-title-wrap">
-          <div class="win-dots sm" aria-hidden="true"><span></span><span></span><span></span></div>
-          <span data-i18n="mcpTitle">🔌 开发者与直播扩展 · 7 项 MCP 工具（Claude Code / Cursor / Codex）&amp; OBS 透明源</span>
+    <!-- 展区 3：零打扰的办公与 AI / Orca 陪伴 -->
+    <section class="exhibit" aria-label="Calm Work and Local AI Companion">
+      <div class="exhibit-head">
+        <span class="exhibit-num">03</span>
+        <div class="exhibit-head-copy">
+          <h2 data-i18n="ex3Title">零打扰的日常办公，与纯本地 AI / Orca 陪伴</h2>
+          <p data-i18n="ex3Lead">平时安安静静守在桌角，贴边躲猫猫不挡窗口；只在密码输入、需要你确认、或者漫长任务完工的那一刻，给出刚刚好的回应。</p>
         </div>
-        <button id="copy-mcp" class="mini-btn" type="button" data-i18n="copyBtn">复制配置 JSON</button>
       </div>
-      <pre><code id="mcp-code">{
+
+      <div class="calm-columns">
+        <article class="calm-col">
+          <div class="calm-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          </div>
+          <h3 data-i18n="c1Title">密码框零穿模捂眼 &amp; 100% 本地只读</h3>
+          <p data-i18n="c1Desc">
+            macOS 接入系统 SecureInput、Windows 接入原生密码框焦点检测：一旦输入密码，监听立即熔断，3D 小搭子自然抬手捂眼。所有 AI 额度与状态扫描 100% 纯本地只读，零反代、零云端探测。
+          </p>
+        </article>
+
+        <article class="calm-col">
+          <div class="calm-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16M7 15v-4M12 15V7M17 15v-6"/></svg>
+          </div>
+          <h3 data-i18n="c2Title">Orca / Claude / Codex 陪伴与多维战报</h3>
+          <p data-i18n="c2Desc">
+            同时关注 Orca、Claude Code、Codex、Antigravity 等 10+ AI 工具进度——需要你确认时轻挥手提醒，完工时举手欢呼。内置含手敲与 AI 输出字数明细的多维今日战报海报，一键生成保存。
+          </p>
+          <button id="btn-card-feature" class="inline-link-btn" type="button">
+            <span data-i18n="c2Cta">一键预览今日战报海报</span>
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </button>
+        </article>
+
+        <article class="calm-col">
+          <div class="calm-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </div>
+          <h3 data-i18n="c3Title">开机静默自启 &amp; 应用内原生自动升级</h3>
+          <p data-i18n="c3Desc">
+            Tauri 原生轻量桌面架构，低内存低占用；支持 macOS LaunchAgent 与 Windows 开机静默自启，开机后直接安静现身桌角。内置签名校验原生升级，新版本应用内一键平滑更新。
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- 克制折叠的开发者扩展抽屉 -->
+    <section class="dev-section" aria-label="Developer Extensions">
+      <details class="dev-drawer">
+        <summary>
+          <span class="dev-sum-text">
+            <strong data-i18n="devSummaryTitle">开发者与直播扩展</strong>
+            <span data-i18n="devSummarySub">7 项 MCP 工具协议（Claude Code / Cursor / Codex）与 OBS 透明画布</span>
+          </span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+        </summary>
+        <div class="dev-body">
+          <div class="dev-col">
+            <div class="dev-col-head">
+              <span data-i18n="mcpLabel">MCP 配置（Claude Code / Cursor / Codex）</span>
+              <button id="copy-mcp" class="mini-btn" type="button" data-i18n="copyBtn">复制 JSON</button>
+            </div>
+            <pre class="code-paper"><code id="mcp-code">{
   "mcpServers": {
     "vibepaw": {
       "command": "/Applications/VibePaw.app/Contents/MacOS/VibePaw",
@@ -302,14 +434,25 @@
     }
   }
 }</code></pre>
+          </div>
+          <div class="dev-col dev-obs">
+            <span class="dev-obs-title" data-i18n="obsTitle">OBS 透明源与自定义事件</span>
+            <p data-i18n="obsDesc">
+              桌面版内置本地透明画布模式，无需绿幕抠像即可直接作为 OBS Browser Source 叠加到直播或录屏画面；接入 MCP 后，AI Agent 可直接让桌宠发送气泡消息、表达情绪或触发庆祝动效。
+            </p>
+          </div>
+        </div>
+      </details>
     </section>
-    <section class="download-banner" aria-label="Download VibePaw">
-      <div class="dl-banner-copy">
-        <strong data-i18n="dlBannerTitle">🐾 立刻把 3D 桌面陪伴搭子请回你的电脑</strong>
+
+    <!-- 柔和清爽收尾下载条 -->
+    <section class="closing-band" aria-label="Download VibePaw">
+      <div class="closing-copy">
+        <h2 data-i18n="dlBannerTitle">把这只 3D 小搭子请到你的桌角</h2>
         <p data-i18n="dlBannerDesc">免费开源（GPL-3.0）· 原生轻量不卡顿 · 自动识别 macOS (Apple Silicon / Intel) 与 Windows 10/11</p>
       </div>
-      <div class="dl-banner-actions">
-        <a id="bottom-download" class="primary-btn lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">⬇ 免费下载桌面版</a>
+      <div class="closing-actions">
+        <a id="bottom-download" class="btn-ink lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">下载桌面版</a>
         <div class="dl-alt-links" id="bottom-dl-alts">
           <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
         </div>
@@ -317,35 +460,43 @@
     </section>
   </main>
 
-  <footer>
+  <footer class="site-footer">
     <p>
-      GPL-3.0 Open Source ·
-      <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a> ·
-      <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a> ·
-      <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a> ·
+      <span>GPL-3.0</span>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a>
+      <span class="f-sep" aria-hidden="true">·</span>
       <a href="https://github.com/Arongjun/VibePaw/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
     </p>
   </footer>
 
+  <!-- 今日战报预览弹窗 -->
   <div id="card-modal" class="card-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cm-title">
     <div class="cm-dialog">
       <div class="cm-head">
-        <strong id="cm-title" data-i18n="cmTitle">📊 今日陪伴与 Vibe 战报预览</strong>
-        <button id="cm-close" class="mini-btn" type="button">×</button>
+        <strong id="cm-title" data-i18n="cmTitle">今日陪伴与 Vibe 战报预览</strong>
+        <div class="cm-head-tools">
+          <button id="cm-theme-btn" class="mini-btn" type="button" data-i18n="cmThemeDark">切换黑曜版</button>
+          <button id="cm-close" class="mini-btn icon-x" type="button" aria-label="Close">×</button>
+        </div>
       </div>
       <div class="cm-body">
         <img id="cm-img" alt="VibePaw Daily Companion &amp; Vibe Report Preview" />
       </div>
       <div class="cm-foot">
-        <span id="cm-tip" class="cm-tip" data-i18n="cmTip">桌面版还支持实测本机 Claude / Codex / Antigravity 今日真实 Token 并一键分享微信 / QQ</span>
+        <span id="cm-tip" class="cm-tip" data-i18n="cmTip">桌面版会自动汇总本机 Orca / Claude Code / Codex / Antigravity 今日真实 Token 并一键分享</span>
         <div class="cm-actions">
-          <button id="cm-copy" class="mini-btn" type="button" data-i18n="cmCopy">📋 复制图片</button>
-          <button id="cm-download" class="primary-btn" type="button" data-i18n="cmSave">⬇ 保存战报 PNG</button>
+          <button id="cm-copy" class="mini-btn" type="button" data-i18n="cmCopy">复制图片</button>
+          <button id="cm-download" class="btn-ink sm" type="button" data-i18n="cmSave">保存战报 PNG</button>
         </div>
       </div>
     </div>
   </div>
 
-  <script type="module" src="demo.js"></script>
+  <script type="module" src="demo.js?v=1.6.8"></script>
 </body>
 </html>
