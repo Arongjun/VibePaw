@@ -1147,7 +1147,28 @@ export function createHelloKittyLive(canvas) {
     hitColor: hit,
     modLabels,
     accentLabels,
-    anchor: { rx: HEAD_RX, topY: HEAD_RY + 0.04, eyeY: -0.02, frontZ: HEAD_RZ, scale: 1.0 },
+    anchor: {
+      rx: HEAD_RX,
+      topY: HEAD_RY + 0.04,
+      eyeY: -0.02,
+      frontZ: HEAD_RZ,
+      scale: 1.0,
+      byType: {
+        // 佩戴耳机或皇冠时自动收起左耳红蝴蝶结并精准贴合，零穿模零撞车
+        crown: { topY: HEAD_RY + 0.015, offsetX: 0.0, offsetZ: 0.03, rotZ: -0.05 },
+        headphones: {
+          topY: HEAD_RY + 0.02,
+          bandRx: 0.90,
+          bandY: -0.04,
+          cupRx: 0.91,
+          cupY: -0.02,
+          z: 0.04,
+        },
+      },
+    },
+    onAccessoryChange: (hw) => {
+      bowPivot.visible = !hw.hideNative;
+    },
   });
 
   // Hello Kitty 专属三丽鸥樱花与粉心特效（严格不加呼噜鼻泡，保持优雅甜美气质）
@@ -1289,7 +1310,11 @@ export function createHelloKittyLive(canvas) {
     const h = canvas.clientHeight || 1;
     ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    if (ray.intersectObjects(hitHeadMeshes, true).length) {
+    const visibleHeadMeshes = hitHeadMeshes.filter((m) => {
+      for (let o = m; o; o = o.parent) if (!o.visible) return false;
+      return true;
+    });
+    if (ray.intersectObjects(visibleHeadMeshes, true).length) {
       head.getWorldPosition(headWorld).project(camera);
       return { part: "head", side: ndc.x < headWorld.x ? -1 : 1 };
     }
@@ -1468,7 +1493,7 @@ export function createHelloKittyLive(canvas) {
     const actEnv = S.idleActKind ? smootherstep(0.0, 0.16, actU) * (1 - smootherstep(0.84, 1.0, actU)) : 0;
 
     const chinGoal = S.idleActKind === "chin_rest" ? actEnv : 0;
-    const bowPatGoal = S.idleActKind === "bow_pat" ? actEnv : 0;
+    const bowPatGoal = bowPivot.visible && S.idleActKind === "bow_pat" ? actEnv : 0;
     const napGoal = asleep ? (show && !grabbed && !shielding && ep.amt < 0.05 ? 1 : 0) : (S.idleActKind === "graceful_nap" ? actEnv : 0);
     S.chinAmt += (chinGoal - S.chinAmt) * ease(chinGoal ? 5.2 : 12);
     S.bowPatAmt += (bowPatGoal - S.bowPatAmt) * ease(bowPatGoal ? 5.8 : 12);

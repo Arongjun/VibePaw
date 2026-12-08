@@ -5,6 +5,51 @@ import * as THREE from "../vendor/three.module.js";
 
 export const ACCESSORY_TYPES = ["none", "headphones", "visor", "halo", "crown"];
 
+/**
+ * 原生头饰智能替换规则（方案 A：佩戴头顶类外置头饰时自动收起原生头饰，摘下无缝恢复，杜绝叠罗汉与穿模）。
+ */
+export const NATIVE_HEADWEAR_RULES = Object.freeze({
+  capybara: Object.freeze({
+    nativeId: "tangerine",
+    labelZh: "原版小橘子",
+    labelEn: "Tangerine",
+    replacedBy: Object.freeze(["crown", "headphones", "halo"]),
+  }),
+  hellokitty: Object.freeze({
+    nativeId: "bow",
+    labelZh: "红蝴蝶结",
+    labelEn: "Red Bow",
+    replacedBy: Object.freeze(["headphones", "crown"]),
+  }),
+});
+
+export function resolveHeadwearState(skinId, accessory = "none") {
+  const acc = ACCESSORY_TYPES.includes(accessory) ? accessory : "none";
+  const rule = NATIVE_HEADWEAR_RULES[skinId] || null;
+  const hideNative = !!(rule && acc !== "none" && rule.replacedBy.includes(acc));
+  return {
+    skinId: skinId || "",
+    accessory: acc,
+    hasNative: !!rule,
+    nativeId: rule?.nativeId || null,
+    nativeLabelZh: rule?.labelZh || null,
+    nativeLabelEn: rule?.labelEn || null,
+    hideNative,
+  };
+}
+
+export function resolveAccessoryAnchor(anchor = {}, accessory = "none") {
+  const base = {
+    scale: anchor.scale ?? 1,
+    rx: anchor.rx ?? 0.72,
+    topY: anchor.topY ?? 0.65,
+    eyeY: anchor.eyeY ?? 0.04,
+    frontZ: anchor.frontZ ?? 0.66,
+  };
+  const patch = anchor.byType?.[accessory];
+  return patch ? { ...base, ...patch } : base;
+}
+
 export const THEME_PRESETS = [
   {
     id: "default",
@@ -160,25 +205,31 @@ function buildAccessory(group, type, hexColor, anchor) {
   const col = new THREE.Color(hexColor || "#38bdf8");
   const darkCol = col.clone().multiplyScalar(0.32);
   const brightCol = col.clone().lerp(new THREE.Color(0xffffff), 0.35);
-  const s = anchor.scale || 1;
-  const rx = anchor.rx || 0.72;
-  const topY = anchor.topY || 0.65;
-  const eyeY = anchor.eyeY ?? 0.04;
-  const frontZ = anchor.frontZ || 0.66;
+  const a = resolveAccessoryAnchor(anchor, type);
+  const s = a.scale || 1;
+  const rx = a.rx || 0.72;
+  const topY = a.topY ?? 0.65;
+  const eyeY = a.eyeY ?? 0.04;
+  const frontZ = a.frontZ || 0.66;
 
   if (type === "headphones") {
     const matBand = new THREE.MeshBasicMaterial({ color: darkCol });
     const matCup = new THREE.MeshBasicMaterial({ color: col });
     const matRing = new THREE.MeshBasicMaterial({ color: brightCol });
 
-    const archR = rx + 0.06 * s;
+    const bandBaseRx = a.bandRx ?? rx;
+    const cupBaseRx = a.cupRx ?? rx;
+    const archR = bandBaseRx + 0.06 * s;
+    const bandY = a.bandY ?? Math.max(0.06 * s, topY - archR + 0.10 * s);
+    const cupY = a.cupY ?? (eyeY + 0.02 * s);
+    const zOff = a.z ?? 0.01;
     const band = new THREE.Mesh(
       new THREE.TorusGeometry(archR, 0.055 * s, 10, 28, Math.PI * 0.94),
       matBand,
     );
     band.rotation.z = Math.PI * 0.03;
     band.rotation.x = 0.08;
-    band.position.set(0, Math.max(0.06 * s, topY - archR + 0.10 * s), 0.01);
+    band.position.set(0, bandY, zOff);
     group.add(band);
 
     const cupGeo = new THREE.CylinderGeometry(0.18 * s, 0.18 * s, 0.095 * s, 20);
@@ -186,12 +237,12 @@ function buildAccessory(group, type, hexColor, anchor) {
     for (const side of [-1, 1]) {
       const cup = new THREE.Mesh(cupGeo, matCup);
       cup.rotation.z = Math.PI / 2;
-      cup.position.set(side * (rx + 0.05 * s), eyeY + 0.02 * s, 0.01);
+      cup.position.set(side * (cupBaseRx + 0.05 * s), cupY, zOff);
       group.add(cup);
 
       const ring = new THREE.Mesh(ringGeo, matRing);
       ring.rotation.y = side * (Math.PI / 2);
-      ring.position.set(side * (rx + 0.102 * s), eyeY + 0.02 * s, 0.01);
+      ring.position.set(side * (cupBaseRx + 0.102 * s), cupY, zOff);
       group.add(ring);
     }
     return { kind: "headphones" };
@@ -213,7 +264,7 @@ function buildAccessory(group, type, hexColor, anchor) {
       matGlass,
     );
     lens.scale.set(rx / r + 0.04, 1, frontZ / r + 0.06);
-    visorGroup.position.set(0, eyeY + 0.02 * s, 0.02 * s);
+    visorGroup.position.set(0, eyeY + 0.02 * s, (a.offsetZ ?? 0.02) * s);
     visorGroup.add(lens);
 
     const topStrip = new THREE.Mesh(
@@ -232,8 +283,8 @@ function buildAccessory(group, type, hexColor, anchor) {
 
   if (type === "halo") {
     const haloPivot = new THREE.Group();
-    const baseY = topY + 0.22 * s;
-    haloPivot.position.set(0, baseY, -0.02);
+    const baseY = topY + (a.haloOffsetY ?? 0.22) * s;
+    haloPivot.position.set(0, baseY, a.offsetZ ?? -0.02);
     haloPivot.rotation.x = 0.16;
 
     const ring = new THREE.Mesh(
@@ -257,10 +308,10 @@ function buildAccessory(group, type, hexColor, anchor) {
 
   if (type === "crown") {
     const crownPivot = new THREE.Group();
-    const baseY = topY + 0.06 * s;
-    crownPivot.position.set(0.04 * s, baseY, 0.04 * s);
-    crownPivot.rotation.z = -0.1;
-    crownPivot.rotation.x = 0.08;
+    const baseY = topY + (a.crownOffsetY ?? 0.06) * s;
+    crownPivot.position.set((a.offsetX ?? 0.04) * s, baseY, (a.offsetZ ?? 0.04) * s);
+    crownPivot.rotation.z = a.rotZ ?? -0.1;
+    crownPivot.rotation.x = a.rotX ?? 0.08;
 
     const goldMat = new THREE.MeshBasicMaterial({ color: col });
     const gemMat = new THREE.MeshBasicMaterial({ color: brightCol });
@@ -317,6 +368,7 @@ export function createThemeController({
   modLabels,
   accentLabels,
   anchor,
+  onAccessoryChange = null,
 }) {
   const origBoard = boardBase?.material?.color?.clone?.() || null;
   const origDeck = boardDeck?.material?.color?.clone?.() || null;
@@ -330,6 +382,7 @@ export function createThemeController({
 
   let activeTheme = null;
   let animHandle = null;
+  let lastHeadwear = resolveHeadwearState(skinId, "none");
 
   function apply(rawTheme) {
     const theme = normalizeTheme(rawTheme);
@@ -370,12 +423,15 @@ export function createThemeController({
       capMesh.instanceColor.needsUpdate = true;
     }
 
+    const accType = theme?.accessory || "none";
+    lastHeadwear = resolveHeadwearState(skinId, accType);
     animHandle = buildAccessory(
       accessoryGroup,
-      theme?.accessory || "none",
+      accType,
       theme?.accessoryColor || "#38bdf8",
       anchor || {},
     );
+    onAccessoryChange?.(lastHeadwear);
     return activeTheme;
   }
 
@@ -393,11 +449,14 @@ export function createThemeController({
     disposeGroup(accessoryGroup);
     head?.remove(accessoryGroup);
     animHandle = null;
+    lastHeadwear = resolveHeadwearState(skinId, "none");
+    onAccessoryChange?.(lastHeadwear);
   }
 
   return {
     apply,
     get: () => activeTheme,
+    getHeadwearState: () => lastHeadwear,
     update,
     dispose,
   };

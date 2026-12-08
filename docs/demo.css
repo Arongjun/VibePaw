@@ -879,6 +879,15 @@ a {
   flex-wrap: wrap;
 }
 
+.dt-note {
+  font-size: 11px;
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .ws-chip {
   appearance: none;
   border: 1px solid var(--line);

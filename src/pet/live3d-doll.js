@@ -1262,7 +1262,19 @@ export function createDollLive(canvas) {
     hitColor,
     modLabels,
     accentLabels: new Set(["esc", "`", "ret"]),
-    anchor: { rx: 0.58, topY: 0.53, eyeY: -0.01, frontZ: 0.44, scale: 0.74 },
+    anchor: {
+      rx: 0.58,
+      topY: 0.54,
+      eyeY: -0.01,
+      frontZ: 0.44,
+      scale: 0.74,
+      byType: {
+        // 微调皇冠与耳机锚点以自然贴合圆拱白帽兜顶部与双耳外廓
+        crown: { topY: 0.558, offsetX: 0.0, offsetZ: 0.02, rotZ: -0.04 },
+        headphones: { topY: 0.555, bandRx: 0.595, cupRx: 0.60, cupY: 0.01 },
+        halo: { topY: 0.55 },
+      },
+    },
   });
 
   // 帽兜娃娃专属冰晶雪花 / 冰蓝薰衣草 Zzz（温柔小精灵气质，严格关闭呼噜鼻泡）

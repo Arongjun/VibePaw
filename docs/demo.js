@@ -3,7 +3,7 @@
 
 import { SKINS } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
-import { THEME_PRESETS, normalizeTheme, serializeTheme } from "./pet/theme-kit.js";
+import { THEME_PRESETS, normalizeTheme, resolveHeadwearState, serializeTheme } from "./pet/theme-kit.js";
 import { createSfxEngine } from "./sfx.js";
 import { createStatsTracker, renderVibeCardDataUrl } from "./vibe-card.js";
 import {
@@ -93,6 +93,8 @@ const I18N = {
     wsAcc: "3D 头饰",
     wsPresets: "桌搭主题",
     accNone: "无",
+    accNoneCapybara: "原版小橘子",
+    accReplacedPrefix: "已自动收起",
     accCrown: "小皇冠",
     accHeadphones: "头戴耳机",
     accHalo: "星光环",
@@ -205,6 +207,8 @@ const I18N = {
     wsAcc: "Headwear",
     wsPresets: "Desk themes",
     accNone: "None",
+    accNoneCapybara: "Tangerine",
+    accReplacedSuffix: " auto-hidden",
     accCrown: "Crown",
     accHeadphones: "Headphones",
     accHalo: "Halo",
@@ -420,6 +424,7 @@ function applyLang() {
   syncCardThemeBtn();
   document.getElementById("lang-btn").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetButtons();
+  syncAccessoryHintUI();
   if (!aiPill.hidden) renderAiCardState();
   renderSmartDownload();
 }
@@ -559,6 +564,7 @@ async function mountSkin(id) {
   // 强制开启 Retina 2x MSAA 高清挡位，确保官网模型与桌面版 v1.6.8 画质 100% 一致
   live?.setQuality?.("high");
   if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
+  syncAccessoryHintUI();
   resize2d();
 }
 
@@ -919,6 +925,7 @@ cmCopy.addEventListener("click", async () => {
 /* ---------------- 快速配饰与键鼠换装 ---------------- */
 const wsPresetsEl = document.getElementById("ws-presets");
 const wsAccEl = document.getElementById("ws-accessories");
+const wsAccNoteEl = document.getElementById("ws-acc-note");
 const cBoard = document.getElementById("c-board");
 const cDeck = document.getElementById("c-deck");
 const cKey = document.getElementById("c-key");
@@ -963,11 +970,33 @@ function syncWorkshopControls(theme) {
   if (theme?.accessoryColor) cAcc.value = theme.accessoryColor;
 }
 
+function syncAccessoryHintUI() {
+  const dict = I18N[lang];
+  const noneBtn = wsAccEl?.querySelector('[data-acc="none"]');
+  if (noneBtn) {
+    noneBtn.textContent = S.skinId === "capybara" ? dict.accNoneCapybara : dict.accNone;
+  }
+  if (!wsAccNoteEl) return;
+  const activeAcc = S.customTheme?.accessory || wsAccEl?.querySelector(".ws-chip.active")?.dataset.acc || "none";
+  const hw = resolveHeadwearState(S.skinId, activeAcc);
+  if (hw.hideNative) {
+    wsAccNoteEl.textContent =
+      lang === "en"
+        ? `${hw.nativeLabelEn}${dict.accReplacedSuffix}`
+        : `${dict.accReplacedPrefix}${hw.nativeLabelZh}`;
+    wsAccNoteEl.hidden = false;
+  } else {
+    wsAccNoteEl.textContent = "";
+    wsAccNoteEl.hidden = true;
+  }
+}
+
 function applyWorkshopTheme(raw, syncInputs = true) {
   const norm = normalizeTheme(raw);
   S.customTheme = norm;
   live?.setTheme?.(norm);
   if (syncInputs) syncWorkshopControls(norm);
+  syncAccessoryHintUI();
 }
 
 function renderPresetButtons() {

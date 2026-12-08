@@ -4,7 +4,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BufferGeometry, Color, Group, Mesh, PerspectiveCamera, Ray, ShaderMaterial, Vector3 } from "../src/vendor/three.module.js";
-import { createPlushArmOutline, createPlushArmPose, deriveCoverInkColor } from "../src/pet/theme-kit.js";
+import {
+  createPlushArmOutline,
+  createPlushArmPose,
+  createThemeController,
+  deriveCoverInkColor,
+  resolveAccessoryAnchor,
+  resolveHeadwearState,
+} from "../src/pet/theme-kit.js";
 
 // Model-local right eye socket, shoulder and elbow positions from the three short-arm rigs.
 const rigs = [
@@ -128,4 +135,89 @@ test("cover ink preserves high-contrast outlines and softly adapts low-contrast 
   const darkOut = new Color("#1e2028");
   const adaptedDark = deriveCoverInkColor(darkFace, darkOut);
   assert.ok(contrast(darkFace, adaptedDark) >= 3.4);
+});
+
+test("smart headwear rules replace capybara tangerine on crown/headphones/halo and preserve on visor/none", () => {
+  for (const acc of ["crown", "headphones", "halo"]) {
+    const st = resolveHeadwearState("capybara", acc);
+    assert.equal(st.hideNative, true, `capybara ${acc} should hide tangerine`);
+    assert.equal(st.nativeId, "tangerine");
+    assert.equal(st.nativeLabelZh, "原版小橘子");
+    assert.equal(st.nativeLabelEn, "Tangerine");
+  }
+  for (const acc of ["none", "visor"]) {
+    const st = resolveHeadwearState("capybara", acc);
+    assert.equal(st.hideNative, false, `capybara ${acc} should keep tangerine`);
+  }
+});
+
+test("smart headwear rules replace Hello Kitty bow on headphones/crown and preserve on halo/visor/none", () => {
+  for (const acc of ["headphones", "crown"]) {
+    const st = resolveHeadwearState("hellokitty", acc);
+    assert.equal(st.hideNative, true, `hellokitty ${acc} should hide bow`);
+    assert.equal(st.nativeId, "bow");
+  }
+  for (const acc of ["none", "halo", "visor"]) {
+    const st = resolveHeadwearState("hellokitty", acc);
+    assert.equal(st.hideNative, false, `hellokitty ${acc} should keep bow`);
+  }
+  for (const skin of ["rilakkuma", "usagi", "dimo", "doll", "cat"]) {
+    for (const acc of ["none", "crown", "headphones", "halo", "visor"]) {
+      assert.equal(resolveHeadwearState(skin, acc).hideNative, false);
+    }
+  }
+});
+
+test("createThemeController toggles native headwear visibility and applies lowered crown anchor cleanly", () => {
+  const head = new Group();
+  const nativeTangerine = new Group();
+  head.add(nativeTangerine);
+
+  const crownY = 0.554;
+  const anchor = {
+    rx: 0.726,
+    topY: crownY,
+    eyeY: 0.314,
+    frontZ: 0.82,
+    scale: 1.0,
+    byType: {
+      crown: { topY: crownY + 0.008, offsetX: 0, offsetZ: 0.02 },
+      headphones: { topY: crownY + 0.01, bandRx: 0.595, bandY: 0.005, cupRx: 0.625, cupY: 0.17 },
+      visor: { rx: 0.58, frontZ: 0.62, eyeY: 0.305 },
+    },
+  };
+  assert.equal(resolveAccessoryAnchor(anchor, "crown").topY, crownY + 0.008);
+  assert.equal(resolveAccessoryAnchor(anchor, "halo").topY, crownY);
+
+  const events = [];
+  const ctrl = createThemeController({
+    skinId: "capybara",
+    head,
+    anchor,
+    onAccessoryChange: (hw) => {
+      nativeTangerine.visible = !hw.hideNative;
+      events.push(`${hw.accessory}:${nativeTangerine.visible}`);
+    },
+  });
+
+  ctrl.apply({ id: "t1", accessory: "crown", accessoryColor: "#fbbf24" });
+  assert.equal(nativeTangerine.visible, false);
+  const accGroup = head.children.find((c) => c.name === "vibepaw-accessory-capybara");
+  assert.ok(accGroup && accGroup.children.length === 1);
+  // 皇冠锚点应贴合光洁颅顶（< crownY + 0.10），绝不悬空在小橘子顶（crownY + 0.31）
+  assert.ok(accGroup.children[0].position.y < crownY + 0.10);
+
+  ctrl.apply({ id: "t2", accessory: "visor", accessoryColor: "#38bdf8" });
+  assert.equal(nativeTangerine.visible, true);
+
+  ctrl.apply({ id: "t3", accessory: "headphones", accessoryColor: "#e4681e" });
+  assert.equal(nativeTangerine.visible, false);
+
+  ctrl.apply(null);
+  assert.equal(nativeTangerine.visible, true);
+  assert.equal(accGroup.children.length, 0);
+  assert.deepEqual(events, ["crown:false", "visor:true", "headphones:false", "none:true"]);
+
+  ctrl.dispose();
+  assert.equal(nativeTangerine.visible, true);
 });

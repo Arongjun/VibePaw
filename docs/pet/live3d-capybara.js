@@ -3085,7 +3085,31 @@ export function createCapybaraLive(canvas) {
     hitColor: hit,
     modLabels,
     accentLabels,
-    anchor: { rx: HEAD_RX, topY: headCrownY + 0.25, eyeY: 0.314, frontZ: HEAD_RZ + 0.14, scale: 1.0 },
+    anchor: {
+      rx: HEAD_RX,
+      topY: headCrownY,
+      eyeY: 0.314,
+      frontZ: HEAD_RZ + 0.14,
+      scale: 1.0,
+      byType: {
+        // 头顶类外置头饰自动收起小橘子并重锚至光洁颅顶正位（零悬空、零叠戴）
+        crown: { topY: headCrownY + 0.008, offsetX: 0.0, offsetZ: 0.02, rotZ: -0.05, rotX: 0.06 },
+        halo: { topY: headCrownY + 0.02, haloOffsetY: 0.18 },
+        headphones: {
+          topY: headCrownY + 0.01,
+          bandRx: 0.595,
+          bandY: 0.005,
+          cupRx: 0.625,
+          cupY: 0.17,
+          z: 0.03,
+        },
+        // 护目镜自然贴合高位眼部，与头顶原版小橘子零冲突
+        visor: { rx: 0.58, frontZ: 0.62, eyeY: 0.305 },
+      },
+    },
+    onAccessoryChange: (hw) => {
+      tangerinePivot.visible = !hw.hideNative;
+    },
   });
 
   /* ==================== 情绪与动作状态机 ==================== */
@@ -3289,7 +3313,11 @@ export function createCapybaraLive(canvas) {
     const h = canvas.clientHeight || 1;
     ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    if (ray.intersectObjects(hitHeadMeshes, true).length) {
+    const visibleHeadMeshes = hitHeadMeshes.filter((m) => {
+      for (let o = m; o; o = o.parent) if (!o.visible) return false;
+      return true;
+    });
+    if (ray.intersectObjects(visibleHeadMeshes, true).length) {
       head.getWorldPosition(headWorld).project(camera);
       return { part: "head", side: ndc.x < headWorld.x ? -1 : 1 };
     }
@@ -4171,22 +4199,25 @@ export function createCapybaraLive(canvas) {
       if (Math.abs(e.rzVel) > 0.025 || Math.abs(e.rz - targetRz) > 0.005) earsMoving = true;
     }
 
-    // 头顶小橘子弹性跟晃（紧贴圆润头冠不悬空）
-    const tanTargetRz = -S.tilt * (effActKind === "balance" ? mix(0.45, 0.85, effActEnv) : 0.45) + (typing ? Math.sin(t / 120) * 0.04 : 0);
-    const tanTargetRx = -(S.nod - BASE_HEAD_PITCH) * 0.32;
-    const tanTargetY = tanBaseY + jumpY * 0.03 + patBounce * 0.14;
-    [tanState.rz, tanState.rzVel] = damp(tanState.rz, tanState.rzVel, tanTargetRz, 10, dt);
-    [tanState.rx, tanState.rxVel] = damp(tanState.rx, tanState.rxVel, tanTargetRx, 10, dt);
-    [tanState.y, tanState.yVel] = damp(tanState.y, tanState.yVel, tanTargetY, 14, dt);
-    tangerinePivot.rotation.set(tanState.rx, 0, tanState.rz);
-    tangerinePivot.position.y = clamp(tanState.y, tanBaseY - 0.008, tanBaseY + 0.024);
-    const tanMoving = (
-      Math.abs(tanState.rzVel) > 0.025
-      || Math.abs(tanState.rxVel) > 0.025
-      || Math.abs(tanState.yVel) > 0.01
-      || Math.abs(tanState.rz - tanTargetRz) > 0.005
-      || Math.abs(tanState.rx - tanTargetRx) > 0.005
-    );
+    // 头顶小橘子弹性跟晃（佩戴头顶外置头饰自动收起小橘子时静默跳过，避免悬空/报错）
+    let tanMoving = false;
+    if (tangerinePivot.visible) {
+      const tanTargetRz = -S.tilt * (effActKind === "balance" ? mix(0.45, 0.85, effActEnv) : 0.45) + (typing ? Math.sin(t / 120) * 0.04 : 0);
+      const tanTargetRx = -(S.nod - BASE_HEAD_PITCH) * 0.32;
+      const tanTargetY = tanBaseY + jumpY * 0.03 + patBounce * 0.14;
+      [tanState.rz, tanState.rzVel] = damp(tanState.rz, tanState.rzVel, tanTargetRz, 10, dt);
+      [tanState.rx, tanState.rxVel] = damp(tanState.rx, tanState.rxVel, tanTargetRx, 10, dt);
+      [tanState.y, tanState.yVel] = damp(tanState.y, tanState.yVel, tanTargetY, 14, dt);
+      tangerinePivot.rotation.set(tanState.rx, 0, tanState.rz);
+      tangerinePivot.position.y = clamp(tanState.y, tanBaseY - 0.008, tanBaseY + 0.024);
+      tanMoving = (
+        Math.abs(tanState.rzVel) > 0.025
+        || Math.abs(tanState.rxVel) > 0.025
+        || Math.abs(tanState.yVel) > 0.01
+        || Math.abs(tanState.rz - tanTargetRz) > 0.005
+        || Math.abs(tanState.rx - tanTargetRx) > 0.005
+      );
+    }
 
     const spBoost = S.pet;
     const spPulse1 = 0.72 + 0.28 * Math.sin(t / 290);
