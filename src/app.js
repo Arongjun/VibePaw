@@ -453,8 +453,8 @@ listen("pet-input", (e) => {
   } else if (p.kind === "keyup") {
     releaseKey(p.label);
   } else if (p.kind === "mousedown") {
-    // 点的是猫自己（窗口内），不当成用鼠标
-    if (downAt || performance.now() - (S.localPressAt || -1e9) < 400) return;
+    // 点的是猫自己（窗口内）或正在操作菜单，不当成用鼠标
+    if (downAt || S.menuOpen || performance.now() - (S.localPressAt || -1e9) < 400) return;
     if (p.button === "left") S.mouseLeft = true;
     if (p.button === "right") S.mouseRight = true;
     S.lastInput = performance.now();
@@ -491,7 +491,7 @@ listen("pet-pointer", (e) => {
     S.ptrLocal = { x: p.x - S.winPos.x, y: p.y - S.winPos.y };
     S.ptrAt = performance.now();
   }
-  if (downAt || dragging) return;
+  if (downAt || dragging || S.menuOpen) return;
   const nowPtr = performance.now();
   S.lastMouseMove = nowPtr;
   trackFocusActivity({ isPointerMove: true });
