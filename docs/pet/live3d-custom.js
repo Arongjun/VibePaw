@@ -352,7 +352,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.21, 0, Z0 + 0.56 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.35, 0, Z0 + 1.50 * UNIT);
   const mouseContainer = new THREE.Group();
   mouseContainer.position.copy(MOUSE_AT);
   stageRoot.add(mouseContainer);
@@ -1783,7 +1783,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.72, 0.50), -0.90, 0.20);
         shiftTargetZ = 0.12;
       } else if (mousing) {
-        shiftTargetX = -0.68;
+        shiftTargetX = -0.78;
         shiftTargetZ = 0.14;
       } else if (hover && pawRig[lastSide].worldX != null) {
         shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.40, -0.48, 0.48);

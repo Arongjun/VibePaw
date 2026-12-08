@@ -54,7 +54,7 @@ const MOUSE_RIM = 0x382419;
 
 const UNIT = 0.188;
 const Z0 = 0.28;
-const DESK_DX = 0.22;
+const DESK_DX = 0.26;
 const KEY_TOP = 0.11;
 
 const PET_SCALE = 1.02;
@@ -824,7 +824,7 @@ export function createUsagiLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.20, 0, Z0 + 0.54 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.36, 0, Z0 + 1.45 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     isLow,
@@ -1613,7 +1613,7 @@ export function createUsagiLive(canvas) {
       if (mousing) shiftTargetX = clamp(mix(shiftTargetX, -0.74, 0.50), -0.94, 0.24);
       shiftTargetZ = clamp((keySumZ / keyCount - (Z0 + 0.5 * UNIT)) * 0.16 + 0.10, 0.06, 0.18);
     } else if (mousing && show) {
-      shiftTargetX = -0.74;
+      shiftTargetX = -0.82;
       shiftTargetZ = 0.14;
     } else if (hover && show) {
       shiftTargetX = clamp((pawRig[lastSide].worldX - DESK_DX) * 0.45, -0.55, 0.55);

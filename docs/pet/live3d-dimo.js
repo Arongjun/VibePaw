@@ -28,7 +28,7 @@ const MOUSE_RIM = 0x233963;
 
 const UNIT = 0.188;
 const Z0 = 0.39;
-const DESK_DX = 0.15;
+const DESK_DX = 0.24;
 const KEY_TOP = 0.11;
 
 const CAT_SCALE = 0.88;
@@ -999,7 +999,7 @@ export function createDimoLive(canvas) {
   board.add(boardBase, boardDeck);
 
   /* ---------- 鼠标：在键盘左边，靠猫这一侧（同步星光海蓝配色） ---------- */
-  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.24, 0, Z0 + 0.58 * UNIT);
+  const MOUSE_AT = V(DESK_DX - boardW / 2 - 0.35, 0, Z0 + 1.50 * UNIT);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
     rim: MOUSE_RIM,
