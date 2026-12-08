@@ -5,27 +5,33 @@
   X-Frame-Options: SAMEORIGIN
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
-# HTML, scripts, styles, and text manifests: short cache for fast updates
+# HTML, scripts, styles, and text manifests: always revalidate via ETag (0s client strong cache)
+# Note: Set Cloudflare Zone Caching -> Configuration -> Browser Cache TTL to "Respect Existing Headers"
+# so edge does not raise max-age=0 to the 4h (14400s) default.
 /
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /workshop
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /*.html
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /*.js
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
+
+/pet/*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
 
 /*.css
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /*.txt
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 /*.xml
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: public, max-age=0, must-revalidate
 
 # Static image assets: 7-day cache with stale-while-revalidate
 /*.png
@@ -37,7 +43,7 @@
 /*.svg
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
-# Vendored libraries (e.g. Three.js): detach /*.js short cache and apply 30-day cache
+# Vendored libraries (e.g. Three.js, versioned via importmap ?v=): detach /*.js rule and apply 30-day cache
 /vendor/*
   ! Cache-Control
   Cache-Control: public, max-age=2592000, stale-while-revalidate=86400

@@ -8,6 +8,7 @@
  * 2. SPDX GPL-3.0-only header check on source & script files
  * 3. Byte-for-byte sync parity between src/ (and root docs like llms.txt) and docs/ for shared assets
  * 4. Version parity across package.json, Cargo.toml, tauri.conf.json, and homebrew-cask.rb
+ * 5. Website ES module importmap & version query parity in docs/index.html and docs/workshop.html
  */
 
 import fs from "node:fs";
@@ -128,6 +129,61 @@ if (uniqueVersions.size !== 1) {
   failures.push(`Version mismatch across manifests: ${JSON.stringify(versions)}`);
 }
 
+// 5. Website importmap & entry script version parity (prevents cross-version ES module cache skew)
+const DOCS_ENTRY_SCRIPTS = new Set(["demo.js", "workshop.js"]);
+const allDocsJsRel = walk(path.join(root, "docs"))
+  .concat(
+    fs.existsSync(path.join(root, "docs", "vendor"))
+      ? fs
+          .readdirSync(path.join(root, "docs", "vendor"))
+          .filter((n) => n.endsWith(".js"))
+          .map((n) => path.join(root, "docs", "vendor", n))
+      : [],
+  )
+  .filter((f) => f.endsWith(".js"))
+  .map((f) => path.relative(path.join(root, "docs"), f).split(path.sep).join("/"))
+  .filter((rel) => !DOCS_ENTRY_SCRIPTS.has(rel))
+  .sort();
+
+const expectedQuery = `?v=${pkg.version}`;
+const websitePages = [
+  { file: "docs/index.html", entry: "demo.js" },
+  { file: "docs/workshop.html", entry: "workshop.js" },
+];
+for (const { file, entry } of websitePages) {
+  const html = fs.readFileSync(path.join(root, file), "utf8");
+  const entryTag = new RegExp(`<script\\s+type="module"[^>]*\\bsrc="${entry.replace(".", "\\.")}\\?v=([^"]+)"`);
+  const entryMatch = html.match(entryTag);
+  if (!entryMatch) {
+    failures.push(`${file}: missing versioned module entry script for ${entry}`);
+  } else if (entryMatch[1] !== pkg.version) {
+    failures.push(`${file}: ${entry}?v=${entryMatch[1]} does not match package.json version ${pkg.version}`);
+  }
+  const mapMatch = html.match(/<script\s+type="importmap">([\s\S]*?)<\/script>/i);
+  if (!mapMatch) {
+    failures.push(`${file}: missing <script type="importmap"> for versioned ES module cache busting`);
+    continue;
+  }
+  if (entryMatch && mapMatch.index > entryMatch.index) {
+    failures.push(`${file}: <script type="importmap"> must appear before <script type="module">`);
+  }
+  let parsedMap;
+  try {
+    parsedMap = JSON.parse(mapMatch[1]);
+  } catch (err) {
+    failures.push(`${file}: invalid JSON inside <script type="importmap">: ${err.message}`);
+    continue;
+  }
+  const imports = parsedMap?.imports || {};
+  for (const rel of allDocsJsRel) {
+    const key = `./${rel}`;
+    const expectedVal = `${key}${expectedQuery}`;
+    if (imports[key] !== expectedVal) {
+      failures.push(`${file}: importmap entry "${key}" should be "${expectedVal}" (got ${JSON.stringify(imports[key])})`);
+    }
+  }
+}
+
 if (failures.length > 0) {
   console.error("[vibepaw check] FAILED:");
   for (const f of failures) console.error(`  - ${f}`);
@@ -135,5 +191,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, version ${pkg.version}`
+  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, ${allDocsJsRel.length} importmap entries × ${websitePages.length} pages, version ${pkg.version}`
 );

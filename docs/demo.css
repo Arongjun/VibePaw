@@ -519,6 +519,74 @@ a {
   color: #b7aca2;
 }
 
+/* 3D 舞台加载失败 / WebGL 不可用极简优雅降级卡（默认 hidden，正常渲染零侵入） */
+.stage-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.sf-card {
+  max-width: 316px;
+  padding: 20px 22px;
+  border-radius: 16px;
+  text-align: center;
+  background: rgba(255, 254, 251, 0.90);
+  border: 1px solid rgba(28, 23, 20, 0.09);
+  box-shadow: 0 12px 32px -12px rgba(48, 34, 20, 0.14);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.sf-title {
+  margin: 0 0 6px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.sf-desc {
+  margin: 0 0 14px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-body);
+}
+
+.sf-retry {
+  padding: 7px 15px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.stage-wrap.dark .sf-card {
+  background: rgba(30, 26, 23, 0.88);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.42);
+}
+
+.stage-wrap.dark .sf-title {
+  color: #f6f1eb;
+}
+
+.stage-wrap.dark .sf-desc {
+  color: #c7bcb1;
+}
+
+.stage-wrap.dark .sf-retry {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f6f1eb;
+}
+
+.stage-wrap.dark .sf-retry:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
 /* v1.6.10 无遮挡双行磨砂玻璃 AI / Orca 状态卡片 */
 .ai-pill {
   position: absolute;

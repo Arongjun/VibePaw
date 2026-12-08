@@ -38,6 +38,8 @@ const DRAFT_STORAGE_KEY = "vibepaw.workshop.draft.v2";
 const stagePane = document.getElementById("stage-pane");
 const stageWrap = document.getElementById("stage-wrap");
 const stageTip = document.getElementById("stage-tip");
+const stageFallback = document.getElementById("stage-fallback");
+const sfRetry = document.getElementById("sf-retry");
 const canvas3d = document.getElementById("stage3d");
 const canvas2d = document.getElementById("stage2d");
 const ctx2d = canvas2d.getContext("2d", { alpha: true });
@@ -84,6 +86,9 @@ const WS_I18N = {
     viewBack: "背面",
     stageTip: "拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头",
     stageTipTouch: "左右滑旋转 360° · 点击摸头互动",
+    stageFallbackTitle: "3D 捏宠舞台暂时未能启动",
+    stageFallbackDesc: "请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后继续创作。",
+    stageFallbackRetry: "刷新重试",
     actType: "模拟打字",
     actPet: "摸头",
     actShield: "捂眼盾",
@@ -523,6 +528,9 @@ const WS_I18N = {
     gmDownload: "⬇ Download Desktop App",
     gmOtherPlatforms: "Other platforms / GitHub Releases",
     gmOtherPrefix: "Other platforms:",
+    stageFallbackTitle: "3D Workshop Stage Unavailable",
+    stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
+    stageFallbackRetry: "Refresh & Retry",
   },
 };
 
@@ -667,8 +675,34 @@ const S = {
   stars: [],
 };
 
-const live = createCustomLive(canvas3d, bp);
-live?.setQuality?.("high");
+if (sfRetry) {
+  sfRetry.dataset.vpBound = "1";
+  sfRetry.addEventListener("click", () => location.reload());
+}
+
+let live = null;
+try {
+  live = createCustomLive(canvas3d, bp);
+} catch (err) {
+  console.warn("[vibepaw] Workshop 3D stage init failed:", err);
+}
+if (!live) {
+  if (stageFallback) stageFallback.hidden = false;
+  if (stageWrap) stageWrap.dataset.stageState = "fallback";
+} else {
+  if (stageFallback) stageFallback.hidden = true;
+  if (stageWrap) stageWrap.dataset.stageState = "ready";
+  canvas3d.addEventListener(
+    "webglcontextlost",
+    (ev) => {
+      ev.preventDefault();
+      if (stageFallback) stageFallback.hidden = false;
+      if (stageWrap) stageWrap.dataset.stageState = "fallback";
+    },
+    { once: true },
+  );
+  live?.setQuality?.("high");
+}
 
 function showToast(msg) {
   wsToast.textContent = msg;

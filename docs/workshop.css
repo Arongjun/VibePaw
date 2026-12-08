@@ -514,6 +514,51 @@ body {
 .stage-wrap.dark .pet-name-tag small,
 .stage-wrap.dark .stage-tip { color: #c7bcb1; }
 
+/* 3D 捏宠舞台加载失败 / WebGL 不可用极简降级卡（默认 hidden） */
+.stage-fallback {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.sf-card {
+  max-width: 316px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  text-align: center;
+  background: rgba(255, 254, 251, 0.90);
+  border: 1px solid rgba(28, 23, 20, 0.09);
+  box-shadow: 0 12px 32px -12px rgba(48, 34, 20, 0.14);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.sf-title {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.sf-desc {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-body);
+}
+
+.stage-wrap.dark .sf-card {
+  background: rgba(30, 26, 23, 0.88);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+.stage-wrap.dark .sf-title { color: #f6f1eb; }
+.stage-wrap.dark .sf-desc { color: #c7bcb1; }
+
 /* 舞台互动按钮条 */
 .demo-bar {
   display: flex;

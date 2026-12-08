@@ -30,6 +30,10 @@ const petBubble = document.getElementById("pet-bubble");
 const pbSender = document.getElementById("pb-sender");
 const pbText = document.getElementById("pb-text");
 const stageCaption = document.getElementById("stage-caption");
+const stageFallback = document.getElementById("stage-fallback");
+const sfTitle = document.getElementById("sf-title");
+const sfDesc = document.getElementById("sf-desc");
+const sfRetry = document.getElementById("sf-retry");
 
 const btnBg = document.getElementById("bg-btn");
 const btnSfx = document.getElementById("btn-sfx");
@@ -69,6 +73,11 @@ const I18N = {
     actSfxOff: "音效关",
     actSfxOn: "音效开",
     stageCaption: "敲键盘 · 移动鼠标 · 点击摸头",
+    stageFallbackTitle: "3D 舞台暂时未能启动",
+    stageFallbackDesc: "请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后体验实时 3D 水豚。",
+    stageFallbackWebglTitle: "当前浏览器未开启 WebGL 3D 渲染",
+    stageFallbackWebglDesc: "请在浏览器设置中开启「硬件加速 / WebGL」，或点击下方刷新页面重试。",
+    stageFallbackRetry: "刷新重试",
     skinCapybara: "水豚噜噜",
     skinRilakkuma: "轻松熊",
     skinHelloKitty: "Hello Kitty",
@@ -188,6 +197,11 @@ const I18N = {
     actSfxOff: "SFX off",
     actSfxOn: "SFX on",
     stageCaption: "Type keys · Move cursor · Click head to pet",
+    stageFallbackTitle: "3D Stage Temporarily Unavailable",
+    stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
+    stageFallbackWebglTitle: "WebGL 3D Context Unavailable",
+    stageFallbackWebglDesc: "Please enable Hardware Acceleration / WebGL in your browser settings, or refresh to retry.",
+    stageFallbackRetry: "Refresh & Retry",
     skinCapybara: "Capybara Lulu",
     skinRilakkuma: "Rilakkuma",
     skinHelloKitty: "Hello Kitty",
@@ -435,6 +449,9 @@ function applyLang() {
   document.getElementById("lang-btn").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetButtons();
   syncAccessoryHintUI();
+  if (stageFallback && !stageFallback.hidden) {
+    renderStageFallbackText(stageWrap?.dataset.stageError || "load");
+  }
   if (!aiPill.hidden) renderAiCardState();
   renderSmartDownload();
 }
@@ -545,6 +562,43 @@ function renderAiCardState() {
   btnWait.classList.add("active");
 }
 
+function renderStageFallbackText(reason = "load") {
+  const dict = I18N[lang];
+  const isWebgl = reason === "webgl";
+  if (sfTitle) sfTitle.textContent = isWebgl ? dict.stageFallbackWebglTitle : dict.stageFallbackTitle;
+  if (sfDesc) sfDesc.textContent = isWebgl ? dict.stageFallbackWebglDesc : dict.stageFallbackDesc;
+  if (sfRetry) sfRetry.textContent = dict.stageFallbackRetry;
+}
+
+function hideStageFallback() {
+  if (stageFallback) stageFallback.hidden = true;
+  if (stageWrap) {
+    delete stageWrap.dataset.stageError;
+    stageWrap.dataset.stageState = "ready";
+  }
+}
+
+function showStageFallback(reason = "load") {
+  if (stageWrap) {
+    stageWrap.dataset.stageError = reason;
+    stageWrap.dataset.stageState = "fallback";
+  }
+  renderStageFallbackText(reason);
+  if (stageFallback) stageFallback.hidden = false;
+}
+
+if (sfRetry) {
+  sfRetry.dataset.vpBound = "1";
+  sfRetry.addEventListener("click", () => {
+    const reason = stageWrap?.dataset.stageError || "load";
+    if (reason === "webgl") {
+      location.reload();
+      return;
+    }
+    mountSkin(S.skinId);
+  });
+}
+
 let mountGen = 0;
 async function mountSkin(id) {
   if (!["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
@@ -565,12 +619,41 @@ async function mountSkin(id) {
     b.classList.toggle("active", b.dataset.pickSkin === id);
   });
 
-  const next = await createLiveCat(c3, id);
+  let next = null;
+  try {
+    next = await createLiveCat(c3, id);
+  } catch (err) {
+    if (gen !== mountGen) return;
+    console.warn("[vibepaw] Failed to initialize 3D stage:", id, err);
+    showStageFallback("load");
+    return;
+  }
   if (gen !== mountGen) {
     next?.dispose?.();
     return;
   }
+  if (!next) {
+    console.warn("[vibepaw] WebGL context unavailable for skin:", id);
+    showStageFallback("webgl");
+    return;
+  }
   live = next;
+  hideStageFallback();
+  c3.addEventListener(
+    "webglcontextlost",
+    (ev) => {
+      ev.preventDefault();
+      if (gen === mountGen) showStageFallback("webgl");
+    },
+    { once: true },
+  );
+  c3.addEventListener(
+    "webglcontextrestored",
+    () => {
+      if (gen === mountGen) mountSkin(S.skinId);
+    },
+    { once: true },
+  );
   // 强制开启 Retina 2x MSAA 高清挡位，确保官网模型与桌面版 v1.6.10 画质 100% 一致
   live?.setQuality?.("high");
   if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
@@ -988,8 +1071,10 @@ function syncAccessoryHintUI() {
   }
   if (!wsAccNoteEl) return;
   const activeAcc = S.customTheme?.accessory || wsAccEl?.querySelector(".ws-chip.active")?.dataset.acc || "none";
-  const hw = resolveHeadwearState(S.skinId, activeAcc);
-  if (hw.hideNative) {
+  const hw = typeof resolveHeadwearState === "function"
+    ? resolveHeadwearState(S.skinId, activeAcc)
+    : { hideNative: false };
+  if (hw?.hideNative) {
     wsAccNoteEl.textContent =
       lang === "en"
         ? `${hw.nativeLabelEn}${dict.accReplacedSuffix}`

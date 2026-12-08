@@ -17,6 +17,28 @@
   <link rel="canonical" href="https://vibepaw.app/workshop" />
   <link rel="icon" href="logo.png" type="image/png" />
   <link rel="stylesheet" href="workshop.css?v=1.6.10" />
+  <script type="importmap">
+    {
+      "imports": {
+        "./sfx.js": "./sfx.js?v=1.6.10",
+        "./vibe-card.js": "./vibe-card.js?v=1.6.10",
+        "./download-helper.js": "./download-helper.js?v=1.6.10",
+        "./vendor/three.module.js": "./vendor/three.module.js?v=1.6.10",
+        "./pet/skins.js": "./pet/skins.js?v=1.6.10",
+        "./pet/theme-kit.js": "./pet/theme-kit.js?v=1.6.10",
+        "./pet/pet-blueprint.js": "./pet/pet-blueprint.js?v=1.6.10",
+        "./pet/live3d.js": "./pet/live3d.js?v=1.6.10",
+        "./pet/live3d-capybara.js": "./pet/live3d-capybara.js?v=1.6.10",
+        "./pet/live3d-rilakkuma.js": "./pet/live3d-rilakkuma.js?v=1.6.10",
+        "./pet/live3d-hellokitty.js": "./pet/live3d-hellokitty.js?v=1.6.10",
+        "./pet/live3d-usagi.js": "./pet/live3d-usagi.js?v=1.6.10",
+        "./pet/live3d-dimo.js": "./pet/live3d-dimo.js?v=1.6.10",
+        "./pet/live3d-doll.js": "./pet/live3d-doll.js?v=1.6.10",
+        "./pet/live3d-cat.js": "./pet/live3d-cat.js?v=1.6.10",
+        "./pet/live3d-custom.js": "./pet/live3d-custom.js?v=1.6.10"
+      }
+    }
+  </script>
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -102,6 +124,13 @@
         <div id="stage-tip" class="stage-tip" data-i18n="stageTip">拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头</div>
         <canvas id="stage3d"></canvas>
         <canvas id="stage2d"></canvas>
+        <div id="stage-fallback" class="stage-fallback" hidden role="status" aria-live="polite">
+          <div class="sf-card">
+            <p id="sf-title" class="sf-title" data-i18n="stageFallbackTitle">3D 捏宠舞台暂时未能启动</p>
+            <p id="sf-desc" class="sf-desc" data-i18n="stageFallbackDesc">请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后继续创作。</p>
+            <button id="sf-retry" class="mini-btn sf-retry" type="button" data-i18n="stageFallbackRetry">刷新重试</button>
+          </div>
+        </div>
       </div>
 
       <div class="demo-bar">
@@ -522,6 +551,37 @@
 
   <div id="ws-toast" class="ws-toast" hidden></div>
 
-  <script type="module" src="workshop.js?v=1.6.10"></script>
+  <script>
+    (function () {
+      function revealFallback() {
+        if (window.__VIBEPAW_WORKSHOP_DEBUG) return;
+        var el = document.getElementById("stage-fallback");
+        if (!el) return;
+        if (/^en/i.test(navigator.language || "")) {
+          var t = document.getElementById("sf-title");
+          var d = document.getElementById("sf-desc");
+          var b = document.getElementById("sf-retry");
+          if (t) t.textContent = "3D Workshop Stage Unavailable";
+          if (d) d.textContent = "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.";
+          if (b) b.textContent = "Refresh & Retry";
+        }
+        el.hidden = false;
+        var btn = document.getElementById("sf-retry");
+        if (btn && !btn.dataset.vpBound) {
+          btn.dataset.vpBound = "1";
+          btn.addEventListener("click", function () { location.reload(); });
+        }
+      }
+      window.__vibepawRevealWorkshopFallback = revealFallback;
+      window.addEventListener("error", function (ev) {
+        if (window.__VIBEPAW_WORKSHOP_DEBUG) return;
+        var info = String((ev && ev.filename) || "") + " " + String((ev && ev.message) || "");
+        if (!ev || !ev.filename || /workshop\.js|\/pet\/|three\.module|SyntaxError|module/i.test(info)) {
+          revealFallback();
+        }
+      });
+    })();
+  </script>
+  <script type="module" src="workshop.js?v=1.6.10" onerror="window.__vibepawRevealWorkshopFallback && window.__vibepawRevealWorkshopFallback()"></script>
 </body>
 </html>
