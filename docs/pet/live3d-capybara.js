@@ -797,6 +797,7 @@ function createCapyBodyMaterial(coverInk) {
       varying vec3 vDeformedPos;
       varying vec3 vDeformedNor;
       varying float vArmProx;
+      varying float vArmLift;
 
       vec3 qRotate(vec4 q, vec3 v) {
         return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
@@ -964,6 +965,9 @@ function createCapyBodyMaterial(coverInk) {
         float proxL = armContact(p, uPivotCurrL, uQuatL, uDirBindL, uScaleL) * (1.0 - smoothstep(0.05, 0.35, aWeightL)) * (1.0 - uCubicW.x);
         float proxR = armContact(p, uPivotCurrR, uQuatR, uDirBindR, uScaleR) * (1.0 - smoothstep(0.05, 0.35, aWeightR)) * (1.0 - uCubicW.y);
         vArmProx = max(proxL, proxR);
+        float liftL = smoothstep(-0.15, 0.25, normalize(qRotate(uQuatL, uDirBindL)).y);
+        float liftR = smoothstep(-0.15, 0.25, normalize(qRotate(uQuatR, uDirBindR)).y);
+        vArmLift = mix(liftL, liftR, smoothstep(-0.08, 0.08, position.x));
         float waistW = mix(smoothstep(-0.22, 0.20, vBindPos.y), 1.0, vArmW);
         if (waistW > 1e-4) {
           vec4 qw = qSlerpId(uWaistQuat, waistW);
@@ -989,6 +993,7 @@ function createCapyBodyMaterial(coverInk) {
       varying vec3 vDeformedPos;
       varying vec3 vDeformedNor;
       varying float vArmProx;
+      varying float vArmLift;
       ${CAPY_GLSL_COMMON}
       void main() {
         vec3 n = normalize(vNormalView);
@@ -1056,10 +1061,11 @@ function createCapyBodyMaterial(coverInk) {
         float tightLine = smoothstep(0.86, 0.985, prox) * smoothstep(0.14, 0.02, vDeformedPos.y);
         col = mix(col, mix(vec3(0.640, 0.390, 0.095), vec3(0.500, 0.190, 0.055), isShorts), tightLine * 0.55);
 
-        // 腋窝根部柔和收暗（零黑点）
+        // 腋窝根部柔和收暗（抬臂时随 vArmLift 柔隐，杜绝静态深棕折痕翻转到抬起的肩窝前侧造成断臂感）
         float armpitFold = 4.0 * vArmW * (1.0 - vArmW)
           * smoothstep(0.20, 0.06, vBindPos.y)
-          * smoothstep(-0.14, 0.00, vBindPos.y);
+          * smoothstep(-0.14, 0.00, vBindPos.y)
+          * (1.0 - clamp(vArmLift, 0.0, 1.0));
         col = mix(col, vec3(0.760, 0.500, 0.140), armpitFold * (1.0 - isShorts) * 0.50);
 
         // 手臂自身内侧圆柱转暗由 sideFall 统一提供（与手部材质一致，腕部零色差接缝）
@@ -2062,16 +2068,19 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   leanZ: 0.28,
   turnY: 0.26,
   headTurn: 0.30,
-  upperGripY: 0.92,
-  lowerGripY: 0.62,
+  upperGripY: 1.06,
+  lowerGripY: 0.48,
   shortArmGrip: true,
-  gripInsetUpper: 0.14,
-  gripInsetLower: 0.66,
-  gripFwdZ: 0.70,
-  lowerFwdZ: 0.74,
-  waveOutX: 1.24,
-  waveY: 1.36,
-  waveZ: 0.66,
+  followLean: true,
+  gripInsetUpper: -0.86,
+  gripInsetLower: 0.92,
+  gripFwdZ: 0.04,
+  lowerFwdZ: 0.44,
+  waveOutX: 1.46,
+  waveY: 1.08,
+  waveZ: 0.42,
+  waveAmpX: 0.06,
+  waveAmpY: 0.05,
   maxReach: 0.56,
 });
 

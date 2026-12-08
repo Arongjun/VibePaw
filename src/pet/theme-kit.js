@@ -722,6 +722,9 @@ export function createEdgePeekController(opts = {}) {
     waveZ = 0.72,
     maxReach = 0.78,
     shortArmGrip = false,
+    followLean = false,
+    waveAmpX = 0.10,
+    waveAmpY = 0.06,
   } = opts;
 
   const PEEK_ACTS = ["spy_lean", "edge_wave", "shy_duck", "edge_tap"];
@@ -851,17 +854,18 @@ export function createEdgePeekController(opts = {}) {
 
     function getPawTarget(side, localObj, shoulderLocal, outVec, reachLimit = maxReach) {
       const wallSide = sideSign < 0 ? "L" : "R";
+      const leanShift = followLean ? leanAmt : 0;
       const wz = petZ + (side === wallSide ? gripFwdZ : lowerFwdZ);
       const wxEdge = wallXAtZ(sideSign, wz);
       if (side === wallSide) {
         _wPt.set(
-          wxEdge + outDir * gripInsetUpper,
+          wxEdge + outDir * (gripInsetUpper + leanShift),
           (upperGripY - duckAmt * 0.05 + Math.sin(t / 1100) * 0.012) * petScale,
           wz,
         );
       } else {
         _wPt.set(
-          wxEdge + outDir * (gripInsetLower - tapBeat * 0.14),
+          wxEdge + outDir * (gripInsetLower + leanShift - tapBeat * 0.14),
           (lowerGripY + tapBeat * 0.09 + Math.sin(t / 900) * 0.012) * petScale,
           wz,
         );
@@ -869,8 +873,8 @@ export function createEdgePeekController(opts = {}) {
           const wuz = petZ + waveZ;
           const wxWaveBase = wallXAtZ(sideSign, wuz);
           _wavePt.set(
-            wxWaveBase + outDir * (waveOutX + Math.sin(t / 85) * 0.10 * waveAmt),
-            (waveY + Math.cos(t / 85) * 0.06 * waveAmt) * petScale,
+            wxWaveBase + outDir * (waveOutX + leanShift + Math.sin(t / 85) * waveAmpX * waveAmt),
+            (waveY + Math.cos(t / 85) * waveAmpY * waveAmt) * petScale,
             wuz,
           );
           _wPt.lerp(_wavePt, waveAmt);

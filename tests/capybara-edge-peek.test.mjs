@@ -73,7 +73,7 @@ function buildEdgePeekHierarchy(ep) {
   return { pet, upper, torso, waistPivot };
 }
 
-function evaluateEdgeArm({ side, ep, upper, waistPivot }) {
+function evaluateEdgeArm({ side, ep, upper, waistPivot, camera }) {
   const peekGoal = new Vector3();
   ep.getPawTarget(side, upper, SHOULDER_UPPER[side], peekGoal);
 
@@ -88,7 +88,10 @@ function evaluateEdgeArm({ side, ep, upper, waistPivot }) {
   const dist = armUp.length();
   armUp.divideScalar(dist || 1);
 
+  const sSign = side === "L" ? -1 : 1;
   const rotFromBind = Math.acos(clamp(BIND_DIR[side].dot(armUp), -1, 1)) * RAD2DEG;
+  const fwdDeg = Math.asin(clamp(Math.abs(armUp.z), 0, 1)) * RAD2DEG;
+  const outComp = sSign * armUp.x;
   const maxStretch = mix(1.06, L.mouseArmMaxStretch, ep.amt);
   const targetStretch = Math.max(0.84, (dist - L.handTipOffset) / L.bindArmSeg);
   const sy = Math.min(targetStretch, maxStretch);
@@ -102,24 +105,37 @@ function evaluateEdgeArm({ side, ep, upper, waistPivot }) {
     if (sdf < minSDF) minSDF = sdf;
   }
 
+  let screenArmLenPx = 0;
+  if (camera) {
+    const shProj = shoulderPivot.clone().sub(WAIST_PIV);
+    waistPivot.localToWorld(shProj).project(camera);
+    const palmProj = shoulderPivot.clone().addScaledVector(armUp, armLength).sub(WAIST_PIV);
+    waistPivot.localToWorld(palmProj).project(camera);
+    screenArmLenPx = Math.hypot((palmProj.x - shProj.x) * 280, (palmProj.y - shProj.y) * 260);
+  }
+
   return {
     side,
     peekGoal,
     shoulderPivot,
+    armUp,
     rotFromBind,
+    fwdDeg,
+    outComp,
     sy,
     armLength,
     armRatio,
     minSDF,
+    screenArmLenPx,
   };
 }
 
 const EDGE_PEEK_STATES = [
   { name: "steady", state: {}, tList: [1000, 1450, 2200] },
-  { name: "hover", state: { peekHover: true }, tList: [1000, 1134, 1267, 1400] },
+  { name: "hover", state: { peekHover: true }, tList: [1000, 1134, 1267, 1400, 1534] },
   { name: "spy_lean", state: { peekActDebug: { kind: "spy_lean", u: 0.5 } }, tList: [1000, 1500] },
   { name: "shy_duck", state: { peekActDebug: { kind: "shy_duck", u: 0.5 } }, tList: [1000, 1500] },
-  { name: "edge_wave", state: { peekActDebug: { kind: "edge_wave", u: 0.5 } }, tList: [1000, 1134, 1267, 1400] },
+  { name: "edge_wave", state: { peekActDebug: { kind: "edge_wave", u: 0.5 } }, tList: [1000, 1134, 1267, 1400, 1534] },
   { name: "edge_tap", state: { peekActDebug: { kind: "edge_tap", u: 0.25 } }, tList: [1000, 1300] },
 ];
 
@@ -132,8 +148,9 @@ function settleEdgePeek(cam, peekSide, extraState, tBase) {
   return ep;
 }
 
-test("Edge-Peek 1: left & right edge-peek keep zero chest penetration, zero midline crossover, and zero backward flip across all states", () => {
+test("Edge-Peek 1: left & right wall-side and outer arms stay inside zero-flip, zero-trench, plump silhouette envelope across all states and steady->hover transition", () => {
   assert.equal(CAPY_EDGE_PEEK_CONFIG.shortArmGrip, true, "shortArmGrip must be enabled for Capybara Lulu");
+  assert.equal(CAPY_EDGE_PEEK_CONFIG.followLean, true, "followLean must be enabled for Capybara Lulu");
   const cam = createStageCamera();
 
   for (const peekSide of ["left", "right"]) {
@@ -141,13 +158,14 @@ test("Edge-Peek 1: left & right edge-peek keep zero chest penetration, zero midl
     const wallSign = wallSide === "L" ? -1 : 1;
 
     for (const { name, state, tList } of EDGE_PEEK_STATES) {
+      const isWave = name === "hover" || name === "edge_wave";
       for (const tBase of tList) {
         const ep = settleEdgePeek(cam, peekSide, state, tBase);
         assert.ok(ep.amt > 0.99, `${peekSide}/${name}: ep.amt should settle to ~1, got ${ep.amt}`);
         const { upper, waistPivot } = buildEdgePeekHierarchy(ep);
 
         for (const side of ["L", "R"]) {
-          const res = evaluateEdgeArm({ side, ep, upper, waistPivot });
+          const res = evaluateEdgeArm({ side, ep, upper, waistPivot, camera: cam });
           if (side === wallSide) {
             assert.equal(
               Math.sign(res.peekGoal.x),
@@ -158,22 +176,98 @@ test("Edge-Peek 1: left & right edge-peek keep zero chest penetration, zero midl
               Math.abs(res.peekGoal.x) >= 0.35,
               `${peekSide}/${name} t=${tBase}: wall paw (${side}) |x|=${Math.abs(res.peekGoal.x).toFixed(4)} < 0.35`,
             );
+            assert.ok(
+              res.rotFromBind <= 30.0,
+              `${peekSide}/${name} t=${tBase}: wall arm rotFromBind=${res.rotFromBind.toFixed(2)}° > 30°`,
+            );
+            assert.ok(
+              res.fwdDeg <= 28.0,
+              `${peekSide}/${name} t=${tBase}: wall arm fwdDeg=${res.fwdDeg.toFixed(2)}° > 28°`,
+            );
+            assert.ok(
+              res.outComp >= 0.70,
+              `${peekSide}/${name} t=${tBase}: wall arm outComp=${res.outComp.toFixed(3)} < 0.70`,
+            );
+            assert.ok(
+              res.minSDF >= 0.04,
+              `${peekSide}/${name} t=${tBase}: wall arm minSDF=${res.minSDF.toFixed(4)} < 0.04`,
+            );
+          } else {
+            assert.ok(
+              res.rotFromBind <= 60.0,
+              `${peekSide}/${name} t=${tBase}: outer arm rotFromBind=${res.rotFromBind.toFixed(2)}° > 60°`,
+            );
+            assert.ok(
+              res.fwdDeg <= 24.0,
+              `${peekSide}/${name} t=${tBase}: outer arm fwdDeg=${res.fwdDeg.toFixed(2)}° > 24°`,
+            );
+            assert.ok(
+              res.outComp >= 0.55,
+              `${peekSide}/${name} t=${tBase}: outer arm outComp=${res.outComp.toFixed(3)} < 0.55`,
+            );
+            assert.ok(
+              res.minSDF > 0,
+              `${peekSide}/${name} t=${tBase}: outer arm penetrated torso (minSDF=${res.minSDF.toFixed(4)})`,
+            );
+            assert.ok(
+              res.screenArmLenPx >= 32.0,
+              `${peekSide}/${name} t=${tBase}: outer arm projected screenArmLenPx=${res.screenArmLenPx.toFixed(1)}px < 32px`,
+            );
+            if (isWave) {
+              assert.ok(
+                res.outComp >= 0.78,
+                `${peekSide}/${name} t=${tBase}: wave arm outComp=${res.outComp.toFixed(3)} < 0.78`,
+              );
+              assert.ok(
+                res.armUp.z >= -0.02 && res.fwdDeg <= 18.0,
+                `${peekSide}/${name} t=${tBase}: wave arm z=${res.armUp.z.toFixed(3)} / fwdDeg=${res.fwdDeg.toFixed(2)}° out of bounds`,
+              );
+              assert.ok(
+                res.minSDF >= 0.06,
+                `${peekSide}/${name} t=${tBase}: wave arm minSDF=${res.minSDF.toFixed(4)} < 0.06`,
+              );
+            }
           }
-          assert.ok(
-            res.rotFromBind <= 95.0,
-            `${peekSide}/${name} t=${tBase} arm=${side}: rotFromBind=${res.rotFromBind.toFixed(2)}° > 95°`,
-          );
-          assert.ok(
-            res.minSDF > 0,
-            `${peekSide}/${name} t=${tBase} arm=${side}: centerline penetrated torso (minSDF=${res.minSDF.toFixed(4)})`,
-          );
         }
       }
+    }
+
+    // 12-step steady -> hover transition continuity for outer arm
+    const outSide = peekSide === "left" ? "R" : "L";
+    const ctrl = createEdgePeekController({ camera: cam, ...CAPY_EDGE_PEEK_CONFIG });
+    let ep;
+    for (let i = 0; i < 120; i++) {
+      ep = ctrl.update({ peekSide, peekHover: false }, 0.016, 1000 + i * 16);
+    }
+    for (let step = 1; step <= 12; step++) {
+      ep = ctrl.update({ peekSide, peekHover: true }, 0.032, 3000 + step * 32);
+      const { upper, waistPivot } = buildEdgePeekHierarchy(ep);
+      const res = evaluateEdgeArm({ side: outSide, ep, upper, waistPivot, camera: cam });
+      assert.ok(
+        res.rotFromBind <= 60.0,
+        `${peekSide} steady->hover step ${step}: outer arm rotFromBind=${res.rotFromBind.toFixed(2)}° > 60°`,
+      );
+      assert.ok(
+        res.fwdDeg <= 24.0,
+        `${peekSide} steady->hover step ${step}: outer arm fwdDeg=${res.fwdDeg.toFixed(2)}° > 24°`,
+      );
+      assert.ok(
+        res.outComp >= 0.55,
+        `${peekSide} steady->hover step ${step}: outer arm outComp=${res.outComp.toFixed(3)} < 0.55`,
+      );
+      assert.ok(
+        res.screenArmLenPx >= 32.0,
+        `${peekSide} steady->hover step ${step}: outer arm screenArmLenPx=${res.screenArmLenPx.toFixed(1)}px < 32px`,
+      );
+      assert.ok(
+        res.minSDF > 0,
+        `${peekSide} steady->hover step ${step}: outer arm minSDF=${res.minSDF.toFixed(4)} <= 0`,
+      );
     }
   }
 });
 
-test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12] and shoulder pivot stays locked to BIND_SHOULDER", () => {
+test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12], shoulder stays locked to BIND_SHOULDER, and shader armpitFold fades via vArmLift", () => {
   const cam = createStageCamera();
 
   for (const peekSide of ["left", "right"]) {
@@ -181,7 +275,7 @@ test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12] and shoulder p
       const ep = settleEdgePeek(cam, peekSide, state, tList[0]);
       const { upper, waistPivot } = buildEdgePeekHierarchy(ep);
       for (const side of ["L", "R"]) {
-        const res = evaluateEdgeArm({ side, ep, upper, waistPivot });
+        const res = evaluateEdgeArm({ side, ep, upper, waistPivot, camera: cam });
         assert.ok(
           res.armRatio >= 0.95 && res.armRatio <= 1.12,
           `${peekSide}/${name} arm=${side}: armRatio=${res.armRatio.toFixed(4)} outside [0.95, 1.12]`,
@@ -195,7 +289,9 @@ test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12] and shoulder p
     }
   }
 
-  // Verify production source removed legacy low-shoulder hack and 1.36x edge-peek stretch
+  // Verify production source gates:
+  // 1) legacy low-shoulder hack & 1.36x stretch stay removed
+  // 2) armpitFold uses vArmLift lift-fade and CAPY_EDGE_PEEK_CONFIG.followLean === true
   const src = fs.readFileSync(CAPY_SRC_PATH, "utf8");
   assert.equal(
     /armPivCurr\.y\s*-=\s*0\.14\s*\*\s*peek/.test(src),
@@ -212,9 +308,18 @@ test("Edge-Peek 2: short-arm proportions stay within [0.95, 1.12] and shoulder p
     false,
     "legacy 1.36x edge-peek stretch must be replaced by CAPY_DESK_LAYOUT.mouseArmMaxStretch",
   );
+  assert.equal(CAPY_EDGE_PEEK_CONFIG.followLean, true, "CAPY_EDGE_PEEK_CONFIG.followLean must be true");
+  assert.ok(
+    /varying\s+float\s+vArmLift\s*;/.test(src),
+    "live3d-capybara.js shader must declare varying float vArmLift",
+  );
+  assert.ok(
+    /float\s+armpitFold\s*=[\s\S]{0,220}vArmLift/.test(src),
+    "live3d-capybara.js fragment shader armpitFold must fade with vArmLift",
+  );
 });
 
-test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -> true) continuity, and aiWaiting right-arm guard", () => {
+test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -> true) continuity, followLean backward-compat, and aiWaiting right-arm guard", () => {
   const cam = createStageCamera();
 
   // Exact mirror symmetry across all 6 edge-peek states
@@ -225,10 +330,10 @@ test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -
     const hL = buildEdgePeekHierarchy(epL);
     const hR = buildEdgePeekHierarchy(epR);
 
-    const leftWall = evaluateEdgeArm({ side: "L", ep: epL, ...hL });
-    const rightWall = evaluateEdgeArm({ side: "R", ep: epR, ...hR });
-    const leftOuter = evaluateEdgeArm({ side: "R", ep: epL, ...hL });
-    const rightOuter = evaluateEdgeArm({ side: "L", ep: epR, ...hR });
+    const leftWall = evaluateEdgeArm({ side: "L", ep: epL, ...hL, camera: cam });
+    const rightWall = evaluateEdgeArm({ side: "R", ep: epR, ...hR, camera: cam });
+    const leftOuter = evaluateEdgeArm({ side: "R", ep: epL, ...hL, camera: cam });
+    const rightOuter = evaluateEdgeArm({ side: "L", ep: epR, ...hR, camera: cam });
 
     for (const [label, a, b] of [
       ["wall", leftWall, rightWall],
@@ -237,6 +342,14 @@ test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -
       assert.ok(
         Math.abs(a.rotFromBind - b.rotFromBind) < 1e-4,
         `${name}/${label}: rotFromBind mismatch (${a.rotFromBind} vs ${b.rotFromBind})`,
+      );
+      assert.ok(
+        Math.abs(a.fwdDeg - b.fwdDeg) < 1e-4,
+        `${name}/${label}: fwdDeg mismatch (${a.fwdDeg} vs ${b.fwdDeg})`,
+      );
+      assert.ok(
+        Math.abs(a.outComp - b.outComp) < 1e-4,
+        `${name}/${label}: outComp mismatch (${a.outComp} vs ${b.outComp})`,
       );
       assert.ok(
         Math.abs(a.sy - b.sy) < 1e-5,
@@ -257,6 +370,29 @@ test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -
     }
   }
 
+  // Backward compatibility: omitting followLean/waveAmpX/waveAmpY matches explicit legacy defaults bit-for-bit
+  const legacyDefault = createEdgePeekController({ camera: cam, petZ: -0.22, petScale: 0.96, shortArmGrip: true });
+  const legacyExplicit = createEdgePeekController({
+    camera: cam,
+    petZ: -0.22,
+    petScale: 0.96,
+    shortArmGrip: true,
+    followLean: false,
+    waveAmpX: 0.10,
+    waveAmpY: 0.06,
+  });
+  let epDef;
+  let epExp;
+  for (let i = 0; i < 120; i++) {
+    epDef = legacyDefault.update({ peekSide: "left", peekHover: true }, 0.016, 1500 + i * 16);
+    epExp = legacyExplicit.update({ peekSide: "left", peekHover: true }, 0.016, 1500 + i * 16);
+  }
+  const hDef = buildEdgePeekHierarchy(epDef);
+  const hExp = buildEdgePeekHierarchy(epExp);
+  const gDef = epDef.getPawTarget("R", hDef.upper, SHOULDER_UPPER.R, new Vector3());
+  const gExp = epExp.getPawTarget("R", hExp.upper, SHOULDER_UPPER.R, new Vector3());
+  assert.equal(gDef.distanceTo(gExp), 0, "default createEdgePeekController options must remain bit-identical for other skins");
+
   // popPeekTemporarily (show: false -> true while peekSide transitions off) continuity:
   // zero single-frame shoulder jump and smooth bounded arm stretch across transition frames
   const ctrl = createEdgePeekController({ camera: cam, ...CAPY_EDGE_PEEK_CONFIG });
@@ -266,14 +402,12 @@ test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -
   }
   const beforePopEpAmt = ep.amt;
   const beforeStretchCap = mix(1.06, L.mouseArmMaxStretch, beforePopEpAmt);
-  // Immediately next frame: popPeekTemporarily sets showKeyboard: true and clears peekSide
   const popEp = ctrl.update({ peekSide: null, showKeyboard: true }, 0.016, 2000 + 120 * 16);
   const afterStretchCap = mix(1.06, L.mouseArmMaxStretch, popEp.amt);
   assert.ok(
     Math.abs(afterStretchCap - beforeStretchCap) < 0.01,
     `popPeekTemporarily caused stretch cap jump: ${beforeStretchCap.toFixed(4)} -> ${afterStretchCap.toFixed(4)}`,
   );
-  // Shoulder pivot stays identical on both frames (BIND_SHOULDER) regardless of show flag
   assert.equal(BIND_SHOULDER.L.distanceTo(BIND_SHOULDER.L), 0);
   assert.equal(BIND_SHOULDER.R.distanceTo(BIND_SHOULDER.R), 0);
 
@@ -310,11 +444,10 @@ test("Edge-Peek 3: left/right mirror symmetry, popPeekTemporarily (show: false -
   );
 });
 
-test("Edge-Peek 4: desktop multi-monitor extreme cursor coordinates keep short-arm proportion, rotFromBind <= 55°, upright posture, and 1440x900 0-reversal gaze", () => {
+test("Edge-Peek 4: desktop multi-monitor extreme cursor coordinates keep short-arm proportion, rotFromBind <= 55°, zero armpit lift-fade, upright posture, and 1440x900 0-reversal gaze", () => {
   const viewW = 280;
   const viewH = 260;
 
-  // Multi-monitor & extreme screen-edge cursor coordinates (-1920,-1080 to 3840,2160)
   const extremeCoords = [
     { x: -1920, y: -1080 },
     { x: -1920, y: 1080 },
@@ -340,7 +473,6 @@ test("Edge-Peek 4: desktop multi-monitor extreme cursor coordinates keep short-a
     const dirY = Math.tanh(follow.pdy * 0.55);
     const body = computeCapybaraMousingBodyTargets({ dirX, dirY, mouseAmt: 1, followAmt: 1, sleepE: 0 });
 
-    // Preserve centered upright posture invariants
     assert.equal(body.squatAmt, 0);
     assert.equal(body.waistBend, 0);
     assert.equal(body.pelvisPitch, 0);
@@ -385,6 +517,11 @@ test("Edge-Peek 4: desktop multi-monitor extreme cursor coordinates keep short-a
       assert.ok(
         rotFromBind <= 55.0,
         `pointer (${pointer.x},${pointer.y}) click=${click}: rotFromBind=${rotFromBind.toFixed(2)}° > 55°`,
+      );
+      // Desktop mousing arm dir.y stays strictly below -0.15 so vArmLift === 0.0 (bit-identical desktop shading)
+      assert.ok(
+        armUp.y <= -0.15,
+        `pointer (${pointer.x},${pointer.y}) click=${click}: desktop armUp.y=${armUp.y.toFixed(3)} > -0.15 (would trigger vArmLift)`,
       );
     }
   }
