@@ -9,12 +9,13 @@
  * 3. Byte-for-byte sync parity between src/ (and root docs like llms.txt) and docs/ for shared assets
  * 4. Version parity across package.json, Cargo.toml, tauri.conf.json, and homebrew-cask.rb
  * 5. Website ES module importmap & version query parity in docs/index.html and docs/workshop.html
+ * 6. Builtin direct-download manifest & static dl.vibepaw.app release URL parity with package.json version
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const failures = [];
@@ -184,6 +185,66 @@ for (const { file, entry } of websitePages) {
   }
 }
 
+// 6. Direct-download manifest & static dl.vibepaw.app URL version parity
+const expectedDirectUrls = {
+  mac_arm64: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_aarch64.dmg`,
+  mac_intel: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_x64.dmg`,
+  windows_x64: `https://dl.vibepaw.app/releases/v${pkg.version}/VibePaw_${pkg.version}_x64-setup.exe`,
+};
+
+try {
+  const helperMod = await import(pathToFileURL(path.join(root, "docs", "download-helper.js")).href);
+  const builtin = helperMod?.BUILTIN_FALLBACK_MANIFEST;
+  if (!builtin || typeof builtin !== "object") {
+    failures.push("docs/download-helper.js: missing BUILTIN_FALLBACK_MANIFEST export");
+  } else {
+    if (builtin.version !== pkg.version) {
+      failures.push(
+        `docs/download-helper.js: BUILTIN_FALLBACK_MANIFEST.version (${builtin.version}) !== package.json (${pkg.version})`
+      );
+    }
+    if (builtin.tag !== `v${pkg.version}` || builtin.versionTag !== `v${pkg.version}`) {
+      failures.push(
+        `docs/download-helper.js: BUILTIN_FALLBACK_MANIFEST tag/versionTag (${builtin.tag}/${builtin.versionTag}) !== v${pkg.version}`
+      );
+    }
+    for (const [k, expectedUrl] of Object.entries(expectedDirectUrls)) {
+      const actual = builtin.downloads?.[k];
+      if (actual !== expectedUrl) {
+        failures.push(
+          `docs/download-helper.js: BUILTIN_FALLBACK_MANIFEST.downloads.${k} should be "${expectedUrl}" (got ${JSON.stringify(actual)})`
+        );
+      }
+    }
+  }
+} catch (err) {
+  failures.push(`docs/download-helper.js: failed to import for version parity check: ${err.message}`);
+}
+
+const directUrlRe = /https:\/\/dl\.vibepaw\.app\/releases\/v([^/"'\s<>]+)\/([^"'\s<>]+)/g;
+for (const file of ["docs/index.html", "docs/workshop.html"]) {
+  const html = fs.readFileSync(path.join(root, file), "utf8");
+  const matches = [...html.matchAll(directUrlRe)];
+  if (matches.length === 0) {
+    failures.push(`${file}: missing static dl.vibepaw.app direct release links`);
+  }
+  for (const m of matches) {
+    const dirVer = m[1];
+    const filename = m[2];
+    if (dirVer !== pkg.version) {
+      failures.push(`${file}: static direct link "${m[0]}" version v${dirVer} !== v${pkg.version}`);
+    }
+    if (!filename.startsWith(`VibePaw_${pkg.version}_`)) {
+      failures.push(`${file}: static direct link filename "${filename}" does not match package.json version ${pkg.version}`);
+    }
+  }
+  for (const [k, expectedUrl] of Object.entries(expectedDirectUrls)) {
+    if (!html.includes(expectedUrl)) {
+      failures.push(`${file}: missing expected static direct link for ${k}: ${expectedUrl}`);
+    }
+  }
+}
+
 if (failures.length > 0) {
   console.error("[vibepaw check] FAILED:");
   for (const f of failures) console.error(`  - ${f}`);
@@ -191,5 +252,5 @@ if (failures.length > 0) {
 }
 
 console.log(
-  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, ${allDocsJsRel.length} importmap entries × ${websitePages.length} pages, version ${pkg.version}`
+  `[vibepaw check] OK: ${jsFiles.length} JS syntax checks, ${spdxTargets.length} SPDX headers, ${SYNC_FILES.length + ROOT_SYNC_FILES.length} docs/ assets synced, ${allDocsJsRel.length} importmap entries × ${websitePages.length} pages, direct-download parity, version ${pkg.version}`
 );

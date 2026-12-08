@@ -7,11 +7,14 @@ import { THEME_PRESETS, normalizeTheme, resolveHeadwearState, serializeTheme } f
 import { createSfxEngine } from "./sfx.js";
 import { createStatsTracker, renderVibeCardDataUrl } from "./vibe-card.js";
 import {
+  BUILTIN_FALLBACK_MANIFEST,
   WEBSITE_URL,
   GITHUB_RELEASES_LATEST_URL,
   applyDownloadAnchor,
   detectPlatform,
+  detectPlatformSync,
   fetchDownloadManifest,
+  getDownloadCards,
   resolveDownloadPlan,
 } from "./download-helper.js";
 
@@ -56,15 +59,16 @@ const sfx = createSfxEngine();
 const I18N = {
   zh: {
     navWorkshop: "3D 捏宠工坊",
-    navDownload: "下载",
+    navDownload: "直连下载",
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
     heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 角色、17 态动态光标，以及零打扰的本地 AI 与 Orca 陪伴。",
-    heroCtaDownload: "下载桌面版",
+    heroCtaDownload: "⬇ 免代理高速直连下载",
     heroCtaWorkshop: "3D 捏宠工坊",
-    heroDlHint: "支持 macOS (Apple Silicon / Intel) 与 Windows 10/11",
-    dlOtherPlatforms: "其他平台 / GitHub Releases",
-    dlOtherPrefix: "其他平台：",
+    heroDlHint: "国内免代理高速直连 · 支持 macOS (Apple Silicon / Intel) 与 Windows 10/11",
+    dlGithubBackup: "GitHub 备用",
+    dlOtherPlatforms: "其他平台 / GitHub 备用",
+    dlOtherPrefix: "其他直连：",
     dlCopySite: "复制 vibepaw.app 到电脑下载",
     dlSiteCopied: "已复制 vibepaw.app",
     heroCue: "实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。",
@@ -162,14 +166,30 @@ const I18N = {
     copiedBtn: "已复制",
     obsTitle: "OBS 透明源与自定义事件",
     obsDesc: "桌面版内置本地透明画布模式，无需绿幕抠像即可直接作为 OBS Browser Source 叠加到直播或录屏画面；接入 MCP 后，AI Agent 可直接让桌宠发送气泡消息、表达情绪或触发庆祝动效。",
+    dlBandEyebrow: "全平台免梯子高速直连",
     dlBannerTitle: "把这只 3D 小搭子请到你的桌角",
-    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · 自动识别 macOS (Apple Silicon / Intel) 与 Windows 10/11",
+    dlBannerDesc: "免费开源（GPL-3.0）· 原生轻量不卡顿 · Cloudflare 全球边缘节点直连，国内无需代理满速下载",
+    dlMobileBarTip: "正在手机浏览？可一键复制官网网址或下方直链发到电脑下载",
+    dlRecBadge: "推荐 · 当前设备",
+    dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
+    dlCardArmSub: "M 系列芯片原生构建 · 拖入 Applications 即可运行",
+    dlCardIntelTitle: "macOS · Intel 芯片",
+    dlCardIntelSub: "Intel 处理器 Mac 专用 · 同样支持一键自动更新",
+    dlCardWinTitle: "Windows 10 / 11 (x64)",
+    dlCardWinSub: "原生安装向导 · 附 17 态动态指针与托盘控制中心",
+    dlCardMirror: "直连 dl.vibepaw.app · 免代理",
+    dlCardAction: "高速直连下载",
+    dlCopyDirect: "复制直链",
+    dlCopiedDirect: "已复制 ✓",
+    dlFootNote: "国内免梯子高速直连（Cloudflare 全球边缘加速，无需代理）· 如需历史版本或源码核验：",
+    dlFootGh: "GitHub Releases 备用源 ↗",
     sponsorEyebrow: "☕ 支持独立开源",
     sponsorTitle: "请作者喝杯咖啡，给噜噜买颗小橘子 🍊",
     sponsorDesc: "VibePaw 永久免费开源、100% 纯本地运行、零云端付费服务。如果这只桌角小搭子陪你度过了开心的工作与写代码时光，欢迎随心赞赏支持持续打磨，或在 GitHub 点一颗 Star。",
     sponsorStar: "GitHub Star ↗",
     sponsorQrCaption: "微信扫一扫赞赏",
     footerWorkshop: "3D 角色创意工坊",
+    footerDownloads: "免代理直连下载",
     cmTitle: "今日陪伴与 Vibe 战报预览",
     cmTip: "桌面版会自动汇总本机 Orca / Claude Code / Codex / Antigravity 今日真实 Token 并一键分享",
     cmThemeDark: "切换黑曜版",
@@ -180,15 +200,16 @@ const I18N = {
   },
   en: {
     navWorkshop: "3D Workshop",
-    navDownload: "Download",
+    navDownload: "Downloads",
     heroKicker: "macOS & Windows · Open Source GPL-3.0",
     heroTitle: "A quiet 3D companion for the corner of your desk.",
     heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and ships with 7 original pets, 17-state animated cursors, and local AI & Orca alerts.",
-    heroCtaDownload: "Download Desktop App",
+    heroCtaDownload: "⬇ Direct Mirror Downloads",
     heroCtaWorkshop: "3D Pet Workshop",
-    heroDlHint: "Native builds for macOS (Apple Silicon / Intel) and Windows 10/11",
-    dlOtherPlatforms: "Other platforms / GitHub Releases",
-    dlOtherPrefix: "Other platforms:",
+    heroDlHint: "Direct Mirror · Native builds for macOS (Apple Silicon / Intel) and Windows 10/11",
+    dlGithubBackup: "GitHub Mirror",
+    dlOtherPlatforms: "Other platforms / GitHub Mirror",
+    dlOtherPrefix: "Direct links:",
     dlCopySite: "Copy vibepaw.app for desktop",
     dlSiteCopied: "Copied vibepaw.app",
     heroCue: "Live WebGL stage — move your cursor, type a few keys, or click the capybara's head to pet.",
@@ -286,14 +307,30 @@ const I18N = {
     copiedBtn: "Copied",
     obsTitle: "OBS Transparent Source & Custom Events",
     obsDesc: "Includes a local transparent canvas mode ready for OBS Browser Source without chroma key. Connect MCP so AI agents can send pet bubbles, switch moods, or trigger celebratory hops directly from your workflow.",
+    dlBandEyebrow: "Global Edge Direct Downloads",
     dlBannerTitle: "Bring a quiet 3D companion to your desk.",
-    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Auto-detects macOS (Apple Silicon / Intel) & Windows 10/11",
+    dlBannerDesc: "Free & open-source (GPL-3.0) · Lightweight native app · Direct edge downloads with no GitHub proxy needed",
+    dlMobileBarTip: "Browsing on mobile? Copy vibepaw.app or any direct installer link below for your computer.",
+    dlRecBadge: "Recommended",
+    dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
+    dlCardArmSub: "Native Apple Silicon .dmg · Drag into Applications to run",
+    dlCardIntelTitle: "macOS · Intel",
+    dlCardIntelSub: "Dedicated Intel Mac .dmg · Includes 1-click in-app updates",
+    dlCardWinTitle: "Windows 10 / 11 (x64)",
+    dlCardWinSub: "Native installer · Includes 17-state cursors & tray center",
+    dlCardMirror: "Direct via dl.vibepaw.app",
+    dlCardAction: "Direct Download",
+    dlCopyDirect: "Copy link",
+    dlCopiedDirect: "Copied ✓",
+    dlFootNote: "Global edge direct downloads (no GitHub proxy needed) · Older builds & checksums:",
+    dlFootGh: "GitHub Releases ↗",
     sponsorEyebrow: "☕ Support Indie Open Source",
     sponsorTitle: "Buy the Author a Coffee & Lulu a Tangerine 🍊",
     sponsorDesc: "VibePaw is forever free, open-source, and 100% local-first. If this cozy desk buddy brightened your workday, feel free to leave a small tip or star us on GitHub.",
     sponsorStar: "Star on GitHub ↗",
     sponsorQrCaption: "Scan with WeChat to Tip",
     footerWorkshop: "3D Pet Workshop",
+    footerDownloads: "Direct Downloads",
     cmTitle: "Daily Companion & Vibe Report Preview",
     cmTip: "Desktop app aggregates local Orca, Claude Code, Codex, and Antigravity token totals automatically",
     cmThemeDark: "Switch to Obsidian",
@@ -307,16 +344,44 @@ const I18N = {
 const navVersionBadge = document.getElementById("nav-version-badge");
 const navDownloadEl = document.getElementById("nav-download");
 const heroDownloadEl = document.getElementById("hero-download");
-const bottomDownloadEl = document.getElementById("bottom-download");
 const heroDlHintEl = document.getElementById("hero-dl-hint");
 const heroDlAltsEl = document.getElementById("hero-dl-alts");
-const bottomDlAltsEl = document.getElementById("bottom-dl-alts");
+const dlBandVerEl = document.getElementById("dl-band-ver");
+const dlMobileBarEl = document.getElementById("dl-mobile-bar");
+const dlMobileCopySiteBtn = document.getElementById("dl-mobile-copy-site");
 
 const smartDl = {
   ready: false,
   platform: null,
-  manifest: null,
+  manifest: BUILTIN_FALLBACK_MANIFEST,
 };
+
+async function copyTextWithFallback(txt) {
+  if (!txt) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(txt);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = txt;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, txt.length);
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 function renderAltLinks(container, plan) {
   if (!container) return;
@@ -329,17 +394,17 @@ function renderAltLinks(container, plan) {
     btn.className = "dl-alt-btn";
     btn.textContent = dict.dlCopySite;
     btn.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard?.writeText?.(WEBSITE_URL);
-        btn.textContent = dict.dlSiteCopied;
+      const ok = await copyTextWithFallback(WEBSITE_URL);
+      if (ok) {
+        btn.textContent = I18N[lang].dlSiteCopied;
         setTimeout(() => { btn.textContent = I18N[lang].dlCopySite; }, 1800);
-      } catch {}
+      }
     });
     nodes.push(btn);
   }
 
   const alts = Array.isArray(plan.alternates) ? plan.alternates : [];
-  if (smartDl.manifest && alts.length > 0) {
+  if (alts.length > 0) {
     if (nodes.length > 0) {
       const sep = document.createElement("span");
       sep.className = "dl-alt-sep";
@@ -370,12 +435,6 @@ function renderAltLinks(container, plan) {
       nodes.push(a);
     });
   } else {
-    if (nodes.length > 0) {
-      const sep = document.createElement("span");
-      sep.className = "dl-alt-sep";
-      sep.textContent = "·";
-      nodes.push(sep);
-    }
     const a = document.createElement("a");
     a.href = GITHUB_RELEASES_LATEST_URL;
     a.target = "_blank";
@@ -387,6 +446,62 @@ function renderAltLinks(container, plan) {
   container.replaceChildren(...nodes);
 }
 
+function renderDownloadCards(plan) {
+  const cards = getDownloadCards(smartDl.manifest);
+  if (dlBandVerEl && plan.versionTag) {
+    dlBandVerEl.textContent = plan.versionTag;
+  }
+  if (dlMobileBarEl) {
+    dlMobileBarEl.hidden = !plan.copySiteOnMobile;
+  }
+  for (const item of cards) {
+    const cardEl = document.querySelector(`[data-dl-card="${item.key}"]`);
+    if (!cardEl) continue;
+    const isRec = plan.recommendedCard === item.key;
+    cardEl.classList.toggle("is-recommended", isRec);
+    const linkEl = cardEl.querySelector(`[data-dl-link="${item.key}"]`);
+    if (linkEl) {
+      linkEl.href = item.href;
+      linkEl.removeAttribute("target");
+      linkEl.setAttribute("rel", "noopener");
+      linkEl.classList.toggle("btn-accent", isRec);
+      linkEl.classList.toggle("btn-ink", !isRec);
+    }
+    const fileEl = cardEl.querySelector(`[data-dl-file="${item.key}"]`);
+    if (fileEl && item.filename) {
+      fileEl.textContent = item.filename;
+    }
+    const copyBtn = cardEl.querySelector(`[data-dl-copy="${item.key}"]`);
+    if (copyBtn) {
+      copyBtn.dataset.copyUrl = item.href;
+    }
+  }
+}
+
+document.querySelectorAll("[data-dl-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const url = btn.dataset.copyUrl || "";
+    const ok = await copyTextWithFallback(url);
+    if (!ok) return;
+    const labelEl = btn.querySelector("span");
+    btn.classList.add("is-copied");
+    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedDirect;
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    const timer = setTimeout(() => {
+      btn.classList.remove("is-copied");
+      if (labelEl) labelEl.textContent = I18N[lang].dlCopyDirect;
+    }, 1800);
+    btn.dataset.copyTimer = String(timer);
+  });
+});
+
+dlMobileCopySiteBtn?.addEventListener("click", async () => {
+  const ok = await copyTextWithFallback(WEBSITE_URL);
+  if (!ok) return;
+  dlMobileCopySiteBtn.textContent = I18N[lang].dlSiteCopied;
+  setTimeout(() => { dlMobileCopySiteBtn.textContent = I18N[lang].dlCopySite; }, 1800);
+});
+
 function renderSmartDownload() {
   if (!smartDl.ready) return;
   const plan = resolveDownloadPlan(smartDl.platform, smartDl.manifest, lang);
@@ -395,29 +510,44 @@ function renderSmartDownload() {
   }
   applyDownloadAnchor(navDownloadEl, plan, plan.navLabel);
   applyDownloadAnchor(heroDownloadEl, plan, plan.heroLabel);
-  applyDownloadAnchor(bottomDownloadEl, plan, plan.heroLabel);
   if (heroDlHintEl && plan.hintText) {
     heroDlHintEl.textContent = plan.hintText;
   }
   renderAltLinks(heroDlAltsEl, plan);
-  renderAltLinks(bottomDlAltsEl, plan);
+  renderDownloadCards(plan);
 }
 
-async function initSmartDownload() {
-  try {
-    const [platform, manifest] = await Promise.all([
-      detectPlatform(),
-      fetchDownloadManifest(),
-    ]);
-    smartDl.platform = platform;
-    smartDl.manifest = manifest;
-    smartDl.ready = true;
-    if (manifest || platform.os === "mobile" || platform.os === "linux") {
-      renderSmartDownload();
-    }
-  } catch {
-    // 静默降级：保持默认 GitHub Releases 链接
-  }
+function initSmartDownload() {
+  // 1. 0ms 立即生效：用内置 dl.vibepaw.app 清单与同步平台检测渲染直连按钮和 3 张下载卡片
+  smartDl.platform = detectPlatformSync();
+  smartDl.manifest = BUILTIN_FALLBACK_MANIFEST;
+  smartDl.ready = true;
+  renderSmartDownload();
+
+  // 2. 异步补充 Chromium High-Entropy Client Hints 精确区分 Apple Silicon vs Intel
+  detectPlatform()
+    .then((refinedPlatform) => {
+      if (
+        !smartDl.platform ||
+        refinedPlatform.os !== smartDl.platform.os ||
+        refinedPlatform.arch !== smartDl.platform.arch ||
+        refinedPlatform.confidentArch !== smartDl.platform.confidentArch
+      ) {
+        smartDl.platform = refinedPlatform;
+        renderSmartDownload();
+      }
+    })
+    .catch(() => {});
+
+  // 3. 后台静默拉取 downloads.json 热更新（6s 超时；断网或超时始终保持 BUILTIN_FALLBACK_MANIFEST，绝不退回 GitHub）
+  fetchDownloadManifest()
+    .then((remoteManifest) => {
+      if (remoteManifest) {
+        smartDl.manifest = remoteManifest;
+        renderSmartDownload();
+      }
+    })
+    .catch(() => {});
 }
 
 let lang = /^en/i.test(navigator.language) ? "en" : "zh";

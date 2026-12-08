@@ -52,7 +52,7 @@
       "isAccessibleForFree": true,
       "license": "https://www.gnu.org/licenses/gpl-3.0.html",
       "softwareVersion": "1.6.10",
-      "downloadUrl": "https://github.com/Arongjun/VibePaw/releases/latest",
+      "downloadUrl": "https://vibepaw.app/#downloads",
       "codeRepository": "https://github.com/Arongjun/VibePaw"
     }
   </script>
@@ -74,7 +74,7 @@
           </svg>
           <span>GitHub</span>
         </a>
-        <a id="nav-download" class="btn-ink sm" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="navDownload">下载</a>
+        <a id="nav-download" class="btn-ink sm" href="#downloads" data-i18n="navDownload">直连下载</a>
       </nav>
     </div>
   </header>
@@ -90,14 +90,20 @@
         </p>
 
         <div class="hero-actions">
-          <a id="hero-download" class="btn-ink lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">下载桌面版</a>
+          <a id="hero-download" class="btn-ink lg" href="#downloads" data-i18n="heroCtaDownload">⬇ 免代理高速直连下载</a>
           <a class="btn-paper lg" href="workshop.html" data-i18n="heroCtaWorkshop">3D 捏宠工坊</a>
         </div>
 
         <div class="hero-dl-meta" id="hero-dl-meta">
-          <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">支持 macOS (Apple Silicon / Intel) 与 Windows 10/11</span>
+          <span id="hero-dl-hint" class="dl-hint" data-i18n="heroDlHint">国内免代理高速直连 · 支持 macOS (Apple Silicon / Intel) 与 Windows 10/11</span>
           <div class="dl-alt-links" id="hero-dl-alts">
-            <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
+            <a href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg" rel="noopener">macOS (M 芯片)</a>
+            <span class="dl-alt-sep">·</span>
+            <a href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg" rel="noopener">macOS (Intel)</a>
+            <span class="dl-alt-sep">·</span>
+            <a href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe" rel="noopener">Windows 版</a>
+            <span class="dl-alt-sep">·</span>
+            <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlGithubBackup">GitHub 备用</a>
           </div>
         </div>
 
@@ -476,17 +482,114 @@
       </details>
     </section>
 
-    <!-- 柔和清爽收尾下载条 -->
-    <section class="closing-band" aria-label="Download VibePaw">
-      <div class="closing-copy">
-        <h2 data-i18n="dlBannerTitle">把这只 3D 小搭子请到你的桌角</h2>
-        <p data-i18n="dlBannerDesc">免费开源（GPL-3.0）· 原生轻量不卡顿 · 自动识别 macOS (Apple Silicon / Intel) 与 Windows 10/11</p>
-      </div>
-      <div class="closing-actions">
-        <a id="bottom-download" class="btn-ink lg" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="heroCtaDownload">下载桌面版</a>
-        <div class="dl-alt-links" id="bottom-dl-alts">
-          <a href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlOtherPlatforms">其他平台 / GitHub Releases</a>
+    <!-- 全平台国内免梯子高速直连下载区 -->
+    <section class="downloads-band" id="downloads" aria-label="Direct Downloads">
+      <div class="dl-band-head">
+        <div class="dl-band-eyebrow">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          <span data-i18n="dlBandEyebrow">全平台免梯子高速直连</span>
+          <span class="dl-band-ver" id="dl-band-ver">v1.6.10</span>
         </div>
+        <h2 data-i18n="dlBannerTitle">把这只 3D 小搭子请到你的桌角</h2>
+        <p data-i18n="dlBannerDesc">免费开源（GPL-3.0）· 原生轻量不卡顿 · Cloudflare 全球边缘节点直连，国内无需代理满速下载</p>
+      </div>
+
+      <div class="dl-mobile-bar" id="dl-mobile-bar" hidden>
+        <span data-i18n="dlMobileBarTip">正在手机浏览？可一键复制官网网址或下方直链发到电脑下载</span>
+        <button id="dl-mobile-copy-site" class="mini-btn" type="button" data-i18n="dlCopySite">复制 vibepaw.app 到电脑下载</button>
+      </div>
+
+      <div class="dl-cards-grid" id="dl-cards-grid">
+        <article class="dl-card" data-dl-card="mac_arm64">
+          <div class="dl-card-top">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/>
+              </svg>
+            </div>
+            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
+          </div>
+          <div class="dl-card-body">
+            <h3 data-i18n="dlCardArmTitle">macOS · Apple Silicon (M1–M4)</h3>
+            <p class="dl-card-sub" data-i18n="dlCardArmSub">M 系列芯片原生构建 · 拖入 Applications 即可运行</p>
+            <code class="dl-card-file" data-dl-file="mac_arm64">VibePaw_1.6.10_aarch64.dmg</code>
+            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">直连 dl.vibepaw.app · 免代理</span></span>
+          </div>
+          <div class="dl-card-actions">
+            <a class="dl-card-btn btn-ink" data-dl-link="mac_arm64" href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg" rel="noopener">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="dlCardAction">高速直连下载</span>
+            </a>
+            <button class="dl-copy-btn" type="button" data-dl-copy="mac_arm64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span data-i18n="dlCopyDirect">复制直链</span>
+            </button>
+          </div>
+        </article>
+
+        <article class="dl-card" data-dl-card="mac_intel">
+          <div class="dl-card-top">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.09-.52 2.72-1.3z"/>
+              </svg>
+            </div>
+            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
+          </div>
+          <div class="dl-card-body">
+            <h3 data-i18n="dlCardIntelTitle">macOS · Intel 芯片</h3>
+            <p class="dl-card-sub" data-i18n="dlCardIntelSub">Intel 处理器 Mac 专用 · 同样支持一键自动更新</p>
+            <code class="dl-card-file" data-dl-file="mac_intel">VibePaw_1.6.10_x64.dmg</code>
+            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">直连 dl.vibepaw.app · 免代理</span></span>
+          </div>
+          <div class="dl-card-actions">
+            <a class="dl-card-btn btn-ink" data-dl-link="mac_intel" href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg" rel="noopener">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="dlCardAction">高速直连下载</span>
+            </a>
+            <button class="dl-copy-btn" type="button" data-dl-copy="mac_intel" data-copy-url="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span data-i18n="dlCopyDirect">复制直链</span>
+            </button>
+          </div>
+        </article>
+
+        <article class="dl-card" data-dl-card="windows_x64">
+          <div class="dl-card-top">
+            <div class="dl-card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor">
+                <rect x="3" y="3" width="8.2" height="8.2" rx="1.4"/>
+                <rect x="12.8" y="3" width="8.2" height="8.2" rx="1.4"/>
+                <rect x="3" y="12.8" width="8.2" height="8.2" rx="1.4"/>
+                <rect x="12.8" y="12.8" width="8.2" height="8.2" rx="1.4"/>
+              </svg>
+            </div>
+            <span class="dl-rec-badge" data-i18n="dlRecBadge">推荐 · 当前设备</span>
+          </div>
+          <div class="dl-card-body">
+            <h3 data-i18n="dlCardWinTitle">Windows 10 / 11 (x64)</h3>
+            <p class="dl-card-sub" data-i18n="dlCardWinSub">原生安装向导 · 附 17 态动态指针与托盘控制中心</p>
+            <code class="dl-card-file" data-dl-file="windows_x64">VibePaw_1.6.10_x64-setup.exe</code>
+            <span class="dl-card-mirror"><i class="dl-mirror-dot" aria-hidden="true"></i><span data-i18n="dlCardMirror">直连 dl.vibepaw.app · 免代理</span></span>
+          </div>
+          <div class="dl-card-actions">
+            <a class="dl-card-btn btn-ink" data-dl-link="windows_x64" href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe" rel="noopener">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="dlCardAction">高速直连下载</span>
+            </a>
+            <button class="dl-copy-btn" type="button" data-dl-copy="windows_x64" data-copy-url="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span data-i18n="dlCopyDirect">复制直链</span>
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <div class="dl-band-foot">
+        <span data-i18n="dlFootNote">国内免梯子高速直连（Cloudflare 全球边缘加速，无需代理）· 如需历史版本或源码核验：</span>
+        <a class="dl-foot-gh" href="https://github.com/Arongjun/VibePaw/releases/latest" target="_blank" rel="noopener" data-i18n="dlFootGh">GitHub Releases 备用源 ↗</a>
       </div>
     </section>
 
@@ -532,6 +635,8 @@
       <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a>
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="#downloads" data-i18n="footerDownloads">免代理直连下载</a>
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a>
       <span class="f-sep" aria-hidden="true">·</span>

@@ -24,7 +24,7 @@
 </a>
 
 <p align="center">
-  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-macos-en.svg" height="52" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-windows-en.svg" height="52" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-en.svg" height="52" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
+  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-en.svg" height="52" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe"><img src="assets/download-windows-en.svg" height="52" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-en.svg" height="52" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
 </p>
 
 <sub>Latest <b>v1.6.10</b> · 100% Pure-Local &amp; Free · 1-Click In-App Auto-Update · Silent Launch at Login</sub>
@@ -74,11 +74,11 @@
 
 ## 📦 Download & Guides
 
-| Platform | Latest Release (`v1.6.10`) | Notes |
+| Platform | Direct Mirror (`v1.6.10` · Edge CDN) | Notes |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | [aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.10_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
-| **No-Install Web & Workshop** | [vibepaw.app](https://vibepaw.app) · [3D Pet Workshop](https://vibepaw.app/workshop) | Try all 7 built-in 3D pets &amp; 16 blind-box presets in browser; import in 1 click via URL or `.vibepaw-pet.json` |
+| **macOS (Apple / Intel)** | [**Apple Silicon (.dmg)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel (.dmg)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg) ([GitHub Mirror](https://github.com/Arongjun/VibePaw/releases/latest)) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
+| **Windows 10 / 11 (x64)** | [**Windows x64 (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe) ([GitHub Mirror](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe)) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
+| **No-Install Web & Workshop** | [vibepaw.app](https://vibepaw.app) · [Direct Downloads](https://vibepaw.app/#downloads) · [3D Pet Workshop](https://vibepaw.app/workshop) | Try all 7 built-in 3D pets &amp; 16 blind-box presets in browser; import in 1 click via URL or `.vibepaw-pet.json` |
 
 <details>
 <summary>💬 <b>One-Line Setup via Doubao or WorkBuddy (Includes AI Agent Guide)</b></summary>

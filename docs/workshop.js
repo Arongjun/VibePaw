@@ -26,9 +26,12 @@ import {
 } from "./pet/pet-blueprint.js";
 import { createSfxEngine } from "./sfx.js";
 import {
+  BUILTIN_FALLBACK_MANIFEST,
+  WEBSITE_DOWNLOADS_URL,
   GITHUB_RELEASES_LATEST_URL,
   applyDownloadAnchor,
   detectPlatform,
+  detectPlatformSync,
   fetchDownloadManifest,
   resolveDownloadPlan,
 } from "./download-helper.js";
@@ -299,8 +302,9 @@ const WS_I18N = {
     gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 立刻复制当前角色导入链接",
     gmDownload: "⬇ 下载桌面端 (Mac/Win)",
-    gmOtherPlatforms: "其他平台 / GitHub Releases",
-    gmOtherPrefix: "其他平台：",
+    gmGithubBackup: "GitHub 备用",
+    gmOtherPlatforms: "其他平台 / GitHub 备用",
+    gmOtherPrefix: "直连安装：",
   },
   en: {
     wsNavBadge: "3D Workshop",
@@ -526,8 +530,9 @@ const WS_I18N = {
     gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
     gmCopyNow: "🔗 Copy Current Pet URL Now",
     gmDownload: "⬇ Download Desktop App",
-    gmOtherPlatforms: "Other platforms / GitHub Releases",
-    gmOtherPrefix: "Other platforms:",
+    gmGithubBackup: "GitHub Mirror",
+    gmOtherPlatforms: "Other platforms / GitHub Mirror",
+    gmOtherPrefix: "Direct links:",
     stageFallbackTitle: "3D Workshop Stage Unavailable",
     stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
     stageFallbackRetry: "Refresh & Retry",
@@ -576,20 +581,22 @@ const gmDlAltsEl = document.getElementById("gm-dl-alts");
 const wsSmartDl = {
   ready: false,
   platform: null,
-  manifest: null,
+  manifest: BUILTIN_FALLBACK_MANIFEST,
 };
 
 function renderWorkshopDownload() {
   if (!wsSmartDl.ready) return;
   const dict = WS_I18N[lang];
-  const plan = resolveDownloadPlan(wsSmartDl.platform, wsSmartDl.manifest, lang);
+  const plan = resolveDownloadPlan(wsSmartDl.platform, wsSmartDl.manifest, lang, {
+    downloadsHref: WEBSITE_DOWNLOADS_URL,
+  });
   applyDownloadAnchor(wsNavDownloadEl, plan, plan.navLabel);
   applyDownloadAnchor(sbGetAppEl, plan, plan.workshopLabel);
   applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
   if (gmDlAltsEl) {
     const nodes = [];
     const alts = Array.isArray(plan.alternates) ? plan.alternates : [];
-    if (wsSmartDl.manifest && alts.length > 0) {
+    if (alts.length > 0) {
       const prefix = document.createElement("span");
       prefix.textContent = dict.gmOtherPrefix;
       nodes.push(prefix);
@@ -623,21 +630,37 @@ function renderWorkshopDownload() {
   }
 }
 
-async function initWorkshopDownload() {
-  try {
-    const [platform, manifest] = await Promise.all([
-      detectPlatform(),
-      fetchDownloadManifest(),
-    ]);
-    wsSmartDl.platform = platform;
-    wsSmartDl.manifest = manifest;
-    wsSmartDl.ready = true;
-    if (manifest || platform.os === "mobile" || platform.os === "linux") {
-      renderWorkshopDownload();
-    }
-  } catch {
-    // 静默降级：保持默认 GitHub Releases 链接
-  }
+function initWorkshopDownload() {
+  // 1. 0ms 立即生效：用内置 dl.vibepaw.app 清单与同步平台检测升级全部下载入口
+  wsSmartDl.platform = detectPlatformSync();
+  wsSmartDl.manifest = BUILTIN_FALLBACK_MANIFEST;
+  wsSmartDl.ready = true;
+  renderWorkshopDownload();
+
+  // 2. 异步精细化平台架构（Chromium High-Entropy Client Hints）
+  detectPlatform()
+    .then((refinedPlatform) => {
+      if (
+        !wsSmartDl.platform ||
+        refinedPlatform.os !== wsSmartDl.platform.os ||
+        refinedPlatform.arch !== wsSmartDl.platform.arch ||
+        refinedPlatform.confidentArch !== wsSmartDl.platform.confidentArch
+      ) {
+        wsSmartDl.platform = refinedPlatform;
+        renderWorkshopDownload();
+      }
+    })
+    .catch(() => {});
+
+  // 3. 后台静默拉取 downloads.json 热更新（断网或超时始终保持 BUILTIN_FALLBACK_MANIFEST，绝不退回 GitHub）
+  fetchDownloadManifest()
+    .then((remoteManifest) => {
+      if (remoteManifest) {
+        wsSmartDl.manifest = remoteManifest;
+        renderWorkshopDownload();
+      }
+    })
+    .catch(() => {});
 }
 
 function applyWorkshopLang() {

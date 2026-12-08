@@ -24,7 +24,7 @@
 </a>
 
 <p align="center">
-  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-macos-zh.svg" height="52" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-windows-zh.svg" height="52" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-zh.svg" height="52" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
+  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-zh.svg" height="52" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe"><img src="assets/download-windows-zh.svg" height="52" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-zh.svg" height="52" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
 </p>
 
 <sub>当前版本 <b>v1.6.10</b> · 纯本地零订阅 · 支持应用内一键自动更新 · 跨平台静默开机自启</sub>
@@ -74,11 +74,11 @@
 
 ## 📦 下载与进阶
 
-| 平台 | 最新版本（v1.6.10） | 说明 |
+| 平台 | 高速直连（v1.6.10 · 免梯子） | 说明 |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | [aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg) | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.10_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe) | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
-| **免安装在线试玩 & 工坊** | [vibepaw.app](https://vibepaw.app) · [3D 捏宠工坊](https://vibepaw.app/workshop) | 浏览器直玩 7 款 3D 宠与 16 套盲盒模板，短链或 `.vibepaw-pet.json` 1 秒导入桌面 |
+| **macOS (Apple / Intel)** | [**M 芯片直连**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [**Intel 直连**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64.dmg)（[GitHub 备用](https://github.com/Arongjun/VibePaw/releases/latest)） | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
+| **Windows 10 / 11 (x64)** | [**Windows 直连 (.exe)**](https://dl.vibepaw.app/releases/v1.6.10/VibePaw_1.6.10_x64-setup.exe)（[GitHub 备用](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe)） | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
+| **免安装在线试玩 & 工坊** | [vibepaw.app](https://vibepaw.app) · [全平台直连](https://vibepaw.app/#downloads) · [3D 捏宠工坊](https://vibepaw.app/workshop) | 浏览器直玩 7 款 3D 宠与 16 套盲盒模板，短链或 `.vibepaw-pet.json` 1 秒导入桌面 |
 
 <details>
 <summary>💬 <b>不会折腾？发给豆包或 WorkBuddy 一句话搞定（含 AI Agent 安装指引）</b></summary>
