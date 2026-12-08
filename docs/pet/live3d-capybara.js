@@ -2352,6 +2352,7 @@ export function createCapybaraPacingDirector({ now = 0, rng = Math.random, confi
 
   function step(t, ctx = {}) {
     const show = ctx.show !== false;
+    const hasTangerine = ctx.hasTangerine !== false;
     const sleep = clamp(ctx.sleep || 0, 0, 1);
     const sleepEntering = sleep > 0.15 && !ctx.grabbed && !ctx.peeking && show;
     const activeBusy = Boolean(
@@ -2470,7 +2471,7 @@ export function createCapybaraPacingDirector({ now = 0, rng = Math.random, confi
           }
         } else if (activeAct) {
           const u = (t - activeAct.start) / activeAct.dur;
-          if (u >= 1) {
+          if (u >= 1 || (!hasTangerine && activeAct.kind === "balance")) {
             lastCompletedType = "act";
             activeAct = null;
             const cooldown = sampleExplicitCooldown();
@@ -2516,11 +2517,15 @@ export function createCapybaraPacingDirector({ now = 0, rng = Math.random, confi
             loungeRemainingMs = dwell.value;
             event = { type: "lounge", kind, at: t, durationMs: dwell.value, tier };
           } else {
+            // 佩戴皇冠/耳机/星光环收起小橘子时，自动跳过 balance（顶橘子）动作，绝不对空气顶橘子
+            const actPool = hasTangerine
+              ? CAPY_IDLE_ACTS
+              : CAPY_IDLE_ACTS.filter((k) => k !== "balance");
             const postLoungeBoost = lastCompletedType === "lounge"
-              ? { stretch: 1.65, balance: 1.25 }
+              ? (hasTangerine ? { stretch: 1.65, balance: 1.25 } : { stretch: 1.65 })
               : null;
             const kind = pickWeightedNonRepeating(
-              CAPY_IDLE_ACTS,
+              actPool,
               { lastKind: lastActKind, prevKind: prevActKind, lastExplicit: lastExplicitKind, boost: postLoungeBoost },
               rand,
             );
@@ -4009,6 +4014,7 @@ export function createCapybaraLive(canvas) {
       lastKeyAt,
       lastMouseAt: show && Number.isFinite(state.lastMouse) ? state.lastMouse : -1e12,
       zenSitActive: S.zenSitAmt > 0.2,
+      hasTangerine: tangerinePivot.visible,
     });
     S.pacingTier = pacingFrame.tier;
     S.pacingIdleMs = pacingFrame.idleMs;

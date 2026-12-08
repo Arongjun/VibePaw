@@ -434,3 +434,54 @@ test("Test 4: biological blink and zen_sit drowsy nod cycles use non-uniform org
   assert.equal(CAPY_IDLE_LOUNGES.length, 4);
   assert.equal(CAPY_SLEEP_LOUNGES.length, 3);
 });
+
+test("Test 5: Pacing Director skips balance (tangerine balancing) when headwear hides native tangerine and gracefully exits mid-balance", () => {
+  // 1. 佩戴皇冠/耳机/星光环收起小橘子（hasTangerine: false）时，10 分钟清醒空闲内绝不调度 balance
+  const seenActs = new Set();
+  for (const seed of [13, 37, 89, 149, 233]) {
+    const director = createCapybaraPacingDirector({ now: 0, rng: createSeededRng(seed) });
+    let prevAct = null;
+    for (let t = 0; t <= 600_000; t += 200) {
+      const f = director.step(t, { show: true, sleep: 0, hasTangerine: false });
+      assert.notEqual(f.actKind, "balance", `seed=${seed}: should never trigger balance when tangerine is hidden`);
+      if (f.event?.type === "act") {
+        assert.notEqual(f.event.kind, "balance");
+        assert.notEqual(f.event.kind, prevAct, `seed=${seed}: consecutive acts repeated ${f.event.kind}`);
+        prevAct = f.event.kind;
+        seenActs.add(f.event.kind);
+      }
+    }
+  }
+  // 其余 4 个自然动作仍正常调度
+  assert.deepEqual([...seenActs].sort(), ["peek_mouse", "stretch", "swing", "wave_hi"]);
+
+  // 2. 若正在做 balance 动作中途佩戴头饰收起小橘子，立即平滑退出且不卡死后续调度
+  let hitBalanceAt = -1;
+  let director = null;
+  for (const seed of [1, 2, 3, 5, 7, 11, 17, 19, 23, 29, 31, 41]) {
+    const d = createCapybaraPacingDirector({ now: 0, rng: createSeededRng(seed) });
+    for (let t = 0; t <= 400_000; t += 200) {
+      const f = d.step(t, { show: true, sleep: 0, hasTangerine: true });
+      if (f.actKind === "balance") {
+        hitBalanceAt = t;
+        director = d;
+        break;
+      }
+    }
+    if (hitBalanceAt >= 0) break;
+  }
+  assert.ok(hitBalanceAt >= 0 && director, "Expected to observe a balance act with hasTangerine=true");
+
+  // 下一帧切为 hasTangerine=false，balance 立刻优雅退出
+  const exitFrame = director.step(hitBalanceAt + 200, { show: true, sleep: 0, hasTangerine: false });
+  assert.equal(exitFrame.actKind, null, "Active balance should exit gracefully when tangerine is hidden");
+
+  // 后续继续空闲仍能恢复正常调度（且不再触发 balance）
+  let resumedNonBalance = false;
+  for (let t = hitBalanceAt + 400; t <= hitBalanceAt + 120_000; t += 250) {
+    const f = director.step(t, { show: true, sleep: 0, hasTangerine: false });
+    assert.notEqual(f.actKind, "balance");
+    if (f.actKind || f.loungeKind) resumedNonBalance = true;
+  }
+  assert.equal(resumedNonBalance, true, "Director should keep scheduling normally after exiting balance");
+});
