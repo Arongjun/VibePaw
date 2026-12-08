@@ -2076,16 +2076,40 @@ export const CAPY_EDGE_PEEK_CONFIG = Object.freeze({
   gripInsetLower: 0.92,
   gripFwdZ: 0.04,
   lowerFwdZ: 0.44,
-  waveOutX: 1.46,
-  waveY: 1.08,
+  waveOutX: 1.26,
+  waveY: 1.42,
   waveZ: 0.42,
-  waveAmpX: 0.06,
-  waveAmpY: 0.05,
+  waveAmpX: 0.05,
+  waveAmpY: 0.04,
+  waveWristRollRad: 2.18,
   maxReach: 0.56,
 });
 
 export function shouldApplyCapybaraAiWave({ side, show = true, epAmt = 0, waveAmt = 0 } = {}) {
   return side === "R" && waveAmt > 0.002 && (show || epAmt <= 0.02);
+}
+
+/**
+ * 贴边招手时对外侧胖手施加柔顺的轴向掌心朝前微旋（仅在 edge-peek 招手期间生效，桌面模式严格归零）：
+ * 将原版垂放手模中位于内侧（-x）的小拇指与微勾指尖顺滑旋至贴近脸颊的内上方，杜绝抬手时手腕向下折弯感。
+ */
+export function computeCapybaraEdgeWaveWristRoll({
+  side,
+  show = true,
+  epAmt = 0,
+  waveAmt = 0,
+  sideSign = -1,
+  cover = 0,
+  cheer = 0,
+  grab = 0,
+} = {}) {
+  if (show || epAmt <= 0.002 || waveAmt <= 0.002) return 0;
+  const isOuterWaveArm = (sideSign < 0 && side === "R") || (sideSign > 0 && side === "L");
+  if (!isOuterWaveArm) return 0;
+  const sSign = side === "L" ? -1 : 1;
+  const blend = clamp(epAmt, 0, 1) * clamp(waveAmt, 0, 1) * (1 - clamp(Math.max(cover, cheer, grab), 0, 1));
+  if (blend <= 0) return 0;
+  return -sSign * CAPY_EDGE_PEEK_CONFIG.waveWristRollRad * blend;
 }
 
 export function computeCapybaraMousePadTargets({ mousing = false, dirX = 0, dirY = 0, mouseClickAmt = 0 } = {}) {
@@ -3524,6 +3548,7 @@ export function createCapybaraLive(canvas) {
       worldX: 0,
       worldZ: 0,
       wristRx: 0,
+      wristRy: 0,
       bend: V(0, 0, 0),
     };
   }
@@ -5021,6 +5046,19 @@ export function createCapybaraLive(canvas) {
       );
       p.wristRx += (wristPitchTarget * (1 - cover) - (p.wristRx || 0)) * ease(20);
       p.relaxedGrp.rotation.x = (side === "L" ? 1 : -1) * p.wristRx;
+      const wristRollTarget = computeCapybaraEdgeWaveWristRoll({
+        side,
+        show,
+        epAmt: ep.amt,
+        waveAmt: ep.waveAmt,
+        sideSign: ep.sideSign,
+        cover,
+        cheer: S.cheer,
+        grab: S.grab,
+      });
+      p.wristRy += (wristRollTarget - (p.wristRy || 0)) * ease(18);
+      if (Math.abs(wristRollTarget - p.wristRy) > 0.005) pawsMoving = true;
+      p.relaxedGrp.rotation.y = p.wristRy;
       p.relaxedGrp.rotation.z = 0;
 
       if (cubicActive) {
