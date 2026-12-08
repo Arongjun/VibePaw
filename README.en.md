@@ -17,7 +17,7 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 Online Playground**](https://vibepaw.app) · [**🎨 3D Pet Workshop**](https://vibepaw.app/workshop) · [**⬇️ Download v1.6.6**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
+[**🌐 Online Playground**](https://vibepaw.app) · [**🎨 3D Pet Workshop**](https://vibepaw.app/workshop) · [**⬇️ Download v1.6.7**](#-download--development) · [**🛡️ Security Model**](SECURITY.md) · [**简体中文**](README.md)
 
 <br/>
 
@@ -50,13 +50,13 @@
   </tr>
 </table>
 
-| Pillar | What's New in v1.6.6 (macOS & Windows in Full Parity) |
+| Pillar | What's New in v1.6.7 (macOS & Windows in Full Parity) |
 | :--- | :--- |
 | 🐾 **7+ 3D Keyboard & Mouse Pets** | **Capybara Lulu (default), Rilakkuma, Hello Kitty, Usagi, Dimo, Hoodie Doll, and Kuro** procedural Three.js rigs + unlimited Workshop builds—custom sculpted 3D mice, true 3D screen-edge cling & peek, and smooth typing wake-up without blocking work. |
 | 🎀 **4 × 17-State Animated Cursors** | Built-in **Cursor Theme Studio** featuring redesigned **Capybara Lulu, Rilakkuma, Hello Kitty, and Usagi** 17-state animated cursor packs with live `32–112px` sizing—1-click native apply, Windows anti-reset guard & instant restore on **macOS & Windows**, plus 1-click pet sync. |
 | 🎨 **Zero-Code 3D Pet Workshop** | Sculpt blind-box figurine companions on desktop or mobile with **16 presets, 10 curated palettes & 4 finishes**, live 360° drag orbit, and 1-click desktop import via share URL or `.vibepaw-pet.json`. |
-| ✨ **Gentle Work & AI Nudges** | Features a **3-mode encouragement switch (Gentle On / AI Finish Only / Off)** and **50m hydration break reminder**; pets for hearts, waves on AI approval, cheers on completion, and exports **multi-angle (up to 7-angle) daily report posters** in Light/Dark themes. |
-| 🛡️ **Password Shield & Anti-Ban Cards** | Entering any password field instantly halts key capture and triggers head-anchored zero-clipping eye cover; adaptive Light/Dark glass cards scan **9+ local AI tools read-only with zero proxies or remote probes**. |
+| ✨ **Gentle Work & AI Nudges** | Features a **3-mode encouragement switch (Gentle On / AI Finish Only / Off)** and **50m hydration break reminder**; tracks live progress, pending-decision waves, and completion cheers across **10+ AI tools including Orca** (with per-tool toggles in Control Center), and exports **multi-angle (up to 7-angle) daily report posters** in Light/Dark themes. |
+| 🛡️ **Password Shield & Anti-Ban Cards** | Entering any password field instantly halts key capture and triggers head-anchored zero-clipping eye cover; adaptive Light/Dark glass cards scan **10+ local AI tools (including Orca) read-only with zero proxies or remote probes**. |
 | 🔌 **Auto-Update & Dev Extensions** | macOS **APFS atomic in-place 1-click upgrade & relaunch** + native Windows NSIS updater (left-click tray direct open); cross-platform **silent Launch at Login** (opt-in, live-synced between Control Center & tray); includes **7 MCP tools** and zero-chroma **OBS** browser overlay. |
 
 ---
@@ -139,7 +139,7 @@ Install and open Arongjun/VibePaw for me
 - **Cozy Daily Encouragement (3 Modes + 50m Break Reminder)**: Control Center offers a **Gentle On / AI Finish Only / Off** switch plus an independent **50-minute hydration break reminder**, with petting hearts, keystroke/speed milestone cheers (never interrupting burst typing), AI approval waves, and completion celebrations.
 - **Multi-Angle Payoff Perspectives (Up to 7 Angles)**: In AI mode, translates real daily keystrokes and AI tokens into **up to 7 switchable perspectives**—classic book scales, **hand-typed + AI output word breakdown**, Early Linux Kernel scale, **saved workdays**, **compute/coffee payback**, **human-AI leverage**, and the classic *Three-Body* benchmark—plus **up to 4 office-mode perspectives** (word count, code lines, peak speed, focus rhythm) when working without AI, synced live across widget and report.
 - **Dual-Theme `960×600` HD Share Posters**: Export crisp Dark Aurora or Light Frost posters featuring any of the 7 built-in or Workshop companions with 1-click social copy and WeChat / QQ sharing (auto-launches the app on macOS; copies directly to the clipboard to paste on Windows).
-- **Honest Local Telemetry**: Aggregates real local keystrokes, mouse clicks, focus minutes, companion streak days, peak KPM, petting stats, and daily session tokens (plus inline output `tok/s`) from Antigravity, Claude Code, and Codex—never fabricated.
+- **Honest Local Telemetry**: Aggregates real local keystrokes, mouse clicks, focus minutes, companion streak days, peak KPM, petting stats, and daily session tokens (plus inline output `tok/s`) from Orca (deduplicated across local `agy-sessions`), Antigravity, Claude Code, and Codex—never fabricated.
 
 ---
 
@@ -161,7 +161,7 @@ Install and open Arongjun/VibePaw for me
 flowchart LR
   subgraph Local["100% Pure-Local Inputs & Disk Readers"]
     Hooks["Global Key / Mouse Hook\n+ Zero-Clipping Password Guard & Tap Auto-Recovery"]
-    Quotas["Local Quota & Token Scanner\n(Codex · Antigravity · Claude · Devin · WorkBuddy · Trae · Doubao)"]
+    Quotas["Local Quota & Token Scanner\n(Orca · Codex · Antigravity · Claude · Devin · WorkBuddy · Trae · Doubao)"]
     Workshop["3D Workshop Blueprints\n(.vibepaw-pet.json / vp1 Share Code)"]
   end
 
@@ -202,10 +202,11 @@ flowchart LR
 </details>
 
 <details>
-<summary>📋 <b>Expand for 9+ AI Tool Local Data Sources & Reset-Card Matrix</b></summary>
+<summary>📋 <b>Expand for 10+ AI Tool Local Data Sources & Reset-Card Matrix</b></summary>
 
 | Provider / Tool | Local Data Sources | Quota & Countdown Support | Safety Model |
 | :--- | :--- | :--- | :--- |
+| **Orca** | `Library/Application Support/orca/` (or OS equivalent), `agy-sessions/` & on-demand read-only CLI probe | Live multi-agent progress, pending-decision / needs-you alerts, **deduplicated daily token & `tok/s` stats**, and per-tool monitor toggle | 100% local read-only |
 | **Codex (OpenAI)** | `~/.codex/auth.json`, `.codex-global-state.sqlite`, `sessions/` | Live `rate_limits` %, 5h/7d timers, **official reset-card count & expiry**, multi-account | 100% local read-only |
 | **Antigravity (Google)** | `~/.gemini/antigravity`, `app_storage.json`, PB state | Active & historical accounts, **5h rolling token observation**, honest calibration | Zero cloud probing (anti-ban) |
 | **Claude Code** | `~/.claude/` config & session logs | Active instance status, real daily token stats, manual calibration | 100% local read-only |
@@ -219,11 +220,11 @@ flowchart LR
 
 ## 📦 Download & Development
 
-| Platform | Latest Release (`v1.6.6`) | Notes |
+| Platform | Latest Release (`v1.6.7`) | Notes |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.6_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
-| **macOS Intel (x64)** | [VibePaw_1.6.6_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.6_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.7_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_aarch64.dmg) | Drag to Applications; future updates auto-install in place with 1 click |
+| **macOS Intel (x64)** | [VibePaw_1.6.7_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64.dmg) | Native Intel build with 1-click atomic auto-updater |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.7_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64-setup.exe) | NSIS installer with native 17-state `.ani` cursors & glass Control Center; click **More info → Run anyway** on SmartScreen |
 | **Website & Live Playground** | [vibepaw.app](https://vibepaw.app) | Auto-detected 1-click download, zero-install 3D pets (all 7 rigs), and Workshop |
 
 <details>

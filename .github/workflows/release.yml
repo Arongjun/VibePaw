@@ -81,19 +81,17 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — 水豚噜噜 3D 丝滑跟随与小窗 Retina 高清升级、全部 3D 角色键鼠间距优化，以及桌面气泡零遮挡与 AI 速率双行卡片排版升级（macOS & Windows 双平台同步发布）
+            VibePaw ${{ github.ref_name }} — 新增跨平台静默开机自启动（macOS LaunchAgent / Windows Run）与 Orca AI 对话进度/待拍板提醒、本地 Token 统计及逐工具 AI 监控开关（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **🍊 水豚噜噜 3D 丝滑动态与全角色键鼠高清升级**：
-              - 融合窗口本地指针与全屏归一化坐标，实现水豚噜噜 100% 左右对称的目光与头部跟随，即使停靠屏幕右下角或用于 OBS 场景也能自然左右转头
-              - 升级原生 vsync 对齐 `rAF` 调度、定步长弹簧积分与 macOS 16ms（~60Hz）全局指针提频，动作切换与敲键/移动鼠标过渡全面达到 60fps 丝滑手感
-              - 紧凑小窗（0.4x / 0.5x / 0.65x）强制锁定 2x Retina 锐利渲染并搭配 MSAA 与高对比立体 3D 键帽，去除水豚脸缘描边呈现干净柔润的手办质感
-              - 适度收窄水豚键盘并全面拉开 7 款内置 3D 角色（水豚噜噜、迪莫 Dimo、小黑 Kuro、轻松熊、乌萨奇、Hello Kitty、帽兜娃娃）及创意工坊自定义角色的键鼠间距，鼠标不再贴边拥挤
-            - **💬 激励气泡零遮挡与 AI 状态 / `tok/s` 零重叠排版**：
-              - 桌面主窗口顶部新增透明穿透安全区（`HUD_HEADROOM`）与防遮挡求解器，激励气泡严格悬浮在橘子、长兔耳、皇冠、耳机及工坊头饰之上，并与点击命中区（含 Windows 多 DPI）精确对齐
-              - 显示输出速率（`tok/s`）或多任务状态时，AI 提示条自动切换双行毛玻璃卡片（顶行工具名 + 速率芯片、底行满宽对话进度），并与气泡自动纵向错位排布，彻底告别遮挡与挤压
-            - **🛡️ 发布供应链与自动更新验签加固**：
-              - `release.yml` 全部第三方 Action 固定至 40 位 Commit SHA 并采用最小权限与 `persist-credentials: false`；`finalize-latest-json` 新增基于公钥的真实验签（Ed25519 Minisign）校验，保障全平台自动更新安全可靠
+            - **🚀 跨平台静默开机自启动（默认关闭 · 防失效路径 · 托盘/控制中心实时同步）**：
+              - 集成 Tauri 2 官方自启动能力，macOS 采用 `LaunchAgent`、Windows 写入当前用户 `HKCU\...\Run`（免管理员权限），附带 `--autostart` 静默冷启动门控，开机拉起时不弹权限窗/更新窗、不抢桌面焦点
+              - 开启前自动检测并友好拦截 macOS 挂载 `.dmg`（`/Volumes/`）、Gatekeeper `AppTranslocation` 与 Windows 临时目录（`\Temp\`），避免写入失效路径
+              - 每次打开控制中心与系统托盘实时读取系统真实状态并双向同步（联动核验系统登录项禁用状态）；Windows 新增 NSIS 卸载钩子，完整卸载时自动清理自启动注册表项、覆盖更新时无损保留
+            - **🐋 Orca AI 对话进度 / 待拍板提醒、本地 Token 战报与逐工具监控开关**：
+              - 新增 100% 纯本地只读的 Orca 多智能体监控（`probe_orca`），实时感知 Orca 对话运行中、待确认/待拍板招手提醒与完工欢呼，配备专属青绿进度条样式与托盘一键聚焦入口
+              - 自动聚合 Orca `agy-sessions` 本地每日 Token 与实时输出速率（`tok/s`）至今日 Vibe 卡片与高清战报海报，并与 Antigravity 会话自动去重，绝不重复计数
+              - 控制中心新增「监控子项」逐工具独立开关（覆盖 Orca、Antigravity、Claude Code、Codex、WorkBuddy、Trae、Devin、DeepSeek、豆包、豆包工作共 10 款 AI 工具），支持本地持久化并与 Rust 监控后端即时同步
 
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
             > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。

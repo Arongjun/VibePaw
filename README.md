@@ -17,7 +17,7 @@
 [![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
 <a href="https://linux.do"><img src="https://img.shields.io/badge/LINUX-DO-e5a00d?style=flat-square&labelColor=27272a" alt="LINUX DO"></a>
 
-[**🌐 在线试玩广场**](https://vibepaw.app) · [**🎨 3D 角色创意工坊**](https://vibepaw.app/workshop) · [**⬇️ 下载 v1.6.6**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
+[**🌐 在线试玩广场**](https://vibepaw.app) · [**🎨 3D 角色创意工坊**](https://vibepaw.app/workshop) · [**⬇️ 下载 v1.6.7**](#-下载安装与本地开发) · [**🛡️ 安全白皮书**](SECURITY.md) · [**English**](README.en.md)
 
 <br/>
 
@@ -50,14 +50,14 @@
   </tr>
 </table>
 
-| 核心模块 | v1.6.6 亮点能力（macOS & Windows 双平台同步） |
+| 核心模块 | v1.6.7 亮点能力（macOS & Windows 双平台同步） |
 | :--- | :--- |
 | 🐾 **7+ 款 3D 键鼠桌宠** | **水豚噜噜（默认主角）、轻松熊、Hello Kitty、乌萨奇、迪莫、帽兜娃娃、小黑** 7 款原创程序化 3D 键鼠宠 + 创意工坊无限自创，全套定制设计师 3D 鼠标 + 真正 3D 屏边贴靠探头，贴边打字丝滑回弹不挡工作。 |
 | 🎀 **4 套 17 态动态光标** | 内置 **鼠标指针美化工坊（Cursor Studio）**，提供 **水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇** 4 套全新重绘 17 态动态鼠标光标与 `32–112px` 实时大小调节，支持 **macOS & Windows 原生一键应用、防系统重置守护与随时恢复默认**，并可联动切换同款 3D 桌宠。 |
 | 🎨 **零基础 3D 捏宠工坊** | 无需任何 3D 或 AI 基础，打开浏览器或手机即可混搭 **16 套官方盲盒模板 + 10 套一键审美配色**，360° 实时拖拽预览，复制短链或导出 `.vibepaw-pet.json` 1 秒导入桌面永久陪伴。 |
-| ✨ **暖心办公/AI 激励** | 支持 **三态暖心鼓励（温柔开启 / 仅 AI 完工 / 关闭）** 与 **50 分钟久坐喝水提醒**，日常摸头撒花、里程碑祝贺；搭配 AI 助手待确认招手、完工欢呼，内置 **多维今日成果换算（至多 7 维）** 与深浅双主题高清战报海报一键晒图。 |
+| ✨ **暖心办公/AI 激励** | 支持 **三态暖心鼓励（温柔开启 / 仅 AI 完工 / 关闭）** 与 **50 分钟久坐喝水提醒**，日常摸头撒花、里程碑祝贺；搭配 **Orca / Antigravity / Claude Code / Codex 等 10+ AI 助手** 进度追踪、待拍板/待确认招手与完工欢呼（控制中心支持逐工具独立开关），内置 **多维今日成果换算（至多 7 维）** 与深浅双主题高清战报海报一键晒图。 |
 | 🛡️ **密码捂眼 & 防封卡片** | 系统焦点切入密码框瞬间触发监听熔断，全系列 3D 角色按头部姿态零穿模捂眼；附带明暗自适应双桌面磨砂卡片，AI 额度雷达 **100% 纯本地只读、零反代、零云端探测**。 |
-| 🔌 **原生升级 & 开发者生态** | macOS 支持 **APFS 原子原地一键自动升级重启**，Windows 全原生 NSIS 升级（左键托盘直开控制中心）；支持跨平台**静默开机自启动**（默认关闭，控制中心与系统托盘双向实时同步）；内置 **7 项 MCP 工具**、9+ AI 工具本地扫描与零抠像 **OBS** 透明直播源。 |
+| 🔌 **原生升级 & 开发者生态** | macOS 支持 **APFS 原子原地一键自动升级重启**，Windows 全原生 NSIS 升级（左键托盘直开控制中心）；支持跨平台**静默开机自启动**（默认关闭，控制中心与系统托盘双向实时同步）；内置 **7 项 MCP 工具**、10+ AI 工具本地只读扫描（含 Orca）与零抠像 **OBS** 透明直播源。 |
 
 ---
 
@@ -139,7 +139,7 @@
 - **日常陪伴与三态暖心激励**：控制中心提供 **温柔开启 / 仅 AI 完工 / 关闭** 三态开关与独立 **50 分钟久坐喝水提醒**，支持摸头撒花、敲字/手速里程碑祝贺且绝不打断高速打字；搭配 AI 编程工具时，任务待确认自动招手、完工举手欢呼庆祝，给屏幕时光添一点情绪价值。
 - **多维劳动成果一键换算（至多 7 维）**：AI 协作模式将今日实测手敲击键与 AI Token 换算为至多 **7 种激励视角**（**《三体》/《资治通鉴》/《哈利·波特》阅读标尺 · 手敲+AI 输出字数明细 · 早期 Linux 内核工程量级 · 估省工作日 · 咖啡回本 · 人机杠杆 · 经典标尺**），纯办公模式亦提供至多 **4 维**手打字量、代码行数、手速与专注节奏视角，桌面卡片与战报同步切换。
 - **双主题 `960×600` 高清海报直发**：内置深色极光与浅色霜白两套高清战报模板，支持全部 7 款内置萌宠与自定义工坊宠，一键复制配文与战报图片发送 **微信 / QQ**（macOS 自动唤起应用，Windows 写入剪贴板直接粘贴）。
-- **100% 本地真实战绩**：实时聚合本机敲键、鼠标点击、专注时长、陪伴连续天数、峰值 KPM、摸头互动，以及 Antigravity、Claude Code、Codex 的本地每日会话 Token（及实时输出 `tok/s`），拒绝虚标。
+- **100% 本地真实战绩**：实时聚合本机敲键、鼠标点击、专注时长、陪伴连续天数、峰值 KPM、摸头互动，以及 Orca（自动去重本地 `agy-sessions`）、Antigravity、Claude Code、Codex 的本地每日会话 Token（及实时输出 `tok/s`），拒绝虚标。
 
 ---
 
@@ -161,7 +161,7 @@
 flowchart LR
   subgraph Local["100% Pure-Local Inputs & Disk Readers"]
     Hooks["Global Key / Mouse Hook\n+ Zero-Clipping Password Guard & Tap Auto-Recovery"]
-    Quotas["Local Quota & Token Scanner\n(Codex · Antigravity · Claude · Devin · WorkBuddy · Trae · Doubao)"]
+    Quotas["Local Quota & Token Scanner\n(Orca · Codex · Antigravity · Claude · Devin · WorkBuddy · Trae · Doubao)"]
     Workshop["3D Workshop Blueprints\n(.vibepaw-pet.json / vp1 Share Code)"]
   end
 
@@ -202,10 +202,11 @@ flowchart LR
 </details>
 
 <details>
-<summary>📋 <b>展开查看 9+ AI 工具纯本地只读数据源与重置卡支持矩阵</b></summary>
+<summary>📋 <b>展开查看 10+ AI 工具纯本地只读数据源与重置卡支持矩阵</b></summary>
 
 | 支持工具 / 生态 | 本机只读数据源 | 额度与倒计时机制 | 安全模型 |
 | :--- | :--- | :--- | :--- |
+| **Orca** | `Library/Application Support/orca/`（或对应平台配置目录）、`agy-sessions/` 及本地只读 CLI 探测 | 多智能体运行进度、待确认/待拍板招手提醒 + **今日会话 Token 与 `tok/s` 去重统计** + 控制中心独立监控开关 | 100% 纯本地只读 |
 | **Codex (OpenAI)** | `~/.codex/auth.json`、`.codex-global-state.sqlite`、`sessions/` | 实测 `rate_limits` % + 5h/7d 窗 + **官方重置卡次数/过期倒计时** + 多历史号 | 100% 纯本地只读 |
 | **Antigravity (Google)** | `~/.gemini/antigravity`、`app_storage.json`、PB 状态 | 主号与历史号识别 + **5h 滚动 Token 观测** + 手动校准（绝不伪造 %） | 零远程探测 · 防封保护 |
 | **Claude Code** | `~/.claude/` 本地配置与会话日志 | 在线实例识别 + 今日真实 Token 统计 + 手动校准 | 100% 纯本地只读 |
@@ -219,11 +220,11 @@ flowchart LR
 
 ## 📦 下载安装与本地开发
 
-| 平台 | 最新版本（v1.6.6） | 说明 |
+| 平台 | 最新版本（v1.6.7） | 说明 |
 | :--- | :--- | :--- |
-| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.6_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
-| **macOS Intel (x64)** | [VibePaw_1.6.6_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.6_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.6/VibePaw_1.6.6_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
+| **macOS Apple Silicon (M1–M4)** | [VibePaw_1.6.7_aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_aarch64.dmg) | 拖入 Applications，后续支持应用内一键原地自动升级重启 |
+| **macOS Intel (x64)** | [VibePaw_1.6.7_x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64.dmg) | 原生通用兼容包，支持应用内一键原地自动升级重启 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.7_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.7/VibePaw_1.6.7_x64-setup.exe) | 简体中文安装向导，原生支持 17 态 `.ani` 动态指针与左键托盘控制中心；SmartScreen 请点 **更多信息 → 仍要运行** |
 | **官网与免安装试玩** | [vibepaw.app](https://vibepaw.app) | 智能识别平台一键下载，或无需安装直接体验全部 7 款 3D 键鼠宠与创意工坊 |
 
 <details>

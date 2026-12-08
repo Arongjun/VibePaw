@@ -2,6 +2,19 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.7] - 2026-12-08
+
+### Added
+- **Cross-Platform Silent Launch at Login (macOS LaunchAgent & Windows Run)** (`src-tauri/src/{autostart.rs,lib.rs,ai_quota.rs,vibe_widget.rs}`, `src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json,nsis-hooks.nsh,capabilities/default.json}`, `src/{autostart-ui.js,app.js,index.html,pet-menu.html,pet-menu.js,style.css}`, `tests/autostart-ui.test.mjs`):
+  - Integrated `tauri-plugin-autostart` (opt-in, disabled by default) using macOS `LaunchAgent` (`~/Library/LaunchAgents/VibePaw.plist`) and Windows per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with a `--autostart` silent boot flag.
+  - Added silent-boot modal/focus suppression so automatic login launches never pop up permission guides, updater windows, daily greeting bubbles, or steal foreground focus when restoring desktop cards, while releasing suppression immediately on user interaction.
+  - Added executable-path safety guards that block enabling autostart from mounted macOS `.dmg` volumes (`/Volumes/`), Gatekeeper `AppTranslocation` paths, or Windows temp directories (`\Temp\`) with friendly localized inline guidance.
+  - Live-synced the real OS autostart state (including `launchctl` disabled verification on macOS and Windows StartupApproved checks) bidirectionally across Control Center and the native system tray menu, plus added an ASCII Windows NSIS post-uninstall hook (`src-tauri/nsis-hooks.nsh`) that cleans up autostart registry entries on full uninstall while preserving them across in-place updates.
+- **Orca AI Conversation Progress, Needs-You Alerts, Local Token Stats & Per-Tool Monitor Toggles** (`src-tauri/src/{ai_monitor.rs,token_stats.rs,lib.rs}`, `src/{ai-tools.js,app.js,index.html,pet-menu.html,pet-menu.js,style.css,vibe-card.js,vibe-widget.js}`, `docs/vibe-card.js`, `tests/ai-tools.test.mjs`):
+  - Added on-demand, pure-local read-only `probe_orca` monitoring for Orca multi-agent conversations, detecting active work progress, pending approvals / decision-gate ("needs you") waves, and completion cheers with a dedicated teal brand accent pill and native tray focus item.
+  - Added local Orca `agy-sessions` daily token and real-time `tok/s` aggregation into Today's Vibe Widget and 960×600 HD Report Posters, automatically deduplicating Orca-managed sessions against Antigravity so usage is never double-counted.
+  - Added a collapsible **监控子项 (Per-Tool AI Monitor Toggles)** grid in Control Center covering all 10 supported AI assistants (Orca, Antigravity, Claude Code, Codex, WorkBuddy, Trae, Devin, DeepSeek Harness, 豆包, 豆包工作), persisted locally and synced to the Rust monitor backend via `set_ai_monitor_enabled(..., disabled_tools)`.
+
 ## [1.6.6] - 2026-12-08
 
 ### Improved
