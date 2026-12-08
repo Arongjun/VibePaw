@@ -1414,6 +1414,154 @@ a {
   gap: 8px;
 }
 
+/* ==================== 温和内嵌独立开源支持与赞赏卡片 ==================== */
+.sponsor-section {
+  margin-top: 24px;
+}
+
+.sponsor-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 36px;
+  align-items: center;
+  padding: 30px 40px;
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(ellipse 52% 84% at 92% 18%, rgba(228, 104, 30, 0.068), transparent 64%),
+    linear-gradient(135deg, #fffdf9 0%, #faf6ee 58%, #f5ece0 100%);
+  border: 1px solid rgba(196, 122, 62, 0.24);
+  box-shadow:
+    var(--shadow-sm),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+
+.sponsor-copy {
+  min-width: 0;
+}
+
+.sponsor-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 3.5px 11px;
+  border-radius: 999px;
+  background: rgba(228, 104, 30, 0.085);
+  border: 1px solid rgba(196, 122, 62, 0.22);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #b85116;
+  line-height: 1.45;
+}
+
+.sponsor-title {
+  margin: 0 0 10px;
+  font-size: clamp(20px, 2.2vw, 24px);
+  font-weight: 700;
+  line-height: 1.32;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+.sponsor-desc {
+  margin: 0;
+  max-width: 590px;
+  font-size: 14px;
+  line-height: 1.76;
+  color: var(--ink-body);
+}
+
+.sponsor-links {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sponsor-star-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink-body);
+  padding-bottom: 2px;
+  border-bottom: 1px solid rgba(196, 122, 62, 0.34);
+  transition: color .16s ease, border-color .16s ease;
+}
+
+.sponsor-star-link .ico {
+  width: 13.5px;
+  height: 13.5px;
+  color: var(--accent);
+  opacity: 0.86;
+  transition: transform .16s ease, opacity .16s ease;
+}
+
+.sponsor-star-link:hover {
+  color: var(--accent-hover);
+  border-bottom-color: var(--accent);
+}
+
+.sponsor-star-link:hover .ico {
+  opacity: 1;
+  transform: translateY(-0.5px);
+}
+
+.sponsor-qr-frame {
+  margin: 0;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 12px 12px 11px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #fffefb 0%, #f9f3e8 100%);
+  border: 1px solid rgba(196, 122, 62, 0.28);
+  box-shadow:
+    0 6px 20px -10px rgba(74, 46, 20, 0.16),
+    0 1px 2px rgba(28, 23, 20, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+
+.sponsor-qr-mat {
+  padding: 6px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid rgba(28, 23, 20, 0.06);
+}
+
+.sponsor-qr-img {
+  display: block;
+  width: 156px;
+  height: 156px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.sponsor-qr-caption {
+  margin-top: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.sponsor-qr-caption .ico {
+  width: 12.5px;
+  height: 12.5px;
+  color: var(--accent);
+  opacity: 0.82;
+}
+
 .site-footer {
   max-width: 1160px;
   margin: 0 auto;
@@ -1550,6 +1698,30 @@ a {
   .closing-actions {
     width: 100%;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 760px) {
+  .sponsor-card {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+    gap: 24px;
+    padding: 28px 24px;
+  }
+
+  .sponsor-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .sponsor-desc {
+    max-width: 440px;
+  }
+
+  .sponsor-links {
+    justify-content: center;
   }
 }
 
@@ -1696,6 +1868,31 @@ a {
   .closing-band {
     margin-top: 40px;
     padding: 26px 22px;
+  }
+
+  .sponsor-section {
+    margin-top: 18px;
+  }
+
+  .sponsor-card {
+    padding: 26px 20px;
+    gap: 22px;
+    border-radius: 18px;
+  }
+
+  .sponsor-title {
+    font-size: 17.5px;
+    line-height: 1.4;
+  }
+
+  .sponsor-desc {
+    font-size: 13.5px;
+    line-height: 1.72;
+  }
+
+  .sponsor-qr-img {
+    width: 168px;
+    height: 168px;
   }
 
   .site-footer {
