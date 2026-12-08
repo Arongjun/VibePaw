@@ -27,7 +27,7 @@
   <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-macos-zh.svg" height="52" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="assets/download-windows-zh.svg" height="52" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-zh.svg" height="52" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
 </p>
 
-<sub>当前版本 <b>v1.6.9</b> · 纯本地零订阅 · 支持应用内一键自动更新 · 跨平台静默开机自启</sub>
+<sub>当前版本 <b>v1.6.10</b> · 纯本地零订阅 · 支持应用内一键自动更新 · 跨平台静默开机自启</sub>
 
 [核心亮点](#-核心亮点) · [视觉画廊](#-视觉画廊) · [隐私与架构](#-隐私与架构) · [下载与进阶](#-下载与进阶) · [请我喝杯咖啡](#-请我喝杯咖啡)
 
@@ -74,10 +74,10 @@
 
 ## 📦 下载与进阶
 
-| 平台 | 最新版本（v1.6.9） | 说明 |
+| 平台 | 最新版本（v1.6.10） | 说明 |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | [aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.9/VibePaw_1.6.9_aarch64.dmg) · [x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.9/VibePaw_1.6.9_x64.dmg) | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
-| **Windows 10 / 11 (x64)** | [VibePaw_1.6.9_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.9/VibePaw_1.6.9_x64-setup.exe) | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
+| **macOS (Apple / Intel)** | [aarch64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_aarch64.dmg) · [x64.dmg](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64.dmg) | 拖入 Applications，支持 APFS 一键原地自动更新与 `LaunchAgent` 静默自启 |
+| **Windows 10 / 11 (x64)** | [VibePaw_1.6.10_x64-setup.exe](https://github.com/Arongjun/VibePaw/releases/download/v1.6.10/VibePaw_1.6.10_x64-setup.exe) | 原生 17 态 `.ani` 指针、左键托盘控制中心与静默自启；SmartScreen 点 **更多信息 → 仍要运行** |
 | **免安装在线试玩 & 工坊** | [vibepaw.app](https://vibepaw.app) · [3D 捏宠工坊](https://vibepaw.app/workshop) | 浏览器直玩 7 款 3D 宠与 16 套盲盒模板，短链或 `.vibepaw-pet.json` 1 秒导入桌面 |
 
 <details>

@@ -561,7 +561,7 @@ async function mountSkin(id) {
     return;
   }
   live = next;
-  // 强制开启 Retina 2x MSAA 高清挡位，确保官网模型与桌面版 v1.6.9 画质 100% 一致
+  // 强制开启 Retina 2x MSAA 高清挡位，确保官网模型与桌面版 v1.6.10 画质 100% 一致
   live?.setQuality?.("high");
   if (S.customTheme && live?.setTheme) live.setTheme(S.customTheme);
   syncAccessoryHintUI();
@@ -646,7 +646,7 @@ window.addEventListener("keydown", (e) => {
   if (label) tapKey(label);
 });
 
-// 全视口平滑鼠标追踪 + v1.6.9 左手可爱轻抬呼应（居中直立、丝滑单调左右看光标）
+// 全视口平滑鼠标追踪 + v1.6.10 左手可爱轻抬呼应（居中直立、丝滑单调左右看光标）
 window.addEventListener("mousemove", (e) => {
   const r = canvas2d.getBoundingClientRect();
   if (r.width < 2 || r.height < 2) return;
@@ -876,7 +876,7 @@ function renderReportCardPreview() {
     skin: skinObj,
     petCanvas: c3,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.6.9",
+    appVersion: "1.6.10",
     posterTheme: posterThemeMode,
   });
   lastCardFilename = `VibePaw-Report-${snap.date}.png`;

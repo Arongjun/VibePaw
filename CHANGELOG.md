@@ -2,6 +2,16 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.10] - 2026-12-08
+
+### Improved
+- **Warm Stationery Desktop AI/Orca Floating HUD & Cohesive Notification Family** (`src/{style.css,ai-tools.js,app.js,pet-menu.js}`):
+  - Replaced dark cold-teal/navy HUD cards, monospace rate frames, and high-saturation equalizer bars with a warm cream paper stationery sticker aesthetic (`rgba(255, 252, 245, 0.96)` → `rgba(252, 244, 230, 0.94)`, soft caramel-oat borders, gentle warm cocoa shadows, and subtle sticker rim glow) that floats clearly and naturally on both light wallpapers and dark IDEs (VS Code / Orca dark windows).
+  - Upgraded the explicit `body.resolved-dark` branch to warm latte-cocoa (`#2D231C` with warm almond borders and cream ink `#F8EFE2`), softened all 10 AI tool status dots to low-saturation macaron tones (Orca sage-pine `#569f87`, Antigravity caramel-peach `#df9a57`, Claude terracotta `#d47e63`, etc.), redesigned rate chips into rounded sans-serif warm almond/tangerine capsules with soft bouncing dots, added a soft apricot `待拍板` badge for pending-decision attention cards, and harmonized encouragement bubbles, update toasts, permission tips, and drop hints while preserving `HUD_HEADROOM` zero-occlusion and multi-card stacking.
+- **End-to-End Warm Collectible Visual Harmony Across GitHub Storefront** (`assets/download-{macos,windows,web}-{zh,en}.svg`, `assets/{vibepaw-hero.png,vibepaw-hero.en.png,showcase-companion-hud.png}`):
+  - Redrew all 6 bilingual README download button SVGs in warm stationery keycap style (deep caramel-cocoa macOS primary button, warm milk-paper Windows card, soft honey-tangerine browser-play card with Capybara tangerine & craft sparkle icon) with zero hardcoded version strings and crisp light/dark GitHub legibility.
+  - Updated the floating HUD bubbles inside the bilingual hero banners and companion showcase PNG to match the new warm cream desktop HUD while maintaining version-free static artwork.
+
 ## [1.6.9] - 2026-12-08
 
 ### Added & Improved
