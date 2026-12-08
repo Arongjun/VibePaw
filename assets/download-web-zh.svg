@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="248" height="56" viewBox="0 0 248 56" role="img" aria-label="浏览器在线试玩 — 3D 桌宠 &amp; 创意工坊 免安装">
+  <defs>
+    <linearGradient id="bg-web-zh" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="52%" stop-color="#ea580c"/>
+      <stop offset="100%" stop-color="#c2410c"/>
+    </linearGradient>
+    <linearGradient id="border-web-zh" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#fb923c" stop-opacity="0.50"/>
+    </linearGradient>
+    <linearGradient id="sheen-web-zh" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="4" width="244" height="50" rx="13" fill="#7c2d12" fill-opacity="0.26"/>
+  <rect x="1" y="1" width="246" height="51" rx="13" fill="url(#bg-web-zh)" stroke="url(#border-web-zh)" stroke-width="1.2"/>
+  <rect x="2" y="2" width="244" height="24" rx="12" fill="url(#sheen-web-zh)"/>
+  <!-- Icon badge -->
+  <rect x="11" y="8.5" width="36" height="36" rx="10" fill="#ffffff" fill-opacity="0.18" stroke="#ffffff" stroke-opacity="0.32" stroke-width="1"/>
+  <!-- Crisp sparkle + play/globe icon -->
+  <g transform="translate(18.5, 16)" stroke="#ffffff" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <circle cx="10.5" cy="10.5" r="8.2"/>
+    <ellipse cx="10.5" cy="10.5" rx="3.8" ry="8.2"/>
+    <path d="M2.6 10.5h15.8"/>
+  </g>
+  <!-- Typography -->
+  <text x="57" y="24.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#ffffff" letter-spacing="-0.1">浏览器在线试玩</text>
+  <text x="57" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif" font-size="10.2" font-weight="500" fill="#ffedd5">3D 桌宠 &amp; 创意工坊 · 免安装</text>
+  <!-- External launch arrow -->
+  <g transform="translate(222, 20)" stroke="#fff7ed" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none" opacity="0.92">
+    <path d="M2.5 10.5L10.5 2.5"/>
+    <path d="M4.5 2.5h6v6"/>
+  </g>
+</svg>

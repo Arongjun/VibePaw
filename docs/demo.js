@@ -130,7 +130,7 @@ const I18N = {
     f5Title: "🔒 密码自动捂眼隐私护盾",
     f5Desc: "macOS 通过 Carbon SecureInput、Windows 通过原生密码框焦点检测：一旦焦点进入密码框，键盘监听瞬间熔断，3D 萌宠按头部姿态自动捂眼转身。",
     f6Title: "⚡ 纯本地防封 AI 额度与战况卡片",
-    f6Desc: "明暗自适应双桌面磨砂卡片，100% 纯本地只读扫描 Codex / Claude Code / Antigravity 等 9+ AI 工具额度与官方重置卡倒计时，零反代、零云端探测。",
+    f6Desc: "明暗自适应双桌面磨砂卡片，100% 纯本地只读扫描 Orca / Codex / Claude Code / Antigravity 等 10+ AI 工具额度与官方重置卡倒计时，零反代、零云端探测。",
     promptTitle: "💬 不会折腾？发给豆包或 WorkBuddy 一句话搞定",
     copyPromptBtn: "📋 一键复制",
     copiedPromptBtn: "✓ 已复制",
@@ -140,6 +140,13 @@ const I18N = {
     copyBtn: "复制配置 JSON",
     copiedBtn: "✓ 已复制",
     footerWorkshop: "3D 角色创意工坊",
+    sponsorBtn: "☕ 赞赏支持",
+    footerSponsor: "☕ 赞赏支持",
+    sponsorTitle: "☕ 请作者喝杯咖啡 / 给噜噜买颗小橘子 🍊",
+    sponsorSubtitle: "VibePaw 完全免费开源、纯本地零付费云服务。如果它陪你度过了开心的工作与编程时光，点一颗 ⭐ Star 或用微信扫一扫请作者喝杯咖啡，都是最大的鼓励。",
+    sponsorCaption: "微信扫一扫 · 薛定谔的猫 的赞赏码",
+    sponsorStarBtn: "⭐ 去 GitHub 点 Star",
+    sponsorClose: "好的，继续试玩",
   },
   en: {
     navWorkshop: "🎨 3D Pet Workshop",
@@ -229,7 +236,7 @@ const I18N = {
     f5Title: "🔒 Auto Password Eye-Cover Privacy Shield",
     f5Desc: "macOS Carbon SecureInput & native Windows password-field detection instantly halt keystroke capture and turn your 3D pet shyly covering its eyes—zero key logging.",
     f6Title: "⚡ Pure-Local Anti-Ban AI Quota Cards",
-    f6Desc: "Adaptive Light/Dark Sonoma-glass desktop cards read local configs for 9+ AI tools (Codex, Claude Code, Antigravity & more) with reset-card countdowns—zero proxies, zero cloud probes.",
+    f6Desc: "Adaptive Light/Dark Sonoma-glass desktop cards read local configs for 10+ AI tools (Orca, Codex, Claude Code, Antigravity & more) with reset-card countdowns—zero proxies, zero cloud probes.",
     promptTitle: "💬 One-Sentence Setup via Doubao or WorkBuddy",
     copyPromptBtn: "📋 Copy",
     copiedPromptBtn: "✓ Copied",
@@ -239,6 +246,13 @@ const I18N = {
     copyBtn: "Copy MCP JSON",
     copiedBtn: "✓ Copied",
     footerWorkshop: "3D Pet Workshop",
+    sponsorBtn: "☕ Support",
+    footerSponsor: "☕ Support",
+    sponsorTitle: "☕ Buy the Author a Coffee / Tangerine for Lulu 🍊",
+    sponsorSubtitle: "VibePaw is completely free, open-source & pure-local with zero paid cloud services. If it brightened your work or coding hours, a ⭐ Star or a WeChat coffee tip means the world.",
+    sponsorCaption: "Scan with WeChat · 薛定谔的猫's Sponsor QR",
+    sponsorStarBtn: "⭐ Star on GitHub",
+    sponsorClose: "Back to Playground",
   },
 };
 
@@ -506,6 +520,17 @@ function tapKey(label) {
 }
 
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (sponsorModal && !sponsorModal.hidden) {
+      sponsorModal.hidden = true;
+      return;
+    }
+    if (cardModal && !cardModal.hidden) {
+      cardModal.hidden = true;
+      return;
+    }
+  }
+  if (sponsorModal && !sponsorModal.hidden) return;
   if (e.repeat) return;
   const label = keyLabel(e.code);
   if (label) tapKey(label);
@@ -678,6 +703,21 @@ document.getElementById("cm-close").addEventListener("click", () => {
 });
 cardModal.addEventListener("click", (e) => {
   if (e.target === cardModal) cardModal.hidden = true;
+});
+
+const sponsorModal = document.getElementById("sponsor-modal");
+const openSponsorModal = () => {
+  if (sponsorModal) sponsorModal.hidden = false;
+};
+const closeSponsorModal = () => {
+  if (sponsorModal) sponsorModal.hidden = true;
+};
+document.getElementById("banner-sponsor-btn")?.addEventListener("click", openSponsorModal);
+document.getElementById("footer-sponsor-btn")?.addEventListener("click", openSponsorModal);
+document.getElementById("sponsor-close-x")?.addEventListener("click", closeSponsorModal);
+document.getElementById("sponsor-close-btn")?.addEventListener("click", closeSponsorModal);
+sponsorModal?.addEventListener("click", (e) => {
+  if (e.target === sponsorModal) closeSponsorModal();
 });
 cmDownload.addEventListener("click", () => {
   if (!lastCardUrl) return;

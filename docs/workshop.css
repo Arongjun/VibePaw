@@ -130,6 +130,16 @@ body {
   color: #e2e8f0;
 }
 .ghost-btn:hover, .mini-btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.22); }
+.ghost-btn.sponsor-ghost {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(251, 191, 36, 0.34);
+}
+.ghost-btn.sponsor-ghost:hover {
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.62);
+}
 .mini-btn { padding: 6px 10px; font-size: 12px; }
 .mini-btn.accent { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.38); color: #bae6fd; }
 .mini-btn.accent:hover { background: rgba(56, 189, 248, 0.26); color: #fff; }
@@ -768,6 +778,78 @@ body {
 }
 .guide-step strong { display: block; font-size: 13px; color: #f8fafc; margin-bottom: 2px; }
 .guide-step p { margin: 0; font-size: 11.5px; line-height: 1.5; color: #cbd5e1; }
+
+/* 赞赏弹窗与克制页脚 */
+.sponsor-dialog {
+  width: min(440px, 100%);
+  background: linear-gradient(160deg, rgba(22, 26, 46, 0.96), rgba(15, 20, 36, 0.98));
+  border-color: rgba(251, 191, 36, 0.32);
+  padding: 18px 20px;
+}
+.sponsor-dialog .modal-head strong {
+  color: #fef3c7;
+  font-size: 14.5px;
+}
+.sponsor-copy {
+  margin: 0;
+  font-size: 12.6px;
+  line-height: 1.6;
+  color: #cbd5e1;
+}
+.sponsor-qr-frame {
+  width: min(296px, 100%);
+  margin: 2px auto 0;
+  padding: 10px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 2px solid rgba(234, 179, 8, 0.42);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+.sponsor-qr-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 10px;
+}
+.sponsor-caption {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+}
+.sponsor-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ws-footer {
+  position: relative;
+  z-index: 2;
+  text-align: center;
+  padding: 2px 20px 26px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ws-footer p { margin: 0; }
+.ws-footer a { color: #7dd3fc; text-decoration: none; }
+.ws-footer a:hover { text-decoration: underline; }
+.footer-link-btn {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: #fcd34d;
+  cursor: pointer;
+  transition: color .15s ease;
+}
+.footer-link-btn:hover {
+  color: #fef08a;
+  text-decoration: underline;
+}
 
 .ws-toast {
   position: fixed;
