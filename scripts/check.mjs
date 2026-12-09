@@ -6,9 +6,9 @@
  * Repository preflight checker:
  * 1. JS/MJS syntax check (`node --check`) across src/, scripts/, and docs/
  * 2. SPDX GPL-3.0-only header check on source & script files
- * 3. Byte-for-byte sync parity between src/ (and root docs like llms.txt) and docs/ for shared assets
+ * 3. Byte-for-byte sync parity between src/ (incl. pet/plaza-thumb-renderer.js) plus root docs (llms.txt, SKILL.md) and docs/ for shared assets (npm run demo:sync)
  * 4. Version parity across package.json, Cargo.toml, tauri.conf.json, and homebrew-cask.rb
- * 5. Website ES module importmap & version query parity in docs/index.html and docs/workshop.html
+ * 5. Website ES module importmap & version query parity in docs/index.html, docs/workshop.html and docs/plaza.html
  * 6. Builtin dual-channel download manifest (dl.vibepaw.app & GitHub Releases) and static HTML URL parity with package.json version
  * 7. macOS installer script (docs/install.sh) POSIX syntax & fallback version parity with package.json version
  */
@@ -83,6 +83,7 @@ const SYNC_FILES = [
   "pet/live3d-rilakkuma.js",
   "pet/live3d-capybara.js",
   "pet/live3d-custom.js",
+  "pet/plaza-thumb-renderer.js",
   "cursor/cursor-kit.js",
   "cursor/cursor-packs.js",
   "cursor/pack-builder.js",
@@ -191,6 +192,7 @@ const expectedQuery = `?v=${pkg.version}`;
 const websitePages = [
   { file: "docs/index.html", entry: "demo.js" },
   { file: "docs/workshop.html", entry: "workshop.js" },
+  { file: "docs/plaza.html", entry: "plaza.js" },
 ];
 for (const { file, entry } of websitePages) {
   const html = fs.readFileSync(path.join(root, file), "utf8");

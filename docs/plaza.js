@@ -146,13 +146,43 @@ const OFFICIAL_SAMPLES = [
 /* 验收预览 hook：?plaza_preview=1 时用带完整 VP-XXXXXX 领养码与 Author × AI Agent
    的 mock 数据渲染真实卡片路径（不影响默认行为，绝不写入 sessionStorage 缓存）。 */
 const PREVIEW_PETS = [
-  { code: "VP-ARONG8", name: "橘光柴柴", nameEn: "Amber Shiba", author: "阿荣", aiAgent: "Claude Code", archetype: "chubby", colors: { primary: "#f2a04c", secondary: "#fff3e0", accent: "#e4681e" }, likes: 128, adopts: 46 },
-  { code: "VP-XMDB66", name: "糯米团子", nameEn: "Mochi Bun", author: "小满", aiAgent: "豆包", archetype: "plush", colors: { primary: "#f2d8c9", secondary: "#fff9f4", accent: "#d98a6b" }, likes: 97, adopts: 33 },
-  { code: "VP-MOCHA5", name: "摩卡小熊猫", nameEn: "Mocha Panda", author: "Luna", aiAgent: "WorkBuddy", archetype: "chubby", colors: { primary: "#8d6e5b", secondary: "#f3ece4", accent: "#5f7d52" }, likes: 82, adopts: 28 },
-  { code: "VP-HULU33", name: "葫芦小龙", nameEn: "Hulu Dragon", author: "阿灿", aiAgent: "手工创作", archetype: "tall", colors: { primary: "#7fbf7f", secondary: "#f0f7ec", accent: "#3f7d3f" }, likes: 74, adopts: 25 },
-  { code: "VP-TANG7Q", name: "糖霜垂耳兔", nameEn: "Frost Bunny", author: "桃桃", aiAgent: "Claude Code", archetype: "tall", colors: { primary: "#f7c5d3", secondary: "#fff4f7", accent: "#e88aa5" }, likes: 66, adopts: 21 },
-  { code: "VP-YUN99K", name: "云鲸小夜灯", nameEn: "Cloud Whale", author: "深蓝", aiAgent: "手工创作", archetype: "pear", colors: { primary: "#a8c8e8", secondary: "#f4f8fd", accent: "#5f87b8" }, likes: 58, adopts: 18 },
+  { code: "VP-ARONG8", name: "橘光柴柴", nameEn: "Amber Shiba", author: "阿荣", authorEn: "Arong", aiAgent: "Claude Code", archetype: "chubby", colors: { primary: "#f2a04c", secondary: "#fff3e0", accent: "#e4681e" }, likes: 128, adopts: 46 },
+  { code: "VP-XMDB66", name: "糯米团子", nameEn: "Mochi Bun", author: "小满", authorEn: "Xiaoman", aiAgent: "豆包", archetype: "plush", colors: { primary: "#f2d8c9", secondary: "#fff9f4", accent: "#d98a6b" }, likes: 97, adopts: 33 },
+  { code: "VP-MOCHA5", name: "摩卡小熊猫", nameEn: "Mocha Panda", author: "Luna", authorEn: "Luna", aiAgent: "WorkBuddy", archetype: "chubby", colors: { primary: "#8d6e5b", secondary: "#f3ece4", accent: "#5f7d52" }, likes: 82, adopts: 28 },
+  { code: "VP-HULU33", name: "葫芦小龙", nameEn: "Hulu Dragon", author: "阿灿", authorEn: "Acan", aiAgent: "手工创作", archetype: "tall", colors: { primary: "#7fbf7f", secondary: "#f0f7ec", accent: "#3f7d3f" }, likes: 74, adopts: 25 },
+  { code: "VP-TANG7Q", name: "糖霜垂耳兔", nameEn: "Frost Bunny", author: "桃桃", authorEn: "Taotao", aiAgent: "Claude Code", archetype: "tall", colors: { primary: "#f7c5d3", secondary: "#fff4f7", accent: "#e88aa5" }, likes: 66, adopts: 21 },
+  { code: "VP-YUN99K", name: "云鲸小夜灯", nameEn: "Cloud Whale", author: "深蓝", authorEn: "Shenlan", aiAgent: "手工创作", archetype: "pear", colors: { primary: "#a8c8e8", secondary: "#f4f8fd", accent: "#5f87b8" }, likes: 58, adopts: 18 },
 ].map((s) => ({ ...s, blueprint: sampleBlueprintOf(s) }));
+
+/* 英文态徽章本地化：常见中文 Agent / 创作方式标签映射为英文，保证英文画廊零中英混杂。 */
+const AGENT_LABEL_EN = {
+  "手工创作": "Handcrafted",
+  "手工": "Handcrafted",
+  "豆包": "Doubao",
+  "通义千问": "Qwen",
+  "通义灵码": "Lingma",
+  "文心一言": "ERNIE Bot",
+  "腾讯元宝": "Yuanbao",
+  "智谱清言": "ChatGLM",
+  "月之暗面": "Kimi",
+};
+
+function localizedName(pet) {
+  return lang === "en" ? pet.nameEn || pet.name : pet.name;
+}
+
+function localizedAuthor(pet) {
+  const author = pet.author || "VibePaw";
+  if (lang !== "en") return author;
+  if (pet.authorEn) return pet.authorEn;
+  return author;
+}
+
+function localizedAgent(agent) {
+  const raw = typeof agent === "string" ? agent.trim() : "";
+  if (lang !== "en") return raw;
+  return AGENT_LABEL_EN[raw] || raw;
+}
 
 const urlParams = new URLSearchParams(location.search);
 const urlLang = urlParams.get("lang");
@@ -219,16 +249,31 @@ function fetchWithTimeout(url, options = {}) {
   return fetch(url, { ...options, signal: ctl.signal }).finally(() => clearTimeout(t));
 }
 
-/* ---------- 3D 缩略图槽位：动态加载 plaza-thumb-renderer，失败时降级手账预览卡 ---------- */
+/* ---------- 3D 缩略图槽位：单共享离屏 WebGL2 + IndexedDB 缩略图引擎（Track A） ----------
+ * 整页只创建 1 个 createPlazaThumbRenderer() 实例（=1 个 WebGL2 上下文）。每张卡片先挂暖纸占位，
+ * 进入视口后由 observeCard 懒渲染，onReady 拿到 512×512（256 CSS px × 2x）dataUrl 后挂成 <img>。
+ * 云端列表接口不带蓝图：卡片进入视口时才按领养码拉取详情，再交给渲染器。 */
+
+const THUMB_CSS_SIZE = 256;
+const THUMB_DPR = 2;
+let thumbRenderer = null;
+let thumbRendererFailed = false;
+let blueprintObserver = null;
+const pendingBlueprintFetch = new Map();
+const thumbUnobservers = new Set();
 
 async function getThumbRenderer() {
   if (!thumbRendererPromise) {
     thumbRendererPromise = import("./pet/plaza-thumb-renderer.js")
       .then((mod) => {
-        const render = mod.renderPlazaThumb || mod.renderPetThumb || mod.renderThumb || mod.default;
-        return typeof render === "function" ? render : null;
+        if (typeof mod.createPlazaThumbRenderer !== "function") throw new Error("missing createPlazaThumbRenderer");
+        thumbRenderer = mod.createPlazaThumbRenderer({ size: THUMB_CSS_SIZE, dpr: THUMB_DPR });
+        return thumbRenderer;
       })
-      .catch(() => null);
+      .catch(() => {
+        thumbRendererFailed = true;
+        return null;
+      });
   }
   return thumbRendererPromise;
 }
@@ -250,7 +295,7 @@ function buildFallbackThumb(pet) {
 
   const name = document.createElement("span");
   name.className = "pf-name";
-  name.textContent = lang === "en" ? pet.nameEn || pet.name : pet.name;
+  name.textContent = localizedName(pet);
   wrap.appendChild(name);
 
   const arch = document.createElement("span");
@@ -260,25 +305,100 @@ function buildFallbackThumb(pet) {
   return wrap;
 }
 
-async function mountThumb(thumbEl, pet) {
-  const blueprint = pet.blueprint || null;
-  if (blueprint) {
-    const render = await getThumbRenderer();
-    if (render) {
-      try {
-        const canvas = document.createElement("canvas");
-        canvas.width = 504;
-        canvas.height = 378;
-        const result = render(canvas, blueprint, { dpr: 2 });
-        if (result && typeof result.then === "function") await result;
-        thumbEl.replaceChildren(canvas);
-        return;
-      } catch {
-        /* fall through to warm fallback */
-      }
+function attachThumbImage(thumbEl, pet, result) {
+  if (!result || typeof result.dataUrl !== "string" || !result.dataUrl.startsWith("data:image/")) return;
+  const img = document.createElement("img");
+  img.className = "pet-thumb-img";
+  img.decoding = "async";
+  img.alt = localizedName(pet);
+  img.width = THUMB_CSS_SIZE;
+  img.height = THUMB_CSS_SIZE;
+  img.src = result.dataUrl;
+  thumbEl.dataset.thumbSource = result.source || "";
+  thumbEl.dataset.thumbPx = String(result.width || "");
+  thumbEl.replaceChildren(img);
+}
+
+function observeWithRenderer(thumbEl, pet) {
+  getThumbRenderer().then((renderer) => {
+    if (!renderer || !thumbEl.isConnected) return;
+    const unobserve = renderer.observeCard(thumbEl, {
+      id: pet.code || pet.blueprint?.id || pet.name,
+      contentHash: pet.contentHash || "",
+      blueprint: pet.blueprint,
+      onReady: (result) => {
+        thumbUnobservers.delete(unobserve);
+        if (thumbEl.isConnected) attachThumbImage(thumbEl, pet, result);
+      },
+      onError: () => { thumbUnobservers.delete(unobserve); },
+    });
+    thumbUnobservers.add(unobserve);
+  });
+}
+
+async function fetchBlueprintFor(pet) {
+  try {
+    const res = await fetchWithTimeout(`${API_BASE}/api/v1/plaza/pets/${pet.code}`);
+    if (!res.ok) return null;
+    const body = await res.json().catch(() => ({}));
+    const blueprint = body?.pet?.blueprint;
+    if (blueprint && typeof blueprint === "object") {
+      pet.blueprint = blueprint;
+      if (body.pet.contentHash) pet.contentHash = body.pet.contentHash;
+      return blueprint;
     }
-  }
+  } catch { /* 网络失败保留暖纸占位 */ }
+  return null;
+}
+
+function ensureBlueprintObserver() {
+  if (blueprintObserver || typeof IntersectionObserver !== "function") return blueprintObserver;
+  blueprintObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const pet = pendingBlueprintFetch.get(entry.target);
+      if (!pet) continue;
+      pendingBlueprintFetch.delete(entry.target);
+      blueprintObserver.unobserve(entry.target);
+      const thumbEl = entry.target;
+      fetchBlueprintFor(pet).then((bp) => {
+        if (bp && thumbEl.isConnected) observeWithRenderer(thumbEl, pet);
+      });
+    }
+  }, { rootMargin: "200px" });
+  return blueprintObserver;
+}
+
+function mountThumb(thumbEl, pet) {
   thumbEl.replaceChildren(buildFallbackThumb(pet));
+  if (pet.blueprint) {
+    observeWithRenderer(thumbEl, pet);
+    return;
+  }
+  if (!PLAZA_CODE_RE.test(pet.code || "")) return;
+  const obs = ensureBlueprintObserver();
+  if (obs) {
+    pendingBlueprintFetch.set(thumbEl, pet);
+    obs.observe(thumbEl);
+  } else {
+    fetchBlueprintFor(pet).then((bp) => { if (bp) observeWithRenderer(thumbEl, pet); });
+  }
+}
+
+function releaseThumbObservers() {
+  for (const unobserve of thumbUnobservers) {
+    try { unobserve(); } catch { /* ignore */ }
+  }
+  thumbUnobservers.clear();
+  if (blueprintObserver) {
+    for (const el of pendingBlueprintFetch.keys()) blueprintObserver.unobserve(el);
+  }
+  pendingBlueprintFetch.clear();
+}
+
+if (plazaPreview) {
+  // 验收钩子：仅 ?plaza_preview=1 暴露只读统计，供 Headless 实测断言 contextsCreated === 1。
+  window.__vibepawPlazaThumbStats = () => (thumbRenderer ? thumbRenderer.getStats() : null);
 }
 
 /* ---------- 作品卡（纯 DOM API · 零 innerHTML） ---------- */
@@ -310,7 +430,7 @@ function buildPetCard(pet) {
 
   const titleRow = document.createElement("div");
   titleRow.className = "pet-card-title";
-  const nameEl = setText(document.createElement("strong"), lang === "en" ? pet.nameEn || pet.name : pet.name);
+  const nameEl = setText(document.createElement("strong"), localizedName(pet));
   titleRow.appendChild(nameEl);
   if (PLAZA_CODE_RE.test(pet.code || "")) {
     const codeChip = document.createElement("button");
@@ -329,7 +449,7 @@ function buildPetCard(pet) {
 
   const byline = document.createElement("div");
   byline.className = "pet-card-byline";
-  const authorEl = setText(document.createElement("span"), d.byAuthor(pet.author || "VibePaw"));
+  const authorEl = setText(document.createElement("span"), d.byAuthor(localizedAuthor(pet)));
   byline.appendChild(authorEl);
   if (pet.aiAgent) {
     byline.appendChild(setText(document.createElement("span"), ""));
@@ -338,7 +458,7 @@ function buildPetCard(pet) {
     sep.textContent = "·";
     const badge = document.createElement("span");
     badge.className = "ai-badge";
-    badge.textContent = d.aiBadge(pet.aiAgent);
+    badge.textContent = d.aiBadge(localizedAgent(pet.aiAgent));
     byline.appendChild(badge);
   }
   body.appendChild(byline);
@@ -453,6 +573,7 @@ function buildPetCard(pet) {
 /* ---------- 列表加载 ---------- */
 
 function renderGallery() {
+  releaseThumbObservers();
   galleryEl.replaceChildren();
   const frag = document.createDocumentFragment();
   for (const pet of pets) frag.appendChild(buildPetCard(pet));

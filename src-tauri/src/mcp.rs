@@ -43,7 +43,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "preview_or_apply_pet",
-            "description": "Preview (temporary, auto-reverts after preview_seconds; DEFAULT) or apply (persist to custom-pets.json) a validated VibePaw v2 3D pet blueprint. Preview never writes to disk; 'apply' on a NEW pet persists directly (undo snapshot kept), while overwriting an existing pet (same id or same name+author) returns status='pending_confirmation' with a pendingId and only writes after the user confirms on the desktop main window (180s TTL). A full library (48 pets) rejects new pets with 'library_full'.",
+            "description": "Preview (temporary, auto-reverts after preview_seconds; DEFAULT) or apply (persist to custom-pets.json) a validated VibePaw v2 3D pet blueprint. Preview never writes to disk; 'apply' on a NEW pet persists directly as a new library entry (no undo snapshot), while overwriting an existing pet (same id or same name+author) returns status='pending_confirmation' with a pending_id and only writes after the user confirms on the desktop main window (180s TTL; the confirmed overwrite keeps an undo snapshot). A full library (48 pets) rejects new pets with 'library_full'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -57,7 +57,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "patch_custom_pet",
-            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet. Never writes directly: returns status='pending_confirmation' with a pendingId and only applies atomically after the user confirms on the desktop main window (undo snapshot kept).",
+            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet. Never writes directly: returns status='pending_confirmation' with a pending_id and only applies atomically after the user confirms on the desktop main window (180s TTL; the confirmed patch keeps an undo snapshot).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

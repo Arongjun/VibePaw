@@ -18,7 +18,7 @@ npm run dev
 
 ## Required Checks Before Opening a PR / 提交前必跑检查
 
-1. **Sync shared assets into `docs/`** (if you edited shared `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt`):
+1. **Sync shared assets into `docs/`** (if you edited shared `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, `src/pet/plaza-thumb-renderer.js`, `llms.txt`, or `SKILL.md`):
    ```bash
    npm run demo:sync
    ```
@@ -41,7 +41,7 @@ npm run dev
 
 ## Pull Request Checklist
 
-- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt` changed)
+- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, `src/pet/plaza-thumb-renderer.js`, `llms.txt`, or `SKILL.md` changed)
 - [ ] `npm test` (`npm run check` [including Node unit tests] + `cargo test`) passed with zero warnings/errors
 - [ ] New UI changes visually verified on macOS/Windows WebView or headless Chromium
 - [ ] No real email addresses, tokens, or local user paths committed

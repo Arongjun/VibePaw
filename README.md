@@ -27,7 +27,7 @@
   <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-zh.svg" height="52" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_x64-setup.exe"><img src="assets/download-windows-zh.svg" height="52" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-zh.svg" height="52" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
 </p>
 
-<sub>当前版本 <b>v1.7.0</b> · 纯本地零订阅 · 多源择优签名自动更新 · 跨平台静默开机自启</sub>
+<sub>当前版本 <b>v1.7.0</b> · 默认零上传按键与蓝图 · 隐私边界清晰可控 · 零订阅 · 多源择优签名自动更新 · 跨平台静默开机自启</sub>
 
 [核心亮点](#-核心亮点) · [视觉画廊](#-视觉画廊) · [隐私与架构](#-隐私与架构) · [下载与进阶](#-下载与进阶) · [请我喝杯咖啡](#-请我喝杯咖啡)
 
@@ -41,15 +41,15 @@
   <tr>
     <td width="33.3%" valign="top">
       <b>🐾 7+ 款 3D 键鼠宠 &amp; 动态光标</b><br/>
-      内置水豚噜噜、轻松熊、Hello Kitty 等 7 款 3D 宠 + <a href="https://vibepaw.app/workshop">3D 捏宠工坊</a>，配套 <b>4×17 态原生动态鼠标光标</b>一键联动。
+      内置水豚噜噜、轻松熊、Hello Kitty 等 7 款 3D 宠 + <a href="https://vibepaw.app/workshop">3D 捏宠工坊</a> 与 <a href="https://vibepaw.app/plaza">工坊广场</a>（<code>VP-XXXXXX</code> 一键领养），配套 <b>4×17 态原生动态鼠标光标</b>一键联动；全 8 角色支持 <code>aiThinking</code> 托腮思考与 24.5Hz 轻柔呼噜。
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI 陪伴 &amp; 稳态暖纸感 HUD</b><br/>
       本地监控 <b>Orca</b>、Claude Code、Codex 等 10+ AI 进度，配备稳态暖纸感双行 HUD（全角色自适应配色）、暖心气泡、喝水提醒与今日战报。
     </td>
     <td width="33.3%" valign="top">
-      <b>🔒 纯本地隐私 · 精简菜单与可靠更新</b><br/>
-      密码框瞬间熔断零穿模捂眼，<b>纯本地只读零云端探测</b>；精简弹出菜单（一级 Star + 双抽屉）、多源择优签名自动更新、7 项 MCP 与 OBS 透明源。
+      <b>🔒 隐私边界清晰 · 精简菜单与可靠更新</b><br/>
+      密码框瞬间熔断零穿模捂眼，AI 额度<b>本机只读零云端探测</b>；精简弹出菜单（一级 Star + 双抽屉）、多源择优签名自动更新、Stdio 14 项 MCP 工具 + 默认关闭的 HTTP 7 项捏宠接口与 OBS 透明源。
     </td>
   </tr>
 </table>
@@ -110,7 +110,8 @@
 }
 ```
 
-- **Windows 路径**：`C:\\Program Files\\VibePaw\\VibePaw.exe` · **7 项 MCP 工具**：`get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield`、`get_ai_quotas`。
+- **Windows 路径**：`C:\\Program Files\\VibePaw\\VibePaw.exe` · **Stdio `--mcp` 共 14 项 MCP 工具（面向本机开发者）**：7 项桌面陪伴工具 `get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield`、`get_ai_quotas` + 7 项捏宠工具 `get_pet_schema`、`validate_blueprint`、`preview_or_apply_pet`、`patch_custom_pet`、`list_pets`、`switch_pet`、`export_pet`。
+- **第三方 AI Agent 捏宠接口（默认关闭）**：在「偏好与工具」开启「本机 Agent 捏宠接口」后，Streamable HTTP MCP（`/mcp`）+ REST v1（`/api/v1/*`）仅开放上述 7 项捏宠工具，接入说明见 [`https://vibepaw.app/SKILL.md`](https://vibepaw.app/SKILL.md)；作品可一键发布到 [工坊广场 `https://vibepaw.app/plaza`](https://vibepaw.app/plaza)。
 - **OBS & 本地 HTTP**：桌宠菜单点「复制 OBS 透明源」即可零抠像推流；直连 `/api/state`、`/api/quotas`、`/api/mcp` 请从 `~/.config/vibepaw/bridge/mcp.json` 读取端口与 Bearer token（旧版 Claude Hook 请重跑 `npm run hook:claude`）。
 
 | 工具 / 生态 | 本机只读数据源 | 核心能力 |
@@ -127,8 +128,8 @@
 ```bash
 npm install
 npm run dev        # 启动 Tauri v2 桌面端开发环境
-npm run demo:sync  # 同步 src/ 共享模块与 llms.txt 至 docs/
-npm test           # 运行 JS 语法、SPDX、docs 同步、全部 Node 单元测试（21 个测试套件）与 cargo test
+npm run demo:sync  # 同步 src/ 共享模块（含 pet/plaza-thumb-renderer.js）与 llms.txt、SKILL.md 至 docs/
+npm test           # 运行 JS 语法、SPDX、docs 同步、全量 Node 单元测试套件（含 3D 动作 / 蓝图 / 安全语料 / 3D 缩略图 / Worker API 等 27 个测试套件）与 cargo test
 ```
 
 </details>
@@ -140,7 +141,7 @@ npm test           # 运行 JS 语法、SPDX、docs 同步、全部 Node 单元�
 <div align="center">
   <img src="assets/sponsor-wechat-zh.png" width="640" alt="请作者喝杯咖啡 / 给噜噜买颗小橘子 — 微信赞赏码（薛定谔的猫）" />
   <br/>
-  <sub>VibePaw 永久免费开源、纯本地零付费云服务。如果它陪你度过了开心的工作与编程时光，点一颗 ⭐ <b>Star</b> 或请喝杯咖啡都是最大的鼓励 🍊</sub>
+  <sub>VibePaw 永久免费开源、默认零上传按键与蓝图、零付费云服务。如果它陪你度过了开心的工作与编程时光，点一颗 ⭐ <b>Star</b> 或请喝杯咖啡都是最大的鼓励 🍊</sub>
 </div>
 
 ## ⭐ Star History

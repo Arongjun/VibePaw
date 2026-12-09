@@ -27,7 +27,7 @@
   <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-en.svg" height="52" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.7.0/VibePaw_1.7.0_x64-setup.exe"><img src="assets/download-windows-en.svg" height="52" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-en.svg" height="52" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
 </p>
 
-<sub>Latest <b>v1.7.0</b> · 100% Pure-Local &amp; Free · Reliable Multi-Source Signed Auto-Updates · Silent Launch at Login</sub>
+<sub>Latest <b>v1.7.0</b> · Zero keystroke or blueprint uploads by default · Clear, opt-out privacy boundaries · Free · Reliable Multi-Source Signed Auto-Updates · Silent Launch at Login</sub>
 
 [Highlights](#-highlights) · [Visual Showcase](#-visual-showcase) · [Privacy & Architecture](#-privacy--architecture) · [Download & Guides](#-download--guides) · [Support VibePaw](#-support-vibepaw)
 
@@ -41,15 +41,15 @@
   <tr>
     <td width="33.3%" valign="top">
       <b>🐾 7+ 3D Desk Pets &amp; Cursors</b><br/>
-      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a>, paired with <b>4×17-state native animated cursors</b>.
+      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a> and the <a href="https://vibepaw.app/plaza">Workshop Plaza</a> (<code>VP-XXXXXX</code> one-tap adoption), paired with <b>4×17-state native animated cursors</b>; all 8 characters support the <code>aiThinking</code> chin-rest pose and a gentle 24.5Hz purr.
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI Nudges &amp; Warm-Paper HUD</b><br/>
       Tracks <b>Orca</b>, Claude Code, Codex &amp; 10+ local AI tools with a steady warm-paper dual-line HUD (adaptive per-pet palette), warm encouragement bubbles, hydration reminders &amp; daily reports.
     </td>
     <td width="33.3%" valign="top">
-      <b>🔒 Pure-Local Privacy · Compact Menu &amp; Updates</b><br/>
-      Instantly cuts off keystrokes &amp; covers eyes in password fields; <b>100% local read-only</b> with a compact popup menu (top-level Star + dual drawers), reliable multi-source signed auto-updates, 7 MCP tools &amp; OBS overlay.
+      <b>🔒 Clear Privacy Boundaries · Compact Menu &amp; Updates</b><br/>
+      Instantly cuts off keystrokes &amp; covers eyes in password fields; AI quotas are <b>read locally with zero cloud probes</b>; compact popup menu (top-level Star + dual drawers), reliable multi-source signed auto-updates, 14 Stdio MCP tools + an off-by-default 7-tool HTTP pet-creator API &amp; OBS overlay.
     </td>
   </tr>
 </table>
@@ -110,7 +110,8 @@
 }
 ```
 
-- **Windows path**: `C:\\Program Files\\VibePaw\\VibePaw.exe` · **7 MCP Tools**: `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin`, `set_privacy_shield`, `get_ai_quotas`.
+- **Windows path**: `C:\\Program Files\\VibePaw\\VibePaw.exe` · **14 Stdio `--mcp` tools (for local developers)**: 7 desktop-companion tools `get_pet_state`, `pet_say`, `pet_react`, `set_ai_progress`, `switch_skin`, `set_privacy_shield`, `get_ai_quotas` + 7 pet-creator tools `get_pet_schema`, `validate_blueprint`, `preview_or_apply_pet`, `patch_custom_pet`, `list_pets`, `switch_pet`, `export_pet`.
+- **Third-party AI agent pet-creator API (off by default)**: after enabling 「本机 Agent 捏宠接口」 (Local Agent Pet API) under Preferences & Tools, Streamable HTTP MCP (`/mcp`) + REST v1 (`/api/v1/*`) expose only the 7 pet-creator tools; see [`https://vibepaw.app/SKILL.md`](https://vibepaw.app/SKILL.md). Creations can be published to the [Workshop Plaza `https://vibepaw.app/plaza`](https://vibepaw.app/plaza).
 - **OBS & Local HTTP**: Copy the OBS transparent URL from the pet menu; direct clients of `/api/state`, `/api/quotas` & `/api/mcp` read the port and Bearer token from `~/.config/vibepaw/bridge/mcp.json` (re-run `npm run hook:claude` to migrate older hooks).
 
 | Provider / Ecosystem | Local Read-Only Sources | Capabilities |
@@ -127,8 +128,8 @@
 ```bash
 npm install
 npm run dev        # Launch Tauri v2 desktop dev app
-npm run demo:sync  # Sync shared src/ modules & llms.txt to docs/
-npm test           # Run JS syntax, SPDX, docs sync, full Node unit test suite (21 test suites) & cargo test
+npm run demo:sync  # Sync shared src/ modules (incl. pet/plaza-thumb-renderer.js), llms.txt & SKILL.md to docs/
+npm test           # Run JS syntax, SPDX, docs sync, the full Node unit test suite (27 suites incl. 3D motion / blueprint / security corpus / 3D thumbnails / Worker API) & cargo test
 ```
 
 </details>
@@ -140,7 +141,7 @@ npm test           # Run JS syntax, SPDX, docs sync, full Node unit test suite (
 <div align="center">
   <img src="assets/sponsor-wechat-en.png" width="640" alt="Buy the Author a Coffee or a Tangerine for Lulu — WeChat Sponsor QR" />
   <br/>
-  <sub>VibePaw is forever free, open-source &amp; pure-local with zero paywalls. If it brightened your work or coding hours, leaving a ⭐ <b>Star</b> or buying a coffee means the world 🍊</sub>
+  <sub>VibePaw is forever free and open-source, with zero keystroke or blueprint uploads by default and zero paywalls. If it brightened your work or coding hours, leaving a ⭐ <b>Star</b> or buying a coffee means the world 🍊</sub>
 </div>
 
 ## ⭐ Star History

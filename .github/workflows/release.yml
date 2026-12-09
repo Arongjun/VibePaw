@@ -157,8 +157,8 @@ jobs:
 
             本次更新亮点：
             - **🎨 AI Agent 声明式 3D 捏宠协议**：16 款盲盒基底体型 / 10 色语义色板 / 6 类语义贴片 / 6 个积木锚点，6 条防翻车硬护栏保驾护航，脏标记无闪烁热更新 + 2× 确定性手办快照
-            - **🔌 安全双模 HTTP/Stdio 捏宠 MCP + REST v1**：默认关闭、独立 256-bit OS CSPRNG 鉴权，仅 7 项纯捏宠工具零暴露高危指令；配套 `vibepaw.app/SKILL.md` 通用 Agent 接入（兼容豆包 / WorkBuddy / Claude Code / Codex / Cursor / OpenClaw）与无密钥 `agent-discovery.json`
-            - **🛡️ 桌面安全交互闭环**：默认纯 `preview` 零落盘，覆盖与微调须经主窗口非模态桌面确认并保留撤销快照，满 48 只返回 409 绝不淘汰旧宠，一次性待取队列零事件密钥，Unix `openat`/`renameat` 与 Windows 句柄重解析点全面加固
+            - **🔌 Streamable HTTP MCP + REST v1 捏宠通道**：默认关闭、独立 256-bit OS CSPRNG 鉴权，仅 7 项纯捏宠工具零暴露高危指令；配套 `vibepaw.app/SKILL.md` 通用 Agent 接入（兼容豆包 / WorkBuddy / Claude Code / Codex / Cursor / OpenClaw）与本地无密钥能力发现文件 `agent-discovery.json`；另有面向本地开发者的 Stdio `vibepaw --mcp` 14 工具通道（7 项桌面陪伴 + 7 项捏宠）
+            - **🛡️ 桌面安全交互闭环**：默认纯 `preview` 零落盘，覆盖与微调须经主窗口非模态桌面确认，确认后保留撤销快照，满 48 只返回 409 绝不淘汰旧宠，一次性待取队列零事件密钥，Unix `openat`/`renameat` 与 Windows 句柄重解析点全面加固
             - **🤔 全 8 款角色「AI 托腮思考」姿态 + 24.5Hz 纯 Web Audio 摸头呼噜**：7 款内置角色与自创宠均支持 aiThinking 姿态与思考气泡，摸头即时触发温暖呼噜
 
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
