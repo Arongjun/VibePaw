@@ -9,7 +9,7 @@
   --ivory: #ffffff;
   --ink: #1c1714;
   --ink-body: #5c524b;
-  --ink-muted: #8c8076;
+  --ink-muted: #6e635b;
   --line: rgba(28, 23, 20, 0.09);
   --line-strong: rgba(28, 23, 20, 0.16);
   --accent: #e4681e;
@@ -1352,6 +1352,8 @@ a {
   color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, #000 72%, transparent 96%);
+  mask-image: linear-gradient(90deg, #000 72%, transparent 96%);
 }
 
 .me-lines em {

@@ -82,7 +82,7 @@ const WS_I18N = {
     navDirect: "⚡ 国内优化直连",
     sbPill: "好友作品直达",
     sbSub: "直接拖拽旋转或敲键盘互动；复制链接粘贴到免费开源的 VibePaw 桌面端即可立刻养在桌面上！",
-    sbCopyImport: "复制桌面导入链接",
+    sbCopyImport: "复制桌宠导入链接",
     sbGetApp: "下载桌面版",
     sbDirectApp: "⚡ 国内优化直连",
     orbLabel: "视角",
@@ -100,7 +100,7 @@ const WS_I18N = {
     actCheer: "庆祝",
     actRandom: "灵感盲盒",
     shareTitle: "导入到 VibePaw 桌面端 & 分享作品",
-    shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
+    shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
     btnGuide: "导入步骤",
     btnCopyUrl: "复制桌宠导入链接",
     btnCopyPromo: "复制分享文案",
@@ -301,8 +301,8 @@ const WS_I18N = {
     gs2Title: "打开 VibePaw 桌面端控制中心",
     gs2Desc: "右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」。",
     gs3Title: "一键粘贴或拖入文件立即变身",
-    gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
-    gmCopyNow: "🔗 立刻复制当前角色导入链接",
+    gs3Desc: "点击「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点击「📁 选文件」或直接拖到桌宠窗口上。",
+    gmCopyNow: "🔗 复制桌宠导入链接",
     gmDownload: "⬇ GitHub 官方下载",
     gmDirectDownload: "⚡ 国内优化直连",
     gmAllDownloads: "全部下载通道",
@@ -529,12 +529,12 @@ const WS_I18N = {
     imApply: "Load Pet",
     gmTitle: "🐾 3 Steps to Summon Your Companion in Desktop VibePaw",
     gs1Title: "Copy the Desktop Import URL",
-    gs1Desc: "Click 'Copy Desktop Import URL' below (if sculpting on mobile, send the link to your desktop via chat).",
+    gs1Desc: "Click \"Copy Desktop Import URL\" below (if sculpting on mobile, send the link to your desktop via chat).",
     gs2Title: "Open VibePaw Desktop Control Center",
     gs2Desc: "Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\", and click \"📥 Import Custom Pet\".",
     gs3Title: "Paste or Drop to Morph Instantly",
-    gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
-    gmCopyNow: "🔗 Copy Current Pet URL Now",
+    gs3Desc: "Click \"📋 Read Clipboard\" or paste the link to morph in 1 second—or export a .vibepaw-pet.json file, click \"📁 Choose File\", or drag it onto your desktop pet!",
+    gmCopyNow: "🔗 Copy Desktop Import URL",
     gmDownload: "⬇ GitHub Download",
     gmDirectDownload: "⚡ Direct CDN Mirror",
     gmAllDownloads: "All Downloads",
@@ -696,12 +696,36 @@ function initWorkshopDownload() {
     .catch(() => {});
 }
 
+function setI18nText(el, text) {
+  if (
+    typeof text === "string" &&
+    text.includes(".vibepaw-pet.json") &&
+    el.tagName !== "BUTTON" &&
+    el.tagName !== "A"
+  ) {
+    const parts = text.split(".vibepaw-pet.json");
+    const frag = document.createDocumentFragment();
+    parts.forEach((part, idx) => {
+      if (part) frag.appendChild(document.createTextNode(part));
+      if (idx < parts.length - 1) {
+        const code = document.createElement("code");
+        code.className = "ws-ext";
+        code.textContent = ".vibepaw-pet.json";
+        frag.appendChild(code);
+      }
+    });
+    el.replaceChildren(frag);
+    return;
+  }
+  el.textContent = text;
+}
+
 function applyWorkshopLang() {
   const dict = WS_I18N[lang];
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
-    if (dict[k]) el.textContent = dict[k];
+    if (dict[k]) setI18nText(el, dict[k]);
   });
   if (stageTip) {
     stageTip.textContent = isTouchDevice ? dict.stageTipTouch : dict.stageTip;
@@ -1418,8 +1442,8 @@ const copyDirectUrl = async () => {
   showToast(
     ok
       ? (lang === "en"
-          ? "Copied! Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\" → \"📥 Import Custom Pet\" → paste to summon it!"
-          : "已复制导入链接！右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」→「读剪贴板」即可秒变身！")
+          ? "Copied! Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\" → \"📥 Import Custom Pet\" → \"📋 Read Clipboard\" (or paste) to summon it!"
+          : "已复制导入链接！右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」→「📋 读剪贴板」即可秒变身！")
       : (lang === "en" ? "Copy failed — please copy the address bar URL" : "复制失败，请手动复制地址栏链接"),
   );
 };

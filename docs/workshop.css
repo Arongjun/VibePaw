@@ -11,7 +11,7 @@
   --ivory: #ffffff;
   --ink: #1c1714;
   --ink-body: #5c524b;
-  --ink-muted: #8c8076;
+  --ink-muted: #6e635b;
   --line: rgba(28, 23, 20, 0.09);
   --line-strong: rgba(28, 23, 20, 0.16);
   --accent: #e4681e;
@@ -636,7 +636,7 @@ body {
 
 .sd-head small {
   font-size: 11.5px;
-  color: var(--ink-muted);
+  color: var(--ink-body);
   line-height: 1.5;
 }
 
@@ -1196,7 +1196,22 @@ body {
 
 .modal-tip { font-size: 11.5px; color: var(--ink-muted); }
 .modal-actions, .im-row { display: flex; gap: 8px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+#guide-modal .im-row { justify-content: flex-start; align-items: stretch; }
+#guide-modal .im-row .primary-btn,
+#guide-modal .im-row .mini-btn { max-width: 100%; }
+#gm-copy-url { flex: 1 1 100%; padding: 8.5px 14px; }
+#guide-modal .im-row a.mini-btn { flex: 1 1 auto; padding: 7.5px 12px; }
 .import-body { display: flex; flex-direction: column; gap: 10px; }
+
+.ws-ext {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.94em;
+  white-space: nowrap;
+  padding: 0.5px 4px;
+  border-radius: 5px;
+  background: var(--paper-soft);
+  color: var(--ink);
+}
 
 .guide-steps { display: flex; flex-direction: column; gap: 9px; }
 
@@ -1257,10 +1272,10 @@ body {
 }
 
 .gm-dl-alts {
-  margin-top: 8px;
+  margin-top: 2px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 6px;
   font-size: 11.5px;
@@ -1409,4 +1424,6 @@ body {
   .palette-grid { grid-template-columns: repeat(2, 1fr); }
   .form-grid-2 { grid-template-columns: 1fr; }
   .orb-btn { padding: 4px 7px; font-size: 10.5px; }
+  #guide-modal .im-row .primary-btn,
+  #guide-modal .im-row .mini-btn { white-space: normal; text-align: center; }
 }
