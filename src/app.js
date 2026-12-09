@@ -134,6 +134,7 @@ const S = {
   aiDisabledTools: new Set(),
   aiRawStatuses: [],
   aiStatuses: [],
+  menuAiOpen: false,
   menuAiToolsOpen: false,
   aiCelebrateAt: 0,
   aiCelebrateUntil: -1e9,
@@ -686,7 +687,10 @@ listen("pet-menu-closed", () => {
   if (S.menuOpen) {
     S.menuOpen = false;
     S.menuMoreOpen = false;
+    S.menuAiOpen = false;
     S.menuSkinsOpen = false;
+    S.menuImportOpen = false;
+    S.menuAiToolsOpen = false;
     invoke("set_menu_open", { open: false }).catch(() => {});
   }
 });
@@ -2885,6 +2889,7 @@ async function importWorkshopFromClipboard() {
     return true;
   }
   // 剪贴板中尚未识别到工坊短码：自动展开控制中心内的可聚焦粘贴导入面板（避开 WKWebView 失效的 window.prompt）
+  S.menuMoreOpen = true;
   S.menuImportOpen = true;
   S.menuImportHint = "剪贴板未检测到工坊链接，请直接粘贴下方或点「选文件」导入：";
   S.menuImportHintErr = true;
@@ -3308,6 +3313,7 @@ function buildMenuStateSnapshot() {
     customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
     activeCustomPetId: S.activeCustomPetId || "",
     menuMoreOpen: !!S.menuMoreOpen,
+    menuAiOpen: !!S.menuAiOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
     menuImportOpen: !!S.menuImportOpen,
     menuAiToolsOpen: !!S.menuAiToolsOpen,
@@ -3357,6 +3363,7 @@ function closeMenu() {
   if (!S.menuOpen) return;
   S.menuOpen = false;
   S.menuMoreOpen = false;
+  S.menuAiOpen = false;
   S.menuSkinsOpen = false;
   S.menuImportOpen = false;
   S.menuAiToolsOpen = false;
@@ -3436,6 +3443,10 @@ function updateMenuState() {
   const moreEl = document.getElementById("menu-more");
   const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
   if (moreEl) moreEl.hidden = !S.menuMoreOpen;
+  const aiDrawerEl = document.getElementById("ai-companion-drawer");
+  const aiDrawerBtn = document.getElementById("ai-drawer-toggle");
+  if (aiDrawerEl) aiDrawerEl.hidden = !S.menuAiOpen;
+  if (aiDrawerBtn) aiDrawerBtn.setAttribute("aria-expanded", String(!!S.menuAiOpen));
   const impPanel = document.getElementById("workshop-import-panel");
   const impBtn = document.getElementById("ws-import-toggle");
   const impHint = document.getElementById("ws-imp-hint");
@@ -3543,6 +3554,12 @@ async function handleMenuAction(act, data = {}) {
   if (act === "ai-focus") {
     if (T && data.aiId) invoke("focus_ai_tool", { id: data.aiId }).catch(() => {});
     closeMenu();
+    return;
+  }
+  if (act === "toggle-ai-drawer") {
+    S.menuAiOpen = typeof data.open === "boolean" ? data.open : !S.menuAiOpen;
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
     return;
   }
   if (act === "toggle-ai-tools") {
@@ -3706,6 +3723,9 @@ async function handleMenuAction(act, data = {}) {
     await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
     setAiMonitorEnabled(!S.aiEnabled);
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    return;
   } else if (act === "encourage-mode" && data.mode) {
     setEncourageMode(data.mode);
     return;

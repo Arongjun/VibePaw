@@ -453,7 +453,9 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 }
 
 const MENU_WIN_W: f64 = 276.0;
-const MENU_WIN_H: f64 = 560.0;
+const MENU_WIN_H: f64 = 424.0;
+const MENU_WIN_MIN_H: f64 = 320.0;
+const MENU_WIN_MAX_H: f64 = 740.0;
 const PERM_WIN_W: f64 = 352.0;
 const PERM_WIN_H: f64 = 292.0;
 const PET_MENU_FOCUS_GRACE_MS: u64 = 450;
@@ -719,12 +721,33 @@ fn get_pet_menu_state() -> serde_json::Value {
         .unwrap_or_else(|_| serde_json::json!({}))
 }
 
+fn clamp_pet_menu_height(requested_h: f64, monitor_work_h_logical: Option<f64>) -> f64 {
+    let max_h = match monitor_work_h_logical {
+        Some(work_h) if work_h.is_finite() && work_h > 0.0 => {
+            (work_h - 20.0).clamp(MENU_WIN_MIN_H, MENU_WIN_MAX_H)
+        }
+        _ => MENU_WIN_MAX_H,
+    };
+    requested_h.clamp(MENU_WIN_MIN_H, max_h)
+}
+
+fn current_monitor_work_height_logical(app: &tauri::AppHandle) -> Option<f64> {
+    let main_win = app.get_webview_window("main")?;
+    let scale = main_win.scale_factor().ok()?.max(1.0);
+    let mon = main_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| main_win.primary_monitor().ok().flatten())?;
+    Some(mon.work_area().size.height as f64 / scale)
+}
+
 #[tauri::command]
 fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     let Some(win) = app.get_webview_window("pet-menu") else {
         return;
     };
-    let h = height.clamp(380.0, 760.0);
+    let h = clamp_pet_menu_height(height, current_monitor_work_height_logical(&app));
     if win.is_visible().unwrap_or(false) {
         let min_opened = now_epoch_ms().saturating_sub(PET_MENU_FOCUS_GRACE_MS.saturating_sub(180));
         let cur = PET_MENU_OPENED_AT.load(Ordering::SeqCst);
@@ -1700,6 +1723,20 @@ mod tests {
         assert!(!should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS - 1));
         assert!(should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS));
         assert!(should_close_menu_on_blur(10_000, 11_000));
+    }
+
+    #[test]
+    fn pet_menu_height_clamps_to_screen_work_area() {
+        // Compact collapsed height (~423px) passes through untouched with zero blank tail space
+        assert_eq!(clamp_pet_menu_height(423.0, Some(708.0)), 423.0);
+        // Ultra-compact state floors cleanly at MENU_WIN_MIN_H
+        assert_eq!(clamp_pet_menu_height(280.0, Some(708.0)), MENU_WIN_MIN_H);
+        // Expanded drawers on a 13" MacBook (708px logical work area) stay inside screen bounds
+        assert_eq!(clamp_pet_menu_height(810.0, Some(708.0)), 688.0);
+        // Large monitor caps cleanly at MENU_WIN_MAX_H
+        assert_eq!(clamp_pet_menu_height(900.0, Some(1080.0)), MENU_WIN_MAX_H);
+        // Fallback when monitor info is unavailable
+        assert_eq!(clamp_pet_menu_height(820.0, None), MENU_WIN_MAX_H);
     }
 
     #[test]

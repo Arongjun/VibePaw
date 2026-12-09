@@ -33,66 +33,52 @@
       <button type="button" class="skin-collapse-bar" id="skin-collapse-btn" data-act="toggle-skins" aria-expanded="true" hidden>
         <span data-skin-collapse-label>收起角色</span><span class="skin-caret" aria-hidden="true">▴</span>
       </button>
-      <div class="ws-quick-bar" role="group" aria-label="3D 角色创意工坊">
-        <button type="button" class="ws-qbtn" data-act="workshop-open" title="在浏览器零代码捏出你的专属 3D 键鼠宠">
-          <span>🎨 3D 创意工坊</span>
-        </button>
-        <button type="button" class="ws-qbtn is-import" data-act="toggle-import" id="ws-import-toggle" aria-expanded="false" title="粘贴工坊链接、分享文案或导入 .vibepaw-pet.json">
-          <span>📥 导入自创宠</span>
-        </button>
-      </div>
-      <div id="workshop-import-panel" class="ws-import-panel" hidden>
-        <div class="ws-imp-hint" id="ws-imp-hint">粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：</div>
-        <textarea id="ws-imp-text" class="ws-imp-text" rows="2" placeholder="可直接 Ctrl/⌘+V 粘贴链接、短码或 JSON…"></textarea>
-        <div class="ws-imp-actions">
-          <button type="button" class="ws-imp-btn pri" data-act="import-submit">✨ 立即变身</button>
-          <button type="button" class="ws-imp-btn" data-act="import-clip" title="读取剪贴板自动识别导入">📋 读剪贴板</button>
-          <button type="button" class="ws-imp-btn" data-act="theme-import" title="选择本地 .vibepaw-pet.json 文件">📁 选文件</button>
-        </div>
-      </div>
     </div>
 
     <div class="group">
-      <button class="menu-item is-warm" data-act="vibe-card" title="生成 960×600 高清「今日 Vibe 战报」海报并一键晒图">
-        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M8 2.2l1.3 3.2 3.3 1.3-3.3 1.3L8 11.2 6.7 8 3.4 6.7l3.3-1.3L8 2.2z"/>
-          <path d="M12.4 11l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3z"/>
-        </svg>
-        <span class="m-label">生成今日战报</span>
-        <span class="m-pill warm">一键晒图</span>
-      </button>
-      <button class="menu-item is-pink" data-act="cursor-studio" title="水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇 17 种动态鼠标指针，支持 macOS / Windows 一键美化与恢复">
-        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3.5 2.2l8.5 6.3-3.7.7 1.9 4.1-1.5.7-1.9-4.1-3.3 2.5V2.2z"/>
-        </svg>
-        <span class="m-label">鼠标指针美化</span>
-        <span class="m-pill pink">水豚噜噜等4款</span>
-      </button>
-
-      <div class="card-pair" role="group" aria-label="桌面贴桌卡片">
-        <button class="card-tile" data-act="quota-widget" title="打开 AI 额度规划与重置倒计时卡片（窗口内可切换悬浮或贴桌）">
+      <div class="qa-grid" role="group" aria-label="快捷功能">
+        <button class="qa-tile is-pink" data-act="cursor-studio" title="水豚噜噜 / 轻松熊 / Hello Kitty / 乌萨奇 17 种动态鼠标指针，支持 macOS / Windows 一键美化与恢复">
+          <svg class="ct-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 2.2l8.5 6.3-3.7.7 1.9 4.1-1.5.7-1.9-4.1-3.3 2.5V2.2z"/>
+          </svg>
+          <span class="ct-txt">
+            <strong>指针美化</strong>
+            <small>4款动态</small>
+          </span>
+        </button>
+        <button class="qa-tile is-warm" data-act="vibe-card" title="生成 960×600 高清「今日 Vibe 战报」海报并一键晒图">
+          <svg class="ct-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.2l1.3 3.2 3.3 1.3-3.3 1.3L8 11.2 6.7 8 3.4 6.7l3.3-1.3L8 2.2z"/>
+            <path d="M12.4 11l.5 1.3 1.3.5-1.3.5-.5 1.3-.5-1.3-1.3-.5 1.3-.5.5-1.3z"/>
+          </svg>
+          <span class="ct-txt">
+            <strong>今日战报</strong>
+            <small>一键晒图</small>
+          </span>
+        </button>
+        <button class="qa-tile" data-act="quota-widget" title="打开 AI 额度规划与重置倒计时卡片（窗口内可切换悬浮或贴桌）">
           <svg class="ct-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M9 1.8L3.8 9H8l-.9 5.2L12.2 7H8l1-5.2z"/>
           </svg>
           <span class="ct-txt">
-            <strong data-lbl-quota-card>AI 额度卡片</strong>
-            <small>规划防浪费</small>
+            <strong data-lbl-quota-card>AI 额度</strong>
+            <small>防超额</small>
           </span>
         </button>
-        <button class="card-tile" data-act="vibe-widget" title="打开今日战况实时卡片，查看敲键、Token 与 6 维成果换算">
+        <button class="qa-tile" data-act="vibe-widget" title="打开今日战况实时卡片，查看敲键、Token 与 6 维成果换算">
           <svg class="ct-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="2.5" width="12" height="11" rx="2.4"/>
             <path d="M5.2 10.5V8M8 10.5V5.5M10.8 10.5V7"/>
           </svg>
           <span class="ct-txt">
-            <strong data-lbl-vibe-card>今日战况卡片</strong>
-            <small>实时算成果</small>
+            <strong data-lbl-vibe-card>今日战况</strong>
+            <small>实时统计</small>
           </span>
         </button>
       </div>
     </div>
 
-    <div class="cc-bar" role="group" aria-label="快捷开关">
+    <div class="cc-bar cc-bar-5" role="group" aria-label="快捷开关">
       <button data-act="keyboard" data-toggle="keyboard" role="menuitemcheckbox" title="切换键盘显示">
         <svg class="cc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="1.5" y="4" width="13" height="8" rx="1.8"/>
@@ -120,43 +106,16 @@
         </svg>
         <span>穿透</span>
       </button>
-    </div>
-
-    <div class="group">
-      <button data-act="peek" data-toggle="peek" role="menuitemcheckbox" title="一键贴到屏幕边缘躲猫猫，随时再按恢复">
-        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <button data-act="peek" data-toggle="peek" data-boss-btn role="menuitemcheckbox" title="贴边躲猫猫（⇧⌘H）：一键贴到屏幕边缘，随时再按恢复">
+        <svg class="cc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z"/>
           <circle cx="8" cy="8" r="1.6"/>
         </svg>
-        <span class="m-label">贴边躲猫猫</span>
-        <kbd data-boss-kbd>⇧⌘H</kbd>
+        <span>贴边</span>
       </button>
-      <button data-act="ai" data-toggle="ai" role="menuitemcheckbox" title="实时监控本地 9+ AI 助手运行进度并在完成后提醒">
-        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.5"/>
-          <path d="M8 5v3.2l2.1 1.3"/>
-        </svg>
-        <span class="m-label">AI 进度提醒</span>
-        <span class="ai-count" id="ai-menu-count" hidden>0</span>
-        <i class="dot"></i>
-      </button>
-      <div class="encourage-box" id="encourage-box">
-        <div class="encourage-head">
-          <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 13.4s-4.8-3-4.8-6.4a2.8 2.8 0 0 1 4.8-2 2.8 2.8 0 0 1 4.8 2c0 3.4-4.8 6.4-4.8 6.4z"/>
-          </svg>
-          <span class="encourage-title">暖心鼓励</span>
-        </div>
-        <div class="encourage-seg" id="encourage-mode-seg" role="radiogroup" aria-label="暖心鼓励模式">
-          <button type="button" data-act="encourage-mode" data-encourage-mode="gentle" role="radio" aria-checked="true" title="默认温柔开启：AI 完工欢呼、敲字里程碑、久坐提醒与摸头夸夸（绝不打断打字）">温柔开启</button>
-          <button type="button" data-act="encourage-mode" data-encourage-mode="ai_only" role="radio" aria-checked="false" title="仅在 AI 助手完成任务时弹出简短欢呼气泡">仅 AI 完工</button>
-          <button type="button" data-act="encourage-mode" data-encourage-mode="off" role="radio" aria-checked="false" title="完全关闭所有鼓励与提醒气泡">关闭</button>
-        </div>
-        <button type="button" class="encourage-break-btn" id="encourage-break-btn" data-act="encourage-break" data-toggle="breakReminder" role="menuitemcheckbox" title="连续专注满 50 分钟后在停顿间隙温柔提醒喝水休息">
-          <span class="m-label">久坐喝水提醒 (50m)</span>
-          <i class="dot"></i>
-        </button>
-      </div>
+    </div>
+
+    <div class="group group-compact">
       <div class="size-row" title="双击百分比可恢复按屏幕比例自动缩放">
         <span>大小</span>
         <div class="size-stepper">
@@ -168,30 +127,106 @@
       </div>
     </div>
 
-    <div class="group ai-menu-list" id="ai-menu-list" hidden>
-      <div id="ai-active-list" class="ai-active-list" hidden></div>
-      <button type="button" class="ai-tools-toggle" id="ai-tools-toggle" data-act="toggle-ai-tools" aria-expanded="false" title="单独开启或关闭各 AI 助手监控开关">
-        <span class="m-label" id="ai-tools-summary">监控子项 · 10/10</span>
-        <span class="m-hint" id="ai-tools-hint">Orca 等</span>
-        <span class="more-caret" id="ai-tools-caret">▾</span>
-      </button>
-      <div id="ai-tools-grid" class="ai-tools-grid" hidden role="group" aria-label="AI 监控工具开关"></div>
-    </div>
-
-    <div class="group">
+    <div class="group group-compact">
       <button class="warn" data-act="perm" data-perm hidden><span>授予输入监控权限…</span></button>
-      <div class="autostart-wrap" id="autostart-wrap">
-        <button type="button" class="autostart-btn" id="menu-autostart" data-act="autostart" role="menuitemcheckbox" aria-checked="false" title="开启后登录系统时自动在桌角静默启动 VibePaw">
+
+      <div class="ai-companion-row">
+        <button type="button" class="ai-drawer-toggle" id="ai-drawer-toggle" data-act="toggle-ai-drawer" aria-expanded="false" title="展开调整暖心鼓励、久坐喝水提醒与 AI 监控子项">
           <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 2.4v4.8"/>
-            <path d="M4.6 4.4a5.2 5.2 0 1 0 6.8 0"/>
+            <circle cx="8" cy="8" r="5.5"/>
+            <path d="M8 5v3.2l2.1 1.3"/>
           </svg>
-          <span class="m-label" id="autostart-label">开机自启动</span>
+          <span class="m-label">AI 陪伴</span>
+          <span class="ai-live-pill" id="ai-summary-badge"><i class="ai-live-dot" id="ai-summary-dot" hidden></i><span id="ai-summary-text">温柔</span></span>
+          <span class="ai-count" id="ai-menu-count" hidden>0</span>
+          <span class="more-caret" id="ai-drawer-caret">▾</span>
+        </button>
+        <button type="button" class="ai-master-switch" id="ai-master-switch" data-act="ai" data-toggle="ai" role="menuitemcheckbox" aria-label="开启或关闭 AI 进度提醒" title="实时监控本地 9+ AI 助手运行进度并在完成后提醒">
           <i class="dot"></i>
         </button>
-        <div class="autostart-notice" id="autostart-notice" role="status" aria-live="polite" hidden></div>
       </div>
-      <button data-act="update" id="menu-update" title="检查 VibePaw 新版本并支持国内加速升级">
+
+      <div id="ai-companion-drawer" class="menu-drawer" hidden>
+        <div id="ai-active-list" class="ai-active-list" hidden></div>
+        <div class="encourage-box" id="encourage-box">
+          <div class="encourage-head">
+            <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 13.4s-4.8-3-4.8-6.4a2.8 2.8 0 0 1 4.8-2 2.8 2.8 0 0 1 4.8 2c0 3.4-4.8 6.4-4.8 6.4z"/>
+            </svg>
+            <span class="encourage-title">暖心鼓励</span>
+          </div>
+          <div class="encourage-seg" id="encourage-mode-seg" role="radiogroup" aria-label="暖心鼓励模式">
+            <button type="button" data-act="encourage-mode" data-encourage-mode="gentle" role="radio" aria-checked="true" title="默认温柔开启：AI 完工欢呼、敲字里程碑、久坐提醒与摸头夸夸（绝不打断打字）">温柔开启</button>
+            <button type="button" data-act="encourage-mode" data-encourage-mode="ai_only" role="radio" aria-checked="false" title="仅在 AI 助手完成任务时弹出简短欢呼气泡">仅 AI 完工</button>
+            <button type="button" data-act="encourage-mode" data-encourage-mode="off" role="radio" aria-checked="false" title="完全关闭所有鼓励与提醒气泡">关闭</button>
+          </div>
+          <button type="button" class="encourage-break-btn" id="encourage-break-btn" data-act="encourage-break" data-toggle="breakReminder" role="menuitemcheckbox" title="连续专注满 50 分钟后在停顿间隙温柔提醒喝水休息">
+            <span class="m-label">久坐喝水提醒 (50m)</span>
+            <i class="dot"></i>
+          </button>
+        </div>
+        <div class="ai-menu-list" id="ai-menu-list" hidden>
+          <button type="button" class="ai-tools-toggle" id="ai-tools-toggle" data-act="toggle-ai-tools" aria-expanded="false" title="单独开启或关闭各 AI 助手监控开关">
+            <span class="m-label" id="ai-tools-summary">监控子项 · 10/10</span>
+            <span class="m-hint" id="ai-tools-hint">Orca 等</span>
+            <span class="more-caret" id="ai-tools-caret">▾</span>
+          </button>
+          <div id="ai-tools-grid" class="ai-tools-grid" hidden role="group" aria-label="AI 监控工具开关"></div>
+        </div>
+      </div>
+
+      <button type="button" class="more-toggle" data-act="toggle-more" aria-expanded="false">
+        <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+          <circle cx="5.5" cy="4.5" r="1.4" fill="var(--pm-bg-top, #fcf9f3)"/>
+          <circle cx="10.5" cy="8" r="1.4" fill="var(--pm-bg-top, #fcf9f3)"/>
+          <circle cx="6.5" cy="11.5" r="1.4" fill="var(--pm-bg-top, #fcf9f3)"/>
+        </svg>
+        <span class="m-label">偏好与工具</span>
+        <span class="m-hint">自启·工坊·OBS·MCP</span>
+        <span class="more-caret" id="more-caret">▾</span>
+      </button>
+      <div id="menu-more" class="menu-more" hidden>
+        <div class="autostart-wrap" id="autostart-wrap">
+          <button type="button" class="autostart-btn" id="menu-autostart" data-act="autostart" role="menuitemcheckbox" aria-checked="false" title="开启后登录系统时自动在桌角静默启动 VibePaw">
+            <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.4v4.8"/>
+              <path d="M4.6 4.4a5.2 5.2 0 1 0 6.8 0"/>
+            </svg>
+            <span class="m-label" id="autostart-label">开机自启动</span>
+            <i class="dot"></i>
+          </button>
+          <div class="autostart-notice" id="autostart-notice" role="status" aria-live="polite" hidden></div>
+        </div>
+        <div class="ws-quick-bar ws-in-drawer" role="group" aria-label="3D 角色创意工坊">
+          <button type="button" class="ws-qbtn" data-act="workshop-open" title="在浏览器零代码捏出你的专属 3D 键鼠宠">
+            <span>🎨 3D 创意工坊</span>
+          </button>
+          <button type="button" class="ws-qbtn is-import" data-act="toggle-import" id="ws-import-toggle" aria-expanded="false" title="粘贴工坊链接、分享文案或导入 .vibepaw-pet.json">
+            <span>📥 导入自创宠</span>
+          </button>
+        </div>
+        <div id="workshop-import-panel" class="ws-import-panel" hidden>
+          <div class="ws-imp-hint" id="ws-imp-hint">粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：</div>
+          <textarea id="ws-imp-text" class="ws-imp-text" rows="2" placeholder="可直接 Ctrl/⌘+V 粘贴链接、短码或 JSON…"></textarea>
+          <div class="ws-imp-actions">
+            <button type="button" class="ws-imp-btn pri" data-act="import-submit">✨ 立即变身</button>
+            <button type="button" class="ws-imp-btn" data-act="import-clip" title="读取剪贴板自动识别导入">📋 读剪贴板</button>
+            <button type="button" class="ws-imp-btn" data-act="theme-import" title="选择本地 .vibepaw-pet.json 文件">📁 选文件</button>
+          </div>
+        </div>
+        <button data-act="both-widgets" title="同时贴桌显示 AI 额度（右上）与今日战况（左下），避开系统左上角区域"><span data-lbl-both-cards>双卡片同屏显示</span><kbd>2合1</kbd></button>
+        <button data-act="close-widgets" title="一键关闭所有已打开的桌面卡片"><span data-lbl-close-cards>关闭全部桌面卡片</span><kbd>清理</kbd></button>
+        <button data-act="theme-import" title="导入本地 .vibepaw.json 主题或 .vibepaw-pet.json 角色文件"><span id="theme-label">导入角色 / 主题文件</span><kbd id="theme-kbd">JSON</kbd></button>
+        <button class="muted" data-act="theme-reset" id="menu-theme-reset" hidden title="恢复为宠物默认主题配色"><span>恢复默认主题配色</span></button>
+        <button data-act="obs-copy" title="复制本地 OBS 零抠像透明浏览器推流地址"><span>复制 OBS 透明源</span><kbd>OBS</kbd></button>
+        <button data-act="mcp-copy" title="复制 Claude Code / Cursor / Codex MCP 接入 JSON 配置"><span>复制 MCP 配置</span><kbd>MCP</kbd></button>
+        <button class="muted" data-act="github" title="喜欢 VibePaw 的话，欢迎去 GitHub 点个 Star 支持开源"><span>给 VibePaw 点个 Star</span><kbd>★</kbd></button>
+      </div>
+    </div>
+
+    <div class="menu-footer" role="group" aria-label="更新与退出">
+      <button type="button" class="footer-update-btn" data-act="update" id="menu-update" title="检查 VibePaw 新版本并支持国内加速升级">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/>
           <path d="M13.5 2.8v2.7h-2.7"/>
@@ -199,23 +234,11 @@
         <span class="m-label" id="update-label">检查更新</span>
         <span class="up-badge" id="update-badge" hidden></span>
       </button>
-      <button class="more-toggle" data-act="toggle-more" aria-expanded="false">
-        <span class="m-label">更多工具</span>
-        <span class="m-hint">工坊 / OBS / MCP</span>
-        <span class="more-caret" id="more-caret">▾</span>
+      <span class="footer-sep" aria-hidden="true"></span>
+      <button type="button" class="muted quit-btn footer-quit-btn" data-act="quit" title="退出 VibePaw">
+        <span>退出</span>
+        <kbd data-quit-kbd>⇧⌘Q</kbd>
       </button>
-      <div id="menu-more" class="menu-more" hidden>
-        <button data-act="both-widgets" title="同时贴桌显示 AI 额度（右上）与今日战况（左下），避开系统左上角区域"><span data-lbl-both-cards>双卡片同屏显示</span><kbd>2合1</kbd></button>
-        <button data-act="close-widgets" title="一键关闭所有已打开的桌面卡片"><span data-lbl-close-cards>关闭全部桌面卡片</span><kbd>清理</kbd></button>
-        <button data-act="workshop-open" title="在浏览器打开 3D 角色创意工坊，零代码捏宠分享"><span>3D 角色创意工坊</span><kbd>DIY</kbd></button>
-        <button data-act="workshop-paste" title="从剪贴板导入好友发来的工坊链接或 .vibepaw-pet.json"><span>粘贴工坊链接导入</span><kbd data-paste-kbd>⌘V</kbd></button>
-        <button data-act="theme-import" title="导入本地 .vibepaw.json 主题或 .vibepaw-pet.json 角色文件"><span id="theme-label">导入角色 / 主题文件</span><kbd id="theme-kbd">JSON</kbd></button>
-        <button class="muted" data-act="theme-reset" id="menu-theme-reset" hidden title="恢复为宠物默认主题配色"><span>恢复默认主题配色</span></button>
-        <button data-act="obs-copy" title="复制本地 OBS 零抠像透明浏览器推流地址"><span>复制 OBS 透明源</span><kbd>OBS</kbd></button>
-        <button data-act="mcp-copy" title="复制 Claude Code / Cursor / Codex MCP 接入 JSON 配置"><span>复制 MCP 配置</span><kbd>MCP</kbd></button>
-        <button class="muted" data-act="github" title="喜欢 VibePaw 的话，欢迎去 GitHub 点个 Star 支持开源"><span>给 VibePaw 点个 Star</span><kbd>★</kbd></button>
-      </div>
-      <button class="muted quit-btn" data-act="quit"><span>退出 VibePaw</span><kbd data-quit-kbd>⇧⌘Q</kbd></button>
     </div>
   </div>
 
