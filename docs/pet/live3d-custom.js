@@ -21,7 +21,15 @@ import {
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
-import { normalizePetBlueprint, petToThemeExtract } from "./pet-blueprint.js";
+import {
+  BODY_ARCHETYPES,
+  BODY_ARCHETYPE_RADII,
+  BODY_TAIL_STYLES,
+  MAMMAL_EAR_STYLES,
+  MUZZLE_BODY_ARCHETYPES,
+  normalizePetBlueprint,
+  petToThemeExtract,
+} from "./pet-blueprint.js";
 
 const DEFAULT_KB = {
   board: "#233963",
@@ -116,7 +124,7 @@ function updateSurfaceMat(mat, hex, finish = "vinyl") {
  * 对比前后蓝图并分类局部脏标记，实现 `< 2ms` 零闪烁热更新：
  * - 仅改配色/材质质感（非 flat 切换）：只原地改写共享材质与 uniform，零几何重建；
  * - 仅改耳角/五官/面饰/花纹/穿搭/尾巴/头饰/积木/键鼠：只销毁并重建对应子组；
- * - 仅在骨架体型（archetype/headScale/bodyScale/chubbiness）或切换 flat 材质管线时全量重建。
+ * - 仅在骨架体型（archetype/bodyArchetype/headScale/bodyScale/chubbiness）或切换 flat 材质管线时全量重建。
  */
 export function classifyBlueprintDirtyFlags(prev, next) {
   if (!prev || !next) {
@@ -142,6 +150,7 @@ export function classifyBlueprintDirtyFlags(prev, next) {
   const nc = next.colors || {};
 
   const full = pb.archetype !== nb.archetype
+    || (pb.bodyArchetype || "cat") !== (nb.bodyArchetype || "cat")
     || pb.headScale !== nb.headScale
     || pb.bodyScale !== nb.bodyScale
     || pb.chubbiness !== nb.chubbiness
@@ -365,6 +374,956 @@ function createBlockGeometry(shape) {
   return new THREE.SphereGeometry(0.6, 20, 16);
 }
 
+/* ====================================================================================
+ * 物种 / 体型骨架（body.bodyArchetype）程序化雕塑
+ * - computeBodyArchetypeRig(bp)：纯数学骨架度量（头身半径/位置、五官落点、隐式碰撞体、托腮安全锚点、四肢规格），
+ *   `cat` 分支与旧版 rebuildCharacter 计算逐项一致，保证旧蓝图 100% 还原；
+ * - buildBodyArchetypeSculpt(rig, mats, groups)：非 `cat` 骨架的头型 / 吻部 / 鸭喙 / CRT 屏 / 躯干 / 背棘 / 肉翼 / 脚掌等雕塑；
+ * - 全部几何体为平滑变形球体 / 超椭球 / 车削 / 倒角挤出 / 渐细管，统一套用 createSurfaceMat 盲盒手办柔光 + 背面描边。
+ * ==================================================================================== */
+
+const SPECIES_SET = new Set(BODY_ARCHETYPES);
+const MAMMAL_EAR_SET = new Set(MAMMAL_EAR_STYLES);
+const BODY_TAIL_SET = new Set(BODY_TAIL_STYLES);
+const WIDE_HAT_SET = new Set(["beret", "cap", "witch-hat", "tophat", "chef-hat", "santa-hat", "cat-phones", "headphones"]);
+const ROBOT_FACEWEAR_BLOCKED = new Set(["round-glasses", "square-glasses", "sunglasses", "star-glasses", "monocle", "mask", "bandaid"]);
+const MUZZLE_SPECIES = new Set(MUZZLE_BODY_ARCHETYPES);
+
+/** 托腮思考头部姿态采样（与 frame() 中 thinkTurn / thinkNod / thinkTilt 的取值范围一致）。 */
+const THINK_HEAD_POSES = [];
+for (const turn of [-0.11, -0.07, -0.03]) {
+  for (const tilt of [-0.12, -0.10, -0.08]) {
+    for (const nod of [-0.09, -0.07, -0.05]) THINK_HEAD_POSES.push([nod, turn, tilt]);
+  }
+}
+
+function mixHex(a, b, t) {
+  const ca = new THREE.Color(a || "#ffffff");
+  const cb = new THREE.Color(b || "#000000");
+  return `#${ca.lerp(cb, clamp(t, 0, 1)).getHexString()}`;
+}
+
+function hexLightness(hex) {
+  const hsl = { h: 0, s: 0, l: 0 };
+  new THREE.Color(hex || "#000000").getHSL(hsl);
+  return hsl.l;
+}
+
+export function robotGlowHex(eyeHex) {
+  return hexLightness(eyeHex) >= 0.42 ? eyeHex : "#ffc35a";
+}
+
+function speciesExtraColors(colors) {
+  const glow = robotGlowHex(colors.eye);
+  return {
+    nose: mixHex(colors.primary, colors.outline, 0.62),
+    pleat: mixHex(colors.secondary, colors.primary, 0.55),
+    screen: mixHex(glow, "#050a0a", 0.86),
+    scan: mixHex(glow, "#050a0a", 0.72),
+    glow,
+  };
+}
+
+/** 物种扩展材质（capybara 鼻垫 / whale 褶纹 / robot CRT 屏与发光像素），加入共享材质库并支持配色热同步。 */
+export function createSpeciesExtraMats(colors, finish = "vinyl") {
+  const c = speciesExtraColors(colors);
+  return {
+    nose: createSurfaceMat(c.nose, finish),
+    pleat: new THREE.MeshBasicMaterial({ color: c.pleat }),
+    screen: new THREE.MeshBasicMaterial({ color: c.screen }),
+    scan: new THREE.MeshBasicMaterial({ color: c.scan }),
+    glow: new THREE.MeshBasicMaterial({ color: c.glow }),
+  };
+}
+
+export function syncSpeciesExtraMats(bank, colors, finish = "vinyl") {
+  const c = speciesExtraColors(colors);
+  updateSurfaceMat(bank.nose, c.nose, finish);
+  bank.pleat.color.set(c.pleat);
+  bank.screen.color.set(c.screen);
+  bank.scan.color.set(c.scan);
+  bank.glow.color.set(c.glow);
+}
+
+/** 隐式体积内点判定：超椭球（p=2 为椭球）+ 可选前端收窄（犬吻）+ 外扩膨胀（碰撞安全余量）。 */
+export function archetypeVolumeContains(v, x, y, z, inflate = 0) {
+  const dx = x - v.c[0];
+  const dy = y - v.c[1];
+  const dz = z - v.c[2];
+  let rx = v.r[0];
+  let ry = v.r[1];
+  const rz = v.r[2] + inflate;
+  if (v.taper) {
+    const k = 1 - v.taper * smooth(0, 1, dz / v.r[2]);
+    rx *= k;
+    ry *= k;
+  }
+  rx += inflate;
+  ry += inflate;
+  const p = v.p || 2;
+  return Math.abs(dx / rx) ** p + Math.abs(dy / ry) ** p + Math.abs(dz / rz) ** p <= 1;
+}
+
+function frontSurfaceZ(vols, x, y, fallback = 0) {
+  for (let z = 1.8; z > -1.2; z -= 0.004) {
+    for (const v of vols) {
+      if (archetypeVolumeContains(v, x, y, z)) return z;
+    }
+  }
+  return fallback;
+}
+
+function seHalfWidthAt(v, y) {
+  const dy = Math.abs(y - v.c[1]) / v.r[1];
+  if (dy >= 1) return 0;
+  const p = v.p || 2;
+  return v.r[0] * (1 - dy ** p) ** (1 / p);
+}
+
+/** 单位球顶点逐点变形（保持平滑法线与 UV），所有有机造型的基础。 */
+function createDeformedSphereGeo(wSeg, hSeg, fn) {
+  const geo = new THREE.SphereGeometry(1, wSeg, hSeg);
+  const pos = geo.attributes.position;
+  const out = [0, 0, 0];
+  for (let i = 0; i < pos.count; i++) {
+    fn(pos.getX(i), pos.getY(i), pos.getZ(i), out);
+    pos.setXYZ(i, out[0], out[1], out[2]);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 圆角超椭球（p=2 椭球、p≈3 圆角吐司、p≈5 复古电视圆角方块），单位半径。 */
+function createSuperEllipsoidGeo(p = 4, wSeg = 36, hSeg = 26, pear = 0) {
+  return createDeformedSphereGeo(wSeg, hSeg, (x, y, z, o) => {
+    const k = 1 / Math.max(1e-6, (Math.abs(x) ** p + Math.abs(y) ** p + Math.abs(z) ** p) ** (1 / p));
+    let px = x * k;
+    let pz = z * k;
+    const py = y * k;
+    if (pear) {
+      const t = clamp((py + 1) * 0.5, 0, 1);
+      const w = 1 + pear * 0.5 - pear * smooth(0.25, 1.0, t);
+      px *= w;
+      pz *= 1 + pear * 0.2 - pear * 0.4 * smooth(0.35, 1.0, t);
+    }
+    o[0] = px;
+    o[1] = py;
+    o[2] = pz;
+  });
+}
+
+/** 前端收窄的立体犬吻 / 龙吻（沿 +z 方向渐细），单位半径。 */
+function createTaperedMuzzleGeo(taper = 0.32) {
+  return createDeformedSphereGeo(28, 20, (x, y, z, o) => {
+    const k = 1 - taper * smooth(0, 1, z);
+    o[0] = x * k;
+    o[1] = y * k;
+    o[2] = z;
+  });
+}
+
+/** 渐细管（恐龙尾 / 鲸尾柄 / 呆毛）：沿曲线可变半径 + 圆头封口。 */
+function createTaperedTubeGeo(curve, radiusAt, tubular = 40, radial = 18) {
+  const frames = curve.computeFrenetFrames(tubular, false);
+  const positions = [];
+  const indices = [];
+  const P = V(0, 0, 0);
+  for (let i = 0; i <= tubular; i++) {
+    const u = i / tubular;
+    curve.getPointAt(u, P);
+    const N = frames.normals[i];
+    const B = frames.binormals[i];
+    const r = Math.max(0.004, radiusAt(u));
+    for (let j = 0; j <= radial; j++) {
+      const a = (j / radial) * Math.PI * 2;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      positions.push(P.x + r * (c * N.x + s * B.x), P.y + r * (c * N.y + s * B.y), P.z + r * (c * N.z + s * B.z));
+    }
+  }
+  for (let i = 0; i < tubular; i++) {
+    for (let j = 0; j < radial; j++) {
+      const a = i * (radial + 1) + j;
+      const b = (i + 1) * (radial + 1) + j;
+      indices.push(a, a + 1, b, b, a + 1, b + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 圆润立体背棘（车削圆锥 + 圆顶），轴向 +y，底面在 y=0。 */
+function createRoundedSpikeGeo() {
+  const pts = [];
+  const n = 14;
+  for (let i = 0; i <= n; i++) {
+    const u = i / n;
+    const r = 0.5 * (1 - u) ** 0.9 * (0.55 + 0.45 * Math.cos(u * Math.PI * 0.5));
+    pts.push(new THREE.Vector2(Math.max(0.002, r), u));
+  }
+  const geo = new THREE.LatheGeometry(pts, 18);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 倒角挤出平面造型：分叉月牙鲸尾鳍 / 幼龙小肉翼（XY 平面 + 沿 z 薄挤出，圆润倒角无棱角）。 */
+function createFlukeGeo(span = 1) {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.10 * span);
+  s.bezierCurveTo(0.22 * span, -0.06 * span, 0.46 * span, 0.06 * span, 0.62 * span, 0.34 * span);
+  s.bezierCurveTo(0.50 * span, 0.30 * span, 0.30 * span, 0.22 * span, 0.10 * span, 0.18 * span);
+  s.quadraticCurveTo(0, 0.17 * span, -0.10 * span, 0.18 * span);
+  s.bezierCurveTo(-0.30 * span, 0.22 * span, -0.50 * span, 0.30 * span, -0.62 * span, 0.34 * span);
+  s.bezierCurveTo(-0.46 * span, 0.06 * span, -0.22 * span, -0.06 * span, 0, -0.10 * span);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.05 * span,
+    bevelEnabled: true,
+    bevelThickness: 0.045 * span,
+    bevelSize: 0.04 * span,
+    bevelSegments: 4,
+    curveSegments: 18,
+  });
+  geo.center();
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createWingGeo(span = 1) {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.bezierCurveTo(0.10 * span, 0.34 * span, 0.40 * span, 0.56 * span, 0.70 * span, 0.58 * span);
+  s.quadraticCurveTo(0.62 * span, 0.42 * span, 0.66 * span, 0.30 * span);
+  s.quadraticCurveTo(0.52 * span, 0.26 * span, 0.50 * span, 0.12 * span);
+  s.quadraticCurveTo(0.36 * span, 0.12 * span, 0.30 * span, -0.02 * span);
+  s.quadraticCurveTo(0.14 * span, -0.06 * span, 0, 0);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.03 * span,
+    bevelEnabled: true,
+    bevelThickness: 0.03 * span,
+    bevelSize: 0.03 * span,
+    bevelSegments: 3,
+    curveSegments: 14,
+  });
+  geo.translate(0, 0, -0.015 * span);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** 鸭翅 / 鲸鳍：沿 +y（0→1）由根部到末端的扁平渐变桨叶，宽在 x、薄在 z。 */
+function createFinBladeGeo() {
+  return createDeformedSphereGeo(24, 18, (x, y, z, o) => {
+    const u = (y + 1) * 0.5;
+    const w = 0.62 + 0.38 * Math.sin(Math.PI * clamp(u * 0.9 + 0.08, 0, 1));
+    o[0] = x * 0.5 * w;
+    o[1] = y * 0.5;
+    o[2] = z * 0.17 * w;
+  });
+}
+
+function addOutlined(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1], outScale = 1.06) {
+  const grp = new THREE.Group();
+  const m = new THREE.Mesh(geo, fillMat);
+  m.scale.set(scaleArr[0], scaleArr[1], scaleArr[2]);
+  const o = new THREE.Mesh(geo, outMat);
+  o.scale.set(scaleArr[0] * outScale, scaleArr[1] * outScale, scaleArr[2] * outScale);
+  grp.add(m, o);
+  parent.add(grp);
+  return grp;
+}
+
+function orientToNormal(obj, n) {
+  obj.quaternion.setFromUnitVectors(V(0, 1, 0), n.clone().normalize());
+}
+
+function ellipsoidNormal(r, x, y, z) {
+  return V(x / (r[0] * r[0]), y / (r[1] * r[1]), z / (r[2] * r[2])).normalize();
+}
+
+/** 物种雕塑几何工厂（供单测校验法线朝向 / 退化三角形 / NaN）。 */
+export const ARCHETYPE_GEOMETRY = {
+  createDeformedSphereGeo,
+  createSuperEllipsoidGeo,
+  createTaperedMuzzleGeo,
+  createTaperedTubeGeo,
+  createRoundedSpikeGeo,
+  createFlukeGeo,
+  createWingGeo,
+  createFinBladeGeo,
+};
+
+/** 与 createCustomLive 内 SHOULDER / REST_BASE 一致（upper 空间，未乘 bodyScale）。 */
+export const ARCHETYPE_LIMB_ANCHORS = {
+  shoulder: [0.44, 1.44, 0.22],
+  rest: [0.26, 0.14, 0.80],
+};
+
+const CAT_LIMB = { mode: "arm", armRadius: 0.145, hand: [0.21, 0.13, 0.25], handMat: "secondary", segMat: "primary" };
+
+const SPECIES_LIMBS = {
+  capybara: { mode: "arm", armRadius: 0.165, hand: [0.22, 0.15, 0.24], handMat: "secondary", segMat: "primary" },
+  shiba: { mode: "arm", armRadius: 0.145, hand: [0.21, 0.14, 0.25], handMat: "secondary", segMat: "primary" },
+  bunny: { mode: "arm", armRadius: 0.13, hand: [0.18, 0.12, 0.21], handMat: "secondary", segMat: "primary" },
+  bear: { mode: "arm", armRadius: 0.175, hand: [0.25, 0.16, 0.28], handMat: "secondary", segMat: "primary", pads: true },
+  dragon: { mode: "arm", armRadius: 0.15, hand: [0.21, 0.14, 0.24], handMat: "secondary", segMat: "primary", claws: true },
+  duck: { mode: "fin", finWidth: 0.34, hand: [0.24, 0.085, 0.27], handMat: "primary", feather: true },
+  whale: { mode: "fin", finWidth: 0.30, hand: [0.23, 0.075, 0.21], handMat: "secondary" },
+  robot: { mode: "arm", armRadius: 0.105, hand: [0.15, 0.15, 0.15], handMat: "secondary", segMat: "secondary", joint: true, claw: true, reach: 0.06 },
+};
+
+/** 手部外表面采样方向（斐波那契球面），用于托腮锚点的精确贴合求解。 */
+const HAND_SAMPLE_DIRS = Array.from({ length: 72 }, (_, i) => {
+  const y = 1 - (2 * (i + 0.5)) / 72;
+  const r = Math.sqrt(1 - y * y);
+  const a = i * Math.PI * (3 - Math.sqrt(5));
+  return [Math.cos(a) * r, y, Math.sin(a) * r];
+});
+
+/** 托腮锚点求解：从猫骨架基准位出发，按代价从小到大外推（侧向 / 前向），直到爪外表面与头部全部隐式体积保持安全余量。 */
+function solveThinkAnchors(rig) {
+  const { headR, bs, headVols, limb, headRotScale } = rig;
+  const margin = 0.03;
+  const hr = limb.hand.map((r) => r * bs + (limb.reach || 0) + margin);
+  const x0 = headR[0] * 0.66 + 0.08 * bs;
+  const y0 = -headR[1] * 0.26;
+  const z0 = headR[2] * 0.86 + 0.14 * bs;
+  const yAmp = 0.016;
+  const e = new THREE.Euler();
+  const q = new THREE.Quaternion();
+  const pt = V(0, 0, 0);
+  const qs = THINK_HEAD_POSES.map(([nod, turn, tilt]) => {
+    e.set(nod * headRotScale, turn * headRotScale, tilt * headRotScale);
+    return new THREE.Quaternion().setFromEuler(e).invert();
+  });
+  const featureVols = headVols.filter((v) => v.name !== "head" && !v.soft);
+  const limbR = (limb.mode === "fin" ? limb.finWidth * 0.32 : limb.armRadius) * bs + 0.01;
+  const [sx0, sy0, sz0] = ARCHETYPE_LIMB_ANCHORS.shoulder;
+  const sh = V(sx0 * bs, sy0 * bs - rig.headY, sz0 * bs - rig.headZ);
+  const el = V(0, 0, 0);
+  const seg = V(0, 0, 0);
+  const pw = V(0, 0, 0);
+  const limbClear = (x, y, z, qi) => {
+    pw.set(x, y, z);
+    el.copy(sh).add(pw).multiplyScalar(0.5);
+    if (limb.mode !== "fin") el.add(V(0.08 * bs, 0.02 * bs, 0.16 * bs));
+    for (let u = 0.3; u <= 1.0001; u += 0.05) {
+      if (limb.mode === "fin") seg.copy(sh).lerp(pw, u);
+      else if (u < 0.5) seg.copy(sh).lerp(el, u * 2);
+      else seg.copy(el).lerp(pw, (u - 0.5) * 2);
+      seg.applyQuaternion(qi);
+      for (const v of featureVols) {
+        if (archetypeVolumeContains(v, seg.x, seg.y, seg.z, limbR)) return false;
+      }
+    }
+    return true;
+  };
+  const clear = (x, y, z) => {
+    for (const qi of qs) {
+      if (!limbClear(x, y, z, qi)) return false;
+      for (const dy of [-yAmp, 0, yAmp]) {
+        for (const d of HAND_SAMPLE_DIRS) {
+          pt.set(x + d[0] * hr[0], y + dy + d[1] * hr[1], z + d[2] * hr[2]).applyQuaternion(qi);
+          for (const v of headVols) {
+            if (archetypeVolumeContains(v, pt.x, pt.y, pt.z)) return false;
+          }
+        }
+      }
+    }
+    return true;
+  };
+  const wx = rig.thinkCost?.[0] ?? 1;
+  const wz = rig.thinkCost?.[1] ?? 1;
+  const wy = rig.thinkCost?.[2] ?? 1.5;
+  const cands = [];
+  for (let ix = 0; ix <= 30; ix++) {
+    for (let iz = 0; iz <= 30; iz++) {
+      for (let iy = 0; iy <= 8; iy++) cands.push([ix * 0.03, iz * 0.03, iy * 0.03, ix * 0.03 * wx + iz * 0.03 * wz + iy * 0.03 * wy]);
+    }
+  }
+  cands.sort((a, b) => a[3] - b[3]);
+  let x = x0 + 0.9;
+  let y = y0;
+  let z = z0 + 0.9;
+  for (const [dx, dz, dy] of cands) {
+    if (clear(x0 + dx, y0 - dy, z0 + dz)) {
+      x = x0 + dx;
+      y = y0 - dy;
+      z = z0 + dz;
+      break;
+    }
+  }
+  q.identity();
+  // 反解为 frame() 托腮公式的锚点参数：thinkX = rx*0.66 + 0.08*bs；thinkY = headY - topY*0.26；thinkZ = headZ + frontZ*0.86 + 0.14*bs
+  return {
+    rx: round3((x - 0.08 * bs) / 0.66),
+    topY: round3(-y / 0.26),
+    frontZ: round3((z - 0.14 * bs) / 0.86),
+  };
+}
+
+function round3(n) {
+  return Math.round(n * 1000) / 1000;
+}
+
+/**
+ * 物种骨架度量（纯函数，可在 Node 单测中直接调用）：返回头身半径与位置、五官落点、头部隐式碰撞体、
+ * 托腮安全锚点（thinkAnchors）、四肢规格与各物种雕塑参数。`cat` 分支与旧版逐项一致。
+ */
+export function computeBodyArchetypeRig(rawBp) {
+  const bp = rawBp && rawBp.body && rawBp.parts ? rawBp : normalizePetBlueprint(rawBp);
+  const species = SPECIES_SET.has(bp.body?.bodyArchetype) ? bp.body.bodyArchetype : "cat";
+  const arch = ARCH_PRESETS[bp.body.archetype] || ARCH_PRESETS.chubby;
+  const hs = bp.body.headScale;
+  const bs = bp.body.bodyScale;
+  const ch = bp.body.chubbiness;
+
+  if (species === "cat") {
+    const headR = [arch.headR[0] * hs * (0.9 + ch * 0.1), arch.headR[1] * hs, arch.headR[2] * hs * (0.9 + ch * 0.1)];
+    const bodyR = [arch.bodyR[0] * bs * ch, arch.bodyR[1] * bs, arch.bodyR[2] * bs * ch];
+    const headY = 0.6 + bodyR[1] * 1.48;
+    const torsoY = bodyR[1] * 0.88;
+    const faceZ = headR[2] * (arch.boxy ? 0.78 : arch.pear ? 0.99 : 0.96);
+    const eyeY = headR[1] * 0.08;
+    const eyeX = headR[0] * 0.36;
+    const mouthY = -headR[1] * 0.22;
+    const muzzleFrontZ = headR[2] * ((arch.pear ? 0.80 : 0.76) + (arch.boxy ? 0.18 : 0.32));
+    const mouthZ = Math.max(faceZ + 0.03, muzzleFrontZ + 0.012);
+    const neckY = headY - headR[1] * 0.86;
+    const neckR = Math.min(bodyR[0], headR[0]) * 0.72;
+    const headVols = [
+      { name: "head", c: [0, 0, 0], r: arch.boxy ? [headR[0] * 0.78, headR[1] * 0.76, headR[2] * 0.75] : headR, p: arch.boxy ? 8 : 2 },
+      { name: "muzzle", c: [0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76)], r: [headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32], p: arch.boxy ? 8 : 2 },
+    ];
+    const catRig = {
+      species, arch, hs, bs, ch, headR, bodyR, headY, torsoY, faceZ, eyeY, eyeX, mouthY, mouthZ, neckY, neckR,
+      headZ: 0.14,
+      torsoZ: -0.04,
+      headVols,
+      limb: CAT_LIMB,
+      headRotScale: 1,
+      speciesNose: false,
+    };
+    // 托腮锚点：旧版姿态已安全时原样返回（零变化）；否则最小外推避开猫吻边缘
+    catRig.thinkAnchors = solveThinkAnchors(catRig);
+    return catRig;
+  }
+
+  const base = BODY_ARCHETYPE_RADII[species];
+  const headR = [base.headR[0] * hs * (0.9 + ch * 0.1), base.headR[1] * hs, base.headR[2] * hs * (0.9 + ch * 0.1)];
+  const bodyR = [base.bodyR[0] * bs * ch, base.bodyR[1] * bs, base.bodyR[2] * bs * ch];
+  const [hx, hy, hz] = headR;
+  const [bx, by, bz] = bodyR;
+  const rig = {
+    species, arch, hs, bs, ch, headR, bodyR,
+    headZ: 0.14,
+    torsoZ: -0.04,
+    headP: 2,
+    bodyP: 2,
+    bodyPear: 0,
+    headRotScale: 1,
+    speciesNose: true,
+    limb: SPECIES_LIMBS[species],
+    thinkCost: [1, 1],
+    feature: {},
+  };
+  let torsoY = by * 0.88;
+  let headY = 0.6 + by * 1.48;
+  let eyeXn = 0.38;
+  let eyeYn = 0.10;
+  let muzzle = null;
+  let mouthDy = -0.45;
+  const extraVols = [];
+
+  if (species === "capybara") {
+    rig.headP = 3.0;
+    rig.bodyP = 2.4;
+    rig.bodyPear = 0.16;
+    headY = 0.6 + by * 1.42;
+    rig.headZ = 0.12;
+    eyeXn = 0.42;
+    eyeYn = 0.34;
+    muzzle = { name: "muzzle", c: [0, -hy * 0.24, hz * 0.92], r: [hx * 0.62, hy * 0.50, hz * 0.56], p: 3.0, mat: "primary" };
+    mouthDy = -0.42;
+    rig.feature.nosePad = { c: [0, muzzle.c[1] + muzzle.r[1] * 0.50, 0], r: [muzzle.r[0] * 0.66, hy * 0.13, hz * 0.15] };
+  } else if (species === "shiba") {
+    eyeXn = 0.37;
+    eyeYn = 0.14;
+    muzzle = { name: "muzzle", c: [0, -hy * 0.24, hz * 0.84], r: [hx * 0.34, hy * 0.32, hz * 0.44], taper: 0.34, mat: "secondary" };
+    mouthDy = -0.52;
+    rig.feature.cheeks = { c: [hx * 0.58, -hy * 0.20, hz * 0.42], r: [hx * 0.38, hy * 0.32, hz * 0.42] };
+    rig.feature.mask = { c: [0, -hy * 0.18, hz * 0.46], r: [hx * 0.50, hy * 0.44, hz * 0.52] };
+    // 蓬松颊毛为软质体积：爪面绝不穿入，前臂允许从颊毛下缘轻贴经过（托腮的自然姿态）
+    extraVols.push({ name: "cheekL", soft: true, c: [-rig.feature.cheeks.c[0], rig.feature.cheeks.c[1], rig.feature.cheeks.c[2]], r: rig.feature.cheeks.r });
+    extraVols.push({ name: "cheekR", soft: true, c: rig.feature.cheeks.c, r: rig.feature.cheeks.r });
+    extraVols.push({ name: "mask", c: rig.feature.mask.c, r: rig.feature.mask.r });
+  } else if (species === "bunny") {
+    rig.bodyPear = 0.55;
+    headY = 0.6 + by * 1.38;
+    eyeXn = 0.38;
+    eyeYn = 0.08;
+    rig.speciesNose = true;
+    muzzle = { name: "muzzle", c: [0, -hy * 0.27, hz * 0.80], r: [hx * 0.30, hy * 0.20, hz * 0.26], mat: "secondary", puffs: true };
+    mouthDy = -0.70;
+    rig.feature.puffs = [-1, 1].map((sx) => ({
+      name: sx < 0 ? "puffL" : "puffR",
+      c: [sx * muzzle.r[0] * 0.44, muzzle.c[1], muzzle.c[2] + muzzle.r[2] * 0.24],
+      r: [muzzle.r[0] * 0.56, muzzle.r[1] * 0.86, muzzle.r[2] * 0.70],
+    }));
+  } else if (species === "bear") {
+    headY = 0.6 + by * 1.46;
+    rig.bodyP = 2.2;
+    eyeXn = 0.33;
+    eyeYn = 0.16;
+    muzzle = { name: "muzzle", c: [0, -hy * 0.28, hz * 0.82], r: [hx * 0.40, hy * 0.36, hz * 0.42], mat: "secondary" };
+    mouthDy = -0.50;
+  } else if (species === "dragon") {
+    eyeXn = 0.38;
+    eyeYn = 0.20;
+    muzzle = { name: "snout", c: [0, -hy * 0.22, hz * 0.80], r: [hx * 0.50, hy * 0.36, hz * 0.46], mat: "primary" };
+    rig.feature.jaw = { c: [0, -hy * 0.40, hz * 0.74], r: [hx * 0.42, hy * 0.18, hz * 0.40] };
+    extraVols.push({ name: "jaw", c: rig.feature.jaw.c, r: rig.feature.jaw.r });
+    mouthDy = -0.55;
+  } else if (species === "duck") {
+    torsoY = by * 0.86;
+    headY = torsoY + by * 1.02;
+    rig.headZ = 0.12;
+    rig.headRotScale = 0.7;
+    eyeXn = 0.40;
+    eyeYn = 0.22;
+    rig.speciesNose = true;
+    rig.feature.bill = {
+      upper: { c: [0, -hy * 0.15, hz * 0.88], r: [hx * 0.50, hy * 0.14, hz * 0.42] },
+      lower: { c: [0, -hy * 0.29, hz * 0.82], r: [hx * 0.42, hy * 0.10, hz * 0.36] },
+    };
+    extraVols.push({ name: "billUpper", ...rig.feature.bill.upper });
+    extraVols.push({ name: "billLower", c: [0, rig.feature.bill.lower.c[1] - 0.03, rig.feature.bill.lower.c[2]], r: [rig.feature.bill.lower.r[0], rig.feature.bill.lower.r[1] + 0.05, rig.feature.bill.lower.r[2]] });
+  } else if (species === "whale") {
+    torsoY = by * 0.94;
+    headY = torsoY + by * 0.80;
+    rig.headZ = 0.08;
+    rig.headRotScale = 0.45;
+    eyeXn = 0.46;
+    eyeYn = -0.02;
+    rig.speciesNose = true;
+    rig.thinkCost = [1.2, 0.8];
+  } else if (species === "robot") {
+    rig.headP = 5;
+    rig.bodyP = 4;
+    torsoY = by * 0.88;
+    headY = torsoY + by + hy * 0.90;
+    eyeXn = 0.30;
+    eyeYn = 0.12;
+    rig.speciesNose = true;
+    rig.thinkCost = [1, 3];
+    rig.feature.bezel = { c: [0, 0, hz - 0.02], r: [hx * 0.84, hy * 0.80, 0.07 * hs], p: 6 };
+    rig.feature.screen = { c: [0, 0, hz + 0.01], r: [hx * 0.72, hy * 0.66, 0.05 * hs], p: 5 };
+    extraVols.push({ name: "bezel", ...rig.feature.bezel });
+    extraVols.push({ name: "screen", ...rig.feature.screen });
+    extraVols.push({ name: "knobs", c: [hx + 0.03 * hs, -hy * 0.02, hz * 0.18], r: [0.07 * hs, hy * 0.42, 0.10 * hs], p: 4 });
+  }
+
+  const headVol = { name: "head", c: [0, 0, 0], r: headR, p: rig.headP };
+  const headVols = [headVol, ...(muzzle ? [muzzle] : []), ...extraVols];
+  rig.headVols = headVols;
+  rig.muzzle = muzzle;
+
+  const eyeX = hx * eyeXn;
+  const eyeY = hy * eyeYn;
+  let faceZ;
+  if (species === "robot") {
+    faceZ = rig.feature.screen.c[2] + rig.feature.screen.r[2] + 0.004;
+  } else {
+    faceZ = frontSurfaceZ([headVol, ...extraVols.filter((v) => v.name === "mask")], eyeX, eyeY, hz * 0.9) + 0.02;
+  }
+  let mouthY;
+  let mouthZ;
+  if (muzzle) {
+    mouthY = muzzle.c[1] + muzzle.r[1] * mouthDy;
+    mouthZ = frontSurfaceZ([muzzle], 0, mouthY, muzzle.c[2] + muzzle.r[2] * 0.8) + 0.012;
+    rig.noseAt = {
+      y: muzzle.c[1] + muzzle.r[1] * (species === "capybara" ? 0.50 : species === "bunny" ? 0.62 : 0.42),
+    };
+    rig.noseAt.z = frontSurfaceZ([muzzle], 0, rig.noseAt.y, muzzle.c[2] + muzzle.r[2]);
+    if (rig.feature.puffs) {
+      // 兔吻由两团奶油鼓包组成：嘴与鼻贴合真实鼓包 / 头部表面，而非外包体积
+      const surf = [headVol, ...rig.feature.puffs];
+      mouthZ = frontSurfaceZ(surf, 0, mouthY, mouthZ) + 0.012;
+      rig.noseAt.z = frontSurfaceZ(surf, 0, rig.noseAt.y, rig.noseAt.z);
+    }
+  } else if (species === "duck") {
+    mouthY = rig.feature.bill.lower.c[1];
+    mouthZ = rig.feature.bill.lower.c[2] + rig.feature.bill.lower.r[2];
+  } else if (species === "robot") {
+    mouthY = -hy * 0.26;
+    mouthZ = faceZ;
+  } else {
+    mouthY = -hy * 0.30;
+    mouthZ = frontSurfaceZ([headVol], 0, mouthY, hz) + 0.012;
+  }
+  const blushX = hx * (species === "shiba" ? 0.62 : species === "bear" ? 0.58 : 0.56);
+  const blushY = -hy * (species === "robot" ? 0.12 : species === "whale" ? 0.18 : 0.12);
+  const blushZ = species === "robot"
+    ? faceZ
+    : frontSurfaceZ(headVols.filter((v) => v.name === "head" || v.name.startsWith("cheek")), blushX, blushY, hz * 0.8) + 0.004;
+  rig.blush = { x: species === "robot" ? hx * 0.50 : blushX, y: blushY, z: blushZ };
+
+  // 眼镜平面：取镜片覆盖区域的最前表面 + 安全余量，绝不被吻部 / 鸭喙顶穿
+  let fwZ = faceZ + 0.075;
+  for (const sx of [-1, 1]) {
+    for (const ox of [-0.16, 0, 0.16]) {
+      for (const oy of [-0.12, 0, 0.12]) {
+        fwZ = Math.max(fwZ, frontSurfaceZ(headVols, sx * eyeX + ox * hs, eyeY + oy * hs, -1) + 0.03);
+      }
+    }
+  }
+  rig.facewearZ = Math.min(fwZ, faceZ + 0.26);
+
+  const torsoZ = rig.torsoZ;
+  const bodyVolUpper = { c: [0, torsoY, torsoZ], r: bodyR, p: rig.bodyP };
+  const headVolUpper = { c: [0, headY, rig.headZ], r: headR, p: rig.headP };
+  const neckY = species === "whale" ? headY - hy * 0.70 : species === "duck" ? headY - hy * 0.78 : headY - hy * 0.86;
+  const neckHalf = Math.max(seHalfWidthAt(bodyVolUpper, neckY), seHalfWidthAt(headVolUpper, neckY));
+  const neckR = species === "robot"
+    ? Math.min(bx, hx) * 0.72
+    : clamp(neckHalf * 0.90, Math.min(bx, hx) * 0.6, Math.max(bx, hx) * 0.98);
+
+  Object.assign(rig, { headY, torsoY, faceZ, eyeY, eyeX, mouthY, mouthZ, neckY, neckR });
+  if (rig.limb.mode === "fin") {
+    // 鸭翅 / 鲸鳍静息时收拢贴在身体两侧（侧前方），而非像爪子一样落在身前
+    rig.limb = { ...rig.limb, rest: [bx * 0.98 + 0.06 * bs, torsoY - by * 0.12, rig.torsoZ + bz * 0.34] };
+  }
+  rig.suppressMammalEars = species === "duck" || species === "whale";
+  rig.builtInTail = species === "dragon" || species === "whale" || species === "duck";
+  rig.thinkAnchors = solveThinkAnchors(rig);
+  return rig;
+}
+
+/**
+ * 非 `cat` 物种骨架雕塑：写入 torso / headParts / back 三个分组，返回需要逐帧轻摆的节点（肉翼等）。
+ * `mats` 需提供 primary / secondary / accent / accentFlat / outline / dark / darkFlat / white / cheek 及物种扩展材质
+ * （nose / pleat / screen / scan / glow，见 createSpeciesExtraMats，配色热更新时由 syncSpeciesExtraMats 原地同步）。
+ */
+export function buildBodyArchetypeSculpt(rig, mats, groups) {
+  const { species, hs, bs, headR, bodyR } = rig;
+  const [hx, hy, hz] = headR;
+  const [bx, by, bz] = bodyR;
+  const { torso, headParts, back } = groups;
+  const { primary: mP, secondary: mS, accent: mA, outline: mO, dark: mD, darkFlat: mDF, white: mW } = mats;
+  const anim = [];
+
+  // —— 躯干 ——
+  const bodyGeo = rig.bodyP !== 2 || rig.bodyPear
+    ? createSuperEllipsoidGeo(rig.bodyP, 40, 28, rig.bodyPear)
+    : new THREE.SphereGeometry(1, 36, 26);
+  addOutlined(torso, bodyGeo, mP, mO, bodyR, 1.05);
+  torso.position.set(0, rig.torsoY, rig.torsoZ);
+
+  // —— 头部外形 ——
+  const headGeo = rig.headP !== 2 ? createSuperEllipsoidGeo(rig.headP, 40, 28) : new THREE.SphereGeometry(1, 40, 28);
+  addOutlined(headParts, headGeo, mP, mO, headR, species === "robot" ? 1.04 : 1.05);
+
+  const muzzle = rig.muzzle;
+  const footGeo = new THREE.SphereGeometry(1, 20, 14);
+
+  if (species === "capybara") {
+    const mz = addOutlined(headParts, createSuperEllipsoidGeo(muzzle.p, 32, 24), mP, mO, muzzle.r, 1.055);
+    mz.position.set(...muzzle.c);
+    const np = rig.feature.nosePad;
+    const noseMat = mats.nose;
+    const pad = new THREE.Mesh(createSuperEllipsoidGeo(2.6, 24, 16), noseMat);
+    pad.scale.set(np.r[0], np.r[1], np.r[2]);
+    pad.position.set(0, np.c[1], frontSurfaceZ([muzzle], 0, np.c[1], muzzle.c[2] + muzzle.r[2]) - np.r[2] * 0.55);
+    headParts.add(pad);
+    for (const s of [-1, 1]) {
+      const nostril = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mDF);
+      nostril.scale.set(0.045 * hs, 0.022 * hs, 0.02 * hs);
+      nostril.rotation.z = s * 0.35;
+      nostril.position.set(s * np.r[0] * 0.46, np.c[1] + 0.005, pad.position.z + np.r[2] * 0.92);
+      headParts.add(nostril);
+    }
+    // 吐司身上的浅色肚皮 + 短胖小脚
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 18), mS);
+    belly.scale.set(bx * 0.60, by * 0.58, bz * 0.34);
+    belly.position.set(0, -by * 0.14, bz * 0.76);
+    torso.add(belly);
+    for (const s of [-1, 1]) {
+      const f = addOutlined(torso, footGeo, mP, mO, [0.24 * bs, 0.13 * bs, 0.28 * bs], 1.08);
+      f.position.set(s * bx * 0.52, -by * 0.86, bz * 0.50);
+    }
+  } else if (species === "shiba") {
+    const mask = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), mS);
+    mask.scale.set(...rig.feature.mask.r);
+    mask.position.set(...rig.feature.mask.c);
+    headParts.add(mask);
+    for (const s of [-1, 1]) {
+      const ck = rig.feature.cheeks;
+      const cheek = addOutlined(headParts, new THREE.SphereGeometry(1, 24, 18), mS, mO, ck.r, 1.05);
+      cheek.position.set(s * ck.c[0], ck.c[1], ck.c[2]);
+    }
+    const mz = addOutlined(headParts, createTaperedMuzzleGeo(muzzle.taper), mS, mO, muzzle.r, 1.06);
+    mz.position.set(...muzzle.c);
+    const nose = addOutlined(headParts, new THREE.SphereGeometry(1, 16, 12), mD, mO, [0.085 * hs, 0.062 * hs, 0.06 * hs], 1.1);
+    nose.position.set(0, rig.noseAt.y, rig.noseAt.z + 0.015);
+    // 心形眉点
+    for (const s of [-1, 1]) {
+      const brow = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mS);
+      brow.scale.set(0.075 * hs, 0.05 * hs, 0.04 * hs);
+      brow.position.set(s * hx * 0.26, hy * 0.40, frontSurfaceZ([{ c: [0, 0, 0], r: headR }], s * hx * 0.26, hy * 0.40, hz * 0.8));
+      headParts.add(brow);
+    }
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 18), mS);
+    chest.scale.set(bx * 0.54, by * 0.52, bz * 0.40);
+    chest.position.set(0, by * 0.18, bz * 0.66);
+    torso.add(chest);
+    for (const s of [-1, 1]) {
+      const f = addOutlined(torso, footGeo, mS, mO, [0.22 * bs, 0.14 * bs, 0.30 * bs], 1.08);
+      f.position.set(s * bx * 0.54, -by * 0.80, bz * 0.52);
+    }
+  } else if (species === "bunny") {
+    const pinkNose = mats.cheek;
+    for (const pf of rig.feature.puffs) {
+      const puff = addOutlined(headParts, new THREE.SphereGeometry(1, 18, 14), mS, mO, pf.r, 1.07);
+      puff.position.set(...pf.c);
+    }
+    const nose = addOutlined(headParts, new THREE.SphereGeometry(1, 14, 10), pinkNose, mO, [0.05 * hs, 0.036 * hs, 0.035 * hs], 1.12);
+    nose.position.set(0, rig.noseAt.y + 0.01, rig.noseAt.z + 0.012);
+    const belly = new THREE.Mesh(createSuperEllipsoidGeo(2, 24, 18, 0.4), mS);
+    belly.scale.set(bx * 0.58, by * 0.60, bz * 0.36);
+    belly.position.set(0, -by * 0.18, bz * 0.74);
+    torso.add(belly);
+    for (const s of [-1, 1]) {
+      const f = addOutlined(torso, footGeo, mS, mO, [0.20 * bs, 0.12 * bs, 0.38 * bs], 1.08);
+      f.position.set(s * bx * 0.46, -by * 0.88, bz * 0.56);
+    }
+  } else if (species === "bear") {
+    const mz = addOutlined(headParts, new THREE.SphereGeometry(1, 30, 22), mS, mO, muzzle.r, 1.05);
+    mz.position.set(...muzzle.c);
+    const nose = addOutlined(headParts, createSuperEllipsoidGeo(2.4, 20, 14), mD, mO, [0.12 * hs, 0.08 * hs, 0.075 * hs], 1.08);
+    nose.position.set(0, rig.noseAt.y, rig.noseAt.z - 0.01);
+    const hi = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), mW);
+    hi.scale.set(0.035 * hs, 0.018 * hs, 0.01);
+    hi.position.set(-0.035 * hs, rig.noseAt.y + 0.04 * hs, rig.noseAt.z + 0.06 * hs);
+    headParts.add(hi);
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(1, 26, 20), mS);
+    belly.scale.set(bx * 0.66, by * 0.64, bz * 0.36);
+    belly.position.set(0, -by * 0.10, bz * 0.74);
+    torso.add(belly);
+    for (const s of [-1, 1]) {
+      const f = addOutlined(torso, footGeo, mP, mO, [0.27 * bs, 0.15 * bs, 0.32 * bs], 1.07);
+      f.position.set(s * bx * 0.50, -by * 0.84, bz * 0.50);
+      const pad = new THREE.Mesh(footGeo, mS);
+      pad.scale.set(0.16 * bs, 0.10 * bs, 0.05 * bs);
+      pad.position.set(s * bx * 0.50, -by * 0.86, bz * 0.50 + 0.30 * bs);
+      torso.add(pad);
+    }
+  } else if (species === "dragon") {
+    const sn = addOutlined(headParts, new THREE.SphereGeometry(1, 30, 22), mP, mO, muzzle.r, 1.05);
+    sn.position.set(...muzzle.c);
+    const jaw = addOutlined(headParts, new THREE.SphereGeometry(1, 24, 16), mS, mO, rig.feature.jaw.r, 1.05);
+    jaw.position.set(...rig.feature.jaw.c);
+    for (const s of [-1, 1]) {
+      const ny = muzzle.c[1] + muzzle.r[1] * 0.50;
+      const nx = s * muzzle.r[0] * 0.34;
+      const nostril = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 10), mDF);
+      nostril.scale.set(0.035 * hs, 0.026 * hs, 0.02 * hs);
+      nostril.position.set(nx, ny, frontSurfaceZ([muzzle], nx, ny, muzzle.c[2]) - 0.004);
+      headParts.add(nostril);
+      // 俏皮龙颊小鳍
+      const frill = addOutlined(headParts, createRoundedSpikeGeo(), mA, mO, [0.16 * hs, 0.22 * hs, 0.08 * hs], 1.1);
+      frill.position.set(s * hx * 0.92, -hy * 0.12, hz * 0.06);
+      frill.rotation.set(0, 0, -s * 1.85);
+    }
+    // 背棘：后脑 2 枚（头组） + 脊背 3 枚（躯干组），由大到小渐变
+    const spikeGeo = createRoundedSpikeGeo();
+    const headSpikes = [[0.60, -0.70, 0.17], [0.08, -1.0, 0.20]];
+    for (const [ny, nz, sz] of headSpikes) {
+      const y = hy * ny;
+      const z = hz * nz * Math.sqrt(Math.max(0.05, 1 - ny * ny));
+      const sp = addOutlined(headParts, spikeGeo, mA, mO, [sz * 0.55 * hs, sz * hs, sz * 1.0 * hs], 1.1);
+      sp.position.set(0, y, z * 0.96);
+      orientToNormal(sp, ellipsoidNormal(headR, 0, y, z));
+    }
+    const bodySpikes = [[0.62, 0.24], [0.26, 0.22], [-0.12, 0.19], [-0.46, 0.15]];
+    for (const [ny, sz] of bodySpikes) {
+      const y = by * ny;
+      const z = -bz * Math.sqrt(Math.max(0.05, 1 - ny * ny));
+      const sp = addOutlined(torso, spikeGeo, mA, mO, [sz * 0.55 * bs, sz * bs, sz * bs], 1.1);
+      sp.position.set(0, y, z * 0.96);
+      orientToNormal(sp, ellipsoidNormal(bodyR, 0, y, z));
+    }
+    // 横纹圆肚皮
+    const plateGeo = new THREE.SphereGeometry(1, 24, 16);
+    const plates = [[0.32, 0.70], [0.02, 0.76], [-0.30, 0.70], [-0.58, 0.56]];
+    for (const [ny, w] of plates) {
+      const y = by * ny;
+      const zs = bz * Math.sqrt(Math.max(0.05, 1 - ny * ny));
+      const pl = addOutlined(torso, plateGeo, mS, mO, [bx * w * 0.80, by * 0.17, bz * 0.30], 1.04);
+      pl.position.set(0, y, zs - bz * 0.22);
+    }
+    // 小肉翼（背部两侧，随呼吸 / 打字轻扇）
+    const wingGeo = createWingGeo(1);
+    for (const s of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(s * bx * 0.40, by * 0.42, -bz * 0.80);
+      const w = addOutlined(pivot, wingGeo, mA, mO, [s * 0.92 * bs, 0.92 * bs, 1], 1.0);
+      const wo = w.children[1];
+      wo.scale.set(s * 0.92 * bs * 1.06, 0.92 * bs * 1.06, 1.6);
+      wo.position.set(-s * 0.02, -0.02, 0);
+      pivot.rotation.set(0.25, s * 0.55, s * 0.22);
+      pivot.userData = { kind: "wing", side: s, baseRy: s * 0.55, baseRz: s * 0.22 };
+      back.add(pivot);
+      anim.push(pivot);
+    }
+    for (const s of [-1, 1]) {
+      const f = addOutlined(torso, footGeo, mP, mO, [0.24 * bs, 0.14 * bs, 0.30 * bs], 1.08);
+      f.position.set(s * bx * 0.54, -by * 0.82, bz * 0.50);
+      for (const c of [-1, 0, 1]) {
+        const claw = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), mW);
+        claw.scale.set(0.045 * bs, 0.04 * bs, 0.05 * bs);
+        claw.position.set(s * bx * 0.54 + c * 0.09 * bs, -by * 0.84, bz * 0.50 + 0.28 * bs);
+        torso.add(claw);
+      }
+    }
+  } else if (species === "duck") {
+    // 头身一体：颈部填充圆润过渡，绝不细掐
+    const neckFill = addOutlined(torso, new THREE.SphereGeometry(1, 30, 22), mP, mO, [bx * 0.70, by * 0.42, bz * 0.74], 1.04);
+    neckFill.position.set(0, by * 0.74, (rig.headZ - rig.torsoZ) * 0.5);
+    const belly = new THREE.Mesh(createSuperEllipsoidGeo(2, 26, 20, 0.25), mS);
+    belly.scale.set(bx * 0.64, by * 0.58, bz * 0.38);
+    belly.position.set(0, -by * 0.18, bz * 0.72);
+    torso.add(belly);
+    // 贴身收拢的侧翼
+    for (const s of [-1, 1]) {
+      const fold = addOutlined(torso, createDeformedSphereGeo(22, 16, (x, y, z, o) => {
+        o[0] = x;
+        o[1] = y;
+        o[2] = z * (1 - 0.35 * smooth(-0.2, 1, -z));
+      }), mP, mO, [0.16 * bs, by * 0.42, bz * 0.62], 1.06);
+      fold.position.set(s * bx * 0.90, by * 0.02, -bz * 0.10);
+      fold.rotation.set(0.28, 0, s * 0.16);
+    }
+    // 橙黄扁平鸭掌（三趾蹼）
+    const billMat = mats.accent;
+    for (const s of [-1, 1]) {
+      const g = new THREE.Group();
+      g.position.set(s * bx * 0.44, -by * 0.94, bz * 0.46);
+      g.rotation.y = -s * 0.18;
+      addOutlined(g, footGeo, billMat, mO, [0.20 * bs, 0.06 * bs, 0.24 * bs], 1.1);
+      for (const c of [-1, 0, 1]) {
+        const toe = addOutlined(g, footGeo, billMat, mO, [0.075 * bs, 0.05 * bs, 0.10 * bs], 1.1);
+        toe.position.set(c * 0.12 * bs, 0, 0.21 * bs - Math.abs(c) * 0.03 * bs);
+      }
+      torso.add(g);
+    }
+    // 小翘尾羽
+    const featherGeo = createRoundedSpikeGeo();
+    for (const [dx, sz, rz] of [[0, 0.30, 0], [-0.1, 0.22, 0.45], [0.1, 0.22, -0.45]]) {
+      const f = addOutlined(torso, featherGeo, mP, mO, [sz * 0.7 * bs, sz * bs, sz * 0.35 * bs], 1.08);
+      f.position.set(dx * bs, -by * 0.20, -bz * 0.90);
+      f.rotation.set(-1.05, 0, rz);
+    }
+  } else if (species === "whale") {
+    // 头身相融的水滴鲸体：躯干与头部之间的腰线填充
+    const waist = addOutlined(torso, new THREE.SphereGeometry(1, 32, 24), mP, mO, [bx * 0.98, by * 0.60, bz * 1.0], 1.04);
+    waist.position.set(0, by * 0.56, (rig.headZ - rig.torsoZ) * 0.5);
+    // 浅色褶纹腹面（从下颌一直延伸到腹部）
+    const bellyR = [bx * 0.64, by * 0.70, bz * 0.46];
+    const bellyC = [0, -by * 0.20, bz * 0.58];
+    const belly = new THREE.Mesh(new THREE.SphereGeometry(1, 30, 22), mS);
+    belly.scale.set(...bellyR);
+    belly.position.set(...bellyC);
+    torso.add(belly);
+    const pleatMat = mats.pleat;
+    for (const ny of [0.52, 0.24, -0.04, -0.32]) {
+      const k = Math.sqrt(Math.max(0.05, 1 - ny * ny));
+      const arc = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 6, 28, Math.PI * 0.62), pleatMat);
+      arc.rotation.set(Math.PI / 2, 0, Math.PI * 0.19);
+      arc.scale.set(bellyR[0] * k * 0.98, bellyR[2] * k * 1.02, 1 / bs);
+      arc.position.set(0, bellyC[1] + bellyR[1] * ny, bellyC[2]);
+      torso.add(arc);
+    }
+    // 头顶小喷水孔（低矮贴合，不影响头饰）
+    const hole = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), mDF);
+    hole.scale.set(0.06 * hs, 0.018 * hs, 0.035 * hs);
+    hole.position.set(0, hy * 0.995, -hz * 0.18);
+    headParts.add(hole);
+  } else if (species === "robot") {
+    const bz0 = rig.feature.bezel;
+    const scr = rig.feature.screen;
+    const bezelMat = mS;
+    const bez = addOutlined(headParts, createSuperEllipsoidGeo(bz0.p, 36, 24), bezelMat, mO, bz0.r, 1.03);
+    bez.position.set(...bz0.c);
+    const screenMat = mats.screen;
+    const sc = new THREE.Mesh(createSuperEllipsoidGeo(scr.p, 36, 24), screenMat);
+    sc.scale.set(...scr.r);
+    sc.position.set(...scr.c);
+    headParts.add(sc);
+    const scanMat = mats.scan;
+    for (const ny of [-0.5, -0.18, 0.14, 0.46]) {
+      const line = new THREE.Mesh(new THREE.BoxGeometry(scr.r[0] * 1.55, 0.008 * hs, 0.004), scanMat);
+      line.position.set(0, scr.r[1] * ny, scr.c[2] + scr.r[2] + 0.001);
+      headParts.add(line);
+    }
+    const glint = new THREE.Mesh(new THREE.BoxGeometry(0.16 * hs, 0.022 * hs, 0.004), new THREE.MeshBasicMaterial({ color: "#ffffff", transparent: true, opacity: 0.32 }));
+    glint.rotation.z = 0.55;
+    glint.position.set(-scr.r[0] * 0.66, scr.r[1] * 0.62, scr.c[2] + scr.r[2] + 0.003);
+    headParts.add(glint);
+    // 侧面旋钮 + 喇叭格栅
+    for (const [ky, kr, m] of [[0.22, 0.085, mA], [-0.26, 0.07, mS]]) {
+      const knob = addOutlined(headParts, new THREE.CylinderGeometry(1, 1, 1, 22), m, mO, [kr * hs, 0.06 * hs, kr * hs], 1.1);
+      knob.rotation.z = Math.PI / 2;
+      knob.position.set(hx + 0.025 * hs, hy * ky, hz * 0.18);
+      const tick = new THREE.Mesh(new THREE.BoxGeometry(0.012, kr * hs * 1.2, 0.02 * hs), mDF);
+      tick.position.set(hx + 0.058 * hs, hy * ky + kr * hs * 0.3, hz * 0.18);
+      headParts.add(tick);
+    }
+    for (const ny of [0.2, 0, -0.2]) {
+      const slot = new THREE.Mesh(new THREE.CapsuleGeometry(0.014 * hs, 0.16 * hs, 4, 8), mDF);
+      slot.rotation.x = Math.PI / 2;
+      slot.position.set(-hx - 0.004, hy * ny, hz * 0.1);
+      headParts.add(slot);
+    }
+    // 机身：圆角方块 + 胸口仪表块与柔光指示灯
+    const panelR = [bx * 0.60, by * 0.40, 0.07 * bs];
+    const panel = addOutlined(torso, createSuperEllipsoidGeo(5, 28, 20), mS, mO, panelR, 1.04);
+    panel.position.set(0, by * 0.16, bz - 0.03 * bs);
+    const lightZ = bz + panelR[2] - 0.02 * bs;
+    const lights = [[-0.30, null], [0, "#4ade80"], [0.30, "#fb7185"]];
+    for (const [lx, fixed] of lights) {
+      const lm = fixed ? new THREE.MeshBasicMaterial({ color: fixed }) : mats.accentFlat;
+      const col = fixed || mats.accentFlat.color;
+      const bulb = addOutlined(torso, new THREE.SphereGeometry(1, 14, 12), lm, mO, [0.055 * bs, 0.055 * bs, 0.04 * bs], 1.18);
+      bulb.position.set(bx * lx, by * 0.30, lightZ);
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25 }));
+      halo.scale.set(0.09 * bs, 0.09 * bs, 0.02 * bs);
+      halo.position.set(bx * lx, by * 0.30, lightZ - 0.01);
+      torso.add(halo);
+    }
+    const gauge = new THREE.Mesh(createSuperEllipsoidGeo(4, 20, 14), screenMat);
+    gauge.scale.set(bx * 0.36, by * 0.10, 0.03 * bs);
+    gauge.position.set(0, by * 0.04, lightZ - 0.01);
+    torso.add(gauge);
+    const needle = new THREE.Mesh(new THREE.BoxGeometry(0.012, by * 0.13, 0.01), mats.glow);
+    needle.rotation.z = -0.5;
+    needle.position.set(0.02, by * 0.04, lightZ + 0.02);
+    torso.add(needle);
+    for (const s of [-1, 1]) {
+      const bolt = addOutlined(torso, new THREE.SphereGeometry(1, 12, 10), mD, mO, [0.05 * bs, 0.05 * bs, 0.05 * bs], 1.12);
+      bolt.position.set(s * bx * 0.80, by * 0.62, bz * 0.62);
+      const f = addOutlined(torso, createSuperEllipsoidGeo(4, 20, 14), mD, mO, [0.22 * bs, 0.12 * bs, 0.28 * bs], 1.07);
+      f.position.set(s * bx * 0.50, -by * 0.96, bz * 0.36);
+    }
+    // 颈部关节环
+    const neck = addOutlined(torso, new THREE.CylinderGeometry(1, 1, 1, 24), mD, mO, [hx * 0.40, 0.14 * bs, hz * 0.40], 1.06);
+    neck.position.set(0, by * 0.98, (rig.headZ - rig.torsoZ) * 0.6);
+  }
+
+  return { anim };
+}
+
 /**
  * @param {HTMLCanvasElement} canvas
  * @param {object|null} initialBlueprint
@@ -524,7 +1483,9 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
   head.add(headPartsGroup, patternHeadGroup, earsGroup, faceGroup, headAccExtraGroup, headBlocksGroup);
   upper.add(head);
 
-  const REST = { L: V(-0.26, 0.14, 0.80), R: V(0.26, 0.14, 0.80) };
+  const REST_BASE = { L: V(-0.26, 0.14, 0.80), R: V(0.26, 0.14, 0.80) };
+  // 当前骨架的静息爪位（cat 等同 REST_BASE；鸭翅 / 鲸鳍收拢贴在身体两侧），臂长上限始终按 REST_BASE 计算
+  const REST = { L: REST_BASE.L.clone(), R: REST_BASE.R.clone() };
   const HOVER = { L: V(-0.46, 1.06, 0.90), R: V(0.46, 1.06, 0.90) };
   const SHOULDER = { L: V(-0.44, 1.44, 0.22), R: V(0.44, 1.44, 0.22) };
   const DESK_SHOULDER = { L: V(-0.48, 1.18, 0.26), R: V(0.48, 1.18, 0.26) };
@@ -559,6 +1520,10 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
   }
 
   let headAnchors = { rx: 0.72, topY: 0.64, eyeY: 0.04, frontZ: 0.64, scale: 0.88 };
+  // 托腮思考安全锚点：cat 骨架与 headAnchors 完全一致，其余物种骨架由 computeBodyArchetypeRig 按头 / 吻 / 喙 / 屏外框求解
+  let thinkAnchors = { rx: 0.72, topY: 0.64, frontZ: 0.64 };
+  let speciesAnim = [];
+  let tailAnim = [];
   const rightEye = V(0, 0, 0);
   let eyeNodes = [];
   let earNodes = [];
@@ -663,6 +1628,8 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
       handFill: createSurfaceMat(bp.colors.secondary, finish, { stencilRef: 5 }),
       armOutMat: makeLimbOutlineMat(1.12),
       handOutMat: makeLimbOutlineMat(1.10),
+      jointFill: createSurfaceMat(bp.colors.outline, finish, { stencilRef: 5 }),
+      ...createSpeciesExtraMats(bp.colors, finish),
     };
     for (const m of Object.values(matBank)) sharedMats.add(m);
   }
@@ -690,6 +1657,8 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     updateSurfaceMat(matBank.leaf, "#4ade80", finish);
     updateSurfaceMat(matBank.armFill, bp.colors.primary, finish);
     updateSurfaceMat(matBank.handFill, bp.colors.secondary, finish);
+    updateSurfaceMat(matBank.jointFill, bp.colors.outline, finish);
+    syncSpeciesExtraMats(matBank, bp.colors, finish);
     if (armOutlineState) {
       armOutlineState.baseColor.set(bp.colors.outline);
       armOutlineState.coverColor.copy(deriveCoverInkColor(new THREE.Color(bp.colors.primary), matBank.outline.color));
@@ -730,6 +1699,29 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     grp.add(m, o);
     parent.add(grp);
     return grp;
+  }
+
+  /** 渐细管 + 等距外扩背面描边壳（避免整体缩放描边在远离原点处错位）。 */
+  function addTubeOutlined(parent, curve, radiusAt, fillMat, outPad = 0.022) {
+    const fill = new THREE.Mesh(createTaperedTubeGeo(curve, radiusAt, 48, 18), fillMat);
+    const shell = new THREE.Mesh(createTaperedTubeGeo(curve, (u) => radiusAt(u) + outPad, 48, 18), matBank.outline);
+    const tipR = radiusAt(1);
+    const end = curve.getPointAt(1);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(tipR, 14, 10), fillMat);
+    cap.position.copy(end);
+    const capShell = new THREE.Mesh(new THREE.SphereGeometry(tipR + outPad, 14, 10), matBank.outline);
+    capShell.position.copy(end);
+    parent.add(fill, shell, cap, capShell);
+    return fill;
+  }
+
+  /** 贴合头部曲面的线条（鲸鱼长微笑等）：沿表面采样点生成细管，绝不悬空。 */
+  function addSurfaceStroke(parent, pts, radius, mat) {
+    const curve = new THREE.CatmullRomCurve3(pts);
+    const geo = createTaperedTubeGeo(curve, (u) => radius * (0.55 + 0.45 * Math.sin(Math.PI * u)), 32, 8);
+    const m = new THREE.Mesh(geo, mat);
+    parent.add(m);
+    return m;
   }
 
   function rebuildPattern() {
@@ -828,6 +1820,9 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     const earType = bp.parts.ears;
     const eSize = bp.parts.earSize;
     const eSpread = bp.parts.earSpread;
+    // duck / whale 无兽耳（头顶净空兼容帽饰）；robot 自带球顶天线，跳过重复 antenna
+    if (rigMetrics.suppressMammalEars && MAMMAL_EAR_SET.has(earType)) return;
+    if (rigMetrics.species === "robot" && earType === "antenna") return;
     if (earType === "sprout") {
       const g = new THREE.Group();
       g.position.set(0, headR[1] * 0.94, 0.02);
@@ -964,7 +1959,54 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
 
     rightEye.set(eyeX, eyeY, faceZ);
     const eyeStyle = bp.parts.eyes;
-    if (eyeStyle === "visor") {
+    const species = rigMetrics.species;
+    if (species === "robot") {
+      // CRT 发光像素豆眼：pupil 即发光字形，放大 2x 视线位移，支持眨眼与光标追随
+      const amp = 2;
+      const glow = matBank.glow;
+      for (const s of [-1, 1]) {
+        const eg = new THREE.Group();
+        eg.position.set(s * eyeX + 0.035 * hs * amp, eyeY - 0.035 * hs * amp, faceZ);
+        const openGroup = new THREE.Group();
+        openGroup.scale.set(amp, amp, 1);
+        let glyph;
+        if (eyeStyle === "heart") {
+          glyph = new THREE.Mesh(createHeartGeometry(0.17 * hs / amp), flat(bp.colors.cheek));
+          glyph.scale.z = 0.05;
+        } else if (eyeStyle === "star") {
+          glyph = new THREE.Mesh(new THREE.OctahedronGeometry(0.075 * hs / amp, 0), glow);
+          glyph.scale.z = 0.1;
+        } else if (eyeStyle === "happy") {
+          glyph = new THREE.Mesh(new THREE.TorusGeometry(0.055 * hs / amp, 0.016 * hs / amp, 6, 14, Math.PI), glow);
+        } else {
+          const wide = eyeStyle === "visor" ? 1.9 : 1;
+          glyph = new THREE.Mesh(createSuperEllipsoidGeo(3, 18, 12), glow);
+          glyph.scale.set(0.062 * hs * wide / amp, (eyeStyle === "dot" ? 0.062 : 0.088) * hs / amp, 0.01);
+          // 像素高光：作为字形的子节点，抵消父级缩放保持方形
+          const px = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), flat("#ffffff"));
+          const pxSize = 0.022 * hs / amp;
+          px.scale.set(pxSize / glyph.scale.x, pxSize / glyph.scale.y, 0.3);
+          px.position.set(-0.36, 0.40, 1.2);
+          glyph.add(px);
+        }
+        glyph.position.set(-0.035 * hs, 0.035 * hs, 0);
+        openGroup.add(glyph);
+        if (eyeStyle === "angry") {
+          const brow = new THREE.Mesh(new THREE.BoxGeometry(0.15 * hs / amp, 0.022 * hs / amp, 0.004), glow);
+          brow.position.set(-0.035 * hs, 0.035 * hs + 0.06 * hs / amp, 0.004);
+          brow.rotation.z = s * 0.35;
+          openGroup.add(brow);
+        }
+        const shutLine = new THREE.Mesh(new THREE.BoxGeometry(0.15 * hs, 0.026 * hs, 0.006), glow);
+        shutLine.position.set(-0.035 * hs * amp, 0.035 * hs * amp, 0.004);
+        const alwaysShut = eyeStyle === "sleepy" || (eyeStyle === "wink" && s === 1);
+        shutLine.visible = alwaysShut;
+        if (alwaysShut) openGroup.visible = false;
+        eg.add(openGroup, shutLine);
+        faceGroup.add(eg);
+        eyeNodes.push({ open: openGroup, shut: shutLine, pupil: glyph, baseX: s * eyeX, baseY: eyeY, s, alwaysShut });
+      }
+    } else if (eyeStyle === "visor") {
       const visor = new THREE.Mesh(
         new THREE.BoxGeometry(headR[0] * 1.18, headR[1] * 0.34, 0.14),
         mEye,
@@ -1048,15 +2090,102 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
 
     if (bp.parts.blush) {
       for (const s of [-1, 1]) {
+        if (species === "robot") {
+          // CRT 屏上的粉色像素腮红
+          for (const k of [-1, 1]) {
+            const px = new THREE.Mesh(new THREE.BoxGeometry(0.034 * hs, 0.022 * hs, 0.004), mCheek);
+            px.position.set(s * rigMetrics.blush.x + k * 0.022 * hs, rigMetrics.blush.y, faceZ + 0.002);
+            faceGroup.add(px);
+          }
+          continue;
+        }
         const chMesh = new THREE.Mesh(new THREE.SphereGeometry(0.11 * hs, 14, 10), mCheek);
         chMesh.scale.set(1.18, 0.64, 0.35);
-        chMesh.position.set(s * headR[0] * 0.54, -headR[1] * 0.14, faceZ * 0.94);
+        if (species === "cat") {
+          chMesh.position.set(s * headR[0] * 0.54, -headR[1] * 0.14, faceZ * 0.94);
+        } else {
+          chMesh.position.set(s * rigMetrics.blush.x, rigMetrics.blush.y, rigMetrics.blush.z);
+          chMesh.rotation.y = s * 0.5;
+        }
         faceGroup.add(chMesh);
       }
     }
 
     const mStyle = bp.parts.mouth;
-    if (mStyle === "beak") {
+    const skipNose = !!rigMetrics.speciesNose;
+    if (species === "duck") {
+      // 上下两片圆润立体扁鸭喙（open 时下喙张开）
+      const bill = rigMetrics.feature.bill;
+      const billGeo = new THREE.SphereGeometry(1, 30, 18);
+      const isOpen = mStyle === "open" || mStyle === "tongue";
+      const up = addOutlinedMesh(faceGroup, billGeo, mAccent, mOutline, bill.upper.r, 1.05);
+      up.position.set(...bill.upper.c);
+      up.rotation.x = 0.08;
+      const lo = addOutlinedMesh(faceGroup, billGeo, mAccent, mOutline, bill.lower.r, 1.05);
+      lo.position.set(bill.lower.c[0], bill.lower.c[1] - (isOpen ? 0.03 * hs : 0), bill.lower.c[2] - (isOpen ? 0.02 : 0));
+      lo.rotation.x = isOpen ? 0.30 : 0.04;
+      if (isOpen) {
+        const inner = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), flat("#b5384f"));
+        inner.scale.set(bill.lower.r[0] * 0.7, 0.05 * hs, bill.lower.r[2] * 0.6);
+        inner.position.set(0, (bill.upper.c[1] + bill.lower.c[1]) * 0.5 - 0.02 * hs, bill.lower.c[2] + bill.lower.r[2] * 0.2);
+        faceGroup.add(inner);
+      }
+      for (const s of [-1, 1]) {
+        const nostril = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), mDarkFlat);
+        nostril.scale.set(0.03 * hs, 0.014 * hs, 0.02 * hs);
+        nostril.position.set(s * 0.07 * hs, bill.upper.c[1] + bill.upper.r[1] * 0.80, bill.upper.c[2] + bill.upper.r[2] * 0.46);
+        faceGroup.add(nostril);
+      }
+    } else if (species === "robot") {
+      // CRT 屏上的发光像素嘴
+      const glow = matBank.glow;
+      const pz = faceZ + 0.003;
+      const pxGeo = new THREE.BoxGeometry(0.036 * hs, 0.03 * hs, 0.004);
+      if (mStyle === "flat") {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.20 * hs, 0.028 * hs, 0.004), glow);
+        bar.position.set(0, mouthY, pz);
+        faceGroup.add(bar);
+      } else if (mStyle === "open" || mStyle === "kiss") {
+        const o = new THREE.Mesh(createSuperEllipsoidGeo(3, 18, 12), glow);
+        o.scale.set(mStyle === "kiss" ? 0.04 * hs : 0.07 * hs, 0.05 * hs, 0.004);
+        o.position.set(0, mouthY - 0.01 * hs, pz);
+        faceGroup.add(o);
+      } else {
+        const n = 5;
+        for (let i = 0; i < n; i++) {
+          const u = i - (n - 1) / 2;
+          const px = new THREE.Mesh(pxGeo, glow);
+          px.position.set(u * 0.04 * hs, mouthY + (mStyle === "wavy" ? (i % 2 ? 0.014 : -0.008) : 0.012 * u * u) * hs, pz);
+          faceGroup.add(px);
+        }
+        if (mStyle === "tongue" || mStyle === "fang") {
+          const tng = new THREE.Mesh(pxGeo, mStyle === "tongue" ? flat("#fb7185") : flat("#ffffff"));
+          tng.position.set(0.02 * hs, mouthY - 0.032 * hs, pz);
+          faceGroup.add(tng);
+        }
+      }
+    } else if (species === "bunny" && (mStyle === "cat" || mStyle === "smile")) {
+      // 柔萌三瓣嘴（Y 形）
+      const stem = new THREE.Mesh(new THREE.BoxGeometry(0.022 * hs, 0.06 * hs, 0.03), mDarkFlat);
+      stem.position.set(0, mouthY + 0.035 * hs, mouthZ);
+      faceGroup.add(stem);
+      for (const s of [-1, 1]) {
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.075 * hs, 0.022 * hs, 0.03), mDarkFlat);
+        arm.rotation.z = s * 0.5;
+        arm.position.set(s * 0.032 * hs, mouthY - 0.002 * hs, mouthZ - 0.004);
+        faceGroup.add(arm);
+      }
+    } else if (species === "whale" && (mStyle === "cat" || mStyle === "smile")) {
+      // 贴合脸部曲面的长微笑弧线
+      const pts = [];
+      const headVol = rigMetrics.headVols[0];
+      for (let i = 0; i <= 8; i++) {
+        const x = (i / 8 - 0.5) * headR[0] * 0.74;
+        const y = mouthY + (x / (headR[0] * 0.37)) ** 2 * 0.05 * hs;
+        pts.push(V(x, y, frontSurfaceZ([headVol], x, y, headR[2]) + 0.006));
+      }
+      addSurfaceStroke(faceGroup, pts, 0.02 * hs, mDarkFlat);
+    } else if (mStyle === "beak") {
       const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14 * hs, 0.24 * hs, 14), mAccent);
       beak.rotation.x = Math.PI / 2;
       beak.scale.set(1.2, 1, 0.72);
@@ -1086,10 +2215,12 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         faceGroup.add(seg);
       }
     } else if (mStyle === "mustache") {
-      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
-      nose.scale.set(1.2, 0.78, 0.55);
-      nose.position.set(0, mouthY + 0.055 * hs, mouthZ + 0.015);
-      faceGroup.add(nose);
+      if (!skipNose) {
+        const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
+        nose.scale.set(1.2, 0.78, 0.55);
+        nose.position.set(0, mouthY + 0.055 * hs, mouthZ + 0.015);
+        faceGroup.add(nose);
+      }
       for (const s of [-1, 1]) {
         const st = new THREE.Mesh(new THREE.CapsuleGeometry(0.036 * hs, 0.14 * hs, 8, 10), mDark);
         st.rotation.z = Math.PI / 2 + s * 0.22;
@@ -1097,10 +2228,12 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         faceGroup.add(st);
       }
     } else {
-      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
-      nose.scale.set(1.2, 0.78, 0.55);
-      nose.position.set(0, mouthY + 0.045 * hs, mouthZ + 0.01);
-      faceGroup.add(nose);
+      if (!skipNose) {
+        const nose = new THREE.Mesh(new THREE.SphereGeometry(0.052 * hs, 12, 10), mDarkFlat);
+        nose.scale.set(1.2, 0.78, 0.55);
+        nose.position.set(0, mouthY + 0.045 * hs, mouthZ + 0.01);
+        faceGroup.add(nose);
+      }
       for (const s of [-1, 1]) {
         const sm = new THREE.Mesh(new THREE.BoxGeometry(0.11 * hs, 0.032 * hs, 0.05), mDarkFlat);
         sm.rotation.z = s * (mStyle === "cat" || mStyle === "fang" ? -0.45 : -0.25);
@@ -1120,8 +2253,11 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
       }
     }
 
-    const fw = bp.parts.facewear || "none";
-    const fwZ = faceZ + 0.075;
+    let fw = bp.parts.facewear || "none";
+    // robot 保留 CRT 屏幕脸；带前突吻部 / 鸭喙的骨架不渲染会被顶穿的口罩
+    if (species === "robot" && ROBOT_FACEWEAR_BLOCKED.has(fw)) fw = "none";
+    if (fw === "mask" && MUZZLE_SPECIES.has(species)) fw = "none";
+    const fwZ = species === "cat" ? faceZ + 0.075 : rigMetrics.facewearZ;
     if (fw === "round-glasses" || fw === "square-glasses" || fw === "sunglasses" || fw === "star-glasses") {
       const gGrp = new THREE.Group();
       const mLens = fw === "sunglasses"
@@ -1206,6 +2342,64 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     const { primary: mPrimary, secondary: mSecondary, accent: mAccent, dark: mDark, outfit: mOutfit, gold: mGold, outline: mOutline } = matBank;
     const tailType = bp.parts.tail;
     tailBaseRot.set(0, 0, 0);
+    tailAnim = [];
+    const species = rigMetrics.species;
+    if (rigMetrics.builtInTail) {
+      const { torsoZ } = rigMetrics;
+      const [bx, by, bz] = bodyR;
+      if (species === "dragon") {
+        // 粗壮后伸、自然微翘的锥形恐龙尾 + 尾背小棘
+        const curve = new THREE.CatmullRomCurve3([
+          V(0, torsoY - by * 0.40, torsoZ - bz * 0.66),
+          V(0.24 * bs, torsoY - by * 0.70, torsoZ - bz - 0.22 * bs),
+          V(0.62 * bs, torsoY - by * 0.66, torsoZ - bz - 0.40 * bs),
+          V(0.98 * bs, torsoY - by * 0.38, torsoZ - bz - 0.36 * bs),
+          V(1.18 * bs, torsoY - by * 0.02, torsoZ - bz - 0.20 * bs),
+        ]);
+        const rAt = (u) => mix(0.30, 0.055, u ** 0.85) * bs;
+        addTubeOutlined(tailGroup, curve, rAt, mPrimary);
+        const spikeGeo = createRoundedSpikeGeo();
+        for (const u of [0.30, 0.52, 0.72, 0.88]) {
+          const pt = curve.getPointAt(u);
+          const tan = curve.getTangentAt(u);
+          const up = V(0, 1, 0).addScaledVector(tan, -tan.y).normalize();
+          const sz = rAt(u) * 0.9 + 0.04 * bs;
+          const sp = addOutlinedMesh(tailGroup, spikeGeo, mAccent, mOutline, [sz * 0.5, sz, sz * 0.9], 1.1);
+          sp.position.copy(pt).addScaledVector(up, rAt(u) * 0.82);
+          sp.quaternion.setFromUnitVectors(V(0, 1, 0), up);
+        }
+      } else if (species === "whale") {
+        // 后方优雅翘起的尾柄 + 立体分叉月牙鲸尾鳍
+        const curve = new THREE.CatmullRomCurve3([
+          V(0, torsoY - by * 0.30, torsoZ - bz * 0.62),
+          V(0.16 * bs, torsoY - by * 0.56, torsoZ - bz - 0.16 * bs),
+          V(0.52 * bs, torsoY - by * 0.42, torsoZ - bz - 0.34 * bs),
+          V(0.84 * bs, torsoY - by * 0.02, torsoZ - bz - 0.30 * bs),
+          V(0.98 * bs, torsoY + by * 0.36, torsoZ - bz - 0.14 * bs),
+        ]);
+        const rAt = (u) => mix(0.34, 0.085, u ** 0.8) * bs;
+        addTubeOutlined(tailGroup, curve, rAt, mPrimary);
+        const end = curve.getPointAt(1);
+        const tan = curve.getTangentAt(1);
+        const pivot = new THREE.Group();
+        pivot.position.copy(end);
+        const xAxis = V(1, 0, 0).addScaledVector(tan, -tan.x).normalize();
+        const zAxis = V(0, 0, 0).crossVectors(xAxis, tan).normalize();
+        pivot.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xAxis, tan.clone().normalize(), zAxis));
+        const swing = new THREE.Group();
+        swing.userData = { baseRx: 0 };
+        const fluke = addOutlinedMesh(swing, createFlukeGeo(1), mPrimary, mOutline, [0.86 * bs, 0.86 * bs, 0.86 * bs], 1.0);
+        fluke.position.y = 0.12 * bs;
+        const fo = fluke.children[1];
+        fo.scale.set(0.86 * bs * 1.05, 0.86 * bs * 1.07, 0.86 * bs * 1.45);
+        fo.position.y = -0.006;
+        pivot.add(swing);
+        tailGroup.add(pivot);
+        tailAnim.push(swing);
+      }
+      // 自带尾部雕塑的骨架忽略“身体类”尾巴；dragon 自带肉翼，忽略翅膀类背饰
+      if (BODY_TAIL_SET.has(tailType) || (species === "dragon" && (tailType === "wings" || tailType === "bat-wings"))) return;
+    }
     if (tailType === "cat" || tailType === "devil" || tailType === "dragon") {
       const curve = new THREE.CatmullRomCurve3([
         V(0, 0.25, -bodyR[2] * 0.75),
@@ -1246,9 +2440,11 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
       tip.position.set(0, 0.80 * bs, -bodyR[2] * 0.98 - 0.08 * bs);
       tailGroup.add(tip);
     } else if (tailType === "bunny") {
-      const bGeo = new THREE.SphereGeometry(0.24 * bs, 16, 14);
-      const puff = addOutlinedMesh(tailGroup, bGeo, mSecondary, mOutline, [1, 1, 1], 1.09);
-      puff.position.set(0, 0.38 * bs, -bodyR[2] * 0.92);
+      // bunny 骨架：饱满大圆毛球兔尾；bear 骨架：小圆球熊尾
+      const puffK = species === "bunny" ? 1.3 : species === "bear" ? 0.72 : 1;
+      const bGeo = new THREE.SphereGeometry(0.24 * bs * puffK, 18, 14);
+      const puff = addOutlinedMesh(tailGroup, bGeo, species === "bear" ? mPrimary : mSecondary, mOutline, [1, 1, 1], 1.09);
+      puff.position.set(0, species === "cat" ? 0.38 * bs : 0.30 * bs, species === "cat" ? -bodyR[2] * 0.92 : -0.04 - bodyR[2] * 0.96);
     } else if (tailType === "mermaid") {
       const stem = addOutlinedMesh(tailGroup, new THREE.ConeGeometry(0.20 * bs, 0.68 * bs, 14), mAccent, mOutline, [1, 1, 0.65], 1.09);
       stem.position.set(0, 0.38 * bs, -bodyR[2] - 0.18 * bs);
@@ -1510,6 +2706,37 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         headAccExtraGroup.add(glow);
       }
     }
+    rebuildSpeciesCrown(accType);
+  }
+
+  /** 物种头顶结构：duck 两撮俏皮呆毛 / robot 球顶金属天线（遇宽帽 / 耳机自动收起，兼容光环等）。 */
+  function rebuildSpeciesCrown(accType) {
+    const species = rigMetrics.species;
+    if (species !== "duck" && species !== "robot") return;
+    const blocked = WIDE_HAT_SET.has(accType) || accType === "crown" || accType === "bow" || accType === "orange" || accType === "sprout-leaf";
+    if (blocked) return;
+    const { hs, headR } = rigMetrics;
+    if (species === "duck") {
+      for (const [s, len] of [[-1, 0.9], [1, 1.1]]) {
+        const curve = new THREE.CatmullRomCurve3([
+          V(s * 0.03 * hs, headR[1] * 0.90, 0.0),
+          V(s * 0.07 * hs, headR[1] * 1.06 + 0.06 * hs * len, 0.03 * hs),
+          V(s * 0.15 * hs, headR[1] * 1.12 + 0.10 * hs * len, 0.12 * hs),
+          V(s * 0.22 * hs, headR[1] * 1.06 + 0.08 * hs * len, 0.20 * hs),
+        ]);
+        addTubeOutlined(headAccExtraGroup, curve, (u) => mix(0.055, 0.02, u) * hs, matBank.primary, 0.018);
+      }
+    } else {
+      const stem = addOutlinedMesh(headAccExtraGroup, new THREE.CylinderGeometry(0.022 * hs, 0.03 * hs, 0.34 * hs, 10), matBank.dark, matBank.outline, [1, 1, 1], 1.15);
+      stem.position.set(0.0, headR[1] + 0.15 * hs, -0.02);
+      const base = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.07 * hs, 14, 10), matBank.secondary, matBank.outline, [1, 0.55, 1], 1.1);
+      base.position.set(0, headR[1] + 0.005, -0.02);
+      const ball = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.085 * hs, 18, 14), matBank.accentFlat, matBank.outline, [1, 1, 1], 1.12);
+      ball.position.set(0, headR[1] + 0.34 * hs, -0.02);
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.13 * hs, 16, 12), new THREE.MeshBasicMaterial({ color: bp.colors.accent, transparent: true, opacity: 0.22, depthWrite: false }));
+      halo.position.copy(ball.position);
+      headAccExtraGroup.add(halo);
+    }
   }
 
   function rebuildBlocks() {
@@ -1575,61 +2802,55 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     rebuildMouseRig();
     initMatBank();
 
-    const arch = ARCH_PRESETS[bp.body.archetype] || ARCH_PRESETS.chubby;
-    const hs = bp.body.headScale;
-    const bs = bp.body.bodyScale;
-    const ch = bp.body.chubbiness;
+    const rig = computeBodyArchetypeRig(bp);
+    const { arch, hs, bs, headR, bodyR, headY, torsoY } = rig;
+    const species = rig.species;
 
-    const headR = [arch.headR[0] * hs * (0.9 + ch * 0.1), arch.headR[1] * hs, arch.headR[2] * hs * (0.9 + ch * 0.1)];
-    const bodyR = [arch.bodyR[0] * bs * ch, arch.bodyR[1] * bs, arch.bodyR[2] * bs * ch];
-    const headY = 0.6 + bodyR[1] * 1.48;
-    const torsoY = bodyR[1] * 0.88;
-    const faceZ = headR[2] * (arch.boxy ? 0.78 : arch.pear ? 0.99 : 0.96);
-    const eyeY = headR[1] * 0.08;
-    const eyeX = headR[0] * 0.36;
-    const mouthY = -headR[1] * 0.22;
-    const muzzleFrontZ = headR[2] * ((arch.pear ? 0.80 : 0.76) + (arch.boxy ? 0.18 : 0.32));
-    const mouthZ = Math.max(faceZ + 0.03, muzzleFrontZ + 0.012);
-    const neckY = headY - headR[1] * 0.86;
-    const neckR = Math.min(bodyR[0], headR[0]) * 0.72;
-
-    rigMetrics = { arch, hs, bs, ch, headR, bodyR, headY, torsoY, faceZ, eyeY, eyeX, mouthY, mouthZ, neckY, neckR };
-    head.position.set(0, headY, 0.14);
+    rigMetrics = rig;
+    head.position.set(0, headY, rig.headZ);
     headAnchors = { rx: headR[0], topY: headR[1], eyeY: 0.04, frontZ: headR[2], scale: hs * 0.9 };
+    thinkAnchors = { ...rig.thinkAnchors };
+    speciesAnim = [];
 
-    const { primary: mPrimary, secondary: mSecondary, outline: mOutline, armFill, handFill, armOutMat, handOutMat } = matBank;
+    const { primary: mPrimary, secondary: mSecondary, outline: mOutline, armFill, handFill, jointFill, armOutMat, handOutMat } = matBank;
 
-    // 1. 躯干与肚皮 + 小脚脚
-    const bodyGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.56, 1.48) : new THREE.SphereGeometry(1, 32, 24);
-    addOutlinedMesh(torso, bodyGeo, mPrimary, mOutline, bodyR, 1.055);
-    torso.position.set(0, torsoY, -0.04);
+    if (species === "cat") {
+      // 1. 躯干与肚皮 + 小脚脚
+      const bodyGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.56, 1.48) : new THREE.SphereGeometry(1, 32, 24);
+      addOutlinedMesh(torso, bodyGeo, mPrimary, mOutline, bodyR, 1.055);
+      torso.position.set(0, torsoY, -0.04);
 
-    const bellyGeo = arch.boxy ? new THREE.BoxGeometry(1.12, 1.15, 0.45) : new THREE.SphereGeometry(1, 24, 18);
-    const belly = new THREE.Mesh(bellyGeo, mSecondary);
-    belly.scale.set(bodyR[0] * 0.62, bodyR[1] * 0.66, bodyR[2] * 0.35);
-    belly.position.set(0, -bodyR[1] * 0.08, bodyR[2] * 0.72);
-    torso.add(belly);
+      const bellyGeo = arch.boxy ? new THREE.BoxGeometry(1.12, 1.15, 0.45) : new THREE.SphereGeometry(1, 24, 18);
+      const belly = new THREE.Mesh(bellyGeo, mSecondary);
+      belly.scale.set(bodyR[0] * 0.62, bodyR[1] * 0.66, bodyR[2] * 0.35);
+      belly.position.set(0, -bodyR[1] * 0.08, bodyR[2] * 0.72);
+      torso.add(belly);
 
-    const footGeo = new THREE.SphereGeometry(1, 18, 14);
-    for (const s of [-1, 1]) {
-      const foot = addOutlinedMesh(torso, footGeo, mSecondary, mOutline, [0.22 * bs, 0.14 * bs, 0.30 * bs], 1.08);
-      foot.position.set(s * bodyR[0] * 0.56, -bodyR[1] * 0.76, bodyR[2] * 0.52);
+      const footGeo = new THREE.SphereGeometry(1, 18, 14);
+      for (const s of [-1, 1]) {
+        const foot = addOutlinedMesh(torso, footGeo, mSecondary, mOutline, [0.22 * bs, 0.14 * bs, 0.30 * bs], 1.08);
+        foot.position.set(s * bodyR[0] * 0.56, -bodyR[1] * 0.76, bodyR[2] * 0.52);
+      }
+
+      // 2. 头部轮廓 + 面罩区
+      const headGeo = arch.boxy
+        ? new THREE.BoxGeometry(1.56, 1.52, 1.50)
+        : arch.pear
+          ? createPearSphereGeo(36, 26)
+          : new THREE.SphereGeometry(1, 36, 26);
+      addOutlinedMesh(headPartsGroup, headGeo, mPrimary, mOutline, headR, 1.055);
+
+      const muzzleGeo = arch.boxy ? new THREE.BoxGeometry(1.05, 0.66, 0.36) : new THREE.SphereGeometry(1, 24, 18);
+      const muzzle = new THREE.Mesh(muzzleGeo, mSecondary);
+      muzzle.scale.set(headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32);
+      muzzle.position.set(0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76));
+      headPartsGroup.add(muzzle);
+    } else {
+      // 1–2. 物种骨架专属雕塑：头型 / 吻部 / 鸭喙 / CRT 屏 / 躯干 / 背棘 / 肉翼 / 脚掌
+      const res = buildBodyArchetypeSculpt(rig, matBank, { torso, headParts: headPartsGroup, back: torso });
+      speciesAnim = res.anim;
     }
     torso.add(patternTorsoGroup);
-
-    // 2. 头部轮廓 + 面罩区
-    const headGeo = arch.boxy
-      ? new THREE.BoxGeometry(1.56, 1.52, 1.50)
-      : arch.pear
-        ? createPearSphereGeo(36, 26)
-        : new THREE.SphereGeometry(1, 36, 26);
-    addOutlinedMesh(headPartsGroup, headGeo, mPrimary, mOutline, headR, 1.055);
-
-    const muzzleGeo = arch.boxy ? new THREE.BoxGeometry(1.05, 0.66, 0.36) : new THREE.SphereGeometry(1, 24, 18);
-    const muzzle = new THREE.Mesh(muzzleGeo, mSecondary);
-    muzzle.scale.set(headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32);
-    muzzle.position.set(0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76));
-    headPartsGroup.add(muzzle);
 
     // 3–7. 各独立部位子组
     rebuildPattern();
@@ -1640,26 +2861,78 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     rebuildAccessory();
     rebuildBlocks();
 
-    // 8. 两段式软弧上臂 + 圆肘球 + 前臂 + 小爪爪（共享模板值 stencilRef = 5）
-    const armRadius = 0.145;
+    // 8. 四肢：两段式软弧上臂 + 圆肘球 + 前臂 + 小爪（cat / 哺乳类 / 机甲），或鸭翅 / 鲸鳍桨叶（fin）
+    //    全部共享模板值 stencilRef = 5，与遮眼描边着色器兼容
+    const limb = rig.limb;
+    for (const side of ["L", "R"]) {
+      const sg = side === "L" ? -1 : 1;
+      if (limb.rest) REST[side].set(sg * limb.rest[0], limb.rest[1], limb.rest[2]);
+      else REST[side].copy(REST_BASE[side]);
+    }
+    const segFill = limb.segMat === "secondary" ? handFill : armFill;
+    const jointMat = limb.joint ? jointFill : segFill;
+    const tipFill = limb.handMat === "primary" ? armFill : handFill;
+    const armRadius = limb.armRadius || 0.145;
     const upperSegGeo = new THREE.CylinderGeometry(armRadius, armRadius, 1, 14);
     const forearmSegGeo = new THREE.CylinderGeometry(armRadius * 0.94, armRadius, 1, 14);
-    const jointSphereGeo = new THREE.SphereGeometry(armRadius, 14, 12);
+    const jointSphereGeo = new THREE.SphereGeometry(armRadius * (limb.joint ? 1.25 : 1), 14, 12);
     const handGeo = new THREE.SphereGeometry(1, 18, 14);
+    const finGeo = limb.mode === "fin" ? createFinBladeGeo() : null;
     for (const side of ["L", "R"]) {
       const p = pawRig[side];
+      const sSign = side === "L" ? -1 : 1;
       p.coverShoulder.set(
-        (side === "L" ? -1 : 1) * bodyR[0] * 0.46,
+        sSign * bodyR[0] * 0.46,
         torso.position.y + bodyR[1] * 0.4,
         torso.position.z + bodyR[2] * 0.72,
       );
-      p.armMesh = addStenciledLimbPart(p.group, upperSegGeo, armFill, armOutMat, [1, 1, 1]);
-      p.forearmMesh = addStenciledLimbPart(p.group, forearmSegGeo, armFill, armOutMat, [1, 1, 1]);
-      p.elbowMesh = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
-      p.shoulderCapMesh = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
       p.armRim = null;
-      p.handMesh = addStenciledLimbPart(p.group, handGeo, handFill, handOutMat, [0.21 * bs, 0.13 * bs, 0.25 * bs]);
       p.handRim = null;
+      p.finMesh = null;
+      if (limb.mode === "fin") {
+        p.armMesh = null;
+        p.forearmMesh = null;
+        p.elbowMesh = null;
+        p.shoulderCapMesh = null;
+        p.finMesh = addStenciledLimbPart(p.group, finGeo, armFill, armOutMat, [1, 1, 1]);
+        p.finMesh.userData.width = limb.finWidth;
+      } else {
+        p.armMesh = addStenciledLimbPart(p.group, upperSegGeo, segFill, armOutMat, [1, 1, 1]);
+        p.forearmMesh = addStenciledLimbPart(p.group, forearmSegGeo, segFill, armOutMat, [1, 1, 1]);
+        p.elbowMesh = addStenciledLimbPart(p.group, jointSphereGeo, jointMat, armOutMat, [1, 1, 1]);
+        p.shoulderCapMesh = addStenciledLimbPart(p.group, jointSphereGeo, jointMat, armOutMat, [1, 1, 1]);
+      }
+      const handScale = limb.hand.map((v) => v * bs);
+      if (limb.claw) {
+        // 机械爪：球形腕关节 + 一对圆角钳指
+        p.handMesh = addStenciledLimbPart(p.group, handGeo, jointFill, handOutMat, handScale);
+        const pincerGeo = createRoundedSpikeGeo();
+        for (const f of [-1, 1]) {
+          const pin = addStenciledLimbPart(p.handMesh, pincerGeo, handFill, handOutMat, [0.10 * bs, 0.22 * bs, 0.07 * bs]);
+          pin.position.set(f * 0.075 * bs, -0.02 * bs, 0.06 * bs);
+          pin.rotation.set(1.25, 0, -f * 0.32);
+        }
+      } else {
+        p.handMesh = addStenciledLimbPart(p.group, handGeo, tipFill, handOutMat, handScale);
+        if (limb.feather) {
+          for (const f of [-1, 0, 1]) {
+            const fe = addStenciledLimbPart(p.handMesh, handGeo, tipFill, handOutMat, [0.09 * bs, 0.06 * bs, 0.13 * bs]);
+            fe.position.set((sSign * 0.10 + f * 0.09) * bs, -0.005, (0.18 - Math.abs(f) * 0.04) * bs);
+          }
+        }
+        if (limb.claws) {
+          for (const f of [-1, 0, 1]) {
+            const cl = addStenciledLimbPart(p.handMesh, handGeo, matBank.white, handOutMat, [0.04 * bs, 0.035 * bs, 0.05 * bs]);
+            cl.position.set(f * 0.085 * bs, -0.02 * bs, 0.22 * bs);
+          }
+        }
+        if (limb.pads) {
+          const pad = new THREE.Mesh(handGeo, matBank.dark);
+          pad.scale.set(0.10 * bs, 0.05 * bs, 0.05 * bs);
+          pad.position.set(0, -0.06 * bs, 0.20 * bs);
+          p.handMesh.add(pad);
+        }
+      }
     }
 
     rebuildThemeCtrl();
@@ -1734,6 +3007,27 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
   const midVec = V(0, 0, 0);
   const upVec = V(0, 1, 0);
   const dirVec = V(0, 0, 0);
+
+  const finX = V(0, 0, 0);
+  const finY = V(0, 0, 0);
+  const finZ = V(0, 0, 0);
+  const finM = new THREE.Matrix4();
+  /** 鸭翅 / 鲸鳍桨叶：从肩根到爪端定向，宽面朝前、薄边朝侧，任意姿态零翻转。 */
+  function poseFin(p, from, to, sSign, thick) {
+    if (!p.finMesh) return;
+    finY.subVectors(to, from);
+    const len = Math.max(0.05, finY.length());
+    finY.divideScalar(len);
+    finX.set(sSign, 0, 0).addScaledVector(finY, -sSign * finY.x);
+    if (finX.lengthSq() < 1e-4) finX.set(0, 0, 1);
+    finX.normalize();
+    finZ.crossVectors(finX, finY);
+    finM.makeBasis(finX, finY, finZ);
+    p.finMesh.quaternion.setFromRotationMatrix(finM);
+    p.finMesh.position.copy(from).add(to).multiplyScalar(0.5);
+    const w = (p.finMesh.userData.width || 0.3) * thick;
+    p.finMesh.scale.set(w, len, w);
+  }
 
   const toLocalX = (x) => (x - pet.position.x) / PET_SCALE;
   const toLocalZ = (z) => (z - pet.position.z) / PET_SCALE;
@@ -2058,6 +3352,15 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     const rhythmWag = rhythmActive && !asleep ? Math.sin(t / 135) * (0.14 + rhythmBeat * 0.18) : 0;
     const wag = S.grab * Math.sin(t / 95) * 0.35 + S.pet * Math.sin(t / 240) * 0.22 + aiWag + rhythmWag + (typing ? Math.sin(t / 140) * 0.1 : 0);
     tailGroup.rotation.y = wag + Math.sin(t / 720) * 0.08;
+    if (speciesAnim.length || tailAnim.length) {
+      // 幼龙小肉翼随呼吸 / 打字 / 庆祝轻扇；鲸尾鳍随呼吸柔和上下摆
+      const flap = Math.sin(S.phase * 1.4) * 0.08
+        + (typing ? Math.sin(t / 95) * 0.14 : 0)
+        + (aiCelebrating ? Math.sin(t / 70) * 0.30 : 0)
+        + S.aiThinkAmt * Math.sin(t / 420) * 0.05;
+      for (const n of speciesAnim) n.rotation.y = n.userData.baseRy + (n.userData.side || 1) * flap;
+      for (const n of tailAnim) n.rotation.x = n.userData.baseRx + Math.sin(S.phase * 1.1) * 0.10 + (typing ? Math.sin(t / 160) * 0.06 : 0);
+    }
 
     const petSide = state.petSide || -1;
     let turnT = 0;
@@ -2130,7 +3433,8 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7);
     S.nod += (nodT - S.nod) * ease(shieldHead ? 15 : 6);
     S.tilt += (tiltT - S.tilt) * ease(shieldHead ? 12 : 5);
-    head.rotation.set(S.nod, S.turn, S.tilt);
+    const headRotK = rigMetrics?.headRotScale ?? 1;
+    head.rotation.set(S.nod * headRotK, S.turn * headRotK, S.tilt * headRotK);
 
     const rhythmEarPerk = rhythmActive && !asleep ? 0.05 + rhythmBeat * 0.12 : peeking && !asleep ? 0.04 : 0;
     for (const en of earNodes) {
@@ -2231,9 +3535,10 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
             p.pos.lerp(goal, ease(18));
           } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
             // 托腮思考安全位：右爪内收抬升至下颊侧前方，自然呼应脸颊、高于围巾、零穿脸零穿围巾
-            const thinkX = headAnchors.rx * 0.66 + 0.08 * bodyScale;
-            const thinkY = head.position.y - headAnchors.topY * 0.26 + Math.sin(S.phase * 0.7) * 0.016;
-            const thinkZ = head.position.z + headAnchors.frontZ * 0.86 + 0.14 * bodyScale;
+            // 物种骨架：thinkAnchors 由 computeBodyArchetypeRig 针对吻部 / 鸭喙 / CRT 外框求解，零穿脸零穿吻 / 喙 / 屏
+            const thinkX = thinkAnchors.rx * 0.66 + 0.08 * bodyScale;
+            const thinkY = head.position.y - thinkAnchors.topY * 0.26 + Math.sin(S.phase * 0.7) * 0.016;
+            const thinkZ = head.position.z + thinkAnchors.frontZ * 0.86 + 0.14 * bodyScale;
             goal.copy(REST[side]).lerp(actGoal.set(thinkX, thinkY, thinkZ), S.aiThinkAmt);
             p.pos.lerp(goal, ease(12));
           } else if (show && hover) {
@@ -2273,7 +3578,7 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         shWorld.lerp(deskShTmp, S.deskAmt * (1 - coverPose) * (1 - ep.amt));
       }
       shWorld.lerp(p.coverShoulder, coverPose);
-      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
+      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST_BASE[side])) * bodyScale;
       const allowLong = Math.max(coverPose, ep.amt, aiCelebrating ? 0.35 : 0, S.waveAmt * 0.3, side === "R" ? S.aiThinkAmt * 0.45 : 0);
       const maxArmLen = mix(restLen * 1.12, 2.35 * bodyScale, allowLong);
       dirVec.subVectors(p.pos, shWorld);
@@ -2324,6 +3629,7 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         p.forearmMesh.quaternion.setFromUnitVectors(upVec, segDir);
         p.forearmMesh.scale.set(armThick, segLen, armThick);
       }
+      poseFin(p, shWorld, pawEnd, sSign, armThick);
     }
 
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
@@ -2397,7 +3703,8 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
     pet.position.set(0, 0, PET_Z);
     pet.rotation.set(0, 0, 0);
     tailGroup.rotation.y = 0.04;
-    head.rotation.set(-0.02, 0.0, 0.04);
+    const heroRotK = rigMetrics?.headRotScale ?? 1;
+    head.rotation.set(-0.02 * heroRotK, 0.0, 0.04 * heroRotK);
     for (const en of earNodes) en.rotation.z = en.userData.baseRz || 0;
     const isSleepyEyes = bp.parts.eyes === "sleepy";
     for (const e of eyeNodes) {
@@ -2417,7 +3724,7 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
       const p = pawRig[side];
       p.pos.copy(REST[side]);
       shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale);
-      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
+      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST_BASE[side])) * bodyScale;
       dirVec.subVectors(p.pos, shWorld);
       const rawLen = dirVec.length();
       const clampedLen = clamp(rawLen, 0.15, restLen * 1.12);
@@ -2457,7 +3764,10 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
         p.forearmMesh.quaternion.setFromUnitVectors(upVec, segDir);
         p.forearmMesh.scale.set(bodyScale, segLen, bodyScale);
       }
+      poseFin(p, shWorld, pawEnd, sSign, bodyScale);
     }
+    for (const n of speciesAnim) n.rotation.y = n.userData.baseRy;
+    for (const n of tailAnim) n.rotation.x = n.userData.baseRx;
 
     const prevBoardVis = board.visible;
     const prevMouseVis = mouseContainer.visible;

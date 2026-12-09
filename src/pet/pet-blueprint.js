@@ -18,6 +18,106 @@ export const RELEASES_PUBLIC_URL = "https://github.com/Arongjun/VibePaw/releases
 
 export const ARCHETYPES = ["chubby", "cat", "tall", "cube", "pear", "plush"];
 
+/**
+ * 物种 / 体型骨架（`body.bodyArchetype`）：决定头型、吻部/鸭喙/CRT 屏幕、躯干、四肢与尾部的整体 3D 雕塑轮廓。
+ * - `cat` 为经典猫猫团子骨架（旧蓝图与旧 vp1 短码缺省时一律回退 `cat`，渲染 100% 与旧版一致）；
+ * - `body.archetype`（chubby/cat/tall/cube/pear/plush）仅微调 `cat` 骨架的头身比例，其余物种骨架使用各自的专属雕塑比例。
+ */
+export const BODY_ARCHETYPES = [
+  "cat",
+  "capybara",
+  "shiba",
+  "bunny",
+  "bear",
+  "dragon",
+  "duck",
+  "whale",
+  "robot",
+];
+
+export const DEFAULT_BODY_ARCHETYPE = "cat";
+
+/** 每种物种骨架的中英文立体特征说明（供工坊 UI、AI Agent Schema 与广场标签直接复用）。 */
+export const BODY_ARCHETYPE_INFO = {
+  cat: {
+    name: "经典猫猫团子",
+    nameEn: "Classic Cat",
+    feature: "经典圆润猫头 + 小巧浅色猫吻 + 柔和团子身躯 + 小圆爪",
+    featureEn: "Round kitty head, small light muzzle, soft dumpling body, tiny paws",
+  },
+  capybara: {
+    name: "水豚吐司长吻",
+    nameEn: "Capybara Loaf",
+    feature: "圆角方形大长吻 + 宽扁鼻头与呆萌弧嘴 + 吐司梨形厚身 + 贴顶小圆耳 + 短胖手足，默认无尾",
+    featureEn: "Long rounded-box snout with wide flat nose, loaf-shaped thick body, tiny top ears, stubby limbs, no tail by default",
+  },
+  shiba: {
+    name: "柴犬微笑犬",
+    nameEn: "Shiba Pup",
+    feature: "前突立体犬吻 + 黑鼻头 + 蓬松外扩双颊与奶油心形面具 + 三角犬耳 + 上卷柴犬尾 + 胸毛",
+    featureEn: "Protruding dog snout with black nose, puffy cheeks and cream heart mask, pointed ears, curled shiba tail, chest fluff",
+  },
+  bunny: {
+    name: "软糯梨形垂耳兔",
+    nameEn: "Pear Bunny",
+    feature: "上窄下宽梨形胖身 + 小巧萌脸 + 粉鼻三瓣嘴 + 立体垂耳 + 大圆毛球兔尾",
+    featureEn: "Pear-shaped body, small round face, pink nose with Y-mouth, long lop ears, big pom-pom tail",
+  },
+  bear: {
+    name: "胖墩憨厚小熊",
+    nameEn: "Chunky Bear",
+    feature: "宽大浑圆熊头 + 奶油色前突大圆吻与大黑鼻 + 宽肩厚肚 + 半圆熊耳 + 大熊掌 + 小圆球尾",
+    featureEn: "Wide round head, big cream muzzle with large black nose, broad chunky body, round ears, big paws, tiny ball tail",
+  },
+  dragon: {
+    name: "圆肚幼龙",
+    nameEn: "Baby Dragon",
+    feature: "宽厚前突龙吻与小鼻孔 + 龙角 + 后脑至脊背渐变圆润背棘 + 一对轻扇小肉翼 + 粗壮微翘锥形龙尾 + 横纹圆肚皮",
+    featureEn: "Wide snout with nostrils, horns, graded dorsal spikes from head to back, flapping mini wings, thick tapered tail, striped belly",
+  },
+  duck: {
+    name: "蛋形胖鸭",
+    nameEn: "Egg Duck",
+    feature: "头身一体鹅蛋胖身 + 橙黄上下双片扁鸭喙 + 两撮呆毛（无兽耳）+ 贴身鸭翅 + 橙黄鸭掌 + 小翘尾羽",
+    featureEn: "Egg-shaped merged head and body, wide two-piece orange bill, two head tufts (no mammal ears), flipper wings, webbed feet, perky tail feathers",
+  },
+  whale: {
+    name: "云鲸精灵",
+    nameEn: "Cloud Whale",
+    feature: "头身相融水滴鲸体 + 浅色褶纹腹面 + 无兽耳（头顶净空）+ 圆鳍小手 + 后方翘起分叉月牙尾鳍",
+    featureEn: "Merged teardrop whale body with pleated light belly, no ears (clear crown), round flipper hands, raised forked crescent fluke",
+  },
+  robot: {
+    name: "复古 CRT 小机甲",
+    nameEn: "Retro CRT Bot",
+    feature: "圆角复古电视头 + 微发光 CRT 像素屏脸 + 侧面旋钮 + 球顶天线 + 圆角方块机身与胸口指示灯 + 机械钳爪",
+    featureEn: "Rounded retro TV head with glowing CRT pixel face, side knobs, ball antenna, rounded box body with chest lights, mechanical pincer claws",
+  },
+};
+
+/**
+ * 物种骨架默认部位：仅当输入未显式指定该字段（且未继承同骨架的 basePreset）时生效，
+ * 例如 `duck` 默认不长兽耳、默认鸭喙，`whale` 默认无兽耳 / 无额外尾巴（保留鲸尾鳍）。
+ */
+export const BODY_ARCHETYPE_DEFAULT_PARTS = {
+  cat: {},
+  capybara: { ears: "capy", mouth: "smile", tail: "none" },
+  shiba: { ears: "fox", mouth: "cat", tail: "shiba" },
+  bunny: { ears: "lop", mouth: "cat", tail: "bunny" },
+  bear: { ears: "bear", mouth: "smile", tail: "bunny" },
+  dragon: { ears: "dragon", mouth: "fang", tail: "dragon" },
+  duck: { ears: "none", mouth: "beak", tail: "none" },
+  whale: { ears: "none", mouth: "smile", tail: "none" },
+  robot: { ears: "none", mouth: "smile", tail: "none" },
+};
+
+/** 非哺乳骨架（duck / whale）不渲染的兽耳类型。 */
+export const MAMMAL_EAR_STYLES = ["cat", "bunny", "lop", "bear", "fox", "puppy", "panda", "mouse", "capy"];
+/** 自带身体尾部雕塑的骨架会忽略这些“身体类”尾巴（背包 / 背后蝴蝶结 / 翅膀等背饰仍兼容）。 */
+export const BODY_TAIL_STYLES = ["cat", "fox", "shiba", "bunny", "devil", "dragon", "mermaid"];
+/** 带明显前突吻部 / 鸭喙的骨架：口罩会被吻部顶穿。 */
+export const MUZZLE_BODY_ARCHETYPES = ["capybara", "shiba", "bear", "dragon", "duck"];
+
 export const EAR_STYLES = [
   "cat",
   "bunny",
@@ -194,6 +294,21 @@ const ARCH_RADII = {
   plush: { headR: [0.84, 0.68, 0.66], bodyR: [0.72, 0.84, 0.64] },
 };
 
+/**
+ * 非 `cat` 物种骨架的基础头 / 身半径（单一事实源：3D 雕塑引擎与 Agent 积木包络护栏共用）。
+ * `cat` 骨架继续使用 `body.archetype` 对应的 ARCH_RADII，保证旧蓝图渲染零变化。
+ */
+export const BODY_ARCHETYPE_RADII = {
+  capybara: { headR: [0.70, 0.56, 0.62], bodyR: [0.86, 0.90, 0.72] },
+  shiba: { headR: [0.74, 0.60, 0.62], bodyR: [0.80, 0.94, 0.68] },
+  bunny: { headR: [0.64, 0.56, 0.58], bodyR: [0.86, 0.94, 0.70] },
+  bear: { headR: [0.82, 0.66, 0.66], bodyR: [0.90, 0.94, 0.72] },
+  dragon: { headR: [0.74, 0.62, 0.64], bodyR: [0.84, 0.96, 0.72] },
+  duck: { headR: [0.66, 0.62, 0.64], bodyR: [0.88, 1.00, 0.76] },
+  whale: { headR: [0.86, 0.72, 0.78], bodyR: [0.92, 0.84, 0.76] },
+  robot: { headR: [0.80, 0.62, 0.60], bodyR: [0.76, 0.80, 0.64] },
+};
+
 export const DEFAULT_BLUEPRINT = {
   format: "vibepaw-pet",
   version: 2,
@@ -202,6 +317,7 @@ export const DEFAULT_BLUEPRINT = {
   author: "VibePaw Creator",
   body: {
     archetype: "chubby",
+    bodyArchetype: "cat",
     headScale: 1.0,
     bodyScale: 1.0,
     chubbiness: 1.0,
@@ -411,7 +527,7 @@ export const PET_PRESETS = [
     name: "元气柴犬",
     nameEn: "Energetic Shiba",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.08 },
+    body: { bodyArchetype: "shiba", archetype: "chubby", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.08 },
     colors: { primary: "#eaa44f", secondary: "#fff7e8", accent: "#d97236", outline: "#3a2314", eye: "#1b1410", cheek: "#ff857a" },
     parts: {
       ears: "fox", earSize: 0.90, earSpread: 1.05, eyes: "round", mouth: "cat", blush: true, tail: "shiba",
@@ -430,7 +546,7 @@ export const PET_PRESETS = [
     name: "国宝团团",
     nameEn: "Baby Panda",
     author: "VibePaw Studio",
-    body: { archetype: "plush", headScale: 1.08, bodyScale: 1.02, chubbiness: 1.14 },
+    body: { bodyArchetype: "bear", archetype: "plush", headScale: 1.08, bodyScale: 1.02, chubbiness: 1.14 },
     colors: { primary: "#f8fafc", secondary: "#ffffff", accent: "#27272a", outline: "#18181b", eye: "#111113", cheek: "#fda4af" },
     parts: {
       ears: "panda", earSize: 1.04, earSpread: 1.04, eyes: "sparkle", mouth: "smile", blush: true, tail: "bunny",
@@ -446,7 +562,7 @@ export const PET_PRESETS = [
     name: "橘子豚宝",
     nameEn: "Yuzu Capybara",
     author: "VibePaw Studio",
-    body: { archetype: "pear", headScale: 1.06, bodyScale: 1.02, chubbiness: 1.12 },
+    body: { bodyArchetype: "capybara", archetype: "pear", headScale: 1.06, bodyScale: 1.02, chubbiness: 1.12 },
     colors: { primary: "#e5a95e", secondary: "#fff3d6", accent: "#c7742e", outline: "#543018", eye: "#24150b", cheek: "#f6926c" },
     parts: {
       ears: "capy", earSize: 1.0, earSpread: 1.0, eyes: "dot", mouth: "smile", blush: true, tail: "none",
@@ -462,7 +578,7 @@ export const PET_PRESETS = [
     name: "樱花垂耳兔",
     nameEn: "Sakura Lop Bunny",
     author: "VibePaw Studio",
-    body: { archetype: "tall", headScale: 1.0, bodyScale: 0.96, chubbiness: 1.04 },
+    body: { bodyArchetype: "bunny", archetype: "tall", headScale: 1.0, bodyScale: 0.96, chubbiness: 1.04 },
     colors: { primary: "#ffd9e8", secondary: "#fff6fa", accent: "#ff7aa8", outline: "#4d2337", eye: "#2b1320", cheek: "#ff6b9d" },
     parts: {
       ears: "lop", earSize: 1.12, earSpread: 1.08, eyes: "sparkle", mouth: "cat", blush: true, tail: "ribbon-back",
@@ -478,7 +594,7 @@ export const PET_PRESETS = [
     name: "三花布偶喵",
     nameEn: "Calico Ragdoll",
     author: "VibePaw Studio",
-    body: { archetype: "cat", headScale: 1.02, bodyScale: 0.98, chubbiness: 1.04 },
+    body: { bodyArchetype: "cat", archetype: "cat", headScale: 1.02, bodyScale: 0.98, chubbiness: 1.04 },
     colors: { primary: "#fff7ed", secondary: "#ffffff", accent: "#f59e0b", outline: "#3f2618", eye: "#0284c7", cheek: "#fda4af" },
     parts: {
       ears: "cat", earSize: 1.04, earSpread: 1.02, eyes: "sparkle", mouth: "cat", blush: true, tail: "cat",
@@ -494,7 +610,7 @@ export const PET_PRESETS = [
     name: "抹茶布丁熊",
     nameEn: "Matcha Bear",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.04, bodyScale: 1.06, chubbiness: 1.15 },
+    body: { bodyArchetype: "bear", archetype: "chubby", headScale: 1.04, bodyScale: 1.06, chubbiness: 1.15 },
     colors: { primary: "#95c48d", secondary: "#f8f5e6", accent: "#52794d", outline: "#233622", eye: "#1b2619", cheek: "#f6a58d" },
     parts: {
       ears: "bear", earSize: 1.05, earSpread: 1.04, eyes: "round", mouth: "smile", blush: true, tail: "bunny",
@@ -510,7 +626,7 @@ export const PET_PRESETS = [
     name: "草莓甜心熊",
     nameEn: "Strawberry Bear",
     author: "VibePaw Studio",
-    body: { archetype: "plush", headScale: 1.08, bodyScale: 0.98, chubbiness: 1.14 },
+    body: { bodyArchetype: "bear", archetype: "plush", headScale: 1.08, bodyScale: 0.98, chubbiness: 1.14 },
     colors: { primary: "#fda4af", secondary: "#fff1f2", accent: "#e11d48", outline: "#5c1730", eye: "#2e0d1a", cheek: "#fb7185" },
     parts: {
       ears: "bear", earSize: 1.02, earSpread: 1.04, eyes: "heart", mouth: "open", blush: true, tail: "bunny",
@@ -526,7 +642,7 @@ export const PET_PRESETS = [
     name: "奶牛柯基汪",
     nameEn: "Spotted Puppy",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.02, bodyScale: 1.04, chubbiness: 1.12 },
+    body: { bodyArchetype: "shiba", archetype: "chubby", headScale: 1.02, bodyScale: 1.04, chubbiness: 1.12 },
     colors: { primary: "#fffaf0", secondary: "#ffffff", accent: "#334155", outline: "#1e293b", eye: "#0f172a", cheek: "#fca5a5" },
     parts: {
       ears: "puppy", earSize: 1.08, earSpread: 1.0, eyes: "wink", mouth: "tongue", blush: true, tail: "shiba",
@@ -542,7 +658,7 @@ export const PET_PRESETS = [
     name: "白狐仙君",
     nameEn: "White Fox Spirit",
     author: "VibePaw Studio",
-    body: { archetype: "cat", headScale: 1.0, bodyScale: 0.96, chubbiness: 0.95 },
+    body: { bodyArchetype: "cat", archetype: "cat", headScale: 1.0, bodyScale: 0.96, chubbiness: 0.95 },
     colors: { primary: "#f8fafc", secondary: "#fee2e2", accent: "#ef4444", outline: "#291820", eye: "#b91c1c", cheek: "#fb7185" },
     parts: {
       ears: "fox", earSize: 1.16, earSpread: 1.06, eyes: "happy", mouth: "cat", blush: true, tail: "fox",
@@ -560,7 +676,7 @@ export const PET_PRESETS = [
     name: "云朵小天使",
     nameEn: "Cloud Angel",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.08, bodyScale: 0.94, chubbiness: 1.18 },
+    body: { bodyArchetype: "whale", archetype: "chubby", headScale: 1.08, bodyScale: 0.94, chubbiness: 1.18 },
     colors: { primary: "#eef7ff", secondary: "#ffffff", accent: "#60a5fa", outline: "#264066", eye: "#1e3a5f", cheek: "#fda4af" },
     parts: {
       ears: "none", earSize: 1.0, earSpread: 1.0, eyes: "star", mouth: "open", blush: true, tail: "wings",
@@ -579,7 +695,7 @@ export const PET_PRESETS = [
     name: "魔法小女巫",
     nameEn: "Witch Kitty",
     author: "VibePaw Studio",
-    body: { archetype: "cat", headScale: 1.04, bodyScale: 0.96, chubbiness: 1.0 },
+    body: { bodyArchetype: "cat", archetype: "cat", headScale: 1.04, bodyScale: 0.96, chubbiness: 1.0 },
     colors: { primary: "#2e2445", secondary: "#ede9fe", accent: "#f59e0b", outline: "#0f0a1a", eye: "#fbbf24", cheek: "#f472b6" },
     parts: {
       ears: "cat", earSize: 1.04, earSpread: 1.06, eyes: "cat", mouth: "fang", blush: true, tail: "bat-wings",
@@ -595,7 +711,7 @@ export const PET_PRESETS = [
     name: "翡翠小龙宝",
     nameEn: "Jade Dragon",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.06, bodyScale: 1.02, chubbiness: 1.1 },
+    body: { bodyArchetype: "dragon", archetype: "chubby", headScale: 1.06, bodyScale: 1.02, chubbiness: 1.1 },
     colors: { primary: "#6ee7b7", secondary: "#fef9c3", accent: "#f59e0b", outline: "#064e3b", eye: "#065f46", cheek: "#fb923c" },
     parts: {
       ears: "dragon", earSize: 1.08, earSpread: 1.02, eyes: "sparkle", mouth: "fang", blush: true, tail: "dragon",
@@ -611,7 +727,7 @@ export const PET_PRESETS = [
     name: "暗夜小恶魔",
     nameEn: "Night Imp",
     author: "VibePaw Studio",
-    body: { archetype: "cat", headScale: 1.02, bodyScale: 1.0, chubbiness: 1.0 },
+    body: { bodyArchetype: "cat", archetype: "cat", headScale: 1.02, bodyScale: 1.0, chubbiness: 1.0 },
     colors: { primary: "#4c1d95", secondary: "#ede9fe", accent: "#ec4899", outline: "#140826", eye: "#f43f5e", cheek: "#f472b6" },
     parts: {
       ears: "horns", earSize: 1.08, earSpread: 0.96, eyes: "angry", mouth: "fang", blush: false, tail: "devil",
@@ -627,16 +743,14 @@ export const PET_PRESETS = [
     name: "像素机甲喵",
     nameEn: "Cyber Mecha Cat",
     author: "VibePaw Studio",
-    body: { archetype: "cube", headScale: 1.06, bodyScale: 0.96, chubbiness: 0.95 },
+    body: { bodyArchetype: "robot", archetype: "cube", headScale: 1.06, bodyScale: 0.96, chubbiness: 0.95 },
     colors: { primary: "#1e293b", secondary: "#94a3b8", accent: "#22d3ee", outline: "#090e1a", eye: "#22d3ee", cheek: "#38bdf8" },
     parts: {
-      ears: "antenna", earSize: 1.05, earSpread: 0.95, eyes: "visor", mouth: "flat", blush: false, tail: "cat",
-      accessory: "cat-phones", accessoryColor: "#22d3ee", facewear: "none", facewearColor: "#22d3ee",
-      outfit: "hoodie", outfitColor: "#334155", pattern: "none", finish: "glossy",
+      ears: "cat", earSize: 0.86, earSpread: 1.0, eyes: "round", mouth: "smile", blush: true, tail: "none",
+      accessory: "none", accessoryColor: "#22d3ee", facewear: "none", facewearColor: "#22d3ee",
+      outfit: "none", outfitColor: "#334155", pattern: "none", finish: "glossy",
     },
-    blocks: [
-      { id: "b1", attach: "head", shape: "box", x: 0, y: 0.88, z: 0.02, sx: 0.14, sy: 0.12, sz: 0.14, rx: 0, ry: 0.78, rz: 0, color: "#22d3ee" },
-    ],
+    blocks: [],
     keyboard: { board: "#0f172a", deck: "#1e293b", key: "#1f2937", mod: "#334155", accent: "#22d3ee", hit: "#a855f7" },
   },
   {
@@ -645,7 +759,7 @@ export const PET_PRESETS = [
     name: "极客打工猫",
     nameEn: "Geek Office Cat",
     author: "VibePaw Studio",
-    body: { archetype: "cat", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.06 },
+    body: { bodyArchetype: "cat", archetype: "cat", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.06 },
     colors: { primary: "#334155", secondary: "#f8fafc", accent: "#38bdf8", outline: "#0f172a", eye: "#0f172a", cheek: "#fda4af" },
     parts: {
       ears: "cat", earSize: 1.0, earSpread: 1.0, eyes: "round", mouth: "wavy", blush: true, tail: "backpack",
@@ -661,10 +775,10 @@ export const PET_PRESETS = [
     name: "Debug 小黄鸭",
     nameEn: "Debug Duck",
     author: "VibePaw Studio",
-    body: { archetype: "chubby", headScale: 1.04, bodyScale: 1.04, chubbiness: 1.14 },
+    body: { bodyArchetype: "duck", archetype: "chubby", headScale: 1.04, bodyScale: 1.04, chubbiness: 1.14 },
     colors: { primary: "#fde047", secondary: "#fef9c3", accent: "#fb923c", outline: "#422006", eye: "#1c1917", cheek: "#fb7185" },
     parts: {
-      ears: "sprout", earSize: 0.92, earSpread: 0.65, eyes: "round", mouth: "beak", blush: true, tail: "backpack",
+      ears: "none", earSize: 0.92, earSpread: 1.0, eyes: "round", mouth: "beak", blush: true, tail: "backpack",
       accessory: "cap", accessoryColor: "#f97316", facewear: "sunglasses", facewearColor: "#1c1917",
       outfit: "bowtie", outfitColor: "#ef4444", pattern: "none", finish: "glossy",
     },
@@ -1065,6 +1179,56 @@ function expandStamps(rawStamps, warnings, existingIds = new Set()) {
   return { blocks: out, stamps: normalized };
 }
 
+const MAMMAL_EAR_SET = new Set(MAMMAL_EAR_STYLES);
+const BODY_TAIL_SET = new Set(BODY_TAIL_STYLES);
+const MUZZLE_ARCH_SET = new Set(MUZZLE_BODY_ARCHETYPES);
+const ROBOT_SCREEN_BLOCKERS = new Set([...GLASSES_FACEWEAR, "mask", "bandaid"]);
+
+/**
+ * 物种骨架防翻车护栏（仅 strictAgent）：
+ * - duck / whale：清除兽耳（鸭保留两撮呆毛、鲸头顶净空，均兼容帽饰 / 皇冠 / 光环）；
+ * - duck：嘴型统一为鸭喙（`beak`，`open` 视为张喙保留）；
+ * - whale / duck：忽略身体类尾巴（保留鲸尾鳍 / 鸭尾羽，背包 / 翅膀 / 背后蝴蝶结仍兼容）；
+ * - dragon：身体类尾巴与翅膀统一为自带龙尾 + 小肉翼（`dragon`）；
+ * - robot：清除会穿过 CRT 屏幕的眼镜 / 口罩 / 创可贴与 `visor` 头饰（天线 / 帽子 / 耳机兼容）；
+ * - capybara / shiba / bear / dragon / duck：清除会被前突吻部 / 鸭喙顶穿的口罩。
+ */
+function applyBodyArchetypeGuardrails(bp, warnings) {
+  const arch = bp.body.bodyArchetype;
+  if (!arch || arch === "cat") return;
+  const p = bp.parts;
+  if ((arch === "duck" || arch === "whale") && MAMMAL_EAR_SET.has(p.ears)) {
+    warnings.push(`parts.ears: cleared mammal ears "${p.ears}" -> "none" because bodyArchetype "${arch}" has no animal ears (head crown stays clear for hats)`);
+    p.ears = "none";
+  }
+  if (arch === "duck" && p.mouth !== "beak" && p.mouth !== "open") {
+    warnings.push(`parts.mouth: "${p.mouth}" -> "beak" because bodyArchetype "duck" always sculpts a 3D duck bill`);
+    p.mouth = "beak";
+  }
+  if ((arch === "whale" || arch === "duck") && BODY_TAIL_SET.has(p.tail)) {
+    warnings.push(`parts.tail: "${p.tail}" -> "none" because bodyArchetype "${arch}" keeps its built-in ${arch === "whale" ? "crescent fluke" : "tail feathers"}`);
+    p.tail = "none";
+  }
+  if (arch === "dragon" && p.tail !== "dragon" && (BODY_TAIL_SET.has(p.tail) || p.tail === "wings" || p.tail === "bat-wings")) {
+    warnings.push(`parts.tail: "${p.tail}" -> "dragon" because bodyArchetype "dragon" keeps its built-in tapered tail and mini wings`);
+    p.tail = "dragon";
+  }
+  if (arch === "robot") {
+    if (ROBOT_SCREEN_BLOCKERS.has(p.facewear)) {
+      warnings.push(`parts.facewear: cleared "${p.facewear}" -> "none" because bodyArchetype "robot" keeps its CRT screen face`);
+      p.facewear = "none";
+    }
+    if (p.accessory === "visor") {
+      warnings.push(`parts.accessory: cleared "visor" -> "none" because it would cover the robot CRT screen`);
+      p.accessory = "none";
+    }
+  }
+  if (MUZZLE_ARCH_SET.has(arch) && p.facewear === "mask") {
+    warnings.push(`parts.facewear: cleared "mask" -> "none" because the protruding ${arch === "duck" ? "duck bill" : "muzzle"} of bodyArchetype "${arch}" would pierce it`);
+    p.facewear = "none";
+  }
+}
+
 function applyAgentGuardrails(bp, meta, warnings) {
   // 1. Designer-toy golden head/body ratio hard lock & lop/puppy ear interlock
   const [minH, maxH] = AGENT_SAFE_RANGES.headScale;
@@ -1129,6 +1293,9 @@ function applyAgentGuardrails(bp, meta, warnings) {
     );
   }
 
+  // 1b. Body-archetype (species skeleton) anti-clipping guardrails (run first so species rules win over generic ones)
+  applyBodyArchetypeGuardrails(bp, warnings);
+
   // 2. Four-group clipping / overlap mutual-exclusion auto-resolution
   // Group A: sprout ears vs centered top hats -> keep hat, set ears = "none"
   if (bp.parts.ears === "sprout" && TOP_CENTER_HATS.has(bp.parts.accessory)) {
@@ -1173,7 +1340,7 @@ function applyAgentGuardrails(bp, meta, warnings) {
   }
 
   // 3. Free blocks facial protection zone & anti-floating radial envelope
-  const arch = ARCH_RADII[bp.body.archetype] || ARCH_RADII.chubby;
+  const arch = BODY_ARCHETYPE_RADII[bp.body.bodyArchetype] || ARCH_RADII[bp.body.archetype] || ARCH_RADII.chubby;
   const hs = bp.body.headScale;
   const bs = bp.body.bodyScale;
   const ch = bp.body.chubbiness;
@@ -1406,6 +1573,22 @@ export function normalizePetBlueprint(raw, options = {}) {
   const rawBlush = ownGet(partIn, "blush");
   const blushVal = rawBlush !== undefined ? rawBlush !== false : baseParts.blush !== false;
 
+  // 物种骨架：规范字段 body.bodyArchetype，兼容顶层 / parts 快捷输入；缺省回退 "cat"（旧蓝图 / 旧短码零破坏）。
+  // basePreset 的骨架仅在输入未显式给出 body.archetype 时继承，确保旧版已保存（含完整 body）的蓝图仍按猫骨架还原。
+  const rawBodyArch = [ownGet(bodyIn, "bodyArchetype"), ownGet(rawObj, "bodyArchetype"), ownGet(partIn, "bodyArchetype")]
+    .find((v) => v !== undefined && v !== null);
+  const inheritedBodyArch = basePreset && ownGet(bodyIn, "archetype") === undefined
+    ? cleanChoice(basePreset.body?.bodyArchetype, BODY_ARCHETYPES, DEFAULT_BODY_ARCHETYPE)
+    : DEFAULT_BODY_ARCHETYPE;
+  const bodyArchetype = cleanChoice(rawBodyArch, BODY_ARCHETYPES, inheritedBodyArch);
+  if (rawBodyArch !== undefined && bodyArchetype !== rawBodyArch) {
+    warnings.push(`body.bodyArchetype: unknown "${String(rawBodyArch)}", falling back to "${bodyArchetype}"`);
+  }
+  const presetSameArch = !!basePreset
+    && cleanChoice(basePreset.body?.bodyArchetype, BODY_ARCHETYPES, DEFAULT_BODY_ARCHETYPE) === bodyArchetype;
+  const speciesParts = presetSameArch ? {} : (BODY_ARCHETYPE_DEFAULT_PARTS[bodyArchetype] || {});
+  const partFallback = (key) => (speciesParts[key] !== undefined ? speciesParts[key] : baseParts[key]);
+
   const rawKeyboard = ownGet(rawObj, "keyboard");
   const keyboardVal = rawKeyboard === null
     ? null
@@ -1419,6 +1602,7 @@ export function normalizePetBlueprint(raw, options = {}) {
     author: sanitizeText(ownGet(rawObj, "author"), basePreset?.author || "VibePaw Creator", 28),
     body: {
       archetype: cleanChoice(ownGet(bodyIn, "archetype"), ARCHETYPES, baseBody.archetype),
+      bodyArchetype,
       headScale: clampNum(ownGet(bodyIn, "headScale"), 0.72, 1.32, baseBody.headScale),
       bodyScale: clampNum(ownGet(bodyIn, "bodyScale"), 0.72, 1.32, baseBody.bodyScale),
       chubbiness: clampNum(ownGet(bodyIn, "chubbiness"), 0.78, 1.35, baseBody.chubbiness),
@@ -1432,13 +1616,13 @@ export function normalizePetBlueprint(raw, options = {}) {
       cheek: cleanHex(ownGet(colIn, "cheek"), baseColors.cheek),
     },
     parts: {
-      ears: cleanChoice(ownGet(partIn, "ears"), EAR_STYLES, baseParts.ears),
+      ears: cleanChoice(ownGet(partIn, "ears"), EAR_STYLES, partFallback("ears")),
       earSize: clampNum(ownGet(partIn, "earSize"), 0.55, 1.55, baseParts.earSize),
       earSpread: clampNum(ownGet(partIn, "earSpread"), 0.65, 1.45, baseParts.earSpread),
-      eyes: cleanChoice(ownGet(partIn, "eyes"), EYE_STYLES, baseParts.eyes),
-      mouth: cleanChoice(ownGet(partIn, "mouth"), MOUTH_STYLES, baseParts.mouth),
+      eyes: cleanChoice(ownGet(partIn, "eyes"), EYE_STYLES, partFallback("eyes")),
+      mouth: cleanChoice(ownGet(partIn, "mouth"), MOUTH_STYLES, partFallback("mouth")),
       blush: blushVal,
-      tail: cleanChoice(ownGet(partIn, "tail"), TAIL_STYLES, baseParts.tail),
+      tail: cleanChoice(ownGet(partIn, "tail"), TAIL_STYLES, partFallback("tail")),
       accessory: cleanChoice(ownGet(partIn, "accessory"), WORKSHOP_ACCESSORIES, baseParts.accessory),
       accessoryColor: cleanHex(ownGet(partIn, "accessoryColor"), baseAccColor),
       facewear: cleanChoice(ownGet(partIn, "facewear"), FACEWEAR_STYLES, baseParts.facewear),
@@ -1487,6 +1671,20 @@ export function buildAgentBlueprintJsonSchema() {
     type: "string",
     pattern: "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$",
   };
+  const bodyArchetypeDesc = BODY_ARCHETYPES
+    .map((id) => `${id} = ${BODY_ARCHETYPE_INFO[id].nameEn} / ${BODY_ARCHETYPE_INFO[id].name}: ${BODY_ARCHETYPE_INFO[id].featureEn}`)
+    .join("; ");
+  const bodyArchetypeSchema = {
+    type: "string",
+    enum: [...BODY_ARCHETYPES],
+    default: DEFAULT_BODY_ARCHETYPE,
+    description:
+      `Species skeleton that re-sculpts head, muzzle/bill/CRT screen, torso, limbs and tail into a distinct silhouette. Omitted -> "cat" (legacy blueprints and vp1 codes stay unchanged). Values: ${bodyArchetypeDesc}.`,
+  };
+  const bodyArchetypeShortcut = {
+    ...bodyArchetypeSchema,
+    description: "Shortcut input for body.bodyArchetype (precedence: body.bodyArchetype > bodyArchetype > parts.bodyArchetype). Always normalized into body.bodyArchetype.",
+  };
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "VibePaw 3D Pet Blueprint (AI Agent Declarative Schema)",
@@ -1526,6 +1724,7 @@ export function buildAgentBlueprintJsonSchema() {
           ],
         },
       },
+      bodyArchetype: bodyArchetypeShortcut,
       id: { type: "string", maxLength: 32, pattern: "^[a-zA-Z0-9_-]*$" },
       name: { type: "string", maxLength: 28, description: "Pet display name (HTML/control chars stripped, max 28 chars)." },
       author: { type: "string", maxLength: 28, description: "Creator or Agent name (HTML/control chars stripped, max 28 chars)." },
@@ -1533,7 +1732,13 @@ export function buildAgentBlueprintJsonSchema() {
         type: "object",
         additionalProperties: false,
         properties: {
-          archetype: { type: "string", enum: [...ARCHETYPES], default: "chubby" },
+          archetype: {
+            type: "string",
+            enum: [...ARCHETYPES],
+            default: "chubby",
+            description: "Head/body proportion flavor of the classic cat skeleton (ignored by non-cat bodyArchetypes, which use their own sculpted proportions).",
+          },
+          bodyArchetype: bodyArchetypeSchema,
           headScale: {
             type: "number",
             minimum: AGENT_SAFE_RANGES.headScale[0],
@@ -1571,7 +1776,13 @@ export function buildAgentBlueprintJsonSchema() {
         type: "object",
         additionalProperties: false,
         properties: {
-          ears: { type: "string", enum: [...EAR_STYLES], default: "cat" },
+          bodyArchetype: bodyArchetypeShortcut,
+          ears: {
+            type: "string",
+            enum: [...EAR_STYLES],
+            default: "cat",
+            description: "Defaults follow bodyArchetype when omitted (e.g. duck/whale/robot -> 'none', shiba -> 'fox', bunny -> 'lop'). duck/whale never render mammal ears.",
+          },
           earSize: { type: "number", minimum: 0.55, maximum: 1.55, default: 1.0 },
           earSpread: {
             type: "number",
@@ -1581,9 +1792,19 @@ export function buildAgentBlueprintJsonSchema() {
             description: "Enforced >= 0.95 when ears is 'lop' or 'puppy'.",
           },
           eyes: { type: "string", enum: [...EYE_STYLES], default: "round" },
-          mouth: { type: "string", enum: [...MOUTH_STYLES], default: "cat" },
+          mouth: {
+            type: "string",
+            enum: [...MOUTH_STYLES],
+            default: "cat",
+            description: "duck always sculpts a two-piece 3D bill ('beak'); robot draws the mouth as glowing pixels on its CRT screen.",
+          },
           blush: { type: "boolean", default: true },
-          tail: { type: "string", enum: [...TAIL_STYLES], default: "cat" },
+          tail: {
+            type: "string",
+            enum: [...TAIL_STYLES],
+            default: "cat",
+            description: "dragon/whale/duck keep their built-in sculpted tail (body tails are ignored; backpack/ribbon-back/wings stay compatible, except dragon which already has wings).",
+          },
           accessory: { type: "string", enum: [...WORKSHOP_ACCESSORIES], default: "none" },
           accessoryColor: hexColorSchema,
           facewear: { type: "string", enum: [...FACEWEAR_STYLES], default: "none" },
@@ -1647,6 +1868,17 @@ export function buildAgentBlueprintJsonSchema() {
       anchorOffsetLimit: ANCHOR_OFFSET_LIMIT,
       safeRanges: { ...AGENT_SAFE_RANGES },
       blockAnchors: { ...BLOCK_ANCHORS },
+      bodyArchetypes: Object.fromEntries(
+        BODY_ARCHETYPES.map((id) => [id, { ...BODY_ARCHETYPE_INFO[id], defaultParts: { ...BODY_ARCHETYPE_DEFAULT_PARTS[id] } }]),
+      ),
+      bodyArchetypeRules: [
+        { rule: "duck-whale-no-mammal-ears", bodyArchetypes: ["duck", "whale"], ears: [...MAMMAL_EAR_STYLES], resolution: "Clear ears to 'none' (duck keeps two head tufts; crown stays clear for hats/halo/crown)" },
+        { rule: "duck-bill", bodyArchetypes: ["duck"], resolution: "mouth becomes 'beak' ('open' keeps an open bill)" },
+        { rule: "built-in-tail", bodyArchetypes: ["whale", "duck"], tails: [...BODY_TAIL_STYLES], resolution: "Body tails become 'none' (whale fluke / duck tail feathers kept)" },
+        { rule: "dragon-tail-wings", bodyArchetypes: ["dragon"], tails: [...BODY_TAIL_STYLES, "wings", "bat-wings"], resolution: "Tail becomes 'dragon' (built-in tapered tail + mini wings)" },
+        { rule: "robot-crt-screen", bodyArchetypes: ["robot"], facewear: [...ROBOT_SCREEN_BLOCKERS], accessory: "visor", resolution: "Clear facewear/visor that would cover the CRT screen; antenna, hats and headphones stay compatible" },
+        { rule: "muzzle-vs-mask", bodyArchetypes: [...MUZZLE_BODY_ARCHETYPES], facewear: "mask", resolution: "Clear mask pierced by the protruding muzzle/bill" },
+      ],
       mutualExclusions: [
         { rule: "sprout-vs-top-hats", ears: ["sprout"], accessories: [...TOP_CENTER_HATS], resolution: "Keep hat, downgrade ears to 'none'" },
         { rule: "cat-phones-vs-tall-ears", accessory: "cat-phones", ears: [...CAT_PHONES_CONFLICT_EARS], resolution: "Clear accessory to 'none'" },
@@ -1724,7 +1956,8 @@ export function encodePetShareCode(raw) {
   const compact = {
     n: bp.name,
     a: bp.author,
-    b: [bp.body.archetype, bp.body.headScale, bp.body.bodyScale, bp.body.chubbiness],
+    // b[4]：物种骨架（新增尾元素；旧解码器忽略、旧短码缺失时新解码器回退 "cat"）
+    b: [bp.body.archetype, bp.body.headScale, bp.body.bodyScale, bp.body.chubbiness, bp.body.bodyArchetype || DEFAULT_BODY_ARCHETYPE],
     c: [bp.colors.primary, bp.colors.secondary, bp.colors.accent, bp.colors.outline, bp.colors.eye, bp.colors.cheek],
     p: [
       bp.parts.ears,
@@ -1789,7 +2022,13 @@ function expandCompact(obj) {
       version: 2,
       name: obj.n,
       author: obj.a,
-      body: { archetype: obj.b[0], headScale: obj.b[1], bodyScale: obj.b[2], chubbiness: obj.b[3] },
+      body: {
+        archetype: obj.b[0],
+        bodyArchetype: obj.b[4] === undefined || obj.b[4] === null ? DEFAULT_BODY_ARCHETYPE : obj.b[4],
+        headScale: obj.b[1],
+        bodyScale: obj.b[2],
+        chubbiness: obj.b[3],
+      },
       colors: {
         primary: obj.c[0],
         secondary: obj.c[1],

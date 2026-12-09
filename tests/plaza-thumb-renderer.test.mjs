@@ -12,13 +12,16 @@ import {
   FACEWEAR_STYLES,
   OUTFIT_STYLES,
   TAIL_STYLES,
+  BODY_ARCHETYPES,
+  PET_PRESETS,
+  encodePetShareCode,
+  decodePetInput,
 } from "../src/pet/pet-blueprint.js";
 import {
   PLAZA_THUMB_RENDERER_VERSION,
   createPlazaThumbRenderer,
   buildPlazaThumbCacheKey,
 } from "../src/pet/plaza-thumb-renderer.js";
-
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 async function settle(rounds = 6) {
   for (let i = 0; i < rounds; i++) await tick(1);
@@ -680,4 +683,71 @@ test("plaza seeds: names match parts and no two seeds share the same silhouette"
   assert.equal(primaries.size, 6, "every seed must have its own primary color");
   const earKinds = new Set(seeds.map((s) => s.blueprint.parts.ears));
   assert.ok(earKinds.size >= 5, `ears should vary across seeds (got ${[...earKinds].join(",")})`);
+});
+
+test("9 bodyArchetype skeletons pass through normalization to the shared renderer; one context, distinct cache keys, stats contract intact", async () => {
+  const seen = [];
+  const canvases = [];
+  let liveCreated = 0;
+  const fakeLive = (canvas, _bp, opts) => {
+    liveCreated++;
+    assert.ok(opts?.context, "shared context handed to createCustomLive");
+    let cur = null;
+    return {
+      setBlueprint: (bp) => { cur = bp; },
+      renderSnapshotFrame: (o) => { seen.push({ arch: cur.body.bodyArchetype, o }); },
+      dispose() {},
+    };
+  };
+  const r = createPlazaThumbRenderer({
+    size: 256,
+    dpr: 2,
+    _indexedDB: null,
+    _IntersectionObserver: null,
+    _createLive: fakeLive,
+    _createCanvas: () => {
+      const c = {
+        width: 0,
+        height: 0,
+        getContext: () => ({ isContextLost: () => false }),
+        addEventListener() {},
+        removeEventListener() {},
+        toDataURL: (mime) => `data:${mime === "image/webp" ? "image/webp" : "image/png"};base64,QUFB`,
+      };
+      canvases.push(c);
+      return c;
+    },
+  });
+  const inputs = [
+    ...BODY_ARCHETYPES.map((a, i) => ({ id: `body-${a}`, blueprint: i % 3 === 0 ? { body: { bodyArchetype: a } } : i % 3 === 1 ? { bodyArchetype: a } : { parts: { bodyArchetype: a } } })),
+    // vp1 短码 / 旧蓝图
+    { id: "vp1-whale", blueprint: decodePetInput(encodePetShareCode({ body: { bodyArchetype: "whale" } })) },
+    { id: "legacy", blueprint: { body: { archetype: "cat" }, parts: { ears: "fox" } } },
+  ];
+  for (const inp of inputs) {
+    const res = await r.renderCardThumbnail(inp);
+    assert.equal(res.source, "webgl", inp.id);
+  }
+  const archs = seen.map((x) => x.arch);
+  assert.deepEqual(archs.slice(0, 9), BODY_ARCHETYPES);
+  assert.equal(archs[9], "whale");
+  assert.equal(archs[10], "cat", "legacy blueprint falls back to cat");
+  for (const { o } of seen) {
+    assert.equal(o.framing, "hero", "auto-fit framing keeps tails / wings / antenna / ears uncropped");
+    assert.equal(o.showKeyboard, false);
+    assert.equal(o.width, 512);
+  }
+  const stats = r.getStats();
+  assert.equal(stats.contextsCreated, 1);
+  assert.equal(canvases.length, 1);
+  assert.equal(liveCreated, 1);
+  assert.equal(stats.rendered, inputs.length);
+  assert.equal(stats.fallbackCount, 0);
+
+  // 不同骨架的同一蓝图 → 不同缓存键（避免串图）
+  const keys = new Set(BODY_ARCHETYPES.map((a) => buildPlazaThumbCacheKey("v2-p2-1", "same", undefined, { body: { bodyArchetype: a } })));
+  assert.equal(keys.size, 9);
+  // 官方预设覆盖 9 种骨架，均可直接送入缩略图
+  assert.deepEqual([...new Set(PET_PRESETS.map((p) => p.body.bodyArchetype))].sort(), [...BODY_ARCHETYPES].sort());
+  r.dispose();
 });
