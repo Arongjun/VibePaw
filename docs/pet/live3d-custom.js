@@ -17,6 +17,7 @@ import {
   createThemeController,
   deriveCoverInkColor,
   deriveVfxPalette,
+  shouldActivateAiThinking,
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
@@ -82,23 +83,8 @@ const rimMat = (color) => new THREE.MeshBasicMaterial({ color, side: THREE.BackS
 
 const VINYL_LIGHT_DIR = new THREE.Vector3(0.24, 0.74, 0.63).normalize();
 
-/**
- * 根据材质质感（vinyl 手办柔光 / matte 绒毛哑光 / glossy 瓷釉光泽 / flat 平面卡通）
- * 自动推导暗部柔影、反光高光与轮廓补光，让任意普通用户的配色都具备盲盒手办级立体质感。
- */
-function createSurfaceMat(hex, finish = "vinyl", { stencilRef = 0 } = {}) {
+function computeSurfaceParams(hex, finish = "vinyl") {
   const base = new THREE.Color(hex || "#ffffff");
-  if (finish === "flat") {
-    const m = new THREE.MeshBasicMaterial({ color: base });
-    if (stencilRef > 0) {
-      m.stencilWrite = true;
-      m.stencilRef = stencilRef;
-      m.stencilFunc = THREE.AlwaysStencilFunc;
-      m.stencilZPass = THREE.ReplaceStencilOp;
-    }
-    return m;
-  }
-
   const hsl = { h: 0, s: 0, l: 0 };
   base.getHSL(hsl);
   const shadeL = hsl.l < 0.14 ? Math.max(0.02, hsl.l * 0.68) : Math.max(0.04, hsl.l - (finish === "matte" ? 0.11 : 0.14));
@@ -109,6 +95,119 @@ function createSurfaceMat(hex, finish = "vinyl", { stencilRef = 0 } = {}) {
   const specAmt = finish === "glossy" ? 0.42 : finish === "matte" ? 0.04 : 0.15;
   const rimAmt = finish === "glossy" ? 0.24 : finish === "matte" ? 0.14 : 0.16;
   const litFloor = finish === "matte" ? 0.26 : 0.18;
+  return { base, shade, hi, specAmt, rimAmt, litFloor };
+}
+
+function updateSurfaceMat(mat, hex, finish = "vinyl") {
+  if (!mat) return;
+  const p = computeSurfaceParams(hex, finish);
+  if (mat.color) mat.color.copy(p.base);
+  if (mat.isShaderMaterial && mat.uniforms?.uBase) {
+    mat.uniforms.uBase.value.copy(p.base);
+    mat.uniforms.uShade.value.copy(p.shade);
+    mat.uniforms.uHi.value.copy(p.hi);
+    mat.uniforms.uSpecAmt.value = p.specAmt;
+    mat.uniforms.uRimAmt.value = p.rimAmt;
+    mat.uniforms.uLitFloor.value = p.litFloor;
+  }
+}
+
+/**
+ * 对比前后蓝图并分类局部脏标记，实现 `< 2ms` 零闪烁热更新：
+ * - 仅改配色/材质质感（非 flat 切换）：只原地改写共享材质与 uniform，零几何重建；
+ * - 仅改耳角/五官/面饰/花纹/穿搭/尾巴/头饰/积木/键鼠：只销毁并重建对应子组；
+ * - 仅在骨架体型（archetype/headScale/bodyScale/chubbiness）或切换 flat 材质管线时全量重建。
+ */
+export function classifyBlueprintDirtyFlags(prev, next) {
+  if (!prev || !next) {
+    return {
+      full: true,
+      materials: true,
+      pattern: true,
+      ears: true,
+      face: true,
+      tail: true,
+      outfit: true,
+      accessory: true,
+      blocks: true,
+      keyboard: true,
+      theme: true,
+    };
+  }
+  const pb = prev.body || {};
+  const nb = next.body || {};
+  const pp = prev.parts || {};
+  const np = next.parts || {};
+  const pc = prev.colors || {};
+  const nc = next.colors || {};
+
+  const full = pb.archetype !== nb.archetype
+    || pb.headScale !== nb.headScale
+    || pb.bodyScale !== nb.bodyScale
+    || pb.chubbiness !== nb.chubbiness
+    || ((pp.finish === "flat") !== (np.finish === "flat"));
+
+  if (full) {
+    return {
+      full: true,
+      materials: true,
+      pattern: true,
+      ears: true,
+      face: true,
+      tail: true,
+      outfit: true,
+      accessory: true,
+      blocks: true,
+      keyboard: true,
+      theme: true,
+    };
+  }
+
+  const colorsChanged = pc.primary !== nc.primary
+    || pc.secondary !== nc.secondary
+    || pc.accent !== nc.accent
+    || pc.outline !== nc.outline
+    || pc.eye !== nc.eye
+    || pc.cheek !== nc.cheek;
+
+  const materials = colorsChanged
+    || pp.finish !== np.finish
+    || pp.accessoryColor !== np.accessoryColor
+    || pp.facewearColor !== np.facewearColor
+    || pp.outfitColor !== np.outfitColor;
+
+  const pattern = pp.pattern !== np.pattern;
+  const ears = pp.ears !== np.ears || pp.earSize !== np.earSize || pp.earSpread !== np.earSpread;
+  const face = pp.eyes !== np.eyes || pp.mouth !== np.mouth || pp.blush !== np.blush || pp.facewear !== np.facewear;
+  const tail = pp.tail !== np.tail;
+  const outfit = pp.outfit !== np.outfit;
+  const accessory = pp.accessory !== np.accessory;
+  const blocks = JSON.stringify(prev.blocks || []) !== JSON.stringify(next.blocks || []) || pp.finish !== np.finish;
+  const keyboard = JSON.stringify(prev.keyboard || null) !== JSON.stringify(next.keyboard || null)
+    || pc.outline !== nc.outline
+    || pc.primary !== nc.primary
+    || pc.accent !== nc.accent;
+  const theme = keyboard || accessory || pp.accessoryColor !== np.accessoryColor;
+
+  return { full: false, materials, pattern, ears, face, tail, outfit, accessory, blocks, keyboard, theme };
+}
+
+/**
+ * 根据材质质感（vinyl 手办柔光 / matte 绒毛哑光 / glossy 瓷釉光泽 / flat 平面卡通）
+ * 自动推导暗部柔影、反光高光与轮廓补光，让任意普通用户的配色都具备盲盒手办级立体质感。
+ */
+function createSurfaceMat(hex, finish = "vinyl", { stencilRef = 0 } = {}) {
+  const { base, shade, hi, specAmt, rimAmt, litFloor } = computeSurfaceParams(hex, finish);
+  if (finish === "flat") {
+    const m = new THREE.MeshBasicMaterial({ color: base });
+    if (stencilRef > 0) {
+      m.stencilWrite = true;
+      m.stencilRef = stencilRef;
+      m.stencilFunc = THREE.AlwaysStencilFunc;
+      m.stencilZPass = THREE.ReplaceStencilOp;
+    }
+    return m;
+  }
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
@@ -240,13 +339,14 @@ function legendTexture(text) {
   return tex;
 }
 
-function disposeGroupChildren(group) {
+function disposeGroupChildren(group, protectedMats = null) {
   while (group.children.length) {
     const ch = group.children.pop();
     ch.traverse?.((o) => {
       o.geometry?.dispose?.();
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of mats) {
+        if (protectedMats?.has(m)) continue;
         m.map?.dispose?.();
         m.dispose?.();
       }
@@ -400,6 +500,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   pet.add(upper);
 
   const torso = new THREE.Group();
+  const patternTorsoGroup = new THREE.Group();
   const outfitGroup = new THREE.Group();
   const tailGroup = new THREE.Group();
   const bodyBlocksGroup = new THREE.Group();
@@ -407,11 +508,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
 
   const head = new THREE.Group();
   const headPartsGroup = new THREE.Group();
+  const patternHeadGroup = new THREE.Group();
   const earsGroup = new THREE.Group();
   const faceGroup = new THREE.Group();
   const headAccExtraGroup = new THREE.Group();
   const headBlocksGroup = new THREE.Group();
-  head.add(headPartsGroup, earsGroup, faceGroup, headAccExtraGroup, headBlocksGroup);
+  head.add(headPartsGroup, patternHeadGroup, earsGroup, faceGroup, headAccExtraGroup, headBlocksGroup);
   upper.add(head);
 
   const REST = { L: V(-0.26, 0.14, 0.80), R: V(0.26, 0.14, 0.80) };
@@ -462,6 +564,141 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const hit = new THREE.Color(DEFAULT_KB.hit);
   const coverInkAmount = { value: 0 };
   let armOutlineState = null;
+  let matBank = null;
+  const sharedMats = new Set();
+  let rigMetrics = null;
+  const rebuildStats = { full: 0, partial: 0, materialOnly: 0, lastDirty: null };
+
+  function disposeMatBank() {
+    for (const m of sharedMats) {
+      m.map?.dispose?.();
+      m.dispose?.();
+    }
+    sharedMats.clear();
+    matBank = null;
+  }
+
+  function initMatBank() {
+    disposeMatBank();
+    const finish = bp.parts.finish || "vinyl";
+    const mOutline = rimMat(bp.colors.outline);
+    const primaryCol = new THREE.Color(bp.colors.primary);
+    const coverInk = deriveCoverInkColor(primaryCol, mOutline.color);
+    const coverColorUniform = { value: mOutline.color.clone() };
+    armOutlineState = {
+      baseColor: mOutline.color.clone(),
+      coverColor: coverInk,
+      colorUniform: coverColorUniform,
+    };
+    const makeLimbOutlineMat = (restScale) => new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      stencilWrite: true,
+      stencilRef: 5,
+      stencilFunc: THREE.NotEqualStencilFunc,
+      uniforms: {
+        uColor: coverColorUniform,
+        uCover: coverInkAmount,
+        uRestScale: { value: restScale },
+      },
+      vertexShader: `
+        uniform float uCover;
+        uniform float uRestScale;
+        void main() {
+          vec4 mvRest = modelViewMatrix * vec4(position * uRestScale, 1.0);
+          vec4 mvBase = modelViewMatrix * vec4(position, 1.0);
+          vec3 nView = normalMatrix * normal;
+          float nLen = length(nView);
+          vec3 coverDir = nLen > 1e-5 ? nView / nLen : vec3(0.0, 0.0, 1.0);
+          vec4 mvCover = vec4(mvBase.xyz + coverDir * 0.028 + vec3(0.0, 0.0, 0.045), 1.0);
+          gl_Position = projectionMatrix * mix(mvRest, mvCover, uCover);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        void main() {
+          gl_FragColor = vec4(uColor, 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+
+    matBank = {
+      primary: createSurfaceMat(bp.colors.primary, finish),
+      secondary: createSurfaceMat(bp.colors.secondary, finish),
+      accent: createSurfaceMat(bp.colors.accent, finish),
+      accentFlat: flat(bp.colors.accent),
+      outline: mOutline,
+      eye: flat(bp.colors.eye),
+      cheek: flat(bp.colors.cheek),
+      dark: createSurfaceMat(bp.colors.outline, finish),
+      darkFlat: flat(bp.colors.outline),
+      accCol: createSurfaceMat(bp.parts.accessoryColor || "#38bdf8", finish),
+      accFlat: flat(bp.parts.accessoryColor || "#38bdf8"),
+      outfit: createSurfaceMat(bp.parts.outfitColor || "#f43f5e", finish),
+      facewear: createSurfaceMat(bp.parts.facewearColor || "#1e293b", finish),
+      sunglassLens: new THREE.MeshBasicMaterial({
+        color: bp.parts.facewearColor || "#1e293b",
+        transparent: true,
+        opacity: 0.86,
+        side: THREE.DoubleSide,
+      }),
+      starLens: new THREE.MeshBasicMaterial({
+        color: bp.parts.facewearColor || "#1e293b",
+        transparent: true,
+        opacity: 0.32,
+      }),
+      white: createSurfaceMat("#ffffff", finish),
+      gold: createSurfaceMat("#fbbf24", finish),
+      leaf: createSurfaceMat("#4ade80", finish),
+      armFill: createSurfaceMat(bp.colors.primary, finish, { stencilRef: 5 }),
+      handFill: createSurfaceMat(bp.colors.secondary, finish, { stencilRef: 5 }),
+      armOutMat: makeLimbOutlineMat(1.12),
+      handOutMat: makeLimbOutlineMat(1.10),
+    };
+    for (const m of Object.values(matBank)) sharedMats.add(m);
+  }
+
+  function syncMatBank() {
+    if (!matBank) return;
+    const finish = bp.parts.finish || "vinyl";
+    updateSurfaceMat(matBank.primary, bp.colors.primary, finish);
+    updateSurfaceMat(matBank.secondary, bp.colors.secondary, finish);
+    updateSurfaceMat(matBank.accent, bp.colors.accent, finish);
+    matBank.accentFlat.color.set(bp.colors.accent);
+    matBank.outline.color.set(bp.colors.outline);
+    matBank.eye.color.set(bp.colors.eye);
+    matBank.cheek.color.set(bp.colors.cheek);
+    updateSurfaceMat(matBank.dark, bp.colors.outline, finish);
+    matBank.darkFlat.color.set(bp.colors.outline);
+    updateSurfaceMat(matBank.accCol, bp.parts.accessoryColor || "#38bdf8", finish);
+    matBank.accFlat.color.set(bp.parts.accessoryColor || "#38bdf8");
+    updateSurfaceMat(matBank.outfit, bp.parts.outfitColor || "#f43f5e", finish);
+    updateSurfaceMat(matBank.facewear, bp.parts.facewearColor || "#1e293b", finish);
+    matBank.sunglassLens.color.set(bp.parts.facewearColor || "#1e293b");
+    matBank.starLens.color.set(bp.parts.facewearColor || "#1e293b");
+    updateSurfaceMat(matBank.white, "#ffffff", finish);
+    updateSurfaceMat(matBank.gold, "#fbbf24", finish);
+    updateSurfaceMat(matBank.leaf, "#4ade80", finish);
+    updateSurfaceMat(matBank.armFill, bp.colors.primary, finish);
+    updateSurfaceMat(matBank.handFill, bp.colors.secondary, finish);
+    if (armOutlineState) {
+      armOutlineState.baseColor.set(bp.colors.outline);
+      armOutlineState.coverColor.copy(deriveCoverInkColor(new THREE.Color(bp.colors.primary), matBank.outline.color));
+      armOutlineState.colorUniform.value.copy(armOutlineState.baseColor);
+    }
+    if (ipVfx) {
+      ipVfx.setPalette(deriveVfxPalette(bp.colors.accent, bp.colors.primary));
+    }
+  }
+
+  function syncHitMeshes() {
+    customHitMeshesHead = [headPartsGroup, earsGroup, headBlocksGroup];
+    customHitMeshesBody = [torso, tailGroup, bodyBlocksGroup];
+    for (const side of ["L", "R"]) {
+      if (pawRig[side].handMesh) customHitMeshesBody.push(pawRig[side].handMesh);
+    }
+  }
 
   function addOutlinedMesh(parent, geo, fillMat, outMat, scaleArr = [1, 1, 1], outScale = 1.06) {
     const grp = new THREE.Group();
@@ -487,90 +724,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     return grp;
   }
 
-  function rebuildCharacter() {
-    disposeGroupChildren(torso);
-    disposeGroupChildren(outfitGroup);
-    disposeGroupChildren(tailGroup);
-    disposeGroupChildren(bodyBlocksGroup);
-    disposeGroupChildren(headPartsGroup);
-    disposeGroupChildren(earsGroup);
-    disposeGroupChildren(faceGroup);
-    disposeGroupChildren(headAccExtraGroup);
-    disposeGroupChildren(headBlocksGroup);
-    for (const side of ["L", "R"]) disposeGroupChildren(pawRig[side].group);
-    eyeNodes = [];
-    earNodes = [];
-    customHitMeshesHead = [];
-    customHitMeshesBody = [];
-
-    rebuildMouseRig();
-
-    const arch = ARCH_PRESETS[bp.body.archetype] || ARCH_PRESETS.chubby;
-    const hs = bp.body.headScale;
-    const bs = bp.body.bodyScale;
-    const ch = bp.body.chubbiness;
-    const finish = bp.parts.finish || "vinyl";
-
-    const headR = [arch.headR[0] * hs * (0.9 + ch * 0.1), arch.headR[1] * hs, arch.headR[2] * hs * (0.9 + ch * 0.1)];
-    const bodyR = [arch.bodyR[0] * bs * ch, arch.bodyR[1] * bs, arch.bodyR[2] * bs * ch];
-    const headY = 0.6 + bodyR[1] * 1.48;
-    const torsoY = bodyR[1] * 0.88;
-    head.position.set(0, headY, 0.14);
-    headAnchors = { rx: headR[0], topY: headR[1], eyeY: 0.04, frontZ: headR[2], scale: hs * 0.9 };
-
-    const mPrimary = createSurfaceMat(bp.colors.primary, finish);
-    const mSecondary = createSurfaceMat(bp.colors.secondary, finish);
-    const mAccent = createSurfaceMat(bp.colors.accent, finish);
-    const mOutline = rimMat(bp.colors.outline);
-    const mEye = flat(bp.colors.eye);
-    const mCheek = flat(bp.colors.cheek);
-    const mDark = createSurfaceMat(bp.colors.outline, finish);
-    const mDarkFlat = flat(bp.colors.outline);
-    const mAccCol = createSurfaceMat(bp.parts.accessoryColor || "#38bdf8", finish);
-    const mOutfit = createSurfaceMat(bp.parts.outfitColor || "#f43f5e", finish);
-    const mFacewear = createSurfaceMat(bp.parts.facewearColor || "#1e293b", finish);
-    const mWhite = createSurfaceMat("#ffffff", finish);
-    const mGold = createSurfaceMat("#fbbf24", finish);
-
-    // 1. 躯干与肚皮 + 小脚脚
-    const bodyGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.56, 1.48) : new THREE.SphereGeometry(1, 32, 24);
-    const bodyMesh = addOutlinedMesh(torso, bodyGeo, mPrimary, mOutline, bodyR, 1.055);
-    torso.position.set(0, torsoY, -0.04);
-    customHitMeshesBody.push(bodyMesh);
-
-    const bellyGeo = arch.boxy ? new THREE.BoxGeometry(1.12, 1.15, 0.45) : new THREE.SphereGeometry(1, 24, 18);
-    const belly = new THREE.Mesh(bellyGeo, mSecondary);
-    belly.scale.set(bodyR[0] * 0.62, bodyR[1] * 0.66, bodyR[2] * 0.35);
-    belly.position.set(0, -bodyR[1] * 0.08, bodyR[2] * 0.72);
-    torso.add(belly);
-
-    const footGeo = new THREE.SphereGeometry(1, 18, 14);
-    for (const s of [-1, 1]) {
-      const foot = addOutlinedMesh(torso, footGeo, mSecondary, mOutline, [0.22 * bs, 0.14 * bs, 0.30 * bs], 1.08);
-      foot.position.set(s * bodyR[0] * 0.56, -bodyR[1] * 0.76, bodyR[2] * 0.52);
-    }
-
-    // 2. 头部轮廓
-    const headGeo = arch.boxy
-      ? new THREE.BoxGeometry(1.56, 1.52, 1.50)
-      : arch.pear
-        ? createPearSphereGeo(36, 26)
-        : new THREE.SphereGeometry(1, 36, 26);
-    const headMesh = addOutlinedMesh(headPartsGroup, headGeo, mPrimary, mOutline, headR, 1.055);
-    customHitMeshesHead.push(headMesh);
-
-    // 面颊浅色面罩区
-    const muzzleGeo = arch.boxy ? new THREE.BoxGeometry(1.05, 0.66, 0.36) : new THREE.SphereGeometry(1, 24, 18);
-    const muzzle = new THREE.Mesh(muzzleGeo, mSecondary);
-    muzzle.scale.set(headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32);
-    muzzle.position.set(0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76));
-    headPartsGroup.add(muzzle);
-
-    // 2.5 花纹与斑点 (pattern)
+  function rebuildPattern() {
+    disposeGroupChildren(patternHeadGroup, sharedMats);
+    disposeGroupChildren(patternTorsoGroup, sharedMats);
+    if (!rigMetrics || !matBank) return;
+    const { hs, bs, headR, bodyR, faceZ, eyeY, eyeX } = rigMetrics;
+    const { dark: mDark, accent: mAccent, darkFlat: mDarkFlat, white: mWhite, secondary: mSecondary } = matBank;
     const pattern = bp.parts.pattern || "none";
-    const faceZ = headR[2] * (arch.boxy ? 0.78 : arch.pear ? 0.99 : 0.96);
-    const eyeY = headR[1] * 0.08;
-    const eyeX = headR[0] * 0.36;
 
     if (pattern === "panda") {
       for (const s of [-1, 1]) {
@@ -578,13 +738,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         patch.scale.set(1.12, 0.88, 0.36);
         patch.rotation.z = s * -0.26;
         patch.position.set(s * eyeX * 0.96, eyeY - 0.01 * hs, faceZ * 0.92);
-        headPartsGroup.add(patch);
+        patternHeadGroup.add(patch);
       }
       const band = new THREE.Mesh(new THREE.TorusGeometry(bodyR[0] * 0.82, bodyR[1] * 0.16, 12, 28), mDark);
       band.rotation.x = Math.PI / 2;
       band.scale.set(1.0, bodyR[2] / Math.max(0.2, bodyR[0]), 1.0);
       band.position.set(0, bodyR[1] * 0.48, 0);
-      torso.add(band);
+      patternTorsoGroup.add(band);
     } else if (pattern === "calico") {
       const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.32 * hs, 18, 14), mAccent);
       p1.scale.set(1.05, 0.85, 0.52);
@@ -592,25 +752,25 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.26 * hs, 18, 14), mDark);
       p2.scale.set(1.0, 0.82, 0.48);
       p2.position.set(headR[0] * 0.50, headR[1] * 0.40, headR[2] * 0.48);
-      headPartsGroup.add(p1, p2);
+      patternHeadGroup.add(p1, p2);
       const bSpot = new THREE.Mesh(new THREE.SphereGeometry(0.28 * bs, 16, 14), mAccent);
       bSpot.scale.set(0.85, 1.05, 0.45);
       bSpot.position.set(bodyR[0] * 0.54, bodyR[1] * 0.12, bodyR[2] * 0.62);
-      torso.add(bSpot);
+      patternTorsoGroup.add(bSpot);
     } else if (pattern === "tabby") {
       for (const i of [-1, 0, 1]) {
         const stripe = new THREE.Mesh(new THREE.CapsuleGeometry(0.028 * hs, 0.16 * hs, 6, 10), mAccent);
         stripe.position.set(i * 0.11 * hs, headR[1] * 0.56, faceZ * 0.82);
         stripe.rotation.x = -0.35;
         stripe.rotation.z = -i * 0.14;
-        headPartsGroup.add(stripe);
+        patternHeadGroup.add(stripe);
       }
       for (const s of [-1, 1]) {
         for (const r of [-1, 1]) {
           const wh = new THREE.Mesh(new THREE.CapsuleGeometry(0.018 * hs, 0.13 * hs, 6, 8), mDarkFlat);
           wh.rotation.z = Math.PI / 2 + s * r * 0.16;
           wh.position.set(s * headR[0] * 0.72, -headR[1] * (0.12 + r * 0.08), faceZ * 0.78);
-          headPartsGroup.add(wh);
+          patternHeadGroup.add(wh);
         }
       }
     } else if (pattern === "tuxedo") {
@@ -618,19 +778,19 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       bib.rotation.z = Math.PI;
       bib.scale.set(1, 1, 0.24);
       bib.position.set(0, bodyR[1] * 0.22, bodyR[2] * 0.80);
-      torso.add(bib);
+      patternTorsoGroup.add(bib);
       for (const s of [-1, 1]) {
         const mask = new THREE.Mesh(new THREE.SphereGeometry(0.26 * hs, 16, 12), mSecondary);
         mask.scale.set(0.95, 0.55, 0.32);
         mask.position.set(s * headR[0] * 0.36, -headR[1] * 0.28, faceZ * 0.88);
-        headPartsGroup.add(mask);
+        patternHeadGroup.add(mask);
       }
     } else if (pattern === "spots") {
       const spotSpecs = [
-        [headPartsGroup, -headR[0] * 0.48, headR[1] * 0.34, faceZ * 0.78, 0.20 * hs, 0.17 * hs, 0.09 * hs],
-        [headPartsGroup, headR[0] * 0.54, -headR[1] * 0.12, faceZ * 0.70, 0.15 * hs, 0.13 * hs, 0.08 * hs],
-        [torso, -bodyR[0] * 0.54, bodyR[1] * 0.22, bodyR[2] * 0.64, 0.22 * bs, 0.18 * bs, 0.10 * bs],
-        [torso, bodyR[0] * 0.48, -bodyR[1] * 0.26, bodyR[2] * 0.68, 0.19 * bs, 0.16 * bs, 0.09 * bs],
+        [patternHeadGroup, -headR[0] * 0.48, headR[1] * 0.34, faceZ * 0.78, 0.20 * hs, 0.17 * hs, 0.09 * hs],
+        [patternHeadGroup, headR[0] * 0.54, -headR[1] * 0.12, faceZ * 0.70, 0.15 * hs, 0.13 * hs, 0.08 * hs],
+        [patternTorsoGroup, -bodyR[0] * 0.54, bodyR[1] * 0.22, bodyR[2] * 0.64, 0.22 * bs, 0.18 * bs, 0.10 * bs],
+        [patternTorsoGroup, bodyR[0] * 0.48, -bodyR[1] * 0.26, bodyR[2] * 0.68, 0.19 * bs, 0.16 * bs, 0.09 * bs],
       ];
       for (const [par, x, y, z, sx, sy, sz] of spotSpecs) {
         const sp = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 12), mAccent);
@@ -642,15 +802,21 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const hMesh = new THREE.Mesh(createHeartGeometry(0.36 * bs), mAccent);
       hMesh.scale.set(1, 1, 0.45);
       hMesh.position.set(0, -bodyR[1] * 0.06, bodyR[2] * 1.02);
-      torso.add(hMesh);
+      patternTorsoGroup.add(hMesh);
     } else if (pattern === "star-belly") {
       const st = new THREE.Mesh(new THREE.OctahedronGeometry(0.20 * bs, 0), mAccent);
       st.scale.set(1.0, 1.0, 0.42);
       st.position.set(0, -bodyR[1] * 0.06, bodyR[2] * 1.03);
-      torso.add(st);
+      patternTorsoGroup.add(st);
     }
+  }
 
-    // 3. 耳朵 / 头角（14 款）
+  function rebuildEars() {
+    disposeGroupChildren(earsGroup, sharedMats);
+    earNodes = [];
+    if (!rigMetrics || !matBank) return;
+    const { headR } = rigMetrics;
+    const { primary: mPrimary, secondary: mSecondary, accent: mAccent, outline: mOutline, dark: mDark, darkFlat: mDarkFlat } = matBank;
     const earType = bp.parts.ears;
     const eSize = bp.parts.earSize;
     const eSpread = bp.parts.earSpread;
@@ -667,7 +833,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       g.userData.baseRz = 0;
       earNodes.push(g);
       earsGroup.add(g);
-      customHitMeshesHead.push(g);
     } else if (earType !== "none") {
       for (const s of [-1, 1]) {
         const g = new THREE.Group();
@@ -683,7 +848,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           inner.scale.set(0.56, 0.64, 0.42);
           inner.position.set(0, h * 0.38, r * 0.26);
           g.add(inner);
-          customHitMeshesHead.push(outer);
         } else if (earType === "bunny") {
           const earGeo = new THREE.CapsuleGeometry(0.14 * eSize, 0.52 * eSize, 8, 16);
           g.position.set(s * headR[0] * 0.42 * eSpread, headR[1] * 0.84, -0.04);
@@ -694,7 +858,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           inner.scale.set(0.56, 0.72, 0.45);
           inner.position.set(0, 0.31 * eSize, 0.055 * eSize);
           g.add(inner);
-          customHitMeshesHead.push(ear);
         } else if (earType === "lop") {
           const earGeo = new THREE.CapsuleGeometry(0.15 * eSize, 0.56 * eSize, 8, 16);
           g.position.set(s * headR[0] * 0.88 * eSpread, headR[1] * 0.36, 0.04);
@@ -705,52 +868,46 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           inner.scale.set(0.54, 0.66, 0.42);
           inner.position.set(0, 0.36 * eSize, 0.06 * eSize);
           g.add(inner);
-          customHitMeshesHead.push(ear);
         } else if (earType === "puppy") {
           const earGeo = new THREE.SphereGeometry(0.22 * eSize, 18, 14);
           g.position.set(s * headR[0] * 0.82 * eSpread, headR[1] * 0.46, 0.04);
           g.rotation.set(0.12, 0, s * 0.42);
           const ear = addOutlinedMesh(g, earGeo, mAccent, mOutline, [0.76, 1.55, 0.52], 1.08);
           ear.position.y = -0.18 * eSize;
-          customHitMeshesHead.push(ear);
         } else if (earType === "bear" || earType === "panda") {
           const earGeo = new THREE.SphereGeometry(0.24 * eSize, 20, 16);
           g.position.set(s * headR[0] * 0.66 * eSpread, headR[1] * 0.78, -0.04);
           const earFill = earType === "panda" ? mDark : mPrimary;
-          const ear = addOutlinedMesh(g, earGeo, earFill, mOutline, [1, 1, 0.62], 1.08);
+          addOutlinedMesh(g, earGeo, earFill, mOutline, [1, 1, 0.62], 1.08);
           if (earType === "bear") {
             const inner = new THREE.Mesh(earGeo, mSecondary);
             inner.scale.set(0.56, 0.56, 0.45);
             inner.position.set(0, 0, 0.08 * eSize);
             g.add(inner);
           }
-          customHitMeshesHead.push(ear);
         } else if (earType === "mouse") {
           const earGeo = new THREE.SphereGeometry(0.32 * eSize, 22, 16);
           g.position.set(s * headR[0] * 0.72 * eSpread, headR[1] * 0.82, -0.04);
-          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1, 1, 0.34], 1.07);
+          addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1, 1, 0.34], 1.07);
           const inner = new THREE.Mesh(earGeo, mAccent);
           inner.scale.set(0.62, 0.62, 0.30);
           inner.position.set(0, 0, 0.06 * eSize);
           g.add(inner);
-          customHitMeshesHead.push(ear);
         } else if (earType === "capy") {
           const earGeo = new THREE.SphereGeometry(0.175 * eSize, 16, 12);
           g.position.set(s * headR[0] * 0.62 * eSpread, headR[1] * 0.76, -0.06);
           g.rotation.z = -s * 0.44;
-          const ear = addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.06, 0.90, 0.58], 1.09);
+          addOutlinedMesh(g, earGeo, mPrimary, mOutline, [1.06, 0.90, 0.58], 1.09);
           const inner = new THREE.Mesh(earGeo, mDark);
           inner.scale.set(0.52, 0.48, 0.36);
           inner.position.set(0, -0.01 * eSize, 0.055 * eSize);
           g.add(inner);
-          customHitMeshesHead.push(ear);
         } else if (earType === "horns") {
           const hornGeo = new THREE.ConeGeometry(0.14 * eSize, 0.44 * eSize, 16);
           g.position.set(s * headR[0] * 0.52 * eSpread, headR[1] * 0.80, 0.05);
           g.rotation.set(-0.24, 0, -s * 0.38);
           const horn = addOutlinedMesh(g, hornGeo, mAccent, mOutline, [1, 1, 1], 1.09);
           horn.position.y = 0.20 * eSize;
-          customHitMeshesHead.push(horn);
         } else if (earType === "dragon") {
           const baseHorn = new THREE.ConeGeometry(0.12 * eSize, 0.46 * eSize, 14);
           g.position.set(s * headR[0] * 0.48 * eSpread, headR[1] * 0.82, -0.02);
@@ -760,7 +917,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           const fin = addOutlinedMesh(g, new THREE.ConeGeometry(0.10 * eSize, 0.24 * eSize, 10), mPrimary, mOutline, [0.45, 1, 0.8], 1.09);
           fin.position.set(s * 0.22 * eSize, -0.26 * eSize, -0.04);
           fin.rotation.z = -s * 1.15;
-          customHitMeshesHead.push(h1);
         } else if (earType === "antenna") {
           const stemGeo = new THREE.CylinderGeometry(0.032 * eSize, 0.032 * eSize, 0.40 * eSize, 10);
           const tipGeo = new THREE.SphereGeometry(0.11 * eSize, 16, 12);
@@ -771,22 +927,39 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           const bulb = addOutlinedMesh(g, tipGeo, mAccent, mOutline, [1, 1, 1], 1.09);
           bulb.position.y = 0.40 * eSize;
           g.add(stem);
-          customHitMeshesHead.push(bulb);
         }
         g.userData.baseRz = g.rotation.z;
         earNodes.push(g);
         earsGroup.add(g);
       }
     }
+  }
 
-    // 4. 五官（11 款眼睛 / 腮红 / 10 款嘴巴）
+  function rebuildFace() {
+    disposeGroupChildren(faceGroup, sharedMats);
+    eyeNodes = [];
+    if (!rigMetrics || !matBank) return;
+    const { hs, headR, faceZ, eyeY, eyeX, mouthY, mouthZ } = rigMetrics;
+    const {
+      eye: mEye,
+      cheek: mCheek,
+      dark: mDark,
+      darkFlat: mDarkFlat,
+      accent: mAccent,
+      accentFlat: mAccentFlat,
+      facewear: mFacewear,
+      sunglassLens,
+      starLens,
+      outline: mOutline,
+      white: mWhite,
+    } = matBank;
+
     rightEye.set(eyeX, eyeY, faceZ);
     const eyeStyle = bp.parts.eyes;
-
     if (eyeStyle === "visor") {
       const visor = new THREE.Mesh(
         new THREE.BoxGeometry(headR[0] * 1.18, headR[1] * 0.34, 0.14),
-        flat(bp.colors.eye),
+        mEye,
       );
       visor.position.set(0, eyeY, faceZ);
       const bar = new THREE.Mesh(new THREE.BoxGeometry(headR[0] * 0.76, 0.045, 0.04), flat("#ffffff"));
@@ -820,7 +993,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         }
 
         if (isSparkle) {
-          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.082 * hs, 14, 10), flat(bp.colors.accent));
+          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.082 * hs, 14, 10), mAccentFlat);
           iris.scale.set(0.95, 0.72, 0.42);
           iris.position.set(0, -0.042 * hs, 0.032 * hs);
           const subDot = new THREE.Mesh(new THREE.SphereGeometry(0.024 * hs, 10, 8), flat("#ffffff"));
@@ -835,7 +1008,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           ht.position.set(0.015 * hs, -0.02 * hs, 0.056 * hs);
           openGroup.add(ht);
         } else if (eyeStyle === "cat") {
-          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.105 * hs, 14, 12), flat(bp.colors.accent));
+          const iris = new THREE.Mesh(new THREE.SphereGeometry(0.105 * hs, 14, 12), mAccentFlat);
           iris.scale.set(0.96, 1.08, 0.42);
           iris.position.z = 0.014 * hs;
           const slit = new THREE.Mesh(new THREE.CapsuleGeometry(0.024 * hs, 0.11 * hs, 6, 8), flat("#111111"));
@@ -874,9 +1047,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
-    const mouthY = -headR[1] * 0.22;
-    const muzzleFrontZ = headR[2] * ((arch.pear ? 0.80 : 0.76) + (arch.boxy ? 0.18 : 0.32));
-    const mouthZ = Math.max(faceZ + 0.03, muzzleFrontZ + 0.012);
     const mStyle = bp.parts.mouth;
     if (mStyle === "beak") {
       const beak = new THREE.Mesh(new THREE.ConeGeometry(0.14 * hs, 0.24 * hs, 14), mAccent);
@@ -942,14 +1112,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
     }
 
-    // 4.5 独立面饰 / 眼镜 (facewear)
     const fw = bp.parts.facewear || "none";
     const fwZ = faceZ + 0.075;
     if (fw === "round-glasses" || fw === "square-glasses" || fw === "sunglasses" || fw === "star-glasses") {
       const gGrp = new THREE.Group();
-      const lensOpacity = fw === "sunglasses" ? 0.86 : 0.22;
-      const lensCol = fw === "sunglasses" ? bp.parts.facewearColor : "#e0f2fe";
-      const mLens = new THREE.MeshBasicMaterial({ color: lensCol, transparent: true, opacity: lensOpacity, side: THREE.DoubleSide });
+      const mLens = fw === "sunglasses"
+        ? sunglassLens
+        : new THREE.MeshBasicMaterial({ color: "#e0f2fe", transparent: true, opacity: 0.22, side: THREE.DoubleSide });
       const bridge = new THREE.Mesh(new THREE.BoxGeometry(eyeX * 0.72, 0.032 * hs, 0.032 * hs), mFacewear);
       bridge.position.set(0, eyeY + 0.01 * hs, fwZ);
       gGrp.add(bridge);
@@ -985,12 +1154,11 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           const rim = new THREE.Mesh(new THREE.TorusGeometry(0.18 * hs, 0.028 * hs, 6, 5), mFacewear);
           rim.rotation.z = Math.PI * 0.1;
           rim.position.set(s * eyeX, eyeY, fwZ);
-          const lens = new THREE.Mesh(new THREE.CircleGeometry(0.16 * hs, 5), new THREE.MeshBasicMaterial({ color: bp.parts.facewearColor, transparent: true, opacity: 0.32 }));
+          const lens = new THREE.Mesh(new THREE.CircleGeometry(0.16 * hs, 5), starLens);
           lens.rotation.z = Math.PI * 0.1;
           lens.position.set(s * eyeX, eyeY, fwZ - 0.006);
           gGrp.add(rim, lens);
         }
-        // 眼镜腿
         const arm = new THREE.Mesh(new THREE.BoxGeometry(0.026 * hs, 0.026 * hs, headR[2] * 0.82), mFacewear);
         arm.position.set(s * (eyeX + 0.17 * hs), eyeY + 0.02 * hs, fwZ - headR[2] * 0.42);
         gGrp.add(arm);
@@ -1021,8 +1189,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       pleat.position.set(0, -headR[1] * 0.24, faceZ + headR[2] * 0.20);
       faceGroup.add(pleat);
     }
+  }
 
-    // 5. 尾巴 / 背部挂件（12 款）
+  function rebuildTail() {
+    disposeGroupChildren(tailGroup, sharedMats);
+    if (!rigMetrics || !matBank) return;
+    const { bs, bodyR, torsoY } = rigMetrics;
+    const { primary: mPrimary, secondary: mSecondary, accent: mAccent, dark: mDark, outfit: mOutfit, gold: mGold, outline: mOutline } = matBank;
     const tailType = bp.parts.tail;
     tailBaseRot.set(0, 0, 0);
     if (tailType === "cat" || tailType === "devil" || tailType === "dragon") {
@@ -1035,8 +1208,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const radius = tailType === "devil" ? 0.065 : tailType === "dragon" ? 0.125 : 0.11;
       const tGeo = new THREE.TubeGeometry(curve, 18, radius, 10, false);
       const tMat = tailType === "devil" ? mDark : mPrimary;
-      const tm = addOutlinedMesh(tailGroup, tGeo, tMat, mOutline, [1, 1, 1], 1.12);
-      customHitMeshesBody.push(tm);
+      addOutlinedMesh(tailGroup, tGeo, tMat, mOutline, [1, 1, 1], 1.12);
       if (tailType === "devil") {
         const spear = addOutlinedMesh(tailGroup, new THREE.ConeGeometry(0.16, 0.24, 4), mAccent, mOutline, [1, 1, 1], 1.12);
         spear.position.set(0.98, 1.06, -bodyR[2]);
@@ -1057,7 +1229,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.24 * bs, 16, 12), mSecondary);
       tip.position.set(0.92 * bs, 0.92 * bs, -bodyR[2] - 0.24);
       tailGroup.add(tip);
-      customHitMeshesBody.push(puff);
     } else if (tailType === "shiba") {
       const curl = addOutlinedMesh(tailGroup, new THREE.TorusGeometry(0.22 * bs, 0.11 * bs, 12, 22, Math.PI * 1.55), mPrimary, mOutline, [1, 1, 1], 1.10);
       curl.position.set(0, 0.62 * bs, -bodyR[2] * 0.98);
@@ -1066,12 +1237,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const tip = new THREE.Mesh(new THREE.SphereGeometry(0.115 * bs, 12, 10), mSecondary);
       tip.position.set(0, 0.80 * bs, -bodyR[2] * 0.98 - 0.08 * bs);
       tailGroup.add(tip);
-      customHitMeshesBody.push(curl);
     } else if (tailType === "bunny") {
       const bGeo = new THREE.SphereGeometry(0.24 * bs, 16, 14);
       const puff = addOutlinedMesh(tailGroup, bGeo, mSecondary, mOutline, [1, 1, 1], 1.09);
       puff.position.set(0, 0.38 * bs, -bodyR[2] * 0.92);
-      customHitMeshesBody.push(puff);
     } else if (tailType === "mermaid") {
       const stem = addOutlinedMesh(tailGroup, new THREE.ConeGeometry(0.20 * bs, 0.68 * bs, 14), mAccent, mOutline, [1, 1, 0.65], 1.09);
       stem.position.set(0, 0.38 * bs, -bodyR[2] - 0.18 * bs);
@@ -1081,7 +1250,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         fin.position.set(s * 0.18 * bs, 0.24 * bs, -bodyR[2] - 0.56 * bs);
         fin.rotation.set(0.3, s * 0.25, s * -0.45);
       }
-      customHitMeshesBody.push(stem);
     } else if (tailType === "wings" || tailType === "bat-wings") {
       const wGeo = tailType === "bat-wings"
         ? new THREE.ConeGeometry(0.34 * bs, 0.62 * bs, 4)
@@ -1098,7 +1266,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         );
         wing.position.set(s * (bodyR[0] + 0.32 * bs), bodyR[1] * 0.92, -bodyR[2] * 0.55);
         wing.rotation.set(0.2, s * 0.4, s * (tailType === "bat-wings" ? -0.95 : 0.28));
-        customHitMeshesBody.push(wing);
       }
     } else if (tailType === "backpack") {
       const bag = addOutlinedMesh(tailGroup, new THREE.BoxGeometry(0.68 * bs, 0.72 * bs, 0.36 * bs), mAccent, mOutline, [1, 1, 1], 1.08);
@@ -1108,7 +1275,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.12 * bs, 0.10 * bs, 0.06 * bs), mGold);
       buckle.position.set(0, torsoY + 0.16 * bs, -bodyR[2] - 0.36 * bs);
       tailGroup.add(buckle);
-      customHitMeshesBody.push(bag);
     } else if (tailType === "ribbon-back") {
       const y = torsoY + 0.14 * bs;
       const z = -bodyR[2] - 0.12 * bs;
@@ -1122,13 +1288,15 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
       const knot = addOutlinedMesh(tailGroup, new THREE.SphereGeometry(0.11 * bs, 12, 10), mAccent, mOutline, [1, 1, 0.7], 1.12);
       knot.position.set(0, y, z - 0.03);
-      customHitMeshesBody.push(knot);
     }
+  }
 
-    // 5.5 独立穿搭 / 颈饰 (outfit)
+  function rebuildOutfit() {
+    disposeGroupChildren(outfitGroup, sharedMats);
+    if (!rigMetrics || !matBank) return;
+    const { bs, bodyR, torsoY, neckY, neckR } = rigMetrics;
+    const { outfit: mOutfit, secondary: mSecondary, white: mWhite, gold: mGold, darkFlat: mDarkFlat, outline: mOutline } = matBank;
     const outfit = bp.parts.outfit || "none";
-    const neckY = headY - headR[1] * 0.86;
-    const neckR = Math.min(bodyR[0], headR[0]) * 0.72;
     if (outfit === "scarf") {
       const wrap = addOutlinedMesh(outfitGroup, new THREE.TorusGeometry(neckR, 0.13 * bs, 12, 26), mOutfit, mOutline, [1, 1, 0.88], 1.09);
       wrap.rotation.x = Math.PI / 2;
@@ -1209,8 +1377,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         outfitGroup.add(string);
       }
     }
+  }
 
-    // 6. 工坊拓展头饰（17 款：其中 headphones / visor / halo / crown 交由 themeCtrl，其余 12 款在此渲染）
+  function rebuildAccessory() {
+    disposeGroupChildren(headAccExtraGroup, sharedMats);
+    if (!rigMetrics || !matBank) return;
+    const { hs, headR, eyeY } = rigMetrics;
+    const { accCol: mAccCol, accFlat: mAccFlat, dark: mDark, white: mWhite, gold: mGold, leaf: mLeaf, outline: mOutline } = matBank;
     const accType = bp.parts.accessory;
     if (accType === "bow") {
       for (const s of [-1, 1]) {
@@ -1239,7 +1412,6 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     } else if (accType === "orange") {
       const yuzu = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.22 * hs, 20, 16), mAccCol, mOutline, [1.14, 0.86, 1.14], 1.08);
       yuzu.position.set(0, headR[1] * 1.08, 0.04);
-      const mLeaf = createSurfaceMat("#4ade80", finish);
       const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.028 * hs, 0.10 * hs, 8), mLeaf);
       stem.position.set(0, headR[1] * 1.08 + 0.20 * hs, 0.04);
       const leaf = addOutlinedMesh(headAccExtraGroup, new THREE.SphereGeometry(0.085 * hs, 12, 10), mLeaf, mOutline, [1.55, 0.42, 0.72], 1.12);
@@ -1323,15 +1495,22 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         const catEar = addOutlinedMesh(headAccExtraGroup, new THREE.ConeGeometry(0.14 * hs, 0.28 * hs, 14), mDark, mOutline, [1, 1, 0.56], 1.10);
         catEar.position.set(s * headR[0] * 0.56, headR[1] * 1.06, 0.02);
         catEar.rotation.z = -s * 0.26;
-        const glow = new THREE.Mesh(new THREE.ConeGeometry(0.08 * hs, 0.17 * hs, 12), flat(bp.parts.accessoryColor || "#38bdf8"));
+        const glow = new THREE.Mesh(new THREE.ConeGeometry(0.08 * hs, 0.17 * hs, 12), mAccFlat);
         glow.scale.set(1, 1, 0.5);
         glow.position.set(s * headR[0] * 0.56, headR[1] * 1.05, 0.08);
         glow.rotation.z = -s * 0.26;
         headAccExtraGroup.add(glow);
       }
     }
+  }
 
-    // 7. 自由 3D 积木挂件（blocks）
+  function rebuildBlocks() {
+    disposeGroupChildren(headBlocksGroup, sharedMats);
+    disposeGroupChildren(bodyBlocksGroup, sharedMats);
+    if (!rigMetrics || !matBank) return;
+    const { bodyR } = rigMetrics;
+    const finish = bp.parts.finish || "vinyl";
+    const mOutline = matBank.outline;
     for (const blk of bp.blocks || []) {
       const parent = blk.attach === "body" ? bodyBlocksGroup : headBlocksGroup;
       const geo = createBlockGeometry(blk.shape);
@@ -1346,82 +1525,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       const posY = blk.attach === "body" ? blk.y + bodyR[1] * 0.72 : blk.y;
       blkGrp.position.set(blk.x, posY, blk.z);
       blkGrp.rotation.set(blk.rx, blk.ry, blk.rz);
-      if (blk.attach === "body") customHitMeshesBody.push(blkGrp);
-      else customHitMeshesHead.push(blkGrp);
     }
+  }
 
-    // 8. 两段式软弧上臂 + 圆肘球 + 前臂 + 小爪爪（共享模板值 stencilRef = 5，无缝合并轮廓并自然屈肘，告别直棍臂）
-    const armRadius = 0.145;
-    const upperSegGeo = new THREE.CylinderGeometry(armRadius, armRadius, 1, 14);
-    const forearmSegGeo = new THREE.CylinderGeometry(armRadius * 0.94, armRadius, 1, 14);
-    const jointSphereGeo = new THREE.SphereGeometry(armRadius, 14, 12);
-    const handGeo = new THREE.SphereGeometry(1, 18, 14);
-    const primaryCol = new THREE.Color(bp.colors.primary);
-    const coverInk = deriveCoverInkColor(primaryCol, mOutline.color);
-    const coverColorUniform = { value: mOutline.color.clone() };
-    armOutlineState = {
-      baseColor: mOutline.color.clone(),
-      coverColor: coverInk,
-      colorUniform: coverColorUniform,
-    };
-    const armFill = createSurfaceMat(bp.colors.primary, finish, { stencilRef: 5 });
-    const handFill = createSurfaceMat(bp.colors.secondary, finish, { stencilRef: 5 });
-    const makeLimbOutlineMat = (restScale) => new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      stencilWrite: true,
-      stencilRef: 5,
-      stencilFunc: THREE.NotEqualStencilFunc,
-      uniforms: {
-        uColor: coverColorUniform,
-        uCover: coverInkAmount,
-        uRestScale: { value: restScale },
-      },
-      vertexShader: `
-        uniform float uCover;
-        uniform float uRestScale;
-        void main() {
-          vec4 mvRest = modelViewMatrix * vec4(position * uRestScale, 1.0);
-          vec4 mvBase = modelViewMatrix * vec4(position, 1.0);
-          vec3 nView = normalMatrix * normal;
-          float nLen = length(nView);
-          vec3 coverDir = nLen > 1e-5 ? nView / nLen : vec3(0.0, 0.0, 1.0);
-          vec4 mvCover = vec4(mvBase.xyz + coverDir * 0.028 + vec3(0.0, 0.0, 0.045), 1.0);
-          gl_Position = projectionMatrix * mix(mvRest, mvCover, uCover);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        void main() {
-          gl_FragColor = vec4(uColor, 1.0);
-          #include <colorspace_fragment>
-        }
-      `,
-    });
-    const armOutMat = makeLimbOutlineMat(1.12);
-    const handOutMat = makeLimbOutlineMat(1.10);
-    for (const side of ["L", "R"]) {
-      const p = pawRig[side];
-      p.coverShoulder.set(
-        (side === "L" ? -1 : 1) * bodyR[0] * 0.46,
-        torso.position.y + bodyR[1] * 0.4,
-        torso.position.z + bodyR[2] * 0.72,
-      );
-      const upperGrp = addStenciledLimbPart(p.group, upperSegGeo, armFill, armOutMat, [1, 1, 1]);
-      const forearmGrp = addStenciledLimbPart(p.group, forearmSegGeo, armFill, armOutMat, [1, 1, 1]);
-      const elbowGrp = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
-      const shCapGrp = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
-      const handGrp = addStenciledLimbPart(p.group, handGeo, handFill, handOutMat, [0.21 * bs, 0.13 * bs, 0.25 * bs]);
-      p.armMesh = upperGrp;
-      p.forearmMesh = forearmGrp;
-      p.elbowMesh = elbowGrp;
-      p.shoulderCapMesh = shCapGrp;
-      p.armRim = null;
-      p.handMesh = handGrp;
-      p.handRim = null;
-      customHitMeshesBody.push(handGrp);
-    }
-
+  function rebuildThemeCtrl() {
     if (themeCtrl) themeCtrl.dispose();
     themeCtrl = createThemeController({
       skinId: "custom",
@@ -1438,6 +1545,116 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     });
     const ownTheme = petToThemeExtract(bp);
     themeCtrl.apply(externalTheme || ownTheme);
+  }
+
+  function rebuildCharacter() {
+    disposeGroupChildren(patternHeadGroup, sharedMats);
+    disposeGroupChildren(patternTorsoGroup, sharedMats);
+    if (patternTorsoGroup.parent) patternTorsoGroup.parent.remove(patternTorsoGroup);
+    disposeGroupChildren(torso, sharedMats);
+    disposeGroupChildren(outfitGroup, sharedMats);
+    disposeGroupChildren(tailGroup, sharedMats);
+    disposeGroupChildren(bodyBlocksGroup, sharedMats);
+    disposeGroupChildren(headPartsGroup, sharedMats);
+    disposeGroupChildren(earsGroup, sharedMats);
+    disposeGroupChildren(faceGroup, sharedMats);
+    disposeGroupChildren(headAccExtraGroup, sharedMats);
+    disposeGroupChildren(headBlocksGroup, sharedMats);
+    for (const side of ["L", "R"]) disposeGroupChildren(pawRig[side].group, sharedMats);
+    eyeNodes = [];
+    earNodes = [];
+
+    rebuildMouseRig();
+    initMatBank();
+
+    const arch = ARCH_PRESETS[bp.body.archetype] || ARCH_PRESETS.chubby;
+    const hs = bp.body.headScale;
+    const bs = bp.body.bodyScale;
+    const ch = bp.body.chubbiness;
+
+    const headR = [arch.headR[0] * hs * (0.9 + ch * 0.1), arch.headR[1] * hs, arch.headR[2] * hs * (0.9 + ch * 0.1)];
+    const bodyR = [arch.bodyR[0] * bs * ch, arch.bodyR[1] * bs, arch.bodyR[2] * bs * ch];
+    const headY = 0.6 + bodyR[1] * 1.48;
+    const torsoY = bodyR[1] * 0.88;
+    const faceZ = headR[2] * (arch.boxy ? 0.78 : arch.pear ? 0.99 : 0.96);
+    const eyeY = headR[1] * 0.08;
+    const eyeX = headR[0] * 0.36;
+    const mouthY = -headR[1] * 0.22;
+    const muzzleFrontZ = headR[2] * ((arch.pear ? 0.80 : 0.76) + (arch.boxy ? 0.18 : 0.32));
+    const mouthZ = Math.max(faceZ + 0.03, muzzleFrontZ + 0.012);
+    const neckY = headY - headR[1] * 0.86;
+    const neckR = Math.min(bodyR[0], headR[0]) * 0.72;
+
+    rigMetrics = { arch, hs, bs, ch, headR, bodyR, headY, torsoY, faceZ, eyeY, eyeX, mouthY, mouthZ, neckY, neckR };
+    head.position.set(0, headY, 0.14);
+    headAnchors = { rx: headR[0], topY: headR[1], eyeY: 0.04, frontZ: headR[2], scale: hs * 0.9 };
+
+    const { primary: mPrimary, secondary: mSecondary, outline: mOutline, armFill, handFill, armOutMat, handOutMat } = matBank;
+
+    // 1. 躯干与肚皮 + 小脚脚
+    const bodyGeo = arch.boxy ? new THREE.BoxGeometry(1.56, 1.56, 1.48) : new THREE.SphereGeometry(1, 32, 24);
+    addOutlinedMesh(torso, bodyGeo, mPrimary, mOutline, bodyR, 1.055);
+    torso.position.set(0, torsoY, -0.04);
+
+    const bellyGeo = arch.boxy ? new THREE.BoxGeometry(1.12, 1.15, 0.45) : new THREE.SphereGeometry(1, 24, 18);
+    const belly = new THREE.Mesh(bellyGeo, mSecondary);
+    belly.scale.set(bodyR[0] * 0.62, bodyR[1] * 0.66, bodyR[2] * 0.35);
+    belly.position.set(0, -bodyR[1] * 0.08, bodyR[2] * 0.72);
+    torso.add(belly);
+
+    const footGeo = new THREE.SphereGeometry(1, 18, 14);
+    for (const s of [-1, 1]) {
+      const foot = addOutlinedMesh(torso, footGeo, mSecondary, mOutline, [0.22 * bs, 0.14 * bs, 0.30 * bs], 1.08);
+      foot.position.set(s * bodyR[0] * 0.56, -bodyR[1] * 0.76, bodyR[2] * 0.52);
+    }
+    torso.add(patternTorsoGroup);
+
+    // 2. 头部轮廓 + 面罩区
+    const headGeo = arch.boxy
+      ? new THREE.BoxGeometry(1.56, 1.52, 1.50)
+      : arch.pear
+        ? createPearSphereGeo(36, 26)
+        : new THREE.SphereGeometry(1, 36, 26);
+    addOutlinedMesh(headPartsGroup, headGeo, mPrimary, mOutline, headR, 1.055);
+
+    const muzzleGeo = arch.boxy ? new THREE.BoxGeometry(1.05, 0.66, 0.36) : new THREE.SphereGeometry(1, 24, 18);
+    const muzzle = new THREE.Mesh(muzzleGeo, mSecondary);
+    muzzle.scale.set(headR[0] * 0.62, headR[1] * 0.42, headR[2] * 0.32);
+    muzzle.position.set(0, -headR[1] * 0.24, headR[2] * (arch.pear ? 0.80 : 0.76));
+    headPartsGroup.add(muzzle);
+
+    // 3–7. 各独立部位子组
+    rebuildPattern();
+    rebuildEars();
+    rebuildFace();
+    rebuildTail();
+    rebuildOutfit();
+    rebuildAccessory();
+    rebuildBlocks();
+
+    // 8. 两段式软弧上臂 + 圆肘球 + 前臂 + 小爪爪（共享模板值 stencilRef = 5）
+    const armRadius = 0.145;
+    const upperSegGeo = new THREE.CylinderGeometry(armRadius, armRadius, 1, 14);
+    const forearmSegGeo = new THREE.CylinderGeometry(armRadius * 0.94, armRadius, 1, 14);
+    const jointSphereGeo = new THREE.SphereGeometry(armRadius, 14, 12);
+    const handGeo = new THREE.SphereGeometry(1, 18, 14);
+    for (const side of ["L", "R"]) {
+      const p = pawRig[side];
+      p.coverShoulder.set(
+        (side === "L" ? -1 : 1) * bodyR[0] * 0.46,
+        torso.position.y + bodyR[1] * 0.4,
+        torso.position.z + bodyR[2] * 0.72,
+      );
+      p.armMesh = addStenciledLimbPart(p.group, upperSegGeo, armFill, armOutMat, [1, 1, 1]);
+      p.forearmMesh = addStenciledLimbPart(p.group, forearmSegGeo, armFill, armOutMat, [1, 1, 1]);
+      p.elbowMesh = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
+      p.shoulderCapMesh = addStenciledLimbPart(p.group, jointSphereGeo, armFill, armOutMat, [1, 1, 1]);
+      p.armRim = null;
+      p.handMesh = addStenciledLimbPart(p.group, handGeo, handFill, handOutMat, [0.21 * bs, 0.13 * bs, 0.25 * bs]);
+      p.handRim = null;
+    }
+
+    rebuildThemeCtrl();
     const vfxPal = deriveVfxPalette(bp.colors.accent, bp.colors.primary);
     if (ipVfx) {
       ipVfx.setPalette(vfxPal);
@@ -1450,6 +1667,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
         palette: vfxPal,
       });
     }
+    syncHitMeshes();
+    rebuildStats.full++;
   }
 
   rebuildCharacter();
@@ -1490,7 +1709,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   const S = {
     sx: 0, fwd: 0, lean: 0, shiftX: 0, shiftZ: 0, leanX: 0, leanZ: 0, deskAmt: 0, turn: 0, nod: 0, tilt: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4200, blinkUntil: 0,
-    pet: 0, grab: 0, shield: 0, tail: 0,
+    pet: 0, grab: 0, shield: 0, tail: 0, aiThinkAmt: 0,
     jumpAt: -1e9, aiSecondHopAt: 0, waveAt: -1e9, waveAmt: 0,
     lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiNextWaveAt: 0,
     idleActKind: null, idleActStart: -1e9, idleActDur: 6000, idleActNextAt: performance.now() + 5800, lastIdleIdx: -1,
@@ -1698,6 +1917,21 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: rhythmActive,
+    });
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 6.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
     S.shield += ((shielding ? 1 : 0) - S.shield) * ease(shielding ? 14 : 9);
@@ -1731,7 +1965,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const ep = edgePeek.update(state, dt, t, { asleep });
 
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
-    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && Math.abs(orbitAngle) < 0.05;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && !aiThinking && ep.amt < 0.05 && Math.abs(orbitAngle) < 0.05;
     if (actDbg) {
       S.idleActKind = actDbg.kind;
     } else if (!canIdleAct) {
@@ -1876,6 +2110,14 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       nodT = mix(nodT, mix(ep.headNod, nodT, lookWeight), ep.amt);
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
+    if (S.aiThinkAmt > 0.01 && !asleep && !grabbed && !shielding && !petting && !aiCelebrating && !aiWaiting && ep.amt < 0.05) {
+      const thinkTurn = -0.07 + Math.sin(t / 2400) * 0.04;
+      const thinkNod = -0.07 + Math.sin(t / 1900) * 0.02;
+      const thinkTilt = -0.10 + Math.sin(t / 2100) * 0.02;
+      turnT = mix(turnT, thinkTurn, S.aiThinkAmt);
+      nodT = mix(nodT, thinkNod, S.aiThinkAmt);
+      tiltT = mix(tiltT, thinkTilt, S.aiThinkAmt);
+    }
     const shieldHead = shielding || S.shield > 0.08;
     S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7);
     S.nod += (nodT - S.nod) * ease(shieldHead ? 15 : 6);
@@ -1897,8 +2139,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const lidT = Math.max(sleep, dozeRestW, state.close || 0, S.shield, blinking ? 1 : 0, petting ? 1 : 0);
     S.lid += (lidT - S.lid) * ease(22);
     const globalShut = S.lid > 0.65 || bp.parts.eyes === "sleepy";
-    const pupilDx = ep.amt > 0.02 && !show ? clamp(ep.gazeX * 0.11 + (follow ? clamp(pdx * 0.03, -0.015, 0.015) : 0), -0.032, 0.032) : peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : 0;
-    const pupilDy = ep.amt > 0.02 && !show ? clamp(ep.gazeY * 0.10, -0.025, 0.025) : peeking && rhythmActive ? -0.004 : follow ? clamp(pdy * 0.06, -0.03, 0.03) : 0;
+    const thinkDx = S.aiThinkAmt > 0.02 && !follow ? Math.sin(t / 2400) * 0.014 * S.aiThinkAmt : 0;
+    const thinkDy = S.aiThinkAmt > 0.02 && !follow ? -0.014 * S.aiThinkAmt : 0;
+    const pupilDx = ep.amt > 0.02 && !show ? clamp(ep.gazeX * 0.11 + (follow ? clamp(pdx * 0.03, -0.015, 0.015) : 0), -0.032, 0.032) : peeking && rhythmActive ? peekDir * 0.028 : follow ? clamp(pdx * 0.06, -0.03, 0.03) : peeking ? peekDir * 0.022 : thinkDx;
+    const pupilDy = ep.amt > 0.02 && !show ? clamp(ep.gazeY * 0.10, -0.025, 0.025) : peeking && rhythmActive ? -0.004 : follow ? clamp(pdy * 0.06, -0.03, 0.03) : thinkDy;
     for (const e of eyeNodes) {
       if (e.isVisor) continue;
       const shut = globalShut || !!e.alwaysShut;
@@ -1977,6 +2221,13 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.70 + Math.sin(t / 72) * 0.16, 1.48 + Math.cos(t / 72) * 0.06, 0.76);
             p.pos.lerp(goal, ease(18));
+          } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
+            // 托腮思考安全位：轻抬于右下颊外侧前方，保证零穿脸
+            const thinkX = headAnchors.rx * 0.86 + 0.14 * bodyScale;
+            const thinkY = head.position.y - headAnchors.topY * 0.62 + Math.sin(S.phase * 0.7) * 0.018;
+            const thinkZ = head.position.z + headAnchors.frontZ * 0.82 + 0.16 * bodyScale;
+            goal.copy(REST[side]).lerp(actGoal.set(thinkX, thinkY, thinkZ), S.aiThinkAmt);
+            p.pos.lerp(goal, ease(12));
           } else if (show && hover) {
             goal.copy(HOVER[side]);
             p.pos.lerp(goal, ease(20));
@@ -2015,7 +2266,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       }
       shWorld.lerp(p.coverShoulder, coverPose);
       const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
-      const allowLong = Math.max(coverPose, ep.amt, aiCelebrating ? 0.35 : 0, S.waveAmt * 0.3);
+      const allowLong = Math.max(coverPose, ep.amt, aiCelebrating ? 0.35 : 0, S.waveAmt * 0.3, side === "R" ? S.aiThinkAmt * 0.45 : 0);
       const maxArmLen = mix(restLen * 1.12, 2.35 * bodyScale, allowLong);
       dirVec.subVectors(p.pos, shWorld);
       const rawLen = dirVec.length();
@@ -2070,6 +2321,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
     const customSleepFx = fxBlocked ? 0 : (asleep ? 1 : dozeRestW);
     const customMoodFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : clamp(swayW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    const customThinkFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx
       ? ipVfx.update({
@@ -2077,6 +2329,7 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           sleepAmt: customSleepFx,
           snoreAmt: 0,
           moodAmt: customMoodFx,
+          thinkAmt: customThinkFx,
           offsetX: 0.74,
           offsetY: 0.34,
           haloX: 1.02,
@@ -2088,13 +2341,184 @@ export function createCustomLive(canvas, initialBlueprint = null) {
           dt,
         })
       : { animating: false };
-    const actDelta = Math.abs(swayGoal - S.swayAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01;
-    S.actAnimating = actDelta || S.idleActKind === "happy_sway" || (S.idleActKind === "pillow_doze" && (actU < 0.20 || actU > 0.80)) || (ju >= 0 && ju < 1) || vfxRes.animating;
+    const actDelta = Math.abs(swayGoal - S.swayAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01 || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.01;
+    S.actAnimating = actDelta || S.aiThinkAmt > 0.02 || S.idleActKind === "happy_sway" || (S.idleActKind === "pillow_doze" && (actU < 0.20 || actU > 0.80)) || (ju >= 0 && ju < 1) || vfxRes.animating;
 
     themeCtrl?.update(t * 0.001);
     kbReveal.apply(show, dt);
     renderer.render(scene, camera);
     kbReveal.restore();
+  }
+
+  function renderSnapshotFrame({
+    width = 512,
+    height = 512,
+    dpr = 1,
+    angleDeg = -16,
+    showKeyboard = true,
+    background = "transparent",
+  } = {}) {
+    if (disposed) return;
+    const safeW = Math.max(64, Math.min(2048, Math.round(Number(width) || 512)));
+    const safeH = Math.max(64, Math.min(2048, Math.round(Number(height) || 512)));
+    const safeDpr = Math.max(1, Math.min(3, Number(dpr) || 1));
+
+    renderer.setPixelRatio(safeDpr);
+    renderer.setSize(safeW, safeH, false);
+    camera.aspect = safeW / safeH;
+    camera.updateProjectionMatrix();
+
+    // 锁定确定性 Hero 展台帧：固定 3/4 视角、固定呼吸与睁眼微笑相位、零随机眨眼与指针抖动
+    const prevClearCol = new THREE.Color();
+    renderer.getClearColor(prevClearCol);
+    const prevClearAlpha = renderer.getClearAlpha();
+    if (!background || background === "transparent") {
+      renderer.setClearColor(0x000000, 0);
+    } else {
+      renderer.setClearColor(new THREE.Color(background), 1);
+    }
+
+    const rad = ((Number(angleDeg) || 0) * Math.PI) / 180;
+    orbitAngle = rad;
+    stageRoot.rotation.set(0, rad, 0);
+    const heroBreath = Math.sin(0.45);
+    upper.scale.set(1 + heroBreath * 0.012, 1 + heroBreath * 0.012, 1 + heroBreath * 0.016);
+    upper.rotation.set(0, 0, 0);
+    pet.position.set(0, 0, PET_Z);
+    pet.rotation.set(0, 0, 0);
+    tailGroup.rotation.y = 0.04;
+    head.rotation.set(-0.02, 0.0, 0.04);
+    for (const en of earNodes) en.rotation.z = en.userData.baseRz || 0;
+    const isSleepyEyes = bp.parts.eyes === "sleepy";
+    for (const e of eyeNodes) {
+      if (e.isVisor) continue;
+      const shut = isSleepyEyes || !!e.alwaysShut;
+      e.open.visible = !shut;
+      e.shut.visible = shut;
+      if (!shut && e.pupil) {
+        e.pupil.position.x = -0.035 * bp.body.headScale;
+        e.pupil.position.y = 0.035 * bp.body.headScale;
+      }
+    }
+    coverInkAmount.value = 0;
+    if (armOutlineState) armOutlineState.colorUniform.value.copy(armOutlineState.baseColor);
+    const bodyScale = bp.body.bodyScale;
+    for (const side of ["L", "R"]) {
+      const p = pawRig[side];
+      p.pos.copy(REST[side]);
+      shWorld.copy(SHOULDER[side]).multiplyScalar(bodyScale);
+      const restLen = Math.max(0.85, SHOULDER[side].distanceTo(REST[side])) * bodyScale;
+      dirVec.subVectors(p.pos, shWorld);
+      const rawLen = dirVec.length();
+      const clampedLen = clamp(rawLen, 0.15, restLen * 1.12);
+      if (rawLen > 1e-5) dirVec.divideScalar(rawLen);
+      else dirVec.set(0, -1, 0);
+      pawEnd.copy(shWorld).addScaledVector(dirVec, clampedLen);
+      if (p.handMesh) p.handMesh.position.copy(pawEnd);
+      const sSign = side === "L" ? -1 : 1;
+      const bendW = smooth(0.26, 0.72, clampedLen);
+      elbowVec.copy(shWorld).add(pawEnd).multiplyScalar(0.5);
+      elbowVec.x += sSign * 0.08 * bodyScale * bendW;
+      elbowVec.y += 0.02 * bodyScale * bendW;
+      elbowVec.z += 0.16 * bodyScale * bendW;
+      if (p.shoulderCapMesh) {
+        p.shoulderCapMesh.position.copy(shWorld);
+        p.shoulderCapMesh.scale.setScalar(bodyScale);
+      }
+      if (p.elbowMesh) {
+        p.elbowMesh.position.copy(elbowVec);
+        p.elbowMesh.scale.setScalar(bodyScale);
+      }
+      if (p.armMesh) {
+        segDir.subVectors(elbowVec, shWorld);
+        const segLen = Math.max(0.05, segDir.length());
+        segDir.divideScalar(segLen);
+        midVec.copy(shWorld).add(elbowVec).multiplyScalar(0.5);
+        p.armMesh.position.copy(midVec);
+        p.armMesh.quaternion.setFromUnitVectors(upVec, segDir);
+        p.armMesh.scale.set(bodyScale, segLen, bodyScale);
+      }
+      if (p.forearmMesh) {
+        segDir.subVectors(pawEnd, elbowVec);
+        const segLen = Math.max(0.05, segDir.length());
+        segDir.divideScalar(segLen);
+        midVec.copy(elbowVec).add(pawEnd).multiplyScalar(0.5);
+        p.forearmMesh.position.copy(midVec);
+        p.forearmMesh.quaternion.setFromUnitVectors(upVec, segDir);
+        p.forearmMesh.scale.set(bodyScale, segLen, bodyScale);
+      }
+    }
+
+    const prevBoardVis = board.visible;
+    const prevMouseVis = mouseContainer.visible;
+    const prevVfxVis = ipVfx?.group ? ipVfx.group.visible : false;
+    board.visible = !!showKeyboard;
+    mouseContainer.visible = !!showKeyboard;
+    if (ipVfx?.group) ipVfx.group.visible = false;
+    themeCtrl?.update(0);
+    stageRoot.updateMatrixWorld(true);
+    renderer.render(scene, camera);
+
+    board.visible = prevBoardVis;
+    mouseContainer.visible = prevMouseVis;
+    if (ipVfx?.group) ipVfx.group.visible = prevVfxVis;
+    renderer.setClearColor(prevClearCol, prevClearAlpha);
+  }
+
+  function applyBlueprintPatch(raw) {
+    const next = normalizePetBlueprint(raw);
+    const dirty = classifyBlueprintDirtyFlags(bp, next);
+    rebuildStats.lastDirty = dirty;
+    bp = next;
+    externalTheme = null;
+    if (dirty.full) {
+      rebuildCharacter();
+      return dirty;
+    }
+    let touchedGeometry = false;
+    if (dirty.materials) syncMatBank();
+    if (dirty.pattern) {
+      rebuildPattern();
+      touchedGeometry = true;
+    }
+    if (dirty.ears) {
+      rebuildEars();
+      touchedGeometry = true;
+    }
+    if (dirty.face) {
+      rebuildFace();
+      touchedGeometry = true;
+    }
+    if (dirty.tail) {
+      rebuildTail();
+      touchedGeometry = true;
+    }
+    if (dirty.outfit) {
+      rebuildOutfit();
+      touchedGeometry = true;
+    }
+    if (dirty.accessory) {
+      rebuildAccessory();
+      touchedGeometry = true;
+    }
+    if (dirty.blocks) {
+      rebuildBlocks();
+      touchedGeometry = true;
+    }
+    if (dirty.keyboard) {
+      rebuildMouseRig();
+      rebuildThemeCtrl();
+      touchedGeometry = true;
+    } else if (dirty.theme) {
+      themeCtrl?.apply(petToThemeExtract(bp));
+    }
+    if (touchedGeometry) {
+      syncHitMeshes();
+      rebuildStats.partial++;
+    } else if (dirty.materials || dirty.theme) {
+      rebuildStats.materialOnly++;
+    }
+    return dirty;
   }
 
   function dispose() {
@@ -2106,10 +2530,12 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       o.geometry?.dispose?.();
       const list = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of list) {
+        if (sharedMats.has(m)) continue;
         m.map?.dispose?.();
         m.dispose?.();
       }
     });
+    disposeMatBank();
     renderer.dispose();
     renderer.forceContextLoss?.();
   }
@@ -2144,14 +2570,86 @@ export function createCustomLive(canvas, initialBlueprint = null) {
       themeCtrl?.apply(externalTheme || petToThemeExtract(bp));
     },
     getTheme: () => themeCtrl?.get() || null,
-    setBlueprint: (raw) => {
-      bp = normalizePetBlueprint(raw);
-      externalTheme = null;
-      rebuildCharacter();
-    },
+    setBlueprint: applyBlueprintPatch,
     getBlueprint: () => bp,
+    getRebuildStats: () => ({ ...rebuildStats }),
+    renderSnapshotFrame,
     setOrbitAngle: (rad) => {
       orbitAngle = Number(rad) || 0;
     },
   };
+}
+
+let sharedSnapshotCanvas = null;
+let sharedSnapshotLive = null;
+
+/**
+ * 确定性单帧 2x 快照导出器：
+ * 复用内部共享离屏 canvas 与 WebGLRenderer，锁定 -16° 3/4 潮玩展示角、固定呼吸与睁眼微笑相位，
+ * 返回 `{ dataUrl, width, height, blueprint, toBlob }`，供 AI 创作预览、P2 广场与自动化验收直接复用。
+ */
+export function renderBlueprintSnapshot(
+  bp,
+  {
+    width = 512,
+    height = 512,
+    dpr = 1,
+    angleDeg = -16,
+    showKeyboard = true,
+    background = "transparent",
+    format = "image/webp",
+    quality = 0.88,
+  } = {},
+) {
+  if (typeof document === "undefined") {
+    throw new Error("renderBlueprintSnapshot requires a browser DOM with WebGL support");
+  }
+  const normBp = normalizePetBlueprint(bp);
+  if (!sharedSnapshotCanvas || !sharedSnapshotLive) {
+    sharedSnapshotCanvas = document.createElement("canvas");
+    sharedSnapshotLive = createCustomLive(sharedSnapshotCanvas, normBp);
+    if (!sharedSnapshotLive) {
+      sharedSnapshotCanvas = null;
+      throw new Error("WebGL unavailable for renderBlueprintSnapshot");
+    }
+  } else {
+    sharedSnapshotLive.setBlueprint(normBp);
+  }
+
+  sharedSnapshotLive.renderSnapshotFrame({
+    width,
+    height,
+    dpr,
+    angleDeg,
+    showKeyboard,
+    background,
+  });
+
+  const mime = typeof format === "string" && format.startsWith("image/") ? format : "image/webp";
+  const q = clamp(Number(quality) || 0.88, 0.1, 1);
+  let dataUrl = "";
+  try {
+    dataUrl = sharedSnapshotCanvas.toDataURL(mime, q);
+  } catch {
+    dataUrl = sharedSnapshotCanvas.toDataURL("image/png");
+  }
+  return {
+    dataUrl,
+    width: sharedSnapshotCanvas.width,
+    height: sharedSnapshotCanvas.height,
+    blueprint: normBp,
+    toBlob: (fmt = mime, qual = q) => new Promise((resolve) => {
+      if (typeof sharedSnapshotCanvas?.toBlob === "function") {
+        sharedSnapshotCanvas.toBlob((blob) => resolve(blob), fmt, qual);
+      } else {
+        resolve(null);
+      }
+    }),
+  };
+}
+
+export function disposeBlueprintSnapshotter() {
+  sharedSnapshotLive?.dispose();
+  sharedSnapshotLive = null;
+  sharedSnapshotCanvas = null;
 }

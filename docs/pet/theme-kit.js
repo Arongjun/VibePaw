@@ -1950,6 +1950,36 @@ function vfxCreateSnoreMaterial(tintVec) {
  * - 按 IP 定制图形的漂浮情绪特效（樱花爱心 / 蜂蜜星 / YAHA音符星 / 光尘 / 冰晶雪花 / 月牙）
  * - 可选 3D 呼吸呼噜鼻泡（严格按角色气质开关：Kitty 与帽兜娃娃强制关闭）
  */
+/**
+ * 统一判断当前帧是否激活「AI 托腮思考」姿态（全 8 款角色单一事实源）：
+ * 仅在 ai.workingCount > 0 且未被睡眠/打字/用鼠/摸头/抓起/遮眼盾/贴边/等待确认/刚庆祝打断时激活。
+ */
+export function shouldActivateAiThinking({
+  ai = null,
+  asleep = false,
+  typing = false,
+  mousing = false,
+  petting = false,
+  grabbed = false,
+  shielding = false,
+  peeking = false,
+  aiWaiting = false,
+  aiCelebrating = false,
+  extraBlock = false,
+} = {}) {
+  return (Number(ai?.workingCount) || 0) > 0
+    && !asleep
+    && !typing
+    && !mousing
+    && !petting
+    && !grabbed
+    && !shielding
+    && !peeking
+    && !aiWaiting
+    && !aiCelebrating
+    && !extraBlock;
+}
+
 export function createIpVfxController(scene, opts = {}) {
   const {
     motif = "sparkle",
@@ -2042,6 +2072,7 @@ export function createIpVfxController(scene, opts = {}) {
   let zzzVal = 0;
   let snoreVal = 0;
   let moodVal = 0;
+  let thinkVal = 0;
 
   function setPalette(nextPalette = {}) {
     curPalette = { ...curPalette, ...nextPalette };
@@ -2082,6 +2113,7 @@ export function createIpVfxController(scene, opts = {}) {
     sleepAmt = 0,
     snoreAmt = 0,
     moodAmt = 0,
+    thinkAmt = 0,
     driftX = 0.54,
     driftY = 0.68,
     offsetX = 0.68,
@@ -2097,13 +2129,16 @@ export function createIpVfxController(scene, opts = {}) {
     const zGoal = dmClamp(sleepAmt, 0, 1);
     const sGoal = snoreMesh ? dmClamp(snoreAmt, 0, 1) : 0;
     const mGoal = dmClamp(moodAmt, 0, 1);
+    const tGoal = dmClamp(thinkAmt, 0, 1);
 
     zzzVal += (zGoal - zzzVal) * ez(zGoal > zzzVal ? 4.8 : 16);
     snoreVal += (sGoal - snoreVal) * ez(sGoal > snoreVal ? 4.8 : 16);
     moodVal += (mGoal - moodVal) * ez(mGoal > moodVal ? 7.5 : 15);
+    thinkVal += (tGoal - thinkVal) * ez(tGoal > thinkVal ? 5.2 : 14);
     if (zzzVal < 0.005 && zGoal === 0) zzzVal = 0;
     if (snoreVal < 0.005 && sGoal === 0) snoreVal = 0;
     if (moodVal < 0.005 && mGoal === 0) moodVal = 0;
+    if (thinkVal < 0.005 && tGoal === 0) thinkVal = 0;
 
     if (snoreMesh && snoreMat) {
       snoreMesh.visible = snoreVal > 0.02;
@@ -2115,7 +2150,7 @@ export function createIpVfxController(scene, opts = {}) {
       }
     }
 
-    const anyFx = zzzVal > 0.015 || moodVal > 0.015;
+    const anyFx = zzzVal > 0.015 || moodVal > 0.015 || thinkVal > 0.015;
     fxGroup.visible = anyFx && !!anchor;
     if (fxGroup.visible && anchor) {
       const ax = dmClamp(anchor.x + offsetX * scale, bounds.minX, bounds.maxX);
@@ -2142,15 +2177,17 @@ export function createIpVfxController(scene, opts = {}) {
         sp.visible = zAlpha > 0.01;
       }
 
+      const bubbleWeight = zzzVal > 0.015 ? zzzVal : thinkVal * 0.78;
+      const bubbleSpeed = zzzVal > 0.015 ? 0.00046 : 0.00038;
       for (let i = 0; i < dreamBubbles.length; i++) {
         const sp = dreamBubbles[i];
-        if (zzzVal <= 0.015) {
+        if (bubbleWeight <= 0.015) {
           sp.visible = false;
           continue;
         }
-        const bp = ((t * 0.00046 + i * 0.5 + 0.22) % 1 + 1) % 1;
-        const bAlpha = dmSmooth(0.0, 0.16, bp) * (1 - dmSmooth(0.66, 1.0, bp)) * zzzVal * 0.86;
-        const bScale = (0.11 + 0.13 * bp) * scale;
+        const bp = ((t * bubbleSpeed + i * 0.5 + 0.22) % 1 + 1) % 1;
+        const bAlpha = dmSmooth(0.0, 0.16, bp) * (1 - dmSmooth(0.66, 1.0, bp)) * bubbleWeight * 0.86;
+        const bScale = (0.11 + 0.12 * bp) * scale;
         sp.position.set(
           dmClamp(ax + ((i === 0 ? 0.04 : 0.22) + bp * driftX * 0.68 + Math.cos(bp * Math.PI * 2 + i) * 0.05) * scale, bounds.minX, bounds.maxX),
           dmClamp(ay + (-0.06 + bp * driftY * 0.92) * scale, bounds.minY, bounds.maxY),
@@ -2191,9 +2228,11 @@ export function createIpVfxController(scene, opts = {}) {
       Math.abs(zGoal - zzzVal) > 0.015 ||
       Math.abs(sGoal - snoreVal) > 0.015 ||
       Math.abs(mGoal - moodVal) > 0.015 ||
-      moodVal > 0.04;
+      Math.abs(tGoal - thinkVal) > 0.015 ||
+      moodVal > 0.04 ||
+      thinkVal > 0.04;
 
-    return { animating, zzzAmt: zzzVal, snoreAmt: snoreVal, moodAmt: moodVal };
+    return { animating, zzzAmt: zzzVal, snoreAmt: snoreVal, moodAmt: moodVal, thinkAmt: thinkVal };
   }
 
   function dispose() {

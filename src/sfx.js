@@ -3,17 +3,27 @@
 
 /**
  * 零体积纯 Web Audio API 治愈音效合成器（0 KB 音频文件，默认关闭，随时切换）。
+ * 包含 PBT 麻将敲击音、24.5Hz 柔和暖低频 AM 摸头呼噜持续音、AI 提示铃音与气鼓鼓音效。
  */
+export const PURR_MODULATION_HZ = 24.5;
+
 export function createSfxEngine() {
   let ctx = null;
   let master = null;
   let noiseBuf = null;
   let enabled = false;
   let lastKeyAt = 0;
+  let purrNodes = null;
+  let purrActive = false;
+
+  function getAudioContextCtor() {
+    if (typeof globalThis === "undefined") return null;
+    return globalThis.AudioContext || globalThis.webkitAudioContext || null;
+  }
 
   function ensureAudio() {
     if (!enabled) return null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const AudioCtx = getAudioContextCtor();
     if (!AudioCtx) return null;
     if (!ctx) {
       try {
@@ -34,8 +44,8 @@ export function createSfxEngine() {
         return null;
       }
     }
-    if (ctx.state === "suspended") {
-      ctx.resume().catch(() => {});
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      Promise.resolve(ctx.resume()).catch(() => {});
     }
     return ctx;
   }
@@ -60,6 +70,123 @@ export function createSfxEngine() {
     osc.stop(t0 + dur + 0.015);
   }
 
+  /** 构建 24.5Hz AM 柔和暖低频呼噜发声链路（低通滤波 + 平滑包络，零爆音） */
+  function createPurrChain(audio, targetGain, fadeInSec, durationSec = 0) {
+    const t0 = audio.currentTime;
+    const carrier = audio.createOscillator();
+    const sub = audio.createOscillator();
+    const subGain = audio.createGain();
+    const lfo = audio.createOscillator();
+    const lfoDepth = audio.createGain();
+    const amGain = audio.createGain();
+    const lpf = audio.createBiquadFilter();
+    const env = audio.createGain();
+
+    carrier.type = "triangle";
+    carrier.frequency.setValueAtTime(56, t0);
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(28, t0);
+    subGain.gain.setValueAtTime(0.42, t0);
+
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(PURR_MODULATION_HZ, t0);
+    lfoDepth.gain.setValueAtTime(0.36, t0);
+    amGain.gain.setValueAtTime(0.64, t0);
+
+    lpf.type = "lowpass";
+    lpf.frequency.setValueAtTime(140, t0);
+    lpf.Q.setValueAtTime(0.7, t0);
+
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(targetGain, t0 + fadeInSec);
+    if (durationSec > 0) {
+      const holdEnd = t0 + Math.max(fadeInSec + 0.02, durationSec - 0.14);
+      env.gain.setValueAtTime(targetGain, holdEnd);
+      env.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
+    }
+
+    carrier.connect(amGain);
+    sub.connect(subGain);
+    subGain.connect(amGain);
+    lfo.connect(lfoDepth);
+    lfoDepth.connect(amGain.gain);
+    amGain.connect(lpf);
+    lpf.connect(env);
+    env.connect(master);
+
+    carrier.start(t0);
+    sub.start(t0);
+    lfo.start(t0);
+
+    if (durationSec > 0) {
+      const stopAt = t0 + durationSec + 0.03;
+      carrier.stop(stopAt);
+      sub.stop(stopAt);
+      lfo.stop(stopAt);
+    }
+
+    return { carrier, sub, subGain, lfo, lfoDepth, amGain, lpf, env, cleanupTimer: null };
+  }
+
+  function releasePurrNodes(nodes) {
+    if (!nodes) return;
+    if (nodes.cleanupTimer) {
+      clearTimeout(nodes.cleanupTimer);
+      nodes.cleanupTimer = null;
+    }
+    for (const n of [nodes.carrier, nodes.sub, nodes.lfo]) {
+      try { n.stop(); } catch {}
+    }
+    for (const n of [nodes.carrier, nodes.sub, nodes.subGain, nodes.lfo, nodes.lfoDepth, nodes.amGain, nodes.lpf, nodes.env]) {
+      try { n.disconnect(); } catch {}
+    }
+  }
+
+  function stopPurr({ immediate = false } = {}) {
+    purrActive = false;
+    const nodes = purrNodes;
+    purrNodes = null;
+    if (!nodes) return;
+    if (immediate || !ctx) {
+      releasePurrNodes(nodes);
+      return;
+    }
+    try {
+      const t0 = ctx.currentTime;
+      const fadeOutSec = 0.22;
+      nodes.env.gain.cancelScheduledValues?.(t0);
+      const curVal = Math.max(0.0001, Number(nodes.env.gain.value) || 0.0001);
+      nodes.env.gain.setValueAtTime(curVal, t0);
+      nodes.env.gain.exponentialRampToValueAtTime(0.0001, t0 + fadeOutSec);
+      const stopAt = t0 + fadeOutSec + 0.03;
+      nodes.carrier.stop(stopAt);
+      nodes.sub.stop(stopAt);
+      nodes.lfo.stop(stopAt);
+      nodes.cleanupTimer = setTimeout(() => {
+        nodes.cleanupTimer = null;
+        releasePurrNodes(nodes);
+      }, Math.round((fadeOutSec + 0.08) * 1000));
+    } catch {
+      releasePurrNodes(nodes);
+    }
+  }
+
+  function startPurr() {
+    if (!enabled) return false;
+    if (purrActive && purrNodes) return true;
+    const audio = ensureAudio();
+    if (!audio || !master) return false;
+    try {
+      purrNodes = createPurrChain(audio, 0.24, 0.20, 0);
+      purrActive = true;
+      return true;
+    } catch {
+      purrNodes = null;
+      purrActive = false;
+      return false;
+    }
+  }
+
   return {
     isEnabled() {
       return enabled;
@@ -67,13 +194,34 @@ export function createSfxEngine() {
 
     setEnabled(next) {
       enabled = !!next;
-      if (enabled) ensureAudio();
+      if (enabled) {
+        ensureAudio();
+      } else {
+        stopPurr();
+      }
+    },
+
+    /** 启动 24.5Hz 轻柔暖低频摸头呼噜持续音 */
+    startPurr,
+
+    /** 平滑淡出并释放 24.5Hz 呼噜节点 */
+    stopPurr,
+
+    /** 便捷开关：随摸头交互状态启停 24.5Hz 呼噜持续音 */
+    setPurrActive(active) {
+      if (active) return startPurr();
+      stopPurr();
+      return false;
+    },
+
+    isPurrActive() {
+      return purrActive;
     },
 
     /** 柔和 PBT 麻将音敲击声 */
     playKey(label = "") {
       if (!enabled) return;
-      const now = performance.now();
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
       if (now - lastKeyAt < 42) return;
       lastKeyAt = now;
       const audio = ensureAudio();
@@ -105,12 +253,19 @@ export function createSfxEngine() {
       }
     },
 
-    /** 摸头治愈呼噜 + 软风铃 */
+    /** 摸头治愈软风铃 + 24.5Hz 暖低频呼噜尾韵 */
     playPet() {
       if (!enabled) return;
       playTone(523.25, 659.25, 0.13, "sine", 0.16, 0);
       playTone(659.25, 783.99, 0.18, "triangle", 0.12, 0.07);
-      playTone(62, 54, 0.22, "sine", 0.14, 0.02);
+      const audio = ensureAudio();
+      if (audio && master) {
+        try {
+          createPurrChain(audio, 0.18, 0.06, 0.44);
+        } catch {
+          playTone(62, 54, 0.22, "sine", 0.14, 0.02);
+        }
+      }
     },
 
     /** AI 等待确认轻柔双音铃 */

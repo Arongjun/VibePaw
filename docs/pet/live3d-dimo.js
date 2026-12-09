@@ -13,6 +13,7 @@ import {
   createIpVfxController,
   createKeyboardReveal,
   createThemeController,
+  shouldActivateAiThinking,
   syncWebGLViewSize,
 } from "./theme-kit.js";
 
@@ -2262,7 +2263,7 @@ export function createDimoLive(canvas) {
     earAtL: -1e9, earAtR: -1e9, earTiltAt: -1e9, earTiltSide: 1,
     tailFlickAt: -1e9, waveAt: -1e9, waveSide: "L", waveAmt: 0, mousePokeUntil: -1e9,
     annoy: 0, grumpy: 0, strikeAmt: 0, strikeUntil: -1e9, strikeStart: -1e9, strikeCooldown: -1e9, strikeDir: 1, huffAt: -1e9, keyBurst: [],
-    lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0,
+    lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0, aiThinkAmt: 0,
     ep: null, nextEpAt: performance.now() + STAND_AFTER, lastEp: -1, epHistory: [], lastTags: [],
     sx: 0, fwd: 0, fwdGoal: 0.14, lean: 0, turn: 0, turnV: 0, nod: 0, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
     gazeX: 0, gazeY: 0, phase: 0, blinkAt: performance.now() + 4800, blinkUntil: 0, tail: 0, pet: 0, grab: 0, shield: 0, pawShield: 0,
@@ -2598,6 +2599,21 @@ export function createDimoLive(canvas) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && S.strikeAmt < 0.35 && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && S.strikeAmt < 0.35 && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: S.strikeAmt >= 0.25 || rhythmActive,
+    });
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 6.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     const ep = edgePeek.update(state, dt, t, { asleep });
 
     // 光标在哪儿：换算成相对头部的方向（屏幕归一化坐标）
@@ -2674,7 +2690,7 @@ export function createDimoLive(canvas) {
     if (state.mouseDown && !ptrInside) workMouseAt = t;
     const workMouse = show && t - workMouseAt < 1600 && !grabbed && !petting;
     const idleMs = t - Math.max(lastKeyAt, workMouseAt);
-    const inputNow = workMouse || (show && (held.size > 0 || t - lastKeyAt < 2500)) || rhythmActive || aiWaiting || aiCelebrating || shielding;
+    const inputNow = workMouse || (show && (held.size > 0 || t - lastKeyAt < 2500)) || rhythmActive || aiWaiting || aiCelebrating || aiThinking || shielding;
     // 刚被点过：先醒着（app 那边的困意要一两秒才退）
     const sleepy = sleep > 0.05 && t - S.pokedAt > 2500;
     const calmNow = !sleepy && !petting && !grabbed && !inputNow && !peeking && !ep.active && idleMs > STAND_AFTER;
@@ -2973,6 +2989,11 @@ export function createDimoLive(canvas) {
       nodT = mix(nodT, -0.1, S.waveAmt * 0.7);
       tiltT = mix(tiltT, wsgn * 0.14, S.waveAmt * 0.7);
     }
+    if (S.aiThinkAmt > 0.01 && !jumping && !petting && !shielding && kE < 0.35 && !aiWaiting && !aiCelebrating && ep.amt < 0.05) {
+      turnT = mix(turnT, -0.07 + Math.sin(t / 2400) * 0.04, S.aiThinkAmt);
+      nodT = mix(nodT, -0.08 + Math.sin(t / 1900) * 0.02, S.aiThinkAmt);
+      tiltT = mix(tiltT, -0.10 + Math.sin(t / 2100) * 0.02, S.aiThinkAmt);
+    }
     if (S.grumpy > 0.15 && !jumping && !petting && kE < 0.35) {
       tiltT += 0.06 * S.grumpy * Math.sin(t / 380);
     }
@@ -3023,7 +3044,7 @@ export function createDimoLive(canvas) {
           asleep,
           drowsy: sleep > 0.15,
           idleMs: t - Math.max(lastKeyAt, state.lastMouse || -1e12),
-          busy: petting || grabbed || S.v > 0.05 || S.waveAmt > 0.1 || S.strikeAmt > 0.1 || aiCelebrating || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
+          busy: petting || grabbed || S.v > 0.05 || S.waveAmt > 0.1 || S.aiThinkAmt > 0.1 || S.strikeAmt > 0.1 || aiCelebrating || g.act === "walk" || g.act === "chase" || g.act === "lick" || g.act === "stretch",
         },
         state.mouthDebug,
       );
@@ -3172,6 +3193,10 @@ export function createDimoLive(canvas) {
               const s = side === "L" ? -1 : 1;
               goal.set(s * 0.54 + Math.sin(t / 62) * 0.13, 1.16 + Math.cos(t / 62) * 0.05, 0.95);
               standPaw.lerp(goal, S.waveAmt);
+            } else if (S.shield <= 0.03 && side === "R" && S.aiThinkAmt > 0.003 && kE < 0.35 && !grabbed && S.strikeAmt < 0.05) {
+              // 托腮思考安全位：右前爪轻抬于右下颊侧前方，保持清晰间距零穿脸
+              goal.set(0.56, 1.46 + Math.sin(t / 1500) * 0.018, 0.92);
+              standPaw.lerp(goal, S.aiThinkAmt);
             }
             if (S.shield <= 0.03 && S.strikeAmt > 0.003 && kE < 0.35 && !grabbed) {
               // 罢工抱胸抗议：双爪交叉收在胸前
@@ -3200,7 +3225,7 @@ export function createDimoLive(canvas) {
       shoulderNow.y = shoulderNow.y * squash + breath * 0.02;
       shoulderNow.lerp(famPos(famV, "SHOULDER", side, wl, ws), kE);
       shoulderNow.y += cur.lift + bob;
-      if (show && kE < 0.15 && !coverEyes && ep.amt < 0.05 && !aiCelebrating && S.waveAmt < 0.05) {
+      if (show && kE < 0.15 && !coverEyes && ep.amt < 0.05 && !aiCelebrating && S.waveAmt < 0.05 && S.aiThinkAmt < 0.05) {
         const pdxD = p.pos.x - shoulderNow.x;
         const pdyD = p.pos.y - shoulderNow.y;
         const pdzD = p.pos.z - shoulderNow.z;
@@ -3275,12 +3300,14 @@ export function createDimoLive(canvas) {
           0,
           1,
         );
+    const dimoThinkFx = fxBlocked || asleep || dimoSleepFx > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx.update({
       anchor: vfxAnchor,
       sleepAmt: dimoSleepFx,
       snoreAmt: dimoSnoreFx,
       moodAmt: dimoMoodFx,
+      thinkAmt: dimoThinkFx,
       offsetX: 0.88,
       offsetY: 0.44,
       haloX: 1.12,

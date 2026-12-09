@@ -13,7 +13,13 @@
  * - 自然内收贴身长弧手臂（欢呼态高举过头呈 V 字，张嘴露出圆润宽扁单颗小白上牙与粉舌）。
  */
 import * as THREE from "../vendor/three.module.js";
-import { createEdgePeekController, createKeyboardReveal, createThemeController, syncWebGLViewSize } from "./theme-kit.js";
+import {
+  createEdgePeekController,
+  createKeyboardReveal,
+  createThemeController,
+  shouldActivateAiThinking,
+  syncWebGLViewSize,
+} from "./theme-kit.js";
 
 /* ==================== 水豚噜噜明黄 × 橘红吻部 × 陶土橘短裤配色 ==================== */
 const CAPY_PAL = {
@@ -2216,6 +2222,72 @@ export function computeCapybaraEdgePeekPawGoal({
   return outVec;
 }
 
+/**
+ * 水豚噜噜「AI 托腮思考」确定性几何参数（经 SDF/Surface Nets 零穿模门禁标定）：
+ * - 右手轻抬于右下颊外侧安全托腮位 (0.71, 1.155, 0.51)，保证 headPen === 0、torsoPen === 0、FLIP === 0；
+ * - 严格保持 wristRoll === 0、wristPitch === 0，零折腕、零肩窝折痕、保持短胖毛绒手臂原比例。
+ */
+export const CAPY_AI_THINKING_CONFIG = Object.freeze({
+  pawR: Object.freeze({ x: 0.96, y: 1.35, z: 0.42 }),
+  shoulderShiftR: Object.freeze({ x: 0.05, y: 0.035, z: 0.025 }),
+  arcOutX: 0.08,
+  breathAmpY: 0.012,
+  headTurnBase: -0.06,
+  headTurnAmp: 0.03,
+  headNodOffset: -0.04,
+  headNodAmp: 0.015,
+  headTiltBase: -0.09,
+  headTiltAmp: 0.02,
+  gazeXBase: 0.03,
+  gazeXAmp: 0.07,
+  gazeYBase: 0.075,
+  gazeYAmp: 0.018,
+  maxStretch: 1.32,
+});
+
+export function computeCapybaraAiThinkingPose(
+  {
+    t = 0,
+    breath = 0,
+    aiThinkAmt = 1,
+    cheer = 0,
+    cover = 0,
+  } = {},
+  outPaw = new THREE.Vector3(),
+  outShoulder = new THREE.Vector3(),
+) {
+  const cfg = CAPY_AI_THINKING_CONFIG;
+  const w = clamp(aiThinkAmt, 0, 1);
+  const shW = w * (1 - clamp(cheer, 0, 1)) * (1 - clamp(cover, 0, 1));
+  const sway = Math.sin(t / 2200);
+  const gazeOsc = Math.sin(t / 2600);
+
+  outPaw.set(
+    cfg.pawR.x,
+    cfg.pawR.y + clamp(breath, -1, 1) * cfg.breathAmpY,
+    cfg.pawR.z,
+  );
+  outShoulder.set(
+    BIND_SHOULDER_X + cfg.shoulderShiftR.x * shW,
+    BIND_SHOULDER_Y + cfg.shoulderShiftR.y * shW,
+    BIND_SHOULDER_Z + cfg.shoulderShiftR.z * shW,
+  );
+
+  return {
+    pawR: outPaw,
+    shoulderR: outShoulder,
+    arcOutX: Math.sin(w * Math.PI) * cfg.arcOutX,
+    headTurn: cfg.headTurnBase + sway * cfg.headTurnAmp,
+    headNod: -0.04 + cfg.headNodOffset + sway * cfg.headNodAmp,
+    headTilt: cfg.headTiltBase + sway * cfg.headTiltAmp,
+    gazeX: cfg.gazeXBase + gazeOsc * cfg.gazeXAmp,
+    gazeY: cfg.gazeYBase + Math.sin(t / 1900) * cfg.gazeYAmp,
+    maxStretch: cfg.maxStretch,
+    wristPitch: 0,
+    wristRoll: 0,
+  };
+}
+
 export function computeCapybaraMousePadTargets({ mousing = false, dirX = 0, dirY = 0, mouseClickAmt = 0 } = {}) {
   return {
     x: mousing ? clamp(dirX * 0.068, CAPY_DESK_LAYOUT.mousePadMinX, CAPY_DESK_LAYOUT.mousePadMaxX) : 0,
@@ -2536,6 +2608,7 @@ export function createCapybaraPacingDirector({ now = 0, rng = Math.random, confi
       || ctx.cheering
       || ctx.aiWaiting
       || ctx.aiCelebrating
+      || ctx.aiThinking
       || ctx.peeking
       || ctx.rhythmActive,
     );
@@ -3879,6 +3952,7 @@ export function createCapybaraLive(canvas) {
     lookAmt: 0,
     aiWaitAmt: 0,
     aiCelAmt: 0,
+    aiThinkAmt: 0,
     rhythmAmt: 0,
     pacingTier: "buffer",
     pacingIdleMs: 0,
@@ -3923,6 +3997,8 @@ export function createCapybaraLive(canvas) {
   const mousePawGoal = V(0, 0, 0);
   const hoverGoal = V(0, 0, 0);
   const wavePawGoal = V(0, 0, 0);
+  const thinkPawGoal = V(0, 0, 0);
+  const thinkShoulderTmp = V(0, 0, 0);
   const peekGoal = V(0, 0, 0);
   const cheerGoal = V(0, 0, 0);
   const grabGoal = V(0, 0, 0);
@@ -4143,6 +4219,19 @@ export function createCapybaraLive(canvas) {
     const cheering = (aiCelebrating || t < S.cheerUntil) && !grabbed && !asleep;
     const typing = show && (held.size > 0 || t - lastKeyAt < CAPY_PACING_CONFIG.typingHoldMs);
     const hover = show && t - lastKeyAt < 750 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep: asleep || sleepEntering,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: cheering || rhythmActive,
+    });
     const ep = edgePeek.update(state, dt, t, { asleep });
 
     // 预先计算指针跟随状态，确保节奏导演准确感知注视上下文
@@ -4164,6 +4253,7 @@ export function createCapybaraLive(canvas) {
       cheering,
       aiWaiting,
       aiCelebrating,
+      aiThinking,
       peeking,
       rhythmActive,
       sleep,
@@ -4313,6 +4403,8 @@ export function createCapybaraLive(canvas) {
     S.lookAmt += ((looking ? 1 : 0) - S.lookAmt) * ease(looking ? 16 : 11);
     S.aiWaitAmt += ((aiWaiting ? 1 : 0) - S.aiWaitAmt) * ease(aiWaiting ? 14 : 11);
     S.aiCelAmt += ((aiCelebrating ? 1 : 0) - S.aiCelAmt) * ease(aiCelebrating ? 16 : 11);
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 7.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     S.rhythmAmt += ((rhythmActive ? 1 : 0) - S.rhythmAmt) * ease(rhythmActive ? 16 : 10);
 
     // V8 禁用随机半眯眼 zenActive，避免日常待机触发呆滞/睡眼惺忪观感
@@ -4686,9 +4778,20 @@ export function createCapybaraLive(canvas) {
       : clamp(BASE_HEAD_PITCH + Math.tanh(pdy * 0.50) * 0.16, BASE_HEAD_PITCH - 0.15, BASE_HEAD_PITCH)) - spinePitch * 0.78;
     const followTilt = clamp(-followX * CAPY_FOLLOW_PARAMS.headTiltMax, -CAPY_FOLLOW_PARAMS.headTiltMax, CAPY_FOLLOW_PARAMS.headTiltMax);
 
+    const thinkPose = S.aiThinkAmt > 0.002
+      ? computeCapybaraAiThinkingPose({ t, breath, aiThinkAmt: S.aiThinkAmt, cheer: S.cheer, cover: smooth(0.01, 0.98, S.shield) }, thinkPawGoal, thinkShoulderTmp)
+      : null;
+
     let turnT = mix(idleTurn, followTurn, S.followAmt);
     let nodT = mix(idleNod, followNod, S.followAmt);
     let tiltT = mix(idleTilt, followTilt, S.followAmt);
+
+    if (thinkPose) {
+      const thinkHeadW = S.aiThinkAmt * (1 - S.followAmt * 0.35);
+      turnT = mix(turnT, thinkPose.headTurn, thinkHeadW);
+      nodT = mix(nodT, thinkPose.headNod, thinkHeadW);
+      tiltT = mix(tiltT, thinkPose.headTilt, S.aiThinkAmt);
+    }
 
     if (peeking && S.followAmt < 0.99) {
       const pkW = (1 - S.followAmt) * 0.85;
@@ -4892,6 +4995,11 @@ export function createCapybaraLive(canvas) {
       gx = mix(gx, -0.15, pmW);
       gy = mix(gy, -0.09, pmW);
     }
+    if (thinkPose && S.aiThinkAmt > 0.002) {
+      const thGazeW = S.aiThinkAmt * (1 - S.followAmt) * (1 - S.lookAmt) * (1 - sleepE);
+      gx = mix(gx, thinkPose.gazeX, thGazeW);
+      gy = mix(gy, thinkPose.gazeY, thGazeW);
+    }
     if (ep.amt > 0.005 && sleepE < 0.9) {
       const pGx = follow ? clamp(ep.gazeX + Math.tanh(pdx * 0.35) * 0.12, -0.22, 0.22) : ep.gazeX;
       const pGy = follow ? clamp(ep.gazeY - Math.tanh(pdy * 0.50) * 0.12, -0.24, 0.13) : ep.gazeY;
@@ -4912,7 +5020,7 @@ export function createCapybaraLive(canvas) {
     headFurMat.uniforms.uShield.value = S.shield;
     const restBase = clamp(1 - Math.max(S.cheer, S.grab, S.shield, loungeTotal), 0, 1);
     const restCreaseL = restBase * (1 - S.mouseAmt);
-    const restCreaseR = restBase * (1 - S.waveAmt);
+    const restCreaseR = restBase * (1 - S.waveAmt) * (1 - S.aiThinkAmt);
     bodyMat.uniforms.uRestCrease.value.set(restCreaseL, restCreaseR);
     for (const em of eyeMats) {
       em.uniforms.uLook.value.set(S.gazeX, S.gazeY);
@@ -5079,6 +5187,14 @@ export function createCapybaraLive(canvas) {
             }
           }
 
+          if (thinkPose && side === "R" && S.aiThinkAmt > 0.002 && ep.amt < 0.05 && loungeTotal < 0.05) {
+            const thArmW = S.aiThinkAmt * (1 - S.waveAmt) * (1 - S.cheer) * (1 - S.grab);
+            if (thArmW > 0.002) {
+              goal.lerp(thinkPose.pawR, thArmW);
+              goal.x += thinkPose.arcOutX * (1 - S.waveAmt) * (1 - S.cheer) * (1 - S.grab);
+              wristPitchTarget = mix(wristPitchTarget, thinkPose.wristPitch, thArmW);
+            }
+          }
           if (shouldApplyCapybaraAiWave({ side, show, epAmt: ep.amt, waveAmt: S.waveAmt })) {
             wavePawGoal.set(0.86 + Math.sin(t / 72) * 0.12, 1.56 + Math.cos(t / 72) * 0.06, 0.16);
             goal.lerp(wavePawGoal, S.waveAmt);
@@ -5107,6 +5223,7 @@ export function createCapybaraLive(canvas) {
         mix(1.06, side === "L" ? CAPY_DESK_LAYOUT.mouseArmMaxStretch : 1.06, S.mouseAmt),
         mix(1.06, Math.max(1.48, mix(1.06, 1.62, pillowW)), loungeTotal),
         mix(1.06, 1.38, S.cheer),
+        mix(1.06, side === "R" ? CAPY_AI_THINKING_CONFIG.maxStretch : 1.06, S.aiThinkAmt),
         mix(1.06, 1.22, stretchEnv),
         mix(1.06, CAPY_DESK_LAYOUT.mouseArmMaxStretch, ep.amt),
       );
@@ -5157,7 +5274,7 @@ export function createCapybaraLive(canvas) {
           cheer: S.cheer,
           cover,
         }, edgeShoulderTmp)
-        : null;
+        : (thinkPose && side === "R" && S.aiThinkAmt > 0.002 && S.cheer < 0.05 && cover < 0.05 ? thinkPose.shoulderR : null);
       poseArm(
         p,
         tip,
@@ -5233,6 +5350,8 @@ export function createCapybaraLive(canvas) {
       || Math.abs((grabbed ? 1 : 0) - S.grab) > 0.004
       || Math.abs((shielding ? 1 : 0) - S.shield) > 0.004
       || Math.abs(waveTarget - S.waveAmt) > 0.004
+      || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.004
+      || S.aiThinkAmt > 0.02
       || Math.abs(actTarget - S.actAmt) > 0.004
       || Math.abs((hover ? 1 : 0) - S.hoverAmt) > 0.004
       || Math.abs((looking ? 1 : 0) - S.lookAmt) > 0.004
@@ -5284,7 +5403,8 @@ export function createCapybaraLive(canvas) {
       snoreBubbleMat.uniforms.uOpacity.value = clamp(S.snoreAmt * (0.72 + 0.24 * snorePulse), 0, 0.94);
     }
 
-    sleepFxGroup.visible = S.zzzAmt > 0.02;
+    const thinkBubbleAmt = fxBlocked || S.zzzAmt > 0.02 ? 0 : S.aiThinkAmt;
+    sleepFxGroup.visible = S.zzzAmt > 0.02 || thinkBubbleAmt > 0.02;
     if (sleepFxGroup.visible) {
       head.getWorldPosition(zzzAnchor);
       const ax = clamp(zzzAnchor.x + mix(0.46, -0.12, knightLeanW), -1.50, 1.48);
@@ -5293,6 +5413,10 @@ export function createCapybaraLive(canvas) {
       const driftX = mix(0.62, -0.16, knightLeanW);
       for (let i = 0; i < zzzSprites.length; i++) {
         const sp = zzzSprites[i];
+        if (S.zzzAmt <= 0.02) {
+          sp.visible = false;
+          continue;
+        }
         const zp = ((t * 0.00038 + i / zzzSprites.length) % 1 + 1) % 1;
         const zAlpha = smooth(0.0, 0.18, zp) * (1 - smooth(0.68, 1.0, zp)) * S.zzzAmt;
         const zScale = mix(0.19, 0.42, smooth(0.0, 0.58, zp)) * (1 - 0.16 * smooth(0.76, 1.0, zp));
@@ -5306,11 +5430,13 @@ export function createCapybaraLive(canvas) {
         sp.material.opacity = zAlpha;
         sp.visible = zAlpha > 0.01;
       }
+      const bAmt = S.zzzAmt > 0.02 ? S.zzzAmt : thinkBubbleAmt * 0.72;
+      const bSpd = S.zzzAmt > 0.02 ? 0.00046 : 0.00036;
       for (let i = 0; i < dreamBubbles.length; i++) {
         const sp = dreamBubbles[i];
-        const bp = ((t * 0.00046 + i * 0.5 + 0.22) % 1 + 1) % 1;
-        const bAlpha = smooth(0.0, 0.16, bp) * (1 - smooth(0.66, 1.0, bp)) * S.zzzAmt * 0.88;
-        const bScale = mix(0.12, 0.25, bp);
+        const bp = ((t * bSpd + i * 0.5 + 0.22) % 1 + 1) % 1;
+        const bAlpha = smooth(0.0, 0.16, bp) * (1 - smooth(0.66, 1.0, bp)) * bAmt * 0.88;
+        const bScale = mix(0.11, 0.22, bp);
         sp.position.set(
           ax + (i === 0 ? 0.02 : 0.24 * (1 - knightLeanW)) + bp * (driftX * 0.72) + Math.cos(bp * Math.PI * 2 + i) * 0.06,
           ay - 0.08 + bp * 0.72,
@@ -5395,7 +5521,21 @@ export function createCapybaraLive(canvas) {
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
+    const orbitDeg = Number.isFinite(state.cameraOrbitDeg) ? state.cameraOrbitDeg : 0;
+    if (orbitDeg !== 0) {
+      const rad = (orbitDeg * Math.PI) / 180;
+      const pivotZ = PET_Z;
+      const dz = 8.05 - pivotZ;
+      camera.position.set(Math.sin(rad) * dz, 2.68, pivotZ + Math.cos(rad) * dz);
+      camera.lookAt(0, 1.22, pivotZ + 0.35);
+      camera.updateMatrixWorld(true);
+    }
     renderer.render(scene, camera);
+    if (orbitDeg !== 0) {
+      camera.position.set(0, 2.68, 8.05);
+      camera.lookAt(0, 1.22, 0.08);
+      camera.updateMatrixWorld(true);
+    }
     kbReveal.restore();
   }
 

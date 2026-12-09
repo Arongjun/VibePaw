@@ -22,6 +22,7 @@ import {
   createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
+  shouldActivateAiThinking,
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
@@ -1225,6 +1226,7 @@ export function createHelloKittyLive(canvas) {
     aiSecondHopAt: 0,
     waveAt: -1e9,
     waveAmt: 0,
+    aiThinkAmt: 0,
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
@@ -1459,6 +1461,21 @@ export function createHelloKittyLive(canvas) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: rhythmActive,
+    });
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 6.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     const ep = edgePeek.update(state, dt, t, { asleep });
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
@@ -1467,7 +1484,7 @@ export function createHelloKittyLive(canvas) {
 
     // Hello Kitty 优雅专属待机剧场：托腮甜笑 / 轻理红蝴蝶结 / 优雅趴键盘小憩
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
-    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && !aiThinking && ep.amt < 0.05;
     if (actDbg) {
       S.idleActKind = actDbg.kind;
     } else if (!canIdleAct) {
@@ -1685,6 +1702,12 @@ export function createHelloKittyLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
+    if (S.aiThinkAmt > 0.01 && !asleep && !grabbed && !shielding && !petting && !aiCelebrating && !aiWaiting && ep.amt < 0.05) {
+      turnT = mix(turnT, -0.07 + Math.sin(t / 2400) * 0.04, S.aiThinkAmt);
+      nodT = mix(nodT, BASE_HEAD_PITCH - 0.05 + Math.sin(t / 1900) * 0.018, S.aiThinkAmt);
+      tiltT = mix(tiltT, -0.11 + Math.sin(t / 2100) * 0.02, S.aiThinkAmt);
+    }
+
     const shieldHead = shielding || S.shield > 0.08;
     S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
     S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
@@ -1792,6 +1815,10 @@ export function createHelloKittyLive(canvas) {
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.84 + Math.sin(t / 72) * 0.12, 0.84 + Math.cos(t / 72) * 0.06, 0.24);
             p.pos.lerp(goal, ease(18));
+          } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
+            // 托腮思考安全位：右小白爪轻托右下颊外侧前方（清晰可见且零穿脸）
+            goal.copy(REST[side]).lerp(actGoal.set(0.58, 0.98 + Math.sin(t / 1400) * 0.014, 0.62), S.aiThinkAmt);
+            p.pos.lerp(goal, ease(12));
           } else if (hover) {
             goal.copy(HOVER[side]);
             if (otherActive) {
@@ -1841,7 +1868,7 @@ export function createHelloKittyLive(canvas) {
         }
       }
 
-      const armStretch = Math.max(mix(1.18, 1.72, ep.amt), mix(1.18, 2.15, bowPatW), mix(1.18, 1.92, chinW));
+      const armStretch = Math.max(mix(1.18, 1.72, ep.amt), mix(1.18, 2.15, bowPatW), mix(1.18, 1.92, chinW), mix(1.18, 1.75, side === "R" ? S.aiThinkAmt : 0));
       p.pose(p.pos, armStretch, S.shield);
     }
 
@@ -1849,12 +1876,14 @@ export function createHelloKittyLive(canvas) {
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
     const kittySleepFx = fxBlocked ? 0 : (asleep ? 1 : napRestW);
     const kittyMoodFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : clamp(chinW + bowPatW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    const kittyThinkFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx.update({
       anchor: vfxAnchor,
       sleepAmt: kittySleepFx,
       snoreAmt: 0,
       moodAmt: kittyMoodFx,
+      thinkAmt: kittyThinkFx,
       offsetX: 0.84,
       offsetY: 0.52,
       haloX: 1.14,
@@ -1865,8 +1894,8 @@ export function createHelloKittyLive(canvas) {
       phase: S.phase,
       dt,
     });
-    const actDelta = Math.abs(chinGoal - S.chinAmt) > 0.01 || Math.abs(bowPatGoal - S.bowPatAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01;
-    S.actAnimating = actDelta || S.idleActKind === "chin_rest" || S.idleActKind === "bow_pat" || (S.idleActKind === "graceful_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
+    const actDelta = Math.abs(chinGoal - S.chinAmt) > 0.01 || Math.abs(bowPatGoal - S.bowPatAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01 || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.01;
+    S.actAnimating = actDelta || S.aiThinkAmt > 0.02 || S.idleActKind === "chin_rest" || S.idleActKind === "bow_pat" || (S.idleActKind === "graceful_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
