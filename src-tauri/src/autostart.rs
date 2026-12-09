@@ -487,11 +487,28 @@ pub async fn get_autostart_state(app: AppHandle) -> Result<AutostartState, Strin
         .map_err(|e| format!("读取开机自启动状态失败: {e}"))
 }
 
+pub(crate) fn is_allowed_autostart_caller(caller_label: &str) -> bool {
+    matches!(caller_label, "main" | "pet-menu")
+}
+
 #[tauri::command]
 pub async fn set_autostart_enabled(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     enabled: bool,
 ) -> Result<AutostartState, AutostartError> {
+    if !is_allowed_autostart_caller(window.label()) {
+        let state = query_autostart_state(&app);
+        return Err(AutostartError {
+            code: "unauthorized_caller".to_string(),
+            message: format!("未授权窗口禁止修改开机自启动：{}", window.label()),
+            message_en: format!(
+                "Unauthorized window cannot modify Launch at Login: {}",
+                window.label()
+            ),
+            state,
+        });
+    }
     let fallback_app = app.clone();
     match tauri::async_runtime::spawn_blocking(move || set_autostart_enabled_inner(&app, enabled))
         .await
@@ -513,6 +530,27 @@ pub async fn set_autostart_enabled(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn autostart_ipc_restricts_caller_window() {
+        assert!(is_allowed_autostart_caller("main"));
+        assert!(is_allowed_autostart_caller("pet-menu"));
+        for bad in [
+            "workshop",
+            "daily-report",
+            "quota-widget",
+            "vibe-widget",
+            "cursor-studio",
+            "updater",
+            "perm-guide",
+            "",
+        ] {
+            assert!(
+                !is_allowed_autostart_caller(bad),
+                "expected autostart caller {bad:?} to be rejected"
+            );
+        }
+    }
 
     #[test]
     fn blocks_macos_dmg_volumes_paths() {

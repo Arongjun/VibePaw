@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   AUTOSTART_NUDGE_FIRST_LAUNCH_UPTIME_MS,
   AUTOSTART_NUDGE_SECOND_LAUNCH_UPTIME_MS,
@@ -161,4 +164,15 @@ test("controller persists launchCount, 7-day snooze, and permanent dismissal to 
   ctrlA.reload();
   assert.equal(ctrlA.getState().dismissed, true);
   assert.equal(loadAutostartNudgePrefs(storage).dismissed, true);
+});
+
+test("main app authenticates pet-menu-action events with Rust main-only token before dispatching", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const appSrc = fs.readFileSync(path.join(root, "src", "app.js"), "utf8");
+  assert.match(appSrc, /invoke\(\s*"get_pet_menu_event_token"\s*\)/, "main must fetch internal menu event token from Rust");
+  assert.match(
+    appSrc,
+    /listen\(\s*"pet-menu-action"[\s\S]{0,400}!internalMenuToken[\s\S]{0,200}p\._token\s*!==\s*internalMenuToken[\s\S]{0,200}handleMenuAction\(/,
+    "pet-menu-action listener must reject unsigned or mismatched _token payloads before handleMenuAction",
+  );
 });

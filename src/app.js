@@ -703,10 +703,37 @@ listen("pet-permission", (e) => {
   updateMenuState();
 });
 
+let internalMenuToken = null;
+function refreshInternalMenuToken() {
+  if (!T) return Promise.resolve(null);
+  return invoke("get_pet_menu_event_token")
+    .then((tok) => {
+      if (typeof tok === "string" && tok.length >= 32) {
+        internalMenuToken = tok;
+      }
+      return internalMenuToken;
+    })
+    .catch(() => null);
+}
+if (T) {
+  refreshInternalMenuToken();
+}
+
 listen("pet-menu-action", (e) => {
-  if (e.payload && e.payload.act) {
-    handleMenuAction(e.payload.act, e.payload);
+  const p = e?.payload;
+  if (
+    !internalMenuToken ||
+    !p ||
+    typeof p !== "object" ||
+    typeof p._token !== "string" ||
+    p._token !== internalMenuToken ||
+    typeof p.act !== "string" ||
+    !p.act
+  ) {
+    return;
   }
+  const { _token: _ignoredToken, ...actionData } = p;
+  handleMenuAction(actionData.act, actionData);
 });
 
 listen("pet-menu-closed", () => {
@@ -3519,6 +3546,7 @@ function buildMenuStateSnapshot() {
 function openMenu(x, y, preserveScroll = false) {
   S.menuAt = { x, y };
   if (T) {
+    if (!internalMenuToken) refreshInternalMenuToken();
     S.menuOpen = true;
     invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
     return;

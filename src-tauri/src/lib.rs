@@ -463,6 +463,13 @@ static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 static PET_MENU_OPENED_AT: AtomicU64 = AtomicU64::new(0);
 static PET_MENU_BUILDING: AtomicBool = AtomicBool::new(false);
+static MENU_EVENT_TOKEN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+});
 
 struct BoolResetGuard(&'static AtomicBool);
 impl Drop for BoolResetGuard {
@@ -846,14 +853,46 @@ fn validate_pet_menu_action_payload(
     Ok(())
 }
 
+fn is_allowed_sensitive_window(caller_label: &str) -> bool {
+    matches!(caller_label, "main" | "pet-menu")
+}
+
+fn resolve_pet_menu_event_token(caller_label: &str) -> Result<String, String> {
+    if caller_label != "main" {
+        return Err(format!(
+            "unauthorized pet-menu event token caller: {caller_label}"
+        ));
+    }
+    Ok(MENU_EVENT_TOKEN.clone())
+}
+
+fn prepare_pet_menu_action_event(
+    caller_label: &str,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    validate_pet_menu_action_payload(caller_label, &payload)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "_token".to_string(),
+            serde_json::Value::String(MENU_EVENT_TOKEN.clone()),
+        );
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
+fn get_pet_menu_event_token(window: tauri::WebviewWindow) -> Result<String, String> {
+    resolve_pet_menu_event_token(window.label())
+}
+
 #[tauri::command]
 fn dispatch_pet_menu_action(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     payload: serde_json::Value,
 ) -> Result<(), String> {
-    validate_pet_menu_action_payload(window.label(), &payload)?;
-    let _ = app.emit_to("main", "pet-menu-action", payload);
+    let signed = prepare_pet_menu_action_event(window.label(), payload)?;
+    let _ = app.emit_to("main", "pet-menu-action", signed);
     Ok(())
 }
 
@@ -1250,8 +1289,12 @@ fn move_window(window: tauri::Window, x: f64, y: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
+fn quit_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if !is_allowed_sensitive_window(window.label()) {
+        return Err(format!("unauthorized quit_app caller: {}", window.label()));
+    }
     hard_quit(&app);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1724,6 +1767,7 @@ pub fn run() {
             sync_pet_menu_state,
             get_pet_menu_state,
             resize_pet_menu,
+            get_pet_menu_event_token,
             dispatch_pet_menu_action,
             #[cfg(debug_assertions)]
             debug_shot_enabled,
@@ -1856,11 +1900,51 @@ mod tests {
             &serde_json::json!({ "act": "arbitrary-exec" })
         )
         .is_err());
-        assert!(validate_pet_menu_action_payload(
+        // Client-supplied _token must be rejected
+        assert!(prepare_pet_menu_action_event(
             "pet-menu",
-            &serde_json::json!({ "act": "skin", "unexpected": true })
+            serde_json::json!({ "act": "skin", "_token": "forged-token" })
         )
         .is_err());
+    }
+
+    #[test]
+    fn pet_menu_event_token_is_main_only_and_signs_actions() {
+        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
+        assert_eq!(tok.len(), 64);
+        assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(resolve_pet_menu_event_token("main").unwrap(), tok);
+
+        for bad_caller in [
+            "pet-menu",
+            "workshop",
+            "daily-report",
+            "quota-widget",
+            "vibe-widget",
+            "cursor-studio",
+            "updater",
+            "perm-guide",
+            "",
+        ] {
+            assert!(
+                resolve_pet_menu_event_token(bad_caller).is_err(),
+                "expected token caller {bad_caller:?} to be rejected"
+            );
+        }
+
+        let signed = prepare_pet_menu_action_event(
+            "pet-menu",
+            serde_json::json!({ "act": "autostart-nudge-dismiss" }),
+        )
+        .expect("pet-menu action must sign cleanly");
+        assert_eq!(signed.get("_token").and_then(|v| v.as_str()), Some(tok.as_str()));
+
+        // Sensitive commands (quit_app / autostart) allow ONLY main and pet-menu
+        assert!(is_allowed_sensitive_window("main"));
+        assert!(is_allowed_sensitive_window("pet-menu"));
+        for bad in ["workshop", "daily-report", "quota-widget", "vibe-widget", "updater", ""] {
+            assert!(!is_allowed_sensitive_window(bad));
+        }
     }
 
     #[test]
