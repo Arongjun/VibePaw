@@ -1452,6 +1452,10 @@ body.resolved-dark .menu {
   color: #f43f5e;
   font-weight: 600;
 }
+.ws-imp-hint .vp-code-inline,
+.vp-code-inline {
+  white-space: nowrap;
+}
 .ws-imp-text {
   width: 100%;
   box-sizing: border-box;

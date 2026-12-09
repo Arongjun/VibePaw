@@ -52,7 +52,7 @@ const AGENT_PET_PROMPT =
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
-const DEFAULT_IMPORT_HINT = "粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：";
+const DEFAULT_IMPORT_HINT = "粘贴工坊链接 (#pet=vp1...)、广场领养码 (VP-XXXXXX)、分享文案或 JSON：";
 let osThemeHint = null;
 let moreOpen = false;
 let aiDrawerOpen = false;
@@ -244,11 +244,29 @@ applyAutostartDOM({
 });
 renderAutostartNudgeBanner(autostartCtrl.getState());
 
+// 领养码 token（含占位 VP-XXXXXX）用 nowrap 行内 span 包裹，276px 菜单下绝不从连字符处折行。
+const VP_CODE_SPLIT_RE = /(VP-[A-Z0-9]{6})/;
+
 function setImportHint(msg, isErr = false) {
   if (!importHintEl) return;
-  importHintEl.textContent = msg || DEFAULT_IMPORT_HINT;
+  const text = String(msg || DEFAULT_IMPORT_HINT);
+  const frag = document.createDocumentFragment();
+  for (const part of text.split(VP_CODE_SPLIT_RE)) {
+    if (!part) continue;
+    if (/^VP-[A-Z0-9]{6}$/.test(part)) {
+      const code = document.createElement("span");
+      code.className = "vp-code-inline";
+      code.textContent = part;
+      frag.appendChild(code);
+    } else {
+      frag.appendChild(document.createTextNode(part));
+    }
+  }
+  importHintEl.replaceChildren(frag);
   importHintEl.classList.toggle("is-err", !!isErr);
 }
+// 首屏即用安全 DOM 重建静态提示，确保 VP-XXXXXX 包进 nowrap span
+setImportHint(DEFAULT_IMPORT_HINT, false);
 
 function setImportPanelOpen(open, { focus = false, hint = null, isErr = false } = {}) {
   importOpen = !!open;

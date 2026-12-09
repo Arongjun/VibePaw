@@ -659,21 +659,21 @@ test("plaza seeds: 6 bilingual designer-toy blueprints pass strict agent schema 
 test("plaza seeds: names match parts and no two seeds share the same silhouette", () => {
   const seeds = loadPlazaSeeds();
   const byKey = Object.fromEntries(seeds.map((s) => [s.key, s.blueprint.parts]));
-  assert.equal(byKey["caramel-beret-shiba"].accessory, "beret");
-  assert.equal(byKey["caramel-beret-shiba"].tail, "shiba");
-  assert.equal(byKey["caramel-beret-shiba"].outfit, "scarf");
+  assert.equal(byKey["beret-shiba"].accessory, "beret");
+  assert.equal(byKey["beret-shiba"].tail, "shiba");
+  assert.equal(byKey["beret-shiba"].outfit, "scarf");
   assert.equal(byKey["frost-bunny"].ears, "lop");
   assert.equal(byKey["frost-bunny"].accessory, "bow");
   assert.equal(byKey["frost-bunny"].outfit, "bell-collar");
-  assert.equal(byKey["matcha-glasses-cat"].ears, "cat");
-  assert.equal(byKey["matcha-glasses-cat"].facewear, "square-glasses");
-  assert.equal(byKey["hulu-dragon"].ears, "dragon");
-  assert.equal(byKey["hulu-dragon"].tail, "dragon");
-  assert.equal(byKey["hulu-dragon"].accessory, "crown");
-  assert.equal(byKey["berry-bear"].ears, "bear");
-  assert.equal(byKey["berry-bear"].outfit, "overalls");
+  assert.equal(byKey["debug-ducky"].ears, "none");
+  assert.equal(byKey["debug-ducky"].mouth, "beak");
+  assert.equal(byKey["debug-ducky"].outfit, "bowtie");
+  assert.equal(byKey["jade-dragon"].ears, "dragon");
+  assert.equal(byKey["jade-dragon"].tail, "dragon");
+  assert.equal(byKey["cloud-whale"].ears, "none");
   assert.equal(byKey["cloud-whale"].accessory, "halo");
-  assert.equal(byKey["cloud-whale"].tail, "mermaid");
+  assert.equal(byKey["retro-crt-bot"].ears, "none");
+  assert.equal(byKey["retro-crt-bot"].facewear, "none");
 
   const ids = new Set(seeds.map((s) => s.code));
   assert.equal(ids.size, 6, "adoption codes must be unique");
@@ -682,7 +682,40 @@ test("plaza seeds: names match parts and no two seeds share the same silhouette"
   const primaries = new Set(seeds.map((s) => s.blueprint.colors.primary));
   assert.equal(primaries.size, 6, "every seed must have its own primary color");
   const earKinds = new Set(seeds.map((s) => s.blueprint.parts.ears));
-  assert.ok(earKinds.size >= 5, `ears should vary across seeds (got ${[...earKinds].join(",")})`);
+  assert.ok(earKinds.size >= 4, `ears should vary across seeds (got ${[...earKinds].join(",")})`);
+});
+
+test("plaza seeds: 6 featured pets cover 6 distinct non-cat bodyArchetype species and pass strictAgent with 0 errors / 0 warnings", () => {
+  const seeds = loadPlazaSeeds();
+  assert.equal(seeds.length, 6);
+  const expected = {
+    "beret-shiba": "shiba",
+    "frost-bunny": "bunny",
+    "debug-ducky": "duck",
+    "jade-dragon": "dragon",
+    "cloud-whale": "whale",
+    "retro-crt-bot": "robot",
+  };
+  const archs = [];
+  for (const seed of seeds) {
+    const raw = { format: "vibepaw-pet", version: 2, id: `seed-${seed.key}`, name: seed.name, author: seed.author, ...seed.blueprint };
+    const { blueprint, errors, warnings } = normalizeAgentPetBlueprint(raw, { strictAgent: true });
+    assert.deepEqual(errors, [], `${seed.key} strictAgent errors`);
+    assert.deepEqual(warnings, [], `${seed.key} strictAgent warnings`);
+    assert.equal(seed.blueprint.body.bodyArchetype, expected[seed.key], `${seed.key} bodyArchetype`);
+    assert.equal(blueprint.body.bodyArchetype, expected[seed.key], `${seed.key} normalized bodyArchetype`);
+    assert.ok(BODY_ARCHETYPES.includes(blueprint.body.bodyArchetype));
+    archs.push(blueprint.body.bodyArchetype);
+  }
+  const set = new Set(archs);
+  assert.equal(set.size, 6, `bodyArchetypes must not repeat (got ${archs.join(",")})`);
+  assert.ok(!set.has("cat"), "featured plaza seeds must contain zero cat skeletons");
+  // 无兽耳物种（鸭 / 鲸 / 机甲）绝不串台猫耳
+  for (const seed of seeds) {
+    if (["duck", "whale", "robot"].includes(seed.blueprint.body.bodyArchetype)) {
+      assert.equal(seed.blueprint.parts.ears, "none", `${seed.key} must not carry mammal ears`);
+    }
+  }
 });
 
 test("9 bodyArchetype skeletons pass through normalization to the shared renderer; one context, distinct cache keys, stats contract intact", async () => {

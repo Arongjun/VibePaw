@@ -23,6 +23,8 @@ import {
   OUTFIT_STYLES,
   PATTERN_STYLES,
   FINISH_STYLES,
+  BODY_ARCHETYPES,
+  BODY_ARCHETYPE_DEFAULT_PARTS,
 } from "./pet/pet-blueprint.js";
 import { createSfxEngine } from "./sfx.js";
 import {
@@ -66,6 +68,81 @@ const ARCH_LABELS = {
   en: { chubby: "Chubby", cat: "Classic Cat", tall: "Tall", cube: "Cube Mecha", pear: "Pear Chubby", plush: "Plush Doll" },
 };
 
+/* 体型骨架 / Body Archetype 9 物种选择器标签（顺序与 BODY_ARCHETYPES 一致）。 */
+const SPECIES_LABELS = {
+  cat: { icon: "🐱", zh: "猫猫团子", en: "Cat" },
+  capybara: { icon: "🥔", zh: "水豚吐司", en: "Capybara" },
+  shiba: { icon: "🐕", zh: "微笑柴犬", en: "Shiba" },
+  bunny: { icon: "🐰", zh: "梨形垂耳兔", en: "Bunny" },
+  bear: { icon: "🐻", zh: "胖墩小熊", en: "Bear" },
+  dragon: { icon: "🐉", zh: "圆肚幼龙", en: "Dragon" },
+  duck: { icon: "🦆", zh: "蛋形胖鸭", en: "Duck" },
+  whale: { icon: "🐳", zh: "云鲸精灵", en: "Whale" },
+  robot: { icon: "📺", zh: "复古 CRT 机甲", en: "CRT Bot" },
+};
+const CAT_SPECIES_PARTS = { ears: "cat", mouth: "cat", tail: "cat" };
+const SPECIES_GLASSES = new Set(["round-glasses", "square-glasses", "sunglasses", "star-glasses", "monocle"]);
+const SPECIES_MUZZLE = new Set(["capybara", "shiba", "bear", "dragon", "duck"]);
+const SPECIES_MAMMAL_EARS = new Set(["cat", "bunny", "lop", "bear", "fox", "puppy", "panda", "mouse", "capy"]);
+const SPECIES_BODY_TAILS = new Set(["cat", "fox", "shiba", "bunny", "devil", "dragon", "mermaid"]);
+
+/**
+ * 切换物种骨架：套用 BODY_ARCHETYPE_DEFAULT_PARTS，并清掉与该骨架不兼容的部件
+ * （鸭 / 鲸清兽耳与身体类尾巴，机甲清眼镜 / 口罩 / 创可贴 / 面罩头饰，前突吻部清口罩）。
+ * 配色、帽饰、围巾、光环、比例与积木全部保留，用户可继续自由微调。
+ */
+function withBodyArchetype(src, arch) {
+  // cat 的默认部位表为空（旧蓝图零变化），切回猫骨架时显式恢复经典猫耳 / 猫嘴 / 猫尾
+  const defaults = arch === "cat" ? CAT_SPECIES_PARTS : (BODY_ARCHETYPE_DEFAULT_PARTS[arch] || {});
+  const parts = { ...src.parts, ...defaults };
+  if ((arch === "duck" || arch === "whale") && SPECIES_MAMMAL_EARS.has(parts.ears)) parts.ears = "none";
+  if ((arch === "duck" || arch === "whale") && SPECIES_BODY_TAILS.has(parts.tail)) parts.tail = "none";
+  if (arch === "robot") {
+    if (SPECIES_GLASSES.has(parts.facewear) || parts.facewear === "mask" || parts.facewear === "bandaid") parts.facewear = "none";
+    if (parts.accessory === "visor") parts.accessory = "none";
+    if (parts.eyes === "visor") parts.eyes = "round";
+  }
+  if (SPECIES_MUZZLE.has(arch) && parts.facewear === "mask") parts.facewear = "none";
+  return { ...src, body: { ...src.body, bodyArchetype: arch }, parts };
+}
+
+function renderSpeciesPicker() {
+  const grid = document.getElementById("species-grid");
+  if (!grid) return;
+  const current = bp.body.bodyArchetype || "cat";
+  grid.replaceChildren(
+    ...BODY_ARCHETYPES.map((arch) => {
+      const info = SPECIES_LABELS[arch] || { icon: "✨", zh: arch, en: arch };
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `species-chip${arch === current ? " active" : ""}`;
+      btn.dataset.species = arch;
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", arch === current ? "true" : "false");
+      const icon = document.createElement("span");
+      icon.className = "sp-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = info.icon;
+      const label = document.createElement("span");
+      label.className = "sp-label";
+      label.textContent = lang === "en" ? info.en : info.zh;
+      btn.title = lang === "en" ? info.en : info.zh;
+      btn.append(icon, label);
+      return btn;
+    }),
+  );
+}
+
+document.getElementById("species-grid")?.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-species]");
+  if (!b) return;
+  const arch = b.dataset.species;
+  if (!BODY_ARCHETYPES.includes(arch) || arch === bp.body.bodyArchetype) return;
+  applyBlueprint(withBodyArchetype(bp, arch));
+  const info = SPECIES_LABELS[arch];
+  showToast(lang === "en" ? `Switched skeleton to ${info.en}` : `已切换为「${info.zh}」骨架，可继续换色加装扮`);
+});
+
 const BLOCK_SNAPS = {
   top: { attach: "head", x: 0, y: 0.72, z: 0.04 },
   forehead: { attach: "head", x: 0, y: 0.34, z: 0.62 },
@@ -103,6 +180,7 @@ const WS_I18N = {
     shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
     aiCardKicker: "AI 协作捏宠 · SKILL.md",
     aiCardTitle: "让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠",
+    plazaAgentDoubao: "豆包",
     aiCardDesc: "在桌宠「偏好与工具」开启本机 Agent 捏宠接口即可实时热上桌，未开启也可复制 JSON 一键导入。",
     aiCardCopyBtn: "一键复制 AI 捏宠指令",
     aiCardCopiedBtn: "已复制指令 ✓",
@@ -120,6 +198,8 @@ const WS_I18N = {
     mbExport: "导出",
     mbGuide: "教程",
     tabPresets: "灵感模板",
+    speciesTitle: "体型骨架",
+    speciesSub: "9 种物种一键切换，配色与装扮随后自由改",
     tabBody: "外形五官",
     tabStyle: "穿搭装饰",
     tabColors: "配色键鼠",
@@ -370,6 +450,8 @@ const WS_I18N = {
     mbExport: "Export",
     mbGuide: "Guide",
     tabPresets: "Presets",
+    speciesTitle: "Body Archetype",
+    speciesSub: "Swap among 9 species in 1 tap, then restyle freely",
     tabBody: "Body",
     tabStyle: "Style",
     tabColors: "Palette",
@@ -572,6 +654,7 @@ const WS_I18N = {
     stageFallbackRetry: "Refresh & Retry",
     aiCardKicker: "AI Co-Creation · SKILL.md",
     aiCardTitle: "Let Doubao / WorkBuddy / Claude Code Sculpt Your 3D Pet",
+    plazaAgentDoubao: "Doubao",
     aiCardDesc: "Enable Local Agent Pet-Creator API in Preferences & Tools for instant hot-loading—or copy the generated JSON and import in 1 click.",
     aiCardCopyBtn: "Copy AI Pet Prompt",
     aiCardCopiedBtn: "Prompt Copied ✓",
@@ -788,6 +871,7 @@ function applyWorkshopLang() {
   }
   document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetGrid();
+  renderSpeciesPicker();
   renderQuickPalettes();
   renderStamps();
   renderKbPresets();
@@ -1336,6 +1420,7 @@ function renderBlockList() {
 
 function syncEditorUI() {
   renderPresetGrid();
+  renderSpeciesPicker();
   document.getElementById("in-name").value = bp.name;
   document.getElementById("in-author").value = bp.author;
   document.querySelectorAll("#arch-chips [data-arch]").forEach((b) => b.classList.toggle("active", b.dataset.arch === bp.body.archetype));

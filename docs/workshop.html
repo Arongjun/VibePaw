@@ -190,7 +190,7 @@
               <option value="Claude Code">Claude Code</option>
               <option value="Codex">Codex</option>
               <option value="Cursor">Cursor</option>
-              <option value="豆包">豆包</option>
+              <option value="豆包" data-i18n="plazaAgentDoubao">豆包</option>
               <option value="WorkBuddy">WorkBuddy</option>
               <option value="Orca">Orca</option>
             </select>
@@ -215,6 +215,14 @@
 
     <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板 -->
     <aside class="editor-pane">
+      <!-- 体型骨架 / Body Archetype：9 物种一键切换（始终置顶，切模板 / 随机 / 导入自动同步高亮） -->
+      <section class="species-picker" aria-labelledby="species-title">
+        <div class="species-head">
+          <span id="species-title" class="species-title" data-i18n="speciesTitle">体型骨架</span>
+          <span class="species-sub" data-i18n="speciesSub">9 种物种一键切换，配色与装扮随后自由改</span>
+        </div>
+        <div id="species-grid" class="species-grid" role="radiogroup" aria-labelledby="species-title"></div>
+      </section>
       <div class="ed-tabs" role="tablist">
         <button class="tab-btn active" data-tab="presets" type="button" data-i18n="tabPresets">灵感模板</button>
         <button class="tab-btn" data-tab="body" type="button" data-i18n="tabBody">外形五官</button>
