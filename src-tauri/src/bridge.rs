@@ -305,6 +305,9 @@ pub struct BridgeState {
     agent_api: Mutex<AgentApiConfig>,
     /// 串行持久化锁：内存态切换（开/关/轮换）与全部磁盘写入在同一临界区有序提交。
     persist_lock: Mutex<()>,
+    /// 测试注入钩子：模拟 `api.curl` 删除失败（仅 test 构建存在）。
+    #[cfg(test)]
+    fail_remove_api_curl: AtomicBool,
     pending_pet_changes: Mutex<HashMap<String, PendingPetChange>>,
     custom_pets: Arc<CustomPetsStore>,
     snapshot: Mutex<BridgeSnapshot>,
@@ -333,6 +336,8 @@ impl BridgeState {
                 agent_token: new_agent_token_256(),
             }),
             persist_lock: Mutex::new(()),
+            #[cfg(test)]
+            fail_remove_api_curl: AtomicBool::new(false),
             pending_pet_changes: Mutex::new(HashMap::new()),
             custom_pets,
             snapshot: Mutex::new(BridgeSnapshot {
@@ -396,12 +401,14 @@ impl BridgeState {
         }
     }
 
-    /// Medium-P1 persist-before-publish：开启时先在 `persist_lock` 临界区内按序原子提交
-    /// `agent-api.json` → `api.curl` → `agent-discovery.json`，全部成功后才发布内存开启态；
-    /// 任一步写盘失败则内存保持关闭，并按确定顺序尽力清理 `api.curl`、写回关闭态配置。
-    /// 关闭时先在临界区内立刻置内存为关闭（第一时间阻断新请求），再按固定顺序
-    /// 移除 `api.curl` → 写回 `agent-api.json`（enabled=false）→ 更新 `agent-discovery.json`；
-    /// 磁盘步失败内存仍保持关闭（fail-closed）并返回明确 Err。
+    /// Medium-P1 persist-before-publish（`agent-api.json` 为唯一权威开关与提交点）：
+    /// 开启时在 `persist_lock` 临界区内**先**写辅助文件 `api.curl`（0600）与
+    /// `agent-discovery.json`，**最后**才原子提交权威开关 `agent-api.json`（enabled=true），
+    /// 全部成功后才发布内存开启态；任一步写盘失败绝不发布开启态，并明确执行辅助文件清理
+    /// （回滚失败信息并入错误返回，绝不静默忽略）。
+    /// 关闭时先在临界区内立刻置内存为关闭（第一时间阻断新请求），**先**原子提交权威开关
+    /// `agent-api.json`（enabled=false），**再**删除 `api.curl` 并更新 `agent-discovery.json`；
+    /// 即使辅助清理失败且不重试就直接冷重启，权威文件已是关闭态，绝不复活（仍向上返回 Err）。
     pub fn set_agent_api_enabled(&self, enabled: bool) -> Result<AgentApiStatus, String> {
         let _persist = self
             .persist_lock
@@ -422,14 +429,26 @@ impl BridgeState {
             }
             if let Some(access) = self.access.get() {
                 if let Err(e) = (|| -> std::io::Result<()> {
-                    save_agent_api_config(&access.dir, &next)?;
-                    sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)
+                    // 辅助文件先行：api.curl(0600) 与 agent-discovery.json
+                    sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)?;
+                    // 权威开关最后原子提交：任何先前失败都不会留下 enabled=true
+                    save_agent_api_config(&access.dir, &next)
                 })() {
-                    // fail-closed 清理：移除可能残留的 api.curl，写回旧（关闭）态配置
-                    let _ = remove_api_curl_files(&access.dir, self.port());
-                    let _ = save_agent_api_config(&access.dir, &cur);
-                    let _ = sync_bridge_files(&access.dir, self.port(), &access.mcp, &cur);
-                    return Err(format!("开启 Agent 接口失败: {e}"));
+                    // fail-closed 清理：先移除可能残留的 api.curl，回写权威关闭态配置，
+                    // 再回写关闭态辅助文件；回滚自身失败信息并入错误返回，绝不静默忽略
+                    let mut msg = format!("开启 Agent 接口失败: {e}");
+                    if let Err(clean_e) = remove_api_curl_files(&access.dir, self.port()) {
+                        msg.push_str(&format!("；api.curl 清理回滚失败: {clean_e}"));
+                    }
+                    if let Err(clean_e) = save_agent_api_config(&access.dir, &cur) {
+                        msg.push_str(&format!("；权威配置回写失败: {clean_e}"));
+                    }
+                    if let Err(clean_e) =
+                        sync_bridge_files(&access.dir, self.port(), &access.mcp, &cur)
+                    {
+                        msg.push_str(&format!("；关闭态辅助文件回写失败: {clean_e}"));
+                    }
+                    return Err(msg);
                 }
             }
             // 全部必需磁盘文件提交成功后，才发布内存开启态
@@ -453,8 +472,18 @@ impl BridgeState {
             };
             if let Some(access) = self.access.get() {
                 (|| -> std::io::Result<()> {
-                    remove_api_curl_files(&access.dir, self.port())?;
+                    // 权威开关先原子提交：此后即使辅助清理失败 + 直接冷重启也绝不复活
                     save_agent_api_config(&access.dir, &off)?;
+                    // 测试注入钩子：模拟 api.curl 删除失败（磁盘残留旧凭据文件）
+                    #[cfg(test)]
+                    if self.fail_remove_api_curl.load(Ordering::Relaxed) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "injected api.curl removal failure",
+                        ));
+                    }
+                    // 再删除 api.curl，随后更新 agent-discovery.json 等辅助文件
+                    remove_api_curl_files(&access.dir, self.port())?;
                     sync_bridge_files(&access.dir, self.port(), &access.mcp, &off)
                 })()
                 .map_err(|e| format!("关闭 Agent 接口写盘失败: {e}"))?;
@@ -1432,30 +1461,43 @@ struct Request {
     body: Vec<u8>,
 }
 
+/// 绝对截止时间硬约束读包装器：每一次底层 `read` syscall 前都把 socket 读超时
+/// 收紧为距离 `deadline` 的剩余时间；期限已过立即 `TimedOut` 中断。
+/// 慢速且无换行的 `read_line`、逐字节分片的 `read_exact` 都无法靠
+/// 「每次 syscall 只差一点」越过同一绝对期限无限续命。
+struct DeadlineReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for DeadlineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let rem = match self.deadline.checked_duration_since(Instant::now()) {
+            Some(rem) if !rem.is_zero() => rem,
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "request deadline exceeded",
+                ));
+            }
+        };
+        self.stream.set_read_timeout(Some(rem))?;
+        self.stream.read(buf)
+    }
+}
+
 /// `Err(Some(status))` → 回写 HTTP 状态后关闭；`Err(None)` → 静默关闭。
-/// `deadline` 为整次请求头+请求体读取的总截止期限：每次 `read` 前把读超时
-/// 动态缩紧为剩余时间，慢速分片连接无法靠「每次只差一点」无限续命。
+/// `deadline` 为整次请求头+请求体读取的绝对截止期限：`BufReader` 直接构建在
+/// `DeadlineReader` 之上，单次未换行 `read_line` 与慢速 `read_exact` 的每一次
+/// 底层 syscall 都受同一绝对期限硬约束，超时立即中断。
 fn read_http_request(
     stream: &mut TcpStream,
     deadline: Instant,
 ) -> Result<Request, Option<&'static str>> {
-    // try_clone 拿到同一 socket 的第二个描述符：读超时是 socket 级选项，
-    // BufReader 持有 &mut stream 期间仍可通过它动态收紧超时。
-    let timeout_handle = stream.try_clone().map_err(|_| None)?;
-    let tighten = || -> Result<(), Option<&'static str>> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(None);
-        }
-        timeout_handle
-            .set_read_timeout(Some(remaining))
-            .map_err(|_| None)
-    };
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|_| None)?;
-    tighten()?;
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(DeadlineReader { stream, deadline });
     let mut headers = (&mut reader).take(16 * 1024);
     let mut line = String::new();
     headers.read_line(&mut line).map_err(|_| None)?;
@@ -1468,7 +1510,6 @@ fn read_http_request(
     let mut content_len = None;
     loop {
         line.clear();
-        tighten()?;
         if headers.read_line(&mut line).map_err(|_| None)? == 0 {
             return Err(None);
         }
@@ -1507,7 +1548,6 @@ fn read_http_request(
         }
     }
     request.body.resize(content_len.unwrap_or_default(), 0);
-    tighten()?;
     reader.read_exact(&mut request.body).map_err(|_| None)?;
     Ok(request)
 }
@@ -2005,10 +2045,19 @@ impl Drop for ConnectionPermit {
     }
 }
 
+fn serve_connection(app: Option<&AppHandle>, state: &Arc<BridgeState>, stream: TcpStream) {
+    serve_connection_with_budget(app, state, stream, REQUEST_TOTAL_TIMEOUT)
+}
+
 /// accept 循环唯一入口：在 `thread::spawn` **之前**抢占并发连接许可证。
 /// 超额分支绝不 spawn 线程、绝对不 `read` 或排空客户端任何字节：
 /// 设极短写超时写入固定短报文 503 后立刻关闭连接。
-fn serve_connection(app: Option<&AppHandle>, state: &Arc<BridgeState>, mut stream: TcpStream) {
+fn serve_connection_with_budget(
+    app: Option<&AppHandle>,
+    state: &Arc<BridgeState>,
+    mut stream: TcpStream,
+    read_budget: Duration,
+) {
     let Some(permit) = ConnectionPermit::try_acquire() else {
         let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
         let _ = stream.write_all(
@@ -2023,10 +2072,11 @@ fn serve_connection(app: Option<&AppHandle>, state: &Arc<BridgeState>, mut strea
     let state_c = Arc::clone(state);
     std::thread::spawn(move || {
         let _permit = permit; // RAII：连接处理线程退出时归还许可证
-        handle_connection(app_c.as_ref(), &state_c, stream);
+        handle_connection_with_budget(app_c.as_ref(), &state_c, stream, read_budget);
     });
 }
 
+#[cfg(test)]
 fn handle_connection(app: Option<&AppHandle>, state: &BridgeState, stream: TcpStream) {
     handle_connection_with_budget(app, state, stream, REQUEST_TOTAL_TIMEOUT)
 }
@@ -2231,6 +2281,11 @@ fn handle_connection_with_budget(
 mod tests {
     use super::*;
     use crate::keys::InputEvent;
+
+    /// 走真实 `serve_connection` 路径的测试持有全局并发许可；与「占满全部
+    /// `MAX_CONCURRENT_CONNECTIONS` 许可」的上限测试互斥串行，消除并行用例
+    /// 瞬时占用导致的许可耗尽抖动。
+    static SERVE_PERMIT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn test_state_in(dir: &Path) -> (Arc<BridgeState>, u16, String, String, String) {
         let store = Arc::new(CustomPetsStore::open_at(dir.join("custom-pets.json")));
@@ -3144,6 +3199,7 @@ mod tests {
 
     #[test]
     fn concurrent_connection_cap_returns_503_and_releases_permits() {
+        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, agent_tok) = test_state_in(dir.path());
         state.set_agent_api_enabled(true).unwrap();
@@ -3255,6 +3311,7 @@ mod tests {
 
     #[test]
     fn overflow_connection_gets_503_without_draining_client_stream() {
+        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, _agent_tok) = test_state_in(dir.path());
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -3358,8 +3415,8 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&api_json).unwrap()).unwrap()
         };
 
-        // 1. 开启第一步即失败（agent-api.json 位置被目录抢占）：
-        //    内存绝不公布开启态，磁盘无 api.curl 残留
+        // 1. 开启时权威提交点失败（agent-api.json 位置被目录抢占，辅助文件已先行写成功）：
+        //    内存绝不公布开启态，api.curl 按确定顺序清理，磁盘无残留
         std::fs::remove_file(&api_json).unwrap();
         std::fs::create_dir(&api_json).unwrap();
         assert!(state.set_agent_api_enabled(true).is_err());
@@ -3368,8 +3425,8 @@ mod tests {
         assert!(!bridge_d.join(format!("api-{port}.curl")).exists());
         std::fs::remove_dir(&api_json).unwrap();
 
-        // 2. 开启中途失败（最后一步 agent-discovery.json 被抢占）：
-        //    api.curl 曾成功写入，失败后按确定顺序清理，agent-api.json 回写关闭态
+        // 2. 开启辅助文件步失败（agent-discovery.json 被抢占，权威开关尚未提交）：
+        //    api.curl 曾成功写入，失败后按确定顺序清理；agent-api.json 保持原关闭态
         let discovery = bridge_d.join("agent-discovery.json");
         std::fs::remove_file(&discovery).unwrap();
         std::fs::create_dir(&discovery).unwrap();
@@ -3377,7 +3434,7 @@ mod tests {
         assert!(!state.is_agent_api_enabled());
         assert!(!bridge_d.join("api.curl").exists());
         assert!(!bridge_d.join(format!("api-{port}.curl")).exists());
-        assert!(!read_cfg().enabled, "agent-api.json 必须回写关闭态");
+        assert!(!read_cfg().enabled, "agent-api.json 必须保持关闭态");
         std::fs::remove_dir(&discovery).unwrap();
 
         // 故障清除后开启正常
@@ -3403,16 +3460,190 @@ mod tests {
         let reloaded = load_or_init_agent_api_config(&bridge_d).unwrap();
         assert!(reloaded.enabled && reloaded.agent_token == old_tok);
 
-        // 4. 关闭中途失败（agent-api.json 被抢占）：内存保持关闭（fail-closed），
-        //    api.curl 已按固定顺序先移除
+        // 4. 关闭时权威开关提交失败（agent-api.json 被抢占）：内存保持关闭（fail-closed），
+        //    权威文件第一步就失败 → api.curl 辅助清理尚未执行、仍残留在盘（不构成复活：
+        //    冷启动读不到 agent-api.json 会重建 enabled=false 全新配置）
         std::fs::remove_file(&api_json).unwrap();
         std::fs::create_dir(&api_json).unwrap();
         assert!(state.set_agent_api_enabled(false).is_err());
-        assert!(!state.is_agent_api_enabled(), "磁盘失败也不得复活内存开启态");
-        assert!(!bridge_d.join("api.curl").exists());
+        assert!(
+            !state.is_agent_api_enabled(),
+            "磁盘失败也不得复活内存开启态"
+        );
+        assert!(
+            bridge_d.join("api.curl").exists(),
+            "权威提交失败时 api.curl 尚未进入清理步骤"
+        );
         std::fs::remove_dir(&api_json).unwrap();
-        // 重试关闭成功，磁盘最终一致
+        // 重试关闭成功，磁盘最终一致：api.curl 被移除、agent-api.json 为 enabled=false
         state.set_agent_api_enabled(false).unwrap();
         assert!(!read_cfg().enabled);
+        assert!(!bridge_d.join("api.curl").exists());
+    }
+
+    /// 起独立监听并以注入短读预算走完整 `serve_connection` 路径（含并发许可获取/归还）。
+    fn spawn_one_budgeted_connection(
+        state: &Arc<BridgeState>,
+        budget: Duration,
+    ) -> std::net::SocketAddr {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve_connection_with_budget(None, &shared, stream, budget);
+        });
+        addr
+    }
+
+    /// 等待本次连接占用的并发许可 RAII 归还（容忍其他并行测试的连接占用）。
+    fn wait_permit_returned_to(baseline: usize) {
+        for _ in 0..300 {
+            if ACTIVE_CONNECTIONS.load(Ordering::Acquire) <= baseline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            ACTIVE_CONNECTIONS.load(Ordering::Acquire) <= baseline,
+            "并发许可未归还"
+        );
+    }
+
+    #[test]
+    fn deadline_reader_cuts_unterminated_header_line_and_releases_permit() {
+        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _, _t) = test_state_in(dir.path());
+        let baseline = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
+        // 注入 300ms 绝对截止期限（生产为 5s）
+        let addr = spawn_one_budgeted_connection(&state, Duration::from_millis(300));
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        // 逐字节慢发一条「不含换行」的单一请求行：每个底层 syscall 都能在剩余期限内
+        // 返回 1 字节，但 300ms 绝对期限一到 DeadlineReader.read 立即 TimedOut 切断
+        for &b in b"GET /api/v1/schema HTTP/1.1" {
+            if client.write_all(&[b]).is_err() {
+                break;
+            }
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 服务端静默关闭：客户端读到 EOF
+        let mut sink = [0u8; 16];
+        let n = client.read(&mut sink).unwrap_or(0);
+        assert_eq!(n, 0, "deadline 切断后连接必须已关闭");
+        // RAII 许可归还
+        wait_permit_returned_to(baseline);
+    }
+
+    #[test]
+    fn deadline_reader_cuts_slow_body_in_read_exact_and_releases_permit() {
+        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _, agent_tok) = test_state_in(dir.path());
+        state.set_agent_api_enabled(true).unwrap();
+        let baseline = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
+        let addr = spawn_one_budgeted_connection(&state, Duration::from_millis(300));
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        // 先一次性送达完整请求头（含 Content-Length: 64），再逐字节慢发正文：
+        // 300ms 绝对期限在 read_exact 阶段由 DeadlineReader 的逐 syscall 检查切断
+        let head = format!(
+            "POST /api/v1/pets/validate HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {agent_tok}\r\nContent-Length: 64\r\n\r\n",
+            addr.port()
+        );
+        client.write_all(head.as_bytes()).unwrap();
+        let _ = client.flush();
+        for _ in 0..64 {
+            if client.write_all(b"z").is_err() {
+                break;
+            }
+            let _ = client.flush();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut sink = [0u8; 16];
+        let n = client.read(&mut sink).unwrap_or(0);
+        assert_eq!(n, 0, "deadline 切断后连接必须已关闭");
+        wait_permit_returned_to(baseline);
+    }
+
+    #[test]
+    fn disable_aux_cleanup_failure_still_commits_authoritative_off_and_never_resurrects() {
+        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _, agent_tok) = test_state_in(dir.path());
+        let bridge_d = dir.path().join("bridge");
+        state.set_agent_api_enabled(true).unwrap();
+        assert!(state.is_agent_api_enabled());
+        assert!(bridge_d.join("api.curl").exists());
+
+        // 注入 api.curl 删除失败：权威 agent-api.json 必须先提交 enabled=false，
+        // 辅助清理（api.curl 删除）随后才执行并失败
+        state.fail_remove_api_curl.store(true, Ordering::Relaxed);
+        assert!(state.set_agent_api_enabled(false).is_err());
+        state.fail_remove_api_curl.store(false, Ordering::Relaxed);
+        assert!(!state.is_agent_api_enabled());
+        let cfg_disk: AgentApiConfig = serde_json::from_str(
+            &std::fs::read_to_string(bridge_d.join("agent-api.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !cfg_disk.enabled,
+            "权威 agent-api.json 必须已提交 enabled=false"
+        );
+        assert!(
+            bridge_d.join("api.curl").exists(),
+            "删除失败注入后 api.curl 必须残留在盘"
+        );
+
+        // 不重试、直接模拟冷重启：同一 bridge 目录全新初始化
+        let store2 = Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets2.json"),
+        ));
+        let state2 = Arc::new(BridgeState::with_custom_pets(store2));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        state2.port.store(addr.port(), Ordering::Relaxed);
+        let (access2, agent_cfg2) = initialize_access(&bridge_d, addr.port()).unwrap();
+        assert!(
+            !agent_cfg2.enabled,
+            "权威 agent-api.json 已是 enabled=false，冷启动绝不复活"
+        );
+        assert_eq!(agent_cfg2.agent_token, agent_tok, "原 token 保持不变");
+        *state2.agent_api.lock().unwrap() = agent_cfg2;
+        assert!(state2.access.set(access2).is_ok());
+        let shared2 = state2.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                serve_connection(None, &shared2, stream);
+            }
+        });
+
+        // 合法精确 Host: 127.0.0.1:<actual_port> + 原有效 Bearer → 严格 403（已禁用，绝不复活）
+        let resp = send_raw_http(
+            addr,
+            &format!(
+                "GET /api/v1/schema HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {agent_tok}\r\n\r\n",
+                addr.port()
+            ),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 403 "),
+            "expected 403 Forbidden, got: {resp}"
+        );
+        assert!(resp.contains("agent_api_disabled"));
     }
 }

@@ -11,10 +11,12 @@
 //!   从而在可信根之内消除「检查通过后被换软链」的 TOCTOU 窗口。
 //!   注意边界：可信根之上的系统级祖先（如 macOS `/var` → `/private/var`）仍按路径
 //!   解析一次（与既有策略一致，刻意放行）；真正锚定的范围是可信根及其子树。
-//! - Windows：文件替换前逐级以 `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`
-//!   打开祖先目录句柄，并用 `GetFileInformationByHandleEx(FileAttributeTagInfo)`
-//!   校验**已打开句柄自身**非重解析点，再以 `MoveFileExW`
-//!   （`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`）原子替换。
+//! - Windows：读/写任何敏感字节之前先完成祖先目录与父目录句柄级重解析点校验
+//!   （逐级 `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS` 打开 +
+//!   `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验**已打开句柄自身**）；
+//!   临时文件以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 创建并先校验自身句柄后才
+//!   写入字节，再以 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`）
+//!   原子替换；读取路径同样对最终用于读取的句柄完成非重解析点 + 常规文件校验。
 //!   Windows 无 `openat`-级目录句柄锚定原语：检查与替换之间仍存在平台固有的
 //!   路径重解析窗口，静态软链单测不构成并发 TOCTOU 竞态证明。
 //! - 防止 TOCTOU 覆盖、符号链接劫持与任意大文件读取 DoS
@@ -36,6 +38,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(windows)]
+use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(unix)]
 use std::path::Component;
 
@@ -550,6 +558,10 @@ fn write_if_absent_unix(path: &Path, content: &[u8]) -> io::Result<bool> {
             unsafe {
                 libc::unlinkat(pfd.as_raw_fd(), tmp_c.as_ptr(), 0);
             }
+            // 目录项变更（linkat 发布 + tmp 清理）耐久落盘：fsync 父目录句柄
+            if unsafe { libc::fsync(pfd.as_raw_fd()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
             return Ok(true);
         }
         let e = io::Error::last_os_error();
@@ -608,17 +620,193 @@ fn remove_file_unix(path: &Path) -> io::Result<()> {
         }
         return Err(e);
     }
+    // 目录项删除耐久落盘：fsync 父目录句柄（与 renameat/linkat 提交语义一致）
+    if unsafe { libc::fsync(pfd.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Windows：路径校验 + MoveFileExW 原子替换（祖先目录句柄重解析点校验）
+// Windows：路径校验 + 句柄级重解析点校验 + MoveFileExW 原子替换
 // ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+#[cfg(windows)]
+const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+#[cfg(windows)]
+const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+#[cfg(windows)]
+const OPEN_EXISTING: u32 = 3;
+#[cfg(windows)]
+const FILE_SHARE_ALL: u32 = 0x7;
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+#[cfg(windows)]
+const GENERIC_READ: u32 = 0x8000_0000;
+
+#[cfg(windows)]
+#[repr(C)]
+struct FileAttributeTagInfo {
+    file_attributes: u32,
+    reparse_tag: u32,
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    fn GetFileAttributesW(name: *const u16) -> u32;
+    fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        security: *const core::ffi::c_void,
+        creation: u32,
+        flags: u32,
+        template: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    fn GetFileInformationByHandleEx(
+        file: *mut core::ffi::c_void,
+        class: i32,
+        info: *mut core::ffi::c_void,
+        size: u32,
+    ) -> i32;
+    fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(windows)]
+fn wide(p: &Path) -> Vec<u16> {
+    p.as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// 对**已打开句柄自身**执行 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验：
+/// 返回 `file_attributes`；若该句柄为重解析点返回 `PermissionDenied`。
+/// 直接作用于最终用于读/写的同一个句柄，不依赖第二次路径解析。
+#[cfg(windows)]
+fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Result<u32> {
+    let mut info = FileAttributeTagInfo {
+        file_attributes: 0,
+        reparse_tag: 0,
+    };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FILE_ATTRIBUTE_TAG_INFO_CLASS,
+            &mut info as *mut FileAttributeTagInfo as *mut core::ffi::c_void,
+            std::mem::size_of::<FileAttributeTagInfo>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("安全拦截：{what}为重解析点，拒绝访问"),
+        ));
+    }
+    Ok(info.file_attributes)
+}
+
+/// 打开已存在对象的句柄并用 FileAttributeTagInfo 校验句柄自身非重解析点；
+/// 不存在返回 `Ok(false)`，存在且通过校验返回 `Ok(true)`。
+#[cfg(windows)]
+fn open_handle_not_reparse(p: &Path, dir: bool) -> io::Result<bool> {
+    let flags = FILE_FLAG_OPEN_REPARSE_POINT | if dir { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
+    let access = if dir { 0 } else { GENERIC_READ };
+    let h = unsafe {
+        CreateFileW(
+            wide(p).as_ptr(),
+            access,
+            FILE_SHARE_ALL,
+            core::ptr::null(),
+            OPEN_EXISTING,
+            flags,
+            core::ptr::null_mut(),
+        )
+    };
+    if h.is_null() || h == (-1isize as *mut core::ffi::c_void) {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(e);
+    }
+    let res = assert_handle_not_reparse(h, "已打开句柄");
+    unsafe {
+        CloseHandle(h);
+    }
+    res.map(|_| true)
+}
+
+/// 逐级打开 `dir` 的可信根内祖先目录句柄（含 `dir` 自身），校验已打开句柄自身非重解析点。
+/// 平台边界：无法 `openat` 锚定，仅能在打开瞬间校验句柄自身属性。
+#[cfg(windows)]
+fn assert_ancestor_handles_not_reparse(dir: &Path) -> io::Result<()> {
+    let comps: Vec<_> = dir.components().collect();
+    let start = comps
+        .iter()
+        .rposition(|c| matches!(c.as_os_str().to_str(), Some("vibepaw") | Some(".vibepaw")))
+        .unwrap_or(0);
+    let mut cur = PathBuf::new();
+    for (i, c) in comps.iter().enumerate() {
+        cur.push(c);
+        if i < start {
+            continue;
+        }
+        open_handle_not_reparse(&cur, true)?;
+    }
+    Ok(())
+}
+
+/// 重解析点校验：目录联接（junction）等不会被 `file_type().is_symlink()` 覆盖。
+#[cfg(windows)]
+fn is_reparse_point(p: &Path) -> io::Result<bool> {
+    let attrs = unsafe { GetFileAttributesW(wide(p).as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(e);
+    }
+    Ok(attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+/// 以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 创建临时文件，并先对**已打开的
+/// 临时文件句柄自身**执行 FileAttributeTagInfo 校验，通过后才允许写入任何敏感字节。
+#[cfg(windows)]
+fn create_checked_tmp_file(dir: &Path, file_name: &str) -> io::Result<(fs::File, PathBuf)> {
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&tmp_path)?;
+    // 已打开句柄自身校验：临时文件竟是重解析点时立即拒绝，绝不写入敏感字节
+    assert_handle_not_reparse(file.as_raw_handle(), "临时文件")?;
+    Ok((file, tmp_path))
+}
 
 /// 防符号链接安全读取文件（限制最大字节数）。不存在返回 `Ok(None)`。
 #[cfg(windows)]
 fn read_file_impl(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
-    let _ = ensure_file_ancestors_safe(path)?;
+    let dir = ensure_file_ancestors_safe(path)?;
+    // 打开目标文件之前：先完成祖先目录与父目录句柄级重解析点校验
+    assert_ancestor_handles_not_reparse(dir)?;
     match ensure_not_symlink(path, "目标文件")? {
         None => return Ok(None),
         Some(meta) => {
@@ -637,11 +825,24 @@ fn read_file_impl(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> 
         }
     }
 
-    let file = match fs::OpenOptions::new().read(true).open(path) {
+    // FILE_FLAG_OPEN_REPARSE_POINT：打开重解析点本身而非其指向，绝不跟随
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    // 对最终用于读取的同一个句柄完成校验：非重解析点且为常规文件（排除目录/设备）
+    let attrs = assert_handle_not_reparse(file.as_raw_handle(), "目标文件")?;
+    if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "安全拦截：目标路径不是普通文件",
+        ));
+    }
     let mut buf = Vec::new();
     file.take((max_bytes as u64).saturating_add(1))
         .read_to_end(&mut buf)?;
@@ -654,12 +855,15 @@ fn read_file_impl(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> 
     Ok(Some(buf))
 }
 
-/// 原子安全写入（Windows）：同目录 `create_new` 临时文件 → `sync_all` →
-/// 校验目标非符号链接 → `MoveFileExW` 原子替换；失败自动清理临时文件。
+/// 原子安全写入（Windows）：祖先句柄级校验 → 同目录 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT`
+/// 临时文件（已打开句柄自身 FileAttributeTagInfo 校验后**才**写入敏感字节）→ `sync_all` →
+/// 校验目标非符号链接/重解析点 → `MoveFileExW` 原子替换；失败自动清理临时文件。
 #[cfg(windows)]
 fn write_atomic_impl(path: &Path, content: &[u8]) -> io::Result<()> {
     let dir = ensure_file_ancestors_safe(path)?;
     ensure_secure_dir(dir)?;
+    // 在创建临时文件或写入任何敏感字节之前：祖先目录与父目录句柄级重解析点校验
+    assert_ancestor_handles_not_reparse(dir)?;
 
     if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
         if !meta.is_file() {
@@ -670,40 +874,32 @@ fn write_atomic_impl(path: &Path, content: &[u8]) -> io::Result<()> {
         }
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!(
-        ".{file_name}.{}.{seq}.tmp",
-        std::process::id()
-    ));
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
 
     let write_res = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
+        let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
+        let res = (|| -> io::Result<()> {
+            file.write_all(content)?;
+            file.sync_all()?;
+            drop(file);
 
-        // rename 前二次校验目标路径非符号链接，防止 TOCTOU 覆盖
-        if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-            if !meta.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "安全拦截：目标路径不是普通文件，拒绝覆盖",
-                ));
+            // rename 前二次校验目标路径非符号链接，防止 TOCTOU 覆盖
+            if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
+                if !meta.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "安全拦截：目标路径不是普通文件，拒绝覆盖",
+                    ));
+                }
             }
+            atomic_replace_windows(&tmp_path, path)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp_path);
         }
-        atomic_replace_windows(&tmp_path, path)
+        res
     })();
 
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
     write_res
 }
 
@@ -715,135 +911,6 @@ fn write_atomic_impl(path: &Path, content: &[u8]) -> io::Result<()> {
 /// 检查与 `MoveFileExW` 之间仍存在固有的路径重解析窗口。
 #[cfg(windows)]
 fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
-    const OPEN_EXISTING: u32 = 3;
-    const FILE_SHARE_ALL: u32 = 0x7;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
-    const GENERIC_READ: u32 = 0x8000_0000;
-
-    #[repr(C)]
-    struct FileAttributeTagInfo {
-        file_attributes: u32,
-        reparse_tag: u32,
-    }
-
-    extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        fn GetFileAttributesW(name: *const u16) -> u32;
-        fn CreateFileW(
-            name: *const u16,
-            access: u32,
-            share: u32,
-            security: *const core::ffi::c_void,
-            creation: u32,
-            flags: u32,
-            template: *mut core::ffi::c_void,
-        ) -> *mut core::ffi::c_void;
-        fn GetFileInformationByHandleEx(
-            file: *mut core::ffi::c_void,
-            class: i32,
-            info: *mut core::ffi::c_void,
-            size: u32,
-        ) -> i32;
-        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
-    }
-
-    fn wide(p: &Path) -> Vec<u16> {
-        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    /// 打开已存在对象的句柄并用 FileAttributeTagInfo 校验句柄自身非重解析点；
-    /// 不存在返回 `Ok(false)`，存在且通过校验返回 `Ok(true)`。
-    fn open_handle_not_reparse(p: &Path, dir: bool) -> io::Result<bool> {
-        let flags = FILE_FLAG_OPEN_REPARSE_POINT
-            | if dir { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
-        let access = if dir { 0 } else { GENERIC_READ };
-        let h = unsafe {
-            CreateFileW(
-                wide(p).as_ptr(),
-                access,
-                FILE_SHARE_ALL,
-                core::ptr::null(),
-                OPEN_EXISTING,
-                flags,
-                core::ptr::null_mut(),
-            )
-        };
-        if h.is_null() || h == (-1isize as *mut core::ffi::c_void) {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::NotFound {
-                return Ok(false);
-            }
-            return Err(e);
-        }
-        let mut info = FileAttributeTagInfo {
-            file_attributes: 0,
-            reparse_tag: 0,
-        };
-        let ok = unsafe {
-            GetFileInformationByHandleEx(
-                h,
-                FILE_ATTRIBUTE_TAG_INFO_CLASS,
-                &mut info as *mut FileAttributeTagInfo as *mut core::ffi::c_void,
-                std::mem::size_of::<FileAttributeTagInfo>() as u32,
-            )
-        };
-        unsafe {
-            CloseHandle(h);
-        }
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "安全拦截：已打开句柄为重解析点，拒绝访问",
-            ));
-        }
-        Ok(true)
-    }
-
-    /// 逐级打开 `dir` 的可信根内祖先目录句柄，校验已打开句柄自身非重解析点。
-    /// 平台边界：无法 `openat` 锚定，仅能在打开瞬间校验句柄自身属性。
-    fn assert_ancestor_handles_not_reparse(dir: &Path) -> io::Result<()> {
-        let comps: Vec<_> = dir.components().collect();
-        let start = comps
-            .iter()
-            .rposition(|c| {
-                matches!(c.as_os_str().to_str(), Some("vibepaw") | Some(".vibepaw"))
-            })
-            .unwrap_or(0);
-        let mut cur = PathBuf::new();
-        for (i, c) in comps.iter().enumerate() {
-            cur.push(c);
-            if i < start {
-                continue;
-            }
-            open_handle_not_reparse(&cur, true)?;
-        }
-        Ok(())
-    }
-
-    // 重解析点校验：目录联接（junction）等不会被 `file_type().is_symlink()` 覆盖
-    fn is_reparse_point(p: &Path) -> io::Result<bool> {
-        let attrs = unsafe { GetFileAttributesW(wide(p).as_ptr()) };
-        if attrs == INVALID_FILE_ATTRIBUTES {
-            let e = io::Error::last_os_error();
-            if e.kind() == io::ErrorKind::NotFound {
-                return Ok(false);
-            }
-            return Err(e);
-        }
-        Ok(attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-    }
-
     if let Some(parent) = dst.parent() {
         assert_ancestor_handles_not_reparse(parent)?;
     }
@@ -877,6 +944,8 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
 fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
     let dir = ensure_file_ancestors_safe(path)?;
     ensure_secure_dir(dir)?;
+    // 与 write_atomic_impl 一致：任何敏感字节落盘前先完成祖先目录句柄级校验
+    assert_ancestor_handles_not_reparse(dir)?;
 
     if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
         if !meta.is_file() {
@@ -888,42 +957,33 @@ fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
         return Ok(false);
     }
 
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
-    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!(
-        ".{file_name}.{}.{seq}.tmp",
-        std::process::id()
-    ));
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
 
     let res = (|| -> io::Result<bool> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(content)?;
-        file.sync_all()?;
-        drop(file);
+        let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
+        let res = (|| -> io::Result<bool> {
+            file.write_all(content)?;
+            file.sync_all()?;
+            drop(file);
 
-        if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-            if !meta.is_file() {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "安全拦截：目标路径不是普通文件",
-                ));
+            if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
+                if !meta.is_file() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "安全拦截：目标路径不是普通文件",
+                    ));
+                }
+                return Ok(false);
             }
+            fs::rename(&tmp_path, path)?;
+            Ok(true)
+        })();
+        if res.is_err() {
             let _ = fs::remove_file(&tmp_path);
-            return Ok(false);
         }
-        fs::rename(&tmp_path, path)?;
-        Ok(true)
+        res
     })();
 
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp_path);
-    }
     res
 }
 
@@ -1203,5 +1263,42 @@ mod tests {
             .unwrap()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains(".tmp")));
+    }
+
+    /// Windows 静态 junction（目录联接）拒止：`file_type().is_symlink()` 覆盖不到的重解析点，
+    /// 由句柄级 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验拦截；
+    /// 仅静态校验，不构成并发 TOCTOU 竞态证明。
+    #[cfg(windows)]
+    #[test]
+    fn windows_rejects_junction_reparse_points() {
+        fn mk_junction(link: &Path, target: &Path) {
+            let status = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("vibepaw").join("real");
+        fs::create_dir_all(&real).unwrap();
+
+        // 1. 可信根内「中间级」祖先为 junction：写/读一律拒绝，绝不写入联接指向的真实目录
+        let junc_top = dir.path().join("vibepaw").join("junc_top");
+        mk_junction(&junc_top, &real);
+        let through_junction = junc_top.join("bridge").join("cfg.json");
+        assert!(write_atomic_0600(&through_junction, b"nope").is_err());
+        assert!(write_if_absent_0600(&through_junction, b"nope").is_err());
+        assert!(read_to_string_no_symlink(&through_junction, 1024).is_err());
+        assert!(!real.join("bridge").join("cfg.json").exists());
+
+        // 2. 目标路径本身是 junction（目录联接）：写/读/删一律拒绝
+        let junc_target = dir.path().join("vibepaw").join("target_junc");
+        mk_junction(&junc_target, &real);
+        assert!(write_atomic_0600(&junc_target, b"x").is_err());
+        assert!(read_to_string_no_symlink(&junc_target, 16).is_err());
+        assert!(remove_file_no_symlink(&junc_target).is_err());
     }
 }
