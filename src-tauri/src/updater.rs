@@ -241,10 +241,92 @@ fn parse_custom_mirror_route(raw: &str) -> Option<UpdateRoute> {
         return Some(UpdateRoute::OfficialDirect);
     }
     let parsed = Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return None;
     }
     Some(UpdateRoute::GithubMirror(ensure_trailing_slash(trimmed)))
+}
+
+/// 脱敏日志中的 URL：仅保留 host + path，剔除 userinfo、query、fragment 及内嵌镜像 URL 中的凭据/查询串。
+fn sanitize_url_for_log(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return "<invalid-url>".to_string();
+    };
+    let host = parsed.host_str().unwrap_or("<unknown>");
+    let raw_path = parsed.path();
+    let stripped_path = raw_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(raw_path);
+    // 若镜像路径中内嵌了 `https://user:pass@host/...`，剔除内嵌 userinfo
+    let safe_path = if let Some(scheme_idx) = stripped_path.find("://") {
+        let after_scheme = &stripped_path[scheme_idx + 3..];
+        let next_slash = after_scheme.find('/').unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..next_slash];
+        if let Some(at_idx) = authority.rfind('@') {
+            format!(
+                "{}{}{}",
+                &stripped_path[..scheme_idx + 3],
+                &authority[at_idx + 1..],
+                &after_scheme[next_slash..]
+            )
+        } else {
+            stripped_path.to_string()
+        }
+    } else {
+        stripped_path.to_string()
+    };
+    format!("{host}{safe_path}")
+}
+
+/// 将底层传输或校验异常归类为简短枚举标签，避免在日志或错误提示中泄露原始 URL、凭据或底层传输堆栈。
+fn summarize_error_category(err: &str) -> &'static str {
+    let low = err.to_lowercase();
+    if low.contains("timed out") || low.contains("timeout") {
+        "timeout"
+    } else if is_targets_not_found_error(err) {
+        "targets_not_found"
+    } else if low.contains("signed version")
+        || low.contains("requiresignedversion")
+        || low.contains("signature")
+        || low.contains("minisign")
+        || low.contains("key id")
+    {
+        "signature_verification_failed"
+    } else if low.contains("could not fetch a valid release json")
+        || low.contains("releasenotfound")
+    {
+        "release_not_found"
+    } else if low.contains("json") || low.contains("deserialize") || low.contains("semver") {
+        "invalid_manifest"
+    } else if low.contains("tls") || low.contains("ssl") || low.contains("cert") {
+        "tls_error"
+    } else if low.contains("dns")
+        || low.contains("connect")
+        || low.contains("network")
+        || low.contains("reqwest")
+        || low.contains("hyper")
+        || low.contains("sending request")
+    {
+        "network_error"
+    } else {
+        "updater_error"
+    }
+}
+
+fn classify_download_error(err: &str) -> String {
+    match summarize_error_category(err) {
+        "signature_verification_failed" => "安装包签名或版本校验失败，已拒绝安装".to_string(),
+        "timeout" => "安装包下载超时，请稍后重试".to_string(),
+        "tls_error" => "安全连接建立失败，请检查系统时间或网络代理后重试".to_string(),
+        _ => "安装包下载失败，请检查网络或代理后重试".to_string(),
+    }
 }
 
 fn ordered_routes_with(
@@ -522,18 +604,20 @@ fn emit_phase(app: &AppHandle, phase: &str, percent: Option<u8>, finished: bool)
 async fn check_single_route(
     app: &AppHandle,
     route: UpdateRoute,
+    force_refresh: bool,
 ) -> (UpdateRoute, RouteCheckOutcome<CachedUpdate>) {
     let endpoint_str = route.check_endpoint();
     let Ok(url) = Url::parse(&endpoint_str) else {
         return (route, RouteCheckOutcome::Failed("无效的更新地址".to_string()));
     };
-    let updater = match app
-        .updater_builder()
-        .endpoints(vec![url])
-        .and_then(|b| b.header("Cache-Control", "no-cache"))
-        .and_then(|b| b.header("Pragma", "no-cache"))
-        .and_then(|b| b.timeout(route.check_timeout()).build())
-    {
+    let mut builder_res = app.updater_builder().endpoints(vec![url]);
+    if force_refresh {
+        // 仅在用户主动手动检查时发送 no-cache，后台轮询依赖边缘 60s s-maxage 缓存避免放大回源
+        builder_res = builder_res
+            .and_then(|b| b.header("Cache-Control", "no-cache"))
+            .and_then(|b| b.header("Pragma", "no-cache"));
+    }
+    let updater = match builder_res.and_then(|b| b.timeout(route.check_timeout()).build()) {
         Ok(u) => u,
         Err(e) => {
             return (route, RouteCheckOutcome::Failed(e.to_string()));
@@ -561,8 +645,8 @@ async fn check_single_route(
             eprintln!(
                 "[updater] route '{}' ({}) failed: {}",
                 route.label(),
-                endpoint_str,
-                err_str
+                sanitize_url_for_log(&endpoint_str),
+                summarize_error_category(&err_str)
             );
             (route, RouteCheckOutcome::Failed(err_str))
         }
@@ -571,12 +655,13 @@ async fn check_single_route(
 
 async fn check_across_mirrors(
     app: &AppHandle,
+    force_refresh: bool,
 ) -> Result<(Option<CachedUpdate>, UpdateRoute), String> {
     let routes = ordered_routes(None);
     let outcomes = futures_util::future::join_all(
         routes
             .into_iter()
-            .map(|route| check_single_route(app, route)),
+            .map(|route| check_single_route(app, route, force_refresh)),
     )
     .await;
     select_best_update_candidate(outcomes)
@@ -657,13 +742,13 @@ async fn download_with_mirrors(
                 eprintln!(
                     "[updater] download via '{}' ({}) failed: {}",
                     route.label(),
-                    dl_str,
-                    last_err
+                    sanitize_url_for_log(&dl_str),
+                    summarize_error_category(&last_err)
                 );
             }
         }
     }
-    Err(format!("安装包下载或校验失败: {last_err}"))
+    Err(classify_download_error(&last_err))
 }
 
 #[tauri::command]
@@ -771,8 +856,10 @@ impl Drop for InflightCheckGuard<'_> {
 pub async fn check_for_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
+    manual: Option<bool>,
 ) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
+    let force_refresh = manual.unwrap_or(false);
 
     // 并发去重：若已有进行中的更新检查，等待并复用同一批多镜像探测结果
     let waiter_rx = {
@@ -803,7 +890,7 @@ pub async fn check_for_update(
         completed: false,
     };
 
-    let check_res = check_across_mirrors(&app).await;
+    let check_res = check_across_mirrors(&app, force_refresh).await;
     let now = Instant::now();
     let checked_at_ms = now_unix_ms();
 
@@ -867,7 +954,7 @@ async fn resolve_cached_update(
             return Ok(cached);
         }
     }
-    match check_across_mirrors(app).await {
+    match check_across_mirrors(app, true).await {
         Ok((Some(fresh), _)) => {
             if let Ok(mut guard) = pending.0.lock() {
                 let t = Instant::now();
@@ -1069,7 +1156,10 @@ pub async fn install_update(
                 relaunch_macos_bundle_and_quit(&app, &bundle);
                 return Ok(());
             } else if let Err(err) = inplace_res {
-                eprintln!("[updater] macOS in-place install failed, falling back to DMG: {err}");
+                eprintln!(
+                    "[updater] macOS in-place install failed ({}), falling back to DMG",
+                    summarize_error_category(&err)
+                );
             }
         }
 
@@ -1249,10 +1339,11 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_mirror_url, build_update_info, classify_check_error, dmg_volume_name,
-        download_candidates_with, is_allowed_external_url, is_official_dl_url,
-        official_dl_to_github_url, ordered_routes_with, resolve_inplace_macos_bundle,
-        select_best_update_candidate, RouteCheckOutcome, UpdateRoute, UpdaterInner,
+        build_mirror_url, build_update_info, classify_check_error, classify_download_error,
+        dmg_volume_name, download_candidates_with, is_allowed_external_url, is_official_dl_url,
+        official_dl_to_github_url, ordered_routes_with, parse_custom_mirror_route,
+        resolve_inplace_macos_bundle, sanitize_url_for_log, select_best_update_candidate,
+        summarize_error_category, RouteCheckOutcome, UpdateRoute, UpdaterInner,
         AVAILABLE_CACHE_TTL, FALLBACK_CHECK_TIMEOUT, OFFICIAL_CHECK_TIMEOUT, OFFICIAL_LATEST_URL,
         OFFICIAL_WORKSHOP_URL, RELEASE_LATEST_URL,
     };
@@ -1581,6 +1672,83 @@ mod tests {
             !updater_cfg.contains_key("active"),
             "plugins.updater must not contain obsolete Tauri v1 `active` key"
         );
+        assert_eq!(
+            updater_cfg.get("requireSignedVersion"),
+            Some(&serde_json::json!(true)),
+            "plugins.updater.requireSignedVersion must be enabled"
+        );
+    }
+
+    #[test]
+    fn custom_mirror_rejects_userinfo_query_fragment_and_sanitizes_log_urls_and_errors() {
+        // Valid HTTPS custom mirror accepted
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com"),
+            Some(UpdateRoute::GithubMirror(
+                "https://mirror.example.com/".to_string()
+            ))
+        );
+
+        // Mirror URLs with userinfo, password, query, or fragment MUST be rejected
+        assert_eq!(
+            parse_custom_mirror_route("https://user:secret@mirror.example.com/"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://token@mirror.example.com"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com/?token=secret"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com/#frag"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("http://mirror.example.com/"),
+            None
+        );
+
+        // sanitize_url_for_log strips scheme, userinfo, query, and fragment (host + path only)
+        let redacted = sanitize_url_for_log(
+            "https://alice:topsecret@dl.vibepaw.app/latest/latest.json?sig=abc#hash",
+        );
+        assert_eq!(redacted, "dl.vibepaw.app/latest/latest.json");
+        assert!(!redacted.contains("alice"));
+        assert!(!redacted.contains("topsecret"));
+        assert!(!redacted.contains("sig=abc"));
+
+        let embedded = sanitize_url_for_log(
+            "https://gh-proxy.com/https://user:pass@github.com/Arongjun/VibePaw/releases/latest/download/latest.json?token=xyz",
+        );
+        assert!(!embedded.contains("user"));
+        assert!(!embedded.contains("pass"));
+        assert!(!embedded.contains("token=xyz"));
+        assert!(embedded.starts_with("gh-proxy.com/"));
+
+        assert_eq!(sanitize_url_for_log("not a url"), "<invalid-url>");
+
+        // Concise error categories & download messages never leak raw URLs or transport traces
+        assert_eq!(
+            summarize_error_category("error sending request for url (https://secret@example.com/x): operation timed out"),
+            "timeout"
+        );
+        assert_eq!(
+            summarize_error_category("The update signature does not specify the version it was signed for, which `requireSignedVersion` requires."),
+            "signature_verification_failed"
+        );
+        assert_eq!(
+            summarize_error_category("Could not fetch a valid release JSON from the remote"),
+            "release_not_found"
+        );
+        let dl_msg = classify_download_error(
+            "error sending request for url (https://user:pass@evil.example/pkg?token=123): connection reset",
+        );
+        assert!(!dl_msg.contains("evil.example"));
+        assert!(!dl_msg.contains("token=123"));
+        assert!(!dl_msg.contains("user:pass"));
     }
 
     #[test]

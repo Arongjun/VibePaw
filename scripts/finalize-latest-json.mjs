@@ -157,6 +157,72 @@ export function parseTrustedCommentFields(trustedComment) {
 }
 
 /**
+ * Strictly validate signed Minisign trusted-comment metadata (`file:` and `version:`)
+ * against the target release asset and version, ensuring parity with Tauri's
+ * `requireSignedVersion: true` runtime guard.
+ */
+export function validateTrustedCommentMetadata(
+  trustedCommentFields,
+  { assetName, expectedVersion, sigName = `${assetName}.sig` } = {},
+) {
+  if (!trustedCommentFields || typeof trustedCommentFields !== "object") {
+    throw new Error(`Missing signed trusted-comment metadata in "${sigName}"`);
+  }
+
+  const signedFile =
+    typeof trustedCommentFields.file === "string" ? trustedCommentFields.file.trim() : "";
+  if (!signedFile) {
+    throw new Error(
+      `Missing signed "file:" field in trusted comment of "${sigName}" (expected "${assetName}")`,
+    );
+  }
+  if (
+    signedFile.includes("/") ||
+    signedFile.includes("\\") ||
+    signedFile === "." ||
+    signedFile === ".." ||
+    path.basename(signedFile) !== signedFile
+  ) {
+    throw new Error(`Invalid signed "file:" metadata in "${sigName}": ${JSON.stringify(signedFile)}`);
+  }
+
+  const allowedSignedFiles = new Set([assetName]);
+  if (assetName.endsWith(".app.tar.gz")) {
+    // Tauri CLI signs the macOS bundle as `VibePaw.app.tar.gz` before tauri-action adds the arch suffix.
+    allowedSignedFiles.add("VibePaw.app.tar.gz");
+  }
+  if (!allowedSignedFiles.has(signedFile)) {
+    throw new Error(
+      `Signed trusted-comment file mismatch in "${sigName}": found "${signedFile}", expected "${assetName}"`,
+    );
+  }
+
+  const signedVersion =
+    typeof trustedCommentFields.version === "string" ? trustedCommentFields.version.trim() : "";
+  if (!signedVersion) {
+    throw new Error(
+      `Missing signed "version:" field in trusted comment of "${sigName}" (expected "${expectedVersion}")`,
+    );
+  }
+  if (signedVersion !== expectedVersion) {
+    throw new Error(
+      `Signed trusted-comment version mismatch in "${sigName}": found "${signedVersion}", expected "${expectedVersion}"`,
+    );
+  }
+
+  if (
+    trustedCommentFields.timestamp !== undefined &&
+    !/^\d+$/.test(String(trustedCommentFields.timestamp).trim())
+  ) {
+    throw new Error(
+      `Invalid signed "timestamp:" field in trusted comment of "${sigName}": ${JSON.stringify(trustedCommentFields.timestamp)}`,
+    );
+  }
+
+  return { signedFile, signedVersion };
+}
+
+/**
  * Parse a 4-line Minisign signature (either Tauri's base64-wrapped `.sig` format
  * or raw 4-line Minisign signature text).
  */
@@ -200,6 +266,9 @@ export function parseMinisignSignature(sigInput, { requireBase64Wrapper = false 
   const keyId = Buffer.from(sigBytes.subarray(2, 10));
   const signature = Buffer.from(sigBytes.subarray(10, 74));
   const trustedComment = trustedLine.slice(TRUSTED_COMMENT_PREFIX.length);
+  if (!trustedComment.trim()) {
+    throw new Error("Invalid Minisign signature: trusted comment metadata must be non-empty");
+  }
 
   const globalSignature = decodeStrictBase64(globalSigLine, "Minisign global signature");
   if (globalSignature.length !== 64) {
@@ -690,15 +759,12 @@ export function finalizeLatestJson({
       verifiedVersionSources.push("filename");
     }
 
-    const trustedVersion = verified.trustedCommentFields.version;
-    if (trustedVersion !== undefined) {
-      if (trustedVersion !== tagVersion) {
-        throw new Error(
-          `Signed trusted-comment version mismatch in "${sigName}": found "${trustedVersion}", expected "${tagVersion}"`,
-        );
-      }
-      verifiedVersionSources.push("sig-trusted-comment");
-    }
+    validateTrustedCommentMetadata(verified.trustedCommentFields, {
+      assetName,
+      expectedVersion: tagVersion,
+      sigName,
+    });
+    verifiedVersionSources.push("sig-trusted-comment");
 
     if (assetName.endsWith(".app.tar.gz")) {
       const plistInfo = extractAppBundleVersionFromTarGz(verified.data);

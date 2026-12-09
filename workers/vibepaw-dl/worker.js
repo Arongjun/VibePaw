@@ -5,40 +5,63 @@
  * Cloudflare Worker for `dl.vibepaw.app` — zero-dependency edge proxy for VibePaw Releases.
  *
  * Routes:
- * - GET/HEAD /latest/latest.json      -> Validated Tauri updater manifest (s-maxage=60, no SWR, no partial caching)
- * - GET/HEAD /latest/downloads.json   -> Website download index derived from validated latest.json (s-maxage=60, no SWR)
- * - GET/HEAD /releases/v<ver>/<asset> -> Streaming immutable asset proxy to GitHub Releases (max-age=31536000, immutable, zero 302)
+ * - GET/HEAD /latest/latest.json              -> Validated Tauri updater manifest (s-maxage=60, no SWR, no partial caching)
+ * - GET/HEAD /latest/downloads.json           -> Website download index derived from validated latest.json (s-maxage=60, no SWR)
+ * - GET/HEAD /latest/<allowlisted-alias>      -> Streaming latest installer alias resolved from validated latest.json
+ * - GET/HEAD /releases/v<ver>/<asset>         -> Streaming immutable asset proxy to GitHub Releases (max-age=31536000, immutable, zero 302)
  *
- * Cache guarantees:
+ * Security & cache guarantees:
  * - Never serves stale manifests via `stale-while-revalidate`.
- * - Honors `Cache-Control: no-cache` and `Pragma: no-cache` request headers by bypassing `caches.default`,
- *   fetching fresh upstream, and refreshing the edge cache entry when valid.
- * - Refuses to cache partial/invalid `latest.json` (requires HTTP 200, valid JSON, non-empty `version`,
- *   and all 3 core platform keys: `darwin-aarch64`, `darwin-x86_64`, `windows-x86_64`).
+ * - Coalesces incoming `Cache-Control: no-cache` / `Pragma: no-cache` requests within a 15s minimum
+ *   edge refresh window (`X-VibePaw-Fetched-At`) to prevent anonymous origin-amplification DoS.
+ * - Refuses to cache or serve partial/tampered `latest.json` (requires HTTP 200, valid JSON,
+ *   valid semver `version`, all 3 core platform keys, and strict per-platform host + tag + filename validation).
+ * - Follows upstream GitHub redirects manually (max 3 hops) with a strict HTTPS hostname allowlist.
  */
 
 export const GITHUB_REPO = "Arongjun/VibePaw";
 export const DL_BASE_URL = "https://dl.vibepaw.app";
+export const DL_HOST = "dl.vibepaw.app";
 export const GITHUB_LATEST_MANIFEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/latest.json`;
 export const GITHUB_RELEASE_DOWNLOAD_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
 
 export const LATEST_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revalidate";
+export const LATEST_ALIAS_CACHE_CONTROL = "public, max-age=60, s-maxage=60";
 export const RELEASE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
+export const MIN_EDGE_REFRESH_INTERVAL_MS = 15_000;
+export const MAX_UPSTREAM_REDIRECTS = 3;
+
+export const ALLOWED_UPSTREAM_HOSTS = Object.freeze([
+  "github.com",
+  "api.github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+]);
+
 export const REQUIRED_LATEST_PLATFORMS = Object.freeze([
   "darwin-aarch64",
   "darwin-x86_64",
   "windows-x86_64",
 ]);
 
+export const LATEST_ALIAS_BUILDERS = Object.freeze({
+  "/latest/VibePaw-macOS-arm64.dmg": (ver) => `VibePaw_${ver}_aarch64.dmg`,
+  "/latest/VibePaw-macOS-intel.dmg": (ver) => `VibePaw_${ver}_x64.dmg`,
+  "/latest/VibePaw-Windows-x64-setup.exe": (ver) => `VibePaw_${ver}_x64-setup.exe`,
+});
+
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
     "Access-Control-Allow-Headers": "Cache-Control, Pragma, If-None-Match, If-Modified-Since, Range",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Type, Content-Range, Accept-Ranges, ETag, X-VibePaw-Cache",
+    "Access-Control-Expose-Headers":
+      "Content-Length, Content-Type, Content-Range, Accept-Ranges, ETag, X-VibePaw-Cache, X-VibePaw-Fetched-At",
     ...extra,
   };
 }
@@ -57,54 +80,220 @@ export function shouldBypassCache(request) {
   );
 }
 
+function isSafeAssetFilename(name) {
+  return (
+    typeof name === "string" &&
+    name.length > 0 &&
+    name !== "." &&
+    name !== ".." &&
+    !name.includes("..") &&
+    SAFE_ASSET_NAME_RE.test(name)
+  );
+}
+
 /**
- * Strictly validate an upstream `latest.json` object before allowing edge caching.
+ * Validate an upstream URL against the strict HTTPS allowlist for GitHub Releases & CDN hops.
+ */
+export function isAllowedUpstreamUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl || /[\s\r\n\t\0\\]/.test(rawUrl)) {
+    return false;
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password || parsed.port) return false;
+  return ALLOWED_UPSTREAM_HOSTS.includes(parsed.hostname);
+}
+
+/**
+ * Fetch an upstream URL with `redirect: "manual"` and a bounded (max 3) redirect loop
+ * verifying every redirect hop against `ALLOWED_UPSTREAM_HOSTS`.
+ */
+export async function fetchWithAllowlistedRedirects(initialUrl, init = {}) {
+  if (!isAllowedUpstreamUrl(initialUrl)) {
+    throw new Error("Blocked disallowed initial upstream URL");
+  }
+
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_UPSTREAM_REDIRECTS; hop += 1) {
+    const res = await fetch(currentUrl, {
+      ...init,
+      redirect: "manual",
+    });
+
+    if (!REDIRECT_STATUSES.has(res.status)) {
+      return res;
+    }
+
+    const location = res.headers.get("Location");
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore stream cancel errors on redirect responses
+    }
+    if (!location) {
+      throw new Error("Upstream redirect missing Location header");
+    }
+    if (hop === MAX_UPSTREAM_REDIRECTS) {
+      throw new Error(`Exceeded maximum upstream redirects (${MAX_UPSTREAM_REDIRECTS})`);
+    }
+
+    let nextUrl;
+    try {
+      nextUrl = new URL(location, currentUrl).toString();
+    } catch {
+      throw new Error("Upstream redirect Location is not a valid URL");
+    }
+    if (!isAllowedUpstreamUrl(nextUrl)) {
+      throw new Error(`Blocked upstream redirect to disallowed host: ${new URL(nextUrl).hostname}`);
+    }
+    currentUrl = nextUrl;
+  }
+
+  throw new Error("Unexpected redirect loop termination");
+}
+
+/**
+ * Validate a single platform entry's download URL against strict host, tag, and filename rules.
+ * Accepts only:
+ * - `https://github.com/Arongjun/VibePaw/releases/download/v<version>/<safeAsset>`
+ * - `https://dl.vibepaw.app/releases/v<version>/<safeAsset>`
+ */
+export function validatePlatformAssetUrl(rawUrl, expectedTag) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { valid: false, reason: "empty url" };
+  }
+  const trimmed = rawUrl.trim();
+  if (/[\s\r\n\t\0\\]/.test(trimmed) || trimmed.includes("..") || /%2e/i.test(trimmed)) {
+    return { valid: false, reason: "unsafe characters in url" };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: "malformed url" };
+  }
+
+  if (parsed.protocol !== "https:") {
+    return { valid: false, reason: "non-https url" };
+  }
+  if (parsed.username || parsed.password || parsed.port) {
+    return { valid: false, reason: "url must not contain userinfo or explicit port" };
+  }
+  if (parsed.search || parsed.hash) {
+    return { valid: false, reason: "url must not contain query or fragment" };
+  }
+
+  let prefix;
+  if (parsed.hostname === "github.com") {
+    prefix = `/${GITHUB_REPO}/releases/download/${expectedTag}/`;
+  } else if (parsed.hostname === DL_HOST) {
+    prefix = `/releases/${expectedTag}/`;
+  } else {
+    return { valid: false, reason: `disallowed host "${parsed.hostname}"` };
+  }
+
+  if (!parsed.pathname.startsWith(prefix)) {
+    return {
+      valid: false,
+      reason: `path "${parsed.pathname}" does not match expected release tag "${expectedTag}"`,
+    };
+  }
+
+  const encodedAsset = parsed.pathname.slice(prefix.length);
+  if (!encodedAsset || encodedAsset.includes("/")) {
+    return { valid: false, reason: "invalid asset path segment" };
+  }
+
+  let assetName;
+  try {
+    assetName = decodeURIComponent(encodedAsset);
+  } catch {
+    return { valid: false, reason: "malformed percent-encoding in asset filename" };
+  }
+
+  if (!isSafeAssetFilename(assetName)) {
+    return { valid: false, reason: `unsafe asset filename "${assetName}"` };
+  }
+
+  return { valid: true, assetName, tag: expectedTag };
+}
+
+/**
+ * Strictly validate an upstream `latest.json` object before allowing edge caching or serving.
+ * Verifies valid semver `version`, all 3 required core platforms, and strict URL/tag/host
+ * conformance for EVERY platform entry present in `manifest.platforms`.
  */
 export function validateLatestManifest(manifest) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
     return { valid: false, reason: "manifest is not a JSON object" };
   }
-  const version = typeof manifest.version === "string" ? manifest.version.trim() : "";
-  if (!version) {
+  const rawVersion = typeof manifest.version === "string" ? manifest.version.trim() : "";
+  if (!rawVersion) {
     return { valid: false, reason: "missing or empty version" };
   }
+  const cleanVersion = rawVersion.startsWith("v") ? rawVersion.slice(1) : rawVersion;
+  if (!SEMVER_RE.test(cleanVersion)) {
+    return { valid: false, reason: `invalid semver version "${rawVersion}"` };
+  }
+  const expectedTag = `v${cleanVersion}`;
+
   const platforms = manifest.platforms;
   if (!platforms || typeof platforms !== "object" || Array.isArray(platforms)) {
     return { valid: false, reason: "missing or invalid platforms map" };
   }
+
   for (const key of REQUIRED_LATEST_PLATFORMS) {
-    const entry = platforms[key];
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    if (!Object.prototype.hasOwnProperty.call(platforms, key)) {
       return { valid: false, reason: `missing required platform "${key}"` };
     }
-    if (typeof entry.url !== "string" || !entry.url.trim()) {
-      return { valid: false, reason: `missing url for platform "${key}"` };
+  }
+
+  for (const [key, entry] of Object.entries(platforms)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { valid: false, reason: `invalid entry for platform "${key}"` };
     }
     if (typeof entry.signature !== "string" || !entry.signature.trim()) {
       return { valid: false, reason: `missing signature for platform "${key}"` };
     }
+    const urlCheck = validatePlatformAssetUrl(entry.url, expectedTag);
+    if (!urlCheck.valid) {
+      return { valid: false, reason: `invalid url for platform "${key}": ${urlCheck.reason}` };
+    }
   }
-  return { valid: true, version };
+
+  return { valid: true, version: cleanVersion, tag: expectedTag };
 }
 
 /**
- * Rewrite GitHub Release download URLs inside `latest.json` to `https://dl.vibepaw.app/releases/<tag>/<asset>`.
+ * Rewrite validated GitHub Release download URLs inside `latest.json` to `https://dl.vibepaw.app/releases/<tag>/<asset>`.
+ * Refuses to pass through any unvalidated or third-party URLs.
  */
 export function rewriteLatestManifestUrls(manifest, baseUrl = DL_BASE_URL) {
+  const check = validateLatestManifest(manifest);
+  if (!check.valid) {
+    throw new Error(`Cannot rewrite invalid manifest: ${check.reason}`);
+  }
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const platforms = {};
-  for (const [key, entry] of Object.entries(manifest.platforms || {})) {
-    if (!entry || typeof entry !== "object") continue;
-    let url = entry.url;
-    if (typeof url === "string" && url.startsWith(GITHUB_RELEASE_DOWNLOAD_PREFIX)) {
-      const rest = url.slice(GITHUB_RELEASE_DOWNLOAD_PREFIX.length);
-      url = `${cleanBase}/releases/${rest}`;
+  for (const [key, entry] of Object.entries(manifest.platforms)) {
+    const urlCheck = validatePlatformAssetUrl(entry.url, check.tag);
+    if (!urlCheck.valid) {
+      throw new Error(`Invalid platform URL for "${key}": ${urlCheck.reason}`);
     }
-    platforms[key] = { ...entry, url };
+    platforms[key] = {
+      ...entry,
+      url: `${cleanBase}/releases/${check.tag}/${encodeURIComponent(urlCheck.assetName)}`,
+    };
   }
   return {
     ...manifest,
-    version: manifest.version.trim(),
+    version: check.version,
     platforms,
   };
 }
@@ -113,10 +302,13 @@ export function rewriteLatestManifestUrls(manifest, baseUrl = DL_BASE_URL) {
  * Build the website `/latest/downloads.json` index from a validated `latest.json`.
  */
 export function buildDownloadsManifest(manifest, baseUrl = DL_BASE_URL) {
+  const check = validateLatestManifest(manifest);
+  if (!check.valid) {
+    throw new Error(`Cannot build downloads manifest from invalid latest.json: ${check.reason}`);
+  }
   const cleanBase = baseUrl.replace(/\/+$/, "");
-  const version = manifest.version.trim();
-  const tag = version.startsWith("v") ? version : `v${version}`;
-  const cleanVer = tag.slice(1);
+  const cleanVer = check.version;
+  const tag = check.tag;
   return {
     version: cleanVer,
     tag,
@@ -158,39 +350,48 @@ function getDefaultCache() {
   return typeof caches !== "undefined" && caches?.default ? caches.default : null;
 }
 
+function getNowMs(env) {
+  return typeof env?.now === "function" ? env.now() : Date.now();
+}
+
+function readCachedFetchedAtMs(cachedRes) {
+  const raw = cachedRes.headers.get("X-VibePaw-Fetched-At");
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const dateHeader = cachedRes.headers.get("Date");
+  if (dateHeader) {
+    const parsed = Date.parse(dateHeader);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
 function waitUntilSafe(ctx, promise) {
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(promise);
   }
 }
 
-async function handleLatestEndpoint(request, url, ctx, kind) {
-  const isHead = request.method === "HEAD";
-  const cache = getDefaultCache();
-  const cacheKey = makeCacheKey(url);
-  const bypass = shouldBypassCache(request);
-
-  if (!bypass && cache) {
-    const cached = await cache.match(cacheKey);
-    if (cached) {
-      const headers = new Headers(cached.headers);
-      headers.set("Cache-Control", LATEST_CACHE_CONTROL);
-      headers.set("X-VibePaw-Cache", "HIT");
-      for (const [k, v] of Object.entries(corsHeaders())) {
-        if (!headers.has(k)) headers.set(k, v);
-      }
-      return new Response(isHead ? null : cached.body, {
-        status: cached.status,
-        headers,
-      });
-    }
+function respondFromCachedManifest(cached, { isHead, cacheStatus }) {
+  const headers = new Headers(cached.headers);
+  headers.set("Cache-Control", LATEST_CACHE_CONTROL);
+  headers.set("X-VibePaw-Cache", cacheStatus);
+  for (const [k, v] of Object.entries(corsHeaders())) {
+    if (!headers.has(k)) headers.set(k, v);
   }
+  return new Response(isHead ? null : cached.body, {
+    status: cached.status,
+    headers,
+  });
+}
 
+async function fetchValidatedUpstreamLatest() {
   let upstream;
   try {
-    upstream = await fetch(GITHUB_LATEST_MANIFEST_URL, {
+    upstream = await fetchWithAllowlistedRedirects(GITHUB_LATEST_MANIFEST_URL, {
       method: "GET",
-      redirect: "follow",
       headers: {
         "User-Agent": "VibePaw-DL-Worker/1.0",
         Accept: "application/json",
@@ -199,49 +400,97 @@ async function handleLatestEndpoint(request, url, ctx, kind) {
       cf: { cacheTtl: 0, cacheEverything: false },
     });
   } catch (err) {
-    return jsonResponse(
-      { error: "upstream_fetch_failed", detail: String(err?.message || err) },
-      { status: 502, cacheControl: "no-store", cacheStatus: "ERROR", isHead },
-    );
+    return {
+      ok: false,
+      status: 502,
+      cacheStatus: "ERROR",
+      body: { error: "upstream_fetch_failed", detail: String(err?.message || err) },
+    };
   }
 
   if (upstream.status !== 200) {
-    return jsonResponse(
-      { error: "upstream_non_200", status: upstream.status },
-      { status: 502, cacheControl: "no-store", cacheStatus: "BYPASS-STATUS", isHead },
-    );
+    return {
+      ok: false,
+      status: 502,
+      cacheStatus: "BYPASS-STATUS",
+      body: { error: "upstream_non_200", status: upstream.status },
+    };
   }
 
   let parsed;
   try {
     parsed = await upstream.json();
   } catch {
-    return jsonResponse(
-      { error: "invalid_upstream_json" },
-      { status: 502, cacheControl: "no-store", cacheStatus: "BYPASS-INVALID-JSON", isHead },
-    );
+    return {
+      ok: false,
+      status: 502,
+      cacheStatus: "BYPASS-INVALID-JSON",
+      body: { error: "invalid_upstream_json" },
+    };
   }
 
   const check = validateLatestManifest(parsed);
   if (!check.valid) {
-    // Refuse to cache partial/invalid latest.json in caches.default
-    return jsonResponse(
-      { error: "incomplete_release_manifest", reason: check.reason },
-      { status: 503, cacheControl: "no-store", cacheStatus: "BYPASS-PARTIAL", isHead },
-    );
+    return {
+      ok: false,
+      status: 503,
+      cacheStatus: "BYPASS-PARTIAL",
+      body: { error: "incomplete_release_manifest", reason: check.reason },
+    };
+  }
+
+  return { ok: true, manifest: parsed, version: check.version, tag: check.tag };
+}
+
+async function handleLatestEndpoint(request, url, env, ctx, kind) {
+  const isHead = request.method === "HEAD";
+  const cache = getDefaultCache();
+  const cacheKey = makeCacheKey(url);
+  const bypass = shouldBypassCache(request);
+  const nowMs = getNowMs(env);
+
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      if (!bypass) {
+        return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT" });
+      }
+      // Coalesce repeated anonymous `no-cache` requests onto fresh (<15s) edge cache
+      const fetchedAtMs = readCachedFetchedAtMs(cached);
+      if (
+        fetchedAtMs !== null &&
+        nowMs - fetchedAtMs >= 0 &&
+        nowMs - fetchedAtMs < MIN_EDGE_REFRESH_INTERVAL_MS
+      ) {
+        return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT-COALESCED" });
+      }
+    }
+  }
+
+  const fetched = await fetchValidatedUpstreamLatest();
+  if (!fetched.ok) {
+    // Refuse to cache partial/invalid/tampered latest.json in caches.default
+    return jsonResponse(fetched.body, {
+      status: fetched.status,
+      cacheControl: "no-store",
+      cacheStatus: fetched.cacheStatus,
+      isHead,
+    });
   }
 
   const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
   const payload =
     kind === "downloads"
-      ? buildDownloadsManifest(parsed, origin)
-      : rewriteLatestManifestUrls(parsed, origin);
+      ? buildDownloadsManifest(fetched.manifest, origin)
+      : rewriteLatestManifestUrls(fetched.manifest, origin);
   const bodyText = `${JSON.stringify(payload, null, 2)}\n`;
   const cacheStatus = bypass ? "BYPASS" : "MISS";
 
   const responseHeaders = corsHeaders({
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": LATEST_CACHE_CONTROL,
+    Date: new Date(nowMs).toUTCString(),
+    "X-VibePaw-Fetched-At": String(nowMs),
     "X-VibePaw-Cache": cacheStatus,
   });
 
@@ -271,30 +520,13 @@ function guessAssetContentType(filename) {
   return "application/octet-stream";
 }
 
-async function handleReleaseAsset(request, url) {
+async function streamReleaseAsset(request, { tag, asset, cacheControl }) {
   const isHead = request.method === "HEAD";
-  const match = url.pathname.match(/^\/releases\/([^/]+)\/([^/]+)$/);
-  if (!match) {
-    return jsonResponse({ error: "not_found" }, { status: 404, cacheControl: "no-store", cacheStatus: "MISS", isHead });
-  }
-
-  let tag;
-  let asset;
-  try {
-    tag = decodeURIComponent(match[1]);
-    asset = decodeURIComponent(match[2]);
-  } catch {
-    return jsonResponse({ error: "bad_request" }, { status: 400, cacheControl: "no-store", cacheStatus: "MISS", isHead });
-  }
-
-  if (
-    !RELEASE_TAG_RE.test(tag) ||
-    !SAFE_ASSET_NAME_RE.test(asset) ||
-    asset === "." ||
-    asset === ".." ||
-    asset.includes("..")
-  ) {
-    return jsonResponse({ error: "invalid_release_path" }, { status: 400, cacheControl: "no-store", cacheStatus: "MISS", isHead });
+  if (!RELEASE_TAG_RE.test(tag) || !isSafeAssetFilename(asset)) {
+    return jsonResponse(
+      { error: "invalid_release_path" },
+      { status: 400, cacheControl: "no-store", cacheStatus: "MISS", isHead },
+    );
   }
 
   const upstreamUrl = `${GITHUB_RELEASE_DOWNLOAD_PREFIX}${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
@@ -308,12 +540,11 @@ async function handleReleaseAsset(request, url) {
 
   let upstream;
   try {
-    // Follow GitHub's 302 to objects.githubusercontent.com inside the Worker:
+    // Follow GitHub's 302 hops manually with strict hostname allowlist:
     // clients receive a direct streamed response with zero 302 redirect to GitHub.
-    upstream = await fetch(upstreamUrl, {
+    upstream = await fetchWithAllowlistedRedirects(upstreamUrl, {
       method: isHead ? "HEAD" : "GET",
       headers: upstreamHeaders,
-      redirect: "follow",
     });
   } catch (err) {
     return jsonResponse(
@@ -332,13 +563,16 @@ async function handleReleaseAsset(request, url) {
   const outHeaders = new Headers(
     corsHeaders({
       "Content-Type": upstream.headers.get("Content-Type") || guessAssetContentType(asset),
-      "Cache-Control": RELEASE_ASSET_CACHE_CONTROL,
+      "Cache-Control": cacheControl,
       "X-VibePaw-Cache": "STREAM",
     }),
   );
   for (const h of ["Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified", "Content-Disposition"]) {
     const val = upstream.headers.get(h);
     if (val) outHeaders.set(h, val);
+  }
+  if (!outHeaders.has("Content-Disposition")) {
+    outHeaders.set("Content-Disposition", `attachment; filename="${asset}"`);
   }
 
   // Stream upstream.body directly without buffering large binaries in Worker memory
@@ -348,7 +582,94 @@ async function handleReleaseAsset(request, url) {
   });
 }
 
-export async function handleRequest(request, _env, ctx) {
+async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
+  const isHead = request.method === "HEAD";
+  const cache = getDefaultCache();
+  const latestManifestUrl = new URL("/latest/latest.json", `${url.protocol}//${url.host}`);
+  const latestCacheKey = makeCacheKey(latestManifestUrl);
+  const nowMs = getNowMs(env);
+
+  let version = null;
+  let tag = null;
+
+  if (cache) {
+    const cached = await cache.match(latestCacheKey);
+    if (cached) {
+      try {
+        const parsed = await cached.json();
+        const check = validateLatestManifest(parsed);
+        if (check.valid) {
+          version = check.version;
+          tag = check.tag;
+        }
+      } catch {
+        // Ignore corrupted cache entry and fall back to fresh upstream fetch
+      }
+    }
+  }
+
+  if (!version || !tag) {
+    const fetched = await fetchValidatedUpstreamLatest();
+    if (!fetched.ok) {
+      return jsonResponse(fetched.body, {
+        status: fetched.status,
+        cacheControl: "no-store",
+        cacheStatus: fetched.cacheStatus,
+        isHead,
+      });
+    }
+    version = fetched.version;
+    tag = fetched.tag;
+
+    if (cache) {
+      const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
+      const bodyText = `${JSON.stringify(rewriteLatestManifestUrls(fetched.manifest, origin), null, 2)}\n`;
+      const cacheable = new Response(bodyText, {
+        status: 200,
+        headers: corsHeaders({
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": LATEST_CACHE_CONTROL,
+          Date: new Date(nowMs).toUTCString(),
+          "X-VibePaw-Fetched-At": String(nowMs),
+          "X-VibePaw-Cache": "HIT",
+        }),
+      });
+      waitUntilSafe(ctx, cache.put(latestCacheKey, cacheable));
+    }
+  }
+
+  const asset = assetBuilder(version);
+  return streamReleaseAsset(request, {
+    tag,
+    asset,
+    cacheControl: LATEST_ALIAS_CACHE_CONTROL,
+  });
+}
+
+async function handleReleaseAsset(request, url) {
+  const isHead = request.method === "HEAD";
+  const match = url.pathname.match(/^\/releases\/([^/]+)\/([^/]+)$/);
+  if (!match) {
+    return jsonResponse({ error: "not_found" }, { status: 404, cacheControl: "no-store", cacheStatus: "MISS", isHead });
+  }
+
+  let tag;
+  let asset;
+  try {
+    tag = decodeURIComponent(match[1]);
+    asset = decodeURIComponent(match[2]);
+  } catch {
+    return jsonResponse({ error: "bad_request" }, { status: 400, cacheControl: "no-store", cacheStatus: "MISS", isHead });
+  }
+
+  return streamReleaseAsset(request, {
+    tag,
+    asset,
+    cacheControl: RELEASE_ASSET_CACHE_CONTROL,
+  });
+}
+
+export async function handleRequest(request, env, ctx) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders() });
   }
@@ -361,10 +682,13 @@ export async function handleRequest(request, _env, ctx) {
 
   const url = new URL(request.url);
   if (url.pathname === "/latest/latest.json") {
-    return handleLatestEndpoint(request, url, ctx, "latest");
+    return handleLatestEndpoint(request, url, env, ctx, "latest");
   }
   if (url.pathname === "/latest/downloads.json") {
-    return handleLatestEndpoint(request, url, ctx, "downloads");
+    return handleLatestEndpoint(request, url, env, ctx, "downloads");
+  }
+  if (Object.prototype.hasOwnProperty.call(LATEST_ALIAS_BUILDERS, url.pathname)) {
+    return handleLatestAlias(request, url, env, ctx, LATEST_ALIAS_BUILDERS[url.pathname]);
   }
   if (url.pathname.startsWith("/releases/")) {
     return handleReleaseAsset(request, url);

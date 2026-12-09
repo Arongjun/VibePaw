@@ -2510,7 +2510,7 @@ async function checkUpdates(silent = false, { managePrompt = true } = {}) {
   if (S.updateInfo?.checking) return S.updateInfo;
   S.updateInfo = { ...(S.updateInfo || {}), checking: true, error: false };
   try {
-    const res = await invoke("check_for_update");
+    const res = await invoke("check_for_update", { manual: false });
     const isError = isUpdateInfoError(res);
     S.updateInfo = {
       ...res,

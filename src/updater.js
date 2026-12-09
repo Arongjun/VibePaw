@@ -239,7 +239,7 @@ async function runCheck() {
   S.errorMsg = "";
   render();
   try {
-    const res = await invoke("check_for_update");
+    const res = await invoke("check_for_update", { manual: true });
     applyUpdateInfo(res);
   } catch (err) {
     S.mode = "error";

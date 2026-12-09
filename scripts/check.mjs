@@ -148,6 +148,9 @@ if (!updaterConf || typeof updaterConf !== "object") {
   if ("active" in updaterConf) {
     failures.push("src-tauri/tauri.conf.json: remove obsolete Tauri v1 plugins.updater.active field");
   }
+  if (updaterConf.requireSignedVersion !== true) {
+    failures.push("src-tauri/tauri.conf.json: plugins.updater.requireSignedVersion must be true");
+  }
   if (!Array.isArray(updaterConf.endpoints) || updaterConf.endpoints.length === 0) {
     failures.push("src-tauri/tauri.conf.json: plugins.updater.endpoints must be a non-empty array");
   } else {
