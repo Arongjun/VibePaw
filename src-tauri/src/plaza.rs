@@ -49,11 +49,11 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
 }
 
 fn content_length_allowed(n: Option<u64>) -> bool {
-    n.is_none_or(|n| n as usize <= MAX_RESPONSE_BYTES)
+    n.is_none_or(|n| n <= MAX_RESPONSE_BYTES as u64)
 }
 
 fn push_capped_chunk(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
-    if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+    if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
         return Err("response_too_large".to_string());
     }
     buf.extend_from_slice(chunk);
@@ -61,15 +61,12 @@ fn push_capped_chunk(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
 }
 
 /// 硬限响应体 ≤ 24 KiB（流式累积，绝不整包读入内存）。
-async fn read_capped_body(resp: reqwest::Response) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_capped_body(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
     if !content_length_allowed(resp.content_length()) {
         return Err("response_too_large".to_string());
     }
-    use futures_util::StreamExt;
-    let mut stream = resp.bytes_stream();
     let mut buf = Vec::with_capacity(8192);
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("plaza_body_read: {e}"))?;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("plaza_body_read: {e}"))? {
         push_capped_chunk(&mut buf, &chunk)?;
     }
     Ok(buf)

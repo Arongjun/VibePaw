@@ -13,6 +13,7 @@
   "vars": {
     // Comma-separated extra CORS origins for preview/dev (NEVER "*").
     // Production stays locked to https://vibepaw.app unless explicitly extended here.
+    // VOTER_SALT is a required secret binding, never a committed var.
     "EXTRA_ALLOWED_ORIGINS": ""
   },
   "d1_databases": [

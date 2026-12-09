@@ -4,31 +4,34 @@
 //! P3 — 匿名陪伴计数心跳（`api.vibepaw.app/api/v1/presence/hb`）。
 //!
 //! 隐私边界（如实界定，见 SECURITY.md）：
-//! - 每次应用启动用 32B OS CSPRNG 现生成短期随机票据 `sid`，仅存内存、绝不落盘；
-//! - 每 30–60 分钟（服务端 `nextSec` + ±15% 抖动）POST `{ sid, petKind }`，
+//! - A per-launch 32-byte OS CSPRNG ticket stays in memory; RNG failure stops heartbeats.
+//! - POST `{ sid, petKind }` only after acknowledgement and at least 30 minutes apart.
 //!   `petKind` 仅 7 款内置宠 ID 或 `"custom"`，绝不发送按键内容、IP、硬件 ID 或蓝图；
 //! - `redirect::Policy::none()` + 3s 静默超时，失败绝不重试/记录；
-//! - 服务端 `sampleRate`/`pauseSec` 软熔断优先保护 dl.vibepaw.app 免费层预算；
+//! - Server `sampleRate`/`pauseSec` helps limit this API's own resource use.
 //! - 超过 45 分钟无键鼠活动自动暂停心跳，恢复活动后下一拍自然续上；
 //! - `~/.config/vibepaw/presence.json` 走 safe_fs 0600 原子写盘，
 //!   默认 `{ "enabled": true, "noticeAcked": false }`，可随时一键关闭并立即停发。
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::future::{poll_fn, Future};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
+use tokio::sync::Notify;
 
-use crate::{custom_pets, safe_fs};
+use crate::{custom_pets, plaza, safe_fs};
 
 pub const PRESENCE_HB_URL: &str = "https://api.vibepaw.app/api/v1/presence/hb";
 const HB_TIMEOUT_SECS: u64 = 3;
-const MIN_NEXT_SEC: u64 = 1800; // 30min
+const MIN_HEARTBEAT_INTERVAL_SECS: u64 = 1800; // 30min
 const MAX_NEXT_SEC: u64 = 3600; // 60min
 const MAX_PAUSE_SEC: u64 = 21600; // 6h hard pause cap
 const INACTIVITY_PAUSE_SECS: u64 = 45 * 60;
-const DISABLED_POLL_SECS: u64 = 20;
 const SETTINGS_MAX_BYTES: usize = 4096;
 
 const ALLOWED_PET_KINDS: &[&str] = &[
@@ -42,147 +45,150 @@ const ALLOWED_PET_KINDS: &[&str] = &[
     "custom",
 ];
 
-fn load_settings_from(path: &std::path::Path) -> Value {
-    let Ok(Some(text)) = safe_fs::read_to_string_no_symlink(path, SETTINGS_MAX_BYTES) else {
-        return default_settings();
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceSettingsDto {
+    pub enabled: bool,
+    pub notice_acked: bool,
+}
+
+impl PresenceSettingsDto {
+    const FIRST_RUN: Self = Self {
+        enabled: true,
+        notice_acked: false,
     };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else {
-        return default_settings();
+    const FAIL_CLOSED: Self = Self {
+        enabled: false,
+        notice_acked: false,
     };
-    normalize_settings(&v)
 }
 
-fn default_settings() -> Value {
-    json!({ "enabled": true, "noticeAcked": false })
-}
-
-fn normalize_settings(v: &Value) -> Value {
-    json!({
-        "enabled": v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
-        "noticeAcked": v.get("noticeAcked").and_then(|x| x.as_bool()).unwrap_or(false),
-    })
-}
-
-/// 落盘只写 `enabled` + `noticeAcked` 两个字段——`sid`/宠种/活动信息绝不写入。
-fn serialize_settings(settings: &Value) -> Vec<u8> {
-    serde_json::to_vec_pretty(&json!({
-        "enabled": settings.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-        "noticeAcked": settings
-            .get("noticeAcked")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-    }))
-    .unwrap_or_default()
-}
-
-fn persist_settings_in(dir: &std::path::Path, settings: &Value) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("presence_mkdir: {e}"))?;
-    safe_fs::ensure_secure_dir(dir).map_err(|e| format!("presence_dir_perm: {e}"))?;
-    safe_fs::write_atomic_0600(&dir.join("presence.json"), &serialize_settings(settings))
-        .map_err(|e| format!("presence_write: {e}"))
-}
-
-/// 32B OS CSPRNG → 64 位 hex 短期随机票据，仅内存持有、随进程退出销毁。
-fn generate_sid() -> String {
-    let mut buf = [0u8; 32];
-    if getrandom::getrandom(&mut buf).is_err() {
-        // CSPRNG 不可用时退回时间戳 + 进程随机源拼合（仍不含设备指纹），且不落盘。
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pid = u128::from(std::process::id());
-        return format!("{:016x}{:016x}", nanos, pid ^ nanos.rotate_left(64));
+fn load_settings_from(path: &Path) -> PresenceSettingsDto {
+    match safe_fs::read_to_string_no_symlink(path, SETTINGS_MAX_BYTES) {
+        Ok(None) => PresenceSettingsDto::FIRST_RUN,
+        // Serde also accepts positional arrays for structs; only settings objects are valid.
+        Ok(Some(text)) if text.trim_start().starts_with('{') => {
+            serde_json::from_str(&text).unwrap_or(PresenceSettingsDto::FAIL_CLOSED)
+        }
+        Ok(Some(_)) | Err(_) => PresenceSettingsDto::FAIL_CLOSED,
     }
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn generate_sid(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+) -> Result<String, getrandom::Error> {
+    let mut buf = [0u8; 32];
+    fill(&mut buf)?;
+    Ok(buf.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn is_allowed_pet_kind(kind: &str) -> bool {
     ALLOWED_PET_KINDS.contains(&kind)
 }
 
-struct PresenceInner {
-    settings: Value,
-    sid: String,
+struct PresenceRuntime {
+    settings: PresenceSettingsDto,
     pet_kind: String,
     last_activity: Instant,
 }
 
+impl PresenceRuntime {
+    fn can_send(&self) -> bool {
+        self.settings.enabled
+            && self.settings.notice_acked
+            && self.last_activity.elapsed() <= Duration::from_secs(INACTIVITY_PAUSE_SECS)
+    }
+}
+
+struct PresenceInner {
+    runtime: Mutex<PresenceRuntime>,
+    sid: Option<String>,
+    dir: Option<PathBuf>,
+    wake: Notify,
+}
+
+#[derive(Clone)]
 pub struct PresenceState {
-    inner: Mutex<PresenceInner>,
-    /// 持久化目录（生产为 `~/.config/vibepaw`）；`None` 时写盘直接报错，绝不静默。
-    dir: Option<std::path::PathBuf>,
+    inner: Arc<PresenceInner>,
 }
 
 impl PresenceState {
     pub fn new() -> Self {
-        Self::in_dir(custom_pets::config_dir().ok())
+        Self::in_dir(custom_pets::config_dir().ok(), getrandom::getrandom)
     }
 
-    fn in_dir(dir: Option<std::path::PathBuf>) -> Self {
+    fn in_dir(
+        dir: Option<PathBuf>,
+        fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
+    ) -> Self {
         let settings = dir
             .as_ref()
             .map(|d| load_settings_from(&d.join("presence.json")))
-            .unwrap_or_else(default_settings);
+            .unwrap_or(PresenceSettingsDto::FAIL_CLOSED);
         Self {
-            inner: Mutex::new(PresenceInner {
-                settings,
-                sid: generate_sid(),
-                pet_kind: "capybara".to_string(),
-                last_activity: Instant::now(),
+            inner: Arc::new(PresenceInner {
+                runtime: Mutex::new(PresenceRuntime {
+                    settings,
+                    pet_kind: "capybara".to_string(),
+                    last_activity: Instant::now(),
+                }),
+                sid: generate_sid(fill).ok(),
+                dir,
+                wake: Notify::new(),
             }),
-            dir,
         }
     }
 
-    fn snapshot(&self) -> (Value, String, String, Instant) {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        (
-            g.settings.clone(),
-            g.sid.clone(),
-            g.pet_kind.clone(),
-            g.last_activity,
-        )
+    fn runtime(&self) -> Result<std::sync::MutexGuard<'_, PresenceRuntime>, String> {
+        self.inner
+            .runtime
+            .lock()
+            .map_err(|_| "presence lock poisoned".to_string())
     }
 
-    fn persist(&self, settings: &Value) -> Result<(), String> {
+    fn settings(&self) -> Result<PresenceSettingsDto, String> {
+        Ok(self.runtime()?.settings)
+    }
+
+    fn persist(&self, settings: PresenceSettingsDto) -> Result<(), String> {
         let dir = self
+            .inner
             .dir
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "presence_config_dir: user profile unavailable".to_string())?;
-        persist_settings_in(dir, settings)
+        let bytes =
+            serde_json::to_vec_pretty(&settings).map_err(|e| format!("presence_json: {e}"))?;
+        safe_fs::write_atomic_0600(&dir.join("presence.json"), &bytes)
+            .map_err(|e| format!("presence_write: {e}"))
     }
 
-    /// 一键开/关：立即生效并原子写盘，返回给调用方用于广播 `presence-changed`。
     fn set_enabled(&self, enabled: bool) -> Result<PresenceSettingsDto, String> {
-        let mut g = self.inner.lock().map_err(|_| "presence lock poisoned")?;
-        g.settings = json!({
-            "enabled": enabled,
-            "noticeAcked": g
-                .settings
-                .get("noticeAcked")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        });
-        let dto = settings_dto(&g.settings);
-        self.persist(&g.settings)?;
-        Ok(dto)
+        let mut g = self.runtime()?;
+        let next = PresenceSettingsDto {
+            enabled,
+            ..g.settings
+        };
+        // Disabling must stick in memory even if disk I/O fails.
+        if !enabled {
+            g.settings = next;
+        }
+        self.persist(next)?;
+        g.settings = next;
+        self.inner.wake.notify_one();
+        Ok(next)
     }
 
     /// 首启告知「知道了」：仅标记 noticeAcked，保持 enabled 不变。
     fn ack_notice(&self) -> Result<PresenceSettingsDto, String> {
-        let mut g = self.inner.lock().map_err(|_| "presence lock poisoned")?;
-        g.settings = json!({
-            "enabled": g
-                .settings
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true),
-            "noticeAcked": true,
-        });
-        let dto = settings_dto(&g.settings);
-        self.persist(&g.settings)?;
-        Ok(dto)
+        let mut g = self.runtime()?;
+        let next = PresenceSettingsDto {
+            notice_acked: true,
+            ..g.settings
+        };
+        self.persist(next)?;
+        g.settings = next;
+        self.inner.wake.notify_one();
+        Ok(next)
     }
 
     /// 同步当前宠种：仅接受内置 ID 或 `custom`（自创宠统一归一，绝不泄宠名/蓝图）。
@@ -191,35 +197,37 @@ impl PresenceState {
         if !is_allowed_pet_kind(kind) {
             return Err("invalid_pet_kind".to_string());
         }
-        let mut g = self.inner.lock().map_err(|_| "presence lock poisoned")?;
-        g.pet_kind = kind.to_string();
+        self.runtime()?.pet_kind = kind.to_string();
         Ok(())
     }
 
     fn touch_activity(&self) -> Result<(), String> {
-        let mut g = self.inner.lock().map_err(|_| "presence lock poisoned")?;
-        g.last_activity = Instant::now();
+        self.runtime()?.last_activity = Instant::now();
+        self.inner.wake.notify_one();
         Ok(())
     }
-}
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PresenceSettingsDto {
-    pub enabled: bool,
-    pub notice_acked: bool,
-}
-
-fn settings_dto(settings: &Value) -> PresenceSettingsDto {
-    PresenceSettingsDto {
-        enabled: settings
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true),
-        notice_acked: settings
-            .get("noticeAcked")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+    async fn send_if_allowed<F, T>(&self, start: impl FnOnce(String, String) -> F) -> Option<T>
+    where
+        F: Future<Output = T>,
+    {
+        let sid = self.inner.sid.as_deref()?;
+        let mut start = Some(start);
+        let mut attempt = None;
+        // Serialize request initiation with setting changes without holding a lock across await.
+        poll_fn(|cx| {
+            let Ok(g) = self.runtime() else {
+                return Poll::Ready(None);
+            };
+            if !g.can_send() {
+                return Poll::Ready(None);
+            }
+            let future = attempt.get_or_insert_with(|| {
+                Box::pin(start.take().unwrap()(sid.to_owned(), g.pet_kind.clone()))
+            });
+            future.as_mut().poll(cx).map(Some)
+        })
+        .await
     }
 }
 
@@ -230,8 +238,12 @@ pub fn get_presence_settings(
     state: tauri::State<'_, PresenceState>,
 ) -> Result<PresenceSettingsDto, String> {
     crate::require_sensitive_window(window.label(), "get_presence_settings")?;
-    let (settings, _, _, _) = state.snapshot();
-    Ok(settings_dto(&settings))
+    state.settings()
+}
+
+fn emit_presence_settings(app: &tauri::AppHandle, settings: PresenceSettingsDto) {
+    let _ = app.emit_to("main", "presence-changed", settings);
+    let _ = app.emit_to("pet-menu", "presence-changed", settings);
 }
 
 /// `main` / `pet-menu`：一键开/关匿名陪伴计数；关闭立即停发并原子写盘。
@@ -243,11 +255,15 @@ pub fn set_presence_enabled(
     enabled: bool,
 ) -> Result<PresenceSettingsDto, String> {
     crate::require_sensitive_window(window.label(), "set_presence_enabled")?;
-    let dto = state.set_enabled(enabled)?;
-    let payload = json!({ "enabled": dto.enabled, "noticeAcked": dto.notice_acked });
-    let _ = app.emit_to("main", "presence-changed", &payload);
-    let _ = app.emit_to("pet-menu", "presence-changed", &payload);
-    Ok(dto)
+    let result = state.set_enabled(enabled);
+    if let Ok(dto) = result {
+        emit_presence_settings(&app, dto);
+    } else if !enabled {
+        if let Ok(dto) = state.settings() {
+            emit_presence_settings(&app, dto);
+        }
+    }
+    result
 }
 
 /// `main` / `pet-menu`：首启告知胶囊「知道了」——仅标记 noticeAcked。
@@ -259,9 +275,7 @@ pub fn ack_presence_notice(
 ) -> Result<PresenceSettingsDto, String> {
     crate::require_sensitive_window(window.label(), "ack_presence_notice")?;
     let dto = state.ack_notice()?;
-    let payload = json!({ "enabled": dto.enabled, "noticeAcked": dto.notice_acked });
-    let _ = app.emit_to("main", "presence-changed", &payload);
-    let _ = app.emit_to("pet-menu", "presence-changed", &payload);
+    emit_presence_settings(&app, dto);
     Ok(dto)
 }
 
@@ -286,12 +300,10 @@ pub fn touch_presence_activity(
     state.touch_activity()
 }
 
-fn next_random_fraction() -> f64 {
+fn next_random_fraction() -> Result<f64, getrandom::Error> {
     let mut buf = [0u8; 8];
-    if getrandom::getrandom(&mut buf).is_err() {
-        return 0.5;
-    }
-    u64::from_le_bytes(buf) as f64 / u64::MAX as f64
+    getrandom::getrandom(&mut buf)?;
+    Ok(u64::from_le_bytes(buf) as f64 / u64::MAX as f64)
 }
 
 fn presence_client() -> Result<reqwest::Client, String> {
@@ -326,85 +338,112 @@ fn parse_server_schedule(v: &Value) -> ServerSchedule {
         next_sec: v
             .get("nextSec")
             .and_then(|x| x.as_u64())
-            .map(|n| n.clamp(MIN_NEXT_SEC, MAX_NEXT_SEC)),
+            .map(|n| n.clamp(MIN_HEARTBEAT_INTERVAL_SECS, MAX_NEXT_SEC)),
     }
 }
 
-/// ±15% 抖动打散全机群节拍（frac∈[0,1]），下限 60s 兜底。
-fn jittered_wait_sec(next_sec: u64, frac: f64) -> f64 {
-    (next_sec as f64 + (frac * 0.30 - 0.15) * next_sec as f64).max(60.0)
+fn heartbeat_wait(
+    schedule: ServerSchedule,
+    fallback: u64,
+    fraction: f64,
+    minimum: u64,
+) -> Duration {
+    let seconds = if let Some(pause) = schedule.pause_sec {
+        pause as f64
+    } else {
+        let next = schedule.next_sec.unwrap_or(fallback) as f64;
+        next * (0.85 + fraction * 0.30)
+    };
+    Duration::from_secs_f64(seconds.max(minimum as f64))
 }
 
-/// 后台匿名心跳循环：30–60min 服务端节拍 + ±15% 抖动 + sampleRate/pauseSec 软熔断 +
-/// >45min 无活动暂停 + enabled=false 立即停发。所有错误一律静默。
-async fn heartbeat_loop(state: std::sync::Arc<PresenceState>) {
+async fn read_heartbeat_schedule(resp: reqwest::Response) -> Result<ServerSchedule, String> {
+    let bytes = plaza::read_capped_body(resp).await?;
+    let doc =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid_heartbeat_response".to_string())?;
+    Ok(parse_server_schedule(&doc))
+}
+
+async fn heartbeat_loop(state: PresenceState) {
+    if state.inner.sid.is_none() {
+        return;
+    }
     let Ok(client) = presence_client() else {
         return;
     };
     let mut sample_rate = 1.0f64;
     loop {
-        let (settings, sid, pet_kind, last_activity) = state.snapshot();
-        let enabled = settings
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        if !enabled {
-            tokio::time::sleep(Duration::from_secs(DISABLED_POLL_SECS)).await;
+        let Ok(ready) = state.runtime().map(|state| state.can_send()) else {
+            return;
+        };
+        if !ready {
+            state.inner.wake.notified().await;
             continue;
         }
 
-        // 长时间无键鼠活动 → 暂停心跳（恢复活动后由 touch_presence_activity 自然续上）。
-        if last_activity.elapsed() > Duration::from_secs(INACTIVITY_PAUSE_SECS) {
-            tokio::time::sleep(Duration::from_secs(DISABLED_POLL_SECS)).await;
-            continue;
-        }
-
-        // 服务端 sampleRate 降采样：以 1-p 概率跳过本拍（仍按 nextSec 重新排程）。
-        let mut next_sec = MIN_NEXT_SEC + ((MAX_NEXT_SEC - MIN_NEXT_SEC) as f64 * next_random_fraction()) as u64;
-        if next_random_fraction() <= sample_rate {
-            if let Ok(resp) = client
-                .post(PRESENCE_HB_URL)
-                .json(&json!({ "sid": sid, "petKind": pet_kind }))
-                .send()
-                .await
-            {
-                if let Ok(v) = resp.json::<Value>().await {
-                    let sched = parse_server_schedule(&v);
-                    if let Some(p) = sched.pause_sec {
-                        tokio::time::sleep(Duration::from_secs(p)).await;
-                        continue;
-                    }
-                    if let Some(sr) = sched.sample_rate {
-                        sample_rate = sr;
-                    }
-                    if let Some(n) = sched.next_sec {
-                        next_sec = n;
-                    }
-                }
-            }
-        }
-
-        tokio::time::sleep(Duration::from_secs_f64(jittered_wait_sec(
-            next_sec,
+        let (Ok(sample), Ok(interval), Ok(jitter)) = (
             next_random_fraction(),
-        )))
+            next_random_fraction(),
+            next_random_fraction(),
+        ) else {
+            return;
+        };
+        let mut schedule = ServerSchedule::default();
+        if sample_rate >= 1.0 || sample < sample_rate {
+            schedule = state
+                .send_if_allowed(|sid, pet_kind| {
+                    let post = client
+                        .post(PRESENCE_HB_URL)
+                        .json(&json!({ "sid": sid, "petKind": pet_kind }));
+                    async move {
+                        let resp = post.send().await.ok()?;
+                        read_heartbeat_schedule(resp).await.ok()
+                    }
+                })
+                .await
+                .flatten()
+                .unwrap_or_default();
+        }
+        if let Some(rate) = schedule.sample_rate {
+            sample_rate = rate;
+        }
+        let fallback = MIN_HEARTBEAT_INTERVAL_SECS
+            + ((MAX_NEXT_SEC - MIN_HEARTBEAT_INTERVAL_SECS) as f64 * interval) as u64;
+        tokio::time::sleep(heartbeat_wait(
+            schedule,
+            fallback,
+            jitter,
+            MIN_HEARTBEAT_INTERVAL_SECS,
+        ))
         .await;
     }
 }
 
+fn manage_presence<R: tauri::Runtime>(app: &impl Manager<R>, state: &PresenceState) -> bool {
+    app.manage(state.clone())
+}
+
 /// 在 `setup()` 中调用：注册状态并启动后台心跳任务。
 pub fn spawn(app: &tauri::AppHandle) {
-    let state = std::sync::Arc::new(PresenceState::new());
-    app.manage(state.clone());
-    tauri::async_runtime::spawn(heartbeat_loop(state));
+    let state = PresenceState::new();
+    if manage_presence(app, &state) {
+        tauri::async_runtime::spawn(heartbeat_loop(state));
+    }
 }
 
 #[cfg(test)]
+#[allow(unexpected_cfgs)] // Optional integration with Tauri's mock runtime.
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
-    fn settings_of(state: &PresenceState) -> Value {
-        state.snapshot().0
+    fn open(dir: &Path) -> PresenceState {
+        PresenceState::in_dir(Some(dir.to_path_buf()), getrandom::getrandom)
+    }
+
+    fn attempted_heartbeat(state: &PresenceState) -> Option<(String, String)> {
+        tauri::async_runtime::block_on(state.send_if_allowed(|sid, kind| async { (sid, kind) }))
     }
 
     #[test]
@@ -417,44 +456,107 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_corrupt_settings_file_falls_back_to_defaults() {
+    fn first_run_waits_for_persisted_notice_or_stays_silent_when_disabled() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("presence.json");
+        let state = open(dir.path());
+        let background = state.clone();
+        assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        assert_eq!(attempted_heartbeat(&background), None);
+        state.set_enabled(true).unwrap();
+        assert_eq!(attempted_heartbeat(&background), None);
+        state.ack_notice().unwrap();
+        assert!(load_settings_from(&dir.path().join("presence.json")).notice_acked);
+        assert!(attempted_heartbeat(&background).is_some());
 
-        // 文件不存在 → { enabled: true, noticeAcked: false }
-        let s = load_settings_from(&path);
-        assert_eq!(s, json!({ "enabled": true, "noticeAcked": false }));
-
-        // 非法 JSON → 默认
-        std::fs::write(&path, "{not json").unwrap();
-        assert_eq!(
-            load_settings_from(&path),
-            json!({ "enabled": true, "noticeAcked": false })
-        );
-
-        // JSON 非对象 → 默认（normalize 后仍是默认值形状）
-        std::fs::write(&path, "[1,2,3]").unwrap();
-        assert_eq!(
-            load_settings_from(&path),
-            json!({ "enabled": true, "noticeAcked": false })
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
+        assert_eq!(attempted_heartbeat(&state), None);
+        state.set_enabled(false).unwrap();
+        assert_eq!(attempted_heartbeat(&state), None);
+        state.ack_notice().unwrap();
+        assert_eq!(attempted_heartbeat(&state), None);
+        assert_eq!(attempted_heartbeat(&open(dir.path())), None);
     }
 
     #[test]
-    fn normalize_settings_drops_extras_and_wrong_types() {
-        let norm = normalize_settings(&json!({
-            "enabled": false,
-            "noticeAcked": true,
-            "sid": "deadbeef",
-            "ip": "1.2.3.4",
-            "petKind": "capybara",
-            "nested": { "evil": true }
-        }));
-        assert_eq!(norm, json!({ "enabled": false, "noticeAcked": true }));
+    fn malformed_partial_or_unreadable_settings_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.json");
+        for bad in [
+            "{not json",
+            "[true,true]",
+            r#"{"noticeAcked":true}"#,
+            r#"{"enabled":"yes","noticeAcked":true}"#,
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            let state = open(dir.path());
+            assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FAIL_CLOSED);
+            assert_eq!(attempted_heartbeat(&state), None);
+        }
+        std::fs::write(&path, vec![b' '; SETTINGS_MAX_BYTES + 1]).unwrap();
+        assert_eq!(attempted_heartbeat(&open(dir.path())), None);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let unreadable = open(dir.path());
+        assert_eq!(
+            unreadable.settings().unwrap(),
+            PresenceSettingsDto::FAIL_CLOSED
+        );
+        assert_eq!(attempted_heartbeat(&unreadable), None);
+    }
 
-        // 非布尔值 → 回退默认（enabled=true / noticeAcked=false）
-        let norm2 = normalize_settings(&json!({ "enabled": "yes", "noticeAcked": 1 }));
-        assert_eq!(norm2, json!({ "enabled": true, "noticeAcked": false }));
+    #[test]
+    fn persistence_failures_never_open_the_send_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.json");
+        let state = open(dir.path());
+        std::fs::create_dir(&path).unwrap();
+        assert!(state
+            .ack_notice()
+            .unwrap_err()
+            .starts_with("presence_write:"));
+        assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        assert_eq!(attempted_heartbeat(&state), None);
+
+        std::fs::remove_dir(&path).unwrap();
+        state.ack_notice().unwrap();
+        assert!(attempted_heartbeat(&state).is_some());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(state
+            .set_enabled(false)
+            .unwrap_err()
+            .starts_with("presence_write:"));
+        let disabled = state.settings().unwrap();
+        assert!(!disabled.enabled && disabled.notice_acked);
+        assert_eq!(attempted_heartbeat(&state), None);
+        assert!(state
+            .set_enabled(true)
+            .unwrap_err()
+            .starts_with("presence_write:"));
+        assert_eq!(state.settings().unwrap(), disabled);
+        assert_eq!(attempted_heartbeat(&state), None);
+    }
+
+    #[test]
+    fn disabling_while_a_request_is_pending_revokes_future_polls() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
+        state.ack_notice().unwrap();
+        let mut polled = false;
+        let mut attempt = Box::pin(state.send_if_allowed(|_, _| {
+            poll_fn(|_| {
+                if std::mem::replace(&mut polled, true) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+        }));
+        let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
+        assert_eq!(attempt.as_mut().poll(&mut cx), Poll::Pending);
+        state.set_enabled(false).unwrap();
+        assert_eq!(attempt.as_mut().poll(&mut cx), Poll::Ready(None));
     }
 
     #[cfg(unix)]
@@ -462,12 +564,15 @@ mod tests {
     fn persisted_settings_are_0600_and_contain_no_identifiers() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let state = PresenceState::in_dir(Some(dir.path().to_path_buf()));
+        let state = open(dir.path());
         state.set_enabled(false).unwrap();
 
         let path = dir.path().join("presence.json");
         assert!(path.is_file());
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         let text = std::fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
@@ -482,62 +587,117 @@ mod tests {
     #[test]
     fn toggle_and_ack_roundtrip_across_reload() {
         let dir = tempfile::tempdir().unwrap();
-        let state = PresenceState::in_dir(Some(dir.path().to_path_buf()));
-
-        // 默认开启、未确认
-        let (s0, sid0, kind0, _) = state.snapshot();
-        assert_eq!(s0, json!({ "enabled": true, "noticeAcked": false }));
-        assert_eq!(kind0, "capybara");
-
+        let state = open(dir.path());
         let dto = state.set_enabled(false).unwrap();
         assert!(!dto.enabled && !dto.notice_acked);
-
-        // ack 只标记 noticeAcked，enabled 保持不变（仍 false）
         let dto2 = state.ack_notice().unwrap();
         assert!(!dto2.enabled && dto2.notice_acked);
 
-        // 模拟重启：新实例从同一目录重载 → 两个字段都保持
-        let state2 = PresenceState::in_dir(Some(dir.path().to_path_buf()));
-        let dto3 = settings_dto(&settings_of(&state2));
-        assert!(!dto3.enabled && dto3.notice_acked);
+        let reloaded = open(dir.path());
+        assert_eq!(reloaded.settings().unwrap(), dto2);
+        assert_ne!(state.inner.sid, reloaded.inner.sid);
+        assert!(reloaded.set_enabled(true).unwrap().enabled);
+        assert_eq!(
+            attempted_heartbeat(&open(dir.path())).unwrap().1,
+            "capybara"
+        );
+    }
 
-        // 重启后 enabled=false 仍在
-        let reloaded = PresenceState::in_dir(Some(dir.path().to_path_buf()));
-        let (s3, sid3, _, _) = reloaded.snapshot();
-        assert_eq!(s3["enabled"], false);
-        assert_eq!(s3["noticeAcked"], true);
-        // 每次启动 sid 重新生成
-        assert_ne!(sid0, sid3);
+    // Tauri's mock runtime is opt-in upstream; use tauri/test and --cfg vibepaw_tauri_mock.
+    #[cfg(vibepaw_tauri_mock)]
+    #[test]
+    fn tauri_extracts_the_same_presence_state_used_by_the_heartbeat() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
+        let app = tauri::test::mock_app();
+        assert!(manage_presence(&app, &state));
+        let ipc: tauri::State<'_, PresenceState> = app.try_state().unwrap();
+        assert!(app.try_state::<Arc<PresenceState>>().is_none());
+        assert_eq!(ipc.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        ipc.ack_notice().unwrap();
+        assert!(attempted_heartbeat(&state).is_some());
+        let disabled = ipc.set_enabled(false).unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(state.settings().unwrap(), disabled);
+        assert_eq!(attempted_heartbeat(&state), None);
+
+        let app = tauri::test::mock_app();
+        assert!(manage_presence(&app, &open(dir.path())));
+        assert_eq!(
+            app.try_state::<PresenceState>()
+                .unwrap()
+                .settings()
+                .unwrap(),
+            disabled
+        );
     }
 
     #[test]
     fn sid_is_64_hex_csprng_and_unique() {
-        let a = generate_sid();
-        let b = generate_sid();
+        let a = generate_sid(getrandom::getrandom).unwrap();
+        let b = generate_sid(getrandom::getrandom).unwrap();
         assert_eq!(a.len(), 64);
-        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(a, b);
     }
 
     #[test]
+    fn csprng_failure_does_not_create_a_ticket_or_send() {
+        let dir = tempfile::tempdir().unwrap();
+        open(dir.path()).ack_notice().unwrap();
+        let fail_rng = |buf: &mut [u8]| {
+            buf.fill(0xab);
+            Err(getrandom::Error::UNSUPPORTED)
+        };
+        assert_eq!(generate_sid(fail_rng), Err(getrandom::Error::UNSUPPORTED));
+        let state = PresenceState::in_dir(Some(dir.path().to_path_buf()), fail_rng);
+        assert!(state.settings().unwrap().notice_acked);
+        assert!(state.inner.sid.is_none());
+        assert_eq!(attempted_heartbeat(&state), None);
+    }
+
+    #[test]
     fn pet_kind_whitelist_accepts_builtins_and_custom_only() {
-        for k in ["cat", "dimo", "doll", "usagi", "hellokitty", "rilakkuma", "capybara", "custom"] {
+        for k in [
+            "cat",
+            "dimo",
+            "doll",
+            "usagi",
+            "hellokitty",
+            "rilakkuma",
+            "capybara",
+            "custom",
+        ] {
             assert!(is_allowed_pet_kind(k), "{k} should be allowed");
         }
-        let state = PresenceState::in_dir(Some(tempfile::tempdir().unwrap().path().to_path_buf()));
-        for k in ["MySecretPet", "我家猫", "{\"evil\":1}", "custom-pet", "", "CUSTOM", "cap ybara"] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(dir.path());
+        state.ack_notice().unwrap();
+        for k in [
+            "MySecretPet",
+            "我家猫",
+            "{\"evil\":1}",
+            "custom-pet",
+            "",
+            "CUSTOM",
+            "cap ybara",
+        ] {
             assert!(state.set_pet_kind(k).is_err(), "{k} should be rejected");
         }
         state.set_pet_kind("custom").unwrap();
-        assert_eq!(state.snapshot().2, "custom");
+        assert_eq!(attempted_heartbeat(&state).unwrap().1, "custom");
         state.set_pet_kind("doll").unwrap();
-        assert_eq!(state.snapshot().2, "doll");
+        assert_eq!(attempted_heartbeat(&state).unwrap().1, "doll");
     }
 
     #[test]
     fn server_schedule_is_clamped_to_safe_ranges() {
-        let s = parse_server_schedule(&json!({ "nextSec": 5, "sampleRate": -0.5, "pauseSec": 999_999 }));
-        assert_eq!(s.next_sec, Some(MIN_NEXT_SEC));
+        let s = parse_server_schedule(
+            &json!({ "nextSec": 5, "sampleRate": -0.5, "pauseSec": 999_999 }),
+        );
+        assert_eq!(s.next_sec, Some(MIN_HEARTBEAT_INTERVAL_SECS));
         assert_eq!(s.sample_rate, Some(0.0));
         assert_eq!(s.pause_sec, Some(MAX_PAUSE_SEC));
 
@@ -545,7 +705,9 @@ mod tests {
         assert_eq!(s.next_sec, Some(MAX_NEXT_SEC));
         assert_eq!(s.sample_rate, Some(1.0));
 
-        let s = parse_server_schedule(&json!({ "nextSec": 2700, "sampleRate": 0.25, "pauseSec": 3600 }));
+        let s = parse_server_schedule(
+            &json!({ "nextSec": 2700, "sampleRate": 0.25, "pauseSec": 3600 }),
+        );
         assert_eq!(s.next_sec, Some(2700));
         assert_eq!(s.sample_rate, Some(0.25));
         assert_eq!(s.pause_sec, Some(3600));
@@ -556,18 +718,69 @@ mod tests {
     }
 
     #[test]
-    fn jittered_wait_stays_within_plus_minus_15_pct() {
-        for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let w = jittered_wait_sec(1800, frac);
-            assert!(w >= 1800.0 * 0.85 - 0.001 && w <= 1800.0 * 1.15 + 0.001);
+    fn every_schedule_respects_minimum_interval_even_after_jitter() {
+        let min = MIN_HEARTBEAT_INTERVAL_SECS;
+        for response in [
+            json!({ "pauseSec": 0, "nextSec": 10 }),
+            json!({ "pauseSec": 5 }),
+            json!({ "nextSec": 10 }),
+            json!({}),
+        ] {
+            for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let wait = heartbeat_wait(parse_server_schedule(&response), min, fraction, min);
+                assert!(wait >= Duration::from_secs(min));
+            }
         }
-        assert_eq!(jittered_wait_sec(60, 0.0), 60.0); // 60s 下限兜底
-        assert!((jittered_wait_sec(3600, 1.0) - 4140.0).abs() < 1.0);
+        for frac in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let wait = heartbeat_wait(ServerSchedule::default(), 3600, frac, min);
+            assert!((3060.0..=4140.0).contains(&wait.as_secs_f64()));
+        }
+    }
+
+    #[test]
+    fn heartbeat_rejects_oversized_length_and_chunked_responses() {
+        for chunked in [false, true] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 1024]).unwrap();
+                let size = plaza::MAX_RESPONSE_BYTES + 1;
+                if chunked {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    );
+                    for size in [size - 1, 1] {
+                        let _ = write!(stream, "{size:x}\r\n{}\r\n", " ".repeat(size));
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n");
+                } else {
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").unwrap();
+                }
+            });
+            let result = tauri::async_runtime::block_on(async {
+                let resp = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(3))
+                    .build()
+                    .unwrap()
+                    .get(format!("http://{addr}/"))
+                    .send()
+                    .await
+                    .unwrap();
+                read_heartbeat_schedule(resp).await
+            });
+            assert_eq!(result.unwrap_err(), "response_too_large");
+            server.join().unwrap();
+        }
     }
 
     #[test]
     fn settings_dto_serializes_camel_case() {
-        let dto = settings_dto(&json!({ "enabled": false, "noticeAcked": true }));
+        let dto = PresenceSettingsDto {
+            enabled: false,
+            notice_acked: true,
+        };
         let v = serde_json::to_value(&dto).unwrap();
         assert_eq!(v, json!({ "enabled": false, "noticeAcked": true }));
     }

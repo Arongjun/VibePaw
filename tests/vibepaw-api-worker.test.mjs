@@ -2,15 +2,18 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import test, { after } from "node:test";
 
 import worker, {
   ALLOWED_PET_KINDS,
   FREE_TIER_DAILY_WRITES,
+  HB_NEW_SESSION_LIMIT,
   HB_PAUSE_SEC,
   MAX_BLUEPRINT_BYTES,
+  MAX_REQUEST_BODY_BYTES,
   PLAZA_CACHE_CONTROL,
   PLAZA_CODE_RE,
   WRITE_BUDGET_DEGRADE,
@@ -23,195 +26,88 @@ import worker, {
 import { buildCorpusPayload } from "./agent-malicious-corpus.test.mjs";
 
 const corpus = JSON.parse(
-  readFileSync(fileURLToPath(new URL("./agent-malicious-corpus.json", import.meta.url)), "utf8"),
+  readFileSync(new URL("./agent-malicious-corpus.json", import.meta.url), "utf8"),
 );
+const migration = readFileSync(new URL("../workers/vibepaw-api/migrations/0001_init.sql", import.meta.url), "utf8");
+const databases = [];
+after(() => {
+  for (const db of databases) db.close();
+});
 
-/* ------------------------------ mock D1 ------------------------------ */
+/* ------------------------------ D1 over real SQLite ------------------------------ */
 
-function createMockD1() {
-  const tables = {
-    pets: [],
-    pet_votes: [],
-    pet_reports: [],
-    heartbeats: [],
-    rate_counters: [],
-  };
+function createSqliteD1() {
+  const db = new DatabaseSync(":memory:");
+  databases.push(db);
+  db.exec(migration);
+  const tableNames = ["pets", "pet_votes", "pet_reports", "heartbeats", "rate_counters", "write_budget"];
   const queries = [];
+  let rowsWritten = 0;
+  let writeAttempts = 0;
 
-  function likeMatch(needle, row) {
-    // needle is a bound "%...%" param with \-escaped wildcards
-    const inner = needle.replace(/^%/, "").replace(/%$/, "").replace(/\\(.)/g, "$1").toLowerCase();
-    return [row.name, row.author, row.ai_agent].some((f) => String(f || "").toLowerCase().includes(inner));
+  function execute(sql, params) {
+    const write = /^(?:INSERT|UPDATE|DELETE)\b/i.test(sql.trimStart());
+    queries.push({ sql, params });
+    if (write) writeAttempts++;
+    const slots = [...sql.matchAll(/\?(\d*)/g)].map(([, index]) => Number(index));
+    const numbered = slots.some(Boolean);
+    assert.equal(params.length, numbered ? Math.max(...slots) : slots.length, `D1 bind count: ${sql}`);
+    // Bind ?NNN explicitly for node:sqlite versions that treat these as named.
+    const args = numbered ? [Object.fromEntries(params.map((value, i) => [`?${i + 1}`, value]))] : params;
+    const results = db.prepare(sql).all(...args);
+    const changes = write ? db.prepare("SELECT changes() AS n").get().n : 0;
+    return { success: true, results, meta: { changes } };
   }
 
-  function runSql(sql, params) {
-    // pets: COUNT + list
-    if (/SELECT COUNT\(\*\) AS n FROM pets WHERE status = 'active'/.test(sql)) {
-      let rows = tables.pets.filter((r) => r.status === "active");
-      if (/LIKE \?/.test(sql)) rows = rows.filter((r) => likeMatch(params[0], r));
-      return { results: [{ n: rows.length }] };
-    }
-    if (/SELECT code, name, author, ai_agent, content_hash, likes_count, adopts_count, created_at FROM pets WHERE status = 'active'/.test(sql)) {
-      let rows = tables.pets.filter((r) => r.status === "active");
-      let off = 0;
-      if (/LIKE \?/.test(sql)) {
-        rows = rows.filter((r) => likeMatch(params[0], r));
-        off = 1;
-      }
-      if (/ORDER BY likes_count DESC/.test(sql)) {
-        rows = [...rows].sort((a, b) => b.likes_count - a.likes_count || b.created_at - a.created_at);
-      } else {
-        rows = [...rows].sort((a, b) => b.created_at - a.created_at);
-      }
-      const [limit, offset] = [params[off], params[off + 1]];
-      return { results: rows.slice(offset, offset + limit) };
-    }
-    if (/SELECT code, name, author, ai_agent, blueprint_json, content_hash, likes_count, adopts_count, report_count, status, created_at FROM pets WHERE code = \?1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0]);
-      return { results: row ? [row] : [], first: row || null };
-    }
-    if (/FROM pets WHERE content_hash = \?1/.test(sql)) {
-      const row = tables.pets.find((r) => r.content_hash === params[0] && r.status === "active");
-      return { results: row ? [row] : [], first: row || null };
-    }
-    if (/SELECT code FROM pets WHERE code = \?1 LIMIT 1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0]);
-      return { results: row ? [{ code: row.code }] : [], first: row ? { code: row.code } : null };
-    }
-    if (/INSERT INTO pets /.test(sql)) {
-      const [code, name, author, ai_agent, blueprint_json, content_hash, created_at] = params;
-      tables.pets.push({
-        code, name, author, ai_agent, blueprint_json, content_hash,
-        likes_count: 0, adopts_count: 0, report_count: 0, status: "active", created_at,
-      });
-      return { meta: { changes: 1 }, success: true };
-    }
-    if (/INSERT OR IGNORE INTO pet_votes/.test(sql)) {
-      const [pet_code, kind, voter_hash, created_at] = params;
-      const dup = tables.pet_votes.some((v) => v.pet_code === pet_code && v.kind === kind && v.voter_hash === voter_hash);
-      if (!dup) tables.pet_votes.push({ pet_code, kind, voter_hash, created_at });
-      return { meta: { changes: dup ? 0 : 1 }, success: true };
-    }
-    if (/UPDATE pets SET likes_count = likes_count \+ 1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0] && r.status === "active");
-      if (row) row.likes_count += 1;
-      return { meta: { changes: row ? 1 : 0 }, success: true };
-    }
-    if (/UPDATE pets SET adopts_count = adopts_count \+ 1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0] && r.status === "active");
-      if (row) row.adopts_count += 1;
-      return { meta: { changes: row ? 1 : 0 }, success: true };
-    }
-    if (/INSERT OR IGNORE INTO pet_reports/.test(sql)) {
-      const [pet_code, voter_hash, created_at] = params;
-      const dup = tables.pet_reports.some((v) => v.pet_code === pet_code && v.voter_hash === voter_hash);
-      if (!dup) tables.pet_reports.push({ pet_code, voter_hash, created_at });
-      return { meta: { changes: dup ? 0 : 1 }, success: true };
-    }
-    if (/UPDATE pets SET report_count = report_count \+ 1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0]);
-      if (row) row.report_count += 1;
-      return { meta: { changes: row ? 1 : 0 }, success: true };
-    }
-    if (/UPDATE pets SET status = 'hidden'/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0]);
-      if (row) row.status = "hidden";
-      return { meta: { changes: row ? 1 : 0 }, success: true };
-    }
-    if (/SELECT likes_count, adopts_count, report_count, status FROM pets WHERE code = \?1/.test(sql)) {
-      const row = tables.pets.find((r) => r.code === params[0]);
-      const out = row
-        ? { likes_count: row.likes_count, adopts_count: row.adopts_count, report_count: row.report_count, status: row.status }
-        : null;
-      return { results: out ? [out] : [], first: out };
-    }
-    if (/INSERT INTO rate_counters/.test(sql) && /ON CONFLICT/.test(sql)) {
-      const [bucket, , updated_at] = params;
-      const row = tables.rate_counters.find((r) => r.bucket === bucket);
-      if (row) {
-        row.count += 1;
-        row.updated_at = updated_at;
-      } else {
-        tables.rate_counters.push({ bucket, count: 1, updated_at });
-      }
-      return { meta: { changes: 1 }, success: true };
-    }
-    if (/SELECT count FROM rate_counters WHERE bucket = \?1/.test(sql)) {
-      const row = tables.rate_counters.find((r) => r.bucket === params[0]);
-      return { results: row ? [{ count: row.count }] : [], first: row ? { count: row.count } : null };
-    }
-    if (/INSERT INTO heartbeats/.test(sql) && /ON CONFLICT/.test(sql)) {
-      const [session_hash, pet_kind, updated_at] = params;
-      const row = tables.heartbeats.find((r) => r.session_hash === session_hash);
-      if (row) {
-        row.pet_kind = pet_kind;
-        row.updated_at = updated_at;
-      } else {
-        tables.heartbeats.push({ session_hash, pet_kind, updated_at });
-      }
-      return { meta: { changes: 1 }, success: true };
-    }
-    if (/DELETE FROM heartbeats/.test(sql)) {
-      const before = tables.heartbeats.length;
-      tables.heartbeats = tables.heartbeats.filter((r) => r.updated_at >= params[0]);
-      return { meta: { changes: before - tables.heartbeats.length }, success: true };
-    }
-    if (/COUNT\(DISTINCT session_hash\)/.test(sql)) {
-      const seen = new Map();
-      for (const r of tables.heartbeats.filter((x) => x.updated_at >= params[0])) {
-        seen.set(r.pet_kind, (seen.get(r.pet_kind) || new Set()).add(r.session_hash));
-      }
-      return { results: [...seen.entries()].map(([pet_kind, s]) => ({ pet_kind, n: s.size })) };
-    }
-    if (/DELETE FROM pet_votes/.test(sql)) {
-      const before = tables.pet_votes.length;
-      tables.pet_votes = tables.pet_votes.filter((r) => r.created_at >= params[0]);
-      return { meta: { changes: before - tables.pet_votes.length }, success: true };
-    }
-    if (/DELETE FROM pet_reports/.test(sql)) {
-      const before = tables.pet_reports.length;
-      tables.pet_reports = tables.pet_reports.filter((r) => r.created_at >= params[0]);
-      return { meta: { changes: before - tables.pet_reports.length }, success: true };
-    }
-    if (/DELETE FROM rate_counters/.test(sql)) {
-      const before = tables.rate_counters.length;
-      tables.rate_counters = tables.rate_counters.filter((r) => r.updated_at >= params[0]);
-      return { meta: { changes: before - tables.rate_counters.length }, success: true };
-    }
-    throw new Error(`mock D1 cannot execute SQL: ${sql}`);
+  function track(result) {
+    rowsWritten += result.meta.changes;
+    return result;
   }
 
   return {
-    tables,
     queries,
+    get rowsWritten() { return rowsWritten; },
+    get writeAttempts() { return writeAttempts; },
+    get tables() {
+      return Object.fromEntries(tableNames.map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()]));
+    },
+    exec(sql) { db.exec(sql); },
+    seed(sql, ...params) { db.prepare(sql).run(...params); },
     prepare(sql) {
       return {
         bind(...params) {
-          queries.push({ sql, params });
+          const run = () => execute(sql, params);
           return {
-            async first() {
-              const res = runSql(sql, params);
-              return res.first ?? res.results?.[0] ?? null;
-            },
-            async all() {
-              return { results: runSql(sql, params).results || [] };
-            },
-            async run() {
-              const res = runSql(sql, params);
-              return { success: true, meta: res.meta || { changes: 0 } };
-            },
+            execute: run,
+            async first() { return track(run()).results[0] ?? null; },
+            async all() { return track(run()); },
+            async run() { return track(run()); },
           };
         },
       };
+    },
+    async batch(statements) {
+      db.exec("BEGIN");
+      try {
+        const results = statements.map((statement) => statement.execute());
+        db.exec("COMMIT");
+        return results.map(track);
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
   };
 }
 
 function createMockKV() {
   const store = new Map();
+  const gets = [];
   return {
     store,
+    gets,
     async get(key, opts = {}) {
+      gets.push(key);
       const v = store.get(key);
       if (v === undefined) return null;
       if (opts.type === "json") {
@@ -231,8 +127,9 @@ function createMockKV() {
 
 function createEnv(overrides = {}) {
   return {
-    DB: createMockD1(),
+    DB: createSqliteD1(),
     STATS_KV: createMockKV(),
+    VOTER_SALT: "unit-test-only-secret",
     now: () => 1_765_000_000_000,
     ...overrides,
   };
@@ -277,6 +174,23 @@ async function publishPet(env, body = {}, headers = {}) {
   );
 }
 
+function heartbeat(env, sid, ip = "192.0.2.15", petKind = "cat") {
+  return worker.fetch(req("/api/v1/presence/hb", {
+    method: "POST",
+    body: { sid, petKind },
+    headers: { "CF-Connecting-IP": ip },
+  }), env, ctx);
+}
+
+function petAction(env, code, kind, ip) {
+  return worker.fetch(req(`/api/v1/plaza/pets/${code}/${kind}`, {
+    method: "POST",
+    headers: { "CF-Connecting-IP": ip },
+  }), env, ctx);
+}
+
+const utcDay = (nowMs) => new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, "");
+
 /* ------------------------------ tests ------------------------------ */
 
 test("health + strict CORS: allowed origin echoes ACAO, disallowed origin gets 403, writes never return *", async () => {
@@ -319,6 +233,7 @@ test("plaza publish → 201 VP-code + shareUrl, dedupe on identical blueprint, s
   assert.match(body.contentHash, /^[0-9a-f]{64}$/);
   assert.equal(env.DB.tables.pets.length, 1);
   assert.equal(env.DB.tables.pets[0].ai_agent, "Claude Code");
+  assert.ok(env.DB.tables.write_budget[0].used >= env.DB.rowsWritten + 4, "publish includes index and counter writes");
 
   // Identical blueprint → deduplicated (no second row)
   const res2 = await publishPet(env, {}, { "CF-Connecting-IP": "203.0.113.9" });
@@ -369,10 +284,13 @@ test("plaza list/get: pagination + sort + search + s-maxage cache headers; bad c
   const latestBody = await latest.json();
   assert.equal(latestBody.pets.length, 2);
 
-  const search = await worker.fetch(req("/api/v1/plaza/pets?q=Bob"), env, ctx);
-  const searchBody = await search.json();
-  assert.equal(searchBody.pets.length, 1);
-  assert.equal(searchBody.pets[0].code, code2);
+  for (const [q, code, total] of [["A宠", code1, 1], ["Bob", code2, 1], ["Claude", code2, 2], ["%", undefined, 0]]) {
+    const search = await worker.fetch(req(`/api/v1/plaza/pets?q=${encodeURIComponent(q)}&limit=1`), env, ctx);
+    assert.equal(search.status, 200);
+    const searchBody = await search.json();
+    assert.equal(searchBody.total, total, `COUNT for ${q} must not be paginated`);
+    assert.deepEqual(searchBody.pets.map((pet) => pet.code), code ? [code] : []);
+  }
 
   const page2 = await worker.fetch(req("/api/v1/plaza/pets?limit=1&page=2&sort=latest"), env, ctx);
   assert.equal((await page2.json()).pets.length, 1);
@@ -391,7 +309,7 @@ test("plaza list/get: pagination + sort + search + s-maxage cache headers; bad c
   assert.equal(wrongMethod.status, 405);
 });
 
-test("plaza publish rejects: >20KiB body 413, invalid JSON 400, malicious blueprint 400, hourly+daily 429 rate limits", async () => {
+test("plaza publish rejects invalid JSON, malicious blueprints and publish-rate overruns", async () => {
   const env = createEnv();
 
   const bigRes = await worker.fetch(
@@ -428,8 +346,17 @@ test("plaza publish rejects: >20KiB body 413, invalid JSON 400, malicious bluepr
   assert.equal(evil.status, 400);
   assert.equal((await evil.json()).error, "blueprint_rejected");
 
+  const largeBlueprint = { blueprint: { name: "x".repeat(MAX_BLUEPRINT_BYTES) } };
+  assert.ok(JSON.stringify(largeBlueprint).length < MAX_REQUEST_BODY_BYTES);
+  const tooLarge = await worker.fetch(req("/api/v1/plaza/pets", {
+    method: "POST", body: largeBlueprint,
+  }), env, ctx);
+  assert.equal(tooLarge.status, 400);
+  assert.match((await tooLarge.json()).reasons[0], /16 KiB/);
+
   // Rate limit: >5 publishes/hour from one salted fingerprint → 429
-  const env2 = createEnv();
+  let nowMs = Date.UTC(2026, 11, 10, 10);
+  const env2 = createEnv({ now: () => nowMs });
   const ip = { "CF-Connecting-IP": "198.51.100.23" };
   let lastStatus = 0;
   for (let i = 0; i < 6; i++) {
@@ -437,6 +364,64 @@ test("plaza publish rejects: >20KiB body 413, invalid JSON 400, malicious bluepr
     lastStatus = r.status;
   }
   assert.equal(lastStatus, 429);
+  for (let hour = 0; hour < 2; hour++) {
+    nowMs += 3600_000;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const res = await publishPet(env2, { blueprint: validBlueprint({ name: `Pet ${hour}-${attempt}` }) }, ip);
+      assert.equal(res.status, 201);
+    }
+  }
+  nowMs += 3600_000;
+  const daily = await publishPet(env2, {}, ip);
+  assert.equal(daily.status, 429);
+  assert.equal((await daily.json()).retryAfterSec, 86400);
+});
+
+test("streaming 20 KiB cap cancels immediately with missing or understated Content-Length", async () => {
+  const env = createEnv();
+  for (const [path, length] of [
+    ["/api/v1/plaza/pets", undefined],
+    ["/api/v1/presence/hb", "2"],
+    ["/api/v1/plaza/pets/VP-AAAAAA/report", undefined],
+  ]) {
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(pulled === 3 ? 1 : MAX_REQUEST_BODY_BYTES / 2));
+        if (pulled === 8) controller.close();
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const headers = { "Content-Type": "application/json" };
+    if (length) headers["Content-Length"] = length;
+    const res = await worker.fetch(new Request(`https://api.vibepaw.app${path}`, {
+      method: "POST", body: stream, headers, duplex: "half",
+    }), env, ctx);
+    assert.equal(res.status, 413);
+    assert.equal((await res.json()).error, "payload_too_large");
+    assert.equal(cancelled, true);
+    assert.equal(pulled, 3, "the first oversized byte must stop further pulls");
+  }
+  assert.equal(env.DB.rowsWritten, 0);
+});
+
+test("missing or whitespace-only VOTER_SALT refuses every write before touching D1", async () => {
+  for (const salt of [undefined, "", " \t\n "]) {
+    const env = createEnv({ VOTER_SALT: salt });
+    const responses = [
+      await publishPet(env),
+      await heartbeat(env, "a".repeat(64)),
+      ...await Promise.all(["like", "adopt", "report"].map((kind) => petAction(env, "VP-AAAAAA", kind, "192.0.2.20"))),
+    ];
+    for (const res of responses) {
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { ok: false, error: "service_unavailable", message: "Service unavailable" });
+    }
+    assert.equal(env.DB.queries.length, 0);
+    assert.equal((await worker.fetch(req("/api/v1/plaza/pets"), env, ctx)).status, 200);
+  }
 });
 
 test("malicious UGC corpus: every corpus blueprint is hard-rejected by worker validation & POST route", async () => {
@@ -471,10 +456,12 @@ test("blueprint object validation rejects __proto__ / non-finite / oversize like
   assert.equal(validateBlueprintValue(validBlueprint()).valid, true);
 });
 
-test("like/adopt dedupe per salted fingerprint; 3 distinct reports auto-hide the pet", async () => {
+test("like and adopt commit one increment per salted source fingerprint", async () => {
   const env = createEnv();
   const pub = await publishPet(env, {});
   const code = (await pub.json()).code;
+  const { rowsWritten } = env.DB;
+  const used = env.DB.tables.write_budget[0].used;
 
   const like = (ip) => worker.fetch(req(`/api/v1/plaza/pets/${code}/like`, { method: "POST", headers: { "CF-Connecting-IP": ip } }), env, ctx);
   let res = await like("1.1.1.1");
@@ -488,38 +475,70 @@ test("like/adopt dedupe per salted fingerprint; 3 distinct reports auto-hide the
 
   const adopt = await worker.fetch(req(`/api/v1/plaza/pets/${code}/adopt`, { method: "POST", headers: { "CF-Connecting-IP": "2.2.2.2" } }), env, ctx);
   assert.equal((await adopt.json()).adopts, 1);
+  const dupAdopt = await petAction(env, code, "adopt", "2.2.2.2");
+  assert.deepEqual(await dupAdopt.json(), { ok: true, deduplicated: true, likes: 2, adopts: 1 });
+  assert.ok(env.DB.tables.write_budget[0].used - used >= env.DB.rowsWritten - rowsWritten);
+});
 
-  // Reports from 3 distinct fingerprints → status hidden; subsequent GET 404s
-  for (const ip of ["3.3.3.1", "3.3.3.2"]) {
-    const r = await worker.fetch(req(`/api/v1/plaza/pets/${code}/report`, { method: "POST", headers: { "CF-Connecting-IP": ip } }), env, ctx);
-    const b = await r.json();
-    assert.equal(b.hidden, false);
+test("report counts reset by UTC window, hide atomically, and block identical hidden republishing", async () => {
+  let nowMs = Date.UTC(2026, 11, 8, 23, 59);
+  const env = createEnv({ now: () => nowMs });
+  const code = (await (await publishPet(env)).json()).code;
+  for (let day = 0; day < 3; day++, nowMs += 86400_000) {
+    const res = await petAction(env, code, "report", "192.0.2.31");
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ok: true, deduplicated: false, reportCount: 1, hidden: false });
   }
-  const third = await worker.fetch(req(`/api/v1/plaza/pets/${code}/report`, { method: "POST", headers: { "CF-Connecting-IP": "3.3.3.3" } }), env, ctx);
-  assert.equal((await third.json()).hidden, true);
+  nowMs -= 86400_000;
+  assert.equal(new Set(env.DB.tables.pet_reports.map((report) => report.window_day)).size, 3);
+  assert.equal(new Set(env.DB.tables.pet_reports.map((report) => report.voter_hash)).size, 3);
+  const duplicate = await petAction(env, code, "report", "192.0.2.31");
+  assert.deepEqual(await duplicate.json(), { ok: true, deduplicated: true, reportCount: 1, hidden: false });
+  const second = await petAction(env, code, "report", "192.0.2.32");
+  assert.deepEqual(await second.json(), { ok: true, deduplicated: false, reportCount: 2, hidden: false });
+
+  env.DB.exec(`CREATE TRIGGER abort_moderation BEFORE UPDATE OF report_count ON pets
+    BEGIN SELECT RAISE(ABORT, 'sensitive D1 failure'); END`);
+  const failed = await petAction(env, code, "report", "192.0.2.33");
+  assert.equal(failed.status, 500);
+  assert.deepEqual(await failed.json(), { error: "internal_error", message: "Internal server error" });
+  assert.equal(env.DB.tables.pet_reports.length, 4, "report detail must roll back with the update");
+  assert.equal(env.DB.tables.pets[0].report_count, 2);
+  assert.equal(env.DB.tables.pets[0].status, "active");
+  env.DB.exec("DROP TRIGGER abort_moderation");
+
+  const third = await petAction(env, code, "report", "192.0.2.33");
+  assert.deepEqual(await third.json(), { ok: true, deduplicated: false, reportCount: 3, hidden: true });
   assert.equal(env.DB.tables.pets[0].status, "hidden");
+  assert.equal(env.DB.tables.pet_reports.length, 5);
 
   const gone = await worker.fetch(req(`/api/v1/plaza/pets/${code}`), env, ctx);
   assert.equal(gone.status, 404);
+  const repost = await publishPet(env);
+  assert.equal(repost.status, 409);
+  assert.deepEqual(await repost.json(), { ok: false, error: "content_hidden" });
+  assert.deepEqual(env.DB.tables.pets.map((pet) => pet.code), [code]);
 });
 
 test("presence hb: whitelist petKind/sid validation, heartbeat upsert, nextSec window & jitter", async () => {
-  const env = createEnv();
+  let nowMs = Date.UTC(2026, 11, 10, 23, 59);
+  const env = createEnv({ now: () => nowMs });
   const sid = "ab12cd34ef56ab78cd90ef12ab34cd56";
-  const res = await worker.fetch(
-    req("/api/v1/presence/hb", { method: "POST", body: { sid, petKind: "capybara" } }),
-    env,
-    ctx,
-  );
+  const ip = "192.0.2.41";
+  const res = await heartbeat(env, sid, ip, "capybara");
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.ok, true);
-  assert.ok(body.nextSec >= 1500 && body.nextSec <= 3600, `nextSec ${body.nextSec} outside 30-60m jitter window`);
+  assert.ok(body.nextSec >= 1800 && body.nextSec <= 3600, `nextSec ${body.nextSec} outside 30-60m window`);
   assert.equal(env.DB.tables.heartbeats.length, 1);
-  assert.equal(env.DB.tables.heartbeats[0].pet_kind, "capybara");
-  // raw sid never persisted — only its SHA-256 hash
-  assert.notEqual(env.DB.tables.heartbeats[0].session_hash, sid);
-  assert.match(env.DB.tables.heartbeats[0].session_hash, /^[0-9a-f]{64}$/);
+  const row = env.DB.tables.heartbeats[0];
+  const fingerprint = (scope, value) =>
+    createHash("sha256").update(`${env.VOTER_SALT}:${utcDay(nowMs)}:${scope}:${value}`).digest("hex");
+  assert.equal(row.pet_kind, "capybara");
+  assert.equal(row.session_hash, fingerprint("sid", sid));
+  assert.equal(row.source_hash, fingerprint("source", ip));
+  const serializedParams = JSON.stringify(env.DB.queries.map(({ params }) => params));
+  assert.ok(!serializedParams.includes(ip) && !serializedParams.includes(sid));
 
   for (const bad of [
     { sid: "short", petKind: "cat" },
@@ -533,14 +552,52 @@ test("presence hb: whitelist petKind/sid validation, heartbeat upsert, nextSec w
   }
   assert.equal(env.DB.tables.heartbeats.length, 1, "rejected hbs must never write rows");
   assert.ok(ALLOWED_PET_KINDS.includes("custom"));
+
+  nowMs += 60_000;
+  assert.equal((await heartbeat(env, sid, ip)).status, 200);
+  const next = env.DB.tables.heartbeats.find((hb) => hb.updated_at === nowMs);
+  assert.equal(next.session_hash, fingerprint("sid", sid));
+  assert.notEqual(next.session_hash, row.session_hash);
+  assert.equal(next.source_hash, fingerprint("source", ip));
+  assert.notEqual(next.source_hash, row.source_hash);
 });
 
-test("presence stats is KV-only (0 D1 reads) and cron aggregates distinct sessions into stats:latest", async () => {
+test("one source cannot inflate active sessions with concurrent fresh SIDs; renewals still work", async () => {
+  let nowMs = Date.UTC(2026, 11, 10, 10);
+  const env = createEnv({ now: () => nowMs });
+  const ip = "192.0.2.51";
+  const sids = Array.from({ length: HB_NEW_SESSION_LIMIT + 4 }, (_, i) => i.toString(16).padStart(32, "0"));
+  const responses = await Promise.all(sids.map((sid) => heartbeat(env, sid, ip)));
+  assert.equal(responses.filter((res) => res.status === 200).length, HB_NEW_SESSION_LIMIT);
+  assert.equal(responses.filter((res) => res.status === 429).length, 4);
+  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
+
+  const before = env.DB.writeAttempts;
+  const rejected = sids[responses.findIndex((res) => res.status === 429)];
+  assert.equal((await heartbeat(env, rejected, ip)).status, 429);
+  assert.equal(env.DB.writeAttempts - before, 0, "known over-limit requests should not reserve writes");
+  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
+
+  const active = sids[responses.findIndex((res) => res.status === 200)];
+  nowMs += 60_000;
+  assert.equal((await heartbeat(env, active, ip, "custom")).status, 200);
+  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
+  const renewed = env.DB.tables.heartbeats.find((row) => row.pet_kind === "custom");
+  assert.equal(renewed.updated_at, nowMs);
+  assert.equal(renewed.created_at, nowMs - 60_000);
+  const stats = await runScheduled(env);
+  assert.equal(stats.onlineCount, HB_NEW_SESSION_LIMIT);
+  assert.equal((await heartbeat(env, rejected, "192.0.2.52")).status, 200);
+  nowMs += 60 * 60_000;
+  assert.equal((await heartbeat(env, "f".repeat(32), ip)).status, 200, "the rolling new-session window reopens");
+});
+
+test("cron accounts for every stale table cleanup and publishes KV-only active session estimates", async () => {
   const nowMs = 1_765_000_000_000;
   const env = createEnv({ now: () => nowMs });
 
-  const statsRes = await worker.fetch(req("/api/v1/presence/stats"), env, ctx);
   const qBefore = env.DB.queries.length;
+  const statsRes = await worker.fetch(req("/api/v1/presence/stats"), env, ctx);
   assert.equal(statsRes.status, 200);
   assert.equal(statsRes.headers.get("Cache-Control"), PLAZA_CACHE_CONTROL);
   const empty = await statsRes.json();
@@ -551,14 +608,27 @@ test("presence stats is KV-only (0 D1 reads) and cron aggregates distinct sessio
   for (const [sid, kind] of [["a".repeat(32), "capybara"], ["b".repeat(32), "cat"], ["c".repeat(32), "custom"]]) {
     await worker.fetch(req("/api/v1/presence/hb", { method: "POST", body: { sid, petKind: kind } }), env, ctx);
   }
-  // One stale heartbeat (>90min) + one outside active window (70min ago) inserted directly
-  env.DB.tables.heartbeats.push(
-    { session_hash: "stale1", pet_kind: "cat", updated_at: nowMs - 100 * 60 * 1000 },
-    { session_hash: "old2", pet_kind: "dimo", updated_at: nowMs - 70 * 60 * 1000 },
-  );
+  // A retained but inactive heartbeat, plus one row to prune from each cleanup table.
+  for (const [sid, kind, age] of [["stale1", "cat", 100], ["old2", "dimo", 70]]) {
+    const at = nowMs - age * 60_000;
+    env.DB.seed("INSERT INTO heartbeats VALUES (?, ?, ?, ?, ?)", sid, "source", kind, at, at);
+  }
+  const stale = nowMs - 49 * 3600_000;
+  env.DB.seed("INSERT INTO pet_votes VALUES (?, ?, ?, ?)", "VP-AAAAAA", "like", "voter", stale);
+  env.DB.seed("INSERT INTO pet_reports VALUES (?, ?, ?, ?)", "VP-AAAAAA", utcDay(stale), "voter", stale);
+  env.DB.seed("INSERT INTO rate_counters VALUES (?, ?, ?)", "expired", 1, stale);
+  env.DB.seed("INSERT INTO write_budget VALUES (?, ?, ?)", "20200101", 1, null);
+  const readBudget = () => env.DB.tables.write_budget.find((row) => row.utc_day === utcDay(nowMs)).used;
+  const usedBefore = readBudget();
+  const writtenBefore = env.DB.rowsWritten;
 
   const payload = await runScheduled(env);
   assert.equal(env.DB.tables.heartbeats.length, 4, "cron must GC the >90min stale row");
+  for (const table of ["pet_votes", "pet_reports", "rate_counters"]) assert.equal(env.DB.tables[table].length, 0);
+  assert.equal(env.DB.tables.write_budget.length, 1);
+  const written = env.DB.rowsWritten - writtenBefore;
+  assert.equal(written, 10, "five deletes and five accounting writes");
+  assert.ok(readBudget() - usedBefore >= written + 5, "deletes also charge affected secondary indexes");
   assert.equal(payload.onlineCount, 3, "only last-65min distinct sessions count");
   assert.equal(payload.byPet.capybara, 1);
   assert.equal(payload.byPet.cat, 1);
@@ -574,30 +644,74 @@ test("presence stats is KV-only (0 D1 reads) and cron aggregates distinct sessio
   assert.equal(afterBody.byPet.capybara, 1);
 });
 
-test("50% free-tier circuit breaker: degrade at 80% of hard budget, hard-stop D1 writes beyond 50%", async () => {
+test("50% circuit breaker pauses every write route with zero further D1 writes, including cron cleanup", async () => {
   const nowMs = 1_765_000_000_000;
-  const day = new Date(nowMs).toISOString().slice(0, 10).replace(/-/g, "");
+  const day = utcDay(nowMs);
   const env = createEnv({ now: () => nowMs });
-  const sid = "d".repeat(32);
+  const code = (await (await publishPet(env)).json()).code;
 
-  // Seed the daily write-budget counter just below the degrade line
-  env.DB.tables.rate_counters.push({ bucket: `wb:${day}`, count: WRITE_BUDGET_DEGRADE, updated_at: nowMs });
-  let res = await worker.fetch(req("/api/v1/presence/hb", { method: "POST", body: { sid, petKind: "cat" } }), env, ctx);
-  let body = await res.json();
+  env.DB.seed("UPDATE write_budget SET used = ? WHERE utc_day = ?", WRITE_BUDGET_DEGRADE, day);
+  const degrade = await heartbeat(env, "d".repeat(32));
+  const body = await degrade.json();
   assert.equal(body.degraded, true);
   assert.equal(body.nextSec, 3600);
   assert.equal(body.sampleRate, 0.25);
   assert.equal(env.DB.tables.heartbeats.length, 1, "degraded still writes heartbeat");
 
-  // Hard breaker beyond 50% free tier: skip D1 heartbeat write entirely
-  env.DB.tables.rate_counters.find((r) => r.bucket === `wb:${day}`).count = WRITE_BUDGET_HARD + 1;
-  res = await worker.fetch(req("/api/v1/presence/hb", { method: "POST", body: { sid: "e".repeat(32), petKind: "cat" } }), env, ctx);
-  body = await res.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.pauseSec, HB_PAUSE_SEC);
-  assert.equal(body.degraded, true);
-  assert.equal(env.DB.tables.heartbeats.length, 1, "circuit breaker must skip heartbeat row");
-  assert.ok(WRITE_BUDGET_HARD === FREE_TIER_DAILY_WRITES * 0.5);
+  const paused = { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true };
+  const heartbeatCharge = env.DB.tables.write_budget[0].used - WRITE_BUDGET_DEGRADE;
+  assert.ok(heartbeatCharge >= 2, "heartbeat and budget row both count");
+  env.DB.seed("UPDATE write_budget SET used = ? WHERE utc_day = ?", WRITE_BUDGET_HARD - heartbeatCharge, day);
+  const trip = await heartbeat(env, "e".repeat(32));
+  assert.deepEqual(await trip.json(), paused);
+  assert.equal(env.DB.tables.write_budget[0].used, FREE_TIER_DAILY_WRITES * 0.5);
+  assert.equal(env.STATS_KV.store.get(`cb:tripped:${day}`), "1");
+  const stale = nowMs - 48 * 3600_000;
+  env.DB.seed("INSERT INTO heartbeats VALUES (?, ?, ?, ?, ?)", "stale", "source", "cat", stale, stale);
+
+  const { rowsWritten, writeAttempts } = env.DB;
+  const readBefore = env.DB.queries.length;
+  const kvBefore = env.STATS_KV.gets.length;
+  for (let i = 0; i < 10; i++) {
+    assert.deepEqual(await (await heartbeat(env, i.toString(16).repeat(32))).json(), paused);
+    const denied = i % 4 === 0
+      ? await publishPet(env)
+      : await petAction(env, code, ["like", "adopt", "report"][i % 4 - 1], "192.0.2.61");
+    assert.equal(denied.status, 503);
+  }
+  assert.equal(env.STATS_KV.gets.length - kvBefore, 0, "warm isolates use the short-lived cache");
+  assert.equal(env.DB.queries.length - readBefore, 0, "paused POSTs do not call D1 at all");
+
+  const cold = { ...env, STATS_KV: { ...env.STATS_KV } };
+  assert.deepEqual(await (await heartbeat(cold, "f".repeat(32))).json(), paused);
+  assert.equal(env.STATS_KV.gets.at(-1), `cb:tripped:${day}`);
+  assert.equal(env.DB.queries.length - readBefore, 0, "a cold isolate uses the KV marker");
+  assert.equal((await runScheduled(env)).degraded, true);
+  assert.equal(env.DB.tables.heartbeats.length, 3, "no heartbeat inserts or stale-row deletes while paused");
+  assert.equal(env.DB.writeAttempts - writeAttempts, 0);
+  assert.equal(env.DB.rowsWritten - rowsWritten, 0);
+});
+
+test("an insufficient remaining budget latches atomically across isolates with stale KV", async () => {
+  const env = createEnv();
+  const day = utcDay(env.now());
+  env.DB.seed("INSERT INTO write_budget VALUES (?, ?, ?)", day, WRITE_BUDGET_HARD - 1, null);
+  const stale = () => ({ ...env, STATS_KV: { ...env.STATS_KV, async get() { return null; } } });
+  const results = await Promise.all([
+    heartbeat(stale(), "a".repeat(32)),
+    heartbeat(stale(), "b".repeat(32)),
+    publishPet(stale()),
+  ]);
+  assert.deepEqual(await results[0].json(), { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true });
+  assert.deepEqual(await results[1].json(), { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true });
+  assert.equal(results[2].status, 503);
+  assert.equal(env.DB.rowsWritten, 1, "only the final budget latch may write");
+  assert.equal(env.DB.tables.write_budget[0].used, WRITE_BUDGET_HARD);
+  assert.equal(env.DB.tables.heartbeats.length, 0);
+  assert.equal(env.DB.tables.rate_counters.length, 0);
+  const before = env.DB.writeAttempts;
+  assert.equal((await publishPet(stale())).status, 503);
+  assert.equal(env.DB.writeAttempts - before, 0, "D1 read-only fallback also avoids write attempts");
 });
 
 test("publish validates aiAgent sanitization & rejects deep JSON bombs", async () => {

@@ -20,8 +20,8 @@
  * - v2 blueprint strict whitelist validation mirrors src-tauri/src/custom_pets.rs:
  *   <=16 KiB, recursive __proto__/constructor/prototype rejection, non-finite number rejection,
  *   depth/node scan caps, <> / control-char stripping, HTML/SVG/JS/URL/path payload rejection.
- * - No raw IP is ever persisted: voters & rate buckets use server-side daily-salted SHA-256.
- * - 50% free-tier circuit breaker protects dl.vibepaw.app budget first.
+ * - This Worker does not persist or log raw client IPs; it uses daily-salted SHA-256.
+ * - This API circuit-breaks its own writes; it does not isolate account-wide quotas.
  */
 
 export const PLAZA_CODE_RE = /^VP-[A-Z0-9]{6}$/;
@@ -47,17 +47,23 @@ export const ACTION_DAILY_LIMIT = 500;
 
 // Presence heartbeat tuning.
 export const HEARTBEAT_EXPIRY_MS = 90 * 60 * 1000; // GC >90min rows
-export const PRESENCE_ACTIVE_WINDOW_MS = 65 * 60 * 1000; // "online" = beat within last 65min
+export const PRESENCE_ACTIVE_WINDOW_MS = 65 * 60 * 1000;
+export const HB_NEW_SESSION_LIMIT = 8;
+const HB_NEW_SESSION_WINDOW_MS = 60 * 60 * 1000;
 export const HB_BASE_NEXT_SEC = 1800; // 30min
 export const HB_MAX_NEXT_SEC = 3600; // 60min
 export const HB_DEGRADED_NEXT_SEC = 3600;
 export const HB_DEGRADED_SAMPLE_RATE = 0.25;
 export const HB_PAUSE_SEC = 21600; // 6h hard circuit-break
 
-// Free-tier circuit breaker: D1 free = ~100k writes/day; hard-stop writes at 50%.
+// Self-imposed D1 write budget, not an account-wide quota reservation.
 export const FREE_TIER_DAILY_WRITES = 100_000;
 export const WRITE_BUDGET_HARD = Math.floor(FREE_TIER_DAILY_WRITES * 0.5); // 50k
 export const WRITE_BUDGET_DEGRADE = Math.floor(WRITE_BUDGET_HARD * 0.8); // 40k
+const BREAKER_CACHE_MS = 45_000;
+const BREAKER_MARKER_TTL = 24 * 60 * 60;
+const WRITE_PAUSED = Symbol("write budget paused");
+const trippedByBinding = new WeakMap();
 
 export const BUILTIN_PET_KINDS = Object.freeze([
   "cat",
@@ -167,15 +173,12 @@ function hourKey(nowMs) {
   return `${dayKey(nowMs)}${String(new Date(nowMs).getUTCHours()).padStart(2, "0")}`;
 }
 
-/**
- * Daily-salted anonymous fingerprint. The server salt rotates per UTC day by
- * hashing `VOTER_SALT + day`, so raw IPs are never persisted and cross-day
- * linkage is impossible.
- */
-export async function saltedFingerprint(env, ip, scope = "") {
-  const secret = typeof env?.VOTER_SALT === "string" && env.VOTER_SALT ? env.VOTER_SALT : "vibepaw-api-dev-salt";
-  const daySalt = await sha256Hex(`${secret}:${dayKey(getNowMs(env))}`);
-  return sha256Hex(`${daySalt}:${scope}:${ip || "noip"}`);
+function voterSalt(env) {
+  return typeof env.VOTER_SALT === "string" && env.VOTER_SALT.trim() ? env.VOTER_SALT : null;
+}
+
+function saltedFingerprint(salt, utcDay, scope, value) {
+  return sha256Hex(`${salt}:${utcDay}:${scope}:${value}`);
 }
 
 function generatePlazaCode(randomBytes) {
@@ -650,10 +653,10 @@ export function validateBlueprintStr(rawJson) {
   let parsed;
   try {
     parsed = JSON.parse(rawJson);
-  } catch (e) {
+  } catch {
     return {
       valid: false,
-      errors: [`JSON 解析失败（含非法语法或非有限数）: ${e.message}`],
+      errors: ["JSON 解析失败（含非法语法或非有限数）"],
       warnings: [],
       normalized: null,
       byteSize,
@@ -664,38 +667,72 @@ export function validateBlueprintStr(rawJson) {
 
 /* ------------------------------ D1 helpers (always parameterized) ------------------------------ */
 
+function reservedAfter(paramCount) {
+  return `EXISTS (SELECT 1 FROM write_budget WHERE utc_day = ?${paramCount + 1} AND reservation = ?${paramCount + 2})`;
+}
+
+const HB_ADMISSION = `(
+  EXISTS (SELECT 1 FROM heartbeats WHERE session_hash = ?1 AND updated_at >= ?4)
+  OR (SELECT COUNT(*) FROM heartbeats WHERE source_hash = ?2 AND created_at > ?3) < ?5
+)`;
+
 const SQL = {
   LIST_PETS:
     "SELECT code, name, author, ai_agent, content_hash, likes_count, adopts_count, created_at FROM pets WHERE status = 'active'",
   COUNT_PETS: "SELECT COUNT(*) AS n FROM pets WHERE status = 'active'",
   GET_PET:
     "SELECT code, name, author, ai_agent, blueprint_json, content_hash, likes_count, adopts_count, report_count, status, created_at FROM pets WHERE code = ?1 LIMIT 1",
-  GET_BY_HASH:
-    "SELECT code, name, author, ai_agent, blueprint_json, content_hash, likes_count, adopts_count, created_at FROM pets WHERE content_hash = ?1 AND status = 'active' LIMIT 1",
-  HAS_CODE: "SELECT code FROM pets WHERE code = ?1 LIMIT 1",
-  INSERT_PET:
-    "INSERT INTO pets (code, name, author, ai_agent, blueprint_json, content_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-  INSERT_VOTE:
-    "INSERT OR IGNORE INTO pet_votes (pet_code, kind, voter_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
-  BUMP_LIKES: "UPDATE pets SET likes_count = likes_count + 1 WHERE code = ?1 AND status = 'active'",
-  BUMP_ADOPTS: "UPDATE pets SET adopts_count = adopts_count + 1 WHERE code = ?1 AND status = 'active'",
+  GET_BY_HASH: "SELECT code, status FROM pets WHERE content_hash = ?1 LIMIT 1",
+  INSERT_PET: `INSERT INTO pets (code, name, author, ai_agent, blueprint_json, content_hash, created_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE ${reservedAfter(7)} ON CONFLICT DO NOTHING`,
+  INSERT_VOTE: `INSERT OR IGNORE INTO pet_votes (pet_code, kind, voter_hash, created_at)
+    SELECT ?1, ?2, ?3, ?4 WHERE ${reservedAfter(4)}
+    AND EXISTS (SELECT 1 FROM pets WHERE code = ?1 AND status = 'active')`,
+  BUMP_LIKES: `UPDATE pets SET likes_count = likes_count + 1
+    WHERE code = ?1 AND status = 'active' AND changes() = 1 AND ${reservedAfter(1)}`,
+  BUMP_ADOPTS: `UPDATE pets SET adopts_count = adopts_count + 1
+    WHERE code = ?1 AND status = 'active' AND changes() = 1 AND ${reservedAfter(1)}`,
   GET_COUNTERS:
     "SELECT likes_count, adopts_count, report_count, status FROM pets WHERE code = ?1 LIMIT 1",
-  INSERT_REPORT:
-    "INSERT OR IGNORE INTO pet_reports (pet_code, voter_hash, created_at) VALUES (?1, ?2, ?3)",
-  BUMP_REPORTS: "UPDATE pets SET report_count = report_count + 1 WHERE code = ?1",
-  HIDE_PET: "UPDATE pets SET status = 'hidden' WHERE code = ?1",
-  UPSERT_RATE:
-    "INSERT INTO rate_counters (bucket, count, updated_at) VALUES (?1, 1, ?2) ON CONFLICT(bucket) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at",
+  INSERT_REPORT: `INSERT OR IGNORE INTO pet_reports (pet_code, window_day, voter_hash, created_at)
+    SELECT ?1, ?2, ?3, ?4 WHERE ${reservedAfter(4)}
+    AND EXISTS (SELECT 1 FROM pets WHERE code = ?1 AND status = 'active')`,
+  APPLY_REPORTS: `UPDATE pets SET (report_count, status) = (
+      SELECT n, CASE WHEN n >= 3 THEN 'hidden' ELSE 'active' END
+      FROM (SELECT COUNT(*) AS n FROM pet_reports WHERE pet_code = ?1 AND window_day = ?2)
+    ) WHERE code = ?1 AND status = 'active' AND changes() = 1 AND ${reservedAfter(2)}`,
+  UPSERT_RATE: `INSERT INTO rate_counters (bucket, count, updated_at)
+    SELECT ?1, 1, ?2 WHERE ${reservedAfter(3)}
+    ON CONFLICT(bucket) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at
+    WHERE count < ?3`,
   GET_RATE: "SELECT count FROM rate_counters WHERE bucket = ?1 LIMIT 1",
-  UPSERT_HB:
-    "INSERT INTO heartbeats (session_hash, pet_kind, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(session_hash) DO UPDATE SET pet_kind = excluded.pet_kind, updated_at = excluded.updated_at",
-  GC_HB: "DELETE FROM heartbeats WHERE updated_at < ?1",
-  HB_STATS:
-    "SELECT pet_kind, COUNT(DISTINCT session_hash) AS n FROM heartbeats WHERE updated_at >= ?1 GROUP BY pet_kind",
-  GC_VOTES: "DELETE FROM pet_votes WHERE created_at < ?1",
-  GC_REPORTS: "DELETE FROM pet_reports WHERE created_at < ?1",
-  GC_RATES: "DELETE FROM rate_counters WHERE updated_at < ?1",
+  HB_CAN_ADMIT: `SELECT ${HB_ADMISSION} AS allowed`,
+  UPSERT_HB: `INSERT INTO heartbeats (session_hash, source_hash, pet_kind, created_at, updated_at)
+    SELECT ?1, ?2, ?6, ?7, ?7 WHERE ${reservedAfter(7)} AND ${HB_ADMISSION}
+    ON CONFLICT(session_hash) DO UPDATE SET
+      source_hash = CASE WHEN heartbeats.updated_at < ?4 THEN excluded.source_hash ELSE heartbeats.source_hash END,
+      created_at = CASE WHEN heartbeats.updated_at < ?4 THEN excluded.created_at ELSE heartbeats.created_at END,
+      pet_kind = excluded.pet_kind,
+      updated_at = max(heartbeats.updated_at, excluded.updated_at)`,
+  HB_STATS: "SELECT pet_kind, COUNT(*) AS n FROM heartbeats WHERE updated_at >= ?1 GROUP BY pet_kind",
+  GET_BUDGET: "SELECT used FROM write_budget WHERE utc_day = ?1",
+  RESERVE_WRITES: `INSERT INTO write_budget (utc_day, used, reservation)
+    VALUES (?1, min(?2, ?4), CASE WHEN ?2 <= ?4 THEN ?3 END)
+    ON CONFLICT(utc_day) DO UPDATE SET
+      reservation = CASE WHEN used + ?2 <= ?4 THEN ?3 END,
+      used = min(used + ?2, ?4)
+    WHERE used < ?4 RETURNING used, reservation`,
+};
+
+// Conservative billable row ceilings, including indexes (both sides of a re-key).
+// The reservation itself costs one additional row; no-ops can also consume reservations.
+const ROW_COST = {
+  PUBLISH: 5, // pets row + code, hash, status/created, status/likes indexes
+  LIKE: 5, // vote row + time index; pets row + likes index re-key
+  ADOPT: 3, // vote row + time index; pets row
+  REPORT: 7, // report row + time index; pets row + two status index re-keys
+  RATE: 3, // counter row + timestamp re-key
+  HEARTBEAT: 5, // heartbeat row + source/created and timestamp re-keys
 };
 
 async function d1First(env, sql, params = []) {
@@ -707,14 +744,80 @@ async function d1All(env, sql, params = []) {
   return res?.results || [];
 }
 
-async function d1Run(env, sql, params = []) {
-  return env.DB.prepare(sql).bind(...params).run();
+function cachedTrip(env, budget) {
+  const cached = trippedByBinding.get(env.STATS_KV);
+  return cached?.day === budget.day && cached.expiresAt > budget.nowMs;
 }
 
-async function bumpRateCounter(env, bucket, nowMs) {
-  await d1Run(env, SQL.UPSERT_RATE, [bucket, nowMs]);
+function rememberTrip(env, budget) {
+  budget.tripped = true;
+  if (env.STATS_KV) {
+    trippedByBinding.set(env.STATS_KV, { day: budget.day, expiresAt: budget.nowMs + BREAKER_CACHE_MS });
+  }
+}
+
+function breakerKey(budget) {
+  return `cb:tripped:${budget.day}`;
+}
+
+async function tripWriteBudget(env, budget) {
+  if (cachedTrip(env, budget)) {
+    budget.tripped = true;
+    return;
+  }
+  rememberTrip(env, budget);
+  try {
+    await env.STATS_KV?.put(breakerKey(budget), "1", { expirationTtl: BREAKER_MARKER_TTL });
+  } catch {
+    // The latched D1 budget still blocks writes if KV is unavailable.
+  }
+}
+
+async function readWriteBudget(env) {
+  const nowMs = getNowMs(env);
+  const budget = { day: dayKey(nowMs), nowMs, used: 0, tripped: false };
+  if (cachedTrip(env, budget)) {
+    budget.tripped = true;
+    return budget;
+  }
+  let marker;
+  try {
+    marker = await env.STATS_KV?.get(breakerKey(budget));
+  } catch {
+    // D1 is authoritative when the fast path is unavailable.
+  }
+  if (marker === "1") {
+    rememberTrip(env, budget);
+    return budget;
+  }
+  budget.used = Number((await d1First(env, SQL.GET_BUDGET, [budget.day]))?.used) || 0;
+  if (budget.used >= WRITE_BUDGET_HARD) await tripWriteBudget(env, budget);
+  return budget;
+}
+
+async function budgetedBatch(env, budget, rowCost, statements) {
+  if (budget.tripped || cachedTrip(env, budget)) throw WRITE_PAUSED;
+  const token = crypto.randomUUID();
+  // Reservation and guarded mutations commit together. When a batch cannot fit, its
+  // last available budget row latches the day without granting any mutation.
+  const [reserved, ...results] = await env.DB.batch([
+    env.DB.prepare(SQL.RESERVE_WRITES).bind(budget.day, rowCost + 1, token, WRITE_BUDGET_HARD),
+    ...statements.map(([sql, params]) => env.DB.prepare(sql).bind(...params, budget.day, token)),
+  ]);
+  const reservation = reserved.results?.[0];
+  budget.used = Number(reservation?.used ?? WRITE_BUDGET_HARD);
+  if (budget.used >= WRITE_BUDGET_HARD) await tripWriteBudget(env, budget);
+  if (reservation?.reservation !== token) throw WRITE_PAUSED;
+  return results;
+}
+
+async function takeRateSlot(env, budget, bucket, limit) {
   const row = await d1First(env, SQL.GET_RATE, [bucket]);
-  return Number(row?.count) || 1;
+  if (Number(row?.count) >= limit) return false;
+  const [result] = await budgetedBatch(env, budget, ROW_COST.RATE, [
+    [SQL.UPSERT_RATE, [bucket, budget.nowMs, limit]],
+  ]);
+  return result.meta.changes > 0;
 }
 
 /* ------------------------------ plaza handlers ------------------------------ */
@@ -757,8 +860,8 @@ async function handlePlazaList(request, env, url) {
     const clause = " AND (name LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR ai_agent LIKE ? ESCAPE '\\')";
     listSql += clause;
     countSql += clause;
-    listParams.push(needle);
-    countParams.push(needle);
+    listParams.push(needle, needle, needle);
+    countParams.push(needle, needle, needle);
   }
   listSql += sort === "latest"
     ? " ORDER BY created_at DESC LIMIT ? OFFSET ?"
@@ -799,45 +902,71 @@ async function handlePlazaGet(request, env, code) {
   );
 }
 
-async function readJsonBody(request, env) {
+async function readCappedRequestBody(request, env) {
   const len = Number(request.headers.get("Content-Length")) || 0;
   if (len > MAX_REQUEST_BODY_BYTES) {
+    await request.body?.cancel().catch(() => {});
     return { error: errorResponse(request, env, 413, "payload_too_large") };
   }
-  let text;
+  if (!request.body) return { bytes: new Uint8Array(0) };
+
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_REQUEST_BODY_BYTES);
+  let size = 0;
   try {
-    text = await request.text();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return { bytes: bytes.subarray(0, size) };
+      if (value.byteLength > MAX_REQUEST_BODY_BYTES - size) {
+        await reader.cancel().catch(() => {});
+        return { error: errorResponse(request, env, 413, "payload_too_large") };
+      }
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
   } catch {
     return { error: errorResponse(request, env, 400, "bad_body") };
+  } finally {
+    reader.releaseLock();
   }
-  if (utf8ByteLength(text) > MAX_REQUEST_BODY_BYTES) {
-    return { error: errorResponse(request, env, 413, "payload_too_large") };
-  }
+}
+
+async function readJsonBody(request, env) {
+  const { bytes, error } = await readCappedRequestBody(request, env);
+  if (error) return { error };
   try {
-    return { body: JSON.parse(text) };
+    return { body: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
   } catch {
     return { error: errorResponse(request, env, 400, "invalid_json") };
   }
 }
 
-async function handlePlazaPublish(request, env) {
+function publishResponse(request, env, pet, contentHash, deduplicated) {
+  if (pet.status === "hidden") return errorResponse(request, env, 409, "content_hidden");
+  return jsonResponse(request, env, {
+    ok: true,
+    code: pet.code,
+    shareUrl: `${SHARE_BASE_URL}/plaza?adopt=${pet.code}`,
+    contentHash,
+    deduplicated,
+  }, { status: deduplicated ? 200 : 201 });
+}
+
+async function handlePlazaPublish(request, env, salt, budget) {
   const { body, error } = await readJsonBody(request, env);
   if (error) return error;
   if (!isPlainRecord(body)) {
     return errorResponse(request, env, 400, "bad_request");
   }
 
-  const nowMs = getNowMs(env);
   const ip = request.headers.get("CF-Connecting-IP") || "";
-  const ipHash = await saltedFingerprint(env, ip, "pub");
+  const ipHash = await saltedFingerprint(salt, budget.day, "pub", ip);
 
   // Publish rate limits: <=5/hour and <=15/day per salted fingerprint.
-  const hourly = await bumpRateCounter(env, `pub:h:${hourKey(nowMs)}:${ipHash}`, nowMs);
-  if (hourly > PUBLISH_HOURLY_LIMIT) {
+  if (!(await takeRateSlot(env, budget, `pub:h:${hourKey(budget.nowMs)}:${ipHash}`, PUBLISH_HOURLY_LIMIT))) {
     return errorResponse(request, env, 429, "rate_limited", { retryAfterSec: 3600 });
   }
-  const daily = await bumpRateCounter(env, `pub:d:${dayKey(nowMs)}:${ipHash}`, nowMs);
-  if (daily > PUBLISH_DAILY_LIMIT) {
+  if (!(await takeRateSlot(env, budget, `pub:d:${budget.day}:${ipHash}`, PUBLISH_DAILY_LIMIT))) {
     return errorResponse(request, env, 429, "rate_limited", { retryAfterSec: 86400 });
   }
 
@@ -857,102 +986,65 @@ async function handlePlazaPublish(request, env) {
 
   const contentHash = await sha256Hex(blueprintJson);
   const existing = await d1First(env, SQL.GET_BY_HASH, [contentHash]);
-  if (existing) {
-    return jsonResponse(request, env, {
-      ok: true,
-      code: existing.code,
-      shareUrl: `${SHARE_BASE_URL}/plaza?adopt=${existing.code}`,
-      contentHash,
-      deduplicated: true,
-    });
-  }
+  if (existing) return publishResponse(request, env, existing, contentHash, true);
 
   // Generate a unique VP-XXXXXX (alphabet excludes 0/O/1/I), bounded retries.
-  let code = null;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const candidate = generatePlazaCode(crypto.getRandomValues(new Uint8Array(6)));
-    const clash = await d1First(env, SQL.HAS_CODE, [candidate]);
-    if (!clash) {
-      code = candidate;
-      break;
+    const code = generatePlazaCode(crypto.getRandomValues(new Uint8Array(6)));
+    const [result] = await budgetedBatch(env, budget, ROW_COST.PUBLISH, [
+      [SQL.INSERT_PET, [code, normalized.name, normalized.author, aiAgent, blueprintJson, contentHash, budget.nowMs]],
+    ]);
+    if (result.meta.changes > 0) {
+      return publishResponse(request, env, { code }, contentHash, false);
     }
+    const concurrent = await d1First(env, SQL.GET_BY_HASH, [contentHash]);
+    if (concurrent) return publishResponse(request, env, concurrent, contentHash, true);
   }
-  if (!code) {
-    return errorResponse(request, env, 503, "code_exhausted");
-  }
-
-  await d1Run(env, SQL.INSERT_PET, [
-    code,
-    normalized.name,
-    normalized.author,
-    aiAgent,
-    blueprintJson,
-    contentHash,
-    nowMs,
-  ]);
-
-  return jsonResponse(
-    request,
-    env,
-    {
-      ok: true,
-      code,
-      shareUrl: `${SHARE_BASE_URL}/plaza?adopt=${code}`,
-      contentHash,
-      deduplicated: false,
-    },
-    { status: 201 },
-  );
+  return errorResponse(request, env, 503, "code_exhausted");
 }
 
-async function handlePlazaAction(request, env, code, kind) {
+async function handlePlazaAction(request, env, salt, budget, code, kind) {
   if (!PLAZA_CODE_RE.test(code)) {
     return errorResponse(request, env, 400, "invalid_code");
   }
-  const row = await d1First(env, SQL.GET_PET, [code]);
-  if (!row || row.status !== "active") {
+  const { error } = await readCappedRequestBody(request, env);
+  if (error) return error;
+  const row = await d1First(env, SQL.GET_COUNTERS, [code]);
+  if (row?.status !== "active") {
     return errorResponse(request, env, 404, "not_found");
   }
 
-  const nowMs = getNowMs(env);
   const ip = request.headers.get("CF-Connecting-IP") || "";
-  const ipHash = await saltedFingerprint(env, ip, "act");
-  const actions = await bumpRateCounter(env, `act:d:${dayKey(nowMs)}:${ipHash}`, nowMs);
-  if (actions > ACTION_DAILY_LIMIT) {
+  const ipHash = await saltedFingerprint(salt, budget.day, "act", ip);
+  if (!(await takeRateSlot(env, budget, `act:d:${budget.day}:${ipHash}`, ACTION_DAILY_LIMIT))) {
     return errorResponse(request, env, 429, "rate_limited", { retryAfterSec: 86400 });
   }
 
-  const voterHash = await saltedFingerprint(env, ip, `${kind}:${code}`);
+  const voterHash = await saltedFingerprint(salt, budget.day, `${kind}:${code}`, ip);
 
   if (kind === "report") {
-    const ins = await d1Run(env, SQL.INSERT_REPORT, [code, voterHash, nowMs]);
-    const inserted = Number(ins?.meta?.changes) || 0;
-    if (inserted > 0) {
-      await d1Run(env, SQL.BUMP_REPORTS, [code]);
-    }
+    const [ins] = await budgetedBatch(env, budget, ROW_COST.REPORT, [
+      [SQL.INSERT_REPORT, [code, budget.day, voterHash, budget.nowMs]],
+      [SQL.APPLY_REPORTS, [code, budget.day]],
+    ]);
     const counters = await d1First(env, SQL.GET_COUNTERS, [code]);
-    const reportCount = Number(counters?.report_count) || 0;
-    if (reportCount >= 3 && counters?.status === "active") {
-      // >=3 distinct salted fingerprints -> auto-hide.
-      await d1Run(env, SQL.HIDE_PET, [code]);
-    }
     return jsonResponse(request, env, {
       ok: true,
-      deduplicated: inserted === 0,
-      reportCount,
-      hidden: reportCount >= 3,
+      deduplicated: ins.meta.changes === 0,
+      reportCount: Number(counters?.report_count) || 0,
+      hidden: counters?.status === "hidden",
     });
   }
 
-  const ins = await d1Run(env, SQL.INSERT_VOTE, [code, kind, voterHash, nowMs]);
-  const inserted = Number(ins?.meta?.changes) || 0;
-  if (inserted > 0) {
-    await d1Run(env, kind === "like" ? SQL.BUMP_LIKES : SQL.BUMP_ADOPTS, [code]);
-  }
+  const [ins] = await budgetedBatch(env, budget, kind === "like" ? ROW_COST.LIKE : ROW_COST.ADOPT, [
+    [SQL.INSERT_VOTE, [code, kind, voterHash, budget.nowMs]],
+    [kind === "like" ? SQL.BUMP_LIKES : SQL.BUMP_ADOPTS, [code]],
+  ]);
   const counters = await d1First(env, SQL.GET_COUNTERS, [code]);
+  if (counters?.status !== "active") return errorResponse(request, env, 404, "not_found");
   return jsonResponse(request, env, {
     ok: true,
-    deduplicated: inserted === 0,
+    deduplicated: ins.meta.changes === 0,
     likes: Number(counters?.likes_count) || 0,
     adopts: Number(counters?.adopts_count) || 0,
   });
@@ -962,11 +1054,7 @@ async function handlePlazaAction(request, env, code, kind) {
 
 const SID_RE = /^[0-9a-fA-F-]{16,64}$/;
 
-async function writeBudgetCount(env, nowMs) {
-  return bumpRateCounter(env, `wb:${dayKey(nowMs)}`, nowMs);
-}
-
-async function handlePresenceHeartbeat(request, env) {
+async function handlePresenceHeartbeat(request, env, salt, budget) {
   const { body, error } = await readJsonBody(request, env);
   if (error) return error;
   if (!isPlainRecord(body)) {
@@ -981,18 +1069,30 @@ async function handlePresenceHeartbeat(request, env) {
     return errorResponse(request, env, 400, "invalid_pet_kind");
   }
 
-  const nowMs = getNowMs(env);
-  const writes = await writeBudgetCount(env, nowMs);
+  const ip = request.headers.get("CF-Connecting-IP") || "";
+  const [sessionHash, sourceHash] = await Promise.all([
+    saltedFingerprint(salt, budget.day, "sid", sid),
+    saltedFingerprint(salt, budget.day, "source", ip),
+  ]);
+  const admission = [
+    sessionHash,
+    sourceHash,
+    budget.nowMs - HB_NEW_SESSION_WINDOW_MS,
+    budget.nowMs - HEARTBEAT_EXPIRY_MS,
+    HB_NEW_SESSION_LIMIT,
+  ];
+  const limited = () => errorResponse(request, env, 429, "rate_limited", { retryAfterSec: 3600 });
+  if (!(await d1First(env, SQL.HB_CAN_ADMIT, admission))?.allowed) return limited();
+  // Check again inside the budgeted transaction so concurrent new IDs cannot race the limit.
+  const [stored] = await budgetedBatch(env, budget, ROW_COST.HEARTBEAT, [
+    [SQL.UPSERT_HB, [...admission, petKind, budget.nowMs]],
+  ]);
+  if (stored.meta.changes === 0) return limited();
 
-  // 50% free-tier hard circuit breaker (dl.vibepaw.app keeps priority).
-  if (writes > WRITE_BUDGET_HARD) {
+  if (budget.tripped) {
     return jsonResponse(request, env, { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true });
   }
-
-  const sessionHash = await sha256Hex(`hb:${sid}`);
-  await d1Run(env, SQL.UPSERT_HB, [sessionHash, petKind, nowMs]);
-
-  if (writes > WRITE_BUDGET_DEGRADE) {
+  if (budget.used >= WRITE_BUDGET_DEGRADE) {
     return jsonResponse(request, env, {
       ok: true,
       nextSec: HB_DEGRADED_NEXT_SEC,
@@ -1029,11 +1129,38 @@ async function handlePresenceStats(request, env) {
 
 /* ------------------------------ cron ------------------------------ */
 
+const GC_LIMIT = 256;
+
+async function cleanExpiredRows(env, budget) {
+  const stale = budget.nowMs - 48 * 3600 * 1000;
+  const cleanup = [
+    ["heartbeats", "session_hash", "updated_at", budget.nowMs - HEARTBEAT_EXPIRY_MS, 3],
+    ["pet_votes", "pet_code, kind, voter_hash", "created_at", stale, 2],
+    ["pet_reports", "pet_code, window_day, voter_hash", "created_at", stale, 2],
+    ["rate_counters", "bucket", "updated_at", stale, 2],
+    ["write_budget", "utc_day", "utc_day", dayKey(stale), 1],
+  ];
+  for (const [table, keys, column, cutoff, rowsPerDelete] of cleanup) {
+    if (budget.tripped || cachedTrip(env, budget)) break;
+    // Table names, key columns and unit costs come only from the static list above.
+    const candidates = `FROM ${table} WHERE ${column} < ?1 LIMIT ?2`;
+    const { n } = await d1First(env, `SELECT COUNT(*) AS n FROM (SELECT 1 ${candidates})`, [cutoff, GC_LIMIT]);
+    if (!n) continue;
+    await budgetedBatch(env, budget, rowsPerDelete * n, [
+      [`DELETE FROM ${table} WHERE (${keys}) IN (SELECT ${keys} ${candidates}) AND ${reservedAfter(2)}`, [cutoff, n]],
+    ]);
+  }
+}
+
 export async function runScheduled(env) {
-  const nowMs = getNowMs(env);
-  const cutoff = nowMs - HEARTBEAT_EXPIRY_MS;
-  await d1Run(env, SQL.GC_HB, [cutoff]);
-  const rows = await d1All(env, SQL.HB_STATS, [nowMs - PRESENCE_ACTIVE_WINDOW_MS]);
+  const budget = await readWriteBudget(env);
+  try {
+    await cleanExpiredRows(env, budget);
+  } catch (err) {
+    if (err !== WRITE_PAUSED) throw err;
+    budget.tripped = true;
+  }
+  const rows = await d1All(env, SQL.HB_STATS, [budget.nowMs - PRESENCE_ACTIVE_WINDOW_MS]);
   const byPet = {};
   let onlineCount = 0;
   for (const row of rows) {
@@ -1042,26 +1169,35 @@ export async function runScheduled(env) {
     byPet[row.pet_kind] = n;
     onlineCount += n;
   }
-  const writes = Number((await d1First(env, SQL.GET_RATE, [`wb:${dayKey(nowMs)}`]))?.count) || 0;
   const payload = {
     onlineCount,
     byPet,
-    updatedAt: nowMs,
-    degraded: writes > WRITE_BUDGET_DEGRADE,
+    updatedAt: budget.nowMs,
+    degraded: budget.tripped || cachedTrip(env, budget) || budget.used >= WRITE_BUDGET_DEGRADE,
   };
   await env.STATS_KV?.put("stats:latest", JSON.stringify(payload), { expirationTtl: 1200 });
-
-  // Hygiene: stale vote/report dedupe rows (>48h) and rate buckets (>48h).
-  const stale = nowMs - 48 * 3600 * 1000;
-  await d1Run(env, SQL.GC_VOTES, [stale]);
-  await d1Run(env, SQL.GC_REPORTS, [stale]);
-  await d1Run(env, SQL.GC_RATES, [stale]);
   return payload;
 }
 
 /* ------------------------------ router ------------------------------ */
 
 const PET_ACTION_RE = /^\/api\/v1\/plaza\/pets\/([A-Za-z0-9-]+)\/(like|adopt|report)$/;
+
+async function handleWrite(request, env, handler, { heartbeat = false } = {}) {
+  const unavailable = () => errorResponse(request, env, 503, "service_unavailable", { message: "Service unavailable" });
+  const salt = voterSalt(env);
+  if (!salt) return unavailable();
+  try {
+    const budget = await readWriteBudget(env);
+    if (budget.tripped) throw WRITE_PAUSED;
+    return await handler(request, env, salt, budget);
+  } catch (err) {
+    if (err !== WRITE_PAUSED) throw err;
+    return heartbeat
+      ? jsonResponse(request, env, { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true })
+      : unavailable();
+  }
+}
 
 export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
@@ -1089,7 +1225,7 @@ export async function handleRequest(request, env, ctx) {
       return handlePlazaList(request, env, url);
     }
     if (request.method === "POST") {
-      return handlePlazaPublish(request, env);
+      return handleWrite(request, env, handlePlazaPublish);
     }
     return errorResponse(request, env, 405, "method_not_allowed");
   }
@@ -1099,7 +1235,8 @@ export async function handleRequest(request, env, ctx) {
     if (request.method !== "POST") {
       return errorResponse(request, env, 405, "method_not_allowed");
     }
-    return handlePlazaAction(request, env, actionMatch[1], actionMatch[2]);
+    return handleWrite(request, env, (req, bindings, salt, budget) =>
+      handlePlazaAction(req, bindings, salt, budget, actionMatch[1], actionMatch[2]));
   }
 
   const petMatch = pathname.match(/^\/api\/v1\/plaza\/pets\/([A-Za-z0-9-]+)$/);
@@ -1114,7 +1251,7 @@ export async function handleRequest(request, env, ctx) {
     if (request.method !== "POST") {
       return errorResponse(request, env, 405, "method_not_allowed");
     }
-    return handlePresenceHeartbeat(request, env);
+    return handleWrite(request, env, handlePresenceHeartbeat, { heartbeat: true });
   }
 
   if (pathname === "/api/v1/presence/stats") {
@@ -1131,10 +1268,8 @@ export default {
   async fetch(request, env, ctx) {
     try {
       return await handleRequest(request, env, ctx);
-    } catch (err) {
-      return errorResponse(request, env, 500, "internal_error", {
-        detail: String(err?.message || err),
-      });
+    } catch {
+      return jsonResponse(request, env, { error: "internal_error", message: "Internal server error" }, { status: 500 });
     }
   },
   async scheduled(event, env, ctx) {
