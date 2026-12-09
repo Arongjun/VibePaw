@@ -761,9 +761,100 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     }
 }
 
+const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
+    "ai",
+    "ai-focus",
+    "ai-tool-toggle",
+    "autostart",
+    "autostart-nudge-dismiss",
+    "autostart-nudge-enable",
+    "both-widgets",
+    "close-widgets",
+    "cursor-studio",
+    "custom-pet",
+    "custom-pet-del",
+    "custom-pet-edit",
+    "encourage-break",
+    "encourage-mode",
+    "github",
+    "import-clip",
+    "import-submit",
+    "keyboard",
+    "lock",
+    "mcp-copy",
+    "obs-copy",
+    "peek",
+    "perm",
+    "privacy",
+    "quit",
+    "quota-widget",
+    "quota-widget-desktop",
+    "recenter",
+    "sfx",
+    "size-down",
+    "size-reset",
+    "size-up",
+    "skin",
+    "theme-import",
+    "theme-reset",
+    "toggle-ai-drawer",
+    "toggle-ai-tools",
+    "toggle-import",
+    "toggle-more",
+    "toggle-skins",
+    "update",
+    "vibe-card",
+    "vibe-widget",
+    "widget-guide",
+    "workshop-import-text",
+    "workshop-open",
+    "workshop-paste",
+];
+
+const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
+    "act",
+    "skin",
+    "aiId",
+    "petId",
+    "mode",
+    "open",
+    "text",
+    "fileName",
+];
+
+fn validate_pet_menu_action_payload(
+    caller_label: &str,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    if caller_label != "pet-menu" {
+        return Err(format!("unauthorized pet-menu action caller: {caller_label}"));
+    }
+    let Some(obj) = payload.as_object() else {
+        return Err("pet-menu action payload must be a JSON object".to_string());
+    };
+    let Some(act) = obj.get("act").and_then(|v| v.as_str()) else {
+        return Err("pet-menu action payload missing string 'act'".to_string());
+    };
+    if !ALLOWED_PET_MENU_ACTIONS.contains(&act) {
+        return Err(format!("disallowed pet-menu action: {act}"));
+    }
+    for key in obj.keys() {
+        if !ALLOWED_PET_MENU_PAYLOAD_KEYS.contains(&key.as_str()) {
+            return Err(format!("disallowed pet-menu payload field: {key}"));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn dispatch_pet_menu_action(app: tauri::AppHandle, payload: serde_json::Value) {
+fn dispatch_pet_menu_action(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    validate_pet_menu_action_payload(window.label(), &payload)?;
     let _ = app.emit_to("main", "pet-menu-action", payload);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1723,6 +1814,53 @@ mod tests {
         assert!(!should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS - 1));
         assert!(should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS));
         assert!(should_close_menu_on_blur(10_000, 11_000));
+    }
+
+    #[test]
+    fn pet_menu_ipc_restricts_caller_window_and_allowlists_actions() {
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "skin", "skin": "capybara" })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "toggle-ai-drawer", "open": true })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "autostart-nudge-dismiss" })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "workshop-import-text", "text": "#pet=vp1", "fileName": "a.json" })
+        )
+        .is_ok());
+
+        // Non-pet-menu caller windows must be rejected
+        for bad_caller in ["main", "quota-widget", "vibe-widget", "updater", "perm-guide", ""] {
+            assert!(
+                validate_pet_menu_action_payload(bad_caller, &serde_json::json!({ "act": "quit" }))
+                    .is_err(),
+                "expected caller {bad_caller:?} to be rejected"
+            );
+        }
+
+        // Unknown actions, malformed payloads, and unexpected fields must be rejected
+        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!("quit")).is_err());
+        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!({})).is_err());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "arbitrary-exec" })
+        )
+        .is_err());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "skin", "unexpected": true })
+        )
+        .is_err());
     }
 
     #[test]
