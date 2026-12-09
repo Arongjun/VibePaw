@@ -31,23 +31,38 @@ pub fn is_valid_plaza_code(code: &str) -> bool {
     rest.len() == 6 && rest.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
-fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+/// 共享安全配置：禁止重定向、固定 UA、双超时。`https_only` 由调用方按需叠加
+///（单测需要允许 http:// 本地环回服务器来行为验证 Policy::none()）。
+fn client_builder(timeout_secs: u64) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
-        .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent("vibepaw-desktop/1.7.0")
+}
+
+fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
+    client_builder(timeout_secs)
+        .https_only(true)
         .build()
         .map_err(|e| format!("plaza_http_client: {e}"))
 }
 
+fn content_length_allowed(n: Option<u64>) -> bool {
+    n.is_none_or(|n| n as usize <= MAX_RESPONSE_BYTES)
+}
+
+fn push_capped_chunk(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<(), String> {
+    if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+        return Err("response_too_large".to_string());
+    }
+    buf.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// 硬限响应体 ≤ 24 KiB（流式累积，绝不整包读入内存）。
 async fn read_capped_body(resp: reqwest::Response) -> Result<Vec<u8>, String> {
-    if resp
-        .content_length()
-        .is_some_and(|n| n as usize > MAX_RESPONSE_BYTES)
-    {
+    if !content_length_allowed(resp.content_length()) {
         return Err("response_too_large".to_string());
     }
     use futures_util::StreamExt;
@@ -55,15 +70,12 @@ async fn read_capped_body(resp: reqwest::Response) -> Result<Vec<u8>, String> {
     let mut buf = Vec::with_capacity(8192);
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("plaza_body_read: {e}"))?;
-        if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err("response_too_large".to_string());
-        }
-        buf.extend_from_slice(&chunk);
+        push_capped_chunk(&mut buf, &chunk)?;
     }
     Ok(buf)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct PlazaPetPreview {
     pub code: String,
@@ -83,6 +95,54 @@ pub struct PlazaFetchResult {
     pub pet: Option<PlazaPetPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// 远端响应文档 → 本地校验后的预览：`pet.blueprint` 必须存在并通过 `custom_pets`
+/// 全套严格校验（16 KiB / 白名单 / 恶意语料），`pet.code` 必须与请求码一致——
+/// 绝不信任服务端已清洗。
+fn parse_plaza_pet_doc(doc: &Value, requested_code: &str) -> Result<PlazaPetPreview, String> {
+    let pet = doc.get("pet").cloned().unwrap_or(Value::Null);
+    let blueprint = pet.get("blueprint").cloned().unwrap_or(Value::Null);
+    if blueprint.is_null() {
+        return Err("plaza_missing_blueprint".to_string());
+    }
+    let validation = custom_pets::validate_blueprint_value(&blueprint);
+    if !validation.valid {
+        return Err(format!(
+            "blueprint_rejected: {}",
+            validation.errors.join("; ")
+        ));
+    }
+    let normalized = validation.normalized.unwrap_or(blueprint);
+    let pet_code = pet
+        .get("code")
+        .and_then(|v| v.as_str())
+        .unwrap_or(requested_code)
+        .to_string();
+    if pet_code != requested_code {
+        return Err("plaza_code_mismatch".to_string());
+    }
+    Ok(PlazaPetPreview {
+        code: pet_code,
+        name: pet
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("广场作品")
+            .to_string(),
+        author: pet
+            .get("author")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        ai_agent: pet
+            .get("aiAgent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        blueprint: normalized,
+        likes: pet.get("likes").and_then(|v| v.as_i64()).unwrap_or(0),
+        adopts: pet.get("adopts").and_then(|v| v.as_i64()).unwrap_or(0),
+    })
 }
 
 /// `main` 专属：按 `VP-XXXXXX` 拉取广场作品，校验通过后返回供非模态预览确认条展示。
@@ -116,51 +176,9 @@ pub async fn fetch_plaza_pet_by_code(
     }
     let bytes = read_capped_body(resp).await?;
     let doc: Value = serde_json::from_slice(&bytes).map_err(|e| format!("plaza_bad_json: {e}"))?;
-    let pet = doc.get("pet").cloned().unwrap_or(Value::Null);
-    let blueprint = pet.get("blueprint").cloned().unwrap_or(Value::Null);
-    if blueprint.is_null() {
-        return Err("plaza_missing_blueprint".to_string());
-    }
-    // 远端蓝图重走本地全套严格校验：16 KiB / 白名单 / 恶意语料，绝不信任服务端已清洗。
-    let validation = custom_pets::validate_blueprint_value(&blueprint);
-    if !validation.valid {
-        return Err(format!(
-            "blueprint_rejected: {}",
-            validation.errors.join("; ")
-        ));
-    }
-    let normalized = validation.normalized.unwrap_or(blueprint);
-    let pet_code = pet
-        .get("code")
-        .and_then(|v| v.as_str())
-        .unwrap_or(&code)
-        .to_string();
-    if pet_code != code {
-        return Err("plaza_code_mismatch".to_string());
-    }
     Ok(PlazaFetchResult {
         ok: true,
-        pet: Some(PlazaPetPreview {
-            code: pet_code,
-            name: pet
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("广场作品")
-                .to_string(),
-            author: pet
-                .get("author")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            ai_agent: pet
-                .get("aiAgent")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            blueprint: normalized,
-            likes: pet.get("likes").and_then(|v| v.as_i64()).unwrap_or(0),
-            adopts: pet.get("adopts").and_then(|v| v.as_i64()).unwrap_or(0),
-        }),
+        pet: Some(parse_plaza_pet_doc(&doc, &code)?),
         error: None,
     })
 }
@@ -366,4 +384,210 @@ pub async fn publish_custom_pet_to_plaza(
         deduplicated: doc.get("deduplicated").and_then(|v| v.as_bool()),
         error: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    fn sample_bp(id: &str, name: &str) -> Value {
+        json!({
+            "format": "vibepaw-pet",
+            "version": 2,
+            "id": id,
+            "name": name,
+            "author": "Tester",
+            "body": { "archetype": "cat" },
+            "colors": {
+                "primary": "#99c98f",
+                "secondary": "#f9f6e8",
+                "accent": "#4e7a48",
+                "outline": "#223620",
+                "eye": "#1b281a",
+                "cheek": "#f6a58d"
+            },
+            "parts": { "ears": "cat", "eyes": "sparkle", "mouth": "cat", "tail": "cat" },
+            "blocks": [],
+            "keyboard": null
+        })
+    }
+
+    #[test]
+    fn api_base_is_pinned_https() {
+        assert_eq!(API_BASE, "https://api.vibepaw.app");
+        assert_eq!(MAX_RESPONSE_BYTES, 24 * 1024);
+    }
+
+    #[test]
+    fn plaza_code_regex_is_strict() {
+        // 正例：VP- + 恰好 6 位大写字母或数字
+        for ok in ["VP-ABC123", "VP-000000", "VP-ZZZZZZ", "VP-P4W5H6"] {
+            assert!(is_valid_plaza_code(ok), "{ok} should be valid");
+        }
+        // 反例：小写 / 短长不一 / 非 ASCII / 路径穿越 / 前后缀缺失
+        for bad in [
+            "vp-ABC123", "VP-abc123", "VP-ABC12", "VP-ABC1234", "VP-ABC 12",
+            "VP-../../", "VP-中文测试", "VP-", "VP_ABC123", "ABC123", "",
+            "VP-ABC12\n", "VP-\u{0000}BC123", " VP-ABC123", "VP-ABC123 ",
+        ] {
+            assert!(!is_valid_plaza_code(bad), "{bad:?} should be invalid");
+        }
+    }
+
+    #[test]
+    fn plaza_commands_require_main_window() {
+        for bad in ["pet-menu", "updater", "quota-widget", "evil", ""] {
+            for cmd in [
+                "fetch_plaza_pet_by_code",
+                "adopt_plaza_pet",
+                "overwrite_plaza_pet",
+                "publish_custom_pet_to_plaza",
+            ] {
+                assert!(
+                    crate::require_main_window(bad, cmd).is_err(),
+                    "{bad:?} must be rejected for {cmd}"
+                );
+            }
+        }
+        assert!(crate::require_main_window("main", "adopt_plaza_pet").is_ok());
+    }
+
+    /// 行为验证 `redirect::Policy::none()`：本地 302 响应不得被跟随。
+    #[test]
+    fn client_does_not_follow_redirects() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let body = b"redirected";
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/elsewhere\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.write_all(body);
+            }
+        });
+
+        let client = client_builder(2).build().unwrap();
+        let resp = tauri::async_runtime::block_on(async {
+            client
+                .get(format!("http://127.0.0.1:{port}/"))
+                .send()
+                .await
+        })
+        .unwrap();
+        // Policy::none() → 302 原样返回，绝不跟随
+        assert_eq!(resp.status().as_u16(), 302);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn response_body_cap_rejects_oversized() {
+        assert!(content_length_allowed(None));
+        assert!(content_length_allowed(Some(MAX_RESPONSE_BYTES as u64)));
+        assert!(!content_length_allowed(Some(MAX_RESPONSE_BYTES as u64 + 1)));
+
+        let mut buf = Vec::new();
+        // 逐块累积至上限内允许
+        for _ in 0..MAX_RESPONSE_BYTES / 1024 {
+            push_capped_chunk(&mut buf, &[0u8; 1024]).unwrap();
+        }
+        assert_eq!(buf.len(), MAX_RESPONSE_BYTES);
+        // 哪怕只溢出 1 字节也硬拒
+        assert!(push_capped_chunk(&mut buf, &[1u8]).is_err());
+        assert_eq!(buf.len(), MAX_RESPONSE_BYTES, "rejected chunk must not append");
+    }
+
+    #[test]
+    fn plaza_doc_requires_blueprint_and_matching_code() {
+        let code = "VP-ABC123";
+        // 缺 blueprint → 拒
+        assert!(parse_plaza_pet_doc(&json!({ "pet": { "code": code } }), code).is_err());
+        // code 不一致 → 拒（防服务端/中间人偷换目标）
+        let mismatched = json!({
+            "pet": { "code": "VP-OTHER9", "blueprint": sample_bp("a", "a") }
+        });
+        assert!(parse_plaza_pet_doc(&mismatched, code).is_err());
+        // 正常文档 → 预览字段齐备
+        let doc = json!({
+            "pet": {
+                "code": code,
+                "name": "抹茶柴犬",
+                "author": "阿荣",
+                "aiAgent": "Claude Code",
+                "likes": 12,
+                "adopts": 5,
+                "blueprint": sample_bp("matcha", "抹茶柴犬")
+            }
+        });
+        let p = parse_plaza_pet_doc(&doc, code).unwrap();
+        assert_eq!(p.code, code);
+        assert_eq!(p.ai_agent, "Claude Code");
+        assert_eq!(p.likes, 12);
+        assert_eq!(p.blueprint["format"], "vibepaw-pet");
+    }
+
+    /// 与 JS 端 `tests/agent-malicious-corpus.json` 共享的恶意蓝图语料：
+    /// 远端返回的蓝图重走 `custom_pets` 全套校验，每条都必须被 `parse_plaza_pet_doc` 硬拒。
+    #[test]
+    fn remote_blueprints_revalidated_against_malicious_corpus() {
+        let corpus_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/agent-malicious-corpus.json");
+        let corpus: Value = serde_json::from_str(
+            &std::fs::read_to_string(&corpus_path).expect("corpus readable"),
+        )
+        .unwrap();
+        let entries = corpus["entries"].as_array().unwrap();
+        assert!(entries.len() >= 10, "corpus must cover all P1 malicious classes");
+
+        let code = "VP-TEST42";
+        for entry in entries {
+            let id = entry["id"].as_str().unwrap();
+            let payload = entry["payload"].as_str().unwrap_or("");
+            // 语料项是蓝图 JSON 字符串；无法解析的（深嵌套超限等）直接视为拒绝路径
+            let blueprint: Value = match serde_json::from_str(payload) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let doc = json!({ "pet": { "code": code, "blueprint": blueprint } });
+            assert!(
+                parse_plaza_pet_doc(&doc, code).is_err(),
+                "corpus entry {id} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_remote_blueprint_rejected() {
+        let mut bp = sample_bp("big", "x");
+        bp["name"] = Value::String("x".repeat(17 * 1024));
+        let doc = json!({ "pet": { "code": "VP-TEST42", "blueprint": bp } });
+        let err = parse_plaza_pet_doc(&doc, "VP-TEST42").unwrap_err();
+        assert!(err.starts_with("blueprint_rejected"), "err: {err}");
+    }
+
+    #[test]
+    fn adopt_insert_dedups_and_reports_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(crate::custom_pets::CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        ));
+        let state = std::sync::Arc::new(bridge::BridgeState::with_custom_pets(store));
+
+        let bp = sample_bp("plaza-pet-1", "广场小猫");
+        let first = adopt_insert(&state, &bp).unwrap();
+        assert_eq!(first.status, "adopted");
+        assert!(first.outcome.is_some());
+
+        // 同名同作者重复领养 → already_exists，绝不静默覆盖
+        let again = adopt_insert(&state, &bp).unwrap();
+        assert_eq!(again.status, "already_exists");
+        assert_eq!(again.existing_id.as_deref(), Some("plaza-pet-1"));
+        assert!(again.existing_name.is_some());
+    }
 }
