@@ -467,6 +467,25 @@
         </div>
       </div>
     </aside>
+
+    <!-- 暖纸感 AI 捏宠协作卡片（支持豆包 / WorkBuddy / Claude Code / Codex / Cursor） -->
+    <section class="ai-skill-card" id="ai-skill-card" aria-labelledby="ai-skill-title">
+      <div class="asc-head">
+        <div class="asc-title-wrap">
+          <span class="asc-kicker" data-i18n="aiCardKicker">AI 协作捏宠 · SKILL.md</span>
+          <h2 id="ai-skill-title" class="asc-title" data-i18n="aiCardTitle">让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠</h2>
+          <p class="asc-desc" data-i18n="aiCardDesc">在桌宠「偏好与工具」开启本机 Agent 接口即可实时热上桌，未开启也可复制 JSON 一键导入。</p>
+        </div>
+        <div class="asc-actions">
+          <button id="btn-copy-ai-prompt" class="primary-btn" type="button" data-i18n="aiCardCopyBtn">一键复制 AI 捏宠指令</button>
+          <a id="link-skill-md" class="mini-btn accent" href="./SKILL.md" target="_blank" rel="noopener" data-i18n="aiCardSkillLink">查看 SKILL.md ↗</a>
+        </div>
+      </div>
+      <div class="asc-prompt-box" role="region" aria-label="AI 捏宠指令预览">
+        <span class="asc-prompt-label" data-i18n="aiCardPromptLabel">通用一句指令</span>
+        <code id="ai-skill-prompt-text" class="asc-prompt-code" data-i18n="aiCardPromptText">请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠，校验通过后直接帮我热加载到 VibePaw 桌面端！</code>
+      </div>
+    </section>
   </main>
 
   <!-- 移动端底部固定快捷操作栏 -->

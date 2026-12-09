@@ -145,6 +145,7 @@ const S = {
   customPets: [],
   activeCustomPetId: null,
   activeCustomPet: null,
+  agentApi: { enabled: false, port: 27520, hasToken: false },
   locked: false,
   aiEnabled: true,
   aiDisabledTools: new Set(),
@@ -646,7 +647,29 @@ listen("pet-privacy-shield", (e) => {
 });
 
 listen("pet-mcp", (e) => {
-  handleMcpPayload(e.payload);
+  const p = e?.payload;
+  if (
+    !internalMenuToken ||
+    !p ||
+    typeof p !== "object" ||
+    typeof p._token !== "string" ||
+    p._token !== internalMenuToken
+  ) {
+    return;
+  }
+  const { _token: _ignoredToken, ...mcpPayload } = p;
+  handleMcpPayload(mcpPayload);
+});
+
+listen("agent-api-changed", (e) => {
+  const st = e?.payload;
+  if (!st || typeof st !== "object") return;
+  S.agentApi = {
+    enabled: !!st.enabled,
+    port: Number(st.port) || S.agentApi?.port || 27520,
+    hasToken: !!st.hasToken,
+  };
+  updateMenuState();
 });
 
 listen("update-progress", (e) => {
@@ -1921,11 +1944,164 @@ async function copyMcpConfig() {
   });
 }
 
+const AGENT_PET_PROMPT =
+  "请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠（你可以先问我喜欢的动物、配色、头饰和穿搭风格），校验通过后直接帮我热加载到 VibePaw 桌面端！";
+
+async function copyAgentPetPrompt() {
+  const ok = await copyTextSafe(AGENT_PET_PROMPT);
+  showUpdateToast({
+    kind: ok ? "latest" : "error",
+    text: ok ? "已复制 AI 捏宠指令（可直接发给豆包 / WorkBuddy / Claude Code）" : "复制 AI 捏宠指令失败",
+    autoHideMs: 3600,
+  });
+}
+
+let agentPreviewRevertTimer = 0;
+let agentPreviewOrigin = null;
+
+function cancelAgentPreviewTimer({ restore = false } = {}) {
+  clearTimeout(agentPreviewRevertTimer);
+  agentPreviewRevertTimer = 0;
+  const origin = agentPreviewOrigin;
+  agentPreviewOrigin = null;
+  if (restore && origin) {
+    if (origin.customPetId && S.customPets.some((p) => p.id === origin.customPetId)) {
+      switchToCustomPet(origin.customPetId, { syncDisk: false }).catch(() => {});
+    } else if (origin.skinId) {
+      switchSkin(origin.skinId).catch(() => {});
+    }
+  }
+}
+
+async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
+  const norm = normalizePetBlueprint(rawBp);
+  const secs = Math.max(5, Math.min(60, Math.round(Number(previewSeconds) || 15)));
+  if (!agentPreviewOrigin) {
+    agentPreviewOrigin = {
+      skinId: SKIN().id,
+      customPetId: S.activeCustomPetId || null,
+    };
+  }
+  clearTimeout(agentPreviewRevertTimer);
+  S.activeCustomPet = norm;
+  syncActivePetUiTheme();
+  if (live?.id === "custom" && live?.setBlueprint) {
+    live.setBlueprint(norm);
+    layoutTopHud(true);
+  } else {
+    await mountLive("custom", norm);
+  }
+  syncHitShape();
+  wakeFrame();
+  showUpdateToast({
+    kind: "latest",
+    text: `AI 正在预览「${norm.name}」（${secs} 秒后自动恢复）`,
+    action: {
+      label: "立即恢复",
+      variant: "link",
+      onClick: () => {
+        cancelAgentPreviewTimer({ restore: true });
+        hideUpdateToast();
+      },
+    },
+    autoHideMs: secs * 1000,
+  });
+  agentPreviewRevertTimer = setTimeout(() => {
+    cancelAgentPreviewTimer({ restore: true });
+  }, secs * 1000);
+}
+
+async function undoLastAgentPetChange() {
+  if (!T) return;
+  try {
+    const res = await invoke("undo_last_custom_pet_change");
+    if (!res?.restored) {
+      showUpdateToast({ kind: "latest", text: "暂无可撤销的修改快照", autoHideMs: 2400 });
+      return;
+    }
+    cancelAgentPreviewTimer({ restore: false });
+    if (Array.isArray(res.pets)) {
+      S.customPets = res.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
+    }
+    const targetId = res.activeCustomPetId || res.petId;
+    if (targetId && S.customPets.some((p) => p.id === targetId)) {
+      await switchToCustomPet(targetId, { syncDisk: false });
+    } else {
+      saveCustomPets({ syncDisk: false });
+      updateMenuState();
+    }
+    showUpdateToast({
+      kind: "latest",
+      text: `已撤销修改，恢复「${res.petName || "上一版自创宠"}」`,
+      autoHideMs: 3200,
+    });
+  } catch {
+    showUpdateToast({ kind: "error", text: "撤销失败，请重试", autoHideMs: 2800 });
+  }
+}
+
 function handleMcpPayload(p) {
   if (!p || typeof p !== "object") return;
   const action = p.action;
   if (action === "say") {
     showPetBubble(p);
+    return;
+  }
+  if (action === "preview_custom_pet" && p.blueprint) {
+    previewCustomPetTemporarily(p.blueprint, p.previewSeconds ?? p.preview_seconds ?? 15).catch(() => {});
+    return;
+  }
+  if (action === "apply_custom_pet" && p.pet) {
+    cancelAgentPreviewTimer({ restore: false });
+    if (Array.isArray(p.pets)) {
+      S.customPets = p.pets.map((item) => normalizePetBlueprint(item)).slice(0, MAX_SAVED_CUSTOM_PETS);
+    } else {
+      const norm = normalizePetBlueprint(p.pet);
+      const idx = S.customPets.findIndex((item) => item.id === norm.id);
+      if (idx >= 0) S.customPets[idx] = norm;
+      else S.customPets.unshift(norm);
+      if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
+    }
+    const applied = normalizePetBlueprint(p.pet);
+    switchToCustomPet(applied.id, { syncDisk: false })
+      .then(() => {
+        if (p.overwritten || p.canUndo) {
+          const verb = p.operation === "patch" ? "微调" : "更新";
+          showUpdateToast({
+            kind: "latest",
+            text: `AI 已${verb}「${applied.name}」`,
+            action: {
+              label: "撤销",
+              variant: "upgrade",
+              onClick: () => {
+                undoLastAgentPetChange();
+              },
+            },
+            autoHideMs: 9000,
+          });
+        } else {
+          showUpdateToast({
+            kind: "latest",
+            text: `AI 已上桌新宠「${applied.name}」`,
+            autoHideMs: 4200,
+          });
+        }
+      })
+      .catch(() => {});
+    return;
+  }
+  if (action === "switch_pet") {
+    cancelAgentPreviewTimer({ restore: false });
+    if (p.kind === "builtin" && typeof p.skin === "string") {
+      userSwitchedSkin = true;
+      switchSkin(p.skin).catch(() => {});
+    } else if (p.kind === "custom" && p.petId) {
+      if (p.pet && !S.customPets.some((item) => item.id === p.petId)) {
+        S.customPets.unshift(normalizePetBlueprint(p.pet));
+        if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
+      }
+      switchToCustomPet(p.petId, { syncDisk: false }).catch(() => {});
+    }
     return;
   }
   if (action === "set_privacy") {
@@ -3027,22 +3203,29 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
   }
 }
 
-const MAX_SAVED_CUSTOM_PETS = 24;
+const MAX_SAVED_CUSTOM_PETS = 48;
 
-function saveCustomPets() {
+function saveCustomPets({ syncDisk = true } = {}) {
   try {
     localStorage.setItem("vibepaw.customPets", JSON.stringify(S.customPets.slice(0, MAX_SAVED_CUSTOM_PETS)));
     if (S.activeCustomPetId) localStorage.setItem("vibepaw.activeCustomPetId", S.activeCustomPetId);
     else localStorage.removeItem("vibepaw.activeCustomPetId");
   } catch {}
+  if (T && syncDisk && !isObsMode) {
+    invoke("sync_custom_pets_store", {
+      pets: S.customPets.slice(0, MAX_SAVED_CUSTOM_PETS),
+      activeCustomPetId: S.activeCustomPetId || null,
+      mergeWithDisk: false,
+    }).catch(() => {});
+  }
 }
 
-async function switchToCustomPet(petId) {
+async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   const found = S.customPets.find((p) => p.id === petId);
   if (!found) return;
   S.activeCustomPetId = found.id;
   S.activeCustomPet = found;
-  saveCustomPets();
+  saveCustomPets({ syncDisk });
   syncActivePetUiTheme();
   if (live?.id === "custom" && live?.setBlueprint) {
     live.setBlueprint(found);
@@ -3627,6 +3810,11 @@ function buildMenuStateSnapshot() {
     aiTools: buildAiToolsMenuEntries(S.aiRawStatuses, S.aiDisabledTools),
     updateInfo: S.updateInfo || null,
     permission: !!S.permission,
+    agentApi: {
+      enabled: !!S.agentApi?.enabled,
+      port: Number(S.agentApi?.port) || 27520,
+      hasToken: !!S.agentApi?.hasToken,
+    },
   };
 }
 
@@ -3803,6 +3991,22 @@ function updateMenuState() {
   // 有权限时不占一行；没权限才显示成醒目的橙色入口
   const permEl = menuEl.querySelector("[data-perm]");
   if (permEl) permEl.hidden = !!S.permission;
+  const agentToggleEl = document.getElementById("menu-agent-api");
+  const agentSubEl = document.getElementById("agent-api-sub");
+  const agentPanelEl = document.getElementById("agent-api-panel");
+  const agentPortEl = document.getElementById("agent-api-port-label");
+  const agentOn = !!S.agentApi?.enabled;
+  if (agentToggleEl) {
+    agentToggleEl.classList.toggle("on", agentOn);
+    agentToggleEl.setAttribute("aria-checked", String(agentOn));
+  }
+  if (agentSubEl) {
+    agentSubEl.textContent = agentOn
+      ? "已开启 · AI 助手可实时热上桌"
+      : "默认关闭 · 允许 AI 助手热捏 3D 宠";
+  }
+  if (agentPanelEl) agentPanelEl.hidden = !agentOn;
+  if (agentPortEl) agentPortEl.textContent = `127.0.0.1:${Number(S.agentApi?.port) || 27520}`;
   if (T && S.menuOpen) {
     invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
   }
@@ -4053,6 +4257,35 @@ async function handleMenuAction(act, data = {}) {
     autostartNudge.markDismissed();
     renderInlineAutostartNudgeBanner(autostartCtrl.getState());
     if (activeBubbleKind === "autostart-nudge") hidePetBubble();
+    return;
+  } else if (act === "agent-api-toggle") {
+    const nextEnabled = !S.agentApi?.enabled;
+    if (T) {
+      const res = await invoke("set_agent_api_enabled", { enabled: nextEnabled }).catch(() => null);
+      if (res && typeof res === "object") {
+        S.agentApi = { enabled: !!res.enabled, port: Number(res.port) || 27520, hasToken: !!res.hasToken };
+      }
+    } else {
+      S.agentApi = { ...(S.agentApi || {}), enabled: nextEnabled };
+    }
+    updateMenuState();
+    return;
+  } else if (act === "agent-api-copy-prompt") {
+    await copyAgentPetPrompt();
+    return;
+  } else if (act === "agent-api-rotate") {
+    if (T) {
+      const res = await invoke("rotate_agent_api_token").catch(() => null);
+      if (res && typeof res === "object") {
+        S.agentApi = { enabled: !!res.enabled, port: Number(res.port) || 27520, hasToken: !!res.hasToken };
+      }
+    }
+    showUpdateToast({
+      kind: "latest",
+      text: "本机 Agent 密钥已重置，旧密钥立即失效",
+      autoHideMs: 3200,
+    });
+    updateMenuState();
     return;
   } else if (act === "obs-copy") {
     await copyObsUrl();
@@ -4582,6 +4815,25 @@ async function start() {
       }
     }
   } catch {}
+  if (T && !isObsMode) {
+    try {
+      const synced = await invoke("sync_custom_pets_store", {
+        pets: S.customPets,
+        activeCustomPetId: S.activeCustomPetId || null,
+        mergeWithDisk: true,
+      });
+      if (synced && Array.isArray(synced.pets)) {
+        S.customPets = synced.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
+        const diskActive = synced.activeCustomPetId || null;
+        const found = diskActive ? S.customPets.find((p) => p.id === diskActive) : null;
+        if (found) {
+          S.activeCustomPetId = found.id;
+          S.activeCustomPet = found;
+        }
+        saveCustomPets({ syncDisk: false });
+      }
+    } catch {}
+  }
   if (savedSkin) {
     const i = SKINS.findIndex((s) => s.id === savedSkin);
     if (i >= 0) S.skinIndex = i;
@@ -4623,6 +4875,14 @@ async function start() {
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
     invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.14"; updateMenuState(); }).catch(() => {});
+    invoke("get_agent_api_status")
+      .then((st) => {
+        if (st && typeof st === "object") {
+          S.agentApi = { enabled: !!st.enabled, port: Number(st.port) || 27520, hasToken: !!st.hasToken };
+          updateMenuState();
+        }
+      })
+      .catch(() => {});
     syncAiMonitorBackend();
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});

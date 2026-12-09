@@ -93,6 +93,7 @@ const SYNC_FILES = [
 ];
 const ROOT_SYNC_FILES = [
   "llms.txt",
+  "SKILL.md",
 ];
 for (const rel of SYNC_FILES) {
   const srcFile = path.join(root, "src", rel);

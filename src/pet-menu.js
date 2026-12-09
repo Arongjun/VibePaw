@@ -40,6 +40,15 @@ const autostartNudgeEl = document.getElementById("autostart-nudge-banner");
 const autostartNudgeCopyEl = document.getElementById("autostart-nudge-copy");
 const autostartNudgeActionsEl = document.getElementById("autostart-nudge-actions");
 const autostartNudgeEnableBtn = document.getElementById("autostart-nudge-enable");
+const agentApiToggleBtn = document.getElementById("menu-agent-api");
+const agentApiSubEl = document.getElementById("agent-api-sub");
+const agentApiPanelEl = document.getElementById("agent-api-panel");
+const agentApiPortLabelEl = document.getElementById("agent-api-port-label");
+const agentCopyPromptBtn = document.getElementById("agent-copy-prompt-btn");
+const agentRotateTokenBtn = document.getElementById("agent-rotate-token-btn");
+
+const AGENT_PET_PROMPT =
+  "请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠（你可以先问我喜欢的动物、配色、头饰和穿搭风格），校验通过后直接帮我热加载到 VibePaw 桌面端！";
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -54,6 +63,81 @@ let lastState = null;
 let lastAutostartFocusRefreshAt = 0;
 let nudgeSuccessTimer = 0;
 let nudgeShowingSuccess = false;
+let agentApiState = { enabled: false, port: 27520, hasToken: false };
+let agentCopyFeedbackTimer = 0;
+let agentRotateFeedbackTimer = 0;
+
+function renderAgentApiUi(next = agentApiState) {
+  if (next && typeof next === "object") {
+    agentApiState = {
+      enabled: !!next.enabled,
+      port: Number(next.port) || agentApiState.port || 27520,
+      hasToken: next.hasToken !== undefined ? !!next.hasToken : agentApiState.hasToken,
+    };
+  }
+  const on = !!agentApiState.enabled;
+  if (agentApiToggleBtn) {
+    agentApiToggleBtn.classList.toggle("on", on);
+    agentApiToggleBtn.setAttribute("aria-checked", String(on));
+  }
+  if (agentApiSubEl) {
+    agentApiSubEl.textContent = on
+      ? "已开启 · AI 助手可实时热上桌"
+      : "默认关闭 · 允许 AI 助手热捏 3D 宠";
+  }
+  if (agentApiPanelEl) {
+    agentApiPanelEl.hidden = !on;
+  }
+  if (agentApiPortLabelEl) {
+    agentApiPortLabelEl.textContent = `127.0.0.1:${agentApiState.port}`;
+  }
+}
+
+async function refreshAgentApiStatus() {
+  if (!T) return;
+  try {
+    const st = await invoke("get_agent_api_status");
+    if (st && typeof st === "object") {
+      renderAgentApiUi(st);
+      syncMenuHeight();
+    }
+  } catch {}
+}
+
+async function copyAgentPromptSafe() {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(AGENT_PET_PROMPT);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = AGENT_PET_PROMPT;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return !!ok;
+  } catch {
+    return false;
+  }
+}
+
+function flashAgentBtn(btn, label, defaultLabel, isRotate = false) {
+  if (!btn) return;
+  if (isRotate) clearTimeout(agentRotateFeedbackTimer);
+  else clearTimeout(agentCopyFeedbackTimer);
+  btn.textContent = label;
+  btn.classList.add("is-done");
+  const timer = setTimeout(() => {
+    btn.textContent = defaultLabel;
+    btn.classList.remove("is-done");
+  }, 1800);
+  if (isRotate) agentRotateFeedbackTimer = timer;
+  else agentCopyFeedbackTimer = timer;
+}
 
 const autostartNudge = createAutostartNudgeController();
 
@@ -89,6 +173,12 @@ function renderAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
 function flashAutostartNudgeSuccess() {
   clearTimeout(nudgeSuccessTimer);
   nudgeShowingSuccess = true;
+  if (st.agentApi && typeof st.agentApi === "object") {
+    renderAgentApiUi(st.agentApi);
+  } else {
+    renderAgentApiUi(agentApiState);
+  }
+
   renderAutostartNudgeBanner(autostartCtrl.getState());
   syncMenuHeight();
   nudgeSuccessTimer = setTimeout(() => {
@@ -495,6 +585,12 @@ function applyState(st) {
   const permEl = menuEl.querySelector("[data-perm]");
   if (permEl) permEl.hidden = !!st.permission;
 
+  if (st.agentApi && typeof st.agentApi === "object") {
+    renderAgentApiUi(st.agentApi);
+  } else {
+    renderAgentApiUi(agentApiState);
+  }
+
   renderAutostartNudgeBanner(autostartCtrl.getState());
   syncMenuHeight();
 }
@@ -516,6 +612,9 @@ const KEEP_OPEN_ACTS = new Set([
   "autostart",
   "autostart-nudge-enable",
   "autostart-nudge-dismiss",
+  "agent-api-toggle",
+  "agent-api-copy-prompt",
+  "agent-api-rotate",
   "ai",
 ]);
 
@@ -568,6 +667,47 @@ menuEl.addEventListener("click", async (e) => {
     renderAutostartNudgeBanner(autostartCtrl.getState());
     syncMenuHeight();
     invoke("dispatch_pet_menu_action", { payload: { act: "autostart-nudge-dismiss" } }).catch(() => {});
+    return;
+  }
+  if (act === "agent-api-toggle") {
+    const nextEnabled = !agentApiState.enabled;
+    if (T) {
+      try {
+        const res = await invoke("set_agent_api_enabled", { enabled: nextEnabled });
+        if (res && typeof res === "object") renderAgentApiUi(res);
+      } catch {
+        renderAgentApiUi({ ...agentApiState, enabled: !nextEnabled });
+      }
+    } else {
+      renderAgentApiUi({ ...agentApiState, enabled: nextEnabled });
+    }
+    syncMenuHeight();
+    return;
+  }
+  if (act === "agent-api-copy-prompt") {
+    const ok = await copyAgentPromptSafe();
+    flashAgentBtn(
+      agentCopyPromptBtn,
+      ok ? "已复制指令 ✓" : "复制失败",
+      "复制 AI 捏宠指令",
+      false,
+    );
+    invoke("dispatch_pet_menu_action", { payload: { act: "agent-api-copy-prompt" } }).catch(() => {});
+    return;
+  }
+  if (act === "agent-api-rotate") {
+    if (T) {
+      try {
+        const res = await invoke("rotate_agent_api_token");
+        if (res && typeof res === "object") renderAgentApiUi(res);
+        flashAgentBtn(agentRotateTokenBtn, "密钥已重置 ✓", "重置密钥", true);
+      } catch {
+        flashAgentBtn(agentRotateTokenBtn, "重置失败", "重置密钥", true);
+      }
+    } else {
+      flashAgentBtn(agentRotateTokenBtn, "密钥已重置 ✓", "重置密钥", true);
+    }
+    invoke("dispatch_pet_menu_action", { payload: { act: "agent-api-rotate" } }).catch(() => {});
     return;
   }
   if (act === "toggle-ai-tools") {
@@ -723,6 +863,13 @@ listen("pet-menu-opened", () => {
   autostartNudge.reload();
   autostartCtrl.clearNotice();
   autostartCtrl.refresh();
+  refreshAgentApiStatus();
+});
+listen("agent-api-changed", (e) => {
+  if (e?.payload && typeof e.payload === "object") {
+    renderAgentApiUi(e.payload);
+    syncMenuHeight();
+  }
 });
 listen("autostart-changed", (e) => autostartCtrl.applyExternalState(e.payload));
 listen("autostart-error", (e) => autostartCtrl.applyExternalError(e.payload));
@@ -737,6 +884,14 @@ window.__VIBEPAW_MENU_DEBUG = {
   applyState,
   refreshAutostart: () => autostartCtrl.refresh(),
   setAutostartState: (raw) => autostartCtrl.applyExternalState(raw),
+  setMoreOpen: (open) => {
+    setMoreOpen(open);
+    syncMenuHeight();
+  },
+  setAgentApiState: (raw) => {
+    renderAgentApiUi(raw);
+    syncMenuHeight();
+  },
   setNudgeDismissed: (flag) => {
     clearTimeout(nudgeSuccessTimer);
     nudgeShowingSuccess = false;
@@ -761,4 +916,7 @@ window.__VIBEPAW_MENU_DEBUG = {
 if (T) {
   invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});
   autostartCtrl.refresh();
+  refreshAgentApiStatus();
+} else {
+  renderAgentApiUi(agentApiState);
 }

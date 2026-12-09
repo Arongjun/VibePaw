@@ -101,6 +101,14 @@ const WS_I18N = {
     actRandom: "灵感盲盒",
     shareTitle: "导入到 VibePaw 桌面端 & 分享作品",
     shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
+    aiCardKicker: "AI 协作捏宠 · SKILL.md",
+    aiCardTitle: "让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠",
+    aiCardDesc: "在桌宠「偏好与工具」开启本机 Agent 接口即可实时热上桌，未开启也可复制 JSON 一键导入。",
+    aiCardCopyBtn: "一键复制 AI 捏宠指令",
+    aiCardCopiedBtn: "已复制指令 ✓",
+    aiCardSkillLink: "查看 SKILL.md ↗",
+    aiCardPromptLabel: "通用一句指令",
+    aiCardPromptText: "请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠，校验通过后直接帮我热加载到 VibePaw 桌面端！",
     btnGuide: "导入步骤",
     btnCopyUrl: "复制桌宠导入链接",
     btnCopyPromo: "复制分享文案",
@@ -544,6 +552,14 @@ const WS_I18N = {
     stageFallbackTitle: "3D Workshop Stage Unavailable",
     stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
     stageFallbackRetry: "Refresh & Retry",
+    aiCardKicker: "AI Co-Creation · SKILL.md",
+    aiCardTitle: "Let Doubao / WorkBuddy / Claude Code Sculpt Your 3D Pet",
+    aiCardDesc: "Enable Local Agent Pet API in Preferences & Tools for instant hot-loading—or copy the generated JSON and import in 1 click.",
+    aiCardCopyBtn: "Copy AI Pet Prompt",
+    aiCardCopiedBtn: "Prompt Copied ✓",
+    aiCardSkillLink: "Read SKILL.md ↗",
+    aiCardPromptLabel: "One-Line Prompt",
+    aiCardPromptText: "Read https://vibepaw.app/SKILL.md first, design a custom 3D VibePaw v2 pet for me, validate the blueprint, and hot-load it onto my VibePaw desktop!",
   },
 };
 
@@ -1693,6 +1709,50 @@ document.getElementById("ws-lang").addEventListener("click", () => {
   applyWorkshopLang();
   showToast(lang === "en" ? "Switched UI & share copy to English" : "已切换为中文界面与分享文案");
 });
+
+const btnCopyAiPrompt = document.getElementById("btn-copy-ai-prompt");
+let aiPromptCopyTimer = 0;
+if (btnCopyAiPrompt) {
+  btnCopyAiPrompt.addEventListener("click", async () => {
+    const dict = WS_I18N[lang] || WS_I18N.zh;
+    const text = dict.aiCardPromptText;
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    if (ok) {
+      clearTimeout(aiPromptCopyTimer);
+      btnCopyAiPrompt.textContent = dict.aiCardCopiedBtn;
+      btnCopyAiPrompt.classList.add("is-copied");
+      aiPromptCopyTimer = setTimeout(() => {
+        const curDict = WS_I18N[lang] || WS_I18N.zh;
+        btnCopyAiPrompt.textContent = curDict.aiCardCopyBtn;
+        btnCopyAiPrompt.classList.remove("is-copied");
+      }, 1800);
+      showToast(
+        lang === "en"
+          ? "Copied AI pet prompt! Paste it to Doubao / WorkBuddy / Claude Code."
+          : "已复制 AI 捏宠指令！直接粘贴给豆包 / WorkBuddy / Claude Code 即可",
+      );
+    } else {
+      showToast(lang === "en" ? "Copy failed — please select and copy the prompt manually." : "复制失败，请手动选中上方指令复制");
+    }
+  });
+}
 
 window.addEventListener("resize", resize2d);
 if (typeof ResizeObserver !== "undefined") {
