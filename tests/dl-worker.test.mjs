@@ -8,7 +8,9 @@ import worker, {
   LATEST_ALIAS_CACHE_CONTROL,
   LATEST_CACHE_CONTROL,
   MIN_EDGE_REFRESH_INTERVAL_MS,
+  MIN_ORIGIN_REFRESH_MS,
   RELEASE_ASSET_CACHE_CONTROL,
+  resetIsolateCoalescingState,
   validateLatestManifest,
   validatePlatformAssetUrl,
 } from "../workers/vibepaw-dl/worker.js";
@@ -85,6 +87,7 @@ async function withMockWorkerGlobals({ fetchImpl, cache }, fn) {
   };
   globalThis.fetch = fetchImpl;
   globalThis.caches = { default: cache };
+  resetIsolateCoalescingState();
   try {
     const result = await fn(ctx, async () => {
       await Promise.all(pending.splice(0, pending.length));
@@ -92,6 +95,7 @@ async function withMockWorkerGlobals({ fetchImpl, cache }, fn) {
     await Promise.all(pending);
     return result;
   } finally {
+    resetIsolateCoalescingState();
     globalThis.fetch = prevFetch;
     if (prevCaches === undefined) {
       delete globalThis.caches;
@@ -476,6 +480,134 @@ test("/releases/v*/... streams assets across allowlisted redirects and blocks re
       assert.equal(followedEvil, false, "must never fetch a disallowed redirect target");
       const errBody = await blocked.json();
       assert.match(errBody.detail, /disallowed host/i);
+    },
+  );
+});
+
+test("single-flight coalesces 5 concurrent cold-cache requests into 1 upstream fetch and suppresses concurrent no-cache bursts within 15s", async () => {
+  const cache = createMockCache();
+  let nowMs = 1_700_000_000_000;
+  const env = { now: () => nowMs };
+  let upstreamVersion = "1.6.13";
+  let fetchCount = 0;
+
+  await withMockWorkerGlobals(
+    {
+      cache,
+      fetchImpl: async () => {
+        fetchCount += 1;
+        // Small async delay to force all 5 concurrent cold-cache requests to overlap in flight
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return new Response(JSON.stringify(makeCompleteLatestManifest(upstreamVersion)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+    async (ctx, flush) => {
+      // 1. 5 concurrent cold-cache requests -> all 5 resolve 200 with valid JSON, upstream fetched EXACTLY ONCE
+      const coldResponses = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx),
+        ),
+      );
+      await flush();
+
+      assert.equal(fetchCount, 1, "5 concurrent cold-cache requests must coalesce into exactly 1 upstream fetch");
+      const coldBodies = await Promise.all(
+        coldResponses.map(async (res) => {
+          assert.equal(res.status, 200);
+          return res.json();
+        }),
+      );
+      for (const body of coldBodies) {
+        assert.equal(body.version, "1.6.13");
+        assert.equal(
+          body.platforms["darwin-aarch64"].url,
+          "https://dl.vibepaw.app/releases/v1.6.13/VibePaw_aarch64.app.tar.gz",
+        );
+      }
+
+      // 2. 5 concurrent `no-cache` requests right after warm cache (within 15s floor) -> 0 extra upstream hits
+      upstreamVersion = "1.6.14";
+      nowMs += 3_000;
+      const burstResponses = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          worker.fetch(
+            new Request("https://dl.vibepaw.app/latest/latest.json", {
+              headers: { "Cache-Control": "no-cache" },
+            }),
+            env,
+            ctx,
+          ),
+        ),
+      );
+      await flush();
+
+      assert.equal(fetchCount, 1, "concurrent no-cache burst within 15s cooldown must trigger 0 extra upstream hits");
+      for (const res of burstResponses) {
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get("X-VibePaw-Cache"), "HIT-COALESCED");
+        assert.equal((await res.json()).version, "1.6.13");
+      }
+
+      // 3. Past 15s floor, 5 concurrent `no-cache` requests coalesce into exactly 1 fresh upstream fetch
+      nowMs += MIN_ORIGIN_REFRESH_MS;
+      const refreshResponses = await Promise.all(
+        Array.from({ length: 5 }, () =>
+          worker.fetch(
+            new Request("https://dl.vibepaw.app/latest/latest.json", {
+              headers: { "Cache-Control": "no-cache" },
+            }),
+            env,
+            ctx,
+          ),
+        ),
+      );
+      await flush();
+
+      assert.equal(fetchCount, 2, "5 concurrent post-cooldown no-cache requests must coalesce into 1 upstream fetch");
+      for (const res of refreshResponses) {
+        assert.equal(res.status, 200);
+        assert.equal((await res.json()).version, "1.6.14");
+      }
+    },
+  );
+
+  // 4. Transient upstream error cleans up inFlightOriginRefreshes in `finally` and never wedges later requests
+  const errCache = createMockCache();
+  let attempt = 0;
+  await withMockWorkerGlobals(
+    {
+      cache: errCache,
+      fetchImpl: async () => {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (attempt === 1) {
+          throw new Error("transient upstream disconnect");
+        }
+        return new Response(JSON.stringify(makeCompleteLatestManifest("1.6.15")), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+    async (ctx, flush) => {
+      const failed = await Promise.all(
+        Array.from({ length: 3 }, () =>
+          worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx),
+        ),
+      );
+      assert.equal(attempt, 1);
+      for (const res of failed) {
+        assert.equal(res.status, 502);
+      }
+
+      const recovered = await worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx);
+      await flush();
+      assert.equal(attempt, 2);
+      assert.equal(recovered.status, 200);
+      assert.equal((await recovered.json()).version, "1.6.15");
     },
   );
 });

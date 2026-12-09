@@ -29,7 +29,18 @@ export const LATEST_CACHE_CONTROL = "public, max-age=0, s-maxage=60, must-revali
 export const LATEST_ALIAS_CACHE_CONTROL = "public, max-age=60, s-maxage=60";
 export const RELEASE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const MIN_EDGE_REFRESH_INTERVAL_MS = 15_000;
+export const MIN_ORIGIN_REFRESH_MS = MIN_EDGE_REFRESH_INTERVAL_MS;
 export const MAX_UPSTREAM_REDIRECTS = 3;
+
+// Isolate-scoped single-flight map and origin refresh rate floor to prevent cache stampedes
+// under cold cache, expired TTL, or concurrent anonymous `no-cache` bursts.
+const inFlightOriginRefreshes = new Map();
+const lastOriginRefreshAt = new Map();
+
+export function resetIsolateCoalescingState() {
+  inFlightOriginRefreshes.clear();
+  lastOriginRefreshAt.clear();
+}
 
 export const ALLOWED_UPSTREAM_HOSTS = Object.freeze([
   "github.com",
@@ -442,10 +453,41 @@ async function fetchValidatedUpstreamLatest() {
   return { ok: true, manifest: parsed, version: check.version, tag: check.tag };
 }
 
+function isWithinOriginRefreshFloor(nowMs, timestampMs) {
+  return (
+    timestampMs !== null &&
+    timestampMs !== undefined &&
+    Number.isFinite(timestampMs) &&
+    nowMs - timestampMs >= 0 &&
+    nowMs - timestampMs < MIN_ORIGIN_REFRESH_MS
+  );
+}
+
+/**
+ * Single-flight coalesce concurrent origin refreshes per isolate key.
+ * Always cleans up `inFlightOriginRefreshes` in `finally` so transient failures
+ * never wedge future refreshes.
+ */
+function runSingleFlight(key, loader) {
+  let promise = inFlightOriginRefreshes.get(key);
+  if (!promise) {
+    promise = Promise.resolve()
+      .then(loader)
+      .finally(() => {
+        if (inFlightOriginRefreshes.get(key) === promise) {
+          inFlightOriginRefreshes.delete(key);
+        }
+      });
+    inFlightOriginRefreshes.set(key, promise);
+  }
+  return promise;
+}
+
 async function handleLatestEndpoint(request, url, env, ctx, kind) {
   const isHead = request.method === "HEAD";
   const cache = getDefaultCache();
   const cacheKey = makeCacheKey(url);
+  const routeKey = kind === "downloads" ? "downloads-json" : "latest-json";
   const bypass = shouldBypassCache(request);
   const nowMs = getNowMs(env);
 
@@ -455,60 +497,83 @@ async function handleLatestEndpoint(request, url, env, ctx, kind) {
       if (!bypass) {
         return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT" });
       }
-      // Coalesce repeated anonymous `no-cache` requests onto fresh (<15s) edge cache
+      // Coalesce repeated/concurrent anonymous `no-cache` requests onto fresh (<15s) edge cache
+      // using both cached response timestamp and isolate-level `lastOriginRefreshAt` rate floor.
       const fetchedAtMs = readCachedFetchedAtMs(cached);
+      const lastIsolateRefreshMs = lastOriginRefreshAt.get(routeKey) ?? null;
       if (
-        fetchedAtMs !== null &&
-        nowMs - fetchedAtMs >= 0 &&
-        nowMs - fetchedAtMs < MIN_EDGE_REFRESH_INTERVAL_MS
+        isWithinOriginRefreshFloor(nowMs, fetchedAtMs) ||
+        isWithinOriginRefreshFloor(nowMs, lastIsolateRefreshMs)
       ) {
         return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT-COALESCED" });
       }
     }
   }
 
-  const fetched = await fetchValidatedUpstreamLatest();
-  if (!fetched.ok) {
-    // Refuse to cache partial/invalid/tampered latest.json in caches.default
-    return jsonResponse(fetched.body, {
-      status: fetched.status,
-      cacheControl: "no-store",
-      cacheStatus: fetched.cacheStatus,
-      isHead,
+  const sharedResponse = await runSingleFlight(routeKey, async () => {
+    const fetched = await fetchValidatedUpstreamLatest();
+    if (!fetched.ok) {
+      // Refuse to cache partial/invalid/tampered latest.json in caches.default
+      return jsonResponse(fetched.body, {
+        status: fetched.status,
+        cacheControl: "no-store",
+        cacheStatus: fetched.cacheStatus,
+        isHead: false,
+      });
+    }
+
+    const refreshNowMs = getNowMs(env);
+    lastOriginRefreshAt.set(routeKey, refreshNowMs);
+    lastOriginRefreshAt.set("latest-tag", refreshNowMs);
+
+    const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
+    const payload =
+      kind === "downloads"
+        ? buildDownloadsManifest(fetched.manifest, origin)
+        : rewriteLatestManifestUrls(fetched.manifest, origin);
+    const bodyText = `${JSON.stringify(payload, null, 2)}\n`;
+    const cacheStatus = bypass ? "BYPASS" : "MISS";
+
+    const responseHeaders = corsHeaders({
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": LATEST_CACHE_CONTROL,
+      Date: new Date(refreshNowMs).toUTCString(),
+      "X-VibePaw-Fetched-At": String(refreshNowMs),
+      "X-VibePaw-Cache": cacheStatus,
     });
-  }
 
-  const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
-  const payload =
-    kind === "downloads"
-      ? buildDownloadsManifest(fetched.manifest, origin)
-      : rewriteLatestManifestUrls(fetched.manifest, origin);
-  const bodyText = `${JSON.stringify(payload, null, 2)}\n`;
-  const cacheStatus = bypass ? "BYPASS" : "MISS";
+    if (cache) {
+      const cacheable = new Response(bodyText, {
+        status: 200,
+        headers: {
+          ...responseHeaders,
+          "X-VibePaw-Cache": "HIT",
+        },
+      });
+      waitUntilSafe(ctx, cache.put(cacheKey, cacheable));
+    }
 
-  const responseHeaders = corsHeaders({
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": LATEST_CACHE_CONTROL,
-    Date: new Date(nowMs).toUTCString(),
-    "X-VibePaw-Fetched-At": String(nowMs),
-    "X-VibePaw-Cache": cacheStatus,
-  });
-
-  if (cache) {
-    const cacheable = new Response(bodyText, {
+    return new Response(bodyText, {
       status: 200,
-      headers: {
-        ...responseHeaders,
-        "X-VibePaw-Cache": "HIT",
-      },
+      headers: responseHeaders,
     });
-    waitUntilSafe(ctx, cache.put(cacheKey, cacheable));
-  }
-
-  return new Response(isHead ? null : bodyText, {
-    status: 200,
-    headers: responseHeaders,
   });
+
+  // Clone per consumer so concurrent callers awaiting the shared single-flight Promise
+  // never collide on the same Response body stream.
+  const consumerResponse = sharedResponse.clone();
+  if (isHead) {
+    try {
+      await consumerResponse.body?.cancel?.();
+    } catch {
+      // Ignore stream cancel errors
+    }
+    return new Response(null, {
+      status: consumerResponse.status,
+      headers: consumerResponse.headers,
+    });
+  }
+  return consumerResponse;
 }
 
 function guessAssetContentType(filename) {
@@ -609,7 +674,30 @@ async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
   }
 
   if (!version || !tag) {
-    const fetched = await fetchValidatedUpstreamLatest();
+    const fetched = await runSingleFlight("latest-tag", async () => {
+      const res = await fetchValidatedUpstreamLatest();
+      if (res.ok) {
+        const refreshNowMs = getNowMs(env);
+        lastOriginRefreshAt.set("latest-tag", refreshNowMs);
+        lastOriginRefreshAt.set("latest-json", refreshNowMs);
+        if (cache) {
+          const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
+          const bodyText = `${JSON.stringify(rewriteLatestManifestUrls(res.manifest, origin), null, 2)}\n`;
+          const cacheable = new Response(bodyText, {
+            status: 200,
+            headers: corsHeaders({
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": LATEST_CACHE_CONTROL,
+              Date: new Date(refreshNowMs).toUTCString(),
+              "X-VibePaw-Fetched-At": String(refreshNowMs),
+              "X-VibePaw-Cache": "HIT",
+            }),
+          });
+          waitUntilSafe(ctx, cache.put(latestCacheKey, cacheable));
+        }
+      }
+      return res;
+    });
     if (!fetched.ok) {
       return jsonResponse(fetched.body, {
         status: fetched.status,
@@ -620,22 +708,6 @@ async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
     }
     version = fetched.version;
     tag = fetched.tag;
-
-    if (cache) {
-      const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
-      const bodyText = `${JSON.stringify(rewriteLatestManifestUrls(fetched.manifest, origin), null, 2)}\n`;
-      const cacheable = new Response(bodyText, {
-        status: 200,
-        headers: corsHeaders({
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": LATEST_CACHE_CONTROL,
-          Date: new Date(nowMs).toUTCString(),
-          "X-VibePaw-Fetched-At": String(nowMs),
-          "X-VibePaw-Cache": "HIT",
-        }),
-      });
-      waitUntilSafe(ctx, cache.put(latestCacheKey, cacheable));
-    }
   }
 
   const asset = assetBuilder(version);
