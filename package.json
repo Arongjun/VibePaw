@@ -1,7 +1,7 @@
 {
   "name": "vibepaw",
   "private": true,
-  "version": "1.7.0",
+  "version": "1.8.0",
   "license": "GPL-3.0",
   "type": "module",
   "description": "VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet, 17-State Animated Cursor Studio & Pure-Local AI Coding Companion (macOS / Windows)",

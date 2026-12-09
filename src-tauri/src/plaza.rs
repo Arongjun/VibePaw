@@ -38,7 +38,7 @@ fn client_builder(timeout_secs: u64) -> reqwest::ClientBuilder {
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("vibepaw-desktop/1.7.0")
+        .user_agent(concat!("vibepaw-desktop/", env!("CARGO_PKG_VERSION")))
 }
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {

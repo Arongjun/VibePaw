@@ -153,13 +153,13 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw ${{ github.ref_name }} — AI Agent 声明式 3D 捏宠协议与安全双模 MCP 正式落地、全角色「AI 托腮思考」姿态与 24.5Hz 摸头呼噜（macOS & Windows 双平台同步发布）
+            VibePaw ${{ github.ref_name }} — 9 大 3D 物种、免费工坊分享广场与匿名陪伴大盘（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **🎨 AI Agent 声明式 3D 捏宠协议**：16 款盲盒基底体型 / 10 色语义色板 / 6 类语义贴片 / 6 个积木锚点，6 条防翻车硬护栏保驾护航，脏标记无闪烁热更新 + 2× 确定性手办快照
-            - **🔌 Streamable HTTP MCP + REST v1 捏宠通道**：默认关闭、独立 256-bit OS CSPRNG 鉴权，仅 7 项纯捏宠工具零暴露高危指令；配套 `vibepaw.app/SKILL.md` 通用 Agent 接入（兼容豆包 / WorkBuddy / Claude Code / Codex / Cursor / OpenClaw）与本地无密钥能力发现文件 `agent-discovery.json`；另有面向本地开发者的 Stdio `vibepaw --mcp` 14 工具通道（7 项桌面陪伴 + 7 项捏宠）
-            - **🛡️ 桌面安全交互闭环**：默认纯 `preview` 零落盘，覆盖与微调须经主窗口非模态桌面确认，确认后保留撤销快照，满 48 只返回 409 绝不淘汰旧宠，一次性待取队列零事件密钥，Unix `openat`/`renameat` 与 Windows 句柄重解析点全面加固
-            - **🤔 全 8 款角色「AI 托腮思考」姿态 + 24.5Hz 纯 Web Audio 摸头呼噜**：7 款内置角色与自创宠均支持 aiThinking 姿态与思考气泡，摸头即时触发温暖呼噜
+            - **🎨 9 大物种雕塑骨架**：创意工坊通过 `bodyArchetype` 支持猫、水豚、柴犬、垂耳兔、熊、幼龙、胖鸭、云鲸和 CRT 小机甲，每种都有自己的立体轮廓。
+            - **🌐 0 元 [3D 工坊分享广场](https://vibepaw.app/plaza)**：`api.vibepaw.app` 正式上线。共享离屏 WebGL2 渲染与 IndexedDB 缓存加速缩略图；确认后一键发布，用 `VP-XXXXXX` 领养码先预览再领养。[AI Agent 创作指南](https://vibepaw.app/SKILL.md) 同步支持 9 大物种。
+            - **🐾 匿名全球陪伴大盘**：官网和桌面端展示估算活跃陪伴会话，不计为人数或设备数。首次暖纸告知确认并保存后才发送，菜单可一键关闭，写盘失败有提示、可重试。
+            - **🛡️ 安全与稳定性**：单 Worker 软预算触发后暂停 API 写入，活跃会话续报防抖，修复 Windows CI 的 CRLF 测试问题，并同步 v1.7.0 文档。
 
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。

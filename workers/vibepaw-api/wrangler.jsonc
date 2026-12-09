@@ -6,9 +6,9 @@
   "name": "vibepaw-api",
   "main": "worker.js",
   "compatibility_date": "2026-12-01",
-  // Route placeholder — fill with the real custom-domain route at deploy time.
+  // Custom domains use the bare hostname, without a path pattern.
   "routes": [
-    { "pattern": "api.vibepaw.app/*", "custom_domain": true }
+    { "pattern": "api.vibepaw.app", "custom_domain": true }
   ],
   "vars": {
     // Comma-separated extra CORS origins for preview/dev (NEVER "*").
@@ -20,14 +20,14 @@
     {
       "binding": "DB",
       "database_name": "vibepaw-api",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "5ca979c5-3552-4362-9c83-af28734d1981",
       "migrations_dir": "migrations"
     }
   ],
   "kv_namespaces": [
     {
       "binding": "STATS_KV",
-      "id": "00000000000000000000000000000000"
+      "id": "1672e215c29849798177bf288a808a60"
     }
   ],
   "triggers": {

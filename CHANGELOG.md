@@ -2,6 +2,16 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.8.0] - 2026-12-10
+
+### Added
+- **3D 创意工坊新增 9 大真实物种雕塑骨架（`bodyArchetype`）**：经典猫、水豚吐司、微笑柴犬、梨形垂耳兔、胖墩小熊、锯齿背脊肉翼幼龙、无耳立体扁嘴蛋形胖鸭、分叉鳍尾云鲸、复古 CRT 发光屏小机甲。每种都有独立轮廓，不再是单一猫壳换色。
+- **0 元 [3D 工坊分享广场](https://vibepaw.app/plaza) 正式上线**：由 `api.vibepaw.app` 提供服务，使用单个共享离屏 WebGL2 渲染器生成缩略图，并用 IndexedDB 缓存。确认后可一键发布，输入 `VP-XXXXXX` 领养码可先安全预览再领养；AI Agent [`SKILL.md`](https://vibepaw.app/SKILL.md) 同步支持 9 大物种创作。
+- **官网与桌面端上线匿名全球陪伴大盘**：首次暖纸告知经确认并保存后才发送心跳；桌面菜单可一键关闭，写盘失败会明确提示并可重试。公开大盘展示估算活跃陪伴会话，不把它当作人数或设备数。
+
+### Fixed & Security
+- **安全边界与稳定性增强**：单 Worker 软预算触发时暂停 API 写入，活跃会话续报防抖，修复 Windows CI 的 CRLF 测试兼容问题，并补齐 v1.7.0 文档同步。
+
 ## [1.7.0] - 2026-12-09
 
 ### Added

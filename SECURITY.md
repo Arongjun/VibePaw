@@ -59,5 +59,5 @@ VibePaw (**3D 桌面陪伴搭子**) operates at the desktop-utility boundary whe
 
 | Version | Supported |
 | --- | --- |
-| `1.7.x` | Yes |
-| `< 1.7.0` | Upgrade recommended |
+| `1.8.x` | Yes |
+| `< 1.8.0` | Upgrade recommended |

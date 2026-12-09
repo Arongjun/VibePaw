@@ -41,9 +41,9 @@ test("SKILL.md and docs/SKILL.md are byte-for-byte synced and obey security redl
     assert.ok(rootSkill.includes(required), `SKILL.md missing required token/section: ${required}`);
   }
 
-  // Zero hardcoded Bearer tokens (32+ hex chars) and zero LINUX DO
+  // No hardcoded Bearer tokens or excluded forum references.
   assert.equal(/Bearer\s+[0-9a-fA-F]{16,}/.test(rootSkill), false, "SKILL.md must never embed Bearer token literals");
-  assert.equal(/linux\s*do/i.test(rootSkill), false, "SKILL.md must contain 0 LINUX DO references");
+  assert.equal(/linux\s*do/i.test(rootSkill), false, "SKILL.md must not reference the excluded forum");
 });
 
 test("src/app.js drains main-only pending MCP actions on pet-mcp-pending and supports hot-load & undo actions", () => {
@@ -92,7 +92,7 @@ test("pet-menu.html, index.html, and pet-menu.js provide opt-in default-OFF Agen
     );
     assert.ok(html.includes('data-act="agent-api-copy-prompt"'), `${rel} missing copy AI prompt button`);
     assert.ok(html.includes('data-act="agent-api-rotate"'), `${rel} missing rotate token button`);
-    assert.equal(/linux\s*do/i.test(html), false, `${rel} must contain 0 LINUX DO references`);
+    assert.equal(/linux\s*do/i.test(html), false, `${rel} must not reference the excluded forum`);
   }
 
   const menuJs = read("src/pet-menu.js");
@@ -110,8 +110,8 @@ test("docs/workshop.html & workshop.js include bilingual warm-paper AI pet-creat
   assert.ok(html.includes('href="./SKILL.md"'), "workshop.html missing ./SKILL.md link");
   assert.ok(html.includes('id="btn-copy-ai-prompt"'), "workshop.html missing #btn-copy-ai-prompt");
   assert.ok(html.includes("让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠"), "workshop.html missing required Chinese card title");
-  assert.equal(/linux\s*do/i.test(html), false, "workshop.html must contain 0 LINUX DO references");
-  assert.equal(/linux\s*do/i.test(js), false, "workshop.js must contain 0 LINUX DO references");
+  assert.equal(/linux\s*do/i.test(html), false, "workshop.html must not reference the excluded forum");
+  assert.equal(/linux\s*do/i.test(js), false, "workshop.js must not reference the excluded forum");
 
   const requiredKeys = [
     "aiCardKicker",
@@ -130,11 +130,11 @@ test("docs/workshop.html & workshop.js include bilingual warm-paper AI pet-creat
   assert.ok(css.includes(".ai-skill-card"), "workshop.css missing .ai-skill-card styles");
 });
 
-test("application version remains 1.7.0 across manifests", () => {
+test("application version is 1.8.0 across manifests", () => {
   const pkg = JSON.parse(read("package.json"));
   const tauriConf = JSON.parse(read("src-tauri/tauri.conf.json"));
   const cargoToml = read("src-tauri/Cargo.toml");
-  assert.equal(pkg.version, "1.7.0");
-  assert.equal(tauriConf.version, "1.7.0");
-  assert.match(cargoToml, /^version\s*=\s*"1\.7\.0"/m);
+  assert.equal(pkg.version, "1.8.0");
+  assert.equal(tauriConf.version, "1.8.0");
+  assert.match(cargoToml, /^version\s*=\s*"1\.8\.0"/m);
 });
