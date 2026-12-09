@@ -13,10 +13,11 @@ use core_graphics::event::{
 };
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -113,10 +114,16 @@ pub struct InputMonitoringStatus {
 
 static TCC_STATE: LazyLock<Mutex<TccRuntimeState>> =
     LazyLock::new(|| Mutex::new(TccRuntimeState::default()));
+/// 全局串行锁：统一串行化启动自动清理与手动授权按钮清理，彻底杜绝并发 tccutil 竞态。
+static TCC_RESET_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static TAP_RUNLOOP: LazyLock<Mutex<Option<usize>>> = LazyLock::new(|| Mutex::new(None));
 static TAP_CREATED_TRUSTED: AtomicBool = AtomicBool::new(false);
 static TAP_REATTACH_ATTEMPTED: AtomicBool = AtomicBool::new(false);
 static TAP_RESTART_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// macOS `<sys/fcntl.h>` 中 `O_NOFOLLOW` 常量，确保打开临时状态文件时不跟随任何符号链接。
+const MACOS_O_NOFOLLOW: i32 = 0x0100;
 
 fn current_app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -130,19 +137,109 @@ fn record_path(home: &Path) -> PathBuf {
     home.join(".vibepaw").join(TCC_STATE_FILE)
 }
 
+fn ensure_not_symlink(path: &Path, label: &str) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("安全拦截：{label}为符号链接，拒绝访问"));
+            }
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("检查{label}元数据失败: {e}")),
+    }
+}
+
 pub fn load_record_from(home: &Path) -> InputMonitoringRecord {
+    let dir = home.join(".vibepaw");
+    if matches!(ensure_not_symlink(&dir, "状态目录"), Err(_) | Ok(None)) {
+        return InputMonitoringRecord::default();
+    }
     let p = record_path(home);
-    let Ok(raw) = fs::read_to_string(&p) else {
+    match ensure_not_symlink(&p, "状态文件") {
+        Ok(Some(meta)) if meta.is_file() => {}
+        _ => return InputMonitoringRecord::default(),
+    }
+    let Ok(mut file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(MACOS_O_NOFOLLOW)
+        .open(&p)
+    else {
         return InputMonitoringRecord::default();
     };
+    let mut raw = String::new();
+    if file.read_to_string(&mut raw).is_err() {
+        return InputMonitoringRecord::default();
+    }
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
 pub fn save_record_to(home: &Path, record: &InputMonitoringRecord) -> Result<(), String> {
+    if let Some(meta) = ensure_not_symlink(home, "用户主目录")? {
+        if !meta.is_dir() {
+            return Err("状态根目录不是有效目录".to_string());
+        }
+    } else {
+        fs::create_dir_all(home).map_err(|e| format!("无法创建根目录: {e}"))?;
+    }
+
     let dir = home.join(".vibepaw");
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建状态目录: {e}"))?;
+    match ensure_not_symlink(&dir, "状态目录")? {
+        Some(meta) if !meta.is_dir() => {
+            return Err("状态目录路径不是普通目录，拒绝写入".to_string());
+        }
+        Some(_) => {}
+        None => {
+            fs::create_dir(&dir).map_err(|e| format!("无法创建状态目录: {e}"))?;
+            let created = ensure_not_symlink(&dir, "状态目录")?;
+            if !created.map(|m| m.is_dir()).unwrap_or(false) {
+                return Err("状态目录校验失败，拒绝写入".to_string());
+            }
+        }
+    }
+
+    let target = record_path(home);
+    if let Some(meta) = ensure_not_symlink(&target, "状态文件")? {
+        if !meta.is_file() {
+            return Err("状态文件路径不是普通文件，拒绝覆盖".to_string());
+        }
+    }
+
     let json = serde_json::to_string_pretty(record).map_err(|e| format!("序列化状态失败: {e}"))?;
-    fs::write(record_path(home), json).map_err(|e| format!("写入状态失败: {e}"))
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(
+        ".{TCC_STATE_FILE}.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(MACOS_O_NOFOLLOW)
+            .open(&tmp_path)
+            .map_err(|e| format!("创建临时状态文件失败: {e}"))?;
+        file.write_all(json.as_bytes())
+            .map_err(|e| format!("写入临时状态文件失败: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("刷新临时状态文件失败: {e}"))?;
+        drop(file);
+
+        // rename 前二次校验目标路径非符号链接，防止 TOCTOU 覆盖
+        if let Some(meta) = ensure_not_symlink(&target, "状态文件")? {
+            if !meta.is_file() {
+                return Err("状态文件路径不是普通文件，拒绝覆盖".to_string());
+            }
+        }
+        fs::rename(&tmp_path, &target).map_err(|e| format!("原子替换状态文件失败: {e}"))
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 /// 判断是否为「曾授权过的旧版本升级后失效」场景。
@@ -284,15 +381,99 @@ fn run_command_with_timeout(program: &str, args: &[&str], timeout: Duration) -> 
     }
 }
 
-/// 仅在确认当前未授权时清理失效的 ListenEvent TCC 记录（永不误清有效授权）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SerializedTccCleanupResult {
+    pub outcome: TccResetOutcome,
+    pub post_trusted: bool,
+    pub skipped_already_cleaned: bool,
+}
+
+/// 在共享串行锁内执行 TCC 失效记录清理：
+/// 1. 持锁后立即二次核验 `is_trusted_fn()`，若已授权立刻中止并返回安全无操作；
+/// 2. 持锁核验 `already_cleaned_fn()`，防止启动自动清理与手动 CTA 重复触发；
+/// 3. 通过硬编码白名单守卫调用 runner，结束后立即复检 `is_trusted_fn()`。
+pub fn run_serialized_tcc_cleanup_with<FCheck, FCleaned, FRun>(
+    lock: &Mutex<()>,
+    mut is_trusted_fn: FCheck,
+    already_cleaned_fn: FCleaned,
+    runner: FRun,
+) -> SerializedTccCleanupResult
+where
+    FCheck: FnMut() -> bool,
+    FCleaned: FnOnce() -> bool,
+    FRun: FnOnce(TccResetCommandSpec) -> TccResetOutcome,
+{
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if is_trusted_fn() {
+        return SerializedTccCleanupResult {
+            outcome: TccResetOutcome {
+                attempted: false,
+                cleaned: false,
+                skipped_already_trusted: true,
+                exit_code: None,
+                detail: None,
+            },
+            post_trusted: true,
+            skipped_already_cleaned: false,
+        };
+    }
+    if already_cleaned_fn() {
+        return SerializedTccCleanupResult {
+            outcome: TccResetOutcome {
+                attempted: false,
+                cleaned: false,
+                skipped_already_trusted: false,
+                exit_code: None,
+                detail: None,
+            },
+            post_trusted: false,
+            skipped_already_cleaned: true,
+        };
+    }
+    let outcome = execute_tcc_reset_with_guard(false, runner);
+    let post_trusted = is_trusted_fn();
+    SerializedTccCleanupResult {
+        outcome,
+        post_trusted,
+        skipped_already_cleaned: false,
+    }
+}
+
+/// 串行化清理失效的 ListenEvent TCC 记录（同时服务于启动自动清理与手动去授权 CTA）。
+fn perform_serialized_stale_cleanup(settle_after_clean: bool) -> SerializedTccCleanupResult {
+    let result = run_serialized_tcc_cleanup_with(
+        &TCC_RESET_LOCK,
+        is_trusted,
+        || {
+            TCC_STATE
+                .lock()
+                .map(|s| s.cleaned_stale_entry)
+                .unwrap_or(false)
+        },
+        |spec| {
+            let outcome = run_command_with_timeout(
+                spec.program,
+                &spec.args,
+                Duration::from_millis(TCCUTIL_TIMEOUT_MS),
+            );
+            apply_cleanup_outcome(&outcome);
+            if settle_after_clean && outcome.cleaned {
+                std::thread::sleep(Duration::from_millis(TCC_POST_RESET_SETTLE_MS));
+            }
+            outcome
+        },
+    );
+    if result.post_trusted {
+        record_authorized_version_if_needed(current_app_version());
+        try_reattach_tap_if_needed();
+    }
+    result
+}
+
+/// 仅在确认当前未授权时串行清理失效的 ListenEvent TCC 记录（永不误清有效授权）。
+#[allow(dead_code)]
 pub fn reset_stale_listen_event_if_untrusted() -> TccResetOutcome {
-    execute_tcc_reset_with_guard(is_trusted(), |spec| {
-        run_command_with_timeout(
-            spec.program,
-            &spec.args,
-            Duration::from_millis(TCCUTIL_TIMEOUT_MS),
-        )
-    })
+    perform_serialized_stale_cleanup(false).outcome
 }
 
 fn record_authorized_version_if_needed(version: &str) {
@@ -464,25 +645,20 @@ pub fn get_input_monitoring_status() -> InputMonitoringStatus {
 
 /// 零成本 macOS 输入监控一键授权流程：
 /// 1. 黄金守卫：若已授权直接返回，绝不调用 tccutil；
-/// 2. 未授权且本会话尚未成功清理过旧记录时，先运行硬编码 `/usr/bin/tccutil reset ListenEvent com.arong.vibepaw` 清理失效签名记录；
-/// 3. 调用 `CGRequestListenEventAccess()` 触发系统登记，并打开「系统设置 → 隐私与安全性 → 输入监控」。
+/// 2. 通过全局共享锁 `TCC_RESET_LOCK` 串行化清理，锁内二次核验 `!is_trusted()`，防止与启动自动清理并发竞态；
+/// 3. 清理后复检权限状态；仍未授权时调用 `CGRequestListenEventAccess()` 触发系统登记，并打开「系统设置 → 隐私与安全性 → 输入监控」。
 pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
     if is_trusted() {
         return get_input_monitoring_status();
     }
-    let already_cleaned = TCC_STATE
-        .lock()
-        .map(|s| s.cleaned_stale_entry)
-        .unwrap_or(false);
-    if !already_cleaned {
-        let outcome = reset_stale_listen_event_if_untrusted();
-        apply_cleanup_outcome(&outcome);
-        if outcome.cleaned {
-            eprintln!("[vibepaw] 已自动清理旧版本失效的「输入监控」TCC 记录");
-            std::thread::sleep(Duration::from_millis(TCC_POST_RESET_SETTLE_MS));
-        } else if let Some(ref detail) = outcome.detail {
-            eprintln!("[vibepaw] 自动清理旧 TCC 记录未生效（已平滑回退）: {detail}");
-        }
+    let cleanup = perform_serialized_stale_cleanup(true);
+    if cleanup.post_trusted {
+        return get_input_monitoring_status();
+    }
+    if cleanup.outcome.cleaned {
+        eprintln!("[vibepaw] 已自动清理旧版本失效的「输入监控」TCC 记录");
+    } else if let Some(ref detail) = cleanup.outcome.detail {
+        eprintln!("[vibepaw] 自动清理旧 TCC 记录未生效（已平滑回退）: {detail}");
     }
     unsafe {
         CGRequestListenEventAccess();
@@ -800,14 +976,15 @@ pub fn spawn(app: AppHandle) {
     } else if should_auto_reset_on_startup(initially_trusted, &persisted, current_ver) {
         let reset_app = app.clone();
         std::thread::spawn(move || {
-            let outcome = reset_stale_listen_event_if_untrusted();
-            apply_cleanup_outcome(&outcome);
-            record_auto_reset_version(current_ver);
-            if outcome.cleaned {
+            let cleanup = perform_serialized_stale_cleanup(false);
+            if cleanup.outcome.attempted {
+                record_auto_reset_version(current_ver);
+            }
+            if cleanup.outcome.cleaned {
                 eprintln!(
                     "[vibepaw] 检测到升级到 v{current_ver} 后「输入监控」失效，已自动清理旧版本 TCC 记录"
                 );
-            } else if let Some(ref detail) = outcome.detail {
+            } else if let Some(ref detail) = cleanup.outcome.detail {
                 eprintln!("[vibepaw] 升级后自动清理旧 TCC 记录未生效（已平滑回退）: {detail}");
             }
             let _ = reset_app.emit("perm-status-updated", get_input_monitoring_status());
@@ -1023,13 +1200,16 @@ mod tests {
     use super::{
         build_tcc_reset_spec, execute_tcc_reset_with_guard, fallback_poll_interval_ms,
         is_post_update_record, is_tap_enabled, load_record_from, poll_cursor_location,
-        public_key_edge, run_command_with_timeout, save_record_to, should_auto_reset_on_startup,
-        should_relaunch_after_grant, InputMonitoringRecord, TccResetCommandSpec, TccResetOutcome,
-        FALLBACK_ACTIVE_HOLD_MS, FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS,
-        MOUSE_MOVE_INTERVAL_MS, TCCUTIL_BIN, TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID,
+        public_key_edge, run_command_with_timeout, run_serialized_tcc_cleanup_with,
+        save_record_to, should_auto_reset_on_startup, should_relaunch_after_grant,
+        InputMonitoringRecord, TccResetCommandSpec, TccResetOutcome, FALLBACK_ACTIVE_HOLD_MS,
+        FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS, MOUSE_MOVE_INTERVAL_MS, TCCUTIL_BIN,
+        TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID,
     };
     use std::collections::HashSet;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     #[test]
@@ -1222,5 +1402,147 @@ mod tests {
             .expect("write corrupt file");
         assert_eq!(load_record_from(&tmp), InputMonitoringRecord::default());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn serialized_tcc_cleanup_aborts_when_trusted_and_prevents_concurrent_races() {
+        let lock = Arc::new(Mutex::new(()));
+
+        // 1. 持锁后复检为已授权：立刻中止，绝不触发 runner
+        let called = AtomicBool::new(false);
+        let trusted_res = run_serialized_tcc_cleanup_with(
+            &lock,
+            || true,
+            || false,
+            |_spec| {
+                called.store(true, Ordering::SeqCst);
+                TccResetOutcome {
+                    attempted: true,
+                    cleaned: true,
+                    skipped_already_trusted: false,
+                    exit_code: Some(0),
+                    detail: None,
+                }
+            },
+        );
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(trusted_res.outcome.skipped_already_trusted);
+        assert!(!trusted_res.outcome.attempted);
+        assert!(trusted_res.post_trusted);
+
+        // 2. 并发两个线程（模拟启动自动清理 + 手动 CTA 按钮）共享同一锁：严格串行且仅清理一次
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_concurrent = Arc::new(AtomicUsize::new(0));
+        let run_count = Arc::new(AtomicUsize::new(0));
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let post_check_trusted = Arc::new(AtomicBool::new(false));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let lock = Arc::clone(&lock);
+            let active = Arc::clone(&active);
+            let max_concurrent = Arc::clone(&max_concurrent);
+            let run_count = Arc::clone(&run_count);
+            let cleaned = Arc::clone(&cleaned);
+            let post_check_trusted = Arc::clone(&post_check_trusted);
+            handles.push(std::thread::spawn(move || {
+                let mut checks = 0usize;
+                run_serialized_tcc_cleanup_with(
+                    &lock,
+                    || {
+                        checks += 1;
+                        if checks == 1 {
+                            false
+                        } else {
+                            post_check_trusted.load(Ordering::SeqCst)
+                        }
+                    },
+                    || cleaned.load(Ordering::SeqCst),
+                    |spec| {
+                        assert_eq!(spec.program, TCCUTIL_BIN);
+                        assert_eq!(spec.args, ["reset", TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID]);
+                        let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_concurrent.fetch_max(cur, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(40));
+                        run_count.fetch_add(1, Ordering::SeqCst);
+                        cleaned.store(true, Ordering::SeqCst);
+                        post_check_trusted.store(true, Ordering::SeqCst);
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        TccResetOutcome {
+                            attempted: true,
+                            cleaned: true,
+                            skipped_already_trusted: false,
+                            exit_code: Some(0),
+                            detail: None,
+                        }
+                    },
+                )
+            }));
+        }
+
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread join"))
+            .collect();
+        assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
+        assert_eq!(run_count.load(Ordering::SeqCst), 1);
+        assert_eq!(results.iter().filter(|r| r.outcome.cleaned).count(), 1);
+        assert_eq!(results.iter().filter(|r| r.skipped_already_cleaned).count(), 1);
+        assert!(results.iter().any(|r| r.outcome.cleaned && r.post_trusted));
+    }
+
+    #[test]
+    fn save_and_load_record_reject_symlink_file_and_symlink_dir() {
+        let base = tempfile::tempdir().expect("tempdir");
+
+        // 1. 正常写入应使用 0o600 权限原子落地，且不遗留 .tmp 临时文件
+        let clean_home = base.path().join("clean_home");
+        let rec = InputMonitoringRecord {
+            last_authorized_version: Some("1.6.12".into()),
+            last_auto_reset_version: Some("1.6.13".into()),
+        };
+        save_record_to(&clean_home, &rec).expect("clean save should succeed");
+        let target = clean_home.join(".vibepaw").join("input-monitoring.json");
+        let mode = std::fs::symlink_metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let leftover_tmps: Vec<_> = std::fs::read_dir(clean_home.join(".vibepaw"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty());
+
+        // 2. 目标文件是符号链接：必须拒绝写入且原受害文件内容完全不变，读取也忽略符号链接
+        let symlink_file_home = base.path().join("symlink_file_home");
+        let state_dir = symlink_file_home.join(".vibepaw");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let victim = base.path().join("victim.txt");
+        std::fs::write(&victim, "DO_NOT_OVERWRITE").unwrap();
+        symlink(&victim, state_dir.join("input-monitoring.json")).unwrap();
+
+        let err = save_record_to(&symlink_file_home, &rec)
+            .expect_err("must reject symlink target file");
+        assert!(err.contains("符号链接"));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "DO_NOT_OVERWRITE");
+        assert_eq!(
+            load_record_from(&symlink_file_home),
+            InputMonitoringRecord::default()
+        );
+
+        // 3. ~/.vibepaw 目录本身是符号链接：必须拒绝写入且目标目录无文件产生
+        let symlink_dir_home = base.path().join("symlink_dir_home");
+        std::fs::create_dir_all(&symlink_dir_home).unwrap();
+        let outside_dir = base.path().join("outside_dir");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        symlink(&outside_dir, symlink_dir_home.join(".vibepaw")).unwrap();
+
+        let dir_err = save_record_to(&symlink_dir_home, &rec)
+            .expect_err("must reject symlink state directory");
+        assert!(dir_err.contains("符号链接"));
+        assert!(!outside_dir.join("input-monitoring.json").exists());
     }
 }

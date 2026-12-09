@@ -1108,8 +1108,76 @@ fn get_input_monitoring_status() -> serde_json::Value {
     }
 }
 
+const PRIVILEGED_PERM_WINDOWS: [&str; 3] = ["main", "perm-guide", "pet-menu"];
+static RELAUNCH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+fn is_authorized_perm_window(label: &str) -> bool {
+    PRIVILEGED_PERM_WINDOWS.contains(&label)
+}
+
+fn ensure_authorized_perm_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let label = window.label();
+    if is_authorized_perm_window(label) {
+        Ok(())
+    } else {
+        Err(format!("未授权窗口禁止调用系统权限/重启接口: {label}"))
+    }
+}
+
+fn try_begin_relaunch(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
+
+fn execute_relaunch_single_flight<FSpawn, FQuit>(
+    flag: &AtomicBool,
+    spawn_new: FSpawn,
+    quit_current: FQuit,
+) -> Result<bool, String>
+where
+    FSpawn: FnOnce() -> Result<(), String>,
+    FQuit: FnOnce(),
+{
+    if !try_begin_relaunch(flag) {
+        return Ok(false);
+    }
+    match spawn_new() {
+        Ok(()) => {
+            quit_current();
+            Ok(true)
+        }
+        Err(err) => {
+            flag.store(false, Ordering::SeqCst);
+            Err(err)
+        }
+    }
+}
+
+fn spawn_relaunch_process() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法获取当前应用路径: {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(app_bundle) = exe
+            .ancestors()
+            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+        {
+            std::process::Command::new("open")
+                .args(["-n", &app_bundle.to_string_lossy()])
+                .spawn()
+                .map_err(|e| format!("无法启动新 VibePaw 实例: {e}"))?;
+            return Ok(());
+        }
+    }
+    std::process::Command::new(&exe)
+        .spawn()
+        .map_err(|e| format!("无法重启当前可执行文件: {e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
-async fn request_input_monitoring_auth() -> Result<serde_json::Value, String> {
+async fn request_input_monitoring_auth(
+    window: tauri::WebviewWindow,
+) -> Result<serde_json::Value, String> {
+    ensure_authorized_perm_window(&window)?;
     #[cfg(target_os = "macos")]
     {
         let status = tauri::async_runtime::spawn_blocking(input::request_input_monitoring_auth)
@@ -1124,30 +1192,19 @@ async fn request_input_monitoring_auth() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn relaunch_app(app: tauri::AppHandle) {
-    if let Ok(exe) = std::env::current_exe() {
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(app_bundle) = exe
-                .ancestors()
-                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
-            {
-                let _ = std::process::Command::new("open")
-                    .args(["-n", &app_bundle.to_string_lossy()])
-                    .spawn();
-                hard_quit(&app);
-                return;
-            }
-        }
-        let _ = std::process::Command::new(&exe).spawn();
-        hard_quit(&app);
-        return;
-    }
-    app.restart();
+fn relaunch_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_authorized_perm_window(&window)?;
+    execute_relaunch_single_flight(
+        &RELAUNCH_IN_PROGRESS,
+        spawn_relaunch_process,
+        || hard_quit(&app),
+    )?;
+    Ok(())
 }
 
 #[tauri::command]
-fn open_accessibility_settings() {
+fn open_accessibility_settings(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_authorized_perm_window(&window)?;
     #[cfg(target_os = "macos")]
     {
         std::thread::spawn(|| {
@@ -1158,12 +1215,15 @@ fn open_accessibility_settings() {
     {
         input::open_privacy_settings();
     }
+    Ok(())
 }
 
 #[tauri::command]
-fn reveal_app_in_finder() {
+fn reveal_app_in_finder(window: tauri::WebviewWindow) -> Result<(), String> {
+    ensure_authorized_perm_window(&window)?;
     #[cfg(target_os = "macos")]
     input::reveal_app_in_finder();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1792,5 +1852,79 @@ mod tests {
             1.0,
         );
         assert_eq!(rx, -1544); // -1900 + 364 + (-8) = -1544
+    }
+
+    #[test]
+    fn authorized_perm_window_allowlist_restricts_privileged_ipc() {
+        assert!(is_authorized_perm_window("main"));
+        assert!(is_authorized_perm_window("perm-guide"));
+        assert!(is_authorized_perm_window("pet-menu"));
+
+        for denied in [
+            "updater",
+            "quota-widget",
+            "vibe-widget",
+            "vibe-card",
+            "cursor-studio",
+            "",
+            "main ",
+            "PERM-GUIDE",
+        ] {
+            assert!(
+                !is_authorized_perm_window(denied),
+                "unexpectedly authorized window label: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn relaunch_single_flight_prevents_duplicate_spawn_and_resets_on_failure() {
+        let flag = AtomicBool::new(false);
+        let spawns = std::cell::Cell::new(0usize);
+        let quits = std::cell::Cell::new(0usize);
+
+        // 1. 首次 spawn 失败时：绝不退出当前进程，并将标志复位允许重试
+        let err = execute_relaunch_single_flight(
+            &flag,
+            || {
+                spawns.set(spawns.get() + 1);
+                Err("simulated spawn failure".to_string())
+            },
+            || quits.set(quits.get() + 1),
+        )
+        .expect_err("spawn failure should propagate Err");
+        assert!(err.contains("simulated spawn failure"));
+        assert_eq!(spawns.get(), 1);
+        assert_eq!(quits.get(), 0);
+        assert!(!flag.load(Ordering::SeqCst));
+
+        // 2. 重试成功时：启动新实例并退出当前进程，且标志保持 true 拦截后续重复触发
+        let first = execute_relaunch_single_flight(
+            &flag,
+            || {
+                spawns.set(spawns.get() + 1);
+                Ok(())
+            },
+            || quits.set(quits.get() + 1),
+        )
+        .expect("relaunch should succeed");
+        assert!(first);
+        assert_eq!(spawns.get(), 2);
+        assert_eq!(quits.get(), 1);
+        assert!(flag.load(Ordering::SeqCst));
+
+        // 3. 并发/重复调用：直接返回 Ok(false)，不再启动第二个实例或二次退出
+        let second = execute_relaunch_single_flight(
+            &flag,
+            || {
+                spawns.set(spawns.get() + 1);
+                Ok(())
+            },
+            || quits.set(quits.get() + 1),
+        )
+        .expect("duplicate call should be harmless no-op");
+        assert!(!second);
+        assert_eq!(spawns.get(), 2);
+        assert_eq!(quits.get(), 1);
     }
 }
