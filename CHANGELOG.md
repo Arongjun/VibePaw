@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.7.0] - 2026-12-09
+
+### Added
+- **AI Agent 声明式 3D 捏宠协议（Blueprint Schema）** (`src/pet/pet-blueprint.js`, `src/pet/live3d-custom.js`, `src/pet/theme-kit.js`, `tests/{pet-blueprint.test.mjs,cross-layer-p1-schema.test.mjs}`):
+  - 为外部 AI Agent 提供纯 JSON 声明式捏宠协议：16 款盲盒基底体型、10 色语义色板、6 类语义贴片（腮红 / 星星 / 爱心 / 创可贴 / 雀斑 / 图腾）与 6 个积木锚点，零基础即可一句话捏出 3D 手办级自创桌宠。
+  - 内置 6 条防翻车硬护栏（包围盒限幅、比例钳制、贴片冲突检测、锚点合法性、材质白名单与数值域校验），配合脏标记（dirty-flag）无闪烁热更新管线与 2× 确定性手办快照 API，跨 Rust / JS / SKILL 三层 schema 严格对齐。
+
+### Added & Security
+- **默认关闭的安全双模 HTTP/Stdio 捏宠 MCP 与通用 Agent 接入** (`src-tauri/src/{mcp.rs,bridge.rs,custom_pets.rs,lib.rs}`, `SKILL.md`, `docs/SKILL.md`, `src/{app.js,pet-menu.js,index.html,pet-menu.html}`, `tests/agent-mcp-skill.test.mjs`):
+  - 全新可选 MCP 服务器同时支持 HTTP 与 Stdio 双模式，出厂默认关闭，开启时生成独立 256-bit OS CSPRNG 鉴权令牌；仅暴露 7 项纯捏宠工具，零暴露文件系统、Shell 等高危指令面。
+  - 配套 REST v1 接口与官网 `vibepaw.app/SKILL.md` 通用 Agent 接入文档，兼容豆包 / WorkBuddy / Claude Code / Codex / Cursor / OpenClaw，并提供无密钥 `agent-discovery.json` 能力发现端点。
+- **桌面端安全交互闭环** (`src-tauri/src/{custom_pets.rs,bridge.rs,safe_fs.rs,lib.rs}`, `src/{app.js,pet-menu.js}`, `tests/{agent-malicious-corpus.test.mjs,cross-layer-p1-schema.test.mjs}`):
+  - 所有 Agent 捏宠请求默认纯 `preview` 预览零落盘；覆盖已有宠物与微调操作必须经 `main` 主窗口非模态桌面确认并自动保留撤销快照；自创宠存满 48 只即返回 409，绝不自动淘汰旧宠。
+  - Agent 入站事件采用一次性待取队列，密钥零经事件通道传输；文件系统层全面加固：Unix 侧 `openat`/`renameat` 防 TOCTOU，Windows 侧 `CreateFileW` 后立即防护临时文件、句柄级重解析点（reparse point）检测、原子写入 no-clobber 与 RAII 清理，并引入 `DeadlineReader` 与 authoritative `agent-api.json` 提交顺序。
+- **全 8 款角色「AI 托腮思考」姿态与 24.5Hz 纯 Web Audio 摸头呼噜** (`src/pet/live3d-{dimo,cat,doll,usagi,hellokitty,rilakkuma,capybara,custom}.js`, `src/sfx.js`, `tests/ai-thinking-pose.test.mjs`):
+  - 全部 7 款内置角色 + 工坊自创角色新增 `aiThinking` 托腮思考姿态与思考气泡可见性控制，捏宠 / AI 处理中时自然托腮。
+  - 全新 24.5Hz 纯 Web Audio 合成的摸头呼噜音效（零音频资源文件），摸头安抚即时触发温暖呼噜反馈。
+
 ## [1.6.14] - 2026-12-09
 
 ### Improved
