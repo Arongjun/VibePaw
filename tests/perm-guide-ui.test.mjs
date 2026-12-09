@@ -43,28 +43,30 @@ test("first-time install state shows warm 2-step guide with Finder fallback and 
   assert.equal(vm.secondaryBtn?.text, "打开访达");
 });
 
-test("post-update auto-cleaned state displays warm sage pill and bilingual copy", () => {
-  const zh = derivePermGuideViewModel(
+test("post-update state shows pre-click upgrade prompt without claiming cleaned, and only shows sage badge after CTA cleans", () => {
+  // 点击前（启动后仅检测到版本升级，绝不后台静默执行 tccutil）
+  const beforeClickZh = derivePermGuideViewModel(
     {
       trusted: false,
       isPostUpdate: true,
       previousAuthorizedVersion: "1.6.12",
       currentVersion: "1.6.13",
-      cleanedStaleEntry: true,
-      cleanupAttempted: true,
+      cleanedStaleEntry: false,
+      cleanupAttempted: false,
     },
     {},
     "zh",
   );
-  assert.equal(zh.mode, "post_update");
-  assert.equal(zh.badge?.tone, "sage");
-  assert.match(zh.badge?.text || "", /已自动清理旧版失效记录/);
-  assert.match(zh.badge?.text || "", /无需手动点 − 删除/);
-  assert.equal(zh.primaryBtn.text, "去授权开启开关");
-  assert.equal(zh.hint.tone, "waiting");
-  assert.equal(zh.hint.pulsing, true);
+  assert.equal(beforeClickZh.mode, "post_update");
+  assert.equal(beforeClickZh.badge?.tone, "warm");
+  assert.match(beforeClickZh.badge?.text || "", /检测到版本升级/);
+  assert.doesNotMatch(beforeClickZh.badge?.text || "", /已自动清理/);
+  assert.equal(beforeClickZh.primaryBtn.text, "一键清理并去授权");
+  assert.equal(beforeClickZh.hint.tone, "muted");
+  assert.match(beforeClickZh.hint.text, /检测到版本升级/);
 
-  const en = derivePermGuideViewModel(
+  // 用户显式点击 CTA 且后端返回 cleanedStaleEntry: true 后才展示绿色清理徽章
+  const afterClickZh = derivePermGuideViewModel(
     {
       trusted: false,
       isPostUpdate: true,
@@ -73,13 +75,49 @@ test("post-update auto-cleaned state displays warm sage pill and bilingual copy"
       cleanedStaleEntry: true,
       cleanupAttempted: true,
     },
+    { openedSettings: true },
+    "zh",
+  );
+  assert.equal(afterClickZh.mode, "post_update");
+  assert.equal(afterClickZh.badge?.tone, "sage");
+  assert.match(afterClickZh.badge?.text || "", /已自动清理旧版失效记录/);
+  assert.match(afterClickZh.badge?.text || "", /无需手动点 − 删除/);
+  assert.equal(afterClickZh.primaryBtn.text, "再次打开设置");
+  assert.equal(afterClickZh.hint.tone, "waiting");
+  assert.equal(afterClickZh.hint.pulsing, true);
+
+  const beforeClickEn = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: true,
+      previousAuthorizedVersion: "1.6.12",
+      currentVersion: "1.6.13",
+      cleanedStaleEntry: false,
+      cleanupAttempted: false,
+    },
     {},
     "en",
   );
-  assert.equal(en.mode, "post_update");
-  assert.equal(en.badge?.tone, "sage");
-  assert.match(en.badge?.text || "", /auto-cleared/i);
-  assert.equal(en.secondaryBtn?.text, "Open Finder");
+  assert.equal(beforeClickEn.badge?.tone, "warm");
+  assert.doesNotMatch(beforeClickEn.badge?.text || "", /auto-cleared/i);
+  assert.equal(beforeClickEn.primaryBtn.text, "Clean & Authorize");
+
+  const afterClickEn = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: true,
+      previousAuthorizedVersion: "1.6.12",
+      currentVersion: "1.6.13",
+      cleanedStaleEntry: true,
+      cleanupAttempted: true,
+    },
+    { openedSettings: true },
+    "en",
+  );
+  assert.equal(afterClickEn.mode, "post_update");
+  assert.equal(afterClickEn.badge?.tone, "sage");
+  assert.match(afterClickEn.badge?.text || "", /auto-cleared/i);
+  assert.equal(afterClickEn.secondaryBtn?.text, "Open Finder");
 });
 
 test("cleanup failure gracefully shows amber manual fallback hint", () => {

@@ -83,7 +83,6 @@ pub struct TccResetOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct InputMonitoringRecord {
     pub last_authorized_version: Option<String>,
-    pub last_auto_reset_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -114,7 +113,7 @@ pub struct InputMonitoringStatus {
 
 static TCC_STATE: LazyLock<Mutex<TccRuntimeState>> =
     LazyLock::new(|| Mutex::new(TccRuntimeState::default()));
-/// 全局串行锁：统一串行化启动自动清理与手动授权按钮清理，彻底杜绝并发 tccutil 竞态。
+/// 全局串行锁：串行化用户触发的 TCC 失效记录清理，彻底杜绝并发 tccutil 竞态。
 static TCC_RESET_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 static TAP_RUNLOOP: LazyLock<Mutex<Option<usize>>> = LazyLock::new(|| Mutex::new(None));
@@ -242,7 +241,7 @@ pub fn save_record_to(home: &Path, record: &InputMonitoringRecord) -> Result<(),
     write_res
 }
 
-/// 判断是否为「曾授权过的旧版本升级后失效」场景。
+/// 判断是否为「曾授权过的旧版本升级后失效」场景（仅用于展示升级引导文案，绝不在启动时自动触发 tccutil）。
 pub fn is_post_update_record(record: &InputMonitoringRecord, current_version: &str) -> bool {
     let cur = current_version.trim();
     if cur.is_empty() {
@@ -257,19 +256,16 @@ pub fn is_post_update_record(record: &InputMonitoringRecord, current_version: &s
         .unwrap_or(false)
 }
 
-/// 黄金守卫：仅当当前权限确实为 false、存在旧版授权记录且当前版本尚未自动清理过时，才在启动时自动清理一次。
-pub fn should_auto_reset_on_startup(
-    has_permission: bool,
+/// 启动阶段仅做只读升级态识别，供前端弹窗展示友好提示；绝不自动调用 `tccutil`。
+pub fn resolve_startup_post_update(
+    initially_trusted: bool,
     record: &InputMonitoringRecord,
     current_version: &str,
-) -> bool {
-    if has_permission {
-        return false;
+) -> (bool, Option<String>) {
+    if initially_trusted || !is_post_update_record(record, current_version) {
+        return (false, None);
     }
-    if !is_post_update_record(record, current_version) {
-        return false;
-    }
-    record.last_auto_reset_version.as_deref() != Some(current_version.trim())
+    (true, record.last_authorized_version.clone())
 }
 
 /// macOS 上进程以无 ListenEvent 权限启动后，用户在系统设置中开启开关时，
@@ -388,9 +384,9 @@ pub struct SerializedTccCleanupResult {
     pub skipped_already_cleaned: bool,
 }
 
-/// 在共享串行锁内执行 TCC 失效记录清理：
+/// 在共享串行锁内执行 TCC 失效记录清理（仅由用户显式点击去授权 CTA 触发）：
 /// 1. 持锁后立即二次核验 `is_trusted_fn()`，若已授权立刻中止并返回安全无操作；
-/// 2. 持锁核验 `already_cleaned_fn()`，防止启动自动清理与手动 CTA 重复触发；
+/// 2. 持锁核验 `already_cleaned_fn()`，防止并发点击重复触发；
 /// 3. 通过硬编码白名单守卫调用 runner，结束后立即复检 `is_trusted_fn()`。
 pub fn run_serialized_tcc_cleanup_with<FCheck, FCleaned, FRun>(
     lock: &Mutex<()>,
@@ -439,7 +435,7 @@ where
     }
 }
 
-/// 串行化清理失效的 ListenEvent TCC 记录（同时服务于启动自动清理与手动去授权 CTA）。
+/// 串行化清理失效的 ListenEvent TCC 记录（仅在用户显式点击去授权 CTA 时调用）。
 fn perform_serialized_stale_cleanup(settle_after_clean: bool) -> SerializedTccCleanupResult {
     let result = run_serialized_tcc_cleanup_with(
         &TCC_RESET_LOCK,
@@ -495,16 +491,6 @@ fn record_authorized_version_if_needed(version: &str) {
     }
     if let Ok(mut s) = TCC_STATE.lock() {
         s.last_recorded_auth_version = Some(version.to_string());
-    }
-}
-
-fn record_auto_reset_version(version: &str) {
-    if let Some(home) = user_home() {
-        let mut rec = load_record_from(&home);
-        if rec.last_auto_reset_version.as_deref() != Some(version) {
-            rec.last_auto_reset_version = Some(version.to_string());
-            let _ = save_record_to(&home, &rec);
-        }
     }
 }
 
@@ -643,9 +629,9 @@ pub fn get_input_monitoring_status() -> InputMonitoringStatus {
     }
 }
 
-/// 零成本 macOS 输入监控一键授权流程：
+/// 零成本 macOS 输入监控一键授权流程（严格仅在用户显式点击去授权 CTA 时触发）：
 /// 1. 黄金守卫：若已授权直接返回，绝不调用 tccutil；
-/// 2. 通过全局共享锁 `TCC_RESET_LOCK` 串行化清理，锁内二次核验 `!is_trusted()`，防止与启动自动清理并发竞态；
+/// 2. 通过全局共享锁 `TCC_RESET_LOCK` 串行化清理，锁内二次核验 `!is_trusted()`，彻底杜绝并发竞态；
 /// 3. 清理后复检权限状态；仍未授权时调用 `CGRequestListenEventAccess()` 触发系统登记，并打开「系统设置 → 隐私与安全性 → 输入监控」。
 pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
     if is_trusted() {
@@ -955,40 +941,21 @@ pub fn spawn(app: AppHandle) {
         return;
     }
 
-    // 启动时初始化版本授权状态，仅在「旧版本曾授权 + 当前升级后未授权 + 本版本尚未自动清理」时自动清理一次失效 TCC 记录
+    // 启动时仅识别「是否已授权」与「是否为升级后失效态」，用于提示文案；绝不在后台静默执行 tccutil。
     let initially_trusted = is_trusted();
     let current_ver = current_app_version();
     let persisted = user_home()
         .map(|h| load_record_from(&h))
         .unwrap_or_default();
-    let post_update = !initially_trusted && is_post_update_record(&persisted, current_ver);
+    let (post_update, prev_auth_ver) =
+        resolve_startup_post_update(initially_trusted, &persisted, current_ver);
     if let Ok(mut state) = TCC_STATE.lock() {
         state.started_without_trust = !initially_trusted;
         state.is_post_update = post_update;
-        state.previous_authorized_version = if post_update {
-            persisted.last_authorized_version.clone()
-        } else {
-            None
-        };
+        state.previous_authorized_version = prev_auth_ver;
     }
     if initially_trusted {
         record_authorized_version_if_needed(current_ver);
-    } else if should_auto_reset_on_startup(initially_trusted, &persisted, current_ver) {
-        let reset_app = app.clone();
-        std::thread::spawn(move || {
-            let cleanup = perform_serialized_stale_cleanup(false);
-            if cleanup.outcome.attempted {
-                record_auto_reset_version(current_ver);
-            }
-            if cleanup.outcome.cleaned {
-                eprintln!(
-                    "[vibepaw] 检测到升级到 v{current_ver} 后「输入监控」失效，已自动清理旧版本 TCC 记录"
-                );
-            } else if let Some(ref detail) = cleanup.outcome.detail {
-                eprintln!("[vibepaw] 升级后自动清理旧 TCC 记录未生效（已平滑回退）: {detail}");
-            }
-            let _ = reset_app.emit("perm-status-updated", get_input_monitoring_status());
-        });
     }
 
     let bridge = app.state::<Arc<BridgeState>>().inner().clone();
@@ -1200,8 +1167,8 @@ mod tests {
     use super::{
         build_tcc_reset_spec, execute_tcc_reset_with_guard, fallback_poll_interval_ms,
         is_post_update_record, is_tap_enabled, load_record_from, poll_cursor_location,
-        public_key_edge, run_command_with_timeout, run_serialized_tcc_cleanup_with,
-        save_record_to, should_auto_reset_on_startup, should_relaunch_after_grant,
+        public_key_edge, resolve_startup_post_update, run_command_with_timeout,
+        run_serialized_tcc_cleanup_with, save_record_to, should_relaunch_after_grant,
         InputMonitoringRecord, TccResetCommandSpec, TccResetOutcome, FALLBACK_ACTIVE_HOLD_MS,
         FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS, MOUSE_MOVE_INTERVAL_MS, TCCUTIL_BIN,
         TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID,
@@ -1342,33 +1309,27 @@ mod tests {
     }
 
     #[test]
-    fn post_update_detection_and_once_per_version_auto_reset_guard() {
+    fn startup_post_update_detection_is_readonly_and_never_triggers_tccutil() {
         let fresh = InputMonitoringRecord::default();
         assert!(!is_post_update_record(&fresh, "1.6.13"));
-        assert!(!should_auto_reset_on_startup(false, &fresh, "1.6.13"));
+        assert_eq!(resolve_startup_post_update(false, &fresh, "1.6.13"), (false, None));
 
-        let same_ver = InputMonitoringRecord {
+        let prev = InputMonitoringRecord {
             last_authorized_version: Some("1.6.12".into()),
-            last_auto_reset_version: None,
         };
-        assert!(!is_post_update_record(&same_ver, "1.6.12"));
-        assert!(!should_auto_reset_on_startup(false, &same_ver, "1.6.12"));
+        // 同版本不视为升级
+        assert!(!is_post_update_record(&prev, "1.6.12"));
+        assert_eq!(resolve_startup_post_update(false, &prev, "1.6.12"), (false, None));
 
-        // 升级到新版本且权限失效 -> 首次启动自动清理一次
-        assert!(is_post_update_record(&same_ver, "1.6.13"));
-        assert!(should_auto_reset_on_startup(false, &same_ver, "1.6.13"));
-        // 若未来 Developer-ID 签名更新后权限依然有效 -> 绝对不触发清理
-        assert!(!should_auto_reset_on_startup(true, &same_ver, "1.6.13"));
+        // 升级到新版本且已授权（如 Developer-ID 签名延续权限）-> 非升级失效态
+        assert!(is_post_update_record(&prev, "1.6.13"));
+        assert_eq!(resolve_startup_post_update(true, &prev, "1.6.13"), (false, None));
 
-        // 同一新版本已经清理过一次后，不再重复清理
-        let already_reset = InputMonitoringRecord {
-            last_authorized_version: Some("1.6.12".into()),
-            last_auto_reset_version: Some("1.6.13".into()),
-        };
-        assert!(is_post_update_record(&already_reset, "1.6.13"));
-        assert!(!should_auto_reset_on_startup(false, &already_reset, "1.6.13"));
-        // 再次升级到 1.6.14 且失效时，允许再清理一次
-        assert!(should_auto_reset_on_startup(false, &already_reset, "1.6.14"));
+        // 升级到新版本且未授权 -> 仅标记 post_update 供弹窗展示引导文案，绝不自动调用 tccutil
+        assert_eq!(
+            resolve_startup_post_update(false, &prev, "1.6.13"),
+            (true, Some("1.6.12".to_string()))
+        );
     }
 
     #[test]
@@ -1392,9 +1353,16 @@ mod tests {
 
         let rec = InputMonitoringRecord {
             last_authorized_version: Some("1.6.12".into()),
-            last_auto_reset_version: Some("1.6.13".into()),
         };
         save_record_to(&tmp, &rec).expect("save should succeed");
+        assert_eq!(load_record_from(&tmp), rec);
+
+        // 兼容旧格式含未知字段的 JSON
+        std::fs::write(
+            tmp.join(".vibepaw").join("input-monitoring.json"),
+            r#"{"lastAuthorizedVersion":"1.6.12","lastAutoResetVersion":"1.6.13"}"#,
+        )
+        .expect("write legacy json");
         assert_eq!(load_record_from(&tmp), rec);
 
         // 损坏 JSON 时优雅回退默认值
@@ -1430,7 +1398,7 @@ mod tests {
         assert!(!trusted_res.outcome.attempted);
         assert!(trusted_res.post_trusted);
 
-        // 2. 并发两个线程（模拟启动自动清理 + 手动 CTA 按钮）共享同一锁：严格串行且仅清理一次
+        // 2. 并发两个线程（模拟双击或重复触发 CTA 按钮）共享同一锁：严格串行且仅清理一次
         let active = Arc::new(AtomicUsize::new(0));
         let max_concurrent = Arc::new(AtomicUsize::new(0));
         let run_count = Arc::new(AtomicUsize::new(0));
@@ -1499,7 +1467,6 @@ mod tests {
         let clean_home = base.path().join("clean_home");
         let rec = InputMonitoringRecord {
             last_authorized_version: Some("1.6.12".into()),
-            last_auto_reset_version: Some("1.6.13".into()),
         };
         save_record_to(&clean_home, &rec).expect("clean save should succeed");
         let target = clean_home.join(".vibepaw").join("input-monitoring.json");

@@ -333,6 +333,18 @@ function applyPreviewIfRequested() {
       isPostUpdate: true,
       previousAuthorizedVersion: "1.6.12",
       currentVersion: "1.6.13",
+      cleanedStaleEntry: false,
+      cleanupAttempted: false,
+    });
+    return true;
+  }
+  if (preview === "post_update_cleaned") {
+    uiState.openedSettings = true;
+    applyStatus({
+      trusted: false,
+      isPostUpdate: true,
+      previousAuthorizedVersion: "1.6.12",
+      currentVersion: "1.6.13",
       cleanedStaleEntry: true,
       cleanupAttempted: true,
     });

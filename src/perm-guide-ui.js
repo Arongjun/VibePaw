@@ -154,11 +154,11 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
     const versionNote =
       prevVer && curVer
         ? lang === "en"
-          ? `Updated v${prevVer} → v${curVer}`
-          : `已从 v${prevVer} 升级到 v${curVer}`
+          ? `Updated v${prevVer} → v${curVer} · Click below to clean & authorize`
+          : `检测到版本升级（v${prevVer} → v${curVer}）· 点下方一键清理旧记录`
         : lang === "en"
-          ? "Post-update re-authorization"
-          : "升级后 macOS 重置了授权";
+          ? "Version updated · Click below to clean old record & authorize"
+          : "检测到版本升级 · 点下方一键清理旧记录";
 
     return {
       mode: "post_update",
@@ -185,7 +185,7 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
           cleanedStaleEntry
             ? lang === "en"
               ? "Old record cleared"
-              : "已自动清旧项"
+              : "已清理旧记录"
             : lang === "en"
               ? "Clean & request"
               : "一键清旧授权",
@@ -198,14 +198,16 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
           ? [
               cleanedStaleEntry
                 ? [
-                    { text: "macOS reset permission after updating, and we auto-cleared the old entry. Click " },
-                    { strong: "Open Settings" },
-                    { text: " below." },
+                    { text: "Old record cleared! In " },
+                    { strong: "Input Monitoring" },
+                    { text: ", find VibePaw (or click " },
+                    { strong: openedSettings ? "Open Settings Again" : "Open Settings & Enable" },
+                    { text: ")." },
                   ]
                 : [
-                    { text: "macOS reset permission after updating. Click " },
+                    { text: "After updating, click " },
                     { strong: "Clean & Authorize" },
-                    { text: " to open Input Monitoring." },
+                    { text: ' below to clear the old record and open Input Monitoring — no manual "−" delete needed.' },
                   ],
               [
                 { text: "Switch " },
@@ -218,18 +220,14 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
           : [
               cleanedStaleEntry
                 ? [
-                    { text: "点下方" },
-                    { strong: "「去授权开启开关」" },
-                    { text: "打开系统" },
+                    { text: "旧版失效记录已清理；在" },
                     { strong: "「输入监控」" },
-                    { text: "列表（升级后旧记录已自动清理）。" },
+                    { text: "列表中找到 VibePaw 即可（未弹出可点下方再次打开）。" },
                   ]
                 : [
-                    { text: "点下方" },
+                    { text: "升级后点下方" },
                     { strong: "「一键清理并去授权」" },
-                    { text: "清理升级失效记录并打开" },
-                    { strong: "「输入监控」" },
-                    { text: "列表。" },
+                    { text: "一键清理旧记录并打开列表，无需手动点 − 删除。" },
                   ],
               [
                 { text: "打开 " },
@@ -246,14 +244,23 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
                 : "未能自动清理旧记录；若列表中仍有旧 VibePaw，请先点左下角 − 删除，再点「打开访达」拖入。",
             pulsing: false,
           }
-        : {
-            tone: "waiting",
-            text:
-              lang === "en"
-                ? "Listening for permission change — will auto-relaunch once enabled…"
-                : "正在自动监测授权状态，打开开关后将自动重启生效…",
-            pulsing: true,
-          },
+        : cleanedStaleEntry || openedSettings
+          ? {
+              tone: "waiting",
+              text:
+                lang === "en"
+                  ? "Listening for permission change — will auto-relaunch once enabled…"
+                  : "正在自动监测授权状态，打开开关后将自动重启生效…",
+              pulsing: true,
+            }
+          : {
+              tone: "muted",
+              text:
+                lang === "en"
+                  ? "Click below to clear the stale entry and open Settings — auto-relaunches once enabled."
+                  : "检测到版本升级，点下方一键清理旧记录并打开授权，开启开关后将自动重启生效。",
+              pulsing: false,
+            },
       primaryBtn: {
         text: openedSettings
           ? lang === "en"
