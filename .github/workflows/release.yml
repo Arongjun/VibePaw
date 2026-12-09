@@ -166,7 +166,7 @@ jobs:
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
             > macOS 覆盖更新后若「输入监控」列表中已有旧的 VibePaw，请先选中它点左下角 **−** 删掉，再把访达里的 VibePaw 重新拖入列表并点 **重启生效**。
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
 
@@ -197,10 +197,13 @@ jobs:
           rm -rf /tmp/finalize-latest
           mkdir -p /tmp/finalize-latest/assets /tmp/finalize-latest/out
 
-          gh release view "$RELEASE_TAG" \
+          if ! gh release view "$RELEASE_TAG" \
             --repo "$RELEASE_REPO" \
-            --json tagName,body,publishedAt,createdAt,assets \
-            > /tmp/finalize-latest/release.json
+            --json isDraft,tagName,body,publishedAt,createdAt,assets \
+            > /tmp/finalize-latest/release.json; then
+            gh api "repos/${RELEASE_REPO}/releases?per_page=30" \
+              > /tmp/finalize-latest/release.json
+          fi
 
           gh release download "$RELEASE_TAG" \
             --repo "$RELEASE_REPO" \
@@ -248,6 +251,19 @@ jobs:
             --repo "$RELEASE_REPO" \
             --clobber
           echo "Uploaded finalized latest.json to ${RELEASE_REPO}@${RELEASE_TAG}."
+
+      - name: Publish release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" \
+            --repo "$RELEASE_REPO" \
+            --draft=false \
+            --latest
+          echo "Atomically published ${RELEASE_REPO}@${RELEASE_TAG} as Latest after latest.json validation."
 
   sync-r2:
     name: Sync release assets to Cloudflare R2

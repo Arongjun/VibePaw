@@ -4635,7 +4635,9 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "fs2",
+ "futures-util",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -4645,6 +4647,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
  "uuid",
  "windows 0.58.0",
 ]

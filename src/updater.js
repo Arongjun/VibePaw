@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import { isUpdateInfoError } from "./updater-scheduler.js";
+
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
 const listen = T?.event?.listen ?? (async () => () => {});
@@ -217,12 +219,12 @@ function applyUpdateInfo(res) {
     S.errorMsg = "";
   } else {
     const msg = res.message || "";
-    const isErr = msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪");
+    const isErr = isUpdateInfoError(res);
     S.version = null;
     S.notes = "";
     if (isErr) {
       S.mode = "error";
-      S.errorMsg = msg;
+      S.errorMsg = msg || "检查更新失败，请检查网络或代理后重试";
     } else {
       S.mode = "latest";
       S.errorMsg = "";
