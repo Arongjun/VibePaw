@@ -8,9 +8,11 @@ import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
 import {
   MAX_BLUEPRINT_JSON_BYTES,
+  PLAZA_PUBLIC_URL,
   WORKSHOP_PUBLIC_URL,
   buildWorkshopShareUrl,
   decodePetInput,
+  extractPlazaCode,
   normalizeAgentPetBlueprint,
   normalizePetBlueprint,
 } from "./pet/pet-blueprint.js";
@@ -470,6 +472,7 @@ function pressKey(label, x) {
 
 listen("pet-input", (e) => {
   const p = e.payload;
+  touchPresenceActivity();
   if (p.kind === "keydown") {
     pressKey(p.label);
   } else if (p.kind === "keyup") {
@@ -501,6 +504,7 @@ listen("pet-input", (e) => {
 
 listen("pet-pointer", (e) => {
   const p = e.payload;
+  touchPresenceActivity();
   S.pointer = p;
   if (dragging && dragOrigin) {
     queueDragMove(
@@ -650,6 +654,13 @@ listen("pet-mcp-pending", () => {
       }
     })
     .catch(() => {});
+});
+
+listen("presence-changed", (e) => {
+  if (e?.payload && typeof e.payload === "object") {
+    S.presenceEnabled = !!e.payload.enabled;
+    updateMenuState();
+  }
 });
 
 listen("agent-api-changed", (e) => {
@@ -2055,6 +2066,227 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
   }, secs * 1000);
 }
 
+// ---- P2 工坊广场领养闭环：VP-XXXXXX → 拉取 → 非模态预览确认条 → Rust 严格落盘 ----
+
+async function adoptPlazaByCode(code) {
+  if (!T) {
+    window.open(`${PLAZA_PUBLIC_URL}?adopt=${encodeURIComponent(code)}`, "_blank");
+    return true;
+  }
+  showUpdateToast({
+    kind: "latest",
+    text: `正在从工坊广场拉取领养码 ${code}…`,
+    autoHideMs: 3000,
+  });
+  let res;
+  try {
+    res = await invoke("fetch_plaza_pet_by_code", { code });
+  } catch (err) {
+    showUpdateToast({
+      kind: "error",
+      text: `领养失败：${String(err || "").slice(0, 120)}`,
+      autoHideMs: 4200,
+    });
+    return false;
+  }
+  if (!res?.ok || !res.pet?.blueprint) {
+    showUpdateToast({
+      kind: "error",
+      text: res?.error === "not_found" ? `广场上没有找到领养码 ${code}` : `领养失败：${res?.error || "unknown"}`,
+      autoHideMs: 4200,
+    });
+    return false;
+  }
+  const pet = res.pet;
+  const norm = normalizePetBlueprint(pet.blueprint);
+  // 预览复用 agent 临时挂载通道：绝不落盘，60 秒无操作自动恢复原宠物
+  if (!agentPreviewOrigin) {
+    agentPreviewOrigin = {
+      skinId: SKIN().id,
+      customPetId: S.activeCustomPetId || null,
+    };
+  }
+  clearTimeout(agentPreviewRevertTimer);
+  S.activeCustomPet = norm;
+  syncActivePetUiTheme();
+  if (live?.id === "custom" && live?.setBlueprint) {
+    live.setBlueprint(norm);
+    layoutTopHud(true);
+  } else {
+    await mountLive("custom", norm);
+  }
+  syncHitShape();
+  wakeFrame();
+  const byBits = [pet.author || "广场玩家", pet.aiAgent].filter(Boolean).join(" × ");
+  showUpdateToast({
+    kind: "latest",
+    text: `领养预览「${pet.name || norm.name}」· ${byBits}（${code}）· 60 秒后自动恢复`,
+    actions: [
+      {
+        label: "确认领养",
+        variant: "upgrade",
+        onClick: () => {
+          hideUpdateToast();
+          confirmPlazaAdoption(code, norm);
+        },
+      },
+      {
+        label: "取消",
+        variant: "link",
+        onClick: () => {
+          cancelAgentPreviewTimer({ restore: true });
+          hideUpdateToast();
+        },
+      },
+    ],
+    autoHideMs: 60000,
+  });
+  agentPreviewRevertTimer = setTimeout(() => {
+    cancelAgentPreviewTimer({ restore: true });
+  }, 60000);
+  return true;
+}
+
+async function confirmPlazaAdoption(code, norm) {
+  if (!T) return;
+  try {
+    const res = await invoke("adopt_plaza_pet", { blueprint: norm, code });
+    if (res?.status === "already_exists") {
+      showUpdateToast({
+        kind: "latest",
+        text: `宠物列表已有同名作品「${res.existingName || norm.name}」，要用广场版本覆盖吗？`,
+        actions: [
+          {
+            label: "覆盖领养",
+            variant: "upgrade",
+            onClick: () => {
+              hideUpdateToast();
+              overwritePlazaAdoption(code, norm);
+            },
+          },
+          {
+            label: "保留原作品",
+            variant: "link",
+            onClick: () => {
+              hideUpdateToast();
+              cancelAgentPreviewTimer({ restore: true });
+            },
+          },
+        ],
+        autoHideMs: 30000,
+      });
+      return;
+    }
+    const outcome = res?.outcome;
+    if (!outcome?.pet) return;
+    cancelAgentPreviewTimer({ restore: false });
+    await applyAgentPetOutcome(outcome);
+    showUpdateToast({
+      kind: "latest",
+      text: `已领养广场作品「${outcome.pet.name || norm.name}」上桌 🎉`,
+      action: {
+        label: "撤销",
+        variant: "link",
+        onClick: () => undoLastAgentPetChange(),
+      },
+      autoHideMs: 6000,
+    });
+  } catch (e) {
+    const isFull = typeof e === "string" && e.includes("library_full");
+    showUpdateToast({
+      kind: "error",
+      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再领养" : `领养失败：${String(e || "").slice(0, 120)}`,
+      autoHideMs: 4200,
+    });
+  }
+}
+
+async function overwritePlazaAdoption(code, norm) {
+  if (!T) return;
+  try {
+    const res = await invoke("overwrite_plaza_pet", { blueprint: norm, code });
+    cancelAgentPreviewTimer({ restore: false });
+    await applyAgentPetOutcome(res);
+    showUpdateToast({
+      kind: "latest",
+      text: `已覆盖领养「${res?.pet?.name || norm.name}」上桌 🎉`,
+      action: {
+        label: "撤销",
+        variant: "link",
+        onClick: () => undoLastAgentPetChange(),
+      },
+      autoHideMs: 6000,
+    });
+  } catch (e) {
+    showUpdateToast({
+      kind: "error",
+      text: `领养失败：${String(e || "").slice(0, 120)}`,
+      autoHideMs: 4200,
+    });
+  }
+}
+
+// ---- P3 匿名陪伴计数：首启告知胶囊 + 菜单开关同步 + 宠种/活动信号 ----
+
+async function initPresence() {
+  if (!T) return;
+  try {
+    const st = await invoke("get_presence_settings");
+    if (st && typeof st === "object") {
+      S.presenceEnabled = !!st.enabled;
+      updateMenuState();
+      if (!st.noticeAcked) showPresenceNotice();
+    }
+  } catch {}
+  syncPresencePetKind();
+}
+
+function showPresenceNotice() {
+  showUpdateToast({
+    kind: "latest",
+    text: "匿名陪伴计数已默认开启：仅每 30 分钟匿名上报一次短期随机票据与当前宠种（自创宠统一报 custom），不记录按键、IP 或长期 ID，可随时在「偏好与工具」一键关闭",
+    actions: [
+      {
+        label: "知道了",
+        variant: "upgrade",
+        onClick: () => {
+          hideUpdateToast();
+          invoke("ack_presence_notice").catch(() => {});
+        },
+      },
+      {
+        label: "关闭计数",
+        variant: "link",
+        onClick: () => {
+          hideUpdateToast();
+          invoke("set_presence_enabled", { enabled: false })
+            .then((res) => {
+              if (res && typeof res === "object") S.presenceEnabled = !!res.enabled;
+              invoke("ack_presence_notice").catch(() => {});
+              updateMenuState();
+            })
+            .catch(() => {});
+        },
+      },
+    ],
+    autoHideMs: 0,
+  });
+}
+
+function syncPresencePetKind() {
+  if (!T) return;
+  const kind = S.activeCustomPetId ? "custom" : SKIN().id;
+  invoke("set_presence_pet_kind", { kind }).catch(() => {});
+}
+
+function touchPresenceActivity() {
+  if (!T) return;
+  const now = performance.now();
+  if (now - (S.lastPresenceTouchAt || -1e9) < 60000) return;
+  S.lastPresenceTouchAt = now;
+  invoke("touch_presence_activity").catch(() => {});
+}
+
 async function undoLastAgentPetChange() {
   if (!T) return;
   try {
@@ -3339,6 +3571,7 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   S.puffs.length = 0;
   S.wasStriking = false;
   syncHitShape();
+  syncPresencePetKind();
   updateMenuState();
   wakeFrame();
 }
@@ -3391,6 +3624,10 @@ async function loadThemeOrPetText(text, _fileName = "") {
       await importCustomPetBlueprint(pet, { activate: true, toast: true });
       return true;
     }
+    const plazaCode = extractPlazaCode(raw);
+    if (plazaCode) {
+      return await adoptPlazaByCode(plazaCode);
+    }
     const parsed = JSON.parse(raw);
     const norm = normalizeTheme(parsed);
     if (!norm) {
@@ -3440,6 +3677,10 @@ async function importWorkshopFromClipboard() {
   if (decoded) {
     await importCustomPetBlueprint(decoded, { activate: true, toast: true });
     return true;
+  }
+  const plazaCode = extractPlazaCode(raw);
+  if (plazaCode) {
+    return await adoptPlazaByCode(plazaCode);
   }
   // 剪贴板中尚未识别到工坊短码：自动展开控制中心内的可聚焦粘贴导入面板（避开 WKWebView 失效的 window.prompt）
   S.menuMoreOpen = true;
@@ -3511,7 +3752,7 @@ window.addEventListener("drop", (e) => {
     return;
   }
   const droppedText = e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "";
-  if (droppedText && decodePetInput(droppedText)) {
+  if (droppedText && (decodePetInput(droppedText) || extractPlazaCode(droppedText))) {
     e.preventDefault();
     loadThemeOrPetText(droppedText);
   }
@@ -3741,6 +3982,7 @@ async function switchSkin(id) {
   S.wasStriking = false;
   localStorage.setItem("vibepaw.skin", id);
   syncHitShape();
+  syncPresencePetKind();
   updateMenuState();
   wakeFrame();
 }
@@ -3878,6 +4120,7 @@ function buildMenuStateSnapshot() {
       peek: !!S.peekSide,
       ai: !!S.aiEnabled,
       lock: !!S.locked,
+      presence: !!S.presenceEnabled,
       breakReminder: !!encPrefs.breakReminder,
     },
     encourage: {
@@ -4249,6 +4492,26 @@ async function handleMenuAction(act, data = {}) {
     closeMenu();
     if (T) invoke("open_external_url", { url: WORKSHOP_PUBLIC_URL }).catch(() => {});
     else window.open(WORKSHOP_PUBLIC_URL, "_blank");
+    return;
+  }
+  else if (act === "plaza-open") {
+    closeMenu();
+    if (T) invoke("open_external_url", { url: PLAZA_PUBLIC_URL }).catch(() => {});
+    else window.open(PLAZA_PUBLIC_URL, "_blank");
+    return;
+  }
+  else if (act === "presence-toggle") {
+    if (T) {
+      invoke("set_presence_enabled", { enabled: !S.presenceEnabled })
+        .then((res) => {
+          if (res && typeof res === "object") S.presenceEnabled = !!res.enabled;
+          updateMenuState();
+        })
+        .catch(() => {});
+      return;
+    }
+    S.presenceEnabled = !S.presenceEnabled;
+    updateMenuState();
     return;
   } else if (act === "workshop-paste") {
     closeMenu();
@@ -4981,6 +5244,7 @@ async function start() {
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
     invoke("get_app_version").then((v) => { S.appVersion = v || "1.7.0"; updateMenuState(); }).catch(() => {});
+    initPresence();
     invoke("get_agent_api_status")
       .then((st) => {
         if (st && typeof st === "object") {

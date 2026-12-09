@@ -121,10 +121,22 @@ test("SKILL.md documents every declarative enum verbatim and mirrors the schema 
     "apply_whitelist_patch must accept declarative fields",
   );
 
-  // SKILL.md JSON example must match the schema's canonical example exactly
-  const jsonBlock = skillMd.match(/```json\n([\s\S]*?)```/);
+  // SKILL.md JSON example must match the schema's canonical example exactly.
+  // 兼容 Windows CI 的 CRLF 检出：```json 行尾可能是 \r\n，正则必须同时接受两种换行。
+  const jsonBlock = skillMd.match(/```json\r?\n([\s\S]*?)```/);
   assert.ok(jsonBlock, "SKILL.md missing json example block");
   assert.deepEqual(JSON.parse(jsonBlock[1]), schema.examples[0]);
+});
+
+test("Markdown json-block regex stays green under Windows CRLF checkouts", () => {
+  // 显式构造 \r\n 输入回归断言：即使 SKILL.md 被 core.autocrlf 检出为 CRLF，
+  // 代码块提取正则也必须精确命中同一 JSON 负载。
+  const crlfSkill = "intro\r\n```json\r\n{\"a\":1}\r\n```\r\noutro";
+  const m = crlfSkill.match(/```json\r?\n([\s\S]*?)```/);
+  assert.ok(m, "regex must match fenced json block followed by CRLF");
+  assert.deepEqual(JSON.parse(m[1]), { a: 1 });
+  const lfSkill = "intro\n```json\n{\"a\":1}\n```\noutro";
+  assert.deepEqual(JSON.parse(lfSkill.match(/```json\r?\n([\s\S]*?)```/)[1]), { a: 1 });
 });
 
 test("JS normalized blueprints only carry keys inside Rust ROOT_ALLOWED whitelist (zero field loss)", () => {

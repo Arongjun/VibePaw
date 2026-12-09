@@ -1393,6 +1393,9 @@ body.resolved-dark .menu {
 .menu .ws-qbtn.is-import[aria-expanded="true"] {
   background: var(--pm-accent-hover);
 }
+.menu .ws-qbtn.ws-qbtn-wide {
+  grid-column: 1 / -1;
+}
 .ws-import-panel {
   padding: 6px;
   border-top: 0.5px solid var(--pm-divider);

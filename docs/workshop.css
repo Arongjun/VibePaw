@@ -672,6 +672,96 @@ body {
   font-size: 12px;
 }
 
+/* ==================== 一键发布到工坊广场（非模态内联区） ==================== */
+.plaza-dock {
+  border-radius: 16px;
+  padding: 13px 15px;
+  background: linear-gradient(180deg, #fffdf9 0%, #fdf1e3 100%);
+  border: 1px dashed var(--accent-line);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plaza-dock .pd-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pd-form {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.pd-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-body);
+  cursor: pointer;
+  user-select: none;
+}
+
+.pd-confirm input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.pd-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pd-actions .primary-btn {
+  padding: 8px 16px;
+  font-size: 12.5px;
+}
+
+.pd-status {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.plaza-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--ivory);
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  padding: 11px 14px;
+}
+
+.pr-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.pr-code {
+  font-family: "SF Mono", ui-monospace, Menlo, monospace;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--accent-hover);
+}
+
+@media (max-width: 640px) {
+  .pd-form { grid-template-columns: 1fr; }
+}
+
 /* ==================== 暖纸感 AI 捏宠协作卡片 ==================== */
 .ai-skill-card {
   grid-column: 1 / -1;

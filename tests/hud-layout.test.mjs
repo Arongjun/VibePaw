@@ -355,7 +355,7 @@ test("HUD CSS & render loop enforce anti-jitter locks (tabular-nums, single-line
 
   // 4. Zero shell scale() or vertical translateY() animations on HUD pill/bubble containers
   for (const kfName of ["ai-pill-in", "ai-pill-out", "ai-pulse", "ai-rate-dot"]) {
-    const kfMatch = css.match(new RegExp(`@keyframes\\s+${kfName}\\s*\\{([\\s\\S]*?)\\n\\}`));
+    const kfMatch = css.match(new RegExp(`@keyframes\\s+${kfName}\\s*\\{([\\s\\S]*?)\\r?\\n\\}`));
     assert.ok(kfMatch, `missing @keyframes ${kfName}`);
     assert.doesNotMatch(kfMatch[1], /scale\s*\(/, `@keyframes ${kfName} must not use scale()`);
     assert.doesNotMatch(kfMatch[1], /translateY\s*\(/, `@keyframes ${kfName} must not use translateY()`);

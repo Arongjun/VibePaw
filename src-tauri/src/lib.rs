@@ -12,6 +12,8 @@ pub mod custom_pets;
 mod hit;
 mod keys;
 pub mod mcp;
+mod plaza;
+mod presence;
 pub mod safe_fs;
 mod token_stats;
 mod updater;
@@ -805,6 +807,8 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "obs-copy",
     "peek",
     "perm",
+    "plaza-open",
+    "presence-toggle",
     "privacy",
     "quit",
     "quota-widget",
@@ -871,14 +875,14 @@ fn is_allowed_sensitive_window(caller_label: &str) -> bool {
     matches!(caller_label, "main" | "pet-menu")
 }
 
-fn require_main_window(caller_label: &str, cmd: &str) -> Result<(), String> {
+pub(crate) fn require_main_window(caller_label: &str, cmd: &str) -> Result<(), String> {
     if caller_label != "main" {
         return Err(format!("unauthorized {cmd} caller: {caller_label}"));
     }
     Ok(())
 }
 
-fn require_sensitive_window(caller_label: &str, cmd: &str) -> Result<(), String> {
+pub(crate) fn require_sensitive_window(caller_label: &str, cmd: &str) -> Result<(), String> {
     if !is_allowed_sensitive_window(caller_label) {
         return Err(format!("unauthorized {cmd} caller: {caller_label}"));
     }
@@ -2016,6 +2020,7 @@ pub fn run() {
             input::spawn(app.handle().clone());
             ai_monitor::spawn(app.handle().clone());
             cursor_theme::spawn_guard(app.handle().clone());
+            presence::spawn(app.handle());
             if ai_quota::should_auto_open_widget() {
                 let h = app.handle().clone();
                 let allow_focus = !launched_by_autostart;
@@ -2144,6 +2149,15 @@ pub fn run() {
             ai_monitor::set_ai_monitor_enabled,
             ai_monitor::dismiss_ai_tool,
             ai_monitor::focus_ai_tool,
+            plaza::fetch_plaza_pet_by_code,
+            plaza::adopt_plaza_pet,
+            plaza::overwrite_plaza_pet,
+            plaza::publish_custom_pet_to_plaza,
+            presence::get_presence_settings,
+            presence::set_presence_enabled,
+            presence::ack_presence_notice,
+            presence::set_presence_pet_kind,
+            presence::touch_presence_activity,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -54,6 +54,7 @@ const sfx = createSfxEngine();
 const I18N = {
   zh: {
     navWorkshop: "3D 捏宠工坊",
+    navPlaza: "工坊广场",
     navDownload: "免费下载",
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
@@ -229,9 +230,13 @@ const I18N = {
     sponsorStar: "GitHub Star ↗",
     sponsorQrCaption: "微信扫一扫赞赏",
     footerWorkshop: "3D 角色创意工坊",
+    presenceCustomKind: "自创宠",
+    presenceText: (total, parts) =>
+      `此时此刻 · 全球 ${total} 只 VibePaw 正在桌角陪伴${parts.length ? `（${parts.join(" · ")}）` : ""}`,
   },
   en: {
     navWorkshop: "3D Workshop",
+    navPlaza: "Plaza",
     navDownload: "Download",
     heroKicker: "macOS & Windows · Open Source GPL-3.0",
     heroTitle: "A quiet 3D companion for the corner of your desk.",
@@ -407,6 +412,9 @@ const I18N = {
     sponsorStar: "Star on GitHub ↗",
     sponsorQrCaption: "Scan with WeChat to Tip",
     footerWorkshop: "3D Pet Workshop",
+    presenceCustomKind: "Custom",
+    presenceText: (total, parts) =>
+      `Right now · ${total} VibePaws keeping desks company worldwide${parts.length ? ` (${parts.join(" · ")})` : ""}`,
   },
 };
 
@@ -673,6 +681,88 @@ function applyLang() {
   updateSandboxStateLabel();
   renderSmartDownload();
   renderInlineReportPoster();
+  renderPresenceStrip();
+}
+
+/* ---------------- 全球桌角陪伴大盘（api.vibepaw.app · 3s 超时 · 彻底静默降级） ---------------- */
+const PRESENCE_STATS_URL = "https://api.vibepaw.app/api/v1/presence/stats";
+const PRESENCE_CACHE_KEY = "vibepaw.presence.stats";
+const PRESENCE_CACHE_TTL_MS = 60 * 1000;
+const presenceStripEl = document.getElementById("presence-strip");
+const presenceTextEl = document.getElementById("presence-text");
+let presenceStats = null;
+
+function presencePetLabel(kind, d) {
+  const map = {
+    capybara: d.skinCapybara,
+    rilakkuma: d.skinRilakkuma,
+    hellokitty: d.skinHelloKitty,
+    usagi: d.skinUsagi,
+    dimo: d.skinDimo,
+    doll: d.skinDoll,
+    cat: d.skinCat,
+    custom: d.presenceCustomKind,
+  };
+  return map[kind] || null;
+}
+
+function renderPresenceStrip() {
+  if (!presenceStripEl || !presenceTextEl) return;
+  // 断网 / 超时 / 熔断 / onlineCount <= 0 → 彻底静默隐藏，绝不留尴尬 0 数字
+  if (!presenceStats || presenceStats.degraded || !(presenceStats.onlineCount > 0)) {
+    presenceStripEl.hidden = true;
+    return;
+  }
+  const d = I18N[lang];
+  const byPet = presenceStats.byPet && typeof presenceStats.byPet === "object" ? presenceStats.byPet : {};
+  const parts = Object.entries(byPet)
+    .map(([kind, n]) => [presencePetLabel(kind, d), Number(n) || 0])
+    .filter(([label, n]) => label && n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([label, n]) => `${label} ${n}`);
+  presenceTextEl.textContent = d.presenceText(presenceStats.onlineCount, parts);
+  presenceStripEl.hidden = false;
+}
+
+async function initPresenceStrip() {
+  if (!presenceStripEl || !presenceTextEl) return;
+  // 极简验收预览 hook：?presence_preview=1 注入示例数据，不影响默认行为
+  if (new URLSearchParams(location.search).has("presence_preview")) {
+    presenceStats = {
+      onlineCount: 128,
+      byPet: { capybara: 56, cat: 31, custom: 24 },
+      degraded: false,
+    };
+    renderPresenceStrip();
+    return;
+  }
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(PRESENCE_CACHE_KEY) || "null");
+    if (cached && Date.now() - cached.t < PRESENCE_CACHE_TTL_MS) {
+      presenceStats = cached.data;
+      renderPresenceStrip();
+      return;
+    }
+  } catch { /* sessionStorage 不可用直接走网络 */ }
+  const ctl = new AbortController();
+  const timeout = setTimeout(() => ctl.abort(), 3000);
+  try {
+    const res = await fetch(PRESENCE_STATS_URL, { signal: ctl.signal, cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || typeof data !== "object" || data.degraded) return;
+    presenceStats = {
+      onlineCount: Number(data.onlineCount) || 0,
+      byPet: data.byPet && typeof data.byPet === "object" ? data.byPet : {},
+      degraded: false,
+    };
+    try {
+      sessionStorage.setItem(PRESENCE_CACHE_KEY, JSON.stringify({ t: Date.now(), data: presenceStats }));
+    } catch { /* 缓存失败不影响展示 */ }
+    renderPresenceStrip();
+  } catch { /* 网络失败静默隐藏 */ }
+  finally { clearTimeout(timeout); }
 }
 
 /* ---------------- 首屏实时 3D 舞台 ---------------- */
@@ -1848,6 +1938,7 @@ if (hashTheme) {
   btnDressupToggle?.setAttribute("aria-expanded", "true");
 }
 resize2d();
+initPresenceStrip();
 window.addEventListener("resize", resize2d);
 if (typeof ResizeObserver !== "undefined") {
   new ResizeObserver(() => resize2d()).observe(stageWrap);

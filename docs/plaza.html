@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibePaw 3D 工坊广场 — 全球创作者 3D 桌宠画廊 · VP-XXXXXX 一键领养</title>
+  <meta name="description" content="VibePaw 3D 工坊广场：浏览全球创作者分享的原创 3D 桌面陪伴搭子，按 VP-XXXXXX 领养码一键领养到你的桌角，Author × AI Agent 联合署名，免费开源零付费。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="VibePaw 3D 工坊广场 — 全球创作者 3D 桌宠画廊" />
+  <meta property="og:description" content="浏览全球创作者分享的原创 3D 桌面搭子，按 VP-XXXXXX 领养码一键领养到免费开源的 VibePaw 桌角。" />
+  <meta property="og:url" content="https://vibepaw.app/plaza" />
+  <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="canonical" href="https://vibepaw.app/plaza" />
+  <link rel="icon" href="logo.png" type="image/png" />
+  <link rel="stylesheet" href="plaza.css?v=1.7.0" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="index.html">
+        <img src="logo.png" width="28" height="28" alt="VibePaw" />
+        <span class="brand-name">VibePaw</span>
+        <span class="ver-tag">v1.7.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a class="nav-link" href="workshop.html" data-i18n="navWorkshop">3D 捏宠工坊</a>
+        <a class="nav-link active" href="plaza.html" aria-current="page" data-i18n="navPlaza">工坊广场</a>
+        <button id="lang-btn" class="nav-lang" type="button" aria-label="Switch language">EN</button>
+        <a class="nav-link nav-gh" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn-ink sm" href="index.html#downloads" data-i18n="navDownload">免费下载</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="plaza-hero">
+      <p class="plaza-kicker" data-i18n="plazaKicker">VIBEPAW PLAZA · 创作者共享画廊</p>
+      <h1 class="plaza-title" data-i18n="plazaTitle">3D 工坊广场</h1>
+      <p class="plaza-lead" data-i18n="plazaLead">
+        这里陈列着全球创作者在 3D 捏宠工坊里诞生的原创桌角搭子——每一只都有专属的 VP-XXXXXX 领养码。喜欢哪只，领回你的桌角吧。
+      </p>
+      <div class="plaza-hero-actions">
+        <a class="btn-ink" href="workshop.html" data-i18n="plazaGoWorkshop">去捏一只自己的 ↗</a>
+        <a class="btn-paper" href="#adopt-guide" data-i18n="plazaGuideJump">领养指引</a>
+      </div>
+    </section>
+
+    <div class="plaza-toolbar">
+      <div class="plaza-search">
+        <svg class="search-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
+        </svg>
+        <input id="plaza-q" type="search" maxlength="48" data-i18n-placeholder="searchPh" placeholder="搜索作品名或创作者…" aria-label="搜索广场作品" />
+      </div>
+      <div class="sort-pills" role="group" aria-label="排序">
+        <button id="sort-popular" class="sort-pill active" type="button" data-i18n="sortPopular">🔥 最热</button>
+        <button id="sort-latest" class="sort-pill" type="button" data-i18n="sortLatest">🕐 最新</button>
+      </div>
+      <p id="plaza-status" class="plaza-status" role="status" aria-live="polite"></p>
+    </div>
+
+    <!-- 离线 / 未部署优雅兜底提示（在线时保持隐藏） -->
+    <div id="plaza-offline" class="plaza-offline-note" hidden>
+      <div class="offline-card">
+        <span class="oc-ico" aria-hidden="true">🍊</span>
+        <span data-i18n="offlineNote">广场云端暂时还没睡醒（api.vibepaw.app 待部署或网络开小差）——先逛逛下方的官方示例盲盒画廊，捏完自己的作品也可以一键导出或复制导入链接。</span>
+      </div>
+    </div>
+
+    <div id="plaza-gallery" class="plaza-gallery" role="list" aria-label="Plaza Pets"></div>
+
+    <section class="plaza-guide" id="adopt-guide" aria-label="领养指引">
+      <div class="guide-card">
+        <h2 data-i18n="guideTitle">把喜欢的小家伙领回桌角</h2>
+        <p class="guide-sub" data-i18n="guideSub">每张作品卡都可以复制 VP-XXXXXX 领养码或完整蓝图 JSON；3 步即可领养到免费开源的 VibePaw 桌面端。</p>
+        <div class="guide-steps">
+          <div class="guide-step">
+            <span class="gs-num">1</span>
+            <div>
+              <strong data-i18n="g1Title">复制领养码或蓝图 JSON</strong>
+              <p data-i18n="g1Desc">在作品卡上点「复制领养码」，或直接「复制蓝图 JSON」拿到完整 v2 蓝图。</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="gs-num">2</span>
+            <div>
+              <strong data-i18n="g2Title">打开桌面端「导入自创宠」</strong>
+              <p data-i18n="g2Desc">右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」，粘贴 VP-XXXXXX 领养码。</p>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="gs-num">3</span>
+            <div>
+              <strong data-i18n="g3Title">预览确认，即刻上桌</strong>
+              <p data-i18n="g3Desc">桌面端会自动拉取并在预览确认条里展示这只小家伙，点头后它就正式入住你的桌角啦。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>
+      <span>GPL-3.0</span>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a>
+      <span class="f-sep" aria-hidden="true">·</span>
+      <a href="https://github.com/Arongjun/VibePaw/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+    </p>
+  </footer>
+
+  <div id="ws-toast" class="ws-toast" hidden></div>
+
+  <script type="module" src="plaza.js?v=1.7.0"></script>
+</body>
+</html>

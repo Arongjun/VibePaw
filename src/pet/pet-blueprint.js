@@ -12,6 +12,7 @@ import { ACCESSORY_TYPES } from "./theme-kit.js";
 
 export const WEBSITE_PUBLIC_URL = "https://vibepaw.app";
 export const WORKSHOP_PUBLIC_URL = "https://vibepaw.app/workshop";
+export const PLAZA_PUBLIC_URL = "https://vibepaw.app/plaza";
 export const REPO_PUBLIC_URL = "https://github.com/Arongjun/VibePaw";
 export const RELEASES_PUBLIC_URL = "https://github.com/Arongjun/VibePaw/releases";
 
@@ -1895,6 +1896,19 @@ export function decodePetInput(input) {
   } catch {
     return null;
   }
+}
+
+/**
+ * 从自由输入中提取工坊广场领养码：支持裸 `VP-XXXXXX` 与
+ * `https://vibepaw.app/plaza?adopt=VP-XXXXXX` 分享链接（大小写归一）。
+ */
+export function extractPlazaCode(input) {
+  const text = String(input || "").trim();
+  if (!text || text.length > MAX_SHARE_CODE_LENGTH) return "";
+  const m = text.match(/VP-[A-Za-z0-9]{6}/);
+  if (!m) return "";
+  const code = m[0].toUpperCase();
+  return /^VP-[A-Z0-9]{6}$/.test(code) ? code : "";
 }
 
 export function petToThemeExtract(bp) {

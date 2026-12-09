@@ -42,7 +42,8 @@
         "./cursor/capybara-renderer.js": "./cursor/capybara-renderer.js?v=1.7.0",
         "./cursor/rilakkuma-renderer.js": "./cursor/rilakkuma-renderer.js?v=1.7.0",
         "./cursor/hellokitty-renderer.js": "./cursor/hellokitty-renderer.js?v=1.7.0",
-        "./cursor/usagi-renderer.js": "./cursor/usagi-renderer.js?v=1.7.0"
+        "./cursor/usagi-renderer.js": "./cursor/usagi-renderer.js?v=1.7.0",
+        "./plaza.js": "./plaza.js?v=1.7.0"
       }
     }
   </script>
@@ -74,6 +75,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a class="nav-link nav-workshop" href="workshop.html" data-i18n="navWorkshop">3D 捏宠工坊</a>
+        <a class="nav-link nav-plaza" href="plaza.html" data-i18n="navPlaza">工坊广场</a>
         <button id="lang-btn" class="nav-lang" type="button" aria-label="Switch language">EN</button>
         <a class="nav-link nav-gh" href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -244,6 +246,15 @@
         </div>
       </div>
     </section>
+
+    <!-- 嵌入式「全球桌角陪伴大盘」暖纸单行胶囊：仅在 api.vibepaw.app 返回 onlineCount>0 时展示，断网/超时/熔断彻底静默 -->
+    <aside id="presence-strip" class="presence-strip" hidden role="status" aria-live="polite">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"/>
+        <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>
+      </svg>
+      <span id="presence-text"></span>
+    </aside>
 
     <!-- 展区 01：7 位 3D 手办陈列架 × 网页内 60fps 实时 17 态动态光标实验室 -->
     <section class="exhibit" id="showcase-cast" aria-label="Seven 3D Figurines and Live Animated Cursor Lab">
