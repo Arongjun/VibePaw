@@ -3,8 +3,20 @@
 
 //! 跨平台本机安全文件系统原语：
 //! - 拒绝符号链接（目标文件、关键父目录、以及可信根 `vibepaw` 之下的每一级祖先均校验）
-//! - Unix 使用 `O_NOFOLLOW`、`0700` 目录、`0600` 临时文件写入、`sync_all` 后二次校验再原子 `rename`
-//! - Windows 使用 `MoveFileExW`（`REPLACE_EXISTING | WRITE_THROUGH`）原子替换，并校验重解析点
+//! - Unix（macOS / Linux）：从可信根目录（路径中最末一个 `vibepaw` / `.vibepaw` 组件；
+//!   若不存在则回退为父目录本身）逐段 `openat(O_NOFOLLOW | O_DIRECTORY)` 拿到
+//!   **固定不漂移的最终父目录 `OwnedFd`**，此后读/写/删/替换全部严格基于该
+//!   `parent_fd` 执行相对系统调用（`openat` / `renameat` / `unlinkat` / `linkat` /
+//!   `fstatat` / `fchmod` / `mkdirat`），绝不把拼接后的完整路径交给第二次路径解析，
+//!   从而在可信根之内消除「检查通过后被换软链」的 TOCTOU 窗口。
+//!   注意边界：可信根之上的系统级祖先（如 macOS `/var` → `/private/var`）仍按路径
+//!   解析一次（与既有策略一致，刻意放行）；真正锚定的范围是可信根及其子树。
+//! - Windows：文件替换前逐级以 `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`
+//!   打开祖先目录句柄，并用 `GetFileInformationByHandleEx(FileAttributeTagInfo)`
+//!   校验**已打开句柄自身**非重解析点，再以 `MoveFileExW`
+//!   （`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`）原子替换。
+//!   Windows 无 `openat`-级目录句柄锚定原语：检查与替换之间仍存在平台固有的
+//!   路径重解析窗口，静态软链单测不构成并发 TOCTOU 竞态证明。
 //! - 防止 TOCTOU 覆盖、符号链接劫持与任意大文件读取 DoS
 //!
 //! 权限边界如实界定：Unix 侧文件严格 `0600`、目录严格 `0700`（设置失败一律返回 Err）；
@@ -17,15 +29,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::ffi::CString;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
+use std::path::Component;
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// 平台对应的 `O_NOFOLLOW` 标志（macOS: `0x0100`, Linux: `0x20000`）。
-#[cfg(target_os = "macos")]
-const UNIX_O_NOFOLLOW: i32 = 0x0100;
-#[cfg(all(unix, not(target_os = "macos")))]
-const UNIX_O_NOFOLLOW: i32 = 0x20000;
 
 /// 确认路径本身不是符号链接；若不存在返回 `Ok(None)`，若为符号链接返回 `PermissionDenied`。
 pub fn ensure_not_symlink(path: &Path, label: &str) -> io::Result<Option<fs::Metadata>> {
@@ -122,7 +136,8 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 检查目标文件路径及其父目录（含祖父目录若存在）均非符号链接。
+/// 检查目标文件路径及其父目录（含祖父目录若存在）均非符号链接（仅 Windows 路径使用）。
+#[cfg(windows)]
 fn ensure_file_ancestors_safe(path: &Path) -> io::Result<&Path> {
     let dir = path.parent().ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "目标文件缺少父目录")
@@ -159,8 +174,450 @@ fn ensure_file_ancestors_safe(path: &Path) -> io::Result<&Path> {
     Ok(dir)
 }
 
+// ---------------------------------------------------------------------------
+// Unix：基于可信目录句柄的相对读写/替换（openat / renameat / unlinkat / linkat）
+// ---------------------------------------------------------------------------
+
+/// 把 `ELOOP`（O_NOFOLLOW 命中符号链接）统一翻译为 `PermissionDenied`。
+#[cfg(unix)]
+fn map_fd_err(e: io::Error) -> io::Error {
+    if e.raw_os_error() == Some(libc::ELOOP) {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "安全拦截：路径组件为符号链接，拒绝访问",
+        )
+    } else {
+        e
+    }
+}
+
+#[cfg(unix)]
+fn c_name(os: &std::ffi::OsStr) -> io::Result<CString> {
+    CString::new(os.as_bytes()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "路径组件含 NUL 字节")
+    })
+}
+
+/// 一次性以 `O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC` 打开目录路径（仅可信锚点本身；
+/// 其之上的系统级祖先如 `/var` 按内核语义解析一次，刻意放行）。
+#[cfg(unix)]
+fn open_dir_path(path: &Path) -> io::Result<OwnedFd> {
+    let c = c_name(path.as_os_str())?;
+    let fd = unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(map_fd_err(io::Error::last_os_error()));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// 在 `dirfd` 目录句柄内以 `O_NOFOLLOW | O_DIRECTORY` 打开子目录组件。
+#[cfg(unix)]
+fn open_dir_at(dirfd: RawFd, name: &CString) -> io::Result<OwnedFd> {
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(map_fd_err(io::Error::last_os_error()));
+    }
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(unix)]
+fn fstat_fd(fd: RawFd) -> io::Result<libc::stat> {
+    let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(st)
+}
+
+/// 在 `dirfd` 内查询 `name` 的元数据（`AT_SYMLINK_NOFOLLOW`：符号链接返回其自身）。
+#[cfg(unix)]
+fn fstatat_nofollow(dirfd: RawFd, name: &CString) -> io::Result<libc::stat> {
+    let mut st = unsafe { std::mem::zeroed::<libc::stat>() };
+    if unsafe { libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        return Err(map_fd_err(io::Error::last_os_error()));
+    }
+    Ok(st)
+}
+
+/// 目标若存在必须为普通文件（符号链接 `S_IFLNK` 与其余类型一律拒绝）；不存在返回 `Ok(())`。
+#[cfg(unix)]
+fn check_target_regular(dirfd: RawFd, name: &CString) -> io::Result<()> {
+    match fstatat_nofollow(dirfd, name) {
+        Ok(st) => {
+            if (st.st_mode & libc::S_IFMT) == libc::S_IFREG {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "安全拦截：目标路径不是普通文件，拒绝访问",
+                ))
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// 取得**固定不漂移**的 `dir` 目录句柄：
+/// 从可信根（路径中最末 `vibepaw` / `.vibepaw` 组件）开始，逐段执行
+/// `openat(dirfd, comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`；
+/// `create` 为真且组件不存在时先 `mkdirat(dirfd, comp, 0o700)`，随后立即
+/// `openat` + `fstat` 确认为目录并 `fchmod(fd, 0o700)`。
+/// 无可信根组件时回退为一次性 `O_NOFOLLOW` 打开 `dir` 本身。
+#[cfg(unix)]
+fn secure_parent_fd(dir: &Path, create: bool) -> io::Result<OwnedFd> {
+    let comps: Vec<Component> = dir.components().collect();
+    let root_idx = comps.iter().rposition(|c| {
+        matches!(c.as_os_str().to_str(), Some("vibepaw") | Some(".vibepaw"))
+    });
+    let Some(root_idx) = root_idx else {
+        // 无可信根：沿用旧语义，确保目录存在后一次性 O_NOFOLLOW 打开
+        if create {
+            ensure_secure_dir(dir)?;
+        }
+        return open_dir_path(dir);
+    };
+
+    // 锚点之上的祖先允许系统级软链（如 /var），但锚点自身严禁符号链接（O_NOFOLLOW）
+    let anchor: PathBuf = comps[..=root_idx].iter().collect();
+    let mut fd = match open_dir_path(&anchor) {
+        Ok(fd) => fd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+            ensure_secure_dir(dir)?;
+            open_dir_path(&anchor)?
+        }
+        Err(e) => return Err(e),
+    };
+
+    for comp in &comps[root_idx + 1..] {
+        let Component::Normal(name) = comp else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "可信根内路径组件不合法",
+            ));
+        };
+        let c = c_name(name)?;
+        match open_dir_at(fd.as_raw_fd(), &c) {
+            Ok(child) => fd = child,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+                let rc = unsafe { libc::mkdirat(fd.as_raw_fd(), c.as_ptr(), 0o700) };
+                if rc != 0 {
+                    let me = map_fd_err(io::Error::last_os_error());
+                    if me.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(me);
+                    }
+                }
+                let child = open_dir_at(fd.as_raw_fd(), &c)?;
+                let st = fstat_fd(child.as_raw_fd())?;
+                if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "目录校验失败，拒绝继续",
+                    ));
+                }
+                if unsafe { libc::fchmod(child.as_raw_fd(), 0o700) } != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                fd = child;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    // 末级父目录权限收紧为 0700（与 ensure_secure_dir 语义一致；失败一律返回 Err）
+    if create {
+        let st = fstat_fd(fd.as_raw_fd())?;
+        if (st.st_mode & 0o077) != 0 && unsafe { libc::fchmod(fd.as_raw_fd(), 0o700) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(fd)
+}
+
+/// 目标路径的父目录与文件名字段（供 fd 相对操作使用）。
+#[cfg(unix)]
+fn split_parent_name(path: &Path) -> io::Result<(PathBuf, CString)> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "目标文件缺少父目录")
+    })?;
+    // 裸文件名（如 "custom-pets.json"）的 parent 为空路径，归一为 "."
+    let parent = if parent.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        parent.to_path_buf()
+    };
+    let name = c_name(
+        path.file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "目标缺少文件名"))?,
+    )?;
+    Ok((parent, name))
+}
+
+#[cfg(unix)]
+fn unique_tmp_name(path: &Path) -> io::Result<CString> {
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    c_name(std::ffi::OsStr::new(&format!(
+        ".{file_name}.{}.{seq}.tmp",
+        std::process::id()
+    )))
+}
+
+#[cfg(unix)]
+fn read_file_unix(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+    let (parent, name) = split_parent_name(path)?;
+    let pfd = match secure_parent_fd(&parent, false) {
+        Ok(fd) => fd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let raw = unsafe {
+        libc::openat(
+            pfd.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        let e = map_fd_err(io::Error::last_os_error());
+        if e.kind() == io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        return Err(e);
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let st = fstat_fd(fd.as_raw_fd())?;
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "安全拦截：目标路径不是普通文件",
+        ));
+    }
+    if st.st_size as u64 > max_bytes as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("文件体积超过安全上限 ({max_bytes} 字节)"),
+        ));
+    }
+    let file = fs::File::from(fd);
+    let mut buf = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("文件体积超过安全上限 ({max_bytes} 字节)"),
+        ));
+    }
+    Ok(Some(buf))
+}
+
+/// 原子安全写入（Unix fd 锚定版）：
+/// `openat(parent_fd, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)`
+/// → `fchmod(tmp_fd, 0o600)`（失败返 Err）→ 写入并 `sync_all` →
+/// `renameat(parent_fd, tmp, parent_fd, final)` → `fsync(parent_fd)`；
+/// 任一步出错即 `unlinkat(parent_fd, tmp, 0)` 清理。
+#[cfg(unix)]
+fn write_atomic_unix(path: &Path, content: &[u8]) -> io::Result<()> {
+    let (parent, name) = split_parent_name(path)?;
+    let pfd = secure_parent_fd(&parent, true)?;
+    // 早期拦截：目标已存在且为符号链接/非普通文件 → 拒绝（rename 前还会复检）
+    check_target_regular(pfd.as_raw_fd(), &name)?;
+    let tmp_c = unique_tmp_name(path)?;
+
+    let res = (|| -> io::Result<()> {
+        let raw = unsafe {
+            libc::openat(
+                pfd.as_raw_fd(),
+                tmp_c.as_ptr(),
+                libc::O_WRONLY
+                    | libc::O_CREAT
+                    | libc::O_EXCL
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if raw < 0 {
+            return Err(map_fd_err(io::Error::last_os_error()));
+        }
+        let tfd = unsafe { OwnedFd::from_raw_fd(raw) };
+        if unsafe { libc::fchmod(tfd.as_raw_fd(), 0o600) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = fs::File::from(tfd);
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+
+        // rename 前二次校验：目标期间被替换为符号链接/非普通文件时拒绝覆盖
+        check_target_regular(pfd.as_raw_fd(), &name)?;
+        if unsafe {
+            libc::renameat(
+                pfd.as_raw_fd(),
+                tmp_c.as_ptr(),
+                pfd.as_raw_fd(),
+                name.as_ptr(),
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // 目录项提交耐久性：fsync 父目录句柄
+        if unsafe { libc::fsync(pfd.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+
+    if res.is_err() {
+        unsafe {
+            libc::unlinkat(pfd.as_raw_fd(), tmp_c.as_ptr(), 0);
+        }
+    }
+    res
+}
+
+/// 仅当目标不存在时原子写入（Unix fd 锚定版）：`linkat` 天然不覆盖已存在目标。
+#[cfg(unix)]
+fn write_if_absent_unix(path: &Path, content: &[u8]) -> io::Result<bool> {
+    let (parent, name) = split_parent_name(path)?;
+    let pfd = secure_parent_fd(&parent, true)?;
+    match fstatat_nofollow(pfd.as_raw_fd(), &name) {
+        Ok(st) => {
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "安全拦截：目标路径不是普通文件",
+                ));
+            }
+            return Ok(false);
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let tmp_c = unique_tmp_name(path)?;
+
+    let res = (|| -> io::Result<bool> {
+        let raw = unsafe {
+            libc::openat(
+                pfd.as_raw_fd(),
+                tmp_c.as_ptr(),
+                libc::O_WRONLY
+                    | libc::O_CREAT
+                    | libc::O_EXCL
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if raw < 0 {
+            return Err(map_fd_err(io::Error::last_os_error()));
+        }
+        let tfd = unsafe { OwnedFd::from_raw_fd(raw) };
+        if unsafe { libc::fchmod(tfd.as_raw_fd(), 0o600) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = fs::File::from(tfd);
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+
+        // linkat 原子发布：目标已存在必然 EEXIST，绝不覆盖
+        if unsafe {
+            libc::linkat(
+                pfd.as_raw_fd(),
+                tmp_c.as_ptr(),
+                pfd.as_raw_fd(),
+                name.as_ptr(),
+                0,
+            )
+        } == 0
+        {
+            unsafe {
+                libc::unlinkat(pfd.as_raw_fd(), tmp_c.as_ptr(), 0);
+            }
+            return Ok(true);
+        }
+        let e = io::Error::last_os_error();
+        unsafe {
+            libc::unlinkat(pfd.as_raw_fd(), tmp_c.as_ptr(), 0);
+        }
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            // 二次确认已有目标不是符号链接
+            match fstatat_nofollow(pfd.as_raw_fd(), &name) {
+                Ok(st) if (st.st_mode & libc::S_IFMT) == libc::S_IFREG => return Ok(false),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "安全拦截：目标路径不是普通文件",
+                    ))
+                }
+                Err(e2) => return Err(e2),
+            }
+        }
+        Err(e)
+    })();
+
+    if res.is_err() {
+        unsafe {
+            libc::unlinkat(pfd.as_raw_fd(), tmp_c.as_ptr(), 0);
+        }
+    }
+    res
+}
+
+#[cfg(unix)]
+fn remove_file_unix(path: &Path) -> io::Result<()> {
+    let (parent, name) = split_parent_name(path)?;
+    let pfd = match secure_parent_fd(&parent, false) {
+        Ok(fd) => fd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match fstatat_nofollow(pfd.as_raw_fd(), &name) {
+        Ok(st) => {
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "安全拦截：待清理路径不是普通文件",
+                ));
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let rc = unsafe { libc::unlinkat(pfd.as_raw_fd(), name.as_ptr(), 0) };
+    if rc != 0 {
+        let e = map_fd_err(io::Error::last_os_error());
+        if e.kind() == io::ErrorKind::NotFound {
+            return Ok(());
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Windows：路径校验 + MoveFileExW 原子替换（祖先目录句柄重解析点校验）
+// ---------------------------------------------------------------------------
+
 /// 防符号链接安全读取文件（限制最大字节数）。不存在返回 `Ok(None)`。
-pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+#[cfg(windows)]
+fn read_file_impl(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
     let _ = ensure_file_ancestors_safe(path)?;
     match ensure_not_symlink(path, "目标文件")? {
         None => return Ok(None),
@@ -180,13 +637,7 @@ pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<
         }
     }
 
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        opts.custom_flags(UNIX_O_NOFOLLOW);
-    }
-    let file = match opts.open(path) {
+    let file = match fs::OpenOptions::new().read(true).open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -203,22 +654,10 @@ pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<
     Ok(Some(buf))
 }
 
-/// 防符号链接安全读取 UTF-8 文本文件（限制最大字节数）。不存在返回 `Ok(None)`。
-pub fn read_to_string_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<String>> {
-    match read_file_no_symlink(path, max_bytes)? {
-        None => Ok(None),
-        Some(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-    }
-}
-
-/// 原子安全写入文件：
-/// 1. 校验父目录非符号链接并以 `0700` 确保存在；
-/// 2. 校验目标路径若存在必须为普通文件且非符号链接；
-/// 3. 同目录下以 `create_new` + `0600` + `O_NOFOLLOW` 创建临时文件，写入后 `sync_all`；
-/// 4. `rename` 前二次校验目标路径非符号链接，原子替换；失败自动清理临时文件。
-pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
+/// 原子安全写入（Windows）：同目录 `create_new` 临时文件 → `sync_all` →
+/// 校验目标非符号链接 → `MoveFileExW` 原子替换；失败自动清理临时文件。
+#[cfg(windows)]
+fn write_atomic_impl(path: &Path, content: &[u8]) -> io::Result<()> {
     let dir = ensure_file_ancestors_safe(path)?;
     ensure_secure_dir(dir)?;
 
@@ -242,13 +681,10 @@ pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
     ));
 
     let write_res = (|| -> io::Result<()> {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            opts.mode(0o600).custom_flags(UNIX_O_NOFOLLOW);
-        }
-        let mut file = opts.open(&tmp_path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
@@ -262,14 +698,7 @@ pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
                 ));
             }
         }
-        #[cfg(windows)]
-        {
-            atomic_replace_windows(&tmp_path, path)
-        }
-        #[cfg(not(windows))]
-        {
-            fs::rename(&tmp_path, path)
-        }
+        atomic_replace_windows(&tmp_path, path)
     })();
 
     if write_res.is_err() {
@@ -280,7 +709,10 @@ pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
 
 /// Windows 原子替换：使用 Win32 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`），
 /// 替换失败时旧文件 100% 完好；绝不采用「先 remove_file 再 rename」的危险竞态写法。
-/// 替换前校验目标、临时文件与父目录均非重解析点（junction / symlink / mount point）。
+/// 替换前逐级打开祖先目录句柄（`FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`）
+/// 并用 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验已打开句柄自身非重解析点；
+/// 目标与临时文件同样校验。平台边界如实界定：Win32 无 `openat`/`renameat` 式句柄锚定原语，
+/// 检查与 `MoveFileExW` 之间仍存在固有的路径重解析窗口。
 #[cfg(windows)]
 fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
@@ -289,14 +721,114 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_SHARE_ALL: u32 = 0x7;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
+    const GENERIC_READ: u32 = 0x8000_0000;
+
+    #[repr(C)]
+    struct FileAttributeTagInfo {
+        file_attributes: u32,
+        reparse_tag: u32,
+    }
 
     extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
         fn GetFileAttributesW(name: *const u16) -> u32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const core::ffi::c_void,
+            creation: u32,
+            flags: u32,
+            template: *mut core::ffi::c_void,
+        ) -> *mut core::ffi::c_void;
+        fn GetFileInformationByHandleEx(
+            file: *mut core::ffi::c_void,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+        fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
     }
 
     fn wide(p: &Path) -> Vec<u16> {
         p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// 打开已存在对象的句柄并用 FileAttributeTagInfo 校验句柄自身非重解析点；
+    /// 不存在返回 `Ok(false)`，存在且通过校验返回 `Ok(true)`。
+    fn open_handle_not_reparse(p: &Path, dir: bool) -> io::Result<bool> {
+        let flags = FILE_FLAG_OPEN_REPARSE_POINT
+            | if dir { FILE_FLAG_BACKUP_SEMANTICS } else { 0 };
+        let access = if dir { 0 } else { GENERIC_READ };
+        let h = unsafe {
+            CreateFileW(
+                wide(p).as_ptr(),
+                access,
+                FILE_SHARE_ALL,
+                core::ptr::null(),
+                OPEN_EXISTING,
+                flags,
+                core::ptr::null_mut(),
+            )
+        };
+        if h.is_null() || h == (-1isize as *mut core::ffi::c_void) {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(e);
+        }
+        let mut info = FileAttributeTagInfo {
+            file_attributes: 0,
+            reparse_tag: 0,
+        };
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                h,
+                FILE_ATTRIBUTE_TAG_INFO_CLASS,
+                &mut info as *mut FileAttributeTagInfo as *mut core::ffi::c_void,
+                std::mem::size_of::<FileAttributeTagInfo>() as u32,
+            )
+        };
+        unsafe {
+            CloseHandle(h);
+        }
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "安全拦截：已打开句柄为重解析点，拒绝访问",
+            ));
+        }
+        Ok(true)
+    }
+
+    /// 逐级打开 `dir` 的可信根内祖先目录句柄，校验已打开句柄自身非重解析点。
+    /// 平台边界：无法 `openat` 锚定，仅能在打开瞬间校验句柄自身属性。
+    fn assert_ancestor_handles_not_reparse(dir: &Path) -> io::Result<()> {
+        let comps: Vec<_> = dir.components().collect();
+        let start = comps
+            .iter()
+            .rposition(|c| {
+                matches!(c.as_os_str().to_str(), Some("vibepaw") | Some(".vibepaw"))
+            })
+            .unwrap_or(0);
+        let mut cur = PathBuf::new();
+        for (i, c) in comps.iter().enumerate() {
+            cur.push(c);
+            if i < start {
+                continue;
+            }
+            open_handle_not_reparse(&cur, true)?;
+        }
+        Ok(())
     }
 
     // 重解析点校验：目录联接（junction）等不会被 `file_type().is_symlink()` 覆盖
@@ -313,12 +845,7 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
     }
 
     if let Some(parent) = dst.parent() {
-        if is_reparse_point(parent)? {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "安全拦截：目标父目录为重解析点，拒绝替换",
-            ));
-        }
+        assert_ancestor_handles_not_reparse(parent)?;
     }
     if is_reparse_point(dst)? || is_reparse_point(tmp)? {
         return Err(io::Error::new(
@@ -326,6 +853,9 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
             "安全拦截：目标或临时文件为重解析点，拒绝替换",
         ));
     }
+    // 已打开句柄级校验：确认被替换目标与临时文件本身非重解析点
+    open_handle_not_reparse(tmp, false)?;
+    open_handle_not_reparse(dst, false)?;
 
     let src_w = wide(tmp);
     let dst_w = wide(dst);
@@ -342,9 +872,9 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 仅当目标文件尚不存在时原子写入（`0600` + 防符号链接 + 不覆盖已有文件）。
-/// 若目标已存在且为普通文件，返回 `Ok(false)`；新建成功返回 `Ok(true)`。
-pub fn write_if_absent_0600(path: &Path, content: &[u8]) -> io::Result<bool> {
+/// 仅当目标文件尚不存在时原子写入（Windows 路径）。
+#[cfg(windows)]
+fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
     let dir = ensure_file_ancestors_safe(path)?;
     ensure_secure_dir(dir)?;
 
@@ -369,56 +899,26 @@ pub fn write_if_absent_0600(path: &Path, content: &[u8]) -> io::Result<bool> {
     ));
 
     let res = (|| -> io::Result<bool> {
-        let mut opts = fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            opts.mode(0o600).custom_flags(UNIX_O_NOFOLLOW);
-        }
-        let mut file = opts.open(&tmp_path)?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
 
-        // 使用 hard_link + remove_file 实现 POSIX 无覆盖原子发布（跨平台回退检查）
-        #[cfg(unix)]
-        {
-            match fs::hard_link(&tmp_path, path) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&tmp_path);
-                    Ok(true)
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let _ = fs::remove_file(&tmp_path);
-                    // 二次确认已有目标不是符号链接
-                    if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-                        if !meta.is_file() {
-                            return Err(io::Error::new(
-                                io::ErrorKind::PermissionDenied,
-                                "安全拦截：目标路径不是普通文件",
-                            ));
-                        }
-                    }
-                    Ok(false)
-                }
-                Err(e) => Err(e),
+        if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
+            if !meta.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "安全拦截：目标路径不是普通文件",
+                ));
             }
+            let _ = fs::remove_file(&tmp_path);
+            return Ok(false);
         }
-        #[cfg(not(unix))]
-        {
-            if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-                if !meta.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "安全拦截：目标路径不是普通文件",
-                    ));
-                }
-                let _ = fs::remove_file(&tmp_path);
-                return Ok(false);
-            }
-            fs::rename(&tmp_path, path)?;
-            Ok(true)
-        }
+        fs::rename(&tmp_path, path)?;
+        Ok(true)
     })();
 
     if res.is_err() {
@@ -427,8 +927,9 @@ pub fn write_if_absent_0600(path: &Path, content: &[u8]) -> io::Result<bool> {
     res
 }
 
-/// 安全移除普通文件（拒绝移除符号链接指向的目标；若路径本身是符号链接则报错拒绝）。
-pub fn remove_file_no_symlink(path: &Path) -> io::Result<()> {
+/// 安全移除普通文件（Windows 路径）。
+#[cfg(windows)]
+fn remove_file_impl(path: &Path) -> io::Result<()> {
     let _ = ensure_file_ancestors_safe(path)?;
     match ensure_not_symlink(path, "待清理文件")? {
         None => Ok(()),
@@ -445,6 +946,108 @@ pub fn remove_file_no_symlink(path: &Path) -> io::Result<()> {
                 Err(e) => Err(e),
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 公共 API（签名跨平台稳定；Unix 走 fd 锚定实现，Windows 走句柄校验实现）
+// ---------------------------------------------------------------------------
+
+/// 防符号链接安全读取文件（限制最大字节数）。不存在返回 `Ok(None)`。
+pub fn read_file_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    {
+        read_file_unix(path, max_bytes)
+    }
+    #[cfg(windows)]
+    {
+        read_file_impl(path, max_bytes)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, max_bytes);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "safe_fs unsupported platform",
+        ))
+    }
+}
+
+/// 防符号链接安全读取 UTF-8 文本文件（限制最大字节数）。不存在返回 `Ok(None)`。
+pub fn read_to_string_no_symlink(path: &Path, max_bytes: usize) -> io::Result<Option<String>> {
+    match read_file_no_symlink(path, max_bytes)? {
+        None => Ok(None),
+        Some(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+    }
+}
+
+/// 原子安全写入文件：
+/// 1. 校验父目录非符号链接并以 `0700` 确保存在；
+/// 2. 校验目标路径若存在必须为普通文件且非符号链接；
+/// 3. 同目录下以 `create_new` + `0600` + `O_NOFOLLOW` 创建临时文件，写入后 `sync_all`；
+/// 4. `rename` 前二次校验目标路径非符号链接，原子替换；失败自动清理临时文件。
+/// Unix 侧全部基于可信父目录句柄执行 `openat`/`renameat`/`fsync`，
+/// 全程不再把拼接后的完整路径交给第二次路径解析。
+pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        write_atomic_unix(path, content)
+    }
+    #[cfg(windows)]
+    {
+        write_atomic_impl(path, content)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, content);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "safe_fs unsupported platform",
+        ))
+    }
+}
+
+/// 仅当目标文件尚不存在时原子写入（`0600` + 防符号链接 + 不覆盖已有文件）。
+/// 若目标已存在且为普通文件，返回 `Ok(false)`；新建成功返回 `Ok(true)`。
+pub fn write_if_absent_0600(path: &Path, content: &[u8]) -> io::Result<bool> {
+    #[cfg(unix)]
+    {
+        write_if_absent_unix(path, content)
+    }
+    #[cfg(windows)]
+    {
+        write_if_absent_impl(path, content)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (path, content);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "safe_fs unsupported platform",
+        ))
+    }
+}
+
+/// 安全移除普通文件（拒绝移除符号链接指向的目标；若路径本身是符号链接则报错拒绝）。
+/// 不存在视作已删除返回 `Ok(())`。
+pub fn remove_file_no_symlink(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        remove_file_unix(path)
+    }
+    #[cfg(windows)]
+    {
+        remove_file_impl(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "safe_fs unsupported platform",
+        ))
     }
 }
 
@@ -534,5 +1137,71 @@ mod tests {
         write_atomic_0600(&file, &[b'a'; 256]).unwrap();
         assert!(read_file_no_symlink(&file, 128).is_err());
         assert_eq!(read_file_no_symlink(&file, 256).unwrap().unwrap().len(), 256);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_write_if_absent_and_remove_roundtrip_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("vibepaw").join("bridge");
+        let file = nested.join("obs.key");
+
+        // write_if_absent：第一次创建成功，第二次不覆盖
+        assert!(write_if_absent_0600(&file, b"key-1").unwrap());
+        assert!(!write_if_absent_0600(&file, b"key-2").unwrap());
+        assert_eq!(
+            read_to_string_no_symlink(&file, 1024).unwrap().unwrap(),
+            "key-1"
+        );
+
+        // remove_file_no_symlink：删除后读返回 None，幂等
+        remove_file_no_symlink(&file).unwrap();
+        assert!(read_file_no_symlink(&file, 1024).unwrap().is_none());
+        remove_file_no_symlink(&file).unwrap();
+
+        // 目录型目标：写与删一律拒绝
+        let dir_target = nested.join("a-dir");
+        fs::create_dir_all(&dir_target).unwrap();
+        assert!(write_atomic_0600(&dir_target, b"x").is_err());
+        assert!(remove_file_no_symlink(&dir_target).is_err());
+        assert!(read_file_no_symlink(&dir_target, 16).is_err());
+
+        // 临时文件失败清理：同名 .tmp 残骸被 openat(EXCL) 拒绝后不污染终态
+        let victim = nested.join("note.txt");
+        write_atomic_0600(&victim, b"final").unwrap();
+        assert!(!nested
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp")));
+        assert_eq!(
+            read_to_string_no_symlink(&victim, 1024).unwrap().unwrap(),
+            "final"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_rejects_symlink_swap_between_write_calls() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("vibepaw").join("bridge");
+        let file = nested.join("cfg.json");
+        write_atomic_0600(&file, b"good").unwrap();
+
+        // 静态软链替换目标后：openat/fstatat 均不跟随，写入被拒绝且原文件不破坏
+        fs::remove_file(&file).unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, "keep").unwrap();
+        symlink(&victim, &file).unwrap();
+        assert!(write_atomic_0600(&file, b"pwned").is_err());
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        // 拒绝路径不留临时文件残骸
+        assert!(!nested
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains(".tmp")));
     }
 }

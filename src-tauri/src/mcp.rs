@@ -589,7 +589,7 @@ mod tests {
         let store_path = dir.path().join("custom-pets.json");
         let store = custom_pets::CustomPetsStore::open_at(store_path.clone());
         store
-            .apply_pet(&json!({
+            .overwrite_confirmed_pet(&json!({
                 "id": "offline-cat",
                 "name": "离线小猫",
                 "author": "Tester",

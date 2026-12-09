@@ -1245,7 +1245,7 @@ fn save_agent_preview_pet(
     blueprint: serde_json::Value,
 ) -> Result<custom_pets::ApplyOutcome, String> {
     require_main_window(window.label(), "save_agent_preview_pet")?;
-    let outcome = bridge.custom_pets().apply_pet(&blueprint)?;
+    let outcome = bridge.custom_pets().overwrite_confirmed_pet(&blueprint)?;
     bridge.emit_apply_outcome(Some(&app), &outcome, "apply");
     Ok(outcome)
 }

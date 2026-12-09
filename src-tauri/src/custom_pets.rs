@@ -253,6 +253,47 @@ pub struct UndoOutcome {
     pub pets: Vec<Value>,
 }
 
+/// `insert_new_pet_only` 的结构化错误：命中已有作品绝不替换。
+#[derive(Clone, Debug)]
+pub enum InsertNewPetError {
+    /// 已有同 `id` 或同 `name + author` 的作品：绝不覆盖，交由桌面确认单流程处理。
+    AlreadyExists {
+        existing_id: String,
+        existing_name: String,
+    },
+    /// 已达 `MAX_CUSTOM_PETS` 上限，严格拒绝新增。
+    LibraryFull,
+    /// 校验失败 / 落盘失败等其它错误。
+    Other(String),
+}
+
+impl std::fmt::Display for InsertNewPetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyExists {
+                existing_id,
+                existing_name,
+            } => write!(
+                f,
+                "already_exists: 库内已有作品 (id={existing_id}, name={existing_name})"
+            ),
+            Self::LibraryFull => write!(
+                f,
+                "library_full: 已达 {MAX_CUSTOM_PETS} 只自创宠上限，请先删除旧作品后再保存"
+            ),
+            Self::Other(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for InsertNewPetError {}
+
+impl From<InsertNewPetError> for String {
+    fn from(e: InsertNewPetError) -> String {
+        e.to_string()
+    }
+}
+
 pub fn config_dir() -> std::io::Result<PathBuf> {
     let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(home)
@@ -1494,8 +1535,86 @@ impl CustomPetsStore {
         Ok(next)
     }
 
-    /// 持久化应用一只经强校验的自创宠；若覆盖同 ID 或同名同作者的已有作品，保存可撤销快照。
-    pub fn apply_pet(&self, raw_blueprint: &Value) -> Result<ApplyOutcome, String> {
+    /// 单锁原子「仅新增」：在同一把库锁临界区内原子完成
+    /// 查重（同 `id` 或同 `name + author`）→ 查满额（≥48 拒绝）→ 插入并原子落盘。
+    /// 一旦命中已有记录绝不替换，直接返回 `AlreadyExists` 供调用方转桌面待确认单。
+    /// 供一切未经桌面确认的保存路径使用；显式覆盖请走 `overwrite_confirmed_pet`。
+    pub fn insert_new_pet_only(
+        &self,
+        raw_blueprint: &Value,
+    ) -> Result<ApplyOutcome, InsertNewPetError> {
+        let validation = validate_blueprint_value(raw_blueprint);
+        if !validation.valid {
+            return Err(InsertNewPetError::Other(format!(
+                "蓝图校验失败: {}",
+                validation.errors.join("; ")
+            )));
+        }
+        let norm = validation
+            .normalized
+            .ok_or_else(|| InsertNewPetError::Other("蓝图规范化失败".to_string()))?;
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| InsertNewPetError::Other("custom pets store lock poisoned".to_string()))?;
+
+        let norm_id = norm["id"].as_str().unwrap_or("").to_string();
+        let norm_name = norm["name"].as_str().unwrap_or("").to_string();
+        let norm_author = norm["author"].as_str().unwrap_or("").to_string();
+
+        // 同一临界区内原子查重：命中 id 或 name+author 一律拒绝新增、绝不替换
+        if let Some(existing) = guard.file.pets.iter().find(|p| {
+            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
+            pid == norm_id || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
+        }) {
+            return Err(InsertNewPetError::AlreadyExists {
+                existing_id: existing
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                existing_name: existing
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("自创宠")
+                    .to_string(),
+            });
+        }
+
+        // 同一临界区内原子查满额：绝不静默淘汰任何已有作品
+        if guard.file.pets.len() >= MAX_CUSTOM_PETS {
+            return Err(InsertNewPetError::LibraryFull);
+        }
+
+        let final_id = norm["id"].as_str().unwrap_or("").to_string();
+        let mut next_pets = guard.file.pets.clone();
+        next_pets.insert(0, norm.clone());
+        let next_file = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: Some(final_id),
+            pets: next_pets,
+        };
+        save_store_to_path(&self.path, &next_file).map_err(InsertNewPetError::Other)?;
+        guard.file = next_file.clone();
+
+        Ok(ApplyOutcome {
+            pet: norm,
+            overwritten: false,
+            can_undo: false,
+            total_custom_pets: next_file.pets.len(),
+            pets: next_file.pets,
+            active_custom_pet_id: next_file.active_custom_pet_id,
+        })
+    }
+
+    /// 显式覆盖保存：仅允许在 main 桌面确认（confirm_pending_pet_change）
+    /// 或 main 桌面端可信保存路径（save_agent_preview_pet）调用；
+    /// 未确认的 Agent 保存请求必须使用 `insert_new_pet_only`。
+    /// 若覆盖同 ID 或同名同作者的已有作品，保存可撤销快照。
+    pub fn overwrite_confirmed_pet(&self, raw_blueprint: &Value) -> Result<ApplyOutcome, String> {
         let validation = validate_blueprint_value(raw_blueprint);
         if !validation.valid {
             return Err(format!("蓝图校验失败: {}", validation.errors.join("; ")));
@@ -1993,11 +2112,11 @@ mod tests {
         // 写入 48 只成功；第 49 只严格 library_full 拒绝且原有 48 只 100% 完好（绝不截断淘汰）
         for i in 0..MAX_CUSTOM_PETS {
             let bp = sample_bp(&format!("pet-{i:02}"), &format!("萌宠{i}"));
-            store.apply_pet(&bp).unwrap();
+            store.overwrite_confirmed_pet(&bp).unwrap();
         }
         assert_eq!(store.snapshot().pets.len(), MAX_CUSTOM_PETS);
         let before = store.snapshot().pets;
-        let overflow = store.apply_pet(&sample_bp("pet-99", "超编萌宠"));
+        let overflow = store.overwrite_confirmed_pet(&sample_bp("pet-99", "超编萌宠"));
         assert!(overflow.is_err(), "第 49 只必须被拒绝");
         assert!(
             overflow.unwrap_err().contains("library_full"),
@@ -2167,7 +2286,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("custom-pets.json");
         let store = CustomPetsStore::open_at(store_path.clone());
-        let applied = store.apply_pet(&declarative_bp()).unwrap();
+        let applied = store.overwrite_confirmed_pet(&declarative_bp()).unwrap();
         let pet_id = applied.pet["id"].as_str().unwrap().to_string();
 
         // patch 白名单接受 basePreset / palettePreset / stamps
