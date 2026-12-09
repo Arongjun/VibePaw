@@ -20,7 +20,8 @@
  */
 
 export const GITHUB_REPO = "Arongjun/VibePaw";
-export const DL_BASE_URL = "https://dl.vibepaw.app";
+export const CANONICAL_DL_BASE_URL = "https://dl.vibepaw.app";
+export const DL_BASE_URL = CANONICAL_DL_BASE_URL;
 export const DL_HOST = "dl.vibepaw.app";
 export const GITHUB_LATEST_MANIFEST_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/latest.json`;
 export const GITHUB_RELEASE_DOWNLOAD_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
@@ -30,16 +31,19 @@ export const LATEST_ALIAS_CACHE_CONTROL = "public, max-age=60, s-maxage=60";
 export const RELEASE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const MIN_EDGE_REFRESH_INTERVAL_MS = 15_000;
 export const MIN_ORIGIN_REFRESH_MS = MIN_EDGE_REFRESH_INTERVAL_MS;
+export const MIN_FAILURE_RETRY_MS = 10_000;
 export const MAX_UPSTREAM_REDIRECTS = 3;
 
-// Isolate-scoped single-flight map and origin refresh rate floor to prevent cache stampedes
-// under cold cache, expired TTL, or concurrent anonymous `no-cache` bursts.
+// Isolate-scoped single-flight map, origin refresh rate floor, and failure backoff
+// to prevent cache stampedes and unbounded upstream retries under outage/abuse.
 const inFlightOriginRefreshes = new Map();
 const lastOriginRefreshAt = new Map();
+const lastOriginFailureAt = new Map();
 
 export function resetIsolateCoalescingState() {
   inFlightOriginRefreshes.clear();
   lastOriginRefreshAt.clear();
+  lastOriginFailureAt.clear();
 }
 
 export const ALLOWED_UPSTREAM_HOSTS = Object.freeze([
@@ -340,12 +344,16 @@ export function buildDownloadsManifest(manifest, baseUrl = DL_BASE_URL) {
 }
 
 function makeCacheKey(url) {
-  const normalized = new URL(url);
+  const parsed = url instanceof URL ? url : new URL(url);
+  const normalized = new URL(parsed.pathname, CANONICAL_DL_BASE_URL);
   normalized.search = "";
   return new Request(normalized.toString(), { method: "GET" });
 }
 
-function jsonResponse(body, { status = 200, cacheControl = "no-store", cacheStatus = "MISS", isHead = false } = {}) {
+function jsonResponse(
+  body,
+  { status = 200, cacheControl = "no-store", cacheStatus = "MISS", isHead = false, extraHeaders = {} } = {},
+) {
   const text = typeof body === "string" ? body : `${JSON.stringify(body, null, 2)}\n`;
   return new Response(isHead ? null : text, {
     status,
@@ -353,6 +361,7 @@ function jsonResponse(body, { status = 200, cacheControl = "no-store", cacheStat
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": cacheControl,
       "X-VibePaw-Cache": cacheStatus,
+      ...extraHeaders,
     }),
   });
 }
@@ -463,6 +472,24 @@ function isWithinOriginRefreshFloor(nowMs, timestampMs) {
   );
 }
 
+function isWithinFailureBackoff(nowMs, failureAtMs) {
+  return (
+    failureAtMs !== null &&
+    failureAtMs !== undefined &&
+    Number.isFinite(failureAtMs) &&
+    nowMs - failureAtMs >= 0 &&
+    nowMs - failureAtMs < MIN_FAILURE_RETRY_MS
+  );
+}
+
+function failureRetryAfterSeconds(nowMs, failureAtMs) {
+  if (!Number.isFinite(failureAtMs)) {
+    return Math.ceil(MIN_FAILURE_RETRY_MS / 1000);
+  }
+  const remainingMs = Math.max(1_000, MIN_FAILURE_RETRY_MS - Math.max(0, nowMs - failureAtMs));
+  return Math.ceil(remainingMs / 1000);
+}
+
 /**
  * Single-flight coalesce concurrent origin refreshes per isolate key.
  * Always cleans up `inFlightOriginRefreshes` in `finally` so transient failures
@@ -491,8 +518,9 @@ async function handleLatestEndpoint(request, url, env, ctx, kind) {
   const bypass = shouldBypassCache(request);
   const nowMs = getNowMs(env);
 
+  let cached = null;
   if (cache) {
-    const cached = await cache.match(cacheKey);
+    cached = (await cache.match(cacheKey)) || null;
     if (cached) {
       if (!bypass) {
         return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT" });
@@ -510,27 +538,52 @@ async function handleLatestEndpoint(request, url, env, ctx, kind) {
     }
   }
 
+  const lastFailureMs = lastOriginFailureAt.get(routeKey) ?? null;
+  if (isWithinFailureBackoff(nowMs, lastFailureMs)) {
+    if (cached) {
+      return respondFromCachedManifest(cached, { isHead, cacheStatus: "HIT-STALE-BACKOFF" });
+    }
+    const retryAfter = failureRetryAfterSeconds(nowMs, lastFailureMs);
+    return jsonResponse(
+      { error: "upstream_failure_backoff", retry_after: retryAfter },
+      {
+        status: 503,
+        cacheControl: "no-store",
+        cacheStatus: "BACKOFF",
+        isHead,
+        extraHeaders: { "Retry-After": String(retryAfter) },
+      },
+    );
+  }
+
   const sharedResponse = await runSingleFlight(routeKey, async () => {
     const fetched = await fetchValidatedUpstreamLatest();
     if (!fetched.ok) {
+      const failNowMs = getNowMs(env);
+      lastOriginFailureAt.set(routeKey, failNowMs);
+      lastOriginFailureAt.set("latest-tag", failNowMs);
       // Refuse to cache partial/invalid/tampered latest.json in caches.default
       return jsonResponse(fetched.body, {
         status: fetched.status,
         cacheControl: "no-store",
         cacheStatus: fetched.cacheStatus,
         isHead: false,
+        extraHeaders: { "Retry-After": String(Math.ceil(MIN_FAILURE_RETRY_MS / 1000)) },
       });
     }
 
     const refreshNowMs = getNowMs(env);
+    lastOriginFailureAt.delete(routeKey);
+    lastOriginFailureAt.delete("latest-tag");
     lastOriginRefreshAt.set(routeKey, refreshNowMs);
     lastOriginRefreshAt.set("latest-tag", refreshNowMs);
 
-    const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
+    // Always pin canonical download host so preview (*.workers.dev) requests can never
+    // poison cached manifests or emit non-canonical asset URLs.
     const payload =
       kind === "downloads"
-        ? buildDownloadsManifest(fetched.manifest, origin)
-        : rewriteLatestManifestUrls(fetched.manifest, origin);
+        ? buildDownloadsManifest(fetched.manifest, CANONICAL_DL_BASE_URL)
+        : rewriteLatestManifestUrls(fetched.manifest, CANONICAL_DL_BASE_URL);
     const bodyText = `${JSON.stringify(payload, null, 2)}\n`;
     const cacheStatus = bypass ? "BYPASS" : "MISS";
 
@@ -647,10 +700,10 @@ async function streamReleaseAsset(request, { tag, asset, cacheControl }) {
   });
 }
 
-async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
+async function handleLatestAlias(request, _url, env, ctx, assetBuilder) {
   const isHead = request.method === "HEAD";
   const cache = getDefaultCache();
-  const latestManifestUrl = new URL("/latest/latest.json", `${url.protocol}//${url.host}`);
+  const latestManifestUrl = new URL("/latest/latest.json", CANONICAL_DL_BASE_URL);
   const latestCacheKey = makeCacheKey(latestManifestUrl);
   const nowMs = getNowMs(env);
 
@@ -674,15 +727,31 @@ async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
   }
 
   if (!version || !tag) {
+    const lastFailureMs = lastOriginFailureAt.get("latest-tag") ?? null;
+    if (isWithinFailureBackoff(nowMs, lastFailureMs)) {
+      const retryAfter = failureRetryAfterSeconds(nowMs, lastFailureMs);
+      return jsonResponse(
+        { error: "upstream_failure_backoff", retry_after: retryAfter },
+        {
+          status: 503,
+          cacheControl: "no-store",
+          cacheStatus: "BACKOFF",
+          isHead,
+          extraHeaders: { "Retry-After": String(retryAfter) },
+        },
+      );
+    }
+
     const fetched = await runSingleFlight("latest-tag", async () => {
       const res = await fetchValidatedUpstreamLatest();
       if (res.ok) {
         const refreshNowMs = getNowMs(env);
+        lastOriginFailureAt.delete("latest-tag");
+        lastOriginFailureAt.delete("latest-json");
         lastOriginRefreshAt.set("latest-tag", refreshNowMs);
         lastOriginRefreshAt.set("latest-json", refreshNowMs);
         if (cache) {
-          const origin = `${url.protocol}//${url.host}` || DL_BASE_URL;
-          const bodyText = `${JSON.stringify(rewriteLatestManifestUrls(res.manifest, origin), null, 2)}\n`;
+          const bodyText = `${JSON.stringify(rewriteLatestManifestUrls(res.manifest, CANONICAL_DL_BASE_URL), null, 2)}\n`;
           const cacheable = new Response(bodyText, {
             status: 200,
             headers: corsHeaders({
@@ -695,6 +764,10 @@ async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
           });
           waitUntilSafe(ctx, cache.put(latestCacheKey, cacheable));
         }
+      } else {
+        const failNowMs = getNowMs(env);
+        lastOriginFailureAt.set("latest-tag", failNowMs);
+        lastOriginFailureAt.set("latest-json", failNowMs);
       }
       return res;
     });
@@ -704,6 +777,7 @@ async function handleLatestAlias(request, url, env, ctx, assetBuilder) {
         cacheControl: "no-store",
         cacheStatus: fetched.cacheStatus,
         isHead,
+        extraHeaders: { "Retry-After": String(Math.ceil(MIN_FAILURE_RETRY_MS / 1000)) },
       });
     }
     version = fetched.version;

@@ -533,8 +533,36 @@ window.addEventListener("mousemove", (e) => {
   wakeFrame();
 });
 
+let internalMenuToken = null;
+function refreshInternalMenuToken() {
+  if (!T) return Promise.resolve(null);
+  return invoke("get_pet_menu_event_token")
+    .then((tok) => {
+      if (typeof tok === "string" && tok.length >= 32) {
+        internalMenuToken = tok;
+      }
+      return internalMenuToken;
+    })
+    .catch(() => null);
+}
+if (T) {
+  refreshInternalMenuToken();
+}
+
 listen("pet-command", (e) => {
-  const cmd = e.payload;
+  const p = e?.payload;
+  if (
+    !internalMenuToken ||
+    !p ||
+    typeof p !== "object" ||
+    typeof p._token !== "string" ||
+    p._token !== internalMenuToken ||
+    typeof p.command !== "string" ||
+    !p.command
+  ) {
+    return;
+  }
+  const cmd = p.command;
   if (cmd === "action:open-menu") {
     if (S.menuOpen) closeMenu();
     else openMenu(BASE_W * 0.5, BASE_H * 0.5);
@@ -603,8 +631,6 @@ listen("pet-command", (e) => {
     });
   } else if (cmd === "action:update") {
     handleUpdateAction();
-  } else if (cmd === "action:quit") {
-    invoke("quit_app");
   }
   updateMenuState();
   scheduleTraySync();
@@ -737,22 +763,6 @@ listen("updater-visibility", (e) => {
     hidePetBubble();
   }
 });
-
-let internalMenuToken = null;
-function refreshInternalMenuToken() {
-  if (!T) return Promise.resolve(null);
-  return invoke("get_pet_menu_event_token")
-    .then((tok) => {
-      if (typeof tok === "string" && tok.length >= 32) {
-        internalMenuToken = tok;
-      }
-      return internalMenuToken;
-    })
-    .catch(() => null);
-}
-if (T) {
-  refreshInternalMenuToken();
-}
 
 listen("pet-menu-action", (e) => {
   const p = e?.payload;
@@ -3513,9 +3523,9 @@ async function checkPermission(interactive) {
   S.permission = !!ok;
   if (!ok) {
     if (interactive) {
-      invoke("request_input_monitoring_auth").catch(() =>
-        invoke("open_accessibility_settings").catch(() => {}),
-      );
+      // 托盘/菜单快捷入口仅打开系统设置页与权限引导卡，绝不触发 tccutil reset；
+      // 清理旧 TCC 条目严格限定在权限引导卡内用户显式点击「一键清理并去授权」CTA。
+      invoke("open_accessibility_settings").catch(() => {});
     }
     if (interactive || !S.autostartSilent) {
       showPermissionTip(null, { interactive: !!interactive });

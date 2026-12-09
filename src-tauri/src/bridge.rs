@@ -561,7 +561,7 @@ impl BridgeState {
                     snap.custom_pet = None;
                 }
                 if let Some(app) = app {
-                    let _ = app.emit("pet-command", format!("skin:{skin}"));
+                    crate::emit_pet_command(app, format!("skin:{skin}"));
                 }
                 self.broadcast_sse(&json!({ "type": "config", "skin": skin }));
                 Ok(json!({ "ok": true, "skin": skin }))

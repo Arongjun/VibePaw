@@ -5,7 +5,6 @@ import { buildShareCaption, computeVibeAchievements, formatTokens, todayKey } fr
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
-const emit = T?.event?.emit ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
 
 const STATS_PREFIX = "vibepaw.stats.";
@@ -391,7 +390,7 @@ async function updateOpts(patch) {
 }
 
 function openShareReport() {
-  emit("pet-command", `action:vibe-card:${resolvedTheme()}`);
+  invoke("request_vibe_card_refresh", { posterTheme: resolvedTheme(), nextAngle: false }).catch(() => {});
 }
 
 async function copyShareCaption() {

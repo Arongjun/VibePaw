@@ -649,9 +649,8 @@ pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
     unsafe {
         CGRequestListenEventAccess();
     }
-    let _ = Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
-        .spawn();
+    let (program, args) = open_privacy_settings_command_spec();
+    let _ = Command::new(program).args(args).spawn();
     get_input_monitoring_status()
 }
 
@@ -693,8 +692,23 @@ pub fn reveal_app_in_finder() {
     }
 }
 
+pub(crate) const MACOS_INPUT_MONITORING_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+
+pub(crate) fn open_privacy_settings_command_spec() -> (&'static str, &'static [&'static str]) {
+    ("open", &[MACOS_INPUT_MONITORING_SETTINGS_URL])
+}
+
+/// 仅打开「系统设置 → 隐私与安全性 → 输入监控」（未授权时温和调用 `CGRequestListenEventAccess` 登记条目）。
+/// 严禁调用 `tccutil reset`：清理失效 TCC 记录仅允许由权限引导页显式修复 CTA (`request_input_monitoring_auth`) 触发。
 pub fn open_privacy_settings() {
-    let _ = request_input_monitoring_auth();
+    if !is_trusted() {
+        unsafe {
+            CGRequestListenEventAccess();
+        }
+    }
+    let (program, args) = open_privacy_settings_command_spec();
+    let _ = Command::new(program).args(args).spawn();
 }
 
 static LAST_MOVE: AtomicI64 = AtomicI64::new(0);
@@ -1511,5 +1525,29 @@ mod tests {
             .expect_err("must reject symlink state directory");
         assert!(dir_err.contains("符号链接"));
         assert!(!outside_dir.join("input-monitoring.json").exists());
+    }
+
+    #[test]
+    fn open_privacy_settings_only_opens_settings_and_never_invokes_tccutil() {
+        let (program, args) = super::open_privacy_settings_command_spec();
+        assert_eq!(program, "open");
+        assert_eq!(args, &[super::MACOS_INPUT_MONITORING_SETTINGS_URL]);
+        assert!(!program.contains("tccutil"));
+        assert!(args.iter().all(|a| !a.contains("tccutil")));
+
+        let src = include_str!("input_mac.rs");
+        let fn_start = src
+            .find("pub fn open_privacy_settings()")
+            .expect("open_privacy_settings must exist");
+        let fn_body = &src[fn_start..(fn_start + 320).min(src.len())];
+        assert!(
+            !fn_body.contains("request_input_monitoring_auth"),
+            "open_privacy_settings must not delegate to request_input_monitoring_auth"
+        );
+        assert!(
+            !fn_body.contains("perform_serialized_stale_cleanup")
+                && !fn_body.contains("tccutil"),
+            "open_privacy_settings must never invoke tccutil reset"
+        );
     }
 }

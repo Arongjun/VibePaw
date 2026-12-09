@@ -5,9 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import worker, {
+  CANONICAL_DL_BASE_URL,
   LATEST_ALIAS_CACHE_CONTROL,
   LATEST_CACHE_CONTROL,
   MIN_EDGE_REFRESH_INTERVAL_MS,
+  MIN_FAILURE_RETRY_MS,
   MIN_ORIGIN_REFRESH_MS,
   RELEASE_ASSET_CACHE_CONTROL,
   resetIsolateCoalescingState,
@@ -574,7 +576,7 @@ test("single-flight coalesces 5 concurrent cold-cache requests into 1 upstream f
     },
   );
 
-  // 4. Transient upstream error cleans up inFlightOriginRefreshes in `finally` and never wedges later requests
+  // 4. Transient upstream error cleans up inFlightOriginRefreshes in `finally`, enforces failure backoff, and recovers cleanly
   const errCache = createMockCache();
   let attempt = 0;
   await withMockWorkerGlobals(
@@ -601,13 +603,110 @@ test("single-flight coalesces 5 concurrent cold-cache requests into 1 upstream f
       assert.equal(attempt, 1);
       for (const res of failed) {
         assert.equal(res.status, 502);
+        assert.equal(res.headers.get("Retry-After"), String(Math.ceil(MIN_FAILURE_RETRY_MS / 1000)));
       }
 
+      // Immediate retry within failure backoff window MUST NOT hammer upstream
+      const backedOff = await worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx);
+      assert.equal(attempt, 1, "retry within failure cooldown must not re-hit upstream");
+      assert.equal(backedOff.status, 503);
+      assert.equal(backedOff.headers.get("X-VibePaw-Cache"), "BACKOFF");
+      assert.equal(backedOff.headers.get("Retry-After"), "10");
+
+      // Once failure backoff elapses, upstream refresh succeeds cleanly
+      nowMs += MIN_FAILURE_RETRY_MS;
       const recovered = await worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx);
       await flush();
       assert.equal(attempt, 2);
       assert.equal(recovered.status, 200);
       assert.equal((await recovered.json()).version, "1.6.15");
+    },
+  );
+});
+
+test("preview workers.dev host never leaks into cached latest.json or downloads.json and failure backoff serves stale cache when warm", async () => {
+  const cache = createMockCache();
+  let fetchCount = 0;
+  let nowMs = 1_700_000_500_000;
+  let shouldFail = false;
+  const env = { now: () => nowMs };
+
+  await withMockWorkerGlobals(
+    {
+      cache,
+      fetchImpl: async () => {
+        fetchCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (shouldFail) {
+          throw new Error("upstream outage");
+        }
+        return new Response(JSON.stringify(makeCompleteLatestManifest("1.6.16")), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    },
+    async (ctx, flush) => {
+      // 1. Concurrent requests across preview *.workers.dev and canonical dl.vibepaw.app MUST both emit canonical URLs
+      const [previewRes, canonicalRes] = await Promise.all([
+        worker.fetch(new Request("https://vibepaw-dl.example.workers.dev/latest/latest.json"), env, ctx),
+        worker.fetch(new Request("https://dl.vibepaw.app/latest/latest.json"), env, ctx),
+      ]);
+      await flush();
+
+      assert.equal(fetchCount, 1, "concurrent preview + canonical requests must coalesce into 1 upstream fetch");
+      for (const res of [previewRes, canonicalRes]) {
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        for (const entry of Object.values(body.platforms)) {
+          assert.ok(
+            entry.url.startsWith(`${CANONICAL_DL_BASE_URL}/releases/v1.6.16/`),
+            `expected canonical base URL, got ${entry.url}`,
+          );
+          assert.ok(!entry.url.includes("workers.dev"), `preview host leaked into ${entry.url}`);
+        }
+      }
+
+      // downloads.json on preview host also emits strictly canonical URLs
+      const dlPreviewRes = await worker.fetch(
+        new Request("https://vibepaw-dl.example.workers.dev/latest/downloads.json"),
+        env,
+        ctx,
+      );
+      await flush();
+      const dlBody = await dlPreviewRes.json();
+      assert.equal(dlBody.base_url, CANONICAL_DL_BASE_URL);
+      assert.equal(dlBody.updater_manifest, `${CANONICAL_DL_BASE_URL}/latest/latest.json`);
+      for (const u of [...Object.values(dlBody.downloads), ...Object.values(dlBody.aliases)]) {
+        assert.ok(u.startsWith(`${CANONICAL_DL_BASE_URL}/`), `expected canonical URL, got ${u}`);
+        assert.ok(!u.includes("workers.dev"));
+      }
+
+      // 2. When warm cache exists and a post-cooldown bypass refresh fails, subsequent retries during backoff serve stale cache with 0 upstream hits
+      nowMs += MIN_ORIGIN_REFRESH_MS + 1_000;
+      shouldFail = true;
+      const failedBypass = await worker.fetch(
+        new Request("https://dl.vibepaw.app/latest/latest.json", {
+          headers: { "Cache-Control": "no-cache" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(failedBypass.status, 502);
+      const countAfterFailure = fetchCount;
+
+      nowMs += 2_000;
+      const staleBackoff = await worker.fetch(
+        new Request("https://dl.vibepaw.app/latest/latest.json", {
+          headers: { "Cache-Control": "no-cache" },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(fetchCount, countAfterFailure, "retry within failure backoff must not hit upstream");
+      assert.equal(staleBackoff.status, 200);
+      assert.equal(staleBackoff.headers.get("X-VibePaw-Cache"), "HIT-STALE-BACKOFF");
+      assert.equal((await staleBackoff.json()).version, "1.6.16");
     },
   );
 });

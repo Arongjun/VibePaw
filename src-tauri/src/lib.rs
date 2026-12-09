@@ -395,7 +395,7 @@ fn request_vibe_card_refresh(app: tauri::AppHandle, poster_theme: Option<String>
     } else {
         base.to_string()
     };
-    let _ = app.emit("pet-command", cmd);
+    emit_pet_command(&app, cmd);
 }
 
 #[tauri::command]
@@ -886,6 +886,17 @@ fn prepare_pet_menu_action_event(
         );
     }
     Ok(payload)
+}
+
+pub(crate) fn build_signed_pet_command_payload(command: impl Into<String>) -> serde_json::Value {
+    serde_json::json!({
+        "command": command.into(),
+        "_token": MENU_EVENT_TOKEN.as_str(),
+    })
+}
+
+pub(crate) fn emit_pet_command(app: &tauri::AppHandle, command: impl Into<String>) {
+    let _ = app.emit_to("main", "pet-command", build_signed_pet_command_payload(command));
 }
 
 #[tauri::command]
@@ -1388,7 +1399,7 @@ fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
     if !matches!(skin.as_str(), "dimo" | "cat" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
-    let _ = app.emit("pet-command", format!("skin:{skin}"));
+    emit_pet_command(&app, format!("skin:{skin}"));
     Ok(())
 }
 
@@ -1453,7 +1464,7 @@ pub fn run() {
                     if quit_sc.as_ref() == Some(shortcut) {
                         hard_quit(app);
                     } else if boss_sc.as_ref() == Some(shortcut) {
-                        let _ = app.emit("pet-command", "toggle:peek");
+                        emit_pet_command(app, "toggle:peek");
                     }
                 })
                 .build(),
@@ -1724,7 +1735,7 @@ pub fn run() {
                         ai_monitor::focus_ai_tool(app.clone(), st, tool_id.to_string());
                         return;
                     }
-                    let _ = app.emit("pet-command", id);
+                    emit_pet_command(app, id);
                 });
             #[cfg(target_os = "windows")]
             {
@@ -1737,7 +1748,7 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        let _ = app.emit_to("main", "pet-command", "action:open-menu");
+                        emit_pet_command(app, "action:open-menu");
                     }
                 });
             }
@@ -2086,6 +2097,84 @@ mod tests {
         assert!(is_allowed_sensitive_window("pet-menu"));
         for bad in ["workshop", "daily-report", "quota-widget", "vibe-widget", "updater", ""] {
             assert!(!is_allowed_sensitive_window(bad));
+        }
+    }
+
+    #[test]
+    fn pet_command_payload_is_signed_with_main_only_token() {
+        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
+        let signed = build_signed_pet_command_payload("action:perms");
+        assert_eq!(
+            signed.get("command").and_then(|v| v.as_str()),
+            Some("action:perms")
+        );
+        assert_eq!(
+            signed.get("_token").and_then(|v| v.as_str()),
+            Some(tok.as_str())
+        );
+        assert_eq!(signed.as_object().map(|m| m.len()), Some(2));
+    }
+
+    #[test]
+    fn capabilities_do_not_grant_process_or_autostart_to_secondary_windows() {
+        let cap_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let default_raw = std::fs::read_to_string(cap_dir.join("default.json"))
+            .expect("default capability file must exist");
+        let default_cap: serde_json::Value =
+            serde_json::from_str(&default_raw).expect("default.json must be valid JSON");
+        let default_perms: Vec<&str> = default_cap
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .expect("default.json must have permissions array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for forbidden in ["process:default", "autostart:default"] {
+            assert!(
+                !default_perms.contains(&forbidden),
+                "default.json must not grant {forbidden}"
+            );
+        }
+        assert!(
+            !default_perms
+                .iter()
+                .any(|p| p.starts_with("process:") || p.starts_with("autostart:")),
+            "default.json must not grant any process:* or autostart:* permission"
+        );
+
+        for entry in std::fs::read_dir(&cap_dir).expect("read capabilities dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap())
+                    .expect("capability json");
+            let windows: Vec<&str> = cap
+                .get("windows")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let perms: Vec<&str> = cap
+                .get("permissions")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect();
+            let has_secondary_window = windows.iter().any(|w| *w != "main");
+            if has_secondary_window {
+                assert!(
+                    !perms
+                        .iter()
+                        .any(|p| p.starts_with("process:") || p.starts_with("autostart:")),
+                    "capability {:?} must not grant process/autostart permissions to secondary windows {:?}",
+                    path,
+                    windows
+                );
+            }
         }
     }
 

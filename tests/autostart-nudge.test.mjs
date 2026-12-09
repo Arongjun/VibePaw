@@ -166,7 +166,7 @@ test("controller persists launchCount, 7-day snooze, and permanent dismissal to 
   assert.equal(loadAutostartNudgePrefs(storage).dismissed, true);
 });
 
-test("main app authenticates pet-menu-action events with Rust main-only token before dispatching", () => {
+test("main app authenticates pet-menu-action and pet-command events with Rust main-only token before dispatching", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = fs.readFileSync(path.join(root, "src", "app.js"), "utf8");
   assert.match(appSrc, /invoke\(\s*"get_pet_menu_event_token"\s*\)/, "main must fetch internal menu event token from Rust");
@@ -175,4 +175,52 @@ test("main app authenticates pet-menu-action events with Rust main-only token be
     /listen\(\s*"pet-menu-action"[\s\S]{0,400}!internalMenuToken[\s\S]{0,200}p\._token\s*!==\s*internalMenuToken[\s\S]{0,200}handleMenuAction\(/,
     "pet-menu-action listener must reject unsigned or mismatched _token payloads before handleMenuAction",
   );
+  assert.match(
+    appSrc,
+    /listen\(\s*"pet-command"[\s\S]{0,400}!internalMenuToken[\s\S]{0,200}p\._token\s*!==\s*internalMenuToken[\s\S]{0,200}typeof p\.command !== "string"/,
+    "pet-command listener must reject unsigned or spoofed payloads before dispatching",
+  );
+  assert.doesNotMatch(
+    appSrc,
+    /cmd\s*===\s*"action:quit"/,
+    "pet-command listener must not expose a spoofable frontend quit path",
+  );
+  assert.match(
+    appSrc,
+    /async function checkPermission\(interactive\)[\s\S]{0,600}open_accessibility_settings/,
+    "checkPermission interactive shortcut should only open System Settings",
+  );
+  assert.doesNotMatch(
+    appSrc,
+    /async function checkPermission\(interactive\)[\s\S]{0,600}request_input_monitoring_auth/,
+    "checkPermission shortcut must never invoke tccutil reset via request_input_monitoring_auth",
+  );
+});
+
+test("Tauri capabilities never grant process:default or autostart:default to secondary windows", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const capDir = path.join(root, "src-tauri", "capabilities");
+  const defaultCap = JSON.parse(fs.readFileSync(path.join(capDir, "default.json"), "utf8"));
+  assert.ok(Array.isArray(defaultCap.permissions), "default.json must define permissions array");
+  for (const perm of defaultCap.permissions) {
+    assert.ok(
+      !String(perm).startsWith("process:") && !String(perm).startsWith("autostart:"),
+      `default.json must not grant ${perm}`,
+    );
+  }
+  for (const file of fs.readdirSync(capDir)) {
+    if (!file.endsWith(".json")) continue;
+    const cap = JSON.parse(fs.readFileSync(path.join(capDir, file), "utf8"));
+    const windows = Array.isArray(cap.windows) ? cap.windows : [];
+    const perms = Array.isArray(cap.permissions) ? cap.permissions : [];
+    const hasSecondary = windows.some((w) => w !== "main");
+    if (hasSecondary) {
+      for (const perm of perms) {
+        assert.ok(
+          !String(perm).startsWith("process:") && !String(perm).startsWith("autostart:"),
+          `${file} must not grant ${perm} to secondary windows (${windows.join(", ")})`,
+        );
+      }
+    }
+  }
 });
