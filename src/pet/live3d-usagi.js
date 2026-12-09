@@ -22,6 +22,7 @@ import {
   createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
+  shouldActivateAiThinking,
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
@@ -1283,6 +1284,7 @@ export function createUsagiLive(canvas) {
     aiSecondHopAt: 0,
     waveAt: -1e9,
     waveAmt: 0,
+    aiThinkAmt: 0,
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
@@ -1513,6 +1515,21 @@ export function createUsagiLive(canvas) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: rhythmActive,
+    });
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 6.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     const ep = edgePeek.update(state, dt, t, { asleep });
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
@@ -1521,7 +1538,7 @@ export function createUsagiLive(canvas) {
 
     // 乌萨奇专属调皮剧场：YAHA 魔性扭扭舞 / 鬼祟探头雷达耳 / 呆萌垂耳大鼻泡打盹
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
-    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05 && !state.forceYaha;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && !aiThinking && ep.amt < 0.05 && !state.forceYaha;
     if (actDbg) {
       S.idleActKind = actDbg.kind;
     } else if (!canIdleAct) {
@@ -1741,6 +1758,12 @@ export function createUsagiLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
+    if (S.aiThinkAmt > 0.01 && !asleep && !grabbed && !shielding && !petting && !aiCelebrating && !aiWaiting && ep.amt < 0.05) {
+      turnT = mix(turnT, -0.07 + Math.sin(t / 2400) * 0.04, S.aiThinkAmt);
+      nodT = mix(nodT, BASE_HEAD_PITCH - 0.06 + Math.sin(t / 1900) * 0.018, S.aiThinkAmt);
+      tiltT = mix(tiltT, -0.10 + Math.sin(t / 2100) * 0.02, S.aiThinkAmt);
+    }
+
     const shieldHead = shielding || S.shield > 0.08;
     S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
     S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
@@ -1885,6 +1908,10 @@ export function createUsagiLive(canvas) {
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.86 + Math.sin(t / 72) * 0.12, 0.86 + Math.cos(t / 72) * 0.06, 0.24);
             p.pos.lerp(goal, ease(18));
+          } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
+            // 托腮思考安全位：右短爪轻抬至右下颊外侧前方，清晰呈现思考姿态零穿脸
+            goal.copy(REST[side]).lerp(actGoal.set(0.68, 0.92 + Math.sin(t / 1400) * 0.014, 0.58), S.aiThinkAmt);
+            p.pos.lerp(goal, ease(12));
           } else if (hover) {
             goal.copy(HOVER[side]);
             if (otherActive) {
@@ -1933,7 +1960,7 @@ export function createUsagiLive(canvas) {
         }
       }
 
-      const armStretch = Math.max(mix(1.14, 1.68, ep.amt), mix(1.14, 1.56, grooveW));
+      const armStretch = Math.max(mix(1.14, 1.68, ep.amt), mix(1.14, 1.56, grooveW), mix(1.14, 1.65, side === "R" ? S.aiThinkAmt : 0));
       p.pose(p.pos, armStretch, S.shield);
     }
 
@@ -1941,12 +1968,14 @@ export function createUsagiLive(canvas) {
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
     const usagiSleepFx = fxBlocked ? 0 : (asleep ? 1 : napRestW);
     const usagiMoodFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : clamp(grooveW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    const usagiThinkFx = fxBlocked || asleep || napRestW > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx.update({
       anchor: vfxAnchor,
       sleepAmt: usagiSleepFx,
       snoreAmt: usagiSleepFx,
       moodAmt: usagiMoodFx,
+      thinkAmt: usagiThinkFx,
       offsetX: 0.78,
       offsetY: 0.56,
       haloX: 1.08,
@@ -1957,8 +1986,8 @@ export function createUsagiLive(canvas) {
       phase: S.phase,
       dt,
     });
-    const actDelta = Math.abs(grooveGoal - S.grooveAmt) > 0.01 || Math.abs(sneakGoal - S.sneakAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01;
-    S.actAnimating = actDelta || S.idleActKind === "yaha_groove" || S.idleActKind === "sneaky_peek" || (S.idleActKind === "goofy_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
+    const actDelta = Math.abs(grooveGoal - S.grooveAmt) > 0.01 || Math.abs(sneakGoal - S.sneakAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01 || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.01;
+    S.actAnimating = actDelta || S.aiThinkAmt > 0.02 || S.idleActKind === "yaha_groove" || S.idleActKind === "sneaky_peek" || (S.idleActKind === "goofy_nap" && (actU < 0.20 || actU > 0.80)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);

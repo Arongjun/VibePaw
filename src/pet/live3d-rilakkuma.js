@@ -20,6 +20,7 @@ import {
   createPlushArmOutline,
   createPlushArmPose,
   createThemeController,
+  shouldActivateAiThinking,
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
@@ -1235,6 +1236,7 @@ export function createRilakkumaLive(canvas) {
     aiSecondHopAt: 0,
     waveAt: -1e9,
     waveAmt: 0,
+    aiThinkAmt: 0,
     lastAiCelebrateAt: 0,
     aiCelebrateUntil: -1e9,
     aiNextWaveAt: 0,
@@ -1466,6 +1468,21 @@ export function createRilakkumaLive(canvas) {
     const typing = show && t - lastKeyAt < 3000;
     const hover = show && t - lastKeyAt < 900 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
     const looking = show && t - lastKeyAt < 1000 && !asleep && !aiWaiting && !aiCelebrating && !shielding;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing,
+      mousing,
+      petting,
+      grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: rhythmActive,
+    });
+    S.aiThinkAmt += ((aiThinking ? 1 : 0) - S.aiThinkAmt) * ease(aiThinking ? 6.5 : 14);
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     const ep = edgePeek.update(state, dt, t, { asleep });
     S.pet += ((petting ? 1 : 0) - S.pet) * ease(petting ? 10 : 6);
     S.grab += ((grabbed ? 1 : 0) - S.grab) * ease(grabbed ? 14 : 5);
@@ -1474,7 +1491,7 @@ export function createRilakkumaLive(canvas) {
 
     // 轻松熊专属慵懒待机剧场：惬意拍圆肚皮 / 趴键盘枕手打盹 / 招牌歪头侧躺摸鱼
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
-    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && ep.amt < 0.05;
+    const canIdleAct = !actDbg && show && !asleep && !typing && !mousing && !grabbed && !shielding && !petting && !aiWaiting && !aiCelebrating && !aiThinking && ep.amt < 0.05;
     if (actDbg) {
       S.idleActKind = actDbg.kind;
     } else if (!canIdleAct) {
@@ -1699,6 +1716,12 @@ export function createRilakkumaLive(canvas) {
       tiltT = mix(tiltT, ep.headTilt, ep.amt);
     }
 
+    if (S.aiThinkAmt > 0.01 && !asleep && !grabbed && !shielding && !petting && !aiCelebrating && !aiWaiting && ep.amt < 0.05) {
+      turnT = mix(turnT, -0.07 + Math.sin(t / 2400) * 0.04, S.aiThinkAmt);
+      nodT = mix(nodT, BASE_HEAD_PITCH - 0.05 + Math.sin(t / 1900) * 0.018, S.aiThinkAmt);
+      tiltT = mix(tiltT, -0.10 + Math.sin(t / 2100) * 0.02, S.aiThinkAmt);
+    }
+
     const shieldHead = shielding || S.shield > 0.08;
     S.turn += (turnT - S.turn) * ease(shieldHead ? 15 : 7.5);
     S.nod += (nodT - S.nod) * ease(shieldHead ? 16 : 8.5);
@@ -1804,6 +1827,10 @@ export function createRilakkumaLive(canvas) {
           } else if (side === "R" && S.waveAmt > 0.05) {
             goal.set(0.84 + Math.sin(t / 72) * 0.12, 0.92 + Math.cos(t / 72) * 0.06, 0.24);
             p.pos.lerp(goal, ease(18));
+          } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
+            // 托腮思考安全位：右熊爪轻抬于右下颊外侧前方，保持清晰间距零穿脸
+            goal.copy(REST[side]).lerp(actGoal.set(0.72, 0.96 + Math.sin(t / 1400) * 0.014, 0.62), S.aiThinkAmt);
+            p.pos.lerp(goal, ease(12));
           } else if (hover) {
             goal.copy(HOVER[side]);
             if (otherActive) {
@@ -1849,7 +1876,7 @@ export function createRilakkumaLive(canvas) {
         }
       }
 
-      const armStretch = Math.max(mix(1.16, 1.72, ep.amt), mix(1.16, 1.88, loungeW));
+      const armStretch = Math.max(mix(1.16, 1.72, ep.amt), mix(1.16, 1.88, loungeW), mix(1.16, 1.78, side === "R" ? S.aiThinkAmt : 0));
       p.pose(p.pos, armStretch, S.shield);
     }
 
@@ -1857,12 +1884,14 @@ export function createRilakkumaLive(canvas) {
     const fxBlocked = grabbed || shielding || typing || mousing || ep.amt > 0.12;
     const rilaSleepFx = fxBlocked ? 0 : (asleep ? 1 : clamp(napRestW + loungeRestW, 0, 1));
     const rilaMoodFx = fxBlocked || asleep || rilaSleepFx > 0.25 ? 0 : clamp(bellyW + (petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    const rilaThinkFx = fxBlocked || asleep || rilaSleepFx > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx.update({
       anchor: vfxAnchor,
       sleepAmt: rilaSleepFx,
       snoreAmt: rilaSleepFx,
       moodAmt: rilaMoodFx,
+      thinkAmt: rilaThinkFx,
       offsetX: 0.78,
       offsetY: 0.54,
       haloX: 1.08,
@@ -1873,8 +1902,8 @@ export function createRilakkumaLive(canvas) {
       phase: S.phase,
       dt,
     });
-    const actDelta = Math.abs(bellyGoal - S.bellyAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01 || Math.abs(loungeGoal - S.loungeAmt) > 0.01;
-    S.actAnimating = actDelta || S.idleActKind === "belly_pat" || ((S.idleActKind === "keyboard_nap" || S.idleActKind === "side_lounge") && (actU < 0.22 || actU > 0.78)) || vfxRes.animating;
+    const actDelta = Math.abs(bellyGoal - S.bellyAmt) > 0.01 || Math.abs(napGoal - S.napAmt) > 0.01 || Math.abs(loungeGoal - S.loungeAmt) > 0.01 || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.01;
+    S.actAnimating = actDelta || S.aiThinkAmt > 0.02 || S.idleActKind === "belly_pat" || ((S.idleActKind === "keyboard_nap" || S.idleActKind === "side_lounge") && (actU < 0.22 || actU > 0.78)) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);

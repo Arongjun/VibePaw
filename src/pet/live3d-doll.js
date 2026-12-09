@@ -16,6 +16,7 @@ import {
   createIpVfxController,
   createKeyboardReveal,
   createThemeController,
+  shouldActivateAiThinking,
   smootherstep,
   syncWebGLViewSize,
 } from "./theme-kit.js";
@@ -1305,7 +1306,7 @@ export function createDollLive(canvas) {
     earAtL: -1e9, earAtR: -1e9, earTiltAt: -1e9, earTiltSide: 1, earMouse: 0,
     tailFlickAt: -1e9, waveAt: -1e9, waveSide: "L", mousePokeUntil: -1e9,
     annoy: 0, grumpy: 0, strikeAmt: 0, strikeUntil: -1e9, strikeStart: -1e9, strikeCooldown: -1e9, strikeDir: 1, huffAt: -1e9, keyBurst: [],
-    lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0,
+    lastAiCelebrateAt: 0, aiCelebrateUntil: -1e9, aiSecondHopAt: 0, aiNextWaveAt: 0, aiThinkAmt: 0,
     turn: 0, turnV: 0, nod: -0.15, nodV: 0, tilt: 0, tiltV: 0, lid: 0,
     hairX: 0, hairVX: 0, hairY: 0, hairVY: 0,
     earSwingX: 0, earVelX: 0, earSwingZ: 0, earVelZ: 0,
@@ -1577,6 +1578,21 @@ export function createDollLive(canvas) {
       if (!state.grabbed && !asleep) S.jumpAt = t;
     }
     const aiCelebrating = t < S.aiCelebrateUntil && !state.grabbed && !asleep && S.strikeAmt < 0.2;
+    const aiThinking = shouldActivateAiThinking({
+      ai,
+      asleep,
+      typing: showKb && (held.size > 0 || now - lastKeyAt < 3000),
+      mousing: mouseNow,
+      petting: !!state.petting,
+      grabbed: !!state.grabbed,
+      shielding,
+      peeking,
+      aiWaiting,
+      aiCelebrating,
+      extraBlock: S.strikeAmt >= 0.2 || rhythmActive,
+    });
+    S.aiThinkAmt = mix(S.aiThinkAmt, aiThinking ? 1 : 0, clamp(dt * (aiThinking ? 6.5 : 14), 0, 1));
+    if (S.aiThinkAmt < 0.002 && !aiThinking) S.aiThinkAmt = 0;
     if (aiWaiting) {
       if (t >= S.aiNextWaveAt) {
         S.waveAt = t;
@@ -1591,7 +1607,7 @@ export function createDollLive(canvas) {
 
     // 帽兜娃娃专属待机剧场：羞怯轻抱软耳 / 缩进兔帽兜乖巧打盹
     const actDbg = state.actDebug && typeof state.actDebug.kind === "string" ? state.actDebug : null;
-    const canIdleAct = !actDbg && showKb && !asleep && !busy && !shielding && !aiWaiting && !aiCelebrating && S.strikeAmt < 0.15 && ep.amt < 0.05 && !viewDbg;
+    const canIdleAct = !actDbg && showKb && !asleep && !busy && !shielding && !aiWaiting && !aiCelebrating && !aiThinking && S.strikeAmt < 0.15 && ep.amt < 0.05 && !viewDbg;
     if (actDbg) {
       S.idleActKind = actDbg.kind;
     } else if (!canIdleAct) {
@@ -1736,6 +1752,10 @@ export function createDollLive(canvas) {
         const lift = Math.sin(waveU * Math.PI);
         goal.set(REST[side].x + sSign * 0.12 * lift, 0.44 + 0.34 * lift, 0.20 + 0.10 * lift);
         paw.pos.lerp(goal, clamp(dt * 14, 0, 1));
+      } else if (side === "R" && S.aiThinkAmt > 0.02 && !asleep && !busy && ep.amt < 0.05) {
+        // 托腮思考安全位：右袖轻抬于右下颊侧前方，保持清晰间距零穿脸
+        goal.set(REST.R.x, REST.R.y, REST.R.z).lerp(actGoal.set(0.34, 0.64 + Math.sin(S.phase * 0.7) * 0.014, 0.36), S.aiThinkAmt);
+        paw.pos.lerp(goal, clamp(dt * 11, 0, 1));
       } else if (asleep) {
         goal.set(REST[side].x * 0.90, 0.34, 0.20);
         paw.pos.lerp(goal, clamp(dt * 8, 0, 1));
@@ -1845,8 +1865,11 @@ export function createDollLive(canvas) {
                     : peeking
                       ? -0.16
                       : -0.15 + cuddleW * 0.04 + dozeW * 0.22;
-    [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnGoal, shieldHead ? 16 : 11, dt);
-    [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodGoal, shieldHead ? 16 : 9, dt);
+    const thinkHeadW = !viewDbg && !shieldHead && !asleep && !anyTyping && !aiWaiting && !aiCelebrating && S.strikeAmt < 0.25 && ep.amt < 0.05 ? S.aiThinkAmt : 0;
+    const headTurnFinal = thinkHeadW > 0.01 ? mix(headTurnGoal, -0.07 + Math.sin(t * 0.00042) * 0.04, thinkHeadW) : headTurnGoal;
+    const headNodFinal = thinkHeadW > 0.01 ? mix(headNodGoal, -0.20 + Math.sin(t * 0.00052) * 0.018, thinkHeadW) : headNodGoal;
+    [S.turn, S.turnV] = damp(S.turn, S.turnV, headTurnFinal, shieldHead ? 16 : 11, dt);
+    [S.nod, S.nodV] = damp(S.nod, S.nodV, headNodFinal, shieldHead ? 16 : 9, dt);
     const tiltGoal = shieldHead
       ? 0.08
       : S.strikeAmt > 0.25
@@ -1864,7 +1887,8 @@ export function createDollLive(canvas) {
                 : peeking
                   ? -peekDir * 0.08 + Math.sin(t * 0.0015) * 0.03
                   : S.turn * 0.12 + cuddleW * (0.14 + Math.sin(t * 0.0022) * 0.04) + dozeW * 0.12;
-    [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltGoal, shieldHead ? 14 : 11, dt);
+    const tiltFinal = thinkHeadW > 0.01 ? mix(tiltGoal, -0.10 + Math.sin(t * 0.00048) * 0.02, thinkHeadW) : tiltGoal;
+    [S.tilt, S.tiltV] = damp(S.tilt, S.tiltV, tiltFinal, shieldHead ? 14 : 11, dt);
     head.rotation.set(S.nod + (t - jolt < 140 ? 0.04 : 0) + rhythmBeat * 0.05, S.turn, S.tilt);
 
     const joltPulse = t - jolt < 160 ? Math.sin(((t - jolt) / 160) * Math.PI) : 0;
@@ -1981,12 +2005,14 @@ export function createDollLive(canvas) {
     const fxBlocked = state.grabbed || shielding || S.strikeAmt > 0.2 || ep.amt > 0.12 || !!viewDbg;
     const dollSleepFx = fxBlocked ? 0 : (asleep ? 1 : dozeRestW);
     const dollMoodFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : clamp(cuddleW + (state.petting ? 0.85 : 0) + (aiCelebrating ? 0.95 : 0), 0, 1);
+    const dollThinkFx = fxBlocked || asleep || dozeRestW > 0.25 ? 0 : S.aiThinkAmt;
     head.getWorldPosition(vfxAnchor);
     const vfxRes = ipVfx.update({
       anchor: vfxAnchor,
       sleepAmt: dollSleepFx,
       snoreAmt: 0,
       moodAmt: dollMoodFx,
+      thinkAmt: dollThinkFx,
       offsetX: 0.68,
       offsetY: 0.42,
       haloX: 0.88,
@@ -1997,8 +2023,8 @@ export function createDollLive(canvas) {
       phase: S.phase,
       dt,
     });
-    const actDelta = Math.abs(cuddleGoal - S.cuddleAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01;
-    S.actAnimating = actDelta || S.idleActKind === "ear_cuddle" || (S.idleActKind === "hood_doze" && (actU < 0.20 || actU > 0.80)) || (jumpU > 0 && jumpU < 1) || (spinU > 0 && spinU < 1) || vfxRes.animating;
+    const actDelta = Math.abs(cuddleGoal - S.cuddleAmt) > 0.01 || Math.abs(dozeGoal - S.dozeAmt) > 0.01 || Math.abs((aiThinking ? 1 : 0) - S.aiThinkAmt) > 0.01;
+    S.actAnimating = actDelta || S.aiThinkAmt > 0.02 || S.idleActKind === "ear_cuddle" || (S.idleActKind === "hood_doze" && (actU < 0.20 || actU > 0.80)) || (jumpU > 0 && jumpU < 1) || (spinU > 0 && spinU < 1) || vfxRes.animating;
 
     themeCtrl.update(t * 0.001);
 

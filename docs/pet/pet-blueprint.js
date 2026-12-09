@@ -131,6 +131,63 @@ export const FINISH_STYLES = ["vinyl", "matte", "glossy", "flat"];
 export const BLOCK_SHAPES = ["sphere", "box", "capsule", "cone", "torus", "star", "heart", "cylinder"];
 
 export const MAX_BLOCKS = 24;
+export const MAX_BLUEPRINT_JSON_BYTES = 16384;
+export const MAX_SHARE_CODE_LENGTH = 4096;
+
+/**
+ * 工坊标准 3D 积木锚点：供 AI Agent 声明式挂载积木，避免裸算 XYZ 坐标导致遮脸或飞天。
+ */
+export const BLOCK_ANCHORS = {
+  top: { attach: "head", x: 0, y: 0.72, z: 0.04 },
+  forehead: { attach: "head", x: 0, y: 0.34, z: 0.62 },
+  cheekL: { attach: "head", x: -0.48, y: -0.10, z: 0.60 },
+  cheekR: { attach: "head", x: 0.48, y: -0.10, z: 0.60 },
+  chest: { attach: "body", x: 0, y: 0.14, z: 0.72 },
+  back: { attach: "body", x: 0, y: 0.16, z: -0.76 },
+};
+
+export const BLOCK_ANCHOR_NAMES = Object.keys(BLOCK_ANCHORS);
+
+export const AGENT_SAFE_RANGES = {
+  headScale: [0.88, 1.18],
+  bodyScale: [0.88, 1.12],
+  chubbiness: [0.88, 1.24],
+  headBodyRatio: [0.85, 1.35],
+  lopMinEarSpread: 0.95,
+  maxBlockSize: 0.42,
+  maxBlockRadius: 1.35,
+  maxPrimarySaturation: 0.72,
+  primaryLightness: [0.16, 0.96],
+  maxOutlineLightness: 0.26,
+  minEyeContrastDeltaL: 0.28,
+};
+
+const TOP_CENTER_HATS = new Set([
+  "beret",
+  "orange",
+  "sprout-leaf",
+  "cap",
+  "witch-hat",
+  "tophat",
+  "chef-hat",
+  "santa-hat",
+  "crown",
+  "bow",
+]);
+const CAT_PHONES_CONFLICT_EARS = new Set(["cat", "fox", "bunny", "horns", "dragon"]);
+const GLASSES_FACEWEAR = new Set(["round-glasses", "square-glasses", "sunglasses", "star-glasses", "monocle"]);
+const CAP_CONFLICT_EARS = new Set(["bunny", "fox", "antenna", "horns", "dragon"]);
+const MASK_CONFLICT_MOUTHS = new Set(["beak", "mustache", "tongue"]);
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const ARCH_RADII = {
+  chubby: { headR: [0.76, 0.64, 0.64], bodyR: [0.84, 0.96, 0.72] },
+  cat: { headR: [0.70, 0.57, 0.60], bodyR: [0.74, 0.94, 0.66] },
+  tall: { headR: [0.68, 0.62, 0.58], bodyR: [0.64, 1.04, 0.58] },
+  cube: { headR: [0.68, 0.62, 0.62], bodyR: [0.70, 0.90, 0.60] },
+  pear: { headR: [0.74, 0.62, 0.66], bodyR: [0.86, 0.96, 0.74] },
+  plush: { headR: [0.84, 0.68, 0.66], bodyR: [0.72, 0.84, 0.64] },
+};
 
 export const DEFAULT_BLUEPRINT = {
   format: "vibepaw-pet",
@@ -621,96 +678,879 @@ function cleanHex(v, fallback) {
   return fallback;
 }
 
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+
 function clampNum(v, min, max, fallback) {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return fallback;
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n * 100) / 100));
+  return Math.max(min, Math.min(max, round2(n)));
 }
 
 function cleanChoice(v, list, fallback) {
   return typeof v === "string" && list.includes(v) ? v : fallback;
 }
 
-function normalizeKeyboard(rawKb) {
-  if (!rawKb || typeof rawKb !== "object") return null;
+function isPlainRecord(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function ownGet(obj, key) {
+  if (!isPlainRecord(obj) || DANGEROUS_KEYS.has(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function utf8ByteLength(str) {
+  return new TextEncoder().encode(str).length;
+}
+
+function sanitizeText(v, fallback, maxLen = 28) {
+  if (typeof v !== "string") return fallback;
+  const cleaned = v
+    .replace(/<[^>]*>/g, "")
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned ? cleaned.slice(0, maxLen) : fallback;
+}
+
+function hexToRgb(hex) {
+  const clean = cleanHex(hex, "#000000");
+  return {
+    r: parseInt(clean.slice(1, 3), 16) / 255,
+    g: parseInt(clean.slice(3, 5), 16) / 255,
+    b: parseInt(clean.slice(5, 7), 16) / 255,
+  };
+}
+
+function rgbToHsl(r, g, b) {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+  else if (max === g) h = ((b - r) / d + 2) / 6;
+  else h = ((r - g) / d + 4) / 6;
+  return { h, s, l };
+}
+
+function hslToHex(h, s, l) {
+  const hh = ((h % 1) + 1) % 1;
+  const ss = Math.max(0, Math.min(1, s));
+  const ll = Math.max(0, Math.min(1, l));
+  const hue2rgb = (p, q, t) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  let r, g, b;
+  if (ss === 0) {
+    r = g = b = ll;
+  } else {
+    const q = ll < 0.5 ? ll * (1 + ss) : ll + ss - ll * ss;
+    const p = 2 * ll - q;
+    r = hue2rgb(p, q, hh + 1 / 3);
+    g = hue2rgb(p, q, hh);
+    b = hue2rgb(p, q, hh - 1 / 3);
+  }
+  const toByte = (x) => Math.max(0, Math.min(255, Math.round(x * 255))).toString(16).padStart(2, "0");
+  return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function hexToHsl(hex) {
+  const { r, g, b } = hexToRgb(hex);
+  return rgbToHsl(r, g, b);
+}
+
+function softenDesignerToyColor(hex, label, warnings) {
+  const hsl = hexToHsl(hex);
+  const [minL, maxL] = AGENT_SAFE_RANGES.primaryLightness;
+  const maxS = AGENT_SAFE_RANGES.maxPrimarySaturation;
+  const needS = hsl.s > maxS;
+  const needL = hsl.l < minL || hsl.l > maxL;
+  if (!needS && !needL) return hex;
+  // Soften slightly inside limits so 8-bit hex quantization never spills back over thresholds
+  const targetS = needS ? Math.min(0.68, maxS - 0.02) : hsl.s;
+  const targetL = Math.max(minL + 0.01, Math.min(maxL - 0.01, hsl.l));
+  const next = hslToHex(hsl.h, targetS, targetL);
+  warnings.push(
+    `colors.${label}: softened harsh color ${hex} (S=${round2(hsl.s)}, L=${round2(hsl.l)}) -> ${next} for vinyl designer-toy harmony`,
+  );
+  return next;
+}
+
+function deriveDeepWarmOutline(primaryHex) {
+  const hsl = hexToHsl(primaryHex);
+  // Warm brown tint anchored around primary hue with L strictly <= 0.22 (<= 0.26)
+  const warmH = hsl.s < 0.08 ? 0.07 : hsl.h;
+  const outS = Math.min(0.45, Math.max(0.24, hsl.s * 0.68));
+  const outL = Math.min(0.20, Math.max(0.11, hsl.l * 0.24));
+  return hslToHex(warmH, outS, outL);
+}
+
+function ensureEyeContrast(eyeHex, primaryHex, secondaryHex, warnings) {
+  const eyeHsl = hexToHsl(eyeHex);
+  const priHsl = hexToHsl(primaryHex);
+  const secHsl = hexToHsl(secondaryHex);
+  const minDelta = AGENT_SAFE_RANGES.minEyeContrastDeltaL;
+  const dPri = Math.abs(eyeHsl.l - priHsl.l);
+  const dSec = Math.abs(eyeHsl.l - secHsl.l);
+  if (dPri >= minDelta && dSec >= minDelta) return eyeHex;
+
+  // Pick a target lightness maximizing contrast with both primary and secondary (prioritizing primary where eyes sit)
+  const candidates = [
+    { l: 0.08, s: Math.min(0.32, eyeHsl.s || 0.24) },
+    { l: 0.04, s: Math.min(0.25, eyeHsl.s || 0.20) },
+    { l: 0.92, s: Math.min(0.50, Math.max(0.25, eyeHsl.s)) },
+    { l: 0.62, s: Math.min(0.68, Math.max(0.42, eyeHsl.s)) },
+    { l: Math.max(0.05, Math.min(0.95, (priHsl.l + secHsl.l) / 2)), s: Math.min(0.62, Math.max(0.35, eyeHsl.s)) },
+    { l: Math.max(0.05, Math.min(0.95, priHsl.l + 0.42)), s: Math.min(0.65, Math.max(0.38, eyeHsl.s)) },
+    { l: Math.max(0.05, Math.min(0.95, priHsl.l - 0.42)), s: Math.min(0.35, eyeHsl.s || 0.22) },
+  ];
+
+  let bestHex = eyeHex;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    const h = cand.l < 0.2 ? (eyeHsl.s > 0.05 ? eyeHsl.h : 0.07) : (eyeHsl.s > 0.05 ? eyeHsl.h : priHsl.h);
+    const hex = hslToHex(h, cand.s, cand.l);
+    const actualL = hexToHsl(hex).l;
+    const pDelta = Math.abs(actualL - priHsl.l);
+    const sDelta = Math.abs(actualL - secHsl.l);
+    const bothPass = pDelta >= minDelta && sDelta >= minDelta ? 1 : 0;
+    const priPass = pDelta >= minDelta ? 1 : 0;
+    const darkPref = actualL < 0.2 ? 0.02 : 0;
+    const score = bothPass * 10 + priPass * 4 + Math.min(pDelta, sDelta) + pDelta * 0.25 + darkPref;
+    if (score > bestScore) {
+      bestScore = score;
+      bestHex = hex;
+    }
+  }
+  warnings.push(
+    `colors.eye: boosted eye contrast ${eyeHex} -> ${bestHex} (ΔL vs primary=${round2(Math.abs(hexToHsl(bestHex).l - priHsl.l))}, vs secondary=${round2(Math.abs(hexToHsl(bestHex).l - secHsl.l))})`,
+  );
+  return bestHex;
+}
+
+function auditRawSecurity(val, warnings, path = "$", depth = 0) {
+  if (depth > 12 || val === null || val === undefined) return;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) {
+      warnings.push(`security: rejected non-finite number at ${path}`);
+    }
+    return;
+  }
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (trimmed === "NaN" || trimmed === "Infinity" || trimmed === "-Infinity") {
+      warnings.push(`security: rejected non-finite numeric string "${trimmed}" at ${path}`);
+    }
+    return;
+  }
+  if (Array.isArray(val)) {
+    const lim = Math.min(val.length, 64);
+    for (let i = 0; i < lim; i++) {
+      auditRawSecurity(val[i], warnings, `${path}[${i}]`, depth + 1);
+    }
+    return;
+  }
+  if (typeof val === "object") {
+    const keys = Object.getOwnPropertyNames(val);
+    for (const k of keys) {
+      if (DANGEROUS_KEYS.has(k)) {
+        warnings.push(`security: stripped prototype-pollution key "${k}" at ${path}`);
+        continue;
+      }
+      auditRawSecurity(val[k], warnings, `${path}.${k}`, depth + 1);
+    }
+  }
+}
+
+function normalizeKeyboard(rawKb, baseKb = null) {
+  const hasRaw = isPlainRecord(rawKb);
+  const hasBase = isPlainRecord(baseKb);
+  if (!hasRaw && !hasBase) return null;
+  const src = hasRaw ? rawKb : {};
+  const fb = hasBase ? baseKb : {};
   const kb = {
-    board: cleanHex(rawKb.board, null),
-    deck: cleanHex(rawKb.deck, null),
-    key: cleanHex(rawKb.key, null),
-    mod: cleanHex(rawKb.mod, null),
-    accent: cleanHex(rawKb.accent, null),
-    hit: cleanHex(rawKb.hit, null),
+    board: cleanHex(ownGet(src, "board"), cleanHex(ownGet(fb, "board"), null)),
+    deck: cleanHex(ownGet(src, "deck"), cleanHex(ownGet(fb, "deck"), null)),
+    key: cleanHex(ownGet(src, "key"), cleanHex(ownGet(fb, "key"), null)),
+    mod: cleanHex(ownGet(src, "mod"), cleanHex(ownGet(fb, "mod"), null)),
+    accent: cleanHex(ownGet(src, "accent"), cleanHex(ownGet(fb, "accent"), null)),
+    hit: cleanHex(ownGet(src, "hit"), cleanHex(ownGet(fb, "hit"), null)),
   };
   return Object.values(kb).some(Boolean) ? kb : null;
 }
 
-function normalizeBlock(raw, idx) {
-  if (!raw || typeof raw !== "object") return null;
+function normalizeBlock(raw, idx, { strictAgent = false, warnings = null } = {}) {
+  if (!isPlainRecord(raw)) return null;
+  const anchorName = ownGet(raw, "anchor");
+  const anchorDef = typeof anchorName === "string" && Object.prototype.hasOwnProperty.call(BLOCK_ANCHORS, anchorName)
+    ? BLOCK_ANCHORS[anchorName]
+    : null;
+  if (anchorName !== undefined && !anchorDef && warnings) {
+    warnings.push(`blocks[${idx}].anchor: unknown anchor "${String(anchorName)}", falling back to raw coordinates`);
+  }
+
+  let attach;
+  const rawAttach = ownGet(raw, "attach");
+  if (rawAttach === "body" || rawAttach === "head") attach = rawAttach;
+  else if (anchorDef) attach = anchorDef.attach;
+  else attach = "head";
+
+  let x, y, z;
+  if (anchorDef) {
+    const dx = clampNum(ownGet(raw, "dx") !== undefined ? ownGet(raw, "dx") : ownGet(raw, "x"), -0.8, 0.8, 0);
+    const dy = clampNum(ownGet(raw, "dy") !== undefined ? ownGet(raw, "dy") : ownGet(raw, "y"), -0.8, 0.8, 0);
+    const dz = clampNum(ownGet(raw, "dz") !== undefined ? ownGet(raw, "dz") : ownGet(raw, "z"), -0.8, 0.8, 0);
+    x = clampNum(anchorDef.x + dx, -1.6, 1.6, anchorDef.x);
+    y = clampNum(anchorDef.y + dy, -1.4, 1.6, anchorDef.y);
+    z = clampNum(anchorDef.z + dz, -1.4, 1.4, anchorDef.z);
+  } else {
+    x = clampNum(ownGet(raw, "x"), -1.6, 1.6, 0);
+    y = clampNum(ownGet(raw, "y"), -1.4, 1.6, 0.35);
+    z = clampNum(ownGet(raw, "z"), -1.4, 1.4, 0.45);
+  }
+
+  const maxSize = strictAgent ? AGENT_SAFE_RANGES.maxBlockSize : 0.8;
+  const rawSx = ownGet(raw, "sx");
+  const rawSy = ownGet(raw, "sy");
+  const rawSz = ownGet(raw, "sz");
+  const sx = clampNum(rawSx, 0.04, maxSize, 0.16);
+  const sy = clampNum(rawSy, 0.04, maxSize, 0.16);
+  const sz = clampNum(rawSz, 0.04, maxSize, 0.16);
+  if (strictAgent && warnings) {
+    if (Number(rawSx) > maxSize || Number(rawSy) > maxSize || Number(rawSz) > maxSize) {
+      warnings.push(`blocks[${idx}]: clamped oversized dimensions to <= ${maxSize} ([${sx}, ${sy}, ${sz}])`);
+    }
+  }
+
+  const rawId = ownGet(raw, "id");
+  const cleanId = typeof rawId === "string"
+    ? rawId.replace(/[^a-zA-Z0-9_-]/g, "").trim().slice(0, 24)
+    : "";
+
   return {
-    id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 24) : `blk-${idx + 1}`,
-    attach: raw.attach === "body" ? "body" : "head",
-    shape: cleanChoice(raw.shape, BLOCK_SHAPES, "sphere"),
-    x: clampNum(raw.x, -1.6, 1.6, 0),
-    y: clampNum(raw.y, -1.4, 1.6, 0.35),
-    z: clampNum(raw.z, -1.4, 1.4, 0.45),
-    sx: clampNum(raw.sx, 0.04, 0.8, 0.16),
-    sy: clampNum(raw.sy, 0.04, 0.8, 0.16),
-    sz: clampNum(raw.sz, 0.04, 0.8, 0.16),
-    rx: clampNum(raw.rx, -3.15, 3.15, 0),
-    ry: clampNum(raw.ry, -3.15, 3.15, 0),
-    rz: clampNum(raw.rz, -3.15, 3.15, 0),
-    color: cleanHex(raw.color, "#38bdf8"),
+    id: cleanId || `blk-${idx + 1}`,
+    attach,
+    shape: cleanChoice(ownGet(raw, "shape"), BLOCK_SHAPES, "sphere"),
+    x,
+    y,
+    z,
+    sx,
+    sy,
+    sz,
+    rx: clampNum(ownGet(raw, "rx"), -3.15, 3.15, 0),
+    ry: clampNum(ownGet(raw, "ry"), -3.15, 3.15, 0),
+    rz: clampNum(ownGet(raw, "rz"), -3.15, 3.15, 0),
+    color: cleanHex(ownGet(raw, "color"), "#38bdf8"),
   };
 }
 
-export function normalizePetBlueprint(raw) {
-  if (!raw || typeof raw !== "object") return structuredClone(DEFAULT_BLUEPRINT);
-  const idRaw = typeof raw.id === "string" ? raw.id.trim().replace(/[^a-zA-Z0-9_-]/g, "") : "";
-  const bodyIn = raw.body && typeof raw.body === "object" ? raw.body : {};
-  const colIn = raw.colors && typeof raw.colors === "object" ? raw.colors : {};
-  const partIn = raw.parts && typeof raw.parts === "object" ? raw.parts : {};
-  const rawBlocks = Array.isArray(raw.blocks) ? raw.blocks.slice(0, MAX_BLOCKS) : [];
-  const blocks = rawBlocks.map((b, i) => normalizeBlock(b, i)).filter(Boolean);
+function expandStamps(rawStamps, warnings) {
+  if (!Array.isArray(rawStamps)) return [];
+  const out = [];
+  for (let i = 0; i < rawStamps.length; i++) {
+    const entry = rawStamps[i];
+    const stampId = typeof entry === "string" ? entry : (isPlainRecord(entry) ? ownGet(entry, "id") : null);
+    const colorOverride = isPlainRecord(entry) ? cleanHex(ownGet(entry, "color"), null) : null;
+    const stamp = typeof stampId === "string" ? BLOCK_STAMPS.find((s) => s.id === stampId) : null;
+    if (!stamp) {
+      warnings?.push(`stamps[${i}]: unknown stamp "${String(stampId)}", skipped`);
+      continue;
+    }
+    for (let j = 0; j < stamp.blocks.length; j++) {
+      const b = stamp.blocks[j];
+      out.push({
+        id: `${stamp.id}-${j + 1}`,
+        attach: b.attach,
+        shape: b.shape,
+        x: b.x,
+        y: b.y,
+        z: b.z,
+        sx: b.sx,
+        sy: b.sy,
+        sz: b.sz,
+        rx: b.rx,
+        ry: b.ry,
+        rz: b.rz,
+        color: colorOverride || b.color,
+      });
+    }
+  }
+  return out;
+}
 
-  return {
+function applyAgentGuardrails(bp, meta, warnings) {
+  // 1. Designer-toy golden head/body ratio hard lock & lop/puppy ear interlock
+  const [minH, maxH] = AGENT_SAFE_RANGES.headScale;
+  const [minB, maxB] = AGENT_SAFE_RANGES.bodyScale;
+  const [minC, maxC] = AGENT_SAFE_RANGES.chubbiness;
+  const [minRatio, maxRatio] = AGENT_SAFE_RANGES.headBodyRatio;
+
+  const origH = bp.body.headScale;
+  const origB = bp.body.bodyScale;
+  const origC = bp.body.chubbiness;
+
+  bp.body.headScale = clampNum(origH, minH, maxH, 1.0);
+  if (bp.body.headScale !== origH) {
+    warnings.push(`body.headScale: clamped ${origH} -> ${bp.body.headScale} (recommended [${minH}, ${maxH}])`);
+  }
+  bp.body.bodyScale = clampNum(origB, minB, maxB, 1.0);
+  if (bp.body.bodyScale !== origB) {
+    warnings.push(`body.bodyScale: clamped ${origB} -> ${bp.body.bodyScale} (recommended [${minB}, ${maxB}])`);
+  }
+  bp.body.chubbiness = clampNum(origC, minC, maxC, 1.0);
+  if (bp.body.chubbiness !== origC) {
+    warnings.push(`body.chubbiness: clamped ${origC} -> ${bp.body.chubbiness} (recommended [${minC}, ${maxC}])`);
+  }
+
+  let ratio = bp.body.headScale / bp.body.bodyScale;
+  if (ratio < minRatio) {
+    const prevH = bp.body.headScale;
+    const prevB = bp.body.bodyScale;
+    let nextH = Math.min(maxH, round2(bp.body.bodyScale * minRatio));
+    let nextB = bp.body.bodyScale;
+    if (nextH / nextB < minRatio) {
+      nextB = Math.max(minB, round2(nextH / minRatio));
+    }
+    if (nextH / nextB < minRatio) {
+      nextH = Math.min(maxH, round2(nextH + 0.01));
+    }
+    bp.body.headScale = nextH;
+    bp.body.bodyScale = nextB;
+    warnings.push(
+      `body.headScale/bodyScale: ratio ${round2(ratio)} < ${minRatio}, locked (${prevH}/${prevB}) -> (${nextH}/${nextB})`,
+    );
+  } else if (ratio > maxRatio) {
+    const prevH = bp.body.headScale;
+    const prevB = bp.body.bodyScale;
+    let nextH = Math.max(minH, round2(bp.body.bodyScale * maxRatio));
+    let nextB = bp.body.bodyScale;
+    if (nextH / nextB > maxRatio) {
+      nextB = Math.min(maxB, round2(nextH / maxRatio));
+    }
+    bp.body.headScale = nextH;
+    bp.body.bodyScale = nextB;
+    warnings.push(
+      `body.headScale/bodyScale: ratio ${round2(ratio)} > ${maxRatio}, locked (${prevH}/${prevB}) -> (${nextH}/${nextB})`,
+    );
+  }
+
+  if ((bp.parts.ears === "lop" || bp.parts.ears === "puppy") && bp.parts.earSpread < AGENT_SAFE_RANGES.lopMinEarSpread) {
+    const prev = bp.parts.earSpread;
+    bp.parts.earSpread = AGENT_SAFE_RANGES.lopMinEarSpread;
+    warnings.push(
+      `parts.earSpread: "${bp.parts.ears}" ears require earSpread >= ${AGENT_SAFE_RANGES.lopMinEarSpread} (${prev} -> ${bp.parts.earSpread}) to prevent head clipping`,
+    );
+  }
+
+  // 2. Four-group clipping / overlap mutual-exclusion auto-resolution
+  // Group A: sprout ears vs centered top hats -> keep hat, set ears = "none"
+  if (bp.parts.ears === "sprout" && TOP_CENTER_HATS.has(bp.parts.accessory)) {
+    warnings.push(
+      `parts.ears: downgraded "sprout" -> "none" because centered hat "${bp.parts.accessory}" occupies the crown`,
+    );
+    bp.parts.ears = "none";
+  }
+  // Group B: cat-phones vs tall upright ears / horns -> avoid double-ear / horn clip
+  if (bp.parts.accessory === "cat-phones" && CAT_PHONES_CONFLICT_EARS.has(bp.parts.ears)) {
+    warnings.push(
+      `parts.accessory: cleared "cat-phones" -> "none" because native ears "${bp.parts.ears}" clip with built-in cat ears`,
+    );
+    bp.parts.accessory = "none";
+  }
+  // Group C: eyes: "visor" vs accessory: "visor" or glasses facewear -> keep eyes: "visor"
+  if (bp.parts.eyes === "visor") {
+    if (bp.parts.accessory === "visor") {
+      warnings.push(`parts.accessory: cleared duplicate "visor" -> "none" because eyes is already "visor"`);
+      bp.parts.accessory = "none";
+    }
+    if (GLASSES_FACEWEAR.has(bp.parts.facewear)) {
+      warnings.push(
+        `parts.facewear: cleared "${bp.parts.facewear}" -> "none" because glasses conflict with eyes: "visor"`,
+      );
+      bp.parts.facewear = "none";
+    }
+  }
+  // Group D1: cap vs tall upright ears / horns -> clear cap to preserve species silhouette without dome piercing
+  if (bp.parts.accessory === "cap" && CAP_CONFLICT_EARS.has(bp.parts.ears)) {
+    warnings.push(
+      `parts.accessory: cleared "cap" -> "none" because tall ears/horns "${bp.parts.ears}" pierce the cap dome`,
+    );
+    bp.parts.accessory = "none";
+  }
+  // Group D2: mask vs protruding mouth (beak / mustache / tongue) -> flatten mouth behind mask
+  if (bp.parts.facewear === "mask" && MASK_CONFLICT_MOUTHS.has(bp.parts.mouth)) {
+    warnings.push(
+      `parts.mouth: adjusted "${bp.parts.mouth}" -> "flat" to prevent protruding through facewear "mask"`,
+    );
+    bp.parts.mouth = "flat";
+  }
+
+  // 3. Free blocks facial protection zone & anti-floating radial envelope
+  const arch = ARCH_RADII[bp.body.archetype] || ARCH_RADII.chubby;
+  const hs = bp.body.headScale;
+  const bs = bp.body.bodyScale;
+  const ch = bp.body.chubbiness;
+  const headRx = arch.headR[0] * hs * (0.9 + ch * 0.1);
+  const headRy = arch.headR[1] * hs;
+  const headRz = arch.headR[2] * hs * (0.9 + ch * 0.1);
+  const bodyRx = arch.bodyR[0] * bs * ch;
+  const bodyRy = arch.bodyR[1] * bs;
+  const bodyRz = arch.bodyR[2] * bs * ch;
+
+  const faceYMin = Math.min(-0.32, -0.32 * hs);
+  const faceYMax = Math.max(0.24, 0.24 * hs);
+  const faceXLimit = Math.min(headRx * 0.62, 0.46);
+
+  for (let i = 0; i < bp.blocks.length; i++) {
+    const blk = bp.blocks[i];
+    // Facial protection box for head-attached blocks (covers eyes & mouth without clipping official cheekL/cheekR anchors at ±0.48)
+    if (
+      blk.attach === "head"
+      && Math.abs(blk.x) < faceXLimit
+      && blk.y >= faceYMin
+      && blk.y <= faceYMax
+      && blk.z > headRz * 0.65
+    ) {
+      const oldPos = `(${blk.x}, ${blk.y}, ${blk.z})`;
+      if (Math.abs(blk.x) < headRx * 0.25) {
+        blk.y = round2(Math.max(0.34, headRy * 0.56));
+        blk.z = round2(Math.min(blk.z, Math.max(0.60, headRz * 0.96)));
+      } else {
+        const sgn = blk.x < 0 ? -1 : 1;
+        blk.x = round2(sgn * Math.max(0.48, headRx * 0.66));
+      }
+      warnings.push(
+        `blocks[${i}]: moved head block out of facial protection zone ${oldPos} -> (${blk.x}, ${blk.y}, ${blk.z})`,
+      );
+    }
+
+    // Anti-floating radial envelope check
+    const dist = Math.hypot(blk.x, blk.y, blk.z);
+    if (dist > AGENT_SAFE_RANGES.maxBlockRadius) {
+      const oldPos = `(${blk.x}, ${blk.y}, ${blk.z})`;
+      const ux = blk.x / dist;
+      const uy = blk.y / dist;
+      const uz = blk.z / dist;
+      const rx = blk.attach === "body" ? bodyRx : headRx;
+      const ry = blk.attach === "body" ? bodyRy : headRy;
+      const rz = blk.attach === "body" ? bodyRz : headRz;
+      const envR = 1 / Math.max(1e-4, Math.hypot(ux / rx, uy / ry, uz / rz));
+      const targetR = Math.min(1.22, envR + 0.14);
+      blk.x = round2(ux * targetR);
+      blk.y = round2(uy * targetR);
+      blk.z = round2(uz * targetR);
+      warnings.push(
+        `blocks[${i}]: pulled floating block (r=${round2(dist)} > ${AGENT_SAFE_RANGES.maxBlockRadius}) ${oldPos} -> (${blk.x}, ${blk.y}, ${blk.z})`,
+      );
+    }
+  }
+
+  // 4. Designer-toy color softening & contrast guardrails
+  bp.colors.primary = softenDesignerToyColor(bp.colors.primary, "primary", warnings);
+  bp.colors.secondary = softenDesignerToyColor(bp.colors.secondary, "secondary", warnings);
+
+  const outlineHsl = hexToHsl(bp.colors.outline);
+  if (!meta.outlineExplicit || outlineHsl.l > AGENT_SAFE_RANGES.maxOutlineLightness) {
+    const derived = deriveDeepWarmOutline(bp.colors.primary);
+    if (derived !== bp.colors.outline) {
+      warnings.push(
+        !meta.outlineExplicit
+          ? `colors.outline: auto-derived deep warm outline ${derived} from primary ${bp.colors.primary}`
+          : `colors.outline: darkened pale outline ${bp.colors.outline} (L=${round2(outlineHsl.l)} > ${AGENT_SAFE_RANGES.maxOutlineLightness}) -> ${derived}`,
+      );
+      bp.colors.outline = derived;
+    }
+  }
+
+  bp.colors.eye = ensureEyeContrast(bp.colors.eye, bp.colors.primary, bp.colors.secondary, warnings);
+}
+
+/**
+ * 归一化角色蓝图：
+ * - 默认 `normalizePetBlueprint(raw)` 100% 兼容旧调用，直接返回干净的 blueprint 对象；
+ * - 支持 `basePreset`、`palettePreset`、`stamps`、`blocks[].anchor` 声明式快捷展开；
+ * - 传入 `{ strictAgent: true, withWarnings: true }` 返回 `{ blueprint, warnings, errors }` 并执行全部 6 条防翻车硬护栏。
+ */
+export function normalizePetBlueprint(raw, options = {}) {
+  const strictAgent = !!options?.strictAgent;
+  const withWarnings = !!options?.withWarnings;
+  const warnings = [];
+  const errors = [];
+
+  const finish = (bp) => (withWarnings ? { blueprint: bp, warnings, errors } : bp);
+
+  if (raw === null || raw === undefined) {
+    return finish(structuredClone(DEFAULT_BLUEPRINT));
+  }
+
+  let rawObj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      errors.push("Input blueprint string is empty");
+      return finish(structuredClone(DEFAULT_BLUEPRINT));
+    }
+    const vpMatch = trimmed.match(/vp1\.[A-Za-z0-9_-]+/);
+    if (vpMatch && vpMatch[0].length > MAX_SHARE_CODE_LENGTH) {
+      errors.push(`Share code exceeds ${MAX_SHARE_CODE_LENGTH} character limit (${vpMatch[0].length})`);
+      return finish(structuredClone(DEFAULT_BLUEPRINT));
+    }
+    const bytes = utf8ByteLength(trimmed);
+    if (bytes > MAX_BLUEPRINT_JSON_BYTES) {
+      errors.push(`Blueprint JSON exceeds ${MAX_BLUEPRINT_JSON_BYTES} bytes (16 KB) limit (${bytes} bytes)`);
+      return finish(structuredClone(DEFAULT_BLUEPRINT));
+    }
+    try {
+      rawObj = JSON.parse(trimmed);
+    } catch {
+      errors.push("Blueprint input is not valid JSON");
+      return finish(structuredClone(DEFAULT_BLUEPRINT));
+    }
+  } else if (typeof raw === "object") {
+    try {
+      const serialized = JSON.stringify(raw);
+      if (typeof serialized === "string") {
+        const bytes = utf8ByteLength(serialized);
+        if (bytes > MAX_BLUEPRINT_JSON_BYTES) {
+          errors.push(`Blueprint JSON exceeds ${MAX_BLUEPRINT_JSON_BYTES} bytes (16 KB) limit (${bytes} bytes)`);
+          return finish(structuredClone(DEFAULT_BLUEPRINT));
+        }
+      }
+    } catch {
+      errors.push("Blueprint object cannot be serialized as pure JSON");
+      return finish(structuredClone(DEFAULT_BLUEPRINT));
+    }
+  } else {
+    errors.push("Blueprint input must be an object or JSON string");
+    return finish(structuredClone(DEFAULT_BLUEPRINT));
+  }
+
+  if (!isPlainRecord(rawObj)) {
+    errors.push("Blueprint root must be a JSON object");
+    return finish(structuredClone(DEFAULT_BLUEPRINT));
+  }
+
+  // Audit raw object for prototype pollution keys & non-finite values without ever mutating prototypes
+  auditRawSecurity(rawObj, warnings);
+
+  // Resolve declarative basePreset & palettePreset layers into clean defaults
+  const basePresetId = ownGet(rawObj, "basePreset");
+  const basePreset = typeof basePresetId === "string"
+    ? PET_PRESETS.find((p) => p.id === basePresetId) || null
+    : null;
+  if (basePresetId !== undefined && !basePreset) {
+    warnings.push(`basePreset: unknown preset "${String(basePresetId)}", falling back to default`);
+  }
+
+  const palettePresetId = ownGet(rawObj, "palettePreset");
+  const palettePreset = typeof palettePresetId === "string"
+    ? QUICK_PALETTES.find((p) => p.id === palettePresetId) || null
+    : null;
+  if (palettePresetId !== undefined && !palettePreset) {
+    warnings.push(`palettePreset: unknown palette "${String(palettePresetId)}", ignored`);
+  }
+
+  const baseBody = basePreset?.body || DEFAULT_BLUEPRINT.body;
+  const baseColors = palettePreset?.colors || basePreset?.colors || DEFAULT_BLUEPRINT.colors;
+  const baseParts = basePreset?.parts || DEFAULT_BLUEPRINT.parts;
+  const baseAccColor = palettePreset?.accessoryColor || baseParts.accessoryColor || DEFAULT_BLUEPRINT.parts.accessoryColor;
+  const baseFacewearColor = palettePreset?.facewearColor || baseParts.facewearColor || DEFAULT_BLUEPRINT.parts.facewearColor;
+  const baseOutfitColor = palettePreset?.outfitColor || baseParts.outfitColor || DEFAULT_BLUEPRINT.parts.outfitColor;
+  const baseKeyboard = palettePreset?.keyboard || basePreset?.keyboard || null;
+
+  const rawId = ownGet(rawObj, "id");
+  const idClean = typeof rawId === "string" ? rawId.trim().replace(/[^a-zA-Z0-9_-]/g, "") : "";
+  const bodyIn = isPlainRecord(ownGet(rawObj, "body")) ? ownGet(rawObj, "body") : {};
+  const colIn = isPlainRecord(ownGet(rawObj, "colors")) ? ownGet(rawObj, "colors") : {};
+  const partIn = isPlainRecord(ownGet(rawObj, "parts")) ? ownGet(rawObj, "parts") : {};
+
+  // Assemble blocks from raw.blocks (or basePreset.blocks if omitted) + expanded stamps
+  const rawBlocksProp = ownGet(rawObj, "blocks");
+  const baseBlocks = Array.isArray(rawBlocksProp)
+    ? rawBlocksProp
+    : (Array.isArray(basePreset?.blocks) ? basePreset.blocks : []);
+  const stampBlocks = expandStamps(ownGet(rawObj, "stamps"), warnings);
+  const combinedRawBlocks = [...baseBlocks, ...stampBlocks];
+  if (combinedRawBlocks.length > MAX_BLOCKS) {
+    warnings.push(`blocks: truncated ${combinedRawBlocks.length} blocks to MAX_BLOCKS=${MAX_BLOCKS}`);
+  }
+  const blocks = combinedRawBlocks
+    .slice(0, MAX_BLOCKS)
+    .map((b, i) => normalizeBlock(b, i, { strictAgent, warnings }))
+    .filter(Boolean);
+
+  const rawBlush = ownGet(partIn, "blush");
+  const blushVal = rawBlush !== undefined ? rawBlush !== false : baseParts.blush !== false;
+
+  const rawKeyboard = ownGet(rawObj, "keyboard");
+  const keyboardVal = rawKeyboard === null
+    ? null
+    : normalizeKeyboard(rawKeyboard, baseKeyboard);
+
+  const bp = {
     format: "vibepaw-pet",
     version: 2,
-    id: idRaw ? idRaw.slice(0, 32) : `pet-${Date.now().toString(36)}`,
-    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 28) : "原创小萌宠",
-    author: typeof raw.author === "string" && raw.author.trim() ? raw.author.trim().slice(0, 28) : "VibePaw Creator",
+    id: idClean ? idClean.slice(0, 32) : `pet-${Date.now().toString(36)}`,
+    name: sanitizeText(ownGet(rawObj, "name"), basePreset?.name || "原创小萌宠", 28),
+    author: sanitizeText(ownGet(rawObj, "author"), basePreset?.author || "VibePaw Creator", 28),
     body: {
-      archetype: cleanChoice(bodyIn.archetype, ARCHETYPES, "chubby"),
-      headScale: clampNum(bodyIn.headScale, 0.72, 1.32, 1.0),
-      bodyScale: clampNum(bodyIn.bodyScale, 0.72, 1.32, 1.0),
-      chubbiness: clampNum(bodyIn.chubbiness, 0.78, 1.35, 1.0),
+      archetype: cleanChoice(ownGet(bodyIn, "archetype"), ARCHETYPES, baseBody.archetype),
+      headScale: clampNum(ownGet(bodyIn, "headScale"), 0.72, 1.32, baseBody.headScale),
+      bodyScale: clampNum(ownGet(bodyIn, "bodyScale"), 0.72, 1.32, baseBody.bodyScale),
+      chubbiness: clampNum(ownGet(bodyIn, "chubbiness"), 0.78, 1.35, baseBody.chubbiness),
     },
     colors: {
-      primary: cleanHex(colIn.primary, DEFAULT_BLUEPRINT.colors.primary),
-      secondary: cleanHex(colIn.secondary, DEFAULT_BLUEPRINT.colors.secondary),
-      accent: cleanHex(colIn.accent, DEFAULT_BLUEPRINT.colors.accent),
-      outline: cleanHex(colIn.outline, DEFAULT_BLUEPRINT.colors.outline),
-      eye: cleanHex(colIn.eye, DEFAULT_BLUEPRINT.colors.eye),
-      cheek: cleanHex(colIn.cheek, DEFAULT_BLUEPRINT.colors.cheek),
+      primary: cleanHex(ownGet(colIn, "primary"), baseColors.primary),
+      secondary: cleanHex(ownGet(colIn, "secondary"), baseColors.secondary),
+      accent: cleanHex(ownGet(colIn, "accent"), baseColors.accent),
+      outline: cleanHex(ownGet(colIn, "outline"), baseColors.outline),
+      eye: cleanHex(ownGet(colIn, "eye"), baseColors.eye),
+      cheek: cleanHex(ownGet(colIn, "cheek"), baseColors.cheek),
     },
     parts: {
-      ears: cleanChoice(partIn.ears, EAR_STYLES, "cat"),
-      earSize: clampNum(partIn.earSize, 0.55, 1.55, 1.0),
-      earSpread: clampNum(partIn.earSpread, 0.65, 1.45, 1.0),
-      eyes: cleanChoice(partIn.eyes, EYE_STYLES, "round"),
-      mouth: cleanChoice(partIn.mouth, MOUTH_STYLES, "cat"),
-      blush: partIn.blush !== false,
-      tail: cleanChoice(partIn.tail, TAIL_STYLES, "cat"),
-      accessory: cleanChoice(partIn.accessory, WORKSHOP_ACCESSORIES, "none"),
-      accessoryColor: cleanHex(partIn.accessoryColor, "#38bdf8"),
-      facewear: cleanChoice(partIn.facewear, FACEWEAR_STYLES, "none"),
-      facewearColor: cleanHex(partIn.facewearColor, "#1e293b"),
-      outfit: cleanChoice(partIn.outfit, OUTFIT_STYLES, "none"),
-      outfitColor: cleanHex(partIn.outfitColor, "#f43f5e"),
-      pattern: cleanChoice(partIn.pattern, PATTERN_STYLES, "none"),
-      finish: cleanChoice(partIn.finish, FINISH_STYLES, "vinyl"),
+      ears: cleanChoice(ownGet(partIn, "ears"), EAR_STYLES, baseParts.ears),
+      earSize: clampNum(ownGet(partIn, "earSize"), 0.55, 1.55, baseParts.earSize),
+      earSpread: clampNum(ownGet(partIn, "earSpread"), 0.65, 1.45, baseParts.earSpread),
+      eyes: cleanChoice(ownGet(partIn, "eyes"), EYE_STYLES, baseParts.eyes),
+      mouth: cleanChoice(ownGet(partIn, "mouth"), MOUTH_STYLES, baseParts.mouth),
+      blush: blushVal,
+      tail: cleanChoice(ownGet(partIn, "tail"), TAIL_STYLES, baseParts.tail),
+      accessory: cleanChoice(ownGet(partIn, "accessory"), WORKSHOP_ACCESSORIES, baseParts.accessory),
+      accessoryColor: cleanHex(ownGet(partIn, "accessoryColor"), baseAccColor),
+      facewear: cleanChoice(ownGet(partIn, "facewear"), FACEWEAR_STYLES, baseParts.facewear),
+      facewearColor: cleanHex(ownGet(partIn, "facewearColor"), baseFacewearColor),
+      outfit: cleanChoice(ownGet(partIn, "outfit"), OUTFIT_STYLES, baseParts.outfit),
+      outfitColor: cleanHex(ownGet(partIn, "outfitColor"), baseOutfitColor),
+      pattern: cleanChoice(ownGet(partIn, "pattern"), PATTERN_STYLES, baseParts.pattern),
+      finish: cleanChoice(ownGet(partIn, "finish"), FINISH_STYLES, baseParts.finish),
     },
     blocks,
-    keyboard: normalizeKeyboard(raw.keyboard),
+    keyboard: keyboardVal,
+  };
+
+  if (strictAgent) {
+    const outlineExplicit = Boolean(
+      cleanHex(ownGet(colIn, "outline"), null)
+      || palettePreset?.colors?.outline
+      || basePreset?.colors?.outline,
+    );
+    applyAgentGuardrails(bp, { outlineExplicit }, warnings);
+  }
+
+  return finish(bp);
+}
+
+/**
+ * AI Agent 专用防翻车归一化入口：开启全部 6 条护栏并返回 `{ blueprint, warnings, errors }`，
+ * 便于 Agent 根据 `warnings` 进行多轮自纠或直接送入 3D 渲染与快照。
+ */
+export function normalizeAgentPetBlueprint(raw) {
+  return normalizePetBlueprint(raw, { strictAgent: true, withWarnings: true });
+}
+
+/**
+ * 单一事实源（Single Source of Truth）JSON Schema 构造器：
+ * 直接由 `pet-blueprint.js` 枚举与安全护栏常量自动生成，供 Rust `get_pet_schema` 与 `SKILL.md` 直接复用。
+ */
+export function buildAgentBlueprintJsonSchema() {
+  const hexColorSchema = {
+    type: "string",
+    pattern: "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$",
+  };
+  return {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "VibePaw 3D Pet Blueprint (AI Agent Declarative Schema)",
+    description:
+      "Declarative 3D designer-toy blueprint for VibePaw. Prefer starting from basePreset / palettePreset / stamps / block anchors, then overriding specific parts. All agent inputs pass 6 automatic anti-clipping, proportion, color-harmony, and security guardrails.",
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      basePreset: {
+        type: "string",
+        enum: PET_PRESETS.map((p) => p.id),
+        description: "Optional curated blind-box preset ID to use as the starting base before applying overrides.",
+      },
+      palettePreset: {
+        type: "string",
+        enum: QUICK_PALETTES.map((p) => p.id),
+        description: "Optional harmonious color palette preset ID (applies colors, accessoryColor, outfitColor, facewearColor, and keyboard).",
+      },
+      stamps: {
+        type: "array",
+        maxItems: 8,
+        description: "Optional semantic 3D decorative stamp IDs (string or { id, color }) expanded into blocks.",
+        items: {
+          oneOf: [
+            { type: "string", enum: BLOCK_STAMPS.map((s) => s.id) },
+            {
+              type: "object",
+              additionalProperties: false,
+              required: ["id"],
+              properties: {
+                id: { type: "string", enum: BLOCK_STAMPS.map((s) => s.id) },
+                color: hexColorSchema,
+              },
+            },
+          ],
+        },
+      },
+      id: { type: "string", maxLength: 32, pattern: "^[a-zA-Z0-9_-]*$" },
+      name: { type: "string", maxLength: 28, description: "Pet display name (HTML/control chars stripped, max 28 chars)." },
+      author: { type: "string", maxLength: 28, description: "Creator or Agent name (HTML/control chars stripped, max 28 chars)." },
+      body: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          archetype: { type: "string", enum: [...ARCHETYPES], default: "chubby" },
+          headScale: {
+            type: "number",
+            minimum: AGENT_SAFE_RANGES.headScale[0],
+            maximum: AGENT_SAFE_RANGES.headScale[1],
+            default: 1.0,
+            description: "Head scale (jointly locked with bodyScale so headScale / bodyScale ∈ [0.85, 1.35]).",
+          },
+          bodyScale: {
+            type: "number",
+            minimum: AGENT_SAFE_RANGES.bodyScale[0],
+            maximum: AGENT_SAFE_RANGES.bodyScale[1],
+            default: 1.0,
+          },
+          chubbiness: {
+            type: "number",
+            minimum: AGENT_SAFE_RANGES.chubbiness[0],
+            maximum: AGENT_SAFE_RANGES.chubbiness[1],
+            default: 1.0,
+          },
+        },
+      },
+      colors: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          primary: { ...hexColorSchema, description: "Main body/head color (strictAgent softens S <= 0.72, L ∈ [0.16, 0.96])." },
+          secondary: { ...hexColorSchema, description: "Belly/muzzle/paw color (strictAgent softens S <= 0.72, L ∈ [0.16, 0.96])." },
+          accent: hexColorSchema,
+          outline: { ...hexColorSchema, description: "Ink rim color (auto-derived deep warm outline L <= 0.26 if omitted or too pale)." },
+          eye: { ...hexColorSchema, description: "Eye color (strictAgent ensures ΔL >= 0.28 against primary/secondary)." },
+          cheek: hexColorSchema,
+        },
+      },
+      parts: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ears: { type: "string", enum: [...EAR_STYLES], default: "cat" },
+          earSize: { type: "number", minimum: 0.55, maximum: 1.55, default: 1.0 },
+          earSpread: {
+            type: "number",
+            minimum: 0.65,
+            maximum: 1.45,
+            default: 1.0,
+            description: "Enforced >= 0.95 when ears is 'lop' or 'puppy'.",
+          },
+          eyes: { type: "string", enum: [...EYE_STYLES], default: "round" },
+          mouth: { type: "string", enum: [...MOUTH_STYLES], default: "cat" },
+          blush: { type: "boolean", default: true },
+          tail: { type: "string", enum: [...TAIL_STYLES], default: "cat" },
+          accessory: { type: "string", enum: [...WORKSHOP_ACCESSORIES], default: "none" },
+          accessoryColor: hexColorSchema,
+          facewear: { type: "string", enum: [...FACEWEAR_STYLES], default: "none" },
+          facewearColor: hexColorSchema,
+          outfit: { type: "string", enum: [...OUTFIT_STYLES], default: "none" },
+          outfitColor: hexColorSchema,
+          pattern: { type: "string", enum: [...PATTERN_STYLES], default: "none" },
+          finish: { type: "string", enum: [...FINISH_STYLES], default: "vinyl" },
+        },
+      },
+      blocks: {
+        type: "array",
+        maxItems: MAX_BLOCKS,
+        description: `Optional free 3D accent blocks (max ${MAX_BLOCKS}; strictAgent clamps size <= ${AGENT_SAFE_RANGES.maxBlockSize}, protects face zone, and pulls floating blocks with r > ${AGENT_SAFE_RANGES.maxBlockRadius} back to envelope).`,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string", maxLength: 24 },
+            anchor: {
+              type: "string",
+              enum: [...BLOCK_ANCHOR_NAMES],
+              description: "Semantic attachment anchor; add optional dx/dy/dz (or x/y/z) micro-offsets.",
+            },
+            attach: { type: "string", enum: ["head", "body"] },
+            shape: { type: "string", enum: [...BLOCK_SHAPES], default: "sphere" },
+            dx: { type: "number", minimum: -0.8, maximum: 0.8 },
+            dy: { type: "number", minimum: -0.8, maximum: 0.8 },
+            dz: { type: "number", minimum: -0.8, maximum: 0.8 },
+            x: { type: "number", minimum: -1.6, maximum: 1.6 },
+            y: { type: "number", minimum: -1.4, maximum: 1.6 },
+            z: { type: "number", minimum: -1.4, maximum: 1.4 },
+            sx: { type: "number", minimum: 0.04, maximum: AGENT_SAFE_RANGES.maxBlockSize, default: 0.16 },
+            sy: { type: "number", minimum: 0.04, maximum: AGENT_SAFE_RANGES.maxBlockSize, default: 0.16 },
+            sz: { type: "number", minimum: 0.04, maximum: AGENT_SAFE_RANGES.maxBlockSize, default: 0.16 },
+            rx: { type: "number", minimum: -3.15, maximum: 3.15, default: 0 },
+            ry: { type: "number", minimum: -3.15, maximum: 3.15, default: 0 },
+            rz: { type: "number", minimum: -3.15, maximum: 3.15, default: 0 },
+            color: hexColorSchema,
+          },
+        },
+      },
+      keyboard: {
+        type: ["object", "null"],
+        additionalProperties: false,
+        properties: {
+          board: hexColorSchema,
+          deck: hexColorSchema,
+          key: hexColorSchema,
+          mod: hexColorSchema,
+          accent: hexColorSchema,
+          hit: hexColorSchema,
+        },
+      },
+    },
+    "x-guardrails": {
+      maxJsonBytes: MAX_BLUEPRINT_JSON_BYTES,
+      maxShareCodeLength: MAX_SHARE_CODE_LENGTH,
+      maxBlocks: MAX_BLOCKS,
+      safeRanges: { ...AGENT_SAFE_RANGES },
+      blockAnchors: { ...BLOCK_ANCHORS },
+      mutualExclusions: [
+        { rule: "sprout-vs-top-hats", ears: ["sprout"], accessories: [...TOP_CENTER_HATS], resolution: "Keep hat, downgrade ears to 'none'" },
+        { rule: "cat-phones-vs-tall-ears", accessory: "cat-phones", ears: [...CAT_PHONES_CONFLICT_EARS], resolution: "Clear accessory to 'none'" },
+        { rule: "visor-eyes-vs-visor-or-glasses", eyes: "visor", accessory: "visor", facewear: [...GLASSES_FACEWEAR], resolution: "Keep eyes 'visor', clear conflicting visor/glasses" },
+        { rule: "cap-vs-tall-ears", accessory: "cap", ears: [...CAP_CONFLICT_EARS], resolution: "Keep ears, clear cap to 'none'" },
+        { rule: "mask-vs-protruding-mouth", facewear: "mask", mouths: [...MASK_CONFLICT_MOUTHS], resolution: "Keep mask, set mouth to 'flat'" },
+      ],
+    },
+    examples: [
+      {
+        name: "抹茶奶泡柴",
+        author: "AI Designer",
+        basePreset: "shiba",
+        palettePreset: "matcha-latte",
+        parts: {
+          accessory: "beret",
+          facewear: "round-glasses",
+          outfit: "scarf",
+          finish: "vinyl",
+        },
+        stamps: ["chest-heart", { id: "cheek-stars", color: "#fde047" }],
+        blocks: [
+          { anchor: "forehead", shape: "star", dy: 0.02, sx: 0.11, sy: 0.11, sz: 0.07, color: "#fbbf24" },
+        ],
+      },
+    ],
   };
 }
 
@@ -868,8 +1708,17 @@ function expandCompact(obj) {
         : [],
     });
   }
-  if (obj.format === "vibepaw-pet" || obj.body || obj.colors || obj.parts) {
-    return normalizePetBlueprint(obj);
+  if (
+    ownGet(obj, "format") === "vibepaw-pet"
+    || ownGet(obj, "body")
+    || ownGet(obj, "colors")
+    || ownGet(obj, "parts")
+    || ownGet(obj, "basePreset")
+    || ownGet(obj, "palettePreset")
+    || ownGet(obj, "stamps")
+  ) {
+    const res = normalizePetBlueprint(obj, { withWarnings: true });
+    return res.errors.length ? null : res.blueprint;
   }
   return null;
 }
@@ -889,8 +1738,10 @@ export function decodePetInput(input) {
   // 允许微信/QQ 复制时偶尔在 URL 中被折行或插入空白字符
   const vpMatch = text.match(/vp1\.[A-Za-z0-9_-]+/);
   if (vpMatch) {
+    if (vpMatch[0].length > MAX_SHARE_CODE_LENGTH) return null;
     try {
       const jsonStr = fromBase64Url(vpMatch[0].slice(4));
+      if (utf8ByteLength(jsonStr) > MAX_BLUEPRINT_JSON_BYTES) return null;
       return expandCompact(JSON.parse(jsonStr));
     } catch {
       // fall through to JSON attempt
@@ -901,14 +1752,17 @@ export function decodePetInput(input) {
   const collapsed = text.replace(/[\r\n\t]+/g, "");
   const vpCollapsed = collapsed.match(/vp1\.[A-Za-z0-9_-]+/);
   if (vpCollapsed && vpCollapsed[0] !== vpMatch?.[0]) {
+    if (vpCollapsed[0].length > MAX_SHARE_CODE_LENGTH) return null;
     try {
       const jsonStr = fromBase64Url(vpCollapsed[0].slice(4));
+      if (utf8ByteLength(jsonStr) > MAX_BLUEPRINT_JSON_BYTES) return null;
       return expandCompact(JSON.parse(jsonStr));
     } catch {
       // fall through
     }
   }
 
+  if (utf8ByteLength(text) > MAX_BLUEPRINT_JSON_BYTES) return null;
   try {
     const parsed = JSON.parse(text);
     return expandCompact(parsed);
