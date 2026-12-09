@@ -13,7 +13,7 @@
 
 set -eu
 
-FALLBACK_VERSION="1.6.13"
+FALLBACK_VERSION="1.6.14"
 MANIFEST_URL="https://dl.vibepaw.app/latest/downloads.json"
 APP_NAME="VibePaw.app"
 INSTALL_DIR="/Applications"

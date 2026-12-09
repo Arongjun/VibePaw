@@ -2,6 +2,12 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.6.14] - 2026-12-09
+
+### Improved
+- **桌面端弹出菜单「给 VibePaw 点个 Star」一级入口外置** (`src/{pet-menu.html,index.html,style.css}`, `src-tauri/src/lib.rs`, `tests/pet-theme.test.mjs`):
+  - 将「给 VibePaw 点个 Star」从「偏好与工具」折叠抽屉移至桌面弹出菜单一级主界面（32px 轻巧单行，支持全 7 款内置角色及自创宠自适应暖纸感配色、抽屉内去重、菜单窗口高度自适应零裁切）。
+
 ## [1.6.13] - 2026-12-09
 
 ### Added & Improved
