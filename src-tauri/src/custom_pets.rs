@@ -332,28 +332,54 @@ fn is_zero_width(c: char) -> bool {
 }
 
 /// 递归检测原型污染危险键名（`__proto__`, `constructor`, `prototype`）。
-fn scan_forbidden_keys(val: &Value, path: &str, errors: &mut Vec<String>) {
+/// 与 JS `pet-blueprint.js` 严格 Agent 路径保持一致的硬上限：
+/// 扫描深度 >24 或扫描节点数 >4096 一律硬拒绝（绝不警告放行）。
+pub const MAX_SCAN_DEPTH: usize = 24;
+pub const MAX_SCAN_NODES: usize = 4096;
+
+fn scan_forbidden_keys_bounded(
+    val: &Value,
+    path: &str,
+    depth: usize,
+    state: &mut usize,
+    errors: &mut Vec<String>,
+) {
+    *state += 1;
+    if depth > MAX_SCAN_DEPTH {
+        errors.push(format!("嵌套深度超过 {MAX_SCAN_DEPTH} 层上限（路径: {path}）"));
+        return;
+    }
+    if *state > MAX_SCAN_NODES {
+        errors.push(format!("节点数量超过 {MAX_SCAN_NODES} 上限（路径: {path}）"));
+        return;
+    }
     match val {
         Value::Object(map) => {
             for (k, v) in map {
                 if FORBIDDEN_KEYS.contains(&k.as_str()) {
                     errors.push(format!("禁止危险键名 '{k}'（路径: {path}）"));
+                    continue;
                 }
                 let child = if path.is_empty() {
                     k.clone()
                 } else {
                     format!("{path}.{k}")
                 };
-                scan_forbidden_keys(v, &child, errors);
+                scan_forbidden_keys_bounded(v, &child, depth + 1, state, errors);
             }
         }
         Value::Array(arr) => {
             for (i, item) in arr.iter().enumerate() {
-                scan_forbidden_keys(item, &format!("{path}[{i}]"), errors);
+                scan_forbidden_keys_bounded(item, &format!("{path}[{i}]"), depth + 1, state, errors);
             }
         }
         _ => {}
     }
+}
+
+fn scan_forbidden_keys(val: &Value, path: &str, errors: &mut Vec<String>) {
+    let mut state = 0usize;
+    scan_forbidden_keys_bounded(val, path, 0, &mut state, errors);
 }
 
 /// 清洗并安全校验字符串字段：拒绝危险负载与 HTML 尖括号，移除控制字符与零宽字符。
@@ -1336,6 +1362,52 @@ impl CustomPetsStore {
             .unwrap_or_default()
     }
 
+    /// 返回与规范化蓝图同 `id` 或同 `name + author` 的已有作品（覆盖确认分流用）。
+    pub fn find_matching_pet(&self, norm: &Value) -> Option<Value> {
+        let norm_id = norm.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let norm_name = norm.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let norm_author = norm.get("author").and_then(|v| v.as_str()).unwrap_or("");
+        let guard = self.inner.lock().ok()?;
+        guard
+            .file
+            .pets
+            .iter()
+            .find(|p| {
+                let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                pid == norm_id
+                    || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
+            })
+            .cloned()
+    }
+
+    /// 解析 patch 目标 id（缺省取当前激活）并返回 (resolved_id, pet_name)。
+    pub fn resolve_patch_target(&self, target_id: Option<&str>) -> Result<(String, String), String> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let resolved_id = target_id
+            .map(|s| s.strip_prefix("custom:").unwrap_or(s).trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| guard.file.active_custom_pet_id.clone())
+            .ok_or_else(|| "未指定 target id 且当前没有激活的自创宠".to_string())?;
+        let pet = guard
+            .file
+            .pets
+            .iter()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()))
+            .ok_or_else(|| format!("未找到自创宠: {resolved_id}"))?;
+        let name = pet
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("自创宠")
+            .to_string();
+        Ok((resolved_id, name))
+    }
+
     pub fn find_pet(&self, raw_id: &str) -> Option<Value> {
         let id = raw_id.strip_prefix("custom:").unwrap_or(raw_id).trim();
         let guard = self.inner.lock().ok()?;
@@ -1478,10 +1550,13 @@ impl CustomPetsStore {
             next_pets[idx] = norm.clone();
             overwritten = true;
         } else {
-            next_pets.insert(0, norm.clone());
-            if next_pets.len() > MAX_CUSTOM_PETS {
-                next_pets.truncate(MAX_CUSTOM_PETS);
+            // High-P1：满 48 只严格拒绝新增，绝不截断或静默挤掉任何已有作品
+            if guard.file.pets.len() >= MAX_CUSTOM_PETS {
+                return Err(
+                    "library_full: 已达 48 只自创宠上限，请先删除旧作品后再保存".to_string(),
+                );
             }
+            next_pets.insert(0, norm.clone());
         }
 
         let final_id = norm["id"].as_str().unwrap_or("").to_string();
@@ -1865,18 +1940,72 @@ mod tests {
         }
     }
 
+    /// 与 JS `tests/agent-malicious-corpus.test.mjs` 共享同一恶意语料：
+    /// 每一条样本在 Rust `validate_blueprint_str` 与 JS `normalizeAgentPetBlueprint` 双端均必须硬拒绝。
+    #[test]
+    fn shared_malicious_corpus_is_hard_rejected() {
+        let corpus_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/agent-malicious-corpus.json");
+        let raw = std::fs::read_to_string(&corpus_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", corpus_path.display()));
+        let corpus: Value = serde_json::from_str(&raw).unwrap();
+        let entries = corpus["entries"].as_array().unwrap();
+        assert!(entries.len() >= 10, "corpus must cover all P1 malicious classes");
+
+        for entry in entries {
+            let id = entry["id"].as_str().unwrap();
+            let build = &entry["build"];
+            let payload = match build["type"].as_str().unwrap() {
+                "literal" => build["json"].as_str().unwrap().to_string(),
+                "deep" => {
+                    let depth = build["depth"].as_u64().unwrap() as usize;
+                    let mut s = "0".to_string();
+                    for _ in 0..depth {
+                        s = format!("{{\"a\":{s}}}");
+                    }
+                    s
+                }
+                "wide-array" => {
+                    let count = build["count"].as_u64().unwrap() as usize;
+                    let items = std::iter::repeat_n("0", count).collect::<Vec<_>>().join(",");
+                    format!("{{\"many\":[{items}]}}")
+                }
+                "oversized" => {
+                    let bytes = build["bytes"].as_u64().unwrap() as usize;
+                    format!("{{\"name\":\"{}\"}}", "x".repeat(bytes))
+                }
+                other => panic!("unknown corpus build type: {other}"),
+            };
+            let res = validate_blueprint_str(&payload);
+            assert!(
+                !res.valid,
+                "corpus entry {id} must be hard-rejected by Rust validation"
+            );
+        }
+    }
+
     #[test]
     fn store_persists_0600_enforces_48_limit_and_supports_patch_undo() {
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("custom-pets.json");
         let store = CustomPetsStore::open_at(store_path.clone());
 
-        // 写入 52 只 -> 上限严格截断为 48
-        for i in 0..52 {
+        // 写入 48 只成功；第 49 只严格 library_full 拒绝且原有 48 只 100% 完好（绝不截断淘汰）
+        for i in 0..MAX_CUSTOM_PETS {
             let bp = sample_bp(&format!("pet-{i:02}"), &format!("萌宠{i}"));
             store.apply_pet(&bp).unwrap();
         }
         assert_eq!(store.snapshot().pets.len(), MAX_CUSTOM_PETS);
+        let before = store.snapshot().pets;
+        let overflow = store.apply_pet(&sample_bp("pet-99", "超编萌宠"));
+        assert!(overflow.is_err(), "第 49 只必须被拒绝");
+        assert!(
+            overflow.unwrap_err().contains("library_full"),
+            "必须返回 library_full 结构化错误"
+        );
+        let after = store.snapshot().pets;
+        assert_eq!(after.len(), MAX_CUSTOM_PETS);
+        assert_eq!(before, after, "已有 48 只必须 100% 完好无损");
 
         #[cfg(unix)]
         {
@@ -1892,7 +2021,7 @@ mod tests {
         // 局部 patch 与撤销
         let patched = store
             .patch_pet(
-                Some("pet-51"),
+                Some("pet-47"),
                 &json!({ "name": "焦糖布丁喵", "parts": { "accessory": "crown" } }),
             )
             .unwrap();
@@ -1902,7 +2031,7 @@ mod tests {
 
         let undone = store.undo_last_change().unwrap();
         assert!(undone.restored);
-        assert_eq!(undone.restored_pet.unwrap()["name"], "萌宠51");
+        assert_eq!(undone.restored_pet.unwrap()["name"], "萌宠47");
 
         // 重载验证持久化和前端迁移合并
         let reloaded = CustomPetsStore::open_at(store_path);

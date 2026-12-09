@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,7 +28,13 @@ use crate::safe_fs;
 pub const DEFAULT_PORT: u16 = 27520;
 const PORT_SPAN: u16 = 6; // 27520..=27525
 const MAX_CREDENTIAL_FILE_BYTES: usize = 16 * 1024;
-const MAX_HTTP_BODY_BYTES: usize = 256 * 1024;
+/// 整包 HTTP 正文硬上限 32 KiB（蓝图字段自身另行限制 ≤16 KiB），超限一律 413。
+const MAX_HTTP_BODY_BYTES: usize = 32 * 1024;
+/// 本机桥最大并发连接数：超限直接 503 关闭连接，绝不无限开线程。
+const MAX_CONCURRENT_CONNECTIONS: usize = 24;
+/// 待确认（main 桌面确认）变更单 TTL 与上限。
+const PENDING_PET_CONFIRM_TTL_SECS: u64 = 180;
+const MAX_PENDING_PET_CONFIRMATIONS: usize = 32;
 
 pub const AGENT_ALLOWED_TOOLS: &[&str] = &[
     "get_pet_schema",
@@ -78,20 +84,19 @@ pub(crate) fn bridge_dir() -> std::io::Result<PathBuf> {
         })
 }
 
+/// 生成 128-bit（32 位小写 hex）随机凭据：直接取自 OS CSPRNG（getrandom），
+/// 与历史 `uuid::Uuid::new_v4().simple()` 输出格式完全兼容（32 hex）。
 fn new_token() -> String {
-    uuid::Uuid::new_v4().simple().to_string()
+    let mut out = [0u8; 16];
+    getrandom::getrandom(&mut out).expect("OS CSPRNG (getrandom) unavailable");
+    out.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 生成真 256-bit（64 位小写 hex）独立随机凭据，复用 OS CSPRNG 驱动的 UUIDv4 随机字节混合消除版本号固定位。
+/// 生成真 256-bit（64 位小写 hex）独立随机凭据：直接取自 OS CSPRNG（getrandom），
+/// CSPRNG 不可用时 fail-closed panic，绝不降级为弱随机源。
 pub fn new_agent_token_256() -> String {
-    let a = *uuid::Uuid::new_v4().as_bytes();
-    let b = *uuid::Uuid::new_v4().as_bytes();
-    let c = *uuid::Uuid::new_v4().as_bytes();
     let mut out = [0u8; 32];
-    for i in 0..16 {
-        out[i] = a[i] ^ c[i].rotate_left(3);
-        out[i + 16] = b[i] ^ c[15 - i].rotate_right(2);
-    }
+    getrandom::getrandom(&mut out).expect("OS CSPRNG (getrandom) unavailable");
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(64);
     for byte in out {
@@ -154,17 +159,28 @@ fn sync_bridge_files(
     mcp_token: &str,
     agent_cfg: &AgentApiConfig,
 ) -> std::io::Result<()> {
+    // mcp.json 仅保留给旧版受信本机桥（Stdio MCP）使用：绝不含任何 Agent 凭据。
     let endpoint = McpEndpoint {
         port,
         token: mcp_token.to_string(),
-        agent_api_enabled: Some(agent_cfg.enabled),
-        agent_token: if agent_cfg.enabled {
-            Some(agent_cfg.agent_token.clone())
-        } else {
-            None
-        },
+        agent_api_enabled: None,
+        agent_token: None,
     };
     let endpoint_bytes = serde_json::to_vec_pretty(&endpoint)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+    // 完全无密钥的发现文件：第三方 Agent 只读它即可获知端口与端点，绝不接触任何 token。
+    let discovery = serde_json::json!({
+        "enabled": agent_cfg.enabled,
+        "port": port,
+        "baseUrl": format!("http://127.0.0.1:{port}"),
+        "mcpEndpoint": format!("http://127.0.0.1:{port}/mcp"),
+        "restBase": format!("http://127.0.0.1:{port}/api/v1"),
+        "apiCurlPath": dir.join("api.curl").to_string_lossy(),
+        "toolsCount": AGENT_ALLOWED_TOOLS.len(),
+        "tools": AGENT_ALLOWED_TOOLS,
+    });
+    let discovery_bytes = serde_json::to_vec_pretty(&discovery)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
     let mcp_curl = format!(
@@ -179,13 +195,15 @@ fn sync_bridge_files(
         safe_fs::write_atomic_0600(&dir.join(format!("{stem}.json")), &endpoint_bytes)?;
         safe_fs::write_atomic_0600(&dir.join(format!("{stem}.curl")), mcp_curl.as_bytes())?;
     }
+    safe_fs::write_atomic_0600(&dir.join("agent-discovery.json"), &discovery_bytes)?;
 
+    // fail-closed：禁用时清理 api.curl 失败一律返回 Err，绝不留“看似关闭但磁盘残留旧密钥”
     for stem in [format!("api-{port}"), "api".to_owned()] {
         let p = dir.join(format!("{stem}.curl"));
         if agent_cfg.enabled {
             safe_fs::write_atomic_0600(&p, api_curl.as_bytes())?;
         } else {
-            let _ = safe_fs::remove_file_no_symlink(&p);
+            safe_fs::remove_file_no_symlink(&p)?;
         }
     }
     Ok(())
@@ -231,6 +249,18 @@ enum ShieldSource {
     Manual,
 }
 
+/// High-P1：Agent 覆盖/修改待确认单 — 仅当 main 窗口用户点「确认保存」后才消费并落盘。
+pub(crate) enum PendingPetChangeKind {
+    Overwrite { blueprint: Value },
+    Patch { patch: Value },
+}
+
+pub(crate) struct PendingPetChange {
+    pub kind: PendingPetChangeKind,
+    pub target_id: Option<String>,
+    pub created_at: u64,
+}
+
 fn now_sec() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -261,6 +291,9 @@ pub struct BridgeState {
     shield_generation: AtomicU64,
     access: OnceLock<BridgeAccess>,
     agent_api: Mutex<AgentApiConfig>,
+    /// 串行持久化锁：内存态切换（开/关/轮换）与全部磁盘写入在同一临界区有序提交。
+    persist_lock: Mutex<()>,
+    pending_pet_changes: Mutex<HashMap<String, PendingPetChange>>,
     custom_pets: Arc<CustomPetsStore>,
     snapshot: Mutex<BridgeSnapshot>,
     sse_clients: Mutex<Vec<SyncSender<String>>>,
@@ -287,6 +320,8 @@ impl BridgeState {
                 enabled: false,
                 agent_token: new_agent_token_256(),
             }),
+            persist_lock: Mutex::new(()),
+            pending_pet_changes: Mutex::new(HashMap::new()),
             custom_pets,
             snapshot: Mutex::new(BridgeSnapshot {
                 skin: "capybara".to_string(),
@@ -350,6 +385,11 @@ impl BridgeState {
     }
 
     pub fn set_agent_api_enabled(&self, enabled: bool) -> Result<AgentApiStatus, String> {
+        // Medium-P1：内存态切换与全部磁盘写入在同一串行临界区内原子提交，消除释锁竞态。
+        let _persist = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "persist lock poisoned".to_string())?;
         let cfg = {
             let mut guard = self
                 .agent_api
@@ -371,6 +411,10 @@ impl BridgeState {
     }
 
     pub fn rotate_agent_api_token(&self) -> Result<AgentApiStatus, String> {
+        let _persist = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "persist lock poisoned".to_string())?;
         let cfg = {
             let mut guard = self
                 .agent_api
@@ -386,6 +430,123 @@ impl BridgeState {
                 .map_err(|e| format!("重写凭据文件失败: {e}"))?;
         }
         Ok(self.agent_api_status())
+    }
+
+    /// High-P1：登记覆盖/修改待确认单并通过待取队列唤醒 main 展示确认条；
+    /// 调用方拿到 pending_id 后向 Agent 返回 pending_confirmation。
+    fn stage_pending_pet_change(
+        &self,
+        app: Option<&AppHandle>,
+        change_kind: &'static str,
+        kind: PendingPetChangeKind,
+        target_id: Option<String>,
+        pet_name: String,
+    ) -> Result<String, String> {
+        let pending_id = new_agent_token_256().chars().take(16).collect::<String>();
+        {
+            let mut map = self
+                .pending_pet_changes
+                .lock()
+                .map_err(|_| "pending pet changes lock poisoned".to_string())?;
+            let now = now_sec().max(0) as u64;
+            map.retain(|_, c| now.saturating_sub(c.created_at) <= PENDING_PET_CONFIRM_TTL_SECS);
+            if map.len() >= MAX_PENDING_PET_CONFIRMATIONS {
+                return Err("待确认变更队列已满，请先在桌面处理现有确认".to_string());
+            }
+            map.insert(
+                pending_id.clone(),
+                PendingPetChange {
+                    kind,
+                    target_id,
+                    created_at: now,
+                },
+            );
+        }
+        if let Some(app) = app {
+            crate::emit_pet_mcp(
+                app,
+                json!({
+                    "action": "confirm_pet_change",
+                    "pendingId": pending_id,
+                    "changeKind": change_kind,
+                    "petName": pet_name,
+                }),
+            );
+        }
+        Ok(pending_id)
+    }
+
+    /// apply/patch 落盘后的统一后置动作：更新快照、通知 main、SSE 广播。
+    pub fn emit_apply_outcome(
+        &self,
+        app: Option<&AppHandle>,
+        outcome: &custom_pets::ApplyOutcome,
+        operation: &str,
+    ) {
+        if let Ok(mut snap) = self.snapshot.lock() {
+            snap.skin = "custom".to_string();
+            snap.custom_pet = Some(outcome.pet.clone());
+        }
+        if let Some(app) = app {
+            crate::emit_pet_mcp(
+                app,
+                json!({
+                    "action": "apply_custom_pet",
+                    "pet": outcome.pet,
+                    "pets": outcome.pets,
+                    "activeCustomPetId": outcome.active_custom_pet_id,
+                    "overwritten": outcome.overwritten,
+                    "canUndo": outcome.can_undo,
+                    "operation": operation,
+                }),
+            );
+        }
+        self.broadcast_sse(&json!({
+            "type": "config",
+            "skin": "custom",
+            "customPet": outcome.pet,
+        }));
+    }
+
+    /// main 用户点「确认保存」后消费待确认单并一次性原子写盘。
+    pub fn confirm_pending_pet_change(
+        &self,
+        app: Option<&AppHandle>,
+        pending_id: &str,
+    ) -> Result<custom_pets::ApplyOutcome, String> {
+        let entry = {
+            let mut map = self
+                .pending_pet_changes
+                .lock()
+                .map_err(|_| "pending pet changes lock poisoned".to_string())?;
+            map.remove(pending_id)
+        };
+        let Some(entry) = entry else {
+            return Err("待确认变更不存在或已被消费".to_string());
+        };
+        let is_patch = matches!(entry.kind, PendingPetChangeKind::Patch { .. });
+        if (now_sec().max(0) as u64).saturating_sub(entry.created_at) > PENDING_PET_CONFIRM_TTL_SECS {
+            return Err("待确认变更已过期，磁盘未改动".to_string());
+        }
+        let outcome = match entry.kind {
+            PendingPetChangeKind::Overwrite { blueprint } => {
+                self.custom_pets.apply_pet(&blueprint)?
+            }
+            PendingPetChangeKind::Patch { patch } => self
+                .custom_pets
+                .patch_pet(entry.target_id.as_deref(), &patch)?,
+        };
+        self.emit_apply_outcome(app, &outcome, if is_patch { "patch" } else { "apply" });
+        Ok(outcome)
+    }
+
+    /// main 用户点「放弃」后丢弃待确认单：磁盘零改动。
+    pub fn reject_pending_pet_change(&self, pending_id: &str) -> Result<bool, String> {
+        let mut map = self
+            .pending_pet_changes
+            .lock()
+            .map_err(|_| "pending pet changes lock poisoned".to_string())?;
+        Ok(map.remove(pending_id).is_some())
     }
 
     pub fn is_shield_active(&self) -> bool {
@@ -598,10 +759,11 @@ impl BridgeState {
             }
             "preview_or_apply_pet" => {
                 let raw_bp = args.get("blueprint").unwrap_or(args);
+                // High-P1：默认严格为纯预览，绝不落盘；仅显式 mode:"apply" 才进入保存流程。
                 let mode = args
                     .get("mode")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("apply");
+                    .unwrap_or("preview");
                 if !matches!(mode, "preview" | "apply") {
                     return Err(format!("mode 必须是 'preview' 或 'apply'，收到: {mode}"));
                 }
@@ -647,32 +809,47 @@ impl BridgeState {
                         "share_url": share_url,
                     }))
                 } else {
+                    let pet_name = norm
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("自创宠")
+                        .to_string();
+                    // High-P1：命中已有 id 或同 name+author 的作品一律先桌面确认，绝不直接写盘
+                    if self.custom_pets.find_matching_pet(&norm).is_some() {
+                        let pending_id = self.stage_pending_pet_change(
+                            app,
+                            "overwrite",
+                            PendingPetChangeKind::Overwrite {
+                                blueprint: norm.clone(),
+                            },
+                            None,
+                            pet_name.clone(),
+                        )?;
+                        return Ok(json!({
+                            "ok": true,
+                            "mode": "apply",
+                            "status": "pending_confirmation",
+                            "pending_id": pending_id,
+                            "change_kind": "overwrite",
+                            "pet_name": pet_name,
+                            "message": "命中库内已有作品，已在桌面弹出确认条，等待用户确认后才会写入",
+                            "warnings": validation.warnings,
+                            "share_url": share_url,
+                        }));
+                    }
+                    // High-P1：满 48 只严格拒绝新增，绝不静默淘汰任何已有作品
+                    if self.custom_pets.snapshot().pets.len() >= custom_pets::MAX_CUSTOM_PETS {
+                        return Err(
+                            "library_full: 已达 48 只自创宠上限，请先删除旧作品后再保存".to_string(),
+                        );
+                    }
                     let outcome = self.custom_pets.apply_pet(&norm)?;
-                    if let Ok(mut snap) = self.snapshot.lock() {
-                        snap.skin = "custom".to_string();
-                        snap.custom_pet = Some(outcome.pet.clone());
-                    }
-                    let payload = json!({
-                        "action": "apply_custom_pet",
-                        "pet": outcome.pet,
-                        "pets": outcome.pets,
-                        "activeCustomPetId": outcome.active_custom_pet_id,
-                        "overwritten": outcome.overwritten,
-                        "canUndo": outcome.can_undo,
-                        "operation": "apply",
-                    });
-                    if let Some(app) = app {
-                        crate::emit_pet_mcp(app, payload);
-                    }
-                    self.broadcast_sse(&json!({
-                        "type": "config",
-                        "skin": "custom",
-                        "customPet": outcome.pet,
-                    }));
+                    self.emit_apply_outcome(app, &outcome, "apply");
                     let applied_share_url = custom_pets::build_workshop_share_url(&outcome.pet);
                     Ok(json!({
                         "ok": true,
                         "mode": "apply",
+                        "status": "applied",
                         "pet": outcome.pet,
                         "overwritten": outcome.overwritten,
                         "can_undo": outcome.can_undo,
@@ -687,36 +864,25 @@ impl BridgeState {
                 let patch = args
                     .get("patch")
                     .ok_or_else(|| "patch 对象必填".to_string())?;
-                let outcome = self.custom_pets.patch_pet(target_id, patch)?;
-                if let Ok(mut snap) = self.snapshot.lock() {
-                    snap.skin = "custom".to_string();
-                    snap.custom_pet = Some(outcome.pet.clone());
-                }
-                let payload = json!({
-                    "action": "apply_custom_pet",
-                    "pet": outcome.pet,
-                    "pets": outcome.pets,
-                    "activeCustomPetId": outcome.active_custom_pet_id,
-                    "overwritten": true,
-                    "canUndo": outcome.can_undo,
-                    "operation": "patch",
-                });
-                if let Some(app) = app {
-                    crate::emit_pet_mcp(app, payload);
-                }
-                self.broadcast_sse(&json!({
-                    "type": "config",
-                    "skin": "custom",
-                    "customPet": outcome.pet,
-                }));
-                let share_url = custom_pets::build_workshop_share_url(&outcome.pet);
+                // High-P1：一切 patch 一律先桌面确认，绝不直接写盘
+                let (resolved_id, pet_name) = self.custom_pets.resolve_patch_target(target_id)?;
+                let pending_id = self.stage_pending_pet_change(
+                    app,
+                    "patch",
+                    PendingPetChangeKind::Patch {
+                        patch: patch.clone(),
+                    },
+                    Some(resolved_id.clone()),
+                    pet_name.clone(),
+                )?;
                 Ok(json!({
                     "ok": true,
-                    "pet": outcome.pet,
-                    "overwritten": outcome.overwritten,
-                    "can_undo": outcome.can_undo,
-                    "total_custom_pets": outcome.total_custom_pets,
-                    "share_url": share_url,
+                    "status": "pending_confirmation",
+                    "pending_id": pending_id,
+                    "change_kind": "patch",
+                    "target_id": resolved_id,
+                    "pet_name": pet_name,
+                    "message": "已在桌面弹出确认条，等待用户确认后才会写入",
                 }))
             }
             "list_pets" => {
@@ -1136,7 +1302,8 @@ fn merge_statuses(passive: &[Value], custom: &HashMap<String, Value>) -> Vec<Val
 pub fn candidate_ports() -> Vec<u16> {
     if let Ok(raw) = std::env::var("VIBEPAW_PORT") {
         if let Ok(p) = raw.trim().parse::<u16>() {
-            if p > 0 {
+            // 严格限制在 27520..=27525：越界一律拒绝环境变量并回退标准 6 端口探活
+            if (DEFAULT_PORT..DEFAULT_PORT + PORT_SPAN).contains(&p) {
                 return vec![p];
             }
         }
@@ -1195,55 +1362,68 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+/// `Err(Some(status))` → 回写 HTTP 状态后关闭；`Err(None)` → 静默关闭。
+fn read_http_request(stream: &mut TcpStream) -> Result<Request, Option<&'static str>> {
+    // 每连接读写超时 5s：慢速攻击者无法长期占用线程
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| None)?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| None)?;
     let mut reader = BufReader::new(stream);
     let mut headers = (&mut reader).take(16 * 1024);
     let mut line = String::new();
-    headers.read_line(&mut line).ok()?;
+    headers.read_line(&mut line).map_err(|_| None)?;
     let mut parts = line.split_whitespace();
     let mut request = Request {
-        method: parts.next()?.to_owned(),
-        target: parts.next()?.to_owned(),
+        method: parts.next().ok_or(None)?.to_owned(),
+        target: parts.next().ok_or(None)?.to_owned(),
         ..Default::default()
     };
     let mut content_len = None;
     loop {
         line.clear();
-        if headers.read_line(&mut line).ok()? == 0 {
-            return None;
+        if headers.read_line(&mut line).map_err(|_| None)? == 0 {
+            return Err(None);
         }
         if line == "\r\n" {
             break;
         }
-        let (key, value) = line.trim_end().split_once(':')?;
+        let (key, value) = line.trim_end().split_once(':').ok_or(None)?;
         let value = value.trim();
         let lower_key = key.to_ascii_lowercase();
         let field = match lower_key.as_str() {
             "host" => &mut request.host,
             "origin" => &mut request.origin,
             "authorization" => &mut request.authorization,
-            "transfer-encoding" => return None,
+            "transfer-encoding" => return Err(None),
             "x-forwarded-host" | "forwarded" => {
                 request.has_proxy_host_header = true;
                 continue;
             }
             "content-length" => {
-                let len: usize = value.parse().ok()?;
-                if len > MAX_HTTP_BODY_BYTES || content_len.replace(len).is_some() {
-                    return None;
+                // 在鉴权与 JSON 解析之前先校验 Content-Length：超限立刻 413
+                let len: usize = value
+                    .parse()
+                    .map_err(|_| Some("400 Bad Request"))?;
+                if len > MAX_HTTP_BODY_BYTES {
+                    return Err(Some("413 Payload Too Large"));
+                }
+                if content_len.replace(len).is_some() {
+                    return Err(Some("400 Bad Request"));
                 }
                 continue;
             }
             _ => continue,
         };
         if field.replace(value.to_owned()).is_some() {
-            return None;
+            return Err(None);
         }
     }
     request.body.resize(content_len.unwrap_or_default(), 0);
-    reader.read_exact(&mut request.body).ok()?;
-    Some(request)
+    reader.read_exact(&mut request.body).map_err(|_| None)?;
+    Ok(request)
 }
 
 fn is_agent_api_path(path: &str) -> bool {
@@ -1646,7 +1826,15 @@ fn handle_agent_rest_v1(
             };
             match state.handle_agent_pet_tool(app, "preview_or_apply_pet", &req_json) {
                 Ok(val) => write_json(stream, "200 OK", &val),
-                Err(err) => write_json(stream, "400 Bad Request", &json!({ "ok": false, "error": err })),
+                Err(err) => {
+                    // 满 48 只严格 409 Conflict，绝不静默淘汰
+                    let status = if err.contains("library_full") {
+                        "409 Conflict"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    write_json(stream, status, &json!({ "ok": false, "error": err }));
+                }
             }
         }
         ("POST", "/api/v1/pets/patch") => {
@@ -1704,13 +1892,54 @@ fn handle_agent_rest_v1(
     }
 }
 
+/// 全局并发连接计数：RAII 守卫在连接关闭时自动归还，超限直接 503。
+static ACTIVE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct ConnectionPermit;
+impl ConnectionPermit {
+    fn try_acquire() -> Option<Self> {
+        // CAS 占用名额，杜绝竞态超发
+        loop {
+            let cur = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
+            if cur >= MAX_CONCURRENT_CONNECTIONS {
+                return None;
+            }
+            if ACTIVE_CONNECTIONS
+                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(ConnectionPermit);
+            }
+        }
+    }
+}
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        ACTIVE_CONNECTIONS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn handle_connection(app: Option<&AppHandle>, state: &BridgeState, mut stream: TcpStream) {
-    let Some(req) = read_http_request(&mut stream) else {
+    let Some(_permit) = ConnectionPermit::try_acquire() else {
+        write_empty(&mut stream, "503 Service Unavailable");
+        // 优雅关闭：先 FIN，再排干对端未读请求，避免 close 时 RST 吞掉 503 响应
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+        let mut discard = Vec::new();
+        let _ = stream.read_to_end(&mut discard);
         return;
+    };
+    let req = match read_http_request(&mut stream) {
+        Ok(req) => req,
+        Err(Some(status)) => {
+            write_empty(&mut stream, status);
+            return;
+        }
+        Err(None) => return,
     };
     let path = req.target.split('?').next().unwrap_or("/");
 
-    // Opt-in 本机 Agent 捏宠接口：独立路由与独立鉴权域，绝不与 OBS / Stdio / MENU_EVENT_TOKEN 混用
+    // Opt-in 本机 Agent 捏宠接口：独立路由与独立鉴权域，绝不与 OBS / Stdio 通道混用
     if is_agent_api_path(path) {
         let cfg = match state.agent_api.lock() {
             Ok(g) => g.clone(),
@@ -1912,14 +2141,28 @@ mod tests {
         (state, port, obs_tok, mcp_tok, agent_tok)
     }
 
-    fn send_raw_http(addr: std::net::SocketAddr, raw: &str) -> String {
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        stream.write_all(raw.as_bytes()).unwrap();
-        stream.flush().unwrap();
+    fn send_raw_http_once(addr: std::net::SocketAddr, raw: &str) -> Result<String, std::io::Error> {
+        let mut stream = TcpStream::connect(addr)?;
+        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+        stream.write_all(raw.as_bytes())?;
+        stream.flush()?;
         let mut resp = String::new();
-        stream.read_to_string(&mut resp).unwrap();
-        resp
+        stream.read_to_string(&mut resp)?;
+        Ok(resp)
+    }
+
+    fn send_raw_http(addr: std::net::SocketAddr, raw: &str) -> String {
+        // 并发上限测试会瞬时占满全局连接配额；其余用例对 503/RST 做有限重试以消除竞态抖动
+        for _ in 0..30 {
+            match send_raw_http_once(addr, raw) {
+                Ok(resp) if resp.starts_with("HTTP/1.1 503 ") => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Ok(resp) => return resp,
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        send_raw_http_once(addr, raw).expect("http request succeeds after retries")
     }
 
     #[test]
@@ -2173,7 +2416,8 @@ mod tests {
             assert!(!r.contains("Access-Control-Allow-Origin"));
         }
 
-        // 2. 开启本机 Agent 接口 -> 生成 0600 api.curl 且 mcp.json 写入 agent_token
+        // 2. 开启本机 Agent 接口 -> 生成 0600 api.curl；mcp.json 永不含 Agent 凭据，
+        //    无密钥发现文件 agent-discovery.json 独立提供端口与端点信息
         let status = state.set_agent_api_enabled(true).unwrap();
         assert!(status.enabled && status.has_token);
         let api_curl_path = dir.path().join("bridge").join("api.curl");
@@ -2182,6 +2426,24 @@ mod tests {
         assert!(api_curl_content.contains("noproxy = \"*\""));
         assert!(api_curl_content.contains(&format!("Authorization: Bearer {old_agent_tok}")));
         assert!(!api_curl_content.contains("url = "));
+
+        // Medium-P1：mcp.json 仅 port+token（旧桥凭据），绝不写入 agent_token / agentApiEnabled
+        let mcp_json_raw = std::fs::read_to_string(dir.path().join("bridge").join("mcp.json")).unwrap();
+        assert!(!mcp_json_raw.contains("agent_token") && !mcp_json_raw.contains("agentApiEnabled"));
+
+        // agent-discovery.json 无密钥：有 port/baseUrl/mcpEndpoint/restBase/apiCurlPath/tools，零 token
+        let discovery_raw =
+            std::fs::read_to_string(dir.path().join("bridge").join("agent-discovery.json")).unwrap();
+        let discovery: Value = serde_json::from_str(&discovery_raw).unwrap();
+        assert_eq!(discovery["enabled"], true);
+        assert_eq!(discovery["port"], addr.port());
+        assert_eq!(discovery["toolsCount"], 7);
+        assert_eq!(discovery["tools"].as_array().unwrap().len(), 7);
+        assert!(discovery["restBase"].as_str().unwrap().ends_with("/api/v1"));
+        assert!(discovery["mcpEndpoint"].as_str().unwrap().ends_with("/mcp"));
+        assert!(!discovery_raw.contains(&old_agent_tok));
+        assert!(!discovery_raw.contains("Bearer"));
+        assert!(discovery.get("agentToken").is_none() && discovery.get("token").is_none());
 
         // 3. 错误 Host / 错误端口 / 跨源 Origin / Origin: null / X-Forwarded-Host 全部返回 403 且无 ACAO
         let bad_host_reqs = [
@@ -2197,14 +2459,14 @@ mod tests {
             assert!(!r.contains("Access-Control-Allow-Origin"));
         }
 
-        // 4. 缺失 Bearer、错误 Bearer、OBS token、Stdio mcp token、MENU_EVENT_TOKEN 跨界访问一律 401
-        let menu_tok = crate::menu_event_token_for_test();
+        // 4. 缺失 Bearer、错误 Bearer、OBS token、Stdio mcp token、伪造 64-hex 跨界访问一律 401
+        let forged_tok = "f".repeat(64);
         let bad_auth_reqs = [
             format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
             format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\n\r\n", "a".repeat(64)),
             format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {obs_tok}\r\n\r\n"),
             format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {mcp_tok}\r\n\r\n"),
-            format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {menu_tok}\r\n\r\n"),
+            format!("GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {forged_tok}\r\n\r\n"),
         ];
         for req in bad_auth_reqs {
             let r = send_raw_http(addr, &req);
@@ -2237,11 +2499,17 @@ mod tests {
         );
         assert!(new_after_rot.starts_with("HTTP/1.1 200 "));
 
-        // 关闭开关时原子清理 api.curl 且 mcp.json 移除 agent_token
+        // 关闭开关时原子清理 api.curl 且发现文件标记 enabled:false（仍无密钥）
         state.set_agent_api_enabled(false).unwrap();
         assert!(!api_curl_path.exists());
         let mcp_json_after = std::fs::read_to_string(dir.path().join("bridge").join("mcp.json")).unwrap();
         assert!(!mcp_json_after.contains("agent_token"));
+        let disc_after: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("bridge").join("agent-discovery.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disc_after["enabled"], false);
+        assert_eq!(disc_after["port"], addr.port());
 
         server.join().unwrap();
     }
@@ -2258,7 +2526,7 @@ mod tests {
         let shared = state.clone();
 
         let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(14) {
+            for stream in listener.incoming().take(15) {
                 handle_connection(None, &shared, stream.unwrap());
             }
         });
@@ -2327,12 +2595,29 @@ mod tests {
         assert_eq!(r_prev["result"]["isError"], false);
         assert_eq!(state.custom_pets().snapshot().pets.len(), 0); // preview 不落盘
 
+        // High-P1：缺省 mode 必须按 preview 处理，绝不落盘
+        let (_, r_default) = post_mcp(json!({"jsonrpc":"2.0","id":70,"method":"tools/call","params":{"name":"preview_or_apply_pet","arguments":{"blueprint":bp}}}));
+        assert_eq!(r_default["result"]["isError"], false);
+        assert!(r_default["result"]["content"][0]["text"].as_str().unwrap().contains("\"mode\": \"preview\""));
+        assert_eq!(state.custom_pets().snapshot().pets.len(), 0);
+
         let (_, r_apply) = post_mcp(json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"preview_or_apply_pet","arguments":{"blueprint":bp,"mode":"apply"}}}));
         assert_eq!(r_apply["result"]["isError"], false);
+        assert!(r_apply["result"]["content"][0]["text"].as_str().unwrap().contains("\"status\": \"applied\""));
         assert_eq!(state.custom_pets().snapshot().pets.len(), 1);
 
+        // High-P1：patch 一律先 pending_confirmation，未获 main 确认绝不写盘
         let (_, r_patch) = post_mcp(json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"patch_custom_pet","arguments":{"id":"latte-cat","patch":{"name":"焦糖拿铁猫","parts":{"accessory":"crown"}}}}}));
         assert_eq!(r_patch["result"]["isError"], false);
+        let patch_text = r_patch["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(patch_text.contains("\"status\": \"pending_confirmation\""));
+        assert_eq!(state.custom_pets().find_pet("latte-cat").unwrap()["name"], "拿铁猫");
+        let pending_id = serde_json::from_str::<Value>(&patch_text).unwrap()["pending_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let confirmed = state.confirm_pending_pet_change(None, &pending_id).unwrap();
+        assert!(confirmed.can_undo);
         assert_eq!(state.custom_pets().find_pet("latte-cat").unwrap()["name"], "焦糖拿铁猫");
 
         let (_, r_list) = post_mcp(json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_pets","arguments":{}}}));
@@ -2537,5 +2822,256 @@ mod tests {
             "al***@example.com"
         );
         assert_eq!(crate::ai_quota::mask_account_label("DemoUser99"), "De***99");
+    }
+
+    #[test]
+    fn agent_token_is_true_256_bit_csprng_hex() {
+        let t1 = new_agent_token_256();
+        let t2 = new_agent_token_256();
+        assert_eq!(t1.len(), 64);
+        assert!(t1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_ne!(t1, t2);
+        assert_ne!(t1, "0".repeat(64));
+        assert!(valid_agent_token(&t1));
+    }
+
+    #[test]
+    fn vibepaw_port_env_is_strictly_limited_to_probe_range() {
+        let base = || (DEFAULT_PORT..DEFAULT_PORT + PORT_SPAN).collect::<Vec<u16>>();
+        std::env::set_var("VIBEPAW_PORT", "27522");
+        assert_eq!(candidate_ports(), vec![27522]);
+        // 越界值一律拒绝并回退标准 6 端口探活
+        for bad in ["27519", "27526", "80", "0", "65535", "abc", ""] {
+            std::env::set_var("VIBEPAW_PORT", bad);
+            assert_eq!(candidate_ports(), base(), "VIBEPAW_PORT={bad} must be rejected");
+        }
+        std::env::remove_var("VIBEPAW_PORT");
+        assert_eq!(candidate_ports(), base());
+    }
+
+    #[test]
+    fn agent_api_enable_rotate_disable_is_restart_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _port, _obs, _mcp_tok, _tok0) = test_state_in(dir.path());
+        let bridge_d = dir.path().join("bridge");
+
+        // 1. 开启 -> 磁盘 agent-api.json enabled:true + api.curl 落盘
+        state.set_agent_api_enabled(true).unwrap();
+        let cfg_on: AgentApiConfig = serde_json::from_str(
+            &std::fs::read_to_string(bridge_d.join("agent-api.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(cfg_on.enabled);
+        let tok1 = cfg_on.agent_token.clone();
+
+        // 2. 轮换 -> 磁盘密钥更新，旧密钥重启后依然无效
+        state.rotate_agent_api_token().unwrap();
+        let cfg_rot: AgentApiConfig = serde_json::from_str(
+            &std::fs::read_to_string(bridge_d.join("agent-api.json")).unwrap(),
+        )
+        .unwrap();
+        let tok2 = cfg_rot.agent_token.clone();
+        assert_ne!(tok1, tok2);
+        assert!(std::fs::read_to_string(bridge_d.join("api.curl"))
+            .unwrap()
+            .contains(&tok2));
+        assert!(!std::fs::read_to_string(bridge_d.join("api.curl"))
+            .unwrap()
+            .contains(&tok1));
+
+        // 3. 模拟重启：重新从磁盘加载配置必须与内存 100% 一致
+        let reloaded = load_or_init_agent_api_config(&bridge_d).unwrap();
+        assert!(reloaded.enabled);
+        assert_eq!(reloaded.agent_token, tok2);
+        assert_ne!(reloaded.agent_token, tok1);
+
+        // 4. 禁用 -> api.curl 清理 + agent-api.json enabled:false，重启后旧密钥不复活
+        state.set_agent_api_enabled(false).unwrap();
+        let cfg_off: AgentApiConfig = serde_json::from_str(
+            &std::fs::read_to_string(bridge_d.join("agent-api.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(!cfg_off.enabled);
+        assert!(!bridge_d.join("api.curl").exists());
+        let reloaded_off = load_or_init_agent_api_config(&bridge_d).unwrap();
+        assert!(!reloaded_off.enabled);
+        // 旧密钥即便仍存于配置中，也必须因 enabled:false 而无效（fail-closed）
+        let req = Request {
+            method: "GET".to_string(),
+            target: "/api/v1/schema".to_string(),
+            host: Some("127.0.0.1".to_string()),
+            origin: None,
+            authorization: Some(format!("Bearer {tok2}")),
+            has_proxy_host_header: false,
+            body: Vec::new(),
+        };
+        let outcome = check_agent_api_request(&req, state.port(), &reloaded_off);
+        assert!(!matches!(outcome, AgentAuthOutcome::Authorized));
+    }
+
+    #[test]
+    fn apply_overwrite_and_patch_require_main_confirmation_and_never_write_early() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CustomPetsStore::open_at(dir.path().join("custom-pets.json")));
+        let state = Arc::new(BridgeState::with_custom_pets(store));
+        let store_path = dir.path().join("custom-pets.json");
+
+        let bp = json!({
+            "id": "owl-1", "name": "夜枭", "author": "Agent",
+            "body": { "archetype": "cat" },
+            "colors": { "primary": "#d89242" },
+            "parts": { "ears": "cat" }
+        });
+        // 新作品 apply 直接落盘（库未满）
+        let res = state
+            .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({"blueprint": bp, "mode": "apply"}))
+            .unwrap();
+        assert_eq!(res["status"], "applied");
+        let disk_before = std::fs::read_to_string(&store_path).unwrap();
+
+        // 同 id 覆盖 -> pending_confirmation，磁盘 0 改动
+        let bp2 = json!({
+            "id": "owl-1", "name": "夜枭改", "author": "Agent",
+            "body": { "archetype": "tall" },
+            "colors": { "primary": "#112233" },
+            "parts": { "ears": "fox" }
+        });
+        let res2 = state
+            .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({"blueprint": bp2, "mode": "apply"}))
+            .unwrap();
+        assert_eq!(res2["status"], "pending_confirmation");
+        assert_eq!(res2["change_kind"], "overwrite");
+        assert_eq!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
+
+        // patch -> pending_confirmation，磁盘 0 改动
+        let res3 = state
+            .handle_agent_pet_tool(
+                None,
+                "patch_custom_pet",
+                &json!({"id": "owl-1", "patch": {"name": "夜枭补丁"}}),
+            )
+            .unwrap();
+        assert_eq!(res3["status"], "pending_confirmation");
+        let patch_pending = res3["pending_id"].as_str().unwrap().to_string();
+        assert_eq!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
+
+        // 放弃 patch：消费确认单且磁盘不变
+        assert!(state.reject_pending_pet_change(&patch_pending).unwrap());
+        assert!(state.reject_pending_pet_change(&patch_pending).unwrap() == false);
+        assert_eq!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
+
+        // 确认 overwrite：一次性原子写盘
+        let ow_pending = res2["pending_id"].as_str().unwrap().to_string();
+        let outcome = state
+            .confirm_pending_pet_change(None, &ow_pending)
+            .unwrap();
+        assert!(outcome.overwritten);
+        assert_eq!(outcome.pet["name"], "夜枭改");
+        assert_ne!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
+        // 确认单一次性消费：重复确认必然失败
+        assert!(state.confirm_pending_pet_change(None, &ow_pending).is_err());
+    }
+
+    #[test]
+    fn library_full_rejects_49th_pet_and_preview_default_never_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CustomPetsStore::open_at(dir.path().join("custom-pets.json")));
+        let state = Arc::new(BridgeState::with_custom_pets(store));
+        for i in 0..custom_pets::MAX_CUSTOM_PETS {
+            let bp = json!({
+                "id": format!("p-{i:02}"), "name": format!("宠{i}"), "author": "a",
+                "body": { "archetype": "cat" },
+                "colors": { "primary": "#d89242" },
+                "parts": { "ears": "cat" }
+            });
+            state
+                .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({"blueprint": bp, "mode": "apply"}))
+                .unwrap();
+        }
+        assert_eq!(state.custom_pets().snapshot().pets.len(), 48);
+        // 第 49 只（新作品）必须 library_full
+        let res = state.handle_agent_pet_tool(
+            None,
+            "preview_or_apply_pet",
+            &json!({
+                "blueprint": {"id": "p-99", "name": "超编", "author": "a",
+                    "body": {"archetype": "cat"}, "colors": {"primary": "#d89242"}, "parts": {"ears": "cat"}},
+                "mode": "apply"
+            }),
+        );
+        assert!(res.unwrap_err().contains("library_full"));
+        assert_eq!(state.custom_pets().snapshot().pets.len(), 48);
+
+        // 默认 mode（缺省）必须是 preview 且不落盘
+        let res2 = state
+            .handle_agent_pet_tool(
+                None,
+                "preview_or_apply_pet",
+                &json!({"blueprint": {"id": "pv-1", "name": "预览宠", "author": "a",
+                    "body": {"archetype": "cat"}, "colors": {"primary": "#d89242"}, "parts": {"ears": "cat"}}}),
+            )
+            .unwrap();
+        assert_eq!(res2["mode"], "preview");
+        assert_eq!(state.custom_pets().snapshot().pets.len(), 48);
+    }
+
+    #[test]
+    fn concurrent_connection_cap_returns_503_and_releases_permits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _, agent_tok) = test_state_in(dir.path());
+        state.set_agent_api_enabled(true).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        state.port.store(addr.port(), Ordering::Relaxed);
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let st = shared.clone();
+                std::thread::spawn(move || handle_connection(None, &st, stream.unwrap()));
+            }
+        });
+        let req = format!(
+            "GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\n\r\n"
+        );
+
+        // 直接持有全部许可，模拟满额并发：下一个真实连接必须 503
+        let permits: Vec<ConnectionPermit> = (0..MAX_CONCURRENT_CONNECTIONS)
+            .map(|_| ConnectionPermit::try_acquire().unwrap())
+            .collect();
+        assert!(ConnectionPermit::try_acquire().is_none());
+        let overflow = send_raw_http_once(addr, &req).unwrap();
+        assert!(
+            overflow.starts_with("HTTP/1.1 503 "),
+            "expected 503, got: {overflow}"
+        );
+        drop(permits);
+
+        // 释放后新连接恢复正常
+        let ok = send_raw_http(addr, &req);
+        assert!(ok.starts_with("HTTP/1.1 200 "), "expected 200, got: {ok}");
+        // 许可已归还（注意：其他并行测试可能仍持有自己的连接，故不断言归零）
+        assert!(ACTIVE_CONNECTIONS.load(Ordering::Acquire) < MAX_CONCURRENT_CONNECTIONS);
+        assert!(ConnectionPermit::try_acquire().is_some());
+    }
+
+    #[test]
+    fn oversized_content_length_returns_413() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _, _, agent_tok) = test_state_in(dir.path());
+        state.set_agent_api_enabled(true).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        state.port.store(addr.port(), Ordering::Relaxed);
+        let shared = state.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            handle_connection(None, &shared, stream);
+        });
+        let resp = send_raw_http(
+            addr,
+            &format!("POST /api/v1/pets/validate HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\nContent-Length: {}\r\n\r\n", MAX_HTTP_BODY_BYTES + 1),
+        );
+        assert!(resp.starts_with("HTTP/1.1 413 "), "expected 413, got: {resp}");
+        server.join().unwrap();
     }
 }

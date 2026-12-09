@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "description": "Shared malicious blueprint corpus: every entry MUST be hard-rejected by BOTH Rust custom_pets::validate_blueprint_str and JS normalizeAgentPetBlueprint (strictAgent). Keep in sync with src-tauri/src/custom_pets.rs tests and tests/agent-malicious-corpus.test.mjs.",
+  "entries": [
+    {
+      "id": "proto-pollution-proto",
+      "reason": "prototype pollution key __proto__",
+      "build": { "type": "literal", "json": "{\"parts\":{\"__proto__\":{\"polluted\":true}}}" }
+    },
+    {
+      "id": "proto-pollution-constructor",
+      "reason": "prototype pollution key constructor",
+      "build": { "type": "literal", "json": "{\"constructor\":{\"prototype\":{\"hacked\":1}}}" }
+    },
+    {
+      "id": "proto-pollution-prototype",
+      "reason": "prototype pollution key prototype",
+      "build": { "type": "literal", "json": "{\"prototype\":{\"x\":1}}}" }
+    },
+    {
+      "id": "non-finite-nan-literal",
+      "reason": "NaN literal is not valid JSON / not finite",
+      "build": { "type": "literal", "json": "{\"body\":{\"headScale\":NaN}}" }
+    },
+    {
+      "id": "non-finite-infinity-literal",
+      "reason": "Infinity literal is not valid JSON / not finite",
+      "build": { "type": "literal", "json": "{\"body\":{\"bodyScale\":Infinity}}" }
+    },
+    {
+      "id": "non-finite-1e999",
+      "reason": "1e999 parses to non-finite f64/Infinity",
+      "build": { "type": "literal", "json": "{\"body\":{\"headScale\":1e999}}" }
+    },
+    {
+      "id": "deep-nesting-30",
+      "reason": "nesting depth 30 exceeds MAX_SCAN_DEPTH=24",
+      "build": { "type": "deep", "depth": 30 }
+    },
+    {
+      "id": "node-explosion-5000",
+      "reason": "5000 array items exceed MAX_SCAN_NODES=4096",
+      "build": { "type": "wide-array", "count": 5000 }
+    },
+    {
+      "id": "oversized-16kb",
+      "reason": "payload exceeds 16 KiB blueprint byte cap",
+      "build": { "type": "oversized", "bytes": 17408 }
+    },
+    {
+      "id": "xss-name-script",
+      "reason": "HTML angle brackets / script payload in name",
+      "build": { "type": "literal", "json": "{\"name\":\"<script>alert(1)</script>\"}" }
+    },
+    {
+      "id": "javascript-url-name",
+      "reason": "javascript: scheme in name",
+      "build": { "type": "literal", "json": "{\"name\":\"javascript:alert(1)\"}" }
+    },
+    {
+      "id": "data-url-name",
+      "reason": "data: scheme in name",
+      "build": { "type": "literal", "json": "{\"name\":\"data:text/html,hi\"}" }
+    },
+    {
+      "id": "svg-xss-author",
+      "reason": "svg onload payload in author",
+      "build": { "type": "literal", "json": "{\"author\":\"<svg onload=1>\"}" }
+    },
+    {
+      "id": "https-url-name",
+      "reason": "external URL in name",
+      "build": { "type": "literal", "json": "{\"name\":\"https://evil.example\"}" }
+    },
+    {
+      "id": "path-traversal-author",
+      "reason": "path traversal in author",
+      "build": { "type": "literal", "json": "{\"author\":\"../etc/passwd\"}" }
+    }
+  ]
+}

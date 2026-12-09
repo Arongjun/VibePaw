@@ -323,25 +323,30 @@ test("guardrail 5: enforces 16KB JSON cap, 4096 vp1 cap, prototype-pollution imm
   assert.ok(vpRes.errors.length > 0);
   assert.equal(decodePetInput(hugeVp1), null);
 
-  // Prototype pollution + non-finite numbers + HTML/control chars
+  // Prototype pollution + non-finite numbers + HTML/script payloads: strictAgent 硬拒绝（与 Rust 一致）
   const maliciousJson = `{"__proto__":{"polluted":true},"constructor":{"prototype":{"hacked":1}},"name":"<b>Evil\\u0007Pet</b><script>x</script>","author":"<i>Bot\\n\\t123456789012345678901234567890</i>","body":{"headScale":"Infinity","bodyScale":"NaN"}}`;
   const cleanRes = normalizeAgentPetBlueprint(maliciousJson);
-  assert.equal(cleanRes.errors.length, 0);
+  assert.ok(cleanRes.errors.length > 0, "strictAgent must hard-reject malicious payload");
   assert.equal(({}).polluted, undefined);
   assert.equal(({}).hacked, undefined);
   assert.equal(Object.prototype.hasOwnProperty.call(cleanRes.blueprint, "__proto__"), false);
-  assert.equal(cleanRes.blueprint.name, "EvilPetx");
-  assert.ok(cleanRes.blueprint.author.length <= 28);
-  assert.ok(!cleanRes.blueprint.author.includes("<"));
-  assert.ok(Number.isFinite(cleanRes.blueprint.body.headScale));
-  assert.ok(Number.isFinite(cleanRes.blueprint.body.bodyScale));
-  assert.ok(cleanRes.warnings.some((w) => w.includes("prototype-pollution")));
-  assert.ok(cleanRes.warnings.some((w) => w.includes("non-finite")));
+  assert.ok(cleanRes.errors.some((w) => w.includes("prototype-pollution")));
+  assert.ok(cleanRes.errors.some((w) => w.includes("non-finite")));
 
-  // Direct object with NaN / Infinity
+  // Direct object with NaN / Infinity：strictAgent 硬拒绝
   const nanRes = normalizeAgentPetBlueprint({ body: { headScale: Number.NaN, bodyScale: Number.POSITIVE_INFINITY } });
-  assert.ok(Number.isFinite(nanRes.blueprint.body.headScale));
-  assert.ok(Number.isFinite(nanRes.blueprint.body.bodyScale));
+  assert.ok(nanRes.errors.length > 0);
+
+  // 非 strict 模式仍保持「警告 + 清洗放行」行为
+  const softRes = normalizePetBlueprint(maliciousJson, { withWarnings: true });
+  assert.equal(softRes.errors.length, 0);
+  assert.equal(softRes.blueprint.name, "EvilPetx");
+  assert.ok(softRes.blueprint.author.length <= 28);
+  assert.ok(!softRes.blueprint.author.includes("<"));
+  assert.ok(Number.isFinite(softRes.blueprint.body.headScale));
+  assert.ok(Number.isFinite(softRes.blueprint.body.bodyScale));
+  assert.ok(softRes.warnings.some((w) => w.includes("prototype-pollution")));
+  assert.ok(softRes.warnings.some((w) => w.includes("non-finite")));
 });
 
 test("buildAgentBlueprintJsonSchema is single source of truth and its example passes strictAgent with zero warnings", () => {

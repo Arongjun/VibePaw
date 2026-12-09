@@ -2,9 +2,14 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 //! 跨平台本机安全文件系统原语：
-//! - 拒绝符号链接（目标文件与关键父目录均校验 `symlink_metadata`）
+//! - 拒绝符号链接（目标文件、关键父目录、以及可信根 `vibepaw` 之下的每一级祖先均校验）
 //! - Unix 使用 `O_NOFOLLOW`、`0700` 目录、`0600` 临时文件写入、`sync_all` 后二次校验再原子 `rename`
+//! - Windows 使用 `MoveFileExW`（`REPLACE_EXISTING | WRITE_THROUGH`）原子替换，并校验重解析点
 //! - 防止 TOCTOU 覆盖、符号链接劫持与任意大文件读取 DoS
+//!
+//! 权限边界如实界定：Unix 侧文件严格 `0600`、目录严格 `0700`（设置失败一律返回 Err）；
+//! Windows 无 POSIX 权限位，文件仅继承用户目录 ACL（等价于「仅当前用户可读写」的常见默认），
+//! 不作“等同 0600”的不实承诺。
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -109,7 +114,8 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
     {
         if let Ok(meta) = fs::symlink_metadata(dir) {
             if meta.is_dir() && (meta.permissions().mode() & 0o077) != 0 {
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                // 权限收紧失败绝不静默忽略：一律返回 Err，防止凭据目录可被他者读取
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             }
         }
     }
@@ -129,16 +135,21 @@ fn ensure_file_ancestors_safe(path: &Path) -> io::Result<&Path> {
             ));
         }
     }
-    if let Some(grand) = dir.parent() {
-        if !grand.as_os_str().is_empty() && grand != Path::new("/") {
-            if let Ok(meta) = fs::symlink_metadata(grand) {
-                if meta.file_type().is_symlink() {
-                    // 若祖父目录是系统链接（如 /var -> /private/var）则仅在位于 home/.config 下时拦截
-                    let name = grand.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    if matches!(name, "vibepaw" | ".vibepaw" | "bridge") {
+    // 可信根（路径中最末一个 `vibepaw` / `.vibepaw` 组件）之下的每一级祖先目录
+    // 均校验非符号链接，杜绝「中间目录被替换为软链」的劫持路径
+    let comps: Vec<_> = dir.components().collect();
+    if let Some(root_idx) = comps.iter().rposition(|c| {
+        matches!(c.as_os_str().to_str(), Some("vibepaw") | Some(".vibepaw"))
+    }) {
+        let mut cur = PathBuf::new();
+        for (i, c) in comps.iter().enumerate() {
+            cur.push(c);
+            if i >= root_idx {
+                if let Some(meta) = ensure_not_symlink(&cur, "可信根内祖先目录")? {
+                    if !meta.is_dir() {
                         return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "安全拦截：配置父目录为符号链接，拒绝访问",
+                            io::ErrorKind::InvalidInput,
+                            "可信根内路径节点不是普通目录",
                         ));
                     }
                 }
@@ -253,26 +264,82 @@ pub fn write_atomic_0600(path: &Path, content: &[u8]) -> io::Result<()> {
         }
         #[cfg(windows)]
         {
-            // Windows 上 fs::rename 对已存在目标可能返回 AlreadyExists，需先校验后移除再替换
-            if path.exists() {
-                if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-                    if !meta.is_file() {
-                        return Err(io::Error::new(
-                            io::ErrorKind::PermissionDenied,
-                            "安全拦截：目标路径不是普通文件，拒绝覆盖",
-                        ));
-                    }
-                }
-                let _ = fs::remove_file(path);
-            }
+            atomic_replace_windows(&tmp_path, path)
         }
-        fs::rename(&tmp_path, path)
+        #[cfg(not(windows))]
+        {
+            fs::rename(&tmp_path, path)
+        }
     })();
 
     if write_res.is_err() {
         let _ = fs::remove_file(&tmp_path);
     }
     write_res
+}
+
+/// Windows 原子替换：使用 Win32 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`），
+/// 替换失败时旧文件 100% 完好；绝不采用「先 remove_file 再 rename」的危险竞态写法。
+/// 替换前校验目标、临时文件与父目录均非重解析点（junction / symlink / mount point）。
+#[cfg(windows)]
+fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const INVALID_FILE_ATTRIBUTES: u32 = 0xFFFF_FFFF;
+
+    extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        fn GetFileAttributesW(name: *const u16) -> u32;
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    // 重解析点校验：目录联接（junction）等不会被 `file_type().is_symlink()` 覆盖
+    fn is_reparse_point(p: &Path) -> io::Result<bool> {
+        let attrs = unsafe { GetFileAttributesW(wide(p).as_ptr()) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(e);
+        }
+        Ok(attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+
+    if let Some(parent) = dst.parent() {
+        if is_reparse_point(parent)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "安全拦截：目标父目录为重解析点，拒绝替换",
+            ));
+        }
+    }
+    if is_reparse_point(dst)? || is_reparse_point(tmp)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "安全拦截：目标或临时文件为重解析点，拒绝替换",
+        ));
+    }
+
+    let src_w = wide(tmp);
+    let dst_w = wide(dst);
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// 仅当目标文件尚不存在时原子写入（`0600` + 防符号链接 + 不覆盖已有文件）。
@@ -440,6 +507,24 @@ mod tests {
         assert!(write_atomic_0600(&through_link, b"nope").is_err());
         assert!(read_to_string_no_symlink(&through_link, 1024).is_err());
         assert!(!real_dir.join("data.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_ancestor_within_trusted_root() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let vibepaw = dir.path().join("vibepaw");
+        let real = vibepaw.join("real");
+        fs::create_dir_all(&real).unwrap();
+        // 可信根内「中间级」祖先（非末级、非直接父级）被替换为软链也必须拒绝
+        let link_top = vibepaw.join("link_top");
+        symlink(&real, &link_top).unwrap();
+        let deep = link_top.join("mid").join("data.json");
+        assert!(write_atomic_0600(&deep, b"nope").is_err());
+        assert!(read_to_string_no_symlink(&deep, 1024).is_err());
+        assert!(!real.join("mid").join("data.json").exists());
     }
 
     #[test]

@@ -837,6 +837,11 @@ window.addEventListener("drop", async (e) => {
   const file = e.dataTransfer?.files?.[0];
   if (!file || !/\.(json|vibepaw)$/i.test(file.name)) return;
   e.preventDefault();
+  // 蓝图正文上限 16 KiB：读取前先拒绝超大文件
+  if (file.size > 16384) {
+    setImportHint("文件过大（蓝图上限 16 KB），请拖入有效的 .vibepaw-pet.json", true);
+    return;
+  }
   const txt = await file.text().catch(() => "");
   if (txt) {
     invoke("dispatch_pet_menu_action", { payload: { act: "workshop-import-text", text: txt, fileName: file.name } }).catch(() => {});

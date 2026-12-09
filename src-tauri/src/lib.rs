@@ -465,13 +465,13 @@ static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 static PET_MENU_OPENED_AT: AtomicU64 = AtomicU64::new(0);
 static PET_MENU_BUILDING: AtomicBool = AtomicBool::new(false);
-static MENU_EVENT_TOKEN: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    )
-});
+/// High-P1 安全边界：所有发往 `main` 窗口的指令（托盘 / 菜单 / 本地桥 / Agent 桥）一律先入
+/// Rust 侧受 `Mutex` 保护的有界一次性待取队列，事件广播只携带纯唤醒信号（零 payload、零秘密）。
+const MAX_PENDING_ACTIONS: usize = 64;
+static PENDING_MAIN_ACTIONS: LazyLock<Mutex<std::collections::VecDeque<serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(std::collections::VecDeque::new()));
+static PENDING_PET_MCP_ACTIONS: LazyLock<Mutex<std::collections::VecDeque<serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(std::collections::VecDeque::new()));
 
 struct BoolResetGuard(&'static AtomicBool);
 impl Drop for BoolResetGuard {
@@ -885,72 +885,78 @@ fn require_sensitive_window(caller_label: &str, cmd: &str) -> Result<(), String>
     Ok(())
 }
 
-fn resolve_pet_menu_event_token(caller_label: &str) -> Result<String, String> {
-    if caller_label != "main" {
-        return Err(format!(
-            "unauthorized pet-menu event token caller: {caller_label}"
-        ));
+fn push_pending_action(
+    queue: &Mutex<std::collections::VecDeque<serde_json::Value>>,
+    action: serde_json::Value,
+) {
+    if let Ok(mut q) = queue.lock() {
+        // 有界队列：满 64 条时丢弃最旧条目，防止长时间未消费导致内存无限增长
+        if q.len() >= MAX_PENDING_ACTIONS {
+            q.pop_front();
+        }
+        q.push_back(action);
     }
-    Ok(MENU_EVENT_TOKEN.clone())
 }
 
-fn prepare_pet_menu_action_event(
+fn take_pending_actions_for(
     caller_label: &str,
-    mut payload: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    validate_pet_menu_action_payload(caller_label, &payload)?;
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "_token".to_string(),
-            serde_json::Value::String(MENU_EVENT_TOKEN.clone()),
-        );
-    }
-    Ok(payload)
-}
-
-pub(crate) fn build_signed_pet_command_payload(command: impl Into<String>) -> serde_json::Value {
-    serde_json::json!({
-        "command": command.into(),
-        "_token": MENU_EVENT_TOKEN.as_str(),
-    })
+    cmd: &str,
+    queue: &Mutex<std::collections::VecDeque<serde_json::Value>>,
+) -> Result<Vec<serde_json::Value>, String> {
+    // 非 main 窗口调用一律 Err 且绝不消耗队列；main 一次性取走并清空（不可重放）
+    require_main_window(caller_label, cmd)?;
+    Ok(queue
+        .lock()
+        .map(|mut q| q.drain(..).collect())
+        .unwrap_or_default())
 }
 
 pub(crate) fn emit_pet_command(app: &tauri::AppHandle, command: impl Into<String>) {
-    let _ = app.emit_to("main", "pet-command", build_signed_pet_command_payload(command));
-}
-
-pub(crate) fn build_signed_pet_mcp_payload(mut payload: serde_json::Value) -> serde_json::Value {
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert(
-            "_token".to_string(),
-            serde_json::Value::String(MENU_EVENT_TOKEN.clone()),
-        );
-    }
-    payload
+    push_pending_action(
+        &PENDING_MAIN_ACTIONS,
+        serde_json::json!({ "kind": "command", "command": command.into() }),
+    );
+    let _ = app.emit_to("main", "pet-pending-action", ());
 }
 
 pub(crate) fn emit_pet_mcp(app: &tauri::AppHandle, payload: serde_json::Value) {
-    let _ = app.emit_to("main", "pet-mcp", build_signed_pet_mcp_payload(payload));
-}
-
-#[cfg(test)]
-pub(crate) fn menu_event_token_for_test() -> String {
-    MENU_EVENT_TOKEN.clone()
+    push_pending_action(&PENDING_PET_MCP_ACTIONS, payload);
+    let _ = app.emit_to("main", "pet-mcp-pending", ());
 }
 
 #[tauri::command]
-fn get_pet_menu_event_token(window: tauri::WebviewWindow) -> Result<String, String> {
-    resolve_pet_menu_event_token(window.label())
+fn take_pending_main_actions(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<serde_json::Value>, String> {
+    take_pending_actions_for(window.label(), "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+}
+
+#[tauri::command]
+fn take_pending_pet_mcp_actions(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<serde_json::Value>, String> {
+    take_pending_actions_for(
+        window.label(),
+        "take_pending_pet_mcp_actions",
+        &PENDING_PET_MCP_ACTIONS,
+    )
 }
 
 #[tauri::command]
 fn dispatch_pet_menu_action(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
-    payload: serde_json::Value,
+    mut payload: serde_json::Value,
 ) -> Result<(), String> {
-    let signed = prepare_pet_menu_action_event(window.label(), payload)?;
-    let _ = app.emit_to("main", "pet-menu-action", signed);
+    validate_pet_menu_action_payload(window.label(), &payload)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "kind".to_string(),
+            serde_json::Value::String("menu_action".to_string()),
+        );
+    }
+    push_pending_action(&PENDING_MAIN_ACTIONS, payload);
+    let _ = app.emit_to("main", "pet-pending-action", ());
     Ok(())
 }
 
@@ -1205,6 +1211,43 @@ fn rotate_agent_api_token(
     let _ = app.emit_to("main", "agent-api-changed", &status);
     let _ = app.emit_to("pet-menu", "agent-api-changed", &status);
     Ok(status)
+}
+
+/// High-P1：仅 `main` 窗口可消费 Agent 覆盖/修改待确认单；确认后一次性原子写盘。
+#[tauri::command]
+fn confirm_pending_pet_change(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    pending_id: String,
+) -> Result<custom_pets::ApplyOutcome, String> {
+    require_main_window(window.label(), "confirm_pending_pet_change")?;
+    bridge.confirm_pending_pet_change(Some(&app), &pending_id)
+}
+
+/// High-P1：仅 `main` 窗口可放弃 Agent 待确认单（磁盘零改动）。
+#[tauri::command]
+fn reject_pending_pet_change(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    pending_id: String,
+) -> Result<bool, String> {
+    require_main_window(window.label(), "reject_pending_pet_change")?;
+    bridge.reject_pending_pet_change(&pending_id)
+}
+
+/// High-P1：预览态「保存为自创宠」按钮 — 仅 `main` 窗口可把当前预览蓝图持久化入盘。
+#[tauri::command]
+fn save_agent_preview_pet(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    blueprint: serde_json::Value,
+) -> Result<custom_pets::ApplyOutcome, String> {
+    require_main_window(window.label(), "save_agent_preview_pet")?;
+    let outcome = bridge.custom_pets().apply_pet(&blueprint)?;
+    bridge.emit_apply_outcome(Some(&app), &outcome, "apply");
+    Ok(outcome)
 }
 
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
@@ -2042,7 +2085,8 @@ pub fn run() {
             sync_pet_menu_state,
             get_pet_menu_state,
             resize_pet_menu,
-            get_pet_menu_event_token,
+            take_pending_main_actions,
+            take_pending_pet_mcp_actions,
             dispatch_pet_menu_action,
             #[cfg(debug_assertions)]
             debug_shot_enabled,
@@ -2086,6 +2130,9 @@ pub fn run() {
             get_agent_api_status,
             set_agent_api_enabled,
             rotate_agent_api_token,
+            confirm_pending_pet_change,
+            reject_pending_pet_change,
+            save_agent_preview_pet,
             updater::open_updater_window,
             updater::get_updater_snapshot,
             updater::check_for_update,
@@ -2182,20 +2229,27 @@ mod tests {
         )
         .is_err());
         // Client-supplied _token must be rejected
-        assert!(prepare_pet_menu_action_event(
+        assert!(validate_pet_menu_action_payload(
             "pet-menu",
-            serde_json::json!({ "act": "skin", "_token": "forged-token" })
+            &serde_json::json!({ "act": "skin", "_token": "forged-token" })
         )
         .is_err());
     }
 
     #[test]
-    fn pet_menu_event_token_is_main_only_and_signs_actions() {
-        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
-        assert_eq!(tok.len(), 64);
-        assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(resolve_pet_menu_event_token("main").unwrap(), tok);
+    fn pending_main_actions_are_main_only_one_shot_and_bounded() {
+        // 先清空（测试间共享全局队列）
+        let _ = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS);
+        push_pending_action(
+            &PENDING_MAIN_ACTIONS,
+            serde_json::json!({ "kind": "command", "command": "skin:cat" }),
+        );
+        push_pending_action(
+            &PENDING_MAIN_ACTIONS,
+            serde_json::json!({ "kind": "menu_action", "act": "quit" }),
+        );
 
+        // 非 main 窗口一律拒绝且绝不消耗队列
         for bad_caller in [
             "pet-menu",
             "workshop",
@@ -2208,17 +2262,65 @@ mod tests {
             "",
         ] {
             assert!(
-                resolve_pet_menu_event_token(bad_caller).is_err(),
-                "expected token caller {bad_caller:?} to be rejected"
+                take_pending_actions_for(bad_caller, "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+                    .is_err(),
+                "expected caller {bad_caller:?} to be rejected"
             );
         }
+        assert_eq!(PENDING_MAIN_ACTIONS.lock().unwrap().len(), 2);
 
-        let signed = prepare_pet_menu_action_event(
+        // main 一次性取走并清空，无法重放
+        let got = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+            .expect("main must drain pending actions");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0]["kind"], "command");
+        assert_eq!(got[0]["command"], "skin:cat");
+        assert_eq!(got[1]["kind"], "menu_action");
+        assert_eq!(got[1]["act"], "quit");
+        assert!(take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+            .unwrap()
+            .is_empty());
+
+        // 有界队列：超过上限丢弃最旧条目，防内存无限增长
+        for i in 0..(MAX_PENDING_ACTIONS + 8) {
+            push_pending_action(&PENDING_MAIN_ACTIONS, serde_json::json!({ "i": i }));
+        }
+        let bounded = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+            .unwrap();
+        assert_eq!(bounded.len(), MAX_PENDING_ACTIONS);
+        assert_eq!(bounded[0]["i"], 8);
+    }
+
+    #[test]
+    fn pending_pet_mcp_actions_are_main_only_one_shot() {
+        let _ = take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS);
+        push_pending_action(
+            &PENDING_PET_MCP_ACTIONS,
+            serde_json::json!({ "action": "apply_custom_pet" }),
+        );
+        assert!(
+            take_pending_actions_for("pet-menu", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
+                .is_err()
+        );
+        assert_eq!(PENDING_PET_MCP_ACTIONS.lock().unwrap().len(), 1);
+        let got = take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["action"], "apply_custom_pet");
+        assert!(got[0].get("_token").is_none(), "payload must carry zero secrets");
+        assert!(take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn pet_menu_and_mcp_pipelines_carry_no_reusable_token() {
+        // High-P1：不再向事件 payload 注入任何可复用秘密；main 凭窗口身份取队列即可
+        assert!(validate_pet_menu_action_payload(
             "pet-menu",
-            serde_json::json!({ "act": "autostart-nudge-dismiss" }),
+            &serde_json::json!({ "act": "autostart-nudge-dismiss" })
         )
-        .expect("pet-menu action must sign cleanly");
-        assert_eq!(signed.get("_token").and_then(|v| v.as_str()), Some(tok.as_str()));
+        .is_ok());
 
         // Sensitive commands (quit_app / autostart) allow ONLY main and pet-menu
         assert!(is_allowed_sensitive_window("main"));
@@ -2229,36 +2331,7 @@ mod tests {
     }
 
     #[test]
-    fn pet_command_payload_is_signed_with_main_only_token() {
-        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
-        let signed = build_signed_pet_command_payload("action:perms");
-        assert_eq!(
-            signed.get("command").and_then(|v| v.as_str()),
-            Some("action:perms")
-        );
-        assert_eq!(
-            signed.get("_token").and_then(|v| v.as_str()),
-            Some(tok.as_str())
-        );
-        assert_eq!(signed.as_object().map(|m| m.len()), Some(2));
-    }
-
-    #[test]
-    fn pet_mcp_payload_is_signed_with_main_only_token_and_window_guards_hold() {
-        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
-        let signed = build_signed_pet_mcp_payload(serde_json::json!({
-            "action": "apply_custom_pet",
-            "overwritten": true,
-        }));
-        assert_eq!(
-            signed.get("action").and_then(|v| v.as_str()),
-            Some("apply_custom_pet")
-        );
-        assert_eq!(
-            signed.get("_token").and_then(|v| v.as_str()),
-            Some(tok.as_str())
-        );
-
+    fn custom_pets_and_agent_api_window_guards_hold() {
         // custom_pets 命令仅允许 main 窗口
         assert!(require_main_window("main", "load_custom_pets_store").is_ok());
         for bad in ["pet-menu", "vibe-widget", "quota-widget", "updater", ""] {

@@ -844,25 +844,43 @@ function ensureEyeContrast(eyeHex, primaryHex, secondaryHex, warnings) {
   return bestHex;
 }
 
-function auditRawSecurity(val, warnings, path = "$", depth = 0) {
-  if (depth > 12 || val === null || val === undefined) return;
+/** 安全扫描上限：与 Rust `custom_pets.rs` 的 MAX_SCAN_DEPTH / MAX_SCAN_NODES 严格一致。 */
+export const MAX_SCAN_DEPTH = 24;
+export const MAX_SCAN_NODES = 4096;
+
+/** 文本字段危险子串：与 Rust `custom_pets.rs` 的 DANGEROUS_SUBSTRINGS 严格一致。 */
+const AGENT_DANGEROUS_SUBSTRINGS = [
+  "<script", "</script", "javascript:", "data:", "<svg",
+  "http://", "https://", "file://", "../", "..\\",
+];
+
+function auditRawSecurity(val, issues, path = "$", depth = 0, state = { nodes: 0 }) {
+  state.nodes += 1;
+  if (depth > MAX_SCAN_DEPTH) {
+    issues.push(`security: depth limit ${MAX_SCAN_DEPTH} exceeded at ${path}`);
+    return;
+  }
+  if (state.nodes > MAX_SCAN_NODES) {
+    issues.push(`security: node limit ${MAX_SCAN_NODES} exceeded at ${path}`);
+    return;
+  }
+  if (val === null || val === undefined) return;
   if (typeof val === "number") {
     if (!Number.isFinite(val)) {
-      warnings.push(`security: rejected non-finite number at ${path}`);
+      issues.push(`security: rejected non-finite number at ${path}`);
     }
     return;
   }
   if (typeof val === "string") {
     const trimmed = val.trim();
     if (trimmed === "NaN" || trimmed === "Infinity" || trimmed === "-Infinity") {
-      warnings.push(`security: rejected non-finite numeric string "${trimmed}" at ${path}`);
+      issues.push(`security: rejected non-finite numeric string "${trimmed}" at ${path}`);
     }
     return;
   }
   if (Array.isArray(val)) {
-    const lim = Math.min(val.length, 64);
-    for (let i = 0; i < lim; i++) {
-      auditRawSecurity(val[i], warnings, `${path}[${i}]`, depth + 1);
+    for (let i = 0; i < val.length; i++) {
+      auditRawSecurity(val[i], issues, `${path}[${i}]`, depth + 1, state);
     }
     return;
   }
@@ -870,10 +888,10 @@ function auditRawSecurity(val, warnings, path = "$", depth = 0) {
     const keys = Object.getOwnPropertyNames(val);
     for (const k of keys) {
       if (DANGEROUS_KEYS.has(k)) {
-        warnings.push(`security: stripped prototype-pollution key "${k}" at ${path}`);
+        issues.push(`security: stripped prototype-pollution key "${k}" at ${path}`);
         continue;
       }
-      auditRawSecurity(val[k], warnings, `${path}.${k}`, depth + 1);
+      auditRawSecurity(val[k], issues, `${path}.${k}`, depth + 1, state);
     }
   }
 }
@@ -1298,8 +1316,36 @@ export function normalizePetBlueprint(raw, options = {}) {
     return finish(structuredClone(DEFAULT_BLUEPRINT));
   }
 
-  // Audit raw object for prototype pollution keys & non-finite values without ever mutating prototypes
-  auditRawSecurity(rawObj, warnings);
+  // Audit raw object for prototype pollution keys & non-finite values without ever mutating prototypes.
+  // strictAgent（AI Agent 通道）：与 Rust `custom_pets.rs` 100% 一致的硬拒绝——
+  // 原型污染键 / 非有限数 / 深度与节点超限 / 危险文本负载一律进入 errors 并拒绝整份蓝图，
+  // 绝不禁默警告放行；非 strict 模式保持原有“警告 + 清洗放行”行为。
+  const secIssues = [];
+  auditRawSecurity(rawObj, secIssues);
+  if (strictAgent) {
+    for (const field of ["name", "author"]) {
+      const rawV = ownGet(rawObj, field);
+      if (rawV === undefined) continue;
+      if (typeof rawV !== "string") {
+        secIssues.push(`security: ${field} must be a string`);
+        continue;
+      }
+      if (rawV.includes("<") || rawV.includes(">")) {
+        secIssues.push(`security: ${field} must not contain HTML angle brackets '<' or '>'`);
+      }
+      const lower = rawV.toLowerCase();
+      for (const pat of AGENT_DANGEROUS_SUBSTRINGS) {
+        if (lower.includes(pat)) {
+          secIssues.push(`security: ${field} contains unsafe content '${pat}'`);
+          break;
+        }
+      }
+    }
+  }
+  for (const issue of secIssues) (strictAgent ? errors : warnings).push(issue);
+  if (strictAgent && errors.length) {
+    return finish(structuredClone(DEFAULT_BLUEPRINT));
+  }
 
   // Resolve declarative basePreset & palettePreset layers into clean defaults
   const basePresetId = ownGet(rawObj, "basePreset");

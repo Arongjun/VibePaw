@@ -166,19 +166,26 @@ test("controller persists launchCount, 7-day snooze, and permanent dismissal to 
   assert.equal(loadAutostartNudgePrefs(storage).dismissed, true);
 });
 
-test("main app authenticates pet-menu-action and pet-command events with Rust main-only token before dispatching", () => {
+test("main app drains menu/command actions via main-only one-shot pending queues (zero reusable tokens over events)", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const appSrc = fs.readFileSync(path.join(root, "src", "app.js"), "utf8");
-  assert.match(appSrc, /invoke\(\s*"get_pet_menu_event_token"\s*\)/, "main must fetch internal menu event token from Rust");
+  // High-P1：前端不再信任事件正文令牌，只在纯唤醒信号后调用 main 专属 take_pending_*
+  assert.match(appSrc, /invoke\(\s*"take_pending_main_actions"\s*\)/, "main must drain pending actions via main-only command");
+  assert.match(appSrc, /invoke\(\s*"take_pending_pet_mcp_actions"\s*\)/, "main must drain pending MCP actions via main-only command");
   assert.match(
     appSrc,
-    /listen\(\s*"pet-menu-action"[\s\S]{0,400}!internalMenuToken[\s\S]{0,200}p\._token\s*!==\s*internalMenuToken[\s\S]{0,200}handleMenuAction\(/,
-    "pet-menu-action listener must reject unsigned or mismatched _token payloads before handleMenuAction",
+    /listen\(\s*"pet-pending-action"[\s\S]{0,200}drainPendingMainActions\(/,
+    "pet-pending-action wake signal must trigger main-actions drain",
   );
-  assert.match(
+  assert.doesNotMatch(
     appSrc,
-    /listen\(\s*"pet-command"[\s\S]{0,400}!internalMenuToken[\s\S]{0,200}p\._token\s*!==\s*internalMenuToken[\s\S]{0,200}typeof p\.command !== "string"/,
-    "pet-command listener must reject unsigned or spoofed payloads before dispatching",
+    /get_pet_menu_event_token|internalMenuToken|\bp\._token\b/,
+    "no reusable in-event token path may remain",
+  );
+  assert.doesNotMatch(
+    appSrc,
+    /listen\(\s*"(pet-menu-action|pet-command|pet-mcp)"/,
+    "payload-bearing pet-menu-action/pet-command/pet-mcp listeners must be removed",
   );
   assert.doesNotMatch(
     appSrc,

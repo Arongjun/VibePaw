@@ -43,12 +43,12 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "preview_or_apply_pet",
-            "description": "Preview (temporary, auto-reverts after preview_seconds) or apply (persist to custom-pets.json and hot-swap onto the desktop) a validated VibePaw v2 3D pet blueprint. Overwriting an existing custom pet saves an undo snapshot.",
+            "description": "Preview (temporary, auto-reverts after preview_seconds; DEFAULT) or apply (persist to custom-pets.json) a validated VibePaw v2 3D pet blueprint. Preview never writes to disk; 'apply' on a NEW pet persists directly (undo snapshot kept), while overwriting an existing pet (same id or same name+author) returns status='pending_confirmation' with a pendingId and only writes after the user confirms on the desktop main window (180s TTL). A full library (48 pets) rejects new pets with 'library_full'.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "blueprint": { "type": "object", "description": "VibePaw v2 pet blueprint JSON object." },
-                    "mode": { "type": "string", "enum": ["preview", "apply"], "default": "apply", "description": "'preview' shows temporarily without saving; 'apply' persists and activates on desktop." },
+                    "mode": { "type": "string", "enum": ["preview", "apply"], "default": "preview", "description": "'preview' (default) shows temporarily without saving; 'apply' persists and activates on desktop — existing pets require desktop confirmation first." },
                     "preview_seconds": { "type": "integer", "minimum": 5, "maximum": 60, "default": 15, "description": "Auto-revert duration in seconds when mode='preview'." }
                 },
                 "required": ["blueprint"],
@@ -57,7 +57,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "patch_custom_pet",
-            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet and hot-reload it on desktop, keeping an undo snapshot.",
+            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet. Never writes directly: returns status='pending_confirmation' with a pendingId and only applies atomically after the user confirms on the desktop main window (undo snapshot kept).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -192,8 +192,12 @@ test("app.js routes pet-mcp preview/apply/patch payloads through normalizeAgentP
   const appJs = read("src/app.js");
   assert.ok(appJs.includes("normalizeAgentPetBlueprint"), "app.js must import & use normalizeAgentPetBlueprint");
   assert.ok(
-    appJs.includes("const norm = normalizeAgentPetBlueprint(rawBp).blueprint"),
+    appJs.includes("const normRes = normalizeAgentPetBlueprint(rawBp)"),
     "preview path must normalize via normalizeAgentPetBlueprint",
+  );
+  assert.ok(
+    appJs.includes("normRes.errors.length"),
+    "preview path must hard-refuse strictAgent-rejected blueprints",
   );
   assert.ok(appJs.includes("setBlueprint"), "hot reload must go through live3d-custom setBlueprint");
   assert.ok(appJs.includes("undo_last_custom_pet_change"), "undo snapshot restore hook missing");

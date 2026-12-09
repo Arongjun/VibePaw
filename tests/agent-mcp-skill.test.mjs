@@ -46,18 +46,27 @@ test("SKILL.md and docs/SKILL.md are byte-for-byte synced and obey security redl
   assert.equal(/linux\s*do/i.test(rootSkill), false, "SKILL.md must contain 0 LINUX DO references");
 });
 
-test("src/app.js verifies internalMenuToken on pet-mcp and supports hot-load & undo actions", () => {
+test("src/app.js drains main-only pending MCP actions on pet-mcp-pending and supports hot-load & undo actions", () => {
   const appJs = read("src/app.js");
 
-  const mcpListenMatch = appJs.match(/listen\("pet-mcp",\s*\(e\)\s*=>\s*\{([\s\S]*?)\n\}\);/);
-  assert.ok(mcpListenMatch, 'src/app.js must register listen("pet-mcp", ...)');
-  const listenerBody = mcpListenMatch[1];
-  assert.ok(listenerBody.includes("!internalMenuToken"), "pet-mcp listener must check internalMenuToken");
-  assert.ok(listenerBody.includes("p._token !== internalMenuToken"), "pet-mcp listener must verify p._token === internalMenuToken");
+  // High-P1：零可复用令牌经事件广播——前端只在纯唤醒信号后调用 main 专属 take_pending_* 拉取动作
+  assert.ok(appJs.includes('listen("pet-mcp-pending"'), 'src/app.js must register listen("pet-mcp-pending", ...)');
+  assert.ok(appJs.includes('invoke("take_pending_pet_mcp_actions")'), "main must drain pending MCP actions via main-only command");
+  assert.ok(appJs.includes('listen("pet-pending-action"'), 'src/app.js must register listen("pet-pending-action", ...)');
+  assert.ok(appJs.includes('invoke("take_pending_main_actions")'), "main must drain pending main actions via main-only command");
+  assert.doesNotMatch(appJs, /listen\(\s*"pet-mcp"/, "no payload-bearing pet-mcp listener may remain");
+  assert.doesNotMatch(appJs, /listen\(\s*"pet-command"/, "no payload-bearing pet-command listener may remain");
+  assert.doesNotMatch(appJs, /listen\(\s*"pet-menu-action"/, "no payload-bearing pet-menu-action listener may remain");
+  assert.equal(appJs.includes("internalMenuToken"), false, "no reusable in-event token may remain in app.js");
+  assert.equal(appJs.includes("get_pet_menu_event_token"), false, "get_pet_menu_event_token must be removed");
 
   for (const hook of [
     "preview_custom_pet",
     "apply_custom_pet",
+    "confirm_pet_change",
+    "confirm_pending_pet_change",
+    "reject_pending_pet_change",
+    "save_agent_preview_pet",
     "switch_pet",
     "undo_last_custom_pet_change",
     "sync_custom_pets_store",

@@ -103,7 +103,7 @@ const WS_I18N = {
     shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
     aiCardKicker: "AI 协作捏宠 · SKILL.md",
     aiCardTitle: "让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠",
-    aiCardDesc: "在桌宠「偏好与工具」开启本机 Agent 接口即可实时热上桌，未开启也可复制 JSON 一键导入。",
+    aiCardDesc: "在桌宠「偏好与工具」开启本机 Agent 捏宠接口即可实时热上桌，未开启也可复制 JSON 一键导入。",
     aiCardCopyBtn: "一键复制 AI 捏宠指令",
     aiCardCopiedBtn: "已复制指令 ✓",
     aiCardSkillLink: "查看 SKILL.md ↗",
@@ -554,7 +554,7 @@ const WS_I18N = {
     stageFallbackRetry: "Refresh & Retry",
     aiCardKicker: "AI Co-Creation · SKILL.md",
     aiCardTitle: "Let Doubao / WorkBuddy / Claude Code Sculpt Your 3D Pet",
-    aiCardDesc: "Enable Local Agent Pet API in Preferences & Tools for instant hot-loading—or copy the generated JSON and import in 1 click.",
+    aiCardDesc: "Enable Local Agent Pet-Creator API in Preferences & Tools for instant hot-loading—or copy the generated JSON and import in 1 click.",
     aiCardCopyBtn: "Copy AI Pet Prompt",
     aiCardCopiedBtn: "Prompt Copied ✓",
     aiCardSkillLink: "Read SKILL.md ↗",
@@ -1137,7 +1137,21 @@ function renderPresetGrid() {
       const tags = [archMap[p.body.archetype] || p.body.archetype];
       if (p.parts?.outfit && p.parts.outfit !== "none") tags.push(lang === "en" ? "Outfit" : "含穿搭");
       if (p.parts?.facewear && p.parts.facewear !== "none") tags.push(lang === "en" ? "Eyewear" : "含面饰");
-      card.innerHTML = `<div class="pc-top"><strong>${title}</strong><span class="pc-swatches"><i style="background:${p.colors.primary}"></i><i style="background:${p.colors.accent}"></i><i style="background:${p.parts?.outfitColor || p.parts?.accessoryColor || p.colors.secondary}"></i></span></div><small>${tags.join(" · ")}</small>`;
+      const pcTop = document.createElement("div");
+      pcTop.className = "pc-top";
+      const pcTitle = document.createElement("strong");
+      pcTitle.textContent = title;
+      const pcSw = document.createElement("span");
+      pcSw.className = "pc-swatches";
+      for (const c of [p.colors.primary, p.colors.accent, p.parts?.outfitColor || p.parts?.accessoryColor || p.colors.secondary]) {
+        const dot = document.createElement("i");
+        dot.style.background = c;
+        pcSw.appendChild(dot);
+      }
+      pcTop.append(pcTitle, pcSw);
+      const pcSmall = document.createElement("small");
+      pcSmall.textContent = tags.join(" · ");
+      card.append(pcTop, pcSmall);
       card.addEventListener("click", () => {
         const clone = structuredClone(p);
         if (lang === "en" && clone.nameEn) clone.name = clone.nameEn;
@@ -1157,7 +1171,16 @@ function renderQuickPalettes() {
       b.type = "button";
       b.className = "palette-card";
       const label = lang === "en" ? pal.nameEn : pal.name;
-      b.innerHTML = `<span>${label}</span><span class="pal-dots"><i style="background:${pal.colors.primary}"></i><i style="background:${pal.colors.accent}"></i><i style="background:${pal.outfitColor}"></i></span>`;
+      const palLbl = document.createElement("span");
+      palLbl.textContent = label;
+      const palDots = document.createElement("span");
+      palDots.className = "pal-dots";
+      for (const c of [pal.colors.primary, pal.colors.accent, pal.outfitColor]) {
+        const dot = document.createElement("i");
+        dot.style.background = c;
+        palDots.appendChild(dot);
+      }
+      b.append(palLbl, palDots);
       b.addEventListener("click", () => {
         applyBlueprint({
           ...bp,
@@ -1227,7 +1250,10 @@ function renderBlockList() {
   const shapes = SHAPE_NAMES[lang] || SHAPE_NAMES.zh;
   if (clearBtn) clearBtn.hidden = bp.blocks.length === 0;
   if (!bp.blocks.length) {
-    list.innerHTML = `<div class="panel-note">${lang === "en" ? "No blocks yet. Tap a 1-click stamp or add a 3D shape above!" : "暂无积木，点上方一键装饰贴片或添加 3D 几何部件吧！"}</div>`;
+    const note = document.createElement("div");
+    note.className = "panel-note";
+    note.textContent = lang === "en" ? "No blocks yet. Tap a 1-click stamp or add a 3D shape above!" : "暂无积木，点上方一键装饰贴片或添加 3D 几何部件吧！";
+    list.replaceChildren(note);
     insp.hidden = true;
     return;
   }
@@ -1237,7 +1263,14 @@ function renderBlockList() {
       btn.type = "button";
       btn.className = `blk-item${b.id === activeBlkId ? " active" : ""}`;
       const attachLbl = b.attach === "body" ? (lang === "en" ? "Body" : "身体") : (lang === "en" ? "Head" : "头部");
-      btn.innerHTML = `<span><i class="blk-dot" style="background:${b.color}"></i>#${i + 1} ${shapes[b.shape] || b.shape}</span><small>${attachLbl}</small>`;
+      const blkLabel = document.createElement("span");
+      const blkDot = document.createElement("i");
+      blkDot.className = "blk-dot";
+      blkDot.style.background = b.color;
+      blkLabel.append(blkDot, `#${i + 1} ${shapes[b.shape] || b.shape}`);
+      const blkSmall = document.createElement("small");
+      blkSmall.textContent = attachLbl;
+      btn.append(blkLabel, blkSmall);
       btn.addEventListener("click", () => {
         activeBlkId = b.id;
         renderBlockList();
