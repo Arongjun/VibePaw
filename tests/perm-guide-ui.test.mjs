@@ -4,12 +4,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import {
   PERM_AUTO_RELAUNCH_MS,
   PERM_POLL_INTERVAL_MS,
   createPermGuidePoller,
   derivePermGuideViewModel,
   resolvePermGuideLocale,
+  resolvePermGuidePrimaryCommand,
 } from "../src/perm-guide-ui.js";
 
 test("resolvePermGuideLocale resolves Chinese and English locales accurately", () => {
@@ -36,7 +41,7 @@ test("first-time install state shows warm 2-step guide with Finder fallback and 
   assert.equal(vm.showDiagram, true);
   assert.equal(vm.badge, null);
   assert.equal(vm.steps.length, 2);
-  assert.equal(vm.primaryBtn.action, "auth");
+  assert.equal(vm.primaryBtn.action, "repair");
   assert.equal(vm.primaryBtn.tone, "tangerine");
   assert.equal(vm.primaryBtn.text, "一键清理并去授权");
   assert.equal(vm.secondaryBtn?.action, "finder");
@@ -62,6 +67,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.match(beforeClickZh.badge?.text || "", /检测到版本升级/);
   assert.doesNotMatch(beforeClickZh.badge?.text || "", /已自动清理/);
   assert.equal(beforeClickZh.primaryBtn.text, "一键清理并去授权");
+  assert.equal(beforeClickZh.primaryBtn.action, "repair");
   assert.equal(beforeClickZh.hint.tone, "muted");
   assert.match(beforeClickZh.hint.text, /检测到版本升级/);
 
@@ -83,6 +89,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.match(afterClickZh.badge?.text || "", /已自动清理旧版失效记录/);
   assert.match(afterClickZh.badge?.text || "", /无需手动点 − 删除/);
   assert.equal(afterClickZh.primaryBtn.text, "再次打开设置");
+  assert.equal(afterClickZh.primaryBtn.action, "open-settings");
   assert.equal(afterClickZh.hint.tone, "waiting");
   assert.equal(afterClickZh.hint.pulsing, true);
 
@@ -137,6 +144,84 @@ test("cleanup failure gracefully shows amber manual fallback hint", () => {
   assert.match(vm.hint.text, /未能自动清理旧记录/);
   assert.match(vm.hint.text, /打开访达/);
   assert.equal(vm.primaryBtn.text, "再次打开设置");
+  assert.equal(vm.primaryBtn.action, "open-settings");
+});
+
+test("initial -> repair -> first cleanup fails -> CTA becomes open-settings and clicking does NOT invoke reset again", () => {
+  // 1. Initial state before any user click: CTA action is explicitly "repair"
+  const initialStatus = {
+    trusted: false,
+    isPostUpdate: true,
+    previousAuthorizedVersion: "1.6.12",
+    currentVersion: "1.6.13",
+    cleanedStaleEntry: false,
+    cleanupAttempted: false,
+    cleanupError: null,
+  };
+  const initialVm = derivePermGuideViewModel(initialStatus, { openedSettings: false }, "zh");
+  assert.equal(initialVm.primaryBtn.action, "repair");
+  assert.equal(resolvePermGuidePrimaryCommand(initialVm.primaryBtn.action), "request_input_monitoring_auth");
+
+  // 2. First click executes repair, backend cleanup fails (cleanedStaleEntry: false, still untrusted)
+  const invoked = [];
+  const simulateClick = (vm) => {
+    const cmd = resolvePermGuidePrimaryCommand(vm.primaryBtn.action);
+    invoked.push(cmd);
+    return cmd;
+  };
+  assert.equal(simulateClick(initialVm), "request_input_monitoring_auth");
+
+  const failedStatus = {
+    ...initialStatus,
+    trusted: false,
+    cleanedStaleEntry: false,
+    cleanupAttempted: true,
+    cleanupError: "tccutil exited with status 1",
+  };
+
+  // Both with openedSettings: true (same window session) and openedSettings: false (reopened window),
+  // CTA strictly becomes "open-settings" and NEVER re-invokes request_input_monitoring_auth
+  for (const openedSettings of [true, false]) {
+    const afterFailVm = derivePermGuideViewModel(failedStatus, { openedSettings }, "zh");
+    assert.equal(afterFailVm.primaryBtn.action, "open-settings");
+    assert.equal(afterFailVm.primaryBtn.text, "再次打开设置");
+    assert.equal(simulateClick(afterFailVm), "open_accessibility_settings");
+
+    const afterFailEnVm = derivePermGuideViewModel(failedStatus, { openedSettings }, "en");
+    assert.equal(afterFailEnVm.primaryBtn.action, "open-settings");
+    assert.equal(afterFailEnVm.primaryBtn.text, "Open Settings Again");
+    assert.equal(resolvePermGuidePrimaryCommand(afterFailEnVm.primaryBtn.action), "open_accessibility_settings");
+  }
+
+  assert.deepEqual(invoked, [
+    "request_input_monitoring_auth",
+    "open_accessibility_settings",
+    "open_accessibility_settings",
+  ]);
+
+  // Also verify first_install mode transitions repair -> open-settings cleanly
+  const firstInstallInit = derivePermGuideViewModel(
+    { trusted: false, isPostUpdate: false, cleanedStaleEntry: false, cleanupAttempted: false },
+    { openedSettings: false },
+    "zh",
+  );
+  assert.equal(firstInstallInit.primaryBtn.action, "repair");
+  const firstInstallReopen = derivePermGuideViewModel(
+    { trusted: false, isPostUpdate: false, cleanedStaleEntry: false, cleanupAttempted: true },
+    { openedSettings: true },
+    "zh",
+  );
+  assert.equal(firstInstallReopen.primaryBtn.action, "open-settings");
+  assert.equal(resolvePermGuidePrimaryCommand(firstInstallReopen.primaryBtn.action), "open_accessibility_settings");
+
+  // Verify perm-guide.js dispatches through resolvePermGuidePrimaryCommand and gates request_input_monitoring_auth strictly on repair
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const guideSrc = fs.readFileSync(path.join(root, "src", "perm-guide.js"), "utf8");
+  assert.match(
+    guideSrc,
+    /const cmd = resolvePermGuidePrimaryCommand\(action\);\s*if \(cmd === "request_input_monitoring_auth"\)/,
+    "perm-guide.js must only invoke request_input_monitoring_auth when primary action resolves to it",
+  );
 });
 
 test("granted state differentiates auto-relaunch vs instant live restoration", () => {

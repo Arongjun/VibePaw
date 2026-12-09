@@ -262,18 +262,19 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
               pulsing: false,
             },
       primaryBtn: {
-        text: openedSettings
-          ? lang === "en"
-            ? "Open Settings Again"
-            : "再次打开设置"
-          : cleanedStaleEntry
+        text:
+          openedSettings || cleanupAttempted
             ? lang === "en"
-              ? "Open Settings & Enable"
-              : "去授权开启开关"
-            : lang === "en"
-              ? "Clean & Authorize"
-              : "一键清理并去授权",
-        action: "auth",
+              ? "Open Settings Again"
+              : "再次打开设置"
+            : cleanedStaleEntry
+              ? lang === "en"
+                ? "Open Settings & Enable"
+                : "去授权开启开关"
+              : lang === "en"
+                ? "Clean & Authorize"
+                : "一键清理并去授权",
+        action: openedSettings || cleanupAttempted || cleanedStaleEntry ? "open-settings" : "repair",
         tone: "tangerine",
         disabled: false,
       },
@@ -376,14 +377,15 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
               pulsing: false,
             },
     primaryBtn: {
-      text: openedSettings
-        ? lang === "en"
-          ? "Open Settings Again"
-          : "再次打开设置"
-        : lang === "en"
-          ? "Clean & Authorize"
-          : "一键清理并去授权",
-      action: "auth",
+      text:
+        openedSettings || cleanupAttempted || cleanedStaleEntry
+          ? lang === "en"
+            ? "Open Settings Again"
+            : "再次打开设置"
+          : lang === "en"
+            ? "Clean & Authorize"
+            : "一键清理并去授权",
+      action: openedSettings || cleanupAttempted || cleanedStaleEntry ? "open-settings" : "repair",
       tone: "tangerine",
       disabled: false,
     },
@@ -393,6 +395,19 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
       disabled: false,
     },
   };
+}
+
+/**
+ * 将主按钮 action 显式映射为唯一对应的后端 Tauri 命令：
+ * - "repair"        -> 仅首次显式修复 CTA，调用 request_input_monitoring_auth（允许受保护的一次性清理）
+ * - "open-settings" -> 再次打开设置，仅调用 open_accessibility_settings（绝不再次触发 tccutil reset）
+ */
+export function resolvePermGuidePrimaryCommand(action) {
+  if (action === "repair") return "request_input_monitoring_auth";
+  if (action === "open-settings") return "open_accessibility_settings";
+  if (action === "relaunch") return "relaunch_app";
+  if (action === "close") return "close_permission_guide";
+  return "open_accessibility_settings";
 }
 
 /**

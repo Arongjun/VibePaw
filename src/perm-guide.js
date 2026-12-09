@@ -8,6 +8,7 @@ import {
   createPermGuidePoller,
   derivePermGuideViewModel,
   resolvePermGuideLocale,
+  resolvePermGuidePrimaryCommand,
 } from "./perm-guide-ui.js";
 
 const tauriCore = window.__TAURI__?.core;
@@ -59,7 +60,7 @@ const uiState = {
 
 let autoRelaunchTimer = null;
 let autoCloseTimer = null;
-let currentPrimaryAction = "auth";
+let currentPrimaryAction = "repair";
 
 function clearScheduledTimers() {
   if (autoRelaunchTimer !== null) {
@@ -248,21 +249,29 @@ const poller = createPermGuidePoller({
 });
 
 openBtn?.addEventListener("click", async () => {
-  if (currentPrimaryAction === "relaunch") {
+  const action = currentPrimaryAction;
+  if (action === "relaunch") {
     await triggerRelaunch();
     return;
   }
-  if (currentPrimaryAction === "close") {
+  if (action === "close") {
     await closeGuide();
     return;
   }
 
   uiState.openedSettings = true;
   render();
-  try {
-    const status = await tauriCore?.invoke("request_input_monitoring_auth");
-    if (status) applyStatus(status);
-  } catch (_) {
+  const cmd = resolvePermGuidePrimaryCommand(action);
+  if (cmd === "request_input_monitoring_auth") {
+    try {
+      const status = await tauriCore?.invoke("request_input_monitoring_auth");
+      if (status) applyStatus(status);
+    } catch (_) {
+      try {
+        await tauriCore?.invoke("open_accessibility_settings");
+      } catch (_) {}
+    }
+  } else {
     try {
       await tauriCore?.invoke("open_accessibility_settings");
     } catch (_) {}

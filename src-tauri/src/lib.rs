@@ -1292,6 +1292,19 @@ fn ensure_authorized_perm_window(window: &tauri::WebviewWindow) -> Result<(), St
     }
 }
 
+fn is_authorized_tcc_reset_window(label: &str) -> bool {
+    label == "perm-guide"
+}
+
+fn ensure_authorized_tcc_reset_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let label = window.label();
+    if is_authorized_tcc_reset_window(label) {
+        Ok(())
+    } else {
+        Err(format!("仅权限引导窗口允许执行 TCC 清理授权接口: {label}"))
+    }
+}
+
 fn try_begin_relaunch(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::SeqCst)
 }
@@ -1345,7 +1358,7 @@ fn spawn_relaunch_process() -> Result<(), String> {
 async fn request_input_monitoring_auth(
     window: tauri::WebviewWindow,
 ) -> Result<serde_json::Value, String> {
-    ensure_authorized_perm_window(&window)?;
+    ensure_authorized_tcc_reset_window(&window)?;
     #[cfg(target_os = "macos")]
     {
         let status = tauri::async_runtime::spawn_blocking(input::request_input_monitoring_auth)
@@ -2235,6 +2248,29 @@ mod tests {
             assert!(
                 !is_authorized_perm_window(denied),
                 "unexpectedly authorized window label: {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_input_monitoring_auth_allows_only_perm_guide_window() {
+        assert!(is_authorized_tcc_reset_window("perm-guide"));
+        for denied in [
+            "main",
+            "pet-menu",
+            "updater",
+            "quota-widget",
+            "vibe-widget",
+            "vibe-card",
+            "cursor-studio",
+            "workshop",
+            "",
+            "perm-guide ",
+            "PERM-GUIDE",
+        ] {
+            assert!(
+                !is_authorized_tcc_reset_window(denied),
+                "request_input_monitoring_auth must reject window label: {denied}"
             );
         }
     }
