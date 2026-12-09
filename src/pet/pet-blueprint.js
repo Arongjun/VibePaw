@@ -2041,11 +2041,12 @@ export class InvalidBodyArchetypeError extends Error {
 function expandCompact(obj) {
   if (!isPlainRecord(obj)) return null;
   const b = ownGet(obj, "b");
+  const compactBodyArchetype = Array.isArray(b) && Object.hasOwn(b, 4) ? b[4] : undefined;
   const species = bodyArchetypeInputs(obj);
-  if (Array.isArray(b)) species.push(["vp1.b[4]", b[4]]);
+  if (compactBodyArchetype !== undefined) species.push(["vp1.b[4]", compactBodyArchetype]);
   // Check every explicit alias before normalization can discard it or apply a fallback.
   for (const [path, value] of species) {
-    if (value !== undefined && value !== null && !BODY_ARCHETYPES.includes(value)) {
+    if (value !== undefined && !BODY_ARCHETYPES.includes(value)) {
       throw new InvalidBodyArchetypeError(path);
     }
   }
@@ -2060,7 +2061,7 @@ function expandCompact(obj) {
       author: obj.a,
       body: {
         archetype: b[0],
-        bodyArchetype: b[4] ?? DEFAULT_BODY_ARCHETYPE,
+        bodyArchetype: compactBodyArchetype === undefined ? DEFAULT_BODY_ARCHETYPE : compactBodyArchetype,
         headScale: b[1],
         bodyScale: b[2],
         chubbiness: b[3],

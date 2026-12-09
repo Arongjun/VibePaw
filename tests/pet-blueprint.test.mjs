@@ -445,9 +445,7 @@ test("legacy blueprints stay cat: saved JSON with full body (even with basePrese
   assert.equal(bp.body.bodyArchetype, "cat");
   assert.equal(bp.parts.ears, "fox");
   assert.equal(decodePetInput(JSON.stringify(legacy)).body.bodyArchetype, "cat");
-  const unset = { ...legacy, body: { ...legacy.body, bodyArchetype: null }, bodyArchetype: undefined, parts: { bodyArchetype: null } };
-  assert.equal(decodePetInput(unset).body.bodyArchetype, "cat");
-  assert.equal(decodePetInput(JSON.stringify(unset)).body.bodyArchetype, "cat");
+  assert.equal(decodePetInput({ ...legacy, bodyArchetype: undefined }).body.bodyArchetype, "cat");
   // 新的声明式输入（未给 body.archetype）才继承 basePreset 的物种骨架
   assert.equal(normalizePetBlueprint({ basePreset: "shiba" }).body.bodyArchetype, "shiba");
   assert.equal(normalizePetBlueprint({ basePreset: "ducky", body: { headScale: 1.1 } }).body.bodyArchetype, "duck");
@@ -490,8 +488,6 @@ test("vp1 share code: legacy 4-element b decodes to cat; new codes append b[4] a
   assert.equal(legacy.body.bodyArchetype, "cat");
   assert.equal(legacy.parts.ears, "fox");
   assert.equal(legacy.parts.tail, "shiba");
-  const nullSlot = { ...legacyCompact, b: [...legacyCompact.b, null] };
-  assert.equal(decodePetInput(`vp1.${b64url(JSON.stringify(nullSlot))}`).body.bodyArchetype, "cat");
 
   for (const arch of BODY_ARCHETYPES) {
     const src = normalizePetBlueprint({ body: { bodyArchetype: arch, archetype: "plush", headScale: 1.1 } });
@@ -517,7 +513,7 @@ test("external object, JSON and vp1 imports reject all explicit invalid species,
   const errorAt = (field) => (err) =>
     err instanceof InvalidBodyArchetypeError && err.field === field && /expected a valid bodyArchetype/.test(err.message);
   const asCode = (raw) => `vp1.${b64url(JSON.stringify(raw))}`;
-  for (const value of ["alien", 123, "", {}, false, "<script>"]) {
+  for (const value of [null, "alien", 123, "", {}, false, "<script>"]) {
     for (const [field, raw] of [
       ["body.bodyArchetype", { body: { bodyArchetype: value }, bodyArchetype: "duck" }],
       ["bodyArchetype", { bodyArchetype: value, body: { bodyArchetype: "cat" } }],
