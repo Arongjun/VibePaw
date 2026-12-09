@@ -59,7 +59,7 @@ curl -sS -K "$VP_CURL" -X POST -H "Content-Type: application/json" \
 ```
 
 #### Step 4: Incrementally Tweak an Existing Custom Pet (`patch_custom_pet`)
-Only whitelisted fields (`name`, `author`, `body`, `colors`, `parts`, `blocks`, `keyboard`) may be patched; omit `id` to patch the currently active custom pet:
+Only whitelisted fields (`name`, `author`, `basePreset`, `palettePreset`, `stamps`, `body`, `colors`, `parts`, `blocks`, `keyboard`) may be patched; omit `id` to patch the currently active custom pet:
 ```bash
 curl -sS -K "$VP_CURL" -X POST -H "Content-Type: application/json" \
   "http://127.0.0.1:${VP_PORT}/api/v1/pets/patch" \
@@ -97,7 +97,12 @@ If you do not have local terminal/network access (or the user has not enabled th
 
 ### Compact v2 Blueprint Contract
 
-- **Limits**: JSON <= 16 KiB, `blocks` <= 24, colors strictly `#RRGGBB` (`^#[0-9a-fA-F]{6}$`), plain text only for `id` / `name` / `author` (no HTML `< >`, no URLs).
+- **Limits**: JSON <= 16 KiB, `blocks` <= 24, `stamps` <= 8, colors strictly `#RRGGBB` (`^#[0-9a-fA-F]{6}$`), plain text only for `id` / `name` / `author` (no HTML `< >`, no URLs).
+- **Declarative shortcuts (recommended)**:
+  - `basePreset`: `shiba | panda-bao | yuzu-capy | sakura-bunny | ragdoll-cat | matcha-bear | strawberry-bear | corgi-pup | fox-spirit | angel-cloud | witch-kitty | dragon-baby | devil-imp | cyber-bot | office-cat | ducky`
+  - `palettePreset`: `caramel-honey | sakura-peach | matcha-latte | capy-yuzu | blueberry-milk | cyber-aurora | panda-ink | midnight-violet | mint-glacier | vanilla-cream`
+  - `stamps` (optional, up to 8): each entry is `chest-heart | cheek-stars | forehead-gem | floating-orbs | eyebrow-dots | mini-ribbon` or `{ "id": <stampId>, "color": "#RRGGBB" }`
+  - `blocks[].anchor`: `top | forehead | cheekL | cheekR | chest | back` — semantic attachment anchor; combine with `dx` / `dy` / `dz` micro-offsets (each `-0.8..0.8`) instead of raw `x` / `y` / `z`
 - **body.archetype**: `chubby | cat | tall | cube | pear | plush`
   - `headScale`: `0.72..1.32`, `bodyScale`: `0.72..1.32`, `chubbiness`: `0.78..1.35`
 - **parts**:
@@ -110,52 +115,26 @@ If you do not have local terminal/network access (or the user has not enabled th
   - `outfit`: `none | scarf | bowtie | bell-collar | tie | bib | cape | overalls | hoodie`
   - `pattern`: `none | panda | calico | tabby | tuxedo | spots | heart-belly | star-belly`
   - `finish`: `vinyl | matte | glossy | flat`
-- **blocks[]** (optional, up to 24): `{ id, attach: "head"|"body", shape: "sphere"|"box"|"capsule"|"cone"|"torus"|"star"|"heart"|"cylinder", x, y, z, sx, sy, sz, rx, ry, rz, color }`
+- **blocks[]** (optional, up to 24): `{ id, attach: "head"|"body", shape: "sphere"|"box"|"capsule"|"cone"|"torus"|"star"|"heart"|"cylinder", anchor, dx, dy, dz, x, y, z, sx, sy, sz, rx, ry, rz, color }`
 - **keyboard** (optional or `null`): `{ board, deck, key, mod, accent, hit }` (each `#RRGGBB`)
 
 ### Minimal Valid Example
 
 ```json
 {
-  "format": "vibepaw-pet",
-  "version": 2,
-  "id": "matcha-latte-cat",
-  "name": "抹茶拿铁喵",
-  "author": "AI Pet Studio",
-  "body": { "archetype": "cat", "headScale": 1.04, "bodyScale": 0.98, "chubbiness": 1.06 },
-  "colors": {
-    "primary": "#99c98f",
-    "secondary": "#f9f6e8",
-    "accent": "#4e7a48",
-    "outline": "#223620",
-    "eye": "#1b281a",
-    "cheek": "#f6a58d"
-  },
+  "name": "抹茶奶泡柴",
+  "author": "AI Designer",
+  "basePreset": "shiba",
+  "palettePreset": "matcha-latte",
   "parts": {
-    "ears": "cat",
-    "earSize": 1.04,
-    "earSpread": 1.02,
-    "eyes": "sparkle",
-    "mouth": "cat",
-    "blush": true,
-    "tail": "cat",
     "accessory": "beret",
-    "accessoryColor": "#8b5e3c",
     "facewear": "round-glasses",
-    "facewearColor": "#2f4a2d",
     "outfit": "scarf",
-    "outfitColor": "#e09f3e",
-    "pattern": "heart-belly",
     "finish": "vinyl"
   },
-  "blocks": [],
-  "keyboard": {
-    "board": "#3f4f3c",
-    "deck": "#6b8462",
-    "key": "#f7f5eb",
-    "mod": "#d7e4c0",
-    "accent": "#e09f3e",
-    "hit": "#95d5b2"
-  }
+  "stamps": ["chest-heart", { "id": "cheek-stars", "color": "#fde047" }],
+  "blocks": [
+    { "anchor": "forehead", "shape": "star", "dy": 0.02, "sx": 0.11, "sy": 0.11, "sz": 0.07, "color": "#fbbf24" }
+  ]
 }
 ```

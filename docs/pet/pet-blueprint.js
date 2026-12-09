@@ -148,6 +148,10 @@ export const BLOCK_ANCHORS = {
 
 export const BLOCK_ANCHOR_NAMES = Object.keys(BLOCK_ANCHORS);
 
+/** 声明式贴片数量上限与锚点微偏移上限（与 Rust `custom_pets.rs` 的 MAX_STAMPS / ANCHOR_OFFSET_LIMIT 一致）。 */
+export const MAX_STAMPS = 8;
+export const ANCHOR_OFFSET_LIMIT = 0.8;
+
 export const AGENT_SAFE_RANGES = {
   headScale: [0.88, 1.18],
   bodyScale: [0.88, 1.12],
@@ -939,7 +943,7 @@ function normalizeBlock(raw, idx, { strictAgent = false, warnings = null } = {})
     ? rawId.replace(/[^a-zA-Z0-9_-]/g, "").trim().slice(0, 24)
     : "";
 
-  return {
+  const out = {
     id: cleanId || `blk-${idx + 1}`,
     attach,
     shape: cleanChoice(ownGet(raw, "shape"), BLOCK_SHAPES, "sphere"),
@@ -954,12 +958,62 @@ function normalizeBlock(raw, idx, { strictAgent = false, warnings = null } = {})
     rz: clampNum(ownGet(raw, "rz"), -3.15, 3.15, 0),
     color: cleanHex(ownGet(raw, "color"), "#38bdf8"),
   };
+  if (anchorDef) {
+    // 无损保留声明式锚点：anchor + 生效微偏移 dx/dy/dz（x/y/z 为已展开的绝对坐标），
+    // 再次归一化时优先读取 dx/dy/dz，保证 JS ↔ Rust 往返幂等、零二次偏移。
+    out.anchor = anchorName;
+    out.dx = round2(x - anchorDef.x);
+    out.dy = round2(y - anchorDef.y);
+    out.dz = round2(z - anchorDef.z);
+  }
+  return out;
 }
 
-function expandStamps(rawStamps, warnings) {
-  if (!Array.isArray(rawStamps)) return [];
+/**
+ * 护栏可能移动锚点积木：按最终坐标回写生效偏移；若偏移超出 ±0.8 则降级为纯绝对坐标积木，
+ * 确保持久化后再次归一化（含 Rust `validate_blueprint`）结果与当前渲染完全一致。
+ */
+function finalizeAnchoredBlocks(blocks) {
+  for (const blk of blocks) {
+    if (typeof blk.anchor !== "string") continue;
+    const def = BLOCK_ANCHORS[blk.anchor];
+    if (!def) {
+      delete blk.anchor;
+      delete blk.dx;
+      delete blk.dy;
+      delete blk.dz;
+      continue;
+    }
+    const dx = round2(blk.x - def.x);
+    const dy = round2(blk.y - def.y);
+    const dz = round2(blk.z - def.z);
+    if (Math.abs(dx) > ANCHOR_OFFSET_LIMIT || Math.abs(dy) > ANCHOR_OFFSET_LIMIT || Math.abs(dz) > ANCHOR_OFFSET_LIMIT) {
+      delete blk.anchor;
+      delete blk.dx;
+      delete blk.dy;
+      delete blk.dz;
+      continue;
+    }
+    blk.dx = dx;
+    blk.dy = dy;
+    blk.dz = dz;
+  }
+}
+
+/**
+ * 展开声明式贴片：返回 `{ blocks, stamps }`，其中 `stamps` 为可无损持久化的规范化贴片清单
+ * （纯 ID 字符串或 `{ id, color }`）。若基础积木中已存在该贴片的物化积木（`<stampId>-1`），
+ * 视为已展开、跳过重复物化，保证 JS ↔ Rust 多次归一化幂等。
+ */
+function expandStamps(rawStamps, warnings, existingIds = new Set()) {
   const out = [];
-  for (let i = 0; i < rawStamps.length; i++) {
+  const normalized = [];
+  if (!Array.isArray(rawStamps)) return { blocks: out, stamps: normalized };
+  if (rawStamps.length > MAX_STAMPS) {
+    warnings?.push(`stamps: truncated ${rawStamps.length} stamps to MAX_STAMPS=${MAX_STAMPS}`);
+  }
+  const lim = Math.min(rawStamps.length, MAX_STAMPS);
+  for (let i = 0; i < lim; i++) {
     const entry = rawStamps[i];
     const stampId = typeof entry === "string" ? entry : (isPlainRecord(entry) ? ownGet(entry, "id") : null);
     const colorOverride = isPlainRecord(entry) ? cleanHex(ownGet(entry, "color"), null) : null;
@@ -968,6 +1022,8 @@ function expandStamps(rawStamps, warnings) {
       warnings?.push(`stamps[${i}]: unknown stamp "${String(stampId)}", skipped`);
       continue;
     }
+    normalized.push(colorOverride ? { id: stamp.id, color: colorOverride } : stamp.id);
+    if (existingIds.has(`${stamp.id}-1`)) continue;
     for (let j = 0; j < stamp.blocks.length; j++) {
       const b = stamp.blocks[j];
       out.push({
@@ -987,7 +1043,7 @@ function expandStamps(rawStamps, warnings) {
       });
     }
   }
-  return out;
+  return { blocks: out, stamps: normalized };
 }
 
 function applyAgentGuardrails(bp, meta, warnings) {
@@ -1281,7 +1337,16 @@ export function normalizePetBlueprint(raw, options = {}) {
   const baseBlocks = Array.isArray(rawBlocksProp)
     ? rawBlocksProp
     : (Array.isArray(basePreset?.blocks) ? basePreset.blocks : []);
-  const stampBlocks = expandStamps(ownGet(rawObj, "stamps"), warnings);
+  const existingBlockIds = new Set(
+    baseBlocks
+      .map((b) => (isPlainRecord(b) ? ownGet(b, "id") : null))
+      .filter((v) => typeof v === "string"),
+  );
+  const { blocks: stampBlocks, stamps: normalizedStamps } = expandStamps(
+    ownGet(rawObj, "stamps"),
+    warnings,
+    existingBlockIds,
+  );
   const combinedRawBlocks = [...baseBlocks, ...stampBlocks];
   if (combinedRawBlocks.length > MAX_BLOCKS) {
     warnings.push(`blocks: truncated ${combinedRawBlocks.length} blocks to MAX_BLOCKS=${MAX_BLOCKS}`);
@@ -1348,6 +1413,12 @@ export function normalizePetBlueprint(raw, options = {}) {
     );
     applyAgentGuardrails(bp, { outlineExplicit }, warnings);
   }
+  finalizeAnchoredBlocks(bp.blocks);
+
+  // 无损保留 P1-A 声明式来源字段（Rust `validate_blueprint` / custom-pets.json 同构保留）
+  if (basePreset) bp.basePreset = basePreset.id;
+  if (palettePreset) bp.palettePreset = palettePreset.id;
+  if (normalizedStamps.length) bp.stamps = normalizedStamps;
 
   return finish(bp);
 }
@@ -1377,6 +1448,8 @@ export function buildAgentBlueprintJsonSchema() {
     type: "object",
     additionalProperties: false,
     properties: {
+      format: { type: "string", const: "vibepaw-pet", description: "Optional file marker; always 'vibepaw-pet'." },
+      version: { type: "integer", enum: [1, 2], default: 2, description: "Optional blueprint version (normalized to 2)." },
       basePreset: {
         type: "string",
         enum: PET_PRESETS.map((p) => p.id),
@@ -1389,7 +1462,7 @@ export function buildAgentBlueprintJsonSchema() {
       },
       stamps: {
         type: "array",
-        maxItems: 8,
+        maxItems: MAX_STAMPS,
         description: "Optional semantic 3D decorative stamp IDs (string or { id, color }) expanded into blocks.",
         items: {
           oneOf: [
@@ -1490,9 +1563,9 @@ export function buildAgentBlueprintJsonSchema() {
             },
             attach: { type: "string", enum: ["head", "body"] },
             shape: { type: "string", enum: [...BLOCK_SHAPES], default: "sphere" },
-            dx: { type: "number", minimum: -0.8, maximum: 0.8 },
-            dy: { type: "number", minimum: -0.8, maximum: 0.8 },
-            dz: { type: "number", minimum: -0.8, maximum: 0.8 },
+            dx: { type: "number", minimum: -ANCHOR_OFFSET_LIMIT, maximum: ANCHOR_OFFSET_LIMIT },
+            dy: { type: "number", minimum: -ANCHOR_OFFSET_LIMIT, maximum: ANCHOR_OFFSET_LIMIT },
+            dz: { type: "number", minimum: -ANCHOR_OFFSET_LIMIT, maximum: ANCHOR_OFFSET_LIMIT },
             x: { type: "number", minimum: -1.6, maximum: 1.6 },
             y: { type: "number", minimum: -1.4, maximum: 1.6 },
             z: { type: "number", minimum: -1.4, maximum: 1.4 },
@@ -1523,6 +1596,8 @@ export function buildAgentBlueprintJsonSchema() {
       maxJsonBytes: MAX_BLUEPRINT_JSON_BYTES,
       maxShareCodeLength: MAX_SHARE_CODE_LENGTH,
       maxBlocks: MAX_BLOCKS,
+      maxStamps: MAX_STAMPS,
+      anchorOffsetLimit: ANCHOR_OFFSET_LIMIT,
       safeRanges: { ...AGENT_SAFE_RANGES },
       blockAnchors: { ...BLOCK_ANCHORS },
       mutualExclusions: [
@@ -1559,6 +1634,10 @@ export function buildAgentBlueprintJsonSchema() {
  */
 export function serializePetBlueprint(raw) {
   const bp = normalizePetBlueprint(raw);
+  const declarative = {};
+  if (bp.basePreset) declarative.basePreset = bp.basePreset;
+  if (bp.palettePreset) declarative.palettePreset = bp.palettePreset;
+  if (Array.isArray(bp.stamps) && bp.stamps.length) declarative.stamps = bp.stamps;
   return {
     format: "vibepaw-pet",
     version: 2,
@@ -1569,6 +1648,7 @@ export function serializePetBlueprint(raw) {
     id: bp.id,
     name: bp.name,
     author: bp.author,
+    ...declarative,
     body: bp.body,
     colors: bp.colors,
     parts: bp.parts,

@@ -10,6 +10,7 @@ import {
   WORKSHOP_PUBLIC_URL,
   buildWorkshopShareUrl,
   decodePetInput,
+  normalizeAgentPetBlueprint,
   normalizePetBlueprint,
 } from "./pet/pet-blueprint.js";
 import { createStarPromptController } from "./star-prompt.js";
@@ -1974,7 +1975,7 @@ function cancelAgentPreviewTimer({ restore = false } = {}) {
 }
 
 async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
-  const norm = normalizePetBlueprint(rawBp);
+  const norm = normalizeAgentPetBlueprint(rawBp).blueprint;
   const secs = Math.max(5, Math.min(60, Math.round(Number(previewSeconds) || 15)));
   if (!agentPreviewOrigin) {
     agentPreviewOrigin = {
@@ -2021,7 +2022,7 @@ async function undoLastAgentPetChange() {
     }
     cancelAgentPreviewTimer({ restore: false });
     if (Array.isArray(res.pets)) {
-      S.customPets = res.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
+      S.customPets = res.pets.map((p) => normalizeAgentPetBlueprint(p).blueprint).slice(0, MAX_SAVED_CUSTOM_PETS);
     }
     const targetId = res.activeCustomPetId || res.petId;
     if (targetId && S.customPets.some((p) => p.id === targetId)) {
@@ -2053,16 +2054,17 @@ function handleMcpPayload(p) {
   }
   if (action === "apply_custom_pet" && p.pet) {
     cancelAgentPreviewTimer({ restore: false });
+    const agentNorm = (item) => normalizeAgentPetBlueprint(item).blueprint;
     if (Array.isArray(p.pets)) {
-      S.customPets = p.pets.map((item) => normalizePetBlueprint(item)).slice(0, MAX_SAVED_CUSTOM_PETS);
+      S.customPets = p.pets.map(agentNorm).slice(0, MAX_SAVED_CUSTOM_PETS);
     } else {
-      const norm = normalizePetBlueprint(p.pet);
+      const norm = agentNorm(p.pet);
       const idx = S.customPets.findIndex((item) => item.id === norm.id);
       if (idx >= 0) S.customPets[idx] = norm;
       else S.customPets.unshift(norm);
       if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
     }
-    const applied = normalizePetBlueprint(p.pet);
+    const applied = agentNorm(p.pet);
     switchToCustomPet(applied.id, { syncDisk: false })
       .then(() => {
         if (p.overwritten || p.canUndo) {
@@ -2097,7 +2099,7 @@ function handleMcpPayload(p) {
       switchSkin(p.skin).catch(() => {});
     } else if (p.kind === "custom" && p.petId) {
       if (p.pet && !S.customPets.some((item) => item.id === p.petId)) {
-        S.customPets.unshift(normalizePetBlueprint(p.pet));
+        S.customPets.unshift(normalizeAgentPetBlueprint(p.pet).blueprint);
         if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
       }
       switchToCustomPet(p.petId, { syncDisk: false }).catch(() => {});

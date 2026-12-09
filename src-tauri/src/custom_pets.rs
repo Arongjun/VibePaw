@@ -125,6 +125,59 @@ pub const BLOCK_SHAPES: &[&str] = &[
 
 pub const BLOCK_ATTACHES: &[&str] = &["head", "body"];
 
+/// P1-A 声明式基底预设 ID（与 `src/pet/pet-blueprint.js` `PET_PRESETS` 16 套逐字一致）。
+pub const BASE_PRESET_IDS: &[&str] = &[
+    "shiba",
+    "panda-bao",
+    "yuzu-capy",
+    "sakura-bunny",
+    "ragdoll-cat",
+    "matcha-bear",
+    "strawberry-bear",
+    "corgi-pup",
+    "fox-spirit",
+    "angel-cloud",
+    "witch-kitty",
+    "dragon-baby",
+    "devil-imp",
+    "cyber-bot",
+    "office-cat",
+    "ducky",
+];
+
+/// P1-A 声明式色板预设 ID（与 `src/pet/pet-blueprint.js` `QUICK_PALETTES` 10 套逐字一致）。
+pub const PALETTE_PRESET_IDS: &[&str] = &[
+    "caramel-honey",
+    "sakura-peach",
+    "matcha-latte",
+    "capy-yuzu",
+    "blueberry-milk",
+    "cyber-aurora",
+    "panda-ink",
+    "midnight-violet",
+    "mint-glacier",
+    "vanilla-cream",
+];
+
+/// P1-A 声明式贴片 ID（与 `src/pet/pet-blueprint.js` `BLOCK_STAMPS` 6 套逐字一致）。
+pub const BLOCK_STAMP_IDS: &[&str] = &[
+    "chest-heart",
+    "cheek-stars",
+    "forehead-gem",
+    "floating-orbs",
+    "eyebrow-dots",
+    "mini-ribbon",
+];
+
+/// P1-A 积木锚点枚举（与 `src/pet/pet-blueprint.js` `BLOCK_ANCHOR_NAMES` 6 枚逐字一致）。
+pub const BLOCK_ANCHOR_NAMES: &[&str] = &["top", "forehead", "cheekL", "cheekR", "chest", "back"];
+
+/// P1-A 声明式贴片数量上限（与 JS `MAX_STAMPS` 一致）。
+pub const MAX_STAMPS: usize = 8;
+
+/// P1-A 锚点微偏移上限（与 JS `ANCHOR_OFFSET_LIMIT` 一致）。
+pub const ANCHOR_OFFSET_LIMIT: f64 = 0.8;
+
 const FORBIDDEN_KEYS: &[&str] = &["__proto__", "constructor", "prototype"];
 
 const DANGEROUS_SUBSTRINGS: &[&str] = &[
@@ -231,6 +284,37 @@ fn round2(n: f64) -> f64 {
 fn is_valid_hex6(s: &str) -> bool {
     let bytes = s.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+/// 与 JS `cleanHex` 一致：接受 `#RRGGBB` 或 `#RGB`，归一化为小写 `#RRGGBB`；非法返回 None。
+fn clean_hex_color(s: &str) -> Option<String> {
+    let t = s.trim();
+    let b = t.as_bytes();
+    if b.len() == 7 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit()) {
+        return Some(t.to_ascii_lowercase());
+    }
+    if b.len() == 4 && b[0] == b'#' && b[1..].iter().all(|c| c.is_ascii_hexdigit()) {
+        return Some(format!(
+            "#{0}{0}{1}{1}{2}{2}",
+            (b[1] as char).to_ascii_lowercase(),
+            (b[2] as char).to_ascii_lowercase(),
+            (b[3] as char).to_ascii_lowercase()
+        ));
+    }
+    None
+}
+
+/// P1-A 锚点定义 `(attach, x, y, z)` — 与 `src/pet/pet-blueprint.js` `BLOCK_ANCHORS` 逐字一致。
+fn block_anchor_def(name: &str) -> Option<(&'static str, f64, f64, f64)> {
+    match name {
+        "top" => Some(("head", 0.0, 0.72, 0.04)),
+        "forehead" => Some(("head", 0.0, 0.34, 0.62)),
+        "cheekL" => Some(("head", -0.48, -0.1, 0.6)),
+        "cheekR" => Some(("head", 0.48, -0.1, 0.6)),
+        "chest" => Some(("body", 0.0, 0.14, 0.72)),
+        "back" => Some(("body", 0.0, 0.16, -0.76)),
+        _ => None,
+    }
 }
 
 fn is_zero_width(c: char) -> bool {
@@ -492,6 +576,9 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
         "id",
         "name",
         "author",
+        "basePreset",
+        "palettePreset",
+        "stamps",
         "body",
         "colors",
         "parts",
@@ -531,6 +618,85 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
             .unwrap_or_else(|| "VibePaw Creator".to_string()),
         _ => "VibePaw Creator".to_string(),
     };
+
+    // P1-A 声明式字段：basePreset / palettePreset / stamps —— 强校验并无损保留（未知值与 JS 一致降级警告不保留）
+    let base_preset = match root.get("basePreset") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if BASE_PRESET_IDS.contains(&s.as_str()) => Some(s.clone()),
+        Some(v) => {
+            warnings.push(format!(
+                "basePreset: unknown preset {}, falling back to default",
+                serde_json::to_string(v).unwrap_or_default()
+            ));
+            None
+        }
+    };
+    let palette_preset = match root.get("palettePreset") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if PALETTE_PRESET_IDS.contains(&s.as_str()) => Some(s.clone()),
+        Some(v) => {
+            warnings.push(format!(
+                "palettePreset: unknown palette {}, ignored",
+                serde_json::to_string(v).unwrap_or_default()
+            ));
+            None
+        }
+    };
+    let mut normalized_stamps: Vec<Value> = Vec::new();
+    match root.get("stamps") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            if arr.len() > MAX_STAMPS {
+                warnings.push(format!(
+                    "stamps: truncated {} stamps to MAX_STAMPS={MAX_STAMPS}",
+                    arr.len()
+                ));
+            }
+            for (i, entry) in arr.iter().take(MAX_STAMPS).enumerate() {
+                let pfx = format!("stamps[{i}]");
+                let (stamp_id, color_override) = match entry {
+                    Value::String(s) => (Some(s.clone()), None),
+                    Value::Object(m) => {
+                        warn_unknown_keys(m, &["id", "color"], &pfx, &mut warnings);
+                        let sid = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
+                        let col = match m.get("color") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(cs)) => match clean_hex_color(cs) {
+                                Some(c) => Some(c),
+                                None => {
+                                    warnings.push(format!("{pfx}.color: invalid hex '{cs}', ignored"));
+                                    None
+                                }
+                            },
+                            Some(_) => {
+                                warnings.push(format!("{pfx}.color: must be a hex string, ignored"));
+                                None
+                            }
+                        };
+                        (sid, col)
+                    }
+                    _ => (None, None),
+                };
+                match stamp_id {
+                    Some(sid) if BLOCK_STAMP_IDS.contains(&sid.as_str()) => {
+                        normalized_stamps.push(match color_override {
+                            Some(c) => json!({ "id": sid, "color": c }),
+                            None => Value::String(sid),
+                        });
+                    }
+                    Some(sid) => {
+                        warnings.push(format!("{pfx}: unknown stamp \"{sid}\", skipped"));
+                    }
+                    None => {
+                        warnings.push(format!("{pfx}: missing stamp id, skipped"));
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            errors.push("stamps 必须是数组".to_string());
+        }
+    }
 
     // body
     let body_obj = match root.get("body") {
@@ -650,7 +816,10 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
                 };
                 warn_unknown_keys(
                     bm,
-                    &["id", "attach", "shape", "x", "y", "z", "sx", "sy", "sz", "rx", "ry", "rz", "color"],
+                    &[
+                        "id", "attach", "shape", "anchor", "dx", "dy", "dz", "x", "y", "z", "sx",
+                        "sy", "sz", "rx", "ry", "rz", "color",
+                    ],
                     &pfx,
                     &mut warnings,
                 );
@@ -659,11 +828,86 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
                         .unwrap_or_else(|| format!("blk-{}", idx + 1)),
                     _ => format!("blk-{}", idx + 1),
                 };
-                let attach = validate_choice(Some(bm), "attach", &format!("{pfx}.attach"), BLOCK_ATTACHES, "head", &mut errors);
+                // P1-A 声明式锚点：合法枚举则展开为 anchor+dx/dy/dz；未知锚点与 JS 一致警告回退绝对坐标
+                let anchor_name = match bm.get("anchor") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(s)) if BLOCK_ANCHOR_NAMES.contains(&s.as_str()) => {
+                        Some(s.clone())
+                    }
+                    Some(Value::String(s)) => {
+                        warnings.push(format!(
+                            "{pfx}.anchor: unknown anchor \"{s}\", falling back to raw coordinates"
+                        ));
+                        None
+                    }
+                    Some(_) => {
+                        errors.push(format!("{pfx}.anchor 必须是字符串枚举"));
+                        None
+                    }
+                };
+                let anchor_def = anchor_name.as_deref().and_then(block_anchor_def);
+                let attach_fallback = anchor_def.map(|d| d.0).unwrap_or("head");
+                let attach = validate_choice(
+                    Some(bm),
+                    "attach",
+                    &format!("{pfx}.attach"),
+                    BLOCK_ATTACHES,
+                    attach_fallback,
+                    &mut errors,
+                );
                 let shape = validate_choice(Some(bm), "shape", &format!("{pfx}.shape"), BLOCK_SHAPES, "sphere", &mut errors);
-                let x = validate_number(Some(bm), "x", &format!("{pfx}.x"), -1.6, 1.6, 0.0, &mut errors, &mut warnings);
-                let y = validate_number(Some(bm), "y", &format!("{pfx}.y"), -1.4, 1.6, 0.35, &mut errors, &mut warnings);
-                let z = validate_number(Some(bm), "z", &format!("{pfx}.z"), -1.4, 1.4, 0.45, &mut errors, &mut warnings);
+                let pick_key = |prim: &'static str, alt: &'static str| -> &'static str {
+                    match bm.get(prim) {
+                        Some(v) if !v.is_null() => prim,
+                        _ => alt,
+                    }
+                };
+                let (x, y, z, offset) = match anchor_def {
+                    Some((_, ax, ay, az)) => {
+                        let dx = validate_number(
+                            Some(bm),
+                            pick_key("dx", "x"),
+                            &format!("{pfx}.dx"),
+                            -ANCHOR_OFFSET_LIMIT,
+                            ANCHOR_OFFSET_LIMIT,
+                            0.0,
+                            &mut errors,
+                            &mut warnings,
+                        );
+                        let dy = validate_number(
+                            Some(bm),
+                            pick_key("dy", "y"),
+                            &format!("{pfx}.dy"),
+                            -ANCHOR_OFFSET_LIMIT,
+                            ANCHOR_OFFSET_LIMIT,
+                            0.0,
+                            &mut errors,
+                            &mut warnings,
+                        );
+                        let dz = validate_number(
+                            Some(bm),
+                            pick_key("dz", "z"),
+                            &format!("{pfx}.dz"),
+                            -ANCHOR_OFFSET_LIMIT,
+                            ANCHOR_OFFSET_LIMIT,
+                            0.0,
+                            &mut errors,
+                            &mut warnings,
+                        );
+                        (
+                            round2((ax + dx).clamp(-1.6, 1.6)),
+                            round2((ay + dy).clamp(-1.4, 1.6)),
+                            round2((az + dz).clamp(-1.4, 1.4)),
+                            Some((dx, dy, dz)),
+                        )
+                    }
+                    None => (
+                        validate_number(Some(bm), "x", &format!("{pfx}.x"), -1.6, 1.6, 0.0, &mut errors, &mut warnings),
+                        validate_number(Some(bm), "y", &format!("{pfx}.y"), -1.4, 1.6, 0.35, &mut errors, &mut warnings),
+                        validate_number(Some(bm), "z", &format!("{pfx}.z"), -1.4, 1.4, 0.45, &mut errors, &mut warnings),
+                        None,
+                    ),
+                };
                 let sx = validate_number(Some(bm), "sx", &format!("{pfx}.sx"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
                 let sy = validate_number(Some(bm), "sy", &format!("{pfx}.sy"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
                 let sz = validate_number(Some(bm), "sz", &format!("{pfx}.sz"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
@@ -671,7 +915,7 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
                 let ry = validate_number(Some(bm), "ry", &format!("{pfx}.ry"), -3.15, 3.15, 0.0, &mut errors, &mut warnings);
                 let rz = validate_number(Some(bm), "rz", &format!("{pfx}.rz"), -3.15, 3.15, 0.0, &mut errors, &mut warnings);
                 let color = validate_color(Some(bm), "color", &format!("{pfx}.color"), "#38bdf8", &mut errors);
-                normalized_blocks.push(json!({
+                let mut blk = json!({
                     "id": bid,
                     "attach": attach,
                     "shape": shape,
@@ -685,7 +929,16 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
                     "ry": ry,
                     "rz": rz,
                     "color": color,
-                }));
+                });
+                if let (Some(an), Some((dx, dy, dz))) = (anchor_name, offset) {
+                    if let Some(obj) = blk.as_object_mut() {
+                        obj.insert("anchor".to_string(), Value::String(an));
+                        obj.insert("dx".to_string(), json!(dx));
+                        obj.insert("dy".to_string(), json!(dy));
+                        obj.insert("dz".to_string(), json!(dz));
+                    }
+                }
+                normalized_blocks.push(blk);
             }
         }
         Some(_) => {
@@ -741,7 +994,7 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
         };
     }
 
-    let normalized = json!({
+    let mut normalized = json!({
         "format": "vibepaw-pet",
         "version": 2,
         "id": id,
@@ -781,6 +1034,19 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
         "blocks": normalized_blocks,
         "keyboard": keyboard,
     });
+
+    // 无损保留 P1-A 声明式来源字段（与 JS `normalizePetBlueprint` 同构：仅在校验通过且存在时写入）
+    if let Some(obj) = normalized.as_object_mut() {
+        if let Some(bp) = base_preset {
+            obj.insert("basePreset".to_string(), Value::String(bp));
+        }
+        if let Some(pp) = palette_preset {
+            obj.insert("palettePreset".to_string(), Value::String(pp));
+        }
+        if !normalized_stamps.is_empty() {
+            obj.insert("stamps".to_string(), Value::Array(normalized_stamps));
+        }
+    }
 
     ValidationResult {
         valid: true,
@@ -894,7 +1160,7 @@ pub fn build_workshop_share_url(bp: &Value) -> String {
 }
 
 pub fn serialize_export_blueprint(bp: &Value) -> Value {
-    json!({
+    let mut out = json!({
         "format": "vibepaw-pet",
         "version": 2,
         "poweredBy": "VibePaw — Open-Source 3D Desktop Keyboard & Mouse Pet & AI Companion",
@@ -908,7 +1174,18 @@ pub fn serialize_export_blueprint(bp: &Value) -> Value {
         "parts": bp["parts"],
         "blocks": bp["blocks"],
         "keyboard": bp["keyboard"],
-    })
+    });
+    // 无损透传 P1-A 声明式来源字段（与 JS `serializePetBlueprint` 同构，仅在存在时写入）
+    if let Some(obj) = out.as_object_mut() {
+        for key in ["basePreset", "palettePreset", "stamps"] {
+            if let Some(v) = bp.get(key) {
+                if !v.is_null() {
+                    obj.insert(key.to_string(), v.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 返回面向 AI Agent 的完整 v2 捏宠 Schema、推荐范围、16 预设摘要、10 色板、6 贴片与精简合法示例。
@@ -919,6 +1196,8 @@ pub fn get_pet_schema_json() -> Value {
         "limits": {
             "maxBlueprintBytes": MAX_BLUEPRINT_BYTES,
             "maxBlocks": MAX_BLOCKS,
+            "maxStamps": MAX_STAMPS,
+            "anchorOffsetLimit": ANCHOR_OFFSET_LIMIT,
             "maxCustomPets": MAX_CUSTOM_PETS,
             "colorPattern": "^#[0-9a-fA-F]{6}$",
             "idMaxChars": 32,
@@ -937,7 +1216,11 @@ pub fn get_pet_schema_json() -> Value {
             "patterns": PATTERN_STYLES,
             "finishes": FINISH_STYLES,
             "blockShapes": BLOCK_SHAPES,
-            "blockAttaches": BLOCK_ATTACHES
+            "blockAttaches": BLOCK_ATTACHES,
+            "basePresets": BASE_PRESET_IDS,
+            "palettePresets": PALETTE_PRESET_IDS,
+            "blockStampIds": BLOCK_STAMP_IDS,
+            "blockAnchors": BLOCK_ANCHOR_NAMES
         },
         "ranges": {
             "body.headScale": { "min": 0.72, "max": 1.32, "default": 1.0 },
@@ -949,7 +1232,8 @@ pub fn get_pet_schema_json() -> Value {
             "blocks[].y": { "min": -1.4, "max": 1.6, "default": 0.35 },
             "blocks[].z": { "min": -1.4, "max": 1.4, "default": 0.45 },
             "blocks[].sx/sy/sz": { "min": 0.04, "max": 0.8, "default": 0.16 },
-            "blocks[].rx/ry/rz": { "min": -3.15, "max": 3.15, "default": 0.0 }
+            "blocks[].rx/ry/rz": { "min": -3.15, "max": 3.15, "default": 0.0 },
+            "blocks[].dx/dy/dz": { "min": -ANCHOR_OFFSET_LIMIT, "max": ANCHOR_OFFSET_LIMIT, "default": 0.0 }
         },
         "builtinSkins": BUILTIN_SKINS.iter().map(|(id, name, name_en)| json!({
             "id": id,
@@ -995,32 +1279,20 @@ pub fn get_pet_schema_json() -> Value {
             { "id": "mini-ribbon", "name": "头顶迷你星环", "attach": "head", "shape": "torus", "pos": [0, 0.72, 0], "scale": [0.34, 0.34, 0.16], "color": "#f472b6" }
         ],
         "example": {
-            "format": "vibepaw-pet",
-            "version": 2,
-            "id": "matcha-latte-cat",
-            "name": "抹茶拿铁喵",
-            "author": "AI Pet Studio",
-            "body": { "archetype": "cat", "headScale": 1.04, "bodyScale": 0.98, "chubbiness": 1.06 },
-            "colors": { "primary": "#99c98f", "secondary": "#f9f6e8", "accent": "#4e7a48", "outline": "#223620", "eye": "#1b281a", "cheek": "#f6a58d" },
+            "name": "抹茶奶泡柴",
+            "author": "AI Designer",
+            "basePreset": "shiba",
+            "palettePreset": "matcha-latte",
             "parts": {
-                "ears": "cat",
-                "earSize": 1.04,
-                "earSpread": 1.02,
-                "eyes": "sparkle",
-                "mouth": "cat",
-                "blush": true,
-                "tail": "cat",
                 "accessory": "beret",
-                "accessoryColor": "#8b5e3c",
                 "facewear": "round-glasses",
-                "facewearColor": "#2f4a2d",
                 "outfit": "scarf",
-                "outfitColor": "#e09f3e",
-                "pattern": "heart-belly",
                 "finish": "vinyl"
             },
-            "blocks": [],
-            "keyboard": { "board": "#3f4f3c", "deck": "#6b8462", "key": "#f7f5eb", "mod": "#d7e4c0", "accent": "#e09f3e", "hit": "#95d5b2" }
+            "stamps": ["chest-heart", { "id": "cheek-stars", "color": "#fde047" }],
+            "blocks": [
+                { "anchor": "forehead", "shape": "star", "dy": 0.02, "sx": 0.11, "sy": 0.11, "sz": 0.07, "color": "#fbbf24" }
+            ]
         }
     })
 }
@@ -1409,7 +1681,7 @@ fn apply_whitelist_patch(target: &mut Value, patch: &Map<String, Value>) -> Resu
     };
     for (k, v) in patch {
         match k.as_str() {
-            "name" | "author" | "blocks" => {
+            "name" | "author" | "blocks" | "basePreset" | "palettePreset" | "stamps" => {
                 root.insert(k.clone(), v.clone());
             }
             "body" | "colors" | "parts" => {
@@ -1640,5 +1912,166 @@ mod tests {
             .unwrap();
         assert_eq!(synced.pets.len(), MAX_CUSTOM_PETS);
         assert_eq!(synced.active_custom_pet_id.as_deref(), Some("legacy-1"));
+    }
+
+    fn declarative_bp() -> Value {
+        json!({
+            "name": "抹茶奶泡柴",
+            "author": "AI Designer",
+            "basePreset": "shiba",
+            "palettePreset": "matcha-latte",
+            "stamps": ["chest-heart", { "id": "cheek-stars", "color": "#fde047" }],
+            "blocks": [
+                { "anchor": "forehead", "shape": "star", "dy": 0.02, "sx": 0.11, "sy": 0.11, "sz": 0.07, "color": "#fbbf24" }
+            ]
+        })
+    }
+
+    #[test]
+    fn declarative_fields_validate_and_persist_losslessly() {
+        // 完整声明式蓝图：basePreset / palettePreset / stamps / blocks[].anchor + dx/dy/dz
+        let res = validate_blueprint_value(&declarative_bp());
+        assert!(res.valid, "errors: {:?}", res.errors);
+        let norm = res.normalized.unwrap();
+        assert_eq!(norm["basePreset"], "shiba");
+        assert_eq!(norm["palettePreset"], "matcha-latte");
+        assert_eq!(
+            norm["stamps"],
+            json!(["chest-heart", { "id": "cheek-stars", "color": "#fde047" }])
+        );
+        let blk = &norm["blocks"][0];
+        assert_eq!(blk["anchor"], "forehead");
+        assert_eq!(blk["attach"], "head");
+        assert_eq!(blk["dy"], 0.02);
+        assert_eq!(blk["y"], 0.36); // forehead 0.34 + dy 0.02
+        assert_eq!(blk["x"], 0.0);
+        assert_eq!(blk["z"], 0.62);
+        assert_eq!(blk["dx"], 0.0);
+        assert_eq!(blk["dz"], 0.0);
+
+        // 再校验幂等：规范化结果二次过校验零漂移
+        let re = validate_blueprint_value(&norm);
+        assert!(re.valid, "errors: {:?}", re.errors);
+        assert_eq!(re.normalized.unwrap(), norm);
+
+        // 未知预设 / 贴片 / 锚点 → 警告降级而非误拒，声明式字段不误留
+        let messy = json!({
+            "basePreset": "dragon-god",
+            "palettePreset": "neon-vomit",
+            "stamps": ["chest-heart", "bogus-stamp", 42, { "id": "mini-ribbon", "color": "#fb7" }],
+            "blocks": [{ "anchor": "moon", "x": 0.2, "y": 0.3, "z": 0.4 }]
+        });
+        let mres = validate_blueprint_value(&messy);
+        assert!(mres.valid, "errors: {:?}", mres.errors);
+        let mnorm = mres.normalized.unwrap();
+        assert!(mnorm.get("basePreset").is_none());
+        assert!(mnorm.get("palettePreset").is_none());
+        // "#fb7" 三位短码按 JS cleanHex 语义展开为 #ffbb77
+        assert_eq!(
+            mnorm["stamps"],
+            json!(["chest-heart", { "id": "mini-ribbon", "color": "#ffbb77" }])
+        );
+        assert!(mnorm["blocks"][0].get("anchor").is_none());
+        assert_eq!(mnorm["blocks"][0]["x"], 0.2);
+        assert!(mres.warnings.iter().any(|w| w.contains("basePreset")));
+        assert!(mres.warnings.iter().any(|w| w.contains("palettePreset")));
+        assert!(mres.warnings.iter().any(|w| w.contains("bogus-stamp")));
+        assert!(mres.warnings.iter().any(|w| w.contains("anchor")));
+
+        // stamps 超上限 8 → 与 JS 一致截断 + 警告
+        let too_many = json!({ "stamps": vec!["chest-heart"; 12] });
+        let tres = validate_blueprint_value(&too_many);
+        assert!(tres.valid);
+        assert_eq!(tres.normalized.unwrap()["stamps"].as_array().unwrap().len(), MAX_STAMPS);
+        assert!(tres.warnings.iter().any(|w| w.contains("truncated")));
+
+        // stamps 非数组 → 硬错误
+        let bad = json!({ "stamps": "chest-heart" });
+        assert!(!validate_blueprint_value(&bad).valid);
+    }
+
+    #[test]
+    fn pet_schema_json_matches_shared_constants() {
+        let schema = get_pet_schema_json();
+        let preset_ids: Vec<&str> = schema["presets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert_eq!(preset_ids, BASE_PRESET_IDS);
+        let palette_ids: Vec<&str> = schema["palettes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert_eq!(palette_ids, PALETTE_PRESET_IDS);
+        let stamp_ids: Vec<&str> = schema["blockStamps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["id"].as_str())
+            .collect();
+        assert_eq!(stamp_ids, BLOCK_STAMP_IDS);
+        assert_eq!(schema["enums"]["basePresets"], json!(BASE_PRESET_IDS));
+        assert_eq!(schema["enums"]["palettePresets"], json!(PALETTE_PRESET_IDS));
+        assert_eq!(schema["enums"]["blockStampIds"], json!(BLOCK_STAMP_IDS));
+        assert_eq!(schema["enums"]["blockAnchors"], json!(BLOCK_ANCHOR_NAMES));
+        assert_eq!(schema["limits"]["maxStamps"], json!(MAX_STAMPS));
+        assert_eq!(schema["limits"]["maxBlocks"], json!(MAX_BLOCKS));
+        assert_eq!(
+            schema["limits"]["anchorOffsetLimit"],
+            json!(ANCHOR_OFFSET_LIMIT)
+        );
+        // Schema 示例必须通过校验并无损保留声明式字段
+        let ex = validate_blueprint_value(&schema["example"]);
+        assert!(ex.valid, "errors: {:?}", ex.errors);
+        let exn = ex.normalized.unwrap();
+        assert_eq!(exn["basePreset"], "shiba");
+        assert_eq!(exn["palettePreset"], "matcha-latte");
+        assert_eq!(exn["blocks"][0]["anchor"], "forehead");
+    }
+
+    #[test]
+    fn patch_accepts_declarative_fields_and_roundtrips_via_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(store_path.clone());
+        let applied = store.apply_pet(&declarative_bp()).unwrap();
+        let pet_id = applied.pet["id"].as_str().unwrap().to_string();
+
+        // patch 白名单接受 basePreset / palettePreset / stamps
+        let patched = store
+            .patch_pet(
+                Some(&pet_id),
+                &json!({
+                    "basePreset": "ducky",
+                    "palettePreset": "panda-ink",
+                    "stamps": ["mini-ribbon"],
+                }),
+            )
+            .unwrap();
+        assert_eq!(patched.pet["basePreset"], "ducky");
+        assert_eq!(patched.pet["palettePreset"], "panda-ink");
+        assert_eq!(patched.pet["stamps"], json!(["mini-ribbon"]));
+        assert!(patched.can_undo);
+
+        // 非白名单字段 patch 被拒
+        assert!(store.patch_pet(Some(&pet_id), &json!({ "format": "evil" })).is_err());
+
+        // 磁盘读写往返：重载后声明式字段零丢失
+        let reloaded = CustomPetsStore::open_at(store_path);
+        let pet = reloaded.find_pet(&pet_id).unwrap();
+        assert_eq!(pet["basePreset"], "ducky");
+        assert_eq!(pet["palettePreset"], "panda-ink");
+        assert_eq!(pet["stamps"], json!(["mini-ribbon"]));
+        assert_eq!(pet["blocks"][0]["anchor"], "forehead");
+
+        // 导出序列化无损透传声明式字段
+        let export = serialize_export_blueprint(&pet);
+        assert_eq!(export["basePreset"], "ducky");
+        assert_eq!(export["palettePreset"], "panda-ink");
+        assert_eq!(export["stamps"], json!(["mini-ribbon"]));
     }
 }

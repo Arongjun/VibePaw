@@ -22,7 +22,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
     json!([
         {
             "name": "get_pet_schema",
-            "description": "Read the VibePaw v2 3D pet blueprint schema: all valid enums (archetypes, ears, eyes, mouths, tails, accessories, facewear, outfits, patterns, finishes, blockShapes), numeric ranges, 16 official presets, 10 curated palettes, 6 quick block stamps, and a minimal valid example.",
+            "description": "Read the VibePaw v2 3D pet blueprint schema: all valid enums (archetypes, ears, eyes, mouths, tails, accessories, facewear, outfits, patterns, finishes, blockShapes), numeric ranges, 16 official basePresets, 10 curated palettePresets, 6 quick block stamps, 6 block anchors, and a declarative valid example.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -57,7 +57,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "patch_custom_pet",
-            "description": "Incrementally update whitelisted fields (name, author, body, colors, parts, blocks, keyboard) of an existing custom pet and hot-reload it on desktop, keeping an undo snapshot.",
+            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet and hot-reload it on desktop, keeping an undo snapshot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

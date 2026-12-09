@@ -83,7 +83,7 @@ function renderAgentApiUi(next = agentApiState) {
   if (agentApiSubEl) {
     agentApiSubEl.textContent = on
       ? "已开启 · AI 助手可实时热上桌"
-      : "默认关闭 · 允许 AI 助手热捏 3D 宠";
+      : "默认关闭 · 允许本机 AI 热捏宠";
   }
   if (agentApiPanelEl) {
     agentApiPanelEl.hidden = !on;
