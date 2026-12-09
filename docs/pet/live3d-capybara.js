@@ -620,23 +620,23 @@ function createCapyEyeMaterial(side) {
         float tilt = -uSide * ${EYE_TILT.toFixed(3)};
         float ct = cos(tilt), st = sin(tilt);
         vec2 es = vec2(ct * ep.x - st * ep.y, st * ep.x + ct * ep.y);
-        // 1:1 参考图：大虹膜+大黑瞳整体贴向鼻梁一侧，外侧露出白色月牙
-        vec2 ic = mix(vec2(-uSide * 0.28, -0.13), vec2(-uSide * 0.10, 0.02), sk) + lookShift;
+        // Candidate E1: 柔和暖棕上眼线 + 清透暖白眼白 + 明亮天蓝虹膜（彻底消除下眼眶黑眼圈）
+        vec2 ic = mix(vec2(-uSide * 0.26, -0.075), vec2(-uSide * 0.10, 0.02), sk) + lookShift;
         vec2 ip = ep - ic;
         float rIris = length(ip);
-        vec2 pc = ic + vec2(-uSide * 0.07, 0.00);
+        vec2 pc = ic + vec2(-uSide * 0.065, 0.00);
         vec2 pp = ep - pc;
         float rPupil = length(pp * vec2(1.0, 0.86));
 
-        vec3 eyeCol = mix(vec3(0.995, 0.997, 1.000), vec3(0.86, 0.90, 0.95), smoothstep(0.30, 0.95, es.y) * 0.55);
-        float irisR = mix(0.82, 0.66, sk);
-        float pupilR = mix(0.62, 0.46, sk);
+        vec3 eyeCol = mix(vec3(0.996, 0.992, 0.984), vec3(0.935, 0.912, 0.872), smoothstep(0.38, 0.95, es.y) * 0.40);
+        float irisR = mix(0.77, 0.63, sk);
+        float pupilR = mix(0.59, 0.45, sk);
 
         float irisMask = aa(irisR - rIris);
-        // 钢蓝虹膜：外侧（远离鼻梁）一道浅亮蓝月牙，边缘一圈深蓝收边
+        // 清澈矢车菊蓝虹膜：外侧亮蓝月牙 + 柔和收边（避免与下眼缘叠加成灰暗阴影）
         float outerSide = clamp(dot(normalize(ip + vec2(1e-4)), vec2(uSide, 0.15)) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 irisCol = mix(vec3(0.27, 0.42, 0.68), vec3(0.47, 0.66, 0.88), smoothstep(0.45, 0.95, outerSide));
-        irisCol = mix(irisCol, vec3(0.17, 0.27, 0.48), smoothstep(irisR - 0.10, irisR, rIris) * 0.55);
+        vec3 irisCol = mix(vec3(0.32, 0.50, 0.77), vec3(0.54, 0.74, 0.94), smoothstep(0.42, 0.94, outerSide));
+        irisCol = mix(irisCol, vec3(0.24, 0.39, 0.64), smoothstep(irisR - 0.10, irisR, rIris) * 0.26);
         eyeCol = mix(eyeCol, irisCol, irisMask);
 
         float pupilMask = aa(pupilR - rPupil);
@@ -644,12 +644,15 @@ function createCapyEyeMaterial(side) {
 
         // 单颗圆润纯白高光（屏幕右上方，更清透通亮）
         vec2 hiOff = vec2(ct * 0.24 + st * 0.27, -st * 0.24 + ct * 0.27);
-        float g1 = aa(0.182 - length(pp - hiOff * (pupilR / 0.62)));
+        float g1 = aa(0.184 - length(pp - hiOff * (pupilR / 0.60)));
         eyeCol = mix(eyeCol, vec3(1.0), g1);
 
-        // 清晰温润暖棕眼眶细边（让清澈眼眸在 0.5x 缩放下依然轮廓分明）
+        // 柔和暖棕上眼线（仅限上半眼弧 es.y > 0.06，下半眼缘绝对为 0.0 零黑眼圈，仅做极轻暖奶油过渡）
         float rimDist = length(ep);
-        eyeCol = mix(eyeCol, vec3(0.42, 0.28, 0.16), smoothstep(0.885, 0.965, rimDist) * 0.88);
+        float upperArc = smoothstep(0.06, 0.44, es.y);
+        eyeCol = mix(eyeCol, vec3(0.46, 0.30, 0.16), smoothstep(0.905, 0.975, rimDist) * 0.62 * upperArc);
+        float lowerSoft = smoothstep(0.94, 0.995, rimDist) * (1.0 - upperArc);
+        eyeCol = mix(eyeCol, vec3(0.992, 0.955, 0.805), lowerSoft * 0.28);
 
         // 3D 上眼皮顺滑遮盖（眨眼 / 睡眠 / 禅意半眯）与闭合笑眼/睡眠弧线平滑叠化（零跳变）
         float lidProg = clamp(uLid / 0.82, 0.0, 1.0);

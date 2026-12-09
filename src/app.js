@@ -23,6 +23,11 @@ import {
   resolveAutostartLocale,
 } from "./autostart-ui.js";
 import {
+  createAutostartNudgeController,
+  shouldShowMenuAutostartNudge,
+  shouldTriggerAutostartBubble,
+} from "./autostart-nudge.js";
+import {
   buildAiToolsMenuEntries,
   filterEnabledAiStatuses,
   getAiToolColor,
@@ -65,6 +70,7 @@ const themeFileInput = document.getElementById("theme-file-input");
 const stats = createStatsTracker();
 const sfx = createSfxEngine();
 const starPrompt = createStarPromptController();
+const autostartNudge = createAutostartNudgeController();
 const encourage = createEncourageEngine({
   onMilestoneRecorded: (id) => stats.recordMilestone(id),
 });
@@ -73,6 +79,9 @@ let sessionPets = 0;
 let userSwitchedSkin = false;
 let peakKpmRefreshedInSession = false;
 let activeBubbleKind = null;
+let petBubbleHovered = false;
+let petBubbleDurationMs = 0;
+let petBubbleOnTimeout = null;
 let lastExternalBubbleAt = -1e9;
 let lastFocusPointerRecordAt = -1e9;
 const isObsMode =
@@ -140,6 +149,7 @@ const S = {
   aiDisabledTools: new Set(),
   aiRawStatuses: [],
   aiStatuses: [],
+  menuAiOpen: false,
   menuAiToolsOpen: false,
   aiCelebrateAt: 0,
   aiCelebrateUntil: -1e9,
@@ -154,6 +164,8 @@ const S = {
   uiScale: 1,
   menuOpen: false,
   permission: true,
+  permGuideOpen: false,
+  updaterModalOpen: false,
   autostartSilent: false,
   leanX: 0,
   headTilt: 0,
@@ -646,6 +658,18 @@ listen("update-status", (e) => {
   scheduleTraySync(40);
 });
 
+function renderInlineAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
+  const bannerEl = document.getElementById("autostart-nudge-banner");
+  if (!bannerEl) return;
+  const nudgeSt = autostartNudge.reload();
+  const show = shouldShowMenuAutostartNudge({
+    supported: autoSt?.supported !== false,
+    autostartEnabled: !!autoSt?.enabled,
+    dismissed: !!nudgeSt.dismissed,
+  });
+  bannerEl.hidden = !show;
+}
+
 const autostartCtrl = createAutostartController({
   invoke,
   isDesktop: !!T,
@@ -657,6 +681,10 @@ const autostartCtrl = createAutostartController({
       noticeEl: document.getElementById("autostart-notice"),
       state: st,
     });
+    renderInlineAutostartNudgeBanner(st);
+    if (st?.enabled && activeBubbleKind === "autostart-nudge") {
+      hidePetBubble();
+    }
   },
 });
 applyAutostartDOM({
@@ -665,6 +693,7 @@ applyAutostartDOM({
   noticeEl: document.getElementById("autostart-notice"),
   state: autostartCtrl.getState(),
 });
+renderInlineAutostartNudgeBanner(autostartCtrl.getState());
 
 listen("autostart-changed", (e) => {
   autostartCtrl.applyExternalState(e.payload);
@@ -695,17 +724,61 @@ listen("pet-permission", (e) => {
   updateMenuState();
 });
 
-listen("pet-menu-action", (e) => {
-  if (e.payload && e.payload.act) {
-    handleMenuAction(e.payload.act, e.payload);
+listen("perm-guide-visibility", (e) => {
+  S.permGuideOpen = !!e?.payload?.visible;
+  if (S.permGuideOpen && activeBubbleKind === "autostart-nudge") {
+    hidePetBubble();
   }
+});
+
+listen("updater-visibility", (e) => {
+  S.updaterModalOpen = !!e?.payload?.visible;
+  if (S.updaterModalOpen && activeBubbleKind === "autostart-nudge") {
+    hidePetBubble();
+  }
+});
+
+let internalMenuToken = null;
+function refreshInternalMenuToken() {
+  if (!T) return Promise.resolve(null);
+  return invoke("get_pet_menu_event_token")
+    .then((tok) => {
+      if (typeof tok === "string" && tok.length >= 32) {
+        internalMenuToken = tok;
+      }
+      return internalMenuToken;
+    })
+    .catch(() => null);
+}
+if (T) {
+  refreshInternalMenuToken();
+}
+
+listen("pet-menu-action", (e) => {
+  const p = e?.payload;
+  if (
+    !internalMenuToken ||
+    !p ||
+    typeof p !== "object" ||
+    typeof p._token !== "string" ||
+    p._token !== internalMenuToken ||
+    typeof p.act !== "string" ||
+    !p.act
+  ) {
+    return;
+  }
+  const { _token: _ignoredToken, ...actionData } = p;
+  handleMenuAction(actionData.act, actionData);
 });
 
 listen("pet-menu-closed", () => {
   if (S.menuOpen) {
     S.menuOpen = false;
     S.menuMoreOpen = false;
+    S.menuAiOpen = false;
     S.menuSkinsOpen = false;
+    S.menuImportOpen = false;
+    S.menuAiToolsOpen = false;
     invoke("set_menu_open", { open: false }).catch(() => {});
   }
 });
@@ -1456,10 +1529,27 @@ function scheduleHudHitSync(delay = 250) {
 }
 
 if (petBubbleEl) {
+  petBubbleEl.addEventListener("mouseenter", () => {
+    petBubbleHovered = true;
+    clearTimeout(petBubbleTimer);
+  });
+  petBubbleEl.addEventListener("mouseleave", () => {
+    petBubbleHovered = false;
+    if (petBubbleDurationMs > 0 && petBubbleEl.classList.contains("show")) {
+      const cb = petBubbleOnTimeout;
+      petBubbleTimer = setTimeout(() => {
+        if (typeof cb === "function") cb();
+        hidePetBubble();
+      }, Math.min(petBubbleDurationMs, 5000));
+    }
+  });
   petBubbleEl.addEventListener("click", (ev) => {
+    if (ev.target.closest("button")) return;
     ev.stopPropagation();
     if (activeBubbleKind === "break") {
       encourage.acknowledgeBreak();
+    } else if (activeBubbleKind === "autostart-nudge") {
+      autostartNudge.snooze();
     }
     hidePetBubble();
   });
@@ -1469,6 +1559,9 @@ function hidePetBubble() {
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
   activeBubbleKind = null;
+  petBubbleDurationMs = 0;
+  petBubbleOnTimeout = null;
+  petBubbleHovered = false;
   if (!petBubbleEl || petBubbleEl.hidden) return;
   petBubbleEl.classList.remove("show");
   layoutTopHud(true);
@@ -1592,15 +1685,25 @@ function positionPetBubble() {
   layoutTopHud(false);
 }
 
-function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 5200, kind = "external" } = {}) {
+function showPetBubble({
+  text = "",
+  sender = "",
+  tone = "info",
+  durationMs = 5200,
+  kind = "external",
+  actions = null,
+  onTimeout = null,
+} = {}) {
   if (!petBubbleEl || !text || S.passwordShield) return;
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
   activeBubbleKind = kind || "external";
+  petBubbleDurationMs = Math.max(0, Number(durationMs) || 0);
+  petBubbleOnTimeout = typeof onTimeout === "function" ? onTimeout : null;
   if (activeBubbleKind === "external") {
     lastExternalBubbleAt = performance.now();
   }
-  const rawText = S.privacy ? "收到一条新消息" : String(text);
+  const rawText = S.privacy && activeBubbleKind !== "autostart-nudge" ? "收到一条新消息" : String(text);
   const cleanSender = !S.privacy && sender ? String(sender).trim() : "";
   // 避免「[Claude Code] Claude Code 刚帮你搞定了…」重复显示工具名并占多一行
   let displayText = rawText;
@@ -1608,8 +1711,9 @@ function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 520
     const stripped = displayText.slice(cleanSender.length).replace(/^[\s·:：,，-]+/, "");
     if (stripped) displayText = stripped;
   }
+  const actionList = Array.isArray(actions) ? actions.filter((a) => a && a.label && typeof a.onClick === "function") : [];
   const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
-  petBubbleEl.className = `pet-bubble ${validTone}`;
+  petBubbleEl.className = `pet-bubble ${validTone}${actionList.length ? " has-actions" : ""}`;
   petBubbleEl.title = rawText;
   const body = document.createElement("div");
   body.className = "pb-body";
@@ -1623,7 +1727,26 @@ function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 520
   msg.className = "pb-text";
   msg.textContent = displayText;
   body.append(msg);
-  petBubbleEl.replaceChildren(body);
+  const nodes = [body];
+  if (actionList.length) {
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "pb-actions";
+    for (const act of actionList) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = act.variant === "close" ? "pb-close" : `pb-btn ${act.variant || "ghost"}`;
+      btn.textContent = act.label;
+      if (act.title) btn.title = act.title;
+      if (act.ariaLabel) btn.setAttribute("aria-label", act.ariaLabel);
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        act.onClick(btn);
+      });
+      actionsRow.append(btn);
+    }
+    nodes.push(actionsRow);
+  }
+  petBubbleEl.replaceChildren(...nodes);
   const wasHidden = petBubbleEl.hidden;
   petBubbleEl.hidden = false;
   if (wasHidden) void petBubbleEl.offsetWidth;
@@ -1633,8 +1756,12 @@ function showPetBubble({ text = "", sender = "", tone = "info", durationMs = 520
     layoutTopHud(true);
     syncHitShape();
   });
-  if (durationMs > 0) {
-    petBubbleTimer = setTimeout(hidePetBubble, durationMs);
+  if (petBubbleDurationMs > 0 && !petBubbleHovered) {
+    const cb = petBubbleOnTimeout;
+    petBubbleTimer = setTimeout(() => {
+      if (typeof cb === "function") cb();
+      hidePetBubble();
+    }, petBubbleDurationMs);
   }
   wakeFrame();
 }
@@ -2459,6 +2586,107 @@ function showStarPromptToast() {
   });
 }
 
+function showAutostartNudgeBubble() {
+  autostartNudge.markShownInSession();
+  showPetBubble({
+    text: "🍊 要不要开启开机自启？下次开机我会自动来桌角陪你~",
+    tone: "warn",
+    kind: "autostart-nudge",
+    durationMs: 18000,
+    onTimeout: () => {
+      autostartNudge.snooze();
+    },
+    actions: [
+      {
+        label: "一键开启",
+        variant: "pri",
+        title: "开启开机自启动（登录后静默出现在桌角）",
+        onClick: async (btn) => {
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = "开启中…";
+          }
+          const res = await autostartCtrl.setEnabled(true);
+          if (res?.ok && res.state?.enabled) {
+            spawnHearts(4);
+            spawnAiHeadStars(6);
+            showPetBubble({
+              text: "✓ 已开启开机自启动！下次开机我会乖乖来桌角陪你 ✨",
+              tone: "success",
+              kind: "encourage",
+              durationMs: 3600,
+            });
+          } else {
+            autostartNudge.snooze();
+            hidePetBubble();
+            if (res?.message) {
+              showUpdateToast({
+                kind: res.state?.notice?.kind === "error" ? "error" : "latest",
+                text: res.message,
+                autoHideMs: 5200,
+              });
+            }
+          }
+        },
+      },
+      {
+        label: "不再提醒",
+        variant: "ghost",
+        title: "以后不再提醒开启开机自启动",
+        onClick: () => {
+          autostartNudge.markDismissed();
+          renderInlineAutostartNudgeBanner(autostartCtrl.getState());
+          hidePetBubble();
+        },
+      },
+      {
+        label: "×",
+        variant: "close",
+        ariaLabel: "下次再说",
+        title: "下次再说（7 天内不再提醒）",
+        onClick: () => {
+          autostartNudge.snooze();
+          hidePetBubble();
+        },
+      },
+    ],
+  });
+}
+
+function maybePromptAutostartNudge() {
+  const autoSt = autostartCtrl.getState();
+  const nudgeSt = autostartNudge.reload();
+  const nowPerf = performance.now();
+  const toastVisible = !!(updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show"));
+  const tipVisible = !!(tipEl && tipEl.classList.contains("show"));
+  const ok = shouldTriggerAutostartBubble(
+    {
+      supported: !!T && autoSt.supported !== false,
+      autostartEnabled: !!autoSt.enabled,
+      dismissed: !!nudgeSt.dismissed,
+      snoozedUntil: nudgeSt.snoozedUntil,
+      launchCount: nudgeSt.launchCount,
+      shownInSession: !!nudgeSt.shownInSession,
+      sessionUptimeMs: nowPerf - sessionStartedAt,
+      idleSinceKeyMs: nowPerf - (S.lastKeyAt || -1e9),
+      passwordShield: !!S.passwordShield,
+      permission: !!S.permission,
+      permissionModalOpen: tipVisible || !!S.permGuideOpen,
+      updaterModalOpen: !!S.updaterModalOpen || !!(S.updateInfo?.checking || S.updateInfo?.installing),
+      peekHidden: isPeekingHidden(),
+      clickThrough: !!S.locked,
+      menuOpen: !!S.menuOpen,
+      dragging: !!dragging || !!S.grabbed,
+      isObs: isObsMode,
+      busyUi: isPetBubbleVisible() || toastVisible,
+    },
+    Date.now(),
+  );
+  if (!ok) return false;
+  showAutostartNudgeBubble();
+  return true;
+}
+
 function maybePromptStar(reason = "milestone") {
   if (starPrompt.isFinished()) return false;
   const now = performance.now();
@@ -2915,6 +3143,7 @@ async function importWorkshopFromClipboard() {
     return true;
   }
   // 剪贴板中尚未识别到工坊短码：自动展开控制中心内的可聚焦粘贴导入面板（避开 WKWebView 失效的 window.prompt）
+  S.menuMoreOpen = true;
   S.menuImportOpen = true;
   S.menuImportHint = "剪贴板未检测到工坊链接，请直接粘贴下方或点「选文件」导入：";
   S.menuImportHintErr = true;
@@ -3114,6 +3343,8 @@ window.__VIBEPAW_AI_DEBUG = {
   react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
   previewStarPrompt: () => showStarPromptToast(),
   starState: () => starPrompt.getState(),
+  previewAutostartNudge: () => showAutostartNudgeBubble(),
+  autostartNudgeState: () => autostartNudge.getState(),
   encourageState: () => encourage.getState(),
   setEncourageMode: (mode) => setEncourageMode(mode),
   setBreakReminder: (enabled) => setBreakReminder(enabled),
@@ -3345,6 +3576,7 @@ function buildMenuStateSnapshot() {
     customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
     activeCustomPetId: S.activeCustomPetId || "",
     menuMoreOpen: !!S.menuMoreOpen,
+    menuAiOpen: !!S.menuAiOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
     menuImportOpen: !!S.menuImportOpen,
     menuAiToolsOpen: !!S.menuAiToolsOpen,
@@ -3367,6 +3599,7 @@ function buildMenuStateSnapshot() {
 function openMenu(x, y, preserveScroll = false) {
   S.menuAt = { x, y };
   if (T) {
+    if (!internalMenuToken) refreshInternalMenuToken();
     S.menuOpen = true;
     invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
     return;
@@ -3394,6 +3627,7 @@ function closeMenu() {
   if (!S.menuOpen) return;
   S.menuOpen = false;
   S.menuMoreOpen = false;
+  S.menuAiOpen = false;
   S.menuSkinsOpen = false;
   S.menuImportOpen = false;
   S.menuAiToolsOpen = false;
@@ -3473,6 +3707,10 @@ function updateMenuState() {
   const moreEl = document.getElementById("menu-more");
   const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
   if (moreEl) moreEl.hidden = !S.menuMoreOpen;
+  const aiDrawerEl = document.getElementById("ai-companion-drawer");
+  const aiDrawerBtn = document.getElementById("ai-drawer-toggle");
+  if (aiDrawerEl) aiDrawerEl.hidden = !S.menuAiOpen;
+  if (aiDrawerBtn) aiDrawerBtn.setAttribute("aria-expanded", String(!!S.menuAiOpen));
   const impPanel = document.getElementById("workshop-import-panel");
   const impBtn = document.getElementById("ws-import-toggle");
   const impHint = document.getElementById("ws-imp-hint");
@@ -3585,6 +3823,12 @@ async function handleMenuAction(act, data = {}) {
   if (act === "ai-focus") {
     if (T && data.aiId) invoke("focus_ai_tool", { id: data.aiId }).catch(() => {});
     closeMenu();
+    return;
+  }
+  if (act === "toggle-ai-drawer") {
+    S.menuAiOpen = typeof data.open === "boolean" ? data.open : !S.menuAiOpen;
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
     return;
   }
   if (act === "toggle-ai-tools") {
@@ -3748,6 +3992,9 @@ async function handleMenuAction(act, data = {}) {
     await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
     setAiMonitorEnabled(!S.aiEnabled);
+    updateMenuState();
+    if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
+    return;
   } else if (act === "encourage-mode" && data.mode) {
     setEncourageMode(data.mode);
     return;
@@ -3761,6 +4008,17 @@ async function handleMenuAction(act, data = {}) {
     checkPermission(true);
   } else if (act === "autostart") {
     await autostartCtrl.toggle();
+    return;
+  } else if (act === "autostart-nudge-enable") {
+    const res = await autostartCtrl.setEnabled(true);
+    if (res?.ok && res.state?.enabled) {
+      renderInlineAutostartNudgeBanner(res.state);
+    }
+    return;
+  } else if (act === "autostart-nudge-dismiss") {
+    autostartNudge.markDismissed();
+    renderInlineAutostartNudgeBanner(autostartCtrl.getState());
+    if (activeBubbleKind === "autostart-nudge") hidePetBubble();
     return;
   } else if (act === "obs-copy") {
     await copyObsUrl();
@@ -4327,6 +4585,7 @@ async function start() {
     } catch {}
   }
   if (T) {
+    autostartNudge.recordLaunch();
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
     invoke("get_app_version").then((v) => { S.appVersion = v || "1.6.12"; updateMenuState(); }).catch(() => {});
@@ -4355,6 +4614,16 @@ async function start() {
         }
         maybePromptStar("milestone");
       }, 25000);
+    }
+    if (!isObsMode) {
+      const autostartNudgeTimer = setInterval(() => {
+        const st = autostartNudge.getState();
+        if (st.dismissed || st.shownInSession || autostartCtrl.getState().enabled) {
+          clearInterval(autostartNudgeTimer);
+          return;
+        }
+        maybePromptAutostartNudge();
+      }, 30000);
     }
   }
   if (!isObsMode) {

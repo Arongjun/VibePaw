@@ -4,6 +4,7 @@
 import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
+import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./autostart-nudge.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 import { isUpdateInfoError } from "./updater-scheduler.js";
 
@@ -16,6 +17,11 @@ const skinPickerEl = document.getElementById("skin-picker");
 const scaleValue = document.getElementById("scale-value");
 const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
+const aiDrawerEl = document.getElementById("ai-companion-drawer");
+const aiDrawerBtn = document.getElementById("ai-drawer-toggle");
+const aiSummaryBadgeEl = document.getElementById("ai-summary-badge");
+const aiSummaryDotEl = document.getElementById("ai-summary-dot");
+const aiSummaryTextEl = document.getElementById("ai-summary-text");
 const aiListEl = document.getElementById("ai-menu-list");
 const aiActiveListEl = document.getElementById("ai-active-list");
 const aiToolsToggleBtn = document.getElementById("ai-tools-toggle");
@@ -29,17 +35,79 @@ const importTextEl = document.getElementById("ws-imp-text");
 const autostartBtnEl = document.getElementById("menu-autostart");
 const autostartLabelEl = document.getElementById("autostart-label");
 const autostartNoticeEl = document.getElementById("autostart-notice");
+const autostartNudgeEl = document.getElementById("autostart-nudge-banner");
+const autostartNudgeCopyEl = document.getElementById("autostart-nudge-copy");
+const autostartNudgeActionsEl = document.getElementById("autostart-nudge-actions");
+const autostartNudgeEnableBtn = document.getElementById("autostart-nudge-enable");
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 const DEFAULT_IMPORT_HINT = "粘贴工坊链接 (#pet=vp1...)、微信分享文案或 JSON：";
 let osThemeHint = null;
 let moreOpen = false;
+let aiDrawerOpen = false;
 let skinsOpen = false;
 let importOpen = false;
 let aiToolsOpen = false;
 let lastState = null;
 let lastAutostartFocusRefreshAt = 0;
+let nudgeSuccessTimer = 0;
+let nudgeShowingSuccess = false;
+
+const autostartNudge = createAutostartNudgeController();
+
+function renderAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
+  if (!autostartNudgeEl) return;
+  if (nudgeShowingSuccess) {
+    autostartNudgeEl.hidden = false;
+    autostartNudgeEl.classList.add("is-done");
+    if (autostartNudgeCopyEl) {
+      autostartNudgeCopyEl.innerHTML = `<strong class="an-title">✓ 已开启开机自启动</strong>`;
+    }
+    if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = true;
+    return;
+  }
+  const nudgeSt = autostartNudge.reload();
+  const show = shouldShowMenuAutostartNudge({
+    supported: autoSt?.supported !== false,
+    autostartEnabled: !!autoSt?.enabled,
+    dismissed: !!nudgeSt.dismissed,
+  });
+  autostartNudgeEl.classList.remove("is-done");
+  if (autostartNudgeCopyEl) {
+    autostartNudgeCopyEl.innerHTML = `<strong class="an-title">未开开机自启</strong><span class="an-sub">重启后不会自动陪伴</span>`;
+  }
+  if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = false;
+  if (autostartNudgeEnableBtn) {
+    autostartNudgeEnableBtn.disabled = !!autoSt?.busy;
+    autostartNudgeEnableBtn.textContent = autoSt?.busy ? "开启中…" : "一键开启";
+  }
+  autostartNudgeEl.hidden = !show;
+}
+
+function flashAutostartNudgeSuccess() {
+  clearTimeout(nudgeSuccessTimer);
+  nudgeShowingSuccess = true;
+  renderAutostartNudgeBanner(autostartCtrl.getState());
+  syncMenuHeight();
+  nudgeSuccessTimer = setTimeout(() => {
+    nudgeShowingSuccess = false;
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+  }, 1500);
+}
+
+function setMoreOpen(open) {
+  moreOpen = !!open;
+  if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
+  if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+}
+
+function setAiDrawerOpen(open) {
+  aiDrawerOpen = !!open;
+  if (aiDrawerEl) aiDrawerEl.hidden = !aiDrawerOpen;
+  if (aiDrawerBtn) aiDrawerBtn.setAttribute("aria-expanded", String(aiDrawerOpen));
+}
 
 const autostartCtrl = createAutostartController({
   invoke,
@@ -52,6 +120,10 @@ const autostartCtrl = createAutostartController({
       noticeEl: autostartNoticeEl,
       state: st,
     });
+    if (st?.notice?.text && !moreOpen) {
+      setMoreOpen(true);
+    }
+    renderAutostartNudgeBanner(st);
     syncMenuHeight();
   },
 });
@@ -61,6 +133,7 @@ applyAutostartDOM({
   noticeEl: autostartNoticeEl,
   state: autostartCtrl.getState(),
 });
+renderAutostartNudgeBanner(autostartCtrl.getState());
 
 function setImportHint(msg, isErr = false) {
   if (!importHintEl) return;
@@ -70,6 +143,7 @@ function setImportHint(msg, isErr = false) {
 
 function setImportPanelOpen(open, { focus = false, hint = null, isErr = false } = {}) {
   importOpen = !!open;
+  if (importOpen && !moreOpen) setMoreOpen(true);
   if (importPanelEl) importPanelEl.hidden = !importOpen;
   if (importToggleBtn) importToggleBtn.setAttribute("aria-expanded", String(importOpen));
   if (hint !== null) setImportHint(hint, isErr);
@@ -92,10 +166,20 @@ function applyMenuTheme() {
 }
 
 {
+  const quitBtn = menuEl.querySelector('[data-act="quit"]');
   const quitKbd = menuEl.querySelector("[data-quit-kbd]");
-  if (quitKbd && !isMac) quitKbd.textContent = "Ctrl+Shift+Q";
+  if (!isMac) {
+    if (quitKbd) quitKbd.hidden = true;
+    if (quitBtn) quitBtn.title = "退出 VibePaw (Ctrl+Shift+Q)";
+  } else if (quitBtn) {
+    quitBtn.title = "退出 VibePaw (⇧⌘Q)";
+  }
   const bossKbd = menuEl.querySelector("[data-boss-kbd]");
   if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
+  const bossBtn = menuEl.querySelector("[data-boss-btn]");
+  if (bossBtn && !isMac) {
+    bossBtn.title = "贴边躲猫猫（Ctrl+Shift+H）：一键贴到屏幕边缘，随时再按恢复";
+  }
   const pasteKbd = menuEl.querySelector("[data-paste-kbd]");
   if (pasteKbd && !isMac) pasteKbd.textContent = "Ctrl+V";
   if (!isMac) {
@@ -103,8 +187,8 @@ function applyMenuTheme() {
     const vLbl = menuEl.querySelector("[data-lbl-vibe-card]");
     const bLbl = menuEl.querySelector("[data-lbl-both-cards]");
     const cLbl = menuEl.querySelector("[data-lbl-close-cards]");
-    if (qLbl) qLbl.textContent = "AI 额度组件";
-    if (vLbl) vLbl.textContent = "今日战况组件";
+    if (qLbl) qLbl.textContent = "AI 额度";
+    if (vLbl) vLbl.textContent = "今日战况";
     if (bLbl) bLbl.textContent = "双小组件同屏显示";
     if (cLbl) cLbl.textContent = "关闭全部桌面小组件";
   }
@@ -136,9 +220,9 @@ applyMenuTheme();
 function syncMenuHeight() {
   if (!T) return;
   requestAnimationFrame(() => {
-    // body 上下内边距共 34px，加上 .menu 上下 2px 边框与 2px 富余避免 Windows 出现幽灵滚动条
-    const contentH = Math.max(menuEl.scrollHeight || 420, menuEl.offsetHeight || 0);
-    const h = Math.ceil(contentH + 38);
+    // body 上下内边距共 34px，scrollHeight 不含 2px 上下边框，加 2px 富余避免 Windows 幽灵滚动条
+    const contentH = Math.max((menuEl.scrollHeight || 360) + 2, menuEl.offsetHeight || 0);
+    const h = Math.ceil(contentH + 36);
     invoke("resize_pet_menu", { height: h }).catch(() => {});
   });
 }
@@ -209,11 +293,13 @@ function applyState(st) {
   if (typeof st.menuMoreOpen === "boolean") {
     moreOpen = st.menuMoreOpen;
   }
-  if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
-  if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+  if (typeof st.menuAiOpen === "boolean") {
+    aiDrawerOpen = st.menuAiOpen;
+  }
 
   if (typeof st.menuImportOpen === "boolean") {
     importOpen = st.menuImportOpen;
+    if (importOpen) moreOpen = true;
     if (importPanelEl) importPanelEl.hidden = !importOpen;
     if (importToggleBtn) importToggleBtn.setAttribute("aria-expanded", String(importOpen));
     if (st.menuImportHint) {
@@ -225,24 +311,53 @@ function applyState(st) {
       requestAnimationFrame(() => importTextEl.focus());
     }
   }
-
-  const aiCountEl = document.getElementById("ai-menu-count");
-  if (aiCountEl) {
-    const total = st.aiCount || 0;
-    aiCountEl.hidden = total === 0;
-    aiCountEl.textContent = String(total);
-    aiCountEl.classList.toggle("working", !!st.aiWorkingOnly);
-  }
-
-  if (typeof st.menuAiToolsOpen === "boolean") {
-    aiToolsOpen = st.menuAiToolsOpen;
-  }
+  setMoreOpen(moreOpen);
+  setAiDrawerOpen(aiDrawerOpen);
 
   const aiEnabled = toggles.ai !== false;
   const items = Array.isArray(st.aiItems) ? st.aiItems : [];
   const toolsList = Array.isArray(st.aiTools) && st.aiTools.length
     ? st.aiTools
     : AI_TOOLS_CATALOG.map((t) => ({ ...t, installed: false, enabled: true, state: "idle" }));
+  const installedCount = toolsList.filter((t) => !!t.installed).length;
+
+  const aiCountEl = document.getElementById("ai-menu-count");
+  if (aiCountEl) {
+    const total = st.aiCount || 0;
+    // 顶部主行已由 ai-summary-badge 直观呈现活跃 AI 状态，避免重复数字徽章占宽
+    aiCountEl.hidden = true;
+    aiCountEl.textContent = String(total);
+    aiCountEl.classList.toggle("working", !!st.aiWorkingOnly);
+  }
+
+  if (aiSummaryBadgeEl && aiSummaryTextEl) {
+    const encShort = encMode === "gentle" ? "温柔" : encMode === "ai_only" ? "仅完工" : "静默";
+    if (!aiEnabled) {
+      if (aiSummaryDotEl) aiSummaryDotEl.hidden = true;
+      aiSummaryTextEl.textContent = encMode === "off" ? "已关闭" : `已暂停 · ${encShort}`;
+      aiSummaryBadgeEl.classList.remove("is-live", "is-attn");
+      aiSummaryBadgeEl.classList.add("is-muted");
+    } else if (items.length > 0) {
+      const lead = items.find((x) => x.state === "attention") || items[0];
+      const hasAttn = items.some((x) => x.state === "attention");
+      if (aiSummaryDotEl) {
+        aiSummaryDotEl.hidden = false;
+        aiSummaryDotEl.style.background = hasAttn ? "#df8446" : getAiToolColor(lead.id);
+      }
+      aiSummaryTextEl.textContent = items.length > 1 ? `${lead.name} · ${items.length}` : lead.name;
+      aiSummaryBadgeEl.classList.remove("is-muted");
+      aiSummaryBadgeEl.classList.toggle("is-live", !hasAttn);
+      aiSummaryBadgeEl.classList.toggle("is-attn", hasAttn);
+    } else {
+      if (aiSummaryDotEl) aiSummaryDotEl.hidden = true;
+      aiSummaryTextEl.textContent = installedCount > 0 ? `${encShort} · ${installedCount}款` : encShort;
+      aiSummaryBadgeEl.classList.remove("is-live", "is-attn", "is-muted");
+    }
+  }
+
+  if (typeof st.menuAiToolsOpen === "boolean") {
+    aiToolsOpen = st.menuAiToolsOpen;
+  }
 
   if (aiListEl) {
     if (!aiEnabled) {
@@ -282,7 +397,6 @@ function applyState(st) {
         }
       }
       const enabledCount = toolsList.filter((t) => t.enabled !== false).length;
-      const installedCount = toolsList.filter((t) => !!t.installed).length;
       if (aiToolsSummaryEl) {
         aiToolsSummaryEl.textContent = `监控子项 · ${enabledCount}/${toolsList.length}`;
       }
@@ -356,6 +470,7 @@ function applyState(st) {
   const permEl = menuEl.querySelector("[data-perm]");
   if (permEl) permEl.hidden = !!st.permission;
 
+  renderAutostartNudgeBanner(autostartCtrl.getState());
   syncMenuHeight();
 }
 
@@ -364,6 +479,7 @@ const KEEP_OPEN_ACTS = new Set([
   "size-up",
   "size-reset",
   "toggle-more",
+  "toggle-ai-drawer",
   "toggle-skins",
   "toggle-import",
   "import-submit",
@@ -373,6 +489,9 @@ const KEEP_OPEN_ACTS = new Set([
   "encourage-mode",
   "encourage-break",
   "autostart",
+  "autostart-nudge-enable",
+  "autostart-nudge-dismiss",
+  "ai",
 ]);
 
 function submitImportText(rawText) {
@@ -410,6 +529,22 @@ menuEl.addEventListener("click", async (e) => {
     await autostartCtrl.toggle();
     return;
   }
+  if (act === "autostart-nudge-enable") {
+    const res = await autostartCtrl.setEnabled(true);
+    if (res?.ok && res.state?.enabled) {
+      flashAutostartNudgeSuccess();
+    }
+    return;
+  }
+  if (act === "autostart-nudge-dismiss") {
+    clearTimeout(nudgeSuccessTimer);
+    nudgeShowingSuccess = false;
+    autostartNudge.markDismissed();
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "autostart-nudge-dismiss" } }).catch(() => {});
+    return;
+  }
   if (act === "toggle-ai-tools") {
     aiToolsOpen = !aiToolsOpen;
     if (aiToolsGridEl) aiToolsGridEl.hidden = !aiToolsOpen;
@@ -439,10 +574,14 @@ menuEl.addEventListener("click", async (e) => {
     invoke("dispatch_pet_menu_action", { payload: { act: "ai-tool-toggle", aiId: targetId } }).catch(() => {});
     return;
   }
+  if (act === "toggle-ai-drawer") {
+    setAiDrawerOpen(!aiDrawerOpen);
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "toggle-ai-drawer", open: aiDrawerOpen } }).catch(() => {});
+    return;
+  }
   if (act === "toggle-more") {
-    moreOpen = !moreOpen;
-    if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
-    if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+    setMoreOpen(!moreOpen);
     syncMenuHeight();
     invoke("dispatch_pet_menu_action", { payload: { act: "toggle-more", open: moreOpen } }).catch(() => {});
     return;
@@ -476,7 +615,13 @@ menuEl.addEventListener("click", async (e) => {
   if (t.dataset.aiId) payload.aiId = t.dataset.aiId;
   if (t.dataset.petId) payload.petId = t.dataset.petId;
   if (t.dataset.encourageMode) payload.mode = t.dataset.encourageMode;
-  if (act === "encourage-mode" && t.dataset.encourageMode) {
+  if (act === "ai") {
+    const nextAi = !(lastState?.toggles?.ai !== false);
+    applyState({
+      ...(lastState || {}),
+      toggles: { ...(lastState?.toggles || {}), ai: nextAi },
+    });
+  } else if (act === "encourage-mode" && t.dataset.encourageMode) {
     applyState({
       ...(lastState || {}),
       encourage: {
@@ -540,6 +685,9 @@ window.addEventListener("keydown", (e) => {
 
 listen("pet-menu-state", (e) => applyState(e.payload));
 listen("pet-menu-opened", () => {
+  clearTimeout(nudgeSuccessTimer);
+  nudgeShowingSuccess = false;
+  autostartNudge.reload();
   autostartCtrl.clearNotice();
   autostartCtrl.refresh();
 });
@@ -555,6 +703,20 @@ window.addEventListener("focus", () => {
 window.__VIBEPAW_MENU_DEBUG = {
   applyState,
   refreshAutostart: () => autostartCtrl.refresh(),
+  setAutostartState: (raw) => autostartCtrl.applyExternalState(raw),
+  setNudgeDismissed: (flag) => {
+    clearTimeout(nudgeSuccessTimer);
+    nudgeShowingSuccess = false;
+    if (flag) autostartNudge.markDismissed();
+    else {
+      try {
+        localStorage.removeItem("vibepaw_autostart_nudge_v1");
+      } catch {}
+      autostartNudge.reload();
+    }
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+  },
   setTheme: (t) => {
     osThemeHint = t === "light" || t === "dark" ? t : null;
     applyMenuTheme();

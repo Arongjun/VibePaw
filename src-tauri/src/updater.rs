@@ -778,6 +778,7 @@ fn open_updater_window_inner(app: &AppHandle, should_check: bool) -> Result<(), 
             "updater-trigger",
             serde_json::json!({ "autoCheck": should_check }),
         );
+        let _ = app.emit_to("main", "updater-visibility", serde_json::json!({ "visible": true }));
         return Ok(());
     }
 
@@ -801,6 +802,7 @@ fn open_updater_window_inner(app: &AppHandle, should_check: bool) -> Result<(), 
         .map_err(|e| format!("无法打开更新窗口: {e}"))?;
     let _ = win.show();
     let _ = win.set_focus();
+    let _ = app.emit_to("main", "updater-visibility", serde_json::json!({ "visible": true }));
     Ok(())
 }
 

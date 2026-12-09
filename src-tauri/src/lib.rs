@@ -453,7 +453,9 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 }
 
 const MENU_WIN_W: f64 = 276.0;
-const MENU_WIN_H: f64 = 560.0;
+const MENU_WIN_H: f64 = 424.0;
+const MENU_WIN_MIN_H: f64 = 320.0;
+const MENU_WIN_MAX_H: f64 = 740.0;
 const PERM_WIN_W: f64 = 372.0;
 const PERM_WIN_H: f64 = 328.0;
 const PET_MENU_FOCUS_GRACE_MS: u64 = 450;
@@ -461,6 +463,13 @@ static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 static PET_MENU_OPENED_AT: AtomicU64 = AtomicU64::new(0);
 static PET_MENU_BUILDING: AtomicBool = AtomicBool::new(false);
+static MENU_EVENT_TOKEN: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+});
 
 struct BoolResetGuard(&'static AtomicBool);
 impl Drop for BoolResetGuard {
@@ -575,6 +584,7 @@ async fn open_permission_guide(
         }
         let _ = win.show();
         let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
+        let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": true }));
         return Ok(());
     }
 
@@ -605,6 +615,7 @@ async fn open_permission_guide(
     }
     let _ = win.show();
     let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
+    let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": true }));
     Ok(())
 }
 
@@ -614,6 +625,7 @@ fn close_permission_guide(app: tauri::AppHandle) {
         let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
         let _ = win.hide();
     }
+    let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": false }));
 }
 
 #[tauri::command]
@@ -621,6 +633,7 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
     if let Some(perm_win) = app.get_webview_window("perm-guide") {
         let _ = perm_win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
         let _ = perm_win.hide();
+        let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": false }));
     }
     if let Ok(mut g) = PET_MENU_STATE.lock() {
         *g = state.clone();
@@ -723,12 +736,33 @@ fn get_pet_menu_state() -> serde_json::Value {
         .unwrap_or_else(|_| serde_json::json!({}))
 }
 
+fn clamp_pet_menu_height(requested_h: f64, monitor_work_h_logical: Option<f64>) -> f64 {
+    let max_h = match monitor_work_h_logical {
+        Some(work_h) if work_h.is_finite() && work_h > 0.0 => {
+            (work_h - 20.0).clamp(MENU_WIN_MIN_H, MENU_WIN_MAX_H)
+        }
+        _ => MENU_WIN_MAX_H,
+    };
+    requested_h.clamp(MENU_WIN_MIN_H, max_h)
+}
+
+fn current_monitor_work_height_logical(app: &tauri::AppHandle) -> Option<f64> {
+    let main_win = app.get_webview_window("main")?;
+    let scale = main_win.scale_factor().ok()?.max(1.0);
+    let mon = main_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| main_win.primary_monitor().ok().flatten())?;
+    Some(mon.work_area().size.height as f64 / scale)
+}
+
 #[tauri::command]
 fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     let Some(win) = app.get_webview_window("pet-menu") else {
         return;
     };
-    let h = height.clamp(380.0, 760.0);
+    let h = clamp_pet_menu_height(height, current_monitor_work_height_logical(&app));
     if win.is_visible().unwrap_or(false) {
         let min_opened = now_epoch_ms().saturating_sub(PET_MENU_FOCUS_GRACE_MS.saturating_sub(180));
         let cur = PET_MENU_OPENED_AT.load(Ordering::SeqCst);
@@ -742,9 +776,132 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
     }
 }
 
+const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
+    "ai",
+    "ai-focus",
+    "ai-tool-toggle",
+    "autostart",
+    "autostart-nudge-dismiss",
+    "autostart-nudge-enable",
+    "both-widgets",
+    "close-widgets",
+    "cursor-studio",
+    "custom-pet",
+    "custom-pet-del",
+    "custom-pet-edit",
+    "encourage-break",
+    "encourage-mode",
+    "github",
+    "import-clip",
+    "import-submit",
+    "keyboard",
+    "lock",
+    "mcp-copy",
+    "obs-copy",
+    "peek",
+    "perm",
+    "privacy",
+    "quit",
+    "quota-widget",
+    "quota-widget-desktop",
+    "recenter",
+    "sfx",
+    "size-down",
+    "size-reset",
+    "size-up",
+    "skin",
+    "theme-import",
+    "theme-reset",
+    "toggle-ai-drawer",
+    "toggle-ai-tools",
+    "toggle-import",
+    "toggle-more",
+    "toggle-skins",
+    "update",
+    "vibe-card",
+    "vibe-widget",
+    "widget-guide",
+    "workshop-import-text",
+    "workshop-open",
+    "workshop-paste",
+];
+
+const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
+    "act",
+    "skin",
+    "aiId",
+    "petId",
+    "mode",
+    "open",
+    "text",
+    "fileName",
+];
+
+fn validate_pet_menu_action_payload(
+    caller_label: &str,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    if caller_label != "pet-menu" {
+        return Err(format!("unauthorized pet-menu action caller: {caller_label}"));
+    }
+    let Some(obj) = payload.as_object() else {
+        return Err("pet-menu action payload must be a JSON object".to_string());
+    };
+    let Some(act) = obj.get("act").and_then(|v| v.as_str()) else {
+        return Err("pet-menu action payload missing string 'act'".to_string());
+    };
+    if !ALLOWED_PET_MENU_ACTIONS.contains(&act) {
+        return Err(format!("disallowed pet-menu action: {act}"));
+    }
+    for key in obj.keys() {
+        if !ALLOWED_PET_MENU_PAYLOAD_KEYS.contains(&key.as_str()) {
+            return Err(format!("disallowed pet-menu payload field: {key}"));
+        }
+    }
+    Ok(())
+}
+
+fn is_allowed_sensitive_window(caller_label: &str) -> bool {
+    matches!(caller_label, "main" | "pet-menu")
+}
+
+fn resolve_pet_menu_event_token(caller_label: &str) -> Result<String, String> {
+    if caller_label != "main" {
+        return Err(format!(
+            "unauthorized pet-menu event token caller: {caller_label}"
+        ));
+    }
+    Ok(MENU_EVENT_TOKEN.clone())
+}
+
+fn prepare_pet_menu_action_event(
+    caller_label: &str,
+    mut payload: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    validate_pet_menu_action_payload(caller_label, &payload)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "_token".to_string(),
+            serde_json::Value::String(MENU_EVENT_TOKEN.clone()),
+        );
+    }
+    Ok(payload)
+}
+
 #[tauri::command]
-fn dispatch_pet_menu_action(app: tauri::AppHandle, payload: serde_json::Value) {
-    let _ = app.emit_to("main", "pet-menu-action", payload);
+fn get_pet_menu_event_token(window: tauri::WebviewWindow) -> Result<String, String> {
+    resolve_pet_menu_event_token(window.label())
+}
+
+#[tauri::command]
+fn dispatch_pet_menu_action(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let signed = prepare_pet_menu_action_event(window.label(), payload)?;
+    let _ = app.emit_to("main", "pet-menu-action", signed);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1262,8 +1419,12 @@ fn move_window(window: tauri::Window, x: f64, y: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
+fn quit_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    if !is_allowed_sensitive_window(window.label()) {
+        return Err(format!("unauthorized quit_app caller: {}", window.label()));
+    }
     hard_quit(&app);
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1707,6 +1868,21 @@ pub fn run() {
                     hit::refresh(&window.app_handle());
                 }
             }
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                if window.label() == "perm-guide" {
+                    let _ = window.app_handle().emit_to(
+                        "main",
+                        "perm-guide-visibility",
+                        serde_json::json!({ "visible": false }),
+                    );
+                } else if window.label() == "updater" {
+                    let _ = window.app_handle().emit_to(
+                        "main",
+                        "updater-visibility",
+                        serde_json::json!({ "visible": false }),
+                    );
+                }
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -1733,6 +1909,7 @@ pub fn run() {
             sync_pet_menu_state,
             get_pet_menu_state,
             resize_pet_menu,
+            get_pet_menu_event_token,
             dispatch_pet_menu_action,
             #[cfg(debug_assertions)]
             debug_shot_enabled,
@@ -1823,6 +2000,107 @@ mod tests {
         assert!(!should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS - 1));
         assert!(should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS));
         assert!(should_close_menu_on_blur(10_000, 11_000));
+    }
+
+    #[test]
+    fn pet_menu_ipc_restricts_caller_window_and_allowlists_actions() {
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "skin", "skin": "capybara" })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "toggle-ai-drawer", "open": true })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "autostart-nudge-dismiss" })
+        )
+        .is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "workshop-import-text", "text": "#pet=vp1", "fileName": "a.json" })
+        )
+        .is_ok());
+
+        // Non-pet-menu caller windows must be rejected
+        for bad_caller in ["main", "quota-widget", "vibe-widget", "updater", "perm-guide", ""] {
+            assert!(
+                validate_pet_menu_action_payload(bad_caller, &serde_json::json!({ "act": "quit" }))
+                    .is_err(),
+                "expected caller {bad_caller:?} to be rejected"
+            );
+        }
+
+        // Unknown actions, malformed payloads, and unexpected fields must be rejected
+        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!("quit")).is_err());
+        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!({})).is_err());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "arbitrary-exec" })
+        )
+        .is_err());
+        // Client-supplied _token must be rejected
+        assert!(prepare_pet_menu_action_event(
+            "pet-menu",
+            serde_json::json!({ "act": "skin", "_token": "forged-token" })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn pet_menu_event_token_is_main_only_and_signs_actions() {
+        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
+        assert_eq!(tok.len(), 64);
+        assert!(tok.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(resolve_pet_menu_event_token("main").unwrap(), tok);
+
+        for bad_caller in [
+            "pet-menu",
+            "workshop",
+            "daily-report",
+            "quota-widget",
+            "vibe-widget",
+            "cursor-studio",
+            "updater",
+            "perm-guide",
+            "",
+        ] {
+            assert!(
+                resolve_pet_menu_event_token(bad_caller).is_err(),
+                "expected token caller {bad_caller:?} to be rejected"
+            );
+        }
+
+        let signed = prepare_pet_menu_action_event(
+            "pet-menu",
+            serde_json::json!({ "act": "autostart-nudge-dismiss" }),
+        )
+        .expect("pet-menu action must sign cleanly");
+        assert_eq!(signed.get("_token").and_then(|v| v.as_str()), Some(tok.as_str()));
+
+        // Sensitive commands (quit_app / autostart) allow ONLY main and pet-menu
+        assert!(is_allowed_sensitive_window("main"));
+        assert!(is_allowed_sensitive_window("pet-menu"));
+        for bad in ["workshop", "daily-report", "quota-widget", "vibe-widget", "updater", ""] {
+            assert!(!is_allowed_sensitive_window(bad));
+        }
+    }
+
+    #[test]
+    fn pet_menu_height_clamps_to_screen_work_area() {
+        // Compact collapsed height (~423px) passes through untouched with zero blank tail space
+        assert_eq!(clamp_pet_menu_height(423.0, Some(708.0)), 423.0);
+        // Ultra-compact state floors cleanly at MENU_WIN_MIN_H
+        assert_eq!(clamp_pet_menu_height(280.0, Some(708.0)), MENU_WIN_MIN_H);
+        // Expanded drawers on a 13" MacBook (708px logical work area) stay inside screen bounds
+        assert_eq!(clamp_pet_menu_height(810.0, Some(708.0)), 688.0);
+        // Large monitor caps cleanly at MENU_WIN_MAX_H
+        assert_eq!(clamp_pet_menu_height(900.0, Some(1080.0)), MENU_WIN_MAX_H);
+        // Fallback when monitor info is unavailable
+        assert_eq!(clamp_pet_menu_height(820.0, None), MENU_WIN_MAX_H);
     }
 
     #[test]
