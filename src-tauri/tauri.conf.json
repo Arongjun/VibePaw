@@ -32,7 +32,7 @@
   },
   "plugins": {
     "updater": {
-      "active": true,
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       },

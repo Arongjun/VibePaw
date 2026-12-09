@@ -40,6 +40,7 @@ const jsFiles = [
   ...walk(path.join(root, "src")).filter((f) => f.endsWith(".js")),
   ...walk(path.join(root, "scripts")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
   ...walk(path.join(root, "tests")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
+  ...walk(path.join(root, "workers")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
   ...walk(path.join(root, "docs")).filter((f) => f.endsWith(".js")),
 ];
 for (const file of jsFiles) {
@@ -55,6 +56,7 @@ const spdxTargets = [
   ...walk(path.join(root, "src")).filter((f) => f.endsWith(".js")),
   ...walk(path.join(root, "src-tauri", "src")).filter((f) => f.endsWith(".rs")),
   ...walk(path.join(root, "scripts")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
+  ...walk(path.join(root, "workers")).filter((f) => f.endsWith(".mjs") || f.endsWith(".js")),
 ];
 for (const file of spdxTargets) {
   const head = fs.readFileSync(file, "utf8").split("\n").slice(0, 4).join("\n");
@@ -136,6 +138,36 @@ const versions = {
 const uniqueVersions = new Set(Object.values(versions));
 if (uniqueVersions.size !== 1) {
   failures.push(`Version mismatch across manifests: ${JSON.stringify(versions)}`);
+}
+
+// 4b. Updater config consistency (Tauri v2 schema & endpoint hygiene)
+const updaterConf = tauriConf?.plugins?.updater;
+if (!updaterConf || typeof updaterConf !== "object") {
+  failures.push("src-tauri/tauri.conf.json: missing plugins.updater configuration");
+} else {
+  if ("active" in updaterConf) {
+    failures.push("src-tauri/tauri.conf.json: remove obsolete Tauri v1 plugins.updater.active field");
+  }
+  if (updaterConf.requireSignedVersion !== true) {
+    failures.push("src-tauri/tauri.conf.json: plugins.updater.requireSignedVersion must be true");
+  }
+  if (!Array.isArray(updaterConf.endpoints) || updaterConf.endpoints.length === 0) {
+    failures.push("src-tauri/tauri.conf.json: plugins.updater.endpoints must be a non-empty array");
+  } else {
+    if (updaterConf.endpoints[0] !== "https://dl.vibepaw.app/latest/latest.json") {
+      failures.push(
+        `src-tauri/tauri.conf.json: primary updater endpoint should be https://dl.vibepaw.app/latest/latest.json (got ${JSON.stringify(updaterConf.endpoints[0])})`,
+      );
+    }
+    for (const ep of updaterConf.endpoints) {
+      if (typeof ep !== "string" || !ep.startsWith("https://")) {
+        failures.push(`src-tauri/tauri.conf.json: updater endpoint must use HTTPS: ${JSON.stringify(ep)}`);
+      }
+    }
+  }
+  if (typeof updaterConf.pubkey !== "string" || !updaterConf.pubkey.trim()) {
+    failures.push("src-tauri/tauri.conf.json: plugins.updater.pubkey must be a non-empty string");
+  }
 }
 
 // 5. Website importmap & entry script version parity (prevents cross-version ES module cache skew)

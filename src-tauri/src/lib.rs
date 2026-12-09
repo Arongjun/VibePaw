@@ -1554,12 +1554,7 @@ pub fn run() {
                     }
                     if id == "action:update" {
                         let st = app.state::<PendingUpdate>();
-                        let auto_check = st
-                            .0
-                            .lock()
-                            .ok()
-                            .and_then(|g| g.last_info.as_ref().map(|i| !i.available))
-                            .unwrap_or(true);
+                        let auto_check = updater::should_auto_check_on_open(&st);
                         updater::open_updater_window_detached(app.clone(), auto_check);
                         return;
                     }

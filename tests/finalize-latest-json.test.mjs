@@ -695,3 +695,77 @@ test("CLI writes latest.json on valid release and exits non-zero without writing
     assert.equal(fs.existsSync(badOutPath), false);
   });
 });
+
+test("finalizeLatestJson rejects .sig files with empty, missing-file, mismatched-file, or missing-version trusted comments", () => {
+  // 1. Empty trusted comment ("trusted comment: ") rejected during signature parsing
+  const kp = createMinisignKeyPair("1122334455667788");
+  const payload = Buffer.from("sample-binary", "utf8");
+  const emptyCommentSig = minisignSign(payload, kp, { trustedComment: "" });
+  assert.throws(
+    () => parseMinisignSignature(emptyCommentSig, { requireBase64Wrapper: true }),
+    /trusted comment metadata must be non-empty/,
+  );
+
+  // 2. Valid cryptographic signature missing `file:` metadata is rejected
+  withTempDir((dir) => {
+    const fx = createReleaseFixture(dir, { tag: "v1.6.5", version: "1.6.5" });
+    const winBytes = fs.readFileSync(path.join(fx.assetsDir, fx.winName));
+    const noFileSig = minisignSign(winBytes, fx.keyPair, {
+      trustedComment: "timestamp:1796691288\tversion:1.6.5",
+    });
+    fs.writeFileSync(path.join(fx.assetsDir, `${fx.winName}.sig`), `${noFileSig}\n`);
+    assert.throws(
+      () =>
+        finalizeLatestJson({
+          tag: "v1.6.5",
+          repo: "Arongjun/VibePaw",
+          releaseMeta: fx.releaseMeta,
+          assetsDir: fx.assetsDir,
+          tauriConf: fx.tauriConf,
+        }),
+      /Missing signed "file:" field/,
+    );
+  });
+
+  // 3. Valid cryptographic signature with mismatched `file:` is rejected
+  withTempDir((dir) => {
+    const fx = createReleaseFixture(dir, { tag: "v1.6.5", version: "1.6.5" });
+    const winBytes = fs.readFileSync(path.join(fx.assetsDir, fx.winName));
+    const wrongFileSig = minisignSign(winBytes, fx.keyPair, {
+      trustedComment: "timestamp:1796691288\tfile:OtherApp_1.6.5_x64-setup.exe\tversion:1.6.5",
+    });
+    fs.writeFileSync(path.join(fx.assetsDir, `${fx.winName}.sig`), `${wrongFileSig}\n`);
+    assert.throws(
+      () =>
+        finalizeLatestJson({
+          tag: "v1.6.5",
+          repo: "Arongjun/VibePaw",
+          releaseMeta: fx.releaseMeta,
+          assetsDir: fx.assetsDir,
+          tauriConf: fx.tauriConf,
+        }),
+      /Signed trusted-comment file mismatch/,
+    );
+  });
+
+  // 4. Valid cryptographic signature missing `version:` metadata is rejected (enforcing requireSignedVersion parity)
+  withTempDir((dir) => {
+    const fx = createReleaseFixture(dir, { tag: "v1.6.5", version: "1.6.5" });
+    const armBytes = fs.readFileSync(path.join(fx.assetsDir, fx.macArmName));
+    const noVersionSig = minisignSign(armBytes, fx.keyPair, {
+      trustedComment: "timestamp:1796691220\tfile:VibePaw.app.tar.gz",
+    });
+    fs.writeFileSync(path.join(fx.assetsDir, `${fx.macArmName}.sig`), `${noVersionSig}\n`);
+    assert.throws(
+      () =>
+        finalizeLatestJson({
+          tag: "v1.6.5",
+          repo: "Arongjun/VibePaw",
+          releaseMeta: fx.releaseMeta,
+          assetsDir: fx.assetsDir,
+          tauriConf: fx.tauriConf,
+        }),
+      /Missing signed "version:" field/,
+    );
+  });
+});

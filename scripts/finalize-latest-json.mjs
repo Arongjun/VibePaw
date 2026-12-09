@@ -157,6 +157,72 @@ export function parseTrustedCommentFields(trustedComment) {
 }
 
 /**
+ * Strictly validate signed Minisign trusted-comment metadata (`file:` and `version:`)
+ * against the target release asset and version, ensuring parity with Tauri's
+ * `requireSignedVersion: true` runtime guard.
+ */
+export function validateTrustedCommentMetadata(
+  trustedCommentFields,
+  { assetName, expectedVersion, sigName = `${assetName}.sig` } = {},
+) {
+  if (!trustedCommentFields || typeof trustedCommentFields !== "object") {
+    throw new Error(`Missing signed trusted-comment metadata in "${sigName}"`);
+  }
+
+  const signedFile =
+    typeof trustedCommentFields.file === "string" ? trustedCommentFields.file.trim() : "";
+  if (!signedFile) {
+    throw new Error(
+      `Missing signed "file:" field in trusted comment of "${sigName}" (expected "${assetName}")`,
+    );
+  }
+  if (
+    signedFile.includes("/") ||
+    signedFile.includes("\\") ||
+    signedFile === "." ||
+    signedFile === ".." ||
+    path.basename(signedFile) !== signedFile
+  ) {
+    throw new Error(`Invalid signed "file:" metadata in "${sigName}": ${JSON.stringify(signedFile)}`);
+  }
+
+  const allowedSignedFiles = new Set([assetName]);
+  if (assetName.endsWith(".app.tar.gz")) {
+    // Tauri CLI signs the macOS bundle as `VibePaw.app.tar.gz` before tauri-action adds the arch suffix.
+    allowedSignedFiles.add("VibePaw.app.tar.gz");
+  }
+  if (!allowedSignedFiles.has(signedFile)) {
+    throw new Error(
+      `Signed trusted-comment file mismatch in "${sigName}": found "${signedFile}", expected "${assetName}"`,
+    );
+  }
+
+  const signedVersion =
+    typeof trustedCommentFields.version === "string" ? trustedCommentFields.version.trim() : "";
+  if (!signedVersion) {
+    throw new Error(
+      `Missing signed "version:" field in trusted comment of "${sigName}" (expected "${expectedVersion}")`,
+    );
+  }
+  if (signedVersion !== expectedVersion) {
+    throw new Error(
+      `Signed trusted-comment version mismatch in "${sigName}": found "${signedVersion}", expected "${expectedVersion}"`,
+    );
+  }
+
+  if (
+    trustedCommentFields.timestamp !== undefined &&
+    !/^\d+$/.test(String(trustedCommentFields.timestamp).trim())
+  ) {
+    throw new Error(
+      `Invalid signed "timestamp:" field in trusted comment of "${sigName}": ${JSON.stringify(trustedCommentFields.timestamp)}`,
+    );
+  }
+
+  return { signedFile, signedVersion };
+}
+
+/**
  * Parse a 4-line Minisign signature (either Tauri's base64-wrapped `.sig` format
  * or raw 4-line Minisign signature text).
  */
@@ -200,6 +266,9 @@ export function parseMinisignSignature(sigInput, { requireBase64Wrapper = false 
   const keyId = Buffer.from(sigBytes.subarray(2, 10));
   const signature = Buffer.from(sigBytes.subarray(10, 74));
   const trustedComment = trustedLine.slice(TRUSTED_COMMENT_PREFIX.length);
+  if (!trustedComment.trim()) {
+    throw new Error("Invalid Minisign signature: trusted comment metadata must be non-empty");
+  }
 
   const globalSignature = decodeStrictBase64(globalSigLine, "Minisign global signature");
   if (globalSignature.length !== 64) {
@@ -471,6 +540,71 @@ function extractVersionFromAssetFilename(assetName) {
   return null;
 }
 
+function isValidPubDate(raw) {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return false;
+  // Reject Go/gh zero-time sentinel ("0001-01-01T00:00:00Z") emitted for unpublished draft releases
+  return new Date(parsed).getUTCFullYear() >= 2000;
+}
+
+/**
+ * Normalize release metadata from either `gh release view --json` (camelCase, supports drafts)
+ * or GitHub REST `GET /repos/{owner}/{repo}/releases` list/object (snake_case, supports drafts).
+ */
+export function resolveReleaseMetadata(rawMeta, expectedTag) {
+  const cleanTag = String(expectedTag ?? "").trim();
+  let candidate = rawMeta;
+
+  if (Array.isArray(rawMeta)) {
+    candidate = rawMeta.find((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const entryTag = String(entry.tagName ?? entry.tag_name ?? "").trim();
+      return entryTag === cleanTag;
+    });
+    if (!candidate) {
+      throw new Error(
+        `Could not locate release metadata (draft or published) for tag "${cleanTag}" in releases list`,
+      );
+    }
+  }
+
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    throw new Error("Invalid release metadata: expected JSON object or releases array");
+  }
+
+  const tagName =
+    typeof candidate.tagName === "string"
+      ? candidate.tagName.trim()
+      : typeof candidate.tag_name === "string"
+        ? candidate.tag_name.trim()
+        : "";
+  const publishedAt =
+    typeof candidate.publishedAt === "string"
+      ? candidate.publishedAt.trim()
+      : typeof candidate.published_at === "string"
+        ? candidate.published_at.trim()
+        : "";
+  const createdAt =
+    typeof candidate.createdAt === "string"
+      ? candidate.createdAt.trim()
+      : typeof candidate.created_at === "string"
+        ? candidate.created_at.trim()
+        : "";
+  const isDraft = Boolean(candidate.isDraft ?? candidate.draft ?? false);
+
+  return {
+    tagName,
+    body: typeof candidate.body === "string" ? candidate.body : "",
+    publishedAt: isValidPubDate(publishedAt) ? publishedAt : null,
+    createdAt: isValidPubDate(createdAt) ? createdAt : null,
+    isDraft,
+    assets: Array.isArray(candidate.assets) ? candidate.assets : [],
+  };
+}
+
 /**
  * Deterministically build and validate `latest.json` from release metadata,
  * downloaded updater bundles + `.sig` files, and the repository's `tauri.conf.json`.
@@ -493,15 +627,11 @@ export function finalizeLatestJson({
     throw new Error(`Invalid RELEASE_REPO "${cleanRepo}": expected "owner/repo"`);
   }
 
-  if (!releaseMeta || typeof releaseMeta !== "object") {
-    throw new Error("Invalid release metadata: expected JSON object");
-  }
-  if (typeof releaseMeta.tagName === "string" && releaseMeta.tagName.trim()) {
-    if (releaseMeta.tagName.trim() !== cleanTag) {
-      throw new Error(
-        `Release metadata tagName "${releaseMeta.tagName}" does not match RELEASE_TAG "${cleanTag}"`,
-      );
-    }
+  const normalizedMeta = resolveReleaseMetadata(releaseMeta, cleanTag);
+  if (normalizedMeta.tagName && normalizedMeta.tagName !== cleanTag) {
+    throw new Error(
+      `Release metadata tagName "${normalizedMeta.tagName}" does not match RELEASE_TAG "${cleanTag}"`,
+    );
   }
 
   if (tauriConf !== undefined && tauriConf !== null) {
@@ -523,7 +653,7 @@ export function finalizeLatestJson({
   const parsedPubkey = parseMinisignPublicKey(rawPubkey);
 
   const releaseAssets = new Map();
-  for (const asset of Array.isArray(releaseMeta.assets) ? releaseMeta.assets : []) {
+  for (const asset of normalizedMeta.assets) {
     if (asset && typeof asset === "object" && typeof asset.name === "string" && asset.name.trim()) {
       const name = asset.name;
       if (
@@ -582,15 +712,12 @@ export function finalizeLatestJson({
   const notes =
     typeof existingManifest?.notes === "string" && existingManifest.notes.trim()
       ? existingManifest.notes
-      : typeof releaseMeta.body === "string"
-        ? releaseMeta.body
-        : "";
+      : normalizedMeta.body;
 
   const nowIso = now instanceof Date ? now.toISOString() : String(now);
-  const pubDate =
-    typeof existingManifest?.pub_date === "string" && existingManifest.pub_date.trim()
-      ? existingManifest.pub_date.trim()
-      : releaseMeta.publishedAt || releaseMeta.createdAt || nowIso;
+  const pubDate = isValidPubDate(existingManifest?.pub_date)
+    ? existingManifest.pub_date.trim()
+    : normalizedMeta.publishedAt || normalizedMeta.createdAt || nowIso;
 
   const verifiedCache = new Map();
 
@@ -632,15 +759,12 @@ export function finalizeLatestJson({
       verifiedVersionSources.push("filename");
     }
 
-    const trustedVersion = verified.trustedCommentFields.version;
-    if (trustedVersion !== undefined) {
-      if (trustedVersion !== tagVersion) {
-        throw new Error(
-          `Signed trusted-comment version mismatch in "${sigName}": found "${trustedVersion}", expected "${tagVersion}"`,
-        );
-      }
-      verifiedVersionSources.push("sig-trusted-comment");
-    }
+    validateTrustedCommentMetadata(verified.trustedCommentFields, {
+      assetName,
+      expectedVersion: tagVersion,
+      sigName,
+    });
+    verifiedVersionSources.push("sig-trusted-comment");
 
     if (assetName.endsWith(".app.tar.gz")) {
       const plistInfo = extractAppBundleVersionFromTarGz(verified.data);

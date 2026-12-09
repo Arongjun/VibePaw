@@ -43,6 +43,12 @@ import {
   formatRateNum,
   windowSizeForScale,
 } from "./hud-layout.js";
+import {
+  createUpdaterScheduler,
+  getUpdateCheckedAtMs,
+  isUpdateInfoError,
+  shouldCheckOnMenuClick,
+} from "./updater-scheduler.js";
 
 const PET_CX = 250;
 const PET_CY = 206;
@@ -627,11 +633,15 @@ listen("update-progress", (e) => {
 listen("update-status", (e) => {
   const res = e.payload;
   if (!res) return;
-  const msg = res?.message || "";
-  const isError =
-    !res?.available &&
-    (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
-  S.updateInfo = { ...res, checking: false, checked: true, error: isError };
+  const isError = isUpdateInfoError(res);
+  S.updateInfo = {
+    ...res,
+    checking: false,
+    checked: true,
+    error: isError,
+    checkedAt: getUpdateCheckedAtMs(res) ?? Date.now(),
+  };
+  updateScheduler?.notifyExternalResult(S.updateInfo);
   updateMenuState();
   scheduleTraySync(40);
 });
@@ -2491,30 +2501,36 @@ function trayUpdateLabel(u) {
   return null;
 }
 
-async function checkUpdates(silent = false) {
+let updateScheduler = null;
+
+async function checkUpdates(silent = false, { managePrompt = true } = {}) {
   if (!T) {
     if (!silent) {
-      S.updateInfo = { available: false, error: true, message: "仅桌面版支持在线升级" };
+      S.updateInfo = { available: false, error: true, message: "仅桌面版支持在线升级", checkedAt: Date.now() };
       updateMenuState();
       showUpdateToast({ kind: "error", text: "仅桌面版支持在线升级", autoHideMs: 3200 });
     }
-    return;
+    return S.updateInfo;
   }
   if (!silent) {
     await invoke("open_updater_window", { autoCheck: true }).catch(() => {});
-    return;
+    return S.updateInfo;
   }
-  if (S.updateInfo?.checking) return;
+  if (S.updateInfo?.checking) return S.updateInfo;
   S.updateInfo = { ...(S.updateInfo || {}), checking: true, error: false };
   try {
-    const res = await invoke("check_for_update");
-    const msg = res?.message || "";
-    const isError =
-      !res?.available &&
-      (msg.includes("超时") || msg.includes("失败") || msg.includes("无法连接") || msg.includes("未就绪"));
-    S.updateInfo = { ...res, checking: false, checked: true, error: isError };
-    if (res?.available && !S.autostartSilent) {
+    const res = await invoke("check_for_update", { manual: false });
+    const isError = isUpdateInfoError(res);
+    S.updateInfo = {
+      ...res,
+      checking: false,
+      checked: true,
+      error: isError,
+      checkedAt: getUpdateCheckedAtMs(res) ?? Date.now(),
+    };
+    if (managePrompt && res?.available && !S.autostartSilent) {
       // 启动后台检查发现新版本时，直接弹出屏幕居中的软件更新窗口（开机静默启动仅更新角标不弹窗）
+      updateScheduler?.markPromptedVersion(res.version);
       await invoke("open_updater_window", { autoCheck: false }).catch(() => {});
     }
   } catch {
@@ -2523,11 +2539,13 @@ async function checkUpdates(silent = false) {
       checking: false,
       checked: true,
       error: true,
-      message: null,
+      message: "检查更新失败，请检查网络或代理后重试",
+      checkedAt: Date.now(),
     };
   }
   updateMenuState();
   scheduleTraySync(0);
+  return S.updateInfo;
 }
 
 async function handleUpdateAction() {
@@ -2537,7 +2555,10 @@ async function handleUpdateAction() {
     return;
   }
   hideUpdateToast();
-  const shouldCheck = !S.updateInfo?.available && !S.updateInfo?.installing;
+  if (S.updateInfo?.available && S.updateInfo?.version) {
+    updateScheduler?.markPromptedVersion(S.updateInfo.version);
+  }
+  const shouldCheck = shouldCheckOnMenuClick(S.updateInfo);
   await invoke("open_updater_window", { autoCheck: shouldCheck }).catch(() => {
     checkUpdates(false);
   });
@@ -3253,7 +3274,10 @@ async function recenter() {
 
 async function checkPermission(interactive) {
   if (!T) return true;
-  if (interactive) S.autostartSilent = false;
+  if (interactive) {
+    S.autostartSilent = false;
+    updateScheduler?.clearAutostartSilent();
+  }
   const ok = await invoke("accessibility_trusted");
   S.permission = !!ok;
   if (!ok) {
@@ -3476,7 +3500,9 @@ function updateMenuState() {
   const upBadge = document.getElementById("update-badge");
   if (upBtn && upLabel && upBadge) {
     const u = S.updateInfo;
+    const isErr = isUpdateInfoError(u);
     upBtn.classList.toggle("update-ready", !!u?.available);
+    upBtn.classList.toggle("muted", !u?.available && !u?.installing && !u?.checking && isErr);
     upBadge.hidden = !u?.available;
     if (u?.installing) {
       upLabel.textContent =
@@ -3493,11 +3519,14 @@ function updateMenuState() {
       upLabel.textContent = "正在检查更新…";
     } else if (u?.available && u.version) {
       upLabel.textContent = `升级到 v${u.version}`;
+    } else if (isErr) {
+      upLabel.textContent = "检查更新失败 · 点击重试";
     } else if (u?.message) {
       upLabel.textContent = u.message;
     } else {
       upLabel.textContent = "检查更新";
     }
+    upBtn.title = isErr ? (u?.message || "检查更新失败，点击重试") : upLabel.textContent;
   }
   // 有权限时不占一行；没权限才显示成醒目的橙色入口
   const permEl = menuEl.querySelector("[data-perm]");
@@ -4305,7 +4334,19 @@ async function start() {
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }
-    setTimeout(() => checkUpdates(true), 8000);
+    updateScheduler = createUpdaterScheduler({
+      launchedByAutostart: S.autostartSilent,
+      onAutostartSilentChange: (silent) => {
+        S.autostartSilent = silent;
+      },
+      checkUpdate: () => checkUpdates(true, { managePrompt: false }),
+      onPromptUpdate: async (info) => {
+        if (info?.available && !S.autostartSilent) {
+          await invoke("open_updater_window", { autoCheck: false }).catch(() => {});
+        }
+      },
+    });
+    updateScheduler.start();
     if (!isObsMode && !starPrompt.isFinished()) {
       const starTimer = setInterval(() => {
         if (starPrompt.isFinished()) {

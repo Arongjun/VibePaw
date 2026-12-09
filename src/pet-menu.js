@@ -5,6 +5,7 @@ import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
+import { isUpdateInfoError } from "./updater-scheduler.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -323,7 +324,9 @@ function applyState(st) {
   const upBadge = document.getElementById("update-badge");
   if (upBtn && upLabel && upBadge) {
     const u = st.updateInfo;
+    const isErr = isUpdateInfoError(u);
     upBtn.classList.toggle("update-ready", !!u?.available);
+    upBtn.classList.toggle("muted", !u?.available && !u?.installing && !u?.checking && isErr);
     upBadge.hidden = !u?.available;
     if (u?.installing) {
       upLabel.textContent =
@@ -340,12 +343,14 @@ function applyState(st) {
       upLabel.textContent = "正在检查更新…";
     } else if (u?.available && u.version) {
       upLabel.textContent = `升级到 v${u.version}`;
+    } else if (isErr) {
+      upLabel.textContent = "检查更新失败 · 点击重试";
     } else if (u?.message) {
       upLabel.textContent = u.message;
     } else {
       upLabel.textContent = "检查更新";
     }
-    upBtn.title = upLabel.textContent;
+    upBtn.title = isErr ? (u?.message || "检查更新失败，点击重试") : upLabel.textContent;
   }
 
   const permEl = menuEl.querySelector("[data-perm]");

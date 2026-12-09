@@ -5,9 +5,10 @@
 
 use serde::Serialize;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use tokio::sync::broadcast;
 
 const OFFICIAL_DL_HOST: &str = "dl.vibepaw.app";
 const OFFICIAL_LATEST_URL: &str = "https://dl.vibepaw.app/latest/latest.json";
@@ -24,9 +25,11 @@ const GITHUB_MIRROR_PREFIXES: &[&str] = &[
     "https://ghfast.top/",
 ];
 
-/// 自有专线使用更短超时，域名未部署或网络异常时快速无感回退到 GitHub 镜像链
-const OFFICIAL_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+/// 自有专线使用 5s 超时，兼顾国内弱网抖动与快速多镜像并发收敛
+const OFFICIAL_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const FALLBACK_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
+/// 已发现更新的缓存有效期（10 分钟）；超时或用户手动打开时重新核验最新版本，避免滞留在中间版本
+const AVAILABLE_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateRoute {
@@ -73,14 +76,50 @@ pub struct CachedUpdate {
 pub struct UpdaterInner {
     pub cached: Option<CachedUpdate>,
     pub last_info: Option<UpdateInfo>,
+    pub last_checked_at: Option<Instant>,
+    pub available_checked_at: Option<Instant>,
+    pub inflight_check: Option<broadcast::Sender<UpdateInfo>>,
     pub installing: bool,
     pub phase: Option<String>,
     pub percent: Option<u8>,
     pub auto_check: bool,
 }
 
+impl UpdaterInner {
+    fn is_available_cache_stale(&self, now: Instant) -> bool {
+        let Some(info) = self.last_info.as_ref() else {
+            return false;
+        };
+        if !info.available {
+            return false;
+        }
+        self.available_checked_at
+            .map(|checked| now.saturating_duration_since(checked) >= AVAILABLE_CACHE_TTL)
+            .unwrap_or(true)
+    }
+
+    fn should_auto_check_on_open(&self, now: Instant) -> bool {
+        if self.installing {
+            return false;
+        }
+        match self.last_info.as_ref() {
+            None => true,
+            Some(info) => !info.available || self.is_available_cache_stale(now),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PendingUpdate(pub Mutex<UpdaterInner>);
+
+pub fn should_auto_check_on_open(pending: &PendingUpdate) -> bool {
+    pending
+        .0
+        .lock()
+        .ok()
+        .map(|guard| guard.should_auto_check_on_open(Instant::now()))
+        .unwrap_or(true)
+}
 
 #[derive(Clone, Serialize)]
 pub struct UpdaterSnapshot {
@@ -92,14 +131,16 @@ pub struct UpdaterSnapshot {
     pub auto_check: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UpdateInfo {
     pub available: bool,
+    pub error: bool,
     pub current: String,
     pub version: Option<String>,
     pub notes: Option<String>,
     pub source: Option<String>,
     pub message: String,
+    pub checked_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -200,10 +241,92 @@ fn parse_custom_mirror_route(raw: &str) -> Option<UpdateRoute> {
         return Some(UpdateRoute::OfficialDirect);
     }
     let parsed = Url::parse(trimmed).ok()?;
-    if parsed.scheme() != "https" || parsed.host_str().is_none() {
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
         return None;
     }
     Some(UpdateRoute::GithubMirror(ensure_trailing_slash(trimmed)))
+}
+
+/// 脱敏日志中的 URL：仅保留 host + path，剔除 userinfo、query、fragment 及内嵌镜像 URL 中的凭据/查询串。
+fn sanitize_url_for_log(raw: &str) -> String {
+    let Ok(parsed) = Url::parse(raw) else {
+        return "<invalid-url>".to_string();
+    };
+    let host = parsed.host_str().unwrap_or("<unknown>");
+    let raw_path = parsed.path();
+    let stripped_path = raw_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(raw_path);
+    // 若镜像路径中内嵌了 `https://user:pass@host/...`，剔除内嵌 userinfo
+    let safe_path = if let Some(scheme_idx) = stripped_path.find("://") {
+        let after_scheme = &stripped_path[scheme_idx + 3..];
+        let next_slash = after_scheme.find('/').unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..next_slash];
+        if let Some(at_idx) = authority.rfind('@') {
+            format!(
+                "{}{}{}",
+                &stripped_path[..scheme_idx + 3],
+                &authority[at_idx + 1..],
+                &after_scheme[next_slash..]
+            )
+        } else {
+            stripped_path.to_string()
+        }
+    } else {
+        stripped_path.to_string()
+    };
+    format!("{host}{safe_path}")
+}
+
+/// 将底层传输或校验异常归类为简短枚举标签，避免在日志或错误提示中泄露原始 URL、凭据或底层传输堆栈。
+fn summarize_error_category(err: &str) -> &'static str {
+    let low = err.to_lowercase();
+    if low.contains("timed out") || low.contains("timeout") {
+        "timeout"
+    } else if is_targets_not_found_error(err) {
+        "targets_not_found"
+    } else if low.contains("signed version")
+        || low.contains("requiresignedversion")
+        || low.contains("signature")
+        || low.contains("minisign")
+        || low.contains("key id")
+    {
+        "signature_verification_failed"
+    } else if low.contains("could not fetch a valid release json")
+        || low.contains("releasenotfound")
+    {
+        "release_not_found"
+    } else if low.contains("json") || low.contains("deserialize") || low.contains("semver") {
+        "invalid_manifest"
+    } else if low.contains("tls") || low.contains("ssl") || low.contains("cert") {
+        "tls_error"
+    } else if low.contains("dns")
+        || low.contains("connect")
+        || low.contains("network")
+        || low.contains("reqwest")
+        || low.contains("hyper")
+        || low.contains("sending request")
+    {
+        "network_error"
+    } else {
+        "updater_error"
+    }
+}
+
+fn classify_download_error(err: &str) -> String {
+    match summarize_error_category(err) {
+        "signature_verification_failed" => "安装包签名或版本校验失败，已拒绝安装".to_string(),
+        "timeout" => "安装包下载超时，请稍后重试".to_string(),
+        "tls_error" => "安全连接建立失败，请检查系统时间或网络代理后重试".to_string(),
+        _ => "安装包下载失败，请检查网络或代理后重试".to_string(),
+    }
 }
 
 fn ordered_routes_with(
@@ -305,18 +428,154 @@ fn download_candidates(
     download_candidates_with(raw_download_url, preferred, env_val.as_deref())
 }
 
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_targets_not_found_error(err: &str) -> bool {
+    let low = err.to_lowercase();
+    low.contains("platforms` object")
+        || low.contains("targetsnotfound")
+        || low.contains("targetnotfound")
+        || (low.contains("platform") && low.contains("not found"))
+}
+
 fn classify_check_error(err: &str) -> String {
     let low = err.to_lowercase();
     if low.contains("timed out") || low.contains("timeout") {
         "连接更新服务器超时，请稍后重试".to_string()
-    } else if low.contains("404")
-        || low.contains("not found")
-        || low.contains("could not fetch")
-        || low.contains("release")
-    {
-        "已是最新版本（暂无线上更新包）".to_string()
+    } else if is_targets_not_found_error(err) {
+        "新版本安装包正在同步中，请稍后重试".to_string()
     } else {
-        "无法连接更新服务器，请检查网络".to_string()
+        "检查更新失败，请检查网络或代理后重试".to_string()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RouteCheckOutcome<T> {
+    Available { version: String, item: T },
+    UpToDate,
+    Failed(String),
+}
+
+fn parse_semver(raw: &str) -> Option<semver::Version> {
+    semver::Version::parse(raw.trim().trim_start_matches('v')).ok()
+}
+
+/// 在多镜像探测结果中选出最高可用版本：
+/// - 永不因主线路缓存滞后返回 `UpToDate` (`Ok(None)`) 或 `TargetsNotFound` 而提前短路；
+/// - 使用 `semver::Version` 比较所有有效候选并始终选择最高版本，版本号相同则优先 `OfficialDirect`（国内专线直连）；
+/// - 仅当至少一个镜像返回有效清单且版本 <= 当前版本（`UpToDate`）且无任何更高版本时，才判定为已是最新；
+/// - 若所有线路均失败，返回 `Err`（绝不伪装成「已是最新版本」）。
+fn select_best_update_candidate<T>(
+    outcomes: Vec<(UpdateRoute, RouteCheckOutcome<T>)>,
+) -> Result<(Option<T>, UpdateRoute), String> {
+    let mut best_available: Option<(UpdateRoute, Option<semver::Version>, String, T)> = None;
+    let mut up_to_date_route: Option<UpdateRoute> = None;
+    let mut first_error: Option<String> = None;
+    let mut targets_not_found_error: Option<String> = None;
+
+    for (route, outcome) in outcomes {
+        match outcome {
+            RouteCheckOutcome::Available { version, item } => {
+                let parsed = parse_semver(&version);
+                let should_replace = match &best_available {
+                    None => true,
+                    Some((best_route, best_parsed, best_raw, _)) => match (&parsed, best_parsed) {
+                        (Some(cand_v), Some(best_v)) => {
+                            if cand_v > best_v {
+                                true
+                            } else if cand_v == best_v {
+                                matches!(route, UpdateRoute::OfficialDirect)
+                                    && !matches!(best_route, UpdateRoute::OfficialDirect)
+                            } else {
+                                false
+                            }
+                        }
+                        (Some(_), None) => true,
+                        (None, Some(_)) => false,
+                        (None, None) => {
+                            if version != *best_raw {
+                                version > *best_raw
+                            } else {
+                                matches!(route, UpdateRoute::OfficialDirect)
+                                    && !matches!(best_route, UpdateRoute::OfficialDirect)
+                            }
+                        }
+                    },
+                };
+                if should_replace {
+                    best_available = Some((route, parsed, version, item));
+                }
+            }
+            RouteCheckOutcome::UpToDate => {
+                if up_to_date_route.is_none() || matches!(route, UpdateRoute::OfficialDirect) {
+                    up_to_date_route = Some(route);
+                }
+            }
+            RouteCheckOutcome::Failed(err) => {
+                if !err.is_empty() {
+                    if targets_not_found_error.is_none() && is_targets_not_found_error(&err) {
+                        targets_not_found_error = Some(err.clone());
+                    }
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((route, _, _, item)) = best_available {
+        return Ok((Some(item), route));
+    }
+    if let Some(route) = up_to_date_route {
+        return Ok((None, route));
+    }
+    Err(targets_not_found_error
+        .or(first_error)
+        .unwrap_or_else(|| "更新器初始化失败".to_string()))
+}
+
+fn build_update_info(
+    current: String,
+    result: Result<(Option<(&str, Option<String>)>, UpdateRoute), String>,
+    checked_at_ms: u64,
+) -> UpdateInfo {
+    match result {
+        Ok((Some((version, notes)), route)) => UpdateInfo {
+            available: true,
+            error: false,
+            current,
+            version: Some(version.to_string()),
+            notes,
+            source: Some(route.label().to_string()),
+            message: format!("发现新版本 v{version}"),
+            checked_at_ms: Some(checked_at_ms),
+        },
+        Ok((None, route)) => UpdateInfo {
+            available: false,
+            error: false,
+            current,
+            version: None,
+            notes: None,
+            source: Some(route.label().to_string()),
+            message: "已是最新版本".to_string(),
+            checked_at_ms: Some(checked_at_ms),
+        },
+        Err(err) => UpdateInfo {
+            available: false,
+            error: true,
+            current,
+            version: None,
+            notes: None,
+            source: None,
+            message: classify_check_error(&err),
+            checked_at_ms: Some(checked_at_ms),
+        },
     }
 }
 
@@ -342,56 +601,70 @@ fn emit_phase(app: &AppHandle, phase: &str, percent: Option<u8>, finished: bool)
     );
 }
 
-async fn check_across_mirrors(
+async fn check_single_route(
     app: &AppHandle,
-) -> Result<(Option<CachedUpdate>, UpdateRoute), String> {
-    let mut last_err = String::new();
-    for route in ordered_routes(None) {
-        let endpoint_str = route.check_endpoint();
-        let Ok(url) = Url::parse(&endpoint_str) else {
-            continue;
-        };
-        let updater = match app
-            .updater_builder()
-            .endpoints(vec![url])
-            .and_then(|b| b.timeout(route.check_timeout()).build())
-        {
-            Ok(u) => u,
-            Err(e) => {
-                last_err = e.to_string();
-                continue;
-            }
-        };
+    route: UpdateRoute,
+    force_refresh: bool,
+) -> (UpdateRoute, RouteCheckOutcome<CachedUpdate>) {
+    let endpoint_str = route.check_endpoint();
+    let Ok(url) = Url::parse(&endpoint_str) else {
+        return (route, RouteCheckOutcome::Failed("无效的更新地址".to_string()));
+    };
+    let mut builder_res = app.updater_builder().endpoints(vec![url]);
+    if force_refresh {
+        // 仅在用户主动手动检查时发送 no-cache，后台轮询依赖边缘 60s s-maxage 缓存避免放大回源
+        builder_res = builder_res
+            .and_then(|b| b.header("Cache-Control", "no-cache"))
+            .and_then(|b| b.header("Pragma", "no-cache"));
+    }
+    let updater = match builder_res.and_then(|b| b.timeout(route.check_timeout()).build()) {
+        Ok(u) => u,
+        Err(e) => {
+            return (route, RouteCheckOutcome::Failed(e.to_string()));
+        }
+    };
 
-        match updater.check().await {
-            Ok(Some(update)) => {
-                return Ok((
-                    Some(CachedUpdate {
-                        update,
-                        route: route.clone(),
-                    }),
-                    route,
-                ));
-            }
-            Ok(None) => {
-                return Ok((None, route));
-            }
-            Err(e) => {
-                last_err = e.to_string();
-                eprintln!(
-                    "[updater] route '{}' ({}) failed: {}",
-                    route.label(),
-                    endpoint_str,
-                    last_err
-                );
-            }
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            let cached = CachedUpdate {
+                update,
+                route: route.clone(),
+            };
+            (
+                route,
+                RouteCheckOutcome::Available {
+                    version,
+                    item: cached,
+                },
+            )
+        }
+        Ok(None) => (route, RouteCheckOutcome::UpToDate),
+        Err(e) => {
+            let err_str = e.to_string();
+            eprintln!(
+                "[updater] route '{}' ({}) failed: {}",
+                route.label(),
+                sanitize_url_for_log(&endpoint_str),
+                summarize_error_category(&err_str)
+            );
+            (route, RouteCheckOutcome::Failed(err_str))
         }
     }
-    Err(if last_err.is_empty() {
-        "更新器初始化失败".to_string()
-    } else {
-        last_err
-    })
+}
+
+async fn check_across_mirrors(
+    app: &AppHandle,
+    force_refresh: bool,
+) -> Result<(Option<CachedUpdate>, UpdateRoute), String> {
+    let routes = ordered_routes(None);
+    let outcomes = futures_util::future::join_all(
+        routes
+            .into_iter()
+            .map(|route| check_single_route(app, route, force_refresh)),
+    )
+    .await;
+    select_best_update_candidate(outcomes)
 }
 
 async fn download_with_mirrors(
@@ -409,6 +682,9 @@ async fn download_with_mirrors(
         let mut candidate = base_update.clone();
         candidate.download_url = dl_url;
         candidate.timeout = Some(Duration::from_secs(90));
+        // 清单探测附带了 no-cache，下载不可变版本安装包时移除以便走 CDN 缓存加速
+        candidate.headers.remove("cache-control");
+        candidate.headers.remove("pragma");
 
         let mut downloaded: u64 = 0;
         let app_prog = app.clone();
@@ -466,13 +742,13 @@ async fn download_with_mirrors(
                 eprintln!(
                     "[updater] download via '{}' ({}) failed: {}",
                     route.label(),
-                    dl_str,
-                    last_err
+                    sanitize_url_for_log(&dl_str),
+                    summarize_error_category(&last_err)
                 );
             }
         }
     }
-    Err(format!("安装包下载或校验失败: {last_err}"))
+    Err(classify_download_error(&last_err))
 }
 
 #[tauri::command]
@@ -546,69 +822,118 @@ pub async fn open_updater_window(
     pending: State<'_, PendingUpdate>,
     auto_check: Option<bool>,
 ) -> Result<(), String> {
-    let should_check = auto_check.unwrap_or(true);
-    if let Ok(mut guard) = pending.0.lock() {
-        guard.auto_check = should_check;
-    }
+    let should_check = if let Ok(mut guard) = pending.0.lock() {
+        let requested = auto_check.unwrap_or_else(|| guard.should_auto_check_on_open(Instant::now()));
+        let effective = if guard.installing {
+            false
+        } else {
+            requested || guard.is_available_cache_stale(Instant::now())
+        };
+        guard.auto_check = effective;
+        effective
+    } else {
+        auto_check.unwrap_or(true)
+    };
     open_updater_window_inner(&app, should_check)
+}
+
+struct InflightCheckGuard<'a> {
+    pending: &'a PendingUpdate,
+    completed: bool,
+}
+
+impl Drop for InflightCheckGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut guard) = self.pending.0.lock() {
+                guard.inflight_check = None;
+            }
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn check_for_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
+    manual: Option<bool>,
 ) -> Result<UpdateInfo, String> {
     let current = app.package_info().version.to_string();
+    let force_refresh = manual.unwrap_or(false);
 
-    let info = match check_across_mirrors(&app).await {
+    // 并发去重：若已有进行中的更新检查，等待并复用同一批多镜像探测结果
+    let waiter_rx = {
+        let mut guard = pending.0.lock().map_err(|e| e.to_string())?;
+        if let Some(tx) = guard.inflight_check.as_ref() {
+            Some(tx.subscribe())
+        } else {
+            let (tx, _rx) = broadcast::channel(1);
+            guard.inflight_check = Some(tx);
+            None
+        }
+    };
+
+    if let Some(mut rx) = waiter_rx {
+        if let Ok(info) = rx.recv().await {
+            return Ok(info);
+        }
+        // Leader dropped before producing a result; fall through to return last_info or re-run once.
+        if let Ok(guard) = pending.0.lock() {
+            if let Some(info) = guard.last_info.clone() {
+                return Ok(info);
+            }
+        }
+    }
+
+    let mut inflight_guard = InflightCheckGuard {
+        pending: pending.inner(),
+        completed: false,
+    };
+
+    let check_res = check_across_mirrors(&app, force_refresh).await;
+    let now = Instant::now();
+    let checked_at_ms = now_unix_ms();
+
+    let (info, next_cached) = match check_res {
         Ok((Some(cached), route)) => {
             let version = cached.update.version.clone();
             let notes = cached.update.body.clone();
-            let source = Some(route.label().to_string());
-            let res = UpdateInfo {
-                available: true,
-                current,
-                version: Some(version.clone()),
-                notes,
-                source,
-                message: format!("发现新版本 v{version}"),
-            };
-            if let Ok(mut guard) = pending.0.lock() {
-                guard.cached = Some(cached);
-                guard.last_info = Some(res.clone());
-            }
-            res
+            let res = build_update_info(current, Ok((Some((&version, notes)), route)), checked_at_ms);
+            (res, Some(Some(cached)))
         }
         Ok((None, route)) => {
-            let res = UpdateInfo {
-                available: false,
-                current,
-                version: None,
-                notes: None,
-                source: Some(route.label().to_string()),
-                message: "已是最新版本".to_string(),
-            };
-            if let Ok(mut guard) = pending.0.lock() {
-                guard.cached = None;
-                guard.last_info = Some(res.clone());
-            }
-            res
+            let res = build_update_info(current, Ok((None, route)), checked_at_ms);
+            (res, Some(None))
         }
         Err(err) => {
-            let res = UpdateInfo {
-                available: false,
-                current,
-                version: None,
-                notes: None,
-                source: None,
-                message: classify_check_error(&err),
-            };
-            if let Ok(mut guard) = pending.0.lock() {
-                guard.last_info = Some(res.clone());
-            }
-            res
+            let res = build_update_info(current, Err(err), checked_at_ms);
+            (res, None)
         }
     };
+
+    let tx_opt = if let Ok(mut guard) = pending.0.lock() {
+        guard.last_checked_at = Some(now);
+        match next_cached {
+            Some(Some(cached)) => {
+                guard.cached = Some(cached);
+                guard.available_checked_at = Some(now);
+            }
+            Some(None) => {
+                guard.cached = None;
+                guard.available_checked_at = None;
+            }
+            None => {}
+        }
+        guard.last_info = Some(info.clone());
+        guard.inflight_check.take()
+    } else {
+        None
+    };
+    inflight_guard.completed = true;
+
+    if let Some(tx) = tx_opt {
+        let _ = tx.send(info.clone());
+    }
 
     let _ = app.emit("update-status", &info);
     Ok(info)
@@ -618,19 +943,35 @@ async fn resolve_cached_update(
     app: &AppHandle,
     pending: &State<'_, PendingUpdate>,
 ) -> Result<CachedUpdate, String> {
-    if let Ok(guard) = pending.0.lock() {
-        if let Some(cached) = guard.cached.clone() {
+    let now = Instant::now();
+    let (cached_opt, is_stale) = if let Ok(guard) = pending.0.lock() {
+        (guard.cached.clone(), guard.is_available_cache_stale(now))
+    } else {
+        (None, true)
+    };
+    if let Some(cached) = cached_opt.clone() {
+        if !is_stale {
             return Ok(cached);
         }
     }
-    match check_across_mirrors(app).await? {
-        (Some(cached), _) => {
+    match check_across_mirrors(app, true).await {
+        Ok((Some(fresh), _)) => {
             if let Ok(mut guard) = pending.0.lock() {
-                guard.cached = Some(cached.clone());
+                let t = Instant::now();
+                guard.cached = Some(fresh.clone());
+                guard.last_checked_at = Some(t);
+                guard.available_checked_at = Some(t);
             }
-            Ok(cached)
+            Ok(fresh)
         }
-        (None, _) => Err("当前已是最新版本".to_string()),
+        Ok((None, _)) => Err("当前已是最新版本".to_string()),
+        Err(err) => {
+            if let Some(fallback_cached) = cached_opt {
+                Ok(fallback_cached)
+            } else {
+                Err(err)
+            }
+        }
     }
 }
 
@@ -815,7 +1156,10 @@ pub async fn install_update(
                 relaunch_macos_bundle_and_quit(&app, &bundle);
                 return Ok(());
             } else if let Err(err) = inplace_res {
-                eprintln!("[updater] macOS in-place install failed, falling back to DMG: {err}");
+                eprintln!(
+                    "[updater] macOS in-place install failed ({}), falling back to DMG",
+                    summarize_error_category(&err)
+                );
             }
         }
 
@@ -995,12 +1339,16 @@ pub fn open_external_url(url: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_mirror_url, dmg_volume_name, download_candidates_with, is_allowed_external_url,
-        is_official_dl_url, official_dl_to_github_url, ordered_routes_with,
-        resolve_inplace_macos_bundle, UpdateRoute, FALLBACK_CHECK_TIMEOUT, OFFICIAL_CHECK_TIMEOUT,
-        OFFICIAL_LATEST_URL, OFFICIAL_WORKSHOP_URL, RELEASE_LATEST_URL,
+        build_mirror_url, build_update_info, classify_check_error, classify_download_error,
+        dmg_volume_name, download_candidates_with, is_allowed_external_url, is_official_dl_url,
+        official_dl_to_github_url, ordered_routes_with, parse_custom_mirror_route,
+        resolve_inplace_macos_bundle, sanitize_url_for_log, select_best_update_candidate,
+        summarize_error_category, RouteCheckOutcome, UpdateRoute, UpdaterInner,
+        AVAILABLE_CACHE_TTL, FALLBACK_CHECK_TIMEOUT, OFFICIAL_CHECK_TIMEOUT, OFFICIAL_LATEST_URL,
+        OFFICIAL_WORKSHOP_URL, RELEASE_LATEST_URL,
     };
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn dmg_volume_name_formats_version() {
@@ -1307,5 +1655,325 @@ mod tests {
             resolve_inplace_macos_bundle(Path::new("/Users/dev/project/target/debug/vibepaw")),
             None
         );
+    }
+
+    #[test]
+    fn official_check_timeout_is_five_seconds_and_config_drops_legacy_active_flag() {
+        assert_eq!(OFFICIAL_CHECK_TIMEOUT, Duration::from_secs(5));
+        assert!(OFFICIAL_CHECK_TIMEOUT < FALLBACK_CHECK_TIMEOUT);
+
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let conf_text = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
+        let conf: serde_json::Value = serde_json::from_str(&conf_text).unwrap();
+        let updater_cfg = conf["plugins"]["updater"]
+            .as_object()
+            .expect("plugins.updater must be an object");
+        assert!(
+            !updater_cfg.contains_key("active"),
+            "plugins.updater must not contain obsolete Tauri v1 `active` key"
+        );
+        assert_eq!(
+            updater_cfg.get("requireSignedVersion"),
+            Some(&serde_json::json!(true)),
+            "plugins.updater.requireSignedVersion must be enabled"
+        );
+    }
+
+    #[test]
+    fn custom_mirror_rejects_userinfo_query_fragment_and_sanitizes_log_urls_and_errors() {
+        // Valid HTTPS custom mirror accepted
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com"),
+            Some(UpdateRoute::GithubMirror(
+                "https://mirror.example.com/".to_string()
+            ))
+        );
+
+        // Mirror URLs with userinfo, password, query, or fragment MUST be rejected
+        assert_eq!(
+            parse_custom_mirror_route("https://user:secret@mirror.example.com/"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://token@mirror.example.com"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com/?token=secret"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("https://mirror.example.com/#frag"),
+            None
+        );
+        assert_eq!(
+            parse_custom_mirror_route("http://mirror.example.com/"),
+            None
+        );
+
+        // sanitize_url_for_log strips scheme, userinfo, query, and fragment (host + path only)
+        let redacted = sanitize_url_for_log(
+            "https://alice:topsecret@dl.vibepaw.app/latest/latest.json?sig=abc#hash",
+        );
+        assert_eq!(redacted, "dl.vibepaw.app/latest/latest.json");
+        assert!(!redacted.contains("alice"));
+        assert!(!redacted.contains("topsecret"));
+        assert!(!redacted.contains("sig=abc"));
+
+        let embedded = sanitize_url_for_log(
+            "https://gh-proxy.com/https://user:pass@github.com/Arongjun/VibePaw/releases/latest/download/latest.json?token=xyz",
+        );
+        assert!(!embedded.contains("user"));
+        assert!(!embedded.contains("pass"));
+        assert!(!embedded.contains("token=xyz"));
+        assert!(embedded.starts_with("gh-proxy.com/"));
+
+        assert_eq!(sanitize_url_for_log("not a url"), "<invalid-url>");
+
+        // Concise error categories & download messages never leak raw URLs or transport traces
+        assert_eq!(
+            summarize_error_category("error sending request for url (https://secret@example.com/x): operation timed out"),
+            "timeout"
+        );
+        assert_eq!(
+            summarize_error_category("The update signature does not specify the version it was signed for, which `requireSignedVersion` requires."),
+            "signature_verification_failed"
+        );
+        assert_eq!(
+            summarize_error_category("Could not fetch a valid release JSON from the remote"),
+            "release_not_found"
+        );
+        let dl_msg = classify_download_error(
+            "error sending request for url (https://user:pass@evil.example/pkg?token=123): connection reset",
+        );
+        assert!(!dl_msg.contains("evil.example"));
+        assert!(!dl_msg.contains("token=123"));
+        assert!(!dl_msg.contains("user:pass"));
+    }
+
+    #[test]
+    fn select_best_update_candidate_covers_all_six_multi_mirror_cases() {
+        let gh_proxy = UpdateRoute::GithubMirror("https://gh-proxy.com/".to_string());
+        let gh_fast = UpdateRoute::GithubMirror("https://ghfast.top/".to_string());
+
+        // Case 1: primary returns stale Ok(None) (UpToDate) + backup has newer version -> selects backup
+        let case1 = select_best_update_candidate(vec![
+            (UpdateRoute::OfficialDirect, RouteCheckOutcome::UpToDate),
+            (
+                gh_proxy.clone(),
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "proxy-1.6.13",
+                },
+            ),
+            (
+                UpdateRoute::GithubDirect,
+                RouteCheckOutcome::Failed("operation timed out".to_string()),
+            ),
+        ]);
+        assert_eq!(case1, Ok((Some("proxy-1.6.13"), gh_proxy.clone())));
+
+        // Case 2: primary returns intermediate version + backup has higher version -> selects higher semver
+        let case2 = select_best_update_candidate(vec![
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Available {
+                    version: "1.6.12".to_string(),
+                    item: "official-1.6.12",
+                },
+            ),
+            (
+                gh_proxy.clone(),
+                RouteCheckOutcome::Available {
+                    version: "1.6.14".to_string(),
+                    item: "proxy-1.6.14",
+                },
+            ),
+            (
+                UpdateRoute::GithubDirect,
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "github-1.6.13",
+                },
+            ),
+        ]);
+        assert_eq!(case2, Ok((Some("proxy-1.6.14"), gh_proxy.clone())));
+
+        // Case 3: primary & backup return same newer version -> prefers OfficialDirect regardless of order
+        let case3a = select_best_update_candidate(vec![
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "official-1.6.13",
+                },
+            ),
+            (
+                gh_proxy.clone(),
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "proxy-1.6.13",
+                },
+            ),
+        ]);
+        assert_eq!(
+            case3a,
+            Ok((Some("official-1.6.13"), UpdateRoute::OfficialDirect))
+        );
+
+        let case3b = select_best_update_candidate(vec![
+            (
+                gh_proxy.clone(),
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "proxy-1.6.13",
+                },
+            ),
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "official-1.6.13",
+                },
+            ),
+        ]);
+        assert_eq!(
+            case3b,
+            Ok((Some("official-1.6.13"), UpdateRoute::OfficialDirect))
+        );
+
+        // Case 4: primary fails with TargetsNotFound + backup has valid release -> selects backup
+        let case4 = select_best_update_candidate(vec![
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Failed(
+                    "None of the fallback platforms `[\"darwin-aarch64\", \"darwin-aarch64-app\"]` were found in the response `platforms` object".to_string(),
+                ),
+            ),
+            (
+                UpdateRoute::GithubDirect,
+                RouteCheckOutcome::Available {
+                    version: "1.6.13".to_string(),
+                    item: "github-1.6.13",
+                },
+            ),
+        ]);
+        assert_eq!(
+            case4,
+            Ok((Some("github-1.6.13"), UpdateRoute::GithubDirect))
+        );
+
+        // Case 5: all routes fail (including URL with /releases/ and ReleaseNotFound) -> Err -> error: true & NEVER "已是最新"
+        let case5: Result<(Option<&str>, UpdateRoute), String> = select_best_update_candidate(vec![
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Failed(
+                    "Could not fetch a valid release JSON from the remote".to_string(),
+                ),
+            ),
+            (
+                gh_proxy.clone(),
+                RouteCheckOutcome::Failed(
+                    "error sending request for url (https://gh-proxy.com/https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json): connection reset".to_string(),
+                ),
+            ),
+            (
+                UpdateRoute::GithubDirect,
+                RouteCheckOutcome::Failed(
+                    "error sending request for url (https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json): dns error".to_string(),
+                ),
+            ),
+        ]);
+        let err_str = case5.expect_err("all-failed routes must return Err");
+        let info5 = build_update_info("1.6.12".to_string(), Err(err_str), 1_700_000_000_000);
+        assert!(!info5.available);
+        assert!(info5.error);
+        assert!(
+            !info5.message.contains("已是最新"),
+            "network/release failure must never be disguised as up-to-date: {}",
+            info5.message
+        );
+
+        // Case 6: one valid UpToDate (<= current) + other routes timeout -> available: false, error: false
+        let case6: Result<(Option<&str>, UpdateRoute), String> = select_best_update_candidate(vec![
+            (
+                UpdateRoute::OfficialDirect,
+                RouteCheckOutcome::Failed("operation timed out".to_string()),
+            ),
+            (gh_fast.clone(), RouteCheckOutcome::UpToDate),
+            (
+                UpdateRoute::GithubDirect,
+                RouteCheckOutcome::Failed("operation timed out".to_string()),
+            ),
+        ]);
+        assert_eq!(case6, Ok((None, gh_fast.clone())));
+        let info6 = build_update_info("1.6.12".to_string(), Ok((None, gh_fast)), 1_700_000_000_000);
+        assert!(!info6.available);
+        assert!(!info6.error);
+        assert_eq!(info6.message, "已是最新版本");
+    }
+
+    #[test]
+    fn classify_check_error_distinguishes_timeout_targets_and_network_without_fake_latest() {
+        // /releases/ URL network failure must NEVER be classified as up-to-date
+        let releases_net_err = classify_check_error(
+            "error sending request for url (https://github.com/Arongjun/VibePaw/releases/latest/download/latest.json): error trying to connect",
+        );
+        assert_eq!(releases_net_err, "检查更新失败，请检查网络或代理后重试");
+        assert!(!releases_net_err.contains("已是最新"));
+
+        // ReleaseNotFound (HTTP 403/404/429/5xx) must NEVER be classified as up-to-date
+        let release_not_found =
+            classify_check_error("Could not fetch a valid release JSON from the remote");
+        assert_eq!(release_not_found, "检查更新失败，请检查网络或代理后重试");
+        assert!(!release_not_found.contains("已是最新"));
+
+        // TargetsNotFound / TargetNotFound -> syncing in progress
+        let targets_missing = classify_check_error(
+            "None of the fallback platforms `[\"darwin-aarch64\", \"darwin-aarch64-app\"]` were found in the response `platforms` object",
+        );
+        assert_eq!(targets_missing, "新版本安装包正在同步中，请稍后重试");
+
+        let single_target_missing = classify_check_error(
+            "the platform `darwin-aarch64` was not found in the response `platforms` object",
+        );
+        assert_eq!(single_target_missing, "新版本安装包正在同步中，请稍后重试");
+
+        // Timeout
+        let timeout_err = classify_check_error(
+            "error sending request for url (https://dl.vibepaw.app/latest/latest.json): operation timed out",
+        );
+        assert_eq!(timeout_err, "连接更新服务器超时，请稍后重试");
+    }
+
+    #[test]
+    fn available_cache_expires_after_ten_minutes_and_serializes_error_flag() {
+        let t0 = Instant::now();
+        let info = build_update_info(
+            "1.6.12".to_string(),
+            Ok((Some(("1.6.13", None)), UpdateRoute::OfficialDirect)),
+            1_700_000_000_000,
+        );
+        let serialized = serde_json::to_value(&info).unwrap();
+        assert_eq!(serialized["available"], serde_json::json!(true));
+        assert_eq!(serialized["error"], serde_json::json!(false));
+        assert_eq!(serialized["checked_at_ms"], serde_json::json!(1_700_000_000_000u64));
+
+        let mut inner = UpdaterInner::default();
+        assert!(inner.should_auto_check_on_open(t0));
+
+        inner.last_info = Some(info);
+        inner.available_checked_at = Some(t0);
+        // Fresh within 10 minutes: no forced re-check
+        assert!(!inner.is_available_cache_stale(t0 + Duration::from_secs(9 * 60 + 59)));
+        assert!(!inner.should_auto_check_on_open(t0 + Duration::from_secs(9 * 60 + 59)));
+
+        // At or beyond 10 minutes: stale -> must re-verify
+        assert!(inner.is_available_cache_stale(t0 + AVAILABLE_CACHE_TTL));
+        assert!(inner.should_auto_check_on_open(t0 + AVAILABLE_CACHE_TTL));
+
+        // While installing, never interrupt with auto-check
+        inner.installing = true;
+        assert!(!inner.should_auto_check_on_open(t0 + AVAILABLE_CACHE_TTL + Duration::from_secs(60)));
     }
 }
