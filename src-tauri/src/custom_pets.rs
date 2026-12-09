@@ -35,6 +35,11 @@ pub const BUILTIN_SKINS: &[(&str, &str, &str)] = &[
 
 pub const ARCHETYPES: &[&str] = &["chubby", "cat", "tall", "cube", "pear", "plush"];
 
+pub const BODY_ARCHETYPES: &[&str] = &[
+    "cat", "capybara", "shiba", "bunny", "bear", "dragon", "duck", "whale", "robot",
+];
+const DEFAULT_BODY_ARCHETYPE: &str = "cat";
+
 pub const EAR_STYLES: &[&str] = &[
     "cat", "bunny", "lop", "bear", "fox", "puppy", "panda", "mouse", "capy", "horns", "dragon",
     "antenna", "sprout", "none",
@@ -604,6 +609,29 @@ fn warn_unknown_keys(map: &Map<String, Value>, allowed: &[&str], scope: &str, wa
     }
 }
 
+fn body_archetype_inputs(root: &Map<String, Value>) -> [(&'static str, Option<&Value>); 3] {
+    [
+        ("body.bodyArchetype", root.get("body").and_then(|v| v.get("bodyArchetype"))),
+        ("bodyArchetype", root.get("bodyArchetype")),
+        ("parts.bodyArchetype", root.get("parts").and_then(|v| v.get("bodyArchetype"))),
+    ]
+}
+
+// Matches the species supplied by declarative PET_PRESETS in pet-blueprint.js.
+fn preset_body_archetype(preset: Option<&str>) -> &'static str {
+    match preset {
+        Some("shiba" | "corgi-pup") => "shiba",
+        Some("yuzu-capy") => "capybara",
+        Some("sakura-bunny") => "bunny",
+        Some("panda-bao" | "matcha-bear" | "strawberry-bear") => "bear",
+        Some("dragon-baby") => "dragon",
+        Some("ducky") => "duck",
+        Some("angel-cloud") => "whale",
+        Some("cyber-bot") => "robot",
+        _ => DEFAULT_BODY_ARCHETYPE,
+    }
+}
+
 /// 严格校验并白名单重建规范化 v2 蓝图（同时支持校验原始字节大小上限 16 KiB）。
 pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
     let encoded_bytes = serde_json::to_vec(raw).unwrap_or_default();
@@ -647,6 +675,7 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
         "palettePreset",
         "stamps",
         "body",
+        "bodyArchetype",
         "colors",
         "parts",
         "blocks",
@@ -766,15 +795,11 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
     }
 
     // body
+    const BODY_ALLOWED: &[&str] = &["archetype", "bodyArchetype", "headScale", "bodyScale", "chubbiness"];
     let body_obj = match root.get("body") {
         None | Some(Value::Null) => None,
         Some(Value::Object(m)) => {
-            warn_unknown_keys(
-                m,
-                &["archetype", "headScale", "bodyScale", "chubbiness"],
-                "body",
-                &mut warnings,
-            );
+            warn_unknown_keys(m, BODY_ALLOWED, "body", &mut warnings);
             Some(m)
         }
         Some(_) => {
@@ -782,6 +807,25 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
             None
         }
     };
+    let mut explicit_body_archetype = None;
+    for (path, value) in body_archetype_inputs(root) {
+        if let Some(value) = value {
+            match value.as_str() {
+                Some(species) if BODY_ARCHETYPES.contains(&species) => {
+                    explicit_body_archetype.get_or_insert(species);
+                }
+                _ => errors.push(format!("{path} 必须是以下字符串枚举之一: {}", BODY_ARCHETYPES.join(", "))),
+            }
+        }
+    }
+    let body_archetype = explicit_body_archetype.unwrap_or_else(|| {
+        // An explicit proportion field identifies old saved blueprints; don't change their skeleton.
+        if body_obj.is_some_and(|body| body.contains_key("archetype")) {
+            DEFAULT_BODY_ARCHETYPE
+        } else {
+            preset_body_archetype(base_preset.as_deref())
+        }
+    });
     let archetype = validate_choice(body_obj, "archetype", "body.archetype", ARCHETYPES, "chubby", &mut errors);
     let head_scale = validate_number(body_obj, "headScale", "body.headScale", 0.72, 1.32, 1.0, &mut errors, &mut warnings);
     let body_scale = validate_number(body_obj, "bodyScale", "body.bodyScale", 0.72, 1.32, 1.0, &mut errors, &mut warnings);
@@ -812,31 +856,28 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
     let c_cheek = validate_color(colors_obj, "cheek", "colors.cheek", "#ff8c82", &mut errors);
 
     // parts
+    const PARTS_ALLOWED: &[&str] = &[
+        "bodyArchetype",
+        "ears",
+        "earSize",
+        "earSpread",
+        "eyes",
+        "mouth",
+        "blush",
+        "tail",
+        "accessory",
+        "accessoryColor",
+        "facewear",
+        "facewearColor",
+        "outfit",
+        "outfitColor",
+        "pattern",
+        "finish",
+    ];
     let parts_obj = match root.get("parts") {
         None | Some(Value::Null) => None,
         Some(Value::Object(m)) => {
-            warn_unknown_keys(
-                m,
-                &[
-                    "ears",
-                    "earSize",
-                    "earSpread",
-                    "eyes",
-                    "mouth",
-                    "blush",
-                    "tail",
-                    "accessory",
-                    "accessoryColor",
-                    "facewear",
-                    "facewearColor",
-                    "outfit",
-                    "outfitColor",
-                    "pattern",
-                    "finish",
-                ],
-                "parts",
-                &mut warnings,
-            );
+            warn_unknown_keys(m, PARTS_ALLOWED, "parts", &mut warnings);
             Some(m)
         }
         Some(_) => {
@@ -1069,6 +1110,7 @@ pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
         "author": author,
         "body": {
             "archetype": archetype,
+            "bodyArchetype": body_archetype,
             "headScale": head_scale,
             "bodyScale": body_scale,
             "chubbiness": chubbiness,
@@ -1186,6 +1228,7 @@ pub fn encode_pet_share_code(bp: &Value) -> String {
             bp["body"]["headScale"],
             bp["body"]["bodyScale"],
             bp["body"]["chubbiness"],
+            bp["body"]["bodyArchetype"].as_str().unwrap_or(DEFAULT_BODY_ARCHETYPE),
         ],
         "c": [
             bp["colors"]["primary"],
@@ -1273,6 +1316,7 @@ pub fn get_pet_schema_json() -> Value {
         },
         "enums": {
             "archetypes": ARCHETYPES,
+            "bodyArchetypes": BODY_ARCHETYPES,
             "ears": EAR_STYLES,
             "eyes": EYE_STYLES,
             "mouths": MOUTH_STYLES,
@@ -1288,6 +1332,15 @@ pub fn get_pet_schema_json() -> Value {
             "palettePresets": PALETTE_PRESET_IDS,
             "blockStampIds": BLOCK_STAMP_IDS,
             "blockAnchors": BLOCK_ANCHOR_NAMES
+        },
+        "fields": {
+            "body.bodyArchetype": {
+                "type": "string",
+                "enum": BODY_ARCHETYPES,
+                "default": DEFAULT_BODY_ARCHETYPE,
+                "inputAliases": ["bodyArchetype", "parts.bodyArchetype"],
+                "description": "Species skeleton. Precedence: body.bodyArchetype > bodyArchetype > parts.bodyArchetype; output always uses body.bodyArchetype. A declarative basePreset without body.archetype can supply its species; legacy blueprints default to cat."
+            }
         },
         "ranges": {
             "body.headScale": { "min": 0.72, "max": 1.32, "default": 1.0 },
@@ -1423,8 +1476,8 @@ impl CustomPetsStore {
             .cloned()
     }
 
-    /// 解析 patch 目标 id（缺省取当前激活）并返回 (resolved_id, pet_name)。
-    pub fn resolve_patch_target(&self, target_id: Option<&str>) -> Result<(String, String), String> {
+    /// Validate the patch before creating a confirmation; only the confirmed path writes.
+    pub fn validate_patch_target(&self, target_id: Option<&str>, patch: &Value) -> Result<(String, String), String> {
         let guard = self
             .inner
             .lock()
@@ -1441,6 +1494,7 @@ impl CustomPetsStore {
             .iter()
             .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()))
             .ok_or_else(|| format!("未找到自创宠: {resolved_id}"))?;
+        normalize_patched_pet(pet, patch)?;
         let name = pet
             .get("name")
             .and_then(|v| v.as_str())
@@ -1700,15 +1754,6 @@ impl CustomPetsStore {
 
     /// 对指定（或当前激活的）自创宠进行白名单字段局部微调并重新强校验，保留可撤销快照。
     pub fn patch_pet(&self, target_id: Option<&str>, patch: &Value) -> Result<ApplyOutcome, String> {
-        let mut patch_errors = Vec::new();
-        scan_forbidden_keys(patch, "patch", &mut patch_errors);
-        if !patch_errors.is_empty() {
-            return Err(format!("微调参数校验失败: {}", patch_errors.join("; ")));
-        }
-        let Some(patch_obj) = patch.as_object() else {
-            return Err("patch 必须是 JSON 对象".to_string());
-        };
-
         let mut guard = self
             .inner
             .lock()
@@ -1729,21 +1774,7 @@ impl CustomPetsStore {
             .ok_or_else(|| format!("未找到自创宠: {resolved_id}"))?;
 
         let prev_pet = guard.file.pets[idx].clone();
-        let mut merged = prev_pet.clone();
-        apply_whitelist_patch(&mut merged, patch_obj)?;
-
-        // 保留原稳定 ID（不允许 patch 篡改 id 造成分裂）
-        if let Some(obj) = merged.as_object_mut() {
-            obj.insert("id".to_string(), Value::String(resolved_id.clone()));
-        }
-
-        let validation = validate_blueprint_value(&merged);
-        if !validation.valid {
-            return Err(format!("微调后蓝图校验失败: {}", validation.errors.join("; ")));
-        }
-        let norm = validation
-            .normalized
-            .ok_or_else(|| "微调后蓝图规范化失败".to_string())?;
+        let norm = normalize_patched_pet(&prev_pet, patch)?;
 
         let prev_active = guard.file.active_custom_pet_id.clone();
         let mut next_pets = guard.file.pets.clone();
@@ -1869,13 +1900,34 @@ impl CustomPetsStore {
     }
 }
 
+fn normalize_patched_pet(target: &Value, patch: &Value) -> Result<Value, String> {
+    let mut patch_errors = Vec::new();
+    scan_forbidden_keys(patch, "patch", &mut patch_errors);
+    if !patch_errors.is_empty() {
+        return Err(format!("微调参数校验失败: {}", patch_errors.join("; ")));
+    }
+    let patch_obj = patch.as_object().ok_or("patch 必须是 JSON 对象")?;
+    let mut merged = target.clone();
+    apply_whitelist_patch(&mut merged, patch_obj)?;
+    let validation = validate_blueprint_value(&merged);
+    validation
+        .normalized
+        .ok_or_else(|| format!("微调后蓝图校验失败: {}", validation.errors.join("; ")))
+}
+
 fn apply_whitelist_patch(target: &mut Value, patch: &Map<String, Value>) -> Result<(), String> {
     let Some(root) = target.as_object_mut() else {
         return Err("目标蓝图格式异常".to_string());
     };
+    // Precedence is among fields in the patch, not between a shortcut and the stored value.
+    if body_archetype_inputs(patch).iter().any(|(_, value)| value.is_some()) {
+        if let Some(body) = root.get_mut("body").and_then(Value::as_object_mut) {
+            body.remove("bodyArchetype");
+        }
+    }
     for (k, v) in patch {
         match k.as_str() {
-            "name" | "author" | "blocks" | "basePreset" | "palettePreset" | "stamps" => {
+            "name" | "author" | "blocks" | "basePreset" | "palettePreset" | "stamps" | "bodyArchetype" => {
                 root.insert(k.clone(), v.clone());
             }
             "body" | "colors" | "parts" => {
@@ -2004,6 +2056,40 @@ mod tests {
             "blocks": [],
             "keyboard": null
         })
+    }
+
+    #[test]
+    fn body_archetype_aliases_normalize_with_precedence_and_legacy_cat_default() {
+        for (raw, expected) in [
+            (json!({}), "cat"),
+            (json!({ "basePreset": "ducky", "body": { "archetype": "chubby" } }), "cat"),
+            (json!({ "basePreset": "ducky", "body": { "headScale": 1.1 } }), "duck"),
+            (json!({ "parts": { "bodyArchetype": "robot" } }), "robot"),
+            (json!({ "bodyArchetype": "duck", "parts": { "bodyArchetype": "robot" } }), "duck"),
+            (json!({ "body": { "bodyArchetype": "dragon" }, "bodyArchetype": "whale", "parts": { "bodyArchetype": "cat" } }), "dragon"),
+        ] {
+            let result = validate_blueprint_value(&raw);
+            assert!(result.warnings.is_empty(), "{raw}: {:?}", result.warnings);
+            let blueprint = result.normalized.expect("valid species input");
+            assert_eq!(blueprint["body"]["bodyArchetype"], expected, "{raw}");
+            assert!(blueprint.get("bodyArchetype").is_none());
+            assert!(blueprint["parts"].get("bodyArchetype").is_none());
+        }
+    }
+
+    #[test]
+    fn strict_species_validation_rejects_invalid_values_even_when_shadowed() {
+        for invalid in [json!("alien"), json!("Cat"), json!(1), json!(false), json!(null), json!({})] {
+            for (path, raw) in [
+                ("body.bodyArchetype", json!({ "body": { "bodyArchetype": invalid }, "bodyArchetype": "robot" })),
+                ("bodyArchetype", json!({ "body": { "bodyArchetype": "robot" }, "bodyArchetype": invalid })),
+                ("parts.bodyArchetype", json!({ "bodyArchetype": "robot", "parts": { "bodyArchetype": invalid } })),
+            ] {
+                let result = validate_blueprint_value(&raw);
+                assert!(!result.valid && result.normalized.is_none(), "{raw}");
+                assert!(result.errors.iter().any(|e| e.starts_with(path)), "{raw}: {:?}", result.errors);
+            }
+        }
     }
 
     #[test]
@@ -2262,6 +2348,11 @@ mod tests {
             .filter_map(|p| p["id"].as_str())
             .collect();
         assert_eq!(stamp_ids, BLOCK_STAMP_IDS);
+        assert_eq!(schema["enums"]["bodyArchetypes"], json!(BODY_ARCHETYPES));
+        let species = &schema["fields"]["body.bodyArchetype"];
+        assert_eq!(species["enum"], json!(BODY_ARCHETYPES));
+        assert_eq!(species["default"], "cat");
+        assert_eq!(species["inputAliases"], json!(["bodyArchetype", "parts.bodyArchetype"]));
         assert_eq!(schema["enums"]["basePresets"], json!(BASE_PRESET_IDS));
         assert_eq!(schema["enums"]["palettePresets"], json!(PALETTE_PRESET_IDS));
         assert_eq!(schema["enums"]["blockStampIds"], json!(BLOCK_STAMP_IDS));
@@ -2277,6 +2368,7 @@ mod tests {
         assert!(ex.valid, "errors: {:?}", ex.errors);
         let exn = ex.normalized.unwrap();
         assert_eq!(exn["basePreset"], "shiba");
+        assert_eq!(exn["body"]["bodyArchetype"], "shiba");
         assert_eq!(exn["palettePreset"], "matcha-latte");
         assert_eq!(exn["blocks"][0]["anchor"], "forehead");
     }

@@ -64,7 +64,7 @@ curl -sS -K "$VP_CURL" -X POST -H "Content-Type: application/json" \
 ```
 
 #### Step 4: Incrementally Tweak an Existing Custom Pet (`patch_custom_pet`)
-Only whitelisted fields (`name`, `author`, `basePreset`, `palettePreset`, `stamps`, `body`, `colors`, `parts`, `blocks`, `keyboard`) may be patched; omit `id` to patch the currently active custom pet. **Patch never writes directly** — it returns `{"status":"pending_confirmation","pending_id":"..."}` and only applies atomically after the user clicks 「确认保存」 on the desktop main window (a confirmed patch keeps an undo snapshot):
+Only whitelisted fields (`name`, `author`, `basePreset`, `palettePreset`, `stamps`, `body`, `bodyArchetype`, `colors`, `parts`, `blocks`, `keyboard`) may be patched; omit `id` to patch the currently active custom pet. **Patch never writes directly** — it returns `{"status":"pending_confirmation","pending_id":"..."}` and only applies atomically after the user clicks 「确认保存」 on the desktop main window (a confirmed patch keeps an undo snapshot):
 ```bash
 curl -sS -K "$VP_CURL" -X POST -H "Content-Type: application/json" \
   "http://127.0.0.1:${VP_PORT}/api/v1/pets/patch" \
@@ -110,7 +110,11 @@ If you do not have local terminal/network access (or the user has not enabled th
   - `palettePreset`: `caramel-honey | sakura-peach | matcha-latte | capy-yuzu | blueberry-milk | cyber-aurora | panda-ink | midnight-violet | mint-glacier | vanilla-cream`
   - `stamps` (optional, up to 8): each entry is `chest-heart | cheek-stars | forehead-gem | floating-orbs | eyebrow-dots | mini-ribbon` or `{ "id": <stampId>, "color": "#RRGGBB" }`
   - `blocks[].anchor`: `top | forehead | cheekL | cheekR | chest | back` — semantic attachment anchor; combine with `dx` / `dy` / `dz` micro-offsets (each `-0.8..0.8`) instead of raw `x` / `y` / `z`
-- **body.archetype**: `chubby | cat | tall | cube | pear | plush`
+- **`body.bodyArchetype`**: `cat | capybara | shiba | bunny | bear | dragon | duck | whale | robot`
+  - Selects the sculpted species skeleton. Defaults to `cat` for legacy blueprints; a declarative `basePreset` without `body.archetype` can supply its species.
+  - Input precedence: `body.bodyArchetype` > top-level `bodyArchetype` > `parts.bodyArchetype`. Output contains only `body.bodyArchetype`.
+  - Strict validation rejects any supplied value outside the enum, including `null` and invalid shortcuts overridden by a higher-priority field.
+- **body.archetype** (proportion style for the `cat` skeleton): `chubby | cat | tall | cube | pear | plush`
   - `headScale`: `0.72..1.32`, `bodyScale`: `0.72..1.32`, `chubbiness`: `0.78..1.35`
 - **parts**:
   - `ears`: `cat | bunny | lop | bear | fox | puppy | panda | mouse | capy | horns | dragon | antenna | sprout | none` (`earSize`: `0.55..1.55`, `earSpread`: `0.65..1.45`)
@@ -145,3 +149,9 @@ If you do not have local terminal/network access (or the user has not enabled th
   ]
 }
 ```
+
+### Species Examples
+
+- Little yellow duck: `{"name":"Little Yellow Duck","body":{"bodyArchetype":"duck"},"colors":{"primary":"#F7C873"},"parts":{"ears":"none","mouth":"beak","tail":"none","outfit":"bib"}}`
+- Round-bellied baby dragon (top-level shortcut): `{"name":"Baby Dragon","bodyArchetype":"dragon","palettePreset":"matcha-latte","parts":{"ears":"dragon","mouth":"fang","tail":"dragon"}}`
+- Retro CRT robot: `{"name":"Retro CRT Bot","body":{"bodyArchetype":"robot"},"palettePreset":"cyber-aurora","parts":{"ears":"antenna","tail":"none","accessory":"headphones"}}`

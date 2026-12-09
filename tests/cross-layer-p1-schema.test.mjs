@@ -11,19 +11,24 @@ import {
   ANCHOR_OFFSET_LIMIT,
   BLOCK_ANCHORS,
   BLOCK_ANCHOR_NAMES,
+  BODY_ARCHETYPES,
+  DEFAULT_BODY_ARCHETYPE,
   MAX_BLOCKS,
   MAX_BLUEPRINT_JSON_BYTES,
   MAX_STAMPS,
+  PET_PRESETS,
   buildAgentBlueprintJsonSchema,
   normalizeAgentPetBlueprint,
   serializePetBlueprint,
 } from "../src/pet/pet-blueprint.js";
+import { validateBlueprintValue } from "../workers/vibepaw-api/worker.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 const customPetsRs = read("src-tauri/src/custom_pets.rs");
 const mcpRs = read("src-tauri/src/mcp.rs");
+const workerJs = read("workers/vibepaw-api/worker.js");
 const skillMd = read("SKILL.md");
 const schema = buildAgentBlueprintJsonSchema();
 
@@ -92,6 +97,54 @@ test("Rust const enums are 100% identical to JS schema enums (basePreset/palette
   }
 });
 
+test("BODY_ARCHETYPES is identical in the JS schema, Rust, Worker, and SKILL.md", () => {
+  assert.deepEqual(BODY_ARCHETYPES, ["cat", "capybara", "shiba", "bunny", "bear", "dragon", "duck", "whale", "robot"]);
+  const workerEnum = workerJs.match(/const BODY_ARCHETYPES = \[([\s\S]*?)\];/);
+  assert.ok(workerEnum, "Worker missing BODY_ARCHETYPES");
+  const skillEnum = skillMd.match(/^- \*\*`body\.bodyArchetype`\*\*: `([^`]+)`$/m);
+  assert.ok(skillEnum, "SKILL.md missing the species enum");
+  assert.deepEqual(rustConstStrings("BODY_ARCHETYPES"), BODY_ARCHETYPES);
+  assert.deepEqual([...workerEnum[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]), BODY_ARCHETYPES);
+  assert.deepEqual(skillEnum[1].split(" | "), BODY_ARCHETYPES);
+  for (const field of [schema.properties.body.properties.bodyArchetype, schema.properties.bodyArchetype, schema.properties.parts.properties.bodyArchetype]) {
+    assert.deepEqual(field.enum, BODY_ARCHETYPES);
+    assert.equal(field.default, DEFAULT_BODY_ARCHETYPE);
+  }
+});
+
+test("strict Agent JS and Worker agree on species precedence, legacy defaults, and presets", () => {
+  for (const [raw, expected] of [
+    [{}, "cat"],
+    [{ basePreset: "ducky", body: { archetype: "chubby" } }, "cat"],
+    [{ body: { bodyArchetype: "dragon" }, bodyArchetype: "duck", parts: { bodyArchetype: "whale" } }, "dragon"],
+    [{ bodyArchetype: "duck", parts: { bodyArchetype: "robot" } }, "duck"],
+    [{ parts: { bodyArchetype: "bear" } }, "bear"],
+    ...PET_PRESETS.map((p) => [{ basePreset: p.id }, p.body.bodyArchetype]),
+  ]) {
+    const js = normalizeAgentPetBlueprint(raw);
+    const worker = validateBlueprintValue(raw);
+    assert.deepEqual(js.errors, []);
+    assert.deepEqual(worker.errors, []);
+    for (const blueprint of [js.blueprint, worker.normalized]) {
+      assert.equal(blueprint.body.bodyArchetype, expected, JSON.stringify(raw));
+      assert.ok(!Object.hasOwn(blueprint, "bodyArchetype"));
+      assert.ok(!Object.hasOwn(blueprint.parts, "bodyArchetype"));
+    }
+  }
+
+  for (const [path, raw] of [
+    ["body.bodyArchetype", { body: { bodyArchetype: "alien" }, bodyArchetype: "duck" }],
+    ["bodyArchetype", { body: { bodyArchetype: "whale" }, bodyArchetype: 1 }],
+    ["parts.bodyArchetype", { bodyArchetype: "robot", parts: { bodyArchetype: null } }],
+  ]) {
+    const js = normalizeAgentPetBlueprint(raw);
+    const worker = validateBlueprintValue(raw);
+    assert.ok(js.errors.some((e) => e.startsWith(path)), `JS must reject ${path}`);
+    assert.ok(worker.errors.some((e) => e.startsWith(path)), `Worker must reject ${path}`);
+    assert.equal(worker.normalized, null);
+  }
+});
+
 test("SKILL.md documents every declarative enum verbatim and mirrors the schema example", () => {
   for (const id of [
     ...schema.properties.basePreset.enum,
@@ -109,15 +162,15 @@ test("SKILL.md documents every declarative enum verbatim and mirrors the schema 
 
   // Patch whitelist parity between SKILL.md, mcp.rs tool description, and Rust apply_whitelist_patch
   assert.ok(
-    skillMd.includes("(`name`, `author`, `basePreset`, `palettePreset`, `stamps`, `body`, `colors`, `parts`, `blocks`, `keyboard`)"),
-    "SKILL.md patch whitelist must include basePreset/palettePreset/stamps",
+    skillMd.includes("(`name`, `author`, `basePreset`, `palettePreset`, `stamps`, `body`, `bodyArchetype`, `colors`, `parts`, `blocks`, `keyboard`)"),
+    "SKILL.md patch whitelist must include bodyArchetype and the declarative fields",
   );
   assert.ok(
-    mcpRs.includes("name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard"),
+    mcpRs.includes("name, author, basePreset, palettePreset, stamps, body, bodyArchetype, colors, parts, blocks, keyboard"),
     "mcp.rs patch_custom_pet description must list the same whitelist",
   );
   assert.ok(
-    customPetsRs.includes('"name" | "author" | "blocks" | "basePreset" | "palettePreset" | "stamps"'),
+    customPetsRs.includes('"name" | "author" | "blocks" | "basePreset" | "palettePreset" | "stamps" | "bodyArchetype"'),
     "apply_whitelist_patch must accept declarative fields",
   );
 

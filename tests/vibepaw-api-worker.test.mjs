@@ -261,6 +261,46 @@ test("plaza publish → 201 VP-code + shareUrl, dedupe on identical blueprint, s
   }
 });
 
+test("plaza persists and returns canonical duck, dragon, whale, and robot skeletons", async () => {
+  const env = createEnv();
+  for (const [species, input] of [
+    ["duck", { bodyArchetype: "duck" }],
+    ["dragon", { body: { bodyArchetype: "dragon" }, bodyArchetype: "whale", parts: { bodyArchetype: "robot" } }],
+    ["whale", { parts: { bodyArchetype: "whale" } }],
+    ["robot", { bodyArchetype: "robot", parts: { bodyArchetype: "duck" } }],
+  ]) {
+    const published = await publishPet(env, { blueprint: { name: "Species test", ...input } });
+    assert.equal(published.status, 201, species);
+    const { code } = await published.json();
+    const stored = JSON.parse(env.DB.tables.pets.find((row) => row.code === code).blueprint_json);
+    assert.equal(stored.body.bodyArchetype, species);
+    assert.ok(!Object.hasOwn(stored, "bodyArchetype"));
+    assert.ok(!Object.hasOwn(stored.parts, "bodyArchetype"));
+
+    const fetched = await worker.fetch(req(`/api/v1/plaza/pets/${code}`), env, ctx);
+    assert.equal(fetched.status, 200);
+    assert.deepEqual((await fetched.json()).pet.blueprint, stored);
+  }
+  assert.equal(env.DB.tables.pets.length, 4, "a change of species changes the content hash");
+});
+
+test("plaza rejects invalid species at any input path, including shadowed aliases", async () => {
+  const env = createEnv();
+  for (const [path, blueprint] of [
+    ["body.bodyArchetype", { body: { bodyArchetype: "alien" }, bodyArchetype: "duck" }],
+    ["bodyArchetype", { body: { bodyArchetype: "whale" }, bodyArchetype: "alien" }],
+    ["parts.bodyArchetype", { bodyArchetype: "robot", parts: { bodyArchetype: null } }],
+    ["body.bodyArchetype", { body: { bodyArchetype: 5 } }],
+  ]) {
+    const response = await publishPet(env, { blueprint });
+    assert.equal(response.status, 400, JSON.stringify(blueprint));
+    const { error, reasons } = await response.json();
+    assert.equal(error, "blueprint_rejected");
+    assert.ok(reasons.some((reason) => reason.startsWith(path)));
+  }
+  assert.equal(env.DB.tables.pets.length, 0);
+});
+
 test("plaza list/get: pagination + sort + search + s-maxage cache headers; bad code 400, missing 404", async () => {
   const env = createEnv();
   const r1 = await publishPet(env, { blueprint: validBlueprint({ name: "A宠" }) });
@@ -300,6 +340,7 @@ test("plaza list/get: pagination + sort + search + s-maxage cache headers; bad c
   const petBody = await get.json();
   assert.equal(petBody.pet.code, code1);
   assert.equal(petBody.pet.blueprint.name, "A宠");
+  assert.equal(petBody.pet.blueprint.body.bodyArchetype, "cat");
 
   const bad = await worker.fetch(req("/api/v1/plaza/pets/vp-abc"), env, ctx);
   assert.equal(bad.status, 400);

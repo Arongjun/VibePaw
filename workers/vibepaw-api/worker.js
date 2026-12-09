@@ -93,6 +93,16 @@ const DANGEROUS_SUBSTRINGS = [
 /* ------------------------------ blueprint enums (mirror custom_pets.rs) ------------------------------ */
 
 const ARCHETYPES = ["chubby", "cat", "tall", "cube", "pear", "plush"];
+const BODY_ARCHETYPES = [
+  "cat", "capybara", "shiba", "bunny", "bear", "dragon", "duck", "whale", "robot",
+];
+const DEFAULT_BODY_ARCHETYPE = "cat";
+// Non-cat species supplied by declarative PET_PRESETS in pet-blueprint.js.
+const PRESET_BODY_ARCHETYPES = {
+  shiba: "shiba", "corgi-pup": "shiba", "yuzu-capy": "capybara", "sakura-bunny": "bunny",
+  "panda-bao": "bear", "matcha-bear": "bear", "strawberry-bear": "bear", "dragon-baby": "dragon",
+  ducky: "duck", "angel-cloud": "whale", "cyber-bot": "robot",
+};
 const EAR_STYLES = [
   "cat", "bunny", "lop", "bear", "fox", "puppy", "panda", "mouse", "capy", "horns", "dragon",
   "antenna", "sprout", "none",
@@ -481,6 +491,27 @@ export function validateBlueprintValue(raw) {
 
   // body
   const bodyObj = objOrNull(raw, "body", "body", errors);
+  const partsObj = objOrNull(raw, "parts", "parts", errors);
+  let bodyArchetype;
+  for (const [path, obj] of [
+    ["body.bodyArchetype", bodyObj],
+    ["bodyArchetype", raw],
+    ["parts.bodyArchetype", partsObj],
+  ]) {
+    if (!obj || !Object.hasOwn(obj, "bodyArchetype")) continue;
+    const value = obj.bodyArchetype;
+    if (!BODY_ARCHETYPES.includes(value)) {
+      errors.push(`${path} 必须是以下字符串枚举之一: ${BODY_ARCHETYPES.join(", ")}`);
+    } else {
+      bodyArchetype ??= value;
+    }
+  }
+  if (bodyArchetype === undefined) {
+    // Old saved blueprints have an explicit proportion field and keep the cat skeleton.
+    bodyArchetype = (basePreset && (!bodyObj || !Object.hasOwn(bodyObj, "archetype"))
+      ? PRESET_BODY_ARCHETYPES[basePreset]
+      : undefined) ?? DEFAULT_BODY_ARCHETYPE;
+  }
   const archetype = validateChoice(bodyObj, "archetype", "body.archetype", ARCHETYPES, "chubby", errors);
   const headScale = validateNumber(bodyObj, "headScale", "body.headScale", 0.72, 1.32, 1.0, errors, warnings);
   const bodyScale = validateNumber(bodyObj, "bodyScale", "body.bodyScale", 0.72, 1.32, 1.0, errors, warnings);
@@ -498,7 +529,6 @@ export function validateBlueprintValue(raw) {
   };
 
   // parts
-  const partsObj = objOrNull(raw, "parts", "parts", errors);
   const blushRaw = isPlainRecord(partsObj) ? partsObj.blush : undefined;
   let blush = true;
   if (blushRaw !== undefined && blushRaw !== null) {
@@ -625,7 +655,7 @@ export function validateBlueprintValue(raw) {
     id,
     name,
     author,
-    body: { archetype, headScale, bodyScale, chubbiness },
+    body: { archetype, bodyArchetype, headScale, bodyScale, chubbiness },
     colors,
     parts,
     blocks: normalizedBlocks,

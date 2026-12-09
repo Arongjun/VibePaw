@@ -569,6 +569,79 @@ mod tests {
     }
 
     #[test]
+    fn all_species_survive_save_export_preview_adoption_and_reload() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+        let dir = tempfile::tempdir().unwrap();
+        let creator_path = dir.path().join("creator.json");
+        let adopter_path = dir.path().join("adopter.json");
+        let creator = custom_pets::CustomPetsStore::open_at(creator_path.clone());
+        let adopter = Arc::new(bridge::BridgeState::with_custom_pets(Arc::new(
+            custom_pets::CustomPetsStore::open_at(adopter_path.clone()),
+        )));
+        let code = "VP-ABC123";
+
+        for &species in custom_pets::BODY_ARCHETYPES {
+            let mut bp = sample_bp(species, species);
+            bp["body"]["bodyArchetype"] = json!(species);
+            let saved = creator.insert_new_pet_only(&bp).unwrap();
+            assert_eq!(saved.pet["body"]["bodyArchetype"], species);
+        }
+        let reloaded = custom_pets::CustomPetsStore::open_at(creator_path);
+        for &species in custom_pets::BODY_ARCHETYPES {
+            let persisted = reloaded.find_pet(species).unwrap();
+            assert_eq!(persisted["body"]["bodyArchetype"], species);
+            let share = custom_pets::encode_pet_share_code(&persisted);
+            let compact: Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD
+                    .decode(share.strip_prefix("vp1.").unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(compact["b"][4], species);
+
+            let exported = custom_pets::serialize_export_blueprint(&persisted);
+            let doc = json!({ "pet": { "code": code, "blueprint": exported } });
+            let preview = parse_plaza_pet_doc(&doc, code).unwrap();
+            assert_eq!(preview.blueprint["body"]["bodyArchetype"], species);
+            let adopted = adopt_insert(&adopter, &preview.blueprint)
+                .unwrap()
+                .outcome
+                .unwrap();
+            assert_eq!(adopted.pet["body"]["bodyArchetype"], species);
+        }
+        let reloaded_adopter = custom_pets::CustomPetsStore::open_at(adopter_path);
+        assert_eq!(reloaded_adopter.snapshot().pets.len(), 9);
+        for &species in custom_pets::BODY_ARCHETYPES {
+            let persisted = reloaded_adopter.find_pet(species).unwrap();
+            assert_eq!(persisted["body"]["bodyArchetype"], species);
+        }
+    }
+
+    #[test]
+    fn plaza_preview_and_adoption_reject_invalid_species_without_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let state = Arc::new(bridge::BridgeState::with_custom_pets(Arc::new(
+            custom_pets::CustomPetsStore::open_at(path.clone()),
+        )));
+        let code = "VP-ABC123";
+        for bp in [
+            json!({ "body": { "bodyArchetype": "alien" } }),
+            json!({ "body": { "bodyArchetype": "bear" }, "bodyArchetype": false }),
+            json!({ "bodyArchetype": "whale", "parts": { "bodyArchetype": null } }),
+        ] {
+            let doc = json!({ "pet": { "code": code, "blueprint": bp } });
+            let preview_err = parse_plaza_pet_doc(&doc, code).unwrap_err();
+            assert!(preview_err.contains("bodyArchetype"), "{preview_err}");
+            let adopt_err = adopt_insert(&state, &bp).err().expect("species must be rejected");
+            assert!(adopt_err.contains("bodyArchetype"), "{adopt_err}");
+        }
+        assert!(!path.exists());
+        assert!(state.custom_pets().snapshot().pets.is_empty());
+    }
+
+    #[test]
     fn adopt_insert_dedups_and_reports_existing() {
         let dir = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(crate::custom_pets::CustomPetsStore::open_at(

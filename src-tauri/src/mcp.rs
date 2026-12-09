@@ -22,7 +22,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
     json!([
         {
             "name": "get_pet_schema",
-            "description": "Read the VibePaw v2 3D pet blueprint schema: all valid enums (archetypes, ears, eyes, mouths, tails, accessories, facewear, outfits, patterns, finishes, blockShapes), numeric ranges, 16 official basePresets, 10 curated palettePresets, 6 quick block stamps, 6 block anchors, and a declarative valid example.",
+            "description": "Read the VibePaw v2 3D pet blueprint schema: all valid enums (including the 9 species at body.bodyArchetype), numeric ranges, 16 official basePresets, 10 curated palettePresets, 6 quick block stamps, 6 block anchors, and a declarative valid example.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -57,7 +57,7 @@ pub(crate) fn agent_pet_tool_definitions() -> Value {
         },
         {
             "name": "patch_custom_pet",
-            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, colors, parts, blocks, keyboard) of an existing custom pet. Never writes directly: returns status='pending_confirmation' with a pending_id and only applies atomically after the user confirms on the desktop main window (180s TTL; the confirmed patch keeps an undo snapshot).",
+            "description": "Incrementally update whitelisted fields (name, author, basePreset, palettePreset, stamps, body, bodyArchetype, colors, parts, blocks, keyboard) of an existing custom pet. Set the species via body.bodyArchetype or a bodyArchetype shortcut. Never writes directly: returns status='pending_confirmation' with a pending_id and only applies atomically after the user confirms on the desktop main window (180s TTL; the confirmed patch keeps an undo snapshot).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -604,6 +604,8 @@ mod tests {
             .unwrap();
         assert_eq!(schema["offline"], true);
         assert!(schema["enums"]["archetypes"].is_array());
+        assert_eq!(schema["enums"]["bodyArchetypes"], json!(custom_pets::BODY_ARCHETYPES));
+        assert_eq!(schema["fields"]["body.bodyArchetype"]["default"], "cat");
 
         let val = handle_offline_readonly_tool(
             "validate_blueprint",

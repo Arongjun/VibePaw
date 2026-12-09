@@ -991,7 +991,7 @@ impl BridgeState {
                     .get("patch")
                     .ok_or_else(|| "patch 对象必填".to_string())?;
                 // High-P1：一切 patch 一律先桌面确认，绝不直接写盘
-                let (resolved_id, pet_name) = self.custom_pets.resolve_patch_target(target_id)?;
+                let (resolved_id, pet_name) = self.custom_pets.validate_patch_target(target_id, patch)?;
                 let pending_id = self.stage_pending_pet_change(
                     app,
                     "patch",
@@ -3175,6 +3175,72 @@ mod tests {
         assert_ne!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
         // 确认单一次性消费：重复确认必然失败
         assert!(state.confirm_pending_pet_change(None, &ow_pending).is_err());
+    }
+
+    #[test]
+    fn invalid_body_archetypes_fail_validation_preview_apply_and_patch_before_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = Arc::new(CustomPetsStore::open_at(path.clone()));
+        store
+            .insert_new_pet_only(&json!({ "id": "test-pet", "bodyArchetype": "bear" }))
+            .unwrap();
+        let state = BridgeState::with_custom_pets(store);
+        let before = std::fs::read(&path).unwrap();
+        for raw in [
+            json!({ "body": { "bodyArchetype": "alien" } }),
+            json!({ "body": { "bodyArchetype": "duck" }, "bodyArchetype": 3 }),
+            json!({ "bodyArchetype": "robot", "parts": { "bodyArchetype": null } }),
+        ] {
+            let validation = state
+                .handle_agent_pet_tool(None, "validate_blueprint", &json!({ "blueprint": raw }))
+                .unwrap();
+            assert_eq!(validation["valid"], false, "{raw}");
+            assert!(validation["normalized"].is_null(), "{raw}");
+            for mode in ["preview", "apply"] {
+                let err = state
+                    .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({ "blueprint": raw, "mode": mode }))
+                    .unwrap_err();
+                assert!(err.contains("bodyArchetype"), "{err}");
+            }
+            let err = state
+                .handle_agent_pet_tool(None, "patch_custom_pet", &json!({ "id": "test-pet", "patch": raw }))
+                .unwrap_err();
+            assert!(err.contains("bodyArchetype"), "{err}");
+        }
+        assert!(state.pending_pet_changes.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn confirmed_species_patch_prefers_explicit_patch_fields_over_the_stored_species() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = Arc::new(CustomPetsStore::open_at(path.clone()));
+        store.insert_new_pet_only(&json!({ "id": "test-pet" })).unwrap();
+        let state = BridgeState::with_custom_pets(store);
+        for (patch, expected) in [
+            (json!({ "parts": { "bodyArchetype": "duck" } }), "duck"),
+            (json!({ "bodyArchetype": "whale", "parts": { "bodyArchetype": "bear" } }), "whale"),
+            (json!({ "body": { "bodyArchetype": "robot" }, "bodyArchetype": "shiba", "parts": { "bodyArchetype": "cat" } }), "robot"),
+            (json!({ "name": "Retro Bot" }), "robot"),
+        ] {
+            let before = std::fs::read(&path).unwrap();
+            let result = state
+                .handle_agent_pet_tool(None, "patch_custom_pet", &json!({ "id": "test-pet", "patch": patch }))
+                .unwrap();
+            assert_eq!(result["status"], "pending_confirmation");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let outcome = state
+                .confirm_pending_pet_change(None, result["pending_id"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(outcome.pet["id"], "test-pet");
+            assert_eq!(outcome.pet["body"]["bodyArchetype"], expected);
+            assert!(outcome.pet.get("bodyArchetype").is_none());
+            assert!(outcome.pet["parts"].get("bodyArchetype").is_none());
+        }
+        let stored = CustomPetsStore::open_at(path).find_pet("test-pet").unwrap();
+        assert_eq!(stored["body"]["bodyArchetype"], "robot");
     }
 
     #[test]

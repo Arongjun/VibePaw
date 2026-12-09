@@ -19,6 +19,8 @@ const WINDOWS_COMMON_CONTROLS_MANIFEST: &str = r#"<?xml version="1.0" encoding="
 "#;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(vibepaw_tauri_mock)");
+
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 

@@ -1546,6 +1546,20 @@ export function normalizePetBlueprint(raw, options = {}) {
   const colIn = isPlainRecord(ownGet(rawObj, "colors")) ? ownGet(rawObj, "colors") : {};
   const partIn = isPlainRecord(ownGet(rawObj, "parts")) ? ownGet(rawObj, "parts") : {};
 
+  const bodyArchetypeInputs = [
+    ["body.bodyArchetype", ownGet(bodyIn, "bodyArchetype")],
+    ["bodyArchetype", ownGet(rawObj, "bodyArchetype")],
+    ["parts.bodyArchetype", ownGet(partIn, "bodyArchetype")],
+  ];
+  if (strictAgent) {
+    for (const [path, value] of bodyArchetypeInputs) {
+      if (value !== undefined && !BODY_ARCHETYPES.includes(value)) {
+        errors.push(`${path} must be one of: ${BODY_ARCHETYPES.join(", ")}`);
+      }
+    }
+    if (errors.length) return finish(structuredClone(DEFAULT_BLUEPRINT));
+  }
+
   // Assemble blocks from raw.blocks (or basePreset.blocks if omitted) + expanded stamps
   const rawBlocksProp = ownGet(rawObj, "blocks");
   const baseBlocks = Array.isArray(rawBlocksProp)
@@ -1575,8 +1589,7 @@ export function normalizePetBlueprint(raw, options = {}) {
 
   // 物种骨架：规范字段 body.bodyArchetype，兼容顶层 / parts 快捷输入；缺省回退 "cat"（旧蓝图 / 旧短码零破坏）。
   // basePreset 的骨架仅在输入未显式给出 body.archetype 时继承，确保旧版已保存（含完整 body）的蓝图仍按猫骨架还原。
-  const rawBodyArch = [ownGet(bodyIn, "bodyArchetype"), ownGet(rawObj, "bodyArchetype"), ownGet(partIn, "bodyArchetype")]
-    .find((v) => v !== undefined && v !== null);
+  const rawBodyArch = bodyArchetypeInputs.find(([, value]) => value !== undefined && value !== null)?.[1];
   const inheritedBodyArch = basePreset && ownGet(bodyIn, "archetype") === undefined
     ? cleanChoice(basePreset.body?.bodyArchetype, BODY_ARCHETYPES, DEFAULT_BODY_ARCHETYPE)
     : DEFAULT_BODY_ARCHETYPE;
@@ -1679,7 +1692,7 @@ export function buildAgentBlueprintJsonSchema() {
     enum: [...BODY_ARCHETYPES],
     default: DEFAULT_BODY_ARCHETYPE,
     description:
-      `Species skeleton that re-sculpts head, muzzle/bill/CRT screen, torso, limbs and tail into a distinct silhouette. Omitted -> "cat" (legacy blueprints and vp1 codes stay unchanged). Values: ${bodyArchetypeDesc}.`,
+      `Species skeleton that re-sculpts head, muzzle/bill/CRT screen, torso, limbs and tail into a distinct silhouette. Defaults to "cat"; a declarative basePreset without body.archetype can supply its species. Legacy blueprints and vp1 codes stay unchanged. Values: ${bodyArchetypeDesc}.`,
   };
   const bodyArchetypeShortcut = {
     ...bodyArchetypeSchema,
