@@ -321,6 +321,14 @@ a {
   color: var(--ink-muted);
   line-height: 1.5;
 }
+/* 副文案短语胶片：每段整体换行，杜绝「隐私边界」等词组被跨行切开 */
+.hero-meta-line .nowrap-seg,
+.hero-lead .nowrap-seg {
+  white-space: nowrap;
+}
+@media (max-width: 360px) {
+  .hero-meta-line .nowrap-seg { white-space: normal; }
+}
 
 .hero-cue {
   margin-top: 32px;

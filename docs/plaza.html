@@ -74,12 +74,18 @@
       <p class="plaza-kicker" data-i18n="plazaKicker">VIBEPAW PLAZA · 创作者共享画廊</p>
       <h1 class="plaza-title" data-i18n="plazaTitle">3D 工坊广场</h1>
       <p class="plaza-lead" data-i18n="plazaLead">
-        这里陈列着全球创作者在 3D 捏宠工坊里诞生的原创桌角搭子——每一只都有专属的 VP-XXXXXX 领养码。喜欢哪只，领回你的桌角吧。
+        这里陈列着全球创作者在 3D 捏宠工坊里诞生的原创桌角搭子——每一只都有专属的 <span class="vp-code-inline">VP-XXXXXX</span> 领养码。喜欢哪只，领回你的桌角吧。
       </p>
       <div class="plaza-hero-actions">
         <a class="btn-ink" href="workshop.html" data-i18n="plazaGoWorkshop">去捏一只自己的 ↗</a>
         <a class="btn-paper" href="#adopt-guide" data-i18n="plazaGuideJump">领养指引</a>
       </div>
+      <!-- 桌角陪伴大盘：公开口径为「估算活跃陪伴会话」而非精确人数；接口失败 / 熔断 / 计数为 0 时彻底静默隐藏 -->
+      <p id="plaza-presence" class="plaza-presence" role="status" aria-live="polite" hidden>
+        <span class="pp-dot" aria-hidden="true"></span>
+        <span id="plaza-presence-text"></span>
+        <span id="plaza-presence-note" class="pp-note"></span>
+      </p>
     </section>
 
     <div class="plaza-toolbar">
