@@ -18,7 +18,7 @@ npm run dev
 
 ## Required Checks Before Opening a PR / 提交前必跑检查
 
-1. **Sync shared assets into `docs/`** (if you edited shared pet / audio / card files, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt`):
+1. **Sync shared assets into `docs/`** (if you edited shared `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt`):
    ```bash
    npm run demo:sync
    ```
@@ -30,18 +30,18 @@ npm run dev
 
 ## Code & Privacy Guidelines / 代码与安全规范
 
-- **SPDX Header**: All `.js` / `.mjs` / `.rs` source files authored in this repo must start with:
+- **SPDX Header**: All `.js` / `.mjs` / `.rs` source files authored in this repo under `src/`, `src-tauri/src/`, `scripts/`, and `workers/` must start with:
   ```js
   // SPDX-License-Identifier: GPL-3.0-only
   // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
   ```
 - **Pure-Local AI Adapters**: Quota or coding-status adapters in `src-tauri/src/` **must remain 100% read-only on local disk files**. PRs introducing network probes, token scraping, or reverse proxies to vendor quota APIs will not be accepted.
-- **Keep Releases & Manifests Aligned**: When bumping versions, update `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `scripts/homebrew-cask.rb` together (`npm run check` enforces parity).
+- **Keep Releases & Manifests Aligned**: When bumping versions, update all 8 version-checked files together: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `scripts/homebrew-cask.rb`, `docs/index.html`, `docs/workshop.html`, `docs/download-helper.js`, and `docs/install.sh` (`npm run check` enforces parity).
 - **No Personal Data in Assets**: Showcase screenshots or test fixtures committed to `assets/` or `src-tauri/` tests must use synthetic dummy accounts (e.g., `dev@example.com`, `Demo Cat`).
 
 ## Pull Request Checklist
 
-- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt` changed)
+- [ ] `npm run demo:sync` ran cleanly (if `src/pet/*`, `src/cursor/*`, `src/vibe-card.js`, `src/sfx.js`, `src/logo.png`, `src/vendor/three.module.js`, or `llms.txt` changed)
 - [ ] `npm test` (`npm run check` [including Node unit tests] + `cargo test`) passed with zero warnings/errors
 - [ ] New UI changes visually verified on macOS/Windows WebView or headless Chromium
 - [ ] No real email addresses, tokens, or local user paths committed

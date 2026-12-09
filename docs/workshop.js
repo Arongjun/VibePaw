@@ -100,7 +100,7 @@ const WS_I18N = {
     actCheer: "庆祝",
     actRandom: "灵感盲盒",
     shareTitle: "导入到 VibePaw 桌面端 & 分享作品",
-    shareSub: "复制链接在桌宠控制中心点「导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
+    shareSub: "复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点「📥 导入自创宠」，或导出 .vibepaw-pet.json 拖进桌宠窗口即可生效",
     btnGuide: "导入步骤",
     btnCopyUrl: "复制桌宠导入链接",
     btnCopyPromo: "复制分享文案",
@@ -299,7 +299,7 @@ const WS_I18N = {
     gs1Title: "复制导入链接（最简单 · 推荐）",
     gs1Desc: "点击下方「复制桌宠导入链接」；如果你正在用手机捏宠，可以发到微信/QQ 文件传输助手再在电脑上复制。",
     gs2Title: "打开 VibePaw 桌面端控制中心",
-    gs2Desc: "右键桌面宠物（Windows 也可左键点右下角托盘图标），点击顶部蓝色按钮「📥 导入自创宠」。",
+    gs2Desc: "右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」。",
     gs3Title: "一键粘贴或拖入文件立即变身",
     gs3Desc: "点「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 立刻复制当前角色导入链接",
@@ -332,7 +332,7 @@ const WS_I18N = {
     actCheer: "Cheer",
     actRandom: "Lucky mix",
     shareTitle: "Send to VibePaw Desktop & Share",
-    shareSub: "Copy URL → Desktop Control Center → Import Pet, or drag .vibepaw-pet.json onto your desktop pet",
+    shareSub: "Copy URL → right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\", and click \"📥 Import Custom Pet\" (or drag .vibepaw-pet.json onto your pet)",
     btnGuide: "How to Import",
     btnCopyUrl: "Copy Desktop Import URL",
     btnCopyPromo: "Copy Share Message",
@@ -531,7 +531,7 @@ const WS_I18N = {
     gs1Title: "Copy the Desktop Import URL",
     gs1Desc: "Click 'Copy Desktop Import URL' below (if sculpting on mobile, send the link to your desktop via chat).",
     gs2Title: "Open VibePaw Desktop Control Center",
-    gs2Desc: "Right-click your desktop pet (or left-click the tray icon on Windows), then click '📥 导入自创宠'.",
+    gs2Desc: "Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\", and click \"📥 Import Custom Pet\".",
     gs3Title: "Paste or Drop to Morph Instantly",
     gs3Desc: "Click '📋 读剪贴板' or paste the link to morph in 1 second—or drag/select your exported .vibepaw-pet.json file!",
     gmCopyNow: "🔗 Copy Current Pet URL Now",
@@ -1418,8 +1418,8 @@ const copyDirectUrl = async () => {
   showToast(
     ok
       ? (lang === "en"
-          ? "Copied! Paste inside Desktop VibePaw → Import Pet to summon it!"
-          : "已复制导入链接！打开 VibePaw 控制中心 →「📥 导入自创宠」→「读剪贴板」即可秒变身！")
+          ? "Copied! Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\" → \"📥 Import Custom Pet\" → paste to summon it!"
+          : "已复制导入链接！右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」→「读剪贴板」即可秒变身！")
       : (lang === "en" ? "Copy failed — please copy the address bar URL" : "复制失败，请手动复制地址栏链接"),
   );
 };

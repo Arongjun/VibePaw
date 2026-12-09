@@ -37,5 +37,8 @@ cask "vibepaw" do
     "~/Library/Application Support/com.arong.vibepaw",
     "~/Library/Caches/com.arong.vibepaw",
     "~/Library/Preferences/com.arong.vibepaw.plist",
+    "~/Library/LaunchAgents/VibePaw.plist",
+    "~/.config/vibepaw",
+    "~/.vibepaw",
   ]
 end

@@ -160,7 +160,7 @@ jobs:
 
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。
-            > macOS 覆盖更新后如遇到全局打字无反应，直接点击弹出的权限引导卡中 **一键清理旧条目并去授权** 即可快速恢复。
+            > macOS 覆盖更新后如遇到全局打字无反应，直接点击弹出的权限引导卡中 **一键清理并去授权** 即可快速恢复。
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

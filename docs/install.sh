@@ -283,6 +283,6 @@ cat <<'EOF'
 
 ✅ VibePaw 安装完成并已启动！(VibePaw installed and launched!)
    • 首次启动请在「系统设置 → 隐私与安全性 → 输入监控」中开启 VibePaw。
-   • 覆盖升级若已有旧条目，请先点左下角「−」移除旧项再重新加入并重启生效。
-   • First launch: enable VibePaw in System Settings → Privacy & Security → Input Monitoring.
+   • 覆盖升级后如打字无反应，请优先点击引导卡「一键清理并去授权」自动修复（失败再手动点「−」移除旧项重加）。
+   • First launch: enable VibePaw in System Settings → Privacy & Security → Input Monitoring (after upgrades, click "Clean & Authorize" on the guide card first).
 EOF

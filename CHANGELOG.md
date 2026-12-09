@@ -13,9 +13,9 @@ All notable changes to **VibePaw** are documented in this file.
 ### Added & Improved
 - **macOS「输入监控」重授权体验升级** (`src-tauri/src/input_mac.rs`, `src/{perm-guide.html,perm-guide.js,perm-guide-ui.js}`, `tests/perm-guide-ui.test.mjs`):
   - 新增暖奶油手账三态权限引导卡（首次安装 / 覆盖更新后重授权 / 授权成功自动生效），支持用户显式点击一键清理失效旧 TCC 条目并直达系统设置，授权后自动识别并平滑重启生效，启动检测严格只读零副作用。
-- **自动更新全链路可靠性修复与边缘缓存源码升级** (`src-tauri/src/updater.rs`, `src-tauri/tauri.conf.json`, `src/{updater.js,updater-scheduler.js}`, `scripts/finalize-latest-json.mjs`, `workers/dl-vibepaw/`, `.github/workflows/release.yml`):
+- **自动更新全链路可靠性修复与边缘缓存源码升级** (`src-tauri/src/updater.rs`, `src-tauri/tauri.conf.json`, `src/{updater.js,updater-scheduler.js}`, `scripts/finalize-latest-json.mjs`, `workers/vibepaw-dl/worker.js`, `.github/workflows/release.yml`):
   - 修复多源更新检测短路问题，改为全候选多源择优，新增启动延迟 + 4 小时定时 + 休眠唤醒 + 断网恢复自动轮询与结构化错误提示；启用 `requireSignedVersion` 强验签、草稿发版待 `latest.json` 校验通过后原子转正式发布，并同步升级 `dl.vibepaw.app` 边缘缓存 Worker 源码。
-- **桌面端弹出菜单极简瘦身 (-45.5%)、零打扰开机自启引导与水豚噜噜眼部优化** (`src/{pet-menu.html,pet-menu.js,autostart-nudge.js,pet/live3d-capybara.js}`, `docs/portraits/`):
+- **桌面端弹出菜单极简瘦身 (-45.5%)、零打扰开机自启引导与水豚噜噜眼部优化** (`src/{pet-menu.html,pet-menu.js,autostart-nudge.js,pet/live3d-capybara.js}`, `docs/assets/pets/`, `tests/{autostart-nudge.test.mjs,capybara-eye-shader.test.mjs}`):
   - 重构桌面端弹出控制中心为 2×2 快捷瓷砖 + 5 格紧凑开关条 + 可折叠抽屉，高度大幅精简 **-45.5%**；新增两处零打扰适时开机自启轻提示；优化水豚噜噜柔和上眼线去除下眼圈黑影并刷新官网角色肖像。
 - **AI 状态提示框彻底稳态防抖与全角色暖纸感双窗自适应主题** (`src/{hud-layout.js,pet-theme.js,app.js,pet-menu.js,style.css}`, `tests/{hud-layout.test.mjs,pet-theme.test.mjs}`):
   - 移除 `render()` 内逐帧追踪 3D 头顶坐标的 HUD 重排，改为基于角色静态轮廓与贴边状态的稳态锚点，并锁定双行卡片宽高、`tabular-nums` 速率徽章与单行省略截断，达成全速率与长短标题下 `Δx/Δy/Δw/Δh = 0px` 零抖动。

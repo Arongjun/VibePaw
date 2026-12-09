@@ -725,7 +725,7 @@ export function serializePetBlueprint(raw) {
     poweredBy: "VibePaw — Open-Source 3D Desktop Keyboard & Mouse Pet & AI Companion",
     workshopUrl: WORKSHOP_PUBLIC_URL,
     downloadUrl: RELEASES_PUBLIC_URL,
-    howToUse: "免费下载开源 3D 桌面键鼠宠 VibePaw 后，直接将此文件拖进宠物窗口，或在控制中心点「导入工坊角色」即可变身！",
+    howToUse: "免费下载开源 3D 桌面键鼠宠 VibePaw 后，直接将此文件拖进宠物窗口，或右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」即可变身！",
     id: bp.id,
     name: bp.name,
     author: bp.author,
