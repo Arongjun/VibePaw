@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  PERM_AUTO_RELAUNCH_MS,
+  PERM_POLL_INTERVAL_MS,
+  createPermGuidePoller,
+  derivePermGuideViewModel,
+  resolvePermGuideLocale,
+} from "../src/perm-guide-ui.js";
+
+test("resolvePermGuideLocale resolves Chinese and English locales accurately", () => {
+  assert.equal(resolvePermGuideLocale("zh-CN"), "zh");
+  assert.equal(resolvePermGuideLocale("zh-Hans"), "zh");
+  assert.equal(resolvePermGuideLocale("en-US"), "en");
+  assert.equal(resolvePermGuideLocale({ languages: ["en-GB", "zh-CN"] }), "en");
+  assert.equal(resolvePermGuideLocale({ language: "ja-JP" }), "zh");
+});
+
+test("first-time install state shows warm 2-step guide with Finder fallback and clean CTA", () => {
+  const vm = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: false,
+      cleanedStaleEntry: false,
+      cleanupAttempted: false,
+    },
+    {},
+    "zh",
+  );
+  assert.equal(vm.mode, "first_install");
+  assert.equal(vm.shouldPoll, true);
+  assert.equal(vm.showDiagram, true);
+  assert.equal(vm.badge, null);
+  assert.equal(vm.steps.length, 2);
+  assert.equal(vm.primaryBtn.action, "auth");
+  assert.equal(vm.primaryBtn.tone, "tangerine");
+  assert.equal(vm.primaryBtn.text, "一键清理并去授权");
+  assert.equal(vm.secondaryBtn?.action, "finder");
+  assert.equal(vm.secondaryBtn?.text, "打开访达");
+});
+
+test("post-update auto-cleaned state displays warm sage pill and bilingual copy", () => {
+  const zh = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: true,
+      previousAuthorizedVersion: "1.6.12",
+      currentVersion: "1.6.13",
+      cleanedStaleEntry: true,
+      cleanupAttempted: true,
+    },
+    {},
+    "zh",
+  );
+  assert.equal(zh.mode, "post_update");
+  assert.equal(zh.badge?.tone, "sage");
+  assert.match(zh.badge?.text || "", /已自动清理旧版失效记录/);
+  assert.match(zh.badge?.text || "", /无需手动点 − 删除/);
+  assert.equal(zh.primaryBtn.text, "去授权开启开关");
+  assert.equal(zh.hint.tone, "waiting");
+  assert.equal(zh.hint.pulsing, true);
+
+  const en = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: true,
+      previousAuthorizedVersion: "1.6.12",
+      currentVersion: "1.6.13",
+      cleanedStaleEntry: true,
+      cleanupAttempted: true,
+    },
+    {},
+    "en",
+  );
+  assert.equal(en.mode, "post_update");
+  assert.equal(en.badge?.tone, "sage");
+  assert.match(en.badge?.text || "", /auto-cleared/i);
+  assert.equal(en.secondaryBtn?.text, "Open Finder");
+});
+
+test("cleanup failure gracefully shows amber manual fallback hint", () => {
+  const vm = derivePermGuideViewModel(
+    {
+      trusted: false,
+      isPostUpdate: true,
+      cleanedStaleEntry: false,
+      cleanupAttempted: true,
+      cleanupError: "OSStatus -10814",
+    },
+    { openedSettings: true },
+    "zh",
+  );
+  assert.equal(vm.mode, "post_update");
+  assert.equal(vm.hint.tone, "amber");
+  assert.match(vm.hint.text, /未能自动清理旧记录/);
+  assert.match(vm.hint.text, /打开访达/);
+  assert.equal(vm.primaryBtn.text, "再次打开设置");
+});
+
+test("granted state differentiates auto-relaunch vs instant live restoration", () => {
+  const relaunch = derivePermGuideViewModel(
+    {
+      trusted: true,
+      needsRelaunch: true,
+      sawKeyEvent: false,
+    },
+    { relaunching: false },
+    "zh",
+  );
+  assert.equal(relaunch.mode, "granted_relaunch");
+  assert.equal(relaunch.shouldPoll, false);
+  assert.equal(relaunch.showDiagram, false);
+  assert.equal(relaunch.grantedPanel?.progressActive, true);
+  assert.match(relaunch.grantedPanel?.headline || "", /已检测到输入监控权限/);
+  assert.match(relaunch.grantedPanel?.subtext || "", /正在自动重启生效/);
+  assert.equal(relaunch.primaryBtn.action, "relaunch");
+  assert.equal(relaunch.primaryBtn.tone, "sage");
+  assert.equal(relaunch.secondaryBtn, null);
+
+  const live = derivePermGuideViewModel(
+    {
+      trusted: true,
+      needsRelaunch: false,
+      sawKeyEvent: true,
+    },
+    {},
+    "zh",
+  );
+  assert.equal(live.mode, "granted_live");
+  assert.equal(live.shouldPoll, false);
+  assert.equal(live.grantedPanel?.progressActive, false);
+  assert.equal(live.primaryBtn.action, "close");
+});
+
+test("createPermGuidePoller only runs while visible & enabled (0 idle CPU when hidden)", async () => {
+  assert.ok(PERM_POLL_INTERVAL_MS >= 750 && PERM_POLL_INTERVAL_MS <= 900);
+  assert.ok(PERM_AUTO_RELAUNCH_MS >= 800 && PERM_AUTO_RELAUNCH_MS <= 1000);
+
+  let scheduledCb = null;
+  let clearedCount = 0;
+  let pollCount = 0;
+
+  const poller = createPermGuidePoller({
+    intervalMs: PERM_POLL_INTERVAL_MS,
+    onPoll: async () => {
+      pollCount += 1;
+    },
+    setIntervalFn: (cb) => {
+      scheduledCb = cb;
+      return 42;
+    },
+    clearIntervalFn: (id) => {
+      assert.equal(id, 42);
+      clearedCount += 1;
+      scheduledCb = null;
+    },
+  });
+
+  assert.equal(poller.isRunning(), false);
+  poller.setVisible(true, { pollImmediately: true });
+  assert.equal(poller.isRunning(), true);
+  assert.equal(pollCount, 1);
+
+  // 同 tick 内重入被 inFlight 守卫拦截
+  scheduledCb();
+  assert.equal(pollCount, 1);
+
+  // 微任务完成后下一次周期轮询正常执行
+  await Promise.resolve();
+  scheduledCb();
+  assert.equal(pollCount, 2);
+
+  // 隐藏窗口时立即停止定时器，防止空闲轮询
+  poller.setVisible(false);
+  assert.equal(poller.isRunning(), false);
+  assert.equal(clearedCount, 1);
+
+  // 重新显示后恢复
+  poller.setVisible(true);
+  assert.equal(poller.isRunning(), true);
+  // 权限生效后禁用轮询
+  poller.setEnabled(false);
+  assert.equal(poller.isRunning(), false);
+  assert.equal(clearedCount, 2);
+});

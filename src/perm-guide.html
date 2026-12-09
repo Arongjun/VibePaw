@@ -8,45 +8,117 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: rgba(255, 255, 255, 0.96);
-      --border: rgba(15, 23, 42, 0.10);
-      --shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
-      --text-1: #0f172a;
-      --text-2: #475569;
-      --text-3: #64748b;
-      --stage-bg: linear-gradient(135deg, #f1f5ff 0%, #f8fafc 100%);
-      --stage-border: rgba(59, 130, 246, 0.18);
-      --tile-bg: #ffffff;
-      --tile-border: rgba(15, 23, 42, 0.08);
-      --hint-bg: rgba(245, 158, 11, 0.10);
-      --hint-border: rgba(245, 158, 11, 0.28);
-      --hint-fg: #92400e;
-      --btn-sec-bg: #eef2f7;
-      --btn-sec-fg: #334155;
-      --btn-sec-hover: #e2e8f0;
+      --bg-top: #fffdf9;
+      --bg-bot: #faf7f2;
+      --border: rgba(45, 35, 28, 0.12);
+      --shadow:
+        0 16px 36px -6px rgba(45, 35, 28, 0.16),
+        0 4px 12px -2px rgba(45, 35, 28, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.94);
+
+      --ink-1: #2D231C;
+      --ink-2: #5C4D42;
+      --ink-3: #8A796B;
+
+      --accent: #EA7B40;
+      --accent-deep: #E06B2E;
+      --accent-soft: rgba(234, 123, 64, 0.10);
+      --accent-border: rgba(224, 107, 46, 0.24);
+
+      --sage: #2E8B57;
+      --sage-deep: #247247;
+      --sage-bg: rgba(46, 139, 87, 0.10);
+      --sage-border: rgba(46, 139, 87, 0.26);
+
+      --warm-pill-bg: rgba(234, 123, 64, 0.11);
+      --warm-pill-border: rgba(224, 107, 46, 0.26);
+      --warm-pill-fg: #A34818;
+
+      --amber-bg: rgba(224, 107, 46, 0.10);
+      --amber-border: rgba(224, 107, 46, 0.28);
+      --amber-fg: #92400E;
+
+      --stage-bg: linear-gradient(135deg, #F6EFE5 0%, #FBF7F0 100%);
+      --stage-border: rgba(224, 107, 46, 0.18);
+      --tile-bg: #FFFDF9;
+      --tile-border: rgba(45, 35, 28, 0.09);
+      --tile-shadow: 0 3px 10px rgba(45, 35, 28, 0.06);
+
+      --step-dot-bg: #F2E7D8;
+      --step-dot-fg: #8E4A1E;
+
+      --hint-muted-bg: rgba(45, 35, 28, 0.045);
+      --hint-muted-border: rgba(45, 35, 28, 0.08);
+      --hint-muted-fg: #6E5E52;
+
+      --btn-sec-bg: #F2EAE0;
+      --btn-sec-fg: #4A3B31;
+      --btn-sec-border: rgba(45, 35, 28, 0.10);
+      --btn-sec-hover: #E9DDD0;
+
+      --close-bg: rgba(45, 35, 28, 0.07);
+      --close-hover: rgba(45, 35, 28, 0.14);
+
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
     }
+
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: rgba(22, 27, 38, 0.96);
-        --border: rgba(255, 255, 255, 0.14);
-        --shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
-        --text-1: #f8fafc;
-        --text-2: #cbd5e1;
-        --text-3: #94a3b8;
-        --stage-bg: linear-gradient(135deg, rgba(37, 99, 235, 0.18) 0%, rgba(15, 23, 42, 0.72) 100%);
-        --stage-border: rgba(96, 165, 250, 0.28);
-        --tile-bg: rgba(30, 41, 59, 0.92);
-        --tile-border: rgba(255, 255, 255, 0.12);
-        --hint-bg: rgba(245, 158, 11, 0.14);
-        --hint-border: rgba(251, 191, 36, 0.30);
-        --hint-fg: #fde68a;
-        --btn-sec-bg: rgba(255, 255, 255, 0.10);
-        --btn-sec-fg: #e2e8f0;
-        --btn-sec-hover: rgba(255, 255, 255, 0.16);
+        --bg-top: #322720;
+        --bg-bot: #261D17;
+        --border: rgba(255, 246, 232, 0.14);
+        --shadow:
+          0 18px 42px rgba(0, 0, 0, 0.50),
+          inset 0 1px 0 rgba(255, 246, 232, 0.08);
+
+        --ink-1: #FAF4EC;
+        --ink-2: #D8CCBE;
+        --ink-3: #A69788;
+
+        --accent: #F08A52;
+        --accent-deep: #E06B2E;
+        --accent-soft: rgba(240, 138, 82, 0.14);
+        --accent-border: rgba(240, 138, 82, 0.30);
+
+        --sage: #5AC48A;
+        --sage-deep: #2E8B57;
+        --sage-bg: rgba(46, 139, 87, 0.20);
+        --sage-border: rgba(90, 196, 138, 0.34);
+
+        --warm-pill-bg: rgba(240, 138, 82, 0.16);
+        --warm-pill-border: rgba(240, 138, 82, 0.32);
+        --warm-pill-fg: #FBD0B5;
+
+        --amber-bg: rgba(240, 138, 82, 0.15);
+        --amber-border: rgba(240, 138, 82, 0.32);
+        --amber-fg: #FAD4A6;
+
+        --stage-bg: linear-gradient(135deg, rgba(240, 138, 82, 0.11) 0%, rgba(255, 246, 232, 0.04) 100%);
+        --stage-border: rgba(240, 138, 82, 0.24);
+        --tile-bg: rgba(54, 42, 34, 0.94);
+        --tile-border: rgba(255, 246, 232, 0.12);
+        --tile-shadow: 0 3px 10px rgba(0, 0, 0, 0.26);
+
+        --step-dot-bg: rgba(240, 138, 82, 0.20);
+        --step-dot-fg: #FBD0B5;
+
+        --hint-muted-bg: rgba(255, 246, 232, 0.055);
+        --hint-muted-border: rgba(255, 246, 232, 0.10);
+        --hint-muted-fg: #CFC2B3;
+
+        --btn-sec-bg: rgba(255, 246, 232, 0.09);
+        --btn-sec-fg: #F2E8DC;
+        --btn-sec-border: rgba(255, 246, 232, 0.13);
+        --btn-sec-hover: rgba(255, 246, 232, 0.15);
+
+        --close-bg: rgba(255, 246, 232, 0.10);
+        --close-hover: rgba(255, 246, 232, 0.18);
       }
     }
+
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
     html, body {
       margin: 0;
       padding: 0;
@@ -56,46 +128,72 @@
       overflow: hidden;
       user-select: none;
       -webkit-user-select: none;
+      -webkit-font-smoothing: antialiased;
     }
+
     .pg-card {
       position: relative;
       width: 100%;
       height: 100%;
-      padding: 13px 14px 13px;
-      border-radius: 16px;
-      background: var(--bg);
+      padding: 14px 15px 14px;
+      border-radius: 18px;
+      background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bot) 100%);
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 9px;
+      color: var(--ink-1);
     }
+
     .pg-head {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding-right: 24px;
+      gap: 7px;
+      padding-right: 26px;
       cursor: grab;
     }
     .pg-head:active { cursor: grabbing; }
+
+    .pg-mark {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-deep);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .pg-card[data-mode^="granted"] .pg-mark {
+      background: var(--sage-bg);
+      border-color: var(--sage-border);
+      color: var(--sage);
+    }
+
     .pg-title {
       margin: 0;
       font-size: 13.5px;
       font-weight: 700;
-      line-height: 1.25;
-      color: var(--text-1);
-      letter-spacing: -0.01em;
+      line-height: 1.28;
+      color: var(--ink-1);
+      letter-spacing: -0.012em;
     }
+
     .pg-close {
       position: absolute;
-      top: 10px;
-      right: 10px;
+      top: 11px;
+      right: 11px;
       width: 22px;
       height: 22px;
       border: none;
       border-radius: 999px;
-      background: rgba(100, 116, 139, 0.14);
-      color: var(--text-2);
+      background: var(--close-bg);
+      color: var(--ink-2);
       font-size: 14px;
       line-height: 1;
       display: inline-flex;
@@ -105,18 +203,40 @@
       transition: background 140ms ease, color 140ms ease;
     }
     .pg-close:hover {
-      background: rgba(100, 116, 139, 0.26);
-      color: var(--text-1);
+      background: var(--close-hover);
+      color: var(--ink-1);
     }
 
-    /* 可视化拖拽示意图 */
+    /* 状态徽章（暖鼠尾草 / 暖杏色） */
+    .pg-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      align-self: flex-start;
+      max-width: 100%;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.3;
+      background: var(--sage-bg);
+      border: 1px solid var(--sage-border);
+      color: var(--sage);
+    }
+    .pg-badge[data-tone="warm"] {
+      background: var(--warm-pill-bg);
+      border-color: var(--warm-pill-border);
+      color: var(--warm-pill-fg);
+    }
+
+    /* 紧凑 2 步纸感示意图 */
     .pg-visual {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 9px 11px;
-      border-radius: 12px;
+      padding: 9px 10px;
+      border-radius: 13px;
       background: var(--stage-bg);
       border: 1px solid var(--stage-border);
     }
@@ -128,30 +248,39 @@
       border-radius: 10px;
       background: var(--tile-bg);
       border: 1px solid var(--tile-border);
-      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
+      box-shadow: var(--tile-shadow);
       min-width: 0;
     }
     .pv-app img {
       width: 26px;
       height: 26px;
-      border-radius: 6px;
+      border-radius: 7px;
       display: block;
       flex-shrink: 0;
     }
     .pv-meta {
       display: flex;
       flex-direction: column;
-      line-height: 1.2;
+      line-height: 1.24;
+      min-width: 0;
     }
-    .pv-meta b { font-size: 11px; color: var(--text-1); }
-    .pv-meta span { font-size: 9.5px; color: var(--text-3); }
+    .pv-meta b {
+      font-size: 11px;
+      color: var(--ink-1);
+      white-space: nowrap;
+    }
+    .pv-meta span {
+      font-size: 9.5px;
+      color: var(--ink-3);
+      white-space: nowrap;
+    }
 
     .pv-arrow {
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 2px;
-      color: #2f7cf6;
+      color: var(--accent-deep);
       font-size: 10px;
       font-weight: 700;
       white-space: nowrap;
@@ -160,22 +289,23 @@
     .pv-arrow .track {
       display: inline-flex;
       align-items: center;
-      font-size: 13px;
+      font-size: 12px;
       line-height: 1;
-      animation: dragNudge 1.5s ease-in-out infinite;
+      animation: warmNudge 1.6s ease-in-out infinite;
     }
-    @keyframes dragNudge {
+    @keyframes warmNudge {
       0%, 100% { transform: translateX(-2px); opacity: 0.72; }
       50% { transform: translateX(3px); opacity: 1; }
     }
 
     .pv-toggle {
-      width: 24px;
+      width: 25px;
       height: 14px;
       border-radius: 999px;
-      background: #2f7cf6;
+      background: linear-gradient(180deg, var(--sage) 0%, var(--sage-deep) 100%);
       position: relative;
       flex-shrink: 0;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
     }
     .pv-toggle::after {
       content: "";
@@ -185,44 +315,199 @@
       width: 10px;
       height: 10px;
       border-radius: 50%;
-      background: #ffffff;
+      background: #FFFDF9;
+      box-shadow: 0 1px 2px rgba(45, 35, 28, 0.24);
     }
 
+    /* 2 步纸感编号列表 */
     .pg-steps {
       margin: 0;
-      padding: 0 0 0 16px;
-      font-size: 11.5px;
-      line-height: 1.5;
-      color: var(--text-2);
+      padding: 0;
+      list-style: none;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 6px;
+      font-size: 11.5px;
+      line-height: 1.46;
+      color: var(--ink-2);
     }
-    .pg-steps strong { color: var(--text-1); font-weight: 650; }
+    .pg-steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+    }
+    .pg-step-num {
+      width: 16px;
+      height: 16px;
+      margin-top: 1px;
+      border-radius: 999px;
+      background: var(--step-dot-bg);
+      color: var(--step-dot-fg);
+      font-size: 10px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .pg-steps strong {
+      color: var(--ink-1);
+      font-weight: 650;
+    }
 
+    /* 授权通过庆祝面板 */
+    .pg-granted {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+      padding: 13px 14px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, rgba(46, 139, 87, 0.11) 0%, rgba(255, 253, 249, 0.72) 100%);
+      border: 1px solid var(--sage-border);
+    }
+    @media (prefers-color-scheme: dark) {
+      .pg-granted {
+        background: linear-gradient(135deg, rgba(46, 139, 87, 0.22) 0%, rgba(50, 39, 32, 0.76) 100%);
+      }
+    }
+    .pg-granted-top {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+    .pg-granted-icon {
+      position: relative;
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+    }
+    .pg-granted-icon img {
+      width: 40px;
+      height: 40px;
+      border-radius: 11px;
+      display: block;
+      box-shadow: var(--tile-shadow);
+    }
+    .pg-granted-check {
+      position: absolute;
+      right: -4px;
+      bottom: -4px;
+      width: 19px;
+      height: 19px;
+      border-radius: 999px;
+      background: var(--sage);
+      color: #FFFDF9;
+      font-size: 11px;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 2px solid var(--bg-top);
+    }
+    .pg-granted-copy {
+      min-width: 0;
+      flex: 1;
+    }
+    .pg-granted-headline {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--sage);
+      line-height: 1.3;
+    }
+    .pg-granted-sub {
+      margin: 3px 0 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-1);
+      line-height: 1.35;
+    }
+    .pg-granted-detail {
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--ink-2);
+    }
+    .pg-progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(46, 139, 87, 0.16);
+      overflow: hidden;
+    }
+    .pg-progress-fill {
+      height: 100%;
+      width: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--sage) 0%, #48B376 100%);
+      transform-origin: left center;
+      animation: grantedFill 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes grantedFill {
+      from { transform: scaleX(0.18); }
+      to { transform: scaleX(1); }
+    }
+
+    /* 底部提示条 */
     .pg-hint {
       margin: 0;
-      padding: 6px 8px;
-      border-radius: 8px;
-      background: var(--hint-bg);
-      border: 1px solid var(--hint-border);
-      color: var(--hint-fg);
+      padding: 6px 9px;
+      border-radius: 10px;
+      background: var(--hint-muted-bg);
+      border: 1px solid var(--hint-muted-border);
+      color: var(--hint-muted-fg);
       font-size: 10.5px;
       line-height: 1.4;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pg-hint[data-tone="sage"] {
+      background: var(--sage-bg);
+      border-color: var(--sage-border);
+      color: var(--sage);
+    }
+    .pg-hint[data-tone="amber"] {
+      background: var(--amber-bg);
+      border-color: var(--amber-border);
+      color: var(--amber-fg);
+    }
+    .pg-hint[data-tone="waiting"] {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--ink-2);
+    }
+    .pg-pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--sage);
+      flex-shrink: 0;
+      animation: softPulse 1.5s ease-in-out infinite;
+    }
+    .pg-hint[data-tone="waiting"] .pg-pulse {
+      background: var(--accent);
+    }
+    @keyframes softPulse {
+      0%, 100% { transform: scale(0.88); opacity: 0.55; }
+      50% { transform: scale(1.18); opacity: 1; }
     }
 
+    /* 底部操作栏 */
     .pg-actions {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       margin-top: auto;
     }
     .pg-btn {
-      height: 31px;
-      padding: 0 11px;
-      border: none;
+      height: 33px;
+      padding: 0 13px;
+      border: 1px solid transparent;
       border-radius: 999px;
-      font-size: 11.5px;
+      font-size: 12px;
       font-weight: 650;
       line-height: 1;
       white-space: nowrap;
@@ -231,65 +516,91 @@
     }
     .pg-btn:active:not(:disabled) { transform: scale(0.97); }
     .pg-btn:disabled { opacity: 0.65; cursor: default; }
+
     .pg-btn-pri {
-      flex: 1.35;
-      background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%);
-      color: #ffffff;
-      box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+      flex: 1.45;
+      background: linear-gradient(180deg, var(--accent) 0%, var(--accent-deep) 100%);
+      color: #FFFDF9;
+      box-shadow: 0 4px 12px rgba(224, 107, 46, 0.28);
     }
-    .pg-btn-pri:hover:not(:disabled) { filter: brightness(1.06); }
-    .pg-btn-sec {
+    .pg-btn-pri:hover:not(:disabled) { filter: brightness(1.05); }
+
+    .pg-btn-pri[data-tone="sage"] {
       flex: 1;
+      background: linear-gradient(180deg, var(--sage) 0%, var(--sage-deep) 100%);
+      color: #FFFDF9;
+      box-shadow: 0 4px 12px rgba(46, 139, 87, 0.28);
+    }
+
+    .pg-btn-sec {
+      flex: 0.85;
       background: var(--btn-sec-bg);
       color: var(--btn-sec-fg);
+      border-color: var(--btn-sec-border);
     }
-    .pg-btn-sec:hover:not(:disabled) { background: var(--btn-sec-hover); }
-    .pg-btn.is-warn {
-      background: linear-gradient(180deg, #fb4d6e 0%, #e11d48 100%);
-      color: #ffffff;
-      box-shadow: 0 3px 10px rgba(225, 29, 72, 0.28);
+    .pg-btn-sec:hover:not(:disabled) {
+      background: var(--btn-sec-hover);
     }
-    .pg-btn.is-warn:hover:not(:disabled) { filter: brightness(1.05); }
   </style>
 </head>
 <body>
-  <div class="pg-card">
+  <div id="pg-card" class="pg-card" data-mode="first_install">
     <div class="pg-head" data-tauri-drag-region>
-      <h1 class="pg-title" data-tauri-drag-region>需要开启「输入监控」才能跟着打字</h1>
+      <span id="pg-mark" class="pg-mark" aria-hidden="true">⌘</span>
+      <h1 id="pg-title" class="pg-title" data-tauri-drag-region>需要开启「输入监控」才能跟着打字</h1>
     </div>
     <button id="pg-close" class="pg-close" type="button" aria-label="关闭">×</button>
 
-    <div class="pg-visual" aria-hidden="true">
+    <div id="pg-badge" class="pg-badge" data-tone="sage" hidden></div>
+
+    <div id="pg-visual" class="pg-visual" aria-hidden="true">
       <div class="pv-box pv-app">
         <img src="logo.png" alt="" />
         <div class="pv-meta">
           <b>VibePaw</b>
-          <span>访达已选中</span>
+          <span id="pv-left-sub">一键发起授权</span>
         </div>
       </div>
       <div class="pv-arrow">
-        <span>拖进列表</span>
+        <span id="pv-arrow-text">打开开关</span>
         <span class="track">━━▶</span>
       </div>
       <div class="pv-box">
         <div class="pv-meta">
-          <b>输入监控</b>
-          <span>打开开关</span>
+          <b id="pv-right-title">输入监控</b>
+          <span id="pv-right-sub">授权后自动生效</span>
         </div>
         <span class="pv-toggle"></span>
       </div>
     </div>
 
-    <ol class="pg-steps" id="pg-steps">
-      <li>点下方<strong>「去授权」</strong>，会同时打开<strong>「输入监控」</strong>和已选好 <strong>VibePaw</strong> 的访达窗口。</li>
-      <li>把访达里的 <strong>VibePaw</strong> 直接<strong>拖进「输入监控」列表</strong>，确保开关打开。</li>
-    </ol>
+    <ol class="pg-steps" id="pg-steps"></ol>
 
-    <p id="pg-hint" class="pg-hint">更新软件后若列表里已有旧的 VibePaw，请先点中它按左下角 <b>−</b> 删掉，再重新拖入后点「重启生效」。</p>
+    <div id="pg-granted" class="pg-granted" hidden>
+      <div class="pg-granted-top">
+        <div class="pg-granted-icon">
+          <img src="logo.png" alt="" />
+          <span class="pg-granted-check">✓</span>
+        </div>
+        <div class="pg-granted-copy">
+          <p id="pg-granted-headline" class="pg-granted-headline">✓ 已检测到输入监控权限！</p>
+          <p id="pg-granted-sub" class="pg-granted-sub">正在自动重启生效…</p>
+        </div>
+      </div>
+      <div id="pg-progress-track" class="pg-progress-track">
+        <div class="pg-progress-fill"></div>
+      </div>
+      <p id="pg-granted-detail" class="pg-granted-detail">macOS 授权后需快速重启一次激活键盘监听，马上回来 ✨</p>
+    </div>
+
+    <p id="pg-hint" class="pg-hint" data-tone="muted">
+      <span id="pg-pulse" class="pg-pulse" hidden></span>
+      <span id="pg-hint-text">打开开关后会自动检测并生效，无需手动点击检测或手动重开。</span>
+    </p>
 
     <div class="pg-actions">
-      <button id="pg-open" class="pg-btn pg-btn-pri" type="button">去授权（设置 + 访达）</button>
-      <button id="pg-recheck" class="pg-btn pg-btn-sec" type="button">我已拖好 · 检测</button>
+      <button id="pg-open" class="pg-btn pg-btn-pri" type="button" data-tone="tangerine">一键清理并去授权</button>
+      <button id="pg-finder" class="pg-btn pg-btn-sec" type="button">打开访达</button>
     </div>
   </div>
   <script type="module" src="./perm-guide.js"></script>

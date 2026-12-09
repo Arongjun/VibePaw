@@ -670,9 +670,18 @@ listen("autostart-error", (e) => {
 });
 
 listen("pet-permission", (e) => {
-  S.permission = !!e.payload.accessibility;
-  if (S.permission) hidePermissionTip();
-  else if (!S.autostartSilent) showPermissionTip();
+  const trusted = !!e.payload?.accessibility;
+  const needsRelaunch = !!e.payload?.needsRelaunch;
+  S.permission = trusted;
+  if (trusted) {
+    if (needsRelaunch) {
+      if (!S.autostartSilent) showPermissionTip(null, { interactive: false });
+    } else {
+      hidePermissionTip();
+    }
+  } else if (!S.autostartSilent) {
+    showPermissionTip();
+  }
   updateMenuState();
 });
 
@@ -3248,7 +3257,11 @@ async function checkPermission(interactive) {
   const ok = await invoke("accessibility_trusted");
   S.permission = !!ok;
   if (!ok) {
-    if (interactive) invoke("open_accessibility_settings");
+    if (interactive) {
+      invoke("request_input_monitoring_auth").catch(() =>
+        invoke("open_accessibility_settings").catch(() => {}),
+      );
+    }
     if (interactive || !S.autostartSilent) {
       showPermissionTip(null, { interactive: !!interactive });
     }

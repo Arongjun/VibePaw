@@ -454,8 +454,8 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 
 const MENU_WIN_W: f64 = 276.0;
 const MENU_WIN_H: f64 = 560.0;
-const PERM_WIN_W: f64 = 352.0;
-const PERM_WIN_H: f64 = 292.0;
+const PERM_WIN_W: f64 = 372.0;
+const PERM_WIN_H: f64 = 328.0;
 const PET_MENU_FOCUS_GRACE_MS: u64 = 450;
 static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
@@ -574,6 +574,7 @@ async fn open_permission_guide(
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.show();
+        let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
         return Ok(());
     }
 
@@ -603,12 +604,14 @@ async fn open_permission_guide(
         let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
     }
     let _ = win.show();
+    let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
     Ok(())
 }
 
 #[tauri::command]
 fn close_permission_guide(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("perm-guide") {
+        let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
         let _ = win.hide();
     }
 }
@@ -616,6 +619,7 @@ fn close_permission_guide(app: tauri::AppHandle) {
 #[tauri::command]
 async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
     if let Some(perm_win) = app.get_webview_window("perm-guide") {
+        let _ = perm_win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
         let _ = perm_win.hide();
     }
     if let Ok(mut g) = PET_MENU_STATE.lock() {
@@ -1064,8 +1068,59 @@ fn sync_tray_state(
 #[tauri::command]
 fn accessibility_trusted() -> bool {
     #[cfg(target_os = "macos")]
-    input::try_reenable_tap();
+    input::try_reattach_tap_if_needed();
     input::is_trusted()
+}
+
+#[tauri::command]
+fn get_input_monitoring_status() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        serde_json::to_value(input::get_input_monitoring_status()).unwrap_or_else(|_| {
+            serde_json::json!({
+                "trusted": input::is_trusted(),
+                "sawKeyEvent": false,
+                "tapActive": false,
+                "needsRelaunch": false,
+                "isPostUpdate": false,
+                "previousAuthorizedVersion": serde_json::Value::Null,
+                "currentVersion": env!("CARGO_PKG_VERSION"),
+                "cleanedStaleEntry": false,
+                "cleanupAttempted": false,
+                "cleanupError": serde_json::Value::Null,
+            })
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        serde_json::json!({
+            "trusted": true,
+            "sawKeyEvent": true,
+            "tapActive": true,
+            "needsRelaunch": false,
+            "isPostUpdate": false,
+            "previousAuthorizedVersion": serde_json::Value::Null,
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+            "cleanedStaleEntry": false,
+            "cleanupAttempted": false,
+            "cleanupError": serde_json::Value::Null,
+        })
+    }
+}
+
+#[tauri::command]
+async fn request_input_monitoring_auth() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = tauri::async_runtime::spawn_blocking(input::request_input_monitoring_auth)
+            .await
+            .map_err(|e| format!("授权状态检测失败: {e}"))?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(get_input_monitoring_status())
+    }
 }
 
 #[tauri::command]
@@ -1081,17 +1136,28 @@ fn relaunch_app(app: tauri::AppHandle) {
                     .args(["-n", &app_bundle.to_string_lossy()])
                     .spawn();
                 hard_quit(&app);
+                return;
             }
         }
         let _ = std::process::Command::new(&exe).spawn();
         hard_quit(&app);
+        return;
     }
     app.restart();
 }
 
 #[tauri::command]
 fn open_accessibility_settings() {
-    input::open_privacy_settings();
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::spawn(|| {
+            input::open_privacy_settings();
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        input::open_privacy_settings();
+    }
 }
 
 #[tauri::command]
@@ -1590,6 +1656,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             accessibility_trusted,
+            get_input_monitoring_status,
+            request_input_monitoring_auth,
             open_accessibility_settings,
             reveal_app_in_finder,
             relaunch_app,
