@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   AI_BAR_PET_GAP,
   BASE_H,
@@ -17,9 +20,12 @@ import {
   computeHudVerticalLayout,
   computePetSafeTopY,
   computeStageLayout,
+  computeSteadyHudAnchor,
   formatRateNum,
   windowSizeForScale,
 } from "../src/hud-layout.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("windowSizeForScale adds fixed HUD_HEADROOM above scaled 560x520 stage", () => {
   for (const s of [0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.5, 2]) {
@@ -231,4 +237,132 @@ test("formatRateNum formats single, double, triple digit, and K rates stably", (
   assert.equal(formatRateNum(68.42), "68.4");
   assert.equal(formatRateNum(128.5), "128.5");
   assert.equal(formatRateNum(1250), "1.3K");
+});
+
+test("computeSteadyHudAnchor stays strictly invariant to per-frame bounce/breathe/headPoint phase", () => {
+  const win = windowSizeForScale(0.65);
+  const stage = computeStageLayout(win.width, win.height);
+
+  for (const skinId of Object.keys(SKIN_TOP_RATIO)) {
+    const base = computeSteadyHudAnchor({
+      skinId,
+      stageOffX: stage.offX,
+      stageOffY: stage.offY,
+      stageW: stage.stageW,
+      stageH: stage.stageH,
+      stageScale: stage.scale,
+      viewportW: win.width,
+    });
+
+    // Simulate extreme per-frame breathing, typing bounce, arm swing, and head projection jitter
+    for (const phase of [0, 0.25, 0.5, 0.75, 1]) {
+      const animated = computeSteadyHudAnchor({
+        skinId,
+        stageOffX: stage.offX,
+        stageOffY: stage.offY,
+        stageW: stage.stageW,
+        stageH: stage.stageH,
+        stageScale: stage.scale,
+        viewportW: win.width,
+        headPointX: stage.offX + stage.stageW * (0.3 + phase * 0.4),
+        headPointY: stage.offY + 20 + Math.sin(phase * Math.PI * 2) * 35,
+        breathePhase: phase,
+        bounceY: -18 * phase,
+        bobY: 12 * Math.cos(phase * Math.PI),
+        hop: phase,
+        sway: (phase - 0.5) * 1.6,
+      });
+
+      assert.equal(animated.safePetTopY, base.safePetTopY, `${skinId} vertical anchor must ignore live animation`);
+      assert.equal(animated.anchorX, base.anchorX, `${skinId} horizontal anchor must ignore live animation`);
+    }
+  }
+
+  // Still smoothly re-anchors on static state transitions (skin switch, resize, accessory, edge-peek)
+  const capy = computeSteadyHudAnchor({
+    skinId: "capybara",
+    stageOffX: stage.offX,
+    stageOffY: stage.offY,
+    stageW: stage.stageW,
+    stageH: stage.stageH,
+    stageScale: stage.scale,
+    viewportW: win.width,
+  });
+  const usagi = computeSteadyHudAnchor({
+    skinId: "usagi",
+    stageOffX: stage.offX,
+    stageOffY: stage.offY,
+    stageW: stage.stageW,
+    stageH: stage.stageH,
+    stageScale: stage.scale,
+    viewportW: win.width,
+  });
+  const peekLeft = computeSteadyHudAnchor({
+    skinId: "capybara",
+    stageOffX: stage.offX,
+    stageOffY: stage.offY,
+    stageW: stage.stageW,
+    stageH: stage.stageH,
+    stageScale: stage.scale,
+    viewportW: win.width,
+    peekSide: "left",
+    peekPopped: false,
+  });
+  const peekRight = computeSteadyHudAnchor({
+    skinId: "capybara",
+    stageOffX: stage.offX,
+    stageOffY: stage.offY,
+    stageW: stage.stageW,
+    stageH: stage.stageH,
+    stageScale: stage.scale,
+    viewportW: win.width,
+    peekSide: "right",
+    peekPopped: false,
+  });
+
+  assert.ok(usagi.safePetTopY < capy.safePetTopY, "switching to taller-eared pet should re-anchor upward");
+  assert.ok(peekLeft.anchorX < capy.anchorX, "left edge-peek should shift steady crown anchor left");
+  assert.ok(peekRight.anchorX > capy.anchorX, "right edge-peek should shift steady crown anchor right");
+});
+
+test("HUD CSS & render loop enforce anti-jitter locks (tabular-nums, single-line ellipsis, zero shell scale/bob, no per-frame HUD chase)", () => {
+  const css = fs.readFileSync(path.join(ROOT, "src", "style.css"), "utf8");
+  const appSrc = fs.readFileSync(path.join(ROOT, "src", "app.js"), "utf8");
+
+  // 1. render() must NEVER call layoutTopHud / positionPetBubble every animation frame
+  const renderBlock = appSrc.slice(appSrc.indexOf("function render("), appSrc.indexOf("async function syncObsSkin("));
+  assert.doesNotMatch(renderBlock, /positionPetBubble\s*\(/, "render() must not chase pet head per-frame");
+  assert.doesNotMatch(renderBlock, /layoutTopHud\s*\(/, "render() must not re-layout HUD per-frame");
+  assert.match(appSrc, /const anchor = getSteadyHudAnchor\(vw\)/, "layoutTopHud must use steady anchor");
+
+  // 2. tok/s badge enforces tabular-nums + stable min-width
+  const rateRule = css.match(/\.ai-pill\s+\.ai-rate\s*\{([^}]*)\}/);
+  assert.ok(rateRule, "missing .ai-pill .ai-rate rule");
+  assert.match(rateRule[1], /font-variant-numeric:\s*tabular-nums/, ".ai-rate must lock tabular-nums");
+  assert.match(rateRule[1], /min-width:\s*\d+px/, ".ai-rate must lock a stable min-width");
+
+  // 3. Stacked AI HUD card locks steady width/height and single-line ellipsis on detail
+  const stackedPillRule = css.match(/\.ai-pill\.is-stacked\s*\{([^}]*)\}/);
+  assert.ok(stackedPillRule, "missing .ai-pill.is-stacked rule");
+  assert.match(stackedPillRule[1], /width:\s*100%/, "stacked AI card must fill steady .ai-bar width");
+  assert.match(stackedPillRule[1], /height:\s*\d+px/, "stacked AI card must lock steady height");
+
+  const stackedDetailRule = css.match(/\.ai-pill\.is-stacked\s+\.ai-detail\s*\{([^}]*)\}/);
+  assert.ok(stackedDetailRule, "missing .ai-pill.is-stacked .ai-detail rule");
+  assert.match(stackedDetailRule[1], /white-space:\s*nowrap/, "stacked detail must never wrap 1<->2 lines");
+  assert.match(stackedDetailRule[1], /overflow:\s*hidden/, "stacked detail must clip overflow");
+  assert.match(stackedDetailRule[1], /text-overflow:\s*ellipsis/, "stacked detail must use single-line ellipsis");
+
+  // 4. Zero shell scale() or vertical translateY() animations on HUD pill/bubble containers
+  for (const kfName of ["ai-pill-in", "ai-pill-out", "ai-pulse", "ai-rate-dot"]) {
+    const kfMatch = css.match(new RegExp(`@keyframes\\s+${kfName}\\s*\\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(kfMatch, `missing @keyframes ${kfName}`);
+    assert.doesNotMatch(kfMatch[1], /scale\s*\(/, `@keyframes ${kfName} must not use scale()`);
+    assert.doesNotMatch(kfMatch[1], /translateY\s*\(/, `@keyframes ${kfName} must not use translateY()`);
+  }
+
+  const bubbleRule = css.match(/\.pet-bubble\s*\{([^}]*)\}/);
+  assert.ok(bubbleRule, "missing .pet-bubble rule");
+  assert.doesNotMatch(bubbleRule[1], /scale\s*\(/, ".pet-bubble container must not animate scale()");
+  assert.doesNotMatch(bubbleRule[1], /translateY\s*\(/, ".pet-bubble container must not animate translateY()");
 });

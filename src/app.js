@@ -43,11 +43,12 @@ import {
   computeAiPillLayoutMode,
   computeBubbleHorizontalLayout,
   computeHudVerticalLayout,
-  computePetSafeTopY,
   computeStageLayout,
+  computeSteadyHudAnchor,
   formatRateNum,
   windowSizeForScale,
 } from "./hud-layout.js";
+import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import {
   createUpdaterScheduler,
   getUpdateCheckedAtMs,
@@ -1586,14 +1587,20 @@ function hidePetBubble() {
   }, 240);
 }
 
-function getHeadViewportPoint() {
-  if (liveOn() && live.headPoint) {
-    return fromStage3dPoint(live.headPoint());
-  }
-  return {
-    x: (S.offX || 0) + PET_CX * (S.uiScale || 1),
-    y: (S.offY || 0) + 102 * (S.uiScale || 1),
-  };
+function getSteadyHudAnchor(viewportW = window.innerWidth || BASE_W) {
+  return computeSteadyHudAnchor({
+    skinId: getActiveSkinId(),
+    accessory: S.customTheme?.accessory || "none",
+    customHeadwear: S.activeCustomPet?.parts?.accessory || S.activeCustomPet?.headwear || "none",
+    stageOffX: S.offX || 0,
+    stageOffY: S.offY || 0,
+    stageW: S.stageW || BASE_W * (S.uiScale || 1),
+    stageH: S.stageH || BASE_H * (S.uiScale || 1),
+    stageScale: S.uiScale || 1,
+    peekSide: S.peekSide,
+    peekPopped: !!(S.peekPopped || S.menuOpen),
+    viewportW,
+  });
 }
 
 function layoutTopHud(forceSyncHit = false) {
@@ -1608,16 +1615,8 @@ function layoutTopHud(forceSyncHit = false) {
 
   const vw = window.innerWidth || BASE_W;
   const vh = window.innerHeight || BASE_H;
-  const hp = getHeadViewportPoint();
-  const safePetTopY = computePetSafeTopY({
-    skinId: getActiveSkinId(),
-    accessory: S.customTheme?.accessory || "none",
-    customHeadwear: S.activeCustomPet?.headwear || "none",
-    stageOffY: S.offY || 0,
-    stageH: S.stageH || BASE_H * (S.uiScale || 1),
-    stageScale: S.uiScale || 1,
-    headPointY: hp?.y ?? null,
-  });
+  const anchor = getSteadyHudAnchor(vw);
+  const safePetTopY = anchor.safePetTopY;
 
   if (bubbleVisible && petBubbleEl) {
     // 测量自然高度前先移除上次紧缩上限
@@ -1657,7 +1656,7 @@ function layoutTopHud(forceSyncHit = false) {
     const horiz = computeBubbleHorizontalLayout({
       viewportW: vw,
       bubbleW,
-      headX: hp?.x ?? vw * 0.5,
+      headX: anchor.anchorX,
     });
     petBubbleEl.style.left = `${horiz.left}px`;
     petBubbleEl.style.top = `${hud.bubbleTop}px`;
@@ -1689,10 +1688,6 @@ function layoutTopHud(forceSyncHit = false) {
   if (forceSyncHit || moved) {
     scheduleHudHitSync(240);
   }
-}
-
-function positionPetBubble() {
-  layoutTopHud(false);
 }
 
 function showPetBubble({
@@ -1778,6 +1773,13 @@ function showPetBubble({
 
 function getActiveSkinId() {
   return S.activeCustomPet ? "custom" : SKIN().id;
+}
+
+function syncActivePetUiTheme() {
+  const petId = getActiveSkinId();
+  const theme = getPetUiTheme(petId, S.activeCustomPet || null);
+  applyPetUiTheme(document.documentElement, theme);
+  return theme;
 }
 
 function isPetBubbleVisible() {
@@ -2886,7 +2888,8 @@ let peekPopUntil = 0;
 let lastPeekVisualKey = "";
 function updatePeekBodyClasses() {
   const visualKey = `${S.peekSide || ""}:${S.peekPopped ? 1 : 0}:${S.menuOpen ? 1 : 0}`;
-  if (visualKey !== lastPeekVisualKey) {
+  const changed = visualKey !== lastPeekVisualKey;
+  if (changed) {
     lastPeekVisualKey = visualKey;
     S.peekToggleAt = performance.now();
   }
@@ -2897,6 +2900,9 @@ function updatePeekBodyClasses() {
   if (!isPeekingHidden() && S.peekListening) {
     S.peekListening = false;
     document.body.classList.remove("peek-listening");
+  }
+  if (changed) {
+    layoutTopHud(true);
   }
 }
 
@@ -3037,8 +3043,10 @@ async function switchToCustomPet(petId) {
   S.activeCustomPetId = found.id;
   S.activeCustomPet = found;
   saveCustomPets();
+  syncActivePetUiTheme();
   if (live?.id === "custom" && live?.setBlueprint) {
     live.setBlueprint(found);
+    layoutTopHud(true);
   } else {
     await mountLive("custom", found);
   }
@@ -3358,6 +3366,8 @@ window.__VIBEPAW_AI_DEBUG = {
   encourageState: () => encourage.getState(),
   setEncourageMode: (mode) => setEncourageMode(mode),
   setBreakReminder: (enabled) => setBreakReminder(enabled),
+  setPetTheme: (petId, bp = null) => applyPetUiTheme(document.documentElement, getPetUiTheme(petId, bp)),
+  layoutHud: () => layoutTopHud(true),
   state: () => {
     const now = performance.now();
     return {
@@ -3396,6 +3406,7 @@ async function mountLive(id, blueprint = null) {
   canvas3d.dataset.design = id || "";
   if (aiBar) aiBar.dataset.design = id || "";
   if (keyBadge) keyBadge.dataset.design = id || "";
+  syncActivePetUiTheme();
   if (id) {
     try {
       const nextLive = await createLiveCat(canvas3d, id, blueprint);
@@ -3428,6 +3439,7 @@ async function switchSkin(id) {
   saveCustomPets();
   const skin = SKINS[i];
   S.skinIndex = i;
+  syncActivePetUiTheme();
   // 先换 3D 实例再等图片，免得新皮肤配着旧模型渲染几帧；旧版 live3d 没有 id，也会重建
   if (skin.live3d !== live?.id) await mountLive(skin.live3d);
   hideKeyBadge();
@@ -3583,8 +3595,20 @@ function buildMenuStateSnapshot() {
       breakReminder: !!encPrefs.breakReminder,
     },
     customThemeName: S.customTheme ? S.customTheme.name : "",
-    customPets: S.customPets.map((p) => ({ id: p.id, name: p.name, color: p.colors?.primary || "#38bdf8" })),
+    customPets: S.customPets.map((p) => ({
+      id: p.id,
+      name: p.name,
+      color: p.colors?.primary || "#38bdf8",
+      accent: p.colors?.accent || "",
+    })),
     activeCustomPetId: S.activeCustomPetId || "",
+    activeCustomPetColors: S.activeCustomPet?.colors
+      ? {
+          primary: S.activeCustomPet.colors.primary || "",
+          accent: S.activeCustomPet.colors.accent || "",
+          secondary: S.activeCustomPet.colors.secondary || "",
+        }
+      : null,
     menuMoreOpen: !!S.menuMoreOpen,
     menuAiOpen: !!S.menuAiOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
@@ -4371,7 +4395,6 @@ function render(aiArg = null, frameNowArg = null) {
       syncHitShape();
     }
     updateKeyBadge(now);
-    positionPetBubble();
     const mood = live.moodState?.() || { annoy: 0, grumpy: 0, strike: 0, dir: 1 };
     if (mood.strike > 0.35 && !S.wasStriking) {
       S.wasStriking = true;
@@ -4571,6 +4594,7 @@ async function start() {
     }
     localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
+  syncActivePetUiTheme();
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
   if (monArea) S.mon = monArea;

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { SKINS } from "../src/pet/skins.js";
+import {
+  BUILT_IN_PET_IDS,
+  BUILT_IN_PET_THEMES,
+  applyPetUiTheme,
+  deriveCustomPetTheme,
+  getPetUiTheme,
+  hexToHsl,
+} from "../src/pet-theme.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Independent WCAG 2.1 contrast calculation so the test never masks bugs in src/pet-theme.js
+function wcagLuminance(hex) {
+  assert.match(hex, /^#[0-9a-fA-F]{6}$/, `expected 6-digit hex color, got ${hex}`);
+  const channels = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function wcagContrast(hexA, hexB) {
+  const l1 = wcagLuminance(hexA);
+  const l2 = wcagLuminance(hexB);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const REQUIRED_CSS_VARS = [
+  "--vp-paper",
+  "--vp-paper-elev",
+  "--vp-paper-soft",
+  "--vp-border",
+  "--vp-border-strong",
+  "--vp-ink",
+  "--vp-ink-muted",
+  "--vp-accent",
+  "--vp-accent-strong",
+  "--vp-accent-soft",
+  "--vp-accent-border",
+  "--vp-hud-bg",
+  "--vp-hud-border",
+  "--vp-hud-badge-bg",
+  "--vp-hud-badge-ink",
+  "--vp-dot",
+];
+
+function assertThemeLegibilityAndAesthetics(theme, label) {
+  for (const key of REQUIRED_CSS_VARS) {
+    assert.ok(
+      typeof theme.vars[key] === "string" && theme.vars[key].length > 0,
+      `${label}: missing CSS var ${key}`,
+    );
+  }
+
+  // Light tactile stationery paper rule: lightness >= 93%
+  const paperHsl = hexToHsl(theme.vars["--vp-paper"]);
+  const hudHsl = hexToHsl(theme.vars["--vp-hud-bg"]);
+  assert.ok(paperHsl && paperHsl.l >= 93, `${label}: paper lightness ${paperHsl?.l?.toFixed(1)}% must be >= 93%`);
+  assert.ok(hudHsl && hudHsl.l >= 93, `${label}: hud-bg lightness ${hudHsl?.l?.toFixed(1)}% must be >= 93%`);
+
+  const paper = theme.vars["--vp-paper"];
+  const hudBg = theme.vars["--vp-hud-bg"];
+  const ink = theme.vars["--vp-ink"];
+  const inkMuted = theme.vars["--vp-ink-muted"];
+  const accentStrong = theme.vars["--vp-accent-strong"];
+  const badgeBg = theme.vars["--vp-hud-badge-bg"];
+  const badgeInk = theme.vars["--vp-hud-badge-ink"];
+
+  // Primary ink on paper & HUD bg >= 7.0 (WCAG AAA)
+  const inkOnPaper = wcagContrast(ink, paper);
+  const inkOnHud = wcagContrast(ink, hudBg);
+  assert.ok(inkOnPaper >= 7.0, `${label}: primary ink on paper contrast ${inkOnPaper.toFixed(2)} < 7.0 (AAA)`);
+  assert.ok(inkOnHud >= 7.0, `${label}: primary ink on HUD bg contrast ${inkOnHud.toFixed(2)} < 7.0 (AAA)`);
+
+  // Muted ink on paper & HUD bg >= 4.5 (WCAG AA)
+  const mutedOnPaper = wcagContrast(inkMuted, paper);
+  const mutedOnHud = wcagContrast(inkMuted, hudBg);
+  assert.ok(mutedOnPaper >= 4.5, `${label}: muted ink on paper contrast ${mutedOnPaper.toFixed(2)} < 4.5 (AA)`);
+  assert.ok(mutedOnHud >= 4.5, `${label}: muted ink on HUD bg contrast ${mutedOnHud.toFixed(2)} < 4.5 (AA)`);
+
+  // White text (#ffffff) on primary accent CTA bg >= 4.5 (WCAG AA)
+  const whiteOnAccent = wcagContrast("#FFFFFF", accentStrong);
+  assert.ok(
+    whiteOnAccent >= 4.5,
+    `${label}: #FFFFFF on accent button (${accentStrong}) contrast ${whiteOnAccent.toFixed(2)} < 4.5 (AA)`,
+  );
+
+  // Badge ink on badge pill bg >= 4.5 (WCAG AA)
+  const badgeContrast = wcagContrast(badgeInk, badgeBg);
+  assert.ok(
+    badgeContrast >= 4.5,
+    `${label}: badge ink (${badgeInk}) on badge bg (${badgeBg}) contrast ${badgeContrast.toFixed(2)} < 4.5 (AA)`,
+  );
+}
+
+test("every built-in skin in SKINS has a distinct, authentic stationery theme in BUILT_IN_PET_THEMES", () => {
+  const skinIds = SKINS.map((s) => s.id);
+  assert.equal(skinIds.length, BUILT_IN_PET_IDS.length, "theme catalog must cover all built-in skins");
+
+  const signatures = new Set();
+  for (const id of skinIds) {
+    assert.ok(BUILT_IN_PET_THEMES[id], `missing built-in theme for skin "${id}"`);
+    const theme = getPetUiTheme(id);
+    assert.equal(theme.id, id);
+    const sig = `${theme.vars["--vp-paper"]}|${theme.vars["--vp-accent"]}`;
+    assert.ok(!signatures.has(sig), `duplicate paper+accent palette detected for skin "${id}"`);
+    signatures.add(sig);
+  }
+});
+
+test("all built-in pet themes satisfy paper lightness >= 93% and strict WCAG 2.1 AA/AAA contrast gates", () => {
+  for (const id of BUILT_IN_PET_IDS) {
+    const theme = getPetUiTheme(id);
+    assertThemeLegibilityAndAesthetics(theme, `built-in:${id}`);
+  }
+});
+
+test("custom Workshop pet themes satisfy lightness & WCAG gates even for extreme/adversarial colors", () => {
+  const extremeInputs = [
+    { label: "pure-black", bp: { name: "黑曜猫", colors: { primary: "#000000", accent: "#000000" } } },
+    { label: "pure-white", bp: { name: "雪球兔", colors: { primary: "#ffffff", accent: "#ffffff" } } },
+    { label: "neon-yellow", bp: { name: "电光鸡", colors: { primary: "#ffff00", accent: "#ffff00" } } },
+    { label: "neon-green", bp: { name: "荧光蛙", colors: { primary: "#00ff00", accent: "#00ff00" } } },
+    { label: "neon-cyan", bp: { name: "赛博鲸", colors: { primary: "#00ffff", accent: "#00ffff" } } },
+    { label: "neon-magenta", bp: { name: "霓虹狐", colors: { primary: "#ff00ff", accent: "#ff00ff" } } },
+    { label: "white-fur-coral-accent", bp: { name: "樱花团子", colors: { primary: "#ffffff", accent: "#ff6b9d" } } },
+    { label: "raw-hex-string", bp: "#2dd4bf" },
+    { label: "empty-null", bp: null },
+    { label: "invalid-string", bp: "not-a-color" },
+  ];
+
+  for (const { label, bp } of extremeInputs) {
+    const theme = getPetUiTheme("custom", bp);
+    assert.equal(theme.id, "custom");
+    assertThemeLegibilityAndAesthetics(theme, `custom:${label}`);
+    // Also verify deriveCustomPetTheme directly matches
+    const direct = deriveCustomPetTheme(bp);
+    assert.equal(direct.vars["--vp-paper"], theme.vars["--vp-paper"]);
+    assert.equal(direct.vars["--vp-accent-strong"], theme.vars["--vp-accent-strong"]);
+  }
+});
+
+test("applyPetUiTheme writes all --vp-* CSS custom properties and data-pet-theme attribute", () => {
+  const written = new Map();
+  const mockRoot = {
+    dataset: {},
+    style: {
+      setProperty(k, v) {
+        written.set(k, v);
+      },
+    },
+  };
+
+  const applied = applyPetUiTheme(mockRoot, getPetUiTheme("dimo"));
+  assert.equal(applied.id, "dimo");
+  assert.equal(mockRoot.dataset.petTheme, "dimo");
+  for (const key of REQUIRED_CSS_VARS) {
+    assert.equal(written.get(key), applied.vars[key], `expected ${key} to be applied`);
+  }
+
+  // Switching to capybara cleanly overwrites tokens
+  const next = applyPetUiTheme(mockRoot, "capybara");
+  assert.equal(mockRoot.dataset.petTheme, "capybara");
+  assert.equal(written.get("--vp-paper"), "#FCF7EE");
+  assert.equal(written.get("--vp-accent"), "#D96A26");
+  assert.notEqual(written.get("--vp-paper"), applied.vars["--vp-paper"]);
+  assert.equal(next.id, "capybara");
+});
+
+test("main app & pet-menu wire pet themes cleanly without introducing new Tauri commands or capability changes", () => {
+  const appSrc = fs.readFileSync(path.join(ROOT, "src", "app.js"), "utf8");
+  const menuSrc = fs.readFileSync(path.join(ROOT, "src", "pet-menu.js"), "utf8");
+  const capSrc = fs.readFileSync(path.join(ROOT, "src-tauri", "capabilities", "default.json"), "utf8");
+
+  assert.match(appSrc, /applyPetUiTheme\(document\.documentElement,\s*theme\)/);
+  assert.match(appSrc, /activeCustomPetColors:/, "app.js should pass read-only custom pet color summary in menu state");
+  assert.match(menuSrc, /applyPetUiTheme\(document\.documentElement,\s*getPetUiTheme\(/);
+  assert.match(menuSrc, /applyActivePetMenuTheme\(st\)/);
+  assert.doesNotMatch(capSrc, /pet-theme/i, "capabilities/default.json must not be modified for UI theming");
+});

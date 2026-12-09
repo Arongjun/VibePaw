@@ -127,6 +127,51 @@ export function computePetSafeTopY({
 }
 
 /**
+ * 计算静止稳态的 HUD 锚点（桌面主窗口 AI 状态条与气泡共享）。
+ *
+ * 严格仅依赖静态角色物种高度比例、配饰、用户缩放档位、舞台尺寸与贴边模式，
+ * 绝不追踪每帧呼吸、打字弹跳、手臂摆动或待机微晃的 3D 实时头顶坐标，
+ * 彻底消除气泡跟随桌宠上下抖动、反复重排的问题。
+ */
+export function computeSteadyHudAnchor({
+  skinId = "capybara",
+  accessory = "none",
+  customHeadwear = "none",
+  stageOffX = 0,
+  stageOffY = 0,
+  stageW = BASE_W,
+  stageH = BASE_H,
+  stageScale = 1,
+  peekSide = null,
+  peekPopped = false,
+  viewportW = BASE_W,
+} = {}) {
+  const safePetTopY = computePetSafeTopY({
+    skinId,
+    accessory,
+    customHeadwear,
+    stageOffY,
+    stageH,
+    stageScale,
+    headPointY: null,
+  });
+  const vw = Math.max(120, Number(viewportW) || BASE_W);
+  const sw = Math.max(1, Number(stageW) || BASE_W);
+  const ox = Number.isFinite(stageOffX) ? stageOffX : (vw - sw) * 0.5;
+  const peekHidden = (peekSide === "left" || peekSide === "right") && !peekPopped;
+  let anchorX = ox + sw * 0.5;
+  if (peekHidden && peekSide === "left") {
+    anchorX = clampNum(ox + sw * 0.24, 24, vw - 24);
+  } else if (peekHidden && peekSide === "right") {
+    anchorX = clampNum(ox + sw * 0.76, 24, vw - 24);
+  }
+  return {
+    anchorX: Math.round(anchorX * 10) / 10,
+    safePetTopY: Math.round(safePetTopY * 10) / 10,
+  };
+}
+
+/**
  * 统一求解顶部 AI 状态条与对话气泡的垂直排版：
  * - 气泡底边严格锚定在桌宠安全顶线之上并向上生长，绝不压住桌宠本体；
  * - AI 条与气泡同时出现时，AI 条平滑上移至气泡上方，两者零重叠；

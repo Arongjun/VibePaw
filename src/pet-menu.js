@@ -7,6 +7,7 @@ import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } 
 import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./autostart-nudge.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 import { isUpdateInfoError } from "./updater-scheduler.js";
+import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -215,6 +216,29 @@ darkMql?.addEventListener?.("change", (e) => {
   osThemeHint = e.matches ? "dark" : "light";
   applyMenuTheme();
 });
+
+function applyActivePetMenuTheme(st) {
+  const activeCpId = st?.activeCustomPetId || "";
+  const isCustom = Boolean(activeCpId) || st?.skin === "custom";
+  let customBp = null;
+  if (isCustom) {
+    if (st?.activeCustomPetColors && typeof st.activeCustomPetColors === "object") {
+      customBp = { colors: st.activeCustomPetColors };
+    } else if (Array.isArray(st?.customPets) && activeCpId) {
+      const found = st.customPets.find((p) => p && p.id === activeCpId);
+      if (found) {
+        customBp = {
+          name: found.name,
+          colors: { primary: found.color, accent: found.accent || found.color },
+        };
+      }
+    }
+  }
+  const petId = isCustom ? "custom" : st?.skin || "capybara";
+  return applyPetUiTheme(document.documentElement, getPetUiTheme(petId, customBp));
+}
+
+applyActivePetMenuTheme(null);
 applyMenuTheme();
 
 function syncMenuHeight() {
@@ -240,6 +264,7 @@ function renderSkinPicker(st) {
 function applyState(st) {
   if (!st || typeof st !== "object") return;
   lastState = st;
+  applyActivePetMenuTheme(st);
   const verEl = document.getElementById("app-version");
   if (verEl) {
     verEl.textContent = `v${st.appVersion || "1.6.12"}`;
@@ -611,9 +636,17 @@ menuEl.addEventListener("click", async (e) => {
   }
 
   const payload = { act };
-  if (t.dataset.skin) payload.skin = t.dataset.skin;
+  if (t.dataset.skin) {
+    payload.skin = t.dataset.skin;
+    applyActivePetMenuTheme({ ...(lastState || {}), skin: t.dataset.skin, activeCustomPetId: "" });
+  }
   if (t.dataset.aiId) payload.aiId = t.dataset.aiId;
-  if (t.dataset.petId) payload.petId = t.dataset.petId;
+  if (t.dataset.petId) {
+    payload.petId = t.dataset.petId;
+    if (act === "custom-pet") {
+      applyActivePetMenuTheme({ ...(lastState || {}), activeCustomPetId: t.dataset.petId, activeCustomPetColors: null });
+    }
+  }
   if (t.dataset.encourageMode) payload.mode = t.dataset.encourageMode;
   if (act === "ai") {
     const nextAi = !(lastState?.toggles?.ai !== false);
@@ -721,6 +754,8 @@ window.__VIBEPAW_MENU_DEBUG = {
     osThemeHint = t === "light" || t === "dark" ? t : null;
     applyMenuTheme();
   },
+  setPetTheme: (petId, customBlueprint = null) =>
+    applyPetUiTheme(document.documentElement, getPetUiTheme(petId, customBlueprint)),
 };
 
 if (T) {
