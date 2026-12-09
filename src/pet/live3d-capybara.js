@@ -2224,11 +2224,11 @@ export function computeCapybaraEdgePeekPawGoal({
 
 /**
  * 水豚噜噜「AI 托腮思考」确定性几何参数（经 SDF/Surface Nets 零穿模门禁标定）：
- * - 右手轻抬于右下颊外侧安全托腮位 (0.71, 1.155, 0.51)，保证 headPen === 0、torsoPen === 0、FLIP === 0；
+ * - 右手轻抬于右下颊前侧柔和托腮位 (0.93, 1.34, 0.54)，保证 headPen === 0、torsoPen === 0、FLIP === 0；
  * - 严格保持 wristRoll === 0、wristPitch === 0，零折腕、零肩窝折痕、保持短胖毛绒手臂原比例。
  */
 export const CAPY_AI_THINKING_CONFIG = Object.freeze({
-  pawR: Object.freeze({ x: 0.96, y: 1.35, z: 0.42 }),
+  pawR: Object.freeze({ x: 0.93, y: 1.34, z: 0.54 }),
   shoulderShiftR: Object.freeze({ x: 0.05, y: 0.035, z: 0.025 }),
   arcOutX: 0.08,
   breathAmpY: 0.012,
@@ -3144,10 +3144,10 @@ function createDreamBubbleTexture() {
 
   const fill = g.createRadialGradient(cx - r * 0.25, cy - r * 0.28, r * 0.08, cx, cy, r);
   fill.addColorStop(0, "rgba(255, 255, 255, 0.14)");
-  fill.addColorStop(0.58, "rgba(232, 248, 255, 0.24)");
-  fill.addColorStop(0.84, "rgba(255, 244, 214, 0.62)");
-  fill.addColorStop(0.96, "rgba(255, 255, 255, 0.88)");
-  fill.addColorStop(1, "rgba(255, 255, 255, 0.0)");
+  fill.addColorStop(0.56, "rgba(232, 248, 255, 0.28)");
+  fill.addColorStop(0.80, "rgba(255, 236, 190, 0.68)");
+  fill.addColorStop(0.92, "rgba(168, 118, 52, 0.85)");
+  fill.addColorStop(0.985, "rgba(168, 118, 52, 0.0)");
   g.fillStyle = fill;
   g.beginPath();
   g.arc(cx, cy, r, 0, Math.PI * 2);
@@ -5430,12 +5430,14 @@ export function createCapybaraLive(canvas) {
         sp.material.opacity = zAlpha;
         sp.visible = zAlpha > 0.01;
       }
-      const bAmt = S.zzzAmt > 0.02 ? S.zzzAmt : thinkBubbleAmt * 0.72;
-      const bSpd = S.zzzAmt > 0.02 ? 0.00046 : 0.00036;
+      const bDream = S.zzzAmt > 0.02;
+      const bAmt = bDream ? S.zzzAmt : thinkBubbleAmt * 0.90;
+      const bSpd = bDream ? 0.00046 : 0.00036;
+      const bFloor = bDream ? 0 : thinkBubbleAmt * 0.30;
       for (let i = 0; i < dreamBubbles.length; i++) {
         const sp = dreamBubbles[i];
         const bp = ((t * bSpd + i * 0.5 + 0.22) % 1 + 1) % 1;
-        const bAlpha = smooth(0.0, 0.16, bp) * (1 - smooth(0.66, 1.0, bp)) * bAmt * 0.88;
+        const bAlpha = Math.max(smooth(0.0, 0.16, bp) * (1 - smooth(0.66, 1.0, bp)) * bAmt * 0.92, bFloor);
         const bScale = mix(0.11, 0.22, bp);
         sp.position.set(
           ax + (i === 0 ? 0.02 : 0.24 * (1 - knightLeanW)) + bp * (driftX * 0.72) + Math.cos(bp * Math.PI * 2 + i) * 0.06,

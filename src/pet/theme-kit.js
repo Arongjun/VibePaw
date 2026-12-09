@@ -1602,13 +1602,18 @@ function vfxCreateBubbleTex(pal) {
   const tr = Math.round(tc.r * 255);
   const tg = Math.round(tc.g * 255);
   const tb = Math.round(tc.b * 255);
+  // 暖奶油浅壁纸下白描边近乎隐形：外圈改压一道同色系加深暖描边，柔光下依然清晰可辨
+  const dc = tc.clone().multiplyScalar(0.58).lerp(new THREE.Color(0x6b4423), 0.22);
+  const dr = Math.round(dc.r * 255);
+  const dg = Math.round(dc.g * 255);
+  const db = Math.round(dc.b * 255);
 
   const fill = g.createRadialGradient(cx - r * 0.25, cy - r * 0.28, r * 0.08, cx, cy, r);
   fill.addColorStop(0, "rgba(255, 255, 255, 0.16)");
-  fill.addColorStop(0.58, `rgba(${tr}, ${tg}, ${tb}, 0.26)`);
-  fill.addColorStop(0.84, `rgba(${tr}, ${tg}, ${tb}, 0.64)`);
-  fill.addColorStop(0.96, "rgba(255, 255, 255, 0.90)");
-  fill.addColorStop(1, "rgba(255, 255, 255, 0.0)");
+  fill.addColorStop(0.56, `rgba(${tr}, ${tg}, ${tb}, 0.30)`);
+  fill.addColorStop(0.80, `rgba(${tr}, ${tg}, ${tb}, 0.70)`);
+  fill.addColorStop(0.92, `rgba(${dr}, ${dg}, ${db}, 0.88)`);
+  fill.addColorStop(0.985, `rgba(${dr}, ${dg}, ${db}, 0.0)`);
   g.fillStyle = fill;
   g.beginPath();
   g.arc(cx, cy, r, 0, Math.PI * 2);
@@ -2177,8 +2182,10 @@ export function createIpVfxController(scene, opts = {}) {
         sp.visible = zAlpha > 0.01;
       }
 
-      const bubbleWeight = zzzVal > 0.015 ? zzzVal : thinkVal * 0.78;
-      const bubbleSpeed = zzzVal > 0.015 ? 0.00046 : 0.00038;
+      const dreaming = zzzVal > 0.015;
+      const bubbleWeight = dreaming ? zzzVal : thinkVal * 0.92;
+      const bubbleSpeed = dreaming ? 0.00046 : 0.00038;
+      const bubbleFloor = dreaming ? 0 : thinkVal * 0.30;
       for (let i = 0; i < dreamBubbles.length; i++) {
         const sp = dreamBubbles[i];
         if (bubbleWeight <= 0.015) {
@@ -2186,7 +2193,10 @@ export function createIpVfxController(scene, opts = {}) {
           continue;
         }
         const bp = ((t * bubbleSpeed + i * 0.5 + 0.22) % 1 + 1) % 1;
-        const bAlpha = dmSmooth(0.0, 0.16, bp) * (1 - dmSmooth(0.66, 1.0, bp)) * bubbleWeight * 0.86;
+        const bAlpha = Math.max(
+          dmSmooth(0.0, 0.16, bp) * (1 - dmSmooth(0.66, 1.0, bp)) * bubbleWeight * 0.92,
+          bubbleFloor,
+        );
         const bScale = (0.11 + 0.12 * bp) * scale;
         sp.position.set(
           dmClamp(ax + ((i === 0 ? 0.04 : 0.22) + bp * driftX * 0.68 + Math.cos(bp * Math.PI * 2 + i) * 0.05) * scale, bounds.minX, bounds.maxX),

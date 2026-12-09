@@ -3194,8 +3194,8 @@ export function createDimoLive(canvas) {
               goal.set(s * 0.54 + Math.sin(t / 62) * 0.13, 1.16 + Math.cos(t / 62) * 0.05, 0.95);
               standPaw.lerp(goal, S.waveAmt);
             } else if (S.shield <= 0.03 && side === "R" && S.aiThinkAmt > 0.003 && kE < 0.35 && !grabbed && S.strikeAmt < 0.05) {
-              // 托腮思考安全位：右前爪轻抬于右下颊侧前方，保持清晰间距零穿脸
-              goal.set(0.56, 1.46 + Math.sin(t / 1500) * 0.018, 0.92);
+              // 托腮思考安全位：右前爪轻收于下颌右下颊侧下方，完全露出右眼与瞳孔，与下颊保持自然呼吸间距
+              goal.set(0.62, 1.00 + Math.sin(t / 1500) * 0.016, 0.92);
               standPaw.lerp(goal, S.aiThinkAmt);
             }
             if (S.shield <= 0.03 && S.strikeAmt > 0.003 && kE < 0.35 && !grabbed) {
@@ -3308,8 +3308,8 @@ export function createDimoLive(canvas) {
       snoreAmt: dimoSnoreFx,
       moodAmt: dimoMoodFx,
       thinkAmt: dimoThinkFx,
-      offsetX: 0.88,
-      offsetY: 0.44,
+      offsetX: 0.64,
+      offsetY: 0.78,
       haloX: 1.12,
       haloY: 0.42,
       driftX: 0.42,

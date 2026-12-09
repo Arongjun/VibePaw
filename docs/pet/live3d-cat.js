@@ -1245,8 +1245,8 @@ export function createCatLive(canvas) {
             goal.set(0.68 + Math.sin(t / 72) * 0.16, 1.48 + Math.cos(t / 72) * 0.06, 0.76);
             p.pos.lerp(goal, ease(18));
           } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover && (!show || !p.keys.size)) {
-            // 托腮思考安全位：右白袜爪轻抬至右下颊外侧前方，清晰呈现思考轮廓零穿脸
-            goal.copy(REST[side]).lerp(actGoal.set(0.56, 1.56 + Math.sin(t / 1500) * 0.018, 0.86), S.aiThinkAmt);
+            // 托颌思考安全位：右白袜爪轻抬至右下颌外侧前方，自然托颌不遮下颌五官、零穿脸
+            goal.copy(REST[side]).lerp(actGoal.set(0.58, 1.70 + Math.sin(t / 1500) * 0.016, 0.88), S.aiThinkAmt);
             p.pos.lerp(goal, ease(12));
           } else if (show && hover) {
             goal.copy(HOVER[side]);

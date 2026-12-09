@@ -463,6 +463,99 @@ test("Capybara Lulu aiThinking pose enforces headPen === 0, torsoPen === 0, FLIP
   assert.equal(totalFlips, 0, `expected FLIP === 0, got ${totalFlips}`);
   assert.ok(worstHeadClearance >= 0.020, `expected cheek clearance >= 0.020, got ${worstHeadClearance}`);
   assert.ok(worstTopDip >= -0.005, `expected topDip >= -0.005, got ${worstTopDip}`);
+  console.log(
+    `[aiThinking gate] headPen=${totalHeadPen} torsoPen=${totalTorsoPen} handTorsoPen=${totalHandTorsoPen} FLIP=${totalFlips} minHeadClearance=${worstHeadClearance.toFixed(4)} worstTopDip=${worstTopDip.toFixed(4)}`,
+  );
+});
+
+test("P1 visual fixes: dimo/cat chin-rest paws stay out of the eye band, custom paw tucks into cheek-front safe zone, think bubble anchors & opacity floor locked", () => {
+  const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
+
+  // ── 迪莫：托腮右爪完全退出眼区（右眼下缘 ≈ 1.40），收在下颌/颊侧下方安全位
+  const dimo = read("src/pet/live3d-dimo.js");
+  const dGoal = dimo.match(
+    /S\.aiThinkAmt > 0\.003[\s\S]{0,260}?goal\.set\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\+\s*Math\.sin\(t \/ 1500\) \* ([\d.]+)\s*,\s*([\d.]+)\s*\)/,
+  );
+  assert.ok(dGoal, "dimo aiThinking right-paw goal not found");
+  const [dgx, dgy, dgAmp, dgz] = dGoal.slice(1).map(Number);
+  const DIMO_HEAD_Y = 1.61;
+  const dimoEyeBottomY = DIMO_HEAD_Y - 0.015 - 0.194; // eye patch cy=-0.015, half-height 0.194 (head-local)
+  assert.ok(
+    dgy + dgAmp < dimoEyeBottomY - 0.08,
+    `dimo think paw top ${(dgy + dgAmp).toFixed(3)} must stay below eye band ${dimoEyeBottomY.toFixed(3)}`,
+  );
+  assert.ok(dgy - dgAmp >= 0.80, `dimo think paw y ${dgy} must hover at chin height, not drop to keyboard`);
+  assert.ok(dgx >= 0.50 && dgx <= 0.78, `dimo think paw x ${dgx} out of cheek-side safe range [0.50, 0.78]`);
+  assert.ok(dgz >= 0.80, `dimo think paw z ${dgz} must stay in front of the muzzle`);
+
+  // 迪莫思考泡锚点：避开高翘蓝色星尾（尾尖 x≈1.26-1.48, y≈1.44），升到头上方纯背景净空区
+  const dFx = dimo.match(/thinkAmt: dimoThinkFx,\s*offsetX: ([\d.]+),\s*offsetY: ([\d.]+),/);
+  assert.ok(dFx, "dimoThinkFx anchor not found");
+  assert.ok(Number(dFx[1]) <= 0.72, `dimo think bubble offsetX ${dFx[1]} must stay left of the star tail`);
+  assert.ok(Number(dFx[2]) >= 0.68, `dimo think bubble offsetY ${dFx[2]} must lift bubble into clear background`);
+
+  // ── 工坊自创宠：右爪内收抬升至下颊侧前方（内收、高于围巾、零穿脸）
+  const custom = read("src/pet/live3d-custom.js");
+  const cThink = custom.match(
+    /const thinkX = headAnchors\.rx \* ([\d.]+) \+ ([\d.]+) \* bodyScale;\s*const thinkY = head\.position\.y - headAnchors\.topY \* ([\d.]+) \+ Math\.sin\(S\.phase \* 0\.7\) \* ([\d.]+);\s*const thinkZ = head\.position\.z \+ headAnchors\.frontZ \* ([\d.]+) \+ ([\d.]+) \* bodyScale;/,
+  );
+  assert.ok(cThink, "custom aiThinking paw formula not found");
+  const [xMul, xAdd, yMul, yAmp, zMul, zAdd] = cThink.slice(1).map(Number);
+  assert.ok(xMul >= 0.50 && xMul <= 0.75, `custom thinkX tuck ${xMul} out of [0.50, 0.75]`);
+  assert.ok(yMul >= 0.15 && yMul <= 0.42, `custom thinkY under-cheek offset ${yMul} out of [0.15, 0.42]`);
+  assert.ok(zMul >= 0.78 && zMul <= 0.95, `custom thinkZ front offset ${zMul} out of [0.78, 0.95]`);
+
+  // 代表性预设数值核验：shiba(chubby hs=1.04 bs=1.0 ch=1.08) 与 sakura-bunny(tall hs=1.0 bs=0.96 ch=1.04)
+  const PRESETS_3D = [
+    { name: "shiba", headR: [0.76, 0.64, 0.64], bodyR1: 0.96, hs: 1.04, bs: 1.0, ch: 1.08 },
+    { name: "sakura-bunny", headR: [0.68, 0.62, 0.58], bodyR1: 1.04, hs: 1.0, bs: 0.96, ch: 1.04 },
+  ];
+  for (const p of PRESETS_3D) {
+    const rx = p.headR[0] * p.hs * (0.9 + p.ch * 0.1);
+    const topY = p.headR[1] * p.hs;
+    const frontZ = p.headR[2] * p.hs * (0.9 + p.ch * 0.1);
+    const headY = 0.6 + p.bodyR1 * p.bs * 1.48;
+    const px = rx * xMul + xAdd * p.bs;
+    const py = headY - topY * yMul;
+    const pz = 0.14 + frontZ * zMul + zAdd * p.bs;
+    assert.ok(px < rx * 0.88 && px > rx * 0.45, `${p.name} thinkX ${px.toFixed(3)} must sit inside cheek silhouette`);
+    assert.ok(py > headY - topY * 0.45 && py < headY - topY * 0.15,
+      `${p.name} thinkY ${py.toFixed(3)} must rest at lower-cheek front (headY=${headY.toFixed(3)})`);
+    assert.ok(pz > 0.14 + frontZ * 0.96, `${p.name} thinkZ ${pz.toFixed(3)} must stay ahead of the muzzle`);
+    const scarfBand = headY - topY * 0.86; // 围巾位于颈环 ≈ 头底上方一点
+    assert.ok(py - yAmp > scarfBand, `${p.name} thinkY ${(py - yAmp).toFixed(3)} must stay above scarf band ${scarfBand.toFixed(3)}`);
+  }
+
+  // ── 小黑猫：白袜右爪托颌（y ≈ 1.70），不遮下颌五官
+  const cat = read("src/pet/live3d-cat.js");
+  const cGoal = cat.match(
+    /S\.aiThinkAmt > 0\.02[\s\S]{0,260}?actGoal\.set\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\+\s*Math\.sin\(t \/ 1500\) \* ([\d.]+)\s*,\s*([\d.]+)\s*\)/,
+  );
+  assert.ok(cGoal, "cat aiThinking right-paw goal not found");
+  const [cgx, cgy, cgAmp, cgz] = cGoal.slice(1).map(Number);
+  const CAT_CHIN_Y = 2.27 - 0.57; // HEAD_Y - HEAD_R[1]
+  assert.ok(cgy >= CAT_CHIN_Y - 0.15 && cgy <= CAT_CHIN_Y + 0.15,
+    `cat think paw y ${cgy} must cradle the jaw near chin ${CAT_CHIN_Y.toFixed(2)}`);
+  assert.ok(cgx >= 0.45 && cgx <= 0.72, `cat think paw x ${cgx} out of cheek-side safe range`);
+  assert.ok(cgz >= 0.80, `cat think paw z ${cgz} must stay in front of the muzzle`);
+  assert.ok(cgAmp <= 0.03, `cat think paw breathing amp ${cgAmp} too large`);
+
+  // ── 思考泡浅底可见度：暖色深描边 + 思考态基础透明度下限
+  const kit = read("src/pet/theme-kit.js");
+  const tWeight = kit.match(/bubbleWeight = dreaming \? zzzVal : thinkVal \* ([\d.]+)/);
+  const tFloor = kit.match(/bubbleFloor = dreaming \? 0 : thinkVal \* ([\d.]+)/);
+  assert.ok(tWeight && Number(tWeight[1]) >= 0.85, `think bubble weight ${tWeight?.[1]} must be >= 0.85`);
+  assert.ok(tFloor && Number(tFloor[1]) >= 0.25 && Number(tFloor[1]) <= 0.5,
+    `think bubble opacity floor ${tFloor?.[1]} out of [0.25, 0.5]`);
+  assert.ok(/multiplyScalar\(0\.[4-7]\d?\)/.test(kit), "bubble texture must deepen tint for the warm rim on light wallpapers");
+
+  // ── 水豚：注释坐标与实值完全一致
+  const capy = read("src/pet/live3d-capybara.js");
+  const capyNote = capy.match(/托腮位 \(([\d.]+), ([\d.]+), ([\d.]+)\)/);
+  assert.ok(capyNote, "capybara aiThinking comment must record the paw coordinate");
+  assert.equal(CAPY_AI_THINKING_CONFIG.pawR.x, Number(capyNote[1]), "comment pawR.x drifted from real value");
+  assert.equal(CAPY_AI_THINKING_CONFIG.pawR.y, Number(capyNote[2]), "comment pawR.y drifted from real value");
+  assert.equal(CAPY_AI_THINKING_CONFIG.pawR.z, Number(capyNote[3]), "comment pawR.z drifted from real value");
 });
 
 test("shouldActivateAiThinking enforces priority interrupts and all 8 pet engines integrate aiThinking", () => {

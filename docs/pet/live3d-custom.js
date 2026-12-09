@@ -2222,10 +2222,10 @@ export function createCustomLive(canvas, initialBlueprint = null) {
             goal.set(0.70 + Math.sin(t / 72) * 0.16, 1.48 + Math.cos(t / 72) * 0.06, 0.76);
             p.pos.lerp(goal, ease(18));
           } else if (side === "R" && S.aiThinkAmt > 0.02 && !hover) {
-            // 托腮思考安全位：轻抬于右下颊外侧前方，保证零穿脸
-            const thinkX = headAnchors.rx * 0.86 + 0.14 * bodyScale;
-            const thinkY = head.position.y - headAnchors.topY * 0.62 + Math.sin(S.phase * 0.7) * 0.018;
-            const thinkZ = head.position.z + headAnchors.frontZ * 0.82 + 0.16 * bodyScale;
+            // 托腮思考安全位：右爪内收抬升至下颊侧前方，自然呼应脸颊、高于围巾、零穿脸零穿围巾
+            const thinkX = headAnchors.rx * 0.66 + 0.08 * bodyScale;
+            const thinkY = head.position.y - headAnchors.topY * 0.26 + Math.sin(S.phase * 0.7) * 0.016;
+            const thinkZ = head.position.z + headAnchors.frontZ * 0.86 + 0.14 * bodyScale;
             goal.copy(REST[side]).lerp(actGoal.set(thinkX, thinkY, thinkZ), S.aiThinkAmt);
             p.pos.lerp(goal, ease(12));
           } else if (show && hover) {
