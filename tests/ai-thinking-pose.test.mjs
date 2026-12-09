@@ -17,8 +17,18 @@ import {
   evalCapybaraHeadPoint,
   evalCapybaraTorsoSDF,
 } from "../src/pet/live3d-capybara.js";
-import { classifyBlueprintDirtyFlags, renderBlueprintSnapshot } from "../src/pet/live3d-custom.js";
-import { normalizePetBlueprint } from "../src/pet/pet-blueprint.js";
+import {
+  ARCHETYPE_GEOMETRY,
+  ARCHETYPE_LIMB_ANCHORS,
+  archetypeVolumeContains,
+  buildBodyArchetypeSculpt,
+  classifyBlueprintDirtyFlags,
+  computeBodyArchetypeRig,
+  createSpeciesExtraMats,
+  renderBlueprintSnapshot,
+} from "../src/pet/live3d-custom.js";
+import { BODY_ARCHETYPES, normalizePetBlueprint } from "../src/pet/pet-blueprint.js";
+import { CatmullRomCurve3, MeshBasicMaterial } from "../src/vendor/three.module.js";
 import { PURR_MODULATION_HZ, createSfxEngine } from "../src/sfx.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -497,7 +507,7 @@ test("P1 visual fixes: dimo/cat chin-rest paws stay out of the eye band, custom 
   // ── 工坊自创宠：右爪内收抬升至下颊侧前方（内收、高于围巾、零穿脸）
   const custom = read("src/pet/live3d-custom.js");
   const cThink = custom.match(
-    /const thinkX = headAnchors\.rx \* ([\d.]+) \+ ([\d.]+) \* bodyScale;\s*const thinkY = head\.position\.y - headAnchors\.topY \* ([\d.]+) \+ Math\.sin\(S\.phase \* 0\.7\) \* ([\d.]+);\s*const thinkZ = head\.position\.z \+ headAnchors\.frontZ \* ([\d.]+) \+ ([\d.]+) \* bodyScale;/,
+    /const thinkX = thinkAnchors\.rx \* ([\d.]+) \+ ([\d.]+) \* bodyScale;\s*const thinkY = head\.position\.y - thinkAnchors\.topY \* ([\d.]+) \+ Math\.sin\(S\.phase \* 0\.7\) \* ([\d.]+);\s*const thinkZ = head\.position\.z \+ thinkAnchors\.frontZ \* ([\d.]+) \+ ([\d.]+) \* bodyScale;/,
   );
   assert.ok(cThink, "custom aiThinking paw formula not found");
   const [xMul, xAdd, yMul, yAmp, zMul, zAdd] = cThink.slice(1).map(Number);
@@ -769,4 +779,220 @@ test("sfx.js synthesizes 24.5Hz AM low-passed purr with fade-in/fade-out, cleans
     else delete globalThis.AudioContext;
     if (prevWebkitCtx !== undefined) globalThis.webkitAudioContext = prevWebkitCtx;
   }
+});
+
+
+/* ================= 9 大物种骨架（bodyArchetype）三维雕塑与托腮零穿模 ================= */
+
+function archMats(bp) {
+  const m = (c) => new MeshBasicMaterial({ color: c });
+  return {
+    primary: m(bp.colors.primary),
+    secondary: m(bp.colors.secondary),
+    accent: m(bp.colors.accent),
+    accentFlat: m(bp.colors.accent),
+    outline: m(bp.colors.outline),
+    dark: m(bp.colors.outline),
+    darkFlat: m(bp.colors.outline),
+    white: m("#ffffff"),
+    cheek: m(bp.colors.cheek),
+    ...createSpeciesExtraMats(bp.colors),
+  };
+}
+
+/** 网格质检：无 NaN、顶点数合理、退化三角形占比极低、封闭体法线朝外（有符号体积 > 0）。 */
+function auditGeometry(label, geo) {
+  const pos = geo.attributes.position;
+  assert.ok(pos.count >= 12 && pos.count <= 60000, `${label}: vertex count ${pos.count} out of range`);
+  for (let i = 0; i < pos.count * 3; i++) assert.ok(Number.isFinite(pos.array[i]), `${label}: NaN/Infinity vertex`);
+  const idx = geo.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  const at = (k) => (idx ? idx.getX(k) : k);
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  const centroid = new Vector3();
+  for (let i = 0; i < pos.count; i++) centroid.add(a.fromBufferAttribute(pos, i));
+  centroid.divideScalar(pos.count);
+  let degenerate = 0;
+  let signedVol = 0;
+  let maxEdge = 0;
+  for (let t = 0; t < triCount; t++) {
+    a.fromBufferAttribute(pos, at(t * 3)).sub(centroid);
+    b.fromBufferAttribute(pos, at(t * 3 + 1)).sub(centroid);
+    c.fromBufferAttribute(pos, at(t * 3 + 2)).sub(centroid);
+    maxEdge = Math.max(maxEdge, a.distanceTo(b), b.distanceTo(c), c.distanceTo(a));
+    const area = new Vector3().subVectors(b, a).cross(new Vector3().subVectors(c, a)).length() / 2;
+    if (area < 1e-9) degenerate++;
+    signedVol += a.dot(new Vector3().crossVectors(b, c)) / 6;
+  }
+  assert.ok(degenerate / triCount < 0.02, `${label}: ${degenerate}/${triCount} degenerate triangles`);
+  assert.ok(signedVol > 0, `${label}: inverted winding (signed volume ${signedVol})`);
+  return { triCount, maxEdge };
+}
+
+test("bodyArchetype: all 9 species skeletons build NaN-free, outward-facing, non-degenerate sculpt geometry with distinct silhouettes", () => {
+  const signatures = new Map();
+  for (const arch of BODY_ARCHETYPES) {
+    for (const scales of [{}, { headScale: 1.18, bodyScale: 0.88, chubbiness: 1.24 }, { headScale: 0.88, bodyScale: 1.12, chubbiness: 0.88 }]) {
+      const bp = normalizePetBlueprint({ body: { bodyArchetype: arch, ...scales } });
+      assert.equal(bp.body.bodyArchetype, arch);
+      const rig = computeBodyArchetypeRig(bp);
+      assert.equal(rig.species, arch);
+      for (const k of ["headY", "torsoY", "faceZ", "eyeY", "eyeX", "mouthY", "mouthZ", "neckY", "neckR"]) {
+        assert.ok(Number.isFinite(rig[k]), `${arch}.${k} must be finite`);
+      }
+      for (const k of ["rx", "topY", "frontZ"]) assert.ok(Number.isFinite(rig.thinkAnchors[k]) && rig.thinkAnchors[k] > 0, `${arch} thinkAnchors.${k}`);
+      // 头部始终坐落在躯干之上，五官位于头前方
+      assert.ok(rig.headY > rig.torsoY + rig.bodyR[1] * 0.5, `${arch}: head must sit above torso center`);
+      assert.ok(rig.mouthY < rig.eyeY, `${arch}: mouth below eyes`);
+      assert.ok(rig.faceZ > 0 && rig.mouthZ > 0, `${arch}: face features on the front`);
+      if (arch === "cat") continue;
+      const torso = new Group();
+      const headParts = new Group();
+      const { anim } = buildBodyArchetypeSculpt(rig, archMats(bp), { torso, headParts, back: torso });
+      let meshes = 0;
+      for (const root of [torso, headParts]) {
+        root.updateMatrixWorld(true);
+        root.traverse((o) => {
+          if (!o.isMesh) return;
+          meshes++;
+          for (const v of [...o.position.toArray(), ...o.scale.toArray(), ...o.quaternion.toArray()]) {
+            assert.ok(Number.isFinite(v), `${arch}: non-finite transform`);
+          }
+          const pos = o.geometry.attributes.position;
+          for (let i = 0; i < pos.count * 3; i++) assert.ok(Number.isFinite(pos.array[i]), `${arch}: NaN vertex`);
+        });
+      }
+      assert.ok(meshes >= 10 && meshes <= 120, `${arch}: sculpt mesh count ${meshes}`);
+      if (arch === "dragon") assert.equal(anim.length, 2, "dragon must expose two flapping mini wings");
+      if (!scales.headScale) signatures.set(arch, { meshes, head: rig.headR.map((v) => v.toFixed(2)).join(","), vols: rig.headVols.map((v) => v.name).join("+") });
+    }
+  }
+  // 物种剖面差异：头部隐式体积组合 / 头身半径签名两两不同（拒绝“猫壳换耳”）
+  const keys = [...signatures.values()].map((s) => `${s.head}|${s.vols}|${s.meshes}`);
+  assert.equal(new Set(keys).size, keys.length, `species signatures must be unique: ${keys.join(" ; ")}`);
+  const volsOf = (a) => signatures.get(a).vols;
+  assert.match(volsOf("duck"), /billUpper.*billLower/, "duck sculpts a two-piece bill");
+  assert.match(volsOf("robot"), /bezel.*screen.*knobs/, "robot sculpts a CRT bezel + screen + knobs");
+  assert.match(volsOf("capybara"), /muzzle/);
+  assert.match(volsOf("dragon"), /snout.*jaw/);
+  assert.match(volsOf("shiba"), /muzzle.*cheekL.*cheekR/);
+});
+
+test("bodyArchetype geometry factories: tails, flukes, wings, fins, spikes and super-ellipsoids are outward-facing (no inverted shells)", () => {
+  const G = ARCHETYPE_GEOMETRY;
+  const curve = new CatmullRomCurve3([new Vector3(0, 0.4, -0.7), new Vector3(0.2, 0.1, -1.0), new Vector3(0.6, 0.2, -1.2), new Vector3(1.0, 0.6, -1.1)]);
+  auditGeometry("taperedTube", G.createTaperedTubeGeo(curve, (u) => 0.3 - 0.25 * u, 40, 18));
+  auditGeometry("roundedSpike", G.createRoundedSpikeGeo());
+  auditGeometry("fluke", G.createFlukeGeo(1));
+  auditGeometry("wing", G.createWingGeo(1));
+  auditGeometry("finBlade", G.createFinBladeGeo());
+  auditGeometry("muzzle", G.createTaperedMuzzleGeo(0.34));
+  for (const p of [2.4, 3, 4, 5, 6]) auditGeometry(`superEllipsoid p=${p}`, G.createSuperEllipsoidGeo(p, 36, 26));
+  auditGeometry("pearLoaf", G.createSuperEllipsoidGeo(2.4, 40, 28, 0.55));
+});
+
+const HAND_DIRS = Array.from({ length: 160 }, (_, i) => {
+  const y = 1 - (2 * (i + 0.5)) / 160;
+  const r = Math.sqrt(1 - y * y);
+  const a = i * Math.PI * (3 - Math.sqrt(5));
+  return new Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
+});
+
+test("bodyArchetype aiThinking: chin-rest paw / wing / fin / claw never penetrates head, muzzle, bill or CRT screen for all 9 skeletons", () => {
+  const [shX, shY, shZ] = ARCHETYPE_LIMB_ANCHORS.shoulder;
+  const e = new Euler();
+  const q = new Quaternion();
+  const pt = new Vector3();
+  const report = [];
+  for (const arch of BODY_ARCHETYPES) {
+    for (const scales of [{}, { headScale: 1.18, bodyScale: 0.88, chubbiness: 1.24 }, { headScale: 0.88, bodyScale: 1.12, chubbiness: 0.88 }]) {
+      const bp = normalizePetBlueprint({ body: { bodyArchetype: arch, ...scales } });
+      const rig = computeBodyArchetypeRig(bp);
+      const bs = rig.bs;
+      const ta = rig.thinkAnchors;
+      const handR = Math.max(...rig.limb.hand) * bs + (rig.limb.reach || 0);
+      const limbR = (rig.limb.mode === "fin" ? rig.limb.finWidth * 0.32 : rig.limb.armRadius) * bs;
+      const headPos = new Vector3(0, rig.headY, rig.headZ);
+      const shoulder = new Vector3(shX * bs, shY * bs, shZ * bs);
+      let minClear = Infinity;
+      for (const amt of [0.55, 0.8, 1]) {
+        for (const breath of [-1, 0, 1]) {
+          // 与 frame() 托腮公式逐项一致
+          const think = new Vector3(
+            ta.rx * 0.66 + 0.08 * bs,
+            rig.headY - ta.topY * 0.26 + breath * 0.016,
+            rig.headZ + ta.frontZ * 0.86 + 0.14 * bs,
+          );
+          const rest = new Vector3(...ARCHETYPE_LIMB_ANCHORS.rest);
+          const paw = rest.lerp(think, amt);
+          const elbow = shoulder.clone().add(paw).multiplyScalar(0.5);
+          if (rig.limb.mode !== "fin") elbow.add(new Vector3(0.08 * bs, 0.02 * bs, 0.16 * bs));
+          for (const [nod, turn, tilt] of [[-0.09, -0.11, -0.12], [-0.07, -0.07, -0.10], [-0.05, -0.03, -0.08], [-0.07 * amt, -0.07 * amt, -0.10 * amt]]) {
+            const k = rig.headRotScale;
+            e.set(nod * k, turn * k, tilt * k);
+            q.setFromEuler(e).invert();
+            const toHead = (v) => pt.copy(v).sub(headPos).applyQuaternion(q);
+            if (amt === 1) {
+              // 爪 / 翅尖 / 鳍桨 / 机械爪外表面逐点采样（含钳指外伸），任何一点都不得进入头部隐式体积
+              const hr = rig.limb.hand.map((r) => r * bs + (rig.limb.reach || 0));
+              for (const d of HAND_DIRS) {
+                const sp = paw.clone().add(new Vector3(d.x * hr[0], d.y * hr[1], d.z * hr[2]));
+                for (const v of rig.headVols) {
+                  assert.ok(!archetypeVolumeContains(v, ...toHead(sp).toArray(), 0),
+                    `${arch} ${JSON.stringify(scales)}: think paw surface penetrates ${v.name}`);
+                }
+              }
+              // 余量：最小外扩不穿 → 近似贴脸距离
+              let clear = 0;
+              while (clear < 1 && !rig.headVols.some((v) => archetypeVolumeContains(v, ...toHead(paw).toArray(), handR * 0.6 + clear))) clear += 0.01;
+              minClear = Math.min(minClear, clear);
+            }
+            // 前臂 / 鳍沿线（后 70% 段）零穿吻 / 喙 / 屏
+            for (let u = 0.3; u <= 1.0001; u += 0.1) {
+              const s = rig.limb.mode === "fin" ? shoulder.clone().lerp(paw, u) : (u < 0.5 ? shoulder.clone().lerp(elbow, u * 2) : elbow.clone().lerp(paw, (u - 0.5) * 2));
+              for (const v of rig.headVols) {
+                if (v.name === "head" || v.soft) continue;
+                assert.ok(!archetypeVolumeContains(v, ...toHead(s).toArray(), limbR),
+                  `${arch}: think limb segment u=${u.toFixed(1)} amt=${amt} penetrates ${v.name}`);
+              }
+            }
+          }
+        }
+      }
+      // 托腮必须“托”在脸侧：距头部 / 吻部表面的空隙不超过 0.45
+      assert.ok(minClear < 0.45, `${arch} ${JSON.stringify(scales)}: think paw floats too far from the face (${minClear.toFixed(2)})`);
+      if (!scales.headScale) report.push(`${arch}:${minClear.toFixed(2)}`);
+    }
+  }
+  assert.equal(report.length, 9, report.join(" "));
+});
+
+test("bodyArchetype cat skeleton keeps legacy metrics byte-identical (old blueprints render unchanged)", () => {
+  const bp = normalizePetBlueprint({ basePreset: "ragdoll-cat", body: { archetype: "cat", headScale: 1.02, bodyScale: 0.98, chubbiness: 1.04 } });
+  assert.equal(bp.body.bodyArchetype, "cat");
+  const rig = computeBodyArchetypeRig(bp);
+  const hs = 1.02;
+  const bs = 0.98;
+  const ch = 1.04;
+  const headR = [0.70 * hs * (0.9 + ch * 0.1), 0.57 * hs, 0.60 * hs * (0.9 + ch * 0.1)];
+  const bodyR = [0.74 * bs * ch, 0.94 * bs, 0.66 * bs * ch];
+  assert.deepEqual(rig.headR, headR);
+  assert.deepEqual(rig.bodyR, bodyR);
+  assert.equal(rig.headY, 0.6 + bodyR[1] * 1.48);
+  assert.equal(rig.torsoY, bodyR[1] * 0.88);
+  assert.equal(rig.faceZ, headR[2] * 0.96);
+  assert.equal(rig.headZ, 0.14);
+  assert.equal(rig.headRotScale, 1);
+  // 托腮锚点：仅在旧姿态贴到猫吻边缘时做 <= 0.1 的最小外推（几何本身零变化）
+  assert.ok(rig.thinkAnchors.topY >= headR[1] - 1e-3 && rig.thinkAnchors.topY <= headR[1] + 0.1 / 0.26);
+  assert.ok(rig.thinkAnchors.rx >= headR[0] - 1e-3 && rig.thinkAnchors.rx <= headR[0] + 0.1 / 0.66);
+  assert.ok(rig.thinkAnchors.frontZ >= headR[2] - 1e-3 && rig.thinkAnchors.frontZ <= headR[2] + 0.1 / 0.86);
+  assert.equal(rig.limb.armRadius, 0.145);
+  assert.deepEqual(rig.limb.hand, [0.21, 0.13, 0.25]);
+  // 源码中骨架常量与导出锚点一致，防止漂移
+  const src = fs.readFileSync(path.join(ROOT, "src/pet/live3d-custom.js"), "utf8");
+  assert.ok(src.includes("const SHOULDER = { L: V(-0.44, 1.44, 0.22), R: V(0.44, 1.44, 0.22) };"));
+  assert.ok(src.includes("const REST_BASE = { L: V(-0.26, 0.14, 0.80), R: V(0.26, 0.14, 0.80) };"));
 });

@@ -6,6 +6,11 @@ import test from "node:test";
 import {
   AGENT_SAFE_RANGES,
   ARCHETYPES,
+  BODY_ARCHETYPES,
+  BODY_ARCHETYPE_DEFAULT_PARTS,
+  BODY_ARCHETYPE_INFO,
+  BODY_ARCHETYPE_RADII,
+  DEFAULT_BODY_ARCHETYPE,
   BLOCK_ANCHORS,
   BLOCK_ANCHOR_NAMES,
   BLOCK_SHAPES,
@@ -371,4 +376,209 @@ test("buildAgentBlueprintJsonSchema is single source of truth and its example pa
   const exRes = normalizeAgentPetBlueprint(schema.examples[0]);
   assert.equal(exRes.errors.length, 0);
   assert.equal(exRes.warnings.length, 0, `schema example should have 0 warnings, got: ${exRes.warnings.join("; ")}`);
+});
+
+
+/* ================= 物种骨架 bodyArchetype ================= */
+
+const b64url = (str) => Buffer.from(str, "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+const unb64url = (code) => JSON.parse(Buffer.from(code.slice(4).replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"));
+
+test("BODY_ARCHETYPES whitelist: exactly 9 species, each with zh/en sculpt notes, default parts and radii", () => {
+  assert.deepEqual(BODY_ARCHETYPES, ["cat", "capybara", "shiba", "bunny", "bear", "dragon", "duck", "whale", "robot"]);
+  assert.equal(DEFAULT_BODY_ARCHETYPE, "cat");
+  for (const id of BODY_ARCHETYPES) {
+    const info = BODY_ARCHETYPE_INFO[id];
+    assert.ok(info && info.name && info.nameEn && info.feature && info.featureEn, `${id} info`);
+    assert.ok(BODY_ARCHETYPE_DEFAULT_PARTS[id], `${id} default parts`);
+    for (const [k, v] of Object.entries(BODY_ARCHETYPE_DEFAULT_PARTS[id])) {
+      const list = { ears: EAR_STYLES, eyes: EYE_STYLES, mouth: MOUTH_STYLES, tail: TAIL_STYLES }[k];
+      assert.ok(list?.includes(v), `${id}.${k}=${v} must be a valid enum`);
+    }
+    if (id !== "cat") assert.equal(BODY_ARCHETYPE_RADII[id].headR.length, 3);
+  }
+  assert.equal(BODY_ARCHETYPE_RADII.cat, undefined, "cat keeps legacy ARCH_RADII proportions");
+});
+
+test("bodyArchetype normalizes into body.bodyArchetype from body / top-level / parts shortcuts; unknown & missing fall back to cat", () => {
+  assert.equal(normalizePetBlueprint({}).body.bodyArchetype, "cat");
+  assert.equal(normalizePetBlueprint(null).body.bodyArchetype, "cat");
+  assert.equal(normalizePetBlueprint({ body: { bodyArchetype: "whale" } }).body.bodyArchetype, "whale");
+  assert.equal(normalizePetBlueprint({ bodyArchetype: "robot" }).body.bodyArchetype, "robot");
+  assert.equal(normalizePetBlueprint({ parts: { bodyArchetype: "duck" } }).body.bodyArchetype, "duck");
+  // 优先级：body > 顶层 > parts
+  assert.equal(normalizePetBlueprint({ body: { bodyArchetype: "bear" }, bodyArchetype: "duck", parts: { bodyArchetype: "robot" } }).body.bodyArchetype, "bear");
+  assert.equal(normalizePetBlueprint({ bodyArchetype: "duck", parts: { bodyArchetype: "robot" } }).body.bodyArchetype, "duck");
+  const bad = normalizePetBlueprint({ bodyArchetype: "unicorn" }, { withWarnings: true });
+  assert.equal(bad.blueprint.body.bodyArchetype, "cat");
+  assert.ok(bad.warnings.some((w) => w.includes("body.bodyArchetype")));
+  for (const evil of ["__proto__", "constructor", 42, null, { a: 1 }]) {
+    assert.equal(normalizePetBlueprint({ bodyArchetype: evil }).body.bodyArchetype, "cat");
+  }
+  // 快捷字段只规范到 body，绝不残留在顶层或 parts
+  const bp = normalizePetBlueprint({ bodyArchetype: "shiba", parts: { bodyArchetype: "shiba" } });
+  assert.equal(bp.bodyArchetype, undefined);
+  assert.equal(bp.parts.bodyArchetype, undefined);
+  assert.equal(serializePetBlueprint(bp).body.bodyArchetype, "shiba");
+  // 幂等
+  assert.deepEqual(normalizePetBlueprint(bp), bp);
+});
+
+test("legacy blueprints stay cat: saved JSON with full body (even with basePreset metadata) never changes skeleton", () => {
+  const legacy = {
+    format: "vibepaw-pet",
+    version: 2,
+    name: "旧版柴",
+    basePreset: "shiba",
+    body: { archetype: "chubby", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.08 },
+    parts: { ears: "fox", tail: "shiba" },
+  };
+  const bp = normalizePetBlueprint(legacy);
+  assert.equal(bp.body.bodyArchetype, "cat");
+  assert.equal(bp.parts.ears, "fox");
+  // 新的声明式输入（未给 body.archetype）才继承 basePreset 的物种骨架
+  assert.equal(normalizePetBlueprint({ basePreset: "shiba" }).body.bodyArchetype, "shiba");
+  assert.equal(normalizePetBlueprint({ basePreset: "ducky", body: { headScale: 1.1 } }).body.bodyArchetype, "duck");
+});
+
+test("species default parts apply only when not explicitly given (duck: no ears + beak; whale: no ears/tail; shiba: fox ears + curl)", () => {
+  const duck = normalizePetBlueprint({ bodyArchetype: "duck" });
+  assert.equal(duck.parts.ears, "none");
+  assert.equal(duck.parts.mouth, "beak");
+  assert.equal(duck.parts.tail, "none");
+  const whale = normalizePetBlueprint({ bodyArchetype: "whale" });
+  assert.equal(whale.parts.ears, "none");
+  assert.equal(whale.parts.tail, "none");
+  const shiba = normalizePetBlueprint({ bodyArchetype: "shiba" });
+  assert.equal(shiba.parts.ears, "fox");
+  assert.equal(shiba.parts.tail, "shiba");
+  // 显式字段优先，非 strict 模式无损保留
+  const explicit = normalizePetBlueprint({ bodyArchetype: "duck", parts: { ears: "cat", mouth: "smile" } });
+  assert.equal(explicit.parts.ears, "cat");
+  assert.equal(explicit.parts.mouth, "smile");
+  // cat 骨架默认值与旧版一致
+  const cat = normalizePetBlueprint({});
+  assert.equal(cat.parts.ears, "cat");
+  assert.equal(cat.parts.mouth, "cat");
+  assert.equal(cat.parts.tail, "cat");
+});
+
+test("vp1 share code: legacy 4-element b decodes to cat; new codes append b[4] and round-trip losslessly for all 9 species", () => {
+  const legacyCompact = {
+    n: "老短码",
+    a: "Old",
+    b: ["chubby", 1.04, 1.0, 1.08],
+    c: ["#eaa44f", "#fff7e8", "#d97236", "#3a2314", "#1b1410", "#ff857a"],
+    p: ["fox", 0.9, 1.05, "round", "cat", 1, "shiba", "none", "#fbbf24"],
+    e: ["none", "#1e293b", "scarf", "#ef4444", "none", "vinyl"],
+    k: null,
+    x: [],
+  };
+  const legacy = decodePetInput(`vp1.${b64url(JSON.stringify(legacyCompact))}`);
+  assert.equal(legacy.body.bodyArchetype, "cat");
+  assert.equal(legacy.parts.ears, "fox");
+  assert.equal(legacy.parts.tail, "shiba");
+
+  for (const arch of BODY_ARCHETYPES) {
+    const src = normalizePetBlueprint({ body: { bodyArchetype: arch, archetype: "plush", headScale: 1.1 } });
+    const code = encodePetShareCode(src);
+    const compact = unb64url(code);
+    assert.equal(compact.b.length, 5);
+    assert.deepEqual(compact.b.slice(0, 4), ["plush", 1.1, 1, 1], "old decoders read b[0..3] unchanged");
+    assert.equal(compact.b[4], arch);
+    const back = decodePetInput(code);
+    assert.equal(back.body.bodyArchetype, arch);
+    assert.deepEqual(back.body, src.body);
+    assert.deepEqual(back.parts, src.parts);
+    assert.deepEqual(back.colors, src.colors);
+  }
+  // b[4] 非法值安全回退
+  const tampered = { ...legacyCompact, b: ["chubby", 1, 1, 1, "<script>"] };
+  assert.equal(decodePetInput(`vp1.${b64url(JSON.stringify(tampered))}`).body.bodyArchetype, "cat");
+});
+
+test("buildAgentBlueprintJsonSchema exposes body.bodyArchetype + top-level/parts shortcuts with 9 enums, descriptions and species guardrails", () => {
+  const schema = buildAgentBlueprintJsonSchema();
+  const bodyArch = schema.properties.body.properties.bodyArchetype;
+  assert.deepEqual(bodyArch.enum, BODY_ARCHETYPES);
+  assert.equal(bodyArch.default, "cat");
+  for (const id of BODY_ARCHETYPES) assert.ok(bodyArch.description.includes(id), `description mentions ${id}`);
+  assert.deepEqual(schema.properties.bodyArchetype.enum, BODY_ARCHETYPES);
+  assert.deepEqual(schema.properties.parts.properties.bodyArchetype.enum, BODY_ARCHETYPES);
+  const g = schema["x-guardrails"];
+  assert.deepEqual(Object.keys(g.bodyArchetypes), BODY_ARCHETYPES);
+  assert.equal(g.bodyArchetypes.duck.defaultParts.ears, "none");
+  const rules = g.bodyArchetypeRules.map((r) => r.rule);
+  for (const r of ["duck-whale-no-mammal-ears", "duck-bill", "built-in-tail", "dragon-tail-wings", "robot-crt-screen", "muzzle-vs-mask"]) {
+    assert.ok(rules.includes(r), `rule ${r}`);
+  }
+  // 示例保持与 SKILL.md 同步，不受新增字段影响
+  assert.equal(schema.examples[0].basePreset, "shiba");
+});
+
+test("strictAgent species guardrails: duck/whale ears, duck bill, built-in tails, robot CRT screen and muzzle masks resolve with warnings", () => {
+  const duck = normalizeAgentPetBlueprint({ bodyArchetype: "duck", parts: { ears: "bunny", mouth: "fang", tail: "fox", facewear: "mask" } });
+  assert.equal(duck.errors.length, 0);
+  assert.equal(duck.blueprint.parts.ears, "none");
+  assert.equal(duck.blueprint.parts.mouth, "beak");
+  assert.equal(duck.blueprint.parts.tail, "none");
+  assert.equal(duck.blueprint.parts.facewear, "none");
+  assert.ok(duck.warnings.some((w) => w.includes('bodyArchetype "duck"') && w.includes("parts.ears")));
+  assert.ok(!duck.warnings.some((w) => w.includes('-> "flat"')), "species rule wins before generic mask rule");
+
+  const whale = normalizeAgentPetBlueprint({ bodyArchetype: "whale", parts: { ears: "cat", tail: "mermaid", accessory: "crown" } });
+  assert.equal(whale.blueprint.parts.ears, "none");
+  assert.equal(whale.blueprint.parts.tail, "none");
+  assert.equal(whale.blueprint.parts.accessory, "crown", "crown/halo stay compatible on the clear crown");
+  const angel = normalizeAgentPetBlueprint({ bodyArchetype: "whale", parts: { tail: "wings" } });
+  assert.equal(angel.blueprint.parts.tail, "wings", "back items stay compatible");
+
+  const dragon = normalizeAgentPetBlueprint({ bodyArchetype: "dragon", parts: { tail: "bat-wings" } });
+  assert.equal(dragon.blueprint.parts.tail, "dragon");
+
+  const robot = normalizeAgentPetBlueprint({ bodyArchetype: "robot", parts: { facewear: "sunglasses", accessory: "visor", ears: "antenna", mouth: "cat" } });
+  assert.equal(robot.blueprint.parts.facewear, "none");
+  assert.equal(robot.blueprint.parts.accessory, "none");
+  assert.equal(robot.blueprint.parts.ears, "antenna", "antenna stays compatible");
+  assert.ok(robot.warnings.some((w) => w.includes("CRT")));
+  const robotHat = normalizeAgentPetBlueprint({ bodyArchetype: "robot", parts: { accessory: "tophat" } });
+  assert.equal(robotHat.blueprint.parts.accessory, "tophat");
+
+  for (const arch of ["capybara", "shiba", "bear", "dragon"]) {
+    const r = normalizeAgentPetBlueprint({ bodyArchetype: arch, parts: { facewear: "mask" } });
+    assert.equal(r.blueprint.parts.facewear, "none", `${arch} mask cleared`);
+  }
+  // cat 骨架不受物种护栏影响
+  const cat = normalizeAgentPetBlueprint({ parts: { ears: "bunny", facewear: "mask", mouth: "smile" } });
+  assert.equal(cat.blueprint.parts.ears, "bunny");
+  assert.equal(cat.blueprint.parts.facewear, "mask");
+  // 物种骨架积木包络使用物种半径
+  const far = normalizeAgentPetBlueprint({ bodyArchetype: "whale", blocks: [{ attach: "head", x: 1.5, y: 1.5, z: 1.3 }] });
+  const b = far.blueprint.blocks[0];
+  assert.ok(Math.hypot(b.x, b.y, b.z) <= 1.22 + 1e-6);
+});
+
+test("PET_PRESETS cover all 9 body archetypes with curated species mapping", () => {
+  const byArch = new Map();
+  for (const p of PET_PRESETS) {
+    assert.ok(BODY_ARCHETYPES.includes(p.body.bodyArchetype), `${p.id} bodyArchetype`);
+    byArch.set(p.body.bodyArchetype, [...(byArch.get(p.body.bodyArchetype) || []), p.id]);
+    const bp = normalizePetBlueprint({ basePreset: p.id });
+    assert.equal(bp.body.bodyArchetype, p.body.bodyArchetype, `${p.id} basePreset inherits its skeleton`);
+    // 官方预设本身通过物种 strict 护栏不再被改写（预设已与骨架匹配）
+    const strict = normalizeAgentPetBlueprint({ basePreset: p.id });
+    assert.equal(strict.errors.length, 0);
+    for (const k of ["ears", "mouth", "tail", "facewear", "accessory"]) {
+      assert.equal(strict.blueprint.parts[k], bp.parts[k], `${p.id}.${k} must already satisfy species guardrails`);
+    }
+  }
+  assert.deepEqual([...byArch.keys()].sort(), [...BODY_ARCHETYPES].sort());
+  const expect = {
+    "yuzu-capy": "capybara", shiba: "shiba", "corgi-pup": "shiba", "sakura-bunny": "bunny",
+    "matcha-bear": "bear", "strawberry-bear": "bear", "panda-bao": "bear", "dragon-baby": "dragon",
+    ducky: "duck", "angel-cloud": "whale", "cyber-bot": "robot", "ragdoll-cat": "cat", "office-cat": "cat", "witch-kitty": "cat",
+  };
+  for (const [id, arch] of Object.entries(expect)) {
+    assert.equal(PET_PRESETS.find((p) => p.id === id).body.bodyArchetype, arch, id);
+  }
 });
