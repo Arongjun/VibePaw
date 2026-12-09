@@ -8,9 +8,11 @@ mod ai_quota;
 mod autostart;
 pub mod bridge;
 mod cursor_theme;
+pub mod custom_pets;
 mod hit;
 mod keys;
 pub mod mcp;
+pub mod safe_fs;
 mod token_stats;
 mod updater;
 mod vibe_widget;
@@ -782,6 +784,9 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "ai-tool-toggle",
     "autostart",
     "autostart-nudge-dismiss",
+    "agent-api-copy-prompt",
+    "agent-api-rotate",
+    "agent-api-toggle",
     "autostart-nudge-enable",
     "both-widgets",
     "close-widgets",
@@ -833,6 +838,7 @@ const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
     "petId",
     "mode",
     "open",
+    "enabled",
     "text",
     "fileName",
 ];
@@ -863,6 +869,20 @@ fn validate_pet_menu_action_payload(
 
 fn is_allowed_sensitive_window(caller_label: &str) -> bool {
     matches!(caller_label, "main" | "pet-menu")
+}
+
+fn require_main_window(caller_label: &str, cmd: &str) -> Result<(), String> {
+    if caller_label != "main" {
+        return Err(format!("unauthorized {cmd} caller: {caller_label}"));
+    }
+    Ok(())
+}
+
+fn require_sensitive_window(caller_label: &str, cmd: &str) -> Result<(), String> {
+    if !is_allowed_sensitive_window(caller_label) {
+        return Err(format!("unauthorized {cmd} caller: {caller_label}"));
+    }
+    Ok(())
 }
 
 fn resolve_pet_menu_event_token(caller_label: &str) -> Result<String, String> {
@@ -897,6 +917,25 @@ pub(crate) fn build_signed_pet_command_payload(command: impl Into<String>) -> se
 
 pub(crate) fn emit_pet_command(app: &tauri::AppHandle, command: impl Into<String>) {
     let _ = app.emit_to("main", "pet-command", build_signed_pet_command_payload(command));
+}
+
+pub(crate) fn build_signed_pet_mcp_payload(mut payload: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            "_token".to_string(),
+            serde_json::Value::String(MENU_EVENT_TOKEN.clone()),
+        );
+    }
+    payload
+}
+
+pub(crate) fn emit_pet_mcp(app: &tauri::AppHandle, payload: serde_json::Value) {
+    let _ = app.emit_to("main", "pet-mcp", build_signed_pet_mcp_payload(payload));
+}
+
+#[cfg(test)]
+pub(crate) fn menu_event_token_for_test() -> String {
+    MENU_EVENT_TOKEN.clone()
 }
 
 #[tauri::command]
@@ -1096,6 +1135,76 @@ fn sync_bridge_state(
     custom_pet: Option<serde_json::Value>,
 ) {
     bridge.update_ui_state(&skin, keyboard, theme, custom_pet);
+}
+
+#[tauri::command]
+fn load_custom_pets_store(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<custom_pets::CustomPetsFile, String> {
+    require_main_window(window.label(), "load_custom_pets_store")?;
+    Ok(bridge.custom_pets().snapshot())
+}
+
+#[tauri::command]
+fn sync_custom_pets_store(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    pets: Vec<serde_json::Value>,
+    active_custom_pet_id: Option<String>,
+    merge_with_disk: Option<bool>,
+) -> Result<custom_pets::CustomPetsFile, String> {
+    require_main_window(window.label(), "sync_custom_pets_store")?;
+    bridge.custom_pets().sync_from_frontend(
+        pets,
+        active_custom_pet_id,
+        merge_with_disk.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+fn undo_last_custom_pet_change(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<custom_pets::UndoOutcome, String> {
+    require_main_window(window.label(), "undo_last_custom_pet_change")?;
+    bridge.custom_pets().undo_last_change()
+}
+
+#[tauri::command]
+fn get_agent_api_status(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<bridge::AgentApiStatus, String> {
+    require_sensitive_window(window.label(), "get_agent_api_status")?;
+    Ok(bridge.agent_api_status())
+}
+
+#[tauri::command]
+fn set_agent_api_enabled(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    enabled: bool,
+) -> Result<bridge::AgentApiStatus, String> {
+    require_sensitive_window(window.label(), "set_agent_api_enabled")?;
+    let status = bridge.set_agent_api_enabled(enabled)?;
+    let _ = app.emit_to("main", "agent-api-changed", &status);
+    let _ = app.emit_to("pet-menu", "agent-api-changed", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+fn rotate_agent_api_token(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<bridge::AgentApiStatus, String> {
+    require_sensitive_window(window.label(), "rotate_agent_api_token")?;
+    let status = bridge.rotate_agent_api_token()?;
+    let _ = app.emit_to("main", "agent-api-changed", &status);
+    let _ = app.emit_to("pet-menu", "agent-api-changed", &status);
+    Ok(status)
 }
 
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
@@ -1971,6 +2080,12 @@ pub fn run() {
             read_clipboard_text,
             sync_bridge_state,
             set_bridge_privacy,
+            load_custom_pets_store,
+            sync_custom_pets_store,
+            undo_last_custom_pet_change,
+            get_agent_api_status,
+            set_agent_api_enabled,
+            rotate_agent_api_token,
             updater::open_updater_window,
             updater::get_updater_snapshot,
             updater::check_for_update,
@@ -2126,6 +2241,41 @@ mod tests {
             Some(tok.as_str())
         );
         assert_eq!(signed.as_object().map(|m| m.len()), Some(2));
+    }
+
+    #[test]
+    fn pet_mcp_payload_is_signed_with_main_only_token_and_window_guards_hold() {
+        let tok = resolve_pet_menu_event_token("main").expect("main window must receive token");
+        let signed = build_signed_pet_mcp_payload(serde_json::json!({
+            "action": "apply_custom_pet",
+            "overwritten": true,
+        }));
+        assert_eq!(
+            signed.get("action").and_then(|v| v.as_str()),
+            Some("apply_custom_pet")
+        );
+        assert_eq!(
+            signed.get("_token").and_then(|v| v.as_str()),
+            Some(tok.as_str())
+        );
+
+        // custom_pets 命令仅允许 main 窗口
+        assert!(require_main_window("main", "load_custom_pets_store").is_ok());
+        for bad in ["pet-menu", "vibe-widget", "quota-widget", "updater", ""] {
+            assert!(require_main_window(bad, "load_custom_pets_store").is_err());
+        }
+        // agent_api 命令仅允许 main / pet-menu，且返回状态永不含 token 字段
+        assert!(require_sensitive_window("main", "get_agent_api_status").is_ok());
+        assert!(require_sensitive_window("pet-menu", "get_agent_api_status").is_ok());
+        for bad in ["vibe-widget", "quota-widget", "updater", "workshop", ""] {
+            assert!(require_sensitive_window(bad, "get_agent_api_status").is_err());
+        }
+        let st = bridge::BridgeState::new();
+        let status_json = serde_json::to_value(st.agent_api_status()).unwrap();
+        assert_eq!(status_json["enabled"], false);
+        assert!(status_json.get("agentToken").is_none());
+        assert!(status_json.get("agent_token").is_none());
+        assert!(status_json.get("token").is_none());
     }
 
     #[test]

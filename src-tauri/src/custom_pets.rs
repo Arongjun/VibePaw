@@ -1,0 +1,1644 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+//! 自创 3D 宠物蓝图（v2）持久化单一事实源、强校验净化器、增量微调与撤销快照管理。
+//! - 持久化路径：`~/.config/vibepaw/custom-pets.json`（Windows `%USERPROFILE%\.config\vibepaw\custom-pets.json`）
+//! - 上限 48 只，整文件上限 512 KiB，通过 `safe_fs` 0600 原子落盘
+//! - 单份蓝图原始 JSON 上限 16 KiB，递归拒绝 `__proto__`/`constructor`/`prototype`
+//! - 枚举/范围/预设/色板与 `src/pet/pet-blueprint.js` v2 严格对齐
+
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::safe_fs;
+
+pub const MAX_CUSTOM_PETS: usize = 48;
+pub const MAX_STORE_FILE_BYTES: usize = 512 * 1024;
+pub const MAX_BLUEPRINT_BYTES: usize = 16 * 1024;
+pub const MAX_BLOCKS: usize = 24;
+pub const WORKSHOP_PUBLIC_URL: &str = "https://vibepaw.app/workshop";
+pub const RELEASES_PUBLIC_URL: &str = "https://github.com/Arongjun/VibePaw/releases";
+
+pub const BUILTIN_SKINS: &[(&str, &str, &str)] = &[
+    ("cat", "小黑", "Black Cat"),
+    ("dimo", "迪莫", "Dimo"),
+    ("doll", "帽兜娃娃", "Hoodie Doll"),
+    ("usagi", "乌萨奇", "Chiikawa Usagi"),
+    ("hellokitty", "Hello Kitty", "Hello Kitty"),
+    ("rilakkuma", "轻松熊", "Rilakkuma"),
+    ("capybara", "水豚噜噜", "Capybara Lulu"),
+];
+
+pub const ARCHETYPES: &[&str] = &["chubby", "cat", "tall", "cube", "pear", "plush"];
+
+pub const EAR_STYLES: &[&str] = &[
+    "cat", "bunny", "lop", "bear", "fox", "puppy", "panda", "mouse", "capy", "horns", "dragon",
+    "antenna", "sprout", "none",
+];
+
+pub const EYE_STYLES: &[&str] = &[
+    "round", "sparkle", "star", "heart", "happy", "wink", "cat", "dot", "angry", "visor", "sleepy",
+];
+
+pub const MOUTH_STYLES: &[&str] = &[
+    "cat", "smile", "open", "fang", "tongue", "beak", "mustache", "kiss", "wavy", "flat",
+];
+
+pub const TAIL_STYLES: &[&str] = &[
+    "cat",
+    "fox",
+    "shiba",
+    "bunny",
+    "devil",
+    "dragon",
+    "mermaid",
+    "wings",
+    "bat-wings",
+    "backpack",
+    "ribbon-back",
+    "none",
+];
+
+pub const WORKSHOP_ACCESSORIES: &[&str] = &[
+    "none",
+    "headphones",
+    "visor",
+    "halo",
+    "crown",
+    "bow",
+    "ribbon-side",
+    "beret",
+    "orange",
+    "sprout-leaf",
+    "flower",
+    "cap",
+    "witch-hat",
+    "tophat",
+    "chef-hat",
+    "santa-hat",
+    "cat-phones",
+];
+
+pub const FACEWEAR_STYLES: &[&str] = &[
+    "none",
+    "round-glasses",
+    "square-glasses",
+    "sunglasses",
+    "star-glasses",
+    "monocle",
+    "bandaid",
+    "mask",
+];
+
+pub const OUTFIT_STYLES: &[&str] = &[
+    "none",
+    "scarf",
+    "bowtie",
+    "bell-collar",
+    "tie",
+    "bib",
+    "cape",
+    "overalls",
+    "hoodie",
+];
+
+pub const PATTERN_STYLES: &[&str] = &[
+    "none",
+    "panda",
+    "calico",
+    "tabby",
+    "tuxedo",
+    "spots",
+    "heart-belly",
+    "star-belly",
+];
+
+pub const FINISH_STYLES: &[&str] = &["vinyl", "matte", "glossy", "flat"];
+
+pub const BLOCK_SHAPES: &[&str] = &[
+    "sphere", "box", "capsule", "cone", "torus", "star", "heart", "cylinder",
+];
+
+pub const BLOCK_ATTACHES: &[&str] = &["head", "body"];
+
+const FORBIDDEN_KEYS: &[&str] = &["__proto__", "constructor", "prototype"];
+
+const DANGEROUS_SUBSTRINGS: &[&str] = &[
+    "<script",
+    "</script",
+    "javascript:",
+    "data:",
+    "<svg",
+    "http://",
+    "https://",
+    "file://",
+    "../",
+    "..\\",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPetsFile {
+    pub version: u32,
+    pub active_custom_pet_id: Option<String>,
+    pub pets: Vec<Value>,
+}
+
+impl Default for CustomPetsFile {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            active_custom_pet_id: None,
+            pets: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationResult {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+    pub normalized: Option<Value>,
+    pub byte_size: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct UndoSnapshot {
+    pub pet_id: String,
+    pub pet_name: String,
+    pub previous_pet: Value,
+    pub previous_active_id: Option<String>,
+    pub operation: String,
+    pub created_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOutcome {
+    pub pet: Value,
+    pub overwritten: bool,
+    pub can_undo: bool,
+    pub total_custom_pets: usize,
+    pub pets: Vec<Value>,
+    pub active_custom_pet_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoOutcome {
+    pub restored: bool,
+    pub pet_id: Option<String>,
+    pub pet_name: Option<String>,
+    pub restored_pet: Option<Value>,
+    pub active_custom_pet_id: Option<String>,
+    pub pets: Vec<Value>,
+}
+
+pub fn config_dir() -> std::io::Result<PathBuf> {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(home)
+        .map(|p| PathBuf::from(p).join(".config").join("vibepaw"))
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "user profile unavailable")
+        })
+}
+
+pub fn default_store_path() -> std::io::Result<PathBuf> {
+    Ok(config_dir()?.join("custom-pets.json"))
+}
+
+pub fn is_builtin_skin(id: &str) -> bool {
+    BUILTIN_SKINS.iter().any(|(k, _, _)| *k == id)
+}
+
+fn now_sec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn round2(n: f64) -> f64 {
+    (n * 100.0).round() / 100.0
+}
+
+fn is_valid_hex6(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_zero_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'
+            | '\u{200C}'
+            | '\u{200D}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+/// 递归检测原型污染危险键名（`__proto__`, `constructor`, `prototype`）。
+fn scan_forbidden_keys(val: &Value, path: &str, errors: &mut Vec<String>) {
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if FORBIDDEN_KEYS.contains(&k.as_str()) {
+                    errors.push(format!("禁止危险键名 '{k}'（路径: {path}）"));
+                }
+                let child = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                scan_forbidden_keys(v, &child, errors);
+            }
+        }
+        Value::Array(arr) => {
+            for (i, item) in arr.iter().enumerate() {
+                scan_forbidden_keys(item, &format!("{path}[{i}]"), errors);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 清洗并安全校验字符串字段：拒绝危险负载与 HTML 尖括号，移除控制字符与零宽字符。
+fn sanitize_text_field(
+    raw: &Value,
+    field: &str,
+    max_chars: usize,
+    errors: &mut Vec<String>,
+) -> Option<String> {
+    let Some(s) = raw.as_str() else {
+        errors.push(format!("{field} 必须是字符串"));
+        return None;
+    };
+    let lower = s.to_ascii_lowercase();
+    if s.contains('<') || s.contains('>') {
+        errors.push(format!("{field} 不可包含 HTML 尖括号 '<' 或 '>'"));
+        return None;
+    }
+    for pat in DANGEROUS_SUBSTRINGS {
+        if lower.contains(pat) {
+            errors.push(format!("{field} 包含不安全内容 '{pat}'，已拒绝"));
+            return None;
+        }
+    }
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !c.is_control() && !is_zero_width(*c))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn sanitize_id_field(
+    raw: &Value,
+    field: &str,
+    max_chars: usize,
+    errors: &mut Vec<String>,
+) -> Option<String> {
+    let cleaned = sanitize_text_field(raw, field, max_chars, errors)?;
+    let safe: String = cleaned
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .take(max_chars)
+        .collect();
+    if safe.is_empty() {
+        errors.push(format!("{field} 仅支持字母、数字、'-' 与 '_'"));
+        return None;
+    }
+    Some(safe)
+}
+
+fn validate_color(
+    obj: Option<&Map<String, Value>>,
+    key: &str,
+    path: &str,
+    fallback: &str,
+    errors: &mut Vec<String>,
+) -> String {
+    let Some(map) = obj else {
+        return fallback.to_string();
+    };
+    let Some(val) = map.get(key) else {
+        return fallback.to_string();
+    };
+    if val.is_null() {
+        return fallback.to_string();
+    }
+    let Some(s) = val.as_str() else {
+        errors.push(format!("{path} 必须是 #RRGGBB 格式颜色字符串"));
+        return fallback.to_string();
+    };
+    let trimmed = s.trim();
+    if !is_valid_hex6(trimmed) {
+        errors.push(format!("{path} 颜色格式无效 '{trimmed}'，必须严格匹配 ^#[0-9a-fA-F]{{6}}$"));
+        return fallback.to_string();
+    }
+    trimmed.to_ascii_lowercase()
+}
+
+fn validate_opt_color(
+    map: &Map<String, Value>,
+    key: &str,
+    path: &str,
+    errors: &mut Vec<String>,
+) -> Value {
+    let Some(val) = map.get(key) else {
+        return Value::Null;
+    };
+    if val.is_null() {
+        return Value::Null;
+    }
+    let Some(s) = val.as_str() else {
+        errors.push(format!("{path} 必须是 #RRGGBB 格式颜色字符串或 null"));
+        return Value::Null;
+    };
+    let trimmed = s.trim();
+    if !is_valid_hex6(trimmed) {
+        errors.push(format!("{path} 颜色格式无效 '{trimmed}'，必须严格匹配 ^#[0-9a-fA-F]{{6}}$"));
+        return Value::Null;
+    }
+    Value::String(trimmed.to_ascii_lowercase())
+}
+
+fn validate_choice(
+    obj: Option<&Map<String, Value>>,
+    key: &str,
+    path: &str,
+    allowed: &[&str],
+    fallback: &str,
+    errors: &mut Vec<String>,
+) -> String {
+    let Some(map) = obj else {
+        return fallback.to_string();
+    };
+    let Some(val) = map.get(key) else {
+        return fallback.to_string();
+    };
+    if val.is_null() {
+        return fallback.to_string();
+    }
+    let Some(s) = val.as_str() else {
+        errors.push(format!("{path} 必须是字符串枚举"));
+        return fallback.to_string();
+    };
+    if !allowed.contains(&s) {
+        errors.push(format!(
+            "{path} 枚举值无效 '{s}'，允许值: {}",
+            allowed.join(", ")
+        ));
+        return fallback.to_string();
+    }
+    s.to_string()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_number(
+    obj: Option<&Map<String, Value>>,
+    key: &str,
+    path: &str,
+    min: f64,
+    max: f64,
+    fallback: f64,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    let Some(map) = obj else {
+        return fallback;
+    };
+    let Some(val) = map.get(key) else {
+        return fallback;
+    };
+    if val.is_null() {
+        return fallback;
+    }
+    let Some(n) = val.as_f64() else {
+        errors.push(format!("{path} 必须是有限数字"));
+        return fallback;
+    };
+    if !n.is_finite() {
+        errors.push(format!("{path} 不可为 NaN 或 Infinity"));
+        return fallback;
+    }
+    let clamped = round2(n.clamp(min, max));
+    if n < min || n > max {
+        warnings.push(format!("{path}={n} 超出推荐范围 [{min}, {max}]，已收敛为 {clamped}"));
+    }
+    clamped
+}
+
+fn warn_unknown_keys(map: &Map<String, Value>, allowed: &[&str], scope: &str, warnings: &mut Vec<String>) {
+    for k in map.keys() {
+        if !allowed.contains(&k.as_str()) && !FORBIDDEN_KEYS.contains(&k.as_str()) {
+            warnings.push(format!("已忽略未知字段 {scope}.{k}"));
+        }
+    }
+}
+
+/// 严格校验并白名单重建规范化 v2 蓝图（同时支持校验原始字节大小上限 16 KiB）。
+pub fn validate_blueprint_value(raw: &Value) -> ValidationResult {
+    let encoded_bytes = serde_json::to_vec(raw).unwrap_or_default();
+    let byte_size = encoded_bytes.len();
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if byte_size > MAX_BLUEPRINT_BYTES {
+        errors.push(format!(
+            "蓝图体积过大 ({byte_size} 字节)，安全上限为 {MAX_BLUEPRINT_BYTES} 字节 (16 KiB)"
+        ));
+        return ValidationResult {
+            valid: false,
+            errors,
+            warnings,
+            normalized: None,
+            byte_size,
+        };
+    }
+
+    scan_forbidden_keys(raw, "root", &mut errors);
+
+    let Some(root) = raw.as_object() else {
+        errors.push("蓝图根节点必须是 JSON 对象".to_string());
+        return ValidationResult {
+            valid: false,
+            errors,
+            warnings,
+            normalized: None,
+            byte_size,
+        };
+    };
+
+    const ROOT_ALLOWED: &[&str] = &[
+        "format",
+        "version",
+        "id",
+        "name",
+        "author",
+        "body",
+        "colors",
+        "parts",
+        "blocks",
+        "keyboard",
+        "poweredBy",
+        "workshopUrl",
+        "downloadUrl",
+        "howToUse",
+    ];
+    warn_unknown_keys(root, ROOT_ALLOWED, "root", &mut warnings);
+
+    if let Some(fmt_v) = root.get("format") {
+        if fmt_v.as_str() != Some("vibepaw-pet") {
+            errors.push("format 字段必须为 'vibepaw-pet'".to_string());
+        }
+    }
+    if let Some(ver_v) = root.get("version") {
+        if !matches!(ver_v.as_u64(), Some(1 | 2)) {
+            errors.push("version 字段仅支持 1 或 2".to_string());
+        }
+    }
+
+    let id = match root.get("id") {
+        Some(v) if !v.is_null() => sanitize_id_field(v, "id", 32, &mut errors)
+            .unwrap_or_else(|| format!("pet-{}", now_sec())),
+        _ => format!("pet-{}", now_sec()),
+    };
+    let name = match root.get("name") {
+        Some(v) if !v.is_null() => {
+            sanitize_text_field(v, "name", 28, &mut errors).unwrap_or_else(|| "原创小萌宠".to_string())
+        }
+        _ => "原创小萌宠".to_string(),
+    };
+    let author = match root.get("author") {
+        Some(v) if !v.is_null() => sanitize_text_field(v, "author", 28, &mut errors)
+            .unwrap_or_else(|| "VibePaw Creator".to_string()),
+        _ => "VibePaw Creator".to_string(),
+    };
+
+    // body
+    let body_obj = match root.get("body") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => {
+            warn_unknown_keys(
+                m,
+                &["archetype", "headScale", "bodyScale", "chubbiness"],
+                "body",
+                &mut warnings,
+            );
+            Some(m)
+        }
+        Some(_) => {
+            errors.push("body 必须是 JSON 对象".to_string());
+            None
+        }
+    };
+    let archetype = validate_choice(body_obj, "archetype", "body.archetype", ARCHETYPES, "chubby", &mut errors);
+    let head_scale = validate_number(body_obj, "headScale", "body.headScale", 0.72, 1.32, 1.0, &mut errors, &mut warnings);
+    let body_scale = validate_number(body_obj, "bodyScale", "body.bodyScale", 0.72, 1.32, 1.0, &mut errors, &mut warnings);
+    let chubbiness = validate_number(body_obj, "chubbiness", "body.chubbiness", 0.78, 1.35, 1.0, &mut errors, &mut warnings);
+
+    // colors
+    let colors_obj = match root.get("colors") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => {
+            warn_unknown_keys(
+                m,
+                &["primary", "secondary", "accent", "outline", "eye", "cheek"],
+                "colors",
+                &mut warnings,
+            );
+            Some(m)
+        }
+        Some(_) => {
+            errors.push("colors 必须是 JSON 对象".to_string());
+            None
+        }
+    };
+    let c_primary = validate_color(colors_obj, "primary", "colors.primary", "#f7c873", &mut errors);
+    let c_secondary = validate_color(colors_obj, "secondary", "colors.secondary", "#fff9ec", &mut errors);
+    let c_accent = validate_color(colors_obj, "accent", "colors.accent", "#e8883c", &mut errors);
+    let c_outline = validate_color(colors_obj, "outline", "colors.outline", "#2b211a", &mut errors);
+    let c_eye = validate_color(colors_obj, "eye", "colors.eye", "#221812", &mut errors);
+    let c_cheek = validate_color(colors_obj, "cheek", "colors.cheek", "#ff8c82", &mut errors);
+
+    // parts
+    let parts_obj = match root.get("parts") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(m)) => {
+            warn_unknown_keys(
+                m,
+                &[
+                    "ears",
+                    "earSize",
+                    "earSpread",
+                    "eyes",
+                    "mouth",
+                    "blush",
+                    "tail",
+                    "accessory",
+                    "accessoryColor",
+                    "facewear",
+                    "facewearColor",
+                    "outfit",
+                    "outfitColor",
+                    "pattern",
+                    "finish",
+                ],
+                "parts",
+                &mut warnings,
+            );
+            Some(m)
+        }
+        Some(_) => {
+            errors.push("parts 必须是 JSON 对象".to_string());
+            None
+        }
+    };
+    let ears = validate_choice(parts_obj, "ears", "parts.ears", EAR_STYLES, "cat", &mut errors);
+    let ear_size = validate_number(parts_obj, "earSize", "parts.earSize", 0.55, 1.55, 1.0, &mut errors, &mut warnings);
+    let ear_spread = validate_number(parts_obj, "earSpread", "parts.earSpread", 0.65, 1.45, 1.0, &mut errors, &mut warnings);
+    let eyes = validate_choice(parts_obj, "eyes", "parts.eyes", EYE_STYLES, "round", &mut errors);
+    let mouth = validate_choice(parts_obj, "mouth", "parts.mouth", MOUTH_STYLES, "cat", &mut errors);
+    let blush = match parts_obj.and_then(|m| m.get("blush")) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            errors.push("parts.blush 必须是布尔值".to_string());
+            true
+        }
+    };
+    let tail = validate_choice(parts_obj, "tail", "parts.tail", TAIL_STYLES, "cat", &mut errors);
+    let accessory = validate_choice(parts_obj, "accessory", "parts.accessory", WORKSHOP_ACCESSORIES, "none", &mut errors);
+    let accessory_color = validate_color(parts_obj, "accessoryColor", "parts.accessoryColor", "#38bdf8", &mut errors);
+    let facewear = validate_choice(parts_obj, "facewear", "parts.facewear", FACEWEAR_STYLES, "none", &mut errors);
+    let facewear_color = validate_color(parts_obj, "facewearColor", "parts.facewearColor", "#1e293b", &mut errors);
+    let outfit = validate_choice(parts_obj, "outfit", "parts.outfit", OUTFIT_STYLES, "none", &mut errors);
+    let outfit_color = validate_color(parts_obj, "outfitColor", "parts.outfitColor", "#f43f5e", &mut errors);
+    let pattern = validate_choice(parts_obj, "pattern", "parts.pattern", PATTERN_STYLES, "none", &mut errors);
+    let finish = validate_choice(parts_obj, "finish", "parts.finish", FINISH_STYLES, "vinyl", &mut errors);
+
+    // blocks
+    let mut normalized_blocks = Vec::new();
+    match root.get("blocks") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            if arr.len() > MAX_BLOCKS {
+                errors.push(format!("blocks 数量超过上限 ({} > {MAX_BLOCKS})", arr.len()));
+            }
+            for (idx, item) in arr.iter().take(MAX_BLOCKS).enumerate() {
+                let pfx = format!("blocks[{idx}]");
+                let Some(bm) = item.as_object() else {
+                    errors.push(format!("{pfx} 必须是对象"));
+                    continue;
+                };
+                warn_unknown_keys(
+                    bm,
+                    &["id", "attach", "shape", "x", "y", "z", "sx", "sy", "sz", "rx", "ry", "rz", "color"],
+                    &pfx,
+                    &mut warnings,
+                );
+                let bid = match bm.get("id") {
+                    Some(v) if !v.is_null() => sanitize_id_field(v, &format!("{pfx}.id"), 24, &mut errors)
+                        .unwrap_or_else(|| format!("blk-{}", idx + 1)),
+                    _ => format!("blk-{}", idx + 1),
+                };
+                let attach = validate_choice(Some(bm), "attach", &format!("{pfx}.attach"), BLOCK_ATTACHES, "head", &mut errors);
+                let shape = validate_choice(Some(bm), "shape", &format!("{pfx}.shape"), BLOCK_SHAPES, "sphere", &mut errors);
+                let x = validate_number(Some(bm), "x", &format!("{pfx}.x"), -1.6, 1.6, 0.0, &mut errors, &mut warnings);
+                let y = validate_number(Some(bm), "y", &format!("{pfx}.y"), -1.4, 1.6, 0.35, &mut errors, &mut warnings);
+                let z = validate_number(Some(bm), "z", &format!("{pfx}.z"), -1.4, 1.4, 0.45, &mut errors, &mut warnings);
+                let sx = validate_number(Some(bm), "sx", &format!("{pfx}.sx"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
+                let sy = validate_number(Some(bm), "sy", &format!("{pfx}.sy"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
+                let sz = validate_number(Some(bm), "sz", &format!("{pfx}.sz"), 0.04, 0.8, 0.16, &mut errors, &mut warnings);
+                let rx = validate_number(Some(bm), "rx", &format!("{pfx}.rx"), -3.15, 3.15, 0.0, &mut errors, &mut warnings);
+                let ry = validate_number(Some(bm), "ry", &format!("{pfx}.ry"), -3.15, 3.15, 0.0, &mut errors, &mut warnings);
+                let rz = validate_number(Some(bm), "rz", &format!("{pfx}.rz"), -3.15, 3.15, 0.0, &mut errors, &mut warnings);
+                let color = validate_color(Some(bm), "color", &format!("{pfx}.color"), "#38bdf8", &mut errors);
+                normalized_blocks.push(json!({
+                    "id": bid,
+                    "attach": attach,
+                    "shape": shape,
+                    "x": x,
+                    "y": y,
+                    "z": z,
+                    "sx": sx,
+                    "sy": sy,
+                    "sz": sz,
+                    "rx": rx,
+                    "ry": ry,
+                    "rz": rz,
+                    "color": color,
+                }));
+            }
+        }
+        Some(_) => {
+            errors.push("blocks 必须是数组".to_string());
+        }
+    }
+
+    // keyboard
+    let keyboard = match root.get("keyboard") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::Object(km)) => {
+            warn_unknown_keys(
+                km,
+                &["board", "deck", "key", "mod", "accent", "hit"],
+                "keyboard",
+                &mut warnings,
+            );
+            let board = validate_opt_color(km, "board", "keyboard.board", &mut errors);
+            let deck = validate_opt_color(km, "deck", "keyboard.deck", &mut errors);
+            let key = validate_opt_color(km, "key", "keyboard.key", &mut errors);
+            let mod_c = validate_opt_color(km, "mod", "keyboard.mod", &mut errors);
+            let accent = validate_opt_color(km, "accent", "keyboard.accent", &mut errors);
+            let hit = validate_opt_color(km, "hit", "keyboard.hit", &mut errors);
+            let any = [&board, &deck, &key, &mod_c, &accent, &hit]
+                .iter()
+                .any(|v| !v.is_null());
+            if any {
+                json!({
+                    "board": board,
+                    "deck": deck,
+                    "key": key,
+                    "mod": mod_c,
+                    "accent": accent,
+                    "hit": hit,
+                })
+            } else {
+                Value::Null
+            }
+        }
+        Some(_) => {
+            errors.push("keyboard 必须是对象或 null".to_string());
+            Value::Null
+        }
+    };
+
+    if !errors.is_empty() {
+        return ValidationResult {
+            valid: false,
+            errors,
+            warnings,
+            normalized: None,
+            byte_size,
+        };
+    }
+
+    let normalized = json!({
+        "format": "vibepaw-pet",
+        "version": 2,
+        "id": id,
+        "name": name,
+        "author": author,
+        "body": {
+            "archetype": archetype,
+            "headScale": head_scale,
+            "bodyScale": body_scale,
+            "chubbiness": chubbiness,
+        },
+        "colors": {
+            "primary": c_primary,
+            "secondary": c_secondary,
+            "accent": c_accent,
+            "outline": c_outline,
+            "eye": c_eye,
+            "cheek": c_cheek,
+        },
+        "parts": {
+            "ears": ears,
+            "earSize": ear_size,
+            "earSpread": ear_spread,
+            "eyes": eyes,
+            "mouth": mouth,
+            "blush": blush,
+            "tail": tail,
+            "accessory": accessory,
+            "accessoryColor": accessory_color,
+            "facewear": facewear,
+            "facewearColor": facewear_color,
+            "outfit": outfit,
+            "outfitColor": outfit_color,
+            "pattern": pattern,
+            "finish": finish,
+        },
+        "blocks": normalized_blocks,
+        "keyboard": keyboard,
+    });
+
+    ValidationResult {
+        valid: true,
+        errors,
+        warnings,
+        normalized: Some(normalized),
+        byte_size,
+    }
+}
+
+/// 从原始 JSON 文本解析并校验蓝图（可拦截超 16 KiB 或非有限数等非规范 JSON）。
+#[allow(dead_code)]
+pub fn validate_blueprint_str(raw_json: &str) -> ValidationResult {
+    let byte_size = raw_json.len();
+    if byte_size > MAX_BLUEPRINT_BYTES {
+        return ValidationResult {
+            valid: false,
+            errors: vec![format!(
+                "蓝图体积过大 ({byte_size} 字节)，安全上限为 {MAX_BLUEPRINT_BYTES} 字节 (16 KiB)"
+            )],
+            warnings: Vec::new(),
+            normalized: None,
+            byte_size,
+        };
+    }
+    match serde_json::from_str::<Value>(raw_json) {
+        Ok(val) => validate_blueprint_value(&val),
+        Err(e) => ValidationResult {
+            valid: false,
+            errors: vec![format!("JSON 解析失败（含非法语法或非有限数）: {e}")],
+            warnings: Vec::new(),
+            normalized: None,
+            byte_size,
+        },
+    }
+}
+
+/// 将干净蓝图编码为与 `src/pet/pet-blueprint.js` 完全兼容的 `vp1.<base64url>` 短码与工坊分享链接。
+pub fn encode_pet_share_code(bp: &Value) -> String {
+    let blocks_compact: Vec<Value> = bp
+        .get("blocks")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|bl| {
+                    json!([
+                        bl.get("attach").and_then(|v| v.as_str()).unwrap_or("head"),
+                        bl.get("shape").and_then(|v| v.as_str()).unwrap_or("sphere"),
+                        bl.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        bl.get("y").and_then(|v| v.as_f64()).unwrap_or(0.35),
+                        bl.get("z").and_then(|v| v.as_f64()).unwrap_or(0.45),
+                        bl.get("sx").and_then(|v| v.as_f64()).unwrap_or(0.16),
+                        bl.get("sy").and_then(|v| v.as_f64()).unwrap_or(0.16),
+                        bl.get("sz").and_then(|v| v.as_f64()).unwrap_or(0.16),
+                        bl.get("rx").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        bl.get("ry").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        bl.get("rz").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        bl.get("color").and_then(|v| v.as_str()).unwrap_or("#38bdf8"),
+                    ])
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let compact = json!({
+        "n": bp["name"],
+        "a": bp["author"],
+        "b": [
+            bp["body"]["archetype"],
+            bp["body"]["headScale"],
+            bp["body"]["bodyScale"],
+            bp["body"]["chubbiness"],
+        ],
+        "c": [
+            bp["colors"]["primary"],
+            bp["colors"]["secondary"],
+            bp["colors"]["accent"],
+            bp["colors"]["outline"],
+            bp["colors"]["eye"],
+            bp["colors"]["cheek"],
+        ],
+        "p": [
+            bp["parts"]["ears"],
+            bp["parts"]["earSize"],
+            bp["parts"]["earSpread"],
+            bp["parts"]["eyes"],
+            bp["parts"]["mouth"],
+            if bp["parts"]["blush"].as_bool().unwrap_or(true) { 1 } else { 0 },
+            bp["parts"]["tail"],
+            bp["parts"]["accessory"],
+            bp["parts"]["accessoryColor"],
+        ],
+        "e": [
+            bp["parts"]["facewear"],
+            bp["parts"]["facewearColor"],
+            bp["parts"]["outfit"],
+            bp["parts"]["outfitColor"],
+            bp["parts"]["pattern"],
+            bp["parts"]["finish"],
+        ],
+        "k": bp["keyboard"],
+        "x": blocks_compact,
+    });
+    let json_bytes = serde_json::to_vec(&compact).unwrap_or_default();
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json_bytes);
+    format!("vp1.{encoded}")
+}
+
+pub fn build_workshop_share_url(bp: &Value) -> String {
+    format!("{WORKSHOP_PUBLIC_URL}#pet={}", encode_pet_share_code(bp))
+}
+
+pub fn serialize_export_blueprint(bp: &Value) -> Value {
+    json!({
+        "format": "vibepaw-pet",
+        "version": 2,
+        "poweredBy": "VibePaw — Open-Source 3D Desktop Keyboard & Mouse Pet & AI Companion",
+        "workshopUrl": WORKSHOP_PUBLIC_URL,
+        "downloadUrl": RELEASES_PUBLIC_URL,
+        "id": bp["id"],
+        "name": bp["name"],
+        "author": bp["author"],
+        "body": bp["body"],
+        "colors": bp["colors"],
+        "parts": bp["parts"],
+        "blocks": bp["blocks"],
+        "keyboard": bp["keyboard"],
+    })
+}
+
+/// 返回面向 AI Agent 的完整 v2 捏宠 Schema、推荐范围、16 预设摘要、10 色板、6 贴片与精简合法示例。
+pub fn get_pet_schema_json() -> Value {
+    json!({
+        "format": "vibepaw-pet",
+        "version": 2,
+        "limits": {
+            "maxBlueprintBytes": MAX_BLUEPRINT_BYTES,
+            "maxBlocks": MAX_BLOCKS,
+            "maxCustomPets": MAX_CUSTOM_PETS,
+            "colorPattern": "^#[0-9a-fA-F]{6}$",
+            "idMaxChars": 32,
+            "nameMaxChars": 28,
+            "authorMaxChars": 28
+        },
+        "enums": {
+            "archetypes": ARCHETYPES,
+            "ears": EAR_STYLES,
+            "eyes": EYE_STYLES,
+            "mouths": MOUTH_STYLES,
+            "tails": TAIL_STYLES,
+            "accessories": WORKSHOP_ACCESSORIES,
+            "facewear": FACEWEAR_STYLES,
+            "outfits": OUTFIT_STYLES,
+            "patterns": PATTERN_STYLES,
+            "finishes": FINISH_STYLES,
+            "blockShapes": BLOCK_SHAPES,
+            "blockAttaches": BLOCK_ATTACHES
+        },
+        "ranges": {
+            "body.headScale": { "min": 0.72, "max": 1.32, "default": 1.0 },
+            "body.bodyScale": { "min": 0.72, "max": 1.32, "default": 1.0 },
+            "body.chubbiness": { "min": 0.78, "max": 1.35, "default": 1.0 },
+            "parts.earSize": { "min": 0.55, "max": 1.55, "default": 1.0 },
+            "parts.earSpread": { "min": 0.65, "max": 1.45, "default": 1.0 },
+            "blocks[].x": { "min": -1.6, "max": 1.6, "default": 0.0 },
+            "blocks[].y": { "min": -1.4, "max": 1.6, "default": 0.35 },
+            "blocks[].z": { "min": -1.4, "max": 1.4, "default": 0.45 },
+            "blocks[].sx/sy/sz": { "min": 0.04, "max": 0.8, "default": 0.16 },
+            "blocks[].rx/ry/rz": { "min": -3.15, "max": 3.15, "default": 0.0 }
+        },
+        "builtinSkins": BUILTIN_SKINS.iter().map(|(id, name, name_en)| json!({
+            "id": id,
+            "name": name,
+            "nameEn": name_en
+        })).collect::<Vec<_>>(),
+        "presets": [
+            { "id": "shiba", "name": "元气柴犬", "nameEn": "Energetic Shiba", "category": "animals", "archetype": "chubby", "ears": "fox", "tail": "shiba", "outfit": "scarf" },
+            { "id": "panda-bao", "name": "国宝团团", "nameEn": "Baby Panda", "category": "animals", "archetype": "plush", "ears": "panda", "pattern": "panda", "accessory": "sprout-leaf" },
+            { "id": "yuzu-capy", "name": "橘子豚宝", "nameEn": "Yuzu Capybara", "category": "animals", "archetype": "pear", "ears": "capy", "accessory": "orange", "outfit": "bib" },
+            { "id": "sakura-bunny", "name": "樱花垂耳兔", "nameEn": "Sakura Lop Bunny", "category": "cute", "archetype": "tall", "ears": "lop", "accessory": "bow", "pattern": "heart-belly" },
+            { "id": "ragdoll-cat", "name": "三花布偶喵", "nameEn": "Calico Ragdoll", "category": "animals", "archetype": "cat", "ears": "cat", "pattern": "calico", "accessory": "flower" },
+            { "id": "matcha-bear", "name": "抹茶布丁熊", "nameEn": "Matcha Bear", "category": "cute", "archetype": "chubby", "ears": "bear", "accessory": "beret", "facewear": "round-glasses", "outfit": "overalls" },
+            { "id": "strawberry-bear", "name": "草莓甜心熊", "nameEn": "Strawberry Bear", "category": "cute", "archetype": "plush", "ears": "bear", "eyes": "heart", "accessory": "ribbon-side" },
+            { "id": "corgi-pup", "name": "奶牛柯基汪", "nameEn": "Spotted Puppy", "category": "animals", "archetype": "chubby", "ears": "puppy", "pattern": "spots", "accessory": "cap", "outfit": "hoodie" },
+            { "id": "fox-spirit", "name": "白狐仙君", "nameEn": "White Fox Spirit", "category": "fantasy", "archetype": "cat", "ears": "fox", "tail": "fox", "accessory": "halo", "outfit": "cape" },
+            { "id": "angel-cloud", "name": "云朵小天使", "nameEn": "Cloud Angel", "category": "fantasy", "archetype": "chubby", "ears": "none", "tail": "wings", "accessory": "halo" },
+            { "id": "witch-kitty", "name": "魔法小女巫", "nameEn": "Witch Kitty", "category": "fantasy", "archetype": "cat", "ears": "cat", "tail": "bat-wings", "accessory": "witch-hat", "facewear": "star-glasses" },
+            { "id": "dragon-baby", "name": "翡翠小龙宝", "nameEn": "Jade Dragon", "category": "fantasy", "archetype": "chubby", "ears": "dragon", "tail": "dragon", "accessory": "crown" },
+            { "id": "devil-imp", "name": "暗夜小恶魔", "nameEn": "Night Imp", "category": "fantasy", "archetype": "cat", "ears": "horns", "tail": "devil", "accessory": "crown" },
+            { "id": "cyber-bot", "name": "像素机甲喵", "nameEn": "Cyber Mecha Cat", "category": "cyber", "archetype": "cube", "ears": "antenna", "eyes": "visor", "accessory": "cat-phones" },
+            { "id": "office-cat", "name": "极客打工猫", "nameEn": "Geek Office Cat", "category": "cyber", "archetype": "cat", "ears": "cat", "pattern": "tuxedo", "facewear": "square-glasses", "outfit": "tie" },
+            { "id": "ducky", "name": "Debug 小黄鸭", "nameEn": "Debug Duck", "category": "cute", "archetype": "chubby", "ears": "sprout", "mouth": "beak", "accessory": "cap", "facewear": "sunglasses" }
+        ],
+        "palettes": [
+            { "id": "caramel-honey", "name": "奶昔焦糖", "primary": "#d89242", "secondary": "#fff8eb", "accent": "#f6c445", "outline": "#4a2c16", "eye": "#2a170c", "cheek": "#f5987e" },
+            { "id": "sakura-peach", "name": "樱花蜜桃", "primary": "#ffd6e6", "secondary": "#fff7fb", "accent": "#ff72a6", "outline": "#4e2238", "eye": "#2e1222", "cheek": "#ff6b9d" },
+            { "id": "matcha-latte", "name": "抹茶拿铁", "primary": "#99c98f", "secondary": "#f9f6e8", "accent": "#4e7a48", "outline": "#223620", "eye": "#1b281a", "cheek": "#f6a58d" },
+            { "id": "capy-yuzu", "name": "水豚橘子", "primary": "#f5c556", "secondary": "#fff6d9", "accent": "#ff8a1e", "outline": "#5c3415", "eye": "#28170b", "cheek": "#ff8c5a" },
+            { "id": "blueberry-milk", "name": "蓝莓奶昔", "primary": "#b9d7ff", "secondary": "#f7fbff", "accent": "#3b82f6", "outline": "#1e3a5f", "eye": "#172554", "cheek": "#fda4af" },
+            { "id": "cyber-aurora", "name": "极光赛博", "primary": "#1e293b", "secondary": "#cbd5e1", "accent": "#22d3ee", "outline": "#090e1a", "eye": "#22d3ee", "cheek": "#38bdf8" },
+            { "id": "panda-ink", "name": "熊猫水墨", "primary": "#f8fafc", "secondary": "#ffffff", "accent": "#27272a", "outline": "#18181b", "eye": "#18181b", "cheek": "#fda4af" },
+            { "id": "midnight-violet", "name": "暗夜紫罗兰", "primary": "#5b21b6", "secondary": "#ede9fe", "accent": "#ec4899", "outline": "#1a0b33", "eye": "#f43f5e", "cheek": "#f472b6" },
+            { "id": "mint-glacier", "name": "冰川薄荷", "primary": "#a7f3d0", "secondary": "#f0fdf9", "accent": "#14b8a6", "outline": "#134e4a", "eye": "#0f2e2b", "cheek": "#fb7185" },
+            { "id": "vanilla-cream", "name": "奶油香草", "primary": "#fef3c7", "secondary": "#fffdf7", "accent": "#f59e0b", "outline": "#57391c", "eye": "#2d1a0b", "cheek": "#fca5a5" }
+        ],
+        "blockStamps": [
+            { "id": "chest-heart", "name": "胸前小爱心", "attach": "body", "shape": "heart", "pos": [0, 0.14, 0.72], "scale": [0.24, 0.24, 0.14], "color": "#fb7185" },
+            { "id": "cheek-stars", "name": "双颊小星贴", "attach": "head", "shape": "star", "pos": [-0.48, -0.10, 0.60], "scale": [0.08, 0.08, 0.06], "color": "#fde047" },
+            { "id": "forehead-gem", "name": "额头星芒宝石", "attach": "head", "shape": "star", "pos": [0, 0.34, 0.62], "scale": [0.12, 0.15, 0.08], "color": "#38bdf8" },
+            { "id": "floating-orbs", "name": "双侧浮空光球", "attach": "head", "shape": "sphere", "pos": [-0.86, 0.52, 0.08], "scale": [0.11, 0.11, 0.11], "color": "#fde047" },
+            { "id": "eyebrow-dots", "name": "豆豆萌眉", "attach": "head", "shape": "sphere", "pos": [-0.22, 0.26, 0.64], "scale": [0.10, 0.07, 0.07], "color": "#fff7e8" },
+            { "id": "mini-ribbon", "name": "头顶迷你星环", "attach": "head", "shape": "torus", "pos": [0, 0.72, 0], "scale": [0.34, 0.34, 0.16], "color": "#f472b6" }
+        ],
+        "example": {
+            "format": "vibepaw-pet",
+            "version": 2,
+            "id": "matcha-latte-cat",
+            "name": "抹茶拿铁喵",
+            "author": "AI Pet Studio",
+            "body": { "archetype": "cat", "headScale": 1.04, "bodyScale": 0.98, "chubbiness": 1.06 },
+            "colors": { "primary": "#99c98f", "secondary": "#f9f6e8", "accent": "#4e7a48", "outline": "#223620", "eye": "#1b281a", "cheek": "#f6a58d" },
+            "parts": {
+                "ears": "cat",
+                "earSize": 1.04,
+                "earSpread": 1.02,
+                "eyes": "sparkle",
+                "mouth": "cat",
+                "blush": true,
+                "tail": "cat",
+                "accessory": "beret",
+                "accessoryColor": "#8b5e3c",
+                "facewear": "round-glasses",
+                "facewearColor": "#2f4a2d",
+                "outfit": "scarf",
+                "outfitColor": "#e09f3e",
+                "pattern": "heart-belly",
+                "finish": "vinyl"
+            },
+            "blocks": [],
+            "keyboard": { "board": "#3f4f3c", "deck": "#6b8462", "key": "#f7f5eb", "mod": "#d7e4c0", "accent": "#e09f3e", "hit": "#95d5b2" }
+        }
+    })
+}
+
+/// 进程内持久化自创宠仓库（内存态 + 磁盘 `~/.config/vibepaw/custom-pets.json` 单一事实源）。
+pub struct CustomPetsStore {
+    path: PathBuf,
+    inner: Mutex<StoreInner>,
+}
+
+struct StoreInner {
+    file: CustomPetsFile,
+    last_undo: Option<UndoSnapshot>,
+}
+
+impl CustomPetsStore {
+    pub fn open_default() -> Self {
+        let path = default_store_path().unwrap_or_else(|_| PathBuf::from("custom-pets.json"));
+        Self::open_at(path)
+    }
+
+    pub fn open_at(path: PathBuf) -> Self {
+        let loaded = load_store_from_path(&path).unwrap_or_default();
+        Self {
+            path,
+            inner: Mutex::new(StoreInner {
+                file: loaded,
+                last_undo: None,
+            }),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn snapshot(&self) -> CustomPetsFile {
+        self.inner
+            .lock()
+            .map(|g| g.file.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn find_pet(&self, raw_id: &str) -> Option<Value> {
+        let id = raw_id.strip_prefix("custom:").unwrap_or(raw_id).trim();
+        let guard = self.inner.lock().ok()?;
+        guard
+            .file
+            .pets
+            .iter()
+            .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
+            .cloned()
+    }
+
+    /// 供前端启动迁移（`localStorage` -> `custom-pets.json`）或用户 UI 增删切换同步调用。
+    /// 若磁盘已有自创宠且前端传空列表，保留磁盘现有数据不清空；合并后按 48 只上限去重落盘。
+    pub fn sync_from_frontend(
+        &self,
+        incoming_pets: Vec<Value>,
+        active_id: Option<String>,
+        merge_with_disk: bool,
+    ) -> Result<CustomPetsFile, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+
+        let mut clean_list: Vec<Value> = Vec::new();
+        for raw in incoming_pets {
+            let res = validate_blueprint_value(&raw);
+            if let Some(norm) = res.normalized {
+                let nid = norm["id"].as_str().unwrap_or("").to_string();
+                if !clean_list
+                    .iter()
+                    .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(nid.as_str()))
+                {
+                    clean_list.push(norm);
+                }
+            }
+            if clean_list.len() >= MAX_CUSTOM_PETS {
+                break;
+            }
+        }
+
+        if merge_with_disk {
+            for existing in &guard.file.pets {
+                if clean_list.len() >= MAX_CUSTOM_PETS {
+                    break;
+                }
+                let eid = existing.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if !eid.is_empty()
+                    && !clean_list
+                        .iter()
+                        .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(eid))
+                {
+                    clean_list.push(existing.clone());
+                }
+            }
+        }
+
+        let resolved_active = active_id
+            .filter(|s| !s.trim().is_empty())
+            .filter(|aid| {
+                clean_list
+                    .iter()
+                    .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(aid.as_str()))
+            })
+            .or_else(|| {
+                if merge_with_disk {
+                    guard.file.active_custom_pet_id.clone().filter(|aid| {
+                        clean_list
+                            .iter()
+                            .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(aid.as_str()))
+                    })
+                } else {
+                    None
+                }
+            });
+
+        let next = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: resolved_active,
+            pets: clean_list,
+        };
+        save_store_to_path(&self.path, &next)?;
+        guard.file = next.clone();
+        Ok(next)
+    }
+
+    /// 持久化应用一只经强校验的自创宠；若覆盖同 ID 或同名同作者的已有作品，保存可撤销快照。
+    pub fn apply_pet(&self, raw_blueprint: &Value) -> Result<ApplyOutcome, String> {
+        let validation = validate_blueprint_value(raw_blueprint);
+        if !validation.valid {
+            return Err(format!("蓝图校验失败: {}", validation.errors.join("; ")));
+        }
+        let mut norm = validation
+            .normalized
+            .ok_or_else(|| "蓝图规范化失败".to_string())?;
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+
+        let norm_id = norm["id"].as_str().unwrap_or("").to_string();
+        let norm_name = norm["name"].as_str().unwrap_or("").to_string();
+        let norm_author = norm["author"].as_str().unwrap_or("").to_string();
+
+        let prev_active = guard.file.active_custom_pet_id.clone();
+        let existing_idx = guard.file.pets.iter().position(|p| {
+            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
+            pid == norm_id || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
+        });
+
+        let mut overwritten = false;
+        let mut next_pets = guard.file.pets.clone();
+        let mut next_undo = guard.last_undo.clone();
+
+        if let Some(idx) = existing_idx {
+            let prev_pet = next_pets[idx].clone();
+            let stable_id = prev_pet
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&norm_id)
+                .to_string();
+            if let Some(obj) = norm.as_object_mut() {
+                obj.insert("id".to_string(), Value::String(stable_id.clone()));
+            }
+            next_undo = Some(UndoSnapshot {
+                pet_id: stable_id,
+                pet_name: prev_pet
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&norm_name)
+                    .to_string(),
+                previous_pet: prev_pet,
+                previous_active_id: prev_active,
+                operation: "apply_overwrite".to_string(),
+                created_at: now_sec(),
+            });
+            next_pets[idx] = norm.clone();
+            overwritten = true;
+        } else {
+            next_pets.insert(0, norm.clone());
+            if next_pets.len() > MAX_CUSTOM_PETS {
+                next_pets.truncate(MAX_CUSTOM_PETS);
+            }
+        }
+
+        let final_id = norm["id"].as_str().unwrap_or("").to_string();
+        let next_file = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: Some(final_id),
+            pets: next_pets,
+        };
+        save_store_to_path(&self.path, &next_file)?;
+        guard.file = next_file.clone();
+        guard.last_undo = next_undo;
+
+        Ok(ApplyOutcome {
+            pet: norm,
+            overwritten,
+            can_undo: overwritten,
+            total_custom_pets: next_file.pets.len(),
+            pets: next_file.pets,
+            active_custom_pet_id: next_file.active_custom_pet_id,
+        })
+    }
+
+    /// 对指定（或当前激活的）自创宠进行白名单字段局部微调并重新强校验，保留可撤销快照。
+    pub fn patch_pet(&self, target_id: Option<&str>, patch: &Value) -> Result<ApplyOutcome, String> {
+        let mut patch_errors = Vec::new();
+        scan_forbidden_keys(patch, "patch", &mut patch_errors);
+        if !patch_errors.is_empty() {
+            return Err(format!("微调参数校验失败: {}", patch_errors.join("; ")));
+        }
+        let Some(patch_obj) = patch.as_object() else {
+            return Err("patch 必须是 JSON 对象".to_string());
+        };
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+
+        let resolved_id = target_id
+            .map(|s| s.strip_prefix("custom:").unwrap_or(s).trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| guard.file.active_custom_pet_id.clone())
+            .ok_or_else(|| "未指定 target id 且当前没有激活的自创宠".to_string())?;
+
+        let idx = guard
+            .file
+            .pets
+            .iter()
+            .position(|p| p.get("id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()))
+            .ok_or_else(|| format!("未找到自创宠: {resolved_id}"))?;
+
+        let prev_pet = guard.file.pets[idx].clone();
+        let mut merged = prev_pet.clone();
+        apply_whitelist_patch(&mut merged, patch_obj)?;
+
+        // 保留原稳定 ID（不允许 patch 篡改 id 造成分裂）
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert("id".to_string(), Value::String(resolved_id.clone()));
+        }
+
+        let validation = validate_blueprint_value(&merged);
+        if !validation.valid {
+            return Err(format!("微调后蓝图校验失败: {}", validation.errors.join("; ")));
+        }
+        let norm = validation
+            .normalized
+            .ok_or_else(|| "微调后蓝图规范化失败".to_string())?;
+
+        let prev_active = guard.file.active_custom_pet_id.clone();
+        let mut next_pets = guard.file.pets.clone();
+        next_pets[idx] = norm.clone();
+
+        let next_file = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: Some(resolved_id.clone()),
+            pets: next_pets,
+        };
+        save_store_to_path(&self.path, &next_file)?;
+        guard.file = next_file.clone();
+        guard.last_undo = Some(UndoSnapshot {
+            pet_id: resolved_id,
+            pet_name: prev_pet
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("自创宠")
+                .to_string(),
+            previous_pet: prev_pet,
+            previous_active_id: prev_active,
+            operation: "patch".to_string(),
+            created_at: now_sec(),
+        });
+
+        Ok(ApplyOutcome {
+            pet: norm,
+            overwritten: true,
+            can_undo: true,
+            total_custom_pets: next_file.pets.len(),
+            pets: next_file.pets,
+            active_custom_pet_id: next_file.active_custom_pet_id,
+        })
+    }
+
+    pub fn set_active_custom_pet(&self, id: Option<&str>) -> Result<Option<Value>, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let found = match id {
+            None => None,
+            Some(raw) => {
+                let clean = raw.strip_prefix("custom:").unwrap_or(raw).trim();
+                let pet = guard
+                    .file
+                    .pets
+                    .iter()
+                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(clean))
+                    .cloned()
+                    .ok_or_else(|| format!("未找到自创宠: {clean}"))?;
+                Some((clean.to_string(), pet))
+            }
+        };
+        let next_file = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: found.as_ref().map(|(cid, _)| cid.clone()),
+            pets: guard.file.pets.clone(),
+        };
+        save_store_to_path(&self.path, &next_file)?;
+        guard.file = next_file;
+        Ok(found.map(|(_, p)| p))
+    }
+
+    /// 撤销最近一次 Agent 覆盖或局部微调，恢复上一版快照并原子写盘。
+    pub fn undo_last_change(&self) -> Result<UndoOutcome, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let Some(snap) = guard.last_undo.take() else {
+            return Ok(UndoOutcome {
+                restored: false,
+                pet_id: None,
+                pet_name: None,
+                restored_pet: None,
+                active_custom_pet_id: guard.file.active_custom_pet_id.clone(),
+                pets: guard.file.pets.clone(),
+            });
+        };
+        let mut next_pets = guard.file.pets.clone();
+        if let Some(idx) = next_pets
+            .iter()
+            .position(|p| p.get("id").and_then(|v| v.as_str()) == Some(snap.pet_id.as_str()))
+        {
+            next_pets[idx] = snap.previous_pet.clone();
+        } else {
+            next_pets.insert(0, snap.previous_pet.clone());
+            if next_pets.len() > MAX_CUSTOM_PETS {
+                next_pets.truncate(MAX_CUSTOM_PETS);
+            }
+        }
+        let next_active = snap
+            .previous_active_id
+            .clone()
+            .or_else(|| Some(snap.pet_id.clone()));
+        let next_file = CustomPetsFile {
+            version: 2,
+            active_custom_pet_id: next_active.clone(),
+            pets: next_pets.clone(),
+        };
+        if let Err(e) = save_store_to_path(&self.path, &next_file) {
+            guard.last_undo = Some(snap);
+            return Err(e);
+        }
+        guard.file = next_file;
+        Ok(UndoOutcome {
+            restored: true,
+            pet_id: Some(snap.pet_id),
+            pet_name: Some(snap.pet_name),
+            restored_pet: Some(snap.previous_pet),
+            active_custom_pet_id: next_active,
+            pets: next_pets,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn has_undo_snapshot(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|g| g.last_undo.as_ref().is_some_and(|s| !s.operation.is_empty() && s.created_at > 0))
+            .unwrap_or(false)
+    }
+}
+
+fn apply_whitelist_patch(target: &mut Value, patch: &Map<String, Value>) -> Result<(), String> {
+    let Some(root) = target.as_object_mut() else {
+        return Err("目标蓝图格式异常".to_string());
+    };
+    for (k, v) in patch {
+        match k.as_str() {
+            "name" | "author" | "blocks" => {
+                root.insert(k.clone(), v.clone());
+            }
+            "body" | "colors" | "parts" => {
+                let Some(sub_patch) = v.as_object() else {
+                    return Err(format!("patch.{k} 必须是对象"));
+                };
+                let entry = root
+                    .entry(k.clone())
+                    .or_insert_with(|| Value::Object(Map::new()));
+                let Some(sub_target) = entry.as_object_mut() else {
+                    return Err(format!("目标蓝图.{k} 格式异常"));
+                };
+                for (sk, sv) in sub_patch {
+                    sub_target.insert(sk.clone(), sv.clone());
+                }
+            }
+            "keyboard" => {
+                if v.is_null() {
+                    root.insert("keyboard".to_string(), Value::Null);
+                } else if let Some(sub_patch) = v.as_object() {
+                    let entry = root
+                        .entry("keyboard".to_string())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if entry.is_null() {
+                        *entry = Value::Object(Map::new());
+                    }
+                    if let Some(sub_target) = entry.as_object_mut() {
+                        for (sk, sv) in sub_patch {
+                            sub_target.insert(sk.clone(), sv.clone());
+                        }
+                    }
+                } else {
+                    return Err("patch.keyboard 必须是对象或 null".to_string());
+                }
+            }
+            _ => {
+                return Err(format!("patch 包含不允许修改的字段: {k}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn load_store_from_path(path: &Path) -> Result<CustomPetsFile, String> {
+    let raw = match safe_fs::read_to_string_no_symlink(path, MAX_STORE_FILE_BYTES) {
+        Ok(Some(s)) => s,
+        Ok(None) => return Ok(CustomPetsFile::default()),
+        Err(e) => return Err(format!("读取 custom-pets.json 失败: {e}")),
+    };
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析 custom-pets.json 失败: {e}"))?;
+    let mut file = CustomPetsFile::default();
+    if let Some(arr) = parsed.get("pets").and_then(|v| v.as_array()) {
+        for item in arr.iter().take(MAX_CUSTOM_PETS) {
+            if let Some(norm) = validate_blueprint_value(item).normalized {
+                file.pets.push(norm);
+            }
+        }
+    }
+    file.active_custom_pet_id = parsed
+        .get("activeCustomPetId")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .filter(|aid| {
+            file.pets
+                .iter()
+                .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(aid.as_str()))
+        });
+    Ok(file)
+}
+
+pub fn save_store_to_path(path: &Path, file: &CustomPetsFile) -> Result<(), String> {
+    let mut trimmed = file.clone();
+    if trimmed.pets.len() > MAX_CUSTOM_PETS {
+        trimmed.pets.truncate(MAX_CUSTOM_PETS);
+    }
+    let bytes = serde_json::to_vec_pretty(&trimmed)
+        .map_err(|e| format!("序列化 custom-pets.json 失败: {e}"))?;
+    if bytes.len() > MAX_STORE_FILE_BYTES {
+        return Err(format!(
+            "custom-pets.json 超过安全上限 ({} > {MAX_STORE_FILE_BYTES} 字节)",
+            bytes.len()
+        ));
+    }
+    safe_fs::write_atomic_0600(path, &bytes)
+        .map_err(|e| format!("写入 custom-pets.json 失败: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_bp(id: &str, name: &str) -> Value {
+        json!({
+            "format": "vibepaw-pet",
+            "version": 2,
+            "id": id,
+            "name": name,
+            "author": "Tester",
+            "body": { "archetype": "cat", "headScale": 1.04, "bodyScale": 1.0, "chubbiness": 1.05 },
+            "colors": {
+                "primary": "#99c98f",
+                "secondary": "#f9f6e8",
+                "accent": "#4e7a48",
+                "outline": "#223620",
+                "eye": "#1b281a",
+                "cheek": "#f6a58d"
+            },
+            "parts": {
+                "ears": "cat",
+                "earSize": 1.0,
+                "earSpread": 1.0,
+                "eyes": "sparkle",
+                "mouth": "cat",
+                "blush": true,
+                "tail": "cat",
+                "accessory": "beret",
+                "accessoryColor": "#8b5e3c",
+                "facewear": "round-glasses",
+                "facewearColor": "#2f4a2d",
+                "outfit": "scarf",
+                "outfitColor": "#e09f3e",
+                "pattern": "heart-belly",
+                "finish": "vinyl"
+            },
+            "blocks": [],
+            "keyboard": null
+        })
+    }
+
+    #[test]
+    fn validates_clean_blueprint_and_rejects_security_violations() {
+        let ok = validate_blueprint_value(&sample_bp("matcha-cat", "抹茶喵"));
+        assert!(ok.valid, "errors: {:?}", ok.errors);
+        let norm = ok.normalized.unwrap();
+        assert_eq!(norm["id"], "matcha-cat");
+        assert!(build_workshop_share_url(&norm).starts_with("https://vibepaw.app/workshop#pet=vp1."));
+
+        // 原型污染拒绝
+        for bad_key in ["__proto__", "constructor", "prototype"] {
+            let mut polluted = sample_bp("bad", "坏猫");
+            polluted["parts"]
+                .as_object_mut()
+                .unwrap()
+                .insert(bad_key.to_string(), json!({ "polluted": true }));
+            let res = validate_blueprint_value(&polluted);
+            assert!(!res.valid, "should reject {bad_key}");
+        }
+
+        // 超 16 KiB 拒绝
+        let huge = json!({ "name": "x".repeat(MAX_BLUEPRINT_BYTES + 128) });
+        assert!(!validate_blueprint_value(&huge).valid);
+
+        // 非有限数 JSON 字符串拒绝
+        assert!(!validate_blueprint_str(r#"{"body":{"headScale":NaN}}"#).valid);
+        assert!(!validate_blueprint_str(r#"{"body":{"headScale":Infinity}}"#).valid);
+
+        // 非法枚举与非法颜色拒绝
+        let bad_enum = json!({
+            "name": "测试宠",
+            "body": { "archetype": "dragon-god" },
+            "colors": { "primary": "#fff" }
+        });
+        let r = validate_blueprint_value(&bad_enum);
+        assert!(!r.valid);
+        assert!(r.errors.iter().any(|e| e.contains("archetype")));
+        assert!(r.errors.iter().any(|e| e.contains("colors.primary")));
+
+        // XSS / 危险 URL / 尖括号拒绝
+        for bad_name in [
+            "<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "<svg onload=1>",
+            "https://evil.example",
+            "../etc/passwd",
+        ] {
+            let mut bp = sample_bp("xss-pet", bad_name);
+            bp["name"] = Value::String(bad_name.to_string());
+            assert!(!validate_blueprint_value(&bp).valid, "should reject {bad_name}");
+        }
+    }
+
+    #[test]
+    fn store_persists_0600_enforces_48_limit_and_supports_patch_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(store_path.clone());
+
+        // 写入 52 只 -> 上限严格截断为 48
+        for i in 0..52 {
+            let bp = sample_bp(&format!("pet-{i:02}"), &format!("萌宠{i}"));
+            store.apply_pet(&bp).unwrap();
+        }
+        assert_eq!(store.snapshot().pets.len(), MAX_CUSTOM_PETS);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&store_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 局部 patch 与撤销
+        let patched = store
+            .patch_pet(
+                Some("pet-51"),
+                &json!({ "name": "焦糖布丁喵", "parts": { "accessory": "crown" } }),
+            )
+            .unwrap();
+        assert!(patched.overwritten && patched.can_undo);
+        assert_eq!(patched.pet["name"], "焦糖布丁喵");
+        assert_eq!(patched.pet["parts"]["accessory"], "crown");
+
+        let undone = store.undo_last_change().unwrap();
+        assert!(undone.restored);
+        assert_eq!(undone.restored_pet.unwrap()["name"], "萌宠51");
+
+        // 重载验证持久化和前端迁移合并
+        let reloaded = CustomPetsStore::open_at(store_path);
+        assert_eq!(reloaded.snapshot().pets.len(), MAX_CUSTOM_PETS);
+        let synced = reloaded
+            .sync_from_frontend(vec![sample_bp("legacy-1", "旧版自创宠")], Some("legacy-1".into()), true)
+            .unwrap();
+        assert_eq!(synced.pets.len(), MAX_CUSTOM_PETS);
+        assert_eq!(synced.active_custom_pet_id.as_deref(), Some("legacy-1"));
+    }
+}

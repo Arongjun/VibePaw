@@ -37,6 +37,7 @@ const FILES = [
 
 const ROOT_FILES = [
   "llms.txt",
+  "SKILL.md",
 ];
 
 for (const rel of FILES) {
