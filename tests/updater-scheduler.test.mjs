@@ -217,12 +217,12 @@ test("4-hour periodic polling deduplicates active prompts via lastPromptedVersio
   assert.deepEqual(results, ["1.6.13"]);
   assert.deepEqual(prompts, ["1.6.13"]);
 
-  // T+4h periodic poll still sees v1.6.13 -> updates result/badge, does NOT re-prompt
+  // T+8h periodic poll still sees v1.6.13 -> updates result/badge, does NOT re-prompt
   await rt.advanceBy(PERIODIC_CHECK_INTERVAL_MS);
   assert.equal(results.length, 2);
   assert.deepEqual(prompts, ["1.6.13"]);
 
-  // Next 4h periodic poll sees v1.6.14 -> prompts for the new version
+  // Next 8h periodic poll sees v1.6.14 -> prompts for the new version
   remoteVersion = "1.6.14";
   await rt.advanceBy(PERIODIC_CHECK_INTERVAL_MS);
   assert.equal(results.length, 3);

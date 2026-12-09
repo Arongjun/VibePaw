@@ -317,6 +317,24 @@ const WS_I18N = {
     gmGithubBackup: "GitHub Releases",
     gmOtherPlatforms: "其他平台 / GitHub Releases",
     gmOtherPrefix: "其他平台：",
+    navPlaza: "工坊广场",
+    plazaTitle: "一键发布到工坊广场",
+    plazaVisit: "逛逛广场 ↗",
+    plazaSub: "发布后全球创作者可在广场搜索、点赞并用 VP-XXXXXX 领养码把你的作品领回桌角；蓝图经严格白名单校验，不含任何个人信息。",
+    plazaAuthor: "作者昵称",
+    plazaAuthorPh: "署名显示在广场作品卡上",
+    plazaAgent: "AI 协作标签（可选）",
+    plazaAgentNone: "手工创作",
+    plazaConfirm: "我已知晓：蓝图将公开发布到工坊广场，供所有人浏览与领养",
+    plazaPublish: "🌟 确认公开发布到广场",
+    plazaPublishing: "正在发布到广场…",
+    plazaNeedConfirm: "请先勾选「公开发布到广场」确认",
+    plazaResultLabel: "广场领养码",
+    plazaCopyLink: "复制分享链接",
+    plazaLinkCopied: "已复制 ✓",
+    plazaOpen: "前往广场 ↗",
+    plazaFailed: "广场云端暂时开小差了（api.vibepaw.app 待部署或网络异常），稍后再试",
+    plazaDupHint: "相同作品已在广场展出，已为你定位到原领养码",
   },
   en: {
     wsNavBadge: "3D Workshop",
@@ -560,6 +578,24 @@ const WS_I18N = {
     aiCardSkillLink: "Read SKILL.md ↗",
     aiCardPromptLabel: "One-Line Prompt",
     aiCardPromptText: "Read https://vibepaw.app/SKILL.md first, design a custom 3D VibePaw v2 pet for me, validate the blueprint, and hot-load it onto my VibePaw desktop!",
+    navPlaza: "Plaza",
+    plazaTitle: "Publish to the Pet Plaza",
+    plazaVisit: "Browse plaza ↗",
+    plazaSub: "Once published, creators worldwide can discover, like, and adopt your pet with its VP-XXXXXX code. Blueprints pass strict whitelist validation and carry no personal data.",
+    plazaAuthor: "Creator nickname",
+    plazaAuthorPh: "Shown on your plaza card",
+    plazaAgent: "AI co-creation tag (optional)",
+    plazaAgentNone: "Handcrafted",
+    plazaConfirm: "I understand: the blueprint will be publicly published to the plaza for anyone to browse and adopt",
+    plazaPublish: "🌟 Confirm & publish to plaza",
+    plazaPublishing: "Publishing to the plaza…",
+    plazaNeedConfirm: "Please tick the public-publishing confirmation first",
+    plazaResultLabel: "Adoption code",
+    plazaCopyLink: "Copy share link",
+    plazaLinkCopied: "Copied ✓",
+    plazaOpen: "Open in plaza ↗",
+    plazaFailed: "The plaza cloud hiccuped (api.vibepaw.app not deployed yet or a network issue) — please retry later",
+    plazaDupHint: "An identical pet is already on display — here is its original adoption code",
   },
 };
 
@@ -742,6 +778,10 @@ function applyWorkshopLang() {
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
     if (dict[k]) setI18nText(el, dict[k]);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const k = el.dataset.i18nPlaceholder;
+    if (dict[k]) el.setAttribute("placeholder", dict[k]);
   });
   if (stageTip) {
     stageTip.textContent = isTouchDevice ? dict.stageTipTouch : dict.stageTip;
@@ -1522,6 +1562,65 @@ document.getElementById("gm-copy-url").addEventListener("click", copyDirectUrl);
 document.getElementById("mb-copy-url").addEventListener("click", copyDirectUrl);
 document.getElementById("btn-export-file").addEventListener("click", exportPetFile);
 document.getElementById("mb-export").addEventListener("click", exportPetFile);
+
+/* ---------------- 一键发布到工坊广场（api.vibepaw.app · 非模态 · 显式确认） ---------------- */
+const PLAZA_API_BASE = "https://api.vibepaw.app";
+const plazaAuthorEl = document.getElementById("plaza-author");
+const plazaAgentEl = document.getElementById("plaza-agent");
+const plazaConfirmEl = document.getElementById("plaza-confirm");
+const plazaStatusEl = document.getElementById("plaza-status");
+const plazaResultEl = document.getElementById("plaza-result");
+const plazaCodeEl = document.getElementById("plaza-code");
+const plazaOpenEl = document.getElementById("plaza-open");
+const btnPlazaPublish = document.getElementById("btn-plaza-publish");
+const btnPlazaCopyLink = document.getElementById("plaza-copy-link");
+let plazaShareUrl = "";
+
+async function publishToPlaza() {
+  const d = WS_I18N[lang];
+  if (!plazaConfirmEl?.checked) {
+    plazaStatusEl.textContent = d.plazaNeedConfirm;
+    plazaConfirmEl?.focus();
+    return;
+  }
+  btnPlazaPublish.disabled = true;
+  plazaStatusEl.textContent = d.plazaPublishing;
+  const author = (plazaAuthorEl.value.trim() || bp.author || "").slice(0, 28);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const payload = serializePetBlueprint(bp);
+    if (author) payload.author = author;
+    const res = await fetch(`${PLAZA_API_BASE}/api/v1/plaza/pets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ blueprint: payload, aiAgent: plazaAgentEl.value || "" }),
+      signal: ctl.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      plazaStatusEl.textContent = d.plazaFailed;
+      return;
+    }
+    plazaShareUrl = data.shareUrl || `https://vibepaw.app/plaza?adopt=${data.code}`;
+    plazaCodeEl.textContent = data.code;
+    plazaOpenEl.href = `plaza.html?adopt=${encodeURIComponent(data.code)}`;
+    plazaResultEl.hidden = false;
+    plazaStatusEl.textContent = data.deduplicated ? d.plazaDupHint : "";
+  } catch {
+    plazaStatusEl.textContent = d.plazaFailed;
+  } finally {
+    clearTimeout(timer);
+    btnPlazaPublish.disabled = false;
+  }
+}
+btnPlazaPublish?.addEventListener("click", publishToPlaza);
+btnPlazaCopyLink?.addEventListener("click", async () => {
+  const d = WS_I18N[lang];
+  const ok = await copyText(plazaShareUrl);
+  btnPlazaCopyLink.textContent = ok ? d.plazaLinkCopied : d.plazaCopyLink;
+  setTimeout(() => { btnPlazaCopyLink.textContent = d.plazaCopyLink; }, 1800);
+});
 
 // 炫耀海报 PNG 生成器
 const posterModal = document.getElementById("poster-modal");

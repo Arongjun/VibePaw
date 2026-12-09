@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import { applySkinPickerDOM } from "./skin-picker.js";
-import { decodePetInput } from "./pet/pet-blueprint.js";
+import { decodePetInput, extractPlazaCode } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
 import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./autostart-nudge.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
@@ -101,6 +101,24 @@ async function refreshAgentApiStatus() {
       renderAgentApiUi(st);
       syncMenuHeight();
     }
+  } catch {}
+}
+
+const presenceBtnEl = document.getElementById("menu-presence");
+let presenceEnabled = false;
+
+function renderPresenceToggle(next) {
+  presenceEnabled = !!next;
+  if (!presenceBtnEl) return;
+  presenceBtnEl.classList.toggle("on", presenceEnabled);
+  presenceBtnEl.setAttribute("aria-checked", String(presenceEnabled));
+}
+
+async function refreshPresenceStatus() {
+  if (!T) return;
+  try {
+    const st = await invoke("get_presence_settings");
+    if (st && typeof st === "object") renderPresenceToggle(st.enabled);
   } catch {}
 }
 
@@ -615,6 +633,7 @@ const KEEP_OPEN_ACTS = new Set([
   "agent-api-toggle",
   "agent-api-copy-prompt",
   "agent-api-rotate",
+  "presence-toggle",
   "ai",
 ]);
 
@@ -626,8 +645,9 @@ function submitImportText(rawText) {
     return false;
   }
   const decoded = decodePetInput(txt);
-  if (!decoded) {
-    setImportHint("未识别到有效的 VibePaw 角色链接 (#pet=vp1...) 或 JSON，请重新复制", true);
+  const plazaCode = decoded ? "" : extractPlazaCode(txt);
+  if (!decoded && !plazaCode) {
+    setImportHint("未识别到有效的 VibePaw 角色链接 (#pet=vp1...)、广场领养码 (VP-XXXXXX) 或 JSON，请重新复制", true);
     importTextEl?.focus();
     return false;
   }
@@ -667,6 +687,18 @@ menuEl.addEventListener("click", async (e) => {
     renderAutostartNudgeBanner(autostartCtrl.getState());
     syncMenuHeight();
     invoke("dispatch_pet_menu_action", { payload: { act: "autostart-nudge-dismiss" } }).catch(() => {});
+    return;
+  }
+  if (act === "presence-toggle") {
+    const nextEnabled = !presenceEnabled;
+    if (T) {
+      try {
+        const res = await invoke("set_presence_enabled", { enabled: nextEnabled });
+        renderPresenceToggle(res?.enabled ?? !nextEnabled);
+      } catch {}
+    } else {
+      renderPresenceToggle(nextEnabled);
+    }
     return;
   }
   if (act === "agent-api-toggle") {
@@ -876,6 +908,11 @@ listen("agent-api-changed", (e) => {
     syncMenuHeight();
   }
 });
+listen("presence-changed", (e) => {
+  if (e?.payload && typeof e.payload === "object") {
+    renderPresenceToggle(e.payload.enabled);
+  }
+});
 listen("autostart-changed", (e) => autostartCtrl.applyExternalState(e.payload));
 listen("autostart-error", (e) => autostartCtrl.applyExternalError(e.payload));
 window.addEventListener("focus", () => {
@@ -922,6 +959,7 @@ if (T) {
   invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});
   autostartCtrl.refresh();
   refreshAgentApiStatus();
+  refreshPresenceStatus();
 } else {
   renderAgentApiUi(agentApiState);
 }

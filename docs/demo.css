@@ -727,6 +727,43 @@ a {
 }
 .dt-colors input[type="color"] { appearance: none; width: 20px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: transparent; cursor: pointer; }
 
+/* ==================== 全球桌角陪伴大盘 · 暖纸单行胶囊 ==================== */
+.presence-strip {
+  max-width: 1160px;
+  margin: -18px auto 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: fit-content;
+  padding: 9px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-body);
+  background: var(--paper-soft);
+  border: 1px dashed var(--accent-line);
+  border-radius: 999px;
+  box-shadow: 0 8px 24px -16px rgba(90, 58, 30, 0.28);
+}
+.presence-strip .ico {
+  width: 15px;
+  height: 15px;
+  color: var(--accent-hover);
+  flex: 0 0 auto;
+}
+.presence-strip span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 720px) {
+  .presence-strip {
+    max-width: calc(100% - 36px);
+    font-size: 12px;
+    padding: 8px 15px;
+  }
+}
+
 /* ==================== 通用展区排版 ==================== */
 .exhibit {
   padding: 68px 0;

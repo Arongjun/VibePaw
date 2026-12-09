@@ -1256,7 +1256,7 @@ fn is_allowed_vibepaw_app_url(url: &str) -> bool {
 
     if !matches!(
         raw_path,
-        "" | "/" | "/index.html" | "/workshop" | "/workshop.html"
+        "" | "/" | "/index.html" | "/workshop" | "/workshop.html" | "/plaza" | "/plaza.html"
     ) {
         return false;
     }
@@ -1272,6 +1272,9 @@ fn is_allowed_vibepaw_app_url(url: &str) -> bool {
     }
     if let Some(code) = raw_suffix.strip_prefix("#vibe=") {
         return is_valid_share_token(code);
+    }
+    if let Some(code) = raw_suffix.strip_prefix("?adopt=") {
+        return crate::plaza::is_valid_plaza_code(code);
     }
     false
 }

@@ -7,7 +7,7 @@
  * Responsibilities:
  * - T+8s silent initial check after startup
  * - Bounded exponential backoff on errors (+30s -> +2min -> +5min), resetting on success
- * - 4-hour periodic background poll with `lastPromptedVersion` modal/toast deduplication
+ * - 8-hour periodic background poll with `lastPromptedVersion` modal/toast deduplication
  * - Sleep-wake wall-clock jump detection (60s heartbeat, jump > 5min -> +10s check)
  * - Network `online` recovery re-check (+5s), sharing a 30-minute reactive cooldown
  * - Scoped 60-second `autostartSilent` window so autostart users still receive later notices
@@ -16,7 +16,7 @@
 
 export const INITIAL_CHECK_DELAY_MS = 8_000;
 export const ERROR_RETRY_DELAYS_MS = Object.freeze([30_000, 120_000, 300_000]);
-export const PERIODIC_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+export const PERIODIC_CHECK_INTERVAL_MS = 8 * 60 * 60 * 1000;
 export const WAKE_HEARTBEAT_INTERVAL_MS = 60_000;
 export const WAKE_JUMP_THRESHOLD_MS = 5 * 60 * 1000;
 export const WAKE_RECHECK_DELAY_MS = 10_000;

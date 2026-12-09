@@ -1,0 +1,36 @@
+// VibePaw zero-cost API worker (api.vibepaw.app) — Cloudflare Workers free tier ONLY.
+// 0-cost stack: Workers (free) + D1 (free) + KV (free). No R2, no paid services.
+// Deploy intentionally skipped in CI/local; this file is the reviewed deployment blueprint.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vibepaw-api",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // Route placeholder — fill with the real custom-domain route at deploy time.
+  "routes": [
+    { "pattern": "api.vibepaw.app/*", "custom_domain": true }
+  ],
+  "vars": {
+    // Comma-separated extra CORS origins for preview/dev (NEVER "*").
+    // Production stays locked to https://vibepaw.app unless explicitly extended here.
+    "EXTRA_ALLOWED_ORIGINS": ""
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vibepaw-api",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "STATS_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "triggers": {
+    // Every 10 minutes: GC expired heartbeats and publish stats:latest into KV.
+    "crons": ["*/10 * * * *"]
+  }
+}
