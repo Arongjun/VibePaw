@@ -792,10 +792,12 @@ fn is_reparse_point(p: &Path) -> io::Result<bool> {
     Ok(attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
-/// 以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 创建临时文件，并先对**已打开的
-/// 临时文件句柄自身**执行 FileAttributeTagInfo 校验，通过后才允许写入任何敏感字节。
+/// 以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 创建临时文件；创建成功**立即**
+/// 托管进 `TmpFileGuard`（先于句柄重解析点校验），此后任何早退皆由守卫兜底删除
+/// `.tmp`。校验通过后返回 `(File, TmpFileGuard)`，调用方按「先 `drop(file)` 关句柄、
+/// 再放行守卫清理」的顺序使用，避免 Windows 上句柄锁住 `.tmp` 删除。
 #[cfg(windows)]
-fn create_checked_tmp_file(dir: &Path, file_name: &str) -> io::Result<(fs::File, PathBuf)> {
+fn create_checked_tmp_file(dir: &Path, file_name: &str) -> io::Result<(fs::File, TmpFileGuard)> {
     let seq = TEMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = dir.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     let file = fs::OpenOptions::new()
@@ -803,37 +805,112 @@ fn create_checked_tmp_file(dir: &Path, file_name: &str) -> io::Result<(fs::File,
         .create_new(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(&tmp_path)?;
-    // 已打开句柄自身校验：临时文件竟是重解析点时立即拒绝，绝不写入敏感字节
-    assert_handle_not_reparse(file.as_raw_handle(), "临时文件")?;
-    Ok((file, tmp_path))
+    // 创建即托管：下方校验失败早退时守卫兜底删除 .tmp
+    let guard = TmpFileGuard::new(tmp_path);
+    // 已打开句柄自身校验：临时文件竟是重解析点时立即拒绝，绝不写入敏感字节。
+    // Windows 语义：先 drop(file) 关闭句柄，再触发 guard 清理，避免句柄锁住 .tmp 删除
+    if let Err(e) = assert_handle_not_reparse(file.as_raw_handle(), "临时文件") {
+        drop(file);
+        drop(guard);
+        return Err(e);
+    }
+    Ok((file, guard))
 }
 
-/// RAII 临时文件清理守卫：`Drop` 时删除 `.tmp`，仅在发布成功（`MoveFileExW` 完成）后
-/// `defuse()` 豁免。保证所有未成功发布的路径——含 `Ok(false)` 与任何 `Err`——
-/// 100% 删除 `.tmp`，绝不遗留含候选凭据的临时文件。
+/// `#[cfg(test)]` 注入钩子（仅 Windows 测试构建存在）：精准覆盖「删不掉 `.tmp`」
+/// 与「检查通过后、发布前目标被并发创建」两类竞态路径。
+#[cfg(all(windows, test))]
+struct TestHooks {
+    /// 删除该目录下 `.tmp` 时注入 `PermissionDenied` 失败
+    delete_fail_under: Option<PathBuf>,
+    /// `write_if_absent_impl` 发布前创建该文件，模拟目标被并发抢先创建
+    create_before_publish: Option<PathBuf>,
+}
+
+#[cfg(all(windows, test))]
+static TEST_HOOKS: std::sync::Mutex<Option<TestHooks>> = std::sync::Mutex::new(None);
+
+/// `#[cfg(test)]` 发布前钩子：`write_if_absent_impl` 在内核发布前调用，
+/// 用于在测试中确定性地模拟「检查与发布之间目标被并发创建」。
+#[cfg(all(windows, test))]
+fn test_hook_before_publish() {
+    let dst = TEST_HOOKS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|h| h.create_before_publish.clone());
+    if let Some(dst) = dst {
+        let _ = fs::write(dst, b"test-race");
+    }
+}
+
+/// 删除 `.tmp` 的封装点：`#[cfg(test)]` 允许按目录注入删除失败以精准测试
+/// 「共享冲突/权限拒绝删不掉 `.tmp`」路径；非测试构建直接 `fs::remove_file`。
+#[cfg(windows)]
+fn remove_tmp_file(p: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        let armed = TEST_HOOKS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|h| h.delete_fail_under.clone());
+        if armed.is_some_and(|d| p.starts_with(d)) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "测试注入：删除 .tmp 失败",
+            ));
+        }
+    }
+    fs::remove_file(p)
+}
+
+/// RAII 临时文件清理守卫：临时文件创建成功即托管 `.tmp`。正常未发布路径一律走
+/// `cleanup_checked()` 如实上报删除结果（删不掉返回 `Err`，绝不静默吞掉）；
+/// `Drop` 仅作异常/早退兜底尽力删除；发布成功（`MoveFileExW` 完成）后 `defuse()` 豁免。
+/// 保证任何未成功发布的路径都不遗留含候选凭据的 `.tmp`。
 #[cfg(windows)]
 struct TmpFileGuard {
-    path: PathBuf,
-    armed: bool,
+    /// `Some`：武装中，`.tmp` 仍待清理；`None`：已解除（发布成功或已受控清理）
+    path: Option<PathBuf>,
 }
 
 #[cfg(windows)]
 impl TmpFileGuard {
     fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
+        Self { path: Some(path) }
+    }
+
+    /// 武装期托管的 `.tmp` 路径（解除武装后不可再取）
+    fn path(&self) -> &Path {
+        self.path.as_deref().expect("TmpFileGuard 已解除武装")
     }
 
     /// 发布成功后解除武装：`Drop` 不再删除已移交的 `.tmp` 路径。
     fn defuse(&mut self) {
-        self.armed = false;
+        self.path = None;
+    }
+
+    /// 受控清理（未发布返回的正式出口）：先解除 Drop 兜底（置为 `None`）再删除
+    /// `.tmp`；`NotFound` 视为已清理返回 `Ok(())`，其余所有错误如实向上返回 `Err`。
+    fn cleanup_checked(mut self) -> io::Result<()> {
+        let Some(p) = self.path.take() else {
+            return Ok(());
+        };
+        match remove_tmp_file(&p) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 
 #[cfg(windows)]
 impl Drop for TmpFileGuard {
     fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
+        // 异常/早退兜底：尽力删除，不掩盖正在传播的错误
+        if let Some(p) = self.path.take() {
+            let _ = remove_tmp_file(&p);
         }
     }
 }
@@ -913,31 +990,27 @@ fn write_atomic_impl(path: &Path, content: &[u8]) -> io::Result<()> {
 
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
 
+    let (mut file, mut guard) = create_checked_tmp_file(dir, file_name)?;
+    // 写完即关句柄：任何后续早退 file 均先于 guard 释放，.tmp 删除不被句柄锁住
     let write_res = (|| -> io::Result<()> {
-        let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
-        let res = (|| -> io::Result<()> {
-            file.write_all(content)?;
-            file.sync_all()?;
-            drop(file);
-
-            // rename 前二次校验目标路径非符号链接，防止 TOCTOU 覆盖
-            if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-                if !meta.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "安全拦截：目标路径不是普通文件，拒绝覆盖",
-                    ));
-                }
-            }
-            atomic_replace_windows(&tmp_path, path)
-        })();
-        if res.is_err() {
-            let _ = fs::remove_file(&tmp_path);
-        }
-        res
+        file.write_all(content)?;
+        file.sync_all()
     })();
+    drop(file);
+    write_res?;
 
-    write_res
+    // rename 前二次校验目标路径非符号链接，防止 TOCTOU 覆盖
+    if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "安全拦截：目标路径不是普通文件，拒绝覆盖",
+            ));
+        }
+    }
+    atomic_replace_windows(guard.path(), path)?;
+    guard.defuse();
+    Ok(())
 }
 
 /// Windows 原子替换：使用 Win32 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`），
@@ -1002,13 +1075,14 @@ fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
 
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
 
-    let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
-    // RAII 清理守卫：此后除 MoveFileExW 发布成功外的任何返回都自动删除 .tmp
-    let mut tmp_guard = TmpFileGuard::new(tmp_path);
-
-    file.write_all(content)?;
-    file.sync_all()?;
+    let (mut file, mut guard) = create_checked_tmp_file(dir, file_name)?;
+    // 写完即关句柄：任何后续早退 file 均先于 guard 释放，.tmp 删除不被句柄锁住
+    let write_res = (|| -> io::Result<()> {
+        file.write_all(content)?;
+        file.sync_all()
+    })();
     drop(file);
+    write_res?;
 
     if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
         if !meta.is_file() {
@@ -1017,21 +1091,30 @@ fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
                 "安全拦截：目标路径不是普通文件",
             ));
         }
-        return Ok(false);
+        // 目标已存在（检查后到达）：未发布返回前强制校验 .tmp 清理结果——
+        // 删不掉时绝不返回 Ok(false)，如实返回 Err
+        return guard.cleanup_checked().map(|()| false);
     }
 
     // 内核级原子拒覆盖：目标在检查与发布之间出现时由内核拒绝，绝不覆盖既有文件
-    let src_w = wide(&tmp_guard.path);
+    #[cfg(test)]
+    {
+        test_hook_before_publish();
+    }
+    let src_w = wide(guard.path());
     let dst_w = wide(path);
     let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     if ok == 0 {
         let e = io::Error::last_os_error();
         return match e.raw_os_error() {
-            Some(ERROR_FILE_EXISTS) | Some(ERROR_ALREADY_EXISTS) => Ok(false),
+            Some(ERROR_FILE_EXISTS) | Some(ERROR_ALREADY_EXISTS) => {
+                // 并发已创建目标：未发布，.tmp 删不掉时如实返回 Err 而非 Ok(false)
+                guard.cleanup_checked().map(|()| false)
+            }
             _ => Err(e),
         };
     }
-    tmp_guard.defuse();
+    guard.defuse();
     Ok(true)
 }
 
@@ -1348,5 +1431,38 @@ mod tests {
         assert!(write_atomic_0600(&junc_target, b"x").is_err());
         assert!(read_to_string_no_symlink(&junc_target, 16).is_err());
         assert!(remove_file_no_symlink(&junc_target).is_err());
+    }
+
+    /// 删除 `.tmp` 失败时 `write_if_absent_impl` 绝不返回 `Ok(false)`：
+    /// 注入「检查通过后、发布前目标被并发创建」+「`.tmp` 删除失败」，
+    /// 真实走完内核 `ERROR_ALREADY_EXISTS` → `cleanup_checked` → 注入失败，
+    /// 必须如实返回 `Err`（共享冲突/权限拒绝删不掉 `.tmp` 不得被静默吞掉）。
+    #[cfg(windows)]
+    #[test]
+    fn windows_tmp_cleanup_failure_returns_err_not_ok_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("vibepaw").join("bridge");
+        let file = nested.join("obs.key");
+
+        *TEST_HOOKS.lock().unwrap() = Some(TestHooks {
+            delete_fail_under: Some(nested.clone()),
+            create_before_publish: Some(file.clone()),
+        });
+        let res = write_if_absent_impl(&file, b"candidate-key");
+        *TEST_HOOKS.lock().unwrap() = None;
+        assert!(res.is_err(), "删除 .tmp 失败时不得返回 Ok(false)");
+        assert_eq!(res.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+
+        // 发布目标内容来自竞态到达者（未被覆盖）；残留 .tmp 人工清理
+        assert_eq!(fs::read_to_string(&file).unwrap(), "test-race");
+        let leftovers: Vec<_> = fs::read_dir(&nested)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert_eq!(leftovers.len(), 1, "注入删除失败后 .tmp 应残留供断言");
+        for e in leftovers {
+            let _ = fs::remove_file(e.path());
+        }
     }
 }
