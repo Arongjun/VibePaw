@@ -47,12 +47,12 @@ const ALLOWED_PET_KINDS: &[&str] = &[
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PresenceSettingsDto {
-    pub enabled: bool,
-    pub notice_acked: bool,
+struct PresenceSettings {
+    enabled: bool,
+    notice_acked: bool,
 }
 
-impl PresenceSettingsDto {
+impl PresenceSettings {
     const FIRST_RUN: Self = Self {
         enabled: true,
         notice_acked: false,
@@ -63,14 +63,22 @@ impl PresenceSettingsDto {
     };
 }
 
-fn load_settings_from(path: &Path) -> PresenceSettingsDto {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresenceSettingsDto {
+    #[serde(flatten)]
+    settings: PresenceSettings,
+    persist_error: bool,
+}
+
+fn load_settings_from(path: &Path) -> PresenceSettings {
     match safe_fs::read_to_string_no_symlink(path, SETTINGS_MAX_BYTES) {
-        Ok(None) => PresenceSettingsDto::FIRST_RUN,
+        Ok(None) => PresenceSettings::FIRST_RUN,
         // Serde also accepts positional arrays for structs; only settings objects are valid.
         Ok(Some(text)) if text.trim_start().starts_with('{') => {
-            serde_json::from_str(&text).unwrap_or(PresenceSettingsDto::FAIL_CLOSED)
+            serde_json::from_str(&text).unwrap_or(PresenceSettings::FAIL_CLOSED)
         }
-        Ok(Some(_)) | Err(_) => PresenceSettingsDto::FAIL_CLOSED,
+        Ok(Some(_)) | Err(_) => PresenceSettings::FAIL_CLOSED,
     }
 }
 
@@ -87,12 +95,20 @@ fn is_allowed_pet_kind(kind: &str) -> bool {
 }
 
 struct PresenceRuntime {
-    settings: PresenceSettingsDto,
+    settings: PresenceSettings,
+    persist_error: bool,
     pet_kind: String,
     last_activity: Instant,
 }
 
 impl PresenceRuntime {
+    fn dto(&self) -> PresenceSettingsDto {
+        PresenceSettingsDto {
+            settings: self.settings,
+            persist_error: self.persist_error,
+        }
+    }
+
     fn can_send(&self) -> bool {
         self.settings.enabled
             && self.settings.notice_acked
@@ -124,11 +140,12 @@ impl PresenceState {
         let settings = dir
             .as_ref()
             .map(|d| load_settings_from(&d.join("presence.json")))
-            .unwrap_or(PresenceSettingsDto::FAIL_CLOSED);
+            .unwrap_or(PresenceSettings::FAIL_CLOSED);
         Self {
             inner: Arc::new(PresenceInner {
                 runtime: Mutex::new(PresenceRuntime {
                     settings,
+                    persist_error: false,
                     pet_kind: "capybara".to_string(),
                     last_activity: Instant::now(),
                 }),
@@ -147,10 +164,10 @@ impl PresenceState {
     }
 
     fn settings(&self) -> Result<PresenceSettingsDto, String> {
-        Ok(self.runtime()?.settings)
+        Ok(self.runtime()?.dto())
     }
 
-    fn persist(&self, settings: PresenceSettingsDto) -> Result<(), String> {
+    fn persist(&self, settings: PresenceSettings) -> Result<(), String> {
         let dir = self
             .inner
             .dir
@@ -162,33 +179,51 @@ impl PresenceState {
             .map_err(|e| format!("presence_write: {e}"))
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<PresenceSettingsDto, String> {
+    fn set_enabled(&self, enabled: bool, ack_notice: bool) -> Result<PresenceSettingsDto, String> {
+        self.set_enabled_with(enabled, ack_notice, |settings| self.persist(settings))
+    }
+
+    fn set_enabled_with(
+        &self,
+        enabled: bool,
+        ack_notice: bool,
+        persist: impl FnOnce(PresenceSettings) -> Result<(), String>,
+    ) -> Result<PresenceSettingsDto, String> {
         let mut g = self.runtime()?;
-        let next = PresenceSettingsDto {
+        let next = PresenceSettings {
             enabled,
-            ..g.settings
+            notice_acked: g.settings.notice_acked || ack_notice,
         };
         // Disabling must stick in memory even if disk I/O fails.
         if !enabled {
-            g.settings = next;
+            g.settings.enabled = false;
+            self.inner.wake.notify_one();
         }
-        self.persist(next)?;
+        if let Err(err) = persist(next) {
+            if !enabled {
+                g.persist_error = true;
+                return Err(format!("presence_disable_not_saved: {err}"));
+            }
+            return Err(err);
+        }
         g.settings = next;
+        g.persist_error = false;
         self.inner.wake.notify_one();
-        Ok(next)
+        Ok(g.dto())
     }
 
     /// 首启告知「知道了」：仅标记 noticeAcked，保持 enabled 不变。
     fn ack_notice(&self) -> Result<PresenceSettingsDto, String> {
         let mut g = self.runtime()?;
-        let next = PresenceSettingsDto {
+        let next = PresenceSettings {
             notice_acked: true,
             ..g.settings
         };
         self.persist(next)?;
         g.settings = next;
+        g.persist_error = false;
         self.inner.wake.notify_one();
-        Ok(next)
+        Ok(g.dto())
     }
 
     /// 同步当前宠种：仅接受内置 ID 或 `custom`（自创宠统一归一，绝不泄宠名/蓝图）。
@@ -253,12 +288,12 @@ pub fn set_presence_enabled(
     app: tauri::AppHandle,
     state: tauri::State<'_, PresenceState>,
     enabled: bool,
+    ack_notice: Option<bool>,
 ) -> Result<PresenceSettingsDto, String> {
     crate::require_sensitive_window(window.label(), "set_presence_enabled")?;
-    let result = state.set_enabled(enabled);
-    if let Ok(dto) = result {
-        emit_presence_settings(&app, dto);
-    } else if !enabled {
+    let result = state.set_enabled(enabled, !enabled && ack_notice.unwrap_or(false));
+    // Read the current runtime state for both success and a failed opt-out.
+    if result.is_ok() || !enabled {
         if let Ok(dto) = state.settings() {
             emit_presence_settings(&app, dto);
         }
@@ -460,9 +495,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(dir.path());
         let background = state.clone();
-        assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        assert_eq!(
+            state.settings().unwrap().settings,
+            PresenceSettings::FIRST_RUN
+        );
         assert_eq!(attempted_heartbeat(&background), None);
-        state.set_enabled(true).unwrap();
+        state.set_enabled(true, false).unwrap();
         assert_eq!(attempted_heartbeat(&background), None);
         state.ack_notice().unwrap();
         assert!(load_settings_from(&dir.path().join("presence.json")).notice_acked);
@@ -471,7 +509,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(dir.path());
         assert_eq!(attempted_heartbeat(&state), None);
-        state.set_enabled(false).unwrap();
+        state.set_enabled(false, false).unwrap();
         assert_eq!(attempted_heartbeat(&state), None);
         state.ack_notice().unwrap();
         assert_eq!(attempted_heartbeat(&state), None);
@@ -490,7 +528,10 @@ mod tests {
         ] {
             std::fs::write(&path, bad).unwrap();
             let state = open(dir.path());
-            assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FAIL_CLOSED);
+            assert_eq!(
+                state.settings().unwrap().settings,
+                PresenceSettings::FAIL_CLOSED
+            );
             assert_eq!(attempted_heartbeat(&state), None);
         }
         std::fs::write(&path, vec![b' '; SETTINGS_MAX_BYTES + 1]).unwrap();
@@ -499,8 +540,8 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         let unreadable = open(dir.path());
         assert_eq!(
-            unreadable.settings().unwrap(),
-            PresenceSettingsDto::FAIL_CLOSED
+            unreadable.settings().unwrap().settings,
+            PresenceSettings::FAIL_CLOSED
         );
         assert_eq!(attempted_heartbeat(&unreadable), None);
     }
@@ -515,7 +556,10 @@ mod tests {
             .ack_notice()
             .unwrap_err()
             .starts_with("presence_write:"));
-        assert_eq!(state.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        assert_eq!(
+            state.settings().unwrap().settings,
+            PresenceSettings::FIRST_RUN
+        );
         assert_eq!(attempted_heartbeat(&state), None);
 
         std::fs::remove_dir(&path).unwrap();
@@ -524,18 +568,51 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(state
-            .set_enabled(false)
+            .set_enabled(false, false)
             .unwrap_err()
-            .starts_with("presence_write:"));
+            .starts_with("presence_disable_not_saved: presence_write:"));
         let disabled = state.settings().unwrap();
-        assert!(!disabled.enabled && disabled.notice_acked);
+        assert!(
+            !disabled.settings.enabled && disabled.settings.notice_acked && disabled.persist_error
+        );
         assert_eq!(attempted_heartbeat(&state), None);
         assert!(state
-            .set_enabled(true)
+            .set_enabled(true, false)
             .unwrap_err()
             .starts_with("presence_write:"));
         assert_eq!(state.settings().unwrap(), disabled);
         assert_eq!(attempted_heartbeat(&state), None);
+    }
+
+    #[test]
+    fn failed_opt_out_stops_sending_but_does_not_claim_it_was_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presence.json");
+        open(dir.path()).ack_notice().unwrap();
+        let state = open(dir.path());
+        let old_settings = load_settings_from(&path);
+        assert!(old_settings.enabled && old_settings.notice_acked);
+        assert!(attempted_heartbeat(&state).is_some());
+
+        let err = state
+            .set_enabled_with(false, true, |_| Err("injected write failure".into()))
+            .unwrap_err();
+        assert_eq!(err, "presence_disable_not_saved: injected write failure");
+        assert_eq!(attempted_heartbeat(&state), None);
+        assert_eq!(
+            json!(state.settings().unwrap()),
+            json!({ "enabled": false, "noticeAcked": true, "persistError": true })
+        );
+        assert_eq!(load_settings_from(&path), old_settings);
+        assert!(attempted_heartbeat(&open(dir.path())).is_some());
+
+        let saved = state.set_enabled(false, true).unwrap();
+        assert_eq!(
+            json!(saved),
+            json!({ "enabled": false, "noticeAcked": true, "persistError": false })
+        );
+        assert_eq!(open(dir.path()).settings().unwrap(), saved);
+        assert_eq!(attempted_heartbeat(&open(dir.path())), None);
     }
 
     #[test]
@@ -555,7 +632,7 @@ mod tests {
         }));
         let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
         assert_eq!(attempt.as_mut().poll(&mut cx), Poll::Pending);
-        state.set_enabled(false).unwrap();
+        state.set_enabled(false, false).unwrap();
         assert_eq!(attempt.as_mut().poll(&mut cx), Poll::Ready(None));
     }
 
@@ -565,7 +642,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let state = open(dir.path());
-        state.set_enabled(false).unwrap();
+        state.set_enabled(false, false).unwrap();
 
         let path = dir.path().join("presence.json");
         assert!(path.is_file());
@@ -588,15 +665,15 @@ mod tests {
     fn toggle_and_ack_roundtrip_across_reload() {
         let dir = tempfile::tempdir().unwrap();
         let state = open(dir.path());
-        let dto = state.set_enabled(false).unwrap();
-        assert!(!dto.enabled && !dto.notice_acked);
+        let dto = state.set_enabled(false, false).unwrap();
+        assert!(!dto.settings.enabled && !dto.settings.notice_acked);
         let dto2 = state.ack_notice().unwrap();
-        assert!(!dto2.enabled && dto2.notice_acked);
+        assert!(!dto2.settings.enabled && dto2.settings.notice_acked);
 
         let reloaded = open(dir.path());
         assert_eq!(reloaded.settings().unwrap(), dto2);
         assert_ne!(state.inner.sid, reloaded.inner.sid);
-        assert!(reloaded.set_enabled(true).unwrap().enabled);
+        assert!(reloaded.set_enabled(true, false).unwrap().settings.enabled);
         assert_eq!(
             attempted_heartbeat(&open(dir.path())).unwrap().1,
             "capybara"
@@ -613,11 +690,14 @@ mod tests {
         assert!(manage_presence(&app, &state));
         let ipc: tauri::State<'_, PresenceState> = app.try_state().unwrap();
         assert!(app.try_state::<Arc<PresenceState>>().is_none());
-        assert_eq!(ipc.settings().unwrap(), PresenceSettingsDto::FIRST_RUN);
+        assert_eq!(
+            ipc.settings().unwrap().settings,
+            PresenceSettings::FIRST_RUN
+        );
         ipc.ack_notice().unwrap();
         assert!(attempted_heartbeat(&state).is_some());
-        let disabled = ipc.set_enabled(false).unwrap();
-        assert!(!disabled.enabled);
+        let disabled = ipc.set_enabled(false, false).unwrap();
+        assert!(!disabled.settings.enabled);
         assert_eq!(state.settings().unwrap(), disabled);
         assert_eq!(attempted_heartbeat(&state), None);
 
@@ -653,7 +733,7 @@ mod tests {
         };
         assert_eq!(generate_sid(fail_rng), Err(getrandom::Error::UNSUPPORTED));
         let state = PresenceState::in_dir(Some(dir.path().to_path_buf()), fail_rng);
-        assert!(state.settings().unwrap().notice_acked);
+        assert!(state.settings().unwrap().settings.notice_acked);
         assert!(state.inner.sid.is_none());
         assert_eq!(attempted_heartbeat(&state), None);
     }
@@ -778,11 +858,17 @@ mod tests {
     #[test]
     fn settings_dto_serializes_camel_case() {
         let dto = PresenceSettingsDto {
-            enabled: false,
-            notice_acked: true,
+            settings: PresenceSettings {
+                enabled: false,
+                notice_acked: true,
+            },
+            persist_error: false,
         };
         let v = serde_json::to_value(&dto).unwrap();
-        assert_eq!(v, json!({ "enabled": false, "noticeAcked": true }));
+        assert_eq!(
+            v,
+            json!({ "enabled": false, "noticeAcked": true, "persistError": false })
+        );
     }
 
     #[test]

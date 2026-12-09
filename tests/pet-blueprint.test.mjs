@@ -2,7 +2,13 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import {
+  decodePetInput as decodeDemoPetInput,
+  InvalidBodyArchetypeError as DemoBodyArchetypeError,
+} from "../docs/pet/pet-blueprint.js";
 import {
   AGENT_SAFE_RANGES,
   ARCHETYPES,
@@ -36,6 +42,8 @@ import {
   buildWorkshopShareUrl,
   decodePetInput,
   encodePetShareCode,
+  extractPlazaCode,
+  InvalidBodyArchetypeError,
   normalizeAgentPetBlueprint,
   normalizePetBlueprint,
   serializePetBlueprint,
@@ -436,6 +444,10 @@ test("legacy blueprints stay cat: saved JSON with full body (even with basePrese
   const bp = normalizePetBlueprint(legacy);
   assert.equal(bp.body.bodyArchetype, "cat");
   assert.equal(bp.parts.ears, "fox");
+  assert.equal(decodePetInput(JSON.stringify(legacy)).body.bodyArchetype, "cat");
+  const unset = { ...legacy, body: { ...legacy.body, bodyArchetype: null }, bodyArchetype: undefined, parts: { bodyArchetype: null } };
+  assert.equal(decodePetInput(unset).body.bodyArchetype, "cat");
+  assert.equal(decodePetInput(JSON.stringify(unset)).body.bodyArchetype, "cat");
   // 新的声明式输入（未给 body.archetype）才继承 basePreset 的物种骨架
   assert.equal(normalizePetBlueprint({ basePreset: "shiba" }).body.bodyArchetype, "shiba");
   assert.equal(normalizePetBlueprint({ basePreset: "ducky", body: { headScale: 1.1 } }).body.bodyArchetype, "duck");
@@ -478,6 +490,8 @@ test("vp1 share code: legacy 4-element b decodes to cat; new codes append b[4] a
   assert.equal(legacy.body.bodyArchetype, "cat");
   assert.equal(legacy.parts.ears, "fox");
   assert.equal(legacy.parts.tail, "shiba");
+  const nullSlot = { ...legacyCompact, b: [...legacyCompact.b, null] };
+  assert.equal(decodePetInput(`vp1.${b64url(JSON.stringify(nullSlot))}`).body.bodyArchetype, "cat");
 
   for (const arch of BODY_ARCHETYPES) {
     const src = normalizePetBlueprint({ body: { bodyArchetype: arch, archetype: "plush", headScale: 1.1 } });
@@ -491,10 +505,98 @@ test("vp1 share code: legacy 4-element b decodes to cat; new codes append b[4] a
     assert.deepEqual(back.body, src.body);
     assert.deepEqual(back.parts, src.parts);
     assert.deepEqual(back.colors, src.colors);
+    assert.equal(decodePetInput({ bodyArchetype: arch }).body.bodyArchetype, arch);
+    assert.equal(decodePetInput(JSON.stringify({ body: { bodyArchetype: arch } })).body.bodyArchetype, arch);
+    assert.equal(decodePetInput(JSON.stringify({ parts: { bodyArchetype: arch } })).body.bodyArchetype, arch);
   }
-  // b[4] 非法值安全回退
-  const tampered = { ...legacyCompact, b: ["chubby", 1, 1, 1, "<script>"] };
-  assert.equal(decodePetInput(`vp1.${b64url(JSON.stringify(tampered))}`).body.bodyArchetype, "cat");
+});
+
+test("external object, JSON and vp1 imports reject all explicit invalid species, even shadowed aliases", () => {
+  const validCode = encodePetShareCode({ bodyArchetype: "duck" });
+  const compact = unb64url(validCode);
+  const errorAt = (field) => (err) =>
+    err instanceof InvalidBodyArchetypeError && err.field === field && /expected a valid bodyArchetype/.test(err.message);
+  const asCode = (raw) => `vp1.${b64url(JSON.stringify(raw))}`;
+  for (const value of ["alien", 123, "", {}, false, "<script>"]) {
+    for (const [field, raw] of [
+      ["body.bodyArchetype", { body: { bodyArchetype: value }, bodyArchetype: "duck" }],
+      ["bodyArchetype", { bodyArchetype: value, body: { bodyArchetype: "cat" } }],
+      ["parts.bodyArchetype", { parts: { bodyArchetype: value }, bodyArchetype: "robot" }],
+    ]) {
+      assert.throws(() => decodePetInput(raw), errorAt(field));
+      assert.throws(() => decodePetInput(JSON.stringify(raw)), errorAt(field));
+      assert.throws(() => decodePetInput(asCode({ ...compact, ...raw })), errorAt(field));
+    }
+    const tampered = asCode({ ...compact, b: [...compact.b.slice(0, 4), value] });
+    assert.throws(() => decodePetInput(tampered), errorAt("vp1.b[4]"));
+    assert.throws(() => decodePetInput(`https://vibepaw.app/workshop#pet=${tampered.slice(0, 45)}\n${tampered.slice(45)}`),
+      errorAt("vp1.b[4]"));
+  }
+  assert.throws(() => decodePetInput({ bodyArchetype: "alien" }), errorAt("bodyArchetype"));
+  assert.throws(() => decodePetInput(JSON.stringify({ bodyArchetype: "alien", name: validCode })), errorAt("bodyArchetype"));
+});
+
+test("workshop file and desktop import show a field error instead of applying invalid JSON", async () => {
+  function entryPoint(path, start, end) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    const first = source.indexOf(start);
+    const last = source.indexOf(end, first);
+    assert.ok(first >= 0 && last > first);
+    return source.slice(first, last);
+  }
+  const raw = JSON.stringify({
+    format: "vibepaw-pet",
+    name: "Invalid skeleton",
+    body: { bodyArchetype: "alien" },
+    keyboard: { board: "#aabbcc" },
+  });
+
+  let importFile;
+  const importModal = { hidden: false };
+  const workshopMessages = [];
+  runInNewContext(entryPoint("../docs/workshop.js", "function decodeWorkshopImport", "function tryLoadInitialPet"), {
+    decodePetInput: decodeDemoPetInput,
+    InvalidBodyArchetypeError: DemoBodyArchetypeError,
+    lang: "en",
+    document: { getElementById: () => ({ addEventListener() {} }) },
+    imFile: {
+      files: [{ text: async () => raw }],
+      addEventListener: (_type, fn) => { importFile = fn; },
+    },
+    importModal,
+    applyBlueprint: () => assert.fail("the workshop must reject the invalid pet"),
+    showToast: (msg) => workshopMessages.push(msg),
+  });
+  await importFile();
+  assert.equal(importModal.hidden, false);
+  assert.match(workshopMessages[0], /body\.bodyArchetype: expected/);
+
+  const desktopMessages = [];
+  let attemptedFallback = false;
+  let appliedTheme = false;
+  const importDesktop = runInNewContext(`
+    ${entryPoint("../src/app.js", "function showPetArchetypeImportError", "async function openNativeImportPicker")}
+    loadThemeOrPetText;
+  `, {
+    decodePetInput,
+    InvalidBodyArchetypeError,
+    MAX_BLUEPRINT_JSON_BYTES,
+    TextEncoder,
+    extractPlazaCode: (text) => { attemptedFallback = true; return extractPlazaCode(text); },
+    importCustomPetBlueprint: () => assert.fail("the desktop must reject the invalid pet"),
+    adoptPlazaByCode: () => assert.fail("a code embedded in the JSON must not be adopted"),
+    normalizeTheme: () => { appliedTheme = true; },
+    showUpdateToast: ({ text }) => desktopMessages.push(text),
+  });
+  assert.equal(await importDesktop(raw), false);
+  assert.equal(attemptedFallback, false, "invalid pet JSON must not fall back to a plaza code or theme");
+  assert.match(desktopMessages[0], /body\.bodyArchetype/);
+
+  const oversized = JSON.stringify({ ...JSON.parse(raw), name: "VP-AAAAAA", note: " ".repeat(MAX_BLUEPRINT_JSON_BYTES) });
+  assert.equal(await importDesktop(oversized), false);
+  assert.equal(appliedTheme, false);
+  assert.match(desktopMessages[1], /16 KB/);
+  assert.equal(extractPlazaCode(raw.replace("Invalid skeleton", "VP-AAAAAA")), "");
 });
 
 test("buildAgentBlueprintJsonSchema exposes body.bodyArchetype + top-level/parts shortcuts with 9 enums, descriptions and species guardrails", () => {

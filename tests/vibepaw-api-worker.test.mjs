@@ -10,6 +10,7 @@ import test, { after } from "node:test";
 import worker, {
   ALLOWED_PET_KINDS,
   FREE_TIER_DAILY_WRITES,
+  HB_MIN_RENEW_SEC,
   HB_NEW_SESSION_LIMIT,
   HB_PAUSE_SEC,
   MAX_BLUEPRINT_BYTES,
@@ -603,6 +604,82 @@ test("presence hb: whitelist petKind/sid validation, heartbeat upsert, nextSec w
   assert.notEqual(next.source_hash, row.source_hash);
 });
 
+test("100 early renewals perform zero D1 writes or budget reservations before plaza publish and report", async () => {
+  const env = createEnv();
+  const sid = "ba".repeat(32);
+  const ip = "192.0.2.43";
+  env.DB.seed("INSERT INTO write_budget VALUES (?, ?, ?)", utcDay(env.now()), WRITE_BUDGET_HARD - 64, null);
+  assert.equal((await heartbeat(env, sid, ip)).status, 200);
+  const original = env.DB.tables.heartbeats[0];
+  const { writeAttempts, rowsWritten } = env.DB;
+  const used = env.DB.tables.write_budget[0].used;
+  const queriesBefore = env.DB.queries.length;
+
+  // A fresh binding models an isolate with no local cooldown entry, reading the same D1.
+  const cold = { ...env, DB: Object.create(env.DB) };
+  for (let i = 0; i < 100; i++) {
+    const res = await heartbeat(cold, sid, ip, "custom");
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.deduped, true);
+    assert.ok(body.nextSec >= 1800 && body.nextSec <= 3600);
+  }
+  assert.equal(env.DB.writeAttempts - writeAttempts, 0);
+  assert.equal(env.DB.rowsWritten - rowsWritten, 0);
+  assert.equal(env.DB.tables.write_budget[0].used - used, 0);
+  assert.deepEqual(env.DB.tables.heartbeats, [original]);
+  assert.equal(env.DB.queries.slice(queriesBefore).filter(({ sql }) =>
+    sql.startsWith("SELECT updated_at FROM heartbeats WHERE session_hash =")).length, 1);
+
+  const published = await publishPet(env, {}, { "CF-Connecting-IP": ip });
+  assert.equal(published.status, 201);
+  const { code } = await published.json();
+  const report = await petAction(env, code, "report", ip);
+  assert.equal(report.status, 200);
+  assert.deepEqual(await report.json(), { ok: true, deduplicated: false, reportCount: 1, hidden: false });
+  assert.equal(env.DB.tables.pets[0].code, code);
+  assert.equal(env.DB.tables.pet_reports[0].pet_code, code);
+});
+
+test("concurrent due renewals pass preflight but commit only one heartbeat and budget charge", { timeout: 3000 }, async () => {
+  let nowMs = Date.UTC(2026, 11, 10, 10);
+  const env = createEnv({ now: () => nowMs });
+  const sid = "cd".repeat(32);
+  const ip = "192.0.2.44";
+  assert.equal((await heartbeat(env, sid, ip)).status, 200);
+  const used = env.DB.tables.write_budget[0].used;
+  const { rowsWritten } = env.DB;
+  const initialAt = nowMs;
+
+  nowMs += HB_MIN_RENEW_SEC * 1000 - 1;
+  assert.equal((await (await heartbeat(env, sid, ip)).json()).deduped, true);
+  nowMs++;
+
+  const { promise: bothRead, resolve } = Promise.withResolvers();
+  let pending = 0;
+  const racing = { ...env, DB: Object.create(env.DB) };
+  racing.DB.batch = async (statements) => {
+    if (++pending === 2) resolve();
+    await bothRead;
+    return env.DB.batch(statements);
+  };
+  const responses = await Promise.all([
+    heartbeat(racing, sid, ip, "custom"),
+    heartbeat(racing, sid, ip, "dimo"),
+  ]);
+  assert.deepEqual(responses.map((res) => res.status), [200, 200]);
+  const bodies = await Promise.all(responses.map((res) => res.json()));
+  const winner = bodies.findIndex((body) => !body.deduped);
+  assert.equal(bodies.filter((body) => body.deduped === true).length, 1);
+  assert.equal(pending, 2);
+  assert.equal(env.DB.rowsWritten - rowsWritten, 2);
+  assert.equal(env.DB.tables.write_budget[0].used - used, used);
+  assert.equal(env.DB.tables.heartbeats[0].created_at, initialAt);
+  assert.equal(env.DB.tables.heartbeats[0].updated_at, nowMs);
+  assert.equal(env.DB.tables.heartbeats[0].pet_kind, ["custom", "dimo"][winner]);
+});
+
 test("one source cannot inflate active sessions with concurrent fresh SIDs; renewals still work", async () => {
   let nowMs = Date.UTC(2026, 11, 10, 10);
   const env = createEnv({ now: () => nowMs });
@@ -620,12 +697,12 @@ test("one source cannot inflate active sessions with concurrent fresh SIDs; rene
   assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
 
   const active = sids[responses.findIndex((res) => res.status === 200)];
-  nowMs += 60_000;
+  nowMs += HB_MIN_RENEW_SEC * 1000;
   assert.equal((await heartbeat(env, active, ip, "custom")).status, 200);
   assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
   const renewed = env.DB.tables.heartbeats.find((row) => row.pet_kind === "custom");
   assert.equal(renewed.updated_at, nowMs);
-  assert.equal(renewed.created_at, nowMs - 60_000);
+  assert.equal(renewed.created_at, nowMs - HB_MIN_RENEW_SEC * 1000);
   const stats = await runScheduled(env);
   assert.equal(stats.onlineCount, HB_NEW_SESSION_LIMIT);
   assert.equal((await heartbeat(env, rejected, "192.0.2.52")).status, 200);

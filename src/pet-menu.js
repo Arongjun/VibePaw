@@ -2,12 +2,13 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import { applySkinPickerDOM } from "./skin-picker.js";
-import { decodePetInput, extractPlazaCode } from "./pet/pet-blueprint.js";
+import { decodePetInput, extractPlazaCode, InvalidBodyArchetypeError } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
 import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./autostart-nudge.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 import { isUpdateInfoError } from "./updater-scheduler.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
+import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -105,20 +106,50 @@ async function refreshAgentApiStatus() {
 }
 
 const presenceBtnEl = document.getElementById("menu-presence");
+const presenceNoticeEl = document.getElementById("menu-presence-notice");
 let presenceEnabled = false;
+let presencePersistError = false;
 
-function renderPresenceToggle(next) {
-  presenceEnabled = !!next;
-  if (!presenceBtnEl) return;
-  presenceBtnEl.classList.toggle("on", presenceEnabled);
-  presenceBtnEl.setAttribute("aria-checked", String(presenceEnabled));
+const savePresenceEnabled = createPresenceSaver(invoke, {
+  onSaved: renderPresenceSettings,
+  onFailure(enabled, persistError) {
+    if (persistError) renderPresenceSettings({ enabled: false, persistError: true });
+    else showPresenceSaveError(enabled, presencePersistError);
+  },
+});
+
+function renderPresenceSettings(st) {
+  if (typeof st?.enabled !== "boolean") return;
+  presenceEnabled = st.enabled;
+  presencePersistError = !!st.persistError;
+  presenceBtnEl?.classList.toggle("on", presenceEnabled);
+  presenceBtnEl?.setAttribute("aria-checked", String(presenceEnabled));
+
+  if (presencePersistError) showPresenceSaveError(false, true);
+  else if (presenceNoticeEl && !presenceNoticeEl.hidden) {
+    presenceNoticeEl.hidden = true;
+    presenceNoticeEl.replaceChildren();
+    syncMenuHeight();
+  }
+}
+
+function showPresenceSaveError(enabled, persistError) {
+  if (!presenceNoticeEl) return;
+  const copy = document.createElement("span");
+  copy.textContent = presenceSaveErrorText(enabled, persistError);
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = PRESENCE_RETRY_LABEL;
+  retry.addEventListener("click", () => savePresenceEnabled(enabled));
+  presenceNoticeEl.replaceChildren(copy, retry);
+  presenceNoticeEl.hidden = false;
+  syncMenuHeight();
 }
 
 async function refreshPresenceStatus() {
   if (!T) return;
   try {
-    const st = await invoke("get_presence_settings");
-    if (st && typeof st === "object") renderPresenceToggle(st.enabled);
+    renderPresenceSettings(await invoke("get_presence_settings"));
   } catch {}
 }
 
@@ -411,6 +442,7 @@ function applyState(st) {
 
   const toggles = st.toggles || {};
   menuEl.querySelectorAll("[data-toggle]").forEach((el) => {
+    if (el === presenceBtnEl) return; // Presence comes directly from its persistence-aware IPC.
     const on = !!toggles[el.dataset.toggle];
     el.classList.toggle("on", on);
     el.setAttribute("aria-checked", String(on));
@@ -662,7 +694,15 @@ function submitImportText(rawText) {
     importTextEl?.focus();
     return false;
   }
-  const decoded = decodePetInput(txt);
+  let decoded;
+  try {
+    decoded = decodePetInput(txt);
+  } catch (err) {
+    if (!(err instanceof InvalidBodyArchetypeError)) throw err;
+    setImportHint(`导入失败：${err.field} 不是有效的物种骨架`, true);
+    importTextEl?.focus();
+    return false;
+  }
   const plazaCode = decoded ? "" : extractPlazaCode(txt);
   if (!decoded && !plazaCode) {
     setImportHint("未识别到有效的 VibePaw 角色链接 (#pet=vp1...)、广场领养码 (VP-XXXXXX) 或 JSON，请重新复制", true);
@@ -708,15 +748,9 @@ menuEl.addEventListener("click", async (e) => {
     return;
   }
   if (act === "presence-toggle") {
-    const nextEnabled = !presenceEnabled;
-    if (T) {
-      try {
-        const res = await invoke("set_presence_enabled", { enabled: nextEnabled });
-        renderPresenceToggle(res?.enabled ?? !nextEnabled);
-      } catch {}
-    } else {
-      renderPresenceToggle(nextEnabled);
-    }
+    const nextEnabled = !presenceEnabled && !presencePersistError;
+    if (T) await savePresenceEnabled(nextEnabled);
+    else renderPresenceSettings({ enabled: nextEnabled });
     return;
   }
   if (act === "agent-api-toggle") {
@@ -919,6 +953,7 @@ listen("pet-menu-opened", () => {
   autostartCtrl.clearNotice();
   autostartCtrl.refresh();
   refreshAgentApiStatus();
+  refreshPresenceStatus();
 });
 listen("agent-api-changed", (e) => {
   if (e?.payload && typeof e.payload === "object") {
@@ -926,11 +961,7 @@ listen("agent-api-changed", (e) => {
     syncMenuHeight();
   }
 });
-listen("presence-changed", (e) => {
-  if (e?.payload && typeof e.payload === "object") {
-    renderPresenceToggle(e.payload.enabled);
-  }
-});
+listen("presence-changed", (e) => renderPresenceSettings(e?.payload));
 listen("autostart-changed", (e) => autostartCtrl.applyExternalState(e.payload));
 listen("autostart-error", (e) => autostartCtrl.applyExternalError(e.payload));
 window.addEventListener("focus", () => {

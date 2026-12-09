@@ -13,6 +13,7 @@ import {
   buildWorkshopShareUrl,
   buildViralShareCopy,
   decodePetInput,
+  InvalidBodyArchetypeError,
   ARCHETYPES,
   EAR_STYLES,
   EYE_STYLES,
@@ -1865,20 +1866,38 @@ for (const m of [posterModal, importModal, guideModal]) {
   });
 }
 
+function decodeWorkshopImport(raw, unrecognized = "") {
+  try {
+    const decoded = decodePetInput(raw);
+    if (!decoded && unrecognized) showToast(unrecognized);
+    return decoded;
+  } catch (err) {
+    if (!(err instanceof InvalidBodyArchetypeError)) throw err;
+    showToast(lang === "en" ? err.message : `导入失败：${err.field} 不是有效的物种骨架`);
+    return null;
+  }
+}
+
 document.getElementById("im-pick-file").addEventListener("click", () => imFile.click());
 imFile.addEventListener("change", async () => {
   const f = imFile.files?.[0];
   imFile.value = "";
   if (!f) return;
-  const decoded = decodePetInput(await f.text());
-  if (!decoded) return showToast(lang === "en" ? "Unrecognized pet file" : "无法识别角色文件，请确认是 .vibepaw-pet.json");
+  const decoded = decodeWorkshopImport(
+    await f.text(),
+    lang === "en" ? "Unrecognized pet file" : "无法识别角色文件，请确认是 .vibepaw-pet.json",
+  );
+  if (!decoded) return;
   applyBlueprint(decoded);
   importModal.hidden = true;
   showToast(lang === "en" ? `Loaded "${decoded.name}" for remixing!` : `已导入角色「${decoded.name}」，可继续二次创作！`);
 });
 document.getElementById("im-apply").addEventListener("click", () => {
-  const decoded = decodePetInput(imText.value);
-  if (!decoded) return showToast(lang === "en" ? "No valid VibePaw pet code or JSON found" : "未识别到有效的 VibePaw 角色短码或 JSON");
+  const decoded = decodeWorkshopImport(
+    imText.value,
+    lang === "en" ? "No valid VibePaw pet code or JSON found" : "未识别到有效的 VibePaw 角色短码或 JSON",
+  );
+  if (!decoded) return;
   applyBlueprint(decoded);
   importModal.hidden = true;
   imText.value = "";
@@ -1892,7 +1911,7 @@ function tryLoadInitialPet() {
   const queryVal = params.get("pet");
   const raw = hashMatch ? decodeURIComponent(hashMatch[1]) : queryVal;
   if (raw) {
-    const decoded = decodePetInput(raw);
+    const decoded = decodeWorkshopImport(raw);
     if (decoded) {
       applyBlueprint(decoded, { keepSelection: false, updateUrl: false, recordHistory: false });
       sbTitle.textContent = lang === "en" ? `Playing shared 3D pet "${decoded.name}"` : `正在试玩共享 3D 角色「${decoded.name}」`;

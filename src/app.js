@@ -12,6 +12,7 @@ import {
   WORKSHOP_PUBLIC_URL,
   buildWorkshopShareUrl,
   decodePetInput,
+  InvalidBodyArchetypeError,
   extractPlazaCode,
   normalizeAgentPetBlueprint,
   normalizePetBlueprint,
@@ -53,6 +54,7 @@ import {
   windowSizeForScale,
 } from "./hud-layout.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
+import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 import {
   createUpdaterScheduler,
   getUpdateCheckedAtMs,
@@ -656,12 +658,7 @@ listen("pet-mcp-pending", () => {
     .catch(() => {});
 });
 
-listen("presence-changed", (e) => {
-  if (e?.payload && typeof e.payload === "object") {
-    S.presenceEnabled = !!e.payload.enabled;
-    updateMenuState();
-  }
-});
+listen("presence-changed", (e) => applyPresenceSettings(e?.payload));
 
 listen("agent-api-changed", (e) => {
   const st = e?.payload;
@@ -2228,14 +2225,47 @@ async function overwritePlazaAdoption(code, norm) {
 
 // ---- P3 匿名陪伴计数：首启告知胶囊 + 菜单开关同步 + 宠种/活动信号 ----
 
+const savePresenceEnabled = createPresenceSaver(invoke, {
+  onSaved: applyPresenceSettings,
+  onFailure(enabled, persistError) {
+    if (persistError) applyPresenceSettings({ enabled: false, persistError: true }, true);
+    else showPresenceSaveError(enabled, !!S.presencePersistError);
+  },
+});
+
+function applyPresenceSettings(st, showFailure = false) {
+  if (typeof st?.enabled !== "boolean") return;
+  S.presenceEnabled = st.enabled;
+  S.presencePersistError = !!st.persistError;
+  updateMenuState();
+
+  const presenceToastVisible = updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("presence");
+  if (S.presencePersistError) {
+    if (showFailure || presenceToastVisible) showPresenceSaveError(false, true);
+  } else if (presenceToastVisible && (st.noticeAcked || updateToastEl.classList.contains("presence-save-error"))) {
+    hideUpdateToast();
+  }
+}
+
+function showPresenceSaveError(enabled, persistError) {
+  showUpdateToast({
+    kind: "presence presence-save-error",
+    text: presenceSaveErrorText(enabled, persistError),
+    action: {
+      label: PRESENCE_RETRY_LABEL,
+      variant: "upgrade",
+      onClick: () => savePresenceEnabled(enabled),
+    },
+  });
+}
+
 async function initPresence() {
   if (!T) return;
   try {
     const st = await invoke("get_presence_settings");
-    if (st && typeof st === "object") {
-      S.presenceEnabled = !!st.enabled;
-      updateMenuState();
-      if (!st.noticeAcked) showPresenceNotice();
+    if (typeof st?.enabled === "boolean") {
+      applyPresenceSettings(st, true);
+      if (!st.persistError && !st.noticeAcked) showPresenceNotice();
     } else {
       console.warn("[vibepaw] presence: get_presence_settings returned an unexpected payload; keeping menu toggle off", st);
       S.presenceEnabled = false;
@@ -2266,16 +2296,7 @@ function showPresenceNotice() {
       {
         label: "关闭计数",
         variant: "link",
-        onClick: () => {
-          hideUpdateToast();
-          invoke("set_presence_enabled", { enabled: false })
-            .then((res) => {
-              if (res && typeof res === "object") S.presenceEnabled = !!res.enabled;
-              invoke("ack_presence_notice").catch(() => {});
-              updateMenuState();
-            })
-            .catch(() => {});
-        },
+        onClick: () => savePresenceEnabled(false),
       },
     ],
     autoHideMs: 0,
@@ -3624,6 +3645,15 @@ async function removeCustomPet(petId) {
   else updateMenuState();
 }
 
+function showPetArchetypeImportError(err) {
+  showUpdateToast({
+    kind: "error",
+    text: `导入失败：${err.field} 不是有效的物种骨架`,
+    autoHideMs: 3600,
+  });
+  return false;
+}
+
 async function loadThemeOrPetText(text, _fileName = "") {
   const raw = String(text || "").trim();
   if (!raw) return false;
@@ -3637,6 +3667,10 @@ async function loadThemeOrPetText(text, _fileName = "") {
     if (plazaCode) {
       return await adoptPlazaByCode(plazaCode);
     }
+    if (new TextEncoder().encode(raw).length > MAX_BLUEPRINT_JSON_BYTES) {
+      showUpdateToast({ kind: "error", text: "JSON 文件过大（上限 16 KB）", autoHideMs: 3600 });
+      return false;
+    }
     const parsed = JSON.parse(raw);
     const norm = normalizeTheme(parsed);
     if (!norm) {
@@ -3645,7 +3679,8 @@ async function loadThemeOrPetText(text, _fileName = "") {
     }
     await applyCustomTheme(norm, { persist: true, toast: true, switchIfSpecified: true });
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof InvalidBodyArchetypeError) return showPetArchetypeImportError(err);
     showUpdateToast({
       kind: "error",
       text: "解析失败，请确认是有效的工坊链接、.vibepaw-pet.json 或 .vibepaw.json",
@@ -3682,7 +3717,13 @@ async function importWorkshopFromClipboard() {
   if (!raw && navigator.clipboard?.readText) {
     raw = (await navigator.clipboard.readText().catch(() => "")) || "";
   }
-  const decoded = decodePetInput(raw);
+  let decoded;
+  try {
+    decoded = decodePetInput(raw);
+  } catch (err) {
+    if (err instanceof InvalidBodyArchetypeError) return showPetArchetypeImportError(err);
+    throw err;
+  }
   if (decoded) {
     await importCustomPetBlueprint(decoded, { activate: true, toast: true });
     return true;
@@ -3761,9 +3802,15 @@ window.addEventListener("drop", (e) => {
     return;
   }
   const droppedText = e.dataTransfer?.getData("text/uri-list") || e.dataTransfer?.getData("text/plain") || "";
-  if (droppedText && (decodePetInput(droppedText) || extractPlazaCode(droppedText))) {
+  if (!droppedText) return;
+  try {
+    if (!decodePetInput(droppedText) && !extractPlazaCode(droppedText)) return;
     e.preventDefault();
     loadThemeOrPetText(droppedText);
+  } catch (err) {
+    if (!(err instanceof InvalidBodyArchetypeError)) throw err;
+    e.preventDefault();
+    showPetArchetypeImportError(err);
   }
 });
 
@@ -4511,12 +4558,7 @@ async function handleMenuAction(act, data = {}) {
   }
   else if (act === "presence-toggle") {
     if (T) {
-      invoke("set_presence_enabled", { enabled: !S.presenceEnabled })
-        .then((res) => {
-          if (res && typeof res === "object") S.presenceEnabled = !!res.enabled;
-          updateMenuState();
-        })
-        .catch(() => {});
+      await savePresenceEnabled(!S.presenceEnabled && !S.presencePersistError);
       return;
     }
     S.presenceEnabled = !S.presenceEnabled;

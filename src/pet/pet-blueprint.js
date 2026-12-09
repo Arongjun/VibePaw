@@ -821,6 +821,14 @@ function ownGet(obj, key) {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
+function bodyArchetypeInputs(raw) {
+  return [
+    ["body.bodyArchetype", ownGet(ownGet(raw, "body"), "bodyArchetype")],
+    ["bodyArchetype", ownGet(raw, "bodyArchetype")],
+    ["parts.bodyArchetype", ownGet(ownGet(raw, "parts"), "bodyArchetype")],
+  ];
+}
+
 function utf8ByteLength(str) {
   return new TextEncoder().encode(str).length;
 }
@@ -1546,13 +1554,9 @@ export function normalizePetBlueprint(raw, options = {}) {
   const colIn = isPlainRecord(ownGet(rawObj, "colors")) ? ownGet(rawObj, "colors") : {};
   const partIn = isPlainRecord(ownGet(rawObj, "parts")) ? ownGet(rawObj, "parts") : {};
 
-  const bodyArchetypeInputs = [
-    ["body.bodyArchetype", ownGet(bodyIn, "bodyArchetype")],
-    ["bodyArchetype", ownGet(rawObj, "bodyArchetype")],
-    ["parts.bodyArchetype", ownGet(partIn, "bodyArchetype")],
-  ];
+  const speciesInputs = bodyArchetypeInputs(rawObj);
   if (strictAgent) {
-    for (const [path, value] of bodyArchetypeInputs) {
+    for (const [path, value] of speciesInputs) {
       if (value !== undefined && !BODY_ARCHETYPES.includes(value)) {
         errors.push(`${path} must be one of: ${BODY_ARCHETYPES.join(", ")}`);
       }
@@ -1589,7 +1593,7 @@ export function normalizePetBlueprint(raw, options = {}) {
 
   // 物种骨架：规范字段 body.bodyArchetype，兼容顶层 / parts 快捷输入；缺省回退 "cat"（旧蓝图 / 旧短码零破坏）。
   // basePreset 的骨架仅在输入未显式给出 body.archetype 时继承，确保旧版已保存（含完整 body）的蓝图仍按猫骨架还原。
-  const rawBodyArch = bodyArchetypeInputs.find(([, value]) => value !== undefined && value !== null)?.[1];
+  const rawBodyArch = speciesInputs.find(([, value]) => value !== undefined && value !== null)?.[1];
   const inheritedBodyArch = basePreset && ownGet(bodyIn, "archetype") === undefined
     ? cleanChoice(basePreset.body?.bodyArchetype, BODY_ARCHETYPES, DEFAULT_BODY_ARCHETYPE)
     : DEFAULT_BODY_ARCHETYPE;
@@ -2026,21 +2030,40 @@ export function buildViralShareCopy(raw, lang = "zh") {
   ].join("\n");
 }
 
+export class InvalidBodyArchetypeError extends Error {
+  constructor(field) {
+    super(`${field}: expected a valid bodyArchetype (${BODY_ARCHETYPES.join(", ")})`);
+    this.name = "InvalidBodyArchetypeError";
+    this.field = field;
+  }
+}
+
 function expandCompact(obj) {
-  if (!obj || typeof obj !== "object") return null;
-  if (Array.isArray(obj.b) && Array.isArray(obj.c) && Array.isArray(obj.p)) {
+  if (!isPlainRecord(obj)) return null;
+  const b = ownGet(obj, "b");
+  const species = bodyArchetypeInputs(obj);
+  if (Array.isArray(b)) species.push(["vp1.b[4]", b[4]]);
+  // Check every explicit alias before normalization can discard it or apply a fallback.
+  for (const [path, value] of species) {
+    if (value !== undefined && value !== null && !BODY_ARCHETYPES.includes(value)) {
+      throw new InvalidBodyArchetypeError(path);
+    }
+  }
+
+  if (Array.isArray(b) && Array.isArray(obj.c) && Array.isArray(obj.p)) {
     const ext = Array.isArray(obj.e) ? obj.e : [];
+    if (Array.isArray(obj.x) && obj.x.some((block) => block == null)) return null;
     return normalizePetBlueprint({
       format: "vibepaw-pet",
       version: 2,
       name: obj.n,
       author: obj.a,
       body: {
-        archetype: obj.b[0],
-        bodyArchetype: obj.b[4] === undefined || obj.b[4] === null ? DEFAULT_BODY_ARCHETYPE : obj.b[4],
-        headScale: obj.b[1],
-        bodyScale: obj.b[2],
-        chubbiness: obj.b[3],
+        archetype: b[0],
+        bodyArchetype: b[4] ?? DEFAULT_BODY_ARCHETYPE,
+        headScale: b[1],
+        bodyScale: b[2],
+        chubbiness: b[3],
       },
       colors: {
         primary: obj.c[0],
@@ -2090,6 +2113,7 @@ function expandCompact(obj) {
   if (
     ownGet(obj, "format") === "vibepaw-pet"
     || ownGet(obj, "body")
+    || Object.hasOwn(obj, "bodyArchetype")
     || ownGet(obj, "colors")
     || ownGet(obj, "parts")
     || ownGet(obj, "basePreset")
@@ -2102,9 +2126,19 @@ function expandCompact(obj) {
   return null;
 }
 
+function parsePetJson(text) {
+  if (utf8ByteLength(text) > MAX_BLUEPRINT_JSON_BYTES) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 智能解析用户粘过来的任何角色分享内容：
  * 支持完整微信/QQ推广文案、浏览器工坊 URL (`#pet=vp1...` / `?pet=vp1...`)、`vibepaw://pet/vp1...`、裸 `vp1...` 短码，以及 `.vibepaw-pet.json` 原文。
+ * Throws InvalidBodyArchetypeError for an explicit unknown species; returns null for unrecognized input.
  */
 export function decodePetInput(input) {
   if (!input) return null;
@@ -2113,41 +2147,24 @@ export function decodePetInput(input) {
   }
   const text = String(input).trim();
   if (!text) return null;
+  // A code embedded in a JSON string field must not replace the JSON being imported.
+  if (text.startsWith("{")) return expandCompact(parsePetJson(text));
 
   // 允许微信/QQ 复制时偶尔在 URL 中被折行或插入空白字符
-  const vpMatch = text.match(/vp1\.[A-Za-z0-9_-]+/);
-  if (vpMatch) {
-    if (vpMatch[0].length > MAX_SHARE_CODE_LENGTH) return null;
+  const codePattern = /vp1\.[A-Za-z0-9_-]+/;
+  const candidates = [text.match(codePattern)?.[0], text.replace(/[\r\n\t]+/g, "").match(codePattern)?.[0]];
+  for (const code of new Set(candidates)) {
+    if (!code) continue;
+    if (code.length > MAX_SHARE_CODE_LENGTH) return null;
+    let parsed;
     try {
-      const jsonStr = fromBase64Url(vpMatch[0].slice(4));
-      if (utf8ByteLength(jsonStr) > MAX_BLUEPRINT_JSON_BYTES) return null;
-      return expandCompact(JSON.parse(jsonStr));
+      parsed = parsePetJson(fromBase64Url(code.slice(4)));
     } catch {
-      // fall through to JSON attempt
+      continue;
     }
+    if (parsed !== null) return expandCompact(parsed);
   }
-
-  // 若用户在微信/聊天软件里复制被自动折行，尝试去除空白后再次提取 vp1 短码
-  const collapsed = text.replace(/[\r\n\t]+/g, "");
-  const vpCollapsed = collapsed.match(/vp1\.[A-Za-z0-9_-]+/);
-  if (vpCollapsed && vpCollapsed[0] !== vpMatch?.[0]) {
-    if (vpCollapsed[0].length > MAX_SHARE_CODE_LENGTH) return null;
-    try {
-      const jsonStr = fromBase64Url(vpCollapsed[0].slice(4));
-      if (utf8ByteLength(jsonStr) > MAX_BLUEPRINT_JSON_BYTES) return null;
-      return expandCompact(JSON.parse(jsonStr));
-    } catch {
-      // fall through
-    }
-  }
-
-  if (utf8ByteLength(text) > MAX_BLUEPRINT_JSON_BYTES) return null;
-  try {
-    const parsed = JSON.parse(text);
-    return expandCompact(parsed);
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 /**
@@ -2156,7 +2173,7 @@ export function decodePetInput(input) {
  */
 export function extractPlazaCode(input) {
   const text = String(input || "").trim();
-  if (!text || text.length > MAX_SHARE_CODE_LENGTH) return "";
+  if (!text || text.startsWith("{") || text.length > MAX_SHARE_CODE_LENGTH) return "";
   const m = text.match(/VP-[A-Za-z0-9]{6}/);
   if (!m) return "";
   const code = m[0].toUpperCase();
