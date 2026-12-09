@@ -26,6 +26,7 @@ const FILES = [
   "pet/live3d-rilakkuma.js",
   "pet/live3d-capybara.js",
   "pet/live3d-custom.js",
+  "pet/plaza-thumb-renderer.js",
   "cursor/cursor-kit.js",
   "cursor/cursor-packs.js",
   "cursor/pack-builder.js",
