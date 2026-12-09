@@ -110,11 +110,14 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let mut builder = fs::DirBuilder::new();
                 #[cfg(unix)]
-                {
+                let builder = {
+                    let mut builder = fs::DirBuilder::new();
                     builder.mode(0o700);
-                }
+                    builder
+                };
+                #[cfg(not(unix))]
+                let builder = fs::DirBuilder::new();
                 match builder.create(&current) {
                     Ok(()) => {}
                     Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
@@ -653,6 +656,10 @@ const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 #[cfg(windows)]
 const GENERIC_READ: u32 = 0x8000_0000;
+#[cfg(windows)]
+const ERROR_FILE_EXISTS: i32 = 80;
+#[cfg(windows)]
+const ERROR_ALREADY_EXISTS: i32 = 183;
 
 #[cfg(windows)]
 #[repr(C)]
@@ -801,6 +808,36 @@ fn create_checked_tmp_file(dir: &Path, file_name: &str) -> io::Result<(fs::File,
     Ok((file, tmp_path))
 }
 
+/// RAII 临时文件清理守卫：`Drop` 时删除 `.tmp`，仅在发布成功（`MoveFileExW` 完成）后
+/// `defuse()` 豁免。保证所有未成功发布的路径——含 `Ok(false)` 与任何 `Err`——
+/// 100% 删除 `.tmp`，绝不遗留含候选凭据的临时文件。
+#[cfg(windows)]
+struct TmpFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+#[cfg(windows)]
+impl TmpFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    /// 发布成功后解除武装：`Drop` 不再删除已移交的 `.tmp` 路径。
+    fn defuse(&mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TmpFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// 防符号链接安全读取文件（限制最大字节数）。不存在返回 `Ok(None)`。
 #[cfg(windows)]
 fn read_file_impl(path: &Path, max_bytes: usize) -> io::Result<Option<Vec<u8>>> {
@@ -940,6 +977,12 @@ fn atomic_replace_windows(tmp: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// 仅当目标文件尚不存在时原子写入（Windows 路径）。
+/// 发布步骤使用**不带 `MOVEFILE_REPLACE_EXISTING`** 的
+/// `MoveFileExW(tmp, dest, MOVEFILE_WRITE_THROUGH)`：由内核原子保证目标已存在时绝不覆盖，
+/// 命中 `ERROR_ALREADY_EXISTS`（183）/ `ERROR_FILE_EXISTS`（80）返回 `Ok(false)`。
+/// `.tmp` 由 RAII 守卫托管：除 `MoveFileExW` 发布成功（`defuse()`）之外的任何返回
+/// ——含 `Ok(false)`（目标已存在）与一切 `Err`——都 100% 删除临时文件，绝不遗留
+/// 含候选凭据的临时文件。
 #[cfg(windows)]
 fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
     let dir = ensure_file_ancestors_safe(path)?;
@@ -959,32 +1002,37 @@ fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
 
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
 
-    let res = (|| -> io::Result<bool> {
-        let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
-        let res = (|| -> io::Result<bool> {
-            file.write_all(content)?;
-            file.sync_all()?;
-            drop(file);
+    let (mut file, tmp_path) = create_checked_tmp_file(dir, file_name)?;
+    // RAII 清理守卫：此后除 MoveFileExW 发布成功外的任何返回都自动删除 .tmp
+    let mut tmp_guard = TmpFileGuard::new(tmp_path);
 
-            if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
-                if !meta.is_file() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "安全拦截：目标路径不是普通文件",
-                    ));
-                }
-                return Ok(false);
-            }
-            fs::rename(&tmp_path, path)?;
-            Ok(true)
-        })();
-        if res.is_err() {
-            let _ = fs::remove_file(&tmp_path);
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+
+    if let Some(meta) = ensure_not_symlink(path, "目标文件")? {
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "安全拦截：目标路径不是普通文件",
+            ));
         }
-        res
-    })();
+        return Ok(false);
+    }
 
-    res
+    // 内核级原子拒覆盖：目标在检查与发布之间出现时由内核拒绝，绝不覆盖既有文件
+    let src_w = wide(&tmp_guard.path);
+    let dst_w = wide(path);
+    let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if ok == 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(ERROR_FILE_EXISTS) | Some(ERROR_ALREADY_EXISTS) => Ok(false),
+            _ => Err(e),
+        };
+    }
+    tmp_guard.defuse();
+    Ok(true)
 }
 
 /// 安全移除普通文件（Windows 路径）。

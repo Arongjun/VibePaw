@@ -409,6 +409,8 @@ impl BridgeState {
     /// 关闭时先在临界区内立刻置内存为关闭（第一时间阻断新请求），**先**原子提交权威开关
     /// `agent-api.json`（enabled=false），**再**删除 `api.curl` 并更新 `agent-discovery.json`；
     /// 即使辅助清理失败且不重试就直接冷重启，权威文件已是关闭态，绝不复活（仍向上返回 Err）。
+    /// 若 `access` 上下文未初始化（`None`）：权威 `agent-api.json` 无从提交，开启路径强制
+    /// 保持内存关闭、关闭路径仍先置内存关闭，两者均明确返回 `Err`，绝不静默跳过持久化返回 `Ok`。
     pub fn set_agent_api_enabled(&self, enabled: bool) -> Result<AgentApiStatus, String> {
         let _persist = self
             .persist_lock
@@ -427,29 +429,38 @@ impl BridgeState {
             if !valid_agent_token(&next.agent_token) {
                 next.agent_token = new_agent_token_256();
             }
-            if let Some(access) = self.access.get() {
-                if let Err(e) = (|| -> std::io::Result<()> {
-                    // 辅助文件先行：api.curl(0600) 与 agent-discovery.json
-                    sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)?;
-                    // 权威开关最后原子提交：任何先前失败都不会留下 enabled=true
-                    save_agent_api_config(&access.dir, &next)
-                })() {
-                    // fail-closed 清理：先移除可能残留的 api.curl，回写权威关闭态配置，
-                    // 再回写关闭态辅助文件；回滚自身失败信息并入错误返回，绝不静默忽略
-                    let mut msg = format!("开启 Agent 接口失败: {e}");
-                    if let Err(clean_e) = remove_api_curl_files(&access.dir, self.port()) {
-                        msg.push_str(&format!("；api.curl 清理回滚失败: {clean_e}"));
-                    }
-                    if let Err(clean_e) = save_agent_api_config(&access.dir, &cur) {
-                        msg.push_str(&format!("；权威配置回写失败: {clean_e}"));
-                    }
-                    if let Err(clean_e) =
-                        sync_bridge_files(&access.dir, self.port(), &access.mcp, &cur)
-                    {
-                        msg.push_str(&format!("；关闭态辅助文件回写失败: {clean_e}"));
-                    }
-                    return Err(msg);
+            let Some(access) = self.access.get() else {
+                // access 未初始化：权威 agent-api.json 无从提交，绝不公布开启态；
+                // fail-closed 强制内存保持关闭，并明确返回 Err，绝不静默 Ok
+                if let Ok(mut guard) = self.agent_api.lock() {
+                    guard.enabled = false;
                 }
+                return Err(
+                    "Agent 接口访问上下文未初始化：无法提交权威 agent-api.json，已保持内存关闭"
+                        .to_string(),
+                );
+            };
+            if let Err(e) = (|| -> std::io::Result<()> {
+                // 辅助文件先行：api.curl(0600) 与 agent-discovery.json
+                sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)?;
+                // 权威开关最后原子提交：任何先前失败都不会留下 enabled=true
+                save_agent_api_config(&access.dir, &next)
+            })() {
+                // fail-closed 清理：先移除可能残留的 api.curl，回写权威关闭态配置，
+                // 再回写关闭态辅助文件；回滚自身失败信息并入错误返回，绝不静默忽略
+                let mut msg = format!("开启 Agent 接口失败: {e}");
+                if let Err(clean_e) = remove_api_curl_files(&access.dir, self.port()) {
+                    msg.push_str(&format!("；api.curl 清理回滚失败: {clean_e}"));
+                }
+                if let Err(clean_e) = save_agent_api_config(&access.dir, &cur) {
+                    msg.push_str(&format!("；权威配置回写失败: {clean_e}"));
+                }
+                if let Err(clean_e) =
+                    sync_bridge_files(&access.dir, self.port(), &access.mcp, &cur)
+                {
+                    msg.push_str(&format!("；关闭态辅助文件回写失败: {clean_e}"));
+                }
+                return Err(msg);
             }
             // 全部必需磁盘文件提交成功后，才发布内存开启态
             let mut guard = self
@@ -470,24 +481,30 @@ impl BridgeState {
                 }
                 guard.clone()
             };
-            if let Some(access) = self.access.get() {
-                (|| -> std::io::Result<()> {
-                    // 权威开关先原子提交：此后即使辅助清理失败 + 直接冷重启也绝不复活
-                    save_agent_api_config(&access.dir, &off)?;
-                    // 测试注入钩子：模拟 api.curl 删除失败（磁盘残留旧凭据文件）
-                    #[cfg(test)]
-                    if self.fail_remove_api_curl.load(Ordering::Relaxed) {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "injected api.curl removal failure",
-                        ));
-                    }
-                    // 再删除 api.curl，随后更新 agent-discovery.json 等辅助文件
-                    remove_api_curl_files(&access.dir, self.port())?;
-                    sync_bridge_files(&access.dir, self.port(), &access.mcp, &off)
-                })()
-                .map_err(|e| format!("关闭 Agent 接口写盘失败: {e}"))?;
-            }
+            let Some(access) = self.access.get() else {
+                // access 未初始化：内存已 fail-closed 置为关闭，但权威 agent-api.json
+                // 无法持久化；明确返回 Err，绝不静默跳过持久化并伪装 Ok
+                return Err(
+                    "Agent 接口访问上下文未初始化：内存已置为关闭，但权威 agent-api.json 无法持久化"
+                        .to_string(),
+                );
+            };
+            (|| -> std::io::Result<()> {
+                // 权威开关先原子提交：此后即使辅助清理失败 + 直接冷重启也绝不复活
+                save_agent_api_config(&access.dir, &off)?;
+                // 测试注入钩子：模拟 api.curl 删除失败（磁盘残留旧凭据文件）
+                #[cfg(test)]
+                if self.fail_remove_api_curl.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "injected api.curl removal failure",
+                    ));
+                }
+                // 再删除 api.curl，随后更新 agent-discovery.json 等辅助文件
+                remove_api_curl_files(&access.dir, self.port())?;
+                sync_bridge_files(&access.dir, self.port(), &access.mcp, &off)
+            })()
+            .map_err(|e| format!("关闭 Agent 接口写盘失败: {e}"))?;
         }
         Ok(self.agent_api_status())
     }
@@ -495,6 +512,7 @@ impl BridgeState {
     /// 轮换密钥（persist-before-publish）：先在 `persist_lock` 临界区内按序原子提交
     /// 含新密钥的全部必需磁盘文件，成功后才公布新密钥；任一步失败绝不公布新密钥，
     /// 并尽力恢复/写稳旧有效配置，保证内存与重启后磁盘状态一致。
+    /// `access` 未初始化（`None`）时明确返回 `Err`，绝不公布未持久化的新密钥。
     pub fn rotate_agent_api_token(&self) -> Result<AgentApiStatus, String> {
         let _persist = self
             .persist_lock
@@ -508,16 +526,21 @@ impl BridgeState {
         };
         let mut next = prev.clone();
         next.agent_token = new_agent_token_256();
-        if let Some(access) = self.access.get() {
-            if let Err(e) = (|| -> std::io::Result<()> {
-                save_agent_api_config(&access.dir, &next)?;
-                sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)
-            })() {
-                // 绝不公布新密钥：尽力恢复旧有效配置，保持内存与磁盘一致
-                let _ = save_agent_api_config(&access.dir, &prev);
-                let _ = sync_bridge_files(&access.dir, self.port(), &access.mcp, &prev);
-                return Err(format!("轮换 Agent 密钥失败: {e}"));
-            }
+        let Some(access) = self.access.get() else {
+            // access 未初始化：权威 agent-api.json 无法提交，绝不公布未持久化的新密钥
+            return Err(
+                "Agent 接口访问上下文未初始化：无法提交权威 agent-api.json，拒绝轮换密钥"
+                    .to_string(),
+            );
+        };
+        if let Err(e) = (|| -> std::io::Result<()> {
+            save_agent_api_config(&access.dir, &next)?;
+            sync_bridge_files(&access.dir, self.port(), &access.mcp, &next)
+        })() {
+            // 绝不公布新密钥：尽力恢复旧有效配置，保持内存与磁盘一致
+            let _ = save_agent_api_config(&access.dir, &prev);
+            let _ = sync_bridge_files(&access.dir, self.port(), &access.mcp, &prev);
+            return Err(format!("轮换 Agent 密钥失败: {e}"));
         }
         {
             let mut guard = self
@@ -3645,5 +3668,46 @@ mod tests {
             "expected 403 Forbidden, got: {resp}"
         );
         assert!(resp.contains("agent_api_disabled"));
+    }
+
+    #[test]
+    fn set_agent_api_enabled_without_access_returns_err_and_stays_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(CustomPetsStore::open_at(dir.path().join("custom-pets.json")));
+        let state = BridgeState::with_custom_pets(store);
+        // 磁盘原为 enabled=true 的镜像已载入内存（与 initialize_access 读盘一致），
+        // 但 access 上下文未初始化（None）：权威 agent-api.json 无从提交
+        *state.agent_api.lock().unwrap() = AgentApiConfig {
+            enabled: true,
+            agent_token: new_agent_token_256(),
+        };
+        assert!(state.access.get().is_none());
+
+        // 关闭路径：内存 fail-closed 立即置为关闭，但持久化不可能 → 必须返回明确 Err
+        assert!(state.set_agent_api_enabled(false).is_err());
+        assert!(
+            !state.is_agent_api_enabled(),
+            "内存必须保持 fail-closed 关闭"
+        );
+
+        // 恢复开启态内存镜像：开启路径同样绝不静默 Ok —— 保持内存关闭且返回明确 Err
+        *state.agent_api.lock().unwrap() = AgentApiConfig {
+            enabled: true,
+            agent_token: new_agent_token_256(),
+        };
+        assert!(state.set_agent_api_enabled(true).is_err());
+        assert!(
+            !state.is_agent_api_enabled(),
+            "access 未初始化绝不公布内存开启态"
+        );
+
+        // 轮换密钥同样返回明确 Err，绝不公布未持久化的新密钥
+        let prev_tok = state.agent_api.lock().unwrap().agent_token.clone();
+        assert!(state.rotate_agent_api_token().is_err());
+        assert_eq!(
+            state.agent_api.lock().unwrap().agent_token,
+            prev_tok,
+            "未持久化的新密钥绝不进入内存"
+        );
     }
 }
