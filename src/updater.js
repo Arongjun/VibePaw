@@ -30,7 +30,7 @@ const githubBtn = document.getElementById("btn-github");
 
 const S = {
   mode: "checking", // checking | available | downloading | opened | latest | error
-  current: "1.6.12",
+  current: "1.6.13",
   version: null,
   notes: "",
   source: null,
