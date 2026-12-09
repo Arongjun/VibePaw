@@ -365,7 +365,14 @@ function createBlockGeometry(shape) {
   return new THREE.SphereGeometry(0.6, 20, 16);
 }
 
-export function createCustomLive(canvas, initialBlueprint = null) {
+/**
+ * @param {HTMLCanvasElement} canvas
+ * @param {object|null} initialBlueprint
+ * @param {{ context?: WebGL2RenderingContext, antialias?: boolean }} [options]
+ *   `context`：调用方预先在同一 canvas 上创建好的 WebGL2 上下文（如广场共享离屏缩略图引擎），
+ *   传入后 Three.js 直接复用它而不是自己再 getContext，便于调用方精确统计与托管唯一上下文。
+ */
+export function createCustomLive(canvas, initialBlueprint = null, options = {}) {
   let bp = normalizePetBlueprint(initialBlueprint);
   let externalTheme = null;
   const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
@@ -376,8 +383,9 @@ export function createCustomLive(canvas, initialBlueprint = null) {
   try {
     renderer = new THREE.WebGLRenderer({
       canvas,
+      ...(options?.context ? { context: options.context } : {}),
       alpha: true,
-      antialias: initialTier !== "low",
+      antialias: typeof options?.antialias === "boolean" ? options.antialias : initialTier !== "low",
       stencil: true,
       preserveDrawingBuffer: true,
       powerPreference: initialTier === "low" ? "low-power" : "default",
@@ -2357,6 +2365,8 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     angleDeg = -16,
     showKeyboard = true,
     background = "transparent",
+    framing = "stage",
+    fill = 0.84,
   } = {}) {
     if (disposed) return;
     const safeW = Math.max(64, Math.min(2048, Math.round(Number(width) || 512)));
@@ -2457,12 +2467,76 @@ export function createCustomLive(canvas, initialBlueprint = null) {
     if (ipVfx?.group) ipVfx.group.visible = false;
     themeCtrl?.update(0);
     stageRoot.updateMatrixWorld(true);
+
+    // framing === "hero"：按可见网格包围盒自动取景，让角色在画面中居中饱满（广场缩略图用），结束后还原相机
+    const prevCamPos = camera.position.clone();
+    const prevCamQuat = camera.quaternion.clone();
+    const prevFov = camera.fov;
+    if (framing === "hero") {
+      const targets = showKeyboard ? [pet, board, mouseContainer] : [pet];
+      fitCameraToVisible(targets, clamp(Number(fill) || 0.84, 0.4, 0.98));
+    }
     renderer.render(scene, camera);
+    if (framing === "hero") {
+      camera.position.copy(prevCamPos);
+      camera.quaternion.copy(prevCamQuat);
+      camera.fov = prevFov;
+      camera.updateProjectionMatrix();
+      camera.updateMatrixWorld(true);
+    }
 
     board.visible = prevBoardVis;
     mouseContainer.visible = prevMouseVis;
     if (ipVfx?.group) ipVfx.group.visible = prevVfxVis;
     renderer.setClearColor(prevClearCol, prevClearAlpha);
+  }
+
+  function fitCameraToVisible(roots, fill) {
+    const box = new THREE.Box3();
+    const tmp = new THREE.Box3();
+    for (const root of roots) {
+      if (!root?.visible) continue;
+      root.traverseVisible((o) => {
+        if (!o.isMesh || !o.geometry) return;
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+        box.union(tmp);
+      });
+    }
+    if (box.isEmpty()) return;
+    const corners = [];
+    for (let i = 0; i < 8; i++) {
+      corners.push(V(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
+    }
+    const center = box.getCenter(V(0, 0, 0));
+    const dir = camera.position.clone().sub(V(0, 1.40, 0)).normalize();
+    const radius = Math.max(0.1, box.getSize(V(0, 0, 0)).length() / 2);
+    let dist = radius / Math.sin(((camera.fov * Math.PI) / 180) / 2);
+    const right = V(0, 0, 0);
+    const up = V(0, 0, 0);
+    const p = V(0, 0, 0);
+    for (let iter = 0; iter < 4; iter++) {
+      camera.position.copy(center).addScaledVector(dir, dist);
+      camera.lookAt(center);
+      camera.updateMatrixWorld(true);
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const c of corners) {
+        p.copy(c).project(camera);
+        minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+      }
+      // 把投影中心平移回画面中心
+      const halfH = Math.tan(((camera.fov * Math.PI) / 180) / 2) * dist;
+      const halfW = halfH * camera.aspect;
+      right.setFromMatrixColumn(camera.matrixWorld, 0);
+      up.setFromMatrixColumn(camera.matrixWorld, 1);
+      center.addScaledVector(right, ((minX + maxX) / 2) * halfW).addScaledVector(up, ((minY + maxY) / 2) * halfH);
+      const extent = Math.max((maxX - minX) / 2, (maxY - minY) / 2);
+      if (extent > 1e-4) dist *= extent / fill;
+    }
+    camera.position.copy(center).addScaledVector(dir, dist);
+    camera.lookAt(center);
+    camera.updateMatrixWorld(true);
   }
 
   function applyBlueprintPatch(raw) {
@@ -2599,6 +2673,8 @@ export function renderBlueprintSnapshot(
     background = "transparent",
     format = "image/webp",
     quality = 0.88,
+    framing = "stage",
+    fill = 0.84,
   } = {},
 ) {
   if (typeof document === "undefined") {
@@ -2623,6 +2699,8 @@ export function renderBlueprintSnapshot(
     angleDeg,
     showKeyboard,
     background,
+    framing,
+    fill,
   });
 
   const mime = typeof format === "string" && format.startsWith("image/") ? format : "image/webp";
