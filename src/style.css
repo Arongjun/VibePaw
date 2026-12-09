@@ -1834,6 +1834,79 @@ body.resolved-dark .menu {
   display: none;
 }
 
+/* 顶层独立 GitHub Star 轻盈入口行（全角色手账纸面自适应，单行 32px） */
+.menu button.menu-star-row {
+  width: 100%;
+  min-height: 32px;
+  margin-top: 4px;
+  padding: 5px 6px 5px 8px;
+  gap: 5.5px;
+  border-radius: 9.5px;
+  background: linear-gradient(180deg, var(--vp-paper-elev) 0%, var(--vp-paper) 100%);
+  border: 0.5px solid var(--vp-accent-border);
+  box-shadow:
+    0 1px 2px rgba(var(--vp-shadow-rgb), 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  color: var(--pm-text-1);
+  font-size: 11px;
+  font-weight: 620;
+  line-height: 1.25;
+  transition:
+    background .16s ease,
+    border-color .16s ease,
+    box-shadow .16s ease,
+    transform .12s ease,
+    color .14s ease;
+}
+.menu button.menu-star-row:hover {
+  background: var(--vp-accent-soft);
+  border-color: var(--vp-accent-border);
+  box-shadow:
+    0 3px 8px -2px rgba(var(--vp-shadow-rgb), 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  color: var(--pm-text-1);
+  transform: translateY(-0.5px);
+}
+.menu button.menu-star-row:active {
+  background: var(--vp-accent-soft-hover);
+  transform: translateY(0) scale(0.99);
+}
+.menu-star-row .star-ico {
+  width: 13.5px;
+  height: 13.5px;
+  flex: 0 0 13.5px;
+  color: var(--vp-accent);
+  transition: color .14s ease, transform .16s ease;
+}
+.menu-star-row:hover .star-ico {
+  color: var(--vp-accent-strong);
+  transform: scale(1.08);
+}
+.menu-star-row .m-label {
+  font-weight: 620;
+  letter-spacing: -0.005em;
+}
+.menu-star-pill {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 660;
+  line-height: 1.3;
+  white-space: nowrap;
+  background: var(--vp-accent-soft);
+  color: var(--vp-accent-strong);
+  border: 0.5px solid var(--vp-accent-border);
+  transition: background .14s ease, color .14s ease, border-color .14s ease;
+}
+.menu-star-row:hover .menu-star-pill {
+  background: var(--vp-paper-elev);
+  color: var(--vp-accent-strong-hover);
+}
+
 /* 菜单内极简 1 行开机自启上下文轻提示（开启或关闭后隐藏，恢复极致紧凑） */
 .autostart-nudge {
   display: flex;

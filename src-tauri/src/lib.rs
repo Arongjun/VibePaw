@@ -453,7 +453,7 @@ fn set_menu_open(app: tauri::AppHandle, open: bool) {
 }
 
 const MENU_WIN_W: f64 = 276.0;
-const MENU_WIN_H: f64 = 424.0;
+const MENU_WIN_H: f64 = 450.0;
 const MENU_WIN_MIN_H: f64 = 320.0;
 const MENU_WIN_MAX_H: f64 = 740.0;
 const PERM_WIN_W: f64 = 372.0;
@@ -2193,8 +2193,12 @@ mod tests {
 
     #[test]
     fn pet_menu_height_clamps_to_screen_work_area() {
-        // Compact collapsed height (~423px) passes through untouched with zero blank tail space
-        assert_eq!(clamp_pet_menu_height(423.0, Some(708.0)), 423.0);
+        // Compact collapsed height (~449px with top-level Star row) passes through untouched with zero blank tail space
+        assert_eq!(clamp_pet_menu_height(449.0, Some(708.0)), 449.0);
+        // Collapsed height with slim autostart nudge (~487px) passes through untouched
+        assert_eq!(clamp_pet_menu_height(487.0, Some(708.0)), 487.0);
+        // Default initial MENU_WIN_H matches collapsed compact height with zero clipping
+        assert_eq!(clamp_pet_menu_height(MENU_WIN_H, Some(708.0)), MENU_WIN_H);
         // Ultra-compact state floors cleanly at MENU_WIN_MIN_H
         assert_eq!(clamp_pet_menu_height(280.0, Some(708.0)), MENU_WIN_MIN_H);
         // Expanded drawers on a 13" MacBook (708px logical work area) stay inside screen bounds
@@ -2203,6 +2207,8 @@ mod tests {
         assert_eq!(clamp_pet_menu_height(900.0, Some(1080.0)), MENU_WIN_MAX_H);
         // Fallback when monitor info is unavailable
         assert_eq!(clamp_pet_menu_height(820.0, None), MENU_WIN_MAX_H);
+        // Top-level github Star action remains in the pet-menu allowlist
+        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!({ "act": "github" })).is_ok());
     }
 
     #[test]

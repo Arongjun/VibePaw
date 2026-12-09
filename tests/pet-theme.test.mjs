@@ -189,3 +189,36 @@ test("main app & pet-menu wire pet themes cleanly without introducing new Tauri 
   assert.match(menuSrc, /applyActivePetMenuTheme\(st\)/);
   assert.doesNotMatch(capSrc, /pet-theme/i, "capabilities/default.json must not be modified for UI theming");
 });
+
+test("GitHub Star button is promoted to top-level compact menu outside 偏好与工具 with zero duplication", () => {
+  for (const rel of ["src/pet-menu.html", "src/index.html"]) {
+    const html = fs.readFileSync(path.join(ROOT, rel), "utf8");
+    const starMatches = [...html.matchAll(/data-act="github"/g)];
+    assert.equal(starMatches.length, 1, `${rel} must contain exactly one data-act="github" entry`);
+
+    const moreDrawerStart = html.indexOf('<div id="menu-more"');
+    const starIdx = starMatches[0].index;
+    const footerIdx = html.indexOf('<div class="menu-footer"');
+    assert.ok(moreDrawerStart > 0 && footerIdx > moreDrawerStart, `${rel} must have #menu-more before .menu-footer`);
+
+    // Verify Star button sits immediately after closing #menu-more and its enclosing .group
+    const beforeStar = html.slice(moreDrawerStart, starIdx);
+    assert.match(
+      beforeStar,
+      /<\/div>\s*<\/div>\s*<button\b[^>]*class="menu-star-row"\s*$/,
+      `${rel}: Star button must be outside the #menu-more drawer and its enclosing .group`,
+    );
+    assert.ok(starIdx < footerIdx, `${rel}: Star button must appear above .menu-footer`);
+    const starBtnEnd = html.indexOf("</button>", starIdx);
+    assert.ok(starBtnEnd > starIdx, `${rel}: Star button must close cleanly`);
+    assert.match(
+      html.slice(starIdx - 80, starBtnEnd + 9),
+      /class="menu-star-row"[\s\S]*给 VibePaw 点个 Star[\s\S]*GitHub ↗/,
+      `${rel}: top-level Star row must carry menu-star-row class, label, and GitHub ↗ pill`,
+    );
+  }
+
+  const css = fs.readFileSync(path.join(ROOT, "src", "style.css"), "utf8");
+  assert.match(css, /\.menu\s+button\.menu-star-row\s*\{[\s\S]*--vp-accent-border/);
+  assert.match(css, /\.menu-star-pill\s*\{[\s\S]*--vp-accent-soft[\s\S]*--vp-accent-strong/);
+});
