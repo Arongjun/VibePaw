@@ -4,6 +4,7 @@
 import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
+import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./autostart-nudge.js";
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 
 const T = window.__TAURI__;
@@ -33,6 +34,10 @@ const importTextEl = document.getElementById("ws-imp-text");
 const autostartBtnEl = document.getElementById("menu-autostart");
 const autostartLabelEl = document.getElementById("autostart-label");
 const autostartNoticeEl = document.getElementById("autostart-notice");
+const autostartNudgeEl = document.getElementById("autostart-nudge-banner");
+const autostartNudgeCopyEl = document.getElementById("autostart-nudge-copy");
+const autostartNudgeActionsEl = document.getElementById("autostart-nudge-actions");
+const autostartNudgeEnableBtn = document.getElementById("autostart-nudge-enable");
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
@@ -45,6 +50,51 @@ let importOpen = false;
 let aiToolsOpen = false;
 let lastState = null;
 let lastAutostartFocusRefreshAt = 0;
+let nudgeSuccessTimer = 0;
+let nudgeShowingSuccess = false;
+
+const autostartNudge = createAutostartNudgeController();
+
+function renderAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
+  if (!autostartNudgeEl) return;
+  if (nudgeShowingSuccess) {
+    autostartNudgeEl.hidden = false;
+    autostartNudgeEl.classList.add("is-done");
+    if (autostartNudgeCopyEl) {
+      autostartNudgeCopyEl.innerHTML = `<strong class="an-title">✓ 已开启开机自启动</strong>`;
+    }
+    if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = true;
+    return;
+  }
+  const nudgeSt = autostartNudge.reload();
+  const show = shouldShowMenuAutostartNudge({
+    supported: autoSt?.supported !== false,
+    autostartEnabled: !!autoSt?.enabled,
+    dismissed: !!nudgeSt.dismissed,
+  });
+  autostartNudgeEl.classList.remove("is-done");
+  if (autostartNudgeCopyEl) {
+    autostartNudgeCopyEl.innerHTML = `<strong class="an-title">未开开机自启</strong><span class="an-sub">重启后不会自动陪伴</span>`;
+  }
+  if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = false;
+  if (autostartNudgeEnableBtn) {
+    autostartNudgeEnableBtn.disabled = !!autoSt?.busy;
+    autostartNudgeEnableBtn.textContent = autoSt?.busy ? "开启中…" : "一键开启";
+  }
+  autostartNudgeEl.hidden = !show;
+}
+
+function flashAutostartNudgeSuccess() {
+  clearTimeout(nudgeSuccessTimer);
+  nudgeShowingSuccess = true;
+  renderAutostartNudgeBanner(autostartCtrl.getState());
+  syncMenuHeight();
+  nudgeSuccessTimer = setTimeout(() => {
+    nudgeShowingSuccess = false;
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+  }, 1500);
+}
 
 function setMoreOpen(open) {
   moreOpen = !!open;
@@ -72,6 +122,7 @@ const autostartCtrl = createAutostartController({
     if (st?.notice?.text && !moreOpen) {
       setMoreOpen(true);
     }
+    renderAutostartNudgeBanner(st);
     syncMenuHeight();
   },
 });
@@ -81,6 +132,7 @@ applyAutostartDOM({
   noticeEl: autostartNoticeEl,
   state: autostartCtrl.getState(),
 });
+renderAutostartNudgeBanner(autostartCtrl.getState());
 
 function setImportHint(msg, isErr = false) {
   if (!importHintEl) return;
@@ -413,6 +465,7 @@ function applyState(st) {
   const permEl = menuEl.querySelector("[data-perm]");
   if (permEl) permEl.hidden = !!st.permission;
 
+  renderAutostartNudgeBanner(autostartCtrl.getState());
   syncMenuHeight();
 }
 
@@ -431,6 +484,8 @@ const KEEP_OPEN_ACTS = new Set([
   "encourage-mode",
   "encourage-break",
   "autostart",
+  "autostart-nudge-enable",
+  "autostart-nudge-dismiss",
   "ai",
 ]);
 
@@ -467,6 +522,22 @@ menuEl.addEventListener("click", async (e) => {
   }
   if (act === "autostart") {
     await autostartCtrl.toggle();
+    return;
+  }
+  if (act === "autostart-nudge-enable") {
+    const res = await autostartCtrl.setEnabled(true);
+    if (res?.ok && res.state?.enabled) {
+      flashAutostartNudgeSuccess();
+    }
+    return;
+  }
+  if (act === "autostart-nudge-dismiss") {
+    clearTimeout(nudgeSuccessTimer);
+    nudgeShowingSuccess = false;
+    autostartNudge.markDismissed();
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+    invoke("dispatch_pet_menu_action", { payload: { act: "autostart-nudge-dismiss" } }).catch(() => {});
     return;
   }
   if (act === "toggle-ai-tools") {
@@ -609,6 +680,9 @@ window.addEventListener("keydown", (e) => {
 
 listen("pet-menu-state", (e) => applyState(e.payload));
 listen("pet-menu-opened", () => {
+  clearTimeout(nudgeSuccessTimer);
+  nudgeShowingSuccess = false;
+  autostartNudge.reload();
   autostartCtrl.clearNotice();
   autostartCtrl.refresh();
 });
@@ -624,6 +698,20 @@ window.addEventListener("focus", () => {
 window.__VIBEPAW_MENU_DEBUG = {
   applyState,
   refreshAutostart: () => autostartCtrl.refresh(),
+  setAutostartState: (raw) => autostartCtrl.applyExternalState(raw),
+  setNudgeDismissed: (flag) => {
+    clearTimeout(nudgeSuccessTimer);
+    nudgeShowingSuccess = false;
+    if (flag) autostartNudge.markDismissed();
+    else {
+      try {
+        localStorage.removeItem("vibepaw_autostart_nudge_v1");
+      } catch {}
+      autostartNudge.reload();
+    }
+    renderAutostartNudgeBanner(autostartCtrl.getState());
+    syncMenuHeight();
+  },
   setTheme: (t) => {
     osThemeHint = t === "light" || t === "dark" ? t : null;
     applyMenuTheme();

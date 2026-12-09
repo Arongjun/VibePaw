@@ -252,6 +252,21 @@
       </div>
     </div>
 
+    <div id="autostart-nudge-banner" class="autostart-nudge" role="status" hidden>
+      <svg class="an-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 2.4v4.6"/>
+        <path d="M4.6 4.5a5.1 5.1 0 1 0 6.8 0"/>
+      </svg>
+      <div class="an-copy" id="autostart-nudge-copy">
+        <strong class="an-title">未开开机自启</strong>
+        <span class="an-sub">重启后不会自动陪伴</span>
+      </div>
+      <div class="an-actions" id="autostart-nudge-actions">
+        <button type="button" class="an-enable-btn" id="autostart-nudge-enable" data-act="autostart-nudge-enable" title="立即开启开机自启动">一键开启</button>
+        <button type="button" class="an-dismiss-btn" id="autostart-nudge-dismiss" data-act="autostart-nudge-dismiss" aria-label="不再提示开机自启动" title="不再提醒">×</button>
+      </div>
+    </div>
+
     <div class="menu-footer" role="group" aria-label="更新与退出">
       <button type="button" class="footer-update-btn" data-act="update" id="menu-update" title="检查 VibePaw 新版本并支持国内加速升级">
         <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
