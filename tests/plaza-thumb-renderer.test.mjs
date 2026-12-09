@@ -3,6 +3,16 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import {
+  normalizeAgentPetBlueprint,
+  EAR_STYLES,
+  WORKSHOP_ACCESSORIES,
+  FACEWEAR_STYLES,
+  OUTFIT_STYLES,
+  TAIL_STYLES,
+} from "../src/pet/pet-blueprint.js";
 import {
   PLAZA_THUMB_RENDERER_VERSION,
   createPlazaThumbRenderer,
@@ -607,4 +617,67 @@ test("P1 declarative blueprint is normalized before rendering; getStats shape is
   }
   assert.ok(stats.contextsCreated <= 1);
   r.dispose();
+});
+
+/* ---------------- 广场 6 只种子作品（docs/plaza.js 纯数据区块） ---------------- */
+
+function loadPlazaSeeds() {
+  const src = fs.readFileSync(new URL("../docs/plaza.js", import.meta.url), "utf8");
+  const m = src.match(/\/\* @plaza-seeds:begin[\s\S]*?\*\/([\s\S]*?)\/\* @plaza-seeds:end \*\//);
+  assert.ok(m, "docs/plaza.js must keep the @plaza-seeds:begin/end data block");
+  return vm.runInNewContext(`${m[1]}; PLAZA_SEED_PETS`, Object.create(null));
+}
+
+test("plaza seeds: 6 bilingual designer-toy blueprints pass strict agent schema with 0 errors / 0 warnings", () => {
+  const seeds = loadPlazaSeeds();
+  assert.equal(seeds.length, 6);
+  for (const seed of seeds) {
+    assert.match(seed.code, /^VP-[A-Z0-9]{6}$/, seed.key);
+    assert.ok(seed.name && seed.nameEn && seed.author && seed.authorEn, seed.key);
+    assert.doesNotMatch(seed.nameEn, /[\u3400-\u9fff]/, `${seed.key} nameEn must be pure English`);
+    const raw = { format: "vibepaw-pet", version: 2, id: `seed-${seed.key}`, name: seed.name, author: seed.author, ...seed.blueprint };
+    const { blueprint, errors, warnings } = normalizeAgentPetBlueprint(raw);
+    assert.deepEqual(errors, [], `${seed.key} errors`);
+    assert.deepEqual(warnings, [], `${seed.key} warnings (guardrails must not need to rewrite seeds)`);
+    // 原始种子字段全部为合法枚举，归一化不改写任何部件
+    for (const [k, v] of Object.entries(seed.blueprint.parts)) assert.equal(blueprint.parts[k], v, `${seed.key} parts.${k}`);
+    assert.ok(EAR_STYLES.includes(seed.blueprint.parts.ears));
+    assert.ok(WORKSHOP_ACCESSORIES.includes(seed.blueprint.parts.accessory));
+    assert.ok(FACEWEAR_STYLES.includes(seed.blueprint.parts.facewear));
+    assert.ok(OUTFIT_STYLES.includes(seed.blueprint.parts.outfit));
+    assert.ok(TAIL_STYLES.includes(seed.blueprint.parts.tail));
+    // 每只至少有 2 处「潮玩装扮」：头饰 / 面饰 / 穿搭 / 贴片，杜绝裸猫
+    const p = seed.blueprint.parts;
+    const dressCount = [p.accessory !== "none", p.facewear !== "none", p.outfit !== "none", (seed.blueprint.stamps || []).length > 0].filter(Boolean).length;
+    assert.ok(dressCount >= 2, `${seed.key} needs >= 2 dress-up layers (got ${dressCount})`);
+  }
+});
+
+test("plaza seeds: names match parts and no two seeds share the same silhouette", () => {
+  const seeds = loadPlazaSeeds();
+  const byKey = Object.fromEntries(seeds.map((s) => [s.key, s.blueprint.parts]));
+  assert.equal(byKey["caramel-beret-shiba"].accessory, "beret");
+  assert.equal(byKey["caramel-beret-shiba"].tail, "shiba");
+  assert.equal(byKey["caramel-beret-shiba"].outfit, "scarf");
+  assert.equal(byKey["frost-bunny"].ears, "lop");
+  assert.equal(byKey["frost-bunny"].accessory, "bow");
+  assert.equal(byKey["frost-bunny"].outfit, "bell-collar");
+  assert.equal(byKey["matcha-glasses-cat"].ears, "cat");
+  assert.equal(byKey["matcha-glasses-cat"].facewear, "square-glasses");
+  assert.equal(byKey["hulu-dragon"].ears, "dragon");
+  assert.equal(byKey["hulu-dragon"].tail, "dragon");
+  assert.equal(byKey["hulu-dragon"].accessory, "crown");
+  assert.equal(byKey["berry-bear"].ears, "bear");
+  assert.equal(byKey["berry-bear"].outfit, "overalls");
+  assert.equal(byKey["cloud-whale"].accessory, "halo");
+  assert.equal(byKey["cloud-whale"].tail, "mermaid");
+
+  const ids = new Set(seeds.map((s) => s.code));
+  assert.equal(ids.size, 6, "adoption codes must be unique");
+  const silhouettes = new Set(seeds.map((s) => `${s.blueprint.parts.ears}|${s.blueprint.parts.tail}|${s.blueprint.parts.accessory}|${s.blueprint.parts.facewear}|${s.blueprint.parts.outfit}`));
+  assert.equal(silhouettes.size, 6, "every seed must have a distinct ears/tail/accessory/facewear/outfit combo");
+  const primaries = new Set(seeds.map((s) => s.blueprint.colors.primary));
+  assert.equal(primaries.size, 6, "every seed must have its own primary color");
+  const earKinds = new Set(seeds.map((s) => s.blueprint.parts.ears));
+  assert.ok(earKinds.size >= 5, `ears should vary across seeds (got ${[...earKinds].join(",")})`);
 });

@@ -852,6 +852,45 @@ body.mini-hud .ai-rate-unit {
   color: var(--hud-close-hover-fg);
 }
 
+/* ---------- 匿名陪伴计数首启告知：暖纸感专属胶囊（非模态 · AA 对比度锁定，不随 HUD 冷暖主题漂移） ---------- */
+.update-toast.presence {
+  max-width: min(520px, calc(100% - 12px));
+  padding: 7px 9px 7px 12px;
+  row-gap: 6px;
+  background: linear-gradient(180deg, #FFFDF9 0%, #F7ECD9 100%);
+  border: 1px solid rgba(122, 82, 48, 0.30);
+  color: #3D2818;
+  box-shadow:
+    0 10px 24px -10px rgba(92, 58, 30, 0.30),
+    0 2px 6px -2px rgba(92, 58, 30, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.update-toast.presence .ut-dot {
+  background: #B54E12;
+  box-shadow: 0 0 0 2.5px rgba(181, 78, 18, 0.16);
+}
+.update-toast.presence .ut-text {
+  color: #3D2818;
+  font-weight: 560;
+}
+.update-toast.presence .ut-btn.upgrade {
+  background: #B54E12;
+  color: #FFFDF8;
+}
+.update-toast.presence .ut-btn.link {
+  background: #EFE3D0;
+  color: #3D2818;
+  box-shadow: inset 0 0 0 0.5px rgba(122, 82, 48, 0.28);
+}
+.update-toast.presence .ut-close {
+  background: rgba(122, 82, 48, 0.10);
+  color: #6B4A30;
+}
+.update-toast.presence .ut-close:hover {
+  background: rgba(122, 82, 48, 0.18);
+  color: #3D2818;
+}
+
 /* ---------- 提示条 ---------- */
 .tip {
   position: fixed;
@@ -1433,12 +1472,15 @@ body.resolved-dark .menu {
 }
 .ws-imp-actions {
   display: grid;
-  grid-template-columns: 1.15fr 1fr 0.9fr;
+  grid-template-columns: 1.12fr 1.12fr 0.86fr;
+  align-items: stretch;
   gap: 4px;
 }
 .menu .ws-imp-btn {
   justify-content: center;
-  padding: 4.5px 4px;
+  min-width: 0;
+  white-space: nowrap;
+  padding: 4.5px 3px;
   font-size: 10px;
   font-weight: 620;
   border-radius: 6.5px;
@@ -2512,6 +2554,9 @@ button.on .dot::after { transform: translateX(11px); }
 }
 [data-perf="low"] .update-toast.star {
   background: var(--hud-attn-bg);
+}
+[data-perf="low"] .update-toast.presence {
+  background: linear-gradient(180deg, #FFFDF9 0%, #F7ECD9 100%);
 }
 [data-perf="low"] .menu {
   background: linear-gradient(168deg, var(--pm-bg-top) 0%, var(--pm-bg-bot) 100%);

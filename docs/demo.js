@@ -232,7 +232,9 @@ const I18N = {
     footerWorkshop: "3D 角色创意工坊",
     presenceCustomKind: "自创宠",
     presenceText: (total, parts) =>
-      `此时此刻 · 全球 ${total} 只 VibePaw 正在桌角陪伴${parts.length ? `（${parts.join(" · ")}）` : ""}`,
+      `此刻约有 ${total} 个活跃桌角陪伴会话${parts.length ? `（${parts.join(" · ")}）` : ""}`,
+    presencePart: (label, n) => `${label} 约 ${n}`,
+    presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
   },
   en: {
     navWorkshop: "3D Workshop",
@@ -414,7 +416,9 @@ const I18N = {
     footerWorkshop: "3D Pet Workshop",
     presenceCustomKind: "Custom",
     presenceText: (total, parts) =>
-      `Right now · ${total} VibePaws keeping desks company worldwide${parts.length ? ` (${parts.join(" · ")})` : ""}`,
+      `~${total} estimated active companion sessions right now${parts.length ? ` (${parts.join(" · ")})` : ""}`,
+    presencePart: (label, n) => `${label} ~${n}`,
+    presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
   },
 };
 
@@ -651,12 +655,48 @@ function syncBgBtnLabel() {
   span.textContent = isDark ? I18N[lang].toggleBgDark : I18N[lang].toggleBgWarm;
 }
 
+/** 按「 · 」切分为不拆行的短语胶片（纯 DOM API · 零 innerHTML），避免「边界」等词组被跨行切开。 */
+function renderNowrapSegments(el, text) {
+  const segs = String(text).split(" · ");
+  const nodes = [];
+  segs.forEach((seg, i) => {
+    if (i > 0) nodes.push(document.createTextNode(" · "));
+    const span = document.createElement("span");
+    span.className = "nowrap-seg";
+    span.textContent = seg;
+    nodes.push(span);
+  });
+  el.replaceChildren(...nodes);
+}
+
+/** 把句末最后 N 个空格分词粘成一个不换行尾巴，避免「陪伴。」这类 1–2 字孤行。 */
+function renderNowrapTail(el, text, words) {
+  const str = String(text).trim();
+  let cut = str.length;
+  for (let i = 0; i < words; i++) {
+    const idx = str.lastIndexOf(" ", cut - 1);
+    if (idx <= 0) { cut = -1; break; }
+    cut = idx;
+  }
+  if (cut <= 0) {
+    el.textContent = str;
+    return;
+  }
+  const tail = document.createElement("span");
+  tail.className = "nowrap-seg";
+  tail.textContent = str.slice(cut + 1);
+  el.replaceChildren(document.createTextNode(str.slice(0, cut + 1)), tail);
+}
+
 function applyLang() {
   const dict = I18N[lang];
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
-    if (dict[k]) el.textContent = dict[k];
+    if (!dict[k]) return;
+    if (el.hasAttribute("data-i18n-nowrap-segments")) renderNowrapSegments(el, dict[k]);
+    else if (el.hasAttribute("data-i18n-nowrap-tail")) renderNowrapTail(el, dict[k], Number(el.dataset.i18nNowrapTail) || 2);
+    else el.textContent = dict[k];
   });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
     const k = el.dataset.i18nPlaceholder;
@@ -684,7 +724,7 @@ function applyLang() {
   renderPresenceStrip();
 }
 
-/* ---------------- 全球桌角陪伴大盘（api.vibepaw.app · 3s 超时 · 彻底静默降级） ---------------- */
+/* ---------------- 桌角陪伴大盘：估算活跃陪伴会话（api.vibepaw.app · 3s 超时 · 彻底静默降级） ---------------- */
 const PRESENCE_STATS_URL = "https://api.vibepaw.app/api/v1/presence/stats";
 const PRESENCE_CACHE_KEY = "vibepaw.presence.stats";
 const PRESENCE_CACHE_TTL_MS = 60 * 1000;
@@ -720,8 +760,9 @@ function renderPresenceStrip() {
     .filter(([label, n]) => label && n > 0)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
-    .map(([label, n]) => `${label} ${n}`);
+    .map(([label, n]) => d.presencePart(label, n));
   presenceTextEl.textContent = d.presenceText(presenceStats.onlineCount, parts);
+  presenceStripEl.title = d.presenceTitle;
   presenceStripEl.hidden = false;
 }
 

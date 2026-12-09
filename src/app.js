@@ -2236,15 +2236,24 @@ async function initPresence() {
       S.presenceEnabled = !!st.enabled;
       updateMenuState();
       if (!st.noticeAcked) showPresenceNotice();
+    } else {
+      console.warn("[vibepaw] presence: get_presence_settings returned an unexpected payload; keeping menu toggle off", st);
+      S.presenceEnabled = false;
+      updateMenuState();
     }
-  } catch {}
+  } catch (e) {
+    // IPC 失败不再静默吞掉：保留诊断上下文，并稳妥回退为「计数关闭」展示态（不弹告知、不伪造开启状态）
+    console.warn("[vibepaw] presence: get_presence_settings IPC failed; falling back to presence-off UI state", e);
+    S.presenceEnabled = false;
+    updateMenuState();
+  }
   syncPresencePetKind();
 }
 
 function showPresenceNotice() {
   showUpdateToast({
-    kind: "latest",
-    text: "匿名陪伴计数已默认开启：仅每 30 分钟匿名上报一次短期随机票据与当前宠种（自创宠统一报 custom），不记录按键、IP 或长期 ID，可随时在「偏好与工具」一键关闭",
+    kind: "presence",
+    text: "匿名陪伴计数已默认开启：每 30–60 分钟仅匿名上报一次短期随机票据与当前宠种（自创宠统一报 custom），仅用于估算活跃陪伴会话，不记录按键、IP 或长期 ID，可随时在「偏好与工具」一键关闭。",
     actions: [
       {
         label: "知道了",

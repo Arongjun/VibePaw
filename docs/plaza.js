@@ -61,6 +61,9 @@ const I18N = {
     adoptHint: (code) => `已定位领养目标 ${code} —— 点「复制领养码」粘贴到桌面端即可领养`,
     adoptMiss: (code) => `广场里暂时没有找到 ${code}，它可能被创作者下架了`,
     netErrorToast: "广场云端暂时开小差了，先逛逛官方示例吧",
+    presenceText: (n) => `此刻约有 ${n} 个活跃桌角陪伴会话`,
+    presenceNote: "估算值",
+    presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
   },
   en: {
     navWorkshop: "3D Workshop",
@@ -108,51 +111,152 @@ const I18N = {
     adoptHint: (code) => `Adoption target ${code} located — copy its code and paste it into the desktop importer`,
     adoptMiss: (code) => `${code} isn't in the plaza right now — it may have been removed by its creator`,
     netErrorToast: "The plaza cloud hiccuped — enjoy the official samples meanwhile",
+    presenceText: (n) => `~${n} estimated active companion sessions right now`,
+    presenceNote: "estimate",
+    presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
   },
 };
 
-// 官方示例盲盒画廊（云端兜底展示：元数据 + 最小配色 + 可复制蓝图，无领养码）
-function sampleBlueprintOf(s) {
+/* @plaza-seeds:begin —— 广场 6 只种子作品（纯数据区块，tests/plaza-thumb-renderer.test.mjs 会抽取本区块
+   并逐只用 normalizeAgentPetBlueprint 严格校验 0 errors / 0 warnings、互不雷同）。
+   每只都是完整 v2 蓝图：耳型 / 眼嘴 / 头饰 / 面饰 / 穿搭 / 尾翼 / 花纹 / 贴片均与中英名一一对应。 */
+const PLAZA_SEED_PETS = [
+  {
+    key: "caramel-beret-shiba",
+    code: "VP-ARONG8", name: "焦糖贝雷柴", nameEn: "Caramel Beret Shiba",
+    author: "阿荣", authorEn: "Arong", aiAgent: "Claude Code", likes: 128, adopts: 46,
+    blueprint: {
+      body: { archetype: "chubby", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.08 },
+      colors: { primary: "#dc9a52", secondary: "#f9efde", accent: "#b8642a", outline: "#3c2314", eye: "#1e140e", cheek: "#f08a72" },
+      parts: {
+        ears: "fox", earSize: 0.88, earSpread: 1.06, eyes: "round", mouth: "cat", blush: true, tail: "shiba",
+        accessory: "beret", accessoryColor: "#8a4a26", facewear: "none", facewearColor: "#3c2314",
+        outfit: "scarf", outfitColor: "#c8553a", pattern: "none", finish: "matte",
+      },
+      stamps: ["eyebrow-dots"],
+      keyboard: { board: "#6e4224", deck: "#c98a52", key: "#fffaf0", mod: "#f6dcb4", accent: "#c8553a", hit: "#f6c445" },
+    },
+  },
+  {
+    key: "frost-bunny",
+    code: "VP-TANG7Q", name: "糖霜垂耳兔", nameEn: "Frost Bunny",
+    author: "桃桃", authorEn: "Taotao", aiAgent: "Claude Code", likes: 97, adopts: 33,
+    blueprint: {
+      body: { archetype: "tall", headScale: 1.02, bodyScale: 0.96, chubbiness: 1.04 },
+      colors: { primary: "#f6d2dc", secondary: "#fbeaed", accent: "#e0889e", outline: "#4a2232", eye: "#2a1420", cheek: "#f4849e" },
+      parts: {
+        ears: "lop", earSize: 1.1, earSpread: 1.08, eyes: "sparkle", mouth: "cat", blush: true, tail: "bunny",
+        accessory: "bow", accessoryColor: "#e66a8c", facewear: "none", facewearColor: "#4a2232",
+        outfit: "bell-collar", outfitColor: "#e0a03c", pattern: "heart-belly", finish: "vinyl",
+      },
+      stamps: [],
+      keyboard: { board: "#7a3b58", deck: "#d68fae", key: "#fff6f8", mod: "#f8d6e2", accent: "#e66a8c", hit: "#f6c445" },
+    },
+  },
+  {
+    key: "matcha-glasses-cat",
+    code: "VP-MATCHA", name: "抹茶方框猫", nameEn: "Matcha Glasses Cat",
+    author: "Luna", authorEn: "Luna", aiAgent: "WorkBuddy", likes: 82, adopts: 28,
+    blueprint: {
+      body: { archetype: "cat", headScale: 1.02, bodyScale: 0.98, chubbiness: 1.04 },
+      colors: { primary: "#a6c690", secondary: "#f6f2e2", accent: "#56784a", outline: "#24361f", eye: "#1c2818", cheek: "#f0a088" },
+      parts: {
+        ears: "cat", earSize: 1.02, earSpread: 1.02, eyes: "round", mouth: "smile", blush: true, tail: "cat",
+        accessory: "none", accessoryColor: "#8b5e3c", facewear: "square-glasses", facewearColor: "#4a3222",
+        outfit: "bowtie", outfitColor: "#9a5a34", pattern: "tabby", finish: "matte",
+      },
+      stamps: [],
+      keyboard: { board: "#3f4f3c", deck: "#7a9468", key: "#f7f5eb", mod: "#d7e4c0", accent: "#9a5a34", hit: "#e8c06a" },
+    },
+  },
+  {
+    key: "hulu-dragon",
+    code: "VP-HULU33", name: "葫芦小龙", nameEn: "Hulu Dragon",
+    author: "阿灿", authorEn: "Acan", aiAgent: "手工创作", likes: 74, adopts: 25,
+    blueprint: {
+      body: { archetype: "chubby", headScale: 1.06, bodyScale: 1.0, chubbiness: 1.1 },
+      colors: { primary: "#7cc49a", secondary: "#f6efce", accent: "#d39a2c", outline: "#123c2a", eye: "#0e2a1e", cheek: "#f09a6a" },
+      parts: {
+        ears: "dragon", earSize: 1.04, earSpread: 1.0, eyes: "sparkle", mouth: "fang", blush: true, tail: "dragon",
+        accessory: "crown", accessoryColor: "#e0aa3a", facewear: "none", facewearColor: "#123c2a",
+        outfit: "scarf", outfitColor: "#d8743a", pattern: "none", finish: "vinyl",
+      },
+      stamps: [{ id: "forehead-gem", color: "#e0aa3a" }],
+      keyboard: { board: "#1f4a36", deck: "#4f9a72", key: "#f4fbf2", mod: "#c8e6cc", accent: "#e0aa3a", hit: "#f2c75c" },
+    },
+  },
+  {
+    key: "berry-bear",
+    code: "VP-BERRY6", name: "莓果熊", nameEn: "Berry Bear",
+    author: "小满", authorEn: "Xiaoman", aiAgent: "豆包", likes: 66, adopts: 21,
+    blueprint: {
+      body: { archetype: "plush", headScale: 1.06, bodyScale: 0.98, chubbiness: 1.12 },
+      colors: { primary: "#c98d8a", secondary: "#f8ece4", accent: "#b03a52", outline: "#3e1c22", eye: "#22100f", cheek: "#ee8290" },
+      parts: {
+        ears: "bear", earSize: 1.04, earSpread: 1.04, eyes: "happy", mouth: "smile", blush: true, tail: "bunny",
+        accessory: "ribbon-side", accessoryColor: "#b03a52", facewear: "none", facewearColor: "#3e1c22",
+        outfit: "overalls", outfitColor: "#6e86b8", pattern: "none", finish: "vinyl",
+      },
+      stamps: [{ id: "chest-heart", color: "#c8405e" }],
+      keyboard: { board: "#5a2a36", deck: "#b8727e", key: "#fff6f4", mod: "#f4d4d6", accent: "#b03a52", hit: "#f6c445" },
+    },
+  },
+  {
+    key: "cloud-whale",
+    code: "VP-YUN99K", name: "云鲸小夜灯", nameEn: "Cloud Whale",
+    author: "深蓝", authorEn: "Shenlan", aiAgent: "手工创作", likes: 58, adopts: 18,
+    blueprint: {
+      body: { archetype: "pear", headScale: 1.04, bodyScale: 1.0, chubbiness: 1.12 },
+      colors: { primary: "#a9c6e4", secondary: "#f6f1e6", accent: "#5c84b4", outline: "#1c2e48", eye: "#16243a", cheek: "#f4a2a8" },
+      parts: {
+        ears: "none", earSize: 1.0, earSpread: 1.0, eyes: "star", mouth: "open", blush: true, tail: "mermaid",
+        accessory: "halo", accessoryColor: "#f2c45c", facewear: "none", facewearColor: "#1c2e48",
+        outfit: "none", outfitColor: "#5c84b4", pattern: "star-belly", finish: "glossy",
+      },
+      stamps: [{ id: "floating-orbs", color: "#f2c45c" }, { id: "cheek-stars", color: "#f2c45c" }],
+      keyboard: { board: "#1e3a6e", deck: "#5c84b4", key: "#fbfaf6", mod: "#dbe6f4", accent: "#f2c45c", hit: "#9cc4ec" },
+    },
+  },
+];
+/* @plaza-seeds:end */
+
+function seedBlueprintOf(seed, author) {
   return {
     format: "vibepaw-pet",
     version: 2,
-    id: `sample-${s.archetype}-${(s.nameEn || s.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-    name: s.name,
-    author: s.author,
-    body: { archetype: s.archetype, headScale: 1.0, bodyScale: 1.0, chubbiness: 1.05 },
-    colors: {
-      primary: s.colors.primary,
-      secondary: s.colors.secondary,
-      accent: s.colors.accent,
-      outline: "#4a4038",
-      eye: "#38302c",
-      cheek: "#f0b8a4",
-    },
-    parts: { ears: "cat", earSize: 1, earSpread: 1, eyes: "round", mouth: "cat", blush: true, tail: "cat" },
-    blocks: [],
-    keyboard: null,
+    id: `seed-${seed.key}`,
+    name: seed.name,
+    author,
+    ...structuredClone(seed.blueprint),
   };
 }
 
-const OFFICIAL_SAMPLES = [
-  { name: "元气柴犬", nameEn: "Shiba Spirit", author: "VibePaw Studio", aiAgent: "", archetype: "chubby", colors: { primary: "#f2a04c", secondary: "#fff3e0", accent: "#e4681e" }, likes: 86, adopts: 34 },
-  { name: "国宝团团", nameEn: "Panda Bao", author: "VibePaw Studio", aiAgent: "", archetype: "chubby", colors: { primary: "#3b3b3b", secondary: "#faf7f2", accent: "#7fbf7f" }, likes: 74, adopts: 29 },
-  { name: "抹茶小熊", nameEn: "Matcha Bear", author: "VibePaw Studio", aiAgent: "", archetype: "plush", colors: { primary: "#9dbb7d", secondary: "#f3efe2", accent: "#5c7a45" }, likes: 61, adopts: 21 },
-  { name: "樱花垂耳兔", nameEn: "Sakura Bunny", author: "VibePaw Studio", aiAgent: "", archetype: "tall", colors: { primary: "#f7c5d3", secondary: "#fff4f7", accent: "#e88aa5" }, likes: 58, adopts: 19 },
-  { name: "云朵小天使", nameEn: "Cloud Angel", author: "VibePaw Studio", aiAgent: "", archetype: "pear", colors: { primary: "#f7f2ea", secondary: "#ffffff", accent: "#f0c46c" }, likes: 52, adopts: 17 },
-  { name: "巫师小猫", nameEn: "Witch Kitty", author: "VibePaw Studio", aiAgent: "", archetype: "cat", colors: { primary: "#4a3f55", secondary: "#e9e2f2", accent: "#a98fd0" }, likes: 47, adopts: 15 },
-].map((s) => ({ ...s, blueprint: sampleBlueprintOf(s) }));
+// 官方示例盲盒画廊（云端兜底展示：6 只完整潮玩蓝图 · 可复制蓝图 JSON · 无领养码）
+const OFFICIAL_SAMPLES = PLAZA_SEED_PETS.map((s) => ({
+  name: s.name,
+  nameEn: s.nameEn,
+  author: "VibePaw Studio",
+  aiAgent: "",
+  archetype: s.blueprint.body.archetype,
+  likes: s.likes,
+  adopts: s.adopts,
+  blueprint: seedBlueprintOf(s, "VibePaw Studio"),
+}));
 
 /* 验收预览 hook：?plaza_preview=1 时用带完整 VP-XXXXXX 领养码与 Author × AI Agent
    的 mock 数据渲染真实卡片路径（不影响默认行为，绝不写入 sessionStorage 缓存）。 */
-const PREVIEW_PETS = [
-  { code: "VP-ARONG8", name: "橘光柴柴", nameEn: "Amber Shiba", author: "阿荣", authorEn: "Arong", aiAgent: "Claude Code", archetype: "chubby", colors: { primary: "#f2a04c", secondary: "#fff3e0", accent: "#e4681e" }, likes: 128, adopts: 46 },
-  { code: "VP-XMDB66", name: "糯米团子", nameEn: "Mochi Bun", author: "小满", authorEn: "Xiaoman", aiAgent: "豆包", archetype: "plush", colors: { primary: "#f2d8c9", secondary: "#fff9f4", accent: "#d98a6b" }, likes: 97, adopts: 33 },
-  { code: "VP-MOCHA5", name: "摩卡小熊猫", nameEn: "Mocha Panda", author: "Luna", authorEn: "Luna", aiAgent: "WorkBuddy", archetype: "chubby", colors: { primary: "#8d6e5b", secondary: "#f3ece4", accent: "#5f7d52" }, likes: 82, adopts: 28 },
-  { code: "VP-HULU33", name: "葫芦小龙", nameEn: "Hulu Dragon", author: "阿灿", authorEn: "Acan", aiAgent: "手工创作", archetype: "tall", colors: { primary: "#7fbf7f", secondary: "#f0f7ec", accent: "#3f7d3f" }, likes: 74, adopts: 25 },
-  { code: "VP-TANG7Q", name: "糖霜垂耳兔", nameEn: "Frost Bunny", author: "桃桃", authorEn: "Taotao", aiAgent: "Claude Code", archetype: "tall", colors: { primary: "#f7c5d3", secondary: "#fff4f7", accent: "#e88aa5" }, likes: 66, adopts: 21 },
-  { code: "VP-YUN99K", name: "云鲸小夜灯", nameEn: "Cloud Whale", author: "深蓝", authorEn: "Shenlan", aiAgent: "手工创作", archetype: "pear", colors: { primary: "#a8c8e8", secondary: "#f4f8fd", accent: "#5f87b8" }, likes: 58, adopts: 18 },
-].map((s) => ({ ...s, blueprint: sampleBlueprintOf(s) }));
+const PREVIEW_PETS = PLAZA_SEED_PETS.map((s) => ({
+  code: s.code,
+  name: s.name,
+  nameEn: s.nameEn,
+  author: s.author,
+  authorEn: s.authorEn,
+  aiAgent: s.aiAgent,
+  archetype: s.blueprint.body.archetype,
+  likes: s.likes,
+  adopts: s.adopts,
+  blueprint: seedBlueprintOf(s, s.author),
+}));
 
 /* 英文态徽章本地化：常见中文 Agent / 创作方式标签映射为英文，保证英文画廊零中英混杂。 */
 const AGENT_LABEL_EN = {
@@ -209,12 +313,29 @@ function showToast(msg) {
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
 }
 
+/** 把文案中的 VP-XXXXXX 包进不换行胶片（纯 DOM API · 零 innerHTML），杜绝「VP-」/「XXXXXX」跨行裂开。 */
+const VP_CODE_TOKEN_RE = /(VP-[A-Z0-9]{6})/;
+function renderTextWithVpCodes(el, text) {
+  if (!VP_CODE_TOKEN_RE.test(text)) {
+    el.textContent = text;
+    return;
+  }
+  const nodes = text.split(VP_CODE_TOKEN_RE).filter(Boolean).map((part) => {
+    if (!VP_CODE_TOKEN_RE.test(part)) return document.createTextNode(part);
+    const code = document.createElement("span");
+    code.className = "vp-code-inline";
+    code.textContent = part;
+    return code;
+  });
+  el.replaceChildren(...nodes);
+}
+
 function applyI18n() {
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const key = el.getAttribute("data-i18n");
     const val = dict()[key];
-    if (typeof val === "string") el.textContent = val;
+    if (typeof val === "string") renderTextWithVpCodes(el, val);
   });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
     const key = el.getAttribute("data-i18n-placeholder");
@@ -223,6 +344,7 @@ function applyI18n() {
   });
   const langBtn = $("lang-btn");
   if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "中文";
+  renderPlazaPresence();
 }
 
 async function copyText(text) {
@@ -247,6 +369,57 @@ function fetchWithTimeout(url, options = {}) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
   return fetch(url, { ...options, signal: ctl.signal }).finally(() => clearTimeout(t));
+}
+
+/* ---------- 桌角陪伴大盘：估算活跃陪伴会话（与首页同源 · 3s 超时 · 失败彻底静默隐藏） ---------- */
+const PRESENCE_STATS_URL = `${API_BASE}/api/v1/presence/stats`;
+const PRESENCE_CACHE_KEY = "vibepaw.presence.stats";
+const PRESENCE_CACHE_TTL_MS = 60 * 1000;
+let presenceCount = 0;
+
+function renderPlazaPresence() {
+  const strip = $("plaza-presence");
+  const textEl = $("plaza-presence-text");
+  const noteEl = $("plaza-presence-note");
+  if (!strip || !textEl || !noteEl) return;
+  if (!(presenceCount > 0)) {
+    strip.hidden = true;
+    return;
+  }
+  textEl.textContent = dict().presenceText(presenceCount);
+  noteEl.textContent = dict().presenceNote;
+  strip.title = dict().presenceTitle;
+  strip.hidden = false;
+}
+
+async function initPlazaPresence() {
+  if (plazaPreview) {
+    presenceCount = 128;
+    renderPlazaPresence();
+    return;
+  }
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(PRESENCE_CACHE_KEY) || "null");
+    if (cached && Date.now() - cached.t < PRESENCE_CACHE_TTL_MS && cached.data && !cached.data.degraded) {
+      presenceCount = Number(cached.data.onlineCount) || 0;
+      renderPlazaPresence();
+      return;
+    }
+  } catch { /* sessionStorage 不可用直接走网络 */ }
+  try {
+    const res = await fetchWithTimeout(PRESENCE_STATS_URL, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || typeof data !== "object" || data.degraded) return;
+    presenceCount = Number(data.onlineCount) || 0;
+    try {
+      sessionStorage.setItem(PRESENCE_CACHE_KEY, JSON.stringify({
+        t: Date.now(),
+        data: { onlineCount: presenceCount, byPet: data.byPet && typeof data.byPet === "object" ? data.byPet : {}, degraded: false },
+      }));
+    } catch { /* 缓存失败不影响展示 */ }
+    renderPlazaPresence();
+  } catch { /* 网络失败静默隐藏 */ }
 }
 
 /* ---------- 3D 缩略图槽位：单共享离屏 WebGL2 + IndexedDB 缩略图引擎（Track A） ----------
@@ -471,9 +644,15 @@ function buildPetCard(pet) {
   stats.appendChild(adoptStat);
   body.appendChild(stats);
 
+  // 底部操作区：第一行「点赞 + 复制蓝图 JSON」等分铺满全宽，第二行「领养指引 · 举报」为对称轻文字操作行。
   const actions = document.createElement("div");
   actions.className = "pet-card-actions";
   body.appendChild(actions);
+  const mainRow = document.createElement("div");
+  mainRow.className = "pca-main";
+  const subRow = document.createElement("div");
+  subRow.className = "pca-sub";
+  actions.append(mainRow, subRow);
 
   const hasCode = PLAZA_CODE_RE.test(pet.code || "");
   if (hasCode) {
@@ -497,14 +676,14 @@ function buildPetCard(pet) {
       } catch { /* 网络失败静默保留 */ }
       likeBtn.disabled = false;
     });
-    actions.appendChild(likeBtn);
+    mainRow.appendChild(likeBtn);
   }
 
   // 复制蓝图 JSON：云端作品按需拉取；离线示例卡内嵌最小蓝图直接可复制。
   if (hasCode || pet.blueprint) {
     const copyBpBtn = document.createElement("button");
     copyBpBtn.type = "button";
-    copyBpBtn.className = "card-btn";
+    copyBpBtn.className = "card-btn primary";
     copyBpBtn.textContent = d.btnCopyBp;
     copyBpBtn.addEventListener("click", async () => {
       let blueprint = pet.blueprint;
@@ -520,20 +699,20 @@ function buildPetCard(pet) {
       copyBpBtn.textContent = ok ? d.btnBpCopied : d.btnCopyBp;
       setTimeout(() => { copyBpBtn.textContent = d.btnCopyBp; }, 1800);
     });
-    actions.appendChild(copyBpBtn);
+    mainRow.appendChild(copyBpBtn);
   }
 
   // 领养指引对所有卡片可见（含离线示例兜底卡）。
   const guideBtn = document.createElement("a");
-  guideBtn.className = "card-btn";
+  guideBtn.className = "card-link";
   guideBtn.href = "#adopt-guide";
   guideBtn.textContent = d.btnAdoptGuide;
-  actions.appendChild(guideBtn);
+  subRow.appendChild(guideBtn);
 
   if (hasCode) {
     const reportBtn = document.createElement("button");
     reportBtn.type = "button";
-    reportBtn.className = "card-btn";
+    reportBtn.className = "card-link";
     reportBtn.textContent = d.btnReport;
     reportBtn.addEventListener("click", () => {
       if (body.querySelector(".report-strip")) return;
@@ -564,8 +743,13 @@ function buildPetCard(pet) {
       strip.appendChild(no);
       body.appendChild(strip);
     });
-    actions.appendChild(reportBtn);
+    const dot = document.createElement("span");
+    dot.className = "pca-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.textContent = "·";
+    subRow.append(dot, reportBtn);
   }
+  if (!mainRow.childElementCount) mainRow.remove();
 
   return card;
 }
@@ -691,3 +875,4 @@ $("plaza-q").addEventListener("input", () => {
 
 applyI18n();
 loadPlaza().then(() => focusAdoptTarget());
+initPlazaPresence();

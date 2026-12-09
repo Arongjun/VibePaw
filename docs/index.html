@@ -95,8 +95,8 @@
       <div class="hero-copy">
         <p class="hero-kicker" data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</p>
         <h1 data-i18n="heroTitle">桌角那只，陪你认真工作的 3D 小搭子</h1>
-        <p class="hero-lead" data-i18n="heroSub">
-          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。
+        <p class="hero-lead" data-i18n="heroSub" data-i18n-nowrap-tail="2">
+          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 <span class="nowrap-seg">Orca 陪伴。</span>
         </p>
 
         <div class="hero-actions">
@@ -109,7 +109,7 @@
           </a>
         </div>
 
-        <p class="hero-meta-line" data-i18n="heroMetaLine">免费开源 (GPL-3.0) · macOS &amp; Windows 原生轻量 · 默认零上传按键与蓝图 · 隐私边界清晰可控</p>
+        <p class="hero-meta-line" data-i18n="heroMetaLine" data-i18n-nowrap-segments><span class="nowrap-seg">免费开源 (GPL-3.0)</span> · <span class="nowrap-seg">macOS &amp; Windows 原生轻量</span> · <span class="nowrap-seg">默认零上传按键与蓝图</span> · <span class="nowrap-seg">隐私边界清晰可控</span></p>
 
         <div class="hero-cue">
           <span class="cue-line" aria-hidden="true"></span>
@@ -248,7 +248,7 @@
       </div>
     </section>
 
-    <!-- 嵌入式「全球桌角陪伴大盘」暖纸单行胶囊：仅在 api.vibepaw.app 返回 onlineCount>0 时展示，断网/超时/熔断彻底静默 -->
+    <!-- 嵌入式「桌角陪伴大盘」暖纸单行胶囊：公开口径为「估算活跃陪伴会话」而非精确人数；仅在 api.vibepaw.app 返回 onlineCount>0 时展示，断网/超时/熔断彻底静默 -->
     <aside id="presence-strip" class="presence-strip" hidden role="status" aria-live="polite">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="12" cy="12" r="9"/>
