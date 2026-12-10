@@ -177,41 +177,88 @@ a { color: inherit; text-decoration: none; }
   font-variant-numeric: tabular-nums;
 }
 
-/* 桌角陪伴大盘（估算活跃陪伴会话）暖纸单行胶囊 */
+/* 桌角陪伴大盘（估算活跃陪伴会话）· 与首页同系列实线暖纸微光胶囊 */
 .plaza-presence {
-  margin: 18px auto 0;
+  margin: 20px auto 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 9px;
   width: fit-content;
   max-width: calc(100% - 36px);
-  padding: 7px 16px;
-  font-size: 12.5px;
+  padding: 7px 10px 7px 15px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--ink-body);
-  background: var(--paper-soft);
-  border: 1px dashed var(--accent-line);
+  line-height: 1.4;
+  color: #4a3b2f;
+  background: linear-gradient(180deg, #fffdf9 0%, #fbf3e6 100%);
+  border: 1px solid rgba(154, 108, 66, 0.22);
   border-radius: 999px;
-  box-shadow: 0 8px 24px -16px rgba(90, 58, 30, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(110, 70, 30, 0.05),
+    0 10px 24px -16px rgba(120, 76, 34, 0.30);
+  animation: ppFadeIn .55s cubic-bezier(.2, .7, .2, 1) both;
+}
+@keyframes ppFadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 .plaza-presence[hidden] { display: none; }
 .plaza-presence .pp-dot {
-  width: 7px;
-  height: 7px;
+  position: relative;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: #4f8a6c;
-  box-shadow: 0 0 0 3px rgba(79, 138, 108, 0.16);
+  background: #d98a2b;
+  box-shadow: inset 0 -1px 0 rgba(140, 78, 20, 0.25);
   flex: 0 0 auto;
 }
+.plaza-presence .pp-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  background: rgba(217, 138, 43, 0.28);
+  animation: ppBreath 2.6s ease-in-out infinite;
+}
+@keyframes ppBreath {
+  0%, 100% { transform: scale(0.55); opacity: 0.9; }
+  50% { transform: scale(1.25); opacity: 0; }
+}
+.plaza-presence .pp-text { min-width: 0; }
+.plaza-presence .pp-num {
+  font-weight: 800;
+  font-size: 14.5px;
+  color: #8a4a14;
+  font-variant-numeric: tabular-nums;
+  margin: 0 1px;
+}
 .plaza-presence .pp-note {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  background: var(--paper);
-  border: 1px solid var(--line);
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  color: #74532f;
+  background: #f4e8d6;
+  border: 1px solid rgba(154, 108, 66, 0.20);
   border-radius: 999px;
-  padding: 1px 7px;
+  padding: 0 7px;
+  cursor: help;
+}
+.plaza-presence .pp-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plaza-presence { animation: none; }
+  .plaza-presence .pp-dot::after { animation: none; opacity: 0.5; transform: scale(0.9); }
 }
 
 .plaza-hero-actions {
@@ -633,6 +680,9 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 640px) {
   .topbar-inner { padding: 0 16px; height: 56px; }
   .nav-gh span, .ver-tag { display: none; }
+  /* 与首页移动端一致：收起顶栏「工坊」入口（首屏 CTA 已直达工坊），消除 390px 横向溢出 */
+  .nav-links { gap: 2px; }
+  .nav-links .nav-link[href="workshop.html"] { display: none; }
   .plaza-hero { padding: 44px 18px 22px; }
   .plaza-toolbar, .plaza-gallery, .plaza-guide, .plaza-offline-note { padding-left: 18px; padding-right: 18px; }
 }

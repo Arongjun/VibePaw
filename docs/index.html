@@ -93,8 +93,8 @@
     <!-- 首屏：极简编辑排版 + 实时 2x Retina 3D 桌宠画廊舞台 -->
     <section class="hero-gallery" id="live-stage" aria-label="VibePaw Live 3D Companion">
       <div class="hero-copy">
-        <p class="hero-kicker" data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</p>
-        <h1 data-i18n="heroTitle">桌角那只，陪你认真工作的 3D 小搭子</h1>
+        <p class="hero-kicker"><span class="hk-dot" aria-hidden="true"></span><span data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</span></p>
+        <h1 data-i18n="heroTitle"><span class="nowrap-seg">桌角那只，</span><span class="nowrap-seg">陪你</span><span class="nowrap-seg">认真工作的</span> <span class="nowrap-seg">3D 小搭子</span></h1>
         <p class="hero-lead" data-i18n="heroSub" data-i18n-nowrap-tail="2">
           敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 <span class="nowrap-seg">Orca 陪伴。</span>
         </p>
@@ -113,8 +113,22 @@
 
         <div class="hero-cue">
           <span class="cue-line" aria-hidden="true"></span>
-          <span data-i18n="heroCue">实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。</span>
+          <span class="cue-text" data-i18n="heroCue"><span class="nowrap-seg">实时 3D 渲染舞台：</span><span class="nowrap-seg">晃动鼠标、</span><span class="nowrap-seg">敲击键盘，</span><span class="nowrap-seg">或轻点水豚头顶</span><span class="nowrap-seg">摸摸它。</span></span>
         </div>
+
+        <!-- 桌角陪伴卡：公开口径为「估算活跃陪伴会话」而非精确人数；仅在 api.vibepaw.app 返回 onlineCount>0 时淡入，断网/超时/熔断/0 计数彻底隐藏。全部动态内容由 createElement/textContent 构建 -->
+        <aside id="presence-strip" class="presence-card" hidden role="status" aria-live="polite" aria-describedby="presence-note">
+          <div class="pc-row pc-main">
+            <span class="pc-dot" aria-hidden="true"></span>
+            <span id="presence-text" class="pc-text"></span>
+            <span id="presence-est" class="pc-est"></span>
+          </div>
+          <div class="pc-row pc-sub">
+            <span id="presence-chips" class="pc-chips"></span>
+            <a class="pc-link" href="plaza.html" data-i18n="presencePlazaLink">逛逛广场 ↗</a>
+          </div>
+          <span id="presence-note" class="sr-only"></span>
+        </aside>
       </div>
 
       <div class="stage-card">
@@ -123,7 +137,7 @@
 
           <!-- 顶栏轻量画布工具：深浅桌面底色 + 治愈音效 -->
           <div class="stage-corner-tools">
-            <button id="bg-btn" class="corner-btn" type="button" title="切换深浅桌面底色" aria-label="切换深浅桌面底色">
+            <button id="bg-btn" class="corner-btn" type="button" title="切换深浅桌面底色" aria-label="切换深浅桌面底色" data-i18n-attr="title:a11yToggleBg;aria-label:a11yToggleBg">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="4"/>
                 <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
@@ -248,15 +262,6 @@
       </div>
     </section>
 
-    <!-- 嵌入式「桌角陪伴大盘」暖纸单行胶囊：公开口径为「估算活跃陪伴会话」而非精确人数；仅在 api.vibepaw.app 返回 onlineCount>0 时展示，断网/超时/熔断彻底静默 -->
-    <aside id="presence-strip" class="presence-strip" hidden role="status" aria-live="polite">
-      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="9"/>
-        <circle cx="12" cy="12" r="3.5" fill="currentColor" stroke="none"/>
-      </svg>
-      <span id="presence-text"></span>
-    </aside>
-
     <!-- 展区 01：7 位 3D 手办陈列架 × 网页内 60fps 实时 17 态动态光标实验室 -->
     <section class="exhibit" id="showcase-cast" aria-label="Seven 3D Figurines and Live Animated Cursor Lab">
       <div class="exhibit-head exhibit-head-split">
@@ -276,7 +281,7 @@
           <button class="cast-card active" type="button" data-pick-skin="capybara">
             <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
             <div class="cast-pedestal tone-capybara">
-              <img src="assets/pets/capybara.png" alt="水豚噜噜 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/capybara.png" alt="水豚噜噜 3D 桌宠" data-i18n-attr="alt:altCapybara" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinCapybara">水豚噜噜</strong>
@@ -287,7 +292,7 @@
           <button class="cast-card" type="button" data-pick-skin="rilakkuma">
             <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
             <div class="cast-pedestal tone-rilakkuma">
-              <img src="assets/pets/rilakkuma.png" alt="轻松熊 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/rilakkuma.png" alt="轻松熊 3D 桌宠" data-i18n-attr="alt:altRilakkuma" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinRilakkuma">轻松熊</strong>
@@ -298,7 +303,7 @@
           <button class="cast-card" type="button" data-pick-skin="hellokitty">
             <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
             <div class="cast-pedestal tone-hellokitty">
-              <img src="assets/pets/hellokitty.png" alt="Hello Kitty 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/hellokitty.png" alt="Hello Kitty 3D 桌宠" data-i18n-attr="alt:altHelloKitty" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinHelloKitty">Hello Kitty</strong>
@@ -309,7 +314,7 @@
           <button class="cast-card" type="button" data-pick-skin="usagi">
             <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
             <div class="cast-pedestal tone-usagi">
-              <img src="assets/pets/usagi.png" alt="乌萨奇 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/usagi.png" alt="乌萨奇 3D 桌宠" data-i18n-attr="alt:altUsagi" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinUsagi">乌萨奇</strong>
@@ -321,7 +326,7 @@
         <div class="cast-row cast-row-3">
           <button class="cast-card" type="button" data-pick-skin="dimo">
             <div class="cast-pedestal tone-dimo">
-              <img src="assets/pets/dimo.png" alt="迪莫 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/dimo.png" alt="迪莫 3D 桌宠" data-i18n-attr="alt:altDimo" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinDimo">迪莫</strong>
@@ -331,7 +336,7 @@
 
           <button class="cast-card" type="button" data-pick-skin="doll">
             <div class="cast-pedestal tone-doll">
-              <img src="assets/pets/doll.png" alt="帽兜娃娃 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/doll.png" alt="帽兜娃娃 3D 桌宠" data-i18n-attr="alt:altDoll" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinDoll">帽兜娃娃</strong>
@@ -341,7 +346,7 @@
 
           <button class="cast-card" type="button" data-pick-skin="cat">
             <div class="cast-pedestal tone-cat">
-              <img src="assets/pets/cat.png" alt="小黑 3D 桌宠" width="280" height="210" loading="lazy" />
+              <img src="assets/pets/cat.png" alt="小黑 3D 桌宠" data-i18n-attr="alt:altCat" width="280" height="210" loading="lazy" />
             </div>
             <div class="cast-meta">
               <strong data-i18n="skinCat">小黑</strong>
@@ -435,7 +440,7 @@
     </section>
 
     <!-- 展区 02：2×2 非对称真实桌角交互 Bento 墙 -->
-    <section class="exhibit" id="showcase-bento" aria-label="Interactive Desktop Companion Bento">
+    <section class="exhibit is-band" id="showcase-bento" aria-label="Interactive Desktop Companion Bento">
       <div class="exhibit-head">
         <span class="exhibit-num">02</span>
         <div class="exhibit-head-copy">
@@ -481,7 +486,7 @@
               </div>
 
               <div class="bento-ai-pet-wrap">
-                <img id="bento-ai-pet-img" src="assets/pets/capybara.png" alt="水豚噜噜 AI 陪伴状态" width="280" height="210" loading="lazy" />
+                <img id="bento-ai-pet-img" src="assets/pets/capybara.png" alt="水豚噜噜 AI 陪伴状态" data-i18n-attr="alt:altBentoAi" width="280" height="210" loading="lazy" />
               </div>
             </div>
           </div>
@@ -510,8 +515,8 @@
               <span class="shield-lock-badge" id="bento-lock-badge" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
               </span>
-              <img id="bento-shield-normal" class="shield-img is-visible" src="assets/pets/capybara.png" alt="正常打字状态的水豚噜噜" width="280" height="210" loading="lazy" />
-              <img id="bento-shield-covered" class="shield-img" src="assets/pets/capybara-shield.png" alt="密码框自动捂眼的水豚噜噜" width="280" height="210" loading="lazy" />
+              <img id="bento-shield-normal" class="shield-img is-visible" src="assets/pets/capybara.png" alt="正常打字状态的水豚噜噜" data-i18n-attr="alt:altShieldNormal" width="280" height="210" loading="lazy" />
+              <img id="bento-shield-covered" class="shield-img" src="assets/pets/capybara-shield.png" alt="密码框自动捂眼的水豚噜噜" data-i18n-attr="alt:altShieldCovered" width="280" height="210" loading="lazy" />
             </div>
           </div>
 
@@ -534,7 +539,7 @@
             </div>
             <div class="peek-bubble" id="bento-peek-bubble" data-i18n="bcPeekBubble">在忙吗？我先贴边躲好，不挡窗口哦～</div>
             <div class="peek-bezel" aria-hidden="true"></div>
-            <img class="peek-pet-img" src="assets/pets/capybara-peek.png" alt="贴边躲猫猫探头的水豚噜噜" width="210" height="210" loading="lazy" />
+            <img class="peek-pet-img" src="assets/pets/capybara-peek.png" alt="贴边躲猫猫探头的水豚噜噜" data-i18n-attr="alt:altPeek" width="210" height="210" loading="lazy" />
           </div>
 
           <div class="bento-copy">
@@ -564,7 +569,7 @@
 
           <div class="bento-scene bento-report-scene">
             <div class="report-frame">
-              <img id="bento-report-img" alt="VibePaw 今日多维编码与陪伴战报预览" />
+              <img id="bento-report-img" alt="VibePaw 今日多维编码与陪伴战报预览" data-i18n-attr="alt:altReport" />
             </div>
           </div>
 
@@ -581,8 +586,8 @@
       <div class="exhibit-head">
         <span class="exhibit-num">03</span>
         <div class="exhibit-head-copy">
-          <h2 data-i18n="ex3Title">零基础 3D 捏宠工坊，捏完 1 秒放到桌面</h2>
-          <p data-i18n="ex3Lead">不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制短链就能直接养进桌面。</p>
+          <h2 data-i18n="ex3Title">3D 捏宠工坊 × 创作者广场，捏完 1 秒放到桌面</h2>
+          <p data-i18n="ex3Lead">不用学建模，也不用写提示词。像挑盲盒一样搭配物种、五官、穿搭和配色，复制短链就能养进桌面，也能发布到广场让大家领养。</p>
         </div>
       </div>
 
@@ -605,10 +610,29 @@
               <dd data-i18n="wsSpec3V">短链 1 秒导入</dd>
             </div>
           </dl>
+          <div class="we-species" aria-label="9 Species Archetypes">
+            <p class="we-species-head">
+              <span class="ws-new" data-i18n="speciesNew">新</span>
+              <span data-i18n="speciesTitle">9 大 3D 物种骨架，不止有猫</span>
+            </p>
+            <ul class="species-band">
+              <li><i class="sp-dot sp-capybara" aria-hidden="true"></i><span data-i18n="spCapybara">水豚</span></li>
+              <li><i class="sp-dot sp-shiba" aria-hidden="true"></i><span data-i18n="spShiba">柴犬</span></li>
+              <li><i class="sp-dot sp-bunny" aria-hidden="true"></i><span data-i18n="spBunny">垂耳兔</span></li>
+              <li><i class="sp-dot sp-bear" aria-hidden="true"></i><span data-i18n="spBear">胖熊</span></li>
+              <li><i class="sp-dot sp-dragon" aria-hidden="true"></i><span data-i18n="spDragon">小恐龙</span></li>
+              <li><i class="sp-dot sp-duck" aria-hidden="true"></i><span data-i18n="spDuck">胖鸭</span></li>
+              <li><i class="sp-dot sp-whale" aria-hidden="true"></i><span data-i18n="spWhale">云鲸</span></li>
+              <li><i class="sp-dot sp-robot" aria-hidden="true"></i><span data-i18n="spRobot">CRT 机甲</span></li>
+              <li><i class="sp-dot sp-cat" aria-hidden="true"></i><span data-i18n="spCat">经典猫</span></li>
+            </ul>
+          </div>
           <div class="we-cta">
             <a class="btn-accent" href="workshop.html">
-              <span data-i18n="spotBtn">进入 3D 捏宠工坊</span>
-              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              <span data-i18n="spotBtn">打开 3D 捏宠工坊 ↗</span>
+            </a>
+            <a class="btn-paper we-plaza-btn" href="plaza.html">
+              <span data-i18n="spotPlazaBtn">逛逛创作者广场 ↗</span>
             </a>
           </div>
         </div>
@@ -626,28 +650,28 @@
         </div>
         <div class="bb-grid">
           <a class="bb-card" href="workshop.html?preset=shiba">
-            <div class="bb-thumb"><img src="assets/pets/ws-shiba.png" alt="元气柴犬" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-thumb"><img src="assets/pets/ws-shiba.png" alt="元气柴犬" data-i18n-attr="alt:bbShiba" width="240" height="195" loading="lazy" /></div>
             <div class="bb-info">
               <strong data-i18n="bbShiba">元气柴犬</strong>
               <span data-i18n="bbRemix">去捏同款 ↗</span>
             </div>
           </a>
           <a class="bb-card" href="workshop.html?preset=panda-bao">
-            <div class="bb-thumb"><img src="assets/pets/ws-panda-bao.png" alt="国宝团团" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-thumb"><img src="assets/pets/ws-panda-bao.png" alt="国宝团团" data-i18n-attr="alt:bbPanda" width="240" height="195" loading="lazy" /></div>
             <div class="bb-info">
               <strong data-i18n="bbPanda">国宝团团</strong>
               <span data-i18n="bbRemix">去捏同款 ↗</span>
             </div>
           </a>
           <a class="bb-card" href="workshop.html?preset=sakura-bunny">
-            <div class="bb-thumb"><img src="assets/pets/ws-sakura-bunny.png" alt="樱花垂耳兔" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-thumb"><img src="assets/pets/ws-sakura-bunny.png" alt="樱花垂耳兔" data-i18n-attr="alt:bbBunny" width="240" height="195" loading="lazy" /></div>
             <div class="bb-info">
               <strong data-i18n="bbBunny">樱花垂耳兔</strong>
               <span data-i18n="bbRemix">去捏同款 ↗</span>
             </div>
           </a>
           <a class="bb-card" href="workshop.html?preset=angel-cloud">
-            <div class="bb-thumb"><img src="assets/pets/ws-angel-cloud.png" alt="云朵小天使" width="240" height="195" loading="lazy" /></div>
+            <div class="bb-thumb"><img src="assets/pets/ws-angel-cloud.png" alt="云朵小天使" data-i18n-attr="alt:bbAngel" width="240" height="195" loading="lazy" /></div>
             <div class="bb-info">
               <strong data-i18n="bbAngel">云朵小天使</strong>
               <span data-i18n="bbRemix">去捏同款 ↗</span>
@@ -743,7 +767,7 @@
             <a class="dl-direct-btn" data-dl-direct="mac_arm64" href="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_aarch64.dmg" rel="noopener">
               <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
             </a>
-            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_arm64" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_aarch64.dmg" title="复制直链" aria-label="复制直链">
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_arm64" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_aarch64.dmg" title="复制直链" aria-label="复制直链" data-i18n-attr="title:a11yCopyDirect;aria-label:a11yCopyDirect">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
             </button>
@@ -770,7 +794,7 @@
             <a class="dl-direct-btn" data-dl-direct="mac_intel" href="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64.dmg" rel="noopener">
               <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
             </a>
-            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_intel" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64.dmg" title="复制直链" aria-label="复制直链">
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="mac_intel" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64.dmg" title="复制直链" aria-label="复制直链" data-i18n-attr="title:a11yCopyDirect;aria-label:a11yCopyDirect">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
             </button>
@@ -797,7 +821,7 @@
             <a class="dl-direct-btn" data-dl-direct="windows_x64" href="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64-setup.exe" rel="noopener">
               <span data-i18n="dlCardDirect">⚡ 国内优化直连</span>
             </a>
-            <button class="dl-copy-icon-btn" type="button" data-dl-copy="windows_x64" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64-setup.exe" title="复制直链" aria-label="复制直链">
+            <button class="dl-copy-icon-btn" type="button" data-dl-copy="windows_x64" data-copy-url="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64-setup.exe" title="复制直链" aria-label="复制直链" data-i18n-attr="title:a11yCopyDirect;aria-label:a11yCopyDirect">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               <span class="dl-copy-label" data-i18n="dlCopyShort">复制</span>
             </button>

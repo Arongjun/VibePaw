@@ -81,10 +81,11 @@
         <a class="btn-paper" href="#adopt-guide" data-i18n="plazaGuideJump">领养指引</a>
       </div>
       <!-- 桌角陪伴大盘：公开口径为「估算活跃陪伴会话」而非精确人数；接口失败 / 熔断 / 计数为 0 时彻底静默隐藏 -->
-      <p id="plaza-presence" class="plaza-presence" role="status" aria-live="polite" hidden>
+      <p id="plaza-presence" class="plaza-presence" role="status" aria-live="polite" aria-describedby="plaza-presence-sr" hidden>
         <span class="pp-dot" aria-hidden="true"></span>
-        <span id="plaza-presence-text"></span>
+        <span id="plaza-presence-text" class="pp-text"></span>
         <span id="plaza-presence-note" class="pp-note"></span>
+        <span id="plaza-presence-sr" class="pp-sr"></span>
       </p>
     </section>
 

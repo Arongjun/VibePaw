@@ -61,8 +61,8 @@ const I18N = {
     adoptHint: (code) => `已定位领养目标 ${code} —— 点「复制领养码」粘贴到桌面端即可领养`,
     adoptMiss: (code) => `广场里暂时没有找到 ${code}，它可能被创作者下架了`,
     netErrorToast: "广场云端暂时开小差了，先逛逛官方示例吧",
-    presenceText: (n) => `此刻约有 ${n} 个活跃桌角陪伴会话`,
-    presenceNote: "估算值",
+    presenceLead: (n) => ["此刻约 ", String(n), " 组桌角陪伴进行中"],
+    presenceNote: "估算",
     presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
   },
   en: {
@@ -111,8 +111,8 @@ const I18N = {
     adoptHint: (code) => `Adoption target ${code} located — copy its code and paste it into the desktop importer`,
     adoptMiss: (code) => `${code} isn't in the plaza right now — it may have been removed by its creator`,
     netErrorToast: "The plaza cloud hiccuped — enjoy the official samples meanwhile",
-    presenceText: (n) => `~${n} estimated active companion sessions right now`,
-    presenceNote: "estimate",
+    presenceLead: (n) => ["~", String(n), " active desk sessions right now"],
+    presenceNote: "est.",
     presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
   },
 };
@@ -386,22 +386,30 @@ function renderPlazaPresence() {
     strip.hidden = true;
     return;
   }
-  textEl.textContent = dict().presenceText(presenceCount);
+  // 纯 DOM 构建：文本节点 + <b> 等宽焦糖数字，零 innerHTML
+  const [pre, num, post] = dict().presenceLead(presenceCount);
+  const numEl = document.createElement("b");
+  numEl.className = "pp-num";
+  numEl.textContent = num;
+  textEl.replaceChildren(document.createTextNode(pre), numEl, document.createTextNode(post));
   noteEl.textContent = dict().presenceNote;
+  noteEl.title = dict().presenceTitle;
+  const srEl = $("plaza-presence-sr");
+  if (srEl) srEl.textContent = dict().presenceTitle;
   strip.title = dict().presenceTitle;
   strip.hidden = false;
 }
 
 async function initPlazaPresence() {
   if (plazaPreview) {
-    presenceCount = 128;
+    presenceCount = 3;
     renderPlazaPresence();
     return;
   }
   try {
     const cached = JSON.parse(sessionStorage.getItem(PRESENCE_CACHE_KEY) || "null");
     if (cached && Date.now() - cached.t < PRESENCE_CACHE_TTL_MS && cached.data && !cached.data.degraded) {
-      presenceCount = Number(cached.data.onlineCount) || 0;
+      presenceCount = Math.floor(Number(cached.data.onlineCount)) || 0;
       renderPlazaPresence();
       return;
     }
@@ -411,7 +419,7 @@ async function initPlazaPresence() {
     if (!res.ok) return;
     const data = await res.json();
     if (!data || typeof data !== "object" || data.degraded) return;
-    presenceCount = Number(data.onlineCount) || 0;
+    presenceCount = Math.floor(Number(data.onlineCount)) || 0;
     try {
       sessionStorage.setItem(PRESENCE_CACHE_KEY, JSON.stringify({
         t: Date.now(),

@@ -58,11 +58,13 @@ const I18N = {
     navDownload: "免费下载",
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
+    heroTitlePhrases: ["桌角那只，", "陪你", "认真工作的", " 3D 小搭子"],
     heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。",
     heroCtaDownload: "⬇ 免费下载 · macOS / Windows",
     heroCtaWorkshop: "3D 捏宠工坊 ↗",
     heroMetaLine: "免费开源 (GPL-3.0) · macOS & Windows 原生轻量 · 默认零上传按键与蓝图 · 隐私边界清晰可控",
-    heroCue: "实时 3D 渲染舞台——晃动鼠标、敲击键盘，或轻点水豚头顶摸头试试。",
+    heroCue: "实时 3D 渲染舞台：晃动鼠标、敲击键盘，或轻点水豚头顶摸摸它。",
+    heroCuePhrases: ["实时 3D 渲染舞台：", "晃动鼠标、", "敲击键盘，", "或轻点水豚头顶", "摸摸它。"],
     toggleBgWarm: "暗色桌面",
     toggleBgDark: "暖白桌面",
     actSfxOff: "音效关",
@@ -167,16 +169,28 @@ const I18N = {
     bdSavePng: "保存示例 PNG",
     bdTitle: "多维今日编码战报，一键生成保存",
     bdDesc: "自动汇总本机 Orca、Claude Code、Codex、Antigravity 今日真实 Token 与手敲字数，支持纸感 / 黑曜双主题直发分享。",
-    ex3Title: "零基础 3D 捏宠工坊，捏完 1 秒放到桌面",
-    ex3Lead: "不用学建模，也不用写提示词。在浏览器或手机里像挑盲盒一样搭配五官、穿搭和配色，复制短链就能直接养进桌面。",
-    ex3Body: "从 16 套官方盲盒预设起步，自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。",
+    ex3Title: "3D 捏宠工坊 × 创作者广场，捏完 1 秒放到桌面",
+    ex3Lead: "不用学建模，也不用写提示词。像挑盲盒一样搭配物种、五官、穿搭和配色，复制短链就能养进桌面，也能发布到广场让大家领养。",
+    ex3Body: "从 16 套官方盲盒预设起步，在 9 种 3D 物种骨架上自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。",
     wsSpec1K: "盲盒预设",
     wsSpec1V: "16 套起点",
     wsSpec2K: "自由配件",
     wsSpec2V: "80+ 部件混搭",
     wsSpec3K: "跨端同步",
     wsSpec3V: "短链 1 秒导入",
-    spotBtn: "进入 3D 捏宠工坊",
+    spotBtn: "打开 3D 捏宠工坊 ↗",
+    spotPlazaBtn: "逛逛创作者广场 ↗",
+    speciesNew: "新",
+    speciesTitle: "9 大 3D 物种骨架，不止有猫",
+    spCapybara: "水豚",
+    spShiba: "柴犬",
+    spBunny: "垂耳兔",
+    spBear: "胖熊",
+    spDragon: "小恐龙",
+    spDuck: "胖鸭",
+    spWhale: "云鲸",
+    spRobot: "CRT 机甲",
+    spCat: "经典猫",
     bbShelfTitle: "挑一只官方盲盒预设，直接进工坊二创",
     bbShelfAll: "查看全部 16 套 ↗",
     bbShiba: "元气柴犬",
@@ -230,10 +244,24 @@ const I18N = {
     sponsorStar: "GitHub Star ↗",
     sponsorQrCaption: "微信扫一扫赞赏",
     footerWorkshop: "3D 角色创意工坊",
+    a11yToggleBg: "切换深浅桌面底色",
+    a11yCopyDirect: "复制直链",
+    altCapybara: "水豚噜噜 3D 桌宠",
+    altRilakkuma: "轻松熊 3D 桌宠",
+    altHelloKitty: "Hello Kitty 3D 桌宠",
+    altUsagi: "乌萨奇 3D 桌宠",
+    altDimo: "迪莫 3D 桌宠",
+    altDoll: "帽兜娃娃 3D 桌宠",
+    altCat: "小黑 3D 桌宠",
+    altBentoAi: "水豚噜噜 AI 陪伴状态",
+    altShieldNormal: "正常打字状态的水豚噜噜",
+    altShieldCovered: "密码框自动捂眼的水豚噜噜",
+    altPeek: "贴边躲猫猫探头的水豚噜噜",
+    altReport: "VibePaw 今日多维编码与陪伴战报预览",
     presenceCustomKind: "自创宠",
-    presenceText: (total, parts) =>
-      `此刻约有 ${total} 个活跃桌角陪伴会话${parts.length ? `（${parts.join(" · ")}）` : ""}`,
-    presencePart: (label, n) => `${label} 约 ${n}`,
+    presenceLead: (n) => ["约 ", String(n), " 组桌角陪伴进行中"],
+    presenceEst: "估算",
+    presencePlazaLink: "逛逛广场 ↗",
     presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
   },
   en: {
@@ -246,7 +274,8 @@ const I18N = {
     heroCtaDownload: "⬇ Free Download · macOS / Windows",
     heroCtaWorkshop: "3D Pet Workshop ↗",
     heroMetaLine: "Free & open-source (GPL-3.0) · Native macOS & Windows · Zero keystroke or blueprint uploads by default · clear, opt-out privacy boundaries",
-    heroCue: "Live WebGL stage — move your cursor, type a few keys, or click the capybara's head to pet.",
+    heroCue: "Live WebGL stage: move your cursor, type a few keys, or tap the capybara's head for a pat.",
+    heroCuePhrases: ["Live WebGL stage: ", "move your cursor, ", "type a few keys, ", "or tap the capybara's head ", "for a pat."],
     toggleBgWarm: "Dark desk",
     toggleBgDark: "Warm desk",
     actSfxOff: "SFX off",
@@ -351,16 +380,28 @@ const I18N = {
     bdSavePng: "Save Sample PNG",
     bdTitle: "Multi-Angle Daily Coding Report, Ready to Share",
     bdDesc: "Aggregates real local Orca, Claude Code, Codex, and Antigravity tokens plus typed words into a crisp Paper or Obsidian poster.",
-    ex3Title: "Zero-code 3D Workshop — sculpt in browser, drop onto desktop in 1 second.",
-    ex3Lead: "No 3D modeling or prompts required. Mix proportions, ears, eyes, headwear, outfits, and curated palettes on desktop or mobile, then paste a short link into VibePaw.",
-    ex3Body: "Start from 16 blind-box figurine presets and customize across 6 archetypes, 14 ear/horn styles, 11 eyes, 17 headwear items, 8 eyewear styles, 9 outfits, 10 one-click palettes, and up to 24 free-form 3D blocks with 360° orbit.",
+    ex3Title: "3D Pet Workshop × Creator Plaza: sculpt it, drop it on your desk in 1 second.",
+    ex3Lead: "No 3D modeling or prompts required. Mix species, ears, eyes, headwear, outfits, and palettes, paste a short link into VibePaw, or publish to the Plaza for others to adopt.",
+    ex3Body: "Start from 16 blind-box figurine presets and customize 9 species skeletons across 6 archetypes, 14 ear/horn styles, 11 eyes, 17 headwear items, 8 eyewear styles, 9 outfits, 10 one-click palettes, and up to 24 free-form 3D blocks with 360° orbit.",
     wsSpec1K: "Presets",
     wsSpec1V: "16 starting figurines",
     wsSpec2K: "Parts",
     wsSpec2V: "80+ mix & match",
     wsSpec3K: "Import",
     wsSpec3V: "1-second link sync",
-    spotBtn: "Open 3D Pet Workshop",
+    spotBtn: "Open 3D Pet Workshop ↗",
+    spotPlazaBtn: "Browse Creator Plaza ↗",
+    speciesNew: "New",
+    speciesTitle: "9 distinct 3D species skeletons, not just cats",
+    spCapybara: "Capybara",
+    spShiba: "Shiba",
+    spBunny: "Lop Bunny",
+    spBear: "Chubby Bear",
+    spDragon: "Baby Dino",
+    spDuck: "Plump Duck",
+    spWhale: "Cloud Whale",
+    spRobot: "CRT Mecha",
+    spCat: "Classic Cat",
     bbShelfTitle: "Pick a blind-box figurine preset to remix immediately",
     bbShelfAll: "View all 16 presets ↗",
     bbShiba: "Energetic Shiba",
@@ -414,10 +455,24 @@ const I18N = {
     sponsorStar: "Star on GitHub ↗",
     sponsorQrCaption: "Scan with WeChat to Tip",
     footerWorkshop: "3D Pet Workshop",
+    a11yToggleBg: "Toggle light / dark desk background",
+    a11yCopyDirect: "Copy direct link",
+    altCapybara: "Capybara Lulu 3D desktop pet",
+    altRilakkuma: "Rilakkuma 3D desktop pet",
+    altHelloKitty: "Hello Kitty 3D desktop pet",
+    altUsagi: "Usagi 3D desktop pet",
+    altDimo: "Dimo 3D desktop pet",
+    altDoll: "Hoodie Doll 3D desktop pet",
+    altCat: "Kuro 3D desktop pet",
+    altBentoAi: "Capybara Lulu in AI companion mode",
+    altShieldNormal: "Capybara Lulu while you type normally",
+    altShieldCovered: "Capybara Lulu covering its eyes on a password field",
+    altPeek: "Capybara Lulu peeking from the screen edge",
+    altReport: "VibePaw daily coding and companion report preview",
     presenceCustomKind: "Custom",
-    presenceText: (total, parts) =>
-      `~${total} estimated active companion sessions right now${parts.length ? ` (${parts.join(" · ")})` : ""}`,
-    presencePart: (label, n) => `${label} ~${n}`,
+    presenceLead: (n) => ["~", String(n), " active desk sessions"],
+    presenceEst: "est.",
+    presencePlazaLink: "Browse Plaza ↗",
     presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
   },
 };
@@ -688,15 +743,39 @@ function renderNowrapTail(el, text, words) {
   el.replaceChildren(document.createTextNode(str.slice(0, cut + 1)), tail);
 }
 
+/** 按词组数组渲染不拆行短语（纯 DOM API · 零 innerHTML），保证末行至少是一个完整词组，杜绝「试。」这类孤字。 */
+function renderNowrapPhrases(el, phrases) {
+  const nodes = [];
+  phrases.forEach((p, i) => {
+    const str = String(p);
+    // 词组间空格放在 nowrap 胶片之外，保留正常换行点
+    if (i > 0 && /^\s/.test(str)) nodes.push(document.createTextNode(" "));
+    const span = document.createElement("span");
+    span.className = "nowrap-seg";
+    span.textContent = str.trim();
+    nodes.push(span);
+    if (/\s$/.test(str)) nodes.push(document.createTextNode(" "));
+  });
+  el.replaceChildren(...nodes);
+}
+
 function applyLang() {
   const dict = I18N[lang];
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
     if (!dict[k]) return;
-    if (el.hasAttribute("data-i18n-nowrap-segments")) renderNowrapSegments(el, dict[k]);
+    if (Array.isArray(dict[`${k}Phrases`])) renderNowrapPhrases(el, dict[`${k}Phrases`]);
+    else if (el.hasAttribute("data-i18n-nowrap-segments")) renderNowrapSegments(el, dict[k]);
     else if (el.hasAttribute("data-i18n-nowrap-tail")) renderNowrapTail(el, dict[k], Number(el.dataset.i18nNowrapTail) || 2);
     else el.textContent = dict[k];
+  });
+  // 属性级双语：data-i18n-attr="alt:key;title:key"（仅白名单属性，setAttribute 纯文本写入）
+  document.querySelectorAll("[data-i18n-attr]").forEach((el) => {
+    el.dataset.i18nAttr.split(";").forEach((pair) => {
+      const [attr, k] = pair.split(":").map((x) => x.trim());
+      if (["alt", "title", "aria-label"].includes(attr) && typeof dict[k] === "string") el.setAttribute(attr, dict[k]);
+    });
   });
   document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
     const k = el.dataset.i18nPlaceholder;
@@ -730,6 +809,10 @@ const PRESENCE_CACHE_KEY = "vibepaw.presence.stats";
 const PRESENCE_CACHE_TTL_MS = 60 * 1000;
 const presenceStripEl = document.getElementById("presence-strip");
 const presenceTextEl = document.getElementById("presence-text");
+const presenceEstEl = document.getElementById("presence-est");
+const presenceChipsEl = document.getElementById("presence-chips");
+const presenceNoteEl = document.getElementById("presence-note");
+const PRESENCE_MAX_CHIPS = 3;
 let presenceStats = null;
 
 function presencePetLabel(kind, d) {
@@ -746,22 +829,57 @@ function presencePetLabel(kind, d) {
   return map[kind] || null;
 }
 
+/** 角色色点胶囊：[● 水豚噜噜 · 2]，全部 createElement / textContent 构建。kind 只用于白名单 class，绝不拼进 HTML。 */
+function buildPresenceChip(kind, label, n) {
+  const chip = document.createElement("span");
+  chip.className = "pc-chip";
+  const dot = document.createElement("i");
+  dot.className = `pc-chip-dot k-${kind}`;
+  dot.setAttribute("aria-hidden", "true");
+  const name = document.createElement("span");
+  name.className = "pc-chip-name";
+  name.textContent = label;
+  const sep = document.createElement("span");
+  sep.className = "pc-chip-sep";
+  sep.setAttribute("aria-hidden", "true");
+  sep.textContent = "·";
+  const num = document.createElement("span");
+  num.className = "pc-chip-num";
+  num.textContent = String(n);
+  chip.append(dot, name, sep, num);
+  return chip;
+}
+
 function renderPresenceStrip() {
   if (!presenceStripEl || !presenceTextEl) return;
   // 断网 / 超时 / 熔断 / onlineCount <= 0 → 彻底静默隐藏，绝不留尴尬 0 数字
-  if (!presenceStats || presenceStats.degraded || !(presenceStats.onlineCount > 0)) {
+  const total = presenceStats ? Math.floor(Number(presenceStats.onlineCount)) : 0;
+  if (!presenceStats || presenceStats.degraded || !(total > 0)) {
     presenceStripEl.hidden = true;
     return;
   }
   const d = I18N[lang];
+  const [pre, num, post] = d.presenceLead(total);
+  const numEl = document.createElement("b");
+  numEl.className = "pc-num";
+  numEl.textContent = num;
+  presenceTextEl.replaceChildren(document.createTextNode(pre), numEl, document.createTextNode(post));
+  if (presenceEstEl) {
+    presenceEstEl.textContent = d.presenceEst;
+    presenceEstEl.title = d.presenceTitle;
+  }
   const byPet = presenceStats.byPet && typeof presenceStats.byPet === "object" ? presenceStats.byPet : {};
-  const parts = Object.entries(byPet)
-    .map(([kind, n]) => [presencePetLabel(kind, d), Number(n) || 0])
-    .filter(([label, n]) => label && n > 0)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 3)
-    .map(([label, n]) => d.presencePart(label, n));
-  presenceTextEl.textContent = d.presenceText(presenceStats.onlineCount, parts);
+  const chips = Object.entries(byPet)
+    .map(([kind, n]) => [kind, presencePetLabel(kind, d), Math.floor(Number(n)) || 0])
+    .filter(([, label, n]) => label && n > 0)
+    .sort((a, b) => b[2] - a[2])
+    .slice(0, PRESENCE_MAX_CHIPS)
+    .map(([kind, label, n]) => buildPresenceChip(kind, label, n));
+  if (presenceChipsEl) {
+    presenceChipsEl.replaceChildren(...chips);
+    presenceChipsEl.hidden = chips.length === 0;
+  }
+  if (presenceNoteEl) presenceNoteEl.textContent = d.presenceTitle;
   presenceStripEl.title = d.presenceTitle;
   presenceStripEl.hidden = false;
 }
@@ -771,8 +889,8 @@ async function initPresenceStrip() {
   // 极简验收预览 hook：?presence_preview=1 注入示例数据，不影响默认行为
   if (new URLSearchParams(location.search).has("presence_preview")) {
     presenceStats = {
-      onlineCount: 128,
-      byPet: { capybara: 56, cat: 31, custom: 24 },
+      onlineCount: 3,
+      byPet: { capybara: 2, rilakkuma: 1 },
       degraded: false,
     };
     renderPresenceStrip();
