@@ -871,6 +871,11 @@ function applyWorkshopLang() {
     stageTip.textContent = isTouchDevice ? dict.stageTipTouch : dict.stageTip;
   }
   document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
+  const stageToggle = document.getElementById("mobile-stage-toggle");
+  if (stageToggle) {
+    const expanded = stageToggle.getAttribute("aria-expanded") === "true";
+    stageToggle.textContent = expanded ? (lang === "en" ? "⤡ Compact" : "⤡ 收起") : (lang === "en" ? "⤢ Zoom" : "⤢ 放大");
+  }
   renderPresetGrid();
   renderSpeciesPicker();
   renderQuickPalettes();
@@ -1923,7 +1928,7 @@ function tryLoadInitialPet() {
   if (presetId) {
     const preset = PET_PRESETS.find((p) => p.id === presetId);
     if (preset) {
-      applyBlueprint(structuredClone(preset), { keepSelection: false, updateUrl: false, recordHistory: false });
+      applyBlueprint(localizedPreset(preset), { keepSelection: false, updateUrl: false, recordHistory: false });
       return;
     }
   }
@@ -1937,7 +1942,14 @@ function tryLoadInitialPet() {
       }
     }
   } catch {}
-  applyBlueprint(PET_PRESETS[0], { keepSelection: false, updateUrl: false, recordHistory: false });
+  applyBlueprint(localizedPreset(PET_PRESETS[0]), { keepSelection: false, updateUrl: false, recordHistory: false });
+}
+
+// 内置模板首屏加载与点选模板保持一致：英文态使用 nameEn，避免英文界面残留中文角色名
+function localizedPreset(preset) {
+  const clone = structuredClone(preset);
+  if (lang === "en" && clone.nameEn) clone.name = clone.nameEn;
+  return clone;
 }
 
 document.getElementById("ws-lang").addEventListener("click", () => {

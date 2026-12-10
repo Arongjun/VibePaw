@@ -258,23 +258,44 @@ body {
   flex-wrap: wrap;
 }
 
-/* ==================== 主工作区：左展台 · 右工作台 ==================== */
+/* ==================== 主工作区：左展台 · 右工作台 ====================
+ * 结构（自上而下均为正常文档流）：
+ *   .ws-workspace
+ *     .ws-main    两列：.stage-pane（舞台 + 互动 + 导入分享）· .editor-pane
+ *     .ws-bottom  两列下方独立区块：.plaza-dock · .ai-skill-card
+ * 桌面端 .stage-pane 不吸顶、不设固定高度：此前它以整个工作区网格为粘性包含块，
+ * 滚动时会带着内部的发布卡片一起滑出所在行，压盖到下方全宽 SKILL.md 卡片上。 */
 .ws-workspace {
   max-width: 1280px;
   margin: 0 auto;
   padding: 18px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.ws-main {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(390px, 0.92fr);
   gap: 20px;
   align-items: start;
+  min-width: 0;
+}
+
+.ws-bottom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+  min-width: 0;
 }
 
 .stage-pane {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  position: sticky;
-  top: 76px;
+  position: relative;
   min-width: 0;
   max-width: 100%;
 }
@@ -674,8 +695,9 @@ body {
 
 /* ==================== 一键发布到工坊广场（非模态内联区） ==================== */
 .plaza-dock {
-  border-radius: 16px;
-  padding: 13px 15px;
+  border-radius: 18px;
+  padding: 18px 20px;
+  min-width: 0;
   background: linear-gradient(180deg, #fffdf9 0%, #fdf1e3 100%);
   border: 1px dashed var(--accent-line);
   box-shadow: var(--shadow-sm);
@@ -764,7 +786,6 @@ body {
 
 /* ==================== 暖纸感 AI 捏宠协作卡片 ==================== */
 .ai-skill-card {
-  grid-column: 1 / -1;
   border-radius: 18px;
   padding: 18px 20px;
   background: linear-gradient(180deg, #fffdf9 0%, #faf4ea 100%);
@@ -1594,6 +1615,7 @@ body {
 /* ==================== 平板 & 移动端深度优化 ==================== */
 @media (max-width: 1080px) {
   .hide-md { display: none; }
+  .ws-bottom { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 920px) {
@@ -1603,10 +1625,21 @@ body {
   .show-mobile-only { display: inline-flex; }
 
   .ws-workspace {
-    grid-template-columns: minmax(0, 1fr);
     padding: 10px 12px 18px;
     gap: 10px;
     width: 100%;
+  }
+
+  .ws-main {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .ws-bottom { gap: 10px; }
+
+  .plaza-dock {
+    padding: 14px 15px;
+    border-radius: 16px;
   }
 
   .stage-pane {

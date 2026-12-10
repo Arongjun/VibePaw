@@ -100,75 +100,391 @@
   </section>
 
   <main class="ws-workspace">
-    <!-- 左栏 / 移动端顶部吸顶实时 3D 预览舞台 -->
-    <section class="stage-pane" id="stage-pane">
-      <div class="stage-bar">
-        <div class="orbit-group">
-          <span class="orb-label hide-sm" data-i18n="orbLabel">视角</span>
-          <div class="orb-pills">
-            <button class="orb-btn active" data-deg="0" type="button" data-i18n="viewFront">正面</button>
-            <button class="orb-btn" data-deg="-34" type="button">3/4</button>
-            <button class="orb-btn" data-deg="82" type="button" data-i18n="viewSide">侧面</button>
-            <button class="orb-btn" data-deg="180" type="button" data-i18n="viewBack">背面</button>
+    <!-- 主工作区两列：左舞台（3D 舞台 + 互动按钮 + 导入分享）· 右定制面板；高度只由内容决定，不吸顶、不固定高度 -->
+    <div class="ws-main">
+      <!-- 左栏 / 移动端顶部吸顶实时 3D 预览舞台 -->
+      <section class="stage-pane" id="stage-pane">
+        <div class="stage-bar">
+          <div class="orbit-group">
+            <span class="orb-label hide-sm" data-i18n="orbLabel">视角</span>
+            <div class="orb-pills">
+              <button class="orb-btn active" data-deg="0" type="button" data-i18n="viewFront">正面</button>
+              <button class="orb-btn" data-deg="-34" type="button">3/4</button>
+              <button class="orb-btn" data-deg="82" type="button" data-i18n="viewSide">侧面</button>
+              <button class="orb-btn" data-deg="180" type="button" data-i18n="viewBack">背面</button>
+            </div>
+            <input id="orbit-slider" type="range" min="-180" max="180" value="0" aria-label="视角旋转角度" />
           </div>
-          <input id="orbit-slider" type="range" min="-180" max="180" value="0" aria-label="视角旋转角度" />
-        </div>
-        <div class="stage-right-tools">
-          <div class="bg-dots" role="group" aria-label="预览背景色">
-            <button class="bg-dot active" data-bg="cream" type="button" title="奶油暖桌" aria-label="奶油暖桌"></button>
-            <button class="bg-dot" data-bg="light" type="button" title="柔白晴光" aria-label="柔白晴光"></button>
-            <button class="bg-dot" data-bg="sakura" type="button" title="浅粉瓷釉" aria-label="浅粉瓷釉"></button>
-            <button class="bg-dot" data-bg="dark" type="button" title="深炭展台" aria-label="深炭展台"></button>
+          <div class="stage-right-tools">
+            <div class="bg-dots" role="group" aria-label="预览背景色">
+              <button class="bg-dot active" data-bg="cream" type="button" title="奶油暖桌" aria-label="奶油暖桌"></button>
+              <button class="bg-dot" data-bg="light" type="button" title="柔白晴光" aria-label="柔白晴光"></button>
+              <button class="bg-dot" data-bg="sakura" type="button" title="浅粉瓷釉" aria-label="浅粉瓷釉"></button>
+              <button class="bg-dot" data-bg="dark" type="button" title="深炭展台" aria-label="深炭展台"></button>
+            </div>
+            <button id="mobile-stage-toggle" class="mini-btn show-mobile-only" type="button" aria-expanded="false">⤢ 放大</button>
           </div>
-          <button id="mobile-stage-toggle" class="mini-btn show-mobile-only" type="button" aria-expanded="false">⤢ 放大</button>
         </div>
-      </div>
 
-      <div id="stage-wrap" class="stage-wrap cream">
-        <div class="stage-spotlight" aria-hidden="true"></div>
-        <div id="pet-name-tag" class="pet-name-tag">
-          <span class="tag-dot"></span>
-          <strong id="tag-pet-name">元气柴犬</strong>
-          <small id="tag-pet-author">by VibePaw Studio</small>
-        </div>
-        <div id="stage-tip" class="stage-tip" data-i18n="stageTip">拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头</div>
-        <canvas id="stage3d"></canvas>
-        <canvas id="stage2d"></canvas>
-        <div id="stage-fallback" class="stage-fallback" hidden role="status" aria-live="polite">
-          <div class="sf-card">
-            <p id="sf-title" class="sf-title" data-i18n="stageFallbackTitle">3D 捏宠舞台暂时未能启动</p>
-            <p id="sf-desc" class="sf-desc" data-i18n="stageFallbackDesc">请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后继续创作。</p>
-            <button id="sf-retry" class="mini-btn sf-retry" type="button" data-i18n="stageFallbackRetry">刷新重试</button>
+        <div id="stage-wrap" class="stage-wrap cream">
+          <div class="stage-spotlight" aria-hidden="true"></div>
+          <div id="pet-name-tag" class="pet-name-tag">
+            <span class="tag-dot"></span>
+            <strong id="tag-pet-name">元气柴犬</strong>
+            <small id="tag-pet-author">by VibePaw Studio</small>
+          </div>
+          <div id="stage-tip" class="stage-tip" data-i18n="stageTip">拖拽旋转 360° · 敲键盘打字 · 点脑袋摸头</div>
+          <canvas id="stage3d"></canvas>
+          <canvas id="stage2d"></canvas>
+          <div id="stage-fallback" class="stage-fallback" hidden role="status" aria-live="polite">
+            <div class="sf-card">
+              <p id="sf-title" class="sf-title" data-i18n="stageFallbackTitle">3D 捏宠舞台暂时未能启动</p>
+              <p id="sf-desc" class="sf-desc" data-i18n="stageFallbackDesc">请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后继续创作。</p>
+              <button id="sf-retry" class="mini-btn sf-retry" type="button" data-i18n="stageFallbackRetry">刷新重试</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="demo-bar">
-        <button id="act-type" class="act-btn" type="button" data-i18n="actType">模拟打字</button>
-        <button id="act-pet" class="act-btn" type="button" data-i18n="actPet">摸头</button>
-        <button id="act-shield" class="act-btn" type="button" data-i18n="actShield">捂眼盾</button>
-        <button id="act-cheer" class="act-btn" type="button" data-i18n="actCheer">庆祝</button>
-        <button id="act-random" class="act-btn gold" type="button" data-i18n="actRandom">灵感盲盒</button>
-      </div>
+        <div class="demo-bar">
+          <button id="act-type" class="act-btn" type="button" data-i18n="actType">模拟打字</button>
+          <button id="act-pet" class="act-btn" type="button" data-i18n="actPet">摸头</button>
+          <button id="act-shield" class="act-btn" type="button" data-i18n="actShield">捂眼盾</button>
+          <button id="act-cheer" class="act-btn" type="button" data-i18n="actCheer">庆祝</button>
+          <button id="act-random" class="act-btn gold" type="button" data-i18n="actRandom">灵感盲盒</button>
+        </div>
 
-      <!-- 桌面端传播与一键导入操作台 -->
-      <section class="share-dock">
-        <div class="sd-head">
-          <div class="sd-title-row">
-            <strong data-i18n="shareTitle">导入到 VibePaw 桌面端 &amp; 分享作品</strong>
-            <button id="btn-guide-open" class="guide-pill" type="button" data-i18n="btnGuide">导入步骤</button>
+        <!-- 桌面端传播与一键导入操作台 -->
+        <section class="share-dock">
+          <div class="sd-head">
+            <div class="sd-title-row">
+              <strong data-i18n="shareTitle">导入到 VibePaw 桌面端 &amp; 分享作品</strong>
+              <button id="btn-guide-open" class="guide-pill" type="button" data-i18n="btnGuide">导入步骤</button>
+            </div>
+            <small data-i18n="shareSub">复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 <code class="ws-ext">.vibepaw-pet.json</code> 拖进桌宠窗口即可生效</small>
           </div>
-          <small data-i18n="shareSub">复制链接，右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」，或导出 <code class="ws-ext">.vibepaw-pet.json</code> 拖进桌宠窗口即可生效</small>
-        </div>
-        <div class="sd-buttons">
-          <button id="btn-copy-url" class="primary-btn" type="button" data-i18n="btnCopyUrl">复制桌宠导入链接</button>
-          <button id="btn-copy-promo" class="mini-btn accent" type="button" data-i18n="btnCopyPromo">复制分享文案</button>
-          <button id="btn-poster" class="mini-btn" type="button" data-i18n="btnPoster">生成展示海报</button>
-          <button id="btn-export-file" class="mini-btn" type="button" data-i18n="btnExport">导出文件</button>
-          <button id="btn-import-open" class="mini-btn" type="button" data-i18n="btnImport">导入 / 二创</button>
-        </div>
+          <div class="sd-buttons">
+            <button id="btn-copy-url" class="primary-btn" type="button" data-i18n="btnCopyUrl">复制桌宠导入链接</button>
+            <button id="btn-copy-promo" class="mini-btn accent" type="button" data-i18n="btnCopyPromo">复制分享文案</button>
+            <button id="btn-poster" class="mini-btn" type="button" data-i18n="btnPoster">生成展示海报</button>
+            <button id="btn-export-file" class="mini-btn" type="button" data-i18n="btnExport">导出文件</button>
+            <button id="btn-import-open" class="mini-btn" type="button" data-i18n="btnImport">导入 / 二创</button>
+          </div>
+        </section>
       </section>
 
+      <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板 -->
+      <aside class="editor-pane">
+        <!-- 体型骨架 / Body Archetype：9 物种一键切换（始终置顶，切模板 / 随机 / 导入自动同步高亮） -->
+        <section class="species-picker" aria-labelledby="species-title">
+          <div class="species-head">
+            <span id="species-title" class="species-title" data-i18n="speciesTitle">体型骨架</span>
+            <span class="species-sub" data-i18n="speciesSub">9 种物种一键切换，配色与装扮随后自由改</span>
+          </div>
+          <div id="species-grid" class="species-grid" role="radiogroup" aria-labelledby="species-title"></div>
+        </section>
+        <div class="ed-tabs" role="tablist">
+          <button class="tab-btn active" data-tab="presets" type="button" data-i18n="tabPresets">灵感模板</button>
+          <button class="tab-btn" data-tab="body" type="button" data-i18n="tabBody">外形五官</button>
+          <button class="tab-btn" data-tab="style" type="button" data-i18n="tabStyle">穿搭装饰</button>
+          <button class="tab-btn" data-tab="colors" type="button" data-i18n="tabColors">配色键鼠</button>
+          <button class="tab-btn" data-tab="blocks" type="button" data-i18n="tabBlocks">积木拼装</button>
+        </div>
+
+        <!-- Tab 1: 灵感模板 (16 款分类预设) -->
+        <div class="tab-panel" data-panel="presets">
+          <p class="panel-note" data-i18n="presetNote">无需任何 3D 或 AI 基础：先挑一只喜欢的官方盲盒模板作为起点，再自由换耳朵、帽子、眼镜和配色！</p>
+          <div id="preset-cats" class="chip-grid preset-cats" role="tablist">
+            <button class="chip active" data-cat="all" type="button" data-i18n="catAll">✨ 全部 (16)</button>
+            <button class="chip" data-cat="animals" type="button" data-i18n="catAnimals">🐾 萌宠动物</button>
+            <button class="chip" data-cat="cute" type="button" data-i18n="catCute">🎀 软萌治愈</button>
+            <button class="chip" data-cat="fantasy" type="button" data-i18n="catFantasy">🔮 奇幻童话</button>
+            <button class="chip" data-cat="cyber" type="button" data-i18n="catCyber">🤖 赛博酷玩</button>
+          </div>
+          <div id="preset-grid" class="preset-grid"></div>
+        </div>
+
+        <!-- Tab 2: 外形与五官 -->
+        <div class="tab-panel" data-panel="body" hidden>
+          <div class="form-grid-2">
+            <label class="field">
+              <span data-i18n="fName">角色名称</span>
+              <input id="in-name" type="text" maxlength="24" />
+            </label>
+            <label class="field">
+              <span data-i18n="fAuthor">创作者署名</span>
+              <input id="in-author" type="text" maxlength="24" />
+            </label>
+          </div>
+
+          <div class="section-lbl" data-i18n="fArch">基础体型 (6)</div>
+          <div class="chip-grid" id="arch-chips">
+            <button class="chip" data-arch="chubby" type="button" data-i18n="archChubby">🍙 圆润团子</button>
+            <button class="chip" data-arch="plush" type="button" data-i18n="archPlush">🧸 大头玩偶</button>
+            <button class="chip" data-arch="pear" type="button" data-i18n="archPear">🍐 梨形萌团</button>
+            <button class="chip" data-arch="cat" type="button" data-i18n="archCat">🐱 经典猫咪</button>
+            <button class="chip" data-arch="tall" type="button" data-i18n="archTall">🐰 修长软萌</button>
+            <button class="chip" data-arch="cube" type="button" data-i18n="archCube">🤖 方块机甲</button>
+          </div>
+
+          <div class="slider-grid">
+            <label class="slider-row"><span data-i18n="sHead">头部大小</span><input id="in-head-scale" type="range" min="0.75" max="1.30" step="0.02" /><output id="out-head-scale"></output></label>
+            <label class="slider-row"><span data-i18n="sBody">身体大小</span><input id="in-body-scale" type="range" min="0.75" max="1.30" step="0.02" /><output id="out-body-scale"></output></label>
+            <label class="slider-row"><span data-i18n="sChubby">圆润度</span><input id="in-chubby" type="range" min="0.80" max="1.30" step="0.02" /><output id="out-chubby"></output></label>
+          </div>
+
+          <div class="section-lbl" data-i18n="fEars">耳朵 / 头角 (14)</div>
+          <div class="chip-grid" id="ear-chips">
+            <button class="chip" data-ear="cat" type="button" data-i18n="earCat">🐱 猫耳</button>
+            <button class="chip" data-ear="bunny" type="button" data-i18n="earBunny">🐰 竖兔耳</button>
+            <button class="chip" data-ear="lop" type="button" data-i18n="earLop">🐰 垂耳</button>
+            <button class="chip" data-ear="puppy" type="button" data-i18n="earPuppy">🐶 软狗耳</button>
+            <button class="chip" data-ear="bear" type="button" data-i18n="earBear">🐻 熊耳</button>
+            <button class="chip" data-ear="panda" type="button" data-i18n="earPanda">🐼 熊猫耳</button>
+            <button class="chip" data-ear="fox" type="button" data-i18n="earFox">🦊 狐耳</button>
+            <button class="chip" data-ear="mouse" type="button" data-i18n="earMouse">🐭 大圆耳</button>
+            <button class="chip" data-ear="capy" type="button" data-i18n="earCapy">🍊 水豚耳</button>
+            <button class="chip" data-ear="horns" type="button" data-i18n="earHorns">😈 恶魔角</button>
+            <button class="chip" data-ear="dragon" type="button" data-i18n="earDragon">🐉 小龙角</button>
+            <button class="chip" data-ear="antenna" type="button" data-i18n="earAntenna">📡 呆毛天线</button>
+            <button class="chip" data-ear="sprout" type="button" data-i18n="earSprout">🌱 小嫩芽</button>
+            <button class="chip" data-ear="none" type="button" data-i18n="noneLabel">无</button>
+          </div>
+          <div class="slider-grid">
+            <label class="slider-row"><span data-i18n="sEarSize">耳角大小</span><input id="in-ear-size" type="range" min="0.60" max="1.50" step="0.02" /><output id="out-ear-size"></output></label>
+            <label class="slider-row"><span data-i18n="sEarSpread">耳角间距</span><input id="in-ear-spread" type="range" min="0.70" max="1.40" step="0.02" /><output id="out-ear-spread"></output></label>
+          </div>
+
+          <div class="section-lbl" data-i18n="fEyes">眼睛神态 (11)</div>
+          <div class="chip-grid" id="eye-chips">
+            <button class="chip" data-eye="round" type="button" data-i18n="eyeRound">圆豆眼</button>
+            <button class="chip" data-eye="sparkle" type="button" data-i18n="eyeSparkle">✨ 水灵大眼</button>
+            <button class="chip" data-eye="star" type="button" data-i18n="eyeStar">⭐ 星星眼</button>
+            <button class="chip" data-eye="heart" type="button" data-i18n="eyeHeart">💗 爱心眼</button>
+            <button class="chip" data-eye="happy" type="button" data-i18n="eyeHappy">⌒ 笑眼</button>
+            <button class="chip" data-eye="wink" type="button" data-i18n="eyeWink">😉 俏皮眨眼</button>
+            <button class="chip" data-eye="cat" type="button" data-i18n="eyeCat">🐱 酷猫瞳</button>
+            <button class="chip" data-eye="dot" type="button" data-i18n="eyeDot">• 豆豆呆萌</button>
+            <button class="chip" data-eye="angry" type="button" data-i18n="eyeAngry">😤 奶凶眼</button>
+            <button class="chip" data-eye="visor" type="button" data-i18n="eyeVisor">🕶️ 机甲目镜</button>
+            <button class="chip" data-eye="sleepy" type="button" data-i18n="eyeSleepy">😴 慵懒眼</button>
+          </div>
+
+          <div class="section-lbl" data-i18n="fMouth">嘴巴表情 (10)</div>
+          <div class="chip-grid" id="mouth-chips">
+            <button class="chip" data-mouth="cat" type="button" data-i18n="mCat">:3 猫嘴</button>
+            <button class="chip" data-mouth="smile" type="button" data-i18n="mSmile">◡ 微笑</button>
+            <button class="chip" data-mouth="open" type="button" data-i18n="mOpen">😮 开心张嘴</button>
+            <button class="chip" data-mouth="fang" type="button" data-i18n="mFang">😈 小虎牙</button>
+            <button class="chip" data-mouth="tongue" type="button" data-i18n="mTongue">😋 吐舌卖萌</button>
+            <button class="chip" data-mouth="beak" type="button" data-i18n="mBeak">🐤 小尖喙</button>
+            <button class="chip" data-mouth="mustache" type="button" data-i18n="mMustache">🥸 绅士胡子</button>
+            <button class="chip" data-mouth="kiss" type="button" data-i18n="mKiss">😗 嘟嘟嘴</button>
+            <button class="chip" data-mouth="wavy" type="button" data-i18n="mWavy">〰️ 波浪嘴</button>
+            <button class="chip" data-mouth="flat" type="button" data-i18n="mFlat">😐 一字口</button>
+          </div>
+
+          <label class="switch-row">
+            <span data-i18n="fBlush">元气腮红</span>
+            <input id="in-blush" type="checkbox" />
+          </label>
+
+          <div class="section-lbl" data-i18n="fPattern">毛色花纹 / 印记 (8)</div>
+          <div class="chip-grid" id="pattern-chips">
+            <button class="chip" data-pattern="none" type="button" data-i18n="patNone">纯色</button>
+            <button class="chip" data-pattern="panda" type="button" data-i18n="patPanda">🐼 熊猫眼圈</button>
+            <button class="chip" data-pattern="calico" type="button" data-i18n="patCalico">🐱 三花斑块</button>
+            <button class="chip" data-pattern="tabby" type="button" data-i18n="patTabby">🐯 虎斑额纹</button>
+            <button class="chip" data-pattern="tuxedo" type="button" data-i18n="patTuxedo">🤵 礼服猫</button>
+            <button class="chip" data-pattern="spots" type="button" data-i18n="patSpots">🐄 奶牛斑点</button>
+            <button class="chip" data-pattern="heart-belly" type="button" data-i18n="patHeart">💗 爱心肚皮</button>
+            <button class="chip" data-pattern="star-belly" type="button" data-i18n="patStar">⭐ 星星肚皮</button>
+          </div>
+
+          <div class="section-lbl" data-i18n="fTail">尾巴 / 背部装饰 (12)</div>
+          <div class="chip-grid" id="tail-chips">
+            <button class="chip" data-tail="cat" type="button" data-i18n="tailCat">长猫尾</button>
+            <button class="chip" data-tail="fox" type="button" data-i18n="tailFox">蓬松狐尾</button>
+            <button class="chip" data-tail="shiba" type="button" data-i18n="tailShiba">🐕 柴犬卷尾</button>
+            <button class="chip" data-tail="bunny" type="button" data-i18n="tailBunny">圆绒球</button>
+            <button class="chip" data-tail="devil" type="button" data-i18n="tailDevil">恶魔尾</button>
+            <button class="chip" data-tail="dragon" type="button" data-i18n="tailDragon">🐉 小龙尾</button>
+            <button class="chip" data-tail="mermaid" type="button" data-i18n="tailMermaid">🧜 小鱼尾</button>
+            <button class="chip" data-tail="wings" type="button" data-i18n="tailWings">👼 天使翼</button>
+            <button class="chip" data-tail="bat-wings" type="button" data-i18n="tailBat">🦇 蝙蝠翼</button>
+            <button class="chip" data-tail="backpack" type="button" data-i18n="tailBackpack">🎒 小书包</button>
+            <button class="chip" data-tail="ribbon-back" type="button" data-i18n="tailRibbon">🎀 背后蝴蝶结</button>
+            <button class="chip" data-tail="none" type="button" data-i18n="noneLabel">无</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: 穿搭与配饰 (独立头饰 + 独立面饰 + 独立穿搭 + 表面质感) -->
+        <div class="tab-panel" data-panel="style" hidden>
+          <div class="section-lbl" data-i18n="fFinish">手办表面质感 (4)</div>
+          <div class="chip-grid" id="finish-chips">
+            <button class="chip" data-finish="vinyl" type="button" data-i18n="finVinyl">✨ 盲盒手办</button>
+            <button class="chip" data-finish="matte" type="button" data-i18n="finMatte">🧶 绒毛哑光</button>
+            <button class="chip" data-finish="glossy" type="button" data-i18n="finGlossy">🍬 瓷釉光泽</button>
+            <button class="chip" data-finish="flat" type="button" data-i18n="finFlat">🎨 平面卡通</button>
+          </div>
+
+          <div class="section-head-row">
+            <span class="section-lbl" data-i18n="fAcc">头饰 / 帽子 (17)</span>
+            <label class="inline-color"><span data-i18n="cAccCol">头饰色</span><input id="c-acc-inline" type="color" /></label>
+          </div>
+          <div class="chip-grid" id="acc-chips">
+            <button class="chip" data-acc="none" type="button" data-i18n="noneLabel">无</button>
+            <button class="chip" data-acc="orange" type="button" data-i18n="accOrange">🍊 小橘子</button>
+            <button class="chip" data-acc="sprout-leaf" type="button" data-i18n="accSprout">🌱 双叶小草</button>
+            <button class="chip" data-acc="flower" type="button" data-i18n="accFlower">🌸 小花朵</button>
+            <button class="chip" data-acc="bow" type="button" data-i18n="accBow">🎀 头顶蝴蝶结</button>
+            <button class="chip" data-acc="ribbon-side" type="button" data-i18n="accRibbonSide">🎀 侧边蝴蝶结</button>
+            <button class="chip" data-acc="beret" type="button" data-i18n="accBeret">🧢 贝雷帽</button>
+            <button class="chip" data-acc="cap" type="button" data-i18n="accCap">🧢 棒球帽</button>
+            <button class="chip" data-acc="witch-hat" type="button" data-i18n="accWitch">🧙 巫师帽</button>
+            <button class="chip" data-acc="tophat" type="button" data-i18n="accTophat">🎩 绅士礼帽</button>
+            <button class="chip" data-acc="chef-hat" type="button" data-i18n="accChef">👨‍🍳 小厨师帽</button>
+            <button class="chip" data-acc="santa-hat" type="button" data-i18n="accSanta">🎅 圣诞帽</button>
+            <button class="chip" data-acc="crown" type="button" data-i18n="accCrown">👑 皇冠</button>
+            <button class="chip" data-acc="halo" type="button" data-i18n="accHalo">✨ 光环</button>
+            <button class="chip" data-acc="headphones" type="button" data-i18n="accHeadphones">🎧 耳机</button>
+            <button class="chip" data-acc="cat-phones" type="button" data-i18n="accCatPhones">🐱 猫耳耳机</button>
+            <button class="chip" data-acc="visor" type="button" data-i18n="accVisor">🕶️ 护目镜</button>
+          </div>
+
+          <div class="section-head-row">
+            <span class="section-lbl" data-i18n="fFacewear">眼镜 / 面部配饰 (8)</span>
+            <label class="inline-color"><span data-i18n="cFwCol">面饰色</span><input id="c-fw-inline" type="color" /></label>
+          </div>
+          <div class="chip-grid" id="facewear-chips">
+            <button class="chip" data-fw="none" type="button" data-i18n="noneLabel">无</button>
+            <button class="chip" data-fw="round-glasses" type="button" data-i18n="fwRound">👓 圆框学霸</button>
+            <button class="chip" data-fw="square-glasses" type="button" data-i18n="fwSquare">🤓 极客方框</button>
+            <button class="chip" data-fw="sunglasses" type="button" data-i18n="fwSun">🕶️ 酷炫墨镜</button>
+            <button class="chip" data-fw="star-glasses" type="button" data-i18n="fwStar">⭐ 星形眼镜</button>
+            <button class="chip" data-fw="monocle" type="button" data-i18n="fwMonocle">🧐 绅士单片镜</button>
+            <button class="chip" data-fw="bandaid" type="button" data-i18n="fwBandaid">🩹 脸颊创可贴</button>
+            <button class="chip" data-fw="mask" type="button" data-i18n="fwMask">😷 萌系口罩</button>
+          </div>
+
+          <div class="section-head-row">
+            <span class="section-lbl" data-i18n="fOutfit">颈饰 / 穿搭服装 (9)</span>
+            <label class="inline-color"><span data-i18n="cOutfitCol">穿搭色</span><input id="c-outfit-inline" type="color" /></label>
+          </div>
+          <div class="chip-grid" id="outfit-chips">
+            <button class="chip" data-outfit="none" type="button" data-i18n="noneLabel">无</button>
+            <button class="chip" data-outfit="scarf" type="button" data-i18n="ofScarf">🧣 暖冬围巾</button>
+            <button class="chip" data-outfit="bowtie" type="button" data-i18n="ofBowtie">🎀 绅士领结</button>
+            <button class="chip" data-outfit="bell-collar" type="button" data-i18n="ofBell">🔔 招财铃铛</button>
+            <button class="chip" data-outfit="tie" type="button" data-i18n="ofTie">👔 打工人领带</button>
+            <button class="chip" data-outfit="bib" type="button" data-i18n="ofBib">🍼 可爱围兜</button>
+            <button class="chip" data-outfit="cape" type="button" data-i18n="ofCape">🦸 魔法披风</button>
+            <button class="chip" data-outfit="overalls" type="button" data-i18n="ofOveralls">👖 背带裤</button>
+            <button class="chip" data-outfit="hoodie" type="button" data-i18n="ofHoodie">🧥 卫衣兜帽</button>
+          </div>
+        </div>
+
+        <!-- Tab 4: 一键配色与键鼠 -->
+        <div class="tab-panel" data-panel="colors" hidden>
+          <div class="section-lbl" data-i18n="cQuickTitle">✨ 一键审美配色方案（推荐新手）</div>
+          <div id="quick-palettes" class="palette-grid"></div>
+
+          <div class="section-lbl" data-i18n="cCharTitle">角色精细调色</div>
+          <div class="color-grid">
+            <label class="color-item"><span data-i18n="cPrimary">主毛色</span><input id="c-primary" type="color" /></label>
+            <label class="color-item"><span data-i18n="cSecondary">肚皮/面罩</span><input id="c-secondary" type="color" /></label>
+            <label class="color-item"><span data-i18n="cAccent">耳内/点缀</span><input id="c-accent" type="color" /></label>
+            <label class="color-item"><span data-i18n="cOutline">描边色</span><input id="c-outline" type="color" /></label>
+            <label class="color-item"><span data-i18n="cEye">眼眸色</span><input id="c-eye" type="color" /></label>
+            <label class="color-item"><span data-i18n="cCheek">腮红色</span><input id="c-cheek" type="color" /></label>
+            <label class="color-item"><span data-i18n="cAccCol">头饰色</span><input id="c-acc" type="color" /></label>
+            <label class="color-item"><span data-i18n="cFwCol">面饰色</span><input id="c-fw" type="color" /></label>
+            <label class="color-item"><span data-i18n="cOutfitCol">穿搭色</span><input id="c-outfit" type="color" /></label>
+          </div>
+
+          <div class="section-lbl" data-i18n="cKbPresetTitle">键鼠桌搭预设（无线鼠标同步变色）</div>
+          <div id="kb-presets" class="chip-grid"></div>
+
+          <div class="section-lbl" data-i18n="cKbCustomTitle">键盘自定义调色</div>
+          <div class="color-grid">
+            <label class="color-item"><span data-i18n="kBoard">底壳</span><input id="k-board" type="color" /></label>
+            <label class="color-item"><span data-i18n="kDeck">内框</span><input id="k-deck" type="color" /></label>
+            <label class="color-item"><span data-i18n="kKey">键帽</span><input id="k-key" type="color" /></label>
+            <label class="color-item"><span data-i18n="kMod">功能键</span><input id="k-mod" type="color" /></label>
+            <label class="color-item"><span data-i18n="kAccent">高亮键</span><input id="k-accent" type="color" /></label>
+            <label class="color-item"><span data-i18n="kHit">击键光</span><input id="k-hit" type="color" /></label>
+          </div>
+        </div>
+
+        <!-- Tab 5: 快捷装饰 & 自由 3D 积木拼装 -->
+        <div class="tab-panel" data-panel="blocks" hidden>
+          <div class="section-lbl" data-i18n="stampTitle">⚡ 一键快捷装饰（无需调坐标）</div>
+          <div id="stamp-grid" class="chip-grid"></div>
+
+          <div class="section-head-row">
+            <span class="section-lbl" data-i18n="blkCustomTitle">🧩 自由 3D 积木（最多 24 个）</span>
+            <button id="blk-clear-all" class="mini-btn danger" type="button" hidden data-i18n="blkClear">清空全部</button>
+          </div>
+          <div class="blk-add-bar">
+            <button class="mini-btn" data-add-blk="sphere" type="button" data-i18n="addSphere">+ 球体</button>
+            <button class="mini-btn" data-add-blk="box" type="button" data-i18n="addBox">+ 方块</button>
+            <button class="mini-btn" data-add-blk="capsule" type="button" data-i18n="addCapsule">+ 胶囊</button>
+            <button class="mini-btn" data-add-blk="cone" type="button" data-i18n="addCone">+ 圆锥</button>
+            <button class="mini-btn" data-add-blk="torus" type="button" data-i18n="addTorus">+ 圆环</button>
+            <button class="mini-btn" data-add-blk="star" type="button" data-i18n="addStar">+ 星芒</button>
+            <button class="mini-btn" data-add-blk="heart" type="button" data-i18n="addHeart">+ 爱心</button>
+            <button class="mini-btn" data-add-blk="cylinder" type="button" data-i18n="addCyl">+ 圆柱</button>
+          </div>
+
+          <div id="blk-list" class="blk-list"></div>
+
+          <div id="blk-inspector" class="blk-inspector" hidden>
+            <div class="bi-head">
+              <strong id="bi-title">积木参数</strong>
+              <div class="bi-actions">
+                <button id="bi-mirror" class="mini-btn" type="button" title="按 X 轴复制镜像对称积木" data-i18n="biMirror">🪞 对称</button>
+                <button id="bi-dup" class="mini-btn" type="button" title="复制一个相同积木" data-i18n="biDup">📋 复制</button>
+                <button id="bi-del" class="mini-btn danger" type="button" data-i18n="biDel">删除</button>
+              </div>
+            </div>
+
+            <div class="snap-row" id="bi-snaps">
+              <span class="snap-lbl" data-i18n="biSnap">快捷定位</span>
+              <button class="orb-btn" data-snap="top" type="button" data-i18n="snapTop">头顶</button>
+              <button class="orb-btn" data-snap="forehead" type="button" data-i18n="snapFore">额头</button>
+              <button class="orb-btn" data-snap="cheekL" type="button" data-i18n="snapCheek">脸颊</button>
+              <button class="orb-btn" data-snap="chest" type="button" data-i18n="snapChest">胸前</button>
+              <button class="orb-btn" data-snap="back" type="button" data-i18n="snapBack">背后</button>
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span data-i18n="biAttach">挂载部位</span>
+                <select id="bi-attach">
+                  <option value="head" data-i18n="optHead">跟随头部</option>
+                  <option value="body" data-i18n="optBody">跟随身体</option>
+                </select>
+              </label>
+              <label class="color-item"><span data-i18n="biColor">积木颜色</span><input id="bi-color" type="color" /></label>
+            </div>
+            <div class="slider-grid">
+              <label class="slider-row"><span data-i18n="biX">位置 X</span><input id="bi-x" type="range" min="-1.4" max="1.4" step="0.02" /><output id="bo-x"></output></label>
+              <label class="slider-row"><span data-i18n="biY">位置 Y</span><input id="bi-y" type="range" min="-1.0" max="1.4" step="0.02" /><output id="bo-y"></output></label>
+              <label class="slider-row"><span data-i18n="biZ">位置 Z</span><input id="bi-z" type="range" min="-1.2" max="1.2" step="0.02" /><output id="bo-z"></output></label>
+              <label class="slider-row"><span data-i18n="biSX">缩放 X</span><input id="bi-sx" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sx"></output></label>
+              <label class="slider-row"><span data-i18n="biSY">缩放 Y</span><input id="bi-sy" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sy"></output></label>
+              <label class="slider-row"><span data-i18n="biSZ">缩放 Z</span><input id="bi-sz" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sz"></output></label>
+              <label class="slider-row"><span data-i18n="biRX">旋转 X</span><input id="bi-rx" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-rx"></output></label>
+              <label class="slider-row"><span data-i18n="biRY">旋转 Y</span><input id="bi-ry" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-ry"></output></label>
+              <label class="slider-row"><span data-i18n="biRZ">旋转 Z</span><input id="bi-rz" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-rz"></output></label>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+    </div>
+
+    <!-- 两列下方独立的正常文档流区块：一键发布到工坊广场 · AI 协作捏宠 SKILL.md（桌面并排等高，窄屏单列堆叠） -->
+    <div class="ws-bottom">
       <!-- 温暖非模态「一键发布到工坊广场」内联区：必须显式勾选确认，绝不静默上传 -->
       <section class="plaza-dock" id="plaza-dock" aria-labelledby="plaza-dock-title">
         <div class="pd-head">
@@ -211,335 +527,26 @@
           <a id="plaza-open" class="mini-btn" href="plaza.html" data-i18n="plazaOpen">前往广场 ↗</a>
         </div>
       </section>
-    </section>
 
-    <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板 -->
-    <aside class="editor-pane">
-      <!-- 体型骨架 / Body Archetype：9 物种一键切换（始终置顶，切模板 / 随机 / 导入自动同步高亮） -->
-      <section class="species-picker" aria-labelledby="species-title">
-        <div class="species-head">
-          <span id="species-title" class="species-title" data-i18n="speciesTitle">体型骨架</span>
-          <span class="species-sub" data-i18n="speciesSub">9 种物种一键切换，配色与装扮随后自由改</span>
+      <!-- 暖纸感 AI 捏宠协作卡片（支持豆包 / WorkBuddy / Claude Code / Codex / Cursor） -->
+      <section class="ai-skill-card" id="ai-skill-card" aria-labelledby="ai-skill-title">
+        <div class="asc-head">
+          <div class="asc-title-wrap">
+            <span class="asc-kicker" data-i18n="aiCardKicker">AI 协作捏宠 · SKILL.md</span>
+            <h2 id="ai-skill-title" class="asc-title" data-i18n="aiCardTitle">让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠</h2>
+            <p class="asc-desc" data-i18n="aiCardDesc">在桌宠「偏好与工具」开启本机 Agent 捏宠接口即可实时热上桌，未开启也可复制 JSON 一键导入。</p>
+          </div>
+          <div class="asc-actions">
+            <button id="btn-copy-ai-prompt" class="primary-btn" type="button" data-i18n="aiCardCopyBtn">一键复制 AI 捏宠指令</button>
+            <a id="link-skill-md" class="mini-btn accent" href="./SKILL.md" target="_blank" rel="noopener" data-i18n="aiCardSkillLink">查看 SKILL.md ↗</a>
+          </div>
         </div>
-        <div id="species-grid" class="species-grid" role="radiogroup" aria-labelledby="species-title"></div>
+        <div class="asc-prompt-box" role="region" aria-label="AI 捏宠指令预览">
+          <span class="asc-prompt-label" data-i18n="aiCardPromptLabel">通用一句指令</span>
+          <code id="ai-skill-prompt-text" class="asc-prompt-code" data-i18n="aiCardPromptText">请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠，校验通过后直接帮我热加载到 VibePaw 桌面端！</code>
+        </div>
       </section>
-      <div class="ed-tabs" role="tablist">
-        <button class="tab-btn active" data-tab="presets" type="button" data-i18n="tabPresets">灵感模板</button>
-        <button class="tab-btn" data-tab="body" type="button" data-i18n="tabBody">外形五官</button>
-        <button class="tab-btn" data-tab="style" type="button" data-i18n="tabStyle">穿搭装饰</button>
-        <button class="tab-btn" data-tab="colors" type="button" data-i18n="tabColors">配色键鼠</button>
-        <button class="tab-btn" data-tab="blocks" type="button" data-i18n="tabBlocks">积木拼装</button>
-      </div>
-
-      <!-- Tab 1: 灵感模板 (16 款分类预设) -->
-      <div class="tab-panel" data-panel="presets">
-        <p class="panel-note" data-i18n="presetNote">无需任何 3D 或 AI 基础：先挑一只喜欢的官方盲盒模板作为起点，再自由换耳朵、帽子、眼镜和配色！</p>
-        <div id="preset-cats" class="chip-grid preset-cats" role="tablist">
-          <button class="chip active" data-cat="all" type="button" data-i18n="catAll">✨ 全部 (16)</button>
-          <button class="chip" data-cat="animals" type="button" data-i18n="catAnimals">🐾 萌宠动物</button>
-          <button class="chip" data-cat="cute" type="button" data-i18n="catCute">🎀 软萌治愈</button>
-          <button class="chip" data-cat="fantasy" type="button" data-i18n="catFantasy">🔮 奇幻童话</button>
-          <button class="chip" data-cat="cyber" type="button" data-i18n="catCyber">🤖 赛博酷玩</button>
-        </div>
-        <div id="preset-grid" class="preset-grid"></div>
-      </div>
-
-      <!-- Tab 2: 外形与五官 -->
-      <div class="tab-panel" data-panel="body" hidden>
-        <div class="form-grid-2">
-          <label class="field">
-            <span data-i18n="fName">角色名称</span>
-            <input id="in-name" type="text" maxlength="24" />
-          </label>
-          <label class="field">
-            <span data-i18n="fAuthor">创作者署名</span>
-            <input id="in-author" type="text" maxlength="24" />
-          </label>
-        </div>
-
-        <div class="section-lbl" data-i18n="fArch">基础体型 (6)</div>
-        <div class="chip-grid" id="arch-chips">
-          <button class="chip" data-arch="chubby" type="button" data-i18n="archChubby">🍙 圆润团子</button>
-          <button class="chip" data-arch="plush" type="button" data-i18n="archPlush">🧸 大头玩偶</button>
-          <button class="chip" data-arch="pear" type="button" data-i18n="archPear">🍐 梨形萌团</button>
-          <button class="chip" data-arch="cat" type="button" data-i18n="archCat">🐱 经典猫咪</button>
-          <button class="chip" data-arch="tall" type="button" data-i18n="archTall">🐰 修长软萌</button>
-          <button class="chip" data-arch="cube" type="button" data-i18n="archCube">🤖 方块机甲</button>
-        </div>
-
-        <div class="slider-grid">
-          <label class="slider-row"><span data-i18n="sHead">头部大小</span><input id="in-head-scale" type="range" min="0.75" max="1.30" step="0.02" /><output id="out-head-scale"></output></label>
-          <label class="slider-row"><span data-i18n="sBody">身体大小</span><input id="in-body-scale" type="range" min="0.75" max="1.30" step="0.02" /><output id="out-body-scale"></output></label>
-          <label class="slider-row"><span data-i18n="sChubby">圆润度</span><input id="in-chubby" type="range" min="0.80" max="1.30" step="0.02" /><output id="out-chubby"></output></label>
-        </div>
-
-        <div class="section-lbl" data-i18n="fEars">耳朵 / 头角 (14)</div>
-        <div class="chip-grid" id="ear-chips">
-          <button class="chip" data-ear="cat" type="button" data-i18n="earCat">🐱 猫耳</button>
-          <button class="chip" data-ear="bunny" type="button" data-i18n="earBunny">🐰 竖兔耳</button>
-          <button class="chip" data-ear="lop" type="button" data-i18n="earLop">🐰 垂耳</button>
-          <button class="chip" data-ear="puppy" type="button" data-i18n="earPuppy">🐶 软狗耳</button>
-          <button class="chip" data-ear="bear" type="button" data-i18n="earBear">🐻 熊耳</button>
-          <button class="chip" data-ear="panda" type="button" data-i18n="earPanda">🐼 熊猫耳</button>
-          <button class="chip" data-ear="fox" type="button" data-i18n="earFox">🦊 狐耳</button>
-          <button class="chip" data-ear="mouse" type="button" data-i18n="earMouse">🐭 大圆耳</button>
-          <button class="chip" data-ear="capy" type="button" data-i18n="earCapy">🍊 水豚耳</button>
-          <button class="chip" data-ear="horns" type="button" data-i18n="earHorns">😈 恶魔角</button>
-          <button class="chip" data-ear="dragon" type="button" data-i18n="earDragon">🐉 小龙角</button>
-          <button class="chip" data-ear="antenna" type="button" data-i18n="earAntenna">📡 呆毛天线</button>
-          <button class="chip" data-ear="sprout" type="button" data-i18n="earSprout">🌱 小嫩芽</button>
-          <button class="chip" data-ear="none" type="button" data-i18n="noneLabel">无</button>
-        </div>
-        <div class="slider-grid">
-          <label class="slider-row"><span data-i18n="sEarSize">耳角大小</span><input id="in-ear-size" type="range" min="0.60" max="1.50" step="0.02" /><output id="out-ear-size"></output></label>
-          <label class="slider-row"><span data-i18n="sEarSpread">耳角间距</span><input id="in-ear-spread" type="range" min="0.70" max="1.40" step="0.02" /><output id="out-ear-spread"></output></label>
-        </div>
-
-        <div class="section-lbl" data-i18n="fEyes">眼睛神态 (11)</div>
-        <div class="chip-grid" id="eye-chips">
-          <button class="chip" data-eye="round" type="button" data-i18n="eyeRound">圆豆眼</button>
-          <button class="chip" data-eye="sparkle" type="button" data-i18n="eyeSparkle">✨ 水灵大眼</button>
-          <button class="chip" data-eye="star" type="button" data-i18n="eyeStar">⭐ 星星眼</button>
-          <button class="chip" data-eye="heart" type="button" data-i18n="eyeHeart">💗 爱心眼</button>
-          <button class="chip" data-eye="happy" type="button" data-i18n="eyeHappy">⌒ 笑眼</button>
-          <button class="chip" data-eye="wink" type="button" data-i18n="eyeWink">😉 俏皮眨眼</button>
-          <button class="chip" data-eye="cat" type="button" data-i18n="eyeCat">🐱 酷猫瞳</button>
-          <button class="chip" data-eye="dot" type="button" data-i18n="eyeDot">• 豆豆呆萌</button>
-          <button class="chip" data-eye="angry" type="button" data-i18n="eyeAngry">😤 奶凶眼</button>
-          <button class="chip" data-eye="visor" type="button" data-i18n="eyeVisor">🕶️ 机甲目镜</button>
-          <button class="chip" data-eye="sleepy" type="button" data-i18n="eyeSleepy">😴 慵懒眼</button>
-        </div>
-
-        <div class="section-lbl" data-i18n="fMouth">嘴巴表情 (10)</div>
-        <div class="chip-grid" id="mouth-chips">
-          <button class="chip" data-mouth="cat" type="button" data-i18n="mCat">:3 猫嘴</button>
-          <button class="chip" data-mouth="smile" type="button" data-i18n="mSmile">◡ 微笑</button>
-          <button class="chip" data-mouth="open" type="button" data-i18n="mOpen">😮 开心张嘴</button>
-          <button class="chip" data-mouth="fang" type="button" data-i18n="mFang">😈 小虎牙</button>
-          <button class="chip" data-mouth="tongue" type="button" data-i18n="mTongue">😋 吐舌卖萌</button>
-          <button class="chip" data-mouth="beak" type="button" data-i18n="mBeak">🐤 小尖喙</button>
-          <button class="chip" data-mouth="mustache" type="button" data-i18n="mMustache">🥸 绅士胡子</button>
-          <button class="chip" data-mouth="kiss" type="button" data-i18n="mKiss">😗 嘟嘟嘴</button>
-          <button class="chip" data-mouth="wavy" type="button" data-i18n="mWavy">〰️ 波浪嘴</button>
-          <button class="chip" data-mouth="flat" type="button" data-i18n="mFlat">😐 一字口</button>
-        </div>
-
-        <label class="switch-row">
-          <span data-i18n="fBlush">元气腮红</span>
-          <input id="in-blush" type="checkbox" />
-        </label>
-
-        <div class="section-lbl" data-i18n="fPattern">毛色花纹 / 印记 (8)</div>
-        <div class="chip-grid" id="pattern-chips">
-          <button class="chip" data-pattern="none" type="button" data-i18n="patNone">纯色</button>
-          <button class="chip" data-pattern="panda" type="button" data-i18n="patPanda">🐼 熊猫眼圈</button>
-          <button class="chip" data-pattern="calico" type="button" data-i18n="patCalico">🐱 三花斑块</button>
-          <button class="chip" data-pattern="tabby" type="button" data-i18n="patTabby">🐯 虎斑额纹</button>
-          <button class="chip" data-pattern="tuxedo" type="button" data-i18n="patTuxedo">🤵 礼服猫</button>
-          <button class="chip" data-pattern="spots" type="button" data-i18n="patSpots">🐄 奶牛斑点</button>
-          <button class="chip" data-pattern="heart-belly" type="button" data-i18n="patHeart">💗 爱心肚皮</button>
-          <button class="chip" data-pattern="star-belly" type="button" data-i18n="patStar">⭐ 星星肚皮</button>
-        </div>
-
-        <div class="section-lbl" data-i18n="fTail">尾巴 / 背部装饰 (12)</div>
-        <div class="chip-grid" id="tail-chips">
-          <button class="chip" data-tail="cat" type="button" data-i18n="tailCat">长猫尾</button>
-          <button class="chip" data-tail="fox" type="button" data-i18n="tailFox">蓬松狐尾</button>
-          <button class="chip" data-tail="shiba" type="button" data-i18n="tailShiba">🐕 柴犬卷尾</button>
-          <button class="chip" data-tail="bunny" type="button" data-i18n="tailBunny">圆绒球</button>
-          <button class="chip" data-tail="devil" type="button" data-i18n="tailDevil">恶魔尾</button>
-          <button class="chip" data-tail="dragon" type="button" data-i18n="tailDragon">🐉 小龙尾</button>
-          <button class="chip" data-tail="mermaid" type="button" data-i18n="tailMermaid">🧜 小鱼尾</button>
-          <button class="chip" data-tail="wings" type="button" data-i18n="tailWings">👼 天使翼</button>
-          <button class="chip" data-tail="bat-wings" type="button" data-i18n="tailBat">🦇 蝙蝠翼</button>
-          <button class="chip" data-tail="backpack" type="button" data-i18n="tailBackpack">🎒 小书包</button>
-          <button class="chip" data-tail="ribbon-back" type="button" data-i18n="tailRibbon">🎀 背后蝴蝶结</button>
-          <button class="chip" data-tail="none" type="button" data-i18n="noneLabel">无</button>
-        </div>
-      </div>
-
-      <!-- Tab 3: 穿搭与配饰 (独立头饰 + 独立面饰 + 独立穿搭 + 表面质感) -->
-      <div class="tab-panel" data-panel="style" hidden>
-        <div class="section-lbl" data-i18n="fFinish">手办表面质感 (4)</div>
-        <div class="chip-grid" id="finish-chips">
-          <button class="chip" data-finish="vinyl" type="button" data-i18n="finVinyl">✨ 盲盒手办</button>
-          <button class="chip" data-finish="matte" type="button" data-i18n="finMatte">🧶 绒毛哑光</button>
-          <button class="chip" data-finish="glossy" type="button" data-i18n="finGlossy">🍬 瓷釉光泽</button>
-          <button class="chip" data-finish="flat" type="button" data-i18n="finFlat">🎨 平面卡通</button>
-        </div>
-
-        <div class="section-head-row">
-          <span class="section-lbl" data-i18n="fAcc">头饰 / 帽子 (17)</span>
-          <label class="inline-color"><span data-i18n="cAccCol">头饰色</span><input id="c-acc-inline" type="color" /></label>
-        </div>
-        <div class="chip-grid" id="acc-chips">
-          <button class="chip" data-acc="none" type="button" data-i18n="noneLabel">无</button>
-          <button class="chip" data-acc="orange" type="button" data-i18n="accOrange">🍊 小橘子</button>
-          <button class="chip" data-acc="sprout-leaf" type="button" data-i18n="accSprout">🌱 双叶小草</button>
-          <button class="chip" data-acc="flower" type="button" data-i18n="accFlower">🌸 小花朵</button>
-          <button class="chip" data-acc="bow" type="button" data-i18n="accBow">🎀 头顶蝴蝶结</button>
-          <button class="chip" data-acc="ribbon-side" type="button" data-i18n="accRibbonSide">🎀 侧边蝴蝶结</button>
-          <button class="chip" data-acc="beret" type="button" data-i18n="accBeret">🧢 贝雷帽</button>
-          <button class="chip" data-acc="cap" type="button" data-i18n="accCap">🧢 棒球帽</button>
-          <button class="chip" data-acc="witch-hat" type="button" data-i18n="accWitch">🧙 巫师帽</button>
-          <button class="chip" data-acc="tophat" type="button" data-i18n="accTophat">🎩 绅士礼帽</button>
-          <button class="chip" data-acc="chef-hat" type="button" data-i18n="accChef">👨‍🍳 小厨师帽</button>
-          <button class="chip" data-acc="santa-hat" type="button" data-i18n="accSanta">🎅 圣诞帽</button>
-          <button class="chip" data-acc="crown" type="button" data-i18n="accCrown">👑 皇冠</button>
-          <button class="chip" data-acc="halo" type="button" data-i18n="accHalo">✨ 光环</button>
-          <button class="chip" data-acc="headphones" type="button" data-i18n="accHeadphones">🎧 耳机</button>
-          <button class="chip" data-acc="cat-phones" type="button" data-i18n="accCatPhones">🐱 猫耳耳机</button>
-          <button class="chip" data-acc="visor" type="button" data-i18n="accVisor">🕶️ 护目镜</button>
-        </div>
-
-        <div class="section-head-row">
-          <span class="section-lbl" data-i18n="fFacewear">眼镜 / 面部配饰 (8)</span>
-          <label class="inline-color"><span data-i18n="cFwCol">面饰色</span><input id="c-fw-inline" type="color" /></label>
-        </div>
-        <div class="chip-grid" id="facewear-chips">
-          <button class="chip" data-fw="none" type="button" data-i18n="noneLabel">无</button>
-          <button class="chip" data-fw="round-glasses" type="button" data-i18n="fwRound">👓 圆框学霸</button>
-          <button class="chip" data-fw="square-glasses" type="button" data-i18n="fwSquare">🤓 极客方框</button>
-          <button class="chip" data-fw="sunglasses" type="button" data-i18n="fwSun">🕶️ 酷炫墨镜</button>
-          <button class="chip" data-fw="star-glasses" type="button" data-i18n="fwStar">⭐ 星形眼镜</button>
-          <button class="chip" data-fw="monocle" type="button" data-i18n="fwMonocle">🧐 绅士单片镜</button>
-          <button class="chip" data-fw="bandaid" type="button" data-i18n="fwBandaid">🩹 脸颊创可贴</button>
-          <button class="chip" data-fw="mask" type="button" data-i18n="fwMask">😷 萌系口罩</button>
-        </div>
-
-        <div class="section-head-row">
-          <span class="section-lbl" data-i18n="fOutfit">颈饰 / 穿搭服装 (9)</span>
-          <label class="inline-color"><span data-i18n="cOutfitCol">穿搭色</span><input id="c-outfit-inline" type="color" /></label>
-        </div>
-        <div class="chip-grid" id="outfit-chips">
-          <button class="chip" data-outfit="none" type="button" data-i18n="noneLabel">无</button>
-          <button class="chip" data-outfit="scarf" type="button" data-i18n="ofScarf">🧣 暖冬围巾</button>
-          <button class="chip" data-outfit="bowtie" type="button" data-i18n="ofBowtie">🎀 绅士领结</button>
-          <button class="chip" data-outfit="bell-collar" type="button" data-i18n="ofBell">🔔 招财铃铛</button>
-          <button class="chip" data-outfit="tie" type="button" data-i18n="ofTie">👔 打工人领带</button>
-          <button class="chip" data-outfit="bib" type="button" data-i18n="ofBib">🍼 可爱围兜</button>
-          <button class="chip" data-outfit="cape" type="button" data-i18n="ofCape">🦸 魔法披风</button>
-          <button class="chip" data-outfit="overalls" type="button" data-i18n="ofOveralls">👖 背带裤</button>
-          <button class="chip" data-outfit="hoodie" type="button" data-i18n="ofHoodie">🧥 卫衣兜帽</button>
-        </div>
-      </div>
-
-      <!-- Tab 4: 一键配色与键鼠 -->
-      <div class="tab-panel" data-panel="colors" hidden>
-        <div class="section-lbl" data-i18n="cQuickTitle">✨ 一键审美配色方案（推荐新手）</div>
-        <div id="quick-palettes" class="palette-grid"></div>
-
-        <div class="section-lbl" data-i18n="cCharTitle">角色精细调色</div>
-        <div class="color-grid">
-          <label class="color-item"><span data-i18n="cPrimary">主毛色</span><input id="c-primary" type="color" /></label>
-          <label class="color-item"><span data-i18n="cSecondary">肚皮/面罩</span><input id="c-secondary" type="color" /></label>
-          <label class="color-item"><span data-i18n="cAccent">耳内/点缀</span><input id="c-accent" type="color" /></label>
-          <label class="color-item"><span data-i18n="cOutline">描边色</span><input id="c-outline" type="color" /></label>
-          <label class="color-item"><span data-i18n="cEye">眼眸色</span><input id="c-eye" type="color" /></label>
-          <label class="color-item"><span data-i18n="cCheek">腮红色</span><input id="c-cheek" type="color" /></label>
-          <label class="color-item"><span data-i18n="cAccCol">头饰色</span><input id="c-acc" type="color" /></label>
-          <label class="color-item"><span data-i18n="cFwCol">面饰色</span><input id="c-fw" type="color" /></label>
-          <label class="color-item"><span data-i18n="cOutfitCol">穿搭色</span><input id="c-outfit" type="color" /></label>
-        </div>
-
-        <div class="section-lbl" data-i18n="cKbPresetTitle">键鼠桌搭预设（无线鼠标同步变色）</div>
-        <div id="kb-presets" class="chip-grid"></div>
-
-        <div class="section-lbl" data-i18n="cKbCustomTitle">键盘自定义调色</div>
-        <div class="color-grid">
-          <label class="color-item"><span data-i18n="kBoard">底壳</span><input id="k-board" type="color" /></label>
-          <label class="color-item"><span data-i18n="kDeck">内框</span><input id="k-deck" type="color" /></label>
-          <label class="color-item"><span data-i18n="kKey">键帽</span><input id="k-key" type="color" /></label>
-          <label class="color-item"><span data-i18n="kMod">功能键</span><input id="k-mod" type="color" /></label>
-          <label class="color-item"><span data-i18n="kAccent">高亮键</span><input id="k-accent" type="color" /></label>
-          <label class="color-item"><span data-i18n="kHit">击键光</span><input id="k-hit" type="color" /></label>
-        </div>
-      </div>
-
-      <!-- Tab 5: 快捷装饰 & 自由 3D 积木拼装 -->
-      <div class="tab-panel" data-panel="blocks" hidden>
-        <div class="section-lbl" data-i18n="stampTitle">⚡ 一键快捷装饰（无需调坐标）</div>
-        <div id="stamp-grid" class="chip-grid"></div>
-
-        <div class="section-head-row">
-          <span class="section-lbl" data-i18n="blkCustomTitle">🧩 自由 3D 积木（最多 24 个）</span>
-          <button id="blk-clear-all" class="mini-btn danger" type="button" hidden data-i18n="blkClear">清空全部</button>
-        </div>
-        <div class="blk-add-bar">
-          <button class="mini-btn" data-add-blk="sphere" type="button" data-i18n="addSphere">+ 球体</button>
-          <button class="mini-btn" data-add-blk="box" type="button" data-i18n="addBox">+ 方块</button>
-          <button class="mini-btn" data-add-blk="capsule" type="button" data-i18n="addCapsule">+ 胶囊</button>
-          <button class="mini-btn" data-add-blk="cone" type="button" data-i18n="addCone">+ 圆锥</button>
-          <button class="mini-btn" data-add-blk="torus" type="button" data-i18n="addTorus">+ 圆环</button>
-          <button class="mini-btn" data-add-blk="star" type="button" data-i18n="addStar">+ 星芒</button>
-          <button class="mini-btn" data-add-blk="heart" type="button" data-i18n="addHeart">+ 爱心</button>
-          <button class="mini-btn" data-add-blk="cylinder" type="button" data-i18n="addCyl">+ 圆柱</button>
-        </div>
-
-        <div id="blk-list" class="blk-list"></div>
-
-        <div id="blk-inspector" class="blk-inspector" hidden>
-          <div class="bi-head">
-            <strong id="bi-title">积木参数</strong>
-            <div class="bi-actions">
-              <button id="bi-mirror" class="mini-btn" type="button" title="按 X 轴复制镜像对称积木" data-i18n="biMirror">🪞 对称</button>
-              <button id="bi-dup" class="mini-btn" type="button" title="复制一个相同积木" data-i18n="biDup">📋 复制</button>
-              <button id="bi-del" class="mini-btn danger" type="button" data-i18n="biDel">删除</button>
-            </div>
-          </div>
-
-          <div class="snap-row" id="bi-snaps">
-            <span class="snap-lbl" data-i18n="biSnap">快捷定位</span>
-            <button class="orb-btn" data-snap="top" type="button" data-i18n="snapTop">头顶</button>
-            <button class="orb-btn" data-snap="forehead" type="button" data-i18n="snapFore">额头</button>
-            <button class="orb-btn" data-snap="cheekL" type="button" data-i18n="snapCheek">脸颊</button>
-            <button class="orb-btn" data-snap="chest" type="button" data-i18n="snapChest">胸前</button>
-            <button class="orb-btn" data-snap="back" type="button" data-i18n="snapBack">背后</button>
-          </div>
-
-          <div class="form-grid-2">
-            <label class="field">
-              <span data-i18n="biAttach">挂载部位</span>
-              <select id="bi-attach">
-                <option value="head" data-i18n="optHead">跟随头部</option>
-                <option value="body" data-i18n="optBody">跟随身体</option>
-              </select>
-            </label>
-            <label class="color-item"><span data-i18n="biColor">积木颜色</span><input id="bi-color" type="color" /></label>
-          </div>
-          <div class="slider-grid">
-            <label class="slider-row"><span data-i18n="biX">位置 X</span><input id="bi-x" type="range" min="-1.4" max="1.4" step="0.02" /><output id="bo-x"></output></label>
-            <label class="slider-row"><span data-i18n="biY">位置 Y</span><input id="bi-y" type="range" min="-1.0" max="1.4" step="0.02" /><output id="bo-y"></output></label>
-            <label class="slider-row"><span data-i18n="biZ">位置 Z</span><input id="bi-z" type="range" min="-1.2" max="1.2" step="0.02" /><output id="bo-z"></output></label>
-            <label class="slider-row"><span data-i18n="biSX">缩放 X</span><input id="bi-sx" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sx"></output></label>
-            <label class="slider-row"><span data-i18n="biSY">缩放 Y</span><input id="bi-sy" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sy"></output></label>
-            <label class="slider-row"><span data-i18n="biSZ">缩放 Z</span><input id="bi-sz" type="range" min="0.05" max="0.65" step="0.01" /><output id="bo-sz"></output></label>
-            <label class="slider-row"><span data-i18n="biRX">旋转 X</span><input id="bi-rx" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-rx"></output></label>
-            <label class="slider-row"><span data-i18n="biRY">旋转 Y</span><input id="bi-ry" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-ry"></output></label>
-            <label class="slider-row"><span data-i18n="biRZ">旋转 Z</span><input id="bi-rz" type="range" min="-3.14" max="3.14" step="0.05" /><output id="bo-rz"></output></label>
-          </div>
-        </div>
-      </div>
-    </aside>
-
-    <!-- 暖纸感 AI 捏宠协作卡片（支持豆包 / WorkBuddy / Claude Code / Codex / Cursor） -->
-    <section class="ai-skill-card" id="ai-skill-card" aria-labelledby="ai-skill-title">
-      <div class="asc-head">
-        <div class="asc-title-wrap">
-          <span class="asc-kicker" data-i18n="aiCardKicker">AI 协作捏宠 · SKILL.md</span>
-          <h2 id="ai-skill-title" class="asc-title" data-i18n="aiCardTitle">让豆包 / WorkBuddy / Claude Code 帮你捏 3D 桌宠</h2>
-          <p class="asc-desc" data-i18n="aiCardDesc">在桌宠「偏好与工具」开启本机 Agent 捏宠接口即可实时热上桌，未开启也可复制 JSON 一键导入。</p>
-        </div>
-        <div class="asc-actions">
-          <button id="btn-copy-ai-prompt" class="primary-btn" type="button" data-i18n="aiCardCopyBtn">一键复制 AI 捏宠指令</button>
-          <a id="link-skill-md" class="mini-btn accent" href="./SKILL.md" target="_blank" rel="noopener" data-i18n="aiCardSkillLink">查看 SKILL.md ↗</a>
-        </div>
-      </div>
-      <div class="asc-prompt-box" role="region" aria-label="AI 捏宠指令预览">
-        <span class="asc-prompt-label" data-i18n="aiCardPromptLabel">通用一句指令</span>
-        <code id="ai-skill-prompt-text" class="asc-prompt-code" data-i18n="aiCardPromptText">请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠，校验通过后直接帮我热加载到 VibePaw 桌面端！</code>
-      </div>
-    </section>
+    </div>
   </main>
 
   <!-- 移动端底部固定快捷操作栏 -->

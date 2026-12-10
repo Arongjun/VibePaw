@@ -738,7 +738,8 @@ a {
 /* ==================== 全球桌角陪伴大盘 · 暖纸单行胶囊 ==================== */
 .presence-strip {
   max-width: 1160px;
-  margin: -18px auto 0;
+  /* 正常文档流：不再用负外边距上提进 Hero 的盒子范围，与 Hero 零交叠 */
+  margin: 0 auto;
   display: flex;
   align-items: center;
   justify-content: center;
