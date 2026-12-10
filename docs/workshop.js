@@ -832,28 +832,44 @@ function initWorkshopDownload() {
     .catch(() => {});
 }
 
+// 文案里需要以内联元素渲染的片段：.vibepaw-pet.json 文件名胶片、VP-XXXXXX 领养码不换行胶片。
+// 纯 DOM API（createTextNode + createElement）构建，零 innerHTML。
+const I18N_INLINE_TOKENS = [
+  { token: ".vibepaw-pet.json", tag: "code", className: "ws-ext" },
+  { token: "VP-XXXXXX", tag: "span", className: "vp-code-inline" },
+];
+
 function setI18nText(el, text) {
-  if (
-    typeof text === "string" &&
-    text.includes(".vibepaw-pet.json") &&
-    el.tagName !== "BUTTON" &&
-    el.tagName !== "A"
-  ) {
-    const parts = text.split(".vibepaw-pet.json");
-    const frag = document.createDocumentFragment();
-    parts.forEach((part, idx) => {
-      if (part) frag.appendChild(document.createTextNode(part));
-      if (idx < parts.length - 1) {
-        const code = document.createElement("code");
-        code.className = "ws-ext";
-        code.textContent = ".vibepaw-pet.json";
-        frag.appendChild(code);
-      }
-    });
-    el.replaceChildren(frag);
+  if (typeof text !== "string" || el.tagName === "BUTTON" || el.tagName === "A") {
+    el.textContent = text;
     return;
   }
-  el.textContent = text;
+  const used = I18N_INLINE_TOKENS.filter((t) => text.includes(t.token));
+  if (!used.length) {
+    el.textContent = text;
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  let rest = text;
+  while (rest) {
+    let hit = null;
+    let at = -1;
+    for (const t of used) {
+      const i = rest.indexOf(t.token);
+      if (i !== -1 && (at === -1 || i < at)) { at = i; hit = t; }
+    }
+    if (!hit) {
+      frag.appendChild(document.createTextNode(rest));
+      break;
+    }
+    if (at > 0) frag.appendChild(document.createTextNode(rest.slice(0, at)));
+    const node = document.createElement(hit.tag);
+    node.className = hit.className;
+    node.textContent = hit.token;
+    frag.appendChild(node);
+    rest = rest.slice(at + hit.token.length);
+  }
+  el.replaceChildren(frag);
 }
 
 function applyWorkshopLang() {

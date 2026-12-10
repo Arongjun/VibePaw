@@ -279,8 +279,51 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(390px, 0.92fr);
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
   min-width: 0;
+}
+
+/* 右栏网格容器。桌面端（> 1080px）它不贡献行高：.editor-pane 绝对铺满它并在内部滚动，
+ * .ws-main 整行高度 100% 由左侧 .stage-pane 自然高度决定，无论切到哪个 Tab，
+ * 左列导入分享卡底边与右侧面板底边都像素级齐平，下方 .ws-bottom 只隔统一的 20px 间距。 */
+.editor-slot {
+  position: static;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 1081px) {
+  .editor-slot {
+    position: relative;
+    min-height: 0;
+  }
+
+  .editor-slot > .editor-pane {
+    position: absolute;
+    inset: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+}
+
+/* 平板 / 移动端（<= 1080px）：单列自然流式排布，右侧面板按内容自然撑高，零截断零溢出 */
+@media (max-width: 1080px) {
+  .ws-main { grid-template-columns: minmax(0, 1fr); }
+
+  /* 单列时舞台按整行宽度换算的 560:388 会接近满屏高，限高让定制面板留在首屏视线内（<= 920px 另有更紧凑的吸顶高度） */
+  .stage-wrap {
+    aspect-ratio: auto;
+    height: min(52vh, 460px);
+  }
+
+  .editor-slot { position: static; }
+
+  .editor-slot > .editor-pane {
+    position: static;
+    inset: auto;
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 .ws-bottom {
@@ -911,8 +954,26 @@ body {
   min-width: 0;
   max-width: 100%;
   scrollbar-width: thin;
-  scrollbar-color: rgba(28, 23, 20, 0.16) transparent;
+  scrollbar-color: rgba(150, 104, 66, 0.34) transparent;
+  scrollbar-gutter: stable;
 }
+
+/* 轻雅细暖棕滚动条：提示右侧面板可内滚 */
+.editor-pane::-webkit-scrollbar { width: 8px; }
+.editor-pane::-webkit-scrollbar-track { background: transparent; margin: 14px 0; }
+.editor-pane::-webkit-scrollbar-thumb {
+  background: rgba(150, 104, 66, 0.3);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.editor-pane::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 104, 66, 0.5);
+  background-clip: padding-box;
+}
+
+/* VP-XXXXXX 领养码不跨行拆断 */
+.vp-code-inline { white-space: nowrap; }
 
 /* 体型骨架 / Body Archetype：9 物种暖纸 3x3 胶囊选择器 */
 .species-picker {

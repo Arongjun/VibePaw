@@ -172,7 +172,9 @@
         </section>
       </section>
 
-      <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板 -->
+      <!-- 右栏：面向普通用户的 5 大分区可视化捏宠面板。
+           桌面端 .editor-slot 不贡献行高，.editor-pane 绝对铺满它并内滚，整行高度只由左侧 .stage-pane 决定，两栏底边齐平 -->
+      <div class="editor-slot">
       <aside class="editor-pane">
         <!-- 体型骨架 / Body Archetype：9 物种一键切换（始终置顶，切模板 / 随机 / 导入自动同步高亮） -->
         <section class="species-picker" aria-labelledby="species-title">
@@ -480,6 +482,7 @@
           </div>
         </div>
       </aside>
+      </div>
 
     </div>
 
@@ -492,7 +495,7 @@
             <strong id="plaza-dock-title" data-i18n="plazaTitle">一键发布到工坊广场</strong>
             <a class="guide-pill" href="plaza.html" data-i18n="plazaVisit">逛逛广场 ↗</a>
           </div>
-          <small data-i18n="plazaSub">发布后全球创作者可在广场搜索、点赞并用 VP-XXXXXX 领养码把你的作品领回桌角；蓝图经严格白名单校验，不含任何个人信息。</small>
+          <small data-i18n="plazaSub">发布后全球创作者可在广场搜索、点赞并用 <span class="vp-code-inline">VP-XXXXXX</span> 领养码把你的作品领回桌角；蓝图经严格白名单校验，不含任何个人信息。</small>
         </div>
         <div class="pd-form">
           <label class="field">

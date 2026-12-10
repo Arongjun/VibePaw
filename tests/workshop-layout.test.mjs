@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const html = read("docs/workshop.html");
 const css = read("docs/workshop.css");
+const js = read("docs/workshop.js");
 
 // 取出 <tag ... class="cls"...> 开始到与之配对的结束标签之间的片段（按同名标签深度计数）。
 function block(src, openRe, tag) {
@@ -35,7 +36,9 @@ test("workshop: two-column .ws-main is followed by a separate in-flow .ws-bottom
   assert.ok(main.indexOf(wsMain) < main.indexOf(wsBottom), ".ws-bottom must come after .ws-main");
 
   const stage = block(wsMain, /<section class="stage-pane" id="stage-pane">/, "section");
-  assert.ok(wsMain.includes('<aside class="editor-pane">'), ".editor-pane must live in .ws-main");
+  const slot = block(wsMain, /<div class="editor-slot">/, "div");
+  assert.ok(slot.includes('<aside class="editor-pane">'), ".editor-pane must live in .ws-main > .editor-slot");
+  assert.ok(wsMain.indexOf(stage) < wsMain.indexOf(slot), ".editor-slot is the right-hand column after .stage-pane");
   for (const id of ["stage-wrap", "act-type", "act-random", "btn-copy-url", "btn-import-open"]) {
     assert.ok(stage.includes(`id="${id}"`), `.stage-pane must keep #${id}`);
   }
@@ -62,7 +65,7 @@ test("workshop: desktop stage column is not sticky and nothing in the columns ha
   assert.match(ws, /flex-direction\s*:\s*column/);
   const wsMain = rule(".ws-main");
   assert.match(wsMain, /grid-template-columns/);
-  assert.match(wsMain, /align-items\s*:\s*start/);
+  assert.match(wsMain, /align-items\s*:\s*stretch/);
   const wsBottom = rule(".ws-bottom");
   assert.match(wsBottom, /grid-template-columns\s*:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*1fr\)/);
 
@@ -72,4 +75,66 @@ test("workshop: desktop stage column is not sticky and nothing in the columns ha
 
   assert.equal(/grid-column\s*:/.test(rule(".ai-skill-card")), false, ".ai-skill-card no longer spans the column grid");
   assert.match(css, /@media \(max-width: 1080px\)\s*\{[^}]*\}?[\s\S]*?\.ws-bottom\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/, ".ws-bottom stacks to one column below 1080px");
+});
+
+// 取出 @media (...) { ... } 整段（按花括号深度计数）。
+function media(query) {
+  const blocks = [];
+  let from = 0;
+  for (;;) {
+    const i = css.indexOf(`@media ${query}`, from);
+    if (i === -1) break;
+    let depth = 0;
+    for (let j = css.indexOf("{", i); j < css.length; j++) {
+      if (css[j] === "{") depth++;
+      else if (css[j] === "}" && --depth === 0) { blocks.push(css.slice(i, j + 1)); from = j + 1; break; }
+    }
+  }
+  assert.ok(blocks.length, `workshop.css missing @media ${query}`);
+  return blocks.join("\n");
+}
+
+function innerRule(src, selector) {
+  const re = new RegExp(`${selector.replace(/[.#>]/g, "\\$&").replace(/\s+/g, "\\s*")}\\s*\\{([^}]*)\\}`);
+  const m = re.exec(src);
+  assert.ok(m, `missing ${selector} rule`);
+  return m[1];
+}
+
+test("workshop: desktop row height comes only from .stage-pane, editor pane fills .editor-slot and scrolls inside it", () => {
+  const desk = media("(min-width: 1081px)");
+  const slot = innerRule(desk, ".editor-slot");
+  assert.match(slot, /position\s*:\s*relative/);
+  assert.match(slot, /min-height\s*:\s*0/);
+  const pane = innerRule(desk, ".editor-slot > .editor-pane");
+  assert.match(pane, /position\s*:\s*absolute/);
+  assert.match(pane, /inset\s*:\s*0/);
+  assert.match(pane, /max-height\s*:\s*none/);
+  assert.match(pane, /overflow-y\s*:\s*auto/);
+
+  const tablet = media("(max-width: 1080px)");
+  assert.match(innerRule(tablet, ".ws-main"), /grid-template-columns\s*:\s*minmax\(0,\s*1fr\)/);
+  assert.match(innerRule(tablet, ".editor-slot"), /position\s*:\s*static/);
+  const flow = innerRule(tablet, ".editor-slot > .editor-pane");
+  assert.match(flow, /position\s*:\s*static/);
+  assert.match(flow, /inset\s*:\s*auto/);
+  assert.match(flow, /overflow\s*:\s*visible/);
+
+  const editor = rule(".editor-pane");
+  assert.match(editor, /scrollbar-width\s*:\s*thin/);
+  assert.match(css, /\.editor-pane::-webkit-scrollbar-thumb\s*\{/);
+});
+
+test("workshop: VP-XXXXXX stays on one line in both languages and is built without innerHTML", () => {
+  assert.match(rule(".vp-code-inline"), /white-space\s*:\s*nowrap/);
+  const plaza = block(html, /<section class="plaza-dock" id="plaza-dock"/, "section");
+  assert.ok(plaza.includes('<span class="vp-code-inline">VP-XXXXXX</span>'), "zh plazaSub wraps VP-XXXXXX in .vp-code-inline");
+  assert.equal(/VP-XXXXXX(?!<\/span>)/.test(plaza), false, "no bare VP-XXXXXX left in the plaza dock markup");
+
+  const fn = js.slice(js.indexOf("function setI18nText"), js.indexOf("function applyWorkshopLang"));
+  assert.match(js, /token:\s*"VP-XXXXXX",\s*tag:\s*"span",\s*className:\s*"vp-code-inline"/);
+  assert.match(fn, /createTextNode/);
+  assert.match(fn, /createElement\(/);
+  assert.equal(/innerHTML/.test(fn), false, "setI18nText must not use innerHTML");
+  assert.equal(/\binnerHTML\s*=/.test(js), false, "workshop.js must not assign innerHTML");
 });
