@@ -9,13 +9,19 @@
 use crate::safe_fs::{DirNames, ReadDirHandle};
 use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
+#[cfg(windows)]
+use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -35,6 +41,8 @@ const CURSOR_MAX_DB_BYTES_PER_SCAN: u64 = 8 * 1024 * 1024;
 const CURSOR_MAX_COMPOSERS_PER_DB: usize = 64;
 const CURSOR_MAX_STATUS_ROWS_PER_DB: usize = 12;
 const MAX_CURSOR_JSON_BYTES: i64 = 524_288;
+// SQLite also applies this limit to whole records, including the key and headers.
+const CURSOR_SQLITE_LENGTH_LIMIT: i32 = MAX_CURSOR_JSON_BYTES as i32 + 1024;
 const GROK_MAX_DIR_ENTRIES_PER_SCAN: usize = 4096;
 const GROK_MAX_FILES_PER_SCAN: usize = 64;
 const GROK_MAX_TOTAL_BYTES_PER_SCAN: u64 = 768 * 1024;
@@ -841,9 +849,28 @@ struct CursorCache {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CursorDbStamp {
-    max_modified: SystemTime,
-    total_len: u64,
-    has_wal: bool,
+    main: CursorDbFileStamp,
+    wal: Option<CursorDbFileStamp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CursorDbFileStamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+impl CursorDbStamp {
+    fn read(main: &File, wal: Option<&File>) -> io::Result<Self> {
+        fn stamp(file: &File) -> io::Result<CursorDbFileStamp> {
+            let meta = file.metadata()?;
+            Ok(CursorDbFileStamp { modified: meta.modified()?, len: meta.len() })
+        }
+        Ok(Self { main: stamp(main)?, wal: wal.map(stamp).transpose()? })
+    }
+
+    fn max_modified(self) -> SystemTime {
+        self.wal.map_or(self.main.modified, |wal| wal.modified.max(self.main.modified))
+    }
 }
 
 #[derive(Default)]
@@ -900,17 +927,14 @@ fn cursor_sidecar(db: &Path, suffix: &str) -> PathBuf {
     path.into()
 }
 
-struct CursorDbFiles<'a> {
-    path: &'a Path,
-    _dir: ReadDirHandle,
+struct CursorDbFiles {
     main: File,
-    _wal: Option<File>,
-    shm: Option<File>,
-    journal: Option<File>,
+    wal: Option<File>,
+    access: i32,
     stamp: CursorDbStamp,
 }
 
-fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles<'_>>> {
+fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles>> {
     fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
         match result {
             Ok(item) => Ok(Some(item)),
@@ -921,172 +945,401 @@ fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles<'_>>> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     let Some(dir) = optional(ReadDirHandle::open(parent))? else { return Ok(None) };
-    let Some(main) = optional(dir.open_sqlite_file(name))? else { return Ok(None) };
+    let Some(main) = optional(dir.open_file(name))? else { return Ok(None) };
     let sidecar = |suffix: &str| {
         let mut name = name.to_owned();
         name.push(suffix);
-        optional(dir.open_sqlite_file(&name))
+        optional(dir.open_file(&name))
     };
+    // Hold SQLite's main-file reader lock through the scan. A rollback writer
+    // cannot change the main file while we check for a journal and read it.
+    let mut access = cursor_db_shared_lock(&main);
     let wal = sidecar("-wal")?;
-    let shm = sidecar("-shm")?;
-    let journal = sidecar("-journal")?;
-    let meta = main.metadata()?;
-    let mut stamp = CursorDbStamp {
-        max_modified: meta.modified()?,
-        total_len: meta.len(),
-        has_wal: wal.is_some(),
-    };
-    if let Some(wal) = &wal {
-        let meta = wal.metadata()?;
-        stamp.max_modified = stamp.max_modified.max(meta.modified()?);
-        stamp.total_len = stamp.total_len.saturating_add(meta.len());
+    if access == ffi::SQLITE_OK && sidecar("-journal")?.is_some() {
+        // This reader does not read or recover rollback journals.
+        access = ffi::SQLITE_READONLY_ROLLBACK;
     }
-    Ok(Some(CursorDbFiles { path, _dir: dir, main, _wal: wal, shm, journal, stamp }))
+    let stamp = CursorDbStamp::read(&main, wal.as_ref())?;
+    Ok(Some(CursorDbFiles { main, wal, access, stamp }))
+}
+
+fn cursor_db_shared_lock(file: &File) -> i32 {
+    // SQLite's on-disk lock layout: pending, reserved, then 510 reader bytes.
+    const PENDING: u32 = 0x4000_0000;
+    let pending = cursor_db_range_lock(file, PENDING, 1, true);
+    if pending != ffi::SQLITE_OK {
+        return pending;
+    }
+    let shared = cursor_db_range_lock(file, PENDING + 2, 510, true);
+    let unlock = cursor_db_range_lock(file, PENDING, 1, false);
+    if unlock == ffi::SQLITE_OK { shared } else { unlock }
+}
+
+#[cfg(unix)]
+fn cursor_db_range_lock(file: &File, offset: u32, len: u32, lock: bool) -> i32 {
+    use std::os::fd::AsRawFd;
+
+    // OFD locks conflict with SQLite's POSIX locks even between descriptors in
+    // the same process, and are released with the verified handle.
+    let mut range: libc::flock = unsafe { std::mem::zeroed() };
+    range.l_start = offset.into();
+    range.l_len = len.into();
+    range.l_whence = libc::SEEK_SET as _;
+    range.l_type = if lock { libc::F_RDLCK } else { libc::F_UNLCK } as _;
+    #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+    let command = libc::F_OFD_SETLK;
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
+    let command = libc::F_SETLK;
+    if unsafe { libc::fcntl(file.as_raw_fd(), command, &range) } == 0 {
+        ffi::SQLITE_OK
+    } else {
+        match io::Error::last_os_error().raw_os_error() {
+            Some(libc::EACCES | libc::EAGAIN) if lock => ffi::SQLITE_BUSY,
+            _ if lock => ffi::SQLITE_IOERR_LOCK,
+            _ => ffi::SQLITE_IOERR_UNLOCK,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn cursor_db_range_lock(file: &File, offset: u32, len: u32, lock: bool) -> i32 {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: RawHandle,
+    }
+    extern "system" {
+        fn LockFileEx(
+            file: RawHandle, flags: u32, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            file: RawHandle, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+    }
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 1;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    let mut ov = Overlapped { internal: 0, internal_high: 0, offset, offset_high: 0, event: ptr::null_mut() };
+    let ok = unsafe {
+        if lock {
+            LockFileEx(file.as_raw_handle(), LOCKFILE_FAIL_IMMEDIATELY, 0, len, 0, &mut ov)
+        } else {
+            UnlockFileEx(file.as_raw_handle(), 0, len, 0, &mut ov)
+        }
+    };
+    if ok != 0 {
+        ffi::SQLITE_OK
+    } else {
+        match io::Error::last_os_error().raw_os_error() {
+            Some(ERROR_LOCK_VIOLATION) if lock => ffi::SQLITE_BUSY,
+            _ if lock => ffi::SQLITE_IOERR_LOCK,
+            _ => ffi::SQLITE_IOERR_UNLOCK,
+        }
+    }
+}
+
+const CURSOR_VFS_MAIN: &CStr = c"vibepaw-cursor-bound";
+const CURSOR_VFS_WAL: &CStr = c"vibepaw-cursor-bound-wal";
+const CURSOR_SHM_PAGE_BYTES: usize = 32 * 1024;
+
+struct CursorVfsState {
+    files: CursorDbFiles,
+    bytes_left: Cell<u64>,
+    open_roles: Cell<i32>,
+    // SQLite mutates these aligned regions through stable interior pointers,
+    // even when the vector grows to hold more regions.
+    shm: RefCell<Vec<Box<[UnsafeCell<u64>]>>>,
 }
 
 #[repr(C)]
-struct CursorReadOnlyVfs {
-    vfs: ffi::sqlite3_vfs,
-    base: *mut ffi::sqlite3_vfs,
-    io_offset: usize,
+struct CursorVfsFile {
+    sqlite: ffi::sqlite3_file,
+    state: Rc<CursorVfsState>,
+    wal: bool,
 }
 
-#[repr(C)]
-struct CursorReadOnlyIo {
-    methods: ffi::sqlite3_io_methods,
-    base: *const ffi::sqlite3_io_methods,
+impl CursorVfsFile {
+    fn file(&self) -> Option<&File> {
+        if self.wal { self.state.files.wal.as_ref() } else { Some(&self.state.files.main) }
+    }
+
+    fn role(&self) -> i32 {
+        if self.wal { ffi::SQLITE_OPEN_WAL } else { ffi::SQLITE_OPEN_MAIN_DB }
+    }
 }
 
-#[derive(Clone, Copy)]
-struct CursorVfsBudget {
-    bytes_left: u64,
-    allowed: i32,
-    shm_extent: u64,
-}
-
-impl CursorVfsBudget {
-    fn charge(&mut self, bytes: u64) -> bool {
-        let Some(left) = self.bytes_left.checked_sub(bytes) else { return false };
-        self.bytes_left = left;
+impl CursorVfsState {
+    fn charge(&self, bytes: usize) -> bool {
+        let Some(left) = self.bytes_left.get().checked_sub(bytes as u64) else { return false };
+        self.bytes_left.set(left);
         true
+    }
+
+    fn wal_marker(&self) -> rusqlite::Result<[u8; 32]> {
+        let mut header = [0; 32];
+        if let Some(wal) = &self.files.wal {
+            if !self.charge(header.len()) || cursor_read_at(wal, &mut header, 0).is_err() {
+                return Err(cursor_sqlite_error(ffi::SQLITE_IOERR_READ));
+            }
+        }
+        Ok(header)
     }
 }
 
 thread_local! {
-    static CURSOR_VFS_BUDGET: Cell<CursorVfsBudget> = const {
-        Cell::new(CursorVfsBudget { bytes_left: 0, allowed: 0, shm_extent: 0 })
-    };
+    static CURSOR_VFS_STATE: RefCell<Option<Rc<CursorVfsState>>> = const { RefCell::new(None) };
+}
+
+fn cursor_read_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<bool> {
+    while !buf.is_empty() {
+        #[cfg(unix)]
+        let read = file.read_at(buf, offset);
+        #[cfg(windows)]
+        let read = file.seek_read(buf, offset);
+        match read {
+            Ok(0) => return Ok(false),
+            Ok(n) => {
+                offset += n as u64;
+                buf = &mut buf[n..];
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
+unsafe extern "C" fn cursor_vfs_close(file: *mut ffi::sqlite3_file) -> i32 {
+    // SQLite provides aligned storage; each successful xOpen installs one owner.
+    let file = file.cast::<CursorVfsFile>();
+    let io = unsafe { &*file };
+    let open_roles = &io.state.open_roles;
+    open_roles.set(open_roles.get() & !io.role());
+    unsafe { file.drop_in_place() };
+    ffi::SQLITE_OK
 }
 
 unsafe extern "C" fn cursor_vfs_read(
-    file: *mut ffi::sqlite3_file, buf: *mut std::ffi::c_void, size: i32, offset: i64,
+    file: *mut ffi::sqlite3_file, buf: *mut c_void, size: i32, offset: i64,
 ) -> i32 {
-    let charged = CURSOR_VFS_BUDGET.with(|budget| {
-        let mut state = budget.get();
-        let charged = state.charge(size as u64);
-        budget.set(state);
-        charged
-    });
-    if !charged {
+    let io = unsafe { &*file.cast::<CursorVfsFile>() };
+    let Some(file) = io.file() else { return ffi::SQLITE_IOERR_READ };
+    if size <= 0 || offset < 0 || offset.checked_add(i64::from(size)).is_none()
+        || !io.state.charge(size as usize)
+    {
         return ffi::SQLITE_IOERR_READ;
     }
-    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
-    match unsafe { (*io.base).xRead } {
-        Some(read) => unsafe { read(file, buf, size, offset) },
-        None => ffi::SQLITE_IOERR_READ,
+    // Initialize the C buffer before borrowing it; SQLite requires a zero-filled
+    // tail and a specific error when a read extends past EOF.
+    let buf = unsafe {
+        ptr::write_bytes(buf.cast::<u8>(), 0, size as usize);
+        std::slice::from_raw_parts_mut(buf.cast(), size as usize)
+    };
+    match cursor_read_at(file, buf, offset as u64) {
+        Ok(true) => ffi::SQLITE_OK,
+        Ok(false) => ffi::SQLITE_IOERR_SHORT_READ,
+        Err(_) => ffi::SQLITE_IOERR_READ,
     }
+}
+
+unsafe extern "C" fn cursor_vfs_file_size(file: *mut ffi::sqlite3_file, out: *mut i64) -> i32 {
+    let io = unsafe { &*file.cast::<CursorVfsFile>() };
+    let Some(len) = io.file().and_then(|file| i64::try_from(file.metadata().ok()?.len()).ok()) else {
+        return ffi::SQLITE_IOERR_FSTAT;
+    };
+    unsafe { out.write(len) };
+    ffi::SQLITE_OK
 }
 
 unsafe extern "C" fn cursor_vfs_shm_map(
-    file: *mut ffi::sqlite3_file, page: i32, size: i32, _: i32, out: *mut *mut std::ffi::c_void,
+    file: *mut ffi::sqlite3_file, page: i32, size: i32, extend: i32, out: *mut *mut c_void,
 ) -> i32 {
-    if page < 0 || size <= 0 {
+    unsafe { out.write(ptr::null_mut()) };
+    let io = unsafe { &*file.cast::<CursorVfsFile>() };
+    if io.wal || io.state.files.wal.is_none() || page < 0 || size as usize != CURSOR_SHM_PAGE_BYTES {
         return ffi::SQLITE_IOERR_SHMMAP;
     }
-    // The native VFS can map intervening WAL-index regions and round them to
-    // OS pages (64 KiB Windows allocation granularity). Charge the whole extent.
-    const GRANULARITY: u64 = 64 * 1024;
-    let extent = ((page as u64 + 1) * size as u64).div_ceil(GRANULARITY) * GRANULARITY;
-    let charged = CURSOR_VFS_BUDGET.with(|budget| {
-        let mut state = budget.get();
-        let added = extent.saturating_sub(state.shm_extent);
-        if state.allowed & ffi::SQLITE_OPEN_WAL == 0 || !state.charge(added) {
-            return false;
+    let mut shm = io.state.shm.borrow_mut();
+    let page = page as usize;
+    if page >= shm.len() {
+        if extend == 0 {
+            return if page == 0 { ffi::SQLITE_OK } else { ffi::SQLITE_IOERR_SHMMAP };
         }
-        state.shm_extent = state.shm_extent.max(extent);
-        budget.set(state);
-        true
-    });
-    if !charged {
-        return ffi::SQLITE_IOERR_SHMMAP;
+        let count = page + 1 - shm.len();
+        if !io.state.charge(count.saturating_mul(CURSOR_SHM_PAGE_BYTES)) {
+            return ffi::SQLITE_IOERR_SHMMAP;
+        }
+        if shm.try_reserve(count).is_err() {
+            return ffi::SQLITE_NOMEM;
+        }
+        for _ in 0..count {
+            let words = CURSOR_SHM_PAGE_BYTES / std::mem::size_of::<u64>();
+            let mut region = Vec::new();
+            if region.try_reserve_exact(words).is_err() {
+                return ffi::SQLITE_NOMEM;
+            }
+            region.resize_with(words, || UnsafeCell::new(0));
+            shm.push(region.into_boxed_slice());
+        }
     }
-    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
-    match unsafe { (*io.base).xShmMap } {
-        Some(map) => unsafe { map(file, page, size, 0, out) },
-        None => ffi::SQLITE_IOERR_SHMMAP,
-    }
+    unsafe { out.write(shm[page].as_ptr().cast_mut().cast()) };
+    ffi::SQLITE_OK
+}
+
+unsafe extern "C" fn cursor_vfs_shm_lock(_: *mut ffi::sqlite3_file, _: i32, _: i32, _: i32) -> i32 {
+    // This WAL index belongs to one synchronous connection, not other readers.
+    ffi::SQLITE_OK
+}
+
+unsafe extern "C" fn cursor_vfs_shm_barrier(_: *mut ffi::sqlite3_file) {
+    std::sync::atomic::fence(Ordering::SeqCst);
 }
 
 unsafe extern "C" fn cursor_vfs_shm_unmap(file: *mut ffi::sqlite3_file, _: i32) -> i32 {
-    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
-    match unsafe { (*io.base).xShmUnmap } {
-        Some(unmap) => unsafe { unmap(file, 0) },
-        None => ffi::SQLITE_OK,
-    }
+    let io = unsafe { &*file.cast::<CursorVfsFile>() };
+    io.state.shm.borrow_mut().clear();
+    ffi::SQLITE_OK
 }
 
 unsafe extern "C" fn cursor_vfs_open(
-    vfs: *mut ffi::sqlite3_vfs,
+    _: *mut ffi::sqlite3_vfs,
     path: ffi::sqlite3_filename,
     file: *mut ffi::sqlite3_file,
     flags: i32,
     out_flags: *mut i32,
 ) -> i32 {
-    let allowed = CURSOR_VFS_BUDGET.with(|budget| budget.get().allowed);
-    if path.is_null() || flags & allowed == 0 {
+    unsafe { (*file).pMethods = ptr::null() };
+    if path.is_null() {
         return ffi::SQLITE_CANTOPEN;
     }
-    let writable = ffi::SQLITE_OPEN_READWRITE
-        | ffi::SQLITE_OPEN_CREATE
-        | ffi::SQLITE_OPEN_EXCLUSIVE
-        | ffi::SQLITE_OPEN_DELETEONCLOSE;
-    // SQLite invokes this only on the registered wrapper, whose first field is the VFS.
-    let vfs = unsafe { &*vfs.cast::<CursorReadOnlyVfs>() };
-    let Some(open) = (unsafe { (*vfs.base).xOpen }) else {
+    let path = unsafe { CStr::from_ptr(path) };
+    let wal = path == CURSOR_VFS_WAL;
+    let role = if wal { ffi::SQLITE_OPEN_WAL } else { ffi::SQLITE_OPEN_MAIN_DB };
+    let readonly_flags = ffi::SQLITE_OPEN_READONLY | role;
+    // Bundled SQLite's sqlite3WalOpen always asks for READWRITE|CREATE, even
+    // on a read-only DB. Decline that access and negotiate READONLY, only for
+    // the exact internal WAL request and only if a verified WAL is bound.
+    let wal_negotiation = wal && !out_flags.is_null()
+        && flags == (ffi::SQLITE_OPEN_WAL | ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE);
+    if !(wal || path == CURSOR_VFS_MAIN) || (flags != readonly_flags && !wal_negotiation) {
+        return ffi::SQLITE_CANTOPEN;
+    }
+    let Some(state) = CURSOR_VFS_STATE.with(|slot| slot.borrow().clone()) else {
         return ffi::SQLITE_CANTOPEN;
     };
-    let code = unsafe {
-        open(vfs.base, path, file, (flags & !writable) | ffi::SQLITE_OPEN_READONLY, out_flags)
-    };
-    if code == ffi::SQLITE_OK {
-        // The base file stays at the original address for all native callbacks.
-        // Our VFS adds aligned space for its private methods after that file.
-        unsafe {
-            let base = (*file).pMethods;
-            let mut methods = *base;
-            methods.xRead = Some(cursor_vfs_read);
-            if methods.iVersion >= 2 && methods.xShmMap.is_some() {
-                methods.xShmMap = Some(cursor_vfs_shm_map);
-                methods.xShmUnmap = Some(cursor_vfs_shm_unmap);
-            }
-            // Main DB pages must pass through xRead, not the mmap fast path.
-            methods.iVersion = methods.iVersion.min(2);
-            methods.xFetch = None;
-            methods.xUnfetch = None;
-            let io = file.cast::<u8>().add(vfs.io_offset).cast::<CursorReadOnlyIo>();
-            io.write(CursorReadOnlyIo { methods, base });
-            (*file).pMethods = std::ptr::addr_of!((*io).methods);
+    let open_roles = state.open_roles.get();
+    if open_roles & role != 0
+        || wal && (state.files.wal.is_none() || open_roles & ffi::SQLITE_OPEN_MAIN_DB == 0)
+    {
+        return ffi::SQLITE_CANTOPEN;
+    }
+    state.open_roles.set(open_roles | role);
+    unsafe {
+        file.cast::<CursorVfsFile>().write(CursorVfsFile {
+            sqlite: ffi::sqlite3_file { pMethods: &CURSOR_VFS_IO },
+            state,
+            wal,
+        });
+        if !out_flags.is_null() {
+            out_flags.write(readonly_flags);
         }
     }
-    code
+    ffi::SQLITE_OK
+}
+
+unsafe extern "C" fn cursor_vfs_full_path(
+    _: *mut ffi::sqlite3_vfs, path: ffi::sqlite3_filename, capacity: i32, out: *mut c_char,
+) -> i32 {
+    let name = CURSOR_VFS_MAIN.to_bytes_with_nul();
+    if path.is_null() || unsafe { CStr::from_ptr(path) } != CURSOR_VFS_MAIN
+        || capacity < name.len() as i32
+    {
+        return ffi::SQLITE_CANTOPEN;
+    }
+    unsafe { ptr::copy_nonoverlapping(name.as_ptr(), out.cast(), name.len()) };
+    ffi::SQLITE_OK
+}
+
+unsafe extern "C" fn cursor_vfs_access(
+    _: *mut ffi::sqlite3_vfs, path: ffi::sqlite3_filename, flags: i32, out: *mut i32,
+) -> i32 {
+    let exists = !path.is_null() && matches!(flags, ffi::SQLITE_ACCESS_EXISTS | ffi::SQLITE_ACCESS_READ)
+        && CURSOR_VFS_STATE.with(|slot| {
+            let state = slot.borrow();
+            let Some(state) = state.as_ref() else { return false };
+            let path = unsafe { CStr::from_ptr(path) };
+            path == CURSOR_VFS_MAIN || (path == CURSOR_VFS_WAL && state.files.wal.is_some())
+        });
+    unsafe { out.write(i32::from(exists)) };
+    ffi::SQLITE_OK
 }
 
 unsafe extern "C" fn cursor_vfs_deny_delete(
-    _: *mut ffi::sqlite3_vfs,
-    _: *const std::ffi::c_char,
-    _: i32,
+    _: *mut ffi::sqlite3_vfs, _: *const c_char, _: i32,
 ) -> i32 {
     ffi::SQLITE_READONLY
+}
+
+unsafe extern "C" fn cursor_vfs_deny_write(
+    _: *mut ffi::sqlite3_file, _: *const c_void, _: i32, _: i64,
+) -> i32 {
+    ffi::SQLITE_READONLY
+}
+
+unsafe extern "C" fn cursor_vfs_deny_truncate(_: *mut ffi::sqlite3_file, _: i64) -> i32 {
+    ffi::SQLITE_READONLY
+}
+
+unsafe extern "C" fn cursor_vfs_deny_sync(_: *mut ffi::sqlite3_file, _: i32) -> i32 {
+    ffi::SQLITE_READONLY
+}
+
+unsafe extern "C" fn cursor_vfs_lock(_: *mut ffi::sqlite3_file, lock: i32) -> i32 {
+    // The verified main handle already holds a shared lock until close.
+    if lock <= ffi::SQLITE_LOCK_SHARED { ffi::SQLITE_OK } else { ffi::SQLITE_READONLY }
+}
+
+unsafe extern "C" fn cursor_vfs_reserved(_: *mut ffi::sqlite3_file, _: *mut i32) -> i32 {
+    // We never advertise a rollback journal to the pager.
+    ffi::SQLITE_READONLY
+}
+
+unsafe extern "C" fn cursor_vfs_file_control(_: *mut ffi::sqlite3_file, _: i32, _: *mut c_void) -> i32 {
+    ffi::SQLITE_NOTFOUND
+}
+
+unsafe extern "C" fn cursor_vfs_device_characteristics(_: *mut ffi::sqlite3_file) -> i32 {
+    0
+}
+
+static CURSOR_VFS_IO: ffi::sqlite3_io_methods = ffi::sqlite3_io_methods {
+    iVersion: 2,
+    xClose: Some(cursor_vfs_close),
+    xRead: Some(cursor_vfs_read),
+    xWrite: Some(cursor_vfs_deny_write),
+    xTruncate: Some(cursor_vfs_deny_truncate),
+    xSync: Some(cursor_vfs_deny_sync),
+    xFileSize: Some(cursor_vfs_file_size),
+    xLock: Some(cursor_vfs_lock),
+    xUnlock: Some(cursor_vfs_lock),
+    xCheckReservedLock: Some(cursor_vfs_reserved),
+    xFileControl: Some(cursor_vfs_file_control),
+    xSectorSize: None,
+    xDeviceCharacteristics: Some(cursor_vfs_device_characteristics),
+    xShmMap: Some(cursor_vfs_shm_map),
+    xShmLock: Some(cursor_vfs_shm_lock),
+    xShmBarrier: Some(cursor_vfs_shm_barrier),
+    xShmUnmap: Some(cursor_vfs_shm_unmap),
+    xFetch: None,
+    xUnfetch: None,
+};
+
+fn cursor_sqlite_error(code: i32) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)
 }
 
 fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
@@ -1097,95 +1350,126 @@ fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
         if base.is_null() {
             return ffi::SQLITE_CANTOPEN;
         }
-        let align = std::mem::align_of::<CursorReadOnlyIo>();
-        let io_offset = ((*base).szOsFile as usize + align - 1) & !(align - 1);
-        let mut wrapper = Box::new(CursorReadOnlyVfs { vfs: *base, base, io_offset });
-        wrapper.vfs.szOsFile = (io_offset + std::mem::size_of::<CursorReadOnlyIo>()) as i32;
-        wrapper.vfs.pNext = std::ptr::null_mut();
-        wrapper.vfs.zName = NAME.as_ptr().cast();
-        wrapper.vfs.xOpen = Some(cursor_vfs_open);
-        wrapper.vfs.xDelete = Some(cursor_vfs_deny_delete);
-        let code = ffi::sqlite3_vfs_register(&mut wrapper.vfs, 0);
+        // Borrow only clock, sleep and entropy services, never filesystem callbacks.
+        let mut vfs = Box::new(ffi::sqlite3_vfs {
+            iVersion: 2,
+            szOsFile: std::mem::size_of::<CursorVfsFile>() as i32,
+            mxPathname: 64,
+            pNext: ptr::null_mut(),
+            zName: NAME.as_ptr().cast(),
+            pAppData: ptr::null_mut(),
+            xOpen: Some(cursor_vfs_open),
+            xDelete: Some(cursor_vfs_deny_delete),
+            xAccess: Some(cursor_vfs_access),
+            xFullPathname: Some(cursor_vfs_full_path),
+            xDlOpen: None,
+            xDlError: None,
+            xDlSym: None,
+            xDlClose: None,
+            xRandomness: (*base).xRandomness,
+            xSleep: (*base).xSleep,
+            xCurrentTime: (*base).xCurrentTime,
+            xGetLastError: None,
+            xCurrentTimeInt64: (*base).xCurrentTimeInt64,
+            xSetSystemCall: None,
+            xGetSystemCall: None,
+            xNextSystemCall: None,
+        });
+        let code = ffi::sqlite3_vfs_register(&mut *vfs, 0);
         if code == ffi::SQLITE_OK {
             // SQLite retains this non-default VFS for the life of the process.
-            Box::leak(wrapper);
+            Box::leak(vfs);
         }
         code
     });
     if code == ffi::SQLITE_OK {
         Ok(&NAME[..NAME.len() - 1])
     } else {
-        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
+        Err(cursor_sqlite_error(code))
     }
 }
 
-fn read_cursor_db(files: &mut CursorDbFiles<'_>, budget: &mut ScanBudget) -> rusqlite::Result<CursorDbSnapshot> {
-    let cant_open = || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), None);
-    if files.path.to_str().is_none() {
-        return Err(cant_open());
-    }
-    if files.stamp.has_wal {
-        if files.shm.is_none() {
-            return Err(cant_open());
-        }
-    } else {
-        let mut header = [0u8; 20];
-        if !budget.reserve_bytes(header.len() as u64)
-            || files.main.read_exact(&mut header).is_err()
-            || !header.starts_with(b"SQLite format 3\0")
-            || header[19] != 1
-        {
-            return Err(cant_open());
-        }
-    }
-
-    // The preflight handles stay live through the read. SQLite's stock C VFS
-    // still takes a pathname (including internal -shm opens), not these handles.
-    // Unix NOFOLLOW checks SQLite's full-path lookup and final opens, but cannot
-    // pin ancestors between them. Windows preflight pins names against deletion,
-    // but the stock VFS does not enforce NOFOLLOW for reparse points. This
-    // narrows the database-only window; it does not make SQLite handle-relative.
-    let allowance = budget.bytes_left.min(CURSOR_MAX_DB_BYTES_PER_SCAN);
-    let mut allowed = ffi::SQLITE_OPEN_MAIN_DB;
-    if files.stamp.has_wal {
-        allowed |= ffi::SQLITE_OPEN_WAL;
-    }
-    if files.journal.is_some() {
-        allowed |= ffi::SQLITE_OPEN_MAIN_JOURNAL;
-    }
-    CURSOR_VFS_BUDGET.with(|vfs| {
-        let previous = vfs.replace(CursorVfsBudget { bytes_left: allowance, allowed, shm_extent: 0 });
-        let result = read_cursor_db_snapshot(files.path);
-        budget.reserve_bytes(allowance - vfs.replace(previous).bytes_left);
-        result
-    })
+fn read_cursor_db(files: CursorDbFiles, budget: &mut ScanBudget) -> rusqlite::Result<CursorDbSnapshot> {
+    with_cursor_db_connection(files, budget, query_cursor_snapshot)
 }
 
-unsafe extern "C" fn cursor_db_progress(context: *mut std::ffi::c_void) -> i32 {
+unsafe extern "C" fn cursor_db_progress(context: *mut c_void) -> i32 {
     let left = unsafe { &*context.cast::<Cell<u32>>() };
     let remaining = left.get().saturating_sub(1);
     left.set(remaining);
     i32::from(remaining == 0)
 }
 
-fn read_cursor_db_snapshot(path: &Path) -> rusqlite::Result<CursorDbSnapshot> {
-    let uri = sqlite_file_uri(path, "?mode=ro&readonly_shm=1");
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
-        | OpenFlags::SQLITE_OPEN_NO_MUTEX
-        | OpenFlags::SQLITE_OPEN_URI
-        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    let progress_ticks = Cell::new(1000u32);
-    let conn = Connection::open_with_flags_and_vfs(uri, flags, cursor_read_only_vfs()?)?;
-    // Bound VM work even if the foreign database has no useful key index.
-    unsafe {
-        ffi::sqlite3_progress_handler(
-            conn.handle(), 1000, Some(cursor_db_progress), std::ptr::from_ref(&progress_ticks).cast_mut().cast(),
-        );
+fn with_cursor_db_connection<T>(
+    files: CursorDbFiles,
+    budget: &mut ScanBudget,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    if files.access != ffi::SQLITE_OK {
+        return Err(cursor_sqlite_error(files.access));
     }
-    conn.busy_timeout(Duration::from_millis(80))?;
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    query_cursor_snapshot(&conn)
+    let allowance = budget.bytes_left.min(CURSOR_MAX_DB_BYTES_PER_SCAN);
+    CURSOR_VFS_STATE.with(|slot| {
+        if slot.borrow().is_some() {
+            return Err(cursor_sqlite_error(ffi::SQLITE_BUSY));
+        }
+        struct Unbind<'a>(&'a RefCell<Option<Rc<CursorVfsState>>>);
+        impl Drop for Unbind<'_> {
+            fn drop(&mut self) {
+                self.0.replace(None);
+            }
+        }
+        let state = Rc::new(CursorVfsState {
+            files,
+            bytes_left: Cell::new(allowance),
+            open_roles: Cell::new(0),
+            shm: RefCell::default(),
+        });
+        slot.replace(Some(Rc::clone(&state)));
+        let _unbind = Unbind(slot);
+        let result = (|| {
+            // Private SHM cannot coordinate with Cursor's checkpointer. Do not
+            // publish a snapshot if either handle changed or the WAL was reset.
+            let stamp = || CursorDbStamp::read(&state.files.main, state.files.wal.as_ref())
+                .map_err(|_| cursor_sqlite_error(ffi::SQLITE_IOERR_FSTAT));
+            let before = stamp()?;
+            let wal_header = state.wal_marker()?;
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
+            let progress_ticks = Cell::new(1000u32);
+            let conn = Connection::open_with_flags_and_vfs(
+                CURSOR_VFS_MAIN.to_str().unwrap(), flags, cursor_read_only_vfs()?,
+            )?;
+            unsafe {
+                // rusqlite's set_limit is feature-gated; call the same C API directly.
+                ffi::sqlite3_limit(conn.handle(), ffi::SQLITE_LIMIT_LENGTH, CURSOR_SQLITE_LENGTH_LIMIT);
+                // Bound VM work even if the foreign database has no useful key index.
+                ffi::sqlite3_progress_handler(
+                    conn.handle(), 1000, Some(cursor_db_progress), ptr::from_ref(&progress_ticks).cast_mut().cast(),
+                );
+            }
+            conn.busy_timeout(Duration::from_millis(80))?;
+            conn.pragma_update(None, "temp_store", "MEMORY")?;
+            conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+            let snapshot = read(&conn)?;
+            if wal_header != state.wal_marker()? || before != stamp()? {
+                return Err(cursor_sqlite_error(ffi::SQLITE_BUSY));
+            }
+            Ok(snapshot)
+        })();
+        budget.reserve_bytes(allowance - state.bytes_left.get());
+        result
+    })
+}
+
+fn cursor_bounded_row<T>(row: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match row {
+        // Each statement targets a single key. Treat an over-limit payload as
+        // missing for that key only, without suppressing unrelated errors.
+        Err(rusqlite::Error::SqliteFailure(err, _)) if err.code == rusqlite::ErrorCode::TooBig => Ok(None),
+        other => other.optional(),
+    }
 }
 
 fn query_cursor_snapshot(conn: &Connection) -> rusqlite::Result<CursorDbSnapshot> {
@@ -1193,11 +1477,11 @@ fn query_cursor_snapshot(conn: &Connection) -> rusqlite::Result<CursorDbSnapshot
 
     let mut headers = CursorHeaders::default();
     for key in ["composer.composerHeaders", "composerHeaders"] {
-        let row: Option<String> = db.query_row(
-            "SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1 AND length(CAST(value AS BLOB)) <= ?2",
+        let row: Option<String> = cursor_bounded_row(db.query_row(
+            "SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1 AND octet_length(value) <= ?2",
             rusqlite::params![key, MAX_CURSOR_JSON_BYTES],
             |row| row.get(0),
-        ).optional()?;
+        ))?;
         let Some(row) = row else { continue };
         let parsed = if row.trim_start().starts_with('[') {
             serde_json::from_str::<Vec<CursorHeader>>(&row).map(|all_composers| CursorHeaders {
@@ -1235,29 +1519,29 @@ fn query_cursor_snapshot(conn: &Connection) -> rusqlite::Result<CursorDbSnapshot
         h.last_updated_at,
     )));
 
-    let ended_at = db.query_row(
+    let ended_at = cursor_bounded_row(db.query_row(
         "SELECT max(atom) FROM json_tree((
-            SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?1 THEN
+            SELECT CASE WHEN octet_length(value) <= ?1 THEN
                 CASE WHEN json_valid(CAST(value AS TEXT)) THEN CAST(value AS TEXT) END
             END FROM ItemTable WHERE key = 'composer.thinkTime.turnEnds'
          )) WHERE key = 'endedAt' AND type = 'integer' AND atom > 0",
         [MAX_CURSOR_JSON_BYTES],
         |row| row.get::<_, Option<u64>>(0),
-    )?.unwrap_or(0);
+    ))?.flatten().unwrap_or(0);
 
     let mut running = false;
     // Only query likely active composers. Project status in SQLite because other
     // composerData fields can contain conversation text.
     for header in latest.iter().take(CURSOR_MAX_STATUS_ROWS_PER_DB) {
         let key = format!("composerData:{}", header.composer_id);
-        if db.query_row(
-            "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN
+        if cursor_bounded_row(db.query_row(
+            "SELECT CASE WHEN octet_length(value) <= ?2 THEN
                 CASE WHEN json_valid(CAST(value AS TEXT))
                     THEN json_extract(CAST(value AS TEXT), '$.status') IN ('running', 'generating') END
              END FROM cursorDiskKV WHERE key = ?1",
             rusqlite::params![key, MAX_CURSOR_JSON_BYTES],
             |row| row.get::<_, Option<bool>>(0),
-        ).optional()?.flatten().unwrap_or(false) {
+        ))?.flatten().unwrap_or(false) {
             running = true;
             break;
         }
@@ -1270,7 +1554,7 @@ impl CursorDbCache {
         let baselined = self.stamp.is_some();
         let just_finished = baselined && snapshot.ended_at > self.ended_at;
         self.ended_at = self.ended_at.max(snapshot.ended_at);
-        self.running_at = snapshot.running.then(|| stamp.max_modified.duration_since(UNIX_EPOCH)
+        self.running_at = snapshot.running.then(|| stamp.max_modified().duration_since(UNIX_EPOCH)
             .map_or(now, |t| (t.as_millis() as u64).min(now)));
         self.stamp = Some(stamp);
         let mut newly_unread = false;
@@ -1355,12 +1639,12 @@ fn probe_cursor_with_budget(
     let mut previous_dbs = std::mem::take(&mut cache.dbs);
     for (name, running) in [("Grok Build", processes.grok_build), ("Cursor", processes.cursor)] {
         let path = root.join(name).join("User/globalStorage/state.vscdb");
-        let Ok(Some(mut files)) = open_cursor_db_files(&path) else { continue };
+        let Ok(Some(files)) = open_cursor_db_files(&path) else { continue };
         let stamp = files.stamp;
         let mut state = previous_dbs.remove(&path).unwrap_or_default();
         if state.stamp != Some(stamp) {
             // A failed read never replaces the last good snapshot or consumes the new stamp.
-            if let Ok(snapshot) = read_cursor_db(&mut files, &mut budget) {
+            if let Ok(snapshot) = read_cursor_db(files, &mut budget) {
                 let (finished, unread) = state.update(stamp, snapshot, now);
                 if finished {
                     just_finished = Some(now);
@@ -1369,6 +1653,8 @@ fn probe_cursor_with_budget(
                     newly_unread = Some(now);
                 }
             }
+        } else {
+            drop(files);
         }
         if let Some(at) = state.running_at {
             if running || state.stamp != Some(stamp) || now.saturating_sub(at) <= WORKING_STALE_MS {
@@ -1378,7 +1664,6 @@ fn probe_cursor_with_budget(
         for pending in state.headers.values().filter_map(|h| h.pending_at) {
             waiting_at = waiting_at.max(Some(pending));
         }
-        drop(files);
         cache.dbs.insert(path, state);
     }
 
@@ -5711,8 +5996,13 @@ mod tests {
     }
 
     fn cursor_fixture_db(path: &Path) -> Connection {
+        cursor_fixture_db_with_page_size(path, 4096)
+    }
+
+    fn cursor_fixture_db_with_page_size(path: &Path, page_size: u32) -> Connection {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "page_size", page_size).unwrap();
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
              CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
@@ -5722,9 +6012,9 @@ mod tests {
     }
 
     fn read_cursor_fixture(path: &Path) -> rusqlite::Result<super::CursorDbSnapshot> {
-        let mut files = super::open_cursor_db_files(path).unwrap().unwrap();
+        let files = super::open_cursor_db_files(path).unwrap().unwrap();
         let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
-        super::read_cursor_db(&mut files, &mut budget)
+        super::read_cursor_db(files, &mut budget)
     }
 
     #[test]
@@ -5807,13 +6097,142 @@ mod tests {
     }
 
     #[test]
+    fn cursor_database_enforces_length_limit_and_skips_oversized_keys() {
+        use rusqlite::{ffi, Error, ErrorCode};
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = fixture_home(&temp).join("state.vscdb");
+        let writer = cursor_fixture_db(&path);
+        let oversized = 1024 * 1024 + 1;
+        writer.execute(
+            "INSERT INTO ItemTable VALUES ('composer.composerHeaders', zeroblob(?1))",
+            [oversized],
+        ).unwrap();
+        writer.execute(
+            "INSERT INTO cursorDiskKV VALUES ('composerData:large', ?1)",
+            [json!({"status": "running", "padding": "x".repeat(oversized as usize)}).to_string()],
+        ).unwrap();
+        writer.execute_batch(
+            r#"INSERT INTO ItemTable VALUES
+                   ('composerHeaders', '[{"composerId":"large","lastUpdatedAt":2},{"composerId":"small"}]'),
+                   ('composer.thinkTime.turnEnds', '{"turnEnds":[{"endedAt":42}]}');
+               INSERT INTO cursorDiskKV VALUES ('composerData:small', '{"status":"generating"}');
+               PRAGMA wal_checkpoint(TRUNCATE);"#,
+        ).unwrap();
+
+        // The giant columns are in the main file, not the WAL. The read
+        // budget is deliberately too small to fetch even one of them.
+        let files = super::open_cursor_db_files(&path).unwrap().unwrap();
+        let mut budget = super::ScanBudget::new(0, 0, 256 * 1024);
+        let snapshot = super::with_cursor_db_connection(files, &mut budget, |conn| {
+            let limit = unsafe { ffi::sqlite3_limit(conn.handle(), ffi::SQLITE_LIMIT_LENGTH, -1) };
+            assert_eq!(limit, super::CURSOR_SQLITE_LENGTH_LIMIT);
+            let sql = "SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'";
+            let error = conn.query_row(sql, [], |row| row.get::<_, Vec<u8>>(0)).unwrap_err();
+            assert!(matches!(error, Error::SqliteFailure(err, _) if err.code == ErrorCode::TooBig));
+            let len: i32 = conn.query_row(
+                "SELECT octet_length(value) FROM ItemTable WHERE key = 'composer.composerHeaders'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(len, oversized);
+            super::query_cursor_snapshot(conn)
+        }).unwrap();
+        assert_eq!(snapshot.headers.iter().map(|h| h.composer_id.as_str()).collect::<Vec<_>>(),
+            ["large", "small"]);
+        assert_eq!(snapshot.ended_at, 42);
+        assert!(snapshot.running);
+    }
+
+    #[test]
+    fn cursor_database_reads_bound_main_and_uncheckpointed_wal_after_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let source = home.join("source.vscdb");
+        let writer = cursor_fixture_db_with_page_size(&source, 512);
+        writer.execute_batch(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"checkpointed"}]');
+               INSERT INTO cursorDiskKV VALUES ('composerData:latest', '{"status":"generating"}');
+               PRAGMA wal_checkpoint(TRUNCATE);"#,
+        ).unwrap();
+        let checkpointed = fs::read(&source).unwrap();
+        writer.execute_batch(
+            r#"BEGIN;
+               UPDATE ItemTable SET value = '[{"composerId":"latest"}]' WHERE key = 'composerHeaders';
+               INSERT INTO ItemTable VALUES ('composer.thinkTime.turnEnds', '{"turnEnds":[{"endedAt":42}]}');
+               INSERT INTO ItemTable VALUES ('unmonitored', zeroblob(2200000));
+               COMMIT;"#,
+        ).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), checkpointed);
+
+        // Stage the real pair without the writer's filesystem handles or SHM
+        // so both filenames can be swapped on Windows as well as Unix.
+        let path = home.join("state.vscdb");
+        let wal = super::cursor_sidecar(&path, "-wal");
+        let shm = super::cursor_sidecar(&path, "-shm");
+        let source_wal = super::cursor_sidecar(&source, "-wal");
+        fs::copy(&source, &path).unwrap();
+        // These frames span multiple private WAL-index regions.
+        assert!(fs::copy(source_wal, &wal).unwrap() > 32 + 4062 * (512 + 24));
+        let files = super::open_cursor_db_files(&path).unwrap().unwrap();
+        #[cfg(unix)]
+        let handles = {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::fs::MetadataExt;
+            [&files.main, files.wal.as_ref().unwrap()].map(|file| {
+                let meta = file.metadata().unwrap();
+                (file.as_raw_fd(), meta.dev(), meta.ino())
+            })
+        };
+
+        let saved_main = home.join("saved-main");
+        let saved_wal = home.join("saved-wal");
+        fs::rename(&path, &saved_main).unwrap();
+        fs::rename(&wal, &saved_wal).unwrap();
+        let decoy = home.join("decoy.vscdb");
+        let decoy_writer = cursor_fixture_db_with_page_size(&decoy, 512);
+        decoy_writer.execute_batch(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"decoy"}]');
+               INSERT INTO cursorDiskKV VALUES ('composerData:latest', '{"status":"completed"}');
+               PRAGMA wal_checkpoint(TRUNCATE);
+               INSERT INTO ItemTable VALUES ('composer.thinkTime.turnEnds', '{"turnEnds":[{"endedAt":7}]}');"#,
+        ).unwrap();
+        fs::copy(&decoy, &path).unwrap();
+        fs::copy(super::cursor_sidecar(&decoy, "-wal"), &wal).unwrap();
+        let decoy_bytes = [fs::read(&path).unwrap(), fs::read(&wal).unwrap()];
+
+        let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
+        let snapshot = super::read_cursor_db(files, &mut budget).unwrap();
+        assert_eq!(snapshot.headers.iter().map(|h| h.composer_id.as_str()).collect::<Vec<_>>(), ["latest"]);
+        assert_eq!(snapshot.ended_at, 42);
+        assert!(snapshot.running, "expected status from the checkpointed main handle");
+        assert!(!shm.exists());
+        assert_eq!([fs::read(&path).unwrap(), fs::read(&wal).unwrap()], decoy_bytes);
+
+        #[cfg(unix)]
+        for (fd, dev, ino) in handles {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } == 0 {
+                let stat = unsafe { stat.assume_init() };
+                // The test runner may reuse the descriptor for another file.
+                assert_ne!((stat.st_dev as u64, stat.st_ino as u64), (dev, ino));
+            }
+        }
+        #[cfg(windows)]
+        for saved in [saved_main, saved_wal] {
+            use std::os::windows::fs::OpenOptionsExt;
+            assert!(fs::OpenOptions::new().read(true).share_mode(0).open(saved).is_ok());
+        }
+    }
+
+    #[test]
     fn cursor_database_vfs_charges_the_shared_read_budget() {
         let temp = tempfile::tempdir().unwrap();
         let path = fixture_home(&temp).join("state.vscdb");
         let _db = cursor_fixture_db(&path);
-        let mut files = super::open_cursor_db_files(&path).unwrap().unwrap();
+        let files = super::open_cursor_db_files(&path).unwrap().unwrap();
         let mut budget = super::ScanBudget::new(0, 0, 1024);
-        assert!(super::read_cursor_db(&mut files, &mut budget).is_err());
+        assert!(super::read_cursor_db(files, &mut budget).is_err());
         assert!(budget.bytes_left < 1024);
         assert!(read_cursor_fixture(&path).is_ok());
     }
@@ -6012,13 +6431,16 @@ mod tests {
         put_status("generating");
         let warm = poll(43_000, 0);
         assert_eq!(warm.state, "working");
-        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         fs::OpenOptions::new().write(true).open(&path).unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(2)).unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         let Err(rusqlite::Error::SqliteFailure(err, _)) = read_cursor_fixture(&path) else {
             panic!("the exclusive lock did not block the monitor query");
         };
         assert_eq!(err.code, rusqlite::ErrorCode::DatabaseBusy);
+        // Unix closes release POSIX locks owned by the same process. The actual
+        // Cursor writer is separate; re-acquire the fixture writer's lock here.
+        db.execute_batch("ROLLBACK; BEGIN EXCLUSIVE;").unwrap();
         assert_eq!(poll(100_000, 0), warm);
         db.execute_batch("ROLLBACK;").unwrap();
         put_status("completed");

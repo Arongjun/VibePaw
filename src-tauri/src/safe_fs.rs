@@ -324,16 +324,6 @@ impl ReadDirHandle {
     }
 
     pub(crate) fn open_file(&self, name: &OsStr) -> io::Result<fs::File> {
-        self.open_file_impl(name, true)
-    }
-
-    // SQLite will reopen by pathname. Deny sharing for deletion on Windows
-    // while holding each verified file; Unix descriptors do not pin names.
-    pub(crate) fn open_sqlite_file(&self, name: &OsStr) -> io::Result<fs::File> {
-        self.open_file_impl(name, false)
-    }
-
-    fn open_file_impl(&self, name: &OsStr, _share_delete: bool) -> io::Result<fs::File> {
         single_component(name)?;
         #[cfg(unix)]
         {
@@ -355,7 +345,7 @@ impl ReadDirHandle {
             Ok(fs::File::from(fd))
         }
         #[cfg(windows)]
-        windows_open_child(&self.dir.file, name, false, _share_delete)
+        windows_open_child(&self.dir.file, name, false, true)
     }
 
     /// One enumeration pass. On Unix the duplicate shares the directory offset;
