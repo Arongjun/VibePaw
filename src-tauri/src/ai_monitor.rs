@@ -1155,7 +1155,7 @@ fn cursor_published_wal_len(
     let mx_frame = u64::from(native(&shm[16..20]));
     let published_len = (CURSOR_WAL_HDR_BYTES as u64)
         .saturating_add(mx_frame.saturating_mul(CURSOR_WAL_FRAME_HDR_BYTES + u64::from(shm_page)));
-    Some(actual_wal_len.min(published_len))
+    (actual_wal_len >= published_len).then_some(published_len)
 }
 
 thread_local! {
@@ -1536,6 +1536,10 @@ fn with_cursor_db_connection<T>(
             // treating them as missing. Keep this exact handle through validation.
             let shm = sidecar("-shm").map_err(|_| busy())?;
             let wal_shm = shm.as_ref().filter(|_| files.wal.is_some());
+            let actual_wal_len = files.stamp.wal.map_or(0, |wal| wal.len);
+            if actual_wal_len > 0 && wal_shm.is_none() {
+                return Err(busy());
+            }
             let shm_header = wal_shm.map(|shm| state.shm_marker(shm)).transpose()?;
             let anchor = CursorDbAnchor { files: files.stamp, shm_header };
             // A commit can publish its SHM header after the last WAL write.
@@ -1563,15 +1567,14 @@ fn with_cursor_db_connection<T>(
             if files.wal.is_some() && state.read_marker::<20>(&files.main)?[18..20] != [2, 2] {
                 return Err(busy());
             }
-            let actual_wal_len = anchor.files.wal.map_or(0, |wal| wal.len);
             let read_wal_header = || files.wal.as_ref().filter(|_| actual_wal_len != 0)
                 .map(|wal| state.read_marker::<CURSOR_WAL_HDR_BYTES>(wal)).transpose();
             let wal_header = read_wal_header()?;
             let visible_wal_len = match anchor.shm_header {
-                // With SHM present, an empty/truncated WAL cannot validate the salts.
+                // With SHM present, the WAL header and all published bytes must exist.
                 Some(shm) => cursor_published_wal_len(&shm, &wal_header.ok_or_else(busy)?, actual_wal_len)
                     .ok_or_else(busy)?,
-                None => actual_wal_len,
+                None => 0,
             };
             state.visible_wal_len.set(visible_wal_len);
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -1593,8 +1596,8 @@ fn with_cursor_db_connection<T>(
             conn.pragma_update(None, "temp_store", "MEMORY")?;
             conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
             let snapshot = read(&conn)?;
-            // Private SHM takes no checkpoint locks. Recheck the bound handles,
-            // or prove SHM is still absent from the same parent directory.
+            // Private SHM takes no checkpoint locks. Recheck the bound handles
+            // and ensure an initially unindexed empty WAL still has no SHM.
             let wal_after = read_wal_header()?;
             let shm_unchanged = match wal_shm {
                 Some(shm) => Some(state.shm_marker(shm)?) == anchor.shm_header,
@@ -6334,8 +6337,8 @@ mod tests {
         ).unwrap();
         assert_eq!(fs::read(&source).unwrap(), checkpointed);
 
-        // Stage the real pair without the writer's filesystem handles or SHM
-        // so both filenames can be swapped on Windows as well as Unix.
+        // Stage the snapshot without the writer's handles so the main and WAL
+        // filenames can be swapped while SHM still describes the original WAL.
         let path = home.join("state.vscdb");
         let wal = super::cursor_sidecar(&path, "-wal");
         let shm = super::cursor_sidecar(&path, "-shm");
@@ -6343,6 +6346,7 @@ mod tests {
         fs::copy(&source, &path).unwrap();
         // These frames span multiple private WAL-index regions.
         assert!(fs::copy(source_wal, &wal).unwrap() > 32 + 4062 * (512 + 24));
+        fs::copy(super::cursor_sidecar(&source, "-shm"), &shm).unwrap();
         let files = super::open_cursor_db_files(&path).unwrap().unwrap();
         #[cfg(unix)]
         let handles = {
@@ -6368,15 +6372,14 @@ mod tests {
         ).unwrap();
         fs::copy(&decoy, &path).unwrap();
         fs::copy(super::cursor_sidecar(&decoy, "-wal"), &wal).unwrap();
-        let decoy_bytes = [fs::read(&path).unwrap(), fs::read(&wal).unwrap()];
+        let on_disk_bytes = [&path, &wal, &shm].map(|file| fs::read(file).unwrap());
 
         let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
         let (_, snapshot) = super::read_cursor_db(files, &mut budget, None).unwrap().unwrap();
         assert_eq!(snapshot.headers.iter().map(|h| h.composer_id.as_str()).collect::<Vec<_>>(), ["latest"]);
         assert_eq!(snapshot.ended_at, 42);
         assert!(snapshot.running, "expected status from the checkpointed main handle");
-        assert!(!shm.exists());
-        assert_eq!([fs::read(&path).unwrap(), fs::read(&wal).unwrap()], decoy_bytes);
+        assert_eq!([&path, &wal, &shm].map(|file| fs::read(file).unwrap()), on_disk_bytes);
 
         #[cfg(unix)]
         for (fd, dev, ino) in handles {
@@ -6431,15 +6434,6 @@ mod tests {
             assert_ne!(&frame[4..8], &[0; 4], "expected a commit frame");
             fs::OpenOptions::new().append(true).open(&wal).unwrap().write_all(frame).unwrap();
 
-            // A static copy without SHM must see the extra frame, proving it
-            // passes real SQLite WAL replay rather than relying on a bad checksum.
-            let unanchored = home.join("unanchored.vscdb");
-            fs::copy(&path, &unanchored).unwrap();
-            fs::copy(&wal, cursor_sidecar(&unanchored, "-wal")).unwrap();
-            let snapshot = read_cursor_fixture(&unanchored).unwrap();
-            assert_eq!(snapshot.headers.len(), 1);
-            assert_eq!(snapshot.headers[0].composer_id, "unpublished");
-
             let now = super::now_ms();
             let mut cache = CursorCache::default();
             let poll = |cache: &mut CursorCache, elapsed| super::probe_cursor_at(
@@ -6475,6 +6469,81 @@ mod tests {
         }
     }
 
+    fn assert_cursor_wal_rejection_preserves_cache(
+        invalidate: impl FnOnce(&Path, &Path, &Connection),
+    ) {
+        use super::{cursor_sidecar, CursorCache, CursorProcesses};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let root = home.join("store");
+        let source = home.join("source.vscdb");
+        let writer = cursor_fixture_db(&source);
+        writer.execute_batch(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"baseline"}]');
+               INSERT INTO ItemTable VALUES ('composer.thinkTime.turnEnds', '{"turnEnds":[{"endedAt":42}]}');
+               INSERT INTO cursorDiskKV VALUES ('composerData:baseline', '{"status":"running"}');"#,
+        ).unwrap();
+        let path = root.join("Cursor/User/globalStorage/state.vscdb");
+        let wal = cursor_sidecar(&path, "-wal");
+        let source_wal = cursor_sidecar(&source, "-wal");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(&source, &path).unwrap();
+        let baseline_wal_len = fs::copy(&source_wal, &wal).unwrap();
+        fs::copy(cursor_sidecar(&source, "-shm"), cursor_sidecar(&path, "-shm")).unwrap();
+
+        let now = super::now_ms();
+        let mut cache = CursorCache::default();
+        let poll = |cache: &mut CursorCache, elapsed| super::probe_cursor_at(
+            &home, &root, CursorProcesses::default(), cache, now + elapsed, 0,
+        );
+        let baseline = poll(&mut cache, 0);
+        assert_eq!(baseline.state, "working");
+        let good_stamp = cache.dbs[&path].stamp.unwrap();
+        let running_at = cache.dbs[&path].running_at;
+
+        // Copy a complete new transaction without advancing the fixture's SHM.
+        writer.execute_batch(
+            r#"BEGIN;
+               UPDATE ItemTable SET value = '[{"composerId":"unpublished"}]' WHERE key = 'composerHeaders';
+               UPDATE ItemTable SET value = '{"turnEnds":[{"endedAt":43}]}' WHERE key = 'composer.thinkTime.turnEnds';
+               COMMIT;"#,
+        ).unwrap();
+        assert!(fs::copy(&source_wal, &wal).unwrap() > baseline_wal_len);
+        invalidate(&source, &path, &writer);
+
+        assert_eq!(poll(&mut cache, 1000), baseline);
+        let state = &cache.dbs[&path];
+        assert!(state.stamp == Some(good_stamp));
+        assert_eq!(state.ended_at, 42);
+        assert_eq!(state.running_at, running_at);
+        assert_eq!(state.headers.len(), 1);
+        assert!(state.headers.contains_key("baseline"));
+        assert!(state.budget_exceeded_stamp.is_none());
+        assert_cursor_busy(read_cursor_fixture(&path));
+    }
+
+    #[test]
+    fn cursor_database_rejects_nonempty_wal_without_shm_and_keeps_cache() {
+        assert_cursor_wal_rejection_preserves_cache(|_, path, _| {
+            fs::remove_file(super::cursor_sidecar(path, "-shm")).unwrap();
+        });
+    }
+
+    #[test]
+    fn cursor_database_rejects_truncated_published_wal_and_keeps_cache() {
+        use super::cursor_sidecar;
+
+        assert_cursor_wal_rejection_preserves_cache(|source, path, writer| {
+            writer.execute("INSERT INTO ItemTable VALUES ('unmonitored', 'final commit')", []).unwrap();
+            let len = |db| fs::metadata(cursor_sidecar(db, "-wal")).unwrap().len();
+            assert!(len(path) < len(source));
+            // Publish the final commit's SHM without its WAL frames. The WAL
+            // still has a complete earlier commit that SQLite could replay.
+            fs::copy(cursor_sidecar(source, "-shm"), cursor_sidecar(path, "-shm")).unwrap();
+        });
+    }
+
     #[test]
     fn cursor_database_discards_results_when_shm_appears_or_changes_during_query() {
         use super::cursor_sidecar;
@@ -6483,33 +6552,33 @@ mod tests {
         let home = fixture_home(&temp);
         let source = home.join("source.vscdb");
         let source_shm = cursor_sidecar(&source, "-shm");
+        let source_wal = cursor_sidecar(&source, "-wal");
         let writer = cursor_fixture_db(&source);
-        writer.execute(
-            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"old"}]')"#,
-            [],
+        writer.execute_batch(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"old"}]');
+               PRAGMA wal_checkpoint(TRUNCATE);"#,
         ).unwrap();
         let path = home.join("state.vscdb");
         let shm = cursor_sidecar(&path, "-shm");
+        let wal = cursor_sidecar(&path, "-wal");
         fs::copy(&source, &path).unwrap();
-        fs::copy(cursor_sidecar(&source, "-wal"), cursor_sidecar(&path, "-wal")).unwrap();
+        assert_eq!(fs::copy(&source_wal, &wal).unwrap(), 0);
 
         let read_while_changing_shm = |change: &dyn Fn()| {
             let files = super::open_cursor_db_files(&path).unwrap().unwrap();
             let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
+            let mut queried = false;
             let result = super::with_cursor_db_connection(files, &mut budget, None, |conn| {
                 let snapshot = super::query_cursor_snapshot(conn).unwrap();
                 assert_eq!(snapshot.headers[0].composer_id, "old");
+                queried = true;
                 change();
                 Ok(())
             });
+            assert!(queried);
             assert_cursor_busy(result);
         };
         read_while_changing_shm(&|| { fs::copy(&source_shm, &shm).unwrap(); });
-        writer.execute(
-            r#"UPDATE ItemTable SET value = '[{"composerId":"new"}]' WHERE key = 'composerHeaders'"#,
-            [],
-        ).unwrap();
-        read_while_changing_shm(&|| { fs::write(&shm, fs::read(&source_shm).unwrap()).unwrap(); });
 
         #[cfg(unix)]
         {
@@ -6518,7 +6587,17 @@ mod tests {
                 std::os::unix::fs::symlink(home.join("missing-shm"), &shm).unwrap();
             });
             assert_cursor_busy(read_cursor_fixture(&path));
+            fs::remove_file(&shm).unwrap();
         }
+
+        writer.execute("INSERT INTO ItemTable VALUES ('unmonitored', 'new WAL generation')", []).unwrap();
+        fs::copy(&source_wal, &wal).unwrap();
+        fs::copy(&source_shm, &shm).unwrap();
+        writer.execute(
+            r#"UPDATE ItemTable SET value = '[{"composerId":"new"}]' WHERE key = 'composerHeaders'"#,
+            [],
+        ).unwrap();
+        read_while_changing_shm(&|| { fs::write(&shm, fs::read(&source_shm).unwrap()).unwrap(); });
     }
 
     #[test]
