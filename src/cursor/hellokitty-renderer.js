@@ -23,7 +23,7 @@ import {
  * animated cursor pack (经典皇室蓝背带 × 明黄内搭 × 樱桃红五件套蝴蝶结 × 樱花粉故事场景).
  *
  * Designed to match the 17-state Sakura Pink Hello Kitty cursor reference sheet at 48 / 64 / 84px:
- * - Crisp warm-espresso outline (#3B2128) with sticker outer white halo for high contrast on any wallpaper.
+ * - Crisp warm-espresso outline (#3B2128) for contrast on light and dark wallpapers.
  * - Pure-white wide oval head + plump rounded ears (NO pink inner triangles) + bold outward whiskers.
  * - Chunky 5-piece cherry-red bow at Kitty's left ear + sunny-yellow short-sleeve shirt + royal-blue overalls.
  * - Top-left sakura-pink pointer badges accurately aligned to CURSOR_STATES hotspots.
@@ -1023,7 +1023,7 @@ function drawStateHelloKitty(ctx, stateId, f) {
 
 /**
  * Draws a single frame of a given Hello Kitty cursor state onto any 2D canvas context
- * with unified outer white vinyl sticker rim via cursor-kit.
+ * in straight alpha, keeping the espresso contour and no outer white halo.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex  0..7

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// VibePaw — Shared high-craft cursor geometry, themes, vinyl sticker rim & paw-grip primitives
+// VibePaw — Shared high-craft cursor geometry, themes & paw-grip primitives
 
 export const INTEGRATED_HOTSPOTS = {
   normal: { hotX: 10, hotY: 8 },
@@ -36,32 +36,63 @@ function makeOffscreenCanvas(w, h) {
   return null;
 }
 
-function getStickerBufferPair(sizePx) {
+function getStickerBuffer(sizePx) {
   const key = Math.max(16, Math.round(sizePx));
-  let pair = stickerBuffers.get(key);
-  if (!pair) {
+  let buf = stickerBuffers.get(key);
+  if (!buf) {
     const scene = makeOffscreenCanvas(key, key);
-    const rim = makeOffscreenCanvas(key, key);
-    if (!scene || !rim) return null;
-    pair = {
+    if (!scene) return null;
+    buf = {
       size: key,
       scene,
-      sctx: scene.getContext("2d"),
-      rim,
-      rctx: rim.getContext("2d"),
+      sctx: scene.getContext("2d", { alpha: true }),
     };
-    stickerBuffers.set(key, pair);
+    stickerBuffers.set(key, buf);
   }
-  return pair;
+  return buf;
 }
 
 /**
- * Renders a 128x128 virtual scene onto a uniform vinyl-sticker white border
- * scaled cleanly into [0, sizePx] without disturbing caller transforms.
+ * Straight-alpha cursor frame. Fully transparent texels are forced to RGB 0
+ * so macOS and Windows bilinear cursor scaling cannot pull a white matte out
+ * of empty pixels. Opaque and partial pixels, including interior white
+ * highlights, are copied unchanged. This does not dilate a white outline.
+ * @param {Uint8ClampedArray} src
+ * @param {number} size
+ * @returns {Uint8ClampedArray}
  */
-export function renderStickerFrame(ctx, sizePx, drawSceneFn, whiteColor = "#FFFFFF") {
-  const pair = getStickerBufferPair(sizePx);
-  if (!pair) {
+export function composeCursorFrame(src, size) {
+  const n = Math.max(0, size | 0) * Math.max(0, size | 0) * 4;
+  const len = n > 0 && n <= src.length ? n : src.length - (src.length % 4);
+  const out = new Uint8ClampedArray(len);
+  for (let i = 0; i < len; i += 4) {
+    const a = src[i + 3];
+    if (a === 0) {
+      out[i] = 0;
+      out[i + 1] = 0;
+      out[i + 2] = 0;
+      out[i + 3] = 0;
+    } else {
+      out[i] = src[i];
+      out[i + 1] = src[i + 1];
+      out[i + 2] = src[i + 2];
+      out[i + 3] = a;
+    }
+  }
+  return out;
+}
+
+/**
+ * Paints a 128×128 cursor scene into [0, sizePx] without disturbing the
+ * caller's transform. The old vinyl dilation stamped a white silhouette at
+ * 24 fractional offsets and then drew the scene over that opaque white pad.
+ * Anti-aliased ink was baked into pale opaque pixels, and the stamps left a
+ * thick white halo. The character art, ink contour, and hotspot stay as drawn.
+ * `whiteColor` is accepted so existing call sites stay stable; it is not painted.
+ */
+export function renderStickerFrame(ctx, sizePx, drawSceneFn, _whiteColor = "#FFFFFF") {
+  const buf = getStickerBuffer(sizePx);
+  if (!buf || !buf.sctx) {
     ctx.save();
     ctx.clearRect(0, 0, sizePx, sizePx);
     const s = sizePx / 128;
@@ -71,7 +102,7 @@ export function renderStickerFrame(ctx, sizePx, drawSceneFn, whiteColor = "#FFFF
     return;
   }
 
-  const { size, scene, sctx, rim, rctx } = pair;
+  const { size, scene, sctx } = buf;
   const scale = size / 128;
 
   sctx.save();
@@ -83,30 +114,12 @@ export function renderStickerFrame(ctx, sizePx, drawSceneFn, whiteColor = "#FFFF
   drawSceneFn(sctx);
   sctx.restore();
 
-  rctx.save();
-  rctx.setTransform(1, 0, 0, 1, 0, 0);
-  rctx.globalCompositeOperation = "source-over";
-  rctx.clearRect(0, 0, size, size);
-  rctx.drawImage(scene, 0, 0);
-  rctx.globalCompositeOperation = "source-in";
-  rctx.fillStyle = whiteColor;
-  rctx.fillRect(0, 0, size, size);
-  rctx.globalCompositeOperation = "source-over";
-  rctx.restore();
-
-  const rimR = Math.max(1.4, 2.75 * scale);
-  const innerR = rimR * 0.52;
+  const img = sctx.getImageData(0, 0, size, size);
+  img.data.set(composeCursorFrame(img.data, size));
+  sctx.putImageData(img, 0, 0);
 
   ctx.save();
   ctx.clearRect(0, 0, sizePx, sizePx);
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    ctx.drawImage(rim, Math.cos(a) * innerR, Math.sin(a) * innerR, sizePx, sizePx);
-  }
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    ctx.drawImage(rim, Math.cos(a) * rimR, Math.sin(a) * rimR, sizePx, sizePx);
-  }
   ctx.drawImage(scene, 0, 0, sizePx, sizePx);
   ctx.restore();
 }
@@ -880,7 +893,7 @@ export function drawThemedPen(
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  // Small crisp dotted ink trail under active drawing motion (100% opaque for clean vinyl rim)
+  // Small crisp dotted ink trail under active drawing motion (opaque so the dots stay crisp)
   const trailLen = 3;
   for (let i = 0; i < trailLen; i++) {
     const t = (phase + i * 0.35) % 1;
@@ -960,7 +973,7 @@ export function drawThemedPen(
 
 /**
  * Busy orbital capsule spinner ring surrounding (cx, cy).
- * Uses opaque theme colors so the sticker rim stays sharp with zero muddy halo.
+ * Uses opaque theme colors so the ring edge stays sharp with zero muddy halo.
  */
 export function drawThemedSpinRing(ctx, theme, cx = 64, cy = 64, r = 46, f = 0) {
   const style = getThemeStyle(theme);

@@ -1262,7 +1262,7 @@ function drawStateCapybara(ctx, stateId, f) {
 
 /**
  * Draws a single frame of a given 水豚噜噜 cursor state onto any 2D canvas context.
- * Uses offscreen compositing via cursor-kit to emit a crisp, uniform outer white sticker rim.
+ * Draws the character art in straight alpha, with its ink contour and no outer white halo.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex

@@ -1263,7 +1263,7 @@ function drawStateUsagi(ctx, stateId, f) {
 
 /**
  * Draws a single frame of a given Usagi cursor state onto any 2D canvas context
- * with unified outer white vinyl sticker rim via cursor-kit.
+ * in straight alpha, keeping the ink contour and no outer white halo.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex  0..7

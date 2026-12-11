@@ -23,7 +23,7 @@ import {
  * animated cursor pack (焦糖蜂蜜棕 × 明黄内耳 × 奶油吻部肚皮 × 蜂蜜咖啡馆故事场景).
  *
  * Designed to match the 17-state cursor studio standard at 48 / 64 / 84px:
- * - Warm dark-cocoa outline (#56341C) with clean outer white sticker halo on pointer badges.
+ * - Warm dark-cocoa outline (#56341C) on the character and pointer badges.
  * - Caramel honey fur (#C6831A) + bright sunny yellow inner ears (#FFD829) with cocoa inner rim +
  *   flush creamy-white muzzle & belly (#FFFDF7, strictly NO dark outline) + calm round cocoa eyes +
  *   unmistakable inverted-Y / '人' bear mouth.
@@ -1074,7 +1074,7 @@ function drawStateRilakkuma(ctx, stateId, f) {
 
 /**
  * Draws a single frame of a given Rilakkuma cursor state onto any 2D canvas context
- * with unified outer white vinyl sticker rim via cursor-kit.
+ * in straight alpha, keeping the cocoa contour and no outer white halo.
  * @param {CanvasRenderingContext2D} ctx
  * @param {string} stateId
  * @param {number} frameIndex  0..7

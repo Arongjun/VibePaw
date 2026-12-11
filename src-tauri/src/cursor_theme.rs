@@ -15,6 +15,42 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+
+/// `kCGImageAlphaPremultipliedLast`. CoreGraphics only composites premultiplied
+/// images. Straight alpha (`kCGImageAlphaLast` = 3) is treated as premultiplied,
+/// so a light edge pixel overflows and blooms into a white fringe.
+pub const CURSOR_CG_BITMAP_INFO: u32 = 1;
+
+/// Composite straight (unassociated) RGBA over an opaque RGB background.
+pub fn composite_straight_over(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
+    let a = u32::from(src[3]);
+    let inv = 255 - a;
+    let ch = |s: u8, d: u8| -> u8 {
+        ((u32::from(s) * a + u32::from(d) * inv + 127) / 255) as u8
+    };
+    [ch(src[0], dst[0]), ch(src[1], dst[1]), ch(src[2], dst[2])]
+}
+
+/// Straight RGB wrongly added as if it were already premultiplied.
+/// A low-alpha white matte then floods a dark background.
+pub fn composite_straight_as_premultiplied(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
+    let inv = 255 - u32::from(src[3]);
+    let ch = |s: u8, d: u8| -> u8 {
+        (u32::from(s) + (u32::from(d) * inv + 127) / 255).min(255) as u8
+    };
+    [ch(src[0], dst[0]), ch(src[1], dst[1]), ch(src[2], dst[2])]
+}
+
+/// Clear RGB on fully transparent texels so cursor scalers cannot bleed a matte.
+pub fn settle_cursor_straight_alpha(buf: &mut [u8]) {
+    for px in buf.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        }
+    }
+}
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -325,8 +361,6 @@ mod mac_impl {
     type CGColorSpaceRef = *mut c_void;
 
     const K_CG_ERROR_SUCCESS: CGError = 0;
-    const K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST: u32 = 1;
-    const K_CG_BITMAP_BYTE_ORDER_DEFAULT: u32 = 0;
     const RTLD_LAZY: c_int = 0x1;
     const BACKUP_PREFIX: &str = "com.arong.vibepaw.backup.";
 
@@ -600,7 +634,7 @@ mod mac_impl {
             8,
             w * 4,
             cs,
-            K_CG_IMAGE_ALPHA_PREMULTIPLIED_LAST | K_CG_BITMAP_BYTE_ORDER_DEFAULT,
+            super::CURSOR_CG_BITMAP_INFO,
         );
         CFRelease(cs as CFTypeRef);
         if ctx.is_null() {
@@ -1650,6 +1684,10 @@ mod tests {
         assert_eq!(u32::from_le_bytes([cur[14], cur[15], cur[16], cur[17]]), fake_png.len() as u32);
         assert_eq!(u32::from_le_bytes([cur[18], cur[19], cur[20], cur[21]]), 22);
         assert_eq!(&cur[22..], &fake_png[..]);
+        // PNG-in-CUR keeps the alpha channel. A DIB XOR/AND cursor would start
+        // with BITMAPINFOHEADER.biSize = 40 and paint transparent texels white.
+        assert_eq!(&cur[22..26], &[0x89, b'P', b'N', b'G']);
+        assert_ne!(u32::from_le_bytes([cur[22], cur[23], cur[24], cur[25]]), 40);
     }
 
     #[test]
@@ -1697,6 +1735,27 @@ mod tests {
         assert!(is_windows_default_or_empty_cursor("C:\\Windows\\Cursors\\aero_arrow_xl.cur"));
         assert!(!is_windows_default_or_empty_cursor("C:\\Users\\arong\\AppData\\Roaming\\com.arong.vibepaw\\cursors\\rilakkuma_64px\\normal.ani"));
         assert!(!is_windows_default_or_empty_cursor("D:\\MyCustomPack\\pointer.ani"));
+    }
+
+    #[test]
+    fn cursor_bitmap_is_premultiplied_so_light_edges_do_not_overflow() {
+        assert_eq!(CURSOR_CG_BITMAP_INFO & 0x1F, 1, "premultiplied last");
+        assert_ne!(CURSOR_CG_BITMAP_INFO & 0x1F, 3, "straight alpha fringes");
+
+        let dark = [0x18, 0x18, 0x1b];
+        let white_matte = [255, 255, 255, 40];
+        let ink_edge = [92, 49, 20, 40];
+        let bloom = composite_straight_as_premultiplied(white_matte, dark);
+        let settled_white = composite_straight_over(white_matte, dark);
+        let settled_ink = composite_straight_over(ink_edge, dark);
+        assert!(bloom[0] > 200 && bloom[1] > 200 && bloom[2] > 200);
+        assert!(u16::from(bloom[0]) > u16::from(settled_white[0]) + 120);
+        assert!(settled_ink[0] < 90 && settled_ink[1] < 70 && settled_ink[2] < 60);
+
+        let mut clear = [255u8, 255, 255, 0, 92, 49, 20, 255];
+        settle_cursor_straight_alpha(&mut clear);
+        assert_eq!(&clear[..4], &[0, 0, 0, 0]);
+        assert_eq!(&clear[4..], &[92, 49, 20, 255]);
     }
 
     #[cfg(target_os = "windows")]
