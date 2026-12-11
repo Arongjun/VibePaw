@@ -2,6 +2,15 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.8.2] - 2026-12-11
+
+### Added
+- **Cursor（Grok Build）与 Grok CLI 实时 AI 对话提示与 Token 统计**：Cursor / Grok Build 桌面端使用只读 VFS 直读预验的 WAL 句柄，以 SHM `mxFrame` 锚定一致快照，并通过 `SQLITE_LIMIT_LENGTH` 限制读取长度，不锁库、不读取凭据。`cursor-agent` / Grok CLI 支持空闲、思考、执行、待确认拍板、已完成五态；Grok CLI 接入今日 Token 统计与实时 `tok/s`。桌面暖纸气泡、全部 12/12 个监控子项及深浅两色战报卡同步支持。
+
+### Fixed & Hardened
+- **默认桌宠改为水豚噜噜**：在启动统计和提示写入存储前识别新旧安装，修复新装空存储被误判为老用户而回落迪莫的问题。新装及无效配置从首帧展示水豚噜噜，未知或自创宠的战报回退暖琥珀纸感配色，冷启动不闪烁；老用户手动选择的迪莫持久化配置不被覆盖。
+- **CI 稳定性加固**：修复 Windows 和 macOS 桥接服务满载返回 `503` 后的断连测试，消除 `ConnectionReset` / `ConnectionAborted` 导致的偶发失败。
+
 ## [1.8.1] - 2026-12-11
 
 ### Fixed & Improved
