@@ -2087,7 +2087,11 @@ fn serve_connection_with_budget(
             b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
         let _ = stream.flush();
-        // shutdown(Both) 让内核丢弃对端未读数据，避免 close 发 RST 吞掉已写出的 503
+        // Winsock's SD_RECEIVE can reset TCP with unread bytes. Queue a FIN
+        // after the response via SD_SEND, then drop the handle normally.
+        #[cfg(windows)]
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        #[cfg(not(windows))]
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
     };
@@ -2304,11 +2308,46 @@ fn handle_connection_with_budget(
 mod tests {
     use super::*;
     use crate::keys::InputEvent;
+    use std::io::ErrorKind;
+    use std::sync::MutexGuard;
 
     /// 走真实 `serve_connection` 路径的测试持有全局并发许可；与「占满全部
     /// `MAX_CONCURRENT_CONNECTIONS` 许可」的上限测试互斥串行，消除并行用例
     /// 瞬时占用导致的许可耗尽抖动。
     static SERVE_PERMIT_TEST_LOCK: Mutex<()> = Mutex::new(());
+    const SOCKET_TEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn lock_serve_permit_tests() -> MutexGuard<'static, ()> {
+        let guard = SERVE_PERMIT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A panicking test has closed its sockets, but its worker may still be unwinding.
+        wait_for_no_active_connections();
+        guard
+    }
+
+    fn wait_for_no_active_connections() {
+        let deadline = Instant::now() + SOCKET_TEST_TIMEOUT;
+        loop {
+            let active = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
+            if active == 0 {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{active} connection permits leaked"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn exhaust_connection_permits() -> Vec<ConnectionPermit> {
+        let permits = (0..MAX_CONCURRENT_CONNECTIONS)
+            .map(|_| ConnectionPermit::try_acquire().unwrap())
+            .collect();
+        assert!(ConnectionPermit::try_acquire().is_none());
+        permits
+    }
 
     fn test_state_in(dir: &Path) -> (Arc<BridgeState>, u16, String, String, String) {
         let store = Arc::new(CustomPetsStore::open_at(dir.join("custom-pets.json")));
@@ -2327,28 +2366,108 @@ mod tests {
         (state, port, obs_tok, mcp_tok, agent_tok)
     }
 
-    fn send_raw_http_once(addr: std::net::SocketAddr, raw: &str) -> Result<String, std::io::Error> {
-        let mut stream = TcpStream::connect(addr)?;
-        stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-        stream.write_all(raw.as_bytes())?;
-        stream.flush()?;
+    fn connect_client(addr: std::net::SocketAddr) -> TcpStream {
+        let stream = TcpStream::connect(addr).unwrap();
+        stream.set_read_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
+        stream
+    }
+
+    fn connect_and_accept(listener: &TcpListener) -> (TcpStream, TcpStream) {
+        let client = connect_client(listener.local_addr().unwrap());
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    fn exchange_raw_http(stream: &mut TcpStream, raw: &str) -> String {
+        stream.write_all(raw.as_bytes()).unwrap();
         let mut resp = String::new();
-        stream.read_to_string(&mut resp)?;
-        Ok(resp)
+        stream.read_to_string(&mut resp).unwrap();
+        resp
     }
 
     fn send_raw_http(addr: std::net::SocketAddr, raw: &str) -> String {
-        // 并发上限测试会瞬时占满全局连接配额；其余用例对 503/RST 做有限重试以消除竞态抖动
-        for _ in 0..30 {
-            match send_raw_http_once(addr, raw) {
-                Ok(resp) if resp.starts_with("HTTP/1.1 503 ") => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Ok(resp) => return resp,
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        exchange_raw_http(&mut connect_client(addr), raw)
+    }
+
+    fn assert_empty_http_response(client: &mut TcpStream, status: &str) {
+        let mut head = Vec::new();
+        let mut chunk = [0; 128];
+        // A reset after an early rejection does not invalidate a complete header.
+        // A reset (or EOF) before the header terminator is always a failure.
+        loop {
+            match client.read(&mut chunk) {
+                Ok(n) if n > 0 => head.extend_from_slice(&chunk[..n]),
+                Ok(_) => panic!(
+                    "EOF before complete HTTP/1.1 {status}: {:?}",
+                    String::from_utf8_lossy(&head)
+                ),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => panic!(
+                    "{e} before complete HTTP/1.1 {status}: {:?}",
+                    String::from_utf8_lossy(&head)
+                ),
             }
+            if let Some(end) = head.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                let mut lines = std::str::from_utf8(&head[..end]).unwrap().split("\r\n");
+                assert_eq!(lines.next(), Some(format!("HTTP/1.1 {status}").as_str()));
+                assert!(lines.any(|line| line == "Content-Length: 0"));
+                assert_eq!(head.len(), end + 4, "unexpected response body");
+                return;
+            }
+            assert!(head.len() < 4096, "HTTP response header too long");
         }
-        send_raw_http_once(addr, raw).expect("http request succeeds after retries")
+    }
+
+    fn assert_peer_closed(client: &mut TcpStream) {
+        match client.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+                ) => {}
+            result => panic!("expected peer to close without sending more data, got {result:?}"),
+        }
+    }
+
+    fn assert_overflow_response(
+        state: &Arc<BridgeState>,
+        client: TcpStream,
+        server: TcpStream,
+    ) -> TcpStream {
+        std::thread::scope(move |scope| {
+            let mut client = client; // Close before joining the server thread on panic.
+            let (done_tx, done_rx) = sync_channel(1);
+            scope.spawn(move || {
+                serve_connection(None, state, server);
+                let _ = done_tx.send(());
+            });
+            assert_empty_http_response(&mut client, "503 Service Unavailable");
+            assert_peer_closed(&mut client);
+            done_rx
+                .recv_timeout(SOCKET_TEST_TIMEOUT)
+                .expect("overflow handler must return with the client still open");
+            client
+        })
+    }
+
+    fn assert_queued_upload(server: &TcpStream, expected: &[u8]) {
+        let mut queued = vec![0; expected.len()];
+        let deadline = Instant::now() + SOCKET_TEST_TIMEOUT;
+        loop {
+            let n = server.peek(&mut queued).expect("peek at unread upload");
+            if n == expected.len() {
+                assert!(queued == expected, "unexpected bytes in unread upload");
+                return;
+            }
+            assert!(
+                n > 0 && Instant::now() < deadline,
+                "expected {} unread bytes, found {n}",
+                expected.len()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -3288,40 +3407,32 @@ mod tests {
 
     #[test]
     fn concurrent_connection_cap_returns_503_and_releases_permits() {
-        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let _serial = lock_serve_permit_tests();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, agent_tok) = test_state_in(dir.path());
         state.set_agent_api_enabled(true).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         state.port.store(addr.port(), Ordering::Relaxed);
-        let shared = state.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                serve_connection(None, &shared, stream);
-            }
-        });
-        let req = format!(
-            "GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\n\r\n"
-        );
 
-        // 直接持有全部许可，模拟满额并发：下一个真实连接必须 503
-        let permits: Vec<ConnectionPermit> = (0..MAX_CONCURRENT_CONNECTIONS)
-            .map(|_| ConnectionPermit::try_acquire().unwrap())
-            .collect();
-        assert!(ConnectionPermit::try_acquire().is_none());
-        let overflow = send_raw_http_once(addr, &req).unwrap();
-        assert!(
-            overflow.starts_with("HTTP/1.1 503 "),
-            "expected 503, got: {overflow}"
-        );
+        let permits = exhaust_connection_permits();
+        // Admission happens at accept; no request bytes are needed for a 503.
+        let (client, server) = connect_and_accept(&listener);
+        drop(assert_overflow_response(&state, client, server));
+        assert_eq!(ACTIVE_CONNECTIONS.load(Ordering::Acquire), permits.len());
         drop(permits);
 
         // 释放后新连接恢复正常
-        let ok = send_raw_http(addr, &req);
+        let (mut client, server) = connect_and_accept(&listener);
+        serve_connection(None, &state, server);
+        let ok = exchange_raw_http(
+            &mut client,
+            &format!(
+                "GET /api/v1/schema HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\n\r\n"
+            ),
+        );
         assert!(ok.starts_with("HTTP/1.1 200 "), "expected 200, got: {ok}");
-        // 许可已归还（注意：其他并行测试可能仍持有自己的连接，故不断言归零）
-        assert!(ACTIVE_CONNECTIONS.load(Ordering::Acquire) < MAX_CONCURRENT_CONNECTIONS);
+        wait_for_no_active_connections();
         assert!(ConnectionPermit::try_acquire().is_some());
     }
 
@@ -3338,11 +3449,16 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             handle_connection(None, &shared, stream);
         });
-        let resp = send_raw_http(
-            addr,
-            &format!("POST /api/v1/pets/validate HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\nContent-Length: {}\r\n\r\n", MAX_HTTP_BODY_BYTES + 1),
-        );
-        assert!(resp.starts_with("HTTP/1.1 413 "), "expected 413, got: {resp}");
+        let mut client = connect_client(addr);
+        // Send only the headers: the rejection must not wait for the body.
+        write!(
+            client,
+            "POST /api/v1/pets/validate HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {agent_tok}\r\nContent-Length: {}\r\n\r\n",
+            MAX_HTTP_BODY_BYTES + 1
+        )
+        .unwrap();
+        assert_empty_http_response(&mut client, "413 Payload Too Large");
+        assert_peer_closed(&mut client);
         server.join().unwrap();
     }
 
@@ -3400,52 +3516,41 @@ mod tests {
 
     #[test]
     fn overflow_connection_gets_503_without_draining_client_stream() {
-        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let _serial = lock_serve_permit_tests();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, _agent_tok) = test_state_in(dir.path());
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         state.port.store(addr.port(), Ordering::Relaxed);
-        let shared = state.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                serve_connection(None, &shared, stream);
-            }
-        });
 
-        // 占满全部 24 个许可证：下一个连接在 accept 路径直接 503
-        let permits: Vec<ConnectionPermit> = (0..MAX_CONCURRENT_CONNECTIONS)
-            .map(|_| ConnectionPermit::try_acquire().unwrap())
-            .collect();
-        assert!(ConnectionPermit::try_acquire().is_none());
-
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(3)))
+        let permits = exhaust_connection_permits();
+        let (mut client, server) = connect_and_accept(&listener);
+        server
+            .set_read_timeout(Some(SOCKET_TEST_TIMEOUT * 2))
             .unwrap();
-        // 客户端持续灌大流数据：服务端超额分支绝不读取/排空任何字节
-        let mut flood_sock = client.try_clone().unwrap();
-        let writer = std::thread::spawn(move || {
-            let chunk = [b'x'; 8192];
-            let mut total = 0usize;
-            for _ in 0..128 {
-                match flood_sock.write_all(&chunk) {
-                    Ok(()) => total += chunk.len(),
-                    Err(_) => break,
-                }
-            }
-            total
-        });
-        let mut resp = String::new();
-        client
-            .read_to_string(&mut resp)
-            .expect("503 response must reach client");
-        assert!(
-            resp.starts_with("HTTP/1.1 503 Service Unavailable"),
-            "expected 503, got: {resp}"
-        );
-        let _ = writer.join();
+
+        // Queue a real body prefix, then keep the write half open without
+        // finishing the upload. A drain cannot reach the end of the body or EOF.
+        const UPLOAD_LEN: usize = 1024 * 1024;
+        let mut prefix = format!(
+            "POST /api/v1/pets/validate HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {UPLOAD_LEN}\r\n\r\n"
+        )
+        .into_bytes();
+        prefix.extend_from_slice(&[b'x'; 4096]);
+        client.write_all(&prefix).unwrap();
+        assert_queued_upload(&server, &prefix);
+
+        // Winsock's send-only shutdown leaves the receive queue inspectable.
+        // Keep a second handle just for checking it after the service returns.
+        #[cfg(windows)]
+        let receive_queue = server.try_clone().unwrap();
+        let _client = assert_overflow_response(&state, client, server);
+        #[cfg(windows)]
+        assert_queued_upload(&receive_queue, &prefix);
+
+        assert_eq!(ACTIVE_CONNECTIONS.load(Ordering::Acquire), permits.len());
         drop(permits);
+        wait_for_no_active_connections();
     }
 
     #[test]
@@ -3570,51 +3675,22 @@ mod tests {
         assert!(!bridge_d.join("api.curl").exists());
     }
 
-    /// 起独立监听并以注入短读预算走完整 `serve_connection` 路径（含并发许可获取/归还）。
-    fn spawn_one_budgeted_connection(
-        state: &Arc<BridgeState>,
-        budget: Duration,
-    ) -> std::net::SocketAddr {
+    /// Open one real connection with a short read budget and the global permit.
+    fn connect_with_budget(state: &Arc<BridgeState>, budget: Duration) -> TcpStream {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let shared = state.clone();
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            serve_connection_with_budget(None, &shared, stream, budget);
-        });
-        addr
-    }
-
-    /// 等待本次连接占用的并发许可 RAII 归还（容忍其他并行测试的连接占用）。
-    fn wait_permit_returned_to(baseline: usize) {
-        for _ in 0..300 {
-            if ACTIVE_CONNECTIONS.load(Ordering::Acquire) <= baseline {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            ACTIVE_CONNECTIONS.load(Ordering::Acquire) <= baseline,
-            "并发许可未归还"
-        );
+        let (client, server) = connect_and_accept(&listener);
+        serve_connection_with_budget(None, state, server, budget);
+        client
     }
 
     #[test]
     fn deadline_reader_cuts_unterminated_header_line_and_releases_permit() {
-        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let _serial = lock_serve_permit_tests();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, _t) = test_state_in(dir.path());
-        let baseline = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
         // 注入 300ms 绝对截止期限（生产为 5s）
-        let addr = spawn_one_budgeted_connection(&state, Duration::from_millis(300));
+        let mut client = connect_with_budget(&state, Duration::from_millis(300));
 
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
         // 逐字节慢发一条「不含换行」的单一请求行：每个底层 syscall 都能在剩余期限内
         // 返回 1 字节，但 300ms 绝对期限一到 DeadlineReader.read 立即 TimedOut 切断
         for &b in b"GET /api/v1/schema HTTP/1.1" {
@@ -3624,30 +3700,19 @@ mod tests {
             let _ = client.flush();
             std::thread::sleep(Duration::from_millis(20));
         }
-        // 服务端静默关闭：客户端读到 EOF
-        let mut sink = [0u8; 16];
-        let n = client.read(&mut sink).unwrap_or(0);
-        assert_eq!(n, 0, "deadline 切断后连接必须已关闭");
-        // RAII 许可归还
-        wait_permit_returned_to(baseline);
+        assert_peer_closed(&mut client);
+        wait_for_no_active_connections();
     }
 
     #[test]
     fn deadline_reader_cuts_slow_body_in_read_exact_and_releases_permit() {
-        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let _serial = lock_serve_permit_tests();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, agent_tok) = test_state_in(dir.path());
         state.set_agent_api_enabled(true).unwrap();
-        let baseline = ACTIVE_CONNECTIONS.load(Ordering::Acquire);
-        let addr = spawn_one_budgeted_connection(&state, Duration::from_millis(300));
+        let mut client = connect_with_budget(&state, Duration::from_millis(300));
+        let addr = client.peer_addr().unwrap();
 
-        let mut client = TcpStream::connect(addr).unwrap();
-        client
-            .set_write_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
         // 先一次性送达完整请求头（含 Content-Length: 64），再逐字节慢发正文：
         // 300ms 绝对期限在 read_exact 阶段由 DeadlineReader 的逐 syscall 检查切断
         let head = format!(
@@ -3663,15 +3728,13 @@ mod tests {
             let _ = client.flush();
             std::thread::sleep(Duration::from_millis(20));
         }
-        let mut sink = [0u8; 16];
-        let n = client.read(&mut sink).unwrap_or(0);
-        assert_eq!(n, 0, "deadline 切断后连接必须已关闭");
-        wait_permit_returned_to(baseline);
+        assert_peer_closed(&mut client);
+        wait_for_no_active_connections();
     }
 
     #[test]
     fn disable_aux_cleanup_failure_still_commits_authoritative_off_and_never_resurrects() {
-        let _serial = SERVE_PERMIT_TEST_LOCK.lock().unwrap();
+        let _serial = lock_serve_permit_tests();
         let dir = tempfile::tempdir().unwrap();
         let (state, _, _, _, agent_tok) = test_state_in(dir.path());
         let bridge_d = dir.path().join("bridge");
@@ -3714,16 +3777,12 @@ mod tests {
         assert_eq!(agent_cfg2.agent_token, agent_tok, "原 token 保持不变");
         *state2.agent_api.lock().unwrap() = agent_cfg2;
         assert!(state2.access.set(access2).is_ok());
-        let shared2 = state2.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                serve_connection(None, &shared2, stream);
-            }
-        });
+        let (mut client, server) = connect_and_accept(&listener);
+        serve_connection(None, &state2, server);
 
         // 合法精确 Host: 127.0.0.1:<actual_port> + 原有效 Bearer → 严格 403（已禁用，绝不复活）
-        let resp = send_raw_http(
-            addr,
+        let resp = exchange_raw_http(
+            &mut client,
             &format!(
                 "GET /api/v1/schema HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {agent_tok}\r\n\r\n",
                 addr.port()
@@ -3734,6 +3793,7 @@ mod tests {
             "expected 403 Forbidden, got: {resp}"
         );
         assert!(resp.contains("agent_api_disabled"));
+        wait_for_no_active_connections();
     }
 
     #[test]
