@@ -8,6 +8,7 @@ import { createAutostartNudgeController, shouldShowMenuAutostartNudge } from "./
 import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 import { isUpdateInfoError } from "./updater-scheduler.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
+import { DEFAULT_PET_ID, resolveBootPetSelection } from "./default-pet.js";
 import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 
 const T = window.__TAURI__;
@@ -391,11 +392,27 @@ function applyActivePetMenuTheme(st) {
       }
     }
   }
-  const petId = isCustom ? "custom" : st?.skin || "capybara";
+  const petId = isCustom ? "custom" : st?.skin || DEFAULT_PET_ID;
   return applyPetUiTheme(document.documentElement, getPetUiTheme(petId, customBp));
 }
 
-applyActivePetMenuTheme(null);
+// 冷启动：主窗口状态到达前，先按共享 localStorage 推算选中角色（空存储即水豚噜噜），避免无高亮或迪莫蓝闪烁
+function readBootPetSelection() {
+  const skinIds = skinPickerEl
+    ? Array.from(skinPickerEl.querySelectorAll("[data-skin]")).map((el) => el.dataset.skin || "")
+    : [];
+  try {
+    return resolveBootPetSelection(window.localStorage, skinIds);
+  } catch {
+    return { skin: DEFAULT_PET_ID, activeCustomPetId: "" };
+  }
+}
+const bootPetSelection = readBootPetSelection();
+if (bootPetSelection.activeCustomPetId) applyActivePetMenuTheme(null);
+else {
+  applyActivePetMenuTheme({ skin: bootPetSelection.skin });
+  renderSkinPicker({ skin: bootPetSelection.skin });
+}
 applyMenuTheme();
 
 function syncMenuHeight() {
