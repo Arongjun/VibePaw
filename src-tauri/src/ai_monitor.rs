@@ -875,10 +875,17 @@ impl CursorDbStamp {
 
 #[derive(Default)]
 struct CursorDbCache {
-    stamp: Option<CursorDbStamp>,
+    stamp: Option<CursorDbAnchor>,
+    budget_exceeded_stamp: Option<CursorDbStamp>,
     headers: HashMap<String, CursorHeaderState>,
     ended_at: u64,
     running_at: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CursorDbAnchor {
+    files: CursorDbStamp,
+    shm_header: Option<[u8; CURSOR_WAL_INDEX_HDR_BYTES]>,
 }
 
 struct CursorHeaderState {
@@ -928,39 +935,35 @@ fn cursor_sidecar(db: &Path, suffix: &str) -> PathBuf {
 }
 
 struct CursorDbFiles {
+    dir: ReadDirHandle,
+    name: OsString,
     main: File,
     wal: Option<File>,
-    access: i32,
     stamp: CursorDbStamp,
 }
 
-fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles>> {
-    fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-        match result {
-            Ok(item) => Ok(Some(item)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+fn cursor_db_optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(item) => Ok(Some(item)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
+}
+
+fn open_cursor_sidecar(dir: &ReadDirHandle, name: &OsStr, suffix: &str) -> io::Result<Option<File>> {
+    let mut name = name.to_owned();
+    name.push(suffix);
+    cursor_db_optional(dir.open_file(&name))
+}
+
+fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles>> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-    let Some(dir) = optional(ReadDirHandle::open(parent))? else { return Ok(None) };
-    let Some(main) = optional(dir.open_file(name))? else { return Ok(None) };
-    let sidecar = |suffix: &str| {
-        let mut name = name.to_owned();
-        name.push(suffix);
-        optional(dir.open_file(&name))
-    };
-    // Hold SQLite's main-file reader lock through the scan. A rollback writer
-    // cannot change the main file while we check for a journal and read it.
-    let mut access = cursor_db_shared_lock(&main);
-    let wal = sidecar("-wal")?;
-    if access == ffi::SQLITE_OK && sidecar("-journal")?.is_some() {
-        // This reader does not read or recover rollback journals.
-        access = ffi::SQLITE_READONLY_ROLLBACK;
-    }
+    let Some(dir) = cursor_db_optional(ReadDirHandle::open(parent))? else { return Ok(None) };
+    let Some(main) = cursor_db_optional(dir.open_file(name))? else { return Ok(None) };
+    let wal = open_cursor_sidecar(&dir, name, "-wal")?;
     let stamp = CursorDbStamp::read(&main, wal.as_ref())?;
-    Ok(Some(CursorDbFiles { main, wal, access, stamp }))
+    Ok(Some(CursorDbFiles { dir, name: name.to_owned(), main, wal, stamp }))
 }
 
 fn cursor_db_shared_lock(file: &File) -> i32 {
@@ -1045,10 +1048,15 @@ fn cursor_db_range_lock(file: &File, offset: u32, len: u32, lock: bool) -> i32 {
 const CURSOR_VFS_MAIN: &CStr = c"vibepaw-cursor-bound";
 const CURSOR_VFS_WAL: &CStr = c"vibepaw-cursor-bound-wal";
 const CURSOR_SHM_PAGE_BYTES: usize = 32 * 1024;
+const CURSOR_WAL_HDR_BYTES: usize = 32;
+const CURSOR_WAL_INDEX_HDR_BYTES: usize = 48;
+const CURSOR_WAL_FRAME_HDR_BYTES: u64 = 24;
 
 struct CursorVfsState {
     files: CursorDbFiles,
     bytes_left: Cell<u64>,
+    budget_exceeded: Cell<bool>,
+    visible_wal_len: Cell<u64>,
     open_roles: Cell<i32>,
     // SQLite mutates these aligned regions through stable interior pointers,
     // even when the vector grows to hold more regions.
@@ -1074,20 +1082,80 @@ impl CursorVfsFile {
 
 impl CursorVfsState {
     fn charge(&self, bytes: usize) -> bool {
-        let Some(left) = self.bytes_left.get().checked_sub(bytes as u64) else { return false };
+        let Some(left) = self.bytes_left.get().checked_sub(bytes as u64) else {
+            self.budget_exceeded.set(true);
+            return false;
+        };
         self.bytes_left.set(left);
         true
     }
 
-    fn wal_marker(&self) -> rusqlite::Result<[u8; 32]> {
-        let mut header = [0; 32];
-        if let Some(wal) = &self.files.wal {
-            if !self.charge(header.len()) || cursor_read_at(wal, &mut header, 0).is_err() {
-                return Err(cursor_sqlite_error(ffi::SQLITE_IOERR_READ));
-            }
+    fn read_marker<const N: usize>(&self, file: &File) -> rusqlite::Result<[u8; N]> {
+        let mut header = [0; N];
+        if !self.charge(N) {
+            return Err(cursor_sqlite_error(ffi::SQLITE_IOERR_READ));
         }
-        Ok(header)
+        match cursor_read_at(file, &mut header, 0) {
+            Ok(true) => Ok(header),
+            Ok(false) => Err(cursor_sqlite_error(ffi::SQLITE_BUSY)),
+            Err(_) => Err(cursor_sqlite_error(ffi::SQLITE_IOERR_READ)),
+        }
     }
+
+    fn shm_marker(&self, shm: &File) -> rusqlite::Result<[u8; CURSOR_WAL_INDEX_HDR_BYTES]> {
+        const N: usize = CURSOR_WAL_INDEX_HDR_BYTES;
+        let copies = self.read_marker::<{ 2 * N }>(shm)?;
+        if copies[..N] != copies[N..] {
+            return Err(cursor_sqlite_error(ffi::SQLITE_BUSY));
+        }
+        Ok(copies[..N].try_into().unwrap())
+    }
+}
+
+fn cursor_wal_checksum(bytes: &[u8], big_endian: bool) -> [u32; 2] {
+    let word = |bytes: &[u8]| {
+        let bytes = bytes.try_into().unwrap();
+        if big_endian { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) }
+    };
+    let (mut a, mut b) = (0u32, 0u32);
+    for pair in bytes.chunks_exact(8) {
+        a = a.wrapping_add(word(&pair[..4])).wrapping_add(b);
+        b = b.wrapping_add(word(&pair[4..])).wrapping_add(a);
+    }
+    [a, b]
+}
+
+fn cursor_published_wal_len(
+    shm: &[u8; CURSOR_WAL_INDEX_HDR_BYTES],
+    wal: &[u8; CURSOR_WAL_HDR_BYTES],
+    actual_wal_len: u64,
+) -> Option<u64> {
+    const WAL_VERSION: u32 = 3_007_000;
+    let native = |bytes: &[u8]| u32::from_ne_bytes(bytes.try_into().unwrap());
+    let be = |bytes: &[u8]| u32::from_be_bytes(bytes.try_into().unwrap());
+    let magic = be(&wal[..4]);
+    let wal_page = be(&wal[8..12]);
+    let shm_page = match u16::from_ne_bytes(shm[14..16].try_into().unwrap()) {
+        1 => 65536,
+        n => u32::from(n),
+    };
+    // SQLite's walIndexWriteHdr uses native words, regardless of bigEndCksum.
+    // That flag instead selects the WAL checksum order; salts are copied as bytes.
+    if native(&shm[..4]) != WAL_VERSION || shm[12] != 1
+        || [native(&shm[40..44]), native(&shm[44..48])]
+            != cursor_wal_checksum(&shm[..40], cfg!(target_endian = "big"))
+        || magic & !1 != 0x377f_0682 || shm[13] != (magic & 1) as u8
+        || be(&wal[4..8]) != WAL_VERSION
+        || !(512..=65536).contains(&wal_page) || !wal_page.is_power_of_two()
+        || shm_page != wal_page || shm[32..40] != wal[16..24]
+        || [be(&wal[24..28]), be(&wal[28..32])] != cursor_wal_checksum(&wal[..24], shm[13] == 1)
+    {
+        return None;
+    }
+    let mx_frame = u64::from(native(&shm[16..20]));
+    let published_len = (CURSOR_WAL_HDR_BYTES as u64)
+        .saturating_add(mx_frame.saturating_mul(CURSOR_WAL_FRAME_HDR_BYTES + u64::from(shm_page)));
+    Some(actual_wal_len.min(published_len))
 }
 
 thread_local! {
@@ -1128,9 +1196,16 @@ unsafe extern "C" fn cursor_vfs_read(
 ) -> i32 {
     let io = unsafe { &*file.cast::<CursorVfsFile>() };
     let Some(file) = io.file() else { return ffi::SQLITE_IOERR_READ };
-    if size <= 0 || offset < 0 || offset.checked_add(i64::from(size)).is_none()
-        || !io.state.charge(size as usize)
-    {
+    if size <= 0 || offset < 0 || offset.checked_add(i64::from(size)).is_none() {
+        return ffi::SQLITE_IOERR_READ;
+    }
+    let offset = offset as u64;
+    let len = if io.wal {
+        io.state.visible_wal_len.get().saturating_sub(offset).min(size as u64) as usize
+    } else {
+        size as usize
+    };
+    if !io.state.charge(len) {
         return ffi::SQLITE_IOERR_READ;
     }
     // Initialize the C buffer before borrowing it; SQLite requires a zero-filled
@@ -1139,16 +1214,21 @@ unsafe extern "C" fn cursor_vfs_read(
         ptr::write_bytes(buf.cast::<u8>(), 0, size as usize);
         std::slice::from_raw_parts_mut(buf.cast(), size as usize)
     };
-    match cursor_read_at(file, buf, offset as u64) {
-        Ok(true) => ffi::SQLITE_OK,
-        Ok(false) => ffi::SQLITE_IOERR_SHORT_READ,
+    match cursor_read_at(file, &mut buf[..len], offset) {
+        Ok(true) if len == buf.len() => ffi::SQLITE_OK,
+        Ok(_) => ffi::SQLITE_IOERR_SHORT_READ,
         Err(_) => ffi::SQLITE_IOERR_READ,
     }
 }
 
 unsafe extern "C" fn cursor_vfs_file_size(file: *mut ffi::sqlite3_file, out: *mut i64) -> i32 {
     let io = unsafe { &*file.cast::<CursorVfsFile>() };
-    let Some(len) = io.file().and_then(|file| i64::try_from(file.metadata().ok()?.len()).ok()) else {
+    let len = if io.wal {
+        Some(io.state.visible_wal_len.get())
+    } else {
+        io.state.files.main.metadata().ok().map(|meta| meta.len())
+    };
+    let Some(len) = len.and_then(|len| i64::try_from(len).ok()) else {
         return ffi::SQLITE_IOERR_FSTAT;
     };
     unsafe { out.write(len) };
@@ -1299,7 +1379,7 @@ unsafe extern "C" fn cursor_vfs_deny_sync(_: *mut ffi::sqlite3_file, _: i32) -> 
 }
 
 unsafe extern "C" fn cursor_vfs_lock(_: *mut ffi::sqlite3_file, lock: i32) -> i32 {
-    // The verified main handle already holds a shared lock until close.
+    // Rollback mode holds a shared main-file lock; WAL snapshots take no host locks.
     if lock <= ffi::SQLITE_LOCK_SHARED { ffi::SQLITE_OK } else { ffi::SQLITE_READONLY }
 }
 
@@ -1389,8 +1469,27 @@ fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
     }
 }
 
-fn read_cursor_db(files: CursorDbFiles, budget: &mut ScanBudget) -> rusqlite::Result<CursorDbSnapshot> {
-    with_cursor_db_connection(files, budget, query_cursor_snapshot)
+#[derive(Debug)]
+enum CursorDbReadError {
+    BudgetExceeded,
+    ScanBudgetExhausted,
+    Sqlite(rusqlite::Error),
+}
+
+impl std::fmt::Display for CursorDbReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BudgetExceeded => f.write_str("Cursor database read budget exceeded"),
+            Self::ScanBudgetExhausted => f.write_str("Cursor scan read budget exhausted"),
+            Self::Sqlite(error) => error.fmt(f),
+        }
+    }
+}
+
+fn read_cursor_db(
+    files: CursorDbFiles, budget: &mut ScanBudget, cached: Option<CursorDbAnchor>,
+) -> Result<Option<(CursorDbAnchor, CursorDbSnapshot)>, CursorDbReadError> {
+    with_cursor_db_connection(files, budget, cached, query_cursor_snapshot)
 }
 
 unsafe extern "C" fn cursor_db_progress(context: *mut c_void) -> i32 {
@@ -1403,15 +1502,13 @@ unsafe extern "C" fn cursor_db_progress(context: *mut c_void) -> i32 {
 fn with_cursor_db_connection<T>(
     files: CursorDbFiles,
     budget: &mut ScanBudget,
+    cached: Option<CursorDbAnchor>,
     read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-) -> rusqlite::Result<T> {
-    if files.access != ffi::SQLITE_OK {
-        return Err(cursor_sqlite_error(files.access));
-    }
+) -> Result<Option<(CursorDbAnchor, T)>, CursorDbReadError> {
     let allowance = budget.bytes_left.min(CURSOR_MAX_DB_BYTES_PER_SCAN);
     CURSOR_VFS_STATE.with(|slot| {
         if slot.borrow().is_some() {
-            return Err(cursor_sqlite_error(ffi::SQLITE_BUSY));
+            return Err(CursorDbReadError::Sqlite(cursor_sqlite_error(ffi::SQLITE_BUSY)));
         }
         struct Unbind<'a>(&'a RefCell<Option<Rc<CursorVfsState>>>);
         impl Drop for Unbind<'_> {
@@ -1422,18 +1519,61 @@ fn with_cursor_db_connection<T>(
         let state = Rc::new(CursorVfsState {
             files,
             bytes_left: Cell::new(allowance),
+            budget_exceeded: Cell::new(false),
+            visible_wal_len: Cell::new(0),
             open_roles: Cell::new(0),
             shm: RefCell::default(),
         });
         slot.replace(Some(Rc::clone(&state)));
         let _unbind = Unbind(slot);
         let result = (|| {
-            // Private SHM cannot coordinate with Cursor's checkpointer. Do not
-            // publish a snapshot if either handle changed or the WAL was reset.
-            let stamp = || CursorDbStamp::read(&state.files.main, state.files.wal.as_ref())
+            let files = &state.files;
+            let busy = || cursor_sqlite_error(ffi::SQLITE_BUSY);
+            let read_stamp = || CursorDbStamp::read(&files.main, files.wal.as_ref())
                 .map_err(|_| cursor_sqlite_error(ffi::SQLITE_IOERR_FSTAT));
-            let before = stamp()?;
-            let wal_header = state.wal_marker()?;
+            let sidecar = |suffix| open_cursor_sidecar(&files.dir, &files.name, suffix);
+            // The safe relative open rejects symlinks/reparse points rather than
+            // treating them as missing. Keep this exact handle through validation.
+            let shm = sidecar("-shm").map_err(|_| busy())?;
+            let wal_shm = shm.as_ref().filter(|_| files.wal.is_some());
+            let shm_header = wal_shm.map(|shm| state.shm_marker(shm)).transpose()?;
+            let anchor = CursorDbAnchor { files: files.stamp, shm_header };
+            // A commit can publish its SHM header after the last WAL write.
+            if Some(anchor) == cached {
+                return Ok(None);
+            }
+            if files.wal.is_none() {
+                if shm.is_some() {
+                    return Err(busy());
+                }
+                // Only rollback-mode reads need a host lock. Acquire it before
+                // the journal check and hold it until the main handle closes.
+                let access = cursor_db_shared_lock(&files.main);
+                if access != ffi::SQLITE_OK {
+                    return Err(cursor_sqlite_error(access));
+                }
+            }
+            if sidecar("-journal").map_err(|_| cursor_sqlite_error(ffi::SQLITE_IOERR_ACCESS))?.is_some() {
+                return Err(cursor_sqlite_error(ffi::SQLITE_READONLY_ROLLBACK));
+            }
+            if read_stamp()? != anchor.files {
+                return Err(busy());
+            }
+            // A stray WAL must not bypass the lock on a rollback-mode database.
+            if files.wal.is_some() && state.read_marker::<20>(&files.main)?[18..20] != [2, 2] {
+                return Err(busy());
+            }
+            let actual_wal_len = anchor.files.wal.map_or(0, |wal| wal.len);
+            let read_wal_header = || files.wal.as_ref().filter(|_| actual_wal_len != 0)
+                .map(|wal| state.read_marker::<CURSOR_WAL_HDR_BYTES>(wal)).transpose();
+            let wal_header = read_wal_header()?;
+            let visible_wal_len = match anchor.shm_header {
+                // With SHM present, an empty/truncated WAL cannot validate the salts.
+                Some(shm) => cursor_published_wal_len(&shm, &wal_header.ok_or_else(busy)?, actual_wal_len)
+                    .ok_or_else(busy)?,
+                None => actual_wal_len,
+            };
+            state.visible_wal_len.set(visible_wal_len);
             let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
@@ -1453,13 +1593,29 @@ fn with_cursor_db_connection<T>(
             conn.pragma_update(None, "temp_store", "MEMORY")?;
             conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
             let snapshot = read(&conn)?;
-            if wal_header != state.wal_marker()? || before != stamp()? {
-                return Err(cursor_sqlite_error(ffi::SQLITE_BUSY));
+            // Private SHM takes no checkpoint locks. Recheck the bound handles,
+            // or prove SHM is still absent from the same parent directory.
+            let wal_after = read_wal_header()?;
+            let shm_unchanged = match wal_shm {
+                Some(shm) => Some(state.shm_marker(shm)?) == anchor.shm_header,
+                None => files.wal.is_none() || matches!(sidecar("-shm"), Ok(None)),
+            };
+            if !shm_unchanged || wal_header != wal_after || read_stamp()? != anchor.files {
+                return Err(busy());
             }
-            Ok(snapshot)
+            Ok(Some((anchor, snapshot)))
         })();
         budget.reserve_bytes(allowance - state.bytes_left.get());
-        result
+        if state.budget_exceeded.get() {
+            // A partially spent shared allowance is transient; the next scan
+            // may have room even if this database's files have not changed.
+            return Err(if allowance == CURSOR_MAX_DB_BYTES_PER_SCAN {
+                CursorDbReadError::BudgetExceeded
+            } else {
+                CursorDbReadError::ScanBudgetExhausted
+            });
+        }
+        result.map_err(CursorDbReadError::Sqlite)
     })
 }
 
@@ -1550,11 +1706,11 @@ fn query_cursor_snapshot(conn: &Connection) -> rusqlite::Result<CursorDbSnapshot
 }
 
 impl CursorDbCache {
-    fn update(&mut self, stamp: CursorDbStamp, snapshot: CursorDbSnapshot, now: u64) -> (bool, bool) {
+    fn update(&mut self, stamp: CursorDbAnchor, snapshot: CursorDbSnapshot, now: u64) -> (bool, bool) {
         let baselined = self.stamp.is_some();
         let just_finished = baselined && snapshot.ended_at > self.ended_at;
         self.ended_at = self.ended_at.max(snapshot.ended_at);
-        self.running_at = snapshot.running.then(|| stamp.max_modified().duration_since(UNIX_EPOCH)
+        self.running_at = snapshot.running.then(|| stamp.files.max_modified().duration_since(UNIX_EPOCH)
             .map_or(now, |t| (t.as_millis() as u64).min(now)));
         self.stamp = Some(stamp);
         let mut newly_unread = false;
@@ -1612,10 +1768,10 @@ fn probe_cursor_at(
     now: u64,
     dismissed_at: u64,
 ) -> AiToolStatus {
-    let budget = ScanBudget::new(
+    let mut budget = ScanBudget::new(
         CURSOR_MAX_DIR_ENTRIES_PER_SCAN, CURSOR_MAX_TRANSCRIPTS_PER_SCAN, CURSOR_MAX_TOTAL_BYTES_PER_SCAN,
     );
-    probe_cursor_with_budget(home, root, processes, cache, now, dismissed_at, budget)
+    probe_cursor_with_budget(home, root, processes, cache, now, dismissed_at, &mut budget)
 }
 
 fn probe_cursor_with_budget(
@@ -1625,7 +1781,7 @@ fn probe_cursor_with_budget(
     cache: &mut CursorCache,
     now: u64,
     dismissed_at: u64,
-    mut budget: ScanBudget,
+    budget: &mut ScanBudget,
 ) -> AiToolStatus {
     let cold = cache.started_at.is_none();
     let started_at = *cache.started_at.get_or_insert(now);
@@ -1642,22 +1798,27 @@ fn probe_cursor_with_budget(
         let Ok(Some(files)) = open_cursor_db_files(&path) else { continue };
         let stamp = files.stamp;
         let mut state = previous_dbs.remove(&path).unwrap_or_default();
-        if state.stamp != Some(stamp) {
-            // A failed read never replaces the last good snapshot or consumes the new stamp.
-            if let Ok(snapshot) = read_cursor_db(files, &mut budget) {
-                let (finished, unread) = state.update(stamp, snapshot, now);
-                if finished {
-                    just_finished = Some(now);
+        if state.budget_exceeded_stamp != Some(stamp) {
+            state.budget_exceeded_stamp = None;
+            match read_cursor_db(files, budget, state.stamp) {
+                Ok(Some((anchor, snapshot))) => {
+                    let (finished, unread) = state.update(anchor, snapshot, now);
+                    if finished {
+                        just_finished = Some(now);
+                    }
+                    if unread {
+                        newly_unread = Some(now);
+                    }
                 }
-                if unread {
-                    newly_unread = Some(now);
-                }
+                Err(CursorDbReadError::BudgetExceeded) => state.budget_exceeded_stamp = Some(stamp),
+                // A transient failure never updates the last good anchor or snapshot.
+                _ => {}
             }
-        } else {
-            drop(files);
         }
         if let Some(at) = state.running_at {
-            if running || state.stamp != Some(stamp) || now.saturating_sub(at) <= WORKING_STALE_MS {
+            if running || state.stamp.map(|anchor| anchor.files) != Some(stamp)
+                || now.saturating_sub(at) <= WORKING_STALE_MS
+            {
                 working_at = working_at.max(Some(at));
             }
         }
@@ -1669,7 +1830,7 @@ fn probe_cursor_with_budget(
 
     // Rebuilding from the newest files also evicts old cache entries.
     let mut previous = std::mem::take(&mut cache.transcripts);
-    for candidate in recent_session_files(home, SessionLayout::Cursor, &mut budget, |_, _| true) {
+    for candidate in recent_session_files(home, SessionLayout::Cursor, budget, |_, _| true) {
         let stamp = candidate.stamp();
         let mut state = previous.remove(&candidate.path).unwrap_or_default();
         let fresh = now.saturating_sub(stamp.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
@@ -1678,7 +1839,7 @@ fn probe_cursor_with_budget(
             if cold || stamp.len == 0 || state.stamp.is_none() && stamp.mtime_ms < started_at {
                 state.working = false;
                 state.stamp = Some(stamp);
-            } else if let Some(tail) = read_monitor_tail(candidate.file, stamp.len, &mut budget) {
+            } else if let Some(tail) = read_monitor_tail(candidate.file, stamp.len, budget) {
                 let (working, finished) = {
                     let mut events = tail.lines_newest_first().filter_map(|(end, line)| {
                         serde_json::from_slice::<CursorTranscriptEvent<'_>>(line).ok()
@@ -6011,10 +6172,17 @@ mod tests {
         conn
     }
 
-    fn read_cursor_fixture(path: &Path) -> rusqlite::Result<super::CursorDbSnapshot> {
+    fn read_cursor_fixture(path: &Path) -> Result<super::CursorDbSnapshot, super::CursorDbReadError> {
         let files = super::open_cursor_db_files(path).unwrap().unwrap();
         let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
-        super::read_cursor_db(files, &mut budget)
+        super::read_cursor_db(files, &mut budget, None).map(|entry| entry.unwrap().1)
+    }
+
+    fn assert_cursor_busy<T>(result: Result<T, super::CursorDbReadError>) {
+        let Err(super::CursorDbReadError::Sqlite(rusqlite::Error::SqliteFailure(err, _))) = result else {
+            panic!("expected SQLITE_BUSY from the monitor query");
+        };
+        assert_eq!(err.code, rusqlite::ErrorCode::DatabaseBusy);
     }
 
     #[test]
@@ -6117,14 +6285,15 @@ mod tests {
                    ('composerHeaders', '[{"composerId":"large","lastUpdatedAt":2},{"composerId":"small"}]'),
                    ('composer.thinkTime.turnEnds', '{"turnEnds":[{"endedAt":42}]}');
                INSERT INTO cursorDiskKV VALUES ('composerData:small', '{"status":"generating"}');
-               PRAGMA wal_checkpoint(TRUNCATE);"#,
+               PRAGMA wal_checkpoint(TRUNCATE);
+               INSERT INTO ItemTable VALUES ('unmonitored', 'new WAL generation');"#,
         ).unwrap();
 
         // The giant columns are in the main file, not the WAL. The read
         // budget is deliberately too small to fetch even one of them.
         let files = super::open_cursor_db_files(&path).unwrap().unwrap();
         let mut budget = super::ScanBudget::new(0, 0, 256 * 1024);
-        let snapshot = super::with_cursor_db_connection(files, &mut budget, |conn| {
+        let (_, snapshot) = super::with_cursor_db_connection(files, &mut budget, None, |conn| {
             let limit = unsafe { ffi::sqlite3_limit(conn.handle(), ffi::SQLITE_LIMIT_LENGTH, -1) };
             assert_eq!(limit, super::CURSOR_SQLITE_LENGTH_LIMIT);
             let sql = "SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'";
@@ -6137,7 +6306,7 @@ mod tests {
             )?;
             assert_eq!(len, oversized);
             super::query_cursor_snapshot(conn)
-        }).unwrap();
+        }).unwrap().unwrap();
         assert_eq!(snapshot.headers.iter().map(|h| h.composer_id.as_str()).collect::<Vec<_>>(),
             ["large", "small"]);
         assert_eq!(snapshot.ended_at, 42);
@@ -6202,7 +6371,7 @@ mod tests {
         let decoy_bytes = [fs::read(&path).unwrap(), fs::read(&wal).unwrap()];
 
         let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
-        let snapshot = super::read_cursor_db(files, &mut budget).unwrap();
+        let (_, snapshot) = super::read_cursor_db(files, &mut budget, None).unwrap().unwrap();
         assert_eq!(snapshot.headers.iter().map(|h| h.composer_id.as_str()).collect::<Vec<_>>(), ["latest"]);
         assert_eq!(snapshot.ended_at, 42);
         assert!(snapshot.running, "expected status from the checkpointed main handle");
@@ -6226,15 +6395,205 @@ mod tests {
     }
 
     #[test]
+    fn cursor_database_replays_only_published_wal_frames() {
+        use super::{cursor_sidecar, CursorCache, CursorProcesses};
+
+        for page_size in [4096, 65536] {
+            let temp = tempfile::tempdir().unwrap();
+            let home = fixture_home(&temp);
+            let root = home.join("store");
+            let source = home.join("source.vscdb");
+            let source_wal = cursor_sidecar(&source, "-wal");
+            let source_shm = cursor_sidecar(&source, "-shm");
+            let writer = cursor_fixture_db_with_page_size(&source, page_size);
+            writer.execute_batch(
+                r#"PRAGMA synchronous = OFF;
+                   INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"published"}]');"#,
+            ).unwrap();
+            let path = root.join("Cursor/User/globalStorage/state.vscdb");
+            let wal = cursor_sidecar(&path, "-wal");
+            let shm = cursor_sidecar(&path, "-shm");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::copy(&source, &path).unwrap();
+            let published_len = fs::copy(&source_wal, &wal).unwrap() as usize;
+            fs::copy(&source_shm, &shm).unwrap();
+
+            // Let SQLite generate a valid commit frame, then append only that
+            // frame to the fixture WAL without publishing the new SHM header.
+            writer.execute(
+                r#"UPDATE ItemTable SET value = '[{"composerId":"unpublished"}]' WHERE key = 'composerHeaders'"#,
+                [],
+            ).unwrap();
+            let bytes = fs::read(&source_wal).unwrap();
+            assert_eq!(&bytes[..published_len], fs::read(&wal).unwrap());
+            let frame = &bytes[published_len..];
+            assert_eq!(frame.len() as u64, super::CURSOR_WAL_FRAME_HDR_BYTES + u64::from(page_size));
+            assert_ne!(&frame[4..8], &[0; 4], "expected a commit frame");
+            fs::OpenOptions::new().append(true).open(&wal).unwrap().write_all(frame).unwrap();
+
+            // A static copy without SHM must see the extra frame, proving it
+            // passes real SQLite WAL replay rather than relying on a bad checksum.
+            let unanchored = home.join("unanchored.vscdb");
+            fs::copy(&path, &unanchored).unwrap();
+            fs::copy(&wal, cursor_sidecar(&unanchored, "-wal")).unwrap();
+            let snapshot = read_cursor_fixture(&unanchored).unwrap();
+            assert_eq!(snapshot.headers.len(), 1);
+            assert_eq!(snapshot.headers[0].composer_id, "unpublished");
+
+            let now = super::now_ms();
+            let mut cache = CursorCache::default();
+            let poll = |cache: &mut CursorCache, elapsed| super::probe_cursor_at(
+                &home, &root, CursorProcesses::default(), cache, now + elapsed, 0,
+            );
+            poll(&mut cache, 0);
+            let published = cache.dbs[&path].stamp.unwrap();
+            assert_eq!(cache.dbs[&path].headers.len(), 1);
+            assert!(cache.dbs[&path].headers.contains_key("published"));
+
+            let mut half_written = fs::read(&shm).unwrap();
+            half_written[super::CURSOR_WAL_INDEX_HDR_BYTES + 8] ^= 1;
+            fs::write(&shm, &half_written).unwrap();
+            assert_cursor_busy(read_cursor_fixture(&path));
+            poll(&mut cache, 1000);
+            assert!(cache.dbs[&path].stamp == Some(published));
+            assert_eq!(cache.dbs[&path].headers.len(), 1);
+            assert!(cache.dbs[&path].headers.contains_key("published"));
+            assert!(cache.dbs[&path].budget_exceeded_stamp.is_none());
+
+            half_written[8] ^= 1;
+            fs::write(&shm, half_written).unwrap();
+            assert_cursor_busy(read_cursor_fixture(&path)); // Matching copies, stale checksums.
+
+            // Publishing both copies, without any main/WAL change, invalidates
+            // the successful cache anchor and makes the committed frame visible.
+            fs::copy(&source_shm, &shm).unwrap();
+            poll(&mut cache, 2000);
+            let state = &cache.dbs[&path];
+            assert!(state.stamp.unwrap().files == published.files);
+            assert_eq!(state.headers.len(), 1);
+            assert!(state.headers.contains_key("unpublished"));
+        }
+    }
+
+    #[test]
+    fn cursor_database_discards_results_when_shm_appears_or_changes_during_query() {
+        use super::cursor_sidecar;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let source = home.join("source.vscdb");
+        let source_shm = cursor_sidecar(&source, "-shm");
+        let writer = cursor_fixture_db(&source);
+        writer.execute(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"old"}]')"#,
+            [],
+        ).unwrap();
+        let path = home.join("state.vscdb");
+        let shm = cursor_sidecar(&path, "-shm");
+        fs::copy(&source, &path).unwrap();
+        fs::copy(cursor_sidecar(&source, "-wal"), cursor_sidecar(&path, "-wal")).unwrap();
+
+        let read_while_changing_shm = |change: &dyn Fn()| {
+            let files = super::open_cursor_db_files(&path).unwrap().unwrap();
+            let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
+            let result = super::with_cursor_db_connection(files, &mut budget, None, |conn| {
+                let snapshot = super::query_cursor_snapshot(conn).unwrap();
+                assert_eq!(snapshot.headers[0].composer_id, "old");
+                change();
+                Ok(())
+            });
+            assert_cursor_busy(result);
+        };
+        read_while_changing_shm(&|| { fs::copy(&source_shm, &shm).unwrap(); });
+        writer.execute(
+            r#"UPDATE ItemTable SET value = '[{"composerId":"new"}]' WHERE key = 'composerHeaders'"#,
+            [],
+        ).unwrap();
+        read_while_changing_shm(&|| { fs::write(&shm, fs::read(&source_shm).unwrap()).unwrap(); });
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&shm).unwrap();
+            read_while_changing_shm(&|| {
+                std::os::unix::fs::symlink(home.join("missing-shm"), &shm).unwrap();
+            });
+            assert_cursor_busy(read_cursor_fixture(&path));
+        }
+    }
+
+    #[test]
     fn cursor_database_vfs_charges_the_shared_read_budget() {
         let temp = tempfile::tempdir().unwrap();
         let path = fixture_home(&temp).join("state.vscdb");
         let _db = cursor_fixture_db(&path);
         let files = super::open_cursor_db_files(&path).unwrap().unwrap();
         let mut budget = super::ScanBudget::new(0, 0, 1024);
-        assert!(super::read_cursor_db(files, &mut budget).is_err());
+        assert!(matches!(super::read_cursor_db(files, &mut budget, None),
+            Err(super::CursorDbReadError::ScanBudgetExhausted)));
         assert!(budget.bytes_left < 1024);
         assert!(read_cursor_fixture(&path).is_ok());
+    }
+
+    #[test]
+    fn cursor_database_backs_off_unchanged_over_budget_wal_until_checkpoint() {
+        use super::{open_cursor_db_files, CursorCache, CursorProcesses, ScanBudget, CURSOR_MAX_TOTAL_BYTES_PER_SCAN};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let root = home.join("store");
+        let path = root.join("Cursor/User/globalStorage/state.vscdb");
+        let writer = cursor_fixture_db(&path);
+        writer.execute(
+            r#"INSERT INTO ItemTable VALUES ('composerHeaders', '[{"composerId":"baseline"}]')"#,
+            [],
+        ).unwrap();
+        let now = super::now_ms();
+        let poll = |cache: &mut CursorCache, elapsed, bytes| {
+            let mut budget = ScanBudget::new(0, 0, bytes);
+            let status = super::probe_cursor_with_budget(
+                &home, &root, CursorProcesses::default(), cache, now + elapsed, 0, &mut budget,
+            );
+            (status, bytes - budget.bytes_left)
+        };
+        let allowance = CURSOR_MAX_TOTAL_BYTES_PER_SCAN;
+        let mut cache = CursorCache::default();
+        poll(&mut cache, 0, 1024);
+        assert!(cache.dbs[&path].budget_exceeded_stamp.is_none(), "shared budget is transient");
+        let (baseline, _) = poll(&mut cache, 1000, allowance);
+        let good_stamp = cache.dbs[&path].stamp.unwrap();
+        assert!(cache.dbs[&path].headers.contains_key("baseline"));
+
+        writer.execute_batch(
+            r#"BEGIN;
+               UPDATE ItemTable SET value = '[{"composerId":"large-wal"}]' WHERE key = 'composerHeaders';
+               INSERT INTO ItemTable VALUES ('unmonitored', zeroblob(9500000));
+               COMMIT;"#,
+        ).unwrap();
+        let oversized = open_cursor_db_files(&path).unwrap().unwrap().stamp;
+        assert!(oversized.wal.unwrap().len > super::CURSOR_MAX_DB_BYTES_PER_SCAN);
+        let (status, bytes) = poll(&mut cache, 2000, allowance);
+        assert!(bytes > 0);
+        assert_eq!(status, baseline);
+        assert!(cache.dbs[&path].budget_exceeded_stamp == Some(oversized));
+        for elapsed in [3000, 4000] {
+            let (status, bytes) = poll(&mut cache, elapsed, allowance);
+            assert_eq!(bytes, 0, "unchanged over-budget WAL must not read bytes");
+            assert_eq!(status, baseline);
+            assert!(cache.dbs[&path].stamp == Some(good_stamp));
+            assert!(cache.dbs[&path].headers.contains_key("baseline"));
+        }
+
+        writer.execute_batch(
+            r#"PRAGMA wal_checkpoint(TRUNCATE);
+               UPDATE ItemTable SET value = '[{"composerId":"checkpointed"}]' WHERE key = 'composerHeaders';"#,
+        ).unwrap();
+        let (_, bytes) = poll(&mut cache, 5000, allowance);
+        assert!(bytes > 0);
+        let state = &cache.dbs[&path];
+        assert!(state.budget_exceeded_stamp.is_none());
+        assert!(state.stamp.unwrap().files.wal.unwrap().len < oversized.wal.unwrap().len);
+        assert_eq!(state.headers.len(), 1);
+        assert!(state.headers.contains_key("checkpointed"));
     }
 
     #[test]
@@ -6330,7 +6689,7 @@ mod tests {
         let now = start + 1000;
         let mut cursor = CursorCache { started_at: Some(start), ..Default::default() };
         super::probe_cursor_with_budget(&home, &home.join("store"), CursorProcesses::default(),
-            &mut cursor, now, 0, ScanBudget::new(8, 8, bytes_for(&latest_cursor)));
+            &mut cursor, now, 0, &mut ScanBudget::new(8, 8, bytes_for(&latest_cursor)));
         assert_eq!(cursor.transcripts.len(), 4);
         assert_eq!(cursor.transcripts.iter().filter(|(_, state)| state.stamp.is_some())
             .map(|(path, _)| path).collect::<Vec<_>>(), [&latest_cursor]);
@@ -6434,10 +6793,7 @@ mod tests {
         fs::OpenOptions::new().write(true).open(&path).unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(2)).unwrap();
         db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-        let Err(rusqlite::Error::SqliteFailure(err, _)) = read_cursor_fixture(&path) else {
-            panic!("the exclusive lock did not block the monitor query");
-        };
-        assert_eq!(err.code, rusqlite::ErrorCode::DatabaseBusy);
+        assert_cursor_busy(read_cursor_fixture(&path));
         // Unix closes release POSIX locks owned by the same process. The actual
         // Cursor writer is separate; re-acquire the fixture writer's lock here.
         db.execute_batch("ROLLBACK; BEGIN EXCLUSIVE;").unwrap();
