@@ -17,21 +17,22 @@
 //!   临时文件以 `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT` 创建并先校验自身句柄后才
 //!   写入字节，再以 `MoveFileExW`（`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`）
 //!   原子替换；读取路径同样对最终用于读取的句柄完成非重解析点 + 常规文件校验。
-//!   Windows 无 `openat`-级目录句柄锚定原语：检查与替换之间仍存在平台固有的
-//!   路径重解析窗口，静态软链单测不构成并发 TOCTOU 竞态证明。
+//!   这些配置文件 API 检查与替换之间仍有路径重解析窗口；只读扫描的 `ReadDirHandle`
+//!   则通过 `NtOpenFile` 执行句柄相对打开，使用已校验的同一个句柄枚举与读取。
 //! - 防止 TOCTOU 覆盖、符号链接劫持与任意大文件读取 DoS
 //!
 //! 权限边界如实界定：Unix 侧文件严格 `0600`、目录严格 `0700`（设置失败一律返回 Err）；
 //! Windows 无 POSIX 权限位，文件仅继承用户目录 ACL（等价于「仅当前用户可读写」的常见默认），
 //! 不作“等同 0600”的不实承诺。
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(unix)]
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
@@ -39,13 +40,13 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 #[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-#[cfg(unix)]
-use std::path::Component;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+#[cfg(windows)]
+use std::sync::Arc;
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -249,6 +250,163 @@ fn fstat_fd(fd: RawFd) -> io::Result<libc::stat> {
         return Err(io::Error::last_os_error());
     }
     Ok(st)
+}
+
+/// Read-only traversal from a filesystem root. Child names are always resolved
+/// relative to the verified directory handle, never via a reconstructed path.
+pub(crate) struct ReadDirHandle {
+    #[cfg(unix)]
+    fd: OwnedFd,
+    #[cfg(windows)]
+    dir: Arc<WindowsReadDir>,
+}
+
+fn single_component(name: &OsStr) -> io::Result<()> {
+    let mut parts = Path::new(name).components();
+    if matches!(parts.next(), Some(Component::Normal(part)) if part == name)
+        && parts.next().is_none()
+    {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
+impl ReadDirHandle {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut parts = path.components();
+        #[cfg(windows)]
+        let root = {
+            use std::path::Prefix;
+            let Some(Component::Prefix(prefix)) = parts.next() else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            if !matches!(
+                prefix.kind(),
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::UNC(..) | Prefix::VerbatimUNC(..)
+            ) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let mut root = prefix.as_os_str().to_os_string();
+            root.push(r"\");
+            PathBuf::from(root)
+        };
+        if parts.next() != Some(Component::RootDir) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(unix)]
+        let mut dir = Self { fd: open_dir_path(Path::new("/"))? };
+        #[cfg(windows)]
+        let mut dir = Self { dir: Arc::new(WindowsReadDir::open_root(&root)?) };
+        for part in parts {
+            let Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            dir = dir.open_dir(name)?;
+        }
+        Ok(dir)
+    }
+
+    pub(crate) fn open_dir(&self, name: &OsStr) -> io::Result<Self> {
+        single_component(name)?;
+        #[cfg(unix)]
+        return Ok(Self { fd: open_dir_at(self.fd.as_raw_fd(), &c_name(name)?)? });
+        #[cfg(windows)]
+        return Ok(Self {
+            dir: Arc::new(WindowsReadDir {
+                file: windows_open_child(&self.dir.file, name, true, false)?,
+                _parent: Some(Arc::clone(&self.dir)),
+            }),
+        });
+    }
+
+    pub(crate) fn open_file(&self, name: &OsStr) -> io::Result<fs::File> {
+        self.open_file_impl(name, true)
+    }
+
+    // SQLite will reopen by pathname. Deny sharing for deletion on Windows
+    // while holding each verified file; Unix descriptors do not pin names.
+    pub(crate) fn open_sqlite_file(&self, name: &OsStr) -> io::Result<fs::File> {
+        self.open_file_impl(name, false)
+    }
+
+    fn open_file_impl(&self, name: &OsStr, _share_delete: bool) -> io::Result<fs::File> {
+        single_component(name)?;
+        #[cfg(unix)]
+        {
+            let name = c_name(name)?;
+            let fd = unsafe {
+                libc::openat(
+                    self.fd.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                )
+            };
+            if fd < 0 {
+                return Err(map_fd_err(io::Error::last_os_error()));
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if fstat_fd(fd.as_raw_fd())?.st_mode & libc::S_IFMT != libc::S_IFREG {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(fs::File::from(fd))
+        }
+        #[cfg(windows)]
+        windows_open_child(&self.dir.file, name, false, _share_delete)
+    }
+
+    /// One enumeration pass. On Unix the duplicate shares the directory offset;
+    /// closing it leaves the original handle available for relative opens.
+    pub(crate) fn names(&self) -> io::Result<DirNames> {
+        #[cfg(unix)]
+        {
+            let dup = unsafe { libc::fcntl(self.fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+            if dup < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let Some(dir) = std::ptr::NonNull::new(unsafe { libc::fdopendir(dup) }) else {
+                let error = io::Error::last_os_error();
+                drop(unsafe { OwnedFd::from_raw_fd(dup) });
+                return Err(error);
+            };
+            Ok(DirNames(dir))
+        }
+        #[cfg(windows)]
+        Ok(DirNames {
+            dir: Arc::clone(&self.dir),
+            buffer: [0; 512],
+            offset: None,
+            first: true,
+        })
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct DirNames(std::ptr::NonNull<libc::DIR>);
+
+#[cfg(unix)]
+impl Iterator for DirNames {
+    type Item = OsString;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let entry = std::ptr::NonNull::new(unsafe { libc::readdir(self.0.as_ptr()) })?;
+            let name = unsafe { CStr::from_ptr(entry.as_ref().d_name.as_ptr()) }.to_bytes();
+            if !matches!(name, b"." | b"..") {
+                return Some(OsStr::from_bytes(name).to_owned());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DirNames {
+    fn drop(&mut self) {
+        unsafe { libc::closedir(self.0.as_ptr()) };
+    }
 }
 
 /// 在 `dirfd` 内查询 `name` 的元数据（`AT_SYMLINK_NOFOLLOW`：符号链接返回其自身）。
@@ -687,6 +845,7 @@ extern "system" {
         info: *mut core::ffi::c_void,
         size: u32,
     ) -> i32;
+    fn GetFileType(file: *mut core::ffi::c_void) -> u32;
     fn CloseHandle(h: *mut core::ffi::c_void) -> i32;
 }
 
@@ -725,6 +884,180 @@ fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Resul
         ));
     }
     Ok(info.file_attributes)
+}
+
+#[cfg(windows)]
+struct WindowsReadDir {
+    file: fs::File,
+    _parent: Option<Arc<Self>>,
+}
+
+#[cfg(windows)]
+impl WindowsReadDir {
+    fn open_root(path: &Path) -> io::Result<Self> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_ALL & !FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        check_windows_read_handle(&file, true)?;
+        Ok(Self { file, _parent: None })
+    }
+}
+
+#[cfg(windows)]
+const FILE_SHARE_DELETE: u32 = 0x4;
+
+#[cfg(windows)]
+fn check_windows_read_handle(file: &fs::File, directory: bool) -> io::Result<()> {
+    const FILE_TYPE_DISK: u32 = 1;
+    let handle = file.as_raw_handle();
+    let attrs = assert_handle_not_reparse(handle, "scan entry")?;
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
+        || unsafe { GetFileType(handle) } != FILE_TYPE_DISK
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct UnicodeString {
+    len: u16,
+    max_len: u16,
+    buffer: *const u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: std::os::windows::io::RawHandle,
+    object_name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *const core::ffi::c_void,
+    security_qos: *const core::ffi::c_void,
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtOpenFile(
+        file: *mut std::os::windows::io::RawHandle,
+        access: u32,
+        object: *const ObjectAttributes,
+        io_status: *mut [usize; 2],
+        share: u32,
+        options: u32,
+    ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+#[cfg(windows)]
+fn windows_open_child(
+    parent: &fs::File,
+    name: &OsStr,
+    directory: bool,
+    share_delete: bool,
+) -> io::Result<fs::File> {
+    const DIRECTORY: u32 = 0x1;
+    const SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
+    const NON_DIRECTORY: u32 = 0x40;
+    const OPEN_FOR_BACKUP_INTENT: u32 = 0x4000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const OBJ_DONT_REPARSE: u32 = 0x1000;
+    let name: Vec<u16> = name.encode_wide().collect();
+    if name.iter().any(|&c| matches!(c, 0 | 47 | 58 | 92))
+        || matches!(name.last(), Some(32 | 46))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let len = u16::try_from(name.len() * 2).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let name = UnicodeString { len, max_len: len, buffer: name.as_ptr() };
+    let object = ObjectAttributes {
+        length: std::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle(),
+        object_name: &name,
+        attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        security_descriptor: std::ptr::null(),
+        security_qos: std::ptr::null(),
+    };
+    // Native equivalents of BACKUP_SEMANTICS / OPEN_REPARSE_POINT, with
+    // RootDirectory set so that no previously verified prefix is reparsed.
+    let options = OPEN_REPARSE_POINT | SYNCHRONOUS_IO_NONALERT
+        | if directory { DIRECTORY | OPEN_FOR_BACKUP_INTENT } else { NON_DIRECTORY };
+    let share = if share_delete { FILE_SHARE_ALL } else { FILE_SHARE_ALL & !FILE_SHARE_DELETE };
+    let mut handle = std::ptr::null_mut();
+    let mut status_block = [0usize; 2]; // IO_STATUS_BLOCK (status/pointer, information).
+    let status = unsafe {
+        NtOpenFile(&mut handle, GENERIC_READ | SYNCHRONIZE, &object, &mut status_block, share, options)
+    };
+    if status < 0 {
+        return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
+    }
+    let file = unsafe { fs::File::from_raw_handle(handle) };
+    check_windows_read_handle(&file, directory)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub(crate) struct DirNames {
+    dir: Arc<WindowsReadDir>,
+    buffer: [u64; 512], // FILE_FULL_DIR_INFO records require 8-byte alignment.
+    offset: Option<usize>,
+    first: bool,
+}
+
+#[cfg(windows)]
+impl Iterator for DirNames {
+    type Item = OsString;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        const FILE_FULL_DIRECTORY_INFO: i32 = 14;
+        const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
+        // FILE_FULL_DIR_INFO: NextEntryOffset at 0, FileNameLength at 60, FileName at 68.
+        const NAME_LEN: usize = 60;
+        const NAME: usize = 68;
+        loop {
+            if self.offset.is_none() {
+                let class = if std::mem::take(&mut self.first) {
+                    FILE_FULL_DIRECTORY_RESTART_INFO
+                } else {
+                    FILE_FULL_DIRECTORY_INFO
+                };
+                let ok = unsafe {
+                    GetFileInformationByHandleEx(
+                        self.dir.file.as_raw_handle(), class, self.buffer.as_mut_ptr().cast(),
+                        std::mem::size_of_val(&self.buffer) as u32,
+                    )
+                };
+                if ok == 0 {
+                    return None;
+                }
+                self.offset = Some(0);
+            }
+            let offset = self.offset.take()?;
+            let bytes = unsafe {
+                std::slice::from_raw_parts(self.buffer.as_ptr().cast::<u8>(), std::mem::size_of_val(&self.buffer))
+            };
+            let record = bytes.get(offset..)?;
+            let next = u32::from_le_bytes(record.get(..4)?.try_into().ok()?) as usize;
+            let len = u32::from_le_bytes(record.get(NAME_LEN..NAME_LEN + 4)?.try_into().ok()?) as usize;
+            let end = NAME.checked_add(len)?;
+            if len == 0 || len % 2 != 0 || next != 0 && !(end..record.len()).contains(&next) {
+                return None;
+            }
+            let name: Vec<u16> = record.get(NAME..end)?.chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+            self.offset = (next != 0).then(|| offset + next);
+            if !matches!(name.as_slice(), [46] | [46, 46]) {
+                return Some(OsString::from_wide(&name));
+            }
+        }
+    }
 }
 
 /// 打开已存在对象的句柄并用 FileAttributeTagInfo 校验句柄自身非重解析点；
@@ -1246,6 +1579,36 @@ pub fn remove_file_no_symlink(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn read_dir_handle_refuses_symlink_ancestors_children_and_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sessions = root.join("real/sessions");
+        let child = sessions.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("regular"), b"fixture").unwrap();
+        symlink(root.join("real"), root.join("alias")).unwrap();
+        symlink("child", sessions.join("linked-child")).unwrap();
+        symlink("regular", child.join("linked-file")).unwrap();
+
+        assert!(ReadDirHandle::open(&root.join("alias/sessions/child")).is_err());
+        let parent = ReadDirHandle::open(&sessions).unwrap();
+        fs::rename(&sessions, root.join("renamed-sessions")).unwrap();
+        let entries: Vec<_> = parent.names().unwrap().collect();
+        assert!(entries.contains(&OsString::from("child")));
+        assert!(entries.contains(&OsString::from("linked-child")));
+        assert!(parent.open_dir(OsStr::new("linked-child")).is_err());
+        let child = parent.open_dir(OsStr::new("child")).unwrap();
+        assert!(child.names().unwrap().any(|name| name == "linked-file"));
+        assert!(child.open_file(OsStr::new("linked-file")).is_err());
+        let mut bytes = String::new();
+        child.open_file(OsStr::new("regular")).unwrap().read_to_string(&mut bytes).unwrap();
+        assert_eq!(bytes, "fixture");
+    }
+
     #[test]
     fn write_atomic_sets_0600_and_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
@@ -1431,6 +1794,17 @@ mod tests {
         assert!(write_atomic_0600(&junc_target, b"x").is_err());
         assert!(read_to_string_no_symlink(&junc_target, 16).is_err());
         assert!(remove_file_no_symlink(&junc_target).is_err());
+
+        let canonical = dir.path().canonicalize().unwrap().join("vibepaw");
+        assert!(ReadDirHandle::open(&canonical.join("junc_top/bridge")).is_err());
+        let parent = ReadDirHandle::open(&canonical).unwrap();
+        assert!(parent.names().unwrap().any(|name| name == "real"));
+        assert!(parent.open_dir(OsStr::new("target_junc")).is_err());
+        let child = parent.open_dir(OsStr::new("real")).unwrap();
+        fs::write(real.join("fixture"), b"ok").unwrap();
+        let mut bytes = Vec::new();
+        child.open_file(OsStr::new("fixture")).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"ok");
     }
 
     /// 删除 `.tmp` 失败时 `write_if_absent_impl` 绝不返回 `Ok(false)`：

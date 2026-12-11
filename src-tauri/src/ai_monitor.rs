@@ -6,9 +6,12 @@
 //! 默认仅读取本地数据库/日志元数据与末尾切片；对 Orca 仅在检测到本机安装且近期活跃时，
 //! 按节流与硬超时通过公开只读 CLI 获取工作区/待拍板状态，非 Orca 用户零子进程、零开销。
 
+use crate::safe_fs::{DirNames, ReadDirHandle};
 use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -25,6 +28,17 @@ const ATTENTION_DONE_TTL_MS: u64 = 35_000;
 const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
 const WORKING_STALE_MS: u64 = 90_000;
 const MONITOR_TAIL_BYTES: u64 = 24 * 1024;
+const CURSOR_MAX_DIR_ENTRIES_PER_SCAN: usize = 4096;
+const CURSOR_MAX_TRANSCRIPTS_PER_SCAN: usize = 64;
+const CURSOR_MAX_TOTAL_BYTES_PER_SCAN: u64 = 12 * 1024 * 1024;
+const CURSOR_MAX_DB_BYTES_PER_SCAN: u64 = 8 * 1024 * 1024;
+const CURSOR_MAX_COMPOSERS_PER_DB: usize = 64;
+const CURSOR_MAX_STATUS_ROWS_PER_DB: usize = 12;
+const MAX_CURSOR_JSON_BYTES: i64 = 524_288;
+const GROK_MAX_DIR_ENTRIES_PER_SCAN: usize = 4096;
+const GROK_MAX_FILES_PER_SCAN: usize = 64;
+const GROK_MAX_TOTAL_BYTES_PER_SCAN: u64 = 768 * 1024;
+const GROK_MAX_PENDING_PER_SESSION: usize = 32;
 const CURSOR_PROCESS_POLL_MS: u64 = 10_000;
 const ORCA_POLL_MIN_INTERVAL_MS: u64 = 2_800;
 const ORCA_IDLE_POLL_INTERVAL_MS: u64 = 10_000;
@@ -508,102 +522,134 @@ fn default_statuses() -> Vec<AiToolStatus> {
     ]
 }
 
-fn monitor_entry_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
-    let meta = crate::safe_fs::ensure_not_symlink(path, "AI monitor path")?;
-    #[cfg(windows)]
-    if meta.as_ref().is_some_and(is_monitor_reparse_point) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "AI monitor path is a reparse point",
-        ));
-    }
-    Ok(meta)
+pub(crate) struct ScanBudget {
+    entries_left: usize,
+    max_files: usize,
+    bytes_left: u64,
 }
 
-#[cfg(windows)]
-fn is_monitor_reparse_point(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-pub(crate) fn monitor_path_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
-    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err(io::ErrorKind::InvalidInput.into());
+impl ScanBudget {
+    pub(crate) fn new(dir_entries: usize, max_files: usize, bytes: u64) -> Self {
+        Self { entries_left: dir_entries, max_files, bytes_left: bytes }
     }
-    let ancestors: Vec<_> = path.ancestors().skip(1).collect();
-    for dir in ancestors.into_iter().rev().filter(|p| p.is_absolute()) {
-        match monitor_entry_metadata(dir)? {
-            Some(meta) if meta.is_dir() => {}
-            Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
-            None => return Ok(None),
+
+    fn next_name(&mut self, names: &mut DirNames) -> Option<OsString> {
+        if self.entries_left == 0 {
+            return None;
+        }
+        let name = names.next()?;
+        self.entries_left -= 1;
+        Some(name)
+    }
+
+    pub(crate) fn reserve_bytes(&mut self, bytes: u64) -> bool {
+        if let Some(left) = self.bytes_left.checked_sub(bytes) {
+            self.bytes_left = left;
+            true
+        } else {
+            false
         }
     }
-    monitor_entry_metadata(path)
 }
 
-pub(crate) fn open_monitor_file(path: &Path) -> io::Result<File> {
-    if !monitor_path_metadata(path)?.is_some_and(|m| m.is_file()) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = opts.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    #[cfg(windows)]
-    if is_monitor_reparse_point(&meta) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(file)
+pub(crate) struct SessionFile {
+    path: PathBuf,
+    modified: SystemTime,
+    pub(crate) len: u64,
+    pub(crate) file: File,
 }
 
-fn monitor_subdirs(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
-    monitor_path_metadata(dir)
-        .ok()
-        .flatten()
-        .filter(fs::Metadata::is_dir)
-        .and_then(|_| fs::read_dir(dir).ok())
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+impl SessionFile {
+    fn stamp(&self) -> FileStamp {
+        FileStamp {
+            mtime_ms: self.modified.duration_since(UNIX_EPOCH)
+                .map_or(0, |t| t.as_millis() as u64),
+            len: self.len,
+        }
+    }
 }
 
-pub(crate) fn grok_session_files(home: &Path, filename: &'static str) -> impl Iterator<Item = PathBuf> {
-    monitor_subdirs(&home.join(".grok/sessions"))
-        .flat_map(|cwd| monitor_subdirs(&cwd.path()))
-        .map(move |session| session.path().join(filename))
+#[derive(Clone, Copy)]
+enum SessionLayout {
+    Cursor,
+    Grok(&'static str),
 }
 
-fn monitor_file_stamp(path: &Path) -> Option<FileStamp> {
-    let meta = monitor_path_metadata(path)
-        .ok()
-        .flatten()
-        .filter(fs::Metadata::is_file)?;
-    Some(FileStamp {
-        mtime_ms: meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
-        len: meta.len(),
-    })
+fn recent_session_files(
+    home: &Path,
+    layout: SessionLayout,
+    budget: &mut ScanBudget,
+    eligible: impl Fn(SystemTime, u64) -> bool,
+) -> Vec<SessionFile> {
+    let root_path = home.join(match layout {
+        SessionLayout::Cursor => ".cursor/projects",
+        SessionLayout::Grok(_) => ".grok/sessions",
+    });
+    let mut newest: Vec<SessionFile> = Vec::new();
+    let Ok(root) = ReadDirHandle::open(&root_path) else { return newest };
+    let Ok(mut group_names) = root.names() else { return newest };
+    while let Some(group_name) = budget.next_name(&mut group_names) {
+        let Ok(mut group) = root.open_dir(&group_name) else { continue };
+        let mut group_path = root_path.join(group_name);
+        if matches!(layout, SessionLayout::Cursor) {
+            let Ok(transcripts) = group.open_dir(OsStr::new("agent-transcripts")) else { continue };
+            group = transcripts;
+            group_path.push("agent-transcripts");
+        }
+        let Ok(mut session_names) = group.names() else { continue };
+        while let Some(session_name) = budget.next_name(&mut session_names) {
+            let Ok(session) = group.open_dir(&session_name) else { continue };
+            let filename = match layout {
+                SessionLayout::Cursor => {
+                    let mut filename = session_name.clone();
+                    filename.push(".jsonl");
+                    filename
+                }
+                SessionLayout::Grok(filename) => OsString::from(filename),
+            };
+            let Ok(file) = session.open_file(&filename) else { continue };
+            let Ok(meta) = file.metadata() else { continue };
+            let Ok(modified) = meta.modified() else { continue };
+            if !eligible(modified, meta.len()) {
+                continue;
+            }
+            // Inspect metadata within the entry budget, but only keep/read the
+            // newest bounded set of files, using those same verified handles.
+            let path = group_path.join(session_name).join(filename);
+            let index = newest.partition_point(|c| (c.modified, &c.path) >= (modified, &path));
+            if index < budget.max_files {
+                if newest.len() == budget.max_files {
+                    newest.pop();
+                }
+                newest.insert(index, SessionFile { path, modified, len: meta.len(), file });
+            }
+        }
+    }
+    newest
+}
+
+pub(crate) fn grok_session_files(
+    home: &Path,
+    filename: &'static str,
+    budget: &mut ScanBudget,
+    eligible: impl Fn(SystemTime, u64) -> bool,
+) -> Vec<SessionFile> {
+    recent_session_files(home, SessionLayout::Grok(filename), budget, eligible)
 }
 
 struct MonitorTail {
     bytes: Vec<u8>,
     start: u64,
     skip: usize,
+}
+
+impl Drop for MonitorTail {
+    fn drop(&mut self) {
+        // Volatile zeroes cannot be optimized away when the allocation is freed.
+        for byte in &mut self.bytes {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+    }
 }
 
 impl MonitorTail {
@@ -617,19 +663,23 @@ impl MonitorTail {
     }
 }
 
-fn read_monitor_tail(path: &Path, len: u64) -> Option<MonitorTail> {
-    let mut file = open_monitor_file(path).ok()?;
+// Transiently parse allowlisted structure from a bounded tail window and wipe
+// it immediately, including on read failure. Lines borrow the window (no owned
+// line strings). No conversation body or tool arguments are retained, written,
+// logged, or reported to other windows or over the network.
+fn read_monitor_tail(mut file: File, len: u64, budget: &mut ScanBudget) -> Option<MonitorTail> {
     let start = len.saturating_sub(MONITOR_TAIL_BYTES);
+    if !budget.reserve_bytes(len - start) {
+        return None;
+    }
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut bytes = vec![0; (len - start) as usize];
-    file.read_exact(&mut bytes).ok()?;
+    let mut tail = MonitorTail { bytes: vec![0; (len - start) as usize], start, skip: 0 };
+    file.read_exact(&mut tail.bytes).ok()?;
     // The window may start inside a JSON record; never interpret that fragment.
-    let skip = if start == 0 {
-        0
-    } else {
-        bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1)
-    };
-    Some(MonitorTail { bytes, start, skip })
+    if start != 0 {
+        tail.skip = tail.bytes.iter().position(|b| *b == b'\n').map_or(tail.bytes.len(), |i| i + 1);
+    }
+    Some(tail)
 }
 
 fn local_monitor_status(id: &str, name: &str, installed: bool) -> AiToolStatus {
@@ -761,12 +811,7 @@ fn cursor_app_installed(home: &Path, name: &str) -> bool {
 }
 
 fn cursor_idle_status(home: &Path, root: &Path, processes: CursorProcesses) -> AiToolStatus {
-    let has_data = |name: &str| {
-        monitor_path_metadata(&root.join(name).join("User/globalStorage"))
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.is_dir())
-    };
+    let has_data = |name: &str| ReadDirHandle::open(&root.join(name).join("User/globalStorage")).is_ok();
     let cursor_app = cursor_app_installed(home, "Cursor");
     let grok_build_app = cursor_app_installed(home, "Grok Build");
     let cursor_data = has_data("Cursor");
@@ -780,10 +825,7 @@ fn cursor_idle_status(home: &Path, root: &Path, processes: CursorProcesses) -> A
     };
     let installed = cursor_app || grok_build_app || cursor_data || grok_build_data
         || processes.cursor || processes.grok_build
-        || monitor_path_metadata(&home.join(".cursor"))
-            .ok()
-            .flatten()
-            .is_some_and(|m| m.is_dir())
+        || ReadDirHandle::open(&home.join(".cursor")).is_ok()
         || find_in_path(&["cursor-agent", "cursor-agent.exe"]).is_some();
     local_monitor_status("cursor", name, installed)
 }
@@ -851,56 +893,146 @@ struct CursorDbSnapshot {
     running: bool,
 }
 
+#[cfg(test)]
 fn cursor_sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut path = db.as_os_str().to_os_string();
     path.push(suffix);
     path.into()
 }
 
-fn cursor_db_stamp(db: &Path) -> io::Result<Option<CursorDbStamp>> {
-    let Some(meta) = monitor_path_metadata(db)? else {
-        return Ok(None);
-    };
-    if !meta.is_file() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let sidecar = |suffix| -> io::Result<Option<fs::Metadata>> {
-        let meta = monitor_entry_metadata(&cursor_sidecar(db, suffix))?;
-        if meta.as_ref().is_some_and(|m| !m.is_file()) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        Ok(meta)
-    };
-    let wal = sidecar("-wal")?;
-    let _ = sidecar("-shm")?;
-    let _ = sidecar("-journal")?;
-    let modified = meta.modified()?;
-    let max_modified = match &wal {
-        Some(wal) => modified.max(wal.modified()?),
-        None => modified,
-    };
-    Ok(Some(CursorDbStamp {
-        max_modified,
-        total_len: meta.len().saturating_add(wal.as_ref().map_or(0, fs::Metadata::len)),
-        has_wal: wal.is_some(),
-    }))
+struct CursorDbFiles<'a> {
+    path: &'a Path,
+    _dir: ReadDirHandle,
+    main: File,
+    _wal: Option<File>,
+    shm: Option<File>,
+    journal: Option<File>,
+    stamp: CursorDbStamp,
 }
 
-fn cursor_db_can_read(db: &Path, stamp: CursorDbStamp) -> io::Result<bool> {
-    if stamp.has_wal {
-        return Ok(monitor_entry_metadata(&cursor_sidecar(db, "-shm"))?.is_some_and(|m| m.is_file()));
+fn open_cursor_db_files(path: &Path) -> io::Result<Option<CursorDbFiles<'_>>> {
+    fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+        match result {
+            Ok(item) => Ok(Some(item)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
-    // SQLite otherwise creates a WAL for a checkpointed, closed WAL-mode database,
-    // even if the main database handle was opened read-only.
-    let mut header = [0u8; 20];
-    open_monitor_file(db)?.read_exact(&mut header)?;
-    Ok(header.starts_with(b"SQLite format 3\0") && header[19] == 1)
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let Some(dir) = optional(ReadDirHandle::open(parent))? else { return Ok(None) };
+    let Some(main) = optional(dir.open_sqlite_file(name))? else { return Ok(None) };
+    let sidecar = |suffix: &str| {
+        let mut name = name.to_owned();
+        name.push(suffix);
+        optional(dir.open_sqlite_file(&name))
+    };
+    let wal = sidecar("-wal")?;
+    let shm = sidecar("-shm")?;
+    let journal = sidecar("-journal")?;
+    let meta = main.metadata()?;
+    let mut stamp = CursorDbStamp {
+        max_modified: meta.modified()?,
+        total_len: meta.len(),
+        has_wal: wal.is_some(),
+    };
+    if let Some(wal) = &wal {
+        let meta = wal.metadata()?;
+        stamp.max_modified = stamp.max_modified.max(meta.modified()?);
+        stamp.total_len = stamp.total_len.saturating_add(meta.len());
+    }
+    Ok(Some(CursorDbFiles { path, _dir: dir, main, _wal: wal, shm, journal, stamp }))
 }
 
 #[repr(C)]
 struct CursorReadOnlyVfs {
     vfs: ffi::sqlite3_vfs,
     base: *mut ffi::sqlite3_vfs,
+    io_offset: usize,
+}
+
+#[repr(C)]
+struct CursorReadOnlyIo {
+    methods: ffi::sqlite3_io_methods,
+    base: *const ffi::sqlite3_io_methods,
+}
+
+#[derive(Clone, Copy)]
+struct CursorVfsBudget {
+    bytes_left: u64,
+    allowed: i32,
+    shm_extent: u64,
+}
+
+impl CursorVfsBudget {
+    fn charge(&mut self, bytes: u64) -> bool {
+        let Some(left) = self.bytes_left.checked_sub(bytes) else { return false };
+        self.bytes_left = left;
+        true
+    }
+}
+
+thread_local! {
+    static CURSOR_VFS_BUDGET: Cell<CursorVfsBudget> = const {
+        Cell::new(CursorVfsBudget { bytes_left: 0, allowed: 0, shm_extent: 0 })
+    };
+}
+
+unsafe extern "C" fn cursor_vfs_read(
+    file: *mut ffi::sqlite3_file, buf: *mut std::ffi::c_void, size: i32, offset: i64,
+) -> i32 {
+    let charged = CURSOR_VFS_BUDGET.with(|budget| {
+        let mut state = budget.get();
+        let charged = state.charge(size as u64);
+        budget.set(state);
+        charged
+    });
+    if !charged {
+        return ffi::SQLITE_IOERR_READ;
+    }
+    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
+    match unsafe { (*io.base).xRead } {
+        Some(read) => unsafe { read(file, buf, size, offset) },
+        None => ffi::SQLITE_IOERR_READ,
+    }
+}
+
+unsafe extern "C" fn cursor_vfs_shm_map(
+    file: *mut ffi::sqlite3_file, page: i32, size: i32, _: i32, out: *mut *mut std::ffi::c_void,
+) -> i32 {
+    if page < 0 || size <= 0 {
+        return ffi::SQLITE_IOERR_SHMMAP;
+    }
+    // The native VFS can map intervening WAL-index regions and round them to
+    // OS pages (64 KiB Windows allocation granularity). Charge the whole extent.
+    const GRANULARITY: u64 = 64 * 1024;
+    let extent = ((page as u64 + 1) * size as u64).div_ceil(GRANULARITY) * GRANULARITY;
+    let charged = CURSOR_VFS_BUDGET.with(|budget| {
+        let mut state = budget.get();
+        let added = extent.saturating_sub(state.shm_extent);
+        if state.allowed & ffi::SQLITE_OPEN_WAL == 0 || !state.charge(added) {
+            return false;
+        }
+        state.shm_extent = state.shm_extent.max(extent);
+        budget.set(state);
+        true
+    });
+    if !charged {
+        return ffi::SQLITE_IOERR_SHMMAP;
+    }
+    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
+    match unsafe { (*io.base).xShmMap } {
+        Some(map) => unsafe { map(file, page, size, 0, out) },
+        None => ffi::SQLITE_IOERR_SHMMAP,
+    }
+}
+
+unsafe extern "C" fn cursor_vfs_shm_unmap(file: *mut ffi::sqlite3_file, _: i32) -> i32 {
+    let io = unsafe { &*(*file).pMethods.cast::<CursorReadOnlyIo>() };
+    match unsafe { (*io.base).xShmUnmap } {
+        Some(unmap) => unsafe { unmap(file, 0) },
+        None => ffi::SQLITE_OK,
+    }
 }
 
 unsafe extern "C" fn cursor_vfs_open(
@@ -910,7 +1042,7 @@ unsafe extern "C" fn cursor_vfs_open(
     flags: i32,
     out_flags: *mut i32,
 ) -> i32 {
-    let allowed = ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_MAIN_JOURNAL | ffi::SQLITE_OPEN_WAL;
+    let allowed = CURSOR_VFS_BUDGET.with(|budget| budget.get().allowed);
     if path.is_null() || flags & allowed == 0 {
         return ffi::SQLITE_CANTOPEN;
     }
@@ -919,11 +1051,34 @@ unsafe extern "C" fn cursor_vfs_open(
         | ffi::SQLITE_OPEN_EXCLUSIVE
         | ffi::SQLITE_OPEN_DELETEONCLOSE;
     // SQLite invokes this only on the registered wrapper, whose first field is the VFS.
-    let base = unsafe { (*vfs.cast::<CursorReadOnlyVfs>()).base };
-    let Some(open) = (unsafe { (*base).xOpen }) else {
+    let vfs = unsafe { &*vfs.cast::<CursorReadOnlyVfs>() };
+    let Some(open) = (unsafe { (*vfs.base).xOpen }) else {
         return ffi::SQLITE_CANTOPEN;
     };
-    unsafe { open(base, path, file, (flags & !writable) | ffi::SQLITE_OPEN_READONLY, out_flags) }
+    let code = unsafe {
+        open(vfs.base, path, file, (flags & !writable) | ffi::SQLITE_OPEN_READONLY, out_flags)
+    };
+    if code == ffi::SQLITE_OK {
+        // The base file stays at the original address for all native callbacks.
+        // Our VFS adds aligned space for its private methods after that file.
+        unsafe {
+            let base = (*file).pMethods;
+            let mut methods = *base;
+            methods.xRead = Some(cursor_vfs_read);
+            if methods.iVersion >= 2 && methods.xShmMap.is_some() {
+                methods.xShmMap = Some(cursor_vfs_shm_map);
+                methods.xShmUnmap = Some(cursor_vfs_shm_unmap);
+            }
+            // Main DB pages must pass through xRead, not the mmap fast path.
+            methods.iVersion = methods.iVersion.min(2);
+            methods.xFetch = None;
+            methods.xUnfetch = None;
+            let io = file.cast::<u8>().add(vfs.io_offset).cast::<CursorReadOnlyIo>();
+            io.write(CursorReadOnlyIo { methods, base });
+            (*file).pMethods = std::ptr::addr_of!((*io).methods);
+        }
+    }
+    code
 }
 
 unsafe extern "C" fn cursor_vfs_deny_delete(
@@ -942,7 +1097,10 @@ fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
         if base.is_null() {
             return ffi::SQLITE_CANTOPEN;
         }
-        let mut wrapper = Box::new(CursorReadOnlyVfs { vfs: *base, base });
+        let align = std::mem::align_of::<CursorReadOnlyIo>();
+        let io_offset = ((*base).szOsFile as usize + align - 1) & !(align - 1);
+        let mut wrapper = Box::new(CursorReadOnlyVfs { vfs: *base, base, io_offset });
+        wrapper.vfs.szOsFile = (io_offset + std::mem::size_of::<CursorReadOnlyIo>()) as i32;
         wrapper.vfs.pNext = std::ptr::null_mut();
         wrapper.vfs.zName = NAME.as_ptr().cast();
         wrapper.vfs.xOpen = Some(cursor_vfs_open);
@@ -961,25 +1119,83 @@ fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
     }
 }
 
-fn read_cursor_db(db: &Path) -> rusqlite::Result<CursorDbSnapshot> {
-    // readonly_shm prevents SQLite from creating or writing the host's WAL index.
-    // The VFS also forces the WAL itself read-only, even if it vanishes after the stat.
-    let uri = sqlite_file_uri(db, "?mode=ro&readonly_shm=1");
+fn read_cursor_db(files: &mut CursorDbFiles<'_>, budget: &mut ScanBudget) -> rusqlite::Result<CursorDbSnapshot> {
+    let cant_open = || rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CANTOPEN), None);
+    if files.path.to_str().is_none() {
+        return Err(cant_open());
+    }
+    if files.stamp.has_wal {
+        if files.shm.is_none() {
+            return Err(cant_open());
+        }
+    } else {
+        let mut header = [0u8; 20];
+        if !budget.reserve_bytes(header.len() as u64)
+            || files.main.read_exact(&mut header).is_err()
+            || !header.starts_with(b"SQLite format 3\0")
+            || header[19] != 1
+        {
+            return Err(cant_open());
+        }
+    }
+
+    // The preflight handles stay live through the read. SQLite's stock C VFS
+    // still takes a pathname (including internal -shm opens), not these handles.
+    // Unix NOFOLLOW checks SQLite's full-path lookup and final opens, but cannot
+    // pin ancestors between them. Windows preflight pins names against deletion,
+    // but the stock VFS does not enforce NOFOLLOW for reparse points. This
+    // narrows the database-only window; it does not make SQLite handle-relative.
+    let allowance = budget.bytes_left.min(CURSOR_MAX_DB_BYTES_PER_SCAN);
+    let mut allowed = ffi::SQLITE_OPEN_MAIN_DB;
+    if files.stamp.has_wal {
+        allowed |= ffi::SQLITE_OPEN_WAL;
+    }
+    if files.journal.is_some() {
+        allowed |= ffi::SQLITE_OPEN_MAIN_JOURNAL;
+    }
+    CURSOR_VFS_BUDGET.with(|vfs| {
+        let previous = vfs.replace(CursorVfsBudget { bytes_left: allowance, allowed, shm_extent: 0 });
+        let result = read_cursor_db_snapshot(files.path);
+        budget.reserve_bytes(allowance - vfs.replace(previous).bytes_left);
+        result
+    })
+}
+
+unsafe extern "C" fn cursor_db_progress(context: *mut std::ffi::c_void) -> i32 {
+    let left = unsafe { &*context.cast::<Cell<u32>>() };
+    let remaining = left.get().saturating_sub(1);
+    left.set(remaining);
+    i32::from(remaining == 0)
+}
+
+fn read_cursor_db_snapshot(path: &Path) -> rusqlite::Result<CursorDbSnapshot> {
+    let uri = sqlite_file_uri(path, "?mode=ro&readonly_shm=1");
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_URI
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let progress_ticks = Cell::new(1000u32);
     let conn = Connection::open_with_flags_and_vfs(uri, flags, cursor_read_only_vfs()?)?;
+    // Bound VM work even if the foreign database has no useful key index.
+    unsafe {
+        ffi::sqlite3_progress_handler(
+            conn.handle(), 1000, Some(cursor_db_progress), std::ptr::from_ref(&progress_ticks).cast_mut().cast(),
+        );
+    }
     conn.busy_timeout(Duration::from_millis(80))?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    query_cursor_snapshot(&conn)
+}
+
+fn query_cursor_snapshot(conn: &Connection) -> rusqlite::Result<CursorDbSnapshot> {
     let db = conn.unchecked_transaction()?;
 
     let mut headers = CursorHeaders::default();
     for key in ["composer.composerHeaders", "composerHeaders"] {
         let row: Option<String> = db.query_row(
-            "SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1 AND length(value) <= 8388608",
-            [key],
+            "SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1 AND length(CAST(value AS BLOB)) <= ?2",
+            rusqlite::params![key, MAX_CURSOR_JSON_BYTES],
             |row| row.get(0),
         ).optional()?;
         let Some(row) = row else { continue };
@@ -1002,8 +1218,18 @@ fn read_cursor_db(db: &Path) -> rusqlite::Result<CursorDbSnapshot> {
         && !h.composer_id.is_empty()
         && h.composer_id.len() <= 128
         && h.composer_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    headers.all_composers.sort_unstable_by_key(|h| std::cmp::Reverse(h.last_updated_at));
+    let mut latest = Vec::new();
+    for header in headers.all_composers {
+        if latest.len() == CURSOR_MAX_COMPOSERS_PER_DB {
+            break;
+        }
+        if !latest.iter().any(|h: &CursorHeader| h.composer_id == header.composer_id) {
+            latest.push(header);
+        }
+    }
     let selected: HashSet<_> = headers.selected_composer_ids.iter().map(String::as_str).collect();
-    headers.all_composers.sort_by_key(|h| std::cmp::Reverse((
+    latest.sort_by_key(|h| std::cmp::Reverse((
         selected.contains(h.composer_id.as_str()),
         h.unfinished_run_at.is_some(),
         h.last_updated_at,
@@ -1011,30 +1237,32 @@ fn read_cursor_db(db: &Path) -> rusqlite::Result<CursorDbSnapshot> {
 
     let ended_at = db.query_row(
         "SELECT max(atom) FROM json_tree((
-            SELECT CASE WHEN json_valid(CAST(value AS TEXT)) THEN CAST(value AS TEXT) END
-            FROM ItemTable WHERE key = 'composer.thinkTime.turnEnds' AND length(value) <= 8388608
+            SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?1 THEN
+                CASE WHEN json_valid(CAST(value AS TEXT)) THEN CAST(value AS TEXT) END
+            END FROM ItemTable WHERE key = 'composer.thinkTime.turnEnds'
          )) WHERE key = 'endedAt' AND type = 'integer' AND atom > 0",
-        [],
+        [MAX_CURSOR_JSON_BYTES],
         |row| row.get::<_, Option<u64>>(0),
     )?.unwrap_or(0);
 
     let mut running = false;
     // Only query likely active composers. Project status in SQLite because other
     // composerData fields can contain conversation text.
-    for header in headers.all_composers.iter().take(12) {
+    for header in latest.iter().take(CURSOR_MAX_STATUS_ROWS_PER_DB) {
         let key = format!("composerData:{}", header.composer_id);
         if db.query_row(
-            "SELECT CASE WHEN json_valid(CAST(value AS TEXT))
-              THEN coalesce(json_extract(CAST(value AS TEXT), '$.status') IN ('running', 'generating'), 0)
-              ELSE 0 END FROM cursorDiskKV WHERE key = ?1",
-            [&key],
-            |row| row.get::<_, bool>(0),
-        ).optional()?.unwrap_or(false) {
+            "SELECT CASE WHEN length(CAST(value AS BLOB)) <= ?2 THEN
+                CASE WHEN json_valid(CAST(value AS TEXT))
+                    THEN json_extract(CAST(value AS TEXT), '$.status') IN ('running', 'generating') END
+             END FROM cursorDiskKV WHERE key = ?1",
+            rusqlite::params![key, MAX_CURSOR_JSON_BYTES],
+            |row| row.get::<_, Option<bool>>(0),
+        ).optional()?.flatten().unwrap_or(false) {
             running = true;
             break;
         }
     }
-    Ok(CursorDbSnapshot { headers: headers.all_composers, ended_at, running })
+    Ok(CursorDbSnapshot { headers: latest, ended_at, running })
 }
 
 impl CursorDbCache {
@@ -1047,7 +1275,7 @@ impl CursorDbCache {
         self.stamp = Some(stamp);
         let mut newly_unread = false;
         let previous = std::mem::take(&mut self.headers);
-        for h in snapshot.headers {
+        for h in snapshot.headers.into_iter().take(CURSOR_MAX_COMPOSERS_PER_DB) {
             let prev = previous.get(&h.composer_id);
             newly_unread |= h.has_unread_messages && prev.is_some_and(|p| !p.unread);
             let pending = h.has_blocking_pending_actions || h.has_pending_plan;
@@ -1078,16 +1306,6 @@ struct CursorTranscriptEvent<'a> {
     kind: &'a str,
 }
 
-fn cursor_transcript_paths(home: &Path) -> impl Iterator<Item = PathBuf> {
-    monitor_subdirs(&home.join(".cursor/projects"))
-        .flat_map(|project| monitor_subdirs(&project.path().join("agent-transcripts")))
-        .map(|session| {
-            let mut filename = session.file_name();
-            filename.push(".jsonl");
-            session.path().join(filename)
-        })
-}
-
 fn probe_cursor(
     home: &Path,
     root: &Path,
@@ -1110,6 +1328,21 @@ fn probe_cursor_at(
     now: u64,
     dismissed_at: u64,
 ) -> AiToolStatus {
+    let budget = ScanBudget::new(
+        CURSOR_MAX_DIR_ENTRIES_PER_SCAN, CURSOR_MAX_TRANSCRIPTS_PER_SCAN, CURSOR_MAX_TOTAL_BYTES_PER_SCAN,
+    );
+    probe_cursor_with_budget(home, root, processes, cache, now, dismissed_at, budget)
+}
+
+fn probe_cursor_with_budget(
+    home: &Path,
+    root: &Path,
+    processes: CursorProcesses,
+    cache: &mut CursorCache,
+    now: u64,
+    dismissed_at: u64,
+    mut budget: ScanBudget,
+) -> AiToolStatus {
     let cold = cache.started_at.is_none();
     let started_at = *cache.started_at.get_or_insert(now);
     let status = cursor_idle_status(home, root, processes);
@@ -1117,16 +1350,17 @@ fn probe_cursor_at(
     let mut newly_unread = None;
     let mut working_at = None;
     let mut waiting_at = None;
+    // Rebuild from the two fixed database slots; a store root change cannot
+    // accumulate stale database caches.
+    let mut previous_dbs = std::mem::take(&mut cache.dbs);
     for (name, running) in [("Grok Build", processes.grok_build), ("Cursor", processes.cursor)] {
         let path = root.join(name).join("User/globalStorage/state.vscdb");
-        let Ok(Some(stamp)) = cursor_db_stamp(&path) else {
-            cache.dbs.remove(&path);
-            continue;
-        };
-        let state = cache.dbs.entry(path.clone()).or_default();
-        if state.stamp != Some(stamp) && cursor_db_can_read(&path, stamp).unwrap_or(false) {
+        let Ok(Some(mut files)) = open_cursor_db_files(&path) else { continue };
+        let stamp = files.stamp;
+        let mut state = previous_dbs.remove(&path).unwrap_or_default();
+        if state.stamp != Some(stamp) {
             // A failed read never replaces the last good snapshot or consumes the new stamp.
-            if let Ok(snapshot) = read_cursor_db(&path) {
+            if let Ok(snapshot) = read_cursor_db(&mut files, &mut budget) {
                 let (finished, unread) = state.update(stamp, snapshot, now);
                 if finished {
                     just_finished = Some(now);
@@ -1144,29 +1378,38 @@ fn probe_cursor_at(
         for pending in state.headers.values().filter_map(|h| h.pending_at) {
             waiting_at = waiting_at.max(Some(pending));
         }
+        drop(files);
+        cache.dbs.insert(path, state);
     }
 
+    // Rebuilding from the newest files also evicts old cache entries.
     let mut previous = std::mem::take(&mut cache.transcripts);
-    for path in cursor_transcript_paths(home) {
-        let Some(stamp) = monitor_file_stamp(&path) else { continue };
-        let mut state = previous.remove(&path).unwrap_or_default();
+    for candidate in recent_session_files(home, SessionLayout::Cursor, &mut budget, |_, _| true) {
+        let stamp = candidate.stamp();
+        let mut state = previous.remove(&candidate.path).unwrap_or_default();
         let fresh = now.saturating_sub(stamp.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
         if state.stamp != Some(stamp) {
             let old_len = state.stamp.map_or(0, |s| s.len);
             if cold || stamp.len == 0 || state.stamp.is_none() && stamp.mtime_ms < started_at {
                 state.working = false;
                 state.stamp = Some(stamp);
-            } else if let Some(tail) = read_monitor_tail(&path, stamp.len) {
-                let mut events = tail.lines_newest_first().filter_map(|(end, line)| {
-                    serde_json::from_slice::<CursorTranscriptEvent<'_>>(line).ok()
-                        .map(|event| (end, event.kind))
-                });
-                let latest = events.next();
-                state.working = fresh && latest.map_or(true, |(_, kind)| kind != "turn_ended");
-                if stamp.len > old_len && now.saturating_sub(stamp.mtime_ms) <= ATTENTION_DONE_TTL_MS
-                    && latest.into_iter().chain(events).take_while(|(end, _)| *end > old_len)
-                        .any(|(_, kind)| kind == "turn_ended")
-                {
+            } else if let Some(tail) = read_monitor_tail(candidate.file, stamp.len, &mut budget) {
+                let (working, finished) = {
+                    let mut events = tail.lines_newest_first().filter_map(|(end, line)| {
+                        serde_json::from_slice::<CursorTranscriptEvent<'_>>(line).ok()
+                            .map(|event| (end, event.kind == "turn_ended"))
+                    });
+                    let latest = events.next();
+                    let working = fresh && !latest.is_some_and(|(_, ended)| ended);
+                    let finished = stamp.len > old_len
+                        && now.saturating_sub(stamp.mtime_ms) <= ATTENTION_DONE_TTL_MS
+                        && latest.into_iter().chain(events).take_while(|(end, _)| *end > old_len)
+                            .any(|(_, ended)| ended);
+                    (working, finished)
+                };
+                drop(tail);
+                state.working = working;
+                if finished {
                     just_finished = just_finished.max(Some(stamp.mtime_ms.min(now)));
                 }
                 state.stamp = Some(stamp);
@@ -1175,7 +1418,7 @@ fn probe_cursor_at(
         if state.working && fresh {
             working_at = working_at.max(Some(stamp.mtime_ms.min(now)));
         }
-        cache.transcripts.insert(path, state);
+        cache.transcripts.insert(candidate.path, state);
     }
 
     // A newly finished turn wins over the unread edge; both outlive a working poll.
@@ -1243,19 +1486,39 @@ struct GrokEventFields<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
     phase: Option<&'a str>,
-    tool_name: Option<String>,
+    tool_name: Option<GrokToolName>,
+}
+
+struct GrokToolName(String);
+
+impl<'de> Deserialize<'de> for GrokToolName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ToolNameVisitor;
+        impl serde::de::Visitor<'_> for ToolNameVisitor {
+            type Value = GrokToolName;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a tool name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Self::Value, E> {
+                let label = name.bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                    .take(40)
+                    .map(char::from)
+                    .collect();
+                Ok(GrokToolName(label))
+            }
+        }
+        deserializer.deserialize_str(ToolNameVisitor)
+    }
 }
 
 fn parse_grok_event(line: &[u8]) -> Option<(u64, GrokEvent)> {
-    // Unknown fields are skipped, never materialized as strings or JSON values.
+    // Serde may decode escapes in structural fields into scratch space. Unknown
+    // values are skipped; only a sanitized tool label can become an owned string.
     let fields: GrokEventFields<'_> = serde_json::from_slice(line).ok()?;
-    let tool = || {
-        fields.tool_name.as_deref().unwrap_or_default().bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            .take(40)
-            .map(char::from)
-            .collect()
-    };
+    let tool = || fields.tool_name.map_or_else(String::new, |name| name.0);
     let event = match (fields.kind, fields.phase) {
         ("turn_started", _) => GrokEvent::TurnStarted,
         ("loop_started" | "first_token", _)
@@ -1295,6 +1558,11 @@ impl GrokSessionCache {
             }
             GrokEvent::PermissionRequested(tool) => {
                 self.pending.retain(|(_, requested)| at.saturating_sub(*requested) <= ATTENTION_WAIT_TTL_MS);
+                if self.pending.len() == GROK_MAX_PENDING_PER_SESSION {
+                    let (oldest, _) = self.pending.iter().enumerate().min_by_key(|(_, (_, at))| *at)
+                        .expect("full pending list is nonempty");
+                    self.pending.remove(oldest);
+                }
                 self.pending.push((tool, at));
                 self.finished_at = None;
             }
@@ -1326,8 +1594,8 @@ impl GrokSessionCache {
 }
 
 fn grok_idle_status(home: &Path) -> AiToolStatus {
-    let installed = monitor_path_metadata(&home.join(".grok")).ok().flatten()
-        .is_some_and(|m| m.is_dir()) || find_in_path(&["grok", "grok.exe"]).is_some();
+    let installed = ReadDirHandle::open(&home.join(".grok")).is_ok()
+        || find_in_path(&["grok", "grok.exe"]).is_some();
     local_monitor_status("grok", "Grok CLI", installed)
 }
 
@@ -1337,18 +1605,31 @@ fn probe_grok_cli(
     now: u64,
     dismissed_at: u64,
 ) -> AiToolStatus {
+    let budget = ScanBudget::new(
+        GROK_MAX_DIR_ENTRIES_PER_SCAN, GROK_MAX_FILES_PER_SCAN, GROK_MAX_TOTAL_BYTES_PER_SCAN,
+    );
+    probe_grok_with_budget(home, cache, now, dismissed_at, budget)
+}
+
+fn probe_grok_with_budget(
+    home: &Path,
+    cache: &mut GrokCliCache,
+    now: u64,
+    dismissed_at: u64,
+    mut budget: ScanBudget,
+) -> AiToolStatus {
     let cold = cache.started_at.is_none();
     let started_at = *cache.started_at.get_or_insert(now);
     let mut previous = std::mem::take(&mut cache.sessions);
 
-    for path in grok_session_files(home, "events.jsonl") {
-        let Some(stamp) = monitor_file_stamp(&path) else { continue };
-        let mut session = previous.remove(&path).unwrap_or_default();
+    for candidate in grok_session_files(home, "events.jsonl", &mut budget, |_, _| true) {
+        let stamp = candidate.stamp();
+        let mut session = previous.remove(&candidate.path).unwrap_or_default();
         if session.stamp != Some(stamp) {
             if cold {
                 // Offsets alone are enough to baseline all historical events.
                 session.stamp = Some(stamp);
-            } else if let Some(tail) = read_monitor_tail(&path, stamp.len) {
+            } else if let Some(tail) = read_monitor_tail(candidate.file, stamp.len, &mut budget) {
                 let from = match session.stamp {
                     Some(old) if old.len < stamp.len => old.len,
                     _ => {
@@ -1361,13 +1642,14 @@ fn probe_grok_cli(
                     .filter_map(|(_, line)| parse_grok_event(line))
                     .filter(|(at, _)| *at >= started_at && *at <= now.saturating_add(10_000))
                     .collect();
+                drop(tail);
                 for (at, event) in events.into_iter().rev() {
                     session.apply(at.min(now), event);
                 }
                 session.stamp = Some(stamp);
             }
         }
-        cache.sessions.insert(path, session);
+        cache.sessions.insert(candidate.path, session);
     }
 
     let status = grok_idle_status(home);
@@ -5439,6 +5721,208 @@ mod tests {
         conn
     }
 
+    fn read_cursor_fixture(path: &Path) -> rusqlite::Result<super::CursorDbSnapshot> {
+        let mut files = super::open_cursor_db_files(path).unwrap().unwrap();
+        let mut budget = super::ScanBudget::new(0, 0, super::CURSOR_MAX_TOTAL_BYTES_PER_SCAN);
+        super::read_cursor_db(&mut files, &mut budget)
+    }
+
+    #[test]
+    fn cursor_database_checks_json_byte_size_before_parsing() {
+        use rusqlite::ffi;
+
+        unsafe extern "C" fn check_json_size(
+            ctx: *mut ffi::sqlite3_context, _: i32, args: *mut *mut ffi::sqlite3_value,
+        ) {
+            // This fixture's small JSON is valid. Fail if SQL tries evaluating
+            // json_valid for an oversized row, even if its result goes unused.
+            unsafe {
+                if i64::from(ffi::sqlite3_value_bytes(*args)) > super::MAX_CURSOR_JSON_BYTES {
+                    ffi::sqlite3_result_error_code(ctx, ffi::SQLITE_TOOBIG);
+                } else {
+                    ffi::sqlite3_result_int(ctx, 1);
+                }
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = fixture_home(&temp).join("state.vscdb");
+        let db = cursor_fixture_db(&path);
+        let put = |key, value| {
+            db.execute("INSERT OR REPLACE INTO ItemTable VALUES (?1, ?2)",
+                rusqlite::params![key, value]).unwrap();
+        };
+        // Fewer than 512K characters, more than 512 KiB in the foreign DB.
+        let pad = "\u{00e9}".repeat(super::MAX_CURSOR_JSON_BYTES as usize / 3 * 2);
+        put("composer.composerHeaders", json!({
+            "allComposers": [{"composerId": "oversized-headers"}], "padding": pad
+        }).to_string().into_bytes());
+        put("composerHeaders", json!([
+            {"composerId": "large-blob"},
+            {"composerId": "large-text"},
+            {"composerId": "small"}
+        ]).to_string().into_bytes());
+        put("composer.thinkTime.turnEnds", json!({
+            "turnEnds": [{"endedAt": 9999}], "padding": pad
+        }).to_string().into_bytes());
+        let large_status = json!({"status": "running", "padding": pad}).to_string();
+        assert!(large_status.len() as i64 > super::MAX_CURSOR_JSON_BYTES);
+        assert!((large_status.chars().count() as i64) < super::MAX_CURSOR_JSON_BYTES);
+        db.execute("INSERT INTO cursorDiskKV VALUES ('composerData:large-blob', ?1)",
+            [large_status.as_bytes()]).unwrap();
+        db.execute("INSERT INTO cursorDiskKV VALUES ('composerData:large-text', ?1)",
+            [&large_status]).unwrap();
+        db.execute("INSERT INTO cursorDiskKV VALUES ('composerData:small', '{\"status\":\"completed\"}')",
+            []).unwrap();
+
+        let snapshot = read_cursor_fixture(&path).unwrap();
+        assert_eq!(snapshot.headers.len(), 3);
+        assert!(snapshot.headers.iter().any(|h| h.composer_id == "small"));
+        assert!(!snapshot.running);
+        assert_eq!(snapshot.ended_at, 0);
+
+        let registered = unsafe {
+            ffi::sqlite3_create_function_v2(
+                db.handle(),
+                c"json_valid".as_ptr(),
+                1,
+                ffi::SQLITE_UTF8,
+                std::ptr::null_mut(),
+                Some(check_json_size),
+                None,
+                None,
+                None,
+            )
+        };
+        assert_eq!(registered, ffi::SQLITE_OK);
+        let guarded = super::query_cursor_snapshot(&db).unwrap();
+        assert!(!guarded.running && guarded.ended_at == 0);
+
+        put("composer.thinkTime.turnEnds", br#"{"turnEnds":[{"endedAt":32}]}"#.to_vec());
+        db.execute("UPDATE cursorDiskKV SET value = '{\"status\":\"generating\"}' WHERE key = 'composerData:small'",
+            []).unwrap();
+        let snapshot = read_cursor_fixture(&path).unwrap();
+        assert!(snapshot.running);
+        assert_eq!(snapshot.ended_at, 32);
+    }
+
+    #[test]
+    fn cursor_database_vfs_charges_the_shared_read_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = fixture_home(&temp).join("state.vscdb");
+        let _db = cursor_fixture_db(&path);
+        let mut files = super::open_cursor_db_files(&path).unwrap().unwrap();
+        let mut budget = super::ScanBudget::new(0, 0, 1024);
+        assert!(super::read_cursor_db(&mut files, &mut budget).is_err());
+        assert!(budget.bytes_left < 1024);
+        assert!(read_cursor_fixture(&path).is_ok());
+    }
+
+    #[test]
+    fn cursor_cache_caps_database_slots_and_keeps_latest_composers() {
+        use super::{probe_cursor_at, CursorCache, CursorProcesses, CURSOR_MAX_COMPOSERS_PER_DB};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let mut cache = CursorCache::default();
+        for root in [home.join("store-1"), home.join("store-2")] {
+            let writers: Vec<_> = ["Cursor", "Grok Build"].into_iter().map(|name| {
+                cursor_fixture_db(&root.join(name).join("User/globalStorage/state.vscdb"))
+            }).collect();
+            let headers = (0..CURSOR_MAX_COMPOSERS_PER_DB + 2).map(|index| {
+                json!({"composerId": format!("composer-{index}"), "lastUpdatedAt": index})
+            }).collect::<Vec<_>>();
+            writers[0].execute("INSERT INTO ItemTable VALUES ('composerHeaders', ?1)",
+                [serde_json::to_vec(&headers).unwrap()]).unwrap();
+            probe_cursor_at(&home, &root, CursorProcesses::default(), &mut cache, super::now_ms(), 0);
+            assert_eq!(cache.dbs.len(), 2);
+            assert!(cache.dbs.keys().all(|path| path.starts_with(&root)));
+            let composers = &cache.dbs[&root.join("Cursor/User/globalStorage/state.vscdb")].headers;
+            assert_eq!(composers.len(), CURSOR_MAX_COMPOSERS_PER_DB);
+            assert!(!composers.contains_key("composer-0") && !composers.contains_key("composer-1"));
+            assert!(composers.contains_key(&format!("composer-{}", CURSOR_MAX_COMPOSERS_PER_DB + 1)));
+        }
+    }
+
+    fn session_monitor_fixture(home: &Path, group: &str, index: usize, at: u64) -> (PathBuf, PathBuf) {
+        let session = format!("session-{index}");
+        let cursor = home.join(".cursor/projects").join(group).join("agent-transcripts")
+            .join(&session).join(format!("{session}.jsonl"));
+        let grok = home.join(".grok/sessions").join(group).join(&session).join("events.jsonl");
+        append_monitor_fixture(&cursor, json!({"type": "user"}));
+        grok_fixture_event(&grok, 1, "turn_started", None, None);
+        for path in [&cursor, &grok] {
+            fs::OpenOptions::new().write(true).open(path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(at)).unwrap();
+        }
+        (cursor, grok)
+    }
+
+    #[test]
+    fn cursor_and_grok_session_caches_evict_the_oldest_files() {
+        use super::{CursorCache, CursorProcesses, GrokCliCache, CURSOR_MAX_TRANSCRIPTS_PER_SCAN, GROK_MAX_FILES_PER_SCAN};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let root = home.join("store");
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let mut cursor = CursorCache::default();
+        let mut grok = GrokCliCache::default();
+        let limit = CURSOR_MAX_TRANSCRIPTS_PER_SCAN.max(GROK_MAX_FILES_PER_SCAN);
+        let mut fixtures: Vec<_> = (0..limit)
+            .map(|i| session_monitor_fixture(&home, "group", i, start + i as u64))
+            .collect();
+        super::probe_cursor_at(&home, &root, CursorProcesses::default(), &mut cursor, start, 0);
+        super::probe_grok_cli(&home, &mut grok, start, 0);
+        assert_eq!(cursor.transcripts.len(), CURSOR_MAX_TRANSCRIPTS_PER_SCAN);
+        assert_eq!(grok.sessions.len(), GROK_MAX_FILES_PER_SCAN);
+
+        fixtures.push(session_monitor_fixture(&home, "group", limit, start + limit as u64));
+        super::probe_cursor_at(&home, &root, CursorProcesses::default(), &mut cursor, start + 1000, 0);
+        super::probe_grok_cli(&home, &mut grok, start + 1000, 0);
+        assert_eq!(cursor.transcripts.len(), CURSOR_MAX_TRANSCRIPTS_PER_SCAN);
+        assert_eq!(grok.sessions.len(), GROK_MAX_FILES_PER_SCAN);
+        assert!(cursor.transcripts.contains_key(&fixtures[limit].0));
+        assert!(grok.sessions.contains_key(&fixtures[limit].1));
+        assert!(!cursor.transcripts.contains_key(&fixtures[limit - CURSOR_MAX_TRANSCRIPTS_PER_SCAN].0));
+        assert!(!grok.sessions.contains_key(&fixtures[limit - GROK_MAX_FILES_PER_SCAN].1));
+    }
+
+    #[test]
+    fn cursor_and_grok_share_entry_and_byte_budgets_across_groups() {
+        use super::{CursorCache, CursorProcesses, GrokCliCache, ScanBudget, SessionLayout};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        session_monitor_fixture(&home, "a", 1, start + 1);
+        session_monitor_fixture(&home, "a", 2, start + 2);
+        session_monitor_fixture(&home, "b", 3, start + 3);
+        let (latest_cursor, latest_grok) = session_monitor_fixture(&home, "b", 4, start + 4);
+        for layout in [SessionLayout::Cursor, SessionLayout::Grok("events.jsonl")] {
+            let mut budget = ScanBudget::new(3, 8, 4096);
+            let candidates = super::recent_session_files(&home, layout, &mut budget, |_, _| true);
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(budget.entries_left, 0);
+            assert_eq!(super::recent_session_files(&home, layout, &mut ScanBudget::new(8, 8, 4096), |_, _| true).len(), 4);
+        }
+
+        let bytes_for = |path: &Path| fs::metadata(path).unwrap().len();
+        let now = start + 1000;
+        let mut cursor = CursorCache { started_at: Some(start), ..Default::default() };
+        super::probe_cursor_with_budget(&home, &home.join("store"), CursorProcesses::default(),
+            &mut cursor, now, 0, ScanBudget::new(8, 8, bytes_for(&latest_cursor)));
+        assert_eq!(cursor.transcripts.len(), 4);
+        assert_eq!(cursor.transcripts.iter().filter(|(_, state)| state.stamp.is_some())
+            .map(|(path, _)| path).collect::<Vec<_>>(), [&latest_cursor]);
+
+        let mut grok = GrokCliCache { started_at: Some(start), ..Default::default() };
+        super::probe_grok_with_budget(&home, &mut grok, now, 0, ScanBudget::new(8, 8, bytes_for(&latest_grok)));
+        assert_eq!(grok.sessions.len(), 4);
+        assert_eq!(grok.sessions.iter().filter(|(_, state)| state.working.is_some())
+            .map(|(path, _)| path).collect::<Vec<_>>(), [&latest_grok]);
+    }
+
     #[test]
     fn cursor_probe_vscdb_and_transcript_lifecycle() {
         let temp = tempfile::tempdir().unwrap();
@@ -5531,7 +6015,7 @@ mod tests {
         db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         fs::OpenOptions::new().write(true).open(&path).unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(2)).unwrap();
-        let Err(rusqlite::Error::SqliteFailure(err, _)) = super::read_cursor_db(&path) else {
+        let Err(rusqlite::Error::SqliteFailure(err, _)) = read_cursor_fixture(&path) else {
             panic!("the exclusive lock did not block the monitor query");
         };
         assert_eq!(err.code, rusqlite::ErrorCode::DatabaseBusy);
@@ -5580,13 +6064,13 @@ mod tests {
         fs::create_dir_all(&storage).unwrap();
         symlink(&real_db, storage.join("state.vscdb")).unwrap();
         symlink(&real, root.join("Grok Build")).unwrap();
-        assert!(super::cursor_db_stamp(&storage.join("state.vscdb")).is_err());
-        assert!(super::cursor_db_stamp(&root.join("Grok Build/User/globalStorage/state.vscdb")).is_err());
+        assert!(super::open_cursor_db_files(&storage.join("state.vscdb")).is_err());
+        assert!(super::open_cursor_db_files(&root.join("Grok Build/User/globalStorage/state.vscdb")).is_err());
         let safe_db_path = root.join("Grok Build Real/User/globalStorage/state.vscdb");
         let _safe_writer = cursor_fixture_db(&safe_db_path);
         fs::rename(super::cursor_sidecar(&safe_db_path, "-wal"), super::cursor_sidecar(&safe_db_path, "-saved")).unwrap();
         symlink(super::cursor_sidecar(&real_db, "-wal"), super::cursor_sidecar(&safe_db_path, "-wal")).unwrap();
-        assert!(super::cursor_db_stamp(&safe_db_path).is_err());
+        assert!(super::open_cursor_db_files(&safe_db_path).is_err());
 
         let ext_cursor = real.join("cursor.jsonl");
         let ext_session = real.join("session");
@@ -5627,7 +6111,7 @@ mod tests {
         let wal = super::cursor_sidecar(&path, "-wal");
         let shm = super::cursor_sidecar(&path, "-shm");
         assert!(!wal.exists() && !shm.exists());
-        assert!(super::read_cursor_db(&path).is_err());
+        assert!(read_cursor_fixture(&path).is_err());
         assert!(!wal.exists() && !shm.exists());
         let mut cache = super::CursorCache::default();
         let status = super::probe_cursor_at(

@@ -5,10 +5,12 @@
 //! 按当日零点 (`since_ms`) 扫描 Antigravity、Orca、Claude Code、Codex、Grok CLI 的本地会话元数据，
 //! 仅读取纯数值 Token 统计，绝不上传或解析对话正文。
 
-use crate::ai_monitor::{grok_session_files, monitor_path_metadata, open_monitor_file};
+use crate::ai_monitor::{grok_session_files, ScanBudget};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -689,19 +691,28 @@ fn scan_codex_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<T
 }
 
 const GROK_USAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const GROK_USAGE_MAX_DIR_ENTRIES_PER_SCAN: usize = 4096;
+const GROK_USAGE_MAX_FILES_PER_SCAN: usize = 64;
+const GROK_USAGE_MAX_TOTAL_BYTES_PER_SCAN: u64 = 16 * 1024 * 1024;
+const GROK_USAGE_MAX_DEDUP_KEYS: usize = 8192;
+const GROK_USAGE_MAX_SAMPLES: usize = 512;
+const GROK_USAGE_MAX_SESSION_ID_BYTES: usize = 128;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GrokUsageFile {
-    session_id: String,
-    turns: Vec<GrokTurnUsage>,
+struct GrokUsageFile<'a> {
+    #[serde(borrow)]
+    session_id: Cow<'a, str>,
+    #[serde(borrow)]
+    turns: Vec<GrokTurnUsage<'a>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GrokTurnUsage {
+struct GrokTurnUsage<'a> {
     turn_number: u64,
-    ended_at: String,
+    #[serde(borrow)]
+    ended_at: Cow<'a, str>,
     #[serde(default)]
     input_tokens: u64,
     #[serde(default)]
@@ -711,36 +722,48 @@ struct GrokTurnUsage {
 }
 
 fn scan_grok_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
+    let budget = ScanBudget::new(
+        GROK_USAGE_MAX_DIR_ENTRIES_PER_SCAN, GROK_USAGE_MAX_FILES_PER_SCAN, GROK_USAGE_MAX_TOTAL_BYTES_PER_SCAN,
+    );
+    scan_grok_with_budget(home, since_ms, budget, GROK_USAGE_MAX_DEDUP_KEYS, GROK_USAGE_MAX_SAMPLES)
+}
+
+fn scan_grok_with_budget(
+    home: &Path,
+    since_ms: u64,
+    mut budget: ScanBudget,
+    max_keys: usize,
+    max_samples: usize,
+) -> (ToolTokenUsage, Vec<TurnSample>) {
     let mut usage = ToolTokenUsage {
         id: "grok".into(),
         name: "Grok CLI".into(),
         ..Default::default()
     };
-    let eligible = |m: &std::fs::Metadata| {
-        m.is_file() && m.len() <= GROK_USAGE_MAX_BYTES
-            && m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .is_some_and(|age| age.as_millis() >= u128::from(since_ms))
+    if max_keys == 0 {
+        return (usage, Vec::new());
+    }
+    let eligible = |modified: std::time::SystemTime, len| {
+        len <= GROK_USAGE_MAX_BYTES
+            && modified.duration_since(UNIX_EPOCH).is_ok_and(|age| age.as_millis() >= u128::from(since_ms))
     };
-    let mut seen = HashMap::<String, HashSet<u64>>::new();
-    let mut samples = Vec::new();
-    for path in grok_session_files(home, "usage.json") {
-        if !monitor_path_metadata(&path).ok().flatten().as_ref().is_some_and(eligible) {
+    let mut seen = HashMap::<Box<str>, HashSet<u64>>::new();
+    let mut samples = BinaryHeap::new();
+    'files: for mut candidate in grok_session_files(home, "usage.json", &mut budget, eligible) {
+        if !budget.reserve_bytes(candidate.len) {
             continue;
         }
-        let Ok(file) = open_monitor_file(&path) else { continue };
-        if !file.metadata().as_ref().is_ok_and(eligible) {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if file.take(GROK_USAGE_MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
-            || bytes.len() as u64 > GROK_USAGE_MAX_BYTES {
+        let mut bytes = vec![0; candidate.len as usize];
+        if candidate.file.read_exact(&mut bytes).is_err()
+            || !candidate.file.metadata().is_ok_and(|m| m.len() == candidate.len)
+        {
             continue;
         }
         let Ok(doc) = serde_json::from_slice::<GrokUsageFile>(&bytes) else { continue };
-        if doc.session_id.is_empty() {
+        if doc.session_id.is_empty() || doc.session_id.len() > GROK_USAGE_MAX_SESSION_ID_BYTES {
             continue;
         }
-        let turns_seen = seen.entry(doc.session_id).or_default();
+        let turns_seen = seen.entry(doc.session_id.into_owned().into_boxed_str()).or_default();
         for turn in doc.turns {
             let Some(ts_ms) = parse_iso8601_ms(&turn.ended_at).filter(|ts| *ts >= since_ms) else {
                 continue;
@@ -757,9 +780,23 @@ fn scan_grok_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<Tu
             usage.output_tokens = usage.output_tokens.saturating_add(out);
             usage.total_tokens = usage.total_tokens.saturating_add(total);
             usage.turns += 1;
-            samples.push(TurnSample { ts_ms, total_tokens: total, output_tokens: out, span_ms: 0 });
+            let sample = (ts_ms, total, out);
+            if samples.len() < max_samples {
+                samples.push(Reverse(sample));
+            } else if let Some(mut oldest) = samples.peek_mut() {
+                if sample > oldest.0 {
+                    *oldest = Reverse(sample);
+                }
+            }
+            // Each counted turn owns exactly one dedup key across all files.
+            if usage.turns == max_keys as u64 {
+                break 'files;
+            }
         }
     }
+    let samples = samples.into_iter().map(|Reverse((ts_ms, total_tokens, output_tokens))| {
+        TurnSample { ts_ms, total_tokens, output_tokens, span_ms: 0 }
+    }).collect();
     (usage, samples)
 }
 
@@ -898,6 +935,47 @@ mod tests {
         assert_eq!(rate.output_tps, 40.0);
         assert!(scan_tool_live_throughput_at(&home, "grok", now + 4 * 60_000).is_none());
         assert!(scan_tool_live_throughput_at(&home, "cursor", now).is_none());
+    }
+
+    #[test]
+    fn grok_usage_gracefully_truncates_each_global_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".grok/sessions");
+        let since = parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let newest = br#"{
+            "sessionId":"a",
+            "turns":[
+                {"turnNumber":1,"endedAt":"2026-12-08T10:00:02Z","outputTokens":1},
+                {"turnNumber":2,"endedAt":"2026-12-08T10:00:01Z","outputTokens":2},
+                {"turnNumber":3,"endedAt":"2026-12-08T10:00:05Z","outputTokens":4}
+            ]
+        }"#;
+        let oldest = br#"{
+            "sessionId":"b",
+            "turns":[
+                {"turnNumber":1,"endedAt":"2026-12-08T10:00:08Z","outputTokens":8},
+                {"turnNumber":2,"endedAt":"2026-12-08T10:00:07Z","outputTokens":16}
+            ]
+        }"#;
+        write_grok_usage_fixture(&root.join("new/one/usage.json"), newest, since + 3);
+        write_grok_usage_fixture(&root.join("copy/two/usage.json"), newest, since + 2);
+        write_grok_usage_fixture(&root.join("old/three/usage.json"), oldest, since + 1);
+
+        let scan = |entries, files, bytes, keys, samples| {
+            scan_grok_with_budget(&home, since, ScanBudget::new(entries, files, bytes), keys, samples)
+        };
+        let (usage, samples) = scan(16, 4, 4096, 10, 10);
+        assert_eq!((usage.turns, usage.output_tokens, samples.len()), (5, 31, 5));
+        assert!(scan(1, 4, 4096, 10, 10).1.is_empty());
+        let (usage, _) = scan(16, 1, 4096, 10, 10);
+        assert_eq!((usage.turns, usage.output_tokens), (3, 7)); // newest file only
+        let (usage, _) = scan(16, 4, newest.len() as u64, 10, 10);
+        assert_eq!((usage.turns, usage.output_tokens), (3, 7)); // same limit via total bytes
+        let (usage, samples) = scan(16, 4, 4096, 4, 1);
+        assert_eq!((usage.turns, usage.output_tokens), (4, 15)); // distinct turns across all files
+        assert_eq!(samples.len(), 1);
+        assert_eq!((samples[0].ts_ms, samples[0].output_tokens), (since + 8000, 8));
     }
 
     #[cfg(unix)]
