@@ -1445,7 +1445,7 @@ export function renderVibeCardDataUrl({
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
   const skinId = skin?.id || "capybara";
-  const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.dimo;
+  const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.capybara;
   const pal = isLight ? theme.light : theme.dark;
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;

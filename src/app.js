@@ -54,6 +54,7 @@ import {
   windowSizeForScale,
 } from "./hud-layout.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
+import { DEFAULT_PET_ID, hasPriorInstallStorage, readSavedSkinId, resolveBootSkinId } from "./default-pet.js";
 import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 import {
   createUpdaterScheduler,
@@ -61,6 +62,10 @@ import {
   isUpdateInfoError,
   shouldCheckOnMenuClick,
 } from "./updater-scheduler.js";
+
+// 必须在 createStatsTracker / createStarPromptController 等首次写入 vibepaw.* 之前取快照，
+// 否则全新安装会被误判为“老用户升级”而回落到旧默认迪莫
+const BOOT_HAD_PRIOR_INSTALL = hasPriorInstallStorage(globalThis.localStorage);
 
 const PET_CX = 250;
 const PET_CY = 206;
@@ -106,8 +111,7 @@ const autostartLocale = resolveAutostartLocale();
 const autostartCopy = getAutostartCopy(autostartLocale);
 let traySyncTimer = 0;
 
-const DEFAULT_SKIN_ID = "capybara";
-const LEGACY_DEFAULT_SKIN_ID = "dimo";
+const DEFAULT_SKIN_ID = DEFAULT_PET_ID;
 const DEFAULT_SKIN_INDEX = Math.max(0, SKINS.findIndex((s) => s.id === DEFAULT_SKIN_ID));
 
 /* ---------------- 状态 ---------------- */
@@ -5191,18 +5195,6 @@ function startObsEventStream() {
   };
 }
 
-function hasPriorInstallStorage() {
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i) || "";
-      if (k.startsWith("vibepaw.") || k.startsWith("keypet.") || k.startsWith("starpet.")) {
-        return true;
-      }
-    }
-  } catch {}
-  return false;
-}
-
 /* ---------------- 启动 ---------------- */
 window.__DBG = false;
 async function start() {
@@ -5210,9 +5202,8 @@ async function start() {
     document.body.classList.add("obs-mode");
   }
   fit();
-  const hadPriorInstall = hasPriorInstallStorage();
-  const rawSavedSkin = localStorage.getItem("vibepaw.skin") || localStorage.getItem("keypet.skin") || localStorage.getItem("starpet.skin");
-  const savedSkin = rawSavedSkin;
+  const hadPriorInstall = BOOT_HAD_PRIOR_INSTALL;
+  const savedSkin = readSavedSkinId(localStorage);
   const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
   const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
@@ -5254,17 +5245,16 @@ async function start() {
       }
     } catch {}
   }
-  if (savedSkin) {
-    const i = SKINS.findIndex((s) => s.id === savedSkin);
-    if (i >= 0) S.skinIndex = i;
-    else if (!isObsMode) localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
-  } else if (!isObsMode) {
-    if (hadPriorInstall) {
-      // 老用户此前一直沿用旧版默认角色（迪莫）且未手动切换过皮肤：更新后保留原配置不强行替换
-      const legacyIdx = SKINS.findIndex((s) => s.id === LEGACY_DEFAULT_SKIN_ID);
-      if (legacyIdx >= 0) S.skinIndex = legacyIdx;
-    }
-    localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
+  {
+    // 默认水豚噜噜；已保存的迪莫等合法角色原样保留；非法 ID 回退水豚；老用户升级且未选过皮肤时沿用旧版默认迪莫
+    const boot = resolveBootSkinId({
+      savedSkin,
+      hadPriorInstall: !isObsMode && hadPriorInstall,
+      skinIds: SKINS.map((s) => s.id),
+    });
+    const i = SKINS.findIndex((s) => s.id === boot.skinId);
+    S.skinIndex = i >= 0 ? i : DEFAULT_SKIN_INDEX;
+    if (boot.persist && !isObsMode) localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
   }
   syncActivePetUiTheme();
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
