@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { buildShareCaption, computeVibeAchievements, formatTokens, todayKey } from "./vibe-card.js";
+import { buildShareCaption, computeVibeAchievements, formatTokens, getEditorialToolColor, getEditorialToolLabel, todayKey } from "./vibe-card.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -11,7 +11,7 @@ const STATS_PREFIX = "vibepaw.stats.";
 const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const THEME_MODES = ["auto", "light", "dark"];
-const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80", orca: "#2da89b", cursor: "#917eb0", grok: "#c9855a" };
+const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80", orca: "#2da89b", cursor: "var(--vw-cursor-color)", grok: "var(--vw-grok-color)" };
 
 const rankEl = document.getElementById("vw-rank");
 const keysEl = document.getElementById("vw-keys");
@@ -131,6 +131,9 @@ function applyAppearance() {
   document.body.classList.toggle("resolved-light", resolved === "light");
   document.body.classList.toggle("resolved-dark", resolved !== "light");
   document.documentElement.style.setProperty("--card-alpha", (opacity / 100).toFixed(2));
+  for (const id of ["cursor", "grok"]) {
+    document.documentElement.style.setProperty(`--vw-${id}-color`, getEditorialToolColor(id, resolved));
+  }
 
   if (btnTheme) {
     btnTheme.replaceChildren(buildThemeIcon(mode));
@@ -204,7 +207,7 @@ function renderMetrics(force = false) {
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, aiRoundsTotal);
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
   const compact = document.body.classList.contains("compact") ? 1 : 0;
-  const toolsSig = tools.slice(0, 3).map((t) => `${t.id}:${t.total_tokens}`).join(",");
+  const toolsSig = tools.slice(0, 3).map((t) => `${t.id}:${t.name}:${t.total_tokens}`).join(",");
   const sig = `${st.date || ""}|${keys}|${clicks}|${peakKpm}|${pets}|${strikes}|${focusMins}|${streakDays}|${aiTurns}|${totalTokens}|${outputTokens}|${cacheTokens}|${toolsSig}|${perspectiveIdx}|${compact}`;
   if (!force && sig === lastRenderSig) return;
   lastRenderSig = sig;
@@ -273,7 +276,7 @@ function renderMetrics(force = false) {
         ? `专注 ${focusMins}m · 自动汇总 AI`
         : streakDays >= 2
           ? `陪伴第 ${streakDays} 天 · 自动汇总 AI`
-          : "使用 Claude / Codex 自动汇总";
+          : "使用 Claude / Codex / Grok CLI 等自动汇总";
   tokensSubEl.title = tokensSubEl.textContent;
 
   if (tools.length && totalTokens > 0) {
@@ -285,7 +288,7 @@ function renderMetrics(force = false) {
         const baseColor = TOOL_COLORS[tool.id] || (idx === 0 ? "#c99a4c" : "#8b7c6e");
         seg.style.width = `${pct}%`;
         seg.style.background = baseColor;
-        seg.title = `${tool.name}: ${formatTokens(tool.total_tokens)} (${pct}%)`;
+        seg.title = `${getEditorialToolLabel(tool)}: ${formatTokens(tool.total_tokens)} (${pct}%)`;
         return seg;
       }),
     );
@@ -297,7 +300,7 @@ function renderMetrics(force = false) {
         dot.className = "vw-leg-dot";
         dot.style.background = TOOL_COLORS[tool.id] || (idx === 0 ? "#c99a4c" : "#8b7c6e");
         const pct = Math.max(1, Math.round((tool.total_tokens / totalTokens) * 100));
-        item.append(dot, document.createTextNode(`${tool.name} ${pct}%`));
+        item.append(dot, document.createTextNode(`${getEditorialToolLabel(tool)} ${pct}%`));
         return item;
       }),
     );
@@ -306,7 +309,7 @@ function renderMetrics(force = false) {
     legendEl.textContent =
       focusMins > 0 || clicks > 0
         ? `今日专注 ${focusMins}m · 鼠标点击 ${clicks.toLocaleString()} 次`
-        : "等待本机 Claude / Codex / Antigravity / Orca 对话活动…";
+        : "等待本机 Claude / Codex / Antigravity / Orca / Grok CLI 对话活动…";
   }
 
   if (leverageEl) {

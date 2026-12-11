@@ -2742,6 +2742,8 @@ function renderAiBar(forceImmediateLeaveIds = null) {
 
   for (const s of active) {
     const detailText = formatAiDetail(s);
+    const attentionDone = !S.privacy && !isAiWaitingDetail(s.detail);
+    const attentionLabel = S.privacy ? "待处理" : attentionDone ? "已完成" : "待拍板";
     const rateInfo = describeToolRate(s);
     const rateHint = rateInfo && !rateInfo.warming ? ` · ${rateInfo.tip}` : "";
     const pillTitle = S.privacy
@@ -2782,16 +2784,15 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       }
       if (entry.attnBadgeEl) {
         const showAttn = s.state === "attention" && !rateInfo;
-        const attnLabel = isAiWaitingDetail(detailText) ? "待拍板" : "已完成";
         if (entry.attnBadgeEl.hidden !== !showAttn) {
           entry.attnBadgeEl.hidden = !showAttn;
           layoutChanged = true;
         }
-        if (showAttn && entry.attnBadgeEl.textContent !== attnLabel) {
-          entry.attnBadgeEl.textContent = attnLabel;
+        if (showAttn && entry.attnBadgeEl.textContent !== attentionLabel) {
+          entry.attnBadgeEl.textContent = attentionLabel;
           layoutChanged = true;
         }
-        entry.attnBadgeEl.classList.toggle("is-done", !isAiWaitingDetail(detailText));
+        entry.attnBadgeEl.classList.toggle("is-done", attentionDone);
       }
       continue;
     }
@@ -2841,9 +2842,8 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     rate.append(rateWave, rateNum, rateUnit);
 
     const attnBadge = document.createElement("span");
-    const waitingNow = isAiWaitingDetail(detailText);
-    attnBadge.className = `ai-attn-badge${waitingNow ? "" : " is-done"}`;
-    attnBadge.textContent = waitingNow ? "待拍板" : "已完成";
+    attnBadge.className = `ai-attn-badge${attentionDone ? " is-done" : ""}`;
+    attnBadge.textContent = attentionLabel;
     attnBadge.hidden = !(s.state === "attention" && !rateInfo);
 
     const close = document.createElement("button");

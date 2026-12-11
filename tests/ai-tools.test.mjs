@@ -102,6 +102,7 @@ test("backend dynamic status.name (e.g. Grok Build) passes through menu entries 
   assert.equal(entries.length, 12);
   const cursor = entries.find((e) => e.id === "cursor");
   assert.equal(cursor.name, "Grok Build", "dynamic backend name must not be overridden by catalog name");
+  assert.equal(cursor.shortName, "Grok Build", "the Cursor toggle must show the active app's name");
   assert.equal(cursor.state, "working");
   assert.equal(cursor.color, "#917eb0");
   const grok = entries.find((e) => e.id === "grok");
@@ -111,6 +112,7 @@ test("backend dynamic status.name (e.g. Grok Build) passes through menu entries 
   // Absent from backend → catalog fallback name
   const fallback = buildAiToolsMenuEntries([], new Set()).find((e) => e.id === "cursor");
   assert.equal(fallback.name, "Cursor / Grok Build");
+  assert.equal(fallback.shortName, "Cursor");
   assert.equal(fallback.installed, false);
 
   // Disabling grok silences only grok

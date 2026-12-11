@@ -92,7 +92,7 @@ export function buildAiToolsMenuEntries(statuses, disabledSet) {
     return {
       id: meta.id,
       name: cur?.name || meta.name,
-      shortName: meta.shortName,
+      shortName: meta.id === "cursor" && cur?.name ? cur.name : meta.shortName,
       color: meta.color,
       installed: !!cur?.installed,
       enabled: !disabledSet?.has(meta.id),

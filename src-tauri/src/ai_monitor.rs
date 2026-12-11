@@ -443,18 +443,18 @@ fn open_ro_db(p: &Path) -> Option<Connection> {
 }
 
 fn sqlite_file_uri(p: &Path, query: &str) -> String {
-    let path = p.to_string_lossy();
-    let raw = if cfg!(windows) {
-        path.replace('\\', "/").into()
-    } else {
-        path
-    };
-    let mut uri = String::from("file://");
-    if !raw.starts_with('/') {
-        uri.push('/');
+    let raw = p.to_string_lossy();
+    let mut uri = String::from("file:");
+    // On Windows, pass the original drive/UNC/verbatim prefix to SQLite after decoding.
+    if !cfg!(windows) {
+        uri.push_str("//");
+        if !raw.starts_with('/') {
+            uri.push('/');
+        }
     }
     for &b in raw.as_bytes() {
-        let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':')
+            || (!cfg!(windows) && b == b'/');
         if safe {
             uri.push(b as char);
         } else {
@@ -699,11 +699,13 @@ fn cursor_processes() -> CursorProcesses {
         Duration::from_millis(250),
     );
     #[cfg(target_os = "windows")]
-    let listing = run_readonly_cli_bytes_with_timeout(
-        Path::new("tasklist.exe"),
-        &["/FO", "CSV", "/NH"],
-        Duration::from_millis(500),
-    );
+    let listing = std::env::var_os("SystemRoot").and_then(|root| {
+        let tasklist = PathBuf::from(root).join("System32/tasklist.exe");
+        if !tasklist.is_absolute() {
+            return None;
+        }
+        run_readonly_cli_bytes_with_timeout(&tasklist, &["/FO", "CSV", "/NH"], Duration::from_millis(500))
+    });
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let mut out = CursorProcesses::default();
@@ -770,7 +772,7 @@ fn cursor_idle_status(home: &Path, root: &Path, processes: CursorProcesses) -> A
     let cursor_data = has_data("Cursor");
     let grok_build_data = has_data("Grok Build");
     let name = if processes.grok_build
-        || !cursor_app && (grok_build_app || grok_build_data && !cursor_data)
+        || !processes.cursor && !cursor_app && (grok_build_app || grok_build_data && !cursor_data)
     {
         "Grok Build"
     } else {
@@ -2037,11 +2039,11 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
     out
 }
 
-fn trae_agent_paths(home: &Path) -> Vec<PathBuf> {
+fn trae_agent_paths(_home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        let app_sup = home.join("Library").join("Application Support");
+        let app_sup = _home.join("Library").join("Application Support");
         dirs.push(app_sup.join("Trae CN").join("ModularData").join("ai-agent"));
         dirs.push(app_sup.join("Trae").join("ModularData").join("ai-agent"));
     }
@@ -2118,11 +2120,11 @@ fn probe_trae(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
     out
 }
 
-fn saman_data_dirs(home: &Path, product_dir: &str) -> Vec<PathBuf> {
+fn saman_data_dirs(_home: &Path, product_dir: &str) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        dirs.push(home.join("Library").join("Application Support").join(product_dir));
+        dirs.push(_home.join("Library").join("Application Support").join(product_dir));
     }
     #[cfg(target_os = "windows")]
     {
@@ -2136,7 +2138,7 @@ fn saman_data_dirs(home: &Path, product_dir: &str) -> Vec<PathBuf> {
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     {
-        let _ = (home, product_dir);
+        let _ = product_dir;
     }
     dirs
 }
@@ -2506,15 +2508,15 @@ fn dsh_home_dir(home: &Path) -> PathBuf {
     home.join(".dsh")
 }
 
-fn dsh_installed(home: &Path, dsh_dir: &Path) -> bool {
+fn dsh_installed(_home: &Path, dsh_dir: &Path) -> bool {
     if dsh_dir.exists() {
         return true;
     }
     #[cfg(target_os = "macos")]
     {
         if Path::new("/Applications/DeepSeek Harness.app").exists()
-            || home.join("Applications").join("DeepSeek Harness.app").exists()
-            || home
+            || _home.join("Applications").join("DeepSeek Harness.app").exists()
+            || _home
                 .join("Library")
                 .join("Application Support")
                 .join("@deepseek-ai")
@@ -2536,8 +2538,6 @@ fn dsh_installed(home: &Path, dsh_dir: &Path) -> bool {
             return true;
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = home;
     false
 }
 
@@ -3035,12 +3035,12 @@ fn probe_deepseek_harness(home: &Path, cache: &mut MonitorCache, now: u64) -> Ai
     )
 }
 
-fn devin_acp_dirs(home: &Path) -> Vec<PathBuf> {
+fn devin_acp_dirs(_home: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     #[cfg(target_os = "macos")]
     {
         dirs.push(
-            home.join("Library")
+            _home.join("Library")
                 .join("Application Support")
                 .join("Devin")
                 .join("User")
@@ -3061,7 +3061,7 @@ fn devin_acp_dirs(home: &Path) -> Vec<PathBuf> {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
             dirs.push(PathBuf::from(xdg).join("Devin").join("User").join("acp-messages"));
         }
-        dirs.push(home.join(".config").join("Devin").join("User").join("acp-messages"));
+        dirs.push(_home.join(".config").join("Devin").join("User").join("acp-messages"));
     }
     dirs
 }
@@ -5229,10 +5229,40 @@ pub fn focus_ai_tool(
     state: tauri::State<'_, Arc<AiMonitorState>>,
     id: String,
 ) {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let cursor_apps = if id == "cursor" && state.statuses.lock().is_ok_and(|statuses| {
+        statuses.iter().any(|s| s.id == "cursor" && s.name == "Grok Build")
+    }) {
+        ["Grok Build", "Cursor"]
+    } else {
+        ["Cursor", "Grok Build"]
+    };
     dismiss_ai_tool(app, state, id.clone());
 
     #[cfg(target_os = "macos")]
     {
+        let cursor_candidates = [cursor_apps[0], cursor_apps[1], "iTerm", "iTerm2", "Warp", "Terminal"];
+        let running_candidates: &[&str] = match id.as_str() {
+            "cursor" => &cursor_candidates,
+            "grok" => &["iTerm", "iTerm2", "Warp", "Terminal", "Orca", "Visual Studio Code"],
+            _ => &[],
+        };
+        if !running_candidates.is_empty() {
+            // Activate a running app without reopening it or starting a new terminal.
+            let _ = Command::new("/usr/bin/osascript")
+                .args(["-l", "JavaScript", "-e", "\
+                    function run(names) { ObjC.import('AppKit'); \
+                    const apps = $.NSWorkspace.sharedWorkspace.runningApplications.js; \
+                    for (const name of names) { for (const app of apps) { \
+                    if (ObjC.unwrap(app.localizedName) === name && app.activateWithOptions(0)) return; \
+                    } } }", "--"])
+                .args(running_candidates)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            return;
+        }
         let candidates: &[&str] = match id.as_str() {
             "orca" => &["Orca"],
             "antigravity" => &["Antigravity"],
@@ -5242,8 +5272,6 @@ pub fn focus_ai_tool(
             "deepseek_harness" => &["DeepSeek Harness"],
             "codex" => &["Codex", "ChatGPT"],
             "claude" => &["Claude", "iTerm", "Warp", "Terminal"],
-            "cursor" => &["Grok Build", "Cursor", "iTerm", "Warp", "Terminal"],
-            "grok" => &["iTerm", "Warp", "Terminal", "Orca", "Visual Studio Code"],
             "doubao" => &["Doubao", "豆包"],
             "doubao_work" => &["DoubaoWork", "豆包工作"],
             _ => &[],
@@ -5282,19 +5310,17 @@ pub fn focus_ai_tool(
                 .collect::<Vec<_>>()
                 .join(",");
             let desktop = if id == "cursor" {
-                "foreach ($name in @('Grok Build','Cursor')) { \
-                 foreach ($p in (Get-Process -Name $name -ErrorAction SilentlyContinue)) { \
-                 if ($p.MainWindowHandle -ne 0 -and $s.AppActivate([int]$p.Id)) { exit } } }; "
+                let [first, second] = cursor_apps;
+                format!(
+                    "foreach ($name in @('{first}','{second}')) {{ \
+                     foreach ($p in (Get-Process -Name $name -ErrorAction SilentlyContinue)) {{ \
+                     if ($p.MainWindowHandle -ne 0 -and $s.AppActivate([int]$p.Id)) {{ exit }} }} }}; "
+                )
             } else {
-                ""
-            };
-            let fallback = if matches!(id.as_str(), "cursor" | "grok") {
-                "try { Start-Process wt.exe -ErrorAction Stop } catch { Start-Process cmd.exe }"
-            } else {
-                ""
+                String::new()
             };
             let ps = format!(
-                "$s = New-Object -ComObject WScript.Shell; {desktop}foreach ($n in @({quoted})) {{ if ($s.AppActivate($n)) {{ exit }} }}; {fallback}"
+                "$s = New-Object -ComObject WScript.Shell; {desktop}foreach ($n in @({quoted})) {{ if ($s.AppActivate($n)) {{ exit }} }}"
             );
             let _ = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
@@ -5322,11 +5348,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     fn fixture_home(dir: &tempfile::TempDir) -> PathBuf {
-        // macOS TMPDIR may be spelled through the system /var symlink.
-        #[cfg(unix)]
-        return dir.path().canonicalize().unwrap();
-        #[cfg(not(unix))]
-        dir.path().to_path_buf()
+        // Bypass macOS's /var symlink and exercise Windows verbatim paths.
+        dir.path().canonicalize().unwrap()
     }
 
     fn append_monitor_fixture(path: &Path, row: serde_json::Value) {
@@ -5420,7 +5443,7 @@ mod tests {
     fn cursor_probe_vscdb_and_transcript_lifecycle() {
         let temp = tempfile::tempdir().unwrap();
         let home = fixture_home(&temp);
-        let root = home.join("appdata");
+        let root = home.join("appdata #1%");
         let path = root.join("Grok Build/User/globalStorage/state.vscdb");
         let db = cursor_fixture_db(&path);
         let header_key = "composer.composerHeaders";
@@ -5456,6 +5479,8 @@ mod tests {
         put_status("completed");
         put_end(100);
         assert!(super::cursor_sidecar(&path, "-wal").is_file());
+        let cursor_only = super::CursorProcesses { cursor: true, grok_build: false };
+        assert_eq!(super::cursor_idle_status(&home, &root, cursor_only).name, "Cursor");
 
         let transcript = home.join(".cursor/projects/proj/agent-transcripts/session/session.jsonl");
         append_monitor_fixture(&transcript, json!({"type":"turn_ended", "output":"FIXTURE_PRIVATE_BODY"}));

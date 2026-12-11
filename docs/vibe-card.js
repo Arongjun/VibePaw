@@ -1478,7 +1478,6 @@ export function renderVibeCardDataUrl({
   const calloutFill = isLight ? hexToRgba(pal.accent, 0.065) : hexToRgba(pal.accent, 0.09);
   const calloutStroke = isLight ? hexToRgba(pal.accent, 0.22) : hexToRgba(pal.accent, 0.26);
   const trackBg = isLight ? "rgba(28, 22, 16, 0.08)" : "rgba(255, 248, 236, 0.09)";
-  const toolColors = isLight ? EDITORIAL_TOOL_COLORS_LIGHT : EDITORIAL_TOOL_COLORS_DARK;
 
   const SANS = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif";
   const DISPLAY = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', sans-serif";
@@ -1938,7 +1937,7 @@ export function renderVibeCardDataUrl({
     const paletteFallback = [pal.accent, pal.glow, pal.ink3];
     tools.slice(0, 3).forEach((tool, idx) => {
       const segW = Math.max(8, (tool.total_tokens / totalTokens) * rw);
-      c.fillStyle = toolColors[tool.id] || paletteFallback[idx % paletteFallback.length];
+      c.fillStyle = getEditorialToolColor(tool.id, posterTheme) || paletteFallback[idx % paletteFallback.length];
       c.fillRect(curX, trackY, segW, trackH);
       curX += segW + 2;
     });
@@ -1948,7 +1947,7 @@ export function renderVibeCardDataUrl({
     let lx = rx;
     const paletteLegendFallback = [pal.accent, pal.glow, pal.ink3];
     tools.slice(0, 3).forEach((tool, idx) => {
-      const col = toolColors[tool.id] || paletteLegendFallback[idx % paletteLegendFallback.length];
+      const col = getEditorialToolColor(tool.id, posterTheme) || paletteLegendFallback[idx % paletteLegendFallback.length];
       drawRoundedRect(c, lx, barTop + 37, 7, 7, 2);
       c.fillStyle = col;
       c.fill();
