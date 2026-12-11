@@ -2419,13 +2419,17 @@ mod tests {
         }
     }
 
+    // Use after a complete response or when a server deadline must close the connection.
     fn assert_peer_closed(client: &mut TcpStream) {
         match client.read(&mut [0; 1]) {
             Ok(0) => {}
             Err(e)
                 if matches!(
                     e.kind(),
-                    ErrorKind::ConnectionReset | ErrorKind::BrokenPipe | ErrorKind::UnexpectedEof
+                    ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
                 ) => {}
             result => panic!("expected peer to close without sending more data, got {result:?}"),
         }
