@@ -23,10 +23,10 @@
 </a>
 
 <p align="center">
-  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-en.svg" height="52" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64-setup.exe"><img src="assets/download-windows-en.svg" height="52" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-en.svg" height="52" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
+  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-en.svg" height="52" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>&nbsp;&nbsp;<a href="https://dl.vibepaw.app/releases/v1.8.1/VibePaw_1.8.1_x64-setup.exe"><img src="assets/download-windows-en.svg" height="52" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>&nbsp;&nbsp;<a href="https://vibepaw.app"><img src="assets/download-web-en.svg" height="52" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
 </p>
 
-<sub>Latest <b>v1.8.0</b> · Zero keystroke or blueprint uploads by default · Clear, opt-out privacy boundaries · Free · Reliable Multi-Source Signed Auto-Updates · Silent Launch at Login</sub>
+<sub>Latest <b>v1.8.1</b> · Zero keystroke or blueprint uploads by default · Clear, opt-out privacy boundaries · Free · Reliable Multi-Source Signed Auto-Updates · Silent Launch at Login</sub>
 
 [Highlights](#-highlights) · [Visual Showcase](#-visual-showcase) · [Privacy & Architecture](#-privacy--architecture) · [Download & Guides](#-download--guides) · [Support VibePaw](#-support-vibepaw)
 
@@ -73,10 +73,10 @@
 
 ## 📦 Download & Guides
 
-| Platform | Direct Mirror &amp; GitHub Downloads (`v1.8.0`) | Notes |
+| Platform | Direct Mirror &amp; GitHub Downloads (`v1.8.1`) | Notes |
 | :--- | :--- | :--- |
-| **macOS (Apple / Intel)** | **Direct CDN**: [**Apple Silicon**](https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_aarch64.dmg) · [**Intel**](https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64.dmg)<br/>**GitHub**: [Apple Silicon](https://github.com/Arongjun/VibePaw/releases/download/v1.8.0/VibePaw_1.8.0_aarch64.dmg) · [Intel](https://github.com/Arongjun/VibePaw/releases/download/v1.8.0/VibePaw_1.8.0_x64.dmg) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
-| **Windows 10 / 11 (x64)** | **Direct CDN**: [**Windows x64 (.exe)**](https://dl.vibepaw.app/releases/v1.8.0/VibePaw_1.8.0_x64-setup.exe)<br/>**GitHub**: [Windows x64 (.exe)](https://github.com/Arongjun/VibePaw/releases/download/v1.8.0/VibePaw_1.8.0_x64-setup.exe) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
+| **macOS (Apple / Intel)** | **Direct CDN**: [**Apple Silicon**](https://dl.vibepaw.app/releases/v1.8.1/VibePaw_1.8.1_aarch64.dmg) · [**Intel**](https://dl.vibepaw.app/releases/v1.8.1/VibePaw_1.8.1_x64.dmg)<br/>**GitHub**: [Apple Silicon](https://github.com/Arongjun/VibePaw/releases/download/v1.8.1/VibePaw_1.8.1_aarch64.dmg) · [Intel](https://github.com/Arongjun/VibePaw/releases/download/v1.8.1/VibePaw_1.8.1_x64.dmg) | Drag to Applications; 1-click APFS atomic auto-update &amp; silent `LaunchAgent` autostart |
+| **Windows 10 / 11 (x64)** | **Direct CDN**: [**Windows x64 (.exe)**](https://dl.vibepaw.app/releases/v1.8.1/VibePaw_1.8.1_x64-setup.exe)<br/>**GitHub**: [Windows x64 (.exe)](https://github.com/Arongjun/VibePaw/releases/download/v1.8.1/VibePaw_1.8.1_x64-setup.exe) | Native 17-state `.ani` cursors, tray Control Center &amp; silent autostart; click **More info → Run anyway** on SmartScreen |
 | **No-Install Web & Workshop** | [vibepaw.app](https://vibepaw.app) · [Direct Downloads](https://vibepaw.app/#downloads) · [3D Pet Workshop](https://vibepaw.app/workshop) | Try all 7 built-in 3D pets &amp; 16 blind-box presets in browser; import in 1 click via URL or `.vibepaw-pet.json` |
 
 > **🍎 macOS Quarantine-Free 1-Line Install** (auto-detects Apple Silicon / Intel, installs to `/Applications` & clears quarantine):
