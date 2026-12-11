@@ -2,14 +2,15 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 //! 本地轻量今日 AI Token 消耗统计模块：
-//! 按当日零点 (`since_ms`) 扫描 Antigravity、Orca、Claude Code、Codex 的本地会话元数据，
+//! 按当日零点 (`since_ms`) 扫描 Antigravity、Orca、Claude Code、Codex、Grok CLI 的本地会话元数据，
 //! 仅读取纯数值 Token 统计，绝不上传或解析对话正文。
 
-use serde::Serialize;
+use crate::ai_monitor::{grok_session_files, monitor_path_metadata, open_monitor_file};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -89,7 +90,7 @@ fn compute_live_rate(samples: &[TurnSample], now_ms: u64) -> Option<LiveTokenRat
     if now_ms.saturating_sub(last_turn_ms) > BURST_IDLE_GAP_MS {
         return None;
     }
-    let burst_output: u64 = burst.iter().map(|s| s.output_tokens).sum();
+    let burst_output = burst.iter().map(|s| s.output_tokens).fold(0u64, u64::saturating_add);
     if burst_output == 0 {
         return None;
     }
@@ -148,7 +149,8 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 /// 纯 Rust 解析 ISO-8601 时间戳（支持 `Z` 与 `±HH:MM` 时区偏移）为 UTC 毫秒。
 pub fn parse_iso8601_ms(s: &str) -> Option<u64> {
     let b = s.trim().as_bytes();
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') {
+    if b.len() < 19 || !b.is_ascii() || b[4] != b'-' || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b' ') || b[13] != b':' || b[16] != b':' {
         return None;
     }
     let dig = |start: usize, len: usize| -> Option<i64> {
@@ -190,14 +192,19 @@ pub fn parse_iso8601_ms(s: &str) -> Option<u64> {
             let rest = std::str::from_utf8(&b[idx + 1..]).ok()?;
             let (hh, mm) = if let Some((h, m)) = rest.split_once(':') {
                 (h.parse::<i64>().ok()?, m.parse::<i64>().ok()?)
-            } else if rest.len() >= 4 {
+            } else if rest.len() == 4 {
                 (rest[..2].parse::<i64>().ok()?, rest[2..4].parse::<i64>().ok()?)
-            } else if rest.len() >= 2 {
+            } else if rest.len() == 2 {
                 (rest[..2].parse::<i64>().ok()?, 0)
             } else {
-                (0, 0)
+                return None;
             };
+            if !(0..=23).contains(&hh) || !(0..=59).contains(&mm) {
+                return None;
+            }
             tz_offset_sec = sign * (hh * 3600 + mm * 60);
+        } else if !matches!(tz, b'Z' | b'z') || idx + 1 != b.len() {
+            return None;
         }
     }
 
@@ -681,6 +688,81 @@ fn scan_codex_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<T
     (usage, samples)
 }
 
+const GROK_USAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrokUsageFile {
+    session_id: String,
+    turns: Vec<GrokTurnUsage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrokTurnUsage {
+    turn_number: u64,
+    ended_at: String,
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    cached_read_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+}
+
+fn scan_grok_with_samples(home: &Path, since_ms: u64) -> (ToolTokenUsage, Vec<TurnSample>) {
+    let mut usage = ToolTokenUsage {
+        id: "grok".into(),
+        name: "Grok CLI".into(),
+        ..Default::default()
+    };
+    let eligible = |m: &std::fs::Metadata| {
+        m.is_file() && m.len() <= GROK_USAGE_MAX_BYTES
+            && m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .is_some_and(|age| age.as_millis() >= u128::from(since_ms))
+    };
+    let mut seen = HashMap::<String, HashSet<u64>>::new();
+    let mut samples = Vec::new();
+    for path in grok_session_files(home, "usage.json") {
+        if !monitor_path_metadata(&path).ok().flatten().as_ref().is_some_and(eligible) {
+            continue;
+        }
+        let Ok(file) = open_monitor_file(&path) else { continue };
+        if !file.metadata().as_ref().is_ok_and(eligible) {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if file.take(GROK_USAGE_MAX_BYTES + 1).read_to_end(&mut bytes).is_err()
+            || bytes.len() as u64 > GROK_USAGE_MAX_BYTES {
+            continue;
+        }
+        let Ok(doc) = serde_json::from_slice::<GrokUsageFile>(&bytes) else { continue };
+        if doc.session_id.is_empty() {
+            continue;
+        }
+        let turns_seen = seen.entry(doc.session_id).or_default();
+        for turn in doc.turns {
+            let Some(ts_ms) = parse_iso8601_ms(&turn.ended_at).filter(|ts| *ts >= since_ms) else {
+                continue;
+            };
+            let cache = turn.cached_read_tokens;
+            let inp = turn.input_tokens.saturating_sub(cache);
+            let out = turn.output_tokens;
+            let total = inp.saturating_add(cache).saturating_add(out);
+            if total == 0 || !turns_seen.insert(turn.turn_number) {
+                continue;
+            }
+            usage.input_tokens = usage.input_tokens.saturating_add(inp);
+            usage.cache_tokens = usage.cache_tokens.saturating_add(cache);
+            usage.output_tokens = usage.output_tokens.saturating_add(out);
+            usage.total_tokens = usage.total_tokens.saturating_add(total);
+            usage.turns += 1;
+            samples.push(TurnSample { ts_ms, total_tokens: total, output_tokens: out, span_ms: 0 });
+        }
+    }
+    (usage, samples)
+}
+
 pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
     let (orca_usage, _, orca_conv_ids) = scan_orca_with_samples(home, since_ms);
     let agy_usage = scan_antigravity_with_samples(home, since_ms, Some(&orca_conv_ids)).0;
@@ -689,23 +771,24 @@ pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
         orca_usage,
         scan_claude_with_samples(home, since_ms).0,
         scan_codex_with_samples(home, since_ms).0,
+        scan_grok_with_samples(home, since_ms).0,
     ];
     tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
     tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
     let mut report = DailyTokenReport::default();
     for t in &tools {
-        report.total_tokens += t.total_tokens;
-        report.input_tokens += t.input_tokens;
-        report.cache_tokens += t.cache_tokens;
-        report.output_tokens += t.output_tokens;
+        report.total_tokens = report.total_tokens.saturating_add(t.total_tokens);
+        report.input_tokens = report.input_tokens.saturating_add(t.input_tokens);
+        report.cache_tokens = report.cache_tokens.saturating_add(t.cache_tokens);
+        report.output_tokens = report.output_tokens.saturating_add(t.output_tokens);
         report.total_turns += t.turns;
     }
     report.tools = tools;
     report
 }
 
-/// 仅针对指定工具按需扫描近 10 分钟内更新的本地 JSONL 日志，避免无关目录磁盘 I/O。
+/// 仅针对指定工具按需扫描近 10 分钟内更新的本地数据，避免无关目录磁盘 I/O。
 pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> Option<LiveTokenRate> {
     let since_ms = now_ms.saturating_sub(LIVE_LOOKBACK_MS);
     let samples = match tool_id {
@@ -716,6 +799,7 @@ pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> 
         "orca" => scan_orca_with_samples(home, since_ms).1,
         "claude" => scan_claude_with_samples(home, since_ms).1,
         "codex" => scan_codex_with_samples(home, since_ms).1,
+        "grok" => scan_grok_with_samples(home, since_ms).1,
         _ => return None,
     };
     compute_live_rate(&samples, now_ms)
@@ -724,7 +808,7 @@ pub fn scan_tool_live_throughput_at(home: &Path, tool_id: &str, now_ms: u64) -> 
 #[cfg(test)]
 pub fn scan_live_throughput_at(home: &Path, now_ms: u64) -> HashMap<String, LiveTokenRate> {
     let mut out = HashMap::new();
-    for id in ["antigravity", "orca", "claude", "codex"] {
+    for id in ["antigravity", "orca", "claude", "codex", "grok"] {
         if let Some(rate) = scan_tool_live_throughput_at(home, id, now_ms) {
             out.insert(id.to_string(), rate);
         }
@@ -759,6 +843,83 @@ pub async fn get_daily_ai_usage(since_ms: u64) -> DailyTokenReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_grok_usage_fixture(path: &Path, contents: impl AsRef<[u8]>, mtime_ms: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+        std::fs::OpenOptions::new().write(true).open(path).unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_millis(mtime_ms)).unwrap();
+    }
+
+    #[test]
+    fn scans_grok_usage_json_without_double_counting() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".grok/sessions");
+        let since = parse_iso8601_ms("2026-12-08T00:00:00Z").unwrap();
+        let now = parse_iso8601_ms("2026-12-08T10:01:00Z").unwrap();
+        let usage = br#"{
+            "sessionId":"fixture-a",
+            "session":{"inputTokens":100000},
+            "turns":[
+                {"turnNumber":1,"endedAt":"2026-12-07T23:59:59Z","inputTokens":999,"outputTokens":999},
+                {"turnNumber":2,"endedAt":"2026-12-08T10:00:40Z","inputTokens":1000,"cachedReadTokens":600,"outputTokens":400,"reasoningTokens":5000},
+                {"turnNumber":3,"endedAt":"2026-12-08T10:00:50Z","inputTokens":100,"cachedReadTokens":300,"outputTokens":400,"reasoningTokens":5000}
+            ]
+        }"#;
+        write_grok_usage_fixture(&root.join("cwd-a/session-a/usage.json"), usage, now);
+        write_grok_usage_fixture(&root.join("cwd-copy/session-copy/usage.json"), usage, now);
+        write_grok_usage_fixture(&root.join("cwd-b/session-b/usage.json"), br#"{
+            "sessionId":"fixture-b",
+            "turns":[{"turnNumber":2,"endedAt":"2026-12-08T09:40:00Z","inputTokens":20,"outputTokens":100}]
+        }"#, now);
+
+        let ignored = br#"{
+            "sessionId":"fixture-ignored",
+            "turns":[{"turnNumber":1,"endedAt":"2026-12-08T10:00:55Z","inputTokens":9999,"outputTokens":9999}]
+        }"#;
+        write_grok_usage_fixture(&root.join("cwd-c/session-stale/usage.json"), ignored, since - 1);
+        write_grok_usage_fixture(&root.join("cwd-d/session-nested/deeper/usage.json"), ignored, now);
+        let mut oversized = ignored.to_vec();
+        oversized.resize(GROK_USAGE_MAX_BYTES as usize + 1, b' ');
+        write_grok_usage_fixture(&root.join("cwd-e/session-oversized/usage.json"), oversized, now);
+
+        let daily = scan_daily_tokens_in(&home, since);
+        assert_eq!(daily.tools.len(), 1);
+        assert_eq!((daily.tools[0].id.as_str(), daily.tools[0].name.as_str()), ("grok", "Grok CLI"));
+        assert_eq!(daily.total_turns, 3);
+        assert_eq!(daily.input_tokens, 420);
+        assert_eq!(daily.cache_tokens, 900);
+        assert_eq!(daily.output_tokens, 900);
+        assert_eq!(daily.total_tokens, 2_220);
+        let rate = scan_tool_live_throughput_at(&home, "grok", now).unwrap();
+        assert!(rate.supported);
+        assert_eq!((rate.recent_turns, rate.recent_output), (2, 800));
+        assert_eq!(rate.output_tps, 40.0);
+        assert!(scan_tool_live_throughput_at(&home, "grok", now + 4 * 60_000).is_none());
+        assert!(scan_tool_live_throughput_at(&home, "cursor", now).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn grok_usage_ignores_symlinked_files_and_directories() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let dir = home.join(".grok/sessions/cwd");
+        let real = home.join("external/usage.json");
+        let now = parse_iso8601_ms("2026-12-08T10:01:00Z").unwrap();
+        write_grok_usage_fixture(&real, br#"{
+            "sessionId":"fixture-only",
+            "turns":[{"turnNumber":1,"endedAt":"2026-12-08T10:00:59Z","inputTokens":100,"outputTokens":100}]
+        }"#, now);
+        std::fs::create_dir_all(dir.join("symlink-file")).unwrap();
+        symlink(&real, dir.join("symlink-file/usage.json")).unwrap();
+        symlink(real.parent().unwrap(), dir.join("symlink-dir")).unwrap();
+        assert!(scan_daily_tokens_in(&home, now - 60_000).tools.is_empty());
+        assert!(scan_tool_live_throughput_at(&home, "grok", now).is_none());
+    }
 
     #[test]
     fn parses_iso8601_utc_and_offset_timestamps() {

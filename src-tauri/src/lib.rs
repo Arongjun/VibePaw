@@ -1703,11 +1703,13 @@ pub fn run() {
             let ai_dsh = MenuItem::with_id(app, "ai:focus:deepseek_harness", "○ DeepSeek Harness", true, None::<&str>)?;
             let ai_doubao = MenuItem::with_id(app, "ai:focus:doubao", "○ 豆包", true, None::<&str>)?;
             let ai_doubao_work = MenuItem::with_id(app, "ai:focus:doubao_work", "○ 豆包工作", true, None::<&str>)?;
+            let ai_cursor = MenuItem::with_id(app, "ai:focus:cursor", "○ Cursor", true, None::<&str>)?;
+            let ai_grok = MenuItem::with_id(app, "ai:focus:grok", "○ Grok CLI", true, None::<&str>)?;
             let ai_menu = Submenu::with_items(
                 app,
                 "AI 对话进度",
                 true,
-                &[&ai_enabled, &ai_sep, &ai_orca, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work],
+                &[&ai_enabled, &ai_sep, &ai_orca, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work, &ai_cursor, &ai_grok],
             )?;
 
             // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
@@ -1984,6 +1986,8 @@ pub fn run() {
                     ("deepseek_harness".to_string(), ai_dsh),
                     ("doubao".to_string(), ai_doubao),
                     ("doubao_work".to_string(), ai_doubao_work),
+                    ("cursor".to_string(), ai_cursor),
+                    ("grok".to_string(), ai_grok),
                 ],
                 size_menu,
                 permission: permission_item,

@@ -6,15 +6,15 @@
 //! 默认仅读取本地数据库/日志元数据与末尾切片；对 Orca 仅在检测到本机安装且近期活跃时，
 //! 按节流与硬超时通过公开只读 CLI 获取工作区/待拍板状态，非 Orca 用户零子进程、零开销。
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -24,6 +24,8 @@ const ACTIVE_WRITE_WINDOW_SECS: u64 = 7;
 const ATTENTION_DONE_TTL_MS: u64 = 35_000;
 const ATTENTION_WAIT_TTL_MS: u64 = 90_000;
 const WORKING_STALE_MS: u64 = 90_000;
+const MONITOR_TAIL_BYTES: u64 = 24 * 1024;
+const CURSOR_PROCESS_POLL_MS: u64 = 10_000;
 const ORCA_POLL_MIN_INTERVAL_MS: u64 = 2_800;
 const ORCA_IDLE_POLL_INTERVAL_MS: u64 = 10_000;
 const ORCA_ERROR_BACKOFF_MS: u64 = 15_000;
@@ -131,6 +133,8 @@ struct MonitorCache {
     devin: DevinCache,
     // Orca (multi-agent IDE)
     orca: OrcaCache,
+    cursor: CursorCache,
+    grok: GrokCliCache,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -438,15 +442,18 @@ fn open_ro_db(p: &Path) -> Option<Connection> {
     Some(conn)
 }
 
-fn sqlite_immutable_uri(p: &Path) -> String {
-    let raw = p.to_string_lossy().replace('\\', "/");
-    let trimmed = if raw.starts_with('/') {
-        raw
+fn sqlite_file_uri(p: &Path, query: &str) -> String {
+    let path = p.to_string_lossy();
+    let raw = if cfg!(windows) {
+        path.replace('\\', "/").into()
     } else {
-        format!("/{raw}")
+        path
     };
     let mut uri = String::from("file://");
-    for &b in trimmed.as_bytes() {
+    if !raw.starts_with('/') {
+        uri.push('/');
+    }
+    for &b in raw.as_bytes() {
         let safe = b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':');
         if safe {
             uri.push(b as char);
@@ -454,7 +461,7 @@ fn sqlite_immutable_uri(p: &Path) -> String {
             uri.push_str(&format!("%{b:02X}"));
         }
     }
-    uri.push_str("?mode=ro&immutable=1");
+    uri.push_str(query);
     uri
 }
 
@@ -466,7 +473,7 @@ fn open_ro_db_safe(p: &Path) -> Option<Connection> {
     if wal.exists() {
         return None;
     }
-    let uri = sqlite_immutable_uri(p);
+    let uri = sqlite_file_uri(p, "?mode=ro&immutable=1");
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_URI;
@@ -496,7 +503,890 @@ fn default_statuses() -> Vec<AiToolStatus> {
         idle("deepseek_harness", "DeepSeek Harness"),
         idle("doubao", "豆包"),
         idle("doubao_work", "豆包工作"),
+        idle("cursor", "Cursor"),
+        idle("grok", "Grok CLI"),
     ]
+}
+
+fn monitor_entry_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let meta = crate::safe_fs::ensure_not_symlink(path, "AI monitor path")?;
+    #[cfg(windows)]
+    if meta.as_ref().is_some_and(is_monitor_reparse_point) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "AI monitor path is a reparse point",
+        ));
+    }
+    Ok(meta)
+}
+
+#[cfg(windows)]
+fn is_monitor_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+pub(crate) fn monitor_path_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let ancestors: Vec<_> = path.ancestors().skip(1).collect();
+    for dir in ancestors.into_iter().rev().filter(|p| p.is_absolute()) {
+        match monitor_entry_metadata(dir)? {
+            Some(meta) if meta.is_dir() => {}
+            Some(_) => return Err(io::ErrorKind::InvalidInput.into()),
+            None => return Ok(None),
+        }
+    }
+    monitor_entry_metadata(path)
+}
+
+pub(crate) fn open_monitor_file(path: &Path) -> io::Result<File> {
+    if !monitor_path_metadata(path)?.is_some_and(|m| m.is_file()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    if is_monitor_reparse_point(&meta) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+fn monitor_subdirs(dir: &Path) -> impl Iterator<Item = fs::DirEntry> {
+    monitor_path_metadata(dir)
+        .ok()
+        .flatten()
+        .filter(fs::Metadata::is_dir)
+        .and_then(|_| fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+}
+
+pub(crate) fn grok_session_files(home: &Path, filename: &'static str) -> impl Iterator<Item = PathBuf> {
+    monitor_subdirs(&home.join(".grok/sessions"))
+        .flat_map(|cwd| monitor_subdirs(&cwd.path()))
+        .map(move |session| session.path().join(filename))
+}
+
+fn monitor_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = monitor_path_metadata(path)
+        .ok()
+        .flatten()
+        .filter(fs::Metadata::is_file)?;
+    Some(FileStamp {
+        mtime_ms: meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64,
+        len: meta.len(),
+    })
+}
+
+struct MonitorTail {
+    bytes: Vec<u8>,
+    start: u64,
+    skip: usize,
+}
+
+impl MonitorTail {
+    fn lines_newest_first(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        let mut end = self.start + self.bytes.len() as u64;
+        self.bytes[self.skip..].rsplit(|b| *b == b'\n').map(move |line| {
+            let line_end = end;
+            end = end.saturating_sub(line.len() as u64 + 1);
+            (line_end, line)
+        })
+    }
+}
+
+fn read_monitor_tail(path: &Path, len: u64) -> Option<MonitorTail> {
+    let mut file = open_monitor_file(path).ok()?;
+    let start = len.saturating_sub(MONITOR_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = vec![0; (len - start) as usize];
+    file.read_exact(&mut bytes).ok()?;
+    // The window may start inside a JSON record; never interpret that fragment.
+    let skip = if start == 0 {
+        0
+    } else {
+        bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1)
+    };
+    Some(MonitorTail { bytes, start, skip })
+}
+
+fn local_monitor_status(id: &str, name: &str, installed: bool) -> AiToolStatus {
+    AiToolStatus {
+        id: id.into(),
+        name: name.into(),
+        state: "idle".into(),
+        installed,
+        ..Default::default()
+    }
+}
+
+fn monitor_status_with_signal(
+    mut status: AiToolStatus,
+    state: &str,
+    detail: &str,
+    at: u64,
+) -> AiToolStatus {
+    status.state = state.into();
+    status.detail = detail.into();
+    status.updated_at = at;
+    status
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CursorProcess {
+    Cursor,
+    GrokBuild,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CursorProcesses {
+    cursor: bool,
+    grok_build: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn cursor_process_kind(executable: &str, windows: bool) -> Option<CursorProcess> {
+    let name = if windows {
+        executable.rsplit(['/', '\\']).next()?
+    } else {
+        executable.rsplit('/').next()?
+    };
+    if windows {
+        if name.eq_ignore_ascii_case("Grok Build.exe") {
+            return Some(CursorProcess::GrokBuild);
+        }
+        if name.eq_ignore_ascii_case("Cursor.exe") || name.eq_ignore_ascii_case("cursor-agent.exe") {
+            return Some(CursorProcess::Cursor);
+        }
+    } else {
+        return match name {
+            "Grok Build" => Some(CursorProcess::GrokBuild),
+            "Cursor" | "cursor-agent" => Some(CursorProcess::Cursor),
+            _ => None,
+        };
+    }
+    None
+}
+
+fn cursor_processes() -> CursorProcesses {
+    #[cfg(target_os = "macos")]
+    let listing = run_readonly_cli_bytes_with_timeout(
+        Path::new("/bin/ps"),
+        &["-ww", "-A", "-o", "comm="],
+        Duration::from_millis(250),
+    );
+    #[cfg(target_os = "windows")]
+    let listing = run_readonly_cli_bytes_with_timeout(
+        Path::new("tasklist.exe"),
+        &["/FO", "CSV", "/NH"],
+        Duration::from_millis(500),
+    );
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let mut out = CursorProcesses::default();
+        // Unrelated process names may be encoded in the Windows console code page.
+        let listing = String::from_utf8_lossy(listing.as_deref().unwrap_or_default());
+        for row in listing.lines() {
+            #[cfg(target_os = "windows")]
+            let Some((row, _)) = row.strip_prefix('"').and_then(|s| s.split_once("\",")) else {
+                continue;
+            };
+            match cursor_process_kind(row, cfg!(windows)) {
+                Some(CursorProcess::Cursor) => out.cursor = true,
+                Some(CursorProcess::GrokBuild) => out.grok_build = true,
+                None => {}
+            }
+        }
+        out
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    CursorProcesses::default()
+}
+
+fn cursor_store_root(home: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    return appdata_dir().unwrap_or_else(|| home.join("AppData/Roaming"));
+    #[cfg(target_os = "macos")]
+    return home.join("Library/Application Support");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    home.join(".config")
+}
+
+fn cursor_app_installed(home: &Path, name: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = format!("{name}.app");
+        return Path::new("/Applications").join(&bundle).is_dir()
+            || home.join("Applications").join(bundle).is_dir();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let exe = format!("{name}.exe");
+        let local = local_appdata_dir().unwrap_or_else(|| home.join("AppData/Local"));
+        return [Some(local.join("Programs")), std::env::var_os("ProgramFiles").map(PathBuf::from)]
+            .into_iter()
+            .flatten()
+            .any(|root| root.join(name).join(&exe).is_file());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (home, name);
+        false
+    }
+}
+
+fn cursor_idle_status(home: &Path, root: &Path, processes: CursorProcesses) -> AiToolStatus {
+    let has_data = |name: &str| {
+        monitor_path_metadata(&root.join(name).join("User/globalStorage"))
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.is_dir())
+    };
+    let cursor_app = cursor_app_installed(home, "Cursor");
+    let grok_build_app = cursor_app_installed(home, "Grok Build");
+    let cursor_data = has_data("Cursor");
+    let grok_build_data = has_data("Grok Build");
+    let name = if processes.grok_build
+        || !cursor_app && (grok_build_app || grok_build_data && !cursor_data)
+    {
+        "Grok Build"
+    } else {
+        "Cursor"
+    };
+    let installed = cursor_app || grok_build_app || cursor_data || grok_build_data
+        || processes.cursor || processes.grok_build
+        || monitor_path_metadata(&home.join(".cursor"))
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.is_dir())
+        || find_in_path(&["cursor-agent", "cursor-agent.exe"]).is_some();
+    local_monitor_status("cursor", name, installed)
+}
+
+#[derive(Default)]
+struct CursorCache {
+    started_at: Option<u64>,
+    process_sample: Option<(u64, CursorProcesses)>,
+    dbs: HashMap<PathBuf, CursorDbCache>,
+    transcripts: HashMap<PathBuf, CursorTranscriptCache>,
+    attention: Option<CachedAttention>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CursorDbStamp {
+    max_modified: SystemTime,
+    total_len: u64,
+    has_wal: bool,
+}
+
+#[derive(Default)]
+struct CursorDbCache {
+    stamp: Option<CursorDbStamp>,
+    headers: HashMap<String, CursorHeaderState>,
+    ended_at: u64,
+    running_at: Option<u64>,
+}
+
+struct CursorHeaderState {
+    unread: bool,
+    pending: bool,
+    pending_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorHeader {
+    composer_id: String,
+    #[serde(default)]
+    last_updated_at: u64,
+    #[serde(default)]
+    unfinished_run_at: Option<u64>,
+    #[serde(default)]
+    has_unread_messages: bool,
+    #[serde(default)]
+    has_blocking_pending_actions: bool,
+    #[serde(default)]
+    has_pending_plan: bool,
+    #[serde(default)]
+    is_archived: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CursorHeaders {
+    #[serde(default)]
+    all_composers: Vec<CursorHeader>,
+    #[serde(default)]
+    selected_composer_ids: Vec<String>,
+}
+
+struct CursorDbSnapshot {
+    headers: Vec<CursorHeader>,
+    ended_at: u64,
+    running: bool,
+}
+
+fn cursor_sidecar(db: &Path, suffix: &str) -> PathBuf {
+    let mut path = db.as_os_str().to_os_string();
+    path.push(suffix);
+    path.into()
+}
+
+fn cursor_db_stamp(db: &Path) -> io::Result<Option<CursorDbStamp>> {
+    let Some(meta) = monitor_path_metadata(db)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let sidecar = |suffix| -> io::Result<Option<fs::Metadata>> {
+        let meta = monitor_entry_metadata(&cursor_sidecar(db, suffix))?;
+        if meta.as_ref().is_some_and(|m| !m.is_file()) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(meta)
+    };
+    let wal = sidecar("-wal")?;
+    let _ = sidecar("-shm")?;
+    let _ = sidecar("-journal")?;
+    let modified = meta.modified()?;
+    let max_modified = match &wal {
+        Some(wal) => modified.max(wal.modified()?),
+        None => modified,
+    };
+    Ok(Some(CursorDbStamp {
+        max_modified,
+        total_len: meta.len().saturating_add(wal.as_ref().map_or(0, fs::Metadata::len)),
+        has_wal: wal.is_some(),
+    }))
+}
+
+fn cursor_db_can_read(db: &Path, stamp: CursorDbStamp) -> io::Result<bool> {
+    if stamp.has_wal {
+        return Ok(monitor_entry_metadata(&cursor_sidecar(db, "-shm"))?.is_some_and(|m| m.is_file()));
+    }
+    // SQLite otherwise creates a WAL for a checkpointed, closed WAL-mode database,
+    // even if the main database handle was opened read-only.
+    let mut header = [0u8; 20];
+    open_monitor_file(db)?.read_exact(&mut header)?;
+    Ok(header.starts_with(b"SQLite format 3\0") && header[19] == 1)
+}
+
+#[repr(C)]
+struct CursorReadOnlyVfs {
+    vfs: ffi::sqlite3_vfs,
+    base: *mut ffi::sqlite3_vfs,
+}
+
+unsafe extern "C" fn cursor_vfs_open(
+    vfs: *mut ffi::sqlite3_vfs,
+    path: ffi::sqlite3_filename,
+    file: *mut ffi::sqlite3_file,
+    flags: i32,
+    out_flags: *mut i32,
+) -> i32 {
+    let allowed = ffi::SQLITE_OPEN_MAIN_DB | ffi::SQLITE_OPEN_MAIN_JOURNAL | ffi::SQLITE_OPEN_WAL;
+    if path.is_null() || flags & allowed == 0 {
+        return ffi::SQLITE_CANTOPEN;
+    }
+    let writable = ffi::SQLITE_OPEN_READWRITE
+        | ffi::SQLITE_OPEN_CREATE
+        | ffi::SQLITE_OPEN_EXCLUSIVE
+        | ffi::SQLITE_OPEN_DELETEONCLOSE;
+    // SQLite invokes this only on the registered wrapper, whose first field is the VFS.
+    let base = unsafe { (*vfs.cast::<CursorReadOnlyVfs>()).base };
+    let Some(open) = (unsafe { (*base).xOpen }) else {
+        return ffi::SQLITE_CANTOPEN;
+    };
+    unsafe { open(base, path, file, (flags & !writable) | ffi::SQLITE_OPEN_READONLY, out_flags) }
+}
+
+unsafe extern "C" fn cursor_vfs_deny_delete(
+    _: *mut ffi::sqlite3_vfs,
+    _: *const std::ffi::c_char,
+    _: i32,
+) -> i32 {
+    ffi::SQLITE_READONLY
+}
+
+fn cursor_read_only_vfs() -> rusqlite::Result<&'static str> {
+    const NAME: &str = "vibepaw-cursor-ro\0";
+    static REGISTRATION: OnceLock<i32> = OnceLock::new();
+    let code = *REGISTRATION.get_or_init(|| unsafe {
+        let base = ffi::sqlite3_vfs_find(std::ptr::null());
+        if base.is_null() {
+            return ffi::SQLITE_CANTOPEN;
+        }
+        let mut wrapper = Box::new(CursorReadOnlyVfs { vfs: *base, base });
+        wrapper.vfs.pNext = std::ptr::null_mut();
+        wrapper.vfs.zName = NAME.as_ptr().cast();
+        wrapper.vfs.xOpen = Some(cursor_vfs_open);
+        wrapper.vfs.xDelete = Some(cursor_vfs_deny_delete);
+        let code = ffi::sqlite3_vfs_register(&mut wrapper.vfs, 0);
+        if code == ffi::SQLITE_OK {
+            // SQLite retains this non-default VFS for the life of the process.
+            Box::leak(wrapper);
+        }
+        code
+    });
+    if code == ffi::SQLITE_OK {
+        Ok(&NAME[..NAME.len() - 1])
+    } else {
+        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
+    }
+}
+
+fn read_cursor_db(db: &Path) -> rusqlite::Result<CursorDbSnapshot> {
+    // readonly_shm prevents SQLite from creating or writing the host's WAL index.
+    // The VFS also forces the WAL itself read-only, even if it vanishes after the stat.
+    let uri = sqlite_file_uri(db, "?mode=ro&readonly_shm=1");
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let conn = Connection::open_with_flags_and_vfs(uri, flags, cursor_read_only_vfs()?)?;
+    conn.busy_timeout(Duration::from_millis(80))?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    let db = conn.unchecked_transaction()?;
+
+    let mut headers = CursorHeaders::default();
+    for key in ["composer.composerHeaders", "composerHeaders"] {
+        let row: Option<String> = db.query_row(
+            "SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?1 AND length(value) <= 8388608",
+            [key],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(row) = row else { continue };
+        let parsed = if row.trim_start().starts_with('[') {
+            serde_json::from_str::<Vec<CursorHeader>>(&row).map(|all_composers| CursorHeaders {
+                all_composers,
+                ..Default::default()
+            })
+        } else {
+            serde_json::from_str(&row)
+        };
+        if let Ok(parsed) = parsed {
+            headers = parsed;
+            if !headers.all_composers.is_empty() {
+                break;
+            }
+        }
+    }
+    headers.all_composers.retain(|h| !h.is_archived
+        && !h.composer_id.is_empty()
+        && h.composer_id.len() <= 128
+        && h.composer_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+    let selected: HashSet<_> = headers.selected_composer_ids.iter().map(String::as_str).collect();
+    headers.all_composers.sort_by_key(|h| std::cmp::Reverse((
+        selected.contains(h.composer_id.as_str()),
+        h.unfinished_run_at.is_some(),
+        h.last_updated_at,
+    )));
+
+    let ended_at = db.query_row(
+        "SELECT max(atom) FROM json_tree((
+            SELECT CASE WHEN json_valid(CAST(value AS TEXT)) THEN CAST(value AS TEXT) END
+            FROM ItemTable WHERE key = 'composer.thinkTime.turnEnds' AND length(value) <= 8388608
+         )) WHERE key = 'endedAt' AND type = 'integer' AND atom > 0",
+        [],
+        |row| row.get::<_, Option<u64>>(0),
+    )?.unwrap_or(0);
+
+    let mut running = false;
+    // Only query likely active composers. Project status in SQLite because other
+    // composerData fields can contain conversation text.
+    for header in headers.all_composers.iter().take(12) {
+        let key = format!("composerData:{}", header.composer_id);
+        if db.query_row(
+            "SELECT CASE WHEN json_valid(CAST(value AS TEXT))
+              THEN coalesce(json_extract(CAST(value AS TEXT), '$.status') IN ('running', 'generating'), 0)
+              ELSE 0 END FROM cursorDiskKV WHERE key = ?1",
+            [&key],
+            |row| row.get::<_, bool>(0),
+        ).optional()?.unwrap_or(false) {
+            running = true;
+            break;
+        }
+    }
+    Ok(CursorDbSnapshot { headers: headers.all_composers, ended_at, running })
+}
+
+impl CursorDbCache {
+    fn update(&mut self, stamp: CursorDbStamp, snapshot: CursorDbSnapshot, now: u64) -> (bool, bool) {
+        let baselined = self.stamp.is_some();
+        let just_finished = baselined && snapshot.ended_at > self.ended_at;
+        self.ended_at = self.ended_at.max(snapshot.ended_at);
+        self.running_at = snapshot.running.then(|| stamp.max_modified.duration_since(UNIX_EPOCH)
+            .map_or(now, |t| (t.as_millis() as u64).min(now)));
+        self.stamp = Some(stamp);
+        let mut newly_unread = false;
+        let previous = std::mem::take(&mut self.headers);
+        for h in snapshot.headers {
+            let prev = previous.get(&h.composer_id);
+            newly_unread |= h.has_unread_messages && prev.is_some_and(|p| !p.unread);
+            let pending = h.has_blocking_pending_actions || h.has_pending_plan;
+            let pending_at = match prev {
+                Some(p) if pending && p.pending => p.pending_at,
+                _ if pending && baselined => Some(now),
+                _ => None,
+            };
+            self.headers.insert(h.composer_id, CursorHeaderState {
+                unread: h.has_unread_messages,
+                pending,
+                pending_at,
+            });
+        }
+        (just_finished, newly_unread)
+    }
+}
+
+#[derive(Default)]
+struct CursorTranscriptCache {
+    stamp: Option<FileStamp>,
+    working: bool,
+}
+
+#[derive(Deserialize)]
+struct CursorTranscriptEvent<'a> {
+    #[serde(rename = "type")]
+    kind: &'a str,
+}
+
+fn cursor_transcript_paths(home: &Path) -> impl Iterator<Item = PathBuf> {
+    monitor_subdirs(&home.join(".cursor/projects"))
+        .flat_map(|project| monitor_subdirs(&project.path().join("agent-transcripts")))
+        .map(|session| {
+            let mut filename = session.file_name();
+            filename.push(".jsonl");
+            session.path().join(filename)
+        })
+}
+
+fn probe_cursor(
+    home: &Path,
+    root: &Path,
+    cache: &mut CursorCache,
+    now: u64,
+    dismissed_at: u64,
+) -> AiToolStatus {
+    if !cache.process_sample.is_some_and(|(at, _)| now.saturating_sub(at) < CURSOR_PROCESS_POLL_MS) {
+        cache.process_sample = Some((now, cursor_processes()));
+    }
+    let processes = cache.process_sample.map_or_else(CursorProcesses::default, |(_, p)| p);
+    probe_cursor_at(home, root, processes, cache, now, dismissed_at)
+}
+
+fn probe_cursor_at(
+    home: &Path,
+    root: &Path,
+    processes: CursorProcesses,
+    cache: &mut CursorCache,
+    now: u64,
+    dismissed_at: u64,
+) -> AiToolStatus {
+    let cold = cache.started_at.is_none();
+    let started_at = *cache.started_at.get_or_insert(now);
+    let status = cursor_idle_status(home, root, processes);
+    let mut just_finished = None;
+    let mut newly_unread = None;
+    let mut working_at = None;
+    let mut waiting_at = None;
+    for (name, running) in [("Grok Build", processes.grok_build), ("Cursor", processes.cursor)] {
+        let path = root.join(name).join("User/globalStorage/state.vscdb");
+        let Ok(Some(stamp)) = cursor_db_stamp(&path) else {
+            cache.dbs.remove(&path);
+            continue;
+        };
+        let state = cache.dbs.entry(path.clone()).or_default();
+        if state.stamp != Some(stamp) && cursor_db_can_read(&path, stamp).unwrap_or(false) {
+            // A failed read never replaces the last good snapshot or consumes the new stamp.
+            if let Ok(snapshot) = read_cursor_db(&path) {
+                let (finished, unread) = state.update(stamp, snapshot, now);
+                if finished {
+                    just_finished = Some(now);
+                }
+                if unread {
+                    newly_unread = Some(now);
+                }
+            }
+        }
+        if let Some(at) = state.running_at {
+            if running || state.stamp != Some(stamp) || now.saturating_sub(at) <= WORKING_STALE_MS {
+                working_at = working_at.max(Some(at));
+            }
+        }
+        for pending in state.headers.values().filter_map(|h| h.pending_at) {
+            waiting_at = waiting_at.max(Some(pending));
+        }
+    }
+
+    let mut previous = std::mem::take(&mut cache.transcripts);
+    for path in cursor_transcript_paths(home) {
+        let Some(stamp) = monitor_file_stamp(&path) else { continue };
+        let mut state = previous.remove(&path).unwrap_or_default();
+        let fresh = now.saturating_sub(stamp.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
+        if state.stamp != Some(stamp) {
+            let old_len = state.stamp.map_or(0, |s| s.len);
+            if cold || stamp.len == 0 || state.stamp.is_none() && stamp.mtime_ms < started_at {
+                state.working = false;
+                state.stamp = Some(stamp);
+            } else if let Some(tail) = read_monitor_tail(&path, stamp.len) {
+                let mut events = tail.lines_newest_first().filter_map(|(end, line)| {
+                    serde_json::from_slice::<CursorTranscriptEvent<'_>>(line).ok()
+                        .map(|event| (end, event.kind))
+                });
+                let latest = events.next();
+                state.working = fresh && latest.map_or(true, |(_, kind)| kind != "turn_ended");
+                if stamp.len > old_len && now.saturating_sub(stamp.mtime_ms) <= ATTENTION_DONE_TTL_MS
+                    && latest.into_iter().chain(events).take_while(|(end, _)| *end > old_len)
+                        .any(|(_, kind)| kind == "turn_ended")
+                {
+                    just_finished = just_finished.max(Some(stamp.mtime_ms.min(now)));
+                }
+                state.stamp = Some(stamp);
+            }
+        }
+        if state.working && fresh {
+            working_at = working_at.max(Some(stamp.mtime_ms.min(now)));
+        }
+        cache.transcripts.insert(path, state);
+    }
+
+    // A newly finished turn wins over the unread edge; both outlive a working poll.
+    let attention = |is_wait, at, detail: &str| CachedAttention { detail: detail.into(), at, is_wait };
+    if let Some(at) = just_finished.filter(|at| *at > dismissed_at).or(newly_unread) {
+        cache.attention = Some(attention(false, at, "已完成"));
+    }
+    if let Some(wait) = waiting_at.map(|at| attention(true, at, "待确认"))
+        .filter(|a| a.is_alive(now, dismissed_at)) {
+        return monitor_status_with_signal(status, "attention", &wait.detail, wait.at);
+    }
+    if let Some(at) = working_at {
+        return monitor_status_with_signal(status, "working", "执行中…", at);
+    }
+    if let Some(done) = cache.attention.as_ref().filter(|a| a.is_alive(now, dismissed_at)) {
+        return monitor_status_with_signal(status, "attention", &done.detail, done.at);
+    }
+    status
+}
+
+#[derive(Default)]
+struct GrokCliCache {
+    started_at: Option<u64>,
+    sessions: HashMap<PathBuf, GrokSessionCache>,
+}
+
+#[derive(Default)]
+struct GrokSessionCache {
+    stamp: Option<FileStamp>,
+    working: Option<(u64, GrokActivity)>,
+    phase_wait_at: Option<u64>,
+    pending: Vec<(String, u64)>,
+    finished_at: Option<u64>,
+}
+
+enum GrokActivity {
+    Thinking,
+    Replying,
+    Executing(String),
+}
+
+impl GrokActivity {
+    fn detail(&self) -> String {
+        match self {
+            Self::Thinking => "思考中…".into(),
+            Self::Replying => "回复中…".into(),
+            Self::Executing(tool) if !tool.is_empty() => format!("执行中 · {tool}"),
+            Self::Executing(_) => "执行中…".into(),
+        }
+    }
+}
+
+enum GrokEvent {
+    TurnStarted,
+    Working(GrokActivity),
+    PermissionPhase,
+    PermissionRequested(String),
+    PermissionResolved(String),
+    TurnEnded,
+}
+
+#[derive(Deserialize)]
+struct GrokEventFields<'a> {
+    ts: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    phase: Option<&'a str>,
+    tool_name: Option<String>,
+}
+
+fn parse_grok_event(line: &[u8]) -> Option<(u64, GrokEvent)> {
+    // Unknown fields are skipped, never materialized as strings or JSON values.
+    let fields: GrokEventFields<'_> = serde_json::from_slice(line).ok()?;
+    let tool = || {
+        fields.tool_name.as_deref().unwrap_or_default().bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            .take(40)
+            .map(char::from)
+            .collect()
+    };
+    let event = match (fields.kind, fields.phase) {
+        ("turn_started", _) => GrokEvent::TurnStarted,
+        ("loop_started" | "first_token", _)
+        | ("phase_changed", Some("waiting_for_model" | "streaming_reasoning")) => {
+            GrokEvent::Working(GrokActivity::Thinking)
+        }
+        ("phase_changed", Some("streaming_text")) => GrokEvent::Working(GrokActivity::Replying),
+        ("tool_started" | "tool_completed", _) | ("phase_changed", Some("tool_execution")) => {
+            GrokEvent::Working(GrokActivity::Executing(tool()))
+        }
+        ("phase_changed", Some("permission_prompt")) => GrokEvent::PermissionPhase,
+        ("permission_requested", _) => GrokEvent::PermissionRequested(tool()),
+        ("permission_resolved", _) => GrokEvent::PermissionResolved(tool()),
+        ("turn_ended", _) => GrokEvent::TurnEnded,
+        _ => return None,
+    };
+    Some((crate::token_stats::parse_iso8601_ms(fields.ts)?, event))
+}
+
+impl GrokSessionCache {
+    fn apply(&mut self, at: u64, event: GrokEvent) {
+        match event {
+            GrokEvent::TurnStarted => {
+                self.phase_wait_at = None;
+                self.pending.clear();
+                self.finished_at = None;
+                self.working = Some((at, GrokActivity::Thinking));
+            }
+            GrokEvent::Working(activity) => {
+                self.phase_wait_at = None;
+                self.finished_at = None;
+                self.working = Some((at, activity));
+            }
+            GrokEvent::PermissionPhase => {
+                self.phase_wait_at.get_or_insert(at);
+                self.finished_at = None;
+            }
+            GrokEvent::PermissionRequested(tool) => {
+                self.pending.retain(|(_, requested)| at.saturating_sub(*requested) <= ATTENTION_WAIT_TTL_MS);
+                self.pending.push((tool, at));
+                self.finished_at = None;
+            }
+            GrokEvent::PermissionResolved(tool) => {
+                if let Some(i) = self.pending.iter().rposition(|(name, _)| tool.is_empty() || *name == tool) {
+                    self.pending.remove(i);
+                }
+                self.phase_wait_at = None;
+                self.finished_at = None;
+                self.working = Some((at, GrokActivity::Executing(tool)));
+            }
+            GrokEvent::TurnEnded => {
+                self.phase_wait_at = None;
+                self.pending.clear();
+                self.working = None;
+                self.finished_at = Some(at);
+            }
+        }
+    }
+
+    fn waiting(&self) -> Option<CachedAttention> {
+        let (tool, at) = match self.pending.last() {
+            Some((name, at)) => (name.as_str(), *at),
+            None => ("", self.phase_wait_at?),
+        };
+        let detail = if tool.is_empty() { "待确认".into() } else { format!("待确认 · {tool}") };
+        Some(CachedAttention { detail, at, is_wait: true })
+    }
+}
+
+fn grok_idle_status(home: &Path) -> AiToolStatus {
+    let installed = monitor_path_metadata(&home.join(".grok")).ok().flatten()
+        .is_some_and(|m| m.is_dir()) || find_in_path(&["grok", "grok.exe"]).is_some();
+    local_monitor_status("grok", "Grok CLI", installed)
+}
+
+fn probe_grok_cli(
+    home: &Path,
+    cache: &mut GrokCliCache,
+    now: u64,
+    dismissed_at: u64,
+) -> AiToolStatus {
+    let cold = cache.started_at.is_none();
+    let started_at = *cache.started_at.get_or_insert(now);
+    let mut previous = std::mem::take(&mut cache.sessions);
+
+    for path in grok_session_files(home, "events.jsonl") {
+        let Some(stamp) = monitor_file_stamp(&path) else { continue };
+        let mut session = previous.remove(&path).unwrap_or_default();
+        if session.stamp != Some(stamp) {
+            if cold {
+                // Offsets alone are enough to baseline all historical events.
+                session.stamp = Some(stamp);
+            } else if let Some(tail) = read_monitor_tail(&path, stamp.len) {
+                let from = match session.stamp {
+                    Some(old) if old.len < stamp.len => old.len,
+                    _ => {
+                        session = GrokSessionCache::default();
+                        0
+                    }
+                };
+                let events: Vec<_> = tail.lines_newest_first()
+                    .take_while(|(end, _)| *end > from)
+                    .filter_map(|(_, line)| parse_grok_event(line))
+                    .filter(|(at, _)| *at >= started_at && *at <= now.saturating_add(10_000))
+                    .collect();
+                for (at, event) in events.into_iter().rev() {
+                    session.apply(at.min(now), event);
+                }
+                session.stamp = Some(stamp);
+            }
+        }
+        cache.sessions.insert(path, session);
+    }
+
+    let status = grok_idle_status(home);
+    if let Some(wait) = cache.sessions.values().filter_map(GrokSessionCache::waiting)
+        .filter(|a| a.is_alive(now, dismissed_at)).max_by_key(|a| a.at) {
+        return monitor_status_with_signal(status, "attention", &wait.detail, wait.at);
+    }
+    if let Some((at, activity)) = cache.sessions.values()
+        .filter(|s| s.pending.is_empty() && s.phase_wait_at.is_none())
+        .filter_map(|s| s.working.as_ref())
+        .filter(|(at, _)| now.saturating_sub(*at) <= WORKING_STALE_MS)
+        .max_by_key(|(at, _)| *at) {
+        return monitor_status_with_signal(status, "working", &activity.detail(), *at);
+    }
+    if let Some(at) = cache.sessions.values().filter_map(|s| s.finished_at).max() {
+        let done = CachedAttention { detail: "已完成".into(), at, is_wait: false };
+        if done.is_alive(now, dismissed_at) {
+            return monitor_status_with_signal(status, "attention", &done.detail, done.at);
+        }
+    }
+    status
 }
 
 fn cached_antigravity_status(
@@ -3052,6 +3942,14 @@ fn orca_activity_stamp(data_dirs: &[PathBuf]) -> Option<FileStamp> {
 
 /// 以严格只读方式执行公开 CLI 并带硬超时与防管道阻塞保护；Windows 下强制 CREATE_NO_WINDOW。
 fn run_readonly_cli_with_timeout(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+    String::from_utf8(run_readonly_cli_bytes_with_timeout(program, args, timeout)?).ok()
+}
+
+fn run_readonly_cli_bytes_with_timeout(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Option<Vec<u8>> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -3087,8 +3985,7 @@ fn run_readonly_cli_with_timeout(program: &Path, args: &[&str], timeout: Duratio
                 if !status.success() {
                     return None;
                 }
-                let bytes = rx.recv_timeout(Duration::from_millis(250)).ok()?;
-                return String::from_utf8(bytes).ok();
+                return rx.recv_timeout(Duration::from_millis(250)).ok();
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -3993,7 +4890,7 @@ fn attach_live_throughput(home: &Path, list: &mut [AiToolStatus], now: u64) {
             s.throughput = None;
             continue;
         }
-        if !matches!(s.id.as_str(), "antigravity" | "orca" | "claude" | "codex") {
+        if !matches!(s.id.as_str(), "antigravity" | "orca" | "claude" | "codex" | "grok") {
             s.throughput = None;
             continue;
         }
@@ -4055,10 +4952,13 @@ fn disabled_tool_idle(home: &Path, id: &str, name: &str) -> AiToolStatus {
 }
 
 pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
-    let now = now_ms();
     let Some(home) = home_dir() else {
         return default_statuses();
     };
+    scan_once_in(state, &home, &cursor_store_root(&home), now_ms())
+}
+
+fn scan_once_in(state: &AiMonitorState, home: &Path, cursor_root: &Path, now: u64) -> Vec<AiToolStatus> {
     let disabled = state
         .disabled_tools
         .lock()
@@ -4069,59 +4969,73 @@ pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
     };
 
     let orca_enabled = !disabled.contains("orca");
+    let cursor_dismissed_at = cache.dismissed.get("cursor").copied().unwrap_or(0);
+    let grok_dismissed_at = cache.dismissed.get("grok").copied().unwrap_or(0);
     let mut list = vec![
         if orca_enabled {
-            probe_orca(&home, &mut cache, now)
+            probe_orca(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "orca", "Orca")
+            disabled_tool_idle(home, "orca", "Orca")
         },
         if !disabled.contains("antigravity") {
-            probe_antigravity(&home, &mut cache, now, orca_enabled)
+            probe_antigravity(home, &mut cache, now, orca_enabled)
         } else {
-            disabled_tool_idle(&home, "antigravity", "Antigravity")
+            disabled_tool_idle(home, "antigravity", "Antigravity")
         },
         if !disabled.contains("workbuddy") {
-            probe_workbuddy(&home, &mut cache, now)
+            probe_workbuddy(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "workbuddy", "WorkBuddy")
+            disabled_tool_idle(home, "workbuddy", "WorkBuddy")
         },
         if !disabled.contains("claude") {
-            probe_claude_code(&home, &mut cache, now)
+            probe_claude_code(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "claude", "Claude Code")
+            disabled_tool_idle(home, "claude", "Claude Code")
         },
         if !disabled.contains("codex") {
-            probe_codex(&home, &mut cache, now)
+            probe_codex(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "codex", "Codex")
+            disabled_tool_idle(home, "codex", "Codex")
         },
         if !disabled.contains("trae") {
-            probe_trae(&home, &mut cache, now)
+            probe_trae(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "trae", "Trae")
+            disabled_tool_idle(home, "trae", "Trae")
         },
         if !disabled.contains("devin") {
-            probe_devin(&home, &mut cache, now)
+            probe_devin(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "devin", "Devin")
+            disabled_tool_idle(home, "devin", "Devin")
         },
         if !disabled.contains("deepseek_harness") {
-            probe_deepseek_harness(&home, &mut cache, now)
+            probe_deepseek_harness(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "deepseek_harness", "DeepSeek Harness")
+            disabled_tool_idle(home, "deepseek_harness", "DeepSeek Harness")
         },
         if !disabled.contains("doubao") {
-            probe_doubao(&home, &mut cache, now)
+            probe_doubao(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "doubao", "豆包")
+            disabled_tool_idle(home, "doubao", "豆包")
         },
         if !disabled.contains("doubao_work") {
-            probe_doubao_work(&home, &mut cache, now)
+            probe_doubao_work(home, &mut cache, now)
         } else {
-            disabled_tool_idle(&home, "doubao_work", "豆包工作")
+            disabled_tool_idle(home, "doubao_work", "豆包工作")
+        },
+        if !disabled.contains("cursor") {
+            probe_cursor(home, cursor_root, &mut cache.cursor, now, cursor_dismissed_at)
+        } else {
+            cache.cursor = CursorCache::default();
+            cursor_idle_status(home, cursor_root, CursorProcesses::default())
+        },
+        if !disabled.contains("grok") {
+            probe_grok_cli(home, &mut cache.grok, now, grok_dismissed_at)
+        } else {
+            cache.grok = GrokCliCache::default();
+            grok_idle_status(home)
         },
     ];
-    apply_custom_overrides(&home, &mut cache, &mut list, now);
+    apply_custom_overrides(home, &mut cache, &mut list, now);
     if !disabled.is_empty() {
         for s in &mut list {
             if disabled.contains(&s.id) {
@@ -4131,7 +5045,7 @@ pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
             }
         }
     }
-    attach_live_throughput(&home, &mut list, now);
+    attach_live_throughput(home, &mut list, now);
 
     for s in &list {
         cache.prev_state.insert(s.id.clone(), s.state.clone());
@@ -4328,6 +5242,8 @@ pub fn focus_ai_tool(
             "deepseek_harness" => &["DeepSeek Harness"],
             "codex" => &["Codex", "ChatGPT"],
             "claude" => &["Claude", "iTerm", "Warp", "Terminal"],
+            "cursor" => &["Grok Build", "Cursor", "iTerm", "Warp", "Terminal"],
+            "grok" => &["iTerm", "Warp", "Terminal", "Orca", "Visual Studio Code"],
             "doubao" => &["Doubao", "豆包"],
             "doubao_work" => &["DoubaoWork", "豆包工作"],
             _ => &[],
@@ -4353,6 +5269,8 @@ pub fn focus_ai_tool(
             "deepseek_harness" => &["DeepSeek Harness"],
             "codex" => &["Codex", "ChatGPT"],
             "claude" => &["Claude"],
+            "cursor" => &["Windows Terminal", "PowerShell", "Command Prompt"],
+            "grok" => &["Grok CLI", "Windows Terminal", "PowerShell", "Command Prompt", "Orca", "Visual Studio Code"],
             "doubao" => &["豆包", "Doubao"],
             "doubao_work" => &["豆包工作", "DoubaoWork"],
             _ => &[],
@@ -4363,8 +5281,20 @@ pub fn focus_ai_tool(
                 .map(|t| format!("'{}'", t.replace('\'', "''")))
                 .collect::<Vec<_>>()
                 .join(",");
+            let desktop = if id == "cursor" {
+                "foreach ($name in @('Grok Build','Cursor')) { \
+                 foreach ($p in (Get-Process -Name $name -ErrorAction SilentlyContinue)) { \
+                 if ($p.MainWindowHandle -ne 0 -and $s.AppActivate([int]$p.Id)) { exit } } }; "
+            } else {
+                ""
+            };
+            let fallback = if matches!(id.as_str(), "cursor" | "grok") {
+                "try { Start-Process wt.exe -ErrorAction Stop } catch { Start-Process cmd.exe }"
+            } else {
+                ""
+            };
             let ps = format!(
-                "$s = New-Object -ComObject WScript.Shell; foreach ($n in @({quoted})) {{ if ($s.AppActivate($n)) {{ break }} }}"
+                "$s = New-Object -ComObject WScript.Shell; {desktop}foreach ($n in @({quoted})) {{ if ($s.AppActivate($n)) {{ exit }} }}; {fallback}"
             );
             let _ = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
@@ -4385,7 +5315,352 @@ mod tests {
         OrcaCache, SamanFrontendSignals,
     };
     use rusqlite::Connection;
+    use serde_json::json;
     use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime};
+
+    fn fixture_home(dir: &tempfile::TempDir) -> PathBuf {
+        // macOS TMPDIR may be spelled through the system /var symlink.
+        #[cfg(unix)]
+        return dir.path().canonicalize().unwrap();
+        #[cfg(not(unix))]
+        dir.path().to_path_buf()
+    }
+
+    fn append_monitor_fixture(path: &Path, row: serde_json::Value) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        writeln!(fs::OpenOptions::new().create(true).append(true).open(path).unwrap(), "{row}").unwrap();
+    }
+
+    fn grok_fixture_event(path: &Path, second: u64, kind: &str, phase: Option<&str>, tool: Option<&str>) {
+        append_monitor_fixture(path, json!({
+            "type": kind,
+            "ts": format!("2026-12-08T12:00:{second:02}+02:00"),
+            "phase": phase,
+            "tool_name": tool,
+            "content": "FIXTURE_PRIVATE_BODY",
+            "arguments": {"command": "FIXTURE_PRIVATE_ARGUMENTS"}
+        }));
+    }
+
+    #[test]
+    fn grok_cli_probe_lifecycle_and_no_false_alarm() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let events = home.join(".grok/sessions/cwd/session/events.jsonl");
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let mut cache = super::GrokCliCache::default();
+        let mut poll = |elapsed, dismissed_at| {
+            super::probe_grok_cli(&home, &mut cache, start + elapsed, dismissed_at)
+        };
+        grok_fixture_event(&events, 1, "turn_ended", None, None);
+        grok_fixture_event(&events, 2, "permission_requested", None, Some("history"));
+        assert_eq!(poll(3_000, 0).state, "idle");
+
+        grok_fixture_event(&events, 4, "turn_started", None, None);
+        assert_eq!(poll(4_000, 0).detail, "思考中…");
+        grok_fixture_event(&events, 5, "loop_started", None, None);
+        grok_fixture_event(&events, 6, "phase_changed", Some("streaming_reasoning"), None);
+        grok_fixture_event(&events, 7, "first_token", None, None);
+        let thinking = poll(7_000, 0);
+        assert_eq!(thinking.detail, "思考中…");
+        assert_eq!(thinking.updated_at, start + 7_000);
+
+        grok_fixture_event(&events, 8, "phase_changed", Some("streaming_text"), None);
+        let replying = poll(8_000, 0);
+        assert_eq!((replying.state.as_str(), replying.detail.as_str()), ("working", "回复中…"));
+        grok_fixture_event(&events, 9, "phase_changed", Some("tool_execution"), None);
+        assert_eq!(poll(9_000, 0).detail, "执行中…");
+        grok_fixture_event(&events, 10, "tool_started", None, Some("shell.run --FIXTURE_PRIVATE_ARGUMENTS\n"));
+        let running = poll(10_000, 0);
+        assert_eq!(running.detail, "执行中 · shell.run");
+        grok_fixture_event(&events, 11, "tool_completed", None, Some("a".repeat(50).as_str()));
+        assert_eq!(poll(11_000, 0).detail, format!("执行中 · {}", "a".repeat(40)));
+
+        grok_fixture_event(&events, 12, "phase_changed", Some("permission_prompt"), None);
+        assert_eq!(poll(12_000, 0).detail, "待确认");
+        grok_fixture_event(&events, 13, "permission_requested", None, Some("shell.run;FIXTURE_PRIVATE_ARGUMENTS"));
+        let waiting = poll(13_000, 0);
+        assert_eq!((waiting.state.as_str(), waiting.detail.as_str()), ("attention", "待确认 · shell.run"));
+        grok_fixture_event(&events, 14, "permission_requested", None, Some("file_edit"));
+        grok_fixture_event(&events, 15, "permission_resolved", None, Some("shell.run"));
+        assert_eq!(poll(15_000, 0).detail, "待确认 · file_edit");
+        grok_fixture_event(&events, 16, "permission_resolved", None, Some("file_edit"));
+        assert_eq!(poll(16_000, 0).state, "working");
+
+        grok_fixture_event(&events, 17, "turn_ended", None, None);
+        let done = poll(17_000, 0);
+        assert_eq!((done.state.as_str(), done.detail.as_str()), ("attention", "已完成"));
+        assert_eq!(poll(18_000, start + 17_000).state, "idle");
+        assert_eq!(poll(52_001, 0).state, "idle");
+        for status in [thinking, replying, running, waiting, done] {
+            assert!(!serde_json::to_string(&status).unwrap().contains("FIXTURE_PRIVATE"));
+        }
+
+        grok_fixture_event(&events, 54, "turn_started", None, None);
+        grok_fixture_event(&events, 55, "permission_requested", None, Some("file_edit"));
+        assert_eq!(poll(55_000 + super::ATTENTION_WAIT_TTL_MS, 0).state, "attention");
+        assert_eq!(poll(55_001 + super::ATTENTION_WAIT_TTL_MS, 0).state, "idle");
+    }
+
+    fn cursor_fixture_db(path: &Path) -> Connection {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
+             CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);",
+        ).unwrap();
+        conn
+    }
+
+    #[test]
+    fn cursor_probe_vscdb_and_transcript_lifecycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let root = home.join("appdata");
+        let path = root.join("Grok Build/User/globalStorage/state.vscdb");
+        let db = cursor_fixture_db(&path);
+        let header_key = "composer.composerHeaders";
+        let alternate_key = "composerHeaders";
+        let put_header = |key, unread, pending, plan| {
+            let composers = json!([
+                {"composerId":"historical", "hasUnreadMessages":true},
+                {"composerId":"fixture-turn", "lastUpdatedAt":123, "hasUnreadMessages":unread,
+                 "hasBlockingPendingActions":pending, "hasPendingPlan":plan, "name":"FIXTURE_PRIVATE_BODY"}
+            ]);
+            let value = if key == header_key {
+                json!({"allComposers":composers, "selectedComposerIds":["fixture-turn"]})
+            } else {
+                composers
+            };
+            db.execute("INSERT OR REPLACE INTO ItemTable VALUES (?1, ?2)",
+                rusqlite::params![key, value.to_string().into_bytes()]).unwrap();
+        };
+        let put_status = |status| {
+            let value = json!({"status":status, "conversation":[{"text":"FIXTURE_PRIVATE_BODY"}]});
+            db.execute("INSERT OR REPLACE INTO cursorDiskKV VALUES ('composerData:fixture-turn', ?1)",
+                [value.to_string()]).unwrap();
+        };
+        let put_end = |ended_at| {
+            db.execute("INSERT OR REPLACE INTO ItemTable VALUES ('composer.thinkTime.turnEnds', ?1)",
+                [json!({"turnEnds":[{"endedAt":ended_at}]}).to_string()]).unwrap();
+        };
+        db.execute(
+            "INSERT INTO ItemTable VALUES ('cursorAuth/accessToken', ?1)",
+            [r#"{"composerId":"decoy","hasBlockingPendingActions":true,"secret":"FIXTURE_PRIVATE_CREDENTIAL"}"#],
+        ).unwrap();
+        put_header(header_key, false, false, false);
+        put_status("completed");
+        put_end(100);
+        assert!(super::cursor_sidecar(&path, "-wal").is_file());
+
+        let transcript = home.join(".cursor/projects/proj/agent-transcripts/session/session.jsonl");
+        append_monitor_fixture(&transcript, json!({"type":"turn_ended", "output":"FIXTURE_PRIVATE_BODY"}));
+        let start = super::now_ms();
+        let mut cache = super::CursorCache::default();
+        let mut poll = |elapsed, dismissed_at| super::probe_cursor_at(
+            &home, &root, super::CursorProcesses { cursor: false, grok_build: true },
+            &mut cache, start + elapsed, dismissed_at,
+        );
+        let cold = poll(0, 0);
+        assert_eq!((cold.name.as_str(), cold.state.as_str()), ("Grok Build", "idle"));
+        append_monitor_fixture(&transcript, json!({"type":"user","message":{"content":"FIXTURE_PRIVATE_BODY"}}));
+        assert_eq!(poll(1_000, 0).state, "working");
+        append_monitor_fixture(&transcript, json!({"type":"turn_ended","result":"FIXTURE_PRIVATE_BODY"}));
+        let cli_done = poll(2_000, 0);
+        assert_eq!(cli_done.detail, "已完成");
+        assert_eq!(poll(2_001, start + 2_000).state, "idle");
+
+        put_status("running");
+        let working = poll(3_000, 0);
+        assert_eq!((working.state.as_str(), working.detail.as_str()), ("working", "执行中…"));
+        put_header(header_key, false, false, true);
+        let waiting = poll(4_000, 0);
+        assert_eq!((waiting.state.as_str(), waiting.detail.as_str()), ("attention", "待确认"));
+        put_header(header_key, false, true, false);
+        assert_eq!(poll(5_000, 0).updated_at, waiting.updated_at);
+        assert_eq!(poll(5_001, start + 5_000).state, "working");
+
+        put_header(header_key, false, false, false);
+        put_status("completed");
+        put_end(200);
+        assert_eq!(poll(6_000, start + 5_000).detail, "已完成");
+        db.execute("DELETE FROM ItemTable WHERE key = ?1", [header_key]).unwrap();
+        put_header(alternate_key, true, false, false);
+        let unread = poll(7_000, start + 6_001);
+        assert_eq!(unread.detail, "已完成");
+        assert_eq!(poll(7_001 + super::ATTENTION_DONE_TTL_MS, 0).state, "idle");
+        for status in [cold, working, waiting, cli_done, unread] {
+            assert!(!serde_json::to_string(&status).unwrap().contains("FIXTURE_PRIVATE"));
+        }
+
+        // BEGIN EXCLUSIVE is not reader-blocking in normal WAL mode. Use the same DB
+        // in rollback mode here to verify the actual SQLITE_BUSY path after the WAL checks.
+        db.execute_batch("PRAGMA journal_mode = DELETE;").unwrap();
+        put_status("generating");
+        let warm = poll(43_000, 0);
+        assert_eq!(warm.state, "working");
+        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        fs::OpenOptions::new().write(true).open(&path).unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(2)).unwrap();
+        let Err(rusqlite::Error::SqliteFailure(err, _)) = super::read_cursor_db(&path) else {
+            panic!("the exclusive lock did not block the monitor query");
+        };
+        assert_eq!(err.code, rusqlite::ErrorCode::DatabaseBusy);
+        assert_eq!(poll(100_000, 0), warm);
+        db.execute_batch("ROLLBACK;").unwrap();
+        put_status("completed");
+        assert_eq!(poll(101_000, 0).state, "idle");
+
+        use super::{cursor_process_kind as process, CursorProcess};
+        for executable in [
+            "CursorUIViewService",
+            "/System/Library/Frameworks/AppKit.framework/Support/CursorUIViewService",
+            "/Applications/Recordly Native Cursor.app/Contents/MacOS/Recordly Native Cursor",
+            "Cursor Helper",
+            r"Unrelated\Cursor",
+        ] {
+            assert_eq!(process(executable, false), None);
+        }
+        assert_eq!(process(r"C:\Tools\Recordly Native Cursor.exe", true), None);
+        assert_eq!(process("CursorUIViewService.exe", true), None);
+        assert_eq!(process("/Applications/Grok Build.app/Contents/MacOS/Grok Build", false), Some(CursorProcess::GrokBuild));
+        assert_eq!(process("/Applications/Cursor.app/Contents/MacOS/Cursor", false), Some(CursorProcess::Cursor));
+        assert_eq!(process("cursor-agent", false), Some(CursorProcess::Cursor));
+        assert_eq!(process(r"C:\Tools\CuRsOr.EXE", true), Some(CursorProcess::Cursor));
+        assert_eq!(process("GROK BUILD.exe", true), Some(CursorProcess::GrokBuild));
+        assert_eq!(process("cursor-agent.exe", true), Some(CursorProcess::Cursor));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_and_grok_probes_reject_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = fixture_home(&temp);
+        let home = base.join("home");
+        let root = home.join("appdata");
+        let real = base.join("elsewhere");
+        let real_db = real.join("state.vscdb");
+        let writer = cursor_fixture_db(&real_db);
+        writer.execute(
+            "INSERT INTO ItemTable VALUES ('composer.composerHeaders', '[{\"composerId\":\"fixture-turn\"}]')", [],
+        ).unwrap();
+        writer.execute("INSERT INTO cursorDiskKV VALUES ('composerData:fixture-turn', '{\"status\":\"running\"}')", []).unwrap();
+        let storage = root.join("Cursor/User/globalStorage");
+        fs::create_dir_all(&storage).unwrap();
+        symlink(&real_db, storage.join("state.vscdb")).unwrap();
+        symlink(&real, root.join("Grok Build")).unwrap();
+        assert!(super::cursor_db_stamp(&storage.join("state.vscdb")).is_err());
+        assert!(super::cursor_db_stamp(&root.join("Grok Build/User/globalStorage/state.vscdb")).is_err());
+        let safe_db_path = root.join("Grok Build Real/User/globalStorage/state.vscdb");
+        let _safe_writer = cursor_fixture_db(&safe_db_path);
+        fs::rename(super::cursor_sidecar(&safe_db_path, "-wal"), super::cursor_sidecar(&safe_db_path, "-saved")).unwrap();
+        symlink(super::cursor_sidecar(&real_db, "-wal"), super::cursor_sidecar(&safe_db_path, "-wal")).unwrap();
+        assert!(super::cursor_db_stamp(&safe_db_path).is_err());
+
+        let ext_cursor = real.join("cursor.jsonl");
+        let ext_session = real.join("session");
+        let ext_grok = ext_session.join("events.jsonl");
+        let transcript_dir = home.join(".cursor/projects/p/agent-transcripts");
+        let work_dir = home.join(".grok/sessions/cwd");
+        fs::create_dir_all(transcript_dir.join("file")).unwrap();
+        fs::create_dir_all(work_dir.join("file")).unwrap();
+        fs::create_dir_all(&ext_session).unwrap();
+        symlink(&ext_cursor, transcript_dir.join("file/file.jsonl")).unwrap();
+        symlink(&ext_session, transcript_dir.join("session")).unwrap();
+        symlink(&ext_grok, work_dir.join("file/events.jsonl")).unwrap();
+        symlink(&ext_session, work_dir.join("session")).unwrap();
+
+        let now = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let mut cursor = super::CursorCache::default();
+        let mut grok = super::GrokCliCache::default();
+        let processes = super::CursorProcesses::default();
+        assert_eq!(super::probe_cursor_at(&home, &root, processes, &mut cursor, now, 0).state, "idle");
+        assert_eq!(super::probe_grok_cli(&home, &mut grok, now, 0).state, "idle");
+        append_monitor_fixture(&ext_cursor, json!({"type":"user","content":"FIXTURE_PRIVATE_BODY"}));
+        append_monitor_fixture(&ext_session.join("session.jsonl"), json!({"type":"turn_ended"}));
+        grok_fixture_event(&ext_grok, 1, "permission_requested", None, Some("fixture"));
+        let later = now + 1_000;
+        assert_eq!(super::probe_cursor_at(&home, &root, processes, &mut cursor, later, 0).state, "idle");
+        assert_eq!(super::probe_grok_cli(&home, &mut grok, later, 0).state, "idle");
+        assert!(cursor.transcripts.is_empty() && cursor.dbs.is_empty());
+        assert!(grok.sessions.is_empty());
+    }
+
+    #[test]
+    fn cursor_does_not_create_sidecars_for_closed_wal_database() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let root = home.join("appdata");
+        let path = root.join("Cursor/User/globalStorage/state.vscdb");
+        drop(cursor_fixture_db(&path));
+        let wal = super::cursor_sidecar(&path, "-wal");
+        let shm = super::cursor_sidecar(&path, "-shm");
+        assert!(!wal.exists() && !shm.exists());
+        assert!(super::read_cursor_db(&path).is_err());
+        assert!(!wal.exists() && !shm.exists());
+        let mut cache = super::CursorCache::default();
+        let status = super::probe_cursor_at(
+            &home, &root, super::CursorProcesses::default(), &mut cache, super::now_ms(), 0,
+        );
+        assert_eq!(status.state, "idle");
+        assert!(!wal.exists() && !shm.exists());
+    }
+
+    #[test]
+    fn scan_once_includes_cursor_and_grok_and_respects_disabled_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let state = AiMonitorState::new();
+        *state.disabled_tools.lock().unwrap() = super::default_statuses().into_iter()
+            .filter(|s| !matches!(s.id.as_str(), "cursor" | "grok")).map(|s| s.id).collect();
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let cursor_root = home.join("appdata");
+        let events = home.join(".grok/sessions/cwd/session/events.jsonl");
+        let transcript = home.join(".cursor/projects/proj/agent-transcripts/session/session.jsonl");
+        let poll = |elapsed| -> (super::AiToolStatus, super::AiToolStatus) {
+            let list = super::scan_once_in(&state, &home, &cursor_root, start + elapsed);
+            let status = |id| list.iter().find(|s| s.id == id).unwrap().clone();
+            (status("cursor"), status("grok"))
+        };
+        let (c, g) = poll(0);
+        assert_eq!((c.state.as_str(), g.state.as_str()), ("idle", "idle"));
+        append_monitor_fixture(&transcript, json!({"type":"user"}));
+        grok_fixture_event(&events, 1, "turn_started", None, None);
+        let usage = events.with_file_name("usage.json");
+        fs::write(&usage, json!({
+            "sessionId":"fixture",
+            "turns":[{"turnNumber":1,"endedAt":"2026-12-08T10:00:01Z","inputTokens":100,"outputTokens":180}]
+        }).to_string()).unwrap();
+        fs::OpenOptions::new().write(true).open(usage).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(start + 1_000)).unwrap();
+        let (c, g) = poll(1_000);
+        assert_eq!((c.state.as_str(), g.state.as_str()), ("working", "working"));
+        assert!(c.throughput.is_none());
+        let rate = g.throughput.unwrap();
+        assert!(rate.supported);
+        assert_eq!(rate.output_tps, 12.0);
+        state.disabled_tools.lock().unwrap().extend(["cursor".into(), "grok".into()]);
+        append_monitor_fixture(&transcript, json!({"type":"turn_ended"}));
+        grok_fixture_event(&events, 2, "turn_ended", None, None);
+        let (c, g) = poll(2_000);
+        for status in [c, g] {
+            assert_eq!(status.state, "idle");
+            assert!(status.detail.is_empty() && status.throughput.is_none());
+        }
+        state.disabled_tools.lock().unwrap().retain(|id| id != "cursor" && id != "grok");
+        let (c, g) = poll(3_000);
+        assert_eq!((c.state.as_str(), g.state.as_str()), ("idle", "idle"));
+        append_monitor_fixture(&transcript, json!({"type":"user"}));
+        grok_fixture_event(&events, 4, "phase_changed", Some("streaming_text"), None);
+        let (c, g) = poll(4_000);
+        assert_eq!((c.state.as_str(), g.state.as_str()), ("working", "working"));
+    }
 
     #[test]
     fn parses_saman_frontend_badge_and_coding_toast() {
