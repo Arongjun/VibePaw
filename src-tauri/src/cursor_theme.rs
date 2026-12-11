@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub const CURSOR_CG_BITMAP_INFO: u32 = 1;
 
 /// Composite straight (unassociated) RGBA over an opaque RGB background.
+#[cfg(test)]
 pub fn composite_straight_over(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
     let a = u32::from(src[3]);
     let inv = 255 - a;
@@ -33,6 +34,7 @@ pub fn composite_straight_over(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
 
 /// Straight RGB wrongly added as if it were already premultiplied.
 /// A low-alpha white matte then floods a dark background.
+#[cfg(test)]
 pub fn composite_straight_as_premultiplied(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
     let inv = 255 - u32::from(src[3]);
     let ch = |s: u8, d: u8| -> u8 {
@@ -42,6 +44,7 @@ pub fn composite_straight_as_premultiplied(src: [u8; 4], dst: [u8; 3]) -> [u8; 3
 }
 
 /// Clear RGB on fully transparent texels so cursor scalers cannot bleed a matte.
+#[cfg(test)]
 pub fn settle_cursor_straight_alpha(buf: &mut [u8]) {
     for px in buf.chunks_exact_mut(4) {
         if px[3] == 0 {
