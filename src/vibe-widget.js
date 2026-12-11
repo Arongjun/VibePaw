@@ -11,7 +11,7 @@ const STATS_PREFIX = "vibepaw.stats.";
 const PAYOFF_IDX_KEY = "vibepaw.payoffIdx";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const THEME_MODES = ["auto", "light", "dark"];
-const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80", orca: "#2da89b" };
+const TOOL_COLORS = { antigravity: "#c99a4c", claude: "#c87158", codex: "#5f9c80", orca: "#2da89b", cursor: "#917eb0", grok: "#c9855a" };
 
 const rankEl = document.getElementById("vw-rank");
 const keysEl = document.getElementById("vw-keys");
