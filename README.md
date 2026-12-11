@@ -44,7 +44,7 @@
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI 陪伴 &amp; 稳态暖纸感 HUD</b><br/>
-      本地监控 <b>Orca</b>、Claude Code、Codex 等 10+ AI 进度，配备稳态暖纸感双行 HUD（全角色自适应配色）、暖心气泡、喝水提醒与今日战报。
+      本地监控 <b>Orca</b>、Claude Code、Codex、Cursor (Grok Build)、Grok CLI 等 10+ AI 进度，配备稳态暖纸感双行 HUD（全角色自适应配色）、暖心气泡、喝水提醒与今日战报。
     </td>
     <td width="33.3%" valign="top">
       <b>🔒 隐私边界清晰 · 精简菜单与可靠更新</b><br/>

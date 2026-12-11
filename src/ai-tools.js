@@ -14,6 +14,8 @@ export const AI_TOOLS_CATALOG = Object.freeze([
   Object.freeze({ id: "deepseek_harness", name: "DeepSeek Harness", shortName: "DeepSeek", color: "#9691c4" }),
   Object.freeze({ id: "doubao", name: "豆包", shortName: "豆包", color: "#6ea7bc" }),
   Object.freeze({ id: "doubao_work", name: "豆包工作", shortName: "豆包工作", color: "#5c94ae" }),
+  Object.freeze({ id: "cursor", name: "Cursor / Grok Build", shortName: "Cursor", color: "#917eb0" }),
+  Object.freeze({ id: "grok", name: "Grok CLI", shortName: "Grok", color: "#c9855a" }),
 ]);
 
 const CATALOG_MAP = new Map(AI_TOOLS_CATALOG.map((t) => [t.id, t]));

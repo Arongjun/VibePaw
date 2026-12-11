@@ -44,7 +44,7 @@
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI Nudges &amp; Warm-Paper HUD</b><br/>
-      Tracks <b>Orca</b>, Claude Code, Codex &amp; 10+ local AI tools with a steady warm-paper dual-line HUD (adaptive per-pet palette), warm encouragement bubbles, hydration reminders &amp; daily reports.
+      Tracks <b>Orca</b>, Claude Code, Codex, Cursor (Grok Build), Grok CLI &amp; 10+ local AI tools with a steady warm-paper dual-line HUD (adaptive per-pet palette), warm encouragement bubbles, hydration reminders &amp; daily reports.
     </td>
     <td width="33.3%" valign="top">
       <b>🔒 Clear Privacy Boundaries · Compact Menu &amp; Updates</b><br/>

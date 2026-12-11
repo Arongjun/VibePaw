@@ -1319,6 +1319,8 @@ const EDITORIAL_TOOL_COLORS_DARK = {
   claude: "#d4856a",
   codex: "#7cb59a",
   orca: "#5eead4",
+  cursor: "#b5a3d6",
+  grok: "#dda076",
 };
 
 const EDITORIAL_TOOL_COLORS_LIGHT = {
@@ -1326,7 +1328,38 @@ const EDITORIAL_TOOL_COLORS_LIGHT = {
   claude: "#b8563c",
   codex: "#36785d",
   orca: "#0f766e",
+  cursor: "#6c5a8f",
+  grok: "#a85d34",
 };
+
+const EDITORIAL_TOOL_LABELS = {
+  antigravity: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+  orca: "Orca",
+  cursor: "Cursor / Grok Build",
+  grok: "Grok CLI",
+};
+
+/** 战报卡单工具配色：亮/暗两套高对比色，未登记工具返回 null 走调色盘兜底。 */
+export function getEditorialToolColor(id, posterTheme = "dark") {
+  const isLight = String(posterTheme || "").toLowerCase() === "light";
+  const map = isLight ? EDITORIAL_TOOL_COLORS_LIGHT : EDITORIAL_TOOL_COLORS_DARK;
+  return map[String(id || "").trim()] || null;
+}
+
+/** 战报卡工具展示名：优先后端动态 name（如 "Grok Build"），缺失时回落友好名。 */
+export function getEditorialToolLabel(tool) {
+  const dyn = String(tool?.name || "").trim();
+  if (dyn) return dyn;
+  const id = String(tool?.id || "").trim();
+  return EDITORIAL_TOOL_LABELS[id] || id || "AI";
+}
+
+/** 供单测核验的卡面纸色（亮/暗） */
+export function getVibeCardSheetColors() {
+  return Object.values(SKIN_CARD_THEME).map((t) => ({ dark: t.dark.sheet, light: t.light.sheet }));
+}
 
 let cachedGrainDark = null;
 let cachedGrainLight = null;
@@ -1421,7 +1454,7 @@ export function renderVibeCardDataUrl({
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, stats?.aiTotal || 0);
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
-  const topToolName = tools[0]?.name || stats?.topAi || "待触发";
+  const topToolName = tools[0]?.name || stats?.topAi || (tools[0] ? getEditorialToolLabel(tools[0]) : "待触发");
   const keys = stats?.keys || 0;
 
   const ach = computeVibeAchievements({
@@ -1922,7 +1955,7 @@ export function renderVibeCardDataUrl({
       c.font = `550 11px ${SANS}`;
       c.fillStyle = pal.ink2;
       const pct = Math.max(1, Math.round((tool.total_tokens / totalTokens) * 100));
-      const label = `${tool.name} ${formatTokens(tool.total_tokens)} (${pct}%)`;
+      const label = `${getEditorialToolLabel(tool)} ${formatTokens(tool.total_tokens)} (${pct}%)`;
       c.fillText(label, lx + 12, barTop + 41);
       lx += Math.min(182, c.measureText(label).width + 26);
     });

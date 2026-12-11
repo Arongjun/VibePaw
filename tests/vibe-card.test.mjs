@@ -10,6 +10,9 @@ import {
   estimateAiOutputChars,
   estimateTypedChars,
   formatChineseWords,
+  getEditorialToolColor,
+  getEditorialToolLabel,
+  getVibeCardSheetColors,
 } from "../src/vibe-card.js";
 
 test("estimateTypedChars and estimateAiOutputChars convert raw counts intuitively", () => {
@@ -144,4 +147,62 @@ test("office mode surfaces clicks, focusMins, and streakDays cleanly in achievem
   assert.equal(mouseOnly.badge, "专注码字中 ✨");
   assert.equal(mouseOnly.cards[0].label, "鼠标互动点击");
   assert.equal(mouseOnly.cards[1].value, "55m");
+});
+
+function relLuminance(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function contrast(a, b) {
+  const [l1, l2] = [relLuminance(a), relLuminance(b)].sort((x, y) => y - x);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+
+test("DailyTokenReport with grok / cursor tokens renders with friendly labels and high-contrast colors", () => {
+  assert.equal(getEditorialToolColor("grok", "dark"), "#dda076");
+  assert.equal(getEditorialToolColor("grok", "light"), "#a85d34");
+  assert.ok(getEditorialToolColor("cursor", "dark"));
+  assert.ok(getEditorialToolColor("cursor", "light"));
+  assert.equal(getEditorialToolColor("unknown_tool", "dark"), null);
+
+  // Backend dynamic name wins; missing name falls back to friendly label
+  assert.equal(getEditorialToolLabel({ id: "cursor", name: "Grok Build" }), "Grok Build");
+  assert.equal(getEditorialToolLabel({ id: "cursor" }), "Cursor / Grok Build");
+  assert.equal(getEditorialToolLabel({ id: "grok", name: "" }), "Grok CLI");
+
+  // Legend swatches must stay distinguishable on every skin's card sheet (>= 3:1 non-text contrast)
+  for (const { dark, light } of getVibeCardSheetColors()) {
+    for (const id of ["grok", "cursor"]) {
+      assert.ok(contrast(getEditorialToolColor(id, "dark"), dark) >= 3, `${id} dark on ${dark}`);
+      assert.ok(contrast(getEditorialToolColor(id, "light"), light) >= 3, `${id} light on ${light}`);
+    }
+  }
+
+  const report = {
+    total_tokens: 1_200_000,
+    input_tokens: 300_000,
+    cache_tokens: 850_000,
+    output_tokens: 50_000,
+    total_turns: 9,
+    tools: [
+      { id: "grok", name: "Grok CLI", total_tokens: 700_000 },
+      { id: "cursor", name: "Grok Build", total_tokens: 500_000 },
+    ],
+  };
+  const caption = buildShareCaption({ stats: { keys: 1500, aiTotal: 9 }, aiUsage: report });
+  assert.ok(typeof caption === "string" && caption.length > 0);
+  const ach = computeVibeAchievements({
+    keys: 1500,
+    aiTurns: 9,
+    totalTokens: report.total_tokens,
+    inputTokens: report.input_tokens,
+    cacheTokens: report.cache_tokens,
+    outputTokens: report.output_tokens,
+  });
+  assert.equal(ach.hasAi, true);
 });

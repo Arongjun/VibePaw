@@ -77,3 +77,59 @@ test("filterEnabledAiStatuses silences disabled Orca without affecting other too
   assert.equal(claudeEntry.enabled, true);
   assert.equal(claudeEntry.state, "attention");
 });
+
+test("AI_TOOLS_CATALOG lists 12 tools including Cursor / Grok Build and Grok CLI with warm-paper colors", () => {
+  assert.equal(AI_TOOLS_CATALOG.length, 12);
+  const ids = AI_TOOLS_CATALOG.map((t) => t.id);
+  assert.equal(new Set(ids).size, 12, "tool ids must be unique");
+  const cursor = getAiToolMeta("cursor");
+  assert.equal(cursor.name, "Cursor / Grok Build");
+  assert.equal(cursor.shortName, "Cursor");
+  assert.equal(cursor.color, "#917eb0");
+  const grok = getAiToolMeta("grok");
+  assert.equal(grok.name, "Grok CLI");
+  assert.equal(grok.shortName, "Grok");
+  assert.equal(grok.color, "#c9855a");
+  assert.equal(getAiToolColor("grok"), "#c9855a");
+});
+
+test("backend dynamic status.name (e.g. Grok Build) passes through menu entries and per-tool toggles", () => {
+  const statuses = [
+    { id: "cursor", name: "Grok Build", state: "working", detail: "思考中…", installed: true },
+    { id: "grok", name: "Grok CLI", state: "attention", detail: "待确认", installed: true },
+  ];
+  const entries = buildAiToolsMenuEntries(statuses, new Set());
+  assert.equal(entries.length, 12);
+  const cursor = entries.find((e) => e.id === "cursor");
+  assert.equal(cursor.name, "Grok Build", "dynamic backend name must not be overridden by catalog name");
+  assert.equal(cursor.state, "working");
+  assert.equal(cursor.color, "#917eb0");
+  const grok = entries.find((e) => e.id === "grok");
+  assert.equal(grok.name, "Grok CLI");
+  assert.equal(grok.state, "attention");
+
+  // Absent from backend → catalog fallback name
+  const fallback = buildAiToolsMenuEntries([], new Set()).find((e) => e.id === "cursor");
+  assert.equal(fallback.name, "Cursor / Grok Build");
+  assert.equal(fallback.installed, false);
+
+  // Disabling grok silences only grok
+  const off = toggleDisabledAiTool(new Set(), "grok");
+  const filtered = filterEnabledAiStatuses(statuses, off.disabledSet);
+  assert.equal(filtered[0].name, "Grok Build");
+  assert.equal(filtered[0].state, "working");
+  assert.equal(filtered[1].state, "idle");
+  assert.equal(filtered[1].detail, "");
+  const offEntries = buildAiToolsMenuEntries(statuses, off.disabledSet);
+  assert.equal(offEntries.find((e) => e.id === "grok").enabled, false);
+  assert.equal(offEntries.find((e) => e.id === "cursor").enabled, true);
+  assert.equal(offEntries.filter((e) => e.enabled).length, 11);
+});
+
+test("static menu fallback summary matches the 12-tool catalog", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["../src/pet-menu.html", "../src/index.html"]) {
+    const html = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.ok(html.includes(`监控子项 · ${AI_TOOLS_CATALOG.length}/${AI_TOOLS_CATALOG.length}`), file);
+  }
+});
