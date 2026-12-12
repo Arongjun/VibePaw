@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
@@ -17,6 +17,8 @@ const CONFIG_LIMIT: usize = 16 * 1024;
 const MAX_WINDOWS: usize = 24;
 const MAX_OCCLUDERS: usize = 48;
 const INTERACTIVE_TIMEOUT_MS: u64 = 15_000;
+const INTERACTIVE_HARD_LIMIT: Duration = Duration::from_millis(INTERACTIVE_TIMEOUT_MS);
+pub(crate) const MAX_SCANNED_WINDOWS: usize = 512;
 const SURFACE_HEARTBEAT_MS: u64 = 500;
 const DRAG_BOOST_MS: u64 = 600;
 const PANEL_W: f64 = 316.0;
@@ -25,6 +27,11 @@ const PANEL_H: f64 = 520.0;
 static SNOW_OVERLAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SNOW_INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static SNOW_CAPTURE: AtomicBool = AtomicBool::new(false);
+static SNOW_ESC_PRESSED: AtomicBool = AtomicBool::new(false);
+static INTERACTIVE_ARMED_AT_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+static OVERLAY_OWNER: AtomicU64 = AtomicU64::new(0);
+static GUARD_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+static LIFECYCLE: Mutex<()> = Mutex::new(());
 static SAVE_BATTERY: AtomicBool = AtomicBool::new(false);
 static POLL_GEN: AtomicU64 = AtomicU64::new(0);
 static OVERLAY_BUILDING: AtomicBool = AtomicBool::new(false);
@@ -313,7 +320,7 @@ pub(crate) struct InteractiveWatchdog {
     interactive: bool,
     capture: bool,
     fullscreen: bool,
-    last_touch_ms: u64,
+    armed_at: Option<Instant>,
 }
 
 impl Default for InteractiveWatchdog {
@@ -322,36 +329,50 @@ impl Default for InteractiveWatchdog {
             interactive: false,
             capture: false,
             fullscreen: false,
-            last_touch_ms: 0,
+            armed_at: None,
         }
     }
 }
 
 impl InteractiveWatchdog {
-    fn on_esc(&mut self) {
+    fn arm(&mut self, now: Instant) {
+        self.interactive = true;
+        self.armed_at = Some(now);
+    }
+
+    fn release(&mut self) {
         self.interactive = false;
         self.capture = false;
+        self.armed_at = None;
+    }
+
+    fn on_esc(&mut self) {
+        self.release();
     }
 
     fn on_blur(&mut self) {
-        self.capture = false;
+        self.release();
     }
 
-    fn on_timeout(&mut self, now_ms: u64) -> bool {
-        if self.interactive && now_ms.saturating_sub(self.last_touch_ms) >= INTERACTIVE_TIMEOUT_MS {
-            self.interactive = false;
-            self.capture = false;
-            true
-        } else {
-            false
+    fn on_hard_limit(&mut self, now: Instant) -> bool {
+        let expired = self
+            .armed_at
+            .is_some_and(|start| now.saturating_duration_since(start) >= INTERACTIVE_HARD_LIMIT);
+        if !expired {
+            return false;
         }
+        let was_live = self.interactive || self.capture;
+        self.release();
+        was_live
     }
 
     fn on_fullscreen(&mut self) {
         self.fullscreen = true;
-        self.interactive = false;
-        self.capture = false;
+        self.release();
     }
+
+    /// 悬停只记录命中，不移动单调时钟的开启时刻。
+    fn note_hover(&mut self, _now: Instant) {}
 
     fn reconcile_capture(&mut self, overlay: bool, hover: bool) {
         self.capture = overlay && self.interactive && !self.fullscreen && hover;
@@ -420,9 +441,140 @@ fn platform_name() -> &'static str {
 fn sync_flags(inner: &Inner) {
     SNOW_INTERACTIVE.store(inner.watchdog.interactive, Ordering::SeqCst);
     SNOW_CAPTURE.store(inner.watchdog.capture, Ordering::SeqCst);
+    sync_deadline(&inner.watchdog);
 }
 
-pub(crate) fn authorize(cmd: SnowCmd, label: &str, enabling_interactive: bool) -> Result<(), String> {
+fn lifecycle_lock() -> MutexGuard<'static, ()> {
+    LIFECYCLE.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn mono_origin() -> &'static Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now)
+}
+
+fn mono_ms() -> u64 {
+    mono_origin().elapsed().as_millis() as u64
+}
+
+fn sync_deadline(watchdog: &InteractiveWatchdog) {
+    match watchdog.armed_at {
+        Some(start) => {
+            let ms = start.saturating_duration_since(*mono_origin()).as_millis() as u64;
+            INTERACTIVE_ARMED_AT_MS.store(ms, Ordering::SeqCst);
+        }
+        None => INTERACTIVE_ARMED_AT_MS.store(u64::MAX, Ordering::SeqCst),
+    }
+}
+
+fn deadline_expired() -> bool {
+    hard_limit_expired(INTERACTIVE_ARMED_AT_MS.load(Ordering::SeqCst), mono_ms())
+}
+
+fn take_escape() -> bool {
+    SNOW_ESC_PRESSED.swap(false, Ordering::SeqCst)
+}
+
+pub(crate) fn note_escape_pressed() {
+    SNOW_ESC_PRESSED.store(true, Ordering::SeqCst);
+    if let Ok(slot) = GUARD_THREAD.try_lock() {
+        if let Some(thread) = slot.as_ref() {
+            thread.unpark();
+        }
+    }
+}
+
+pub(crate) fn hard_limit_expired(armed_at_ms: u64, now_ms: u64) -> bool {
+    armed_at_ms != u64::MAX && now_ms.saturating_sub(armed_at_ms) >= INTERACTIVE_TIMEOUT_MS
+}
+
+pub(crate) fn present_allowed(
+    enabled: bool,
+    fs_hidden: bool,
+    generation: u64,
+    my_gen: u64,
+) -> bool {
+    enabled && !fs_hidden && generation == my_gen
+}
+
+pub(crate) fn session_generation_ok(enabled: bool, generation: u64, my_gen: u64) -> bool {
+    enabled && generation == my_gen
+}
+
+pub(crate) fn may_show_overlay(
+    passthrough_ok: bool,
+    enabled: bool,
+    fs_hidden: bool,
+    generation: u64,
+    my_gen: u64,
+) -> bool {
+    passthrough_ok && present_allowed(enabled, fs_hidden, generation, my_gen)
+}
+
+pub(crate) fn may_reset_interactive_deadline(label: &str, enabling: bool) -> bool {
+    enabling && matches!(label, "main" | "pet-menu" | "snow-panel")
+}
+
+pub(crate) fn preempt_reason(escape_pending: bool, hard_expired: bool) -> Option<&'static str> {
+    if escape_pending {
+        Some("esc")
+    } else if hard_expired {
+        Some("hard-limit")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn fixed_buf_can_write(len: usize, cap: usize) -> bool {
+    len < cap
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScanBudget {
+    pub scanned: usize,
+    pub windows: usize,
+    pub occluders: usize,
+}
+
+impl ScanBudget {
+    pub fn begin_item(&mut self) -> bool {
+        if self.scanned >= MAX_SCANNED_WINDOWS {
+            return false;
+        }
+        self.scanned += 1;
+        true
+    }
+
+    pub fn accept_window(&mut self) -> bool {
+        if !fixed_buf_can_write(self.windows, MAX_WINDOWS) {
+            return false;
+        }
+        self.windows += 1;
+        true
+    }
+
+    pub fn accept_occluder(&mut self) -> bool {
+        if !fixed_buf_can_write(self.occluders, MAX_OCCLUDERS) {
+            return false;
+        }
+        self.occluders += 1;
+        true
+    }
+
+    pub fn surfaces_full(&self) -> bool {
+        self.windows >= MAX_WINDOWS && self.occluders >= MAX_OCCLUDERS
+    }
+
+    pub fn should_stop(&self) -> bool {
+        self.scanned >= MAX_SCANNED_WINDOWS || self.surfaces_full()
+    }
+}
+
+pub(crate) fn authorize(
+    cmd: SnowCmd,
+    label: &str,
+    enabling_interactive: bool,
+) -> Result<(), String> {
     let writers = matches!(label, "main" | "pet-menu" | "snow-panel");
     let overlay = label == "snow-overlay";
     let ok = match cmd {
@@ -749,13 +901,22 @@ fn save_state_config(cfg: &SnowSceneConfig) -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub(crate) fn macos_local(global_x: f64, global_y: f64, origin_x: f64, origin_y: f64) -> (f64, f64) {
+pub(crate) fn macos_local(
+    global_x: f64,
+    global_y: f64,
+    origin_x: f64,
+    origin_y: f64,
+) -> (f64, f64) {
     (global_x - origin_x, global_y - origin_y)
 }
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_local(px: f64, py: f64, mon_px: f64, mon_py: f64, scale: f64) -> (f64, f64) {
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let x = if px.is_finite() && mon_px.is_finite() {
         (px - mon_px) / scale
     } else {
@@ -786,7 +947,8 @@ pub(crate) fn dock_surface(
     inset: f64,
     estimated: bool,
 ) -> Option<SnowDockDto> {
-    if !glass_x.is_finite() || !glass_y.is_finite() || !glass_w.is_finite() || !glass_h.is_finite() {
+    if !glass_x.is_finite() || !glass_y.is_finite() || !glass_w.is_finite() || !glass_h.is_finite()
+    {
         return None;
     }
     if glass_h < 8.0 || glass_w < 40.0 {
@@ -819,7 +981,11 @@ fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
         (phys_x / scale, phys_y / scale)
     }
 }
@@ -894,13 +1060,36 @@ fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
         && (left.scale - right.scale).abs() < 0.01
 }
 
+fn present_is_blocked(app: &AppHandle, gen: u64) -> bool {
+    let Some(state) = app.try_state::<Arc<SnowState>>() else {
+        return true;
+    };
+    let _life = lifecycle_lock();
+    let inner = lock(state.as_ref());
+    !present_allowed(
+        inner.config.enabled,
+        inner.fs_hidden,
+        POLL_GEN.load(Ordering::SeqCst),
+        gen,
+    )
+}
+
 fn schedule_chrome(app: &AppHandle, ignore: bool) {
+    let gen = POLL_GEN.load(Ordering::SeqCst);
+    let blocked = present_is_blocked(app, gen);
     let app = app.clone();
-    let _ = app.clone().run_on_main_thread(move || apply_native(&app, ignore));
+    let _ = app.clone().run_on_main_thread(move || {
+        let present = if blocked {
+            false
+        } else {
+            !present_is_blocked(&app, gen)
+        };
+        apply_native(&app, ignore, present);
+    });
 }
 
 #[cfg(target_os = "macos")]
-fn apply_native(app: &AppHandle, ignore: bool) {
+fn apply_native(app: &AppHandle, ignore: bool, present: bool) {
     let Some(overlay) = app.get_webview_window("snow-overlay") else {
         return;
     };
@@ -908,7 +1097,10 @@ fn apply_native(app: &AppHandle, ignore: bool) {
     let Ok(ns) = overlay.ns_window() else {
         return;
     };
-    crate::snow_platform_mac::configure_overlay(ns, ignore);
+    let _ = crate::snow_platform_mac::configure_overlay(ns, ignore, present);
+    if !present {
+        return;
+    }
     let number = crate::snow_platform_mac::window_number(ns);
     for label in ["main", "pet-menu", "snow-panel"] {
         if let Some(win) = app.get_webview_window(label) {
@@ -920,7 +1112,7 @@ fn apply_native(app: &AppHandle, ignore: bool) {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_native(app: &AppHandle, ignore: bool) {
+fn apply_native(app: &AppHandle, ignore: bool, present: bool) {
     let Some(overlay) = app.get_webview_window("snow-overlay") else {
         return;
     };
@@ -928,7 +1120,10 @@ fn apply_native(app: &AppHandle, ignore: bool) {
     let Ok(hwnd) = overlay.hwnd() else {
         return;
     };
-    crate::snow_platform_win::configure_overlay(hwnd.0 as usize, ignore);
+    let _ = crate::snow_platform_win::configure_overlay(hwnd.0 as usize, ignore, present);
+    if !present {
+        return;
+    }
     for label in ["main", "pet-menu", "snow-panel"] {
         if let Some(win) = app.get_webview_window(label) {
             if let Ok(other) = win.hwnd() {
@@ -939,7 +1134,8 @@ fn apply_native(app: &AppHandle, ignore: bool) {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn apply_native(app: &AppHandle, ignore: bool) {
+fn apply_native(app: &AppHandle, ignore: bool, present: bool) {
+    let _ = present;
     if let Some(overlay) = app.get_webview_window("snow-overlay") {
         let _ = overlay.set_ignore_cursor_events(ignore);
     }
@@ -956,25 +1152,204 @@ fn place_overlay(win: &tauri::WebviewWindow, host: &BoundDisplay) {
     ));
 }
 
-fn ensure_thread(app: &AppHandle, state: &Arc<SnowState>) {
+fn session_live(state: &SnowState, gen: u64) -> bool {
+    session_generation_ok(
+        lock(state).config.enabled,
+        POLL_GEN.load(Ordering::SeqCst),
+        gen,
+    ) && SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst)
+}
+
+fn current_foreground_pid() -> u32 {
+    #[cfg(target_os = "macos")]
+    {
+        crate::snow_platform_mac::front_pid()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::snow_platform_win::foreground_pid()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        0
+    }
+}
+
+enum ReleaseKind {
+    Escape,
+    Blur,
+    Deadline,
+}
+
+fn force_release_interactive(app: &AppHandle, state: &SnowState, kind: ReleaseKind) {
+    let changed = {
+        let mut inner = lock(state);
+        let before = inner.watchdog.interactive || inner.watchdog.capture;
+        if !before && inner.watchdog.armed_at.is_none() {
+            return;
+        }
+        match kind {
+            ReleaseKind::Escape => inner.watchdog.on_esc(),
+            ReleaseKind::Blur => inner.watchdog.on_blur(),
+            ReleaseKind::Deadline => {
+                if !inner.watchdog.on_hard_limit(Instant::now()) {
+                    return;
+                }
+            }
+        }
+        inner.last_hover = false;
+        inner.config.interactive_mode = false;
+        sync_flags(&inner);
+        before
+    };
+    schedule_chrome(app, true);
+    if changed {
+        emit_config(app, state);
+        emit_env(app, state);
+    }
+}
+
+fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
+    let mut seen_pid = 0u32;
+    while session_live(&state, gen) {
+        std::thread::park_timeout(Duration::from_millis(20));
+        if !session_live(&state, gen) {
+            break;
+        }
+        if let Some(reason) = preempt_reason(take_escape(), deadline_expired()) {
+            let kind = if reason == "esc" {
+                ReleaseKind::Escape
+            } else {
+                ReleaseKind::Deadline
+            };
+            force_release_interactive(&app, &state, kind);
+        }
+        let pid = current_foreground_pid();
+        if pid == 0 {
+            continue;
+        }
+        let ours = std::process::id();
+        if seen_pid != 0
+            && pid != seen_pid
+            && pid != ours
+            && (SNOW_INTERACTIVE.load(Ordering::SeqCst) || SNOW_CAPTURE.load(Ordering::SeqCst))
+        {
+            force_release_interactive(&app, &state, ReleaseKind::Blur);
+        }
+        seen_pid = pid;
+    }
+}
+
+fn claim_overlay_owner(state: &SnowState, my_gen: u64) -> bool {
+    let _life = lifecycle_lock();
+    let inner = lock(state);
+    if !may_show_overlay(
+        true,
+        inner.config.enabled,
+        inner.fs_hidden,
+        POLL_GEN.load(Ordering::SeqCst),
+        my_gen,
+    ) {
+        return false;
+    }
+    OVERLAY_OWNER.store(my_gen, Ordering::SeqCst);
+    true
+}
+
+fn confirm_passthrough(win: &tauri::WebviewWindow) -> Result<(), String> {
+    win.set_ignore_cursor_events(true)
+        .map_err(|err| format!("穿透设置失败: {err}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        let ns = win
+            .ns_window()
+            .map_err(|err| format!("穿透设置失败: {err}"))?;
+        if !crate::snow_platform_mac::enforce_mouse_passthrough(ns) {
+            return Err("穿透设置失败".to_string());
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd = win.hwnd().map_err(|err| format!("穿透设置失败: {err}"))?;
+        if !crate::snow_platform_win::enforce_mouse_passthrough(hwnd.0 as usize) {
+            return Err("穿透设置失败".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn present_now(win: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ns) = win.ns_window() {
+        crate::snow_platform_mac::present_overlay(ns);
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = win.hwnd() {
+        crate::snow_platform_win::present_overlay(hwnd.0 as usize);
+    }
+}
+
+fn ensure_thread(app: &AppHandle, state: &Arc<SnowState>, my_gen: u64) {
+    if !session_generation_ok(
+        lock(state).config.enabled,
+        POLL_GEN.load(Ordering::SeqCst),
+        my_gen,
+    ) {
+        return;
+    }
     if SNOW_OVERLAY_ACTIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    let gen = POLL_GEN.load(Ordering::SeqCst);
-    let app = app.clone();
-    let state = Arc::clone(state);
+    if !session_generation_ok(
+        lock(state).config.enabled,
+        POLL_GEN.load(Ordering::SeqCst),
+        my_gen,
+    ) {
+        SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
+        if OVERLAY_OWNER.load(Ordering::SeqCst) == my_gen {
+            OVERLAY_OWNER.store(0, Ordering::SeqCst);
+            if let Some(win) = app.get_webview_window("snow-overlay") {
+                let _ = win.destroy();
+            }
+        }
+        return;
+    }
+    let poll_app = app.clone();
+    let poll_state = Arc::clone(state);
     if std::thread::Builder::new()
         .name("snow-poll".to_string())
-        .spawn(move || poll_loop(app, state, gen))
+        .spawn(move || poll_loop(poll_app, poll_state, my_gen))
         .is_err()
     {
         SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
+        return;
+    }
+    let guard_app = app.clone();
+    let guard_state = Arc::clone(state);
+    if let Ok(handle) = std::thread::Builder::new()
+        .name("snow-guard".to_string())
+        .spawn(move || guard_loop(guard_app, guard_state, my_gen))
+    {
+        if let Ok(mut slot) = GUARD_THREAD.lock() {
+            *slot = Some(handle.thread().clone());
+        }
     }
 }
 
 fn ensure_overlay(app: &AppHandle, state: &Arc<SnowState>) -> Result<(), String> {
+    let my_gen = POLL_GEN.load(Ordering::SeqCst);
+    if !session_generation_ok(
+        lock(state).config.enabled,
+        POLL_GEN.load(Ordering::SeqCst),
+        my_gen,
+    ) {
+        return Err("飘雪代次已过期".to_string());
+    }
     if app.get_webview_window("snow-overlay").is_some() {
-        ensure_thread(app, state);
+        if !claim_overlay_owner(state, my_gen) {
+            return Err("飘雪代次已过期".to_string());
+        }
+        ensure_thread(app, state, my_gen);
         schedule_chrome(app, true);
         return Ok(());
     }
@@ -985,6 +1360,9 @@ fn ensure_overlay(app: &AppHandle, state: &Arc<SnowState>) -> Result<(), String>
         return Ok(());
     }
     let _guard = FlagGuard(&OVERLAY_BUILDING);
+    if !claim_overlay_owner(state, my_gen) {
+        return Err("飘雪代次已过期".to_string());
+    }
     let host = resolve_host(app).ok_or_else(|| "无法定位飘雪显示器".to_string())?;
     {
         let mut inner = lock(state.as_ref());
@@ -998,40 +1376,64 @@ fn ensure_overlay(app: &AppHandle, state: &Arc<SnowState>) -> Result<(), String>
         inner.front_pid = 0;
         inner.last_env = None;
     }
-    let win = WebviewWindowBuilder::new(app, "snow-overlay", WebviewUrl::App("snow-overlay.html".into()))
-        .title("飘雪")
-        .inner_size(host.screen_w, host.screen_h)
-        .position(host.logical_x, host.logical_y)
-        .transparent(true)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .focused(false)
-        .visible(false)
-        .build()
-        .map_err(|err| format!("无法创建飘雪层: {err}"))?;
+    let win = WebviewWindowBuilder::new(
+        app,
+        "snow-overlay",
+        WebviewUrl::App("snow-overlay.html".into()),
+    )
+    .title("飘雪")
+    .inner_size(host.screen_w, host.screen_h)
+    .position(host.logical_x, host.logical_y)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false)
+    .visible(false)
+    .build()
+    .map_err(|err| format!("无法创建飘雪层: {err}"))?;
     let _ = win.set_focusable(false);
     place_overlay(&win, &host);
-    let _ = win.show();
-    ensure_thread(app, state);
+    if let Err(err) = confirm_passthrough(&win) {
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
+        let _ = win.destroy();
+        return Err(err);
+    }
+    if !claim_overlay_owner(state, my_gen) {
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
+        let _ = win.destroy();
+        return Err("全屏隐藏或代次过期，已中止显示".to_string());
+    }
+    if let Err(err) = win.show() {
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
+        let _ = win.destroy();
+        return Err(format!("无法显示飘雪层: {err}"));
+    }
+    present_now(&win);
+    if !claim_overlay_owner(state, my_gen) {
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
+        let _ = win.destroy();
+        return Err("飘雪代次已过期".to_string());
+    }
+    ensure_thread(app, state, my_gen);
     schedule_chrome(app, true);
     Ok(())
 }
 
 fn shutdown_overlay(app: &AppHandle, state: &SnowState) {
-    SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
-    SNOW_INTERACTIVE.store(false, Ordering::SeqCst);
-    SNOW_CAPTURE.store(false, Ordering::SeqCst);
-    POLL_GEN.fetch_add(1, Ordering::SeqCst);
     {
+        let _life = lifecycle_lock();
+        SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
+        SNOW_INTERACTIVE.store(false, Ordering::SeqCst);
+        SNOW_CAPTURE.store(false, Ordering::SeqCst);
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
         let mut inner = lock(state);
         inner.fs_hidden = false;
-        inner.watchdog.interactive = false;
-        inner.watchdog.capture = false;
+        inner.watchdog.release();
         inner.last_hover = false;
         sync_flags(&inner);
     }
@@ -1040,37 +1442,71 @@ fn shutdown_overlay(app: &AppHandle, state: &SnowState) {
     }
 }
 
-fn commit_config(app: &AppHandle, state: &Arc<SnowState>, mut next: SnowSceneConfig) -> Result<SnowSceneConfig, String> {
-    next.interactive_mode = false;
-    let was_active = SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst);
-    let prev_enabled = lock(state.as_ref()).config.enabled;
-    let enabling = next.enabled && !was_active;
-    let disabling = !next.enabled && (was_active || prev_enabled);
-    save_state_config(&next)?;
-    {
-        let mut inner = lock(state.as_ref());
-        if enabling {
-            inner.watchdog = InteractiveWatchdog::default();
-            inner.last_hover = false;
-            sync_flags(&inner);
-        }
-        if disabling {
-            inner.watchdog.interactive = false;
-            inner.watchdog.capture = false;
-            inner.last_hover = false;
-            sync_flags(&inner);
-        }
-        inner.config = next;
+fn retire_stale_session(app: &AppHandle, my_gen: u64) {
+    let owns =
+        OVERLAY_OWNER.load(Ordering::SeqCst) == my_gen && POLL_GEN.load(Ordering::SeqCst) != my_gen;
+    if !owns {
+        return;
     }
+    if OVERLAY_OWNER
+        .compare_exchange(my_gen, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        if let Some(win) = app.get_webview_window("snow-overlay") {
+            let _ = win.destroy();
+        }
+    }
+}
+
+fn commit_config(
+    app: &AppHandle,
+    state: &Arc<SnowState>,
+    mut next: SnowSceneConfig,
+) -> Result<SnowSceneConfig, String> {
+    next.interactive_mode = false;
+    save_state_config(&next)?;
+    let (enabling, disabling) = {
+        let _life = lifecycle_lock();
+        let was_active = SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst);
+        let prev_enabled = lock(state.as_ref()).config.enabled;
+        let enabling = next.enabled && !was_active;
+        let disabling = !next.enabled && (was_active || prev_enabled);
+        if enabling || disabling {
+            POLL_GEN.fetch_add(1, Ordering::SeqCst);
+        }
+        {
+            let mut inner = lock(state.as_ref());
+            if enabling {
+                inner.watchdog = InteractiveWatchdog::default();
+                inner.last_hover = false;
+                inner.fs_hidden = false;
+                sync_flags(&inner);
+            }
+            if disabling {
+                inner.watchdog.release();
+                inner.last_hover = false;
+                sync_flags(&inner);
+            }
+            inner.config = next;
+        }
+        (enabling, disabling)
+    };
     if enabling {
         if let Err(err) = ensure_overlay(app, state) {
-            let mut inner = lock(state.as_ref());
-            inner.config.enabled = false;
-            inner.watchdog = InteractiveWatchdog::default();
-            sync_flags(&inner);
-            let _ = save_state_config(&inner.config);
-            SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
-            POLL_GEN.fetch_add(1, Ordering::SeqCst);
+            {
+                let _life = lifecycle_lock();
+                let mut inner = lock(state.as_ref());
+                inner.config.enabled = false;
+                inner.watchdog = InteractiveWatchdog::default();
+                sync_flags(&inner);
+                let _ = save_state_config(&inner.config);
+                SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
+                OVERLAY_OWNER.store(0, Ordering::SeqCst);
+                POLL_GEN.fetch_add(1, Ordering::SeqCst);
+            }
+            if let Some(win) = app.get_webview_window("snow-overlay") {
+                let _ = win.destroy();
+            }
             return Err(err);
         }
     } else if disabling {
@@ -1094,7 +1530,8 @@ fn emit_config(app: &AppHandle, state: &SnowState) {
 }
 
 fn env_event(inner: &Inner, host: Option<&BoundDisplay>, sample: &PlatformSample) -> SnowEnvEvent {
-    let effective = inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
+    let effective =
+        inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
     let _ = host;
     SnowEnvEvent {
         fullscreen_active: sample.fullscreen,
@@ -1143,7 +1580,8 @@ fn environment_from(
     sample: &PlatformSample,
     inner: &Inner,
 ) -> SnowEnvironmentDto {
-    let effective = inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
+    let effective =
+        inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
     SnowEnvironmentDto {
         fullscreen_active: sample.fullscreen,
         battery_saver_active: sample.battery_saver,
@@ -1176,7 +1614,10 @@ fn environment_snapshot(app: &AppHandle, state: &SnowState) -> SnowEnvironmentDt
         return empty_env();
     };
     let mut sample = sample_platform(&host, false);
-    let (windows, occluders) = cap_surfaces(std::mem::take(&mut sample.windows), std::mem::take(&mut sample.occluders));
+    let (windows, occluders) = cap_surfaces(
+        std::mem::take(&mut sample.windows),
+        std::mem::take(&mut sample.occluders),
+    );
     sample.windows = windows;
     sample.occluders = occluders;
     let inner = lock(state);
@@ -1245,15 +1686,34 @@ fn dock_changed(prev: &Option<SnowDockDto>, next: &Option<SnowDockDto>) -> bool 
 }
 
 fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
-    while SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst) && POLL_GEN.load(Ordering::SeqCst) == gen {
+    while session_live(&state, gen) {
+        if let Some(reason) = preempt_reason(take_escape(), deadline_expired()) {
+            let kind = if reason == "esc" {
+                ReleaseKind::Escape
+            } else {
+                ReleaseKind::Deadline
+            };
+            force_release_interactive(&app, &state, kind);
+        }
+        if !session_live(&state, gen) {
+            break;
+        }
         let started = Instant::now();
-        let _ = catch_unwind(AssertUnwindSafe(|| poll_tick(&app, &state)));
-        if POLL_GEN.load(Ordering::SeqCst) != gen || !SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst) {
+        let _ = catch_unwind(AssertUnwindSafe(|| poll_tick(&app, &state, gen)));
+        if !session_live(&state, gen) {
             break;
         }
         let interval = current_interval(&state);
-        sleep_until_stop(interval.saturating_sub(started.elapsed()), gen);
+        if !sleep_until_stop(
+            interval.saturating_sub(started.elapsed()),
+            &app,
+            &state,
+            gen,
+        ) {
+            break;
+        }
     }
+    retire_stale_session(&app, gen);
 }
 
 fn current_interval(state: &SnowState) -> Duration {
@@ -1270,21 +1730,30 @@ fn current_interval(state: &SnowState) -> Duration {
     Duration::from_millis(50)
 }
 
-fn sleep_until_stop(total: Duration, gen: u64) {
-    let step = Duration::from_millis(50);
+fn sleep_until_stop(total: Duration, app: &AppHandle, state: &SnowState, gen: u64) -> bool {
+    let step = Duration::from_millis(20);
     let mut left = total;
     while !left.is_zero() {
-        if POLL_GEN.load(Ordering::SeqCst) != gen || !SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst) {
-            return;
+        if !session_live(state, gen) {
+            return false;
+        }
+        if let Some(reason) = preempt_reason(take_escape(), deadline_expired()) {
+            let kind = if reason == "esc" {
+                ReleaseKind::Escape
+            } else {
+                ReleaseKind::Deadline
+            };
+            force_release_interactive(app, state, kind);
         }
         let nap = left.min(step);
         std::thread::sleep(nap);
         left = left.saturating_sub(nap);
     }
+    session_live(state, gen)
 }
 
-fn poll_tick(app: &AppHandle, state: &SnowState) {
-    if !SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst) {
+fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
+    if !session_live(state, gen) {
         return;
     }
     if app.get_webview_window("snow-overlay").is_none() {
@@ -1300,7 +1769,11 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
     };
     let (keep_fs, bounds_changed) = {
         let inner = lock(state);
-        let changed = inner.bound.as_ref().map(|bound| !same_host(bound, &host)).unwrap_or(true);
+        let changed = inner
+            .bound
+            .as_ref()
+            .map(|bound| !same_host(bound, &host))
+            .unwrap_or(true);
         (inner.fs_latched, changed)
     };
     if bounds_changed {
@@ -1312,7 +1785,13 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
             place_overlay(&win, &host);
         }
     }
+    if !session_live(state, gen) {
+        return;
+    }
     let mut sample = sample_platform(&host, keep_fs);
+    if !session_live(state, gen) {
+        return;
+    }
     let (windows, occluders) = cap_surfaces(
         std::mem::take(&mut sample.windows),
         std::mem::take(&mut sample.occluders),
@@ -1331,6 +1810,9 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
     };
     {
         let mut inner = lock(state);
+        if POLL_GEN.load(Ordering::SeqCst) != gen || !inner.config.enabled {
+            return;
+        }
         if inner.bound.is_none() {
             inner.bound = Some(host.clone());
         }
@@ -1342,7 +1824,7 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
         } else if sample.front_pid != 0
             && sample.front_pid != inner.front_pid
             && sample.front_pid != our_pid
-            && inner.watchdog.capture
+            && (inner.watchdog.capture || inner.watchdog.interactive)
         {
             inner.watchdog.on_blur();
             inner.last_hover = false;
@@ -1360,7 +1842,7 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
             inner.watchdog.fullscreen = false;
             inner.fs_latched = false;
         }
-        if inner.watchdog.on_timeout(now) {
+        if inner.watchdog.on_hard_limit(Instant::now()) {
             inner.last_hover = false;
         }
         let want_hide = sample.fullscreen && inner.config.avoid_fullscreen;
@@ -1379,7 +1861,8 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
         }
         let dock_delta = dock_changed(&inner.prev_dock, &sample.dock);
         let occ_delta = occluders_changed(&inner.prev_occluders, &sample.occluders);
-        let due = inner.last_surfaces_ms == 0 || now.saturating_sub(inner.last_surfaces_ms) >= SURFACE_HEARTBEAT_MS;
+        let due = inner.last_surfaces_ms == 0
+            || now.saturating_sub(inner.last_surfaces_ms) >= SURFACE_HEARTBEAT_MS;
         if geom || dock_delta || occ_delta || space || due {
             inner.last_surfaces_ms = now;
             inner.prev_windows = sample.windows.clone();
@@ -1400,7 +1883,8 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
                 occluders: sample.occluders.clone(),
             });
         }
-        let effective = inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
+        let effective =
+            inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
         SAVE_BATTERY.store(effective, Ordering::Relaxed);
         inner.last_sample = sample;
         sync_flags(&inner);
@@ -1425,20 +1909,58 @@ fn poll_tick(app: &AppHandle, state: &SnowState) {
         }
     }
     if outcome.hide {
-        if let Some(win) = app.get_webview_window("snow-overlay") {
-            let _ = win.hide();
+        let allow_hide = {
+            let inner = lock(state);
+            POLL_GEN.load(Ordering::SeqCst) == gen && inner.config.enabled && inner.fs_hidden
+        };
+        if allow_hide {
+            if let Some(win) = app.get_webview_window("snow-overlay") {
+                let _ = win.hide();
+            }
         }
     }
     if outcome.show {
-        if let Some(win) = app.get_webview_window("snow-overlay") {
-            let _ = win.show();
+        let allow_show = {
+            let inner = lock(state);
+            present_allowed(
+                inner.config.enabled,
+                inner.fs_hidden,
+                POLL_GEN.load(Ordering::SeqCst),
+                gen,
+            )
+        };
+        if allow_show {
+            if let Some(win) = app.get_webview_window("snow-overlay") {
+                let _ = win.show();
+            }
+            let still = {
+                let inner = lock(state);
+                present_allowed(
+                    inner.config.enabled,
+                    inner.fs_hidden,
+                    POLL_GEN.load(Ordering::SeqCst),
+                    gen,
+                )
+            };
+            if !still {
+                if let Some(win) = app.get_webview_window("snow-overlay") {
+                    let _ = win.hide();
+                }
+            }
         }
     }
-    if outcome.hide || outcome.show || outcome.raise || outcome.chrome_ignore.is_some() || bounds_changed {
+    if outcome.hide
+        || outcome.show
+        || outcome.raise
+        || outcome.chrome_ignore.is_some()
+        || bounds_changed
+    {
         let ignore = if outcome.show || outcome.hide {
             true
         } else {
-            outcome.chrome_ignore.unwrap_or(!SNOW_CAPTURE.load(Ordering::SeqCst))
+            outcome
+                .chrome_ignore
+                .unwrap_or(!SNOW_CAPTURE.load(Ordering::SeqCst))
         };
         schedule_chrome(app, ignore);
     }
@@ -1478,7 +2000,11 @@ fn publish_pointer(app: &AppHandle, x: f64, y: f64, screen_w: f64, screen_h: f64
         return;
     }
     let now = now_ms();
-    let gap = if SAVE_BATTERY.load(Ordering::Relaxed) { 50 } else { 33 };
+    let gap = if SAVE_BATTERY.load(Ordering::Relaxed) {
+        50
+    } else {
+        33
+    };
     let last = LAST_POINTER_MS.load(Ordering::Relaxed);
     if now.saturating_sub(last) < gap {
         return;
@@ -1533,42 +2059,24 @@ pub fn on_global_pointer_physical(app: &AppHandle, x: f64, y: f64) {
 }
 
 pub fn on_global_escape(app: &AppHandle) {
-    if !SNOW_INTERACTIVE.load(Ordering::Relaxed) && !SNOW_CAPTURE.load(Ordering::Relaxed) {
-        return;
-    }
+    let _ = take_escape();
     let Some(state) = app.try_state::<Arc<SnowState>>() else {
+        SNOW_INTERACTIVE.store(false, Ordering::SeqCst);
+        SNOW_CAPTURE.store(false, Ordering::SeqCst);
+        INTERACTIVE_ARMED_AT_MS.store(u64::MAX, Ordering::SeqCst);
         return;
     };
-    {
-        let mut inner = lock(state.as_ref());
-        inner.watchdog.on_esc();
-        inner.last_hover = false;
-        inner.config.interactive_mode = false;
-        sync_flags(&inner);
-    }
-    schedule_chrome(app, true);
-    emit_config(app, state.as_ref());
-    emit_env(app, state.as_ref());
+    force_release_interactive(app, state.as_ref(), ReleaseKind::Escape);
 }
 
 pub fn on_overlay_blur(app: &AppHandle) {
-    if !SNOW_CAPTURE.load(Ordering::Relaxed) {
+    if !SNOW_CAPTURE.load(Ordering::SeqCst) && !SNOW_INTERACTIVE.load(Ordering::SeqCst) {
         return;
     }
     let Some(state) = app.try_state::<Arc<SnowState>>() else {
         return;
     };
-    {
-        let mut inner = lock(state.as_ref());
-        if !inner.watchdog.capture {
-            return;
-        }
-        inner.watchdog.on_blur();
-        inner.last_hover = false;
-        sync_flags(&inner);
-    }
-    schedule_chrome(app, true);
-    emit_env(app, state.as_ref());
+    force_release_interactive(app, state.as_ref(), ReleaseKind::Blur);
 }
 
 pub fn on_overlay_destroyed(app: &AppHandle) {
@@ -1576,6 +2084,8 @@ pub fn on_overlay_destroyed(app: &AppHandle) {
         SNOW_OVERLAY_ACTIVE.store(false, Ordering::SeqCst);
         SNOW_INTERACTIVE.store(false, Ordering::SeqCst);
         SNOW_CAPTURE.store(false, Ordering::SeqCst);
+        INTERACTIVE_ARMED_AT_MS.store(u64::MAX, Ordering::SeqCst);
+        OVERLAY_OWNER.store(0, Ordering::SeqCst);
         POLL_GEN.fetch_add(1, Ordering::SeqCst);
         return;
     };
@@ -1592,8 +2102,7 @@ pub fn on_overlay_destroyed(app: &AppHandle) {
             let _ = save_state_config(&inner.config);
             emit = true;
         } else {
-            inner.watchdog.interactive = false;
-            inner.watchdog.capture = false;
+            inner.watchdog.release();
             inner.last_hover = false;
         }
         sync_flags(&inner);
@@ -1601,6 +2110,7 @@ pub fn on_overlay_destroyed(app: &AppHandle) {
     let was_active = SNOW_OVERLAY_ACTIVE.swap(false, Ordering::SeqCst);
     SNOW_INTERACTIVE.store(false, Ordering::SeqCst);
     SNOW_CAPTURE.store(false, Ordering::SeqCst);
+    OVERLAY_OWNER.store(0, Ordering::SeqCst);
     if was_active {
         POLL_GEN.fetch_add(1, Ordering::SeqCst);
     }
@@ -1676,18 +2186,22 @@ pub async fn open_snow_panel(
     }
     let _guard = FlagGuard(&PANEL_BUILDING);
     let pos = crate::compute_side_window_pos(&app, PANEL_W, PANEL_H, 12.0, 0.0);
-    let mut builder = WebviewWindowBuilder::new(&app, "snow-panel", WebviewUrl::App("snow-panel.html".into()))
-        .title("冬日飘雪")
-        .inner_size(PANEL_W, PANEL_H)
-        .transparent(true)
-        .decorations(false)
-        .shadow(false)
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
-        .skip_taskbar(true)
-        .always_on_top(true)
-        .focused(true);
+    let mut builder = WebviewWindowBuilder::new(
+        &app,
+        "snow-panel",
+        WebviewUrl::App("snow-panel.html".into()),
+    )
+    .title("冬日飘雪")
+    .inner_size(PANEL_W, PANEL_H)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(true);
     if let Some(ref place) = pos {
         builder = builder.position(place.logical_x, place.logical_y);
     }
@@ -1722,11 +2236,16 @@ pub fn trigger_snow_action(
 ) -> Result<bool, String> {
     authorize(SnowCmd::TriggerAction, window.label(), false)?;
     let name = canonical_action(&action).ok_or_else(|| format!("unknown snow action: {action}"))?;
-    let active = SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst) && app.get_webview_window("snow-overlay").is_some();
+    let active = SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst)
+        && app.get_webview_window("snow-overlay").is_some();
     if !action_gate(active, name)? {
         return Ok(false);
     }
-    let _ = app.emit_to("snow-overlay", "snow-action", serde_json::json!({ "action": name }));
+    let _ = app.emit_to(
+        "snow-overlay",
+        "snow-action",
+        serde_json::json!({ "action": name }),
+    );
     Ok(true)
 }
 
@@ -1738,31 +2257,36 @@ pub fn set_snow_interactive(
     enabled: Option<bool>,
     hover_hit: Option<bool>,
 ) -> Result<SnowInteractiveStatus, String> {
-    authorize(SnowCmd::SetInteractive, window.label(), enabled == Some(true))?;
-    let now = now_ms();
+    authorize(
+        SnowCmd::SetInteractive,
+        window.label(),
+        enabled == Some(true),
+    )?;
     let (status, changed_interactive, changed_capture) = {
         let mut inner = lock(state.as_ref());
         let before_interactive = inner.watchdog.interactive;
         let before_capture = inner.watchdog.capture;
-        if enabled == Some(true) {
+        if may_reset_interactive_deadline(window.label(), enabled == Some(true)) {
             if inner.watchdog.fullscreen || inner.last_sample.fullscreen {
-                inner.watchdog.interactive = false;
-                inner.watchdog.capture = false;
+                inner.watchdog.release();
             } else {
-                inner.watchdog.interactive = true;
-                inner.watchdog.last_touch_ms = now;
+                inner.watchdog.arm(Instant::now());
             }
+        } else if enabled == Some(true) {
+            inner.watchdog.release();
         }
         if enabled == Some(false) {
-            inner.watchdog.interactive = false;
-            inner.watchdog.capture = false;
+            inner.watchdog.release();
             inner.last_hover = false;
         }
         if let Some(hit) = hover_hit {
             if hit {
-                inner.watchdog.last_touch_ms = now;
+                inner.watchdog.note_hover(Instant::now());
             }
             inner.last_hover = hit;
+        }
+        if inner.watchdog.on_hard_limit(Instant::now()) {
+            inner.last_hover = false;
         }
         let overlay = SNOW_OVERLAY_ACTIVE.load(Ordering::SeqCst);
         let hover = inner.last_hover;
@@ -1954,12 +2478,30 @@ mod tests {
         let writers = ["main", "pet-menu", "snow-panel"];
         let rejected = ["snow-overlay", "updater", "vibe-widget", "perm-guide"];
         for label in writers {
-            assert!(authorize(SnowCmd::GetConfig, label, false).is_ok(), "{label}");
-            assert!(authorize(SnowCmd::SetEnabled, label, false).is_ok(), "{label}");
-            assert!(authorize(SnowCmd::UpdateConfig, label, false).is_ok(), "{label}");
-            assert!(authorize(SnowCmd::TriggerAction, label, false).is_ok(), "{label}");
-            assert!(authorize(SnowCmd::ClosePanel, label, false).is_ok(), "{label}");
-            assert!(authorize(SnowCmd::SetInteractive, label, true).is_ok(), "{label}");
+            assert!(
+                authorize(SnowCmd::GetConfig, label, false).is_ok(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::SetEnabled, label, false).is_ok(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::UpdateConfig, label, false).is_ok(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::TriggerAction, label, false).is_ok(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::ClosePanel, label, false).is_ok(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::SetInteractive, label, true).is_ok(),
+                "{label}"
+            );
         }
         assert!(authorize(SnowCmd::GetConfig, "snow-overlay", false).is_ok());
         assert!(authorize(SnowCmd::OpenPanel, "main", false).is_ok());
@@ -1967,22 +2509,52 @@ mod tests {
         assert!(authorize(SnowCmd::OpenPanel, "snow-panel", false).is_err());
         assert!(authorize(SnowCmd::GetEnvironment, "main", false).is_err());
         for label in ["snow-overlay", "snow-panel", "pet-menu"] {
-            assert!(authorize(SnowCmd::GetEnvironment, label, false).is_ok(), "{label}");
+            assert!(
+                authorize(SnowCmd::GetEnvironment, label, false).is_ok(),
+                "{label}"
+            );
         }
         assert!(authorize(SnowCmd::SetInteractive, "snow-overlay", true).is_err());
         assert!(authorize(SnowCmd::SetInteractive, "snow-overlay", false).is_ok());
         for label in rejected {
-            assert!(authorize(SnowCmd::SetEnabled, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::UpdateConfig, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::TriggerAction, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::OpenPanel, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::SetInteractive, label, true).is_err(), "{label}");
+            assert!(
+                authorize(SnowCmd::SetEnabled, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::UpdateConfig, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::TriggerAction, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::OpenPanel, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::SetInteractive, label, true).is_err(),
+                "{label}"
+            );
         }
         for label in ["updater", "vibe-widget"] {
-            assert!(authorize(SnowCmd::GetConfig, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::GetEnvironment, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::ClosePanel, label, false).is_err(), "{label}");
-            assert!(authorize(SnowCmd::SetInteractive, label, false).is_err(), "{label}");
+            assert!(
+                authorize(SnowCmd::GetConfig, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::GetEnvironment, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::ClosePanel, label, false).is_err(),
+                "{label}"
+            );
+            assert!(
+                authorize(SnowCmd::SetInteractive, label, false).is_err(),
+                "{label}"
+            );
         }
         for action in [
             "plow_now",
@@ -2032,9 +2604,18 @@ mod tests {
 
         assert_eq!(macos_local(1612.0, 80.0, 1512.0, 0.0), (100.0, 80.0));
         assert_eq!(macos_local(100.0, 40.0, 0.0, 0.0), (100.0, 40.0));
-        assert_eq!(windows_local(2045.0, 50.0, 1920.0, 0.0, 1.25), (100.0, 40.0));
-        assert_eq!(windows_local(-1770.0, 75.0, -1920.0, 0.0, 1.5), (100.0, 50.0));
-        assert_eq!(windows_local(4040.0, 100.0, 3840.0, 0.0, 2.0), (100.0, 50.0));
+        assert_eq!(
+            windows_local(2045.0, 50.0, 1920.0, 0.0, 1.25),
+            (100.0, 40.0)
+        );
+        assert_eq!(
+            windows_local(-1770.0, 75.0, -1920.0, 0.0, 1.5),
+            (100.0, 50.0)
+        );
+        assert_eq!(
+            windows_local(4040.0, 100.0, 3840.0, 0.0, 2.0),
+            (100.0, 50.0)
+        );
         let (x, y) = windows_local(10.0, 20.0, 0.0, 0.0, f64::NAN);
         assert!(x.is_finite() && y.is_finite());
         assert_eq!((x, y), (10.0, 20.0));
@@ -2042,37 +2623,54 @@ mod tests {
 
     #[test]
     fn snow_interactive_watchdog_auto_releases_on_timeout_esc_and_fullscreen() {
-        let mut watchdog = InteractiveWatchdog {
-            interactive: true,
-            capture: true,
-            fullscreen: false,
-            last_touch_ms: 1_000,
-        };
-        assert!(!watchdog.on_timeout(1_000 + 14_999));
+        let start = Instant::now();
+        let mut watchdog = InteractiveWatchdog::default();
+        watchdog.arm(start);
+        watchdog.capture = true;
+        assert!(!watchdog.on_hard_limit(start + Duration::from_millis(14_999)));
         assert!(watchdog.interactive && watchdog.capture);
-        assert!(watchdog.on_timeout(1_000 + 15_000));
+        assert_eq!(watchdog.armed_at, Some(start));
+        watchdog.note_hover(start + Duration::from_millis(14_000));
+        assert_eq!(watchdog.armed_at, Some(start));
+        assert!(watchdog.on_hard_limit(start + Duration::from_millis(15_000)));
+        assert!(!watchdog.interactive && !watchdog.capture);
+        assert!(watchdog.armed_at.is_none());
+
+        watchdog.arm(start);
+        watchdog.capture = true;
+        watchdog.note_hover(start + Duration::from_secs(14));
+        assert_eq!(watchdog.armed_at, Some(start));
+        assert!(watchdog.on_hard_limit(start + Duration::from_secs(15)));
         assert!(!watchdog.interactive && !watchdog.capture);
 
-        watchdog.interactive = true;
+        watchdog.arm(start);
         watchdog.capture = true;
-        watchdog.fullscreen = false;
-        watchdog.last_touch_ms = 1_000;
         watchdog.on_esc();
         assert!(!watchdog.interactive && !watchdog.capture);
+        assert!(watchdog.armed_at.is_none());
 
-        watchdog.interactive = true;
+        watchdog.arm(start);
         watchdog.capture = true;
-        watchdog.fullscreen = false;
         watchdog.on_fullscreen();
         assert!(watchdog.fullscreen);
         assert!(!watchdog.interactive && !watchdog.capture);
+        assert!(watchdog.armed_at.is_none());
 
         watchdog.fullscreen = false;
-        watchdog.interactive = true;
+        watchdog.arm(start);
         watchdog.capture = true;
         watchdog.on_blur();
-        assert!(watchdog.interactive);
+        assert!(!watchdog.interactive);
         assert!(!watchdog.capture);
+        assert!(watchdog.armed_at.is_none());
+        watchdog.note_hover(start);
+        watchdog.reconcile_capture(true, true);
+        assert!(!watchdog.capture);
+        assert!(!may_reset_interactive_deadline("snow-overlay", true));
+        assert!(may_reset_interactive_deadline("main", true));
+        assert!(may_reset_interactive_deadline("pet-menu", true));
+        assert!(may_reset_interactive_deadline("snow-panel", true));
+        assert!(!may_reset_interactive_deadline("main", false));
     }
 
     #[cfg(target_os = "macos")]
@@ -2091,39 +2689,163 @@ mod tests {
         }
         assert!(src.contains("kCGWindowOwnerName"));
         assert!(src.contains("CoreDockGetRect"));
+        let responds = src.find("respondsToSelector:").expect("respondsToSelector");
+        let low_power = src
+            .find("isLowPowerModeEnabled")
+            .expect("isLowPowerModeEnabled");
+        assert!(responds < low_power);
     }
 
     #[test]
     fn snow_capabilities_are_event_and_panel_minimum() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
-        let overlay: Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("snow-overlay.json")).unwrap(),
-        )
-        .unwrap();
-        let panel: Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("snow-panel.json")).unwrap(),
-        )
-        .unwrap();
+        let overlay: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("snow-overlay.json")).unwrap())
+                .unwrap();
+        let panel: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("snow-panel.json")).unwrap())
+                .unwrap();
         assert_eq!(overlay["identifier"], "snow-overlay");
         assert_eq!(overlay["windows"], serde_json::json!(["snow-overlay"]));
-        assert_eq!(overlay["permissions"], serde_json::json!(["core:event:default"]));
+        assert_eq!(
+            overlay["permissions"],
+            serde_json::json!(["core:event:allow-listen", "core:event:allow-unlisten"])
+        );
         assert_eq!(panel["identifier"], "snow-panel");
         assert_eq!(panel["windows"], serde_json::json!(["snow-panel"]));
         assert_eq!(
             panel["permissions"],
             serde_json::json!([
-                "core:event:default",
-                "core:window:allow-start-dragging",
-                "core:window:allow-close",
-                "core:window:allow-hide",
-                "core:window:allow-set-position"
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
+                "core:window:allow-start-dragging"
             ])
         );
+        let overlay_perms = overlay["permissions"].as_array().unwrap();
+        let panel_perms = panel["permissions"].as_array().unwrap();
+        for banned in [
+            "core:event:default",
+            "core:window:allow-close",
+            "core:window:allow-hide",
+            "core:window:allow-set-position",
+        ] {
+            assert!(!overlay_perms.iter().any(|p| p == banned), "{banned}");
+            if banned != "core:window:allow-start-dragging" {
+                assert!(!panel_perms.iter().any(|p| p == banned), "{banned}");
+            }
+        }
+        assert!(!panel_perms.iter().any(|p| p == "core:event:default"));
         for name in ["snow-overlay.json", "snow-panel.json"] {
             let text = std::fs::read_to_string(dir.join(name)).unwrap();
             for banned in ["process:", "autostart:", "updater:", "shell:", "fs:"] {
                 assert!(!text.contains(banned), "{name} contains {banned}");
             }
         }
+    }
+
+    #[test]
+    fn fullscreen_hide_and_failed_passthrough_block_show() {
+        assert!(!present_allowed(true, true, 1, 1));
+        assert!(!present_allowed(false, false, 1, 1));
+        assert!(!present_allowed(true, false, 2, 1));
+        assert!(present_allowed(true, false, 4, 4));
+        assert!(!may_show_overlay(false, true, false, 4, 4));
+        assert!(!may_show_overlay(true, true, true, 4, 4));
+        assert!(!may_show_overlay(true, false, false, 4, 4));
+        assert!(may_show_overlay(true, true, false, 4, 4));
+        assert!(!session_generation_ok(false, 3, 3));
+        assert!(!session_generation_ok(true, 3, 2));
+        assert!(session_generation_ok(true, 8, 8));
+    }
+
+    #[test]
+    fn escape_preempts_sampling_and_atomic_flag_is_taken_once() {
+        assert_eq!(preempt_reason(true, false), Some("esc"));
+        assert_eq!(preempt_reason(false, true), Some("hard-limit"));
+        assert_eq!(preempt_reason(true, true), Some("esc"));
+        assert_eq!(preempt_reason(false, false), None);
+        SNOW_ESC_PRESSED.store(false, Ordering::SeqCst);
+        assert!(!take_escape());
+        note_escape_pressed();
+        assert!(SNOW_ESC_PRESSED.load(Ordering::SeqCst));
+        assert!(take_escape());
+        assert!(!SNOW_ESC_PRESSED.load(Ordering::SeqCst));
+        assert!(!hard_limit_expired(u64::MAX, 99_000));
+        assert!(!hard_limit_expired(1_000, 1_000 + 14_999));
+        assert!(hard_limit_expired(1_000, 1_000 + 15_000));
+        assert!(hard_limit_expired(1_000, 1_000 + 15_001));
+    }
+
+    #[test]
+    fn scan_budget_stops_inside_the_loop_and_fixed_buffer_does_not_grow() {
+        let mut budget = ScanBudget::default();
+        let mut windows = Vec::new();
+        let mut occluders = Vec::new();
+        for i in 0..20_000 {
+            if budget.should_stop() || !budget.begin_item() {
+                break;
+            }
+            if i % 3 == 0 {
+                if budget.accept_window() {
+                    windows.push(i);
+                }
+            } else if budget.accept_occluder() {
+                occluders.push(i);
+            }
+        }
+        assert_eq!(windows.len(), MAX_WINDOWS);
+        assert_eq!(occluders.len(), MAX_OCCLUDERS);
+        assert!(budget.scanned <= MAX_SCANNED_WINDOWS);
+        assert!(budget.scanned < 20_000);
+        assert!(budget.should_stop());
+
+        let mut scanned_only = ScanBudget::default();
+        let mut seen = 0usize;
+        for _ in 0..20_000 {
+            if scanned_only.should_stop() || !scanned_only.begin_item() {
+                break;
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, MAX_SCANNED_WINDOWS);
+        assert_eq!(scanned_only.scanned, MAX_SCANNED_WINDOWS);
+        assert!(!scanned_only.begin_item());
+
+        let cap = 8usize;
+        let mut len = 0usize;
+        let mut writes = 0usize;
+        for _ in 0..100 {
+            if !fixed_buf_can_write(len, cap) {
+                break;
+            }
+            writes += 1;
+            len += 1;
+        }
+        assert_eq!(writes, cap);
+        assert_eq!(len, cap);
+        assert!(!fixed_buf_can_write(len, cap));
+    }
+
+    #[test]
+    fn windows_enum_callback_catches_unwind_inside_fixed_buffer() {
+        let src = include_str!("snow_platform_win.rs");
+        let callback = src
+            .find("extern \"system\" fn push_hwnd")
+            .expect("push_hwnd");
+        let tail = &src[callback..];
+        let end = tail
+            .find("unsafe extern \"system\" fn probe_child")
+            .expect("probe_child");
+        let body = &tail[..end];
+        assert!(body.contains("catch_unwind"));
+        assert!(body.contains("AssertUnwindSafe"));
+        assert!(body.contains("BOOL(0)"));
+        assert!(body.contains("fixed_buf_can_write"));
+        assert!(!body.contains(".push("));
+        assert!(src.contains("Vec::with_capacity"));
+        assert!(src.contains("if present"));
+        let mac = include_str!("snow_platform_mac.rs");
+        assert!(mac.contains("if present"));
+        assert!(mac.contains("orderFrontRegardless"));
     }
 }

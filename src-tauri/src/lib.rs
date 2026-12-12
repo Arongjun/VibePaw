@@ -277,19 +277,23 @@ async fn open_vibe_card_window(
         return Ok(());
     }
 
-    let win = WebviewWindowBuilder::new(&app, "vibe-card", WebviewUrl::App("vibe-card-win.html".into()))
-        .title("VibePaw · 今日 Vibe Coding 战报")
-        .inner_size(800.0, 624.0)
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
-        .skip_taskbar(true)
-        .decorations(true)
-        .center()
-        .always_on_top(true)
-        .focused(true)
-        .build()
-        .map_err(|e| format!("无法打开战报预览窗口: {e}"))?;
+    let win = WebviewWindowBuilder::new(
+        &app,
+        "vibe-card",
+        WebviewUrl::App("vibe-card-win.html".into()),
+    )
+    .title("VibePaw · 今日 Vibe Coding 战报")
+    .inner_size(800.0, 624.0)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .skip_taskbar(true)
+    .decorations(true)
+    .center()
+    .always_on_top(true)
+    .focused(true)
+    .build()
+    .map_err(|e| format!("无法打开战报预览窗口: {e}"))?;
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
@@ -312,7 +316,10 @@ fn copy_vibe_card_image(pending: tauri::State<'_, PendingVibeCard>) -> Result<()
 }
 
 #[tauri::command]
-fn share_vibe_card(pending: tauri::State<'_, PendingVibeCard>, target: String) -> Result<String, String> {
+fn share_vibe_card(
+    pending: tauri::State<'_, PendingVibeCard>,
+    target: String,
+) -> Result<String, String> {
     let path = pending
         .0
         .lock()
@@ -356,7 +363,9 @@ fn share_vibe_card(pending: tauri::State<'_, PendingVibeCard>, target: String) -
     #[cfg(target_os = "windows")]
     {
         let label = if target == "qq" { "QQ" } else { "微信" };
-        return Ok(format!("已复制高清战报到剪贴板，切到 {label} 按 Ctrl+V 直接发送！"));
+        return Ok(format!(
+            "已复制高清战报到剪贴板，切到 {label} 按 Ctrl+V 直接发送！"
+        ));
     }
     Ok("已复制高清战报图片到剪贴板".to_string())
 }
@@ -370,7 +379,10 @@ fn save_and_reveal_vibe_card(
         .0
         .lock()
         .ok()
-        .and_then(|g| g.as_ref().map(|p| (p.temp_path.clone(), p.filename.clone())))
+        .and_then(|g| {
+            g.as_ref()
+                .map(|p| (p.temp_path.clone(), p.filename.clone()))
+        })
         .ok_or_else(|| "暂无战报可保存".to_string())?;
     let bytes = std::fs::read(&temp_path).map_err(|e| format!("读取战报缓存失败: {e}"))?;
     let base_dir = app
@@ -393,7 +405,11 @@ fn save_and_reveal_vibe_card(
 }
 
 #[tauri::command]
-fn request_vibe_card_refresh(app: tauri::AppHandle, poster_theme: Option<String>, next_angle: Option<bool>) {
+fn request_vibe_card_refresh(
+    app: tauri::AppHandle,
+    poster_theme: Option<String>,
+    next_angle: Option<bool>,
+) {
     let base = match poster_theme.as_deref() {
         Some("light") => "action:vibe-card:light",
         Some("dark") => "action:vibe-card:dark",
@@ -521,7 +537,10 @@ fn compute_side_pos_physical(
 
     let pad_y = 4.0 * scale.max(1.0);
     let raw_y = pet_y + pet_h - win_h_phys + bottom_offset_phys;
-    let y = raw_y.clamp(area_y + pad_y, (area_y + area_h - win_h_phys).max(area_y + pad_y));
+    let y = raw_y.clamp(
+        area_y + pad_y,
+        (area_y + area_h - win_h_phys).max(area_y + pad_y),
+    );
     (x.round() as i32, y.round() as i32)
 }
 
@@ -592,25 +611,35 @@ async fn open_permission_guide(
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.show();
-        let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
-        let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": true }));
+        let _ = win.emit(
+            "perm-guide-visibility",
+            serde_json::json!({ "visible": true }),
+        );
+        let _ = app.emit_to(
+            "main",
+            "perm-guide-visibility",
+            serde_json::json!({ "visible": true }),
+        );
         return Ok(());
     }
 
     let pos = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0);
-    let mut builder =
-        WebviewWindowBuilder::new(&app, "perm-guide", WebviewUrl::App("perm-guide.html".into()))
-            .title("VibePaw · 权限引导")
-            .inner_size(PERM_WIN_W, PERM_WIN_H)
-            .transparent(true)
-            .decorations(false)
-            .shadow(false)
-            .resizable(false)
-            .minimizable(false)
-            .maximizable(false)
-            .skip_taskbar(true)
-            .always_on_top(true)
-            .focused(false);
+    let mut builder = WebviewWindowBuilder::new(
+        &app,
+        "perm-guide",
+        WebviewUrl::App("perm-guide.html".into()),
+    )
+    .title("VibePaw · 权限引导")
+    .inner_size(PERM_WIN_W, PERM_WIN_H)
+    .transparent(true)
+    .decorations(false)
+    .shadow(false)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false);
 
     if let Some(ref p) = pos {
         builder = builder.position(p.logical_x, p.logical_y);
@@ -623,26 +652,47 @@ async fn open_permission_guide(
         let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
     }
     let _ = win.show();
-    let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": true }));
-    let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": true }));
+    let _ = win.emit(
+        "perm-guide-visibility",
+        serde_json::json!({ "visible": true }),
+    );
+    let _ = app.emit_to(
+        "main",
+        "perm-guide-visibility",
+        serde_json::json!({ "visible": true }),
+    );
     Ok(())
 }
 
 #[tauri::command]
 fn close_permission_guide(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("perm-guide") {
-        let _ = win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
+        let _ = win.emit(
+            "perm-guide-visibility",
+            serde_json::json!({ "visible": false }),
+        );
         let _ = win.hide();
     }
-    let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": false }));
+    let _ = app.emit_to(
+        "main",
+        "perm-guide-visibility",
+        serde_json::json!({ "visible": false }),
+    );
 }
 
 #[tauri::command]
 async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
     if let Some(perm_win) = app.get_webview_window("perm-guide") {
-        let _ = perm_win.emit("perm-guide-visibility", serde_json::json!({ "visible": false }));
+        let _ = perm_win.emit(
+            "perm-guide-visibility",
+            serde_json::json!({ "visible": false }),
+        );
         let _ = perm_win.hide();
-        let _ = app.emit_to("main", "perm-guide-visibility", serde_json::json!({ "visible": false }));
+        let _ = app.emit_to(
+            "main",
+            "perm-guide-visibility",
+            serde_json::json!({ "visible": false }),
+        );
     }
     if let Ok(mut g) = PET_MENU_STATE.lock() {
         *g = state.clone();
@@ -841,15 +891,7 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
 ];
 
 const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
-    "act",
-    "skin",
-    "aiId",
-    "petId",
-    "mode",
-    "open",
-    "enabled",
-    "text",
-    "fileName",
+    "act", "skin", "aiId", "petId", "mode", "open", "enabled", "text", "fileName",
 ];
 
 fn validate_pet_menu_action_payload(
@@ -857,7 +899,9 @@ fn validate_pet_menu_action_payload(
     payload: &serde_json::Value,
 ) -> Result<(), String> {
     if caller_label != "pet-menu" {
-        return Err(format!("unauthorized pet-menu action caller: {caller_label}"));
+        return Err(format!(
+            "unauthorized pet-menu action caller: {caller_label}"
+        ));
     }
     let Some(obj) = payload.as_object() else {
         return Err("pet-menu action payload must be a JSON object".to_string());
@@ -892,6 +936,23 @@ pub(crate) fn require_sensitive_window(caller_label: &str, cmd: &str) -> Result<
         return Err(format!("unauthorized {cmd} caller: {caller_label}"));
     }
     Ok(())
+}
+
+/// OBS 地址、剪贴板、桥接与隐私命令的调用窗口白名单。
+/// `read_clipboard_text` 现有调用方是 `"main"` 与 `"pet-menu"`；其余仅 `"main"`。
+/// `"snow-overlay"`、`"snow-panel"` 以及任何未列出的标签一律拒绝。
+fn require_sensitive_command(cmd: &str, caller_label: &str) -> Result<(), String> {
+    let allowed = match cmd {
+        "read_clipboard_text" => matches!(caller_label, "main" | "pet-menu"),
+        "get_obs_url" | "get_mcp_config" | "pick_import_file" | "sync_bridge_state"
+        | "set_bridge_privacy" => caller_label == "main",
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(format!("unauthorized {cmd} caller: {caller_label}"))
+    }
 }
 
 fn push_pending_action(
@@ -937,7 +998,11 @@ pub(crate) fn emit_pet_mcp(app: &tauri::AppHandle, payload: serde_json::Value) {
 fn take_pending_main_actions(
     window: tauri::WebviewWindow,
 ) -> Result<Vec<serde_json::Value>, String> {
-    take_pending_actions_for(window.label(), "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+    take_pending_actions_for(
+        window.label(),
+        "take_pending_main_actions",
+        &PENDING_MAIN_ACTIONS,
+    )
 }
 
 #[tauri::command]
@@ -976,7 +1041,11 @@ fn sync_geometry(app: tauri::AppHandle) {
 
 #[tauri::command]
 fn set_hit_shape(live: bool, ellipses: Option<Vec<[f64; 4]>>, rects: Option<Vec<[f64; 4]>>) {
-    hit::set_live_shape(live, ellipses.unwrap_or_default(), rects.unwrap_or_default());
+    hit::set_live_shape(
+        live,
+        ellipses.unwrap_or_default(),
+        rects.unwrap_or_default(),
+    );
 }
 
 #[tauri::command]
@@ -985,12 +1054,20 @@ fn get_app_version(app: tauri::AppHandle) -> String {
 }
 
 #[tauri::command]
-fn get_obs_url(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> Option<String> {
-    bridge.obs_url()
+fn get_obs_url(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<Option<String>, String> {
+    require_sensitive_command("get_obs_url", window.label())?;
+    Ok(bridge.obs_url())
 }
 
 #[tauri::command]
-fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String {
+fn get_mcp_config(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+) -> Result<String, String> {
+    require_sensitive_command("get_mcp_config", window.label())?;
     #[cfg(target_os = "windows")]
     let default_exe = "C:\\Program Files\\VibePaw\\VibePaw.exe";
     #[cfg(not(target_os = "windows"))]
@@ -1019,7 +1096,7 @@ fn get_mcp_config(bridge: tauri::State<'_, Arc<bridge::BridgeState>>) -> String 
             }
         })
     };
-    serde_json::to_string_pretty(&entry).unwrap_or_default()
+    Ok(serde_json::to_string_pretty(&entry).unwrap_or_default())
 }
 
 #[derive(serde::Serialize)]
@@ -1047,7 +1124,10 @@ fn read_picked_import_path(path: &std::path::Path) -> Result<PickedImportFile, S
 }
 
 #[tauri::command]
-async fn pick_import_file() -> Result<Option<PickedImportFile>, String> {
+async fn pick_import_file(
+    window: tauri::WebviewWindow,
+) -> Result<Option<PickedImportFile>, String> {
+    require_sensitive_command("pick_import_file", window.label())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Option<PickedImportFile>, String> {
         #[cfg(target_os = "macos")]
         {
@@ -1099,7 +1179,8 @@ end try
 }
 
 #[tauri::command]
-fn read_clipboard_text() -> Result<String, String> {
+fn read_clipboard_text(window: tauri::WebviewWindow) -> Result<String, String> {
+    require_sensitive_command("read_clipboard_text", window.label())?;
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("pbpaste")
@@ -1135,21 +1216,27 @@ fn read_clipboard_text() -> Result<String, String> {
 #[tauri::command]
 fn set_bridge_privacy(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     enabled: bool,
-) {
+) -> Result<(), String> {
+    require_sensitive_command("set_bridge_privacy", window.label())?;
     bridge.set_privacy(Some(&app), enabled);
+    Ok(())
 }
 
 #[tauri::command]
 fn sync_bridge_state(
+    window: tauri::WebviewWindow,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     skin: String,
     keyboard: bool,
     theme: Option<serde_json::Value>,
     custom_pet: Option<serde_json::Value>,
-) {
+) -> Result<(), String> {
+    require_sensitive_command("sync_bridge_state", window.label())?;
     bridge.update_ui_state(&skin, keyboard, theme, custom_pet);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1288,7 +1375,11 @@ pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus
                 _ => "○ ",
             };
             let suffix = if st.detail.is_empty() {
-                if st.installed { "空闲".to_string() } else { "未检测到".to_string() }
+                if st.installed {
+                    "空闲".to_string()
+                } else {
+                    "未检测到".to_string()
+                }
             } else if st.detail.chars().count() > 18 {
                 let s: String = st.detail.chars().take(17).collect();
                 format!("{s}…")
@@ -1536,11 +1627,9 @@ async fn request_input_monitoring_auth(
 #[tauri::command]
 fn relaunch_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
     ensure_authorized_perm_window(&window)?;
-    execute_relaunch_single_flight(
-        &RELAUNCH_IN_PROGRESS,
-        spawn_relaunch_process,
-        || hard_quit(&app),
-    )?;
+    execute_relaunch_single_flight(&RELAUNCH_IN_PROGRESS, spawn_relaunch_process, || {
+        hard_quit(&app)
+    })?;
     Ok(())
 }
 
@@ -1570,7 +1659,10 @@ fn reveal_app_in_finder(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
-    if !matches!(skin.as_str(), "dimo" | "cat" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
+    if !matches!(
+        skin.as_str(),
+        "dimo" | "cat" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara"
+    ) {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
     emit_pet_command(&app, format!("skin:{skin}"));
@@ -1658,12 +1750,30 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let ver = app.package_info().version.to_string();
-            let header = MenuItem::with_id(app, "header:ver", format!("VibePaw v{ver}"), false, None::<&str>)?;
-            let open_cc = MenuItem::with_id(app, "action:open-menu", "打开控制中心面板", true, None::<&str>)?;
+            let header = MenuItem::with_id(
+                app,
+                "header:ver",
+                format!("VibePaw v{ver}"),
+                false,
+                None::<&str>,
+            )?;
+            let open_cc = MenuItem::with_id(
+                app,
+                "action:open-menu",
+                "打开控制中心面板",
+                true,
+                None::<&str>,
+            )?;
             let sep0 = PredefinedMenuItem::separator(app)?;
 
             // Section 1: 核心高频功能（战报出图 / 桌面组件 / AI 进度）
-            let vibe_card = MenuItem::with_id(app, "action:vibe-card", "生成今日 Vibe 战报（一键晒图）", true, None::<&str>)?;
+            let vibe_card = MenuItem::with_id(
+                app,
+                "action:vibe-card",
+                "生成今日 Vibe 战报（一键晒图）",
+                true,
+                None::<&str>,
+            )?;
 
             #[cfg(target_os = "macos")]
             let (w_sub_title, w_q_txt, w_v_txt, w_b_txt, w_g_txt, w_c_txt) = (
@@ -1683,12 +1793,32 @@ pub fn run() {
                 "小组件外观与贴桌设置",
                 "关闭全部桌面小组件",
             );
-            let w_quota = MenuItem::with_id(app, "action:quota-widget", w_q_txt, true, None::<&str>)?;
-            let w_vibe = MenuItem::with_id(app, "action:vibe-widget-desktop", w_v_txt, true, None::<&str>)?;
-            let w_both = MenuItem::with_id(app, "action:both-widgets-desktop", w_b_txt, true, None::<&str>)?;
+            let w_quota =
+                MenuItem::with_id(app, "action:quota-widget", w_q_txt, true, None::<&str>)?;
+            let w_vibe = MenuItem::with_id(
+                app,
+                "action:vibe-widget-desktop",
+                w_v_txt,
+                true,
+                None::<&str>,
+            )?;
+            let w_both = MenuItem::with_id(
+                app,
+                "action:both-widgets-desktop",
+                w_b_txt,
+                true,
+                None::<&str>,
+            )?;
             let w_sep = PredefinedMenuItem::separator(app)?;
-            let w_guide = MenuItem::with_id(app, "action:widget-guide", w_g_txt, true, None::<&str>)?;
-            let w_close_all = MenuItem::with_id(app, "action:close-desktop-widgets", w_c_txt, true, None::<&str>)?;
+            let w_guide =
+                MenuItem::with_id(app, "action:widget-guide", w_g_txt, true, None::<&str>)?;
+            let w_close_all = MenuItem::with_id(
+                app,
+                "action:close-desktop-widgets",
+                w_c_txt,
+                true,
+                None::<&str>,
+            )?;
             let widget_menu = Submenu::with_items(
                 app,
                 w_sub_title,
@@ -1697,45 +1827,131 @@ pub fn run() {
             )?;
 
             // AI 对话进度子菜单
-            let ai_enabled = CheckMenuItem::with_id(app, "toggle:ai", "开启 AI 进度提醒", true, true, None::<&str>)?;
+            let ai_enabled = CheckMenuItem::with_id(
+                app,
+                "toggle:ai",
+                "开启 AI 进度提醒",
+                true,
+                true,
+                None::<&str>,
+            )?;
             let ai_sep = PredefinedMenuItem::separator(app)?;
             let ai_orca = MenuItem::with_id(app, "ai:focus:orca", "○ Orca", true, None::<&str>)?;
-            let ai_agy = MenuItem::with_id(app, "ai:focus:antigravity", "○ Antigravity", true, None::<&str>)?;
-            let ai_wb = MenuItem::with_id(app, "ai:focus:workbuddy", "○ WorkBuddy", true, None::<&str>)?;
-            let ai_cc = MenuItem::with_id(app, "ai:focus:claude", "○ Claude Code", true, None::<&str>)?;
+            let ai_agy = MenuItem::with_id(
+                app,
+                "ai:focus:antigravity",
+                "○ Antigravity",
+                true,
+                None::<&str>,
+            )?;
+            let ai_wb =
+                MenuItem::with_id(app, "ai:focus:workbuddy", "○ WorkBuddy", true, None::<&str>)?;
+            let ai_cc =
+                MenuItem::with_id(app, "ai:focus:claude", "○ Claude Code", true, None::<&str>)?;
             let ai_codex = MenuItem::with_id(app, "ai:focus:codex", "○ Codex", true, None::<&str>)?;
             let ai_trae = MenuItem::with_id(app, "ai:focus:trae", "○ Trae", true, None::<&str>)?;
             let ai_devin = MenuItem::with_id(app, "ai:focus:devin", "○ Devin", true, None::<&str>)?;
-            let ai_dsh = MenuItem::with_id(app, "ai:focus:deepseek_harness", "○ DeepSeek Harness", true, None::<&str>)?;
-            let ai_doubao = MenuItem::with_id(app, "ai:focus:doubao", "○ 豆包", true, None::<&str>)?;
-            let ai_doubao_work = MenuItem::with_id(app, "ai:focus:doubao_work", "○ 豆包工作", true, None::<&str>)?;
-            let ai_cursor = MenuItem::with_id(app, "ai:focus:cursor", "○ Cursor", true, None::<&str>)?;
-            let ai_grok = MenuItem::with_id(app, "ai:focus:grok", "○ Grok CLI", true, None::<&str>)?;
+            let ai_dsh = MenuItem::with_id(
+                app,
+                "ai:focus:deepseek_harness",
+                "○ DeepSeek Harness",
+                true,
+                None::<&str>,
+            )?;
+            let ai_doubao =
+                MenuItem::with_id(app, "ai:focus:doubao", "○ 豆包", true, None::<&str>)?;
+            let ai_doubao_work = MenuItem::with_id(
+                app,
+                "ai:focus:doubao_work",
+                "○ 豆包工作",
+                true,
+                None::<&str>,
+            )?;
+            let ai_cursor =
+                MenuItem::with_id(app, "ai:focus:cursor", "○ Cursor", true, None::<&str>)?;
+            let ai_grok =
+                MenuItem::with_id(app, "ai:focus:grok", "○ Grok CLI", true, None::<&str>)?;
             let ai_menu = Submenu::with_items(
                 app,
                 "AI 对话进度",
                 true,
-                &[&ai_enabled, &ai_sep, &ai_orca, &ai_agy, &ai_wb, &ai_cc, &ai_codex, &ai_trae, &ai_devin, &ai_dsh, &ai_doubao, &ai_doubao_work, &ai_cursor, &ai_grok],
+                &[
+                    &ai_enabled,
+                    &ai_sep,
+                    &ai_orca,
+                    &ai_agy,
+                    &ai_wb,
+                    &ai_cc,
+                    &ai_codex,
+                    &ai_trae,
+                    &ai_devin,
+                    &ai_dsh,
+                    &ai_doubao,
+                    &ai_doubao_work,
+                    &ai_cursor,
+                    &ai_grok,
+                ],
             )?;
 
             // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
             let sep1 = PredefinedMenuItem::separator(app)?;
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
-            let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
-            let usagi = CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
-            let hellokitty = CheckMenuItem::with_id(app, "skin:hellokitty", "Hello Kitty", true, false, None::<&str>)?;
-            let rilakkuma = CheckMenuItem::with_id(app, "skin:rilakkuma", "轻松熊", true, false, None::<&str>)?;
-            let capybara = CheckMenuItem::with_id(app, "skin:capybara", "水豚噜噜", true, true, None::<&str>)?;
+            let doll =
+                CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
+            let usagi =
+                CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
+            let hellokitty = CheckMenuItem::with_id(
+                app,
+                "skin:hellokitty",
+                "Hello Kitty",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let rilakkuma =
+                CheckMenuItem::with_id(app, "skin:rilakkuma", "轻松熊", true, false, None::<&str>)?;
+            let capybara =
+                CheckMenuItem::with_id(app, "skin:capybara", "水豚噜噜", true, true, None::<&str>)?;
             let pet_sep = PredefinedMenuItem::separator(app)?;
-            let workshop_item = MenuItem::with_id(app, "action:workshop-open", "打开 3D 角色创意工坊", true, None::<&str>)?;
-            let workshop_paste = MenuItem::with_id(app, "action:workshop-paste", "粘贴工坊链接导入角色", true, None::<&str>)?;
-            let workshop_file = MenuItem::with_id(app, "action:theme-import", "导入本地角色 / 主题文件 (.json)", true, None::<&str>)?;
+            let workshop_item = MenuItem::with_id(
+                app,
+                "action:workshop-open",
+                "打开 3D 角色创意工坊",
+                true,
+                None::<&str>,
+            )?;
+            let workshop_paste = MenuItem::with_id(
+                app,
+                "action:workshop-paste",
+                "粘贴工坊链接导入角色",
+                true,
+                None::<&str>,
+            )?;
+            let workshop_file = MenuItem::with_id(
+                app,
+                "action:theme-import",
+                "导入本地角色 / 主题文件 (.json)",
+                true,
+                None::<&str>,
+            )?;
             let pet_menu = Submenu::with_items(
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste, &workshop_file],
+                &[
+                    &cat,
+                    &dimo,
+                    &doll,
+                    &usagi,
+                    &hellokitty,
+                    &rilakkuma,
+                    &capybara,
+                    &pet_sep,
+                    &workshop_item,
+                    &workshop_paste,
+                    &workshop_file,
+                ],
             )?;
 
             #[cfg(target_os = "macos")]
@@ -1748,8 +1964,20 @@ pub fn run() {
                 "打开鼠标指针工坊（水豚噜噜 / 轻松熊 / Kitty / 乌萨奇）",
                 "恢复默认鼠标指针",
             );
-            let cursor_studio_item = MenuItem::with_id(app, "action:cursor-studio", cur_open_lbl, true, None::<&str>)?;
-            let cursor_restore_item = MenuItem::with_id(app, "action:cursor-restore", cur_restore_lbl, true, None::<&str>)?;
+            let cursor_studio_item = MenuItem::with_id(
+                app,
+                "action:cursor-studio",
+                cur_open_lbl,
+                true,
+                None::<&str>,
+            )?;
+            let cursor_restore_item = MenuItem::with_id(
+                app,
+                "action:cursor-restore",
+                cur_restore_lbl,
+                true,
+                None::<&str>,
+            )?;
             let cursor_menu = Submenu::with_items(
                 app,
                 "鼠标指针美化",
@@ -1762,34 +1990,75 @@ pub fn run() {
             let s65 = CheckMenuItem::with_id(app, "scale:0.65", "65%", true, false, None::<&str>)?;
             let s80 = CheckMenuItem::with_id(app, "scale:0.8", "80%", true, false, None::<&str>)?;
             let s100 = CheckMenuItem::with_id(app, "scale:1", "100%", true, true, None::<&str>)?;
-            let s125 = CheckMenuItem::with_id(app, "scale:1.25", "125%", true, false, None::<&str>)?;
+            let s125 =
+                CheckMenuItem::with_id(app, "scale:1.25", "125%", true, false, None::<&str>)?;
             let s150 = CheckMenuItem::with_id(app, "scale:1.5", "150%", true, false, None::<&str>)?;
             let size_sep = PredefinedMenuItem::separator(app)?;
-            let recenter = MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
+            let recenter =
+                MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
             let size_menu = Submenu::with_items(
                 app,
                 "大小与位置 · 100%",
                 true,
-                &[&s40, &s50, &s65, &s80, &s100, &s125, &s150, &size_sep, &recenter],
+                &[
+                    &s40, &s50, &s65, &s80, &s100, &s125, &s150, &size_sep, &recenter,
+                ],
             )?;
-            let peek = CheckMenuItem::with_id(app, "toggle:peek", "贴边躲猫猫", true, false, Some("CmdOrCtrl+Shift+H"))?;
+            let peek = CheckMenuItem::with_id(
+                app,
+                "toggle:peek",
+                "贴边躲猫猫",
+                true,
+                false,
+                Some("CmdOrCtrl+Shift+H"),
+            )?;
 
             // Section 3: 快捷开关
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let kbd = CheckMenuItem::with_id(app, "toggle:keyboard", "显示键盘", true, true, None::<&str>)?;
-            let privacy = CheckMenuItem::with_id(app, "toggle:privacy", "隐私模式", true, false, None::<&str>)?;
-            let sfx = CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
-            let lock = CheckMenuItem::with_id(app, "toggle:lock", "点击穿透", true, false, None::<&str>)?;
+            let kbd = CheckMenuItem::with_id(
+                app,
+                "toggle:keyboard",
+                "显示键盘",
+                true,
+                true,
+                None::<&str>,
+            )?;
+            let privacy = CheckMenuItem::with_id(
+                app,
+                "toggle:privacy",
+                "隐私模式",
+                true,
+                false,
+                None::<&str>,
+            )?;
+            let sfx =
+                CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
+            let lock =
+                CheckMenuItem::with_id(app, "toggle:lock", "点击穿透", true, false, None::<&str>)?;
 
             // Section 4: 开发者工具与更新
             let sep3 = PredefinedMenuItem::separator(app)?;
-            let obs_copy = MenuItem::with_id(app, "action:obs-copy", "复制 OBS 透明源", true, None::<&str>)?;
-            let mcp_copy = MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
+            let obs_copy = MenuItem::with_id(
+                app,
+                "action:obs-copy",
+                "复制 OBS 透明源",
+                true,
+                None::<&str>,
+            )?;
+            let mcp_copy =
+                MenuItem::with_id(app, "action:mcp-copy", "复制 MCP 配置", true, None::<&str>)?;
             let tools_sep = PredefinedMenuItem::separator(app)?;
-            let github_item = MenuItem::with_id(app, "action:github", "GitHub 开源主页 · 点 Star", true, None::<&str>)?;
+            let github_item = MenuItem::with_id(
+                app,
+                "action:github",
+                "GitHub 开源主页 · 点 Star",
+                true,
+                None::<&str>,
+            )?;
             #[cfg(target_os = "macos")]
             let (tools_menu, permission_item) = {
-                let perms = MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
+                let perms =
+                    MenuItem::with_id(app, "action:perms", "检查输入监控权限", true, None::<&str>)?;
                 let m = Submenu::with_items(
                     app,
                     "更多工具",
@@ -1817,24 +2086,43 @@ pub fn run() {
                 autostart_enabled,
                 None::<&str>,
             )?;
-            let update_item = MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
+            let update_item =
+                MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(app, "action:quit", "退出 VibePaw", true, Some("CmdOrCtrl+Shift+Q"))?;
+            let quit = MenuItem::with_id(
+                app,
+                "action:quit",
+                "退出 VibePaw",
+                true,
+                Some("CmdOrCtrl+Shift+Q"),
+            )?;
 
             let menu = Menu::with_items(
                 app,
                 &[
-                    &header, &open_cc, &sep0,
-                    &vibe_card, &widget_menu, &ai_menu,
+                    &header,
+                    &open_cc,
+                    &sep0,
+                    &vibe_card,
+                    &widget_menu,
+                    &ai_menu,
                     &sep1,
-                    &pet_menu, &cursor_menu, &size_menu, &peek,
+                    &pet_menu,
+                    &cursor_menu,
+                    &size_menu,
+                    &peek,
                     &sep2,
-                    &kbd, &privacy, &sfx, &lock,
+                    &kbd,
+                    &privacy,
+                    &sfx,
+                    &lock,
                     &sep3,
                     &tools_menu,
                     &sep4,
-                    &autostart_item, &update_item, &quit,
+                    &autostart_item,
+                    &update_item,
+                    &quit,
                 ],
             )?;
 
@@ -1853,13 +2141,19 @@ pub fn run() {
                         return;
                     }
                     if id == "action:github" {
-                        let _ = updater::open_external_url("https://github.com/Arongjun/VibePaw".to_string());
+                        let _ = updater::open_external_url(
+                            "https://github.com/Arongjun/VibePaw".to_string(),
+                        );
                         let _ = app.emit_to("main", "github-opened", true);
                         return;
                     }
                     if id == "action:quota-widget" || id == "action:quota-widget-desktop" {
                         let h = app.clone();
-                        let mode = if id == "action:quota-widget-desktop" { "desktop" } else { "card" };
+                        let mode = if id == "action:quota-widget-desktop" {
+                            "desktop"
+                        } else {
+                            "card"
+                        };
                         tauri::async_runtime::spawn(async move {
                             let _ = ai_quota::open_quota_widget_inner(&h, Some(mode.to_string()));
                         });
@@ -1898,7 +2192,8 @@ pub fn run() {
                         return;
                     }
                     if id == "action:workshop-open" {
-                        let _ = updater::open_external_url(updater::OFFICIAL_WORKSHOP_URL.to_string());
+                        let _ =
+                            updater::open_external_url(updater::OFFICIAL_WORKSHOP_URL.to_string());
                         return;
                     }
                     if id == "action:update" {
@@ -1932,7 +2227,8 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 builder = builder.tooltip("VibePaw");
-                match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
+                match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+                {
                     Ok(icon) => builder = builder.icon(icon).icon_as_template(true),
                     Err(_) => {
                         if let Some(icon) = app.default_window_icon().cloned() {
@@ -2003,7 +2299,11 @@ pub fn run() {
 
             // 启动即按当前屏幕可用工作区比例设定初始大小与右下角位置，避免首帧闪现大窗口
             if let Some(win) = app.get_webview_window("main") {
-                let mon = win.current_monitor().ok().flatten().or_else(|| win.primary_monitor().ok().flatten());
+                let mon = win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| win.primary_monitor().ok().flatten());
                 if let Some(m) = mon {
                     let f = m.scale_factor().max(1.0);
                     let area = m.work_area();
@@ -2046,7 +2346,8 @@ pub fn run() {
                 let h = app.handle().clone();
                 let allow_focus = !launched_by_autostart;
                 tauri::async_runtime::spawn(async move {
-                    let _ = vibe_widget::open_vibe_widget_inner_with_focus(&h, None, None, allow_focus);
+                    let _ =
+                        vibe_widget::open_vibe_widget_inner_with_focus(&h, None, None, allow_focus);
                 });
             }
             Ok(())
@@ -2216,7 +2517,10 @@ mod tests {
 
     #[test]
     fn sanitizes_vibe_card_filename_safely() {
-        assert_eq!(sanitize_card_filename("VibePaw-Report-2026-11-28.png"), "VibePaw-Report-2026-11-28.png");
+        assert_eq!(
+            sanitize_card_filename("VibePaw-Report-2026-11-28.png"),
+            "VibePaw-Report-2026-11-28.png"
+        );
         assert_eq!(sanitize_card_filename("../../evil"), "evil.png");
         assert_eq!(sanitize_card_filename("///"), "VibePaw-Report.png");
     }
@@ -2224,8 +2528,14 @@ mod tests {
     #[test]
     fn pet_menu_blur_respects_windows_focus_grace_window() {
         assert!(!should_close_menu_on_blur(10_000, 10_000));
-        assert!(!should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS - 1));
-        assert!(should_close_menu_on_blur(10_000, 10_000 + PET_MENU_FOCUS_GRACE_MS));
+        assert!(!should_close_menu_on_blur(
+            10_000,
+            10_000 + PET_MENU_FOCUS_GRACE_MS - 1
+        ));
+        assert!(should_close_menu_on_blur(
+            10_000,
+            10_000 + PET_MENU_FOCUS_GRACE_MS
+        ));
         assert!(should_close_menu_on_blur(10_000, 11_000));
     }
 
@@ -2253,7 +2563,14 @@ mod tests {
         .is_ok());
 
         // Non-pet-menu caller windows must be rejected
-        for bad_caller in ["main", "quota-widget", "vibe-widget", "updater", "perm-guide", ""] {
+        for bad_caller in [
+            "main",
+            "quota-widget",
+            "vibe-widget",
+            "updater",
+            "perm-guide",
+            "",
+        ] {
             assert!(
                 validate_pet_menu_action_payload(bad_caller, &serde_json::json!({ "act": "quit" }))
                     .is_err(),
@@ -2280,7 +2597,8 @@ mod tests {
     #[test]
     fn pending_main_actions_are_main_only_one_shot_and_bounded() {
         // 先清空（测试间共享全局队列）
-        let _ = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS);
+        let _ =
+            take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS);
         push_pending_action(
             &PENDING_MAIN_ACTIONS,
             serde_json::json!({ "kind": "command", "command": "skin:cat" }),
@@ -2303,55 +2621,82 @@ mod tests {
             "",
         ] {
             assert!(
-                take_pending_actions_for(bad_caller, "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
-                    .is_err(),
+                take_pending_actions_for(
+                    bad_caller,
+                    "take_pending_main_actions",
+                    &PENDING_MAIN_ACTIONS
+                )
+                .is_err(),
                 "expected caller {bad_caller:?} to be rejected"
             );
         }
         assert_eq!(PENDING_MAIN_ACTIONS.lock().unwrap().len(), 2);
 
         // main 一次性取走并清空，无法重放
-        let got = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
-            .expect("main must drain pending actions");
+        let got =
+            take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+                .expect("main must drain pending actions");
         assert_eq!(got.len(), 2);
         assert_eq!(got[0]["kind"], "command");
         assert_eq!(got[0]["command"], "skin:cat");
         assert_eq!(got[1]["kind"], "menu_action");
         assert_eq!(got[1]["act"], "quit");
-        assert!(take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
-            .unwrap()
-            .is_empty());
+        assert!(take_pending_actions_for(
+            "main",
+            "take_pending_main_actions",
+            &PENDING_MAIN_ACTIONS
+        )
+        .unwrap()
+        .is_empty());
 
         // 有界队列：超过上限丢弃最旧条目，防内存无限增长
         for i in 0..(MAX_PENDING_ACTIONS + 8) {
             push_pending_action(&PENDING_MAIN_ACTIONS, serde_json::json!({ "i": i }));
         }
-        let bounded = take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
-            .unwrap();
+        let bounded =
+            take_pending_actions_for("main", "take_pending_main_actions", &PENDING_MAIN_ACTIONS)
+                .unwrap();
         assert_eq!(bounded.len(), MAX_PENDING_ACTIONS);
         assert_eq!(bounded[0]["i"], 8);
     }
 
     #[test]
     fn pending_pet_mcp_actions_are_main_only_one_shot() {
-        let _ = take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS);
+        let _ = take_pending_actions_for(
+            "main",
+            "take_pending_pet_mcp_actions",
+            &PENDING_PET_MCP_ACTIONS,
+        );
         push_pending_action(
             &PENDING_PET_MCP_ACTIONS,
             serde_json::json!({ "action": "apply_custom_pet" }),
         );
-        assert!(
-            take_pending_actions_for("pet-menu", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
-                .is_err()
-        );
+        assert!(take_pending_actions_for(
+            "pet-menu",
+            "take_pending_pet_mcp_actions",
+            &PENDING_PET_MCP_ACTIONS
+        )
+        .is_err());
         assert_eq!(PENDING_PET_MCP_ACTIONS.lock().unwrap().len(), 1);
-        let got = take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
-            .unwrap();
+        let got = take_pending_actions_for(
+            "main",
+            "take_pending_pet_mcp_actions",
+            &PENDING_PET_MCP_ACTIONS,
+        )
+        .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["action"], "apply_custom_pet");
-        assert!(got[0].get("_token").is_none(), "payload must carry zero secrets");
-        assert!(take_pending_actions_for("main", "take_pending_pet_mcp_actions", &PENDING_PET_MCP_ACTIONS)
-            .unwrap()
-            .is_empty());
+        assert!(
+            got[0].get("_token").is_none(),
+            "payload must carry zero secrets"
+        );
+        assert!(take_pending_actions_for(
+            "main",
+            "take_pending_pet_mcp_actions",
+            &PENDING_PET_MCP_ACTIONS
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]
@@ -2366,7 +2711,14 @@ mod tests {
         // Sensitive commands (quit_app / autostart) allow ONLY main and pet-menu
         assert!(is_allowed_sensitive_window("main"));
         assert!(is_allowed_sensitive_window("pet-menu"));
-        for bad in ["workshop", "daily-report", "quota-widget", "vibe-widget", "updater", ""] {
+        for bad in [
+            "workshop",
+            "daily-report",
+            "quota-widget",
+            "vibe-widget",
+            "updater",
+            "",
+        ] {
             assert!(!is_allowed_sensitive_window(bad));
         }
     }
@@ -2390,6 +2742,42 @@ mod tests {
         assert!(status_json.get("agentToken").is_none());
         assert!(status_json.get("agent_token").is_none());
         assert!(status_json.get("token").is_none());
+    }
+
+    #[test]
+    fn obs_clipboard_and_bridge_commands_reject_snow_windows() {
+        let main_only = [
+            "get_obs_url",
+            "get_mcp_config",
+            "pick_import_file",
+            "sync_bridge_state",
+            "set_bridge_privacy",
+        ];
+        for cmd in main_only {
+            assert!(require_sensitive_command(cmd, "main").is_ok(), "{cmd}");
+            assert!(require_sensitive_command(cmd, "pet-menu").is_err(), "{cmd}");
+            assert!(
+                require_sensitive_command(cmd, "snow-overlay").is_err(),
+                "{cmd}"
+            );
+            assert!(
+                require_sensitive_command(cmd, "snow-panel").is_err(),
+                "{cmd}"
+            );
+            for bad in ["updater", "vibe-widget", "quota-widget", "perm-guide", ""] {
+                assert!(require_sensitive_command(cmd, bad).is_err(), "{cmd} {bad}");
+            }
+        }
+        assert!(require_sensitive_command("read_clipboard_text", "main").is_ok());
+        assert!(require_sensitive_command("read_clipboard_text", "pet-menu").is_ok());
+        assert!(require_sensitive_command("read_clipboard_text", "snow-overlay").is_err());
+        assert!(require_sensitive_command("read_clipboard_text", "snow-panel").is_err());
+        for bad in ["updater", "vibe-widget", "quota-widget", "perm-guide", ""] {
+            assert!(
+                require_sensitive_command("read_clipboard_text", bad).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -2472,17 +2860,29 @@ mod tests {
         // Fallback when monitor info is unavailable
         assert_eq!(clamp_pet_menu_height(820.0, None), MENU_WIN_MAX_H);
         // Top-level github Star action remains in the pet-menu allowlist
-        assert!(validate_pet_menu_action_payload("pet-menu", &serde_json::json!({ "act": "github" })).is_ok());
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "github" })
+        )
+        .is_ok());
     }
 
     #[test]
     fn side_window_pos_places_left_of_pet_and_clamps_on_hidpi() {
         // 150% DPI 2560x1440 monitor, pet near bottom-right corner
         let (x, y) = compute_side_pos_physical(
-            0.0, 0.0, 2560.0, 1380.0,
-            1950.0, 820.0, 546.0, 507.0,
-            276.0 * 1.5, 560.0 * 1.5,
-            -8.0 * 1.5, 16.0 * 1.5,
+            0.0,
+            0.0,
+            2560.0,
+            1380.0,
+            1950.0,
+            820.0,
+            546.0,
+            507.0,
+            276.0 * 1.5,
+            560.0 * 1.5,
+            -8.0 * 1.5,
+            16.0 * 1.5,
             1.5,
         );
         assert_eq!(x, 1548); // 1950 - 414 - (-12) = 1548
@@ -2490,10 +2890,7 @@ mod tests {
 
         // Pet near left edge of secondary monitor at x = -1920 -> opens to the right of pet
         let (rx, _ry) = compute_side_pos_physical(
-            -1920.0, 0.0, 1920.0, 1040.0,
-            -1900.0, 500.0, 364.0, 338.0,
-            276.0, 560.0,
-            -8.0, 16.0,
+            -1920.0, 0.0, 1920.0, 1040.0, -1900.0, 500.0, 364.0, 338.0, 276.0, 560.0, -8.0, 16.0,
             1.0,
         );
         assert_eq!(rx, -1544); // -1900 + 364 + (-8) = -1544

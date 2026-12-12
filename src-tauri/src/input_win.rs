@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetWindowLongW,
-    SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE, KBDLLHOOKSTRUCT,
-    MSLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetMessageW, GetWindowLongW, SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 use crate::bridge::BridgeState;
@@ -197,26 +198,25 @@ impl FocusPrivacy {
 
             let obs = match element {
                 Some(element) => {
-                    let is_password = match element
-                        .GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true)
-                    {
-                        Ok(property) => {
-                            let not_supported = client
-                                .CheckNotSupported(&property)
-                                .map(|b| b.as_bool())
-                                .unwrap_or(false);
-                            if not_supported {
-                                PasswordProperty::NotSupported
-                            } else {
-                                match bool::try_from(&property) {
-                                    Ok(true) => PasswordProperty::True,
-                                    Ok(false) => PasswordProperty::False,
-                                    Err(_) => PasswordProperty::NotSupported,
+                    let is_password =
+                        match element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) {
+                            Ok(property) => {
+                                let not_supported = client
+                                    .CheckNotSupported(&property)
+                                    .map(|b| b.as_bool())
+                                    .unwrap_or(false);
+                                if not_supported {
+                                    PasswordProperty::NotSupported
+                                } else {
+                                    match bool::try_from(&property) {
+                                        Ok(true) => PasswordProperty::True,
+                                        Ok(false) => PasswordProperty::False,
+                                        Err(_) => PasswordProperty::NotSupported,
+                                    }
                                 }
                             }
-                        }
-                        Err(_) => PasswordProperty::NotSupported,
-                    };
+                            Err(_) => PasswordProperty::NotSupported,
+                        };
 
                     let (has_element, element_pid, has_keyboard_focus, is_container) =
                         if is_chromium && is_password != PasswordProperty::True {
@@ -377,9 +377,12 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
             WM_KEYUP | WM_SYSKEYUP => false,
             _ => return CallNextHookEx(None, code, wparam, lparam),
         };
-        let press = PHYSICAL_KEYS.with(|keys| {
-            keys.borrow_mut().get_mut(kb.vkCode as usize)?.edge(down)
-        });
+        // Esc 在钩子热路径原子置位，不依赖可能满队丢包的 try_send。
+        if down && kb.vkCode == 0x1B {
+            crate::snow::note_escape_pressed();
+        }
+        let press =
+            PHYSICAL_KEYS.with(|keys| keys.borrow_mut().get_mut(kb.vkCode as usize)?.edge(down));
         if let Some(press) = press {
             if let Some(hook) = HOOK.get() {
                 let esc_down = down && kb.vkCode == 0x1B;
@@ -406,7 +409,11 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
             let tx = &hook.mouse_tx;
             match msg {
                 WM_MOUSEMOVE => {
-                    let interval = if LEFT_DOWN.load(Ordering::Relaxed) { 12 } else { 16 };
+                    let interval = if LEFT_DOWN.load(Ordering::Relaxed) {
+                        12
+                    } else {
+                        16
+                    };
                     let last = LAST_MOVE_MS.load(Ordering::Relaxed);
                     if ms.time.wrapping_sub(last) >= interval {
                         LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
@@ -511,16 +518,13 @@ pub fn spawn(app: AppHandle) {
                         }
                     }
                     let ev_mouse = InputEvent::mouse(kind, button);
-                    let _ = mouse_app.emit("pet-input", &ev_mouse);
+                    let _ = mouse_app.emit_to("main", "pet-input", &ev_mouse);
                     mouse_bridge.broadcast_input(&ev_mouse, None);
                 }
                 MouseEvent::Move { px, py } => {
                     let (lx, ly) = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
                     crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
-                    let _ = mouse_app.emit(
-                        "pet-pointer",
-                        serde_json::json!({ "x": lx, "y": ly }),
-                    );
+                    let _ = mouse_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     mouse_bridge.broadcast_pointer(lx, ly);
                 }
             }
@@ -539,7 +543,7 @@ pub fn spawn(app: AppHandle) {
         let mut system_shield = false;
         let mut last_shield_gen = key_bridge.shield_generation();
         let mut next_poll = Instant::now();
-        let _ = key_app.emit("pet-input", &ev_ready);
+        let _ = key_app.emit_to("main", "pet-input", &ev_ready);
         key_bridge.broadcast_input(&ev_ready, None);
         loop {
             let now = Instant::now();
@@ -604,7 +608,7 @@ pub fn spawn(app: AppHandle) {
                                 if let Some(slot) = public_presses.get_mut(vk as usize) {
                                     if *slot == Some(press) && public_edge(slot, down, press) {
                                         let ev_key = InputEvent::key("keyup", label);
-                                        let _ = key_app.emit("pet-input", &ev_key);
+                                        let _ = key_app.emit_to("main", "pet-input", &ev_key);
                                         key_bridge.broadcast_input(&ev_key, Some((vk, captured)));
                                     }
                                 }
@@ -644,7 +648,7 @@ pub fn spawn(app: AppHandle) {
                     }
                     let kind = if down { "keydown" } else { "keyup" };
                     let ev_key = InputEvent::key(kind, label);
-                    let _ = key_app.emit("pet-input", &ev_key);
+                    let _ = key_app.emit_to("main", "pet-input", &ev_key);
                     key_bridge.broadcast_input(&ev_key, Some((vk, captured)));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -672,10 +676,8 @@ pub fn spawn(app: AppHandle) {
                     last_pt = Some((px, py));
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
                     crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64);
-                    let _ = fallback_app.emit(
-                        "pet-pointer",
-                        serde_json::json!({ "x": lx, "y": ly }),
-                    );
+                    let _ =
+                        fallback_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     fallback_bridge.broadcast_pointer(lx, ly);
                 } else if tick % 6 == 0 {
                     let _ = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
@@ -704,7 +706,10 @@ mod tests {
 
     #[test]
     fn releasing_a_private_press_never_reveals_its_name() {
-        let mut key = PhysicalKey { down: false, press: 0 };
+        let mut key = PhysicalKey {
+            down: false,
+            press: 0,
+        };
         let mut public = None;
         assert_eq!(key.edge(false), None);
         let first = key.edge(true).unwrap();

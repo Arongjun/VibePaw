@@ -51,6 +51,7 @@ type MsgSetI8 = unsafe extern "C" fn(*mut c_void, *mut c_void, i8);
 type MsgSetUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
 type MsgSetIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
 type MsgOrder = unsafe extern "C" fn(*mut c_void, *mut c_void, isize, isize);
+type MsgResponds = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i8;
 type DockRectFn = unsafe extern "C" fn(*mut CGRect);
 type DockOriFn = unsafe extern "C" fn(*mut i32, *mut i32);
 
@@ -152,6 +153,16 @@ fn msg_set_isize(recv: *mut c_void, selector: *mut c_void, value: isize) {
     }
 }
 
+fn responds_to(recv: *mut c_void, selector: *mut c_void) -> bool {
+    if recv.is_null() || selector.is_null() {
+        return false;
+    }
+    unsafe {
+        let f: MsgResponds = std::mem::transmute(objc_msgSend as *const ());
+        f(recv, sel(c"respondsToSelector:"), selector) != 0
+    }
+}
+
 fn msg_order(recv: *mut c_void, selector: *mut c_void, place: isize, relative: isize) {
     if recv.is_null() {
         return;
@@ -208,7 +219,7 @@ fn app_info(pid: i32) -> (bool, bool, String) {
     (alive, regular, bundle)
 }
 
-fn front_pid() -> u32 {
+pub(crate) fn front_pid() -> u32 {
     let workspace = msg_id(cls(c"NSWorkspace"), sel(c"sharedWorkspace"));
     let app = msg_id(workspace, sel(c"frontmostApplication"));
     if app.is_null() {
@@ -222,17 +233,27 @@ fn front_pid() -> u32 {
     }
 }
 
+pub(crate) fn low_power_from_selector(responds: bool, enabled_flag: i8) -> bool {
+    responds && enabled_flag != 0
+}
+
 fn low_power() -> bool {
     let info = msg_id(cls(c"NSProcessInfo"), sel(c"processInfo"));
     if info.is_null() {
         return false;
     }
-    msg_i8(info, sel(c"isLowPowerModeEnabled")) != 0
+    let selector = sel(c"isLowPowerModeEnabled");
+    if !responds_to(info, selector) {
+        return false;
+    }
+    low_power_from_selector(true, msg_i8(info, selector))
 }
 
 fn dict_ptr(dict: &CFDictionary, key: CFStringRef) -> Option<*const c_void> {
     let key = key as *const c_void;
-    dict.find(key).map(|item| *item).filter(|ptr| !ptr.is_null())
+    dict.find(key)
+        .map(|item| *item)
+        .filter(|ptr| !ptr.is_null())
 }
 
 fn dict_f64(dict: &CFDictionary, key: CFStringRef) -> Option<f64> {
@@ -274,7 +295,8 @@ fn dict_rect(dict: &CFDictionary, key: CFStringRef) -> Option<CGRect> {
 fn pref_value(key: &str) -> Option<CFType> {
     let key = CFString::new(key);
     let app = CFString::from_static_string("com.apple.dock");
-    let raw = unsafe { CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), app.as_concrete_TypeRef()) };
+    let raw =
+        unsafe { CFPreferencesCopyAppValue(key.as_concrete_TypeRef(), app.as_concrete_TypeRef()) };
     if raw.is_null() {
         None
     } else {
@@ -287,7 +309,10 @@ fn pref_bool(key: &str) -> bool {
         return false;
     };
     if value.instance_of::<CFBoolean>() {
-        return value.downcast_into::<CFBoolean>().map(bool::from).unwrap_or(false);
+        return value
+            .downcast_into::<CFBoolean>()
+            .map(bool::from)
+            .unwrap_or(false);
     }
     value
         .downcast_into::<CFNumber>()
@@ -348,7 +373,9 @@ fn is_chrome(owner: &str, bundle: &str) -> bool {
         "systemuiserver",
         "wallpaper",
     ];
-    TOKENS.iter().any(|token| contains_token(owner, bundle, token))
+    TOKENS
+        .iter()
+        .any(|token| contains_token(owner, bundle, token))
 }
 
 fn is_quicklook(owner: &str, bundle: &str) -> bool {
@@ -386,7 +413,11 @@ fn dock_ok(rect: (f64, f64, f64, f64), host: &BoundDisplay) -> bool {
         && is_bottom_dock(y, h, host)
 }
 
-fn choose_core_rect(rect: CGRect, primary_h: f64, host: &BoundDisplay) -> Option<(f64, f64, f64, f64)> {
+fn choose_core_rect(
+    rect: CGRect,
+    primary_h: f64,
+    host: &BoundDisplay,
+) -> Option<(f64, f64, f64, f64)> {
     let w = rect.size.width;
     let h = rect.size.height;
     let raw = (rect.origin.x, rect.origin.y, w, h);
@@ -439,15 +470,27 @@ fn core_dock_rect(host: &BoundDisplay) -> Option<(f64, f64, f64, f64)> {
 }
 
 fn estimated_width(tiles: f64, tile: f64, screen_w: f64) -> f64 {
-    let tiles = if tiles.is_finite() && tiles >= 1.0 { tiles } else { 1.0 };
-    let tile = if tile.is_finite() && tile > 0.0 { tile } else { 48.0 };
+    let tiles = if tiles.is_finite() && tiles >= 1.0 {
+        tiles
+    } else {
+        1.0
+    };
+    let tile = if tile.is_finite() && tile > 0.0 {
+        tile
+    } else {
+        48.0
+    };
     let raw = tiles * (tile + 6.4) + 14.0 + 22.0;
     let max_w = (screen_w - 40.0).max(64.0);
     let min_w = 340.0_f64.min(max_w);
     raw.clamp(min_w, max_w)
 }
 
-fn local_dock(global: (f64, f64, f64, f64), host: &BoundDisplay, estimated: bool) -> Option<crate::snow::SnowDockDto> {
+fn local_dock(
+    global: (f64, f64, f64, f64),
+    host: &BoundDisplay,
+    estimated: bool,
+) -> Option<crate::snow::SnowDockDto> {
     let (x, y) = macos_local(global.0, global.1, host.logical_x, host.logical_y);
     dock_surface(x, y, global.2, global.3, 8.0, estimated)
 }
@@ -506,7 +549,11 @@ pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
             }
         }
     }
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     (phys_x / scale, phys_y / scale)
 }
 
@@ -528,7 +575,11 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
 
     let mut index = 0isize;
     let count = info.len();
+    let mut budget = crate::snow::ScanBudget::default();
     while index < count {
+        if budget.should_stop() || !budget.begin_item() {
+            break;
+        }
         let item = match info.get(index) {
             Some(item) => *item,
             None => break,
@@ -600,9 +651,18 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
             continue;
         }
         let id = dict_f64(&dict, unsafe { kCGWindowNumber }).unwrap_or(0.0);
-        let (x, y) = macos_local(bounds.origin.x, bounds.origin.y, host.logical_x, host.logical_y);
+        let (x, y) = macos_local(
+            bounds.origin.x,
+            bounds.origin.y,
+            host.logical_x,
+            host.logical_y,
+        );
         raws.push(RawSurface {
-            id: if id.is_finite() && id >= 0.0 { id as u64 } else { 0 },
+            id: if id.is_finite() && id >= 0.0 {
+                id as u64
+            } else {
+                0
+            },
             layer,
             x,
             y,
@@ -613,6 +673,9 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
             bundle,
             regular,
         });
+        if budget.should_stop() {
+            break;
+        }
     }
 
     let visible = core_dock_rect(host).or(layer_dock);
@@ -639,21 +702,30 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
         }
         let finder_desktop = is_finder(&raw.owner, &raw.bundle) && raw.layer != 0;
         if !finder_desktop
-            && native_fullscreen(raw, host, auto_hide, dock_on_screen, menu_bar, keep_fullscreen)
+            && native_fullscreen(
+                raw,
+                host,
+                auto_hide,
+                dock_on_screen,
+                menu_bar,
+                keep_fullscreen,
+            )
         {
             fullscreen = true;
         }
         let quick = is_quicklook(&raw.owner, &raw.bundle) || (1..=19).contains(&raw.layer);
         let maximized = raw.w >= host.screen_w * 0.92 && raw.h >= host.screen_h * 0.85;
         if quick || (raw.layer == 0 && raw.regular && maximized) {
-            occluders.push(SnowOccluderDto {
-                z_order: occluders.len() as u32,
-                x: raw.x,
-                y: raw.y,
-                w: raw.w,
-                h: raw.h,
-            });
-        } else if raw.layer == 0 && raw.regular {
+            if budget.accept_occluder() {
+                occluders.push(SnowOccluderDto {
+                    z_order: occluders.len() as u32,
+                    x: raw.x,
+                    y: raw.y,
+                    w: raw.w,
+                    h: raw.h,
+                });
+            }
+        } else if raw.layer == 0 && raw.regular && budget.accept_window() {
             windows.push(SnowWindowDto {
                 id: raw.id,
                 x: raw.x,
@@ -661,6 +733,9 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
                 w: raw.w,
                 h: raw.h,
             });
+        }
+        if budget.surfaces_full() && fullscreen {
+            break;
         }
     }
 
@@ -675,15 +750,37 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
     }
 }
 
-pub fn configure_overlay(ns: *mut c_void, ignore_mouse: bool) {
+pub fn configure_overlay(ns: *mut c_void, ignore_mouse: bool, present: bool) -> bool {
     if ns.is_null() {
-        return;
+        return false;
     }
-    msg_set_i8(ns, sel(c"setIgnoresMouseEvents:"), if ignore_mouse { 1 } else { 0 });
+    msg_set_i8(
+        ns,
+        sel(c"setIgnoresMouseEvents:"),
+        if ignore_mouse { 1 } else { 0 },
+    );
     msg_set_i8(ns, sel(c"setHidesOnDeactivate:"), 0);
     msg_set_usize(ns, sel(c"setCollectionBehavior:"), 1 | 16 | 64 | 256);
     msg_set_isize(ns, sel(c"setLevel:"), 3);
     msg_set_usize(ns, sel(c"setSharingType:"), 0);
+    if ignore_mouse && msg_i8(ns, sel(c"ignoresMouseEvents")) == 0 {
+        return false;
+    }
+    if present {
+        msg_void(ns, sel(c"orderFrontRegardless"));
+        msg_void(ns, sel(c"resignKeyWindow"));
+    }
+    true
+}
+
+pub fn enforce_mouse_passthrough(ns: *mut c_void) -> bool {
+    configure_overlay(ns, true, false)
+}
+
+pub fn present_overlay(ns: *mut c_void) {
+    if ns.is_null() {
+        return;
+    }
     msg_void(ns, sel(c"orderFrontRegardless"));
     msg_void(ns, sel(c"resignKeyWindow"));
 }
@@ -694,4 +791,16 @@ pub fn window_number(ns: *mut c_void) -> isize {
 
 pub fn order_above(ns: *mut c_void, relative_number: isize) {
     msg_order(ns, sel(c"orderWindow:relativeTo:"), 1, relative_number);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_power_selector_returns_false_when_unimplemented() {
+        assert!(!low_power_from_selector(false, 1));
+        assert!(!low_power_from_selector(true, 0));
+        assert!(low_power_from_selector(true, 1));
+    }
 }

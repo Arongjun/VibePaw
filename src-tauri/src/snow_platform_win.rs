@@ -4,10 +4,15 @@
 //! Windows 飘雪表面采集：顶层窗口、任务栏与省电状态。
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, SHQueryUserNotificationState, ABE_BOTTOM, ABM_GETSTATE, ABM_GETTASKBARPOS,
@@ -21,7 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use crate::snow::{dock_surface, windows_local, BoundDisplay, PlatformSample, SnowOccluderDto, SnowWindowDto};
+use crate::snow::{
+    dock_surface, windows_local, BoundDisplay, PlatformSample, SnowOccluderDto, SnowWindowDto,
+};
 
 pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
     let _ = (phys_x, phys_y, scale);
@@ -32,9 +39,9 @@ fn hwnd_of(raw: usize) -> HWND {
     HWND(raw as *mut c_void)
 }
 
-pub fn configure_overlay(raw: usize, ignore: bool) {
+pub fn configure_overlay(raw: usize, ignore: bool, present: bool) -> bool {
     if raw == 0 {
-        return;
+        return false;
     }
     let hwnd = hwnd_of(raw);
     unsafe {
@@ -47,10 +54,37 @@ pub fn configure_overlay(raw: usize, ignore: bool) {
             style &= !WS_EX_TRANSPARENT.0;
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+        let applied = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let passthrough_ok = if ignore {
+            (applied & WS_EX_TRANSPARENT.0) != 0
+        } else {
+            (applied & WS_EX_TRANSPARENT.0) == 0
+        };
         let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED;
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        if present {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        passthrough_ok
+    }
+}
+
+pub fn enforce_mouse_passthrough(raw: usize) -> bool {
+    configure_overlay(raw, true, false)
+}
+
+pub fn present_overlay(raw: usize) {
+    if raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_of(raw);
+    unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
+}
+
+pub(crate) fn foreground_pid() -> u32 {
+    window_pid(unsafe { GetForegroundWindow() })
 }
 
 pub fn raise_topmost(raw: usize) -> () {
@@ -64,12 +98,28 @@ pub fn raise_topmost(raw: usize) -> () {
     }
 }
 
+struct HwndSlot {
+    ptr: *mut HWND,
+    len: usize,
+    cap: usize,
+}
+
 unsafe extern "system" fn push_hwnd(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if lparam.0 != 0 {
-        let list = &mut *(lparam.0 as *mut Vec<HWND>);
-        list.push(hwnd);
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        if lparam.0 == 0 {
+            return false;
+        }
+        let slot = &mut *(lparam.0 as *mut HwndSlot);
+        if crate::snow::fixed_buf_can_write(slot.len, slot.cap) {
+            std::ptr::write(slot.ptr.add(slot.len), hwnd);
+            slot.len += 1;
+        }
+        crate::snow::fixed_buf_can_write(slot.len, slot.cap)
+    }));
+    match result {
+        Ok(cont) => BOOL(i32::from(cont)),
+        Err(_) => BOOL(0),
     }
-    BOOL(1)
 }
 
 unsafe extern "system" fn probe_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -140,7 +190,11 @@ fn frame_rect(hwnd: HWND) -> Option<RECT> {
 fn has_real_child(hwnd: HWND) -> bool {
     let mut found = false;
     unsafe {
-        let _ = EnumChildWindows(hwnd, Some(probe_child), LPARAM(&mut found as *mut bool as isize));
+        let _ = EnumChildWindows(
+            hwnd,
+            Some(probe_child),
+            LPARAM(&mut found as *mut bool as isize),
+        );
     }
     found
 }
@@ -154,7 +208,13 @@ fn window_pid(hwnd: HWND) -> u32 {
 }
 
 fn rect_local(rect: RECT, host: &BoundDisplay) -> (f64, f64, f64, f64) {
-    let (x1, y1) = windows_local(rect.left as f64, rect.top as f64, host.phys_x, host.phys_y, host.scale);
+    let (x1, y1) = windows_local(
+        rect.left as f64,
+        rect.top as f64,
+        host.phys_x,
+        host.phys_y,
+        host.scale,
+    );
     let (x2, y2) = windows_local(
         rect.right as f64,
         rect.bottom as f64,
@@ -168,7 +228,11 @@ fn rect_local(rect: RECT, host: &BoundDisplay) -> (f64, f64, f64, f64) {
 fn is_shell_class(name: &str) -> bool {
     matches!(
         name,
-        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" | "Windows.UI.Core.CoreWindow"
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
     )
 }
 
@@ -252,7 +316,14 @@ fn taskbar_dock(host: &BoundDisplay) -> Option<crate::snow::SnowDockDto> {
     }
     let height = monitor_bottom_gap(host);
     if height >= 8.0 {
-        dock_surface(0.0, host.screen_h - height, host.screen_w, height, 2.0, true)
+        dock_surface(
+            0.0,
+            host.screen_h - height,
+            host.screen_w,
+            height,
+            2.0,
+            true,
+        )
     } else {
         None
     }
@@ -276,19 +347,34 @@ fn foreground_fullscreen(host: &BoundDisplay, our_pid: u32) -> bool {
 
 pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
     let _ = keep_fullscreen;
-    let mut hwnds: Vec<HWND> = Vec::new();
+    let mut hwnds: Vec<HWND> = Vec::with_capacity(crate::snow::MAX_SCANNED_WINDOWS);
+    let mut slot = HwndSlot {
+        ptr: hwnds.as_mut_ptr(),
+        len: 0,
+        cap: hwnds.capacity().min(crate::snow::MAX_SCANNED_WINDOWS),
+    };
     let listed = unsafe {
-        EnumWindows(Some(push_hwnd), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)).is_ok()
+        EnumWindows(Some(push_hwnd), LPARAM(&mut slot as *mut HwndSlot as isize)).is_ok()
     };
     if !listed {
         return PlatformSample::default();
     }
+    let written = slot.len.min(slot.cap);
+    // 回调只在 len < cap 时写入，缓冲区没有重新分配。
+    unsafe { hwnds.set_len(written) };
 
     let our_pid = std::process::id();
     let mut windows = Vec::new();
     let mut occluders = Vec::new();
+    let mut budget = crate::snow::ScanBudget::default();
     for hwnd in hwnds {
-        if hwnd.is_invalid() || !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } {
+        if budget.should_stop() || !budget.begin_item() {
+            break;
+        }
+        if hwnd.is_invalid()
+            || !unsafe { IsWindowVisible(hwnd).as_bool() }
+            || unsafe { IsIconic(hwnd).as_bool() }
+        {
             continue;
         }
         if window_pid(hwnd) == our_pid {
@@ -322,14 +408,16 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
         }
         let maximized = w >= host.screen_w * 0.92 && h >= host.screen_h * 0.85;
         if maximized {
-            occluders.push(SnowOccluderDto {
-                z_order: occluders.len() as u32,
-                x,
-                y,
-                w,
-                h,
-            });
-        } else {
+            if budget.accept_occluder() {
+                occluders.push(SnowOccluderDto {
+                    z_order: occluders.len() as u32,
+                    x,
+                    y,
+                    w,
+                    h,
+                });
+            }
+        } else if budget.accept_window() {
             windows.push(SnowWindowDto {
                 id: hwnd.0 as usize as u64,
                 x,
@@ -337,6 +425,9 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
                 w,
                 h,
             });
+        }
+        if budget.should_stop() {
+            break;
         }
     }
     let (windows, occluders) = crate::snow::cap_surfaces(windows, occluders);

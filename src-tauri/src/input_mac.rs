@@ -606,15 +606,9 @@ pub fn get_input_monitoring_status() -> InputMonitoringStatus {
     }
     let saw_key_event = SAW_KEY_EVENT.load(Ordering::Relaxed);
     let tap_active = TAP_RUNNING.load(Ordering::Relaxed) && is_tap_enabled();
-    let state = TCC_STATE
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    let needs_relaunch = should_relaunch_after_grant(
-        trusted,
-        state.started_without_trust,
-        saw_key_event,
-    );
+    let state = TCC_STATE.lock().map(|s| s.clone()).unwrap_or_default();
+    let needs_relaunch =
+        should_relaunch_after_grant(trusted, state.started_without_trust, saw_key_event);
     InputMonitoringStatus {
         trusted,
         saw_key_event,
@@ -768,7 +762,10 @@ fn try_start_tap() {
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::ListenOnly,
             mask,
-            move |_proxy: CGEventTapProxy, etype: CGEventType, event: &CGEvent| -> Option<CGEvent> {
+            move |_proxy: CGEventTapProxy,
+                  etype: CGEventType,
+                  event: &CGEvent|
+                  -> Option<CGEvent> {
                 match etype {
                     // 系统停掉了 tap（回调超时 / 安全输入）：不重开的话宠物就再也收不到输入
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
@@ -788,22 +785,30 @@ fn try_start_tap() {
                     }
                     CGEventType::KeyDown | CGEventType::KeyUp => {
                         let captured = Instant::now();
-                        let code = event
-                            .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
+                        let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
                             as u16;
-                        let repeated = event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT);
+                        let repeated =
+                            event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT);
                         let kind = if matches!(etype, CGEventType::KeyDown) {
                             "keydown"
                         } else {
                             "keyup"
                         };
                         // 长按重复不重复播动画。Esc 在遮眼与安全输入期间仍要送达，避免互动模式锁死。
+                        // 热路径只做原子置位，不依赖可能满队丢包的 try_send。
                         let esc_down = kind == "keydown" && code == 53;
+                        if esc_down {
+                            crate::snow::note_escape_pressed();
+                        }
                         let repeated_down = kind == "keydown" && repeated != 0;
                         if !repeated_down
                             && (esc_down || (!cb_bridge.is_shield_active() && !is_secure_input()))
                         {
-                            let _ = tx.try_send(MacTapEvent::Key { kind, code, captured });
+                            let _ = tx.try_send(MacTapEvent::Key {
+                                kind,
+                                code,
+                                captured,
+                            });
                         }
                     }
                     CGEventType::LeftMouseDown => {
@@ -875,7 +880,10 @@ fn try_start_tap() {
                     }
                     let created_trusted = is_trusted();
                     TAP_CREATED_TRUSTED.store(created_trusted, Ordering::SeqCst);
-                    TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut _, Ordering::Relaxed);
+                    TAP_PORT.store(
+                        tap.mach_port.as_concrete_TypeRef() as *mut _,
+                        Ordering::Relaxed,
+                    );
                     TAP_RUNNING.store(true, Ordering::SeqCst);
                     TAP_SPAWNING.store(false, Ordering::SeqCst);
                     tap.enable();
@@ -889,7 +897,7 @@ fn try_start_tap() {
                         let saw_key = SAW_KEY_EVENT.load(Ordering::Relaxed);
                         let needs_relaunch =
                             should_relaunch_after_grant(true, started_without, saw_key);
-                        let _ = app.emit("pet-input", InputEvent::key("ready", ""));
+                        let _ = app.emit_to("main", "pet-input", InputEvent::key("ready", ""));
                         let _ = app.emit(
                             "pet-permission",
                             serde_json::json!({
@@ -899,7 +907,9 @@ fn try_start_tap() {
                             }),
                         );
                     } else {
-                        eprintln!("[vibepaw] 未获得「输入监控」权限：鼠标可见，但系统会屏蔽全局键盘事件");
+                        eprintln!(
+                            "[vibepaw] 未获得「输入监控」权限：鼠标可见，但系统会屏蔽全局键盘事件"
+                        );
                         let _ = app.emit(
                             "pet-permission",
                             serde_json::json!({
@@ -1017,11 +1027,15 @@ pub fn spawn(app: AppHandle) {
                 eprintln!("[vibepaw] 全局输入已收到第一条事件");
             }
             match ev {
-                MacTapEvent::Key { kind, code, captured } => {
+                MacTapEvent::Key {
+                    kind,
+                    code,
+                    captured,
+                } => {
                     if !SAW_KEY_EVENT.swap(true, Ordering::Relaxed) {
                         record_authorized_version_if_needed(current_app_version());
                         let ev_ready = InputEvent::key("ready", "");
-                        let _ = worker_app.emit("pet-input", &ev_ready);
+                        let _ = worker_app.emit_to("main", "pet-input", &ev_ready);
                         let _ = worker_app.emit(
                             "pet-permission",
                             serde_json::json!({
@@ -1053,7 +1067,7 @@ pub fn spawn(app: AppHandle) {
                             continue;
                         }
                         let ev_key = InputEvent::key(kind, label);
-                        let _ = worker_app.emit("pet-input", &ev_key);
+                        let _ = worker_app.emit_to("main", "pet-input", &ev_key);
                         worker_bridge.broadcast_input(&ev_key, Some((u32::from(code), captured)));
                     }
                 }
@@ -1073,16 +1087,13 @@ pub fn spawn(app: AppHandle) {
                         None => {}
                     }
                     let ev_mouse = InputEvent::mouse(kind, button);
-                    let _ = worker_app.emit("pet-input", &ev_mouse);
+                    let _ = worker_app.emit_to("main", "pet-input", &ev_mouse);
                     worker_bridge.broadcast_input(&ev_mouse, None);
                 }
                 MacTapEvent::MouseMove { x, y } => {
                     crate::hit::update(&worker_app, x, y);
                     crate::snow::on_global_pointer_logical(&worker_app, x, y);
-                    let _ = worker_app.emit(
-                        "pet-pointer",
-                        serde_json::json!({ "x": x, "y": y }),
-                    );
+                    let _ = worker_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     worker_bridge.broadcast_pointer(x, y);
                 }
             }
@@ -1113,7 +1124,7 @@ pub fn spawn(app: AppHandle) {
                     let saw_key = SAW_KEY_EVENT.load(Ordering::Relaxed);
                     let needs_relaunch =
                         should_relaunch_after_grant(true, started_without, saw_key);
-                    let _ = fallback_app.emit("pet-input", InputEvent::key("ready", ""));
+                    let _ = fallback_app.emit_to("main", "pet-input", InputEvent::key("ready", ""));
                     let _ = fallback_app.emit(
                         "pet-permission",
                         serde_json::json!({
@@ -1137,10 +1148,7 @@ pub fn spawn(app: AppHandle) {
                     last_hit_sync_ms = now;
                     crate::hit::update(&fallback_app, x, y);
                     crate::snow::on_global_pointer_logical(&fallback_app, x, y);
-                    let _ = fallback_app.emit(
-                        "pet-pointer",
-                        serde_json::json!({ "x": x, "y": y }),
-                    );
+                    let _ = fallback_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     fallback_bridge.broadcast_pointer(x, y);
                 } else if now - last_hit_sync_ms >= 300 {
                     // 周期同步窗口位置变化后的命中穿透状态
@@ -1161,7 +1169,7 @@ pub fn spawn(app: AppHandle) {
                     let saw_key = SAW_KEY_EVENT.load(Ordering::Relaxed);
                     let needs_relaunch =
                         should_relaunch_after_grant(true, started_without, saw_key);
-                    let _ = fallback_app.emit("pet-input", InputEvent::key("ready", ""));
+                    let _ = fallback_app.emit_to("main", "pet-input", InputEvent::key("ready", ""));
                     let _ = fallback_app.emit(
                         "pet-permission",
                         serde_json::json!({
@@ -1321,7 +1329,11 @@ mod tests {
             Duration::from_millis(200),
         );
         assert!(missing.attempted && !missing.cleaned);
-        assert!(missing.detail.as_deref().unwrap_or("").contains("spawn failed"));
+        assert!(missing
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("spawn failed"));
 
         let slow = run_command_with_timeout("/bin/sleep", &["2"], Duration::from_millis(75));
         assert!(slow.attempted && !slow.cleaned);
@@ -1332,18 +1344,27 @@ mod tests {
     fn startup_post_update_detection_is_readonly_and_never_triggers_tccutil() {
         let fresh = InputMonitoringRecord::default();
         assert!(!is_post_update_record(&fresh, "1.6.13"));
-        assert_eq!(resolve_startup_post_update(false, &fresh, "1.6.13"), (false, None));
+        assert_eq!(
+            resolve_startup_post_update(false, &fresh, "1.6.13"),
+            (false, None)
+        );
 
         let prev = InputMonitoringRecord {
             last_authorized_version: Some("1.6.12".into()),
         };
         // 同版本不视为升级
         assert!(!is_post_update_record(&prev, "1.6.12"));
-        assert_eq!(resolve_startup_post_update(false, &prev, "1.6.12"), (false, None));
+        assert_eq!(
+            resolve_startup_post_update(false, &prev, "1.6.12"),
+            (false, None)
+        );
 
         // 升级到新版本且已授权（如 Developer-ID 签名延续权限）-> 非升级失效态
         assert!(is_post_update_record(&prev, "1.6.13"));
-        assert_eq!(resolve_startup_post_update(true, &prev, "1.6.13"), (false, None));
+        assert_eq!(
+            resolve_startup_post_update(true, &prev, "1.6.13"),
+            (false, None)
+        );
 
         // 升级到新版本且未授权 -> 仅标记 post_update 供弹窗展示引导文案，绝不自动调用 tccutil
         assert_eq!(
@@ -1364,10 +1385,7 @@ mod tests {
 
     #[test]
     fn input_monitoring_record_persists_cleanly_in_temp_home() {
-        let tmp = std::env::temp_dir().join(format!(
-            "vibepaw-tcc-rec-test-{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("vibepaw-tcc-rec-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         assert_eq!(load_record_from(&tmp), InputMonitoringRecord::default());
 
@@ -1386,8 +1404,11 @@ mod tests {
         assert_eq!(load_record_from(&tmp), rec);
 
         // 损坏 JSON 时优雅回退默认值
-        std::fs::write(tmp.join(".vibepaw").join("input-monitoring.json"), "{broken")
-            .expect("write corrupt file");
+        std::fs::write(
+            tmp.join(".vibepaw").join("input-monitoring.json"),
+            "{broken",
+        )
+        .expect("write corrupt file");
         assert_eq!(load_record_from(&tmp), InputMonitoringRecord::default());
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1448,7 +1469,10 @@ mod tests {
                     || cleaned.load(Ordering::SeqCst),
                     |spec| {
                         assert_eq!(spec.program, TCCUTIL_BIN);
-                        assert_eq!(spec.args, ["reset", TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID]);
+                        assert_eq!(
+                            spec.args,
+                            ["reset", TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID]
+                        );
                         let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
                         max_concurrent.fetch_max(cur, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(40));
@@ -1475,7 +1499,10 @@ mod tests {
         assert_eq!(max_concurrent.load(Ordering::SeqCst), 1);
         assert_eq!(run_count.load(Ordering::SeqCst), 1);
         assert_eq!(results.iter().filter(|r| r.outcome.cleaned).count(), 1);
-        assert_eq!(results.iter().filter(|r| r.skipped_already_cleaned).count(), 1);
+        assert_eq!(
+            results.iter().filter(|r| r.skipped_already_cleaned).count(),
+            1
+        );
         assert!(results.iter().any(|r| r.outcome.cleaned && r.post_trusted));
     }
 
@@ -1511,10 +1538,13 @@ mod tests {
         std::fs::write(&victim, "DO_NOT_OVERWRITE").unwrap();
         symlink(&victim, state_dir.join("input-monitoring.json")).unwrap();
 
-        let err = save_record_to(&symlink_file_home, &rec)
-            .expect_err("must reject symlink target file");
+        let err =
+            save_record_to(&symlink_file_home, &rec).expect_err("must reject symlink target file");
         assert!(err.contains("符号链接"));
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "DO_NOT_OVERWRITE");
+        assert_eq!(
+            std::fs::read_to_string(&victim).unwrap(),
+            "DO_NOT_OVERWRITE"
+        );
         assert_eq!(
             load_record_from(&symlink_file_home),
             InputMonitoringRecord::default()
@@ -1551,8 +1581,7 @@ mod tests {
             "open_privacy_settings must not delegate to request_input_monitoring_auth"
         );
         assert!(
-            !fn_body.contains("perform_serialized_stale_cleanup")
-                && !fn_body.contains("tccutil"),
+            !fn_body.contains("perform_serialized_stale_cleanup") && !fn_body.contains("tccutil"),
             "open_privacy_settings must never invoke tccutil reset"
         );
     }
