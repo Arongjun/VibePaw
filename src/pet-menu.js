@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import { createSnowConfigQueue } from "./snow-engine.js";
+import { resolveSaveFailureLang, saveFailureLabel } from "./save-failure-copy.js";
 import { applySkinPickerDOM } from "./skin-picker.js";
 import { decodePetInput, extractPlazaCode, InvalidBodyArchetypeError } from "./pet/pet-blueprint.js";
 import { applyAutostartDOM, createAutostartController, resolveAutostartLocale } from "./autostart-ui.js";
@@ -24,6 +26,7 @@ const aiDrawerEl = document.getElementById("ai-companion-drawer");
 const snowSwitchEl = document.getElementById("snow-master-switch");
 const snowBadgeEl = document.getElementById("snow-summary-badge");
 const snowSummaryEl = document.getElementById("snow-summary-text");
+const snowSaveErrorEl = document.getElementById("snow-save-error");
 const aiDrawerBtn = document.getElementById("ai-drawer-toggle");
 const aiSummaryBadgeEl = document.getElementById("ai-summary-badge");
 const aiSummaryDotEl = document.getElementById("ai-summary-dot");
@@ -200,7 +203,10 @@ function renderAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
     autostartNudgeEl.hidden = false;
     autostartNudgeEl.classList.add("is-done");
     if (autostartNudgeCopyEl) {
-      autostartNudgeCopyEl.innerHTML = `<strong class="an-title">✓ 已开启开机自启动</strong>`;
+      const title = document.createElement("strong");
+      title.className = "an-title";
+      title.textContent = "✓ 已开启开机自启动";
+      autostartNudgeCopyEl.replaceChildren(title);
     }
     if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = true;
     return;
@@ -213,7 +219,13 @@ function renderAutostartNudgeBanner(autoSt = autostartCtrl.getState()) {
   });
   autostartNudgeEl.classList.remove("is-done");
   if (autostartNudgeCopyEl) {
-    autostartNudgeCopyEl.innerHTML = `<strong class="an-title">未开开机自启</strong><span class="an-sub">重启后不会自动陪伴</span>`;
+    const title = document.createElement("strong");
+    title.className = "an-title";
+    title.textContent = "未开开机自启";
+    const sub = document.createElement("span");
+    sub.className = "an-sub";
+    sub.textContent = "重启后不会自动陪伴";
+    autostartNudgeCopyEl.replaceChildren(title, sub);
   }
   if (autostartNudgeActionsEl) autostartNudgeActionsEl.hidden = false;
   if (autostartNudgeEnableBtn) {
@@ -567,7 +579,7 @@ function applyState(st) {
       aiListEl.hidden = true;
       if (aiActiveListEl) {
         aiActiveListEl.hidden = true;
-        aiActiveListEl.innerHTML = "";
+        aiActiveListEl.replaceChildren();
       }
       if (aiToolsGridEl) aiToolsGridEl.hidden = true;
     } else {
@@ -575,7 +587,7 @@ function applyState(st) {
       if (aiActiveListEl) {
         if (!items.length) {
           aiActiveListEl.hidden = true;
-          aiActiveListEl.innerHTML = "";
+          aiActiveListEl.replaceChildren();
         } else {
           aiActiveListEl.hidden = false;
           aiActiveListEl.replaceChildren(
@@ -867,8 +879,7 @@ menuEl.addEventListener("click", async (e) => {
   }
   if (act === "snow-toggle") {
     const next = snowSwitchEl?.getAttribute("aria-checked") !== "true";
-    applySnowConfig({ enabled: next });
-    invoke("set_snow_enabled", { enabled: next }).then((cfg) => applySnowConfig(cfg)).catch(() => {});
+    snowQueue.submit({ enabled: next });
     return;
   }
   if (act === "snow-panel") {
@@ -977,22 +988,39 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-function applySnowConfig(cfg) {
+function applySnowConfig(cfg, unsaved) {
   if (!cfg || typeof cfg !== "object") return;
   const on = !!cfg.enabled;
   snowSwitchEl?.classList.toggle("on", on);
   snowSwitchEl?.setAttribute("aria-checked", on ? "true" : "false");
   if (snowSummaryEl) snowSummaryEl.textContent = on ? "飘雪中" : "未开启";
-  snowBadgeEl?.classList.toggle("is-muted", !on);
-  snowBadgeEl?.classList.toggle("is-live", on);
+  snowBadgeEl?.classList.toggle("is-muted", !on || unsaved);
+  snowBadgeEl?.classList.toggle("is-live", on && !unsaved);
+  if (snowSaveErrorEl) {
+    const text = snowSaveErrorEl.querySelector("[data-save-error-text]");
+    if (unsaved) {
+      let docLang = "";
+      try { docLang = document.documentElement?.lang || ""; } catch { docLang = ""; }
+      if (text) text.textContent = saveFailureLabel(resolveSaveFailureLang(docLang));
+      snowSaveErrorEl.hidden = false;
+      snowSaveErrorEl.classList.add("is-open");
+    } else {
+      snowSaveErrorEl.classList.remove("is-open");
+      snowSaveErrorEl.hidden = true;
+    }
+  }
 }
 
-function refreshSnowConfig() {
-  invoke("get_snow_config").then((cfg) => applySnowConfig(cfg)).catch(() => {});
-}
+const snowQueue = createSnowConfigQueue(
+  { enabled: false },
+  () => invoke("get_snow_config"),
+  ({ enabled }) => invoke("set_snow_enabled", { enabled }),
+  applySnowConfig,
+);
+const refreshSnowConfig = snowQueue.refresh;
 
 listen("pet-menu-state", (e) => applyState(e.payload));
-listen("snow-config-changed", (e) => applySnowConfig(e?.payload)).catch(() => {});
+listen("snow-config-changed", (e) => snowQueue.receive(e?.payload)).catch(() => {});
 listen("pet-menu-opened", () => {
   refreshSnowConfig();
   clearTimeout(nudgeSuccessTimer);

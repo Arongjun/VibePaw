@@ -27,6 +27,10 @@ const I18N = {
     searchPh: "搜索作品名或创作者…",
     sortPopular: "🔥 最热",
     sortLatest: "🕐 最新",
+    searchLabel: "搜索广场作品", sortLabel: "排序", clearSearch: "清空搜索",
+    statusEmpty: "没有找到匹配的作品", statusNone: "广场暂时没有作品",
+    reportMissing: "作品已下架，举报未送达", reportLimited: "举报次数已达上限，请稍后再试",
+    reportPaused: "举报服务暂时不可用", reportFailed: "举报未送达，请稍后重试",
     statusLoading: "正在从广场云端取回作品…",
     statusCount: (n) => `广场当前展出 ${n} 只原创 3D 桌宠`,
     statusSamples: "示例盲盒画廊（官方精选）",
@@ -77,6 +81,10 @@ const I18N = {
     searchPh: "Search pets or creators…",
     sortPopular: "🔥 Popular",
     sortLatest: "🕐 Latest",
+    searchLabel: "Search plaza pets", sortLabel: "Sort", clearSearch: "Clear search",
+    statusEmpty: "No matching pets found", statusNone: "No pets on display yet",
+    reportMissing: "Report not sent. This pet has been removed.", reportLimited: "Report limit reached. Try again later.",
+    reportPaused: "Reporting is temporarily unavailable.", reportFailed: "Report not sent. Please try again.",
     statusLoading: "Fetching creations from the plaza…",
     statusCount: (n) => `${n} original 3D pets on display`,
     statusSamples: "Official sample blind-box gallery",
@@ -294,7 +302,21 @@ const plazaPreview = urlParams.get("plaza_preview") === "1";
 let lang = urlLang === "en" || urlLang === "zh" ? urlLang : (/^en/i.test(navigator.language) ? "en" : "zh");
 let sort = "popular";
 let pets = [];
-let likedCodes = new Set(JSON.parse(sessionStorage.getItem("vibepaw.plaza.liked") || "[]"));
+function readLiked() {
+  try {
+    const codes = JSON.parse(sessionStorage.getItem("vibepaw.plaza.liked") || "[]");
+    if (Array.isArray(codes)) return new Set(codes.filter(code => typeof code === "string" && PLAZA_CODE_RE.test(code)));
+  } catch { /* blocked or damaged session storage */ }
+  return new Set();
+}
+const likedCodes = readLiked();
+const openReports = new Set();
+const reporting = new Set();
+const zhTitle = document.title;
+let targetCode = "";
+let statusKey = "statusLoading";
+let statusArg;
+let toastKey = "";
 let thumbRendererPromise = null;
 
 const dict = () => I18N[lang];
@@ -305,9 +327,18 @@ const offlineEl = $("plaza-offline");
 const toastEl = $("ws-toast");
 let toastTimer = 0;
 
-function showToast(msg) {
+function setStatus(key, arg) {
+  statusKey = key;
+  statusArg = arg;
+  const label = dict()[key];
+  statusEl.textContent = typeof label === "function" ? label(arg) : label;
+  $("plaza-clear").hidden = key !== "statusEmpty";
+}
+
+function showToast(key) {
+  toastKey = key;
   if (!toastEl) return;
-  toastEl.textContent = msg;
+  toastEl.textContent = dict()[key];
   toastEl.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
@@ -342,8 +373,12 @@ function applyI18n() {
     const val = dict()[key];
     if (typeof val === "string") el.setAttribute("placeholder", val);
   });
+  document.title = lang === "en" ? "VibePaw 3D Pet Plaza" : zhTitle;
+  document.querySelectorAll("[data-i18n-label]").forEach(el => el.setAttribute("aria-label", dict()[el.dataset.i18nLabel]));
+  setStatus(statusKey, statusArg);
+  if (toastKey && toastEl) toastEl.textContent = dict()[toastKey];
   const langBtn = $("lang-btn");
-  if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "中文";
+  if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "ZH";
   renderPlazaPresence();
 }
 
@@ -365,8 +400,7 @@ async function copyText(text) {
   }
 }
 
-function fetchWithTimeout(url, options = {}) {
-  const ctl = new AbortController();
+function fetchWithTimeout(url, options = {}, ctl = new AbortController()) {
   const t = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
   return fetch(url, { ...options, signal: ctl.signal }).finally(() => clearTimeout(t));
 }
@@ -585,12 +619,17 @@ if (plazaPreview) {
 /* ---------- 作品卡（纯 DOM API · 零 innerHTML） ---------- */
 
 function persistLiked() {
-  sessionStorage.setItem("vibepaw.plaza.liked", JSON.stringify([...likedCodes]));
+  try { sessionStorage.setItem("vibepaw.plaza.liked", JSON.stringify([...likedCodes])); } catch { /* in-memory only */ }
 }
 
 function setText(el, value) {
   el.textContent = value;
   return el;
+}
+
+function reportResult(res, data) {
+  if (res.ok && data?.ok === true) return data.deduplicated ? "reportDup" : "reportDone";
+  return ({ 404: "reportMissing", 429: "reportLimited", 503: "reportPaused" })[res.status] || "reportFailed";
 }
 
 function buildPetCard(pet) {
@@ -599,6 +638,7 @@ function buildPetCard(pet) {
   card.className = "pet-card";
   card.setAttribute("role", "listitem");
   card.dataset.code = pet.code || "";
+  if (targetCode && pet.code === targetCode) card.classList.add("adopt-target");
 
   const thumb = document.createElement("div");
   thumb.className = "pet-thumb";
@@ -722,7 +762,8 @@ function buildPetCard(pet) {
     reportBtn.type = "button";
     reportBtn.className = "card-link";
     reportBtn.textContent = d.btnReport;
-    reportBtn.addEventListener("click", () => {
+    const openReport = () => {
+      openReports.add(pet.code);
       if (body.querySelector(".report-strip")) return;
       const strip = document.createElement("div");
       strip.className = "report-strip";
@@ -735,22 +776,31 @@ function buildPetCard(pet) {
       no.type = "button";
       no.className = "rs-cancel";
       no.textContent = d.reportCancel;
-      no.addEventListener("click", () => strip.remove());
+      no.addEventListener("click", () => {
+        openReports.delete(pet.code);
+        strip.remove();
+      });
+      yes.disabled = reporting.has(pet.code);
       yes.addEventListener("click", async () => {
+        reporting.add(pet.code);
         yes.disabled = true;
         try {
           const res = await fetchWithTimeout(`${API_BASE}/api/v1/plaza/pets/${pet.code}/report`, { method: "POST" });
           const rb = await res.json().catch(() => ({}));
-          showToast(res.ok && rb.deduplicated ? d.reportDup : d.reportDone);
+          showToast(reportResult(res, rb));
         } catch {
-          showToast(d.netErrorToast);
+          showToast("reportFailed");
         }
-        strip.remove();
+        reporting.delete(pet.code);
+        openReports.delete(pet.code);
+        galleryEl.querySelector(`.pet-card[data-code="${CSS.escape(String(pet.code))}"] .report-strip`)?.remove();
       });
       strip.appendChild(yes);
       strip.appendChild(no);
       body.appendChild(strip);
-    });
+    };
+    reportBtn.addEventListener("click", openReport);
+    if (openReports.has(pet.code)) openReport();
     const dot = document.createElement("span");
     dot.className = "pca-dot";
     dot.setAttribute("aria-hidden", "true");
@@ -772,84 +822,91 @@ function renderGallery() {
   galleryEl.appendChild(frag);
 }
 
-function showSamples() {
-  pets = OFFICIAL_SAMPLES;
-  offlineEl.hidden = false;
-  statusEl.textContent = dict().statusSamples;
+let generation = 0;
+let activeRequest = null;
+let searchTimer = 0;
+
+function invalidateList() {
+  clearTimeout(searchTimer);
+  activeRequest?.abort();
+  activeRequest = null;
+  targetCode = "";
+  galleryEl.querySelector(".adopt-target")?.classList.remove("adopt-target");
+  offlineEl.hidden = true;
+  setStatus("statusLoading");
+  return ++generation;
+}
+
+function displayList(list, total, q) {
+  pets = list;
+  offlineEl.hidden = true;
+  setStatus(list.length ? "statusCount" : q ? "statusEmpty" : "statusNone", total);
   renderGallery();
 }
 
-async function loadPlaza({ useCache = true } = {}) {
-  if (plazaPreview) {
-    pets = PREVIEW_PETS;
-    offlineEl.hidden = true;
-    statusEl.textContent = dict().statusCount(pets.length);
-    renderGallery();
-    return;
-  }
-
+async function loadPlaza({ useCache = true, focus = false } = {}) {
+  const id = invalidateList();
+  const ctl = activeRequest = new AbortController();
   const q = $("plaza-q").value.trim();
   const cacheKey = `vibepaw.plaza.list.${sort}.${q}`;
-  if (useCache) {
+  let result = plazaPreview ? { pets: PREVIEW_PETS, total: PREVIEW_PETS.length } : null;
+  if (!result && useCache) {
     try {
       const cached = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
-      if (cached && Date.now() - cached.t < LIST_CACHE_TTL_MS && Array.isArray(cached.pets)) {
-        pets = cached.pets;
-        offlineEl.hidden = true;
-        statusEl.textContent = dict().statusCount(cached.total);
-        renderGallery();
-        return;
-      }
-    } catch { /* ignore */ }
+      if (cached && Date.now() - cached.t < LIST_CACHE_TTL_MS && validList(cached.pets)) result = cached;
+    } catch { /* use network */ }
   }
-
-  statusEl.textContent = dict().statusLoading;
-  try {
-    const url = `${API_BASE}/api/v1/plaza/pets?sort=${sort}&limit=${PAGE_LIMIT}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.json();
-    const list = Array.isArray(body.pets) ? body.pets : [];
-    if (list.length === 0) {
-      showSamples();
+  if (!result) {
+    try {
+      const url = `${API_BASE}/api/v1/plaza/pets?sort=${sort}&limit=${PAGE_LIMIT}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+      const res = await fetchWithTimeout(url, {}, ctl);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const body = await res.json();
+      if (id !== generation) return;
+      if (body?.ok === false || !validList(body?.pets)) throw new Error("Invalid list");
+      result = { t: Date.now(), total: Number(body.total) || body.pets.length, pets: body.pets };
+      try { sessionStorage.setItem(cacheKey, JSON.stringify(result)); } catch { /* read-only cache */ }
+    } catch {
+      if (id !== generation) return;
+      pets = OFFICIAL_SAMPLES;
+      offlineEl.hidden = false;
+      setStatus("statusSamples");
+      renderGallery();
       return;
     }
-    pets = list;
-    offlineEl.hidden = true;
-    statusEl.textContent = dict().statusCount(Number(body.total) || list.length);
-    sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), total: Number(body.total) || list.length, pets: list }));
-    renderGallery();
-  } catch {
-    showSamples();
   }
+  displayList(result.pets, result.total, q);
+  if (focus) await focusAdoptTarget(id, ctl);
 }
 
-async function focusAdoptTarget() {
-  const params = new URLSearchParams(location.search);
-  const code = params.get("adopt");
-  if (!code || !PLAZA_CODE_RE.test(code)) return;
+function validList(list) {
+  return Array.isArray(list) && list.every(pet => pet && typeof pet === "object" && typeof pet.name === "string");
+}
 
-  let card = galleryEl.querySelector(`.pet-card[data-code="${code}"]`);
-  if (!card) {
+async function focusAdoptTarget(id, ctl) {
+  const code = urlParams.get("adopt");
+  if (!code || !PLAZA_CODE_RE.test(code)) return;
+  if (!pets.some(pet => pet.code === code)) {
     try {
-      const res = await fetchWithTimeout(`${API_BASE}/api/v1/plaza/pets/${code}`);
-      if (res.ok) {
-        const body = await res.json().catch(() => ({}));
-        if (body?.pet) {
-          pets = [body.pet, ...pets];
-          renderGallery();
-          card = galleryEl.querySelector(`.pet-card[data-code="${code}"]`);
-        }
-      }
-    } catch { /* fallthrough */ }
+      const res = await fetchWithTimeout(`${API_BASE}/api/v1/plaza/pets/${code}`, {}, ctl);
+      if (id !== generation) return;
+      if (res.status === 404) return setStatus("adoptMiss", code);
+      if (!res.ok) throw new Error("Lookup failed");
+      const body = await res.json();
+      if (id !== generation) return;
+      if (body?.pet?.code !== code) throw new Error("Invalid adoption target");
+      pets = [body.pet, ...pets];
+      renderGallery();
+    } catch {
+      if (id === generation) setStatus("netErrorToast");
+      return;
+    }
   }
-  if (card) {
-    card.classList.add("adopt-target");
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
-    statusEl.textContent = dict().adoptHint(code);
-  } else {
-    statusEl.textContent = dict().adoptMiss(code);
-  }
+  targetCode = code;
+  const card = galleryEl.querySelector(`.pet-card[data-code="${code}"]`);
+  card?.classList.add("adopt-target");
+  card?.scrollIntoView({ behavior: "smooth", block: "center" });
+  setStatus("adoptHint", code);
 }
 
 /* ---------- wiring ---------- */
@@ -875,12 +932,16 @@ $("sort-latest").addEventListener("click", () => {
   loadPlaza();
 });
 
-let searchTimer = 0;
+$("plaza-clear").addEventListener("click", () => {
+  $("plaza-q").value = "";
+  $("plaza-q").focus();
+  loadPlaza();
+});
 $("plaza-q").addEventListener("input", () => {
-  clearTimeout(searchTimer);
+  invalidateList();
   searchTimer = setTimeout(() => loadPlaza({ useCache: false }), 350);
 });
 
 applyI18n();
-loadPlaza().then(() => focusAdoptTarget());
+loadPlaza({ focus: true });
 initPlazaPresence();

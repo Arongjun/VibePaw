@@ -380,6 +380,14 @@ const WS_I18N = {
     pmTip: "海报附带作品名、VibePaw 开源下载地址与工坊网址，发群里即可吸引好友试玩！",
     pmCopy: "📋 复制海报图片",
     pmDownload: "⬇ 下载海报 PNG",
+    draftNew: "另存为新草稿", draftReplace: "替换原草稿", draftBack: "回到我的草稿",
+    draftList: "本机草稿", draftMain: "我的草稿", draftSaved: "已保存到本机",
+    draftPreview: "正在预览，修改不会自动覆盖你的草稿。请选择保存方式。",
+    draftError: "草稿未保存，请导出文件或复制链接保留修改。",
+    imPlaceholder: "粘贴分享链接、推广文案或 JSON 内容…",
+    plazaHidden: "这件作品已下架，无法再次发布。",
+    plazaLimited: "发布太频繁，请稍后重试。",
+    plazaPaused: "广场暂停接收投稿，请稍后重试。",
     imTitle: "📂 导入角色文件或粘贴分享文案",
     imNote: "粘贴好友发来的整段微信/QQ分享文案、#pet=vp1... 链接、vp1... 短码，或直接选择 .vibepaw-pet.json 文件：",
     imPick: "📁 选择 .vibepaw-pet.json 文件",
@@ -632,6 +640,14 @@ const WS_I18N = {
     pmTip: "Includes pet title, VibePaw download link & Workshop URL—ready to share!",
     pmCopy: "📋 Copy Poster",
     pmDownload: "⬇ Save Poster PNG",
+    draftNew: "Save as new draft", draftReplace: "Replace original", draftBack: "Back to my draft",
+    draftList: "Local drafts", draftMain: "My draft", draftSaved: "Saved on this device",
+    draftPreview: "Preview only. Your draft is safe. Choose how to save changes.",
+    draftError: "Draft not saved. Export a file or copy the link to keep your edits.",
+    imPlaceholder: "Paste a share link, message or JSON…",
+    plazaHidden: "This creation has been removed and cannot be published again.",
+    plazaLimited: "Too many submissions. Try again later.",
+    plazaPaused: "Submissions are temporarily paused.",
     imTitle: "📂 Import Character File or Share Text",
     imNote: "Paste full chat share text, #pet=vp1... URL, vp1... code, or pick a .vibepaw-pet.json file:",
     imPick: "📁 Choose .vibepaw-pet.json",
@@ -686,7 +702,9 @@ const WS_I18N = {
 const logoImg = new Image();
 logoImg.src = "logo.png";
 
-let lang = /^en/i.test(navigator.language) ? "en" : "zh";
+const initialLang = new URLSearchParams(location.search).get("lang");
+let lang = ["zh", "en"].includes(initialLang) ? initialLang : /^en/i.test(navigator.language) ? "en" : "zh";
+const zhTitle = document.title;
 let activeCat = "all";
 let bp = normalizePetBlueprint(PET_PRESETS[0]);
 let activeBlkId = null;
@@ -886,7 +904,20 @@ function applyWorkshopLang() {
   if (stageTip) {
     stageTip.textContent = isTouchDevice ? dict.stageTipTouch : dict.stageTip;
   }
-  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
+  document.title = lang === "en" ? "VibePaw 3D Pet Workshop" : zhTitle;
+  for (const attr of ["aria-label", "title"]) {
+    document.querySelectorAll(`[data-${attr}-en]`).forEach(el => {
+      const zh = `data-${attr}-zh`;
+      if (!el.hasAttribute(zh)) el.setAttribute(zh, el.getAttribute(attr));
+      el.setAttribute(attr, el.getAttribute(`data-${attr}-${lang}`));
+    });
+  }
+  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "ZH";
+  renderDraftBanner();
+  renderPetLabels();
+  setPublishStatus(publishStatus);
+  if (btnPlazaCopyLink && plazaCopyTimer) btnPlazaCopyLink.textContent = dict.plazaLinkCopied;
+  if (btnCopyAiPrompt?.classList.contains("is-copied")) btnCopyAiPrompt.textContent = dict.aiCardCopiedBtn;
   const stageToggle = document.getElementById("mobile-stage-toggle");
   if (stageToggle) {
     const expanded = stageToggle.getAttribute("aria-expanded") === "true";
@@ -928,22 +959,46 @@ try {
 } catch (err) {
   console.warn("[vibepaw] Workshop 3D stage init failed:", err);
 }
-if (!live) {
-  if (stageFallback) stageFallback.hidden = false;
-  if (stageWrap) stageWrap.dataset.stageState = "fallback";
-} else {
-  if (stageFallback) stageFallback.hidden = true;
-  if (stageWrap) stageWrap.dataset.stageState = "ready";
-  canvas3d.addEventListener(
-    "webglcontextlost",
-    (ev) => {
-      ev.preventDefault();
-      if (stageFallback) stageFallback.hidden = false;
-      if (stageWrap) stageWrap.dataset.stageState = "fallback";
-    },
-    { once: true },
-  );
-  live?.setQuality?.("high");
+let stageLost = false;
+let restoring = false;
+function showStageFallback(failed) {
+  if (stageFallback) stageFallback.hidden = !failed;
+  if (stageWrap) stageWrap.dataset.stageState = failed ? "fallback" : "ready";
+}
+showStageFallback(!live);
+if (live) {
+  canvas3d.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+    stageLost = true;
+    restoring = false;
+    showStageFallback(true);
+  });
+  canvas3d.addEventListener("webglcontextrestored", () => {
+    // Three restores its own resources first. Test the next frame on the existing loop.
+    stageLost = false;
+    restoring = true;
+  });
+  live.setQuality?.("high");
+}
+
+function drawStage(frame) {
+  if (!live || stageLost) return;
+  try {
+    if (restoring) {
+      live.setBlueprint?.(bp);
+      live.resize?.();
+    }
+    live.frame(frame);
+    if (restoring) {
+      restoring = false;
+      showStageFallback(false);
+    }
+  } catch (err) {
+    stageLost = true;
+    restoring = false;
+    showStageFallback(true);
+    console.warn("[vibepaw] Workshop frame failed:", err);
+  }
 }
 
 function showToast(msg) {
@@ -977,28 +1032,115 @@ async function copyText(txt) {
 function syncUrlHash() {
   try {
     const url = buildWorkshopShareUrl(bp, location.href);
-    history.replaceState(null, "", url.slice(url.indexOf("#")));
+    history.replaceState({ draftKey: previewDraft ? null : draftKey }, "", url.slice(url.indexOf("#")));
   } catch {}
 }
 
-function saveDraft() {
-  try {
-    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(bp));
-  } catch {}
+const draftBanner = document.getElementById("draft-banner");
+const draftSelect = document.getElementById("draft-select");
+const draftCopies = new Map();
+let draftKey = DRAFT_STORAGE_KEY;
+let previewDraft = false;
+let draftError = false;
+
+function readDraft(key) {
+  try { return decodePetInput(localStorage.getItem(key)); }
+  catch { return null; }
 }
+
+function displayName(pet) {
+  const preset = PET_PRESETS.find(p => (p.id === pet.id || p.author === pet.author) && [p.name, p.nameEn].includes(pet.name));
+  return preset ? localizedPreset(preset).name : pet.name;
+}
+
+function renderPetLabels() {
+  const name = displayName(bp);
+  tagName.textContent = name;
+  tagAuthor.textContent = `by ${bp.author}`;
+  document.getElementById("in-name").value = name;
+  sbTitle.textContent = lang === "en" ? `Playing shared 3D pet "${name}"` : `正在试玩共享 3D 角色「${name}」`;
+}
+
+function renderDraftBanner() {
+  const dict = WS_I18N[lang];
+  draftBanner.hidden = !previewDraft && !draftError && !draftCopies.size;
+  document.getElementById("draft-note").textContent = draftError ? dict.draftError :
+    previewDraft ? dict.draftPreview : dict.draftSaved;
+  for (const id of ["draft-new", "draft-replace", "draft-back"]) {
+    document.getElementById(id).hidden = !previewDraft;
+  }
+  document.getElementById("draft-list").hidden = previewDraft || !draftCopies.size;
+  if (previewDraft || !draftCopies.size) return;
+  draftSelect.replaceChildren(new Option(dict.draftMain, DRAFT_STORAGE_KEY));
+  for (const [key, pet] of draftCopies) draftSelect.add(new Option(displayName(pet), key));
+  draftSelect.value = draftKey;
+}
+
+function saveDraft(key = draftKey) {
+  if (previewDraft && key === draftKey) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(bp));
+    if (key !== DRAFT_STORAGE_KEY) draftCopies.set(key, bp);
+    draftError = false;
+    return true;
+  } catch {
+    draftError = true;
+    return false;
+  } finally {
+    renderDraftBanner();
+  }
+}
+
+function useDraft(key, pet) {
+  draftKey = key;
+  previewDraft = draftError = false;
+  sharedBanner.hidden = true;
+  undoStack = [];
+  redoStack = [];
+  updateHistoryButtons();
+  const url = new URL(location.href);
+  for (const param of ["preset", "pet", "draft"]) url.searchParams.delete(param);
+  if (key !== DRAFT_STORAGE_KEY) url.searchParams.set("draft", key.slice(DRAFT_STORAGE_KEY.length + 1));
+  url.hash = "";
+  history.replaceState(null, "", url);
+  applyBlueprint(pet, { keepSelection: false, updateUrl: false, recordHistory: false });
+  renderDraftBanner();
+}
+
+function openDraft(key) {
+  const pet = readDraft(key);
+  if (pet) useDraft(key, pet);
+  else showToast(WS_I18N[lang].draftError);
+}
+
+draftSelect.addEventListener("change", () => openDraft(draftSelect.value));
+document.getElementById("draft-back").addEventListener("click", () => openDraft(DRAFT_STORAGE_KEY));
+document.getElementById("draft-new").addEventListener("click", () => {
+  const key = `${DRAFT_STORAGE_KEY}.${crypto.randomUUID()}`;
+  if (saveDraft(key)) useDraft(key, bp);
+});
+document.getElementById("draft-replace").addEventListener("click", () => {
+  previewDraft = false;
+  if (saveDraft(DRAFT_STORAGE_KEY)) useDraft(DRAFT_STORAGE_KEY, bp);
+  else {
+    previewDraft = true;
+    renderDraftBanner();
+  }
+});
 
 function applyBlueprint(next, { keepSelection = true, updateUrl = true, recordHistory = true, coalesce = false } = {}) {
   if (recordHistory) pushUndoSnapshot(bp, { coalesce });
   bp = normalizePetBlueprint(next);
-  live?.setBlueprint?.(bp);
+  if (!stageLost) live?.setBlueprint?.(bp);
   if (!keepSelection || !bp.blocks.some((b) => b.id === activeBlkId)) {
     activeBlkId = bp.blocks[0]?.id || null;
   }
-  tagName.textContent = bp.name;
-  tagAuthor.textContent = `by ${bp.author}`;
   syncEditorUI();
-  if (updateUrl) syncUrlHash();
-  saveDraft();
+  renderPetLabels();
+  if (updateUrl) {
+    syncUrlHash();
+    saveDraft();
+  }
 }
 
 function undo() {
@@ -1033,7 +1175,7 @@ function resize2d() {
     canvas2d.height = ph;
   }
   ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-  live?.resize?.();
+  if (!stageLost) live?.resize?.();
 }
 
 function spawnHearts(n = 3) {
@@ -1149,7 +1291,37 @@ function codeToLabel(code) {
   return "";
 }
 
+let activeModal = null;
+let modalOpener = null;
+function openModal(modal) {
+  modalOpener = document.activeElement;
+  activeModal = modal;
+  modal.hidden = false;
+  (modal.querySelector("textarea") || modal.querySelector("button"))?.focus();
+}
+
+function closeModal() {
+  if (!activeModal) return;
+  activeModal.hidden = true;
+  activeModal = null;
+  modalOpener?.focus();
+  modalOpener = null;
+}
+
 window.addEventListener("keydown", (e) => {
+  if (activeModal) {
+    if (e.key === "Escape") closeModal();
+    else if (e.key === "Tab") {
+      const items = [...activeModal.querySelectorAll("a[href], button, input, textarea, select")]
+        .filter(el => !el.disabled && el.getClientRects().length);
+      const first = items[0], last = items.at(-1);
+      if (document.activeElement === (e.shiftKey ? first : last) || !activeModal.contains(document.activeElement)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
+      }
+    }
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && !e.altKey) {
     if (e.key.toLowerCase() === "z" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) {
       e.preventDefault();
@@ -1162,12 +1334,6 @@ window.addEventListener("keydown", (e) => {
       redo();
       return;
     }
-  }
-  if (e.key === "Escape") {
-    posterModal.hidden = true;
-    importModal.hidden = true;
-    guideModal.hidden = true;
-    return;
   }
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
   const lbl = codeToLabel(e.code);
@@ -1443,7 +1609,6 @@ function renderBlockList() {
 function syncEditorUI() {
   renderPresetGrid();
   renderSpeciesPicker();
-  document.getElementById("in-name").value = bp.name;
   document.getElementById("in-author").value = bp.author;
   document.querySelectorAll("#arch-chips [data-arch]").forEach((b) => b.classList.toggle("active", b.dataset.arch === bp.body.archetype));
   for (const [id, out, val] of [
@@ -1682,16 +1847,31 @@ const plazaOpenEl = document.getElementById("plaza-open");
 const btnPlazaPublish = document.getElementById("btn-plaza-publish");
 const btnPlazaCopyLink = document.getElementById("plaza-copy-link");
 let plazaShareUrl = "";
+let publishStatus = "";
+let plazaCopyTimer = 0;
+const plazaCodePattern = /^VP-[A-Z0-9]{6}$/;
+
+function setPublishStatus(key) {
+  publishStatus = key;
+  plazaStatusEl.textContent = WS_I18N[lang][key] || "";
+}
 
 async function publishToPlaza() {
-  const d = WS_I18N[lang];
+  if (btnPlazaPublish.disabled) return;
+  clearTimeout(plazaCopyTimer);
+  plazaCopyTimer = 0;
+  plazaResultEl.hidden = true;
+  plazaShareUrl = "";
+  plazaCodeEl.textContent = "";
+  plazaOpenEl.removeAttribute("href");
+  btnPlazaCopyLink.textContent = WS_I18N[lang].plazaCopyLink;
   if (!plazaConfirmEl?.checked) {
-    plazaStatusEl.textContent = d.plazaNeedConfirm;
+    setPublishStatus("plazaNeedConfirm");
     plazaConfirmEl?.focus();
     return;
   }
   btnPlazaPublish.disabled = true;
-  plazaStatusEl.textContent = d.plazaPublishing;
+  setPublishStatus("plazaPublishing");
   const author = (plazaAuthorEl.value.trim() || bp.author || "").slice(0, 28);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
@@ -1705,17 +1885,17 @@ async function publishToPlaza() {
       signal: ctl.signal,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      plazaStatusEl.textContent = d.plazaFailed;
+    if (!res.ok || data?.ok !== true || typeof data.code !== "string" || !plazaCodePattern.test(data.code)) {
+      setPublishStatus(({ 409: "plazaHidden", 429: "plazaLimited", 503: "plazaPaused" })[res.status] || "plazaFailed");
       return;
     }
-    plazaShareUrl = data.shareUrl || `https://vibepaw.app/plaza?adopt=${data.code}`;
+    plazaShareUrl = `https://vibepaw.app/plaza?adopt=${data.code}`;
     plazaCodeEl.textContent = data.code;
     plazaOpenEl.href = `plaza.html?adopt=${encodeURIComponent(data.code)}`;
     plazaResultEl.hidden = false;
-    plazaStatusEl.textContent = data.deduplicated ? d.plazaDupHint : "";
+    setPublishStatus(data.deduplicated ? "plazaDupHint" : "");
   } catch {
-    plazaStatusEl.textContent = d.plazaFailed;
+    setPublishStatus("plazaFailed");
   } finally {
     clearTimeout(timer);
     btnPlazaPublish.disabled = false;
@@ -1723,10 +1903,14 @@ async function publishToPlaza() {
 }
 btnPlazaPublish?.addEventListener("click", publishToPlaza);
 btnPlazaCopyLink?.addEventListener("click", async () => {
-  const d = WS_I18N[lang];
-  const ok = await copyText(plazaShareUrl);
-  btnPlazaCopyLink.textContent = ok ? d.plazaLinkCopied : d.plazaCopyLink;
-  setTimeout(() => { btnPlazaCopyLink.textContent = d.plazaCopyLink; }, 1800);
+  const url = plazaShareUrl;
+  if (!url || !(await copyText(url)) || url !== plazaShareUrl) return;
+  clearTimeout(plazaCopyTimer);
+  btnPlazaCopyLink.textContent = WS_I18N[lang].plazaLinkCopied;
+  plazaCopyTimer = setTimeout(() => {
+    plazaCopyTimer = 0;
+    btnPlazaCopyLink.textContent = WS_I18N[lang].plazaCopyLink;
+  }, 1800);
 });
 
 // 炫耀海报 PNG 生成器
@@ -1788,7 +1972,7 @@ function renderCharacterPoster() {
   const archMap = ARCH_LABELS[lang] || ARCH_LABELS.zh;
   g.fillStyle = isDarkStage ? "#faf7f2" : "#1c1714";
   g.font = "700 40px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  g.fillText(bp.name, 48, 680);
+  g.fillText(displayName(bp), 48, 680);
 
   g.fillStyle = isDarkStage ? "#b6aba1" : "#5c524b";
   g.font = "500 18px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
@@ -1848,13 +2032,14 @@ function renderCharacterPoster() {
 }
 
 function openPosterModal() {
+  if (!live || stageLost || restoring) return;
   posterDataUrl = renderCharacterPoster();
   pmImg.src = posterDataUrl;
-  posterModal.hidden = false;
+  openModal(posterModal);
 }
 document.getElementById("btn-poster").addEventListener("click", openPosterModal);
 document.getElementById("mb-poster").addEventListener("click", openPosterModal);
-document.getElementById("pm-close").addEventListener("click", () => { posterModal.hidden = true; });
+document.getElementById("pm-close").addEventListener("click", () => { closeModal(); });
 document.getElementById("pm-download").addEventListener("click", () => {
   const a = document.createElement("a");
   a.href = posterDataUrl;
@@ -1876,14 +2061,14 @@ const importModal = document.getElementById("import-modal");
 const guideModal = document.getElementById("guide-modal");
 const imText = document.getElementById("im-text");
 const imFile = document.getElementById("im-file");
-document.getElementById("btn-import-open").addEventListener("click", () => { importModal.hidden = false; });
-document.getElementById("im-close").addEventListener("click", () => { importModal.hidden = true; });
-document.getElementById("btn-guide-open").addEventListener("click", () => { guideModal.hidden = false; });
-document.getElementById("mb-guide").addEventListener("click", () => { guideModal.hidden = false; });
-document.getElementById("gm-close").addEventListener("click", () => { guideModal.hidden = true; });
+document.getElementById("btn-import-open").addEventListener("click", () => { openModal(importModal); });
+document.getElementById("im-close").addEventListener("click", () => { closeModal(); });
+document.getElementById("btn-guide-open").addEventListener("click", () => { openModal(guideModal); });
+document.getElementById("mb-guide").addEventListener("click", () => { openModal(guideModal); });
+document.getElementById("gm-close").addEventListener("click", () => { closeModal(); });
 for (const m of [posterModal, importModal, guideModal]) {
   m.addEventListener("click", (e) => {
-    if (e.target === m) m.hidden = true;
+    if (e.target === m) closeModal();
   });
 }
 
@@ -1910,7 +2095,7 @@ imFile.addEventListener("change", async () => {
   );
   if (!decoded) return;
   applyBlueprint(decoded);
-  importModal.hidden = true;
+  closeModal();
   showToast(lang === "en" ? `Loaded "${decoded.name}" for remixing!` : `已导入角色「${decoded.name}」，可继续二次创作！`);
 });
 document.getElementById("im-apply").addEventListener("click", () => {
@@ -1920,7 +2105,7 @@ document.getElementById("im-apply").addEventListener("click", () => {
   );
   if (!decoded) return;
   applyBlueprint(decoded);
-  importModal.hidden = true;
+  closeModal();
   imText.value = "";
   showToast(lang === "en" ? `Loaded "${decoded.name}"!` : `已加载角色「${decoded.name}」！`);
 });
@@ -1928,37 +2113,32 @@ document.getElementById("im-apply").addEventListener("click", () => {
 // 从 URL Hash / Query 或本地草稿恢复角色
 function tryLoadInitialPet() {
   const params = new URLSearchParams(location.search);
-  const hashMatch = location.hash.match(/pet=([^&]+)/);
-  const queryVal = params.get("pet");
-  const raw = hashMatch ? decodeURIComponent(hashMatch[1]) : queryVal;
-  if (raw) {
-    const decoded = decodeWorkshopImport(raw);
-    if (decoded) {
-      applyBlueprint(decoded, { keepSelection: false, updateUrl: false, recordHistory: false });
-      sbTitle.textContent = lang === "en" ? `Playing shared 3D pet "${decoded.name}"` : `正在试玩共享 3D 角色「${decoded.name}」`;
-      sharedBanner.hidden = false;
-      return;
-    }
-  }
-  const presetId = params.get("preset");
-  if (presetId) {
-    const preset = PET_PRESETS.find((p) => p.id === presetId);
-    if (preset) {
-      applyBlueprint(localizedPreset(preset), { keepSelection: false, updateUrl: false, recordHistory: false });
-      return;
-    }
-  }
+  const raw = new URLSearchParams(location.hash.slice(1)).get("pet") || params.get("pet");
+  const decoded = raw && decodeWorkshopImport(raw);
+  const preset = PET_PRESETS.find(p => p.id === params.get("preset"));
+  const external = decoded || (preset && localizedPreset(preset));
+  const original = readDraft(DRAFT_STORAGE_KEY);
   try {
-    const draftRaw = localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (draftRaw) {
-      const draft = decodePetInput(draftRaw);
-      if (draft) {
-        applyBlueprint(draft, { keepSelection: false, updateUrl: false, recordHistory: false });
-        return;
-      }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(DRAFT_STORAGE_KEY + ".")) continue;
+      const copy = readDraft(key);
+      if (copy) draftCopies.set(key, copy);
     }
-  } catch {}
-  applyBlueprint(localizedPreset(PET_PRESETS[0]), { keepSelection: false, updateUrl: false, recordHistory: false });
+  } catch { /* private browsing */ }
+  const requestedKey = `${DRAFT_STORAGE_KEY}.${params.get("draft")}`;
+  if (draftCopies.has(requestedKey)) draftKey = requestedKey;
+  const saved = draftCopies.get(draftKey) || original;
+  // Compact share codes omit local IDs. Only our own history entry can
+  // resume autosave, and only if the stored draft still matches that code.
+  const resume = decoded && saved && history.state?.draftKey === draftKey &&
+    buildWorkshopShareUrl(saved) === buildWorkshopShareUrl(decoded);
+  previewDraft = !!(external && saved && !resume);
+  sharedBanner.hidden = !decoded || !!resume;
+  applyBlueprint((resume && saved) || external || saved || localizedPreset(PET_PRESETS[0]), {
+    keepSelection: false, updateUrl: false, recordHistory: false,
+  });
+  renderDraftBanner();
 }
 
 // 内置模板首屏加载与点选模板保持一致：英文态使用 nameEn，避免英文界面残留中文角色名
@@ -2000,7 +2180,7 @@ if (btnCopyAiPrompt) {
     }
     if (ok) {
       clearTimeout(aiPromptCopyTimer);
-      btnCopyAiPrompt.textContent = dict.aiCardCopiedBtn;
+      btnCopyAiPrompt.textContent = WS_I18N[lang].aiCardCopiedBtn;
       btnCopyAiPrompt.classList.add("is-copied");
       aiPromptCopyTimer = setTimeout(() => {
         const curDict = WS_I18N[lang] || WS_I18N.zh;
@@ -2034,7 +2214,7 @@ function loop(now) {
   last = now;
   S.t += dt;
   S.hop = Math.max(0, S.hop - dt * 2.8);
-  live?.frame?.({
+  drawStage({
     t: S.t,
     now,
     sleep: 0,

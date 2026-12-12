@@ -9,6 +9,13 @@ import {
   decodePetInput as decodeDemoPetInput,
   InvalidBodyArchetypeError as DemoBodyArchetypeError,
 } from "../docs/pet/pet-blueprint.js";
+import { AI_DISABLED_TOOLS_KEY, readDisabledAiToolsState } from "../src/ai-tools.js";
+import { createAutostartNudgeController } from "../src/autostart-nudge.js";
+import { hasPriorInstallStorage } from "../src/default-pet.js";
+import { createEncourageEngine } from "../src/encourage-engine.js";
+import { applyStartupAiMonitor, getSafeLocalStorage, readStorageItem } from "../src/safe-storage.js";
+import { createStatsTracker } from "../src/vibe-card.js";
+import { createStarPromptController } from "../src/star-prompt.js";
 import {
   AGENT_SAFE_RANGES,
   ARCHETYPES,
@@ -679,4 +686,826 @@ test("PET_PRESETS cover all 9 body archetypes with curated species mapping", () 
   for (const [id, arch] of Object.entries(expect)) {
     assert.equal(PET_PRESETS.find((p) => p.id === id).body.bodyArchetype, arch, id);
   }
+});
+
+function desktopHarness(overrides = {}) {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const noop = () => {};
+  const storage = new Map(), storageWrites = [], timers = new Map(), messages = [];
+  const S = {
+    customPets: [], pressed: new Set(), liveHeld: new Set(), hearts: [], stars: [], puffs: [],
+    skinIndex: 0, activeCustomPet: null, activeCustomPetId: null,
+  };
+  const SKINS = ["cat", "dimo", "naiwa"].map(id => ({ id, live3d: id }));
+  const ctx = {
+    S, T: {}, isObsMode: false, normalizePetBlueprint, normalizeAgentPetBlueprint,
+    SKINS, SKIN: () => SKINS[S.skinIndex], live: null,
+    autostartCopy: {}, trayUpdateLabel: noop, resolveSkinId: id => id, syncActivePetUiTheme: noop,
+    mountLive: async () => {}, hideKeyBadge: noop, wakeFrame: noop, syncHitShape: noop,
+    syncPresencePetKind: noop, updateMenuState: noop, hideUpdateToast: noop, traySyncTimer: 0,
+    showUpdateToast: msg => messages.push(msg),
+    localStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => { storageWrites.push(key); storage.set(key, String(value)); },
+      removeItem: key => { storageWrites.push(key); storage.delete(key); },
+    },
+    applyStartupAiMonitor,
+    readDisabledAiToolsState,
+    readStorageItem,
+    getSafeLocalStorage() { return ctx.localStorage; },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; }, clearTimeout: id => timers.delete(id),
+    ...overrides,
+  };
+  runInNewContext([
+    part("function getActiveSkinId", "function syncActivePetUiTheme"),
+    part("let petGeneration", "// ---- P2"),
+    part("async function adoptPlazaByCode", "// ---- P3"),
+    part("const MAX_SAVED_CUSTOM_PETS", "function showPetArchetypeImportError"),
+    part("async function switchSkin", "const RECOMMEND_SCALES"),
+    part("function scheduleTraySync", "async function resetScaleToRecommended"),
+    part("function applyBootAiMonitor", "function applyAiStatuses"),
+    part("async function undoLastAgentPetChange", "function triggerLocalDismiss"),
+  ].join("\n"), ctx);
+  return { ...ctx, messages, storage, storageWrites, timers };
+}
+
+test("desktop direct import preserves all 48 pets and never mirrors failed or pending writes", async () => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const h = desktopHarness({ invoke(cmd) { calls.push(cmd); return pending.promise; } });
+  const list = Array.from({ length: 48 }, (_, i) => ({ id: "p" + i, name: "pet" + i }));
+  h.S.customPets = structuredClone(list);
+  assert.equal(await h.importCustomPetBlueprint(PET_PRESETS[0]), null);
+  assert.match(h.messages.pop().text, /48/);
+  assert.deepEqual(h.S.customPets, list);
+  assert.equal(calls.length, 0);
+  h.S.customPets = [];
+  const imported = h.importCustomPetBlueprint(PET_PRESETS[0]);
+  await Promise.resolve();
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.messages.length, 0);
+  pending.reject(new Error("disk full"));
+  assert.equal(await imported, null);
+  assert.deepEqual(calls, ["import_custom_pet"]);
+  assert.match(h.messages.pop().text, /未保存.*disk full/);
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.S.customPets.length, 0);
+});
+
+test("desktop duplicate binds expectedExistingId and refuses a mismatched overwrite", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const existing = { ...incoming, id: "stable" };
+  const moved = { ...existing, id: "moved" };
+  const imports = [];
+  let library = [existing];
+  let revision = 3;
+  const h = desktopHarness({ async invoke(cmd, args) {
+    if (cmd === "get_custom_pets_store") throw new Error("read the library with load_custom_pets_store");
+    if (cmd === "load_custom_pets_store") {
+      assert.equal(args && Object.keys(args).length, 0);
+      return { version: 1, pets: library, revision, activeCustomPetId: library[0]?.id || null };
+    }
+    if (cmd === "set_active_custom_pet") return { version: 1, revision, activeCustomPetId: args.activeCustomPetId, pets: library };
+    assert.equal(cmd, "import_custom_pet");
+    imports.push(args);
+    assert.equal(args.blueprint.id, incoming.id);
+    if (args.expectedExistingId) assert.notEqual(args.blueprint.id, args.expectedExistingId);
+    if (!args.allowOverwrite) throw `already_exists:${existing.id}:${existing.name}`;
+    if (args.expectedExistingId !== library[0].id) throw `overwrite_target_mismatch:${library[0].id}:${library[0].name}`;
+    const saved = { ...args.blueprint, id: args.expectedExistingId };
+    library = [saved];
+    return { pet: saved, pets: library, revision: ++revision };
+  } });
+  h.S.customPets = [existing];
+  await h.importCustomPetBlueprint(incoming);
+  assert.equal(imports[0].allowOverwrite, false);
+  assert.equal(imports[0].expectedExistingId, undefined);
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.S.customConflict.existingId, "stable");
+  assert.equal(h.S.customConflict.revision, revision);
+  const promptBar = h.messages.pop();
+  assert.match(promptBar.text, /替换/);
+  assert.match(promptBar.kind, /custom-conflict/);
+  library = [moved];
+  await promptBar.actions[0].onClick();
+  assert.equal(imports.length, 2);
+  assert.equal(imports[1].allowOverwrite, true);
+  assert.equal(imports[1].expectedExistingId, "stable");
+  const again = h.messages.pop();
+  assert.match(again.text, /作品库已更新/);
+  assert.equal(h.S.customConflict.existingId, "moved");
+  await again.actions[0].onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(imports[2].expectedExistingId, "moved");
+  assert.equal(imports[2].allowOverwrite, true);
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets"))[0].id, "moved");
+  assert.equal(h.S.customPetsRevision, revision);
+});
+
+test("the atomic plaza fallback sends no plaza code and preserves both revisioned imports", async () => {
+  const disk = [];
+  const h = desktopHarness({ async invoke(cmd, args) {
+    if (cmd === "import_custom_pet") throw "Command import_custom_pet not found";
+    if (cmd === "set_active_custom_pet") return { revision: 1, activeCustomPetId: args.activeCustomPetId };
+    assert.equal(cmd, "adopt_plaza_pet");
+    assert.equal(args.code, null);
+    disk.unshift(args.blueprint);
+    return { status: "adopted", outcome: { pet: args.blueprint, pets: [...disk], revision: disk.length } };
+  } });
+  await Promise.all(PET_PRESETS.slice(0, 2).map(bp => h.importCustomPetBlueprint(bp)));
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets")).length, 2);
+  assert.equal(h.S.activeCustomPetId, PET_PRESETS[1].id);
+});
+
+test("confirmed replace keeps the incoming blueprint id beside expectedExistingId", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  const h = desktopHarness({ async invoke(cmd, args) {
+    calls.push([cmd, args]);
+    if (cmd === "import_custom_pet") {
+      assert.equal(args.blueprint.id, incoming.id);
+      if (!args.allowOverwrite) throw `already_exists:stable:${incoming.name}`;
+      assert.equal(args.expectedExistingId, "stable");
+      assert.notEqual(args.blueprint.id, args.expectedExistingId);
+      throw "Command import_custom_pet not found";
+    }
+    if (cmd === "load_custom_pets_store") return { revision: 3, pets: [{ ...incoming, id: "stable" }] };
+    if (cmd === "overwrite_plaza_pet") {
+      assert.equal(args.code, null);
+      assert.equal(args.blueprint.id, incoming.id);
+      assert.equal(args.expectedExistingId, "stable");
+      return {
+        version: 1,
+        revision: 4,
+        activeCustomPetId: "stable",
+        pet: { ...args.blueprint, id: "stable" },
+        pets: [{ ...args.blueprint, id: "stable" }],
+      };
+    }
+    if (cmd === "set_active_custom_pet") {
+      return { version: 1, revision: 4, activeCustomPetId: args.activeCustomPetId, pets: [] };
+    }
+    throw new Error(cmd);
+  } });
+  await h.importCustomPetBlueprint(incoming);
+  const prompt = h.messages.pop();
+  await prompt.actions[0].onClick();
+  const overwrite = calls.find(([cmd]) => cmd === "overwrite_plaza_pet");
+  assert.ok(overwrite);
+  assert.equal(overwrite[1].blueprint.id, incoming.id);
+  assert.notEqual(overwrite[1].blueprint.id, overwrite[1].expectedExistingId);
+  assert.equal(h.S.customPetsRevision, 4);
+});
+
+test("plaza overwrite binds expectedExistingId and reconfirms when the target moved", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  let library = [{ ...incoming, id: "stable" }];
+  let revision = 2;
+  const h = desktopHarness({ async invoke(cmd, args) {
+    calls.push([cmd, args]);
+    if (cmd === "fetch_plaza_pet_by_code") return { ok: true, pet: { blueprint: incoming, author: "广场玩家", name: incoming.name } };
+    if (cmd === "load_custom_pets_store") {
+      assert.equal(args && Object.keys(args).length, 0);
+      return { version: 1, revision, activeCustomPetId: library[0]?.id || null, pets: library };
+    }
+    if (cmd === "adopt_plaza_pet") {
+      assert.equal(args.blueprint.id, incoming.id);
+      assert.equal(args.expectedExistingId, undefined);
+      return { status: "already_exists", existingId: "stable", existingName: library[0].name, revision };
+    }
+    if (cmd === "overwrite_plaza_pet") {
+      assert.equal(args.code, "VP-ABC123");
+      assert.equal(args.blueprint.id, incoming.id);
+      assert.notEqual(args.blueprint.id, args.expectedExistingId);
+      if (args.expectedExistingId !== library[0].id) throw `overwrite_target_mismatch:${library[0].id}:${library[0].name}`;
+      revision += 1;
+      const saved = { ...args.blueprint, id: args.expectedExistingId };
+      library = [saved];
+      return { version: 1, revision, activeCustomPetId: saved.id, pet: saved, pets: library };
+    }
+    throw new Error(`unexpected ${cmd}`);
+  } });
+  await h.adoptPlazaByCode("VP-ABC123");
+  await h.messages.at(-1).actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const ask = h.messages.at(-1);
+  assert.match(ask.text, /要用广场版本覆盖/);
+  library = [{ ...incoming, id: "moved" }];
+  await ask.actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const again = h.messages.at(-1);
+  assert.match(again.text, /作品库已更新/);
+  assert.equal(calls.filter(([cmd]) => cmd === "overwrite_plaza_pet").at(-1)[1].expectedExistingId, "stable");
+  await again.actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const done = calls.filter(([cmd]) => cmd === "overwrite_plaza_pet").at(-1)[1];
+  assert.equal(done.expectedExistingId, "moved");
+  assert.equal(done.blueprint.id, incoming.id);
+  assert.equal(h.S.customPetsRevision, revision);
+});
+
+test("selecting and deleting pets use active and delete commands and reload a stale revision", async () => {
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const other = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  let stale = true;
+  const h = desktopHarness({ async invoke(cmd, args) {
+    calls.push([cmd, args]);
+    if (cmd === "set_active_custom_pet") {
+      if (stale) {
+        stale = false;
+        throw "stale_store_revision: 1";
+      }
+      return { revision: 8, activeCustomPetId: args.activeCustomPetId };
+    }
+    if (cmd === "get_custom_pets_store") throw new Error("read the library with load_custom_pets_store");
+    if (cmd === "load_custom_pets_store") return { version: 1, revision: 7, pets: [pet, other], activeCustomPetId: pet.id };
+    if (cmd === "delete_custom_pet") return { revision: 9, pets: [pet], activeCustomPetId: pet.id };
+    return { revision: 6 };
+  } });
+  h.S.customPets = [pet, other];
+  await h.switchToCustomPet(pet.id);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([cmd]) => cmd === "set_active_custom_pet").length, 2);
+  assert.equal(calls.some(([cmd, args]) => cmd === "load_custom_pets_store" && args && Object.keys(args).length === 0), true);
+  assert.equal(calls.some(([cmd]) => cmd === "get_custom_pets_store"), false);
+  assert.equal(calls.some(([cmd, args]) => cmd === "sync_custom_pets_store" && args?.mergeWithDisk === false), false);
+  assert.equal(h.S.customPetsRevision, 8);
+  assert.equal(h.S.activeCustomPetId, pet.id);
+  await h.removeCustomPet(other.id);
+  assert.equal(calls.some(([cmd, args]) => cmd === "delete_custom_pet" && args.petId === other.id), true);
+  assert.equal(h.S.customPets.some((item) => item.id === other.id), false);
+  assert.equal(h.S.customPetsRevision, 9);
+});
+
+test("manual switch invalidates plaza timeout, slow loads and late fetches, tray agrees with bridge", async () => {
+  const slow = Promise.withResolvers(), calls = [];
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "fetch_plaza_pet_by_code") return { ok: true, pet: { blueprint: pet } };
+    },
+    mountLive: async id => { if (id === "dimo") await slow.promise; },
+  });
+  await h.adoptPlazaByCode("VP-ABC123");
+  const expired = h.timers.get(60000);
+  assert.equal(typeof expired, "function");
+  const first = h.switchSkin("dimo");
+  assert.equal(h.timers.has(60000), false);
+  await h.switchSkin("naiwa");
+  slow.resolve();
+  await first;
+  expired();
+  assert.equal(h.storage.get("vibepaw.skin"), "naiwa");
+  const lookup = h.adoptPlazaByCode("VP-ABC123");
+  h.S.customPets = [pet];
+  await h.switchToCustomPet(pet.id);
+  await lookup;
+  assert.equal(h.timers.has(60000), false);
+  h.scheduleTraySync();
+  h.timers.get(60)();
+  assert.deepEqual(calls.slice(-2).map(([cmd, args]) => [cmd, args.skin]), [
+    ["sync_bridge_state", "custom"], ["sync_tray_state", "custom"],
+  ]);
+});
+
+test("AI preferences are sent before startup awaits the library, model or autostart", () => {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const start = app.slice(app.indexOf("async function start()"));
+  const bootCall = start.indexOf("applyBootAiMonitor(");
+  assert.ok(bootCall > start.indexOf("SAFE_LOCAL_STORAGE") && bootCall < start.indexOf("await "));
+  assert.equal(start.match(/applyBootAiMonitor\(/g).length, 1);
+  const bootFn = app.slice(app.indexOf("function applyBootAiMonitor"), app.indexOf("function syncAiMonitorBackend"));
+  assert.match(bootFn, /syncAiMonitorBackend\(\)/);
+  assert.match(bootFn, /readDisabledAiToolsState\(/);
+  assert.doesNotMatch(bootFn, /await /);
+  assert.match(app, /invoke\("set_ai_monitor_prefs"/);
+  assert.match(app, /S\.aiMonitorConfirmed === true && S\.aiDisabledToolsOk === true && !!S\.aiEnabled/);
+  assert.match(app, /hasPriorInstallStorage\(SAFE_LOCAL_STORAGE\)/);
+  assert.match(app, /getSafeLocalStorage\(\)/);
+  assert.doesNotMatch(app, /globalThis\.localStorage/);
+  assert.doesNotMatch(app, /set_ai_monitor_enabled/);
+  assert.match(app, /invoke\("load_custom_pets_store", \{\}\)/);
+  assert.match(app, /vibepaw\.customPets\.migratedV1/);
+  assert.doesNotMatch(app, /get_custom_pets_store/);
+  assert.doesNotMatch(app, /\{\s*\.\.\.norm,\s*id:\s*replaceId\s*\}/);
+  assert.match(app, /expectedExistingId: replaceId/);
+  assert.match(app, /writePlazaPet\("overwrite_plaza_pet", code, norm, expectedExistingId\)/);
+});
+
+test("a throwing localStorage getter does not crash boot and stays fail-closed", () => {
+  const scope = {};
+  Object.defineProperty(scope, "localStorage", {
+    configurable: true,
+    get() { throw new Error("SecurityError"); },
+  });
+  const inert = {
+    getItem() { return null; },
+    setItem() {},
+    removeItem() {},
+    key() { return null; },
+    get length() { return 0; },
+  };
+  let storage;
+  assert.doesNotThrow(() => { storage = getSafeLocalStorage(scope); });
+  assert.equal(storage, null);
+  assert.doesNotThrow(() => {
+    assert.equal(hasPriorInstallStorage(storage), false);
+    const safeStore = storage || inert;
+    createStatsTracker({ storage: safeStore });
+    createStarPromptController({ storage: safeStore });
+    createAutostartNudgeController({ storage: safeStore });
+    createEncourageEngine({ storage: safeStore });
+  });
+  const calls = [];
+  const h = desktopHarness({
+    invoke(cmd, args) {
+      calls.push([cmd, args]);
+      return Promise.resolve();
+    },
+  });
+  assert.doesNotThrow(() => h.applyBootAiMonitor(storage));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "set_ai_monitor_prefs");
+  assert.equal(calls[0][1].enabled, false);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+});
+
+test("a corrupt or unreadable disabled-tool list never sends enabled true", () => {
+  const calls = [];
+  const h = desktopHarness({
+    invoke(cmd, args) {
+      calls.push([cmd, args]);
+      return Promise.resolve();
+    },
+  });
+  const corrupt = {
+    getItem(key) {
+      if (key === "vibepaw.aiMonitor") return "1";
+      if (key === AI_DISABLED_TOOLS_KEY) return "{bad";
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(corrupt);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+  assert.equal(calls.at(-1)[1].enabled, false);
+  h.syncAiMonitorBackend();
+  assert.equal(calls.every(([, args]) => args.enabled === false), true);
+
+  calls.length = 0;
+  const throwing = {
+    getItem(key) {
+      if (key === AI_DISABLED_TOOLS_KEY) throw new Error("denied");
+      if (key === "vibepaw.aiMonitor") return null;
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(throwing);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+  assert.equal(h.S.aiMonitorConfirmed, true);
+  assert.equal(h.S.aiDisabledToolsOk, false);
+
+  calls.length = 0;
+  const open = {
+    getItem(key) {
+      if (key === "vibepaw.aiMonitor") return "1";
+      if (key === AI_DISABLED_TOOLS_KEY) return JSON.stringify(["grok"]);
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(open);
+  assert.equal(calls.at(-1)[1].enabled, true);
+  assert.deepEqual([...calls.at(-1)[1].disabledTools], ["grok"]);
+});
+
+test("stale or revision-less pet snapshots cannot resurrect a deleted pet", async () => {
+  const deleted = normalizePetBlueprint(PET_PRESETS[0]);
+  const survivor = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") {
+        return { version: 1, revision: 1, pets: [deleted, survivor], activeCustomPetId: deleted.id };
+      }
+      if (cmd === "sync_custom_pets_store") throw new Error("mirror write");
+      return {};
+    },
+  });
+  h.S.customPets = [survivor];
+  h.S.activeCustomPetId = survivor.id;
+  h.S.activeCustomPet = survivor;
+  h.S.customPetsRevision = 5;
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([survivor]));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", survivor.id);
+  const mirror = h.storage.get("vibepaw.customPets");
+  const active = h.storage.get("vibepaw.activeCustomPetId");
+
+  assert.equal(await h.pullCustomPetsFromDisk(), null);
+  assert.equal(h.applyDiskPetSnapshot({ pets: [deleted], activeCustomPetId: deleted.id }), false);
+  h.handleMcpPayload({
+    action: "apply_custom_pet",
+    operation: "apply",
+    pet: deleted,
+    pets: [deleted, survivor],
+    activeCustomPetId: deleted.id,
+    revision: 2,
+  });
+  h.handleMcpPayload({
+    action: "apply_custom_pet",
+    operation: "patch",
+    pet: deleted,
+    pets: [deleted],
+    activeCustomPetId: deleted.id,
+  });
+
+  assert.deepEqual(h.S.customPets.map((p) => p.id), [survivor.id]);
+  assert.equal(h.S.activeCustomPetId, survivor.id);
+  assert.equal(h.S.customPetsRevision, 5);
+  assert.equal(h.storage.get("vibepaw.customPets"), mirror);
+  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), active);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+});
+
+function desktopPetState(h) {
+  return {
+    pets: Array.from(h.S.customPets),
+    revision: h.S.customPetsRevision,
+    activeId: h.S.activeCustomPetId,
+    activePet: h.S.activeCustomPet,
+    previewTimer: h.timers.get(15000),
+    mirror: new Map(h.storage),
+    writes: h.storageWrites.length,
+  };
+}
+
+test("late import and undo snapshots cannot overwrite a newer Agent library or cancel its preview", async (t) => {
+  const [oldPet, latestPet, preview] = PET_PRESETS.slice(0, 3).map(p => normalizePetBlueprint(p));
+  for (const revision of [4, undefined, null, -1, 4.5, "6"]) {
+    await t.test(`reply revision ${JSON.stringify(revision)}`, async () => {
+      const importSent = Promise.withResolvers();
+      const importReply = Promise.withResolvers();
+      const undoReply = Promise.withResolvers();
+      const h = desktopHarness({
+        invoke(cmd) {
+          if (cmd === "import_custom_pet") {
+            importSent.resolve();
+            return importReply.promise;
+          }
+          assert.equal(cmd, "undo_last_custom_pet_change");
+          return undoReply.promise;
+        },
+      });
+      const imported = h.importCustomPetBlueprint(oldPet);
+      const undone = h.undoLastAgentPetChange();
+      await importSent.promise;
+      h.handleMcpPayload({
+        action: "apply_custom_pet", pet: latestPet, pets: [latestPet], activeCustomPetId: latestPet.id, revision: 5,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.S.activeCustomPetId, latestPet.id);
+      assert.equal(h.S.activeCustomPet.id, latestPet.id);
+      assert.deepEqual(Array.from(h.S.customPets, p => p.id), [latestPet.id]);
+      assert.deepEqual(JSON.parse(h.storage.get("vibepaw.customPets")).map(p => p.id), [latestPet.id]);
+      assert.equal(h.storage.get("vibepaw.activeCustomPetId"), latestPet.id);
+      await h.previewCustomPetTemporarily(preview);
+      assert.equal(h.S.activeCustomPet.id, preview.id);
+      assert.equal(typeof h.timers.get(15000), "function");
+
+      const before = desktopPetState(h);
+      const snapshot = { pets: [oldPet], activeCustomPetId: oldPet.id, revision };
+      // A revision on the wrapper must not authenticate the enclosed snapshot.
+      importReply.resolve({ revision: 7, outcome: { ...snapshot, pet: oldPet } });
+      const result = await imported;
+      const afterImport = desktopPetState(h);
+      undoReply.resolve({ ...snapshot, restored: true, petId: oldPet.id });
+      await undone;
+
+      assert.equal(before.revision, 5);
+      assert.deepEqual(afterImport, before, "import changed the newer state");
+      assert.deepEqual(desktopPetState(h), before, "undo changed the newer state");
+      assert.equal(result, null);
+      before.previewTimer();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.S.activeCustomPet.id, latestPet.id);
+    });
+  }
+});
+
+test("other stale store replies do not touch the library or dismiss a live preview", async (t) => {
+  const [oldPet, latestPet, preview] = PET_PRESETS.slice(0, 3).map(p => normalizePetBlueprint(p));
+  const stale = { pet: oldPet, pets: [oldPet], activeCustomPetId: oldPet.id, revision: 4 };
+  const conflict = { status: "already_exists", existingId: oldPet.id, existingName: oldPet.name };
+  const adopt = h => h.confirmPlazaAdoption("VP-ABC123", oldPet);
+  const actions = [
+    ["confirm_pending_pet_change", stale, h => {
+      h.handleMcpPayload({ action: "confirm_pet_change", pendingId: "confirmation" });
+      return h.messages.at(-1).actions[0].onClick();
+    }],
+    ["adopt_plaza_pet", { status: "adopted", outcome: stale, revision: 4 }, adopt],
+    ["adopt_plaza_pet", { ...conflict, revision: 4 }, adopt, "stale conflict"],
+    ["adopt_plaza_pet", conflict, adopt, "missing conflict revision"],
+    ["delete_custom_pet", stale, h => h.removeCustomPet(latestPet.id)],
+  ];
+  for (const [command, reply, start, scenario] of actions) {
+    await t.test(scenario ? `${command}: ${scenario}` : command, async () => {
+      const h = desktopHarness({
+        async invoke(cmd) {
+          assert.equal(cmd, command);
+          return reply;
+        },
+      });
+      h.handleMcpPayload({
+        action: "apply_custom_pet", pet: latestPet, pets: [latestPet], activeCustomPetId: latestPet.id, revision: 5,
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      await h.previewCustomPetTemporarily(preview);
+      const before = desktopPetState(h);
+      await start(h);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(!h.messages.some(msg => msg.kind?.includes("custom-conflict")));
+      assert.equal(h.S.customConflict, undefined);
+      assert.deepEqual(desktopPetState(h), before);
+    });
+  }
+});
+
+test("an import conflict lookup cannot prompt after a newer library snapshot", async (t) => {
+  const [existing, latest] = PET_PRESETS.slice(0, 2).map(p => normalizePetBlueprint(p));
+  for (const updateFirst of [true, false]) {
+    await t.test(updateFirst ? "advance before lookup reply" : "advance before confirmation", async () => {
+      const lookupSent = Promise.withResolvers();
+      const lookupReply = Promise.withResolvers();
+      const refreshReply = Promise.withResolvers();
+      let loads = 0;
+      const h = desktopHarness({
+        invoke(cmd) {
+          if (cmd === "import_custom_pet") throw "already_exists";
+          assert.equal(cmd, "load_custom_pets_store");
+          if (++loads !== 1) return refreshReply.promise;
+          lookupSent.resolve();
+          return lookupReply.promise;
+        },
+      });
+      const old = { revision: 5, pets: [existing], activeCustomPetId: existing.id };
+      assert.equal(h.applyDiskPetSnapshot(old), true);
+      const imported = h.importCustomPetBlueprint(existing);
+      await lookupSent.promise;
+      const refreshed = h.pullCustomPetsFromDisk();
+      if (!updateFirst) lookupReply.resolve({ ...old, revision: 6 });
+      refreshReply.resolve({ revision: 7, pets: [latest], activeCustomPetId: latest.id });
+      assert.equal((await refreshed).revision, 7);
+      const before = desktopPetState(h);
+      if (updateFirst) lookupReply.resolve(old);
+
+      assert.equal(await imported, null);
+      assert.ok(!h.messages.some(msg => msg.kind?.includes("custom-conflict")));
+      assert.equal(h.S.customConflict, undefined);
+      assert.deepEqual(desktopPetState(h), before);
+    });
+  }
+});
+
+test("a committed undo publishes the restored pet and advances the mirror revision", async () => {
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const h = desktopHarness({
+    async invoke(cmd) {
+      assert.equal(cmd, "undo_last_custom_pet_change");
+      return { restored: true, petId: pet.id, pets: [pet], activeCustomPetId: pet.id, revision: 6 };
+    },
+  });
+  h.S.customPetsRevision = 5;
+  await h.undoLastAgentPetChange();
+  assert.equal(h.S.customPetsRevision, 6);
+  assert.equal(h.S.activeCustomPetId, pet.id);
+  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), pet.id);
+  assert.deepEqual(JSON.parse(h.storage.get("vibepaw.customPets")).map(p => p.id), [pet.id]);
+});
+
+test("startup with a newer disk library does not merge the browser mirror back", async () => {
+  const deleted = normalizePetBlueprint(PET_PRESETS[0]);
+  const survivor = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") {
+        return { version: 1, revision: 4, pets: [survivor], activeCustomPetId: survivor.id };
+      }
+      if (cmd === "sync_custom_pets_store") throw new Error("resurrected");
+      throw new Error(cmd);
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([deleted, survivor]));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", deleted.id);
+  h.S.customPets = [deleted];
+  h.S.activeCustomPetId = deleted.id;
+  h.S.activeCustomPet = deleted;
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  assert.equal(calls.filter(([cmd]) => cmd === "load_custom_pets_store").length, 1);
+  assert.deepEqual(Object.keys(calls.find(([cmd]) => cmd === "load_custom_pets_store")[1]), []);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+  assert.equal(h.S.customPets.some((p) => p.id === deleted.id), false);
+  assert.equal(h.S.customPets.some((p) => p.id === survivor.id), true);
+  assert.equal(h.S.activeCustomPetId, survivor.id);
+  assert.equal(h.localStorage.getItem("vibepaw.customPets.migratedV1"), "1");
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets")).some((p) => p.id === deleted.id), false);
+});
+
+test("an empty disk migrates a browser mirror once and later deletes stay deleted", async () => {
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  let library = [];
+  let revision = 0;
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") return { version: 1, revision, pets: library, activeCustomPetId: null };
+      if (cmd === "sync_custom_pets_store") {
+        library = args.pets;
+        revision = 1;
+        return { version: 1, revision, pets: library, activeCustomPetId: args.activeCustomPetId || null };
+      }
+      throw new Error(cmd);
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([pet]));
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  const synced = calls.filter(([cmd]) => cmd === "sync_custom_pets_store");
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0][1].mergeWithDisk, false);
+  assert.equal(synced[0][1].expectedRevision, 0);
+  assert.equal(synced[0][1].pets[0].id, pet.id);
+  assert.equal(h.S.customPetsRevision, 1);
+  assert.equal(h.localStorage.getItem("vibepaw.customPets.migratedV1"), "1");
+  calls.length = 0;
+  library = [];
+  revision = 4;
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([pet]));
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+  assert.equal(h.S.customPets.some((item) => item.id === pet.id), false);
+});
+
+test("a stale one-time migration marks completion and reloads the disk without retrying", async () => {
+  const [legacy, committed] = PET_PRESETS.slice(0, 2).map(p => normalizePetBlueprint(p));
+  const calls = [];
+  const marker = "vibepaw.customPets.migratedV1";
+  let beforeReload;
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (calls.length === 1) return { revision: 0, pets: [], activeCustomPetId: null };
+      if (cmd === "sync_custom_pets_store") throw new Error("stale_store_revision:2");
+      beforeReload = {
+        marker: h.localStorage.getItem(marker), pets: Array.from(h.S.customPets),
+        activeId: h.S.activeCustomPetId, writes: h.storageWrites.slice(writesBefore),
+      };
+      return { revision: 2, pets: [committed], activeCustomPetId: committed.id };
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([legacy]));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", legacy.id);
+  const writesBefore = h.storageWrites.length;
+  await h.bootCustomPetsFromDisk(h.localStorage);
+
+  assert.deepEqual(structuredClone(calls), [
+    ["load_custom_pets_store", {}],
+    ["sync_custom_pets_store", { pets: [legacy], activeCustomPetId: legacy.id, mergeWithDisk: false, expectedRevision: 0 }],
+    ["load_custom_pets_store", {}],
+  ]);
+  assert.deepEqual(beforeReload, { marker: "1", pets: [], activeId: null, writes: [marker] });
+  assert.equal(h.S.customPetsRevision, 2);
+  assert.equal(h.S.activeCustomPetId, committed.id);
+  assert.deepEqual(JSON.parse(h.storage.get("vibepaw.customPets")).map(p => p.id), [committed.id]);
+  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), committed.id);
+});
+
+test("a pending or failed migration never publishes the uncommitted library or active pet", async () => {
+  const legacy = normalizePetBlueprint(PET_PRESETS[0]);
+  const writeSent = Promise.withResolvers();
+  const writeReply = Promise.withResolvers();
+  const calls = [];
+  const h = desktopHarness({
+    invoke(cmd) {
+      calls.push(cmd);
+      if (cmd === "load_custom_pets_store") return Promise.resolve({ revision: 0, pets: [], activeCustomPetId: null });
+      assert.equal(cmd, "sync_custom_pets_store");
+      writeSent.resolve();
+      return writeReply.promise;
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([legacy], null, 2));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", legacy.id);
+  const mirror = new Map(h.storage);
+  const writesBefore = h.storageWrites.length;
+  const boot = h.bootCustomPetsFromDisk(h.localStorage);
+  await writeSent.promise;
+  const pendingState = desktopPetState(h);
+  writeReply.reject(new Error("disk full"));
+  await boot;
+
+  const unchanged = {
+    pets: [], activeId: null, activePet: null, revision: undefined, previewTimer: undefined,
+    mirror, writes: writesBefore,
+  };
+  assert.deepEqual(pendingState, unchanged);
+  assert.deepEqual(desktopPetState(h), unchanged);
+  assert.deepEqual(calls, ["load_custom_pets_store", "sync_custom_pets_store"]);
+});
+
+test("a late committed migration marks completion without overwriting a newer Agent snapshot", async () => {
+  const [legacy, latest] = PET_PRESETS.slice(0, 2).map(p => normalizePetBlueprint(p));
+  const writeSent = Promise.withResolvers();
+  const writeReply = Promise.withResolvers();
+  const h = desktopHarness({
+    invoke(cmd) {
+      if (cmd === "load_custom_pets_store") return Promise.resolve({ revision: 0, pets: [], activeCustomPetId: null });
+      assert.equal(cmd, "sync_custom_pets_store");
+      writeSent.resolve();
+      return writeReply.promise;
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([legacy]));
+  const boot = h.bootCustomPetsFromDisk(h.localStorage);
+  await writeSent.promise;
+  h.handleMcpPayload({
+    action: "apply_custom_pet", pet: latest, pets: [latest], activeCustomPetId: latest.id, revision: 2,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const before = desktopPetState(h);
+  writeReply.resolve({ revision: 1, pets: [legacy], activeCustomPetId: legacy.id });
+  await boot;
+
+  const marker = "vibepaw.customPets.migratedV1";
+  assert.equal(before.revision, 2);
+  assert.deepEqual(h.storageWrites.slice(before.writes), [marker]);
+  before.mirror.set(marker, "1");
+  before.writes += 1;
+  assert.deepEqual(desktopPetState(h), before);
+});
+
+test("failed overwrite refresh cancels confirmation and does not send a second overwrite", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const existing = { ...incoming, id: "stable" };
+  const imports = [];
+  let failRefresh = false;
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      if (cmd === "load_custom_pets_store") {
+        if (failRefresh) throw new Error("refresh failed");
+        return { version: 1, revision: 3, pets: [existing], activeCustomPetId: existing.id };
+      }
+      if (cmd === "import_custom_pet") {
+        imports.push(args);
+        if (!args.allowOverwrite) throw `already_exists:${existing.id}:${existing.name}`;
+        failRefresh = true;
+        throw `overwrite_target_mismatch:${existing.id}:${existing.name}`;
+      }
+      if (cmd === "sync_custom_pets_store" || cmd === "overwrite_plaza_pet") throw new Error(cmd);
+      return { revision: 3 };
+    },
+  });
+  h.S.customPets = [existing];
+  await h.importCustomPetBlueprint(incoming);
+  const prompt = h.messages.at(-1);
+  assert.match(prompt.kind, /custom-conflict/);
+  await prompt.actions[0].onClick();
+  const last = h.messages.at(-1);
+  assert.match(last.text, /请重试/);
+  assert.doesNotMatch(last.text, /作品库已更新/);
+  assert.equal(last.actions, undefined);
+  assert.equal(h.S.customConflict, null);
+  assert.equal(imports.length, 2);
+  assert.equal(imports.filter((args) => args.allowOverwrite).length, 1);
+});
+
+test("plaza overwrite refresh failure does not open a second confirm", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "fetch_plaza_pet_by_code") return { ok: true, pet: { blueprint: incoming, author: "广场玩家", name: incoming.name } };
+      if (cmd === "load_custom_pets_store") throw new Error("refresh failed");
+      if (cmd === "adopt_plaza_pet") return { status: "already_exists", existingId: "stable", existingName: incoming.name, revision: 2 };
+      if (cmd === "overwrite_plaza_pet") throw `overwrite_target_mismatch:moved:${incoming.name}`;
+      throw new Error(cmd);
+    },
+  });
+  await h.adoptPlazaByCode("VP-ABC123");
+  await h.messages.at(-1).actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const ask = h.messages.at(-1);
+  assert.match(ask.text, /要用广场版本覆盖/);
+  await ask.actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const last = h.messages.at(-1);
+  assert.match(last.text, /请重试/);
+  assert.doesNotMatch(last.text, /作品库已更新/);
+  assert.equal(h.S.customConflict, null);
+  assert.equal(calls.filter(([cmd]) => cmd === "overwrite_plaza_pet").length, 1);
 });

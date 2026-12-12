@@ -939,6 +939,7 @@ export function createStatsTracker({ storage = null, now = () => Date.now() } = 
     if (nowDay !== day) {
       flush();
       rolling60s.length = 0;
+      lastAiDoneAt.clear();
       load(nowDay);
     }
   }

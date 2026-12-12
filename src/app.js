@@ -36,7 +36,7 @@ import {
   buildAiToolsMenuEntries,
   filterEnabledAiStatuses,
   getAiToolColor,
-  loadDisabledAiTools,
+  readDisabledAiToolsState,
   saveDisabledAiTools,
   toggleDisabledAiTool,
 } from "./ai-tools.js";
@@ -51,8 +51,12 @@ import {
   computeStageLayout,
   computeSteadyHudAnchor,
   formatRateNum,
+  HUD_STACK_GAP,
+  placeReminderAbovePet,
+  TOP_EDGE_PAD,
   windowSizeForScale,
 } from "./hud-layout.js";
+import { applyStartupAiMonitor, getSafeLocalStorage, readStartupScalar, readStorageItem } from "./safe-storage.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, hasPriorInstallStorage, readSavedSkinId, resolveBootSkinId } from "./default-pet.js";
 import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
@@ -64,8 +68,18 @@ import {
 } from "./updater-scheduler.js";
 
 // 必须在 createStatsTracker / createStarPromptController 等首次写入 vibepaw.* 之前取快照，
-// 否则全新安装会被误判为“老用户升级”而回落到旧默认迪莫
-const BOOT_HAD_PRIOR_INSTALL = hasPriorInstallStorage(globalThis.localStorage);
+// 否则全新安装会被误判为“老用户升级”而回落到旧默认迪莫。
+// localStorage 的 getter 本身可能抛 SecurityError；读不到时用空存储，避免模块加载崩溃。
+const INERT_LOCAL_STORAGE = {
+  getItem() { return null; },
+  setItem() {},
+  removeItem() {},
+  key() { return null; },
+  get length() { return 0; },
+};
+const SAFE_LOCAL_STORAGE = getSafeLocalStorage();
+const BOOT_STORAGE = SAFE_LOCAL_STORAGE || INERT_LOCAL_STORAGE;
+const BOOT_HAD_PRIOR_INSTALL = hasPriorInstallStorage(SAFE_LOCAL_STORAGE);
 
 const PET_CX = 250;
 const PET_CY = 206;
@@ -79,12 +93,13 @@ const petBubbleEl = document.getElementById("pet-bubble");
 const updateToastEl = document.getElementById("update-toast");
 const dropHintEl = document.getElementById("drop-hint");
 const themeFileInput = document.getElementById("theme-file-input");
-const stats = createStatsTracker();
+const stats = createStatsTracker({ storage: BOOT_STORAGE });
 const sfx = createSfxEngine();
-const starPrompt = createStarPromptController();
-const autostartNudge = createAutostartNudgeController();
+const starPrompt = createStarPromptController({ storage: BOOT_STORAGE });
+const autostartNudge = createAutostartNudgeController({ storage: BOOT_STORAGE });
 const encourage = createEncourageEngine({
   onMilestoneRecorded: (id) => stats.recordMilestone(id),
+  storage: BOOT_STORAGE,
 });
 const sessionStartedAt = performance.now();
 let sessionPets = 0;
@@ -158,6 +173,8 @@ const S = {
   agentApi: { enabled: false, port: 27520, hasToken: false },
   locked: false,
   aiEnabled: true,
+  aiMonitorConfirmed: false,
+  aiDisabledToolsOk: false,
   aiDisabledTools: new Set(),
   aiRawStatuses: [],
   aiStatuses: [],
@@ -1612,6 +1629,37 @@ function getSteadyHudAnchor(viewportW = window.innerWidth || BASE_W) {
   });
 }
 
+function layoutReminderStack(viewportH, safePetTopY, reserveHud) {
+  const nodes = [];
+  if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) nodes.push(updateToastEl);
+  const tipNode = document.getElementById("tip");
+  if (tipNode && tipNode.classList.contains("show")) nodes.push(tipNode);
+  const dropNode = document.getElementById("drop-hint");
+  if (dropNode && !dropNode.hidden) nodes.push(dropNode);
+  let cursor = TOP_EDGE_PAD;
+  const reserve = reserveHud ? 52 + HUD_STACK_GAP : 0;
+  const limit = Math.max(cursor, Number(safePetTopY) - 4 - reserve);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    node.style.maxHeight = "";
+    const placed = placeReminderAbovePet({
+      safePetTopY: limit + 4,
+      reminderH: node.scrollHeight || node.offsetHeight || 28,
+      top: cursor,
+      gap: 4,
+    });
+    node.style.bottom = "auto";
+    node.style.left = "50%";
+    node.style.top = `${placed.top}px`;
+    node.style.transform = "translate(-50%, 0)";
+    node.style.maxHeight = placed.maxHeight > 0 ? `${placed.maxHeight}px` : "0px";
+    const used = placed.height;
+    cursor = placed.top + used;
+    if (i < nodes.length - 1 && limit - cursor > HUD_STACK_GAP) cursor += HUD_STACK_GAP;
+  }
+  return Math.max(TOP_EDGE_PAD, cursor + (nodes.length ? HUD_STACK_GAP : 0));
+}
+
 function layoutTopHud(forceSyncHit = false) {
   const bubbleVisible = isPetBubbleVisible();
   const aiBarVisible = !!(aiBar && !aiBar.hidden && aiPillMap.size > 0);
@@ -1619,6 +1667,9 @@ function layoutTopHud(forceSyncHit = false) {
     if (aiBar) aiBar.classList.remove("is-yielded");
     lastHudAiTop = null;
     lastHudBubbleTop = null;
+    const vw = window.innerWidth || BASE_W;
+    const vh = window.innerHeight || BASE_H;
+    layoutReminderStack(vh, getSteadyHudAnchor(vw).safePetTopY, false);
     return;
   }
 
@@ -1626,6 +1677,7 @@ function layoutTopHud(forceSyncHit = false) {
   const vh = window.innerHeight || BASE_H;
   const anchor = getSteadyHudAnchor(vw);
   const safePetTopY = anchor.safePetTopY;
+  const topEdge = layoutReminderStack(vh, safePetTopY, bubbleVisible || aiBarVisible);
 
   if (bubbleVisible && petBubbleEl) {
     // 测量自然高度前先移除上次紧缩上限
@@ -1643,6 +1695,7 @@ function layoutTopHud(forceSyncHit = false) {
     bubbleH,
     aiBarVisible,
     aiBarH,
+    topEdge,
   });
 
   if (bubbleVisible && petBubbleEl) {
@@ -1659,6 +1712,7 @@ function layoutTopHud(forceSyncHit = false) {
         bubbleH,
         aiBarVisible,
         aiBarH,
+        topEdge,
       });
     }
     const bubbleW = petBubbleEl.offsetWidth || 160;
@@ -1727,7 +1781,8 @@ function showPetBubble({
   }
   const actionList = Array.isArray(actions) ? actions.filter((a) => a && a.label && typeof a.onClick === "function") : [];
   const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
-  petBubbleEl.className = `pet-bubble ${validTone}${actionList.length ? " has-actions" : ""}`;
+  const careBubble = activeBubbleKind && activeBubbleKind !== "external" && activeBubbleKind !== "autostart-nudge";
+  petBubbleEl.className = `pet-bubble ${validTone}${actionList.length ? " has-actions" : ""}${careBubble ? " care-bubble" : ""}`;
   petBubbleEl.title = rawText;
   const body = document.createElement("div");
   body.className = "pb-body";
@@ -1942,8 +1997,18 @@ async function copyAgentPetPrompt() {
   });
 }
 
+let petGeneration = 0;
+let importGeneration = 0;
+let plazaRequest = 0;
 let agentPreviewRevertTimer = 0;
 let agentPreviewOrigin = null;
+
+function beginPetSwitch() {
+  ++plazaRequest;
+  if (agentPreviewOrigin) hideUpdateToast();
+  cancelAgentPreviewTimer();
+  return ++petGeneration;
+}
 
 function cancelAgentPreviewTimer({ restore = false } = {}) {
   clearTimeout(agentPreviewRevertTimer);
@@ -1959,54 +2024,15 @@ function cancelAgentPreviewTimer({ restore = false } = {}) {
   }
 }
 
-function applyAgentPetOutcome(res) {
-  // 数据来自已严格校验的 Rust 端，二次归一化走非 strict 模式（保留清洗，不误拒）
-  const agentNorm = (item) => normalizePetBlueprint(item);
-  if (Array.isArray(res?.pets)) {
-    S.customPets = res.pets.map(agentNorm).slice(0, MAX_SAVED_CUSTOM_PETS);
-  } else if (res?.pet) {
-    const norm = agentNorm(res.pet);
-    const idx = S.customPets.findIndex((item) => item.id === norm.id);
-    if (idx >= 0) S.customPets[idx] = norm;
-    else S.customPets.unshift(norm);
-    if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
-  }
-  if (res?.pet) {
-    const applied = agentNorm(res.pet);
-    return switchToCustomPet(applied.id, { syncDisk: false }).then(() => applied);
-  }
-  return Promise.resolve(null);
+async function applyAgentPetOutcome(outcome) {
+  if (!outcome?.pet || !applyPetListSnapshot(outcome)) return null;
+  const applied = normalizePetBlueprint(outcome.pet);
+  await switchToCustomPet(applied.id, { syncDisk: false });
+  return snapshotRevisionAccepted(outcome.revision) && S.activeCustomPetId === applied.id ? applied : null;
 }
 
-async function saveAgentPreviewAsPet(normBp) {
-  if (!T) return;
-  try {
-    const res = await invoke("save_agent_preview_pet", { blueprint: normBp });
-    if (!res?.pet) return;
-    cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(res);
-    showUpdateToast({
-      kind: "latest",
-      text: `已保存为自创宠「${agentNormPreviewName(res.pet)}」`,
-      action: {
-        label: "撤销",
-        variant: "link",
-        onClick: () => undoLastAgentPetChange(),
-      },
-      autoHideMs: 6000,
-    });
-  } catch (e) {
-    const isFull = typeof e === "string" && e.includes("library_full");
-    showUpdateToast({
-      kind: "error",
-      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再保存" : "保存失败，请重试",
-      autoHideMs: 3600,
-    });
-  }
-}
-
-function agentNormPreviewName(pet) {
-  return normalizePetBlueprint(pet)?.name || "自创宠";
+function saveAgentPreviewAsPet(normBp) {
+  return importCustomPetBlueprint(normBp);
 }
 
 async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
@@ -2019,8 +2045,10 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     });
     return;
   }
+  ++plazaRequest;
   const norm = normRes.blueprint;
   const secs = Math.max(5, Math.min(60, Math.round(Number(previewSeconds) || 15)));
+  const generation = ++petGeneration;
   if (!agentPreviewOrigin) {
     agentPreviewOrigin = {
       skinId: SKIN().id,
@@ -2035,6 +2063,7 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     layoutTopHud(true);
   } else {
     await mountLive("custom", norm);
+    if (generation !== petGeneration) return false;
   }
   syncHitShape();
   wakeFrame();
@@ -2063,7 +2092,7 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     autoHideMs: secs * 1000,
   });
   agentPreviewRevertTimer = setTimeout(() => {
-    cancelAgentPreviewTimer({ restore: true });
+    if (generation === petGeneration) cancelAgentPreviewTimer({ restore: true });
   }, secs * 1000);
 }
 
@@ -2079,10 +2108,13 @@ async function adoptPlazaByCode(code) {
     text: `正在从工坊广场拉取领养码 ${code}…`,
     autoHideMs: 3000,
   });
+  const request = ++plazaRequest;
   let res;
   try {
     res = await invoke("fetch_plaza_pet_by_code", { code });
+    if (request !== plazaRequest) return false;
   } catch (err) {
+    if (request !== plazaRequest) return false;
     showUpdateToast({
       kind: "error",
       text: `领养失败：${String(err || "").slice(0, 120)}`,
@@ -2101,6 +2133,7 @@ async function adoptPlazaByCode(code) {
   const pet = res.pet;
   const norm = normalizePetBlueprint(pet.blueprint);
   // 预览复用 agent 临时挂载通道：绝不落盘，60 秒无操作自动恢复原宠物
+  const generation = ++petGeneration;
   if (!agentPreviewOrigin) {
     agentPreviewOrigin = {
       skinId: SKIN().id,
@@ -2115,6 +2148,7 @@ async function adoptPlazaByCode(code) {
     layoutTopHud(true);
   } else {
     await mountLive("custom", norm);
+    if (generation !== petGeneration) return false;
   }
   syncHitShape();
   wakeFrame();
@@ -2143,48 +2177,96 @@ async function adoptPlazaByCode(code) {
     autoHideMs: 60000,
   });
   agentPreviewRevertTimer = setTimeout(() => {
-    cancelAgentPreviewTimer({ restore: true });
+    if (generation === petGeneration) cancelAgentPreviewTimer({ restore: true });
   }, 60000);
   return true;
 }
 
+function writePlazaPet(command, code, blueprint, expectedExistingId) {
+  return enqueuePetWrite(async () => {
+    const args = { blueprint, code };
+    if (expectedExistingId) args.expectedExistingId = expectedExistingId;
+    const response = await invoke(command, args);
+    if (response?.status === "already_exists") {
+      if (!snapshotRevisionAccepted(response.revision)) return null;
+      S.customPetsRevision = response.revision;
+      return response;
+    }
+    const outcome = response?.outcome ?? response;
+    // A later selection may supersede activation while this command commits.
+    // Mirror the committed list before queued selection writes can use it.
+    return outcome?.pet && applyPetListSnapshot(outcome) ? response : null;
+  });
+}
+
+function promptPlazaOverwrite(code, norm, conflict, { refreshed = false } = {}) {
+  if (!snapshotRevisionAccepted(conflict.revision)) return;
+  const name = conflict.existingName || norm.name;
+  showUpdateToast({
+    kind: "latest custom-conflict",
+    text: refreshed
+      ? `作品库已更新。仍要用广场版本覆盖「${name}」吗？`
+      : `宠物列表已有同名作品「${name}」，要用广场版本覆盖吗？`,
+    actions: [
+      {
+        label: "覆盖领养",
+        variant: "upgrade",
+        onClick: () => {
+          hideUpdateToast();
+          return overwritePlazaAdoption(code, norm, conflict.existingId);
+        },
+      },
+      {
+        label: "保留原作品",
+        variant: "link",
+        onClick: () => {
+          hideUpdateToast();
+          cancelAgentPreviewTimer({ restore: true });
+        },
+      },
+    ],
+    autoHideMs: 30000,
+  });
+}
+
+async function reconfirmPlazaOverwrite(code, norm) {
+  const snap = await readPetSnapshotForOverwrite();
+  if (!snap) {
+    abortPetOverwriteRefresh();
+    return;
+  }
+  if (!applyDiskPetSnapshot(snap)) return;
+  const again = matchingPet(S.customPets, norm);
+  if (!again?.id) {
+    S.customConflict = null;
+    showUpdateToast({
+      kind: "error",
+      text: "作品库已变化，已取消替换，没有覆盖其他作品",
+      autoHideMs: 4200,
+    });
+    return;
+  }
+  promptPlazaOverwrite(code, norm, { existingId: again.id, existingName: again.name || again.id, revision: snap.revision }, { refreshed: true });
+}
+
 async function confirmPlazaAdoption(code, norm) {
   if (!T) return;
+  const generation = petGeneration;
   try {
-    const res = await invoke("adopt_plaza_pet", { blueprint: norm, code });
+    const res = await writePlazaPet("adopt_plaza_pet", code, norm);
+    if (generation !== petGeneration) return;
     if (res?.status === "already_exists") {
-      showUpdateToast({
-        kind: "latest",
-        text: `宠物列表已有同名作品「${res.existingName || norm.name}」，要用广场版本覆盖吗？`,
-        actions: [
-          {
-            label: "覆盖领养",
-            variant: "upgrade",
-            onClick: () => {
-              hideUpdateToast();
-              overwritePlazaAdoption(code, norm);
-            },
-          },
-          {
-            label: "保留原作品",
-            variant: "link",
-            onClick: () => {
-              hideUpdateToast();
-              cancelAgentPreviewTimer({ restore: true });
-            },
-          },
-        ],
-        autoHideMs: 30000,
-      });
+      if (!snapshotRevisionAccepted(res.revision)) return;
+      const conflict = res.existingId ? res : await lookupExistingPet(norm);
+      if (!conflict || generation !== petGeneration || !snapshotRevisionAccepted(res.revision)) return;
+      promptPlazaOverwrite(code, norm, conflict);
       return;
     }
-    const outcome = res?.outcome;
-    if (!outcome?.pet) return;
-    cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(outcome);
+    const applied = await applyAgentPetOutcome(res?.outcome ?? res);
+    if (!applied) return;
     showUpdateToast({
       kind: "latest",
-      text: `已领养广场作品「${outcome.pet.name || norm.name}」上桌 🎉`,
+      text: `已领养广场作品「${applied.name || norm.name}」上桌 🎉`,
       action: {
         label: "撤销",
         variant: "link",
@@ -2193,24 +2275,28 @@ async function confirmPlazaAdoption(code, norm) {
       autoHideMs: 6000,
     });
   } catch (e) {
-    const isFull = typeof e === "string" && e.includes("library_full");
+    if (generation !== petGeneration) return;
+    const message = String(e || "");
+    const isFull = message.includes("library_full");
     showUpdateToast({
       kind: "error",
-      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再领养" : `领养失败：${String(e || "").slice(0, 120)}`,
+      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再领养" : `领养失败：${message.slice(0, 120)}`,
       autoHideMs: 4200,
     });
   }
 }
 
-async function overwritePlazaAdoption(code, norm) {
-  if (!T) return;
+async function overwritePlazaAdoption(code, norm, expectedExistingId) {
+  if (!T || !expectedExistingId) return;
+  const generation = petGeneration;
   try {
-    const res = await invoke("overwrite_plaza_pet", { blueprint: norm, code });
-    cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(res);
+    const res = await writePlazaPet("overwrite_plaza_pet", code, norm, expectedExistingId);
+    if (generation !== petGeneration) return;
+    const applied = await applyAgentPetOutcome(res?.outcome ?? res);
+    if (!applied) return;
     showUpdateToast({
       kind: "latest",
-      text: `已覆盖领养「${res?.pet?.name || norm.name}」上桌 🎉`,
+      text: `已覆盖领养「${applied.name || norm.name}」上桌 🎉`,
       action: {
         label: "撤销",
         variant: "link",
@@ -2219,9 +2305,14 @@ async function overwritePlazaAdoption(code, norm) {
       autoHideMs: 6000,
     });
   } catch (e) {
+    const message = String(e || "");
+    if (message.includes("overwrite_target_mismatch:") || message.includes("stale_store_revision:")) {
+      await reconfirmPlazaOverwrite(code, norm);
+      return;
+    }
     showUpdateToast({
       kind: "error",
-      text: `领养失败：${String(e || "").slice(0, 120)}`,
+      text: `领养失败：${message.slice(0, 120)}`,
       autoHideMs: 4200,
     });
   }
@@ -2325,21 +2416,20 @@ async function undoLastAgentPetChange() {
   if (!T) return;
   try {
     const res = await invoke("undo_last_custom_pet_change");
-    if (!res?.restored) {
+    if (!snapshotRevisionAccepted(res?.revision)) return;
+    if (!res.restored) {
       showUpdateToast({ kind: "latest", text: "暂无可撤销的修改快照", autoHideMs: 2400 });
       return;
     }
-    cancelAgentPreviewTimer({ restore: false });
-    if (Array.isArray(res.pets)) {
-      S.customPets = res.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
-    }
     const targetId = res.activeCustomPetId || res.petId;
-    if (targetId && S.customPets.some((p) => p.id === targetId)) {
-      await switchToCustomPet(targetId, { syncDisk: false });
+    if (!applyDiskPetSnapshot({ ...res, activeCustomPetId: targetId })) return;
+    cancelAgentPreviewTimer({ restore: false });
+    if (S.activeCustomPetId) {
+      await switchToCustomPet(S.activeCustomPetId, { syncDisk: false });
     } else {
-      saveCustomPets({ syncDisk: false });
       updateMenuState();
     }
+    if (!snapshotRevisionAccepted(res.revision)) return;
     showUpdateToast({
       kind: "latest",
       text: `已撤销修改，恢复「${res.petName || "上一版自创宠"}」`,
@@ -2376,13 +2466,12 @@ function handleMcpPayload(p) {
             hideUpdateToast();
             invoke("confirm_pending_pet_change", { pendingId: p.pendingId })
               .then((res) => {
-                if (!res?.pet) return;
-                cancelAgentPreviewTimer({ restore: false });
                 applyAgentPetOutcome(res)
                   .then((applied) => {
+                    if (!applied) return;
                     showUpdateToast({
                       kind: "latest",
-                      text: `已保存 AI ${verb}「${applied?.name || petName}」`,
+                      text: `已保存 AI ${verb}「${applied.name || petName}」`,
                       action: {
                         label: "撤销",
                         variant: "link",
@@ -2415,11 +2504,23 @@ function handleMcpPayload(p) {
     return;
   }
   if (action === "apply_custom_pet" && p.pet) {
-    cancelAgentPreviewTimer({ restore: false });
+    // main-only commands already return this outcome. A delayed echo must not
+    // reactivate the imported pet after a manual switch.
+    if (p.operation === "adopt" || p.operation === "import") return;
     const agentNorm = (item) => normalizePetBlueprint(item);
     if (Array.isArray(p.pets)) {
+      // 整库事件缺 revision 或晚于当前代次时整包丢弃，避免已删作品复活。
+      if (!snapshotRevisionAccepted(p.revision)) return;
+      cancelAgentPreviewTimer({ restore: false });
       S.customPets = p.pets.map(agentNorm).slice(0, MAX_SAVED_CUSTOM_PETS);
+      S.customPetsRevision = p.revision;
+      const requested = p.activeCustomPetId || p.pet?.id || null;
+      const found = requested ? S.customPets.find((item) => item.id === requested) : null;
+      S.activeCustomPetId = found ? found.id : null;
+      S.activeCustomPet = found || null;
+      saveCustomPets({ syncDisk: false });
     } else {
+      cancelAgentPreviewTimer({ restore: false });
       const norm = agentNorm(p.pet);
       const idx = S.customPets.findIndex((item) => item.id === norm.id);
       if (idx >= 0) S.customPets[idx] = norm;
@@ -2545,18 +2646,32 @@ function triggerLocalDismiss(id) {
   if (T) invoke("dismiss_ai_tool", { id }).catch(() => {});
 }
 
+function applyBootAiMonitor(storage) {
+  const aiBoot = applyStartupAiMonitor(storage);
+  S.aiMonitorConfirmed = aiBoot.confirmed === true;
+  S.aiEnabled = S.aiMonitorConfirmed ? !!aiBoot.enabled : false;
+  const disabledState = readDisabledAiToolsState(storage);
+  S.aiDisabledToolsOk = disabledState.ok === true;
+  S.aiDisabledTools = new Set(disabledState.disabledTools);
+  if (T && !isObsMode) syncAiMonitorBackend();
+}
+
 function syncAiMonitorBackend() {
   if (T) {
-    invoke("set_ai_monitor_enabled", {
-      enabled: S.aiEnabled,
-      disabledTools: [...S.aiDisabledTools],
+    const enabled = S.aiMonitorConfirmed === true && S.aiDisabledToolsOk === true && !!S.aiEnabled;
+    invoke("set_ai_monitor_prefs", {
+      enabled,
+      disabledTools: S.aiDisabledToolsOk === true ? [...S.aiDisabledTools] : [],
     }).catch(() => {});
   }
 }
 
 function setAiMonitorEnabled(next) {
   S.aiEnabled = !!next;
-  localStorage.setItem("vibepaw.aiMonitor", S.aiEnabled ? "1" : "0");
+  S.aiMonitorConfirmed = true;
+  try {
+    localStorage.setItem("vibepaw.aiMonitor", S.aiEnabled ? "1" : "0");
+  } catch {}
   syncAiMonitorBackend();
   if (!S.aiEnabled) {
     applyAiStatuses(
@@ -2634,7 +2749,7 @@ function applyAiStatuses(rawList, opts = {}) {
     const now = performance.now();
     S.aiCelebrateAt = now;
     S.aiCelebrateUntil = now + 1500;
-    stats.recordAiDone(doneTools[0] || "AI");
+    for (const tool of doneTools) stats.recordAiDone(tool);
     if (S.sfxEnabled && !S.passwordShield) sfx.playAiDone();
     if (S.peekSide) popPeekTemporarily(3200);
     if (S.hearts.length < 10) spawnHearts(3);
@@ -2939,7 +3054,7 @@ function renderAiMenuList(syncRemote = true) {
     listEl.hidden = true;
     if (activeEl) {
       activeEl.hidden = true;
-      activeEl.innerHTML = "";
+      activeEl.replaceChildren();
     }
     if (gridEl) gridEl.hidden = true;
     if (syncRemote && T && S.menuOpen) {
@@ -2952,7 +3067,7 @@ function renderAiMenuList(syncRemote = true) {
   if (activeEl) {
     if (!active.length) {
       activeEl.hidden = true;
-      activeEl.innerHTML = "";
+      activeEl.replaceChildren();
     } else {
       activeEl.hidden = false;
       activeEl.replaceChildren(
@@ -3035,6 +3150,7 @@ function hideUpdateToast() {
   updateToastAutoMs = 0;
   if (!updateToastEl || updateToastEl.hidden) return;
   updateToastEl.classList.remove("show");
+  layoutTopHud(true);
   syncHitShape();
   updateToastHideTimer = setTimeout(() => {
     if (!updateToastEl.classList.contains("show")) updateToastEl.hidden = true;
@@ -3091,7 +3207,11 @@ function showUpdateToast({ kind = "latest", text = "", action = null, actions = 
   updateToastEl.hidden = false;
   if (wasHidden) void updateToastEl.offsetWidth;
   updateToastEl.classList.add("show");
-  requestAnimationFrame(() => syncHitShape());
+  layoutTopHud(true);
+  requestAnimationFrame(() => {
+    layoutTopHud(true);
+    syncHitShape();
+  });
   setTimeout(() => {
     if (updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("show")) {
       syncHitShape();
@@ -3419,7 +3539,7 @@ window.__VIBEPAW_PERF = () => ({
 function setSfxEnabled(next) {
   S.sfxEnabled = !!next;
   sfx.setEnabled(S.sfxEnabled);
-  localStorage.setItem("vibepaw.sfx", S.sfxEnabled ? "1" : "0");
+  try { BOOT_STORAGE?.setItem?.("vibepaw.sfx", S.sfxEnabled ? "1" : "0"); } catch {}
   updateMenuState();
 }
 
@@ -3547,8 +3667,10 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
   const norm = normalizeTheme(raw);
   S.customTheme = norm;
   if (persist) {
-    if (norm) localStorage.setItem("vibepaw.theme", JSON.stringify(norm));
-    else localStorage.removeItem("vibepaw.theme");
+    try {
+      if (norm) BOOT_STORAGE?.setItem?.("vibepaw.theme", JSON.stringify(norm));
+      else BOOT_STORAGE?.removeItem?.("vibepaw.theme");
+    } catch {}
   }
   if (switchIfSpecified && norm?.skin && norm.skin !== SKIN().id) {
     await switchSkin(norm.skin);
@@ -3568,6 +3690,102 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
 }
 
 const MAX_SAVED_CUSTOM_PETS = 48;
+let storeQueue = Promise.resolve();
+
+function enqueuePetWrite(write) {
+  const result = storeQueue.then(write);
+  // A failed write is reported by its caller and must not block later writes.
+  storeQueue = result.catch(() => {});
+  return result;
+}
+
+function currentCustomPetsRevision() {
+  const value = S.customPetsRevision;
+  return Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function snapshotRevisionAccepted(raw) {
+  if (!Number.isInteger(raw) || raw < 0) return false;
+  const current = currentCustomPetsRevision();
+  return current === null || raw >= current;
+}
+
+function noteStoreRevision(payload) {
+  if (snapshotRevisionAccepted(payload?.revision)) S.customPetsRevision = payload.revision;
+}
+
+function applyDiskPetSnapshot(snap, { keepActive = false } = {}) {
+  if (!snap || typeof snap !== "object" || !Array.isArray(snap.pets)) return false;
+  if (!snapshotRevisionAccepted(snap.revision)) return false;
+  const keptId = keepActive ? S.activeCustomPetId : null;
+  const keptPet = keepActive ? S.activeCustomPet : null;
+  S.customPets = snap.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
+  if (keepActive) {
+    if (keptId && keptPet && !S.customPets.some((p) => p.id === keptId)) {
+      S.customPets.unshift(keptPet);
+      if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
+    }
+    S.activeCustomPetId = keptId || null;
+    S.activeCustomPet = keptId ? (S.customPets.find((p) => p.id === keptId) || keptPet) : null;
+  } else if ("activeCustomPetId" in snap || "active_custom_pet_id" in snap) {
+    const diskActive = snap.activeCustomPetId || snap.active_custom_pet_id || null;
+    const found = diskActive ? S.customPets.find((p) => p.id === diskActive) : null;
+    S.activeCustomPetId = found ? found.id : null;
+    S.activeCustomPet = found || null;
+  }
+  S.customPetsRevision = snap.revision;
+  saveCustomPets({ syncDisk: false });
+  return true;
+}
+
+function applyPetListSnapshot(snap) {
+  // Applying the list must not replace an in-flight preview or a newer selection.
+  return applyDiskPetSnapshot({ pets: snap.pets, revision: snap.revision });
+}
+
+async function pullCustomPetsFromDisk(opts = {}) {
+  const snap = await invoke("load_custom_pets_store", {});
+  if (!applyDiskPetSnapshot(snap, opts)) return null;
+  return snap;
+}
+
+function abortPetOverwriteRefresh() {
+  S.customConflict = null;
+  hideUpdateToast();
+  showUpdateToast({
+    kind: "error",
+    text: "作品库刷新失败，已取消替换，请重试",
+    autoHideMs: 4200,
+  });
+}
+
+async function readPetSnapshotForOverwrite() {
+  try {
+    return await invoke("load_custom_pets_store", {});
+  } catch {
+    return null;
+  }
+}
+
+async function invokePetStore(cmd, args, { retryOnStale = false, keepActive = false } = {}) {
+  try {
+    const res = await invoke(cmd, args);
+    noteStoreRevision(res);
+    return res;
+  } catch (error) {
+    const message = String(error);
+    if (message.includes("pet_not_found:")) {
+      const snap = await pullCustomPetsFromDisk();
+      return snap ? { status: "pet_not_found", revision: snap.revision } : null;
+    }
+    if (!message.includes("stale_store_revision:")) throw error;
+    await pullCustomPetsFromDisk({ keepActive });
+    if (!retryOnStale) return null;
+    const res = await invoke(cmd, args);
+    noteStoreRevision(res);
+    return res;
+  }
+}
 
 function saveCustomPets({ syncDisk = true } = {}) {
   try {
@@ -3576,20 +3794,21 @@ function saveCustomPets({ syncDisk = true } = {}) {
     else localStorage.removeItem("vibepaw.activeCustomPetId");
   } catch {}
   if (T && syncDisk && !isObsMode) {
-    invoke("sync_custom_pets_store", {
-      pets: S.customPets.slice(0, MAX_SAVED_CUSTOM_PETS),
-      activeCustomPetId: S.activeCustomPetId || null,
-      mergeWithDisk: false,
-    }).catch(() => {});
+    const activeCustomPetId = S.activeCustomPetId || null;
+    enqueuePetWrite(() => invokePetStore(
+      "set_active_custom_pet",
+      { activeCustomPetId },
+      { retryOnStale: true, keepActive: true },
+    )).catch(() => showUpdateToast({ kind: "error", text: "宠物列表未保存，请重试", autoHideMs: 3600 }));
   }
 }
 
 async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   const found = S.customPets.find((p) => p.id === petId);
   if (!found) return;
+  const generation = beginPetSwitch();
   S.activeCustomPetId = found.id;
   S.activeCustomPet = found;
-  saveCustomPets({ syncDisk });
   syncActivePetUiTheme();
   if (live?.id === "custom" && live?.setBlueprint) {
     live.setBlueprint(found);
@@ -3597,6 +3816,8 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   } else {
     await mountLive("custom", found);
   }
+  if (generation !== petGeneration) return;
+  saveCustomPets({ syncDisk });
   hideKeyBadge();
   S.pressed.clear();
   S.liveHeld.clear();
@@ -3610,43 +3831,293 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   wakeFrame();
 }
 
-async function importCustomPetBlueprint(rawBp, { activate = true, toast = true } = {}) {
+function matchingPet(pets, incoming) {
+  return pets.find(p => p.id === incoming.id || (p.name === incoming.name && p.author === incoming.author));
+}
+
+async function lookupExistingPet(norm) {
+  const snap = await invoke("load_custom_pets_store", {});
+  if (!snapshotRevisionAccepted(snap?.revision) || !Array.isArray(snap.pets)) return null;
+  S.customPetsRevision = snap.revision;
+  const existing = matchingPet(snap.pets, norm);
+  if (!existing?.id) throw new Error("作品库已变化，无法确认原作品，请重试");
+  return { status: "already_exists", existingId: existing.id, existingName: existing.name || existing.id, revision: snap.revision };
+}
+
+async function classifyImportError(norm, replaceId, error) {
+  const message = String(error ?? "");
+  if (message.includes("overwrite_target_mismatch:")) return { status: "overwrite_target_mismatch" };
+  if (!replaceId && message.includes("already_exists")) return lookupExistingPet(norm);
+  return undefined; // Unlike null, this error was not handled as a conflict.
+}
+
+async function writeImportedPet(norm, replaceId) {
+  const args = replaceId
+    ? { blueprint: norm, allowOverwrite: true, expectedExistingId: replaceId }
+    : { blueprint: norm, allowOverwrite: false };
+  try {
+    return await invoke("import_custom_pet", args);
+  } catch (error) {
+    const message = String(error);
+    if (message.includes("stale_store_revision:")) {
+      await pullCustomPetsFromDisk();
+      if (replaceId) return { status: "stale_store_revision" };
+      try {
+        return await invoke("import_custom_pet", args);
+      } catch (retryError) {
+        const classified = await classifyImportError(norm, replaceId, retryError);
+        if (classified !== undefined) return classified;
+        throw retryError;
+      }
+    }
+    const classified = await classifyImportError(norm, replaceId, error);
+    if (classified !== undefined) return classified;
+    // Only older hosts lack this command. Never retry a rejected disk write.
+    if (!/command [`'"]?import_custom_pet[`'"]? not found/i.test(message)) throw error;
+    try {
+      return await invoke(
+        replaceId ? "overwrite_plaza_pet" : "adopt_plaza_pet",
+        replaceId
+          ? { blueprint: norm, code: null, expectedExistingId: replaceId }
+          : { blueprint: norm, code: null },
+      );
+    } catch (legacyError) {
+      const legacyClassified = await classifyImportError(norm, replaceId, legacyError);
+      if (legacyClassified !== undefined) return legacyClassified;
+      throw legacyError;
+    }
+  }
+}
+
+async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, replaceId = null } = {}) {
   const norm = normalizePetBlueprint(rawBp);
   if (!norm.id || norm.id === "custom-pet") norm.id = `pet-${Date.now().toString(36)}`;
-  const idx = S.customPets.findIndex((p) => p.id === norm.id || (p.name === norm.name && p.author === norm.author));
-  if (idx >= 0) {
-    norm.id = S.customPets[idx].id;
-    S.customPets[idx] = norm;
-  } else {
-    S.customPets.unshift(norm);
-    if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
-  }
-  if (activate) {
-    await switchToCustomPet(norm.id);
-  } else {
-    saveCustomPets();
-    updateMenuState();
-  }
-  if (toast) {
-    showUpdateToast({
+  const generation = petGeneration;
+  const request = ++importGeneration;
+  try {
+    if (!T || isObsMode) throw new Error("请在桌面宠物主窗口导入");
+    const result = await enqueuePetWrite(async () => {
+      if (!matchingPet(S.customPets, norm) && S.customPets.length >= MAX_SAVED_CUSTOM_PETS) throw new Error("library_full");
+      const response = await writeImportedPet(norm, replaceId);
+      if (response?.status === "already_exists") {
+        if (!snapshotRevisionAccepted(response.revision)) return null;
+        S.customPetsRevision = response.revision;
+        return response;
+      }
+      if (response?.status === "overwrite_target_mismatch" || response?.status === "stale_store_revision") return response;
+      const outcome = response?.outcome ?? response;
+      if (!snapshotRevisionAccepted(outcome?.revision)) return null;
+      if (!outcome.pet || !Array.isArray(outcome.pets) || outcome.pets.length > MAX_SAVED_CUSTOM_PETS ||
+          !outcome.pets.some(p => p.id === outcome.pet.id)) throw new Error("未收到有效的保存结果");
+      return applyPetListSnapshot(outcome) ? outcome : null;
+    });
+    if (!result) return null;
+    if (result.status === "overwrite_target_mismatch" || result.status === "stale_store_revision") {
+      if (generation !== petGeneration || request !== importGeneration) return null;
+      await refreshConflictAfterStoreChange(norm, { activate, toast });
+      return null;
+    }
+    if (!snapshotRevisionAccepted(result.revision)) return null;
+    if (result.status === "already_exists") {
+      if (generation !== petGeneration || request !== importGeneration) return null;
+      if (!result.existingId) throw new Error("无法确认原作品");
+      const conflict = { existingId: result.existingId, existingName: result.existingName || result.existingId, revision: result.revision };
+      S.customConflict = conflict;
+      showUpdateToast({
+        kind: "latest custom-conflict",
+        text: `用「${norm.name}」替换已有的「${conflict.existingName}」吗？`,
+        actions: [
+          { label: "确认替换", variant: "upgrade", onClick: () => {
+            hideUpdateToast();
+            return importCustomPetBlueprint(norm, { activate, toast, replaceId: conflict.existingId });
+          } },
+          { label: "保留原作", variant: "link", onClick: () => {
+            S.customConflict = null;
+            hideUpdateToast();
+          } },
+        ],
+      });
+      return null;
+    }
+    const saved = normalizePetBlueprint(result.pet);
+    if (activate && generation === petGeneration && request === importGeneration) {
+      await switchToCustomPet(saved.id, { syncDisk: false });
+      if (S.activeCustomPetId !== saved.id) return saved;
+    } else {
+      updateMenuState();
+    }
+    if (!snapshotRevisionAccepted(result.revision)) return saved;
+    if (toast) showUpdateToast({
       kind: "latest",
-      text: `已导入 3D 工坊角色「${norm.name}」！已保存至宠物列表`,
+      text: `已导入 3D 工坊角色「${saved.name}」！已保存至宠物列表`,
+      action: result.canUndo ? { label: "撤销", variant: "link", onClick: undoLastAgentPetChange } : null,
       autoHideMs: 3800,
     });
+    return saved;
+  } catch (error) {
+    showUpdateToast({
+      kind: "error",
+      text: String(error).includes("library_full")
+        ? "已达 48 只自创宠上限，请先删除旧作品后再导入"
+        : `导入未保存：${String(error).slice(0, 96)}`,
+      autoHideMs: 4200,
+    });
+    return null;
   }
-  return norm;
+}
+
+async function refreshConflictAfterStoreChange(norm, opts) {
+  const snap = await readPetSnapshotForOverwrite();
+  if (!snap) {
+    abortPetOverwriteRefresh();
+    return;
+  }
+  if (!applyDiskPetSnapshot(snap)) return;
+  const again = matchingPet(S.customPets, norm);
+  if (!again?.id) {
+    S.customConflict = null;
+    showUpdateToast({
+      kind: "error",
+      text: "作品库已变化，已取消替换，没有覆盖其他作品",
+      autoHideMs: 4200,
+    });
+    return;
+  }
+  const conflict = { existingId: again.id, existingName: again.name || again.id, revision: snap.revision };
+  S.customConflict = conflict;
+  showUpdateToast({
+    kind: "latest custom-conflict",
+    text: `作品库已更新。仍要用「${norm.name}」替换「${conflict.existingName}」吗？`,
+    actions: [
+      { label: "确认替换", variant: "upgrade", onClick: () => {
+        hideUpdateToast();
+        return importCustomPetBlueprint(norm, { ...opts, replaceId: conflict.existingId });
+      } },
+      { label: "保留原作", variant: "link", onClick: () => {
+        S.customConflict = null;
+        hideUpdateToast();
+      } },
+    ],
+  });
 }
 
 async function removeCustomPet(petId) {
-  S.customPets = S.customPets.filter((p) => p.id !== petId);
   const wasActive = S.activeCustomPetId === petId;
-  if (wasActive) {
+  if (!(T && !isObsMode)) {
+    S.customPets = S.customPets.filter((p) => p.id !== petId);
+    if (wasActive) {
+      S.activeCustomPetId = null;
+      S.activeCustomPet = null;
+    }
+    saveCustomPets({ syncDisk: false });
+    if (wasActive) await switchSkin(SKIN().id);
+    else updateMenuState();
+    return;
+  }
+  try {
+    const res = await enqueuePetWrite(() => invokePetStore("delete_custom_pet", { petId }, { retryOnStale: true }));
+    if (!snapshotRevisionAccepted(res?.revision)) return;
+    if (res.status === "pet_not_found") {
+      S.customPets = S.customPets.filter((p) => p.id !== petId);
+      if (wasActive) {
+        S.activeCustomPetId = null;
+        S.activeCustomPet = null;
+      }
+      saveCustomPets({ syncDisk: false });
+    } else if (!applyDiskPetSnapshot(res)) {
+      return;
+    }
+  } catch {
+    showUpdateToast({ kind: "error", text: "宠物列表未保存，请重试", autoHideMs: 3600 });
+    return;
+  }
+  if (S.activeCustomPetId === petId) {
     S.activeCustomPetId = null;
     S.activeCustomPet = null;
   }
-  saveCustomPets();
   if (wasActive) await switchSkin(SKIN().id);
   else updateMenuState();
+}
+
+const CUSTOM_PETS_MIGRATED_KEY = "vibepaw.customPets.migratedV1";
+
+function readCustomPetMirror(storage) {
+  const petsRead = readStorageItem(storage, "vibepaw.customPets");
+  const activeRead = readStorageItem(storage, "vibepaw.activeCustomPetId");
+  let pets = [];
+  if (petsRead.ok && petsRead.value) {
+    try {
+      const parsed = JSON.parse(petsRead.value);
+      if (Array.isArray(parsed)) {
+        pets = parsed.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
+      }
+    } catch {}
+  }
+  const active = activeRead.ok && activeRead.value
+    ? pets.find((p) => p.id === activeRead.value) || null
+    : null;
+  return { pets, active, petsRead };
+}
+
+function hydrateCustomPetsFromMirror(storage) {
+  const mirror = readCustomPetMirror(storage);
+  if (!mirror.petsRead.ok) return;
+  S.customPets = mirror.pets;
+  S.activeCustomPetId = mirror.active ? mirror.active.id : null;
+  S.activeCustomPet = mirror.active || null;
+}
+
+function writeCustomPetsMigrationMarker(storage) {
+  try {
+    if (storage && typeof storage.setItem === "function") storage.setItem(CUSTOM_PETS_MIGRATED_KEY, "1");
+  } catch {}
+}
+
+async function bootCustomPetsFromDisk(storage) {
+  if (!(T && !isObsMode)) {
+    hydrateCustomPetsFromMirror(storage);
+    return;
+  }
+  const mirror = readCustomPetMirror(storage);
+  const migratedRead = readStorageItem(storage, CUSTOM_PETS_MIGRATED_KEY);
+  let snap;
+  try {
+    snap = await invoke("load_custom_pets_store", {});
+  } catch (error) {
+    if (String(error).includes("stale_store_revision:")) {
+      try { await pullCustomPetsFromDisk(); } catch {}
+    }
+    return;
+  }
+  if (!Array.isArray(snap?.pets) || !snapshotRevisionAccepted(snap.revision)) {
+    return;
+  }
+  const markerSet = !!(migratedRead.ok && migratedRead.value);
+  const canMigrate = snap.revision === 0
+    && snap.pets.length === 0
+    && mirror.pets.length > 0
+    && migratedRead.ok
+    && !markerSet;
+  if (canMigrate) {
+    try {
+      const synced = await invoke("sync_custom_pets_store", {
+        pets: mirror.pets,
+        activeCustomPetId: mirror.active?.id ?? null,
+        mergeWithDisk: false,
+        expectedRevision: 0,
+      });
+      applyDiskPetSnapshot(synced);
+      writeCustomPetsMigrationMarker(storage);
+    } catch (error) {
+      if (String(error).includes("stale_store_revision:")) {
+        writeCustomPetsMigrationMarker(storage);
+        try { await pullCustomPetsFromDisk(); } catch {}
+      }
+    }
+    return;
+  }
+  if (snap.revision > 0 || snap.pets.length > 0) writeCustomPetsMigrationMarker(storage);
+  applyDiskPetSnapshot(snap);
 }
 
 function showPetArchetypeImportError(err) {
@@ -3664,8 +4135,7 @@ async function loadThemeOrPetText(text, _fileName = "") {
   try {
     const pet = decodePetInput(raw);
     if (pet) {
-      await importCustomPetBlueprint(pet, { activate: true, toast: true });
-      return true;
+      return !!(await importCustomPetBlueprint(pet, { activate: true, toast: true }));
     }
     const plazaCode = extractPlazaCode(raw);
     if (plazaCode) {
@@ -3729,8 +4199,7 @@ async function importWorkshopFromClipboard() {
     throw err;
   }
   if (decoded) {
-    await importCustomPetBlueprint(decoded, { activate: true, toast: true });
-    return true;
+    return !!(await importCustomPetBlueprint(decoded, { activate: true, toast: true }));
   }
   const plazaCode = extractPlazaCode(raw);
   if (plazaCode) {
@@ -3949,6 +4418,8 @@ window.__VIBEPAW_AI_DEBUG = {
     return d ? importCustomPetBlueprint(d, { activate: true, toast: false }) : null;
   },
   bubble: (opts) => showPetBubble(opts),
+  showToast: (opts) => showUpdateToast(opts),
+  hideToast: () => hideUpdateToast(),
   react: (action, message = "") => handleMcpPayload({ action: "react", reaction: action, message }),
   previewStarPrompt: () => showStarPromptToast(),
   starState: () => starPrompt.getState(),
@@ -4027,14 +4498,16 @@ async function switchSkin(rawId) {
   const id = resolveSkinId(rawId);
   const i = SKINS.findIndex((s) => s.id === id);
   if (i < 0) return;
+  const generation = beginPetSwitch();
   S.activeCustomPetId = null;
   S.activeCustomPet = null;
-  saveCustomPets();
   const skin = SKINS[i];
   S.skinIndex = i;
   syncActivePetUiTheme();
   // 先换 3D 实例再等图片，免得新皮肤配着旧模型渲染几帧；旧版 live3d 没有 id，也会重建
   if (skin.live3d !== live?.id) await mountLive(skin.live3d);
+  if (generation !== petGeneration) return;
+  saveCustomPets();
   hideKeyBadge();
   S.pressed.clear();
   S.liveHeld.clear();
@@ -4042,7 +4515,7 @@ async function switchSkin(rawId) {
   S.stars.length = 0;
   S.puffs.length = 0;
   S.wasStriking = false;
-  localStorage.setItem("vibepaw.skin", id);
+  try { localStorage.setItem("vibepaw.skin", id); } catch {}
   syncHitShape();
   syncPresencePetKind();
   updateMenuState();
@@ -4078,7 +4551,9 @@ async function applyScale(v, { persist = true } = {}) {
   const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, v));
   const prev = S.uiScaleTarget || 1;
   if (Math.abs(next - prev) < 0.005) {
-    if (persist) localStorage.setItem("vibepaw.scale", String(next));
+    if (persist) {
+      try { BOOT_STORAGE?.setItem?.("vibepaw.scale", String(next)); } catch {}
+    }
     return;
   }
   S.uiScaleTarget = next;
@@ -4092,7 +4567,9 @@ async function applyScale(v, { persist = true } = {}) {
       y: S.winPos.y + (prevSize.height - nextSize.height),
     }).catch(() => {});
   }
-  if (persist) localStorage.setItem("vibepaw.scale", String(next));
+  if (persist) {
+    try { BOOT_STORAGE?.setItem?.("vibepaw.scale", String(next)); } catch {}
+  }
   fit();
   await refreshWinPos();
   updateMenuState();
@@ -4429,14 +4906,15 @@ function scheduleTraySync(delay = 60) {
   clearTimeout(traySyncTimer);
   traySyncTimer = setTimeout(() => {
     traySyncTimer = 0;
+    const skin = getActiveSkinId();
     invoke("sync_bridge_state", {
-      skin: S.activeCustomPet ? "custom" : SKIN().id,
+      skin,
       keyboard: !!S.showKeyboard,
       theme: S.customTheme,
       customPet: S.activeCustomPet,
     }).catch(() => {});
     invoke("sync_tray_state", {
-      skin: SKIN().id,
+      skin,
       scale: S.uiScaleTarget || 1,
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
@@ -4453,9 +4931,11 @@ function scheduleTraySync(delay = 60) {
 }
 
 async function resetScaleToRecommended() {
-  localStorage.removeItem("vibepaw.scale");
-  localStorage.removeItem("keypet.scale");
-  localStorage.removeItem("starpet.scale");
+  try {
+    BOOT_STORAGE?.removeItem?.("vibepaw.scale");
+    BOOT_STORAGE?.removeItem?.("keypet.scale");
+    BOOT_STORAGE?.removeItem?.("starpet.scale");
+  } catch {}
   const area = (await getMonitorArea()) || S.mon;
   const autoScale = area ? recommendedScale(area.w, area.h) : 0.65;
   await applyScale(autoScale, { persist: false });
@@ -4753,6 +5233,7 @@ function showPermissionTip(subText = null, { interactive = false } = {}) {
   if (!tipEl) return;
   if (tipDescEl) tipDescEl.textContent = subText || DEFAULT_TIP_DESC;
   tipEl.classList.add("show");
+  layoutTopHud(true);
   requestAnimationFrame(() => syncHitShape());
 }
 
@@ -5205,48 +5686,18 @@ async function start() {
   }
   fit();
   const hadPriorInstall = BOOT_HAD_PRIOR_INSTALL;
-  const savedSkin = readSavedSkinId(localStorage);
-  const rawSavedScale = localStorage.getItem("vibepaw.scale") || localStorage.getItem("keypet.scale") || localStorage.getItem("starpet.scale");
-  const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
-  S.aiEnabled = savedAi !== "0";
-  S.aiDisabledTools = loadDisabledAiTools();
-  S.sfxEnabled = localStorage.getItem("vibepaw.sfx") === "1";
+  const savedSkin = readSavedSkinId(SAFE_LOCAL_STORAGE);
+  const scaleRead = readStartupScalar(SAFE_LOCAL_STORAGE, ["vibepaw.scale", "keypet.scale", "starpet.scale"]);
+  const rawSavedScale = scaleRead.ok ? scaleRead.value : null;
+  applyBootAiMonitor(SAFE_LOCAL_STORAGE);
+  const sfxRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sfx");
+  S.sfxEnabled = sfxRead.ok && sfxRead.value === "1";
   sfx.setEnabled(S.sfxEnabled);
-  try {
-    const rawTheme = localStorage.getItem("vibepaw.theme");
-    if (rawTheme) S.customTheme = normalizeTheme(JSON.parse(rawTheme));
-  } catch {}
-  try {
-    const rawPets = JSON.parse(localStorage.getItem("vibepaw.customPets") || "[]");
-    if (Array.isArray(rawPets)) S.customPets = rawPets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
-    const activeCid = localStorage.getItem("vibepaw.activeCustomPetId");
-    if (activeCid) {
-      const found = S.customPets.find((p) => p.id === activeCid);
-      if (found) {
-        S.activeCustomPetId = found.id;
-        S.activeCustomPet = found;
-      }
-    }
-  } catch {}
-  if (T && !isObsMode) {
-    try {
-      const synced = await invoke("sync_custom_pets_store", {
-        pets: S.customPets,
-        activeCustomPetId: S.activeCustomPetId || null,
-        mergeWithDisk: true,
-      });
-      if (synced && Array.isArray(synced.pets)) {
-        S.customPets = synced.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
-        const diskActive = synced.activeCustomPetId || null;
-        const found = diskActive ? S.customPets.find((p) => p.id === diskActive) : null;
-        if (found) {
-          S.activeCustomPetId = found.id;
-          S.activeCustomPet = found;
-        }
-        saveCustomPets({ syncDisk: false });
-      }
-    } catch {}
+  const themeRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.theme");
+  if (themeRead.ok && themeRead.value) {
+    try { S.customTheme = normalizeTheme(JSON.parse(themeRead.value)); } catch {}
   }
+  await bootCustomPetsFromDisk(SAFE_LOCAL_STORAGE);
   {
     // 默认水豚噜噜；已保存的迪莫等合法角色原样保留；非法 ID 回退水豚；老用户升级且未选过皮肤时沿用旧版默认迪莫
     const boot = resolveBootSkinId({
@@ -5256,7 +5707,9 @@ async function start() {
     });
     const i = SKINS.findIndex((s) => s.id === boot.skinId);
     S.skinIndex = i >= 0 ? i : DEFAULT_SKIN_INDEX;
-    if (boot.persist && !isObsMode) localStorage.setItem("vibepaw.skin", SKINS[S.skinIndex].id);
+    if (boot.persist && !isObsMode) {
+      try { BOOT_STORAGE?.setItem?.("vibepaw.skin", SKINS[S.skinIndex].id); } catch {}
+    }
   }
   syncActivePetUiTheme();
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
@@ -5296,7 +5749,6 @@ async function start() {
         }
       })
       .catch(() => {});
-    syncAiMonitorBackend();
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }

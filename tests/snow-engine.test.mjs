@@ -803,7 +803,7 @@ test("sleigh faces its direction, legs gallop over time, and santaWithReindeer i
 test("pointer interaction: drag a ball onto a stack to build a snowman, click gifts, triple-tap trees", () => {
   assert.ok(SNOW_ACTIONS.includes("add_tree") && SNOW_ACTIONS.includes("remove_tree"));
   assert.equal(DEFAULT_SNOW_CONFIG.hideFromScreenCapture, false);
-  const eng = stackEngine({ snowballsEnabled: true, christmasTreePlacement: 1 });
+  const eng = stackEngine({ snowballsEnabled: true, christmasTreePlacement: 1, interactiveMode: true });
   const g = eng.ground;
   const mk = (x, r) => {
     const ball = { x, y: g.topY - r, r, rot: 0, vx: 0, vy: 0, resting: true, surfaceId: "ground", surfaceKind: "ground", on: null, pop: 1 };
@@ -990,4 +990,59 @@ test("smooth snow mound paths and edge-triggered hover IPC", () => {
   for (const v of [false, false, true, true, true, false, false, true]) hover.update(v);
   assert.deepEqual(sent, [true, false, true]);
   assert.equal(hover.calls, 3);
+});
+
+test("stationary geometry survives toggles, depth changes update every cap without bursts", () => {
+  const eng = stackEngine({ driftDepth: 24, snowOnWindows: true, snowOnDock: true });
+  const original = eng.windows.map(win => win.id);
+  const time = eng._lastTsMs;
+  const bursts = eng.clumps.length;
+  for (const depth of [48, 16]) {
+    eng.windows[0].pile.h.fill(60);
+    eng.setConfig({ driftDepth: depth });
+    assert.equal(eng.windows[0].pile.maxH, depth * 0.68);
+    assert.equal(eng.dock.pile.maxH, depth * 0.85);
+    assert.equal(eng.ground.pile.maxH, depth);
+    assert.ok(eng.windows[0].pile.h.every((h, i) => h <= eng.windows[0].pile.capAt(i)));
+    eng.setConfig({ snowOnWindows: false, snowOnDock: false });
+    assert.equal(eng.windows.length, 0);
+    assert.equal(eng.dock, null);
+    assert.ok(eng.ground.pile.gap.every(value => value === -1));
+    eng.setConfig({ snowOnWindows: true, snowOnDock: true });
+    assert.deepEqual(eng.windows.map(win => win.id), original);
+    assert.equal(eng.dock.x, 300);
+    assert.ok(eng.ground.pile.gap.some(value => value >= 0));
+  }
+  assert.equal(eng.clumps.length, bursts);
+  assert.equal(eng._lastTsMs, time);
+  eng.resize(1550, 850);
+  eng.setConfig({ driftDepth: 40 });
+  assert.equal(eng.dock, null);
+  assert.equal(eng.windows.length, 0);
+});
+
+test("native timeout, Escape, fullscreen and disable cancel grabs without fling or pointerup", () => {
+  for (const exit of [
+    e => e.setConfig({ interactiveMode: false }),
+    e => e.setEnvironment({ interactiveMode: false }),
+    e => e.setEnvironment({ fullscreenActive: true }),
+    e => e.setConfig({ enabled: false }),
+  ]) {
+    const eng = stackEngine({ snowballsEnabled: true, interactiveMode: true });
+    const ball = { x: 50, y: 50, r: 12, vx: 0, vy: 0, resting: true };
+    eng.balls.push(ball);
+    eng.pointerDown(50, 50);
+    assert.equal(ball.held, true);
+    eng.pointerMove(90, 80);
+    exit(eng);
+    assert.equal(eng.drag, null);
+    assert.equal(eng.press, null);
+    assert.equal(ball.held, false);
+    assert.deepEqual([ball.vx, ball.vy], [0, 0]);
+    const previous = ball.x;
+    eng.pointerMove(180, 130);
+    assert.equal(ball.x, previous);
+    assert.equal(eng.pointerDown(ball.x, ball.y), null);
+    assert.equal(eng.pointerUp(ball.x, ball.y), null);
+  }
 });

@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   AI_DISABLED_TOOLS_KEY,
   AI_TOOLS_CATALOG,
@@ -11,9 +13,11 @@ import {
   getAiToolColor,
   getAiToolMeta,
   loadDisabledAiTools,
+  readDisabledAiToolsState,
   saveDisabledAiTools,
   toggleDisabledAiTool,
 } from "../src/ai-tools.js";
+import { applyStartupAiMonitor, readAiMonitorPreference } from "../src/safe-storage.js";
 
 function createMemoryStorage() {
   const map = new Map();
@@ -126,6 +130,105 @@ test("backend dynamic status.name (e.g. Grok Build) passes through menu entries 
   assert.equal(offEntries.find((e) => e.id === "grok").enabled, false);
   assert.equal(offEntries.find((e) => e.id === "cursor").enabled, true);
   assert.equal(offEntries.filter((e) => e.enabled).length, 11);
+});
+
+test("disabled-tool reads distinguish a missing key from a bad read", () => {
+  const store = createMemoryStorage();
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: true, missing: true, disabledTools: [] });
+  assert.equal(loadDisabledAiTools(store).size, 0);
+
+  store.setItem(AI_DISABLED_TOOLS_KEY, JSON.stringify([" grok ", "grok", ""]));
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: true, missing: false, disabledTools: ["grok"] });
+
+  store.setItem(AI_DISABLED_TOOLS_KEY, "{");
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: false, missing: false, disabledTools: [] });
+  store.setItem(AI_DISABLED_TOOLS_KEY, JSON.stringify({ nope: true }));
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: false, missing: false, disabledTools: [] });
+
+  const throwing = { getItem() { throw new Error("denied"); } };
+  assert.deepEqual(readDisabledAiToolsState(throwing), { ok: false, missing: false, disabledTools: [] });
+  assert.equal(loadDisabledAiTools(throwing).size, 0);
+  assert.deepEqual(readDisabledAiToolsState(null), { ok: false, missing: false, disabledTools: [] });
+});
+
+test("getSafeLocalStorage returns null when the localStorage getter throws", async () => {
+  const { getSafeLocalStorage } = await import("../src/safe-storage.js");
+  const scope = {};
+  Object.defineProperty(scope, "localStorage", {
+    configurable: true,
+    get() { throw new Error("SecurityError"); },
+  });
+  assert.equal(getSafeLocalStorage(scope), null);
+  assert.equal(getSafeLocalStorage(null), null);
+  const blocked = { getItem() { throw new Error("denied"); } };
+  const holder = { localStorage: blocked };
+  assert.equal(getSafeLocalStorage(holder), blocked);
+});
+
+test("a blocked preference store fails closed and never starts AI scanning", async () => {
+  const { applyStartupAiMonitor, aiMonitorPrefsPayload, readAiMonitorPreference } = await import("../src/safe-storage.js");
+  const blocked = {
+    getItem() { throw new Error("storage denied"); },
+  };
+  const pref = applyStartupAiMonitor(blocked);
+  assert.equal(pref.confirmed, false);
+  assert.equal(pref.enabled, false);
+  assert.equal(pref.prefs.cmd, "set_ai_monitor_prefs");
+  assert.equal(pref.prefs.args.enabled, false);
+  const thrown = readAiMonitorPreference(blocked);
+  assert.equal(aiMonitorPrefsPayload(thrown, ["grok"]).args.enabled, false);
+  const missing = { getItem() { return null; } };
+  assert.equal(applyStartupAiMonitor(missing).enabled, true);
+  assert.equal(applyStartupAiMonitor(missing).prefs.args.enabled, true);
+});
+
+function assertAiStartupAndSyncDisabled(storage) {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const bootAndSync = app.slice(app.indexOf("function applyBootAiMonitor("), app.indexOf("function setAiMonitorEnabled("));
+  const calls = [];
+  runInNewContext(`${bootAndSync}\napplyBootAiMonitor(storage);\nsyncAiMonitorBackend();`, {
+    storage, S: {}, T: {}, isObsMode: false, applyStartupAiMonitor, readDisabledAiToolsState,
+    invoke(cmd, args) {
+      calls.push([cmd, args.enabled]);
+      return Promise.resolve();
+    },
+  });
+  assert.deepEqual(calls, [
+    ["set_ai_monitor_prefs", false],
+    ["set_ai_monitor_prefs", false],
+  ]);
+}
+
+test("only the written AI monitor encodings are trusted for either preference key", () => {
+  const store = createMemoryStorage();
+  const primary = "vibepaw.aiMonitor";
+  const legacy = "keypet.aiMonitor";
+  const corrupt = { ok: false, missing: false, enabled: false };
+  assert.deepEqual(readAiMonitorPreference(store), { ok: true, missing: true, enabled: true });
+  store.setItem(legacy, "1");
+  assert.deepEqual(readAiMonitorPreference(store), { ok: true, missing: false, enabled: true });
+  store.setItem(primary, "0");
+  assert.deepEqual(readAiMonitorPreference(store), { ok: true, missing: false, enabled: false });
+
+  for (const raw of ["invalid", "true", "", " 1"]) {
+    store.setItem(primary, raw);
+    assert.deepEqual(readAiMonitorPreference(store), corrupt, JSON.stringify(raw));
+    assertAiStartupAndSyncDisabled(store);
+  }
+  store.removeItem(primary);
+  store.setItem(legacy, "invalid");
+  assert.deepEqual(readAiMonitorPreference(store), corrupt);
+  assertAiStartupAndSyncDisabled(store);
+});
+
+test("any non-string disabled-tool entry rejects the entire list and keeps monitoring off", () => {
+  const store = createMemoryStorage();
+  store.setItem("vibepaw.aiMonitor", "1");
+  for (const raw of ["[null]", "[123]", "[{}]", "[true]", '["grok",null]']) {
+    store.setItem(AI_DISABLED_TOOLS_KEY, raw);
+    assert.deepEqual(readDisabledAiToolsState(store), { ok: false, missing: false, disabledTools: [] }, raw);
+    assertAiStartupAndSyncDisabled(store);
+  }
 });
 
 test("static menu fallback summary matches the 12-tool catalog", async () => {

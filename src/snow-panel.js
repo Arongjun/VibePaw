@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { DEFAULT_SNOW_CONFIG, clampSnowConfig } from "./snow-engine.js";
+import { DEFAULT_SNOW_CONFIG, clampSnowConfig, createSnowConfigQueue } from "./snow-engine.js";
+import { resolveSaveFailureLang, saveFailureLabel } from "./save-failure-copy.js";
 
 const T = window.__TAURI__;
 const INTERNALS = window.__TAURI_INTERNALS__;
@@ -53,6 +54,7 @@ const env = {
 
 const el = {
   state: document.getElementById("snow-state"),
+  saveError: document.getElementById("snow-save-error"),
   enabled: document.getElementById("snow-enabled"),
   flakes: document.getElementById("target-flakes"),
   size: document.getElementById("flake-size"),
@@ -91,6 +93,7 @@ function windLabel(value) {
   return "静风";
 }
 
+let unsaved = false;
 function badgeText() {
   if (!state.enabled) return "已关闭";
   if (env.fullscreenActive) return "全屏暂停";
@@ -156,8 +159,36 @@ function markGroup(container, attr, value) {
   }
 }
 
+function currentSaveFailureLabel() {
+  let docLang = "";
+  try { docLang = document.documentElement?.lang || ""; } catch { docLang = ""; }
+  return saveFailureLabel(resolveSaveFailureLang(docLang));
+}
+
+function paintSaveError(failed) {
+  const banner = el.saveError;
+  if (!banner) return;
+  const text = banner.querySelector("[data-save-error-text]");
+  if (failed) {
+    if (text) text.textContent = currentSaveFailureLabel();
+    if (banner.hidden) {
+      banner.hidden = false;
+      banner.classList.remove("is-open");
+      const open = () => banner.classList.add("is-open");
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(open);
+      else open();
+    } else {
+      banner.classList.add("is-open");
+    }
+    return;
+  }
+  banner.classList.remove("is-open");
+  banner.hidden = true;
+}
+
 function render() {
   if (el.state) el.state.textContent = badgeText();
+  paintSaveError(unsaved);
   setPressed(el.enabled, !!state.enabled);
   if (el.flakes) el.flakes.value = String(state.targetFlakes);
   if (el.flakesOut) el.flakesOut.textContent = String(state.targetFlakes);
@@ -214,26 +245,33 @@ function applyEnv(next) {
   render();
 }
 
+const snowQueue = createSnowConfigQueue(
+  state,
+  () => invoke("get_snow_config"),
+  (patch, preview) => {
+    if ("enabled" in patch) return invoke("set_snow_enabled", { enabled: patch.enabled });
+    if ("interactiveMode" in patch) {
+      return invoke("set_snow_interactive", { enabled: patch.interactiveMode })
+        .then(status => ({ interactiveMode: status.interactiveMode }));
+    }
+    if ("hideFromScreenCapture" in patch && screenCaptureHideLocked(env.platform)) {
+      throw new Error("Unsupported platform");
+    }
+    return preview
+      ? invoke("snow_set_config", { patch, commit: false })
+      : invoke("snow_set_config", { patch, commit: true });
+  },
+  (config, failed) => {
+    if (seenEnabled === null) seenEnabled = !!config.enabled;
+    unsaved = failed;
+    applyConfig({ ...config, ...persistPatch });
+  },
+);
+
 function commit(patch) {
-  Object.assign(state, clampSnowConfig({ ...state, ...patch }));
-  render();
-  if (!invoke) return;
-  const enabledChanged = Object.prototype.hasOwnProperty.call(patch, "enabled");
-  const interactiveChanged = Object.prototype.hasOwnProperty.call(patch, "interactiveMode");
-  if (enabledChanged) {
-    invoke("set_snow_enabled", { enabled: !!state.enabled }).then(applyConfig).catch(() => {});
-  }
-  if (interactiveChanged) {
-    invoke("set_snow_interactive", { enabled: !!state.interactiveMode })
-      .then((status) => applyConfig({ interactiveMode: status.interactiveMode }))
-      .catch(() => {});
-  }
-  const rest = { ...patch };
-  delete rest.enabled;
-  delete rest.interactiveMode;
-  if (Object.keys(rest).length) {
-    invoke("snow_set_config", { patch: rest, commit: true }).then(applyConfig).catch(() => {});
-  }
+  if (!invoke) return applyConfig(patch);
+  flushPersist();
+  snowQueue.submit(patch);
 }
 
 // ---- slider preview / debounced persist ----
@@ -247,7 +285,7 @@ function sendPreview() {
   const patch = previewPatch;
   previewPatch = null;
   if (!patch || !invoke) return;
-  invoke("snow_set_config", { patch, commit: false }).catch(() => {});
+  snowQueue.submit(patch, true);
 }
 
 function flushPersist() {
@@ -257,7 +295,7 @@ function flushPersist() {
   persistPatch = null;
   previewPatch = null;
   if (!patch || !invoke) return;
-  invoke("snow_set_config", { patch, commit: true }).then(applyConfig).catch(() => {});
+  snowQueue.submit(patch);
 }
 
 function preview(patch) {
@@ -385,16 +423,14 @@ function bind() {
   const generation = ++bindGeneration;
   const { Channel, invoke } = core;
   const channel = new Channel();
-  let gotConfig = false;
   let gotEnv = false;
   channel.onmessage = (message) => {
     if (generation !== bindGeneration) return;
     const event = readSnowStream(message);
     if (event?.type === "configChanged" && typeof event.payload?.enabled === "boolean") {
-      gotConfig = true;
       const previous = seenEnabled;
       seenEnabled = event.payload.enabled;
-      applyConfig(event.payload);
+      snowQueue.receive(event.payload);
       // Rebind once after the overlay session ends, not on later disabled updates.
       if (seenEnabled === false && previous !== false) bind();
     } else if (event?.type === "envChanged") {
@@ -403,11 +439,7 @@ function bind() {
     }
   };
   invoke("subscribe_snow_stream", { channel }).catch(() => {});
-  invoke("get_snow_config").then((config) => {
-    if (generation !== bindGeneration || gotConfig) return;
-    applyConfig(config);
-    if (seenEnabled === null && config && typeof config === "object") seenEnabled = !!config.enabled;
-  }).catch(() => {});
+  void snowQueue.refresh();
   invoke("get_snow_environment").then((next) => {
     if (generation !== bindGeneration || gotEnv) return;
     applyEnv(next);

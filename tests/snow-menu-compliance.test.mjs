@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { SnowEngine } from "../src/snow-engine.js";
+import { SnowEngine, createSnowConfigQueue } from "../src/snow-engine.js";
 import { bindSnowOverlayStream } from "../src/snow-overlay.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -358,8 +358,9 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   assert.equal(calls.length, beforeHideClick, "unconfirmed platform must not write hideFromScreenCapture");
   assert.equal(calls.some(([cmd]) => cmd === "update_snow_config"), false);
   nodes["interactive-mode"].emit("click");
+  await Promise.resolve(); // previous slider commit finishes first
   assert.deepEqual(calls.at(-1), ["set_snow_interactive", { enabled: true }]);
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodes["interactive-mode"].getAttribute("aria-pressed"), "false", "reflects Rust declining to arm");
   body.emit("click", { target: { closest: () => ({ dataset: { action: "remove_tree" } }) } });
   assert.deepEqual(calls.at(-1), ["snow_action", { action: "remove_tree" }]);
@@ -568,4 +569,87 @@ test("screen-capture hiding ignores clicks until the platform query resolves to 
   button.emit("click", {});
   assert.equal(configWrites().length, 1);
   assert.deepEqual(configWrites()[0], ["snow_set_config", { patch: { hideFromScreenCapture: false }, commit: true }]);
+});
+
+test("menu and panel serialize toggles, ignore delayed reads and roll back rejected writes", async () => {
+  const oldRead = Promise.withResolvers();
+  const writes = [];
+  let view;
+  let unsaved;
+  let reads = 0;
+  const queue = createSnowConfigQueue({ enabled: true },
+    () => ++reads === 1 ? oldRead.promise : Promise.resolve({ enabled: false, driftDepth: 24 }),
+    (patch, preview) => {
+      const deferred = Promise.withResolvers();
+      writes.push({ patch, preview, ...deferred });
+      return deferred.promise;
+    },
+    (config, failed) => { view = config; unsaved = failed; });
+  const initial = queue.refresh();
+  queue.submit({ enabled: false });
+  queue.submit({ enabled: true });
+  assert.equal(writes.length, 1);
+  queue.receive({ enabled: false });
+  assert.equal(view.enabled, true);
+  writes[0].resolve({ enabled: false });
+  await Promise.resolve();
+  assert.equal(writes.length, 2);
+  assert.equal(view.enabled, true);
+  writes[1].resolve({ enabled: true });
+  await Promise.resolve();
+  oldRead.resolve({ enabled: false });
+  await initial;
+  assert.equal(view.enabled, true);
+  queue.submit({ driftDepth: 42 }, true);
+  queue.submit({ driftDepth: 45 }, true);
+  queue.submit({ driftDepth: 48 }, true);
+  queue.submit({ driftDepth: 48 });
+  writes[2].resolve({ driftDepth: 42 });
+  await Promise.resolve();
+  assert.equal(writes[3].patch.driftDepth, 48);
+  assert.equal(view.driftDepth, 48);
+  writes[3].resolve({ driftDepth: 48 });
+  await Promise.resolve();
+  assert.equal(writes[4].preview, false);
+  writes[4].reject(new Error("disk full"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.driftDepth, 24);
+  assert.equal(unsaved, true);
+  queue.submit({ driftDepth: 32 });
+  writes[5].resolve({ driftDepth: 32 });
+  await Promise.resolve();
+  assert.equal(unsaved, false);
+  queue.submit({ enabled: true });
+  writes[6].reject(new Error("read only"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.enabled, false);
+  assert.equal(unsaved, true);
+});
+
+test("a failed snow save opens a full-width banner instead of the title pill", () => {
+  const html = fs.readFileSync(new URL("../src/snow-panel.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../src/snow-panel.css", import.meta.url), "utf8");
+  const panel = fs.readFileSync(new URL("../src/snow-panel.js", import.meta.url), "utf8");
+  const menu = fs.readFileSync(new URL("../src/pet-menu.js", import.meta.url), "utf8");
+  const menuHtml = fs.readFileSync(new URL("../src/pet-menu.html", import.meta.url), "utf8");
+  assert.match(html, /id="snow-save-error"/);
+  assert.match(html, /class="save-error-banner"/);
+  assert.match(css, /\.save-error-banner\[hidden\]/);
+  assert.match(css, /max-height:\s*0/);
+  assert.doesNotMatch(panel, /badgeText[\s\S]{0,240}未保存，请重试/);
+  assert.match(panel, /paintSaveError/);
+  assert.match(menuHtml, /id="snow-save-error"/);
+  assert.match(menu, /saveFailureLabel/);
+  assert.doesNotMatch(menu, /snowSummaryText\.textContent = unsaved/);
+  const menuCss = fs.readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  for (const source of [css, menuCss]) {
+    const text = source.match(/\.save-error-banner-text\s*\{([^}]*)\}/);
+    assert.ok(text);
+    assert.match(text[1], /font-size:\s*12px/);
+    assert.match(text[1], /font-weight:\s*400/);
+    assert.match(text[1], /text-align:\s*left/);
+    assert.match(text[1], /border-left:\s*3px solid #e0a15a/);
+    assert.doesNotMatch(text[1], /font-weight:\s*700/);
+    assert.doesNotMatch(text[1], /text-align:\s*center/);
+  }
 });

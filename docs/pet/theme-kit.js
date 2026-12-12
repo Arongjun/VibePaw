@@ -1501,20 +1501,25 @@ export function createDesignerMouse3D(opts = {}) {
  * 3D WebGL 视图尺寸同步（全系列 3D 角色共享）。
  * 当实际画布像素尺寸与 pixelRatio 未变化时跳过 renderer.setSize，避免冗余 resize() 清空画布缓冲区造成闪烁。
  */
-export function syncWebGLViewSize(renderer, canvas, camera, maxDpr) {
-  const w = canvas.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0) || 560;
-  const h = canvas.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 520;
+export function syncDrawingBuffer(renderer, canvas, w, h, pr) {
+  const changed = canvas.width !== Math.floor(w * pr) || canvas.height !== Math.floor(h * pr);
+  if (renderer.getPixelRatio() !== pr) {
+    // setPixelRatio 内部用旧尺寸调用 setSize，跨屏时一次提交尺寸和 DPR。
+    renderer.setDrawingBufferSize(w, h, pr);
+  } else if (changed) {
+    renderer.setSize(w, h, false);
+  }
+}
+
+export function syncWebGLViewSize(renderer, canvas, camera, maxDpr, viewW, viewH) {
+  const w = viewW || canvas.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0) || 560;
+  const h = viewH || canvas.clientHeight || (typeof window !== "undefined" ? window.innerHeight : 0) || 520;
   if (!w || !h) return;
   const nativeDpr = (typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1;
   // 小窗口缩放（0.4x / 0.5x / 0.65x，w <= 380）总像素开销极低，即使在 low 档也保留完整 2x Retina 清晰度
   const effMaxDpr = w <= 380 ? Math.max(maxDpr, 2) : maxDpr;
   const pr = Math.min(effMaxDpr, nativeDpr);
-  const pw = Math.round(w * pr);
-  const ph = Math.round(h * pr);
-  if (canvas.width !== pw || canvas.height !== ph || renderer.getPixelRatio() !== pr) {
-    renderer.setPixelRatio(pr);
-    renderer.setSize(w, h, false);
-  }
+  syncDrawingBuffer(renderer, canvas, w, h, pr);
   const aspect = w / h;
   const fov = aspect < 1 ? 38 : 31;
   if (Math.abs(camera.aspect - aspect) > 1e-4 || camera.fov !== fov) {

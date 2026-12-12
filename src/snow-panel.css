@@ -115,6 +115,45 @@ h2 {
   white-space: nowrap;
 }
 
+.save-error-banner {
+  display: block;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  max-height: 0;
+  opacity: 0;
+  border: 0;
+  pointer-events: none;
+}
+.save-error-banner.is-open {
+  max-height: 36px;
+  margin-top: 6px;
+  opacity: 1;
+  pointer-events: none;
+  transition: max-height .22s ease, opacity .22s ease, margin-top .22s ease;
+}
+.save-error-banner[hidden] {
+  display: none !important;
+  max-height: 0;
+  margin: 0;
+  padding: 0;
+}
+.save-error-banner-text {
+  margin: 0;
+  padding: 3px 8px 3px 9px;
+  border: 0;
+  border-left: 3px solid #e0a15a;
+  border-radius: 2px;
+  background: #fff6e8;
+  color: #5c3b22;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .switch, .close, .check, .chip, .seg button, .action, #snow-source {
   font: inherit;
   color: inherit;

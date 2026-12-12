@@ -205,8 +205,8 @@ body.resolved-dark {
   top: 6px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(296px, calc(100% - 16px));
-  max-width: calc(100% - 16px);
+  width: max-content;
+  max-width: min(296px, calc(100% - 16px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -708,8 +708,9 @@ body.mini-hud .ai-rate-unit {
 .update-toast {
   position: fixed;
   left: 50%;
-  bottom: 12px;
-  transform: translate(-50%, 8px);
+  top: 6px;
+  bottom: auto;
+  transform: translate(-50%, 0);
   width: max-content;
   max-width: calc(100% - 12px);
   min-height: 28px;
@@ -725,6 +726,7 @@ body.mini-hud .ai-rate-unit {
   z-index: 24;
   opacity: 0;
   pointer-events: none;
+  overflow: auto;
   background: var(--hud-bg);
   box-shadow: var(--hud-shadow);
   backdrop-filter: blur(12px) saturate(1.18);
@@ -740,6 +742,10 @@ body.mini-hud .ai-rate-unit {
   opacity: 1;
   transform: translate(-50%, 0);
   pointer-events: auto;
+}
+.update-toast.custom-conflict {
+  align-items: flex-start;
+  text-align: left;
 }
 .update-toast.available {
   background: var(--hud-bubble-ok-bg);
@@ -895,8 +901,9 @@ body.mini-hud .ai-rate-unit {
 .tip {
   position: fixed;
   left: 50%;
-  bottom: 16px;
-  transform: translate(-50%, 14px);
+  top: 8px;
+  bottom: auto;
+  transform: translate(-50%, 0);
   width: min(360px, calc(100% - 28px));
   padding: 11px 13px;
   border-radius: 15px;
@@ -2811,8 +2818,8 @@ body.compact-hud .pb-sender {
 .drop-hint {
   position: fixed;
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  top: 8px;
+  transform: translate(-50%, 0);
   z-index: 30;
   padding: 12px 18px;
   border-radius: 15px;
@@ -2868,6 +2875,41 @@ body.pet-menu-page .menu {
   gap: 2px;
   min-width: 0;
   max-width: 100%;
+}
+.save-error-banner {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.save-error-banner.is-open {
+  max-height: 36px;
+  margin-top: 4px;
+  opacity: 1;
+}
+.save-error-banner[hidden] {
+  display: none !important;
+  max-height: 0;
+  margin: 0;
+}
+.save-error-banner-text {
+  margin: 0;
+  padding: 3px 8px 3px 9px;
+  border: 0;
+  border-left: 3px solid #e0a15a;
+  border-radius: 2px;
+  background: #fff6e8;
+  color: #5c3b22;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .menu button.snow-panel-open-btn {
   flex: 1 1 auto;

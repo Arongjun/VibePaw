@@ -112,6 +112,16 @@ function setBusy(nextBusy, label = null) {
   if (label != null) btnApplyText.textContent = label;
 }
 
+function renderBrandTile() {
+  const title = document.createElement("b");
+  title.textContent = activePack.brandTitle;
+  const subtitle = document.createElement("span");
+  subtitle.textContent = activePack.brandSub;
+  const caption = document.createElement("span");
+  caption.textContent = "17 种动态指针";
+  brandTile.replaceChildren(title, subtitle, caption);
+}
+
 function buildPackTabs() {
   const frag = document.createDocumentFragment();
   for (const p of CURSOR_PACKS) {
@@ -121,7 +131,12 @@ function buildPackTabs() {
     btn.className = `cs-pack-tab${p.id === activePack.id ? " active" : ""}`;
     btn.dataset.pack = p.id;
     btn.setAttribute("aria-selected", String(p.id === activePack.id));
-    btn.innerHTML = `<span class="cs-pack-dot" style="background:${p.accent}"></span><span>${p.petEmoji} ${p.name}</span>`;
+    const dot = document.createElement("span");
+    dot.className = "cs-pack-dot";
+    dot.style.background = p.accent;
+    const title = document.createElement("span");
+    title.textContent = `${p.petEmoji} ${p.name}`;
+    btn.append(dot, title);
     btn.addEventListener("click", () => {
       if (!busy && p.id !== activePack.id) selectPack(p.id);
     });
@@ -145,7 +160,7 @@ function updatePackUi() {
   testHintEl.textContent = activePack.testHint;
   if (testTextInput) testTextInput.value = activePack.textSample;
   if (brandTile) {
-    brandTile.innerHTML = `<b>${activePack.brandTitle}</b><span>${activePack.brandSub}</span><span>17 种动态指针</span>`;
+    renderBrandTile();
   }
 }
 
@@ -237,7 +252,7 @@ function buildGrid() {
 
   brandTile = document.createElement("div");
   brandTile.className = "cs-card cs-card-brand";
-  brandTile.innerHTML = `<b>${activePack.brandTitle}</b><span>${activePack.brandSub}</span><span>17 种动态指针</span>`;
+  renderBrandTile();
   frag.append(brandTile);
 
   statesGrid.replaceChildren(frag);
@@ -327,6 +342,8 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
       "ok"
     );
   } catch (err) {
+    const status = await invoke("get_cursor_theme_status").catch(() => null);
+    if (status) applyStatusSnapshot(status);
     setFeedback(`${reason === "resize" ? "调整大小失败" : "应用失败"}：${String(err)}`, "err");
   } finally {
     setBusy(false, "一键应用指针");
@@ -355,13 +372,13 @@ function commitSizeSelection(nextPx) {
   localStorage.setItem("vibepaw.cursor.size", sz.id);
   updateSizeUi();
 
+  if (invoke && busy) {
+    pendingResizePx = sz.px;
+    setFeedback(`已排队调整为 ${sz.px}px，当前步骤完成后立即生效…`);
+    return;
+  }
   if (invoke && isCurrentPackActive()) {
-    if (appliedStatus?.sizePx === sz.px && pendingResizePx == null) return;
-    if (busy) {
-      pendingResizePx = sz.px;
-      setFeedback(`已排队调整为 ${sz.px}px，当前步骤完成后立即生效…`);
-      return;
-    }
+    if (appliedStatus?.sizePx === sz.px) return;
     void applyCursorPackInternal({ syncPet: false, reason: "resize" });
   } else {
     const sizeLabel = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
@@ -400,6 +417,7 @@ async function handleRestore() {
   } catch (err) {
     setFeedback(`恢复失败：${String(err)}`, "err");
   } finally {
+    pendingResizePx = null;
     setBusy(false, "一键应用指针");
   }
 }

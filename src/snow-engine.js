@@ -186,6 +186,77 @@ export function clampSnowConfig(input, { persist = false } = {}) {
   return out;
 }
 
+// Shared by the menu and panel. Only their own IPC adapters know which routes
+// they may use. Keep the latest optimistic value per field across Channel echoes.
+export function createSnowConfigQueue(initial, read, write, paint) {
+  const snapshot = { ...initial };
+  const pending = new Map();
+  const failed = new Set();
+  const jobs = [];
+  let sequence = 0;
+  let revision = 0;
+  let busy = false;
+
+  function render() {
+    const view = { ...snapshot };
+    for (const [key, entry] of pending) view[key] = entry.value;
+    paint(view, failed.size > 0);
+  }
+
+  function receive(config) {
+    if (!config) return;
+    revision++;
+    Object.assign(snapshot, config);
+    render();
+  }
+
+  async function refresh() {
+    const version = ++revision;
+    try {
+      const config = await read();
+      if (version === revision) receive(config);
+    } catch { /* keep the last confirmed snapshot */ }
+  }
+
+  async function drain() {
+    if (busy) return;
+    busy = true;
+    while (jobs.length) {
+      const { patch, id, preview } = jobs.shift();
+      const version = ++revision;
+      const keys = Object.keys(patch);
+      try {
+        const result = await write(patch, preview);
+        if (revision === version) Object.assign(snapshot, result);
+        if (!preview) for (const key of keys) failed.delete(key);
+      } catch {
+        if (!preview) for (const key of keys) failed.add(key);
+        await refresh();
+      }
+      revision++;
+      for (const key of keys) if (pending.get(key)?.id === id) pending.delete(key);
+      render();
+    }
+    busy = false;
+  }
+
+  function submit(patch, preview = false) {
+    const id = ++sequence;
+    for (const [key, value] of Object.entries(patch)) pending.set(key, { id, value });
+    const last = jobs.at(-1);
+    if (preview && last?.preview) {
+      Object.assign(last.patch, patch);
+      for (const key of Object.keys(last.patch)) pending.get(key).id = id;
+      last.id = id;
+    } else {
+      jobs.push({ patch: { ...patch }, id, preview });
+    }
+    render();
+    void drain();
+  }
+  return { receive, refresh, submit };
+}
+
 export function pileMaxima(driftDepth) {
   const d = Number.isFinite(driftDepth) ? driftDepth : DEFAULT_SNOW_CONFIG.driftDepth;
   return {
@@ -741,6 +812,12 @@ export class Pile {
     this.version += 1;
   }
 
+  setMaxHeight(height) {
+    this.maxH = height;
+    this.recomputeCaps();
+    for (let i = 0; i < this.n; i++) this.h[i] = Math.min(this.h[i], this.capAt(i));
+  }
+
   recomputeCaps() {
     const { n, maxH } = this;
     for (let i = 0; i < n; i++) {
@@ -937,6 +1014,7 @@ export class SnowEngine {
     this.events = [];
     this.stats = { settled: 0, hiddenBehind: 0, frontPassed: 0 };
     this._lastTsMs = 0;
+    this._geometry = null;
     this._rng = mulberry32(0x51a07a11);
     this._snowmanSeq = 1;
     this._treeSeq = 1;
@@ -966,6 +1044,11 @@ export class SnowEngine {
     const nextW = Math.max(80, w);
     const nextH = Math.max(80, h);
     if (nextW === this.screenW && nextH === this.screenH && this.ground) return;
+    this._geometry = null;
+    this.windows = [];
+    this.dock = null;
+    this.rects = [];
+    this.occluders = [];
     this.screenW = nextW;
     this.screenH = nextH;
     this._rebuildGround();
@@ -982,25 +1065,33 @@ export class SnowEngine {
     if (typeof env.fullscreenActive === "boolean") this.fullscreenActive = env.fullscreenActive;
     if (typeof env.batterySaverActive === "boolean") this.batterySaverActive = env.batterySaverActive;
     if (typeof env.platform === "string") this.setPlatform(env.platform);
-    if (env.fullscreenActive) this.config = { ...this.config, interactiveMode: false };
+    if (env.fullscreenActive || env.interactiveMode === false) {
+      this.config = { ...this.config, interactiveMode: false };
+      this.cancelInteraction();
+    }
   }
 
   setConfig(patch) {
     const prev = this.config;
     const next = clampSnowConfig({ ...this.config, ...(patch || {}) });
     if (next.enabled && !prev.enabled) next.interactiveMode = false;
-    if (!next.enabled) next.interactiveMode = false;
+    if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
+    if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
     if (next.christmasTreePlacement !== prev.christmasTreePlacement) this._displacedSlots.clear();
     if (next.plowStyle !== prev.plowStyle) {
       for (const plow of this.plows) plow.style = next.plowStyle;
     }
-    if (!next.snowOnDock) this.dock = null;
-    if (!next.snowOnWindows) this.windows = [];
     if (next.driftDepth !== prev.driftDepth) this._rebuildGround();
-    this._refreshSurfaceList();
-    this._layoutTrees();
-    this._layoutGarlands();
+    if (this._geometry && (next.driftDepth !== prev.driftDepth ||
+        next.snowOnDock !== prev.snowOnDock || next.snowOnWindows !== prev.snowOnWindows)) {
+      // Replay geometry only. Never replay timestamps, fullscreen or motion events.
+      this._applyGeometry(this._geometry);
+    } else {
+      this._refreshSurfaceList();
+      this._layoutTrees();
+      this._layoutGarlands();
+    }
     const cap = effectiveTargetFlakes(next.targetFlakes, this.effectiveSaveBattery);
     if (this.flakes.length > cap) this.flakes.length = cap;
   }
@@ -1016,12 +1107,21 @@ export class SnowEngine {
     if (Number.isFinite(payload.screenW)) this.screenW = Math.max(80, payload.screenW);
     if (Number.isFinite(payload.screenH)) this.screenH = Math.max(80, payload.screenH);
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
-    const windows = (payload.windows || []).slice(0, MAX_WINDOW_SURFACES);
-    this.occluders = (payload.occluders || []).slice(0, MAX_OCCLUDERS);
+    this._geometry = {
+      windows: (payload.windows || []).slice(0, MAX_WINDOW_SURFACES).map(win => ({ ...win })),
+      occluders: (payload.occluders || []).slice(0, MAX_OCCLUDERS).map(rect => ({ ...rect })),
+      dock: payload.dock ? { ...payload.dock } : null,
+    };
+    if (prevW !== this.screenW || prevH !== this.screenH || !this.ground) this._rebuildGround();
+    this._applyGeometry(this._geometry, dt, nowMs);
+  }
+
+  _applyGeometry({ windows, occluders, dock }, dt = 0, nowMs = 0) {
+    this.occluders = occluders;
     this.rects = normalizeRects(windows, this.occluders);
     const zById = new Map();
     for (const r of this.rects) if (r.kind === "window") zById.set(r.id, r.zOrder);
-    const grace = nowMs < this.spaceGraceUntilMs;
+    const grace = !dt || nowMs < this.spaceGraceUntilMs;
     const maxima = pileMaxima(this.config.driftDepth);
     const next = [];
     for (const win of windows) {
@@ -1031,6 +1131,11 @@ export class SnowEngine {
         const made = this._makeWindow(win, maxima.window);
         made.z = z;
         next.push(made);
+        continue;
+      }
+      if (prev.pile.maxH !== maxima.window) prev.pile.setMaxHeight(maxima.window);
+      if (!dt) {
+        next.push(prev);
         continue;
       }
       const motion = classifyMotion(prev, win, dt, grace ? 0 : nowMs, grace ? 1 : 0);
@@ -1069,9 +1174,8 @@ export class SnowEngine {
     for (const surf of this.windows) {
       surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.rects, surf.z);
     }
-    this._syncDock(payload.dock, maxima.dock);
-    if (prevW !== this.screenW || prevH !== this.screenH || !this.ground) this._rebuildGround();
-    else this._applyGroundGap();
+    this._syncDock(dock, maxima.dock);
+    this._applyGroundGap();
     if (this.ground) this.ground.pile.applyOcclusion(0, this.screenH, this.rects, Infinity);
     this._refreshSurfaceList();
     this._layoutTrees();
@@ -1239,7 +1343,18 @@ export class SnowEngine {
     return !surf || !this.isOccluded(x, y, this.surfaceZ(surf));
   }
 
+  cancelInteraction() {
+    if (this.drag) {
+      const { kind, target } = this.drag;
+      if (kind === "tree") target.state = "fall";
+      else target.held = false;
+      target.vx = target.vy = 0;
+    }
+    this.drag = this.press = this.pointer = null;
+  }
+
   pointerDown(x, y) {
+    if (!this.config.enabled || !this.config.interactiveMode || this.fullscreenActive || this.drag) return null;
     const hit = this.hitTest(x, y);
     this.press = { x, y, t: this.t, hit };
     this.pointer = { x, y, t: this.t };
@@ -1286,8 +1401,7 @@ export class SnowEngine {
   }
 
   pointerLeave() {
-    if (this.drag) this.pointerUp(this.pointer?.x ?? 0, this.pointer?.y ?? 0);
-    this.press = null;
+    this.cancelInteraction();
   }
 
   get dragging() {
@@ -1526,8 +1640,7 @@ export class SnowEngine {
     const keep = this.ground && Math.abs(this.ground.w - this.screenW) < 0.5 ? this.ground.pile : null;
     const pile = keep || new Pile(this.screenW, maxima.ground, { allowMoundGrowth: true });
     if (keep && pile.maxH !== maxima.ground) {
-      pile.maxH = maxima.ground;
-      pile.recomputeCaps();
+      pile.setMaxHeight(maxima.ground);
     }
     if (!keep && this.ground) pile.copyFrom(this.ground.pile);
     const ground = this.ground || {};

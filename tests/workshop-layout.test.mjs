@@ -138,3 +138,112 @@ test("workshop: VP-XXXXXX stays on one line in both languages and is built witho
   assert.equal(/innerHTML/.test(fn), false, "setI18nText must not use innerHTML");
   assert.equal(/\binnerHTML\s*=/.test(js), false, "workshop.js must not assign innerHTML");
 });
+
+import { runInNewContext } from "node:vm";
+import * as blueprints from "../docs/pet/pet-blueprint.js";
+
+const draftKey = "vibepaw.workshop.draft.v2";
+function workshop(url, data = new Map(), extra = {}) {
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: "", dataset: {}, handlers: {}, classList: { contains: () => false },
+      addEventListener(type, fn) { this.handlers[type] = fn; },
+      getContext: () => ({ clearRect() {} }), getBoundingClientRect: () => ({ width: 0 }),
+      getAttribute: () => "", removeAttribute(name) { delete this[name]; },
+      replaceChildren() {}, add() {},
+    });
+    return nodes.get(id);
+  };
+  const location = new URL(url, "https://vibepaw.app/workshop");
+  const queue = [];
+  const context = {
+    ...blueprints, location, history: { replaceState(_, __, href) { location.href = new URL(href, location).href; } },
+    crypto, performance, URL, URLSearchParams, structuredClone, AbortController,
+    document: { getElementById: get, querySelector: get, documentElement: {}, querySelectorAll: () => [] },
+    navigator: { language: "zh" }, window: get("window"), Image: class {}, Option: class {},
+    localStorage: {
+      get length() { return data.size; }, key: i => Array.from(data.keys())[i],
+      getItem: key => data.get(key), setItem: (key, value) => data.set(key, value),
+    },
+    createSfxEngine: () => ({}), createCustomLive: () => null, BUILTIN_FALLBACK_MANIFEST: {},
+    setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: fn => queue.push(fn),
+    ...extra,
+  };
+  // Keep actual event wiring, initialization, storage, translation and animation loop.
+  const stubs = ["initWorkshopDownload", "syncEditorUI", "renderPresetGrid", "renderSpeciesPicker",
+    "renderStamps", "renderKbPresets", "renderQuickPalettes", "renderBlockList"];
+  runInNewContext(js.slice(js.indexOf("const DRAFT_STORAGE_KEY")) + "\n" +
+    stubs.map(name => `function ${name}() {}`).join("\n"), context);
+  return { get, location, queue, ...context, pet: context.window.__VIBEPAW_WORKSHOP_DEBUG.getBlueprint };
+}
+
+test("workshop external presets and links keep the original through first edit, reload, save-as and return", () => {
+  const original = JSON.stringify(blueprints.PET_PRESETS[1]);
+  for (const link of ["?preset=shiba", blueprints.buildWorkshopShareUrl(blueprints.PET_PRESETS[0])]) {
+    const data = new Map([[draftKey, original]]);
+    const w = workshop(link, data);
+    assert.equal(w.pet().name, blueprints.PET_PRESETS[0].name);
+    assert.equal(w.get("draft-banner").hidden, false);
+    assert.equal(data.get(draftKey), original);
+    w.applyBlueprint({ ...w.pet(), name: "Remix" });
+    assert.equal(data.get(draftKey), original);
+    const again = workshop(w.location.href, data);
+    assert.equal(again.pet().name, "Remix");
+    again.get("draft-new").handlers.click();
+    assert.equal(data.size, 2);
+    assert.equal(data.get(draftKey), original);
+    assert.equal(workshop(again.location.href, data).pet().name, "Remix");
+    w.get("draft-back").handlers.click();
+    assert.equal(w.pet().id, "panda-bao");
+    assert.equal(w.location.hash, "");
+    assert.equal(w.location.search, "");
+    const next = workshop(link, data);
+    next.get("draft-replace").handlers.click();
+    assert.equal(JSON.parse(data.get(draftKey)).name, blueprints.PET_PRESETS[0].name);
+  }
+});
+
+test("workshop publication invalidates old copy targets, rejects incomplete successes and translates live status", async () => {
+  let result;
+  const w = workshop("?preset=shiba", new Map(), { fetch: async () => result });
+  w.get("plaza-confirm").checked = true;
+  for (const [status, body] of [[409, {}], [429, {}], [503, {}], [200, { ok: false }], [200, { ok: true, code: "bad" }]]) {
+    result = { ok: true, json: async () => ({ ok: true, code: "VP-AB1234", deduplicated: true }) };
+    await w.publishToPlaza();
+    assert.equal(w.get("plaza-result").hidden, false);
+    w.get("ws-lang").handlers.click();
+    assert.equal(w.get("plaza-result").hidden, false);
+    assert.equal(w.get("plaza-code").textContent, "VP-AB1234");
+    assert.match(w.get("plaza-status").textContent, /original adoption code/);
+    assert.doesNotMatch(w.get("in-name").value, /\p{Script=Han}/u);
+    result = { ok: status === 200, status, json: async () => body };
+    const pending = w.publishToPlaza();
+    assert.equal(w.get("plaza-code").textContent, "");
+    assert.equal(w.get("plaza-open").href, undefined);
+    assert.equal(w.get("plaza-result").hidden, true);
+    w.get("ws-lang").handlers.click();
+    await pending;
+    assert.equal(w.get("plaza-result").hidden, true);
+    assert.match(w.get("plaza-status").textContent, /\p{Script=Han}/u);
+  }
+});
+
+test("workshop pauses lost WebGL and recovers twice on a single frame loop", () => {
+  let frames = 0, sizes = 0;
+  const w = workshop("", new Map(), { createCustomLive: () => ({ frame() { frames++; }, resize() { sizes++; } }) });
+  const { webglcontextlost, webglcontextrestored } = w.get("stage3d").handlers;
+  const tick = () => w.queue.shift()(performance.now());
+  for (let i = 0; i < 2; i++) {
+    webglcontextlost({ preventDefault() {} });
+    tick();
+    assert.equal(frames, i);
+    webglcontextrestored();
+    assert.equal(w.get("stage-fallback").hidden, false);
+    tick();
+    assert.equal(w.get("stage-fallback").hidden, true);
+    assert.equal(frames, i + 1);
+    assert.equal(sizes, frames);
+    assert.equal(w.queue.length, 1);
+  }
+});

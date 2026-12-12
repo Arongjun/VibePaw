@@ -22,6 +22,7 @@ import {
   computeStageLayout,
   computeSteadyHudAnchor,
   formatRateNum,
+  placeReminderAbovePet,
   windowSizeForScale,
 } from "../src/hud-layout.js";
 
@@ -365,4 +366,22 @@ test("HUD CSS & render loop enforce anti-jitter locks (tabular-nums, single-line
   assert.ok(bubbleRule, "missing .pet-bubble rule");
   assert.doesNotMatch(bubbleRule[1], /scale\s*\(/, ".pet-bubble container must not animate scale()");
   assert.doesNotMatch(bubbleRule[1], /translateY\s*\(/, ".pet-bubble container must not animate translateY()");
+});
+
+test("reminders stay a full gap above the rendered pet top", () => {
+  const safe = computePetSafeTopY({ skinId: "naiwa", stageOffY: 116, stageH: 520, stageScale: 1 });
+  const placed = placeReminderAbovePet({ safePetTopY: safe, reminderH: 36, top: 6, gap: 4 });
+  assert.equal(placed.clearsPet, true);
+  assert.ok(placed.bottom <= safe - 4);
+  const stacked = computeHudVerticalLayout({
+    viewportH: 636,
+    safePetTopY: safe,
+    topEdge: placed.bottom + HUD_STACK_GAP,
+    bubbleVisible: true,
+    aiBarVisible: true,
+    bubbleH: 36,
+    aiBarH: 28,
+  });
+  assert.ok(stacked.bubbleTop + 36 <= safe - BUBBLE_TAIL_GAP + 0.6);
+  assert.ok(stacked.aiBarTop + 28 <= stacked.bubbleTop);
 });

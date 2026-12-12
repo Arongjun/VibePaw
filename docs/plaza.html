@@ -94,12 +94,13 @@
         <svg class="search-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
           <circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" />
         </svg>
-        <input id="plaza-q" type="search" maxlength="48" data-i18n-placeholder="searchPh" placeholder="搜索作品名或创作者…" aria-label="搜索广场作品" />
+        <input id="plaza-q" type="search" maxlength="48" data-i18n-placeholder="searchPh" placeholder="搜索作品名或创作者…" data-i18n-label="searchLabel" aria-label="搜索广场作品" />
       </div>
-      <div class="sort-pills" role="group" aria-label="排序">
+      <div class="sort-pills" role="group" data-i18n-label="sortLabel" aria-label="排序">
         <button id="sort-popular" class="sort-pill active" type="button" data-i18n="sortPopular">🔥 最热</button>
         <button id="sort-latest" class="sort-pill" type="button" data-i18n="sortLatest">🕐 最新</button>
       </div>
+      <button type="button" id="plaza-clear" class="sort-pill" hidden data-i18n="clearSearch">清空搜索</button>
       <p id="plaza-status" class="plaza-status" role="status" aria-live="polite"></p>
     </div>
 
@@ -113,7 +114,7 @@
 
     <div id="plaza-gallery" class="plaza-gallery" role="list" aria-label="Plaza Pets"></div>
 
-    <section class="plaza-guide" id="adopt-guide" aria-label="领养指引">
+    <section class="plaza-guide" id="adopt-guide" data-i18n-label="btnAdoptGuide" aria-label="领养指引">
       <div class="guide-card">
         <h2 data-i18n="guideTitle">把喜欢的小家伙领回桌角</h2>
         <p class="guide-sub" data-i18n="guideSub">每张作品卡都可以复制 VP-XXXXXX 领养码或完整蓝图 JSON；3 步即可领养到免费开源的 VibePaw 桌面端。</p>
