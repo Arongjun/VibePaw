@@ -77,7 +77,7 @@ const SYNC_FILES = [
   "pet/live3d.js",
   "pet/live3d-dimo.js",
   "pet/live3d-cat.js",
-  "pet/live3d-doll.js",
+  "pet/live3d-naiwa.js",
   "pet/live3d-usagi.js",
   "pet/live3d-hellokitty.js",
   "pet/live3d-rilakkuma.js",

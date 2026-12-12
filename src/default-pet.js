@@ -8,7 +8,10 @@
  * - 已保存的角色 ID 合法：原样保留（包括老用户已选的迪莫 dimo，绝不迁移覆盖）
  * - 已保存的角色 ID 非法 / 已下线：回退水豚噜噜
  * - 老用户升级（有 vibepaw.* 旧数据但从未写入过皮肤）：沿用旧版默认迪莫，不强行替换
+ * - 已下线的旧皮肤 ID（帽兜娃娃 doll / hoodie）：平滑迁移为圣诞奶娃 naiwa 并写回存储（零报错、零白屏）
  */
+
+import { resolveSkinId } from "./pet/skins.js";
 
 export const DEFAULT_PET_ID = "capybara";
 export const LEGACY_DEFAULT_PET_ID = "dimo";
@@ -55,6 +58,8 @@ export function resolveBootSkinId({ savedSkin = null, hadPriorInstall = false, s
   const fallback = ids.includes(DEFAULT_PET_ID) ? DEFAULT_PET_ID : ids[0] || DEFAULT_PET_ID;
   if (savedSkin) {
     if (ids.includes(savedSkin)) return { skinId: savedSkin, persist: false };
+    const migrated = resolveSkinId(savedSkin);
+    if (migrated !== savedSkin && ids.includes(migrated)) return { skinId: migrated, persist: true };
     return { skinId: fallback, persist: true };
   }
   if (hadPriorInstall && ids.includes(LEGACY_DEFAULT_PET_ID)) {

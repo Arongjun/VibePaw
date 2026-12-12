@@ -716,7 +716,7 @@ p, small, .bento-copy p { text-wrap: pretty; }
 .s-hellokitty { background: linear-gradient(145deg, #ffffff 0%, #ffc2d4 52%, #e82c46 100%); }
 .s-usagi { background: linear-gradient(145deg, #fdf2cf 0%, #fed564 55%, #f2988f 100%); }
 .s-dimo { background: linear-gradient(145deg, #fecc33 0%, #5c9ff5 52%, #3f7fd8 100%); }
-.s-doll { background: linear-gradient(145deg, #ffffff 0%, #68a8f0 56%, #c82830 100%); }
+.s-naiwa { background: linear-gradient(145deg, #ffd23f 0%, #ffd23f 34%, #c83e32 62%, #fdf6f0 100%); }
 .s-cat { background: linear-gradient(145deg, #f2c43a 0%, #262220 52%); }
 
 /* 精炼单行 5 枚交互胶囊 */
@@ -900,7 +900,7 @@ p, small, .bento-copy p { text-wrap: pretty; }
 .k-hellokitty { background: #e46a86; }
 .k-usagi { background: #e9b949; }
 .k-dimo { background: #5c8fd8; }
-.k-doll { background: #6e9fd6; }
+.k-naiwa, .k-doll { background: #c83e32; }
 .k-cat { background: #3a302a; }
 .k-custom { background: #c98a5a; }
 .pc-link {
@@ -1102,7 +1102,7 @@ p, small, .bento-copy p { text-wrap: pretty; }
 .tone-hellokitty { background: radial-gradient(circle at 50% 38%, #fffefe 0%, #fff0f5 100%); }
 .tone-usagi { background: radial-gradient(circle at 50% 38%, #fffef9 0%, #fdf6df 100%); }
 .tone-dimo { background: radial-gradient(circle at 50% 38%, #fbfdff 0%, #eaf3ff 100%); }
-.tone-doll { background: radial-gradient(circle at 50% 38%, #fcfdff 0%, #edf4fe 100%); }
+.tone-naiwa { background: radial-gradient(circle at 50% 38%, #fffaf4 0%, #fbe9df 100%); }
 .tone-cat { background: radial-gradient(circle at 50% 38%, #faf9f7 0%, #efeae3 100%); }
 
 .cast-pedestal img {

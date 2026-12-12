@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { SKINS } from "./pet/skins.js";
+import { SKINS, resolveSkinId } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
@@ -1197,10 +1197,10 @@ function drawAngerMark(mood) {
   let cy = 96;
   if (liveOn() && live.headPoint) {
     const p = live.headPoint();
-    const isDoll = live.id === "doll";
+    const isNaiwa = live.id === "naiwa";
     const isUsagi = live.id === "usagi" || live.id === "hellokitty" || live.id === "rilakkuma" || live.id === "capybara";
-    const dx = isDoll ? 56 : isUsagi ? 54 : 48;
-    const dy = isDoll ? 12 : 14;
+    const dx = isNaiwa ? 56 : isUsagi ? 54 : 48;
+    const dy = isNaiwa ? 12 : 14;
     cx = p.x / (S.uiScale || 1) + (mood.dir >= 0 ? dx : -dx);
     cy = p.y / (S.uiScale || 1) + dy;
   }
@@ -1244,9 +1244,9 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
 }
 
 function drawAiWaitMark() {
-  const isDoll = live?.id === "doll";
+  const isNaiwa = live?.id === "naiwa";
   const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
-  const { cx, cy } = getHeadStageAnchor(isDoll ? 54 : isUsagi ? 54 : 46, isUsagi ? 14 : 10);
+  const { cx, cy } = getHeadStageAnchor(isNaiwa ? 54 : isUsagi ? 54 : 46, isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 6.5) * 3.5;
   const pulse = 1 + Math.sin(S.t * 7.5) * 0.08;
   ctx.save();
@@ -1272,9 +1272,9 @@ function drawAiWaitMark() {
 }
 
 function drawShieldMark() {
-  const isDoll = live?.id === "doll";
+  const isNaiwa = live?.id === "naiwa";
   const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
-  const { cx, cy } = getHeadStageAnchor(isDoll ? 52 : isUsagi ? 54 : 44, isUsagi ? 14 : 10);
+  const { cx, cy } = getHeadStageAnchor(isNaiwa ? 52 : isUsagi ? 54 : 44, isUsagi ? 14 : 10);
   const bob = Math.sin(S.t * 4.2) * 2.2;
   ctx.save();
   ctx.translate(cx, cy + bob);
@@ -4022,7 +4022,9 @@ async function mountLive(id, blueprint = null) {
 }
 
 /* ---------------- 皮肤 / 缩放 ---------------- */
-async function switchSkin(id) {
+async function switchSkin(rawId) {
+  // 旧版帽兜娃娃 doll / hoodie 指令（托盘 / MCP / 老菜单）自动迁移为圣诞奶娃
+  const id = resolveSkinId(rawId);
   const i = SKINS.findIndex((s) => s.id === id);
   if (i < 0) return;
   S.activeCustomPetId = null;

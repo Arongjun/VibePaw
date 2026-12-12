@@ -80,7 +80,7 @@ const I18N = {
     skinHelloKitty: "Hello Kitty",
     skinUsagi: "乌萨奇",
     skinDimo: "迪莫",
-    skinDoll: "帽兜娃娃",
+    skinNaiwa: "圣诞奶娃",
     skinCat: "小黑",
     actType: "模拟打字",
     actShield: "密码捂眼",
@@ -116,7 +116,7 @@ const I18N = {
     rKittyNote: "经典红蝴蝶结 · 温柔甜系",
     rUsagiNote: "奶黄蜜桃 · 元气长耳",
     rDimoNote: "光系星辉 · 经典伙伴",
-    rDollNote: "冰系帽兜 · 软萌垂耳",
+    rNaiwaNote: "暖冬红绒 · 背着礼物袋",
     rCatNote: "琥珀猫瞳 · 极简黑猫",
     tagCursor17: "17 态光标",
     clKicker: "LIVE CURSOR STUDIO · 网页实景试玩",
@@ -251,7 +251,7 @@ const I18N = {
     altHelloKitty: "Hello Kitty 3D 桌宠",
     altUsagi: "乌萨奇 3D 桌宠",
     altDimo: "迪莫 3D 桌宠",
-    altDoll: "帽兜娃娃 3D 桌宠",
+    altNaiwa: "圣诞奶娃 3D 桌宠",
     altCat: "小黑 3D 桌宠",
     altBentoAi: "水豚噜噜 AI 陪伴状态",
     altShieldNormal: "正常打字状态的水豚噜噜",
@@ -291,7 +291,7 @@ const I18N = {
     skinHelloKitty: "Hello Kitty",
     skinUsagi: "Usagi",
     skinDimo: "Dimo",
-    skinDoll: "Hoodie Doll",
+    skinNaiwa: "Santa Naiwa",
     skinCat: "Kuro",
     actType: "Demo typing",
     actShield: "Password shield",
@@ -327,7 +327,7 @@ const I18N = {
     rKittyNote: "Classic red bow · Crisp pastel",
     rUsagiNote: "Buttercream & peach · Lively ears",
     rDimoNote: "Starlight blue · Original mascot",
-    rDollNote: "Ice hoodie · Gentle droopy ears",
+    rNaiwaNote: "Cozy Santa plush · Gift sack",
     rCatNote: "Amber eyes · Minimalist black cat",
     tagCursor17: "17-State Cursor",
     clKicker: "LIVE CURSOR STUDIO · INTERACTIVE PLAYGROUND",
@@ -462,7 +462,7 @@ const I18N = {
     altHelloKitty: "Hello Kitty 3D desktop pet",
     altUsagi: "Usagi 3D desktop pet",
     altDimo: "Dimo 3D desktop pet",
-    altDoll: "Hoodie Doll 3D desktop pet",
+    altNaiwa: "Santa Naiwa 3D desktop pet",
     altCat: "Kuro 3D desktop pet",
     altBentoAi: "Capybara Lulu in AI companion mode",
     altShieldNormal: "Capybara Lulu while you type normally",
@@ -822,7 +822,8 @@ function presencePetLabel(kind, d) {
     hellokitty: d.skinHelloKitty,
     usagi: d.skinUsagi,
     dimo: d.skinDimo,
-    doll: d.skinDoll,
+    naiwa: d.skinNaiwa,
+    doll: d.skinNaiwa,
     cat: d.skinCat,
     custom: d.presenceCustomKind,
   };
@@ -1058,7 +1059,8 @@ if (sfRetry) {
 
 let mountGen = 0;
 async function mountSkin(id) {
-  if (!["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
+  if (id === "doll" || id === "hoodie" || id === "santa_naiwa") id = "naiwa";
+  if (!["dimo", "cat", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
   const gen = ++mountGen;
   S.skinId = id;
   live?.dispose?.();
@@ -1927,7 +1929,7 @@ document.getElementById("lang-btn").addEventListener("click", () => {
 function drawHeadBadge(kind) {
   const hp = live?.headPoint?.();
   if (!hp) return;
-  const cx = hp.x + (["doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(S.skinId) ? 48 : 42);
+  const cx = hp.x + (["naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(S.skinId) ? 48 : 42);
   const cy = hp.y + 8;
   ctx.save();
   ctx.translate(cx, cy + Math.sin(S.t * 5.2) * 2.5);

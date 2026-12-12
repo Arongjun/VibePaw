@@ -21,10 +21,20 @@ export const NATIVE_HEADWEAR_RULES = Object.freeze({
     labelEn: "Red Bow",
     replacedBy: Object.freeze(["headphones", "crown"]),
   }),
+  naiwa: Object.freeze({
+    nativeId: "santa_hat",
+    labelZh: "圣诞红绒帽",
+    labelEn: "Santa Hat",
+    replacedBy: Object.freeze(["crown", "headphones", "halo"]),
+  }),
 });
+
+const LEGACY_THEME_SKINS = Object.freeze({ doll: "naiwa", hoodie: "naiwa", santa_naiwa: "naiwa" });
+const THEME_SKIN_IDS = Object.freeze(["dimo", "cat", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"]);
 
 export function resolveHeadwearState(skinId, accessory = "none") {
   const acc = ACCESSORY_TYPES.includes(accessory) ? accessory : "none";
+  skinId = LEGACY_THEME_SKINS[skinId] || skinId;
   const rule = NATIVE_HEADWEAR_RULES[skinId] || null;
   const hideNative = !!(rule && acc !== "none" && rule.replacedBy.includes(acc));
   return {
@@ -159,7 +169,7 @@ export function normalizeTheme(raw) {
     version: 1,
     id: typeof raw.id === "string" ? raw.id.slice(0, 32) : "custom",
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 32) : "自定义主题",
-    skin: typeof raw.skin === "string" && ["dimo", "cat", "doll", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(raw.skin) ? raw.skin : undefined,
+    skin: typeof raw.skin === "string" && THEME_SKIN_IDS.includes(LEGACY_THEME_SKINS[raw.skin] || raw.skin) ? LEGACY_THEME_SKINS[raw.skin] || raw.skin : undefined,
     keyboard: hasKb ? kb : null,
     accessory: acc,
     accessoryColor: cleanHex(raw.accessoryColor, "#38bdf8"),
@@ -1361,26 +1371,27 @@ function dmBuildEmblem(kind, rimHex, isLow) {
     return grp;
   }
 
-  if (kind === "doll") {
-    const hoodMat = dmCreateVelvetMat("#fafcff", 0.18);
-    const earInMat = dmCreateVelvetMat("#6faef7", 0.18);
-    const bowMat = dmCreateVelvetMat("#c82830", 0.20);
-    for (const s of [-1, 1]) {
-      addSph(hoodMat, 0.024, 0.044, 0.015, s * 0.052, 0.008, 0.002, s * 0.42, 1.20);
-      const ein = new THREE.Mesh(sphGeo, earInMat);
-      ein.scale.set(0.014, 0.029, 0.009);
-      ein.position.set(s * 0.050, 0.006, 0.014);
-      ein.rotation.z = s * 0.42;
-      grp.add(ein);
+  if (kind === "naiwa") {
+    // 圣诞奶娃：迷你圣诞红绒帽徽章（奶白绒边 + 向右垂落帽身 + 小绒球）
+    const redMat = dmCreateVelvetMat("#c82828", 0.20);
+    const furMat = dmCreateVelvetMat("#faf3e8", 0.16);
+    const coneGeo = new THREE.ConeGeometry(0.040, 0.078, isLow ? 10 : 16, 4);
+    const cpos = coneGeo.attributes.position;
+    for (let i = 0; i < cpos.count; i++) {
+      const t = (cpos.getY(i) + 0.039) / 0.078;
+      cpos.setX(i, cpos.getX(i) + t * t * 0.030);
+      cpos.setY(i, cpos.getY(i) - t * t * 0.014);
     }
-    addSph(hoodMat, 0.068, 0.052, 0.040, 0, 0, 0, 0, 1.15);
-    for (const s of [-1, 1]) {
-      addSph(bowMat, 0.022, 0.015, 0.011, s * 0.018, 0.043, 0.026, -s * 0.16, 1.24);
-    }
-    const knot = new THREE.Mesh(sphGeo, bowMat);
-    knot.scale.set(0.011, 0.011, 0.010);
-    knot.position.set(0, 0.043, 0.032);
-    grp.add(knot);
+    cpos.needsUpdate = true;
+    coneGeo.computeVertexNormals();
+    const coneInk = new THREE.Mesh(coneGeo, inkMat);
+    coneInk.scale.setScalar(1.14);
+    coneInk.position.y = 0.040;
+    const cone = new THREE.Mesh(coneGeo, redMat);
+    cone.position.y = 0.040;
+    grp.add(coneInk, cone);
+    addSph(furMat, 0.050, 0.016, 0.040, 0, 0.004, 0, 0, 1.18);
+    addSph(furMat, 0.015, 0.015, 0.015, 0.034, 0.068, 0, 0, 1.22);
     grp.rotation.set(0.30, 0, 0);
     return grp;
   }

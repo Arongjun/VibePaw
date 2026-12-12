@@ -26,7 +26,7 @@ pub const RELEASES_PUBLIC_URL: &str = "https://github.com/Arongjun/VibePaw/relea
 pub const BUILTIN_SKINS: &[(&str, &str, &str)] = &[
     ("cat", "小黑", "Black Cat"),
     ("dimo", "迪莫", "Dimo"),
-    ("doll", "帽兜娃娃", "Hoodie Doll"),
+    ("naiwa", "圣诞奶娃", "Santa Naiwa"),
     ("usagi", "乌萨奇", "Chiikawa Usagi"),
     ("hellokitty", "Hello Kitty", "Hello Kitty"),
     ("rilakkuma", "轻松熊", "Rilakkuma"),
@@ -314,6 +314,14 @@ pub fn default_store_path() -> std::io::Result<PathBuf> {
 
 pub fn is_builtin_skin(id: &str) -> bool {
     BUILTIN_SKINS.iter().any(|(k, _, _)| *k == id)
+}
+
+/// 已下线的旧皮肤 ID 平滑迁移：帽兜娃娃 `doll` / `hoodie` 与 `santa_naiwa` 别名 → 圣诞奶娃 `naiwa`；其余 ID 原样返回。
+pub fn resolve_legacy_skin(id: &str) -> &str {
+    match id {
+        "doll" | "hoodie" | "santa_naiwa" => "naiwa",
+        other => other,
+    }
 }
 
 fn now_sec() -> u64 {
