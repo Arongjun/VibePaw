@@ -10,8 +10,11 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::safe_fs;
@@ -199,13 +202,20 @@ const DANGEROUS_SUBSTRINGS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CustomPetsFile {
     pub version: u32,
-    #[serde(default)]
+    #[serde(deserialize_with = "deserialize_store_revision")]
     pub revision: u64,
     pub active_custom_pet_id: Option<String>,
     pub pets: Vec<Value>,
+}
+
+fn deserialize_store_revision<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    u64::deserialize(deserializer)
+        .map_err(|_| serde::de::Error::custom("revision must be an unsigned 64-bit integer"))
 }
 
 impl Default for CustomPetsFile {
@@ -1457,8 +1467,121 @@ struct StoreInner {
     last_undo: Option<UndoSnapshot>,
 }
 
+struct StoreFileLock(File);
+
+impl StoreFileLock {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let mut name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_os_string();
+        name.push(".lock");
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Never replace the sidecar: each writer must lock the same file even
+        // while the store itself is atomically replaced.
+        safe_fs::write_if_absent_0600(&parent.join(&name), b"")?;
+
+        #[cfg(unix)]
+        let parent = {
+            // Match safe_fs's trust boundary (e.g. macOS /var can be a symlink).
+            // Resolve only above it, then use no-follow opens for the rest.
+            let anchor = parent
+                .ancestors()
+                .find(|p| matches!(p.file_name().and_then(|n| n.to_str()), Some("vibepaw" | ".vibepaw")))
+                .unwrap_or(parent);
+            if let Some(component) = anchor.file_name() {
+                let prefix = anchor
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let suffix = parent.strip_prefix(anchor).map_err(|_| io::ErrorKind::InvalidInput)?;
+                std::fs::canonicalize(prefix)?.join(component).join(suffix)
+            } else {
+                std::fs::canonicalize(parent)?
+            }
+        };
+        #[cfg(windows)]
+        let parent = if parent.is_absolute() {
+            parent.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(parent)
+        };
+
+        let file = safe_fs::ReadDirHandle::open(&parent)?.open_file(&name)?;
+        set_store_file_lock(&file, true)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for StoreFileLock {
+    fn drop(&mut self) {
+        let _ = set_store_file_lock(&self.0, false);
+    }
+}
+
+#[cfg(unix)]
+fn set_store_file_lock(file: &File, exclusive: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let op = if exclusive { libc::LOCK_EX } else { libc::LOCK_UN };
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_store_file_lock(file: &File, exclusive: bool) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: RawHandle,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            file: RawHandle, flags: u32, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            file: RawHandle, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+    }
+
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
+    let mut range = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        event: std::ptr::null_mut(),
+    };
+    // The handle is synchronous; a one-byte lock can extend past EOF.
+    let ok = unsafe {
+        if exclusive {
+            LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &mut range)
+        } else {
+            UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut range)
+        }
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
 impl StoreInner {
-    /// All writes hold the library lock and publish memory only after atomic persistence.
+    /// Both locks stay held until atomic persistence and publication are complete.
     fn commit(
         &mut self,
         path: &Path,
@@ -1507,6 +1630,7 @@ impl CustomPetsStore {
     }
 
     pub fn open_at(path: PathBuf) -> Self {
+        // Keep the infallible read-only view; writes always reload under lock.
         let loaded = load_store_from_path(&path).unwrap_or_default();
         Self {
             path,
@@ -1515,6 +1639,26 @@ impl CustomPetsStore {
                 last_undo: None,
             }),
         }
+    }
+
+    fn lock_for_write(&self) -> Result<(MutexGuard<'_, StoreInner>, StoreFileLock), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let file_lock = StoreFileLock::acquire(&self.path)
+            .map_err(|e| format!("custom pets store file lock failed: {e}"))?;
+        let latest = load_store_from_path(&self.path)?;
+        // Do not let an old undo snapshot revert a newer edit by another writer.
+        if guard.last_undo.as_ref().is_some_and(|undo| {
+            !guard.file.pets.iter().any(|pet| {
+                pet["id"].as_str() == Some(undo.pet_id.as_str()) && latest.pets.contains(pet)
+            })
+        }) {
+            guard.last_undo = None;
+        }
+        guard.file = latest;
+        Ok((guard, file_lock))
     }
 
     pub fn path(&self) -> &Path {
@@ -1607,10 +1751,7 @@ impl CustomPetsStore {
         merge_with_disk: bool,
         expected_revision: Option<u64>,
     ) -> Result<CustomPetsFile, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
         if !merge_with_disk && expected_revision != Some(guard.file.revision) {
             return Err(format!("stale_store_revision:{}", guard.file.revision));
         }
@@ -1702,10 +1843,7 @@ impl CustomPetsStore {
             .normalized
             .ok_or_else(|| InsertNewPetError::Other("蓝图规范化失败".to_string()))?;
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| InsertNewPetError::Other("custom pets store lock poisoned".to_string()))?;
+        let (mut guard, _file_lock) = self.lock_for_write().map_err(InsertNewPetError::Other)?;
 
         // 同一临界区内原子查重：命中 id 或 name+author 一律拒绝新增、绝不替换
         if let Some(existing) = guard.file.pets.iter().find(|p| pets_conflict(p, &norm)) {
@@ -1754,10 +1892,7 @@ impl CustomPetsStore {
             .normalized
             .ok_or_else(|| "蓝图规范化失败".to_string())?;
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
 
         let norm_name = norm["name"].as_str().unwrap_or("");
         let expected = expected_existing_id.filter(|id| !id.trim().is_empty());
@@ -1774,7 +1909,7 @@ impl CustomPetsStore {
                     .file
                     .pets
                     .iter()
-                    .position(|p| p["id"].as_str() == Some(id))
+                    .position(|p| p["id"].as_str() == Some(id) && pets_conflict(p, &norm))
                     .map(|idx| (id, idx))
             })
             .ok_or_else(|| format!("overwrite_target_mismatch:missing:{norm_name}"))?;
@@ -1800,10 +1935,7 @@ impl CustomPetsStore {
 
     /// 对指定（或当前激活的）自创宠进行白名单字段局部微调并重新强校验，保留可撤销快照。
     pub fn patch_pet(&self, target_id: Option<&str>, patch: &Value) -> Result<ApplyOutcome, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
 
         let resolved_id = target_id
             .map(|s| s.strip_prefix("custom:").unwrap_or(s).trim())
@@ -1844,10 +1976,7 @@ impl CustomPetsStore {
     }
 
     pub fn set_active_custom_pet(&self, id: Option<&str>) -> Result<CustomPetsFile, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
         let id = id.filter(|id| !id.is_empty());
         if let Some(id) = id {
             if !guard.file.pets.iter().any(|p| p["id"].as_str() == Some(id)) {
@@ -1859,10 +1988,7 @@ impl CustomPetsStore {
     }
 
     pub fn delete_custom_pet(&self, id: &str) -> Result<CustomPetsFile, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
         let idx = guard
             .file
             .pets
@@ -1884,10 +2010,7 @@ impl CustomPetsStore {
 
     /// 撤销最近一次 Agent 覆盖或局部微调，恢复上一版快照并原子写盘。
     pub fn undo_last_change(&self) -> Result<UndoOutcome, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
         let Some(snap) = guard.last_undo.clone() else {
             return Ok(UndoOutcome {
                 revision: guard.file.revision,
@@ -2010,31 +2133,26 @@ pub fn load_store_from_path(path: &Path) -> Result<CustomPetsFile, String> {
         Ok(None) => return Ok(CustomPetsFile::default()),
         Err(e) => return Err(format!("读取 custom-pets.json 失败: {e}")),
     };
-    let parsed: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("解析 custom-pets.json 失败: {e}"))?;
-    let mut file = CustomPetsFile {
-        revision: parsed
-            .get("revision")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        ..CustomPetsFile::default()
-    };
-    if let Some(arr) = parsed.get("pets").and_then(|v| v.as_array()) {
-        for item in arr.iter().take(MAX_CUSTOM_PETS) {
-            if let Some(norm) = validate_blueprint_value(item).normalized {
-                file.pets.push(norm);
-            }
-        }
+    // Serde structs also accept sequences; the library format is object-only.
+    if !raw.trim_start().starts_with('{') {
+        return Err("invalid custom-pets.json: expected a JSON object".into());
     }
-    file.active_custom_pet_id = parsed
-        .get("activeCustomPetId")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .filter(|aid| {
-            file.pets
-                .iter()
-                .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(aid.as_str()))
-        });
+    let mut file: CustomPetsFile =
+        serde_json::from_str(&raw).map_err(|e| format!("解析 custom-pets.json 失败: {e}"))?;
+    if file.pets.len() > MAX_CUSTOM_PETS {
+        return Err("invalid custom-pets.json: too many pets".into());
+    }
+    let mut ids = HashSet::with_capacity(file.pets.len());
+    for (index, pet) in file.pets.iter_mut().enumerate() {
+        let normalized = validate_blueprint_value(pet)
+            .normalized
+            .ok_or_else(|| format!("invalid custom-pets.json: invalid pet at index {index}"))?;
+        if !ids.insert(normalized["id"].as_str().unwrap_or("").to_owned()) {
+            return Err(format!("invalid custom-pets.json: duplicate pet ID at index {index}"));
+        }
+        *pet = normalized;
+    }
+    file.active_custom_pet_id = file.active_custom_pet_id.filter(|id| ids.contains(id));
     Ok(file)
 }
 
@@ -2383,6 +2501,33 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_overwrite_rejects_a_renamed_name_author_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        store.insert_new_pet_only(&sample_bp("old", "Design")).unwrap();
+        let incoming = sample_bp("incoming", "Design");
+        let InsertNewPetError::AlreadyExists { existing_id, .. } =
+            store.insert_new_pet_only(&incoming).unwrap_err()
+        else {
+            panic!("same name and author should require confirmation");
+        };
+        assert_eq!(existing_id, "old");
+
+        let other = CustomPetsStore::open_at(path.clone());
+        let renamed = other.patch_pet(Some("old"), &json!({"name": "Renamed"})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            store.import_pet(&incoming, true, Some(&existing_id)).unwrap_err(),
+            "overwrite_target_mismatch:missing:Design"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let stored = CustomPetsStore::open_at(path).snapshot();
+        assert_eq!(stored.revision, renamed.revision);
+        assert_eq!(stored.pets, vec![renamed.pet]);
+    }
+
+    #[test]
     fn deleted_work_cannot_be_resurrected_by_undo() {
         let dir = tempfile::tempdir().unwrap();
         let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
@@ -2445,13 +2590,88 @@ mod tests {
     }
 
     #[test]
-    fn desktop_import_write_failure_is_reported_without_memory_commit() {
+    fn independent_stores_reject_stale_sync_and_preserve_concurrent_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let first = CustomPetsStore::open_at(path.clone());
+        let second = CustomPetsStore::open_at(path.clone());
+        let stale = second.snapshot();
+        let one = first.insert_new_pet_only(&sample_bp("one", "One")).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            second
+                .sync_from_frontend(stale.pets, None, false, Some(stale.revision))
+                .unwrap_err(),
+            format!("stale_store_revision:{}", one.revision)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let two = second.insert_new_pet_only(&sample_bp("two", "Two")).unwrap();
+        assert!(two.pets.contains(&one.pet));
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let select = scope.spawn(|| {
+                ready.wait();
+                first.set_active_custom_pet(Some("two")).unwrap()
+            });
+            let insert = scope.spawn(|| {
+                ready.wait();
+                second.insert_new_pet_only(&sample_bp("three", "Three")).unwrap()
+            });
+            let selected = select.join().unwrap();
+            assert_eq!(selected.active_custom_pet_id.as_deref(), Some("two"));
+            let saved = insert.join().unwrap();
+            let reloaded = CustomPetsStore::open_at(path).snapshot();
+            assert_eq!(reloaded.revision, two.revision + 2);
+            assert_eq!(reloaded.pets, vec![saved.pet, two.pet, one.pet]);
+        });
+    }
+
+    #[test]
+    fn damaged_store_rejects_every_mutation_without_touching_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let blueprint = sample_bp("one", "Original");
+        let cases: &[(&[u8], &str)] = &[
+            (b"{", "解析 custom-pets.json 失败"),
+            (b"[2,0,null,[]]", "expected a JSON object"),
+            (br#"{"revision": "bad", "pets": []}"#, "revision"),
+            (br#"{"revision": -1}"#, "revision"),
+            (br#"{"revision": null}"#, "revision"),
+            (br#"{"revision": true}"#, "revision"),
+            (br#"{"revision": 1.0}"#, "revision"),
+            (br#"{"revision": 18446744073709551616}"#, "revision"),
+            (br#"{"revision": 1, "revision": 0}"#, "revision"),
+            (br#"{"pets": false}"#, "解析 custom-pets.json 失败"),
+            (br#"{"pets": [null]}"#, "invalid pet at index 0"),
+        ];
+        for &(original, expected_error) in cases {
+            std::fs::write(&path, original).unwrap();
+            let store = CustomPetsStore::open_at(path.clone());
+            let rejects = |err: String| {
+                assert!(err.contains(expected_error), "{original:?}: {err}");
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            };
+            for merge in [false, true] {
+                rejects(store.sync_from_frontend(vec![], None, merge, Some(0)).unwrap_err());
+            }
+            rejects(store.insert_new_pet_only(&blueprint).unwrap_err().into());
+            rejects(store.import_pet(&blueprint, true, Some("one")).unwrap_err());
+            rejects(store.patch_pet(Some("one"), &json!({"name": "Edited"})).unwrap_err());
+            rejects(store.set_active_custom_pet(None).unwrap_err());
+            rejects(store.delete_custom_pet("one").unwrap_err());
+            rejects(store.undo_last_change().unwrap_err());
+        }
+    }
+
+    #[test]
+    fn desktop_import_read_failure_is_reported_without_memory_commit() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("custom-pets.json");
         let store = CustomPetsStore::open_at(path.clone());
         std::fs::create_dir(&path).unwrap();
         let err = store.import_pet(&sample_bp("one", "Original"), false, None).unwrap_err();
-        assert!(err.contains("写入 custom-pets.json 失败"), "{err}");
+        assert!(err.contains("读取 custom-pets.json 失败"), "{err}");
         assert_eq!(store.snapshot(), CustomPetsFile::default());
     }
 

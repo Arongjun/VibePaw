@@ -6,6 +6,7 @@
 //! 默认仅读取本地数据库/日志元数据与末尾切片；对 Orca 仅在检测到本机安装且近期活跃时，
 //! 按节流与硬超时通过公开只读 CLI 获取工作区/待拍板状态，非 Orca 用户零子进程、零开销。
 
+use crate::bridge::BridgeState;
 use crate::safe_fs::{DirNames, ReadDirHandle};
 use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -368,6 +369,21 @@ impl AiMonitorState {
             (m.generation, m.statuses.clone(), refresh_tray)
         };
         publish(generation, &snapshot, refresh_tray);
+    }
+
+    fn dismiss_tool(
+        &self,
+        id: String,
+        bridge: Option<&BridgeState>,
+        notify_ui: impl FnOnce(&[AiToolStatus], bool),
+    ) {
+        self.commit(Change::Dismiss(id.clone()), |generation, statuses, refresh_tray| {
+            if let Some(bridge) = bridge {
+                bridge.clear_custom_ai(&id);
+                bridge.update_ai_statuses(generation, statuses);
+            }
+            notify_ui(statuses, refresh_tray);
+        });
     }
 }
 
@@ -5925,9 +5941,13 @@ fn apply_dismissals(cache: &mut MonitorCache, dismissals: HashMap<String, u64>) 
 }
 
 fn publish(app: &AppHandle, generation: u64, next: &[AiToolStatus], refresh_tray: bool) {
-    if let Some(b) = app.try_state::<Arc<crate::bridge::BridgeState>>() {
+    if let Some(b) = app.try_state::<Arc<BridgeState>>() {
         b.update_ai_statuses(generation, next);
     }
+    publish_ui(app, next, refresh_tray);
+}
+
+fn publish_ui(app: &AppHandle, next: &[AiToolStatus], refresh_tray: bool) {
     if refresh_tray {
         crate::sync_ai_tray(app, next);
     }
@@ -6037,11 +6057,9 @@ pub fn dismiss_ai_tool(app: AppHandle, state: tauri::State<'_, Arc<AiMonitorStat
     let target = state.inner().clone();
     let ui = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(b) = ui.try_state::<Arc<crate::bridge::BridgeState>>() {
-            b.clear_custom_ai(&id);
-        }
-        target.commit(Change::Dismiss(id), |g, statuses, tray| {
-            publish(&ui, g, statuses, tray)
+        let bridge = ui.try_state::<Arc<BridgeState>>();
+        target.dismiss_tool(id, bridge.as_deref().map(Arc::as_ref), |statuses, tray| {
+            publish_ui(&ui, statuses, tray)
         });
     });
 }
@@ -6211,6 +6229,63 @@ mod tests {
             assert!(tray);
             assert_eq!(statuses, busy);
         });
+    }
+
+    #[test]
+    fn dismiss_tool_keeps_active_reports_and_bridge_silent_until_enabled() {
+        use crate::{bridge::BridgeState, custom_pets::CustomPetsStore};
+        use serde_json::Value;
+        use std::sync::{mpsc::TryRecvError, Arc};
+
+        const ID: &str = "fixture-active-ai";
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        let state = AiMonitorState::new();
+        let (_, events) = bridge.subscribe_for_test().unwrap();
+        let ai_event = || {
+            let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+            assert_eq!(event["type"], "ai");
+            event
+        };
+        bridge
+            .handle_mcp_tool(None, "set_ai_progress", &json!({"id": ID, "state": "waiting"}))
+            .unwrap();
+        let reported = ai_event()["payload"][0].clone();
+        assert_eq!(reported["id"], ID);
+        assert_eq!(reported["source"], "mcp");
+
+        let report = || {
+            bridge.snapshot_json()["aiStatuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|status| status["id"] == ID)
+                .cloned()
+        };
+        let dismiss = || state.dismiss_tool(ID.into(), Some(&bridge), |_, _| {});
+        let assert_noop = || {
+            dismiss();
+            assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+            assert_eq!(report().as_ref(), Some(&reported));
+        };
+        assert_noop(); // No frontend preferences received yet.
+
+        let set_enabled = |enabled| {
+            state.commit(super::Change::Preferences(enabled, None), |generation, statuses, _| {
+                bridge.update_ai_statuses(generation, statuses);
+            });
+            ai_event(); // Drain the preference event, not a dismissal.
+        };
+        set_enabled(true);
+        set_enabled(false);
+        assert_noop();
+
+        set_enabled(true);
+        dismiss();
+        assert!(report().is_none());
+        assert!(!ai_event()["payload"].as_array().unwrap().iter().any(|s| s["id"] == ID));
     }
 
     #[test]

@@ -847,6 +847,11 @@ impl BridgeState {
         Some((initial, rx))
     }
 
+    #[cfg(test)]
+    pub(crate) fn subscribe_for_test(&self) -> Option<(Value, std::sync::mpsc::Receiver<String>)> {
+        self.subscribe()
+    }
+
     fn broadcast_sse(&self, msg: &Value) {
         let Ok(text) = serde_json::to_string(msg) else {
             return;
