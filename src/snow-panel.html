@@ -1,0 +1,121 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'" />
+<title>VibePaw · 冬日飘雪</title>
+<link rel="stylesheet" href="snow-panel.css" />
+</head>
+<body>
+<main class="sheet" id="snow-sheet">
+  <header class="topbar" data-tauri-drag-region>
+    <div class="title-block" data-tauri-drag-region>
+      <p class="eyebrow">暖夜手账</p>
+      <h1>冬日飘雪</h1>
+    </div>
+    <p class="state" id="snow-state">已关闭</p>
+    <button type="button" class="switch" id="snow-enabled" role="switch" aria-checked="false" aria-label="开启或关闭冬日飘雪" title="默认关闭，关闭即释放覆盖层">
+      <i class="knob"></i>
+    </button>
+    <button type="button" class="close" id="snow-close" aria-label="关闭面板" title="关闭并释放面板">×</button>
+  </header>
+
+  <section class="card">
+    <h2>飘雪与风力</h2>
+    <label class="slider">
+      <span>雪花密度</span>
+      <input id="target-flakes" type="range" min="40" max="950" step="10" value="340" />
+      <output id="target-flakes-out">340</output>
+    </label>
+    <label class="slider">
+      <span>风力风向</span>
+      <input id="wind-bias" type="range" min="-1" max="1" step="0.05" value="0" />
+      <output id="wind-bias-out">静风</output>
+    </label>
+    <label class="slider">
+      <span>积雪厚度</span>
+      <input id="drift-depth" type="range" min="10" max="48" step="2" value="24" />
+      <output id="drift-depth-out">24</output>
+    </label>
+    <div class="toggles">
+      <button type="button" class="check is-on" id="snow-windows" aria-pressed="true">窗口积雪</button>
+      <button type="button" class="check is-on" id="snow-dock" aria-pressed="true">Dock / 任务栏</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>节日彩灯与圣诞树</h2>
+    <button type="button" class="check is-on wide" id="garlands-enabled" aria-pressed="true">彩灯串</button>
+    <div class="chips" id="garland-presets" role="radiogroup" aria-label="彩灯配色">
+      <button type="button" class="chip is-on" data-preset="0" role="radio" aria-checked="true">
+        <i class="dots"><b class="c-red"></b><b class="c-gold"></b><b class="c-green"></b><b class="c-cream"></b></i>
+        <span>经典</span>
+      </button>
+      <button type="button" class="chip" data-preset="1" role="radio" aria-checked="false">
+        <i class="dots"><b class="c-candle"></b><b class="c-amber"></b><b class="c-ivory"></b></i>
+        <span>暖光</span>
+      </button>
+      <button type="button" class="chip" data-preset="2" role="radio" aria-checked="false">
+        <i class="dots"><b class="c-ice"></b><b class="c-sky"></b><b class="c-frost"></b></i>
+        <span>冰晶</span>
+      </button>
+      <button type="button" class="chip" data-preset="3" role="radio" aria-checked="false">
+        <i class="dots"><b class="c-pink"></b><b class="c-mint"></b><b class="c-blush"></b><b class="c-lilac"></b></i>
+        <span>糖果</span>
+      </button>
+    </div>
+    <button type="button" class="check is-on wide" id="trees-enabled" aria-pressed="true">圣诞树</button>
+    <div class="seg" id="tree-placement" role="radiogroup" aria-label="圣诞树位置">
+      <button type="button" class="is-on" data-place="0" role="radio" aria-checked="true">底栏</button>
+      <button type="button" data-place="1" role="radio" aria-checked="false">屏幕底</button>
+      <button type="button" data-place="2" role="radio" aria-checked="false">双置</button>
+    </div>
+    <button type="button" class="action" id="shake-trees" data-action="shake_trees">摇树抖礼</button>
+  </section>
+
+  <section class="card">
+    <h2>铲雪车与雪橇</h2>
+    <div class="chips plows" id="plow-styles" role="radiogroup" aria-label="铲雪车涂装">
+      <button type="button" class="chip is-on" data-plow="0" role="radio" aria-checked="true"><i class="swatch sw-yellow"></i><span>工程黄</span></button>
+      <button type="button" class="chip" data-plow="1" role="radio" aria-checked="false"><i class="swatch sw-red"></i><span>圣诞红</span></button>
+      <button type="button" class="chip" data-plow="2" role="radio" aria-checked="false"><i class="swatch sw-ginger"></i><span>姜饼糖</span></button>
+      <button type="button" class="chip" data-plow="3" role="radio" aria-checked="false"><i class="swatch sw-ice"></i><span>冰晶雪</span></button>
+    </div>
+    <button type="button" class="check is-on wide" id="auto-clear" aria-pressed="true">满载或定时自动清扫</button>
+    <div class="actions">
+      <button type="button" class="action" data-action="plow_now">立即出动</button>
+      <button type="button" class="action" data-action="reindeer_now">召唤驯鹿雪橇</button>
+      <button type="button" class="action" data-action="build_snowman">一键堆雪人</button>
+      <button type="button" class="action ghost" data-action="clear_snow">一键清雪</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>互动与音效</h2>
+    <button type="button" class="check wide" id="interactive-mode" aria-pressed="false">互动抛雪球 / 戳礼物</button>
+    <p class="hint">开启后可拖雪球与戳礼物，按 Esc 或 15s 自动恢复穿透</p>
+    <button type="button" class="check wide" id="audio-enabled" aria-pressed="false">音效（默认静音）</button>
+    <label class="slider">
+      <span>音量</span>
+      <input id="audio-volume" type="range" min="0" max="100" step="1" value="45" />
+      <output id="audio-volume-out">45%</output>
+    </label>
+  </section>
+
+  <section class="card">
+    <h2>护航与省电</h2>
+    <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏视频 / 应用自动避让</button>
+    <button type="button" class="check wide" id="save-battery" aria-pressed="false">省电降帧（30fps · ≤140 雪花）</button>
+  </section>
+
+  <footer class="mit">
+    <p>雪景物理与节日特效算法改编自开源项目 SnowTale (MIT License)</p>
+    <p>Copyright (c) 2026 Shi Yike &amp; SnowTale Contributors</p>
+    <button type="button" id="snow-source">github.com/zeyu-snowtale/SnowTale</button>
+  </footer>
+</main>
+<script type="module" src="snow-panel.js"></script>
+</body>
+</html>

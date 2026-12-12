@@ -21,6 +21,9 @@ const scaleValue = document.getElementById("scale-value");
 const menuMoreEl = document.getElementById("menu-more");
 const moreBtn = menuEl.querySelector('[data-act="toggle-more"]');
 const aiDrawerEl = document.getElementById("ai-companion-drawer");
+const snowSwitchEl = document.getElementById("snow-master-switch");
+const snowBadgeEl = document.getElementById("snow-summary-badge");
+const snowSummaryEl = document.getElementById("snow-summary-text");
 const aiDrawerBtn = document.getElementById("ai-drawer-toggle");
 const aiSummaryBadgeEl = document.getElementById("ai-summary-badge");
 const aiSummaryDotEl = document.getElementById("ai-summary-dot");
@@ -702,6 +705,7 @@ const KEEP_OPEN_ACTS = new Set([
   "agent-api-rotate",
   "presence-toggle",
   "ai",
+  "snow-toggle",
 ]);
 
 function submitImportText(rawText) {
@@ -861,6 +865,17 @@ menuEl.addEventListener("click", async (e) => {
     submitImportText(importTextEl?.value || "");
     return;
   }
+  if (act === "snow-toggle") {
+    const next = snowSwitchEl?.getAttribute("aria-checked") !== "true";
+    applySnowConfig({ enabled: next });
+    invoke("set_snow_enabled", { enabled: next }).then((cfg) => applySnowConfig(cfg)).catch(() => {});
+    return;
+  }
+  if (act === "snow-panel") {
+    invoke("open_snow_panel").catch(() => {});
+    if (T) invoke("close_pet_menu").catch(() => {});
+    return;
+  }
   if (act === "import-clip") {
     let raw = "";
     if (T) raw = (await invoke("read_clipboard_text").catch(() => "")) || "";
@@ -962,8 +977,24 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+function applySnowConfig(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  const on = !!cfg.enabled;
+  snowSwitchEl?.classList.toggle("on", on);
+  snowSwitchEl?.setAttribute("aria-checked", on ? "true" : "false");
+  if (snowSummaryEl) snowSummaryEl.textContent = on ? "飘雪中" : "未开启";
+  snowBadgeEl?.classList.toggle("is-muted", !on);
+  snowBadgeEl?.classList.toggle("is-live", on);
+}
+
+function refreshSnowConfig() {
+  invoke("get_snow_config").then((cfg) => applySnowConfig(cfg)).catch(() => {});
+}
+
 listen("pet-menu-state", (e) => applyState(e.payload));
+listen("snow-config-changed", (e) => applySnowConfig(e?.payload));
 listen("pet-menu-opened", () => {
+  refreshSnowConfig();
   clearTimeout(nudgeSuccessTimer);
   nudgeShowingSuccess = false;
   autostartNudge.reload();
@@ -1023,6 +1054,7 @@ window.__VIBEPAW_MENU_DEBUG = {
 
 if (T) {
   invoke("get_pet_menu_state").then((st) => applyState(st)).catch(() => {});
+  refreshSnowConfig();
   autostartCtrl.refresh();
   refreshAgentApiStatus();
   refreshPresenceStatus();
