@@ -418,7 +418,9 @@ function sdfGrad(sdf, x, y, z, out) {
 }
 
 /* ==================== 五官（圆头偏上两侧微凸的鼠尾草绿大圆眼 + 略宽淡定水平细嘴线，上唇微凸圆钝，无鼻子） ==================== */
-export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.50 });
+// gazeMaxX：瞳仁沿眼球球面转动的水平上限（uLook.x = 瞳仁中心方向的局部 x 分量）；
+// gazeAniso：大角度转向时瞳仁水平方向的透视补偿（让侧目瞳仁在主相机投影里依然饱满圆润、不压扁）
+export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.50, gazeMaxX: 0.72, gazeAniso: 0.12 });
 export const NAIWA_MOUTH = Object.freeze({ y: 1.880, halfW: 0.090 });
 
 /** 眼球中心与朝向（身体局部坐标）。 */
@@ -1067,8 +1069,8 @@ export const NAIWA_STANCE = Object.freeze({
   bellyArc: Object.freeze([-0.15, 0.04, 0.18]),
   bellyCurl: 0.30,
   gripCurl: 0.92,
-  // 侧身待机：黑瞳仁在绿环内微微偏后 / 偏右（图 2 同款往右侧略斜瞟、淡定发呆）
-  gazeX: 0.21,
+  // 侧身待机：头和身子朝左，两颗黑瞳仁沿眼球球面转向镜头（图 2 同款悄悄往右斜眼瞟着屏幕外用户）
+  gazeX: 0.70,
   gazeY: 0.03,
 });
 
@@ -2083,8 +2085,14 @@ function eyeMaterial() {
         vec3 l = normalize(uLightDir);
         vec2 ep = vLocal.xy;
         float r = length(ep);
-        vec2 pc = vec2(clamp(uLook.x, -0.26, 0.26), clamp(uLook.y, -0.20, 0.18));
-        float rp = length(ep - pc);
+        vec2 pc = vec2(clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}, ${NAIWA_EYE.gazeMaxX.toFixed(3)}), clamp(uLook.y, -0.20, 0.18));
+        // 瞳仁 = 眼球球面上朝 gd 方向的圆形球冠（小角度时与原平面圆盘一致；大角度侧目时随球面转动、零越界）
+        vec3 gd = vec3(pc, sqrt(max(1.0 - dot(pc, pc), 0.0)));
+        vec3 eu = normalize(vLocal);
+        vec3 et = eu - gd * dot(eu, gd);
+        vec3 ex = normalize(vec3(gd.z, 0.0, -gd.x));
+        float kx = 1.0 - ${NAIWA_EYE.gazeAniso.toFixed(3)} * clamp((abs(pc.x) - 0.26) / 0.5, 0.0, 1.0);
+        float rp = dot(eu, gd) > 0.0 ? length(vec2(dot(et, ex) * kx, dot(et, cross(gd, ex)))) : 2.0;
         float pupilR = mix(${NAIWA_EYE.pupil.toFixed(3)}, 0.40, clamp(uShock, 0.0, 1.0));
         vec3 iris = mix(${hex3(NAIWA_PALETTE.iris)}, ${hex3(NAIWA_PALETTE.irisLight)}, smoothstep(0.4, -0.8, ep.y));
         iris = mix(iris, iris * 0.78, smoothstep(0.86, 0.99, r));

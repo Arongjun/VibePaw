@@ -37,6 +37,7 @@ import {
   NAIWA_LEG,
   NAIWA_MOUSE,
   NAIWA_MOUTH,
+  NAIWA_NECK,
   NAIWA_PALETTE,
   NAIWA_POSES,
   NAIWA_SACK,
@@ -527,8 +528,8 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage
   assert.ok(NAIWA_EYE.r >= 0.066 * 1.15 && NAIWA_EYE.r <= 0.066 * 1.20, `eyeballs enlarged 15-20% (r=${NAIWA_EYE.r})`);
   assert.ok(NAIWA_EYE.sink < 0.022, "eyeballs bulge out further");
   assert.ok(NAIWA_EYE.pupil >= 0.46 && NAIWA_EYE.pupil <= 0.58 && NAIWA_EYE.pupil * NAIWA_EYE.r > 0.53 * 0.066, "big deep-black pupils (absolute radius grows with the eye)");
-  // 侧身待机：黑瞳仁在绿环内微偏后 / 偏右（淡定呆萌微斜视），交互时由引擎平滑过渡为跟随光标 / 看键盘
-  assert.ok(NAIWA_STANCE.gazeX >= 0.18 && NAIWA_STANCE.gazeX <= 0.26, `side-stance deadpan side-eye (gazeX=${NAIWA_STANCE.gazeX})`);
+  // 侧身待机：黑瞳仁沿眼球球面转向镜头（图 2 同款「头身朝左、眼珠往右瞟着屏幕外用户」），交互时由引擎平滑过渡为跟随光标 / 看键盘
+  assert.ok(NAIWA_STANCE.gazeX >= 0.60 && NAIWA_STANCE.gazeX <= NAIWA_EYE.gazeMaxX, `side-stance side-eye toward the viewer (gazeX=${NAIWA_STANCE.gazeX})`);
   // 哑光潮玩公仔眼：只有一处细小低对比度柔反光（无动漫大白高光点）
   const eyeSrc = read("src/pet/live3d-naiwa.js").split("function eyeMaterial()")[1].split("gl_FragColor")[0];
   const glints = [...eyeSrc.matchAll(/g\d\s*\*\s*([0-9.]+)\)/g)].map((m) => +m[1]);
@@ -553,6 +554,116 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage
   assert.ok(bottom[0].rx < topW, "wide at the top, slightly narrower at the bottom");
   const src = read("src/pet/live3d-naiwa.js");
   for (const banned of ["nai" + "long", "Nai" + "long", "奶" + "龙", "恐" + "龙", "LINUX" + " DO"]) assert.ok(!src.includes(banned), `must not mention ${banned}`);
+});
+
+/* ---------- 侧身待机眼神：主相机逐像素光线求交（眼球椭球 + 头部 SDF 遮挡），瞳仁与 eyeMaterial 同一球冠公式 ---------- */
+function naiwaPupilHit(g, look) {
+  const pcx = clamp(look[0], -NAIWA_EYE.gazeMaxX, NAIWA_EYE.gazeMaxX), pcy = clamp(look[1], -0.20, 0.18);
+  const d = V(pcx, pcy, Math.sqrt(Math.max(1 - pcx * pcx - pcy * pcy, 0)));
+  const u = g.clone().normalize();
+  const c = u.dot(d);
+  if (c <= 0) return false;
+  const t = u.clone().addScaledVector(d, -c);
+  const ex = V(d.z, 0, -d.x).normalize();
+  const kx = 1 - NAIWA_EYE.gazeAniso * clamp((Math.abs(pcx) - 0.26) / 0.5, 0, 1);
+  return Math.hypot(t.dot(ex) * kx, t.dot(d.clone().cross(ex))) < NAIWA_EYE.pupil;
+}
+function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16 } = {}) {
+  const W = 560, H = 520;
+  const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, W / H, 0.1, 60);
+  cam.position.set(...NAIWA_CAMERA.pos);
+  cam.lookAt(V(...NAIWA_CAMERA.look));
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  // 侧身待机头部刚体：petRoot(yaw) · 颈部扭转（绕 x = 0, z = NAIWA_NECK.pivotZ 竖轴，与引擎 neckJoint 一致）
+  const pz = NAIWA_NECK.pivotZ;
+  const headM = new Matrix4().makeTranslation(0, 0, L.petZ)
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.yaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, pz))
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.neckYaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, -pz));
+  const headInv = headM.clone().invert();
+  const out = {};
+  for (const side of [1, -1]) {
+    const e = evalNaiwaEyePose(side);
+    const eyeM = headM.clone().multiply(new Matrix4().compose(V(e.x, e.y, e.z), e.quat, V(NAIWA_EYE.r, NAIWA_EYE.r, NAIWA_EYE.r * 0.8)));
+    const eyeInv = eyeM.clone().invert();
+    const c0 = V().applyMatrix4(eyeM).project(cam);
+    const cx = ((c0.x + 1) / 2) * W, cy = ((1 - c0.y) / 2) * H;
+    const grid = [];
+    let pupilFacing = Infinity;
+    for (let j = -R * S; j <= R * S; j++) {
+      const row = [];
+      for (let i = -R * S; i <= R * S; i++) {
+        const o = cam.position.clone();
+        const dir = V(((cx + i / S) / W) * 2 - 1, 1 - ((cy + j / S) / H) * 2, 0.5).unproject(cam).sub(o).normalize();
+        const lo = o.clone().applyMatrix4(eyeInv), ld = o.clone().add(dir).applyMatrix4(eyeInv).sub(lo);
+        const a = ld.dot(ld), b = 2 * lo.dot(ld), cc = lo.dot(lo) - 1, disc = b * b - 4 * a * cc;
+        if (disc < 0) { row.push(0); continue; }
+        const t = (-b - Math.sqrt(disc)) / (2 * a);
+        const g = lo.clone().addScaledVector(ld, t);
+        let occ = false;
+        if (occlude) {
+          for (let s = 0, k = 0; k < 160 && s < t - 1e-4; k++) {
+            const pb = o.clone().addScaledVector(dir, s).applyMatrix4(headInv);
+            const dd = evalNaiwaBodySDF(pb.x, pb.y, pb.z);
+            if (dd < 1e-4) { occ = true; break; }
+            s += Math.max(dd * 0.9, 2e-4);
+          }
+        }
+        const hit = naiwaPupilHit(g, look);
+        if (hit) {
+          // 瞳仁所在的椭球表面必须正对相机（零越过眼球轮廓线、零卷到背面）
+          const nW = V(g.x / NAIWA_EYE.r, g.y / NAIWA_EYE.r, g.z / (NAIWA_EYE.r * 0.8)).transformDirection(eyeM);
+          pupilFacing = Math.min(pupilFacing, -nW.dot(dir));
+        }
+        row.push(occ ? 0 : hit ? 2 : 1);
+      }
+      grid.push(row);
+    }
+    let n = 0, sy = 0, x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, edgePupil = 0;
+    grid.forEach((r, j) => r.forEach((v, i) => {
+      if (v !== 2) return;
+      n++; sy += j;
+      x0 = Math.min(x0, i); x1 = Math.max(x1, i); y0 = Math.min(y0, j); y1 = Math.max(y1, j);
+      // 瞳仁像素四邻域不得直接接触眼球外背景（= 瞳仁越出绿眼眶）
+      if (!grid[j - 1]?.[i] || !grid[j + 1]?.[i] || !r[i - 1] || !r[i + 1]) edgePupil++;
+    }));
+    const row = grid[Math.round(sy / n)];
+    const p0 = row.indexOf(2), p1 = row.lastIndexOf(2);
+    let l0 = p0; while (l0 > 0 && row[l0 - 1] === 1) l0--;
+    let r1 = p1; while (r1 < row.length - 1 && row[r1 + 1] === 1) r1++;
+    out[side > 0 ? "near" : "far"] = {
+      left: (p0 - l0) / S, right: (r1 - p1) / S, pupilW: (x1 - x0 + 1) / S, pupilH: (y1 - y0 + 1) / S, pupilPx: n / (S * S), edgePupil, pupilFacing,
+    };
+  }
+  return out;
+}
+
+test("side-standing idle side-eye: both black pupils glance right toward the viewer (near eye wide nose-side / narrow temple-side green), round and inside the iris", () => {
+  const look = [NAIWA_STANCE.gazeX, NAIWA_STANCE.gazeY];
+  const m = measureNaiwaStanceEyes(look);
+  const { near, far } = m;
+  const ratio = near.left / near.right, share = near.right / (near.left + near.right);
+  // 去掉头部遮挡后的完整眼球投影：用于判定瞳仁零越出绿眼眶
+  const occl = measureNaiwaStanceEyes(look, { occlude: false });
+  console.log(`[naiwa gaze gate] near: leftGreen=${near.left.toFixed(2)}px pupil=${near.pupilW.toFixed(2)}x${near.pupilH.toFixed(2)}px rightGreen=${near.right.toFixed(2)}px left/right=${ratio.toFixed(2)} rightShare=${(share * 100).toFixed(1)}% · far: leftGreen=${far.left.toFixed(2)}px pupil=${far.pupilPx.toFixed(1)}px² · facing near=${near.pupilFacing.toFixed(3)} far=${far.pupilFacing.toFixed(3)} · unoccluded pupil-edge px near=${occl.near.edgePupil} far=${occl.far.edgePupil}`);
+  assert.ok(ratio > 2.0, `near eye: nose-side green crescent clearly wider than the temple-side rim (${ratio.toFixed(2)})`);
+  assert.ok(share >= 0.12 && share <= 0.26, `near eye: thin but clear temple-side green rim (${(share * 100).toFixed(1)}%)`);
+  assert.ok(near.right >= 1.0, `temple-side rim stays visible (${near.right.toFixed(2)} px)`);
+  assert.ok(near.pupilW / near.pupilH > 0.92 && near.pupilW / near.pupilH < 1.08, `near pupil stays full and round on screen (${(near.pupilW / near.pupilH).toFixed(2)})`);
+  assert.ok(far.left > 0 && far.pupilPx > 8, "far eye: the pupil also sits toward the screen-right (green on its screen-left side) and stays clearly visible");
+  for (const k of ["near", "far"]) {
+    assert.ok(occl[k].edgePupil === 0, `${k} pupil never crosses the green eyeball outline (${occl[k].edgePupil})`);
+    assert.ok(m[k].pupilFacing > 0.05, `${k} pupil stays on the camera-facing eyeball surface (${m[k].pupilFacing.toFixed(3)})`);
+  }
+  // 侧身待机叠加光标跟随（向右到底被 gazeMaxX 钳住）时依然零越界
+  const maxed = measureNaiwaStanceEyes([NAIWA_STANCE.gazeX + 0.24, NAIWA_STANCE.gazeY + 0.14], { occlude: false, S: 4 });
+  for (const k of ["near", "far"]) assert.ok(maxed[k].edgePupil === 0 && maxed[k].pupilFacing > 0.02, `${k} pupil stays inside the iris at the gaze clamp`);
+  // 仅侧身待机锁定「瞟向用户」：引擎按侧身权重叠加，交互回正（sideW → 0）时眼神丝滑回到光标 / 键盘追踪
+  const src = read("src/pet/live3d-naiwa.js");
+  assert.ok(src.includes("NAIWA_STANCE.gazeX * sideW") && src.includes("S.gazeX += (gx - S.gazeX) * ease(dt, 18)"), "side-eye is weighted by the side stance and eased");
+  assert.ok(src.includes("clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}"), "shader pupil uses the shared gaze clamp");
 });
 
 test("all Santa Naiwa sculpt meshes are NaN-free, non-degenerate and FLIP === 0 (high + low tier)", () => {
