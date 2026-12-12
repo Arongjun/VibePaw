@@ -2,6 +2,12 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.0] - 2026-12-12
+
+### Added
+- **全新 3D「圣诞奶娃（Santa Naiwa）」桌宠**：替换原帽兜娃娃。老用户配置自动无感迁移。标志性 3/4 侧身扶肚攥礼袋，目光瞟向用户。紧凑键盘零遮挡鼠标。全动作与暖圣诞纸感配色已适配。
+- **全新「圣诞飘雪与桌面互动特效」跨平台精华版**：改编自 MIT 开源项目 [SnowTale](https://github.com/zeyu-snowtale/SnowTale)（Copyright (c) 2026 Shi Yike. Copyright (c) 2026 SnowTale Contributors）。支持 macOS 与 Windows 三层暖夜飘雪、零辅助功能权限的多窗口 / Dock / 任务栏积雪与拖拽晃落、悬停滚雪球堆雪人、4 套圣诞彩灯、落礼圣诞树、4 款涂装铲雪车、驯鹿雪橇派礼。0 KB 纯合成轻柔铃声默认静音。功能默认关闭，全屏自动隐身并省电降帧。
+
 ## [1.8.2] - 2026-12-11
 
 ### Added

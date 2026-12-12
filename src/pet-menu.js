@@ -444,7 +444,7 @@ function applyState(st) {
   applyActivePetMenuTheme(st);
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.8.2"}`;
+    verEl.textContent = `v${st.appVersion || "1.9.0"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
     verEl.title = st.updateInfo?.available && st.updateInfo?.version
       ? `发现新版本 v${st.updateInfo.version}，点击立即升级`

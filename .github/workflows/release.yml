@@ -153,12 +153,11 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "VibePaw ${{ github.ref_name }}"
           releaseBody: |
-            VibePaw v1.8.2 — 2026-12-11（macOS & Windows 双平台同步发布）
+            VibePaw v1.9.0 — 2026-12-12 圣诞特别版（macOS & Windows 双平台同步发布）
 
             本次更新亮点：
-            - **Cursor（Grok Build）与 Grok CLI 实时 AI 对话提示与 Token 统计**：Cursor / Grok Build 桌面端通过只读 VFS 直读预验的 WAL 句柄，以 SHM `mxFrame` 锚定一致快照，并用 `SQLITE_LIMIT_LENGTH` 限制读取长度，不锁库、不读取凭据。`cursor-agent` / Grok CLI 实时呈现空闲、思考、执行、待确认拍板、已完成五态；Grok CLI 接入今日 Token 统计与实时 `tok/s`。同步升级桌面暖纸气泡、全部 12/12 个监控子项及深浅两色战报卡。
-            - **默认桌宠改为水豚噜噜**：在启动写入存储前识别新旧安装，修复新装空存储被误判为老用户而回落迪莫的问题。新装及无效配置从首帧展示水豚噜噜，避免冷启动闪烁；未知或自创宠的战报回退暖琥珀纸感配色，老用户手动选择的迪莫不被覆盖。
-            - **CI 稳定性加固**：修复 Windows 和 macOS 桥接服务满载返回 `503` 后的断连测试，消除 `ConnectionReset` / `ConnectionAborted` 导致的偶发失败。
+            - **全新 3D「圣诞奶娃（Santa Naiwa）」桌宠**：替换原帽兜娃娃。老用户配置自动无感迁移。标志性 3/4 侧身扶肚攥礼袋，目光瞟向用户。紧凑键盘零遮挡鼠标。全动作与暖圣诞纸感配色已适配。
+            - **全新「圣诞飘雪与桌面互动特效」跨平台精华版**：改编自 MIT 开源项目 [SnowTale](https://github.com/zeyu-snowtale/SnowTale)（Copyright (c) 2026 Shi Yike. Copyright (c) 2026 SnowTale Contributors）。支持 macOS 与 Windows 三层暖夜飘雪、零辅助功能权限的多窗口 / Dock / 任务栏积雪与拖拽晃落、悬停滚雪球堆雪人、4 套圣诞彩灯、落礼圣诞树、4 款涂装铲雪车、驯鹿雪橇派礼。0 KB 纯合成轻柔铃声默认静音。功能默认关闭，全屏自动隐身并省电降帧。
 
             > **macOS 首次安装（推荐 · 零「已损坏」弹窗）**：终端运行一行免隔离直装 `curl -fsSL https://vibepaw.app/install.sh | sh`；若手动拖入 `.dmg` 后提示「已损坏」，在终端执行 `xattr -cr /Applications/VibePaw.app` 即可解封。
             > Windows 首次下载提示「Windows 已保护你的电脑」时，点击 **更多信息 → 仍要运行** 即可。

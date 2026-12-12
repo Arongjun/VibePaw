@@ -112,7 +112,7 @@ test("SnowTale MIT credit is present and snow capabilities stay unprivileged if 
   assert.match(css, /--on-bg:\s*#f4c98a/i);
   assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "1.8.2");
+  assert.equal(pkg.version, "1.9.0");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-audio\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-menu-compliance\.test\.mjs/);
