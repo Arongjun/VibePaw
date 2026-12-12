@@ -6,6 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { SnowEngine } from "../src/snow-engine.js";
+import { bindSnowOverlayStream } from "../src/snow-overlay.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'";
@@ -170,10 +172,7 @@ test("flicker-free overlay contract: no per-frame canvas resize, no night band, 
   const widthWrites = [...text.matchAll(/canvas\.width\s*=(?!=)/g)].length;
   assert.equal(widthWrites, 1, "a single guarded backing-store write");
   assert.match(text, /if \(w === state\.w && h === state\.h && dpr === state\.dpr\) return false;/);
-  assert.match(text, /snow_set_hover_hit/);
-  assert.match(text, /snow_get_state/);
-  assert.match(text, /set_snow_interactive", \{ hoverHit: hit \}/, "legacy hover fallback");
-  assert.match(text, /engine\.setPlatform\(env\.platform\)/);
+  assert.match(text, /call\("snow_set_hover_hit", \{ hit \}\)\.catch/);
   const html = read("src/snow-overlay.html");
   assert.match(html, /<link rel="stylesheet" href="snow-overlay\.css" \/>/);
   const css = read("src/snow-overlay.css");
@@ -227,4 +226,156 @@ test("snow overlay and panel use the snow stream channel and none of the removed
   assert.deepEqual(overlay.permissions, []);
   assert.deepEqual(panelCaps.permissions, ["core:window:allow-start-dragging"]);
   assert.match(read("src/pet-menu.js"), /listen\("snow-config-changed"/);
+});
+
+test("overlay combines the platform snapshot with newer Channel surfaces and handles all five events", async () => {
+  const engine = new SnowEngine();
+  const calls = [];
+  const pointers = [];
+  let pauses = 0;
+  let resolveState;
+  const state = new Promise((resolve) => { resolveState = resolve; });
+  const ready = bindSnowOverlayStream({
+    Channel: class {},
+    invoke(cmd, args) {
+      calls.push([cmd, args]);
+      return cmd === "snow_get_state" ? state : Promise.resolve();
+    },
+  }, {
+    engine,
+    applyConfig: (config) => engine.setConfig(config),
+    onPointer: (pointer) => pointers.push(pointer),
+    onPaused: () => { pauses += 1; },
+  });
+  assert.deepEqual(calls.map(([cmd]) => cmd), ["subscribe_snow_stream", "snow_get_state"]);
+  const { onmessage } = calls[0][1].channel;
+  const surfaces = {
+    tsMs: 2250, screenW: 1520, screenH: 930, scaleFactor: 2, workAreaTop: 25,
+    spaceSwitched: true, moving: true, fullscreenActive: true,
+    dock: { x: 0, y: 884, w: 1520, h: 46, side: "bottom", bottomGap: 0, cornerRadius: 0 },
+    windows: [{ id: 23, x: 20, y: 28, w: 320, h: 320, zOrder: 2 }],
+    occluders: [{ x: 20, y: 28, w: 80, h: 80, zOrder: 1 }],
+  };
+  onmessage(JSON.stringify({ type: "surfaces", payload: surfaces }));
+  onmessage({ type: "configChanged", payload: { enabled: true, hideFromScreenCapture: true } });
+  resolveState({
+    active: true,
+    config: { enabled: true, hideFromScreenCapture: false },
+    env: { platform: "windows", screenW: 1520, screenH: 930, dpr: 2, reducedMotion: false, lowPower: true },
+    surfaces: { ...surfaces, tsMs: 2100, windows: [], fullscreenActive: false },
+  });
+  await ready;
+  assert.equal(engine.config.hideFromScreenCapture, true, "snapshot must not undo live config");
+  assert.equal(engine.effectiveSaveBattery, true, "snapshot lowPower drives auto battery saver");
+  assert.equal(engine.renderingPaused, true, "the newer surface snapshot supplies fullscreen status");
+  assert.equal(pauses, 1);
+  assert.equal(engine.spaceGraceUntilMs, 3250);
+  assert.equal(engine.windows[0].inset, 2, "platform is set before creating cached window piles");
+  assert.equal(engine.isOccluded(40, 40, engine.surfaceZ(engine.windows[0])), true);
+  assert.equal(engine.dock.cornerRadius, 0);
+  const pointer = { x: 90, y: 70, inside: true, tsMs: 2255 };
+  onmessage({ type: "pointer", payload: pointer });
+  assert.deepEqual(pointers, [pointer]);
+  onmessage({ type: "envChanged", payload: { platform: "windows", fullscreenActive: false, batterySaverActive: false } });
+  assert.equal(engine.effectiveSaveBattery, false);
+  assert.equal(engine.renderingPaused, false);
+  onmessage({ type: "action", payload: { action: "spawn_plow" } });
+  assert.ok(engine.plows.length > 0);
+});
+
+test("panel invokes audited preview/persist routes and rebinds only once when snow turns off", async (t) => {
+  const control = () => {
+    const listeners = new Map();
+    const attrs = new Map();
+    return {
+      classList: { add() {}, toggle() {} },
+      addEventListener: (type, fn) => listeners.set(type, fn),
+      emit: (type, event) => listeners.get(type)(event),
+      setAttribute: (key, value) => attrs.set(key, value),
+      getAttribute: (key) => attrs.get(key),
+    };
+  };
+  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "snow-state", "snow-source"]
+    .map((id) => [id, control()]));
+  const body = control();
+  const topbar = control();
+  const calls = [];
+  const channels = [];
+  const frames = [];
+  let drags = 0;
+  const globals = {
+    window: {
+      addEventListener() {},
+      __TAURI__: {
+        core: {
+          Channel: class {},
+          async invoke(cmd, args) {
+            calls.push([cmd, args]);
+            if (cmd === "subscribe_snow_stream") channels.push(args.channel);
+            if (cmd === "get_snow_config") return { enabled: true };
+            if (cmd === "get_snow_environment") return { fullscreenActive: false };
+            if (cmd === "set_snow_interactive") return { interactiveMode: false, captureActive: false };
+            if (cmd === "snow_set_config") return { enabled: true, ...args.patch };
+          },
+        },
+        window: { getCurrentWindow: () => ({
+          async startDragging() {
+            drags += 1;
+            throw new Error("drag unavailable");
+          },
+        }) },
+      },
+    },
+    document: { body, getElementById: (id) => nodes[id], querySelector: () => topbar },
+    location: { search: "" },
+    requestAnimationFrame: (fn) => frames.push(fn),
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  }
+
+  const { COMMIT_DEBOUNCE_MS } = await import("../src/snow-panel.js");
+  const flakes = nodes["target-flakes"];
+  flakes.value = "410";
+  flakes.emit("input");
+  frames.shift()();
+  assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { targetFlakes: 410 }, commit: false }]);
+  await new Promise((resolve) => setTimeout(resolve, COMMIT_DEBOUNCE_MS));
+  assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { targetFlakes: 410 }, commit: true }]);
+  flakes.value = "415";
+  flakes.emit("change");
+  const persisted = calls.length;
+  frames.shift()();
+  assert.equal(calls.length, persisted, "no stale live write follows the final commit");
+
+  nodes["hide-capture"].emit("click");
+  assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { hideFromScreenCapture: true }, commit: true }]);
+  nodes["interactive-mode"].emit("click");
+  assert.deepEqual(calls.at(-1), ["set_snow_interactive", { enabled: true }]);
+  await Promise.resolve();
+  assert.equal(nodes["interactive-mode"].getAttribute("aria-pressed"), "false", "reflects Rust declining to arm");
+  body.emit("click", { target: { closest: () => ({ dataset: { action: "remove_tree" } }) } });
+  assert.deepEqual(calls.at(-1), ["snow_action", { action: "remove_tree" }]);
+  nodes["snow-source"].emit("click");
+  assert.deepEqual(calls.at(-1), ["snow_open_attribution", undefined]);
+  topbar.emit("mousedown", { button: 0, target: { closest: () => null } });
+  assert.equal(drags, 1);
+
+  const configEvent = (enabled) => ({ type: "configChanged", payload: { enabled } });
+  const first = channels[0];
+  first.onmessage(configEvent(false));
+  assert.equal(channels.length, 2);
+  const second = channels[1];
+  second.onmessage(configEvent(false));
+  first.onmessage(configEvent(true));
+  assert.equal(channels.length, 2);
+  assert.equal(nodes["snow-state"].textContent, "已关闭");
+  second.onmessage(configEvent(true));
+  second.onmessage({ type: "envChanged", payload: { fullscreenActive: true } });
+  assert.equal(nodes["snow-state"].textContent, "全屏暂停");
 });

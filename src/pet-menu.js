@@ -992,7 +992,7 @@ function refreshSnowConfig() {
 }
 
 listen("pet-menu-state", (e) => applyState(e.payload));
-listen("snow-config-changed", (e) => applySnowConfig(e?.payload));
+listen("snow-config-changed", (e) => applySnowConfig(e?.payload)).catch(() => {});
 listen("pet-menu-opened", () => {
   refreshSnowConfig();
   clearTimeout(nudgeSuccessTimer);

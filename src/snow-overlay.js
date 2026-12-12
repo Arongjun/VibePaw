@@ -1578,7 +1578,7 @@ export class SnowRenderer {
       const by0 = plow.y - 60 * s;
       const by1 = plow.y + 4;
       const paint = () => drawPlow(ctx, this.atlas, plow, engine.t);
-      if (plow.kind === "ground" && dock && bx1 > dock.glassX && bx0 < dock.glassX + dock.glassW && by0 < dock.glassY + dock.glassH) {
+      if (plow.kind === "ground" && dock && bx1 > dock.x && bx0 < dock.x + dock.w && by0 < dock.y + dock.h) {
         this.drawPlowBehindDock(plow, dock, paint);
         continue;
       }
@@ -1590,17 +1590,17 @@ export class SnowRenderer {
   /** Ground plow passing behind the Dock: crisp outside the glass, frosted (blurred, faded) inside it. */
   drawPlowBehindDock(plow, dock, paint) {
     const ctx = this.ctx;
-    const r = dock.cornerRadius || 16;
+    const r = dock.cornerRadius;
     ctx.save();
     ctx.beginPath();
     ctx.rect(-50, -50, this.w + 100, this.h + 100);
-    roundRectPath(ctx, dock.glassX, dock.glassY, dock.glassW, dock.glassH, r);
+    roundRectPath(ctx, dock.x, dock.y, dock.w, dock.h, r);
     ctx.clip("evenodd");
     paint();
     ctx.restore();
     ctx.save();
     ctx.beginPath();
-    roundRectPath(ctx, dock.glassX, dock.glassY, dock.glassW, dock.glassH, r);
+    roundRectPath(ctx, dock.x, dock.y, dock.w, dock.h, r);
     ctx.clip();
     ctx.globalAlpha = 0.36;
     if (this.filterSupported) ctx.filter = "blur(5.5px)";
@@ -1804,24 +1804,56 @@ export function createHoverReporter(send) {
   };
 }
 
-function applyInitialState(engine, state) {
-  if (!state || typeof state !== "object") return;
-  const env = state.env && typeof state.env === "object" ? state.env : state;
-  if (typeof env.platform === "string") engine.setPlatform(env.platform);
-  if (Number.isFinite(env.screenW) && Number.isFinite(env.screenH)) engine.resize(env.screenW, env.screenH);
-  engine.setEnvironment(env);
-  const surfaces = state.surfaces && typeof state.surfaces === "object" ? state.surfaces : env;
-  if (Array.isArray(surfaces.windows) || surfaces.dock || Array.isArray(surfaces.occluders)) {
-    engine.syncSurfaces({
-      tsMs: surfaces.tsMs ?? 1,
-      screenW: surfaces.screenW ?? env.screenW,
-      screenH: surfaces.screenH ?? env.screenH,
-      workAreaTop: surfaces.workAreaTop ?? env.workAreaTop,
-      dock: surfaces.dock || null,
-      windows: surfaces.windows || [],
-      occluders: surfaces.occluders || [],
-    });
-  }
+export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused }) {
+  const { Channel, invoke } = core;
+  const channel = new Channel();
+  let gotConfig = false;
+  let gotEnv = false;
+  let initializing = true;
+  let pendingSurfaces = null;
+  const applySurfaces = (surfaces) => {
+    engine.syncSurfaces(surfaces);
+    if (engine.renderingPaused) onPaused();
+  };
+  channel.onmessage = (message) => {
+    const event = readSnowStream(message);
+    if (!event) return;
+    const { type, payload } = event;
+    switch (type) {
+      case "configChanged":
+        gotConfig = true;
+        applyConfig(payload);
+        break;
+      case "envChanged":
+        gotEnv = true;
+        engine.setEnvironment(payload);
+        if (engine.renderingPaused) onPaused();
+        break;
+      case "surfaces":
+        if (initializing) pendingSurfaces = payload;
+        else applySurfaces(payload);
+        break;
+      case "pointer":
+        onPointer(payload);
+        break;
+      case "action":
+        engine.trigger(payload?.action);
+        break;
+    }
+  };
+  invoke("subscribe_snow_stream", { channel }).catch(() => {});
+  return invoke("snow_get_state").catch(() => null).then((state) => {
+    if (!gotConfig && state?.config) applyConfig(state.config);
+    if (!gotEnv && state?.env) {
+      engine.setEnvironment({ platform: state.env.platform, batterySaverActive: state.env.lowPower });
+    }
+    // Cached Channel surfaces can arrive before the snapshot provides the platform.
+    const cached = state?.surfaces;
+    const surfaces = pendingSurfaces && (!cached || pendingSurfaces.tsMs >= cached.tsMs) ? pendingSurfaces : cached;
+    initializing = false;
+    pendingSurfaces = null;
+    if (surfaces) applySurfaces(gotEnv ? { ...surfaces, fullscreenActive: engine.fullscreenActive } : surfaces);
+  }).catch(() => {});
 }
 
 function bootLive(canvas) {
@@ -1849,17 +1881,8 @@ function bootLive(canvas) {
     : internals?.invoke
       ? (cmd, args) => internals.invoke(cmd, args)
       : null;
-  let hoverCmd = "snow_set_hover_hit";
   const hover = createHoverReporter((hit) => {
-    if (!call) return;
-    if (hoverCmd === "snow_set_hover_hit") {
-      call("snow_set_hover_hit", { hit }).catch(() => {
-        hoverCmd = "set_snow_interactive";
-        call("set_snow_interactive", { hoverHit: hit }).catch(() => {});
-      });
-    } else {
-      call("set_snow_interactive", { hoverHit: hit }).catch(() => {});
-    }
+    if (call) call("snow_set_hover_hit", { hit }).catch(() => {});
   });
 
   const pointer = { x: 0, y: 0, inside: false };
@@ -1879,64 +1902,27 @@ function bootLive(canvas) {
     }
   };
 
-  const onSnowStream = (message) => {
-    const event = readSnowStream(message);
-    if (!event) return;
-    const payload = event.payload;
-    if (event.type === "configChanged") {
-      applyConfig(payload);
+  const onPointer = (payload) => {
+    if (!payload || payload.inside === false) {
+      pointer.inside = false;
+      if (!engine.dragging) hover.update(false);
       return;
     }
-    if (event.type === "envChanged") {
-      engine.setEnvironment(payload || {});
-      if (engine.renderingPaused) hover.update(false);
-      return;
-    }
-    if (event.type === "surfaces") {
-      engine.syncSurfaces(payload || {});
-      return;
-    }
-    if (event.type === "pointer") {
-      if (!payload || payload.inside === false) {
-        pointer.inside = false;
-        if (!engine.dragging) hover.update(false);
-        return;
-      }
-      pointer.x = payload.x;
-      pointer.y = payload.y;
-      pointer.inside = true;
-      engine.pointerMove(payload.x, payload.y);
-      return;
-    }
-    if (event.type === "action") engine.trigger(payload?.action);
+    pointer.x = payload.x;
+    pointer.y = payload.y;
+    pointer.inside = true;
+    engine.pointerMove(payload.x, payload.y);
   };
 
   if (core && typeof core.invoke === "function" && typeof core.Channel === "function") {
-    const { Channel, invoke } = core;
-    const channel = new Channel();
-    let gotConfig = false;
-    channel.onmessage = (message) => {
-      const event = readSnowStream(message);
-      if (event?.type === "configChanged") gotConfig = true;
-      onSnowStream(message);
-    };
-    invoke("subscribe_snow_stream", { channel }).catch(() => {});
-    invoke("snow_get_state").then((state) => {
-      if (state?.config && !gotConfig) applyConfig(state.config);
-      applyInitialState(engine, state);
-    }).catch(() => {
-      invoke("get_snow_config").then((cfg) => {
-        if (!gotConfig) applyConfig(cfg);
-      }).catch(() => {});
-      invoke("get_snow_environment").then((env) => applyInitialState(engine, env)).catch(() => {});
-    });
+    bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused: () => hover.update(false) });
   } else {
     engine.syncSurfaces({
       tsMs: 1,
       screenW: window.innerWidth,
       screenH: window.innerHeight,
       workAreaTop: 28,
-      dock: { x: 280, y: window.innerHeight - 78, w: 640, h: 64, glassX: 280, glassY: window.innerHeight - 78, glassW: 640, glassH: 72, edge: "bottom", bottomGap: 6 },
+      dock: { x: 280, y: window.innerHeight - 78, w: 640, h: 72, side: "bottom", bottomGap: 6, cornerRadius: 16 },
       windows: [{ id: 1, x: 160, y: 120, w: 520, h: 300, zOrder: 0 }],
     });
   }

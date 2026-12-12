@@ -149,13 +149,15 @@ function commit(patch) {
     invoke("set_snow_enabled", { enabled: !!state.enabled }).then(applyConfig).catch(() => {});
   }
   if (interactiveChanged) {
-    invoke("set_snow_interactive", { enabled: !!state.interactiveMode }).catch(() => {});
+    invoke("set_snow_interactive", { enabled: !!state.interactiveMode })
+      .then((status) => applyConfig({ interactiveMode: status.interactiveMode }))
+      .catch(() => {});
   }
   const rest = { ...patch };
   delete rest.enabled;
   delete rest.interactiveMode;
   if (Object.keys(rest).length) {
-    invoke("update_snow_config", { patch: rest, commit: true }).then(applyConfig).catch(() => {});
+    invoke("snow_set_config", { patch: rest, commit: true }).then(applyConfig).catch(() => {});
   }
 }
 
@@ -170,7 +172,7 @@ function sendPreview() {
   const patch = previewPatch;
   previewPatch = null;
   if (!patch || !invoke) return;
-  invoke("update_snow_config", { patch, commit: false }).catch(() => {});
+  invoke("snow_set_config", { patch, commit: false }).catch(() => {});
 }
 
 function flushPersist() {
@@ -178,8 +180,9 @@ function flushPersist() {
   persistTimer = 0;
   const patch = persistPatch;
   persistPatch = null;
+  previewPatch = null;
   if (!patch || !invoke) return;
-  invoke("update_snow_config", { patch, commit: true }).then(applyConfig).catch(() => {});
+  invoke("snow_set_config", { patch, commit: true }).then(applyConfig).catch(() => {});
 }
 
 function preview(patch) {
@@ -206,7 +209,7 @@ function bindSlider(node, key, toValue = Number) {
 }
 
 function trigger(action) {
-  if (invoke) invoke("trigger_snow_action", { action }).catch(() => {});
+  if (invoke) invoke("snow_action", { action }).catch(() => {});
 }
 
 function bindToggle(node, key) {
@@ -273,7 +276,7 @@ document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
   if (event.button !== 0) return;
   if (event.target.closest("button, a, input, textarea, select, label")) return;
   const win = T?.window?.getCurrentWindow?.();
-  if (win) win.startDragging();
+  if (win) win.startDragging().catch(() => {});
 });
 
 document.getElementById("snow-source")?.addEventListener("click", () => {
@@ -297,21 +300,6 @@ function readSnowStream(message) {
   return message;
 }
 
-function onSnowStream(message) {
-  const event = readSnowStream(message);
-  if (!event) return;
-  if (event.type === "configChanged") {
-    const nextEnabled = !!event.payload?.enabled;
-    const previous = seenEnabled;
-    seenEnabled = nextEnabled;
-    applyConfig(event.payload);
-    // Disabling releases the panel slot after this message, so subscribe again.
-    if (nextEnabled === false && previous !== false) bind();
-    return;
-  }
-  if (event.type === "envChanged") applyEnv(event.payload);
-}
-
 function bind() {
   const core = window.__TAURI__?.core;
   if (!core || typeof core.Channel !== "function" || typeof core.invoke !== "function") return;
@@ -323,9 +311,17 @@ function bind() {
   channel.onmessage = (message) => {
     if (generation !== bindGeneration) return;
     const event = readSnowStream(message);
-    if (event?.type === "configChanged") gotConfig = true;
-    if (event?.type === "envChanged") gotEnv = true;
-    onSnowStream(message);
+    if (event?.type === "configChanged" && typeof event.payload?.enabled === "boolean") {
+      gotConfig = true;
+      const previous = seenEnabled;
+      seenEnabled = event.payload.enabled;
+      applyConfig(event.payload);
+      // Rebind once after the overlay session ends, not on later disabled updates.
+      if (seenEnabled === false && previous !== false) bind();
+    } else if (event?.type === "envChanged") {
+      gotEnv = true;
+      applyEnv(event.payload);
+    }
   };
   invoke("subscribe_snow_stream", { channel }).catch(() => {});
   invoke("get_snow_config").then((config) => {

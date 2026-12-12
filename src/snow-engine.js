@@ -35,6 +35,12 @@ export const SPREAD_KERNEL = Object.freeze([
 ]);
 
 export const SNOW_ACTIONS = Object.freeze([
+  "blizzard",
+  "shake",
+  "spawn_snowman",
+  "spawn_plow",
+  "spawn_santa",
+  "reset_snow",
   "plow_now",
   "reindeer_now",
   "shake_trees",
@@ -1000,6 +1006,7 @@ export class SnowEngine {
   }
 
   syncSurfaces(payload = {}) {
+    if (typeof payload.fullscreenActive === "boolean") this.setEnvironment({ fullscreenActive: payload.fullscreenActive });
     const nowMs = Number.isFinite(payload.tsMs) ? payload.tsMs : this._lastTsMs;
     const dt = this._lastTsMs ? Math.max(0.001, (nowMs - this._lastTsMs) / 1000) : 0.05;
     if (payload.spaceSwitched) this.spaceGraceUntilMs = nowMs + 1000;
@@ -1113,24 +1120,30 @@ export class SnowEngine {
     if (!this.config.enabled) return false;
     if (!SNOW_ACTIONS.includes(action)) return false;
     switch (action) {
+      case "reset_snow":
       case "clear_snow":
         this._clearAll();
         return true;
+      case "spawn_plow":
       case "plow_now":
         this._launchPlow(this.config.plowStyle);
         return true;
+      case "spawn_santa":
       case "reindeer_now":
         this._launchFlight();
         return true;
       case "shake_trees":
         this._shakeTrees(false);
         return true;
+      case "shake":
       case "shake_off":
         this._shakeOff();
         return true;
+      case "spawn_snowman":
       case "build_snowman":
         this._buildSnowman();
         return true;
+      case "blizzard":
       case "snow_burst":
         this._desktopBurst();
         return true;
@@ -1538,9 +1551,7 @@ export class SnowEngine {
     pile.gap.fill(-1);
     if (this.dock) {
       const limit = Math.max(5.5, (this.dock.bottomGap || 0) + 0.5);
-      const gx = this.dock.glassX ?? this.dock.x;
-      const gw = this.dock.glassW ?? this.dock.w;
-      pile.setGapRange(gx, gx + gw, 0, limit);
+      pile.setGapRange(this.dock.x, this.dock.x + this.dock.w, 0, limit);
     } else {
       pile.touch();
     }
@@ -1564,7 +1575,7 @@ export class SnowEngine {
   }
 
   _syncDock(dock, maxH) {
-    if (!dock || dock.edge !== "bottom" || !this.config.snowOnDock) {
+    if (!dock || dock.side !== "bottom" || !this.config.snowOnDock) {
       if (this.dock) this._knockOff("dock", 0, 0);
       this.dock = null;
       return;
@@ -1577,9 +1588,7 @@ export class SnowEngine {
       pile = new Pile(width, maxH);
       if (prev) pile.copyFrom(prev.pile);
     }
-    const glassH = Number.isFinite(dock.glassH) ? dock.glassH : dock.h;
-    const glassY = Number.isFinite(dock.glassY) ? dock.glassY : dock.y;
-    let bottomGap = Number.isFinite(dock.bottomGap) ? dock.bottomGap : this.screenH - (glassY + glassH);
+    let bottomGap = Number.isFinite(dock.bottomGap) ? dock.bottomGap : this.screenH - (dock.y + dock.h);
     if (!Number.isFinite(bottomGap) || bottomGap < 0) bottomGap = 0;
     const dx = prev ? dock.x - prev.x : 0;
     const dy = prev ? dock.y - prev.y : 0;
@@ -1593,10 +1602,6 @@ export class SnowEngine {
       topY: dock.y,
       inset: 0,
       z: -Infinity,
-      glassX: Number.isFinite(dock.glassX) ? dock.glassX : dock.x,
-      glassY,
-      glassW: Number.isFinite(dock.glassW) ? dock.glassW : dock.w,
-      glassH,
       cornerRadius: Number.isFinite(dock.cornerRadius) ? dock.cornerRadius : (this.platform === "windows" ? 0 : 16),
       bottomGap,
       pile,

@@ -564,7 +564,7 @@ function stackEngine(extra = {}) {
     workAreaTop: 28,
     windows: STACK,
     occluders: [],
-    dock: { x: 300, y: 730, w: 600, h: 64, glassX: 292, glassY: 730, glassW: 616, glassH: 64, edge: "bottom", bottomGap: 6 },
+    dock: { x: 300, y: 730, w: 600, h: 64, side: "bottom", bottomGap: 6, cornerRadius: 16 },
   });
   return eng;
 }
@@ -678,18 +678,43 @@ test("garlands diff by window id: heartbeats never reset swinging bulbs, small m
   assert.equal(eng.bulbs.length, 0, "turning garlands off applies immediately");
 });
 
-test("Dock: no double inset, snow migrates on small resizes, bottomGap caps the ground gap", () => {
+test("Dock: wire side, bottomGap and cornerRadius feed the raw geometry without extra insets", () => {
   const eng = stackEngine();
   assert.equal(eng.dock.inset, 0);
   assert.equal(eng.dock.bottomGap, 6);
+  assert.equal(eng.dock.cornerRadius, 16);
   eng.dock.pile.add(50, 6);
   const total = eng.dock.pile.total();
-  eng.syncSurfaces({ tsMs: 1100, screenW: 1200, screenH: 800, windows: STACK, dock: { x: 296, y: 730, w: 608, h: 64, edge: "bottom", bottomGap: 6 } });
+  eng.syncSurfaces({ tsMs: 1100, screenW: 1200, screenH: 800, windows: STACK, dock: { x: 296, y: 730, w: 608, h: 64, side: "bottom", bottomGap: 6, cornerRadius: 0 } });
   assert.ok(eng.dock.pile.total() > total * 0.8, "Dock magnification keeps the snow");
+  assert.equal(eng.dock.cornerRadius, 0, "Windows taskbar stays square");
   const groundCol = Math.floor(600 / COL_W);
   assert.ok(Math.abs(eng.ground.pile.gap[groundCol] - 6.5) < 1e-9);
   eng.ground.pile.add(groundCol, 40);
   assert.ok(eng.ground.pile.h[groundCol] <= 6.5 + 1e-9);
+  eng.syncSurfaces({ tsMs: 1200, windows: STACK, dock: { x: 0, y: 180, w: 64, h: 550, side: "left", bottomGap: 70, cornerRadius: 16 } });
+  assert.equal(eng.dock, null, "side Dock is not treated as a bottom shelf");
+});
+
+test("canonical SnowTale actions execute even though Rust forwards the spelling unchanged", () => {
+  const eng = stackEngine();
+  const win = eng.windows[0];
+  win.pile.add(20, 6);
+  assert.equal(eng.trigger("shake"), true);
+  assert.ok(eng.clumps.length > 0, "shake dislodges window snow");
+  const clumps = eng.clumps.length;
+  assert.equal(eng.trigger("blizzard"), true);
+  assert.ok(eng.clumps.length > clumps, "blizzard adds snow");
+  assert.equal(eng.trigger("add_tree"), true);
+  assert.equal(eng.trigger("remove_tree"), true);
+  assert.equal(eng.trigger("spawn_snowman"), true);
+  assert.equal(eng.balls.filter((ball) => ball.snowmanId).length, 3);
+  assert.equal(eng.trigger("spawn_plow"), true);
+  assert.ok(eng.plows.length > 0);
+  assert.equal(eng.trigger("spawn_santa"), true);
+  assert.equal(eng.flight.withSanta, true);
+  assert.equal(eng.trigger("reset_snow"), true);
+  assert.equal(eng.balls.length + eng.clumps.length + win.pile.total(), 0);
 });
 
 test("window snow avalanches onto the window, Dock or ground below", () => {
