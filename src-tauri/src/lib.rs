@@ -1704,6 +1704,45 @@ fn quit_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), S
     Ok(())
 }
 
+fn restrict_snow_invokes<R: tauri::Runtime>(
+    dispatch: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        let webview = invoke.message.webview();
+        let label = webview.label();
+        let cmd = invoke.message.command();
+        let common = matches!(
+            cmd,
+            "get_snow_config"
+                | "get_snow_environment"
+                | "set_snow_interactive"
+                | "subscribe_snow_stream"
+        );
+        let allowed = match label {
+            "snow-overlay" => common,
+            "snow-panel" => {
+                common
+                    || matches!(
+                        cmd,
+                        "set_snow_enabled"
+                            | "update_snow_config"
+                            | "open_snow_panel"
+                            | "close_snow_panel"
+                            | "trigger_snow_action"
+                    )
+            }
+            _ => true,
+        };
+        if !allowed {
+            invoke
+                .resolver
+                .reject(format!("permission denied: {label} cannot invoke {cmd}"));
+            return true;
+        }
+        dispatch(invoke)
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let ai_state = Arc::new(AiMonitorState::new());
@@ -2373,20 +2412,11 @@ pub fn run() {
                         "updater-visibility",
                         serde_json::json!({ "visible": false }),
                     );
-                } else if window.label() == "snow-overlay" {
-                    snow::on_overlay_destroyed(&window.app_handle());
-                } else if window.label() == "snow-panel" {
-                    snow::on_panel_destroyed(&window.app_handle());
-                }
-            }
-            tauri::WindowEvent::Focused(false) => {
-                if window.label() == "snow-overlay" {
-                    snow::on_overlay_blur(&window.app_handle());
                 }
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(restrict_snow_invokes(tauri::generate_handler![
             accessibility_trusted,
             get_input_monitoring_status,
             request_input_monitoring_auth,
@@ -2486,7 +2516,8 @@ pub fn run() {
             snow::trigger_snow_action,
             snow::set_snow_interactive,
             snow::get_snow_environment,
-        ])
+            snow::subscribe_snow_stream,
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

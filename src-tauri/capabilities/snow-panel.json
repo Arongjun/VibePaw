@@ -1,11 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "snow-panel",
-  "description": "冬日飘雪暖纸设置面板最小权限：仅监听事件与拖动自身窗口，关闭走后端 close_snow_panel，零进程、零自启、零更新权限",
+  "description": "冬日飘雪设置面板仅有窗口拖动权限，雪景数据走专用 IPC Channel，关闭走 close_snow_panel",
   "windows": ["snow-panel"],
   "permissions": [
-    "core:event:allow-listen",
-    "core:event:allow-unlisten",
     "core:window:allow-start-dragging"
   ]
 }

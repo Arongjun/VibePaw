@@ -1,10 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "snow-overlay",
-  "description": "透明飘雪覆盖层最小权限：仅允许监听与取消监听事件，零窗口控制、零进程、零自启、零更新权限",
+  "description": "透明飘雪覆盖层无插件权限，雪景数据仅由专用 IPC Channel 接收",
   "windows": ["snow-overlay"],
-  "permissions": [
-    "core:event:allow-listen",
-    "core:event:allow-unlisten"
-  ]
+  "permissions": []
 }

@@ -750,8 +750,12 @@ pub fn capture(host: &BoundDisplay, keep_fullscreen: bool) -> PlatformSample {
     }
 }
 
-pub fn configure_overlay(ns: *mut c_void, ignore_mouse: bool, present: bool) -> bool {
-    if ns.is_null() {
+fn window_on_main_thread(ns: *mut c_void) -> bool {
+    !ns.is_null() && unsafe { libc::pthread_main_np() == 1 }
+}
+
+pub fn set_overlay_passthrough(ns: *mut c_void, ignore_mouse: bool) -> bool {
+    if !window_on_main_thread(ns) {
         return false;
     }
     msg_set_i8(
@@ -761,36 +765,32 @@ pub fn configure_overlay(ns: *mut c_void, ignore_mouse: bool, present: bool) -> 
     );
     msg_set_i8(ns, sel(c"setHidesOnDeactivate:"), 0);
     msg_set_usize(ns, sel(c"setCollectionBehavior:"), 1 | 16 | 64 | 256);
-    msg_set_isize(ns, sel(c"setLevel:"), 3);
     msg_set_usize(ns, sel(c"setSharingType:"), 0);
-    if ignore_mouse && msg_i8(ns, sel(c"ignoresMouseEvents")) == 0 {
+    (msg_i8(ns, sel(c"ignoresMouseEvents")) != 0) == ignore_mouse
+}
+
+pub fn present_overlay(ns: *mut c_void) -> bool {
+    if !window_on_main_thread(ns) {
         return false;
     }
-    if present {
-        msg_void(ns, sel(c"orderFrontRegardless"));
-        msg_void(ns, sel(c"resignKeyWindow"));
-    }
-    true
-}
-
-pub fn enforce_mouse_passthrough(ns: *mut c_void) -> bool {
-    configure_overlay(ns, true, false)
-}
-
-pub fn present_overlay(ns: *mut c_void) {
-    if ns.is_null() {
-        return;
-    }
+    msg_set_isize(ns, sel(c"setLevel:"), 3);
     msg_void(ns, sel(c"orderFrontRegardless"));
     msg_void(ns, sel(c"resignKeyWindow"));
+    msg_i8(ns, sel(c"isVisible")) != 0
 }
 
 pub fn window_number(ns: *mut c_void) -> isize {
-    msg_isize(ns, sel(c"windowNumber"))
+    if window_on_main_thread(ns) {
+        msg_isize(ns, sel(c"windowNumber"))
+    } else {
+        0
+    }
 }
 
 pub fn order_above(ns: *mut c_void, relative_number: isize) {
-    msg_order(ns, sel(c"orderWindow:relativeTo:"), 1, relative_number);
+    if relative_number > 0 && window_on_main_thread(ns) {
+        msg_order(ns, sel(c"orderWindow:relativeTo:"), 1, relative_number);
+    }
 }
 
 #[cfg(test)]
