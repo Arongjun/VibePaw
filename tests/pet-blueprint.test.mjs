@@ -680,3 +680,135 @@ test("PET_PRESETS cover all 9 body archetypes with curated species mapping", () 
     assert.equal(PET_PRESETS.find((p) => p.id === id).body.bodyArchetype, arch, id);
   }
 });
+
+function desktopHarness(overrides = {}) {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const noop = () => {};
+  const storage = new Map(), timers = new Map(), messages = [];
+  const S = {
+    customPets: [], pressed: new Set(), liveHeld: new Set(), hearts: [], stars: [], puffs: [],
+    skinIndex: 0, activeCustomPet: null, activeCustomPetId: null,
+  };
+  const SKINS = ["cat", "dimo", "naiwa"].map(id => ({ id, live3d: id }));
+  const ctx = {
+    S, T: {}, isObsMode: false, normalizePetBlueprint, SKINS, SKIN: () => SKINS[S.skinIndex], live: null,
+    autostartCopy: {}, trayUpdateLabel: noop, resolveSkinId: id => id, syncActivePetUiTheme: noop,
+    mountLive: async () => {}, hideKeyBadge: noop, wakeFrame: noop, syncHitShape: noop,
+    syncPresencePetKind: noop, updateMenuState: noop, hideUpdateToast: noop, traySyncTimer: 0,
+    showUpdateToast: msg => messages.push(msg),
+    localStorage: { setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; }, clearTimeout: id => timers.delete(id),
+    ...overrides,
+  };
+  runInNewContext([
+    part("function getActiveSkinId", "function syncActivePetUiTheme"),
+    part("let petGeneration", "function applyAgentPetOutcome"),
+    part("async function adoptPlazaByCode", "async function confirmPlazaAdoption"),
+    part("const MAX_SAVED_CUSTOM_PETS", "async function removeCustomPet"),
+    part("async function switchSkin", "const RECOMMEND_SCALES"),
+    part("function scheduleTraySync", "async function resetScaleToRecommended"),
+  ].join("\n"), ctx);
+  return { ...ctx, messages, storage, timers };
+}
+
+test("desktop direct import preserves all 48 pets and never mirrors failed or pending writes", async () => {
+  const pending = Promise.withResolvers();
+  const calls = [];
+  const h = desktopHarness({ invoke(cmd) { calls.push(cmd); return pending.promise; } });
+  const list = Array.from({ length: 48 }, (_, i) => ({ id: "p" + i, name: "pet" + i }));
+  h.S.customPets = structuredClone(list);
+  assert.equal(await h.importCustomPetBlueprint(PET_PRESETS[0]), null);
+  assert.match(h.messages.pop().text, /48/);
+  assert.deepEqual(h.S.customPets, list);
+  assert.equal(calls.length, 0);
+  h.S.customPets = [];
+  const imported = h.importCustomPetBlueprint(PET_PRESETS[0]);
+  await Promise.resolve();
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.messages.length, 0);
+  pending.reject(new Error("disk full"));
+  assert.equal(await imported, null);
+  assert.deepEqual(calls, ["import_custom_pet"]);
+  assert.match(h.messages.pop().text, /未保存.*disk full/);
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.S.customPets.length, 0);
+});
+
+test("desktop duplicate requires explicit overwrite, mirrors committed stable ID only", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const existing = { ...incoming, id: "stable" };
+  const writes = [];
+  const h = desktopHarness({ async invoke(cmd, args) {
+    if (cmd === "load_custom_pets_store") return { pets: [existing] };
+    assert.equal(cmd, "import_custom_pet");
+    writes.push(args.allowOverwrite);
+    if (!args.allowOverwrite) throw "already_exists: conflict";
+    return { pet: args.blueprint, pets: [args.blueprint] };
+  } });
+  h.S.customPets = [existing];
+  await h.importCustomPetBlueprint(incoming);
+  assert.deepEqual(writes, [false]);
+  assert.equal(h.storage.size, 0);
+  const promptBar = h.messages.pop();
+  assert.match(promptBar.text, /替换/);
+  await promptBar.actions[0].onClick();
+  assert.deepEqual(writes, [false, true]);
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets"))[0].id, "stable");
+  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), "stable");
+  assert.match(h.messages.pop().text, /已保存/);
+});
+
+test("older hosts use atomic insert with no plaza code and concurrent imports preserve both snapshots", async () => {
+  const disk = [];
+  const h = desktopHarness({ async invoke(cmd, args) {
+    if (cmd === "import_custom_pet") throw "Command import_custom_pet not found";
+    assert.equal(cmd, "adopt_plaza_pet");
+    assert.equal(args.code, null);
+    disk.unshift(args.blueprint);
+    return { status: "adopted", outcome: { pet: args.blueprint, pets: [...disk] } };
+  } });
+  await Promise.all(PET_PRESETS.slice(0, 2).map(bp => h.importCustomPetBlueprint(bp)));
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets")).length, 2);
+  assert.equal(h.S.activeCustomPetId, PET_PRESETS[1].id);
+});
+
+test("manual switch invalidates plaza timeout, slow loads and late fetches, tray agrees with bridge", async () => {
+  const slow = Promise.withResolvers(), calls = [];
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "fetch_plaza_pet_by_code") return { ok: true, pet: { blueprint: pet } };
+    },
+    mountLive: async id => { if (id === "dimo") await slow.promise; },
+  });
+  await h.adoptPlazaByCode("VP-ABC123");
+  const expired = h.timers.get(60000);
+  assert.equal(typeof expired, "function");
+  const first = h.switchSkin("dimo");
+  assert.equal(h.timers.has(60000), false);
+  await h.switchSkin("naiwa");
+  slow.resolve();
+  await first;
+  expired();
+  assert.equal(h.storage.get("vibepaw.skin"), "naiwa");
+  const lookup = h.adoptPlazaByCode("VP-ABC123");
+  h.S.customPets = [pet];
+  await h.switchToCustomPet(pet.id);
+  await lookup;
+  assert.equal(h.timers.has(60000), false);
+  h.scheduleTraySync();
+  h.timers.get(60)();
+  assert.deepEqual(calls.slice(-2).map(([cmd, args]) => [cmd, args.skin]), [
+    ["sync_bridge_state", "custom"], ["sync_tray_state", "custom"],
+  ]);
+});
+
+test("AI preferences are sent before startup awaits the library, model or autostart", () => {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const start = app.slice(app.indexOf("async function start()"));
+  const sync = start.indexOf("syncAiMonitorBackend();");
+  assert.ok(sync > start.indexOf("S.aiDisabledTools = loadDisabledAiTools()") && sync < start.indexOf("await "));
+  assert.equal(start.match(/syncAiMonitorBackend\(\);/g).length, 1);
+});

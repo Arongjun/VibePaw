@@ -726,7 +726,6 @@ export function createUsagiLive(canvas) {
   const isLow = curTier === "low";
   const curveSegs = isLow ? 3 : 5;
   renderer.setClearColor(0x000000, 0);
-  renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(31, 1, 0.1, 60);
@@ -1473,10 +1472,7 @@ export function createUsagiLive(canvas) {
 
     const viewW = canvas.clientWidth || 0;
     const viewH = canvas.clientHeight || 0;
-    if (viewW > 2 && viewH > 2) {
-      const pr = Math.min(maxDpr, window.devicePixelRatio || 1);
-      if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
-    }
+    if (viewW > 2 && viewH > 2) syncWebGLViewSize(renderer, canvas, camera, maxDpr, viewW, viewH);
 
     const sleep = clamp(state.sleep || 0, 0, 1);
     const asleep = sleep > 0.5;

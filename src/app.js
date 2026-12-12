@@ -1942,8 +1942,18 @@ async function copyAgentPetPrompt() {
   });
 }
 
+let petGeneration = 0;
+let importGeneration = 0;
+let plazaRequest = 0;
 let agentPreviewRevertTimer = 0;
 let agentPreviewOrigin = null;
+
+function beginPetSwitch() {
+  ++plazaRequest;
+  if (agentPreviewOrigin) hideUpdateToast();
+  cancelAgentPreviewTimer();
+  return ++petGeneration;
+}
 
 function cancelAgentPreviewTimer({ restore = false } = {}) {
   clearTimeout(agentPreviewRevertTimer);
@@ -1978,35 +1988,8 @@ function applyAgentPetOutcome(res) {
   return Promise.resolve(null);
 }
 
-async function saveAgentPreviewAsPet(normBp) {
-  if (!T) return;
-  try {
-    const res = await invoke("save_agent_preview_pet", { blueprint: normBp });
-    if (!res?.pet) return;
-    cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(res);
-    showUpdateToast({
-      kind: "latest",
-      text: `已保存为自创宠「${agentNormPreviewName(res.pet)}」`,
-      action: {
-        label: "撤销",
-        variant: "link",
-        onClick: () => undoLastAgentPetChange(),
-      },
-      autoHideMs: 6000,
-    });
-  } catch (e) {
-    const isFull = typeof e === "string" && e.includes("library_full");
-    showUpdateToast({
-      kind: "error",
-      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再保存" : "保存失败，请重试",
-      autoHideMs: 3600,
-    });
-  }
-}
-
-function agentNormPreviewName(pet) {
-  return normalizePetBlueprint(pet)?.name || "自创宠";
+function saveAgentPreviewAsPet(normBp) {
+  return importCustomPetBlueprint(normBp);
 }
 
 async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
@@ -2019,8 +2002,10 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     });
     return;
   }
+  ++plazaRequest;
   const norm = normRes.blueprint;
   const secs = Math.max(5, Math.min(60, Math.round(Number(previewSeconds) || 15)));
+  const generation = ++petGeneration;
   if (!agentPreviewOrigin) {
     agentPreviewOrigin = {
       skinId: SKIN().id,
@@ -2035,6 +2020,7 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     layoutTopHud(true);
   } else {
     await mountLive("custom", norm);
+    if (generation !== petGeneration) return false;
   }
   syncHitShape();
   wakeFrame();
@@ -2063,7 +2049,7 @@ async function previewCustomPetTemporarily(rawBp, previewSeconds = 15) {
     autoHideMs: secs * 1000,
   });
   agentPreviewRevertTimer = setTimeout(() => {
-    cancelAgentPreviewTimer({ restore: true });
+    if (generation === petGeneration) cancelAgentPreviewTimer({ restore: true });
   }, secs * 1000);
 }
 
@@ -2079,10 +2065,13 @@ async function adoptPlazaByCode(code) {
     text: `正在从工坊广场拉取领养码 ${code}…`,
     autoHideMs: 3000,
   });
+  const request = ++plazaRequest;
   let res;
   try {
     res = await invoke("fetch_plaza_pet_by_code", { code });
+    if (request !== plazaRequest) return false;
   } catch (err) {
+    if (request !== plazaRequest) return false;
     showUpdateToast({
       kind: "error",
       text: `领养失败：${String(err || "").slice(0, 120)}`,
@@ -2101,6 +2090,7 @@ async function adoptPlazaByCode(code) {
   const pet = res.pet;
   const norm = normalizePetBlueprint(pet.blueprint);
   // 预览复用 agent 临时挂载通道：绝不落盘，60 秒无操作自动恢复原宠物
+  const generation = ++petGeneration;
   if (!agentPreviewOrigin) {
     agentPreviewOrigin = {
       skinId: SKIN().id,
@@ -2115,6 +2105,7 @@ async function adoptPlazaByCode(code) {
     layoutTopHud(true);
   } else {
     await mountLive("custom", norm);
+    if (generation !== petGeneration) return false;
   }
   syncHitShape();
   wakeFrame();
@@ -2143,15 +2134,31 @@ async function adoptPlazaByCode(code) {
     autoHideMs: 60000,
   });
   agentPreviewRevertTimer = setTimeout(() => {
-    cancelAgentPreviewTimer({ restore: true });
+    if (generation === petGeneration) cancelAgentPreviewTimer({ restore: true });
   }, 60000);
   return true;
+}
+
+function writePlazaPet(command, code, blueprint) {
+  return enqueuePetWrite(async () => {
+    const response = await invoke(command, { code, blueprint });
+    const outcome = response?.outcome ?? response;
+    // A later selection may supersede activation while this command commits.
+    // Mirror the addition before queued selection writes can use the library.
+    if (Array.isArray(outcome?.pets)) {
+      S.customPets = outcome.pets.map(pet => normalizePetBlueprint(pet));
+      saveCustomPets({ syncDisk: false });
+    }
+    return response;
+  });
 }
 
 async function confirmPlazaAdoption(code, norm) {
   if (!T) return;
   try {
-    const res = await invoke("adopt_plaza_pet", { blueprint: norm, code });
+    const generation = petGeneration;
+    const res = await writePlazaPet("adopt_plaza_pet", code, norm);
+    if (generation !== petGeneration) return;
     if (res?.status === "already_exists") {
       showUpdateToast({
         kind: "latest",
@@ -2205,7 +2212,9 @@ async function confirmPlazaAdoption(code, norm) {
 async function overwritePlazaAdoption(code, norm) {
   if (!T) return;
   try {
-    const res = await invoke("overwrite_plaza_pet", { blueprint: norm, code });
+    const generation = petGeneration;
+    const res = await writePlazaPet("overwrite_plaza_pet", code, norm);
+    if (generation !== petGeneration) return;
     cancelAgentPreviewTimer({ restore: false });
     await applyAgentPetOutcome(res);
     showUpdateToast({
@@ -2415,6 +2424,9 @@ function handleMcpPayload(p) {
     return;
   }
   if (action === "apply_custom_pet" && p.pet) {
+    // main-only commands already return this outcome. A delayed echo must not
+    // reactivate the imported pet after a manual switch.
+    if (p.operation === "adopt" || p.operation === "import") return;
     cancelAgentPreviewTimer({ restore: false });
     const agentNorm = (item) => normalizePetBlueprint(item);
     if (Array.isArray(p.pets)) {
@@ -2634,7 +2646,7 @@ function applyAiStatuses(rawList, opts = {}) {
     const now = performance.now();
     S.aiCelebrateAt = now;
     S.aiCelebrateUntil = now + 1500;
-    stats.recordAiDone(doneTools[0] || "AI");
+    for (const tool of doneTools) stats.recordAiDone(tool);
     if (S.sfxEnabled && !S.passwordShield) sfx.playAiDone();
     if (S.peekSide) popPeekTemporarily(3200);
     if (S.hearts.length < 10) spawnHearts(3);
@@ -2939,7 +2951,7 @@ function renderAiMenuList(syncRemote = true) {
     listEl.hidden = true;
     if (activeEl) {
       activeEl.hidden = true;
-      activeEl.innerHTML = "";
+      activeEl.replaceChildren();
     }
     if (gridEl) gridEl.hidden = true;
     if (syncRemote && T && S.menuOpen) {
@@ -2952,7 +2964,7 @@ function renderAiMenuList(syncRemote = true) {
   if (activeEl) {
     if (!active.length) {
       activeEl.hidden = true;
-      activeEl.innerHTML = "";
+      activeEl.replaceChildren();
     } else {
       activeEl.hidden = false;
       activeEl.replaceChildren(
@@ -3568,6 +3580,14 @@ async function applyCustomTheme(raw, { persist = true, toast = true, switchIfSpe
 }
 
 const MAX_SAVED_CUSTOM_PETS = 48;
+let storeQueue = Promise.resolve();
+
+function enqueuePetWrite(write) {
+  const result = storeQueue.then(write);
+  // A failed write is reported by its caller and must not block later writes.
+  storeQueue = result.catch(() => {});
+  return result;
+}
 
 function saveCustomPets({ syncDisk = true } = {}) {
   try {
@@ -3576,20 +3596,21 @@ function saveCustomPets({ syncDisk = true } = {}) {
     else localStorage.removeItem("vibepaw.activeCustomPetId");
   } catch {}
   if (T && syncDisk && !isObsMode) {
-    invoke("sync_custom_pets_store", {
-      pets: S.customPets.slice(0, MAX_SAVED_CUSTOM_PETS),
-      activeCustomPetId: S.activeCustomPetId || null,
+    const activeCustomPetId = S.activeCustomPetId || null;
+    enqueuePetWrite(() => invoke("sync_custom_pets_store", {
+      pets: S.customPets,
+      activeCustomPetId,
       mergeWithDisk: false,
-    }).catch(() => {});
+    })).catch(() => showUpdateToast({ kind: "error", text: "宠物列表未保存，请重试", autoHideMs: 3600 }));
   }
 }
 
 async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   const found = S.customPets.find((p) => p.id === petId);
   if (!found) return;
+  const generation = beginPetSwitch();
   S.activeCustomPetId = found.id;
   S.activeCustomPet = found;
-  saveCustomPets({ syncDisk });
   syncActivePetUiTheme();
   if (live?.id === "custom" && live?.setBlueprint) {
     live.setBlueprint(found);
@@ -3597,6 +3618,8 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   } else {
     await mountLive("custom", found);
   }
+  if (generation !== petGeneration) return;
+  saveCustomPets({ syncDisk });
   hideKeyBadge();
   S.pressed.clear();
   S.liveHeld.clear();
@@ -3610,31 +3633,86 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   wakeFrame();
 }
 
-async function importCustomPetBlueprint(rawBp, { activate = true, toast = true } = {}) {
+function matchingPet(pets, incoming) {
+  return pets.find(p => p.id === incoming.id || (p.name === incoming.name && p.author === incoming.author));
+}
+
+async function writeImportedPet(norm, replaceId) {
+  const blueprint = replaceId ? { ...norm, id: replaceId } : norm;
+  try {
+    return await invoke("import_custom_pet", { blueprint, allowOverwrite: !!replaceId });
+  } catch (error) {
+    const message = String(error);
+    if (!replaceId && message.includes("already_exists")) {
+      const { pets } = await invoke("load_custom_pets_store");
+      const existing = matchingPet(pets, norm);
+      if (!existing) throw new Error("宠物列表已变化，请重新导入");
+      return { status: "already_exists", existingId: existing.id, existingName: existing.name };
+    }
+    // Only older hosts lack this command. Never retry a rejected disk write.
+    if (!/command [`'"]?import_custom_pet[`'"]? not found/i.test(message)) throw error;
+    return invoke(replaceId ? "overwrite_plaza_pet" : "adopt_plaza_pet", { blueprint, code: null });
+  }
+}
+
+async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, replaceId = null } = {}) {
   const norm = normalizePetBlueprint(rawBp);
   if (!norm.id || norm.id === "custom-pet") norm.id = `pet-${Date.now().toString(36)}`;
-  const idx = S.customPets.findIndex((p) => p.id === norm.id || (p.name === norm.name && p.author === norm.author));
-  if (idx >= 0) {
-    norm.id = S.customPets[idx].id;
-    S.customPets[idx] = norm;
-  } else {
-    S.customPets.unshift(norm);
-    if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
-  }
-  if (activate) {
-    await switchToCustomPet(norm.id);
-  } else {
-    saveCustomPets();
-    updateMenuState();
-  }
-  if (toast) {
-    showUpdateToast({
+  const generation = petGeneration;
+  const request = ++importGeneration;
+  try {
+    if (!T || isObsMode) throw new Error("请在桌面宠物主窗口导入");
+    const result = await enqueuePetWrite(async () => {
+      if (!matchingPet(S.customPets, norm) && S.customPets.length >= MAX_SAVED_CUSTOM_PETS) throw new Error("library_full");
+      const response = await writeImportedPet(norm, replaceId);
+      if (response?.status === "already_exists") return response;
+      const outcome = response?.outcome ?? response;
+      if (!outcome?.pet || !Array.isArray(outcome.pets) || outcome.pets.length > MAX_SAVED_CUSTOM_PETS ||
+          !outcome.pets.some(p => p.id === outcome.pet.id)) throw new Error("未收到有效的保存结果");
+      S.customPets = outcome.pets.map(p => normalizePetBlueprint(p));
+      saveCustomPets({ syncDisk: false });
+      return outcome;
+    });
+    if (result.status === "already_exists") {
+      if (generation !== petGeneration || request !== importGeneration) return null;
+      if (!result.existingId) throw new Error("无法确认原作品");
+      showUpdateToast({
+        kind: "latest",
+        text: `用「${norm.name}」替换已有的「${result.existingName || result.existingId}」吗？`,
+        actions: [
+          { label: "确认替换", variant: "upgrade", onClick: () => {
+            hideUpdateToast();
+            return importCustomPetBlueprint(norm, { activate, toast, replaceId: result.existingId });
+          } },
+          { label: "保留原作", variant: "link", onClick: hideUpdateToast },
+        ],
+      });
+      return null;
+    }
+    const saved = normalizePetBlueprint(result.pet);
+    if (activate && generation === petGeneration && request === importGeneration) {
+      await switchToCustomPet(saved.id, { syncDisk: false });
+      if (S.activeCustomPetId !== saved.id) return saved;
+    } else {
+      updateMenuState();
+    }
+    if (toast) showUpdateToast({
       kind: "latest",
-      text: `已导入 3D 工坊角色「${norm.name}」！已保存至宠物列表`,
+      text: `已导入 3D 工坊角色「${saved.name}」！已保存至宠物列表`,
+      action: result.canUndo ? { label: "撤销", variant: "link", onClick: undoLastAgentPetChange } : null,
       autoHideMs: 3800,
     });
+    return saved;
+  } catch (error) {
+    showUpdateToast({
+      kind: "error",
+      text: String(error).includes("library_full")
+        ? "已达 48 只自创宠上限，请先删除旧作品后再导入"
+        : `导入未保存：${String(error).slice(0, 96)}`,
+      autoHideMs: 4200,
+    });
+    return null;
   }
-  return norm;
 }
 
 async function removeCustomPet(petId) {
@@ -3664,8 +3742,7 @@ async function loadThemeOrPetText(text, _fileName = "") {
   try {
     const pet = decodePetInput(raw);
     if (pet) {
-      await importCustomPetBlueprint(pet, { activate: true, toast: true });
-      return true;
+      return !!(await importCustomPetBlueprint(pet, { activate: true, toast: true }));
     }
     const plazaCode = extractPlazaCode(raw);
     if (plazaCode) {
@@ -3729,8 +3806,7 @@ async function importWorkshopFromClipboard() {
     throw err;
   }
   if (decoded) {
-    await importCustomPetBlueprint(decoded, { activate: true, toast: true });
-    return true;
+    return !!(await importCustomPetBlueprint(decoded, { activate: true, toast: true }));
   }
   const plazaCode = extractPlazaCode(raw);
   if (plazaCode) {
@@ -4027,14 +4103,16 @@ async function switchSkin(rawId) {
   const id = resolveSkinId(rawId);
   const i = SKINS.findIndex((s) => s.id === id);
   if (i < 0) return;
+  const generation = beginPetSwitch();
   S.activeCustomPetId = null;
   S.activeCustomPet = null;
-  saveCustomPets();
   const skin = SKINS[i];
   S.skinIndex = i;
   syncActivePetUiTheme();
   // 先换 3D 实例再等图片，免得新皮肤配着旧模型渲染几帧；旧版 live3d 没有 id，也会重建
   if (skin.live3d !== live?.id) await mountLive(skin.live3d);
+  if (generation !== petGeneration) return;
+  saveCustomPets();
   hideKeyBadge();
   S.pressed.clear();
   S.liveHeld.clear();
@@ -4429,14 +4507,15 @@ function scheduleTraySync(delay = 60) {
   clearTimeout(traySyncTimer);
   traySyncTimer = setTimeout(() => {
     traySyncTimer = 0;
+    const skin = getActiveSkinId();
     invoke("sync_bridge_state", {
-      skin: S.activeCustomPet ? "custom" : SKIN().id,
+      skin,
       keyboard: !!S.showKeyboard,
       theme: S.customTheme,
       customPet: S.activeCustomPet,
     }).catch(() => {});
     invoke("sync_tray_state", {
-      skin: SKIN().id,
+      skin,
       scale: S.uiScaleTarget || 1,
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
@@ -5210,6 +5289,7 @@ async function start() {
   const savedAi = localStorage.getItem("vibepaw.aiMonitor") ?? localStorage.getItem("keypet.aiMonitor");
   S.aiEnabled = savedAi !== "0";
   S.aiDisabledTools = loadDisabledAiTools();
+  if (T && !isObsMode) syncAiMonitorBackend();
   S.sfxEnabled = localStorage.getItem("vibepaw.sfx") === "1";
   sfx.setEnabled(S.sfxEnabled);
   try {
@@ -5296,7 +5376,6 @@ async function start() {
         }
       })
       .catch(() => {});
-    syncAiMonitorBackend();
     if (S.aiEnabled) {
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }

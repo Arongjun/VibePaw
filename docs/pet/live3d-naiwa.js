@@ -2916,7 +2916,6 @@ export function createNaiwaLive(canvas) {
   const isLow = tier === "low";
   let maxDpr = isLow ? 1.5 : 2;
   renderer.setClearColor(0x000000, 0);
-  renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(NAIWA_CAMERA.fov, 1, 0.1, 60);
@@ -3551,10 +3550,7 @@ export function createNaiwaLive(canvas) {
     const dt = Math.min(0.11, Math.max(0.001, (t - lastTick) / 1000));
     lastTick = t;
     const viewW = canvas.clientWidth || 0, viewH = canvas.clientHeight || 0;
-    if (viewW > 2 && viewH > 2) {
-      const pr = Math.min(viewW <= 380 ? Math.max(maxDpr, 2) : maxDpr, window.devicePixelRatio || 1);
-      if (canvas.width !== Math.round(viewW * pr) || canvas.height !== Math.round(viewH * pr)) resize();
-    }
+    if (viewW > 2 && viewH > 2) syncWebGLViewSize(renderer, canvas, camera, maxDpr, viewW, viewH);
 
     const show = state.showKeyboard !== false;
     const peekSide = state.peekSide === "left" || state.peekSide === "right" ? state.peekSide : null;

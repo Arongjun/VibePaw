@@ -784,3 +784,120 @@ test("9 bodyArchetype skeletons pass through normalization to the shared rendere
   assert.deepEqual([...new Set(PET_PRESETS.map((p) => p.body.bodyArchetype))].sort(), [...BODY_ARCHETYPES].sort());
   r.dispose();
 });
+
+function plazaPage(search = "", liked = "{") {
+  const requests = [];
+  const classes = () => {
+    const values = new Set();
+    return { add: name => values.add(name), remove: name => values.delete(name), contains: name => values.has(name) };
+  };
+  const nodes = new Map();
+  const element = () => ({
+    value: "", handlers: {}, classList: classes(), dataset: {}, children: [],
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    append(...items) { this.children.push(...items); },
+    appendChild(child) { this.children.push(child); },
+    replaceChildren(...items) { this.children = items; },
+    querySelector(selector) {
+      const code = selector.match(/data-code="([^"]+)"/)?.[1];
+      for (const el of this.children) {
+        if (code ? el.dataset.code === code : el.classList.contains(selector.slice(1)) || el.className === selector.slice(1)) return el;
+        const match = el.querySelector(selector);
+        if (match) return match;
+      }
+      return null;
+    },
+    scrollIntoView() {}, remove() {}, setAttribute() {}, focus() {},
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  const context = {
+    window: {}, structuredClone, URLSearchParams, location: { search }, navigator: { language: "zh" }, AbortController,
+    document: { getElementById: get, createElement: element, createDocumentFragment: element, documentElement: {}, querySelectorAll: () => [] },
+    sessionStorage: {
+      getItem: key => key.endsWith("liked") ? liked : null, setItem() { throw new Error("quota"); },
+    },
+    setTimeout: () => 1, clearTimeout() {},
+    fetch(url, { signal }) {
+      const request = Promise.withResolvers();
+      requests.push({ url, signal, ...request });
+      return request.promise;
+    },
+  };
+  const source = fs.readFileSync(new URL("../docs/plaza.js", import.meta.url), "utf8");
+  vm.runInNewContext(source + "\nfunction mountThumb() {} function initPlazaPresence() {}\n" +
+    "this.state = () => ({ pets, targetCode, sort, statusKey, likedCodes, openReports });", context);
+  return { get, requests, ...context };
+}
+
+const listResponse = pets => ({ ok: true, json: async () => ({ ok: true, pets, total: pets.length }) });
+
+test("plaza aborts on input before debounce, discards stale responses, and separates empty from offline", async () => {
+  const page = plazaPage();
+  const { get, requests, state } = page;
+  assert.equal(state().likedCodes.size, 0);
+  get("plaza-q").value = "B";
+  get("plaza-q").handlers.input();
+  assert.equal(requests[0].signal.aborted, true);
+  const latest = page.loadPlaza();
+  requests[1].resolve(listResponse([{ name: "B", code: "VP-000001" }]));
+  await latest;
+  requests[0].resolve(listResponse([{ name: "A" }]));
+  await tick();
+  assert.equal(state().pets[0].name, "B");
+  assert.equal(get("plaza-offline").hidden, true, "quota failure must not discard valid results");
+  const empty = page.loadPlaza();
+  requests[2].resolve(listResponse([]));
+  await empty;
+  assert.equal(state().statusKey, "statusEmpty");
+  assert.equal(get("plaza-clear").hidden, false);
+  assert.equal(get("plaza-offline").hidden, true);
+  get("lang-btn").handlers.click();
+  assert.equal(get("plaza-status").textContent, "No matching pets found");
+  assert.equal(get("plaza-q").value, "B");
+  const offline = page.loadPlaza();
+  requests[3].reject(new Error("offline"));
+  await offline;
+  assert.equal(state().statusKey, "statusSamples");
+  assert.equal(get("plaza-offline").hidden, false);
+});
+
+test("plaza language changes keep adoption and report state, sorting invalidates a late adoption lookup", async () => {
+  const code = "VP-AB1234";
+  const { get, requests, state } = plazaPage("?adopt=" + code, JSON.stringify([code, null, "bad"]));
+  assert.deepEqual([...state().likedCodes], [code]);
+  requests[0].resolve(listResponse([{ code, name: "A" }]));
+  await tick();
+  state().openReports.add(code);
+  get("lang-btn").handlers.click();
+  assert.equal(state().targetCode, code);
+  assert.ok(get("plaza-gallery").querySelector(".adopt-target"));
+  assert.ok(get("plaza-gallery").querySelector(".report-strip"));
+  assert.match(get("plaza-status").textContent, /Adoption target VP-AB1234/);
+  const late = plazaPage("?adopt=" + code);
+  late.requests[0].resolve(listResponse([]));
+  await tick();
+  late.get("sort-latest").handlers.click();
+  late.get("lang-btn").handlers.click();
+  assert.equal(late.requests[1].signal.aborted, true);
+  late.requests[2].resolve(listResponse([{ name: "Latest" }]));
+  late.requests[1].resolve({ ok: true, json: async () => ({ pet: { code, name: "Late" } }) });
+  await tick();
+  assert.equal(late.state().sort, "latest");
+  assert.equal(late.state().pets[0].name, "Latest");
+  assert.equal(late.state().targetCode, "");
+});
+
+test("plaza reports require HTTP success and explicit JSON success, including duplicates", () => {
+  const { reportResult } = plazaPage("", "{}");
+  for (const status of [404, 429, 503, 500]) {
+    assert.doesNotMatch(reportResult({ ok: false, status }, { ok: true }), /^report(Done|Dup)$/);
+  }
+  for (const data of [null, {}, { ok: false, deduplicated: true }, { ok: 1 }]) {
+    assert.equal(reportResult({ ok: true }, data), "reportFailed");
+  }
+  assert.equal(reportResult({ ok: true }, { ok: true }), "reportDone");
+  assert.equal(reportResult({ ok: true }, { ok: true, deduplicated: true }), "reportDup");
+});

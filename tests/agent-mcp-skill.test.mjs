@@ -66,7 +66,7 @@ test("src/app.js drains main-only pending MCP actions on pet-mcp-pending and sup
     "confirm_pet_change",
     "confirm_pending_pet_change",
     "reject_pending_pet_change",
-    "save_agent_preview_pet",
+    "import_custom_pet",
     "switch_pet",
     "undo_last_custom_pet_change",
     "sync_custom_pets_store",
@@ -76,6 +76,13 @@ test("src/app.js drains main-only pending MCP actions on pet-mcp-pending and sup
   ]) {
     assert.ok(appJs.includes(hook), `src/app.js missing required integration hook: ${hook}`);
   }
+  // P0-02: saving an Agent preview shares the atomic desktop import path
+  // (library_full refusal + explicit in-page overwrite confirmation).
+  assert.match(
+    appJs,
+    /function saveAgentPreviewAsPet\(normBp\) \{\s*return importCustomPetBlueprint\(normBp\);/,
+    "Agent preview save must reuse the atomic import path",
+  );
 });
 
 test("pet-menu.html, index.html, and pet-menu.js provide opt-in default-OFF Agent API switch without leaking tokens", () => {

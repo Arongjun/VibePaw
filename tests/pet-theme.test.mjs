@@ -222,3 +222,41 @@ test("GitHub Star button is promoted to top-level compact menu outside 偏好与
   assert.match(css, /\.menu\s+button\.menu-star-row\s*\{[\s\S]*--vp-accent-border/);
   assert.match(css, /\.menu-star-pill\s*\{[\s\S]*--vp-accent-soft[\s\S]*--vp-accent-strong/);
 });
+
+test("all eight 3D views use Three floor sizing with zero static buffer writes over 60 frames", async t => {
+  const { syncWebGLViewSize } = await import("../src/pet/theme-kit.js");
+  const roles = fs.readdirSync(path.join(ROOT, "src/pet")).filter(name => /^live3d-.*\.js$/.test(name));
+  assert.equal(roles.length, 8);
+  const previous = globalThis.window;
+  globalThis.window = { devicePixelRatio: 1 };
+  t.after(() => { if (previous) globalThis.window = previous; else delete globalThis.window; });
+  for (const role of roles) {
+    const source = fs.readFileSync(path.join(ROOT, "src/pet", role), "utf8");
+    const frameCheck = source.match(/if \(viewW > 2 && viewH > 2\) syncWebGLViewSize\(.+?\);/)?.[0];
+    assert.ok(frameCheck, role);
+    const run = new Function("syncWebGLViewSize", "renderer", "canvas", "camera", "maxDpr", "viewW", "viewH", frameCheck);
+    const canvas = { width: 0, height: 0 };
+    const camera = { updateProjectionMatrix() {} };
+    let ratio = 1, writes = 0;
+    const renderer = {
+      getPixelRatio: () => ratio,
+      setDrawingBufferSize(w, h, dpr) {
+        ratio = dpr;
+        writes++;
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+      },
+      setSize(w, h) { this.setDrawingBufferSize(w, h, ratio); },
+    };
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      window.devicePixelRatio = dpr;
+      const frame = () => run(syncWebGLViewSize, renderer, canvas, camera, 1, 364, 338);
+      frame();
+      assert.equal(writes, 1, role);
+      assert.equal(canvas.height, Math.floor(338 * dpr));
+      writes = 0;
+      for (let i = 0; i < 60; i++) frame();
+      assert.equal(writes, 0, role);
+    }
+  }
+});

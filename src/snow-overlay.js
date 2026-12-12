@@ -1813,7 +1813,7 @@ export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, on
   let pendingSurfaces = null;
   const applySurfaces = (surfaces) => {
     engine.syncSurfaces(surfaces);
-    if (engine.renderingPaused) onPaused();
+    if (engine.renderingPaused || engine.fullscreenActive) onPaused();
   };
   channel.onmessage = (message) => {
     const event = readSnowStream(message);
@@ -1827,7 +1827,7 @@ export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, on
       case "envChanged":
         gotEnv = true;
         engine.setEnvironment(payload);
-        if (engine.renderingPaused) onPaused();
+        if (engine.renderingPaused || engine.fullscreenActive || payload.interactiveMode === false) onPaused();
         break;
       case "surfaces":
         if (initializing) pendingSurfaces = payload;
@@ -1886,9 +1886,20 @@ function bootLive(canvas) {
   });
 
   const pointer = { x: 0, y: 0, inside: false };
+  let capturedId = null;
+  const cancelInteraction = () => {
+    engine.cancelInteraction();
+    pointer.inside = false;
+    hover.update(false);
+    if (capturedId !== null) {
+      try { canvas.releasePointerCapture?.(capturedId); } catch { /* already released */ }
+      capturedId = null;
+    }
+  };
   const applyConfig = (cfg) => {
     if (!cfg || typeof cfg !== "object") return;
     engine.setConfig(cfg);
+    if (!engine.config.interactiveMode) cancelInteraction();
     audio.setEnabled(!!cfg.audioEnabled);
     audio.setVolume(cfg.audioVolume ?? 0.45);
   };
@@ -1915,7 +1926,7 @@ function bootLive(canvas) {
   };
 
   if (core && typeof core.invoke === "function" && typeof core.Channel === "function") {
-    bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused: () => hover.update(false) });
+    bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused: cancelInteraction });
   } else {
     engine.syncSurfaces({
       tsMs: 1,
@@ -1941,6 +1952,7 @@ function bootLive(canvas) {
     if (engine.pointerDown(p.x, p.y)) {
       try {
         canvas.setPointerCapture?.(event.pointerId);
+        capturedId = event.pointerId;
       } catch {
         /* capture is best-effort */
       }
@@ -1948,18 +1960,19 @@ function bootLive(canvas) {
   });
   const release = (event) => {
     const p = localPoint(event);
+    if (capturedId !== null && event.pointerId !== capturedId) return;
+    capturedId = null;
     engine.pointerUp(p.x, p.y);
   };
   window.addEventListener("pointerup", release);
-  window.addEventListener("pointercancel", () => engine.pointerLeave());
-  window.addEventListener("blur", () => {
-    engine.pointerLeave();
-    hover.update(false);
-  });
+  window.addEventListener("pointercancel", cancelInteraction);
+  window.addEventListener("blur", cancelInteraction);
+  window.addEventListener("pagehide", cancelInteraction);
   window.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    engine.pointerLeave();
-    hover.update(false);
+    if (event.key === "Escape") {
+      engine.setConfig({ interactiveMode: false });
+      cancelInteraction();
+    }
   });
 
   const loop = createSnowLoop({
@@ -1970,7 +1983,7 @@ function bootLive(canvas) {
     raf: (fn) => requestAnimationFrame(fn),
     onAfterDraw: () => {
       playEvents();
-      const hit = engine.dragging || (pointer.inside && !!engine.hitTest(pointer.x, pointer.y));
+      const hit = engine.config.interactiveMode && (engine.dragging || (pointer.inside && !!engine.hitTest(pointer.x, pointer.y)));
       hover.update(hit);
     },
   });

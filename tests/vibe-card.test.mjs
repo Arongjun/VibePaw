@@ -206,3 +206,33 @@ test("DailyTokenReport with grok / cursor tokens renders with friendly labels an
   });
   assert.equal(ach.hasAi, true);
 });
+
+test("a batch counts each completed tool, celebrates once and resets dedup at local midnight", async () => {
+  const { createStatsTracker } = await import("../src/vibe-card.js");
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const src = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  let now = new Date(2026, 11, 12, 23, 59, 55).getTime();
+  const stats = createStatsTracker({ now: () => now });
+  let cheers = 0;
+  const noop = () => {};
+  const apply = runInNewContext(src.slice(src.indexOf("function applyAiStatuses"), src.indexOf("function formatAiDetail")) + "\napplyAiStatuses", {
+    stats, S: { mcpAiMap: new Map(), aiEnabled: true, hearts: [] },
+    prevAiStates: new Map(), filterEnabledAiStatuses: rows => rows, isAiWaitingDetail: () => false,
+    lastExternalBubbleAt: 0, performance: { now: () => now },
+    encourage: { onAiDone() { cheers++; } }, buildEncourageContext: noop,
+    spawnHearts: noop, spawnAiHeadStars: noop, getActiveSkinId: noop,
+    renderAiBar: noop, renderAiMenuList: noop, syncHitShape: noop, updateMenuState: noop, wakeFrame: noop,
+  });
+  const batch = ["Claude", "Codex"].map(name => ({ id: name, name, state: "attention" }));
+  apply(batch);
+  apply(batch);
+  assert.equal(cheers, 1);
+  assert.deepEqual(stats.getSnapshot().aiRounds, { Claude: 1, Codex: 1 });
+  stats.recordAiDone("Claude");
+  assert.equal(stats.getSnapshot().aiTotal, 2);
+  now += 10000;
+  apply([]);
+  apply(batch);
+  assert.deepEqual(stats.getSnapshot().aiRounds, { Claude: 1, Codex: 1 });
+});
