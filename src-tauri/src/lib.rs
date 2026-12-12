@@ -1565,7 +1565,8 @@ fn reveal_app_in_finder(window: tauri::WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
-    if !matches!(skin.as_str(), "dimo" | "cat" | "doll" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
+    let skin = custom_pets::resolve_legacy_skin(skin.as_str()).to_string();
+    if !matches!(skin.as_str(), "dimo" | "cat" | "naiwa" | "usagi" | "hellokitty" | "rilakkuma" | "capybara") {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
     emit_pet_command(&app, format!("skin:{skin}"));
@@ -1716,7 +1717,7 @@ pub fn run() {
             let sep1 = PredefinedMenuItem::separator(app)?;
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
-            let doll = CheckMenuItem::with_id(app, "skin:doll", "帽兜娃娃", true, false, None::<&str>)?;
+            let naiwa = CheckMenuItem::with_id(app, "skin:naiwa", "圣诞奶娃", true, false, None::<&str>)?;
             let usagi = CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
             let hellokitty = CheckMenuItem::with_id(app, "skin:hellokitty", "Hello Kitty", true, false, None::<&str>)?;
             let rilakkuma = CheckMenuItem::with_id(app, "skin:rilakkuma", "轻松熊", true, false, None::<&str>)?;
@@ -1729,7 +1730,7 @@ pub fn run() {
                 app,
                 "切换宠物",
                 true,
-                &[&cat, &dimo, &doll, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste, &workshop_file],
+                &[&cat, &dimo, &naiwa, &usagi, &hellokitty, &rilakkuma, &capybara, &pet_sep, &workshop_item, &workshop_paste, &workshop_file],
             )?;
 
             #[cfg(target_os = "macos")]
@@ -1953,7 +1954,7 @@ pub fn run() {
                 skins: vec![
                     ("cat".to_string(), cat),
                     ("dimo".to_string(), dimo),
-                    ("doll".to_string(), doll),
+                    ("naiwa".to_string(), naiwa),
                     ("usagi".to_string(), usagi),
                     ("hellokitty".to_string(), hellokitty),
                     ("rilakkuma".to_string(), rilakkuma),

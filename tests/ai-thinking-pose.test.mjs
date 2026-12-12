@@ -597,7 +597,7 @@ test("shouldActivateAiThinking enforces priority interrupts and all 8 pet engine
     "src/pet/live3d-capybara.js",
     "src/pet/live3d-dimo.js",
     "src/pet/live3d-cat.js",
-    "src/pet/live3d-doll.js",
+    "src/pet/live3d-naiwa.js",
     "src/pet/live3d-usagi.js",
     "src/pet/live3d-hellokitty.js",
     "src/pet/live3d-rilakkuma.js",

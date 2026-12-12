@@ -1177,31 +1177,31 @@ const SKIN_CARD_THEME = {
       ink3: "#7c756b",
     },
   },
-  doll: {
-    edition: "NO.04 · COZY HOODIE",
-    cnName: "帽兜娃娃",
-    enName: "Hoodie Doll",
+  naiwa: {
+    edition: "NO.04 · SANTA NAIWA",
+    cnName: "圣诞奶娃",
+    enName: "Santa Naiwa",
     dark: {
-      mat: "#0c0f17",
-      sheet: "#141925",
-      stageA: "#222b40",
-      stageB: "#10141f",
-      accent: "#e89282",
-      glow: "#7ca5e0",
-      ink1: "#f6f2ed",
-      ink2: "#d2cdd6",
-      ink3: "#888796",
+      mat: "#130b0a",
+      sheet: "#1c1110",
+      stageA: "#3a1a17",
+      stageB: "#150d0c",
+      accent: "#f0c24a",
+      glow: "#e2574a",
+      ink1: "#fbf4ee",
+      ink2: "#e0d0c8",
+      ink3: "#9a8580",
     },
     light: {
-      mat: "#ebe7e2",
-      sheet: "#f9f7f4",
+      mat: "#efe4dc",
+      sheet: "#fdf6f0",
       stageA: "#ffffff",
-      stageB: "#f1ece6",
-      accent: "#a84a3d",
-      glow: "#7ea1d4",
-      ink1: "#1f1c1a",
-      ink2: "#4b4540",
-      ink3: "#7d766f",
+      stageB: "#f6e8dc",
+      accent: "#a8322a",
+      glow: "#e6b23e",
+      ink1: "#2a1512",
+      ink2: "#5a3a33",
+      ink3: "#86685f",
     },
   },
   usagi: {
@@ -1444,7 +1444,9 @@ export function renderVibeCardDataUrl({
   const c = out.getContext("2d");
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
-  const skinId = skin?.id || "capybara";
+  const rawSkinId = skin?.id || "capybara";
+  // 旧版帽兜娃娃 doll / hoodie 已迁移为圣诞奶娃
+  const skinId = rawSkinId === "doll" || rawSkinId === "hoodie" || rawSkinId === "santa_naiwa" ? "naiwa" : rawSkinId;
   const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.capybara;
   const pal = isLight ? theme.light : theme.dark;
 

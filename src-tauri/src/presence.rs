@@ -37,7 +37,7 @@ const SETTINGS_MAX_BYTES: usize = 4096;
 const ALLOWED_PET_KINDS: &[&str] = &[
     "cat",
     "dimo",
-    "doll",
+    "naiwa",
     "usagi",
     "hellokitty",
     "rilakkuma",
@@ -228,7 +228,7 @@ impl PresenceState {
 
     /// 同步当前宠种：仅接受内置 ID 或 `custom`（自创宠统一归一，绝不泄宠名/蓝图）。
     fn set_pet_kind(&self, kind: &str) -> Result<(), String> {
-        let kind = kind.trim();
+        let kind = crate::custom_pets::resolve_legacy_skin(kind.trim());
         if !is_allowed_pet_kind(kind) {
             return Err("invalid_pet_kind".to_string());
         }
@@ -743,7 +743,7 @@ mod tests {
         for k in [
             "cat",
             "dimo",
-            "doll",
+            "naiwa",
             "usagi",
             "hellokitty",
             "rilakkuma",
@@ -768,8 +768,11 @@ mod tests {
         }
         state.set_pet_kind("custom").unwrap();
         assert_eq!(attempted_heartbeat(&state).unwrap().1, "custom");
+        state.set_pet_kind("naiwa").unwrap();
+        assert_eq!(attempted_heartbeat(&state).unwrap().1, "naiwa");
+        // 旧版帽兜娃娃 ID 迁移为圣诞奶娃后上报
         state.set_pet_kind("doll").unwrap();
-        assert_eq!(attempted_heartbeat(&state).unwrap().1, "doll");
+        assert_eq!(attempted_heartbeat(&state).unwrap().1, "naiwa");
     }
 
     #[test]

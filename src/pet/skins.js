@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（小黑、迪莫、帽兜娃娃、乌萨奇、Hello Kitty、轻松熊、水豚噜噜）
+ * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（小黑、迪莫、圣诞奶娃、乌萨奇、Hello Kitty、轻松熊、水豚噜噜）
+ * 旧版「帽兜娃娃」(doll / hoodie) 已由「圣诞奶娃」(naiwa) 替换，老用户持久化 ID 经 resolveSkinId 平滑迁移。
  */
 export const SKINS = [
   {
@@ -32,16 +33,16 @@ export const SKINS = [
     },
   },
   {
-    id: "doll",
-    name: "帽兜娃娃",
-    tag: "帽兜娃娃 · 冰系",
-    live3d: "doll",
+    id: "naiwa",
+    name: "圣诞奶娃",
+    tag: "圣诞奶娃 · 暖冬红绒",
+    live3d: "naiwa",
     accent: {
-      main: "#5EA0EB",
-      soft: "#DCEBFF",
-      line: "rgba(58,76,114,0.82)",
-      text: "#2F436E",
-      glow: "169,200,242",
+      main: "#C83E32",
+      soft: "#FDF6F0",
+      line: "rgba(122,42,32,0.82)",
+      text: "#7A2A20",
+      glow: "255,210,63",
     },
   },
   {
@@ -97,3 +98,16 @@ export const SKINS = [
     },
   },
 ];
+
+/** 已下线皮肤 ID → 现役皮肤 ID（帽兜娃娃 doll / hoodie → 圣诞奶娃 naiwa）。 */
+export const LEGACY_SKIN_ALIASES = Object.freeze({
+  doll: "naiwa",
+  hoodie: "naiwa",
+  santa_naiwa: "naiwa",
+});
+
+/** 把任意持久化/外部传入的皮肤 ID 解析为现役内置 ID（未知 ID 原样返回，交由调用方回退）。 */
+export function resolveSkinId(id) {
+  const raw = typeof id === "string" ? id.trim() : "";
+  return LEGACY_SKIN_ALIASES[raw] || raw;
+}

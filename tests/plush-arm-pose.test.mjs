@@ -161,7 +161,7 @@ test("smart headwear rules replace Hello Kitty bow on headphones/crown and prese
     const st = resolveHeadwearState("hellokitty", acc);
     assert.equal(st.hideNative, false, `hellokitty ${acc} should keep bow`);
   }
-  for (const skin of ["rilakkuma", "usagi", "dimo", "doll", "cat"]) {
+  for (const skin of ["rilakkuma", "usagi", "dimo", "cat"]) {
     for (const acc of ["none", "crown", "headphones", "halo", "visor"]) {
       assert.equal(resolveHeadwearState(skin, acc).hideNative, false);
     }

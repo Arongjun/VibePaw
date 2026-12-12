@@ -1362,7 +1362,8 @@ impl BridgeState {
                 let skin = args
                     .get("skin")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| "skin is required (dimo|cat|doll|usagi|hellokitty|rilakkuma|capybara)".to_string())?;
+                    .map(custom_pets::resolve_legacy_skin)
+                    .ok_or_else(|| "skin is required (dimo|cat|naiwa|usagi|hellokitty|rilakkuma|capybara)".to_string())?;
                 if !custom_pets::is_builtin_skin(skin) {
                     return Err(format!("unknown skin: {skin}"));
                 }
@@ -2521,9 +2522,13 @@ mod tests {
             0
         );
 
+        st.handle_mcp_tool(None, "switch_skin", &json!({ "skin": "naiwa" }))
+            .unwrap();
+        assert_eq!(st.snapshot_json()["skin"], "naiwa");
+        // 旧版帽兜娃娃 ID 平滑迁移为圣诞奶娃
         st.handle_mcp_tool(None, "switch_skin", &json!({ "skin": "doll" }))
             .unwrap();
-        assert_eq!(st.snapshot_json()["skin"], "doll");
+        assert_eq!(st.snapshot_json()["skin"], "naiwa");
         assert!(st
             .handle_mcp_tool(None, "switch_skin", &json!({ "skin": "bad" }))
             .is_err());

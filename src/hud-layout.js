@@ -37,7 +37,7 @@ export const SKIN_TOP_RATIO = Object.freeze({
   hellokitty: 0.272, // 实测 147/520 = 0.283（蝴蝶结与耳尖）
   rilakkuma: 0.278,  // 实测 150/520 = 0.288（圆熊耳）
   dimo: 0.278,       // 实测 151/520 = 0.290（耳朵与头顶）
-  doll: 0.368,       // 实测 199/520 = 0.383（帽兜）
+  naiwa: 0.208,    // 实测 112/520 = 0.215（圣诞红绒帽帽尖）
   custom: 0.170,     // 3D 工坊自创角色（高耳/帽子）
 });
 
@@ -52,7 +52,7 @@ export const SKIN_HEADPOINT_CLEARANCE = Object.freeze({
   hellokitty: 24,
   rilakkuma: 22,
   dimo: 30,
-  doll: 26,
+  naiwa: 18,
   custom: 42,
 });
 

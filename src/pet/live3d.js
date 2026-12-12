@@ -4,14 +4,14 @@
 // 3D 键盘宠按需动态加载入口：只加载当前激活皮肤的 3D 引擎，显著降低启动内存、包解析耗时与空闲功耗。
 //   小黑        -> ./live3d-cat.js
 //   迪莫        -> ./live3d-dimo.js
-//   帽兜娃娃    -> ./live3d-doll.js
+//   圣诞奶娃    -> ./live3d-naiwa.js（旧版帽兜娃娃 doll / hoodie 与 santa_naiwa 别名平滑迁移至此）
 //   乌萨奇      -> ./live3d-usagi.js
 //   Hello Kitty -> ./live3d-hellokitty.js
 //   轻松熊      -> ./live3d-rilakkuma.js
 //   水豚噜噜    -> ./live3d-capybara.js
 const SKIN_LOADERS = {
   dimo: () => import("./live3d-dimo.js").then((m) => m.createDimoLive),
-  doll: () => import("./live3d-doll.js").then((m) => m.createDollLive),
+  naiwa: () => import("./live3d-naiwa.js").then((m) => m.createNaiwaLive),
   usagi: () => import("./live3d-usagi.js").then((m) => m.createUsagiLive),
   hellokitty: () => import("./live3d-hellokitty.js").then((m) => m.createHelloKittyLive),
   rilakkuma: () => import("./live3d-rilakkuma.js").then((m) => m.createRilakkumaLive),
@@ -20,7 +20,11 @@ const SKIN_LOADERS = {
   cat: () => import("./live3d-cat.js").then((m) => m.createCatLive),
 };
 
+// 已下线的旧 3D 皮肤 ID → 现役皮肤（老用户持久化的 doll / hoodie 自动加载圣诞奶娃，绝不白屏）
+export const LEGACY_LIVE3D_ALIASES = Object.freeze({ doll: "naiwa", hoodie: "naiwa", santa_naiwa: "naiwa" });
+
 export async function createLiveCat(canvas, design = "capybara", blueprint = null) {
+  design = LEGACY_LIVE3D_ALIASES[design] || design;
   const loader = SKIN_LOADERS[design] || SKIN_LOADERS.capybara;
   const create = await loader();
   return design === "custom" ? create(canvas, blueprint) : create(canvas);
