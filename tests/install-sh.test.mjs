@@ -209,10 +209,10 @@ test(
     "https://dl.vibepaw.app.evil.com/malware.dmg",
     "https://dl.vibepaw.app:8443/releases/evil.dmg",
     "https://github.com/Arongjun/VibePaw-evil/releases/download/v1/a.dmg",
-    "https://dl.vibepaw.app/releases/v1.9.0/../evil.dmg",
-    "https://dl.vibepaw.app/releases/v1.9.0/VibePaw_1.9.0_x64.dmg",
+    `https://dl.vibepaw.app/releases/v${pkgVersion}/../evil.dmg`,
+    `https://dl.vibepaw.app/releases/v${pkgVersion}/VibePaw_${pkgVersion}_x64.dmg`,
   ]) {
-    const curlResponse = JSON.stringify({ version: "1.9.0", downloads: { mac_arm64: url },
+    const curlResponse = JSON.stringify({ version: pkgVersion, downloads: { mac_arm64: url },
       aliases: { mac_arm64: "https://dl.vibepaw.app/latest/VibePaw-macOS-arm64.dmg" } });
     assert.notEqual(runDryRun({ curlResponse }).status, 0);
   }

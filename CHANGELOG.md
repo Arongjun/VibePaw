@@ -2,6 +2,28 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.1] - 2026-12-13
+
+### 中文
+
+- **冬日飘雪 v2 完全重写**：消除闪屏，截屏默认能捕捉到飘雪，雪花按桌面窗口真实 `zOrder` 被遮挡。修复 macOS 原生 KVO 崩溃和满屏飘雪贴顶的问题（`layer=26` / `Y=0`），稳态 CPU 占用从约 72% 降到不足 2%。
+- **圣诞奶蛙 1:1 像素叠图精雕**：仅在打字时平滑显出键盘，持续移动鼠标才短暂显出鼠标。光标移向左侧时，还原原版 1:1 侧身瞟向用户的神态。桌面端、官网和文档统一采用「圣诞奶蛙」。
+- **全栈 P0/P1 稳定性与安全加固**：
+  - 消除托盘 AB-BA 死锁。AI 监控在冷启动或禁用时默认不启动采集；跨进程写入不再丢失宠物库数据，覆盖确认强绑定到精确的宠物 ID。
+  - 保护工坊草稿，桌面提醒不再遮挡桌宠，优化 8 款 3D 桌宠（含自创桌宠）在 125% 缩放下的性能。
+  - 安装脚本独立从 GitHub 获取权威 SHA-256 摘要并校验安装包，安装失败可原子回滚。Claude Hook 保留用户编辑过的指纹和自定义钩子，`--dry-run` 不输出敏感设置或命令正文。
+  - 下载续传严格校验 `If-Range` 并保留 `416` 响应及 `Content-Range`；发布工作流彻底移除遗留 R2 任务。
+
+### English
+
+- **Winter Snow v2, rebuilt from scratch**: Eliminates flicker, makes snow visible in screenshots by default, and respects the desktop's actual window `zOrder` for occlusion. Fixes the native macOS KVO crash and full-screen snow getting stuck at the top (`layer=26` / `Y=0`). Steady-state CPU usage drops from about 72% to under 2%.
+- **Santa Naiwa, refined against a 1:1 pixel overlay**: The keyboard fades in only while typing, and the mouse appears briefly only after sustained pointer movement. Moving the pointer left restores the original pixel-matched sideways glance. The desktop app, website, and docs now consistently use the Santa Naiwa name.
+- **Full-stack P0/P1 stability and security hardening**:
+  - Eliminates the tray's AB-BA deadlock. AI monitoring fails closed at cold start or when disabled. Concurrent processes no longer lose pet library data, and overwrite confirmation is bound to the exact pet ID.
+  - Protects Workshop drafts, keeps all desktop notifications clear of the pet, and improves performance at 125% scaling across all eight 3D pet renderers, including custom pets.
+  - The installer independently verifies SHA-256 digests from GitHub and rolls back atomically on failure. Claude Hook preserves edited fingerprints and custom hooks; `--dry-run` redacts sensitive settings and command contents.
+  - Resumed downloads validate `If-Range` and preserve `416` responses and `Content-Range`. The release workflow no longer contains any legacy R2 jobs.
+
 ## [1.9.0] - 2026-12-12
 
 ### Added

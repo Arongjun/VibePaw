@@ -72,7 +72,7 @@ export const BUILTIN_PET_KINDS = Object.freeze([
   "cat",
   "dimo",
   "naiwa",
-  // 旧版客户端（v1.9.0 之前的帽兜娃娃）仍可能上报 doll，保留兼容
+  // 使用帽兜娃娃的旧版客户端仍可能上报 doll，保留兼容
   "doll",
   "usagi",
   "hellokitty",

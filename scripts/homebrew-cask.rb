@@ -3,7 +3,7 @@
 # 安装命令：brew install --cask arongjun/tap/vibepaw
 
 cask "vibepaw" do
-  version "1.9.0"
+  version "1.9.1"
 
   on_arm do
     sha256 "@MAC_ARM64_SHA256@"
