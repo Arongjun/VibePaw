@@ -145,8 +145,8 @@ at_least() {
   }'
 }
 
-# Parse JSON as data, never as shell or JavaScript source. Bind both the URL
-# and the digest to the exact version and CPU, never a moving /latest alias.
+# The mirror supplies a version and download URL, never the trusted digest.
+# Parse all responses as data, not as shell or JavaScript source.
 MANIFEST="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 15 "$MANIFEST_URL")" ||
   fail "Cannot fetch downloads manifest. Existing installation left intact."
 RESOLVED="$(osascript -l JavaScript -e '
@@ -156,14 +156,14 @@ RESOLVED="$(osascript -l JavaScript -e '
     if (typeof m.version !== "string" || typeof url !== "string" ||
         (m.tag !== undefined && m.tag !== "v" + m.version) ||
         /\s/.test(m.version + url) ||
-        (m.sha256 !== undefined && (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))))
+        (m.sha256 !== undefined && (typeof hash !== "string" || hash.length !== 64 || !/^[a-fA-F0-9]{64}$/.test(hash))))
       throw Error("Invalid download manifest");
-    return [m.version, url, hash].join(" ");
+    return [m.version, url, hash.toLowerCase()].join(" ");
   }' "$MANIFEST" "$PLATFORM_KEY")" || fail "Invalid downloads manifest."
 RESOLVED_VERSION="${RESOLVED%% *}"
 REST="${RESOLVED#* }"
 DOWNLOAD_URL="${REST%% *}"
-EXPECTED_SHA="${REST#* }"
+MIRROR_SHA="${REST#* }"
 valid_version "$RESOLVED_VERSION" || fail "Invalid release version."
 is_allowed_url "$DOWNLOAD_URL" || fail "Untrusted download URL."
 ASSET="VibePaw_${RESOLVED_VERSION}_${FALLBACK_SUFFIX}.dmg"
@@ -176,25 +176,32 @@ at_least "$RESOLVED_VERSION" "$FALLBACK_VERSION" || fail "Release predates this 
 printf 'VibePaw macOS Installer\n  Architecture : %s\n  Version      : v%s\n  Download URL : %s\n  Target App   : %s\n' \
   "$ARCH_LABEL" "$RESOLVED_VERSION" "$DOWNLOAD_URL" "$TARGET_APP"
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf '[dry-run] Verify SHA-256, stage and verify signed app, quit target instance, swap and launch.\n'
+  printf '[dry-run] Verify SHA-256 against tagged GitHub release, stage and verify signed app, quit target instance, swap and launch.\n'
   exit 0
 fi
 
-# Older downloads manifests do not carry hashes. Use the same tagged release
-# on GitHub, or stop. Never silently substitute the script's built-in version.
-if [ "$EXPECTED_SHA" = "-" ]; then
-  RELEASE="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 15 \
-    "https://api.github.com/repos/Arongjun/VibePaw/releases/tags/v$RESOLVED_VERSION")" ||
-    fail "Cannot fetch tagged release SHA-256."
-  EXPECTED_SHA="$(osascript -l JavaScript -e '
-    function run(args) {
-      const release = JSON.parse(args[0]);
-      const files = release.assets.filter(a => a.name === args[1]);
-      if (release.draft || release.tag_name !== args[2] || files.length !== 1 ||
-          !/^sha256:[a-f0-9]{64}$/.test(files[0].digest)) throw Error("Missing SHA-256");
-      return files[0].digest.slice(7);
-    }' "$RELEASE" "$ASSET" "v$RESOLVED_VERSION")" || fail "Cannot verify tagged installer digest."
-fi
+verify_fail() {
+  fail "$* No changes were made to the installed app. Download and verify manually at https://github.com/Arongjun/VibePaw/releases/tag/v$RESOLVED_VERSION"
+}
+
+# Always fetch publisher metadata from the fixed API host, without redirects
+# or user curl configuration. A mirror digest can only corroborate it.
+RELEASE="$(curl -q -fsS --proto '=https' --connect-timeout 6 --max-time 15 \
+  "https://api.github.com/repos/Arongjun/VibePaw/releases/tags/v$RESOLVED_VERSION")" ||
+  verify_fail "Cannot fetch tagged GitHub release SHA-256."
+EXPECTED_SHA="$(osascript -l JavaScript -e '
+  function run(args) {
+    const release = JSON.parse(args[0]);
+    const files = release.assets.filter(a => a.name === args[1]);
+    const digest = files.length === 1 ? files[0].digest : null;
+    if (release.draft || release.tag_name !== args[2] ||
+        typeof digest !== "string" || digest.length !== 71 || !/^sha256:[a-fA-F0-9]{64}$/.test(digest))
+      throw Error("Missing or invalid SHA-256 for the exact tagged asset");
+    return digest.slice(7).toLowerCase();
+  }' "$RELEASE" "$ASSET" "v$RESOLVED_VERSION")" ||
+  verify_fail "Cannot verify tagged GitHub installer digest."
+[ "$MIRROR_SHA" = "-" ] || [ "$MIRROR_SHA" = "$EXPECTED_SHA" ] ||
+  verify_fail "Mirror SHA-256 does not match the tagged GitHub release."
 
 USE_SUDO=0
 if [ ! -w "$INSTALL_DIR" ] || { [ -e "$TARGET_APP" ] && [ ! -w "$TARGET_APP" ]; }; then
@@ -326,8 +333,8 @@ DMG_PATH="$TMP_DIR/VibePaw.dmg"
 printf '==> Downloading and verifying %s ...\n' "$ASSET"
 curl -fL --proto '=https' --proto-redir '=https' --progress-bar --connect-timeout 15 --max-time 600 \
   --speed-limit 1024 --speed-time 30 --retry 2 -o "$DMG_PATH" "$DOWNLOAD_URL"
-actual="$(shasum -a 256 < "$DMG_PATH")"
-[ "${actual%% *}" = "$EXPECTED_SHA" ] || fail "DMG SHA-256 mismatch."
+actual="$(shasum -a 256 < "$DMG_PATH")" || verify_fail "Cannot compute DMG SHA-256."
+[ "${actual%% *}" = "$EXPECTED_SHA" ] || verify_fail "DMG SHA-256 does not match the tagged GitHub release."
 
 mkdir "$MOUNT_DIR"
 hdiutil attach "$DMG_PATH" -nobrowse -readonly -mountpoint "$MOUNT_DIR" >/dev/null

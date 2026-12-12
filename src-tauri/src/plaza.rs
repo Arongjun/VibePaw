@@ -197,6 +197,7 @@ fn fire_adopt_count(code: String) {
 #[serde(rename_all = "camelCase")]
 pub struct PlazaAdoptResult {
     pub status: String, // "adopted" | "already_exists"
+    pub revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<custom_pets::ApplyOutcome>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,15 +213,18 @@ fn adopt_insert(
     match bridge_state.custom_pets().insert_new_pet_only(blueprint) {
         Ok(outcome) => Ok(PlazaAdoptResult {
             status: "adopted".to_string(),
+            revision: outcome.revision,
             outcome: Some(outcome),
             existing_id: None,
             existing_name: None,
         }),
         Err(InsertNewPetError::AlreadyExists {
+            revision,
             existing_id,
             existing_name,
         }) => Ok(PlazaAdoptResult {
             status: "already_exists".to_string(),
+            revision,
             outcome: None,
             existing_id: Some(existing_id),
             existing_name: Some(existing_name),
@@ -260,7 +264,8 @@ pub async fn adopt_plaza_pet(
     Ok(result)
 }
 
-/// `main` 专属：二次确认后的显式覆盖领养（可撤销快照）。
+/// `main` only. Keep `blueprint` and `code`; confirmation must also pass the
+/// `expectedExistingId` from the chosen conflict in `adopt_plaza_pet`.
 #[tauri::command]
 pub async fn overwrite_plaza_pet(
     window: tauri::WebviewWindow,
@@ -268,6 +273,7 @@ pub async fn overwrite_plaza_pet(
     app: tauri::AppHandle,
     blueprint: Value,
     code: Option<String>,
+    expected_existing_id: Option<String>,
 ) -> Result<custom_pets::ApplyOutcome, String> {
     crate::require_main_window(window.label(), "overwrite_plaza_pet")?;
     if let Some(c) = code.as_deref() {
@@ -275,7 +281,9 @@ pub async fn overwrite_plaza_pet(
             return Err("invalid_code".to_string());
         }
     }
-    let outcome = bridge_state.custom_pets().overwrite_confirmed_pet(&blueprint)?;
+    let outcome = bridge_state
+        .custom_pets()
+        .overwrite_confirmed_pet(&blueprint, expected_existing_id.as_deref())?;
     bridge_state.emit_apply_outcome(Some(&app), &outcome, "adopt");
     if let Some(c) = code {
         fire_adopt_count(c);
@@ -652,11 +660,13 @@ mod tests {
         let bp = sample_bp("plaza-pet-1", "广场小猫");
         let first = adopt_insert(&state, &bp).unwrap();
         assert_eq!(first.status, "adopted");
-        assert!(first.outcome.is_some());
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.outcome.unwrap().revision, first.revision);
 
         // 同名同作者重复领养 → already_exists，绝不静默覆盖
         let again = adopt_insert(&state, &bp).unwrap();
         assert_eq!(again.status, "already_exists");
+        assert_eq!(again.revision, first.revision);
         assert_eq!(again.existing_id.as_deref(), Some("plaza-pet-1"));
         assert!(again.existing_name.is_some());
     }

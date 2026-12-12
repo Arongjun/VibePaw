@@ -273,6 +273,7 @@ pub(crate) fn handle_offline_readonly_tool(
                 "builtin": builtin,
                 "custom": custom,
                 "total_custom_pets": custom.len(),
+                "revision": file.revision,
             })))
         }
         "export_pet" => {
@@ -302,6 +303,7 @@ pub(crate) fn handle_offline_readonly_tool(
             Some(Ok(json!({
                 "ok": true,
                 "offline": true,
+                "revision": file.revision,
                 "id": pet["id"],
                 "name": pet["name"],
                 "share_code": custom_pets::encode_pet_share_code(&pet),
@@ -589,7 +591,7 @@ mod tests {
         let store_path = dir.path().join("custom-pets.json");
         let store = custom_pets::CustomPetsStore::open_at(store_path.clone());
         store
-            .overwrite_confirmed_pet(&json!({
+            .insert_new_pet_only(&json!({
                 "id": "offline-cat",
                 "name": "离线小猫",
                 "author": "Tester",
@@ -620,6 +622,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(list["total_custom_pets"], 1);
+        assert_eq!(list["revision"], 1);
 
         let exp = handle_offline_readonly_tool(
             "export_pet",

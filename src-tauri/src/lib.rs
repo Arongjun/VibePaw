@@ -1262,8 +1262,8 @@ fn sync_bridge_state(
 }
 
 #[tauri::command]
-fn load_custom_pets_store(
-    window: tauri::WebviewWindow,
+fn load_custom_pets_store<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
 ) -> Result<custom_pets::CustomPetsFile, String> {
     require_main_window(window.label(), "load_custom_pets_store")?;
@@ -1271,19 +1271,43 @@ fn load_custom_pets_store(
 }
 
 #[tauri::command]
-fn sync_custom_pets_store(
-    window: tauri::WebviewWindow,
+fn sync_custom_pets_store<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     pets: Vec<serde_json::Value>,
     active_custom_pet_id: Option<String>,
     merge_with_disk: Option<bool>,
+    expected_revision: Option<u64>,
 ) -> Result<custom_pets::CustomPetsFile, String> {
     require_main_window(window.label(), "sync_custom_pets_store")?;
     bridge.custom_pets().sync_from_frontend(
         pets,
         active_custom_pet_id,
         merge_with_disk.unwrap_or(false),
+        expected_revision,
     )
+}
+
+#[tauri::command]
+fn set_active_custom_pet<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    active_custom_pet_id: Option<String>,
+) -> Result<custom_pets::CustomPetsFile, String> {
+    require_main_window(window.label(), "set_active_custom_pet")?;
+    bridge
+        .custom_pets()
+        .set_active_custom_pet(active_custom_pet_id.as_deref())
+}
+
+#[tauri::command]
+fn delete_custom_pet<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    pet_id: String,
+) -> Result<custom_pets::CustomPetsFile, String> {
+    require_main_window(window.label(), "delete_custom_pet")?;
+    bridge.custom_pets().delete_custom_pet(&pet_id)
 }
 
 #[tauri::command]
@@ -1362,33 +1386,38 @@ fn save_agent_preview_pet(
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     blueprint: serde_json::Value,
     allow_overwrite: Option<bool>,
+    expected_existing_id: Option<String>,
 ) -> Result<custom_pets::ApplyOutcome, String> {
     require_main_window(window.label(), "save_agent_preview_pet")?;
-    let outcome = bridge
-        .custom_pets()
-        .import_pet(&blueprint, allow_overwrite.unwrap_or(false))?;
+    let outcome = bridge.custom_pets().import_pet(
+        &blueprint,
+        allow_overwrite.unwrap_or(false),
+        expected_existing_id.as_deref(),
+    )?;
     bridge.emit_apply_outcome(Some(&app), &outcome, "apply");
     Ok(outcome)
 }
 
 /// Main-window IPC contract for desktop imports and `save_agent_preview_pet`:
-/// call with `{ blueprint }` for an insert, retry with `allowOverwrite: true`
-/// only after confirming a duplicate (same ID or name + author). `already_exists:`
-/// and `library_full:` are stable error prefixes; validation and I/O errors also
-/// reject the invoke. Update the UI and local mirror only from the committed
-/// `ApplyOutcome` (`pet`, `pets`, `activeCustomPetId`, `totalCustomPets`,
-/// `overwritten`, `canUndo`). Desktop imports do not emit an Agent activation.
+/// call with `{ blueprint }` for an insert. After confirming a duplicate,
+/// pass both `allowOverwrite: true` and the exact `expectedExistingId`.
+/// `overwrite_target_mismatch:<id-or-missing>:<name>` requires new confirmation.
+/// Update the UI/mirror only from the committed `ApplyOutcome` with `revision`.
+/// Desktop imports do not emit an Agent activation.
 #[tauri::command]
-fn import_custom_pet(
-    window: tauri::WebviewWindow,
+fn import_custom_pet<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     blueprint: serde_json::Value,
     allow_overwrite: Option<bool>,
+    expected_existing_id: Option<String>,
 ) -> Result<custom_pets::ApplyOutcome, String> {
     require_main_window(window.label(), "import_custom_pet")?;
-    bridge
-        .custom_pets()
-        .import_pet(&blueprint, allow_overwrite.unwrap_or(false))
+    bridge.custom_pets().import_pet(
+        &blueprint,
+        allow_overwrite.unwrap_or(false),
+        expected_existing_id.as_deref(),
+    )
 }
 
 pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
@@ -2556,6 +2585,8 @@ pub fn run() {
             set_bridge_privacy,
             load_custom_pets_store,
             sync_custom_pets_store,
+            set_active_custom_pet,
+            delete_custom_pet,
             undo_last_custom_pet_change,
             get_agent_api_status,
             set_agent_api_enabled,
@@ -2572,6 +2603,7 @@ pub fn run() {
             autostart::get_autostart_state,
             autostart::set_autostart_enabled,
             ai_monitor::get_ai_statuses,
+            ai_monitor::set_ai_monitor_prefs,
             ai_monitor::set_ai_monitor_enabled,
             ai_monitor::dismiss_ai_tool,
             ai_monitor::focus_ai_tool,
@@ -2854,6 +2886,136 @@ mod tests {
         assert!(status_json.get("agentToken").is_none());
         assert!(status_json.get("agent_token").is_none());
         assert!(status_json.get("token").is_none());
+    }
+
+    #[test]
+    fn pet_library_ipc_rejects_stale_replacements_but_atomic_main_actions_preserve_agent_writes() {
+        use serde_json::{json, Value};
+        use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = Arc::new(custom_pets::CustomPetsStore::open_at(path.clone()));
+        let state = Arc::new(bridge::BridgeState::with_custom_pets(store));
+        let app = mock_builder()
+            .manage(state.clone())
+            .invoke_handler(restrict_snow_invokes(tauri::generate_handler![
+                load_custom_pets_store,
+                sync_custom_pets_store,
+                set_active_custom_pet,
+                delete_custom_pet,
+                import_custom_pet,
+            ]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = |label| {
+            WebviewWindowBuilder::new(&app, label, WebviewUrl::default())
+                .build()
+                .unwrap()
+        };
+        let ipc = |webview: &tauri::WebviewWindow<MockRuntime>, cmd: &str, args: Value| {
+            get_ipc_response(
+                webview,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: args.into(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|response| response.deserialize::<Value>().unwrap())
+        };
+
+        let main = window("main");
+        let imported = ipc(&main, "import_custom_pet", json!({
+            "blueprint": { "id": "desktop", "name": "Desktop" }
+        })).unwrap();
+        let old = ipc(&main, "load_custom_pets_store", json!({})).unwrap();
+        assert_eq!(imported["revision"], 1);
+        assert_eq!(old["revision"], imported["revision"]);
+
+        let agent = state.handle_mcp_tool(None, "preview_or_apply_pet", &json!({
+            "mode": "apply", "blueprint": { "id": "agent", "name": "Agent" }
+        })).unwrap();
+        assert_eq!(agent["status"], "applied");
+        assert_eq!(agent["revision"], 2);
+        let before = std::fs::read(&path).unwrap();
+
+        let mut replacement = json!({
+            "pets": old["pets"], "activeCustomPetId": "desktop", "mergeWithDisk": false,
+        });
+        assert_eq!(
+            ipc(&main, "sync_custom_pets_store", replacement.clone()).unwrap_err(),
+            "stale_store_revision:2"
+        );
+        replacement["expectedRevision"] = old["revision"].clone();
+        assert_eq!(
+            ipc(&main, "sync_custom_pets_store", replacement).unwrap_err(),
+            "stale_store_revision:2"
+        );
+        for label in ["pet-menu", "workshop", "updater", "snow-overlay", "snow-panel"] {
+            let non_main = window(label);
+            for (cmd, args) in [
+                ("set_active_custom_pet", json!({ "activeCustomPetId": "desktop" })),
+                ("delete_custom_pet", json!({ "petId": "agent" })),
+            ] {
+                let error = if label.starts_with("snow-") {
+                    format!("permission denied: {label} cannot invoke {cmd}")
+                } else {
+                    format!("unauthorized {cmd} caller: {label}")
+                };
+                assert_eq!(ipc(&non_main, cmd, args).unwrap_err(), error);
+            }
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        // The caller only knows the older desktop pet. Selecting it must not write
+        // the caller's stale list over the more recent Agent insert.
+        let selected = ipc(&main, "set_active_custom_pet", json!({ "activeCustomPetId": "desktop" })).unwrap();
+        assert_eq!(selected["activeCustomPetId"], "desktop");
+        assert_eq!(selected["pets"][0]["id"], "agent");
+        assert_eq!(selected["pets"][1]["id"], "desktop");
+        assert_eq!(selected["revision"], 3);
+        assert_eq!(
+            ipc(&main, "set_active_custom_pet", json!({ "activeCustomPetId": "missing" })).unwrap_err(),
+            "pet_not_found:missing"
+        );
+        assert_eq!(
+            ipc(&main, "delete_custom_pet", json!({ "petId": "custom:desktop" })).unwrap_err(),
+            "pet_not_found:custom:desktop"
+        );
+        let deleted = ipc(&main, "delete_custom_pet", json!({ "petId": "desktop" })).unwrap();
+        assert!(deleted["activeCustomPetId"].is_null());
+        assert_eq!(deleted["pets"], json!([selected["pets"][0]]));
+        assert_eq!(deleted["revision"], 4);
+        assert_eq!(
+            serde_json::to_value(custom_pets::CustomPetsStore::open_at(path.clone()).snapshot())
+                .unwrap(),
+            deleted
+        );
+
+        let mut overwrite = json!({
+            "blueprint": { "id": "incoming", "name": "Agent" },
+            "allowOverwrite": true,
+        });
+        assert_eq!(
+            ipc(&main, "import_custom_pet", overwrite.clone()).unwrap_err(),
+            "overwrite_target_mismatch:agent:Agent"
+        );
+        overwrite["expectedExistingId"] = json!("agent");
+        let overwritten = ipc(&main, "import_custom_pet", overwrite).unwrap();
+        assert_eq!(overwritten["revision"], 5);
+        assert_eq!(overwritten["pet"]["id"], "agent");
+        assert_eq!(overwritten["overwritten"], true);
     }
 
     #[test]

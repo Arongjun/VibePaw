@@ -265,17 +265,21 @@ function installFixture(t, fail = "", elevated = false, fresh = false) {
   const version = `${major}.${minor + 1}.0`;
   const asset = `VibePaw_${version}_aarch64.dmg`;
   const hash = createHash("sha256").update("data").digest("hex");
+  const tamperedHash = createHash("sha256").update("modified data").digest("hex");
   const manifest = {
     version,
     tag: "v" + version,
     downloads: { mac_arm64: `https://dl.vibepaw.app/releases/v${version}/${asset}` },
-    sha256: { mac_arm64: fail === "hash" ? "0".repeat(64) : hash },
+    sha256: { mac_arm64: fail === "hash" ? "0".repeat(64) : fail === "tampered-mirror" ? tamperedHash : hash },
   };
-  if (["legacy", "api"].includes(fail)) delete manifest.sha256;
+  if (fail === "legacy") delete manifest.sha256;
   fs.writeFileSync(path.join(dir, "manifest"), JSON.stringify(manifest));
   fs.writeFileSync(path.join(dir, "release"), JSON.stringify({
-    tag_name: "v" + version,
-    assets: [{ name: asset, digest: "sha256:" + hash }],
+    tag_name: "v" + (fail === "wrong-tag" ? pkgVersion : version),
+    assets: [{
+      name: fail === "wrong-asset" ? `VibePaw_${version}_x64.dmg` : asset,
+      digest: fail === "missing-digest" ? null : "sha256:" + hash + (fail === "invalid-digest" ? "\n" : ""),
+    }],
   }));
   mockAutomation(bin);
   writeExe(path.join(bin, "stat"), `#!${process.execPath}
@@ -288,8 +292,16 @@ import("node:fs").then(({ lstatSync }) => {
     uname: 'if [ "$1" = "-m" ]; then echo arm64; else echo Darwin; fi',
     curl: `case "$*" in
       *downloads.json*) [ "$FAIL" != manifest ] && cat "$TMPDIR/manifest" ;;
-      *api.github.com*) [ "$FAIL" != api ] && cat "$TMPDIR/release" ;;
-      *) while [ "$1" != -o ]; do shift; done; printf data > "$2" ;;
+      *" https://api.github.com/repos/Arongjun/VibePaw/releases/tags/v${version}")
+        echo authority >> "$LOG"; [ "$FAIL" != api ] && cat "$TMPDIR/release" ;;
+      *" https://dl.vibepaw.app/releases/v${version}/${asset}")
+        echo download >> "$LOG"
+        while [ "$1" != -o ]; do shift; done
+        case "$FAIL" in
+          tampered-mirror|tampered-file) printf 'modified data' > "$2" ;;
+          *) printf data > "$2" ;;
+        esac ;;
+      *) exit 1 ;;
     esac`,
     hdiutil: `echo "$1" >> "$LOG"
       if [ "$1" = attach ]; then
@@ -304,7 +316,7 @@ import("node:fs").then(({ lstatSync }) => {
       [ "$FAIL" != copy ] || exit 1
       cp "$1/new" "$2/new"`,
     codesign: '[ "$FAIL" != signature ]',
-    xattr: '[ "$FAIL" != quarantine ]',
+    xattr: 'echo xattr >> "$LOG"; [ "$FAIL" != quarantine ]',
     file: `if [ "$FAIL" = cpu ]; then echo 'Mach-O 64-bit executable x86_64'
       elif [ "$FAIL" = universal ]; then echo 'Mach-O universal binary with 2 architectures: [x86_64:Mach-O 64-bit executable x86_64] [arm64:Mach-O 64-bit executable arm64]'
       else echo 'Mach-O 64-bit executable arm64'; fi`,
@@ -350,7 +362,6 @@ import("node:fs").then(({ lstatSync }) => {
     const signalExit = { "attach-hup": 129, "lock-int": 130, "swap-term": 143, "launch-term": 143 }[fail];
     if (signalExit) assert.equal(result.status, signalExit, result.stderr);
     if (fail === "launch-term") assert.ok(!fs.existsSync(running));
-    if (fail === "hash") assert.doesNotMatch(history, /attach/);
     if (fail === "downgrade") assert.match(result.stderr, /downgrade/);
     if (fail === "quit") assert.match(result.stderr, /did not exit/);
     if (fail === "launch") assert.match(history, /open/);
@@ -358,8 +369,10 @@ import("node:fs").then(({ lstatSync }) => {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(fs.readdirSync(apps), ["VibePaw.app"]);
     assert.deepEqual(fs.readdirSync(target), ["new"]);
+    assert.match(history, /^authority\ndownload\n/);
     assert.match(history, /open/);
   }
+  return { result, history, running: fs.existsSync(running) };
 }
 
 test("same-volume install succeeds for ordinary and elevated paths with spaces, including legacy API digest", { skip: POSIX_SH_SKIP }, (t) => {
@@ -369,8 +382,28 @@ test("same-volume install succeeds for ordinary and elevated paths with spaces, 
 });
 
 test("manifest, digest, identity, architecture, version and exit failures leave original intact", { skip: POSIX_SH_SKIP }, (t) => {
-  for (const failure of ["manifest", "api", "hash", "copy", "signature", "quarantine", "bundle", "cpu", "version", "downgrade", "quit"]) {
+  for (const failure of ["manifest", "copy", "signature", "quarantine", "bundle", "cpu", "version", "downgrade", "quit"]) {
     installFixture(t, failure);
+  }
+});
+
+test("an altered mirror DMG cannot attest to itself; downloaded bytes must also match GitHub", { skip: POSIX_SH_SKIP }, (t) => {
+  for (const failure of ["tampered-mirror", "tampered-file", "hash"]) {
+    const { result, history, running } = installFixture(t, failure);
+    assert.equal(history, failure === "tampered-file" ? "authority\ndownload\n" : "authority\n");
+    assert.equal(running, true);
+    assert.match(result.stderr, /SHA-256 does not match the tagged GitHub release/);
+    assert.match(result.stderr, /verify manually at https:\/\/github\.com\/Arongjun\/VibePaw\/releases\/tag\//);
+  }
+});
+
+test("a matching mirror digest cannot replace a valid GitHub digest for the exact tagged asset", { skip: POSIX_SH_SKIP }, (t) => {
+  for (const failure of ["api", "missing-digest", "invalid-digest", "wrong-asset", "wrong-tag"]) {
+    const { result, history, running } = installFixture(t, failure);
+    assert.equal(history, "authority\n");
+    assert.equal(running, true);
+    assert.match(result.stderr, /Cannot (fetch|verify) tagged GitHub/);
+    assert.match(result.stderr, /verify manually at https:\/\/github\.com\/Arongjun\/VibePaw\/releases\/tag\//);
   }
 });
 

@@ -243,10 +243,7 @@ struct SamanDoubaoCache {
     last_interaction_count: u64,
 }
 
-const INITIAL_PREFS_TIMEOUT: Duration = Duration::from_secs(10);
-
 struct Monitor {
-    ready: bool,
     generation: u64,
     enabled: bool,
     disabled_tools: HashSet<String>,
@@ -266,13 +263,19 @@ enum Change {
     Dismiss(String),
 }
 
+struct ScanRequest {
+    generation: u64,
+    disabled: HashSet<String>,
+    reset: bool,
+    dismissals: HashMap<String, u64>,
+}
+
 impl AiMonitorState {
     pub fn new() -> Self {
         Self {
             monitor: Mutex::new(Monitor {
-                ready: false,
                 generation: 0,
-                enabled: true,
+                enabled: false,
                 disabled_tools: HashSet::new(),
                 statuses: default_statuses(),
                 dismissals: HashMap::new(),
@@ -282,15 +285,16 @@ impl AiMonitorState {
         }
     }
 
-    fn wait_for_preferences(&self, timeout: Duration) {
+    fn wait_for_scan(&self) -> ScanRequest {
         let guard = self.monitor.lock().unwrap();
-        // On timeout use the defaults. Even a late first report invalidates
-        // generation zero, including a result already queued on the UI thread.
-        drop(
-            self.wake
-                .wait_timeout_while(guard, timeout, |m| !m.ready)
-                .unwrap(),
-        );
+        // No deadline: only an explicit enabled preference can admit a probe.
+        let mut m = self.wake.wait_while(guard, |m| !m.enabled).unwrap();
+        ScanRequest {
+            generation: m.generation,
+            disabled: m.disabled_tools.clone(),
+            reset: std::mem::take(&mut m.reset_cache),
+            dismissals: std::mem::take(&mut m.dismissals),
+        }
     }
 
     // All three mutations run on the main queue. Never hold the state lock
@@ -304,10 +308,10 @@ impl AiMonitorState {
                     let disabled = disabled
                         .map(|ids| ids.into_iter().filter(|id| !id.trim().is_empty()).collect())
                         .unwrap_or_else(|| m.disabled_tools.clone());
-                    if m.ready && m.enabled == enabled && m.disabled_tools == disabled {
+                    if m.enabled == enabled && m.disabled_tools == disabled {
                         return;
                     }
-                    m.ready = true;
+                    let was_enabled = m.enabled;
                     m.enabled = enabled;
                     m.generation += 1;
                     m.reset_cache = true;
@@ -324,6 +328,9 @@ impl AiMonitorState {
                     }
                     m.disabled_tools = disabled;
                     self.wake.notify_all();
+                    if !was_enabled && !enabled {
+                        return;
+                    }
                 }
                 Change::Scan(generation, next) => {
                     if !m.enabled || m.generation != generation || m.statuses == next {
@@ -341,6 +348,9 @@ impl AiMonitorState {
                     m.statuses = next;
                 }
                 Change::Dismiss(id) => {
+                    if !m.enabled {
+                        return;
+                    }
                     m.dismissals.insert(id.clone(), now_ms());
                     // Invalidate even a scan queued before the click. Keep its
                     // probe cache so the next pass can dismiss the exact alert.
@@ -5927,20 +5937,15 @@ fn publish(app: &AppHandle, generation: u64, next: &[AiToolStatus], refresh_tray
 pub fn spawn(app: AppHandle) {
     let state = app.state::<Arc<AiMonitorState>>().inner().clone();
     std::thread::spawn(move || {
-        state.wait_for_preferences(INITIAL_PREFS_TIMEOUT);
         // Only the worker accesses the I/O cache. A tray click never waits on a probe.
         let mut cache = MonitorCache::default();
         loop {
-            let (generation, disabled, reset, dismissals) = {
-                let guard = state.monitor.lock().unwrap();
-                let mut m = state.wake.wait_while(guard, |m| !m.enabled).unwrap();
-                (
-                    m.generation,
-                    m.disabled_tools.clone(),
-                    std::mem::take(&mut m.reset_cache),
-                    std::mem::take(&mut m.dismissals),
-                )
-            };
+            let ScanRequest {
+                generation,
+                disabled,
+                reset,
+                dismissals,
+            } = state.wait_for_scan();
             if reset {
                 cache = MonitorCache {
                     dismissed: std::mem::take(&mut cache.dismissed),
@@ -5996,12 +6001,14 @@ pub fn get_ai_statuses(state: tauri::State<'_, Arc<AiMonitorState>>) -> Vec<AiTo
 }
 
 #[tauri::command]
-pub fn set_ai_monitor_enabled(
+pub fn set_ai_monitor_prefs(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     state: tauri::State<'_, Arc<AiMonitorState>>,
     enabled: bool,
     disabled_tools: Option<Vec<String>>,
 ) -> Result<(), String> {
+    crate::require_main_window(window.label(), "set_ai_monitor_prefs")?;
     let target = state.inner().clone();
     let ui = app.clone();
     app.run_on_main_thread(move || {
@@ -6011,6 +6018,18 @@ pub fn set_ai_monitor_enabled(
         );
     })
     .map_err(|e| e.to_string())
+}
+
+// The existing frontend still sends these same explicit preferences under this name.
+#[tauri::command]
+pub fn set_ai_monitor_enabled(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AiMonitorState>>,
+    enabled: bool,
+    disabled_tools: Option<Vec<String>>,
+) -> Result<(), String> {
+    set_ai_monitor_prefs(app, window, state, enabled, disabled_tools)
 }
 
 #[tauri::command]
@@ -6152,32 +6171,45 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     #[test]
-    fn startup_waits_for_preferences_and_times_out_if_webview_is_missing() {
+    fn startup_stays_asleep_until_preferences_enable_probing() {
+        use super::Change::*;
         use std::sync::{mpsc, Arc};
         let state = Arc::new(AiMonitorState::new());
-        let (tx, rx) = mpsc::channel();
+        let (scan_tx, scan_rx) = mpsc::channel();
         let worker = state.clone();
         let join = std::thread::spawn(move || {
-            worker.wait_for_preferences(Duration::from_secs(3));
-            tx.send(worker.monitor.lock().unwrap().enabled).unwrap();
+            scan_tx.send(worker.wait_for_scan()).unwrap();
         });
-        assert!(rx.recv_timeout(Duration::from_millis(25)).is_err());
-        state.commit(super::Change::Preferences(false, None), |_, _, _| {});
-        assert!(!rx.recv_timeout(Duration::from_secs(1)).unwrap());
-        join.join().unwrap();
 
-        let missing = AiMonitorState::new();
-        missing.wait_for_preferences(Duration::ZERO);
-        assert!(missing.monitor.lock().unwrap().enabled);
         let mut busy = super::default_statuses();
         busy[0].state = "working".into();
-        missing.commit(super::Change::Scan(0, busy.clone()), |_, statuses, tray| {
+        let no_publish = |_: u64, _: &[super::AiToolStatus], _: bool| {
+            panic!("monitor published before being enabled");
+        };
+        state.wake.notify_all();
+        assert!(matches!(
+            scan_rx.recv_timeout(Duration::from_millis(25)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        state.commit(Scan(0, busy.clone()), no_publish);
+        state.commit(Dismiss("orca".into()), no_publish);
+        state.commit(Preferences(false, Some(vec!["claude".into()])), no_publish);
+        assert!(matches!(
+            scan_rx.recv_timeout(Duration::from_millis(25)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(
+            state.monitor.lock().unwrap().statuses,
+            super::default_statuses()
+        );
+
+        state.commit(Preferences(true, None), |_, _, _| {});
+        let first = scan_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        join.join().unwrap();
+        assert!(first.disabled.contains("claude"));
+        state.commit(Scan(first.generation, busy.clone()), |_, statuses, tray| {
             assert!(tray);
-            assert_eq!(statuses[0].state, "working");
-        });
-        missing.commit(super::Change::Preferences(false, None), |_, _, _| {});
-        missing.commit(super::Change::Scan(0, busy), |_, _, _| {
-            panic!("late startup scan")
+            assert_eq!(statuses, busy);
         });
     }
 
