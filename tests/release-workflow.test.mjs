@@ -12,6 +12,9 @@ import zlib from "node:zlib";
 
 import {
   REQUIRED_PLATFORM_KEYS,
+  checkPromotion,
+  releaseNotes,
+  renderCask,
   finalizeLatestJson,
   resolveReleaseMetadata,
 } from "../scripts/finalize-latest-json.mjs";
@@ -92,10 +95,24 @@ test("release.yml uploads to draft releases and publishes atomically strictly af
 
   // 2. finalize-latest-json verifies latest.json -> uploads latest.json -> publishes (--draft=false --latest)
   const finalizeStart = yaml.indexOf("  finalize-latest-json:");
-  const syncR2Start = yaml.indexOf("  sync-r2:");
-  assert.ok(finalizeStart > 0 && syncR2Start > finalizeStart, "finalize-latest-json must precede sync-r2");
-
-  const finalizeBlock = yaml.slice(finalizeStart, syncR2Start);
+  assert.ok(finalizeStart > 0);
+  assert.doesNotMatch(yaml, /\br2\b|r2_|cloudflare|wrangler/i);
+  assert.match(yaml, /^concurrency:\s+group: vibepaw-release\s+cancel-in-progress: false/m);
+  assert.match(yaml, /releaseBody: \$\{\{ needs\.preflight\.outputs\.notes \}\}/);
+  assert.doesNotMatch(yaml, /v1\.9\.0/);
+  assert.match(yaml, /test "\$GITHUB_REF_TYPE" = tag/);
+  assert.match(yaml, /--changelog CHANGELOG.md/);
+  assert.match(yaml, /writeBuildDigest/);
+  assert.match(yaml, /--pattern '\*\.dmg'/);
+  assert.match(yaml, /--pattern '\*\.sha256'/);
+  assert.match(yaml, /--pattern '\*-setup.exe'/);
+  assert.match(yaml, /--pattern '\*\.sig'/);
+  assert.match(yaml, /--latest-tag "\$latest"/);
+  assert.match(yaml, /--notes-file .*notes.md/);
+  assert.match(yaml, /--cask-template scripts\/homebrew-cask.rb/);
+  assert.match(yaml, /^permissions:\s+contents: read/m);
+  assert.equal(yaml.match(/contents: write/g).length, 2);
+  const finalizeBlock = yaml.slice(finalizeStart);
   const verifyIdx = finalizeBlock.indexOf("node scripts/finalize-latest-json.mjs");
   const uploadIdx = finalizeBlock.indexOf('gh release upload "$RELEASE_TAG" latest.json');
   const publishIdx = finalizeBlock.indexOf('gh release edit "$RELEASE_TAG"');
@@ -104,6 +121,8 @@ test("release.yml uploads to draft releases and publishes atomically strictly af
   assert.ok(uploadIdx > verifyIdx, "latest.json upload must happen strictly after verification");
   assert.ok(publishIdx > uploadIdx, "atomic publish must happen strictly after latest.json upload");
 
+  assert.ok(finalizeBlock.lastIndexOf("checkPromotion(") > uploadIdx);
+  assert.ok(finalizeBlock.lastIndexOf("checkPromotion(") < publishIdx);
   const publishSegment = finalizeBlock.slice(publishIdx);
   assert.match(publishSegment, /--draft=false\b/, "atomic publish must set --draft=false");
   assert.match(publishSegment, /--latest\b/, "atomic publish must set --latest");
@@ -147,7 +166,11 @@ test("finalize-latest-json.mjs supports draft releases from both gh release view
     const winName = `VibePaw_${version}_x64-setup.exe`;
     const winBytes = Buffer.from(`win-installer-${version}`, "utf8");
 
+    const armName = `VibePaw_${version}_aarch64.dmg`;
+    const intelName = `VibePaw_${version}_x64.dmg`;
     const files = [
+      [armName, "arm-dmg"],
+      [intelName, "intel-dmg"],
       ["VibePaw_aarch64.app.tar.gz", macArmBytes],
       [
         "VibePaw_aarch64.app.tar.gz.sig",
@@ -167,7 +190,14 @@ test("finalize-latest-json.mjs supports draft releases from both gh release view
     for (const [name, content] of files) {
       fs.writeFileSync(path.join(assetsDir, name), content);
     }
-    const assets = files.map(([name]) => ({ name }));
+    const assets = files.map(([name, content]) => ({
+      name,
+      size: Buffer.byteLength(content),
+      digest: "sha256:" + crypto.createHash("sha256").update(content).digest("hex"),
+    }));
+    for (const [key, name] of Object.entries({ mac_arm64: armName, mac_intel: intelName, windows_x64: winName })) {
+      fs.writeFileSync(path.join(assetsDir, key + ".sha256"), assets.find((a) => a.name === name).digest.slice(7));
+    }
     const tauriConf = { version, plugins: { updater: { pubkey: kp.tauriPubkey } } };
 
     // 1. `gh release view --json isDraft,tagName,body,publishedAt,createdAt,assets` for a draft release
@@ -190,6 +220,36 @@ test("finalize-latest-json.mjs supports draft releases from both gh release view
     assert.equal(res1.manifest.version, version);
     assert.equal(res1.manifest.pub_date, "2026-12-09T01:00:00Z");
     assert.deepEqual(Object.keys(res1.manifest.platforms), REQUIRED_PLATFORM_KEYS);
+
+    const options = { tag, repo: "Arongjun/VibePaw", releaseMeta: ghDraftMeta, assetsDir, tauriConf,
+      latestTag: "v1.6.12", changelog: "## [1.6.13] - Today\nNew notes\n## [1.6.12]\nOld notes" };
+    fs.writeFileSync(path.join(assetsDir, "latest.json"), JSON.stringify({ version, notes: "stale" }));
+    const promoted = finalizeLatestJson(options);
+    assert.equal(promoted.manifest.notes, "## [1.6.13] - Today\nNew notes");
+    assert.throws(() => finalizeLatestJson({ ...options, latestTag: "v1.6.14" }), /newer/);
+    assert.throws(() => finalizeLatestJson({ ...options, releaseMeta: { ...ghDraftMeta, isDraft: false } }), /published/);
+    const template = fs.readFileSync(path.join(REPO_ROOT, "scripts/homebrew-cask.rb"), "utf8")
+      .replace(/version "[^"]+"/, `version "${version}"`);
+    const cask = renderCask(template, promoted.manifest);
+    assert.doesNotMatch(cask, /no_check|@MAC/);
+    assert.ok(cask.includes(promoted.manifest.sha256.mac_arm64));
+    assert.ok(cask.includes(promoted.manifest.sha256.mac_intel));
+    for (const missing of [armName, intelName, winName, winName + ".sig", "VibePaw_aarch64.app.tar.gz"]) {
+      const filtered = assets.filter((a) => a.name !== missing);
+      assert.throws(() => finalizeLatestJson({ ...options, releaseMeta: { ...ghDraftMeta, assets: filtered } }),
+        /missing|Missing/);
+    }
+    const arm = assets.find((a) => a.name === armName);
+    arm.size = 0;
+    assert.throws(() => finalizeLatestJson(options), /size/);
+    arm.size = Buffer.byteLength("arm-dmg");
+    fs.writeFileSync(path.join(assetsDir, armName), "bad-dmg");
+    assert.throws(() => finalizeLatestJson(options), /SHA-256/);
+    fs.writeFileSync(path.join(assetsDir, armName), "arm-dmg");
+    fs.writeFileSync(path.join(assetsDir, "mac_arm64.sha256"), "0".repeat(64));
+    assert.throws(() => finalizeLatestJson(options), /SHA-256/);
+    fs.writeFileSync(path.join(assetsDir, "mac_arm64.sha256"), arm.digest.slice(7));
+    fs.unlinkSync(path.join(assetsDir, "latest.json"));
 
     // 2. GitHub REST API `/repos/{owner}/{repo}/releases` list fallback containing a draft release
     const restReleasesList = [
@@ -229,4 +289,23 @@ test("finalize-latest-json.mjs supports draft releases from both gh release view
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("stable release promotions reject manual branches, mismatches, replays and rollbacks", () => {
+  const ref = "refs/tags/v1.10.0";
+  checkPromotion(ref, "1.10.0", "v1.9.99");
+  for (const [branch, version, latest, existing] of [
+    ["refs/heads/main", "1.10.0", "v1.9.0"],
+    [ref, "1.10.1", "v1.9.0"],
+    [ref, "1.10.0", "v1.10.0"],
+    [ref, "1.10.0", "v2.0.0"],
+    [ref, "1.10.0", "v1.9.0", ["v1.10.0"]],
+    [ref, "1.10.0", ""],
+    ["refs/tags/v1.10.0-rc.1", "1.10.0-rc.1", "v1.9.0"],
+    ["refs/tags/v01.10.0", "01.10.0", "v1.9.0"],
+  ]) assert.throws(() => checkPromotion(branch, version, latest, existing));
+  const changelog = fs.readFileSync(path.join(REPO_ROOT, "CHANGELOG.md"), "utf8");
+  const version = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"))).version;
+  assert.ok(releaseNotes(changelog, version).startsWith("## [" + version + "]"));
+  assert.throws(() => releaseNotes(changelog, "99.0.0"));
 });

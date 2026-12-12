@@ -394,6 +394,87 @@ export function extractVersionFromTag(releaseTag) {
   return version;
 }
 
+// Only stable versions can be promoted to Latest. Numeric comparison avoids
+// lexical ordering (1.10 vs 1.9) and Number precision loss.
+export function checkPromotion(ref, version, latestTag, publishedTags = []) {
+  const stable = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  const tag = `v${version}`;
+  if (ref !== `refs/tags/${tag}` || !stable.test(tag)) {
+    throw new Error("Expected a stable release tag matching the configured version");
+  }
+  if (publishedTags.includes(tag)) throw new Error(`Already published: ${tag}`);
+  if (!stable.test(latestTag)) throw new Error(`Invalid current Latest tag: ${latestTag}`);
+  const current = latestTag.slice(1).split(".").map(BigInt);
+  const candidate = version.split(".").map(BigInt);
+  const diff = candidate.findIndex((n, i) => n !== current[i]);
+  if (diff < 0 || candidate[diff] < current[diff]) {
+    throw new Error(`${tag} must be newer than ${latestTag}`);
+  }
+}
+
+export function releaseNotes(changelog, version) {
+  const sections = changelog.replace(/\r\n/g, "\n").split(/^## /m).slice(1);
+  const matches = sections.filter((section) => section.split("]")[0] === `[${version}`);
+  if (matches.length !== 1 || !matches[0].split("\n").slice(1).join("").trim()) {
+    throw new Error(`Expected one nonempty CHANGELOG.md section for ${version}`);
+  }
+  return `## ${matches[0].trim()}`;
+}
+
+function installerNames(version) {
+  return {
+    mac_arm64: `VibePaw_${version}_aarch64.dmg`,
+    mac_intel: `VibePaw_${version}_x64.dmg`,
+    windows_x64: `VibePaw_${version}_x64-setup.exe`,
+  };
+}
+
+function sha256(file) {
+  return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+// Run on each build host. Compare this digest with both GitHub's asset
+// metadata and the actual bytes downloaded on the finalization runner.
+export function writeBuildDigest(root, version, key) {
+  const name = installerNames(version)[key];
+  const files = fs.readdirSync(root, { recursive: true }).filter((file) =>
+    path.basename(file) === name && file.split(path.sep).includes("bundle"));
+  if (files.length !== 1) throw new Error(`Expected one built installer: ${name}`);
+  fs.writeFileSync(`${key}.sha256`, sha256(path.join(root, files[0])) + "\n");
+}
+
+function verifyInstallers(assets, assetsDir, version) {
+  const hashes = {};
+  for (const [key, name] of Object.entries(installerNames(version))) {
+    const meta = assets.get(name);
+    const file = path.join(assetsDir, name);
+    if (!meta || !fs.existsSync(file)) throw new Error(`Missing installer: ${name}`);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || !stat.size || stat.size !== meta.size) {
+      throw new Error(`Invalid installer size: ${name}`);
+    }
+    const digest = sha256(file);
+    const build = fs.readFileSync(path.join(assetsDir, `${key}.sha256`), "utf8").trim();
+    if (meta.digest !== `sha256:${digest}` || build !== digest) {
+      throw new Error(`Installer SHA-256 mismatch: ${name}`);
+    }
+    hashes[key] = digest;
+  }
+  return hashes;
+}
+
+export function renderCask(template, { version, sha256 }) {
+  if (!template.includes(`version "${version}"`)) throw new Error("Cask version mismatch");
+  for (const key of ["mac_arm64", "mac_intel"]) {
+    const token = `@${key.toUpperCase()}_SHA256@`;
+    if (!template.includes(token) || !/^[0-9a-f]{64}$/.test(sha256?.[key])) {
+      throw new Error(`Missing Cask digest for ${key}`);
+    }
+    template = template.replace(token, sha256[key]);
+  }
+  return template;
+}
+
 function parseTarSize(field) {
   // Support GNU base-256 binary size encoding (leading 0x80) as well as POSIX octal
   if ((field[0] & 0x80) !== 0) {
@@ -618,6 +699,8 @@ export function finalizeLatestJson({
   pubkey,
   now = new Date(),
   allowLegacySig = true,
+  latestTag,
+  changelog,
 }) {
   const cleanTag = String(tag ?? "").trim();
   const cleanRepo = String(repo ?? "").trim();
@@ -628,7 +711,7 @@ export function finalizeLatestJson({
   }
 
   const normalizedMeta = resolveReleaseMetadata(releaseMeta, cleanTag);
-  if (normalizedMeta.tagName && normalizedMeta.tagName !== cleanTag) {
+  if (normalizedMeta.tagName !== cleanTag) {
     throw new Error(
       `Release metadata tagName "${normalizedMeta.tagName}" does not match RELEASE_TAG "${cleanTag}"`,
     );
@@ -649,6 +732,14 @@ export function finalizeLatestJson({
     }
   }
 
+  // Existing published manifests may still be reconstructed offline. Only
+  // drafts verified against the current Latest are eligible for promotion.
+  if (latestTag !== undefined) {
+    if (!normalizedMeta.isDraft) throw new Error("Refusing to modify a published release");
+    checkPromotion(`refs/tags/${cleanTag}`, tagVersion, latestTag);
+    if (!changelog) throw new Error("Missing CHANGELOG.md for publication");
+  }
+
   const rawPubkey = pubkey ?? tauriConf?.plugins?.updater?.pubkey;
   const parsedPubkey = parseMinisignPublicKey(rawPubkey);
 
@@ -665,6 +756,7 @@ export function finalizeLatestJson({
       ) {
         throw new Error(`Invalid release asset name: ${JSON.stringify(name)}`);
       }
+      if (releaseAssets.has(name)) throw new Error(`Duplicate release asset: ${name}`);
       releaseAssets.set(name, asset);
     }
   }
@@ -709,7 +801,7 @@ export function finalizeLatestJson({
     existingManifest = parsed;
   }
 
-  const notes =
+  const notes = changelog ? releaseNotes(changelog, tagVersion) :
     typeof existingManifest?.notes === "string" && existingManifest.notes.trim()
       ? existingManifest.notes
       : normalizedMeta.body;
@@ -858,6 +950,7 @@ export function finalizeLatestJson({
   }
 
   const manifest = {
+    ...(normalizedMeta.isDraft && { sha256: verifyInstallers(releaseAssets, assetsDir, tagVersion) }),
     version: tagVersion,
     notes,
     pub_date: pubDate,
@@ -939,9 +1032,16 @@ export function runCli(argv = process.argv.slice(2)) {
     releaseMeta,
     assetsDir,
     tauriConf,
+    latestTag: args["latest-tag"],
+    changelog: args.changelog && fs.readFileSync(args.changelog, "utf8"),
   });
 
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  if (args["cask-template"]) {
+    const cask = renderCask(fs.readFileSync(args["cask-template"], "utf8"), result.manifest);
+    fs.writeFileSync(path.join(path.dirname(outPath), "vibepaw.rb"), cask);
+    fs.writeFileSync(path.join(path.dirname(outPath), "notes.md"), result.manifest.notes);
+  }
   fs.writeFileSync(outPath, `${JSON.stringify(result.manifest, null, 2)}\n`, "utf8");
 
   const summary = result.verifiedAssets

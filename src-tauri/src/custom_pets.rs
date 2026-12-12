@@ -10,8 +10,11 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::safe_fs;
@@ -198,18 +201,43 @@ const DANGEROUS_SUBSTRINGS: &[&str] = &[
     "..\\",
 ];
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomPetsFile {
+    #[serde(default = "default_store_version")]
     pub version: u32,
+    #[serde(default, deserialize_with = "deserialize_store_revision")]
+    pub revision: u64,
     pub active_custom_pet_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_store_pets")]
     pub pets: Vec<Value>,
+}
+
+fn default_store_version() -> u32 {
+    2
+}
+
+fn deserialize_store_revision<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    u64::deserialize(deserializer)
+        .map_err(|_| serde::de::Error::custom("revision must be an unsigned 64-bit integer"))
+}
+
+fn deserialize_store_pets<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Value>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Array(pets) => Ok(pets),
+        _ => Err(serde::de::Error::custom("pets must be a JSON array")),
+    }
 }
 
 impl Default for CustomPetsFile {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: default_store_version(),
+            revision: 0,
             active_custom_pet_id: None,
             pets: Vec::new(),
         }
@@ -239,6 +267,7 @@ pub struct UndoSnapshot {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyOutcome {
+    pub revision: u64,
     pub pet: Value,
     pub overwritten: bool,
     pub can_undo: bool,
@@ -247,9 +276,24 @@ pub struct ApplyOutcome {
     pub active_custom_pet_id: Option<String>,
 }
 
+impl ApplyOutcome {
+    fn from_commit(next: CustomPetsFile, pet: Value, overwritten: bool) -> Self {
+        Self {
+            revision: next.revision,
+            pet,
+            overwritten,
+            can_undo: overwritten,
+            total_custom_pets: next.pets.len(),
+            pets: next.pets,
+            active_custom_pet_id: next.active_custom_pet_id,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoOutcome {
+    pub revision: u64,
     pub restored: bool,
     pub pet_id: Option<String>,
     pub pet_name: Option<String>,
@@ -263,6 +307,7 @@ pub struct UndoOutcome {
 pub enum InsertNewPetError {
     /// 已有同 `id` 或同 `name + author` 的作品：绝不覆盖，交由桌面确认单流程处理。
     AlreadyExists {
+        revision: u64,
         existing_id: String,
         existing_name: String,
     },
@@ -278,6 +323,7 @@ impl std::fmt::Display for InsertNewPetError {
             Self::AlreadyExists {
                 existing_id,
                 existing_name,
+                ..
             } => write!(
                 f,
                 "already_exists: 库内已有作品 (id={existing_id}, name={existing_name})"
@@ -1436,6 +1482,162 @@ struct StoreInner {
     last_undo: Option<UndoSnapshot>,
 }
 
+struct StoreFileLock(File);
+
+impl StoreFileLock {
+    fn acquire(path: &Path) -> io::Result<Self> {
+        let mut name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_os_string();
+        name.push(".lock");
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // Never replace the sidecar: each writer must lock the same file even
+        // while the store itself is atomically replaced.
+        safe_fs::write_if_absent_0600(&parent.join(&name), b"")?;
+
+        #[cfg(unix)]
+        let parent = {
+            // Match safe_fs's trust boundary (e.g. macOS /var can be a symlink).
+            // Resolve only above it, then use no-follow opens for the rest.
+            let anchor = parent
+                .ancestors()
+                .find(|p| matches!(p.file_name().and_then(|n| n.to_str()), Some("vibepaw" | ".vibepaw")))
+                .unwrap_or(parent);
+            if let Some(component) = anchor.file_name() {
+                let prefix = anchor
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let suffix = parent.strip_prefix(anchor).map_err(|_| io::ErrorKind::InvalidInput)?;
+                std::fs::canonicalize(prefix)?.join(component).join(suffix)
+            } else {
+                std::fs::canonicalize(parent)?
+            }
+        };
+        #[cfg(windows)]
+        let parent = if parent.is_absolute() {
+            parent.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(parent)
+        };
+
+        let file = safe_fs::ReadDirHandle::open(&parent)?.open_file(&name)?;
+        set_store_file_lock(&file, true)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for StoreFileLock {
+    fn drop(&mut self) {
+        let _ = set_store_file_lock(&self.0, false);
+    }
+}
+
+#[cfg(unix)]
+fn set_store_file_lock(file: &File, exclusive: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let op = if exclusive { libc::LOCK_EX } else { libc::LOCK_UN };
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn set_store_file_lock(file: &File, exclusive: bool) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: RawHandle,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            file: RawHandle, flags: u32, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            file: RawHandle, reserved: u32, len: u32, len_high: u32, ov: *mut Overlapped,
+        ) -> i32;
+    }
+
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 2;
+    let mut range = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        event: std::ptr::null_mut(),
+    };
+    // The handle is synchronous; a one-byte lock can extend past EOF.
+    let ok = unsafe {
+        if exclusive {
+            LockFileEx(file.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &mut range)
+        } else {
+            UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut range)
+        }
+    };
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+impl StoreInner {
+    /// Both locks stay held until atomic persistence and publication are complete.
+    fn commit(
+        &mut self,
+        path: &Path,
+        active_custom_pet_id: Option<String>,
+        pets: Vec<Value>,
+    ) -> Result<CustomPetsFile, String> {
+        let next = CustomPetsFile {
+            version: self.file.version,
+            revision: self
+                .file
+                .revision
+                .checked_add(1)
+                .ok_or("store_revision_exhausted")?,
+            active_custom_pet_id,
+            pets,
+        };
+        save_store_to_path(path, &next)?;
+        self.file = next.clone();
+        Ok(next)
+    }
+
+    fn discard_undo_for_removed_pet(&mut self) {
+        if self.last_undo.as_ref().is_some_and(|undo| {
+            !self
+                .file
+                .pets
+                .iter()
+                .any(|p| p["id"].as_str() == Some(undo.pet_id.as_str()))
+        }) {
+            self.last_undo = None;
+        }
+    }
+}
+
+fn pets_conflict(existing: &Value, normalized: &Value) -> bool {
+    existing["id"] == normalized["id"]
+        || (normalized["name"].as_str().is_some_and(|name| !name.is_empty())
+            && existing["name"] == normalized["name"]
+            && existing["author"] == normalized["author"])
+}
+
 impl CustomPetsStore {
     pub fn open_default() -> Self {
         let path = default_store_path().unwrap_or_else(|_| PathBuf::from("custom-pets.json"));
@@ -1443,6 +1645,7 @@ impl CustomPetsStore {
     }
 
     pub fn open_at(path: PathBuf) -> Self {
+        // Keep the infallible read-only view; writes always reload under lock.
         let loaded = load_store_from_path(&path).unwrap_or_default();
         Self {
             path,
@@ -1451,6 +1654,28 @@ impl CustomPetsStore {
                 last_undo: None,
             }),
         }
+    }
+
+    fn lock_for_write(&self) -> Result<(MutexGuard<'_, StoreInner>, StoreFileLock), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        // Reject damage before creating the sidecar; still reload under lock.
+        load_store_from_path(&self.path)?;
+        let file_lock = StoreFileLock::acquire(&self.path)
+            .map_err(|e| format!("custom pets store file lock failed: {e}"))?;
+        let latest = load_store_from_path(&self.path)?;
+        // Do not let an old undo snapshot revert a newer edit by another writer.
+        if guard.last_undo.as_ref().is_some_and(|undo| {
+            !guard.file.pets.iter().any(|pet| {
+                pet["id"].as_str() == Some(undo.pet_id.as_str()) && latest.pets.contains(pet)
+            })
+        }) {
+            guard.last_undo = None;
+        }
+        guard.file = latest;
+        Ok((guard, file_lock))
     }
 
     pub fn path(&self) -> &Path {
@@ -1466,26 +1691,21 @@ impl CustomPetsStore {
 
     /// 返回与规范化蓝图同 `id` 或同 `name + author` 的已有作品（覆盖确认分流用）。
     pub fn find_matching_pet(&self, norm: &Value) -> Option<Value> {
-        let norm_id = norm.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let norm_name = norm.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let norm_author = norm.get("author").and_then(|v| v.as_str()).unwrap_or("");
         let guard = self.inner.lock().ok()?;
         guard
             .file
             .pets
             .iter()
-            .find(|p| {
-                let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
-                pid == norm_id
-                    || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
-            })
+            .find(|p| pets_conflict(p, norm))
             .cloned()
     }
 
     /// Validate the patch before creating a confirmation; only the confirmed path writes.
-    pub fn validate_patch_target(&self, target_id: Option<&str>, patch: &Value) -> Result<(String, String), String> {
+    pub fn validate_patch_target(
+        &self,
+        target_id: Option<&str>,
+        patch: &Value,
+    ) -> Result<(String, String, u64), String> {
         let guard = self
             .inner
             .lock()
@@ -1508,10 +1728,14 @@ impl CustomPetsStore {
             .and_then(|v| v.as_str())
             .unwrap_or("自创宠")
             .to_string();
-        Ok((resolved_id, name))
+        Ok((resolved_id, name, guard.file.revision))
     }
 
     pub fn find_pet(&self, raw_id: &str) -> Option<Value> {
+        self.find_pet_with_revision(raw_id).map(|(pet, _)| pet)
+    }
+
+    pub fn find_pet_with_revision(&self, raw_id: &str) -> Option<(Value, u64)> {
         let id = raw_id.strip_prefix("custom:").unwrap_or(raw_id).trim();
         let guard = self.inner.lock().ok()?;
         guard
@@ -1519,53 +1743,78 @@ impl CustomPetsStore {
             .pets
             .iter()
             .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(id))
-            .cloned()
+            .map(|pet| (pet.clone(), guard.file.revision))
     }
 
-    /// 供前端启动迁移（`localStorage` -> `custom-pets.json`）或用户 UI 增删切换同步调用。
-    /// 若磁盘已有自创宠且前端传空列表，保留磁盘现有数据不清空；合并后按 48 只上限去重落盘。
+    pub fn import_pet(
+        &self,
+        blueprint: &Value,
+        allow_overwrite: bool,
+        expected_existing_id: Option<&str>,
+    ) -> Result<ApplyOutcome, String> {
+        if allow_overwrite {
+            self.overwrite_confirmed_pet(blueprint, expected_existing_id)
+        } else {
+            self.insert_new_pet_only(blueprint).map_err(String::from)
+        }
+    }
+
+    /// Merge migrates missing entries. A replacement requires the latest revision
+    /// and cannot overwrite disk blueprints or combine inserts with deletion.
     pub fn sync_from_frontend(
         &self,
         incoming_pets: Vec<Value>,
         active_id: Option<String>,
         merge_with_disk: bool,
+        expected_revision: Option<u64>,
     ) -> Result<CustomPetsFile, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
-
-        let mut clean_list: Vec<Value> = Vec::new();
+        let (mut guard, _file_lock) = self.lock_for_write()?;
+        if !merge_with_disk && expected_revision != Some(guard.file.revision) {
+            return Err(format!("stale_store_revision:{}", guard.file.revision));
+        }
+        let disk = &guard.file.pets;
+        let mut clean_list = if merge_with_disk {
+            disk.clone()
+        } else {
+            Vec::new()
+        };
+        let mut added = 0;
         for raw in incoming_pets {
             let res = validate_blueprint_value(&raw);
-            if let Some(norm) = res.normalized {
-                let nid = norm["id"].as_str().unwrap_or("").to_string();
-                if !clean_list
-                    .iter()
-                    .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(nid.as_str()))
-                {
-                    clean_list.push(norm);
+            let norm = res
+                .normalized
+                .filter(|_| res.valid)
+                .ok_or_else(|| format!("蓝图校验失败: {}", res.errors.join("; ")))?;
+            if clean_list.iter().any(|p| p["id"] == norm["id"]) {
+                continue;
+            }
+            if let Some(existing) = disk.iter().find(|p| p["id"] == norm["id"]) {
+                if existing != &norm {
+                    return Err("already_exists: 更新已有作品需要显式确认覆盖".into());
                 }
+                clean_list.push(existing.clone());
+                continue;
             }
-            if clean_list.len() >= MAX_CUSTOM_PETS {
-                break;
+            if disk
+                .iter()
+                .chain(&clean_list)
+                .any(|p| p["name"] == norm["name"] && p["author"] == norm["author"])
+            {
+                if merge_with_disk {
+                    continue;
+                }
+                return Err("already_exists: 同名同作者作品需要显式确认覆盖".into());
             }
+            added += 1;
+            // Count the union even for a legacy client sending a pre-truncated
+            // replacement list. An import must never imply deletion.
+            if disk.len() + added > MAX_CUSTOM_PETS {
+                return Err(InsertNewPetError::LibraryFull.into());
+            }
+            clean_list.push(norm);
         }
-
-        if merge_with_disk {
-            for existing in &guard.file.pets {
-                if clean_list.len() >= MAX_CUSTOM_PETS {
-                    break;
-                }
-                let eid = existing.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if !eid.is_empty()
-                    && !clean_list
-                        .iter()
-                        .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(eid))
-                {
-                    clean_list.push(existing.clone());
-                }
-            }
+        if added > 0 && clean_list.len() < disk.len() + added {
+            return Err("导入不能同时删除已有作品，请刷新宠物库后重试".into());
         }
 
         let resolved_active = active_id
@@ -1587,13 +1836,8 @@ impl CustomPetsStore {
                 }
             });
 
-        let next = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: resolved_active,
-            pets: clean_list,
-        };
-        save_store_to_path(&self.path, &next)?;
-        guard.file = next.clone();
+        let next = guard.commit(&self.path, resolved_active, clean_list)?;
+        guard.discard_undo_for_removed_pet();
         Ok(next)
     }
 
@@ -1616,23 +1860,12 @@ impl CustomPetsStore {
             .normalized
             .ok_or_else(|| InsertNewPetError::Other("蓝图规范化失败".to_string()))?;
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| InsertNewPetError::Other("custom pets store lock poisoned".to_string()))?;
-
-        let norm_id = norm["id"].as_str().unwrap_or("").to_string();
-        let norm_name = norm["name"].as_str().unwrap_or("").to_string();
-        let norm_author = norm["author"].as_str().unwrap_or("").to_string();
+        let (mut guard, _file_lock) = self.lock_for_write().map_err(InsertNewPetError::Other)?;
 
         // 同一临界区内原子查重：命中 id 或 name+author 一律拒绝新增、绝不替换
-        if let Some(existing) = guard.file.pets.iter().find(|p| {
-            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
-            pid == norm_id || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
-        }) {
+        if let Some(existing) = guard.file.pets.iter().find(|p| pets_conflict(p, &norm)) {
             return Err(InsertNewPetError::AlreadyExists {
+                revision: guard.file.revision,
                 existing_id: existing
                     .get("id")
                     .and_then(|v| v.as_str())
@@ -1654,29 +1887,20 @@ impl CustomPetsStore {
         let final_id = norm["id"].as_str().unwrap_or("").to_string();
         let mut next_pets = guard.file.pets.clone();
         next_pets.insert(0, norm.clone());
-        let next_file = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: Some(final_id),
-            pets: next_pets,
-        };
-        save_store_to_path(&self.path, &next_file).map_err(InsertNewPetError::Other)?;
-        guard.file = next_file.clone();
-
-        Ok(ApplyOutcome {
-            pet: norm,
-            overwritten: false,
-            can_undo: false,
-            total_custom_pets: next_file.pets.len(),
-            pets: next_file.pets,
-            active_custom_pet_id: next_file.active_custom_pet_id,
-        })
+        let next = guard
+            .commit(&self.path, Some(final_id), next_pets)
+            .map_err(InsertNewPetError::Other)?;
+        Ok(ApplyOutcome::from_commit(next, norm, false))
     }
 
-    /// 显式覆盖保存：仅允许在 main 桌面确认（confirm_pending_pet_change）
-    /// 或 main 桌面端可信保存路径（save_agent_preview_pet）调用；
-    /// 未确认的 Agent 保存请求必须使用 `insert_new_pet_only`。
+    /// 显式覆盖保存：仅允许经 main 窗口确认的导入、预览保存、广场领养或 Agent 待确认单调用。
+    /// 未确认的保存请求必须使用 `insert_new_pet_only`。
     /// 若覆盖同 ID 或同名同作者的已有作品，保存可撤销快照。
-    pub fn overwrite_confirmed_pet(&self, raw_blueprint: &Value) -> Result<ApplyOutcome, String> {
+    pub fn overwrite_confirmed_pet(
+        &self,
+        raw_blueprint: &Value,
+        expected_existing_id: Option<&str>,
+    ) -> Result<ApplyOutcome, String> {
         let validation = validate_blueprint_value(raw_blueprint);
         if !validation.valid {
             return Err(format!("蓝图校验失败: {}", validation.errors.join("; ")));
@@ -1685,87 +1909,50 @@ impl CustomPetsStore {
             .normalized
             .ok_or_else(|| "蓝图规范化失败".to_string())?;
 
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
 
-        let norm_id = norm["id"].as_str().unwrap_or("").to_string();
-        let norm_name = norm["name"].as_str().unwrap_or("").to_string();
-        let norm_author = norm["author"].as_str().unwrap_or("").to_string();
-
-        let prev_active = guard.file.active_custom_pet_id.clone();
-        let existing_idx = guard.file.pets.iter().position(|p| {
-            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let pauthor = p.get("author").and_then(|v| v.as_str()).unwrap_or("");
-            pid == norm_id || (!norm_name.is_empty() && pname == norm_name && pauthor == norm_author)
-        });
-
-        let mut overwritten = false;
-        let mut next_pets = guard.file.pets.clone();
-        let mut next_undo = guard.last_undo.clone();
-
-        if let Some(idx) = existing_idx {
-            let prev_pet = next_pets[idx].clone();
-            let stable_id = prev_pet
-                .get("id")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&norm_id)
-                .to_string();
-            if let Some(obj) = norm.as_object_mut() {
-                obj.insert("id".to_string(), Value::String(stable_id.clone()));
-            }
-            next_undo = Some(UndoSnapshot {
-                pet_id: stable_id,
-                pet_name: prev_pet
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&norm_name)
-                    .to_string(),
-                previous_pet: prev_pet,
-                previous_active_id: prev_active,
-                operation: "apply_overwrite".to_string(),
-                created_at: now_sec(),
-            });
-            next_pets[idx] = norm.clone();
-            overwritten = true;
-        } else {
-            // High-P1：满 48 只严格拒绝新增，绝不截断或静默挤掉任何已有作品
-            if guard.file.pets.len() >= MAX_CUSTOM_PETS {
-                return Err(
-                    "library_full: 已达 48 只自创宠上限，请先删除旧作品后再保存".to_string(),
-                );
-            }
-            next_pets.insert(0, norm.clone());
+        let norm_name = norm["name"].as_str().unwrap_or("");
+        let expected = expected_existing_id.filter(|id| !id.trim().is_empty());
+        // Check every other work, including when the expected work also matches.
+        if let Some(other_id) = guard.file.pets.iter().find_map(|p| {
+            let id = p["id"].as_str()?;
+            (Some(id) != expected && pets_conflict(p, &norm)).then_some(id)
+        }) {
+            return Err(format!("overwrite_target_mismatch:{other_id}:{norm_name}"));
         }
+        let (stable_id, idx) = expected
+            .and_then(|id| {
+                guard
+                    .file
+                    .pets
+                    .iter()
+                    .position(|p| p["id"].as_str() == Some(id) && pets_conflict(p, &norm))
+                    .map(|idx| (id, idx))
+            })
+            .ok_or_else(|| format!("overwrite_target_mismatch:missing:{norm_name}"))?;
 
-        let final_id = norm["id"].as_str().unwrap_or("").to_string();
-        let next_file = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: Some(final_id),
-            pets: next_pets,
+        let mut next_pets = guard.file.pets.clone();
+        let undo = UndoSnapshot {
+            pet_id: stable_id.to_string(),
+            pet_name: next_pets[idx]["name"]
+                .as_str()
+                .unwrap_or(norm_name)
+                .to_string(),
+            previous_pet: next_pets[idx].clone(),
+            previous_active_id: guard.file.active_custom_pet_id.clone(),
+            operation: "apply_overwrite".to_string(),
+            created_at: now_sec(),
         };
-        save_store_to_path(&self.path, &next_file)?;
-        guard.file = next_file.clone();
-        guard.last_undo = next_undo;
-
-        Ok(ApplyOutcome {
-            pet: norm,
-            overwritten,
-            can_undo: overwritten,
-            total_custom_pets: next_file.pets.len(),
-            pets: next_file.pets,
-            active_custom_pet_id: next_file.active_custom_pet_id,
-        })
+        norm["id"] = Value::String(stable_id.to_string());
+        next_pets[idx] = norm.clone();
+        let next = guard.commit(&self.path, Some(stable_id.to_string()), next_pets)?;
+        guard.last_undo = Some(undo);
+        Ok(ApplyOutcome::from_commit(next, norm, true))
     }
 
     /// 对指定（或当前激活的）自创宠进行白名单字段局部微调并重新强校验，保留可撤销快照。
     pub fn patch_pet(&self, target_id: Option<&str>, patch: &Value) -> Result<ApplyOutcome, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        let (mut guard, _file_lock) = self.lock_for_write()?;
 
         let resolved_id = target_id
             .map(|s| s.strip_prefix("custom:").unwrap_or(s).trim())
@@ -1788,13 +1975,7 @@ impl CustomPetsStore {
         let mut next_pets = guard.file.pets.clone();
         next_pets[idx] = norm.clone();
 
-        let next_file = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: Some(resolved_id.clone()),
-            pets: next_pets,
-        };
-        save_store_to_path(&self.path, &next_file)?;
-        guard.file = next_file.clone();
+        let next = guard.commit(&self.path, Some(resolved_id.clone()), next_pets)?;
         guard.last_undo = Some(UndoSnapshot {
             pet_id: resolved_id,
             pet_name: prev_pet
@@ -1808,53 +1989,48 @@ impl CustomPetsStore {
             created_at: now_sec(),
         });
 
-        Ok(ApplyOutcome {
-            pet: norm,
-            overwritten: true,
-            can_undo: true,
-            total_custom_pets: next_file.pets.len(),
-            pets: next_file.pets,
-            active_custom_pet_id: next_file.active_custom_pet_id,
-        })
+        Ok(ApplyOutcome::from_commit(next, norm, true))
     }
 
-    pub fn set_active_custom_pet(&self, id: Option<&str>) -> Result<Option<Value>, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
-        let found = match id {
-            None => None,
-            Some(raw) => {
-                let clean = raw.strip_prefix("custom:").unwrap_or(raw).trim();
-                let pet = guard
-                    .file
-                    .pets
-                    .iter()
-                    .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(clean))
-                    .cloned()
-                    .ok_or_else(|| format!("未找到自创宠: {clean}"))?;
-                Some((clean.to_string(), pet))
+    pub fn set_active_custom_pet(&self, id: Option<&str>) -> Result<CustomPetsFile, String> {
+        let (mut guard, _file_lock) = self.lock_for_write()?;
+        let id = id.filter(|id| !id.is_empty());
+        if let Some(id) = id {
+            if !guard.file.pets.iter().any(|p| p["id"].as_str() == Some(id)) {
+                return Err(format!("pet_not_found:{id}"));
             }
-        };
-        let next_file = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: found.as_ref().map(|(cid, _)| cid.clone()),
-            pets: guard.file.pets.clone(),
-        };
-        save_store_to_path(&self.path, &next_file)?;
-        guard.file = next_file;
-        Ok(found.map(|(_, p)| p))
+        }
+        let pets = guard.file.pets.clone();
+        guard.commit(&self.path, id.map(str::to_string), pets)
+    }
+
+    pub fn delete_custom_pet(&self, id: &str) -> Result<CustomPetsFile, String> {
+        let (mut guard, _file_lock) = self.lock_for_write()?;
+        let idx = guard
+            .file
+            .pets
+            .iter()
+            .position(|p| p["id"].as_str() == Some(id))
+            .ok_or_else(|| format!("pet_not_found:{id}"))?;
+        let mut pets = guard.file.pets.clone();
+        pets.remove(idx);
+        let active = guard
+            .file
+            .active_custom_pet_id
+            .as_ref()
+            .filter(|active| active.as_str() != id)
+            .cloned();
+        let next = guard.commit(&self.path, active, pets)?;
+        guard.discard_undo_for_removed_pet();
+        Ok(next)
     }
 
     /// 撤销最近一次 Agent 覆盖或局部微调，恢复上一版快照并原子写盘。
     pub fn undo_last_change(&self) -> Result<UndoOutcome, String> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| "custom pets store lock poisoned".to_string())?;
-        let Some(snap) = guard.last_undo.take() else {
+        let (mut guard, _file_lock) = self.lock_for_write()?;
+        let Some(snap) = guard.last_undo.clone() else {
             return Ok(UndoOutcome {
+                revision: guard.file.revision,
                 restored: false,
                 pet_id: None,
                 pet_name: None,
@@ -1863,39 +2039,28 @@ impl CustomPetsStore {
                 pets: guard.file.pets.clone(),
             });
         };
-        let mut next_pets = guard.file.pets.clone();
-        if let Some(idx) = next_pets
+        let idx = guard
+            .file
+            .pets
             .iter()
-            .position(|p| p.get("id").and_then(|v| v.as_str()) == Some(snap.pet_id.as_str()))
-        {
-            next_pets[idx] = snap.previous_pet.clone();
-        } else {
-            next_pets.insert(0, snap.previous_pet.clone());
-            if next_pets.len() > MAX_CUSTOM_PETS {
-                next_pets.truncate(MAX_CUSTOM_PETS);
-            }
-        }
+            .position(|p| p["id"].as_str() == Some(snap.pet_id.as_str()))
+            .ok_or_else(|| format!("pet_not_found:{}", snap.pet_id))?;
+        let mut next_pets = guard.file.pets.clone();
+        next_pets[idx] = snap.previous_pet.clone();
         let next_active = snap
             .previous_active_id
-            .clone()
+            .filter(|id| next_pets.iter().any(|p| p["id"].as_str() == Some(id.as_str())))
             .or_else(|| Some(snap.pet_id.clone()));
-        let next_file = CustomPetsFile {
-            version: 2,
-            active_custom_pet_id: next_active.clone(),
-            pets: next_pets.clone(),
-        };
-        if let Err(e) = save_store_to_path(&self.path, &next_file) {
-            guard.last_undo = Some(snap);
-            return Err(e);
-        }
-        guard.file = next_file;
+        let next = guard.commit(&self.path, next_active, next_pets)?;
+        guard.last_undo = None;
         Ok(UndoOutcome {
+            revision: next.revision,
             restored: true,
             pet_id: Some(snap.pet_id),
             pet_name: Some(snap.pet_name),
             restored_pet: Some(snap.previous_pet),
-            active_custom_pet_id: next_active,
-            pets: next_pets,
+            active_custom_pet_id: next.active_custom_pet_id,
+            pets: next.pets,
         })
     }
 
@@ -1985,34 +2150,34 @@ pub fn load_store_from_path(path: &Path) -> Result<CustomPetsFile, String> {
         Ok(None) => return Ok(CustomPetsFile::default()),
         Err(e) => return Err(format!("读取 custom-pets.json 失败: {e}")),
     };
-    let parsed: Value =
-        serde_json::from_str(&raw).map_err(|e| format!("解析 custom-pets.json 失败: {e}"))?;
-    let mut file = CustomPetsFile::default();
-    if let Some(arr) = parsed.get("pets").and_then(|v| v.as_array()) {
-        for item in arr.iter().take(MAX_CUSTOM_PETS) {
-            if let Some(norm) = validate_blueprint_value(item).normalized {
-                file.pets.push(norm);
-            }
-        }
+    // Serde structs also accept sequences; the library format is object-only.
+    if !raw.trim_start().starts_with('{') {
+        return Err("invalid custom-pets.json: expected a JSON object".into());
     }
-    file.active_custom_pet_id = parsed
-        .get("activeCustomPetId")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .filter(|aid| {
-            file.pets
-                .iter()
-                .any(|p| p.get("id").and_then(|v| v.as_str()) == Some(aid.as_str()))
-        });
+    let mut file: CustomPetsFile =
+        serde_json::from_str(&raw).map_err(|e| format!("解析 custom-pets.json 失败: {e}"))?;
+    if file.pets.len() > MAX_CUSTOM_PETS {
+        return Err("invalid custom-pets.json: too many pets".into());
+    }
+    let mut ids = HashSet::with_capacity(file.pets.len());
+    for (index, pet) in file.pets.iter_mut().enumerate() {
+        let normalized = validate_blueprint_value(pet)
+            .normalized
+            .ok_or_else(|| format!("invalid custom-pets.json: invalid pet at index {index}"))?;
+        if !ids.insert(normalized["id"].as_str().unwrap_or("").to_owned()) {
+            return Err(format!("invalid custom-pets.json: duplicate pet ID at index {index}"));
+        }
+        *pet = normalized;
+    }
+    file.active_custom_pet_id = file.active_custom_pet_id.filter(|id| ids.contains(id));
     Ok(file)
 }
 
-pub fn save_store_to_path(path: &Path, file: &CustomPetsFile) -> Result<(), String> {
-    let mut trimmed = file.clone();
-    if trimmed.pets.len() > MAX_CUSTOM_PETS {
-        trimmed.pets.truncate(MAX_CUSTOM_PETS);
+fn save_store_to_path(path: &Path, file: &CustomPetsFile) -> Result<(), String> {
+    if file.pets.len() > MAX_CUSTOM_PETS {
+        return Err(InsertNewPetError::LibraryFull.into());
     }
-    let bytes = serde_json::to_vec_pretty(&trimmed)
+    let bytes = serde_json::to_vec_pretty(file)
         .map_err(|e| format!("序列化 custom-pets.json 失败: {e}"))?;
     if bytes.len() > MAX_STORE_FILE_BYTES {
         return Err(format!(
@@ -2206,14 +2371,14 @@ mod tests {
         // 写入 48 只成功；第 49 只严格 library_full 拒绝且原有 48 只 100% 完好（绝不截断淘汰）
         for i in 0..MAX_CUSTOM_PETS {
             let bp = sample_bp(&format!("pet-{i:02}"), &format!("萌宠{i}"));
-            store.overwrite_confirmed_pet(&bp).unwrap();
+            assert_eq!(store.insert_new_pet_only(&bp).unwrap().revision, (i + 1) as u64);
         }
         assert_eq!(store.snapshot().pets.len(), MAX_CUSTOM_PETS);
         let before = store.snapshot().pets;
-        let overflow = store.overwrite_confirmed_pet(&sample_bp("pet-99", "超编萌宠"));
+        let overflow = store.insert_new_pet_only(&sample_bp("pet-99", "超编萌宠"));
         assert!(overflow.is_err(), "第 49 只必须被拒绝");
         assert!(
-            overflow.unwrap_err().contains("library_full"),
+            overflow.unwrap_err().to_string().contains("library_full"),
             "必须返回 library_full 结构化错误"
         );
         let after = store.snapshot().pets;
@@ -2239,21 +2404,325 @@ mod tests {
             )
             .unwrap();
         assert!(patched.overwritten && patched.can_undo);
+        assert_eq!(patched.revision, MAX_CUSTOM_PETS as u64 + 1);
         assert_eq!(patched.pet["name"], "焦糖布丁喵");
         assert_eq!(patched.pet["parts"]["accessory"], "crown");
 
         let undone = store.undo_last_change().unwrap();
         assert!(undone.restored);
+        assert_eq!(undone.revision, patched.revision + 1);
         assert_eq!(undone.restored_pet.unwrap()["name"], "萌宠47");
 
         // 重载验证持久化和前端迁移合并
         let reloaded = CustomPetsStore::open_at(store_path);
         assert_eq!(reloaded.snapshot().pets.len(), MAX_CUSTOM_PETS);
-        let synced = reloaded
-            .sync_from_frontend(vec![sample_bp("legacy-1", "旧版自创宠")], Some("legacy-1".into()), true)
+        assert_eq!(reloaded.snapshot().revision, undone.revision);
+        for merge in [true, false] {
+            let mut incoming = before[..47].to_vec();
+            incoming.insert(0, sample_bp("legacy-1", "旧版自创宠"));
+            let err = reloaded
+                .sync_from_frontend(incoming, Some("legacy-1".into()), merge, Some(undone.revision))
+                .unwrap_err();
+            assert!(err.contains("library_full"), "{err}");
+        }
+        let err = reloaded
+            .import_pet(&sample_bp("new", "超编萌宠"), false, None)
+            .unwrap_err();
+        assert!(err.starts_with("library_full"));
+        assert_eq!(
+            before,
+            CustomPetsStore::open_at(reloaded.path.clone())
+                .snapshot()
+                .pets
+        );
+    }
+
+    #[test]
+    fn desktop_import_requires_confirmation_and_preserves_stable_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        let original = store.import_pet(&sample_bp("one", "Original"), false, None).unwrap();
+        let original_bytes = std::fs::read(store.path()).unwrap();
+        for bp in [sample_bp("one", "Updated"), sample_bp("two", "Original")] {
+            assert!(store
+                .import_pet(&bp, false, Some("one"))
+                .unwrap_err()
+                .starts_with("already_exists"));
+            assert!(store.sync_from_frontend(vec![bp], None, false, Some(original.revision)).is_err());
+        }
+        let incoming = sample_bp("one", "Updated");
+        for expected in [None, Some(""), Some(" "), Some("custom:one")] {
+            assert_eq!(
+                store.import_pet(&incoming, true, expected).unwrap_err(),
+                "overwrite_target_mismatch:one:Updated"
+            );
+        }
+        assert_eq!(std::fs::read(store.path()).unwrap(), original_bytes);
+        assert_eq!(store.snapshot().revision, original.revision);
+
+        let saved = store.import_pet(&incoming, true, Some("one")).unwrap();
+        assert!(saved.overwritten && saved.can_undo);
+        assert_eq!(saved.revision, original.revision + 1);
+        assert_eq!(saved.pet["name"], "Updated");
+        assert_eq!(saved.active_custom_pet_id.as_deref(), Some("one"));
+        let mut updated = sample_bp("two", "Updated");
+        updated["colors"]["primary"] = json!("#123456");
+        let renamed = store.import_pet(&updated, true, Some("one")).unwrap();
+        assert_eq!(renamed.pet["id"], "one");
+        assert_eq!(renamed.pets.len(), 1);
+        assert_eq!(renamed.revision, saved.revision + 1);
+        let undo = store.undo_last_change().unwrap();
+        assert_eq!(undo.restored_pet, Some(saved.pet));
+        assert_eq!(undo.revision, renamed.revision + 1);
+    }
+
+    #[test]
+    fn overwrite_cannot_retarget_a_deleted_work_or_displace_another_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        let original = store.insert_new_pet_only(&sample_bp("old", "Design")).unwrap();
+        let incoming = sample_bp("incoming", "Design");
+        let deleted = store.delete_custom_pet("old").unwrap();
+        assert_eq!(deleted.revision, original.revision + 1);
+        assert!(deleted.active_custom_pet_id.is_none());
+        let absent_bytes = std::fs::read(store.path()).unwrap();
+        assert_eq!(
+            store.import_pet(&incoming, true, Some("old")).unwrap_err(),
+            "overwrite_target_mismatch:missing:Design"
+        );
+        assert_eq!(std::fs::read(store.path()).unwrap(), absent_bytes);
+
+        let occupied = store.insert_new_pet_only(&sample_bp("other", "Design")).unwrap();
+        let occupied_bytes = std::fs::read(store.path()).unwrap();
+        assert_eq!(
+            store.import_pet(&incoming, true, Some("old")).unwrap_err(),
+            "overwrite_target_mismatch:other:Design"
+        );
+        assert_eq!(std::fs::read(store.path()).unwrap(), occupied_bytes);
+        assert_eq!(store.snapshot().revision, occupied.revision);
+
+        let kept = store.insert_new_pet_only(&sample_bp("kept", "Kept")).unwrap();
+        let kept_bytes = std::fs::read(store.path()).unwrap();
+        // ID matches the confirmed work, but name/author match another work.
+        assert_eq!(
+            store.import_pet(&sample_bp("kept", "Design"), true, Some("kept")).unwrap_err(),
+            "overwrite_target_mismatch:other:Design"
+        );
+        // Name/author match the confirmed work, but the normalized ID matches another.
+        assert_eq!(
+            store.import_pet(&sample_bp("ot!her", "Kept"), true, Some("kept")).unwrap_err(),
+            "overwrite_target_mismatch:other:Kept"
+        );
+        assert_eq!(std::fs::read(store.path()).unwrap(), kept_bytes);
+        assert_eq!(store.snapshot().revision, kept.revision);
+    }
+
+    #[test]
+    fn confirmed_overwrite_rejects_a_renamed_name_author_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        store.insert_new_pet_only(&sample_bp("old", "Design")).unwrap();
+        let incoming = sample_bp("incoming", "Design");
+        let InsertNewPetError::AlreadyExists { existing_id, .. } =
+            store.insert_new_pet_only(&incoming).unwrap_err()
+        else {
+            panic!("same name and author should require confirmation");
+        };
+        assert_eq!(existing_id, "old");
+
+        let other = CustomPetsStore::open_at(path.clone());
+        let renamed = other.patch_pet(Some("old"), &json!({"name": "Renamed"})).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            store.import_pet(&incoming, true, Some(&existing_id)).unwrap_err(),
+            "overwrite_target_mismatch:missing:Design"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let stored = CustomPetsStore::open_at(path).snapshot();
+        assert_eq!(stored.revision, renamed.revision);
+        assert_eq!(stored.pets, vec![renamed.pet]);
+    }
+
+    #[test]
+    fn deleted_work_cannot_be_resurrected_by_undo() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        store.insert_new_pet_only(&sample_bp("one", "Original")).unwrap();
+        store.overwrite_confirmed_pet(&sample_bp("one", "Edited"), Some("one")).unwrap();
+        let removed = store.delete_custom_pet("one").unwrap();
+        let undo = store.undo_last_change().unwrap();
+        assert!(!undo.restored);
+        assert!(undo.pets.is_empty());
+        assert_eq!(undo.revision, removed.revision);
+    }
+
+    #[test]
+    fn legacy_library_starts_at_zero_and_persists_its_first_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        std::fs::write(&path, json!({
+            "pets": [sample_bp("one", "Original")],
+        }).to_string()).unwrap();
+        let store = CustomPetsStore::open_at(path.clone());
+        let original = store.snapshot();
+        assert_eq!(original.version, 2);
+        assert_eq!(original.revision, 0);
+        assert!(original.active_custom_pet_id.is_none());
+
+        let activated = store.set_active_custom_pet(Some("one")).unwrap();
+        assert_eq!(activated.revision, 1);
+        assert_eq!(activated.pets, original.pets);
+        assert_eq!(activated.active_custom_pet_id.as_deref(), Some("one"));
+        assert_eq!(CustomPetsStore::open_at(path).snapshot(), activated);
+    }
+
+    #[test]
+    fn legacy_pet_sync_migrates_selects_and_deletes_without_combining_import_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        let saved = store.import_pet(&sample_bp("one", "One"), false, None).unwrap();
+        let migrated = store
+            .sync_from_frontend(vec![sample_bp("two", "Two")], Some("two".into()), true, None)
             .unwrap();
-        assert_eq!(synced.pets.len(), MAX_CUSTOM_PETS);
-        assert_eq!(synced.active_custom_pet_id.as_deref(), Some("legacy-1"));
+        assert_eq!(migrated.pets.len(), 2);
+        assert_eq!(migrated.revision, saved.revision + 1);
+        assert_eq!(migrated.active_custom_pet_id.as_deref(), Some("two"));
+        assert_eq!(migrated.pets[0], saved.pet);
+
+        let mixed = vec![saved.pet.clone(), sample_bp("three", "Three")];
+        assert!(store.sync_from_frontend(mixed, None, false, Some(migrated.revision)).is_err());
+        assert_eq!(CustomPetsStore::open_at(path.clone()).snapshot(), migrated);
+
+        let replaced = store
+            .sync_from_frontend(vec![saved.pet.clone()], Some("one".into()), false, Some(migrated.revision))
+            .unwrap();
+        assert_eq!(replaced.revision, migrated.revision + 1);
+        let reloaded = CustomPetsStore::open_at(path).snapshot();
+        assert_eq!(reloaded, replaced);
+        assert_eq!(reloaded.pets, vec![saved.pet]);
+        assert_eq!(reloaded.active_custom_pet_id.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn independent_stores_reject_stale_sync_and_preserve_concurrent_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let first = CustomPetsStore::open_at(path.clone());
+        let second = CustomPetsStore::open_at(path.clone());
+        let stale = second.snapshot();
+        let one = first.insert_new_pet_only(&sample_bp("one", "One")).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            second
+                .sync_from_frontend(stale.pets, None, false, Some(stale.revision))
+                .unwrap_err(),
+            format!("stale_store_revision:{}", one.revision)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let two = second.insert_new_pet_only(&sample_bp("two", "Two")).unwrap();
+        assert!(two.pets.contains(&one.pet));
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let select = scope.spawn(|| {
+                ready.wait();
+                first.set_active_custom_pet(Some("two")).unwrap()
+            });
+            let insert = scope.spawn(|| {
+                ready.wait();
+                second.insert_new_pet_only(&sample_bp("three", "Three")).unwrap()
+            });
+            let selected = select.join().unwrap();
+            assert_eq!(selected.active_custom_pet_id.as_deref(), Some("two"));
+            let saved = insert.join().unwrap();
+            let reloaded = CustomPetsStore::open_at(path).snapshot();
+            assert_eq!(reloaded.revision, two.revision + 2);
+            assert_eq!(reloaded.pets, vec![saved.pet, two.pet, one.pet]);
+        });
+    }
+
+    #[test]
+    fn damaged_store_rejects_every_mutation_without_touching_bytes() {
+        assert_damaged_store_rejects_every_mutation(&[
+            (b"{", "解析 custom-pets.json 失败"),
+            (b"[2,0,null,[]]", "expected a JSON object"),
+            (br#"{"revision": "bad", "pets": []}"#, "revision"),
+            (br#"{"revision": -1}"#, "revision"),
+            (br#"{"revision": null}"#, "revision"),
+            (br#"{"revision": true}"#, "revision"),
+            (br#"{"revision": 1.0}"#, "revision"),
+            (br#"{"revision": 18446744073709551616}"#, "revision"),
+            (br#"{"revision": 1, "revision": 0}"#, "revision"),
+            (br#"{"pets": false}"#, "pets must be a JSON array"),
+            (br#"{"pets": null}"#, "pets must be a JSON array"),
+            (br#"{"pets": "[]"}"#, "pets must be a JSON array"),
+            (br#"{"pets": [null]}"#, "invalid pet at index 0"),
+        ]);
+    }
+
+    #[test]
+    fn misnamed_or_nested_pets_rejects_all_writes_without_touching_bytes() {
+        let blueprint = sample_bp("one", "Original");
+        let misnamed = json!({"pet": [blueprint]}).to_string();
+        let nested = json!({"pets": {"pet": [blueprint]}}).to_string();
+        assert_damaged_store_rejects_every_mutation(&[
+            (misnamed.as_bytes(), "missing field `pets`"),
+            (nested.as_bytes(), "pets must be a JSON array"),
+        ]);
+    }
+
+    fn assert_damaged_store_rejects_every_mutation(cases: &[(&[u8], &str)]) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let blueprint = sample_bp("one", "Original");
+        for &(original, expected_error) in cases {
+            std::fs::write(&path, original).unwrap();
+            let store = CustomPetsStore::open_at(path.clone());
+            let rejects = |err: String| {
+                assert!(err.contains(expected_error), "{original:?}: {err}");
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            };
+            for merge in [false, true] {
+                rejects(store.sync_from_frontend(vec![], None, merge, Some(0)).unwrap_err());
+            }
+            rejects(store.insert_new_pet_only(&blueprint).unwrap_err().into());
+            rejects(store.import_pet(&blueprint, true, Some("one")).unwrap_err());
+            rejects(store.patch_pet(Some("one"), &json!({"name": "Edited"})).unwrap_err());
+            rejects(store.set_active_custom_pet(None).unwrap_err());
+            rejects(store.delete_custom_pet("one").unwrap_err());
+            rejects(store.undo_last_change().unwrap_err());
+        }
+    }
+
+    #[test]
+    fn desktop_import_read_failure_is_reported_without_memory_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        std::fs::create_dir(&path).unwrap();
+        let err = store.import_pet(&sample_bp("one", "Original"), false, None).unwrap_err();
+        assert!(err.contains("读取 custom-pets.json 失败"), "{err}");
+        assert_eq!(store.snapshot(), CustomPetsFile::default());
+    }
+
+    #[test]
+    fn concurrent_desktop_imports_only_insert_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        std::thread::scope(|scope| {
+            let save = || store.import_pet(&sample_bp("one", "原作"), false, None);
+            let first = scope.spawn(save);
+            let second = scope.spawn(save);
+            assert_ne!(
+                first.join().unwrap().is_ok(),
+                second.join().unwrap().is_ok()
+            );
+        });
+        assert_eq!(store.snapshot().pets.len(), 1);
+        assert_eq!(store.snapshot().revision, 1);
     }
 
     fn declarative_bp() -> Value {
@@ -2386,7 +2855,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store_path = dir.path().join("custom-pets.json");
         let store = CustomPetsStore::open_at(store_path.clone());
-        let applied = store.overwrite_confirmed_pet(&declarative_bp()).unwrap();
+        let applied = store.insert_new_pet_only(&declarative_bp()).unwrap();
         let pet_id = applied.pet["id"].as_str().unwrap().to_string();
 
         // patch 白名单接受 basePreset / palettePreset / stamps

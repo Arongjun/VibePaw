@@ -292,6 +292,7 @@ pub struct BridgeSnapshot {
     names_visible_since: Option<Instant>,
     pub theme: Option<Value>,
     pub custom_pet: Option<Value>,
+    ai_generation: u64,
     pub ai_statuses: Vec<Value>,
     pub custom_ai: HashMap<String, Value>,
     pub last_bubble: Option<Value>,
@@ -351,6 +352,7 @@ impl BridgeState {
                 names_visible_since: None,
                 theme: None,
                 custom_pet: None,
+                ai_generation: 0,
                 ai_statuses: Vec::new(),
                 custom_ai: HashMap::new(),
                 last_bubble: None,
@@ -615,6 +617,7 @@ impl BridgeState {
                     "pet": outcome.pet,
                     "pets": outcome.pets,
                     "activeCustomPetId": outcome.active_custom_pet_id,
+                    "revision": outcome.revision,
                     "overwritten": outcome.overwritten,
                     "canUndo": outcome.can_undo,
                     "operation": operation,
@@ -649,9 +652,9 @@ impl BridgeState {
             return Err("待确认变更已过期，磁盘未改动".to_string());
         }
         let outcome = match entry.kind {
-            PendingPetChangeKind::Overwrite { blueprint } => {
-                self.custom_pets.overwrite_confirmed_pet(&blueprint)?
-            }
+            PendingPetChangeKind::Overwrite { blueprint } => self
+                .custom_pets
+                .overwrite_confirmed_pet(&blueprint, entry.target_id.as_deref())?,
             PendingPetChangeKind::Patch { patch } => self
                 .custom_pets
                 .patch_pet(entry.target_id.as_deref(), &patch)?,
@@ -780,7 +783,7 @@ impl BridgeState {
         }));
     }
 
-    pub fn update_ai_statuses(&self, statuses: &[crate::ai_monitor::AiToolStatus]) {
+    pub fn update_ai_statuses(&self, generation: u64, statuses: &[crate::ai_monitor::AiToolStatus]) {
         let passive: Vec<Value> = statuses
             .iter()
             .filter_map(|s| serde_json::to_value(s).ok())
@@ -789,6 +792,10 @@ impl BridgeState {
             let Ok(mut snap) = self.snapshot.lock() else {
                 return;
             };
+            if generation < snap.ai_generation {
+                return;
+            }
+            snap.ai_generation = generation;
             snap.ai_statuses = passive;
             merge_statuses(&snap.ai_statuses, &snap.custom_ai)
         };
@@ -838,6 +845,11 @@ impl BridgeState {
         let initial = Self::serialize_snapshot(&snap);
         clients.push(tx);
         Some((initial, rx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscribe_for_test(&self) -> Option<(Value, std::sync::mpsc::Receiver<String>)> {
+        self.subscribe()
     }
 
     fn broadcast_sse(&self, msg: &Value) {
@@ -945,6 +957,7 @@ impl BridgeState {
                                 "ok": true,
                                 "mode": "apply",
                                 "status": "applied",
+                                "revision": outcome.revision,
                                 "pet": outcome.pet,
                                 "overwritten": outcome.overwritten,
                                 "can_undo": outcome.can_undo,
@@ -954,6 +967,7 @@ impl BridgeState {
                             }))
                         }
                         Err(custom_pets::InsertNewPetError::AlreadyExists {
+                            revision,
                             existing_id,
                             existing_name,
                         }) => {
@@ -971,6 +985,7 @@ impl BridgeState {
                                 "ok": true,
                                 "mode": "apply",
                                 "status": "pending_confirmation",
+                                "revision": revision,
                                 "pending_id": pending_id,
                                 "change_kind": "overwrite",
                                 "pet_name": pet_name,
@@ -991,7 +1006,8 @@ impl BridgeState {
                     .get("patch")
                     .ok_or_else(|| "patch 对象必填".to_string())?;
                 // High-P1：一切 patch 一律先桌面确认，绝不直接写盘
-                let (resolved_id, pet_name) = self.custom_pets.validate_patch_target(target_id, patch)?;
+                let (resolved_id, pet_name, revision) =
+                    self.custom_pets.validate_patch_target(target_id, patch)?;
                 let pending_id = self.stage_pending_pet_change(
                     app,
                     "patch",
@@ -1004,6 +1020,7 @@ impl BridgeState {
                 Ok(json!({
                     "ok": true,
                     "status": "pending_confirmation",
+                    "revision": revision,
                     "pending_id": pending_id,
                     "change_kind": "patch",
                     "target_id": resolved_id,
@@ -1065,6 +1082,7 @@ impl BridgeState {
                     "builtin": builtin,
                     "custom": custom,
                     "total_custom_pets": custom.len(),
+                    "revision": store.revision,
                 }))
             }
             "switch_pet" => {
@@ -1078,7 +1096,7 @@ impl BridgeState {
                     .ok_or_else(|| "id 必填（支持内置宠如 capybara 或自创宠 custom:<id>）".to_string())?;
 
                 if custom_pets::is_builtin_skin(raw_id) {
-                    let _ = self.custom_pets.set_active_custom_pet(None);
+                    let store = self.custom_pets.set_active_custom_pet(None)?;
                     if let Ok(mut snap) = self.snapshot.lock() {
                         snap.skin = raw_id.to_string();
                         snap.custom_pet = None;
@@ -1090,6 +1108,7 @@ impl BridgeState {
                                 "action": "switch_pet",
                                 "kind": "builtin",
                                 "skin": raw_id,
+                                "revision": store.revision,
                             }),
                         );
                     }
@@ -1103,13 +1122,20 @@ impl BridgeState {
                         "kind": "builtin",
                         "id": raw_id,
                         "skin": raw_id,
+                        "revision": store.revision,
                     }));
                 }
 
-                let custom_id = raw_id.strip_prefix("custom:").unwrap_or(raw_id);
-                let Some(pet) = self.custom_pets.set_active_custom_pet(Some(custom_id))? else {
+                let custom_id = raw_id.strip_prefix("custom:").unwrap_or(raw_id).trim();
+                if custom_id.is_empty() {
                     return Err(format!("未找到内置宠或自创宠: {raw_id}"));
-                };
+                }
+                let store = self.custom_pets.set_active_custom_pet(Some(custom_id))?;
+                let pet = store
+                    .pets
+                    .into_iter()
+                    .find(|p| p["id"].as_str() == Some(custom_id))
+                    .ok_or_else(|| format!("pet_not_found:{custom_id}"))?;
                 if let Ok(mut snap) = self.snapshot.lock() {
                     snap.skin = "custom".to_string();
                     snap.custom_pet = Some(pet.clone());
@@ -1122,6 +1148,7 @@ impl BridgeState {
                             "kind": "custom",
                             "petId": custom_id,
                             "pet": pet,
+                            "revision": store.revision,
                         }),
                     );
                 }
@@ -1137,6 +1164,7 @@ impl BridgeState {
                     "qualified_id": format!("custom:{custom_id}"),
                     "skin": "custom",
                     "pet": pet,
+                    "revision": store.revision,
                 }))
             }
             "export_pet" => {
@@ -1146,14 +1174,15 @@ impl BridgeState {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "id 必填".to_string())?;
-                let pet = self
+                let (pet, revision) = self
                     .custom_pets
-                    .find_pet(raw_id)
+                    .find_pet_with_revision(raw_id)
                     .ok_or_else(|| format!("未找到自创宠: {raw_id}"))?;
                 let share_code = custom_pets::encode_pet_share_code(&pet);
                 let share_url = custom_pets::build_workshop_share_url(&pet);
                 Ok(json!({
                     "ok": true,
+                    "revision": revision,
                     "id": pet["id"],
                     "name": pet["name"],
                     "share_code": share_code,
@@ -1367,7 +1396,7 @@ impl BridgeState {
                 if !custom_pets::is_builtin_skin(skin) {
                     return Err(format!("unknown skin: {skin}"));
                 }
-                let _ = self.custom_pets.set_active_custom_pet(None);
+                let store = self.custom_pets.set_active_custom_pet(None)?;
                 if let Ok(mut snap) = self.snapshot.lock() {
                     snap.skin = skin.to_string();
                     snap.custom_pet = None;
@@ -1376,7 +1405,7 @@ impl BridgeState {
                     crate::emit_pet_command(app, format!("skin:{skin}"));
                 }
                 self.broadcast_sse(&json!({ "type": "config", "skin": skin }));
-                Ok(json!({ "ok": true, "skin": skin }))
+                Ok(json!({ "ok": true, "skin": skin, "revision": store.revision }))
             }
             "set_privacy_shield" => {
                 let enabled = args
@@ -2367,6 +2396,28 @@ mod tests {
         (state, port, obs_tok, mcp_tok, agent_tok)
     }
 
+    #[test]
+    fn stale_monitor_generation_cannot_update_snapshot_or_sse() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, ..) = test_state_in(dir.path());
+        let (_, events) = state.subscribe().unwrap();
+        let mut status = crate::ai_monitor::AiToolStatus {
+            id: "orca".into(),
+            name: "Orca".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            installed: true,
+            updated_at: 0,
+            throughput: None,
+        };
+        state.update_ai_statuses(2, std::slice::from_ref(&status));
+        assert!(events.try_recv().unwrap().contains("idle"));
+        status.state = "attention".into();
+        state.update_ai_statuses(1, &[status]);
+        assert_eq!(state.snapshot_json()["aiStatuses"][0]["state"], "idle");
+        assert!(events.try_recv().is_err());
+    }
+
     fn connect_client(addr: std::net::SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
@@ -3260,6 +3311,7 @@ mod tests {
             .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({"blueprint": bp, "mode": "apply"}))
             .unwrap();
         assert_eq!(res["status"], "applied");
+        assert_eq!(res["revision"], 1);
         let disk_before = std::fs::read_to_string(&store_path).unwrap();
 
         // 同 id 覆盖 -> pending_confirmation，磁盘 0 改动
@@ -3273,6 +3325,7 @@ mod tests {
             .handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({"blueprint": bp2, "mode": "apply"}))
             .unwrap();
         assert_eq!(res2["status"], "pending_confirmation");
+        assert_eq!(res2["revision"], 1);
         assert_eq!(res2["change_kind"], "overwrite");
         assert_eq!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
 
@@ -3285,6 +3338,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(res3["status"], "pending_confirmation");
+        assert_eq!(res3["revision"], 1);
         let patch_pending = res3["pending_id"].as_str().unwrap().to_string();
         assert_eq!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
 
@@ -3299,10 +3353,34 @@ mod tests {
             .confirm_pending_pet_change(None, &ow_pending)
             .unwrap();
         assert!(outcome.overwritten);
+        assert_eq!(outcome.revision, 2);
         assert_eq!(outcome.pet["name"], "夜枭改");
         assert_ne!(std::fs::read_to_string(&store_path).unwrap(), disk_before);
         // 确认单一次性消费：重复确认必然失败
         assert!(state.confirm_pending_pet_change(None, &ow_pending).is_err());
+    }
+
+    #[test]
+    fn pending_agent_overwrite_cannot_replace_a_different_work_after_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = Arc::new(CustomPetsStore::open_at(path.clone()));
+        let state = BridgeState::with_custom_pets(store.clone());
+        store.insert_new_pet_only(&json!({ "id": "old", "name": "Design" })).unwrap();
+        let pending = state.handle_agent_pet_tool(None, "preview_or_apply_pet", &json!({
+            "mode": "apply", "blueprint": { "id": "incoming", "name": "Design" },
+        })).unwrap();
+        assert_eq!(pending["existing_id"], "old");
+        store.delete_custom_pet("old").unwrap();
+        let replacement = store.insert_new_pet_only(&json!({ "id": "replacement", "name": "Design" })).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let error = state
+            .confirm_pending_pet_change(None, pending["pending_id"].as_str().unwrap())
+            .unwrap_err();
+        assert_eq!(error, "overwrite_target_mismatch:replacement:Design");
+        assert_eq!(store.snapshot().revision, replacement.revision);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]

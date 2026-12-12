@@ -710,3 +710,80 @@ test("preview workers.dev host never leaks into cached latest.json or downloads.
     },
   );
 });
+
+test("If-Range survives redirects; only matching strong validators allow partial bytes", async () => {
+  const url = "https://dl.vibepaw.app/releases/v1.9.0/VibePaw_1.9.0_x64.dmg";
+  const date = "Wed, 09 Dec 2026 02:00:00 GMT";
+  for (const [validator, expected] of [[null, 206], ['"new"', 206], [date, 206],
+    ['"old"', 200], ['W/"new"', 200], ["Tue, 08 Dec 2026 02:00:00 GMT", 200]]) {
+    const calls = [];
+    await withMockWorkerGlobals({
+      cache: createMockCache(),
+      fetchImpl: async (target, { headers }) => {
+        calls.push([headers.get("Range"), headers.get("If-Range")]);
+        if (target.startsWith("https://github.com/")) {
+          return Response.redirect("https://objects.githubusercontent.com/file", 302);
+        }
+        const part = headers.has("Range");
+        return new Response(part ? "w" : "new", {
+          status: part ? 206 : 200,
+          headers: { ETag: '"new"', "Last-Modified": date },
+        });
+      },
+    }, async (ctx) => {
+      const headers = { Range: "bytes=2-" };
+      if (validator) headers["If-Range"] = validator;
+      const response = await worker.fetch(new Request(url, { headers }), {}, ctx);
+      assert.equal(response.status, expected);
+      assert.equal(await response.text(), expected === 200 ? "new" : "w");
+      assert.deepEqual(calls.slice(0, 2), Array(2).fill(["bytes=2-", validator]));
+      if (expected === 200) assert.deepEqual(calls.slice(2), Array(2).fill([null, null]));
+    });
+  }
+});
+
+test("latest alias never joins bytes from different releases and preserves pinned digests", async () => {
+  const manifest = makeCompleteLatestManifest("1.9.1");
+  manifest.sha256 = { mac_arm64: "a".repeat(64), mac_intel: "b".repeat(64), windows_x64: "c".repeat(64) };
+  await withMockWorkerGlobals({
+    cache: createMockCache(),
+    fetchImpl: async (url, { headers }) => {
+      if (url.endsWith("latest.json")) return Response.json(manifest);
+      assert.match(url, /v1\.9\.1/);
+      return headers.has("Range")
+        ? new Response("partial", { status: 206, headers: { ETag: '"v1.9.1"' } })
+        : new Response("complete");
+    },
+  }, async (ctx) => {
+    const root = "https://dl.vibepaw.app/latest/";
+    const index = await worker.fetch(new Request(root + "downloads.json"), {}, ctx);
+    assert.deepEqual((await index.json()).sha256, manifest.sha256);
+    for (const headers of [{ Range: "bytes=2-" }, { Range: "bytes=2-", "If-Range": '"v1.9.0"' }]) {
+      const res = await worker.fetch(new Request(root + "VibePaw-macOS-arm64.dmg", { headers }), {}, ctx);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), "complete");
+    }
+  });
+});
+
+test("unsatisfiable ranges preserve 416 and Content-Range on GET and HEAD", async () => {
+  await withMockWorkerGlobals({
+    cache: createMockCache(),
+    fetchImpl: async (_url, { method }) => {
+      const body = method === "HEAD" ? null : new ReadableStream({
+        start(controller) { controller.error(new Error("upstream body interrupted")); },
+      });
+      return new Response(body, { status: 416, headers: { "Content-Range": "bytes */42" } });
+    },
+  }, async (ctx) => {
+    for (const method of ["GET", "HEAD"]) {
+      const req = new Request("https://dl.vibepaw.app/releases/v1.9.0/VibePaw_1.9.0_x64.dmg",
+        { method, headers: { Range: "bytes=55-" } });
+      const res = await worker.fetch(req, {}, ctx);
+      assert.equal(res.status, 416);
+      assert.equal(res.headers.get("Content-Range"), "bytes */42");
+      assert.equal(res.headers.get("Cache-Control"), "no-store");
+      assert.equal(res.body, null);
+    }
+  });
+});

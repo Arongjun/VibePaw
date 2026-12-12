@@ -6,6 +6,7 @@
 //! 默认仅读取本地数据库/日志元数据与末尾切片；对 Orca 仅在检测到本机安装且近期活跃时，
 //! 按节流与硬超时通过公开只读 CLI 获取工作区/待拍板状态，非 Orca 用户零子进程、零开销。
 
+use crate::bridge::BridgeState;
 use crate::safe_fs::{DirNames, ReadDirHandle};
 use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -243,33 +244,146 @@ struct SamanDoubaoCache {
     last_interaction_count: u64,
 }
 
+struct Monitor {
+    generation: u64,
+    enabled: bool,
+    disabled_tools: HashSet<String>,
+    statuses: Vec<AiToolStatus>,
+    dismissals: HashMap<String, u64>,
+    reset_cache: bool,
+}
+
 pub struct AiMonitorState {
-    pub enabled: AtomicBool,
-    pub statuses: Mutex<Vec<AiToolStatus>>,
-    disabled_tools: Mutex<HashSet<String>>,
-    wake: (Mutex<bool>, Condvar),
-    cache: Mutex<MonitorCache>,
-    app: Mutex<Option<AppHandle>>,
+    monitor: Mutex<Monitor>,
+    wake: Condvar,
+}
+
+enum Change {
+    Preferences(bool, Option<Vec<String>>),
+    Scan(u64, Vec<AiToolStatus>),
+    Dismiss(String),
+}
+
+struct ScanRequest {
+    generation: u64,
+    disabled: HashSet<String>,
+    reset: bool,
+    dismissals: HashMap<String, u64>,
 }
 
 impl AiMonitorState {
     pub fn new() -> Self {
         Self {
-            enabled: AtomicBool::new(true),
-            statuses: Mutex::new(default_statuses()),
-            disabled_tools: Mutex::new(HashSet::new()),
-            wake: (Mutex::new(false), Condvar::new()),
-            cache: Mutex::new(MonitorCache::default()),
-            app: Mutex::new(None),
+            monitor: Mutex::new(Monitor {
+                generation: 0,
+                enabled: false,
+                disabled_tools: HashSet::new(),
+                statuses: default_statuses(),
+                dismissals: HashMap::new(),
+                reset_cache: false,
+            }),
+            wake: Condvar::new(),
         }
     }
 
-    fn notify_worker(&self) {
-        let (lock, cvar) = &self.wake;
-        if let Ok(mut woken) = lock.lock() {
-            *woken = true;
-            cvar.notify_all();
+    fn wait_for_scan(&self) -> ScanRequest {
+        let guard = self.monitor.lock().unwrap();
+        // No deadline: only an explicit enabled preference can admit a probe.
+        let mut m = self.wake.wait_while(guard, |m| !m.enabled).unwrap();
+        ScanRequest {
+            generation: m.generation,
+            disabled: m.disabled_tools.clone(),
+            reset: std::mem::take(&mut m.reset_cache),
+            dismissals: std::mem::take(&mut m.dismissals),
         }
+    }
+
+    // All three mutations run on the main queue. Never hold the state lock
+    // across bridge notifications, native menu calls or event delivery.
+    fn commit(&self, change: Change, publish: impl FnOnce(u64, &[AiToolStatus], bool)) {
+        let (generation, snapshot, refresh_tray) = {
+            let mut refresh_tray = true;
+            let mut m = self.monitor.lock().unwrap();
+            match change {
+                Change::Preferences(enabled, disabled) => {
+                    let disabled = disabled
+                        .map(|ids| ids.into_iter().filter(|id| !id.trim().is_empty()).collect())
+                        .unwrap_or_else(|| m.disabled_tools.clone());
+                    if m.enabled == enabled && m.disabled_tools == disabled {
+                        return;
+                    }
+                    let was_enabled = m.enabled;
+                    m.enabled = enabled;
+                    m.generation += 1;
+                    m.reset_cache = true;
+                    if !enabled {
+                        m.statuses = default_statuses();
+                    } else {
+                        for s in &mut m.statuses {
+                            if disabled.contains(&s.id) {
+                                s.state = "idle".into();
+                                s.detail.clear();
+                                s.throughput = None;
+                            }
+                        }
+                    }
+                    m.disabled_tools = disabled;
+                    self.wake.notify_all();
+                    if !was_enabled && !enabled {
+                        return;
+                    }
+                }
+                Change::Scan(generation, next) => {
+                    if !m.enabled || m.generation != generation || m.statuses == next {
+                        return;
+                    }
+                    // Token rate and timestamps change more often than menu text.
+                    refresh_tray = m.statuses.len() != next.len()
+                        || m.statuses.iter().zip(&next).any(|(a, b)| {
+                            a.id != b.id
+                                || a.name != b.name
+                                || a.state != b.state
+                                || a.detail != b.detail
+                                || a.installed != b.installed
+                        });
+                    m.statuses = next;
+                }
+                Change::Dismiss(id) => {
+                    if !m.enabled {
+                        return;
+                    }
+                    m.dismissals.insert(id.clone(), now_ms());
+                    // Invalidate even a scan queued before the click. Keep its
+                    // probe cache so the next pass can dismiss the exact alert.
+                    m.generation += 1;
+                    for s in &mut m.statuses {
+                        if s.id == id && s.state == "attention" {
+                            s.state = "idle".into();
+                            s.detail.clear();
+                            s.throughput = None;
+                        }
+                    }
+                    self.wake.notify_all();
+                }
+            }
+            (m.generation, m.statuses.clone(), refresh_tray)
+        };
+        publish(generation, &snapshot, refresh_tray);
+    }
+
+    fn dismiss_tool(
+        &self,
+        id: String,
+        bridge: Option<&BridgeState>,
+        notify_ui: impl FnOnce(&[AiToolStatus], bool),
+    ) {
+        self.commit(Change::Dismiss(id.clone()), |generation, statuses, refresh_tray| {
+            if let Some(bridge) = bridge {
+                bridge.clear_custom_ai(&id);
+                bridge.update_ai_statuses(generation, statuses);
+            }
+            notify_ui(statuses, refresh_tray);
+        });
     }
 }
 
@@ -5682,79 +5796,90 @@ fn disabled_tool_idle(home: &Path, id: &str, name: &str) -> AiToolStatus {
     }
 }
 
-pub fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
+#[cfg(test)]
+fn scan_once(state: &AiMonitorState) -> Vec<AiToolStatus> {
     let Some(home) = home_dir() else {
         return default_statuses();
     };
-    scan_once_in(state, &home, &cursor_store_root(&home), now_ms())
+    let disabled = state.monitor.lock().unwrap().disabled_tools.clone();
+    scan_once_in(
+        &mut MonitorCache::default(),
+        &disabled,
+        &home,
+        &cursor_store_root(&home),
+        now_ms(),
+    )
 }
 
-fn scan_once_in(state: &AiMonitorState, home: &Path, cursor_root: &Path, now: u64) -> Vec<AiToolStatus> {
-    let disabled = state
-        .disabled_tools
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    let Ok(mut cache) = state.cache.lock() else {
-        return default_statuses();
-    };
-
+fn scan_once_in(
+    cache: &mut MonitorCache,
+    disabled: &HashSet<String>,
+    home: &Path,
+    cursor_root: &Path,
+    now: u64,
+) -> Vec<AiToolStatus> {
     let orca_enabled = !disabled.contains("orca");
     let cursor_dismissed_at = cache.dismissed.get("cursor").copied().unwrap_or(0);
     let grok_dismissed_at = cache.dismissed.get("grok").copied().unwrap_or(0);
     let mut list = vec![
         if orca_enabled {
-            probe_orca(home, &mut cache, now)
+            probe_orca(home, cache, now)
         } else {
             disabled_tool_idle(home, "orca", "Orca")
         },
         if !disabled.contains("antigravity") {
-            probe_antigravity(home, &mut cache, now, orca_enabled)
+            probe_antigravity(home, cache, now, orca_enabled)
         } else {
             disabled_tool_idle(home, "antigravity", "Antigravity")
         },
         if !disabled.contains("workbuddy") {
-            probe_workbuddy(home, &mut cache, now)
+            probe_workbuddy(home, cache, now)
         } else {
             disabled_tool_idle(home, "workbuddy", "WorkBuddy")
         },
         if !disabled.contains("claude") {
-            probe_claude_code(home, &mut cache, now)
+            probe_claude_code(home, cache, now)
         } else {
             disabled_tool_idle(home, "claude", "Claude Code")
         },
         if !disabled.contains("codex") {
-            probe_codex(home, &mut cache, now)
+            probe_codex(home, cache, now)
         } else {
             disabled_tool_idle(home, "codex", "Codex")
         },
         if !disabled.contains("trae") {
-            probe_trae(home, &mut cache, now)
+            probe_trae(home, cache, now)
         } else {
             disabled_tool_idle(home, "trae", "Trae")
         },
         if !disabled.contains("devin") {
-            probe_devin(home, &mut cache, now)
+            probe_devin(home, cache, now)
         } else {
             disabled_tool_idle(home, "devin", "Devin")
         },
         if !disabled.contains("deepseek_harness") {
-            probe_deepseek_harness(home, &mut cache, now)
+            probe_deepseek_harness(home, cache, now)
         } else {
             disabled_tool_idle(home, "deepseek_harness", "DeepSeek Harness")
         },
         if !disabled.contains("doubao") {
-            probe_doubao(home, &mut cache, now)
+            probe_doubao(home, cache, now)
         } else {
             disabled_tool_idle(home, "doubao", "豆包")
         },
         if !disabled.contains("doubao_work") {
-            probe_doubao_work(home, &mut cache, now)
+            probe_doubao_work(home, cache, now)
         } else {
             disabled_tool_idle(home, "doubao_work", "豆包工作")
         },
         if !disabled.contains("cursor") {
-            probe_cursor(home, cursor_root, &mut cache.cursor, now, cursor_dismissed_at)
+            probe_cursor(
+                home,
+                cursor_root,
+                &mut cache.cursor,
+                now,
+                cursor_dismissed_at,
+            )
         } else {
             cache.cursor = CursorCache::default();
             cursor_idle_status(home, cursor_root, CursorProcesses::default())
@@ -5766,7 +5891,7 @@ fn scan_once_in(state: &AiMonitorState, home: &Path, cursor_root: &Path, now: u6
             grok_idle_status(home)
         },
     ];
-    apply_custom_overrides(home, &mut cache, &mut list, now);
+    apply_custom_overrides(home, cache, &mut list, now);
     if !disabled.is_empty() {
         for s in &mut list {
             if disabled.contains(&s.id) {
@@ -5785,132 +5910,8 @@ fn scan_once_in(state: &AiMonitorState, home: &Path, cursor_root: &Path, now: u6
     list
 }
 
-pub fn spawn(app: AppHandle) {
-    let state = app.state::<Arc<AiMonitorState>>().inner().clone();
-    if let Ok(mut guard) = state.app.lock() {
-        *guard = Some(app.clone());
-    }
-
-    std::thread::spawn(move || {
-        loop {
-            if !state.enabled.load(Ordering::Relaxed) {
-                let (lock, cvar) = &state.wake;
-                if let Ok(mut woken) = lock.lock() {
-                    while !state.enabled.load(Ordering::Relaxed) && !*woken {
-                        woken = match cvar.wait(woken) {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                    }
-                    *woken = false;
-                }
-                continue;
-            }
-
-            let next = scan_once(&state);
-            let (changed, tray_changed) = {
-                let mut cur = state.statuses.lock().unwrap();
-                let any_diff = *cur != next;
-                let tray_diff = cur.len() != next.len()
-                    || cur.iter().zip(next.iter()).any(|(a, b)| {
-                        a.id != b.id
-                            || a.name != b.name
-                            || a.state != b.state
-                            || a.detail != b.detail
-                            || a.installed != b.installed
-                    });
-                if any_diff {
-                    *cur = next.clone();
-                }
-                (any_diff, tray_diff)
-            };
-
-            if tray_changed {
-                crate::sync_ai_tray(&app, &next);
-            }
-            if changed {
-                let _ = app.emit("ai-status", &next);
-            }
-
-            let any_working = next.iter().any(|s| s.state == "working");
-            let wait_for = if any_working { POLL_INTERVAL } else { IDLE_POLL_INTERVAL };
-            let (lock, cvar) = &state.wake;
-            if let Ok(mut woken) = lock.lock() {
-                if !*woken {
-                    let res = cvar.wait_timeout(woken, wait_for);
-                    if let Ok((mut g, _)) = res {
-                        *g = false;
-                    }
-                } else {
-                    *woken = false;
-                }
-            }
-        }
-    });
-}
-
-#[tauri::command]
-pub fn get_ai_statuses(state: tauri::State<'_, Arc<AiMonitorState>>) -> Vec<AiToolStatus> {
-    state.statuses.lock().map(|g| g.clone()).unwrap_or_else(|_| default_statuses())
-}
-
-#[tauri::command]
-pub fn set_ai_monitor_enabled(
-    app: AppHandle,
-    state: tauri::State<'_, Arc<AiMonitorState>>,
-    enabled: bool,
-    disabled_tools: Option<Vec<String>>,
-) {
-    if let Some(list) = disabled_tools {
-        if let Ok(mut guard) = state.disabled_tools.lock() {
-            *guard = list.into_iter().filter(|s| !s.trim().is_empty()).collect();
-        }
-    }
-    state.enabled.store(enabled, Ordering::Relaxed);
-    if !enabled {
-        let idle = default_statuses();
-        if let Ok(mut cur) = state.statuses.lock() {
-            *cur = idle.clone();
-        }
-        crate::sync_ai_tray(&app, &idle);
-        let _ = app.emit("ai-status", &idle);
-    } else {
-        let disabled = state
-            .disabled_tools
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        if !disabled.is_empty() {
-            if let Ok(mut cur) = state.statuses.lock() {
-                let mut changed = false;
-                for s in cur.iter_mut() {
-                    if disabled.contains(&s.id) && s.state != "idle" {
-                        s.state = "idle".into();
-                        s.detail.clear();
-                        s.throughput = None;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let snapshot = cur.clone();
-                    drop(cur);
-                    crate::sync_ai_tray(&app, &snapshot);
-                    let _ = app.emit("ai-status", &snapshot);
-                }
-            }
-        }
-        state.notify_worker();
-    }
-}
-
-#[tauri::command]
-pub fn dismiss_ai_tool(
-    app: AppHandle,
-    state: tauri::State<'_, Arc<AiMonitorState>>,
-    id: String,
-) {
-    let now = now_ms();
-    if let Ok(mut cache) = state.cache.lock() {
+fn apply_dismissals(cache: &mut MonitorCache, dismissals: HashMap<String, u64>) {
+    for (id, now) in dismissals {
         cache.dismissed.insert(id.clone(), now);
         if id == "orca" {
             cache.orca.attention = None;
@@ -5937,21 +5938,130 @@ pub fn dismiss_ai_tool(
             cache.doubao_work.attention = None;
         }
     }
-    let next = {
-        let mut cur = state.statuses.lock().unwrap();
-        for s in cur.iter_mut() {
-            if s.id == id && s.state == "attention" {
-                s.state = "idle".into();
-                s.detail.clear();
-            }
-        }
-        cur.clone()
-    };
-    if let Some(b) = app.try_state::<Arc<crate::bridge::BridgeState>>() {
-        b.clear_custom_ai(&id);
+}
+
+fn publish(app: &AppHandle, generation: u64, next: &[AiToolStatus], refresh_tray: bool) {
+    if let Some(b) = app.try_state::<Arc<BridgeState>>() {
+        b.update_ai_statuses(generation, next);
     }
-    crate::sync_ai_tray(&app, &next);
-    let _ = app.emit("ai-status", &next);
+    publish_ui(app, next, refresh_tray);
+}
+
+fn publish_ui(app: &AppHandle, next: &[AiToolStatus], refresh_tray: bool) {
+    if refresh_tray {
+        crate::sync_ai_tray(app, next);
+    }
+    let _ = app.emit("ai-status", next);
+}
+
+pub fn spawn(app: AppHandle) {
+    let state = app.state::<Arc<AiMonitorState>>().inner().clone();
+    std::thread::spawn(move || {
+        // Only the worker accesses the I/O cache. A tray click never waits on a probe.
+        let mut cache = MonitorCache::default();
+        loop {
+            let ScanRequest {
+                generation,
+                disabled,
+                reset,
+                dismissals,
+            } = state.wait_for_scan();
+            if reset {
+                cache = MonitorCache {
+                    dismissed: std::mem::take(&mut cache.dismissed),
+                    ..MonitorCache::default()
+                };
+            }
+            apply_dismissals(&mut cache, dismissals);
+            let next = match home_dir() {
+                Some(home) => scan_once_in(
+                    &mut cache,
+                    &disabled,
+                    &home,
+                    &cursor_store_root(&home),
+                    now_ms(),
+                ),
+                None => default_statuses(),
+            };
+            let wait = if next.iter().any(|s| s.state == "working") {
+                POLL_INTERVAL
+            } else {
+                IDLE_POLL_INTERVAL
+            };
+            let ui = app.clone();
+            let target = state.clone();
+            if app
+                .run_on_main_thread(move || {
+                    target.commit(Change::Scan(generation, next), |g, statuses, tray| {
+                        publish(&ui, g, statuses, tray)
+                    });
+                })
+                .is_err()
+            {
+                return;
+            }
+            let guard = state.monitor.lock().unwrap();
+            drop(
+                state
+                    .wake
+                    .wait_timeout_while(guard, wait, |m| m.generation == generation)
+                    .unwrap(),
+            );
+        }
+    });
+}
+
+#[tauri::command]
+pub fn get_ai_statuses(state: tauri::State<'_, Arc<AiMonitorState>>) -> Vec<AiToolStatus> {
+    state
+        .monitor
+        .lock()
+        .map(|m| m.statuses.clone())
+        .unwrap_or_else(|_| default_statuses())
+}
+
+#[tauri::command]
+pub fn set_ai_monitor_prefs(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AiMonitorState>>,
+    enabled: bool,
+    disabled_tools: Option<Vec<String>>,
+) -> Result<(), String> {
+    crate::require_main_window(window.label(), "set_ai_monitor_prefs")?;
+    let target = state.inner().clone();
+    let ui = app.clone();
+    app.run_on_main_thread(move || {
+        target.commit(
+            Change::Preferences(enabled, disabled_tools),
+            |g, statuses, tray| publish(&ui, g, statuses, tray),
+        );
+    })
+    .map_err(|e| e.to_string())
+}
+
+// The existing frontend still sends these same explicit preferences under this name.
+#[tauri::command]
+pub fn set_ai_monitor_enabled(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, Arc<AiMonitorState>>,
+    enabled: bool,
+    disabled_tools: Option<Vec<String>>,
+) -> Result<(), String> {
+    set_ai_monitor_prefs(app, window, state, enabled, disabled_tools)
+}
+
+#[tauri::command]
+pub fn dismiss_ai_tool(app: AppHandle, state: tauri::State<'_, Arc<AiMonitorState>>, id: String) {
+    let target = state.inner().clone();
+    let ui = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let bridge = ui.try_state::<Arc<BridgeState>>();
+        target.dismiss_tool(id, bridge.as_deref().map(Arc::as_ref), |statuses, tray| {
+            publish_ui(&ui, statuses, tray)
+        });
+    });
 }
 
 #[tauri::command]
@@ -5961,8 +6071,8 @@ pub fn focus_ai_tool(
     id: String,
 ) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let cursor_apps = if id == "cursor" && state.statuses.lock().is_ok_and(|statuses| {
-        statuses.iter().any(|s| s.id == "cursor" && s.name == "Grok Build")
+    let cursor_apps = if id == "cursor" && state.monitor.lock().is_ok_and(|m| {
+        m.statuses.iter().any(|s| s.id == "cursor" && s.name == "Grok Build")
     }) {
         ["Grok Build", "Cursor"]
     } else {
@@ -6077,6 +6187,169 @@ mod tests {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn startup_stays_asleep_until_preferences_enable_probing() {
+        use super::Change::*;
+        use std::sync::{mpsc, Arc};
+        let state = Arc::new(AiMonitorState::new());
+        let (scan_tx, scan_rx) = mpsc::channel();
+        let worker = state.clone();
+        let join = std::thread::spawn(move || {
+            scan_tx.send(worker.wait_for_scan()).unwrap();
+        });
+
+        let mut busy = super::default_statuses();
+        busy[0].state = "working".into();
+        let no_publish = |_: u64, _: &[super::AiToolStatus], _: bool| {
+            panic!("monitor published before being enabled");
+        };
+        state.wake.notify_all();
+        assert!(matches!(
+            scan_rx.recv_timeout(Duration::from_millis(25)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        state.commit(Scan(0, busy.clone()), no_publish);
+        state.commit(Dismiss("orca".into()), no_publish);
+        state.commit(Preferences(false, Some(vec!["claude".into()])), no_publish);
+        assert!(matches!(
+            scan_rx.recv_timeout(Duration::from_millis(25)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(
+            state.monitor.lock().unwrap().statuses,
+            super::default_statuses()
+        );
+
+        state.commit(Preferences(true, None), |_, _, _| {});
+        let first = scan_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        join.join().unwrap();
+        assert!(first.disabled.contains("claude"));
+        state.commit(Scan(first.generation, busy.clone()), |_, statuses, tray| {
+            assert!(tray);
+            assert_eq!(statuses, busy);
+        });
+    }
+
+    #[test]
+    fn dismiss_tool_keeps_active_reports_and_bridge_silent_until_enabled() {
+        use crate::{bridge::BridgeState, custom_pets::CustomPetsStore};
+        use serde_json::Value;
+        use std::sync::{mpsc::TryRecvError, Arc};
+
+        const ID: &str = "fixture-active-ai";
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        let state = AiMonitorState::new();
+        let (_, events) = bridge.subscribe_for_test().unwrap();
+        let ai_event = || {
+            let event: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+            assert_eq!(event["type"], "ai");
+            event
+        };
+        bridge
+            .handle_mcp_tool(None, "set_ai_progress", &json!({"id": ID, "state": "waiting"}))
+            .unwrap();
+        let reported = ai_event()["payload"][0].clone();
+        assert_eq!(reported["id"], ID);
+        assert_eq!(reported["source"], "mcp");
+
+        let report = || {
+            bridge.snapshot_json()["aiStatuses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|status| status["id"] == ID)
+                .cloned()
+        };
+        let dismiss = || state.dismiss_tool(ID.into(), Some(&bridge), |_, _| {});
+        let assert_noop = || {
+            dismiss();
+            assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+            assert_eq!(report().as_ref(), Some(&reported));
+        };
+        assert_noop(); // No frontend preferences received yet.
+
+        let set_enabled = |enabled| {
+            state.commit(super::Change::Preferences(enabled, None), |generation, statuses, _| {
+                bridge.update_ai_statuses(generation, statuses);
+            });
+            ai_event(); // Drain the preference event, not a dismissal.
+        };
+        set_enabled(true);
+        set_enabled(false);
+        assert_noop();
+
+        set_enabled(true);
+        dismiss();
+        assert!(report().is_none());
+        assert!(!ai_event()["payload"].as_array().unwrap().iter().any(|s| s["id"] == ID));
+    }
+
+    #[test]
+    fn delayed_scans_cannot_republish_after_disable_reenable_or_tool_change() {
+        use super::Change::*;
+        let state = AiMonitorState::new();
+        let mut busy = super::default_statuses();
+        busy[0].state = "working".into();
+        busy[1].state = "attention".into();
+        state.commit(Preferences(true, None), |_, _, _| {});
+        state.commit(Scan(1, busy.clone()), |_, statuses, _| {
+            assert_eq!(statuses, busy)
+        });
+        state.commit(Preferences(false, None), |_, statuses, _| {
+            assert_eq!(statuses, super::default_statuses())
+        });
+        for (generation, enabled, disabled) in [
+            (1, false, None),
+            (1, true, None),
+            (3, true, Some(vec!["orca".into()])),
+        ] {
+            state.commit(Preferences(enabled, disabled), |_, _, _| {});
+            state.commit(Scan(generation, busy.clone()), |_, _, _| {
+                panic!("stale notification")
+            });
+            assert_eq!(
+                state.monitor.lock().unwrap().statuses,
+                super::default_statuses()
+            );
+        }
+    }
+
+    #[test]
+    fn tray_click_during_queued_refresh_can_reenter_without_locking_or_stale_labels() {
+        use super::Change::*;
+        use std::sync::{Arc, Barrier};
+        let state = Arc::new(AiMonitorState::new());
+        state.commit(Preferences(true, None), |_, _, _| {});
+        let mut pending = super::default_statuses();
+        pending[0].state = "attention".into();
+        state.commit(Scan(1, pending.clone()), |_, _, _| {});
+        let queued = Arc::new(Barrier::new(2));
+        let resume = Arc::new(Barrier::new(2));
+        let worker = {
+            let (target, first, second) = (state.clone(), queued.clone(), resume.clone());
+            std::thread::spawn(move || {
+                let generation = target.monitor.lock().unwrap().generation;
+                first.wait();
+                second.wait();
+                target.commit(Scan(generation, pending), |_, _, _| {
+                    panic!("stale menu update")
+                });
+            })
+        };
+        queued.wait();
+        state.commit(Dismiss("orca".into()), |_, statuses, tray| {
+            assert!(tray);
+            assert!(state.monitor.try_lock().is_ok());
+            assert_eq!(statuses[0].state, "idle");
+        });
+        resume.wait();
+        worker.join().unwrap();
+        assert_eq!(state.monitor.lock().unwrap().statuses[0].state, "idle");
+    }
 
     fn fixture_home(dir: &tempfile::TempDir) -> PathBuf {
         // Bypass macOS's /var symlink and exercise Windows verbatim paths.
@@ -6982,15 +7255,21 @@ mod tests {
     fn scan_once_includes_cursor_and_grok_and_respects_disabled_tools() {
         let temp = tempfile::tempdir().unwrap();
         let home = fixture_home(&temp);
+        let mut cache = MonitorCache::default();
         let state = AiMonitorState::new();
-        *state.disabled_tools.lock().unwrap() = super::default_statuses().into_iter()
-            .filter(|s| !matches!(s.id.as_str(), "cursor" | "grok")).map(|s| s.id).collect();
+        state.monitor.lock().unwrap().disabled_tools = super::default_statuses()
+            .into_iter()
+            .filter(|s| !matches!(s.id.as_str(), "cursor" | "grok"))
+            .map(|s| s.id)
+            .collect();
         let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
         let cursor_root = home.join("appdata");
         let events = home.join(".grok/sessions/cwd/session/events.jsonl");
         let transcript = home.join(".cursor/projects/proj/agent-transcripts/session/session.jsonl");
-        let poll = |elapsed| -> (super::AiToolStatus, super::AiToolStatus) {
-            let list = super::scan_once_in(&state, &home, &cursor_root, start + elapsed);
+        let mut poll = |elapsed| -> (super::AiToolStatus, super::AiToolStatus) {
+            let disabled = state.monitor.lock().unwrap().disabled_tools.clone();
+            let list =
+                super::scan_once_in(&mut cache, &disabled, &home, &cursor_root, start + elapsed);
             let status = |id| list.iter().find(|s| s.id == id).unwrap().clone();
             (status("cursor"), status("grok"))
         };
@@ -7011,7 +7290,7 @@ mod tests {
         let rate = g.throughput.unwrap();
         assert!(rate.supported);
         assert_eq!(rate.output_tps, 12.0);
-        state.disabled_tools.lock().unwrap().extend(["cursor".into(), "grok".into()]);
+        state.monitor.lock().unwrap().disabled_tools.extend(["cursor".into(), "grok".into()]);
         append_monitor_fixture(&transcript, json!({"type":"turn_ended"}));
         grok_fixture_event(&events, 2, "turn_ended", None, None);
         let (c, g) = poll(2_000);
@@ -7019,7 +7298,7 @@ mod tests {
             assert_eq!(status.state, "idle");
             assert!(status.detail.is_empty() && status.throughput.is_none());
         }
-        state.disabled_tools.lock().unwrap().retain(|id| id != "cursor" && id != "grok");
+        state.monitor.lock().unwrap().disabled_tools.retain(|id| id != "cursor" && id != "grok");
         let (c, g) = poll(3_000);
         assert_eq!((c.state.as_str(), g.state.as_str()), ("idle", "idle"));
         append_monitor_fixture(&transcript, json!({"type":"user"}));
@@ -8071,7 +8350,7 @@ mod tests {
         assert_ne!(orca.state, "attention");
 
         // 单独禁用 orca 后，立即返回 idle 且不触发告警
-        state.disabled_tools.lock().unwrap().insert("orca".into());
+        state.monitor.lock().unwrap().disabled_tools.insert("orca".into());
         let list_disabled = scan_once(&state);
         let orca_off = list_disabled.iter().find(|s| s.id == "orca").expect("orca disabled entry");
         assert_eq!(orca_off.state, "idle");
