@@ -1996,7 +1996,7 @@ pub fn run() {
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
             let naiwa =
-                CheckMenuItem::with_id(app, "skin:naiwa", "圣诞奶娃", true, false, None::<&str>)?;
+                CheckMenuItem::with_id(app, "skin:naiwa", "圣诞奶蛙", true, false, None::<&str>)?;
             let usagi =
                 CheckMenuItem::with_id(app, "skin:usagi", "乌萨奇", true, false, None::<&str>)?;
             let hellokitty = CheckMenuItem::with_id(

@@ -13,6 +13,7 @@
  * - 旧皮肤 ID（doll / hoodie / santa_naiwa）平滑迁移零崩溃；原生圣诞帽替换规则 resolveHeadwearState 断言通过。
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -1490,7 +1491,7 @@ test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiw
   assert.ok(!ids.includes("doll"));
   assert.equal(ids.length, 7);
   const naiwa = SKINS.find((s) => s.id === "naiwa");
-  assert.equal(naiwa.name, "圣诞奶娃");  // skins.js 展示名在 v1.9.1 统一更名「圣诞奶蛙」时同步
+  assert.equal(naiwa.name, "圣诞奶蛙");
   assert.equal(naiwa.live3d, "naiwa");
   for (const legacy of ["doll", "hoodie", "santa_naiwa"]) {
     assert.equal(LEGACY_SKIN_ALIASES[legacy], "naiwa");
@@ -1717,4 +1718,17 @@ test("front view: zero red ridge over the belly top — one clean open arc from 
   let maxStep = 0;
   for (let y = 2.05; y >= 1.70; y -= 0.005) maxStep = Math.max(maxStep, Math.abs(evalNaiwaBodyFrontZ(0, y - 0.005) - evalNaiwaBodyFrontZ(0, y)));
   assert.ok(maxStep < 0.012, `smooth front face profile (max dz per 5mm=${maxStep.toFixed(4)})`);
+});
+
+test("user-facing sources and docs contain zero leftover old Chinese display name", () => {
+  const banned = "奶" + "娃";
+  let out = "";
+  try {
+    out = execFileSync("git", ["grep", "-n", "--", banned], { cwd: ROOT, encoding: "utf8" });
+  } catch (err) {
+    if (err.status !== 1) throw err;
+    out = typeof err.stdout === "string" ? err.stdout : "";
+  }
+  const hits = out.split("\n").filter((line) => line.length > 0);
+  assert.equal(hits.length, 0, hits.join("\n"));
 });

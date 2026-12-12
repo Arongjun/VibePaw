@@ -4023,7 +4023,7 @@ async function mountLive(id, blueprint = null) {
 
 /* ---------------- 皮肤 / 缩放 ---------------- */
 async function switchSkin(rawId) {
-  // 旧版帽兜娃娃 doll / hoodie 指令（托盘 / MCP / 老菜单）自动迁移为圣诞奶娃
+  // 旧版帽兜娃娃 doll / hoodie 指令（托盘 / MCP / 老菜单）自动迁移为圣诞奶蛙
   const id = resolveSkinId(rawId);
   const i = SKINS.findIndex((s) => s.id === id);
   if (i < 0) return;

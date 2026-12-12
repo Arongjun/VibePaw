@@ -770,7 +770,7 @@ mod tests {
         assert_eq!(attempted_heartbeat(&state).unwrap().1, "custom");
         state.set_pet_kind("naiwa").unwrap();
         assert_eq!(attempted_heartbeat(&state).unwrap().1, "naiwa");
-        // 旧版帽兜娃娃 ID 迁移为圣诞奶娃后上报
+        // 旧版帽兜娃娃 ID 迁移为圣诞奶蛙后上报
         state.set_pet_kind("doll").unwrap();
         assert_eq!(attempted_heartbeat(&state).unwrap().1, "naiwa");
     }

@@ -1179,7 +1179,7 @@ const SKIN_CARD_THEME = {
   },
   naiwa: {
     edition: "NO.04 · SANTA NAIWA",
-    cnName: "圣诞奶娃",
+    cnName: "圣诞奶蛙",
     enName: "Santa Naiwa",
     dark: {
       mat: "#130b0a",
@@ -1445,7 +1445,7 @@ export function renderVibeCardDataUrl({
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
   const rawSkinId = skin?.id || "capybara";
-  // 旧版帽兜娃娃 doll / hoodie 已迁移为圣诞奶娃
+  // 旧版帽兜娃娃 doll / hoodie 已迁移为圣诞奶蛙
   const skinId = rawSkinId === "doll" || rawSkinId === "hoodie" || rawSkinId === "santa_naiwa" ? "naiwa" : rawSkinId;
   const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.capybara;
   const pal = isLight ? theme.light : theme.dark;

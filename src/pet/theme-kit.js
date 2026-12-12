@@ -1372,7 +1372,7 @@ function dmBuildEmblem(kind, rimHex, isLow) {
   }
 
   if (kind === "naiwa") {
-    // 圣诞奶娃：迷你圣诞红绒帽徽章（奶白绒边 + 向右垂落帽身 + 小绒球）
+    // 圣诞奶蛙：迷你圣诞红绒帽徽章（奶白绒边 + 向右垂落帽身 + 小绒球）
     const redMat = dmCreateVelvetMat("#c82828", 0.20);
     const furMat = dmCreateVelvetMat("#faf3e8", 0.16);
     const coneGeo = new THREE.ConeGeometry(0.040, 0.078, isLow ? 10 : 16, 4);

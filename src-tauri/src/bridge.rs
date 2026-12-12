@@ -2525,7 +2525,7 @@ mod tests {
         st.handle_mcp_tool(None, "switch_skin", &json!({ "skin": "naiwa" }))
             .unwrap();
         assert_eq!(st.snapshot_json()["skin"], "naiwa");
-        // 旧版帽兜娃娃 ID 平滑迁移为圣诞奶娃
+        // 旧版帽兜娃娃 ID 平滑迁移为圣诞奶蛙
         st.handle_mcp_tool(None, "switch_skin", &json!({ "skin": "doll" }))
             .unwrap();
         assert_eq!(st.snapshot_json()["skin"], "naiwa");

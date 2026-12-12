@@ -317,7 +317,7 @@ export const BUILT_IN_PET_THEMES = Object.freeze({
 
   naiwa: buildThemeRecord({
     id: "naiwa",
-    name: "圣诞奶娃 · 暖雪奶油纸",
+    name: "圣诞奶蛙 · 暖雪奶油纸",
     paper: "#FDF6F0",
     paperBottom: "#F6EAE0",
     paperElev: "#FFFCF9",
