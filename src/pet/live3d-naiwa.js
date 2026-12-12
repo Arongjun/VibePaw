@@ -510,8 +510,18 @@ export const NAIWA_ARM = Object.freeze({
 });
 export const NAIWA_LEG = Object.freeze({ hipX: 0.205, hipY: 0.690, hipZ: 0.000, ankleX: 0.240, ankleY: 0.140, ankleZ: 0.020, r0: 0.150, r1: 0.112, footYaw: 0.52 });
 
+/**
+ * 腿 / 脚共用的明黄 → 深橄榄棕渐变权重（按距踝心的高度 h 计）：腿管与踝顶在同一高度取同一值，
+ * 两层重叠的踝部表面颜色严格一致，交界处奶油般顺滑零色阶锯齿。
+ */
+export const NAIWA_ANKLE_GRAD = Object.freeze({ top: 0.26, bottom: -0.06 });
+export function evalNaiwaAnkleGrad(h) {
+  return smooth(NAIWA_ANKLE_GRAD.top, NAIWA_ANKLE_GRAD.bottom, h);
+}
+
 const _q = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
+const _footQi = new THREE.Quaternion();
 
 /** 脊柱柔性弯曲：按高度权重对绕枢轴的旋转做 slerp（GPU 顶点着色器与 JS 挂点严格同一公式）。 */
 export function applyNaiwaSpine(p, spineQuat, out = V()) {
@@ -636,6 +646,9 @@ export const NAIWA_EDGE_PEEK = Object.freeze({
   followLean: true,
 });
 
+/** 思考泡 / Zzz / 光环锚点偏移（相对头部挂点；思考泡落在帽顶绒球右上方的纯背景净空区）。 */
+export const NAIWA_VFX = Object.freeze({ scale: 0.92, offsetX: 0.72, offsetY: 0.58, haloX: 0.58, haloY: 0.30, driftX: 0.36, driftY: 0.50 });
+
 /* ---------- 各姿态手部目标（身体局部坐标，不含身体下沉偏移） ---------- */
 export const NAIWA_POSES = Object.freeze({
   rest: Object.freeze({ x: 0.705, y: 0.980, z: 0.070 }),
@@ -648,10 +661,11 @@ export const NAIWA_POSES = Object.freeze({
   bellyPatBack: Object.freeze({ x: 0.20, y: 0.0, z: 1.0 }),
   stretch: Object.freeze({ x: 0.600, y: 2.120, z: 0.120 }),
   wave: Object.freeze({ x: 0.880, y: 1.900, z: 0.260 }),
-  // AI 托腮思考：右侧小手轻抬至胡子外侧的下颌 / 颊侧，柔和托腮（零穿胡子、零穿脸颊、零穿红领口）
-  think: Object.freeze({ x: 0.330, y: 1.760, z: 0.470 }),
+  // AI 托腮思考：右侧小手轻抬至胡子外侧的下颌，柔和托腮（爪尖低于绿瞳环、零穿胡子、零穿脸颊、零穿红领口）
+  think: Object.freeze({ x: 0.365, y: 1.620, z: 0.540 }),
   // 动鼠标：左手自然微抬控鼠（目标为鼠标背中心上方）
-  mouseReach: 0.92,
+  mouseReach: 0.95,
+  mouseSwayX: 0.026,
   typeMinY: 0.640,
   typeMaxZ: 0.980,
   typeMinAbsX: 0.370,
@@ -676,7 +690,7 @@ export function computeNaiwaThinkPose({ t = 0, breath = 0, amt = 1 } = {}) {
   const T = NAIWA_POSES.think;
   return {
     pawR: V(T.x, T.y + breath * 0.008, T.z),
-    wristDir: V(-0.30, 0.92, 0.25).normalize(),
+    wristDir: V(-0.35, 0.78, 0.30).normalize(),
     // 抬手 / 放下过渡沿外前方圆弧绕开胸侧（零穿胸零穿外套）
     arcX: Math.sin(w * Math.PI) * 0.20,
     arcZ: Math.sin(w * Math.PI) * 0.16,
@@ -704,7 +718,7 @@ export function computeNaiwaShieldTarget(side, amt = 1) {
 /** 动鼠标手势目标：随光标方向轻摆，点击时利落下压。 */
 export function computeNaiwaMouseGoal(mouseLocal, { dirX = 0, dirY = 0, click = 0 } = {}) {
   return V(
-    mouseLocal.x + dirX * 0.040,
+    mouseLocal.x + dirX * NAIWA_POSES.mouseSwayX,
     mouseLocal.y + 0.150 - click * 0.050,
     mouseLocal.z - 0.030 + dirY * 0.040,
   );
@@ -859,7 +873,7 @@ function buildSdfGeometry(evalD, bounds, res, { smoothPasses = 2, aoH = [0.016, 
 }
 
 /** 通用扫掠管（平行传输标架），支持闭合环 / 开放管与逐截面椭圆半径。 */
-function buildSweep(centers, normals, { closed = false, radial = 16, radiusAt, capEnd = false }) {
+function buildSweep(centers, normals, { closed = false, radial = 16, radiusAt, capEnd = false, capStart = false }) {
   const n = centers.length;
   const ring = radial + 1;
   const pos = [];
@@ -895,6 +909,13 @@ function buildSweep(centers, normals, { closed = false, radial = 16, radiusAt, c
     const ti = pos.length / 3;
     pos.push(tip.x, tip.y, tip.z);
     for (let j = 0; j < radial; j++) index.push((n - 1) * ring + j, (n - 1) * ring + j + 1, ti);
+  }
+  if (capStart && !closed) {
+    // 起点圆润封口（绕向与末端相反，保持外法线朝外）
+    const tip = centers[0];
+    const ti = pos.length / 3;
+    pos.push(tip.x, tip.y, tip.z);
+    for (let j = 0; j < radial; j++) index.push(j + 1, j, ti);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
@@ -955,11 +976,19 @@ function buildFurRing(sdf, y, tube, { isLow = false, offset = 0.42, flatten = 0.
   });
 }
 
+/** 前襟绒边与皮带 / 金扣的收口高度（单测共用）：弧形绒边收在皮带上缘之内，竖向合襟绒边从金扣框下沿之下起扫。 */
+export const NAIWA_TRIM_LIMITS = Object.freeze({
+  arcStartY: NAIWA_COAT.beltY + NAIWA_COAT.beltH * 0.42,
+  seamStartY: NAIWA_COAT.beltY - NAIWA_COAT.beltH * 0.52,
+  taper: 0.12,
+});
+
 function buildCoatTrim(isLow) {
   // 前襟弧形厚绒边：沿敞怀拱形开口（皮带以上）一整圈弧线 + 皮带以下正中竖向合襟绒边直达下摆
   const c = NAIWA_COAT;
-  const yCut = c.beltY - 0.020;
-  const aCut = Math.acos(clamp((yCut - c.openCy) / c.openRy, -1, 1));
+  const TL = NAIWA_TRIM_LIMITS;
+  // 弧形绒边起点收在皮带上缘之内，末段收薄埋入皮带后方（不在黑皮带上留斜切白柱头）
+  const aCut = Math.acos(clamp((TL.arcStartY - c.openCy) / c.openRy, -1, 1));
   const N = isLow ? 64 : 112;
   const centers = [], normals = [];
   const g = V();
@@ -981,22 +1010,27 @@ function buildCoatTrim(isLow) {
     }
     arcs.push(buildSweep(centers, normals, {
       radial: isLow ? 10 : 16,
+      capStart: true,
       capEnd: true,
       radiusAt: (u, phi) => {
+        const k = smooth(0, TL.taper, u);
         const r = c.trimR * (1 + fluffLump(u + sgn, phi, 1.7));
-        return [r * 0.80, r * 1.10];
+        return [r * 0.80 * mix(0.25, 1, k), r * 1.10 * mix(0.60, 1, k)];
       },
     }));
   }
   centers.length = 0;
   normals.length = 0;
   const M = isLow ? 16 : 28;
-  for (let i = 0; i <= M; i++) pushPt(0, mix(yCut + 0.03, c.hemY + 0.01, i / M));
+  // 竖向合襟绒边：从皮带 / 金扣下沿之下起扫（金扣镂空框内只露黑皮带与金针），起点圆润收口
+  for (let i = 0; i <= M; i++) pushPt(0, mix(TL.seamStartY, c.hemY + 0.01, i / M));
   const seam = buildSweep(centers, normals, {
     radial: isLow ? 10 : 16,
+    capStart: true,
     radiusAt: (u, phi) => {
+      const k = smooth(0, TL.taper * 0.7, u);
       const r = c.trimR * 0.95 * (1 + 0.35 * fluffLump(u * 0.4 + 0.3, phi, 2.9));
-      return [r * 0.72, r * 1.22];
+      return [r * 0.72 * mix(0.45, 1, k), r * 1.22 * mix(0.70, 1, k)];
     },
   });
   return mergeGeos([...arcs, seam]);
@@ -1489,10 +1523,22 @@ function eyeMaterial() {
 }
 
 /** 渐变肢端：明黄 → 深橄榄棕（手腕 / 脚踝自然渐变），aGrad 0=明黄 1=深棕。 */
-function gradientLimbMaterial({ ao = false } = {}) {
+function gradientLimbMaterial({ ao = false, ankleHeight = false } = {}) {
+  // ankleHeight：脚掌按「腿管同一坐标系」下距踝心的高度逐顶点求渐变（随抬脚 / 踢腿旋转实时校正，与腿管严格同色）
+  const vert = ankleHeight
+    ? makeVert({ ao, extra: "uniform vec3 uUp; uniform float uAnkleTop; uniform float uAnkleBot; varying float vGrad;" })
+      .replace("vLocal = position;", "vLocal = position; vGrad = 1.0 - smoothstep(uAnkleBot, uAnkleTop, dot(uUp, position));")
+    : makeVert({ ao, extra: "attribute float aGrad; varying float vGrad;" }).replace("vLocal = position;", "vLocal = position; vGrad = aGrad;");
   return new THREE.ShaderMaterial({
-    uniforms: { uLightDir: { value: LIGHT_DIR() }, uGradStart: { value: 0.0 }, uGradEnd: { value: 1.0 } },
-    vertexShader: makeVert({ ao, extra: "attribute float aGrad; varying float vGrad;" }).replace("vLocal = position;", "vLocal = position; vGrad = aGrad;"),
+    uniforms: {
+      uLightDir: { value: LIGHT_DIR() },
+      uGradStart: { value: 0.0 },
+      uGradEnd: { value: 1.0 },
+      uUp: { value: V(0, 1, 0) },
+      uAnkleTop: { value: NAIWA_ANKLE_GRAD.top },
+      uAnkleBot: { value: NAIWA_ANKLE_GRAD.bottom },
+    },
+    vertexShader: vert,
     fragmentShader: `
       uniform float uGradStart;
       uniform float uGradEnd;
@@ -1559,7 +1605,6 @@ function createDynamicTube(segs, radial) {
       prevN.copy(N);
       B.crossVectors(T, N).normalize();
       const r = radiusAt(t);
-      const g = gradAt ? gradAt(t) : 0;
       for (let j = 0; j <= radial; j++) {
         const phi = (j / radial) * Math.PI * 2;
         const cx = Math.cos(phi), sx = Math.sin(phi);
@@ -1573,7 +1618,8 @@ function createDynamicTube(segs, radial) {
         nor[k] = hookN.x;
         nor[k + 1] = hookN.y;
         nor[k + 2] = hookN.z;
-        grad[i * ring + j] = g;
+        // gradAt(t, y)：第二参数为该顶点真实高度（腿管倾斜时按顶点高度取渐变，与脚掌逐顶点严格对齐）
+        grad[i * ring + j] = gradAt ? gradAt(t, pos[k + 1]) : 0;
       }
     }
     const k = tip * 3;
@@ -1585,7 +1631,7 @@ function createDynamicTube(segs, radial) {
     nor[k] = T.x;
     nor[k + 1] = T.y;
     nor[k + 2] = T.z;
-    grad[tip] = gradAt ? gradAt(1) : 0;
+    grad[tip] = gradAt ? gradAt(1, pos[k + 1]) : 0;
     geo.attributes.position.needsUpdate = true;
     geo.attributes.normal.needsUpdate = true;
     geo.attributes.aGrad.needsUpdate = true;
@@ -1976,20 +2022,20 @@ export function createNaiwaLive(canvas) {
 
   // 双腿：明黄长腿在脚踝处渐变深橄榄棕 + 外八扁平三趾蹼脚
   const legMat = gradientLimbMaterial({ ao: false });
-  legMat.uniforms.uGradStart.value = 0.62;
+  legMat.uniforms.uGradStart.value = 0.0;
   legMat.uniforms.uGradEnd.value = 1.0;
-  const footMat = gradientLimbMaterial({ ao: true });
-  footMat.uniforms.uGradStart.value = 0.0;
-  footMat.uniforms.uGradEnd.value = 1.0;
-  const footGeoL = addGradAttr(geos.foot, (x, y) => smooth(0.06, -0.04, y) * 0.55 + 0.45);
+  // 左右脚各一份材质：uUp 为腿管坐标系竖直方向在该脚局部空间中的朝向（逐帧随脚掌旋转更新）
+  // 脚掌局部原点即踝心：与腿管同一条高度渐变曲线
+  const footGeoL = geos.foot;
   const footGeoR = mirrorGeometryX(footGeoL);
   const legs = {};
   for (const sideKey of ["L", "R"]) {
     const side = sideKey === "L" ? -1 : 1;
     const tube = createDynamicTube(isLow ? 10 : 16, isLow ? 10 : 16);
     const mesh = add(petRoot, tube.geo, legMat, hitBody, 1);
+    const footMat = gradientLimbMaterial({ ao: false, ankleHeight: true });
     const foot = add(petRoot, side < 0 ? footGeoL : footGeoR, footMat, hitBody, 1);
-    legs[sideKey] = { side, tube, mesh, foot, lift: 0 };
+    legs[sideKey] = { side, tube, mesh, foot, footMat, lift: 0 };
   }
 
   /* ---------- 共享控制器 ---------- */
@@ -2029,7 +2075,7 @@ export function createNaiwaLive(canvas) {
   // 圣诞奶娃专属暖雪花 / 暖金 Zzz / 思考泡（摸头呼噜时飘出暖心雪花星光）
   const ipVfx = createIpVfxController(scene, {
     motif: "frost",
-    scale: 0.92,
+    scale: NAIWA_VFX.scale,
     bounds: { minX: -1.85, maxX: 1.85, minY: 0.80, maxY: 3.20, minZ: -0.90, maxZ: 1.20 },
     snoreEnabled: false,
     palette: {
@@ -2227,7 +2273,7 @@ export function createNaiwaLive(canvas) {
   /* ---------- 逐帧 ---------- */
   const qSpine = new THREE.Quaternion();
   const eSpine = new THREE.Euler(0, 0, 0, "YXZ");
-  const goal = V(), goalB = V(), shoulder = V(), wristDir = V(), back = V(), tmp = V(), tmp2 = V();
+  const goal = V(), goalB = V(), shoulder = V(), wristDir = V(), back = V(), tmp = V(), tmp2 = V(), legGradP = V();
   const DEFAULT_HIT = { ellipses: [[280, 214, 132, 196]], rects: [[30, 372, 540, 500]] };
 
   function ease(dt, k) {
@@ -2420,11 +2466,12 @@ export function createNaiwaLive(canvas) {
         (u, out) => evalNaiwaBezier(c, u, out),
         (u, out) => evalNaiwaBezierTangent(c, u, out),
         (u) => mix(L.r0, L.r1, smooth(0, 1, u)),
-        (u) => u,
+        (u, py = evalNaiwaBezier(c, u, legGradP).y) => evalNaiwaAnkleGrad(py - ankle.y),
         V(s, 0, 0),
       );
       lg.foot.position.copy(ankle);
       lg.foot.rotation.set(-kick * 0.8, s * L.footYaw, 0);
+      lg.footMat.uniforms.uUp.value.set(0, 1, 0).applyQuaternion(_footQi.copy(lg.foot.quaternion).invert());
     }
 
     // 手臂目标
@@ -2466,7 +2513,7 @@ export function createNaiwaLive(canvas) {
         mouse.getWorldPosition(tmp2);
         worldToBody(tmp2.x, tmp2.y + 0.05, tmp2.z, tmp2);
         const mg = computeNaiwaMouseGoal(tmp2, { dirX: S.dirX, dirY: S.dirY, click: S.mouseClick });
-        // 自然微抬：只朝小鼠标方向抬到约 82% 臂展，肘部保持柔和弧度（不僵直外伸）
+        // 自然微抬：只朝小鼠标方向抬到约 95% 臂展，肘部保持柔和弧度（不僵直外伸）
         tmp.subVectors(mg, shoulder);
         const md = tmp.length();
         const mMax = NAIWA_ARM.length * NAIWA_POSES.mouseReach;
@@ -2633,12 +2680,7 @@ export function createNaiwaLive(canvas) {
       snoreAmt: 0,
       moodAmt: fxBlocked || asleep ? 0 : clamp(S.petAmt + S.cheerAmt * 0.9, 0, 1),
       thinkAmt: fxBlocked || asleep ? 0 : S.aiThinkAmt,
-      offsetX: 0.46,
-      offsetY: 0.40,
-      haloX: 0.58,
-      haloY: 0.30,
-      driftX: 0.36,
-      driftY: 0.50,
+      ...NAIWA_VFX,
       t,
       phase: S.phase,
       dt,

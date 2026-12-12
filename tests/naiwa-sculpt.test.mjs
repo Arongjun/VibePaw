@@ -29,6 +29,8 @@ import {
   NAIWA_POSES,
   NAIWA_SACK,
   NAIWA_SPINE,
+  NAIWA_TRIM_LIMITS,
+  NAIWA_VFX,
   buildNaiwaSculptGeometries,
   clampNaiwaTypeTarget,
   computeNaiwaArmPose,
@@ -38,6 +40,7 @@ import {
   evalNaiwaBeardSDF,
   evalNaiwaBezier,
   evalNaiwaBezierTangent,
+  evalNaiwaAnkleGrad,
   evalNaiwaBodySDF,
   evalNaiwaEyePose,
   evalNaiwaHandSDF,
@@ -582,5 +585,104 @@ test("Santa Naiwa wires the full VibePaw action set", () => {
   const src = read("src/pet/live3d-naiwa.js");
   for (const token of ["shouldActivateAiThinking", "createEdgePeekController", "createThemeController", "createKeyboardReveal", "createIpVfxController", "createDesignerMouse3D", "belly_pat", "pom_shake", "doze", "shield", "petting", "celebrateAt"]) {
     assert.ok(src.includes(token), `missing ${token}`);
+  }
+});
+
+test("coat trim: buckle window shows only black belt + gold pin, front-edge fur tucks in at the belt top", () => {
+  const c = NAIWA_COAT;
+  const T = NAIWA_TRIM_LIMITS;
+  const beltTop = c.beltY + c.beltH * 0.5, beltBot = c.beltY - c.beltH * 0.5;
+  // 金扣镂空框（内孔半高 0.031、外框半宽 0.075 + 倒角）
+  const holeBot = c.beltY - 0.031, buckleHalfW = 0.082;
+  assert.ok(T.seamStartY < beltBot && T.seamStartY < holeBot, "centre seam starts below the belt / buckle window");
+  assert.ok(T.arcStartY > c.beltY && T.arcStartY < beltTop, "front-edge arcs end inside the belt's upper half");
+  const pos = GEOS.trim.attributes.position.array;
+  let seamTop = -Infinity, arcLow = Infinity, inWindow = 0;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1];
+    if (Math.abs(x) < buckleHalfW) {
+      seamTop = Math.max(seamTop, y);
+      if (y > holeBot && y < c.beltY + 0.031) inWindow++;
+    } else if (y < c.collarY - 0.1) arcLow = Math.min(arcLow, y);
+  }
+  console.log(`[naiwa trim gate] seamTop=${seamTop.toFixed(4)} beltBottom=${beltBot.toFixed(4)} buckleWindow=${inWindow} arcLowest=${arcLow.toFixed(4)} beltY=${c.beltY}`);
+  assert.equal(inWindow, 0, "zero white fur inside the buckle window");
+  assert.ok(seamTop <= T.seamStartY + 0.002, `seam top ${seamTop.toFixed(4)} must stay below the belt`);
+  assert.ok(arcLow > c.beltY, `front-edge arcs must not reach the buckle line (${arcLow.toFixed(4)})`);
+});
+
+test("AI thinking: paw stays below both green iris rings with a clear cheek gap, bubbles float clear of the pompom", () => {
+  const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, 560 / 520, 0.1, 60);
+  cam.position.set(...NAIWA_CAMERA.pos);
+  cam.lookAt(new Vector3(...NAIWA_CAMERA.look));
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const toScreen = (p) => {
+    const s = p.clone().add(new Vector3(0, 0, L.petZ)).project(cam);
+    return new Vector3(s.x * (560 / 520), s.y, 0);
+  };
+  let minGapY = Infinity, minScreenGap = Infinity, minBubbleGap = Infinity;
+  for (const t of [0, 1100, 2200, 3300, 4400]) {
+    for (const breath of [-1, 1]) {
+      const tp = computeNaiwaThinkPose({ t, breath, amt: 1 });
+      const q = spineQ(0.04, tp.spineYaw, tp.spineTilt);
+      const pose = computeNaiwaArmPose(1, tp.pawR.clone(), tp.wristDir.clone(), tp.back.clone(), q);
+      const qi = q.clone().invert();
+      for (const side of [-1, 1]) {
+        const e = evalNaiwaEyePose(side);
+        const ec = new Vector3(e.x, e.y, e.z);
+        const ecW = ec.clone().sub(PIVOT).applyQuaternion(q).add(PIVOT);
+        const es = toScreen(ecW);
+        const er = Math.abs(toScreen(ecW.clone().add(new Vector3(0, NAIWA_EYE.r, 0))).y - es.y);
+        for (const hp of HAND_PTS) {
+          const p = new Vector3(-hp.x, hp.y, hp.z).applyMatrix4(pose.hand);
+          const ph = p.clone().sub(PIVOT).applyQuaternion(qi).add(PIVOT);
+          if (Math.abs(ph.x - ec.x) < NAIWA_EYE.r + 0.03) minGapY = Math.min(minGapY, ec.y - NAIWA_EYE.r - ph.y);
+          minScreenGap = Math.min(minScreenGap, toScreen(p).distanceTo(es) / er - 1);
+        }
+      }
+      // 思考泡（与 theme-kit createIpVfxController 同一公式，含 ±0.05 摆动）vs 帽顶白绒球
+      const head = new Vector3(0, 1.98, 0).sub(PIVOT).applyQuaternion(q).add(PIVOT);
+      const pom = naiwaHatToBody(evalNaiwaHatCurve(1)).sub(PIVOT).applyQuaternion(q).add(PIVOT);
+      const ps = toScreen(pom);
+      const pr = Math.abs(toScreen(pom.clone().add(new Vector3(0, NAIWA_HAT.pomR * 1.12, 0))).y - ps.y);
+      const k = NAIWA_VFX.scale;
+      const ax = head.x + NAIWA_VFX.offsetX * k, ay = head.y + NAIWA_VFX.offsetY * k, az = head.z + 0.30 * k;
+      for (let i = 0; i < 2; i++) {
+        for (let bp = 0; bp <= 1.0001; bp += 0.05) {
+          for (const wob of [-0.05, 0.05]) {
+            const b = new Vector3(ax + ((i === 0 ? 0.04 : 0.22) + bp * NAIWA_VFX.driftX * 0.68 + wob) * k, ay + (-0.06 + bp * NAIWA_VFX.driftY * 0.92) * k, az + (0.10 + bp * 0.12) * k);
+            const bs = toScreen(b);
+            const br = Math.abs(toScreen(b.clone().add(new Vector3(0, (0.11 + 0.12 * bp) * k * 0.5, 0))).y - bs.y);
+            minBubbleGap = Math.min(minBubbleGap, bs.distanceTo(ps) - pr - br);
+          }
+        }
+      }
+    }
+  }
+  console.log(`[naiwa think gate] pawBelowIris=${minGapY.toFixed(4)} pawToIrisScreenGap=${minScreenGap.toFixed(2)}xR bubbleToPompomGap=${minBubbleGap.toFixed(4)}`);
+  assert.ok(minGapY > 0.02, `paw must stay clearly below the iris rings (${minGapY.toFixed(4)})`);
+  assert.ok(minScreenGap > 0.8, `paw must leave a clear cheek gap on screen (${minScreenGap.toFixed(2)} eye radii)`);
+  assert.ok(minBubbleGap > 0.01, `thought bubbles must not overlap the pompom (${minBubbleGap.toFixed(4)})`);
+});
+
+test("ankle blend: leg tube and foot share one height-based gradient (no colour step at the ankle)", () => {
+  for (let h = -0.08; h <= 0.30; h += 0.01) {
+    const a = evalNaiwaAnkleGrad(h), b = evalNaiwaAnkleGrad(h + 0.01);
+    assert.ok(b <= a + 1e-9 && a - b < 0.08, `smooth monotone blend at h=${h.toFixed(2)}`);
+  }
+  assert.ok(evalNaiwaAnkleGrad(0.30) === 0 && evalNaiwaAnkleGrad(-0.07) === 1);
+  const src = read("src/pet/live3d-naiwa.js");
+  assert.match(src, /\(u, py = evalNaiwaBezier\(c, u, legGradP\)\.y\) => evalNaiwaAnkleGrad\(py - ankle\.y\)/);
+  assert.match(src, /gradientLimbMaterial\(\{ ao: false, ankleHeight: true \}\)/);
+  assert.match(src, /lg\.footMat\.uniforms\.uUp\.value/);
+});
+
+test("mouse paw: gentle horizontal tracking keeps the three-toe paw centred over the mouse", () => {
+  assert.ok(P.mouseSwayX > 0 && P.mouseSwayX < 0.04);
+  const base = computeNaiwaMouseGoal(new Vector3(-1.4, 0.5, 0.8));
+  for (const dirX of [-1, 1]) {
+    const g = computeNaiwaMouseGoal(new Vector3(-1.4, 0.5, 0.8), { dirX });
+    assert.ok(Math.abs(g.x - base.x - dirX * P.mouseSwayX) < 1e-9);
   }
 });
