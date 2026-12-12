@@ -220,6 +220,10 @@ input[type="range"] {
   margin-top: 6px;
 }
 .actions .action { width: 100%; }
+.actions.three { grid-template-columns: 1fr 1fr 1fr; }
+.actions.three .action { padding-left: 4px; padding-right: 4px; }
+.card .check.wide + .check.wide { margin-top: 6px; }
+.card .check.wide { margin-top: 4px; }
 .action.ghost { color: var(--rose); }
 .action.ghost.is-on { color: var(--on-ink); }
 

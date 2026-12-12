@@ -42,6 +42,8 @@ export const SNOW_ACTIONS = Object.freeze([
   "snow_burst",
   "shake_off",
   "clear_snow",
+  "add_tree",
+  "remove_tree",
 ]);
 
 export const GARLAND_PALETTES = Object.freeze([
@@ -124,6 +126,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
   avoidFullscreen: true,
   saveBattery: false,
   autoBatterySaver: true,
+  hideFromScreenCapture: false,
 });
 
 const NUMERIC_LIMITS = {
@@ -232,34 +235,50 @@ export function layerForUnit(roll) {
   return LAYERS[2];
 }
 
-export function spawnFlake(rng, screenW, screenH, opt = {}) {
-  const layer = layerForUnit(rng());
+export function resetFlake(flake, rng, screenW, screenH, opt = {}) {
+  const rolled = layerForUnit(rng());
+  // Recycling keeps the flake's depth layer and front/back identity so the population stays at ~12.6% front flakes.
+  const keep = !!opt.keepKind && Number.isInteger(flake.layer);
+  const layer = keep ? LAYERS[flake.layer] : rolled;
   const lerp = (pair) => pair[0] + (pair[1] - pair[0]) * rng();
   const sparkle = rng() < layer.sparkle;
-  const inFront = layer.id === 0 && rng() < layer.frontChance;
-  return {
-    layer: layer.id,
-    x: opt.x ?? rng() * screenW,
-    y: opt.y ?? (opt.fromTop ? -8 - rng() * 48 : rng() * screenH),
-    size: lerp(layer.size),
-    speed: lerp(layer.speed),
-    alpha: lerp(layer.alpha),
-    swayAmp: lerp(layer.sway),
-    swayFreq: 0.6 + rng() * 1.0,
-    windFactor: layer.wind,
-    phase: rng() * Math.PI * 2,
-    sparkle,
-    inFront,
-    z: layer.z,
-    rot: rng() * Math.PI * 2,
-  };
+  const frontRoll = layer.id === 0 && rng() < layer.frontChance;
+  const inFront = keep ? !!flake.inFront : frontRoll;
+  flake.layer = layer.id;
+  flake.x = opt.x ?? rng() * screenW;
+  flake.y = opt.y ?? (opt.fromTop ? -8 - rng() * 48 : rng() * screenH);
+  flake.prevY = flake.y;
+  flake.size = lerp(layer.size);
+  flake.speed = lerp(layer.speed);
+  flake.alpha = lerp(layer.alpha);
+  flake.swayAmp = lerp(layer.sway);
+  flake.swayFreq = 0.6 + rng() * 1.0;
+  flake.windFactor = layer.wind;
+  flake.phase = rng() * Math.PI * 2;
+  flake.sparkle = sparkle;
+  flake.inFront = inFront;
+  flake.z = layer.z;
+  flake.rot = rng() * Math.PI * 2;
+  flake.pvx = 0;
+  flake.fade = 1;
+  flake.drawAlpha = flake.alpha;
+  flake.visual = flake.size * 2.2;
+  return flake;
 }
 
-export function stepFlake(flake, dt, env) {
-  const gust = gustAt(env.t, env.gustScale);
+export function spawnFlake(rng, screenW, screenH, opt = {}) {
+  return resetFlake({}, rng, screenW, screenH, opt);
+}
+
+/** In-place flake integration: zero allocation in the hot loop. */
+export function stepFlakeInPlace(flake, dt, env) {
+  const gust = env.gust ?? gustAt(env.t, env.gustScale);
   const wind = windAt(env.windBias, gust);
   const sway = Math.sin(env.t * flake.swayFreq + flake.phase) * flake.swayAmp;
-  let x = flake.x + (wind * flake.windFactor + sway) * dt;
+  const push = flake.pvx || 0;
+  let x = flake.x + (wind * flake.windFactor + sway + push) * dt;
+  if (push) flake.pvx = Math.abs(push) < 0.5 ? 0 : push * Math.max(0, 1 - 2.6 * dt);
+  flake.prevY = flake.y;
   const y = flake.y + flake.speed * env.fallSpeed * dt;
   const left = -40;
   const right = env.screenW + 40;
@@ -267,17 +286,26 @@ export function stepFlake(flake, dt, env) {
   else if (x > right) x = left + (x - right);
   const fade = verticalFade(y, env.screenH);
   const twinkle = flake.sparkle ? (0.62 + 0.38 * Math.sin(env.t * 4.2 + flake.phase * 3)) : 1;
-  const visual = flake.size * 2.2 * (flake.sparkle ? 1.95 : 1.25) * env.flakeSizeScale * fade;
-  return {
-    ...flake,
-    x,
-    y,
-    fade,
-    drawAlpha: flake.alpha * fade * twinkle,
-    visual,
-    rot: flake.rot + (flake.sparkle ? 0.5 * dt : 0),
-  };
+  flake.x = x;
+  flake.y = y;
+  flake.fade = fade;
+  flake.drawAlpha = flake.alpha * fade * twinkle;
+  flake.visual = flake.size * 2.2 * (flake.sparkle ? 1.95 : 1.25) * env.flakeSizeScale * fade;
+  if (flake.sparkle) flake.rot += 0.5 * dt;
+  return flake;
 }
+
+export function stepFlake(flake, dt, env) {
+  return stepFlakeInPlace({ ...flake }, dt, env);
+}
+
+/** Strict swept crossing: the flake was above (or on) the surface last frame and is below it now. */
+export function crossesSurface(prevY, y, surfaceY) {
+  return prevY <= surfaceY && y > surfaceY;
+}
+
+/** Share of flakes that drift in front of windows (far layer share × front chance ≈ 12.6%). */
+export const FRONT_FLAKE_SHARE = 0.28 * 0.45;
 
 export function classifyMotion(prev, next, dt, nowMs, spaceGraceUntilMs) {
   if (nowMs < spaceGraceUntilMs) return { kind: "silent" };
@@ -328,16 +356,19 @@ export function planClumps({ heights, k, flingX, flingY, rng, ignoreId, t, origi
   return clumps;
 }
 
+export function stepClumpInPlace(clump, dt, windBias) {
+  const vy = (clump.vy || 0) + GRAVITY * dt;
+  const vx = (clump.vx || 0) * Math.max(0, 1 - 1.2 * dt);
+  clump.prevY = clump.y;
+  clump.vx = vx;
+  clump.vy = vy;
+  clump.x += (vx + windBias * 55) * dt;
+  clump.y += vy * dt;
+  return clump;
+}
+
 export function stepClump(clump, dt, windBias) {
-  const vy = clump.vy + GRAVITY * dt;
-  const vx = clump.vx * Math.max(0, 1 - 1.2 * dt);
-  return {
-    ...clump,
-    vx,
-    vy,
-    x: clump.x + (vx + windBias * 55) * dt,
-    y: clump.y + vy * dt,
-  };
+  return stepClumpInPlace({ ...clump }, dt, windBias);
 }
 
 export function growRadius(r, collected) {
@@ -563,6 +594,126 @@ export function glintState(age) {
   return { scale: 1.15 + (0.6 - 1.15) * u, alpha: 0.75 * (1 - u) };
 }
 
+export const AURORA_LIFE = 0.85;
+export const MAX_SPARKS = 320;
+export const MAX_SPRAY = 240;
+export const MAX_TRAIL = 140;
+export const MAX_TREES = 8;
+export const FLING_KNOCK_SPEED = 260;
+export const POINTER_WIND_RADIUS = 65;
+export const PLOW_TIP_DURATION = 0.72;
+export const LEG_PERIOD = 0.34;
+export const BEACON_PERIOD = 0.26;
+export const ENGINE_SHAKE_PERIOD = 0.09;
+export const TRAIL_INTERVAL = 0.09;
+
+/** Centres of the three stacked snowman balls (Y-down): each ball sinks 18% of its own radius into the one below. */
+export function snowmanCenters(baseY, radii) {
+  const [rb, rm, rh] = radii;
+  const yb = baseY - rb;
+  const ym = yb - rb - rm * 0.82;
+  const yh = ym - rm - rh * 0.82;
+  return [yb, ym, yh];
+}
+
+/** Staggered spring-pop scale used when a snowman pops out: 0.2 -> 1.08 -> 1.0. */
+export function popScale(age) {
+  if (!(age >= 0)) return 0;
+  if (age < 0.16) return 0.2 + (1.08 - 0.2) * (age / 0.16);
+  if (age < 0.3) return 1.08 - 0.08 * ((age - 0.16) / 0.14);
+  return 1;
+}
+
+/** Expanding aurora halo: radius 16 -> 88, alpha 0.88 -> 0 over AURORA_LIFE. */
+export function auroraState(age, life = AURORA_LIFE) {
+  if (!(age >= 0) || age > life) return null;
+  const u = age / life;
+  const ease = 1 - Math.pow(1 - u, 3);
+  return { radius: 16 + (88 - 16) * ease, alpha: 0.88 * (1 - u), u };
+}
+
+/** Running leg swing in radians for reindeer `index` at time `t` (alternating gallop). */
+export function legSwing(t, index, pair = 0) {
+  return 0.72 * Math.sin((t * Math.PI * 2) / LEG_PERIOD + index * 0.9 + pair * Math.PI);
+}
+
+/** Horizontal mirror for the sleigh team: the team always faces its direction of travel. */
+export function flightFacing(dir) {
+  return dir < 0 ? -1 : 1;
+}
+
+export function beaconPulse(t) {
+  return 0.5 + 0.5 * Math.sin((t * Math.PI * 2) / BEACON_PERIOD);
+}
+
+export function engineShake(t) {
+  return 0.8 * Math.sin((t * Math.PI * 2) / ENGINE_SHAKE_PERIOD);
+}
+
+/** Height of the curled snow wave in front of the blade (unscaled px). */
+export function plowWaveHeight(waveMass) {
+  return 2.5 + Math.min(24, Math.max(0, waveMass) * 0.85);
+}
+
+/**
+ * Unify windows and occluders into one front-to-back list. Smaller zOrder = closer to the viewer.
+ * Legacy payloads (windows without zOrder) keep their enumeration order and treat occluders as front-most.
+ */
+export function normalizeRects(windows = [], occluders = []) {
+  const out = [];
+  const hasZ = windows.some((win) => Number.isFinite(win?.zOrder));
+  windows.forEach((win, index) => {
+    if (!win) return;
+    out.push({ id: win.id, kind: "window", x: win.x, y: win.y, w: win.w, h: win.h, zOrder: Number.isFinite(win.zOrder) ? win.zOrder : index });
+  });
+  for (const occ of occluders) {
+    if (!occ) continue;
+    const z = hasZ && Number.isFinite(occ.zOrder) ? occ.zOrder : -1;
+    const dup = out.some((r) => r.kind === "window" && r.zOrder === z && Math.abs(r.x - occ.x) < 0.5 && Math.abs(r.y - occ.y) < 0.5
+      && Math.abs(r.w - occ.w) < 0.5 && Math.abs(r.h - occ.h) < 0.5);
+    if (dup) continue;
+    out.push({ id: null, kind: "occluder", x: occ.x, y: occ.y, w: occ.w, h: occ.h, zOrder: z });
+  }
+  out.sort((a, b) => a.zOrder - b.zOrder);
+  return out;
+}
+
+export function rectContains(r, x, y) {
+  return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+}
+
+/** True when a rect strictly in front of depth `z` covers (x, y). */
+export function occludedAt(rects, x, y, z) {
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (r.zOrder >= z) break;
+    if (rectContains(r, x, y)) return true;
+  }
+  return false;
+}
+
+/** Choose the emptiest spot on a surface for a new ball/tree (largest gap to anything already there). */
+export function pickOpenColumn(surface, radius, takenXs, rng = Math.random) {
+  const lo = surface.x + radius + 8;
+  const hi = surface.x + surface.w - radius - 8;
+  if (hi <= lo) return surface.x + surface.w * 0.5;
+  let bestX = lo + (hi - lo) * 0.5;
+  let bestScore = -1;
+  const steps = Math.max(6, Math.min(48, Math.floor((hi - lo) / 12)));
+  for (let s = 0; s <= steps; s++) {
+    const x = lo + ((hi - lo) * s) / steps;
+    let score = Infinity;
+    for (const tx of takenXs) score = Math.min(score, Math.abs(tx - x));
+    if (score === Infinity) score = 1e6 - Math.abs(x - (lo + hi) / 2);
+    score += rng() * 0.5;
+    if (score > bestScore) {
+      bestScore = score;
+      bestX = x;
+    }
+  }
+  return bestX;
+}
+
 export class Pile {
   constructor(width, maxH, opts = {}) {
     this.width = Math.max(COL_W, width);
@@ -575,7 +726,13 @@ export class Pile {
     this.occ = new Uint8Array(this.n);
     this.gap = new Float64Array(this.n);
     this.gap.fill(-1);
+    this.version = 0;
     this.recomputeCaps();
+  }
+
+  /** Mark the heightfield as changed so cached render paths are rebuilt. */
+  touch() {
+    this.version += 1;
   }
 
   recomputeCaps() {
@@ -587,6 +744,7 @@ export class Pile {
       this.baseCaps[i] = cap;
       this.caps[i] = cap;
     }
+    this.version += 1;
   }
 
   inGap(i) {
@@ -606,13 +764,19 @@ export class Pile {
   setGapRange(x0, x1, originX, limit) {
     for (let i = 0; i < this.n; i++) {
       const x = originX + (i + 0.5) * COL_W;
-      if (x >= x0 && x <= x1) this.gap[i] = limit;
+      if (x >= x0 && x <= x1) {
+        this.gap[i] = limit;
+        if (this.h[i] > limit) this.h[i] = limit;
+      }
     }
+    this.version += 1;
   }
 
   add(col, amount) {
     if (!(amount > 0)) return;
-    for (const [off, w] of SPREAD_KERNEL) {
+    for (let k = 0; k < SPREAD_KERNEL.length; k++) {
+      const off = SPREAD_KERNEL[k][0];
+      const w = SPREAD_KERNEL[k][1];
       const i = col + off;
       if (i < 0 || i >= this.n || this.occ[i]) continue;
       const addAmt = amount * w;
@@ -626,10 +790,12 @@ export class Pile {
       }
       this.h[i] = Math.min(this.capAt(i), Math.max(0, nextH));
     }
+    this.version += 1;
   }
 
   relax() {
     let dirty = false;
+    let changed = false;
     for (let i = 0; i < this.n - 1; i++) {
       if (this.occ[i] || this.occ[i + 1]) continue;
       const d = this.h[i] - this.h[i + 1];
@@ -638,8 +804,10 @@ export class Pile {
       const m = (ad - 1) * 0.3 * Math.sign(d);
       this.h[i] = clamp(this.h[i] - m, 0, this.capAt(i));
       this.h[i + 1] = clamp(this.h[i + 1] + m, 0, this.capAt(i + 1));
+      changed = true;
       if (Math.abs(m) > 0.02) dirty = true;
     }
+    if (changed) this.version += 1;
     return dirty;
   }
 
@@ -660,30 +828,65 @@ export class Pile {
     return sum;
   }
 
-  applyOcclusion(originX, topY, occluders) {
+  /**
+   * Hide columns covered by rects in front of depth `z` (default: every rect occludes).
+   * Rects without a numeric zOrder count as front-most.
+   */
+  applyOcclusion(originX, topY, occluders, z = Infinity) {
+    let changed = false;
     for (let i = 0; i < this.n; i++) {
       const x = originX + (i + 0.5) * COL_W;
       const y = topY - 1;
       let hit = false;
       for (const occ of occluders) {
+        const oz = Number.isFinite(occ.zOrder) ? occ.zOrder : -Infinity;
+        if (oz >= z) continue;
         if (x >= occ.x && x <= occ.x + occ.w && y >= occ.y && y <= occ.y + occ.h) {
           hit = true;
           break;
         }
       }
-      this.occ[i] = hit ? 1 : 0;
-      if (hit) this.h[i] = 0;
+      const next = hit ? 1 : 0;
+      if (this.occ[i] !== next) changed = true;
+      this.occ[i] = next;
+      if (hit && this.h[i] !== 0) {
+        this.h[i] = 0;
+        changed = true;
+      }
     }
+    if (changed) this.version += 1;
+  }
+
+  /** Resample another pile's snow into this one (used when the Dock changes size a little). */
+  copyFrom(other) {
+    if (!other || !other.n) return;
+    for (let i = 0; i < this.n; i++) {
+      const src = Math.min(other.n - 1, Math.floor(((i + 0.5) * other.n) / this.n));
+      this.h[i] = Math.min(this.capAt(i), other.h[src]);
+    }
+    this.version += 1;
   }
 
   clear() {
     this.h.fill(0);
+    this.version += 1;
   }
 }
 
 function pileWidthFor(w, inset) {
   return Math.max(24, w - inset * 2);
 }
+
+function compactDead(list) {
+  let j = 0;
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item.dead) list[j++] = item;
+  }
+  list.length = j;
+}
+
+const SPARK_GRAVITY = Object.freeze({ star: 60, heart: -18, dust: 30, poof: 220, prize: -40, trail: 10, ice: 40 });
 
 export class SnowEngine {
   constructor(config) {
@@ -698,13 +901,22 @@ export class SnowEngine {
     this.balls = [];
     this.gifts = [];
     this.glints = [];
+    this.sparks = [];
+    this.sprays = [];
+    this.trail = [];
+    this.meteor = null;
     this.windows = [];
     this.occluders = [];
+    this.rects = [];
     this.dock = null;
     this.ground = null;
     this.trees = [];
     this.plows = [];
     this.flight = null;
+    this.garlands = [];
+    this.bulbs = [];
+    this.auroras = [];
+    this.aurora = null;
     this.fullscreenActive = false;
     this.batterySaverActive = false;
     this.spaceGraceUntilMs = 0;
@@ -713,13 +925,23 @@ export class SnowEngine {
     this.santaFlightCount = 0;
     this.paused = false;
     this.pointer = null;
-    this.bulbs = [];
     this.shakeLog = [];
-    this.aurora = null;
+    this.drag = null;
+    this.press = null;
+    this.events = [];
+    this.stats = { settled: 0, hiddenBehind: 0, frontPassed: 0 };
     this._lastTsMs = 0;
     this._rng = mulberry32(0x51a07a11);
     this._snowmanSeq = 1;
+    this._treeSeq = 1;
+    this._displacedSlots = new Set();
+    this._prefilled = false;
+    this._nextMeteor = 20 + this._rng() * 16;
+    this._surfs = [];
+    this._hit = { surface: null, col: 0, y: 0 };
+    this._env = { t: 0, gust: 0, screenW: 0, screenH: 0, windBias: 0, fallSpeed: 1, gustScale: 1, flakeSizeScale: 1 };
     this._rebuildGround();
+    this._refreshSurfaceList();
   }
 
   get inset() {
@@ -735,10 +957,15 @@ export class SnowEngine {
   }
 
   resize(w, h) {
-    this.screenW = Math.max(80, w);
-    this.screenH = Math.max(80, h);
+    const nextW = Math.max(80, w);
+    const nextH = Math.max(80, h);
+    if (nextW === this.screenW && nextH === this.screenH && this.ground) return;
+    this.screenW = nextW;
+    this.screenH = nextH;
     this._rebuildGround();
+    this._refreshSurfaceList();
     this._layoutTrees();
+    this._layoutGarlands();
   }
 
   setPlatform(platform) {
@@ -748,19 +975,28 @@ export class SnowEngine {
   setEnvironment(env = {}) {
     if (typeof env.fullscreenActive === "boolean") this.fullscreenActive = env.fullscreenActive;
     if (typeof env.batterySaverActive === "boolean") this.batterySaverActive = env.batterySaverActive;
+    if (typeof env.platform === "string") this.setPlatform(env.platform);
     if (env.fullscreenActive) this.config = { ...this.config, interactiveMode: false };
   }
 
   setConfig(patch) {
-    const prevEnabled = this.config.enabled;
+    const prev = this.config;
     const next = clampSnowConfig({ ...this.config, ...(patch || {}) });
-    if (next.enabled && !prevEnabled) next.interactiveMode = false;
+    if (next.enabled && !prev.enabled) next.interactiveMode = false;
     if (!next.enabled) next.interactiveMode = false;
     this.config = next;
-    this._layoutTrees();
-    if (this.effectiveSaveBattery && this.flakes.length > effectiveTargetFlakes(next.targetFlakes, true)) {
-      this.flakes.length = effectiveTargetFlakes(next.targetFlakes, true);
+    if (next.christmasTreePlacement !== prev.christmasTreePlacement) this._displacedSlots.clear();
+    if (next.plowStyle !== prev.plowStyle) {
+      for (const plow of this.plows) plow.style = next.plowStyle;
     }
+    if (!next.snowOnDock) this.dock = null;
+    if (!next.snowOnWindows) this.windows = [];
+    if (next.driftDepth !== prev.driftDepth) this._rebuildGround();
+    this._refreshSurfaceList();
+    this._layoutTrees();
+    this._layoutGarlands();
+    const cap = effectiveTargetFlakes(next.targetFlakes, this.effectiveSaveBattery);
+    if (this.flakes.length > cap) this.flakes.length = cap;
   }
 
   syncSurfaces(payload = {}) {
@@ -768,96 +1004,143 @@ export class SnowEngine {
     const dt = this._lastTsMs ? Math.max(0.001, (nowMs - this._lastTsMs) / 1000) : 0.05;
     if (payload.spaceSwitched) this.spaceGraceUntilMs = nowMs + 1000;
     this._lastTsMs = nowMs;
-    if (Number.isFinite(payload.screenW)) this.screenW = payload.screenW;
-    if (Number.isFinite(payload.screenH)) this.screenH = payload.screenH;
+    const prevW = this.screenW;
+    const prevH = this.screenH;
+    if (Number.isFinite(payload.screenW)) this.screenW = Math.max(80, payload.screenW);
+    if (Number.isFinite(payload.screenH)) this.screenH = Math.max(80, payload.screenH);
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
     const windows = (payload.windows || []).slice(0, MAX_WINDOW_SURFACES);
     this.occluders = (payload.occluders || []).slice(0, MAX_OCCLUDERS);
+    this.rects = normalizeRects(windows, this.occluders);
+    const zById = new Map();
+    for (const r of this.rects) if (r.kind === "window") zById.set(r.id, r.zOrder);
     const grace = nowMs < this.spaceGraceUntilMs;
     const maxima = pileMaxima(this.config.driftDepth);
     const next = [];
     for (const win of windows) {
+      const z = zById.has(win.id) ? zById.get(win.id) : 0;
       const prev = this.windows.find((item) => item.id === win.id);
       if (!prev) {
-        next.push(this._makeWindow(win, maxima.window));
+        const made = this._makeWindow(win, maxima.window);
+        made.z = z;
+        next.push(made);
         continue;
       }
       const motion = classifyMotion(prev, win, dt, grace ? 0 : nowMs, grace ? 1 : 0);
+      const dx = win.x - prev.x;
+      const dy = win.y - prev.y;
       if (motion.kind === "rebuild") {
         if (!grace) this._burstPile(prev, 0, 0);
-        next.push(this._makeWindow(win, maxima.window));
-      } else if (motion.kind === "fling") {
-        if (!grace) this._burstPile(prev, motion.flingX, motion.flingY);
-        prev.x = win.x;
-        prev.y = win.y;
-        prev.w = win.w;
-        prev.h = win.h;
-        prev.topY = win.y;
-        next.push(prev);
-      } else {
-        prev.x = win.x;
-        prev.y = win.y;
-        prev.w = win.w;
-        prev.h = win.h;
-        prev.topY = win.y;
-        next.push(prev);
+        const made = this._makeWindow(win, maxima.window);
+        made.z = z;
+        next.push(made);
+        this._carry(prev.id, dx, dy);
+        continue;
       }
+      prev.x = win.x;
+      prev.y = win.y;
+      prev.w = win.w;
+      prev.h = win.h;
+      prev.topY = win.y;
+      prev.z = z;
+      this._carry(prev.id, dx, dy);
+      if (motion.kind === "fling" && !grace) {
+        this._burstPile(prev, motion.flingX, motion.flingY);
+        if (Math.hypot(motion.vx, motion.vy) > FLING_KNOCK_SPEED) this._knockOff(prev.id, motion.flingX, motion.flingY);
+      }
+      next.push(prev);
     }
     if (!grace) {
       for (const prev of this.windows) {
-        if (!windows.some((win) => win.id === prev.id)) this._burstPile(prev, 0, 0);
+        if (!windows.some((win) => win.id === prev.id)) {
+          this._burstPile(prev, 0, 0);
+          this._knockOff(prev.id, 0, 0);
+        }
       }
     }
-    for (const surf of next) {
-      surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.occluders);
-    }
     this.windows = this.config.snowOnWindows ? next : [];
+    for (const surf of this.windows) {
+      surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.rects, surf.z);
+    }
     this._syncDock(payload.dock, maxima.dock);
-    this._rebuildGround();
+    if (prevW !== this.screenW || prevH !== this.screenH || !this.ground) this._rebuildGround();
+    else this._applyGroundGap();
+    if (this.ground) this.ground.pile.applyOcclusion(0, this.screenH, this.rects, Infinity);
+    this._refreshSurfaceList();
     this._layoutTrees();
     this._layoutGarlands();
   }
 
-  pointerMove(x, y) {
-    const prev = this.pointer;
-    this.pointer = { x, y, t: this.t };
-    if (!prev || !this.config.snowballsEnabled || this.renderingPaused) return null;
-    const dx = x - prev.x;
-    const dy = y - prev.y;
-    const moved = Math.hypot(dx, dy);
-    this._touchBulbs(x, y, moved);
-    if (Math.abs(dx) <= 0.2) return null;
-    return this._roll(prev.x, x, y, dx);
+  /** Depth of a surface: windows use their zOrder, the Dock sits above every app window, the ground below. */
+  surfaceZ(surf) {
+    if (!surf) return Infinity;
+    if (surf.kind === "dock") return -Infinity;
+    if (surf.kind === "ground") return Infinity;
+    return Number.isFinite(surf.z) ? surf.z : 0;
+  }
+
+  surfaceById(id) {
+    if (id == null) return null;
+    for (const surf of this._surfs) if (surf.id === id) return surf;
+    return null;
+  }
+
+  isOccluded(x, y, z) {
+    if (z === -Infinity) return false;
+    return occludedAt(this.rects, x, y, z);
+  }
+
+  /** Rects that sit strictly in front of depth `z` (for render clipping). */
+  frontRects(z, out = []) {
+    out.length = 0;
+    if (z === -Infinity) return out;
+    for (const r of this.rects) {
+      if (r.zOrder >= z) break;
+      out.push(r);
+    }
+    return out;
+  }
+
+  insideAnyRect(x, y) {
+    for (let i = 0; i < this.rects.length; i++) {
+      const r = this.rects[i];
+      if (x >= r.x && x <= r.x + r.w && y >= r.y + 2 && y <= r.y + r.h) return true;
+    }
+    return false;
   }
 
   trigger(action) {
     if (!this.config.enabled) return false;
     if (!SNOW_ACTIONS.includes(action)) return false;
-    if (action === "clear_snow") {
-      this._clearAll();
-      return true;
+    switch (action) {
+      case "clear_snow":
+        this._clearAll();
+        return true;
+      case "plow_now":
+        this._launchPlow(this.config.plowStyle);
+        return true;
+      case "reindeer_now":
+        this._launchFlight();
+        return true;
+      case "shake_trees":
+        this._shakeTrees(false);
+        return true;
+      case "shake_off":
+        this._shakeOff();
+        return true;
+      case "build_snowman":
+        this._buildSnowman();
+        return true;
+      case "snow_burst":
+        this._desktopBurst();
+        return true;
+      case "add_tree":
+        return this._addTree();
+      case "remove_tree":
+        return this._removeTree();
+      default:
+        return false;
     }
-    if (action === "plow_now") {
-      this._launchPlow(this.config.plowStyle);
-      return true;
-    }
-    if (action === "reindeer_now") {
-      this._launchFlight();
-      return true;
-    }
-    if (action === "shake_trees" || action === "shake_off") {
-      this._shakeTrees(action === "shake_off");
-      return true;
-    }
-    if (action === "build_snowman") {
-      this._buildSnowman();
-      return true;
-    }
-    if (action === "snow_burst") {
-      this._desktopBurst();
-      return true;
-    }
-    return false;
   }
 
   step(dt) {
@@ -870,19 +1153,17 @@ export class SnowEngine {
     this.t += step;
     const env = this._flakeEnv();
     this._ensureFlakes();
-    this.flakes = this.flakes.map((flake) => stepFlake(flake, step, env)).filter((flake) => flake.y < this.screenH + 30);
-    this._settleFlakes();
-    for (const surf of this._surfaces()) {
-      if (surf?.pile) surf.pile.relax();
-    }
-    this.clumps = this.clumps
-      .map((clump) => stepClump(clump, step, this.config.windBias))
-      .filter((clump) => clump.y < this.screenH + 40)
-      .slice(0, MAX_CLUMPS);
+    this._stepFlakes(step, env);
+    for (const surf of this._surfs) surf.pile.relax();
+    this._stepClumps(step);
     this._stepBalls(step);
     this._stepGifts(step);
     this._stepPlows(step);
     this._stepFlight(step);
+    this._stepMeteor(step);
+    this._stepParticles(this.sparks, step, 0.9);
+    this._stepParticles(this.sprays, step, 0.4);
+    this._stepParticles(this.trail, step, 0.6);
     this._stepGlints(step);
     this._stepTrees(step);
     for (const bulb of this.bulbs) bulb.boost = decayTouchBoost(bulb.boost || 0, step);
@@ -896,20 +1177,250 @@ export class SnowEngine {
     }
   }
 
+  /** Measured share of flakes that drift in front of windows. */
+  frontShare() {
+    if (!this.flakes.length) return 0;
+    let n = 0;
+    for (const f of this.flakes) if (f.inFront) n += 1;
+    return n / this.flakes.length;
+  }
+
+  drainEvents() {
+    if (!this.events.length) return null;
+    const out = this.events.slice();
+    this.events.length = 0;
+    return out;
+  }
+
+  // ---------- pointer interaction ----------
+
+  hitTest(x, y) {
+    for (let i = this.gifts.length - 1; i >= 0; i--) {
+      const gift = this.gifts[i];
+      if (!gift.landed || gift.opened != null || (gift.fade || 0) > 0.6) continue;
+      if (Math.abs(x - gift.x) <= 13 && y >= gift.y - 22 && y <= gift.y + 3 && this._itemVisible(gift, x, y)) return { kind: "gift", target: gift };
+    }
+    if (this.config.snowballsEnabled) {
+      for (let i = this.balls.length - 1; i >= 0; i--) {
+        const ball = this.balls[i];
+        if (ball.dead) continue;
+        if (Math.hypot(x - ball.x, y - ball.y) <= ball.r + 4 && this._itemVisible(ball, ball.x, ball.y)) {
+          return { kind: ball.snowmanId ? "snowman" : "ball", target: ball };
+        }
+      }
+    }
+    for (let i = this.trees.length - 1; i >= 0; i--) {
+      const tree = this.trees[i];
+      if (tree.state === "removing") continue;
+      const s = tree.scale;
+      if (Math.abs(x - tree.x) <= 34 * s && y <= tree.y + 2 && y >= tree.y - 100 * s && this._itemVisible(tree, tree.x, tree.y - 30 * s)) {
+        return { kind: "tree", target: tree };
+      }
+    }
+    return null;
+  }
+
+  _itemVisible(item, x, y) {
+    if (!item.surfaceId) return true;
+    const surf = this.surfaceById(item.surfaceId);
+    return !surf || !this.isOccluded(x, y, this.surfaceZ(surf));
+  }
+
+  pointerDown(x, y) {
+    const hit = this.hitTest(x, y);
+    this.press = { x, y, t: this.t, hit };
+    this.pointer = { x, y, t: this.t };
+    if (!hit) return null;
+    if (hit.kind === "gift") {
+      this._openGift(hit.target);
+      this.press = null;
+      return hit;
+    }
+    if (hit.kind === "ball" || hit.kind === "snowman") {
+      const root = this._snowmanRoot(hit.target);
+      if (!hit.target.snowmanId) hit.target.on = null;
+      this.drag = { kind: "ball", target: root, offX: root.x - x, offY: root.y - y, vx: 0, vy: 0, lastX: x, lastY: y, lastT: this.t };
+      root.held = true;
+      root.resting = false;
+      root.surfaceId = null;
+      root.on = null;
+      return hit;
+    }
+    return hit;
+  }
+
+  pointerUp(x, y) {
+    const drag = this.drag;
+    const press = this.press;
+    this.drag = null;
+    this.press = null;
+    if (drag?.kind === "ball") {
+      this._releaseBall(drag, x, y);
+      return "ball";
+    }
+    if (drag?.kind === "tree") {
+      const tree = drag.target;
+      tree.state = "fall";
+      tree.vx = clamp(drag.vx * 0.3, -260, 260);
+      tree.vy = clamp(drag.vy * 0.3, -260, 200);
+      return "tree";
+    }
+    if (press?.hit?.kind === "tree" && Math.hypot(x - press.x, y - press.y) < 6) {
+      this._shakeTree(press.hit.target, Math.sign(x - press.hit.target.x) || 1);
+      return "tree-click";
+    }
+    return null;
+  }
+
+  pointerLeave() {
+    if (this.drag) this.pointerUp(this.pointer?.x ?? 0, this.pointer?.y ?? 0);
+    this.press = null;
+  }
+
+  get dragging() {
+    return !!this.drag;
+  }
+
+  pointerMove(x, y) {
+    const prev = this.pointer;
+    this.pointer = { x, y, t: this.t };
+    if (this.renderingPaused) return null;
+    if (this.drag) {
+      this._dragTo(x, y);
+      return null;
+    }
+    if (this.press?.hit?.kind === "tree" && Math.hypot(x - this.press.x, y - this.press.y) >= 6) {
+      const tree = this.press.hit.target;
+      this.drag = { kind: "tree", target: tree, offX: tree.x - x, offY: tree.y - y, vx: 0, vy: 0, lastX: x, lastY: y, lastT: this.t };
+      tree.state = "held";
+      tree.surfaceId = null;
+      tree.slot && this._displacedSlots.add(tree.slot);
+      tree.slot = null;
+      this._dragTo(x, y);
+      return null;
+    }
+    if (!prev) return null;
+    const dx = x - prev.x;
+    const dy = y - prev.y;
+    const moved = Math.hypot(dx, dy);
+    this._touchBulbs(x, y, moved, dx);
+    if (moved > 2) this._pointerWind(x, y, dx);
+    if (!this.config.snowballsEnabled) return null;
+    if (Math.abs(dx) <= 0.2) return null;
+    return this._roll(prev.x, x, y, dx);
+  }
+
+  _dragTo(x, y) {
+    const drag = this.drag;
+    const target = drag.target;
+    const dtm = Math.max(1 / 240, this.t - drag.lastT);
+    const ivx = (x - drag.lastX) / dtm;
+    const ivy = (y - drag.lastY) / dtm;
+    if (this.t > drag.lastT) {
+      drag.vx = drag.vx * 0.6 + ivx * 0.4;
+      drag.vy = drag.vy * 0.6 + ivy * 0.4;
+    }
+    drag.lastX = x;
+    drag.lastY = y;
+    drag.lastT = this.t;
+    const prevX = target.x;
+    target.x = x + drag.offX;
+    target.y = y + drag.offY;
+    if (drag.kind === "ball") {
+      target.rot += (target.x - prevX) / Math.max(1, target.r);
+      this._syncSnowmanParts(target);
+    }
+  }
+
+  _snowmanRoot(ball) {
+    if (!ball.snowmanId) return ball;
+    let root = ball;
+    let guard = 0;
+    while (root.on && guard++ < 4) root = root.on;
+    return root;
+  }
+
+  _syncSnowmanParts(root) {
+    if (!root.snowmanId) return;
+    let lower = root;
+    for (let k = 0; k < 3; k++) {
+      const upper = this.balls.find((b) => b.on === lower && !b.dead);
+      if (!upper) break;
+      upper.x = lower.x;
+      upper.y = stackedY(lower, upper);
+      lower = upper;
+    }
+  }
+
+  _releaseBall(drag, x, y) {
+    const ball = drag.target;
+    ball.held = false;
+    if (!ball.snowmanId) {
+      let target = null;
+      for (const other of this.balls) {
+        if (other === ball || other.dead || other.held || !other.resting) continue;
+        if (other.snowmanId) continue;
+        if (this.balls.some((b) => b.on === other && !b.dead)) continue;
+        if (isStackTarget(ball, other)) {
+          target = other;
+          break;
+        }
+      }
+      if (target) {
+        ball.on = target;
+        ball.resting = true;
+        ball.surfaceId = target.surfaceId;
+        ball.surfaceKind = target.surfaceKind;
+        ball.x = target.x;
+        ball.y = stackedY(target, ball);
+        ball.vx = 0;
+        ball.vy = 0;
+        const man = formSnowmanIfStacked(this.balls);
+        this.events.push(man ? "chime" : "pop");
+        return;
+      }
+    }
+    ball.resting = false;
+    ball.vx = clamp(drag.vx * 0.6, -700, 700);
+    ball.vy = clamp(drag.vy * 0.6, -600, 500);
+    ball.fallFrom = ball.y;
+    ball.fromDrag = true;
+  }
+
+  _pointerWind(x, y, dx) {
+    const r2 = POINTER_WIND_RADIUS * POINTER_WIND_RADIUS;
+    const push = clamp(dx * 9, -180, 180);
+    for (const f of this.flakes) {
+      const ddx = f.x - x;
+      const ddy = f.y - y;
+      const d2 = ddx * ddx + ddy * ddy;
+      if (d2 > r2) continue;
+      const k = 1 - Math.sqrt(d2) / POINTER_WIND_RADIUS;
+      f.pvx = clamp((f.pvx || 0) + push * k * 0.5, -160, 160);
+    }
+  }
+
+  // ---------- internals ----------
+
   _flakeEnv() {
-    return {
-      t: this.t,
-      screenW: this.screenW,
-      screenH: this.screenH,
-      windBias: this.config.windBias,
-      fallSpeed: fallSpeedFor(this.config.targetFlakes),
-      gustScale: gustScaleFor(this.config.targetFlakes),
-      flakeSizeScale: this.config.flakeSizeScale,
-    };
+    const env = this._env;
+    env.t = this.t;
+    env.gustScale = gustScaleFor(this.config.targetFlakes);
+    env.gust = gustAt(this.t, env.gustScale);
+    env.screenW = this.screenW;
+    env.screenH = this.screenH;
+    env.windBias = this.config.windBias;
+    env.fallSpeed = fallSpeedFor(this.config.targetFlakes);
+    env.flakeSizeScale = this.config.flakeSizeScale;
+    return env;
   }
 
   _ensureFlakes() {
     const target = effectiveTargetFlakes(this.config.targetFlakes, this.effectiveSaveBattery);
+    if (!this._prefilled) {
+      while (this.flakes.length < target) this.flakes.push(spawnFlake(this._rng, this.screenW, this.screenH));
+      this._prefilled = true;
+    }
     let spawned = 0;
     while (this.flakes.length < target && spawned < 14) {
       this.flakes.push(spawnFlake(this._rng, this.screenW, this.screenH, { fromTop: true }));
@@ -918,8 +1429,83 @@ export class SnowEngine {
     if (this.flakes.length > target) this.flakes.length = target;
   }
 
+  _respawnFlake(f) {
+    resetFlake(f, this._rng, this.screenW, this.screenH, { fromTop: true, keepKind: true });
+  }
+
+  _stepFlakes(dt, env) {
+    const flakes = this.flakes;
+    const bottom = this.screenH + 30;
+    for (let i = 0; i < flakes.length; i++) {
+      const f = flakes[i];
+      stepFlakeInPlace(f, dt, env);
+      if (f.y >= bottom) {
+        this._respawnFlake(f);
+        continue;
+      }
+      const hit = this._sweep(f.x, f.prevY, f.y, !f.inFront, null, null);
+      if (hit) {
+        const surf = hit.surface;
+        const amount = surf.kind === "ground" ? f.size * 0.12 : f.size * 0.16 * (surf.kind === "dock" ? 3 : 1);
+        surf.pile.add(hit.col, amount);
+        if (surf.kind === "dock" && this.ground) this.ground.pile.add(Math.floor(f.x / COL_W), f.size * 0.15);
+        if (f.sparkle) this._spawnGlint(f.x, hit.y);
+        this.stats.settled += 1;
+        this._respawnFlake(f);
+        continue;
+      }
+      if (!f.inFront && this.insideAnyRect(f.x, f.y)) {
+        this.stats.hiddenBehind += 1;
+        this._respawnFlake(f);
+      }
+    }
+  }
+
+  /** Highest surface crossed between y0 and y1 at x (strict swept crossing), or null. */
+  _sweep(x, y0, y1, allowWindows, ignoreId, sourceTopY) {
+    let best = null;
+    let bestY = Infinity;
+    let bestCol = -1;
+    const surfs = this._surfs;
+    for (let s = 0; s < surfs.length; s++) {
+      const surf = surfs[s];
+      if (!allowWindows && surf.kind === "window") continue;
+      if (ignoreId != null && surf.id === ignoreId) continue;
+      if (sourceTopY != null && !(surf.topY > sourceTopY + 0.5)) continue;
+      const pile = surf.pile;
+      const local = x - surf.x - surf.inset;
+      let col = Math.floor(local / COL_W);
+      if (surf.kind === "ground") col = clamp(col, 0, pile.n - 1);
+      else if (col < 0 || col >= pile.n) continue;
+      if (pile.occ[col]) continue;
+      const sy = surf.topY - pile.h[col];
+      if (sy < bestY && crossesSurface(y0, y1, sy)) {
+        best = surf;
+        bestY = sy;
+        bestCol = col;
+      }
+    }
+    if (!best) return null;
+    const hit = this._hit;
+    hit.surface = best;
+    hit.col = bestCol;
+    hit.y = bestY;
+    return hit;
+  }
+
   _surfaces() {
-    return [...this.windows, this.dock, this.ground].filter(Boolean);
+    return this._surfs;
+  }
+
+  _refreshSurfaceList() {
+    const list = this._surfs;
+    list.length = 0;
+    if (this.dock && this.config.snowOnDock) list.push(this.dock);
+    if (this.config.snowOnWindows) {
+      const sorted = [...this.windows].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+      for (const win of sorted) list.push(win);
+    }
+    if (this.ground) list.push(this.ground);
   }
 
   _rebuildGround() {
@@ -930,21 +1516,33 @@ export class SnowEngine {
       pile.maxH = maxima.ground;
       pile.recomputeCaps();
     }
-    if (keep) pile.gap.fill(-1);
-    this.ground = {
-      id: "ground",
-      kind: "ground",
-      x: 0,
-      y: this.screenH,
-      w: this.screenW,
-      h: 0,
-      topY: this.screenH,
-      inset: 0,
-      pile,
-    };
+    if (!keep && this.ground) pile.copyFrom(this.ground.pile);
+    const ground = this.ground || {};
+    ground.id = "ground";
+    ground.kind = "ground";
+    ground.x = 0;
+    ground.y = this.screenH;
+    ground.w = this.screenW;
+    ground.h = 0;
+    ground.topY = this.screenH;
+    ground.inset = 0;
+    ground.z = Infinity;
+    ground.pile = pile;
+    this.ground = ground;
+    this._applyGroundGap();
+  }
+
+  _applyGroundGap() {
+    const pile = this.ground?.pile;
+    if (!pile) return;
+    pile.gap.fill(-1);
     if (this.dock) {
       const limit = Math.max(5.5, (this.dock.bottomGap || 0) + 0.5);
-      pile.setGapRange(this.dock.x, this.dock.x + this.dock.w, 0, limit);
+      const gx = this.dock.glassX ?? this.dock.x;
+      const gw = this.dock.glassW ?? this.dock.w;
+      pile.setGapRange(gx, gx + gw, 0, limit);
+    } else {
+      pile.touch();
     }
   }
 
@@ -960,19 +1558,31 @@ export class SnowEngine {
       h: win.h,
       topY: win.y,
       inset,
+      z: 0,
       pile: new Pile(width, maxH),
     };
   }
 
   _syncDock(dock, maxH) {
     if (!dock || dock.edge !== "bottom" || !this.config.snowOnDock) {
+      if (this.dock) this._knockOff("dock", 0, 0);
       this.dock = null;
       return;
     }
-    const inset = this.inset;
-    const width = pileWidthFor(dock.w, inset);
+    const width = Math.max(24, dock.w);
     const prev = this.dock;
-    const pile = prev && Math.abs(prev.w - dock.w) <= 0.5 ? prev.pile : new Pile(width, maxH);
+    let pile;
+    if (prev && Math.abs(prev.w - dock.w) <= 0.5 && prev.pile.maxH === maxH) pile = prev.pile;
+    else {
+      pile = new Pile(width, maxH);
+      if (prev) pile.copyFrom(prev.pile);
+    }
+    const glassH = Number.isFinite(dock.glassH) ? dock.glassH : dock.h;
+    const glassY = Number.isFinite(dock.glassY) ? dock.glassY : dock.y;
+    let bottomGap = Number.isFinite(dock.bottomGap) ? dock.bottomGap : this.screenH - (glassY + glassH);
+    if (!Number.isFinite(bottomGap) || bottomGap < 0) bottomGap = 0;
+    const dx = prev ? dock.x - prev.x : 0;
+    const dy = prev ? dock.y - prev.y : 0;
     this.dock = {
       id: "dock",
       kind: "dock",
@@ -981,15 +1591,61 @@ export class SnowEngine {
       w: dock.w,
       h: dock.h,
       topY: dock.y,
-      inset,
-      bottomGap: dock.bottomGap || 0,
+      inset: 0,
+      z: -Infinity,
+      glassX: Number.isFinite(dock.glassX) ? dock.glassX : dock.x,
+      glassY,
+      glassW: Number.isFinite(dock.glassW) ? dock.glassW : dock.w,
+      glassH,
+      cornerRadius: Number.isFinite(dock.cornerRadius) ? dock.cornerRadius : (this.platform === "windows" ? 0 : 16),
+      bottomGap,
       pile,
     };
+    if (prev && (dx || dy)) this._carry("dock", dx, dy);
+  }
+
+  /** Move everything resting on surface `id` along with it. */
+  _carry(id, dx, dy) {
+    if (!dx && !dy) return;
+    for (const ball of this.balls) if (ball.resting && ball.surfaceId === id && !ball.on) { ball.x += dx; ball.y += dy; }
+    for (const ball of this.balls) if (ball.on && ball.surfaceId === id) { ball.x += dx; ball.y += dy; }
+    for (const plow of this.plows) if (plow.surfaceId === id) plow.x += dx;
+  }
+
+  /** Shake loose everything resting on surface `id` (fast drag / window closed). */
+  _knockOff(id, vx, vy) {
+    for (const ball of this.balls) {
+      if (ball.surfaceId !== id || ball.held) continue;
+      if (ball.on) continue;
+      ball.resting = false;
+      ball.surfaceId = null;
+      ball.vx = clamp(vx * 0.6, -600, 600) + (this._rng() * 40 - 20);
+      ball.vy = Math.min(-60, vy * 0.4);
+      ball.fallFrom = ball.y;
+    }
+    for (const gift of this.gifts) {
+      if (!gift.landed || gift.surfaceId !== id) continue;
+      gift.landed = false;
+      gift.surfaceId = null;
+      gift.vx = clamp(vx * 0.5, -500, 500);
+      gift.vy = -80;
+      gift.rotVel = this._rng() * 8 - 4;
+    }
+    for (const tree of this.trees) {
+      if (tree.surfaceId !== id || tree.state !== "rest") continue;
+      tree.state = "fall";
+      tree.surfaceId = null;
+      tree.slot && this._displacedSlots.add(tree.slot);
+      tree.slot = null;
+      tree.vx = clamp(vx * 0.3, -300, 300);
+      tree.vy = -60;
+    }
+    for (const plow of this.plows) if (plow.surfaceId === id && plow.tip == null) this._tipPlow(plow);
   }
 
   _burstPile(surf, flingX, flingY) {
     if (!surf?.pile) return;
-    const heights = Array.from(surf.pile.h);
+    const heights = surf.pile.h;
     const { k } = clumpBudget(this.clumps.length, surf.pile.total());
     const spawned = planClumps({
       heights,
@@ -1003,20 +1659,20 @@ export class SnowEngine {
       topY: surf.topY,
     });
     const room = Math.max(0, MAX_CLUMPS - this.clumps.length);
-    this.clumps.push(...spawned.slice(0, room));
+    for (let i = 0; i < spawned.length && i < room; i++) {
+      spawned[i].prevY = spawned[i].y;
+      this.clumps.push(spawned[i]);
+    }
     surf.pile.clear();
   }
 
   _hitSurface(x, y) {
-    const order = [];
-    if (this.dock && this.config.snowOnDock) order.push(this.dock);
-    if (this.config.snowOnWindows) order.push(...this.windows);
-    if (this.ground) order.push(this.ground);
-    for (const surf of order) {
+    for (const surf of this._surfs) {
       if (x < surf.x || x > surf.x + surf.w) continue;
       const local = x - surf.x - surf.inset;
       const col = Math.floor(local / COL_W);
       if (col < 0 || col >= surf.pile.n || surf.pile.occ[col]) continue;
+      if (this.isOccluded(x, surf.topY - 1, this.surfaceZ(surf))) continue;
       const hh = surf.pile.h[col];
       if (y >= surf.topY - hh - 14 && y <= surf.topY + 6) return { surface: surf, col };
     }
@@ -1024,7 +1680,7 @@ export class SnowEngine {
   }
 
   _dropOldestBall() {
-    const idx = this.balls.findIndex((ball) => ball.resting && !ball.snowmanId);
+    const idx = this.balls.findIndex((ball) => ball.resting && !ball.snowmanId && !ball.held);
     if (idx >= 0) this.balls.splice(idx, 1);
     else if (this.balls.length) this.balls.shift();
   }
@@ -1033,7 +1689,7 @@ export class SnowEngine {
     const hit = this._hitSurface(x1, y);
     if (!hit) return null;
     const surf = hit.surface;
-    let ball = this.balls.find((item) => item.surfaceId === surf.id && item.resting && !item.snowmanId && Math.abs(item.x - x1) <= item.r + 6);
+    let ball = this.balls.find((item) => item.surfaceId === surf.id && item.resting && !item.snowmanId && !item.on && Math.abs(item.x - x1) <= item.r + 6);
     if (!ball) {
       if (surf.pile.h[hit.col] <= 1.5) return null;
       if (this.balls.filter((item) => !item.snowmanId).length >= MAX_BALLS) this._dropOldestBall();
@@ -1047,6 +1703,8 @@ export class SnowEngine {
         resting: true,
         surfaceId: surf.id,
         surfaceKind: surf.kind,
+        on: null,
+        pop: 1,
       };
       this.balls.push(ball);
     }
@@ -1064,6 +1722,7 @@ export class SnowEngine {
       surf.pile.h[i] = Math.max(0, surf.pile.h[i] - take);
       collected += take;
     }
+    surf.pile.touch();
     ball.r = growRadius(ball.r, collected);
     ball.rot += moved / Math.max(1, ball.r);
     ball.x = x1;
@@ -1072,7 +1731,10 @@ export class SnowEngine {
     const minX = surf.x;
     const maxX = surf.x + surf.w;
     for (const item of [ball, ...pushed]) {
-      if (surf.kind === "ground") continue;
+      if (surf.kind === "ground") {
+        item.x = clamp(item.x, item.r, this.screenW - item.r);
+        continue;
+      }
       if (item.x < minX || item.x > maxX) {
         const chained = item !== ball;
         const vel = edgeFallVelocity(moved, dir, chained);
@@ -1086,67 +1748,213 @@ export class SnowEngine {
     return ball;
   }
 
-  _settleFlakes() {
-    for (let i = this.flakes.length - 1; i >= 0; i--) {
-      const flake = this.flakes[i];
-      const hit = this._hitSurface(flake.x, flake.y);
-      if (!hit) continue;
-      const gain = hit.surface.kind === "dock" ? 3 : 1;
-      const amount = hit.surface.kind === "ground" ? flake.size * 0.12 : flake.size * 0.16 * (hit.surface.kind === "dock" ? gain : 1);
-      hit.surface.pile.add(hit.col, amount);
-      if (hit.surface.kind === "dock" && this.ground) this.ground.pile.add(Math.floor(flake.x / COL_W), flake.size * 0.15);
-      if (flake.sparkle) this._spawnGlint(flake.x, hit.surface.topY - hit.surface.pile.h[hit.col]);
-      this.flakes.splice(i, 1);
-    }
-  }
-
   _spawnGlint(x, y) {
     if (this.glints.length >= MAX_GLINTS) this.glints.shift();
     this.glints.push({ x, y, age: 0, color: "#FFCC6B" });
   }
 
   _stepGlints(dt) {
-    for (const glint of this.glints) glint.age += dt;
-    this.glints = this.glints.filter((glint) => glint.age <= 0.5);
+    let j = 0;
+    for (let i = 0; i < this.glints.length; i++) {
+      const glint = this.glints[i];
+      glint.age += dt;
+      if (glint.age <= 0.5) this.glints[j++] = glint;
+    }
+    this.glints.length = j;
+  }
+
+  _spark(kind, x, y, vx, vy, life, color, size = 3) {
+    const list = kind === "spray" ? this.sprays : kind === "trail" ? this.trail : this.sparks;
+    const cap = kind === "spray" ? MAX_SPRAY : kind === "trail" ? MAX_TRAIL : MAX_SPARKS;
+    if (list.length >= cap) return null;
+    const p = { kind, x, y, vx, vy, age: 0, life, color, size, rot: this._rng() * Math.PI * 2, dead: false };
+    list.push(p);
+    return p;
+  }
+
+  _stepParticles(list, dt, drag) {
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.dead = true;
+        continue;
+      }
+      const g = p.kind === "spray" ? 620 : (SPARK_GRAVITY[p.kind] ?? 60);
+      p.vy += g * dt;
+      const k = Math.max(0, 1 - drag * dt);
+      p.vx *= k;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += dt * 2;
+    }
+    compactDead(list);
+  }
+
+  _poof(x, y, r) {
+    const n = Math.min(18, poofCount(r));
+    for (let i = 0; i < n; i++) {
+      const a = this._rng() * Math.PI * 2;
+      const sp = 40 + this._rng() * 110;
+      this._spark("poof", x, y, Math.cos(a) * sp, Math.sin(a) * sp - 60, 0.45 + this._rng() * 0.35, "#FFFFFF", 1.6 + this._rng() * 2.2);
+    }
+  }
+
+  _stepClumps(dt) {
+    const wind = this.config.windBias;
+    const limit = this.screenH + 40;
+    const clumps = this.clumps;
+    for (let i = 0; i < clumps.length; i++) {
+      const c = clumps[i];
+      stepClumpInPlace(c, dt, wind);
+      if (c.y >= limit) {
+        c.dead = true;
+        continue;
+      }
+      if (!c.canSettle) continue;
+      const ignore = c.ignoreId != null && this.t < (c.ignoreUntil || 0) ? c.ignoreId : null;
+      const hit = this._sweep(c.x, c.prevY, c.y, true, ignore, Number.isFinite(c.sourceTopY) ? c.sourceTopY : null);
+      if (!hit) continue;
+      hit.surface.pile.add(hit.col, 0.92 * ((c.size || 3.75) / 3.75));
+      c.dead = true;
+    }
+    compactDead(clumps);
+    if (clumps.length > MAX_CLUMPS) clumps.length = MAX_CLUMPS;
   }
 
   _stepBalls(dt) {
+    let landed = false;
     for (const ball of this.balls) {
-      if (ball.resting) continue;
+      if (ball.dead || ball.held) continue;
+      if (ball.pop != null && ball.pop < 1) ball.pop += dt;
+      if (ball.on) {
+        if (ball.on.dead) {
+          ball.on = null;
+          ball.resting = false;
+          ball.fallFrom = ball.y;
+          ball.vy = 0;
+        } else {
+          ball.x = ball.on.x;
+          ball.y = stackedY(ball.on, ball);
+          ball.surfaceId = ball.on.surfaceId;
+          continue;
+        }
+      }
+      if (ball.resting) {
+        const surf = this.surfaceById(ball.surfaceId);
+        if (!surf) {
+          ball.resting = false;
+          ball.fallFrom = ball.y;
+          continue;
+        }
+        if (ball.vx) {
+          ball.x += ball.vx * dt;
+          ball.rot += (ball.vx * dt) / Math.max(1, ball.r);
+          ball.vx = decaySlide(ball.vx, dt);
+          if (Math.abs(ball.vx) < 2) ball.vx = 0;
+        }
+        ball.y = surf.topY - ball.r;
+        if (surf.kind === "ground") ball.x = clamp(ball.x, ball.r, this.screenW - ball.r);
+        else if (ball.x < surf.x || ball.x > surf.x + surf.w) {
+          ball.resting = false;
+          ball.surfaceId = null;
+          ball.vy = -25;
+          ball.fallFrom = ball.y;
+        }
+        continue;
+      }
+      const prevBottom = ball.y + ball.r;
       ball.vy += GRAVITY * dt;
       ball.vx *= Math.max(0, 1 - 1.2 * dt);
       ball.x += ball.vx * dt;
       ball.y += ball.vy * dt;
-      const hit = this._hitSurface(ball.x, ball.y + ball.r);
+      ball.rot += (ball.vx * dt) / Math.max(1, ball.r);
+      if (ball.y > this.screenH + 80) {
+        ball.dead = true;
+        continue;
+      }
+      const ignore = ball.ignoreUntil && this.t < ball.ignoreUntil ? ball.ignoreId : null;
+      const hit = this._sweep(ball.x, prevBottom, ball.y + ball.r, true, ignore, null);
       if (!hit) continue;
-      if (ball.ignoreUntil && this.t < ball.ignoreUntil && hit.surface.id === ball.ignoreId) continue;
-      const fallDist = ball.fallFrom != null ? hit.surface.topY - ball.fallFrom : Math.abs(ball.vy) * 0.2;
-      const shatter = shouldShatter({
-        surface: hit.surface.kind,
-        fallDist,
-        vy: ball.vy,
-        burstOnLand: !!ball.burstOnLand,
-      });
+      const surf = hit.surface;
+      const fallDist = ball.fallFrom != null ? hit.y - (ball.fallFrom + ball.r) : Math.abs(ball.vy) * 0.2;
+      let shatter = shouldShatter({ surface: surf.kind, fallDist, vy: ball.vy, burstOnLand: !!ball.burstOnLand });
+      if (ball.fromDrag && fallDist < 70 && Math.abs(ball.vy) < 420) shatter = false;
+      if (shatter && surf.kind === "ground" && fallDist < 18 && Math.abs(ball.vy) < 200) shatter = false;
       if (shatter) {
         const snow = splatDeposit(ball.r);
         const span = Math.max(2, Math.floor((1.4 * ball.r) / COL_W));
         for (let k = -span; k <= span; k++) {
           const col = hit.col + k;
           const weight = 1 - Math.abs(k) / (span + 1);
-          if (weight > 0) hit.surface.pile.add(col, (snow * weight) / (span + 1));
+          if (weight > 0) surf.pile.add(col, (snow * weight) / (span + 1) * 0.4);
         }
+        this._poof(ball.x, hit.y - ball.r * 0.4, ball.r);
+        this.events.push("crunch");
         ball.dead = true;
       } else {
         ball.resting = true;
-        ball.surfaceId = hit.surface.id;
-        ball.surfaceKind = hit.surface.kind;
-        ball.y = hit.surface.topY - ball.r;
+        ball.surfaceId = surf.id;
+        ball.surfaceKind = surf.kind;
+        ball.y = surf.topY - ball.r;
         ball.vx = slideVx(ball.vx);
         ball.vy = 0;
+        ball.fallFrom = null;
+        ball.fromDrag = false;
+        landed = true;
       }
     }
-    this.balls = this.balls.filter((ball) => !ball.dead);
-    formSnowmanIfStacked(this.balls);
+    compactDead(this.balls);
+    if (landed) formSnowmanIfStacked(this.balls);
+  }
+
+  // ---------- trees ----------
+
+  _treeSlots() {
+    if (!this.config.christmasTreesEnabled) return [];
+    let mode = this.config.christmasTreePlacement;
+    if (mode === 0 && !this.dock) mode = 1;
+    const slots = [];
+    if ((mode === 0 || mode === 2) && this.dock) {
+      slots.push({ slot: "dock-l", surfaceId: "dock", lx: this.dock.w * 0.03, baseScale: 0.84 });
+      slots.push({ slot: "dock-r", surfaceId: "dock", lx: this.dock.w * 0.97, baseScale: 0.84 });
+    }
+    if (mode === 1 || mode === 2) {
+      const margin = Math.min(92, this.screenW * 0.12);
+      slots.push({ slot: "ground-l", surfaceId: "ground", lx: margin, baseScale: 1.12 });
+      slots.push({ slot: "ground-r", surfaceId: "ground", lx: this.screenW - margin, baseScale: 1.12 });
+    }
+    return slots;
+  }
+
+  _makeTree(spec) {
+    return {
+      id: this._treeSeq++,
+      slot: spec.slot || null,
+      surfaceId: spec.surfaceId,
+      lx: spec.lx,
+      x: 0,
+      y: 0,
+      baseScale: spec.baseScale,
+      scale: spec.baseScale,
+      gifts: [],
+      shakes: [],
+      sway: 0,
+      swayVel: 0,
+      state: "rest",
+      vx: 0,
+      vy: 0,
+      age: spec.pop ? 0 : 1,
+      removeAge: 0,
+    };
+  }
+
+  _anchorTree(tree) {
+    const surf = this.surfaceById(tree.surfaceId);
+    if (!surf) return false;
+    tree.x = surf.x + tree.lx;
+    tree.y = surf.kind === "ground" ? this.screenH - 8 : surf.topY;
+    return true;
   }
 
   _layoutTrees() {
@@ -1154,70 +1962,97 @@ export class SnowEngine {
       this.trees = [];
       return;
     }
-    let mode = this.config.christmasTreePlacement;
-    if (mode === 0 && !this.dock) mode = 1;
-    const spots = [];
-    const pushDock = () => {
-      if (!this.dock) return;
-      spots.push({ x: this.dock.x + this.dock.w * 0.03, y: this.dock.y, baseScale: 0.84 });
-      spots.push({ x: this.dock.x + this.dock.w * 0.97, y: this.dock.y, baseScale: 0.84 });
-    };
-    const pushGround = () => {
-      const margin = Math.min(92, this.screenW * 0.12);
-      spots.push({ x: margin, y: this.screenH - 8, baseScale: 1.12 });
-      spots.push({ x: this.screenW - margin, y: this.screenH - 8, baseScale: 1.12 });
-    };
-    if (mode === 0) pushDock();
-    else if (mode === 1) pushGround();
-    else {
-      pushDock();
-      pushGround();
-    }
-    this.trees = spots.map((spot, index) => {
-      const prev = this.trees[index];
-      return {
-        ...spot,
-        scale: prev?.scale || spot.baseScale,
-        gifts: prev?.gifts || [],
-        shakes: prev?.shakes || [],
-      };
-    });
-  }
-
-  _layoutGarlands() {
-    if (!this.config.garlandsEnabled) {
-      this.bulbs = [];
-      return;
-    }
-    const top = planGarland({
-      width: this.screenW + 20,
-      sag: 18,
-      swagTargetW: 148,
-      y0: this.workAreaTop,
-    });
-    const bulbs = top.bulbs.map((bulb, index) => ({ ...bulb, index, boost: 0, swingUntil: -1 }));
-    const windows = [...this.windows]
-      .filter((win) => win.w >= 140 && win.topY >= 16)
-      .slice(0, MAX_GARLAND_WINDOWS);
-    for (const win of windows) {
-      const g = planGarland({ width: win.w, sag: 11, swagTargetW: 112, y0: win.topY, inset: 14 });
-      for (const bulb of g.bulbs) {
-        bulbs.push({ ...bulb, x: bulb.x + win.x, index: bulbs.length, boost: 0, swingUntil: -1 });
+    const slots = this._treeSlots();
+    const wanted = new Set(slots.map((s) => s.slot));
+    this.trees = this.trees.filter((tree) => !tree.slot || wanted.has(tree.slot));
+    for (const spec of slots) {
+      if (this._displacedSlots.has(spec.slot)) continue;
+      const existing = this.trees.find((tree) => tree.slot === spec.slot);
+      if (existing) {
+        existing.lx = spec.lx;
+        existing.surfaceId = spec.surfaceId;
+        existing.baseScale = spec.baseScale;
+      } else {
+        this.trees.push(this._makeTree(spec));
       }
     }
-    this.bulbs = bulbs;
+    for (const tree of this.trees) {
+      if (tree.state !== "rest" && tree.state !== "removing") continue;
+      if (!this._anchorTree(tree) && tree.state === "rest") {
+        tree.state = "fall";
+        tree.vx = 0;
+        tree.vy = 0;
+      }
+    }
   }
 
-  _touchBulbs(x, y, moved) {
-    if (moved <= 1.5) return;
-    for (const bulb of this.bulbs) {
-      const dist = Math.hypot(bulb.x - x, bulb.y - y);
-      const since = this.t - (bulb.lastTouch || -10);
-      if (!bulbPendulumTriggered(dist, moved, since)) continue;
-      bulb.lastTouch = this.t;
-      bulb.swingUntil = this.t + 0.5;
-      bulb.swingStart = this.t;
-      bulb.boost = 1;
+  _addTree() {
+    if (!this.config.christmasTreesEnabled || this.trees.length >= MAX_TREES) return false;
+    const taken = (surfId) => this.trees.filter((t) => t.surfaceId === surfId).map((t) => t.x);
+    const windows = this._surfs.filter((s) => s.kind === "window" && s.w >= 160 && !this.isOccluded(s.x + s.w / 2, s.topY + 1, s.z));
+    let surf = null;
+    for (const win of windows) {
+      if (taken(win.id).length === 0) {
+        surf = win;
+        break;
+      }
+    }
+    if (!surf) surf = this.ground;
+    if (!surf) return false;
+    const x = pickOpenColumn(surf, 30, [...taken(surf.id), ...this.balls.filter((b) => b.surfaceId === surf.id).map((b) => b.x)], this._rng);
+    const tree = this._makeTree({ surfaceId: surf.id, lx: x - surf.x, baseScale: surf.kind === "ground" ? 1.0 : 0.7, pop: true });
+    this._anchorTree(tree);
+    this.trees.push(tree);
+    this.events.push("chime");
+    return true;
+  }
+
+  _removeTree() {
+    for (let i = this.trees.length - 1; i >= 0; i--) {
+      const tree = this.trees[i];
+      if (tree.state === "removing") continue;
+      tree.state = "removing";
+      tree.removeAge = 0;
+      if (tree.slot) this._displacedSlots.add(tree.slot);
+      return true;
+    }
+    return false;
+  }
+
+  _shakeTree(tree, dir = 1) {
+    tree.swayVel += 3.2 * dir;
+    tree.shakes.push(this.t);
+    tree.shakes = tree.shakes.filter((stamp) => this.t - stamp <= 2.4);
+    const s = tree.scale;
+    for (let i = 0; i < 8 && this.clumps.length < MAX_CLUMPS; i++) {
+      this.clumps.push({
+        x: tree.x + (this._rng() * 2 - 1) * 26 * s,
+        y: tree.y - (20 + this._rng() * 60) * s,
+        prevY: tree.y - 80 * s,
+        size: 2.2 + this._rng() * 1.8,
+        vx: (this._rng() * 2 - 1) * 60,
+        vy: -(20 + this._rng() * 60),
+        ignoreId: null,
+        ignoreUntil: 0,
+        canSettle: true,
+        sourceTopY: null,
+      });
+    }
+    for (let i = 0; i < 3; i++) this._spark("heart", tree.x + (this._rng() * 2 - 1) * 14, tree.y - 70 * s, (this._rng() * 2 - 1) * 30, -50 - this._rng() * 30, 1.1, "#FF5E7A", 4);
+    if (auroraFromShakes(tree.shakes, this.t)) {
+      this._startAurora(tree);
+      tree.shakes = [];
+    }
+    this.events.push("chime");
+  }
+
+  _startAurora(tree) {
+    const a = { age: 0, x: tree?.x ?? this.screenW * 0.5, y: (tree?.y ?? this.screenH) - 60 * (tree?.scale || 1) };
+    this.auroras.push(a);
+    this.aurora = a;
+    for (let i = 0; i < 18; i++) {
+      const ang = (i / 18) * Math.PI * 2;
+      this._spark("star", a.x + Math.cos(ang) * 18, a.y + Math.sin(ang) * 18, Math.cos(ang) * 120, Math.sin(ang) * 120 - 20, 1.0 + this._rng() * 0.4, i % 2 ? "#FFD56A" : "#9EF5DA", 3.2);
     }
   }
 
@@ -1225,10 +2060,12 @@ export class SnowEngine {
     this.shakeLog.push(this.t);
     this.shakeLog = this.shakeLog.filter((stamp) => this.t - stamp <= 2.4);
     if (auroraFromShakes(this.shakeLog, this.t)) {
-      this.aurora = { age: 0, x: this.trees[0]?.x || this.screenW * 0.5, y: (this.trees[0]?.y || this.screenH) - 70 };
+      this._startAurora(this.trees[0]);
+      this.shakeLog = [];
     }
     for (const tree of this.trees) {
       tree.shakes.push(this.t);
+      tree.swayVel += 2.4;
       if (forceDrop || tree.gifts.length >= 9) {
         this._dropTreeGifts(tree);
       } else if (tree.gifts.length < 9) {
@@ -1237,89 +2074,333 @@ export class SnowEngine {
     }
   }
 
+  _shakeOff() {
+    for (const surf of this._surfs) {
+      if (surf.kind === "ground") continue;
+      this._burstPile(surf, this._rng() * 60 - 30, -30);
+    }
+    this._shakeTrees(true);
+  }
+
   _dropTreeGifts(tree) {
     for (const gift of tree.gifts) {
       if (this.gifts.length >= MAX_GIFTS) break;
-      this.gifts.push({
-        x: tree.x,
-        y: tree.y - 40,
-        vx: (this._rng() * 190 - 95),
-        vy: -(90 + this._rng() * 85),
-        rot: 0,
-        rotVel: this._rng() * 9 - 4.5,
-        variant: gift.variant,
-        age: 0,
-        landed: false,
-        bounces: 0,
-      });
+      this.gifts.push(this._newGift(tree.x, tree.y - 40 * tree.scale, (this._rng() * 190 - 95), -(90 + this._rng() * 85), gift.variant));
     }
     tree.gifts = [];
   }
 
   _stepTrees(dt) {
     for (const tree of this.trees) {
+      tree.age += dt;
       const target = treeTargetScale(tree.baseScale, tree.gifts.length);
       tree.scale = blendScale(tree.scale, target, dt);
+      tree.swayVel += (-60 * tree.sway - 5.5 * tree.swayVel) * dt;
+      tree.sway = clamp(tree.sway + tree.swayVel * dt, -0.35, 0.35);
+      if (tree.state === "removing") {
+        tree.removeAge += dt;
+        if (tree.removeAge > 0.6) tree.dead = true;
+        continue;
+      }
+      if (tree.state === "rest") {
+        if (!this._anchorTree(tree)) {
+          tree.state = "fall";
+          tree.vx = 0;
+          tree.vy = 0;
+        }
+        continue;
+      }
+      if (tree.state === "fall") {
+        const prevY = tree.y;
+        tree.vy += GRAVITY * 0.8 * dt;
+        tree.vx *= Math.max(0, 1 - 1.5 * dt);
+        tree.x += tree.vx * dt;
+        tree.y += tree.vy * dt;
+        tree.sway = clamp(tree.vx * 0.0015, -0.3, 0.3);
+        const hit = this._sweep(tree.x, prevY, tree.y, true, null, null);
+        const groundY = this.screenH - 8;
+        if (hit || tree.y >= groundY) {
+          const surf = hit ? hit.surface : this.ground;
+          tree.state = "rest";
+          tree.surfaceId = surf.id;
+          tree.lx = clamp(tree.x - surf.x, 10, surf.w - 10);
+          tree.vx = 0;
+          tree.vy = 0;
+          tree.swayVel += 1.5;
+          this._anchorTree(tree);
+          this._poof(tree.x, tree.y - 2, 10);
+        }
+      }
     }
-    if (this.aurora) {
-      this.aurora.age += dt;
-      if (this.aurora.age > 0.85) this.aurora = null;
+    compactDead(this.trees);
+    for (const a of this.auroras) {
+      a.age += dt;
+      if (a.age > AURORA_LIFE) a.dead = true;
+    }
+    compactDead(this.auroras);
+    this.aurora = this.auroras.length ? this.auroras[this.auroras.length - 1] : null;
+  }
+
+  // ---------- garlands ----------
+
+  _layoutGarlands() {
+    if (!this.config.garlandsEnabled) {
+      this.garlands = [];
+      this.bulbs = [];
+      return;
+    }
+    const desired = [{ key: "top", winId: null, x: -10, y0: this.workAreaTop, width: this.screenW + 20, sag: 18, swagTargetW: 148, z: -Infinity }];
+    const wins = this.windows
+      .filter((win) => win.w >= 140 && win.topY >= 16 && this._topVisibleShare(win) >= 0.3)
+      .sort((a, b) => (a.z ?? 0) - (b.z ?? 0))
+      .slice(0, MAX_GARLAND_WINDOWS);
+    for (const win of wins) desired.push({ key: `w:${win.id}`, winId: win.id, x: win.x, y0: win.topY, width: win.w, sag: 11, swagTargetW: 112, z: win.z });
+    const next = [];
+    for (const want of desired) {
+      const prev = this.garlands.find((g) => g.key === want.key);
+      if (prev && Math.abs(prev.width - want.width) < 4 && prev.sag === want.sag) {
+        const dx = want.x - prev.x;
+        const dy = want.y0 - prev.y0;
+        if (dx || dy) {
+          prev.x = want.x;
+          prev.y0 = want.y0;
+          prev.spec.offsetX += dx;
+          prev.spec.y0 += dy;
+          for (const bulb of prev.bulbs) {
+            bulb.x += dx;
+            bulb.y += dy;
+          }
+        }
+        prev.z = want.z;
+        next.push(prev);
+        continue;
+      }
+      const spec = planGarland({ width: want.width, sag: want.sag, swagTargetW: want.swagTargetW, y0: want.y0, inset: 14 });
+      spec.offsetX = want.x;
+      const bulbs = spec.bulbs.map((bulb, index) => ({
+        ...bulb,
+        x: bulb.x + want.x,
+        index,
+        garland: want.key,
+        boost: 0,
+        swingStart: null,
+        swingDir: 1,
+        lastTouch: -10,
+      }));
+      spec.bulbs = bulbs;
+      next.push({ key: want.key, winId: want.winId, x: want.x, y0: want.y0, width: want.width, sag: want.sag, z: want.z, spec, bulbs });
+    }
+    this.garlands = next;
+    const flat = [];
+    for (const g of next) for (const bulb of g.bulbs) flat.push(bulb);
+    this.bulbs = flat;
+  }
+
+  /** Share of a window's top edge not covered by windows in front of it (0..1). */
+  _topVisibleShare(win) {
+    let open = 0;
+    const n = 12;
+    for (let k = 0; k < n; k++) {
+      const x = win.x + ((k + 0.5) / n) * win.w;
+      if (!this.isOccluded(x, win.topY + 1, win.z)) open += 1;
+    }
+    return open / n;
+  }
+
+  _touchBulbs(x, y, moved, dx = 0) {
+    if (moved <= 1.5) return;
+    for (const g of this.garlands) {
+      for (const bulb of g.bulbs) {
+        const dist = Math.hypot(bulb.x - x, bulb.y + 5 - y);
+        const since = this.t - (bulb.lastTouch ?? -10);
+        if (!bulbPendulumTriggered(dist, moved, since)) continue;
+        if (this.isOccluded(bulb.x, bulb.y + 4, g.z)) continue;
+        bulb.lastTouch = this.t;
+        bulb.swingUntil = this.t + 0.5;
+        bulb.swingStart = this.t;
+        bulb.swingDir = Math.sign(dx) || 1;
+        bulb.boost = 1;
+        for (let k = 0; k < 2; k++) {
+          this._spark("star", bulb.x, bulb.y + 6, (this._rng() * 2 - 1) * 26 + bulb.swingDir * 18, -(18 + this._rng() * 34), 0.55, "#FFE6A0", 2.6);
+        }
+      }
     }
   }
 
+  // ---------- plows ----------
+
   _launchPlow(style) {
-    const surf = this.ground;
-    if (!surf) return;
-    const scale = 1;
-    const duration = plowBaseDuration(surf.w, this.screenW);
-    const startX = this.screenW + 80;
-    const endX = -120;
-    this.plows.push({
-      style: clamp(style | 0, 0, 3),
-      x: startX,
-      y: surf.topY,
-      startX,
-      endX,
-      scale,
-      speed: plowVelocity(startX, endX, duration, this.config.plowSpeedScale),
-      waveMass: 0,
-      surfaceId: surf.id,
-      alive: true,
-    });
+    const st = clamp(style | 0, 0, 3);
+    if (this.plows.length) {
+      for (const plow of this.plows) plow.style = st;
+      return;
+    }
     this.lastSweepT = this.t;
+    const targets = [];
+    if (this.ground) targets.push([this.ground, 1]);
+    if (this.dock) targets.push([this.dock, 0.78]);
+    for (const surf of this._surfs) {
+      if (surf.kind !== "window" || targets.length >= 8) continue;
+      if (surf.pile.total() > 6 && surf.w >= 120) targets.push([surf, 0.65]);
+    }
+    for (const [surf, scale] of targets) {
+      const ground = surf.kind === "ground";
+      const startX = ground ? this.screenW + 80 : surf.x + surf.w - 30 * scale;
+      const endX = ground ? -120 : surf.x - 20;
+      const duration = plowBaseDuration(surf.w, this.screenW);
+      this.plows.push({
+        style: st,
+        kind: surf.kind,
+        x: startX,
+        y: surf.topY,
+        startX,
+        endX,
+        scale,
+        speed: plowVelocity(startX, endX, duration, this.config.plowSpeedScale),
+        waveMass: 0,
+        wheelRot: 0,
+        surfaceId: surf.id,
+        alive: true,
+        tip: null,
+        tipVy: 0,
+        age: 0,
+        sprayAcc: 0,
+      });
+    }
+  }
+
+  _tipPlow(plow) {
+    plow.tip = 0;
+    plow.tipVy = -40;
   }
 
   _stepPlows(dt) {
     for (const plow of this.plows) {
+      plow.age += dt;
+      if (plow.tip != null) {
+        plow.tip += dt;
+        plow.x += plow.speed * 0.55 * dt;
+        plow.tipVy += GRAVITY * 0.7 * dt;
+        plow.y += plow.tipVy * dt;
+        if (plow.tip >= PLOW_TIP_DURATION) plow.alive = false;
+        continue;
+      }
+      const surf = this.surfaceById(plow.surfaceId);
+      if (!surf) {
+        this._tipPlow(plow);
+        continue;
+      }
+      plow.y = surf.topY;
       plow.x += plow.speed * dt;
+      plow.wheelRot += (plow.speed * dt) / (7 * plow.scale);
       const tip = plow.x - 42 * plow.scale;
       let gathered = 0;
-      if (this.ground) {
-        const origin = this.ground.x;
-        for (let i = 0; i < this.ground.pile.n; i++) {
-          const cx = origin + (i + 0.5) * COL_W;
-          if (cx < tip - 8 || cx > tip + 6) continue;
-          gathered += this.ground.pile.h[i];
-          this.ground.pile.h[i] = 0;
+      const pile = surf.pile;
+      const origin = surf.x + surf.inset;
+      const lo = Math.max(0, Math.floor((tip - 8 * plow.scale - origin) / COL_W));
+      const hi = Math.min(pile.n - 1, Math.ceil((tip + 12 * plow.scale - origin) / COL_W));
+      for (let i = lo; i <= hi; i++) {
+        if (pile.h[i] > 0) {
+          gathered += pile.h[i];
+          pile.h[i] = 0;
         }
       }
+      if (gathered) pile.touch();
       plow.waveMass = stepWaveMass(plow.waveMass, gathered, dt);
-      if (plow.x < -40) plow.alive = false;
+      if (plow.waveMass > 0.6) {
+        plow.sprayAcc += dt * (8 + plow.waveMass * 2.4);
+        while (plow.sprayAcc >= 1) {
+          plow.sprayAcc -= 1;
+          const s = plow.scale;
+          this._spark("spray", tip - 2 * s, plow.y - (2 + this._rng() * plowWaveHeight(plow.waveMass)) * s,
+            plow.speed * 0.35 - (40 + this._rng() * 120) * s, -(90 + this._rng() * 170) * s, 0.5 + this._rng() * 0.5, "#FFFFFF", (1.4 + this._rng() * 2) * s);
+        }
+      }
+      for (const ball of this.balls) {
+        if (ball.dead || ball.held || ball.surfaceId !== surf.id || ball.on) continue;
+        if (Math.abs(ball.x - tip) > ball.r + 4 * plow.scale) continue;
+        this._shatterStack(ball);
+        plow.waveMass = Math.min(32, plow.waveMass + ball.r * 0.35);
+      }
+      if (surf.kind === "ground") {
+        if (plow.x < -40) plow.alive = false;
+        continue;
+      }
+      if (tip <= surf.x + 2) {
+        const n = WATERFALL_BURST + Math.min(24, Math.floor(plow.waveMass));
+        for (let i = 0; i < n && this.clumps.length < MAX_CLUMPS; i++) {
+          this.clumps.push({
+            x: surf.x - 2 - this._rng() * 6,
+            y: surf.topY - this._rng() * Math.max(3, plowWaveHeight(plow.waveMass) * plow.scale),
+            prevY: surf.topY - 30,
+            size: 2.4 + this._rng() * 2.4,
+            vx: -(30 + this._rng() * 90),
+            vy: -(10 + this._rng() * 50),
+            ignoreId: surf.id,
+            ignoreUntil: this.t + 0.5,
+            canSettle: true,
+            sourceTopY: surf.topY,
+          });
+        }
+        plow.waveMass = 0;
+        this._tipPlow(plow);
+      }
     }
-    this.plows = this.plows.filter((plow) => plow.alive);
+    let j = 0;
+    for (const plow of this.plows) if (plow.alive) this.plows[j++] = plow;
+    this.plows.length = j;
   }
+
+  _shatterStack(ball) {
+    const root = this._snowmanRoot(ball);
+    const parts = root.snowmanId ? this.balls.filter((b) => b.snowmanId === root.snowmanId) : [ball];
+    for (const part of parts) {
+      part.dead = true;
+      this._poof(part.x, part.y, part.r);
+    }
+    this.events.push("crunch");
+  }
+
+  // ---------- sleigh, gifts, meteor ----------
 
   _launchFlight() {
     this.santaFlightCount += 1;
     const dir = this._rng() < 0.5 ? 1 : -1;
+    const withSanta = !!this.config.santaWithReindeer;
     this.flight = {
       dir,
       age: 0,
       duration: 9,
+      x: dir > 0 ? -210 : this.screenW + 210,
       y: this.screenH * (0.10 + this._rng() * 0.12),
-      withSanta: !!this.config.santaWithReindeer,
+      bob: 0,
+      pitch: 0,
+      withSanta,
+      reindeer: withSanta ? 4 : 2,
+      scale: withSanta ? 0.76 : 0.62,
       dropChance: santaDropChance(this.santaFlightCount),
       nextDrop: 0.4,
+      trailAcc: 0,
+    };
+    this.events.push("santa");
+  }
+
+  _newGift(x, y, vx, vy, variant) {
+    return {
+      x,
+      y,
+      vx,
+      vy,
+      rot: 0,
+      rotVel: this._rng() * 6.8 - 3.4,
+      variant,
+      age: 0,
+      landed: false,
+      bounces: 0,
+      surfaceId: null,
+      lx: 0,
+      fade: 0,
+      opened: null,
     };
   }
 
@@ -1331,99 +2412,180 @@ export class SnowEngine {
       }
       return;
     }
-    this.flight.age += dt;
-    const u = clamp(this.flight.age / this.flight.duration, 0, 1);
+    const f = this.flight;
+    f.age += dt;
+    const u = clamp(f.age / f.duration, 0, 1);
     const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
     const span = this.screenW + 420;
-    this.flight.x = this.flight.dir > 0 ? -210 + eased * span : this.screenW + 210 - eased * span;
-    this.flight.bob = Math.sin(this.flight.age * Math.PI * 2 / 1.5) * 6;
-    if (this.flight.x > 10 && this.flight.x < this.screenW - 10 && this.flight.age >= this.flight.nextDrop && this._rng() < this.flight.dropChance) {
+    f.x = f.dir > 0 ? -210 + eased * span : this.screenW + 210 - eased * span;
+    f.bob = Math.sin((f.age * Math.PI * 2) / 1.5) * 5;
+    f.pitch = 0.04 * Math.cos((f.age * Math.PI * 2) / 1.5);
+    const sleighX = f.x - f.dir * 104 * f.scale;
+    const sleighY = f.y + f.bob;
+    f.trailAcc += dt;
+    while (f.trailAcc >= TRAIL_INTERVAL) {
+      f.trailAcc -= TRAIL_INTERVAL;
+      for (let k = 0; k < 2; k++) {
+        this._spark("trail", sleighX - f.dir * (14 + this._rng() * 10) * f.scale, sleighY + (this._rng() * 14 - 4) * f.scale,
+          -f.dir * (10 + this._rng() * 26), 6 + this._rng() * 20, 0.9 + this._rng() * 0.5, k ? "#BEE8FF" : "#FFD873", 2 + this._rng() * 2);
+      }
+    }
+    if (f.x > 10 && f.x < this.screenW - 10 && f.age >= f.nextDrop && this._rng() < f.dropChance) {
       const n = 2 + Math.floor(this._rng() * 2);
       for (let i = 0; i < n && this.gifts.length < MAX_GIFTS; i++) {
-        this.gifts.push({
-          x: this.flight.x,
-          y: this.flight.y + this.flight.bob,
-          vx: this.flight.dir * (this._rng() * 130 - 55) + (this._rng() * 90 - 45),
-          vy: -(20 + this._rng() * 75),
-          rot: 0,
-          rotVel: this._rng() * 6.8 - 3.4,
-          variant: Math.floor(this._rng() * 4),
-          age: 0,
-          landed: false,
-          bounces: 0,
-        });
+        this.gifts.push(this._newGift(sleighX, sleighY, f.dir * (this._rng() * 130 - 55) + (this._rng() * 90 - 45), -(20 + this._rng() * 75), Math.floor(this._rng() * 4)));
       }
-      this.flight.nextDrop = this.flight.age + 0.28;
+      f.nextDrop = f.age + 0.28;
     }
-    if (this.flight.age >= this.flight.duration) this.flight = null;
+    if (f.age >= f.duration) this.flight = null;
+  }
+
+  _openGift(gift) {
+    if (gift.opened != null) return;
+    gift.opened = 0;
+    for (let i = 0; i < 6; i++) this._spark("heart", gift.x + (this._rng() * 2 - 1) * 8, gift.y - 12, (this._rng() * 2 - 1) * 50, -(60 + this._rng() * 60), 1.1, i % 2 ? "#FF5E7A" : "#FF9AB0", 4);
+    for (let i = 0; i < 10; i++) {
+      const a = this._rng() * Math.PI * 2;
+      this._spark("star", gift.x, gift.y - 12, Math.cos(a) * 110, Math.sin(a) * 110 - 40, 0.8, i % 2 ? "#FFD56A" : "#FFFFFF", 2.8);
+    }
+    const prize = this._spark("prize", gift.x, gift.y - 16, 0, -70, 1.3, "#FFD56A", 6);
+    if (prize) prize.variant = (gift.variant + 1) % 4;
+    this.events.push("chime");
   }
 
   _stepGifts(dt) {
     for (const gift of this.gifts) {
-      gift.age += dt;
-      if (gift.landed) {
-        if (gift.age > 36) gift.fade = (gift.age - 36) / 0.8;
+      gift.age = (gift.age || 0) + dt;
+      if (gift.opened != null) {
+        gift.opened += dt;
+        if (gift.opened > 0.9) gift.dead = true;
         continue;
       }
+      if (gift.landed) {
+        if (gift.surfaceId) {
+          const surf = this.surfaceById(gift.surfaceId);
+          if (!surf) {
+            gift.landed = false;
+            gift.surfaceId = null;
+            gift.vx = 0;
+            gift.vy = 0;
+            continue;
+          }
+          gift.x = surf.x + gift.lx;
+          const col = clamp(Math.floor((gift.x - surf.x - surf.inset) / COL_W), 0, surf.pile.n - 1);
+          gift.y = surf.topY - surf.pile.h[col] * 0.6;
+        }
+        if (gift.age > 36) gift.fade = (gift.age - 36) / 0.8;
+        if ((gift.fade || 0) >= 1) gift.dead = true;
+        continue;
+      }
+      const prevY = gift.y;
       gift.vy += GIFT_GRAVITY * dt;
       gift.vx += this.config.windBias * 28 * dt;
       gift.x += gift.vx * dt;
       gift.y += gift.vy * dt;
       gift.rot += gift.rotVel * dt;
-      if (gift.y >= this.screenH - 8) {
-        const speed = Math.hypot(gift.vx, gift.vy);
-        const bounce = giftImpactBounce(speed);
-        if (bounce.bounce && gift.bounces < 1) {
-          gift.vy = -Math.abs(gift.vy) * bounce.vyScale;
-          gift.vx *= bounce.vxScale;
-          gift.bounces += 1;
-          gift.y = this.screenH - 8;
-        } else {
-          gift.landed = true;
-          gift.vy = 0;
-          gift.vx = 0;
-          gift.rotVel = 0;
-          gift.y = this.screenH - 8;
-          gift.age = 0;
-        }
+      if (gift.y > this.screenH + 60) {
+        gift.dead = true;
+        continue;
+      }
+      const hit = this._sweep(gift.x, prevY, gift.y, true, null, null);
+      if (!hit) continue;
+      const speed = Math.hypot(gift.vx, gift.vy);
+      const bounce = giftImpactBounce(speed);
+      if (bounce.bounce && gift.bounces < 1) {
+        gift.vy = -Math.abs(gift.vy) * bounce.vyScale;
+        gift.vx *= bounce.vxScale;
+        gift.rotVel *= -0.6;
+        gift.bounces += 1;
+        gift.y = hit.y - 0.5;
+      } else {
+        const surf = hit.surface;
+        gift.landed = true;
+        gift.vy = 0;
+        gift.vx = 0;
+        gift.rotVel = 0;
+        gift.rot = 0;
+        gift.y = hit.y;
+        gift.surfaceId = surf.id;
+        gift.lx = gift.x - surf.x;
+        gift.age = 0;
       }
     }
-    this.gifts = this.gifts.filter((gift) => (gift.fade || 0) < 1).slice(0, MAX_GIFTS);
+    compactDead(this.gifts);
+    if (this.gifts.length > MAX_GIFTS) this.gifts.length = MAX_GIFTS;
+  }
+
+  _stepMeteor(dt) {
+    if (!this.meteor) {
+      if (this.effectiveSaveBattery || this.t < this._nextMeteor) return;
+      const dir = this._rng() < 0.5 ? 1 : -1;
+      this.meteor = {
+        x: this.screenW * (0.15 + this._rng() * 0.7),
+        y: this.screenH * (0.04 + this._rng() * 0.14),
+        vx: dir * (520 + this._rng() * 200),
+        vy: 150 + this._rng() * 70,
+        age: 0,
+        life: 1.3,
+        dustAcc: 0,
+      };
+      this._nextMeteor = this.t + 20 + this._rng() * 16;
+      return;
+    }
+    const m = this.meteor;
+    m.age += dt;
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    m.dustAcc += dt;
+    while (m.dustAcc >= 0.03) {
+      m.dustAcc -= 0.03;
+      this._spark("dust", m.x, m.y, -m.vx * 0.05 + (this._rng() * 2 - 1) * 12, (this._rng() * 2 - 1) * 12, 0.7, this._rng() < 0.5 ? "#FFE3A0" : "#BFEFFF", 1.8);
+    }
+    if (m.age >= m.life) this.meteor = null;
   }
 
   _buildSnowman() {
     const recipe = snowmanRecipe(this._rng);
     const surf = recipe.onDock && this.dock ? this.dock : this.ground;
     if (!surf) return;
-    const x = surf.x + surf.w * 0.5;
-    let y = surf.topY;
+    const rb = recipe.radii[0];
+    const taken = [
+      ...this.balls.filter((b) => b.surfaceId === surf.id && !b.on).map((b) => b.x),
+      ...this.trees.filter((t) => t.surfaceId === surf.id).map((t) => t.x),
+    ];
+    const x = pickOpenColumn(surf, rb + 10, taken, this._rng);
     const parts = [];
     for (const r of recipe.radii) {
-      y = parts.length === 0 ? surf.topY - r : stackedY(parts[parts.length - 1], { r });
+      const below = parts[parts.length - 1];
       const ball = {
         x,
-        y,
+        y: below ? stackedY(below, { r }) : surf.topY - r,
         r,
-        rot: 0,
+        rot: this._rng() * Math.PI * 2,
         vx: 0,
         vy: 0,
         resting: true,
         surfaceId: surf.id,
         surfaceKind: surf.kind,
+        on: below || null,
+        pop: -0.12 * parts.length,
       };
       parts.push(ball);
       this.balls.push(ball);
     }
     const man = makeSnowman(parts);
     for (const part of parts) part.snowmanId = man.id;
+    this.events.push("chime");
   }
 
   _clearAll() {
-    for (const surf of this._surfaces()) surf.pile.clear();
+    for (const surf of this._surfs) surf.pile.clear();
     this.clumps = [];
     this.balls = [];
     this.gifts = [];
     this.glints = [];
+    this.sprays = [];
+    this.sparks = [];
   }
 
   _desktopBurst() {
@@ -1431,7 +2593,8 @@ export class SnowEngine {
     for (let i = 0; i < count; i++) {
       this.clumps.push({
         x: this._rng() * this.screenW,
-        y: -10,
+        y: -10 - this._rng() * 120,
+        prevY: -10,
         size: 2.5 + this._rng() * 2.5,
         vx: this._rng() * 80 - 40,
         vy: 40 + this._rng() * 80,
@@ -1441,6 +2604,6 @@ export class SnowEngine {
         sourceTopY: -10,
       });
     }
-    this.clumps = this.clumps.slice(0, MAX_CLUMPS);
+    if (this.clumps.length > MAX_CLUMPS) this.clumps.length = MAX_CLUMPS;
   }
 }

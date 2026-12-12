@@ -126,7 +126,7 @@ test("SnowTale MIT credit is present and snow capabilities stay unprivileged if 
   }
 });
 
-test("snow overlay geometry keeps an upright tree, a level neck scarf, wired garlands, and wider reindeer spacing", () => {
+test("snow overlay geometry: upright scalloped tree, level neck scarf, garland bulbs hang below the wire, mirrored sleigh", () => {
   const text = read("src/snow-overlay.js");
   const boughs = [...text.matchAll(/drawBough\(ctx,\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/g)];
   assert.equal(boughs.length, 3);
@@ -138,19 +138,72 @@ test("snow overlay geometry keeps an upright tree, a level neck scarf, wired gar
   assert.match(text, /function drawBough\(ctx, baseY, halfW, height, color\)/);
   assert.match(text, /const tipY = baseY - height/);
   assert.match(text, /-halfW, baseY/);
-  assert.match(text, /halfW, baseY/);
-  assert.match(text, /drawStar\(ctx, 0, -94,/);
+  assert.match(text, /for \(let k = 0; k < 4; k\+\+\)[\s\S]{0,120}quadraticCurveTo\(x0 \+ seg \/ 2, baseY \+ 5\.5/, "scalloped bough hem");
+  assert.match(text, /ctx\.translate\(0, -94\)/);
   assert.match(text, /const neckY = yh \+ rh \* 0\.88/);
   assert.match(text, /roundRect\(ctx, -rh \* 0\.92, -rh \* 0\.18, rh \* 1\.84, rh \* 0\.36, rh \* 0\.18\)/);
   assert.equal(text.includes("rotate(-0.35)"), false);
   assert.match(text, /const ox = spec\.offsetX \|\| 0/);
   assert.match(text, /ox \+ spec\.inset/);
-  assert.match(text, /winGarland\.offsetX = 188/);
-  assert.match(text, /drawBulbGarlands\(ctx, engine\.bulbs/);
-  assert.equal(/swags:\s*0/.test(text), false);
-  const spacing = text.match(/drawReindeer\(ctx,\s*-78 \+ i \* (\d+)/);
+  assert.match(text, /ctx\.fillRect\(-1\.4, 0\.5, 2\.8, 2\.4\)/, "gold cap sits under the wire");
+  assert.match(text, /ctx\.ellipse\(0, 5\.5, 2\.4, 3\.4, 0, 0, Math\.PI \* 2\)/, "glass hangs below the cap");
+  assert.equal(/fillRect\(-1\.4, -7\.2/.test(text), false, "no upside-down cap above the wire");
+  assert.equal(/rb \* 0\.18 - rm/.test(text), false, "no squashed snowman formula");
+  assert.match(text, /ctx\.scale\(dir \* scale, scale\)/);
+  assert.match(text, /twinkleState\(t, i, twinkle,/, "garland twinkle follows config");
+  assert.equal(/twinkleState\([^)]*0\.45/.test(text), false, "no hard-coded twinkle");
+  const spacing = text.match(/drawReindeer\(ctx, atlas, -78 \+ i \* (\d+)/);
   assert.ok(spacing, "reindeer spacing");
   assert.ok(Number(spacing[1]) >= 30 && Number(spacing[1]) <= 31, `spacing ${spacing?.[1]}`);
+});
+
+test("flicker-free overlay contract: no per-frame canvas resize, no night band, no hot-loop gradients or shadowBlur", () => {
+  const text = read("src/snow-overlay.js");
+  assert.equal(/drawNightBand|drawNight\b/.test(text), false, "night band removed");
+  assert.equal(/\bfunction fit\(/.test(text), false, "per-frame fit() removed");
+  assert.equal(/shadowBlur/.test(text), false, "no shadowBlur");
+  const atlasStart = text.indexOf("export class SpriteAtlas");
+  const atlasEnd = text.indexOf("// Heightfield");
+  assert.ok(atlasStart > 0 && atlasEnd > atlasStart);
+  const outside = text.slice(0, atlasStart) + text.slice(atlasEnd);
+  assert.equal(/createRadialGradient/.test(outside), false, "radial gradients only inside the atlas bake");
+  const widthWrites = [...text.matchAll(/canvas\.width\s*=(?!=)/g)].length;
+  assert.equal(widthWrites, 1, "a single guarded backing-store write");
+  assert.match(text, /if \(w === state\.w && h === state\.h && dpr === state\.dpr\) return false;/);
+  assert.match(text, /snow_set_hover_hit/);
+  assert.match(text, /snow_get_state/);
+  assert.match(text, /set_snow_interactive", \{ hoverHit: hit \}/, "legacy hover fallback");
+  assert.match(text, /engine\.setPlatform\(env\.platform\)/);
+  const html = read("src/snow-overlay.html");
+  assert.match(html, /<link rel="stylesheet" href="snow-overlay\.css" \/>/);
+  const css = read("src/snow-overlay.css");
+  assert.match(css, /SPDX-License-Identifier: GPL-3\.0-only/);
+  assert.match(css, /background: transparent/);
+});
+
+test("snow panel exposes the seven missing controls, previews with commit:false and persists after 250ms", () => {
+  const html = read("src/snow-panel.html");
+  const js = read("src/snow-panel.js");
+  for (const id of ["flake-size", "garland-twinkle", "plow-speed", "snowballs-enabled", "santa-enabled", "reindeer-interval", "hide-capture", "add-tree", "remove-tree"]) {
+    assert.match(html, new RegExp(`id="${id}"`), id);
+  }
+  for (const action of ["snow_burst", "shake_off", "add_tree", "remove_tree", "plow_now", "reindeer_now", "build_snowman", "clear_snow", "shake_trees"]) {
+    assert.match(html, new RegExp(`data-action="${action}"`), action);
+  }
+  assert.match(html, /id="hide-capture" aria-pressed="false"/, "screen-capture privacy defaults to off");
+  assert.match(js, /commit: false/);
+  assert.match(js, /commit: true/);
+  assert.match(js, /COMMIT_DEBOUNCE_MS = 250/);
+  assert.match(js, /setTimeout\(flushPersist, COMMIT_DEBOUNCE_MS\)/);
+  assert.match(js, /invoke\("snow_open_attribution"\)/);
+  assert.equal(js.includes("open_external_url"), false);
+  assert.match(js, /__TAURI_INTERNALS__/);
+  assert.match(js, /if \(state\.enabled\) trigger\("plow_now"\)/, "livery click previews a plow");
+  for (const key of ["flakeSizeScale", "garlandTwinkle", "plowSpeedScale", "snowballsEnabled", "santaWithReindeer", "reindeerIntervalSec", "hideFromScreenCapture"]) {
+    assert.match(js, new RegExp(key), key);
+  }
+  const css = read("src/snow-panel.css");
+  assert.match(css, /\.actions\.three\s*\{[^}]*grid-template-columns:\s*1fr 1fr 1fr/);
 });
 
 test("snow overlay and panel use the snow stream channel and none of the removed calls", () => {
