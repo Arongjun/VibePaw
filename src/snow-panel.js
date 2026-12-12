@@ -12,6 +12,26 @@ const invoke = T?.core?.invoke
     : null;
 /** Slider drags preview live with `commit: false`; the last value is persisted 250ms after the user stops. */
 export const COMMIT_DEBOUNCE_MS = 250;
+/** Default and macOS copy. Static HTML uses the same sentence. */
+export const SCREEN_CAPTURE_HINT_MACOS =
+  "默认关闭：截屏和录屏可见雪景；开启后将请求 macOS 排除雪景（不保证所有第三方录屏工具）";
+/** Any received host that is not macOS, including Windows. */
+export const SCREEN_CAPTURE_HINT_WINDOWS =
+  "仅支持 macOS（Windows 暂不支持系统级录屏隐藏）";
+
+/**
+ * A missing platform is the headless browser fixture.
+ * Lock only after a real non-macOS host has been reported.
+ */
+export function screenCaptureHideLocked(platform) {
+  return typeof platform === "string" && platform.length > 0 && platform !== "macos";
+}
+
+/** `null` means the click or change must not write `hideFromScreenCapture`. */
+export function screenCaptureTogglePatch(platform, enabled) {
+  if (screenCaptureHideLocked(platform)) return null;
+  return { hideFromScreenCapture: !enabled };
+}
 let bindGeneration = 0;
 let seenEnabled = null;
 
@@ -35,6 +55,7 @@ const el = {
   snowballs: document.getElementById("snowballs-enabled"),
   santa: document.getElementById("santa-enabled"),
   hideCapture: document.getElementById("hide-capture"),
+  hideCaptureHint: document.getElementById("hide-capture-hint"),
   flakesOut: document.getElementById("target-flakes-out"),
   wind: document.getElementById("wind-bias"),
   windOut: document.getElementById("wind-bias-out"),
@@ -75,6 +96,48 @@ function setPressed(node, on) {
   if (node.getAttribute("role") === "switch") node.setAttribute("aria-checked", on ? "true" : "false");
 }
 
+/** Locked hosts stay unchecked and disabled even when saved config is still true. */
+export function paintScreenCaptureToggle(node, hint, platform, hideFromScreenCapture) {
+  const locked = screenCaptureHideLocked(platform);
+  const on = locked ? false : !!hideFromScreenCapture;
+  if (node) {
+    node.disabled = locked;
+    node.checked = on;
+    if (typeof node.setAttribute === "function") {
+      node.setAttribute("aria-disabled", locked ? "true" : "false");
+      node.setAttribute("aria-checked", on ? "true" : "false");
+    }
+    setPressed(node, on);
+  }
+  if (hint) hint.textContent = locked ? SCREEN_CAPTURE_HINT_WINDOWS : SCREEN_CAPTURE_HINT_MACOS;
+  return locked;
+}
+
+export function bindScreenCaptureToggle(node, read, commitPatch) {
+  if (!node?.addEventListener) return;
+  const reject = (event) => {
+    if (!screenCaptureHideLocked(read().platform)) return false;
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    node.disabled = true;
+    node.checked = false;
+    if (typeof node.setAttribute === "function") {
+      node.setAttribute("aria-disabled", "true");
+      node.setAttribute("aria-checked", "false");
+    }
+    setPressed(node, false);
+    return true;
+  };
+  node.addEventListener("click", (event) => {
+    if (reject(event)) return;
+    const patch = screenCaptureTogglePatch(read().platform, read().enabled);
+    if (patch) commitPatch(patch);
+  });
+  node.addEventListener("change", (event) => {
+    reject(event);
+  });
+}
+
 function markGroup(container, attr, value) {
   if (!container) return;
   for (const button of container.querySelectorAll("button")) {
@@ -112,7 +175,7 @@ function render() {
   setPressed(el.battery, !!state.saveBattery);
   setPressed(el.snowballs, !!state.snowballsEnabled);
   setPressed(el.santa, !!state.santaWithReindeer);
-  setPressed(el.hideCapture, !!state.hideFromScreenCapture);
+  paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.platform, state.hideFromScreenCapture);
   markGroup(document.getElementById("reindeer-interval"), "interval", nearestInterval(state.reindeerIntervalSec));
   markGroup(document.getElementById("garland-presets"), "preset", state.garlandPreset);
   markGroup(document.getElementById("tree-placement"), "place", state.christmasTreePlacement);
@@ -135,7 +198,10 @@ function applyConfig(config) {
 
 function applyEnv(next) {
   if (!next || typeof next !== "object") return;
+  const previousPlatform = env.platform;
   Object.assign(env, next);
+  // A blank or omitted platform must not wipe a host we already accepted.
+  if (typeof env.platform !== "string" || env.platform.length === 0) env.platform = previousPlatform;
   render();
 }
 
@@ -228,7 +294,11 @@ bindToggle(el.avoid, "avoidFullscreen");
 bindToggle(el.battery, "saveBattery");
 bindToggle(el.snowballs, "snowballsEnabled");
 bindToggle(el.santa, "santaWithReindeer");
-bindToggle(el.hideCapture, "hideFromScreenCapture");
+bindScreenCaptureToggle(
+  el.hideCapture,
+  () => ({ platform: env.platform, enabled: !!state.hideFromScreenCapture }),
+  commit,
+);
 
 bindSlider(el.flakes, "targetFlakes");
 bindSlider(el.size, "flakeSizeScale");
@@ -332,6 +402,12 @@ function bind() {
   invoke("get_snow_environment").then((next) => {
     if (generation !== bindGeneration || gotEnv) return;
     applyEnv(next);
+  }).catch(() => {});
+  // Host snapshot. Later envChanged payloads carry the same platform field.
+  invoke("snow_get_state").then((snapshot) => {
+    if (generation !== bindGeneration) return;
+    const platform = snapshot?.env?.platform;
+    if (typeof platform === "string" && platform.length > 0) applyEnv({ platform });
   }).catch(() => {});
 }
 

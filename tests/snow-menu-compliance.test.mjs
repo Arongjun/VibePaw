@@ -379,3 +379,72 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   second.onmessage({ type: "envChanged", payload: { fullscreenActive: true } });
   assert.equal(nodes["snow-state"].textContent, "全屏暂停");
 });
+
+test("screen-capture hiding is macOS-only and the interaction hint is exact", async () => {
+  const interactive = "开启后整屏可抓取雪景，按 Esc 或 15 秒自动恢复穿透";
+  const html = read("src/snow-panel.html");
+  const js = read("src/snow-panel.js");
+  assert.equal(html.includes(interactive), true);
+  assert.equal(html.includes("15 秒后自动恢复穿透"), false);
+  assert.match(js, /invoke\("snow_get_state"\)/);
+  assert.match(js, /snapshot\?\.env\?\.platform/);
+  assert.match(js, /event\?\.type === "envChanged"/);
+
+  const {
+    SCREEN_CAPTURE_HINT_MACOS,
+    SCREEN_CAPTURE_HINT_WINDOWS,
+    screenCaptureHideLocked,
+    paintScreenCaptureToggle,
+    bindScreenCaptureToggle,
+  } = await import("../src/snow-panel.js");
+
+  assert.equal(html.includes(SCREEN_CAPTURE_HINT_MACOS), true);
+  assert.equal(screenCaptureHideLocked(undefined), false);
+  assert.equal(screenCaptureHideLocked(""), false);
+  assert.equal(screenCaptureHideLocked("macos"), false);
+  assert.equal(screenCaptureHideLocked("windows"), true);
+
+  const listeners = new Map();
+  const attrs = new Map();
+  const button = {
+    disabled: false,
+    checked: true,
+    classList: { toggle(name, on) { this[name] = on; } },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    emit(type, event = {}) {
+      listeners.get(type)?.(event);
+    },
+    setAttribute: (key, value) => attrs.set(key, value),
+    getAttribute: (key) => attrs.get(key),
+  };
+  const hint = { textContent: "" };
+  const writes = [];
+  const host = { platform: "windows", enabled: true };
+  paintScreenCaptureToggle(button, hint, host.platform, host.enabled);
+  bindScreenCaptureToggle(button, () => host, (patch) => writes.push(patch));
+
+  assert.equal(button.disabled, true);
+  assert.equal(button.checked, false);
+  assert.equal(button.getAttribute("aria-disabled"), "true");
+  assert.equal(button.getAttribute("aria-checked"), "false");
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.equal(button.classList["is-on"], false);
+  assert.equal(hint.textContent, SCREEN_CAPTURE_HINT_WINDOWS);
+  const blocked = { prevented: 0, stopped: 0, preventDefault() { this.prevented += 1; }, stopPropagation() { this.stopped += 1; } };
+  button.emit("click", blocked);
+  button.emit("change", blocked);
+  assert.equal(blocked.prevented, 2);
+  assert.deepEqual(writes, []);
+  assert.equal(button.checked, false);
+
+  host.platform = "macos";
+  host.enabled = true;
+  paintScreenCaptureToggle(button, hint, host.platform, host.enabled);
+  assert.equal(button.disabled, false);
+  assert.equal(button.checked, true);
+  assert.equal(button.getAttribute("aria-disabled"), "false");
+  assert.equal(button.getAttribute("aria-checked"), "true");
+  assert.equal(hint.textContent, SCREEN_CAPTURE_HINT_MACOS);
+  button.emit("click", {});
+  assert.deepEqual(writes, [{ hideFromScreenCapture: false }]);
+});

@@ -129,7 +129,7 @@
     </div>
     <p class="hint">鼠标划过积雪滚雪球；指到雪球、礼盒或圣诞树上即可拖动、叠雪人、开礼物、拍树。</p>
     <button type="button" class="check wide" id="interactive-mode" aria-pressed="false">全屏互动 15 秒</button>
-    <p class="hint">开启后整块屏幕可抓取雪景，按 Esc 或 15 秒后自动恢复穿透</p>
+    <p class="hint">开启后整屏可抓取雪景，按 Esc 或 15 秒自动恢复穿透</p>
     <button type="button" class="check wide" id="audio-enabled" aria-pressed="false">音效（默认静音）</button>
     <label class="slider">
       <span>音量</span>
@@ -143,7 +143,7 @@
     <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏视频 / 应用自动避让</button>
     <button type="button" class="check wide" id="save-battery" aria-pressed="false">省电降帧（30fps · ≤140 雪花）</button>
     <button type="button" class="check wide" id="hide-capture" aria-pressed="false">截屏 / 录屏时隐藏雪景</button>
-    <p class="hint">默认关闭：系统截屏和录屏能拍到雪景；开启后共享屏幕时雪景不会被录进去。</p>
+    <p class="hint" id="hide-capture-hint">默认关闭：截屏和录屏可见雪景；开启后将请求 macOS 排除雪景（不保证所有第三方录屏工具）</p>
   </section>
 
   <footer class="mit">
