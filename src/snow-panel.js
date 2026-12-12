@@ -5,7 +5,8 @@ import { DEFAULT_SNOW_CONFIG, clampSnowConfig } from "./snow-engine.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ? (cmd, args) => T.core.invoke(cmd, args) : null;
-const listen = T?.event?.listen ?? (async () => () => {});
+let bindGeneration = 0;
+let seenEnabled = null;
 
 const state = { ...DEFAULT_SNOW_CONFIG };
 const env = {
@@ -170,6 +171,13 @@ document.getElementById("snow-close")?.addEventListener("click", () => {
   if (invoke) invoke("close_snow_panel").catch(() => {});
 });
 
+document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
+  if (event.button !== 0) return;
+  if (event.target.closest("button, a, input, textarea, select, label")) return;
+  const win = T?.window?.getCurrentWindow?.();
+  if (win) win.startDragging();
+});
+
 document.getElementById("snow-source")?.addEventListener("click", () => {
   if (invoke) invoke("open_external_url", { url: "https://github.com/zeyu-snowtale/SnowTale" }).catch(() => {});
 });
@@ -178,13 +186,61 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && invoke) invoke("close_snow_panel").catch(() => {});
 });
 
-listen("snow-config-changed", (event) => applyConfig(event?.payload));
-listen("snow-env-changed", (event) => applyEnv(event?.payload));
-
-if (invoke) {
-  invoke("get_snow_config").then(applyConfig).catch(() => {});
-  invoke("get_snow_environment").then(applyEnv).catch(() => {});
+function readSnowStream(message) {
+  if (typeof message === "string") {
+    try {
+      message = JSON.parse(message);
+    } catch {
+      return null;
+    }
+  }
+  if (!message || typeof message !== "object") return null;
+  return message;
 }
+
+function onSnowStream(message) {
+  const event = readSnowStream(message);
+  if (!event) return;
+  if (event.type === "configChanged") {
+    const nextEnabled = !!event.payload?.enabled;
+    const previous = seenEnabled;
+    seenEnabled = nextEnabled;
+    applyConfig(event.payload);
+    // Disabling releases the panel slot after this message, so subscribe again.
+    if (nextEnabled === false && previous !== false) bind();
+    return;
+  }
+  if (event.type === "envChanged") applyEnv(event.payload);
+}
+
+function bind() {
+  const core = window.__TAURI__?.core;
+  if (!core || typeof core.Channel !== "function" || typeof core.invoke !== "function") return;
+  const generation = ++bindGeneration;
+  const { Channel, invoke } = core;
+  const channel = new Channel();
+  let gotConfig = false;
+  let gotEnv = false;
+  channel.onmessage = (message) => {
+    if (generation !== bindGeneration) return;
+    const event = readSnowStream(message);
+    if (event?.type === "configChanged") gotConfig = true;
+    if (event?.type === "envChanged") gotEnv = true;
+    onSnowStream(message);
+  };
+  invoke("subscribe_snow_stream", { channel }).catch(() => {});
+  invoke("get_snow_config").then((config) => {
+    if (generation !== bindGeneration || gotConfig) return;
+    applyConfig(config);
+    if (seenEnabled === null && config && typeof config === "object") seenEnabled = !!config.enabled;
+  }).catch(() => {});
+  invoke("get_snow_environment").then((next) => {
+    if (generation !== bindGeneration || gotEnv) return;
+    applyEnv(next);
+  }).catch(() => {});
+}
+
+bind();
 
 if (new URLSearchParams(location.search).get("expand") === "1") {
   const sheet = document.getElementById("snow-sheet");

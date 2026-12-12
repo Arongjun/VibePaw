@@ -1000,12 +1000,21 @@ function fit(canvas) {
   return { ctx, w, h, dpr };
 }
 
+function readSnowStream(message) {
+  if (typeof message === "string") {
+    try {
+      message = JSON.parse(message);
+    } catch {
+      return null;
+    }
+  }
+  if (!message || typeof message !== "object") return null;
+  return message;
+}
+
 function bootLive(canvas) {
   const engine = new SnowEngine({ enabled: true, autoClear: false });
   const audio = createSnowAudio();
-  const T = window.__TAURI__;
-  const invoke = T?.core?.invoke ?? null;
-  const listen = T?.event?.listen ?? (async () => () => {});
   let last = performance.now();
   let acc = 0;
 
@@ -1016,12 +1025,58 @@ function bootLive(canvas) {
     audio.setVolume(cfg.audioVolume ?? 0.45);
   };
 
-  if (invoke) {
-    invoke("get_snow_config").then(applyConfig).catch(() => {});
+  const onSnowStream = (message) => {
+    const event = readSnowStream(message);
+    if (!event) return;
+    const payload = event.payload;
+    if (event.type === "configChanged") {
+      applyConfig(payload);
+      return;
+    }
+    if (event.type === "envChanged") {
+      engine.setEnvironment(payload || {});
+      return;
+    }
+    if (event.type === "surfaces") {
+      engine.syncSurfaces(payload || {});
+      return;
+    }
+    if (event.type === "pointer") {
+      if (!payload || payload.inside === false) return;
+      engine.pointerMove(payload.x, payload.y);
+      return;
+    }
+    if (event.type === "action") {
+      const action = payload?.action;
+      const ok = engine.trigger(action);
+      if (!ok || !audio.audioEnabled) return;
+      if (action === "reindeer_now") audio.playSantaArrival();
+      else if (action === "build_snowman" || action === "shake_trees") audio.playChime();
+      else audio.playSnowCrunch();
+    }
+  };
+
+  const core = window.__TAURI__?.core;
+  if (core && typeof core.invoke === "function" && typeof core.Channel === "function") {
+    const { Channel, invoke } = core;
+    const channel = new Channel();
+    let gotConfig = false;
+    let gotEnv = false;
+    channel.onmessage = (message) => {
+      const event = readSnowStream(message);
+      if (event?.type === "configChanged") gotConfig = true;
+      if (event?.type === "envChanged") gotEnv = true;
+      onSnowStream(message);
+    };
+    invoke("subscribe_snow_stream", { channel }).catch(() => {});
+    invoke("get_snow_config").then((cfg) => {
+      if (gotConfig) return;
+      applyConfig(cfg);
+    }).catch(() => {});
     invoke("get_snow_environment").then((env) => {
       if (!env) return;
       engine.resize(env.screenW || window.innerWidth, env.screenH || window.innerHeight);
-      engine.setEnvironment(env);
+      if (!gotEnv) engine.setEnvironment(env);
     }).catch(() => {});
   } else {
     engine.resize(window.innerWidth, window.innerHeight);
@@ -1035,23 +1090,6 @@ function bootLive(canvas) {
     });
     for (let i = 0; i < engine.ground.pile.n; i += 2) engine.ground.pile.add(i, 4);
   }
-
-  listen("snow-config-changed", (event) => applyConfig(event?.payload));
-  listen("snow-env-changed", (event) => engine.setEnvironment(event?.payload || {}));
-  listen("snow-surfaces", (event) => engine.syncSurfaces(event?.payload || {}));
-  listen("snow-pointer", (event) => {
-    const p = event?.payload;
-    if (!p || p.inside === false) return;
-    engine.pointerMove(p.x, p.y);
-  });
-  listen("snow-action", (event) => {
-    const action = event?.payload?.action;
-    const ok = engine.trigger(action);
-    if (!ok || !audio.audioEnabled) return;
-    if (action === "reindeer_now") audio.playSantaArrival();
-    else if (action === "build_snowman" || action === "shake_trees") audio.playChime();
-    else audio.playSnowCrunch();
-  });
 
   const frame = (now) => {
     const { ctx, w, h } = fit(canvas);

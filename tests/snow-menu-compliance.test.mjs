@@ -152,3 +152,26 @@ test("snow overlay geometry keeps an upright tree, a level neck scarf, wired gar
   assert.ok(spacing, "reindeer spacing");
   assert.ok(Number(spacing[1]) >= 30 && Number(spacing[1]) <= 31, `spacing ${spacing?.[1]}`);
 });
+
+test("snow overlay and panel use the snow stream channel and none of the removed calls", () => {
+  for (const rel of ["src/snow-overlay.js", "src/snow-panel.js"]) {
+    const text = read(rel);
+    assert.match(text, /subscribe_snow_stream/);
+    assert.match(text, /const \{ Channel, invoke \} = core/);
+    assert.equal((text.match(/event\.listen/g) || []).length, 0, `${rel} event.listen`);
+    assert.equal((text.match(/event\.emit/g) || []).length, 0, `${rel} event.emit`);
+    assert.equal((text.match(/getCurrentWindow\(\)\.close\(\)/g) || []).length, 0, `${rel} close`);
+    assert.equal((text.match(/\binnerHTML\b/g) || []).length, 0, `${rel} innerHTML`);
+    assert.equal((text.match(/\bouterHTML\b/g) || []).length, 0, `${rel} outerHTML`);
+  }
+  const panel = read("src/snow-panel.js");
+  assert.match(panel, /invoke\("close_snow_panel"\)/);
+  assert.match(panel, /startDragging\(\)/);
+  assert.match(panel, /configChanged/);
+  assert.match(panel, /seenEnabled/);
+  const overlay = JSON.parse(read("src-tauri/capabilities/snow-overlay.json"));
+  const panelCaps = JSON.parse(read("src-tauri/capabilities/snow-panel.json"));
+  assert.deepEqual(overlay.permissions, []);
+  assert.deepEqual(panelCaps.permissions, ["core:window:allow-start-dragging"]);
+  assert.match(read("src/pet-menu.js"), /listen\("snow-config-changed"/);
+});
