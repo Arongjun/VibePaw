@@ -641,4 +641,15 @@ test("a failed snow save opens a full-width banner instead of the title pill", (
   assert.match(menuHtml, /id="snow-save-error"/);
   assert.match(menu, /saveFailureLabel/);
   assert.doesNotMatch(menu, /snowSummaryText\.textContent = unsaved/);
+  const menuCss = fs.readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
+  for (const source of [css, menuCss]) {
+    const text = source.match(/\.save-error-banner-text\s*\{([^}]*)\}/);
+    assert.ok(text);
+    assert.match(text[1], /font-size:\s*12px/);
+    assert.match(text[1], /font-weight:\s*400/);
+    assert.match(text[1], /text-align:\s*left/);
+    assert.match(text[1], /border-left:\s*3px solid #e0a15a/);
+    assert.doesNotMatch(text[1], /font-weight:\s*700/);
+    assert.doesNotMatch(text[1], /text-align:\s*center/);
+  }
 });

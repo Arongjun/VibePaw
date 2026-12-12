@@ -2183,9 +2183,12 @@ async function adoptPlazaByCode(code) {
   return true;
 }
 
-function writePlazaPet(command, code, blueprint) {
+function writePlazaPet(command, code, blueprint, expectedExistingId) {
   return enqueuePetWrite(async () => {
-    const response = await invoke(command, { code, blueprint });
+    const args = { blueprint, code };
+    if (expectedExistingId) args.expectedExistingId = expectedExistingId;
+    const response = await invoke(command, args);
+    noteStoreRevision(response);
     const outcome = response?.outcome ?? response;
     // A later selection may supersede activation while this command commits.
     // Mirror the addition before queued selection writes can use the library.
@@ -2197,36 +2200,77 @@ function writePlazaPet(command, code, blueprint) {
   });
 }
 
+function promptPlazaOverwrite(code, norm, conflict, { refreshed = false } = {}) {
+  const name = conflict.existingName || norm.name;
+  showUpdateToast({
+    kind: "latest custom-conflict",
+    text: refreshed
+      ? `作品库已更新。仍要用广场版本覆盖「${name}」吗？`
+      : `宠物列表已有同名作品「${name}」，要用广场版本覆盖吗？`,
+    actions: [
+      {
+        label: "覆盖领养",
+        variant: "upgrade",
+        onClick: () => {
+          hideUpdateToast();
+          return overwritePlazaAdoption(code, norm, conflict.existingId);
+        },
+      },
+      {
+        label: "保留原作品",
+        variant: "link",
+        onClick: () => {
+          hideUpdateToast();
+          cancelAgentPreviewTimer({ restore: true });
+        },
+      },
+    ],
+    autoHideMs: 30000,
+  });
+}
+
+async function plazaConflictFrom(norm, value) {
+  const record = value && typeof value === "object" ? value : null;
+  if (record?.existingId) {
+    return { existingId: record.existingId, existingName: record.existingName || norm.name };
+  }
+  const parsed = parseAlreadyExistsMessage(typeof value === "string" ? value : "");
+  if (parsed) return parsed;
+  try {
+    await pullCustomPetsFromDisk();
+  } catch {}
+  const existing = matchingPet(S.customPets, norm);
+  if (!existing?.id) return null;
+  return { existingId: existing.id, existingName: existing.name || existing.id };
+}
+
+async function reconfirmPlazaOverwrite(code, norm) {
+  try { await pullCustomPetsFromDisk(); } catch {}
+  const again = matchingPet(S.customPets, norm);
+  if (!again?.id) {
+    showUpdateToast({
+      kind: "error",
+      text: "作品库已变化，已取消替换，没有覆盖其他作品",
+      autoHideMs: 4200,
+    });
+    return;
+  }
+  promptPlazaOverwrite(code, norm, { existingId: again.id, existingName: again.name || again.id }, { refreshed: true });
+}
+
 async function confirmPlazaAdoption(code, norm) {
   if (!T) return;
+  const generation = petGeneration;
   try {
-    const generation = petGeneration;
     const res = await writePlazaPet("adopt_plaza_pet", code, norm);
     if (generation !== petGeneration) return;
     if (res?.status === "already_exists") {
-      showUpdateToast({
-        kind: "latest",
-        text: `宠物列表已有同名作品「${res.existingName || norm.name}」，要用广场版本覆盖吗？`,
-        actions: [
-          {
-            label: "覆盖领养",
-            variant: "upgrade",
-            onClick: () => {
-              hideUpdateToast();
-              overwritePlazaAdoption(code, norm);
-            },
-          },
-          {
-            label: "保留原作品",
-            variant: "link",
-            onClick: () => {
-              hideUpdateToast();
-              cancelAgentPreviewTimer({ restore: true });
-            },
-          },
-        ],
-        autoHideMs: 30000,
-      });
+      const conflict = await plazaConflictFrom(norm, res);
+      if (!conflict?.existingId) {
+        showUpdateToast({ kind: "error", text: "无法确认原作品，没有覆盖其他作品", autoHideMs: 4200 });
+        return;
+      }
+      promptPlazaOverwrite(code, norm, conflict);
       return;
     }
     const outcome = res?.outcome;
@@ -2244,26 +2288,36 @@ async function confirmPlazaAdoption(code, norm) {
       autoHideMs: 6000,
     });
   } catch (e) {
-    const isFull = typeof e === "string" && e.includes("library_full");
+    if (generation !== petGeneration) return;
+    const message = String(e || "");
+    if (message.includes("already_exists")) {
+      const conflict = await plazaConflictFrom(norm, message);
+      if (conflict?.existingId) {
+        promptPlazaOverwrite(code, norm, conflict);
+        return;
+      }
+    }
+    const isFull = message.includes("library_full");
     showUpdateToast({
       kind: "error",
-      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再领养" : `领养失败：${String(e || "").slice(0, 120)}`,
+      text: isFull ? "已达 48 只自创宠上限，请先删除旧作品后再领养" : `领养失败：${message.slice(0, 120)}`,
       autoHideMs: 4200,
     });
   }
 }
 
-async function overwritePlazaAdoption(code, norm) {
-  if (!T) return;
+async function overwritePlazaAdoption(code, norm, expectedExistingId) {
+  if (!T || !expectedExistingId) return;
+  const generation = petGeneration;
   try {
-    const generation = petGeneration;
-    const res = await writePlazaPet("overwrite_plaza_pet", code, norm);
+    const res = await writePlazaPet("overwrite_plaza_pet", code, norm, expectedExistingId);
     if (generation !== petGeneration) return;
     cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(res);
+    const outcome = res?.outcome ?? res;
+    await applyAgentPetOutcome(outcome);
     showUpdateToast({
       kind: "latest",
-      text: `已覆盖领养「${res?.pet?.name || norm.name}」上桌 🎉`,
+      text: `已覆盖领养「${outcome?.pet?.name || norm.name}」上桌 🎉`,
       action: {
         label: "撤销",
         variant: "link",
@@ -2272,9 +2326,14 @@ async function overwritePlazaAdoption(code, norm) {
       autoHideMs: 6000,
     });
   } catch (e) {
+    const message = String(e || "");
+    if (message.includes("overwrite_target_mismatch:") || message.includes("stale_store_revision:")) {
+      await reconfirmPlazaOverwrite(code, norm);
+      return;
+    }
     showUpdateToast({
       kind: "error",
-      text: `领养失败：${String(e || "").slice(0, 120)}`,
+      text: `领养失败：${message.slice(0, 120)}`,
       autoHideMs: 4200,
     });
   }
@@ -3691,17 +3750,7 @@ function applyDiskPetSnapshot(snap, { keepActive = false } = {}) {
 }
 
 async function pullCustomPetsFromDisk(opts = {}) {
-  let snap;
-  try {
-    snap = await invoke("get_custom_pets_store");
-  } catch (error) {
-    const message = String(error);
-    if (/get_custom_pets_store/i.test(message) && /not found/i.test(message)) {
-      snap = await invoke("load_custom_pets_store");
-    } else {
-      throw error;
-    }
-  }
+  const snap = await invoke("load_custom_pets_store", {});
   applyDiskPetSnapshot(snap, opts);
   return snap;
 }
@@ -3712,7 +3761,12 @@ async function invokePetStore(cmd, args, { retryOnStale = false, keepActive = fa
     noteStoreRevision(res);
     return res;
   } catch (error) {
-    if (!String(error).includes("stale_store_revision:")) throw error;
+    const message = String(error);
+    if (message.includes("pet_not_found:")) {
+      await pullCustomPetsFromDisk({ keepActive: false });
+      return { status: "pet_not_found" };
+    }
+    if (!message.includes("stale_store_revision:")) throw error;
     await pullCustomPetsFromDisk({ keepActive });
     if (!retryOnStale) return null;
     const res = await invoke(cmd, args);
@@ -3770,17 +3824,7 @@ function matchingPet(pets, incoming) {
 }
 
 async function lookupExistingPet(norm) {
-  let snap;
-  try {
-    snap = await invoke("get_custom_pets_store");
-  } catch (error) {
-    const message = String(error);
-    if (/get_custom_pets_store/i.test(message) && /not found/i.test(message)) {
-      snap = await invoke("load_custom_pets_store");
-    } else {
-      throw error;
-    }
-  }
+  const snap = await invoke("load_custom_pets_store", {});
   noteStoreRevision(snap);
   const existing = matchingPet(snap?.pets || [], norm);
   if (!existing?.id) throw new Error("宠物列表已变化，请重新导入");
@@ -3823,8 +3867,20 @@ async function writeImportedPet(norm, replaceId) {
     if (classified) return classified;
     // Only older hosts lack this command. Never retry a rejected disk write.
     if (!/command [`'"]?import_custom_pet[`'"]? not found/i.test(message)) throw error;
-    const legacyBlueprint = replaceId ? { ...norm, id: replaceId } : norm;
-    return invoke(replaceId ? "overwrite_plaza_pet" : "adopt_plaza_pet", { blueprint: legacyBlueprint, code: null });
+    try {
+      const response = await invoke(
+        replaceId ? "overwrite_plaza_pet" : "adopt_plaza_pet",
+        replaceId
+          ? { blueprint: norm, code: null, expectedExistingId: replaceId }
+          : { blueprint: norm, code: null },
+      );
+      noteStoreRevision(response);
+      return response;
+    } catch (legacyError) {
+      const legacyClassified = await classifyImportError(norm, replaceId, legacyError);
+      if (legacyClassified) return legacyClassified;
+      throw legacyError;
+    }
   }
 }
 

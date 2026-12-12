@@ -912,6 +912,11 @@ test("report strip wraps its copy onto its own row and keeps both buttons on one
   assert.ok(copy);
   assert.match(copy[1], /flex:\s*1 1 100%/);
   assert.match(copy[1], /line-height:\s*1\.45/);
+  assert.match(copy[1], /white-space:\s*normal/);
+  assert.match(copy[1], /overflow-wrap:\s*anywhere/);
+  assert.match(copy[1], /min-width:\s*0/);
+  assert.doesNotMatch(copy[1], /text-overflow:\s*ellipsis/);
+  assert.doesNotMatch(copy[1], /white-space:\s*nowrap/);
   const buttons = css.match(/\.report-strip \.rs-confirm,\s*\.report-strip \.rs-cancel\s*\{([^}]*)\}/);
   assert.ok(buttons);
   assert.match(buttons[1], /flex-shrink:\s*0/);
