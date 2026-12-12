@@ -37,8 +37,8 @@ export function getAiToolColor(id) {
 }
 
 /**
- * Missing key is a confirmed empty list. A thrown read, corrupt JSON, or a
- * non-array value is fail-closed so callers do not treat it as "nothing disabled".
+ * Missing key is a confirmed empty list. Only arrays of strings are trusted;
+ * a failed read or corrupt entry must not be treated as "nothing disabled".
  */
 export function readDisabledAiToolsState(storage = getSafeLocalStorage()) {
   if (!storage || typeof storage.getItem !== "function") {
@@ -57,7 +57,7 @@ export function readDisabledAiToolsState(storage = getSafeLocalStorage()) {
     const disabledTools = [];
     const seen = new Set();
     for (const item of parsed) {
-      if (typeof item !== "string") continue;
+      if (typeof item !== "string") return { ok: false, missing: false, disabledTools: [] };
       const id = item.trim();
       if (!id || seen.has(id)) continue;
       seen.add(id);

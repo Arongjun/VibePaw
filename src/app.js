@@ -2024,31 +2024,11 @@ function cancelAgentPreviewTimer({ restore = false } = {}) {
   }
 }
 
-function applyAgentPetOutcome(res) {
-  const outcome = res?.outcome && typeof res.outcome === "object" ? res.outcome : res;
-  const revision = [outcome?.revision, res?.revision].find((value) => Number.isInteger(value) && value >= 0);
-  // 数据来自已严格校验的 Rust 端，二次归一化走非 strict 模式（保留清洗，不误拒）
-  const agentNorm = (item) => normalizePetBlueprint(item);
-  if (Array.isArray(outcome?.pets)) {
-    if (revision === undefined || !snapshotRevisionAccepted(revision)) return Promise.resolve(null);
-    S.customPets = outcome.pets.map(agentNorm).slice(0, MAX_SAVED_CUSTOM_PETS);
-    S.customPetsRevision = revision;
-    saveCustomPets({ syncDisk: false });
-  } else if (outcome?.pet) {
-    noteStoreRevision(res);
-    const norm = agentNorm(outcome.pet);
-    const idx = S.customPets.findIndex((item) => item.id === norm.id);
-    if (idx >= 0) S.customPets[idx] = norm;
-    else S.customPets.unshift(norm);
-    if (S.customPets.length > MAX_SAVED_CUSTOM_PETS) S.customPets.length = MAX_SAVED_CUSTOM_PETS;
-  } else {
-    noteStoreRevision(res);
-  }
-  if (outcome?.pet) {
-    const applied = agentNorm(outcome.pet);
-    return switchToCustomPet(applied.id, { syncDisk: false }).then(() => applied);
-  }
-  return Promise.resolve(null);
+async function applyAgentPetOutcome(outcome) {
+  if (!outcome?.pet || !applyPetListSnapshot(outcome)) return null;
+  const applied = normalizePetBlueprint(outcome.pet);
+  await switchToCustomPet(applied.id, { syncDisk: false });
+  return snapshotRevisionAccepted(outcome.revision) && S.activeCustomPetId === applied.id ? applied : null;
 }
 
 function saveAgentPreviewAsPet(normBp) {
@@ -2207,20 +2187,14 @@ function writePlazaPet(command, code, blueprint, expectedExistingId) {
     const args = { blueprint, code };
     if (expectedExistingId) args.expectedExistingId = expectedExistingId;
     const response = await invoke(command, args);
-    const outcome = response?.outcome ?? response;
-    const revision = [outcome?.revision, response?.revision].find((value) => Number.isInteger(value) && value >= 0);
-    // A later selection may supersede activation while this command commits.
-    // Mirror the addition before queued selection writes can use the library.
-    if (Array.isArray(outcome?.pets)) {
-      if (revision !== undefined && snapshotRevisionAccepted(revision)) {
-        S.customPets = outcome.pets.map(pet => normalizePetBlueprint(pet));
-        S.customPetsRevision = revision;
-        saveCustomPets({ syncDisk: false });
-      }
-    } else {
+    if (response?.status === "already_exists") {
       noteStoreRevision(response);
+      return response;
     }
-    return response;
+    const outcome = response?.outcome ?? response;
+    // A later selection may supersede activation while this command commits.
+    // Mirror the committed list before queued selection writes can use it.
+    return outcome?.pet && applyPetListSnapshot(outcome) ? response : null;
   });
 }
 
@@ -2302,13 +2276,11 @@ async function confirmPlazaAdoption(code, norm) {
       promptPlazaOverwrite(code, norm, conflict);
       return;
     }
-    const outcome = res?.outcome;
-    if (!outcome?.pet) return;
-    cancelAgentPreviewTimer({ restore: false });
-    await applyAgentPetOutcome(outcome);
+    const applied = await applyAgentPetOutcome(res?.outcome ?? res);
+    if (!applied) return;
     showUpdateToast({
       kind: "latest",
-      text: `已领养广场作品「${outcome.pet.name || norm.name}」上桌 🎉`,
+      text: `已领养广场作品「${applied.name || norm.name}」上桌 🎉`,
       action: {
         label: "撤销",
         variant: "link",
@@ -2341,12 +2313,11 @@ async function overwritePlazaAdoption(code, norm, expectedExistingId) {
   try {
     const res = await writePlazaPet("overwrite_plaza_pet", code, norm, expectedExistingId);
     if (generation !== petGeneration) return;
-    cancelAgentPreviewTimer({ restore: false });
-    const outcome = res?.outcome ?? res;
-    await applyAgentPetOutcome(outcome);
+    const applied = await applyAgentPetOutcome(res?.outcome ?? res);
+    if (!applied) return;
     showUpdateToast({
       kind: "latest",
-      text: `已覆盖领养「${outcome?.pet?.name || norm.name}」上桌 🎉`,
+      text: `已覆盖领养「${applied.name || norm.name}」上桌 🎉`,
       action: {
         label: "撤销",
         variant: "link",
@@ -2466,21 +2437,20 @@ async function undoLastAgentPetChange() {
   if (!T) return;
   try {
     const res = await invoke("undo_last_custom_pet_change");
-    if (!res?.restored) {
+    if (!snapshotRevisionAccepted(res?.revision)) return;
+    if (!res.restored) {
       showUpdateToast({ kind: "latest", text: "暂无可撤销的修改快照", autoHideMs: 2400 });
       return;
     }
-    cancelAgentPreviewTimer({ restore: false });
-    if (Array.isArray(res.pets)) {
-      S.customPets = res.pets.map((p) => normalizePetBlueprint(p)).slice(0, MAX_SAVED_CUSTOM_PETS);
-    }
     const targetId = res.activeCustomPetId || res.petId;
-    if (targetId && S.customPets.some((p) => p.id === targetId)) {
-      await switchToCustomPet(targetId, { syncDisk: false });
+    if (!applyDiskPetSnapshot({ ...res, activeCustomPetId: targetId })) return;
+    cancelAgentPreviewTimer({ restore: false });
+    if (S.activeCustomPetId) {
+      await switchToCustomPet(S.activeCustomPetId, { syncDisk: false });
     } else {
-      saveCustomPets({ syncDisk: false });
       updateMenuState();
     }
+    if (!snapshotRevisionAccepted(res.revision)) return;
     showUpdateToast({
       kind: "latest",
       text: `已撤销修改，恢复「${res.petName || "上一版自创宠"}」`,
@@ -2517,13 +2487,12 @@ function handleMcpPayload(p) {
             hideUpdateToast();
             invoke("confirm_pending_pet_change", { pendingId: p.pendingId })
               .then((res) => {
-                if (!res?.pet) return;
-                cancelAgentPreviewTimer({ restore: false });
                 applyAgentPetOutcome(res)
                   .then((applied) => {
+                    if (!applied) return;
                     showUpdateToast({
                       kind: "latest",
-                      text: `已保存 AI ${verb}「${applied?.name || petName}」`,
+                      text: `已保存 AI ${verb}「${applied.name || petName}」`,
                       action: {
                         label: "撤销",
                         variant: "link",
@@ -3763,12 +3732,7 @@ function snapshotRevisionAccepted(raw) {
 }
 
 function noteStoreRevision(payload) {
-  if (!payload || typeof payload !== "object") return;
-  const candidates = [payload.revision, payload.outcome?.revision];
-  for (const raw of candidates) {
-    if (!snapshotRevisionAccepted(raw)) continue;
-    S.customPetsRevision = raw;
-  }
+  if (snapshotRevisionAccepted(payload?.revision)) S.customPetsRevision = payload.revision;
 }
 
 function parseAlreadyExistsMessage(error) {
@@ -3808,6 +3772,11 @@ function applyDiskPetSnapshot(snap, { keepActive = false } = {}) {
   return true;
 }
 
+function applyPetListSnapshot(snap) {
+  // Applying the list must not replace an in-flight preview or a newer selection.
+  return applyDiskPetSnapshot({ pets: snap.pets, revision: snap.revision });
+}
+
 async function pullCustomPetsFromDisk(opts = {}) {
   const snap = await invoke("load_custom_pets_store", {});
   if (!applyDiskPetSnapshot(snap, opts)) return null;
@@ -3842,8 +3811,8 @@ async function invokePetStore(cmd, args, { retryOnStale = false, keepActive = fa
   } catch (error) {
     const message = String(error);
     if (message.includes("pet_not_found:")) {
-      await pullCustomPetsFromDisk({ keepActive: false });
-      return { status: "pet_not_found" };
+      const snap = await pullCustomPetsFromDisk();
+      return snap ? { status: "pet_not_found", revision: snap.revision } : null;
     }
     if (!message.includes("stale_store_revision:")) throw error;
     await pullCustomPetsFromDisk({ keepActive });
@@ -3924,18 +3893,14 @@ async function writeImportedPet(norm, replaceId) {
     ? { blueprint: norm, allowOverwrite: true, expectedExistingId: replaceId }
     : { blueprint: norm, allowOverwrite: false };
   try {
-    const response = await invoke("import_custom_pet", args);
-    noteStoreRevision(response);
-    return response;
+    return await invoke("import_custom_pet", args);
   } catch (error) {
     const message = String(error);
     if (message.includes("stale_store_revision:")) {
       await pullCustomPetsFromDisk();
       if (replaceId) return { status: "stale_store_revision" };
       try {
-        const response = await invoke("import_custom_pet", args);
-        noteStoreRevision(response);
-        return response;
+        return await invoke("import_custom_pet", args);
       } catch (retryError) {
         const classified = await classifyImportError(norm, replaceId, retryError);
         if (classified) return classified;
@@ -3947,14 +3912,12 @@ async function writeImportedPet(norm, replaceId) {
     // Only older hosts lack this command. Never retry a rejected disk write.
     if (!/command [`'"]?import_custom_pet[`'"]? not found/i.test(message)) throw error;
     try {
-      const response = await invoke(
+      return await invoke(
         replaceId ? "overwrite_plaza_pet" : "adopt_plaza_pet",
         replaceId
           ? { blueprint: norm, code: null, expectedExistingId: replaceId }
           : { blueprint: norm, code: null },
       );
-      noteStoreRevision(response);
-      return response;
     } catch (legacyError) {
       const legacyClassified = await classifyImportError(norm, replaceId, legacyError);
       if (legacyClassified) return legacyClassified;
@@ -3975,12 +3938,12 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
       const response = await writeImportedPet(norm, replaceId);
       if (response?.status === "already_exists" || response?.status === "overwrite_target_mismatch" || response?.status === "stale_store_revision") return response;
       const outcome = response?.outcome ?? response;
-      if (!outcome?.pet || !Array.isArray(outcome.pets) || outcome.pets.length > MAX_SAVED_CUSTOM_PETS ||
+      if (!snapshotRevisionAccepted(outcome?.revision)) return null;
+      if (!outcome.pet || !Array.isArray(outcome.pets) || outcome.pets.length > MAX_SAVED_CUSTOM_PETS ||
           !outcome.pets.some(p => p.id === outcome.pet.id)) throw new Error("未收到有效的保存结果");
-      S.customPets = outcome.pets.map(p => normalizePetBlueprint(p));
-      saveCustomPets({ syncDisk: false });
-      return outcome;
+      return applyPetListSnapshot(outcome) ? outcome : null;
     });
+    if (!result) return null;
     if (result.status === "overwrite_target_mismatch" || result.status === "stale_store_revision") {
       if (generation !== petGeneration || request !== importGeneration) return null;
       await refreshConflictAfterStoreChange(norm, { activate, toast });
@@ -4007,6 +3970,7 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
       });
       return null;
     }
+    if (!snapshotRevisionAccepted(result.revision)) return null;
     const saved = normalizePetBlueprint(result.pet);
     if (activate && generation === petGeneration && request === importGeneration) {
       await switchToCustomPet(saved.id, { syncDisk: false });
@@ -4014,6 +3978,7 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
     } else {
       updateMenuState();
     }
+    if (!snapshotRevisionAccepted(result.revision)) return saved;
     if (toast) showUpdateToast({
       kind: "latest",
       text: `已导入 3D 工坊角色「${saved.name}」！已保存至宠物列表`,
@@ -4082,15 +4047,16 @@ async function removeCustomPet(petId) {
   }
   try {
     const res = await enqueuePetWrite(() => invokePetStore("delete_custom_pet", { petId }, { retryOnStale: true }));
-    noteStoreRevision(res);
-    if (res && Array.isArray(res.pets)) applyDiskPetSnapshot(res);
-    else {
+    if (!snapshotRevisionAccepted(res?.revision)) return;
+    if (res.status === "pet_not_found") {
       S.customPets = S.customPets.filter((p) => p.id !== petId);
       if (wasActive) {
         S.activeCustomPetId = null;
         S.activeCustomPet = null;
       }
       saveCustomPets({ syncDisk: false });
+    } else if (!applyDiskPetSnapshot(res)) {
+      return;
     }
   } catch {
     showUpdateToast({ kind: "error", text: "宠物列表未保存，请重试", autoHideMs: 3600 });
@@ -4154,7 +4120,7 @@ async function bootCustomPetsFromDisk(storage) {
     }
     return;
   }
-  if (!snap || typeof snap !== "object" || !Array.isArray(snap.pets) || !Number.isInteger(snap.revision) || snap.revision < 0) {
+  if (!Array.isArray(snap?.pets) || !snapshotRevisionAccepted(snap.revision)) {
     return;
   }
   const markerSet = !!(migratedRead.ok && migratedRead.value);
@@ -4164,20 +4130,18 @@ async function bootCustomPetsFromDisk(storage) {
     && migratedRead.ok
     && !markerSet;
   if (canMigrate) {
-    S.customPets = mirror.pets;
-    S.activeCustomPetId = mirror.active ? mirror.active.id : null;
-    S.activeCustomPet = mirror.active || null;
-    S.customPetsRevision = 0;
     try {
       const synced = await invoke("sync_custom_pets_store", {
-        pets: S.customPets,
-        activeCustomPetId: S.activeCustomPetId || null,
-        mergeWithDisk: true,
+        pets: mirror.pets,
+        activeCustomPetId: mirror.active?.id ?? null,
+        mergeWithDisk: false,
+        expectedRevision: 0,
       });
-      if (!applyDiskPetSnapshot(synced)) saveCustomPets({ syncDisk: false });
+      applyDiskPetSnapshot(synced);
       writeCustomPetsMigrationMarker(storage);
     } catch (error) {
       if (String(error).includes("stale_store_revision:")) {
+        writeCustomPetsMigrationMarker(storage);
         try { await pullCustomPetsFromDisk(); } catch {}
       }
     }

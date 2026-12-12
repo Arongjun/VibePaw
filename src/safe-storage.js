@@ -27,15 +27,17 @@ export function readStorageItem(storage, key) {
   }
 }
 
-/** Confirmed absence stays default-on. Any failed read is fail-closed (enabled false). */
+/** Only confirmed absence defaults to on. Unreadable or unknown values fail closed. */
 export function readAiMonitorPreference(storage) {
-  const primary = readStorageItem(storage, "vibepaw.aiMonitor");
-  if (!primary.ok) return { ok: false, enabled: false };
-  if (primary.value != null) return { ok: true, enabled: primary.value !== "0" };
-  const legacy = readStorageItem(storage, "keypet.aiMonitor");
-  if (!legacy.ok) return { ok: false, enabled: false };
-  if (legacy.value != null) return { ok: true, enabled: legacy.value !== "0" };
-  return { ok: true, enabled: true };
+  for (const key of ["vibepaw.aiMonitor", "keypet.aiMonitor"]) {
+    const { ok, value } = readStorageItem(storage, key);
+    if (ok && value === null) continue;
+    if (ok && (value === "0" || value === "1")) {
+      return { ok: true, missing: false, enabled: value === "1" };
+    }
+    return { ok: false, missing: false, enabled: false };
+  }
+  return { ok: true, missing: true, enabled: true };
 }
 
 export function aiMonitorPrefsPayload(preference, disabledTools = []) {
