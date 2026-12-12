@@ -128,6 +128,23 @@ test("backend dynamic status.name (e.g. Grok Build) passes through menu entries 
   assert.equal(offEntries.filter((e) => e.enabled).length, 11);
 });
 
+test("a blocked preference store fails closed and never starts AI scanning", async () => {
+  const { applyStartupAiMonitor, aiMonitorPrefsPayload, readAiMonitorPreference } = await import("../src/safe-storage.js");
+  const blocked = {
+    getItem() { throw new Error("storage denied"); },
+  };
+  const pref = applyStartupAiMonitor(blocked);
+  assert.equal(pref.confirmed, false);
+  assert.equal(pref.enabled, false);
+  assert.equal(pref.prefs.cmd, "set_ai_monitor_prefs");
+  assert.equal(pref.prefs.args.enabled, false);
+  const thrown = readAiMonitorPreference(blocked);
+  assert.equal(aiMonitorPrefsPayload(thrown, ["grok"]).args.enabled, false);
+  const missing = { getItem() { return null; } };
+  assert.equal(applyStartupAiMonitor(missing).enabled, true);
+  assert.equal(applyStartupAiMonitor(missing).prefs.args.enabled, true);
+});
+
 test("static menu fallback summary matches the 12-tool catalog", async () => {
   const { readFile } = await import("node:fs/promises");
   for (const file of ["../src/pet-menu.html", "../src/index.html"]) {

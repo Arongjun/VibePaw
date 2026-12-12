@@ -558,17 +558,31 @@ a { color: inherit; text-decoration: none; }
 .card-btn.liked { color: var(--accent-hover); border-color: var(--accent-line); background: var(--accent-soft); }
 .card-btn:disabled { opacity: 0.55; cursor: default; }
 
-/* 非模态行内举报确认条 */
+/* 非模态行内举报确认条：说明独占首行，按钮在次行且不可被挤成竖排 */
 .report-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  row-gap: 6px;
   font-size: 12px;
   color: var(--ink-body);
   background: var(--paper-soft);
   border: 1px dashed var(--line);
   border-radius: 10px;
   padding: 7px 10px;
+}
+.report-strip > span {
+  flex: 1 1 100%;
+  line-height: 1.45;
+}
+.report-strip .rs-confirm,
+.report-strip .rs-cancel {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  writing-mode: horizontal-tb;
+  line-height: 1.45;
 }
 .report-strip .rs-confirm {
   appearance: none;

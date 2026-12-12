@@ -625,3 +625,20 @@ test("menu and panel serialize toggles, ignore delayed reads and roll back rejec
   assert.equal(view.enabled, false);
   assert.equal(unsaved, true);
 });
+
+test("a failed snow save opens a full-width banner instead of the title pill", () => {
+  const html = fs.readFileSync(new URL("../src/snow-panel.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("../src/snow-panel.css", import.meta.url), "utf8");
+  const panel = fs.readFileSync(new URL("../src/snow-panel.js", import.meta.url), "utf8");
+  const menu = fs.readFileSync(new URL("../src/pet-menu.js", import.meta.url), "utf8");
+  const menuHtml = fs.readFileSync(new URL("../src/pet-menu.html", import.meta.url), "utf8");
+  assert.match(html, /id="snow-save-error"/);
+  assert.match(html, /class="save-error-banner"/);
+  assert.match(css, /\.save-error-banner\[hidden\]/);
+  assert.match(css, /max-height:\s*0/);
+  assert.doesNotMatch(panel, /badgeText[\s\S]{0,240}未保存，请重试/);
+  assert.match(panel, /paintSaveError/);
+  assert.match(menuHtml, /id="snow-save-error"/);
+  assert.match(menu, /saveFailureLabel/);
+  assert.doesNotMatch(menu, /snowSummaryText\.textContent = unsaved/);
+});

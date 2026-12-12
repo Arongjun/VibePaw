@@ -118,6 +118,7 @@ test("main first-run opt-out renders the warm retry in the actual notice and cle
     S,
     updateToastEl,
     updateMenuState() {},
+    layoutTopHud() {},
     syncHitShape() {},
     requestAnimationFrame() {},
     setTimeout: (fn) => timers.push(fn),

@@ -185,50 +185,55 @@ export function computeHudVerticalLayout({
   bubbleH = 0,
   aiBarVisible = false,
   aiBarH = 0,
+  topEdge = TOP_EDGE_PAD,
 } = {}) {
+  const petBubbleLimit = Math.min(viewportH - 24, safePetTopY - BUBBLE_TAIL_GAP);
+  const petAiLimit = Math.min(viewportH - 24, safePetTopY - AI_BAR_PET_GAP);
+  const requestedEdge = Number.isFinite(Number(topEdge)) ? Number(topEdge) : TOP_EDGE_PAD;
+  const edge = Math.max(TOP_EDGE_PAD, Math.min(requestedEdge, Math.max(TOP_EDGE_PAD, petBubbleLimit - 28)));
   const maxBubbleBottom = Math.max(
     TOP_EDGE_PAD + 24,
-    Math.min(viewportH - 24, safePetTopY - BUBBLE_TAIL_GAP),
+    petBubbleLimit,
   );
   const maxAiBottom = Math.max(
     TOP_EDGE_PAD + 24,
-    Math.min(viewportH - 24, safePetTopY - AI_BAR_PET_GAP),
+    petAiLimit,
   );
 
-  let bubbleTop = TOP_EDGE_PAD;
+  let bubbleTop = edge;
   let bubbleMaxHeight = null;
-  let aiBarTop = TOP_EDGE_PAD;
+  let aiBarTop = edge;
   let aiBarSuppressed = false;
 
   const bh = Math.max(0, Number(bubbleH) || 0);
   const ah = Math.max(0, Number(aiBarH) || 0);
 
   if (bubbleVisible && !aiBarVisible) {
-    const avail = Math.max(28, maxBubbleBottom - TOP_EDGE_PAD);
+    const avail = Math.max(28, maxBubbleBottom - edge);
     const effBh = Math.min(bh || 36, avail);
     bubbleMaxHeight = avail;
-    bubbleTop = Math.max(TOP_EDGE_PAD, maxBubbleBottom - effBh);
+    bubbleTop = Math.max(edge, maxBubbleBottom - effBh);
   } else if (!bubbleVisible && aiBarVisible) {
-    aiBarTop = Math.max(TOP_EDGE_PAD, maxAiBottom - (ah || 26));
+    aiBarTop = Math.max(edge, maxAiBottom - (ah || 26));
   } else if (bubbleVisible && aiBarVisible) {
-    const avail = Math.max(28, maxBubbleBottom - TOP_EDGE_PAD);
+    const avail = Math.max(28, maxBubbleBottom - edge);
     const effAh = ah || 26;
     const effBh = bh || 36;
     if (effAh + HUD_STACK_GAP + effBh <= avail) {
       bubbleTop = maxBubbleBottom - effBh;
-      aiBarTop = Math.max(TOP_EDGE_PAD, bubbleTop - HUD_STACK_GAP - effAh);
-      bubbleMaxHeight = Math.max(36, maxBubbleBottom - (TOP_EDGE_PAD + effAh + HUD_STACK_GAP));
+      aiBarTop = Math.max(edge, bubbleTop - HUD_STACK_GAP - effAh);
+      bubbleMaxHeight = Math.max(36, maxBubbleBottom - (edge + effAh + HUD_STACK_GAP));
     } else if (avail - effAh - HUD_STACK_GAP >= 34) {
-      aiBarTop = TOP_EDGE_PAD;
-      bubbleTop = TOP_EDGE_PAD + effAh + HUD_STACK_GAP;
+      aiBarTop = edge;
+      bubbleTop = edge + effAh + HUD_STACK_GAP;
       bubbleMaxHeight = Math.max(34, maxBubbleBottom - bubbleTop);
     } else {
       // 极端无留白矮视口兜底：气泡优先，避免压到桌宠或与 AI 条重叠
       aiBarSuppressed = true;
-      aiBarTop = TOP_EDGE_PAD;
+      aiBarTop = edge;
       bubbleMaxHeight = avail;
       const clampedBh = Math.min(effBh, avail);
-      bubbleTop = Math.max(TOP_EDGE_PAD, maxBubbleBottom - clampedBh);
+      bubbleTop = Math.max(edge, maxBubbleBottom - clampedBh);
     }
   }
 
@@ -237,6 +242,32 @@ export function computeHudVerticalLayout({
     bubbleMaxHeight: bubbleMaxHeight != null ? Math.floor(bubbleMaxHeight) : null,
     aiBarTop: Math.round(aiBarTop * 10) / 10,
     aiBarSuppressed,
+  };
+}
+
+/**
+ * Pin a reminder to `top` and keep its bottom at least `gap` pixels above the pet.
+ * Tall copy shrinks to the free band instead of crossing the pet.
+ */
+export function placeReminderAbovePet({
+  safePetTopY = 180,
+  reminderH = 32,
+  top = TOP_EDGE_PAD,
+  gap = 4,
+} = {}) {
+  const origin = Number.isFinite(Number(top)) ? Number(top) : TOP_EDGE_PAD;
+  const limit = Number(safePetTopY) - gap;
+  const maxHeight = Math.max(0, Math.floor(limit - origin));
+  const natural = Math.max(0, Number(reminderH) || 0);
+  const height = Math.min(natural, maxHeight);
+  const bottom = origin + height;
+  return {
+    top: origin,
+    height,
+    maxHeight,
+    bottom,
+    fits: natural <= maxHeight + 0.01,
+    clearsPet: bottom <= Number(safePetTopY) - gap + 0.01,
   };
 }
 

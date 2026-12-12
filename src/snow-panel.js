@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import { DEFAULT_SNOW_CONFIG, clampSnowConfig, createSnowConfigQueue } from "./snow-engine.js";
+import { resolveSaveFailureLang, saveFailureLabel } from "./save-failure-copy.js";
 
 const T = window.__TAURI__;
 const INTERNALS = window.__TAURI_INTERNALS__;
@@ -53,6 +54,7 @@ const env = {
 
 const el = {
   state: document.getElementById("snow-state"),
+  saveError: document.getElementById("snow-save-error"),
   enabled: document.getElementById("snow-enabled"),
   flakes: document.getElementById("target-flakes"),
   size: document.getElementById("flake-size"),
@@ -93,7 +95,6 @@ function windLabel(value) {
 
 let unsaved = false;
 function badgeText() {
-  if (unsaved) return "未保存，请重试";
   if (!state.enabled) return "已关闭";
   if (env.fullscreenActive) return "全屏暂停";
   if (state.saveBattery || env.effectiveSaveBattery || env.batterySaverActive) return "省电 30fps";
@@ -158,8 +159,36 @@ function markGroup(container, attr, value) {
   }
 }
 
+function currentSaveFailureLabel() {
+  let docLang = "";
+  try { docLang = document.documentElement?.lang || ""; } catch { docLang = ""; }
+  return saveFailureLabel(resolveSaveFailureLang(docLang));
+}
+
+function paintSaveError(failed) {
+  const banner = el.saveError;
+  if (!banner) return;
+  const text = banner.querySelector("[data-save-error-text]");
+  if (failed) {
+    if (text) text.textContent = currentSaveFailureLabel();
+    if (banner.hidden) {
+      banner.hidden = false;
+      banner.classList.remove("is-open");
+      const open = () => banner.classList.add("is-open");
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(open);
+      else open();
+    } else {
+      banner.classList.add("is-open");
+    }
+    return;
+  }
+  banner.classList.remove("is-open");
+  banner.hidden = true;
+}
+
 function render() {
   if (el.state) el.state.textContent = badgeText();
+  paintSaveError(unsaved);
   setPressed(el.enabled, !!state.enabled);
   if (el.flakes) el.flakes.value = String(state.targetFlakes);
   if (el.flakesOut) el.flakesOut.textContent = String(state.targetFlakes);

@@ -705,7 +705,7 @@ function desktopHarness(overrides = {}) {
     part("function getActiveSkinId", "function syncActivePetUiTheme"),
     part("let petGeneration", "function applyAgentPetOutcome"),
     part("async function adoptPlazaByCode", "async function confirmPlazaAdoption"),
-    part("const MAX_SAVED_CUSTOM_PETS", "async function removeCustomPet"),
+    part("const MAX_SAVED_CUSTOM_PETS", "function showPetArchetypeImportError"),
     part("async function switchSkin", "const RECOMMEND_SCALES"),
     part("function scheduleTraySync", "async function resetScaleToRecommended"),
   ].join("\n"), ctx);
@@ -735,34 +735,56 @@ test("desktop direct import preserves all 48 pets and never mirrors failed or pe
   assert.equal(h.S.customPets.length, 0);
 });
 
-test("desktop duplicate requires explicit overwrite, mirrors committed stable ID only", async () => {
+test("desktop duplicate binds expectedExistingId and refuses a mismatched overwrite", async () => {
   const incoming = normalizePetBlueprint(PET_PRESETS[0]);
   const existing = { ...incoming, id: "stable" };
-  const writes = [];
+  const moved = { ...existing, id: "moved" };
+  const imports = [];
+  let library = [existing];
+  let revision = 3;
   const h = desktopHarness({ async invoke(cmd, args) {
-    if (cmd === "load_custom_pets_store") return { pets: [existing] };
+    if (cmd === "get_custom_pets_store" || cmd === "load_custom_pets_store") {
+      return { pets: library, revision, activeCustomPetId: library[0]?.id || null };
+    }
+    if (cmd === "set_active_custom_pet") return { revision, activeCustomPetId: args.activeCustomPetId };
     assert.equal(cmd, "import_custom_pet");
-    writes.push(args.allowOverwrite);
-    if (!args.allowOverwrite) throw "already_exists: conflict";
-    return { pet: args.blueprint, pets: [args.blueprint] };
+    imports.push(args);
+    if (!args.allowOverwrite) throw `already_exists:${existing.id}:${existing.name}`;
+    if (args.expectedExistingId !== library[0].id) throw `overwrite_target_mismatch:${args.expectedExistingId}`;
+    const saved = { ...args.blueprint, id: args.expectedExistingId };
+    library = [saved];
+    return { pet: saved, pets: library, revision: ++revision };
   } });
   h.S.customPets = [existing];
   await h.importCustomPetBlueprint(incoming);
-  assert.deepEqual(writes, [false]);
+  assert.equal(imports[0].allowOverwrite, false);
+  assert.equal(imports[0].expectedExistingId, undefined);
   assert.equal(h.storage.size, 0);
+  assert.equal(h.S.customConflict.existingId, "stable");
   const promptBar = h.messages.pop();
   assert.match(promptBar.text, /替换/);
+  assert.match(promptBar.kind, /custom-conflict/);
+  library = [moved];
   await promptBar.actions[0].onClick();
-  assert.deepEqual(writes, [false, true]);
-  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets"))[0].id, "stable");
-  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), "stable");
-  assert.match(h.messages.pop().text, /已保存/);
+  assert.equal(imports.length, 2);
+  assert.equal(imports[1].allowOverwrite, true);
+  assert.equal(imports[1].expectedExistingId, "stable");
+  const again = h.messages.pop();
+  assert.match(again.text, /作品库已更新/);
+  assert.equal(h.S.customConflict.existingId, "moved");
+  await again.actions[0].onClick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(imports[2].expectedExistingId, "moved");
+  assert.equal(imports[2].allowOverwrite, true);
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets"))[0].id, "moved");
+  assert.equal(h.S.customPetsRevision, revision);
 });
 
 test("older hosts use atomic insert with no plaza code and concurrent imports preserve both snapshots", async () => {
   const disk = [];
   const h = desktopHarness({ async invoke(cmd, args) {
     if (cmd === "import_custom_pet") throw "Command import_custom_pet not found";
+    if (cmd === "set_active_custom_pet") return { revision: 1, activeCustomPetId: args.activeCustomPetId };
     assert.equal(cmd, "adopt_plaza_pet");
     assert.equal(args.code, null);
     disk.unshift(args.blueprint);
@@ -771,6 +793,38 @@ test("older hosts use atomic insert with no plaza code and concurrent imports pr
   await Promise.all(PET_PRESETS.slice(0, 2).map(bp => h.importCustomPetBlueprint(bp)));
   assert.equal(JSON.parse(h.storage.get("vibepaw.customPets")).length, 2);
   assert.equal(h.S.activeCustomPetId, PET_PRESETS[1].id);
+});
+
+test("selecting and deleting pets use active and delete commands and reload a stale revision", async () => {
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const other = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  let stale = true;
+  const h = desktopHarness({ async invoke(cmd, args) {
+    calls.push([cmd, args]);
+    if (cmd === "set_active_custom_pet") {
+      if (stale) {
+        stale = false;
+        throw "stale_store_revision: 1";
+      }
+      return { revision: 8, activeCustomPetId: args.activeCustomPetId };
+    }
+    if (cmd === "get_custom_pets_store") return { revision: 7, pets: [pet, other], activeCustomPetId: pet.id };
+    if (cmd === "delete_custom_pet") return { revision: 9, pets: [pet], activeCustomPetId: pet.id };
+    return { revision: 6 };
+  } });
+  h.S.customPets = [pet, other];
+  await h.switchToCustomPet(pet.id);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.filter(([cmd]) => cmd === "set_active_custom_pet").length, 2);
+  assert.equal(calls.some(([cmd]) => cmd === "get_custom_pets_store"), true);
+  assert.equal(calls.some(([cmd, args]) => cmd === "sync_custom_pets_store" && args?.mergeWithDisk === false), false);
+  assert.equal(h.S.customPetsRevision, 8);
+  assert.equal(h.S.activeCustomPetId, pet.id);
+  await h.removeCustomPet(other.id);
+  assert.equal(calls.some(([cmd, args]) => cmd === "delete_custom_pet" && args.petId === other.id), true);
+  assert.equal(h.S.customPets.some((item) => item.id === other.id), false);
+  assert.equal(h.S.customPetsRevision, 9);
 });
 
 test("manual switch invalidates plaza timeout, slow loads and late fetches, tray agrees with bridge", async () => {
@@ -811,4 +865,9 @@ test("AI preferences are sent before startup awaits the library, model or autost
   const sync = start.indexOf("syncAiMonitorBackend();");
   assert.ok(sync > start.indexOf("S.aiDisabledTools = loadDisabledAiTools()") && sync < start.indexOf("await "));
   assert.equal(start.match(/syncAiMonitorBackend\(\);/g).length, 1);
+  assert.match(start, /applyStartupAiMonitor\(localStorage\)/);
+  assert.match(app, /invoke\("set_ai_monitor_prefs"/);
+  assert.match(app, /S\.aiMonitorConfirmed === false \? false : !!S\.aiEnabled/);
+  assert.doesNotMatch(app, /set_ai_monitor_enabled/);
+  assert.doesNotMatch(app, /mergeWithDisk:\s*false/);
 });

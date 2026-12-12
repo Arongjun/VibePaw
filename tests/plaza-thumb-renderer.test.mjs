@@ -901,3 +901,19 @@ test("plaza reports require HTTP success and explicit JSON success, including du
   assert.equal(reportResult({ ok: true }, { ok: true }), "reportDone");
   assert.equal(reportResult({ ok: true }, { ok: true, deduplicated: true }), "reportDup");
 });
+
+test("report strip wraps its copy onto its own row and keeps both buttons on one line", () => {
+  const css = fs.readFileSync(new URL("../docs/plaza.css", import.meta.url), "utf8");
+  const strip = css.match(/\.report-strip\s*\{([^}]*)\}/);
+  assert.ok(strip);
+  assert.match(strip[1], /flex-wrap:\s*wrap/);
+  assert.match(strip[1], /row-gap:\s*6px/);
+  const copy = css.match(/\.report-strip > span\s*\{([^}]*)\}/);
+  assert.ok(copy);
+  assert.match(copy[1], /flex:\s*1 1 100%/);
+  assert.match(copy[1], /line-height:\s*1\.45/);
+  const buttons = css.match(/\.report-strip \.rs-confirm,\s*\.report-strip \.rs-cancel\s*\{([^}]*)\}/);
+  assert.ok(buttons);
+  assert.match(buttons[1], /flex-shrink:\s*0/);
+  assert.match(buttons[1], /white-space:\s*nowrap/);
+});
