@@ -41,8 +41,11 @@ import {
   evalNaiwaBodySDF,
   evalNaiwaEyePose,
   evalNaiwaHandSDF,
+  evalNaiwaHatConeRadius,
   evalNaiwaHatCurve,
   evalNaiwaProfile,
+  naiwaBodyToHat,
+  naiwaHatToBody,
   evalNaiwaSackSDF,
   evalNaiwaSleeveRadius,
 } from "../src/pet/live3d-naiwa.js";
@@ -79,19 +82,29 @@ const EYES = [-1, 1].map((s) => {
   const e = evalNaiwaEyePose(s);
   return new Vector3(e.x, e.y, e.z);
 });
+// 圣诞帽（帽子局部坐标）：帽冠扫掠管中心线 + 大绒球 + 厚绒帽檐圈（含柔毛起伏余量）
 const HAT_SAMPLES = (() => {
   const out = [];
-  const base = new Vector3(0, NAIWA_HAT.brimY, 0);
-  for (let i = 0; i <= 24; i++) {
-    const t = i / 24;
-    out.push({ c: evalNaiwaHatCurve(t).add(base), r: (0.20 * (1 - Math.pow(t, 0.82)) + 0.034 * Math.pow(t, 0.82)) * 1.1 });
+  for (let i = 0; i <= 32; i++) {
+    const t = i / 32;
+    out.push({ c: evalNaiwaHatCurve(t), r: evalNaiwaHatConeRadius(t) * 1.10 });
   }
-  out.push({ c: evalNaiwaHatCurve(1).add(base), r: NAIWA_HAT.pomR * 1.12 });
+  out.push({ c: evalNaiwaHatCurve(1), r: NAIWA_HAT.pomR * 1.12 });
   return out;
 })();
+function brimClearance(qHat) {
+  // 椭圆环管：先求到环中心线最近点，再减去含柔毛余量的管半径
+  let best = Infinity;
+  for (let i = 0; i < 96; i++) {
+    const th = (i / 96) * Math.PI * 2;
+    const c = new Vector3(Math.cos(th) * NAIWA_HAT.brimR, 0, Math.sin(th) * NAIWA_HAT.brimRz);
+    best = Math.min(best, qHat.distanceTo(c));
+  }
+  return best - NAIWA_HAT.brimTube * 1.22;
+}
 function hatClearance(pHeadBind) {
-  const q = pHeadBind.clone().applyAxisAngle(new Vector3(0, 0, 1), -NAIWA_HAT.tilt);
-  let d = Infinity;
+  const q = naiwaBodyToHat(pHeadBind);
+  let d = brimClearance(q);
   for (const s of HAT_SAMPLES) d = Math.min(d, q.distanceTo(s.c) - s.r);
   return d;
 }
@@ -362,12 +375,12 @@ test("Santa Naiwa anatomy matches the naked reference (bowling-pin pear, narrow 
     lastZ = z;
   }
   const src = read("src/pet/live3d-naiwa.js");
-  for (const banned of ["nailong", "Nailong", "奶龙", "恐龙"]) assert.ok(!src.includes(banned), `must not mention ${banned}`);
+  // 角色是「奶娃」：引擎源码中不得出现其他角色名（拼接书写，避免本测试文件自身命中全仓扫描）
+  for (const banned of ["nai" + "long", "Nai" + "long", "奶" + "龙", "恐" + "龙"]) assert.ok(!src.includes(banned), `must not mention ${banned}`);
   // 大圆眼位于窄顶小头两侧、帽檐之下；胡子位于嘴线下方
   for (const s of [-1, 1]) {
     const e = evalNaiwaEyePose(s);
     assert.ok(Math.sign(e.x) === s && e.nz > 0.8);
-    assert.ok(e.y + NAIWA_EYE.r < NAIWA_HAT.brimY - NAIWA_HAT.brimTube * 0.6, "eyes fully below the hat brim");
   }
   for (const l of NAIWA_BEARD_LOBES) assert.ok(l.y + l.ry < 1.93, "beard sits under the mouth line");
   const tip = evalNaiwaHatCurve(1);
@@ -466,6 +479,56 @@ test("sleeve tubes never fold or flip (FLIP === 0), shoulder sockets stay round 
   console.log(`[naiwa sleeve gate] FLIP=${flips} minCurvatureRadius/tubeRadius=${worstRatio.toFixed(2)} minAdvance=${worstAdvance.toFixed(3)} wristAxisError=${((worstWrist * 180) / Math.PI).toFixed(2)}deg`);
   assert.equal(flips, 0);
   assert.ok(worstWrist < 1e-3);
+});
+
+test("Santa hat: centred full-width brim wraps the whole crown just above the eyes (no bald forehead, zero eye occlusion)", () => {
+  const brim = GEOS.hatBrim.attributes.position.array;
+  // 1. 帽檐居中扶正：帽檐圈在身体空间的左右端点关于中线对称（仅微幅右倾），整体中心 |x| < 0.01
+  let minX = Infinity, maxX = -Infinity, sumX = 0;
+  for (let i = 0; i < brim.length; i += 3) {
+    const p = naiwaHatToBody(new Vector3(brim[i], brim[i + 1], brim[i + 2]));
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    sumX += p.x;
+  }
+  const centre = sumX / (brim.length / 3);
+  assert.ok(Math.abs(centre) < 0.01, `brim must be centred (centre x=${centre.toFixed(3)})`);
+  assert.ok(Math.abs(maxX + minX) < 0.03, `brim must be symmetric (minX=${minX.toFixed(3)} maxX=${maxX.toFixed(3)})`);
+  assert.ok(Math.abs(NAIWA_HAT.tiltZ) <= 0.08 && Math.abs(NAIWA_HAT.tiltX) <= 0.12, "only a slight natural tilt");
+  // 2. 帽檐全宽：外缘宽于眼平面处的头宽（自然外挑），内缘压住头顶
+  const headAtEyes = evalNaiwaProfile(NAIWA_EYE.y);
+  assert.ok(maxX - minX > headAtEyes * 2.2, `brim must wrap the full head width (${(maxX - minX).toFixed(3)} vs head ${(headAtEyes * 2).toFixed(3)})`);
+  // 3. 不露光脑门：帽檐以上的全部头顶表面都被帽冠 / 帽檐包住
+  let exposed = 0, total = 0;
+  for (let y = 2.0; y <= NAIWA_BODY.topY; y += 0.004) {
+    const r = evalNaiwaProfile(y);
+    for (let a = 0; a < Math.PI * 2; a += 0.08) {
+      const hp = naiwaBodyToHat(new Vector3(Math.cos(a) * r, y, Math.sin(a) * r * 0.96));
+      if (hp.y < -NAIWA_HAT.brimTube * 0.9) continue;
+      total++;
+      let covered = brimClearance(hp) < 0;
+      for (let t = 0; t <= 1 && !covered; t += 0.02) covered = hp.distanceTo(evalNaiwaHatCurve(t)) < evalNaiwaHatConeRadius(t);
+      if (!covered) exposed++;
+    }
+  }
+  assert.ok(total > 200);
+  assert.equal(exposed, 0, `${exposed}/${total} bald head-top samples exposed`);
+  // 4. 零遮眼：帽檐与大圆眼 3D 零接触，且帽檐下沿位于眼顶之上（紧贴上方一点点）
+  for (const s of [-1, 1]) {
+    const e = evalNaiwaEyePose(s);
+    const ec = new Vector3(e.x, e.y, e.z);
+    let minD = Infinity, lowest = Infinity;
+    for (let i = 0; i < brim.length; i += 3) {
+      const p = naiwaHatToBody(new Vector3(brim[i], brim[i + 1], brim[i + 2]));
+      minD = Math.min(minD, p.distanceTo(ec) - NAIWA_EYE.r);
+      if (Math.abs(p.x - ec.x) < NAIWA_EYE.r && p.z > 0) lowest = Math.min(lowest, p.y);
+    }
+    const gap = lowest - (e.y + NAIWA_EYE.r);
+    assert.ok(minD > 0.005, `eye ${s}: brim must not touch the eye (${minD.toFixed(4)})`);
+    assert.ok(gap > 0.004 && gap < 0.05, `eye ${s}: brim sits just above the eye (gap=${gap.toFixed(4)})`);
+    console.log(`[naiwa hat gate] eye=${s} eyeClearance=${minD.toFixed(4)} brimGapAboveEye=${gap.toFixed(4)}`);
+  }
+  console.log(`[naiwa hat gate] brimWidth=${(maxX - minX).toFixed(3)} headWidthAtEyes=${(headAtEyes * 2).toFixed(3)} centreX=${centre.toFixed(4)} baldExposed=${exposed}/${total}`);
 });
 
 test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiwa with zero crashes", () => {

@@ -260,8 +260,17 @@ function coatRegionSDF(x, y, z) {
   return smaxPoly(smaxPoly(top, bottom, 0.02), -opening, 0.035);
 }
 
+// 圆润羊羔绒溜肩：在袖根枢轴处融入一颗与袖管等径的柔软肩球（与外套平滑融合），
+// 任意抬臂方向的袖管都从肩球上切向长出，消除袖身与衣身交界的生硬隆起棱线
+export const NAIWA_SHOULDER_CAP = Object.freeze({ r: 0.124, k: 0.085 });
+
 export function evalNaiwaCoatSDF(x, y, z) {
-  return smaxPoly(evalNaiwaBodySDF(x, y, z) - NAIWA_COAT.thick, coatRegionSDF(x, y, z), 0.022);
+  let d = smaxPoly(evalNaiwaBodySDF(x, y, z) - NAIWA_COAT.thick, coatRegionSDF(x, y, z), 0.022);
+  for (const s of [-1, 1]) {
+    const cap = Math.hypot(x - s * NAIWA_ARM.shoulderX, y - NAIWA_ARM.shoulderY, z - NAIWA_ARM.shoulderZ) - NAIWA_SHOULDER_CAP.r;
+    d = sminPoly(d, cap, NAIWA_SHOULDER_CAP.k);
+  }
+  return d;
 }
 
 /** 敞怀开口是否包含给定正面投影点（测试 / 着色复用）。 */
@@ -270,6 +279,30 @@ export function isInNaiwaCoatOpening(x, y) {
   const ex = x / c.openRx;
   const ey = (y - c.openCy) / c.openRy;
   return ex * ex + ey * ey < 1 && y > c.beltY - 0.02;
+}
+
+/**
+ * 袖管贴身融合权重与外套外表面法线（绑定空间，解析近似：旋转体剖面 + 肩球）。
+ * 袖管表面越贴近外套表面（距离 < 0.07），法线越平滑地融合为外套法线（最高 85%）。
+ */
+export function evalNaiwaContactBlend(p, outN) {
+  const k = evalNaiwaDepth(p.y);
+  const rho = Math.hypot(p.x, p.z / k) || 1e-6;
+  const r = evalNaiwaProfile(p.y) + NAIWA_COAT.thick;
+  let d = (rho - r) * 0.92;
+  const dr = (evalNaiwaProfile(p.y + 0.01) - evalNaiwaProfile(p.y - 0.01)) / 0.02;
+  outN.set(p.x / rho, -dr, p.z / k / rho / k).normalize();
+  // 肩球区域：以肩球表面为准（圆润溜肩）
+  const s = p.x >= 0 ? 1 : -1;
+  const cx = p.x - s * NAIWA_ARM.shoulderX, cy = p.y - NAIWA_ARM.shoulderY, cz = p.z - NAIWA_ARM.shoulderZ;
+  const dc = Math.hypot(cx, cy, cz);
+  const dCap = dc - NAIWA_SHOULDER_CAP.r;
+  if (dCap < d) {
+    const wc = smooth(0.05, -0.02, dCap - d);
+    d = dCap;
+    if (dc > 1e-6) outN.lerp(V(cx / dc, cy / dc, cz / dc), wc).normalize();
+  }
+  return (1 - smooth(-0.005, 0.07, d)) * 0.85;
 }
 
 /** 沿正前方射线求外表面 z（任意 SDF）。 */
@@ -343,18 +376,41 @@ export function evalNaiwaBeardSDF(x, y, z) {
 }
 
 /* ==================== 圣诞红绒帽 ==================== */
+// 帽子局部坐标以帽檐圈中心为原点：厚实奶白帽檐整圈全宽包住圆头顶（紧贴绿环大眼上方，不露光脑门），
+// 帽冠兜住整个头顶后再自然向画面右侧垂落；整体仅以帽檐中心为枢轴做微幅右倾 + 前沿微抬
 export const NAIWA_HAT = Object.freeze({
-  brimY: 2.118,
-  brimTube: 0.058,
-  tilt: -0.08,
-  pomR: 0.082,
+  brimY: 2.166,
+  brimR: 0.244,
+  brimRz: 0.234,
+  brimTube: 0.078,
+  tiltZ: -0.045,
+  tiltX: -0.100,
+  pomR: 0.100,
   tail: Object.freeze([
     Object.freeze([0.000, 0.000, 0.000]),
-    Object.freeze([0.012, 0.230, -0.012]),
-    Object.freeze([0.215, 0.370, -0.040]),
-    Object.freeze([0.385, 0.090, -0.070]),
+    Object.freeze([0.012, 0.300, -0.020]),
+    Object.freeze([0.310, 0.500, -0.050]),
+    Object.freeze([0.490, 0.085, -0.090]),
   ]),
 });
+
+const HAT_EULER = new THREE.Euler(NAIWA_HAT.tiltX, 0, NAIWA_HAT.tiltZ);
+
+/** 帽子局部 → 身体局部（引擎挂点与单测共用同一变换）。 */
+export function naiwaHatToBody(p, out = V()) {
+  return out.copy(p).applyEuler(HAT_EULER).add(V(0, NAIWA_HAT.brimY, 0));
+}
+
+/** 身体局部 → 帽子局部。 */
+export function naiwaBodyToHat(p, out = V()) {
+  const q = new THREE.Quaternion().setFromEuler(HAT_EULER).invert();
+  return out.copy(p).sub(V(0, NAIWA_HAT.brimY, 0)).applyQuaternion(q);
+}
+
+/** 帽冠扫掠管在参数 u 处的截面半径（底座半径略小于帽檐圈中心半径，完全藏入厚绒帽檐内）。 */
+export function evalNaiwaHatConeRadius(u) {
+  return mix(NAIWA_HAT.brimRz - 0.008, 0.036, Math.pow(u, 0.82));
+}
 
 export function evalNaiwaHatCurve(t, out = V()) {
   const P = NAIWA_HAT.tail;
@@ -442,11 +498,11 @@ export function evalNaiwaSackSDF(x, y, z) {
 /* ==================== 肩臂 / 腿姿态求解（纯函数，引擎与单测共用） ==================== */
 export const NAIWA_SPINE = Object.freeze({ pivotY: 0.900, pivotZ: 0.020, y0: 0.760, y1: 1.700 });
 export const NAIWA_ARM = Object.freeze({
-  shoulderX: 0.395,
-  shoulderY: 1.545,
+  shoulderX: 0.400,
+  shoulderY: 1.525,
   shoulderZ: 0.010,
   length: 0.700,
-  rootR: 0.112,
+  rootR: 0.120,
   wristR: 0.084,
   handTip: 0.150,
   handScale: 1.30,
@@ -499,6 +555,8 @@ export function solveNaiwaArmCurve(side, shoulder, target, { wristDir = null, re
   const inward = Math.max(0, -side * dn.x);
   const p1 = shoulder.clone().addScaledVector(t0, L * 0.34 + slack * 0.25);
   p1.x += side * (slack * out * 0.40 + 0.10 * fwd + 0.12 * inward);
+  // 抬手越高、越向内（捂眼 / 托腮），肘部越向前送出，袖根绕开颈侧与翻领
+  p1.z += 0.12 * smooth(0.40, 0.66, dn.y) * (0.4 + inward);
   const p2 = wrist.clone().addScaledVector(wd, -(L * 0.28 + slack * 0.20));
   p2.x += side * (slack * out * 0.30 + 0.07 * fwd + 0.10 * inward);
   return { p0: shoulder.clone(), p1, p2, p3: wrist, wristDir: wd, reachClamped: dist >= maxD - 1e-6 };
@@ -637,7 +695,7 @@ export function computeNaiwaShieldTarget(side, amt = 1) {
   return {
     arcX: side * arc * 0.16,
     arcZ: arc * 0.26,
-    target: V(e.x + side * 0.080, e.y - 0.060, e.z + 0.250),
+    target: V(e.x + side * 0.080, e.y - 0.060, e.z + 0.268),
     wristDir: V(-side * 0.45, 0.88, 0.10).normalize(),
     back: V(side * 0.10, 0.05, 1).normalize(),
   };
@@ -1080,15 +1138,15 @@ function buildPompom(radius, isLow) {
 }
 
 function buildHatBrim(isLow) {
+  // 帽檐圈：帽子局部 y=0 平面内的椭圆环（全宽包住头顶，比眼平面处的头宽更宽，自然外挑）
   const N = isLow ? 64 : 112;
   const centers = [], normals = [];
-  const y = NAIWA_HAT.brimY;
   for (let i = 0; i < N; i++) {
     const th = (i / N) * Math.PI * 2;
-    const r = sectionRadius(evalNaiwaBodySDF, th, y);
-    const rr = r + NAIWA_HAT.brimTube * 0.42;
-    centers.push(V(Math.cos(th) * rr, y, Math.sin(th) * rr));
-    normals.push(V(Math.cos(th), 0, Math.sin(th)));
+    const nx = Math.cos(th) / NAIWA_HAT.brimR, nz = Math.sin(th) / NAIWA_HAT.brimRz;
+    const nl = Math.hypot(nx, nz) || 1;
+    centers.push(V(Math.cos(th) * NAIWA_HAT.brimR, 0, Math.sin(th) * NAIWA_HAT.brimRz));
+    normals.push(V(nx / nl, 0, nz / nl));
   }
   return buildSweep(centers, normals, {
     closed: true,
@@ -1116,7 +1174,7 @@ function buildHatCone(baseR, isLow) {
     radial: isLow ? 18 : 28,
     capEnd: true,
     radiusAt: (u, phi) => {
-      const r = mix(baseR, 0.034, Math.pow(u, 0.82));
+      const r = baseR > 0 ? mix(baseR, 0.036, Math.pow(u, 0.82)) : evalNaiwaHatConeRadius(u);
       const fold = 1 + 0.06 * Math.sin(u * Math.PI) * Math.cos(phi) + 0.025 * Math.sin(phi * 4 + u * 9) * smooth(0.25, 0.75, u);
       return [r * fold, r * fold * 0.97];
     },
@@ -1149,7 +1207,7 @@ function buildMiniGift(boxMat, ribbonMat, w, h, d, isLow) {
 export function buildNaiwaSculptGeometries(isLow = false) {
   const r = isLow ? 0.62 : 1;
   const R = (n) => Math.max(8, Math.round(n * r));
-  const hatBase = sectionRadius(evalNaiwaBodySDF, 0, NAIWA_HAT.brimY) + 0.010;
+  const hatBase = 0;
   return {
     body: buildSdfGeometry(evalNaiwaBodySDF, [-0.66, 0.66, 0.40, 2.24, -0.60, 0.66], [R(66), R(92), R(62)], { aoH: [0.02, 0.05] }),
     coat: buildSdfGeometry(evalNaiwaCoatSDF, [-0.68, 0.68, 0.50, 1.72, -0.60, 0.68], [R(68), R(62), R(64)], { aoH: [0.02, 0.05] }),
@@ -1487,8 +1545,8 @@ function createDynamicTube(segs, radial) {
   geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3).setUsage(THREE.DynamicDrawUsage));
   geo.setAttribute("aGrad", new THREE.BufferAttribute(grad, 1));
   geo.setIndex(index);
-  const T = V(), N = V(), B = V(), C = V(), prevN = V(1, 0, 0);
-  function update(centerAt, tangentAt, radiusAt, gradAt = null, refNormal = null) {
+  const T = V(), N = V(), B = V(), C = V(), prevN = V(1, 0, 0), hookN = V();
+  function update(centerAt, tangentAt, radiusAt, gradAt = null, refNormal = null, normalHook = null) {
     if (refNormal) prevN.copy(refNormal);
     else prevN.set(1, 0, 0);
     for (let i = 0; i <= segs; i++) {
@@ -1510,9 +1568,11 @@ function createDynamicTube(segs, radial) {
         pos[k] = C.x + nx * r;
         pos[k + 1] = C.y + ny * r;
         pos[k + 2] = C.z + nz * r;
-        nor[k] = nx;
-        nor[k + 1] = ny;
-        nor[k + 2] = nz;
+        hookN.set(nx, ny, nz);
+        if (normalHook) normalHook(pos[k], pos[k + 1], pos[k + 2], hookN);
+        nor[k] = hookN.x;
+        nor[k + 1] = hookN.y;
+        nor[k + 2] = hookN.z;
         grad[i * ring + j] = g;
       }
     }
@@ -1801,11 +1861,11 @@ export function createNaiwaLive(canvas) {
   const hat = new THREE.Group();
   hat.name = "naiwa-santa-hat";
   headInner.add(hat);
-  hat.rotation.z = NAIWA_HAT.tilt;
-  hat.position.set(0.0, 0.0, 0.0);
+  // 以帽檐圈中心为枢轴的微幅右倾 + 前沿微抬（旧版绕身体原点旋转会把帽子整体甩向右侧）
+  hat.position.set(0, NAIWA_HAT.brimY, 0);
+  hat.rotation.set(NAIWA_HAT.tiltX, 0, NAIWA_HAT.tiltZ);
   add(hat, geos.hatBrim, furMat, hitHead, 2);
   const hatTail = new THREE.Group();
-  hatTail.position.set(0, NAIWA_HAT.brimY, 0);
   hat.add(hatTail);
   add(hatTail, geos.hatCone, redMat, hitHead, 2);
   const pompom = add(hatTail, geos.pompom, furMat, hitHead, 3);
@@ -2150,6 +2210,20 @@ export function createNaiwaLive(canvas) {
     S.hatRzV += 2.4;
   }
 
+  // 袖管贴身处法线柔和融合为外套表面法线：袖身与衣身在肩头 / 体侧同一明暗连续过渡，消除生硬隆起棱线
+  const cnP = V(), cnN = V(), cnQ = new THREE.Quaternion(), cnQi = new THREE.Quaternion();
+  function sleeveContactNormal(px, py, pz, n) {
+    cnQ.identity().slerp(qSpine, smooth(NAIWA_SPINE.y0, NAIWA_SPINE.y1, py));
+    cnQi.copy(cnQ).invert();
+    cnP.set(px, py - PIVOT.y, pz - PIVOT.z).applyQuaternion(cnQi);
+    cnP.y += PIVOT.y;
+    cnP.z += PIVOT.z;
+    const w = evalNaiwaContactBlend(cnP, cnN);
+    if (w <= 0.001) return;
+    cnN.applyQuaternion(cnQ);
+    n.lerp(cnN, w).normalize();
+  }
+
   /* ---------- 逐帧 ---------- */
   const qSpine = new THREE.Quaternion();
   const eSpine = new THREE.Euler(0, 0, 0, "YXZ");
@@ -2484,6 +2558,7 @@ export function createNaiwaLive(canvas) {
         (u) => evalNaiwaSleeveRadius(u),
         null,
         V(0, 0, 1),
+        sleeveContactNormal,
       );
       arm.hand.matrix.copy(pose.hand);
       arm.cuff.matrix.copy(pose.cuff);
