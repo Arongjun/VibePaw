@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import { getSafeLocalStorage } from "./safe-storage.js";
+
 export const AI_DISABLED_TOOLS_KEY = "vibepaw.aiDisabledTools";
 
 export const AI_TOOLS_CATALOG = Object.freeze([
@@ -34,25 +36,44 @@ export function getAiToolColor(id) {
   return getAiToolMeta(id).color;
 }
 
-export function loadDisabledAiTools(storage = typeof localStorage !== "undefined" ? localStorage : null) {
-  const set = new Set();
-  if (!storage) return set;
+/**
+ * Missing key is a confirmed empty list. A thrown read, corrupt JSON, or a
+ * non-array value is fail-closed so callers do not treat it as "nothing disabled".
+ */
+export function readDisabledAiToolsState(storage = getSafeLocalStorage()) {
+  if (!storage || typeof storage.getItem !== "function") {
+    return { ok: false, missing: false, disabledTools: [] };
+  }
+  let raw;
   try {
-    const raw = storage.getItem(AI_DISABLED_TOOLS_KEY);
-    if (!raw) return set;
+    raw = storage.getItem(AI_DISABLED_TOOLS_KEY);
+  } catch {
+    return { ok: false, missing: false, disabledTools: [] };
+  }
+  if (raw === null) return { ok: true, missing: true, disabledTools: [] };
+  try {
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) {
-      for (const item of parsed) {
-        if (typeof item === "string" && item.trim()) {
-          set.add(item.trim());
-        }
-      }
+    if (!Array.isArray(parsed)) return { ok: false, missing: false, disabledTools: [] };
+    const disabledTools = [];
+    const seen = new Set();
+    for (const item of parsed) {
+      if (typeof item !== "string") continue;
+      const id = item.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      disabledTools.push(id);
     }
-  } catch {}
-  return set;
+    return { ok: true, missing: false, disabledTools };
+  } catch {
+    return { ok: false, missing: false, disabledTools: [] };
+  }
 }
 
-export function saveDisabledAiTools(disabledSet, storage = typeof localStorage !== "undefined" ? localStorage : null) {
+export function loadDisabledAiTools(storage = getSafeLocalStorage()) {
+  return new Set(readDisabledAiToolsState(storage).disabledTools);
+}
+
+export function saveDisabledAiTools(disabledSet, storage = getSafeLocalStorage()) {
   if (!storage) return;
   try {
     const list = [...disabledSet].filter((id) => typeof id === "string" && id.trim());

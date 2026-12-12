@@ -9,6 +9,13 @@ import {
   decodePetInput as decodeDemoPetInput,
   InvalidBodyArchetypeError as DemoBodyArchetypeError,
 } from "../docs/pet/pet-blueprint.js";
+import { AI_DISABLED_TOOLS_KEY, readDisabledAiToolsState } from "../src/ai-tools.js";
+import { createAutostartNudgeController } from "../src/autostart-nudge.js";
+import { hasPriorInstallStorage } from "../src/default-pet.js";
+import { createEncourageEngine } from "../src/encourage-engine.js";
+import { applyStartupAiMonitor, getSafeLocalStorage, readStorageItem } from "../src/safe-storage.js";
+import { createStatsTracker } from "../src/vibe-card.js";
+import { createStarPromptController } from "../src/star-prompt.js";
 import {
   AGENT_SAFE_RANGES,
   ARCHETYPES,
@@ -699,7 +706,15 @@ function desktopHarness(overrides = {}) {
     showUpdateToast: msg => messages.push(msg),
     applyAgentPetOutcome: async (res) => res?.pet ?? null,
     undoLastAgentPetChange: async () => {},
-    localStorage: { setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    localStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: key => storage.delete(key),
+    },
+    applyStartupAiMonitor,
+    readDisabledAiToolsState,
+    readStorageItem,
+    getSafeLocalStorage() { return ctx.localStorage; },
     setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; }, clearTimeout: id => timers.delete(id),
     ...overrides,
   };
@@ -710,6 +725,8 @@ function desktopHarness(overrides = {}) {
     part("const MAX_SAVED_CUSTOM_PETS", "function showPetArchetypeImportError"),
     part("async function switchSkin", "const RECOMMEND_SCALES"),
     part("function scheduleTraySync", "async function resetScaleToRecommended"),
+    part("function applyBootAiMonitor", "function applyAiStatuses"),
+    part("function handleMcpPayload", "function triggerLocalDismiss"),
   ].join("\n"), ctx);
   return { ...ctx, messages, storage, timers };
 }
@@ -957,17 +974,283 @@ test("manual switch invalidates plaza timeout, slow loads and late fetches, tray
 test("AI preferences are sent before startup awaits the library, model or autostart", () => {
   const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
   const start = app.slice(app.indexOf("async function start()"));
-  const sync = start.indexOf("syncAiMonitorBackend();");
-  assert.ok(sync > start.indexOf("S.aiDisabledTools = loadDisabledAiTools()") && sync < start.indexOf("await "));
-  assert.equal(start.match(/syncAiMonitorBackend\(\);/g).length, 1);
-  assert.match(start, /applyStartupAiMonitor\(localStorage\)/);
+  const bootCall = start.indexOf("applyBootAiMonitor(");
+  assert.ok(bootCall > start.indexOf("SAFE_LOCAL_STORAGE") && bootCall < start.indexOf("await "));
+  assert.equal(start.match(/applyBootAiMonitor\(/g).length, 1);
+  const bootFn = app.slice(app.indexOf("function applyBootAiMonitor"), app.indexOf("function syncAiMonitorBackend"));
+  assert.match(bootFn, /syncAiMonitorBackend\(\)/);
+  assert.match(bootFn, /readDisabledAiToolsState\(/);
+  assert.doesNotMatch(bootFn, /await /);
   assert.match(app, /invoke\("set_ai_monitor_prefs"/);
-  assert.match(app, /S\.aiMonitorConfirmed === false \? false : !!S\.aiEnabled/);
+  assert.match(app, /S\.aiMonitorConfirmed === true && S\.aiDisabledToolsOk === true && !!S\.aiEnabled/);
+  assert.match(app, /hasPriorInstallStorage\(SAFE_LOCAL_STORAGE\)/);
+  assert.match(app, /getSafeLocalStorage\(\)/);
+  assert.doesNotMatch(app, /globalThis\.localStorage/);
   assert.doesNotMatch(app, /set_ai_monitor_enabled/);
   assert.doesNotMatch(app, /mergeWithDisk:\s*false/);
   assert.match(app, /invoke\("load_custom_pets_store", \{\}\)/);
+  assert.match(app, /vibepaw\.customPets\.migratedV1/);
   assert.doesNotMatch(app, /get_custom_pets_store/);
   assert.doesNotMatch(app, /\{\s*\.\.\.norm,\s*id:\s*replaceId\s*\}/);
   assert.match(app, /expectedExistingId: replaceId/);
   assert.match(app, /writePlazaPet\("overwrite_plaza_pet", code, norm, expectedExistingId\)/);
+});
+
+test("a throwing localStorage getter does not crash boot and stays fail-closed", () => {
+  const scope = {};
+  Object.defineProperty(scope, "localStorage", {
+    configurable: true,
+    get() { throw new Error("SecurityError"); },
+  });
+  const inert = {
+    getItem() { return null; },
+    setItem() {},
+    removeItem() {},
+    key() { return null; },
+    get length() { return 0; },
+  };
+  let storage;
+  assert.doesNotThrow(() => { storage = getSafeLocalStorage(scope); });
+  assert.equal(storage, null);
+  assert.doesNotThrow(() => {
+    assert.equal(hasPriorInstallStorage(storage), false);
+    const safeStore = storage || inert;
+    createStatsTracker({ storage: safeStore });
+    createStarPromptController({ storage: safeStore });
+    createAutostartNudgeController({ storage: safeStore });
+    createEncourageEngine({ storage: safeStore });
+  });
+  const calls = [];
+  const h = desktopHarness({
+    invoke(cmd, args) {
+      calls.push([cmd, args]);
+      return Promise.resolve();
+    },
+  });
+  assert.doesNotThrow(() => h.applyBootAiMonitor(storage));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "set_ai_monitor_prefs");
+  assert.equal(calls[0][1].enabled, false);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+});
+
+test("a corrupt or unreadable disabled-tool list never sends enabled true", () => {
+  const calls = [];
+  const h = desktopHarness({
+    invoke(cmd, args) {
+      calls.push([cmd, args]);
+      return Promise.resolve();
+    },
+  });
+  const corrupt = {
+    getItem(key) {
+      if (key === "vibepaw.aiMonitor") return "1";
+      if (key === AI_DISABLED_TOOLS_KEY) return "{bad";
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(corrupt);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+  assert.equal(calls.at(-1)[1].enabled, false);
+  h.syncAiMonitorBackend();
+  assert.equal(calls.every(([, args]) => args.enabled === false), true);
+
+  calls.length = 0;
+  const throwing = {
+    getItem(key) {
+      if (key === AI_DISABLED_TOOLS_KEY) throw new Error("denied");
+      if (key === "vibepaw.aiMonitor") return null;
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(throwing);
+  assert.equal(calls.some(([, args]) => args?.enabled === true), false);
+  assert.equal(h.S.aiMonitorConfirmed, true);
+  assert.equal(h.S.aiDisabledToolsOk, false);
+
+  calls.length = 0;
+  const open = {
+    getItem(key) {
+      if (key === "vibepaw.aiMonitor") return "1";
+      if (key === AI_DISABLED_TOOLS_KEY) return JSON.stringify(["grok"]);
+      return null;
+    },
+  };
+  h.applyBootAiMonitor(open);
+  assert.equal(calls.at(-1)[1].enabled, true);
+  assert.deepEqual([...calls.at(-1)[1].disabledTools], ["grok"]);
+});
+
+test("stale or revision-less pet snapshots cannot resurrect a deleted pet", async () => {
+  const deleted = normalizePetBlueprint(PET_PRESETS[0]);
+  const survivor = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") {
+        return { version: 1, revision: 1, pets: [deleted, survivor], activeCustomPetId: deleted.id };
+      }
+      if (cmd === "sync_custom_pets_store") throw new Error("mirror write");
+      return {};
+    },
+  });
+  h.S.customPets = [survivor];
+  h.S.activeCustomPetId = survivor.id;
+  h.S.activeCustomPet = survivor;
+  h.S.customPetsRevision = 5;
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([survivor]));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", survivor.id);
+  const mirror = h.storage.get("vibepaw.customPets");
+  const active = h.storage.get("vibepaw.activeCustomPetId");
+
+  assert.equal(await h.pullCustomPetsFromDisk(), null);
+  assert.equal(h.applyDiskPetSnapshot({ pets: [deleted], activeCustomPetId: deleted.id }), false);
+  h.handleMcpPayload({
+    action: "apply_custom_pet",
+    operation: "apply",
+    pet: deleted,
+    pets: [deleted, survivor],
+    activeCustomPetId: deleted.id,
+    revision: 2,
+  });
+  h.handleMcpPayload({
+    action: "apply_custom_pet",
+    operation: "patch",
+    pet: deleted,
+    pets: [deleted],
+    activeCustomPetId: deleted.id,
+  });
+
+  assert.deepEqual(h.S.customPets.map((p) => p.id), [survivor.id]);
+  assert.equal(h.S.activeCustomPetId, survivor.id);
+  assert.equal(h.S.customPetsRevision, 5);
+  assert.equal(h.storage.get("vibepaw.customPets"), mirror);
+  assert.equal(h.storage.get("vibepaw.activeCustomPetId"), active);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+});
+
+test("startup with a newer disk library does not merge the browser mirror back", async () => {
+  const deleted = normalizePetBlueprint(PET_PRESETS[0]);
+  const survivor = normalizePetBlueprint(PET_PRESETS[1]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") {
+        return { version: 1, revision: 4, pets: [survivor], activeCustomPetId: survivor.id };
+      }
+      if (cmd === "sync_custom_pets_store") throw new Error("resurrected");
+      throw new Error(cmd);
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([deleted, survivor]));
+  h.localStorage.setItem("vibepaw.activeCustomPetId", deleted.id);
+  h.S.customPets = [deleted];
+  h.S.activeCustomPetId = deleted.id;
+  h.S.activeCustomPet = deleted;
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  assert.equal(calls.filter(([cmd]) => cmd === "load_custom_pets_store").length, 1);
+  assert.deepEqual(Object.keys(calls.find(([cmd]) => cmd === "load_custom_pets_store")[1]), []);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+  assert.equal(h.S.customPets.some((p) => p.id === deleted.id), false);
+  assert.equal(h.S.customPets.some((p) => p.id === survivor.id), true);
+  assert.equal(h.S.activeCustomPetId, survivor.id);
+  assert.equal(h.localStorage.getItem("vibepaw.customPets.migratedV1"), "1");
+  assert.equal(JSON.parse(h.storage.get("vibepaw.customPets")).some((p) => p.id === deleted.id), false);
+});
+
+test("an empty disk migrates a browser mirror once and later deletes stay deleted", async () => {
+  const pet = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  let library = [];
+  let revision = 0;
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "load_custom_pets_store") return { version: 1, revision, pets: library, activeCustomPetId: null };
+      if (cmd === "sync_custom_pets_store") {
+        library = args.pets;
+        revision = 1;
+        return { version: 1, revision, pets: library, activeCustomPetId: args.activeCustomPetId || null };
+      }
+      throw new Error(cmd);
+    },
+  });
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([pet]));
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  const synced = calls.filter(([cmd]) => cmd === "sync_custom_pets_store");
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0][1].mergeWithDisk, true);
+  assert.equal(synced[0][1].pets[0].id, pet.id);
+  assert.equal(h.localStorage.getItem("vibepaw.customPets.migratedV1"), "1");
+  calls.length = 0;
+  library = [];
+  revision = 4;
+  h.localStorage.setItem("vibepaw.customPets", JSON.stringify([pet]));
+  await h.bootCustomPetsFromDisk(h.localStorage);
+  assert.equal(calls.some(([cmd]) => cmd === "sync_custom_pets_store"), false);
+  assert.equal(h.S.customPets.some((item) => item.id === pet.id), false);
+});
+
+test("failed overwrite refresh cancels confirmation and does not send a second overwrite", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const existing = { ...incoming, id: "stable" };
+  const imports = [];
+  let failRefresh = false;
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      if (cmd === "load_custom_pets_store") {
+        if (failRefresh) throw new Error("refresh failed");
+        return { version: 1, revision: 3, pets: [existing], activeCustomPetId: existing.id };
+      }
+      if (cmd === "import_custom_pet") {
+        imports.push(args);
+        if (!args.allowOverwrite) throw `already_exists:${existing.id}:${existing.name}`;
+        failRefresh = true;
+        throw `overwrite_target_mismatch:${existing.id}:${existing.name}`;
+      }
+      if (cmd === "sync_custom_pets_store" || cmd === "overwrite_plaza_pet") throw new Error(cmd);
+      return { revision: 3 };
+    },
+  });
+  h.S.customPets = [existing];
+  await h.importCustomPetBlueprint(incoming);
+  const prompt = h.messages.at(-1);
+  assert.match(prompt.kind, /custom-conflict/);
+  await prompt.actions[0].onClick();
+  const last = h.messages.at(-1);
+  assert.match(last.text, /请重试/);
+  assert.doesNotMatch(last.text, /作品库已更新/);
+  assert.equal(last.actions, undefined);
+  assert.equal(h.S.customConflict, null);
+  assert.equal(imports.length, 2);
+  assert.equal(imports.filter((args) => args.allowOverwrite).length, 1);
+});
+
+test("plaza overwrite refresh failure does not open a second confirm", async () => {
+  const incoming = normalizePetBlueprint(PET_PRESETS[0]);
+  const calls = [];
+  const h = desktopHarness({
+    async invoke(cmd, args) {
+      calls.push([cmd, args]);
+      if (cmd === "fetch_plaza_pet_by_code") return { ok: true, pet: { blueprint: incoming, author: "广场玩家", name: incoming.name } };
+      if (cmd === "load_custom_pets_store") throw new Error("refresh failed");
+      if (cmd === "adopt_plaza_pet") return { status: "already_exists", existingId: "stable", existingName: incoming.name, revision: 2 };
+      if (cmd === "overwrite_plaza_pet") throw `overwrite_target_mismatch:moved:${incoming.name}`;
+      throw new Error(cmd);
+    },
+  });
+  await h.adoptPlazaByCode("VP-ABC123");
+  await h.messages.at(-1).actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const ask = h.messages.at(-1);
+  assert.match(ask.text, /要用广场版本覆盖/);
+  await ask.actions[0].onClick();
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve));
+  const last = h.messages.at(-1);
+  assert.match(last.text, /请重试/);
+  assert.doesNotMatch(last.text, /作品库已更新/);
+  assert.equal(h.S.customConflict, null);
+  assert.equal(calls.filter(([cmd]) => cmd === "overwrite_plaza_pet").length, 1);
 });

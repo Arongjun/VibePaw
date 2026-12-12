@@ -6,6 +6,18 @@
  * and an unconfirmed AI preference must never default to scanning.
  */
 
+/** Access localStorage without letting a throwing getter abort the caller. */
+export function getSafeLocalStorage(scope = globalThis) {
+  try {
+    if (scope == null) return null;
+    const storage = scope.localStorage;
+    if (!storage || typeof storage.getItem !== "function") return null;
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
 export function readStorageItem(storage, key) {
   try {
     if (!storage || typeof storage.getItem !== "function") return { ok: false, value: null };

@@ -11,6 +11,7 @@ import {
   getAiToolColor,
   getAiToolMeta,
   loadDisabledAiTools,
+  readDisabledAiToolsState,
   saveDisabledAiTools,
   toggleDisabledAiTool,
 } from "../src/ai-tools.js";
@@ -126,6 +127,39 @@ test("backend dynamic status.name (e.g. Grok Build) passes through menu entries 
   assert.equal(offEntries.find((e) => e.id === "grok").enabled, false);
   assert.equal(offEntries.find((e) => e.id === "cursor").enabled, true);
   assert.equal(offEntries.filter((e) => e.enabled).length, 11);
+});
+
+test("disabled-tool reads distinguish a missing key from a bad read", () => {
+  const store = createMemoryStorage();
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: true, missing: true, disabledTools: [] });
+  assert.equal(loadDisabledAiTools(store).size, 0);
+
+  store.setItem(AI_DISABLED_TOOLS_KEY, JSON.stringify([" grok ", "grok", ""]));
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: true, missing: false, disabledTools: ["grok"] });
+
+  store.setItem(AI_DISABLED_TOOLS_KEY, "{");
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: false, missing: false, disabledTools: [] });
+  store.setItem(AI_DISABLED_TOOLS_KEY, JSON.stringify({ nope: true }));
+  assert.deepEqual(readDisabledAiToolsState(store), { ok: false, missing: false, disabledTools: [] });
+
+  const throwing = { getItem() { throw new Error("denied"); } };
+  assert.deepEqual(readDisabledAiToolsState(throwing), { ok: false, missing: false, disabledTools: [] });
+  assert.equal(loadDisabledAiTools(throwing).size, 0);
+  assert.deepEqual(readDisabledAiToolsState(null), { ok: false, missing: false, disabledTools: [] });
+});
+
+test("getSafeLocalStorage returns null when the localStorage getter throws", async () => {
+  const { getSafeLocalStorage } = await import("../src/safe-storage.js");
+  const scope = {};
+  Object.defineProperty(scope, "localStorage", {
+    configurable: true,
+    get() { throw new Error("SecurityError"); },
+  });
+  assert.equal(getSafeLocalStorage(scope), null);
+  assert.equal(getSafeLocalStorage(null), null);
+  const blocked = { getItem() { throw new Error("denied"); } };
+  const holder = { localStorage: blocked };
+  assert.equal(getSafeLocalStorage(holder), blocked);
 });
 
 test("a blocked preference store fails closed and never starts AI scanning", async () => {
