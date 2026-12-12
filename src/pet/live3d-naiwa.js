@@ -891,7 +891,7 @@ export const NAIWA_SACK_NECK = Object.freeze({
   squeeze: 0.34,
   bunch: Object.freeze([0.100, 0.092, 0.094]),
   // 布褶尾（相对束结中心）：攥握时垂在拳下，垂搭在肩后时顺着后背垂下
-  tail: Object.freeze([0.015, -0.250, 0.200]),
+  tail: Object.freeze([0.060, -0.198, 0.300]),
   tailR0: 0.036,
   tailR1: 0.104,
   // 垂搭在肩后时布褶尾朝外后下方垂落（离开外套后背）
@@ -2222,7 +2222,7 @@ export function buildNaiwaSculptGeometries(isLow = false) {
     foot: buildSdfGeometry(evalNaiwaFootSDF, [-0.19, 0.19, -0.15, 0.10, -0.16, 0.40], [R(36), R(24), R(52)], { aoH: [0.010, 0.024] }),
     sack: buildSack(isLow),
     sackBunch: (() => {
-      const g = buildSdfGeometry(evalNaiwaSackBunchSDF, [-0.19, 0.19, -0.40, 0.12, -0.13, 0.37], [R(54), R(74), R(70)], { aoH: [0.008, 0.020], relaxFlips: true });
+      const g = buildSdfGeometry(evalNaiwaSackBunchSDF, [-0.19, 0.19, -0.40, 0.12, -0.13, 0.46], [R(54), R(74), R(83)], { aoH: [0.008, 0.020], relaxFlips: true });
       const p = g.attributes.position, ao = g.attributes.aAO;
       const cav = new Float32Array(p.count);
       for (let i = 0; i < p.count; i++) {

@@ -858,6 +858,58 @@ test("typing / mouse / AI / shield / peek / pet / cheer turn the body square to 
   assert.ok(neckTop < NAIWA_ARM.shoulderY + 0.30, `held sack neck lies flat over the shoulder (top ${neckTop.toFixed(3)})`);
 });
 
+test("gripped 5-pleat sack flounce hangs fully in front of the left front lapel trim: zero white fur inside the open wine cavity", () => {
+  // 攥握态（侧身待机）布兜：束结 + 5 褶空心布筒（内腔按实心填满计算，任何白绒顶点落进敞口暗腔都算穿模）
+  const S = NAIWA_SACK_NECK;
+  const T = V(...S.tail);
+  const L = T.length();
+  const M = naiwaSackBunchMatrix(1);
+  const inv = M.clone().invert();
+  // 保守外包络：束结椭球 ∪ 褶脊最大外鼓（×1.12）的张口布筒，敞口下摆荷叶边 +8%
+  const envelope = (l) => {
+    const hu = l.dot(T) / (L * L);
+    const h = clamp(hu, 0, 1);
+    const radial = l.clone().addScaledVector(T, -h).length();
+    let tube = radial - (S.tailR0 + (S.tailR1 - S.tailR0) * Math.pow(h, 0.95)) * 1.12;
+    if (hu > 1.08) tube = Math.max(tube, (hu - 1.08) * L);
+    if (hu < 0) tube = Math.max(tube, -hu * L);
+    const e = Math.hypot(l.x / S.bunch[0], l.y / S.bunch[1], l.z / S.bunch[2]);
+    return { tube, knot: (e - 1) * Math.min(...S.bunch) };
+  };
+  // 1) 前襟白绒边全部真实网格顶点 → 布兜实心外包络：零进入，保持正净空
+  const trimPos = GEOS.trim.attributes.position.array, trimNor = GEOS.trim.attributes.normal.array;
+  let minEnv = Infinity, minTube = Infinity, inside = 0;
+  for (let k = 0; k < trimPos.length; k += 3) {
+    const l = V(trimPos[k], trimPos[k + 1], trimPos[k + 2]).applyMatrix4(inv);
+    const { tube, knot } = envelope(l);
+    minTube = Math.min(minTube, tube);
+    minEnv = Math.min(minEnv, tube, knot);
+    if (Math.min(tube, knot) < 0) inside++;
+  }
+  // 2) 布兜（束结 + 5 褶布筒 + 内腔）全部顶点 → 白绒边真实网格（最近顶点法向符号距离）：全部在绒边外侧
+  const bunchPos = GEOS.sackBunch.attributes.position.array;
+  let minBunch = Infinity, bunchIn = 0;
+  for (let k = 0; k < bunchPos.length; k += 3) {
+    const p = V(bunchPos[k], bunchPos[k + 1], bunchPos[k + 2]).applyMatrix4(M);
+    let bd = Infinity, bi = -1;
+    for (let j = 0; j < trimPos.length; j += 3) {
+      const dx = p.x - trimPos[j], dy = p.y - trimPos[j + 1], dz = p.z - trimPos[j + 2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bd) { bd = d2; bi = j; }
+    }
+    const side = (p.x - trimPos[bi]) * trimNor[bi] + (p.y - trimPos[bi + 1]) * trimNor[bi + 1] + (p.z - trimPos[bi + 2]) * trimNor[bi + 2];
+    const d = Math.sign(side) * Math.sqrt(bd);
+    minBunch = Math.min(minBunch, d);
+    if (d < 0) bunchIn++;
+  }
+  console.log(`[naiwa flounce gate] trimVerts→bunchEnvelope min=${minEnv.toFixed(4)} trimVerts→pleatedTube min=${minTube.toFixed(4)} trimVertsInside=${inside} sackBunchVerts→trim min=${minBunch.toFixed(4)} sackBunchVertsInside=${bunchIn}`);
+  assert.equal(inside, 0, "no white lapel trim vertex inside the gripped sack bunch / open flounce cavity");
+  assert.ok(minEnv > 0.001, `lapel trim keeps a positive clearance from the gripped sack bunch (${minEnv.toFixed(4)})`);
+  assert.ok(minTube > 0.008, `pleated flounce tube hangs clearly in front of the lapel trim (${minTube.toFixed(4)})`);
+  assert.equal(bunchIn, 0, "no sack bunch vertex sinks into the white lapel trim");
+  assert.ok(minBunch > 0.002, `sack bunch vertices stay outside the lapel trim (${minBunch.toFixed(4)})`);
+});
+
 test("Santa hat hugs the round head: full-width brim tipped up at the front over a high rounded forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
   const brim = GEOS.hatBrim.attributes.position.array;
   let minX = Infinity, maxX = -Infinity, sumX = 0;
