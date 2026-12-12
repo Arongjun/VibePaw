@@ -434,8 +434,8 @@ struct TickOutcome {
     sync_native: bool,
 }
 
-struct OverlayInstance {
-    window: WebviewWindow,
+struct OverlayInstance<W = WebviewWindow> {
+    window: W,
     created_generation: u64,
     destroyed: watch::Receiver<bool>,
     placed: Option<BoundDisplay>,
@@ -443,9 +443,8 @@ struct OverlayInstance {
     guard: Option<std::thread::JoinHandle<()>>,
 }
 
-#[derive(Default)]
-struct Lifecycle {
-    overlay: Option<OverlayInstance>,
+struct Lifecycle<W = WebviewWindow> {
+    overlay: Option<OverlayInstance<W>>,
     retiring: Option<watch::Receiver<bool>>,
 }
 
@@ -464,7 +463,10 @@ impl SnowState {
 
     fn from_config(config: SnowSceneConfig) -> Self {
         Self {
-            lifecycle: Mutex::new(Lifecycle::default()),
+            lifecycle: Mutex::new(Lifecycle {
+                overlay: None,
+                retiring: None,
+            }),
             inner: Mutex::new(Inner::new(config)),
         }
     }
@@ -1516,36 +1518,29 @@ enum EndReason {
     Destroyed,
 }
 
-fn end_overlay<R: tauri::Runtime>(
+fn end_overlay<R: tauri::Runtime, W: OverlayWindow>(
     app: &AppHandle<R>,
     state: &SnowState,
-    life: &mut Lifecycle,
+    life: &mut Lifecycle<W>,
     created_generation: u64,
     reason: EndReason,
 ) -> Result<(), String> {
-    let (streams, disabled) = {
+    let ended = {
         let mut inner = lock(state);
-        let Some(streams) = inner.end_generation(created_generation) else {
-            return Ok(());
+        inner
+            .end_generation(created_generation)
+            .map(|streams| (streams, inner.config.clone()))
+    };
+    let Some((streams, disabled)) = ended else {
+        // A failed destroy leaves the exact old instance even after its session ends.
+        return if reason == EndReason::Destroyed {
+            retire_overlay(life, created_generation, false)
+        } else {
+            Ok(())
         };
-        (streams, inner.config.clone())
     };
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
-    let mut closed = Ok(());
-    if life
-        .overlay
-        .as_ref()
-        .is_some_and(|w| w.created_generation == created_generation)
-    {
-        if let Some(overlay) = life.overlay.take() {
-            let wait_for_window = reason != EndReason::Destroyed;
-            if wait_for_window {
-                let _ = overlay.window.hide();
-                closed = overlay.window.destroy().map_err(|err| err.to_string());
-            }
-            life.retiring = Some(retire_overlay(overlay, wait_for_window));
-        }
-    }
+    let closed = retire_overlay(life, created_generation, reason != EndReason::Destroyed);
     let persisted = if reason == EndReason::Disabled {
         Ok(())
     } else {
@@ -1570,11 +1565,61 @@ enum ConfigCommit {
     ),
 }
 
-fn retire_overlay(overlay: OverlayInstance, wait_for_window: bool) -> watch::Receiver<bool> {
-    retirement_barrier(
+trait OverlayWindow {
+    fn is_registered(&self) -> bool;
+    fn force_passthrough(&self);
+    fn hide(&self);
+    fn destroy(&self) -> Result<(), String>;
+}
+
+impl OverlayWindow for WebviewWindow {
+    fn is_registered(&self) -> bool {
+        self.app_handle().get_webview_window(self.label()).is_some()
+    }
+
+    fn force_passthrough(&self) {
+        let _ = set_native_passthrough(self, true);
+    }
+
+    fn hide(&self) {
+        let _ = WebviewWindow::hide(self);
+    }
+
+    fn destroy(&self) -> Result<(), String> {
+        WebviewWindow::destroy(self).map_err(|err| format!("无法销毁飘雪层: {err}"))
+    }
+}
+
+fn retire_overlay<W: OverlayWindow>(
+    life: &mut Lifecycle<W>,
+    created_generation: u64,
+    request_destroy: bool,
+) -> Result<(), String> {
+    let Some(overlay) = life
+        .overlay
+        .as_ref()
+        .filter(|w| w.created_generation == created_generation)
+    else {
+        return Ok(());
+    };
+    let win = &overlay.window;
+    let mut wait_for_window = false;
+    if request_destroy && win.is_registered() {
+        win.force_passthrough();
+        win.hide();
+        match win.destroy() {
+            Ok(()) => wait_for_window = true,
+            // A failed enqueue may never deliver Destroyed; keep the old instance.
+            Err(err) if win.is_registered() => return Err(err),
+            Err(_) => {}
+        }
+    }
+    let overlay = life.overlay.take().expect("matching overlay is present");
+    life.retiring = Some(retirement_barrier(
         wait_for_window.then_some(overlay.destroyed),
         [overlay.poll, overlay.guard],
-    )
+    ));
+    Ok(())
 }
 
 fn retirement_barrier(
@@ -1639,12 +1684,44 @@ fn commit_on_main(
     state: &Arc<SnowState>,
     change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
 ) -> ConfigCommit {
-    let mut life = lifecycle_lock(state);
+    commit_lifecycle(
+        app,
+        state,
+        &mut lifecycle_lock(state),
+        change,
+        save_state_config,
+        |life, gen| create_overlay(app, state, life, gen),
+        |life, gen| sync_overlay_on_main(app, state, life, gen),
+    )
+}
+
+fn commit_lifecycle<W: OverlayWindow>(
+    app: &AppHandle<impl tauri::Runtime>,
+    state: &SnowState,
+    life: &mut Lifecycle<W>,
+    change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
+    save: impl FnOnce(&SnowSceneConfig) -> Result<(), String>,
+    create: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
+    sync: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
+) -> ConfigCommit {
     // Wry enqueues destroy(); wait for the label to be released and old workers joined.
     if let Some(closed) = life.retiring.take() {
         if !*closed.borrow() {
             life.retiring = Some(closed.clone());
             return ConfigCommit::Wait(closed);
+        }
+    }
+    let gen = lock(state).generation;
+    if let Some(old) = life
+        .overlay
+        .as_ref()
+        .filter(|w| w.created_generation != gen)
+    {
+        if let Err(err) = retire_overlay(life, old.created_generation, true) {
+            return ConfigCommit::Done(Err(err), None);
+        }
+        if let Some(closed) = &life.retiring {
+            return ConfigCommit::Wait(closed.clone());
         }
     }
     let result = (|| {
@@ -1653,7 +1730,7 @@ fn commit_on_main(
             (change(&inner.config), inner.config.enabled, inner.active)
         };
         next.interactive_mode = false;
-        save_state_config(&next)?;
+        save(&next)?;
         let enabling = next.enabled && !active;
         let disabling = !next.enabled && (was_enabled || active);
         let gen = {
@@ -1670,15 +1747,15 @@ fn commit_on_main(
             inner.generation
         };
         if enabling {
-            if let Err(err) = create_overlay(app, state, &mut life, gen) {
-                let cleanup = end_overlay(app, state, &mut life, gen, EndReason::Failed);
+            if let Err(err) = create(life, gen) {
+                let cleanup = end_overlay(app, state, life, gen, EndReason::Failed);
                 return Err(failure_with_cleanup(err, cleanup));
             }
         } else if disabling {
-            end_overlay(app, state, &mut life, gen, EndReason::Disabled)?;
+            end_overlay(app, state, life, gen, EndReason::Disabled)?;
             return Ok(snapshot(state));
         } else if active {
-            sync_overlay_on_main(app, state, &mut life, gen)?;
+            sync(life, gen)?;
         }
         emit_state(app, state, true, true, None);
         Ok(snapshot(state))
@@ -3179,6 +3256,157 @@ mod tests {
                 .unwrap()
                 .unwrap();
         });
+    }
+
+    #[test]
+    fn failed_overlay_destroy_without_event_retries_before_reusing_label() {
+        use std::cell::Cell;
+
+        const DESTROY_ERR: &str = "failed to enqueue destroy";
+        struct MockOverlay<'a> {
+            registered: &'a Cell<bool>,
+            passthrough: Cell<bool>,
+            visible: Cell<bool>,
+            failures_left: Cell<usize>,
+            destroy_calls: Cell<usize>,
+        }
+
+        impl OverlayWindow for &MockOverlay<'_> {
+            fn is_registered(&self) -> bool {
+                self.registered.get()
+            }
+
+            fn force_passthrough(&self) {
+                self.passthrough.set(true);
+            }
+
+            fn hide(&self) {
+                self.visible.set(false);
+            }
+
+            fn destroy(&self) -> Result<(), String> {
+                self.destroy_calls.set(self.destroy_calls.get() + 1);
+                let left = self.failures_left.get();
+                if left != 0 {
+                    self.failures_left.set(left - 1);
+                    return Err(DESTROY_ERR.into());
+                }
+                Ok(())
+            }
+        }
+
+        let registered = Cell::new(true);
+        let new_window = |failures| MockOverlay {
+            registered: &registered,
+            passthrough: Cell::new(false),
+            visible: Cell::new(true),
+            failures_left: Cell::new(failures),
+            destroy_calls: Cell::new(0),
+        };
+        let old = new_window(3);
+        let replacement = new_window(1);
+        let (did_destroy, destroyed) = watch::channel(false);
+        let (replacement_destroyed, replacement_watch) = watch::channel(false);
+        let instance = |window, created_generation, destroyed| OverlayInstance {
+            window,
+            created_generation,
+            destroyed,
+            placed: None,
+            poll: None,
+            guard: None,
+        };
+        let mut life = Lifecycle {
+            overlay: Some(instance(&old, 7, destroyed)),
+            retiring: None,
+        };
+        let state = SnowState::from_config(SnowSceneConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        {
+            let mut inner = lock(&state);
+            inner.generation = 7;
+            inner.active = true;
+        }
+        let app = tauri::test::mock_app();
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("snow-scene.json");
+        let commit = |life: &mut Lifecycle<_>, enabled| {
+            commit_lifecycle(
+                app.handle(),
+                &state,
+                life,
+                &|current| SnowSceneConfig {
+                    enabled,
+                    ..current.clone()
+                },
+                |next| save_config_at(&config, next),
+                |life, gen| {
+                    assert!(life.overlay.is_none() && !registered.replace(true));
+                    life.overlay = Some(instance(&replacement, gen, replacement_watch.clone()));
+                    lock(&state).active = true;
+                    Ok(())
+                },
+                |_, _| panic!("no live overlay to sync"),
+            )
+        };
+
+        for (attempt, enabled) in [(1, false), (2, false), (3, true)] {
+            assert!(matches!(
+                commit(&mut life, enabled),
+                ConfigCommit::Done(Err(err), None) if err == DESTROY_ERR
+            ));
+            assert!(life.retiring.is_none() && !*did_destroy.borrow());
+            assert_eq!(life.overlay.as_ref().unwrap().created_generation, 7);
+            assert!(registered.get() && old.passthrough.get() && !old.visible.get());
+            assert_eq!(old.destroy_calls.get(), attempt);
+            assert!(!snapshot(&state).enabled);
+        }
+
+        let ConfigCommit::Wait(retired) = commit(&mut life, true) else {
+            panic!("successful destroy must wait for its Destroyed event");
+        };
+        assert!(life.overlay.is_none() && registered.get() && !*retired.borrow());
+        assert!(matches!(commit(&mut life, true), ConfigCommit::Wait(_)));
+        assert_eq!(old.destroy_calls.get(), 4);
+
+        let wait = |retired| {
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), wait_retired(retired))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
+        };
+        registered.set(false);
+        end_overlay(app.handle(), &state, &mut life, 7, EndReason::Destroyed).unwrap();
+        did_destroy.send_replace(true);
+        wait(retired);
+        assert!(
+            matches!(commit(&mut life, true), ConfigCommit::Done(Ok(cfg), None) if cfg.enabled)
+        );
+        let new_gen = life.overlay.as_ref().unwrap().created_generation;
+        assert_ne!(new_gen, 7);
+        end_overlay(app.handle(), &state, &mut life, 7, EndReason::Destroyed).unwrap();
+        assert!(registered.get() && lock(&state).session_live(new_gen));
+
+        // A native Destroyed after a failed enqueue also cleans up the retained instance.
+        assert!(matches!(
+            commit(&mut life, false),
+            ConfigCommit::Done(Err(_), None)
+        ));
+        registered.set(false);
+        end_overlay(
+            app.handle(),
+            &state,
+            &mut life,
+            new_gen,
+            EndReason::Destroyed,
+        )
+        .unwrap();
+        replacement_destroyed.send_replace(true);
+        assert!(life.overlay.is_none());
+        wait(life.retiring.take().unwrap());
     }
 
     #[test]
