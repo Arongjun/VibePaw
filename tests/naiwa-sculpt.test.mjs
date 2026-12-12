@@ -105,6 +105,13 @@ import {
   naiwaDeskDemand,
   naiwaDeskRevealSettled,
   stepNaiwaDeskReveal,
+  NAIWA_MOUSE_INTENT,
+  NAIWA_CURSOR_LOOK,
+  createNaiwaMouseIntent,
+  stepNaiwaMouseIntent,
+  naiwaCursorLook,
+  naiwaStanceRate,
+  naiwaIdleGaze,
 } from "../src/pet/live3d-naiwa.js";
 import { NATIVE_HEADWEAR_RULES, createDesignerMouse3D, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
 import { LEGACY_LIVE3D_ALIASES } from "../src/pet/live3d.js";
@@ -1650,14 +1657,17 @@ test("on-demand desk: idle / AI thinking / petting / edge-peek / grabbed / aslee
   assert.ok(!src.includes("createKeyboardReveal"), "Santa Naiwa uses its own on-demand reveal");
   assert.match(src, /deskOn = naiwaDeskDemand\(\{ show, typing, mousing, petting, peeking: peeking \|\| ep\.amt > 0\.02, grabbed, asleep \}\)/);
   assert.match(src, /const typing = show && \(held\.size > 0 \|\| t - lastKeyAt < NAIWA_DESK\.keyHoldMs\)/);
-  assert.match(src, /return now - \(state\.lastMouse \?\? -1e12\) < NAIWA_DESK\.mouseHoldMs/);
+  // 只有「连续摸鼠标」状态机激活后才算 mousing（零星划过鼠标不弹鼠标）
+  assert.match(src, /stepNaiwaMouseIntent\(mouseIntent, \{ now: t, lastMouse: show \? state\.lastMouse : -1e12, mouseDown: show && !!state\.mouseDown \}\)/);
+  assert.match(src, /return mouseIntent\.active;/);
   const kit = read("src/pet/theme-kit.js");
   assert.ok(kit.includes("export function createKeyboardReveal(board, mouse)"), "shared reveal for the other 7 pets untouched");
 });
 
-test("on-demand desk: typing pops the keyboard in with a ~200ms elastic reveal and tucks it away ~1.4s after the last key; isAnimating covers the transition", () => {
-  assert.equal(NAIWA_DESK.keyHoldMs, 1400);
-  assert.equal(NAIWA_DESK.mouseHoldMs, 1400);
+test("on-demand desk: typing pops the keyboard in with a ~200ms elastic reveal and has it fully tucked away ~1.4s after the last key; isAnimating covers the transition", () => {
+  assert.equal(NAIWA_DESK.keyHoldMs, 1100);
+  assert.equal(NAIWA_DESK.mouseHoldMs, 1000);
+  assert.equal(NAIWA_MOUSE_INTENT.releaseMs, NAIWA_DESK.mouseHoldMs);
   let lastKey = -1e9;
   const tr = simulateDesk((t) => {
     if (t >= 500 && t <= 1500 && Math.floor(t / 110) !== Math.floor((t - 1000 / 60) / 110)) lastKey = t;
@@ -1672,19 +1682,19 @@ test("on-demand desk: typing pops the keyboard in with a ~200ms elastic reveal a
   assert.equal(at(tr, 1700).kb, 1, "keyboard stays fully shown while typing");
   assert.ok(tr.every((s) => s.mouse === 0), "typing alone never shows the mouse");
   const off = tr.find((s) => s.t > 1500 && !s.kbOn);
-  assert.ok(off.t - lastKey >= NAIWA_DESK.keyHoldMs - 20 && off.t - lastKey <= NAIWA_DESK.keyHoldMs + 20, "keyboard starts hiding ~1.4s after the last key");
+  assert.ok(off.t - lastKey >= NAIWA_DESK.keyHoldMs - 20 && off.t - lastKey <= NAIWA_DESK.keyHoldMs + 20, "keyboard starts hiding ~1.1s after the last key");
   assert.equal(at(tr, lastKey + NAIWA_DESK.keyHoldMs + 1200).kb, 0, "keyboard fully tucked away (reveal 0) after stopping");
   // 过渡期间 isAnimating 必须为 true（低功耗节流不会卡在中间帧）
   for (const s of tr) if (s.kb > 0 && s.kb < 1) assert.equal(s.kbSettled, false, `mid-transition frame must keep animating (t=${s.t.toFixed(0)})`);
   const src = read("src/pet/live3d-naiwa.js");
-  assert.match(src, /\|\| !naiwaDeskRevealSettled\(deskKb, deskOn\.kb\) \|\| !naiwaDeskRevealSettled\(deskMouse, deskOn\.mouse\);/);
+  assert.match(src, /\|\| !naiwaDeskRevealSettled\(deskKb, deskOn\.kb\) \|\| !naiwaDeskRevealSettled\(deskMouse, deskOn\.mouse\)/);
   assert.match(src, /desk: \(\) => \(\{ kb: deskKb\.val, mouse: deskMouse\.val/);
 });
 
-test("on-demand desk: moving the mouse alone pops only the mouse; typing + mousing shows both with the ≥ 13.7px clear gap", () => {
+test("on-demand desk: sustained mousing alone pops only the mouse; typing + mousing shows both with the ≥ 13.7px clear gap", () => {
   const tr = simulateDesk((t) => ({ mousing: t >= 300 && t <= 1500 }), { until: 3500 });
   assert.equal(at(tr, 1400).mouse, 1, "mouse fully shown while mousing");
-  assert.ok(tr.every((s) => s.kb === 0), "keyboard stays hidden while only the mouse moves");
+  assert.ok(tr.every((s) => s.kb === 0), "keyboard stays hidden while only the mouse is in use");
   assert.equal(at(tr, 3400).mouse, 0, "mouse tucked away after it rests");
   const both = simulateDesk(() => ({ typing: true, mousing: true }), { until: 800 });
   assert.ok(at(both, 800).kb === 1 && at(both, 800).mouse === 1, "typing + mousing shows both");
@@ -1717,4 +1727,153 @@ test("front view: zero red ridge over the belly top — one clean open arc from 
   let maxStep = 0;
   for (let y = 2.05; y >= 1.70; y -= 0.005) maxStep = Math.max(maxStep, Math.abs(evalNaiwaBodyFrontZ(0, y - 0.005) - evalNaiwaBodyFrontZ(0, y)));
   assert.ok(maxStep < 0.012, `smooth front face profile (max dz per 5mm=${maxStep.toFixed(4)})`);
+});
+
+/* ---------- 实机手感：只有连续摸鼠标才出鼠标；空闲光标在左侧保持原版侧身瞟人（与引擎同一套纯函数逐帧组合） ---------- */
+// events(tMs) -> { move, down, key, relX }：move = 本帧 lastMouse 刷新；down = 鼠标按住；key = 本帧按键；relX = 光标相对奶蛙头部竖轴的 NDC 偏移（null = 无光标）
+function simulateInteraction(events, { until, dt = 1 / 60 } = {}) {
+  const intent = createNaiwaMouseIntent();
+  const kb = { val: 0, vel: 0 }, ms = { val: 0, vel: 0 };
+  const ease = (k) => 1 - Math.exp(-dt * k);
+  let lastMouse = -1e9, lastKey = -1e9, ptrMovedAt = -1e12, ptrSeen = NaN;
+  let sideAmt = 1, followAmt = 0, dirX = 0, gazeX = NAIWA_STANCE.gazeX, gazeY = NAIWA_STANCE.gazeY;
+  const trace = [];
+  for (let t = 0; t <= until + 1e-6; t += dt * 1000) {
+    const e = events(t) || {};
+    if (e.move || (e.down && !trace.at(-1)?.down)) lastMouse = t; // app 在 pointer / mousedown 时刷新 lastMouseMove
+    if (e.key) lastKey = t;
+    const mousing = stepNaiwaMouseIntent(intent, { now: t, lastMouse, mouseDown: !!e.down });
+    const typing = t - lastKey < NAIWA_DESK.keyHoldMs;
+    const on = naiwaDeskDemand({ typing, mousing });
+    stepNaiwaDeskReveal(kb, on.kb, dt);
+    stepNaiwaDeskReveal(ms, on.mouse, dt);
+    const follow = Number.isFinite(e.relX) && !(t - lastKey < 800);
+    if (follow && e.relX !== ptrSeen) { ptrSeen = e.relX; ptrMovedAt = t; }
+    const sideIdle = naiwaShouldStandSideways({ typing, mousing });
+    const look = naiwaCursorLook({ relX: follow ? e.relX : null, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle });
+    const sideOn = sideIdle && !look.lookRight;
+    sideAmt += ((sideOn ? 1 : 0) - sideAmt) * ease(naiwaStanceRate(sideOn, sideIdle && look.lookRight));
+    const sideW = sideAmt * sideAmt * (3 - 2 * sideAmt);
+    const followOn = follow && look.followCursor;
+    followAmt += ((followOn ? 1 : 0) - followAmt) * ease(followOn ? 12 : 8);
+    dirX += ((followOn ? Math.tanh(e.relX * 0.9) : 0) - dirX) * ease(12);
+    const [gx, gy] = naiwaIdleGaze({ dirX, dirY: 0, followAmt, sideW });
+    gazeX += (gx - gazeX) * ease(18);
+    gazeY += (gy - gazeY) * ease(18);
+    trace.push({ t, down: !!e.down, mousing, typing, side: look.side, kb: kb.val, mouse: ms.val, sideW, dirX, followAmt, gazeX, gazeY, mouseSettled: naiwaDeskRevealSettled(ms, on.mouse) });
+  }
+  return trace;
+}
+const span = (tr, a, b) => tr.filter((s) => s.t >= a && s.t <= b);
+const maxStep = (tr, k) => tr.reduce((m, s, i) => (i ? Math.max(m, Math.abs(s[k] - tr[i - 1][k])) : 0), 0);
+
+test("real-desk feel 1: brief / sporadic mouse moves and single clicks never pop the mouse (mouseVis = 0, kbVis = 0)", () => {
+  const cases = {
+    "0.25s move then rest": (t) => ({ move: t >= 200 && t < 450 }),
+    "two 0.25s flicks 0.5s apart": (t) => ({ move: (t >= 200 && t < 450) || (t >= 950 && t < 1200) }),
+    "occasional single moves every 0.4s": (t) => ({ move: Math.floor(t / 400) !== Math.floor((t - 1000 / 60) / 400) }),
+    "single click": (t) => ({ down: t >= 300 && t < 420 }),
+    "two clicks 1.3s apart": (t) => ({ down: (t >= 300 && t < 400) || (t >= 1600 && t < 1700) }),
+    "cursor resting on the left": () => ({ relX: -0.6 }),
+    "cursor resting on the right": () => ({ relX: 0.5 }),
+  };
+  for (const [name, ev] of Object.entries(cases)) {
+    const tr = simulateInteraction(ev, { until: 3200 });
+    const peak = Math.max(...tr.map((s) => s.mouse));
+    console.log(`[naiwa feel 1] ${name}: peak mouseVis=${peak.toFixed(3)} peak kbVis=${Math.max(...tr.map((s) => s.kb)).toFixed(3)}`);
+    assert.ok(tr.every((s) => s.mouse === 0 && s.kb === 0 && !s.mousing), `${name}: mouse and keyboard stay hidden`);
+  }
+});
+
+test("real-desk feel 2: idle cursor on the left keeps the original 1:1 side stance + right side-eye; on the right the head and eyes softly follow, back on the left it returns", () => {
+  // 0–3s 光标在奶蛙左侧轻移（每段 0.25s，未达连续操鼠阈值）；3.0–3.3s 挪到右侧后停住；4.6s 起停在右侧静置；7.0–7.3s 挪回左侧
+  const relAt = (t) => {
+    if (t < 3000) return -0.55 - 0.1 * Math.sin(Math.floor(t / 250) * 1.7) * (Math.floor(t / 250) % 3 === 0 ? 1 : 0);
+    if (t < 3300) return mix(-0.55, 0.5, (t - 3000) / 300);
+    if (t < 7000) return 0.5;
+    if (t < 7300) return mix(0.5, -0.6, (t - 7000) / 300);
+    return -0.6;
+  };
+  function mix(a, b, u) { return a + (b - a) * u; }
+  const moving = (t) => (t >= 500 && t < 750) || (t >= 1500 && t < 1750) || (t >= 3000 && t < 3300) || (t >= 7000 && t < 7300);
+  const tr = simulateInteraction((t) => ({ relX: moving(t) || t >= 3000 ? relAt(t) : relAt(Math.floor(t / 1000) * 1000), move: moving(t) }), { until: 9000 });
+  const left = at(tr, 2900), right = at(tr, 4500), back = at(tr, 9000);
+  const leftSpan = span(tr, 0, 2950);
+  assert.ok(leftSpan.every((s) => s.side === "left" && s.mouse === 0 && s.kb === 0 && s.sideW >= 0.95), "cursor on the left: full side stance, keyboard and mouse hidden");
+  assert.ok(leftSpan.every((s) => Math.abs(s.gazeX - NAIWA_STANCE.gazeX) < 0.02 && s.followAmt < 0.01), "cursor on the left never pulls the eyes to stare left");
+  const m = measureNaiwaStanceEyes([left.gazeX, left.gazeY]);
+  const occl = measureNaiwaStanceEyes([left.gazeX, left.gazeY], { occlude: false });
+  const ratio = m.near.left / m.near.right, share = m.near.right / (m.near.left + m.near.right);
+  // 右侧：键鼠仍隐藏，侧身柔和回落，头与瞳仁转向右侧光标
+  assert.ok(span(tr, 0, 9000).every((s) => s.mouse === 0 && s.kb === 0), "cursor moves alone never pop the mouse or keyboard");
+  assert.ok(right.side === "right" && right.sideW < 0.1 && right.dirX > 0.3 && right.gazeX > 0.05, `cursor on the right: soft turn toward it (sideW=${right.sideW.toFixed(3)} dirX=${right.dirX.toFixed(3)} gaze=${right.gazeX.toFixed(3)})`);
+  // 静止超时：光标停在右侧超过 staleMs 后回到侧身瞟人
+  const stale = at(tr, 3300 + NAIWA_CURSOR_LOOK.staleMs + 900);
+  assert.ok(stale.side === "none" && stale.sideW >= 0.95, `resting cursor times out back to the side-eye stance (sideW=${stale.sideW.toFixed(3)})`);
+  assert.ok(back.side === "left" && back.sideW >= 0.95 && Math.abs(back.gazeX - NAIWA_STANCE.gazeX) < 0.02, `back on the left: full side stance again (sideW=${back.sideW.toFixed(3)})`);
+  const stepSide = maxStep(tr, "sideW"), stepGaze = maxStep(tr, "gazeX");
+  console.log(`[naiwa feel 2] left: sideW=${left.sideW.toFixed(3)} gazeX=${left.gazeX.toFixed(3)} near leftGreen=${m.near.left.toFixed(2)}px rightGreen=${m.near.right.toFixed(2)}px left/right=${ratio.toFixed(2)} rightShare=${(share * 100).toFixed(1)}% edgePupil=${occl.near.edgePupil}/${occl.far.edgePupil} · right: sideW=${right.sideW.toFixed(3)} dirX=${right.dirX.toFixed(3)} gazeX=${right.gazeX.toFixed(3)} · stale sideW=${stale.sideW.toFixed(3)} · back sideW=${back.sideW.toFixed(3)} gazeX=${back.gazeX.toFixed(3)} · max step sideW=${stepSide.toFixed(3)} gazeX=${stepGaze.toFixed(3)}`);
+  assert.ok(ratio > 2.0, `near eye: nose-side green clearly wider than the temple side (${ratio.toFixed(2)})`);
+  assert.ok(share >= 0.15 && share <= 0.22, `near eye: temple-side rim share 15%–22% (${(share * 100).toFixed(1)}%)`);
+  assert.ok(occl.near.edgePupil === 0 && occl.far.edgePupil === 0, "pupils stay inside the iris");
+  assert.ok(stepSide < 0.15 && stepGaze < 0.08, "every transition is smooth (no per-frame jumps)");
+  // 引擎接线：relX 取根节点竖轴头高锚点投影（转身不改变锚点），侧身 / 眼神 / 追踪走同一套纯函数
+  const src = read("src/pet/live3d-naiwa.js");
+  assert.ok(src.includes("const anchorX = headAnchor.set(0, HEAD_ANCHOR_Y, PET_Z).project(camera).x;") && src.includes("relX = ptrX - anchorX;"), "relX is measured against the pet's own head axis");
+  assert.ok(src.includes("const look = naiwaCursorLook({ relX, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });"), "engine uses naiwaCursorLook");
+  assert.ok(src.includes("let [gx, gy] = naiwaIdleGaze({ dirX: S.dirX, dirY: S.dirY, followAmt: S.followAmt, sideW });"), "engine uses naiwaIdleGaze");
+  assert.ok(src.includes("|| (S.sideAmt > 0.002 && S.sideAmt < 0.998) || Math.abs(S.gazeX - gx) > 0.003"), "side / gaze transitions keep isAnimating() true");
+  assert.equal(naiwaCursorLook({ relX: -0.051 }).side, "left");
+  assert.equal(naiwaCursorLook({ relX: -0.05 }).side, "right");
+  assert.equal(naiwaCursorLook({ relX: 0.4, idle: false }).lookRight, false, "typing / mousing keep the old cursor tracking");
+});
+
+test("real-desk feel 3: sustained mousing (≥ 0.75s continuous moves, or ≥ 2 clicks within 1s, or a 0.6s drag) pops the mouse; 1.3s after stopping it is gone", () => {
+  const paths = {
+    "0.75s continuous move": { ev: (t) => ({ move: t >= 300 && t < 1050 }), stop: 1050 },
+    "2 clicks within 1s": { ev: (t) => ({ down: (t >= 300 && t < 380) || (t >= 700 && t < 780) }), stop: 780 },
+    "0.7s drag": { ev: (t) => ({ down: t >= 300 && t < 1000, move: t >= 300 && t < 1000 }), stop: 1000 },
+  };
+  for (const [name, { ev, stop }] of Object.entries(paths)) {
+    const tr = simulateInteraction(ev, { until: stop + 2000 });
+    const peak = Math.max(...span(tr, 0, stop + 900).map((s) => s.mouse));
+    const firstOn = tr.find((s) => s.mousing);
+    const after = at(tr, stop + 1300);
+    console.log(`[naiwa feel 3] ${name}: mousing from ${firstOn.t.toFixed(0)}ms peak mouseVis=${peak.toFixed(3)} · +1.3s after stop mouseVis=${after.mouse.toFixed(4)} · kbVis max=${Math.max(...tr.map((s) => s.kb)).toFixed(3)} · sideW at peak=${Math.min(...span(tr, firstOn.t + 300, stop + 600).map((s) => s.sideW)).toFixed(3)}`);
+    assert.ok(peak >= 0.95, `${name}: mouse pops in (${peak.toFixed(3)})`);
+    assert.ok(after.mouse <= 0.01, `${name}: mouse gone 1.3s after stopping (${after.mouse.toFixed(4)})`);
+    assert.ok(tr.every((s) => s.kb === 0), `${name}: keyboard stays hidden`);
+    const off = tr.find((s) => s.t > stop && !s.mousing);
+    assert.ok(off.t - stop >= 950 && off.t - stop <= 1200, `${name}: sustained mousing ends ~1.0–1.2s after the last activity (${(off.t - stop).toFixed(0)}ms)`);
+    for (const s of tr) if (s.mouse > 0 && s.mouse < 1) assert.equal(s.mouseSettled, false, `${name}: mid-transition frame keeps animating`);
+    assert.ok(maxStep(tr, "mouse") < 0.2, `${name}: smooth reveal / fade`);
+  }
+  // 连续移动不足 0.6s 不触发；刚过 0.6s 才触发
+  const tr = simulateInteraction((t) => ({ move: t >= 0 && t < 2000 }), { until: 2000 });
+  const firstOn = tr.find((s) => s.mousing);
+  assert.ok(firstOn.t >= NAIWA_MOUSE_INTENT.sustainMs - 20 && firstOn.t <= NAIWA_MOUSE_INTENT.sustainMs + 40, `mousing triggers right at ~0.6s of continuous moves (${firstOn.t.toFixed(0)}ms)`);
+  // showKeyboard === false：app 传 lastMouse = -1e9 / mouseDown = false，引擎也屏蔽 → 连续摸鼠标也永不弹出
+  const st = createNaiwaMouseIntent();
+  for (let t = 0; t < 2000; t += 16) stepNaiwaMouseIntent(st, { now: t, lastMouse: -1e12, mouseDown: false });
+  assert.equal(st.active, false);
+  assert.equal(naiwaDeskDemand({ show: false, mousing: true, typing: true }).mouse, false);
+});
+
+test("real-desk feel 4: typing pops the keyboard right away (kbVis ≥ 0.95), 1.5s after the last key it is gone and the side stance is back (sideW ≥ 0.95)", () => {
+  const lastKeyT = 900;
+  const tr = simulateInteraction((t) => ({ key: t >= 300 && t <= lastKeyT && Math.floor(t / 110) !== Math.floor((t - 1000 / 60) / 110) }), { until: 3000 });
+  const keyAt = tr.filter((s) => s.typing).at(-1).t - NAIWA_DESK.keyHoldMs;
+  const peak = Math.max(...span(tr, 300, keyAt + 600).map((s) => s.kb));
+  const first = tr.find((s) => s.kb >= 0.95);
+  const typingSide = Math.min(...span(tr, 600, keyAt + 600).map((s) => s.sideW));
+  const after = at(tr, keyAt + 1500);
+  console.log(`[naiwa feel 4] kbVis≥0.95 at ${(first.t - 300).toFixed(0)}ms after the first key · peak=${peak.toFixed(3)} · typing sideW min=${typingSide.toFixed(3)} · +1.5s after last key: kbVis=${after.kb.toFixed(4)} sideW=${after.sideW.toFixed(3)} · mouse max=${Math.max(...tr.map((s) => s.mouse))}`);
+  assert.ok(first.t - 300 <= 260, "keyboard pops in quickly");
+  assert.ok(peak >= 0.95, `keyboard fully shown while typing (${peak.toFixed(3)})`);
+  assert.ok(typingSide < 0.05, "typing squares the body up to the keyboard");
+  assert.ok(after.kb <= 0.01, `keyboard gone 1.5s after the last key (${after.kb.toFixed(4)})`);
+  assert.ok(after.sideW >= 0.95, `back to the side stance (${after.sideW.toFixed(3)})`);
+  assert.ok(tr.every((s) => s.mouse === 0), "typing alone never shows the mouse");
+  console.log(`[naiwa feel 4] max per-frame step sideW=${maxStep(tr, "sideW").toFixed(3)} kbVis=${maxStep(tr, "kb").toFixed(3)}`);
+  assert.ok(maxStep(tr, "sideW") < 0.15 && maxStep(tr, "kb") < 0.2, "smooth keyboard and stance transitions");
 });

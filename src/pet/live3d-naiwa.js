@@ -1286,28 +1286,59 @@ export const NAIWA_STANCE = Object.freeze({
 });
 
 /**
- * 是否进入图 2 同款侧身待机站姿：只有在完全空闲（无打字 / 动鼠标 / AI 托腮 / AI 等待招手 / 捂眼 / 贴边 / 抓起 / 庆祝 / 摸头 / 招手）时才侧身；
- * 任何一项交互都让身体与双臂平滑回正朝向键鼠（引擎逐帧与单测共用）。
+ * 是否进入图 2 同款侧身待机站姿：只有在完全空闲（无打字 / 连续摸鼠标 / AI 托腮 / AI 等待招手 / 捂眼 / 贴边 / 抓起 / 庆祝 / 摸头 / 招手）时才侧身；
+ * 任何一项交互都让身体与双臂平滑回正朝向键鼠（引擎逐帧与单测共用）。lookRight = 空闲时光标在奶蛙右侧 / 正上方（见 naiwaCursorLook）。
  */
 export function naiwaShouldStandSideways(f = {}) {
   return !f.typing && !f.mousing && !f.aiThinking && !f.aiWaiting && !f.shielding && !f.peeking && !f.grabbed && !f.cheering && !f.petting
-    && (f.waveAmt ?? 0) < 0.05 && (f.peekAmt ?? 0) < 0.02;
+    && (f.waveAmt ?? 0) < 0.05 && (f.peekAmt ?? 0) < 0.02 && !f.lookRight;
 }
 
-/** 侧身权重平滑速率（进入侧身慢、回正快：一开始打字 / 动鼠标立刻丝滑回正）。 */
-export const NAIWA_STANCE_RATE = Object.freeze({ enter: 3.2, exit: 9.0 });
+/**
+ * 侧身权重平滑速率：进入侧身（停打 / 停止操鼠后回到原版侧身瞟人站姿）约 0.4s 丝滑转回；
+ * 打字 / 连续摸鼠标立刻快速回正（exit）；空闲时光标移到右侧只柔和回落（look），让头和眼慢慢转去看光标。
+ */
+export const NAIWA_STANCE_RATE = Object.freeze({ enter: 5.5, exit: 9.0, look: 4.0 });
+
+/**
+ * 空闲时光标与侧身瞟人神韵（圣诞奶蛙专属）：relX = 光标相对奶蛙头部竖轴的水平投影偏移（NDC，桌宠自身坐标，单调无跳变）。
+ * - 光标在左侧（relX < leftX）、无光标、或光标静止超过 staleMs：保持图 2 原版侧身站姿，双眼固定向右瞟用户（不被光标拉去左盯）；
+ * - 光标在右侧 / 正上方（relX >= leftX）：侧身柔和回落，头和瞳仁平滑转向右侧看光标；
+ * - 非空闲（打字 / 连续摸鼠标 / 托腮等）时沿用原有光标追踪。
+ */
+export const NAIWA_CURSOR_LOOK = Object.freeze({ leftX: -0.05, staleMs: 2500 });
+
+export function naiwaCursorLook({ relX = null, fresh = true, idle = true } = {}) {
+  const has = Number.isFinite(relX) && !!fresh;
+  const right = has && relX >= NAIWA_CURSOR_LOOK.leftX;
+  return {
+    side: !has ? "none" : right ? "right" : "left",
+    lookRight: !!idle && right,
+    followCursor: !idle || right,
+  };
+}
+
+/** 侧身权重本帧的平滑速率（sideOn 时 enter；仅因光标在右侧而回落时 look；其余交互回正 exit）。 */
+export function naiwaStanceRate(sideOn, lookOnly = false) {
+  return sideOn ? NAIWA_STANCE_RATE.enter : lookOnly ? NAIWA_STANCE_RATE.look : NAIWA_STANCE_RATE.exit;
+}
+
+/** 空闲眼神基准：光标追踪分量 + 侧身瞟人分量（侧身权重 1、追踪权重 0 时严格等于原版 gazeX / gazeY）。 */
+export function naiwaIdleGaze({ dirX = 0, dirY = 0, followAmt = 0, sideW = 0 } = {}) {
+  return [dirX * 0.24 * followAmt + NAIWA_STANCE.gazeX * sideW, -dirY * 0.14 * followAmt + NAIWA_STANCE.gazeY * sideW];
+}
 
 /**
  * 键鼠按需显隐（圣诞奶蛙专属，不改 theme-kit 对其余角色的默认行为）：
  * - 待机 / AI 托腮 / 摸头 / 贴边躲猫猫 / 抓起时键盘与鼠标完全隐藏（显隐值 0、visible = false），呈现纯享潮玩站姿；
- * - 打字（held / 距最近一次按键 < keyHoldMs）时紧凑圣诞键盘以弹性缩放渐显（约 200ms）浮现在身前；
- * - 动鼠标（mouseDown / 距最近一次移动 < mouseHoldMs）时只有小鼠标独立弹出；停止约 1.4s 后各自平滑收起。
+ * - 打字（held / 距最近一次按键 < keyHoldMs）时紧凑圣诞键盘以弹性缩放渐显（约 200ms）浮现在身前；停打约 1.1s 开始收起，约 1.4s 完全收回；
+ * - 只有「连续摸鼠标」（见 NAIWA_MOUSE_INTENT）时小鼠标才独立弹出；停止操鼠 mouseHoldMs 后约 0.25s 平滑淡出（零星划过鼠标绝不弹出）。
  */
 export const NAIWA_DESK = Object.freeze({
-  keyHoldMs: 1400,
-  mouseHoldMs: 1400,
+  keyHoldMs: 1100,
+  mouseHoldMs: 1000,
   rise: Object.freeze({ k: 210, d: 18.2 }),
-  fall: Object.freeze({ k: 165, d: 26.2 }),
+  fall: Object.freeze({ k: 676, d: 52 }),
   boardDrop: 0.30,
   boardTilt: 0.30,
   mouseDrop: 0.24,
@@ -1330,12 +1361,70 @@ export function stepNaiwaDeskReveal(st, on, dt) {
   const stepDt = Math.min(Number.isFinite(dt) && dt > 0 ? dt : 0, 0.032);
   if (stepDt > 0) {
     const { k, d } = on ? NAIWA_DESK.rise : NAIWA_DESK.fall;
-    st.vel += ((target - st.val) * k - st.vel * d) * stepDt;
-    st.val += st.vel * stepDt;
+    // 子步长 ≤ 1/120s：收起弹簧较硬，30fps 低功耗帧率下也保持临界阻尼、零正负抖动
+    const n = Math.ceil(stepDt * 120 - 1e-9);
+    const h = stepDt / n;
+    for (let i = 0; i < n; i++) {
+      st.vel += ((target - st.val) * k - st.vel * d) * h;
+      st.val += st.vel * h;
+    }
     if (target === 0 && st.val <= 0.004 && Math.abs(st.vel) < 0.04) { st.val = 0; st.vel = 0; }
     else if (target === 1 && Math.abs(1 - st.val) <= 0.003 && Math.abs(st.vel) < 0.04) { st.val = 1; st.vel = 0; }
   }
   return st;
+}
+
+/**
+ * 「连续摸鼠标」判定（圣诞奶蛙专属）：只有用户真的在持续操鼠时才弹出圣诞小鼠标，日常偶尔划过光标桌面不挂鼠标。
+ * 满足任一即进入持续操鼠态：
+ * 1. lastMouse 连续刷新（相邻刷新间隔 ≤ gapMs），累计连续活跃 ≥ sustainMs；
+ * 2. clickWindowMs 内 mouseDown 上升沿 ≥ clicks 次；或持续按住（拖动）≥ dragMs。
+ * 进入后任何移动 / 按住都续命；lastMouse 不再刷新且松开鼠标满 releaseMs 后退出。
+ */
+export const NAIWA_MOUSE_INTENT = Object.freeze({
+  gapMs: 350,
+  sustainMs: 600,
+  clickWindowMs: 1000,
+  clicks: 2,
+  dragMs: 600,
+  releaseMs: NAIWA_DESK.mouseHoldMs,
+});
+
+export function createNaiwaMouseIntent() {
+  return { seen: -1e12, runStart: -1e12, prevDown: false, downAt: -1e12, clicks: [], active: false, lastActivity: -1e12 };
+}
+
+/** 单帧推进连续操鼠状态机（引擎逐帧与单测共用）；返回是否处于持续操鼠态。 */
+export function stepNaiwaMouseIntent(st, { now, lastMouse, mouseDown } = {}) {
+  const C = NAIWA_MOUSE_INTENT;
+  const lm = Number.isFinite(lastMouse) ? lastMouse : -1e12;
+  const down = !!mouseDown;
+  if (lm > st.seen) {
+    if (lm - st.seen > C.gapMs) st.runStart = lm;
+    st.seen = lm;
+  } else if (lm < st.seen) {
+    // 键鼠被隐藏（app 传 -1e9）或时钟回绕：清空移动轨迹
+    st.seen = lm;
+    st.runStart = lm;
+  }
+  if (down && !st.prevDown) {
+    st.clicks.push(now);
+    st.downAt = now;
+  }
+  st.prevDown = down;
+  while (st.clicks.length && now - st.clicks[0] > C.clickWindowMs) st.clicks.shift();
+  const liveRun = now - st.seen <= C.gapMs;
+  const sustained = liveRun && st.seen - st.runStart >= C.sustainMs;
+  const clickBurst = st.clicks.length >= C.clicks;
+  const drag = down && now - st.downAt >= C.dragMs;
+  if (sustained || clickBurst || drag) st.active = true;
+  st.lastActivity = Math.max(st.lastActivity, st.seen, down ? now : -1e12);
+  if (st.active && !down && now - st.lastActivity >= C.releaseMs) {
+    st.active = false;
+    st.clicks.length = 0;
+    st.runStart = st.seen;
+  }
+  return st.active;
 }
 
 /** 显隐过渡是否仍在进行（过渡期间 isAnimating() 必须为 true，低功耗节流循环才不会卡在半透明中间帧）。 */
@@ -3255,6 +3344,9 @@ export function createNaiwaLive(canvas) {
   const held = new Set();
   const heldAt = new Map();
   let mouseNow = false;
+  const mouseIntent = createNaiwaMouseIntent();
+  // 光标静止检测（静止超过 NAIWA_CURSOR_LOOK.staleMs 视为「光标静置」，回到侧身瞟人站姿）
+  let ptrSeenX = NaN, ptrSeenY = NaN, ptrMovedAt = -1e12;
   let lastKeyAt = -1e9;
   let lastTick = performance.now();
   let lastSide = "L";
@@ -3350,17 +3442,18 @@ export function createNaiwaLive(canvas) {
     }
   }
 
-  function isMousing(state) {
+  /** 仅「连续摸鼠标」激活后才返回 true（状态机每帧由 frame() 推进，这里只读，不会重复推进）。 */
+  function isMousing(state = {}) {
     if (state.grabbed || state.petting || state.showKeyboard === false) return false;
     if ((state.sleep || 0) >= 0.35) return false;
-    const now = state.now ?? performance.now();
-    if (state.mouseDown) return true;
-    return now - (state.lastMouse ?? -1e12) < NAIWA_DESK.mouseHoldMs;
+    return mouseIntent.active;
   }
 
   const ray = new THREE.Raycaster();
   const ndc = new THREE.Vector2();
   const headWorld = V();
+  const headAnchor = V();
+  const HEAD_ANCHOR_Y = 1.98 * PET_SCALE;
   function hitTest(x, y) {
     const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1;
     ndc.set((x / w) * 2 - 1, -(y / h) * 2 + 1);
@@ -3482,6 +3575,7 @@ export function createNaiwaLive(canvas) {
       setTimeout(() => { S.jumpAt = performance.now(); }, 620);
     }
     const cheering = t < S.cheerUntil && !grabbed && !asleep;
+    stepNaiwaMouseIntent(mouseIntent, { now: t, lastMouse: show ? state.lastMouse : -1e12, mouseDown: show && !!state.mouseDown });
     const mousing = show && isMousing(state);
     mouseNow = mousing;
     const typing = show && (held.size > 0 || t - lastKeyAt < NAIWA_DESK.keyHoldMs);
@@ -3549,10 +3643,6 @@ export function createNaiwaLive(canvas) {
     S.grabAmt = to(S.grabAmt, grabbed, 14, 9);
     S.hoverAmt = to(S.hoverAmt, hover, 16, 10);
     S.peekAmt = ep.amt;
-    // 待机侧身：停止键鼠操作后平滑转到 3/4 朝左侧身站姿；一旦打字 / 动鼠标 / 托腮 / 捂眼 / 贴边 / 庆祝 / 抓起 / 摸头即平滑回正
-    const sideOn = naiwaShouldStandSideways({ typing, mousing, aiThinking, aiWaiting, shielding, peeking, grabbed, cheering, petting, waveAmt: S.waveAmt, peekAmt: ep.amt });
-    S.sideAmt = Number.isFinite(state.sideDebug) ? clamp(state.sideDebug, 0, 1) : to(S.sideAmt, sideOn, NAIWA_STANCE_RATE.enter, NAIWA_STANCE_RATE.exit);
-    const sideW = S.sideAmt * S.sideAmt * (3 - 2 * S.sideAmt);
     if (aiWaiting && t >= S.aiNextWaveAt) {
       S.waveAt = t;
       S.aiNextWaveAt = t + 1300;
@@ -3561,27 +3651,49 @@ export function createNaiwaLive(canvas) {
     S.waveAmt = to(S.waveAmt, wu >= 0 && wu < 1 && !shielding && !grabbed, 16, 10);
 
     // 光标跟随（仅眼神 + 轻柔身体转向，保持一体端正）
+    // relX：光标相对奶蛙头部竖轴的水平 NDC 偏移。锚点取根节点竖轴上的头高点（绕竖轴转身不改变其投影），零反馈、零跳变。
     let follow = false;
-    let pdx = 0, pdy = 0;
+    let pdx = 0, pdy = 0, relX = null;
+    let ptrRawX = NaN, ptrRawY = NaN, ptrEps = 0.5;
     if (sleepE < 0.85 && !(show && t - lastKeyAt < 800)) {
       if (state.pointer && Number.isFinite(state.pointer.x) && viewW > 2) {
         headFrame.getWorldPosition(headWorld).project(camera);
-        pdx = (state.pointer.x / viewW) * 2 - 1 - headWorld.x * ep.amt;
+        const anchorX = headAnchor.set(0, HEAD_ANCHOR_Y, PET_Z).project(camera).x;
+        const ptrX = (state.pointer.x / viewW) * 2 - 1;
+        pdx = ptrX - mix(anchorX, headWorld.x, ep.amt);
         pdy = headWorld.y - (1 - (state.pointer.y / viewH) * 2);
+        relX = ptrX - anchorX;
+        ptrRawX = state.pointer.x; ptrRawY = state.pointer.y;
         follow = true;
       } else if (Number.isFinite(state.screenPtrX) && Number.isFinite(state.screenPtrY)) {
+        // 仅有屏幕归一化光标（窗口位置未知）时退化为屏幕相对坐标
         pdx = clamp(state.screenPtrX, -1, 1) * 2;
         pdy = clamp(state.screenPtrY, -1, 1) * 1.3;
+        relX = pdx;
+        ptrRawX = state.screenPtrX; ptrRawY = state.screenPtrY; ptrEps = 0.0005;
         follow = true;
       } else if (state.screenPtr && Number.isFinite(state.screenPtr.x)) {
         pdx = clamp(state.screenPtr.x, -1, 1) * 2;
         pdy = clamp(state.screenPtr.y, -1, 1) * 1.3;
+        relX = pdx;
+        ptrRawX = state.screenPtr.x; ptrRawY = state.screenPtr.y; ptrEps = 0.0005;
         follow = true;
       }
     }
-    S.followAmt = to(S.followAmt, follow, 12, 8);
-    const fx = follow ? Math.tanh(pdx * 0.9) : 0;
-    const fy = follow ? Math.tanh(pdy * 0.6) : 0;
+    if (follow && (!(Math.abs(ptrRawX - ptrSeenX) <= ptrEps) || !(Math.abs(ptrRawY - ptrSeenY) <= ptrEps))) {
+      ptrSeenX = ptrRawX; ptrSeenY = ptrRawY; ptrMovedAt = t;
+    }
+    // 待机侧身：停止键鼠操作后平滑转到 3/4 朝左侧身站姿；一旦打字 / 连续摸鼠标 / 托腮 / 捂眼 / 贴边 / 庆祝 / 抓起 / 摸头即平滑回正。
+    // 空闲时光标在左侧 / 无光标 / 光标静置：保持原版侧身瞟人；光标在右侧 / 正上方：侧身柔和回落，头和眼转去看光标。
+    const sideIdle = naiwaShouldStandSideways({ typing, mousing, aiThinking, aiWaiting, shielding, peeking, grabbed, cheering, petting, waveAmt: S.waveAmt, peekAmt: ep.amt });
+    const look = naiwaCursorLook({ relX, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });
+    const sideOn = sideIdle && !look.lookRight;
+    S.sideAmt = Number.isFinite(state.sideDebug) ? clamp(state.sideDebug, 0, 1) : to(S.sideAmt, sideOn, NAIWA_STANCE_RATE.enter, naiwaStanceRate(false, sideIdle && look.lookRight));
+    const sideW = S.sideAmt * S.sideAmt * (3 - 2 * S.sideAmt);
+    const followOn = follow && look.followCursor;
+    S.followAmt = to(S.followAmt, followOn, 12, 8);
+    const fx = followOn ? Math.tanh(pdx * 0.9) : 0;
+    const fy = followOn ? Math.tanh(pdy * 0.6) : 0;
     S.dirX += (fx - S.dirX) * ease(dt, 12);
     S.dirY += (fy - S.dirY) * ease(dt, 12);
     S.mouseClick += ((state.mouseDown && mousing ? 1 : 0) - S.mouseClick) * ease(dt, 22);
@@ -3881,8 +3993,7 @@ export function createNaiwaLive(canvas) {
     S.open += ((cheering || jumpY > 0.05 ? 1 : 0) - S.open) * ease(dt, 18);
     S.shock += ((grabbed ? 1 : 0) - S.shock) * ease(dt, 18);
     const think = computeNaiwaThinkPose({ t, amt: S.aiThinkAmt });
-    let gx = S.dirX * 0.24 * S.followAmt + NAIWA_STANCE.gazeX * sideW;
-    let gy = -S.dirY * 0.14 * S.followAmt + NAIWA_STANCE.gazeY * sideW;
+    let [gx, gy] = naiwaIdleGaze({ dirX: S.dirX, dirY: S.dirY, followAmt: S.followAmt, sideW });
     if (S.typeAmt > 0.01) { gx = mix(gx, lastSide === "L" ? -0.08 : 0.08, S.typeAmt); gy = mix(gy, -0.07, S.typeAmt); }
     if (S.mouseAmt > 0.01) { gx = mix(gx, -0.20, S.mouseAmt * 0.6); gy = mix(gy, -0.12, S.mouseAmt * 0.6); }
     if (S.aiThinkAmt > 0.01) { gx = mix(gx, think.gazeX, S.aiThinkAmt); gy = mix(gy, think.gazeY, S.aiThinkAmt); }
@@ -3935,7 +4046,9 @@ export function createNaiwaLive(canvas) {
       || S.typeAmt > 0.01 && S.typeAmt < 0.99 || S.aiThinkAmt > 0.01 || S.peekAmt > 0.005 || Math.abs(S.hatRzV) > 0.02 || blinking
       || (ju >= 0 && ju < 1) || vfx.animating || sleep > 0.005 && sleep < 0.995 || S.followAmt > 0.01 && S.followAmt < 0.99
       || Math.abs(S.pitch - pitchT) > 0.004 || Math.abs(S.yaw - yawT) > 0.004 || Math.abs(S.roll - rollT) > 0.004
-      || !naiwaDeskRevealSettled(deskKb, deskOn.kb) || !naiwaDeskRevealSettled(deskMouse, deskOn.mouse);
+      || !naiwaDeskRevealSettled(deskKb, deskOn.kb) || !naiwaDeskRevealSettled(deskMouse, deskOn.mouse)
+      || (S.sideAmt > 0.002 && S.sideAmt < 0.998) || Math.abs(S.gazeX - gx) > 0.003 || Math.abs(S.gazeY - gy) > 0.003
+      || Math.abs(S.dirX - fx) > 0.003 || Math.abs(S.dirY - fy) > 0.003;
 
     themeCtrl.update(t * 0.001);
     applyDeskReveal(board, deskKb, NAIWA_DESK.boardDrop, NAIWA_DESK.boardTilt);
