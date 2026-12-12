@@ -500,7 +500,6 @@ struct OverlayInstance<W = WebviewWindow> {
     created_generation: u64,
     destroyed: watch::Receiver<bool>,
     applied_native: Option<NativeState>,
-    sibling_levels: SiblingLevels,
     poll: Option<std::thread::JoinHandle<()>>,
     guard: Option<std::thread::JoinHandle<()>>,
 }
@@ -508,6 +507,7 @@ struct OverlayInstance<W = WebviewWindow> {
 struct Lifecycle<W = WebviewWindow> {
     overlay: Option<OverlayInstance<W>>,
     retiring: Option<watch::Receiver<bool>>,
+    sibling_levels: SiblingLevels,
 }
 
 pub struct SnowState {
@@ -528,6 +528,7 @@ impl SnowState {
             lifecycle: Mutex::new(Lifecycle {
                 overlay: None,
                 retiring: None,
+                sibling_levels: SiblingLevels::default(),
             }),
             inner: Mutex::new(Inner::new(config)),
         }
@@ -1283,10 +1284,17 @@ impl RaisedSibling {
     fn restore(
         self,
         window: SiblingHandle,
-        current: Option<isize>,
+        current: impl FnOnce() -> Option<isize>,
         set_level: impl FnOnce(isize) -> bool,
-    ) -> bool {
-        window != self.window || current != Some(self.raised_to) || set_level(self.original)
+    ) -> Result<(), &'static str> {
+        if window != self.window {
+            return Ok(());
+        }
+        let current = current().ok_or("could not read current level")?;
+        if current == self.raised_to && !set_level(self.original) {
+            return Err("could not write or verify original level");
+        }
+        Ok(())
     }
 }
 
@@ -1446,14 +1454,14 @@ fn apply_native_state(
     Ok(())
 }
 
-fn native_handle(win: &WebviewWindow) -> tauri::Result<usize> {
+fn native_handle<R: tauri::Runtime>(win: &WebviewWindow<R>) -> tauri::Result<usize> {
     #[cfg(target_os = "macos")]
     return win.ns_window().map(|ns| ns as usize);
     #[cfg(target_os = "windows")]
     return win.hwnd().map(|hwnd| hwnd.0 as usize);
 }
 
-fn sibling_handle(win: &WebviewWindow) -> Option<SiblingHandle> {
+fn sibling_handle<R: tauri::Runtime>(win: &WebviewWindow<R>) -> Option<SiblingHandle> {
     let raw = native_handle(win).ok()?;
     #[cfg(target_os = "macos")]
     return native::sibling_handle(raw);
@@ -1465,6 +1473,7 @@ fn sibling_handle(win: &WebviewWindow) -> Option<SiblingHandle> {
 fn sync_window(
     app: &AppHandle,
     overlay: &mut OverlayInstance,
+    sibling_levels: &mut SiblingLevels,
     inner: &Inner,
 ) -> Result<(), String> {
     let Some(mut desired) = native_state(inner, overlay.created_generation) else {
@@ -1475,7 +1484,6 @@ fn sync_window(
             .and_then(|win| sibling_handle(&win))
     });
     let raw = native_handle(&overlay.window).map_err(|err| err.to_string())?;
-    let sibling_levels = &mut overlay.sibling_levels;
     apply_native_state(desired, &mut overlay.applied_native, |change| {
         let ok = match change {
             #[cfg(target_os = "macos")]
@@ -1502,7 +1510,9 @@ fn schedule_native_sync(app: &AppHandle, expected_gen: u64) {
     let _ = app.run_on_main_thread(move || {
         if let Some(state) = handle.try_state::<Arc<SnowState>>() {
             let mut life = lifecycle_lock(&state);
-            let _ = sync_overlay_on_main(&handle, &state, &mut life, expected_gen);
+            if let Err(err) = sync_overlay_on_main(&handle, &state, &mut life, expected_gen) {
+                eprintln!("{err}");
+            }
         }
     });
 }
@@ -1526,7 +1536,10 @@ fn sync_overlay_on_main(
             return Ok(());
         }
         let released = preempt_interaction(&mut inner, Instant::now());
-        (sync_window(app, overlay, &inner), released)
+        (
+            sync_window(app, overlay, &mut life.sibling_levels, &inner),
+            released,
+        )
     };
     if let Err(err) = result {
         let cleanup = end_overlay(app, state, life, expected_gen, EndReason::Failed);
@@ -1661,13 +1674,15 @@ fn create_overlay(
         tauri::WindowEvent::Destroyed => {
             if let Some(state) = app_handle.try_state::<Arc<SnowState>>() {
                 let mut life = lifecycle_lock(&state);
-                let _ = end_overlay(
+                if let Err(err) = end_overlay(
                     &app_handle,
                     &state,
                     &mut life,
                     created_generation,
                     EndReason::Destroyed,
-                );
+                ) {
+                    eprintln!("{err}");
+                }
             }
             did_destroy.send_replace(true);
         }
@@ -1682,13 +1697,12 @@ fn create_overlay(
         created_generation,
         destroyed,
         applied_native: None,
-        sibling_levels: SiblingLevels::default(),
         poll: None,
         guard: None,
     };
     let ready = {
         let inner = lock(state);
-        sync_window(app, &mut overlay, &inner)
+        sync_window(app, &mut overlay, &mut life.sibling_levels, &inner)
     };
     let ready = ready.and_then(|()| start_threads(app, state, &mut overlay));
     life.overlay = Some(overlay);
@@ -1713,13 +1727,13 @@ fn end_overlay<R: tauri::Runtime, W: OverlayWindow>(
     let Some(streams) = ended else {
         // A failed destroy leaves the exact old instance even after its session ends.
         return if reason == EndReason::Destroyed {
-            retire_overlay(life, created_generation, false)
+            retire_overlay(app, life, created_generation, false)
         } else {
             Ok(())
         };
     };
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
-    let closed = retire_overlay(life, created_generation, reason != EndReason::Destroyed);
+    let closed = retire_overlay(app, life, created_generation, reason != EndReason::Destroyed);
     emit_state(app, state, true, true, Some(streams));
     closed
 }
@@ -1744,8 +1758,39 @@ trait OverlayWindow {
     fn force_passthrough(&self);
     fn hide(&self);
     fn destroy(&self) -> Result<(), String>;
+
+    fn restore_siblings(
+        app: &AppHandle<impl tauri::Runtime>,
+        levels: &mut SiblingLevels,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut errors = Vec::new();
+            for (label, record) in SIBLINGS.into_iter().zip(&mut levels.raised) {
+                if let Some(raised) = *record {
+                    match Self::restore_sibling(app, label, raised) {
+                        Ok(()) => *record = None,
+                        Err(err) => errors.push(format!(
+                            "snow sibling level restore failed: {label}: {err}"
+                        )),
+                    }
+                }
+            }
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        let _ = (app, levels);
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
-    fn restore_sibling(&self, label: &str, raised: RaisedSibling);
+    fn restore_sibling(
+        app: &AppHandle<impl tauri::Runtime>,
+        label: &str,
+        raised: RaisedSibling,
+    ) -> Result<(), &'static str>;
 }
 
 impl OverlayWindow for WebviewWindow {
@@ -1770,61 +1815,58 @@ impl OverlayWindow for WebviewWindow {
     }
 
     #[cfg(target_os = "macos")]
-    fn restore_sibling(&self, label: &str, raised: RaisedSibling) {
-        if let Some(window) = self
-            .app_handle()
-            .get_webview_window(label)
-            .and_then(|win| sibling_handle(&win))
-        {
-            if !raised.restore(window, native::window_level(window.raw), |level| {
-                native::set_window_level(window.raw, level)
-            }) {
-                eprintln!("snow sibling level restore failed: {label}");
-            }
-        }
+    fn restore_sibling(
+        app: &AppHandle<impl tauri::Runtime>,
+        label: &str,
+        raised: RaisedSibling,
+    ) -> Result<(), &'static str> {
+        let Some(win) = app.get_webview_window(label) else {
+            return Ok(());
+        };
+        let window = sibling_handle(&win).ok_or("could not read window identity")?;
+        raised.restore(
+            window,
+            || native::window_level(window.raw),
+            |level| native::set_window_level(window.raw, level),
+        )
     }
 }
 
 // Retirement runs on the main thread, including when initiated by the Destroyed event.
 fn retire_overlay<W: OverlayWindow>(
+    app: &AppHandle<impl tauri::Runtime>,
     life: &mut Lifecycle<W>,
     created_generation: u64,
     request_destroy: bool,
 ) -> Result<(), String> {
     let Some(overlay) = life
         .overlay
-        .as_mut()
+        .as_ref()
         .filter(|w| w.created_generation == created_generation)
     else {
         return Ok(());
     };
     let win = &overlay.window;
-    let request_destroy = request_destroy && win.is_registered();
-    if request_destroy {
+    let destroy = (request_destroy && win.is_registered()).then(|| {
         win.force_passthrough();
         win.hide();
-    }
-    #[cfg(target_os = "macos")]
-    for (label, record) in SIBLINGS.into_iter().zip(&mut overlay.sibling_levels.raised) {
-        if let Some(raised) = record.take() {
-            win.restore_sibling(label, raised);
+        win.destroy()
+    });
+    let restored = W::restore_siblings(app, &mut life.sibling_levels);
+    let wait_for_window = match destroy {
+        Some(Ok(())) => true,
+        // A failed enqueue may never deliver Destroyed; keep the old instance.
+        Some(Err(err)) if win.is_registered() => {
+            return Err(failure_with_cleanup(err, restored));
         }
-    }
-    let mut wait_for_window = false;
-    if request_destroy {
-        match win.destroy() {
-            Ok(()) => wait_for_window = true,
-            // A failed enqueue may never deliver Destroyed; keep the old instance.
-            Err(err) if win.is_registered() => return Err(err),
-            Err(_) => {}
-        }
-    }
+        _ => false,
+    };
     let overlay = life.overlay.take().expect("matching overlay is present");
     life.retiring = Some(retirement_barrier(
         wait_for_window.then_some(overlay.destroyed),
         [overlay.poll, overlay.guard],
     ));
-    Ok(())
+    restored
 }
 
 fn retirement_barrier(
@@ -1945,14 +1987,18 @@ fn commit_lifecycle<W: OverlayWindow>(
         .as_ref()
         .filter(|w| w.created_generation != gen)
     {
-        if let Err(err) = retire_overlay(life, old.created_generation, true) {
-            return ConfigCommit::Done(Err(err), None);
+        if let Err(err) = retire_overlay(app, life, old.created_generation, true) {
+            return ConfigCommit::Done(Err(err), life.retiring.clone());
         }
         if let Some(closed) = &life.retiring {
             return ConfigCommit::Wait(closed.clone());
         }
     }
     let result = (|| {
+        // A sibling restore can outlive the overlay that raised it.
+        if life.overlay.is_none() {
+            W::restore_siblings(app, &mut life.sibling_levels)?;
+        }
         let (mut next, was_enabled, active) = {
             let inner = lock(state);
             (change(&inner.config), inner.config.enabled, inner.active)
@@ -2615,7 +2661,7 @@ pub(crate) fn prepare_sibling(app: &AppHandle, win: &WebviewWindow) {
         return;
     };
     let state = app.state::<Arc<SnowState>>();
-    let mut life = lifecycle_lock(&state);
+    let life = &mut *lifecycle_lock(&state);
     let Some(overlay) = life.overlay.as_mut() else {
         return;
     };
@@ -2624,14 +2670,16 @@ pub(crate) fn prepare_sibling(app: &AppHandle, win: &WebviewWindow) {
         return;
     }
     if let Some(window) = sibling_handle(win) {
-        if overlay.sibling_levels.raise(index, window) {
+        if life.sibling_levels.raise(index, window) {
             if let Some(applied) = overlay.applied_native.as_mut() {
                 applied.raised_siblings[index] = Some(window);
             }
             return;
         }
     }
-    let _ = end_overlay(app, &state, &mut life, gen, EndReason::Failed);
+    if let Err(err) = end_overlay(app, &state, life, gen, EndReason::Failed) {
+        eprintln!("{err}");
+    }
 }
 
 #[tauri::command]
@@ -2735,7 +2783,7 @@ async fn update_interaction(
     let gen = lock(state).generation;
     let state = Arc::clone(state);
     on_main(app, move |app| {
-        let mut life = lifecycle_lock(&state);
+        let life = &mut *lifecycle_lock(&state);
         let mut inner = lock(&state);
         let mut status = SnowInteractiveStatus {
             interactive_mode: false,
@@ -2781,13 +2829,13 @@ async fn update_interaction(
             native_state(&inner, gen)
                 .is_some_and(|desired| applied.ignore_cursor == desired.ignore_cursor)
         }) {
-            sync_window(app, overlay, &inner)
+            sync_window(app, overlay, &mut life.sibling_levels, &inner)
         } else {
             Ok(())
         };
         drop(inner);
         if let Err(err) = result {
-            let cleanup = end_overlay(app, &state, &mut life, gen, EndReason::Failed);
+            let cleanup = end_overlay(app, &state, life, gen, EndReason::Failed);
             return Err(failure_with_cleanup(err, cleanup));
         }
         let changed = status.interactive_mode != before.0;
@@ -3013,6 +3061,7 @@ mod tests {
         let mut life = Lifecycle::<WebviewWindow> {
             overlay: None,
             retiring: None,
+            sibling_levels: SiblingLevels::default(),
         };
         let mut change = |body: Value| {
             let (patch, commit) = config_request(&body.into()).unwrap();
@@ -3133,6 +3182,7 @@ mod tests {
             let mut life = Lifecycle::<WebviewWindow> {
                 overlay: None,
                 retiring: None,
+                sibling_levels: SiblingLevels::default(),
             };
             let result = restore_enabled(&state, || {
                 commit_lifecycle(
@@ -4103,94 +4153,140 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    const MOCK_RAISED_LEVEL: isize = 27;
+
+    #[cfg(target_os = "macos")]
+    struct MockSiblings {
+        windows: [(SiblingHandle, isize); SIBLINGS.len()],
+        fail_main_restore: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MockSiblings {
+        fn new(original: [isize; SIBLINGS.len()]) -> Self {
+            Self {
+                windows: std::array::from_fn(|index| {
+                    (test_sibling_handle(index + 1), original[index])
+                }),
+                fail_main_restore: false,
+            }
+        }
+
+        fn raise(&mut self, levels: &mut SiblingLevels, index: usize) {
+            let (window, current) = self.windows[index];
+            assert!(
+                levels.record_raise(index, window, current, MOCK_RAISED_LEVEL, |level| {
+                    assert!(current < level);
+                    self.windows[index].1 = level;
+                    true
+                })
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct MockSiblingOverlay {
+        destroyed: watch::Sender<bool>,
+        passthrough: std::cell::Cell<bool>,
+        visible: std::cell::Cell<bool>,
+        fail_destroy: bool,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MockSiblingOverlay {
+        fn new(destroyed: bool, fail_destroy: bool) -> Self {
+            Self {
+                destroyed: watch::channel(destroyed).0,
+                passthrough: std::cell::Cell::new(false),
+                visible: std::cell::Cell::new(!destroyed),
+                fail_destroy,
+            }
+        }
+
+        fn instance(&self, created_generation: u64) -> OverlayInstance<&Self> {
+            OverlayInstance {
+                window: self,
+                created_generation,
+                destroyed: self.destroyed.subscribe(),
+                applied_native: None,
+                poll: None,
+                guard: None,
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl OverlayWindow for &MockSiblingOverlay {
+        fn is_registered(&self) -> bool {
+            !*self.destroyed.borrow()
+        }
+
+        fn force_passthrough(&self) {
+            self.passthrough.set(true);
+        }
+
+        fn hide(&self) {
+            self.visible.set(false);
+        }
+
+        fn destroy(&self) -> Result<(), String> {
+            assert!(self.passthrough.get() && !self.visible.get());
+            if self.fail_destroy {
+                return Err("native destroy failed".into());
+            }
+            assert!(self.is_registered());
+            self.destroyed.send_replace(true);
+            Ok(())
+        }
+
+        fn restore_sibling(
+            app: &AppHandle<impl tauri::Runtime>,
+            label: &str,
+            raised: RaisedSibling,
+        ) -> Result<(), &'static str> {
+            let siblings = app.state::<Mutex<MockSiblings>>();
+            let mut siblings = siblings.lock().unwrap();
+            let index = SIBLINGS.iter().position(|sibling| *sibling == label).unwrap();
+            let (window, current) = siblings.windows[index];
+            raised.restore(window, || Some(current), |level| {
+                if index == 0 && siblings.fail_main_restore {
+                    return false;
+                }
+                siblings.windows[index].1 = level;
+                true
+            })
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     fn sibling_levels_restore_on_disable_destroy_and_partial_startup_failure() {
-        use std::cell::Cell;
-
-        const RAISED: isize = 27;
         const START_ERROR: &str = "native setup failed after raising siblings";
-        const DESTROY_ERROR: &str = "native destroy failed";
+        const RAISED: isize = MOCK_RAISED_LEVEL;
 
-        struct MockOverlay {
-            siblings: [Cell<(SiblingHandle, isize)>; SIBLINGS.len()],
-            destroyed: watch::Sender<bool>,
-            reason: EndReason,
-        }
-
-        impl OverlayWindow for &MockOverlay {
-            fn is_registered(&self) -> bool {
-                self.reason != EndReason::Destroyed && !*self.destroyed.borrow()
-            }
-
-            fn force_passthrough(&self) {}
-
-            fn hide(&self) {}
-
-            fn destroy(&self) -> Result<(), String> {
-                if self.reason == EndReason::Disabled {
-                    return Err(DESTROY_ERROR.into());
-                }
-                assert!(self.reason != EndReason::Destroyed);
-                self.destroyed.send_replace(true);
-                Ok(())
-            }
-
-            fn restore_sibling(&self, label: &str, raised: RaisedSibling) {
-                let index = SIBLINGS
-                    .iter()
-                    .position(|sibling| *sibling == label)
-                    .unwrap();
-                let (window, current) = self.siblings[index].get();
-                assert!(raised.restore(window, Some(current), |level| {
-                    self.siblings[index].set((window, level));
-                    true
-                }));
-            }
-        }
-
-        let app = tauri::test::mock_app();
         for reason in [EndReason::Disabled, EndReason::Destroyed, EndReason::Failed] {
-            let (did_destroy, destroyed) = watch::channel(false);
             let original = [3, 0, RAISED, 10, -3];
-            let win = MockOverlay {
-                siblings: std::array::from_fn(|index| {
-                    Cell::new((test_sibling_handle(index + 1), original[index]))
-                }),
-                destroyed: did_destroy,
-                reason,
-            };
-            let make_overlay = |created_generation| {
-                let mut sibling_levels = SiblingLevels::default();
-                let raise = |levels: &mut SiblingLevels, index: usize| {
-                    let (window, current) = win.siblings[index].get();
-                    assert!(
-                        levels.record_raise(index, window, current, RAISED, |level| {
-                            assert!(current < RAISED);
-                            win.siblings[index].set((window, level));
-                            true
-                        })
-                    );
-                };
+            let app = tauri::test::mock_app();
+            app.manage(Mutex::new(MockSiblings::new(original)));
+            let siblings = app.state::<Mutex<MockSiblings>>();
+            let win = MockSiblingOverlay::new(
+                reason == EndReason::Destroyed,
+                reason == EndReason::Disabled,
+            );
+            let make_overlay = |levels: &mut SiblingLevels, gen| {
+                let mut siblings = siblings.lock().unwrap();
                 for index in 0..SIBLINGS.len() {
-                    raise(&mut sibling_levels, index);
-                    assert_eq!(win.siblings[index].get().1, RAISED);
+                    siblings.raise(levels, index);
+                    assert_eq!(siblings.windows[index].1, RAISED);
                 }
-                assert!(sibling_levels.raised[2].is_none());
-                raise(&mut sibling_levels, 0);
-                win.siblings[0].set((test_sibling_handle(1), 9));
-                raise(&mut sibling_levels, 0);
-                win.siblings[1].set((test_sibling_handle(2), 35));
+                assert!(levels.raised[2].is_none());
+                siblings.raise(levels, 0);
+                siblings.windows[0].1 = 9;
+                siblings.raise(levels, 0);
+                siblings.windows[1].1 = 35;
                 // A replacement at the same address must not inherit the previous window's level.
-                win.siblings[3].set((SiblingHandle { raw: 4, number: 40 }, RAISED));
-                OverlayInstance {
-                    window: &win,
-                    created_generation,
-                    destroyed: destroyed.clone(),
-                    applied_native: None,
-                    sibling_levels,
-                    poll: None,
-                    guard: None,
-                }
+                siblings.windows[3].0 = SiblingHandle { raw: 4, number: 40 };
+                win.instance(gen)
             };
 
             let enabled = reason != EndReason::Failed;
@@ -4199,9 +4295,11 @@ mod tests {
                 ..Default::default()
             });
             lock(&state).active = enabled;
+            let mut sibling_levels = SiblingLevels::default();
             let mut life = Lifecycle {
-                overlay: enabled.then(|| make_overlay(0)),
+                overlay: enabled.then(|| make_overlay(&mut sibling_levels, 0)),
                 retiring: None,
+                sibling_levels,
             };
             if reason == EndReason::Destroyed {
                 end_overlay(app.handle(), &state, &mut life, 0, reason).unwrap();
@@ -4217,25 +4315,118 @@ mod tests {
                     None::<fn(&SnowSceneConfig) -> Result<(), String>>,
                     |life, gen| {
                         assert!(reason == EndReason::Failed);
-                        life.overlay = Some(make_overlay(gen));
+                        life.overlay = Some(make_overlay(&mut life.sibling_levels, gen));
                         Err(START_ERROR.into())
                     },
                     |_, _| panic!("no active overlay to update"),
                 );
-                let expected = if enabled { DESTROY_ERROR } else { START_ERROR };
+                let expected = if enabled {
+                    "native destroy failed"
+                } else {
+                    START_ERROR
+                };
                 assert!(matches!(result, ConfigCommit::Done(Err(err), _) if err == expected));
             }
             assert!(!snapshot(&state).enabled);
             assert_eq!(
-                win.siblings.each_ref().map(|window| window.get().1),
+                siblings.lock().unwrap().windows.map(|(_, level)| level),
                 [original[0], 35, RAISED, RAISED, original[4]]
             );
-            if reason == EndReason::Disabled {
-                let old = life.overlay.as_ref().unwrap();
-                assert!(old.sibling_levels.raised.iter().all(Option::is_none));
-            } else {
-                assert!(life.overlay.is_none());
+            assert!(life.sibling_levels.raised.iter().all(Option::is_none));
+            assert_eq!(life.overlay.is_some(), reason == EndReason::Disabled);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_sibling_level_restore_survives_overlay_destroy_and_retries() {
+        let original = [3, -5, 0, 0, 0];
+        for enable_on_retry in [false, true] {
+            let app = tauri::test::mock_app();
+            app.manage(Mutex::new(MockSiblings::new(original)));
+            let siblings = app.state::<Mutex<MockSiblings>>();
+            let state = SnowState::from_config(SnowSceneConfig {
+                enabled: true,
+                ..Default::default()
+            });
+            lock(&state).active = true;
+            let win = MockSiblingOverlay::new(false, false);
+            let replacement = MockSiblingOverlay::new(false, false);
+            let mut life = Lifecycle {
+                overlay: Some(win.instance(0)),
+                retiring: None,
+                sibling_levels: SiblingLevels::default(),
+            };
+            {
+                let mut siblings = siblings.lock().unwrap();
+                siblings.raise(&mut life.sibling_levels, 0);
+                siblings.raise(&mut life.sibling_levels, 1);
+                siblings.fail_main_restore = true;
             }
+            let commit = |life: &mut Lifecycle<_>, enabled| {
+                commit_lifecycle(
+                    app.handle(),
+                    &state,
+                    life,
+                    &|cfg| SnowSceneConfig {
+                        enabled,
+                        ..cfg.clone()
+                    },
+                    None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    |life, gen| {
+                        let mut siblings = siblings.lock().unwrap();
+                        assert_eq!(siblings.windows[0].1, original[0]);
+                        assert!(life.sibling_levels.raised.iter().all(Option::is_none));
+                        siblings.raise(&mut life.sibling_levels, 0);
+                        life.overlay = Some(replacement.instance(gen));
+                        lock(&state).active = true;
+                        Ok(())
+                    },
+                    |_, _| panic!("no active overlay to update"),
+                )
+            };
+            let ConfigCommit::Done(Err(err), Some(retired)) = commit(&mut life, false) else {
+                panic!("disable must report the failed sibling write and retire the overlay");
+            };
+            assert_eq!(
+                err,
+                "snow sibling level restore failed: main: could not write or verify original level"
+            );
+            assert!(win.passthrough.get() && !win.visible.get() && *win.destroyed.borrow());
+            assert!(life.overlay.is_none() && !snapshot(&state).enabled);
+            assert_eq!(life.sibling_levels.raised[0].unwrap().original, original[0]);
+            assert!(life.sibling_levels.raised[1..].iter().all(Option::is_none));
+            {
+                let mut siblings = siblings.lock().unwrap();
+                assert_eq!(siblings.windows[0].1, MOCK_RAISED_LEVEL);
+                assert_eq!(siblings.windows[1].1, original[1]);
+                // Re-raising the same window at a new level must not replace the original.
+                siblings.windows[0].1 = 9;
+                siblings.raise(&mut life.sibling_levels, 0);
+                assert_eq!(life.sibling_levels.raised[0].unwrap().original, original[0]);
+                siblings.fail_main_restore = false;
+            }
+            tauri::async_runtime::block_on(async {
+                tokio::time::timeout(Duration::from_secs(2), wait_retired(retired))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            });
+            assert!(matches!(
+                commit(&mut life, enable_on_retry),
+                ConfigCommit::Done(Ok(cfg), None) if cfg.enabled == enable_on_retry
+            ));
+            if enable_on_retry {
+                assert!(matches!(
+                    commit(&mut life, false),
+                    ConfigCommit::Done(Ok(cfg), Some(_)) if !cfg.enabled
+                ));
+            }
+            assert_eq!(
+                siblings.lock().unwrap().windows.map(|(_, level)| level),
+                original
+            );
+            assert!(life.sibling_levels.raised.iter().all(Option::is_none));
         }
     }
 
@@ -4276,7 +4467,11 @@ mod tests {
             }
 
             #[cfg(target_os = "macos")]
-            fn restore_sibling(&self, _label: &str, _raised: RaisedSibling) {
+            fn restore_sibling(
+                _app: &AppHandle<impl tauri::Runtime>,
+                _label: &str,
+                _raised: RaisedSibling,
+            ) -> Result<(), &'static str> {
                 panic!("no raised siblings in this mock");
             }
         }
@@ -4298,13 +4493,13 @@ mod tests {
             created_generation,
             destroyed,
             applied_native: None,
-            sibling_levels: SiblingLevels::default(),
             poll: None,
             guard: None,
         };
         let mut life = Lifecycle {
             overlay: Some(instance(&old, 7, destroyed)),
             retiring: None,
+            sibling_levels: SiblingLevels::default(),
         };
         let state = SnowState::from_config(SnowSceneConfig {
             enabled: true,
