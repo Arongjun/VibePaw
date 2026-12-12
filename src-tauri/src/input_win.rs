@@ -381,14 +381,17 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
             keys.borrow_mut().get_mut(kb.vkCode as usize)?.edge(down)
         });
         if let Some(press) = press {
-            if let Some(hook) = HOOK.get().filter(|hook| !hook.bridge.is_shield_active()) {
-                let _ = hook.key_tx.try_send(KeyEvent {
-                    down,
-                    press,
-                    vk: kb.vkCode,
-                    captured: Instant::now(),
-                    foreground: GetForegroundWindow().0 as usize,
-                });
+            if let Some(hook) = HOOK.get() {
+                let esc_down = down && kb.vkCode == 0x1B;
+                if esc_down || !hook.bridge.is_shield_active() {
+                    let _ = hook.key_tx.try_send(KeyEvent {
+                        down,
+                        press,
+                        vk: kb.vkCode,
+                        captured: Instant::now(),
+                        foreground: GetForegroundWindow().0 as usize,
+                    });
+                }
             }
         }
     }
@@ -513,6 +516,7 @@ pub fn spawn(app: AppHandle) {
                 }
                 MouseEvent::Move { px, py } => {
                     let (lx, ly) = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
+                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
                     let _ = mouse_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": lx, "y": ly }),
@@ -561,6 +565,9 @@ pub fn spawn(app: AppHandle) {
                     foreground,
                 }) => {
                     LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
+                    if down && vk == 0x1B {
+                        crate::snow::on_global_escape(&key_app);
+                    }
                     let gen = key_bridge.shield_generation();
                     if gen != last_shield_gen {
                         public_presses = [None; 256];
@@ -664,6 +671,7 @@ pub fn spawn(app: AppHandle) {
                 if moved {
                     last_pt = Some((px, py));
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
+                    crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64);
                     let _ = fallback_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": lx, "y": ly }),

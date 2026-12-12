@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "snow-overlay",
+  "description": "透明飘雪覆盖层最小权限：仅接收定向渲染/输入事件，零窗口控制、零进程、零自启、零更新权限",
+  "windows": ["snow-overlay"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

@@ -25,6 +25,11 @@ mod focus_policy;
 mod input_mac;
 #[cfg(target_os = "windows")]
 mod input_win;
+mod snow;
+#[cfg(target_os = "macos")]
+mod snow_platform_mac;
+#[cfg(target_os = "windows")]
+mod snow_platform_win;
 
 #[cfg(target_os = "macos")]
 use input_mac as input;
@@ -520,14 +525,14 @@ fn compute_side_pos_physical(
     (x.round() as i32, y.round() as i32)
 }
 
-struct SideWindowPos {
-    phys_x: i32,
-    phys_y: i32,
-    logical_x: f64,
-    logical_y: f64,
+pub(crate) struct SideWindowPos {
+    pub(crate) phys_x: i32,
+    pub(crate) phys_y: i32,
+    pub(crate) logical_x: f64,
+    pub(crate) logical_y: f64,
 }
 
-fn compute_side_window_pos(
+pub(crate) fn compute_side_window_pos(
     app: &tauri::AppHandle,
     win_w: f64,
     win_h: f64,
@@ -1621,6 +1626,7 @@ pub fn run() {
         .manage(bridge_state)
         .manage(PendingUpdate::default())
         .manage(PendingVibeCard::default())
+        .manage(Arc::new(snow::SnowState::new()))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::build_plugin())
@@ -2066,6 +2072,15 @@ pub fn run() {
                         "updater-visibility",
                         serde_json::json!({ "visible": false }),
                     );
+                } else if window.label() == "snow-overlay" {
+                    snow::on_overlay_destroyed(&window.app_handle());
+                } else if window.label() == "snow-panel" {
+                    snow::on_panel_destroyed(&window.app_handle());
+                }
+            }
+            tauri::WindowEvent::Focused(false) => {
+                if window.label() == "snow-overlay" {
+                    snow::on_overlay_blur(&window.app_handle());
                 }
             }
             _ => {}
@@ -2162,6 +2177,14 @@ pub fn run() {
             presence::ack_presence_notice,
             presence::set_presence_pet_kind,
             presence::touch_presence_activity,
+            snow::get_snow_config,
+            snow::set_snow_enabled,
+            snow::update_snow_config,
+            snow::open_snow_panel,
+            snow::close_snow_panel,
+            snow::trigger_snow_action,
+            snow::set_snow_interactive,
+            snow::get_snow_environment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -797,10 +797,11 @@ fn try_start_tap() {
                         } else {
                             "keyup"
                         };
-                        // 长按重复不重复播动画
-                        if !(kind == "keydown" && repeated != 0)
-                            && !cb_bridge.is_shield_active()
-                            && !is_secure_input()
+                        // 长按重复不重复播动画。Esc 在遮眼与安全输入期间仍要送达，避免互动模式锁死。
+                        let esc_down = kind == "keydown" && code == 53;
+                        let repeated_down = kind == "keydown" && repeated != 0;
+                        if !repeated_down
+                            && (esc_down || (!cb_bridge.is_shield_active() && !is_secure_input()))
                         {
                             let _ = tx.try_send(MacTapEvent::Key { kind, code, captured });
                         }
@@ -1036,6 +1037,9 @@ pub fn spawn(app: AppHandle) {
                         public_keys_down.clear();
                         last_shield_gen = gen;
                     }
+                    if kind == "keydown" && code == 53 {
+                        crate::snow::on_global_escape(&worker_app);
+                    }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
                             worker_bridge.set_system_shield(Some(&worker_app), true);
@@ -1074,6 +1078,7 @@ pub fn spawn(app: AppHandle) {
                 }
                 MacTapEvent::MouseMove { x, y } => {
                     crate::hit::update(&worker_app, x, y);
+                    crate::snow::on_global_pointer_logical(&worker_app, x, y);
                     let _ = worker_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": x, "y": y }),
@@ -1131,6 +1136,7 @@ pub fn spawn(app: AppHandle) {
                     last_move_ms = now;
                     last_hit_sync_ms = now;
                     crate::hit::update(&fallback_app, x, y);
+                    crate::snow::on_global_pointer_logical(&fallback_app, x, y);
                     let _ = fallback_app.emit(
                         "pet-pointer",
                         serde_json::json!({ "x": x, "y": y }),
