@@ -4,8 +4,8 @@
 #
 # VibePaw macOS 零依赖一键直装脚本 / Zero-dependency macOS installer
 # - 自动识别 Apple Silicon (含 Rosetta 终端识别) 与 Intel Mac
-# - 优先拉取 dl.vibepaw.app 最新清单，严格白名单校验，失败平滑回退内置直链
-# - 自动挂载 DMG、覆盖安装到 /Applications、执行 xattr -cr 彻底清除隔离属性并启动
+# - 优先拉取 dl.vibepaw.app 最新清单，严格白名单校验，清单与摘要校验失败则中止
+# - 自动挂载 DMG、在 /Applications 暂存校验后交换安装、执行 xattr -cr 彻底清除隔离属性并启动
 #
 # Usage:
 #   curl -fsSL https://vibepaw.app/install.sh | sh
@@ -97,8 +97,6 @@ case "$RAW_ARCH" in
     ;;
 esac
 
-FALLBACK_URL="https://dl.vibepaw.app/releases/v${FALLBACK_VERSION}/VibePaw_${FALLBACK_VERSION}_${FALLBACK_SUFFIX}.dmg"
-
 # 3. Strict HTTPS allowlist: only dl.vibepaw.app or github.com/Arongjun/VibePaw
 is_allowed_url() {
   _url="$1"
@@ -125,159 +123,258 @@ is_allowed_url() {
   esac
 }
 
-is_valid_version() {
-  _ver="$1"
-  [ -n "$_ver" ] || return 1
-  printf '%s\n' "$_ver" | awk '/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/ { ok=1 } END { exit(ok ? 0 : 1) }'
-}
-
-extract_json_string() {
-  _json="$1"
-  _sec="$2"
-  _key="$3"
-  printf '%s\n' "$_json" | awk -v sec="$_sec" -v key="$_key" '
-    {
-      s = $0
-      if (sec != "") {
-        pat_sec = "\"" sec "\"[ \t]*:[ \t]*\\{[^}]*\\}"
-        if (match(s, pat_sec)) {
-          s = substr(s, RSTART, RLENGTH)
-        } else {
-          exit 0
-        }
-      }
-      pat = "\"" key "\"[ \t]*:[ \t]*\"[^\"]*\""
-      if (match(s, pat)) {
-        m = substr(s, RSTART, RLENGTH)
-        sub("^[^\"]*\"[^\"]*\"[ \t]*:[ \t]*\"", "", m)
-        sub("\"$", "", m)
-        print m
-      }
-    }
-  '
-}
-
-# 4. Resolve latest manifest with smooth fallback to built-in version
-RESOLVED_VERSION="$FALLBACK_VERSION"
-DOWNLOAD_URL="$FALLBACK_URL"
-URL_SOURCE="builtin-fallback"
-
-if command -v curl >/dev/null 2>&1; then
-  MANIFEST_RAW="$(curl -fsSL --connect-timeout 6 --max-time 10 "$MANIFEST_URL" 2>/dev/null || true)"
-else
-  MANIFEST_RAW=""
-fi
-
-if [ -n "$MANIFEST_RAW" ]; then
-  MANIFEST_FLAT="$(printf '%s' "$MANIFEST_RAW" | tr '\r\n' '  ')"
-  CANDIDATE_PRIMARY="$(extract_json_string "$MANIFEST_FLAT" "downloads" "$PLATFORM_KEY")"
-  CANDIDATE_ALIAS="$(extract_json_string "$MANIFEST_FLAT" "aliases" "$PLATFORM_KEY")"
-  CANDIDATE_VER="$(extract_json_string "$MANIFEST_FLAT" "" "version")"
-
-  if is_allowed_url "$CANDIDATE_PRIMARY"; then
-    DOWNLOAD_URL="$CANDIDATE_PRIMARY"
-    URL_SOURCE="manifest-downloads"
-    if is_valid_version "$CANDIDATE_VER"; then
-      RESOLVED_VERSION="$CANDIDATE_VER"
-    fi
-  elif is_allowed_url "$CANDIDATE_ALIAS"; then
-    DOWNLOAD_URL="$CANDIDATE_ALIAS"
-    URL_SOURCE="manifest-aliases"
-    if is_valid_version "$CANDIDATE_VER"; then
-      RESOLVED_VERSION="$CANDIDATE_VER"
-    fi
-  fi
-fi
-
-if ! is_allowed_url "$DOWNLOAD_URL"; then
-  printf 'Error: Resolved download URL failed allowlist check.\n' >&2
+fail() {
+  printf 'Error: %s\n' "$*" >&2
   exit 1
-fi
+}
 
-printf 'VibePaw macOS Installer\n'
-printf '  Architecture : %s\n' "$ARCH_LABEL"
-printf '  Version      : v%s (%s)\n' "$RESOLVED_VERSION" "$URL_SOURCE"
-printf '  Download URL : %s\n' "$DOWNLOAD_URL"
-printf '  Target App   : %s\n' "$TARGET_APP"
+# Only stable x.y.z releases are promoted to Latest.
+valid_version() {
+  printf '%s\n' "$1" | awk 'NR == 1 && /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ { ok=1 }
+    END { exit !(NR == 1 && ok) }'
+}
 
+at_least() {
+  awk -v candidate="$1" -v installed="$2" 'BEGIN {
+    split(candidate, a, "[.]"); split(installed, b, "[.]")
+    for (i=1; i<=3; i++) {
+      if (length(a[i]) != length(b[i])) exit (length(a[i]) < length(b[i]))
+      if ("v" a[i] != "v" b[i]) exit ("v" a[i] < "v" b[i])
+    }
+    exit 0
+  }'
+}
+
+# Parse JSON as data, never as shell or JavaScript source. Bind both the URL
+# and the digest to the exact version and CPU, never a moving /latest alias.
+MANIFEST="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 15 "$MANIFEST_URL")" ||
+  fail "Cannot fetch downloads manifest. Existing installation left intact."
+RESOLVED="$(osascript -l JavaScript -e '
+  function run(args) {
+    const m = JSON.parse(args[0]), key = args[1];
+    const url = m.downloads[key], hash = m.sha256 === undefined ? "-" : m.sha256[key];
+    if (typeof m.version !== "string" || typeof url !== "string" ||
+        (m.tag !== undefined && m.tag !== "v" + m.version) ||
+        /\s/.test(m.version + url) ||
+        (m.sha256 !== undefined && (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))))
+      throw Error("Invalid download manifest");
+    return [m.version, url, hash].join(" ");
+  }' "$MANIFEST" "$PLATFORM_KEY")" || fail "Invalid downloads manifest."
+RESOLVED_VERSION="${RESOLVED%% *}"
+REST="${RESOLVED#* }"
+DOWNLOAD_URL="${REST%% *}"
+EXPECTED_SHA="${REST#* }"
+valid_version "$RESOLVED_VERSION" || fail "Invalid release version."
+is_allowed_url "$DOWNLOAD_URL" || fail "Untrusted download URL."
+ASSET="VibePaw_${RESOLVED_VERSION}_${FALLBACK_SUFFIX}.dmg"
+case "$DOWNLOAD_URL" in
+  "https://dl.vibepaw.app/releases/v$RESOLVED_VERSION/$ASSET"|"https://github.com/Arongjun/VibePaw/releases/download/v$RESOLVED_VERSION/$ASSET") ;;
+  *) fail "Download does not match version and architecture." ;;
+esac
+at_least "$RESOLVED_VERSION" "$FALLBACK_VERSION" || fail "Release predates this installer."
+
+printf 'VibePaw macOS Installer\n  Architecture : %s\n  Version      : v%s\n  Download URL : %s\n  Target App   : %s\n' \
+  "$ARCH_LABEL" "$RESOLVED_VERSION" "$DOWNLOAD_URL" "$TARGET_APP"
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf '\n[dry-run] Planned steps (no changes made):\n'
-  printf '  1. Download %s to a temporary directory\n' "$DOWNLOAD_URL"
-  printf '  2. Mount DMG read-only via hdiutil attach -nobrowse -readonly\n'
-  printf '  3. Quit any running VibePaw process\n'
-  printf '  4. Copy %s to %s via ditto (using sudo if %s is not writable)\n' "$APP_NAME" "$TARGET_APP" "$INSTALL_DIR"
-  printf '  5. Clear quarantine attributes via /usr/bin/xattr -cr %s\n' "$TARGET_APP"
-  printf '  6. Launch %s via open\n' "$TARGET_APP"
+  printf '[dry-run] Verify SHA-256, stage and verify signed app, quit target instance, swap and launch.\n'
   exit 0
 fi
 
-# 5. Prepare temporary directory and cleanup trap
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vibepaw-install.XXXXXX")"
-MOUNT_DIR="${TMP_DIR}/mnt"
-DMG_PATH="${TMP_DIR}/VibePaw.dmg"
-MOUNTED=0
+# Older downloads manifests do not carry hashes. Use the same tagged release
+# on GitHub, or stop. Never silently substitute the script's built-in version.
+if [ "$EXPECTED_SHA" = "-" ]; then
+  RELEASE="$(curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 6 --max-time 15 \
+    "https://api.github.com/repos/Arongjun/VibePaw/releases/tags/v$RESOLVED_VERSION")" ||
+    fail "Cannot fetch tagged release SHA-256."
+  EXPECTED_SHA="$(osascript -l JavaScript -e '
+    function run(args) {
+      const release = JSON.parse(args[0]);
+      const files = release.assets.filter(a => a.name === args[1]);
+      if (release.draft || release.tag_name !== args[2] || files.length !== 1 ||
+          !/^sha256:[a-f0-9]{64}$/.test(files[0].digest)) throw Error("Missing SHA-256");
+      return files[0].digest.slice(7);
+    }' "$RELEASE" "$ASSET" "v$RESOLVED_VERSION")" || fail "Cannot verify tagged installer digest."
+fi
+
+USE_SUDO=0
+if [ ! -w "$INSTALL_DIR" ] || { [ -e "$TARGET_APP" ] && [ ! -w "$TARGET_APP" ]; }; then
+  USE_SUDO=1
+fi
+install_cmd() {
+  if [ "$USE_SUDO" -eq 1 ]; then sudo "$@"; else "$@"; fi
+}
+
+plist() {
+  install_cmd /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist"
+}
+
+bundle_inode() {
+  install_cmd /usr/bin/stat -f '%d:%i' "$1"
+}
+
+# RENAME_SWAP exchanges two bundles in one operation; RENAME_EXCL never
+# overwrites an unexpected destination or treats it as a parent directory.
+install_fs() {
+  install_cmd /usr/bin/osascript -l JavaScript -e '
+    ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
+    ObjC.bindFunction("symlink", ["int", ["char *", "char *"]]);
+    function run(args) {
+      const [from, to, op] = args;
+      const rc = op === "lock" ? $.symlink(from, to)
+        : $.renamex_np(from, to, op === "swap" ? 0x2 : 0x4);
+      if (rc !== 0) throw Error("Install operation failed: " + op);
+    }' "$1" "$2" "$3"
+}
+
+# Only terminate the exact installed bundle, never previews or other copies.
+instance() {
+  osascript -l JavaScript -e '
+    ObjC.import("AppKit");
+    function run(args) {
+      const matches = $.NSWorkspace.sharedWorkspace.runningApplications.js.filter(a =>
+        a.bundleURL && ObjC.unwrap(a.bundleURL.path) === args[0]);
+      if (args[1] === "quit") matches.forEach(a => { a.terminate; });
+      return matches.length ? "running" : "stopped";
+    }' "$TARGET_APP" "$1"
+}
+
+wait_for_instance() {
+  attempts=0
+  while [ "$attempts" -lt 20 ]; do
+    observed="$(instance status)" || return 1
+    [ "$observed" != "$1" ] || return 0
+    sleep 0.5
+    attempts=$((attempts + 1))
+  done
+  return 1
+}
+
+TMP_DIR=""
+STAGE=""
+LOCK="$INSTALL_DIR/.vibepaw-install.lock"
+OLD_INODE=""
+SWAPPING=0
+LAUNCH_ATTEMPTED=0
+COMMITTED=0
 
 cleanup() {
-  if [ "$MOUNTED" -eq 1 ] && [ -d "$MOUNT_DIR" ]; then
-    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  rc=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  set +e
+  if [ -n "$STAGE" ]; then
+    keep=0
+    if [ "$SWAPPING" -eq 1 ] && [ "$COMMITTED" -eq 0 ]; then
+      # A signal can arrive after renamex_np succeeds but before it returns.
+      # Never discard staging unless we can tell which bundle is there.
+      at_target="$(bundle_inode "$TARGET_APP" 2>/dev/null)"
+      in_stage="$(bundle_inode "$STAGED_APP" 2>/dev/null)"
+      if [ "$at_target" = "$NEW_INODE" ]; then
+        if [ -n "$OLD_INODE" ] && [ "$in_stage" != "$OLD_INODE" ]; then
+          keep=1
+        elif [ "$LAUNCH_ATTEMPTED" -eq 1 ] &&
+          { ! instance quit >/dev/null || ! wait_for_instance stopped; }; then
+          keep=1
+        elif [ -n "$OLD_INODE" ]; then
+          install_fs "$STAGED_APP" "$TARGET_APP" swap || keep=1
+        else
+          install_fs "$TARGET_APP" "$STAGED_APP" move || keep=1
+        fi
+        if [ "$keep" -eq 0 ]; then printf 'Rolled back application swap.\n' >&2; fi
+      elif [ "$in_stage" != "$NEW_INODE" ]; then
+        keep=1
+      fi
+    fi
+    if [ "$keep" -eq 1 ]; then
+      printf 'Recovery needed. Staging retained at %s\n' "$STAGE" >&2
+      if [ -n "$OLD_INODE" ] && [ "$(bundle_inode "$STAGED_APP" 2>/dev/null)" = "$OLD_INODE" ]; then
+        printf 'Backup retained at %s\n' "$STAGED_APP" >&2
+      fi
+      rc=1
+    else
+      install_cmd rm -rf "$STAGE" || rc=1
+    fi
+    # The lock records the owner even if interrupted during its creation.
+    if [ "$(readlink "$LOCK" 2>/dev/null)" = "$STAGE" ]; then
+      install_cmd rm -f "$LOCK" || rc=1
+    fi
   fi
-  rm -rf "$TMP_DIR" >/dev/null 2>&1 || true
+  if [ -n "$TMP_DIR" ]; then
+    # An empty mount point can be removed; a live mount must be detached.
+    # This also handles interruption before attach returns to the shell.
+    if [ -d "$TMP_DIR/mnt" ] && ! rmdir "$TMP_DIR/mnt" 2>/dev/null; then
+      if ! hdiutil detach "$TMP_DIR/mnt" -force >/dev/null || ! rmdir "$TMP_DIR/mnt"; then
+        printf 'Cannot remove the mount at %s; temporary DMG retained.\n' "$TMP_DIR/mnt" >&2
+        exit 1
+      fi
+    fi
+    if ! rm -f "$TMP_DIR/VibePaw.dmg" || ! rmdir "$TMP_DIR"; then
+      rc=1
+    fi
+  fi
+  exit "$rc"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-# 6. Download DMG with progress bar
-printf '\n==> Downloading VibePaw v%s ...\n' "$RESOLVED_VERSION"
-curl -fL --progress-bar --connect-timeout 15 --retry 2 -o "$DMG_PATH" "$DOWNLOAD_URL"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vibepaw-install.XXXXXX")"
+MOUNT_DIR="$TMP_DIR/mnt"
+DMG_PATH="$TMP_DIR/VibePaw.dmg"
 
-# 7. Mount DMG read-only without Finder window
-printf '==> Mounting disk image ...\n'
-mkdir -p "$MOUNT_DIR"
+printf '==> Downloading and verifying %s ...\n' "$ASSET"
+curl -fL --proto '=https' --proto-redir '=https' --progress-bar --connect-timeout 15 --max-time 600 \
+  --speed-limit 1024 --speed-time 30 --retry 2 -o "$DMG_PATH" "$DOWNLOAD_URL"
+actual="$(shasum -a 256 < "$DMG_PATH")"
+[ "${actual%% *}" = "$EXPECTED_SHA" ] || fail "DMG SHA-256 mismatch."
+
+mkdir "$MOUNT_DIR"
 hdiutil attach "$DMG_PATH" -nobrowse -readonly -mountpoint "$MOUNT_DIR" >/dev/null
-MOUNTED=1
+SRC_APP="$MOUNT_DIR/$APP_NAME"
+[ -d "$SRC_APP" ] && [ ! -L "$SRC_APP" ] || fail "Invalid app in DMG."
 
-SRC_APP="${MOUNT_DIR}/${APP_NAME}"
-if [ ! -d "$SRC_APP" ]; then
-  printf 'Error: %s not found inside mounted disk image.\n' "$APP_NAME" >&2
-  exit 1
+# After an exchange, the staged path holds the old bundle until launch succeeds.
+STAGE="$(install_cmd mktemp -d "$INSTALL_DIR/.vibepaw.XXXXXXXX")"
+STAGED_APP="$STAGE/previous.app"
+install_cmd ditto "$SRC_APP" "$STAGED_APP"
+install_cmd /usr/bin/xattr -cr "$STAGED_APP"
+install_cmd codesign --verify --deep --strict -R '=identifier "com.arong.vibepaw"' "$STAGED_APP"
+[ "$(plist "$STAGED_APP" CFBundleIdentifier)" = com.arong.vibepaw ] || fail "Bundle ID mismatch."
+[ "$(plist "$STAGED_APP" CFBundleShortVersionString)" = "$RESOLVED_VERSION" ] || fail "Bundle version mismatch."
+EXECUTABLE="$(plist "$STAGED_APP" CFBundleExecutable)"
+case "$EXECUTABLE" in vibepaw|VibePaw) ;; *) fail "Unexpected executable name." ;; esac
+# /usr/bin/lipo needs Apple's developer tools; file is on every macOS install.
+binary_type="$(install_cmd /usr/bin/file -b "$STAGED_APP/Contents/MacOS/$EXECUTABLE")"
+printf '%s\n' "$binary_type" | awk -v arch="$ARCH" '
+  /^Mach-O 64-bit executable / && $4 == arch { ok=1 }
+  /^Mach-O universal binary / && index($0, "[" arch ":") { ok=1 }
+  END { exit !ok }' || fail "CPU architecture mismatch."
+NEW_INODE="$(bundle_inode "$STAGED_APP")"
+hdiutil detach "$MOUNT_DIR" >/dev/null
+
+install_fs "$STAGE" "$LOCK" lock || fail "Cannot lock install directory; another installation may be in progress."
+[ ! -L "$TARGET_APP" ] || fail "Refusing to replace a symlink."
+if [ -e "$TARGET_APP" ]; then
+  [ "$(plist "$TARGET_APP" CFBundleIdentifier)" = com.arong.vibepaw ] || fail "Unexpected installed bundle."
+  installed="$(plist "$TARGET_APP" CFBundleShortVersionString)"
+  valid_version "$installed" || fail "Cannot verify installed version."
+  at_least "$RESOLVED_VERSION" "$installed" || fail "Refusing downgrade from $installed to $RESOLVED_VERSION."
+  OLD_INODE="$(bundle_inode "$TARGET_APP")"
 fi
-
-# 8. Safely quit running VibePaw before replacing /Applications/VibePaw.app
-if pgrep -x vibepaw >/dev/null 2>&1; then
-  printf '==> Closing running VibePaw ...\n'
-  osascript -e 'tell application "VibePaw" to quit' >/dev/null 2>&1 || true
-  sleep 1
-  pkill -x vibepaw >/dev/null 2>&1 || true
-  sleep 1
-fi
-
-# 9. Install to /Applications (fallback to sudo ditto when /Applications is not writable)
-USE_SUDO=0
-if [ ! -w "$INSTALL_DIR" ]; then
-  USE_SUDO=1
-elif [ -e "$TARGET_APP" ] && [ ! -w "$TARGET_APP" ]; then
-  USE_SUDO=1
-fi
-
-printf '==> Installing to %s ...\n' "$TARGET_APP"
-if [ "$USE_SUDO" -eq 1 ]; then
-  printf '    (Administrator permission required to write %s)\n' "$INSTALL_DIR"
-  sudo rm -rf "$TARGET_APP"
-  sudo ditto "$SRC_APP" "$TARGET_APP"
-  printf '==> Clearing macOS quarantine attributes ...\n'
-  sudo /usr/bin/xattr -cr "$TARGET_APP"
+instance quit >/dev/null
+wait_for_instance stopped || fail "VibePaw did not exit. Quit it and retry."
+SWAPPING=1
+if [ -n "$OLD_INODE" ]; then
+  [ "$(bundle_inode "$TARGET_APP")" = "$OLD_INODE" ] || fail "Installed application changed during update."
+  install_fs "$STAGED_APP" "$TARGET_APP" swap
 else
-  rm -rf "$TARGET_APP"
-  ditto "$SRC_APP" "$TARGET_APP"
-  printf '==> Clearing macOS quarantine attributes ...\n'
-  /usr/bin/xattr -cr "$TARGET_APP"
+  install_fs "$STAGED_APP" "$TARGET_APP" move
 fi
-
-# 10. Unmount DMG early and launch VibePaw
-hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
-MOUNTED=0
-
-printf '==> Launching VibePaw ...\n'
-open "$TARGET_APP"
+LAUNCH_ATTEMPTED=1
+open -n "$TARGET_APP"
+wait_for_instance running || fail "New application failed to launch."
+COMMITTED=1
 
 cat <<'EOF'
 

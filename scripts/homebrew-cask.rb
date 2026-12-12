@@ -1,3 +1,4 @@
+# 由 finalize-latest-json.mjs 绑定已验证的构建摘要后输出 vibepaw.rb。
 # Homebrew Tap Cask 模板（发布到 github.com/Arongjun/homebrew-tap 的 Casks/vibepaw.rb）
 # 安装命令：brew install --cask arongjun/tap/vibepaw
 
@@ -5,11 +6,11 @@ cask "vibepaw" do
   version "1.9.0"
 
   on_arm do
-    sha256 :no_check # 发布 Release 后可替换为 aarch64 DMG 实际 sha256
+    sha256 "@MAC_ARM64_SHA256@"
     url "https://github.com/Arongjun/VibePaw/releases/download/v#{version}/VibePaw_#{version}_aarch64.dmg"
   end
   on_intel do
-    sha256 :no_check # 发布 Release 后可替换为 x64 DMG 实际 sha256
+    sha256 "@MAC_INTEL_SHA256@"
     url "https://github.com/Arongjun/VibePaw/releases/download/v#{version}/VibePaw_#{version}_x64.dmg"
   end
 

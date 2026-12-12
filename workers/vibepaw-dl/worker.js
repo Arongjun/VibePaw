@@ -74,9 +74,9 @@ export function corsHeaders(extra = {}) {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Cache-Control, Pragma, If-None-Match, If-Modified-Since, Range",
+    "Access-Control-Allow-Headers": "Cache-Control, Pragma, If-None-Match, If-Modified-Since, Range, If-Range",
     "Access-Control-Expose-Headers":
-      "Content-Length, Content-Type, Content-Range, Accept-Ranges, ETag, X-VibePaw-Cache, X-VibePaw-Fetched-At",
+      "Content-Length, Content-Type, Content-Range, Accept-Ranges, ETag, Last-Modified, X-VibePaw-Cache, X-VibePaw-Fetched-At",
     ...extra,
   };
 }
@@ -282,6 +282,9 @@ export function validateLatestManifest(manifest) {
     }
   }
 
+  if (manifest.sha256 !== undefined && !["mac_arm64", "mac_intel", "windows_x64"].every(
+    (key) => typeof manifest.sha256?.[key] === "string" && /^[a-f0-9]{64}$/.test(manifest.sha256[key]),
+  )) return { valid: false, reason: "invalid installer sha256" };
   return { valid: true, version: cleanVersion, tag: expectedTag };
 }
 
@@ -329,6 +332,7 @@ export function buildDownloadsManifest(manifest, baseUrl = DL_BASE_URL) {
     tag,
     pub_date: typeof manifest.pub_date === "string" ? manifest.pub_date : "",
     base_url: cleanBase,
+    ...(manifest.sha256 && { sha256: manifest.sha256 }),
     downloads: {
       mac_arm64: `${cleanBase}/releases/${tag}/VibePaw_${cleanVer}_aarch64.dmg`,
       mac_intel: `${cleanBase}/releases/${tag}/VibePaw_${cleanVer}_x64.dmg`,
@@ -638,7 +642,16 @@ function guessAssetContentType(filename) {
   return "application/octet-stream";
 }
 
-async function streamReleaseAsset(request, { tag, asset, cacheControl }) {
+function matchesIfRange(validator, headers) {
+  // Weak entity tags never authorize a byte-range splice. HTTP dates must
+  // match Last-Modified exactly, not merely compare as earlier or later.
+  if (/^"[^"]*"$/.test(validator)) return validator === headers.get("ETag");
+  const date = new Date(validator);
+  return Number.isFinite(date.getTime()) && date.toUTCString() === validator &&
+    validator === headers.get("Last-Modified");
+}
+
+async function streamReleaseAsset(request, { tag, asset, cacheControl, alias = false }) {
   const isHead = request.method === "HEAD";
   if (!RELEASE_TAG_RE.test(tag) || !isSafeAssetFilename(asset)) {
     return jsonResponse(
@@ -652,18 +665,30 @@ async function streamReleaseAsset(request, { tag, asset, cacheControl }) {
     "User-Agent": "VibePaw-DL-Worker/1.0",
   });
   const range = request.headers.get("Range");
-  if (range) {
+  const ifRange = request.headers.get("If-Range");
+  if (range && (!alias || ifRange)) {
     upstreamHeaders.set("Range", range);
+    if (ifRange !== null) upstreamHeaders.set("If-Range", ifRange);
   }
 
   let upstream;
   try {
     // Follow GitHub's 302 hops manually with strict hostname allowlist:
     // clients receive a direct streamed response with zero 302 redirect to GitHub.
-    upstream = await fetchWithAllowlistedRedirects(upstreamUrl, {
-      method: isHead ? "HEAD" : "GET",
-      headers: upstreamHeaders,
+    const fetchAsset = (headers) => fetchWithAllowlistedRedirects(upstreamUrl, {
+      method: isHead ? "HEAD" : "GET", headers,
     });
+    upstream = await fetchAsset(upstreamHeaders);
+    if (upstream.status === 206 && (!upstreamHeaders.has("Range") ||
+        (ifRange !== null && !matchesIfRange(ifRange, upstream.headers)))) {
+      await upstream.body?.cancel().catch(() => {});
+      // A CDN can ignore If-Range. Re-fetch the same resolved tag in full.
+      upstream = await fetchAsset(new Headers({ "User-Agent": "VibePaw-DL-Worker/1.0" }));
+      if (upstream.status === 206) {
+        await upstream.body?.cancel().catch(() => {});
+        throw new Error("Unexpected partial response to full download");
+      }
+    }
   } catch (err) {
     return jsonResponse(
       { error: "upstream_asset_fetch_failed", detail: String(err?.message || err) },
@@ -671,7 +696,15 @@ async function streamReleaseAsset(request, { tag, asset, cacheControl }) {
     );
   }
 
-  if (!upstream.ok && upstream.status !== 206) {
+  if (upstream.status === 416) {
+    const headers = new Headers(corsHeaders({ "Cache-Control": "no-store" }));
+    const contentRange = upstream.headers.get("Content-Range");
+    if (/^bytes \*\/\d+$/i.test(contentRange)) headers.set("Content-Range", contentRange);
+    await upstream.body?.cancel().catch(() => {});
+    return new Response(null, { status: 416, headers });
+  }
+
+  if (!upstream.ok) {
     return jsonResponse(
       { error: "asset_not_found", status: upstream.status },
       { status: upstream.status === 404 ? 404 : 502, cacheControl: "no-store", cacheStatus: "MISS", isHead },
@@ -789,6 +822,7 @@ async function handleLatestAlias(request, _url, env, ctx, assetBuilder) {
     tag,
     asset,
     cacheControl: LATEST_ALIAS_CACHE_CONTROL,
+    alias: true,
   });
 }
 

@@ -7,6 +7,9 @@ mod ai_monitor;
 mod ai_quota;
 mod autostart;
 pub mod bridge;
+// Windows shares the macOS cursor payload schema but never reads PNG strips
+// or Core Graphics constants. The test target also exercises frame_count.
+#[cfg_attr(target_os = "windows", expect(dead_code))]
 mod cursor_theme;
 pub mod custom_pets;
 mod hit;
@@ -16,6 +19,8 @@ mod plaza;
 mod presence;
 pub mod safe_fs;
 mod token_stats;
+// dmg_volume_name is only called by the macOS installer and unit tests.
+#[cfg_attr(all(target_os = "windows", not(test)), expect(dead_code))]
 mod updater;
 mod vibe_widget;
 
@@ -48,6 +53,8 @@ use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use updater::PendingUpdate;
 
+// Constructed once in setup. Native menu calls may block on the main thread,
+// so keep the immutable handles in Tauri state without an application lock.
 struct TrayUi {
     tray: TrayIcon<Wry>,
     skins: Vec<(String, CheckMenuItem<Wry>)>,
@@ -65,8 +72,6 @@ struct TrayUi {
     autostart: CheckMenuItem<Wry>,
     update_item: MenuItem<Wry>,
 }
-
-struct TrayUiState(Mutex<Option<TrayUi>>);
 
 fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
     let raw = ((h * 0.30 / hit::BASE_H).min(w * 0.22 / hit::BASE_W)).clamp(0.4, 1.0);
@@ -373,6 +378,7 @@ fn share_vibe_card(
             "已复制高清战报到剪贴板，切到 {label} 按 Ctrl+V 直接发送！"
         ));
     }
+    #[cfg(not(target_os = "windows"))]
     Ok("已复制高清战报图片到剪贴板".to_string())
 }
 
@@ -1355,25 +1361,40 @@ fn save_agent_preview_pet(
     window: tauri::WebviewWindow,
     bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
     blueprint: serde_json::Value,
+    allow_overwrite: Option<bool>,
 ) -> Result<custom_pets::ApplyOutcome, String> {
     require_main_window(window.label(), "save_agent_preview_pet")?;
-    let outcome = bridge.custom_pets().overwrite_confirmed_pet(&blueprint)?;
+    let outcome = bridge
+        .custom_pets()
+        .import_pet(&blueprint, allow_overwrite.unwrap_or(false))?;
     bridge.emit_apply_outcome(Some(&app), &outcome, "apply");
     Ok(outcome)
 }
 
-pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
-    if let Some(b) = app.try_state::<Arc<bridge::BridgeState>>() {
-        b.update_ai_statuses(statuses);
-    }
-    let state = app.state::<TrayUiState>();
-    let Ok(guard) = state.0.lock() else {
-        return;
-    };
-    let Some(ui) = guard.as_ref() else {
-        return;
-    };
+/// Main-window IPC contract for desktop imports and `save_agent_preview_pet`:
+/// call with `{ blueprint }` for an insert, retry with `allowOverwrite: true`
+/// only after confirming a duplicate (same ID or name + author). `already_exists:`
+/// and `library_full:` are stable error prefixes; validation and I/O errors also
+/// reject the invoke. Update the UI and local mirror only from the committed
+/// `ApplyOutcome` (`pet`, `pets`, `activeCustomPetId`, `totalCustomPets`,
+/// `overwritten`, `canUndo`). Desktop imports do not emit an Agent activation.
+#[tauri::command]
+fn import_custom_pet(
+    window: tauri::WebviewWindow,
+    bridge: tauri::State<'_, Arc<bridge::BridgeState>>,
+    blueprint: serde_json::Value,
+    allow_overwrite: Option<bool>,
+) -> Result<custom_pets::ApplyOutcome, String> {
+    require_main_window(window.label(), "import_custom_pet")?;
+    bridge
+        .custom_pets()
+        .import_pet(&blueprint, allow_overwrite.unwrap_or(false))
+}
 
+pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus]) {
+    let Some(ui) = app.try_state::<TrayUi>() else {
+        return;
+    };
     let mut working = 0usize;
     let mut attention = 0usize;
 
@@ -1426,13 +1447,7 @@ pub fn sync_ai_tray(app: &tauri::AppHandle, statuses: &[ai_monitor::AiToolStatus
 }
 
 pub(crate) fn sync_tray_autostart(app: &tauri::AppHandle, enabled: bool) {
-    let Some(state) = app.try_state::<TrayUiState>() else {
-        return;
-    };
-    let Ok(guard) = state.0.lock() else {
-        return;
-    };
-    if let Some(ui) = guard.as_ref() {
+    if let Some(ui) = app.try_state::<TrayUi>() {
         let _ = ui.autostart.set_checked(enabled);
     }
 }
@@ -1453,9 +1468,7 @@ fn sync_tray_state(
     update_version: Option<String>,
     update_label: Option<String>,
 ) -> Result<(), String> {
-    let state = app.state::<TrayUiState>();
-    let guard = state.0.lock().map_err(|e| e.to_string())?;
-    let Some(ui) = guard.as_ref() else {
+    let Some(ui) = app.try_state::<TrayUi>() else {
         return Ok(());
     };
 
@@ -2348,7 +2361,7 @@ pub fn run() {
             }
             let tray = builder.build(app)?;
 
-            app.manage(TrayUiState(Mutex::new(Some(TrayUi {
+            app.manage(TrayUi {
                 tray,
                 skins: vec![
                     ("cat".to_string(), cat),
@@ -2393,7 +2406,7 @@ pub fn run() {
                 permission: permission_item,
                 autostart: autostart_item,
                 update_item,
-            }))));
+            });
 
             // 启动即按当前屏幕可用工作区比例设定初始大小与右下角位置，避免首帧闪现大窗口
             if let Some(win) = app.get_webview_window("main") {
@@ -2550,6 +2563,7 @@ pub fn run() {
             confirm_pending_pet_change,
             reject_pending_pet_change,
             save_agent_preview_pet,
+            import_custom_pet,
             updater::open_updater_window,
             updater::get_updater_snapshot,
             updater::check_for_update,

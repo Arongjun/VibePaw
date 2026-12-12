@@ -14,10 +14,12 @@
  */
 
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
 const MARKER = "# vibepaw-claude-hook";
+const COMMAND_PREFIX = 'curl -fsS --max-time 2 -K "$HOME/.config/vibepaw/bridge/';
 
 function parseArgs(argv) {
   const opts = {
@@ -39,22 +41,54 @@ function parseArgs(argv) {
 function makeCurlHook(port, bodyObj) {
   const payload = JSON.stringify(bodyObj).replace(/'/g, "'\\''");
   const config = port ? `mcp-${port}.curl` : "mcp.curl";
-  const command = `curl -fsS --max-time 2 -K "$HOME/.config/vibepaw/bridge/${config}" -X POST -H 'Content-Type: application/json' -d '${payload}' >/dev/null 2>&1 || true ${MARKER}`;
+  const command = `${COMMAND_PREFIX}${config}" -X POST -H 'Content-Type: application/json' -d '${payload}' >/dev/null 2>&1 || true ${MARKER}`;
   return {
     hooks: [{ type: "command", command, timeout: 3 }],
   };
 }
 
-function isVibePawEntry(entry) {
-  if (!entry || typeof entry !== "object") return false;
-  const list = Array.isArray(entry.hooks) ? entry.hooks : [];
-  return list.some((h) => typeof h?.command === "string" && h.command.includes(MARKER));
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function cleanGroups(groups, event) {
+  if (!Array.isArray(groups)) throw new Error(`Invalid hooks.${event}, expected an array`);
+  return groups.flatMap((group) => {
+    if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.every(isObject)) {
+      throw new Error(`Invalid hooks.${event} group, settings left unchanged`);
+    }
+    const hooks = group.hooks.filter((hook) => !(
+      hook.type === "command" && typeof hook.command === "string" &&
+      hook.command.trimStart().startsWith(COMMAND_PREFIX) && hook.command.trimEnd().endsWith(MARKER)
+    ));
+    if (hooks.length === group.hooks.length) return [group];
+    return hooks.length ? [{ ...group, hooks }] : [];
+  });
+}
+
+function replaceSettings(file, output) {
+  const mode = fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600;
+  const temp = path.join(path.dirname(file), `.settings-${randomUUID()}.tmp`);
+  const fd = fs.openSync(temp, "wx", 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, output, "utf8");
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
 }
 
 function main() {
   const opts = parseArgs(process.argv);
   let settings = {};
   if (fs.existsSync(opts.settingsPath)) {
+    opts.settingsPath = fs.realpathSync(opts.settingsPath);
     const raw = fs.readFileSync(opts.settingsPath, "utf8").trim();
     if (raw) {
       try {
@@ -66,7 +100,11 @@ function main() {
     }
   }
 
-  if (!settings.hooks || typeof settings.hooks !== "object") settings.hooks = {};
+  if (!isObject(settings) || ("hooks" in settings && !isObject(settings.hooks))) {
+    throw new Error("Invalid settings or hooks object, settings left unchanged");
+  }
+  const hooks = settings.hooks ?? {};
+  let changed = !opts.uninstall;
 
   const desired = {
     Stop: makeCurlHook(opts.port, {
@@ -84,18 +122,21 @@ function main() {
   };
 
   for (const eventName of Object.keys(desired)) {
-    const prev = Array.isArray(settings.hooks[eventName]) ? settings.hooks[eventName] : [];
-    const cleaned = prev.filter((entry) => !isVibePawEntry(entry));
+    const prev = eventName in hooks ? hooks[eventName] : [];
+    const cleaned = cleanGroups(prev, eventName);
     if (opts.uninstall) {
-      if (cleaned.length) settings.hooks[eventName] = cleaned;
-      else delete settings.hooks[eventName];
+      if (cleaned.length === prev.length && cleaned.every((group, i) => group === prev[i])) continue;
+      if (cleaned.length) hooks[eventName] = cleaned;
+      else delete hooks[eventName];
+      changed = true;
     } else {
-      settings.hooks[eventName] = [...cleaned, desired[eventName]];
+      hooks[eventName] = [...cleaned, desired[eventName]];
     }
   }
 
-  if (opts.uninstall && Object.keys(settings.hooks).length === 0) {
-    delete settings.hooks;
+  if (changed) {
+    if (Object.keys(hooks).length) settings.hooks = hooks;
+    else delete settings.hooks;
   }
 
   const output = JSON.stringify(settings, null, 2) + "\n";
@@ -105,8 +146,10 @@ function main() {
     return;
   }
 
-  fs.mkdirSync(path.dirname(opts.settingsPath), { recursive: true });
-  fs.writeFileSync(opts.settingsPath, output, "utf8");
+  if (changed) {
+    fs.mkdirSync(path.dirname(opts.settingsPath), { recursive: true });
+    replaceSettings(opts.settingsPath, output);
+  }
   console.log(
     opts.uninstall
       ? `[vibepaw] 已从 ${opts.settingsPath} 清理 VibePaw Claude Code Hook`

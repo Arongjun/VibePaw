@@ -292,6 +292,7 @@ pub struct BridgeSnapshot {
     names_visible_since: Option<Instant>,
     pub theme: Option<Value>,
     pub custom_pet: Option<Value>,
+    ai_generation: u64,
     pub ai_statuses: Vec<Value>,
     pub custom_ai: HashMap<String, Value>,
     pub last_bubble: Option<Value>,
@@ -351,6 +352,7 @@ impl BridgeState {
                 names_visible_since: None,
                 theme: None,
                 custom_pet: None,
+                ai_generation: 0,
                 ai_statuses: Vec::new(),
                 custom_ai: HashMap::new(),
                 last_bubble: None,
@@ -780,7 +782,7 @@ impl BridgeState {
         }));
     }
 
-    pub fn update_ai_statuses(&self, statuses: &[crate::ai_monitor::AiToolStatus]) {
+    pub fn update_ai_statuses(&self, generation: u64, statuses: &[crate::ai_monitor::AiToolStatus]) {
         let passive: Vec<Value> = statuses
             .iter()
             .filter_map(|s| serde_json::to_value(s).ok())
@@ -789,6 +791,10 @@ impl BridgeState {
             let Ok(mut snap) = self.snapshot.lock() else {
                 return;
             };
+            if generation < snap.ai_generation {
+                return;
+            }
+            snap.ai_generation = generation;
             snap.ai_statuses = passive;
             merge_statuses(&snap.ai_statuses, &snap.custom_ai)
         };
@@ -2365,6 +2371,28 @@ mod tests {
         *state.agent_api.lock().unwrap() = agent_cfg;
         assert!(state.access.set(access).is_ok());
         (state, port, obs_tok, mcp_tok, agent_tok)
+    }
+
+    #[test]
+    fn stale_monitor_generation_cannot_update_snapshot_or_sse() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, ..) = test_state_in(dir.path());
+        let (_, events) = state.subscribe().unwrap();
+        let mut status = crate::ai_monitor::AiToolStatus {
+            id: "orca".into(),
+            name: "Orca".into(),
+            state: "idle".into(),
+            detail: String::new(),
+            installed: true,
+            updated_at: 0,
+            throughput: None,
+        };
+        state.update_ai_statuses(2, std::slice::from_ref(&status));
+        assert!(events.try_recv().unwrap().contains("idle"));
+        status.state = "attention".into();
+        state.update_ai_statuses(1, &[status]);
+        assert_eq!(state.snapshot_json()["aiStatuses"][0]["state"], "idle");
+        assert!(events.try_recv().is_err());
     }
 
     fn connect_client(addr: std::net::SocketAddr) -> TcpStream {

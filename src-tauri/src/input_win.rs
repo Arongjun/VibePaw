@@ -314,7 +314,35 @@ struct InputHook {
 }
 static HOOK: OnceLock<InputHook> = OnceLock::new();
 static LAST_MOVE_MS: AtomicU32 = AtomicU32::new(0);
-static LAST_HOOK_EVENT_MS: AtomicI64 = AtomicI64::new(0);
+#[derive(Default)]
+struct HookActivity {
+    mouse_ms: AtomicI64,
+    keyboard_ms: AtomicI64,
+}
+
+impl HookActivity {
+    fn mouse_fresh(&self, now: i64) -> bool {
+        let last = self.mouse_ms.load(Ordering::Relaxed);
+        last != 0 && (0..600).contains(&now.saturating_sub(last))
+    }
+}
+
+static HOOK_ACTIVITY: HookActivity = HookActivity {
+    mouse_ms: AtomicI64::new(0),
+    keyboard_ms: AtomicI64::new(0),
+};
+
+#[test]
+fn continuous_typing_does_not_suppress_cursor_fallback() {
+    let activity = HookActivity::default();
+    activity.mouse_ms.store(1000, Ordering::Relaxed);
+    for now in 1000..3000 {
+        activity.keyboard_ms.store(now, Ordering::Relaxed);
+        assert_eq!(activity.mouse_fresh(now), now < 1600);
+    }
+    activity.mouse_ms.store(3000, Ordering::Relaxed);
+    assert!(activity.mouse_fresh(3001));
+}
 static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -494,7 +522,7 @@ pub fn spawn(app: AppHandle) {
     let mouse_bridge = bridge.clone();
     std::thread::spawn(move || {
         while let Ok(ev) = mouse_rx.recv() {
-            LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
+            HOOK_ACTIVITY.mouse_ms.store(now_ms(), Ordering::Relaxed);
             match ev {
                 MouseEvent::Btn {
                     kind,
@@ -568,7 +596,7 @@ pub fn spawn(app: AppHandle) {
                     captured,
                     foreground,
                 }) => {
-                    LAST_HOOK_EVENT_MS.store(now_ms(), Ordering::Relaxed);
+                    HOOK_ACTIVITY.keyboard_ms.store(now_ms(), Ordering::Relaxed);
                     if down && vk == 0x1B {
                         crate::snow::on_global_escape(&key_app);
                     }
@@ -664,7 +692,7 @@ pub fn spawn(app: AppHandle) {
         let mut last_pt: Option<(i32, i32)> = None;
         let mut tick: u32 = 0;
         loop {
-            let hook_fresh = now_ms() - LAST_HOOK_EVENT_MS.load(Ordering::Relaxed) < 600;
+            let hook_fresh = HOOK_ACTIVITY.mouse_fresh(now_ms());
             if hook_fresh {
                 tick = tick.wrapping_add(1);
                 std::thread::sleep(std::time::Duration::from_millis(300));

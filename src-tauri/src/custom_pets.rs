@@ -1522,8 +1522,20 @@ impl CustomPetsStore {
             .cloned()
     }
 
-    /// 供前端启动迁移（`localStorage` -> `custom-pets.json`）或用户 UI 增删切换同步调用。
-    /// 若磁盘已有自创宠且前端传空列表，保留磁盘现有数据不清空；合并后按 48 只上限去重落盘。
+    pub fn import_pet(
+        &self,
+        blueprint: &Value,
+        allow_overwrite: bool,
+    ) -> Result<ApplyOutcome, String> {
+        if allow_overwrite {
+            self.overwrite_confirmed_pet(blueprint)
+        } else {
+            self.insert_new_pet_only(blueprint).map_err(String::from)
+        }
+    }
+
+    /// Legacy mirror sync may migrate missing entries, select or delete pets.
+    /// It never authorizes replacing a disk blueprint with a browser copy.
     pub fn sync_from_frontend(
         &self,
         incoming_pets: Vec<Value>,
@@ -1534,38 +1546,49 @@ impl CustomPetsStore {
             .inner
             .lock()
             .map_err(|_| "custom pets store lock poisoned".to_string())?;
-
-        let mut clean_list: Vec<Value> = Vec::new();
+        let disk = &guard.file.pets;
+        let mut clean_list = if merge_with_disk {
+            disk.clone()
+        } else {
+            Vec::new()
+        };
+        let mut added = 0;
         for raw in incoming_pets {
             let res = validate_blueprint_value(&raw);
-            if let Some(norm) = res.normalized {
-                let nid = norm["id"].as_str().unwrap_or("").to_string();
-                if !clean_list
-                    .iter()
-                    .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(nid.as_str()))
-                {
-                    clean_list.push(norm);
+            let norm = res
+                .normalized
+                .filter(|_| res.valid)
+                .ok_or_else(|| format!("蓝图校验失败: {}", res.errors.join("; ")))?;
+            if clean_list.iter().any(|p| p["id"] == norm["id"]) {
+                continue;
+            }
+            if let Some(existing) = disk.iter().find(|p| p["id"] == norm["id"]) {
+                if existing != &norm {
+                    return Err("already_exists: 更新已有作品需要显式确认覆盖".into());
                 }
+                clean_list.push(existing.clone());
+                continue;
             }
-            if clean_list.len() >= MAX_CUSTOM_PETS {
-                break;
+            if disk
+                .iter()
+                .chain(&clean_list)
+                .any(|p| p["name"] == norm["name"] && p["author"] == norm["author"])
+            {
+                if merge_with_disk {
+                    continue;
+                }
+                return Err("already_exists: 同名同作者作品需要显式确认覆盖".into());
             }
+            added += 1;
+            // Count the union even for a legacy client sending a pre-truncated
+            // replacement list. An import must never imply deletion.
+            if disk.len() + added > MAX_CUSTOM_PETS {
+                return Err(InsertNewPetError::LibraryFull.into());
+            }
+            clean_list.push(norm);
         }
-
-        if merge_with_disk {
-            for existing in &guard.file.pets {
-                if clean_list.len() >= MAX_CUSTOM_PETS {
-                    break;
-                }
-                let eid = existing.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if !eid.is_empty()
-                    && !clean_list
-                        .iter()
-                        .any(|x| x.get("id").and_then(|v| v.as_str()) == Some(eid))
-                {
-                    clean_list.push(existing.clone());
-                }
-            }
+        if added > 0 && clean_list.len() < disk.len() + added {
+            return Err("导入不能同时删除已有作品，请刷新宠物库后重试".into());
         }
 
         let resolved_active = active_id
@@ -1672,9 +1695,8 @@ impl CustomPetsStore {
         })
     }
 
-    /// 显式覆盖保存：仅允许在 main 桌面确认（confirm_pending_pet_change）
-    /// 或 main 桌面端可信保存路径（save_agent_preview_pet）调用；
-    /// 未确认的 Agent 保存请求必须使用 `insert_new_pet_only`。
+    /// 显式覆盖保存：仅允许经 main 窗口确认的导入、预览保存、广场领养或 Agent 待确认单调用。
+    /// 未确认的保存请求必须使用 `insert_new_pet_only`。
     /// 若覆盖同 ID 或同名同作者的已有作品，保存可撤销快照。
     pub fn overwrite_confirmed_pet(&self, raw_blueprint: &Value) -> Result<ApplyOutcome, String> {
         let validation = validate_blueprint_value(raw_blueprint);
@@ -2008,11 +2030,10 @@ pub fn load_store_from_path(path: &Path) -> Result<CustomPetsFile, String> {
 }
 
 pub fn save_store_to_path(path: &Path, file: &CustomPetsFile) -> Result<(), String> {
-    let mut trimmed = file.clone();
-    if trimmed.pets.len() > MAX_CUSTOM_PETS {
-        trimmed.pets.truncate(MAX_CUSTOM_PETS);
+    if file.pets.len() > MAX_CUSTOM_PETS {
+        return Err(InsertNewPetError::LibraryFull.into());
     }
-    let bytes = serde_json::to_vec_pretty(&trimmed)
+    let bytes = serde_json::to_vec_pretty(file)
         .map_err(|e| format!("序列化 custom-pets.json 失败: {e}"))?;
     if bytes.len() > MAX_STORE_FILE_BYTES {
         return Err(format!(
@@ -2249,11 +2270,105 @@ mod tests {
         // 重载验证持久化和前端迁移合并
         let reloaded = CustomPetsStore::open_at(store_path);
         assert_eq!(reloaded.snapshot().pets.len(), MAX_CUSTOM_PETS);
-        let synced = reloaded
-            .sync_from_frontend(vec![sample_bp("legacy-1", "旧版自创宠")], Some("legacy-1".into()), true)
+        for merge in [true, false] {
+            let mut incoming = before[..47].to_vec();
+            incoming.insert(0, sample_bp("legacy-1", "旧版自创宠"));
+            let err = reloaded
+                .sync_from_frontend(incoming, Some("legacy-1".into()), merge)
+                .unwrap_err();
+            assert!(err.contains("library_full"), "{err}");
+        }
+        let err = reloaded
+            .import_pet(&sample_bp("new", "超编萌宠"), false)
+            .unwrap_err();
+        assert!(err.starts_with("library_full"));
+        assert_eq!(
+            before,
+            CustomPetsStore::open_at(reloaded.path.clone())
+                .snapshot()
+                .pets
+        );
+    }
+
+    #[test]
+    fn desktop_import_requires_confirmation_and_preserves_stable_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        let original = store.import_pet(&sample_bp("one", "原作"), false).unwrap();
+        for bp in [sample_bp("one", "新版"), sample_bp("two", "原作")] {
+            assert!(store
+                .import_pet(&bp, false)
+                .unwrap_err()
+                .starts_with("already_exists"));
+            assert!(store.sync_from_frontend(vec![bp], None, false).is_err());
+            assert_eq!(store.snapshot().pets, original.pets);
+        }
+        let saved = store.import_pet(&sample_bp("one", "新版"), true).unwrap();
+        assert!(saved.overwritten && saved.can_undo);
+        assert_eq!(saved.pet["name"], "新版");
+        assert_eq!(saved.active_custom_pet_id.as_deref(), Some("one"));
+        let renamed = store.import_pet(&sample_bp("two", "新版"), true).unwrap();
+        assert_eq!(renamed.pet["id"], "one");
+        assert_eq!(renamed.pets.len(), 1);
+    }
+
+    #[test]
+    fn legacy_pet_sync_migrates_selects_and_deletes_without_combining_import_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        let saved = store.import_pet(&sample_bp("one", "One"), false).unwrap();
+        let migrated = store
+            .sync_from_frontend(vec![sample_bp("two", "Two")], Some("two".into()), true)
             .unwrap();
-        assert_eq!(synced.pets.len(), MAX_CUSTOM_PETS);
-        assert_eq!(synced.active_custom_pet_id.as_deref(), Some("legacy-1"));
+        assert_eq!(migrated.pets.len(), 2);
+        assert_eq!(migrated.active_custom_pet_id.as_deref(), Some("two"));
+        assert_eq!(migrated.pets[0], saved.pet);
+
+        let mixed = vec![saved.pet.clone(), sample_bp("three", "Three")];
+        assert!(store.sync_from_frontend(mixed, None, false).is_err());
+        assert_eq!(
+            CustomPetsStore::open_at(path.clone()).snapshot().pets,
+            migrated.pets
+        );
+
+        store
+            .sync_from_frontend(vec![saved.pet.clone()], Some("one".into()), false)
+            .unwrap();
+        let reloaded = CustomPetsStore::open_at(path).snapshot();
+        assert_eq!(reloaded.pets, vec![saved.pet]);
+        assert_eq!(reloaded.active_custom_pet_id.as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn desktop_import_write_failure_is_reported_without_memory_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let store = CustomPetsStore::open_at(path.clone());
+        std::fs::create_dir(&path).unwrap();
+        for allow in [false, true] {
+            let err = store
+                .import_pet(&sample_bp("one", "原作"), allow)
+                .unwrap_err();
+            assert!(err.contains("写入 custom-pets.json 失败"), "{err}");
+            assert!(store.snapshot().pets.is_empty());
+        }
+    }
+
+    #[test]
+    fn concurrent_desktop_imports_only_insert_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomPetsStore::open_at(dir.path().join("custom-pets.json"));
+        std::thread::scope(|scope| {
+            let save = || store.import_pet(&sample_bp("one", "原作"), false);
+            let first = scope.spawn(save);
+            let second = scope.spawn(save);
+            assert_ne!(
+                first.join().unwrap().is_ok(),
+                second.join().unwrap().is_ok()
+            );
+        });
+        assert_eq!(store.snapshot().pets.len(), 1);
     }
 
     fn declarative_bp() -> Value {
