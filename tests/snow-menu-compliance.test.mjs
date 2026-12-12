@@ -125,3 +125,30 @@ test("SnowTale MIT credit is present and snow capabilities stay unprivileged if 
     }
   }
 });
+
+test("snow overlay geometry keeps an upright tree, a level neck scarf, wired garlands, and wider reindeer spacing", () => {
+  const text = read("src/snow-overlay.js");
+  const boughs = [...text.matchAll(/drawBough\(ctx,\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)/g)];
+  assert.equal(boughs.length, 3);
+  assert.equal(Number(boughs[0][1]), -14);
+  const bases = boughs.map((item) => Number(item[1]));
+  assert.ok(bases[0] > bases[1] && bases[1] > bases[2], "boughs stack upward");
+  const tip = Number(boughs[2][1]) - Number(boughs[2][3]);
+  assert.ok(Math.abs(tip - (-92)) <= 1, `top tip ${tip}`);
+  assert.match(text, /function drawBough\(ctx, baseY, halfW, height, color\)/);
+  assert.match(text, /const tipY = baseY - height/);
+  assert.match(text, /-halfW, baseY/);
+  assert.match(text, /halfW, baseY/);
+  assert.match(text, /drawStar\(ctx, 0, -94,/);
+  assert.match(text, /const neckY = yh \+ rh \* 0\.88/);
+  assert.match(text, /roundRect\(ctx, -rh \* 0\.92, -rh \* 0\.18, rh \* 1\.84, rh \* 0\.36, rh \* 0\.18\)/);
+  assert.equal(text.includes("rotate(-0.35)"), false);
+  assert.match(text, /const ox = spec\.offsetX \|\| 0/);
+  assert.match(text, /ox \+ spec\.inset/);
+  assert.match(text, /winGarland\.offsetX = 188/);
+  assert.match(text, /drawBulbGarlands\(ctx, engine\.bulbs/);
+  assert.equal(/swags:\s*0/.test(text), false);
+  const spacing = text.match(/drawReindeer\(ctx,\s*-78 \+ i \* (\d+)/);
+  assert.ok(spacing, "reindeer spacing");
+  assert.ok(Number(spacing[1]) >= 30 && Number(spacing[1]) <= 31, `spacing ${spacing?.[1]}`);
+});

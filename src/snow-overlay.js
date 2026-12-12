@@ -261,14 +261,56 @@ function drawDock(ctx, x, y, w, h) {
   ctx.restore();
 }
 
+function garlandRuns(bulbs) {
+  const runs = [];
+  let run = [];
+  let prevSwag = -1;
+  for (const bulb of bulbs) {
+    const swag = Number.isFinite(bulb.swag) ? bulb.swag : 0;
+    if (run.length && swag < prevSwag) {
+      runs.push(run);
+      run = [];
+    }
+    run.push(bulb);
+    prevSwag = swag;
+  }
+  if (run.length) runs.push(run);
+  return runs;
+}
+
+function specForBulbRun(run) {
+  const swagOf = (bulb) => (Number.isFinite(bulb.swag) ? bulb.swag : 0);
+  const swags = run.reduce((max, bulb) => Math.max(max, swagOf(bulb)), 0) + 1;
+  const first = run[0];
+  const u0 = Number.isFinite(first.u) ? first.u : 0.125;
+  const second = run.find((bulb, index) => index > 0 && swagOf(bulb) === swagOf(first)) || first;
+  const u1 = second === first ? u0 + 0.25 : (Number.isFinite(second.u) ? second.u : u0 + 0.25);
+  const du = u1 - u0 || 0.25;
+  const stepW = (second.x - first.x) / du;
+  const sagCoef = (u) => 4 * u * (1 - u);
+  const c0 = sagCoef(u0);
+  const c1 = sagCoef(u1);
+  const sag = Math.abs(c0 - c1) > 1e-9 ? (first.y - second.y) / (c0 - c1) : 0;
+  const y0 = first.y - 1 - c0 * sag;
+  const offsetX = first.x - (swagOf(first) * stepW + u0 * stepW);
+  return { swags, stepW, sag, y0, inset: 0, offsetX, bulbs: run };
+}
+
+function drawBulbGarlands(ctx, bulbs, palette, t, bulbScale) {
+  for (const run of garlandRuns(bulbs)) {
+    drawGarland(ctx, specForBulbRun(run), palette, t, bulbScale);
+  }
+}
+
 function drawGarland(ctx, spec, palette, t, bulbScale = 1) {
   const colors = palette.colors;
+  const ox = spec.offsetX || 0;
   ctx.save();
   ctx.strokeStyle = "rgba(23, 61, 36, 0.92)";
   ctx.lineWidth = 1.45;
   ctx.lineCap = "round";
   for (let s = 0; s < spec.swags; s++) {
-    const x0 = spec.inset + s * spec.stepW;
+    const x0 = ox + spec.inset + s * spec.stepW;
     const x1 = x0 + spec.stepW;
     const y0 = spec.y0;
     ctx.beginPath();
@@ -361,13 +403,15 @@ function drawTree(ctx, x, y, scale, hung, showAurora) {
   ctx.fillStyle = "#704021";
   roundRect(ctx, -5.5, -16, 11, 16, 2);
   ctx.fill();
-  drawBough(ctx, -18, 28, 34, "#145C33");
-  drawBough(ctx, -46, 22, 30, "#1A7040");
-  drawBough(ctx, -72, 15, 26, "#21854A");
+  drawBough(ctx, -14, 32, 42, "#145C33");
+  drawBough(ctx, -38, 24, 36, "#1A7040");
+  drawBough(ctx, -58, 16, 34, "#21854A");
   const lights = ["#FF3D38", "#FFC747", "#3DD666", "#FFE6AD", "#FF4D85", "#57B3FF"];
+  const lightReach = [18, 14, 7];
   lights.forEach((color, i) => {
-    const px = (i - 2.5) * 7;
-    const py = -28 - (i % 3) * 16;
+    const row = i % 3;
+    const py = -28 - row * 16;
+    const px = Math.max(-lightReach[row], Math.min(lightReach[row], (i - 2.5) * 7));
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = rgba(color, 0.45);
@@ -384,22 +428,25 @@ function drawTree(ctx, x, y, scale, hung, showAurora) {
     const slot = GIFT_SLOTS[i];
     drawGiftBox(ctx, slot[0], -slot[1], i, 0.42);
   }
-  drawStar(ctx, 0, -98, 7.2);
+  drawStar(ctx, 0, -94, 7.2);
   ctx.restore();
 }
 
-function drawBough(ctx, y, halfW, height, color) {
+function drawBough(ctx, baseY, halfW, height, color) {
+  const tipY = baseY - height;
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.moveTo(0, y);
-  ctx.quadraticCurveTo(-halfW, y + height * 0.75, 0, y + height);
-  ctx.quadraticCurveTo(halfW, y + height * 0.75, 0, y);
+  ctx.moveTo(0, tipY);
+  ctx.quadraticCurveTo(-halfW * 0.84, tipY + height * 0.58, -halfW, baseY);
+  ctx.lineTo(halfW, baseY);
+  ctx.quadraticCurveTo(halfW * 0.84, tipY + height * 0.58, 0, tipY);
+  ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = "rgba(245, 245, 245, 0.78)";
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(-halfW * 0.72, y + height * 0.62);
-  ctx.quadraticCurveTo(-halfW * 0.2, y + height * 0.18, halfW * 0.05, y + 3);
+  ctx.moveTo(-halfW * 0.62, baseY - height * 0.28);
+  ctx.quadraticCurveTo(-halfW * 0.22, tipY + height * 0.22, halfW * 0.04, tipY + 3);
   ctx.stroke();
 }
 
@@ -453,10 +500,10 @@ function drawSnowman(ctx, x, baseY, radii) {
     ctx.arc(x, ym + (i - 1) * rm * 0.28, Math.max(1.3, rm * 0.08), 0, Math.PI * 2);
     ctx.fill();
   }
+  const neckY = yh + rh * 0.88;
   ctx.save();
-  ctx.translate(x, yh + rh * 0.15);
-  ctx.rotate(-0.35);
-  roundRect(ctx, -rh * 0.15, -rh * 0.15, rh * 1.7, rh * 0.36, rh * 0.16);
+  ctx.translate(x, neckY);
+  roundRect(ctx, -rh * 0.92, -rh * 0.18, rh * 1.84, rh * 0.36, rh * 0.18);
   ctx.fillStyle = "#D1292E";
   ctx.fill();
   ctx.beginPath();
@@ -744,7 +791,7 @@ function drawSleighTeam(ctx, x, y, scale) {
   ctx.quadraticCurveTo(-20, -18, 28, -10);
   ctx.stroke();
   const coats = ["#8B5A34", "#6E4428", "#A56B45", "#7A5134"];
-  coats.forEach((coat, i) => drawReindeer(ctx, -78 + i * 28, 0, coat, i === 3, i * 0.9 + 1.2));
+  coats.forEach((coat, i) => drawReindeer(ctx, -78 + i * 31, 0, coat, i === 3, i * 0.9 + 1.2));
   ctx.fillStyle = "#A8141A";
   roundRect(ctx, -132, -8, 58, 18, 4);
   ctx.fill();
@@ -885,6 +932,7 @@ export function renderShowcase(ctx, viewW, viewH) {
     }
   });
   const winGarland = planGarland({ width: 500, sag: 12, swagTargetW: 112, y0: 236, inset: 16 });
+  winGarland.offsetX = 188;
   winGarland.bulbs.forEach((bulb) => {
     bulb.x += 188;
   });
@@ -1044,7 +1092,7 @@ function bootLive(canvas) {
       drawFlakes(1);
       if (engine.bulbs.length) {
         const palette = GARLAND_PALETTES[engine.config.garlandPreset] || GARLAND_PALETTES[0];
-        drawGarland(ctx, { bulbs: engine.bulbs, swags: 0, sag: 0, stepW: 1, inset: 0, y0: 0 }, palette, engine.t, 1);
+        drawBulbGarlands(ctx, engine.bulbs, palette, engine.t, 1);
       }
       for (const tree of engine.trees) drawTree(ctx, tree.x, tree.y, tree.scale, tree.gifts.length, !!engine.aurora);
       for (const plow of engine.plows) drawPlow(ctx, plow.style, plow.x, plow.y, plow.scale || 1);
