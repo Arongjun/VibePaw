@@ -35,6 +35,7 @@ import {
   NAIWA_HAT,
   NAIWA_LAYOUT,
   NAIWA_LEG,
+  NAIWA_MOUSE,
   NAIWA_MOUTH,
   NAIWA_PALETTE,
   NAIWA_POSES,
@@ -88,7 +89,7 @@ import {
   naiwaSackToBody,
   naiwaShouldStandSideways,
 } from "../src/pet/live3d-naiwa.js";
-import { NATIVE_HEADWEAR_RULES, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
+import { NATIVE_HEADWEAR_RULES, createDesignerMouse3D, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
 import { LEGACY_LIVE3D_ALIASES } from "../src/pet/live3d.js";
 import { LEGACY_SKIN_ALIASES, SKINS, resolveSkinId } from "../src/pet/skins.js";
 import { getPetUiTheme } from "../src/pet-theme.js";
@@ -361,7 +362,7 @@ function scenarios() {
   }
   // 动鼠标：居中直立，左手朝小鼠标自然微抬（含光标方向 / 点击）
   {
-    const mw = naiwaKeyWorld(L.deskDx - L.boardW / 2 - L.mouseGap, L.z0 + 1.6 * L.unit);
+    const mw = NAIWA_MOUSE;
     for (const dirX of [-1, 0, 1]) {
       for (const dirY of [-1, 0, 1]) {
         for (const click of [0, 1]) {
@@ -522,8 +523,17 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage
     const dz = Math.abs(evalNaiwaBodyFrontZ(0, y - 0.01) - evalNaiwaBodyFrontZ(0, y));
     assert.ok(dz < 0.03, `smooth face profile at y=${y.toFixed(2)} (dz=${dz.toFixed(3)})`);
   }
-  // 鼠尾草绿瞳环 + 更大的黑亮瞳仁，长在圆头偏上两侧
-  assert.ok(NAIWA_EYE.pupil >= 0.52 && NAIWA_EYE.pupil <= 0.62, "bigger glossy black pupils");
+  // 鼠尾草绿瞳环 + 深黑大瞳仁，长在圆头偏上两侧；眼球较 90a7a13（r=0.066）放大 15%~20% 并更外凸（sink 更浅）
+  assert.ok(NAIWA_EYE.r >= 0.066 * 1.15 && NAIWA_EYE.r <= 0.066 * 1.20, `eyeballs enlarged 15-20% (r=${NAIWA_EYE.r})`);
+  assert.ok(NAIWA_EYE.sink < 0.022, "eyeballs bulge out further");
+  assert.ok(NAIWA_EYE.pupil >= 0.46 && NAIWA_EYE.pupil <= 0.58 && NAIWA_EYE.pupil * NAIWA_EYE.r > 0.53 * 0.066, "big deep-black pupils (absolute radius grows with the eye)");
+  // 侧身待机：黑瞳仁在绿环内微偏后 / 偏右（淡定呆萌微斜视），交互时由引擎平滑过渡为跟随光标 / 看键盘
+  assert.ok(NAIWA_STANCE.gazeX >= 0.18 && NAIWA_STANCE.gazeX <= 0.26, `side-stance deadpan side-eye (gazeX=${NAIWA_STANCE.gazeX})`);
+  // 哑光潮玩公仔眼：只有一处细小低对比度柔反光（无动漫大白高光点）
+  const eyeSrc = read("src/pet/live3d-naiwa.js").split("function eyeMaterial()")[1].split("gl_FragColor")[0];
+  const glints = [...eyeSrc.matchAll(/g\d\s*\*\s*([0-9.]+)\)/g)].map((m) => +m[1]);
+  assert.ok(glints.length === 1 && glints[0] <= 0.2, `soft matte eye reflection only (${glints})`);
+  assert.ok(!/mix\(col, vec3\(1\.0\)/.test(eyeSrc), "no pure-white anime glint dot");
   for (const s of [-1, 1]) {
     const e = evalNaiwaEyePose(s);
     assert.ok(Math.sign(e.x) === s && e.nz > 0.8 && e.y > NAIWA_MOUTH.y + 0.08);
@@ -723,7 +733,7 @@ test("typing / mouse / AI / shield / peek / pet / cheer turn the body square to 
   assert.ok(neckTop < NAIWA_ARM.shoulderY + 0.30, `held sack neck lies flat over the shoulder (top ${neckTop.toFixed(3)})`);
 });
 
-test("Santa hat hugs the round head: full-width brim, no bald forehead, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
+test("Santa hat hugs the round head: full-width brim tipped up at the front over a high rounded forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
   const brim = GEOS.hatBrim.attributes.position.array;
   let minX = Infinity, maxX = -Infinity, sumX = 0;
   for (let i = 0; i < brim.length; i += 3) {
@@ -735,7 +745,8 @@ test("Santa hat hugs the round head: full-width brim, no bald forehead, zero eye
   const centre = sumX / (brim.length / 3);
   assert.ok(Math.abs(centre) < 0.01, `brim must be centred (centre x=${centre.toFixed(3)})`);
   // 略向右后斜扣（不歪成高帽）
-  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < 0 && NAIWA_HAT.tiltX > -0.26, "slight tilt toward the back-right");
+  // 前缘明显抬高、向后右仰扣（图 2：帽檐从额头上方斜向脑后下沿）
+  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < -0.30 && NAIWA_HAT.tiltX > -0.50, "brim tipped up at the front, toward the back-right");
   const headAtEyes = evalNaiwaProfile(NAIWA_EYE.y);
   assert.ok(maxX - minX > headAtEyes * 2.1, `brim wraps the full head width (${(maxX - minX).toFixed(3)} vs head ${(headAtEyes * 2).toFixed(3)})`);
   // 不露光脑门：帽檐以上的全部头顶表面都被帽冠 / 帽檐包住
@@ -764,8 +775,9 @@ test("Santa hat hugs the round head: full-width brim, no bald forehead, zero eye
     }
     const gap = lowest - (e.y + NAIWA_EYE.r);
     assert.ok(minD > 0.005, `eye ${s}: brim must not touch the eye (${minD.toFixed(4)})`);
-    assert.ok(gap > 0.004 && gap < 0.06, `eye ${s}: brim sits just above the eye (gap=${gap.toFixed(4)})`);
-    console.log(`[naiwa hat gate] eye=${s} eyeClearance=${minD.toFixed(4)} brimGapAboveEye=${gap.toFixed(4)}`);
+    // 图 2：帽檐前缘抬高，双眼上方露出一段饱满圆润的明黄额头（约 0.6~1.0 个眼球直径），但帽檐仍压在头顶前沿（不高到秃顶）
+    assert.ok(gap > 0.06 && gap < 0.15, `eye ${s}: high rounded yellow forehead between the eye and the brim (gap=${gap.toFixed(4)})`);
+    console.log(`[naiwa hat gate] eye=${s} eyeClearance=${minD.toFixed(4)} foreheadAboveEye=${gap.toFixed(4)} (${(gap / (2 * NAIWA_EYE.r)).toFixed(2)}x eye diameter)`);
   }
   // 帽身贴头：帽冠最高点距头顶 < 0.30（不高高拱起），帽身沿后脑右侧软糯垂落：帽身中段与头 / 帽檐之间无大空隙、零穿头
   let crownTop = -Infinity;
@@ -937,6 +949,73 @@ test("standing-desk keyboard: the coat, belt and buckle never touch the keyboard
   assert.equal(hits, 0, "pet never intersects the standing-desk keyboard");
   assert.equal(occluded, 0, "three-toe feet are never hidden behind the keyboard");
   assert.ok(highestFoot < lowestKb, "feet sit fully below the keyboard on screen");
+});
+
+test("compact keyboard: on screen the mouse sits fully left of the keyboard with a clear transparent gap (zero overlap, zero touching)", () => {
+  // 紧凑 65%：键盘较 90a7a13（kbScale 0.74）缩短 18%~22%，键鼠整体与奶娃身体居中
+  assert.ok(L.kbScale / 0.74 >= 0.78 && L.kbScale / 0.74 <= 0.82, `keyboard shortened 18-22% (scale ${L.kbScale})`);
+  const VW = 560, VH = 520;
+  const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, VW / VH, 0.1, 60);
+  cam.position.set(...NAIWA_CAMERA.pos);
+  cam.lookAt(V(...NAIWA_CAMERA.look));
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const px = (ndcX) => ((ndcX + 1) / 2) * VW;
+  // 键盘：底座红框 / 奶白面板 / 键帽全部落在外框包围盒内（圆角外框的包围盒角点比真实网格更靠外，判定偏保守）
+  const cx = L.deskDx, cz = L.z0 + 2.5 * L.unit;
+  let kbMin = Infinity, kbMax = -Infinity;
+  for (const x of [cx - (L.boardW + 0.08) / 2, cx + (L.boardW + 0.08) / 2]) {
+    for (const y of [-0.022 - 0.05, 0.11]) {
+      for (const z of [cz - (L.boardD + 0.08) / 2, cz + (L.boardD + 0.08) / 2]) {
+        const w = naiwaKeyWorld(x, z);
+        const p = V(w.x, L.kbY + y * L.kbScale, w.z).project(cam);
+        kbMin = Math.min(kbMin, px(p.x));
+        kbMax = Math.max(kbMax, px(p.x));
+      }
+    }
+  }
+  // 鼠标：真实 3D 网格全部顶点（含动鼠标时 ±0.05 的跟随位移与点击下压）
+  let minGap = Infinity, mouseMin = Infinity, mouseMax = -Infinity;
+  for (const dx of [-0.05, 0, 0.05]) {
+    for (const dz of [-0.05, 0, 0.05]) {
+      const rig = createDesignerMouse3D({ at: V(NAIWA_MOUSE.x + dx, NAIWA_MOUSE.y, NAIWA_MOUSE.z + dz), scale: NAIWA_MOUSE.scale, emblem: "naiwa" });
+      rig.group.updateMatrixWorld(true);
+      let mMax = -Infinity;
+      rig.group.traverse((o) => {
+        if (!o.geometry) return;
+        const a = o.geometry.attributes.position;
+        for (let i = 0; i < a.count; i++) {
+          const p = V(a.getX(i), a.getY(i), a.getZ(i)).applyMatrix4(o.matrixWorld).project(cam);
+          mMax = Math.max(mMax, px(p.x));
+          mouseMin = Math.min(mouseMin, px(p.x));
+        }
+      });
+      mouseMax = Math.max(mouseMax, mMax);
+      minGap = Math.min(minGap, kbMin - mMax);
+    }
+  }
+  const restGap = (() => {
+    const rig = createDesignerMouse3D({ at: V(NAIWA_MOUSE.x, NAIWA_MOUSE.y, NAIWA_MOUSE.z), scale: NAIWA_MOUSE.scale, emblem: "naiwa" });
+    rig.group.updateMatrixWorld(true);
+    let m = -Infinity;
+    rig.group.traverse((o) => {
+      if (!o.geometry) return;
+      const a = o.geometry.attributes.position;
+      for (let i = 0; i < a.count; i++) m = Math.max(m, px(V(a.getX(i), a.getY(i), a.getZ(i)).applyMatrix4(o.matrixWorld).project(cam).x));
+    });
+    return kbMin - m;
+  })();
+  const centre = (mouseMin + kbMax) / 2;
+  console.log(`[naiwa mouse gate] kbScale=${L.kbScale} (${((1 - L.kbScale / 0.74) * 100).toFixed(1)}% shorter) keyboardPx=${kbMin.toFixed(1)}..${kbMax.toFixed(1)} (w=${(kbMax - kbMin).toFixed(1)}) mouseRightPx(rest)=${(kbMin - restGap).toFixed(1)} gapRest=${restGap.toFixed(1)}px gapMinWhileMousing=${minGap.toFixed(1)}px deskCentrePx=${centre.toFixed(1)}`);
+  assert.ok(restGap >= 16, `clear transparent gap between the mouse and the keyboard at rest (${restGap.toFixed(1)}px)`);
+  assert.ok(minGap >= 8, `mouse never touches the keyboard on screen, even while following the cursor (${minGap.toFixed(1)}px)`);
+  assert.ok(Math.abs(centre - VW / 2) < 12, `mouse + keyboard are centred under the pet (${centre.toFixed(1)}px)`);
+  // 鼠标向左留白后，控鼠左爪的够取距离不比 90a7a13（鼠标世界坐标 x=-1.041, z=0.776）更远：控鼠依然精准顺滑
+  const sh = V(-NAIWA_ARM.shoulderX, NAIWA_ARM.shoulderY, NAIWA_ARM.shoulderZ);
+  const toLocal = (x, z) => V(x / L.petScale, (L.kbY + 0.05) / L.petScale, (z - L.petZ) / L.petScale);
+  const reachNow = computeNaiwaMouseGoal(toLocal(NAIWA_MOUSE.x, NAIWA_MOUSE.z)).distanceTo(sh);
+  const reachPrev = computeNaiwaMouseGoal(toLocal(-1.041, 0.776)).distanceTo(sh);
+  assert.ok(reachNow <= reachPrev + 1e-6, `mouse is no farther from the left paw than before (${reachNow.toFixed(3)} vs ${reachPrev.toFixed(3)})`);
 });
 
 function convexHull(pts) {

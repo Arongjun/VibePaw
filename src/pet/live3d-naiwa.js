@@ -65,12 +65,15 @@ const KB_PAL = Object.freeze({
 // 键盘局部坐标（键位排布与其他皮肤同一套键距），整块键盘以 KB_SCALE 缩放后置于奶娃身前的「隐形站立桌」上
 const UNIT = 0.172;
 const Z0 = 0.30;
-const DESK_DX = 0.24;
+const DESK_DX = 0.38;
 // 奶娃是高挑的保龄球体型 + 短臂：键盘抬到皮带下沿高度（站立桌），短臂自然够到键位；
 // 键盘整体落在皮带金扣之下、脚踝之上，粗壮小腿下段与外八三趾脚掌在键盘下方完整露出（不被键盘挡住）
-const KB_SCALE = 0.74;
+// 紧凑 65% 比例：整块键盘较上一版（0.74）缩短约 20%，并略右移，让左侧小鼠标与键盘之间留出清晰透明留白（屏幕投影零重叠）
+const KB_SCALE = 0.60;
 const KB_Y = 0.745;
-const BOARD_Z = 0.35;
+const BOARD_Z = 0.372;
+// 小鼠标使用独立缩放（不跟随键盘缩短，只比上一版略收约 5%），挂在键盘左缘外 mouseGap 留白处
+const MOUSE_SCALE = 0.70;
 const KEY_TOP = KB_Y + 0.11 * KB_SCALE;
 const PET_SCALE = 1.00;
 const PET_Z = -0.26;
@@ -87,8 +90,15 @@ export const NAIWA_LAYOUT = Object.freeze({
   petZ: PET_Z,
   boardW: 15.2 * UNIT + 0.24,
   boardD: 5 * UNIT + 0.24,
-  mouseGap: 0.22,
+  mouseGap: 0.66,
+  mouseScale: MOUSE_SCALE,
 });
+
+/** 小鼠标挂点（世界坐标，引擎与单测共用）：键盘左缘外 mouseGap（键盘局部单位）处、第 2 排纵深。 */
+export const NAIWA_MOUSE = Object.freeze((() => {
+  const w = naiwaKeyWorld(DESK_DX - NAIWA_LAYOUT.boardW / 2 - NAIWA_LAYOUT.mouseGap, Z0 + 1.6 * UNIT);
+  return { x: w.x, y: KB_Y, z: w.z, scale: MOUSE_SCALE };
+})());
 
 /** 键盘局部坐标 → 世界坐标（键位中心 / 键盘外框，引擎与单测共用）。 */
 export function naiwaKeyWorld(xl, zl, out = { x: 0, z: 0 }) {
@@ -242,7 +252,7 @@ export const NAIWA_BELLY = Object.freeze({ cx: 0, cy: 1.100, cz: 0.285, rx: 0.46
 // 奶白椭圆肚皮色块（正面投影，柔和羽化边缘；顶部收在敞怀开口上缘之下，V 领内露出明黄颈部）
 export const NAIWA_BELLY_PATCH = Object.freeze({ cy: 1.130, rx: 0.520, ry: 0.360, feather: 0.04 });
 // 上唇微凸圆钝：嘴线处一道柔和横向鼓包（与圆头平滑融合，无尖吻）
-export const NAIWA_LIP = Object.freeze({ y: 1.880, rx: 0.170, ry: 0.082, rz: 0.100, k: 0.070, out: 0.078 });
+export const NAIWA_LIP = Object.freeze({ y: 1.880, rx: 0.170, ry: 0.082, rz: 0.100, k: 0.070, out: 0.084 });
 
 function evalBodyBaseSDF(x, y, z) {
   const k = evalNaiwaDepth(y);
@@ -408,7 +418,7 @@ function sdfGrad(sdf, x, y, z, out) {
 }
 
 /* ==================== 五官（圆头偏上两侧微凸的鼠尾草绿大圆眼 + 略宽淡定水平细嘴线，上唇微凸圆钝，无鼻子） ==================== */
-export const NAIWA_EYE = Object.freeze({ x: 0.166, y: 1.985, r: 0.066, sink: 0.022, faceFwd: 0.50, pupil: 0.53 });
+export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.50 });
 export const NAIWA_MOUTH = Object.freeze({ y: 1.880, halfW: 0.090 });
 
 /** 眼球中心与朝向（身体局部坐标）。 */
@@ -451,16 +461,16 @@ export function evalNaiwaBeardSDF(x, y, z) {
 }
 
 /* ==================== 圣诞红绒帽（厚软毛毡：紧密包覆整颗圆头顶、略向右后斜扣，帽身贴着后脑软糯垂向右侧颈肩） ==================== */
-// 帽子局部坐标以帽檐圈中心为原点（+y 为帽轴）：厚奶白帽檐整圈包住圆头（紧贴绿眼上方，不露光脑门），
+// 帽子局部坐标以帽檐圈中心为原点（+y 为帽轴）：厚奶白帽檐整圈包住圆头（前缘抬高后仰，双眼上方露出饱满圆润的明黄额头；头顶 / 后脑仍完整包覆、不露光脑门），
 // 帽冠为贴头的圆润毛毡穹顶，帽身沿 tail 贝塞尔向右后方软糯垂落到头侧后下方，末端挂大号奶白绒球
 export const NAIWA_HAT = Object.freeze({
-  brimY: 2.137,
-  brimZ: evalNaiwaHeadShift(2.137),
+  brimY: 2.158,
+  brimZ: evalNaiwaHeadShift(2.158) - 0.020,
   brimR: 0.246,
   brimRz: 0.254,
   brimTube: 0.072,
-  tiltZ: -0.090,
-  tiltX: -0.220,
+  tiltZ: -0.060,
+  tiltX: -0.480,
   // 帽冠：贴头的圆润毛毡锥台（底圈藏入帽檐，向上微收并略偏右后）
   crown: Object.freeze({ r0: 0.250, r1: 0.140, top: Object.freeze([0.050, 0.150, -0.060]), k: 0.080 }),
   tailR0: 0.140,
@@ -1057,9 +1067,9 @@ export const NAIWA_STANCE = Object.freeze({
   bellyArc: Object.freeze([-0.15, 0.04, 0.18]),
   bellyCurl: 0.30,
   gripCurl: 0.92,
-  // 侧身时眼神略微瞟向镜头
-  gazeX: 0.10,
-  gazeY: 0.02,
+  // 侧身待机：黑瞳仁在绿环内微微偏后 / 偏右（图 2 同款往右侧略斜瞟、淡定发呆）
+  gazeX: 0.21,
+  gazeY: 0.03,
 });
 
 /**
@@ -2050,7 +2060,7 @@ function bodyMaterial(spine) {
   });
 }
 
-/** 大圆球眼：柔和鼠尾草绿瞳环 + 黑亮大圆瞳仁 + 克制白高光（零黑眼圈）。 */
+/** 大圆球眼：柔和鼠尾草绿瞳环 + 深黑大圆瞳仁 + 哑光公仔弱柔反光（零黑眼圈）。 */
 function eyeMaterial() {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -2081,12 +2091,11 @@ function eyeMaterial() {
         vec3 col = iris;
         col = mix(col, ${hex3("#050607")}, nwAA(pupilR - rp));
         col *= mix(0.92, 1.05, smoothstep(-0.5, 0.6, dot(n, l)));
-        // 黑亮大瞳仁：瞳仁内微弱的深炭灰纵深 + 克制的晶亮白高光
+        // 深黑大瞳仁：瞳仁内微弱的深炭灰纵深 + 哑光潮玩公仔软反射（细小低对比度柔光，无动漫大白高光点）
         col = mix(col, ${hex3("#1A1D1C")}, nwAA(pupilR - rp) * smoothstep(pupilR * 0.2, pupilR * 0.95, rp) * 0.35);
-        float g1 = nwAA(0.092 - length(ep - pc - vec2(0.16, 0.19)));
-        float g2 = nwAA(0.038 - length(ep - pc - vec2(-0.17, -0.15)));
-        col = mix(col, vec3(1.0), max(g1 * 0.92, g2 * 0.70));
-        col += vec3(1.0) * nwSpec(n, v, l, 90.0) * 0.16;
+        float g1 = exp(-pow(length(ep - pc - vec2(0.15, 0.20)) / 0.075, 2.0));
+        col = mix(col, ${hex3("#DCE3D6")}, g1 * 0.12);
+        col += vec3(1.0) * nwSpec(n, v, l, 40.0) * 0.03;
         // 明黄眼皮：眨眼 / 睡眠 / 开心眯眼
         float lidLevel = mix(1.10, -1.10, clamp(uLid, 0.0, 1.0)) - 0.10 * ep.x * ep.x * uLid;
         float lidM = 1.0 - nwAA(lidLevel - ep.y);
@@ -2417,11 +2426,10 @@ export function createNaiwaLive(canvas) {
   boardBase.position.set(DESK_DX, 0, Z0 + 2.5 * UNIT);
   board.add(boardDeck, boardBase);
 
-  const mouseAtW = naiwaKeyWorld(DESK_DX - boardW / 2 - NAIWA_LAYOUT.mouseGap, Z0 + 1.6 * UNIT);
-  const MOUSE_AT = V(mouseAtW.x, KB_Y, mouseAtW.z);
+  const MOUSE_AT = V(NAIWA_MOUSE.x, NAIWA_MOUSE.y, NAIWA_MOUSE.z);
   const mouseRig = createDesignerMouse3D({
     at: MOUSE_AT,
-    scale: KB_SCALE,
+    scale: NAIWA_MOUSE.scale,
     isLow,
     rim: 0x7a2a20,
     skirt: "#c83e32",
@@ -2534,7 +2542,7 @@ export function createNaiwaLive(canvas) {
   const hat = new THREE.Group();
   hat.name = "naiwa-santa-hat";
   headInner.add(hat);
-  // 以帽檐圈中心为枢轴略向右后斜扣（前沿微抬、右侧微低），帽檐整圈紧贴绿眼上方
+  // 以帽檐圈中心为枢轴略向右后斜扣（前沿明显抬高、向后右仰扣），帽檐与绿眼之间露出一段圆润额头
   hat.position.set(0, NAIWA_HAT.brimY, NAIWA_HAT.brimZ);
   hat.rotation.set(NAIWA_HAT.tiltX, 0, NAIWA_HAT.tiltZ);
   add(hat, geos.hatBrim, furMat, hitHead, 2);
