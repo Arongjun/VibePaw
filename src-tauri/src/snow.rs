@@ -18,6 +18,11 @@ use tokio::sync::{oneshot, watch};
 use crate::snow_platform_mac as native;
 #[cfg(target_os = "windows")]
 use crate::snow_platform_win as native;
+#[cfg(target_os = "macos")]
+use native::SiblingHandle;
+
+#[cfg(target_os = "windows")]
+type SiblingHandle = usize;
 
 const CONFIG_LIMIT: usize = 16 * 1024;
 const MAX_WINDOWS: usize = 24;
@@ -30,11 +35,13 @@ const DRAG_INTERVAL: Duration = Duration::from_millis(16);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
 const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
 pub(crate) const SNOWTALE_URL: &str = "https://github.com/zeyu-snowtale/SnowTale";
+const ATTRIBUTION_COOLDOWN: Duration = Duration::from_secs(2);
 const PANEL_W: f64 = 316.0;
 const PANEL_H: f64 = 520.0;
 
 static SNOW_ESC_PRESSED: AtomicBool = AtomicBool::new(false);
 static GUARD_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+static ATTRIBUTION_OPEN: AttributionGate = AttributionGate::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnowCmd {
@@ -493,6 +500,7 @@ struct OverlayInstance<W = WebviewWindow> {
     created_generation: u64,
     destroyed: watch::Receiver<bool>,
     applied_native: Option<NativeState>,
+    sibling_levels: SiblingLevels,
     poll: Option<std::thread::JoinHandle<()>>,
     guard: Option<std::thread::JoinHandle<()>>,
 }
@@ -1249,9 +1257,9 @@ fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
         && left.logical_y == right.logical_y
 }
 
-pub(crate) async fn on_main<T: Send + 'static>(
-    app: &AppHandle,
-    f: impl FnOnce(&AppHandle) -> T + Send + 'static,
+pub(crate) async fn on_main<R: tauri::Runtime, T: Send + 'static>(
+    app: &AppHandle<R>,
+    f: impl FnOnce(&AppHandle<R>) -> T + Send + 'static,
 ) -> Result<T, String> {
     let (tx, rx) = oneshot::channel();
     let handle = app.clone();
@@ -1260,6 +1268,76 @@ pub(crate) async fn on_main<T: Send + 'static>(
     })
     .map_err(|err| err.to_string())?;
     rx.await.map_err(|err| err.to_string())
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct RaisedSibling {
+    window: SiblingHandle,
+    original: isize,
+    raised_to: isize,
+}
+
+#[cfg(target_os = "macos")]
+impl RaisedSibling {
+    fn restore(
+        self,
+        window: SiblingHandle,
+        current: Option<isize>,
+        set_level: impl FnOnce(isize) -> bool,
+    ) -> bool {
+        window != self.window || current != Some(self.raised_to) || set_level(self.original)
+    }
+}
+
+#[derive(Default)]
+struct SiblingLevels {
+    #[cfg(target_os = "macos")]
+    raised: [Option<RaisedSibling>; SIBLINGS.len()],
+}
+
+impl SiblingLevels {
+    fn raise(&mut self, index: usize, window: SiblingHandle) -> bool {
+        #[cfg(target_os = "macos")]
+        return native::window_level(window.raw).is_some_and(|current| {
+            let level = native::overlay_level() as isize + 1;
+            self.record_raise(index, window, current, level, |level| {
+                native::set_window_level(window.raw, level)
+            })
+        });
+        #[cfg(target_os = "windows")]
+        {
+            let _ = index;
+            native::raise_sibling(window)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_raise(
+        &mut self,
+        index: usize,
+        window: SiblingHandle,
+        current: isize,
+        level: isize,
+        set_level: impl FnOnce(isize) -> bool,
+    ) -> bool {
+        let record = &mut self.raised[index];
+        if record.is_some_and(|old| old.window != window) {
+            *record = None;
+        }
+        if current >= level {
+            return true;
+        }
+        // Capture the first original even if a later native update fails before it can be cached.
+        record
+            .get_or_insert(RaisedSibling {
+                window,
+                original: current,
+                raised_to: level,
+            })
+            .raised_to = level;
+        set_level(level)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1272,7 +1350,7 @@ struct NativeState {
     #[cfg(target_os = "macos")]
     sharing_type: usize,
     bounds: Option<BoundDisplay>,
-    raised_siblings: [Option<usize>; SIBLINGS.len()],
+    raised_siblings: [Option<SiblingHandle>; SIBLINGS.len()],
 }
 
 fn native_state(inner: &Inner, expected_gen: u64) -> Option<NativeState> {
@@ -1305,7 +1383,7 @@ enum NativeChange<'a> {
     #[cfg(target_os = "macos")]
     SharingType(usize),
     Bounds(&'a BoundDisplay),
-    RaiseSibling(usize),
+    RaiseSibling(usize, SiblingHandle),
 }
 
 fn apply_native_state(
@@ -1357,7 +1435,7 @@ fn apply_native_state(
             if (showing && cfg!(target_os = "windows"))
                 || !prev.is_some_and(|state| state.raised_siblings[index] == sibling)
             {
-                apply(RaiseSibling(handle))?;
+                apply(RaiseSibling(index, handle))?;
             }
         }
     }
@@ -1375,6 +1453,14 @@ fn native_handle(win: &WebviewWindow) -> tauri::Result<usize> {
     return win.hwnd().map(|hwnd| hwnd.0 as usize);
 }
 
+fn sibling_handle(win: &WebviewWindow) -> Option<SiblingHandle> {
+    let raw = native_handle(win).ok()?;
+    #[cfg(target_os = "macos")]
+    return native::sibling_handle(raw);
+    #[cfg(target_os = "windows")]
+    return Some(raw);
+}
+
 // Call only in a main-thread transaction, with the inner state locked through presentation.
 fn sync_window(
     app: &AppHandle,
@@ -1386,9 +1472,10 @@ fn sync_window(
     };
     desired.raised_siblings = SIBLINGS.map(|label| {
         app.get_webview_window(label)
-            .and_then(|win| native_handle(&win).ok())
+            .and_then(|win| sibling_handle(&win))
     });
     let raw = native_handle(&overlay.window).map_err(|err| err.to_string())?;
+    let sibling_levels = &mut overlay.sibling_levels;
     apply_native_state(desired, &mut overlay.applied_native, |change| {
         let ok = match change {
             #[cfg(target_os = "macos")]
@@ -1403,7 +1490,7 @@ fn sync_window(
             #[cfg(target_os = "macos")]
             NativeChange::SharingType(sharing) => native::set_sharing_type(raw, sharing),
             NativeChange::Bounds(bounds) => native::place_overlay(raw, bounds),
-            NativeChange::RaiseSibling(sibling) => native::raise_sibling(sibling),
+            NativeChange::RaiseSibling(index, sibling) => sibling_levels.raise(index, sibling),
         };
         ok.then_some(())
             .ok_or_else(|| format!("snow native update failed: {change:?}"))
@@ -1595,6 +1682,7 @@ fn create_overlay(
         created_generation,
         destroyed,
         applied_native: None,
+        sibling_levels: SiblingLevels::default(),
         poll: None,
         guard: None,
     };
@@ -1656,6 +1744,8 @@ trait OverlayWindow {
     fn force_passthrough(&self);
     fn hide(&self);
     fn destroy(&self) -> Result<(), String>;
+    #[cfg(target_os = "macos")]
+    fn restore_sibling(&self, label: &str, raised: RaisedSibling);
 }
 
 impl OverlayWindow for WebviewWindow {
@@ -1678,8 +1768,24 @@ impl OverlayWindow for WebviewWindow {
     fn destroy(&self) -> Result<(), String> {
         WebviewWindow::destroy(self).map_err(|err| format!("无法销毁飘雪层: {err}"))
     }
+
+    #[cfg(target_os = "macos")]
+    fn restore_sibling(&self, label: &str, raised: RaisedSibling) {
+        if let Some(window) = self
+            .app_handle()
+            .get_webview_window(label)
+            .and_then(|win| sibling_handle(&win))
+        {
+            if !raised.restore(window, native::window_level(window.raw), |level| {
+                native::set_window_level(window.raw, level)
+            }) {
+                eprintln!("snow sibling level restore failed: {label}");
+            }
+        }
+    }
 }
 
+// Retirement runs on the main thread, including when initiated by the Destroyed event.
 fn retire_overlay<W: OverlayWindow>(
     life: &mut Lifecycle<W>,
     created_generation: u64,
@@ -1687,16 +1793,25 @@ fn retire_overlay<W: OverlayWindow>(
 ) -> Result<(), String> {
     let Some(overlay) = life
         .overlay
-        .as_ref()
+        .as_mut()
         .filter(|w| w.created_generation == created_generation)
     else {
         return Ok(());
     };
     let win = &overlay.window;
-    let mut wait_for_window = false;
-    if request_destroy && win.is_registered() {
+    let request_destroy = request_destroy && win.is_registered();
+    if request_destroy {
         win.force_passthrough();
         win.hide();
+    }
+    #[cfg(target_os = "macos")]
+    for (label, record) in SIBLINGS.into_iter().zip(&mut overlay.sibling_levels.raised) {
+        if let Some(raised) = record.take() {
+            win.restore_sibling(label, raised);
+        }
+    }
+    let mut wait_for_window = false;
+    if request_destroy {
         match win.destroy() {
             Ok(()) => wait_for_window = true,
             // A failed enqueue may never deliver Destroyed; keep the old instance.
@@ -2508,11 +2623,10 @@ pub(crate) fn prepare_sibling(app: &AppHandle, win: &WebviewWindow) {
     if !lock(&state).session_live(gen) {
         return;
     }
-    // A reopened panel may reuse a native handle; check its level before presenting it.
-    if let Ok(raw) = native_handle(win) {
-        if native::raise_sibling(raw) {
+    if let Some(window) = sibling_handle(win) {
+        if overlay.sibling_levels.raise(index, window) {
             if let Some(applied) = overlay.applied_native.as_mut() {
-                applied.raised_siblings[index] = Some(raw);
+                applied.raised_siblings[index] = Some(window);
             }
             return;
         }
@@ -2685,6 +2799,46 @@ async fn update_interaction(
     .await?
 }
 
+enum AttributionStatus {
+    Ready,
+    InFlight,
+    CoolingDown(Instant),
+}
+
+struct AttributionGate {
+    status: Mutex<AttributionStatus>,
+}
+
+impl AttributionGate {
+    const fn new() -> Self {
+        Self {
+            status: Mutex::new(AttributionStatus::Ready),
+        }
+    }
+
+    fn try_open(&self, now: Instant) -> Result<AttributionPermit<'_>, &'static str> {
+        let mut status = self.status.lock().unwrap_or_else(|err| err.into_inner());
+        match *status {
+            AttributionStatus::InFlight => return Err("snow attribution open already in flight"),
+            AttributionStatus::CoolingDown(until) if now < until => {
+                return Err("snow attribution open is cooling down");
+            }
+            _ => {}
+        }
+        *status = AttributionStatus::InFlight;
+        Ok(AttributionPermit(self))
+    }
+}
+
+struct AttributionPermit<'a>(&'a AttributionGate);
+
+impl Drop for AttributionPermit<'_> {
+    fn drop(&mut self) {
+        let mut status = self.0.status.lock().unwrap_or_else(|err| err.into_inner());
+        *status = AttributionStatus::CoolingDown(Instant::now() + ATTRIBUTION_COOLDOWN);
+    }
+}
+
 fn attribution_url(label: &str, body: &InvokeBody) -> Result<&'static str, String> {
     authorize(SnowCmd::OpenAttribution, label, false)?;
     match body {
@@ -2695,12 +2849,18 @@ fn attribution_url(label: &str, body: &InvokeBody) -> Result<&'static str, Strin
 }
 
 #[tauri::command]
-pub(crate) fn snow_open_attribution<R: tauri::Runtime>(
+pub(crate) async fn snow_open_attribution<R: tauri::Runtime>(
     window: tauri::Window<R>,
     request: Request<'_>,
 ) -> Result<(), String> {
     let url = attribution_url(window.label(), request.body())?;
-    crate::open_snowtale_url(url)
+    let permit = ATTRIBUTION_OPEN.try_open(Instant::now())?;
+    on_main(window.app_handle(), move |_| {
+        // Keep the slot through the native dispatch even if the IPC caller disconnects.
+        let _permit = permit;
+        crate::open_snowtale_url(url)
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -2728,7 +2888,7 @@ mod tests {
     fn ipc(
         window: &tauri::WebviewWindow<MockRuntime>,
         command: &str,
-        body: Value,
+        body: impl Into<InvokeBody>,
     ) -> Result<Value, Value> {
         get_ipc_response(
             window,
@@ -2903,14 +3063,19 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         let panel = mock_window(&app, "snow-panel");
-        assert_eq!(
-            ipc(
-                &panel,
-                "snow_open_attribution",
-                json!({"url": "https://example.com"})
-            ),
-            Err(json!("snow_open_attribution does not take arguments"))
-        );
+        for body in [
+            json!({"url": "https://example.com"}).into(),
+            json!({"url": SNOWTALE_URL}).into(),
+            json!({"unused": null}).into(),
+            json!(["extra"]).into(),
+            json!("extra").into(),
+            InvokeBody::Raw(vec![1]),
+        ] {
+            assert_eq!(
+                ipc(&panel, "snow_open_attribution", body),
+                Err(json!("snow_open_attribution does not take arguments"))
+            );
+        }
         for label in ["snow-overlay", "main", "pet-menu", "unknown"] {
             assert!(ipc(
                 &mock_window(&app, label),
@@ -2919,10 +3084,41 @@ mod tests {
             )
             .is_err());
         }
-        assert_eq!(
-            attribution_url("snow-panel", &json!({}).into()).unwrap(),
-            "https://github.com/zeyu-snowtale/SnowTale"
-        );
+        for body in [json!({}), Value::Null] {
+            assert_eq!(
+                attribution_url("snow-panel", &body.into()).unwrap(),
+                "https://github.com/zeyu-snowtale/SnowTale"
+            );
+        }
+    }
+
+    #[test]
+    fn attribution_gate_rejects_concurrent_opens_and_cools_down_after_dispatch() {
+        let gate = AttributionGate::new();
+        let start = Instant::now();
+        let permit = gate.try_open(start).unwrap();
+        std::thread::scope(|threads| {
+            threads
+                .spawn(|| {
+                    assert!(matches!(
+                        gate.try_open(start + ATTRIBUTION_COOLDOWN * 2),
+                        Err("snow attribution open already in flight")
+                    ));
+                })
+                .join()
+                .unwrap();
+        });
+        let completing = Instant::now();
+        drop(permit);
+        assert!(matches!(
+            gate.try_open(completing + ATTRIBUTION_COOLDOWN / 2),
+            Err("snow attribution open is cooling down")
+        ));
+        let AttributionStatus::CoolingDown(until) = *gate.status.lock().unwrap() else {
+            panic!("a rejected request must not take the available slot");
+        };
+        assert!(until >= completing + ATTRIBUTION_COOLDOWN);
+        assert!(gate.try_open(until).is_ok());
     }
 
     #[test]
@@ -3023,7 +3219,7 @@ mod tests {
         inner.bound = Some(test_host());
         let mut applied = None;
         let mut desired = native_state(&inner, 0).unwrap();
-        desired.raised_siblings[0] = Some(17);
+        desired.raised_siblings[0] = Some(test_sibling_handle(17));
         apply_native_state(desired.clone(), &mut applied, |_| Ok(())).unwrap();
         for _ in 0..100 {
             apply_native_state(desired.clone(), &mut applied, |op| {
@@ -3031,14 +3227,18 @@ mod tests {
             })
             .unwrap();
         }
-        desired.raised_siblings[1] = Some(22);
+        let added = test_sibling_handle(22);
+        desired.raised_siblings[1] = Some(added);
         let mut changes = Vec::new();
         apply_native_state(desired.clone(), &mut applied, |op| {
-            changes.push(format!("{op:?}"));
+            let NativeChange::RaiseSibling(index, sibling) = op else {
+                panic!("unexpected update: {op:?}");
+            };
+            changes.push((index, sibling));
             Ok(())
         })
         .unwrap();
-        assert_eq!(changes, ["RaiseSibling(22)"]);
+        assert_eq!(changes, [(1, added)]);
         #[cfg(target_os = "macos")]
         {
             inner.config.hide_from_screen_capture = true;
@@ -3052,6 +3252,16 @@ mod tests {
             .unwrap();
             assert_eq!(sharing_writes, 1);
         }
+    }
+
+    fn test_sibling_handle(raw: usize) -> SiblingHandle {
+        #[cfg(target_os = "macos")]
+        return SiblingHandle {
+            raw,
+            number: raw as isize,
+        };
+        #[cfg(target_os = "windows")]
+        return raw;
     }
 
     #[test]
@@ -3892,6 +4102,143 @@ mod tests {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sibling_levels_restore_on_disable_destroy_and_partial_startup_failure() {
+        use std::cell::Cell;
+
+        const RAISED: isize = 27;
+        const START_ERROR: &str = "native setup failed after raising siblings";
+        const DESTROY_ERROR: &str = "native destroy failed";
+
+        struct MockOverlay {
+            siblings: [Cell<(SiblingHandle, isize)>; SIBLINGS.len()],
+            destroyed: watch::Sender<bool>,
+            reason: EndReason,
+        }
+
+        impl OverlayWindow for &MockOverlay {
+            fn is_registered(&self) -> bool {
+                self.reason != EndReason::Destroyed && !*self.destroyed.borrow()
+            }
+
+            fn force_passthrough(&self) {}
+
+            fn hide(&self) {}
+
+            fn destroy(&self) -> Result<(), String> {
+                if self.reason == EndReason::Disabled {
+                    return Err(DESTROY_ERROR.into());
+                }
+                assert!(self.reason != EndReason::Destroyed);
+                self.destroyed.send_replace(true);
+                Ok(())
+            }
+
+            fn restore_sibling(&self, label: &str, raised: RaisedSibling) {
+                let index = SIBLINGS
+                    .iter()
+                    .position(|sibling| *sibling == label)
+                    .unwrap();
+                let (window, current) = self.siblings[index].get();
+                assert!(raised.restore(window, Some(current), |level| {
+                    self.siblings[index].set((window, level));
+                    true
+                }));
+            }
+        }
+
+        let app = tauri::test::mock_app();
+        for reason in [EndReason::Disabled, EndReason::Destroyed, EndReason::Failed] {
+            let (did_destroy, destroyed) = watch::channel(false);
+            let original = [3, 0, RAISED, 10, -3];
+            let win = MockOverlay {
+                siblings: std::array::from_fn(|index| {
+                    Cell::new((test_sibling_handle(index + 1), original[index]))
+                }),
+                destroyed: did_destroy,
+                reason,
+            };
+            let make_overlay = |created_generation| {
+                let mut sibling_levels = SiblingLevels::default();
+                let raise = |levels: &mut SiblingLevels, index: usize| {
+                    let (window, current) = win.siblings[index].get();
+                    assert!(
+                        levels.record_raise(index, window, current, RAISED, |level| {
+                            assert!(current < RAISED);
+                            win.siblings[index].set((window, level));
+                            true
+                        })
+                    );
+                };
+                for index in 0..SIBLINGS.len() {
+                    raise(&mut sibling_levels, index);
+                    assert_eq!(win.siblings[index].get().1, RAISED);
+                }
+                assert!(sibling_levels.raised[2].is_none());
+                raise(&mut sibling_levels, 0);
+                win.siblings[0].set((test_sibling_handle(1), 9));
+                raise(&mut sibling_levels, 0);
+                win.siblings[1].set((test_sibling_handle(2), 35));
+                // A replacement at the same address must not inherit the previous window's level.
+                win.siblings[3].set((SiblingHandle { raw: 4, number: 40 }, RAISED));
+                OverlayInstance {
+                    window: &win,
+                    created_generation,
+                    destroyed: destroyed.clone(),
+                    applied_native: None,
+                    sibling_levels,
+                    poll: None,
+                    guard: None,
+                }
+            };
+
+            let enabled = reason != EndReason::Failed;
+            let state = SnowState::from_config(SnowSceneConfig {
+                enabled,
+                ..Default::default()
+            });
+            lock(&state).active = enabled;
+            let mut life = Lifecycle {
+                overlay: enabled.then(|| make_overlay(0)),
+                retiring: None,
+            };
+            if reason == EndReason::Destroyed {
+                end_overlay(app.handle(), &state, &mut life, 0, reason).unwrap();
+            } else {
+                let result = commit_lifecycle(
+                    app.handle(),
+                    &state,
+                    &mut life,
+                    &|cfg| SnowSceneConfig {
+                        enabled: !enabled,
+                        ..cfg.clone()
+                    },
+                    None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    |life, gen| {
+                        assert!(reason == EndReason::Failed);
+                        life.overlay = Some(make_overlay(gen));
+                        Err(START_ERROR.into())
+                    },
+                    |_, _| panic!("no active overlay to update"),
+                );
+                let expected = if enabled { DESTROY_ERROR } else { START_ERROR };
+                assert!(matches!(result, ConfigCommit::Done(Err(err), _) if err == expected));
+            }
+            assert!(!snapshot(&state).enabled);
+            assert_eq!(
+                win.siblings.each_ref().map(|window| window.get().1),
+                [original[0], 35, RAISED, RAISED, original[4]]
+            );
+            if reason == EndReason::Disabled {
+                let old = life.overlay.as_ref().unwrap();
+                assert!(old.sibling_levels.raised.iter().all(Option::is_none));
+            } else {
+                assert!(life.overlay.is_none());
+            }
+        }
+    }
+
     #[test]
     fn failed_overlay_destroy_without_event_retries_before_reusing_label() {
         use std::cell::Cell;
@@ -3927,6 +4274,11 @@ mod tests {
                 }
                 Ok(())
             }
+
+            #[cfg(target_os = "macos")]
+            fn restore_sibling(&self, _label: &str, _raised: RaisedSibling) {
+                panic!("no raised siblings in this mock");
+            }
         }
 
         let registered = Cell::new(true);
@@ -3946,6 +4298,7 @@ mod tests {
             created_generation,
             destroyed,
             applied_native: None,
+            sibling_levels: SiblingLevels::default(),
             poll: None,
             guard: None,
         };

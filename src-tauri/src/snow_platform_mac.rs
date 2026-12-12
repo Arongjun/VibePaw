@@ -24,6 +24,24 @@ use crate::snow::{
     SurfaceList,
 };
 
+#[cfg(target_arch = "aarch64")]
+pub(crate) type ObjcBool = bool;
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) type ObjcBool = std::ffi::c_schar;
+
+#[cfg(target_arch = "aarch64")]
+const OBJC_YES: ObjcBool = true;
+#[cfg(not(target_arch = "aarch64"))]
+const OBJC_YES: ObjcBool = 1;
+#[cfg(target_arch = "aarch64")]
+const OBJC_NO: ObjcBool = false;
+#[cfg(not(target_arch = "aarch64"))]
+const OBJC_NO: ObjcBool = 0;
+#[cfg(target_arch = "aarch64")]
+const OBJC_BOOL_METHOD_ENCODING: &CStr = c"B16@0:8";
+#[cfg(not(target_arch = "aarch64"))]
+const OBJC_BOOL_METHOD_ENCODING: &CStr = c"c16@0:8";
+
 #[link(name = "objc", kind = "dylib")]
 extern "C" {
     fn objc_getClass(name: *const c_char) -> *mut c_void;
@@ -45,7 +63,7 @@ extern "C" {
         selector: *mut c_void,
         imp: *const (),
         types: *const c_char,
-    ) -> bool;
+    ) -> ObjcBool;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -66,16 +84,17 @@ extern "C" {
 type Msg0 = unsafe extern "C" fn(*mut c_void, *mut c_void);
 type MsgId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 type MsgIdI32 = unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void;
-type MsgI8 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8;
+type MsgIdArg = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
+type MsgBool = unsafe extern "C" fn(*mut c_void, *mut c_void) -> ObjcBool;
+type MsgBoolArg = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> ObjcBool;
 type MsgI32 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
 type MsgIsize = unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize;
 type MsgPtr = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const c_char;
-type MsgSetI8 = unsafe extern "C" fn(*mut c_void, *mut c_void, i8);
+type MsgSetBool = unsafe extern "C" fn(*mut c_void, *mut c_void, ObjcBool);
 type MsgSetUsize = unsafe extern "C" fn(*mut c_void, *mut c_void, usize);
 type MsgSetIsize = unsafe extern "C" fn(*mut c_void, *mut c_void, isize);
 type MsgSetId = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void);
-type MsgSetFrame = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, i8);
-type MsgResponds = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> i8;
+type MsgSetFrame = unsafe extern "C" fn(*mut c_void, *mut c_void, CGRect, ObjcBool);
 type DockRectFn = unsafe extern "C" fn(*mut CGRect);
 type DockOriFn = unsafe extern "C" fn(*mut i32, *mut i32);
 
@@ -117,12 +136,12 @@ fn msg_id_i32(recv: *mut c_void, selector: *mut c_void, arg: i32) -> *mut c_void
     }
 }
 
-fn msg_i8(recv: *mut c_void, selector: *mut c_void) -> i8 {
+fn msg_bool(recv: *mut c_void, selector: *mut c_void) -> ObjcBool {
     if recv.is_null() {
-        return 0;
+        return OBJC_NO;
     }
     unsafe {
-        let f: MsgI8 = std::mem::transmute(objc_msgSend as *const ());
+        let f: MsgBool = std::mem::transmute(objc_msgSend as *const ());
         f(recv, selector)
     }
 }
@@ -147,12 +166,12 @@ fn msg_isize(recv: *mut c_void, selector: *mut c_void) -> isize {
     }
 }
 
-fn msg_set_i8(recv: *mut c_void, selector: *mut c_void, value: i8) {
+fn msg_set_bool(recv: *mut c_void, selector: *mut c_void, value: ObjcBool) {
     if recv.is_null() {
         return;
     }
     unsafe {
-        let f: MsgSetI8 = std::mem::transmute(objc_msgSend as *const ());
+        let f: MsgSetBool = std::mem::transmute(objc_msgSend as *const ());
         f(recv, selector, value);
     }
 }
@@ -177,14 +196,18 @@ fn msg_set_isize(recv: *mut c_void, selector: *mut c_void, value: isize) {
     }
 }
 
-fn responds_to(recv: *mut c_void, selector: *mut c_void) -> bool {
-    if recv.is_null() || selector.is_null() {
+fn msg_bool_arg(recv: *mut c_void, selector: *mut c_void, arg: *mut c_void) -> bool {
+    if recv.is_null() || arg.is_null() {
         return false;
     }
     unsafe {
-        let f: MsgResponds = std::mem::transmute(objc_msgSend as *const ());
-        f(recv, sel(c"respondsToSelector:"), selector) != 0
+        let f: MsgBoolArg = std::mem::transmute(objc_msgSend as *const ());
+        f(recv, selector, arg) != OBJC_NO
     }
+}
+
+fn responds_to(recv: *mut c_void, selector: *mut c_void) -> bool {
+    msg_bool_arg(recv, sel(c"respondsToSelector:"), selector)
 }
 
 struct AutoreleasePool(*mut c_void);
@@ -225,8 +248,8 @@ fn app_info(pid: i32) -> (bool, bool, String) {
     if app.is_null() {
         return (false, false, String::new());
     }
-    let terminated = msg_i8(app, sel(c"isTerminated")) != 0;
-    let hidden = msg_i8(app, sel(c"isHidden")) != 0;
+    let terminated = msg_bool(app, sel(c"isTerminated")) != OBJC_NO;
+    let hidden = msg_bool(app, sel(c"isHidden")) != OBJC_NO;
     let alive = !terminated && !hidden;
     let regular = alive && msg_isize(app, sel(c"activationPolicy")) == 0;
     let bundle = ns_to_string(msg_id(app, sel(c"bundleIdentifier")));
@@ -243,14 +266,32 @@ pub(crate) fn foreground() -> Foreground {
     }
 }
 
+pub(crate) fn open_attribution_url(url: &str) -> bool {
+    if unsafe { libc::pthread_main_np() } != 1 {
+        return false;
+    }
+    let _pool = AutoreleasePool::new();
+    let workspace = msg_id(cls(c"NSWorkspace"), sel(c"sharedWorkspace"));
+    let text = CFString::new(url);
+    let url = unsafe {
+        let f: MsgIdArg = std::mem::transmute(objc_msgSend as *const ());
+        f(
+            cls(c"NSURL"),
+            sel(c"URLWithString:"),
+            text.as_concrete_TypeRef() as *mut c_void,
+        )
+    };
+    msg_bool_arg(workspace, sel(c"openURL:"), url)
+}
+
 fn reduced_motion() -> bool {
     let workspace = msg_id(cls(c"NSWorkspace"), sel(c"sharedWorkspace"));
     let selector = sel(c"accessibilityDisplayShouldReduceMotion");
-    responds_to(workspace, selector) && msg_i8(workspace, selector) != 0
+    responds_to(workspace, selector) && msg_bool(workspace, selector) != OBJC_NO
 }
 
-pub(crate) fn low_power_from_selector(responds: bool, enabled_flag: i8) -> bool {
-    responds && enabled_flag != 0
+fn low_power_from_selector(responds: bool, enabled_flag: ObjcBool) -> bool {
+    responds && enabled_flag != OBJC_NO
 }
 
 fn low_power() -> bool {
@@ -262,7 +303,7 @@ fn low_power() -> bool {
     if !responds_to(info, selector) {
         return false;
     }
-    low_power_from_selector(true, msg_i8(info, selector))
+    low_power_from_selector(true, msg_bool(info, selector))
 }
 
 fn dict_ptr(dict: &CFDictionary, key: CFStringRef) -> Option<*const c_void> {
@@ -849,8 +890,8 @@ unsafe extern "C" fn unconstrained_frame(
     frame
 }
 
-unsafe extern "C" fn nonactivating_panel(_window: *mut c_void, _selector: *mut c_void) -> i8 {
-    1
+unsafe extern "C" fn nonactivating_panel(_window: *mut c_void, _selector: *mut c_void) -> ObjcBool {
+    OBJC_YES
 }
 
 unsafe fn install_overlay_subclass(ns: *mut c_void) -> bool {
@@ -866,19 +907,27 @@ unsafe fn install_overlay_subclass(ns: *mut c_void) -> bool {
         if class.is_null() {
             return false;
         }
-        for (selector, imp) in [
+        for (selector, imp, expected_encoding) in [
             (
                 sel(c"constrainFrameRect:toScreen:"),
                 unconstrained_frame as *const (),
+                None,
             ),
             (
                 sel(c"_isNonactivatingPanel"),
                 nonactivating_panel as *const (),
+                Some(OBJC_BOOL_METHOD_ENCODING),
             ),
         ] {
             let inherited = class_getInstanceMethod(base, selector);
-            if inherited.is_null()
-                || !class_addMethod(class, selector, imp, method_getTypeEncoding(inherited))
+            let encoding = if inherited.is_null() {
+                std::ptr::null()
+            } else {
+                method_getTypeEncoding(inherited)
+            };
+            if encoding.is_null()
+                || expected_encoding.is_some_and(|expected| CStr::from_ptr(encoding) != expected)
+                || class_addMethod(class, selector, imp, encoding) == OBJC_NO
             {
                 objc_disposeClassPair(class);
                 return false;
@@ -898,9 +947,9 @@ pub fn configure_overlay(raw: usize) -> bool {
     if !window_on_main_thread(ns) || !unsafe { install_overlay_subclass(ns) } {
         return false;
     }
-    msg_set_i8(ns, sel(c"setOpaque:"), 0);
-    msg_set_i8(ns, sel(c"setHasShadow:"), 0);
-    msg_set_i8(ns, sel(c"setHidesOnDeactivate:"), 0);
+    msg_set_bool(ns, sel(c"setOpaque:"), OBJC_NO);
+    msg_set_bool(ns, sel(c"setHasShadow:"), OBJC_NO);
+    msg_set_bool(ns, sel(c"setHidesOnDeactivate:"), OBJC_NO);
     unsafe {
         let f: MsgSetId = std::mem::transmute(objc_msgSend as *const ());
         f(
@@ -912,7 +961,7 @@ pub fn configure_overlay(raw: usize) -> bool {
     // Tao's NSWindow is already constructed; set the WindowServer nonactivation tag explicitly.
     let prevents_activation = sel(c"_setPreventsActivation:");
     if responds_to(ns, prevents_activation) {
-        msg_set_i8(ns, prevents_activation, 1);
+        msg_set_bool(ns, prevents_activation, OBJC_YES);
     }
     true
 }
@@ -925,18 +974,18 @@ pub fn set_overlay_passthrough(raw: usize, ignore_mouse: bool) -> bool {
     if !ignore_mouse {
         let prevents_activation = sel(c"_preventsActivation");
         if !responds_to(ns, prevents_activation)
-            || msg_i8(ns, prevents_activation) == 0
-            || msg_i8(ns, sel(c"canBecomeKeyWindow")) != 0
+            || msg_bool(ns, prevents_activation) == OBJC_NO
+            || msg_bool(ns, sel(c"canBecomeKeyWindow")) != OBJC_NO
         {
             return false;
         }
     }
-    msg_set_i8(
+    msg_set_bool(
         ns,
         sel(c"setIgnoresMouseEvents:"),
-        if ignore_mouse { 1 } else { 0 },
+        if ignore_mouse { OBJC_YES } else { OBJC_NO },
     );
-    (msg_i8(ns, sel(c"ignoresMouseEvents")) != 0) == ignore_mouse
+    (msg_bool(ns, sel(c"ignoresMouseEvents")) != OBJC_NO) == ignore_mouse
 }
 
 pub fn overlay_level() -> i32 {
@@ -957,10 +1006,19 @@ pub fn sharing_type(hide_from_screen_capture: bool) -> usize {
 }
 
 pub fn set_overlay_level(raw: usize, level: i32) -> bool {
+    set_window_level(raw, level as isize)
+}
+
+pub(crate) fn window_level(raw: usize) -> Option<isize> {
+    let ns = raw as *mut c_void;
+    window_on_main_thread(ns).then(|| msg_isize(ns, sel(c"level")))
+}
+
+pub(crate) fn set_window_level(raw: usize, level: isize) -> bool {
     let ns = raw as *mut c_void;
     if window_on_main_thread(ns) {
-        msg_set_isize(ns, sel(c"setLevel:"), level as isize);
-        return msg_isize(ns, sel(c"level")) == level as isize;
+        msg_set_isize(ns, sel(c"setLevel:"), level);
+        return msg_isize(ns, sel(c"level")) == level;
     }
     false
 }
@@ -994,16 +1052,24 @@ pub fn set_overlay_visible(raw: usize, visible: bool) -> bool {
                 f(ns, sel(c"orderOut:"), std::ptr::null_mut());
             }
         }
-        return (msg_i8(ns, sel(c"isVisible")) != 0) == visible;
+        return (msg_bool(ns, sel(c"isVisible")) != OBJC_NO) == visible;
     }
     false
 }
 
-pub fn raise_sibling(raw: usize) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SiblingHandle {
+    pub(crate) raw: usize,
+    pub(crate) number: isize,
+}
+
+pub(crate) fn sibling_handle(raw: usize) -> Option<SiblingHandle> {
     let ns = raw as *mut c_void;
-    let level = overlay_level() + 1;
-    window_on_main_thread(ns)
-        && (msg_isize(ns, sel(c"level")) >= level as isize || set_overlay_level(raw, level))
+    // The window number distinguishes a reopened window even if AppKit reuses its address.
+    window_on_main_thread(ns).then(|| SiblingHandle {
+        raw,
+        number: msg_isize(ns, sel(c"windowNumber")),
+    })
 }
 
 fn screen_frame(host: &BoundDisplay, primary_height: f64) -> CGRect {
@@ -1041,7 +1107,7 @@ pub fn place_overlay(raw: usize, host: &BoundDisplay) -> bool {
     let frame = screen_frame(host, CGDisplay::main().bounds().size.height);
     unsafe {
         let f: MsgSetFrame = std::mem::transmute(objc_msgSend as *const ());
-        f(ns, sel(c"setFrame:display:"), frame, 1);
+        f(ns, sel(c"setFrame:display:"), frame, OBJC_YES);
         let actual = read_frame(ns);
         [
             actual.origin.x - frame.origin.x,
@@ -1077,10 +1143,32 @@ mod tests {
     }
 
     #[test]
+    fn objc_bool_ffi_matches_architecture_and_appkit_encoding() {
+        #[cfg(target_arch = "aarch64")]
+        let (yes, no, encoding): (bool, bool, &CStr) = (true, false, c"B16@0:8");
+        #[cfg(not(target_arch = "aarch64"))]
+        let (yes, no, encoding): (std::ffi::c_schar, std::ffi::c_schar, &CStr) = (1, 0, c"c16@0:8");
+        assert_eq!((OBJC_YES, OBJC_NO), (yes, no));
+        assert_eq!(std::mem::size_of::<ObjcBool>(), 1);
+        assert_eq!(std::mem::align_of::<ObjcBool>(), 1);
+        assert_eq!(OBJC_BOOL_METHOD_ENCODING, encoding);
+        let imp: MsgBool = nonactivating_panel;
+        assert_eq!(
+            unsafe { imp(std::ptr::null_mut(), std::ptr::null_mut()) },
+            yes
+        );
+        unsafe {
+            let method = class_getInstanceMethod(cls(c"NSWindow"), sel(c"_isNonactivatingPanel"));
+            assert!(!method.is_null());
+            assert_eq!(CStr::from_ptr(method_getTypeEncoding(method)), encoding);
+        }
+    }
+
+    #[test]
     fn low_power_selector_returns_false_when_unimplemented() {
-        assert!(!low_power_from_selector(false, 1));
-        assert!(!low_power_from_selector(true, 0));
-        assert!(low_power_from_selector(true, 1));
+        assert!(!low_power_from_selector(false, OBJC_YES));
+        assert!(!low_power_from_selector(true, OBJC_NO));
+        assert!(low_power_from_selector(true, OBJC_YES));
     }
 
     #[test]

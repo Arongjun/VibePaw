@@ -1773,15 +1773,13 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
 }
 
 fn open_snowtale_url(url: &'static str) -> Result<(), String> {
-    // Use the same system dispatch as updater::open_external_url without expanding its URL allowlist.
     if url != snow::SNOWTALE_URL {
         return Err("unsupported attribution URL".into());
     }
     #[cfg(target_os = "macos")]
-    std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .spawn()
-        .map_err(|err| err.to_string())?;
+    if !snow_platform_mac::open_attribution_url(url) {
+        return Err("无法打开系统浏览器".into());
+    }
     #[cfg(target_os = "windows")]
     {
         use windows::core::{w, HSTRING, PCWSTR};
