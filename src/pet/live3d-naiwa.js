@@ -10,8 +10,8 @@
  * - 圆头偏上两侧微凸的鼠尾草绿瞳环大圆眼 + 黑亮大圆瞳仁 + 克制白高光；两眼下方一条略宽淡定的水平细嘴线；
  * - 双渐变四肢：明黄手臂在手腕处渐变为深橄榄棕四指圆胖小肉爪，粗壮渐细的明黄长腿在脚踝处渐变为深橄榄棕外八三趾宽脚掌。
  * 圣诞装扮（对照图 2）：
- * - 厚软毛毡圣诞帽紧密包覆整颗圆头顶、略向右后斜扣，饱满帽身贴着后脑软糯垂向右侧颈肩，大号奶白绒球垂在头侧后下方；
- * - 嘴线下方紧凑 3 瓣羊羔绒小山羊胡；V 字交叠的厚奶白披肩围领（脖前露出明黄颈部）；
+ * - 厚软毛毡圣诞帽：光滑厚绒帽檐顺着矮圆额头向后下方约 30° 紧裹，高挺圆锥帽冠仅 1 道宽柔弯折褶，帽尾约 50° 斜向后右外飘、末端挂光滑大圆绒球；
+ * - 平直长嘴线正下方紧贴起始的宽厚多瓣羊羔绒云朵胡；V 字交叠的厚奶白披肩围领（脖前露出明黄颈部）；
  * - 敞怀深绯红毛毡大衣：两道前襟白绒边绕过圆挺奶白大肚皮左右两侧、从黑皮带后方穿过，向下汇入整圈白绒下摆（金扣正下方纯红）；
  * - 宽厚黑亮光面皮带 + 粗壮圆角立体金方扣与扣针；左肩扛沉甸甸红绒大礼物袋（左手攥住袋口束口，奶白红结大礼盒 + 苔绿金结小礼盒）。
  * 待机为图 2 同款 3/4 朝左侧身站姿（右手扶肚皮、左手攥袋口），打字 / 动鼠标时平滑回正朝向键鼠。
@@ -457,8 +457,8 @@ function sdfGrad(sdf, x, y, z, out) {
 /* ==================== 五官（圆头偏上两侧微凸的鼠尾草绿大圆眼 + 略宽淡定水平细嘴线，上唇微凸圆钝，无鼻子） ==================== */
 // gazeMaxX：瞳仁沿眼球球面转动的水平上限（uLook.x = 瞳仁中心方向的局部 x 分量）；
 // gazeAniso：大角度转向时瞳仁水平方向的透视补偿（让侧目瞳仁在主相机投影里依然饱满圆润、不压扁）
-export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.55, gazeMaxX: 0.72, gazeAniso: 0.12 });
-export const NAIWA_MOUTH = Object.freeze({ y: 1.880, halfW: 0.090 });
+export const NAIWA_EYE = Object.freeze({ x: 0.162, y: 2.022, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.55, gazeMaxX: 0.72, gazeAniso: 0.12 });
+export const NAIWA_MOUTH = Object.freeze({ y: 1.888, halfW: 0.125 });
 
 /** 眼球中心与朝向（身体局部坐标）。 */
 export function evalNaiwaEyePose(side) {
@@ -478,19 +478,19 @@ export function evalNaiwaEyePose(side) {
   };
 }
 
-/* ==================== 胡子：嘴线下方紧凑 3 瓣羊羔绒小山羊胡（上宽下微收，收在下颌内侧，不蓬出脖颈） ==================== */
+/* ==================== 胡子：紧贴平直嘴线正下方起始的宽厚云朵胡（3 主瓣 + 填充绒，上宽下微收，稳托下巴并向下衔接领口白绒） ==================== */
 export const NAIWA_BEARD_LOBES = Object.freeze([
-  Object.freeze({ x: -0.072, y: 1.795, rx: 0.082, ry: 0.064, rz: 0.074 }),
-  Object.freeze({ x: 0.072, y: 1.795, rx: 0.082, ry: 0.064, rz: 0.074 }),
-  Object.freeze({ x: 0.000, y: 1.712, rx: 0.092, ry: 0.082, rz: 0.078 }),
+  Object.freeze({ x: -0.086, y: 1.800, rx: 0.094, ry: 0.060, rz: 0.076 }),
+  Object.freeze({ x: 0.086, y: 1.800, rx: 0.094, ry: 0.060, rz: 0.076 }),
+  Object.freeze({ x: 0.000, y: 1.700, rx: 0.112, ry: 0.092, rz: 0.084 }),
 ]);
-// 云朵填充绒：中心大团 + 两颊小软瓣 + 下颌两侧软瓣，与 3 主瓣融成一整朵圆润蓬松的羊羔绒小云朵胡（上缘贴合嘴下弧度，零白横杠 / 零吊球）
+// 云朵填充绒：中心大团 + 两颊宽软瓣（延伸到近眼正下方）+ 下颌两侧软瓣，与 3 主瓣融成一整朵饱满蓬松的羊羔绒云朵胡（上缘贴合嘴下弧度，零白横杠 / 零吊球）
 const BEARD_FILL = Object.freeze([
-  Object.freeze({ x: 0.000, y: 1.756, rx: 0.096, ry: 0.074, rz: 0.078 }),
-  Object.freeze({ x: -0.118, y: 1.776, rx: 0.050, ry: 0.050, rz: 0.054 }),
-  Object.freeze({ x: 0.118, y: 1.776, rx: 0.050, ry: 0.050, rz: 0.054 }),
-  Object.freeze({ x: -0.060, y: 1.728, rx: 0.068, ry: 0.064, rz: 0.068 }),
-  Object.freeze({ x: 0.060, y: 1.728, rx: 0.068, ry: 0.064, rz: 0.068 }),
+  Object.freeze({ x: 0.000, y: 1.760, rx: 0.110, ry: 0.078, rz: 0.080 }),
+  Object.freeze({ x: -0.172, y: 1.776, rx: 0.072, ry: 0.062, rz: 0.064 }),
+  Object.freeze({ x: 0.172, y: 1.776, rx: 0.072, ry: 0.062, rz: 0.064 }),
+  Object.freeze({ x: -0.112, y: 1.712, rx: 0.080, ry: 0.074, rz: 0.072 }),
+  Object.freeze({ x: 0.112, y: 1.712, rx: 0.080, ry: 0.074, rz: 0.072 }),
 ]);
 // 每瓣中心 z = 该处身躯正面表面 z + 少量外凸（背面深埋下颌，绝不浮空）
 const BEARD_CENTERS = [...NAIWA_BEARD_LOBES, ...BEARD_FILL].map((l) => ({ ...l, z: evalNaiwaBodyFrontZ(l.x, l.y) - l.rz * 0.08 }));
@@ -505,28 +505,28 @@ export function evalNaiwaBeardSDF(x, y, z) {
   return d + 0.0058 * Math.sin(x * 43.0 + y * 17.0) * Math.sin(y * 39.0 - z * 29.0) + 0.0020 * Math.sin(x * 97.0 - y * 61.0) * Math.sin(z * 83.0 + x * 31.0);
 }
 
-/* ==================== 圣诞红绒帽（厚软毛毡：紧密包覆整颗圆头顶、略向右后斜扣，帽身贴着后脑软糯垂向右侧颈肩） ==================== */
-// 帽子局部坐标以帽檐圈中心为原点（+y 为帽轴）：厚奶白帽檐整圈包住圆头（前缘抬高后仰，双眼上方露出饱满圆润的明黄额头；头顶 / 后脑仍完整包覆、不露光脑门），
-// 帽冠为贴头的圆润毛毡穹顶，帽身沿 tail 贝塞尔向右后方软糯垂落到头侧后下方，末端挂大号奶白绒球
+/* ==================== 圣诞红绒帽（厚软毛毡：紧密包覆整颗圆头顶、略向右后斜扣，高挺帽冠 + 向后右外飘的帽尾） ==================== */
+// 帽子局部坐标以帽檐圈中心为原点（+y 为帽轴）：光滑厚奶白帽檐整圈包住圆头——圈心后移、顺着矮圆额头向后下方紧裹（前额只露约 0.55~0.70 眼径的明黄额头，
+// 脑后压到后颈上沿；头顶 / 后脑完整包覆、不露光脑门），帽冠为高挺圆润的毛毡圆锥，帽身沿 tail 贝塞尔约 50° 斜向后右外飘，末端挂光滑大圆绒球
 export const NAIWA_HAT = Object.freeze({
-  brimY: 2.158,
-  brimZ: evalNaiwaHeadShift(2.158) - 0.020,
+  brimY: 2.140,
+  brimZ: evalNaiwaHeadShift(2.140) - 0.055,
   brimR: 0.246,
   brimRz: 0.254,
   brimTube: 0.072,
   tiltZ: -0.060,
-  tiltX: -0.480,
+  tiltX: -0.520,
   // 帽冠：贴头的圆润毛毡锥台（底圈藏入帽檐，向上微收并略偏右后）
-  crown: Object.freeze({ r0: 0.250, r1: 0.140, top: Object.freeze([0.050, 0.150, -0.060]), k: 0.080 }),
-  tailR0: 0.140,
-  tailR1: 0.058,
-  pomR: 0.116,
-  // 帽身：从帽冠顶向右后方（+x / -z）软糯弯折，沿后脑右侧垂落，帽尖绒球垂在头侧后下方
+  crown: Object.freeze({ r0: 0.250, r1: 0.150, top: Object.freeze([0.055, 0.170, -0.065]), k: 0.080 }),
+  tailR0: 0.156,
+  tailR1: 0.062,
+  pomR: 0.120,
+  // 帽身：从高挺帽冠向右后方（+x / -z）顺畅弯折、舒展外飘（与后颈留出灵动弧度，绝不死贴耳旁），帽尖绒球悬在头侧后方并与礼袋 / 双礼盒保持正间隙
   tail: Object.freeze([
-    Object.freeze([0.050, 0.150, -0.060]),
-    Object.freeze([0.190, 0.310, -0.200]),
-    Object.freeze([0.310, 0.135, -0.340]),
-    Object.freeze([0.318, 0.022, -0.358]),
+    Object.freeze([0.055, 0.170, -0.065]),
+    Object.freeze([0.020, 0.380, -0.030]),
+    Object.freeze([0.340, 0.240, -0.280]),
+    Object.freeze([0.445, 0.105, -0.310]),
   ]),
   // 晃动枢轴：帽身贝塞尔 u = bendU 处（以上为贴头帽冠，以下随绒球弹簧柔和摆动）
   bendU: 0.30,
@@ -554,7 +554,7 @@ export function naiwaBodyToHat(p, out = V()) {
 
 /** 帽身垂落管在参数 u 处的截面半径（帽冠处饱满粗壮 → 绒球处收细）。 */
 export function evalNaiwaHatConeRadius(u) {
-  return mix(NAIWA_HAT.tailR0, NAIWA_HAT.tailR1, Math.pow(clamp(u, 0, 1), 0.9));
+  return mix(NAIWA_HAT.tailR0, NAIWA_HAT.tailR1, Math.pow(clamp(u, 0, 1), 0.75));
 }
 
 export function evalNaiwaHatCurve(t, out = V()) {
@@ -597,12 +597,12 @@ const HAT_TAIL_PTS = (() => {
 
 /**
  * 帽身软毛毡弯折布褶参数（帽子局部坐标）：
- * - pinch：拐弯内侧被挤压出的 3 道横向软褶（集中在 u ≈ bendU 附近的内侧），
- * - drape：顺着帽尾垂落的 3 道柔和纵向布褶（u 0.45→0.95 渐隐）。
+ * - pinch：拐弯内侧仅 1 道自然宽柔的软毛毡挤压折痕（单峰高斯包络，零并排刻槽），
+ * - drape：顺着帽尾垂落的极浅纵向软褶（u 0.45→0.95 渐隐，只作毛毡起伏，不成刻槽）。
  */
 export const NAIWA_HAT_FOLDS = Object.freeze({
-  pinchU: 0.43, pinchW: 0.17, pinchPitch: 0.13, pinchAmp: 0.020,
-  drapeU0: 0.42, drapeU1: 0.97, drapeAmp: 0.015, drapeCount: 3, drapePhase: 0.7,
+  pinchU: 0.42, pinchW: 0.120, pinchAmp: 0.018,
+  drapeU0: 0.42, drapeU1: 0.97, drapeAmp: 0.0035, drapeCount: 3, drapePhase: 0.7,
 });
 
 /** 帽身到垂落管的连续参数 u、距离与截面帧（布褶 / 晃动权重共用）。 */
@@ -658,8 +658,8 @@ function hatFoldFrom(f, dome) {
   // 拐弯内侧挤压褶：内侧权重 × 弯折包络 × 横向褶纹（窄凹槽 + 宽圆鼓）
   const inW = smooth(0.05, 0.85, f.inner);
   const env = Math.exp(-Math.pow((f.u - F.pinchU) / F.pinchW, 2));
-  const ring = Math.pow(0.5 + 0.5 * Math.cos((2 * Math.PI * (f.u - F.pinchU)) / F.pinchPitch), 2);
-  const pinch = inW * env * (0.35 + 0.65 * ring);
+  // 仅 1 道自然宽柔的软毛毡挤压折痕（单峰高斯包络，零并排刻槽）
+  const pinch = inW * env;
   // 顺帽尾垂落的纵向软褶（外侧 / 两侧更明显，帽尖处渐隐收口）
   const env2 = smooth(F.drapeU0, F.drapeU0 + 0.14, f.u) * (1 - smooth(F.drapeU1 - 0.12, F.drapeU1, f.u));
   const lng = Math.pow(0.5 + 0.5 * Math.cos(F.drapeCount * f.phi + F.drapePhase + f.u * 2.2), 4);
@@ -2107,7 +2107,8 @@ function buildPompom(radius, isLow) {
     // 蓬松羊羔绒云朵团簇：billow 噪声 = 圆鼓绒团 + 绒团之间细窄的暖米灰微缝
     const b1 = Math.abs(2 * naiwaValueNoise(ux * 2.6 + 3.1, uy * 2.6 + 1.7, uz * 2.6 + 5.3) - 1);
     const b2 = Math.abs(2 * naiwaValueNoise(ux * 6.5 + 8.2, uy * 6.5 + 2.4, uz * 6.5 + 0.9) - 1);
-    const lump = 0.050 * (b1 - 0.45) + 0.020 * (b2 - 0.5) + 0.012 * Math.sin(ux * 9.0 + uy * 4.0) * Math.sin(uz * 8.0 - uy * 6.0);
+    // 光滑圆润的毛毡大绒球：表面起伏收敛到 ±1% 以内（轮廓极光滑），绒感交给着色器针刺微颗粒
+    const lump = 0.010 * (b1 - 0.45) + 0.004 * (b2 - 0.5) + 0.002 * Math.sin(ux * 9.0 + uy * 4.0) * Math.sin(uz * 8.0 - uy * 6.0);
     const r = radius * (1 + lump);
     pos.setXYZ(i, ux * r, uy * r, uz * r);
     ao[i] = clamp(Math.pow(1 - b1, 7) * 0.70 + Math.pow(1 - b2, 8) * 0.22, 0, 1);
@@ -2157,7 +2158,8 @@ function buildHatBrim(isLow) {
       const b = Math.abs(2 * naiwaValueNoise(bx, by, bz) - 1);
       const b2 = Math.abs(2 * naiwaValueNoise(bx * 2.3 + 5.1, by * 2.3, bz * 2.3 + 1.7) - 1);
       fleeceAO.push(clamp(Math.pow(1 - b, 7) * 0.55 + Math.pow(1 - b2, 8) * 0.18, 0, 1));
-      const r = NAIWA_HAT.brimTube * (1 + 1.15 * fluffLump(u, phi, 3.1) + 0.045 * (b - 0.5) + 0.020 * (b2 - 0.5));
+      // 光滑饱满的厚毛毡软枕：几何起伏收敛到 ±2% 以内（轮廓线圆润光滑），绒感交给着色器针刺微颗粒
+      const r = NAIWA_HAT.brimTube * (1 + 0.16 * fluffLump(u, phi, 3.1) + 0.010 * (b - 0.5) + 0.005 * (b2 - 0.5));
       return [r * 0.92, r * 1.10];
     },
   });
@@ -2169,7 +2171,7 @@ function buildHatBrim(isLow) {
 function buildHatCrown(isLow) {
   const r = isLow ? 0.62 : 1;
   const R = (n) => Math.max(10, Math.round(n * r));
-  const geo = buildSdfGeometry(evalNaiwaHatSDF, [-0.28, 0.53, -0.26, 0.34, -0.56, 0.28], [R(80), R(60), R(84)], { aoH: [0.018, 0.045], relaxFlips: true });
+  const geo = buildSdfGeometry(evalNaiwaHatSDF, [-0.28, 0.58, -0.26, 0.48, -0.56, 0.28], [R(88), R(80), R(92)], { aoH: [0.018, 0.045], relaxFlips: true });
   const pos = geo.attributes.position;
   const bend = new Float32Array(pos.count);
   const ao = geo.attributes.aAO;
@@ -2217,7 +2219,7 @@ export function buildNaiwaSculptGeometries(isLow = false) {
   return {
     body: buildSdfGeometry(evalNaiwaBodySDF, [-0.66, 0.66, 0.40, 2.31, -0.60, 0.84], [R(66), R(96), R(72)], { aoH: [0.02, 0.05] }),
     coat: buildSdfGeometry(evalNaiwaCoatSDF, [-0.72, 0.72, 0.52, 1.76, -0.64, 0.88], [R(72), R(64), R(76)], { aoH: [0.02, 0.05] }),
-    beard: buildSdfGeometry(evalNaiwaBeardSDF, [-0.22, 0.22, 1.56, 1.90, 0.12, 0.48], [R(40), R(32), R(32)], { aoH: [0.014, 0.032] }),
+    beard: buildSdfGeometry(evalNaiwaBeardSDF, [-0.27, 0.27, 1.54, 1.90, 0.04, 0.48], [R(50), R(34), R(40)], { aoH: [0.014, 0.032] }),
     hand: buildSdfGeometry(evalNaiwaHandSDF, [-0.13, 0.13, -0.10, 0.18, -0.08, 0.08], [R(44), R(46), R(28)], { aoH: [0.010, 0.024] }),
     foot: buildSdfGeometry(evalNaiwaFootSDF, [-0.19, 0.19, -0.15, 0.10, -0.16, 0.40], [R(36), R(24), R(52)], { aoH: [0.010, 0.024] }),
     sack: buildSack(isLow),
@@ -2529,7 +2531,7 @@ function bodyMaterial(spine) {
         float front = smoothstep(0.16, 0.22, p.z);
         float hw = ${NAIWA_MOUTH.halfW.toFixed(3)};
         float mx = p.x / hw;
-        float my = ${NAIWA_MOUTH.y.toFixed(3)} + (0.0075 + 0.014 * uSmile) * mx * mx - 0.004 - 0.008 * uSmile;
+        float my = ${NAIWA_MOUTH.y.toFixed(3)} + (0.0022 + 0.014 * uSmile) * mx * mx - 0.001 - 0.008 * uSmile;
         float th = mix(0.0042, 0.0020, smoothstep(0.40, 1.0, abs(mx)));
         float dl = min(th - abs(p.y - my), (1.0 - abs(mx)) * 0.04);
         col = mix(col, ${hex3("#4A2C16")}, nwAA(dl) * front * (1.0 - uOpen * 0.8));
@@ -3042,11 +3044,11 @@ export function createNaiwaLive(canvas) {
   const hat = new THREE.Group();
   hat.name = "naiwa-santa-hat";
   headInner.add(hat);
-  // 以帽檐圈中心为枢轴略向右后斜扣（前沿明显抬高、向后右仰扣），帽檐与绿眼之间露出一段圆润额头
+  // 以帽檐圈中心为枢轴略向右后斜扣（顺着矮圆额头向后下方紧裹），帽檐与绿眼之间只露一小段矮圆额头
   hat.position.set(0, NAIWA_HAT.brimY, NAIWA_HAT.brimZ);
   hat.rotation.set(NAIWA_HAT.tiltX, 0, NAIWA_HAT.tiltZ);
   // 帽檐 / 大绒球：羊羔绒云朵微起伏 + 绒团凹隙暖米灰 AO + 绒毛颗粒
-  const fleeceMat = lamb({ ao: true, aoAmt: 0.50, fleece: 1.0 });
+  const fleeceMat = lamb({ ao: true, aoAmt: 0.30, fleece: 0.45 });
   add(hat, geos.hatBrim, fleeceMat, hitHead, 2);
   // 帽冠 + 软糯垂落帽身：贴头帽冠不动，帽尖端随绒球弹簧柔和摆动（顶点着色器按 aBend 权重弯曲）
   const hatBend = { uBendQuat: { value: new THREE.Vector4(0, 0, 0, 1) }, uBendPivot: { value: evalNaiwaHatCurve(NAIWA_HAT.bendU) } };

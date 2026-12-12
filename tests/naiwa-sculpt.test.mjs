@@ -3,7 +3,8 @@
 
 /**
  * 圣诞奶蛙（Santa Naiwa）1:1 雕塑级几何零穿模专项单测（与 src/pet/live3d-naiwa.js 共用同一套纯函数姿态求解）：
- * - 解剖 / 配色 1:1 对照图 1（裸身）+ 图 2（圣诞版）：饱满圆润拇指状穹顶头、鼠尾草绿大眼 + 黑亮大瞳、紧凑 3 瓣小胡子、贴头圣诞帽、
+ * - 解剖 / 配色 1:1 对照图 1（裸身）+ 图 2（圣诞版）：饱满圆润拇指状穹顶头、鼠尾草绿大眼 + 黑亮大瞳、平直长嘴线 + 宽厚云朵胡、贴头圣诞帽、
+ * - 侧身待机主相机投影头帽像素地标 1:1 对齐圣诞奶蛙原图（额高 / 帽檐倾角 / 帽尾外飘角 / 绒球 / 嘴线后端）；光滑厚毛毡帽檐与绒球、帽身仅 1 道弯折褶、
  *   交叠披肩围领、敞怀圆挺大肚皮、皮带正下方无竖白条、黑亮皮带 + 金扣镂空零白绒、四指肉爪 / 外八三趾脚；
  * - 图 2 同款 3/4 朝左侧身待机（yaw -28°~-36°，右手扶肚、左手攥袋口）与打字 / 动鼠标平滑回正、袋口束口褶自然垂搭左肩；
  * - 侧身待机 / 打字 / 动鼠标 / AI 托腮 / 密码捂眼 / 贴边躲猫猫 / 待机小动作全部姿态 headPen === 0、torsoPen === 0、handTorsoPen === 0；
@@ -70,6 +71,7 @@ import {
   evalNaiwaDepth,
   evalNaiwaEyePose,
   evalNaiwaHeadShift,
+  evalNaiwaHatConeRadius,
   evalNaiwaHatCurve,
   evalNaiwaHatSDF,
   evalNaiwaLegRadius,
@@ -493,7 +495,7 @@ const AUDIT = ALL.map((sc) => ({ sc, r: auditPose(sc) }));
 
 /* ==================== 测试 ==================== */
 
-test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage-green eyes, wide mouth line above a compact 3-lobe goatee", () => {
+test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage-green eyes, long flat mouth line right above a wide cloud beard", () => {
   assert.equal(NAIWA_PALETTE.skin, "#FFCF3D");
   assert.equal(NAIWA_PALETTE.belly, "#F2DFC4");
   assert.equal(NAIWA_PALETTE.iris, "#8AB26B");
@@ -553,17 +555,32 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage
     const e = evalNaiwaEyePose(s);
     assert.ok(Math.sign(e.x) === s && e.nz > 0.8 && e.y > NAIWA_MOUTH.y + 0.08);
   }
-  // 略宽淡定的水平嘴线清晰位于胡子上方；紧凑 3 瓣小山羊胡上宽下收、收在下颌内侧（不蓬出脖颈）
+  // 五官 1:1 比例（裸身正面基准图像素实测：眼心→头顶 ≈ 1.4D、眼心→嘴线 ≈ 0.96D、嘴宽 / 嘴线处脸宽 ≈ 0.37）
+  const eyeD = 2 * NAIWA_EYE.r;
+  const eyeToTop = (NAIWA_BODY.topY - NAIWA_EYE.y) / eyeD, eyeToMouth = (NAIWA_EYE.y - NAIWA_MOUTH.y) / eyeD;
+  const mouthShare = NAIWA_MOUTH.halfW / evalNaiwaProfile(NAIWA_MOUTH.y);
+  console.log(`[naiwa face gate] eyeCentre→headTop=${eyeToTop.toFixed(2)}D eyeCentre→mouth=${eyeToMouth.toFixed(2)}D mouthWidth/faceWidth=${mouthShare.toFixed(3)}`);
+  assert.ok(eyeToTop > 1.30 && eyeToTop < 1.60, `eyes sit high on the round dome (${eyeToTop.toFixed(2)}D below the top)`);
+  assert.ok(eyeToMouth > 0.78 && eyeToMouth < 0.98, `flat mouth line sits right under the eyes (${eyeToMouth.toFixed(2)}D)`);
+  assert.ok(mouthShare > 0.36 && mouthShare < 0.46, `long calm mouth line (${(mouthShare * 100).toFixed(1)}% of the face width)`);
+  // 平直淡定的水平嘴线清晰位于胡子上方；蓬松多瓣羊羔绒云朵胡紧贴嘴线正下方起始、上宽下收，宽厚稳托下巴
   assert.equal(NAIWA_BEARD_LOBES.length, 3);
-  assert.ok(NAIWA_MOUTH.halfW >= 0.085, "slightly wide mouth line");
+  assert.ok(NAIWA_MOUTH.halfW >= 0.11, "long mouth line");
   const top = NAIWA_BEARD_LOBES.filter((l) => l.y > 1.75);
   const bottom = NAIWA_BEARD_LOBES.filter((l) => l.y <= 1.75);
   assert.equal(top.length, 2);
   assert.equal(bottom.length, 1);
   for (const l of NAIWA_BEARD_LOBES) {
     assert.ok(l.y + l.ry < NAIWA_MOUTH.y - 0.004, "beard sits under the mouth line");
-    assert.ok(Math.abs(l.x) + l.rx < evalNaiwaProfile(l.y) * 0.78, "beard stays tucked inside the jaw / neck width");
+    assert.ok(Math.abs(l.x) + l.rx < evalNaiwaProfile(l.y) * 0.85, "beard stays inside the jaw / neck width");
   }
+  assert.ok(Math.max(...top.map((l) => l.y + l.ry)) > NAIWA_MOUTH.y - 0.035, "beard starts right under the mouth line (no empty yellow band)");
+  // 云朵胡整体宽度（SDF 实测）≥ 嘴线处脸宽的 70%
+  let bx0 = Infinity, bx1 = -Infinity;
+  for (let x = -0.3; x <= 0.3; x += 0.004) for (let z = 0.0; z <= 0.5; z += 0.01) if (evalNaiwaBeardSDF(x, 1.775, z) < 0) { bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); }
+  const beardShare = (bx1 - bx0) / (2 * evalNaiwaProfile(NAIWA_MOUTH.y));
+  console.log(`[naiwa face gate] cloudBeardWidth=${(bx1 - bx0).toFixed(3)} (${(beardShare * 100).toFixed(1)}% of the face width)`);
+  assert.ok(beardShare > 0.70, `wide plush cloud beard (${(beardShare * 100).toFixed(1)}%)`);
   const topW = Math.max(...top.map((l) => Math.abs(l.x) + l.rx));
   assert.ok(bottom[0].rx < topW, "wide at the top, slightly narrower at the bottom");
   const src = read("src/pet/live3d-naiwa.js");
@@ -678,6 +695,76 @@ test("side-standing idle side-eye: both black pupils glance right toward the vie
   const src = read("src/pet/live3d-naiwa.js");
   assert.ok(src.includes("NAIWA_STANCE.gazeX * sideW") && src.includes("S.gazeX += (gx - S.gazeX) * ease(dt, 18)"), "side-eye is weighted by the side stance and eased");
   assert.ok(src.includes("clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}"), "shader pupil uses the shared gaze clamp");
+});
+
+/* ---------- 侧身待机主相机投影：圣诞奶蛙原图头帽像素地标 1:1 校准（与 50% 叠图校准同一套量纲：近眼屏幕直径 D） ---------- */
+function measureNaiwaStanceHeadLandmarks() {
+  const W = 560, H = 520;
+  const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, W / H, 0.1, 60);
+  cam.position.set(...NAIWA_CAMERA.pos);
+  cam.lookAt(V(...NAIWA_CAMERA.look));
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const pz = NAIWA_NECK.pivotZ;
+  const headM = new Matrix4().makeTranslation(0, 0, L.petZ)
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.yaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, pz))
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.neckYaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, -pz));
+  const px = (p) => {
+    const q = p.clone().applyMatrix4(headM).project(cam);
+    return { x: ((q.x + 1) / 2) * W, y: ((1 - q.y) / 2) * H };
+  };
+  const e = evalNaiwaEyePose(1);
+  const ec = V(e.x, e.y, e.z);
+  const eye = px(ec);
+  const D = px(ec.clone().add(V(0, -NAIWA_EYE.r, 0))).y - px(ec.clone().add(V(0, NAIWA_EYE.r, 0))).y;
+  const rel = (p) => ({ x: (p.x - eye.x) / D, y: (p.y - eye.y) / D });
+  // 帽檐底缘：近眼正上方 ±0.2D 屏幕列内（近侧半圈）最低的白绒帽檐顶点
+  const brim = GEOS.hatBrim.attributes.position.array;
+  let brimLow = -Infinity;
+  const edge = new Map();
+  for (let i = 0; i < brim.length; i += 3) {
+    const b = naiwaHatToBody(V(brim[i], brim[i + 1], brim[i + 2]));
+    const s = px(b);
+    if (b.x > 0 && Math.abs(s.x - eye.x) < 0.2 * D && s.y < eye.y) brimLow = Math.max(brimLow, s.y);
+    // 只看朝向相机的近侧半圈（远侧半圈藏在圆头后面）
+    if (b.x < 0) continue;
+    const col = Math.round((s.x - eye.x) / (0.1 * D));
+    edge.set(col, Math.max(edge.get(col) ?? -Infinity, s.y));
+  }
+  const forehead = (eye.y - D / 2 - brimLow) / D;
+  // 帽檐后段贴合斜角：近眼右侧 1.0D~2.6D 屏幕列内帽檐下缘包络的直线拟合
+  const pts = [...edge.entries()].filter(([c]) => c >= 10 && c <= 26).map(([c, y]) => [c * 0.1, (y - eye.y) / D]);
+  const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+  const slope = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0);
+  const brimBack = (Math.atan(slope) * 180) / Math.PI;
+  // 红绒帽冠屏幕最高点 → 大绒球中心：帽尾外飘斜角
+  const crown = GEOS.hatCrown.attributes.position.array;
+  let top = { x: 0, y: Infinity };
+  for (let i = 0; i < crown.length; i += 3) {
+    const s = px(naiwaHatToBody(V(crown[i], crown[i + 1], crown[i + 2])));
+    if (s.y < top.y) top = s;
+  }
+  const pomC = naiwaHatToBody(evalNaiwaPompomCenter(V()));
+  const pom = px(pomC);
+  const pomD = (px(pomC.clone().add(V(0, -NAIWA_HAT.pomR, 0))).y - px(pomC.clone().add(V(0, NAIWA_HAT.pomR, 0))).y) / D;
+  const tailDeg = (Math.atan2(pom.y - top.y, pom.x - top.x) * 180) / Math.PI;
+  const mR = px(V(NAIWA_MOUTH.halfW, NAIWA_MOUTH.y, evalNaiwaBodyFrontZ(NAIWA_MOUTH.halfW, NAIWA_MOUTH.y)));
+  return { D, forehead, brimBack, tailDeg, pomD, pom: rel(pom), top: rel(top), mouthR: rel(mR) };
+}
+
+test("1:1 pixel landmarks vs the Santa Naiwa reference (side-standing idle): low round forehead, eyes under the brim, mouth end below the near eye, 30°-ish brim wrap, ~50° flared tail + big pompom", () => {
+  const m = measureNaiwaStanceHeadLandmarks();
+  const f = (v) => v.toFixed(2);
+  console.log(`[naiwa 1:1 gate] nearEyeD=${f(m.D)}px forehead/D=${f(m.forehead)} brimBack=${m.brimBack.toFixed(1)}° crownTop→pompom=${m.tailDeg.toFixed(1)}° pompomD/eyeD=${f(m.pomD)} pompom=(${f(m.pom.x)},${f(m.pom.y)})D crownTop=(${f(m.top.x)},${f(m.top.y)})D mouthEnd=(${f(m.mouthR.x)},${f(m.mouthR.y)})D`);
+  // 原图实测（近眼 D 归一）：可见明黄额高 0.70D、帽檐后段倾角 34°、帽冠→绒球 52°、嘴线后端在近眼中心左下 ≈ (-0.5, +1.1)D
+  assert.ok(m.forehead > 0.40 && m.forehead < 0.75, `short round yellow forehead above the near eye (${f(m.forehead)}D)`);
+  assert.ok(m.brimBack > 26 && m.brimBack < 38, `brim wraps back-down along the round head (${m.brimBack.toFixed(1)}°)`);
+  assert.ok(m.tailDeg > 44 && m.tailDeg < 60, `hat tail flares out ~45–55° from the tall crown to the pompom (${m.tailDeg.toFixed(1)}°)`);
+  assert.ok(m.top.y < -2.4, `tall felt crown (${f(m.top.y)}D above the near eye)`);
+  assert.ok(m.pom.x > 3.2, `pompom swings out to the back-right, clear of the ear (${f(m.pom.x)}D)`);
+  assert.ok(m.mouthR.x > -0.95 && m.mouthR.x < -0.2 && m.mouthR.y > 0.6 && m.mouthR.y < 1.25, `mouth line reaches under the front half of the near eye (${f(m.mouthR.x)},${f(m.mouthR.y)})`);
 });
 
 test("all Santa Naiwa sculpt meshes are NaN-free, non-degenerate and FLIP === 0 (high + low tier)", () => {
@@ -910,7 +997,7 @@ test("gripped 5-pleat sack flounce hangs fully in front of the left front lapel 
   assert.ok(minBunch > 0.002, `sack bunch vertices stay outside the lapel trim (${minBunch.toFixed(4)})`);
 });
 
-test("Santa hat hugs the round head: full-width brim tipped up at the front over a high rounded forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
+test("Santa hat hugs the round head: smooth full-width brim wrapped back-down along the low round forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
   const brim = GEOS.hatBrim.attributes.position.array;
   let minX = Infinity, maxX = -Infinity, sumX = 0;
   for (let i = 0; i < brim.length; i += 3) {
@@ -921,9 +1008,17 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   }
   const centre = sumX / (brim.length / 3);
   assert.ok(Math.abs(centre) < 0.01, `brim must be centred (centre x=${centre.toFixed(3)})`);
-  // 略向右后斜扣（不歪成高帽）
-  // 前缘明显抬高、向后右仰扣（图 2：帽檐从额头上方斜向脑后下沿）
-  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < -0.30 && NAIWA_HAT.tiltX > -0.50, "brim tipped up at the front, toward the back-right");
+  // 略向右后斜扣（不歪成高帽）；帽檐圈中心后移、顺着圆额头向后下方紧裹（圣诞奶蛙原图：额前贴着眼上缘、脑后压到后颈上沿）
+  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < -0.45 && NAIWA_HAT.tiltX > -0.60, "brim wrapped back-down along the round forehead, toward the back-right");
+  assert.ok(NAIWA_HAT.brimZ < evalNaiwaHeadShift(NAIWA_HAT.brimY) - 0.04, "brim ring centre sits back on the skull (front edge hugs the forehead instead of floating like a headband)");
+  // 帽檐圈中心线贴头：前额段（帽子局部 +z 半圈）中心线离头皮 ≤ 0.06（旧版 0.081 悬浮发箍感）
+  let ringFloat = 0;
+  for (let i = 0; i <= 16; i++) {
+    const th = (i / 16) * Math.PI;
+    const c = naiwaHatToBody(V(Math.cos(th) * NAIWA_HAT.brimR, 0, Math.sin(th) * NAIWA_HAT.brimRz));
+    ringFloat = Math.max(ringFloat, evalNaiwaBodySDF(c.x, c.y, c.z));
+  }
+  assert.ok(ringFloat < 0.06, `front brim hugs the forehead (centre-line float ${ringFloat.toFixed(3)})`);
   const headAtEyes = evalNaiwaProfile(NAIWA_EYE.y);
   assert.ok(maxX - minX > headAtEyes * 2.1, `brim wraps the full head width (${(maxX - minX).toFixed(3)} vs head ${(headAtEyes * 2).toFixed(3)})`);
   // 不露光脑门：帽檐以上的全部头顶表面都被帽冠 / 帽檐包住
@@ -952,8 +1047,9 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
     }
     const gap = lowest - (e.y + NAIWA_EYE.r);
     assert.ok(minD > 0.005, `eye ${s}: brim must not touch the eye (${minD.toFixed(4)})`);
-    // 图 2：帽檐前缘抬高，双眼上方露出一段饱满圆润的明黄额头（约 0.6~1.0 个眼球直径），但帽檐仍压在头顶前沿（不高到秃顶）
-    assert.ok(gap > 0.06 && gap < 0.15, `eye ${s}: high rounded yellow forehead between the eye and the brim (gap=${gap.toFixed(4)})`);
+    // 圣诞奶蛙原图：眼上缘到白绒帽檐底缘只露一小段矮圆明黄额头（3D 竖直间隙 0.30~0.55 个眼球直径；
+    // 侧身屏幕投影实测 ≈ 0.55~0.70×，见 1:1 像素地标单测），帽檐仍压住头顶（零秃顶）
+    assert.ok(gap > 0.04 && gap < 0.09, `eye ${s}: short round yellow forehead between the eye and the brim (gap=${gap.toFixed(4)})`);
     console.log(`[naiwa hat gate] eye=${s} eyeClearance=${minD.toFixed(4)} foreheadAboveEye=${gap.toFixed(4)} (${(gap / (2 * NAIWA_EYE.r)).toFixed(2)}x eye diameter)`);
   }
   // 帽身贴头：帽冠最高点距头顶 < 0.30（不高高拱起），帽身沿后脑右侧软糯垂落：帽身中段与头 / 帽檐之间无大空隙、零穿头
@@ -964,7 +1060,7 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   let maxGap = 0, minGap = Infinity;
   for (let u = 0.30; u <= 0.75; u += 0.05) {
     const c = naiwaHatToBody(evalNaiwaHatCurve(u));
-    const rr = NAIWA_HAT.tailR0 + (NAIWA_HAT.tailR1 - NAIWA_HAT.tailR0) * Math.pow(u, 0.9);
+    const rr = evalNaiwaHatConeRadius(u);
     const toHead = evalNaiwaBodySDF(c.x, c.y, c.z) - rr;
     const toBrim = brimClearance(naiwaBodyToHat(c)) - rr;
     maxGap = Math.max(maxGap, Math.min(toHead, toBrim));
@@ -973,11 +1069,14 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   console.log(`[naiwa hat gate] brimWidth=${(maxX - minX).toFixed(3)} headWidthAtEyes=${(headAtEyes * 2).toFixed(3)} baldExposed=${exposed}/${total} crownRise=${(crownTop - NAIWA_BODY.topY).toFixed(3)} tailGapMax=${maxGap.toFixed(3)} tailHeadClearance=${minGap.toFixed(3)}`);
   assert.ok(minGap > 0, "hat body never sinks into the head");
   assert.ok(maxGap < 0.12, `drooping hat body stays close to the head (no hollow hook, gap ${maxGap.toFixed(3)})`);
-  // 大号绒球垂在头侧后下方（低于帽冠、高于肩头），与红绒帽尖紧实衔接
+  // 大号绒球从高挺帽冠舒展外飘到头侧后方（低于帽冠、高于肩头），与红绒帽尖紧实衔接，且离开头侧 / 耳旁留出灵动空隙（不死贴后颈）
   const pom = naiwaHatToBody(evalNaiwaPompomCenter(V()));
   assert.ok(pom.y < NAIWA_HAT.brimY && pom.y > NAIWA_ARM.shoulderY + 0.3, `pompom hangs beside / behind the head (y=${pom.y.toFixed(3)})`);
   assert.ok(evalNaiwaPompomCenter(V()).distanceTo(evalNaiwaHatCurve(1)) < NAIWA_HAT.pomR, "pompom joins the hat tip");
-  assert.ok(NAIWA_HAT.pomR >= 0.11, "big fluffy pompom");
+  assert.ok(NAIWA_HAT.pomR >= 0.118, "bigger round pompom");
+  const pomHead = evalNaiwaBodySDF(pom.x, pom.y, pom.z) - NAIWA_HAT.pomR;
+  console.log(`[naiwa hat gate] ringFloat=${ringFloat.toFixed(3)} pompom=${fmt(pom)} pompom→head gap=${pomHead.toFixed(3)}`);
+  assert.ok(pomHead > 0.10, `pompom flares out clear of the head side / ear (${pomHead.toFixed(3)})`);
 });
 
 /** 礼盒（含顶部蝴蝶结余量）的有向包围盒 SDF（身体绑定空间）。 */
@@ -1021,7 +1120,7 @@ test("collectible craft: Santa hat bend creases + drape folds, cloudy fleece bri
   for (let i = 0; i <= 60; i++) {
     const u = 0.2 + (i / 60) * 0.75;
     const c = evalNaiwaHatCurve(u);
-    const r = NAIWA_HAT.tailR0 + (NAIWA_HAT.tailR1 - NAIWA_HAT.tailR0) * Math.pow(u, 0.9);
+    const r = evalNaiwaHatConeRadius(u);
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 12) {
       const p = c.clone().add(V(Math.cos(a) * r, Math.sin(a) * r * 0.7, Math.sin(a) * r * 0.7));
       const f = evalNaiwaHatFold(p.x, p.y, p.z);
@@ -1041,8 +1140,38 @@ test("collectible craft: Santa hat bend creases + drape folds, cloudy fleece bri
   assert.ok(minDepth >= 0, "hat folds only carve inward (never bulge toward the head / arms)");
   assert.ok(maxPinch > 0.012, `visible pinched crease on the inner bend (${maxPinch.toFixed(4)})`);
   assert.ok(creaseVerts > 200, `crease AO baked into the felt crown (${creaseVerts})`);
-  assert.ok(brimAO.mx > 0.3 && brimAO.mean < 0.2 && pomAO.mx > 0.3 && pomAO.mean < 0.2, "cloudy fleece: narrow warm crevices between bright tufts");
-  assert.ok(pomMaxR <= NAIWA_HAT.pomR * 1.08 && pomMaxR - pomMinR > NAIWA_HAT.pomR * 0.03, "pompom tufts stay inside the analytic clearance radius yet are visibly lumpy");
+  assert.ok(brimAO.mx > 0.3 && brimAO.mean < 0.2 && pomAO.mx > 0.3 && pomAO.mean < 0.2, "needle-felt fleece: soft warm micro-crevice AO between bright tufts");
+  // 光滑圆润的厚毛毡：绒球真实网格半径起伏 < 3%（旧版 ±5% 菜花 / 爆米花坑洼边），帽檐截面半径起伏 < 6%（95% 以上光滑轮廓线）
+  assert.ok(pomMaxR <= NAIWA_HAT.pomR * 1.03 && pomMaxR - pomMinR < NAIWA_HAT.pomR * 0.03, "smooth round felt pompom silhouette (no cauliflower lumps)");
+  {
+    const bp = GEOS.hatBrim.attributes.position.array;
+    let lo = Infinity, hi = 0;
+    for (let i = 0; i < bp.length; i += 3) {
+      const th = Math.atan2(bp[i + 2] / NAIWA_HAT.brimRz, bp[i] / NAIWA_HAT.brimR);
+      const cx = Math.cos(th) * NAIWA_HAT.brimR, cz = Math.sin(th) * NAIWA_HAT.brimRz;
+      const d = Math.hypot(bp[i] - cx, bp[i + 1], bp[i + 2] - cz) / NAIWA_HAT.brimTube;
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
+    console.log(`[naiwa craft gate] smooth felt: brimTube r/R=${lo.toFixed(3)}..${hi.toFixed(3)} pompom r/R=${(pomMinR / NAIWA_HAT.pomR).toFixed(3)}..${(pomMaxR / NAIWA_HAT.pomR).toFixed(3)}`);
+    assert.ok(lo > 0.80 && hi < 1.20, `smooth thick felt brim cushion (tube r/R ${lo.toFixed(3)}..${hi.toFixed(3)})`);
+  }
+  // 帽身只有 1 道自然宽柔的弯折内侧挤压折痕（单峰，零并排刻槽）
+  {
+    const prof = [];
+    for (let i = 0; i <= 150; i++) {
+      const u = 0.20 + (i / 150) * 0.75;
+      const a = evalNaiwaHatCurve(u - 0.01), b = evalNaiwaHatCurve(u + 0.01), c = evalNaiwaHatCurve(u);
+      const T = b.clone().sub(a).normalize();
+      const K = a.clone().add(b).addScaledVector(c, -2);
+      K.addScaledVector(T, -K.dot(T)).normalize();
+      const p = c.clone().addScaledVector(K, evalNaiwaHatConeRadius(u));
+      prof.push(evalNaiwaHatFold(p.x, p.y, p.z).depth);
+    }
+    let crests = 0;
+    for (let i = 1; i < prof.length - 1; i++) if (prof[i] > prof[i - 1] && prof[i] >= prof[i + 1] && prof[i] > 0.006) crests++;
+    console.log(`[naiwa craft gate] inner-bend crease crests=${crests}`);
+    assert.equal(crests, 1, "exactly one soft wide felt crease on the inner bend (no parallel gill / tyre grooves)");
+  }
 
   // ---- 礼袋：放射重力布褶（4–6 道主褶）+ 翻卷加厚袋口 + 深酒红暗腔 ----
   const D = NAIWA_SACK_DETAIL;
