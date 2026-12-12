@@ -353,8 +353,10 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   frames.shift()();
   assert.equal(calls.length, persisted, "no stale live write follows the final commit");
 
+  const beforeHideClick = calls.length;
   nodes["hide-capture"].emit("click");
-  assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { hideFromScreenCapture: true }, commit: true }]);
+  assert.equal(calls.length, beforeHideClick, "unconfirmed platform must not write hideFromScreenCapture");
+  assert.equal(calls.some(([cmd]) => cmd === "update_snow_config"), false);
   nodes["interactive-mode"].emit("click");
   assert.deepEqual(calls.at(-1), ["set_snow_interactive", { enabled: true }]);
   await Promise.resolve();
@@ -392,17 +394,22 @@ test("screen-capture hiding is macOS-only and the interaction hint is exact", as
 
   const {
     SCREEN_CAPTURE_HINT_MACOS,
+    SCREEN_CAPTURE_HINT_PENDING,
     SCREEN_CAPTURE_HINT_WINDOWS,
     screenCaptureHideLocked,
     paintScreenCaptureToggle,
     bindScreenCaptureToggle,
   } = await import("../src/snow-panel.js");
 
-  assert.equal(html.includes(SCREEN_CAPTURE_HINT_MACOS), true);
-  assert.equal(screenCaptureHideLocked(undefined), false);
-  assert.equal(screenCaptureHideLocked(""), false);
+  assert.equal(html.includes(SCREEN_CAPTURE_HINT_PENDING), true);
+  assert.equal(html.includes(SCREEN_CAPTURE_HINT_MACOS), false);
+  assert.match(html, /id="hide-capture" aria-pressed="false" disabled/);
+  assert.equal(screenCaptureHideLocked(undefined), true);
+  assert.equal(screenCaptureHideLocked(null), true);
+  assert.equal(screenCaptureHideLocked(""), true);
   assert.equal(screenCaptureHideLocked("macos"), false);
   assert.equal(screenCaptureHideLocked("windows"), true);
+  assert.equal(screenCaptureHideLocked("android"), true);
 
   const listeners = new Map();
   const attrs = new Map();
@@ -437,6 +444,29 @@ test("screen-capture hiding is macOS-only and the interaction hint is exact", as
   assert.deepEqual(writes, []);
   assert.equal(button.checked, false);
 
+  for (const platform of [undefined, "", "android"]) {
+    host.platform = platform;
+    host.enabled = true;
+    paintScreenCaptureToggle(button, hint, host.platform, host.enabled);
+    assert.equal(button.disabled, true, `locked ${String(platform)}`);
+    assert.equal(button.checked, false, `unchecked ${String(platform)}`);
+    assert.equal(button.getAttribute("aria-pressed"), "false", `aria-pressed ${String(platform)}`);
+    assert.equal(button.getAttribute("aria-checked"), "false", `aria-checked ${String(platform)}`);
+    assert.equal(button.classList["is-on"], false, `is-on ${String(platform)}`);
+    assert.equal(
+      hint.textContent,
+      platform === "android" ? SCREEN_CAPTURE_HINT_WINDOWS : SCREEN_CAPTURE_HINT_PENDING,
+      `hint ${String(platform)}`,
+    );
+    const early = { prevented: 0, stopped: 0, preventDefault() { this.prevented += 1; }, stopPropagation() { this.stopped += 1; } };
+    button.emit("click", early);
+    button.emit("change", early);
+    assert.equal(early.prevented, 2, `click blocked ${String(platform)}`);
+    assert.deepEqual(writes, [], `no write ${String(platform)}`);
+    assert.equal(button.disabled, true, `stays disabled ${String(platform)}`);
+    assert.equal(button.checked, false, `stays unchecked ${String(platform)}`);
+  }
+
   host.platform = "macos";
   host.enabled = true;
   paintScreenCaptureToggle(button, hint, host.platform, host.enabled);
@@ -447,4 +477,95 @@ test("screen-capture hiding is macOS-only and the interaction hint is exact", as
   assert.equal(hint.textContent, SCREEN_CAPTURE_HINT_MACOS);
   button.emit("click", {});
   assert.deepEqual(writes, [{ hideFromScreenCapture: false }]);
+});
+
+test("screen-capture hiding ignores clicks until the platform query resolves to macOS", async (t) => {
+  const listeners = new Map();
+  const attrs = new Map();
+  const button = {
+    disabled: false,
+    checked: true,
+    classList: { toggle(name, on) { this[name] = on; } },
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    emit(type, event = {}) {
+      listeners.get(type)?.(event);
+    },
+    setAttribute: (key, value) => attrs.set(key, value),
+    getAttribute: (key) => attrs.get(key),
+  };
+  const hint = { textContent: "" };
+  const calls = [];
+  let resolveState;
+  const statePromise = new Promise((resolve) => { resolveState = resolve; });
+  const globals = {
+    window: {
+      addEventListener() {},
+      __TAURI__: {
+        core: {
+          Channel: class {},
+          async invoke(cmd, args) {
+            calls.push([cmd, args]);
+            if (cmd === "snow_get_state") return statePromise;
+            if (cmd === "get_snow_config") return { enabled: true, hideFromScreenCapture: true };
+            if (cmd === "get_snow_environment") return { fullscreenActive: false };
+            if (cmd === "snow_set_config") return { enabled: true, ...(args?.patch || {}) };
+          },
+        },
+      },
+    },
+    document: {
+      body: { classList: { add() {} }, addEventListener() {} },
+      getElementById: (id) => {
+        if (id === "hide-capture") return button;
+        if (id === "hide-capture-hint") return hint;
+        return null;
+      },
+      querySelector: () => null,
+    },
+    location: { search: "" },
+    requestAnimationFrame(fn) { return fn; },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  }
+
+  const pendingUrl = new URL("../src/snow-panel.js", import.meta.url);
+  pendingUrl.searchParams.set("screen-capture-pending", "1");
+  const { SCREEN_CAPTURE_HINT_MACOS, SCREEN_CAPTURE_HINT_PENDING } = await import(pendingUrl.href);
+  const configWrites = () => calls.filter(([cmd]) => cmd === "snow_set_config" || cmd === "update_snow_config");
+
+  assert.equal(calls.some(([cmd]) => cmd === "snow_get_state"), true);
+  assert.equal(button.disabled, true);
+  assert.equal(button.checked, false);
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+  assert.equal(button.getAttribute("aria-checked"), "false");
+  assert.equal(hint.textContent, SCREEN_CAPTURE_HINT_PENDING);
+  assert.deepEqual(configWrites(), []);
+
+  const blocked = { prevented: 0, stopped: 0, preventDefault() { this.prevented += 1; }, stopPropagation() { this.stopped += 1; } };
+  button.emit("click", blocked);
+  button.emit("change", blocked);
+  assert.equal(blocked.prevented, 2);
+  assert.deepEqual(configWrites(), []);
+  assert.equal(button.disabled, true);
+  assert.equal(button.checked, false);
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+
+  resolveState({ env: { platform: "macos" } });
+  await statePromise;
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(button.disabled, false);
+  assert.equal(button.getAttribute("aria-disabled"), "false");
+  assert.equal(hint.textContent, SCREEN_CAPTURE_HINT_MACOS);
+  assert.deepEqual(configWrites(), []);
+  button.emit("click", {});
+  assert.equal(configWrites().length, 1);
+  assert.deepEqual(configWrites()[0], ["snow_set_config", { patch: { hideFromScreenCapture: false }, commit: true }]);
 });

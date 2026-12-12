@@ -12,19 +12,28 @@ const invoke = T?.core?.invoke
     : null;
 /** Slider drags preview live with `commit: false`; the last value is persisted 250ms after the user stops. */
 export const COMMIT_DEBOUNCE_MS = 250;
-/** Default and macOS copy. Static HTML uses the same sentence. */
+/** Used only after the host reports platform === "macos". */
 export const SCREEN_CAPTURE_HINT_MACOS =
   "默认关闭：截屏和录屏可见雪景；开启后将请求 macOS 排除雪景（不保证所有第三方录屏工具）";
 /** Any received host that is not macOS, including Windows. */
 export const SCREEN_CAPTURE_HINT_WINDOWS =
   "仅支持 macOS（Windows 暂不支持系统级录屏隐藏）";
+/** Shown until a platform string has been received. Static HTML uses the same sentence. */
+export const SCREEN_CAPTURE_HINT_PENDING =
+  "仅支持 macOS（系统检测中）";
 
 /**
- * A missing platform is the headless browser fixture.
- * Lock only after a real non-macOS host has been reported.
+ * Fail closed. Only an explicit "macos" host may toggle or write screen-capture hiding.
+ * undefined, null, "", a pending or failed query, and every other value stay locked.
  */
 export function screenCaptureHideLocked(platform) {
-  return typeof platform === "string" && platform.length > 0 && platform !== "macos";
+  return platform !== "macos";
+}
+
+function screenCaptureHintText(platform) {
+  if (platform === "macos") return SCREEN_CAPTURE_HINT_MACOS;
+  if (typeof platform === "string" && platform.length > 0) return SCREEN_CAPTURE_HINT_WINDOWS;
+  return SCREEN_CAPTURE_HINT_PENDING;
 }
 
 /** `null` means the click or change must not write `hideFromScreenCapture`. */
@@ -109,7 +118,7 @@ export function paintScreenCaptureToggle(node, hint, platform, hideFromScreenCap
     }
     setPressed(node, on);
   }
-  if (hint) hint.textContent = locked ? SCREEN_CAPTURE_HINT_WINDOWS : SCREEN_CAPTURE_HINT_MACOS;
+  if (hint) hint.textContent = screenCaptureHintText(platform);
   return locked;
 }
 
