@@ -37,10 +37,6 @@ const OBJC_YES: ObjcBool = 1;
 const OBJC_NO: ObjcBool = false;
 #[cfg(not(target_arch = "aarch64"))]
 const OBJC_NO: ObjcBool = 0;
-#[cfg(target_arch = "aarch64")]
-const OBJC_BOOL_METHOD_ENCODING: &CStr = c"B16@0:8";
-#[cfg(not(target_arch = "aarch64"))]
-const OBJC_BOOL_METHOD_ENCODING: &CStr = c"c16@0:8";
 
 #[link(name = "objc", kind = "dylib")]
 extern "C" {
@@ -49,21 +45,10 @@ extern "C" {
     fn objc_msgSend();
     #[cfg(target_arch = "x86_64")]
     fn objc_msgSend_stret();
-    fn object_getClass(object: *mut c_void) -> *mut c_void;
-    fn object_setClass(object: *mut c_void, class: *mut c_void) -> *mut c_void;
-    fn class_getSuperclass(class: *mut c_void) -> *mut c_void;
-    fn objc_allocateClassPair(class: *mut c_void, name: *const c_char, extra: usize)
-        -> *mut c_void;
-    fn objc_registerClassPair(class: *mut c_void);
-    fn objc_disposeClassPair(class: *mut c_void);
+    #[cfg(test)]
     fn class_getInstanceMethod(class: *mut c_void, selector: *mut c_void) -> *mut c_void;
+    #[cfg(test)]
     fn method_getTypeEncoding(method: *mut c_void) -> *const c_char;
-    fn class_addMethod(
-        class: *mut c_void,
-        selector: *mut c_void,
-        imp: *const (),
-        types: *const c_char,
-    ) -> ObjcBool;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -881,75 +866,17 @@ fn window_on_main_thread(ns: *mut c_void) -> bool {
     !ns.is_null() && unsafe { libc::pthread_main_np() == 1 }
 }
 
-unsafe extern "C" fn unconstrained_frame(
-    _window: *mut c_void,
-    _selector: *mut c_void,
-    frame: CGRect,
-    _screen: *mut c_void,
-) -> CGRect {
-    frame
-}
-
-unsafe extern "C" fn nonactivating_panel(_window: *mut c_void, _selector: *mut c_void) -> ObjcBool {
-    OBJC_YES
-}
-
-unsafe fn install_overlay_subclass(ns: *mut c_void) -> bool {
-    let name = c"VibePawSnowOverlayWindow";
-    let base = object_getClass(ns);
-    let mut class = cls(name);
-    if base == class {
-        return true;
-    }
-    if class.is_null() {
-        // Subclass this one Tao window; keep its original ivars and focusability callbacks.
-        class = objc_allocateClassPair(base, name.as_ptr(), 0);
-        if class.is_null() {
-            return false;
-        }
-        for (selector, imp, expected_encoding) in [
-            (
-                sel(c"constrainFrameRect:toScreen:"),
-                unconstrained_frame as *const (),
-                None,
-            ),
-            (
-                sel(c"_isNonactivatingPanel"),
-                nonactivating_panel as *const (),
-                Some(OBJC_BOOL_METHOD_ENCODING),
-            ),
-        ] {
-            let inherited = class_getInstanceMethod(base, selector);
-            let encoding = if inherited.is_null() {
-                std::ptr::null()
-            } else {
-                method_getTypeEncoding(inherited)
-            };
-            if encoding.is_null()
-                || expected_encoding.is_some_and(|expected| CStr::from_ptr(encoding) != expected)
-                || class_addMethod(class, selector, imp, encoding) == OBJC_NO
-            {
-                objc_disposeClassPair(class);
-                return false;
-            }
-        }
-        objc_registerClassPair(class);
-    }
-    if class_getSuperclass(class) != base {
-        return false;
-    }
-    object_setClass(ns, class);
-    object_getClass(ns) == class
-}
-
 pub fn configure_overlay(raw: usize) -> bool {
     let ns = raw as *mut c_void;
-    if !window_on_main_thread(ns) || !unsafe { install_overlay_subclass(ns) } {
+    if !window_on_main_thread(ns) {
         return false;
     }
+    // Leave Tao's window class intact: AppKit or WebKit may already be observing it via KVO.
     msg_set_bool(ns, sel(c"setOpaque:"), OBJC_NO);
     msg_set_bool(ns, sel(c"setHasShadow:"), OBJC_NO);
     msg_set_bool(ns, sel(c"setHidesOnDeactivate:"), OBJC_NO);
+    const ANIMATION_NONE: isize = 2; // NSWindowAnimationBehaviorNone
+    msg_set_isize(ns, sel(c"setAnimationBehavior:"), ANIMATION_NONE);
     unsafe {
         let f: MsgSetId = std::mem::transmute(objc_msgSend as *const ());
         f(
@@ -958,7 +885,8 @@ pub fn configure_overlay(raw: usize) -> bool {
             msg_id(cls(c"NSColor"), sel(c"clearColor")),
         );
     }
-    // Tao's NSWindow is already constructed; set the WindowServer nonactivation tag explicitly.
+    // Tao's focusable(false) prevents key/main status, not WindowServer activation on click.
+    // Keep that separate tag; never enable capture unless we can verify it.
     let prevents_activation = sel(c"_setPreventsActivation:");
     if responds_to(ns, prevents_activation) {
         msg_set_bool(ns, prevents_activation, OBJC_YES);
@@ -976,6 +904,7 @@ pub fn set_overlay_passthrough(raw: usize, ignore_mouse: bool) -> bool {
         if !responds_to(ns, prevents_activation)
             || msg_bool(ns, prevents_activation) == OBJC_NO
             || msg_bool(ns, sel(c"canBecomeKeyWindow")) != OBJC_NO
+            || msg_bool(ns, sel(c"canBecomeMainWindow")) != OBJC_NO
         {
             return false;
         }
@@ -1073,6 +1002,7 @@ pub(crate) fn sibling_handle(raw: usize) -> Option<SiblingHandle> {
 }
 
 fn screen_frame(host: &BoundDisplay, primary_height: f64) -> CGRect {
+    // The host uses Quartz top-left screen coordinates in points; AppKit uses bottom-left.
     CGRect::new(
         &CGPoint::new(
             host.logical_x,
@@ -1151,16 +1081,28 @@ mod tests {
         assert_eq!((OBJC_YES, OBJC_NO), (yes, no));
         assert_eq!(std::mem::size_of::<ObjcBool>(), 1);
         assert_eq!(std::mem::align_of::<ObjcBool>(), 1);
-        assert_eq!(OBJC_BOOL_METHOD_ENCODING, encoding);
-        let imp: MsgBool = nonactivating_panel;
-        assert_eq!(
-            unsafe { imp(std::ptr::null_mut(), std::ptr::null_mut()) },
-            yes
-        );
         unsafe {
-            let method = class_getInstanceMethod(cls(c"NSWindow"), sel(c"_isNonactivatingPanel"));
+            let method = class_getInstanceMethod(cls(c"NSWindow"), sel(c"canBecomeKeyWindow"));
             assert!(!method.is_null());
             assert_eq!(CStr::from_ptr(method_getTypeEncoding(method)), encoding);
+        }
+    }
+
+    #[test]
+    fn overlay_never_mutates_the_window_class_or_overrides_its_methods() {
+        let src = include_str!("snow_platform_mac.rs");
+        for forbidden in [
+            concat!("object_", "setClass"),
+            concat!("objc_", "allocateClassPair"),
+            concat!("class_", "addMethod"),
+            concat!("class_", "replaceMethod"),
+            concat!("method_", "setImplementation"),
+            concat!("method_", "exchangeImplementations"),
+        ] {
+            assert!(
+                !src.contains(forbidden),
+                "{forbidden} breaks the KVO window class contract"
+            );
         }
     }
 
@@ -1278,9 +1220,14 @@ mod tests {
 
     #[test]
     fn overlay_contract_uses_full_screen_frame_and_read_only_sharing_by_default() {
-        let host = host();
-        let frame = screen_frame(&host, 956.0);
+        let mut host = host();
+        let frame = screen_frame(&host, host.screen_h);
         assert_eq!((frame.origin.x, frame.origin.y), (-1470.0, 100.0));
+        assert_eq!((frame.size.width, frame.size.height), (1470.0, 956.0));
+        host.logical_x = 0.0;
+        host.logical_y = 0.0;
+        let frame = screen_frame(&host, host.screen_h);
+        assert_eq!((frame.origin.x, frame.origin.y), (0.0, 0.0));
         assert_eq!((frame.size.width, frame.size.height), (1470.0, 956.0));
         assert_eq!(overlay_level(), 26);
         assert_eq!(
