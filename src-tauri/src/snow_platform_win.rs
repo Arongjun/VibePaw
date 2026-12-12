@@ -6,32 +6,33 @@
 use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
-};
-use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, SHQueryUserNotificationState, ABE_BOTTOM, ABM_GETSTATE, ABM_GETTASKBARPOS,
-    ABS_AUTOHIDE, APPBARDATA,
+    SHAppBarMessage, SHQueryUserNotificationState, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP,
+    ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetWindowLongPtrW,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_TOP,
+    HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
-use crate::snow::{dock_surface, windows_local, BoundDisplay, PlatformSample, WindowsScan};
+use crate::snow::{
+    dock_surface, windows_local, BoundDisplay, DockSide, Foreground, PlatformSample, SnowDockDto,
+    WindowsScan,
+};
 
 pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
-    let _ = (phys_x, phys_y, scale);
-    (0.0, 0.0)
+    windows_local(phys_x, phys_y, 0.0, 0.0, scale)
 }
 
 fn window_on_owning_thread(raw: usize) -> Option<HWND> {
@@ -61,30 +62,63 @@ pub fn set_overlay_passthrough(raw: usize, ignore: bool) -> bool {
     }
 }
 
-pub fn present_overlay(raw: usize) -> bool {
+pub fn set_overlay_visible(raw: usize, visible: bool) -> bool {
     let Some(hwnd) = window_on_owning_thread(raw) else {
         return false;
     };
-    if !raise_topmost(raw) {
-        return false;
-    }
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        IsWindowVisible(hwnd).as_bool()
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        IsWindowVisible(hwnd).as_bool() == visible
     }
 }
 
-pub(crate) fn foreground_pid() -> u32 {
-    window_pid(unsafe { GetForegroundWindow() })
+pub(crate) fn foreground() -> Foreground {
+    let hwnd = unsafe { GetForegroundWindow() };
+    Foreground {
+        pid: window_pid(hwnd),
+        window: hwnd.0 as usize as u64,
+    }
 }
 
-pub fn raise_topmost(raw: usize) -> bool {
+pub fn overlay_level() -> i32 {
+    1 // The Windows topmost band; individual siblings are ordered in that band.
+}
+
+pub fn set_overlay_level(raw: usize, level: i32) -> bool {
+    level == overlay_level() && raise_sibling(raw)
+}
+
+pub fn raise_sibling(raw: usize) -> bool {
     let Some(hwnd) = window_on_owning_thread(raw) else {
         return false;
     };
     unsafe {
         let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER;
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags).is_ok()
+        let topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let insert_after = if topmost { HWND_TOP } else { HWND_TOPMOST };
+        SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, flags).is_ok()
+    }
+}
+
+pub fn place_overlay(raw: usize, host: &BoundDisplay) -> bool {
+    let Some(hwnd) = window_on_owning_thread(raw) else {
+        return false;
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            host.phys_x.round() as i32,
+            host.phys_y.round() as i32,
+            host.phys_w.round() as i32,
+            host.phys_h.round() as i32,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        )
+        .is_ok()
     }
 }
 
@@ -92,6 +126,7 @@ struct EnumCapture<'a> {
     host: &'a BoundDisplay,
     our_pid: u32,
     scan: WindowsScan,
+    taskbar: Option<SnowDockDto>,
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -276,7 +311,7 @@ fn covers_host(rect: RECT, host: &BoundDisplay) -> bool {
 
 fn quns_fullscreen() -> bool {
     match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => matches!(state.0, 2 | 3 | 4),
+        Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN,
         Err(_) => false,
     }
 }
@@ -286,70 +321,91 @@ fn battery_saver() -> bool {
     if unsafe { GetSystemPowerStatus(&mut status).is_err() } {
         return false;
     }
-    if status.SystemStatusFlag == 1 {
-        return true;
-    }
-    status.ACLineStatus == 0 && status.BatteryLifePercent <= 25 && status.BatteryLifePercent != 255
+    status.SystemStatusFlag == 1
 }
 
-fn monitor_bottom_gap(host: &BoundDisplay) -> f64 {
-    let point = POINT {
-        x: (host.phys_x + host.phys_w * 0.5) as i32,
-        y: (host.phys_y + host.phys_h * 0.5) as i32,
-    };
-    let monitor: HMONITOR = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) };
-    if monitor.is_invalid() {
-        return host.bottom_reserved;
+fn reduced_motion() -> bool {
+    let mut animations = BOOL(1);
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut animations as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && !animations.as_bool()
     }
-    let mut info = MONITORINFO::default();
-    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    if unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() } {
-        let gap = info.rcMonitor.bottom.saturating_sub(info.rcWork.bottom);
-        if gap > 0 {
-            let scale = if host.scale.is_finite() && host.scale > 0.0 {
-                host.scale
+}
+
+fn taskbar_from_rect(
+    rect: RECT,
+    side: Option<DockSide>,
+    host: &BoundDisplay,
+) -> Option<SnowDockDto> {
+    let (x, y, w, h) = rect_local(rect, host);
+    let visible_w = (x + w).min(host.screen_w) - x.max(0.0);
+    let visible_h = (y + h).min(host.screen_h) - y.max(0.0);
+    if visible_w < 8.0 || visible_h < 8.0 {
+        return None;
+    }
+    let side = side.unwrap_or_else(|| {
+        if w >= h {
+            if y.abs() < (host.screen_h - y - h).abs() {
+                DockSide::Top
             } else {
-                1.0
-            };
-            return gap as f64 / scale;
+                DockSide::Bottom
+            }
+        } else if x.abs() < (host.screen_w - x - w).abs() {
+            DockSide::Left
+        } else {
+            DockSide::Right
         }
-    }
-    host.bottom_reserved
+    });
+    dock_surface((x, y, w, h), side, host.screen_h, 0.0)
 }
 
-fn taskbar_dock(host: &BoundDisplay) -> Option<crate::snow::SnowDockDto> {
+fn taskbar_dock(host: &BoundDisplay, observed: Option<SnowDockDto>) -> Option<SnowDockDto> {
     let mut state_data = APPBARDATA::default();
     state_data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
     let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut state_data) };
     let autohide = (state & (ABS_AUTOHIDE as usize)) != 0;
 
+    if autohide {
+        return observed;
+    }
     let mut pos = APPBARDATA::default();
     pos.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
     let pos_ok = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos) } != 0;
-    if pos_ok && pos.uEdge == ABE_BOTTOM && !autohide {
-        let (x, y, w, h) = rect_local(pos.rc, host);
-        if h >= 8.0 {
-            if let Some(dock) = dock_surface(x, y, w, h, 2.0, false) {
-                return Some(dock);
-            }
+    if pos_ok {
+        let edge = match pos.uEdge {
+            ABE_BOTTOM => Some(DockSide::Bottom),
+            ABE_LEFT => Some(DockSide::Left),
+            ABE_RIGHT => Some(DockSide::Right),
+            ABE_TOP => Some(DockSide::Top),
+            _ => None,
+        };
+        if let Some(dock) = taskbar_from_rect(pos.rc, edge, host) {
+            return Some(dock);
         }
     }
-    if autohide {
-        return None;
-    }
-    let height = monitor_bottom_gap(host);
-    if height >= 8.0 {
-        dock_surface(
-            0.0,
-            host.screen_h - height,
-            host.screen_w,
-            height,
-            2.0,
-            true,
-        )
-    } else {
-        None
-    }
+    observed.or_else(|| {
+        let (w, h) = (host.screen_w, host.screen_h);
+        let (bottom, left, right, top) = (
+            host.bottom_reserved,
+            host.left_reserved,
+            host.right_reserved,
+            host.work_area_top,
+        );
+        [
+            ((0.0, h - bottom, w, bottom), DockSide::Bottom),
+            ((0.0, 0.0, left, h), DockSide::Left),
+            ((w - right, 0.0, right, h), DockSide::Right),
+            ((0.0, 0.0, w, top), DockSide::Top),
+        ]
+        .into_iter()
+        .find_map(|(rect, side)| dock_surface(rect, side, h, 0.0))
+    })
 }
 
 fn foreground_fullscreen(hwnd: HWND, pid: u32, host: &BoundDisplay, our_pid: u32) -> bool {
@@ -364,6 +420,7 @@ fn foreground_fullscreen(hwnd: HWND, pid: u32, host: &BoundDisplay, our_pid: u32
         return false;
     }
     frame_rect(hwnd).is_some_and(|rect| covers_host(rect, host))
+        && (!unsafe { IsZoomed(hwnd).as_bool() } || quns_fullscreen())
 }
 
 fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
@@ -374,37 +431,46 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
     {
         return;
     }
-    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
-    let tool = (style & WS_EX_TOOLWINDOW.0) != 0;
-    let appwindow = (style & WS_EX_APPWINDOW.0) != 0;
-    if (tool && !appwindow) || (style & WS_EX_NOACTIVATE.0) != 0 || is_cloaked(hwnd) {
+    let class = WindowClass::read(hwnd);
+    if class.is("Shell_TrayWnd") || class.is("Shell_SecondaryTrayWnd") {
+        let mut rect = RECT::default();
+        if capture.taskbar.is_none() && unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
+            capture.taskbar = taskbar_from_rect(rect, None, capture.host);
+        }
         return;
     }
-    let class = WindowClass::read(hwnd);
-    if is_shell_class(&class)
-        || (class.is("ApplicationFrameWindow") && !has_real_child(hwnd, &mut capture.scan))
-    {
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    if is_shell_class(&class) || is_cloaked(hwnd) || (style & WS_EX_TRANSPARENT.0) != 0 {
         return;
     }
     let Some(rect) = frame_rect(hwnd) else {
         return;
     };
     let (x, y, w, h) = rect_local(rect, capture.host);
-    if !w.is_finite() || !h.is_finite() || w < 80.0 || h < 40.0 {
+    if w < 80.0
+        || h < 40.0
+        || x >= capture.host.screen_w
+        || y >= capture.host.screen_h
+        || x + w <= 0.0
+        || y + h <= 0.0
+        || (class.is("ApplicationFrameWindow") && !has_real_child(hwnd, &mut capture.scan))
+    {
         return;
     }
-    let maximized = w >= capture.host.screen_w * 0.92 && h >= capture.host.screen_h * 0.85;
+    let tool = (style & WS_EX_TOOLWINDOW.0) != 0 && (style & WS_EX_APPWINDOW.0) == 0;
+    let regular = !tool && (style & WS_EX_NOACTIVATE.0) == 0;
     capture
         .scan
-        .record(hwnd.0 as usize as u64, (x, y, w, h), maximized);
+        .record(hwnd.0 as usize as u64, (x, y, w, h), regular);
 }
 
-pub fn capture(host: &BoundDisplay, _keep_fullscreen: bool) -> PlatformSample {
+pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let our_pid = std::process::id();
     let mut capture = EnumCapture {
         host,
         our_pid,
         scan: WindowsScan::new(),
+        taskbar: None,
     };
     let listed = unsafe {
         EnumWindows(
@@ -416,13 +482,15 @@ pub fn capture(host: &BoundDisplay, _keep_fullscreen: bool) -> PlatformSample {
     let foreground = unsafe { GetForegroundWindow() };
     let front_pid = window_pid(foreground);
     let mut sample = capture.scan.finish(listed, || {
-        let shell_fullscreen = quns_fullscreen();
-        let covers_display = foreground_fullscreen(foreground, front_pid, host, our_pid);
-        shell_fullscreen || covers_display
+        foreground_fullscreen(foreground, front_pid, host, our_pid)
     });
-    sample.dock = taskbar_dock(host);
+    sample.dock = taskbar_dock(host, capture.taskbar);
     sample.battery_saver = battery_saver();
-    sample.front_pid = front_pid;
+    sample.reduced_motion = reduced_motion();
+    sample.foreground = Foreground {
+        pid: front_pid,
+        window: foreground.0 as usize as u64,
+    };
     sample
 }
 
@@ -431,25 +499,32 @@ mod tests {
     use super::*;
     use crate::snow::MAX_SCANNED_WINDOWS;
 
-    #[test]
-    fn child_callback_consumes_the_last_shared_slot_and_then_stops_top_level() {
-        let host = BoundDisplay {
-            phys_x: 0.0,
+    fn host() -> BoundDisplay {
+        BoundDisplay {
+            phys_x: -1920.0,
             phys_y: 0.0,
             phys_w: 1920.0,
             phys_h: 1080.0,
-            scale: 1.0,
-            logical_x: 0.0,
+            scale: 1.5,
+            logical_x: -1280.0,
             logical_y: 0.0,
-            screen_w: 1920.0,
-            screen_h: 1080.0,
+            screen_w: 1280.0,
+            screen_h: 720.0,
             work_area_top: 0.0,
             bottom_reserved: 0.0,
-        };
+            left_reserved: 0.0,
+            right_reserved: 0.0,
+        }
+    }
+
+    #[test]
+    fn child_callback_consumes_the_last_shared_slot_and_then_stops_top_level() {
+        let host = host();
         let mut capture = EnumCapture {
             host: &host,
             our_pid: 1,
             scan: WindowsScan::new(),
+            taskbar: None,
         };
         let capture_ptr = LPARAM(&mut capture as *mut EnumCapture<'_> as isize);
         for _ in 0..MAX_SCANNED_WINDOWS - 1 {
@@ -465,5 +540,40 @@ mod tests {
         let capture_ptr = LPARAM(&mut capture as *mut EnumCapture<'_> as isize);
         assert!(!unsafe { collect_window(HWND::default(), capture_ptr) }.as_bool());
         assert!(capture.scan.finish(false, || true).fullscreen);
+    }
+
+    #[test]
+    fn taskbar_preserves_raw_rect_on_negative_origin_scaled_monitor() {
+        let host = host();
+        let rect = RECT {
+            left: -1920,
+            right: 0,
+            top: 1011,
+            bottom: 1071,
+        };
+        let dock = taskbar_from_rect(rect, None, &host).unwrap();
+        assert_eq!(logical_origin(-1920.0, 1080.0, 1.5), (-1280.0, 720.0));
+        assert_eq!((dock.x, dock.y, dock.w, dock.h), (0.0, 674.0, 1280.0, 40.0));
+        assert_eq!(
+            (dock.side, dock.bottom_gap, dock.corner_radius),
+            (DockSide::Bottom, 6.0, 0.0)
+        );
+        let rect = RECT {
+            left: -36,
+            right: 0,
+            top: 0,
+            bottom: 1080,
+        };
+        assert_eq!(
+            taskbar_from_rect(rect, None, &host).unwrap().side,
+            DockSide::Right
+        );
+        let other = RECT {
+            left: 0,
+            right: 1920,
+            top: 1020,
+            bottom: 1080,
+        };
+        assert!(taskbar_from_rect(other, Some(DockSide::Bottom), &host).is_none());
     }
 }

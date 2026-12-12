@@ -268,8 +268,13 @@ async fn open_vibe_card_window(
         *guard = Some(payload.clone());
     }
 
+    snow::on_main(&app, move |app| show_vibe_card_window(app, payload)).await?
+}
+
+fn show_vibe_card_window(app: &tauri::AppHandle, payload: VibeCardPayload) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("vibe-card") {
         let _ = win.unminimize();
+        snow::prepare_sibling(app, &win);
         let _ = win.show();
         let _ = win.center();
         let _ = win.set_focus();
@@ -278,7 +283,7 @@ async fn open_vibe_card_window(
     }
 
     let win = WebviewWindowBuilder::new(
-        &app,
+        app,
         "vibe-card",
         WebviewUrl::App("vibe-card-win.html".into()),
     )
@@ -291,9 +296,10 @@ async fn open_vibe_card_window(
     .decorations(true)
     .center()
     .always_on_top(true)
-    .focused(true)
+    .visible(false)
     .build()
     .map_err(|e| format!("无法打开战报预览窗口: {e}"))?;
+    snow::prepare_sibling(app, &win);
     let _ = win.show();
     let _ = win.set_focus();
     Ok(())
@@ -605,11 +611,16 @@ async fn open_permission_guide(
     } else if autostart::is_silent_boot_suppressed() {
         return Ok(());
     }
+    snow::on_main(&app, show_permission_guide).await?
+}
+
+fn show_permission_guide(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("perm-guide") {
         let _ = win.set_size(tauri::LogicalSize::new(PERM_WIN_W, PERM_WIN_H));
-        if let Some(p) = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
+        if let Some(p) = compute_side_window_pos(app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0) {
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
+        snow::prepare_sibling(app, &win);
         let _ = win.show();
         let _ = win.emit(
             "perm-guide-visibility",
@@ -623,23 +634,21 @@ async fn open_permission_guide(
         return Ok(());
     }
 
-    let pos = compute_side_window_pos(&app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0);
-    let mut builder = WebviewWindowBuilder::new(
-        &app,
-        "perm-guide",
-        WebviewUrl::App("perm-guide.html".into()),
-    )
-    .title("VibePaw · 权限引导")
-    .inner_size(PERM_WIN_W, PERM_WIN_H)
-    .transparent(true)
-    .decorations(false)
-    .shadow(false)
-    .resizable(false)
-    .minimizable(false)
-    .maximizable(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
-    .focused(false);
+    let pos = compute_side_window_pos(app, PERM_WIN_W, PERM_WIN_H, 12.0, -8.0);
+    let mut builder =
+        WebviewWindowBuilder::new(app, "perm-guide", WebviewUrl::App("perm-guide.html".into()))
+            .title("VibePaw · 权限引导")
+            .inner_size(PERM_WIN_W, PERM_WIN_H)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .resizable(false)
+            .minimizable(false)
+            .maximizable(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .focused(false)
+            .visible(false);
 
     if let Some(ref p) = pos {
         builder = builder.position(p.logical_x, p.logical_y);
@@ -651,6 +660,7 @@ async fn open_permission_guide(
     if let Some(p) = pos {
         let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
     }
+    snow::prepare_sibling(app, &win);
     let _ = win.show();
     let _ = win.emit(
         "perm-guide-visibility",
@@ -682,6 +692,10 @@ fn close_permission_guide(app: tauri::AppHandle) {
 
 #[tauri::command]
 async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
+    snow::on_main(&app, move |app| open_pet_menu_on_main(app, state)).await?
+}
+
+fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
     if let Some(perm_win) = app.get_webview_window("perm-guide") {
         let _ = perm_win.emit(
             "perm-guide-visibility",
@@ -700,13 +714,13 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
     if let Some(win) = app.get_webview_window("pet-menu") {
         PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
         let _ = win.unminimize();
-        let _ = win.set_always_on_top(true);
         let _ = win.set_size(tauri::LogicalSize::new(MENU_WIN_W, MENU_WIN_H));
-        if let Some(p) = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H) {
+        if let Some(p) = compute_pet_menu_pos(app, MENU_WIN_W, MENU_WIN_H) {
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         let _ = win.emit("pet-menu-state", &state);
         let _ = win.emit("pet-menu-opened", true);
+        snow::prepare_sibling(app, &win);
         let _ = win.show();
         let _ = win.set_focus();
         PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
@@ -722,9 +736,9 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
     let _build_guard = BoolResetGuard(&PET_MENU_BUILDING);
     PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
 
-    let pos = compute_pet_menu_pos(&app, MENU_WIN_W, MENU_WIN_H);
+    let pos = compute_pet_menu_pos(app, MENU_WIN_W, MENU_WIN_H);
     let mut builder =
-        WebviewWindowBuilder::new(&app, "pet-menu", WebviewUrl::App("pet-menu.html".into()))
+        WebviewWindowBuilder::new(app, "pet-menu", WebviewUrl::App("pet-menu.html".into()))
             .title("VibePaw · 控制中心")
             .inner_size(MENU_WIN_W, MENU_WIN_H)
             .transparent(true)
@@ -735,7 +749,8 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
             .maximizable(false)
             .skip_taskbar(true)
             .always_on_top(true)
-            .focused(true);
+            .focused(false)
+            .visible(false);
 
     if let Some(ref p) = pos {
         builder = builder.position(p.logical_x, p.logical_y);
@@ -761,6 +776,7 @@ async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Resul
         }
     });
     PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+    snow::prepare_sibling(app, &win);
     let _ = win.show();
     let _ = win.set_focus();
     PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
@@ -1709,30 +1725,42 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
     dispatch: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     move |invoke| {
+        use snow::SnowCmd;
         let webview = invoke.message.webview();
         let label = webview.label();
         let cmd = invoke.message.command();
-        let common = matches!(
-            cmd,
-            "get_snow_config"
-                | "get_snow_environment"
-                | "set_snow_interactive"
-                | "subscribe_snow_stream"
-        );
-        let allowed = match label {
-            "snow-overlay" => common,
-            "snow-panel" => {
-                common
-                    || matches!(
-                        cmd,
-                        "set_snow_enabled"
-                            | "update_snow_config"
-                            | "open_snow_panel"
-                            | "close_snow_panel"
-                            | "trigger_snow_action"
-                    )
+        let scoped_command = match cmd {
+            "snow_get_state" => Some(SnowCmd::GetConfig),
+            "snow_set_config" => Some(SnowCmd::UpdateConfig),
+            "snow_set_hover_hit" => Some(SnowCmd::HoverHit),
+            "snow_action" | "trigger_snow_action" => Some(SnowCmd::TriggerAction),
+            "snow_open_attribution" => Some(SnowCmd::OpenAttribution),
+            _ => None,
+        };
+        let allowed = if let Some(command) = scoped_command {
+            snow::authorize(command, label, false).is_ok()
+        } else {
+            let common = matches!(
+                cmd,
+                "get_snow_config"
+                    | "get_snow_environment"
+                    | "set_snow_interactive"
+                    | "subscribe_snow_stream"
+            );
+            match label {
+                "snow-overlay" => common,
+                "snow-panel" => {
+                    common
+                        || matches!(
+                            cmd,
+                            "set_snow_enabled"
+                                | "update_snow_config"
+                                | "open_snow_panel"
+                                | "close_snow_panel"
+                        )
+                }
+                _ => true,
             }
-            _ => true,
         };
         if !allowed {
             invoke
@@ -1742,6 +1770,38 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
         }
         dispatch(invoke)
     }
+}
+
+fn open_snowtale_url(url: &'static str) -> Result<(), String> {
+    // Use the same system dispatch as updater::open_external_url without expanding its URL allowlist.
+    if url != snow::SNOWTALE_URL {
+        return Err("unsupported attribution URL".into());
+    }
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{w, HSTRING, PCWSTR};
+        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let url = HSTRING::from(url);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &url,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err("无法打开系统浏览器".into());
+        }
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2364,6 +2424,9 @@ pub fn run() {
             // 初始：穿透
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
+            if let Err(err) = snow::restore_on_startup(app.handle()) {
+                eprintln!("snow startup failed: {err}");
+            }
 
             // OBS 透明源 & MCP 本地桥接服务、输入监听、轻量 AI 对话进度监控与 Windows 指针守护
             bridge::spawn(app.handle().clone(), bridge_for_setup);
@@ -2518,6 +2581,11 @@ pub fn run() {
             snow::set_snow_interactive,
             snow::get_snow_environment,
             snow::subscribe_snow_stream,
+            snow::snow_get_state,
+            snow::snow_set_config,
+            snow::snow_set_hover_hit,
+            snow::snow_action,
+            snow::snow_open_attribution,
         ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
