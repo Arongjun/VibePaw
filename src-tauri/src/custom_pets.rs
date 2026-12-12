@@ -202,13 +202,19 @@ const DANGEROUS_SUBSTRINGS: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(rename_all = "camelCase")]
 pub struct CustomPetsFile {
+    #[serde(default = "default_store_version")]
     pub version: u32,
-    #[serde(deserialize_with = "deserialize_store_revision")]
+    #[serde(default, deserialize_with = "deserialize_store_revision")]
     pub revision: u64,
     pub active_custom_pet_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_store_pets")]
     pub pets: Vec<Value>,
+}
+
+fn default_store_version() -> u32 {
+    2
 }
 
 fn deserialize_store_revision<'de, D: serde::Deserializer<'de>>(
@@ -218,10 +224,19 @@ fn deserialize_store_revision<'de, D: serde::Deserializer<'de>>(
         .map_err(|_| serde::de::Error::custom("revision must be an unsigned 64-bit integer"))
 }
 
+fn deserialize_store_pets<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Value>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Array(pets) => Ok(pets),
+        _ => Err(serde::de::Error::custom("pets must be a JSON array")),
+    }
+}
+
 impl Default for CustomPetsFile {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: default_store_version(),
             revision: 0,
             active_custom_pet_id: None,
             pets: Vec::new(),
@@ -1646,6 +1661,8 @@ impl CustomPetsStore {
             .inner
             .lock()
             .map_err(|_| "custom pets store lock poisoned".to_string())?;
+        // Reject damage before creating the sidecar; still reload under lock.
+        load_store_from_path(&self.path)?;
         let file_lock = StoreFileLock::acquire(&self.path)
             .map_err(|e| format!("custom pets store file lock failed: {e}"))?;
         let latest = load_store_from_path(&self.path)?;
@@ -2545,20 +2562,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("custom-pets.json");
         std::fs::write(&path, json!({
-            "version": 2,
-            "activeCustomPetId": "one",
             "pets": [sample_bp("one", "Original")],
         }).to_string()).unwrap();
         let store = CustomPetsStore::open_at(path.clone());
         let original = store.snapshot();
+        assert_eq!(original.version, 2);
         assert_eq!(original.revision, 0);
-        assert_eq!(original.active_custom_pet_id.as_deref(), Some("one"));
+        assert!(original.active_custom_pet_id.is_none());
 
-        let cleared = store.set_active_custom_pet(None).unwrap();
-        assert_eq!(cleared.revision, 1);
-        assert_eq!(cleared.pets, original.pets);
-        assert!(cleared.active_custom_pet_id.is_none());
-        assert_eq!(CustomPetsStore::open_at(path).snapshot(), cleared);
+        let activated = store.set_active_custom_pet(Some("one")).unwrap();
+        assert_eq!(activated.revision, 1);
+        assert_eq!(activated.pets, original.pets);
+        assert_eq!(activated.active_custom_pet_id.as_deref(), Some("one"));
+        assert_eq!(CustomPetsStore::open_at(path).snapshot(), activated);
     }
 
     #[test]
@@ -2629,10 +2645,7 @@ mod tests {
 
     #[test]
     fn damaged_store_rejects_every_mutation_without_touching_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("custom-pets.json");
-        let blueprint = sample_bp("one", "Original");
-        let cases: &[(&[u8], &str)] = &[
+        assert_damaged_store_rejects_every_mutation(&[
             (b"{", "解析 custom-pets.json 失败"),
             (b"[2,0,null,[]]", "expected a JSON object"),
             (br#"{"revision": "bad", "pets": []}"#, "revision"),
@@ -2642,15 +2655,35 @@ mod tests {
             (br#"{"revision": 1.0}"#, "revision"),
             (br#"{"revision": 18446744073709551616}"#, "revision"),
             (br#"{"revision": 1, "revision": 0}"#, "revision"),
-            (br#"{"pets": false}"#, "解析 custom-pets.json 失败"),
+            (br#"{"pets": false}"#, "pets must be a JSON array"),
+            (br#"{"pets": null}"#, "pets must be a JSON array"),
+            (br#"{"pets": "[]"}"#, "pets must be a JSON array"),
             (br#"{"pets": [null]}"#, "invalid pet at index 0"),
-        ];
+        ]);
+    }
+
+    #[test]
+    fn misnamed_or_nested_pets_rejects_all_writes_without_touching_bytes() {
+        let blueprint = sample_bp("one", "Original");
+        let misnamed = json!({"pet": [blueprint]}).to_string();
+        let nested = json!({"pets": {"pet": [blueprint]}}).to_string();
+        assert_damaged_store_rejects_every_mutation(&[
+            (misnamed.as_bytes(), "missing field `pets`"),
+            (nested.as_bytes(), "pets must be a JSON array"),
+        ]);
+    }
+
+    fn assert_damaged_store_rejects_every_mutation(cases: &[(&[u8], &str)]) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom-pets.json");
+        let blueprint = sample_bp("one", "Original");
         for &(original, expected_error) in cases {
             std::fs::write(&path, original).unwrap();
             let store = CustomPetsStore::open_at(path.clone());
             let rejects = |err: String| {
                 assert!(err.contains(expected_error), "{original:?}: {err}");
                 assert_eq!(std::fs::read(&path).unwrap(), original);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             };
             for merge in [false, true] {
                 rejects(store.sync_from_frontend(vec![], None, merge, Some(0)).unwrap_err());
