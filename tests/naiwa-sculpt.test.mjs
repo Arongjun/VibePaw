@@ -79,6 +79,15 @@ import {
   evalNaiwaSackNeckCurve,
   evalNaiwaSackNeckRadius,
   evalNaiwaSackSDF,
+  evalNaiwaSackShellSDF,
+  evalNaiwaSackCavitySDF,
+  evalNaiwaSackFold,
+  evalNaiwaSackBunchCrease,
+  evalNaiwaHatFold,
+  buildNaiwaGiftGeometry,
+  NAIWA_GIFT_CRAFT,
+  NAIWA_HAT_FOLDS,
+  NAIWA_SACK_DETAIL,
   evalNaiwaSleeveRadius,
   evalNaiwaTrimBeltLift,
   isInNaiwaCoatOpening,
@@ -945,11 +954,153 @@ test("pompom keeps clear spacing from the sack neck, sack and gift boxes in the 
   // 双礼盒：后上方大号奶白礼盒 + 前侧小号苔绿礼盒
   const cream = NAIWA_GIFTS.cream, moss = NAIWA_GIFTS.moss;
   assert.ok(cream.size[0] * cream.size[1] * cream.size[2] > moss.size[0] * moss.size[1] * moss.size[2] * 1.8, "big cream box + small moss box");
-  assert.ok(cream.pos[1] > moss.pos[1] && cream.pos[2] < moss.pos[2], "cream box sits behind / above, moss box in front");
+  // 世界空间（身体绑定）：奶白大礼盒在后上方，苔绿小礼盒在前下方（各自袋口局部高度按零穿出袋壁调优）
+  const creamW = naiwaSackToBody(V(...cream.pos)), mossW = naiwaSackToBody(V(...moss.pos));
+  assert.ok(creamW.y > mossW.y && creamW.z < mossW.z && cream.pos[2] < moss.pos[2], "cream box sits behind / above, moss box in front");
   // 沉甸甸大礼袋：下缘垂到臀侧（低于皮带），袋身比上一版更饱满
   const low = naiwaSackToBody(V(0, -0.42, 0));
   assert.ok(low.y < NAIWA_COAT.beltY + 0.1, "heavy sack sags down to the hip");
   assert.ok(NAIWA_SACK.scale >= 1.1);
+});
+
+test("collectible craft: Santa hat bend creases + drape folds, cloudy fleece brim / pompom, draped sack folds, rolled rim + deep pocket, pleated flounce, beveled lidded gift boxes with 3D bows", () => {
+  // ---- 帽子：拐弯内侧挤压褶 + 顺帽尾垂落布褶（只向内雕刻），折痕烘焙为暖酒红 AO ----
+  let maxPinch = 0, minDepth = Infinity;
+  for (let i = 0; i <= 60; i++) {
+    const u = 0.2 + (i / 60) * 0.75;
+    const c = evalNaiwaHatCurve(u);
+    const r = NAIWA_HAT.tailR0 + (NAIWA_HAT.tailR1 - NAIWA_HAT.tailR0) * Math.pow(u, 0.9);
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 12) {
+      const p = c.clone().add(V(Math.cos(a) * r, Math.sin(a) * r * 0.7, Math.sin(a) * r * 0.7));
+      const f = evalNaiwaHatFold(p.x, p.y, p.z);
+      minDepth = Math.min(minDepth, f.depth);
+      if (Math.abs(u - NAIWA_HAT_FOLDS.pinchU) < NAIWA_HAT_FOLDS.pinchW) maxPinch = Math.max(maxPinch, f.depth);
+    }
+  }
+  const crownAO = GEOS.hatCrown.attributes.aAO.array;
+  const creaseVerts = Array.from(crownAO).filter((v) => v > 0.45).length;
+  // ---- 羊羔绒帽檐 / 大绒球：云朵团簇 AO（凹隙暗、绒团亮），绒球真实网格不超出解析间隙半径 ----
+  const stats = (arr) => { let mx = 0, sum = 0; for (const v of arr) { mx = Math.max(mx, v); sum += v; } return { mx, mean: sum / arr.length }; };
+  const brimAO = stats(GEOS.hatBrim.attributes.aAO.array), pomAO = stats(GEOS.pompom.attributes.aAO.array);
+  const pomPos = GEOS.pompom.attributes.position.array;
+  let pomMaxR = 0, pomMinR = Infinity;
+  for (let i = 0; i < pomPos.length; i += 3) { const l = Math.hypot(pomPos[i], pomPos[i + 1], pomPos[i + 2]); pomMaxR = Math.max(pomMaxR, l); pomMinR = Math.min(pomMinR, l); }
+  console.log(`[naiwa craft gate] hat pinchDepth=${maxPinch.toFixed(4)} minFoldDepth=${minDepth.toFixed(4)} creaseVerts=${creaseVerts} · brimAO max/mean=${brimAO.mx.toFixed(2)}/${brimAO.mean.toFixed(3)} pomAO max/mean=${pomAO.mx.toFixed(2)}/${pomAO.mean.toFixed(3)} pomR=${(pomMinR / NAIWA_HAT.pomR).toFixed(3)}..${(pomMaxR / NAIWA_HAT.pomR).toFixed(3)}xR`);
+  assert.ok(minDepth >= 0, "hat folds only carve inward (never bulge toward the head / arms)");
+  assert.ok(maxPinch > 0.012, `visible pinched crease on the inner bend (${maxPinch.toFixed(4)})`);
+  assert.ok(creaseVerts > 200, `crease AO baked into the felt crown (${creaseVerts})`);
+  assert.ok(brimAO.mx > 0.3 && brimAO.mean < 0.2 && pomAO.mx > 0.3 && pomAO.mean < 0.2, "cloudy fleece: narrow warm crevices between bright tufts");
+  assert.ok(pomMaxR <= NAIWA_HAT.pomR * 1.08 && pomMaxR - pomMinR > NAIWA_HAT.pomR * 0.03, "pompom tufts stay inside the analytic clearance radius yet are visibly lumpy");
+
+  // ---- 礼袋：放射重力布褶（4–6 道主褶）+ 翻卷加厚袋口 + 深酒红暗腔 ----
+  const D = NAIWA_SACK_DETAIL;
+  let peaks = 0, minSackFold = Infinity;
+  const ring = [];
+  for (let i = 0; i < 360; i++) {
+    const a = (i / 360) * Math.PI * 2;
+    const r = 0.30;
+    ring.push(evalNaiwaSackFold(Math.cos(a) * r, -0.05, Math.sin(a) * r).depth);
+  }
+  for (let i = 0; i < 360; i++) {
+    minSackFold = Math.min(minSackFold, ring[i]);
+    const a = ring[(i + 359) % 360], b = ring[i], c = ring[(i + 1) % 360];
+    if (b > a && b >= c && b > D.foldAmp * 0.25) peaks++;
+  }
+  const rimTop = D.rimY + D.rimTube;
+  const cavFloor = D.cav[1] - D.cav[4];
+  const cavVerts = Array.from(GEOS.sack.attributes.aCav.array).filter((v) => v > 0.8).length;
+  assert.ok(peaks >= 4 && peaks <= 6, `4–6 radial gravity folds around the sack body (${peaks})`);
+  assert.ok(minSackFold >= 0, "sack folds only carve inward");
+  assert.ok(evalNaiwaSackShellSDF(D.rimR, D.rimY, 0) < -D.rimTube * 0.8, "thick rolled cloth rim");
+  assert.ok(evalNaiwaSackSDF(0, D.rimY - 0.08, 0) > 0 && evalNaiwaSackCavitySDF(0, D.rimY - 0.08, 0) < 0, "open pocket below the rim (boxes sit inside, not on a solid ball)");
+  assert.ok(rimTop - cavFloor > 0.24, `deep pocket (${(rimTop - cavFloor).toFixed(3)})`);
+  assert.ok(cavVerts > 150, `deep burgundy pocket interior baked (${cavVerts} verts)`);
+
+  // ---- 攥口布兜：4–5 道竖向布褶 + 敞口内腔 ----
+  const N = NAIWA_SACK_NECK;
+  const tail = V(...N.tail);
+  const axis = tail.clone().normalize();
+  const e1 = V(1, 0, 0).addScaledVector(axis, -axis.x).normalize();
+  const e2 = V().crossVectors(axis, e1);
+  let pleats = 0;
+  const cr = [];
+  for (let i = 0; i < 360; i++) {
+    const a = (i / 360) * Math.PI * 2;
+    const p = tail.clone().multiplyScalar(0.8).addScaledVector(e1, Math.cos(a) * 0.08).addScaledVector(e2, Math.sin(a) * 0.08);
+    cr.push(evalNaiwaSackBunchCrease(p.x, p.y, p.z));
+  }
+  for (let i = 0; i < 360; i++) if (cr[i] > cr[(i + 359) % 360] && cr[i] >= cr[(i + 1) % 360] && cr[i] > 0.3) pleats++;
+  const mouth = tail.clone().multiplyScalar(0.97);
+  assert.ok(pleats >= 4 && pleats <= 5, `pleated gathered flounce (${pleats} pleats)`);
+  assert.ok(evalNaiwaSackBunchSDF(mouth.x, mouth.y, mouth.z) > 0, "flounce is an open cloth tube (hollow mouth), not a solid fin");
+  assert.ok(Array.from(GEOS.sackBunch.attributes.aCav.array).some((v) => v > 0.6), "flounce mouth has a dark interior");
+
+  // ---- 双礼盒：微倒角盒身 + 微凸盒盖分缝 + 十字缎带 + 立体蝴蝶结；零穿出袋壁、零悬空、彼此零穿插 ----
+  const G = NAIWA_GIFT_CRAFT;
+  assert.ok(G.overhang > 0.004 && G.lidH > 0.2, "lid overhangs the box body");
+  const giftLocal = {};
+  for (const [k, g] of Object.entries(NAIWA_GIFTS)) {
+    const geo = buildNaiwaGiftGeometry(...g.size, false);
+    const gm = new Matrix4().compose(V(...g.pos), new Quaternion().setFromEuler(new Euler(...g.rot)), V(1, 1, 1));
+    let boxTop = -Infinity, bowTop = -Infinity, seamAO = 0, poke = 0, minY = Infinity, outside = 0, pomGap = Infinity;
+    // 盒盖外凸 + 缎带厚度 + 垂在盒盖前面的飘带尾允许略超出旧版包围盒（≤ 3cm）；绒球间隙另以真实网格逐顶点核验
+    const slack = 0.030;
+    let excess = -Infinity;
+    const pts = [];
+    for (const [part, arr] of [["box", geo.box], ["ribbon", geo.ribbon]]) {
+      const p = arr.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const l = V(p.getX(i), p.getY(i), p.getZ(i));
+        if (part === "box") { boxTop = Math.max(boxTop, l.y); seamAO = Math.max(seamAO, arr.attributes.aAO.getX(i)); } else bowTop = Math.max(bowTop, l.y);
+        const sl = l.clone().applyMatrix4(gm);
+        pts.push(sl);
+        minY = Math.min(minY, sl.y);
+        // 袋口开口（唇缘内圈以内、唇缘高度以上）之外，礼盒任何顶点都必须留在袋壁外壳之内
+        const inMouth = sl.y > D.rimY - 0.01 && Math.hypot(sl.x, sl.z) < D.rimR - D.rimTube;
+        if (sl.y < D.rimY + 0.02 && !inMouth && evalNaiwaSackShellSDF(sl.x, sl.y, sl.z) > 0) poke++;
+        const body = naiwaSackToBody(sl);
+        excess = Math.max(excess, giftSDF(g, body));
+        if (giftSDF(g, body) > slack) outside++;
+      }
+    }
+    giftLocal[k] = { pts, inv: gm.clone().invert(), size: g.size };
+    for (const [w] of [[1], [0], [0.5]]) {
+      const pom = applyNaiwaSpine(naiwaHatToBody(evalNaiwaPompomCenter(V())), IDQ, V(), neckAt(w));
+      for (let i = 0; i < pts.length; i += 3) pomGap = Math.min(pomGap, naiwaSackToBody(pts[i]).distanceTo(pom) - NAIWA_HAT.pomR * 1.08);
+    }
+    console.log(`[naiwa craft gate] gift=${k} pokeThroughSackWall=${poke} outsideGiftBounds=${outside} boundsExcess=${excess.toFixed(4)} bottomY=${minY.toFixed(3)} rimTop=${rimTop.toFixed(3)} bowRise=${(bowTop - boxTop).toFixed(3)} lidSeamAO=${seamAO.toFixed(2)} pompomGap=${pomGap.toFixed(4)}`);
+    assert.equal(poke, 0, `${k}: gift box never pokes through the sack wall`);
+    assert.equal(outside, 0, `${k}: gift + bow stay inside the audited clearance bounds`);
+    assert.ok(minY < D.rimY, `${k}: gift sits inside the pocket (no floating)`);
+    assert.ok(bowTop - boxTop > 0.03, `${k}: 3D bow loops stand up above the lid`);
+    assert.ok(seamAO > 0.6, `${k}: lid seam contact shadow baked`);
+    assert.ok(pomGap > 0, `${k}: pompom never touches the real gift mesh`);
+  }
+  // 两只礼盒彼此零穿插（盒身严格包围盒，不含蝴蝶结余量）
+  let cross = 0;
+  for (const [a, b] of [["cream", "moss"], ["moss", "cream"]]) {
+    const B = giftLocal[b];
+    for (const p of giftLocal[a].pts) {
+      const l = p.clone().applyMatrix4(B.inv);
+      if (Math.abs(l.x) < B.size[0] / 2 - 0.004 && Math.abs(l.y) < B.size[1] / 2 - 0.004 && Math.abs(l.z) < B.size[2] / 2 - 0.004) cross++;
+    }
+  }
+  // 精雕网格水密：帽冠 / 礼袋 / 布兜零破洞（每条边恰被两个三角共享，暗腔与背景不会从细褶处漏出黑点）
+  const openEdges = {};
+  for (const k of ["hatCrown", "sack", "sackBunch"]) {
+    const idx = GEOS[k].index.array;
+    const m = new Map();
+    for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) {
+      const a = idx[t + e], b = idx[t + ((e + 1) % 3)];
+      const key = a < b ? a * 4194304 + b : b * 4194304 + a;
+      m.set(key, (m.get(key) || 0) + 1);
+    }
+    openEdges[k] = [...m.values()].filter((c) => c !== 2).length;
+  }
+  console.log(`[naiwa craft gate] watertight openEdges=${JSON.stringify(openEdges)}`);
+  assert.deepEqual(openEdges, { hatCrown: 0, sack: 0, sackBunch: 0 }, "sculpted felt meshes are watertight");
+  console.log(`[naiwa craft gate] sackFolds=${peaks} pocketDepth=${(rimTop - cavFloor).toFixed(3)} pocketVerts=${cavVerts} flouncePleats=${pleats} giftCross=${cross}`);
+  assert.equal(cross, 0, "twin gift boxes never interpenetrate");
 });
 
 test("coat 1:1: no centre vertical strip under the buckle, fur edges wrap the belly and flow into the hem, belt passes under them, buckle window has zero white fur", () => {
