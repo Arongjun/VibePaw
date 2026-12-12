@@ -4,7 +4,14 @@
 import { DEFAULT_SNOW_CONFIG, clampSnowConfig } from "./snow-engine.js";
 
 const T = window.__TAURI__;
-const invoke = T?.core?.invoke ? (cmd, args) => T.core.invoke(cmd, args) : null;
+const INTERNALS = window.__TAURI_INTERNALS__;
+const invoke = T?.core?.invoke
+  ? (cmd, args) => T.core.invoke(cmd, args)
+  : INTERNALS?.invoke
+    ? (cmd, args) => INTERNALS.invoke(cmd, args)
+    : null;
+/** Slider drags preview live with `commit: false`; the last value is persisted 250ms after the user stops. */
+export const COMMIT_DEBOUNCE_MS = 250;
 let bindGeneration = 0;
 let seenEnabled = null;
 
@@ -19,6 +26,15 @@ const el = {
   state: document.getElementById("snow-state"),
   enabled: document.getElementById("snow-enabled"),
   flakes: document.getElementById("target-flakes"),
+  size: document.getElementById("flake-size"),
+  sizeOut: document.getElementById("flake-size-out"),
+  twinkle: document.getElementById("garland-twinkle"),
+  twinkleOut: document.getElementById("garland-twinkle-out"),
+  plowSpeed: document.getElementById("plow-speed"),
+  plowSpeedOut: document.getElementById("plow-speed-out"),
+  snowballs: document.getElementById("snowballs-enabled"),
+  santa: document.getElementById("santa-enabled"),
+  hideCapture: document.getElementById("hide-capture"),
   flakesOut: document.getElementById("target-flakes-out"),
   wind: document.getElementById("wind-bias"),
   windOut: document.getElementById("wind-bias-out"),
@@ -73,6 +89,12 @@ function render() {
   setPressed(el.enabled, !!state.enabled);
   if (el.flakes) el.flakes.value = String(state.targetFlakes);
   if (el.flakesOut) el.flakesOut.textContent = String(state.targetFlakes);
+  if (el.size) el.size.value = String(state.flakeSizeScale);
+  if (el.sizeOut) el.sizeOut.textContent = `${state.flakeSizeScale.toFixed(2)}×`;
+  if (el.twinkle) el.twinkle.value = String(state.garlandTwinkle);
+  if (el.twinkleOut) el.twinkleOut.textContent = `${Math.round(state.garlandTwinkle * 100)}%`;
+  if (el.plowSpeed) el.plowSpeed.value = String(state.plowSpeedScale);
+  if (el.plowSpeedOut) el.plowSpeedOut.textContent = `${state.plowSpeedScale.toFixed(1)}×`;
   if (el.wind) el.wind.value = String(state.windBias);
   if (el.windOut) el.windOut.textContent = windLabel(state.windBias);
   if (el.depth) el.depth.value = String(state.driftDepth);
@@ -88,9 +110,21 @@ function render() {
   setPressed(el.audio, !!state.audioEnabled);
   setPressed(el.avoid, !!state.avoidFullscreen);
   setPressed(el.battery, !!state.saveBattery);
+  setPressed(el.snowballs, !!state.snowballsEnabled);
+  setPressed(el.santa, !!state.santaWithReindeer);
+  setPressed(el.hideCapture, !!state.hideFromScreenCapture);
+  markGroup(document.getElementById("reindeer-interval"), "interval", nearestInterval(state.reindeerIntervalSec));
   markGroup(document.getElementById("garland-presets"), "preset", state.garlandPreset);
   markGroup(document.getElementById("tree-placement"), "place", state.christmasTreePlacement);
   markGroup(document.getElementById("plow-styles"), "plow", state.plowStyle);
+}
+
+const INTERVALS = [300, 600, 1200, 2400];
+
+function nearestInterval(sec) {
+  let best = INTERVALS[0];
+  for (const v of INTERVALS) if (Math.abs(v - sec) < Math.abs(best - sec)) best = v;
+  return best;
 }
 
 function applyConfig(config) {
@@ -121,8 +155,58 @@ function commit(patch) {
   delete rest.enabled;
   delete rest.interactiveMode;
   if (Object.keys(rest).length) {
-    invoke("update_snow_config", { patch: rest }).then(applyConfig).catch(() => {});
+    invoke("update_snow_config", { patch: rest, commit: true }).then(applyConfig).catch(() => {});
   }
+}
+
+// ---- slider preview / debounced persist ----
+let previewPatch = null;
+let previewQueued = false;
+let persistPatch = null;
+let persistTimer = 0;
+
+function sendPreview() {
+  previewQueued = false;
+  const patch = previewPatch;
+  previewPatch = null;
+  if (!patch || !invoke) return;
+  invoke("update_snow_config", { patch, commit: false }).catch(() => {});
+}
+
+function flushPersist() {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = 0;
+  const patch = persistPatch;
+  persistPatch = null;
+  if (!patch || !invoke) return;
+  invoke("update_snow_config", { patch, commit: true }).then(applyConfig).catch(() => {});
+}
+
+function preview(patch) {
+  Object.assign(state, clampSnowConfig({ ...state, ...patch }));
+  render();
+  previewPatch = { ...(previewPatch || {}), ...patch };
+  persistPatch = { ...(persistPatch || {}), ...patch };
+  if (!previewQueued) {
+    previewQueued = true;
+    const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+    raf(sendPreview);
+  }
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(flushPersist, COMMIT_DEBOUNCE_MS);
+}
+
+function bindSlider(node, key, toValue = Number) {
+  if (!node) return;
+  node.addEventListener("input", () => preview({ [key]: toValue(node.value) }));
+  node.addEventListener("change", () => {
+    preview({ [key]: toValue(node.value) });
+    flushPersist();
+  });
+}
+
+function trigger(action) {
+  if (invoke) invoke("trigger_snow_action", { action }).catch(() => {});
 }
 
 function bindToggle(node, key) {
@@ -139,11 +223,23 @@ bindToggle(el.interactive, "interactiveMode");
 bindToggle(el.audio, "audioEnabled");
 bindToggle(el.avoid, "avoidFullscreen");
 bindToggle(el.battery, "saveBattery");
+bindToggle(el.snowballs, "snowballsEnabled");
+bindToggle(el.santa, "santaWithReindeer");
+bindToggle(el.hideCapture, "hideFromScreenCapture");
 
-el.flakes?.addEventListener("input", () => commit({ targetFlakes: Number(el.flakes.value) }));
-el.wind?.addEventListener("input", () => commit({ windBias: Number(el.wind.value) }));
-el.depth?.addEventListener("input", () => commit({ driftDepth: Number(el.depth.value) }));
-el.volume?.addEventListener("input", () => commit({ audioVolume: Number(el.volume.value) / 100 }));
+bindSlider(el.flakes, "targetFlakes");
+bindSlider(el.size, "flakeSizeScale");
+bindSlider(el.wind, "windBias");
+bindSlider(el.depth, "driftDepth");
+bindSlider(el.twinkle, "garlandTwinkle");
+bindSlider(el.plowSpeed, "plowSpeedScale");
+bindSlider(el.volume, "audioVolume", (v) => Number(v) / 100);
+
+document.getElementById("reindeer-interval")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-interval]");
+  if (!button) return;
+  commit({ reindeerIntervalSec: Number(button.dataset.interval) });
+});
 
 document.getElementById("garland-presets")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-preset]");
@@ -159,12 +255,14 @@ document.getElementById("plow-styles")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-plow]");
   if (!button) return;
   commit({ plowStyle: Number(button.dataset.plow) });
+  // Instant preview: send a plow out in the new livery (recolours plows already on screen).
+  if (state.enabled) trigger("plow_now");
 });
 
 document.body.addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
   if (!button || !invoke) return;
-  invoke("trigger_snow_action", { action: button.dataset.action }).catch(() => {});
+  trigger(button.dataset.action);
 });
 
 document.getElementById("snow-close")?.addEventListener("click", () => {
@@ -179,12 +277,13 @@ document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
 });
 
 document.getElementById("snow-source")?.addEventListener("click", () => {
-  if (invoke) invoke("open_external_url", { url: "https://github.com/zeyu-snowtale/SnowTale" }).catch(() => {});
+  if (invoke) invoke("snow_open_attribution").catch(() => {});
 });
 
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && invoke) invoke("close_snow_panel").catch(() => {});
 });
+window.addEventListener("pagehide", flushPersist);
 
 function readSnowStream(message) {
   if (typeof message === "string") {

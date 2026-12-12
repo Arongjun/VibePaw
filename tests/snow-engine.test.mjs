@@ -513,3 +513,456 @@ test("fullscreen pauses the world and battery saver caps flakes at 140 and 30fps
 function clampish(n, lo, hi) {
   return Math.min(hi, Math.max(lo, n));
 }
+
+// ---------------------------------------------------------------------------
+// Track B rebuild: prefill, behind-window flakes, swept settling, zOrder clipping,
+// garland diffing, Dock migration, cascades, plows, sleigh, interaction, renderer loop.
+// ---------------------------------------------------------------------------
+
+import {
+  FRONT_FLAKE_SHARE,
+  SNOW_ACTIONS,
+  crossesSurface,
+  flightFacing,
+  legSwing,
+  normalizeRects,
+  occludedAt,
+  pickOpenColumn,
+  popScale,
+  auroraState,
+  snowmanCenters,
+  spawnFlake,
+  mulberry32,
+  plowWaveHeight,
+} from "../src/snow-engine.js";
+import {
+  SnowRenderer,
+  SpriteAtlas,
+  buildPilePaths,
+  createCanvasSizer,
+  createFrameGate,
+  createHoverReporter,
+  createSnowLoop,
+  drawBulb,
+  drawSleighTeam,
+  drawSnowman,
+} from "../src/snow-overlay.js";
+
+const STACK = [
+  { id: 3, x: 300, y: 100, w: 400, h: 300, zOrder: 0 },
+  { id: 2, x: 500, y: 140, w: 400, h: 300, zOrder: 1 },
+  { id: 1, x: 100, y: 200, w: 500, h: 300, zOrder: 2 },
+];
+
+function stackEngine(extra = {}) {
+  const eng = new SnowEngine({ enabled: true, autoClear: false, ...extra });
+  eng.resize(1200, 800);
+  eng.syncSurfaces({
+    tsMs: 1000,
+    screenW: 1200,
+    screenH: 800,
+    workAreaTop: 28,
+    windows: STACK,
+    occluders: [],
+    dock: { x: 300, y: 730, w: 600, h: 64, glassX: 292, glassY: 730, glassW: 616, glassH: 64, edge: "bottom", bottomGap: 6 },
+  });
+  return eng;
+}
+
+test("first frame is already full of snow and ~12.6% of flakes drift in front of windows", () => {
+  const eng = new SnowEngine({ enabled: true, targetFlakes: 340, autoClear: false });
+  eng.resize(1440, 900);
+  eng.step(1 / 60);
+  assert.equal(eng.flakes.length, 340, "pre-seeded to the full target on frame one");
+  assert.ok(eng.flakes.filter((f) => f.y > 450).length > 100, "spread over the whole screen");
+  assert.ok(Math.abs(FRONT_FLAKE_SHARE - 0.126) < 1e-12);
+  const rng = mulberry32(42);
+  let front = 0;
+  for (let i = 0; i < 20000; i++) if (spawnFlake(rng, 100, 100).inFront) front += 1;
+  assert.ok(Math.abs(front / 20000 - 0.126) < 0.012, `front share ${front / 20000}`);
+  const stack = stackEngine({ targetFlakes: 600 });
+  stack.step(1 / 60);
+  const before = stack.frontShare();
+  for (let i = 0; i < 600; i++) stack.step(1 / 30);
+  assert.ok(Math.abs(stack.frontShare() - before) < 1e-9, "recycling keeps the front/back mix");
+  assert.ok(stack.stats.hiddenBehind > 0, "back flakes vanish behind windows");
+});
+
+test("back flakes vanish inside any window, front flakes pass in front of it", () => {
+  const eng = stackEngine({ targetFlakes: 40 });
+  eng.step(1 / 60);
+  const back = eng.flakes.find((f) => !f.inFront);
+  back.x = 400;
+  back.y = 250;
+  back.prevY = 250;
+  const front = eng.flakes.find((f) => f.inFront) || Object.assign(eng.flakes[1], { inFront: true, layer: 0 });
+  front.x = 420;
+  front.y = 250;
+  front.prevY = 250;
+  eng.step(1 / 120);
+  assert.ok(back.y < 0, "back flake recycled to the top once inside a window");
+  assert.ok(front.y > 250 && front.y < 260, "front flake keeps drifting over the window");
+});
+
+test("snow only settles on a strict swept crossing — no 14px hover-vanish", () => {
+  assert.equal(crossesSurface(99, 101, 100), true);
+  assert.equal(crossesSurface(100, 100, 100), false);
+  assert.equal(crossesSurface(101, 103, 100), false);
+  const eng = stackEngine({ targetFlakes: 40 });
+  eng.step(1 / 60);
+  const top = eng.windows.find((w) => w.id === 3);
+  const f = eng.flakes.find((fl) => !fl.inFront);
+  f.x = 450;
+  f.y = top.topY - 14;
+  f.speed = 40;
+  f.swayAmp = 0;
+  f.pvx = 0;
+  const total0 = top.pile.total();
+  eng.step(1 / 240);
+  assert.ok(f.y > top.topY - 14 && f.y < top.topY, "still falling 14px above the snow line");
+  assert.equal(top.pile.total(), total0);
+  let crossed = false;
+  for (let i = 0; i < 60 && !crossed; i++) {
+    const prev = f.y;
+    eng.step(1 / 60);
+    crossed = f.y < prev;
+  }
+  assert.ok(crossed, "recycled exactly when it crossed the surface");
+  assert.ok(top.pile.total() > total0, "and its snow was added to the pile");
+});
+
+test("unified zOrder: front windows clip back window snow, legacy payloads stay compatible", () => {
+  const rects = normalizeRects(STACK, [{ x: 0, y: 0, w: 50, h: 50, zOrder: 9 }]);
+  assert.deepEqual(rects.map((r) => r.zOrder), [0, 1, 2, 9]);
+  assert.equal(occludedAt(rects, 600, 141, 1), true, "C covers B's top edge");
+  assert.equal(occludedAt(rects, 600, 101, 0), false, "nothing in front of C");
+  assert.equal(occludedAt(rects, 600, 141, 0), false, "B never occludes C");
+  const legacy = normalizeRects([{ id: 1, x: 0, y: 0, w: 10, h: 10 }, { id: 2, x: 0, y: 0, w: 10, h: 10 }], [{ x: 0, y: 0, w: 5, h: 5, zOrder: 0 }]);
+  assert.deepEqual(legacy.map((r) => r.zOrder), [-1, 0, 1], "legacy occluders stay front-most, windows keep enumeration order");
+  const eng = stackEngine();
+  const b = eng.windows.find((w) => w.id === 2);
+  const c = eng.windows.find((w) => w.id === 3);
+  let covered = 0;
+  for (let i = 0; i < b.pile.n; i++) {
+    const x = b.x + b.inset + (i + 0.5) * COL_W;
+    if (x >= 300 && x <= 700) {
+      covered += 1;
+      assert.equal(b.pile.occ[i], 1);
+    } else assert.equal(b.pile.occ[i], 0);
+  }
+  assert.ok(covered > 20);
+  assert.equal(c.pile.occ.reduce((a, v) => a + v, 0), 0, "front window is never clipped by back ones");
+  assert.equal(eng.isOccluded(600, 141, eng.surfaceZ(b)), true);
+  assert.equal(eng.isOccluded(600, 760, eng.surfaceZ(eng.dock)), false, "Dock sits above every app window");
+  assert.ok(eng.frontRects(eng.surfaceZ(b)).every((r) => r.zOrder < 1));
+  assert.ok(eng.garlands.some((g) => g.key === "w:2"), "partly covered window still gets its lights (clipped at render)");
+});
+
+test("garlands diff by window id: heartbeats never reset swinging bulbs, small moves translate", () => {
+  const eng = stackEngine();
+  const g = eng.garlands.find((item) => item.key === "w:3");
+  const bulb = g.bulbs[2];
+  bulb.boost = 0.8;
+  bulb.swingStart = 1.5;
+  eng.syncSurfaces({ tsMs: 1500, screenW: 1200, screenH: 800, workAreaTop: 28, windows: STACK, occluders: [], dock: null });
+  const again = eng.garlands.find((item) => item.key === "w:3");
+  assert.equal(again, g);
+  assert.equal(again.bulbs[2], bulb);
+  assert.equal(bulb.boost, 0.8);
+  assert.equal(bulb.swingStart, 1.5);
+  const x0 = bulb.x;
+  eng.syncSurfaces({ tsMs: 2000, screenW: 1200, screenH: 800, windows: STACK.map((w) => (w.id === 3 ? { ...w, x: w.x + 2, w: w.w + 2 } : w)), occluders: [] });
+  assert.equal(eng.garlands.find((item) => item.key === "w:3").bulbs[2], bulb);
+  assert.ok(Math.abs(bulb.x - (x0 + 2)) < 1e-9);
+  eng.setConfig({ garlandsEnabled: false });
+  assert.equal(eng.bulbs.length, 0, "turning garlands off applies immediately");
+});
+
+test("Dock: no double inset, snow migrates on small resizes, bottomGap caps the ground gap", () => {
+  const eng = stackEngine();
+  assert.equal(eng.dock.inset, 0);
+  assert.equal(eng.dock.bottomGap, 6);
+  eng.dock.pile.add(50, 6);
+  const total = eng.dock.pile.total();
+  eng.syncSurfaces({ tsMs: 1100, screenW: 1200, screenH: 800, windows: STACK, dock: { x: 296, y: 730, w: 608, h: 64, edge: "bottom", bottomGap: 6 } });
+  assert.ok(eng.dock.pile.total() > total * 0.8, "Dock magnification keeps the snow");
+  const groundCol = Math.floor(600 / COL_W);
+  assert.ok(Math.abs(eng.ground.pile.gap[groundCol] - 6.5) < 1e-9);
+  eng.ground.pile.add(groundCol, 40);
+  assert.ok(eng.ground.pile.h[groundCol] <= 6.5 + 1e-9);
+});
+
+test("window snow avalanches onto the window, Dock or ground below", () => {
+  const eng = stackEngine({ targetFlakes: 40 });
+  const a = eng.windows.find((w) => w.id === 1);
+  const c = eng.windows.find((w) => w.id === 3);
+  for (let i = 0; i < c.pile.n; i++) c.pile.h[i] = Math.min(c.pile.caps[i], 10);
+  const lower = () => a.pile.total() + eng.ground.pile.total() + eng.dock.pile.total();
+  const before = lower();
+  eng._burstPile(c, 0, 0);
+  assert.ok(eng.clumps.length > 0);
+  for (let i = 0; i < 120; i++) eng.step(1 / 60);
+  assert.ok(lower() > before + 5, "clumps re-settled on lower surfaces");
+});
+
+test("snowman proportions, open-column placement and spring pop", () => {
+  const [yb, ym, yh] = snowmanCenters(100, [22, 16, 11.5]);
+  assert.equal(yb, 78);
+  assert.ok(Math.abs(yb - ym - (22 + 0.82 * 16)) < 1e-9);
+  assert.ok(Math.abs(ym - yh - (16 + 0.82 * 11.5)) < 1e-9);
+  assert.equal(popScale(-0.1), 0);
+  assert.ok(Math.abs(popScale(0.16) - 1.08) < 1e-9);
+  assert.equal(popScale(1), 1);
+  const x = pickOpenColumn({ x: 0, w: 400 }, 10, [200], () => 0);
+  assert.ok(Math.abs(x - 200) > 120, "far from the existing snowman");
+  const eng = stackEngine();
+  eng.config.snowballsEnabled = true;
+  eng.trigger("build_snowman");
+  eng.trigger("build_snowman");
+  const bases = eng.balls.filter((b) => b.snowmanId && !b.on);
+  assert.equal(bases.length, 2);
+  assert.ok(Math.abs(bases[0].x - bases[1].x) > 30, "two snowmen do not overlap");
+  const parts = eng.balls.filter((b) => b.snowmanId === bases[0].snowmanId).sort((p, q) => q.y - p.y);
+  assert.ok(Math.abs(parts[0].y - parts[1].y - (parts[0].r + parts[1].r * 0.82)) < 1e-9);
+});
+
+test("plows sweep every surface with spinning wheels, a growing wave, spray and a cliff-edge tumble", () => {
+  assert.ok(plowWaveHeight(20) > plowWaveHeight(0));
+  const eng = stackEngine({ targetFlakes: 40 });
+  for (const s of [eng.ground, eng.dock, ...eng.windows]) for (let i = 0; i < s.pile.n; i++) if (!s.pile.occ[i]) s.pile.h[i] = Math.min(s.pile.capAt(i), 6);
+  eng.trigger("plow_now");
+  const kinds = eng.plows.map((p) => p.kind).sort();
+  assert.ok(kinds.includes("ground") && kinds.includes("dock") && kinds.includes("window"), kinds.join(","));
+  assert.equal(eng.plows.find((p) => p.kind === "dock").scale, 0.78);
+  assert.equal(eng.plows.find((p) => p.kind === "window").scale, 0.65);
+  for (let i = 0; i < 40; i++) eng.step(1 / 60);
+  const ground = eng.plows.find((p) => p.kind === "ground");
+  assert.ok(ground.waveMass > 0, "waveMass feeds the push wave");
+  assert.ok(ground.wheelRot !== 0, "wheels roll");
+  assert.ok(eng.sprays.length > 0, "snow spray");
+  eng.setConfig({ plowStyle: 2 });
+  assert.ok(eng.plows.every((p) => p.style === 2), "livery change recolours plows on screen");
+  let tipped = false;
+  let clumps = 0;
+  for (let i = 0; i < 600 && eng.plows.length; i++) {
+    eng.step(1 / 60);
+    if (eng.plows.some((p) => p.kind !== "ground" && p.tip != null)) {
+      tipped = true;
+      clumps = Math.max(clumps, eng.clumps.length);
+    }
+  }
+  assert.ok(tipped, "window/Dock plow tips over the edge");
+  assert.ok(clumps > 0, "waterfall of snow at the edge");
+});
+
+test("sleigh faces its direction, legs gallop over time, and santaWithReindeer is respected", () => {
+  assert.equal(flightFacing(1), 1);
+  assert.equal(flightFacing(-1), -1);
+  assert.notEqual(legSwing(0, 0), legSwing(0.08, 0));
+  assert.ok(Math.abs(legSwing(0.1, 1, 0) + legSwing(0.1, 1, 1)) < 1e-9, "front/back pairs alternate");
+  const eng = stackEngine({ santaWithReindeer: false });
+  eng.trigger("reindeer_now");
+  assert.equal(eng.flight.withSanta, false);
+  assert.equal(eng.flight.reindeer, 2);
+  for (let i = 0; i < 30; i++) eng.step(1 / 60);
+  assert.ok(eng.trail.length > 0, "stardust trail");
+  eng.setConfig({ santaWithReindeer: true });
+  eng.flight = null;
+  eng.trigger("reindeer_now");
+  assert.equal(eng.flight.reindeer, 4);
+  const st = auroraState(0.425);
+  assert.ok(st.radius > 16 && st.radius < 88 && st.alpha < 0.88);
+  assert.equal(auroraState(1), null);
+});
+
+test("pointer interaction: drag a ball onto a stack to build a snowman, click gifts, triple-tap trees", () => {
+  assert.ok(SNOW_ACTIONS.includes("add_tree") && SNOW_ACTIONS.includes("remove_tree"));
+  assert.equal(DEFAULT_SNOW_CONFIG.hideFromScreenCapture, false);
+  const eng = stackEngine({ snowballsEnabled: true, christmasTreePlacement: 1 });
+  const g = eng.ground;
+  const mk = (x, r) => {
+    const ball = { x, y: g.topY - r, r, rot: 0, vx: 0, vy: 0, resting: true, surfaceId: "ground", surfaceKind: "ground", on: null, pop: 1 };
+    eng.balls.push(ball);
+    return ball;
+  };
+  const base = mk(500, 18);
+  const mid = mk(560, 13);
+  const head = mk(620, 9);
+  assert.equal(eng.hitTest(560, mid.y).kind, "ball");
+  eng.pointerDown(560, mid.y);
+  assert.equal(eng.dragging, true);
+  eng.pointerMove(530, 700);
+  eng.pointerMove(500, base.y - base.r - 14);
+  eng.pointerUp(500, base.y - base.r - 14);
+  assert.equal(mid.on, base);
+  eng.pointerDown(620, head.y);
+  eng.pointerMove(500, mid.y - mid.r - 10);
+  eng.pointerUp(500, mid.y - mid.r - 10);
+  assert.ok(base.snowmanId && base.snowmanId === mid.snowmanId && mid.snowmanId === head.snowmanId, "three stacked balls become a snowman");
+  eng.pointerDown(500, base.y);
+  eng.pointerMove(700, base.y);
+  assert.equal(mid.x, base.x, "whole snowman moves with its base");
+  eng.pointerUp(700, base.y);
+  const gift = eng._newGift(300, g.topY, 0, 0, 1);
+  gift.landed = true;
+  gift.surfaceId = "ground";
+  gift.lx = 300;
+  eng.gifts.push(gift);
+  eng.step(1 / 60);
+  assert.equal(eng.pointerDown(300, gift.y - 6).kind, "gift");
+  assert.equal(gift.opened, 0);
+  assert.ok(eng.sparks.some((p) => p.kind === "heart"));
+  const tree = eng.trees[0];
+  for (let i = 0; i < 3; i++) {
+    eng.pointerDown(tree.x, tree.y - 40);
+    eng.pointerUp(tree.x, tree.y - 40);
+  }
+  assert.ok(eng.auroras.length > 0, "three taps light the aurora");
+  const n = eng.trees.length;
+  eng.trigger("add_tree");
+  assert.equal(eng.trees.length, n + 1);
+  eng.trigger("remove_tree");
+  for (let i = 0; i < 60; i++) eng.step(1 / 60);
+  assert.equal(eng.trees.length, n);
+});
+
+// ---------- renderer / loop (fake 2D context) ----------
+
+function recordingCtx(log) {
+  const state = { canvas: { width: 2400, height: 1600 } };
+  const handler = {
+    get(target, prop) {
+      if (prop in state) return state[prop];
+      if (prop === "createRadialGradient" || prop === "createLinearGradient") {
+        return (...args) => {
+          log.push([prop, ...args]);
+          return { addColorStop() {} };
+        };
+      }
+      return (...args) => {
+        log.push([prop, ...args]);
+      };
+    },
+    set(target, prop, value) {
+      log.push(["set:" + String(prop), value]);
+      state[prop] = value;
+      return true;
+    },
+  };
+  return new Proxy({}, handler);
+}
+
+function fakeCanvasFactory(w, h) {
+  const log = [];
+  return { width: w, height: h, getContext: () => recordingCtx(log) };
+}
+
+globalThis.Path2D ??= class {
+  moveTo() {}
+  lineTo() {}
+  quadraticCurveTo() {}
+  closePath() {}
+};
+
+test("canvas backing store is written only when (w, h, dpr) changes", () => {
+  const canvas = { width: 0, height: 0 };
+  const ctx = { setTransform() {} };
+  let resized = 0;
+  const sizer = createCanvasSizer(canvas, ctx, () => { resized += 1; });
+  sizer.sync(1440, 900, 2);
+  const first = sizer.state.canvasWidthWrites;
+  for (let i = 0; i < 600; i++) sizer.sync(1440, 900, 2);
+  assert.equal(sizer.state.canvasWidthWrites - first, 0, "steady state: zero writes");
+  assert.equal(resized, 1, "engine.resize only on real change");
+  sizer.sync(1440, 900, 1);
+  assert.equal(canvas.width, 1440);
+  assert.equal(resized, 2);
+});
+
+test("battery-saver skipped frames return early and never clear the canvas", () => {
+  const gate = createFrameGate();
+  assert.equal(gate.shouldDraw(0, true), true);
+  gate.mark(16);
+  assert.equal(gate.shouldDraw(32, true), false);
+  assert.equal(gate.shouldDraw(50, true), true);
+  assert.equal(gate.shouldDraw(20, false), true, "normal mode follows every vsync");
+  const eng = new SnowEngine({ enabled: true, saveBattery: true, autoClear: false });
+  let clears = 0;
+  let draws = 0;
+  const renderer = { clear: () => { clears += 1; }, draw: () => { draws += 1; }, setView() {} };
+  const canvas = { width: 0, height: 0 };
+  const sizer = createCanvasSizer(canvas, { setTransform() {} }, (w, h) => eng.resize(w, h));
+  const queue = [];
+  const loop = createSnowLoop({ engine: eng, renderer, sizer, readSize: () => ({ w: 800, h: 600, dpr: 2 }), raf: (fn) => queue.push(fn), now: () => 0 });
+  loop.start();
+  for (let i = 0; i < 60; i++) queue.shift()(i * (1000 / 60));
+  assert.equal(loop.metrics.frames, 60);
+  assert.ok(loop.metrics.skipped >= 28, `skipped ${loop.metrics.skipped}`);
+  assert.equal(draws, loop.metrics.drawn);
+  assert.equal(clears, 0, "skipped frames keep the previous picture");
+  assert.equal(sizer.state.canvasWidthWrites, 1, "only the initial allocation");
+  eng.setConfig({ saveBattery: false });
+  const before = loop.metrics.drawn;
+  for (let i = 60; i < 120; i++) queue.shift()(i * (1000 / 60));
+  assert.equal(loop.metrics.drawn - before, 60, "normal mode draws every vsync");
+});
+
+test("renderer hot loop: zero radial gradients, zero shadowBlur, sprite drawImage only", () => {
+  const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory, scale: 2 }).bake();
+  const eng = stackEngine({ targetFlakes: 340, snowballsEnabled: true });
+  eng.trigger("build_snowman");
+  eng.trigger("plow_now");
+  eng.trigger("reindeer_now");
+  for (let i = 0; i < 30; i++) eng.step(1 / 60);
+  const log = [];
+  const ctx = recordingCtx(log);
+  const renderer = new SnowRenderer(ctx, eng, { atlas, dpr: 2 });
+  renderer.setView(1200, 800, 2);
+  renderer.draw();
+  log.length = 0;
+  for (let i = 0; i < 5; i++) {
+    eng.step(1 / 60);
+    renderer.draw();
+  }
+  assert.equal(log.filter((e) => e[0] === "createRadialGradient").length, 0);
+  assert.equal(log.filter((e) => e[0] === "createLinearGradient").length, 0, "pile gradients are cached");
+  assert.equal(log.filter((e) => e[0] === "set:shadowBlur").length, 0);
+  assert.ok(log.filter((e) => e[0] === "drawImage").length > 340 * 5 * 0.9);
+  assert.ok(log.filter((e) => e[0] === "clip").length > 0, "front windows clip back-window elements");
+});
+
+test("bulb hangs below the wire, sleigh mirrors for dir -1, snowman uses real part positions", () => {
+  const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
+  const log = [];
+  const ctx = recordingCtx(log);
+  drawBulb(ctx, atlas, 10, 20, "#FF3D38", "#fff", 1, 1, 0);
+  const cap = log.find((e) => e[0] === "fillRect");
+  assert.ok(cap[2] > 0, "cap starts below y = 0 (Y-down)");
+  const glass = log.find((e) => e[0] === "ellipse");
+  assert.ok(glass[2] > cap[2], "glass below the cap");
+  log.length = 0;
+  drawSleighTeam(ctx, atlas, { dir: -1, x: 100, y: 50, withSanta: true, reindeer: 4, scale: 0.76 }, 0.3);
+  const scale = log.find((e) => e[0] === "scale");
+  assert.ok(scale[1] < 0 && scale[2] > 0, "mirrored horizontally only");
+  log.length = 0;
+  drawSnowman(ctx, atlas, [{ x: 50, y: 78, r: 22 }, { x: 50, y: 78 - 22 - 16 * 0.82, r: 16 }, { x: 50, y: 78 - 22 - 16 * 0.82 - 16 - 11.5 * 0.82, r: 11.5 }]);
+  const balls = log.filter((e) => e[0] === "drawImage" && e[1] === atlas.snowballBody);
+  assert.equal(balls.length, 3);
+  assert.ok(Math.abs((balls[0][3] + 22) - (balls[1][3] + 16) - (22 + 16 * 0.82)) < 1e-9);
+});
+
+test("smooth snow mound paths and edge-triggered hover IPC", () => {
+  const pile = new Pile(60, 20);
+  for (let i = 0; i < pile.n; i++) pile.h[i] = 6 + Math.sin(i);
+  const paths = buildPilePaths(pile);
+  assert.ok(paths.total > 0);
+  assert.equal(paths.segs, 1);
+  pile.occ[10] = 1;
+  pile.h[10] = 0;
+  assert.equal(buildPilePaths(pile).segs, 2, "occluded columns split the mound");
+  const sent = [];
+  const hover = createHoverReporter((hit) => sent.push(hit));
+  for (const v of [false, false, true, true, true, false, false, true]) hover.update(v);
+  assert.deepEqual(sent, [true, false, true]);
+  assert.equal(hover.calls, 3);
+});
