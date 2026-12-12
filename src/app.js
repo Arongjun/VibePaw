@@ -2188,7 +2188,8 @@ function writePlazaPet(command, code, blueprint, expectedExistingId) {
     if (expectedExistingId) args.expectedExistingId = expectedExistingId;
     const response = await invoke(command, args);
     if (response?.status === "already_exists") {
-      noteStoreRevision(response);
+      if (!snapshotRevisionAccepted(response.revision)) return null;
+      S.customPetsRevision = response.revision;
       return response;
     }
     const outcome = response?.outcome ?? response;
@@ -2199,6 +2200,7 @@ function writePlazaPet(command, code, blueprint, expectedExistingId) {
 }
 
 function promptPlazaOverwrite(code, norm, conflict, { refreshed = false } = {}) {
+  if (!snapshotRevisionAccepted(conflict.revision)) return;
   const name = conflict.existingName || norm.name;
   showUpdateToast({
     kind: "latest custom-conflict",
@@ -2227,27 +2229,13 @@ function promptPlazaOverwrite(code, norm, conflict, { refreshed = false } = {}) 
   });
 }
 
-async function plazaConflictFrom(norm, value) {
-  const record = value && typeof value === "object" ? value : null;
-  if (record?.existingId) {
-    return { existingId: record.existingId, existingName: record.existingName || norm.name };
-  }
-  const parsed = parseAlreadyExistsMessage(typeof value === "string" ? value : "");
-  if (parsed) return parsed;
-  try {
-    await pullCustomPetsFromDisk();
-  } catch {}
-  const existing = matchingPet(S.customPets, norm);
-  if (!existing?.id) return null;
-  return { existingId: existing.id, existingName: existing.name || existing.id };
-}
-
 async function reconfirmPlazaOverwrite(code, norm) {
-  const snap = await refreshedPetSnapshot();
+  const snap = await readPetSnapshotForOverwrite();
   if (!snap) {
     abortPetOverwriteRefresh();
     return;
   }
+  if (!applyDiskPetSnapshot(snap)) return;
   const again = matchingPet(S.customPets, norm);
   if (!again?.id) {
     S.customConflict = null;
@@ -2258,7 +2246,7 @@ async function reconfirmPlazaOverwrite(code, norm) {
     });
     return;
   }
-  promptPlazaOverwrite(code, norm, { existingId: again.id, existingName: again.name || again.id }, { refreshed: true });
+  promptPlazaOverwrite(code, norm, { existingId: again.id, existingName: again.name || again.id, revision: snap.revision }, { refreshed: true });
 }
 
 async function confirmPlazaAdoption(code, norm) {
@@ -2268,11 +2256,9 @@ async function confirmPlazaAdoption(code, norm) {
     const res = await writePlazaPet("adopt_plaza_pet", code, norm);
     if (generation !== petGeneration) return;
     if (res?.status === "already_exists") {
-      const conflict = await plazaConflictFrom(norm, res);
-      if (!conflict?.existingId) {
-        showUpdateToast({ kind: "error", text: "无法确认原作品，没有覆盖其他作品", autoHideMs: 4200 });
-        return;
-      }
+      if (!snapshotRevisionAccepted(res.revision)) return;
+      const conflict = res.existingId ? res : await lookupExistingPet(norm);
+      if (!conflict || generation !== petGeneration || !snapshotRevisionAccepted(res.revision)) return;
       promptPlazaOverwrite(code, norm, conflict);
       return;
     }
@@ -2291,13 +2277,6 @@ async function confirmPlazaAdoption(code, norm) {
   } catch (e) {
     if (generation !== petGeneration) return;
     const message = String(e || "");
-    if (message.includes("already_exists")) {
-      const conflict = await plazaConflictFrom(norm, message);
-      if (conflict?.existingId) {
-        promptPlazaOverwrite(code, norm, conflict);
-        return;
-      }
-    }
     const isFull = message.includes("library_full");
     showUpdateToast({
       kind: "error",
@@ -3735,19 +3714,6 @@ function noteStoreRevision(payload) {
   if (snapshotRevisionAccepted(payload?.revision)) S.customPetsRevision = payload.revision;
 }
 
-function parseAlreadyExistsMessage(error) {
-  const message = String(error ?? "").trim();
-  const prefix = "already_exists:";
-  if (!message.startsWith(prefix)) return null;
-  const rest = message.slice(prefix.length);
-  const cut = rest.indexOf(":");
-  if (cut <= 0) return null;
-  const existingId = rest.slice(0, cut).trim();
-  const existingName = rest.slice(cut + 1).trim();
-  if (!existingId || !existingName) return null;
-  return { existingId, existingName };
-}
-
 function applyDiskPetSnapshot(snap, { keepActive = false } = {}) {
   if (!snap || typeof snap !== "object" || !Array.isArray(snap.pets)) return false;
   if (!snapshotRevisionAccepted(snap.revision)) return false;
@@ -3793,11 +3759,9 @@ function abortPetOverwriteRefresh() {
   });
 }
 
-async function refreshedPetSnapshot() {
+async function readPetSnapshotForOverwrite() {
   try {
-    const snap = await pullCustomPetsFromDisk();
-    if (!snap || !Array.isArray(snap.pets) || !Number.isInteger(snap.revision) || snap.revision < 0) return null;
-    return snap;
+    return await invoke("load_custom_pets_store", {});
   } catch {
     return null;
   }
@@ -3873,19 +3837,18 @@ function matchingPet(pets, incoming) {
 
 async function lookupExistingPet(norm) {
   const snap = await invoke("load_custom_pets_store", {});
-  noteStoreRevision(snap);
-  const existing = matchingPet(snap?.pets || [], norm);
-  if (!existing?.id) throw new Error("宠物列表已变化，请重新导入");
-  return { status: "already_exists", existingId: existing.id, existingName: existing.name || existing.id };
+  if (!snapshotRevisionAccepted(snap?.revision) || !Array.isArray(snap.pets)) return null;
+  S.customPetsRevision = snap.revision;
+  const existing = matchingPet(snap.pets, norm);
+  if (!existing?.id) throw new Error("作品库已变化，无法确认原作品，请重试");
+  return { status: "already_exists", existingId: existing.id, existingName: existing.name || existing.id, revision: snap.revision };
 }
 
 async function classifyImportError(norm, replaceId, error) {
   const message = String(error ?? "");
   if (message.includes("overwrite_target_mismatch:")) return { status: "overwrite_target_mismatch" };
-  const parsed = !replaceId ? parseAlreadyExistsMessage(message) : null;
-  if (parsed) return { status: "already_exists", existingId: parsed.existingId, existingName: parsed.existingName };
   if (!replaceId && message.includes("already_exists")) return lookupExistingPet(norm);
-  return null;
+  return undefined; // Unlike null, this error was not handled as a conflict.
 }
 
 async function writeImportedPet(norm, replaceId) {
@@ -3903,12 +3866,12 @@ async function writeImportedPet(norm, replaceId) {
         return await invoke("import_custom_pet", args);
       } catch (retryError) {
         const classified = await classifyImportError(norm, replaceId, retryError);
-        if (classified) return classified;
+        if (classified !== undefined) return classified;
         throw retryError;
       }
     }
     const classified = await classifyImportError(norm, replaceId, error);
-    if (classified) return classified;
+    if (classified !== undefined) return classified;
     // Only older hosts lack this command. Never retry a rejected disk write.
     if (!/command [`'"]?import_custom_pet[`'"]? not found/i.test(message)) throw error;
     try {
@@ -3920,7 +3883,7 @@ async function writeImportedPet(norm, replaceId) {
       );
     } catch (legacyError) {
       const legacyClassified = await classifyImportError(norm, replaceId, legacyError);
-      if (legacyClassified) return legacyClassified;
+      if (legacyClassified !== undefined) return legacyClassified;
       throw legacyError;
     }
   }
@@ -3936,7 +3899,12 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
     const result = await enqueuePetWrite(async () => {
       if (!matchingPet(S.customPets, norm) && S.customPets.length >= MAX_SAVED_CUSTOM_PETS) throw new Error("library_full");
       const response = await writeImportedPet(norm, replaceId);
-      if (response?.status === "already_exists" || response?.status === "overwrite_target_mismatch" || response?.status === "stale_store_revision") return response;
+      if (response?.status === "already_exists") {
+        if (!snapshotRevisionAccepted(response.revision)) return null;
+        S.customPetsRevision = response.revision;
+        return response;
+      }
+      if (response?.status === "overwrite_target_mismatch" || response?.status === "stale_store_revision") return response;
       const outcome = response?.outcome ?? response;
       if (!snapshotRevisionAccepted(outcome?.revision)) return null;
       if (!outcome.pet || !Array.isArray(outcome.pets) || outcome.pets.length > MAX_SAVED_CUSTOM_PETS ||
@@ -3949,10 +3917,11 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
       await refreshConflictAfterStoreChange(norm, { activate, toast });
       return null;
     }
+    if (!snapshotRevisionAccepted(result.revision)) return null;
     if (result.status === "already_exists") {
       if (generation !== petGeneration || request !== importGeneration) return null;
       if (!result.existingId) throw new Error("无法确认原作品");
-      const conflict = { existingId: result.existingId, existingName: result.existingName || result.existingId };
+      const conflict = { existingId: result.existingId, existingName: result.existingName || result.existingId, revision: result.revision };
       S.customConflict = conflict;
       showUpdateToast({
         kind: "latest custom-conflict",
@@ -3970,7 +3939,6 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
       });
       return null;
     }
-    if (!snapshotRevisionAccepted(result.revision)) return null;
     const saved = normalizePetBlueprint(result.pet);
     if (activate && generation === petGeneration && request === importGeneration) {
       await switchToCustomPet(saved.id, { syncDisk: false });
@@ -3999,11 +3967,12 @@ async function importCustomPetBlueprint(rawBp, { activate = true, toast = true, 
 }
 
 async function refreshConflictAfterStoreChange(norm, opts) {
-  const snap = await refreshedPetSnapshot();
+  const snap = await readPetSnapshotForOverwrite();
   if (!snap) {
     abortPetOverwriteRefresh();
     return;
   }
+  if (!applyDiskPetSnapshot(snap)) return;
   const again = matchingPet(S.customPets, norm);
   if (!again?.id) {
     S.customConflict = null;
@@ -4014,7 +3983,7 @@ async function refreshConflictAfterStoreChange(norm, opts) {
     });
     return;
   }
-  const conflict = { existingId: again.id, existingName: again.name || again.id };
+  const conflict = { existingId: again.id, existingName: again.name || again.id, revision: snap.revision };
   S.customConflict = conflict;
   showUpdateToast({
     kind: "latest custom-conflict",

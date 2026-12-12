@@ -783,6 +783,7 @@ test("desktop duplicate binds expectedExistingId and refuses a mismatched overwr
   assert.equal(imports[0].expectedExistingId, undefined);
   assert.equal(h.storage.size, 0);
   assert.equal(h.S.customConflict.existingId, "stable");
+  assert.equal(h.S.customConflict.revision, revision);
   const promptBar = h.messages.pop();
   assert.match(promptBar.text, /替换/);
   assert.match(promptBar.kind, /custom-conflict/);
@@ -829,6 +830,7 @@ test("confirmed replace keeps the incoming blueprint id beside expectedExistingI
       assert.notEqual(args.blueprint.id, args.expectedExistingId);
       throw "Command import_custom_pet not found";
     }
+    if (cmd === "load_custom_pets_store") return { revision: 3, pets: [{ ...incoming, id: "stable" }] };
     if (cmd === "overwrite_plaza_pet") {
       assert.equal(args.code, null);
       assert.equal(args.blueprint.id, incoming.id);
@@ -1196,20 +1198,24 @@ test("late import and undo snapshots cannot overwrite a newer Agent library or c
 test("other stale store replies do not touch the library or dismiss a live preview", async (t) => {
   const [oldPet, latestPet, preview] = PET_PRESETS.slice(0, 3).map(p => normalizePetBlueprint(p));
   const stale = { pet: oldPet, pets: [oldPet], activeCustomPetId: oldPet.id, revision: 4 };
-  const actions = {
-    confirm_pending_pet_change(h) {
+  const conflict = { status: "already_exists", existingId: oldPet.id, existingName: oldPet.name };
+  const adopt = h => h.confirmPlazaAdoption("VP-ABC123", oldPet);
+  const actions = [
+    ["confirm_pending_pet_change", stale, h => {
       h.handleMcpPayload({ action: "confirm_pet_change", pendingId: "confirmation" });
       return h.messages.at(-1).actions[0].onClick();
-    },
-    adopt_plaza_pet: h => h.confirmPlazaAdoption("VP-ABC123", oldPet),
-    delete_custom_pet: h => h.removeCustomPet(latestPet.id),
-  };
-  for (const [command, start] of Object.entries(actions)) {
-    await t.test(command, async () => {
+    }],
+    ["adopt_plaza_pet", { status: "adopted", outcome: stale, revision: 4 }, adopt],
+    ["adopt_plaza_pet", { ...conflict, revision: 4 }, adopt, "stale conflict"],
+    ["adopt_plaza_pet", conflict, adopt, "missing conflict revision"],
+    ["delete_custom_pet", stale, h => h.removeCustomPet(latestPet.id)],
+  ];
+  for (const [command, reply, start, scenario] of actions) {
+    await t.test(scenario ? `${command}: ${scenario}` : command, async () => {
       const h = desktopHarness({
         async invoke(cmd) {
           assert.equal(cmd, command);
-          return cmd === "adopt_plaza_pet" ? { status: "adopted", outcome: stale, revision: 4 } : stale;
+          return reply;
         },
       });
       h.handleMcpPayload({
@@ -1220,6 +1226,44 @@ test("other stale store replies do not touch the library or dismiss a live previ
       const before = desktopPetState(h);
       await start(h);
       await new Promise(resolve => setImmediate(resolve));
+      assert.ok(!h.messages.some(msg => msg.kind?.includes("custom-conflict")));
+      assert.equal(h.S.customConflict, undefined);
+      assert.deepEqual(desktopPetState(h), before);
+    });
+  }
+});
+
+test("an import conflict lookup cannot prompt after a newer library snapshot", async (t) => {
+  const [existing, latest] = PET_PRESETS.slice(0, 2).map(p => normalizePetBlueprint(p));
+  for (const updateFirst of [true, false]) {
+    await t.test(updateFirst ? "advance before lookup reply" : "advance before confirmation", async () => {
+      const lookupSent = Promise.withResolvers();
+      const lookupReply = Promise.withResolvers();
+      const refreshReply = Promise.withResolvers();
+      let loads = 0;
+      const h = desktopHarness({
+        invoke(cmd) {
+          if (cmd === "import_custom_pet") throw "already_exists";
+          assert.equal(cmd, "load_custom_pets_store");
+          if (++loads !== 1) return refreshReply.promise;
+          lookupSent.resolve();
+          return lookupReply.promise;
+        },
+      });
+      const old = { revision: 5, pets: [existing], activeCustomPetId: existing.id };
+      assert.equal(h.applyDiskPetSnapshot(old), true);
+      const imported = h.importCustomPetBlueprint(existing);
+      await lookupSent.promise;
+      const refreshed = h.pullCustomPetsFromDisk();
+      if (!updateFirst) lookupReply.resolve({ ...old, revision: 6 });
+      refreshReply.resolve({ revision: 7, pets: [latest], activeCustomPetId: latest.id });
+      assert.equal((await refreshed).revision, 7);
+      const before = desktopPetState(h);
+      if (updateFirst) lookupReply.resolve(old);
+
+      assert.equal(await imported, null);
+      assert.ok(!h.messages.some(msg => msg.kind?.includes("custom-conflict")));
+      assert.equal(h.S.customConflict, undefined);
       assert.deepEqual(desktopPetState(h), before);
     });
   }
