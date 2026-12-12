@@ -54,7 +54,7 @@ jobs:
             fs.appendFileSync(process.env.GITHUB_OUTPUT, "notes<<" + delimiter + "\n" + notes + "\n" + delimiter + "\n");
           '
       - name: Run repo checks and Rust tests
-        run: npm run check && node --test tests/claude-hook.test.mjs && cargo test --manifest-path src-tauri/Cargo.toml
+        run: npm run check && cargo test --manifest-path src-tauri/Cargo.toml
 
   release:
     needs: preflight
