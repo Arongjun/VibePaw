@@ -25,7 +25,6 @@ import {
   createDesignerMouse3D,
   createEdgePeekController,
   createIpVfxController,
-  createKeyboardReveal,
   createThemeController,
   shouldActivateAiThinking,
   syncWebGLViewSize,
@@ -250,9 +249,10 @@ function profileDistance2D(rho, y) {
 // 向前浑圆挺出的 3D 球面大肚皮（与身躯平滑融合，无硬边）
 export const NAIWA_BELLY = Object.freeze({ cx: 0, cy: 1.100, cz: 0.285, rx: 0.465, ry: 0.405, rz: 0.448, k: 0.095 });
 // 奶白椭圆肚皮色块（正面投影，柔和羽化边缘；顶部收在敞怀开口上缘之下，V 领内露出明黄颈部）
-export const NAIWA_BELLY_PATCH = Object.freeze({ cy: 1.130, rx: 0.520, ry: 0.360, feather: 0.04 });
-// 上唇微凸圆钝：嘴线处一道柔和横向鼓包（与圆头平滑融合，无尖吻）
-export const NAIWA_LIP = Object.freeze({ y: 1.880, rx: 0.170, ry: 0.082, rz: 0.100, k: 0.070, out: 0.084 });
+export const NAIWA_BELLY_PATCH = Object.freeze({ cy: 1.140, rx: 0.520, ry: 0.390, feather: 0.04 });
+// 圆润吻弧：嘴线处一道很浅、很宽的柔和鼓包（与圆头平滑融合）——3/4 侧面保留微微圆钝的可爱吻弧，
+// 正面则是饱满光滑的鹅蛋圆脸（无扁鸭嘴台阶、无阴影横沟）
+export const NAIWA_LIP = Object.freeze({ y: 1.890, rx: 0.205, ry: 0.115, rz: 0.110, k: 0.095, out: 0.050 });
 
 function evalBodyBaseSDF(x, y, z) {
   const k = evalNaiwaDepth(y);
@@ -277,7 +277,7 @@ export function evalNaiwaBodySDF(x, y, z) {
   const b = NAIWA_BELLY;
   const belly = sdEllipsoid(x, y, z, b.cx, b.cy, b.cz, b.rx, b.ry, b.rz);
   let d = sminPoly(base, belly, b.k);
-  if (y > 1.72 && y < 2.04 && z > 0.05) {
+  if (y > 1.64 && y < 2.14 && z > 0.02) {
     const L = NAIWA_LIP;
     const lip = sdEllipsoid(x, y, z, 0, L.y, LIP_Z - L.rz + L.out, L.rx, L.ry, L.rz);
     d = sminPoly(d, lip, L.k);
@@ -297,52 +297,72 @@ export const NAIWA_COAT = Object.freeze({
   beltY: 0.972,
   beltH: 0.128,
   trimR: 0.052,
-  collarR: 0.064,
+  collarR: 0.076,
   hemR: 0.080,
 });
 
 /**
- * 图 2 同款交叠披肩围领（正面投影坐标）：
- * - 左襟（+x，近镜头侧）从后颈绕过左肩，沿颈根斜向下横跨胸前，搭到右胸（-x）交汇点 J；
- * - 右襟（-x）从交汇点 J 沿右颈侧向上绕到后颈；
- * - 两襟之间露出一小片明黄颈部（交汇点偏右的不对称 V 口）。
+ * 左右对称的厚奶白羊羔绒披肩领（正面投影坐标）：
+ * - 领圈从左右前襟顶点 (±front) 沿颈侧向上圆润绕到后颈（backY），紧贴肩颈、绝不斜切喉咙；
+ * - 两道前襟白绒边从领圈前端顺滑长出，沿敞怀大圆弧绕过圆挺大肚皮两侧；
+ * - 领口与肚皮之间是一整片干净圆润的大敞怀弧口（明黄颈部 → 奶白圆肚皮），无任何横亘红棱 / 悬空红檐。
  */
 export const NAIWA_COLLAR = Object.freeze({
-  j: Object.freeze([-0.232, 1.472]),
-  farTop: Object.freeze([-0.275, 1.688]),
-  nearTop: Object.freeze([0.288, 1.692]),
+  front: Object.freeze([0.150, 1.585]),
+  // 领口 V 尖 → 颈侧：先微微向上收、再圆润地向外绕上肩颈（U 形圆弧转角，紧贴颈根）
+  rise: Object.freeze([Object.freeze([0.140, 1.622]), Object.freeze([0.166, 1.656]), Object.freeze([0.224, 1.682])]),
+  side: Object.freeze([0.282, 1.690]),
   backY: 1.692,
 });
 
-function lineSide(px, py, ax, ay, bx, by) {
-  // 点到有向直线 A→B 的有符号距离（左侧为正）
-  const dx = bx - ax, dy = by - ay;
-  return ((px - ax) * dy - (py - ay) * dx) / Math.hypot(dx, dy);
+/** 二维多边形有符号距离（内部为负）。 */
+function polygonSDF(x, y, poly) {
+  let d = Infinity;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, ay] = poly[j];
+    const [bx, by] = poly[i];
+    const ex = bx - ax, ey = by - ay;
+    const h = clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey), 0, 1);
+    d = Math.min(d, Math.hypot(x - ax - ex * h, y - ay - ey * h));
+    if ((ay > y) !== (by > y) && x < ax + ((y - ay) * ex) / ey) inside = !inside;
+  }
+  return inside ? -d : d;
 }
 
-/** 颈部 V 口（交叠领口之间露出的明黄颈部）：右襟线右侧 ∩ 左襟斜线上方。 */
-function neckOpenSDF(x, y) {
+/**
+ * 敞怀开口多边形：左右前襟白绒边中心线（对称）+ 领圈前沿围成的整片圆润弧口。
+ * 外套切口恰好沿绒边中心线，切口棱被厚绒边整圈盖住（正面零红棱、零黑影缝）。
+ */
+let OPEN_POLY = null;
+function openPoly() {
+  if (OPEN_POLY) return OPEN_POLY;
+  const c = NAIWA_COAT;
   const C = NAIWA_COLLAR;
-  const [jx, jy] = C.j;
-  const dFar = -lineSide(x, y, jx, jy, C.farTop[0], C.farTop[1]);
-  const dNear = lineSide(x, y, jx, jy, C.nearTop[0], C.nearTop[1]);
-  return Math.max(dFar, dNear);
+  const right = NAIWA_FRONT_EDGE_NEAR.filter((p) => p[1] > c.beltY - 0.12);
+  const left = right.map(([x, y]) => [-x, y]).reverse();
+  OPEN_POLY = [
+    ...left,
+    ...C.rise.map(([x, y]) => [-x, y]),
+    [-C.side[0], C.side[1]], [-C.side[0], c.collarY + 0.10],
+    [C.side[0], c.collarY + 0.10], [C.side[0], C.side[1]],
+    ...C.rise.slice().reverse(),
+    ...right,
+  ];
+  return OPEN_POLY;
 }
 
 function bellyOpenSDF(x, y) {
   const c = NAIWA_COAT;
-  const ex = x / c.openRx;
-  const ey = (y - c.openCy) / c.openRy;
-  const ell = (Math.hypot(ex, ey) - 1) * Math.min(c.openRx, c.openRy);
   // 敞怀开口只在皮带以上（皮带以下前襟合拢为整片深红毛毡下摆）
-  return smaxPoly(ell, c.beltY - 0.020 - y, 0.02);
+  return smaxPoly(polygonSDF(x, y, openPoly()), c.beltY - 0.020 - y, 0.02);
 }
 
 function coatRegionSDF(x, y, z) {
   const c = NAIWA_COAT;
   const top = y - c.collarY;
   const bottom = c.hemY - y;
-  const opening = smaxPoly(sminPoly(neckOpenSDF(x, y), bellyOpenSDF(x, y), 0.02), 0.06 - z, 0.03);
+  const opening = smaxPoly(bellyOpenSDF(x, y), 0.06 - z, 0.03);
   return smaxPoly(smaxPoly(top, bottom, 0.02), -opening, 0.030);
 }
 
@@ -363,7 +383,7 @@ export function evalNaiwaCoatSDF(x, y, z) {
 export function isInNaiwaCoatOpening(x, y) {
   const c = NAIWA_COAT;
   if (y > c.collarY) return false;
-  return neckOpenSDF(x, y) < 0 || bellyOpenSDF(x, y) < 0;
+  return bellyOpenSDF(x, y) < 0;
 }
 
 /**
@@ -420,7 +440,7 @@ function sdfGrad(sdf, x, y, z, out) {
 /* ==================== 五官（圆头偏上两侧微凸的鼠尾草绿大圆眼 + 略宽淡定水平细嘴线，上唇微凸圆钝，无鼻子） ==================== */
 // gazeMaxX：瞳仁沿眼球球面转动的水平上限（uLook.x = 瞳仁中心方向的局部 x 分量）；
 // gazeAniso：大角度转向时瞳仁水平方向的透视补偿（让侧目瞳仁在主相机投影里依然饱满圆润、不压扁）
-export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.50, gazeMaxX: 0.72, gazeAniso: 0.12 });
+export const NAIWA_EYE = Object.freeze({ x: 0.168, y: 1.988, r: 0.077, sink: 0.016, faceFwd: 0.50, pupil: 0.55, gazeMaxX: 0.72, gazeAniso: 0.12 });
 export const NAIWA_MOUTH = Object.freeze({ y: 1.880, halfW: 0.090 });
 
 /** 眼球中心与朝向（身体局部坐标）。 */
@@ -443,12 +463,18 @@ export function evalNaiwaEyePose(side) {
 
 /* ==================== 胡子：嘴线下方紧凑 3 瓣羊羔绒小山羊胡（上宽下微收，收在下颌内侧，不蓬出脖颈） ==================== */
 export const NAIWA_BEARD_LOBES = Object.freeze([
-  Object.freeze({ x: -0.084, y: 1.800, rx: 0.106, ry: 0.070, rz: 0.080 }),
-  Object.freeze({ x: 0.084, y: 1.800, rx: 0.106, ry: 0.070, rz: 0.080 }),
-  Object.freeze({ x: 0.000, y: 1.692, rx: 0.106, ry: 0.092, rz: 0.082 }),
+  Object.freeze({ x: -0.072, y: 1.795, rx: 0.082, ry: 0.064, rz: 0.074 }),
+  Object.freeze({ x: 0.072, y: 1.795, rx: 0.082, ry: 0.064, rz: 0.074 }),
+  Object.freeze({ x: 0.000, y: 1.712, rx: 0.092, ry: 0.082, rz: 0.078 }),
 ]);
-// 3 瓣之间的填充绒（只把瓣与瓣之间填实成一朵蓬松小云，不改变 3 瓣外轮廓）
-const BEARD_FILL = Object.freeze([Object.freeze({ x: 0.000, y: 1.774, rx: 0.087, ry: 0.062, rz: 0.068 })]);
+// 云朵填充绒：中心大团 + 两颊小软瓣 + 下颌两侧软瓣，与 3 主瓣融成一整朵圆润蓬松的羊羔绒小云朵胡（上缘贴合嘴下弧度，零白横杠 / 零吊球）
+const BEARD_FILL = Object.freeze([
+  Object.freeze({ x: 0.000, y: 1.756, rx: 0.096, ry: 0.074, rz: 0.078 }),
+  Object.freeze({ x: -0.118, y: 1.776, rx: 0.050, ry: 0.050, rz: 0.054 }),
+  Object.freeze({ x: 0.118, y: 1.776, rx: 0.050, ry: 0.050, rz: 0.054 }),
+  Object.freeze({ x: -0.060, y: 1.728, rx: 0.068, ry: 0.064, rz: 0.068 }),
+  Object.freeze({ x: 0.060, y: 1.728, rx: 0.068, ry: 0.064, rz: 0.068 }),
+]);
 // 每瓣中心 z = 该处身躯正面表面 z + 少量外凸（背面深埋下颌，绝不浮空）
 const BEARD_CENTERS = [...NAIWA_BEARD_LOBES, ...BEARD_FILL].map((l) => ({ ...l, z: evalNaiwaBodyFrontZ(l.x, l.y) - l.rz * 0.08 }));
 
@@ -456,10 +482,10 @@ export function evalNaiwaBeardSDF(x, y, z) {
   let d = 1e9;
   for (const l of BEARD_CENTERS) {
     const e = sdEllipsoid(x, y, z, l.x, l.y, l.z, l.rx, l.ry, l.rz);
-    d = d > 1e8 ? e : sminPoly(d, e, 0.030);
+    d = d > 1e8 ? e : sminPoly(d, e, 0.045);
   }
   // 羊羔绒小卷：表面细密柔和的圆鼓包
-  return d + 0.0042 * Math.sin(x * 63.0 + y * 21.0) * Math.sin(y * 59.0 - z * 33.0);
+  return d + 0.0058 * Math.sin(x * 43.0 + y * 17.0) * Math.sin(y * 39.0 - z * 29.0) + 0.0020 * Math.sin(x * 97.0 - y * 61.0) * Math.sin(z * 83.0 + x * 31.0);
 }
 
 /* ==================== 圣诞红绒帽（厚软毛毡：紧密包覆整颗圆头顶、略向右后斜扣，帽身贴着后脑软糯垂向右侧颈肩） ==================== */
@@ -990,7 +1016,7 @@ export const NAIWA_POSES = Object.freeze({
   stretch: Object.freeze({ x: 0.600, y: 2.120, z: 0.120 }),
   wave: Object.freeze({ x: 0.880, y: 1.900, z: 0.260 }),
   // AI 托腮思考：右侧小手轻抬至胡子外侧的下颌，柔和托腮（爪尖低于绿瞳环、零穿胡子、零穿脸颊、零穿红领口）
-  think: Object.freeze({ x: 0.365, y: 1.620, z: 0.540 }),
+  think: Object.freeze({ x: 0.365, y: 1.620, z: 0.570 }),
   // 动鼠标：左手自然微抬控鼠（目标为鼠标背中心上方）
   mouseReach: 0.95,
   mouseSwayX: 0.026,
@@ -1001,7 +1027,7 @@ export const NAIWA_POSES = Object.freeze({
 });
 
 /** 打字姿态（站立桌）：轻微下沉 + 俯身前倾 + 打字臂展（引擎与单测共用）。 */
-export const NAIWA_TYPING = Object.freeze({ drop: 0.000, pitch: 0.320, reach: 1.30 });
+export const NAIWA_TYPING = Object.freeze({ drop: 0.000, pitch: 0.220, reach: 1.30 });
 
 /** 打字键位目标夹紧：保持在大肚皮前方净空区与臂展内。 */
 export function clampNaiwaTypeTarget(side, p) {
@@ -1085,6 +1111,52 @@ export function naiwaShouldStandSideways(f = {}) {
 
 /** 侧身权重平滑速率（进入侧身慢、回正快：一开始打字 / 动鼠标立刻丝滑回正）。 */
 export const NAIWA_STANCE_RATE = Object.freeze({ enter: 3.2, exit: 9.0 });
+
+/**
+ * 键鼠按需显隐（圣诞奶娃专属，不改 theme-kit 对其余角色的默认行为）：
+ * - 待机 / AI 托腮 / 摸头 / 贴边躲猫猫 / 抓起时键盘与鼠标完全隐藏（显隐值 0、visible = false），呈现纯享潮玩站姿；
+ * - 打字（held / 距最近一次按键 < keyHoldMs）时紧凑圣诞键盘以弹性缩放渐显（约 200ms）浮现在身前；
+ * - 动鼠标（mouseDown / 距最近一次移动 < mouseHoldMs）时只有小鼠标独立弹出；停止约 1.4s 后各自平滑收起。
+ */
+export const NAIWA_DESK = Object.freeze({
+  keyHoldMs: 1400,
+  mouseHoldMs: 1400,
+  rise: Object.freeze({ k: 210, d: 18.2 }),
+  fall: Object.freeze({ k: 165, d: 26.2 }),
+  boardDrop: 0.30,
+  boardTilt: 0.30,
+  mouseDrop: 0.24,
+  mouseTilt: 0.26,
+});
+
+/** 键盘 / 鼠标各自的显隐目标（纯函数，引擎逐帧与单测共用）。 */
+export function naiwaDeskDemand(f = {}) {
+  const show = f.show !== false;
+  const blocked = !!f.petting || !!f.peeking || !!f.grabbed || !!f.asleep;
+  return {
+    kb: show && !blocked && !!f.typing,
+    mouse: show && !blocked && !!f.mousing,
+  };
+}
+
+/** 显隐弹簧单步：唤出轻弹性跃出（约 3% 柔和回弹）、收起临界阻尼无回弹隐入；返回同一 st（{ val, vel }）。 */
+export function stepNaiwaDeskReveal(st, on, dt) {
+  const target = on ? 1 : 0;
+  const stepDt = Math.min(Number.isFinite(dt) && dt > 0 ? dt : 0, 0.032);
+  if (stepDt > 0) {
+    const { k, d } = on ? NAIWA_DESK.rise : NAIWA_DESK.fall;
+    st.vel += ((target - st.val) * k - st.vel * d) * stepDt;
+    st.val += st.vel * stepDt;
+    if (target === 0 && st.val <= 0.004 && Math.abs(st.vel) < 0.04) { st.val = 0; st.vel = 0; }
+    else if (target === 1 && Math.abs(1 - st.val) <= 0.003 && Math.abs(st.vel) < 0.04) { st.val = 1; st.vel = 0; }
+  }
+  return st;
+}
+
+/** 显隐过渡是否仍在进行（过渡期间 isAnimating() 必须为 true，低功耗节流循环才不会卡在半透明中间帧）。 */
+export function naiwaDeskRevealSettled(st, on) {
+  return st.vel === 0 && st.val === (on ? 1 : 0);
+}
 
 /** 侧身待机双手目标（身体局部坐标，未含脊柱弯曲；引擎与单测共用）。 */
 /**
@@ -1435,18 +1507,15 @@ export function evalNaiwaTrimBeltLift(y) {
   return smooth(T.beltBot - 0.070, T.beltBot + 0.020, y) * (1 - smooth(T.beltTop - 0.020, T.beltTop + 0.070, y));
 }
 
-// 主绒边（正面投影路径）：从左肩后颈出发，沿颈根斜向下横跨胸前搭到右胸交汇点 J，再沿敞怀大圆弧
-// 绕过圆挺大肚皮右侧（-x），连续平贴着越过黑皮带，向下圆润内收汇入底圈白绒下摆
-export const NAIWA_FRONT_EDGE_MAIN = Object.freeze([
-  [0.335, 1.704], [0.288, 1.688], [0.200, 1.618], [0.090, 1.556], [-0.035, 1.515], [-0.160, 1.488], [-0.240, 1.468],
-  [-0.305, 1.420], [-0.368, 1.355], [-0.426, 1.280], [-0.466, 1.193], [-0.484, 1.090], [-0.476, 0.975],
-  [-0.464, 0.880], [-0.446, 0.785], [-0.404, 0.702], [-0.318, 0.648], [-0.190, 0.624],
-].map((p) => Object.freeze(p)));
-// 左前襟绒边（+x）：从交叠领下方长出，绕过圆肚左侧，越过黑皮带后圆润内收汇入下摆
+// 左右两道前襟白绒边（正面投影路径，左右严格对称）：从披肩领圈前端顺滑长出，沿敞怀大圆弧绕过圆挺大肚皮两侧，
+// 连续平贴着越过黑皮带，向下圆润内收汇入底圈白绒下摆
+// 左前襟绒边（+x）
 export const NAIWA_FRONT_EDGE_NEAR = Object.freeze([
   [0.150, 1.585], [0.222, 1.520], [0.290, 1.450], [0.354, 1.374], [0.418, 1.290], [0.464, 1.193],
   [0.484, 1.090], [0.476, 0.975], [0.464, 0.880], [0.446, 0.785], [0.404, 0.702], [0.318, 0.648], [0.190, 0.624],
 ].map((p) => Object.freeze(p)));
+// 右前襟绒边（-x）：左前襟的镜像
+export const NAIWA_FRONT_EDGE_MAIN = Object.freeze(NAIWA_FRONT_EDGE_NEAR.map(([x, y]) => Object.freeze([-x, y])));
 // 兼容旧导出名（单测 / 文档引用）
 export const NAIWA_FRONT_EDGE = NAIWA_FRONT_EDGE_NEAR;
 
@@ -1506,7 +1575,7 @@ function buildCoatTrim(isLow) {
   const T = NAIWA_TRIM_LIMITS;
   const out = [];
   const paths = [
-    { pts: NAIWA_FRONT_EDGE_MAIN, seed: 1.7, r0: c.collarR, collarU: 0.32 },
+    { pts: NAIWA_FRONT_EDGE_MAIN, seed: 1.7, r0: c.trimR, collarU: 0 },
     { pts: NAIWA_FRONT_EDGE_NEAR, seed: 3.3, r0: c.trimR, collarU: 0 },
   ];
   for (const P of paths) {
@@ -1522,7 +1591,7 @@ function buildCoatTrim(isLow) {
         // 交叠领段（主绒边前 30%）为饱满厚围领，向下平滑收为前襟绒边；起点 / 末端圆润收口汇入
         const rr = P.collarU > 0 ? mix(c.collarR, c.trimR, smooth(P.collarU * 0.55, P.collarU * 1.15, u)) : c.trimR;
         const k = mix(0.55, 1, smooth(0, 0.05, u)) * mix(1, 0.72, smooth(0.93, 1, u));
-        const r = rr * (1 + fluffLump(u * 1.3 + P.seed, phi, P.seed)) * k;
+        const r = rr * (1 + 0.75 * fluffLump(u * 1.3 + P.seed, phi, P.seed)) * k;
         return [r * 0.80, r * 1.16];
       },
     }));
@@ -1530,19 +1599,23 @@ function buildCoatTrim(isLow) {
   return mergeGeos(out);
 }
 
-/** 交叠披肩围领：右襟（-x）从交汇点 J 沿右颈侧向上 → 绕过后颈 → 到左肩颈侧，再沿左襟斜线压入主绒边之下。 */
+/**
+ * 左右对称的厚奶白羊羔绒披肩领圈（一整条连续绒管，零断头零接缝）：右前襟上段 → 领口 V 尖 → 沿右颈侧向上 → 绕过后颈 →
+ * 左颈侧 → 左领口 V 尖 → 左前襟上段。两端以前襟同径平滑收细、钻进前襟绒边内部，与前襟绒边连成一体。
+ */
 function buildCollar(isLow) {
   const c = NAIWA_COAT;
   const C = NAIWA_COLLAR;
-  const [jx, jy] = C.j;
+  const [sx, sy] = C.side;
+  const lapel = NAIWA_FRONT_EDGE_NEAR.slice(0, 4).reverse();
   const ctrl = [];
-  // 1) 右襟：从 J（压在主绒边下方）沿右颈侧向上
-  for (let i = 0; i <= 4; i++) {
-    const u = i / 4;
-    ctrl.push(frontPoint(mix(jx + 0.020, C.farTop[0], u), mix(jy + 0.010, C.farTop[1], u)));
-  }
-  // 2) 领背：绕过后颈（右 → 后 → 左）
-  const pf = frontPoint(...C.farTop), pn = frontPoint(...C.nearTop);
+  // 1) 右前襟上段（与右前襟绒边同一中心线）→ 领口 V 尖
+  for (const [x, y] of lapel) ctrl.push(frontPoint(-x, y));
+  // 2) V 尖沿右颈侧圆润地向上绕到肩颈（U 形圆弧，贴肩颈不切喉咙）
+  for (const [x, y] of C.rise) ctrl.push(frontPoint(-x, y));
+  ctrl.push(frontPoint(-sx, sy));
+  // 3) 领背：绕过后颈（右 → 后 → 左）
+  const pf = frontPoint(-sx, sy), pn = frontPoint(sx, sy);
   const a0 = Math.atan2(pf.z, pf.x) + 0.12;
   const a1 = Math.atan2(pn.z, pn.x) + Math.PI * 2 - 0.12;
   const NB = 16;
@@ -1551,43 +1624,27 @@ function buildCollar(isLow) {
     const r = sectionRadius(evalNaiwaCoatOuterSDF, th, C.backY);
     ctrl.push(V(Math.cos(th) * r, C.backY, Math.sin(th) * r));
   }
-  // 3) 左肩颈侧 → 沿左襟斜线压入主绒边之下（与主绒边起段重叠，接缝藏在主绒边下方）
-  ctrl.push(pn.clone());
-  ctrl.push(frontPoint(0.222, 1.635));
+  // 4) 左颈侧 → 左领口 V 尖 → 左前襟上段（与右侧严格镜像）
+  ctrl.push(frontPoint(sx, sy));
+  for (const [x, y] of C.rise.slice().reverse()) ctrl.push(frontPoint(x, y));
+  for (const [x, y] of lapel.slice().reverse()) ctrl.push(frontPoint(x, y));
+  const lapelW = (e) => smooth(0.11, 0.24, e);
+  // 领口 V 尖（控制点序号 lapel.length - 1）处绒管在衣面内的横向半径柔和收窄，急转弯内侧零自交零翻面
+  const eTip = (lapel.length - 1) / (ctrl.length - 1);
+  const tipW = (e) => Math.exp(-(((e - eTip) / 0.055) ** 2));
   return buildSurfaceTube(ctrl, {
-    samples: isLow ? 100 : 180,
+    samples: isLow ? 120 : 220,
     radial: isLow ? 12 : 18,
     capStart: true,
     capEnd: true,
-    smoothPasses: 28,
-    offsetAt: (u) => c.collarR * mix(0.10, 0.26, smooth(0, 0.10, u)) - c.collarR * 0.08 * smooth(0.90, 1, u),
+    smoothPasses: 70,
+    offsetAt: (u) => mix(c.trimR * 0.24, c.collarR * 0.22, lapelW(Math.min(u, 1 - u))),
     radiusAt: (u, phi) => {
-      const k = mix(0.62, 1, smooth(0, 0.08, u)) * mix(1, 0.80, smooth(0.94, 1, u));
-      const r = c.collarR * (1 + 1.05 * fluffLump(u * 1.7, phi, 4.2)) * k;
-      return [r * 0.80, r * 1.16];
-    },
-  });
-}
-
-/** 肚皮敞怀开口上沿的深红毛毡软卷边（圆润盖住外套切口，红毡自然搭在圆肚皮上沿，两端藏入前襟白绒边之下）。 */
-export const NAIWA_OPEN_LIP = Object.freeze({ a0: -0.86, a1: 0.86, r: 0.030 });
-function buildOpenLip(isLow) {
-  const c = NAIWA_COAT;
-  const L = NAIWA_OPEN_LIP;
-  const ctrl = [];
-  for (let i = 0; i <= 12; i++) {
-    const a = mix(L.a0, L.a1, i / 12);
-    ctrl.push(frontPoint(c.openRx * Math.sin(a), c.openCy + c.openRy * Math.cos(a)));
-  }
-  return buildSurfaceTube(ctrl, {
-    samples: isLow ? 40 : 72,
-    radial: isLow ? 10 : 14,
-    capStart: true,
-    capEnd: true,
-    offsetAt: () => L.r * 0.15,
-    radiusAt: (u, phi) => {
-      const r = L.r * (1 + 0.25 * fluffLump(u * 0.6, phi, 6.1));
-      return [r * 0.82, r * 1.10];
+      // 前襟段与前襟绒边同径（两端收细钻进前襟绒边），领口 V 尖到领背饱满蓬松
+      const e = Math.min(u, 1 - u);
+      const k = mix(0.62, 1, smooth(0, 0.035, e));
+      const r = mix(c.trimR * 1.04, c.collarR, lapelW(e)) * (1 + 0.70 * fluffLump(u * 1.7, phi, 4.2)) * k;
+      return [r * mix(0.80, 0.76, tipW(e)), r * mix(1.16, 0.82, tipW(e))];
     },
   });
 }
@@ -1813,7 +1870,6 @@ export function buildNaiwaSculptGeometries(isLow = false) {
     sackBunch: buildSdfGeometry(evalNaiwaSackBunchSDF, [-0.17, 0.13, -0.26, 0.12, -0.13, 0.38], [R(30), R(38), R(50)], { aoH: [0.012, 0.030] }),
     trim: buildCoatTrim(isLow),
     collar: buildCollar(isLow),
-    openLip: buildOpenLip(isLow),
     hem: buildFurRing(evalNaiwaCoatOuterSDF, NAIWA_COAT.hemY + 0.024, NAIWA_COAT.hemR, { isLow, offset: 0.36, flatten: 0.9, seed: 2.6 }),
     belt: buildBelt(isLow),
     buckle: buildBuckle(isLow),
@@ -1852,6 +1908,8 @@ vec3 nwSoft(vec3 base, vec3 n, vec3 v, vec3 l, float wrap, float rimAmt, vec3 ri
   return c;
 }
 float nwSpec(vec3 n, vec3 v, vec3 l, float p) { return pow(max(dot(n, normalize(l + v)), 0.0), p); }
+// 暗色桌面暖柔轮廓光：左上后方的柔和掠射暖光，让剪影边缘在 #141416 纯暗底上通透立体、不发灰不融进黑底
+float nwKick(vec3 n, vec3 v) { float f = pow(1.0 - max(dot(n, v), 0.0), 2.4); return f * smoothstep(-0.45, 0.85, 0.70 * n.y - 0.30 * n.x + 0.20); }
 vec3 nwRot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 vec4 nwSlerpId(vec4 q, float t) {
   float w = clamp(q.w, -1.0, 1.0);
@@ -1978,6 +2036,7 @@ function plushMaterial({
         float ndvV = max(dot(n, v), 0.0);
         col = mix(col, col * ${velvetTint}, (1.0 - smoothstep(-0.35, 0.55, dot(n, l))) * ${(velvet * 0.55).toFixed(3)});
         col += ${rim ? hex3(rim) : "baseCol"} * pow(1.0 - ndvV, 3.0) * ${(velvet * 0.22).toFixed(3)};
+        col += ${rim ? hex3(rim) : "baseCol"} * nwKick(n, v) * ${(velvet * 0.30).toFixed(3)};
         col *= 1.0 - ${(velvet * 0.06).toFixed(3)} * ndvV;` : ""}
         col += vec3(1.0, 0.97, 0.92) * nwSpec(n, v, l, ${glossPow.toFixed(1)}) * ${gloss.toFixed(2)};
         col = mix(col, col * ${aoTint}, clamp(vAO, 0.0, 1.0) * ${aoAmt.toFixed(2)});
@@ -2018,6 +2077,7 @@ function bodyMaterial(spine) {
         // 侧面与下缘暖金过渡（温润柔光，不发脏）
         col = mix(col, col * vec3(0.95, 0.80, 0.55), (1.0 - smoothstep(0.05, 0.60, max(dot(n, v), 0.0))) * 0.30);
         col += vec3(1.0, 0.96, 0.80) * nwSpec(n, v, l, 40.0) * 0.07;
+        col += ${hex3("#FFE7A0")} * nwKick(n, v) * 0.30;
 
         // 正面奶白椭圆肚皮（大尺寸、柔和羽化边缘）
         vec2 bp = vec2(p.x / ${P.rx.toFixed(3)}, (p.y - ${P.cy.toFixed(3)}) / ${P.ry.toFixed(3)});
@@ -2028,21 +2088,19 @@ function bodyMaterial(spine) {
         belly += vec3(1.0, 0.97, 0.92) * nwSpec(n, v, l, 30.0) * 0.035;
         col = mix(col, belly, bellyM);
 
-        // 帽檐下与胡子贴合处的柔软接触影
+        // 帽檐下与胡子贴合处的柔软接触影（极淡，正面不起黑沟）
         col = mix(col, col * vec3(0.90, 0.78, 0.55), smoothstep(${(NAIWA_HAT.brimY - 0.10).toFixed(3)}, ${(NAIWA_HAT.brimY - 0.01).toFixed(3)}, p.y) * 0.35 * uHatAO);
-        col = mix(col, col * vec3(0.88, 0.76, 0.55), smoothstep(1.865, 1.835, p.y) * smoothstep(1.60, 1.70, p.y) * smoothstep(0.10, 0.22, p.z) * 0.30);
-        // 上唇微凸鼓包下沿的柔和小阴影（3/4 侧面呆萌唇线）
-        col = mix(col, col * vec3(0.90, 0.80, 0.60), exp(-pow((p.y - ${(NAIWA_MOUTH.y - 0.030).toFixed(3)}) / 0.016, 2.0)) * smoothstep(0.20, 0.28, p.z) * 0.18);
+        col = mix(col, col * vec3(0.92, 0.82, 0.62), smoothstep(1.865, 1.835, p.y) * smoothstep(1.60, 1.70, p.y) * smoothstep(0.10, 0.22, p.z) * 0.14);
         col = mix(col, col * vec3(0.70, 0.62, 0.55), clamp(vAO, 0.0, 1.0) * 0.45);
 
-        // 两眼下方淡定水平细嘴线（开心时温柔微扬，庆祝时小小张口）
+        // 两眼下方精致柔和的温润微笑嘴线（贴合面颊曲率的浅弧；开心时温柔微扬，庆祝时小小张口）
         float front = smoothstep(0.16, 0.22, p.z);
         float hw = ${NAIWA_MOUTH.halfW.toFixed(3)};
         float mx = p.x / hw;
-        float my = ${NAIWA_MOUTH.y.toFixed(3)} + (0.0015 + 0.018 * uSmile) * mx * mx - 0.010 * uSmile;
-        float th = mix(0.0047, 0.0024, smoothstep(0.45, 1.0, abs(mx)));
+        float my = ${NAIWA_MOUTH.y.toFixed(3)} + (0.0075 + 0.014 * uSmile) * mx * mx - 0.004 - 0.008 * uSmile;
+        float th = mix(0.0042, 0.0020, smoothstep(0.40, 1.0, abs(mx)));
         float dl = min(th - abs(p.y - my), (1.0 - abs(mx)) * 0.04);
-        col = mix(col, ${hex3("#3B2412")}, nwAA(dl) * front * (1.0 - uOpen * 0.8));
+        col = mix(col, ${hex3("#4A2C16")}, nwAA(dl) * front * (1.0 - uOpen * 0.8));
         if (uOpen > 0.01) {
           float ow = 0.050 * mix(0.6, 1.0, uOpen);
           float ox = p.x / ow;
@@ -2171,6 +2229,7 @@ function gradientLimbMaterial({ ao = false, ankleHeight = false, curl = false } 
         vec3 col = nwSoft(base, n, v, l, 0.50, mix(0.14, 0.10, g), base * 1.2 + 0.03);
         // 橄榄棕肉爪：暖色柔光提亮（图 2 同款温润橄榄棕，不发灰不发黑）
         col *= mix(vec3(1.0), vec3(1.34, 1.16, 0.92), g);
+        col += mix(${hex3("#FFE7A0")}, ${hex3("#C9A878")}, g) * nwKick(n, v) * mix(0.26, 0.20, g);
         col += vec3(1.0, 0.96, 0.85) * nwSpec(n, v, l, 40.0) * mix(0.06, 0.05, g);
         col = mix(col, col * vec3(0.62, 0.55, 0.48), clamp(vAO, 0.0, 1.0) * mix(0.60, 0.42, g));
         gl_FragColor = vec4(col, 1.0);
@@ -2487,7 +2546,6 @@ export function createNaiwaLive(canvas) {
   const felt = (extra = {}) => plushMaterial({ base: NAIWA_PALETTE.coat, rim: FELT_RIM, rimAmt: 0.18, grain: 0.15, grainScale: 125, wrap: 0.50, velvet: 1.0, velvetTint: "vec3(0.76, 0.58, 0.54)", ...extra });
   const coatMat = felt({ spine: spineNoNeck, ao: true, aoAmt: 0.55, side: THREE.DoubleSide });
   add(bodyGroup, geos.coat, coatMat, hitBody, 1);
-  add(bodyGroup, geos.openLip, felt({ spine: spineNoNeck, ao: false }), hitBody, 2);
   // 温暖奶油白羊羔绒（细腻柔软绒毛微明暗）
   const lamb = (extra = {}) => plushMaterial({ base: NAIWA_PALETTE.fur, rim: "#FFFDF7", rimAmt: 0.12, grain: 0.20, grainScale: 150, velvet: 0.80, velvetTint: "vec3(0.93, 0.84, 0.70)", aoTint: "vec3(0.74, 0.62, 0.50)", ...extra });
   const furSpineMat = lamb({ spine: spineNoNeck });
@@ -2674,7 +2732,36 @@ export function createNaiwaLive(canvas) {
 
   /* ---------- 共享控制器 ---------- */
   const hitColor = new THREE.Color(KB_PAL.hit);
-  const kbReveal = createKeyboardReveal(board, mouse);
+  // 键鼠按需显隐（显隐值 0 = 完全隐藏，1 = 完整显现）
+  const deskKb = { val: 0, vel: 0 };
+  const deskMouse = { val: 0, vel: 0 };
+  let deskOn = { kb: false, mouse: false };
+  const revealSaved = [];
+  function applyDeskReveal(obj, st, drop, tilt) {
+    if (st.val <= 0.004) {
+      obj.visible = false;
+      return;
+    }
+    obj.visible = true;
+    if (Math.abs(1 - st.val) <= 0.003 && st.vel === 0) return;
+    revealSaved.push([obj, obj.position.y, obj.rotation.x, obj.scale.x, obj.scale.y, obj.scale.z]);
+    const u = Math.max(0.001, Math.min(1.08, st.val));
+    const hidden = Math.max(0, 1 - u);
+    const over = Math.max(0, u - 1);
+    const sXZ = (0.02 + 0.98 * Math.pow(Math.min(1, u), 0.65)) * (1 + over * 0.65);
+    const sY = 0.02 + 0.98 * u;
+    obj.scale.set(obj.scale.x * sXZ, obj.scale.y * sY, obj.scale.z * sXZ);
+    obj.position.y -= hidden * drop;
+    obj.rotation.x += hidden * tilt;
+  }
+  function restoreDeskReveal() {
+    for (const [obj, y, rx, sx, sy, sz] of revealSaved) {
+      obj.position.y = y;
+      obj.rotation.x = rx;
+      obj.scale.set(sx, sy, sz);
+    }
+    revealSaved.length = 0;
+  }
   const edgePeek = createEdgePeekController({ camera, ...NAIWA_EDGE_PEEK });
 
   const themeCtrl = createThemeController({
@@ -2828,7 +2915,7 @@ export function createNaiwaLive(canvas) {
     if ((state.sleep || 0) >= 0.35) return false;
     const now = state.now ?? performance.now();
     if (state.mouseDown) return true;
-    return now - (state.lastMouse ?? -1e12) < 820;
+    return now - (state.lastMouse ?? -1e12) < NAIWA_DESK.mouseHoldMs;
   }
 
   const ray = new THREE.Raycaster();
@@ -2957,7 +3044,7 @@ export function createNaiwaLive(canvas) {
     const cheering = t < S.cheerUntil && !grabbed && !asleep;
     const mousing = show && isMousing(state);
     mouseNow = mousing;
-    const typing = show && (held.size > 0 || t - lastKeyAt < 1600);
+    const typing = show && (held.size > 0 || t - lastKeyAt < NAIWA_DESK.keyHoldMs);
     const hover = show && t - lastKeyAt < 700 && !asleep && !shielding;
     const rhythmBeat = !show ? clamp(state.rhythmBeat || 0, 0, 1) : 0;
     const aiThinking = shouldActivateAiThinking({
@@ -2974,6 +3061,17 @@ export function createNaiwaLive(canvas) {
       extraBlock: rhythmBeat > 0.02,
     });
     const ep = edgePeek.update(state, dt, t, { asleep });
+    // 键鼠按需显隐：只在打字时出键盘、只在动鼠标时出鼠标（待机 / 托腮 / 摸头 / 贴边全部隐藏）
+    deskOn = naiwaDeskDemand({ show, typing, mousing, petting, peeking: peeking || ep.amt > 0.02, grabbed, asleep });
+    const dd = state.deskDebug;
+    if (dd && (Number.isFinite(dd.kb) || Number.isFinite(dd.mouse))) {
+      if (Number.isFinite(dd.kb)) { deskKb.val = clamp(dd.kb, 0, 1); deskKb.vel = 0; deskOn.kb = deskKb.val > 0.5; }
+      if (Number.isFinite(dd.mouse)) { deskMouse.val = clamp(dd.mouse, 0, 1); deskMouse.vel = 0; deskOn.mouse = deskMouse.val > 0.5; }
+    } else {
+      stepNaiwaDeskReveal(deskKb, deskOn.kb, dt);
+      stepNaiwaDeskReveal(deskMouse, deskOn.mouse, dt);
+    }
+    const kbVis = clamp(deskKb.val, 0, 1);
     if (typing || mousing || petting || grabbed || shielding || peeking || cheering || aiWaiting) notifyInteraction(t);
 
     // 待机治愈小动作导演：轻拍圆肚皮 / 晃晃圣诞帽绒球 / 微打盹（交互即时打断）
@@ -3159,8 +3257,9 @@ export function createNaiwaLive(canvas) {
       let wDir = null;
       back.set(s * 0.55, 0, 0.85).normalize();
       // 基础：桌前待机 / 无键盘自然垂放
-      const base = show ? NAIWA_POSES.deskIdle : NAIWA_POSES.rest;
-      goal.set(s * base.x, base.y + breath * 0.010, base.z);
+      // 基础：键盘显现时桌前待机，键盘隐藏时自然垂放（随键盘显隐值平滑过渡）
+      const R0 = NAIWA_POSES.rest, D0 = NAIWA_POSES.deskIdle;
+      goal.set(s * mix(R0.x, D0.x, kbVis), mix(R0.y, D0.y, kbVis) + breath * 0.010, mix(R0.z, D0.z, kbVis));
       // 待机侧身：右手（L 臂）轻扶肚皮 / 左手（R 臂）攥住肩前袋口束口褶（目标随脊柱弯曲）
       let elbowOpt = null;
       if (sideW > 0.002) {
@@ -3344,7 +3443,7 @@ export function createNaiwaLive(canvas) {
     const think = computeNaiwaThinkPose({ t, amt: S.aiThinkAmt });
     let gx = S.dirX * 0.24 * S.followAmt + NAIWA_STANCE.gazeX * sideW;
     let gy = -S.dirY * 0.14 * S.followAmt + NAIWA_STANCE.gazeY * sideW;
-    if (S.typeAmt > 0.01) { gx = mix(gx, lastSide === "L" ? -0.12 : 0.12, S.typeAmt); gy = mix(gy, -0.16, S.typeAmt); }
+    if (S.typeAmt > 0.01) { gx = mix(gx, lastSide === "L" ? -0.08 : 0.08, S.typeAmt); gy = mix(gy, -0.07, S.typeAmt); }
     if (S.mouseAmt > 0.01) { gx = mix(gx, -0.20, S.mouseAmt * 0.6); gy = mix(gy, -0.12, S.mouseAmt * 0.6); }
     if (S.aiThinkAmt > 0.01) { gx = mix(gx, think.gazeX, S.aiThinkAmt); gy = mix(gy, think.gazeY, S.aiThinkAmt); }
     if (ep.amt > 0.01) { gx = mix(gx, ep.gazeX, ep.amt); gy = mix(gy, ep.gazeY, ep.amt); }
@@ -3395,10 +3494,12 @@ export function createNaiwaLive(canvas) {
     S.animating = typing || mousing || petting || shielding || cheering || grabbed || peeking || aiThinking || aiWaiting || !!actKind
       || S.typeAmt > 0.01 && S.typeAmt < 0.99 || S.aiThinkAmt > 0.01 || S.peekAmt > 0.005 || Math.abs(S.hatRzV) > 0.02 || blinking
       || (ju >= 0 && ju < 1) || vfx.animating || sleep > 0.005 && sleep < 0.995 || S.followAmt > 0.01 && S.followAmt < 0.99
-      || Math.abs(S.pitch - pitchT) > 0.004 || Math.abs(S.yaw - yawT) > 0.004 || Math.abs(S.roll - rollT) > 0.004;
+      || Math.abs(S.pitch - pitchT) > 0.004 || Math.abs(S.yaw - yawT) > 0.004 || Math.abs(S.roll - rollT) > 0.004
+      || !naiwaDeskRevealSettled(deskKb, deskOn.kb) || !naiwaDeskRevealSettled(deskMouse, deskOn.mouse);
 
     themeCtrl.update(t * 0.001);
-    kbReveal.apply(show, dt);
+    applyDeskReveal(board, deskKb, NAIWA_DESK.boardDrop, NAIWA_DESK.boardTilt);
+    applyDeskReveal(mouse, deskMouse, NAIWA_DESK.mouseDrop, NAIWA_DESK.mouseTilt);
     const orbit = Number.isFinite(state.cameraOrbitDeg) ? state.cameraOrbitDeg : 0;
     if (orbit !== 0) {
       const rad = (orbit * Math.PI) / 180;
@@ -3411,7 +3512,7 @@ export function createNaiwaLive(canvas) {
       camera.position.copy(CAM_POS);
       camera.lookAt(CAM_LOOK);
     }
-    kbReveal.restore();
+    restoreDeskReveal();
   }
 
   function computeHit() {
@@ -3487,6 +3588,8 @@ export function createNaiwaLive(canvas) {
   };
   api.debug = {
     state: () => ({ typeAmt: +S.typeAmt.toFixed(2), aiThinkAmt: +S.aiThinkAmt.toFixed(2), act: S.act }),
+    // 键鼠显隐值（0 = 完全隐藏 / 1 = 完整显现）与可见性：自动化测试 / 截图脚本分别捕获纯享待机 / 打字 / 动鼠标状态
+    desk: () => ({ kb: deskKb.val, mouse: deskMouse.val, kbOn: deskOn.kb, mouseOn: deskOn.mouse, boardVisible: board.visible, mouseVisible: mouse.visible }),
     arms: () => ({ L: arms.L.curve, R: arms.R.curve }),
   };
   api.hit = computeHit();

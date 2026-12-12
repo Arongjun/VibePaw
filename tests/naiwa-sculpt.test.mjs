@@ -27,6 +27,8 @@ import {
   NAIWA_CAMERA,
   NAIWA_COAT,
   NAIWA_COLLAR,
+  NAIWA_DESK,
+  NAIWA_LIP,
   NAIWA_EDGE_PEEK,
   NAIWA_EYE,
   NAIWA_FRONT_EDGE_MAIN,
@@ -89,6 +91,9 @@ import {
   naiwaSackBunchMatrix,
   naiwaSackToBody,
   naiwaShouldStandSideways,
+  naiwaDeskDemand,
+  naiwaDeskRevealSettled,
+  stepNaiwaDeskReveal,
 } from "../src/pet/live3d-naiwa.js";
 import { NATIVE_HEADWEAR_RULES, createDesignerMouse3D, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
 import { LEGACY_LIVE3D_ALIASES } from "../src/pet/live3d.js";
@@ -138,8 +143,8 @@ function hatClearance(pHeadBind) {
   return Math.min(d, q.distanceTo(POM_HAT) - NAIWA_HAT.pomR * 1.10);
 }
 
-/* ---------- 白绒边 / 围领 / 红毡卷边：胶囊链（中心线 + 逐截面最大半径） ---------- */
-const TUBES = ["trim", "collar", "openLip"].flatMap((k) => GEOS[k].userData.tubes.map((t) => {
+/* ---------- 白绒边 / 披肩领圈：胶囊链（中心线 + 逐截面最大半径） ---------- */
+const TUBES = ["trim", "collar"].flatMap((k) => GEOS[k].userData.tubes.map((t) => {
   const c = t.centers.map((a) => V(...a));
   const lo = V(Infinity, Infinity, Infinity), hi = V(-Infinity, -Infinity, -Infinity);
   for (let i = 0; i < c.length; i++) {
@@ -970,10 +975,12 @@ test("coat 1:1: no centre vertical strip under the buckle, fur edges wrap the be
     assert.ok(Math.abs(end[0]) < 0.25 && Math.abs(end[1] - (c.hemY + 0.024)) < 0.05, "fur edge curves into the bottom hem");
     assert.ok(path.some((p) => p[1] > T.beltTop) && path.some((p) => p[1] < T.beltBot), "fur edge is continuous across the belt");
   }
-  // 主绒边就是交叠围领的左襟斜段：起点在左肩颈侧、经过交汇点 J
-  const [jx, jy] = NAIWA_COLLAR.j;
-  assert.ok(NAIWA_FRONT_EDGE_MAIN[0][0] > 0.25 && NAIWA_FRONT_EDGE_MAIN[0][1] > 1.65, "main edge starts at the left neck side");
-  assert.ok(NAIWA_FRONT_EDGE_MAIN.some((p) => Math.hypot(p[0] - jx, p[1] - jy) < 0.02), "main edge passes the wrap junction J");
+  // 左右对称的披肩领 + 两道前襟：两道前襟严格镜像，起点紧挨领圈前端（领圈两端压在前襟起段之上），绝不斜切喉咙
+  assert.equal(NAIWA_FRONT_EDGE_MAIN.length, NAIWA_FRONT_EDGE_NEAR.length);
+  NAIWA_FRONT_EDGE_MAIN.forEach((p, i) => assert.ok(Math.abs(p[0] + NAIWA_FRONT_EDGE_NEAR[i][0]) < 1e-9 && p[1] === NAIWA_FRONT_EDGE_NEAR[i][1], "front edges are mirror-symmetric"));
+  const [cfx, cfy] = NAIWA_COLLAR.front;
+  assert.ok(Math.hypot(NAIWA_FRONT_EDGE_NEAR[0][0] - cfx, NAIWA_FRONT_EDGE_NEAR[0][1] - cfy) < 0.06, "front edges grow out of the collar front ends");
+  assert.ok(NAIWA_FRONT_EDGE_NEAR[0][1] < NAIWA_COLLAR.side[1] && NAIWA_COLLAR.side[0] > 0.25, "collar rises symmetrically around the neck sides");
   // 绒边平贴在皮带外侧（皮带从绒边下方穿过）：带宽内外抬量与皮带鼓起量一致，零悬空零切穿
   assert.equal(evalNaiwaTrimBeltLift(c.beltY), 1);
   assert.equal(evalNaiwaTrimBeltLift(T.beltTop + 0.08), 0);
@@ -1011,7 +1018,7 @@ test("standing-desk keyboard: the coat, belt and buckle never touch the keyboard
     d.y -= drop;
     return d.applyAxisAngle(V(0, 1, 0), yaw).add(V(0, 0, L.petZ));
   };
-  const meshes = ["body", "coat", "belt", "buckle", "trim", "hem", "openLip"];
+  const meshes = ["body", "coat", "belt", "buckle", "trim", "hem"];
   let hits = 0, minGap = Infinity;
   const poses = [
     ["side-stance", IDQ, NAIWA_STANCE.yaw, 0],
@@ -1194,7 +1201,7 @@ test("native Santa hat is stowed under crown / headphones / halo and restored wh
 
 test("Santa Naiwa wires the full VibePaw action set", () => {
   const src = read("src/pet/live3d-naiwa.js");
-  for (const token of ["shouldActivateAiThinking", "createEdgePeekController", "createThemeController", "createKeyboardReveal", "createIpVfxController", "createDesignerMouse3D", "belly_pat", "pom_shake", "doze", "shield", "petting", "celebrateAt"]) {
+  for (const token of ["shouldActivateAiThinking", "createEdgePeekController", "createThemeController", "naiwaDeskDemand", "stepNaiwaDeskReveal", "createIpVfxController", "createDesignerMouse3D", "belly_pat", "pom_shake", "doze", "shield", "petting", "celebrateAt"]) {
     assert.ok(src.includes(token), `missing ${token}`);
   }
 });
@@ -1280,4 +1287,102 @@ test("mouse paw: gentle horizontal tracking keeps the paw centred over the mouse
     const g = computeNaiwaMouseGoal(V(-1.4, 0.5, 0.8), { dirX });
     assert.ok(Math.abs(g.x - base.x - dirX * P.mouseSwayX) < 1e-9);
   }
+});
+
+/* ---------- 键鼠按需显隐：只在打字时出键盘、只在动鼠标时出鼠标 ---------- */
+function simulateDesk(events, { until, dt = 1 / 60 } = {}) {
+  // events(tMs) -> { typing, mousing, ...flags }（与引擎同一 naiwaDeskDemand + stepNaiwaDeskReveal 弹簧）
+  const kb = { val: 0, vel: 0 }, ms = { val: 0, vel: 0 };
+  const trace = [];
+  for (let t = 0; t <= until; t += dt * 1000) {
+    const f = events(t);
+    const on = naiwaDeskDemand(f);
+    stepNaiwaDeskReveal(kb, on.kb, dt);
+    stepNaiwaDeskReveal(ms, on.mouse, dt);
+    trace.push({ t, kb: kb.val, mouse: ms.val, kbOn: on.kb, mouseOn: on.mouse, kbSettled: naiwaDeskRevealSettled(kb, on.kb), mouseSettled: naiwaDeskRevealSettled(ms, on.mouse) });
+  }
+  return trace;
+}
+const at = (trace, t) => trace.reduce((best, s) => (Math.abs(s.t - t) < Math.abs(best.t - t) ? s : best), trace[0]);
+
+test("on-demand desk: idle / AI thinking / petting / edge-peek / grabbed / asleep keep keyboard AND mouse fully hidden (reveal = 0)", () => {
+  const idle = simulateDesk(() => ({}), { until: 3000 });
+  for (const s of idle) assert.ok(s.kb === 0 && s.mouse === 0, `idle reveal must stay 0 (t=${s.t.toFixed(0)} kb=${s.kb} mouse=${s.mouse})`);
+  for (const [name, f] of [["aiThinking", { aiThinking: true }], ["petting", { petting: true, typing: true, mousing: true }], ["peeking", { peeking: true, typing: true, mousing: true }], ["grabbed", { grabbed: true, typing: true, mousing: true }], ["asleep", { asleep: true, typing: true }], ["keyboard off", { show: false, typing: true, mousing: true }]]) {
+    const tr = simulateDesk(() => f, { until: 2000 });
+    assert.ok(tr.every((s) => s.kb === 0 && s.mouse === 0), `${name}: keyboard and mouse stay hidden`);
+  }
+  const src = read("src/pet/live3d-naiwa.js");
+  // 引擎：显隐值 0 时 visible = false（零遮挡亮黄小腿与三趾脚），默认 createKeyboardReveal 不再驱动奶娃（其余角色行为零改动）
+  assert.match(src, /if \(st\.val <= 0\.004\) \{\s*obj\.visible = false;/);
+  assert.ok(!src.includes("createKeyboardReveal"), "Santa Naiwa uses its own on-demand reveal");
+  assert.match(src, /deskOn = naiwaDeskDemand\(\{ show, typing, mousing, petting, peeking: peeking \|\| ep\.amt > 0\.02, grabbed, asleep \}\)/);
+  assert.match(src, /const typing = show && \(held\.size > 0 \|\| t - lastKeyAt < NAIWA_DESK\.keyHoldMs\)/);
+  assert.match(src, /return now - \(state\.lastMouse \?\? -1e12\) < NAIWA_DESK\.mouseHoldMs/);
+  const kit = read("src/pet/theme-kit.js");
+  assert.ok(kit.includes("export function createKeyboardReveal(board, mouse)"), "shared reveal for the other 7 pets untouched");
+});
+
+test("on-demand desk: typing pops the keyboard in with a ~200ms elastic reveal and tucks it away ~1.4s after the last key; isAnimating covers the transition", () => {
+  assert.equal(NAIWA_DESK.keyHoldMs, 1400);
+  assert.equal(NAIWA_DESK.mouseHoldMs, 1400);
+  let lastKey = -1e9;
+  const tr = simulateDesk((t) => {
+    if (t >= 500 && t <= 1500 && Math.floor(t / 110) !== Math.floor((t - 1000 / 60) / 110)) lastKey = t;
+    return { typing: t - lastKey < NAIWA_DESK.keyHoldMs };
+  }, { until: 5000 });
+  const first = tr.find((s) => s.kbOn);
+  const reach = tr.find((s) => s.t > first.t && s.kb >= 0.95);
+  const riseMs = reach.t - first.t;
+  console.log(`[naiwa desk gate] keyboard rise≥0.95 in ${riseMs.toFixed(0)}ms · peak=${Math.max(...tr.map((s) => s.kb)).toFixed(3)}`);
+  assert.ok(riseMs >= 140 && riseMs <= 240, `elastic pop-in ≈160–220ms (${riseMs.toFixed(0)}ms)`);
+  assert.ok(Math.max(...tr.map((s) => s.kb)) < 1.08, "only a soft overshoot");
+  assert.equal(at(tr, 1700).kb, 1, "keyboard stays fully shown while typing");
+  assert.ok(tr.every((s) => s.mouse === 0), "typing alone never shows the mouse");
+  const off = tr.find((s) => s.t > 1500 && !s.kbOn);
+  assert.ok(off.t - lastKey >= NAIWA_DESK.keyHoldMs - 20 && off.t - lastKey <= NAIWA_DESK.keyHoldMs + 20, "keyboard starts hiding ~1.4s after the last key");
+  assert.equal(at(tr, lastKey + NAIWA_DESK.keyHoldMs + 1200).kb, 0, "keyboard fully tucked away (reveal 0) after stopping");
+  // 过渡期间 isAnimating 必须为 true（低功耗节流不会卡在中间帧）
+  for (const s of tr) if (s.kb > 0 && s.kb < 1) assert.equal(s.kbSettled, false, `mid-transition frame must keep animating (t=${s.t.toFixed(0)})`);
+  const src = read("src/pet/live3d-naiwa.js");
+  assert.match(src, /\|\| !naiwaDeskRevealSettled\(deskKb, deskOn\.kb\) \|\| !naiwaDeskRevealSettled\(deskMouse, deskOn\.mouse\);/);
+  assert.match(src, /desk: \(\) => \(\{ kb: deskKb\.val, mouse: deskMouse\.val/);
+});
+
+test("on-demand desk: moving the mouse alone pops only the mouse; typing + mousing shows both with the ≥ 13.7px clear gap", () => {
+  const tr = simulateDesk((t) => ({ mousing: t >= 300 && t <= 1500 }), { until: 3500 });
+  assert.equal(at(tr, 1400).mouse, 1, "mouse fully shown while mousing");
+  assert.ok(tr.every((s) => s.kb === 0), "keyboard stays hidden while only the mouse moves");
+  assert.equal(at(tr, 3400).mouse, 0, "mouse tucked away after it rests");
+  const both = simulateDesk(() => ({ typing: true, mousing: true }), { until: 800 });
+  assert.ok(at(both, 800).kb === 1 && at(both, 800).mouse === 1, "typing + mousing shows both");
+  // 同时显现时的屏幕投影间隙由 compact keyboard 用例按真实网格验证（gapMinWhileMousing ≥ 13.7px）
+});
+
+test("front view: zero red ridge over the belly top — one clean open arc from the collar down to the belt, symmetric shawl collar", () => {
+  assert.equal(GEOS.openLip, undefined, "the old red felt roll above the belly is gone");
+  // 敞怀弧口：领口 V 尖下方到皮带上方的整条中线全部是开口（肚皮正上方无任何横亘红毡）
+  for (let y = NAIWA_TRIM_LIMITS.beltTop + 0.03; y < NAIWA_COLLAR.front[1] - 0.01; y += 0.01) {
+    for (const x of [-0.10, -0.05, 0, 0.05, 0.10]) assert.ok(isInNaiwaCoatOpening(x, y), `open arc at x=${x} y=${y.toFixed(2)}`);
+  }
+  // 外套网格：肚皮正面上缘区域零红毡顶点（零悬空红檐 / 红棱凸出）
+  const pos = GEOS.coat.attributes.position.array;
+  let ridge = 0;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (Math.abs(x) < 0.12 && y > 1.15 && y < 1.56 && z > 0.10) ridge++;
+  }
+  console.log(`[naiwa front gate] coatVertsOverBellyTop=${ridge} lipOut=${NAIWA_LIP.out}`);
+  assert.equal(ridge, 0, "no red coat over the belly top");
+  // 左右对称：领圈 / 前襟绒边网格 x 镜像包围盒一致
+  for (const k of ["collar", "trim"]) {
+    GEOS[k].computeBoundingBox();
+    const b = GEOS[k].boundingBox;
+    assert.ok(Math.abs(b.min.x + b.max.x) < 0.02, `${k} is left/right balanced (${b.min.x.toFixed(3)}..${b.max.x.toFixed(3)})`);
+  }
+  // 正面圆润鹅蛋脸：吻弧只是很浅的柔和鼓包（无扁鸭嘴台阶）
+  assert.ok(NAIWA_LIP.out <= 0.06 && NAIWA_LIP.k >= 0.09, "soft shallow muzzle bump");
+  let maxStep = 0;
+  for (let y = 2.05; y >= 1.70; y -= 0.005) maxStep = Math.max(maxStep, Math.abs(evalNaiwaBodyFrontZ(0, y - 0.005) - evalNaiwaBodyFrontZ(0, y)));
+  assert.ok(maxStep < 0.012, `smooth front face profile (max dz per 5mm=${maxStep.toFixed(4)})`);
 });
