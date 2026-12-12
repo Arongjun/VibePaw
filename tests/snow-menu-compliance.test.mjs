@@ -107,6 +107,10 @@ test("SnowTale MIT credit is present and snow capabilities stay unprivileged if 
   for (const hex of ["#FAC224", "#DB2933", "#BD7038", "#52B8F5", "#FF3D38", "#FFC747", "#3DD666", "#FFE6AD"]) {
     assert.match(css, new RegExp(hex, "i"));
   }
+  assert.match(read("src/snow-panel.html"), /冰晶雪橇/);
+  assert.match(css, /\.chips\s*\{[^}]*grid-template-columns:\s*1fr 1fr/);
+  assert.match(css, /--on-bg:\s*#f4c98a/i);
+  assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
   assert.equal(pkg.version, "1.8.2");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);

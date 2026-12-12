@@ -12,6 +12,9 @@
   --line: rgba(122, 82, 48, 0.2);
   --amber: #9a5c16;
   --amber-soft: #fff1dc;
+  --on-bg: #f4c98a;
+  --on-border: #9a5c16;
+  --on-ink: #3f2616;
   --sage: #3e6b4d;
   --rose: #8d3438;
   --shadow: 0 16px 36px rgba(74, 46, 28, 0.12);
@@ -28,6 +31,9 @@ body.resolved-dark {
   --line: rgba(224, 179, 98, 0.22);
   --amber: #e0b362;
   --amber-soft: rgba(224, 179, 98, 0.14);
+  --on-bg: rgba(224, 179, 98, 0.34);
+  --on-border: #e0b362;
+  --on-ink: #f6ead8;
   --sage: #9dccae;
   --rose: #f0a0a4;
   --shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
@@ -182,7 +188,7 @@ input[type="range"] {
   accent-color: var(--amber);
 }
 
-.toggles, .actions, .chips, .seg {
+.toggles, .actions, .seg {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -192,32 +198,57 @@ input[type="range"] {
 .check, .action, .chip, .seg button {
   border: 1px solid var(--line);
   background: var(--elev);
-  color: var(--ink);
+  color: var(--ink-2);
   border-radius: 999px;
-  padding: 4px 8px;
+  padding: 5px 8px;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 600;
   max-width: 100%;
+  white-space: nowrap;
+  overflow: visible;
+  text-align: center;
 }
 
-.check.wide, .action { border-radius: 10px; }
-.check.wide, .actions .action { flex: 1 1 auto; }
-.actions { margin-top: 6px; }
+.check.wide, .action {
+  border-radius: 10px;
+  display: block;
+  width: 100%;
+}
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-top: 6px;
+}
+.actions .action { width: 100%; }
 .action.ghost { color: var(--rose); }
+.action.ghost.is-on { color: var(--on-ink); }
 
 .check.is-on, .chip.is-on, .seg button.is-on {
-  background: var(--amber-soft);
-  border-color: rgba(154, 92, 22, 0.45);
-  color: var(--ink);
+  background: var(--on-bg);
+  border-color: var(--on-border);
+  color: var(--on-ink);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--on-border);
 }
 
-.chips { margin: 6px 0; }
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 7px 3px 4px;
+.chips {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 6px 0;
+  min-width: 0;
 }
+.chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  padding: 5px 8px;
+}
+.chip span { white-space: nowrap; }
 
 .dots { display: inline-flex; gap: 2px; }
 .dots b, .swatch {
