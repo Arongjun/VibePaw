@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * 皮肤「圣诞奶娃」(Santa Naiwa)：按奶娃裸身标准解剖图（图 1）+ 圣诞奶娃目标图（图 2）1:1 雕塑的 3D 桌面键盘宠。
+ * 皮肤「圣诞奶蛙」(Santa Naiwa)：按奶蛙裸身标准解剖图（图 1）+ 圣诞奶蛙目标图（图 2）1:1 雕塑的 3D 桌面键盘宠。
  *
- * 奶娃本体（对照图 1）：
+ * 奶蛙本体（对照图 1）：
  * - 无缝一体的明黄保龄球 / 水滴梨形身躯：饱满圆润的拇指状穹顶小头（顶圆腮厚、面部微向前探、上唇微凸圆钝）
  *   顺滑过渡到圆滚溜肩与向前浑圆挺出的大圆肚，无脖颈折痕、无尖吻、无鼻子、无耳朵；
  * - 圆头偏上两侧微凸的鼠尾草绿瞳环大圆眼 + 黑亮大圆瞳仁 + 克制白高光；两眼下方一条略宽淡定的水平细嘴线；
@@ -61,11 +61,11 @@ const KB_PAL = Object.freeze({
 });
 
 /* ==================== 舞台布局 ==================== */
-// 键盘局部坐标（键位排布与其他皮肤同一套键距），整块键盘以 KB_SCALE 缩放后置于奶娃身前的「隐形站立桌」上
+// 键盘局部坐标（键位排布与其他皮肤同一套键距），整块键盘以 KB_SCALE 缩放后置于奶蛙身前的「隐形站立桌」上
 const UNIT = 0.172;
 const Z0 = 0.30;
 const DESK_DX = 0.38;
-// 奶娃是高挑的保龄球体型 + 短臂：键盘抬到皮带下沿高度（站立桌），短臂自然够到键位；
+// 奶蛙是高挑的保龄球体型 + 短臂：键盘抬到皮带下沿高度（站立桌），短臂自然够到键位；
 // 键盘整体落在皮带金扣之下、脚踝之上，粗壮小腿下段与外八三趾脚掌在键盘下方完整露出（不被键盘挡住）
 // 紧凑 65% 比例：整块键盘较上一版（0.74）缩短约 20%，并略右移，让左侧小鼠标与键盘之间留出清晰透明留白（屏幕投影零重叠）
 const KB_SCALE = 0.60;
@@ -164,7 +164,7 @@ function sdCapsule(x, y, z, ax, ay, az, bx, by, bz, ra, rb) {
   return Math.hypot(pax - bax * h, pay - bay * h, paz - baz * h) - mix(ra, rb, h);
 }
 
-/* ==================== 奶娃一体身躯解剖（严格按裸身标准基准图标定） ==================== */
+/* ==================== 奶蛙一体身躯解剖（严格按裸身标准基准图标定） ==================== */
 // 竖向轮廓半径剖面（y, r）：保龄球 / 水滴梨形——饱满圆润的拇指状穹顶小头（顶圆腮厚）→ 圆滚溜肩 → 大圆肚 → 圆润下摆收底
 const PROFILE = [
   [0.440, 0.000], [0.452, 0.150], [0.480, 0.262], [0.520, 0.338], [0.580, 0.405], [0.680, 0.462],
@@ -288,7 +288,7 @@ const LIP_Z = (() => {
   return (lo + hi) * 0.5;
 })();
 
-/** 奶娃一体身躯 SDF（身体局部坐标，地面 y=0，面朝 +z）。 */
+/** 奶蛙一体身躯 SDF（身体局部坐标，地面 y=0，面朝 +z）。 */
 export function evalNaiwaBodySDF(x, y, z) {
   const base = evalBodyBaseSDF(x, y, z);
   const b = NAIWA_BELLY;
@@ -1268,7 +1268,7 @@ export function computeNaiwaMouseGoal(mouseLocal, { dirX = 0, dirY = 0, click = 
 
 /* ---------- 待机：图 2 同款 3/4 朝左侧身站姿（右手扶肚皮、左手攥袋口） ---------- */
 export const NAIWA_STANCE = Object.freeze({
-  // 整只奶娃（连同双腿 / 脚掌）绕竖轴转向画面左前方约 -30°，圆头再多转约 -25°（图 2：嘴线落在脸部前缘轮廓上）
+  // 整只奶蛙（连同双腿 / 脚掌）绕竖轴转向画面左前方约 -30°，圆头再多转约 -25°（图 2：嘴线落在脸部前缘轮廓上）
   yaw: -0.52,
   neckYaw: -0.44,
   // 右手（屏幕左侧 L 臂）：自然弯曲轻扶在挺出的圆滚滚奶白大肚皮右前侧，贴合肚皮外表面保留极微小净空
@@ -1298,7 +1298,7 @@ export function naiwaShouldStandSideways(f = {}) {
 export const NAIWA_STANCE_RATE = Object.freeze({ enter: 3.2, exit: 9.0 });
 
 /**
- * 键鼠按需显隐（圣诞奶娃专属，不改 theme-kit 对其余角色的默认行为）：
+ * 键鼠按需显隐（圣诞奶蛙专属，不改 theme-kit 对其余角色的默认行为）：
  * - 待机 / AI 托腮 / 摸头 / 贴边躲猫猫 / 抓起时键盘与鼠标完全隐藏（显隐值 0、visible = false），呈现纯享潮玩站姿；
  * - 打字（held / 距最近一次按键 < keyHoldMs）时紧凑圣诞键盘以弹性缩放渐显（约 200ms）浮现在身前；
  * - 动鼠标（mouseDown / 距最近一次移动 < mouseHoldMs）时只有小鼠标独立弹出；停止约 1.4s 后各自平滑收起。
@@ -2473,7 +2473,7 @@ function plushMaterial({
   });
 }
 
-/** 奶娃一体身躯：明黄光滑公仔皮肤 + 柔和羽化奶白椭圆肚皮 + 淡定细嘴线（无鼻子） + 脊柱柔性弯曲。 */
+/** 奶蛙一体身躯：明黄光滑公仔皮肤 + 柔和羽化奶白椭圆肚皮 + 淡定细嘴线（无鼻子） + 脊柱柔性弯曲。 */
 function bodyMaterial(spine) {
   const P = NAIWA_BELLY_PATCH;
   return new THREE.ShaderMaterial({
@@ -2801,7 +2801,7 @@ function buildLegendAtlas(items, maxAniso = 8) {
   return { tex, cols, rows, size };
 }
 
-/* ==================== 3D 圣诞奶娃键盘宠主入口 ==================== */
+/* ==================== 3D 圣诞奶蛙键盘宠主入口 ==================== */
 export function createNaiwaLive(canvas) {
   const urlPerf = typeof location !== "undefined" ? new URLSearchParams(location.search).get("perf") : null;
   let tier = urlPerf === "low" || urlPerf === "high"
@@ -2946,7 +2946,7 @@ export function createNaiwaLive(canvas) {
   const mouse = mouseRig.group;
   scene.add(mouse);
 
-  /* ---------- 奶娃本体 + 圣诞装扮 ---------- */
+  /* ---------- 奶蛙本体 + 圣诞装扮 ---------- */
   const petRoot = new THREE.Group();
   petRoot.position.set(0, 0, PET_Z);
   petRoot.scale.setScalar(PET_SCALE);
@@ -3231,7 +3231,7 @@ export function createNaiwaLive(canvas) {
       bodyMat.uniforms.uHatAO.value = hw.hideNative ? 0 : 1;
     },
   });
-  // 圣诞奶娃专属暖雪花 / 暖金 Zzz / 思考泡（摸头呼噜时飘出暖心雪花星光）
+  // 圣诞奶蛙专属暖雪花 / 暖金 Zzz / 思考泡（摸头呼噜时飘出暖心雪花星光）
   const ipVfx = createIpVfxController(scene, {
     motif: "frost",
     scale: NAIWA_VFX.scale,

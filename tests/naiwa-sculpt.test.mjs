@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * 圣诞奶娃（Santa Naiwa）1:1 雕塑级几何零穿模专项单测（与 src/pet/live3d-naiwa.js 共用同一套纯函数姿态求解）：
+ * 圣诞奶蛙（Santa Naiwa）1:1 雕塑级几何零穿模专项单测（与 src/pet/live3d-naiwa.js 共用同一套纯函数姿态求解）：
  * - 解剖 / 配色 1:1 对照图 1（裸身）+ 图 2（圣诞版）：饱满圆润拇指状穹顶头、鼠尾草绿大眼 + 黑亮大瞳、紧凑 3 瓣小胡子、贴头圣诞帽、
  *   交叠披肩围领、敞怀圆挺大肚皮、皮带正下方无竖白条、黑亮皮带 + 金扣镂空零白绒、四指肉爪 / 外八三趾脚；
  * - 图 2 同款 3/4 朝左侧身待机（yaw -28°~-36°，右手扶肚、左手攥袋口）与打字 / 动鼠标平滑回正、袋口束口褶自然垂搭左肩；
@@ -1221,7 +1221,7 @@ test("standing-desk keyboard: the coat, belt and buckle never touch the keyboard
 });
 
 test("compact keyboard: on screen the mouse sits fully left of the keyboard with a clear transparent gap (zero overlap, zero touching)", () => {
-  // 紧凑 65%：键盘较 90a7a13（kbScale 0.74）缩短 18%~22%，键鼠整体与奶娃身体居中
+  // 紧凑 65%：键盘较 90a7a13（kbScale 0.74）缩短 18%~22%，键鼠整体与奶蛙身体居中
   assert.ok(L.kbScale / 0.74 >= 0.78 && L.kbScale / 0.74 <= 0.82, `keyboard shortened 18-22% (scale ${L.kbScale})`);
   const VW = 560, VH = 520;
   const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, VW / VH, 0.1, 60);
@@ -1309,7 +1309,7 @@ test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiw
   assert.ok(!ids.includes("doll"));
   assert.equal(ids.length, 7);
   const naiwa = SKINS.find((s) => s.id === "naiwa");
-  assert.equal(naiwa.name, "圣诞奶娃");
+  assert.equal(naiwa.name, "圣诞奶娃");  // skins.js 展示名在 v1.9.1 统一更名「圣诞奶蛙」时同步
   assert.equal(naiwa.live3d, "naiwa");
   for (const legacy of ["doll", "hoodie", "santa_naiwa"]) {
     assert.equal(LEGACY_SKIN_ALIASES[legacy], "naiwa");
@@ -1464,7 +1464,7 @@ test("on-demand desk: idle / AI thinking / petting / edge-peek / grabbed / aslee
     assert.ok(tr.every((s) => s.kb === 0 && s.mouse === 0), `${name}: keyboard and mouse stay hidden`);
   }
   const src = read("src/pet/live3d-naiwa.js");
-  // 引擎：显隐值 0 时 visible = false（零遮挡亮黄小腿与三趾脚），默认 createKeyboardReveal 不再驱动奶娃（其余角色行为零改动）
+  // 引擎：显隐值 0 时 visible = false（零遮挡亮黄小腿与三趾脚），默认 createKeyboardReveal 不再驱动奶蛙（其余角色行为零改动）
   assert.match(src, /if \(st\.val <= 0\.004\) \{\s*obj\.visible = false;/);
   assert.ok(!src.includes("createKeyboardReveal"), "Santa Naiwa uses its own on-demand reveal");
   assert.match(src, /deskOn = naiwaDeskDemand\(\{ show, typing, mousing, petting, peeking: peeking \|\| ep\.amt > 0\.02, grabbed, asleep \}\)/);
