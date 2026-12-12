@@ -2,8 +2,9 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * 圣诞奶娃（Santa Naiwa）1:1 雕塑级几何零穿模专项单测（与 src/pet/live3d-naiwa.js 共用同一套纯函数姿态求解）：
- * - 解剖 / 配色 1:1 对照图 1（裸身）+ 图 2（圣诞版）：饱满圆润拇指状穹顶头、鼠尾草绿大眼 + 黑亮大瞳、紧凑 3 瓣小胡子、贴头圣诞帽、
+ * 圣诞奶蛙（Santa Naiwa）1:1 雕塑级几何零穿模专项单测（与 src/pet/live3d-naiwa.js 共用同一套纯函数姿态求解）：
+ * - 解剖 / 配色 1:1 对照图 1（裸身）+ 图 2（圣诞版）：饱满圆润拇指状穹顶头、鼠尾草绿大眼 + 黑亮大瞳、平直长嘴线 + 宽厚云朵胡、贴头圣诞帽、
+ * - 侧身待机主相机投影头帽像素地标 1:1 对齐圣诞奶蛙原图（额高 / 帽檐倾角 / 帽尾外飘角 / 绒球 / 嘴线后端）；光滑厚毛毡帽檐与绒球、帽身仅 1 道弯折褶、
  *   交叠披肩围领、敞怀圆挺大肚皮、皮带正下方无竖白条、黑亮皮带 + 金扣镂空零白绒、四指肉爪 / 外八三趾脚；
  * - 图 2 同款 3/4 朝左侧身待机（yaw -28°~-36°，右手扶肚、左手攥袋口）与打字 / 动鼠标平滑回正、袋口束口褶自然垂搭左肩；
  * - 侧身待机 / 打字 / 动鼠标 / AI 托腮 / 密码捂眼 / 贴边躲猫猫 / 待机小动作全部姿态 headPen === 0、torsoPen === 0、handTorsoPen === 0；
@@ -27,6 +28,8 @@ import {
   NAIWA_CAMERA,
   NAIWA_COAT,
   NAIWA_COLLAR,
+  NAIWA_DESK,
+  NAIWA_LIP,
   NAIWA_EDGE_PEEK,
   NAIWA_EYE,
   NAIWA_FRONT_EDGE_MAIN,
@@ -68,6 +71,7 @@ import {
   evalNaiwaDepth,
   evalNaiwaEyePose,
   evalNaiwaHeadShift,
+  evalNaiwaHatConeRadius,
   evalNaiwaHatCurve,
   evalNaiwaHatSDF,
   evalNaiwaLegRadius,
@@ -77,6 +81,15 @@ import {
   evalNaiwaSackNeckCurve,
   evalNaiwaSackNeckRadius,
   evalNaiwaSackSDF,
+  evalNaiwaSackShellSDF,
+  evalNaiwaSackCavitySDF,
+  evalNaiwaSackFold,
+  evalNaiwaSackBunchCrease,
+  evalNaiwaHatFold,
+  buildNaiwaGiftGeometry,
+  NAIWA_GIFT_CRAFT,
+  NAIWA_HAT_FOLDS,
+  NAIWA_SACK_DETAIL,
   evalNaiwaSleeveRadius,
   evalNaiwaTrimBeltLift,
   isInNaiwaCoatOpening,
@@ -89,6 +102,9 @@ import {
   naiwaSackBunchMatrix,
   naiwaSackToBody,
   naiwaShouldStandSideways,
+  naiwaDeskDemand,
+  naiwaDeskRevealSettled,
+  stepNaiwaDeskReveal,
 } from "../src/pet/live3d-naiwa.js";
 import { NATIVE_HEADWEAR_RULES, createDesignerMouse3D, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
 import { LEGACY_LIVE3D_ALIASES } from "../src/pet/live3d.js";
@@ -138,8 +154,8 @@ function hatClearance(pHeadBind) {
   return Math.min(d, q.distanceTo(POM_HAT) - NAIWA_HAT.pomR * 1.10);
 }
 
-/* ---------- 白绒边 / 围领 / 红毡卷边：胶囊链（中心线 + 逐截面最大半径） ---------- */
-const TUBES = ["trim", "collar", "openLip"].flatMap((k) => GEOS[k].userData.tubes.map((t) => {
+/* ---------- 白绒边 / 披肩领圈：胶囊链（中心线 + 逐截面最大半径） ---------- */
+const TUBES = ["trim", "collar"].flatMap((k) => GEOS[k].userData.tubes.map((t) => {
   const c = t.centers.map((a) => V(...a));
   const lo = V(Infinity, Infinity, Infinity), hi = V(-Infinity, -Infinity, -Infinity);
   for (let i = 0; i < c.length; i++) {
@@ -479,7 +495,7 @@ const AUDIT = ALL.map((sc) => ({ sc, r: auditPose(sc) }));
 
 /* ==================== 测试 ==================== */
 
-test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage-green eyes, wide mouth line above a compact 3-lobe goatee", () => {
+test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage-green eyes, long flat mouth line right above a wide cloud beard", () => {
   assert.equal(NAIWA_PALETTE.skin, "#FFCF3D");
   assert.equal(NAIWA_PALETTE.belly, "#F2DFC4");
   assert.equal(NAIWA_PALETTE.iris, "#8AB26B");
@@ -539,17 +555,32 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), sage
     const e = evalNaiwaEyePose(s);
     assert.ok(Math.sign(e.x) === s && e.nz > 0.8 && e.y > NAIWA_MOUTH.y + 0.08);
   }
-  // 略宽淡定的水平嘴线清晰位于胡子上方；紧凑 3 瓣小山羊胡上宽下收、收在下颌内侧（不蓬出脖颈）
+  // 五官 1:1 比例（裸身正面基准图像素实测：眼心→头顶 ≈ 1.4D、眼心→嘴线 ≈ 0.96D、嘴宽 / 嘴线处脸宽 ≈ 0.37）
+  const eyeD = 2 * NAIWA_EYE.r;
+  const eyeToTop = (NAIWA_BODY.topY - NAIWA_EYE.y) / eyeD, eyeToMouth = (NAIWA_EYE.y - NAIWA_MOUTH.y) / eyeD;
+  const mouthShare = NAIWA_MOUTH.halfW / evalNaiwaProfile(NAIWA_MOUTH.y);
+  console.log(`[naiwa face gate] eyeCentre→headTop=${eyeToTop.toFixed(2)}D eyeCentre→mouth=${eyeToMouth.toFixed(2)}D mouthWidth/faceWidth=${mouthShare.toFixed(3)}`);
+  assert.ok(eyeToTop > 1.30 && eyeToTop < 1.60, `eyes sit high on the round dome (${eyeToTop.toFixed(2)}D below the top)`);
+  assert.ok(eyeToMouth > 0.78 && eyeToMouth < 0.98, `flat mouth line sits right under the eyes (${eyeToMouth.toFixed(2)}D)`);
+  assert.ok(mouthShare > 0.36 && mouthShare < 0.46, `long calm mouth line (${(mouthShare * 100).toFixed(1)}% of the face width)`);
+  // 平直淡定的水平嘴线清晰位于胡子上方；蓬松多瓣羊羔绒云朵胡紧贴嘴线正下方起始、上宽下收，宽厚稳托下巴
   assert.equal(NAIWA_BEARD_LOBES.length, 3);
-  assert.ok(NAIWA_MOUTH.halfW >= 0.085, "slightly wide mouth line");
+  assert.ok(NAIWA_MOUTH.halfW >= 0.11, "long mouth line");
   const top = NAIWA_BEARD_LOBES.filter((l) => l.y > 1.75);
   const bottom = NAIWA_BEARD_LOBES.filter((l) => l.y <= 1.75);
   assert.equal(top.length, 2);
   assert.equal(bottom.length, 1);
   for (const l of NAIWA_BEARD_LOBES) {
     assert.ok(l.y + l.ry < NAIWA_MOUTH.y - 0.004, "beard sits under the mouth line");
-    assert.ok(Math.abs(l.x) + l.rx < evalNaiwaProfile(l.y) * 0.78, "beard stays tucked inside the jaw / neck width");
+    assert.ok(Math.abs(l.x) + l.rx < evalNaiwaProfile(l.y) * 0.85, "beard stays inside the jaw / neck width");
   }
+  assert.ok(Math.max(...top.map((l) => l.y + l.ry)) > NAIWA_MOUTH.y - 0.035, "beard starts right under the mouth line (no empty yellow band)");
+  // 云朵胡整体宽度（SDF 实测）≥ 嘴线处脸宽的 70%
+  let bx0 = Infinity, bx1 = -Infinity;
+  for (let x = -0.3; x <= 0.3; x += 0.004) for (let z = 0.0; z <= 0.5; z += 0.01) if (evalNaiwaBeardSDF(x, 1.775, z) < 0) { bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); }
+  const beardShare = (bx1 - bx0) / (2 * evalNaiwaProfile(NAIWA_MOUTH.y));
+  console.log(`[naiwa face gate] cloudBeardWidth=${(bx1 - bx0).toFixed(3)} (${(beardShare * 100).toFixed(1)}% of the face width)`);
+  assert.ok(beardShare > 0.70, `wide plush cloud beard (${(beardShare * 100).toFixed(1)}%)`);
   const topW = Math.max(...top.map((l) => Math.abs(l.x) + l.rx));
   assert.ok(bottom[0].rx < topW, "wide at the top, slightly narrower at the bottom");
   const src = read("src/pet/live3d-naiwa.js");
@@ -664,6 +695,76 @@ test("side-standing idle side-eye: both black pupils glance right toward the vie
   const src = read("src/pet/live3d-naiwa.js");
   assert.ok(src.includes("NAIWA_STANCE.gazeX * sideW") && src.includes("S.gazeX += (gx - S.gazeX) * ease(dt, 18)"), "side-eye is weighted by the side stance and eased");
   assert.ok(src.includes("clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}"), "shader pupil uses the shared gaze clamp");
+});
+
+/* ---------- 侧身待机主相机投影：圣诞奶蛙原图头帽像素地标 1:1 校准（与 50% 叠图校准同一套量纲：近眼屏幕直径 D） ---------- */
+function measureNaiwaStanceHeadLandmarks() {
+  const W = 560, H = 520;
+  const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, W / H, 0.1, 60);
+  cam.position.set(...NAIWA_CAMERA.pos);
+  cam.lookAt(V(...NAIWA_CAMERA.look));
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  const pz = NAIWA_NECK.pivotZ;
+  const headM = new Matrix4().makeTranslation(0, 0, L.petZ)
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.yaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, pz))
+    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.neckYaw))
+    .multiply(new Matrix4().makeTranslation(0, 0, -pz));
+  const px = (p) => {
+    const q = p.clone().applyMatrix4(headM).project(cam);
+    return { x: ((q.x + 1) / 2) * W, y: ((1 - q.y) / 2) * H };
+  };
+  const e = evalNaiwaEyePose(1);
+  const ec = V(e.x, e.y, e.z);
+  const eye = px(ec);
+  const D = px(ec.clone().add(V(0, -NAIWA_EYE.r, 0))).y - px(ec.clone().add(V(0, NAIWA_EYE.r, 0))).y;
+  const rel = (p) => ({ x: (p.x - eye.x) / D, y: (p.y - eye.y) / D });
+  // 帽檐底缘：近眼正上方 ±0.2D 屏幕列内（近侧半圈）最低的白绒帽檐顶点
+  const brim = GEOS.hatBrim.attributes.position.array;
+  let brimLow = -Infinity;
+  const edge = new Map();
+  for (let i = 0; i < brim.length; i += 3) {
+    const b = naiwaHatToBody(V(brim[i], brim[i + 1], brim[i + 2]));
+    const s = px(b);
+    if (b.x > 0 && Math.abs(s.x - eye.x) < 0.2 * D && s.y < eye.y) brimLow = Math.max(brimLow, s.y);
+    // 只看朝向相机的近侧半圈（远侧半圈藏在圆头后面）
+    if (b.x < 0) continue;
+    const col = Math.round((s.x - eye.x) / (0.1 * D));
+    edge.set(col, Math.max(edge.get(col) ?? -Infinity, s.y));
+  }
+  const forehead = (eye.y - D / 2 - brimLow) / D;
+  // 帽檐后段贴合斜角：近眼右侧 1.0D~2.6D 屏幕列内帽檐下缘包络的直线拟合
+  const pts = [...edge.entries()].filter(([c]) => c >= 10 && c <= 26).map(([c, y]) => [c * 0.1, (y - eye.y) / D]);
+  const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+  const slope = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0);
+  const brimBack = (Math.atan(slope) * 180) / Math.PI;
+  // 红绒帽冠屏幕最高点 → 大绒球中心：帽尾外飘斜角
+  const crown = GEOS.hatCrown.attributes.position.array;
+  let top = { x: 0, y: Infinity };
+  for (let i = 0; i < crown.length; i += 3) {
+    const s = px(naiwaHatToBody(V(crown[i], crown[i + 1], crown[i + 2])));
+    if (s.y < top.y) top = s;
+  }
+  const pomC = naiwaHatToBody(evalNaiwaPompomCenter(V()));
+  const pom = px(pomC);
+  const pomD = (px(pomC.clone().add(V(0, -NAIWA_HAT.pomR, 0))).y - px(pomC.clone().add(V(0, NAIWA_HAT.pomR, 0))).y) / D;
+  const tailDeg = (Math.atan2(pom.y - top.y, pom.x - top.x) * 180) / Math.PI;
+  const mR = px(V(NAIWA_MOUTH.halfW, NAIWA_MOUTH.y, evalNaiwaBodyFrontZ(NAIWA_MOUTH.halfW, NAIWA_MOUTH.y)));
+  return { D, forehead, brimBack, tailDeg, pomD, pom: rel(pom), top: rel(top), mouthR: rel(mR) };
+}
+
+test("1:1 pixel landmarks vs the Santa Naiwa reference (side-standing idle): low round forehead, eyes under the brim, mouth end below the near eye, 30°-ish brim wrap, ~50° flared tail + big pompom", () => {
+  const m = measureNaiwaStanceHeadLandmarks();
+  const f = (v) => v.toFixed(2);
+  console.log(`[naiwa 1:1 gate] nearEyeD=${f(m.D)}px forehead/D=${f(m.forehead)} brimBack=${m.brimBack.toFixed(1)}° crownTop→pompom=${m.tailDeg.toFixed(1)}° pompomD/eyeD=${f(m.pomD)} pompom=(${f(m.pom.x)},${f(m.pom.y)})D crownTop=(${f(m.top.x)},${f(m.top.y)})D mouthEnd=(${f(m.mouthR.x)},${f(m.mouthR.y)})D`);
+  // 原图实测（近眼 D 归一）：可见明黄额高 0.70D、帽檐后段倾角 34°、帽冠→绒球 52°、嘴线后端在近眼中心左下 ≈ (-0.5, +1.1)D
+  assert.ok(m.forehead > 0.40 && m.forehead < 0.75, `short round yellow forehead above the near eye (${f(m.forehead)}D)`);
+  assert.ok(m.brimBack > 26 && m.brimBack < 38, `brim wraps back-down along the round head (${m.brimBack.toFixed(1)}°)`);
+  assert.ok(m.tailDeg > 44 && m.tailDeg < 60, `hat tail flares out ~45–55° from the tall crown to the pompom (${m.tailDeg.toFixed(1)}°)`);
+  assert.ok(m.top.y < -2.4, `tall felt crown (${f(m.top.y)}D above the near eye)`);
+  assert.ok(m.pom.x > 3.2, `pompom swings out to the back-right, clear of the ear (${f(m.pom.x)}D)`);
+  assert.ok(m.mouthR.x > -0.95 && m.mouthR.x < -0.2 && m.mouthR.y > 0.6 && m.mouthR.y < 1.25, `mouth line reaches under the front half of the near eye (${f(m.mouthR.x)},${f(m.mouthR.y)})`);
 });
 
 test("all Santa Naiwa sculpt meshes are NaN-free, non-degenerate and FLIP === 0 (high + low tier)", () => {
@@ -844,7 +945,59 @@ test("typing / mouse / AI / shield / peek / pet / cheer turn the body square to 
   assert.ok(neckTop < NAIWA_ARM.shoulderY + 0.30, `held sack neck lies flat over the shoulder (top ${neckTop.toFixed(3)})`);
 });
 
-test("Santa hat hugs the round head: full-width brim tipped up at the front over a high rounded forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
+test("gripped 5-pleat sack flounce hangs fully in front of the left front lapel trim: zero white fur inside the open wine cavity", () => {
+  // 攥握态（侧身待机）布兜：束结 + 5 褶空心布筒（内腔按实心填满计算，任何白绒顶点落进敞口暗腔都算穿模）
+  const S = NAIWA_SACK_NECK;
+  const T = V(...S.tail);
+  const L = T.length();
+  const M = naiwaSackBunchMatrix(1);
+  const inv = M.clone().invert();
+  // 保守外包络：束结椭球 ∪ 褶脊最大外鼓（×1.12）的张口布筒，敞口下摆荷叶边 +8%
+  const envelope = (l) => {
+    const hu = l.dot(T) / (L * L);
+    const h = clamp(hu, 0, 1);
+    const radial = l.clone().addScaledVector(T, -h).length();
+    let tube = radial - (S.tailR0 + (S.tailR1 - S.tailR0) * Math.pow(h, 0.95)) * 1.12;
+    if (hu > 1.08) tube = Math.max(tube, (hu - 1.08) * L);
+    if (hu < 0) tube = Math.max(tube, -hu * L);
+    const e = Math.hypot(l.x / S.bunch[0], l.y / S.bunch[1], l.z / S.bunch[2]);
+    return { tube, knot: (e - 1) * Math.min(...S.bunch) };
+  };
+  // 1) 前襟白绒边全部真实网格顶点 → 布兜实心外包络：零进入，保持正净空
+  const trimPos = GEOS.trim.attributes.position.array, trimNor = GEOS.trim.attributes.normal.array;
+  let minEnv = Infinity, minTube = Infinity, inside = 0;
+  for (let k = 0; k < trimPos.length; k += 3) {
+    const l = V(trimPos[k], trimPos[k + 1], trimPos[k + 2]).applyMatrix4(inv);
+    const { tube, knot } = envelope(l);
+    minTube = Math.min(minTube, tube);
+    minEnv = Math.min(minEnv, tube, knot);
+    if (Math.min(tube, knot) < 0) inside++;
+  }
+  // 2) 布兜（束结 + 5 褶布筒 + 内腔）全部顶点 → 白绒边真实网格（最近顶点法向符号距离）：全部在绒边外侧
+  const bunchPos = GEOS.sackBunch.attributes.position.array;
+  let minBunch = Infinity, bunchIn = 0;
+  for (let k = 0; k < bunchPos.length; k += 3) {
+    const p = V(bunchPos[k], bunchPos[k + 1], bunchPos[k + 2]).applyMatrix4(M);
+    let bd = Infinity, bi = -1;
+    for (let j = 0; j < trimPos.length; j += 3) {
+      const dx = p.x - trimPos[j], dy = p.y - trimPos[j + 1], dz = p.z - trimPos[j + 2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bd) { bd = d2; bi = j; }
+    }
+    const side = (p.x - trimPos[bi]) * trimNor[bi] + (p.y - trimPos[bi + 1]) * trimNor[bi + 1] + (p.z - trimPos[bi + 2]) * trimNor[bi + 2];
+    const d = Math.sign(side) * Math.sqrt(bd);
+    minBunch = Math.min(minBunch, d);
+    if (d < 0) bunchIn++;
+  }
+  console.log(`[naiwa flounce gate] trimVerts→bunchEnvelope min=${minEnv.toFixed(4)} trimVerts→pleatedTube min=${minTube.toFixed(4)} trimVertsInside=${inside} sackBunchVerts→trim min=${minBunch.toFixed(4)} sackBunchVertsInside=${bunchIn}`);
+  assert.equal(inside, 0, "no white lapel trim vertex inside the gripped sack bunch / open flounce cavity");
+  assert.ok(minEnv > 0.001, `lapel trim keeps a positive clearance from the gripped sack bunch (${minEnv.toFixed(4)})`);
+  assert.ok(minTube > 0.008, `pleated flounce tube hangs clearly in front of the lapel trim (${minTube.toFixed(4)})`);
+  assert.equal(bunchIn, 0, "no sack bunch vertex sinks into the white lapel trim");
+  assert.ok(minBunch > 0.002, `sack bunch vertices stay outside the lapel trim (${minBunch.toFixed(4)})`);
+});
+
+test("Santa hat hugs the round head: smooth full-width brim wrapped back-down along the low round forehead, no bald crown, zero eye occlusion, soft drooping body (no tall hollow hook)", () => {
   const brim = GEOS.hatBrim.attributes.position.array;
   let minX = Infinity, maxX = -Infinity, sumX = 0;
   for (let i = 0; i < brim.length; i += 3) {
@@ -855,9 +1008,17 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   }
   const centre = sumX / (brim.length / 3);
   assert.ok(Math.abs(centre) < 0.01, `brim must be centred (centre x=${centre.toFixed(3)})`);
-  // 略向右后斜扣（不歪成高帽）
-  // 前缘明显抬高、向后右仰扣（图 2：帽檐从额头上方斜向脑后下沿）
-  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < -0.30 && NAIWA_HAT.tiltX > -0.50, "brim tipped up at the front, toward the back-right");
+  // 略向右后斜扣（不歪成高帽）；帽檐圈中心后移、顺着圆额头向后下方紧裹（圣诞奶蛙原图：额前贴着眼上缘、脑后压到后颈上沿）
+  assert.ok(NAIWA_HAT.tiltZ < 0 && NAIWA_HAT.tiltZ > -0.16 && NAIWA_HAT.tiltX < -0.45 && NAIWA_HAT.tiltX > -0.60, "brim wrapped back-down along the round forehead, toward the back-right");
+  assert.ok(NAIWA_HAT.brimZ < evalNaiwaHeadShift(NAIWA_HAT.brimY) - 0.04, "brim ring centre sits back on the skull (front edge hugs the forehead instead of floating like a headband)");
+  // 帽檐圈中心线贴头：前额段（帽子局部 +z 半圈）中心线离头皮 ≤ 0.06（旧版 0.081 悬浮发箍感）
+  let ringFloat = 0;
+  for (let i = 0; i <= 16; i++) {
+    const th = (i / 16) * Math.PI;
+    const c = naiwaHatToBody(V(Math.cos(th) * NAIWA_HAT.brimR, 0, Math.sin(th) * NAIWA_HAT.brimRz));
+    ringFloat = Math.max(ringFloat, evalNaiwaBodySDF(c.x, c.y, c.z));
+  }
+  assert.ok(ringFloat < 0.06, `front brim hugs the forehead (centre-line float ${ringFloat.toFixed(3)})`);
   const headAtEyes = evalNaiwaProfile(NAIWA_EYE.y);
   assert.ok(maxX - minX > headAtEyes * 2.1, `brim wraps the full head width (${(maxX - minX).toFixed(3)} vs head ${(headAtEyes * 2).toFixed(3)})`);
   // 不露光脑门：帽檐以上的全部头顶表面都被帽冠 / 帽檐包住
@@ -886,8 +1047,9 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
     }
     const gap = lowest - (e.y + NAIWA_EYE.r);
     assert.ok(minD > 0.005, `eye ${s}: brim must not touch the eye (${minD.toFixed(4)})`);
-    // 图 2：帽檐前缘抬高，双眼上方露出一段饱满圆润的明黄额头（约 0.6~1.0 个眼球直径），但帽檐仍压在头顶前沿（不高到秃顶）
-    assert.ok(gap > 0.06 && gap < 0.15, `eye ${s}: high rounded yellow forehead between the eye and the brim (gap=${gap.toFixed(4)})`);
+    // 圣诞奶蛙原图：眼上缘到白绒帽檐底缘只露一小段矮圆明黄额头（3D 竖直间隙 0.30~0.55 个眼球直径；
+    // 侧身屏幕投影实测 ≈ 0.55~0.70×，见 1:1 像素地标单测），帽檐仍压住头顶（零秃顶）
+    assert.ok(gap > 0.04 && gap < 0.09, `eye ${s}: short round yellow forehead between the eye and the brim (gap=${gap.toFixed(4)})`);
     console.log(`[naiwa hat gate] eye=${s} eyeClearance=${minD.toFixed(4)} foreheadAboveEye=${gap.toFixed(4)} (${(gap / (2 * NAIWA_EYE.r)).toFixed(2)}x eye diameter)`);
   }
   // 帽身贴头：帽冠最高点距头顶 < 0.30（不高高拱起），帽身沿后脑右侧软糯垂落：帽身中段与头 / 帽檐之间无大空隙、零穿头
@@ -898,7 +1060,7 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   let maxGap = 0, minGap = Infinity;
   for (let u = 0.30; u <= 0.75; u += 0.05) {
     const c = naiwaHatToBody(evalNaiwaHatCurve(u));
-    const rr = NAIWA_HAT.tailR0 + (NAIWA_HAT.tailR1 - NAIWA_HAT.tailR0) * Math.pow(u, 0.9);
+    const rr = evalNaiwaHatConeRadius(u);
     const toHead = evalNaiwaBodySDF(c.x, c.y, c.z) - rr;
     const toBrim = brimClearance(naiwaBodyToHat(c)) - rr;
     maxGap = Math.max(maxGap, Math.min(toHead, toBrim));
@@ -907,11 +1069,14 @@ test("Santa hat hugs the round head: full-width brim tipped up at the front over
   console.log(`[naiwa hat gate] brimWidth=${(maxX - minX).toFixed(3)} headWidthAtEyes=${(headAtEyes * 2).toFixed(3)} baldExposed=${exposed}/${total} crownRise=${(crownTop - NAIWA_BODY.topY).toFixed(3)} tailGapMax=${maxGap.toFixed(3)} tailHeadClearance=${minGap.toFixed(3)}`);
   assert.ok(minGap > 0, "hat body never sinks into the head");
   assert.ok(maxGap < 0.12, `drooping hat body stays close to the head (no hollow hook, gap ${maxGap.toFixed(3)})`);
-  // 大号绒球垂在头侧后下方（低于帽冠、高于肩头），与红绒帽尖紧实衔接
+  // 大号绒球从高挺帽冠舒展外飘到头侧后方（低于帽冠、高于肩头），与红绒帽尖紧实衔接，且离开头侧 / 耳旁留出灵动空隙（不死贴后颈）
   const pom = naiwaHatToBody(evalNaiwaPompomCenter(V()));
   assert.ok(pom.y < NAIWA_HAT.brimY && pom.y > NAIWA_ARM.shoulderY + 0.3, `pompom hangs beside / behind the head (y=${pom.y.toFixed(3)})`);
   assert.ok(evalNaiwaPompomCenter(V()).distanceTo(evalNaiwaHatCurve(1)) < NAIWA_HAT.pomR, "pompom joins the hat tip");
-  assert.ok(NAIWA_HAT.pomR >= 0.11, "big fluffy pompom");
+  assert.ok(NAIWA_HAT.pomR >= 0.118, "bigger round pompom");
+  const pomHead = evalNaiwaBodySDF(pom.x, pom.y, pom.z) - NAIWA_HAT.pomR;
+  console.log(`[naiwa hat gate] ringFloat=${ringFloat.toFixed(3)} pompom=${fmt(pom)} pompom→head gap=${pomHead.toFixed(3)}`);
+  assert.ok(pomHead > 0.10, `pompom flares out clear of the head side / ear (${pomHead.toFixed(3)})`);
 });
 
 /** 礼盒（含顶部蝴蝶结余量）的有向包围盒 SDF（身体绑定空间）。 */
@@ -940,11 +1105,183 @@ test("pompom keeps clear spacing from the sack neck, sack and gift boxes in the 
   // 双礼盒：后上方大号奶白礼盒 + 前侧小号苔绿礼盒
   const cream = NAIWA_GIFTS.cream, moss = NAIWA_GIFTS.moss;
   assert.ok(cream.size[0] * cream.size[1] * cream.size[2] > moss.size[0] * moss.size[1] * moss.size[2] * 1.8, "big cream box + small moss box");
-  assert.ok(cream.pos[1] > moss.pos[1] && cream.pos[2] < moss.pos[2], "cream box sits behind / above, moss box in front");
+  // 世界空间（身体绑定）：奶白大礼盒在后上方，苔绿小礼盒在前下方（各自袋口局部高度按零穿出袋壁调优）
+  const creamW = naiwaSackToBody(V(...cream.pos)), mossW = naiwaSackToBody(V(...moss.pos));
+  assert.ok(creamW.y > mossW.y && creamW.z < mossW.z && cream.pos[2] < moss.pos[2], "cream box sits behind / above, moss box in front");
   // 沉甸甸大礼袋：下缘垂到臀侧（低于皮带），袋身比上一版更饱满
   const low = naiwaSackToBody(V(0, -0.42, 0));
   assert.ok(low.y < NAIWA_COAT.beltY + 0.1, "heavy sack sags down to the hip");
   assert.ok(NAIWA_SACK.scale >= 1.1);
+});
+
+test("collectible craft: Santa hat bend creases + drape folds, cloudy fleece brim / pompom, draped sack folds, rolled rim + deep pocket, pleated flounce, beveled lidded gift boxes with 3D bows", () => {
+  // ---- 帽子：拐弯内侧挤压褶 + 顺帽尾垂落布褶（只向内雕刻），折痕烘焙为暖酒红 AO ----
+  let maxPinch = 0, minDepth = Infinity;
+  for (let i = 0; i <= 60; i++) {
+    const u = 0.2 + (i / 60) * 0.75;
+    const c = evalNaiwaHatCurve(u);
+    const r = evalNaiwaHatConeRadius(u);
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 12) {
+      const p = c.clone().add(V(Math.cos(a) * r, Math.sin(a) * r * 0.7, Math.sin(a) * r * 0.7));
+      const f = evalNaiwaHatFold(p.x, p.y, p.z);
+      minDepth = Math.min(minDepth, f.depth);
+      if (Math.abs(u - NAIWA_HAT_FOLDS.pinchU) < NAIWA_HAT_FOLDS.pinchW) maxPinch = Math.max(maxPinch, f.depth);
+    }
+  }
+  const crownAO = GEOS.hatCrown.attributes.aAO.array;
+  const creaseVerts = Array.from(crownAO).filter((v) => v > 0.45).length;
+  // ---- 羊羔绒帽檐 / 大绒球：云朵团簇 AO（凹隙暗、绒团亮），绒球真实网格不超出解析间隙半径 ----
+  const stats = (arr) => { let mx = 0, sum = 0; for (const v of arr) { mx = Math.max(mx, v); sum += v; } return { mx, mean: sum / arr.length }; };
+  const brimAO = stats(GEOS.hatBrim.attributes.aAO.array), pomAO = stats(GEOS.pompom.attributes.aAO.array);
+  const pomPos = GEOS.pompom.attributes.position.array;
+  let pomMaxR = 0, pomMinR = Infinity;
+  for (let i = 0; i < pomPos.length; i += 3) { const l = Math.hypot(pomPos[i], pomPos[i + 1], pomPos[i + 2]); pomMaxR = Math.max(pomMaxR, l); pomMinR = Math.min(pomMinR, l); }
+  console.log(`[naiwa craft gate] hat pinchDepth=${maxPinch.toFixed(4)} minFoldDepth=${minDepth.toFixed(4)} creaseVerts=${creaseVerts} · brimAO max/mean=${brimAO.mx.toFixed(2)}/${brimAO.mean.toFixed(3)} pomAO max/mean=${pomAO.mx.toFixed(2)}/${pomAO.mean.toFixed(3)} pomR=${(pomMinR / NAIWA_HAT.pomR).toFixed(3)}..${(pomMaxR / NAIWA_HAT.pomR).toFixed(3)}xR`);
+  assert.ok(minDepth >= 0, "hat folds only carve inward (never bulge toward the head / arms)");
+  assert.ok(maxPinch > 0.012, `visible pinched crease on the inner bend (${maxPinch.toFixed(4)})`);
+  assert.ok(creaseVerts > 200, `crease AO baked into the felt crown (${creaseVerts})`);
+  assert.ok(brimAO.mx > 0.3 && brimAO.mean < 0.2 && pomAO.mx > 0.3 && pomAO.mean < 0.2, "needle-felt fleece: soft warm micro-crevice AO between bright tufts");
+  // 光滑圆润的厚毛毡：绒球真实网格半径起伏 < 3%（旧版 ±5% 菜花 / 爆米花坑洼边），帽檐截面半径起伏 < 6%（95% 以上光滑轮廓线）
+  assert.ok(pomMaxR <= NAIWA_HAT.pomR * 1.03 && pomMaxR - pomMinR < NAIWA_HAT.pomR * 0.03, "smooth round felt pompom silhouette (no cauliflower lumps)");
+  {
+    const bp = GEOS.hatBrim.attributes.position.array;
+    let lo = Infinity, hi = 0;
+    for (let i = 0; i < bp.length; i += 3) {
+      const th = Math.atan2(bp[i + 2] / NAIWA_HAT.brimRz, bp[i] / NAIWA_HAT.brimR);
+      const cx = Math.cos(th) * NAIWA_HAT.brimR, cz = Math.sin(th) * NAIWA_HAT.brimRz;
+      const d = Math.hypot(bp[i] - cx, bp[i + 1], bp[i + 2] - cz) / NAIWA_HAT.brimTube;
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
+    console.log(`[naiwa craft gate] smooth felt: brimTube r/R=${lo.toFixed(3)}..${hi.toFixed(3)} pompom r/R=${(pomMinR / NAIWA_HAT.pomR).toFixed(3)}..${(pomMaxR / NAIWA_HAT.pomR).toFixed(3)}`);
+    assert.ok(lo > 0.80 && hi < 1.20, `smooth thick felt brim cushion (tube r/R ${lo.toFixed(3)}..${hi.toFixed(3)})`);
+  }
+  // 帽身只有 1 道自然宽柔的弯折内侧挤压折痕（单峰，零并排刻槽）
+  {
+    const prof = [];
+    for (let i = 0; i <= 150; i++) {
+      const u = 0.20 + (i / 150) * 0.75;
+      const a = evalNaiwaHatCurve(u - 0.01), b = evalNaiwaHatCurve(u + 0.01), c = evalNaiwaHatCurve(u);
+      const T = b.clone().sub(a).normalize();
+      const K = a.clone().add(b).addScaledVector(c, -2);
+      K.addScaledVector(T, -K.dot(T)).normalize();
+      const p = c.clone().addScaledVector(K, evalNaiwaHatConeRadius(u));
+      prof.push(evalNaiwaHatFold(p.x, p.y, p.z).depth);
+    }
+    let crests = 0;
+    for (let i = 1; i < prof.length - 1; i++) if (prof[i] > prof[i - 1] && prof[i] >= prof[i + 1] && prof[i] > 0.006) crests++;
+    console.log(`[naiwa craft gate] inner-bend crease crests=${crests}`);
+    assert.equal(crests, 1, "exactly one soft wide felt crease on the inner bend (no parallel gill / tyre grooves)");
+  }
+
+  // ---- 礼袋：放射重力布褶（4–6 道主褶）+ 翻卷加厚袋口 + 深酒红暗腔 ----
+  const D = NAIWA_SACK_DETAIL;
+  let peaks = 0, minSackFold = Infinity;
+  const ring = [];
+  for (let i = 0; i < 360; i++) {
+    const a = (i / 360) * Math.PI * 2;
+    const r = 0.30;
+    ring.push(evalNaiwaSackFold(Math.cos(a) * r, -0.05, Math.sin(a) * r).depth);
+  }
+  for (let i = 0; i < 360; i++) {
+    minSackFold = Math.min(minSackFold, ring[i]);
+    const a = ring[(i + 359) % 360], b = ring[i], c = ring[(i + 1) % 360];
+    if (b > a && b >= c && b > D.foldAmp * 0.25) peaks++;
+  }
+  const rimTop = D.rimY + D.rimTube;
+  const cavFloor = D.cav[1] - D.cav[4];
+  const cavVerts = Array.from(GEOS.sack.attributes.aCav.array).filter((v) => v > 0.8).length;
+  assert.ok(peaks >= 4 && peaks <= 6, `4–6 radial gravity folds around the sack body (${peaks})`);
+  assert.ok(minSackFold >= 0, "sack folds only carve inward");
+  assert.ok(evalNaiwaSackShellSDF(D.rimR, D.rimY, 0) < -D.rimTube * 0.8, "thick rolled cloth rim");
+  assert.ok(evalNaiwaSackSDF(0, D.rimY - 0.08, 0) > 0 && evalNaiwaSackCavitySDF(0, D.rimY - 0.08, 0) < 0, "open pocket below the rim (boxes sit inside, not on a solid ball)");
+  assert.ok(rimTop - cavFloor > 0.24, `deep pocket (${(rimTop - cavFloor).toFixed(3)})`);
+  assert.ok(cavVerts > 150, `deep burgundy pocket interior baked (${cavVerts} verts)`);
+
+  // ---- 攥口布兜：4–5 道竖向布褶 + 敞口内腔 ----
+  const N = NAIWA_SACK_NECK;
+  const tail = V(...N.tail);
+  const axis = tail.clone().normalize();
+  const e1 = V(1, 0, 0).addScaledVector(axis, -axis.x).normalize();
+  const e2 = V().crossVectors(axis, e1);
+  let pleats = 0;
+  const cr = [];
+  for (let i = 0; i < 360; i++) {
+    const a = (i / 360) * Math.PI * 2;
+    const p = tail.clone().multiplyScalar(0.8).addScaledVector(e1, Math.cos(a) * 0.08).addScaledVector(e2, Math.sin(a) * 0.08);
+    cr.push(evalNaiwaSackBunchCrease(p.x, p.y, p.z));
+  }
+  for (let i = 0; i < 360; i++) if (cr[i] > cr[(i + 359) % 360] && cr[i] >= cr[(i + 1) % 360] && cr[i] > 0.3) pleats++;
+  const mouth = tail.clone().multiplyScalar(0.97);
+  assert.ok(pleats >= 4 && pleats <= 5, `pleated gathered flounce (${pleats} pleats)`);
+  assert.ok(evalNaiwaSackBunchSDF(mouth.x, mouth.y, mouth.z) > 0, "flounce is an open cloth tube (hollow mouth), not a solid fin");
+  assert.ok(Array.from(GEOS.sackBunch.attributes.aCav.array).some((v) => v > 0.6), "flounce mouth has a dark interior");
+
+  // ---- 双礼盒：微倒角盒身 + 微凸盒盖分缝 + 十字缎带 + 立体蝴蝶结；零穿出袋壁、零悬空、彼此零穿插 ----
+  const G = NAIWA_GIFT_CRAFT;
+  assert.ok(G.overhang > 0.004 && G.lidH > 0.2, "lid overhangs the box body");
+  const giftLocal = {};
+  for (const [k, g] of Object.entries(NAIWA_GIFTS)) {
+    const geo = buildNaiwaGiftGeometry(...g.size, false);
+    const gm = new Matrix4().compose(V(...g.pos), new Quaternion().setFromEuler(new Euler(...g.rot)), V(1, 1, 1));
+    let boxTop = -Infinity, bowTop = -Infinity, seamAO = 0, poke = 0, minY = Infinity, outside = 0, pomGap = Infinity;
+    // 盒盖外凸 + 缎带厚度 + 垂在盒盖前面的飘带尾允许略超出旧版包围盒（≤ 3cm）；绒球间隙另以真实网格逐顶点核验
+    const slack = 0.030;
+    let excess = -Infinity;
+    const pts = [];
+    for (const [part, arr] of [["box", geo.box], ["ribbon", geo.ribbon]]) {
+      const p = arr.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const l = V(p.getX(i), p.getY(i), p.getZ(i));
+        if (part === "box") { boxTop = Math.max(boxTop, l.y); seamAO = Math.max(seamAO, arr.attributes.aAO.getX(i)); } else bowTop = Math.max(bowTop, l.y);
+        const sl = l.clone().applyMatrix4(gm);
+        pts.push(sl);
+        minY = Math.min(minY, sl.y);
+        // 袋口开口（唇缘内圈以内、唇缘高度以上）之外，礼盒任何顶点都必须留在袋壁外壳之内
+        const inMouth = sl.y > D.rimY - 0.01 && Math.hypot(sl.x, sl.z) < D.rimR - D.rimTube;
+        if (sl.y < D.rimY + 0.02 && !inMouth && evalNaiwaSackShellSDF(sl.x, sl.y, sl.z) > 0) poke++;
+        const body = naiwaSackToBody(sl);
+        excess = Math.max(excess, giftSDF(g, body));
+        if (giftSDF(g, body) > slack) outside++;
+      }
+    }
+    giftLocal[k] = { pts, inv: gm.clone().invert(), size: g.size };
+    for (const [w] of [[1], [0], [0.5]]) {
+      const pom = applyNaiwaSpine(naiwaHatToBody(evalNaiwaPompomCenter(V())), IDQ, V(), neckAt(w));
+      for (let i = 0; i < pts.length; i += 3) pomGap = Math.min(pomGap, naiwaSackToBody(pts[i]).distanceTo(pom) - NAIWA_HAT.pomR * 1.08);
+    }
+    console.log(`[naiwa craft gate] gift=${k} pokeThroughSackWall=${poke} outsideGiftBounds=${outside} boundsExcess=${excess.toFixed(4)} bottomY=${minY.toFixed(3)} rimTop=${rimTop.toFixed(3)} bowRise=${(bowTop - boxTop).toFixed(3)} lidSeamAO=${seamAO.toFixed(2)} pompomGap=${pomGap.toFixed(4)}`);
+    assert.equal(poke, 0, `${k}: gift box never pokes through the sack wall`);
+    assert.equal(outside, 0, `${k}: gift + bow stay inside the audited clearance bounds`);
+    assert.ok(minY < D.rimY, `${k}: gift sits inside the pocket (no floating)`);
+    assert.ok(bowTop - boxTop > 0.03, `${k}: 3D bow loops stand up above the lid`);
+    assert.ok(seamAO > 0.6, `${k}: lid seam contact shadow baked`);
+    assert.ok(pomGap > 0, `${k}: pompom never touches the real gift mesh`);
+  }
+  // 两只礼盒彼此零穿插（盒身严格包围盒，不含蝴蝶结余量）
+  let cross = 0;
+  for (const [a, b] of [["cream", "moss"], ["moss", "cream"]]) {
+    const B = giftLocal[b];
+    for (const p of giftLocal[a].pts) {
+      const l = p.clone().applyMatrix4(B.inv);
+      if (Math.abs(l.x) < B.size[0] / 2 - 0.004 && Math.abs(l.y) < B.size[1] / 2 - 0.004 && Math.abs(l.z) < B.size[2] / 2 - 0.004) cross++;
+    }
+  }
+  // 精雕网格水密：帽冠 / 礼袋 / 布兜零破洞（每条边恰被两个三角共享，暗腔与背景不会从细褶处漏出黑点）
+  const openEdges = {};
+  for (const k of ["hatCrown", "sack", "sackBunch"]) {
+    const idx = GEOS[k].index.array;
+    const m = new Map();
+    for (let t = 0; t < idx.length; t += 3) for (let e = 0; e < 3; e++) {
+      const a = idx[t + e], b = idx[t + ((e + 1) % 3)];
+      const key = a < b ? a * 4194304 + b : b * 4194304 + a;
+      m.set(key, (m.get(key) || 0) + 1);
+    }
+    openEdges[k] = [...m.values()].filter((c) => c !== 2).length;
+  }
+  console.log(`[naiwa craft gate] watertight openEdges=${JSON.stringify(openEdges)}`);
+  assert.deepEqual(openEdges, { hatCrown: 0, sack: 0, sackBunch: 0 }, "sculpted felt meshes are watertight");
+  console.log(`[naiwa craft gate] sackFolds=${peaks} pocketDepth=${(rimTop - cavFloor).toFixed(3)} pocketVerts=${cavVerts} flouncePleats=${pleats} giftCross=${cross}`);
+  assert.equal(cross, 0, "twin gift boxes never interpenetrate");
 });
 
 test("coat 1:1: no centre vertical strip under the buckle, fur edges wrap the belly and flow into the hem, belt passes under them, buckle window has zero white fur", () => {
@@ -970,10 +1307,12 @@ test("coat 1:1: no centre vertical strip under the buckle, fur edges wrap the be
     assert.ok(Math.abs(end[0]) < 0.25 && Math.abs(end[1] - (c.hemY + 0.024)) < 0.05, "fur edge curves into the bottom hem");
     assert.ok(path.some((p) => p[1] > T.beltTop) && path.some((p) => p[1] < T.beltBot), "fur edge is continuous across the belt");
   }
-  // 主绒边就是交叠围领的左襟斜段：起点在左肩颈侧、经过交汇点 J
-  const [jx, jy] = NAIWA_COLLAR.j;
-  assert.ok(NAIWA_FRONT_EDGE_MAIN[0][0] > 0.25 && NAIWA_FRONT_EDGE_MAIN[0][1] > 1.65, "main edge starts at the left neck side");
-  assert.ok(NAIWA_FRONT_EDGE_MAIN.some((p) => Math.hypot(p[0] - jx, p[1] - jy) < 0.02), "main edge passes the wrap junction J");
+  // 左右对称的披肩领 + 两道前襟：两道前襟严格镜像，起点紧挨领圈前端（领圈两端压在前襟起段之上），绝不斜切喉咙
+  assert.equal(NAIWA_FRONT_EDGE_MAIN.length, NAIWA_FRONT_EDGE_NEAR.length);
+  NAIWA_FRONT_EDGE_MAIN.forEach((p, i) => assert.ok(Math.abs(p[0] + NAIWA_FRONT_EDGE_NEAR[i][0]) < 1e-9 && p[1] === NAIWA_FRONT_EDGE_NEAR[i][1], "front edges are mirror-symmetric"));
+  const [cfx, cfy] = NAIWA_COLLAR.front;
+  assert.ok(Math.hypot(NAIWA_FRONT_EDGE_NEAR[0][0] - cfx, NAIWA_FRONT_EDGE_NEAR[0][1] - cfy) < 0.06, "front edges grow out of the collar front ends");
+  assert.ok(NAIWA_FRONT_EDGE_NEAR[0][1] < NAIWA_COLLAR.side[1] && NAIWA_COLLAR.side[0] > 0.25, "collar rises symmetrically around the neck sides");
   // 绒边平贴在皮带外侧（皮带从绒边下方穿过）：带宽内外抬量与皮带鼓起量一致，零悬空零切穿
   assert.equal(evalNaiwaTrimBeltLift(c.beltY), 1);
   assert.equal(evalNaiwaTrimBeltLift(T.beltTop + 0.08), 0);
@@ -1011,7 +1350,7 @@ test("standing-desk keyboard: the coat, belt and buckle never touch the keyboard
     d.y -= drop;
     return d.applyAxisAngle(V(0, 1, 0), yaw).add(V(0, 0, L.petZ));
   };
-  const meshes = ["body", "coat", "belt", "buckle", "trim", "hem", "openLip"];
+  const meshes = ["body", "coat", "belt", "buckle", "trim", "hem"];
   let hits = 0, minGap = Infinity;
   const poses = [
     ["side-stance", IDQ, NAIWA_STANCE.yaw, 0],
@@ -1063,7 +1402,7 @@ test("standing-desk keyboard: the coat, belt and buckle never touch the keyboard
 });
 
 test("compact keyboard: on screen the mouse sits fully left of the keyboard with a clear transparent gap (zero overlap, zero touching)", () => {
-  // 紧凑 65%：键盘较 90a7a13（kbScale 0.74）缩短 18%~22%，键鼠整体与奶娃身体居中
+  // 紧凑 65%：键盘较 90a7a13（kbScale 0.74）缩短 18%~22%，键鼠整体与奶蛙身体居中
   assert.ok(L.kbScale / 0.74 >= 0.78 && L.kbScale / 0.74 <= 0.82, `keyboard shortened 18-22% (scale ${L.kbScale})`);
   const VW = 560, VH = 520;
   const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, VW / VH, 0.1, 60);
@@ -1151,7 +1490,7 @@ test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiw
   assert.ok(!ids.includes("doll"));
   assert.equal(ids.length, 7);
   const naiwa = SKINS.find((s) => s.id === "naiwa");
-  assert.equal(naiwa.name, "圣诞奶娃");
+  assert.equal(naiwa.name, "圣诞奶娃");  // skins.js 展示名在 v1.9.1 统一更名「圣诞奶蛙」时同步
   assert.equal(naiwa.live3d, "naiwa");
   for (const legacy of ["doll", "hoodie", "santa_naiwa"]) {
     assert.equal(LEGACY_SKIN_ALIASES[legacy], "naiwa");
@@ -1194,7 +1533,7 @@ test("native Santa hat is stowed under crown / headphones / halo and restored wh
 
 test("Santa Naiwa wires the full VibePaw action set", () => {
   const src = read("src/pet/live3d-naiwa.js");
-  for (const token of ["shouldActivateAiThinking", "createEdgePeekController", "createThemeController", "createKeyboardReveal", "createIpVfxController", "createDesignerMouse3D", "belly_pat", "pom_shake", "doze", "shield", "petting", "celebrateAt"]) {
+  for (const token of ["shouldActivateAiThinking", "createEdgePeekController", "createThemeController", "naiwaDeskDemand", "stepNaiwaDeskReveal", "createIpVfxController", "createDesignerMouse3D", "belly_pat", "pom_shake", "doze", "shield", "petting", "celebrateAt"]) {
     assert.ok(src.includes(token), `missing ${token}`);
   }
 });
@@ -1280,4 +1619,102 @@ test("mouse paw: gentle horizontal tracking keeps the paw centred over the mouse
     const g = computeNaiwaMouseGoal(V(-1.4, 0.5, 0.8), { dirX });
     assert.ok(Math.abs(g.x - base.x - dirX * P.mouseSwayX) < 1e-9);
   }
+});
+
+/* ---------- 键鼠按需显隐：只在打字时出键盘、只在动鼠标时出鼠标 ---------- */
+function simulateDesk(events, { until, dt = 1 / 60 } = {}) {
+  // events(tMs) -> { typing, mousing, ...flags }（与引擎同一 naiwaDeskDemand + stepNaiwaDeskReveal 弹簧）
+  const kb = { val: 0, vel: 0 }, ms = { val: 0, vel: 0 };
+  const trace = [];
+  for (let t = 0; t <= until; t += dt * 1000) {
+    const f = events(t);
+    const on = naiwaDeskDemand(f);
+    stepNaiwaDeskReveal(kb, on.kb, dt);
+    stepNaiwaDeskReveal(ms, on.mouse, dt);
+    trace.push({ t, kb: kb.val, mouse: ms.val, kbOn: on.kb, mouseOn: on.mouse, kbSettled: naiwaDeskRevealSettled(kb, on.kb), mouseSettled: naiwaDeskRevealSettled(ms, on.mouse) });
+  }
+  return trace;
+}
+const at = (trace, t) => trace.reduce((best, s) => (Math.abs(s.t - t) < Math.abs(best.t - t) ? s : best), trace[0]);
+
+test("on-demand desk: idle / AI thinking / petting / edge-peek / grabbed / asleep keep keyboard AND mouse fully hidden (reveal = 0)", () => {
+  const idle = simulateDesk(() => ({}), { until: 3000 });
+  for (const s of idle) assert.ok(s.kb === 0 && s.mouse === 0, `idle reveal must stay 0 (t=${s.t.toFixed(0)} kb=${s.kb} mouse=${s.mouse})`);
+  for (const [name, f] of [["aiThinking", { aiThinking: true }], ["petting", { petting: true, typing: true, mousing: true }], ["peeking", { peeking: true, typing: true, mousing: true }], ["grabbed", { grabbed: true, typing: true, mousing: true }], ["asleep", { asleep: true, typing: true }], ["keyboard off", { show: false, typing: true, mousing: true }]]) {
+    const tr = simulateDesk(() => f, { until: 2000 });
+    assert.ok(tr.every((s) => s.kb === 0 && s.mouse === 0), `${name}: keyboard and mouse stay hidden`);
+  }
+  const src = read("src/pet/live3d-naiwa.js");
+  // 引擎：显隐值 0 时 visible = false（零遮挡亮黄小腿与三趾脚），默认 createKeyboardReveal 不再驱动奶蛙（其余角色行为零改动）
+  assert.match(src, /if \(st\.val <= 0\.004\) \{\s*obj\.visible = false;/);
+  assert.ok(!src.includes("createKeyboardReveal"), "Santa Naiwa uses its own on-demand reveal");
+  assert.match(src, /deskOn = naiwaDeskDemand\(\{ show, typing, mousing, petting, peeking: peeking \|\| ep\.amt > 0\.02, grabbed, asleep \}\)/);
+  assert.match(src, /const typing = show && \(held\.size > 0 \|\| t - lastKeyAt < NAIWA_DESK\.keyHoldMs\)/);
+  assert.match(src, /return now - \(state\.lastMouse \?\? -1e12\) < NAIWA_DESK\.mouseHoldMs/);
+  const kit = read("src/pet/theme-kit.js");
+  assert.ok(kit.includes("export function createKeyboardReveal(board, mouse)"), "shared reveal for the other 7 pets untouched");
+});
+
+test("on-demand desk: typing pops the keyboard in with a ~200ms elastic reveal and tucks it away ~1.4s after the last key; isAnimating covers the transition", () => {
+  assert.equal(NAIWA_DESK.keyHoldMs, 1400);
+  assert.equal(NAIWA_DESK.mouseHoldMs, 1400);
+  let lastKey = -1e9;
+  const tr = simulateDesk((t) => {
+    if (t >= 500 && t <= 1500 && Math.floor(t / 110) !== Math.floor((t - 1000 / 60) / 110)) lastKey = t;
+    return { typing: t - lastKey < NAIWA_DESK.keyHoldMs };
+  }, { until: 5000 });
+  const first = tr.find((s) => s.kbOn);
+  const reach = tr.find((s) => s.t > first.t && s.kb >= 0.95);
+  const riseMs = reach.t - first.t;
+  console.log(`[naiwa desk gate] keyboard rise≥0.95 in ${riseMs.toFixed(0)}ms · peak=${Math.max(...tr.map((s) => s.kb)).toFixed(3)}`);
+  assert.ok(riseMs >= 140 && riseMs <= 240, `elastic pop-in ≈160–220ms (${riseMs.toFixed(0)}ms)`);
+  assert.ok(Math.max(...tr.map((s) => s.kb)) < 1.08, "only a soft overshoot");
+  assert.equal(at(tr, 1700).kb, 1, "keyboard stays fully shown while typing");
+  assert.ok(tr.every((s) => s.mouse === 0), "typing alone never shows the mouse");
+  const off = tr.find((s) => s.t > 1500 && !s.kbOn);
+  assert.ok(off.t - lastKey >= NAIWA_DESK.keyHoldMs - 20 && off.t - lastKey <= NAIWA_DESK.keyHoldMs + 20, "keyboard starts hiding ~1.4s after the last key");
+  assert.equal(at(tr, lastKey + NAIWA_DESK.keyHoldMs + 1200).kb, 0, "keyboard fully tucked away (reveal 0) after stopping");
+  // 过渡期间 isAnimating 必须为 true（低功耗节流不会卡在中间帧）
+  for (const s of tr) if (s.kb > 0 && s.kb < 1) assert.equal(s.kbSettled, false, `mid-transition frame must keep animating (t=${s.t.toFixed(0)})`);
+  const src = read("src/pet/live3d-naiwa.js");
+  assert.match(src, /\|\| !naiwaDeskRevealSettled\(deskKb, deskOn\.kb\) \|\| !naiwaDeskRevealSettled\(deskMouse, deskOn\.mouse\);/);
+  assert.match(src, /desk: \(\) => \(\{ kb: deskKb\.val, mouse: deskMouse\.val/);
+});
+
+test("on-demand desk: moving the mouse alone pops only the mouse; typing + mousing shows both with the ≥ 13.7px clear gap", () => {
+  const tr = simulateDesk((t) => ({ mousing: t >= 300 && t <= 1500 }), { until: 3500 });
+  assert.equal(at(tr, 1400).mouse, 1, "mouse fully shown while mousing");
+  assert.ok(tr.every((s) => s.kb === 0), "keyboard stays hidden while only the mouse moves");
+  assert.equal(at(tr, 3400).mouse, 0, "mouse tucked away after it rests");
+  const both = simulateDesk(() => ({ typing: true, mousing: true }), { until: 800 });
+  assert.ok(at(both, 800).kb === 1 && at(both, 800).mouse === 1, "typing + mousing shows both");
+  // 同时显现时的屏幕投影间隙由 compact keyboard 用例按真实网格验证（gapMinWhileMousing ≥ 13.7px）
+});
+
+test("front view: zero red ridge over the belly top — one clean open arc from the collar down to the belt, symmetric shawl collar", () => {
+  assert.equal(GEOS.openLip, undefined, "the old red felt roll above the belly is gone");
+  // 敞怀弧口：领口 V 尖下方到皮带上方的整条中线全部是开口（肚皮正上方无任何横亘红毡）
+  for (let y = NAIWA_TRIM_LIMITS.beltTop + 0.03; y < NAIWA_COLLAR.front[1] - 0.01; y += 0.01) {
+    for (const x of [-0.10, -0.05, 0, 0.05, 0.10]) assert.ok(isInNaiwaCoatOpening(x, y), `open arc at x=${x} y=${y.toFixed(2)}`);
+  }
+  // 外套网格：肚皮正面上缘区域零红毡顶点（零悬空红檐 / 红棱凸出）
+  const pos = GEOS.coat.attributes.position.array;
+  let ridge = 0;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (Math.abs(x) < 0.12 && y > 1.15 && y < 1.56 && z > 0.10) ridge++;
+  }
+  console.log(`[naiwa front gate] coatVertsOverBellyTop=${ridge} lipOut=${NAIWA_LIP.out}`);
+  assert.equal(ridge, 0, "no red coat over the belly top");
+  // 左右对称：领圈 / 前襟绒边网格 x 镜像包围盒一致
+  for (const k of ["collar", "trim"]) {
+    GEOS[k].computeBoundingBox();
+    const b = GEOS[k].boundingBox;
+    assert.ok(Math.abs(b.min.x + b.max.x) < 0.02, `${k} is left/right balanced (${b.min.x.toFixed(3)}..${b.max.x.toFixed(3)})`);
+  }
+  // 正面圆润鹅蛋脸：吻弧只是很浅的柔和鼓包（无扁鸭嘴台阶）
+  assert.ok(NAIWA_LIP.out <= 0.06 && NAIWA_LIP.k >= 0.09, "soft shallow muzzle bump");
+  let maxStep = 0;
+  for (let y = 2.05; y >= 1.70; y -= 0.005) maxStep = Math.max(maxStep, Math.abs(evalNaiwaBodyFrontZ(0, y - 0.005) - evalNaiwaBodyFrontZ(0, y)));
+  assert.ok(maxStep < 0.012, `smooth front face profile (max dz per 5mm=${maxStep.toFixed(4)})`);
 });
