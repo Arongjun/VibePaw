@@ -158,5 +158,7 @@ npm test           # Run JS syntax, SPDX, docs sync, the full Node unit test sui
 ---
 
 <div align="center">
+<sub>Snowfall physics and festive effects are adapted from <a href="https://github.com/zeyu-snowtale/SnowTale">SnowTale</a> (MIT License). Copyright (c) 2026 Shi Yike. Copyright (c) 2026 SnowTale Contributors. Visual inspiration also thanks <a href="https://github.com/yike-shi/WINTER_IS_COMING">yike-shi/WINTER_IS_COMING</a>.</sub>
+<br/>
 <sub>Licensed under <a href="LICENSE"><b>GNU GPL-3.0-only</b></a> · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a> · <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> · <a href="https://github.com/Arongjun/VibePaw/discussions">GitHub Discussions</a></sub>
 </div>

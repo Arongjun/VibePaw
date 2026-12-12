@@ -158,5 +158,7 @@ npm test           # 运行 JS 语法、SPDX、docs 同步、全量 Node 单元�
 ---
 
 <div align="center">
+<sub>桌面飘雪与节日特效的物理算法改编自开源项目 <a href="https://github.com/zeyu-snowtale/SnowTale">SnowTale</a>（MIT License）。Copyright (c) 2026 Shi Yike. Copyright (c) 2026 SnowTale Contributors. 视觉灵感亦致谢 <a href="https://github.com/yike-shi/WINTER_IS_COMING">yike-shi/WINTER_IS_COMING</a>。</sub>
+<br/>
 <sub>基于 <a href="LICENSE"><b>GNU GPL-3.0-only</b></a> 开源 · <a href="CHANGELOG.md">更新日志</a> · <a href="CONTRIBUTING.md">贡献指南</a> · <a href="SECURITY.md">安全机制</a> · <a href="CODE_OF_CONDUCT.md">行为准则</a> · <a href="https://github.com/Arongjun/VibePaw/discussions">GitHub Discussions</a></sub>
 </div>

@@ -2861,3 +2861,22 @@ body.pet-menu-page .menu {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+
+.snow-companion-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+.menu button.snow-panel-open-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 3px 5px 8px;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--pm-text-2);
+}
+.menu button.snow-panel-open-btn .m-label {
+  flex: 0 0 auto;
+}
