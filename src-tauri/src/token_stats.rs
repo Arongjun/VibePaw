@@ -8,7 +8,7 @@
 use crate::ai_monitor::{grok_session_files, ScanBudget};
 use crate::safe_fs::ReadDirHandle;
 use serde::{Deserialize, Serialize};
-use serde_json::{value::RawValue, Value};
+use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -26,6 +26,16 @@ pub struct ToolTokenUsage {
     pub output_tokens: u64,
     pub total_tokens: u64,
     pub turns: u64,
+}
+
+impl ToolTokenUsage {
+    fn record(&mut self, input: u64, cache: u64, output: u64, total: u64) {
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.cache_tokens = self.cache_tokens.saturating_add(cache);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.total_tokens = self.total_tokens.saturating_add(total);
+        self.turns += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -133,6 +143,7 @@ pub struct DailyTokenReport {
     pub output_tokens: u64,
     pub total_turns: u64,
     pub tools: Vec<ToolTokenUsage>,
+    pub truncated: bool,
 }
 
 /// 将公历年月日转换为自 1970-01-01 起的天数（Howard Hinnant 算法）。
@@ -214,27 +225,29 @@ pub fn parse_iso8601_ms(s: &str) -> Option<u64> {
     u64::try_from(ms).ok()
 }
 
-fn file_modified_ms(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileId {
     #[cfg(any(unix, windows))]
-    Native(u64, u64),
+    Native(u64, u128),
     #[cfg(not(unix))]
     Created(Option<SystemTime>),
+}
+
+impl FileId {
+    fn verified(self) -> Option<Self> {
+        match self {
+            #[cfg(any(unix, windows))]
+            Self::Native(..) => Some(self),
+            #[cfg(not(unix))]
+            Self::Created(_) => None,
+        }
+    }
 }
 
 #[cfg(unix)]
 fn file_id(_file: &File, metadata: &Metadata) -> FileId {
     use std::os::unix::fs::MetadataExt;
-    FileId::Native(metadata.dev(), metadata.ino())
+    FileId::Native(metadata.dev(), metadata.ino().into())
 }
 
 #[cfg(windows)]
@@ -242,23 +255,28 @@ fn file_id(file: &File, metadata: &Metadata) -> FileId {
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
     struct FileInfo {
-        attributes_and_times: [u32; 7],
-        volume: u32,
-        sizes_and_links: [u32; 3],
-        index_high: u32,
-        index_low: u32,
+        volume: u64,
+        id: [u8; 16],
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetFileInformationByHandle(handle: std::os::windows::io::RawHandle, info: *mut FileInfo) -> i32;
+        fn GetFileInformationByHandleEx(
+            handle: std::os::windows::io::RawHandle, class: i32, info: *mut std::ffi::c_void, size: u32,
+        ) -> i32;
     }
+    const FILE_ID_INFO_CLASS: i32 = 18;
     let mut info = std::mem::MaybeUninit::<FileInfo>::uninit();
-    // Windows fills BY_HANDLE_FILE_INFORMATION on success for this already verified handle.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } != 0 {
+    // FILE_ID_INFO supplies the full ID even on filesystems with 128-bit IDs.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(), FILE_ID_INFO_CLASS, info.as_mut_ptr().cast(),
+            std::mem::size_of::<FileInfo>() as u32,
+        )
+    } != 0 {
         let info = unsafe { info.assume_init() };
-        let index = (u64::from(info.index_high) << 32) | u64::from(info.index_low);
-        if index != 0 {
-            return FileId::Native(u64::from(info.volume), index);
+        let id = u128::from_ne_bytes(info.id);
+        if id != 0 {
+            return FileId::Native(info.volume, id);
         }
     }
     FileId::Created(metadata.created().ok())
@@ -443,28 +461,86 @@ impl<S: Default> LiveLogs<S> {
     }
 }
 
-fn collect_jsonl_files(dir: &Path, max_depth: usize, since_ms: u64, out: &mut Vec<PathBuf>) {
-    if max_depth == 0 || !dir.is_dir() {
-        return;
+const DAILY_MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+const DAILY_MAX_DIR_ENTRIES: usize = 8192;
+const DAILY_MAX_KEYS: usize = 8192;
+
+struct DailyScanBudget {
+    scan: ScanBudget,
+    keys_left: usize,
+    truncated: bool,
+}
+
+impl DailyScanBudget {
+    fn new(scan: ScanBudget, keys: usize) -> Self {
+        Self { scan, keys_left: keys, truncated: false }
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            collect_jsonl_files(&p, max_depth - 1, since_ms, out);
-        } else if kind.is_file() && p.extension() == Some(OsStr::new("jsonl"))
-            && file_modified_ms(&p) >= since_ms
-        {
-            out.push(p);
+
+    fn take_key(&mut self) -> bool {
+        if self.keys_left == 0 {
+            self.truncated = true;
+            return false;
         }
+        self.keys_left -= 1;
+        true
+    }
+
+    fn incomplete(&self) -> bool {
+        self.truncated || self.scan.discovery_truncated()
     }
 }
 
-fn json_u64(v: Option<&Value>) -> u64 {
-    v.and_then(|x| x.as_u64()).unwrap_or(0)
+fn scan_daily_jsonl(
+    file: File, len: u64, budget: &mut DailyScanBudget,
+    mut project: impl FnMut(&[u8], &mut DailyScanBudget),
+) {
+    let limit = len.min(budget.scan.bytes_left());
+    if !budget.scan.reserve_bytes(limit) {
+        budget.truncated = true;
+        return;
+    }
+    // Limit both read-ahead on the file and what a single read_until can append.
+    let mut reader = BufReader::new(file.take(limit));
+    let mut line = LineBuffer(Vec::with_capacity((limit as usize).min(JSONL_MAX_LINE + 1)));
+    let mut remaining = limit;
+    while remaining > 0 && !budget.truncated {
+        let Ok(read @ 1..) = (&mut reader).take(JSONL_MAX_LINE as u64 + 1).read_until(b'\n', &mut line.0)
+        else {
+            budget.truncated = true;
+            break;
+        };
+        remaining -= read as u64;
+        if read > JSONL_MAX_LINE || (!line.0.ends_with(b"\n") && (remaining > 0 || limit < len)) {
+            budget.truncated = true;
+            break;
+        }
+        project(&line.0, budget);
+        line.clear();
+    }
+    budget.truncated |= limit < len;
+}
+
+fn visit_daily_jsonl(
+    dir: &ReadDirHandle, depth: usize, since_ms: u64, budget: &mut DailyScanBudget,
+    project: &mut impl FnMut(File, u64, &mut DailyScanBudget),
+) {
+    let Ok(mut names) = dir.names() else { return };
+    while !budget.truncated {
+        let Some(name) = budget.scan.next_name(&mut names) else { break };
+        if Path::new(&name).extension() == Some(OsStr::new("jsonl")) {
+            if let Ok(file) = dir.open_file(&name) {
+                if let Some(stamp) = LogStamp::read(&file).filter(|stamp| stamp.modified_ms() >= since_ms) {
+                    project(file, stamp.len, budget);
+                }
+                continue;
+            }
+        }
+        if depth > 1 {
+            if let Ok(child) = dir.open_dir(&name) {
+                visit_daily_jsonl(&child, depth - 1, since_ms, budget, project);
+            }
+        }
+    }
 }
 
 pub(crate) fn orca_agy_sessions_roots(home: &Path) -> Vec<PathBuf> {
@@ -516,15 +592,14 @@ pub(crate) fn orca_agy_sessions_roots(home: &Path) -> Vec<PathBuf> {
     roots
 }
 
-fn orca_agy_brain_dirs(home: &Path) -> Vec<PathBuf> {
+fn orca_agy_brain_dirs(home: &Path, budget: &mut ScanBudget) -> Vec<PathBuf> {
     let mut brain_dirs = Vec::new();
     for root in orca_agy_sessions_roots(home) {
-        let Ok(sessions) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for sess in sessions.flatten() {
-            if sess.file_type().is_ok_and(|kind| kind.is_dir()) {
-                brain_dirs.push(sess.path().join("brain"));
+        let Ok(dir) = ReadDirHandle::open(&root) else { continue };
+        let Ok(mut names) = dir.names() else { continue };
+        while let Some(name) = budget.next_name(&mut names) {
+            if dir.open_dir(&name).is_ok() {
+                brain_dirs.push(root.join(name).join("brain"));
             }
         }
     }
@@ -582,6 +657,7 @@ fn scan_brain_dirs(
     brain_dirs: &[PathBuf],
     since_ms: u64,
     skip_conv_ids: Option<&HashSet<String>>,
+    budget: &mut DailyScanBudget,
 ) -> (ToolTokenUsage, HashSet<String>) {
     let mut usage = ToolTokenUsage {
         id: id.into(),
@@ -592,10 +668,13 @@ fn scan_brain_dirs(
     // 按会话 ID 去重：若同一 conv_id 同时出现在多个 brain 目录中，仅取最新/最大的 transcript.jsonl
     let mut best_logs: HashMap<String, (u64, u64, PathBuf)> = HashMap::new();
 
-    for brain_dir in brain_dirs {
+    for brain_dir in brain_dirs.iter().take_while(|_| !budget.truncated) {
+        if budget.scan.discovery_truncated() {
+            break;
+        }
         let Ok(brain) = ReadDirHandle::open(brain_dir) else { continue };
-        let Ok(names) = brain.names() else { continue };
-        for name in names {
+        let Ok(mut names) = brain.names() else { continue };
+        while let Some(name) = budget.scan.next_name(&mut names) {
             let Some(conv_id) = name.to_str() else { continue };
             if skip_conv_ids.is_some_and(|s| s.contains(conv_id)) {
                 continue;
@@ -617,32 +696,31 @@ fn scan_brain_dirs(
         }
     }
 
-    for (id, (_, _, log_path)) in best_logs {
+    let mut logs: Vec<_> = best_logs.into_iter().collect();
+    logs.sort_unstable_by(|(ka, a), (kb, b)| b.0.cmp(&a.0).then_with(|| ka.cmp(kb)));
+    for (id, (_, _, log_path)) in logs {
+        if budget.truncated {
+            break;
+        }
         let Some(file) = open_transcript(&log_path) else { continue };
-        let reader = BufReader::new(file);
-        for line in reader.lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str::<PlannerRecord<'_>>(&line) else {
-                continue;
-            };
-            if v.kind != "PLANNER_RESPONSE" {
-                continue;
-            }
-            if !parse_iso8601_ms(v.created_at).is_some_and(|ts| ts >= since_ms) {
-                continue;
+        let Some(stamp) = LogStamp::read(&file) else { continue };
+        let mut any_counted = false;
+        scan_daily_jsonl(file, stamp.len, budget, |line, budget| {
+            let Ok(v) = serde_json::from_slice::<PlannerRecord<'_>>(line) else { return };
+            if v.kind != "PLANNER_RESPONSE" || !parse_iso8601_ms(v.created_at).is_some_and(|ts| ts >= since_ms) {
+                return;
             }
             let inp = v.input_tokens.unwrap_or_default();
             let cache = v.cache_read_tokens.unwrap_or_default();
             let out = v.output_tokens.unwrap_or_default();
             let tot = inp.saturating_add(cache).saturating_add(out);
-            if tot == 0 {
-                continue;
+            if tot > 0 && budget.take_key() {
+                usage.record(inp, cache, out, tot);
+                any_counted = true;
             }
-            usage.input_tokens = usage.input_tokens.saturating_add(inp);
-            usage.cache_tokens = usage.cache_tokens.saturating_add(cache);
-            usage.output_tokens = usage.output_tokens.saturating_add(out);
-            usage.total_tokens = usage.total_tokens.saturating_add(tot);
-            usage.turns += 1;
-            counted.insert(id.clone());
+        });
+        if any_counted {
+            counted.insert(id);
         }
     }
     (usage, counted)
@@ -655,85 +733,41 @@ fn antigravity_brains(home: &Path) -> [PathBuf; 2] {
     ]
 }
 
-fn scan_claude_usage(home: &Path, since_ms: u64) -> ToolTokenUsage {
+fn scan_claude_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "claude".into(),
         name: "Claude Code".into(),
         ..Default::default()
     };
-    let projects_dir = home.join(".claude").join("projects");
-    let mut files = Vec::new();
-    collect_jsonl_files(&projects_dir, 4, since_ms, &mut files);
-
+    let Ok(dir) = ReadDirHandle::open(&home.join(".claude/projects")) else { return usage };
     // Daily totals use the peak cumulative usage for each request.
-    struct ClaudeReq {
-        inp: u64,
-        cache: u64,
-        out: u64,
-        tot: u64,
-    }
-    let mut seen: HashMap<String, ClaudeReq> = HashMap::new();
-    for path in files {
-        let Some(file) = open_transcript(&path) else {
-            continue;
-        };
-        let reader = BufReader::new(file);
-        for (idx, line) in reader.lines().map_while(Result::ok).enumerate() {
-            if !line.contains("\"usage\"") || !line.contains("\"assistant\"") {
-                continue;
+    let mut seen: HashMap<String, ClaudeOutput> = HashMap::new();
+    visit_daily_jsonl(&dir, 4, since_ms, budget, &mut |file, len, budget| {
+        scan_daily_jsonl(file, len, budget, |line, budget| {
+            let Ok(event) = serde_json::from_slice::<ClaudeEvent<'_>>(line) else { return };
+            if event.kind != "assistant"
+                || !event.timestamp.and_then(parse_iso8601_ms).is_some_and(|ts| ts >= since_ms)
+            {
+                return;
             }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if v.get("type").and_then(|x| x.as_str()) != Some("assistant") {
-                continue;
+            let Some(message) = event.message else { return };
+            let Some(count) = message.usage.filter(|usage| usage.total() > 0) else { return };
+            if let Some(key) = event.request_id.or(message.id).filter(|id| !id.is_empty() && id.len() <= 256) {
+                if let Some(previous) = seen.get_mut(key) {
+                    if count.total() >= previous.total() {
+                        *previous = count;
+                    }
+                } else if budget.take_key() {
+                    seen.insert(key.to_owned(), count);
+                }
+            } else if budget.take_key() {
+                count.record(&mut usage);
             }
-            let ts = v
-                .get("timestamp")
-                .and_then(|x| x.as_str())
-                .and_then(parse_iso8601_ms)
-                .unwrap_or(0);
-            if ts < since_ms {
-                continue;
-            }
-            let Some(u) = v.get("message").and_then(|m| m.get("usage")) else {
-                continue;
-            };
-            let inp = json_u64(u.get("input_tokens"));
-            let cache = json_u64(u.get("cache_read_input_tokens"))
-                .saturating_add(json_u64(u.get("cache_creation_input_tokens")));
-            let out = json_u64(u.get("output_tokens"));
-            let tot = inp.saturating_add(cache).saturating_add(out);
-            if tot == 0 {
-                continue;
-            }
-            let dedup_key = v
-                .get("requestId")
-                .and_then(|x| x.as_str())
-                .or_else(|| v.get("message").and_then(|m| m.get("id")).and_then(|x| x.as_str()))
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{}:{idx}", path.display()));
-            let entry = seen.entry(dedup_key).or_insert(ClaudeReq {
-                inp: 0,
-                cache: 0,
-                out: 0,
-                tot: 0,
-            });
-            if tot >= entry.tot {
-                entry.inp = inp;
-                entry.cache = cache;
-                entry.out = out;
-                entry.tot = tot;
-            }
-        }
-    }
+        });
+    });
 
-    for req in seen.into_values() {
-        usage.input_tokens = usage.input_tokens.saturating_add(req.inp);
-        usage.cache_tokens = usage.cache_tokens.saturating_add(req.cache);
-        usage.output_tokens = usage.output_tokens.saturating_add(req.out);
-        usage.total_tokens = usage.total_tokens.saturating_add(req.tot);
-        usage.turns += 1;
+    for count in seen.into_values() {
+        count.record(&mut usage);
     }
     usage
 }
@@ -843,8 +877,13 @@ struct CodexLedger {
     boundary: u64,
 }
 
+enum CodexLimit<'a> {
+    Live,
+    Daily(&'a mut DailyScanBudget),
+}
+
 impl CodexLedger {
-    fn add(&mut self, update: CodexUpdate<'_>, limit: usize) -> (usize, bool) {
+    fn add(&mut self, update: CodexUpdate<'_>, limit: CodexLimit<'_>) -> Option<(usize, bool)> {
         let index = update.id.and_then(|id| self.by_id.get(id).map(|i| i - self.base))
             .or_else(|| {
                 // Older token_count records have no response ID. The thread
@@ -896,14 +935,22 @@ impl CodexLedger {
             prev.cumulative = prev.cumulative.or(update.cumulative);
             prev.primary |= update.primary;
             prev.fallback |= !update.primary;
-            return (index, false);
+            return Some((index, false));
         }
 
-        if self.entries.len() == limit {
-            if let Some(id) = self.entries.pop_front().and_then(|prev| prev.id) {
-                self.by_id.remove(&id);
+        match limit {
+            CodexLimit::Daily(budget) => {
+                if !budget.take_key() {
+                    return None;
+                }
             }
-            self.base += 1;
+            CodexLimit::Live if self.entries.len() == 64 => {
+                if let Some(id) = self.entries.pop_front().and_then(|prev| prev.id) {
+                    self.by_id.remove(&id);
+                }
+                self.base += 1;
+            }
+            CodexLimit::Live => {}
         }
         let index = self.entries.len();
         let id = update.id.map(str::to_owned);
@@ -915,51 +962,37 @@ impl CodexLedger {
             started_at: start, elapsed_ms: elapsed, primary: update.primary,
             fallback: !update.primary, boundary: self.boundary,
         });
-        (index, true)
+        Some((index, true))
     }
 }
 
-fn scan_codex_usage(home: &Path, since_ms: u64) -> ToolTokenUsage {
+fn scan_codex_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "codex".into(),
         name: "Codex".into(),
         ..Default::default()
     };
-    let sessions_dir = home.join(".codex").join("sessions");
-    let mut files = Vec::new();
-    collect_jsonl_files(&sessions_dir, 5, since_ms, &mut files);
-
-    for path in files {
-        let Some(file) = open_transcript(&path) else { continue };
-        let reader = BufReader::new(file);
+    let Ok(dir) = ReadDirHandle::open(&home.join(".codex/sessions")) else { return usage };
+    visit_daily_jsonl(&dir, 5, since_ms, budget, &mut |file, len, budget| {
         let mut ledger = CodexLedger::default();
-        for line in reader.lines().map_while(Result::ok) {
-            if !line.contains("token_usage_record") && !line.contains("token_count")
-                && !line.contains("task_started") && !line.contains("response_started")
-                && !line.contains("response_created")
-            {
-                continue;
-            }
-            let Ok(event) = serde_json::from_str::<CodexEvent<'_>>(&line) else { continue };
-            let Some(at) = parse_iso8601_ms(event.timestamp) else { continue };
+        scan_daily_jsonl(file, len, budget, |line, budget| {
+            let Ok(event) = serde_json::from_slice::<CodexEvent<'_>>(line) else { return };
+            let Some(at) = parse_iso8601_ms(event.timestamp) else { return };
             if at < since_ms.saturating_sub(90_000) {
-                continue;
+                return;
             }
             if matches!(event.payload.kind.or(Some(event.kind)), Some("task_started" | "response_started" | "response_created")) {
                 ledger.boundary += 1;
             } else if let Some(record) = event.usage(at) {
-                ledger.add(record, usize::MAX);
+                let _ = ledger.add(record, CodexLimit::Daily(budget));
             }
-        }
+        });
         for rec in ledger.entries.into_iter().filter(|rec| rec.at >= since_ms) {
             let count = rec.counts;
-            usage.input_tokens = usage.input_tokens.saturating_add(count.input_tokens.saturating_sub(count.cached_input_tokens));
-            usage.cache_tokens = usage.cache_tokens.saturating_add(count.cached_input_tokens);
-            usage.output_tokens = usage.output_tokens.saturating_add(count.output_tokens.unwrap_or_default());
-            usage.total_tokens = usage.total_tokens.saturating_add(count.total());
-            usage.turns += 1;
+            usage.record(count.input_tokens.saturating_sub(count.cached_input_tokens),
+                count.cached_input_tokens, count.output_tokens.unwrap_or_default(), count.total());
         }
-    }
+    });
     usage
 }
 
@@ -970,7 +1003,6 @@ struct Activity {
     seen: u64,
     ended: Option<u64>,
     last: Option<TurnMeasurement>,
-    snippet: String,
 }
 
 impl Activity {
@@ -1001,7 +1033,7 @@ impl Activity {
     }
 
     fn snapshot(&self, rate: LiveTokenRate) -> CliRateSnapshot {
-        CliRateSnapshot { at: self.seen, ended: self.ended.is_some(), snippet: self.snippet.clone(), rate }
+        CliRateSnapshot { at: self.seen, ended: self.ended.is_some(), rate }
     }
 }
 
@@ -1073,8 +1105,6 @@ struct ClaudeEvent<'a> {
     request_id: Option<&'a str>,
     is_sidechain: Option<bool>,
     #[serde(borrow)]
-    last_prompt: Option<Cow<'a, str>>,
-    #[serde(borrow)]
     message: Option<ClaudeMessage<'a>>,
 }
 
@@ -1091,13 +1121,28 @@ struct ClaudeMessage<'a> {
 struct ClaudeBlock<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
-    #[serde(borrow)]
-    text: Option<Cow<'a, str>>,
 }
 
 #[derive(Deserialize)]
 struct ClaudeOutput {
+    input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
     output_tokens: Option<u64>,
+}
+
+impl ClaudeOutput {
+    fn cache(&self) -> u64 {
+        self.cache_read_input_tokens.unwrap_or_default().saturating_add(self.cache_creation_input_tokens.unwrap_or_default())
+    }
+
+    fn total(&self) -> u64 {
+        self.input_tokens.unwrap_or_default().saturating_add(self.cache()).saturating_add(self.output_tokens.unwrap_or_default())
+    }
+
+    fn record(&self, usage: &mut ToolTokenUsage) {
+        usage.record(self.input_tokens.unwrap_or_default(), self.cache(), self.output_tokens.unwrap_or_default(), self.total());
+    }
 }
 
 #[derive(Default)]
@@ -1115,13 +1160,7 @@ struct ClaudeSummary {
 impl ClaudeSummary {
     fn project(&mut self, bytes: &[u8], now: u64) {
         let Ok(line) = serde_json::from_slice::<ClaudeEvent<'_>>(bytes) else { return };
-        if line.is_sidechain == Some(true) {
-            return;
-        }
-        if line.kind == "last-prompt" {
-            if let Some(prompt) = line.last_prompt {
-                self.activity.snippet = crate::ai_monitor::clean_snippet(&prompt, 44);
-            }
+        if line.is_sidechain == Some(true) || line.kind == "last-prompt" {
             return;
         }
         let Some(at) = line.timestamp.and_then(|ts| log_time(ts, now)) else { return };
@@ -1142,7 +1181,6 @@ impl ClaudeSummary {
                 self.response_output = None;
                 self.response_ended = false;
                 self.activity.last = None;
-                self.activity.snippet.clear();
             }
             self.window = ClaudeWindow::default();
             self.activity.enter(if line.kind == "progress" { RateState::Executing } else { RateState::Thinking }, at);
@@ -1179,9 +1217,6 @@ impl ClaudeSummary {
                     self.window.observe(at, output);
                 }
             }
-        }
-        if let Some(text) = blocks.iter().rev().find_map(|b| b.text.as_deref()) {
-            self.activity.snippet = crate::ai_monitor::clean_snippet(text, 44);
         }
         match message.stop_reason {
             Some("end_turn" | "max_tokens" | "stop_sequence" | "refusal") => {
@@ -1242,7 +1277,6 @@ impl CodexSummary {
         if matches!(ev, "task_started" | "turn_started") {
             self.task_started = Some(at);
             self.activity.last = None;
-            self.activity.snippet.clear();
         }
         match ev {
             "task_started" | "turn_started" | "response_started" | "response_created" => {
@@ -1281,24 +1315,12 @@ impl CodexSummary {
             }
             _ => {}
         }
-        // Preserve the monitor's existing short reply detail; the ledger never stores text.
-        if ev == "task_complete" || ev == "message" && event.payload.role == Some("assistant") {
-            if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
-                let text = value.pointer("/payload/last_agent_message").and_then(Value::as_str)
-                    .or_else(|| value.pointer("/payload/content")?.as_array()?.iter().rev()
-                        .find_map(|part| part.get("text")?.as_str()));
-                if let Some(text) = text {
-                    self.activity.snippet = crate::ai_monitor::clean_snippet(text, 44);
-                }
-            }
-        }
-
         let Some(mut usage) = event.usage(at) else { return };
         let owns_start = self.request_id.as_deref().map_or(usage.primary, |id| Some(id) == usage.id);
         if owns_start && usage.started_at.is_none() {
             usage.started_at = self.request_started;
         }
-        let (index, new) = self.ledger.add(usage, 64);
+        let Some((index, new)) = self.ledger.add(usage, CodexLimit::Live) else { return };
         let response = &self.ledger.entries[index];
         if new {
             self.request_started = None;
@@ -1319,7 +1341,6 @@ impl CodexSummary {
 pub(crate) struct CliRateSnapshot {
     pub(crate) at: u64,
     pub(crate) ended: bool,
-    pub(crate) snippet: String,
     pub(crate) rate: LiveTokenRate,
 }
 
@@ -1333,21 +1354,8 @@ impl PlannerSummary {
         if at < self.0.seen {
             return;
         }
-        if matches!(line.kind, "USER_INPUT" | "PLANNER_RESPONSE") {
-            if line.kind == "USER_INPUT" {
-                self.0.last = None;
-                self.0.snippet.clear();
-            }
-            if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
-                if let Some(text) = ["response", "content", "text"].into_iter()
-                    .find_map(|key| value.get(key)?.as_str())
-                {
-                    let snippet = crate::ai_monitor::clean_snippet(text, 46);
-                    if !snippet.is_empty() {
-                        self.0.snippet = snippet;
-                    }
-                }
-            }
+        if line.kind == "USER_INPUT" {
+            self.0.last = None;
         }
         match line.kind {
             "USER_INPUT" | "PLANNER_REQUEST" => self.0.enter(RateState::Thinking, at),
@@ -1445,7 +1453,7 @@ impl LiveTokenCache {
     pub(crate) fn planner(
         &mut self, home: &Path, target: PlannerTarget<'_>, started_at: Option<u64>, attention: bool,
         now: u64, budget: &mut ScanBudget,
-    ) -> Option<(LiveTokenRate, String)> {
+    ) -> Option<LiveTokenRate> {
         let (path, file) = match target {
             PlannerTarget::Antigravity(id) => antigravity_log(home, id, budget)?,
             PlannerTarget::Orca(id) => orca_log(home, id, started_at, budget)?,
@@ -1458,14 +1466,13 @@ impl LiveTokenCache {
         let activity = &summary.0;
         let belongs = |at: u64| !matches!(target, PlannerTarget::Orca(_))
             || started_at.is_none_or(|start| at.saturating_add(1_000) >= start);
-        let rate = if attention {
+        Some(if attention {
             LiveTokenRate::completed(activity.last.filter(|last| belongs(last.at)), now)
         } else if activity.seen == 0 || !belongs(activity.seen) {
             LiveTokenRate::phase(RateState::Estimating, started_at)
         } else {
             activity.rate(now)
-        };
-        Some((rate, activity.snippet.clone()))
+        })
     }
 }
 
@@ -1491,7 +1498,7 @@ fn orca_log(home: &Path, id: &str, started_at: Option<u64>, budget: &mut ScanBud
         return None;
     }
     let hashed = orca_slot_id(id);
-    let mut best: Option<(PathBuf, File, LogStamp, std::ffi::OsString)> = None;
+    let mut selected: Option<(PathBuf, File, LogStamp)> = None;
     for root in orca_agy_sessions_roots(home) {
         for slot in hashed.as_deref().into_iter().chain(std::iter::once(id)) {
             if !budget.in_time() || budget.entries_exhausted() {
@@ -1502,17 +1509,15 @@ fn orca_log(home: &Path, id: &str, started_at: Option<u64>, budget: &mut ScanBud
             let Ok(mut names) = brain.names() else { continue };
             while let Some(name) = budget.next_name(&mut names) {
                 let Some(file) = planner_log(&brain, &name) else { continue };
-                let Some(stamp) = LogStamp::read(&file) else { continue };
-                if stamp.len == 0 || started_at.is_some_and(|start| stamp.modified_ms().saturating_add(1_000) < start) {
-                    continue;
-                }
-                // A slot can contain resumed/forked conversations. With no
-                // provider conversation ID, never attribute an ambiguous log.
-                if best.as_ref().is_some_and(|(_, _, _, current)| *current != name) {
+                let stamp = LogStamp::read(&file)?;
+                let id = stamp.id.verified()?;
+                // Compare opened handles, not directory names, sizes or recency.
+                if selected.as_ref().is_some_and(|(_, _, previous)| previous.id != id) {
                     return None;
                 }
-                if best.as_ref().is_none_or(|(_, _, old, _)| (stamp.modified, stamp.len) > (old.modified, old.len)) {
-                    best = Some((planner_path(&path, &name), file, stamp, name));
+                let candidate = planner_path(&path, &name);
+                if selected.as_ref().is_none_or(|(previous, _, _)| candidate < *previous) {
+                    selected = Some((candidate, file, stamp));
                 }
             }
             if !budget.in_time() || budget.entries_exhausted() {
@@ -1520,7 +1525,9 @@ fn orca_log(home: &Path, id: &str, started_at: Option<u64>, budget: &mut ScanBud
             }
         }
     }
-    best.map(|(path, file, _, _)| (path, file))
+    let (path, file, stamp) = selected?;
+    (stamp.len > 0 && started_at.is_none_or(|start| stamp.modified_ms().saturating_add(1_000) >= start))
+        .then_some((path, file))
 }
 
 // Orca stores the first 32 hex digits of SHA-256(orcaSessionId) as the slot
@@ -1571,10 +1578,7 @@ fn slot_hash(_input: &[u8]) -> Option<[u8; 32]> {
 }
 
 const GROK_USAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
-const GROK_USAGE_MAX_DIR_ENTRIES_PER_SCAN: usize = 4096;
 const GROK_USAGE_MAX_FILES_PER_SCAN: usize = 64;
-const GROK_USAGE_MAX_TOTAL_BYTES_PER_SCAN: u64 = 16 * 1024 * 1024;
-const GROK_USAGE_MAX_DEDUP_KEYS: usize = 8192;
 const GROK_USAGE_MAX_SESSION_ID_BYTES: usize = 128;
 
 #[derive(Deserialize)]
@@ -1609,100 +1613,78 @@ pub(crate) struct GrokTurn<'a> {
     pub(crate) ended_at: u64,
 }
 
-#[derive(Default)]
-pub(crate) struct GrokUsageCache {
-    stamp: Option<LogStamp>,
-    match_end: Option<(Option<u64>, u64)>,
-    measurement: Option<TurnMeasurement>,
-}
-
-impl GrokUsageCache {
-    pub(crate) fn completed(
-        &mut self, events_dir: &ReadDirHandle, turn: GrokTurn<'_>, now: u64, budget: &mut ScanBudget,
-    ) -> LiveTokenRate {
-        let key = (turn.number, turn.ended_at);
-        if self.match_end != Some(key) {
-            *self = Self { match_end: Some(key), ..Self::default() };
-        }
-        if budget.in_time() {
-            self.refresh(events_dir, turn, budget);
-        }
-        LiveTokenRate::completed(self.measurement, now)
+pub(crate) fn grok_turn_measurement(
+    events_dir: &ReadDirHandle, turn: GrokTurn<'_>, budget: &mut ScanBudget,
+) -> Option<TurnMeasurement> {
+    let session = turn.session_id.filter(|id| !id.is_empty() && id.len() <= GROK_USAGE_MAX_SESSION_ID_BYTES)?;
+    // Read the current snapshot through the events directory on every poll:
+    // equal file metadata cannot prove an in-place rewrite preserved the measurement.
+    let name = OsStr::new("usage.json");
+    let mut file = events_dir.open_file(name).ok()?;
+    let stamp = LogStamp::read(&file)?;
+    if stamp.len > GROK_USAGE_MAX_BYTES || !budget.reserve_bytes(stamp.len) {
+        return None;
     }
-
-    fn refresh(&mut self, events_dir: &ReadDirHandle, turn: GrokTurn<'_>, budget: &mut ScanBudget) {
-        // Resolve the rewritten snapshot through the same directory handle as
-        // events.jsonl, so renaming the session cannot mix two sessions' data.
-        let Ok(mut file) = events_dir.open_file(OsStr::new("usage.json")) else { return };
-        let Some(stamp) = LogStamp::read(&file) else { return };
-        if self.stamp == Some(stamp) || stamp.len > GROK_USAGE_MAX_BYTES || !budget.reserve_bytes(stamp.len) {
-            return;
-        }
-        let mut bytes = LineBuffer(vec![0; stamp.len as usize]);
-        if file.read_exact(&mut bytes.0).is_err() || LogStamp::read(&file) != Some(stamp) || !budget.in_time() {
-            return;
-        }
-        let Ok(doc) = serde_json::from_slice::<GrokUsageFile<'_>>(&bytes.0) else { return };
-        if doc.session_id.is_empty() || doc.session_id.len() > GROK_USAGE_MAX_SESSION_ID_BYTES
-            || turn.session_id.is_some_and(|id| id != doc.session_id)
+    let mut bytes = LineBuffer(vec![0; stamp.len as usize]);
+    file.read_exact(&mut bytes.0).ok()?;
+    if LogStamp::read(&file) != Some(stamp) {
+        return None;
+    }
+    let doc = serde_json::from_slice::<GrokUsageFile<'_>>(&bytes.0).ok()?;
+    if doc.session_id != session {
+        return None;
+    }
+    let max_gap = if turn.number.is_some() { MAX_CLOCK_SKEW_MS } else { 1_000 };
+    let mut matches = doc.turns.into_iter().filter_map(|usage| {
+        let at = parse_iso8601_ms(&usage.ended_at)?;
+        if at.abs_diff(turn.ended_at) > max_gap
+            || turn.number.is_some_and(|number| number != usage.turn_number)
+            || turn.started_at.is_some_and(|start| at < start)
         {
-            return;
+            return None;
         }
-        self.stamp = Some(stamp);
-        let usage = doc.turns.into_iter().filter_map(|usage| {
-            let at = parse_iso8601_ms(&usage.ended_at)?;
-            let tokens = usage.output_tokens?;
-            let distance = at.abs_diff(turn.ended_at);
-            let duration = usage.started_at.as_deref().and_then(parse_iso8601_ms);
-            let max_gap = if turn.number.is_some() { MAX_CLOCK_SKEW_MS } else { 1_000 };
-            (distance <= max_gap && turn.number.is_none_or(|number| number == usage.turn_number)
-                && turn.started_at.is_none_or(|start| at >= start)).then_some((distance, at, tokens, duration))
-        }).min_by_key(|(distance, _, _, _)| *distance);
-        if let Some((_, at, tokens, from_usage)) = usage {
-            self.measurement = Some(TurnMeasurement {
-                at, tokens, elapsed_ms: elapsed(from_usage.or(turn.started_at), at),
-            });
-        }
+        let from_usage = usage.started_at.as_deref().and_then(parse_iso8601_ms);
+        Some((at, usage.output_tokens, from_usage))
+    });
+    let (at, tokens, from_usage) = matches.next()?;
+    if matches.next().is_some() || !budget.in_time()
+        || LogStamp::read(&events_dir.open_file(name).ok()?) != Some(stamp)
+    {
+        return None;
     }
+    Some(TurnMeasurement { at, tokens: tokens?, elapsed_ms: elapsed(from_usage.or(turn.started_at), at) })
 }
 
-fn scan_grok_usage(home: &Path, since_ms: u64) -> ToolTokenUsage {
-    let budget = ScanBudget::new(
-        GROK_USAGE_MAX_DIR_ENTRIES_PER_SCAN, GROK_USAGE_MAX_FILES_PER_SCAN, GROK_USAGE_MAX_TOTAL_BYTES_PER_SCAN,
-    );
-    scan_grok_with_budget(home, since_ms, budget, GROK_USAGE_MAX_DEDUP_KEYS)
-}
-
-fn scan_grok_with_budget(
-    home: &Path,
-    since_ms: u64,
-    mut budget: ScanBudget,
-    max_keys: usize,
-) -> ToolTokenUsage {
+fn scan_grok_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "grok".into(),
         name: "Grok CLI".into(),
         ..Default::default()
     };
-    if max_keys == 0 {
+    if budget.truncated {
         return usage;
     }
-    let eligible = |modified: std::time::SystemTime, len| {
-        len <= GROK_USAGE_MAX_BYTES
-            && modified.duration_since(UNIX_EPOCH).is_ok_and(|age| age.as_millis() >= u128::from(since_ms))
-    };
-    let mut seen = HashMap::<Box<str>, HashSet<u64>>::new();
-    'files: for mut candidate in grok_session_files(home, "usage.json", &mut budget, eligible) {
-        if !budget.reserve_bytes(candidate.len) {
-            continue;
+    let mut oversized = false;
+    let candidates = grok_session_files(home, "usage.json", &mut budget.scan, |modified, len| {
+        if !modified.duration_since(UNIX_EPOCH).is_ok_and(|age| age.as_millis() >= u128::from(since_ms)) {
+            return false;
         }
-        let mut bytes = vec![0; candidate.len as usize];
-        if candidate.file.read_exact(&mut bytes).is_err()
+        oversized |= len > GROK_USAGE_MAX_BYTES;
+        len <= GROK_USAGE_MAX_BYTES
+    });
+    let mut seen = HashMap::<Box<str>, HashSet<u64>>::new();
+    'files: for mut candidate in candidates {
+        if !budget.scan.reserve_bytes(candidate.len) {
+            budget.truncated = true;
+            break;
+        }
+        let mut bytes = LineBuffer(vec![0; candidate.len as usize]);
+        if candidate.file.read_exact(&mut bytes.0).is_err()
             || !candidate.file.metadata().is_ok_and(|m| m.len() == candidate.len)
         {
             continue;
         }
-        let Ok(doc) = serde_json::from_slice::<GrokUsageFile>(&bytes) else { continue };
+        let Ok(doc) = serde_json::from_slice::<GrokUsageFile>(&bytes.0) else { continue };
         if doc.session_id.is_empty() || doc.session_id.len() > GROK_USAGE_MAX_SESSION_ID_BYTES {
             continue;
         }
@@ -1715,37 +1697,44 @@ fn scan_grok_with_budget(
             let inp = turn.input_tokens.saturating_sub(cache);
             let out = turn.output_tokens.unwrap_or_default();
             let total = inp.saturating_add(cache).saturating_add(out);
-            if total == 0 || !turns_seen.insert(turn.turn_number) {
+            if total == 0 || turns_seen.contains(&turn.turn_number) {
                 continue;
             }
-            usage.input_tokens = usage.input_tokens.saturating_add(inp);
-            usage.cache_tokens = usage.cache_tokens.saturating_add(cache);
-            usage.output_tokens = usage.output_tokens.saturating_add(out);
-            usage.total_tokens = usage.total_tokens.saturating_add(total);
-            usage.turns += 1;
-            // Each counted turn owns exactly one dedup key across all files.
-            if usage.turns == max_keys as u64 {
+            if !budget.take_key() {
                 break 'files;
             }
+            turns_seen.insert(turn.turn_number);
+            usage.record(inp, cache, out, total);
         }
     }
+    budget.truncated |= oversized;
     usage
 }
 
 pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
-    let (orca_usage, orca_conv_ids) = scan_brain_dirs("orca", "Orca", &orca_agy_brain_dirs(home), since_ms, None);
-    let agy_usage = scan_brain_dirs("antigravity", "Antigravity", &antigravity_brains(home), since_ms, Some(&orca_conv_ids)).0;
+    let budget = DailyScanBudget::new(
+        ScanBudget::new(DAILY_MAX_DIR_ENTRIES, GROK_USAGE_MAX_FILES_PER_SCAN, DAILY_MAX_SCAN_BYTES),
+        DAILY_MAX_KEYS,
+    );
+    scan_daily_with_budget(home, since_ms, budget)
+}
+
+fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudget) -> DailyTokenReport {
+    let orca_brains = orca_agy_brain_dirs(home, &mut budget.scan);
+    let (orca_usage, orca_conv_ids) = scan_brain_dirs("orca", "Orca", &orca_brains, since_ms, None, &mut budget);
+    let agy_usage = scan_brain_dirs("antigravity", "Antigravity", &antigravity_brains(home),
+        since_ms, Some(&orca_conv_ids), &mut budget).0;
     let mut tools = vec![
         agy_usage,
         orca_usage,
-        scan_claude_usage(home, since_ms),
-        scan_codex_usage(home, since_ms),
-        scan_grok_usage(home, since_ms),
+        scan_claude_usage(home, since_ms, &mut budget),
+        scan_codex_usage(home, since_ms, &mut budget),
+        scan_grok_usage(home, since_ms, &mut budget),
     ];
     tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
     tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
-    let mut report = DailyTokenReport::default();
+    let mut report = DailyTokenReport { truncated: budget.incomplete(), ..DailyTokenReport::default() };
     for t in &tools {
         report.total_tokens = report.total_tokens.saturating_add(t.total_tokens);
         report.input_tokens = report.input_tokens.saturating_add(t.input_tokens);
@@ -1958,6 +1947,7 @@ mod tests {
         write_grok_usage_fixture(&root.join("cwd-e/session-oversized/usage.json"), oversized, now);
 
         let daily = scan_daily_tokens_in(&home, since);
+        assert!(daily.truncated, "an eligible usage document exceeded the size cap");
         assert_eq!(daily.tools.len(), 1);
         assert_eq!((daily.tools[0].id.as_str(), daily.tools[0].name.as_str()), ("grok", "Grok CLI"));
         assert_eq!(daily.total_turns, 3);
@@ -1993,17 +1983,18 @@ mod tests {
         write_grok_usage_fixture(&root.join("old/three/usage.json"), oldest, since + 1);
 
         let scan = |entries, files, bytes, keys| {
-            scan_grok_with_budget(&home, since, ScanBudget::new(entries, files, bytes), keys)
+            scan_daily_with_budget(&home, since, DailyScanBudget::new(ScanBudget::new(entries, files, bytes), keys))
         };
-        let usage = scan(16, 4, 4096, 10);
-        assert_eq!((usage.turns, usage.output_tokens), (5, 31));
-        assert_eq!(scan(1, 4, 4096, 10).turns, 0);
-        let usage = scan(16, 1, 4096, 10);
-        assert_eq!((usage.turns, usage.output_tokens), (3, 7)); // newest file only
-        let usage = scan(16, 4, newest.len() as u64, 10);
-        assert_eq!((usage.turns, usage.output_tokens), (3, 7)); // same limit via total bytes
-        let usage = scan(16, 4, 4096, 4);
-        assert_eq!((usage.turns, usage.output_tokens), (4, 15)); // distinct turns across all files
+        let full = scan(16, 4, 4096, 5);
+        assert_eq!((full.total_turns, full.output_tokens, full.truncated), (5, 31, false));
+        let entries = scan(1, 4, 4096, 10);
+        assert_eq!((entries.total_turns, entries.truncated), (0, true));
+        let files = scan(16, 1, 4096, 10);
+        assert_eq!((files.total_turns, files.output_tokens, files.truncated), (3, 7, true));
+        let bytes = scan(16, 4, newest.len() as u64, 10);
+        assert_eq!((bytes.total_turns, bytes.output_tokens, bytes.truncated), (3, 7, true));
+        let keys = scan(16, 4, 4096, 4);
+        assert_eq!((keys.total_turns, keys.output_tokens, keys.truncated), (4, 15, true));
     }
 
     #[cfg(unix)]
@@ -2078,6 +2069,7 @@ mod tests {
 
         let report = scan_daily_tokens_in(&tmp, since_ms);
 
+        assert!(!report.truncated);
         assert_eq!(report.tools.len(), 3);
         assert_eq!(report.total_turns, 3);
         // Antigravity: 1000+4000+200 = 5200
@@ -2087,6 +2079,66 @@ mod tests {
         assert_eq!(report.tools[0].id, "antigravity");
         assert_eq!(report.tools[1].id, "codex");
         assert_eq!(report.tools[2].id, "claude");
+    }
+
+    #[test]
+    fn daily_jsonl_stops_on_an_oversized_line_and_reports_truncation() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let since = parse_iso8601_ms("2026-11-28T03:00:00Z").unwrap();
+        let log = home.join(".gemini/antigravity/brain/fixture/.system_generated/logs/transcript.jsonl");
+        let response = "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-28T03:00:10Z\",\"output_tokens\":7}";
+        let fixture = format!("{response}\n{response}{}\n{response}\n", " ".repeat(JSONL_MAX_LINE));
+        write_grok_usage_fixture(&log, fixture, since + 10_000);
+
+        let report = scan_daily_tokens_in(&home, since);
+        assert_eq!((report.total_turns, report.output_tokens, report.truncated), (1, 7, true));
+        assert_eq!(serde_json::to_value(&report).unwrap()["truncated"], true);
+    }
+
+    #[test]
+    fn daily_scan_shares_bytes_across_files_and_never_counts_a_cut_record() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let since = parse_iso8601_ms("2026-11-28T03:00:00Z").unwrap();
+        let claude = r#"{"type":"assistant","timestamp":"2026-11-28T03:00:01Z","message":{"usage":{"output_tokens":3}}}"#;
+        let codex = |id, output| format!(
+            r#"{{"type":"token_usage_record","timestamp":"2026-11-28T03:00:02Z","payload":{{"response_id":"{id}","usage":{{"output_tokens":{output}}}}}}}"#
+        );
+        let first = codex("first", 5);
+        let last = codex("last", 7);
+        let codex_file = format!("{first}\n{last} \n");
+        let full_len = (claude.len() + codex_file.len()) as u64;
+        write_grok_usage_fixture(&home.join(".claude/projects/fixture.jsonl"), claude, since + 1_000);
+        write_grok_usage_fixture(&home.join(".codex/sessions/fixture.jsonl"), codex_file, since + 2_000);
+        let scan = |bytes| scan_daily_with_budget(
+            &home, since, DailyScanBudget::new(ScanBudget::new(2, 8, bytes), 3),
+        );
+
+        // The cutoff leaves a syntactically valid second Codex row, but not its full line.
+        let limited = scan(full_len - 2);
+        assert_eq!((limited.total_turns, limited.output_tokens, limited.truncated), (2, 8, true));
+        let exact = scan(full_len);
+        assert_eq!((exact.total_turns, exact.output_tokens, exact.truncated), (3, 15, false));
+    }
+
+    #[test]
+    fn daily_scan_caps_new_response_keys_without_evicting_existing_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let since = parse_iso8601_ms("2026-11-28T03:00:00Z").unwrap();
+        let claude = r#"{"type":"assistant","timestamp":"2026-11-28T03:00:01Z","requestId":"claude","message":{"usage":{"output_tokens":5}}}"#;
+        let codex = concat!(
+            "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-11-28T03:00:10Z\",\"payload\":{\"response_id\":\"r1\",\"usage\":{\"output_tokens\":2}}}\n",
+            "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-11-28T03:00:11Z\",\"payload\":{\"response_id\":\"r1\",\"usage\":{\"output_tokens\":3}}}\n",
+            "{\"type\":\"token_usage_record\",\"timestamp\":\"2026-11-28T03:00:12Z\",\"payload\":{\"response_id\":\"r2\",\"usage\":{\"output_tokens\":7}}}\n",
+        );
+        write_grok_usage_fixture(&home.join(".claude/projects/fixture.jsonl"), claude, since + 1_000);
+        write_grok_usage_fixture(&home.join(".codex/sessions/fixture.jsonl"), codex, since + 12_000);
+        let report = scan_daily_with_budget(&home, since, DailyScanBudget::new(ScanBudget::new(8, 8, 4096), 2));
+        assert_eq!((report.total_turns, report.output_tokens, report.truncated), (2, 8, true));
+        let kept = report.tools.iter().find(|t| t.id == "codex").unwrap();
+        assert_eq!((kept.turns, kept.output_tokens), (1, 3));
     }
 
     #[test]
@@ -2104,7 +2156,8 @@ mod tests {
             "{\"type\":\"event_msg\",\"timestamp\":\"2026-11-28T03:00:35Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"last_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":30,\"output_tokens\":300},\"total_token_usage\":{\"total_tokens\":820}}}}\n",
         );
         write_grok_usage_fixture(&log, fixture, since + 35_000);
-        let usage = scan_codex_usage(&home, since);
+        let report = scan_daily_tokens_in(&home, since);
+        let usage = &report.tools[0];
         assert_eq!((usage.turns, usage.output_tokens, usage.cache_tokens), (4, 720, 60));
     }
 

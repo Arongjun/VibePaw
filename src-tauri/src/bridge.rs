@@ -2458,6 +2458,63 @@ mod tests {
         assert_eq!((legacy.supported, legacy.output_tps, legacy.measured_at), (true, 24.0, None));
     }
 
+    #[test]
+    fn http_state_and_sse_never_publish_monitor_conversation_bodies() {
+        use crate::ai_monitor::tests::{conversation_privacy_snapshots, PRIVATE_PROMPT, PRIVATE_REPLY};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let [working, done] = conversation_privacy_snapshots(&home);
+        let (state, _, obs, mcp, _) = test_state_in(&home);
+        state.update_ai_statuses(1, &working);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        state.port.store(addr.port(), Ordering::Relaxed);
+        let server_state = state.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                handle_connection(None, &server_state, stream.unwrap());
+            }
+        });
+        let private_free_json = |raw: &str| {
+            assert!(!raw.contains(PRIVATE_PROMPT) && !raw.contains(PRIVATE_REPLY));
+            serde_json::from_str::<Value>(raw).unwrap()
+        };
+        let get_state = || {
+            let response = send_raw_http(addr, &format!(
+                "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {mcp}\r\n\r\n"
+            ));
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            private_free_json(response.split_once("\r\n\r\n").unwrap().1)
+        };
+        assert_eq!(get_state()["aiStatuses"], json!(working));
+
+        let mut stream = connect_client(addr);
+        write!(stream, "GET /events?key={obs} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\r\n").unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 200 "));
+        let mut next_event = || loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if let Some(data) = line.strip_prefix("data: ") {
+                break private_free_json(data);
+            }
+        };
+        let initial = next_event();
+        assert_eq!(initial["type"], "snapshot");
+        assert_eq!(initial["payload"]["aiStatuses"], json!(working));
+
+        state.update_ai_statuses(2, &done);
+        let event = next_event();
+        assert_eq!(event["type"], "ai");
+        assert_eq!(event["payload"], json!(done));
+        state.sse_clients.lock().unwrap().clear();
+        assert_eq!(get_state()["aiStatuses"], json!(done));
+        server.join().unwrap();
+    }
+
     fn connect_client(addr: std::net::SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
