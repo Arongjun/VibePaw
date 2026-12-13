@@ -98,7 +98,7 @@ test("Santa Naiwa is registered as the fifth 17-state cursor pack", async () => 
   assert.equal(pack.frameDurationMs, 135);
   for (const p of CURSOR_PACKS) {
     for (const field of ["name", "title", "subtitle", "tagline", "testHint", "textSample"]) {
-      assert.doesNotMatch(String(p[field]), /奶娃|奶龙/, `${p.id}.${field}`);
+      assert.doesNotMatch(String(p[field]), new RegExp(`${"奶"}${"娃"}|${"奶"}${"龙"}`), `${p.id}.${field}`);
     }
   }
 

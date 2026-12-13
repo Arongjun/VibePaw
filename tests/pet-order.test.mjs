@@ -14,6 +14,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 /** 桌面菜单与 SKINS 目录：水豚、圣诞奶蛙提前，其余 4 款保持原相对顺序，小黑收尾。 */
 const DESKTOP_ORDER = ["capybara", "naiwa", "dimo", "usagi", "hellokitty", "rilakkuma", "cat"];
+const BANNED_DISPLAY_NAME = "奶" + "娃";
 /** 官网画廊与舞台胶囊：同样把水豚、圣诞奶蛙提前、小黑收尾，中间保持官网原相对顺序。 */
 const WEB_ORDER = ["capybara", "naiwa", "rilakkuma", "hellokitty", "usagi", "dimo", "cat"];
 
@@ -41,7 +42,7 @@ test("desktop menu, in-app menu, and SKINS share capybara → naiwa → original
   for (const rel of ["src/pet-menu.html", "src/index.html"]) {
     const html = read(rel);
     assert.deepEqual(attrOrder(html, "data-skin"), DESKTOP_ORDER, rel);
-    assert.equal(html.includes("奶娃"), false, rel);
+    assert.equal(html.includes(BANNED_DISPLAY_NAME), false, rel);
     assert.ok(html.indexOf('id="skin-picker"') < html.indexOf("menu-star-row"), `${rel} Star stays outside the skin grid`);
     assert.match(html, /给 VibePaw 点个 Star/);
     assert.match(html, /<small>5款动态<\/small>/);
@@ -80,11 +81,11 @@ test("website hero tabs and figurine gallery put naiwa second and 小黑 last wi
   assert.deepEqual(tabs, WEB_ORDER);
   assert.deepEqual(cards, WEB_ORDER);
   assertCast("website", tabs);
-  assert.equal(html.includes("奶娃"), false);
+  assert.equal(html.includes(BANNED_DISPLAY_NAME), false);
   const demo = read("docs/demo.js");
   assert.match(demo, /SKINS\.find\(\(s\) => s\.id === "capybara"\)/);
   assert.doesNotMatch(demo, /SKINS\[6\]/);
-  assert.equal(demo.includes("奶娃"), false);
+  assert.equal(demo.includes(BANNED_DISPLAY_NAME), false);
   assert.equal(demo.includes('skinNaiwa: "Santa Naiwa"'), true);
   assert.equal(demo.includes('skinCat: "Kuro"'), true);
   const naiwaCard = html.slice(html.indexOf('data-pick-skin="naiwa"'), html.indexOf('data-pick-skin="rilakkuma"'));
