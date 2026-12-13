@@ -43,6 +43,7 @@ export function createSfxEngine() {
   let purrActive = false;
   let deviceTimer = 0;
   let devicesWatched = false;
+  let toggleSeq = 0;
   let readyPromise = Promise.resolve(null);
   const guards = { privacy: false, shield: false };
   const resumeMap = new WeakMap();
@@ -125,7 +126,7 @@ export function createSfxEngine() {
     const nodes = purrNodes;
     purrNodes = null;
     if (!nodes) return;
-    if (immediate || !ctx) {
+    if (immediate || !ctx || ctx.state !== "running") {
       releasePurrNodes(nodes);
       return;
     }
@@ -311,7 +312,7 @@ export function createSfxEngine() {
     }
   }
 
-  function ensureAudio() {
+  function ensureContext() {
     if (!enabled) return null;
     try {
       let built = 0;
@@ -324,7 +325,6 @@ export function createSfxEngine() {
         if (ctx && ctx.state !== "interrupted" && ctx.state !== "closed") break;
       }
       if (!ctx || ctx.state === "interrupted" || ctx.state === "closed") return null;
-      if (ctx.state === "suspended") kickResume(ctx);
       watchDevices();
       return ctx;
     } catch {
@@ -332,9 +332,20 @@ export function createSfxEngine() {
     }
   }
 
+  /** 仅在上下文 running 时允许创建并排程普通互动节点；非 running（如 suspended）仅触发异步唤醒并丢弃本次事件。 */
+  function ensureAudio() {
+    const audio = ensureContext();
+    if (!audio) return null;
+    if (audio.state !== "running") {
+      if (audio.state === "suspended") kickResume(audio);
+      return null;
+    }
+    return audio;
+  }
+
   function playTone(freqStart, freqEnd, dur, type = "sine", vol = 0.25, delay = 0) {
     const audio = ensureAudio();
-    if (!audio || !master) return null;
+    if (!audio || !master || audio.state !== "running") return null;
     try {
       const span = Math.max(0.02, dur);
       const t0 = audio.currentTime + Math.max(0, delay);
@@ -362,7 +373,7 @@ export function createSfxEngine() {
   }
 
   function playEnableChime() {
-    if (!enabled) return;
+    if (!enabled || !ctx || ctx.state !== "running" || !master) return;
     try {
       for (const note of ENABLE_CHIME) {
         playTone(note.hz, note.hz, note.dur, note.type, note.vol, note.delay);
@@ -492,6 +503,7 @@ export function createSfxEngine() {
     setEnabled(next, opts) {
       const announce = opts?.announce !== false;
       const was = enabled;
+      const seq = ++toggleSeq;
       enabled = !!next;
       if (!enabled) {
         clearTimeout(deviceTimer);
@@ -500,26 +512,26 @@ export function createSfxEngine() {
         return;
       }
       try {
-        const audio = ensureAudio();
+        const audio = ensureContext();
         const shouldChime = !was && announce;
         if (!audio) return;
         if (audio.state === "suspended") {
           readyPromise = kickResume(audio).then(() => {
-            if (shouldChime && enabled && ctx && ctx.state !== "closed" && ctx.state !== "interrupted") {
+            if (seq === toggleSeq && shouldChime && enabled && !guards.privacy && !guards.shield && ctx && ctx.state === "running") {
               playEnableChime();
             }
             return ctx;
           }).catch(() => null);
           return;
         }
-        if (shouldChime) playEnableChime();
+        if (audio.state === "running" && shouldChime) playEnableChime();
         readyPromise = Promise.resolve(ctx);
       } catch { /* 开启失败保持开关状态，下次播放再重建 */ }
     },
 
     whenReady() {
       try {
-        return readyPromise || Promise.resolve(ensureAudio());
+        return readyPromise || Promise.resolve(ensureContext());
       } catch {
         return Promise.resolve(null);
       }
@@ -543,9 +555,9 @@ export function createSfxEngine() {
       if (!canPlay("key")) return;
       const now = nowMs();
       if (lastKeyAt != null && now - lastKeyAt < 42) return;
-      lastKeyAt = now;
       const audio = ensureAudio();
       if (!audio || !master) return;
+      lastKeyAt = now;
       try {
         const code = String(label || "a").charCodeAt(0) || 97;
         const isDeep = label === "space" || label === "ret" || label === "del";
@@ -575,10 +587,10 @@ export function createSfxEngine() {
 
     playPet() {
       if (!canPlay("pet")) return;
-      playTone(523.25, 659.25, 0.12, "sine", 0.2, 0);
-      playTone(659.25, 783.99, 0.16, "triangle", 0.16, 0.06);
       const audio = ensureAudio();
       if (!audio || !master) return;
+      playTone(523.25, 659.25, 0.12, "sine", 0.2, 0);
+      playTone(659.25, 783.99, 0.16, "triangle", 0.16, 0.06);
       try {
         createPurrChain(audio, 0.2, 0.06, 0.44);
       } catch {

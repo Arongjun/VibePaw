@@ -245,6 +245,77 @@ test("the presenter leaves measuring after 10s and drops memory on attention or 
   assert.equal(huge.num, "运行中 · 99m");
 });
 
+test("estimating uses local monotonic clock floor even when phase_started_at is ahead or wall clock rolls back", () => {
+  let mono = 1_000;
+  const presenter = createRatePresenter({ monoNow: () => mono });
+  const futurePhase = at(NOW + 60_000, { rate_state: "estimating" });
+
+  const start = presenter.describe(futurePhase, { now: NOW, locale: "zh" });
+  assert.equal(start.kind, "estimating");
+  assert.equal(start.num, "测速中");
+  assert.equal(start.warming, true);
+
+  mono += 10_000;
+  const atBoundary = presenter.describe(futurePhase, { now: NOW + 10_000, locale: "zh" });
+  assert.equal(atBoundary.num, "测速中");
+
+  mono += 1_000;
+  const overtime = presenter.describe(futurePhase, { now: NOW + 11_000, locale: "zh" });
+  assert.equal(overtime.kind, "working");
+  assert.equal(overtime.warming, false);
+  assert.equal(overtime.num, "运行中 · 11s");
+  assert.equal(presenter.describe(futurePhase, { now: NOW - 30_000, locale: "en" }).num, "Working · 11s");
+
+  mono += 2_000;
+  assert.equal(presenter.describe(futurePhase, { now: NOW - 40_000, locale: "zh" }).num, "运行中 · 13s");
+
+  const nextEstimating = at(NOW + 90_000, { rate_state: "estimating" });
+  const resetOnNewPhase = presenter.describe(nextEstimating, { now: NOW + 13_000, locale: "zh" });
+  assert.equal(resetOnNewPhase.kind, "estimating");
+  assert.equal(resetOnNewPhase.num, "测速中");
+
+  mono += 11_000;
+  assert.equal(presenter.describe(nextEstimating, { now: NOW + 24_000, locale: "zh" }).num, "运行中 · 11s");
+
+  assert.equal(
+    presenter.describe(at(NOW + 24_000, { rate_state: "thinking" }), { now: NOW + 25_000, locale: "zh" }).kind,
+    "thinking",
+  );
+  mono += 5_000;
+  const reentered = presenter.describe(nextEstimating, { now: NOW + 30_000, locale: "zh" });
+  assert.equal(reentered.kind, "estimating");
+  assert.equal(reentered.num, "测速中");
+});
+
+test("explicit unknown or non-string rate_state fails closed instead of falling back to live tok/s", () => {
+  const invalidStates = ["unknown_state", "  bad_phase  ", "", "   ", 123, 0, false, {}, []];
+  for (const rate_state of invalidStates) {
+    assert.equal(
+      describeToolRate(at(NOW - 2_000, { rate_state, output_tps: 50 }), { now: NOW, locale: "zh" }),
+      null,
+      `nested rate_state=${JSON.stringify(rate_state)} must fail closed`,
+    );
+    assert.equal(
+      describeToolRate({
+        id: "claude",
+        state: "working",
+        rate_state,
+        throughput: { supported: true, output_tps: 50 },
+      }, { now: NOW, locale: "zh" }),
+      null,
+      `root rate_state=${JSON.stringify(rate_state)} must fail closed`,
+    );
+  }
+
+  for (const missing of [undefined, null]) {
+    const compat = describeToolRate(at(NOW - 2_000, { rate_state: missing, output_tps: 50 }), { now: NOW, locale: "zh" });
+    assert.equal(compat.kind, "streaming");
+    assert.equal(compat.num, "50.0");
+    assert.equal(compat.unit, "tok/s");
+    assert.equal(compat.live, true);
+  }
+});
+
 test("the HUD keeps phase digits in tabular-nums and the app consumes rate_state", () => {
   const css = read("src/style.css");
   const app = read("src/app.js");

@@ -26,6 +26,7 @@ function installAudio(hooks = {}) {
   const gains = [];
   const filters = [];
   const comps = [];
+  const bufferSources = [];
   const contexts = [];
 
   class Param {
@@ -97,7 +98,16 @@ function installAudio(hooks = {}) {
       return { getChannelData: () => arr };
     }
     createBufferSource() {
-      return { buffer: null, connect() {}, start() {}, stop() {} };
+      const node = {
+        buffer: null,
+        startedAt: null,
+        stoppedAt: null,
+        connect() {},
+        start(t) { this.startedAt = t; },
+        stop(t) { this.stoppedAt = t ?? this.startedAt; },
+      };
+      bufferSources.push(node);
+      return node;
     }
     resume() {
       if (hooks.resume) return hooks.resume(this);
@@ -120,6 +130,7 @@ function installAudio(hooks = {}) {
     gains,
     filters,
     comps,
+    bufferSources,
     contexts,
     restore() {
       if (prevAudio !== undefined) globalThis.AudioContext = prevAudio;
@@ -419,6 +430,132 @@ test("interrupted, closed, resume failure, and device changes rebuild AudioConte
     assert.equal(sfx.startPurr(), false);
   } finally {
     globalThis.AudioContext = prevAudio;
+  }
+});
+
+test("suspended context drops interaction cues without queuing nodes before privacy or shield", async () => {
+  let resolveResume = null;
+  let resumeCalls = 0;
+  const suspended = installAudio({
+    configure(ctx) {
+      ctx.state = "suspended";
+    },
+    resume(ctx) {
+      resumeCalls += 1;
+      return new Promise((resolve) => {
+        resolveResume = () => {
+          ctx.state = "running";
+          resolve();
+        };
+      });
+    },
+  });
+  try {
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true, { announce: false });
+    const baseGains = suspended.gains.length;
+    assert.equal(suspended.contexts[0].state, "suspended");
+
+    sfx.playKey("a");
+    sfx.playKey("space");
+    sfx.playTouch("body");
+    sfx.playPet();
+    sfx.playSwitch();
+    sfx.playAiDone("claude", "suspended-turn");
+    sfx.playAiWait("claude", "suspended-wait");
+    assert.equal(sfx.startPurr(), false);
+    assert.equal(sfx.isPurrActive(), false);
+    assert.equal(suspended.oscs.length, 0, "no oscillators queued while suspended");
+    assert.equal(suspended.bufferSources.length, 0, "no buffer sources queued while suspended");
+    assert.equal(suspended.filters.length, 0, "no filters queued while suspended");
+    assert.equal(suspended.gains.length, baseGains, "no interaction gain nodes queued while suspended");
+    await Promise.resolve();
+    assert.ok(resumeCalls >= 1);
+
+    sfx.setGuards({ privacy: true, shield: true });
+    resolveResume();
+    await sfx.whenReady();
+    assert.equal(suspended.contexts[0].state, "running");
+    assert.equal(suspended.oscs.length, 0, "resuming under privacy/shield must not replay queued key tones");
+    assert.equal(suspended.bufferSources.length, 0, "resuming under privacy/shield must not replay queued noise clicks");
+    assert.equal(suspended.gains.length, baseGains);
+
+    sfx.setGuards({ privacy: false, shield: false });
+    sfx.playKey("k");
+    assert.ok(suspended.oscs.length > 0, "running context plays new keys normally after guards clear");
+    assert.ok(suspended.bufferSources.length > 0);
+  } finally {
+    suspended.restore();
+  }
+
+  let finishGuardedResume = null;
+  const guardedChime = installAudio({
+    configure(ctx) {
+      ctx.state = "suspended";
+    },
+    resume(ctx) {
+      return new Promise((resolve) => {
+        finishGuardedResume = () => {
+          ctx.state = "running";
+          resolve();
+        };
+      });
+    },
+  });
+  try {
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true);
+    assert.equal(guardedChime.oscs.length, 0);
+    await Promise.resolve();
+    sfx.setGuards({ privacy: true, shield: false });
+    finishGuardedResume();
+    await sfx.whenReady();
+    assert.equal(guardedChime.oscs.length, 0, "enable chime must re-check privacy after async resume");
+  } finally {
+    guardedChime.restore();
+  }
+
+  let finishShieldResume = null;
+  const shieldChime = installAudio({
+    configure(ctx) {
+      ctx.state = "suspended";
+    },
+    resume(ctx) {
+      return new Promise((resolve) => {
+        finishShieldResume = () => {
+          ctx.state = "running";
+          resolve();
+        };
+      });
+    },
+  });
+  try {
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true);
+    await Promise.resolve();
+    sfx.setGuards({ privacy: false, shield: true });
+    finishShieldResume();
+    await sfx.whenReady();
+    assert.equal(shieldChime.oscs.length, 0, "enable chime must re-check password shield after async resume");
+  } finally {
+    shieldChime.restore();
+  }
+
+  const stillSuspended = installAudio({
+    configure(ctx) {
+      ctx.state = "suspended";
+    },
+    resume() {
+      return Promise.resolve();
+    },
+  });
+  try {
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true);
+    await sfx.whenReady();
+    assert.equal(stillSuspended.oscs.length, 0, "enable chime must not schedule if context never reaches running");
+  } finally {
+    stillSuspended.restore();
   }
 });
 

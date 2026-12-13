@@ -48,6 +48,31 @@ function pickField(primary, fallback, key) {
   return undefined;
 }
 
+function pickPresent(primary, fallback, key) {
+  if (primary && Object.prototype.hasOwnProperty.call(primary, key) && primary[key] != null) {
+    return primary[key];
+  }
+  if (fallback && Object.prototype.hasOwnProperty.call(fallback, key) && fallback[key] != null) {
+    return fallback[key];
+  }
+  return undefined;
+}
+
+function readMonoNow(value) {
+  if (typeof value === "function") {
+    const n = Number(value());
+    if (Number.isFinite(n)) return n;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  try {
+    if (typeof performance !== "undefined" && typeof performance.now === "function") {
+      const n = performance.now();
+      if (Number.isFinite(n)) return n;
+    }
+  } catch { /* performance 不可用时退回墙上时钟 */ }
+  return Date.now();
+}
+
 function parseStamp(value) {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "string") return null;
@@ -123,13 +148,14 @@ function liveRate(tps, locale, measuredAt) {
   });
 }
 
-function measuringChip(locale) {
+function measuringChip(locale, extra = {}) {
   const num = locale === "en" ? "Measuring…" : "测速中";
   return chip({
     kind: "estimating",
     num,
     warming: true,
     ticking: true,
+    ...extra,
     tip: num,
   });
 }
@@ -164,12 +190,14 @@ function lastTurnChip(tps, tokens, elapsedSecs, locale) {
 function readBag(status) {
   const tp = status?.throughput && typeof status.throughput === "object" ? status.throughput : {};
   const root = status && typeof status === "object" ? status : {};
-  const rawState = pickField(tp, root, "rate_state");
-  const rateState = typeof rawState === "string" ? rawState.trim().toLowerCase() : "";
+  const rawState = pickPresent(tp, root, "rate_state");
+  const hasRateState = rawState !== undefined;
+  const normalized = typeof rawState === "string" ? rawState.trim().toLowerCase() : "";
   return {
     supported: pickField(tp, root, "supported"),
     outputTps: Math.max(0, Number(pickField(tp, root, "output_tps")) || 0),
-    rateState: KNOWN_RATE_STATES.has(rateState) ? rateState : "",
+    hasRateState,
+    rateState: KNOWN_RATE_STATES.has(normalized) ? normalized : "",
     phaseStartedAt: pickField(tp, root, "phase_started_at"),
     lastTurnTps: Number(pickField(tp, root, "last_turn_tps")),
     lastTurnTokens: Number(pickField(tp, root, "last_turn_tokens")),
@@ -178,10 +206,24 @@ function readBag(status) {
   };
 }
 
+function resolveMeasuringKey(status, bag, phaseStart) {
+  if (!status || typeof status !== "object" || status.state === "attention") return null;
+  if (bag.supported === false || bag.rateState === "unsupported") return null;
+  if (bag.rateState === "estimating") {
+    return phaseStart == null ? null : `estimating:${phaseStart}`;
+  }
+  if (bag.hasRateState) return null;
+  if (bag.outputTps > 0) return null;
+  if (bag.supported === true && status.state === "working") {
+    return phaseStart == null ? "legacy:no-phase" : `legacy:${phaseStart}`;
+  }
+  return null;
+}
+
 /**
  * @param {object} status AI 状态条目
- * @param {{ now?: number, locale?: string, measuringSince?: number }} [options]
- * measuringSince 只服务「没有 rate_state / phase_started_at」的旧载荷，避免测速文案死卡。
+ * @param {{ now?: number, monoNow?: number | (() => number), locale?: string, measuringSince?: number, measuringMonoSince?: number }} [options]
+ * measuringMonoSince 为 estimating / 旧载荷测速提供单调耗时下界，防止墙钟超前或回拨导致「测速中」死卡。
  */
 export function describeToolRate(status, options = {}) {
   if (!status || typeof status !== "object") return null;
@@ -195,6 +237,10 @@ export function describeToolRate(status, options = {}) {
   const phaseStart = normalizeStamp(bag.phaseStartedAt, now);
   const measuredAt = normalizeStamp(bag.measuredAt, now);
   const elapsed = phaseStart == null ? null : now - phaseStart;
+  const monoSince = options.measuringMonoSince == null ? NaN : Number(options.measuringMonoSince);
+  const monoElapsed = Number.isFinite(monoSince)
+    ? Math.max(0, readMonoNow(options.monoNow) - monoSince)
+    : null;
 
   if (bag.rateState === "streaming") {
     if (bag.outputTps > 0) return liveRate(bag.outputTps, locale, measuredAt);
@@ -204,8 +250,11 @@ export function describeToolRate(status, options = {}) {
 
   if (bag.rateState === "estimating") {
     if (elapsed == null) return workingChip(locale, null);
-    if (elapsed <= RATE_MEASURING_WINDOW_MS) return measuringChip(locale);
-    return workingChip(locale, Math.max(0, elapsed));
+    const effectiveElapsed = monoElapsed == null ? elapsed : Math.max(elapsed, monoElapsed);
+    if (effectiveElapsed <= RATE_MEASURING_WINDOW_MS) {
+      return measuringChip(locale, { rememberMeasuring: true });
+    }
+    return workingChip(locale, Math.max(0, effectiveElapsed), { rememberMeasuring: true });
   }
 
   if (bag.rateState === "thinking") {
@@ -222,22 +271,28 @@ export function describeToolRate(status, options = {}) {
     return lastTurnChip(bag.lastTurnTps, bag.lastTurnTokens, bag.lastTurnElapsedSecs, locale);
   }
 
+  if (bag.hasRateState) return null;
+
   if (bag.outputTps > 0) return liveRate(bag.outputTps, locale, measuredAt);
 
   const legacyMeasuring = bag.supported === true && status.state === "working";
   if (!legacyMeasuring) return null;
 
   if (elapsed != null) {
-    if (elapsed <= RATE_MEASURING_WINDOW_MS) return measuringChip(locale);
-    return workingChip(locale, Math.max(0, elapsed));
+    const effectiveElapsed = monoElapsed == null ? elapsed : Math.max(elapsed, monoElapsed);
+    if (effectiveElapsed <= RATE_MEASURING_WINDOW_MS) {
+      return measuringChip(locale, { rememberMeasuring: true });
+    }
+    return workingChip(locale, Math.max(0, effectiveElapsed), { rememberMeasuring: true });
   }
 
-  const since = Number(options.measuringSince);
-  if (Number.isFinite(since)) {
-    const localElapsed = now - since;
-    if (localElapsed > RATE_MEASURING_WINDOW_MS) {
-      return workingChip(locale, Math.max(0, localElapsed), { rememberMeasuring: true });
-    }
+  const since = options.measuringSince == null ? NaN : Number(options.measuringSince);
+  const wallLocalElapsed = Number.isFinite(since) ? now - since : null;
+  const localElapsed = (wallLocalElapsed == null && monoElapsed == null)
+    ? null
+    : Math.max(0, wallLocalElapsed ?? 0, monoElapsed ?? 0);
+  if (localElapsed != null && localElapsed > RATE_MEASURING_WINDOW_MS) {
+    return workingChip(locale, localElapsed, { rememberMeasuring: true });
   }
 
   const num = locale === "en" ? "Measuring…" : "测速中";
@@ -251,18 +306,38 @@ export function describeToolRate(status, options = {}) {
   });
 }
 
-/** 记住旧载荷第一次显示「测速中」的时刻，超过 10 秒改成运行中。 */
-export function createRatePresenter() {
+/** 记住测速阶段首次观察的本地单调起点与旧载荷起点，超过 10 秒必退出「测速中」。 */
+export function createRatePresenter(presenterOptions = {}) {
+  const defaultMono = presenterOptions?.monoNow;
   const memory = new Map();
   return {
     describe(status, options = {}) {
       const now = Number.isFinite(options.now) ? options.now : Date.now();
+      const mono = readMonoNow(options.monoNow !== undefined ? options.monoNow : defaultMono);
       const id = String(status?.id || "");
-      const since = id ? memory.get(id) : undefined;
-      const info = describeToolRate(status, { ...options, now, measuringSince: since });
+      const bag = status && typeof status === "object" ? readBag(status) : null;
+      const phaseStart = bag ? normalizeStamp(bag.phaseStartedAt, now) : null;
+      const phaseKey = bag ? resolveMeasuringKey(status, bag, phaseStart) : null;
+
+      let entry = id ? memory.get(id) : undefined;
+      if (id && entry && (!phaseKey || entry.phaseKey !== phaseKey)) {
+        memory.delete(id);
+        entry = undefined;
+      }
+
+      const info = describeToolRate(status, {
+        ...options,
+        now,
+        monoNow: mono,
+        measuringSince: entry?.wallSince,
+        measuringMonoSince: entry?.monoSince,
+      });
+
       if (id) {
-        if (info?.rememberMeasuring) {
-          if (!memory.has(id)) memory.set(id, now);
+        if (info?.rememberMeasuring && phaseKey) {
+          if (!entry) {
+            memory.set(id, { phaseKey, wallSince: now, monoSince: mono });
+          }
         } else {
           memory.delete(id);
         }
