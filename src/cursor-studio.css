@@ -233,6 +233,64 @@ body[data-pack="hellokitty"] {
   --shadow: 0 8px 26px rgba(176, 56, 94, 0.10);
 }
 
+body[data-pack="naiwa"] {
+  --bg: #fff8ee;
+  --bg-glow-a: rgba(255, 207, 61, 0.24);
+  --bg-glow-b: rgba(200, 62, 50, 0.13);
+  --card: #fffdf9;
+  --card-border: #ecd5bd;
+  --ink: #4a2a18;
+  --ink-soft: #82604a;
+  --cream: #fff1d2;
+  --peach: #f6d2c4;
+  --peach-deep: #c83e32;
+  --gold: #ffcf3d;
+  --gold-deep: #b51f22;
+  --spot-a: #fffdf7;
+  --spot-b: #f1f5e6;
+  --spot-border: #b9cf9c;
+  --spot-halo: rgba(138, 178, 107, 0.22);
+  --tag-bg: #ffe3a6;
+  --tag-border: #e3b861;
+  --seg-bg: #f9eedd;
+  --seg-border: #e9d3b6;
+  --btn-pri-a: #d6493c;
+  --btn-pri-b: #b51f22;
+  --btn-pri-ink: #ffffff;
+  --btn-pri-border: #7e1518;
+  --btn-pri-shadow: rgba(181, 31, 34, 0.28);
+  --btn-peach-a: #f3f8ea;
+  --btn-peach-b: #dfeccd;
+  --btn-peach-border: #93b371;
+  --card-bg: #fffefa;
+  --card-hover-border: #d9a08f;
+  --card-sel-bg: #fff6ea;
+  --brand-a: #fff0c9;
+  --brand-b: #ffdc85;
+  --brand-border: #e3b861;
+  --pill-bg: #f8edda;
+  --pill-border: #e8d2b2;
+  --badge-bg: #f6faee;
+  --badge-border: #cadcb2;
+  --badge-warm-bg: #fdebe5;
+  --badge-warm-border: #efbcae;
+  --badge-warm-ink: #8e2420;
+  --true-bg: #fffaf2;
+  --true-border: #e2c7a1;
+  --ghost-border: #e6d1b3;
+  --ghost-hover: #fff5e6;
+  --feed-bg: #fdf4e6;
+  --feed-border: #eee0c8;
+  --chip-bg: #fff8ec;
+  --chip-border: #e9d3b4;
+  --chip-hover-bg: #ffeccf;
+  --chip-hover-border: #d9ab7a;
+  --input-border: #e2c7a1;
+  --card-en: #9a7a62;
+  --brand-sub: #8e2420;
+  --shadow: 0 8px 26px rgba(120, 50, 28, 0.10);
+}
+
 * {
   box-sizing: border-box;
 }

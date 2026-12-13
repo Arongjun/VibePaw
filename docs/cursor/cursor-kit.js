@@ -203,9 +203,78 @@ export function drawCharmMini(ctx, theme, cx, cy, scale = 1, rot = 0) {
     ctx.arc(0, 0, 2.0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+  } else if (charm === "gift") {
+    const moss = theme.giftMoss || "#6B8E3D";
+    const cream = theme.fur || "#F5EBDE";
+    const ribbon = theme.accent || "#C83E32";
+    ctx.strokeStyle = theme.ink;
+    ctx.lineWidth = 1.8;
+    ctx.fillStyle = moss;
+    ctx.beginPath();
+    ctx.roundRect(-4.8, -2.4, 9.6, 7.6, 1.6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = cream;
+    ctx.fillRect(-1.1, -2.0, 2.2, 6.8);
+    ctx.fillStyle = ribbon;
+    ctx.beginPath();
+    ctx.ellipse(-2.4, -3.6, 2.4, 1.6, 0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(2.4, -3.6, 2.4, 1.6, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   } else {
     drawThemedStar(ctx, 0, 0, 5.2, 0, theme.sparkle || theme.accentHi || "#FFE35A", theme.ink);
   }
+  ctx.restore();
+}
+
+/**
+ * Tiny Santa hat: crimson felt cone, puffy cream brim and a pom-pom that
+ * swings with `sway`. Brim center sits at (x, y); the cone droops right.
+ */
+export function drawMiniSantaHat(ctx, theme, x, y, scale = 1, rot = 0, sway = 0) {
+  const red = theme.hatRed || theme.accent || "#B51F22";
+  const fur = theme.fur || "#F5EBDE";
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.scale(scale, scale);
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  const tipX = 8.5 + sway * 2.4;
+  const tipY = -13.5 + Math.abs(sway) * 0.8;
+
+  ctx.fillStyle = red;
+  ctx.strokeStyle = theme.ink;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-7.4, -1.5);
+  ctx.bezierCurveTo(-6.4, -10.5, 1.2, -15.6, tipX, tipY);
+  ctx.bezierCurveTo(5.6, -9.6, 6.6, -5.0, 7.4, -1.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = theme.ink;
+  ctx.lineWidth = 6.6;
+  ctx.beginPath();
+  ctx.moveTo(-7.6, 0);
+  ctx.quadraticCurveTo(0, -2.6, 7.6, 0);
+  ctx.stroke();
+  ctx.strokeStyle = fur;
+  ctx.lineWidth = 4.2;
+  ctx.stroke();
+
+  ctx.fillStyle = fur;
+  ctx.strokeStyle = theme.ink;
+  ctx.lineWidth = 1.9;
+  ctx.beginPath();
+  ctx.arc(tipX, tipY, 3.0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
   ctx.restore();
 }
 
@@ -323,6 +392,10 @@ function drawStyleStud(ctx, theme, cx, cy, scale = 1) {
     ctx.fill();
   } else if (style === "comic") {
     drawThemedStar(ctx, 0, 0, 4.4, 0, theme.sparkle || theme.accentHi || "#FFE35A", theme.ink);
+  } else if (style === "festive") {
+    ctx.restore();
+    drawMiniSantaHat(ctx, theme, cx - 0.6 * scale, cy + 2.6 * scale, 0.56 * scale, -0.12, 0);
+    return;
   } else {
     // citrus: tangerine gem + fresh leaf
     ctx.fillStyle = theme.accent;
@@ -419,6 +492,8 @@ export function drawThemedArrow(ctx, theme, tipX = 10, tipY = 8, scale = 1.0) {
     drawStyleStud(ctx, theme, 26.8, 41.2, 0.68);
   } else if (style === "comic") {
     drawStyleStud(ctx, theme, 26.8, 41.0, 0.76);
+  } else if (style === "festive") {
+    drawStyleStud(ctx, theme, 26.4, 40.6, 1.0);
   } else {
     drawStyleStud(ctx, theme, 26.8, 41.2, 0.72);
   }
@@ -473,7 +548,9 @@ export function drawThemedPointingHand(ctx, theme, tipX = 32, tipY = 12, tapAmt 
         ? theme.accentHi || "#FFE066"
         : style === "comic"
           ? theme.accentHi || "#FFE35A"
-          : theme.accentHi || theme.mid;
+          : style === "festive"
+            ? theme.fur || "#F5EBDE"
+            : theme.accentHi || theme.mid;
   ctx.fill();
   ctx.strokeStyle = theme.ink;
   ctx.lineWidth = 2.0;
@@ -501,8 +578,8 @@ export function drawThemedPointingHand(ctx, theme, tipX = 32, tipY = 12, tapAmt 
   ctx.stroke();
 
   if (clickBurst > 0.25) {
-    drawThemedTicks(ctx, -11, -3, -0.45, theme.coral || theme.accent, 0.78);
-    drawThemedTicks(ctx, 11, -3, 0.45, theme.coral || theme.accent, 0.78);
+    drawThemedTicks(ctx, -11, -1.5, -0.45, theme.coral || theme.accent, 0.78);
+    drawThemedTicks(ctx, 11, -1.5, 0.45, theme.coral || theme.accent, 0.78);
   }
   ctx.restore();
 }

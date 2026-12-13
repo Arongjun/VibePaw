@@ -138,6 +138,28 @@ export const CURSOR_PACKS = [
       alternate: { hotX: 34, hotY: 14 },
     },
   },
+  {
+    id: "naiwa",
+    name: "圣诞奶蛙",
+    petSkin: "naiwa",
+    petEmoji: "🎅",
+    title: "圣诞奶蛙动态鼠标指针",
+    subtitle: "暖冬红绒圣诞帽 × 礼物袋手账风 · 17 种淡定互动",
+    tagline: "圣诞奶蛙 暖冬礼物袋动态鼠标指针",
+    brandTitle: "NAIWA",
+    brandSub: "SANTA NAIWA",
+    testHint: "应用后把鼠标滑过下方元素，看淡定瞟人的圣诞奶蛙晃着小绒球、攥紧红礼物袋陪你点点点！",
+    textSample: "文本选择 (Text) · 划过看圣诞奶蛙捧着心愿清单，I 形光标戴上迷你圣诞帽",
+    frameCount: 8,
+    frameDurationMs: 135,
+    accent: "#C83E32",
+    cream: "#FFF6E8",
+    ink: "#4A2A18",
+    hotspots: {
+      ...INTEGRATED_HOTSPOTS,
+      horizontal: { hotX: 64, hotY: 98 },
+    },
+  },
 ];
 
 export function clampCursorPx(px) {

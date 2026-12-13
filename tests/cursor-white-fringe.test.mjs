@@ -192,7 +192,7 @@ test("render path no longer stamps a white silhouette", () => {
   assert.doesNotMatch(body, /for \(let i = 0; i < 16; i\+\+\)/);
 });
 
-test("four packs keep 17-state hotspots, 8 frames and size presets", () => {
+test("five packs keep 17-state hotspots, 8 frames and size presets", () => {
   assert.deepEqual(
     INTEGRATED_HOTSPOTS,
     {
@@ -217,7 +217,7 @@ test("four packs keep 17-state hotspots, 8 frames and size presets", () => {
   );
   assert.deepEqual(
     CURSOR_PACKS.map((p) => p.id),
-    ["capybara", "rilakkuma", "hellokitty", "usagi"]
+    ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"]
   );
   assert.equal(CURSOR_STATES.length, 17);
   assert.deepEqual(CURSOR_SIZE_RANGE, { min: 32, max: 112, step: 4, defaultPx: 64 });
@@ -235,6 +235,7 @@ test("four packs keep 17-state hotspots, 8 frames and size presets", () => {
     rilakkuma: { alternate: { hotX: 42, hotY: 14 } },
     hellokitty: { horizontal: { hotX: 64, hotY: 96 } },
     usagi: { horizontal: { hotX: 46, hotY: 62 } },
+    naiwa: { horizontal: { hotX: 64, hotY: 98 } },
   };
   for (const pack of CURSOR_PACKS) {
     assert.equal(pack.frameCount, 8);

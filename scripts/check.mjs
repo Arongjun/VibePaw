@@ -91,6 +91,7 @@ const SYNC_FILES = [
   "cursor/rilakkuma-renderer.js",
   "cursor/hellokitty-renderer.js",
   "cursor/usagi-renderer.js",
+  "cursor/naiwa-renderer.js",
 ];
 const ROOT_SYNC_FILES = [
   "llms.txt",

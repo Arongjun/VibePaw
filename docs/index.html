@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>VibePaw — 桌角那只，陪你认真工作的 3D 小搭子</title>
-  <meta name="description" content="免费开源的 macOS / Windows 3D 桌面陪伴搭子：实时键鼠联动水豚噜噜、轻松熊、Hello Kitty、乌萨奇等 7 款原创 3D 角色，4 套 17 态动态鼠标光标，零基础 3D 捏宠工坊，以及密码捂眼与 Orca / AI 本地陪伴。" />
+  <meta name="description" content="免费开源的 macOS / Windows 3D 桌面陪伴搭子：实时键鼠联动水豚噜噜、轻松熊、Hello Kitty、乌萨奇等 7 款原创 3D 角色，5 套 17 态动态鼠标光标，零基础 3D 捏宠工坊，以及密码捂眼与 Orca / AI 本地陪伴。" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="VibePaw — 桌角那只，陪你认真工作的 3D 小搭子" />
-  <meta property="og:description" content="macOS / Windows 开源 3D 键鼠桌宠 · 7 款原创角色 · 4×17 态动态光标 · 零基础 3D 捏宠工坊 · 密码捂眼护盾与本地 AI / Orca 陪伴" />
+  <meta property="og:description" content="macOS / Windows 开源 3D 键鼠桌宠 · 7 款原创角色 · 5×17 态动态光标 · 零基础 3D 捏宠工坊 · 密码捂眼护盾与本地 AI / Orca 陪伴" />
   <meta property="og:url" content="https://vibepaw.app/" />
   <meta property="og:image" content="https://vibepaw.app/og-cover.png" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -44,6 +44,7 @@
         "./cursor/rilakkuma-renderer.js": "./cursor/rilakkuma-renderer.js?v=1.9.1",
         "./cursor/hellokitty-renderer.js": "./cursor/hellokitty-renderer.js?v=1.9.1",
         "./cursor/usagi-renderer.js": "./cursor/usagi-renderer.js?v=1.9.1",
+        "./cursor/naiwa-renderer.js": "./cursor/naiwa-renderer.js?v=1.9.1",
         "./plaza.js": "./plaza.js?v=1.9.1"
       }
     }
@@ -96,7 +97,7 @@
         <p class="hero-kicker"><span class="hk-dot" aria-hidden="true"></span><span data-i18n="heroKicker">macOS &amp; Windows · 免费开源 GPL-3.0</span></p>
         <h1 data-i18n="heroTitle"><span class="nowrap-seg">桌角那只，</span><span class="nowrap-seg">陪你</span><span class="nowrap-seg">认真工作的</span> <span class="nowrap-seg">3D 小搭子</span></h1>
         <p class="hero-lead" data-i18n="heroSub" data-i18n-nowrap-tail="2">
-          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、4 套 17 态动态光标，以及零打扰的纯本地 AI 与 <span class="nowrap-seg">Orca 陪伴。</span>
+          敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、5 套 17 态动态光标，以及零打扰的纯本地 AI 与 <span class="nowrap-seg">Orca 陪伴。</span>
         </p>
 
         <div class="hero-actions">
@@ -335,6 +336,7 @@
           </button>
 
           <button class="cast-card" type="button" data-pick-skin="naiwa">
+            <span class="cursor-tag" data-i18n="tagCursor17">17 态光标</span>
             <div class="cast-pedestal tone-naiwa">
               <img src="assets/pets/naiwa.png" alt="圣诞奶蛙 3D 桌宠" data-i18n-attr="alt:altNaiwa" width="280" height="210" loading="lazy" />
             </div>
@@ -361,7 +363,7 @@
         <div class="cl-head">
           <div class="cl-head-copy">
             <span class="cl-kicker" data-i18n="clKicker">LIVE CURSOR STUDIO · 网页实景试玩</span>
-            <h3 data-i18n="clTitle">4 × 17 态系统级动态鼠标指针</h3>
+            <h3 data-i18n="clTitle">5 × 17 态系统级动态鼠标指针</h3>
           </div>
           <div class="cl-controls">
             <div class="cl-pack-pills" id="cl-pack-pills" role="tablist" aria-label="Cursor Theme">
@@ -369,6 +371,7 @@
               <button class="cl-pack-btn" type="button" data-cursor-pack="rilakkuma" role="tab" aria-selected="false"><i class="swatch s-rilakkuma"></i><span data-i18n="skinRilakkuma">轻松熊</span></button>
               <button class="cl-pack-btn" type="button" data-cursor-pack="hellokitty" role="tab" aria-selected="false"><i class="swatch s-hellokitty"></i><span data-i18n="skinHelloKitty">Hello Kitty</span></button>
               <button class="cl-pack-btn" type="button" data-cursor-pack="usagi" role="tab" aria-selected="false"><i class="swatch s-usagi"></i><span data-i18n="skinUsagi">乌萨奇</span></button>
+              <button class="cl-pack-btn" type="button" data-cursor-pack="naiwa" role="tab" aria-selected="false"><i class="swatch s-naiwa"></i><span data-i18n="skinNaiwa">圣诞奶蛙</span></button>
             </div>
             <label class="cl-size-control">
               <span data-i18n="clSizeLabel">尺寸</span>
