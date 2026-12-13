@@ -101,13 +101,6 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
     assert.match(text, /MIT/);
     assert.match(text, /SnowTale/);
   }
-  const notices = path.join(root, "THIRD_PARTY_NOTICES.md");
-  if (fs.existsSync(notices)) {
-    const text = fs.readFileSync(notices, "utf8");
-    assert.match(text, /SnowTale/);
-    assert.match(text, /MIT/);
-    assert.match(text, /Shi Yike/);
-  }
   for (const rel of ["README.md", "README.en.md"]) {
     const text = read(rel);
     assert.match(text, /https:\/\/github\.com\/zeyu-snowtale\/SnowTale/);
@@ -134,6 +127,43 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
       assert.equal(text.includes(banned), false, `${rel} ${banned}`);
     }
   }
+});
+
+test("the root notices retain the complete SnowTale MIT license", () => {
+  const notices = read("THIRD_PARTY_NOTICES.md").replace(/\r\n/g, "\n");
+  assert.match(notices, /VibePaw is licensed under GPL-3\.0-only/);
+  assert.ok(notices.includes("https://github.com/zeyu-snowtale/SnowTale"));
+  const upstreamMit = `MIT License
+
+Copyright (c) 2026 Shi Yike
+Copyright (c) 2026 SnowTale Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+  assert.ok(notices.includes(upstreamMit), "SnowTale's complete MIT notice must be reproduced verbatim");
+});
+
+test("the Tauri bundle ships the root third-party notices as a resource", () => {
+  const config = "src-tauri/tauri.conf.json";
+  const resources = JSON.parse(read(config)).bundle.resources;
+  const source = "../THIRD_PARTY_NOTICES.md";
+  assert.equal(resources?.[source], "THIRD_PARTY_NOTICES.md");
+  assert.ok(fs.statSync(path.resolve(root, path.dirname(config), source)).isFile());
 });
 
 test("snow overlay geometry: upright scalloped tree, level neck scarf, garland bulbs hang below the wire, mirrored sleigh", () => {
