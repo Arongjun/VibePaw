@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::super::cache::{self, Access, Entry, Identity, Info, Pinned, RelativeFs, Segment};
+use super::super::cache::{self, Access, Entry, Identity, Info, JournalFs, Pinned, RelativeFs, Segment};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
@@ -11,17 +11,22 @@ use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows::Wdk::Storage::FileSystem::{
-    FileIdExtdDirectoryInformation, NtCreateFile, NtQueryDirectoryFile, FILE_CREATE,
-    FILE_DIRECTORY_FILE, FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    FileIdExtdDirectoryInformation, FileRenameInformation, FileRenameInformationEx, NtCreateFile,
+    NtQueryDirectoryFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
+    FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+    FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
+    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
 };
 use windows::Win32::Foundation::{
     BOOLEAN, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
     ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, HANDLE,
-    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND, UNICODE_STRING,
+    STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER,
+    STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    STATUS_OBJECT_NAME_NOT_FOUND, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
+    FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -29,8 +34,9 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
     FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_GUID,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING,
+    SYNCHRONIZE, VOLUME_NAME_GUID,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -40,6 +46,17 @@ const DRIVE_FIXED: u32 = 3;
 
 fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
+}
+
+fn unsupported_info_class(error: &windows::core::Error) -> bool {
+    [
+        ERROR_INVALID_PARAMETER,
+        ERROR_INVALID_FUNCTION,
+        ERROR_CALL_NOT_IMPLEMENTED,
+        ERROR_NOT_SUPPORTED,
+    ]
+    .iter()
+    .any(|status| error.code() == status.to_hresult())
 }
 
 fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Result<PathBuf, String> {
@@ -249,6 +266,18 @@ impl RelativeFs for WindowsFs {
                 rights |= FILE_GENERIC_WRITE;
                 (FILE_CREATE, FILE_SHARE_READ)
             }
+            Access::JournalTemp => {
+                rights |= FILE_GENERIC_WRITE | DELETE;
+                (FILE_CREATE, FILE_SHARE_MODE(0))
+            }
+            Access::JournalParent { create } => {
+                // The I/O manager opens this directory for FILE_ADD_FILE during
+                // rooted rename. Permit that open, but still deny delete sharing.
+                (
+                    if create { FILE_CREATE } else { FILE_OPEN },
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                )
+            }
             Access::Lock => {
                 rights |= FILE_GENERIC_READ | FILE_GENERIC_WRITE;
                 (FILE_OPEN_IF, FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -357,15 +386,7 @@ impl RelativeFs for WindowsFs {
             )
         };
         if let Err(e) = result {
-            if ![
-                ERROR_INVALID_PARAMETER,
-                ERROR_INVALID_FUNCTION,
-                ERROR_CALL_NOT_IMPLEMENTED,
-                ERROR_NOT_SUPPORTED,
-            ]
-            .iter()
-            .any(|status| e.code() == status.to_hresult())
-            {
+            if !unsupported_info_class(&e) {
                 return Err(format!("Could not delete pinned cursor object: {e}"));
             }
             let disposition = FILE_DISPOSITION_INFO {
@@ -382,5 +403,130 @@ impl RelativeFs for WindowsFs {
             .map_err(|e| format!("Could not delete pinned cursor object: {e}"))?;
         }
         Ok(())
+    }
+}
+
+impl JournalFs for WindowsFs {
+    fn write_journal(&self, file: &mut File, bytes: &[u8]) -> Result<(), String> {
+        file.write_all(bytes)
+            .map_err(|e| format!("Could not write cursor journal: {e}"))
+    }
+
+    fn flush_journal(&self, file: &File) -> Result<(), String> {
+        unsafe { FlushFileBuffers(handle(file)) }
+            .map_err(|e| format!("Could not flush cursor journal: {e}"))
+    }
+
+    fn rename_by_handle(&self, source: &File, parent: &File, target: &Segment) -> Result<(), String> {
+        const NAME_OFFSET: usize = offset_of!(FILE_RENAME_INFO, FileName);
+        const _: () = {
+            assert!(size_of::<FILE_RENAME_INFO>() == size_of::<FILE_RENAME_INFORMATION>());
+            assert!(NAME_OFFSET == offset_of!(FILE_RENAME_INFORMATION, FileName));
+            assert!(
+                offset_of!(FILE_RENAME_INFO, RootDirectory)
+                    == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
+            );
+        };
+        const REPLACE_POSIX: u32 = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+        // Aligned FILE_RENAME_INFO with a variable-length UTF-16 tail and terminator.
+        let mut buffer = [0u64; (NAME_OFFSET + 256 * size_of::<u16>()).div_ceil(size_of::<u64>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        let name_bytes = size_of_val(target.units());
+        let buffer_bytes = (NAME_OFFSET + name_bytes + size_of::<u16>())
+            .max(size_of::<FILE_RENAME_INFO>()) as u32;
+        let rename = |info: *const FILE_RENAME_INFO, class| unsafe {
+            SetFileInformationByHandle(handle(source), class, info.cast(), buffer_bytes)
+        };
+        unsafe {
+            (*info).Anonymous.Flags = REPLACE_POSIX;
+            (*info).RootDirectory = handle(parent);
+            (*info).FileNameLength = name_bytes as u32;
+            std::ptr::copy_nonoverlapping(
+                target.units().as_ptr(),
+                buffer.as_mut_ptr().cast::<u8>().add(NAME_OFFSET).cast::<u16>(),
+                target.units().len(),
+            );
+        }
+        let win32 = match rename(info, FileRenameInfoEx) {
+            Err(err) if unsupported_info_class(&err) => {
+                unsafe { (*info).Anonymous.ReplaceIfExists = BOOLEAN(1) };
+                rename(info, FileRenameInfo)
+            }
+            result => result,
+        };
+        match win32 {
+            Ok(()) => return Ok(()),
+            Err(e) if !unsupported_info_class(&e) => {
+                return Err(format!("Could not publish cursor journal by handle: {e}"));
+            }
+            Err(_) => {}
+        };
+        // Some Win32 wrappers reject a rooted relative name after attempting
+        // DOS path conversion. Retry with the same handles and unchanged
+        // segment at the NT layer, never with a reconstructed absolute name.
+        let mut io = IO_STATUS_BLOCK::default();
+        let mut rename_native = |info: *const FILE_RENAME_INFO, class| unsafe {
+            NtSetInformationFile(handle(source), &mut io, info.cast(), buffer_bytes, class)
+        };
+        let status = unsafe {
+            (*info).Anonymous.Flags = REPLACE_POSIX;
+            let status = rename_native(info, FileRenameInformationEx);
+            if [
+                STATUS_INVALID_DEVICE_REQUEST,
+                STATUS_INVALID_INFO_CLASS,
+                STATUS_INVALID_PARAMETER,
+                STATUS_NOT_IMPLEMENTED,
+                STATUS_NOT_SUPPORTED,
+            ]
+            .contains(&status)
+            {
+                (*info).Anonymous.ReplaceIfExists = BOOLEAN(1);
+                rename_native(info, FileRenameInformation)
+            } else {
+                status
+            }
+        };
+        status.ok().map_err(|e| format!("Could not publish cursor journal by handle: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn native_rooted_journal_replaces_the_file_without_temporary_residue() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = File::options()
+            .access_mode((FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES).0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(root.path())
+            .unwrap();
+        let chain = cache::walk(&WindowsFs, handle, &[]).unwrap();
+        let app_dir = cache::open_child(
+            &WindowsFs,
+            &chain[0],
+            &Segment::literal("app"),
+            true,
+            Access::JournalParent { create: true },
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let dir = root.path().join("app");
+        let target = Segment::literal("windows-cursor-journal.json");
+        for bytes in [b"pending", b"settled"] {
+            cache::publish_journal(
+                &WindowsFs,
+                &app_dir,
+                &Segment::literal("journal.tmp"),
+                &target,
+                bytes,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(dir.join("windows-cursor-journal.json")).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        }
     }
 }

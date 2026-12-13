@@ -7,7 +7,6 @@ use super::{
     clamp_win_cursor_base_size, now_unix_secs, validate_windows_frames, CursorPackPayload,
     PersistedCursorState, CURSOR_SLOTS, CURSOR_THEME_IDS,
 };
-use fs2::FileExt;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File;
@@ -328,7 +327,6 @@ struct Store {
     app_index: usize,
     app_segment: Segment,
     root: PathBuf,
-    journal: Option<PathBuf>,
     created_app_dir: bool,
     created_cache_dir: bool,
     _lock: File,
@@ -340,29 +338,15 @@ impl Store {
         let app_index = chain.len();
         // The empty lock is in the verified Roaming profile so a refused first
         // application need not create either the app data or cache directory.
-        let lock = cache::open_child(
-            &WindowsFs,
-            chain.last().unwrap(),
-            &Segment::literal("VibePaw.windows-cursor.lock"),
-            false,
-            Access::Lock,
-            None,
-        )?
-        .ok_or("Could not open Windows cursor profile lock")?
-        .handle;
-        FileExt::lock_exclusive(&lock)
-            .map_err(|e| format!("Could not lock Windows cursor state: {e}"))?;
-        cache::verify_chain(&WindowsFs, &chain)?;
-        let mut journal_path = None;
+        let lock = cache::open_lock(&WindowsFs, &chain)?;
         if let Some(profile) = cache::open_child(
             &WindowsFs,
             chain.last().unwrap(),
             &app_segment,
             true,
-            Access::Inspect,
+            Access::JournalParent { create: false },
             None,
         )? {
-            journal_path = Some(volume_path(&profile.handle)?.join(JOURNAL));
             chain.push(profile);
             if let Some(root) = cache::open_child(
                 &WindowsFs,
@@ -380,14 +364,13 @@ impl Store {
             app_index,
             app_segment,
             root: app_data.join("cursors"),
-            journal: journal_path,
             created_app_dir: false,
             created_cache_dir: false,
             _lock: lock,
         };
         let mut journal = store.read_journal()?;
         if journal.pending.is_some() {
-            journal.recover(store.journal_path()?, install)?;
+            journal.recover(|journal| store.save_journal(journal), install)?;
         }
         Ok((store, journal))
     }
@@ -397,11 +380,13 @@ impl Store {
         read_journal(self.chain.get(self.app_index))
     }
 
-    fn journal_path(&self) -> Result<&Path, String> {
+    fn save_journal(&self, journal: &Journal) -> Result<(), String> {
         cache::verify_chain(&WindowsFs, &self.chain)?;
-        self.journal
-            .as_deref()
-            .ok_or_else(|| "Missing verified cursor journal directory".into())
+        let profile = self
+            .chain
+            .get(self.app_index)
+            .ok_or("Missing verified cursor journal directory")?;
+        journal.publish(&WindowsFs, profile, &Segment::literal(JOURNAL))
     }
 
     fn cache_exists(&self) -> bool {
@@ -416,13 +401,12 @@ impl Store {
                 self.chain.last().unwrap(),
                 &self.app_segment,
                 true,
-                Access::CreateDir,
+                Access::JournalParent { create: true },
                 None,
             )?
             .ok_or("Could not create cursor profile directory")?;
             self.chain.push(dir);
             self.created_app_dir = true;
-            self.journal = Some(volume_path(&self.chain.last().unwrap().handle)?.join(JOURNAL));
         }
         if !self.cache_exists() {
             cache::verify_chain(&WindowsFs, &self.chain)?;
@@ -740,18 +724,23 @@ impl Staging for StagedGeneration {
         if let Some(draft) = self.draft.take() {
             draft.discard(&WindowsFs, &self.store.chain)?;
         }
-        for created in [self.store.created_cache_dir, self.store.created_app_dir] {
-            if created {
-                cache::remove_empty_leaf(&WindowsFs, &self.store.chain)?;
-                self.store.chain.pop();
-            }
+        if self.store.created_cache_dir {
+            cache::remove_empty_leaf(&WindowsFs, &self.store.chain)?;
+            self.store.chain.pop();
+        }
+        if self.store.created_app_dir {
+            cache::remove_empty_journal_parent(
+                &WindowsFs,
+                &mut self.store.chain,
+                &self.store.app_segment,
+            )?;
         }
         Ok(())
     }
 
-    fn journal_path(&self) -> Result<&Path, String> {
+    fn save_journal(&self, journal: &Journal) -> Result<(), String> {
         self.verify()?;
-        self.store.journal_path()
+        self.store.save_journal(journal)
     }
 }
 
@@ -797,7 +786,7 @@ pub(super) fn status(app: &AppHandle) -> PersistedCursorState {
                 chain.last()?,
                 &name,
                 true,
-                Access::Inspect,
+                Access::JournalParent { create: false },
                 None,
             )
             .ok()?;
@@ -914,11 +903,23 @@ fn restore_or_guard(app_data: &Path, guard: bool) -> Result<bool, String> {
         let mut after = before.clone();
         after.slots = generation.slots;
         let keep = journal.active.clone();
-        journal.commit(store.journal_path()?, before, after, keep, install)?;
+        journal.commit(
+            |journal| store.save_journal(journal),
+            before,
+            after,
+            keep,
+            install,
+        )?;
         return Ok(false);
     }
     let after = generation.restored(&before, active);
-    journal.commit(store.journal_path()?, before, after, None, install)?;
+    journal.commit(
+        |journal| store.save_journal(journal),
+        before,
+        after,
+        None,
+        install,
+    )?;
     store.prune(None)
 }
 

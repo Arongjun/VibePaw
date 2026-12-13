@@ -2,6 +2,8 @@
 
 use super::{journal::generation_theme, CURSOR_SLOTS};
 use std::collections::HashSet;
+#[cfg(any(target_os = "windows", unix))]
+use std::fs::File;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Segment(Vec<u16>);
@@ -56,8 +58,22 @@ pub(super) enum Access {
     Delete,
     CreateDir,
     WriteNew,
+    JournalTemp,
     #[cfg(target_os = "windows")]
+    JournalParent { create: bool },
+    #[cfg(any(target_os = "windows", unix))]
     Lock,
+}
+
+pub(super) trait JournalFs: RelativeFs {
+    fn write_journal(&self, file: &mut Self::Handle, bytes: &[u8]) -> Result<(), String>;
+    fn flush_journal(&self, file: &Self::Handle) -> Result<(), String>;
+    fn rename_by_handle(
+        &self,
+        source: &Self::Handle,
+        parent: &Self::Handle,
+        target: &Segment,
+    ) -> Result<(), String>;
 }
 
 pub(super) trait RelativeFs {
@@ -160,6 +176,70 @@ pub(super) fn walk<F: RelativeFs>(
     }
     verify_chain(fs, &chain)?;
     Ok(chain)
+}
+
+#[cfg(any(target_os = "windows", unix))]
+pub(super) const PROFILE_LOCK: &str = "VibePaw.windows-cursor.lock";
+
+#[cfg(any(target_os = "windows", unix))]
+pub(super) fn open_lock(
+    fs: &impl RelativeFs<Handle = File>,
+    chain: &[Pinned<File>],
+) -> Result<File, String> {
+    let parent = chain.last().ok_or("Missing Windows cursor profile parent")?;
+    let lock = open_child(
+        fs,
+        parent,
+        &Segment::literal(PROFILE_LOCK),
+        false,
+        Access::Lock,
+        None,
+    )?
+    .ok_or("Could not open Windows cursor profile lock")?;
+    fs2::FileExt::lock_exclusive(&lock.handle)
+        .map_err(|e| format!("Could not lock Windows cursor state: {e}"))?;
+    lock.verify(fs)?;
+    verify_chain(fs, chain)?;
+    Ok(lock.handle)
+}
+
+pub(super) fn publish_journal<F: JournalFs>(
+    fs: &F,
+    parent: &Pinned<F::Handle>,
+    temporary: &Segment,
+    target: &Segment,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if !parent.info.directory || temporary == target {
+        return Err("Invalid cursor journal parent or staging name".into());
+    }
+    parent.verify(fs)?;
+    let mut file = fs
+        .open(&parent.handle, temporary, false, Access::JournalTemp)?
+        .ok_or("Could not create an exclusive cursor journal temporary file")?;
+    let result = (|| {
+        fs.write_journal(&mut file, bytes)?;
+        fs.flush_journal(&file)?;
+        let info = fs.info(&file)?;
+        if info.identity.volume != parent.info.identity.volume
+            || info.identity.file_id == [0; 16]
+            || info.directory
+            || info.reparse
+            || !info.single_link
+        {
+            return Err("Invalid cursor journal temporary file identity or attributes".into());
+        }
+        parent.verify(fs)?;
+        fs.rename_by_handle(&file, &parent.handle, target)
+    })();
+    if let Err(error) = result {
+        // Even if the parent changed, only the unpublished open handle is safe to delete.
+        fs.delete(&file).map_err(|cleanup| {
+            format!("{error}; cursor journal temporary cleanup failed: {cleanup}")
+        })?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn slot_names() -> impl Iterator<Item = Segment> {
@@ -405,6 +485,29 @@ pub(super) fn remove_empty_leaf<F: RelativeFs>(
         fs.delete(&dir.handle)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn remove_empty_journal_parent<F: RelativeFs>(
+    fs: &F,
+    chain: &mut Vec<Pinned<F::Handle>>,
+    name: &Segment,
+) -> Result<(), String> {
+    verify_chain(fs, chain)?;
+    let dir = chain.pop().ok_or("Missing cursor journal directory")?;
+    if !fs.entries(&dir.handle)?.is_empty() {
+        return Ok(());
+    }
+    dir.verify(fs)?;
+    let file_id = dir.info.identity.file_id;
+    // The publication pin denies delete sharing; cleanup opens only the exact
+    // same object relative to the still-pinned ancestor after releasing it.
+    drop(dir);
+    let parent = chain.last().ok_or("Missing cursor journal ancestor")?;
+    let dir = open_child(fs, parent, name, true, Access::Delete, Some(file_id))?
+        .ok_or("Missing cursor journal directory during cleanup")?;
+    chain.push(dir);
+    remove_empty_leaf(fs, chain)
 }
 
 #[cfg(test)]
@@ -754,15 +857,11 @@ mod tests {
             self.draft.take().unwrap().discard(self.disk, &self.chain)
         }
 
-        fn journal_path(&self) -> Result<&Path, String> {
-            Ok(&self.journal)
-        }
-
         fn save_journal(&self, journal: &Journal) -> Result<(), String> {
             if self.publish_fails && journal.pending.is_none() {
                 return Err("journal publication".into());
             }
-            journal.save(self.journal_path()?)
+            journal.save(&self.journal)
         }
     }
 
@@ -804,13 +903,93 @@ mod tests {
         ))
     }
 
+    #[cfg(unix)]
+    struct TestProfile<'a>(&'a Path);
+
+    #[cfg(unix)]
+    impl RelativeFs for TestProfile<'_> {
+        type Handle = File;
+
+        fn info(&self, handle: &File) -> Result<Info, String> {
+            use std::os::unix::fs::MetadataExt;
+
+            let metadata = handle.metadata().map_err(|e| e.to_string())?;
+            let mut file_id = [0; 16];
+            file_id[..8].copy_from_slice(&metadata.ino().to_le_bytes());
+            Ok(Info {
+                identity: Identity {
+                    volume: metadata.dev(),
+                    file_id,
+                },
+                directory: metadata.is_dir(),
+                reparse: metadata.is_symlink(),
+                single_link: metadata.nlink() == 1,
+            })
+        }
+
+        fn open(
+            &self,
+            _: &File,
+            name: &Segment,
+            directory: bool,
+            access: Access,
+        ) -> Result<Option<File>, String> {
+            assert!(!directory && matches!(access, Access::Lock));
+            // Unix equivalent of FILE_OPEN_IF: create or reuse without truncation.
+            let path = self.0.join(String::from_utf16(name.units()).unwrap());
+            File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
+
+        fn entries(&self, _: &File) -> Result<Vec<Entry>, String> {
+            unreachable!("preflight must not enumerate the cache")
+        }
+
+        fn write(&self, _: &mut File, _: &[u8]) -> Result<(), String> {
+            unreachable!("preflight must not write the lock")
+        }
+
+        fn delete(&self, _: &File) -> Result<(), String> {
+            unreachable!("preflight must not delete the lock")
+        }
+    }
+
+    #[cfg(unix)]
+    fn profile_contents(root: &Path) -> (Vec<(PathBuf, Option<u64>)>, u64) {
+        fn scan(root: &Path, dir: &Path, entries: &mut Vec<(PathBuf, Option<u64>)>) {
+            for child in std::fs::read_dir(dir).unwrap() {
+                let child = child.unwrap();
+                let path = child.path();
+                let metadata = child.metadata().unwrap();
+                let bytes = (!metadata.is_dir()).then(|| metadata.len());
+                entries.push((path.strip_prefix(root).unwrap().into(), bytes));
+                if bytes.is_none() {
+                    scan(root, &path, entries);
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        scan(root, root, &mut entries);
+        entries.sort_unstable();
+        let bytes = entries.iter().filter_map(|(_, bytes)| *bytes).sum();
+        (entries, bytes)
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn preflight_legacy_unmanaged_and_corrupt_backup_refusals_leave_zero_new_files() {
+    fn preflight_refusals_reuse_one_real_empty_profile_lock_without_generations_or_animations() {
         for reason in ["legacy", "unmanaged", "corrupt"] {
             let disk = Disk::default();
             let (root, ..) = disk.fixture();
             let temp = tempfile::tempdir().unwrap();
-            let path = temp.path().join("journal");
+            let app = temp.path().join("com.arong.vibepaw");
+            let path = app.join("windows-cursor-journal.json");
             let mut before = Snapshot::default();
             match reason {
                 "legacy" => before.name = RawValue::wide("VibePaw".encode_utf16()),
@@ -818,18 +997,58 @@ mod tests {
                     before.slots[2] =
                         RawValue::wide(r"C:\profile\cursors\old\arrow.ani".encode_utf16())
                 }
-                "corrupt" => std::fs::write(&path, b"not a journal").unwrap(),
+                "corrupt" => {
+                    std::fs::create_dir(&app).unwrap();
+                    std::fs::write(&path, b"not a journal").unwrap();
+                }
                 _ => unreachable!(),
             }
-            assert!(journal::apply_staged(
-                || prepare(&disk, root, &path, before, false),
-                |_, _, _| panic!("registry changed after {reason} refusal")
-            )
-            .is_err());
-            assert_eq!(
-                (disk.dirs_created.get(), disk.writes.get(), disk.residue()),
-                (0, 0, (3, 0, 0))
-            );
+            let (mut expected_items, expected_bytes) = profile_contents(temp.path());
+            expected_items.push((PROFILE_LOCK.into(), Some(0)));
+            expected_items.sort_unstable();
+            let expected = (expected_items, expected_bytes);
+            let fs = TestProfile(temp.path());
+            let chain = walk(&fs, File::open(temp.path()).unwrap(), &[]).unwrap();
+            let lock_path = temp.path().join(PROFILE_LOCK);
+            let mut lock_id = None;
+            assert!(!lock_path.exists());
+            for _ in 0..3 {
+                let error = journal::apply_staged(
+                    || {
+                        let lock = open_lock(&fs, &chain)?;
+                        let id = fs.info(&lock)?.identity;
+                        assert_eq!(*lock_id.get_or_insert(id), id, "lock was replaced");
+                        let other = File::options()
+                            .read(true)
+                            .write(true)
+                            .open(&lock_path)
+                            .unwrap();
+                        assert_eq!(
+                            fs2::FileExt::try_lock_exclusive(&other).unwrap_err().kind(),
+                            std::io::ErrorKind::WouldBlock,
+                        );
+                        prepare(&disk, root, &path, before.clone(), false)
+                    },
+                    |_, _, _| panic!("registry changed after {reason} refusal"),
+                )
+                .err()
+                .expect("preflight must refuse");
+                assert!(error.contains(if reason == "corrupt" {
+                    "damaged"
+                } else {
+                    "No complete"
+                }));
+                let contents = profile_contents(temp.path());
+                assert!(contents.0.iter().all(|(path, _)| {
+                    !path.file_name().unwrap().to_string_lossy().starts_with("gen-")
+                        && path.extension().is_none_or(|ext| ext != "ani")
+                }));
+                assert_eq!(contents, expected, "{reason}");
+                assert_eq!(
+                    (disk.dirs_created.get(), disk.writes.get(), disk.residue()),
+                    (0, 0, (3, 0, 0))
+                );
+            }
         }
     }
 

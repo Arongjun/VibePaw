@@ -7,50 +7,64 @@
 //! 通过有界 channel 异步投递给后台线程执行命中测试和 Tauri IPC，避免拖慢全局鼠标与键盘。
 
 use std::cell::RefCell;
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::core::{Interface, PCWSTR};
-use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::core::{w, Interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, SetLastError, BOOL, ERROR_SUCCESS, E_NOINTERFACE, E_POINTER, HANDLE, HINSTANCE,
+    HWND, LPARAM, LRESULT, POINT, S_OK, WPARAM,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, IAgileObject, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::System::Variant::VT_BOOL;
+use windows::Win32::System::Variant::{VT_ARRAY, VT_BOOL, VT_I4};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, SetWinEventHook,
-    TreeScope_Element, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
-    UIA_CustomControlTypeId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId,
-    UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId, UIA_NativeWindowHandlePropertyId,
-    UIA_PaneControlTypeId, UIA_ProcessIdPropertyId, UIA_WindowControlTypeId, UnhookWinEvent,
-    HWINEVENTHOOK,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationFocusChangedEventHandler, IUIAutomationFocusChangedEventHandler_Vtbl,
+    SetWinEventHook, TreeScope_Element, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId,
+    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DocumentControlTypeId,
+    UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId,
+    UIA_NativeWindowHandlePropertyId, UIA_PaneControlTypeId, UIA_ProcessIdPropertyId,
+    UIA_RuntimeIdPropertyId, UIA_WindowControlTypeId, UnhookWinEvent, HWINEVENTHOOK,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow,
-    GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW, GetWindowThreadProcessId,
-    KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    EVENT_SYSTEM_DESKTOPSWITCH, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, MSG,
-    MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_TIMER,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW,
+    GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
+    GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_WTSSESSION_CHANGE,
 };
 
 use crate::bridge::BridgeState;
 use crate::focus_policy::{
-    is_text_input_vk, FocusAssessment, FocusCheckKind, FocusDecision, FocusEvidence,
-    FocusObservation, FocusPolicy, FocusStamp, KeyDispatch, KeyEdge, PasswordProperty,
+    is_text_input_vk, CaptureFocus, ControlIdentity, FocusAssessment, FocusCheckKind, FocusDecision,
+    FocusEvidence, FocusGeneration, FocusObservation, FocusPolicy, FocusStamp, KeyDispatch, KeyEdge,
+    PasswordProperty, PublicPress, VerifiedFocus, KEY_FRESHNESS,
 };
 use crate::keys::{win_label, InputEvent};
 
 const ES_MULTILINE: i32 = 0x0004;
 const ES_PASSWORD: i32 = 0x0020;
+
+static FOCUS_GENERATION: FocusGeneration = FocusGeneration::new();
+static FOCUS_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
 
 fn focus_stamp() -> FocusStamp {
     unsafe {
@@ -74,11 +88,107 @@ fn focus_stamp() -> FocusStamp {
     }
 }
 
+// Free-threaded UIA subscriber. It revokes proof before doing anything else
+// and never calls back into UIA from a provider's notification.
+#[repr(C)]
+struct FocusChanged {
+    vtable: &'static IUIAutomationFocusChangedEventHandler_Vtbl,
+    refs: AtomicU32,
+}
+
+impl FocusChanged {
+    fn handler() -> IUIAutomationFocusChangedEventHandler {
+        static VTABLE: IUIAutomationFocusChangedEventHandler_Vtbl =
+            IUIAutomationFocusChangedEventHandler_Vtbl {
+                base__: IUnknown_Vtbl {
+                    QueryInterface: FocusChanged::query_interface,
+                    AddRef: FocusChanged::add_ref,
+                    Release: FocusChanged::release,
+                },
+                HandleFocusChangedEvent: FocusChanged::changed,
+            };
+        let object = Box::new(Self {
+            vtable: &VTABLE,
+            refs: AtomicU32::new(1),
+        });
+        unsafe { IUIAutomationFocusChangedEventHandler::from_raw(Box::into_raw(object).cast()) }
+    }
+
+    unsafe extern "system" fn query_interface(
+        this: *mut c_void,
+        iid: *const GUID,
+        interface: *mut *mut c_void,
+    ) -> HRESULT {
+        if interface.is_null() {
+            return E_POINTER;
+        }
+        *interface = std::ptr::null_mut();
+        if iid.is_null() {
+            return E_POINTER;
+        }
+        if [
+            IUnknown::IID,
+            IAgileObject::IID,
+            IUIAutomationFocusChangedEventHandler::IID,
+        ]
+        .contains(&*iid)
+        {
+            Self::add_ref(this);
+            *interface = this;
+            S_OK
+        } else {
+            E_NOINTERFACE
+        }
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        (*this.cast::<Self>()).refs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        let this = this.cast::<Self>();
+        let remaining = (*this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if remaining == 0 {
+            drop(Box::from_raw(this));
+        }
+        remaining
+    }
+
+    unsafe extern "system" fn changed(_: *mut c_void, _: *mut c_void) -> HRESULT {
+        invalidate_key_focus();
+        S_OK
+    }
+}
+
+unsafe fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+    let property = element
+        .GetCachedPropertyValueEx(UIA_RuntimeIdPropertyId, true)
+        .ok()?;
+    let value = &property.as_raw().Anonymous.Anonymous;
+    if value.vt != (VT_ARRAY.0 | VT_I4.0) {
+        return None;
+    }
+    // The by-value VARIANT owns this SAFEARRAY for the duration of the copy.
+    let array = value.Anonymous.parray.as_ref()?;
+    let data = array.pvData.cast::<i32>();
+    if array.cDims != 1 || array.cbElements != 4 || data.is_null() || !data.is_aligned() {
+        return None;
+    }
+    let len = array.rgsabound[0].cElements as usize;
+    if !(1..=256).contains(&len) {
+        return None;
+    }
+    Some(std::slice::from_raw_parts(data, len).to_vec())
+}
+
 // Construct and use the UIA client on its own MTA keyboard/privacy worker, outside the low-level hook.
 struct FocusPrivacy {
     automation: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
+    handler: Option<IUIAutomationFocusChangedEventHandler>,
     initialized: bool,
     policy: FocusPolicy,
+    last_hwnds: Option<FocusStamp>,
+    verified: VerifiedFocus,
 }
 
 impl FocusPrivacy {
@@ -95,6 +205,7 @@ impl FocusPrivacy {
             UIA_HasKeyboardFocusPropertyId,
             UIA_ControlTypePropertyId,
             UIA_NativeWindowHandlePropertyId,
+            UIA_RuntimeIdPropertyId,
         ] {
             request.AddProperty(property)?;
         }
@@ -104,26 +215,68 @@ impl FocusPrivacy {
     fn new() -> Self {
         unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let automation = initialized.then(|| Self::client().ok()).flatten();
+            let handler = automation.as_ref().and_then(|(client, _)| {
+                let handler = FocusChanged::handler();
+                client.AddFocusChangedEventHandler(None, &handler).ok()?;
+                Some(handler)
+            });
             Self {
-                automation: initialized.then(|| Self::client().ok()).flatten(),
+                automation,
+                handler,
                 initialized,
                 policy: FocusPolicy::new(),
+                last_hwnds: None,
+                verified: VerifiedFocus::default(),
             }
         }
     }
 
     fn evaluate(
         &mut self,
-        stamp: FocusStamp,
         kind: FocusCheckKind,
         currently_shielded: bool,
         now: Instant,
-    ) -> FocusAssessment {
-        let evidence = unsafe { self.observe(stamp) };
-        self.policy.assess(evidence, kind, currently_shielded, now)
+    ) -> (FocusAssessment, Option<CaptureFocus>) {
+        let mut started = FOCUS_GENERATION.capture();
+        let stamp = focus_stamp();
+        if self.last_hwnds.replace(stamp) != Some(stamp) {
+            FOCUS_GENERATION.invalidate();
+            started = FOCUS_GENERATION.capture();
+        }
+        let monitored = || {
+            self.handler.is_some()
+                && FOCUS_NOTIFICATIONS_READY.load(Ordering::Acquire)
+                && unsafe { GetThreadDesktop(GetCurrentThreadId()) }.is_ok_and(desktop_receives_input)
+        };
+        let monitored_before = monitored();
+        if !monitored_before {
+            FOCUS_GENERATION.invalidate();
+        }
+        let mut identity = None;
+        let evidence = unsafe { self.observe(stamp, monitored_before, &mut identity) };
+        let assessment = self.policy.assess(evidence, kind, currently_shielded, now);
+        let identity = identity.filter(|_| monitored() && focus_stamp() == stamp);
+        let verified = self
+            .verified
+            .update(&FOCUS_GENERATION, started, identity, assessment);
+        (assessment, verified)
     }
 
-    unsafe fn observe(&self, stamp: FocusStamp) -> FocusEvidence {
+    fn capture_is_current(&self, captured: CaptureFocus) -> bool {
+        if self.last_hwnds != Some(focus_stamp()) {
+            invalidate_key_focus();
+            return false;
+        }
+        FOCUS_GENERATION.capture() == captured
+    }
+
+    unsafe fn observe(
+        &self,
+        stamp: FocusStamp,
+        monitored: bool,
+        identity: &mut Option<ControlIdentity>,
+    ) -> FocusEvidence {
         let fg = HWND(stamp.foreground as _);
         let focused = HWND(stamp.focused as _);
         if fg.is_invalid() || focused.is_invalid() || GetAncestor(focused, GA_ROOT) != fg {
@@ -147,12 +300,18 @@ impl FocusPrivacy {
         let is_chromium = |class: &str| {
             class.starts_with("chrome_widgetwin_") || class == "chrome_renderwidgethosthwnd"
         };
+        let foreground_is_chromium = if fg == focused {
+            false
+        } else if let Some(class) = class_name(fg) {
+            is_chromium(&class)
+        } else {
+            return FocusEvidence::Unknown;
+        };
         let mut obs = FocusObservation {
             window_hwnd: stamp.foreground,
             foreground_pid: fg_pid,
             has_focus_hwnd: true,
-            is_chromium: is_chromium(&class)
-                || (fg != focused && class_name(fg).is_some_and(|class| is_chromium(&class))),
+            is_chromium: is_chromium(&class) || foreground_is_chromium,
             owner_pid,
             has_element: false,
             element_pid: 0,
@@ -161,7 +320,11 @@ impl FocusPrivacy {
             is_password: PasswordProperty::NotSupported,
         };
         if class == "edit" || class.starts_with("richedit") || class.contains(".edit.") {
+            SetLastError(ERROR_SUCCESS);
             let style = GetWindowLongW(focused, GWL_STYLE);
+            if style == 0 && GetLastError() != ERROR_SUCCESS {
+                return FocusEvidence::QueryFailed(obs);
+            }
             if style & ES_PASSWORD != 0 && style & ES_MULTILINE == 0 {
                 obs.is_password = PasswordProperty::True;
                 return FocusEvidence::Observed(obs);
@@ -213,12 +376,41 @@ impl FocusPrivacy {
                 UIA_GroupControlTypeId,
             ]
             .contains(&control);
+        // Focus notifications are asynchronous. Do not lease names to virtual
+        // controls or Chromium hosts whose native HWND can stay put across a
+        // password/non-password focus change.
+        if monitored
+            && obs.is_password == PasswordProperty::False
+            && obs.has_keyboard_focus
+            && !obs.is_container
+            && !obs.is_chromium
+            && native == focused
+            && obs.element_pid == owner_pid
+        {
+            if let Some(id) = runtime_id(&element) {
+                let hwnd_id = client
+                    .ElementFromHandleBuildCache(focused, request)
+                    .ok()
+                    .and_then(|element| runtime_id(&element));
+                if hwnd_id.as_ref() == Some(&id) {
+                    *identity = Some(ControlIdentity {
+                        hwnds: stamp,
+                        pid: obs.element_pid,
+                        runtime_id: id,
+                    });
+                }
+            }
+        }
         FocusEvidence::Observed(obs)
     }
 }
 
 impl Drop for FocusPrivacy {
     fn drop(&mut self) {
+        FOCUS_GENERATION.invalidate();
+        if let (Some((client, _)), Some(handler)) = (&self.automation, self.handler.take()) {
+            let _ = unsafe { client.RemoveFocusChangedEventHandler(&handler) };
+        }
         self.automation.take();
         if self.initialized {
             unsafe {
@@ -234,7 +426,7 @@ struct KeyEvent {
     press: u64,
     vk: u32,
     captured: Instant,
-    focus: FocusStamp,
+    focus: CaptureFocus,
     shield_generation: u64,
 }
 
@@ -362,6 +554,7 @@ fn poll_cursor_physical() -> Option<(i32, i32)> {
 
 unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
+        let focus = FOCUS_GENERATION.capture();
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
         let down = match msg {
@@ -388,7 +581,7 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
                             press,
                             vk: kb.vkCode,
                             captured: Instant::now(),
-                            focus: focus_stamp(),
+                            focus,
                             shield_generation,
                         },
                         true,
@@ -532,7 +725,7 @@ impl Drop for InstalledHooks {
                 eprintln!("VibePaw Windows input unhook: {err}");
             }
         }
-        KEY_EPOCH.invalidate();
+        invalidate_key_focus();
         MOUSE_EPOCH.invalidate();
         LAST_MOUSE.store(0, Ordering::Relaxed);
     }
@@ -561,18 +754,112 @@ fn desktop_receives_input(desktop: HDESK) -> bool {
         && active.as_bool()
 }
 
-unsafe extern "system" fn desktop_switched(
+fn invalidate_key_focus() {
+    FOCUS_GENERATION.invalidate();
+    KEY_EPOCH.invalidate();
+}
+
+unsafe extern "system" fn native_focus_changed(
     _: HWINEVENTHOOK,
-    _: u32,
+    event: u32,
     _: HWND,
     _: i32,
     _: i32,
     _: u32,
     _: u32,
 ) {
-    KEY_EPOCH.invalidate();
-    MOUSE_EPOCH.invalidate();
-    LAST_MOUSE.store(0, Ordering::Relaxed);
+    invalidate_key_focus();
+    if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        MOUSE_EPOCH.invalidate();
+        LAST_MOUSE.store(0, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "system" fn session_changed(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_WTSSESSION_CHANGE {
+        invalidate_key_focus();
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
+struct FocusNotifications {
+    events: [HWINEVENTHOOK; 3],
+    session: Option<HWND>,
+}
+
+impl FocusNotifications {
+    unsafe fn start(module: HINSTANCE) -> Self {
+        let events = [
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_OBJECT_FOCUS,
+        ]
+        .map(|event| {
+            SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(native_focus_changed),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        });
+        let session = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            PCWSTR::null(),
+            Default::default(),
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            None,
+            module,
+            None,
+        )
+        .ok()
+        .and_then(|hwnd| {
+            if SetWindowSubclass(hwnd, Some(session_changed), 1, 0).as_bool()
+                && WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).is_ok()
+            {
+                Some(hwnd)
+            } else {
+                let _ = DestroyWindow(hwnd);
+                None
+            }
+        });
+        let ready = session.is_some() && events.iter().all(|hook| !hook.is_invalid());
+        FOCUS_NOTIFICATIONS_READY.store(ready, Ordering::Release);
+        if !ready {
+            eprintln!("VibePaw Windows focus notifications unavailable; keyboard names suppressed");
+        }
+        Self { events, session }
+    }
+}
+
+impl Drop for FocusNotifications {
+    fn drop(&mut self) {
+        FOCUS_NOTIFICATIONS_READY.store(false, Ordering::Release);
+        invalidate_key_focus();
+        unsafe {
+            if let Some(hwnd) = self.session {
+                let _ = WTSUnRegisterSessionNotification(hwnd);
+                let _ = DestroyWindow(hwnd);
+            }
+            for hook in self.events.into_iter().filter(|hook| !hook.is_invalid()) {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -633,20 +920,7 @@ fn run_input_pump(app: &AppHandle, bridge: &BridgeState) -> windows::core::Resul
     if timer == 0 {
         return Err(windows::core::Error::from_win32());
     }
-    let desktop_hook = unsafe {
-        SetWinEventHook(
-            EVENT_SYSTEM_DESKTOPSWITCH,
-            EVENT_SYSTEM_DESKTOPSWITCH,
-            None,
-            Some(desktop_switched),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        )
-    };
-    if desktop_hook.is_invalid() {
-        eprintln!("VibePaw Windows desktop notification unavailable; using focus polling");
-    }
+    let _notifications = unsafe { FocusNotifications::start(module) };
     let result = (|| {
         let mut installed = InstalledHooks::default();
         let mut active = false;
@@ -655,6 +929,7 @@ fn run_input_pump(app: &AppHandle, bridge: &BridgeState) -> windows::core::Resul
         let mut health_tick = || {
             let live = desktop_receives_input(desktop);
             if live != active {
+                invalidate_key_focus();
                 active = live;
                 if live {
                     retries = RetrySchedule::new(Instant::now());
@@ -671,7 +946,7 @@ fn run_input_pump(app: &AppHandle, bridge: &BridgeState) -> windows::core::Resul
             let (release_keys, release_mouse) = focus.releases(next);
             focus = next;
             if release_keys {
-                KEY_EPOCH.invalidate();
+                invalidate_key_focus();
             }
             if release_mouse {
                 MOUSE_EPOCH.invalidate();
@@ -709,9 +984,6 @@ fn run_input_pump(app: &AppHandle, bridge: &BridgeState) -> windows::core::Resul
         }
         Ok(())
     })();
-    if !desktop_hook.is_invalid() {
-        let _ = unsafe { UnhookWinEvent(desktop_hook) };
-    }
     let _ = unsafe { KillTimer(None, timer) };
     result
 }
@@ -796,22 +1068,32 @@ pub fn spawn(app: AppHandle) {
         let mut focus = FocusPrivacy::new();
         let mut epoch = KEY_EPOCH.current();
         let mut public_presses = [None; 256];
+        let emit_main = |event: &InputEvent| {
+            let _ = key_app.emit_to("main", "pet-input", event);
+        };
+        let reset_keyboard = |presses: &mut [Option<PublicPress>; 256]| {
+            presses.fill(None);
+            key_bridge.dispatch_windows_input(KeyDispatch::Reset, || true, emit_main);
+        };
         let mut system_shield = false;
         let mut last_shield_gen = key_bridge.shield_generation();
         let mut next_poll = Instant::now();
         loop {
             let now = Instant::now();
             if now >= next_poll {
-                let assessment =
-                    focus.evaluate(focus_stamp(), FocusCheckKind::Poll, system_shield, now);
+                let (assessment, current) = focus.evaluate(FocusCheckKind::Poll, system_shield, now);
                 let next_shield = assessment.decision == FocusDecision::Shield;
                 system_shield = next_shield;
                 key_bridge.set_system_shield(Some(&key_app), next_shield);
                 let gen = key_bridge.shield_generation();
-                if gen != last_shield_gen {
-                    public_presses = [None; 256];
-                    last_shield_gen = gen;
+                if public_presses
+                    .iter()
+                    .flatten()
+                    .any(|&(_, held_focus)| gen != last_shield_gen || Some(held_focus) != current)
+                {
+                    reset_keyboard(&mut public_presses);
                 }
+                last_shield_gen = gen;
                 next_poll = Instant::now() + POLL_INTERVAL;
             }
             let wait = next_poll
@@ -819,10 +1101,7 @@ pub fn spawn(app: AppHandle) {
                 .min(HEALTH_INTERVAL);
             let incoming = key_rx.recv_timeout(wait);
             if KEY_EPOCH.changed(&mut epoch) {
-                public_presses = [None; 256];
-                let reset = InputEvent::key("reset-keyboard", "");
-                let _ = key_app.emit_to("main", "pet-input", &reset);
-                key_bridge.broadcast_input(&reset, None);
+                reset_keyboard(&mut public_presses);
             }
             match incoming {
                 Ok(Stamped {
@@ -842,7 +1121,9 @@ pub fn spawn(app: AppHandle) {
                     }
                     let gen = key_bridge.shield_generation();
                     if gen != last_shield_gen {
-                        public_presses = [None; 256];
+                        if public_presses.iter().any(Option::is_some) {
+                            reset_keyboard(&mut public_presses);
+                        }
                         last_shield_gen = gen;
                     }
                     if gen != shield_generation || key_bridge.is_shield_active() {
@@ -858,9 +1139,7 @@ pub fn spawn(app: AppHandle) {
                     } else {
                         FocusCheckKind::NonTextKey
                     };
-                    let checked_focus = focus_stamp();
-                    let assessment =
-                        focus.evaluate(checked_focus, check_kind, system_shield, check_now);
+                    let (assessment, current) = focus.evaluate(check_kind, system_shield, check_now);
                     if epoch != KEY_EPOCH.current() {
                         continue;
                     }
@@ -868,7 +1147,9 @@ pub fn spawn(app: AppHandle) {
                         FocusDecision::Shield => {
                             system_shield = true;
                             key_bridge.set_system_shield(Some(&key_app), true);
-                            public_presses = [None; 256];
+                            if public_presses.iter().any(Option::is_some) {
+                                reset_keyboard(&mut public_presses);
+                            }
                             last_shield_gen = key_bridge.shield_generation();
                             next_poll = check_now + FAST_POLL_INTERVAL;
                             continue;
@@ -887,7 +1168,9 @@ pub fn spawn(app: AppHandle) {
                     }
                     let gen = key_bridge.shield_generation();
                     if gen != last_shield_gen {
-                        public_presses = [None; 256];
+                        if public_presses.iter().any(Option::is_some) {
+                            reset_keyboard(&mut public_presses);
+                        }
                         last_shield_gen = gen;
                     }
                     if gen != shield_generation || key_bridge.is_shield_active() {
@@ -896,16 +1179,7 @@ pub fn spawn(app: AppHandle) {
                     let Some(slot) = public_presses.get_mut(vk as usize) else {
                         continue;
                     };
-                    // Reject a focus change either before or during the UIA query.
-                    let after_query = focus_stamp();
-                    let current = if after_query == checked_focus {
-                        after_query
-                    } else {
-                        FocusStamp {
-                            foreground: 0,
-                            focused: 0,
-                        }
-                    };
+                    let was_public = slot.is_some();
                     let dispatch = assessment.filter_key(
                         KeyEdge {
                             vk,
@@ -927,12 +1201,12 @@ pub fn spawn(app: AppHandle) {
                         || {
                             epoch == KEY_EPOCH.current()
                                 && shield_generation == key_bridge.shield_generation()
+                                && focus.capture_is_current(captured_focus)
+                                && captured.elapsed() <= KEY_FRESHNESS
                         },
-                        |event| {
-                            let _ = key_app.emit_to("main", "pet-input", event);
-                        },
-                    ) {
-                        public_presses = [None; 256];
+                        emit_main,
+                    ) && (was_public || public_presses.iter().any(Option::is_some)) {
+                        reset_keyboard(&mut public_presses);
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
