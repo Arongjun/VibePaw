@@ -50,7 +50,8 @@
     "createUpdaterArtifacts": true,
     "publisher": "Arong",
     "resources": {
-      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "windows/License-Tauri-MIT.md": "License-Tauri-MIT.md"
     },
     "targets": [
       "app",
@@ -70,6 +71,7 @@
     "windows": {
       "nsis": {
         "installMode": "perMachine",
+        "template": "windows/installer.nsi",
         "installerIcon": "icons/icon.ico",
         "installerHooks": "nsis-hooks.nsh",
         "languages": [

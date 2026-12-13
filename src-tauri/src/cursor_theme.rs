@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "windows", test))]
 #[path = "cursor_theme_journal.rs"]
 mod journal;
+#[cfg(any(target_os = "windows", test))]
+#[path = "cursor_cache.rs"]
+mod cache;
+#[cfg(any(target_os = "windows", test))]
+#[path = "cursor_uninstall_policy.rs"]
+mod uninstall_policy;
 
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
@@ -1179,8 +1185,8 @@ pub async fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus,
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn uninstall_entry(spawn_as_shell: bool) -> i32 {
-    win_impl::uninstall_entry(spawn_as_shell)
+pub(crate) fn uninstall_entry(dispatch_child: bool) -> i32 {
+    win_impl::uninstall_entry(dispatch_child)
 }
 
 #[cfg(test)]

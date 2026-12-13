@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-//! Windows 焦点隐私策略：
+//! Windows 焦点隐私策略（遮眼动画与按键公开独立判定）：
 //! - 明确的密码框（单行 `ES_PASSWORD` 或 UIA `IsPassword == true`）无条件开启护盾与遮眼动画；
 //! - 非 Chromium 控件（桌面、任务栏、资源管理器、终端、游戏、提权窗口、IDE/工控软件等）在
 //!   `IsPassword` 为 `NotSupported` 或 UIA 不可用时绝不误触发遮眼；
@@ -14,6 +14,8 @@
 //!     即刻解除，绝不卡死在遮眼状态。
 
 use std::time::{Duration, Instant};
+
+use crate::keys::InputEvent;
 
 pub const CHROMIUM_WARMUP: Duration = Duration::from_millis(2000);
 pub const CHROMIUM_SWITCH_GUARD: Duration = Duration::from_millis(400);
@@ -39,7 +41,7 @@ pub enum FocusCheckKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDecision {
-    /// 明确非密码框或已稳定的普通焦点：关闭系统护盾并正常派发按键。
+    /// Close the visual shield. This does not authorize a text key name.
     Allow,
     /// 切窗过渡或瞬态 UIA 抖动：静默抑制本次存疑按键以防泄漏，但不拉起视觉遮眼动画。
     SuppressKeyQuietly,
@@ -66,6 +68,117 @@ pub struct FocusObservation {
 }
 
 #[derive(Clone, Copy)]
+pub enum FocusEvidence {
+    ComUnavailable,
+    AutomationUnavailable,
+    QueryFailed(FocusObservation),
+    Unknown,
+    Observed(FocusObservation),
+}
+
+#[derive(Clone, Copy)]
+pub struct FocusAssessment {
+    pub decision: FocusDecision,
+    verified_non_password: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FocusStamp {
+    pub foreground: usize,
+    pub focused: usize,
+}
+
+pub struct KeyEdge {
+    pub vk: u32,
+    pub down: bool,
+    pub press: u64,
+    pub label: &'static str,
+    pub captured: Instant,
+    pub focus: FocusStamp,
+}
+
+// Only the focus gate can construct a named Windows key for either output.
+pub struct CheckedKey {
+    edge: KeyEdge,
+}
+
+impl CheckedKey {
+    pub fn into_event(self) -> (InputEvent, (u32, Instant)) {
+        let KeyEdge {
+            vk,
+            down,
+            label,
+            captured,
+            ..
+        } = self.edge;
+        (
+            InputEvent::key(if down { "keydown" } else { "keyup" }, label),
+            (vk, captured),
+        )
+    }
+}
+
+pub enum KeyDispatch {
+    Named(CheckedKey),
+    Reset,
+    Suppress,
+}
+
+pub fn is_text_input_vk(vk: u32) -> bool {
+    matches!(
+        vk,
+        0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF
+            | 0xE2 | 0x20 | 0x08 | 0x2E | 0xE5
+    )
+}
+
+pub fn public_edge(last_down: &mut Option<u64>, down: bool, press: u64) -> bool {
+    if down {
+        *last_down = Some(press);
+        true
+    } else if *last_down == Some(press) {
+        *last_down = None;
+        true
+    } else {
+        false
+    }
+}
+
+impl FocusAssessment {
+    pub fn filter_key(
+        self,
+        edge: KeyEdge,
+        current: FocusStamp,
+        now: Instant,
+        last_down: &mut Option<u64>,
+    ) -> KeyDispatch {
+        let text = is_text_input_vk(edge.vk);
+        let fresh = edge.focus.foreground != 0
+            && edge.focus == current
+            && now.saturating_duration_since(edge.captured) <= Duration::from_millis(100);
+        // Even a previously public keyup must not emit its name during unproven focus.
+        let allowed = self.decision == FocusDecision::Allow
+            && if text {
+                self.verified_non_password && fresh && current.focused != 0
+            } else {
+                fresh || (!edge.down && *last_down == Some(edge.press))
+            };
+        if !allowed {
+            return if last_down.take().is_some() {
+                KeyDispatch::Reset
+            } else {
+                KeyDispatch::Suppress
+            };
+        }
+        if public_edge(last_down, edge.down, edge.press) {
+            KeyDispatch::Named(CheckedKey { edge })
+        } else {
+            KeyDispatch::Suppress
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct ChromiumWindowState {
     key: (usize, u32),
     first_seen: Instant,
@@ -84,6 +197,55 @@ pub struct FocusPolicy {
 impl FocusPolicy {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn assess(
+        &mut self,
+        evidence: FocusEvidence,
+        kind: FocusCheckKind,
+        currently_shielded: bool,
+        now: Instant,
+    ) -> FocusAssessment {
+        let (obs, observed) = match evidence {
+            FocusEvidence::Observed(obs) => (obs, true),
+            FocusEvidence::QueryFailed(obs) => (obs, false),
+            FocusEvidence::Unknown
+            | FocusEvidence::ComUnavailable
+            | FocusEvidence::AutomationUnavailable => {
+                self.reset_non_chromium();
+                return FocusAssessment {
+                    decision: if kind == FocusCheckKind::TextKeyDown {
+                        FocusDecision::SuppressKeyQuietly
+                    } else {
+                        FocusDecision::Allow
+                    },
+                    verified_non_password: false,
+                };
+            }
+        };
+        let verified_non_password = observed
+            && obs.window_hwnd != 0
+            && obs.foreground_pid != 0
+            && obs.owner_pid != 0
+            && obs.has_focus_hwnd
+            && obs.has_element
+            && obs.has_keyboard_focus
+            && !obs.is_container
+            && obs.element_pid != 0
+            && (obs.element_pid == obs.owner_pid || obs.element_pid == obs.foreground_pid)
+            && obs.is_password == PasswordProperty::False;
+        let decision = self.evaluate(obs, kind, currently_shielded, now);
+        FocusAssessment {
+            decision: if kind == FocusCheckKind::TextKeyDown
+                && !verified_non_password
+                && decision == FocusDecision::Allow
+            {
+                FocusDecision::SuppressKeyQuietly
+            } else {
+                decision
+            },
+            verified_non_password,
+        }
     }
 
     /// 切离 Chromium（如桌面、无前景窗口、自身窗口或窗口已销毁）时重置瞬态切换状态。
@@ -117,7 +279,7 @@ impl FocusPolicy {
             return FocusDecision::Shield;
         }
 
-        // 2. 非 Chromium 窗口：未命中 ES_PASSWORD / UIA IsPassword == true 即直接放行，绝不误遮眼。
+        // 2. Non-Chromium uncertainty never triggers the visual shield.
         if !obs.is_chromium {
             self.reset_non_chromium();
             return FocusDecision::Allow;
@@ -144,7 +306,11 @@ impl FocusPolicy {
         };
         let is_switching = now.saturating_duration_since(active_since) < CHROMIUM_SWITCH_GUARD;
 
-        let idx = if let Some(pos) = self.known_chromium.iter().position(|entry| entry.key == key) {
+        let idx = if let Some(pos) = self
+            .known_chromium
+            .iter()
+            .position(|entry| entry.key == key)
+        {
             self.known_chromium[pos].last_seen = now;
             pos
         } else {
@@ -253,6 +419,233 @@ impl FocusPolicy {
 }
 
 #[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use crate::{bridge::BridgeState, custom_pets::CustomPetsStore};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+
+    const FOCUS: FocusStamp = FocusStamp {
+        foreground: 1,
+        focused: 2,
+    };
+
+    fn observation() -> FocusObservation {
+        FocusObservation {
+            window_hwnd: FOCUS.foreground,
+            foreground_pid: 42,
+            has_focus_hwnd: true,
+            is_chromium: true,
+            owner_pid: 42,
+            has_element: true,
+            element_pid: 42,
+            has_keyboard_focus: true,
+            is_container: false,
+            is_password: PasswordProperty::False,
+        }
+    }
+
+    fn key(down: bool, captured: Instant) -> KeyEdge {
+        KeyEdge {
+            vk: 65,
+            down,
+            press: 1,
+            label: "a",
+            captured,
+            focus: FOCUS,
+        }
+    }
+
+    fn dispatch(bridge: &BridgeState, edge: KeyDispatch, main: &mut Vec<Value>) {
+        bridge.dispatch_windows_input(
+            edge,
+            || true,
+            |event| main.push(serde_json::to_value(event).unwrap()),
+        );
+    }
+
+    #[test]
+    fn fresh_stable_text_with_unavailable_uia_never_names_a_key_at_either_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        bridge.set_privacy(None, false);
+        let (http_snapshot, sse) = bridge.subscribe_for_test().unwrap();
+        assert_eq!(http_snapshot["privacy"], false);
+        assert!(!bridge.is_shield_active());
+        let now = Instant::now();
+        let mut policy = FocusPolicy::new();
+        let mut main = Vec::new();
+        let safe = observation();
+        policy.assess(
+            FocusEvidence::Observed(safe),
+            FocusCheckKind::Poll,
+            false,
+            now,
+        );
+        let now = now + CHROMIUM_WARMUP;
+        for evidence in [
+            FocusEvidence::AutomationUnavailable,
+            FocusEvidence::ComUnavailable,
+            FocusEvidence::QueryFailed(FocusObservation {
+                has_element: false,
+                ..safe
+            }),
+            FocusEvidence::Unknown,
+            FocusEvidence::Observed(FocusObservation {
+                is_password: PasswordProperty::NotSupported,
+                ..safe
+            }),
+            FocusEvidence::Observed(FocusObservation {
+                is_container: true,
+                ..safe
+            }),
+            FocusEvidence::Observed(FocusObservation {
+                has_keyboard_focus: false,
+                ..safe
+            }),
+            FocusEvidence::Observed(FocusObservation {
+                element_pid: 99,
+                ..safe
+            }),
+            FocusEvidence::Observed(FocusObservation {
+                has_focus_hwnd: false,
+                is_chromium: false,
+                ..safe
+            }),
+        ] {
+            let mut press = None;
+            for (down, kind) in [
+                (true, FocusCheckKind::TextKeyDown),
+                (false, FocusCheckKind::NonTextKey),
+            ] {
+                let assessment = policy.assess(evidence, kind, false, now);
+                if down {
+                    assert_ne!(assessment.decision, FocusDecision::Allow);
+                }
+                dispatch(
+                    &bridge,
+                    assessment.filter_key(key(down, now), FOCUS, now, &mut press),
+                    &mut main,
+                );
+            }
+            assert_eq!(press, None);
+        }
+        assert!(main.is_empty(), "no input event in main");
+        assert_eq!(sse.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn checked_key_with_stale_queue_or_shield_epoch_reaches_neither_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        let (_, events) = bridge.subscribe_for_test().unwrap();
+        let now = Instant::now();
+        let before_shield = bridge.shield_generation();
+        let safe = FocusPolicy::new().assess(
+            FocusEvidence::Observed(observation()),
+            FocusCheckKind::TextKeyDown,
+            false,
+            now,
+        );
+        bridge.set_system_shield(None, true);
+        bridge.set_system_shield(None, false);
+        assert_eq!(events.try_iter().count(), 2);
+        for (queue_current, captured_shield) in
+            [(false, bridge.shield_generation()), (true, before_shield)]
+        {
+            let edge = safe.filter_key(key(true, now), FOCUS, now, &mut None);
+            assert!(matches!(edge, KeyDispatch::Named(_)));
+            assert!(!bridge.dispatch_windows_input(
+                edge,
+                || queue_current && captured_shield == bridge.shield_generation(),
+                |_| panic!("stale keyboard edge reached the main window"),
+            ));
+        }
+        assert_eq!(events.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn only_verified_non_password_focus_names_text_and_private_release_is_anonymous() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        bridge.set_privacy(None, false);
+        let (_, sse) = bridge.subscribe_for_test().unwrap();
+        let now = Instant::now();
+        let mut policy = FocusPolicy::new();
+        let mut press = None;
+        let mut main = Vec::new();
+        let safe = policy.assess(
+            FocusEvidence::Observed(observation()),
+            FocusCheckKind::TextKeyDown,
+            false,
+            now,
+        );
+        for (down, kind) in [(true, "keydown"), (false, "keyup"), (true, "keydown")] {
+            dispatch(
+                &bridge,
+                safe.filter_key(key(down, now), FOCUS, now, &mut press),
+                &mut main,
+            );
+            let expected = json!({"kind": kind, "label": "a"});
+            assert_eq!(main.last(), Some(&expected));
+            assert_eq!(
+                serde_json::from_str::<Value>(&sse.try_recv().unwrap()).unwrap()["payload"],
+                expected
+            );
+        }
+
+        let private = policy.assess(
+            FocusEvidence::Observed(FocusObservation {
+                is_password: PasswordProperty::True,
+                ..observation()
+            }),
+            FocusCheckKind::NonTextKey,
+            false,
+            now,
+        );
+        assert_eq!(private.decision, FocusDecision::Shield);
+        dispatch(
+            &bridge,
+            private.filter_key(key(false, now), FOCUS, now, &mut press),
+            &mut main,
+        );
+        let reset = json!({"kind": "reset-keyboard", "label": ""});
+        assert_eq!(main.last(), Some(&reset));
+        assert_eq!(
+            serde_json::from_str::<Value>(&sse.try_recv().unwrap()).unwrap()["payload"],
+            reset
+        );
+        let count = main.len();
+        for (decision, focus, checked_at) in [
+            (private, FOCUS, now),
+            (safe, FOCUS, now + Duration::from_millis(101)),
+            (
+                safe,
+                FocusStamp {
+                    focused: 3,
+                    ..FOCUS
+                },
+                now,
+            ),
+        ] {
+            dispatch(
+                &bridge,
+                decision.filter_key(key(true, now), focus, checked_at, &mut press),
+                &mut main,
+            );
+        }
+        assert_eq!(main.len(), count);
+        assert!(sse.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -336,19 +729,34 @@ mod tests {
             FocusDecision::Allow
         );
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::Poll, false, t0 + Duration::from_millis(500)),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::Poll,
+                false,
+                t0 + Duration::from_millis(500)
+            ),
             FocusDecision::Allow
         );
 
         // Non-text key (e.g. Alt+Tab release or ArrowDown) must not flash visual eye-covering
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::NonTextKey, false, t0 + Duration::from_millis(600)),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::NonTextKey,
+                false,
+                t0 + Duration::from_millis(600)
+            ),
             FocusDecision::SuppressKeyQuietly
         );
 
         // 2. After warmup, browsing and typing on Document are completely unobstructed
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t0 + CHROMIUM_WARMUP),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0 + CHROMIUM_WARMUP
+            ),
             FocusDecision::Allow
         );
 
@@ -357,13 +765,23 @@ mod tests {
         //    without flashing eye-covering; once UIA catches up it delivers normally.
         let t1 = t0 + Duration::from_secs(10);
         assert_eq!(
-            policy.evaluate(non_chromium_obs(0x400, 600), FocusCheckKind::Poll, false, t1),
+            policy.evaluate(
+                non_chromium_obs(0x400, 600),
+                FocusCheckKind::Poll,
+                false,
+                t1
+            ),
             FocusDecision::Allow
         );
         let mut stale_switch = doc;
         stale_switch.element_pid = 600;
         assert_eq!(
-            policy.evaluate(stale_switch, FocusCheckKind::Poll, false, t1 + Duration::from_millis(10)),
+            policy.evaluate(
+                stale_switch,
+                FocusCheckKind::Poll,
+                false,
+                t1 + Duration::from_millis(10)
+            ),
             FocusDecision::Allow
         );
         assert_eq!(
@@ -376,7 +794,12 @@ mod tests {
             FocusDecision::SuppressKeyQuietly
         );
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t1 + Duration::from_millis(30)),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t1 + Duration::from_millis(30)
+            ),
             FocusDecision::Allow
         );
     }
@@ -388,7 +811,12 @@ mod tests {
 
         // Start from ordinary WinForms field
         assert_eq!(
-            policy.evaluate(non_chromium_obs(0x10, 1), FocusCheckKind::TextKeyDown, false, t0),
+            policy.evaluate(
+                non_chromium_obs(0x10, 1),
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0
+            ),
             FocusDecision::Allow
         );
 
@@ -397,12 +825,22 @@ mod tests {
         doc.is_container = true;
         // First real character typed during cold-start warmup MUST shield immediately (0 leaked keys)
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::TextKeyDown, false, t0 + Duration::from_millis(50)),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::TextKeyDown,
+                false,
+                t0 + Duration::from_millis(50)
+            ),
             FocusDecision::Shield
         );
         // Subsequent poll while still warming holds the active shield smoothly (no flicker)
         assert_eq!(
-            policy.evaluate(doc, FocusCheckKind::Poll, true, t0 + Duration::from_millis(130)),
+            policy.evaluate(
+                doc,
+                FocusCheckKind::Poll,
+                true,
+                t0 + Duration::from_millis(130)
+            ),
             FocusDecision::Shield
         );
 
@@ -422,7 +860,12 @@ mod tests {
         let mut pwd_edit = chromium_obs(0x200, 999);
         pwd_edit.is_password = PasswordProperty::True;
         assert_eq!(
-            policy.evaluate(pwd_edit, FocusCheckKind::Poll, true, t0 + Duration::from_millis(600)),
+            policy.evaluate(
+                pwd_edit,
+                FocusCheckKind::Poll,
+                true,
+                t0 + Duration::from_millis(600)
+            ),
             FocusDecision::Shield
         );
 
@@ -453,7 +896,12 @@ mod tests {
         let mut missing = chromium_obs(0x500, 777);
         missing.has_element = false;
         assert_eq!(
-            policy.evaluate(missing, FocusCheckKind::Poll, false, t0 + Duration::from_millis(50)),
+            policy.evaluate(
+                missing,
+                FocusCheckKind::Poll,
+                false,
+                t0 + Duration::from_millis(50)
+            ),
             FocusDecision::Allow
         );
         assert_eq!(
@@ -470,7 +918,12 @@ mod tests {
         let mut pwd = chromium_obs(0x500, 777);
         pwd.is_password = PasswordProperty::True;
         assert_eq!(
-            policy.evaluate(pwd, FocusCheckKind::Poll, false, t0 + Duration::from_secs(1)),
+            policy.evaluate(
+                pwd,
+                FocusCheckKind::Poll,
+                false,
+                t0 + Duration::from_secs(1)
+            ),
             FocusDecision::Shield
         );
         assert_eq!(

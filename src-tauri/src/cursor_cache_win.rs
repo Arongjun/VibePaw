@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::super::cache::{self, Access, Entry, Identity, Info, Pinned, RelativeFs, Segment};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::Write;
+use std::mem::{offset_of, size_of, size_of_val};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::{Path, PathBuf};
+use windows::core::{PCWSTR, PWSTR};
+use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows::Wdk::Storage::FileSystem::{
+    FileIdExtdDirectoryInformation, NtCreateFile, NtQueryDirectoryFile, FILE_CREATE,
+    FILE_DIRECTORY_FILE, FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+    FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+};
+use windows::Win32::Foundation::{
+    BOOLEAN, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PATH_NOT_FOUND, HANDLE,
+    STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND, UNICODE_STRING,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_GUID,
+};
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
+
+const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+const OBJ_DONT_REPARSE: u32 = 0x1000;
+const DRIVE_FIXED: u32 = 3;
+
+fn handle(file: &File) -> HANDLE {
+    HANDLE(file.as_raw_handle())
+}
+
+fn final_path(file: &File, flags: GETFINALPATHNAMEBYHANDLE_FLAGS) -> Result<PathBuf, String> {
+    let mut units = vec![0u16; 32768];
+    let len = unsafe { GetFinalPathNameByHandleW(handle(file), &mut units, flags) } as usize;
+    if len == 0 || len >= units.len() {
+        return Err("Could not resolve pinned cursor object to its local volume path".into());
+    }
+    Ok(PathBuf::from(OsString::from_wide(&units[..len])))
+}
+
+pub(super) fn volume_path(file: &File) -> Result<PathBuf, String> {
+    // FILE_NAME_NORMALIZED is the default naming mode (zero).
+    final_path(file, VOLUME_NAME_GUID)
+}
+
+fn file_identity(h: HANDLE) -> windows::core::Result<Identity> {
+    let mut id = FILE_ID_INFO::default();
+    unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of_val(&id) as u32,
+        )?;
+    }
+    Ok(Identity {
+        volume: id.VolumeSerialNumber,
+        file_id: id.FileId.Identifier,
+    })
+}
+
+pub(super) fn reference_identity(path: &Path) -> Result<Option<Identity>, String> {
+    if !path.is_absolute() {
+        return Ok(None);
+    }
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Registry cursor paths resolve aliases normally. Open for metadata only;
+    // all actual cache mutations use the non-reparsing relative handles.
+    let opened = unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    };
+    let file = match opened {
+        Ok(handle) => unsafe { File::from_raw_handle(handle.0) },
+        Err(err)
+            if [
+                ERROR_FILE_NOT_FOUND,
+                ERROR_PATH_NOT_FOUND,
+                ERROR_INVALID_NAME,
+            ]
+            .iter()
+            .any(|status| err.code() == status.to_hresult()) =>
+        {
+            return Ok(None)
+        }
+        Err(err) => {
+            return Err(format!(
+                "Could not verify a registered cursor reference: {err}"
+            ))
+        }
+    };
+    let id = file_identity(handle(&file))
+        .map_err(|err| format!("Could not identify a registered cursor reference: {err}"))?;
+    if id.file_id == [0; 16] {
+        return Err("Could not verify the file ID of a registered cursor reference".into());
+    }
+    Ok(Some(id))
+}
+
+pub(super) struct WindowsFs;
+
+impl WindowsFs {
+    pub fn profile_parent(&self, app_data: &Path) -> Result<(Vec<Pinned<File>>, Segment), String> {
+        let units: Vec<_> = app_data.as_os_str().encode_wide().collect();
+        let [letter, 58, 92, rest @ ..] = units.as_slice() else {
+            return Err("Windows cursor profile is not a local absolute drive path".into());
+        };
+        if !u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) {
+            return Err("Windows cursor profile drive is invalid".into());
+        }
+        let mut components = rest
+            .split(|&unit| unit == 92)
+            .map(|units| Segment::new(units.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let app = components
+            .pop()
+            .ok_or("Missing cursor app data directory")?;
+        if app != Segment::literal("com.arong.vibepaw") || components.is_empty() {
+            return Err("Unexpected Windows cursor profile location".into());
+        }
+
+        let drive = [*letter, 58, 92, 0];
+        let root = unsafe {
+            let drive = PCWSTR(drive.as_ptr());
+            if GetDriveTypeW(drive) != DRIVE_FIXED {
+                return Err("Windows cursor profile is not on a fixed local volume".into());
+            }
+            let h = CreateFileW(
+                drive,
+                (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
+                FILE_SHARE_READ,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                None,
+            )
+            .map_err(|e| format!("Could not open cursor profile volume: {e}"))?;
+            File::from_raw_handle(h.0)
+        };
+        let expected = OsString::from_wide(&[92, 92, 63, 92, *letter, 58, 92]);
+        if !final_path(&root, FILE_NAME_NORMALIZED)?
+            .as_os_str()
+            .eq_ignore_ascii_case(&expected)
+        {
+            return Err("Windows cursor profile drive is aliased".into());
+        }
+        Ok((cache::walk(self, root, &components)?, app))
+    }
+}
+
+impl RelativeFs for WindowsFs {
+    type Handle = File;
+
+    fn info(&self, file: &File) -> Result<Info, String> {
+        let h = handle(file);
+        let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+        let mut basic = BY_HANDLE_FILE_INFORMATION::default();
+        let read = |err| format!("Could not verify pinned cursor object: {err}");
+        unsafe {
+            GetFileInformationByHandleEx(
+                h,
+                FileAttributeTagInfo,
+                (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+                size_of_val(&tag) as u32,
+            )
+            .map_err(read)?;
+            let identity = file_identity(h).map_err(read)?;
+            let directory = tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+            if !directory {
+                GetFileInformationByHandle(h, &mut basic).map_err(read)?;
+            }
+            Ok(Info {
+                identity,
+                directory,
+                reparse: tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+                    || tag.ReparseTag != 0,
+                single_link: basic.nNumberOfLinks == 1,
+            })
+        }
+    }
+
+    fn open(
+        &self,
+        parent: &File,
+        name: &Segment,
+        directory: bool,
+        access: Access,
+    ) -> Result<Option<File>, String> {
+        let len = (name.units().len() * size_of::<u16>()) as u16;
+        let name = UNICODE_STRING {
+            Length: len,
+            MaximumLength: len,
+            Buffer: PWSTR(name.units().as_ptr().cast_mut()),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: handle(parent),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+            ..Default::default()
+        };
+        let kind = if directory {
+            FILE_DIRECTORY_FILE
+        } else {
+            FILE_NON_DIRECTORY_FILE
+        };
+        let mut rights = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+        if directory {
+            rights |= FILE_LIST_DIRECTORY | FILE_TRAVERSE;
+        }
+        let (disposition, share) = match access {
+            Access::Inspect => (FILE_OPEN, FILE_SHARE_READ),
+            Access::Read => {
+                rights |= FILE_READ_DATA;
+                (FILE_OPEN, FILE_SHARE_READ)
+            }
+            Access::Delete | Access::CreateDir => {
+                rights |= DELETE;
+                (
+                    if matches!(access, Access::CreateDir) {
+                        FILE_CREATE
+                    } else {
+                        FILE_OPEN
+                    },
+                    FILE_SHARE_READ,
+                )
+            }
+            Access::WriteNew => {
+                rights |= FILE_GENERIC_WRITE;
+                (FILE_CREATE, FILE_SHARE_READ)
+            }
+            Access::Lock => {
+                rights |= FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+                (FILE_OPEN_IF, FILE_SHARE_READ | FILE_SHARE_WRITE)
+            }
+        };
+        let mut h = HANDLE::default();
+        let mut io = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtCreateFile(
+                &mut h,
+                rights,
+                &attributes,
+                &mut io,
+                None,
+                FILE_ATTRIBUTE_NORMAL,
+                share,
+                disposition,
+                FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | kind,
+                None,
+                0,
+            )
+        };
+        if disposition == FILE_OPEN && status == STATUS_OBJECT_NAME_NOT_FOUND {
+            return Ok(None);
+        }
+        status.ok().map_err(|e| {
+            format!("Could not open cursor path relative to its verified directory: {e}")
+        })?;
+        Ok(Some(unsafe { File::from_raw_handle(h.0) }))
+    }
+
+    fn entries(&self, directory: &File) -> Result<Vec<Entry>, String> {
+        let mut entries = Vec::new();
+        let mut restart = true;
+        const NAME: usize = offset_of!(FILE_ID_EXTD_DIR_INFORMATION, FileName);
+        loop {
+            let mut buffer = [0u64; 128];
+            let mut io = IO_STATUS_BLOCK::default();
+            let status = unsafe {
+                NtQueryDirectoryFile(
+                    handle(directory),
+                    None,
+                    None,
+                    None,
+                    &mut io,
+                    buffer.as_mut_ptr().cast(),
+                    size_of_val(&buffer) as u32,
+                    FileIdExtdDirectoryInformation,
+                    BOOLEAN(1),
+                    None,
+                    BOOLEAN(u8::from(restart)),
+                )
+            };
+            if status == STATUS_NO_MORE_FILES || (restart && status == STATUS_NO_SUCH_FILE) {
+                return Ok(entries);
+            }
+            status
+                .ok()
+                .map_err(|e| format!("Could not enumerate pinned cursor directory: {e}"))?;
+            restart = false;
+            let info = unsafe { &*buffer.as_ptr().cast::<FILE_ID_EXTD_DIR_INFORMATION>() };
+            let len = info.FileNameLength as usize;
+            if len == 0
+                || len % 2 != 0
+                || len > 510
+                || NAME + len > io.Information
+                || info.NextEntryOffset != 0
+                || entries.len() >= 8192
+            {
+                return Err("Unexpected pinned cursor directory entry".into());
+            }
+            let units = unsafe {
+                std::slice::from_raw_parts(
+                    buffer.as_ptr().cast::<u8>().add(NAME).cast::<u16>(),
+                    len / 2,
+                )
+            };
+            if units != [46] && units != [46, 46] {
+                entries.push(Entry {
+                    name: units.to_vec(),
+                    file_id: info.FileId.Identifier,
+                });
+            }
+        }
+    }
+
+    fn write(&self, file: &mut File, bytes: &[u8]) -> Result<(), String> {
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("Could not stage cursor animation: {e}"))
+    }
+
+    fn delete(&self, object: &File) -> Result<(), String> {
+        let h = handle(object);
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+                FILE_DISPOSITION_FLAG_DELETE.0 | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0,
+            ),
+        };
+        let result = unsafe {
+            SetFileInformationByHandle(
+                h,
+                FileDispositionInfoEx,
+                (&disposition as *const FILE_DISPOSITION_INFO_EX).cast(),
+                size_of_val(&disposition) as u32,
+            )
+        };
+        if let Err(e) = result {
+            if ![
+                ERROR_INVALID_PARAMETER,
+                ERROR_INVALID_FUNCTION,
+                ERROR_CALL_NOT_IMPLEMENTED,
+                ERROR_NOT_SUPPORTED,
+            ]
+            .iter()
+            .any(|status| e.code() == status.to_hresult())
+            {
+                return Err(format!("Could not delete pinned cursor object: {e}"));
+            }
+            let disposition = FILE_DISPOSITION_INFO {
+                DeleteFile: BOOLEAN(1),
+            };
+            unsafe {
+                SetFileInformationByHandle(
+                    h,
+                    FileDispositionInfo,
+                    (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+                    size_of_val(&disposition) as u32,
+                )
+            }
+            .map_err(|e| format!("Could not delete pinned cursor object: {e}"))?;
+        }
+        Ok(())
+    }
+}

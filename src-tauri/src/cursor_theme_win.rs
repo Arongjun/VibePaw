@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::journal::{self, Active, Journal, RawValue, Snapshot};
+use super::cache::{self, Access, Draft, Pinned, Segment};
+use super::journal::{self, Active, ApplyChange, Journal, RawValue, Snapshot, Staging};
 use super::{
     accept_cursor_theme_id, accessibility_cursor_size_step, build_status,
     clamp_win_cursor_base_size, now_unix_secs, validate_windows_frames, CursorPackPayload,
     PersistedCursorState, CURSOR_SLOTS, CURSOR_THEME_IDS,
 };
 use fs2::FileExt;
+use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::File;
+use std::io::Read;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -32,6 +34,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorFromFileW, SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETCURSORS,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
+
+#[path = "cursor_cache_win.rs"]
+mod cache_win;
+use cache_win::{reference_identity, volume_path, WindowsFs};
 
 const CURSORS: PCWSTR = w!("Control Panel\\Cursors");
 const SCHEMES: PCWSTR = w!("Control Panel\\Cursors\\Schemes");
@@ -318,32 +324,143 @@ fn install(expected: &Snapshot, requested: &Snapshot, rollback: bool) -> Result<
 }
 
 struct Store {
+    chain: Vec<Pinned<File>>,
+    app_index: usize,
+    app_segment: Segment,
     root: PathBuf,
-    journal: PathBuf,
+    journal: Option<PathBuf>,
+    created_app_dir: bool,
+    created_cache_dir: bool,
     _lock: File,
 }
 
 impl Store {
     fn open(app_data: &Path) -> Result<(Self, Journal), String> {
-        fs::create_dir_all(app_data).map_err(|e| e.to_string())?;
-        // A kernel file lock serializes threads and also the separate NSIS process.
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(app_data.join("windows-cursor.lock"))
-            .map_err(|e| e.to_string())?;
+        let (mut chain, app_segment) = WindowsFs.profile_parent(app_data)?;
+        let app_index = chain.len();
+        // The empty lock is in the verified Roaming profile so a refused first
+        // application need not create either the app data or cache directory.
+        let lock = cache::open_child(
+            &WindowsFs,
+            chain.last().unwrap(),
+            &Segment::literal("VibePaw.windows-cursor.lock"),
+            false,
+            Access::Lock,
+            None,
+        )?
+        .ok_or("Could not open Windows cursor profile lock")?
+        .handle;
         FileExt::lock_exclusive(&lock)
             .map_err(|e| format!("Could not lock Windows cursor state: {e}"))?;
+        cache::verify_chain(&WindowsFs, &chain)?;
+        let mut journal_path = None;
+        if let Some(profile) = cache::open_child(
+            &WindowsFs,
+            chain.last().unwrap(),
+            &app_segment,
+            true,
+            Access::Inspect,
+            None,
+        )? {
+            journal_path = Some(volume_path(&profile.handle)?.join(JOURNAL));
+            chain.push(profile);
+            if let Some(root) = cache::open_child(
+                &WindowsFs,
+                chain.last().unwrap(),
+                &Segment::literal("cursors"),
+                true,
+                Access::Inspect,
+                None,
+            )? {
+                chain.push(root);
+            }
+        }
         let store = Self {
+            chain,
+            app_index,
+            app_segment,
             root: app_data.join("cursors"),
-            journal: app_data.join(JOURNAL),
+            journal: journal_path,
+            created_app_dir: false,
+            created_cache_dir: false,
             _lock: lock,
         };
-        let mut journal = Journal::read(&store.journal)?;
-        journal.recover(&store.journal, install)?;
+        let mut journal = store.read_journal()?;
+        if journal.pending.is_some() {
+            journal.recover(store.journal_path()?, install)?;
+        }
         Ok((store, journal))
+    }
+
+    fn read_journal(&self) -> Result<Journal, String> {
+        cache::verify_chain(&WindowsFs, &self.chain)?;
+        read_journal(self.chain.get(self.app_index))
+    }
+
+    fn journal_path(&self) -> Result<&Path, String> {
+        cache::verify_chain(&WindowsFs, &self.chain)?;
+        self.journal
+            .as_deref()
+            .ok_or_else(|| "Missing verified cursor journal directory".into())
+    }
+
+    fn cache_exists(&self) -> bool {
+        self.chain.len() == self.app_index + 2
+    }
+
+    fn create_cache_if_missing(&mut self) -> Result<(), String> {
+        cache::verify_chain(&WindowsFs, &self.chain)?;
+        if self.chain.len() == self.app_index {
+            let dir = cache::open_child(
+                &WindowsFs,
+                self.chain.last().unwrap(),
+                &self.app_segment,
+                true,
+                Access::CreateDir,
+                None,
+            )?
+            .ok_or("Could not create cursor profile directory")?;
+            self.chain.push(dir);
+            self.created_app_dir = true;
+            self.journal = Some(volume_path(&self.chain.last().unwrap().handle)?.join(JOURNAL));
+        }
+        if !self.cache_exists() {
+            cache::verify_chain(&WindowsFs, &self.chain)?;
+            let dir = cache::open_child(
+                &WindowsFs,
+                self.chain.last().unwrap(),
+                &Segment::literal("cursors"),
+                true,
+                Access::CreateDir,
+                None,
+            )?
+            .ok_or("Could not create cursor cache root")?;
+            self.chain.push(dir);
+            self.created_cache_dir = true;
+        }
+        Ok(())
+    }
+
+    fn pin_generation_files(
+        &self,
+        name: &str,
+    ) -> Result<(Pinned<File>, Vec<Pinned<File>>), String> {
+        let segment = cache::generation_segment(name)?;
+        cache::verify_chain(&WindowsFs, &self.chain)?;
+        if !self.cache_exists() {
+            return Err("Missing active Windows cursor cache".into());
+        }
+        let dir = cache::open_child(
+            &WindowsFs,
+            self.chain.last().unwrap(),
+            &segment,
+            true,
+            Access::Inspect,
+            None,
+        )?
+        .ok_or("Missing active Windows cursor generation")?;
+        let files = cache::pin_slots(&WindowsFs, &self.chain, &dir, None)?;
+        Ok((dir, files))
     }
 
     fn generation(&self, dir: &str) -> Result<Generation, String> {
@@ -371,7 +488,6 @@ impl Store {
             value
         });
         Ok(Generation {
-            path,
             index,
             slots,
             scheme: RawValue::wide(csv),
@@ -379,25 +495,16 @@ impl Store {
     }
 
     fn verify_unmanaged(&self, current: &Snapshot) -> Result<(), String> {
-        let name_is_ours = current.name.text().is_some_and(|name| {
-            SCHEME_NAMES
-                .iter()
-                .any(|candidate| name.iter().copied().eq(candidate.encode_utf16()))
-        });
-        let paths_are_ours = current.slots.iter().any(|slot| {
+        current.verify_unmanaged(&SCHEME_NAMES, |slot| {
             reference_paths(slot, false)
                 .iter()
                 .any(|path| path_is_inside(path, &self.root))
-        });
-        if name_is_ours || paths_are_ours {
-            return Err("No complete Windows cursor backup is available. Select your original scheme in Windows before applying VibePaw again.".into());
-        }
-        Ok(())
+        })
     }
 
     fn prune(&self, keep: Option<&str>) -> Result<bool, String> {
         let mut refs = registry_references()?;
-        let saved = Journal::read(&self.journal)?;
+        let saved = self.read_journal()?;
         if saved.pending.is_some() {
             return Err("Cursor transaction recovery has not finished".into());
         }
@@ -410,33 +517,48 @@ impl Store {
                 refs.extend(reference_paths(scheme, true));
             }
         }
-        if let Ok(entries) = fs::read_dir(&self.root) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else { continue };
-                if Some(name) == keep || journal::generation_theme(name).is_none() {
-                    continue;
-                }
-                let dir = entry.path();
-                if entry
-                    .file_type()
-                    .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
-                    && !refs.iter().any(|path| path_is_inside(path, &dir))
-                {
-                    remove_generation(&dir);
+        let mut retained_by_id = false;
+        if self.cache_exists() {
+            let mut identities = HashSet::new();
+            for path in &refs {
+                if let Some(identity) = reference_identity(path)? {
+                    identities.insert(identity);
                 }
             }
+            retained_by_id = cache::prune(&WindowsFs, &self.chain, &identities, |name| {
+                Some(name) == keep
+                    || refs
+                        .iter()
+                        .any(|path| path_is_inside(path, &self.root.join(name)))
+            })?;
         }
-        Ok(refs.iter().any(|path| path_is_inside(path, &self.root)))
+        Ok(retained_by_id || refs.iter().any(|path| path_is_inside(path, &self.root)))
     }
 }
 
-fn remove_generation(dir: &Path) {
-    // Delete only our known files; never recurse through the cache.
-    for slot in CURSOR_SLOTS {
-        let _ = fs::remove_file(dir.join(slot.ani_filename));
+fn read_journal(profile: Option<&Pinned<File>>) -> Result<Journal, String> {
+    const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
+    if let Some(profile) = profile {
+        if let Some(file) = cache::open_child(
+            &WindowsFs,
+            profile,
+            &Segment::literal(JOURNAL),
+            false,
+            Access::Read,
+            None,
+        )? {
+            let mut bytes = Vec::new();
+            file.handle
+                .take(MAX_JOURNAL_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("Could not read Windows cursor backup: {e}"))?;
+            if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+                return Err("Windows cursor backup exceeds its maximum size".into());
+            }
+            return Journal::decode(&bytes);
+        }
     }
-    let _ = fs::remove_dir(dir);
+    Ok(Journal::default())
 }
 
 fn path_is_inside(path: &Path, parent: &Path) -> bool {
@@ -533,7 +655,6 @@ fn registry_references() -> Result<Vec<PathBuf>, String> {
 }
 
 struct Generation {
-    path: PathBuf,
     index: usize,
     slots: [RawValue; CURSOR_SLOTS.len()],
     scheme: RawValue,
@@ -576,9 +697,12 @@ impl Generation {
         )
     }
 
-    fn load(&self) -> Result<(), String> {
-        for slot in CURSOR_SLOTS {
-            let path = wide_nul(self.path.join(slot.ani_filename).as_os_str().encode_wide());
+    fn load(files: &[Pinned<File>]) -> Result<(), String> {
+        for (slot, file) in CURSOR_SLOTS.iter().zip(files) {
+            // Windows only accepts a path for native preload. The volume GUID
+            // and pinned ancestors/files keep it bound to the checked object.
+            let path = volume_path(&file.handle)?;
+            let path = wide_nul(path.as_os_str().encode_wide());
             unsafe {
                 // LoadCursorFromFileW returns a shared cursor; do not destroy it.
                 LoadCursorFromFileW(PCWSTR(path.as_ptr()))
@@ -587,24 +711,62 @@ impl Generation {
         }
         Ok(())
     }
+}
 
-    fn stage(&self, encoded: Vec<Vec<u8>>) -> Result<(), String> {
-        fs::create_dir(&self.path).map_err(|e| e.to_string())?;
-        let stage = || {
-            for (slot, bytes) in CURSOR_SLOTS.iter().zip(encoded) {
-                let mut file =
-                    File::create(self.path.join(slot.ani_filename)).map_err(|e| e.to_string())?;
-                file.write_all(&bytes)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|e| format!("Could not stage {}: {e}", slot.ani_filename))?;
-            }
-            self.load()
-        };
-        let result = stage();
-        if result.is_err() {
-            remove_generation(&self.path);
+struct StagedGeneration {
+    store: Store,
+    name: String,
+    bytes: Vec<Vec<u8>>,
+    draft: Option<Draft<File>>,
+    files: Vec<Pinned<File>>,
+    previous: Option<(Pinned<File>, Vec<Pinned<File>>)>,
+}
+
+impl Staging for StagedGeneration {
+    fn stage(&mut self) -> Result<(), String> {
+        self.store.create_cache_if_missing()?;
+        self.draft = Some(Draft::create(&WindowsFs, &self.store.chain, &self.name)?);
+        self.files = self.draft.as_mut().unwrap().write_and_pin(
+            &WindowsFs,
+            &self.store.chain,
+            std::mem::take(&mut self.bytes),
+        )?;
+        self.verify()?;
+        Generation::load(&self.files)
+    }
+
+    fn discard(&mut self) -> Result<(), String> {
+        self.files.clear();
+        if let Some(draft) = self.draft.take() {
+            draft.discard(&WindowsFs, &self.store.chain)?;
         }
-        result
+        for created in [self.store.created_cache_dir, self.store.created_app_dir] {
+            if created {
+                cache::remove_empty_leaf(&WindowsFs, &self.store.chain)?;
+                self.store.chain.pop();
+            }
+        }
+        Ok(())
+    }
+
+    fn journal_path(&self) -> Result<&Path, String> {
+        self.verify()?;
+        self.store.journal_path()
+    }
+}
+
+impl StagedGeneration {
+    fn verify(&self) -> Result<(), String> {
+        if let Some((dir, files)) = &self.previous {
+            dir.verify(&WindowsFs)?;
+            for file in files {
+                file.verify(&WindowsFs)?;
+            }
+        }
+        self.draft
+            .as_ref()
+            .ok_or("Missing unpublished cursor generation")?
+            .verify(&WindowsFs, &self.store.chain, &self.files)
     }
 }
 
@@ -628,7 +790,19 @@ fn app_data(app: &AppHandle) -> Result<PathBuf, String> {
 pub(super) fn status(app: &AppHandle) -> PersistedCursorState {
     app_data(app)
         .ok()
-        .and_then(|dir| Journal::read(&dir.join(JOURNAL)).ok())
+        .and_then(|dir| {
+            let (chain, name) = WindowsFs.profile_parent(&dir).ok()?;
+            let profile = cache::open_child(
+                &WindowsFs,
+                chain.last()?,
+                &name,
+                true,
+                Access::Inspect,
+                None,
+            )
+            .ok()?;
+            read_journal(profile.as_ref()).ok()
+        })
         .and_then(|journal| journal.target().map(|active| active.state.clone()))
         .unwrap_or_default()
 }
@@ -651,40 +825,71 @@ pub(super) fn apply(app: &AppHandle, payload: &CursorPackPayload) -> Result<(), 
         bitmap,
         &uuid::Uuid::new_v4().simple().to_string(),
     );
-    let (store, journal) = Store::open(&app_data(app)?)?;
-    let generation = store.generation(&dir)?;
-    fs::create_dir_all(&store.root).map_err(|e| e.to_string())?;
-    generation.stage(encoded)?;
-    let before = snapshot()?;
-    let mut original = before.clone();
-    let mut after = before.clone();
-    if let Some(previous) = journal.target() {
-        let old = store.generation(previous.state.active_dir.as_deref().unwrap_or_default())?;
-        let restored = old.restored(&before, previous);
-        original.clone_from(&restored);
-        after.schemes = restored.schemes;
-    } else {
-        store.verify_unmanaged(&before)?;
-    }
-    after.slots = generation.slots;
-    after.name = RawValue::wide(SCHEME_NAMES[generation.index].encode_utf16());
-    after.source = RawValue::dword(1);
-    after.base_size = RawValue::dword(base_size);
-    after.accessibility_size = RawValue::dword(accessibility_cursor_size_step(base_size));
-    after.schemes[generation.index] = generation.scheme;
-    let active = Active {
-        state: PersistedCursorState {
-            active: true,
-            pack_id: Some(theme.into()),
-            pack_name: Some(payload.pack_name.clone()),
-            size_id: Some(payload.size_id.clone()),
-            size_px: Some(payload.size_px),
-            active_dir: Some(dir.clone()),
-            applied_at: Some(now_unix_secs()),
+    let staged = journal::apply_staged(
+        || {
+            let (store, journal) = Store::open(&app_data(app)?)?;
+            let before = snapshot()?;
+            let mut after = before.clone();
+            let mut previous_files = None;
+            let original = if let Some(previous) = journal.target() {
+                let old_dir = previous.state.active_dir.as_deref().unwrap_or_default();
+                let old = store.generation(old_dir)?;
+                if old.can_repair(&before) {
+                    previous_files = Some(store.pin_generation_files(old_dir)?);
+                }
+                let restored = old.restored(&before, previous);
+                after.schemes.clone_from(&restored.schemes);
+                restored
+            } else {
+                before.clone()
+            };
+            store.verify_unmanaged(&original)?;
+            let generation = store.generation(&dir)?;
+            after.slots = generation.slots;
+            after.name = RawValue::wide(SCHEME_NAMES[generation.index].encode_utf16());
+            after.source = RawValue::dword(1);
+            after.base_size = RawValue::dword(base_size);
+            after.accessibility_size = RawValue::dword(accessibility_cursor_size_step(base_size));
+            after.schemes[generation.index] = generation.scheme;
+            let active = Active {
+                state: PersistedCursorState {
+                    active: true,
+                    pack_id: Some(theme.into()),
+                    pack_name: Some(payload.pack_name.clone()),
+                    size_id: Some(payload.size_id.clone()),
+                    size_px: Some(payload.size_px),
+                    active_dir: Some(dir.clone()),
+                    applied_at: Some(now_unix_secs()),
+                },
+                original,
+            };
+            Ok((
+                StagedGeneration {
+                    store,
+                    name: dir.clone(),
+                    bytes: encoded,
+                    draft: None,
+                    files: Vec::new(),
+                    previous: previous_files,
+                },
+                journal,
+                ApplyChange {
+                    before,
+                    after,
+                    active: Some(active),
+                },
+            ))
         },
-        original,
-    };
-    journal.commit(&store.journal, before, after, Some(active), install)?;
+        install,
+    )?;
+    let StagedGeneration {
+        store,
+        draft,
+        files,
+        previous,
+        ..
+    } = staged;
+    drop((files, draft, previous));
     let _ = store.prune(Some(&dir));
     Ok(())
 }
@@ -698,20 +903,22 @@ fn restore_or_guard(app_data: &Path, guard: bool) -> Result<bool, String> {
         }
         return if guard { Ok(false) } else { store.prune(None) };
     };
-    let generation = store.generation(active.state.active_dir.as_deref().unwrap_or_default())?;
+    let active_dir = active.state.active_dir.as_deref().unwrap_or_default();
+    let generation = store.generation(active_dir)?;
     if guard && generation.can_repair(&before) {
         if before.slots == generation.slots {
             return Ok(false);
         }
-        generation.load()?;
+        let (_dir, files) = store.pin_generation_files(active_dir)?;
+        Generation::load(&files)?;
         let mut after = before.clone();
         after.slots = generation.slots;
         let keep = journal.active.clone();
-        journal.commit(&store.journal, before, after, keep, install)?;
+        journal.commit(store.journal_path()?, before, after, keep, install)?;
         return Ok(false);
     }
     let after = generation.restored(&before, active);
-    journal.commit(&store.journal, before, after, None, install)?;
+    journal.commit(store.journal_path()?, before, after, None, install)?;
     store.prune(None)
 }
 

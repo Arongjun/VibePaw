@@ -5,7 +5,9 @@ use super::{
     CURSOR_THEME_IDS,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::Path};
+#[cfg(test)]
+use std::fs;
+use std::{io::Write, path::Path};
 
 pub(super) const REG_SZ_KIND: u32 = 1;
 pub(super) const REG_EXPAND_SZ_KIND: u32 = 2;
@@ -91,6 +93,19 @@ impl Snapshot {
         self.name
             .text()
             .is_some_and(|text| text.into_iter().eq(name.encode_utf16()))
+    }
+
+    pub fn verify_unmanaged(
+        &self,
+        known_schemes: &[&str],
+        is_managed_path: impl Fn(&RawValue) -> bool,
+    ) -> Result<(), String> {
+        if known_schemes.iter().any(|name| self.has_name(name))
+            || self.slots.iter().any(is_managed_path)
+        {
+            return Err("No complete Windows cursor backup is available. Select your original scheme in Windows before applying VibePaw again.".into());
+        }
+        Ok(())
     }
 
     pub fn owns_scheme(&self, index: usize, name: &str, expected_scheme: &RawValue) -> bool {
@@ -206,6 +221,47 @@ pub(super) struct Journal {
     pub pending: Option<Pending>,
 }
 
+pub(super) struct ApplyChange {
+    pub before: Snapshot,
+    pub after: Snapshot,
+    pub active: Option<Active>,
+}
+
+pub(super) trait Staging {
+    fn stage(&mut self) -> Result<(), String>;
+    fn discard(&mut self) -> Result<(), String>;
+    fn journal_path(&self) -> Result<&Path, String>;
+
+    fn save_journal(&self, journal: &Journal) -> Result<(), String> {
+        journal.save(self.journal_path()?)
+    }
+}
+
+pub(super) fn apply_staged<S: Staging>(
+    preflight: impl FnOnce() -> Result<(S, Journal, ApplyChange), String>,
+    install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+) -> Result<S, String> {
+    let (mut staging, journal, change) = preflight()?;
+    let mut published = false;
+    let result = staging.stage().and_then(|()| {
+        journal.transact(
+            change,
+            install,
+            |journal| staging.save_journal(journal),
+            Some(&mut published),
+        )
+    });
+    if let Err(error) = result {
+        if !published {
+            staging.discard().map_err(|cleanup| {
+                format!("{error}; safe cursor staging cleanup stopped: {cleanup}")
+            })?;
+        }
+        return Err(error);
+    }
+    Ok(staging)
+}
+
 impl Journal {
     pub fn target(&self) -> Option<&Active> {
         // A pending snapshot is not proof that the theme is active.
@@ -215,15 +271,20 @@ impl Journal {
             .flatten()
     }
 
+    #[cfg(test)]
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("Could not read the Windows cursor backup: {e}")),
         };
+        Self::decode(&bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let damaged =
             || "Windows cursor backup is damaged; no registry values were changed.".to_string();
-        let file: JournalFile = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+        let file: JournalFile = serde_json::from_slice(bytes).map_err(|_| damaged())?;
         let encoded = serde_json::to_vec(&file.data).map_err(|_| damaged())?;
         if file.version != 1
             || file.checksum != crc32fast::hash(&encoded)
@@ -261,7 +322,7 @@ impl Journal {
         Ok(file.data)
     }
 
-    fn save(&self, path: &Path) -> Result<(), String> {
+    pub(super) fn save(&self, path: &Path) -> Result<(), String> {
         let encoded = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         let file = JournalFile {
             version: 1,
@@ -272,8 +333,51 @@ impl Journal {
         let write = || -> std::io::Result<()> {
             let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
-            temp.persist(path)?;
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::ffi::OsStrExt;
+                use std::os::windows::io::AsRawHandle;
+                use windows::core::PCWSTR;
+                use windows::Win32::Foundation::HANDLE;
+                use windows::Win32::Storage::FileSystem::{
+                    FileBasicInfo, MoveFileExW, SetFileInformationByHandle, FILE_ATTRIBUTE_NORMAL,
+                    FILE_BASIC_INFO, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+                };
+                let normal = FILE_BASIC_INFO {
+                    FileAttributes: FILE_ATTRIBUTE_NORMAL.0,
+                    ..Default::default()
+                };
+                // Match tempfile::persist's non-temporary attributes, without
+                // looking up the staging file by name to change them.
+                unsafe {
+                    SetFileInformationByHandle(
+                        HANDLE(temp.as_file().as_raw_handle()),
+                        FileBasicInfo,
+                        (&normal as *const FILE_BASIC_INFO).cast(),
+                        std::mem::size_of_val(&normal) as u32,
+                    )
+                }
+                .map_err(std::io::Error::other)?;
+                temp.as_file().sync_all()?;
+                // Same-volume replacement only; never copy through a path or
+                // start writing HKCU before the journal rename is on disk.
+                let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+                let (source, dest) = (wide(temp.path()), wide(path));
+                unsafe {
+                    MoveFileExW(
+                        PCWSTR(source.as_ptr()),
+                        PCWSTR(dest.as_ptr()),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                    )
+                }
+                .map_err(std::io::Error::other)?;
+                temp.disable_cleanup(true);
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                temp.as_file().sync_all()?;
+                temp.persist(path)?;
+            }
             Ok(())
         };
         write().map_err(|e| format!("Could not commit the Windows cursor backup: {e}"))
@@ -302,7 +406,30 @@ impl Journal {
         before: Snapshot,
         after: Snapshot,
         active: Option<Active>,
+        install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.transact(
+            ApplyChange {
+                before,
+                after,
+                active,
+            },
+            install,
+            |journal| journal.save(path),
+            None,
+        )
+    }
+
+    fn transact(
+        self,
+        ApplyChange {
+            before,
+            after,
+            active,
+        }: ApplyChange,
         mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+        persist: impl Fn(&Self) -> Result<(), String>,
+        mut published: Option<&mut bool>,
     ) -> Result<(), String> {
         let settled = Self {
             active,
@@ -311,7 +438,7 @@ impl Journal {
         if before == after && self == settled {
             return Ok(());
         }
-        let mut pending = Self {
+        let pending = Self {
             active: self.active,
             pending: Some(Pending { before, after }),
         };
@@ -319,13 +446,30 @@ impl Journal {
             .pending
             .as_ref()
             .expect("transaction has a pending snapshot");
-        pending.save(path)?;
-        match install(&write.before, &write.after, false).and_then(|()| settled.save(path)) {
+        persist(&pending)?;
+        if let Some(published) = published.as_deref_mut() {
+            *published = true;
+        }
+        match install(&write.before, &write.after, false).and_then(|()| persist(&settled)) {
             Ok(()) => Ok(()),
-            Err(err) => match pending.recover(path, install) {
-                Ok(()) => Err(err),
-                Err(rollback) => Err(format!("{err}; cursor rollback is pending: {rollback}")),
-            },
+            // Keep both snapshots and their files available until the next
+            // locked recovery, even when the immediate registry rollback works.
+            Err(err) => {
+                let rollback = install(&write.after, &write.before, true).and_then(|()| {
+                    if published.is_some() {
+                        Ok(())
+                    } else {
+                        persist(&Self {
+                            active: pending.active,
+                            pending: None,
+                        })
+                    }
+                });
+                match rollback {
+                    Ok(()) => Err(err),
+                    Err(rollback) => Err(format!("{err}; cursor rollback is pending: {rollback}")),
+                }
+            }
         }
     }
 }

@@ -14,8 +14,8 @@ mod cursor_theme;
 
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
-pub fn restore_windows_cursors_for_uninstall(spawn_as_shell: bool) -> i32 {
-    cursor_theme::uninstall_entry(spawn_as_shell)
+pub fn restore_windows_cursors_for_uninstall(dispatch_child: bool) -> i32 {
+    cursor_theme::uninstall_entry(dispatch_child)
 }
 pub mod custom_pets;
 mod hit;

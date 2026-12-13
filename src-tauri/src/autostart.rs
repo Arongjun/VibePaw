@@ -15,10 +15,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_autostart::{AutoLaunchManager, MacosLauncher};
+use tauri_plugin_autostart::AutoLaunchManager;
 
 /// 写入系统开机自启动项的静默冷启动参数。
 pub const AUTOSTART_ARG: &str = "--autostart";
+pub(crate) const AUTOSTART_ENTRY_NAME: &str = "VibePaw";
 
 static SILENT_BOOT_SUPPRESS: AtomicBool = AtomicBool::new(false);
 
@@ -27,7 +28,11 @@ static SILENT_BOOT_SUPPRESS: AtomicBool = AtomicBool::new(false);
 /// - Windows 写入当前用户 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`（无需管理员权限）；
 /// - 统一附加 `--autostart` 静默冷启动参数。
 pub fn build_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_ARG]))
+    // The plugin defaults to LaunchAgent on macOS.
+    tauri_plugin_autostart::Builder::new()
+        .app_name(AUTOSTART_ENTRY_NAME)
+        .arg(AUTOSTART_ARG)
+        .build()
 }
 
 /// 检测命令行参数中是否包含 `--autostart` 启动标记。
@@ -671,7 +676,8 @@ mod tests {
 
     #[test]
     fn serializes_autostart_state_in_expected_camel_case_shape() {
-        let blocked = build_autostart_state(true, false, false, Err(AutostartBlockReason::DmgVolume));
+        let blocked =
+            build_autostart_state(true, false, false, Err(AutostartBlockReason::DmgVolume));
         let json = serde_json::to_value(&blocked).unwrap();
         assert_eq!(json["supported"], serde_json::json!(true));
         assert_eq!(json["enabled"], serde_json::json!(false));
@@ -721,17 +727,63 @@ disabled services = {
     }
 
     #[test]
-    fn nsis_uninstall_hook_config_is_valid_ascii_and_preserves_updates() {
+    fn nsis_pins_the_full_template_for_the_bundler_used_in_ci() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("tauri.conf.json")).unwrap())
+                .unwrap();
+        let nsis = &config["bundle"]["windows"]["nsis"];
+        assert_eq!(nsis["installMode"], "perMachine");
+        assert_eq!(nsis["template"], "windows/installer.nsi");
+        assert_eq!(config["productName"], AUTOSTART_ENTRY_NAME);
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../../package-lock.json")).unwrap();
+        assert_eq!(
+            lock["packages"]["node_modules/@tauri-apps/cli"]["version"],
+            "2.13.0"
+        );
+
+        let template =
+            std::fs::read_to_string(dir.join(nsis["template"].as_str().unwrap())).unwrap();
+        assert!(template.starts_with("; SPDX-License-Identifier: MIT\n"));
+        let expressions: Vec<_> = template
+            .split("{{")
+            .skip(1)
+            .map(|tail| format!("{{{{{}}}}}", tail.split_once("}}").unwrap().0))
+            .collect();
+        // Fingerprint the exact upstream 2.11.0 Handlebars sequence, including block nesting.
+        assert_eq!(expressions.len(), 96);
+        assert_eq!(
+            crc32fast::hash(expressions.join("\n").as_bytes()),
+            0xe9229145
+        );
+        for hook in [
+            "NSIS_HOOK_PREINSTALL",
+            "NSIS_HOOK_POSTINSTALL",
+            "NSIS_HOOK_PREUNINSTALL",
+            "NSIS_HOOK_POSTUNINSTALL",
+            "NSIS_HOOK_PREFINISHPAGE",
+        ] {
+            assert!(template.contains(&format!("!insertmacro {hook}")), "{hook}");
+        }
+    }
+
+    #[test]
+    fn nsis_uninstall_preserves_updates_and_never_writes_unverified_hkcu_or_profile() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let conf_text = std::fs::read_to_string(manifest_dir.join("tauri.conf.json")).unwrap();
         let conf: serde_json::Value = serde_json::from_str(&conf_text).unwrap();
-        let hooks_rel = conf["bundle"]["windows"]["nsis"]["installerHooks"]
+        let nsis = &conf["bundle"]["windows"]["nsis"];
+        let hooks_rel = nsis["installerHooks"]
             .as_str()
             .expect("bundle.windows.nsis.installerHooks must be configured");
         let hooks_path = manifest_dir.join(hooks_rel);
         let hooks = std::fs::read_to_string(&hooks_path)
             .unwrap_or_else(|e| panic!("missing NSIS hooks file {}: {e}", hooks_path.display()));
-        assert!(hooks.is_ascii(), "nsis-hooks.nsh should stay pure ASCII for Windows NSIS");
+        assert!(
+            hooks.is_ascii(),
+            "nsis-hooks.nsh should stay pure ASCII for Windows NSIS"
+        );
         assert!(hooks.contains("!macro NSIS_HOOK_POSTUNINSTALL"));
         assert!(hooks.contains("!macroend"));
         assert!(hooks.contains("${If} $UpdateMode <> 1"));
@@ -740,10 +792,62 @@ disabled services = {
         ));
         let (_, pre) = hooks.split_once("!macro NSIS_HOOK_PREUNINSTALL").unwrap();
         let (pre, _) = pre.split_once("!macroend").unwrap();
-        let (_, guarded_pre) = pre.split_once("${If} $UpdateMode <> 1").unwrap();
-        assert!(guarded_pre
-            .contains("--restore-cursors-for-uninstall"));
-        assert!(pre.contains("StrCpy $DeleteAppDataCheckboxState 0"));
-        assert!(!hooks.contains("DeleteRegValue HKCU"), "the helper owns per-user cleanup");
+        let (unconditional, guarded_pre) = pre.split_once("${If} $UpdateMode <> 1").unwrap();
+        assert!(!unconditional.contains("ExecWait"));
+        assert!(guarded_pre.contains("--restore-cursors-for-uninstall"));
+        assert!(
+            guarded_pre.contains("!insertmacro VibePawCheckMediumInstallerToken\n    ${If} $0 = 0")
+        );
+        let (_, failed) = guarded_pre
+            .rsplit_once("${If} $0 = 0")
+            .unwrap()
+            .1
+            .split_once("${Else}")
+            .unwrap();
+        let (cancel, _) = failed.split_once("${If} $0 = 2").unwrap();
+        assert!(cancel.contains("StrCpy $DeleteAppDataCheckboxState 0"));
+        assert!(!cancel.contains("StrCpy $InteractiveProfileVerified 1"));
+        assert!(failed.contains(
+            "${IfNot} ${Silent}\n        ${AndIf} $PassiveMode <> 1\n          MessageBox"
+        ));
+
+        let template =
+            std::fs::read_to_string(manifest_dir.join(nsis["template"].as_str().unwrap())).unwrap();
+        let uninstall_init = template
+            .split_once("Function un.onInit")
+            .unwrap()
+            .1
+            .split_once("FunctionEnd")
+            .unwrap()
+            .0;
+        let uninstall = template
+            .split_once("Section Uninstall\n")
+            .unwrap()
+            .1
+            .split_once("SectionEnd")
+            .unwrap()
+            .0;
+        assert!(uninstall_init.contains("!insertmacro SetContext"));
+        assert!(
+            uninstall
+                .find("!insertmacro NSIS_HOOK_PREUNINSTALL")
+                .unwrap()
+                < uninstall.find("Delete \"$INSTDIR").unwrap()
+        );
+        for line in uninstall_init
+            .lines()
+            .chain(uninstall.lines())
+            .chain(hooks.lines())
+        {
+            let line = line.trim();
+            if !line.starts_with(';') {
+                assert!(!line.contains("HKCU"), "{line}");
+                assert!(!line.contains("SetShellVarContext current"), "{line}");
+                assert!(
+                    !line.contains("$APPDATA") && !line.contains("$LOCALAPPDATA"),
+                    "{line}"
+                );
+            }
+        }
     }
 }

@@ -707,15 +707,64 @@ impl BridgeState {
     }
 
     pub fn broadcast_input(&self, ev: &crate::keys::InputEvent, key: Option<(u32, Instant)>) {
+        #[cfg(target_os = "windows")]
+        if !ev.label.is_empty() {
+            return;
+        }
+        self.publish_input(ev, key, |_| {});
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn dispatch_windows_input(
+        &self,
+        dispatch: crate::focus_policy::KeyDispatch,
+        epochs_current: impl FnOnce() -> bool,
+        emit_main: impl FnOnce(&crate::keys::InputEvent),
+    ) -> bool {
+        use crate::focus_policy::KeyDispatch;
+        match dispatch {
+            KeyDispatch::Named(key) => {
+                let (event, identity) = key.into_event();
+                self.publish_input_if(&event, Some(identity), epochs_current, emit_main)
+            }
+            KeyDispatch::Reset => {
+                self.publish_input(
+                    &crate::keys::InputEvent::key("reset-keyboard", ""),
+                    None,
+                    emit_main,
+                );
+                true
+            }
+            KeyDispatch::Suppress => true,
+        }
+    }
+
+    fn publish_input(
+        &self,
+        ev: &crate::keys::InputEvent,
+        key: Option<(u32, Instant)>,
+        emit_main: impl FnOnce(&crate::keys::InputEvent),
+    ) {
+        self.publish_input_if(ev, key, || true, emit_main);
+    }
+
+    fn publish_input_if(
+        &self,
+        ev: &crate::keys::InputEvent,
+        key: Option<(u32, Instant)>,
+        epochs_current: impl FnOnce() -> bool,
+        emit_main: impl FnOnce(&crate::keys::InputEvent),
+    ) -> bool {
         let Ok(mut snap) = self.snapshot.lock() else {
-            return;
+            return false;
         };
-        if !ev.label.is_empty() && snap.shield {
-            return;
+        if (!ev.label.is_empty() && snap.shield) || !epochs_current() {
+            return false;
         }
         if ev.kind == "reset-keyboard" {
             snap.public_keys_down.clear();
         }
+        emit_main(ev);
         let public = key.is_some_and(|(code, captured)| {
             if snap.privacy || snap.names_visible_since.is_some_and(|start| captured < start) {
                 snap.public_keys_down.remove(&code);
@@ -735,9 +784,10 @@ impl BridgeState {
         } else if let Ok(payload) = serde_json::to_value(ev) {
             payload
         } else {
-            return;
+            return false;
         };
         self.broadcast_sse(&json!({ "type": "input", "payload": payload }));
+        true
     }
 
     pub fn broadcast_pointer(&self, x: f64, y: f64) {
@@ -2705,7 +2755,7 @@ mod tests {
         state.set_privacy(None, true);
         rx.recv().unwrap();
         for kind in ["keydown", "keyup"] {
-            state.broadcast_input(&InputEvent::key(kind, "space"), Some((32, Instant::now())));
+            state.publish_input(&InputEvent::key(kind, "space"), Some((32, Instant::now())), |_| {});
             let event: Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
             assert_eq!(event["payload"], json!({ "kind": kind, "label": "" }));
         }
@@ -2734,7 +2784,7 @@ mod tests {
         let (_, rx) = state.subscribe().unwrap();
         let edge = |kind, code, captured, expected| {
             let event = InputEvent::key(kind, "shift");
-            state.broadcast_input(&event, Some((code, captured)));
+            state.publish_input(&event, Some((code, captured)), |_| {});
             let msg: Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
             assert_eq!(msg["payload"], json!({"kind": kind, "label": expected}));
         };
@@ -3156,9 +3206,10 @@ mod tests {
             }
         }
         assert!(line.contains("\"snapshot\"") && !line.contains(key));
-        state.broadcast_input(
+        state.publish_input(
             &InputEvent::key("keydown", "fixture-key"),
             Some((1, Instant::now())),
+            |_| {},
         );
         line.clear();
         reader.read_line(&mut line).unwrap();
@@ -3183,9 +3234,10 @@ mod tests {
         let (slow, queue) = sync_channel(1);
         state.sse_clients.lock().unwrap().push(slow);
         let (_, healthy) = state.subscribe().unwrap();
-        state.broadcast_input(
+        state.publish_input(
             &InputEvent::key("keydown", "space"),
             Some((32, Instant::now())),
+            |_| {},
         );
         state.set_system_shield(None, true);
         assert!(queue.recv().unwrap().contains("keydown"));
@@ -3197,9 +3249,10 @@ mod tests {
         assert!(healthy.recv().unwrap().contains(r#""active":true"#));
         let (snapshot, resumed) = state.subscribe().unwrap();
         assert_eq!(snapshot["shield"], true);
-        state.broadcast_input(
+        state.publish_input(
             &InputEvent::key("keyup", "space"),
             Some((32, Instant::now())),
+            |_| {},
         );
         assert!(resumed.try_recv().is_err());
         state.set_system_shield(None, false);
@@ -3219,12 +3272,12 @@ mod tests {
         let msg1 = rx.recv().unwrap();
         assert!(msg1.contains("\"shield\""));
 
-        st.broadcast_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())));
+        st.publish_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())), |_| {});
         assert!(rx.try_recv().is_err());
 
         st.set_system_shield(None, false);
         let _ = rx.recv().unwrap();
-        st.broadcast_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())));
+        st.publish_input(&InputEvent::key("keydown", "a"), Some((65, Instant::now())), |_| {});
         let msg2 = rx.recv().unwrap();
         assert!(msg2.contains("\"label\":\"a\""));
     }

@@ -12,68 +12,100 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::core::PCWSTR;
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::System::Variant::VT_BOOL;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, SetWinEventHook,
+    TreeScope_Element, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId, UIA_ControlTypePropertyId,
+    UIA_CustomControlTypeId, UIA_DocumentControlTypeId, UIA_GroupControlTypeId,
+    UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PaneControlTypeId, UIA_ProcessIdPropertyId, UIA_WindowControlTypeId, UnhookWinEvent,
+    HWINEVENTHOOK,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
-    GetPhysicalCursorPos, GetWindowLongW, KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, EVENT_SYSTEM_DESKTOPSWITCH, GUITHREADINFO, GWL_STYLE, HHOOK,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    CallNextHookEx, DispatchMessageW, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW, GetWindowThreadProcessId,
+    KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    EVENT_SYSTEM_DESKTOPSWITCH, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT, MSG,
+    MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER,
 };
 
 use crate::bridge::BridgeState;
 use crate::focus_policy::{
-    FocusCheckKind, FocusDecision, FocusObservation, FocusPolicy, PasswordProperty,
+    is_text_input_vk, FocusAssessment, FocusCheckKind, FocusDecision, FocusEvidence,
+    FocusObservation, FocusPolicy, FocusStamp, KeyDispatch, KeyEdge, PasswordProperty,
 };
 use crate::keys::{win_label, InputEvent};
 
 const ES_MULTILINE: i32 = 0x0004;
 const ES_PASSWORD: i32 = 0x0020;
 
-fn is_text_input_vk(vk: u32) -> bool {
-    matches!(
-        vk,
-        0x30..=0x39 // 0-9
-        | 0x41..=0x5A // A-Z
-        | 0x60..=0x6F // Numpad digits & operators
-        | 0xBA..=0xC0 // OEM punctuation
-        | 0xDB..=0xDF // OEM brackets & quotes
-        | 0xE2 // OEM_102
-        | 0x20 // Space
-        | 0x08 // Backspace
-        | 0x2E // Delete
-        | 0xE5 // VK_PROCESSKEY (IME)
-    )
+fn focus_stamp() -> FocusStamp {
+    unsafe {
+        let fg = GetForegroundWindow();
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let focused = if !fg.is_invalid()
+            && GetGUIThreadInfo(0, &mut info).is_ok()
+            && GetForegroundWindow() == fg
+        {
+            info.hwndFocus.0 as usize
+        } else {
+            0
+        };
+        FocusStamp {
+            foreground: fg.0 as usize,
+            focused,
+        }
+    }
 }
 
 // Construct and use the UIA client on its own MTA keyboard/privacy worker, outside the low-level hook.
 struct FocusPrivacy {
-    automation: Option<windows::Win32::UI::Accessibility::IUIAutomation>,
+    automation: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
     initialized: bool,
     policy: FocusPolicy,
 }
 
 impl FocusPrivacy {
+    unsafe fn client() -> windows::core::Result<(IUIAutomation, IUIAutomationCacheRequest)> {
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let timeouts: IUIAutomation2 = client.cast()?;
+        timeouts.SetConnectionTimeout(100)?;
+        timeouts.SetTransactionTimeout(100)?;
+        let request = client.CreateCacheRequest()?;
+        request.SetTreeScope(TreeScope_Element)?;
+        for property in [
+            UIA_IsPasswordPropertyId,
+            UIA_ProcessIdPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_NativeWindowHandlePropertyId,
+        ] {
+            request.AddProperty(property)?;
+        }
+        Ok((client, request))
+    }
+
     fn new() -> Self {
-        use windows::Win32::{System::Com::*, UI::Accessibility::CUIAutomation};
         unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            let automation = if initialized {
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
-            } else {
-                None
-            };
             Self {
-                automation,
+                automation: initialized.then(|| Self::client().ok()).flatten(),
                 initialized,
                 policy: FocusPolicy::new(),
             }
@@ -82,202 +114,106 @@ impl FocusPrivacy {
 
     fn evaluate(
         &mut self,
+        stamp: FocusStamp,
         kind: FocusCheckKind,
         currently_shielded: bool,
         now: Instant,
-    ) -> FocusDecision {
-        use windows::Win32::UI::{
-            Accessibility::{
-                UIA_CustomControlTypeId, UIA_DocumentControlTypeId, UIA_IsPasswordPropertyId,
-                UIA_PaneControlTypeId, UIA_WindowControlTypeId,
-            },
-            WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId},
-        };
-        unsafe {
-            let fg = GetForegroundWindow();
-            let mut info = GUITHREADINFO {
-                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-                ..Default::default()
-            };
-            let mut gui_ok = GetGUIThreadInfo(0, &mut info).is_ok();
-            let mut fg_pid = 0u32;
-            let fg_tid = if !fg.is_invalid() {
-                GetWindowThreadProcessId(fg, Some(&mut fg_pid))
-            } else {
-                0
-            };
-            if !gui_ok && fg_tid != 0 {
-                gui_ok = GetGUIThreadInfo(fg_tid, &mut info).is_ok();
-            }
-            if !gui_ok && fg.is_invalid() {
-                // 无前景窗口（桌面过渡、锁屏、Alt+Tab 视图等）：绝不误触发遮眼。
-                self.policy.reset_non_chromium();
-                return FocusDecision::Allow;
-            }
-            // VibePaw 自身窗口（桌宠、控制中心、指针工坊、AI 额度卡等）没有密码框，避免 WebView2 预热误遮眼。
-            if fg_pid != 0 && fg_pid == std::process::id() {
-                self.policy.reset_non_chromium();
-                return FocusDecision::Allow;
-            }
+    ) -> FocusAssessment {
+        let evidence = unsafe { self.observe(stamp) };
+        self.policy.assess(evidence, kind, currently_shielded, now)
+    }
 
-            let has_focus_hwnd = gui_ok && !info.hwndFocus.is_invalid();
-            let target_hwnd = if has_focus_hwnd {
-                info.hwndFocus
-            } else if gui_ok && !info.hwndActive.is_invalid() {
-                info.hwndActive
-            } else if !fg.is_invalid() {
-                fg
-            } else {
-                self.policy.reset_non_chromium();
-                return FocusDecision::Allow;
-            };
-            let window_hwnd = if !fg.is_invalid() {
-                fg.0 as usize
-            } else {
-                target_hwnd.0 as usize
-            };
-
-            let mut class_buf = [0u16; 128];
-            let mut len = GetClassNameW(target_hwnd, &mut class_buf);
-            let mut class_hwnd = target_hwnd;
-            if len == 0 && !fg.is_invalid() && fg != target_hwnd {
-                len = GetClassNameW(fg, &mut class_buf);
-                class_hwnd = fg;
-            }
-            if len == 0 {
-                // 目标窗口刚刚销毁（例如菜单/气泡/弹窗关闭瞬间）：不误触发遮眼。
-                self.policy.reset_non_chromium();
-                return FocusDecision::Allow;
-            }
-            let class = String::from_utf16_lossy(&class_buf[..len as usize]).to_ascii_lowercase();
-            let is_win32_edit =
-                class == "edit" || class.starts_with("richedit") || class.contains(".edit.");
-            if is_win32_edit {
-                let style = GetWindowLongW(class_hwnd, GWL_STYLE);
-                if (style & ES_PASSWORD != 0) && (style & ES_MULTILINE == 0) {
-                    return self.policy.evaluate(
-                        FocusObservation {
-                            window_hwnd,
-                            foreground_pid: fg_pid,
-                            has_focus_hwnd,
-                            is_chromium: false,
-                            owner_pid: fg_pid,
-                            has_element: true,
-                            element_pid: fg_pid,
-                            has_keyboard_focus: true,
-                            is_container: false,
-                            is_password: PasswordProperty::True,
-                        },
-                        kind,
-                        currently_shielded,
-                        now,
-                    );
-                }
-            }
-
-            let mut is_chromium =
-                class.starts_with("chrome_widgetwin_") || class == "chrome_renderwidgethosthwnd";
-            if !is_chromium && !fg.is_invalid() && fg != class_hwnd {
-                let mut fg_class_buf = [0u16; 128];
-                let fg_len = GetClassNameW(fg, &mut fg_class_buf);
-                if fg_len > 0 {
-                    let fg_class = String::from_utf16_lossy(&fg_class_buf[..fg_len as usize])
-                        .to_ascii_lowercase();
-                    is_chromium = fg_class.starts_with("chrome_widgetwin_")
-                        || fg_class == "chrome_renderwidgethosthwnd";
-                }
-            }
-
-            let mut owner_pid = 0u32;
-            GetWindowThreadProcessId(target_hwnd, Some(&mut owner_pid));
-            if owner_pid == 0 {
-                owner_pid = fg_pid;
-            }
-
-            let Some(client) = &self.automation else {
-                return FocusDecision::Allow;
-            };
-
-            // 按键检查遇到瞬态 UIA_E_ELEMENTNOTAVAILABLE（如中文输入法候选框提交消失、DOM 重绘）时立即重试一次。
-            let element = match client.GetFocusedElement() {
-                Ok(el) => Some(el),
-                Err(_) if kind != FocusCheckKind::Poll => client.GetFocusedElement().ok(),
-                Err(_) => None,
-            };
-
-            let obs = match element {
-                Some(element) => {
-                    let is_password =
-                        match element.GetCurrentPropertyValueEx(UIA_IsPasswordPropertyId, true) {
-                            Ok(property) => {
-                                let not_supported = client
-                                    .CheckNotSupported(&property)
-                                    .map(|b| b.as_bool())
-                                    .unwrap_or(false);
-                                if not_supported {
-                                    PasswordProperty::NotSupported
-                                } else {
-                                    match bool::try_from(&property) {
-                                        Ok(true) => PasswordProperty::True,
-                                        Ok(false) => PasswordProperty::False,
-                                        Err(_) => PasswordProperty::NotSupported,
-                                    }
-                                }
-                            }
-                            Err(_) => PasswordProperty::NotSupported,
-                        };
-
-                    let (has_element, element_pid, has_keyboard_focus, is_container) =
-                        if is_chromium && is_password != PasswordProperty::True {
-                            let containers = [
-                                UIA_DocumentControlTypeId,
-                                UIA_WindowControlTypeId,
-                                UIA_PaneControlTypeId,
-                                UIA_CustomControlTypeId,
-                            ];
-                            match (
-                                element.CurrentProcessId(),
-                                element.CurrentHasKeyboardFocus(),
-                                element.CurrentControlType(),
-                            ) {
-                                (Ok(pid), Ok(hkf), Ok(ct)) => {
-                                    (true, pid as u32, hkf.as_bool(), containers.contains(&ct))
-                                }
-                                _ => (false, 0, false, false),
-                            }
-                        } else {
-                            (true, owner_pid, true, false)
-                        };
-
-                    FocusObservation {
-                        window_hwnd,
-                        foreground_pid: fg_pid,
-                        has_focus_hwnd,
-                        is_chromium,
-                        owner_pid,
-                        has_element,
-                        element_pid,
-                        has_keyboard_focus,
-                        is_container,
-                        is_password,
-                    }
-                }
-                None => FocusObservation {
-                    window_hwnd,
-                    foreground_pid: fg_pid,
-                    has_focus_hwnd,
-                    is_chromium,
-                    owner_pid,
-                    has_element: false,
-                    element_pid: 0,
-                    has_keyboard_focus: false,
-                    is_container: false,
-                    is_password: PasswordProperty::NotSupported,
-                },
-            };
-
-            self.policy.evaluate(obs, kind, currently_shielded, now)
+    unsafe fn observe(&self, stamp: FocusStamp) -> FocusEvidence {
+        let fg = HWND(stamp.foreground as _);
+        let focused = HWND(stamp.focused as _);
+        if fg.is_invalid() || focused.is_invalid() || GetAncestor(focused, GA_ROOT) != fg {
+            return FocusEvidence::Unknown;
         }
+        let mut fg_pid = 0;
+        let mut owner_pid = 0;
+        if GetWindowThreadProcessId(fg, Some(&mut fg_pid)) == 0
+            || GetWindowThreadProcessId(focused, Some(&mut owner_pid)) == 0
+        {
+            return FocusEvidence::Unknown;
+        }
+        let class_name = |hwnd| {
+            let mut buf = [0u16; 128];
+            let len = GetClassNameW(hwnd, &mut buf);
+            (len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase())
+        };
+        let Some(class) = class_name(focused) else {
+            return FocusEvidence::Unknown;
+        };
+        let is_chromium = |class: &str| {
+            class.starts_with("chrome_widgetwin_") || class == "chrome_renderwidgethosthwnd"
+        };
+        let mut obs = FocusObservation {
+            window_hwnd: stamp.foreground,
+            foreground_pid: fg_pid,
+            has_focus_hwnd: true,
+            is_chromium: is_chromium(&class)
+                || (fg != focused && class_name(fg).is_some_and(|class| is_chromium(&class))),
+            owner_pid,
+            has_element: false,
+            element_pid: 0,
+            has_keyboard_focus: false,
+            is_container: true,
+            is_password: PasswordProperty::NotSupported,
+        };
+        if class == "edit" || class.starts_with("richedit") || class.contains(".edit.") {
+            let style = GetWindowLongW(focused, GWL_STYLE);
+            if style & ES_PASSWORD != 0 && style & ES_MULTILINE == 0 {
+                obs.is_password = PasswordProperty::True;
+                return FocusEvidence::Observed(obs);
+            }
+        }
+        let Some((client, request)) = &self.automation else {
+            return if self.initialized {
+                FocusEvidence::AutomationUnavailable
+            } else {
+                FocusEvidence::ComUnavailable
+            };
+        };
+        let Ok(element) = client.GetFocusedElementBuildCache(request) else {
+            return FocusEvidence::QueryFailed(obs);
+        };
+        let Ok(property) = element.GetCachedPropertyValueEx(UIA_IsPasswordPropertyId, true) else {
+            return FocusEvidence::QueryFailed(obs);
+        };
+        // Do not coerce a sentinel, default, or mistyped property into false.
+        let value = property.as_raw().Anonymous.Anonymous;
+        if value.vt == VT_BOOL.0 {
+            obs.is_password = match value.Anonymous.boolVal {
+                -1 => PasswordProperty::True,
+                0 => PasswordProperty::False,
+                _ => PasswordProperty::NotSupported,
+            };
+        }
+        if obs.is_password == PasswordProperty::True {
+            return FocusEvidence::Observed(obs);
+        }
+        let (Ok(pid), Ok(has_focus), Ok(control), Ok(native)) = (
+            element.CachedProcessId(),
+            element.CachedHasKeyboardFocus(),
+            element.CachedControlType(),
+            element.CachedNativeWindowHandle(),
+        ) else {
+            return FocusEvidence::QueryFailed(obs);
+        };
+        obs.has_element = true;
+        obs.element_pid = u32::try_from(pid).unwrap_or_default();
+        obs.has_keyboard_focus = has_focus.as_bool() && (native.0.is_null() || native == focused);
+        obs.is_container = !(UIA_ButtonControlTypeId.0..=UIA_AppBarControlTypeId.0)
+            .contains(&control.0)
+            || [
+                UIA_DocumentControlTypeId,
+                UIA_WindowControlTypeId,
+                UIA_PaneControlTypeId,
+                UIA_CustomControlTypeId,
+                UIA_GroupControlTypeId,
+            ]
+            .contains(&control);
+        FocusEvidence::Observed(obs)
     }
 }
 
@@ -298,7 +234,8 @@ struct KeyEvent {
     press: u64,
     vk: u32,
     captured: Instant,
-    foreground: usize,
+    focus: FocusStamp,
+    shield_generation: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -423,18 +360,6 @@ fn poll_cursor_physical() -> Option<(i32, i32)> {
     None
 }
 
-fn public_edge(last_down: &mut Option<u64>, down: bool, press: u64) -> bool {
-    if down {
-        *last_down = Some(press);
-        true
-    } else if *last_down == Some(press) {
-        *last_down = None;
-        true
-    } else {
-        false
-    }
-}
-
 unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
@@ -454,6 +379,7 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
         if let Some(press) = press {
             if let Some(hook) = HOOK.get() {
                 let esc_down = down && kb.vkCode == 0x1B;
+                let shield_generation = hook.bridge.shield_generation();
                 if esc_down || !hook.bridge.is_shield_active() {
                     KEY_EPOCH.send(
                         &hook.key_tx,
@@ -462,7 +388,8 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
                             press,
                             vk: kb.vkCode,
                             captured: Instant::now(),
-                            foreground: GetForegroundWindow().0 as usize,
+                            focus: focus_stamp(),
+                            shield_generation,
                         },
                         true,
                     );
@@ -875,8 +802,9 @@ pub fn spawn(app: AppHandle) {
         loop {
             let now = Instant::now();
             if now >= next_poll {
-                let decision = focus.evaluate(FocusCheckKind::Poll, system_shield, now);
-                let next_shield = decision == FocusDecision::Shield;
+                let assessment =
+                    focus.evaluate(focus_stamp(), FocusCheckKind::Poll, system_shield, now);
+                let next_shield = assessment.decision == FocusDecision::Shield;
                 system_shield = next_shield;
                 key_bridge.set_system_shield(Some(&key_app), next_shield);
                 let gen = key_bridge.shield_generation();
@@ -905,7 +833,8 @@ pub fn spawn(app: AppHandle) {
                             press,
                             vk,
                             captured,
-                            foreground,
+                            focus: captured_focus,
+                            shield_generation,
                         },
                 }) if event_epoch == epoch => {
                     if down && vk == 0x1B {
@@ -916,7 +845,7 @@ pub fn spawn(app: AppHandle) {
                         public_presses = [None; 256];
                         last_shield_gen = gen;
                     }
-                    if key_bridge.is_shield_active() {
+                    if gen != shield_generation || key_bridge.is_shield_active() {
                         continue;
                     }
                     // 无展示标签的功能键/媒体键不触发无谓的 UIA 检查或遮眼
@@ -929,11 +858,13 @@ pub fn spawn(app: AppHandle) {
                     } else {
                         FocusCheckKind::NonTextKey
                     };
-                    let decision = focus.evaluate(check_kind, system_shield, check_now);
+                    let checked_focus = focus_stamp();
+                    let assessment =
+                        focus.evaluate(checked_focus, check_kind, system_shield, check_now);
                     if epoch != KEY_EPOCH.current() {
                         continue;
                     }
-                    match decision {
+                    match assessment.decision {
                         FocusDecision::Shield => {
                             system_shield = true;
                             key_bridge.set_system_shield(Some(&key_app), true);
@@ -943,19 +874,7 @@ pub fn spawn(app: AppHandle) {
                             continue;
                         }
                         FocusDecision::SuppressKeyQuietly => {
-                            // 切窗或瞬态 UIA 抖动时静默抑制本次存疑按键，不误闪遮眼动画；
-                            // 80ms 后快速复查，若是真实密码框立即拉起遮眼。
                             next_poll = check_now + FAST_POLL_INTERVAL;
-                            if !down {
-                                if let Some(slot) = public_presses.get_mut(vk as usize) {
-                                    if *slot == Some(press) && public_edge(slot, down, press) {
-                                        let ev_key = InputEvent::key("keyup", label);
-                                        let _ = key_app.emit_to("main", "pet-input", &ev_key);
-                                        key_bridge.broadcast_input(&ev_key, Some((vk, captured)));
-                                    }
-                                }
-                            }
-                            continue;
                         }
                         FocusDecision::Allow => {
                             system_shield = false;
@@ -971,30 +890,50 @@ pub fn spawn(app: AppHandle) {
                         public_presses = [None; 256];
                         last_shield_gen = gen;
                     }
-                    if key_bridge.is_shield_active() {
+                    if gen != shield_generation || key_bridge.is_shield_active() {
                         continue;
                     }
                     let Some(slot) = public_presses.get_mut(vk as usize) else {
                         continue;
                     };
-                    let paired_public_up = !down && *slot == Some(press);
-                    // A queued keydown may belong to a control that has already lost focus.
-                    // Allow releasing an already-public press on unprotected focus so dialog-closing keys do not stick.
-                    if !paired_public_up
-                        && (foreground == 0
-                            || foreground != unsafe { GetForegroundWindow() }.0 as usize
-                            || captured.elapsed() > Duration::from_millis(100))
-                    {
-                        continue;
+                    // Reject a focus change either before or during the UIA query.
+                    let after_query = focus_stamp();
+                    let current = if after_query == checked_focus {
+                        after_query
+                    } else {
+                        FocusStamp {
+                            foreground: 0,
+                            focused: 0,
+                        }
+                    };
+                    let dispatch = assessment.filter_key(
+                        KeyEdge {
+                            vk,
+                            down,
+                            press,
+                            label,
+                            captured,
+                            focus: captured_focus,
+                        },
+                        current,
+                        Instant::now(),
+                        slot,
+                    );
+                    if matches!(dispatch, KeyDispatch::Reset) {
+                        public_presses = [None; 256];
                     }
-                    // Releasing after leaving a protected field must not name a private press.
-                    if !public_edge(slot, down, press) {
-                        continue;
+                    if !key_bridge.dispatch_windows_input(
+                        dispatch,
+                        || {
+                            epoch == KEY_EPOCH.current()
+                                && shield_generation == key_bridge.shield_generation()
+                        },
+                        |event| {
+                            let _ = key_app.emit_to("main", "pet-input", event);
+                        },
+                    ) {
+                        public_presses = [None; 256];
                     }
-                    let kind = if down { "keydown" } else { "keyup" };
-                    let ev_key = InputEvent::key(kind, label);
-                    let _ = key_app.emit_to("main", "pet-input", &ev_key);
-                    key_bridge.broadcast_input(&ev_key, Some((vk, captured)));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -1051,6 +990,7 @@ pub fn spawn(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::focus_policy::public_edge;
 
     #[test]
     fn dropped_edge_invalidates_stale_input_and_clears_only_the_correct_domain() {
