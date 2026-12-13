@@ -2,75 +2,375 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * 零体积纯 Web Audio API 治愈音效合成器（0 KB 音频文件，默认关闭，随时切换）。
- * 包含 PBT 麻将敲击音、24.5Hz 柔和暖低频 AM 摸头呼噜持续音、AI 提示铃音与气鼓鼓音效。
+ * 零音频文件的 Web Audio 治愈音效。
+ * 主增益落在笔记本扬声器可听的中频区间，并用压缩器防止叠音削波。
+ * 24.5Hz 暖低频呼噜保留给能还原低频的设备，同时叠加 180/360/540Hz 泛音。
  */
+
 export const PURR_MODULATION_HZ = 24.5;
+export const PURR_HARMONIC_HZ = Object.freeze([180, 360, 540]);
+export const ENABLE_CHIME_HZ = Object.freeze([520, 780, 1040]);
+export const MASTER_GAIN = 0.52;
+export const LIMITER_THRESHOLD_DB = -16;
+
+const ENABLE_CHIME = [
+  { hz: 520, dur: 0.09, delay: 0, type: "sine", vol: 0.34 },
+  { hz: 780, dur: 0.1, delay: 0.07, type: "triangle", vol: 0.3 },
+  { hz: 1040, dur: 0.14, delay: 0.14, type: "sine", vol: 0.26 },
+];
+const HARMONIC_WEIGHT = [0.62, 0.78, 0.4];
+const NEVER_CUES = new Set(["pointer", "drag"]);
+const PRIVACY_OK = new Set(["ai-done", "ai-wait", "enable"]);
+
+/** 全局指针移动和拖拽永远不开声；隐私静音键鼠互动，密码护盾静音全部播放。开启确认音除外。 */
+export function cueAllowed(kind, guard = {}) {
+  if (NEVER_CUES.has(kind)) return false;
+  if (kind === "enable") return true;
+  if (!guard.enabled) return false;
+  if (guard.shield) return false;
+  if (guard.privacy && !PRIVACY_OK.has(kind)) return false;
+  return true;
+}
 
 export function createSfxEngine() {
   let ctx = null;
   let master = null;
+  let limiter = null;
   let noiseBuf = null;
   let enabled = false;
-  let lastKeyAt = 0;
+  let lastKeyAt = null;
   let purrNodes = null;
   let purrActive = false;
+  let deviceTimer = 0;
+  let devicesWatched = false;
+  let chimeSeq = 0;
+  let readyPromise = Promise.resolve(null);
+  const guards = { privacy: false, shield: false };
+  const resumeMap = new WeakMap();
+  const cueAt = new Map();
+  const heardTurns = [];
+
+  function guardState() {
+    return { enabled, privacy: !!guards.privacy, shield: !!guards.shield };
+  }
+
+  function canPlay(kind) {
+    return cueAllowed(kind, guardState());
+  }
+
+  function nowMs() {
+    try {
+      if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();
+    } catch { /* performance 不可用时退回墙上时钟 */ }
+    return Date.now();
+  }
 
   function getAudioContextCtor() {
     if (typeof globalThis === "undefined") return null;
     return globalThis.AudioContext || globalThis.webkitAudioContext || null;
   }
 
-  function ensureAudio() {
-    if (!enabled) return null;
+  function setAudioParam(param, value) {
+    if (param && typeof param === "object" && "value" in param) param.value = value;
+  }
+
+  function takeCue(key, windowMs) {
+    const now = nowMs();
+    if (cueAt.has(key) && now - cueAt.get(key) < windowMs) return false;
+    cueAt.set(key, now);
+    return true;
+  }
+
+  function takeTurn(kind, toolId, turnToken) {
+    const token = String(turnToken || "");
+    const id = String(toolId || "");
+    if (token) {
+      const key = `${kind}:${id}:${token}`;
+      if (heardTurns.includes(key)) return false;
+      heardTurns.push(key);
+      if (heardTurns.length > 64) heardTurns.shift();
+      return true;
+    }
+    return takeCue(`${kind}:${id || "*"}`, 2500);
+  }
+
+  function releasePurrNodes(nodes) {
+    if (!nodes) return;
+    if (nodes.cleanupTimer) {
+      clearTimeout(nodes.cleanupTimer);
+      nodes.cleanupTimer = null;
+    }
+    const oscs = [nodes.carrier, nodes.sub, nodes.lfo, ...(nodes.harmonics || [])];
+    for (const osc of oscs) {
+      try { osc.stop(); } catch { /* 已停止 */ }
+    }
+    const extras = [
+      nodes.carrier, nodes.sub, nodes.subGain, nodes.lfo, nodes.lfoDepth,
+      nodes.amGain, nodes.lpf, nodes.env, nodes.trem, nodes.tremDepth, nodes.harmEnv,
+      ...(nodes.harmGains || []),
+    ];
+    for (const node of extras) {
+      try { node?.disconnect(); } catch { /* 已断开 */ }
+    }
+  }
+
+  function silencePurr() {
+    purrActive = false;
+    const nodes = purrNodes;
+    purrNodes = null;
+    releasePurrNodes(nodes);
+  }
+
+  function stopPurr({ immediate = false } = {}) {
+    purrActive = false;
+    const nodes = purrNodes;
+    purrNodes = null;
+    if (!nodes) return;
+    if (immediate || !ctx || ctx.state !== "running") {
+      releasePurrNodes(nodes);
+      return;
+    }
+    try {
+      const t0 = ctx.currentTime;
+      const fadeOutSec = 0.22;
+      nodes.env.gain.cancelScheduledValues?.(t0);
+      const curVal = Math.max(0.0001, Number(nodes.env.gain.value) || 0.0001);
+      nodes.env.gain.setValueAtTime(curVal, t0);
+      nodes.env.gain.exponentialRampToValueAtTime(0.0001, t0 + fadeOutSec);
+      if (nodes.harmEnv?.gain) {
+        nodes.harmEnv.gain.cancelScheduledValues?.(t0);
+        const harmVal = Math.max(0.0001, Number(nodes.harmEnv.gain.value) || 0.0001);
+        nodes.harmEnv.gain.setValueAtTime(harmVal, t0);
+        nodes.harmEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + fadeOutSec);
+      }
+      const stopAt = t0 + fadeOutSec + 0.03;
+      for (const osc of [nodes.carrier, nodes.sub, nodes.lfo, ...(nodes.harmonics || [])]) {
+        try { osc.stop(stopAt); } catch { /* 节点已结束 */ }
+      }
+      nodes.cleanupTimer = setTimeout(() => {
+        nodes.cleanupTimer = null;
+        releasePurrNodes(nodes);
+      }, Math.round((fadeOutSec + 0.08) * 1000));
+    } catch {
+      releasePurrNodes(nodes);
+    }
+  }
+
+  function dropContext(old) {
+    if (!old) return;
+    try {
+      if (typeof old.close === "function") {
+        const ret = old.close();
+        if (ret && typeof ret.catch === "function") ret.catch(() => {});
+      }
+    } catch { /* close 失败也不要冒泡 */ }
+  }
+
+  function detachGraph() {
+    const stale = ctx;
+    ctx = null;
+    master = null;
+    limiter = null;
+    noiseBuf = null;
+    silencePurr();
+    dropContext(stale);
+  }
+
+  function reviveIfDead() {
+    if (!ctx) return;
+    if (ctx.state !== "interrupted" && ctx.state !== "closed") return;
+    detachGraph();
+  }
+
+  function bindState(audio) {
+    if (!audio || typeof audio.addEventListener !== "function") return;
+    try {
+      audio.addEventListener("statechange", () => {
+        try {
+          if (ctx !== audio || !enabled) return;
+          if (audio.state === "interrupted" || audio.state === "closed") {
+            detachGraph();
+            createContext();
+          }
+        } catch { /* 状态回调不能拖垮界面 */ }
+      });
+    } catch { /* 旧实现没有 statechange */ }
+  }
+
+  function createContext() {
     const AudioCtx = getAudioContextCtor();
     if (!AudioCtx) return null;
-    if (!ctx) {
+    try {
+      const audio = new AudioCtx();
+      const gain = audio.createGain();
+      gain.gain.value = MASTER_GAIN;
+      let comp = null;
       try {
-        ctx = new AudioCtx();
-        master = ctx.createGain();
-        master.gain.value = 0.16;
-        master.connect(ctx.destination);
-
-        // 预先生成 45ms 短噪波脉冲缓冲供 PBT 敲键声复用
-        const len = Math.floor(ctx.sampleRate * 0.045);
-        noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const ch = noiseBuf.getChannelData(0);
-        for (let i = 0; i < len; i++) {
-          ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+        if (typeof audio.createDynamicsCompressor === "function") {
+          comp = audio.createDynamicsCompressor();
+          setAudioParam(comp.threshold, LIMITER_THRESHOLD_DB);
+          setAudioParam(comp.knee, 10);
+          setAudioParam(comp.ratio, 8);
+          setAudioParam(comp.attack, 0.003);
+          setAudioParam(comp.release, 0.12);
+          gain.connect(comp);
+          comp.connect(audio.destination);
+        } else {
+          gain.connect(audio.destination);
         }
       } catch {
-        ctx = null;
-        return null;
+        comp = null;
+        try { gain.connect(audio.destination); } catch { /* 目的地不可用 */ }
       }
+      let buf = null;
+      try {
+        const len = Math.max(1, Math.floor((audio.sampleRate || 48000) * 0.045));
+        buf = audio.createBuffer(1, len, audio.sampleRate || 48000);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+      } catch {
+        buf = null;
+      }
+      ctx = audio;
+      master = gain;
+      limiter = comp;
+      noiseBuf = buf;
+      bindState(audio);
+      return audio;
+    } catch {
+      ctx = null;
+      master = null;
+      limiter = null;
+      noiseBuf = null;
+      return null;
     }
-    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-      Promise.resolve(ctx.resume()).catch(() => {});
+  }
+
+  function kickResume(audio) {
+    if (!audio || typeof audio.resume !== "function") return Promise.resolve(null);
+    const cached = resumeMap.get(audio);
+    if (cached) return cached;
+    const recover = () => {
+      try {
+        if (ctx === audio) {
+          detachGraph();
+          createContext();
+        }
+      } catch { /* 重建失败留到下一次播放再试 */ }
+      return null;
+    };
+    const job = Promise.resolve()
+      .then(() => audio.resume())
+      .then(() => {
+        if (audio.state === "interrupted" || audio.state === "closed") return recover();
+        return audio;
+      })
+      .catch(recover)
+      .finally(() => resumeMap.delete(audio));
+    resumeMap.set(audio, job);
+    return job;
+  }
+
+  function watchDevices() {
+    if (devicesWatched) return;
+    const md = globalThis.navigator?.mediaDevices;
+    if (!md || typeof md.addEventListener !== "function") return;
+    devicesWatched = true;
+    try {
+      md.addEventListener("devicechange", () => {
+        if (!enabled) return;
+        clearTimeout(deviceTimer);
+        deviceTimer = setTimeout(() => {
+          deviceTimer = 0;
+          try {
+            if (!enabled || !ctx) return;
+            detachGraph();
+            createContext();
+            if (ctx && ctx.state === "suspended") kickResume(ctx);
+          } catch { /* 设备切换不能抛到界面 */ }
+        }, 30);
+      });
+    } catch {
+      devicesWatched = false;
     }
-    return ctx;
+  }
+
+  function ensureContext() {
+    if (!enabled) return null;
+    try {
+      let built = 0;
+      while (built < 2) {
+        if (ctx && ctx.state !== "interrupted" && ctx.state !== "closed") break;
+        reviveIfDead();
+        if (ctx && ctx.state !== "interrupted" && ctx.state !== "closed") break;
+        createContext();
+        built += 1;
+        if (ctx && ctx.state !== "interrupted" && ctx.state !== "closed") break;
+      }
+      if (!ctx || ctx.state === "interrupted" || ctx.state === "closed") return null;
+      watchDevices();
+      return ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 仅在上下文 running 时允许创建并排程普通互动节点；非 running（如 suspended）仅触发异步唤醒并丢弃本次事件。 */
+  function ensureAudio() {
+    const audio = ensureContext();
+    if (!audio) return null;
+    if (audio.state !== "running") {
+      if (audio.state === "suspended") kickResume(audio);
+      return null;
+    }
+    return audio;
   }
 
   function playTone(freqStart, freqEnd, dur, type = "sine", vol = 0.25, delay = 0) {
     const audio = ensureAudio();
-    if (!audio || !master) return;
-    const t0 = audio.currentTime + delay;
-    const osc = audio.createOscillator();
-    const g = audio.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freqStart, t0);
-    if (freqEnd !== freqStart) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), t0 + dur);
+    if (!audio || !master || audio.state !== "running") return null;
+    try {
+      const span = Math.max(0.02, dur);
+      const t0 = audio.currentTime + Math.max(0, delay);
+      const osc = audio.createOscillator();
+      const g = audio.createGain();
+      osc.type = type;
+      const startHz = Math.max(40, freqStart);
+      const endHz = Math.max(40, freqEnd);
+      osc.frequency.setValueAtTime(startHz, t0);
+      if (endHz !== startHz) osc.frequency.exponentialRampToValueAtTime(endHz, t0 + span);
+      const attack = Math.min(0.014, span * 0.3);
+      const hold = Math.min(0.045, Math.max(0, span - attack - 0.02));
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(vol, t0 + attack);
+      if (hold > 0.008) g.gain.linearRampToValueAtTime(Math.max(0.0001, vol * 0.86), t0 + attack + hold);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + span);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t0);
+      osc.stop(t0 + span + 0.015);
+      return osc;
+    } catch {
+      return null;
     }
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 0.008);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g);
-    g.connect(master);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.015);
   }
 
-  /** 构建 24.5Hz AM 柔和暖低频呼噜发声链路（低通滤波 + 平滑包络，零爆音） */
+  function playEnableChime() {
+    if (!enabled || !ctx || ctx.state !== "running" || !master) return;
+    try {
+      for (const note of ENABLE_CHIME) {
+        playTone(note.hz, note.hz, note.dur, note.type, note.vol, note.delay);
+      }
+    } catch { /* 确认音失败不影响开关本身 */ }
+  }
+
+  function scheduleStops(nodes, stopAt) {
+    for (const osc of [nodes.carrier, nodes.sub, nodes.lfo, ...(nodes.harmonics || [])]) {
+      try { osc.stop(stopAt); } catch { /* 单次音已排程 */ }
+    }
+  }
+
+  /** 低频 AM 呼噜 + 180/360/540Hz 中频泛音。低通只作用在低频支路，避免把泛音滤掉。 */
   function createPurrChain(audio, targetGain, fadeInSec, durationSec = 0) {
     const t0 = audio.currentTime;
     const carrier = audio.createOscillator();
@@ -81,6 +381,9 @@ export function createSfxEngine() {
     const amGain = audio.createGain();
     const lpf = audio.createBiquadFilter();
     const env = audio.createGain();
+    const trem = audio.createGain();
+    const tremDepth = audio.createGain();
+    const harmEnv = audio.createGain();
 
     carrier.type = "triangle";
     carrier.frequency.setValueAtTime(56, t0);
@@ -99,10 +402,18 @@ export function createSfxEngine() {
 
     env.gain.setValueAtTime(0.0001, t0);
     env.gain.linearRampToValueAtTime(targetGain, t0 + fadeInSec);
+
+    trem.gain.setValueAtTime(0.85, t0);
+    tremDepth.gain.setValueAtTime(0.16, t0);
+    harmEnv.gain.setValueAtTime(0.0001, t0);
+    harmEnv.gain.linearRampToValueAtTime(0.48, t0 + fadeInSec);
+
     if (durationSec > 0) {
       const holdEnd = t0 + Math.max(fadeInSec + 0.02, durationSec - 0.14);
       env.gain.setValueAtTime(targetGain, holdEnd);
       env.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
+      harmEnv.gain.setValueAtTime(0.48, holdEnd);
+      harmEnv.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
     }
 
     carrier.connect(amGain);
@@ -114,70 +425,44 @@ export function createSfxEngine() {
     lpf.connect(env);
     env.connect(master);
 
+    lfo.connect(tremDepth);
+    tremDepth.connect(trem.gain);
+    const harmonics = [];
+    const harmGains = [];
+    PURR_HARMONIC_HZ.forEach((hz, i) => {
+      const osc = audio.createOscillator();
+      const g = audio.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(hz, t0);
+      g.gain.setValueAtTime(HARMONIC_WEIGHT[i] || 0.3, t0);
+      osc.connect(g);
+      g.connect(trem);
+      harmonics.push(osc);
+      harmGains.push(g);
+    });
+    trem.connect(harmEnv);
+    harmEnv.connect(master);
+
     carrier.start(t0);
     sub.start(t0);
     lfo.start(t0);
+    for (const osc of harmonics) osc.start(t0);
 
-    if (durationSec > 0) {
-      const stopAt = t0 + durationSec + 0.03;
-      carrier.stop(stopAt);
-      sub.stop(stopAt);
-      lfo.stop(stopAt);
-    }
-
-    return { carrier, sub, subGain, lfo, lfoDepth, amGain, lpf, env, cleanupTimer: null };
-  }
-
-  function releasePurrNodes(nodes) {
-    if (!nodes) return;
-    if (nodes.cleanupTimer) {
-      clearTimeout(nodes.cleanupTimer);
-      nodes.cleanupTimer = null;
-    }
-    for (const n of [nodes.carrier, nodes.sub, nodes.lfo]) {
-      try { n.stop(); } catch {}
-    }
-    for (const n of [nodes.carrier, nodes.sub, nodes.subGain, nodes.lfo, nodes.lfoDepth, nodes.amGain, nodes.lpf, nodes.env]) {
-      try { n.disconnect(); } catch {}
-    }
-  }
-
-  function stopPurr({ immediate = false } = {}) {
-    purrActive = false;
-    const nodes = purrNodes;
-    purrNodes = null;
-    if (!nodes) return;
-    if (immediate || !ctx) {
-      releasePurrNodes(nodes);
-      return;
-    }
-    try {
-      const t0 = ctx.currentTime;
-      const fadeOutSec = 0.22;
-      nodes.env.gain.cancelScheduledValues?.(t0);
-      const curVal = Math.max(0.0001, Number(nodes.env.gain.value) || 0.0001);
-      nodes.env.gain.setValueAtTime(curVal, t0);
-      nodes.env.gain.exponentialRampToValueAtTime(0.0001, t0 + fadeOutSec);
-      const stopAt = t0 + fadeOutSec + 0.03;
-      nodes.carrier.stop(stopAt);
-      nodes.sub.stop(stopAt);
-      nodes.lfo.stop(stopAt);
-      nodes.cleanupTimer = setTimeout(() => {
-        nodes.cleanupTimer = null;
-        releasePurrNodes(nodes);
-      }, Math.round((fadeOutSec + 0.08) * 1000));
-    } catch {
-      releasePurrNodes(nodes);
-    }
+    const nodes = {
+      carrier, sub, subGain, lfo, lfoDepth, amGain, lpf, env,
+      trem, tremDepth, harmEnv, harmonics, harmGains, cleanupTimer: null,
+    };
+    if (durationSec > 0) scheduleStops(nodes, t0 + durationSec + 0.03);
+    return nodes;
   }
 
   function startPurr() {
-    if (!enabled) return false;
+    if (!canPlay("purr")) return false;
     if (purrActive && purrNodes) return true;
     const audio = ensureAudio();
     if (!audio || !master) return false;
     try {
-      purrNodes = createPurrChain(audio, 0.24, 0.20, 0);
+      purrNodes = createPurrChain(audio, 0.22, 0.2, 0);
       purrActive = true;
       return true;
     } catch {
@@ -192,22 +477,64 @@ export function createSfxEngine() {
       return enabled;
     },
 
-    setEnabled(next) {
-      enabled = !!next;
-      if (enabled) {
-        ensureAudio();
-      } else {
+    setGuards(next = {}) {
+      guards.privacy = !!next.privacy;
+      guards.shield = !!next.shield;
+      if (guards.privacy || guards.shield) {
+        // Clearing a guard must not revive a chime canceled during resume.
+        chimeSeq += 1;
         stopPurr();
       }
     },
 
-    /** 启动 24.5Hz 轻柔暖低频摸头呼噜持续音 */
+    setEnabled(next, opts) {
+      const announce = opts?.announce !== false;
+      const was = enabled;
+      enabled = !!next;
+      if (enabled !== was) chimeSeq += 1;
+      const seq = chimeSeq;
+      if (!enabled) {
+        clearTimeout(deviceTimer);
+        deviceTimer = 0;
+        stopPurr();
+        return;
+      }
+      try {
+        const audio = ensureContext();
+        const shouldChime = !was && announce;
+        if (!audio) return;
+        if (audio.state === "suspended") {
+          const settled = kickResume(audio).then((resumed) => {
+            if (seq === chimeSeq && shouldChime && enabled && !guards.privacy && !guards.shield &&
+                resumed === ctx && resumed?.state === "running") {
+              playEnableChime();
+            }
+          });
+          // Time out the UI wait, not the shared resume or its confirmation.
+          let timer;
+          const deadline = new Promise((resolve) => { timer = setTimeout(resolve, 800); });
+          readyPromise = Promise.race([settled, deadline])
+            .then(() => ctx, () => null)
+            .finally(() => clearTimeout(timer));
+          return;
+        }
+        if (audio.state === "running" && shouldChime) playEnableChime();
+        readyPromise = Promise.resolve(ctx);
+      } catch { /* 开启失败保持开关状态，下次播放再重建 */ }
+    },
+
+    whenReady() {
+      try {
+        return readyPromise || Promise.resolve(ensureContext());
+      } catch {
+        return Promise.resolve(null);
+      }
+    },
+
     startPurr,
 
-    /** 平滑淡出并释放 24.5Hz 呼噜节点 */
     stopPurr,
 
-    /** 便捷开关：随摸头交互状态启停 24.5Hz 呼噜持续音 */
     setPurrActive(active) {
       if (active) return startPurr();
       stopPurr();
@@ -218,76 +545,99 @@ export function createSfxEngine() {
       return purrActive;
     },
 
-    /** 柔和 PBT 麻将音敲击声 */
     playKey(label = "") {
-      if (!enabled) return;
-      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      if (now - lastKeyAt < 42) return;
-      lastKeyAt = now;
+      if (!canPlay("key")) return;
+      const now = nowMs();
+      if (lastKeyAt != null && now - lastKeyAt < 42) return;
       const audio = ensureAudio();
       if (!audio || !master) return;
-
-      const t0 = audio.currentTime;
-      const code = String(label || "a").charCodeAt(0) || 97;
-      const isDeep = label === "space" || label === "ret" || label === "del";
-      const baseFreq = isDeep ? 132 : 178 + (code % 11) * 6;
-
-      // 温润腔体敲击正弦包络
-      playTone(baseFreq * 1.18, baseFreq * 0.62, isDeep ? 0.055 : 0.038, "triangle", isDeep ? 0.28 : 0.2);
-
-      // 轻质轴体触底短噪波
-      if (noiseBuf) {
-        const src = audio.createBufferSource();
-        src.buffer = noiseBuf;
-        const bp = audio.createBiquadFilter();
-        bp.type = "bandpass";
-        bp.frequency.value = isDeep ? 950 : 1850 + (code % 5) * 140;
-        bp.Q.value = 1.6;
-        const g = audio.createGain();
-        g.gain.setValueAtTime(isDeep ? 0.14 : 0.11, t0);
-        g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.03);
-        src.connect(bp);
-        bp.connect(g);
-        g.connect(master);
-        src.start(t0);
-      }
-    },
-
-    /** 摸头治愈软风铃 + 24.5Hz 暖低频呼噜尾韵 */
-    playPet() {
-      if (!enabled) return;
-      playTone(523.25, 659.25, 0.13, "sine", 0.16, 0);
-      playTone(659.25, 783.99, 0.18, "triangle", 0.12, 0.07);
-      const audio = ensureAudio();
-      if (audio && master) {
-        try {
-          createPurrChain(audio, 0.18, 0.06, 0.44);
-        } catch {
-          playTone(62, 54, 0.22, "sine", 0.14, 0.02);
+      lastKeyAt = now;
+      try {
+        const code = String(label || "a").charCodeAt(0) || 97;
+        const isDeep = label === "space" || label === "ret" || label === "del";
+        const wobble = 1 + ((code % 5) - 2) * 0.012 + (Math.random() - 0.5) * 0.035;
+        const wood = (isDeep ? 172 : 198 + (code % 6) * 9) * wobble;
+        playTone(wood, wood * 0.78, isDeep ? 0.05 : 0.034, "triangle", isDeep ? 0.2 : 0.16);
+        const click = Math.min(1800, Math.max(900, (isDeep ? 980 : 1040 + (code % 8) * 80) * wobble));
+        playTone(click, click, 0.026, "sine", isDeep ? 0.12 : 0.18);
+        if (noiseBuf) {
+          const t0 = audio.currentTime;
+          const src = audio.createBufferSource();
+          src.buffer = noiseBuf;
+          const bp = audio.createBiquadFilter();
+          bp.type = "bandpass";
+          bp.frequency.value = click;
+          bp.Q.value = 0.9;
+          const g = audio.createGain();
+          g.gain.setValueAtTime(isDeep ? 0.08 : 0.1, t0);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.028);
+          src.connect(bp);
+          bp.connect(g);
+          g.connect(master);
+          src.start(t0);
         }
+      } catch { /* 单次敲键失败忽略 */ }
+    },
+
+    playPet() {
+      if (!canPlay("pet")) return;
+      const audio = ensureAudio();
+      if (!audio || !master) return;
+      playTone(523.25, 659.25, 0.12, "sine", 0.2, 0);
+      playTone(659.25, 783.99, 0.16, "triangle", 0.16, 0.06);
+      try {
+        createPurrChain(audio, 0.2, 0.06, 0.44);
+      } catch {
+        playTone(180, 160, 0.2, "sine", 0.16, 0.02);
       }
     },
 
-    /** AI 等待确认轻柔双音铃 */
-    playAiWait() {
-      if (!enabled) return;
-      playTone(659.25, 659.25, 0.12, "sine", 0.18, 0);
-      playTone(880, 880, 0.22, "sine", 0.16, 0.11);
+    playTouch(part = "body") {
+      if (!canPlay("touch")) return;
+      if (!takeCue(`touch:${part}`, 80)) return;
+      if (part === "ear") {
+        playTone(720, 860, 0.07, "sine", 0.16, 0);
+        playTone(360, 360, 0.1, "triangle", 0.12, 0.02);
+        return;
+      }
+      playTone(180, 168, 0.09, "triangle", 0.18, 0);
+      playTone(360, 340, 0.11, "sine", 0.14, 0.025);
     },
 
-    /** AI 完成愉悦三连音 */
-    playAiDone() {
-      if (!enabled) return;
-      playTone(523.25, 523.25, 0.11, "triangle", 0.16, 0);
-      playTone(659.25, 659.25, 0.12, "triangle", 0.16, 0.08);
-      playTone(783.99, 783.99, 0.14, "triangle", 0.18, 0.16);
-      playTone(1046.5, 1046.5, 0.24, "sine", 0.15, 0.24);
+    playSwitch() {
+      if (!canPlay("switch")) return;
+      if (!takeCue("switch", 180)) return;
+      playTone(466, 466, 0.07, "triangle", 0.18, 0);
+      playTone(622, 622, 0.11, "sine", 0.15, 0.06);
     },
 
-    /** 敲太快气鼓鼓嘟嘴 */
+    playAiWait(toolId = "", turnToken = "") {
+      if (!canPlay("ai-wait")) return;
+      if (!takeTurn("ai-wait", toolId, turnToken)) return;
+      playTone(784, 784, 0.11, "sine", 0.2, 0);
+      playTone(1046.5, 1046.5, 0.16, "triangle", 0.16, 0.08);
+    },
+
+    playAiDone(toolId = "", turnToken = "") {
+      if (!canPlay("ai-done")) return;
+      if (!takeTurn("ai-done", toolId, turnToken)) return;
+      playTone(523.25, 523.25, 0.12, "triangle", 0.26, 0);
+      playTone(659.25, 659.25, 0.13, "triangle", 0.22, 0.05);
+      playTone(783.99, 783.99, 0.16, "sine", 0.2, 0.1);
+      playTone(1046.5, 1046.5, 0.2, "sine", 0.14, 0.15);
+    },
+
+    playMilestone() {
+      if (!canPlay("milestone")) return;
+      if (!takeCue("milestone", 2000)) return;
+      playTone(523.25, 523.25, 0.08, "triangle", 0.18, 0);
+      playTone(659.25, 659.25, 0.09, "triangle", 0.16, 0.05);
+      playTone(783.99, 783.99, 0.14, "sine", 0.14, 0.1);
+    },
+
     playGrumpy() {
-      if (!enabled) return;
-      playTone(320, 160, 0.14, "triangle", 0.18, 0);
+      if (!canPlay("grumpy")) return;
+      playTone(320, 160, 0.14, "triangle", 0.26, 0);
     },
   };
 }
