@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.2] - 2026-12-13
+
+### 中文
+
+- **圣诞奶蛙专属 17 态动态鼠标光标与暖奶油红绒自适应配色**：新增第 5 套 17 态动态光标，桌面指针工作室与官网 60fps 光标实验室同步可用。双窗主题升级为「暖奶油手账 × 复古圣诞红绒」，其余 6 款内置角色配色保持不变。
+- **Windows 10 / Windows 11 深度适配与安全加固**：补齐 Windows 10 2004+ / Windows 11 录屏隐藏雪花（`WDA_EXCLUDEFROMCAPTURE`，并以 build 19041 为门槛，避免旧系统出现黑框）；修复 175% 分数 DPI 下的雪景几何；去掉 Windows 11 圆角边框并适配多屏底部任务栏；用 NTFS 句柄锚定 `.ani` 光标的原子恢复，并加上断电持久化屏障；固定 NSIS 模板以保护跨账户安装；Windows 键名隐私改为 Fail-Closed。
+- **冬日飘雪面板吸顶顶栏**：标题栏与 `[×]` 按钮在滚动全程保持吸顶、随时可点。移除底部来源仓库标注，并随安装包附带 `THIRD_PARTY_NOTICES.md`。
+- **桌面音效与 AI 测速体验升级**：重塑可听的暖木敲击音效。开启时即播放三音风铃，菜单保持展开，慢恢复防止重入。AI 测速全面切换为诚实 6 态协议，配合 5 工具校准与增量偏移读取。
+- **角色展示排序优化**：水豚噜噜置于第 1 位，圣诞奶蛙置于第 2 位，黑猫「小黑」移至末尾。老用户当前选中的角色保持不变。
+
+### English
+
+- **Santa Naiwa's exclusive 17-state animated cursor and warm cream × vintage red-velvet theme**: Adds a fifth 17-state animated cursor pack in the desktop Pointer Studio and the website's 60fps cursor lab. Both windows now use the "warm cream journal × vintage Christmas red velvet" theme, while the other six built-in characters keep their existing palettes.
+- **Deep Windows 10 / Windows 11 adaptation and security hardening**: Hides snow from capture on Windows 10 2004+ and Windows 11 with `WDA_EXCLUDEFROMCAPTURE`, gated at build 19041 so older systems do not show a black frame. Fixes snow geometry at 175% fractional DPI, removes Windows 11 rounded borders, and adapts to bottom taskbars across multiple monitors. Restores `.ani` cursors atomically through an NTFS handle anchor with a power-loss persistence barrier, pins the NSIS template for cross-account protection, and fails closed on Windows key-name privacy.
+- **Sticky header on the winter snow panel**: The title bar and `[×]` button stay pinned and clickable for the whole scroll. The footer source-repository credit is removed, and `THIRD_PARTY_NOTICES.md` ships with the package.
+- **Desktop sound and AI speed-test experience**: Rebuilds an audible warm-wood click. Enabling it plays a three-note chime, keeps the menu open, and uses a slow restore to prevent re-entry. AI speed tests now use an honest 6-state protocol, five-tool calibration, and incremental offset reads.
+- **Character gallery order**: Capybara Lulu is first, Santa Naiwa is second, and the black cat Xiaohei moves to the end. A returning user's currently selected character stays unchanged.
+
 ## [1.9.1] - 2026-12-13
 
 ### 中文
