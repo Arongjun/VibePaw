@@ -29,15 +29,15 @@ use windows::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::System::Variant::{VT_ARRAY, VT_BOOL, VT_I4};
+use windows::Win32::System::Variant::VT_BOOL;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationFocusChangedEventHandler, IUIAutomationFocusChangedEventHandler_Vtbl,
     SetWinEventHook, TreeScope_Element, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId,
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DocumentControlTypeId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId,
     UIA_NativeWindowHandlePropertyId, UIA_PaneControlTypeId, UIA_ProcessIdPropertyId,
-    UIA_RuntimeIdPropertyId, UIA_WindowControlTypeId, UnhookWinEvent, HWINEVENTHOOK,
+    UIA_WindowControlTypeId, UnhookWinEvent, HWINEVENTHOOK,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -54,9 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::bridge::BridgeState;
 use crate::focus_policy::{
-    is_text_input_vk, CaptureFocus, ControlIdentity, FocusAssessment, FocusCheckKind, FocusDecision,
-    FocusEvidence, FocusGeneration, FocusObservation, FocusPolicy, FocusStamp, KeyDispatch, KeyEdge,
-    PasswordProperty, PublicPress, VerifiedFocus, KEY_FRESHNESS,
+    dispatch_windows_keyboard, is_text_input_vk, CaptureFocus, FocusAssessment, FocusCheckKind,
+    FocusDecision, FocusEvidence, FocusGeneration, FocusObservation, FocusPolicy, FocusStamp,
+    KeyDispatch, KeyEdge, PasswordProperty, PublicPress, KEY_FRESHNESS,
 };
 use crate::keys::{win_label, InputEvent};
 
@@ -160,27 +160,6 @@ impl FocusChanged {
     }
 }
 
-unsafe fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
-    let property = element
-        .GetCachedPropertyValueEx(UIA_RuntimeIdPropertyId, true)
-        .ok()?;
-    let value = &property.as_raw().Anonymous.Anonymous;
-    if value.vt != (VT_ARRAY.0 | VT_I4.0) {
-        return None;
-    }
-    // The by-value VARIANT owns this SAFEARRAY for the duration of the copy.
-    let array = value.Anonymous.parray.as_ref()?;
-    let data = array.pvData.cast::<i32>();
-    if array.cDims != 1 || array.cbElements != 4 || data.is_null() || !data.is_aligned() {
-        return None;
-    }
-    let len = array.rgsabound[0].cElements as usize;
-    if !(1..=256).contains(&len) {
-        return None;
-    }
-    Some(std::slice::from_raw_parts(data, len).to_vec())
-}
-
 // Construct and use the UIA client on its own MTA keyboard/privacy worker, outside the low-level hook.
 struct FocusPrivacy {
     automation: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
@@ -188,7 +167,6 @@ struct FocusPrivacy {
     initialized: bool,
     policy: FocusPolicy,
     last_hwnds: Option<FocusStamp>,
-    verified: VerifiedFocus,
 }
 
 impl FocusPrivacy {
@@ -205,7 +183,6 @@ impl FocusPrivacy {
             UIA_HasKeyboardFocusPropertyId,
             UIA_ControlTypePropertyId,
             UIA_NativeWindowHandlePropertyId,
-            UIA_RuntimeIdPropertyId,
         ] {
             request.AddProperty(property)?;
         }
@@ -227,7 +204,6 @@ impl FocusPrivacy {
                 initialized,
                 policy: FocusPolicy::new(),
                 last_hwnds: None,
-                verified: VerifiedFocus::default(),
             }
         }
     }
@@ -250,17 +226,11 @@ impl FocusPrivacy {
                 && unsafe { GetThreadDesktop(GetCurrentThreadId()) }.is_ok_and(desktop_receives_input)
         };
         let monitored_before = monitored();
-        if !monitored_before {
-            FOCUS_GENERATION.invalidate();
-        }
-        let mut identity = None;
-        let evidence = unsafe { self.observe(stamp, monitored_before, &mut identity) };
+        let evidence = unsafe { self.observe(stamp) };
         let assessment = self.policy.assess(evidence, kind, currently_shielded, now);
-        let identity = identity.filter(|_| monitored() && focus_stamp() == stamp);
-        let verified = self
-            .verified
-            .update(&FOCUS_GENERATION, started, identity, assessment);
-        (assessment, verified)
+        let current = (monitored_before && monitored() && self.capture_is_current(started))
+            .then_some(started);
+        (assessment, current)
     }
 
     fn capture_is_current(&self, captured: CaptureFocus) -> bool {
@@ -271,12 +241,7 @@ impl FocusPrivacy {
         FOCUS_GENERATION.capture() == captured
     }
 
-    unsafe fn observe(
-        &self,
-        stamp: FocusStamp,
-        monitored: bool,
-        identity: &mut Option<ControlIdentity>,
-    ) -> FocusEvidence {
+    unsafe fn observe(&self, stamp: FocusStamp) -> FocusEvidence {
         let fg = HWND(stamp.foreground as _);
         let focused = HWND(stamp.focused as _);
         if fg.is_invalid() || focused.is_invalid() || GetAncestor(focused, GA_ROOT) != fg {
@@ -376,31 +341,8 @@ impl FocusPrivacy {
                 UIA_GroupControlTypeId,
             ]
             .contains(&control);
-        // Focus notifications are asynchronous. Do not lease names to virtual
-        // controls or Chromium hosts whose native HWND can stay put across a
-        // password/non-password focus change.
-        if monitored
-            && obs.is_password == PasswordProperty::False
-            && obs.has_keyboard_focus
-            && !obs.is_container
-            && !obs.is_chromium
-            && native == focused
-            && obs.element_pid == owner_pid
-        {
-            if let Some(id) = runtime_id(&element) {
-                let hwnd_id = client
-                    .ElementFromHandleBuildCache(focused, request)
-                    .ok()
-                    .and_then(|element| runtime_id(&element));
-                if hwnd_id.as_ref() == Some(&id) {
-                    *identity = Some(ControlIdentity {
-                        hwnds: stamp,
-                        pid: obs.element_pid,
-                        runtime_id: id,
-                    });
-                }
-            }
-        }
+        // Even a native control can change its mask in place without a focus
+        // event. A deferred UIA query is only for the shield and anonymous activity.
         FocusEvidence::Observed(obs)
     }
 }
@@ -840,7 +782,7 @@ impl FocusNotifications {
         let ready = session.is_some() && events.iter().all(|hook| !hook.is_invalid());
         FOCUS_NOTIFICATIONS_READY.store(ready, Ordering::Release);
         if !ready {
-            eprintln!("VibePaw Windows focus notifications unavailable; keyboard names suppressed");
+        eprintln!("VibePaw Windows focus notifications unavailable; keyboard activity suppressed");
         }
         Self { events, session }
     }
@@ -1196,11 +1138,13 @@ pub fn spawn(app: AppHandle) {
                     if matches!(dispatch, KeyDispatch::Reset) {
                         public_presses = [None; 256];
                     }
-                    if !key_bridge.dispatch_windows_input(
+                    if !dispatch_windows_keyboard(
+                        &key_bridge,
                         dispatch,
                         || {
                             epoch == KEY_EPOCH.current()
                                 && shield_generation == key_bridge.shield_generation()
+                                && !key_bridge.is_shield_active()
                                 && focus.capture_is_current(captured_focus)
                                 && captured.elapsed() <= KEY_FRESHNESS
                         },

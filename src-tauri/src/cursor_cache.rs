@@ -60,6 +60,8 @@ pub(super) enum Access {
     WriteNew,
     JournalTemp,
     #[cfg(target_os = "windows")]
+    JournalRecovery,
+    #[cfg(target_os = "windows")]
     JournalParent { create: bool },
     #[cfg(any(target_os = "windows", unix))]
     Lock,
@@ -67,13 +69,14 @@ pub(super) enum Access {
 
 pub(super) trait JournalFs: RelativeFs {
     fn write_journal(&self, file: &mut Self::Handle, bytes: &[u8]) -> Result<(), String>;
-    fn flush_journal(&self, file: &Self::Handle) -> Result<(), String>;
+    fn flush_journal_data(&self, file: &Self::Handle) -> Result<(), String>;
     fn rename_by_handle(
         &self,
         source: &Self::Handle,
         parent: &Self::Handle,
         target: &Segment,
     ) -> Result<(), String>;
+    fn flush_published_journal(&self, file: &Self::Handle) -> Result<(), String>;
 }
 
 pub(super) trait RelativeFs {
@@ -203,12 +206,54 @@ pub(super) fn open_lock(
     Ok(lock.handle)
 }
 
+const JOURNAL_TEMP_PREFIX: &str = "cursor-journal-";
+const JOURNAL_TEMP_SUFFIX: &str = ".tmp";
+
+pub(super) fn journal_temporary_name() -> Segment {
+    Segment::literal(&format!(
+        "{JOURNAL_TEMP_PREFIX}{}{JOURNAL_TEMP_SUFFIX}",
+        uuid::Uuid::new_v4().simple()
+    ))
+}
+
+pub(super) fn discard_unpublished_journals<F: RelativeFs>(
+    fs: &F,
+    parent: &Pinned<F::Handle>,
+) -> Result<(), String> {
+    parent.verify(fs)?;
+    // Under the profile lock, only the reserved staging names can be left by
+    // an interrupted writer. The published name is never a cleanup candidate.
+    for entry in fs.entries(&parent.handle)? {
+        let Ok(name) = String::from_utf16(&entry.name) else {
+            continue;
+        };
+        let id = name
+            .strip_prefix(JOURNAL_TEMP_PREFIX)
+            .and_then(|name| name.strip_suffix(JOURNAL_TEMP_SUFFIX));
+        if !id.is_some_and(|id| {
+            id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            continue;
+        }
+        let name = Segment::new(entry.name)?;
+        let Ok(Some(file)) = open_child(fs, parent, &name, false, Access::Delete, Some(entry.file_id))
+        else {
+            continue; // Leave aliases, wrong types and entries we cannot pin alone.
+        };
+        file.verify(fs)?;
+        parent.verify(fs)?;
+        fs.delete(&file.handle)?;
+    }
+    Ok(())
+}
+
 pub(super) fn publish_journal<F: JournalFs>(
     fs: &F,
     parent: &Pinned<F::Handle>,
     temporary: &Segment,
     target: &Segment,
     bytes: &[u8],
+    published_on_disk: &mut bool,
 ) -> Result<(), String> {
     if !parent.info.directory || temporary == target {
         return Err("Invalid cursor journal parent or staging name".into());
@@ -217,9 +262,9 @@ pub(super) fn publish_journal<F: JournalFs>(
     let mut file = fs
         .open(&parent.handle, temporary, false, Access::JournalTemp)?
         .ok_or("Could not create an exclusive cursor journal temporary file")?;
-    let result = (|| {
+    let before_rename = (|| {
         fs.write_journal(&mut file, bytes)?;
-        fs.flush_journal(&file)?;
+        fs.flush_journal_data(&file)?;
         let info = fs.info(&file)?;
         if info.identity.volume != parent.info.identity.volume
             || info.identity.file_id == [0; 16]
@@ -230,16 +275,25 @@ pub(super) fn publish_journal<F: JournalFs>(
             return Err("Invalid cursor journal temporary file identity or attributes".into());
         }
         parent.verify(fs)?;
-        fs.rename_by_handle(&file, &parent.handle, target)
+        fs.rename_by_handle(&file, &parent.handle, target)?;
+        *published_on_disk = true;
+        Ok(info)
     })();
-    if let Err(error) = result {
-        // Even if the parent changed, only the unpublished open handle is safe to delete.
-        fs.delete(&file).map_err(|cleanup| {
-            format!("{error}; cursor journal temporary cleanup failed: {cleanup}")
-        })?;
-        return Err(error);
+    let info = match before_rename {
+        Ok(info) => info,
+        Err(error) => {
+            // Even if the parent changed, only the unpublished open handle is safe to delete.
+            fs.delete(&file).map_err(|cleanup| {
+                format!("{error}; cursor journal temporary cleanup failed: {cleanup}")
+            })?;
+            return Err(error);
+        }
+    };
+    fs.flush_published_journal(&file)?;
+    if fs.info(&file)? != info {
+        return Err("Published cursor journal identity or attributes changed".into());
     }
-    Ok(())
+    parent.verify(fs)
 }
 
 fn slot_names() -> impl Iterator<Item = Segment> {
@@ -857,11 +911,11 @@ mod tests {
             self.draft.take().unwrap().discard(self.disk, &self.chain)
         }
 
-        fn save_journal(&self, journal: &Journal) -> Result<(), String> {
+        fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
             if self.publish_fails && journal.pending.is_none() {
                 return Err("journal publication".into());
             }
-            journal.save(&self.journal)
+            journal.save_tracked(&self.journal, published_on_disk)
         }
     }
 

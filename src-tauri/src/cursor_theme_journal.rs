@@ -230,7 +230,7 @@ pub(super) struct ApplyChange {
 pub(super) trait Staging {
     fn stage(&mut self) -> Result<(), String>;
     fn discard(&mut self) -> Result<(), String>;
-    fn save_journal(&self, journal: &Journal) -> Result<(), String>;
+    fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String>;
 }
 
 pub(super) fn apply_staged<S: Staging>(
@@ -238,17 +238,17 @@ pub(super) fn apply_staged<S: Staging>(
     install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
 ) -> Result<S, String> {
     let (mut staging, journal, change) = preflight()?;
-    let mut published = false;
+    let mut published_on_disk = false;
     let result = staging.stage().and_then(|()| {
         journal.transact(
             change,
             install,
-            |journal| staging.save_journal(journal),
-            Some(&mut published),
+            |journal, published_on_disk| staging.save_journal(journal, published_on_disk),
+            Some(&mut published_on_disk),
         )
     });
     if let Err(error) = result {
-        if !published {
+        if !published_on_disk {
             staging.discard().map_err(|cleanup| {
                 format!("{error}; safe cursor staging cleanup stopped: {cleanup}")
             })?;
@@ -333,23 +333,27 @@ impl Journal {
         fs: &F,
         parent: &Pinned<F::Handle>,
         target: &Segment,
+        published_on_disk: &mut bool,
     ) -> Result<(), String> {
         let bytes = self.encode()?;
-        let name = Segment::literal(&format!(
-            "cursor-journal-{}.tmp",
-            uuid::Uuid::new_v4().simple()
-        ));
-        cache::publish_journal(fs, parent, &name, target, &bytes)
+        let name = cache::journal_temporary_name();
+        cache::publish_journal(fs, parent, &name, target, &bytes, published_on_disk)
     }
 
     #[cfg(test)]
     pub(super) fn save(&self, path: &Path) -> Result<(), String> {
+        self.save_tracked(path, &mut false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn save_tracked(&self, path: &Path, published_on_disk: &mut bool) -> Result<(), String> {
         let bytes = self.encode()?;
-        let write = || -> std::io::Result<()> {
+        let mut write = || -> std::io::Result<()> {
             let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
             temp.write_all(&bytes)?;
             temp.as_file().sync_all()?;
             temp.persist(path)?;
+            *published_on_disk = true;
             Ok(())
         };
         write().map_err(|e| format!("Could not commit the Windows cursor backup: {e}"))
@@ -374,7 +378,7 @@ impl Journal {
 
     pub fn commit(
         self,
-        persist: impl Fn(&Self) -> Result<(), String>,
+        persist: impl Fn(&Self, &mut bool) -> Result<(), String>,
         before: Snapshot,
         after: Snapshot,
         active: Option<Active>,
@@ -400,8 +404,8 @@ impl Journal {
             active,
         }: ApplyChange,
         mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
-        persist: impl Fn(&Self) -> Result<(), String>,
-        mut published: Option<&mut bool>,
+        persist: impl Fn(&Self, &mut bool) -> Result<(), String>,
+        published_on_disk: Option<&mut bool>,
     ) -> Result<(), String> {
         let settled = Self {
             active,
@@ -418,23 +422,32 @@ impl Journal {
             .pending
             .as_ref()
             .expect("transaction has a pending snapshot");
-        persist(&pending)?;
-        if let Some(published) = published.as_deref_mut() {
-            *published = true;
-        }
-        match install(&write.before, &write.after, false).and_then(|()| persist(&settled)) {
+        let keep_pending_on_rollback = published_on_disk.is_some();
+        // The publisher records the rename even if the subsequent flush fails.
+        // Do not enter the HKCU installer unless both steps succeeded.
+        persist(&pending, published_on_disk.unwrap_or(&mut false))?;
+        let mut settled_on_disk = false;
+        match install(&write.before, &write.after, false)
+            .and_then(|()| persist(&settled, &mut settled_on_disk))
+        {
             Ok(()) => Ok(()),
+            // HKCU is already installed. If the settled name is live, a
+            // rollback could leave it pointing at the wrong registry state.
+            Err(err) if settled_on_disk => Err(err),
             // Keep both snapshots and their files available until the next
             // locked recovery, even when the immediate registry rollback works.
             Err(err) => {
                 let rollback = install(&write.after, &write.before, true).and_then(|()| {
-                    if published.is_some() {
+                    if keep_pending_on_rollback {
                         Ok(())
                     } else {
-                        persist(&Self {
-                            active: pending.active,
-                            pending: None,
-                        })
+                        persist(
+                            &Self {
+                                active: pending.active,
+                                pending: None,
+                            },
+                            &mut false,
+                        )
                     }
                 });
                 match rollback {
@@ -459,6 +472,9 @@ mod tests {
     use super::super::cache::{Access, Entry, Identity, Info, RelativeFs};
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
+
+    const JOURNAL_NAME: &str = "windows-cursor-journal.json";
 
     fn backup() -> Snapshot {
         let mut snap = Snapshot::default();
@@ -486,14 +502,22 @@ mod tests {
         FileId,
         Reparse,
         Rename,
+        CrashBeforeRename,
+        CrashAfterRename,
+        Barrier,
+        PublishedFileId,
     }
 
     struct HandlePublisher {
-        fault: PublishFault,
+        fault: Cell<PublishFault>,
         calls: RefCell<Vec<&'static str>>,
         parent: Cell<Info>,
-        staged: RefCell<Option<Vec<u8>>>,
+        staged: RefCell<Option<(Segment, Vec<u8>)>>,
         published: RefCell<Option<Journal>>,
+        durable: RefCell<Option<Journal>>,
+        flushed_data: Cell<bool>,
+        flushed_publish_barrier: Cell<bool>,
+        generation_files: RefCell<Vec<Vec<u8>>>,
     }
 
     impl HandlePublisher {
@@ -502,7 +526,7 @@ mod tests {
 
         fn new(fault: PublishFault) -> Self {
             Self {
-                fault,
+                fault: Cell::new(fault),
                 calls: RefCell::default(),
                 parent: Cell::new(Info {
                     identity: Identity {
@@ -515,11 +539,41 @@ mod tests {
                 }),
                 staged: RefCell::default(),
                 published: RefCell::default(),
+                durable: RefCell::default(),
+                flushed_data: Cell::new(false),
+                flushed_publish_barrier: Cell::new(false),
+                generation_files: RefCell::default(),
             }
         }
 
         fn note(&self, call: &'static str) {
             self.calls.borrow_mut().push(call);
+        }
+
+        fn seed(&self, journal: &Journal) {
+            self.published.replace(Some(journal.clone()));
+            self.durable.replace(Some(journal.clone()));
+        }
+
+        fn restart_after_power_loss(&self) -> Journal {
+            let durable = self.durable.borrow().clone();
+            self.published.replace(durable.clone());
+            self.staged.take();
+            durable.unwrap_or_default()
+        }
+
+        fn save(
+            &self,
+            parent: &Pinned<u8>,
+            journal: &Journal,
+            published_on_disk: &mut bool,
+        ) -> Result<(), String> {
+            journal.publish(
+                self,
+                parent,
+                &Segment::literal(JOURNAL_NAME),
+                published_on_disk,
+            )
         }
     }
 
@@ -532,11 +586,18 @@ mod tests {
                 Ok(self.parent.get())
             } else {
                 assert_eq!(*handle, Self::TEMPORARY);
-                self.note("verify_temporary_identity");
+                self.note("verify_file_identity");
+                let file_id = if self.flushed_publish_barrier.get()
+                    && self.fault.get() == PublishFault::PublishedFileId
+                {
+                    [3; 16]
+                } else {
+                    [2; 16]
+                };
                 Ok(Info {
                     identity: Identity {
                         volume: 1,
-                        file_id: [2; 16],
+                        file_id,
                     },
                     directory: false,
                     reparse: false,
@@ -553,15 +614,42 @@ mod tests {
             access: Access,
         ) -> Result<Option<u8>, String> {
             assert_eq!(*parent, Self::PARENT);
-            assert!(!directory && matches!(access, Access::JournalTemp));
-            assert!(String::from_utf16(name.units()).unwrap().ends_with(".tmp"));
-            assert!(self.staged.replace(Some(Vec::new())).is_none());
-            self.note("exclusive_create_under_parent_handle");
+            assert!(!directory);
+            match access {
+                Access::JournalTemp => {
+                    assert!(self
+                        .staged
+                        .replace(Some((name.clone(), Vec::new())))
+                        .is_none());
+                    self.flushed_data.set(false);
+                    self.flushed_publish_barrier.set(false);
+                    self.note("exclusive_create_under_parent_handle");
+                }
+                Access::Delete => {
+                    assert_eq!(&self.staged.borrow().as_ref().unwrap().0, name);
+                    self.note("open_unpublished_by_handle");
+                }
+                _ => unreachable!("unexpected journal access"),
+            }
             Ok(Some(Self::TEMPORARY))
         }
 
-        fn entries(&self, _: &u8) -> Result<Vec<Entry>, String> {
-            unreachable!("no enumeration during publication")
+        fn entries(&self, parent: &u8) -> Result<Vec<Entry>, String> {
+            assert_eq!(*parent, Self::PARENT);
+            let mut entries = Vec::new();
+            if self.published.borrow().is_some() {
+                entries.push(Entry {
+                    name: JOURNAL_NAME.encode_utf16().collect(),
+                    file_id: [4; 16],
+                });
+            }
+            if let Some((name, _)) = self.staged.borrow().as_ref() {
+                entries.push(Entry {
+                    name: name.units().to_vec(),
+                    file_id: [2; 16],
+                });
+            }
+            Ok(entries)
         }
 
         fn write(&self, _: &mut u8, _: &[u8]) -> Result<(), String> {
@@ -584,18 +672,19 @@ mod tests {
                 .borrow_mut()
                 .as_mut()
                 .unwrap()
+                .1
                 .extend_from_slice(bytes);
-            if self.fault == PublishFault::Write {
+            if self.fault.get() == PublishFault::Write {
                 return Err("write failed".into());
             }
             Ok(())
         }
 
-        fn flush_journal(&self, handle: &u8) -> Result<(), String> {
+        fn flush_journal_data(&self, handle: &u8) -> Result<(), String> {
             assert_eq!(*handle, Self::TEMPORARY);
-            self.note("flush");
+            self.note("flush_data");
             let mut info = self.parent.get();
-            match self.fault {
+            match self.fault.get() {
                 PublishFault::Flush => return Err("flush failed".into()),
                 PublishFault::Volume => info.identity.volume += 1,
                 PublishFault::FileId => info.identity.file_id[0] ^= 1,
@@ -603,30 +692,56 @@ mod tests {
                 _ => {}
             }
             self.parent.set(info);
+            self.flushed_data.set(true);
             Ok(())
         }
 
         fn rename_by_handle(&self, file: &u8, root: &u8, target: &Segment) -> Result<(), String> {
             assert_eq!((*file, *root), (Self::TEMPORARY, Self::PARENT));
-            assert_eq!(*target, Segment::literal("windows-cursor-journal.json"));
+            assert_eq!(*target, Segment::literal(JOURNAL_NAME));
+            assert!(self.flushed_data.get());
             self.note("rename_by_handle(root=parent_handle)");
-            if self.fault == PublishFault::Rename {
+            let fault = self.fault.get();
+            if fault == PublishFault::CrashBeforeRename {
+                panic_any(fault);
+            }
+            if fault == PublishFault::Rename {
                 return Err("rename failed".into());
             }
+            let (_, bytes) = self.staged.take().unwrap();
             self.published
-                .replace(Some(Journal::decode(&self.staged.take().unwrap())?));
+                .replace(Some(Journal::decode(&bytes)?));
+            if fault == PublishFault::CrashAfterRename {
+                panic_any(fault);
+            }
+            Ok(())
+        }
+
+        fn flush_published_journal(&self, file: &u8) -> Result<(), String> {
+            assert_eq!(*file, Self::TEMPORARY);
+            assert!(self.flushed_data.get());
+            assert!(self.staged.borrow().is_none());
+            self.note("flush_publish_barrier");
+            if self.fault.get() == PublishFault::Barrier {
+                return Err("publish barrier failed".into());
+            }
+            self.durable.replace(self.published.borrow().clone());
+            self.flushed_publish_barrier.set(true);
             Ok(())
         }
     }
 
-    const HANDLE_PUBLISH: [&str; 7] = [
+    const HANDLE_PUBLISH: [&str; 10] = [
         "verify_parent_identity",
         "exclusive_create_under_parent_handle",
         "write",
-        "flush",
-        "verify_temporary_identity",
+        "flush_data",
+        "verify_file_identity",
         "verify_parent_identity",
         "rename_by_handle(root=parent_handle)",
+        "flush_publish_barrier",
+        "verify_file_identity",
+        "verify_parent_identity",
     ];
 
     fn transact_by_handle(
@@ -636,9 +751,7 @@ mod tests {
         let parent = cache::walk(fs, HandlePublisher::PARENT, &[])?;
         fs.calls.borrow_mut().clear();
         Journal::default().commit(
-            |journal| {
-                journal.publish(fs, &parent[0], &Segment::literal("windows-cursor-journal.json"))
-            },
+            |journal, published_on_disk| fs.save(&parent[0], journal, published_on_disk),
             Snapshot::default(),
             backup(),
             None,
@@ -653,6 +766,7 @@ mod tests {
     fn handle_journal_flushes_and_publishes_pending_before_registry_install() {
         let fs = HandlePublisher::new(PublishFault::None);
         transact_by_handle(&fs, || {
+            assert!(fs.flushed_data.get() && fs.flushed_publish_barrier.get());
             let published = fs.published.borrow();
             let pending = published.as_ref().unwrap().pending.as_ref().unwrap();
             assert_eq!(pending.before, Snapshot::default());
@@ -665,6 +779,7 @@ mod tests {
         assert_eq!(*fs.calls.borrow(), expected);
         assert!(fs.staged.borrow().is_none());
         assert_eq!(*fs.published.borrow(), Some(Journal::default()));
+        assert_eq!(*fs.durable.borrow(), *fs.published.borrow());
     }
 
     #[test]
@@ -712,6 +827,241 @@ mod tests {
             },
             original,
         }
+    }
+
+    fn generation_change() -> ApplyChange {
+        let before = backup();
+        let active = index(before.clone());
+        let generation = active.state.active_dir.as_ref().unwrap();
+        let mut after = before.clone();
+        let path = format!(r"C:\profile\cursors\{generation}\arrow.ani");
+        after.slots[0] = RawValue::wide(path.encode_utf16());
+        after.name = RawValue::wide("Naiwa".encode_utf16());
+        after.base_size = RawValue::dword(64);
+        after.schemes[0] = RawValue::wide(path.encode_utf16());
+        ApplyChange {
+            before,
+            after,
+            active: Some(active),
+        }
+    }
+
+    fn generation_bytes() -> Vec<Vec<u8>> {
+        (0..CURSOR_SLOTS.len()).map(|i| vec![i as u8; i + 1]).collect()
+    }
+
+    struct ModelStage<'a> {
+        fs: &'a HandlePublisher,
+        parent: &'a Pinned<u8>,
+    }
+
+    impl Staging for ModelStage<'_> {
+        fn stage(&mut self) -> Result<(), String> {
+            self.fs.generation_files.replace(generation_bytes());
+            Ok(())
+        }
+
+        fn discard(&mut self) -> Result<(), String> {
+            self.fs.note("discard_generation");
+            self.fs.generation_files.take();
+            Ok(())
+        }
+
+        fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
+            self.fs.save(self.parent, journal, published_on_disk)
+        }
+    }
+
+    fn apply_by_handle(
+        fs: &HandlePublisher,
+        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let parent = cache::walk(fs, HandlePublisher::PARENT, &[])?;
+        let old = fs.published.borrow().clone().unwrap_or_default();
+        apply_staged(
+            || {
+                Ok((
+                    ModelStage {
+                        fs,
+                        parent: &parent[0],
+                    },
+                    old,
+                    generation_change(),
+                ))
+            },
+            |before, after, rollback| {
+                fs.note("write_hkcu");
+                install(before, after, rollback)
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn recover_by_handle(fs: &HandlePublisher, mut journal: Journal, registry: &mut Snapshot) -> Journal {
+        let parent = cache::walk(fs, HandlePublisher::PARENT, &[]).unwrap();
+        journal
+            .recover(
+                |journal| fs.save(&parent[0], journal, &mut false),
+                |attempted, wanted, rollback| {
+                    assert!(rollback);
+                    *registry = wanted.rollback_target(attempted, registry).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        journal
+    }
+
+    #[test]
+    fn process_exit_before_rename_reaps_staging_and_after_rename_recovers_pending() {
+        let change = generation_change();
+        let old = Journal {
+            active: Some(index(backup())),
+            pending: None,
+        };
+        for fault in [PublishFault::CrashBeforeRename, PublishFault::CrashAfterRename] {
+            let fs = HandlePublisher::new(fault);
+            fs.seed(&old);
+            let crash = catch_unwind(AssertUnwindSafe(|| {
+                apply_by_handle(&fs, |_, _, _| panic!("unexpected HKCU write"))
+            }))
+            .unwrap_err();
+            assert_eq!(crash.downcast_ref::<PublishFault>(), Some(&fault));
+            assert!(fs.flushed_data.get());
+            assert!(!fs.flushed_publish_barrier.get());
+            assert!(!fs.calls.borrow().contains(&"delete_by_handle"));
+
+            // Only the process is gone: completed namespace operations are still live.
+            fs.fault.set(PublishFault::None);
+            let loaded = fs.published.borrow().clone().unwrap();
+            let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+            if fault == PublishFault::CrashBeforeRename {
+                assert_eq!(loaded, old);
+                assert!(fs.staged.borrow().is_some());
+                cache::discard_unpublished_journals(&fs, &parent[0]).unwrap();
+                assert!(fs.staged.borrow().is_none());
+                assert!(fs.calls.borrow().contains(&"delete_by_handle"));
+                assert_eq!(*fs.published.borrow(), Some(old.clone()));
+            } else {
+                let pending = loaded.pending.as_ref().unwrap();
+                assert_eq!(pending.before, change.before);
+                assert_eq!(pending.after, change.after);
+                assert_eq!(*fs.generation_files.borrow(), generation_bytes());
+                fs.flush_published_journal(&HandlePublisher::TEMPORARY)
+                    .unwrap();
+                let mut registry = change.before.clone();
+                let recovered = recover_by_handle(&fs, loaded, &mut registry);
+                cache::discard_unpublished_journals(&fs, &parent[0]).unwrap();
+                assert_eq!(registry, change.before);
+                assert_eq!(recovered, old);
+                assert!(!fs.calls.borrow().contains(&"delete_by_handle"));
+            }
+        }
+    }
+
+    #[test]
+    fn sudden_power_loss_requires_durable_pending_before_every_hkcu_write() {
+        let change = generation_change();
+        let old = Journal::default();
+        let fs = HandlePublisher::new(PublishFault::CrashAfterRename);
+        fs.seed(&old);
+        let crash = catch_unwind(AssertUnwindSafe(|| {
+            apply_by_handle(&fs, |_, _, _| panic!("HKCU entered before publish barrier"))
+        }))
+        .unwrap_err();
+        assert_eq!(
+            crash.downcast_ref::<PublishFault>(),
+            Some(&PublishFault::CrashAfterRename)
+        );
+        assert!(fs.flushed_data.get() && !fs.flushed_publish_barrier.get());
+        assert!(fs.published.borrow().as_ref().unwrap().pending.is_some());
+        assert!(!fs.calls.borrow().contains(&"write_hkcu"));
+        assert_eq!(fs.restart_after_power_loss(), old);
+
+        #[derive(Debug)]
+        struct PowerCut;
+        for completed_writes in 0..=4 {
+            let fs = HandlePublisher::new(PublishFault::None);
+            fs.seed(&old);
+            let mut registry = change.before.clone();
+            let crash = catch_unwind(AssertUnwindSafe(|| {
+                apply_by_handle(&fs, |before, after, rollback| {
+                    assert!(!rollback);
+                    assert_eq!(before, &change.before);
+                    for (slot, value) in [
+                        (&mut registry.schemes[0], &after.schemes[0]),
+                        (&mut registry.slots[0], &after.slots[0]),
+                        (&mut registry.base_size, &after.base_size),
+                        (&mut registry.name, &after.name),
+                    ]
+                    .into_iter()
+                    .take(completed_writes)
+                    {
+                        assert!(fs.flushed_data.get() && fs.flushed_publish_barrier.get());
+                        assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                        slot.clone_from(value);
+                    }
+                    panic_any(PowerCut);
+                })
+            }))
+            .unwrap_err();
+            assert!(crash.is::<PowerCut>());
+            let loaded = fs.restart_after_power_loss();
+            let pending = loaded.pending.as_ref().unwrap();
+            assert_eq!(pending.before, change.before);
+            assert_eq!(pending.after, change.after);
+            assert_eq!(*fs.generation_files.borrow(), generation_bytes());
+            assert_eq!(recover_by_handle(&fs, loaded, &mut registry), old);
+            assert_eq!(registry, change.before);
+        }
+    }
+
+    #[test]
+    fn post_rename_confirmation_failure_retains_pending_and_generation_with_zero_hkcu_writes() {
+        let change = generation_change();
+        for (fault, expected) in [
+            (PublishFault::Barrier, "publish barrier failed"),
+            (PublishFault::PublishedFileId, "identity or attributes changed"),
+        ] {
+            let fs = HandlePublisher::new(fault);
+            fs.seed(&Journal::default());
+            let error = apply_by_handle(&fs, |_, _, _| panic!("HKCU entered without confirmation"))
+                .unwrap_err();
+            assert!(error.contains(expected));
+            let published = fs.published.borrow();
+            let pending = published.as_ref().unwrap().pending.as_ref().unwrap();
+            assert_eq!(pending.before, change.before);
+            assert_eq!(pending.after, change.after);
+            assert_eq!(*fs.generation_files.borrow(), generation_bytes());
+            assert!(fs.staged.borrow().is_none());
+            let calls = fs.calls.borrow();
+            for forbidden in ["write_hkcu", "delete_by_handle", "discard_generation"] {
+                assert!(!calls.contains(&forbidden));
+            }
+            if fault == PublishFault::Barrier {
+                assert!(fs.flushed_data.get() && !fs.flushed_publish_barrier.get());
+                assert_eq!(*fs.durable.borrow(), Some(Journal::default()));
+            }
+        }
+    }
+
+    #[test]
+    fn unconfirmed_settled_replacement_keeps_registry_and_both_recovery_versions_consistent() {
+        let fs = HandlePublisher::new(PublishFault::None);
+        let change = generation_change();
+        let mut registry = change.before.clone();
+        let error = apply_by_handle(&fs, |_, after, rollback| {
+            assert!(!rollback, "settled journal is already visible");
+            registry.clone_from(after);
+            fs.fault.set(PublishFault::Barrier);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error, "publish barrier failed");
+        assert_eq!(registry, change.after);
+        assert_eq!(*fs.generation_files.borrow(), generation_bytes());
+        assert!(fs.published.borrow().as_ref().unwrap().pending.is_none());
+        assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
     }
 
     #[test]
@@ -783,7 +1133,7 @@ mod tests {
         let mut registry = before.clone();
         let mut calls = 0;
         let result = Journal::default().commit(
-            |journal| journal.save(&path),
+            |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
             before.clone(),
             after.clone(),
             Some(index(before.clone())),
@@ -837,7 +1187,7 @@ mod tests {
         assert_eq!(registry, before);
         loaded
             .commit(
-                |journal| journal.save(&path),
+                |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
                 before.clone(),
                 before,
                 None,
@@ -875,7 +1225,9 @@ mod tests {
         let before = backup();
         assert!(Journal::default()
             .commit(
-                |journal| journal.save(&blocked.join("journal")),
+                |journal, published_on_disk| {
+                    journal.save_tracked(&blocked.join("journal"), published_on_disk)
+                },
                 before.clone(),
                 Snapshot::default(),
                 Some(index(before)),
@@ -892,7 +1244,7 @@ mod tests {
         let mut registry = before.clone();
         let after = Snapshot::default();
         let outcome = Journal::default().commit(
-            |journal| journal.save(&path),
+            |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
             before.clone(),
             after,
             Some(index(before.clone())),
@@ -920,7 +1272,7 @@ mod tests {
         let after = Snapshot::default();
         let mut registry = before.clone();
         let failure = Journal::default().commit(
-            |journal| journal.save(&path),
+            |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
             before.clone(),
             after,
             Some(index(before.clone())),

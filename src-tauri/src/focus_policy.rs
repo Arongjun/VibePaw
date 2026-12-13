@@ -43,7 +43,7 @@ pub enum FocusCheckKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusDecision {
-    /// Close the visual shield. This does not authorize a text key name.
+    /// Close the visual shield. This does not authorize a key name.
     Allow,
     /// 切窗过渡或瞬态 UIA 抖动：静默抑制本次存疑按键以防泄漏，但不拉起视觉遮眼动画。
     SuppressKeyQuietly,
@@ -75,13 +75,17 @@ pub enum FocusEvidence {
     AutomationUnavailable,
     QueryFailed(FocusObservation),
     Unknown,
+    /// A worker observation cannot attest to password state at the input edge.
     Observed(FocusObservation),
+    #[cfg(test)]
+    ImmutableNonPasswordAtCapture(FocusObservation),
 }
 
 #[derive(Clone, Copy)]
 pub struct FocusAssessment {
     pub decision: FocusDecision,
-    pub verified_non_password: bool,
+    verified_non_password: bool,
+    anonymous_activity: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +128,7 @@ impl FocusGeneration {
         }
     }
 
+    #[cfg(test)]
     fn publish(&self, started: CaptureFocus) -> Option<CaptureFocus> {
         let next = Self::next(started.0);
         if next == Self::LAST {
@@ -138,6 +143,7 @@ impl FocusGeneration {
     }
 }
 
+#[cfg(test)]
 #[derive(PartialEq, Eq)]
 pub struct ControlIdentity {
     pub hwnds: FocusStamp,
@@ -145,9 +151,11 @@ pub struct ControlIdentity {
     pub runtime_id: Vec<i32>,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub struct VerifiedFocus(Option<(ControlIdentity, CaptureFocus)>);
 
+#[cfg(test)]
 impl VerifiedFocus {
     pub fn update(
         &mut self,
@@ -163,8 +171,9 @@ impl VerifiedFocus {
                 && identity.pid != 0
                 && !identity.runtime_id.is_empty()
         }) else {
-            self.0 = None;
-            generation.invalidate();
+            if self.0.take().is_some() {
+                generation.invalidate();
+            }
             return None;
         };
         if generation.capture() != started {
@@ -197,7 +206,7 @@ pub struct KeyEdge {
     pub focus: CaptureFocus,
 }
 
-// Only the focus gate can construct a named Windows key for either output.
+// Only the focus gate can construct a Windows keyboard event for this Bridge dispatch.
 pub struct CheckedKey {
     edge: KeyEdge,
 }
@@ -222,6 +231,30 @@ pub enum KeyDispatch {
     Named(CheckedKey),
     Reset,
     Suppress,
+}
+
+// The frozen desktop handler returns before counting or playing sound for an
+// empty label. Use one non-key activity marker locally, never in the SSE wire
+// event. Release it immediately so unrelated physical keys never share held state.
+fn emit_desktop_keyboard_event(event: &InputEvent, mut emit: impl FnMut(&InputEvent)) {
+    const ACTIVITY_MARKER: &str = "keyboard-activity";
+    if event.kind == "keydown" && event.label.is_empty() {
+        emit(&InputEvent::key("keydown", ACTIVITY_MARKER));
+        emit(&InputEvent::key("keyup", ACTIVITY_MARKER));
+    } else {
+        emit(event);
+    }
+}
+
+pub fn dispatch_windows_keyboard(
+    bridge: &crate::bridge::BridgeState,
+    dispatch: KeyDispatch,
+    epochs_current: impl FnOnce() -> bool,
+    emit_main: impl FnMut(&InputEvent),
+) -> bool {
+    bridge.dispatch_windows_input(dispatch, epochs_current, |event| {
+        emit_desktop_keyboard_event(event, emit_main);
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -254,15 +287,26 @@ impl FocusAssessment {
         last_down: &mut Option<PublicPress>,
     ) -> KeyDispatch {
         let press = (edge.press, edge.focus);
-        let allowed = self.decision == FocusDecision::Allow
+        let current_edge = self.decision == FocusDecision::Allow
+            && current == Some(edge.focus)
+            && now.saturating_duration_since(edge.captured) <= KEY_FRESHNESS;
+        let allowed = current_edge
             && self.verified_non_password
             && edge.focus.0 & 1 != 0
-            && current == Some(edge.focus)
-            && now.saturating_duration_since(edge.captured) <= KEY_FRESHNESS
             && last_down.is_none_or(|held| held.1 == edge.focus && (edge.down || held == press));
         if !allowed {
             return if last_down.take().is_some() {
                 KeyDispatch::Reset
+            } else if current_edge && self.anonymous_activity && edge.down {
+                // Reuse the checked input gate, with no physical key identity or release.
+                KeyDispatch::Named(CheckedKey {
+                    edge: KeyEdge {
+                        vk: 0,
+                        press: 0,
+                        label: "",
+                        ..edge
+                    },
+                })
             } else {
                 KeyDispatch::Suppress
             };
@@ -303,9 +347,11 @@ impl FocusPolicy {
         currently_shielded: bool,
         now: Instant,
     ) -> FocusAssessment {
-        let (obs, observed) = match evidence {
-            FocusEvidence::Observed(obs) => (obs, true),
-            FocusEvidence::QueryFailed(obs) => (obs, false),
+        let (obs, observed, immutable_at_capture) = match evidence {
+            FocusEvidence::Observed(obs) => (obs, true, false),
+            #[cfg(test)]
+            FocusEvidence::ImmutableNonPasswordAtCapture(obs) => (obs, true, true),
+            FocusEvidence::QueryFailed(obs) => (obs, false, false),
             FocusEvidence::Unknown
             | FocusEvidence::ComUnavailable
             | FocusEvidence::AutomationUnavailable => {
@@ -317,24 +363,26 @@ impl FocusPolicy {
                         FocusDecision::Allow
                     },
                     verified_non_password: false,
+                    anonymous_activity: false,
                 };
             }
         };
-        let verified_non_password = observed
+        let observed_non_password = observed
             && obs.window_hwnd != 0
             && obs.foreground_pid != 0
             && obs.owner_pid != 0
             && obs.has_focus_hwnd
             && obs.has_element
             && obs.has_keyboard_focus
-            && !obs.is_container
             && obs.element_pid != 0
             && (obs.element_pid == obs.owner_pid || obs.element_pid == obs.foreground_pid)
             && obs.is_password == PasswordProperty::False;
+        let verified_non_password =
+            observed_non_password && immutable_at_capture && !obs.is_container && !obs.is_chromium;
         let decision = self.evaluate(obs, kind, currently_shielded, now);
         FocusAssessment {
             decision: if kind == FocusCheckKind::TextKeyDown
-                && !verified_non_password
+                && !observed_non_password
                 && decision == FocusDecision::Allow
             {
                 FocusDecision::SuppressKeyQuietly
@@ -342,6 +390,7 @@ impl FocusPolicy {
                 decision
             },
             verified_non_password,
+            anonymous_activity: observed_non_password && !verified_non_password,
         }
     }
 
@@ -520,6 +569,7 @@ mod dispatch_tests {
     use super::*;
     use crate::{bridge::BridgeState, custom_pets::CustomPetsStore};
     use serde_json::{json, Value};
+    use std::cell::Cell;
     use std::sync::Arc;
 
     const FOCUS: FocusStamp = FocusStamp {
@@ -532,7 +582,7 @@ mod dispatch_tests {
             window_hwnd: FOCUS.foreground,
             foreground_pid: 42,
             has_focus_hwnd: true,
-            is_chromium: true,
+            is_chromium: false,
             owner_pid: 42,
             has_element: true,
             element_pid: 42,
@@ -540,6 +590,10 @@ mod dispatch_tests {
             is_container: false,
             is_password: PasswordProperty::False,
         }
+    }
+
+    fn immutable_observation() -> FocusEvidence {
+        FocusEvidence::ImmutableNonPasswordAtCapture(observation())
     }
 
     fn control(runtime_id: i32) -> ControlIdentity {
@@ -598,7 +652,7 @@ mod dispatch_tests {
         let mut main = Vec::new();
         let safe = observation();
         let safe_assessment = policy.assess(
-            FocusEvidence::Observed(safe),
+            immutable_observation(),
             FocusCheckKind::Poll,
             false,
             now,
@@ -621,6 +675,7 @@ mod dispatch_tests {
             }),
             FocusEvidence::Observed(FocusObservation {
                 is_container: true,
+                is_chromium: true,
                 ..safe
             }),
             FocusEvidence::Observed(FocusObservation {
@@ -668,7 +723,7 @@ mod dispatch_tests {
         let now = Instant::now();
         let before_shield = bridge.shield_generation();
         let safe = FocusPolicy::new().assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::TextKeyDown,
             false,
             now,
@@ -713,7 +768,7 @@ mod dispatch_tests {
         let mut press = None;
         let mut main = Vec::new();
         let safe = policy.assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::TextKeyDown,
             false,
             now,
@@ -775,6 +830,88 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn in_place_password_round_trip_without_focus_notifications_never_names_keys_at_either_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
+            dir.path().join("custom-pets.json"),
+        )));
+        bridge.set_privacy(None, false);
+        let (initial, sse) = bridge.subscribe_for_test().unwrap();
+        assert_eq!(initial["privacy"], false);
+        assert!(!bridge.is_shield_active());
+        let shield_epoch = bridge.shield_generation();
+        let now = Instant::now();
+        let generation = FocusGeneration::new();
+        let mut focus = VerifiedFocus::default();
+        let mut policy = FocusPolicy::new();
+        let password = Cell::new(PasswordProperty::False);
+        let observe_edit = || {
+            FocusEvidence::Observed(FocusObservation {
+                is_password: password.get(),
+                ..observation()
+            })
+        };
+
+        let plain = policy.assess(observe_edit(), FocusCheckKind::Poll, false, now);
+        let initial_permit = verify(&mut focus, &generation, plain, 1);
+        let before_toggle = generation.capture();
+
+        // The focused native edit, including its PID, HWNDs and RuntimeId,
+        // stays put. The worker does not run while the field is masked.
+        password.set(PasswordProperty::True);
+        let captured = [(65, "a"), (0x10, "shift")].map(|(vk, label)| {
+            assert_eq!(password.get(), PasswordProperty::True);
+            [true, false].map(|down| KeyEdge {
+                vk,
+                label,
+                ..key(down, now, generation.capture())
+            })
+        });
+        password.set(PasswordProperty::False);
+
+        let mut main = Vec::new();
+        let checked_at = now + Duration::from_millis(1);
+        for [down, up] in captured {
+            let kind = if down.vk == 65 {
+                FocusCheckKind::TextKeyDown
+            } else {
+                FocusCheckKind::NonTextKey
+            };
+            let mut held = None;
+            for (kind, edge) in [(kind, down), (FocusCheckKind::NonTextKey, up)] {
+                assert_eq!(edge.focus, before_toggle);
+                let assessment = policy.assess(observe_edit(), kind, false, checked_at);
+                let permit = verify(&mut focus, &generation, assessment, 1);
+                assert_eq!(permit, initial_permit);
+                let current = generation.capture();
+                assert_eq!(current, before_toggle);
+                assert!(dispatch_windows_keyboard(
+                    &bridge,
+                    assessment.filter_key(edge, Some(current), checked_at, &mut held),
+                    || generation.capture() == current
+                        && bridge.shield_generation() == shield_epoch,
+                    |event| main.push(serde_json::to_value(event).unwrap()),
+                ));
+            }
+            assert_eq!(held, None);
+        }
+
+        assert_eq!(initial_permit, None);
+        let local_activity = [
+            json!({"kind": "keydown", "label": "keyboard-activity"}),
+            json!({"kind": "keyup", "label": "keyboard-activity"}),
+        ];
+        assert_eq!(main, [local_activity.clone(), local_activity].concat());
+        let anonymous = json!({"type": "input", "payload": {"kind": "keydown", "label": ""}});
+        assert_eq!(
+            sse.try_iter()
+                .map(|event| serde_json::from_str::<Value>(&event).unwrap())
+                .collect::<Vec<_>>(),
+            [anonymous.clone(), anonymous],
+        );
+    }
+
+    #[test]
     fn same_hwnds_password_capture_cannot_use_the_new_controls_runtime_id() {
         let dir = tempfile::tempdir().unwrap();
         let bridge = BridgeState::with_custom_pets(Arc::new(CustomPetsStore::open_at(
@@ -788,7 +925,7 @@ mod dispatch_tests {
         let mut focus = VerifiedFocus::default();
         let generation = FocusGeneration::new();
         let safe = policy.assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::Poll,
             false,
             now,
@@ -840,7 +977,7 @@ mod dispatch_tests {
         let generation = FocusGeneration::new();
         let missing = generation.capture();
         let safe = FocusPolicy::new().assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::TextKeyDown,
             false,
             now,
@@ -873,7 +1010,7 @@ mod dispatch_tests {
         let mut policy = FocusPolicy::new();
         let generation = FocusGeneration::new();
         let safe = policy.assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::Poll,
             false,
             now,
@@ -919,7 +1056,7 @@ mod dispatch_tests {
         let mut policy = FocusPolicy::new();
         let now = Instant::now();
         let safe = policy.assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::NonTextKey,
             false,
             now,
@@ -994,7 +1131,7 @@ mod dispatch_tests {
         let generation = FocusGeneration::new();
         let mut focus = VerifiedFocus::default();
         let safe = FocusPolicy::new().assess(
-            FocusEvidence::Observed(observation()),
+            immutable_observation(),
             FocusCheckKind::Poll,
             false,
             Instant::now(),

@@ -15,7 +15,7 @@ use windows::Wdk::Storage::FileSystem::{
     NtQueryDirectoryFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
     FILE_ID_EXTD_DIR_INFORMATION, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
     FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
-    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
 };
 use windows::Win32::Foundation::{
     BOOLEAN, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_FUNCTION,
@@ -28,7 +28,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
     FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
@@ -46,6 +47,22 @@ const DRIVE_FIXED: u32 = 3;
 
 fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
+}
+
+fn require_journal_ntfs(file: &File) -> Result<(), String> {
+    let mut fs_name = [0u16; 32];
+    unsafe {
+        GetVolumeInformationByHandleW(handle(file), None, None, None, None, Some(&mut fs_name))
+    }
+    .map_err(|e| format!("Could not verify the cursor journal filesystem: {e}"))?;
+    if !fs_name
+        .into_iter()
+        .take_while(|&unit| unit != 0)
+        .eq("NTFS".encode_utf16())
+    {
+        return Err("Durable cursor journal publication requires NTFS".into());
+    }
+    Ok(())
 }
 
 fn unsupported_info_class(error: &windows::core::Error) -> bool {
@@ -245,6 +262,7 @@ impl RelativeFs for WindowsFs {
         if directory {
             rights |= FILE_LIST_DIRECTORY | FILE_TRAVERSE;
         }
+        let mut options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | kind;
         let (disposition, share) = match access {
             Access::Inspect => (FILE_OPEN, FILE_SHARE_READ),
             Access::Read => {
@@ -268,7 +286,12 @@ impl RelativeFs for WindowsFs {
             }
             Access::JournalTemp => {
                 rights |= FILE_GENERIC_WRITE | DELETE;
+                options |= FILE_WRITE_THROUGH;
                 (FILE_CREATE, FILE_SHARE_MODE(0))
+            }
+            Access::JournalRecovery => {
+                rights |= FILE_READ_DATA | FILE_GENERIC_WRITE;
+                (FILE_OPEN, FILE_SHARE_READ)
             }
             Access::JournalParent { create } => {
                 // The I/O manager opens this directory for FILE_ADD_FILE during
@@ -295,7 +318,7 @@ impl RelativeFs for WindowsFs {
                 FILE_ATTRIBUTE_NORMAL,
                 share,
                 disposition,
-                FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | kind,
+                options,
                 None,
                 0,
             )
@@ -412,9 +435,10 @@ impl JournalFs for WindowsFs {
             .map_err(|e| format!("Could not write cursor journal: {e}"))
     }
 
-    fn flush_journal(&self, file: &File) -> Result<(), String> {
+    fn flush_journal_data(&self, file: &File) -> Result<(), String> {
+        require_journal_ntfs(file)?;
         unsafe { FlushFileBuffers(handle(file)) }
-            .map_err(|e| format!("Could not flush cursor journal: {e}"))
+            .map_err(|e| format!("Could not flush cursor journal data: {e}"))
     }
 
     fn rename_by_handle(&self, source: &File, parent: &File, target: &Segment) -> Result<(), String> {
@@ -488,6 +512,14 @@ impl JournalFs for WindowsFs {
         };
         status.ok().map_err(|e| format!("Could not publish cursor journal by handle: {e}"))
     }
+
+    fn flush_published_journal(&self, file: &File) -> Result<(), String> {
+        require_journal_ntfs(file)?;
+        // On NTFS the flush must follow the rename to persist its log record.
+        // Flush the still-open file, not the directory or a name-based reopen.
+        unsafe { FlushFileBuffers(handle(file)) }
+            .map_err(|e| format!("Could not confirm cursor journal publication: {e}"))
+    }
 }
 
 #[cfg(test)]
@@ -517,14 +549,17 @@ mod tests {
         let dir = root.path().join("app");
         let target = Segment::literal("windows-cursor-journal.json");
         for bytes in [b"pending", b"settled"] {
+            let mut published_on_disk = false;
             cache::publish_journal(
                 &WindowsFs,
                 &app_dir,
                 &Segment::literal("journal.tmp"),
                 &target,
                 bytes,
+                &mut published_on_disk,
             )
             .unwrap();
+            assert!(published_on_disk);
             assert_eq!(std::fs::read(dir.join("windows-cursor-journal.json")).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         }

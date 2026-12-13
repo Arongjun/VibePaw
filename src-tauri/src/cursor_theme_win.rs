@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::cache::{self, Access, Draft, Pinned, Segment};
+use super::cache::{self, Access, Draft, JournalFs, Pinned, Segment};
 use super::journal::{self, Active, ApplyChange, Journal, RawValue, Snapshot, Staging};
 use super::{
     accept_cursor_theme_id, accessibility_cursor_size_step, build_status,
@@ -368,25 +368,30 @@ impl Store {
             created_cache_dir: false,
             _lock: lock,
         };
-        let mut journal = store.read_journal()?;
+        // A previous process may have exited immediately after a rename.
+        // Confirm the journal we actually read before recovery touches HKCU.
+        let mut journal = store.read_journal(true)?;
         if journal.pending.is_some() {
-            journal.recover(|journal| store.save_journal(journal), install)?;
+            journal.recover(|journal| store.save_journal(journal, &mut false), install)?;
+        }
+        if let Some(profile) = store.chain.get(store.app_index) {
+            cache::discard_unpublished_journals(&WindowsFs, profile)?;
         }
         Ok((store, journal))
     }
 
-    fn read_journal(&self) -> Result<Journal, String> {
+    fn read_journal(&self, confirm_publication: bool) -> Result<Journal, String> {
         cache::verify_chain(&WindowsFs, &self.chain)?;
-        read_journal(self.chain.get(self.app_index))
+        read_journal(self.chain.get(self.app_index), confirm_publication)
     }
 
-    fn save_journal(&self, journal: &Journal) -> Result<(), String> {
+    fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
         cache::verify_chain(&WindowsFs, &self.chain)?;
         let profile = self
             .chain
             .get(self.app_index)
             .ok_or("Missing verified cursor journal directory")?;
-        journal.publish(&WindowsFs, profile, &Segment::literal(JOURNAL))
+        journal.publish(&WindowsFs, profile, &Segment::literal(JOURNAL), published_on_disk)
     }
 
     fn cache_exists(&self) -> bool {
@@ -488,7 +493,7 @@ impl Store {
 
     fn prune(&self, keep: Option<&str>) -> Result<bool, String> {
         let mut refs = registry_references()?;
-        let saved = self.read_journal()?;
+        let saved = self.read_journal(false)?;
         if saved.pending.is_some() {
             return Err("Cursor transaction recovery has not finished".into());
         }
@@ -520,7 +525,10 @@ impl Store {
     }
 }
 
-fn read_journal(profile: Option<&Pinned<File>>) -> Result<Journal, String> {
+fn read_journal(
+    profile: Option<&Pinned<File>>,
+    confirm_publication: bool,
+) -> Result<Journal, String> {
     const MAX_JOURNAL_BYTES: u64 = 64 * 1024 * 1024;
     if let Some(profile) = profile {
         if let Some(file) = cache::open_child(
@@ -528,18 +536,28 @@ fn read_journal(profile: Option<&Pinned<File>>) -> Result<Journal, String> {
             profile,
             &Segment::literal(JOURNAL),
             false,
-            Access::Read,
+            if confirm_publication {
+                Access::JournalRecovery
+            } else {
+                Access::Read
+            },
             None,
         )? {
             let mut bytes = Vec::new();
-            file.handle
+            (&file.handle)
                 .take(MAX_JOURNAL_BYTES + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|e| format!("Could not read Windows cursor backup: {e}"))?;
             if bytes.len() as u64 > MAX_JOURNAL_BYTES {
                 return Err("Windows cursor backup exceeds its maximum size".into());
             }
-            return Journal::decode(&bytes);
+            let journal = Journal::decode(&bytes)?;
+            if confirm_publication {
+                WindowsFs.flush_published_journal(&file.handle)?;
+                file.verify(&WindowsFs)?;
+                profile.verify(&WindowsFs)?;
+            }
+            return Ok(journal);
         }
     }
     Ok(Journal::default())
@@ -738,9 +756,9 @@ impl Staging for StagedGeneration {
         Ok(())
     }
 
-    fn save_journal(&self, journal: &Journal) -> Result<(), String> {
+    fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
         self.verify()?;
-        self.store.save_journal(journal)
+        self.store.save_journal(journal, published_on_disk)
     }
 }
 
@@ -790,7 +808,7 @@ pub(super) fn status(app: &AppHandle) -> PersistedCursorState {
                 None,
             )
             .ok()?;
-            read_journal(profile.as_ref()).ok()
+            read_journal(profile.as_ref(), false).ok()
         })
         .and_then(|journal| journal.target().map(|active| active.state.clone()))
         .unwrap_or_default()
@@ -904,7 +922,7 @@ fn restore_or_guard(app_data: &Path, guard: bool) -> Result<bool, String> {
         after.slots = generation.slots;
         let keep = journal.active.clone();
         journal.commit(
-            |journal| store.save_journal(journal),
+            |journal, published_on_disk| store.save_journal(journal, published_on_disk),
             before,
             after,
             keep,
@@ -914,7 +932,7 @@ fn restore_or_guard(app_data: &Path, guard: bool) -> Result<bool, String> {
     }
     let after = generation.restored(&before, active);
     journal.commit(
-        |journal| store.save_journal(journal),
+        |journal, published_on_disk| store.save_journal(journal, published_on_disk),
         before,
         after,
         None,
