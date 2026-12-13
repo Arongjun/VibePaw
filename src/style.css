@@ -2762,6 +2762,11 @@ button.on .dot::after { transform: translateX(11px); }
   background: var(--hud-bubble-cheer-sender-bg);
   color: var(--hud-bubble-cheer-sender-fg);
 }
+.pet-bubble.input-check.is-tight {
+  padding: 1px 7px;
+  font-size: 10px;
+  line-height: 1.2;
+}
 .pet-bubble.input-check .pb-text {
   white-space: pre-line;
   text-align: center;

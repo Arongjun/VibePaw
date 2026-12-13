@@ -58,3 +58,9 @@ test("all desktop renderers report a fresh tap only after drawing; anonymous def
   assert.match(branch, /strike\(pawRig\[side\], target\.x, target\.z\);\s*return \{ strike: true \};/);
   assert.doesNotMatch(branch, /\.lit\s*=|heldAt|keyPoint|playKey/);
 });
+
+test("tight input check fits two status lines in the 28px HUD above the pet", () => {
+  const css = read("src/style.css").match(/\.pet-bubble\.input-check\.is-tight\s*\{([^}]+)\}/)[1];
+  const value = name => Number(css.match(new RegExp(name + ": +([0-9.]+)"))[1]);
+  assert.ok(2 * (value("font-size") * value("line-height") + value("padding") + 1) <= 28);
+});
