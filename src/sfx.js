@@ -43,7 +43,7 @@ export function createSfxEngine() {
   let purrActive = false;
   let deviceTimer = 0;
   let devicesWatched = false;
-  let toggleSeq = 0;
+  let chimeSeq = 0;
   let readyPromise = Promise.resolve(null);
   const guards = { privacy: false, shield: false };
   const resumeMap = new WeakMap();
@@ -247,43 +247,26 @@ export function createSfxEngine() {
   }
 
   function kickResume(audio) {
-    if (!audio || typeof audio.resume !== "function") return Promise.resolve("skip");
+    if (!audio || typeof audio.resume !== "function") return Promise.resolve(null);
     const cached = resumeMap.get(audio);
     if (cached) return cached;
-    const job = new Promise((resolve) => {
-      let settled = false;
-      const finish = (tag) => {
-        if (settled) return;
-        settled = true;
-        resolve(tag);
-      };
-      const recover = () => {
-        try {
-          if (ctx === audio) {
-            detachGraph();
-            createContext();
-          }
-        } catch { /* 重建失败留到下一次播放再试 */ }
-      };
+    const recover = () => {
       try {
-        Promise.resolve()
-          .then(() => audio.resume())
-          .then(() => {
-            if (!audio || audio.state === "interrupted" || audio.state === "closed") recover();
-            finish(ctx && ctx.state === "running" ? "running" : (audio.state || "unknown"));
-          })
-          .catch(() => {
-            recover();
-            finish("rebuilt");
-          });
-      } catch {
-        recover();
-        finish("rebuilt");
-      }
-      setTimeout(() => finish("timeout"), 800);
-    }).finally(() => {
-      if (resumeMap.get(audio) === job) resumeMap.delete(audio);
-    });
+        if (ctx === audio) {
+          detachGraph();
+          createContext();
+        }
+      } catch { /* 重建失败留到下一次播放再试 */ }
+      return null;
+    };
+    const job = Promise.resolve()
+      .then(() => audio.resume())
+      .then(() => {
+        if (audio.state === "interrupted" || audio.state === "closed") return recover();
+        return audio;
+      })
+      .catch(recover)
+      .finally(() => resumeMap.delete(audio));
     resumeMap.set(audio, job);
     return job;
   }
@@ -497,14 +480,19 @@ export function createSfxEngine() {
     setGuards(next = {}) {
       guards.privacy = !!next.privacy;
       guards.shield = !!next.shield;
-      if (guards.privacy || guards.shield) stopPurr();
+      if (guards.privacy || guards.shield) {
+        // Clearing a guard must not revive a chime canceled during resume.
+        chimeSeq += 1;
+        stopPurr();
+      }
     },
 
     setEnabled(next, opts) {
       const announce = opts?.announce !== false;
       const was = enabled;
-      const seq = ++toggleSeq;
       enabled = !!next;
+      if (enabled !== was) chimeSeq += 1;
+      const seq = chimeSeq;
       if (!enabled) {
         clearTimeout(deviceTimer);
         deviceTimer = 0;
@@ -516,12 +504,18 @@ export function createSfxEngine() {
         const shouldChime = !was && announce;
         if (!audio) return;
         if (audio.state === "suspended") {
-          readyPromise = kickResume(audio).then(() => {
-            if (seq === toggleSeq && shouldChime && enabled && !guards.privacy && !guards.shield && ctx && ctx.state === "running") {
+          const settled = kickResume(audio).then((resumed) => {
+            if (seq === chimeSeq && shouldChime && enabled && !guards.privacy && !guards.shield &&
+                resumed === ctx && resumed?.state === "running") {
               playEnableChime();
             }
-            return ctx;
-          }).catch(() => null);
+          });
+          // Time out the UI wait, not the shared resume or its confirmation.
+          let timer;
+          const deadline = new Promise((resolve) => { timer = setTimeout(resolve, 800); });
+          readyPromise = Promise.race([settled, deadline])
+            .then(() => ctx, () => null)
+            .finally(() => clearTimeout(timer));
           return;
         }
         if (audio.state === "running" && shouldChime) playEnableChime();

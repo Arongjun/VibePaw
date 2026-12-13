@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   ENABLE_CHIME_HZ,
@@ -558,6 +559,72 @@ test("suspended context drops interaction cues without queuing nodes before priv
     stillSuspended.restore();
   }
 });
+
+for (const [scenario, change, expectedChime] of [
+  ["repeated enable preserves one chime", (sfx) => sfx.setEnabled(true), ENABLE_CHIME_HZ],
+  ["disabling cancels the chime", (sfx) => sfx.setEnabled(false), []],
+  ["privacy cancels the chime", (sfx) => sfx.setGuards({ privacy: true }), []],
+  ["password shield cancels the chime", (sfx) => sfx.setGuards({ shield: true }), []],
+  ["clearing privacy does not revive the chime", (sfx) => {
+    sfx.setGuards({ privacy: true });
+    sfx.setGuards({});
+  }, []],
+  ["a replacement context does not inherit the chime", (sfx, audio) => {
+    audio.state = "interrupted";
+    sfx.setEnabled(true);
+  }, []],
+]) {
+  test(`slow resume: ${scenario}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let resumeCalls = 0;
+    const mock = installAudio({
+      configure(audio, index) {
+        if (index === 0) audio.state = "suspended";
+      },
+      resume(audio) {
+        resumeCalls += 1;
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            audio.state = "running";
+            resolve();
+          }, 1050);
+        });
+      },
+    });
+    t.after(mock.restore);
+
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true);
+    const [audio] = mock.contexts;
+    const baseGains = mock.gains.length;
+    let ready = false;
+    sfx.whenReady().then(() => { ready = true; });
+    sfx.playKey("a");
+    await setImmediate();
+
+    t.mock.timers.tick(800);
+    await setImmediate();
+    assert.equal(ready, true, "the UI wait ends before the real resume");
+    assert.equal(audio.state, "suspended");
+
+    for (const key of ["b", "space", "ret"]) sfx.playKey(key);
+    await setImmediate();
+    assert.equal(resumeCalls, 1, "keys after the UI deadline must share the same resume");
+    assert.equal(mock.oscs.length, 0);
+    assert.equal(mock.bufferSources.length, 0);
+    assert.equal(mock.filters.length, 0);
+    assert.equal(mock.gains.length, baseGains);
+
+    change(sfx, audio);
+    t.mock.timers.tick(250);
+    await setImmediate();
+    assert.equal(audio.state, "running");
+    assert.equal(resumeCalls, 1);
+    assert.deepEqual(freqs(mock.oscs), expectedChime);
+    assert.ok(mock.oscs.every((osc) => osc.startedAt !== null));
+    assert.equal(mock.bufferSources.length, 0);
+  });
+}
 
 test("desktop wiring keeps the sfx menu open, mutes drag, and leaves snow audio alone", () => {
   const app = read("src/app.js");
