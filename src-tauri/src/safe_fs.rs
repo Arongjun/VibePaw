@@ -19,6 +19,8 @@
 //!   原子替换；读取路径同样对最终用于读取的句柄完成非重解析点 + 常规文件校验。
 //!   这些配置文件 API 检查与替换之间仍有路径重解析窗口；只读扫描的 `ReadDirHandle`
 //!   则通过 `NtOpenFile` 执行句柄相对打开，使用已校验的同一个句柄枚举与读取。
+//!   Windows directory creation uses `NtCreateFile` relative to a pinned chain
+//!   from the volume root; it never resolves a full descendant path.
 //! - 防止 TOCTOU 覆盖、符号链接劫持与任意大文件读取 DoS
 //!
 //! 权限边界如实界定：Unix 侧文件严格 `0600`、目录严格 `0700`（设置失败一律返回 Err）；
@@ -47,6 +49,16 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 #[cfg(windows)]
 use std::sync::Arc;
+#[cfg(windows)]
+use windows::core::PWSTR;
+#[cfg(windows)]
+use windows::Wdk::{Foundation::OBJECT_ATTRIBUTES, Storage::FileSystem as ntfile};
+#[cfg(windows)]
+use windows::Win32::{
+    Foundation::{HANDLE, STATUS_NO_SUCH_FILE, STATUS_OBJECT_NAME_NOT_FOUND, UNICODE_STRING},
+    Storage::FileSystem as winfile,
+    System::IO::IO_STATUS_BLOCK,
+};
 
 static TEMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -79,6 +91,7 @@ fn is_absolute_drive_prefix(path: &Path, component: Component<'_>) -> bool {
 
 /// 逐级确保从 `root` 到 `target_dir`（含 `target_dir`）均非符号链接且为目录，
 /// 不存在时以 `0700`（Unix）创建。
+#[cfg(not(windows))]
 pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
     // 若目录已存在，先检验目录自身以及其直接父目录非符号链接
     if let Some(parent) = dir.parent() {
@@ -98,10 +111,6 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
     let mut current = PathBuf::new();
     for comp in dir.components() {
         current.push(comp);
-        #[cfg(windows)]
-        if is_absolute_drive_prefix(dir, comp) {
-            continue;
-        }
         if current.as_os_str().is_empty() {
             continue;
         }
@@ -160,6 +169,14 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Create missing directories from an absolute, local drive path without
+/// following reparse points in any component.
+#[cfg(windows)]
+pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
+    let path: Vec<_> = dir.as_os_str().encode_wide().collect();
+    ensure_windows_directory(&NativeDirectoryOps, &path)
 }
 
 /// 检查目标文件路径及其父目录（含祖父目录若存在）均非符号链接（仅 Windows 路径使用）。
@@ -793,6 +810,142 @@ fn remove_file_unix(path: &Path) -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// Windows directory walk, with a backend that can also be exercised off Windows
+// ---------------------------------------------------------------------------
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DirectoryId {
+    volume: u64,
+    file_id: [u8; 16],
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+enum DirectoryState {
+    Directory(DirectoryId),
+    ReparsePoint,
+    NotDirectory,
+}
+
+#[cfg(any(windows, test))]
+trait WindowsDirectoryOps {
+    type Handle;
+
+    fn open_root(&self, root: &[u16]) -> io::Result<Self::Handle>;
+    fn state(&self, dir: &Self::Handle) -> io::Result<DirectoryState>;
+    fn open_dir(&self, parent: &Self::Handle, name: &[u16]) -> io::Result<Option<Self::Handle>>;
+    fn open_or_create_dir(&self, parent: &Self::Handle, name: &[u16]) -> io::Result<Self::Handle>;
+}
+
+#[cfg(any(windows, test))]
+fn validate_windows_dir_name(name: &[u16]) -> io::Result<()> {
+    if !(1..=255).contains(&name.len())
+        || matches!(name.last(), Some(32 | 46))
+        || name.iter().any(|&c| {
+            matches!(c, 0..=31 | 34 | 42 | 47 | 58 | 60 | 62 | 63 | 92 | 124)
+        })
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    // Reject DOS device aliases, including aliases followed by an extension.
+    let stem = String::from_utf16_lossy(name.split(|&c| c == 46).next().unwrap_or_default());
+    let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'] | [0xc2, 0xb2 | 0xb3 | 0xb9]))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn checked_dir_id<F: WindowsDirectoryOps>(fs: &F, dir: &F::Handle) -> io::Result<DirectoryId> {
+    match fs.state(dir)? {
+        DirectoryState::Directory(id) if id.file_id != [0; 16] => Ok(id),
+        DirectoryState::Directory(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "directory has no verifiable file ID",
+        )),
+        DirectoryState::ReparsePoint => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "directory component is a reparse point",
+        )),
+        DirectoryState::NotDirectory => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path component is not a directory",
+        )),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn verify_windows_dir_chain<F: WindowsDirectoryOps>(
+    fs: &F,
+    chain: &[(F::Handle, DirectoryId)],
+) -> io::Result<()> {
+    for (dir, id) in chain {
+        if checked_dir_id(fs, dir)? != *id {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "directory identity changed",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn ensure_windows_directory<F: WindowsDirectoryOps>(fs: &F, path: &[u16]) -> io::Result<()> {
+    // Keep the root separator even for verbatim drives: `\\?\C:` is a device.
+    let (drive, root_len, verbatim) = match path {
+        [92, 92, 63, 92, drive, 58, 92, ..] => (*drive, 7, true),
+        [drive, 58, 47 | 92, ..] => (*drive, 3, false),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    if !matches!(drive, 65..=90 | 97..=122) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut root = path[..root_len].to_vec();
+    root[root_len - 1] = 92;
+    let names = path[root_len..]
+        .split(|&c| c == 92 || (!verbatim && c == 47))
+        .filter(|name| !name.is_empty());
+    for name in names.clone() {
+        validate_windows_dir_name(name)?;
+    }
+
+    let root = fs.open_root(&root)?;
+    let root_id = checked_dir_id(fs, &root)?;
+    // Keep all ancestors open without delete sharing until traversal finishes.
+    let mut chain = vec![(root, root_id)];
+    for name in names {
+        verify_windows_dir_chain(fs, &chain)?;
+        let (parent, _) = chain.last().expect("chain contains the volume root");
+        let child = match fs.open_dir(parent, name)? {
+            Some(dir) => dir,
+            None => {
+                // A miss is not permission to create if any ancestor has drifted.
+                verify_windows_dir_chain(fs, &chain)?;
+                fs.open_or_create_dir(parent, name)?
+            }
+        };
+        let id = checked_dir_id(fs, &child)?;
+        if id.volume != root_id.volume {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "directory left the root volume",
+            ));
+        }
+        chain.push((child, id));
+    }
+    verify_windows_dir_chain(fs, &chain)
+}
+
+// ---------------------------------------------------------------------------
 // Windows：路径校验 + 句柄级重解析点校验 + MoveFileExW 原子替换
 // ---------------------------------------------------------------------------
 
@@ -861,11 +1014,8 @@ fn wide(p: &Path) -> Vec<u16> {
         .collect()
 }
 
-/// 对**已打开句柄自身**执行 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验：
-/// 返回 `file_attributes`；若该句柄为重解析点返回 `PermissionDenied`。
-/// 直接作用于最终用于读/写的同一个句柄，不依赖第二次路径解析。
 #[cfg(windows)]
-fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Result<u32> {
+fn handle_attribute_tag(h: *mut core::ffi::c_void) -> io::Result<FileAttributeTagInfo> {
     let mut info = FileAttributeTagInfo {
         file_attributes: 0,
         reparse_tag: 0,
@@ -881,6 +1031,15 @@ fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Resul
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(info)
+}
+
+/// 对**已打开句柄自身**执行 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验：
+/// 返回 `file_attributes`；若该句柄为重解析点返回 `PermissionDenied`。
+/// 直接作用于最终用于读/写的同一个句柄，不依赖第二次路径解析。
+#[cfg(windows)]
+fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Result<u32> {
+    let info = handle_attribute_tag(h)?;
     if info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -888,6 +1047,150 @@ fn assert_handle_not_reparse(h: *mut core::ffi::c_void, what: &str) -> io::Resul
         ));
     }
     Ok(info.file_attributes)
+}
+
+#[cfg(windows)]
+const FILE_TYPE_DISK: u32 = 1;
+
+#[cfg(windows)]
+const DIRECTORY_ACCESS: winfile::FILE_ACCESS_RIGHTS = winfile::FILE_ACCESS_RIGHTS(
+    winfile::FILE_TRAVERSE.0 | winfile::FILE_READ_ATTRIBUTES.0 | winfile::SYNCHRONIZE.0,
+);
+
+#[cfg(windows)]
+struct NativeDirectoryOps;
+
+#[cfg(windows)]
+impl WindowsDirectoryOps for NativeDirectoryOps {
+    type Handle = fs::File;
+
+    fn open_root(&self, root: &[u16]) -> io::Result<fs::File> {
+        let root = OsString::from_wide(root);
+        let dir = fs::OpenOptions::new()
+            .access_mode(DIRECTORY_ACCESS.0)
+            .share_mode(FILE_SHARE_ALL & !FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(Path::new(&root))?;
+
+        // A drive letter can be a SUBST alias for a subdirectory. The open
+        // handle must name the volume itself, in the form \\?\Volume{GUID}\.
+        let mut resolved = [0; 64];
+        let len = unsafe {
+            winfile::GetFinalPathNameByHandleW(
+                HANDLE(dir.as_raw_handle()),
+                &mut resolved,
+                winfile::GETFINALPATHNAMEBYHANDLE_FLAGS(
+                    winfile::VOLUME_NAME_GUID.0 | winfile::FILE_NAME_OPENED.0,
+                ),
+            )
+        } as usize;
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if !(len == 48 || len == 49 && resolved[48] == 92)
+            || !resolved[..11].iter().copied().eq(r"\\?\Volume{".encode_utf16())
+            || resolved[47] != 125
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "drive is not a volume root",
+            ));
+        }
+        Ok(dir)
+    }
+
+    fn state(&self, dir: &fs::File) -> io::Result<DirectoryState> {
+        let handle = dir.as_raw_handle();
+        let info = handle_attribute_tag(handle)?;
+        if info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || info.reparse_tag != 0 {
+            return Ok(DirectoryState::ReparsePoint);
+        }
+        if info.file_attributes & FILE_ATTRIBUTE_DIRECTORY == 0
+            || unsafe { GetFileType(handle) } != FILE_TYPE_DISK
+        {
+            return Ok(DirectoryState::NotDirectory);
+        }
+
+        let mut id = winfile::FILE_ID_INFO::default();
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                winfile::FileIdInfo.0,
+                (&mut id as *mut winfile::FILE_ID_INFO).cast(),
+                std::mem::size_of_val(&id) as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(DirectoryState::Directory(DirectoryId {
+            volume: id.VolumeSerialNumber,
+            file_id: id.FileId.Identifier,
+        }))
+    }
+
+    fn open_dir(&self, parent: &fs::File, name: &[u16]) -> io::Result<Option<fs::File>> {
+        open_windows_directory_at(parent, name, ntfile::FILE_OPEN)
+    }
+
+    fn open_or_create_dir(&self, parent: &fs::File, name: &[u16]) -> io::Result<fs::File> {
+        open_windows_directory_at(parent, name, ntfile::FILE_OPEN_IF)?
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+}
+
+#[cfg(windows)]
+fn open_windows_directory_at(
+    parent: &fs::File,
+    name: &[u16],
+    disposition: ntfile::NTCREATEFILE_CREATE_DISPOSITION,
+) -> io::Result<Option<fs::File>> {
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+    const OBJ_DONT_REPARSE: u32 = 0x1000;
+    let len = u16::try_from(std::mem::size_of_val(name)).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let name = UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: PWSTR(name.as_ptr().cast_mut()),
+    };
+    let object = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: HANDLE(parent.as_raw_handle()),
+        ObjectName: &name,
+        // Refuse to follow a reparse even if one appears after verification.
+        Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+        ..Default::default()
+    };
+    let mut handle = HANDLE::default();
+    let mut io = IO_STATUS_BLOCK::default();
+    let status = unsafe {
+        ntfile::NtCreateFile(
+            &mut handle,
+            DIRECTORY_ACCESS,
+            &object,
+            &mut io,
+            None,
+            winfile::FILE_ATTRIBUTE_NORMAL,
+            winfile::FILE_SHARE_READ | winfile::FILE_SHARE_WRITE,
+            disposition,
+            ntfile::FILE_DIRECTORY_FILE
+                | ntfile::FILE_OPEN_REPARSE_POINT
+                | ntfile::FILE_SYNCHRONOUS_IO_NONALERT,
+            None,
+            0,
+        )
+    };
+    if disposition == ntfile::FILE_OPEN
+        && matches!(status, STATUS_OBJECT_NAME_NOT_FOUND | STATUS_NO_SUCH_FILE)
+    {
+        return Ok(None);
+    }
+    if status.0 < 0 {
+        return Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status.0) } as i32,
+        ));
+    }
+    Ok(Some(unsafe { fs::File::from_raw_handle(handle.0) }))
 }
 
 #[cfg(windows)]
@@ -914,7 +1217,6 @@ const FILE_SHARE_DELETE: u32 = 0x4;
 
 #[cfg(windows)]
 fn check_windows_read_handle(file: &fs::File, directory: bool) -> io::Result<()> {
-    const FILE_TYPE_DISK: u32 = 1;
     let handle = file.as_raw_handle();
     let attrs = assert_handle_not_reparse(handle, "scan entry")?;
     if (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
@@ -1582,6 +1884,178 @@ pub fn remove_file_no_symlink(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    type DirectoryCall = (&'static str, usize, String);
+
+    #[derive(Default)]
+    struct DirectoryModel {
+        states: RefCell<Vec<DirectoryState>>,
+        entries: RefCell<BTreeMap<(usize, String), usize>>,
+        calls: RefCell<Vec<DirectoryCall>>,
+        roots: RefCell<Vec<String>>,
+        junction: Option<(usize, usize)>,
+        drift_on_miss: Option<(usize, DirectoryId)>,
+    }
+
+    impl DirectoryModel {
+        fn new() -> Self {
+            Self {
+                states: RefCell::new(vec![Self::directory(0)]),
+                ..Self::default()
+            }
+        }
+
+        fn directory(handle: usize) -> DirectoryState {
+            DirectoryState::Directory(DirectoryId {
+                volume: 1,
+                file_id: (handle as u128 + 1).to_le_bytes(),
+            })
+        }
+
+        fn add_dir(&self, parent: usize, name: &str) -> usize {
+            let mut states = self.states.borrow_mut();
+            let handle = states.len();
+            states.push(Self::directory(handle));
+            assert!(self
+                .entries
+                .borrow_mut()
+                .insert((parent, name.into()), handle)
+                .is_none());
+            handle
+        }
+
+        fn resolved_parent(&self, parent: usize) -> usize {
+            match self.junction {
+                Some((junction, target)) if parent == junction => target,
+                _ => parent,
+            }
+        }
+
+        fn walk(&self, path: &str) -> io::Result<()> {
+            ensure_windows_directory(self, &path.encode_utf16().collect::<Vec<_>>())
+        }
+    }
+
+    impl WindowsDirectoryOps for DirectoryModel {
+        type Handle = usize;
+
+        fn open_root(&self, root: &[u16]) -> io::Result<usize> {
+            self.roots.borrow_mut().push(String::from_utf16(root).unwrap());
+            Ok(0)
+        }
+
+        fn state(&self, dir: &usize) -> io::Result<DirectoryState> {
+            Ok(self.states.borrow()[*dir])
+        }
+
+        fn open_dir(&self, parent: &usize, name: &[u16]) -> io::Result<Option<usize>> {
+            let name = String::from_utf16(name).unwrap();
+            self.calls.borrow_mut().push(("open", *parent, name.clone()));
+            let entry = self.entries.borrow()
+                .get(&(self.resolved_parent(*parent), name))
+                .copied();
+            if entry.is_none() {
+                if let Some((ancestor, identity)) = self.drift_on_miss {
+                    self.states.borrow_mut()[ancestor] = DirectoryState::Directory(identity);
+                }
+            }
+            Ok(entry)
+        }
+
+        fn open_or_create_dir(&self, parent: &usize, name: &[u16]) -> io::Result<usize> {
+            let name = String::from_utf16(name).unwrap();
+            self.calls.borrow_mut().push(("create", *parent, name.clone()));
+            Ok(self.add_dir(self.resolved_parent(*parent), &name))
+        }
+    }
+
+    #[test]
+    fn directory_walk_rejects_a_high_junction_or_invalid_ancestor_without_side_effects() {
+        use io::ErrorKind::{InvalidInput, PermissionDenied};
+        for (state, kind) in [
+            (DirectoryState::ReparsePoint, PermissionDenied),
+            (DirectoryState::NotDirectory, InvalidInput),
+            (DirectoryState::Directory(DirectoryId { volume: 2, file_id: [7; 16] }), PermissionDenied),
+        ] {
+            let mut fs = DirectoryModel::new();
+            let ancestor = fs.add_dir(0, "ancestor");
+            let target = fs.add_dir(0, "target");
+            fs.junction = Some((ancestor, target));
+            fs.states.borrow_mut()[ancestor] = state;
+            let target_child = fs.add_dir(target, "unchanged");
+            fs.add_dir(target_child, "nested");
+            let before = fs.entries.borrow().clone();
+
+            let result = fs.walk(r"\\?\C:\ancestor\missing_parent\missing_child");
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert_eq!(*fs.calls.borrow(), [("open", 0, "ancestor".to_owned())]);
+            assert_eq!(*fs.entries.borrow(), before);
+        }
+    }
+
+    #[test]
+    fn directory_walk_rejects_high_ancestor_identity_drift_before_creating() {
+        for identity in [
+            DirectoryId { volume: 2, file_id: 2u128.to_le_bytes() },
+            DirectoryId { volume: 1, file_id: [7; 16] },
+        ] {
+            let mut fs = DirectoryModel::new();
+            let ancestor = fs.add_dir(0, "ancestor");
+            let parent = fs.add_dir(ancestor, "verified");
+            fs.drift_on_miss = Some((ancestor, identity));
+            let before = fs.entries.borrow().clone();
+
+            let result = fs.walk(r"\\?\C:\ancestor\verified\missing_parent\missing_child");
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(*fs.calls.borrow(), [
+                ("open", 0, "ancestor".to_owned()),
+                ("open", ancestor, "verified".to_owned()),
+                ("open", parent, "missing_parent".to_owned()),
+            ]);
+            assert_eq!(*fs.entries.borrow(), before);
+        }
+    }
+
+    #[test]
+    fn directory_walk_keeps_the_verbatim_root_and_creates_relative_to_each_parent() {
+        let fs = DirectoryModel::new();
+        let parent = fs.add_dir(0, "existing");
+        fs.walk(r"\\?\C:\existing\missing_parent\missing_child").unwrap();
+
+        let entries = fs.entries.borrow();
+        let created_parent = entries[&(parent, "missing_parent".to_owned())];
+        assert!(entries.contains_key(&(created_parent, "missing_child".to_owned())));
+        assert_eq!(entries.len(), 3);
+        assert_eq!(*fs.roots.borrow(), [r"\\?\C:\"]);
+        assert_eq!(*fs.calls.borrow(), [
+            ("open", 0, "existing".to_owned()),
+            ("open", parent, "missing_parent".to_owned()),
+            ("create", parent, "missing_parent".to_owned()),
+            ("open", created_parent, "missing_child".to_owned()),
+            ("create", created_parent, "missing_child".to_owned()),
+        ]);
+    }
+
+    #[test]
+    fn directory_walk_rejects_invalid_path_syntax_before_opening_or_creating() {
+        let fs = DirectoryModel::new();
+        for path in [
+            r"\\?\C:",
+            r"C:relative",
+            r"C:\missing\..\child",
+            r"\\?\C:\missing\child/other",
+            r"\\?\C:\missing\name:stream",
+            r"C:\missing\CON.txt",
+            r"C:\missing\name.",
+        ] {
+            assert_eq!(fs.walk(path).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{path}");
+        }
+        assert!(fs.roots.borrow().is_empty());
+        assert!(fs.calls.borrow().is_empty());
+        assert!(fs.entries.borrow().is_empty());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1763,22 +2237,23 @@ mod tests {
             .any(|e| e.file_name().to_string_lossy().contains(".tmp")));
     }
 
+    #[cfg(windows)]
+    fn mk_junction(link: &Path, target: &Path) {
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+    }
+
     /// Windows 静态 junction（目录联接）拒止：`file_type().is_symlink()` 覆盖不到的重解析点，
     /// 由句柄级 `GetFileInformationByHandleEx(FileAttributeTagInfo)` 校验拦截；
     /// 仅静态校验，不构成并发 TOCTOU 竞态证明。
     #[cfg(windows)]
     #[test]
     fn windows_rejects_junction_reparse_points() {
-        fn mk_junction(link: &Path, target: &Path) {
-            let status = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .status()
-                .unwrap();
-            assert!(status.success(), "mklink /J failed");
-        }
-
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("vibepaw").join("real");
         fs::create_dir_all(&real).unwrap();
@@ -1815,6 +2290,53 @@ mod tests {
         let mut bytes = Vec::new();
         child.open_file(OsStr::new("fixture")).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"ok");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ensure_secure_dir_refuses_a_high_junction_without_creating_descendants() {
+        fn snapshot_tree(root: &Path) -> Vec<PathBuf> {
+            let mut dirs = vec![root.to_path_buf()];
+            let mut entries = Vec::new();
+            while let Some(dir) = dirs.pop() {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    if entry.file_type().unwrap().is_dir() {
+                        dirs.push(path.clone());
+                    }
+                    entries.push(path);
+                }
+            }
+            entries.sort_unstable();
+            entries
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let verbatim = temp.path().canonicalize().unwrap();
+        let units: Vec<_> = verbatim.as_os_str().encode_wide().collect();
+        assert!(units.starts_with(&[92, 92, 63, 92]));
+        let plain = PathBuf::from(OsString::from_wide(&units[4..]));
+        let target = plain.join("target");
+        fs::create_dir(&target).unwrap();
+        mk_junction(&plain.join("ancestor_junction"), &target);
+        assert!(snapshot_tree(&target).is_empty());
+
+        for (root, control) in [(&verbatim, "verbatim_control"), (&plain, "plain_control")] {
+            let clean = root.join(control).join("missing_parent").join("missing_child");
+            ensure_secure_dir(&clean).unwrap();
+            assert!(clean.is_dir());
+
+            let nested = root
+                .join("ancestor_junction")
+                .join("missing_parent")
+                .join("missing_child");
+            assert!(ensure_secure_dir(&nested).is_err(), "accepted {nested:?}");
+            assert!(
+                snapshot_tree(&target).is_empty(),
+                "changed the junction target for {nested:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
