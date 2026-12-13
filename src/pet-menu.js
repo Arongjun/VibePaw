@@ -61,6 +61,12 @@ const AGENT_PET_PROMPT =
 
 const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+if (resolveAutostartLocale() === "en") {
+  const tryInput = menuEl.querySelector('[data-act="try-input"]');
+  tryInput.querySelector("span").textContent = "Try it";
+  tryInput.title = "Test keyboard and mouse on this device";
+  tryInput.setAttribute("aria-label", tryInput.title);
+}
 const DEFAULT_IMPORT_HINT = "粘贴工坊链接 (#pet=vp1...)、广场领养码 (VP-XXXXXX)、分享文案或 JSON：";
 let osThemeHint = null;
 let moreOpen = false;

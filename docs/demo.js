@@ -14,6 +14,7 @@ import {
   detectPlatform,
   detectPlatformSync,
   fetchDownloadManifest,
+  applyDownloadAnchor,
   getDownloadCards,
   resolveDownloadPlan,
 } from "./download-helper.js";
@@ -222,6 +223,7 @@ const I18N = {
     dlCardWinSub: "原生安装向导 · 17 态动态指针、精简托盘菜单与多源自动更新",
     dlCardGithubPrimary: "⬇ GitHub 官方下载",
     dlCardDirect: "⚡ 国内优化直连",
+    dlMirrorPending: "镜像待同步",
     dlCopyShort: "复制",
     dlCopiedShort: "已复制 ✓",
     dlMacDrawerTitle: "macOS 一行免隔离直装 · 解除「已损坏」与升级重授权",
@@ -434,6 +436,7 @@ const I18N = {
     dlCardWinSub: "Native installer · 17-state animated cursors, compact tray menu & reliable auto-updates",
     dlCardGithubPrimary: "⬇ GitHub Official",
     dlCardDirect: "⚡ Direct CDN Mirror",
+    dlMirrorPending: "Mirror syncing",
     dlCopyShort: "Copy",
     dlCopiedShort: "Copied ✓",
     dlMacDrawerTitle: "macOS 1-Line Install, Unblock & Post-Upgrade Auth",
@@ -538,6 +541,10 @@ function selectOsTab(tabKey, { byUser = false } = {}) {
   });
   osTabPanels.forEach((panel) => {
     panel.hidden = panel.dataset.dlPanel !== tabKey;
+    if (!panel.hidden && panel.dataset.versionTag) {
+      if (navVersionBadge) navVersionBadge.textContent = panel.dataset.versionTag;
+      if (dlBandVerEl) dlBandVerEl.textContent = panel.dataset.versionTag;
+    }
   });
 }
 
@@ -556,8 +563,6 @@ function formatHeroDownloadLabel(plan) {
 function renderSmartDownload() {
   if (!smartDl.ready) return;
   const plan = resolveDownloadPlan(smartDl.platform, smartDl.manifest, lang);
-  if (navVersionBadge && plan.versionTag) navVersionBadge.textContent = plan.versionTag;
-  if (dlBandVerEl && plan.versionTag) dlBandVerEl.textContent = plan.versionTag;
   if (heroDownloadEl) {
     heroDownloadEl.textContent = formatHeroDownloadLabel(plan);
     heroDownloadEl.href = "#downloads";
@@ -570,14 +575,12 @@ function renderSmartDownload() {
   osTabButtons.forEach((btn) => {
     btn.classList.toggle("is-recommended", btn.dataset.osTab === recKey);
   });
-  if (!smartDl.userPickedTab) {
-    selectOsTab(recKey, { byUser: false });
-  }
 
   const cards = getDownloadCards(smartDl.manifest);
   for (const item of cards) {
     const panel = document.querySelector(`[data-dl-panel="${item.key}"]`);
     if (!panel) continue;
+    panel.dataset.versionTag = item.versionTag;
     const ghLinkEl = panel.querySelector(`[data-dl-github="${item.key}"]`);
     if (ghLinkEl && item.githubHref) {
       ghLinkEl.href = item.githubHref;
@@ -585,20 +588,23 @@ function renderSmartDownload() {
       ghLinkEl.setAttribute("rel", "noopener");
     }
     const directLinkEl = panel.querySelector(`[data-dl-direct="${item.key}"]`);
-    if (directLinkEl && item.directHref) {
-      directLinkEl.href = item.directHref;
-      directLinkEl.removeAttribute("target");
-      directLinkEl.setAttribute("rel", "noopener");
+    if (directLinkEl) {
+      applyDownloadAnchor(directLinkEl, { href: item.directHref, isDirect: true });
+      const label = directLinkEl.querySelector("span");
+      if (label) label.textContent = item.directHref ? I18N[lang].dlCardDirect : I18N[lang].dlMirrorPending;
     }
     const fileEl = panel.querySelector(`[data-dl-file="${item.key}"]`);
     if (fileEl && item.filename) {
       fileEl.textContent = item.filename;
     }
     const copyBtn = panel.querySelector(`[data-dl-copy="${item.key}"]`);
-    if (copyBtn && item.directHref) {
-      copyBtn.dataset.copyUrl = item.directHref;
+    if (copyBtn) {
+      copyBtn.hidden = copyBtn.disabled = !item.directHref;
+      if (item.directHref) copyBtn.dataset.copyUrl = item.directHref;
+      else delete copyBtn.dataset.copyUrl;
     }
   }
+  selectOsTab(smartDl.userPickedTab ? smartDl.activeTab : recKey);
 }
 
 function initSmartDownload() {

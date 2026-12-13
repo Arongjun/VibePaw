@@ -3773,6 +3773,7 @@ export function createNaiwaLive(canvas) {
 
   function frame(state = {}) {
     if (disposed) return;
+    let drewKeyTap = false;
     const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) if (t - at > 3500) release(label);
     const dt = Math.min(0.11, Math.max(0.001, (t - lastTick) / 1000));
@@ -4079,6 +4080,7 @@ export function createNaiwaLive(canvas) {
       }
       // 打字：键位击打（抬起 → 落键）
       if (show && arm.tapAt > -1e8 && (since < STRIKE || arm.keys.size)) {
+        if (since > 0 && arm.tapAt >= state.checkTapSince && kbVis > 0.35) drewKeyTap = true;
         worldToBody(arm.worldX, KEY_TOP + 0.05, arm.worldZ, tmp);
         const tgt = clampNaiwaTypeTarget(s, tmp);
         if (since < RISE) {
@@ -4333,6 +4335,7 @@ export function createNaiwaLive(canvas) {
       camera.lookAt(CAM_LOOK);
     }
     restoreDeskReveal();
+    return drewKeyTap;
   }
 
   function computeHit() {

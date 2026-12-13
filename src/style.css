@@ -1210,6 +1210,17 @@ body.resolved-dark .menu {
   object-fit: cover;
   box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22);
 }
+.menu button.try-input {
+  font-size: 11px;
+  font-weight: 680;
+  color: var(--pm-accent-fg);
+  padding: 4px 8px;
+  gap: 4px;
+  border-radius: 999px;
+  background: var(--pm-accent-bg);
+  white-space: nowrap;
+}
+.menu button.try-input:hover { background: var(--pm-accent-hover); }
 .ver-pill,
 .menu button.ver-pill {
   width: auto;
@@ -2750,6 +2761,11 @@ button.on .dot::after { transform: translateX(11px); }
 .pet-bubble.cheer .pb-sender {
   background: var(--hud-bubble-cheer-sender-bg);
   color: var(--hud-bubble-cheer-sender-fg);
+}
+.pet-bubble.input-check .pb-text {
+  white-space: pre-line;
+  text-align: center;
+  display: block;
 }
 .pb-text {
   word-break: break-word;

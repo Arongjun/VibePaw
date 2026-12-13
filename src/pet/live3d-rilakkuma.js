@@ -1406,6 +1406,7 @@ export function createRilakkumaLive(canvas) {
   let disposed = false;
   function frame(state = {}) {
     if (disposed) return;
+    let drewKeyTap = false;
     const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) {
       if (t - at > 3500) release(label);
@@ -1780,12 +1781,14 @@ export function createRilakkumaLive(canvas) {
       const otherActive = t - pawRig[otherSide].tapAt < STRIKE + 40;
 
       if (show && since < RISE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
         const u = since / RISE;
         p.pos.lerpVectors(p.from, p.to, smooth(0, 1, u));
         p.pos.y += Math.sin(u * Math.PI) * 0.25;
         p.pos.x += sSign * Math.sin(u * Math.PI) * 0.09;
       } else if (show && since < STRIKE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         worldToUpperClamped(side, p.worldX, KEY_TOP + 0.05, p.worldZ, p.to);
         if (!p.landed) {
           p.landed = true;
@@ -1905,6 +1908,7 @@ export function createRilakkumaLive(canvas) {
     kbReveal.apply(show, dt);
     renderer.render(scene, camera);
     kbReveal.restore();
+    return drewKeyTap;
   }
 
   function dispose() {

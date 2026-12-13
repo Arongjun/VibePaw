@@ -776,7 +776,7 @@ function renderWorkshopDownload() {
     sbGetAppEl.textContent = dict.sbGetApp;
   }
   applyDownloadAnchor(gmDownloadEl, plan, plan.workshopLabel);
-  if (gmDirectDownloadEl && plan.secondaryHref) {
+  if (gmDirectDownloadEl) {
     applyDownloadAnchor(
       gmDirectDownloadEl,
       {

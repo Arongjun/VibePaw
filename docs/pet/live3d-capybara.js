@@ -4113,6 +4113,15 @@ export function createCapybaraLive(canvas) {
     if (!label) return null;
     const now = performance.now();
     pacing.notifyInteraction(now);
+    if (label === "keyboard-activity") {
+      // The privacy gate supplied activity only. Alternate decorative targets
+      // without lighting a key, holding a key, or displaying a key badge.
+      const side = mouseNow || lastSide === "L" ? "R" : "L";
+      const target = keyList.find(k => k.label === (side === "R" ? "f" : "j"));
+      if (!target) return null;
+      strike(pawRig[side], target.x, target.z);
+      return { strike: true };
+    }
     held.add(label);
     heldAt.set(label, now);
     const pick = choose(label, mouseNow);
@@ -4166,6 +4175,7 @@ export function createCapybaraLive(canvas) {
   let disposed = false;
   function frame(state = {}) {
     if (disposed) return;
+    let drewKeyTap = false;
     const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) {
       if (t - at > 3500) release(label);
@@ -5044,6 +5054,7 @@ export function createCapybaraLive(canvas) {
       let wristPitchTarget = 0;
 
       if (show && p.tapAt > -1e8 && since < RISE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         worldToUpperClamped(side, p.worldX, KEY_TOP + 0.04, p.worldZ, p.to);
         const u = since / RISE;
         p.pos.lerpVectors(p.from, p.to, smooth(0, 1, u));
@@ -5052,6 +5063,7 @@ export function createCapybaraLive(canvas) {
         wristPitchTarget = 0.26;
         pawsMoving = true;
       } else if (show && p.tapAt > -1e8 && since < STRIKE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         worldToUpperClamped(side, p.worldX, KEY_TOP + 0.04, p.worldZ, p.to);
         if (!p.landed) {
           p.landed = true;
@@ -5534,6 +5546,7 @@ export function createCapybaraLive(canvas) {
       camera.updateMatrixWorld(true);
     }
     kbReveal.restore();
+    return drewKeyTap;
   }
 
   function dispose() {

@@ -38,7 +38,14 @@ export const BUILTIN_FALLBACK_MANIFEST = Object.freeze({
   }),
 });
 
-const VERSION_RE = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const VERSION_RE = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/;
+const MIRROR_BASE = "https://dl.vibepaw.app/releases";
+const MIRROR_ALIASES = {
+  mac_arm64: "https://dl.vibepaw.app/latest/VibePaw-macOS-arm64.dmg",
+  mac_intel: "https://dl.vibepaw.app/latest/VibePaw-macOS-intel.dmg",
+  windows_x64: "https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe",
+};
+const PLATFORM_KEYS = Object.keys(MIRROR_ALIASES);
 
 /**
  * 校验外部下载地址是否处于严格白名单内：
@@ -81,9 +88,33 @@ export function isAllowedDownloadUrl(raw) {
  * 将版本号格式化为统一的 `vX.Y.Z` 展示标签；异常/非法字符串返回空串。
  */
 export function formatVersionTag(raw) {
-  if (typeof raw !== "string") return "";
+  if (typeof raw !== "string" || raw.length > 128) return "";
   const m = raw.trim().match(VERSION_RE);
-  return m ? `v${m[1]}` : "";
+  if (!m) return "";
+  const pre = m[1].split(/-(.*)/)[1];
+  if (pre?.split(".").some((id) => /^0\d+$/.test(id))) return "";
+  return `v${m[1]}`;
+}
+
+// Only compare validated tags. Numeric identifiers are not lexicographic (1.10 > 1.9).
+function compareTags(a, b) {
+  const [aCore, aPre] = a.slice(1).split(/-(.*)/);
+  const [bCore, bPre] = b.slice(1).split(/-(.*)/);
+  const compareParts = (left, right) => {
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+      const x = left[i], y = right[i];
+      if (x === y) continue;
+      const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+      if (nx !== ny) return nx ? -1 : 1;
+      if (nx && x.length !== y.length) return x.length - y.length;
+      return x < y ? -1 : 1;
+    }
+    return left.length - right.length;
+  };
+  const core = compareParts(aCore.split("."), bCore.split("."));
+  if (core || aPre === bPre) return core;
+  if (!aPre || !bPre) return aPre ? -1 : 1;
+  return compareParts(aPre.split("."), bPre.split("."));
 }
 
 /**
@@ -243,6 +274,16 @@ export async function detectPlatform(env = null) {
   return detectPlatformCore(nav, highEntropyArch, env);
 }
 
+// Require the correct host, tag, filename and architecture together. A valid
+// installer for a different platform is not a valid fallback for this one.
+function mirrorTag(href, key) {
+  if (!isAllowedDownloadUrl(href)) return "";
+  const tag = formatVersionTag(new URL(href).pathname.split("/")[2]);
+  if (!tag) return "";
+  const expected = buildGithubDownloads(tag)[key].replace(GITHUB_RELEASE_DOWNLOAD_BASE, MIRROR_BASE);
+  return href === expected ? tag : "";
+}
+
 /**
  * 解析并安全清洗 downloads.json 清单；仅保留通过严格白名单校验的下载地址。
  * 自动按最新版本号派生对应的精确 GitHub Releases 下载地址。
@@ -251,51 +292,26 @@ export async function detectPlatform(env = null) {
 export function parseDownloadManifest(raw) {
   if (!raw || typeof raw !== "object") return null;
 
-  const downloadsRaw = raw.downloads && typeof raw.downloads === "object" ? raw.downloads : {};
-  const aliasesRaw = raw.aliases && typeof raw.aliases === "object" ? raw.aliases : {};
-  const githubRaw =
-    raw.githubDownloads && typeof raw.githubDownloads === "object"
-      ? raw.githubDownloads
-      : (raw.github_downloads && typeof raw.github_downloads === "object" ? raw.github_downloads : {});
-
-  const pickSafe = (key) => {
-    const primary = downloadsRaw[key];
-    if (isAllowedDownloadUrl(primary)) return primary.trim();
-    const alias = aliasesRaw[key];
-    if (isAllowedDownloadUrl(alias)) return alias.trim();
-    return "";
-  };
-
-  const downloads = {
-    mac_arm64: pickSafe("mac_arm64"),
-    mac_intel: pickSafe("mac_intel"),
-    windows_x64: pickSafe("windows_x64"),
-  };
-
-  if (!downloads.mac_arm64 && !downloads.mac_intel && !downloads.windows_x64) {
-    return null;
+  const tags = [raw.version, raw.tag, raw.versionTag].filter((v) => v != null).map(formatVersionTag);
+  const [versionTag] = tags;
+  if (!versionTag || tags.some((tag) => tag !== versionTag)) return null;
+  const downloads = {};
+  for (const key of PLATFORM_KEYS) {
+    const href = raw.downloads?.[key];
+    if (mirrorTag(href, key)) downloads[key] = href;
+    else if (href === MIRROR_ALIASES[key] || raw.aliases?.[key] === MIRROR_ALIASES[key]) {
+      downloads[key] = MIRROR_ALIASES[key];
+    } else downloads[key] = "";
   }
-
-  const versionTag = formatVersionTag(raw.version) || formatVersionTag(raw.tag) || formatVersionTag(raw.versionTag);
-  const derivedGithub = buildGithubDownloads(versionTag);
-  const pickSafeGithub = (key) => {
-    const explicit = githubRaw[key];
-    if (isAllowedDownloadUrl(explicit)) return explicit.trim();
-    const derived = derivedGithub[key];
-    if (isAllowedDownloadUrl(derived)) return derived;
-    return "";
-  };
+  if (!Object.values(downloads).some(Boolean)) return null;
 
   return {
-    version: versionTag ? versionTag.slice(1) : "",
+    version: versionTag.slice(1),
     versionTag,
     pubDate: typeof raw.pub_date === "string" ? raw.pub_date : (typeof raw.pubDate === "string" ? raw.pubDate : ""),
     downloads,
-    githubDownloads: {
-      mac_arm64: pickSafeGithub("mac_arm64"),
-      mac_intel: pickSafeGithub("mac_intel"),
-      windows_x64: pickSafeGithub("windows_x64"),
-    },
+    // Mirror metadata must never redirect the official channel.
+    githubDownloads: buildGithubDownloads(versionTag),
   };
 }
 
@@ -303,8 +319,34 @@ export function parseDownloadManifest(raw) {
  * 获取当前有效直连清单：若传入清单缺失或无任何有效直链，自动使用内置 BUILTIN_FALLBACK_MANIFEST。
  */
 export function getEffectiveManifest(manifest) {
+  const base = BUILTIN_FALLBACK_MANIFEST;
+  if (!manifest || manifest === base) return base;
   const parsed = parseDownloadManifest(manifest);
-  return parsed || BUILTIN_FALLBACK_MANIFEST;
+  if (!parsed) return base;
+
+  const downloads = { ...base.downloads };
+  const githubDownloads = { ...base.githubDownloads };
+  const versionTags = {};
+  let versionTag = base.versionTag;
+  for (const key of PLATFORM_KEYS) {
+    versionTags[key] = base.versionTag;
+    const href = parsed.downloads[key];
+    if (!href) continue;
+    const alias = href === MIRROR_ALIASES[key];
+    const tag = alias ? parsed.versionTag : mirrorTag(href, key);
+    if (compareTags(tag, base.versionTag) < 0) {
+      // Explicitly stale is different from unavailable: do not offer an older
+      // installer, or invent a mirror link that is not yet synced.
+      downloads[key] = "";
+    } else if (!alias && tag === parsed.versionTag && (!tag.includes("-") || base.versionTag.includes("-"))) {
+      // A floating alias cannot prove a newer release. Promote only the
+      // platforms with matching, version-pinned installers.
+      downloads[key] = href;
+      githubDownloads[key] = parsed.githubDownloads[key];
+      versionTags[key] = versionTag = tag;
+    }
+  }
+  return { version: versionTag.slice(1), versionTag, versionTags, downloads, githubDownloads };
 }
 
 /**
@@ -312,26 +354,16 @@ export function getEffectiveManifest(manifest) {
  */
 export function getDownloadCards(manifest = BUILTIN_FALLBACK_MANIFEST) {
   const effective = getEffectiveManifest(manifest);
-  const vTag = effective.versionTag || BUILTIN_FALLBACK_MANIFEST.versionTag;
-  const fallbackDl = BUILTIN_FALLBACK_MANIFEST.downloads;
-  const fallbackGh = BUILTIN_FALLBACK_MANIFEST.githubDownloads;
-  const derivedForVersion = buildGithubDownloads(vTag);
-  const keys = ["mac_arm64", "mac_intel", "windows_x64"];
-
-  return keys.map((key) => {
-    const hasDirect = Boolean(effective.downloads[key]);
-    const directHref = effective.downloads[key] || fallbackDl[key];
-    const ghExplicit = effective.githubDownloads?.[key];
-    const githubHref = hasDirect
-      ? ((isAllowedDownloadUrl(ghExplicit) && ghExplicit) || derivedForVersion[key] || fallbackGh[key] || GITHUB_RELEASES_LATEST_URL)
-      : (fallbackGh[key] || GITHUB_RELEASES_LATEST_URL);
+  return PLATFORM_KEYS.map((key) => {
+    const directHref = effective.downloads[key];
+    const githubHref = effective.githubDownloads[key];
     return {
       key,
       href: githubHref,
       githubHref,
       directHref,
       filename: extractFilenameFromUrl(githubHref) || extractFilenameFromUrl(directHref),
-      versionTag: hasDirect ? vTag : BUILTIN_FALLBACK_MANIFEST.versionTag,
+      versionTag: effective.versionTags?.[key] || effective.versionTag,
     };
   });
 }
@@ -390,11 +422,17 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
   const effectiveManifest = getEffectiveManifest(manifest);
   const dl = effectiveManifest.downloads;
   const gh = effectiveManifest.githubDownloads || BUILTIN_FALLBACK_MANIFEST.githubDownloads;
-  const vTag = effectiveManifest.versionTag || BUILTIN_FALLBACK_MANIFEST.versionTag;
+  const primaryKey = info.os === "windows" ? "windows_x64"
+    : info.os === "macos" ? (info.arch === "x64" ? "mac_intel" : "mac_arm64") : "";
+  const vTag = effectiveManifest.versionTags?.[primaryKey] || effectiveManifest.versionTag;
   const vSuffix = vTag ? ` · ${vTag}` : "";
   const downloadsTarget = resolveDownloadsTarget(options?.downloadsHref);
   const isAnchorTarget = downloadsTarget.startsWith("#");
-  const directLabel = isEn ? "⚡ Direct CDN Mirror" : "⚡ 国内优化直连";
+  const pending = primaryKey && !dl[primaryKey];
+  const directLabel = pending
+    ? (isEn ? "Mirror syncing" : "镜像待同步")
+    : (isEn ? "⚡ Direct CDN Mirror" : "⚡ 国内优化直连");
+  const pendingHint = isEn ? "Mirror not yet synced. Use the official GitHub download." : "镜像尚未同步，请使用 GitHub 官方下载。";
   const githubReleasesLabel = "GitHub Releases";
   const githubOfficialLabel = isEn ? "GitHub Official" : "GitHub 官方下载";
 
@@ -499,7 +537,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
   // macOS (Intel)：主按钮优先 GitHub 精确安装包，次按钮并列提供国内优化直连
   if (info.os === "macos" && info.arch === "x64" && (gh.mac_intel || dl.mac_intel)) {
     const ghHref = pickGhHref("mac_intel");
-    const directHref = pickDirectHref("mac_intel") || BUILTIN_FALLBACK_MANIFEST.downloads.mac_intel;
+    const directHref = pickDirectHref("mac_intel");
     pushPlatformAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)");
     pushPlatformAlt("windows_x64", "Windows 版", "Windows");
     pushAllDownloads();
@@ -511,7 +549,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       directLabel,
       secondaryHref: directHref,
       secondaryLabel: directLabel,
-      secondaryIsDirect: true,
+      secondaryIsDirect: Boolean(directHref),
       isGithubPrimary: true,
       isDirect: false,
       isAnchor: false,
@@ -521,7 +559,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       heroLabel: isEn ? "⬇ GitHub · macOS (Intel)" : "⬇ GitHub 下载 · macOS (Intel)",
       navLabel: isEn ? `Download${vSuffix}` : `GitHub 下载${vSuffix}`,
       workshopLabel: isEn ? `⬇ GitHub · macOS (Intel)${vSuffix}` : `⬇ GitHub 下载 macOS (Intel)${vSuffix}`,
-      hintText: isEn
+      hintText: pending ? pendingHint : isEn
         ? "Official GitHub Releases first — or click 'Direct CDN Mirror' on the right for proxy-free download · Intel Mac .dmg"
         : "默认优先 GitHub 官方源，国内无代理可直接点右侧「国内优化直连」免梯子下载 · Intel Mac .dmg",
       copySiteOnMobile: false,
@@ -533,7 +571,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
   if (info.os === "macos" && (gh.mac_arm64 || dl.mac_arm64)) {
     const archUncertain = !info.confidentArch || info.arch === "unknown";
     const ghHref = pickGhHref("mac_arm64");
-    const directHref = pickDirectHref("mac_arm64") || BUILTIN_FALLBACK_MANIFEST.downloads.mac_arm64;
+    const directHref = pickDirectHref("mac_arm64");
     pushPlatformAlt(
       "mac_intel",
       archUncertain ? "Intel Mac (.dmg)" : "macOS (Intel)",
@@ -549,7 +587,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       directLabel,
       secondaryHref: directHref,
       secondaryLabel: directLabel,
-      secondaryIsDirect: true,
+      secondaryIsDirect: Boolean(directHref),
       isGithubPrimary: true,
       isDirect: false,
       isAnchor: false,
@@ -559,7 +597,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       heroLabel: isEn ? "⬇ GitHub · macOS (M-Series)" : "⬇ GitHub 下载 · macOS (M 芯片)",
       navLabel: isEn ? `Download${vSuffix}` : `GitHub 下载${vSuffix}`,
       workshopLabel: isEn ? `⬇ GitHub · macOS (M-Series)${vSuffix}` : `⬇ GitHub 下载 macOS (M 芯片)${vSuffix}`,
-      hintText: archUncertain
+      hintText: pending ? pendingHint : archUncertain
         ? (isEn
             ? "Official GitHub Releases first — or use 'Direct CDN Mirror' on the right · Recommended for M1–M4; Intel Mac below"
             : "默认优先 GitHub 官方源，国内无代理可直接点右侧「国内优化直连」免梯子下载（默认 M 芯片，Intel Mac 请选下方）")
@@ -574,7 +612,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
   // Windows：主按钮优先 GitHub 精确安装包，次按钮并列提供国内优化直连
   if (info.os === "windows" && (gh.windows_x64 || dl.windows_x64)) {
     const ghHref = pickGhHref("windows_x64");
-    const directHref = pickDirectHref("windows_x64") || BUILTIN_FALLBACK_MANIFEST.downloads.windows_x64;
+    const directHref = pickDirectHref("windows_x64");
     pushPlatformAlt("mac_arm64", "macOS (M 芯片)", "macOS (M-Series)");
     pushPlatformAlt("mac_intel", "macOS (Intel)", "macOS (Intel)");
     pushAllDownloads();
@@ -586,7 +624,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       directLabel,
       secondaryHref: directHref,
       secondaryLabel: directLabel,
-      secondaryIsDirect: true,
+      secondaryIsDirect: Boolean(directHref),
       isGithubPrimary: true,
       isDirect: false,
       isAnchor: false,
@@ -596,7 +634,7 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
       heroLabel: isEn ? "⬇ GitHub · Windows" : "⬇ GitHub 下载 · Windows 版",
       navLabel: isEn ? `Download${vSuffix}` : `GitHub 下载${vSuffix}`,
       workshopLabel: isEn ? `⬇ GitHub · Windows${vSuffix}` : `⬇ GitHub 下载 Windows 版${vSuffix}`,
-      hintText: isEn
+      hintText: pending ? pendingHint : isEn
         ? "Official GitHub Releases first — or use 'Direct CDN Mirror' on the right for proxy-free download"
         : "默认优先 GitHub 官方源，国内无代理可直接点右侧「国内优化直连」免梯子下载",
       copySiteOnMobile: false,
@@ -644,10 +682,18 @@ export function resolveDownloadPlan(platformInfo, manifest = BUILTIN_FALLBACK_MA
  */
 export function applyDownloadAnchor(el, plan, label) {
   if (!el || !plan) return;
-  el.href = plan.href;
   if (typeof label === "string" && label) {
     el.textContent = label;
   }
+  if (!plan.href) {
+    el.removeAttribute("href");
+    el.removeAttribute("target");
+    el.removeAttribute("rel");
+    el.setAttribute("aria-disabled", "true");
+    return;
+  }
+  el.removeAttribute("aria-disabled");
+  el.href = plan.href;
   const isAnchor = Boolean(plan.isAnchor) || (typeof plan.href === "string" && plan.href.startsWith("#"));
   if (isAnchor) {
     el.removeAttribute("target");

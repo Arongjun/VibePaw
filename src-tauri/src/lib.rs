@@ -909,6 +909,7 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "toggle-import",
     "toggle-more",
     "toggle-skins",
+    "try-input",
     "update",
     "vibe-card",
     "vibe-widget",
@@ -2669,6 +2670,11 @@ mod tests {
 
     #[test]
     fn pet_menu_ipc_restricts_caller_window_and_allowlists_actions() {
+        assert!(validate_pet_menu_action_payload(
+            "pet-menu",
+            &serde_json::json!({ "act": "try-input" })
+        )
+        .is_ok());
         assert!(validate_pet_menu_action_payload(
             "pet-menu",
             &serde_json::json!({ "act": "skin", "skin": "capybara" })

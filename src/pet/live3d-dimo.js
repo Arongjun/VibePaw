@@ -2512,6 +2512,7 @@ export function createDimoLive(canvas) {
   let dbgMood = null;
   function frame(state) {
     if (disposed) return;
+    let drewKeyTap = false;
     const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) {
       if (t - at > 3500) release(label);
@@ -3137,6 +3138,7 @@ export function createDimoLive(canvas) {
         p.to.x = side === "R" ? Math.min(rawX, maxReach) : Math.max(rawX, maxReach);
       }
       if (show && !shieldHold && since < STRIKE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         const k = 1 - Math.pow(1 - Math.min(1, since / 64), 3);
         p.pos.lerpVectors(p.from, p.to, k);
         const peak = Math.max(p.from.y, p.to.y + 0.6);
@@ -3333,6 +3335,7 @@ export function createDimoLive(canvas) {
     kbReveal.apply(show && !dbgHideBoard, dt, dbgHideBoard);
     renderer.render(scene, camera);
     kbReveal.restore();
+    return drewKeyTap;
   }
 
   // 预览页专用：转动整只迪莫、换个机位看（对照官方模型的正、侧、背面图），可以藏起键盘鼠标。

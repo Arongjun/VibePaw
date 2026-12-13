@@ -4,6 +4,7 @@
 import { SKINS, resolveSkinId } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
 import { bindPetSnow } from "./pet-snow.js";
+import { inputCheckCopy } from "./input-check.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
@@ -108,6 +109,7 @@ let sessionPets = 0;
 let userSwitchedSkin = false;
 let peakKpmRefreshedInSession = false;
 let activeBubbleKind = null;
+let inputCheck = null;
 let petBubbleHovered = false;
 let petBubbleDurationMs = 0;
 let petBubbleOnTimeout = null;
@@ -516,7 +518,13 @@ listen("pet-input", (e) => {
   }
   touchPresenceActivity();
   if (p.kind === "keydown") {
+    const previous = S.lastKeyAt;
     pressKey(p.label);
+    // Only a fresh activity accepted by the pet counts. Never copy the key.
+    if (inputCheck && inputCheck.keyAt == null && S.lastKeyAt !== previous) {
+      inputCheck.keyAt = S.lastKeyAt;
+      refreshInputCheck();
+    }
   } else if (p.kind === "keyup") {
     releaseKey(p.label);
   } else if (p.kind === "mousedown") {
@@ -547,6 +555,12 @@ listen("pet-input", (e) => {
 listen("pet-pointer", (e) => {
   const p = e.payload;
   touchPresenceActivity();
+  if (inputCheck && !inputCheck.pointer && S.pointer && !S.menuOpen && !dragging && !downAt
+      && Number.isFinite(p.x) && Number.isFinite(p.y)
+      && (p.x !== S.pointer.x || p.y !== S.pointer.y)) {
+    inputCheck.pointer = true;
+    refreshInputCheck();
+  }
   S.pointer = p;
   if (dragging && dragOrigin) {
     queueDragMove(
@@ -1595,7 +1609,53 @@ if (petBubbleEl) {
   });
 }
 
+function stopInputCheck() {
+  if (!inputCheck) return;
+  clearTimeout(inputCheck.timer);
+  inputCheck = null;
+}
+
+function startInputCheck() {
+  if (!T || isObsMode || !petBubbleEl) return;
+  if (S.privacy || S.passwordShield) {
+    const text = autostartLocale === "en"
+      ? "Privacy protection is on. Input check paused."
+      : "隐私保护中，暂不检测键鼠";
+    showUpdateToast({ kind: "latest", text, autoHideMs: 4000 });
+    return;
+  }
+  if (S.peekSide) popPeekTemporarily(20000);
+  stopInputCheck();
+  // The deadline is independent of hover, activity and animation frame rate.
+  const session = { pointer: false, keyAt: null, tapped: false };
+  inputCheck = session;
+  session.timer = setTimeout(() => {
+    if (inputCheck === session) refreshInputCheck(true);
+  }, 18000);
+  refreshInputCheck();
+}
+
+function refreshInputCheck(expired = false) {
+  if (!inputCheck) return;
+  if (S.passwordShield || S.privacy) {
+    hidePetBubble();
+    return;
+  }
+  const { text, done, tone } = inputCheckCopy({
+    pointer: inputCheck.pointer,
+    keyboard: inputCheck.keyAt != null,
+    tapped: inputCheck.tapped,
+    hidden: !S.showKeyboard,
+    mac: isMacPlatform,
+    en: autostartLocale === "en",
+    expired,
+  });
+  if (done) stopInputCheck();
+  showPetBubble({ text, kind: "input-check", tone, durationMs: done ? 6000 : 0 });
+}
+
 function hidePetBubble() {
+  stopInputCheck();
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
   activeBubbleKind = null;
@@ -1766,6 +1826,7 @@ function showPetBubble({
   onTimeout = null,
 } = {}) {
   if (!petBubbleEl || !text || S.passwordShield) return;
+  if (kind !== "input-check") stopInputCheck();
   clearTimeout(petBubbleTimer);
   clearTimeout(petBubbleHideTimer);
   activeBubbleKind = kind || "external";
@@ -1786,6 +1847,7 @@ function showPetBubble({
   const validTone = tone === "success" || tone === "warn" || tone === "cheer" ? tone : "info";
   const careBubble = activeBubbleKind && activeBubbleKind !== "external" && activeBubbleKind !== "autostart-nudge";
   petBubbleEl.className = `pet-bubble ${validTone}${actionList.length ? " has-actions" : ""}${careBubble ? " care-bubble" : ""}`;
+  petBubbleEl.classList.toggle("input-check", kind === "input-check");
   petBubbleEl.title = rawText;
   const body = document.createElement("div");
   body.className = "pb-body";
@@ -2564,6 +2626,7 @@ function handleMcpPayload(p) {
   }
   if (action === "set_privacy") {
     S.privacy = !!p.enabled;
+    if (S.privacy && activeBubbleKind === "input-check") hidePetBubble();
     syncSfxGuards();
     if (S.privacy) hideKeyBadge();
     renderAiBar();
@@ -4743,6 +4806,7 @@ function buildMenuStateSnapshot() {
 }
 
 function openMenu(x, y, preserveScroll = false) {
+  if (activeBubbleKind === "input-check") hidePetBubble();
   S.menuAt = { x, y };
   if (T) {
     S.menuOpen = true;
@@ -4984,6 +5048,11 @@ if (scaleValue) {
 }
 
 async function handleMenuAction(act, data = {}) {
+  if (act === "try-input") {
+    closeMenu();
+    startInputCheck();
+    return;
+  }
   if (act === "ai-focus") {
     if (T && data.aiId) invoke("focus_ai_tool", { id: data.aiId }).catch(() => {});
     closeMenu();
@@ -5537,7 +5606,8 @@ function render(aiArg = null, frameNowArg = null) {
     const kbVisible = isKeyboardVisible();
     const peekHidden = isPeekingHidden();
     const screenPtr = S.screenPtr && now - (S.screenPtrAt || -1e9) < 5000 ? S.screenPtr : null;
-    live.frame({
+    const drewKeyTap = live.frame({
+      checkTapSince: inputCheck?.keyAt ?? Infinity,
       t: S.t,
       now,
       sleep: S.sleep,
@@ -5568,6 +5638,12 @@ function render(aiArg = null, frameNowArg = null) {
       moodDebug,
       ai: effectiveAi,
     });
+    // A completed typing frame, not a hook flag, general bounce or queued press.
+    if (inputCheck && !inputCheck.tapped && inputCheck.keyAt != null && drewKeyTap === true
+        && kbVisible && !peekHidden && !S.grabbed && S.sleep < 0.5 && now >= (S.petUntil || 0)) {
+      inputCheck.tapped = true;
+      refreshInputCheck();
+    }
     // 迪莫站起来、坐下时轮廓会变，命中区域跟着更新
     if ((live.hitVersion ?? 0) !== S.liveHitVersion) {
       S.liveHitVersion = live.hitVersion ?? 0;
@@ -5834,7 +5910,7 @@ async function start() {
   }
   if (!isObsMode) {
     setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || activeBubbleKind === "input-check") return;
       const nowPerf = performance.now();
       const ctx = buildEncourageContext();
       const snap = stats.getSnapshot();
