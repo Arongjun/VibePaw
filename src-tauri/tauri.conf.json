@@ -49,6 +49,9 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "publisher": "Arong",
+    "resources": {
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
     "targets": [
       "app",
       "dmg"

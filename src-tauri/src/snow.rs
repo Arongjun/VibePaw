@@ -34,14 +34,11 @@ pub(crate) const MAX_SCANNED_WINDOWS: usize = 512;
 const DRAG_INTERVAL: Duration = Duration::from_millis(16);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
 const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
-pub(crate) const SNOWTALE_URL: &str = "https://github.com/zeyu-snowtale/SnowTale";
-const ATTRIBUTION_COOLDOWN: Duration = Duration::from_secs(2);
 const PANEL_W: f64 = 316.0;
 const PANEL_H: f64 = 520.0;
 
 static SNOW_ESC_PRESSED: AtomicBool = AtomicBool::new(false);
 static GUARD_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
-static ATTRIBUTION_OPEN: AttributionGate = AttributionGate::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnowCmd {
@@ -54,7 +51,6 @@ pub(crate) enum SnowCmd {
     SetInteractive,
     GetEnvironment,
     HoverHit,
-    OpenAttribution,
 }
 
 #[derive(Clone, Debug)]
@@ -753,7 +749,6 @@ pub(crate) fn authorize(
         SnowCmd::ClosePanel => writers,
         SnowCmd::GetEnvironment => matches!(label, "snow-overlay" | "snow-panel" | "pet-menu"),
         SnowCmd::HoverHit => overlay,
-        SnowCmd::OpenAttribution => label == "snow-panel",
         SnowCmd::SetInteractive => {
             if enabling_interactive {
                 writers
@@ -2847,70 +2842,6 @@ async fn update_interaction(
     .await?
 }
 
-enum AttributionStatus {
-    Ready,
-    InFlight,
-    CoolingDown(Instant),
-}
-
-struct AttributionGate {
-    status: Mutex<AttributionStatus>,
-}
-
-impl AttributionGate {
-    const fn new() -> Self {
-        Self {
-            status: Mutex::new(AttributionStatus::Ready),
-        }
-    }
-
-    fn try_open(&self, now: Instant) -> Result<AttributionPermit<'_>, &'static str> {
-        let mut status = self.status.lock().unwrap_or_else(|err| err.into_inner());
-        match *status {
-            AttributionStatus::InFlight => return Err("snow attribution open already in flight"),
-            AttributionStatus::CoolingDown(until) if now < until => {
-                return Err("snow attribution open is cooling down");
-            }
-            _ => {}
-        }
-        *status = AttributionStatus::InFlight;
-        Ok(AttributionPermit(self))
-    }
-}
-
-struct AttributionPermit<'a>(&'a AttributionGate);
-
-impl Drop for AttributionPermit<'_> {
-    fn drop(&mut self) {
-        let mut status = self.0.status.lock().unwrap_or_else(|err| err.into_inner());
-        *status = AttributionStatus::CoolingDown(Instant::now() + ATTRIBUTION_COOLDOWN);
-    }
-}
-
-fn attribution_url(label: &str, body: &InvokeBody) -> Result<&'static str, String> {
-    authorize(SnowCmd::OpenAttribution, label, false)?;
-    match body {
-        InvokeBody::Json(Value::Null) => Ok(SNOWTALE_URL),
-        InvokeBody::Json(Value::Object(fields)) if fields.is_empty() => Ok(SNOWTALE_URL),
-        _ => Err("snow_open_attribution does not take arguments".into()),
-    }
-}
-
-#[tauri::command]
-pub(crate) async fn snow_open_attribution<R: tauri::Runtime>(
-    window: tauri::Window<R>,
-    request: Request<'_>,
-) -> Result<(), String> {
-    let url = attribution_url(window.label(), request.body())?;
-    let permit = ATTRIBUTION_OPEN.try_open(Instant::now())?;
-    on_main(window.app_handle(), move |_| {
-        // Keep the slot through the native dispatch even if the IPC caller disconnects.
-        let _permit = permit;
-        crate::open_snowtale_url(url)
-    })
-    .await?
-}
-
 #[tauri::command]
 pub fn get_snow_environment(
     app: AppHandle,
@@ -3104,70 +3035,34 @@ mod tests {
     }
 
     #[test]
-    fn attribution_has_no_url_input_and_only_the_snow_panel_can_open_it() {
+    fn snow_open_attribution_is_rejected_for_snow_windows() {
+        let downstream: fn(tauri::ipc::Invoke<MockRuntime>) -> bool =
+            tauri::generate_handler![get_snow_config];
         let app = mock_builder()
-            .invoke_handler(crate::restrict_snow_invokes(tauri::generate_handler![
-                snow_open_attribution
-            ]))
+            .manage(Arc::new(SnowState::from_config(SnowSceneConfig::default())))
+            .invoke_handler(crate::restrict_snow_invokes(move |invoke| {
+                if invoke.message.command() == "get_snow_config" {
+                    return downstream(invoke);
+                }
+                invoke.resolver.resolve("delegated");
+                true
+            }))
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
-        let panel = mock_window(&app, "snow-panel");
-        for body in [
-            json!({"url": "https://example.com"}).into(),
-            json!({"url": SNOWTALE_URL}).into(),
-            json!({"unused": null}).into(),
-            json!(["extra"]).into(),
-            json!("extra").into(),
-            InvokeBody::Raw(vec![1]),
-        ] {
-            assert_eq!(
-                ipc(&panel, "snow_open_attribution", body),
-                Err(json!("snow_open_attribution does not take arguments"))
-            );
+        for label in ["snow-panel", "snow-overlay"] {
+            let window = mock_window(&app, label);
+            for body in [
+                json!({}),
+                json!({"url": "https://github.com/zeyu-snowtale/SnowTale"}),
+            ] {
+                assert_eq!(
+                    ipc(&window, "snow_open_attribution", body),
+                    Err(json!(format!(
+                        "permission denied: {label} cannot invoke snow_open_attribution"
+                    )))
+                );
+            }
         }
-        for label in ["snow-overlay", "main", "pet-menu", "unknown"] {
-            assert!(ipc(
-                &mock_window(&app, label),
-                "snow_open_attribution",
-                json!({})
-            )
-            .is_err());
-        }
-        for body in [json!({}), Value::Null] {
-            assert_eq!(
-                attribution_url("snow-panel", &body.into()).unwrap(),
-                "https://github.com/zeyu-snowtale/SnowTale"
-            );
-        }
-    }
-
-    #[test]
-    fn attribution_gate_rejects_concurrent_opens_and_cools_down_after_dispatch() {
-        let gate = AttributionGate::new();
-        let start = Instant::now();
-        let permit = gate.try_open(start).unwrap();
-        std::thread::scope(|threads| {
-            threads
-                .spawn(|| {
-                    assert!(matches!(
-                        gate.try_open(start + ATTRIBUTION_COOLDOWN * 2),
-                        Err("snow attribution open already in flight")
-                    ));
-                })
-                .join()
-                .unwrap();
-        });
-        let completing = Instant::now();
-        drop(permit);
-        assert!(matches!(
-            gate.try_open(completing + ATTRIBUTION_COOLDOWN / 2),
-            Err("snow attribution open is cooling down")
-        ));
-        let AttributionStatus::CoolingDown(until) = *gate.status.lock().unwrap() else {
-            panic!("a rejected request must not take the available slot");
-        };
-        assert!(until >= completing + ATTRIBUTION_COOLDOWN);
-        assert!(gate.try_open(until).is_ok());
     }
 
     #[test]
@@ -3379,6 +3274,7 @@ mod tests {
             "load_custom_pets_store",
             "future_application_command",
             "open_external_url",
+            "snow_open_attribution",
         ];
         let common = [
             "get_snow_environment",
@@ -3403,7 +3299,6 @@ mod tests {
                 &["main", "pet-menu", "snow-panel"][..],
             ),
             ("snow_set_hover_hit", &["snow-overlay"][..]),
-            ("snow_open_attribution", &["snow-panel"][..]),
         ];
         for label in ["snow-overlay", "snow-panel", "main", "pet-menu", "updater"] {
             let window = mock_window(&app, label);

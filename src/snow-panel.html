@@ -10,6 +10,7 @@
 </head>
 <body>
 <main class="sheet" id="snow-sheet">
+  <div class="sheet-chrome">
   <header class="topbar" data-tauri-drag-region>
     <div class="title-block" data-tauri-drag-region>
       <p class="eyebrow">暖夜手账</p>
@@ -24,6 +25,8 @@
   <div id="snow-save-error" class="save-error-banner" role="status" aria-live="polite" hidden>
     <p class="save-error-banner-text" data-save-error-text></p>
   </div>
+  </div>
+  <div class="sheet-scroll">
 
   <section class="card">
     <h2>飘雪与风力</h2>
@@ -148,12 +151,7 @@
     <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled>截屏 / 录屏时隐藏雪景</button>
     <p class="hint" id="hide-capture-hint">仅支持 macOS（系统检测中）</p>
   </section>
-
-  <footer class="mit">
-    <p>雪景物理与节日特效算法改编自开源项目 SnowTale (MIT License)</p>
-    <p>Copyright (c) 2026 Shi Yike &amp; SnowTale Contributors</p>
-    <button type="button" id="snow-source">github.com/zeyu-snowtale/SnowTale</button>
-  </footer>
+  </div>
 </main>
 <script type="module" src="snow-panel.js"></script>
 </body>

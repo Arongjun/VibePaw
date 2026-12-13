@@ -1776,7 +1776,6 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
             "snow_set_config" => Some(SnowCmd::UpdateConfig),
             "snow_set_hover_hit" => Some(SnowCmd::HoverHit),
             "snow_action" | "trigger_snow_action" => Some(SnowCmd::TriggerAction),
-            "snow_open_attribution" => Some(SnowCmd::OpenAttribution),
             _ => None,
         };
         let allowed = if let Some(command) = scoped_command {
@@ -1812,36 +1811,6 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
         }
         dispatch(invoke)
     }
-}
-
-fn open_snowtale_url(url: &'static str) -> Result<(), String> {
-    if url != snow::SNOWTALE_URL {
-        return Err("unsupported attribution URL".into());
-    }
-    #[cfg(target_os = "macos")]
-    if !snow_platform_mac::open_attribution_url(url) {
-        return Err("无法打开系统浏览器".into());
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use windows::core::{w, HSTRING, PCWSTR};
-        use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        let url = HSTRING::from(url);
-        let result = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &url,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        if result.0 as isize <= 32 {
-            return Err("无法打开系统浏览器".into());
-        }
-    }
-    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2629,7 +2598,6 @@ pub fn run() {
             snow::snow_set_config,
             snow::snow_set_hover_hit,
             snow::snow_action,
-            snow::snow_open_attribution,
         ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

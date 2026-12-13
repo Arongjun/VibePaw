@@ -69,7 +69,6 @@ extern "C" {
 type Msg0 = unsafe extern "C" fn(*mut c_void, *mut c_void);
 type MsgId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
 type MsgIdI32 = unsafe extern "C" fn(*mut c_void, *mut c_void, i32) -> *mut c_void;
-type MsgIdArg = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 type MsgBool = unsafe extern "C" fn(*mut c_void, *mut c_void) -> ObjcBool;
 type MsgBoolArg = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> ObjcBool;
 type MsgI32 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32;
@@ -249,24 +248,6 @@ pub(crate) fn foreground() -> Foreground {
         pid: msg_i32(app, sel(c"processIdentifier")).max(0) as u32,
         window: 0,
     }
-}
-
-pub(crate) fn open_attribution_url(url: &str) -> bool {
-    if unsafe { libc::pthread_main_np() } != 1 {
-        return false;
-    }
-    let _pool = AutoreleasePool::new();
-    let workspace = msg_id(cls(c"NSWorkspace"), sel(c"sharedWorkspace"));
-    let text = CFString::new(url);
-    let url = unsafe {
-        let f: MsgIdArg = std::mem::transmute(objc_msgSend as *const ());
-        f(
-            cls(c"NSURL"),
-            sel(c"URLWithString:"),
-            text.as_concrete_TypeRef() as *mut c_void,
-        )
-    };
-    msg_bool_arg(workspace, sel(c"openURL:"), url)
 }
 
 fn reduced_motion() -> bool {
