@@ -1869,7 +1869,7 @@ function getPortraitImageForReport(skinId) {
 function renderInlineReportPoster() {
   if (!bentoReportImg) return;
   const snap = stats.getSnapshot();
-  const skinObj = SKINS.find((s) => s.id === S.skinId) || SKINS[6];
+  const skinObj = SKINS.find((s) => s.id === S.skinId) || SKINS.find((s) => s.id === "capybara") || SKINS[0];
   const petImg = getPortraitImageForReport(S.skinId) || c3;
   const sampleUsage = {
     total_tokens: 28_450_000,

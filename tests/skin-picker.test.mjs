@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeSkinPickerLayout } from "../src/skin-picker.js";
 
-const BUILTINS = ["cat", "dimo", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"];
+const BUILTINS = ["capybara", "naiwa", "dimo", "usagi", "hellokitty", "rilakkuma", "cat"];
 
 test("caps collapsed grid at 2 rows (5 skins + toggle) when total roles exceed 6", () => {
   const layout = computeSkinPickerLayout({
@@ -27,7 +27,7 @@ test("caps collapsed grid at 2 rows (5 skins + toggle) when total roles exceed 6
 test("keeps active built-in skin visible in slot 5 when collapsed", () => {
   const layout = computeSkinPickerLayout({
     skinIds: BUILTINS,
-    activeSkin: "capybara",
+    activeSkin: "cat",
     customPets: [],
     activeCustomPetId: "",
     expanded: false,
