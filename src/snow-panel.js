@@ -218,6 +218,9 @@ function render() {
   setPressed(el.snowballs, !!state.snowballsEnabled);
   setPressed(el.santa, !!state.santaWithReindeer);
   paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.screenCaptureHide);
+  const icons = document.getElementById("desktop-icons-option");
+  if (icons) icons.hidden = env.platform !== "windows";
+  markGroup(document.getElementById("desktop-icons-space"), "iconSpace", state.desktopIconSpace);
   markGroup(document.getElementById("reindeer-interval"), "interval", nearestInterval(state.reindeerIntervalSec));
   markGroup(document.getElementById("garland-presets"), "preset", state.garlandPreset);
   markGroup(document.getElementById("tree-placement"), "place", state.christmasTreePlacement);
@@ -369,6 +372,10 @@ document.getElementById("tree-placement")?.addEventListener("click", (event) => 
   const button = event.target.closest("[data-place]");
   if (!button) return;
   commit({ christmasTreePlacement: Number(button.dataset.place) });
+});
+document.getElementById("desktop-icons-space")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-icon-space]");
+  if (env.platform === "windows" && button) commit({ desktopIconSpace: Number(button.dataset.iconSpace) });
 });
 document.getElementById("plow-styles")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-plow]");

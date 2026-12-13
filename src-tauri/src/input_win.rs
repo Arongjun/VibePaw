@@ -31,7 +31,7 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VT_BOOL;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationFocusChangedEventHandler, IUIAutomationFocusChangedEventHandler_Vtbl,
     SetWinEventHook, TreeScope_Element, UIA_AppBarControlTypeId, UIA_ButtonControlTypeId,
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DocumentControlTypeId,
@@ -171,7 +171,9 @@ struct FocusPrivacy {
 
 impl FocusPrivacy {
     unsafe fn client() -> windows::core::Result<(IUIAutomation, IUIAutomationCacheRequest)> {
-        let client: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        // The legacy CUIAutomation CLSID does not implement IUIAutomation2.
+        // Use the newer class so the privacy check has bounded provider timeouts.
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         let timeouts: IUIAutomation2 = client.cast()?;
         timeouts.SetConnectionTimeout(100)?;
         timeouts.SetTransactionTimeout(100)?;
@@ -1209,6 +1211,29 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
+
+    #[test]
+    fn focus_privacy_client_supports_bounded_uia_queries() {
+        std::thread::spawn(|| unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED)
+                .ok()
+                .expect("initialize the privacy worker's MTA");
+            struct ComGuard;
+            impl Drop for ComGuard {
+                fn drop(&mut self) {
+                    unsafe { windows::Win32::System::Com::CoUninitialize() };
+                }
+            }
+            let _guard = ComGuard;
+            let (client, _cache) = FocusPrivacy::client().expect("create the bounded UIA client");
+            let timeouts: IUIAutomation2 = client.cast().expect("UIA client supports timeouts");
+            assert_eq!(timeouts.ConnectionTimeout().unwrap(), 100);
+            assert_eq!(timeouts.TransactionTimeout().unwrap(), 100);
+        })
+        .join()
+        .expect("privacy worker can initialize on Windows");
+    }
+
 
     #[test]
     fn dropped_edge_invalidates_stale_input_and_clears_only_the_correct_domain() {

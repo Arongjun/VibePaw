@@ -277,8 +277,8 @@ test("window drags fling clumps, width rebuilds, and a space switch stays quiet 
     screenH: 500,
     windows: [{ id: 1, x: 10, y: 40, w: 260, h: 120 }],
   });
-  assert.equal(rebuild.windows[0].pile.total(), 0);
-  assert.ok(rebuild.clumps.length > 0);
+  assert.ok(rebuild.windows[0].pile.total() > 0, "width resize resamples the bank");
+  assert.equal(rebuild.clumps.length, 0, "resize no longer throws all the old snow");
 
   const capped = new SnowEngine({ enabled: true });
   capped.syncSurfaces({
@@ -881,7 +881,7 @@ function recordingCtx(log) {
 
 function fakeCanvasFactory(w, h) {
   const log = [];
-  return { width: w, height: h, getContext: () => recordingCtx(log) };
+  return { width: w, height: h, operations: log, getContext: () => recordingCtx(log) };
 }
 
 globalThis.Path2D ??= class {
@@ -1036,11 +1036,13 @@ test("bulb hangs below the wire, sleigh mirrors for dir -1, snowman uses real pa
   const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
   const log = [];
   const ctx = recordingCtx(log);
-  drawBulb(ctx, atlas, 10, 20, "#FF3D38", "#fff", 1, 1, 0);
-  const cap = log.find((e) => e[0] === "fillRect");
+  drawBulb(ctx, atlas, 10, 20, "#FF3D38", 1, 1, 0);
+  const baked = atlas.bulb("#FF3D38").operations;
+  const cap = baked.find((e) => e[0] === "fillRect");
   assert.ok(cap[2] > 0, "cap starts below y = 0 (Y-down)");
-  const glass = log.find((e) => e[0] === "ellipse");
+  const glass = baked.find((e) => e[0] === "ellipse");
   assert.ok(glass[2] > cap[2], "glass below the cap");
+  assert.equal(log.filter(e => e[0] === "transform").length, 1);
   log.length = 0;
   drawSleighTeam(ctx, atlas, { dir: -1, x: 100, y: 50, withSanta: true, reindeer: 4, scale: 0.76 }, 0.3);
   const scale = log.find((e) => e[0] === "scale");
@@ -1120,5 +1122,400 @@ test("native timeout, Escape, fullscreen and disable cancel grabs without fling 
     assert.equal(ball.x, previous);
     assert.equal(eng.pointerDown(ball.x, ball.y), null);
     assert.equal(eng.pointerUp(ball.x, ball.y), null);
+  }
+});
+
+test("winter depth uses mostly powder; crystals never pass over an app", () => {
+  const eng = new SnowEngine({ enabled: true, targetFlakes: 950 });
+  eng.step(1 / 60);
+  const crystals = eng.flakes.filter(f => f.crystal);
+  assert.ok(crystals.length > 25 && crystals.length < 95, "a sparse but visible foreground layer");
+  assert.ok(crystals.every(f => f.layer === 2 && f.sparkle && !f.inFront && f.visual < 23));
+  const overText = eng.flakes.filter(f => f.inFront);
+  assert.ok(overText.length > 0);
+  assert.ok(overText.every(f => f.drawAlpha < 0.25 && f.visual < 7));
+
+  const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
+  const log = [];
+  const renderer = new SnowRenderer(recordingCtx(log), eng, { atlas });
+  for (const layer of [0, 1, 2]) renderer.drawFlakes(layer);
+  const sprites = log.filter(([op]) => op === "drawImage").map(([, image]) => image);
+  assert.equal(sprites.length, eng.flakes.length);
+  assert.equal(sprites.filter(img => img === atlas.crystalFlake).length, crystals.length);
+  assert.ok(sprites.includes(atlas.softFlake) && sprites.includes(atlas.powderFlake));
+});
+
+test("desktop lights stay behind maximized apps and window bulbs stay above Chrome and title controls", () => {
+  for (const platform of ["macos", "windows"]) {
+    const eng = new SnowEngine({ enabled: true });
+    eng.setPlatform(platform);
+    const workAreaTop = platform === "macos" ? 28 : 0;
+    const screenW = 1920 / 1.75;
+    const screenH = 1080 / 1.75;
+    const normal = { id: 1, x: 203.75, y: 134.25, w: 488, h: 256, zOrder: 0 };
+    const surface = { screenW, screenH, workAreaTop, tsMs: 1, windows: [normal] };
+    eng.syncSurfaces(surface);
+    const strand = eng.garlands.find(g => g.winId === 1);
+    assert.ok(strand.bulbs.length > 0);
+    assert.ok(strand.bulbs.every(b => b.y + 6 <= normal.y));
+    const max = { ...normal, x: 0, y: workAreaTop, w: screenW, h: screenH - workAreaTop };
+    eng.syncSurfaces({ ...surface, tsMs: 2, windows: [max] });
+    assert.equal(eng.garlands.length, 1);
+    const top = eng.garlands[0];
+    assert.equal(top.key, "top");
+    assert.ok(top.bulbs.every(b => eng.isOccluded(b.x, b.y, top.z)));
+    const log = [];
+    const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
+    new SnowRenderer(recordingCtx(log), eng, { atlas }).drawGarlands();
+    const clip = log.findIndex(([op]) => op === "clip");
+    const star = log.findIndex(([op, item]) => op === "drawImage" && item === atlas.pendant);
+    assert.ok(clip >= 0 && star > clip, "clip in front of the top strand before painting pendants");
+  }
+});
+
+test("reduced motion is reversible, suppresses ambient effects and keeps explicit actions available", () => {
+  const eng = new SnowEngine({ enabled: true, targetFlakes: 340, autoClear: false, reindeerIntervalSec: 60 });
+  eng.syncSurfaces({ tsMs: 1, screenW: 1200, screenH: 800 });
+  const saved = { ...eng.config };
+  eng.reducedMotion = true;
+  eng.t = 61;
+  eng.step(1 / 60);
+  assert.equal(eng.lightRendering, true);
+  assert.equal(eng.flakes.length, BATTERY_FLAKE_CAP);
+  assert.equal(eng.flight, null);
+  assert.equal(eng.meteor, null);
+  const crystal = eng.flakes.find(f => f.crystal);
+  Object.assign(crystal, { x: 100, y: 100 });
+  const { x, y, rot } = crystal;
+  eng.step(1 / 30);
+  assert.equal(crystal.x, x);
+  assert.equal(crystal.rot, rot);
+  assert.ok(crystal.y > y && crystal.y - y < crystal.speed / 30);
+  assert.deepEqual(twinkleState(1, 1, 0), twinkleState(8, 1, 0));
+  assert.ok(eng.trigger("reindeer_now") && eng.flight);
+  eng.reducedMotion = false;
+  assert.equal(eng.lightRendering, false);
+  for (let k = 0; k < 16; k++) eng.step(1 / 60);
+  assert.equal(eng.flakes.length, 340);
+  assert.deepEqual(eng.config, saved);
+});
+
+test("both snowman sizes use the real bottom shelf and follow changes in taskbar height", () => {
+  for (const platform of ["macos", "windows"]) {
+    for (const snowOnDock of [true, false]) {
+      const eng = new SnowEngine({ enabled: true, snowOnDock, autoClear: false, christmasTreesEnabled: false });
+      eng.setPlatform(platform);
+      const shelf = platform === "macos" ? { x: 250, w: 700 } : { x: 0, w: 1200 };
+      const sync = (tsMs, y) => eng.syncSurfaces({
+        tsMs, screenW: 1200, screenH: 800,
+        dock: { ...shelf, y, h: 800 - y, side: "bottom" },
+      });
+      sync(1, 748.25);
+      eng._rng = () => 0.96; // formerly the screen-bottom branch, behind the app icons
+      eng.trigger("build_snowman");
+      const base = eng.balls.find(b => !b.on);
+      assert.equal(base.r, 22);
+      assert.equal(base.y + base.r, 748.25);
+      if (snowOnDock) assert.equal(base.surfaceId, "dock");
+      eng._rng = () => 0.1;
+      eng.trigger("spawn_snowman");
+      const small = eng.balls.find(b => !b.on && b !== base);
+      assert.equal(small.r, 17);
+      sync(250, 726.5);
+      for (let i = 0; i < 40; i++) eng.step(1 / 60);
+      assert.equal(base.y + base.r, 726.5);
+      if (snowOnDock || platform === "windows") assert.equal(small.y + small.r, 726.5);
+      else assert.equal(small.y + small.r, 800, "clear ground at the side of a floating Dock");
+    }
+  }
+});
+
+test("Windows desktop icon space keeps the same snow density per visible width with less simulation", () => {
+  const scenarios = [[0, 0, 1280, 340], [1, 281, 1280, 265], [2, 0, 999, 265], [3, 281, 999, 191]];
+  for (const [mode, left, right, target] of scenarios) {
+    const e = new SnowEngine({ enabled: true, desktopIconSpace: mode });
+    e.setPlatform("windows");
+    e.resize(1280, 800);
+    e.step(1 / 60);
+    assert.deepEqual(e.snowBounds, { left, right });
+    assert.equal(e.flakes.length, target);
+    assert.equal(e.blocksInteractionAt(0, 350), (mode & 1) !== 0);
+    assert.equal(e.blocksInteractionAt(1279, 350), (mode & 2) !== 0);
+    assert.equal(e.blocksInteractionAt(640, 350), false);
+    for (const tree of e.trees) assert.ok(tree.x > left && tree.x < right);
+    e.trigger("build_snowman");
+    for (const ball of e.balls) if (ball.snowmanId) assert.ok(ball.x - ball.r >= left && ball.x + ball.r <= right);
+  }
+  const e = new SnowEngine({ enabled: true, desktopIconSpace: 3 });
+  e.setPlatform("macos");
+  e.step(1 / 60);
+  assert.deepEqual(e.snowBounds, { left: 0, right: 1280 });
+  assert.equal(e.flakes.length, 340);
+});
+
+test("Windows icon strips shrink the actual backing canvas, not merely clip its drawing", () => {
+  const e = new SnowEngine({ enabled: true });
+  e.setPlatform("windows");
+  const canvas = {width:0, height:0, style:{}};
+  const ctx = { canvas, setTransform(){} };
+  const sizer = createSnowCanvasSizer(canvas, ctx, e, false);
+  assert.equal(sizer.sync(1536,864,1.25),true);
+  assert.equal(canvas.width,1920);
+  e.setConfig({desktopIconSpace:3});
+  assert.equal(sizer.sync(1536,864,1.25),true);
+  assert.equal(canvas.width,1200);
+  assert.equal(canvas.height,1080);
+  assert.equal(canvas.style.left,"288px");
+  assert.equal(sizer.sync(1536,864,1.25),false);
+  assert.equal(sizer.state.canvasWidthWrites,2);
+  e.setConfig({desktopIconSpace:0});
+  assert.equal(sizer.sync(1536,864,1.25),true);
+  assert.equal(canvas.width,1920);
+  assert.equal(canvas.style.left,"");
+});
+
+test("winter glass lamps cache one baked body per color and keep two sprite draws in the frame", () => {
+  const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
+  const log = [];
+  const ctx = recordingCtx(log);
+  const color = "#FF3D38";
+  const body = atlas.bulb(color);
+  assert.equal(atlas.bulb(color), body);
+  drawBulb(ctx, atlas, 20, 30, color, 0.6, 1, 0.03);
+  const draws = log.filter(x => x[0] === "drawImage");
+  assert.equal(draws.length, 2);
+  assert.equal(draws[1][1], body);
+  assert.equal(log.some(x => x[0] === "fill" || x[0] === "ellipse"), false);
+});
+
+test("range-union occlusion exactly matches inclusive fractional center tests and never dirties unchanged piles", () => {
+  const rnd = mulberry32(5);
+  for (let sample = 0; sample < 100; sample++) {
+    const p = new Pile(462.1, 30);
+    const x = sample / 7 - 12, topY = 80.4, y = topY - 1, z = 4;
+    for (let i = 0; i < p.n; i++) p.h[i] = .75;
+    const rects = Array.from({length: 23}, (_, i) => {
+      const start = x + (Math.floor(rnd()*p.n)+.5) * COL_W;
+      return { x: i%2 ? start : start+.13, w: Math.floor(rnd()*27)*COL_W, y: i%3===0 ? y : y+1, h: 55.0, zOrder:i%7 };
+    });
+    const expected = Array.from({length:p.n}, (_,i) => {
+      const cx=x+(i+.5)*COL_W;
+      return Number(rects.some(o=>o.zOrder<z&&cx>=o.x&&cx<=o.x+o.w&&y>=o.y&&y<=o.y+o.h));
+    });
+    p.applyOcclusion(x,topY,rects,z);
+    assert.deepEqual(Array.from(p.occ),expected);
+    assert.deepEqual(Array.from(p.h),expected.map(v=>v?0:.75));
+    const v=p.version;
+    p.applyOcclusion(x,topY,rects,z);
+    assert.equal(p.version,v);
+  }
+});
+
+test("native viewport changes width and scale atomically at 125 to 175 percent across a monitor handoff", () => {
+  const e = new SnowEngine({enabled:true,desktopIconSpace:0});
+  e.setPlatform("windows");
+  const canvas={width:0,height:0,style:{}};
+  const sizer=createSnowCanvasSizer(canvas,{setTransform(){}},e,true);
+  e.syncSurfaces({screenW:1920/1.25,screenH:1080/1.25,scaleFactor:1.25});
+  assert.equal(sizer.sync(1536,864,1.25),true);
+  assert.equal(canvas.width,1920);
+  // OS delivers a new CSS size, then a scale tick, before the complete native packet.
+  assert.equal(sizer.sync(1463,823,1.25),false);
+  assert.equal(sizer.sync(1463,823,1.75),false);
+  e.syncSurfaces({screenW:2561/1.75,screenH:1440/1.75,scaleFactor:1.75});
+  assert.equal(sizer.sync(1463,823,1.75),true);
+  assert.equal(canvas.width,2561);
+  assert.equal(canvas.height,1440);
+  assert.equal(sizer.state.canvasWidthWrites,2);
+});
+
+function ledgeScene(platform, config = {}) {
+  const e = new SnowEngine({ enabled: true, autoClear: false, christmasTreesEnabled: false, ...config });
+  e.setPlatform(platform);
+  const win = { id: 1, x: 280, y: 125, w: 400, h: 195, zOrder: 0 };
+  const lower = { id: 2, x: 25, y: 235, w: 930, h: 300, zOrder: 1 };
+  function sync(tsMs, rect = {}, payload = {}) {
+    e.syncSurfaces({ tsMs, screenW: 1000, screenH: 650, scaleFactor: platform === "windows" ? 1.25 : 2,
+      windows: [{ ...win, ...rect }, lower], ...payload });
+  }
+  sync(1000);
+  const pile = e.windows[0].pile;
+  for (let i = 0; i < pile.n; i++) pile.h[i] = Math.min(10, pile.capAt(i));
+  pile.touch();
+  return { e, win, lower, sync, pile };
+}
+
+test("drag releases a local, capped trailing curl, leaves real snow and deposits no more than it removed", () => {
+  for (const platform of ["windows", "macos"]) {
+    for (const dx of [-34, 34]) {
+      const { e, win, sync, pile } = ledgeScene(platform);
+      const start = pile.total();
+      const initialDepths = pile.h.slice();
+      const version = pile.version;
+      sync(1050, { x: win.x + dx });
+      assert.equal(e.windows[0].pile, pile);
+      assert.ok(pile.version > version);
+      const removed = start - pile.total();
+      assert.ok(removed > 0 && removed < 0.15 * start);
+      assert.ok(e.clumps.length > 1 && e.clumps.length <= 15);
+      assert.ok(e.clumps.every(c => c.vx * dx < 0 && c.vy < 0 && c.ignoreId === win.id));
+      const change = pile.h.filter((h, i) => initialDepths[i] !== h);
+      assert.equal(change.length, e.clumps.length);
+      const weight = SPREAD_KERNEL.reduce((n, [, w]) => n + w, 0);
+      assert.ok(Math.abs(e.clumps.reduce((n, c) => n + c.deposit * weight, 0) - removed) < 1e-8);
+      const count = e.clumps.length;
+      for (let i = 1; i <= 20; i++) sync(1050 + 16 * i, { x: win.x + dx + Math.sign(dx) * 2 * i });
+      assert.equal(e.clumps.length, count, "no repeated spray per native packet");
+      const lower = e.windows[1].pile;
+      for (let i = 0; i < 90; i++) e._stepClumps(1 / 60);
+      assert.equal(e.clumps.length, 0);
+      assert.ok(lower.total() > 0 && lower.total() <= removed + 1e-8);
+      const low = pile.total();
+      for (let i = 0; i < 240; i++) e.step(1 / 60);
+      assert.ok(pile.total() > low, "natural snowfall resumes on the same ledge");
+      assert.equal(e.flakes.length, 340);
+    }
+  }
+});
+
+test("jitter is silent, a gradual drag accumulates, and changing order/viewport/size makes no chips", () => {
+  for (const platform of ["windows", "macos"]) {
+    const { e, win, sync, pile } = ledgeScene(platform);
+    const start = pile.total();
+    for (let k = 1; k <= 10; k++) sync(1000 + k * 20, { x: win.x + (k % 2 ? 0.8 : 0) });
+    for (let k = 1; k < 24; k++) sync(1200 + k * 16, { x: win.x + k / 4 });
+    assert.equal(e.clumps.length, 0);
+    assert.equal(pile.total(), start);
+    sync(1584, { x: win.x + 6 });
+    assert.ok(e.clumps.length > 0, "slow fractional movement still counts");
+    sync(2000, { x: win.x + 75 }, { scaleFactor: 1.5 });
+    assert.equal(e.clumps.length, 0, "DPI-only handoff clears airborne wisps");
+    sync(2100, { x: win.x + 40 }, { scaleFactor: 1.5, screenW: 1200 });
+    sync(2200, { x: win.x + 25, w: 425 }, { scaleFactor: 1.5, screenW: 1200 });
+    sync(2300, { x: win.x + 25, w: 425, y: 110, h: 210 }, { scaleFactor: 1.5, screenW: 1200 });
+    sync(2400, { x: win.x, w: 425, y: 110, h: 210, zOrder: 2 }, { scaleFactor: 1.5, screenW: 1200 });
+    assert.ok(e.windows[0].pile.total() > 0);
+    sync(2500, {}, { scaleFactor: 1.5, screenW: 1200, windows: [] });
+    assert.equal(e.clumps.length, 0, "no avalanche when closed or minimized");
+  }
+});
+
+test("visibility, reduced motion, menu state and icon gutters constrain the ledge effect", () => {
+  for (const mode of ["reduced", "fullscreen", "hidden", "empty", "disabled", "noWindows", "space"]) {
+    const { e, win, sync, pile } = ledgeScene("windows");
+    const payload = {};
+    if (mode === "reduced") e.reducedMotion = true;
+    if (mode === "fullscreen") payload.fullscreenActive = true;
+    if (mode === "hidden") payload.occluders = [{x: 0, y: 0, w: 900, h: 200, zOrder: -2}];
+    if (mode === "empty") pile.clear();
+    if (mode === "disabled") e.setConfig({ enabled: false });
+    if (mode === "noWindows") e.setConfig({ snowOnWindows: false });
+    if (mode === "space") payload.spaceSwitched = true;
+    sync(1060, { x: win.x + 32 }, payload);
+    assert.equal(e.clumps.length, 0, mode);
+  }
+  const { e, sync, pile } = ledgeScene("windows", { desktopIconSpace: 3, saveBattery: true });
+  sync(1050, { x: 130 });
+  assert.ok(e.clumps.length > 0 && e.clumps.length <= 7);
+  for (let i = 0; i < 60; i++) {
+    assert.ok(e.clumps.every(c => c.x >= e.snowBounds.left && c.x < e.snowBounds.right));
+    e._stepClumps(1 / 60);
+  }
+  const old = pile.total();
+  e.clumps = Array.from({ length: MAX_CLUMPS }, () => ({}));
+  sync(1750, { x: 175 });
+  assert.equal(pile.total(), old, "never erase snow with no capacity for chips");
+  assert.equal(e.clumps.length, MAX_CLUMPS);
+});
+
+test("the same travel at slow, medium and fast speeds releases increasing numbers and mass", () => {
+  for (const platform of ["windows", "macos"]) {
+    const sample = (dx, elapsed, config = {}) => {
+      const { e, win, sync, pile } = ledgeScene(platform, config);
+      const total = pile.total();
+      sync(1000 + elapsed, { x: win.x + dx });
+      return { count: e.clumps.length, removed: total - pile.total(), retained: pile.total() / total };
+    };
+    const [slow, medium, fast] = [200, 50, 24].map(dt => sample(18, dt));
+    assert.deepEqual([slow.count, medium.count, fast.count], [3, 7, 15]);
+    assert.ok(slow.removed > 0 && medium.removed > slow.removed * 2 && fast.removed > medium.removed * 2);
+    assert.ok(fast.retained > 0.90);
+    assert.equal(sample(18, 24, { saveBattery: true }).count, 7);
+    const lowerRate = sample(36, 48);
+    assert.equal(fast.count, lowerRate.count);
+    assert.equal(fast.removed, lowerRate.removed);
+  }
+});
+
+test("a stale first position after idle does not consume the fast-drag burst", () => {
+  for (const platform of ["windows", "macos"]) {
+    const { e, win, sync, pile } = ledgeScene(platform);
+    const total = pile.total();
+    sync(5000, { x: win.x + 8 });
+    assert.equal(e.clumps.length, 0);
+    assert.equal(pile.total(), total);
+    sync(5020, { x: win.x + 28 });
+    assert.equal(e.clumps.length, 15);
+    const current = pile.total();
+    sync(5040, { x: win.x + 48 });
+    assert.equal(pile.total(), current);
+  }
+});
+
+test("only a deliberate fast back-and-forth clears this ledge and snow returns naturally", () => {
+  for (const platform of ["windows", "macos"]) {
+    const { e, win, sync, pile } = ledgeScene(platform);
+    const lower = e.windows[1].pile;
+    for (let i = 0; i < 50; i++) lower.h[i] = lower.capAt(i) * 0.25;
+    const other = lower.total();
+    for (const [i, x] of [30, 0, 30].entries()) {
+      sync(1040 + i * 40, { x: win.x + x });
+      assert.ok(pile.total() > 0);
+    }
+    const before = e.clumps.length;
+    const snowBefore = pile.total();
+    sync(1160, { x: win.x });
+    assert.equal(pile.total(), snowBefore, "the gesture itself does not erase any snow");
+    assert.equal(lower.total(), other);
+    e.step(1 / 60);
+    assert.ok(pile.total() > snowBefore * 0.95);
+    let prior = pile.total();
+    for (let i = 0; i < 17; i++) e.step(1 / 60);
+    assert.ok(pile.total() > snowBefore * 0.4 && pile.total() < prior, "several bands still carry snow at 300 ms");
+    for (let i = 0; i < 20; i++) {
+      prior = pile.total();
+      e.step(1 / 60);
+      assert.ok(pile.total() <= prior + 1e-8);
+    }
+    assert.ok(e.clumps.length > before && e.clumps.length - before <= 15);
+    assert.equal(pile.total(), 0);
+    for (let i = 0; i < 360; i++) e.step(1 / 60);
+    assert.ok(pile.total() > 0);
+  }
+});
+
+test("small or slow alternating moves, interrupted movements and vertical shakes do not empty a ledge", () => {
+  for (const platform of ["windows", "macos"]) {
+    for (const [distance, delay, axis] of [[10, 20, "x"], [30, 180, "x"], [30, 420, "x"], [30, 40, "y"]]) {
+      const { win, sync, pile } = ledgeScene(platform);
+      for (let n = 0; n < 10; n++) {
+        sync(1000 + (n + 1) * delay, { [axis]: win[axis] + (n % 2 === 0 ? distance : 0) });
+      }
+      assert.ok(pile.total() > 0, JSON.stringify({distance, delay, axis, platform}));
+    }
+  }
+});
+
+test("a display handoff interrupts an in-progress ledge wave instead of clearing its tail", () => {
+  for (const platform of ["windows", "macos"]) {
+    const { e, win, sync, pile } = ledgeScene(platform);
+    for (const [i, x] of [30, 0, 30, 0].entries()) sync(1040 + i * 40, { x: win.x + x });
+    for (let i = 0; i < 10; i++) e.step(1 / 60);
+    assert.ok(pile.total() > 0 && e._ledgeRelease);
+    sync(1180, {}, { scaleFactor: platform === "windows" ? 1.75 : 1 });
+    assert.equal(e._ledgeRelease, null);
+    assert.equal(e.clumps.filter(c => c.ledge).length, 0);
+    for (let i = 0; i < 40; i++) e.step(1 / 60);
+    assert.ok(pile.total() > 0);
   }
 });

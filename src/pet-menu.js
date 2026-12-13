@@ -11,7 +11,8 @@ import { AI_TOOLS_CATALOG, getAiToolColor } from "./ai-tools.js";
 import { isUpdateInfoError } from "./updater-scheduler.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, resolveBootPetSelection } from "./default-pet.js";
-import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
+import { syncShortcutHints } from "./shortcut-hints.js";
+import { createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => null);
@@ -127,13 +128,17 @@ const savePresenceEnabled = createPresenceSaver(invoke, {
 
 function renderPresenceSettings(st) {
   if (typeof st?.enabled !== "boolean") return;
-  presenceEnabled = st.enabled;
+  presenceEnabled = isPresenceEnabled(st);
   presencePersistError = !!st.persistError;
   presenceBtnEl?.classList.toggle("on", presenceEnabled);
   presenceBtnEl?.setAttribute("aria-checked", String(presenceEnabled));
 
   if (presencePersistError) showPresenceSaveError(false, true);
-  else if (presenceNoticeEl && !presenceNoticeEl.hidden) {
+  else if (presenceNoticeEl && st.noticeAcked === false) {
+    presenceNoticeEl.textContent = "开启后，" + PRESENCE_DETAILS;
+    presenceNoticeEl.hidden = false;
+    syncMenuHeight();
+  } else if (presenceNoticeEl && !presenceNoticeEl.hidden) {
     presenceNoticeEl.hidden = true;
     presenceNoticeEl.replaceChildren();
     syncMenuHeight();
@@ -339,21 +344,8 @@ function applyMenuTheme() {
   document.body.classList.toggle("resolved-light", resolved !== "dark");
 }
 
+if (T) syncShortcutHints(menuEl, invoke);
 {
-  const quitBtn = menuEl.querySelector('[data-act="quit"]');
-  const quitKbd = menuEl.querySelector("[data-quit-kbd]");
-  if (!isMac) {
-    if (quitKbd) quitKbd.hidden = true;
-    if (quitBtn) quitBtn.title = "退出 VibePaw (Ctrl+Shift+Q)";
-  } else if (quitBtn) {
-    quitBtn.title = "退出 VibePaw (⇧⌘Q)";
-  }
-  const bossKbd = menuEl.querySelector("[data-boss-kbd]");
-  if (bossKbd && !isMac) bossKbd.textContent = "Ctrl+Shift+H";
-  const bossBtn = menuEl.querySelector("[data-boss-btn]");
-  if (bossBtn && !isMac) {
-    bossBtn.title = "贴边躲猫猫（Ctrl+Shift+H）：一键贴到屏幕边缘，随时再按恢复";
-  }
   const pasteKbd = menuEl.querySelector("[data-paste-kbd]");
   if (pasteKbd && !isMac) pasteKbd.textContent = "Ctrl+V";
   if (!isMac) {
@@ -784,7 +776,7 @@ menuEl.addEventListener("click", async (e) => {
   if (act === "presence-toggle") {
     const nextEnabled = !presenceEnabled && !presencePersistError;
     if (T) await savePresenceEnabled(nextEnabled);
-    else renderPresenceSettings({ enabled: nextEnabled });
+    else renderPresenceSettings({ enabled: nextEnabled, noticeAcked: true });
     return;
   }
   if (act === "agent-api-toggle") {

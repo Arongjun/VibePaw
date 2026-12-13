@@ -197,7 +197,8 @@ const WS_I18N = {
     mbCopy: "复制导入链接",
     mbPoster: "海报",
     mbExport: "导出",
-    mbGuide: "教程",
+    mbGuide: "桌面导入指引",
+    mbImport: "导入 / 二创",
     tabPresets: "灵感模板",
     speciesTitle: "体型骨架",
     speciesSub: "9 种物种一键切换，配色与装扮随后自由改",
@@ -380,7 +381,7 @@ const WS_I18N = {
     pmTip: "海报附带作品名、VibePaw 开源下载地址与工坊网址，发群里即可吸引好友试玩！",
     pmCopy: "📋 复制海报图片",
     pmDownload: "⬇ 下载海报 PNG",
-    draftNew: "另存为新草稿", draftReplace: "替换原草稿", draftBack: "回到我的草稿",
+    draftNew: "另存为新草稿", draftReplace: "替换当前草稿", draftBack: "回到当前草稿",
     draftList: "本机草稿", draftMain: "我的草稿", draftSaved: "已保存到本机",
     draftPreview: "正在预览，修改不会自动覆盖你的草稿。请选择保存方式。",
     draftError: "草稿未保存，请导出文件或复制链接保留修改。",
@@ -457,7 +458,8 @@ const WS_I18N = {
     mbCopy: "Copy Import URL",
     mbPoster: "Poster",
     mbExport: "Export",
-    mbGuide: "Guide",
+    mbGuide: "Desktop import guide",
+    mbImport: "Import / Remix",
     tabPresets: "Presets",
     speciesTitle: "Body Archetype",
     speciesSub: "Swap among 9 species in 1 tap, then restyle freely",
@@ -640,7 +642,7 @@ const WS_I18N = {
     pmTip: "Includes pet title, VibePaw download link & Workshop URL—ready to share!",
     pmCopy: "📋 Copy Poster",
     pmDownload: "⬇ Save Poster PNG",
-    draftNew: "Save as new draft", draftReplace: "Replace original", draftBack: "Back to my draft",
+    draftNew: "Save as new draft", draftReplace: "Replace current draft", draftBack: "Back to current draft",
     draftList: "Local drafts", draftMain: "My draft", draftSaved: "Saved on this device",
     draftPreview: "Preview only. Your draft is safe. Choose how to save changes.",
     draftError: "Draft not saved. Export a file or copy the link to keep your edits.",
@@ -720,6 +722,12 @@ let lastHistoryPushAt = 0;
 function updateHistoryButtons() {
   if (btnUndo) btnUndo.disabled = undoStack.length === 0;
   if (btnRedo) btnRedo.disabled = redoStack.length === 0;
+}
+
+function clearEditHistory() {
+  undoStack = [];
+  redoStack = [];
+  updateHistoryButtons();
 }
 
 function pushUndoSnapshot(prevBp, { coalesce = false } = {}) {
@@ -1076,8 +1084,7 @@ function renderDraftBanner() {
   draftSelect.value = draftKey;
 }
 
-function saveDraft(key = draftKey) {
-  if (previewDraft && key === draftKey) return;
+function saveDraft(key) {
   try {
     localStorage.setItem(key, JSON.stringify(bp));
     if (key !== DRAFT_STORAGE_KEY) draftCopies.set(key, bp);
@@ -1095,9 +1102,7 @@ function useDraft(key, pet) {
   draftKey = key;
   previewDraft = draftError = false;
   sharedBanner.hidden = true;
-  undoStack = [];
-  redoStack = [];
-  updateHistoryButtons();
+  clearEditHistory();
   const url = new URL(location.href);
   for (const param of ["preset", "pet", "draft"]) url.searchParams.delete(param);
   if (key !== DRAFT_STORAGE_KEY) url.searchParams.set("draft", key.slice(DRAFT_STORAGE_KEY.length + 1));
@@ -1114,18 +1119,13 @@ function openDraft(key) {
 }
 
 draftSelect.addEventListener("change", () => openDraft(draftSelect.value));
-document.getElementById("draft-back").addEventListener("click", () => openDraft(DRAFT_STORAGE_KEY));
+document.getElementById("draft-back").addEventListener("click", () => openDraft(draftKey));
 document.getElementById("draft-new").addEventListener("click", () => {
   const key = `${DRAFT_STORAGE_KEY}.${crypto.randomUUID()}`;
   if (saveDraft(key)) useDraft(key, bp);
 });
 document.getElementById("draft-replace").addEventListener("click", () => {
-  previewDraft = false;
-  if (saveDraft(DRAFT_STORAGE_KEY)) useDraft(DRAFT_STORAGE_KEY, bp);
-  else {
-    previewDraft = true;
-    renderDraftBanner();
-  }
+  if (previewDraft && saveDraft(draftKey)) useDraft(draftKey, bp);
 });
 
 function applyBlueprint(next, { keepSelection = true, updateUrl = true, recordHistory = true, coalesce = false } = {}) {
@@ -1139,7 +1139,7 @@ function applyBlueprint(next, { keepSelection = true, updateUrl = true, recordHi
   renderPetLabels();
   if (updateUrl) {
     syncUrlHash();
-    saveDraft();
+    if (!previewDraft) saveDraft(draftKey);
   }
 }
 
@@ -2064,6 +2064,7 @@ const imFile = document.getElementById("im-file");
 document.getElementById("btn-import-open").addEventListener("click", () => { openModal(importModal); });
 document.getElementById("im-close").addEventListener("click", () => { closeModal(); });
 document.getElementById("btn-guide-open").addEventListener("click", () => { openModal(guideModal); });
+document.getElementById("mb-import").addEventListener("click", () => { openModal(importModal); });
 document.getElementById("mb-guide").addEventListener("click", () => { openModal(guideModal); });
 document.getElementById("gm-close").addEventListener("click", () => { closeModal(); });
 for (const m of [posterModal, importModal, guideModal]) {
@@ -2084,6 +2085,22 @@ function decodeWorkshopImport(raw, unrecognized = "") {
   }
 }
 
+function loadWorkshopImport(decoded) {
+  // Enter preview before updating the URL or autosaving, just like a shared link.
+  // Keep draftKey pointing to the selected draft, which may be a local copy.
+  const enteringPreview = !previewDraft && !!readDraft(draftKey);
+  if (enteringPreview) {
+    previewDraft = true;
+    clearEditHistory();
+  }
+  applyBlueprint(decoded, { keepSelection: false, recordHistory: !enteringPreview });
+  closeModal();
+  if (previewDraft) {
+    renderDraftBanner();
+    document.getElementById("draft-new").focus();
+  }
+}
+
 document.getElementById("im-pick-file").addEventListener("click", () => imFile.click());
 imFile.addEventListener("change", async () => {
   const f = imFile.files?.[0];
@@ -2094,8 +2111,7 @@ imFile.addEventListener("change", async () => {
     lang === "en" ? "Unrecognized pet file" : "无法识别角色文件，请确认是 .vibepaw-pet.json",
   );
   if (!decoded) return;
-  applyBlueprint(decoded);
-  closeModal();
+  loadWorkshopImport(decoded);
   showToast(lang === "en" ? `Loaded "${decoded.name}" for remixing!` : `已导入角色「${decoded.name}」，可继续二次创作！`);
 });
 document.getElementById("im-apply").addEventListener("click", () => {
@@ -2104,8 +2120,7 @@ document.getElementById("im-apply").addEventListener("click", () => {
     lang === "en" ? "No valid VibePaw pet code or JSON found" : "未识别到有效的 VibePaw 角色短码或 JSON",
   );
   if (!decoded) return;
-  applyBlueprint(decoded);
-  closeModal();
+  loadWorkshopImport(decoded);
   imText.value = "";
   showToast(lang === "en" ? `Loaded "${decoded.name}"!` : `已加载角色「${decoded.name}」！`);
 });

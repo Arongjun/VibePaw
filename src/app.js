@@ -3,6 +3,7 @@
 
 import { SKINS, resolveSkinId } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
+import { bindPetSnow } from "./pet-snow.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
@@ -59,7 +60,8 @@ import { createRatePresenter } from "./ai-rate.js";
 import { applyStartupAiMonitor, getSafeLocalStorage, readStartupScalar, readStorageItem } from "./safe-storage.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, hasPriorInstallStorage, readSavedSkinId, resolveBootSkinId } from "./default-pet.js";
-import { createPresenceSaver, presenceSaveErrorText, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
+import { syncShortcutHints } from "./shortcut-hints.js";
+import { createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 import {
   createUpdaterScheduler,
   getUpdateCheckedAtMs,
@@ -121,6 +123,11 @@ let live = null;
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
+let petSnowActive = false;
+const petReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+if (T && !isObsMode) {
+  void bindPetSnow(listen, invoke, (active) => { petSnowActive = active; });
+}
 const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent);
 const autostartLocale = resolveAutostartLocale();
 const autostartCopy = getAutostartCopy(autostartLocale);
@@ -2328,7 +2335,7 @@ const savePresenceEnabled = createPresenceSaver(invoke, {
 
 function applyPresenceSettings(st, showFailure = false) {
   if (typeof st?.enabled !== "boolean") return;
-  S.presenceEnabled = st.enabled;
+  S.presenceEnabled = isPresenceEnabled(st);
   S.presencePersistError = !!st.persistError;
   updateMenuState();
 
@@ -2344,11 +2351,10 @@ function showPresenceSaveError(enabled, persistError) {
   showUpdateToast({
     kind: "presence presence-save-error",
     text: presenceSaveErrorText(enabled, persistError),
-    action: {
-      label: PRESENCE_RETRY_LABEL,
-      variant: "upgrade",
-      onClick: () => savePresenceEnabled(enabled),
-    },
+    actions: [
+      { label: PRESENCE_RETRY_LABEL, variant: "upgrade", onClick: () => savePresenceEnabled(enabled) },
+      ...(enabled ? [{ label: "不参与", variant: "link", onClick: () => savePresenceEnabled(false) }] : []),
+    ],
   });
 }
 
@@ -2376,21 +2382,10 @@ async function initPresence() {
 function showPresenceNotice() {
   showUpdateToast({
     kind: "presence",
-    text: "匿名陪伴计数已默认开启：每 30–60 分钟仅匿名上报一次短期随机票据与当前宠种（自创宠统一报 custom），仅用于估算活跃陪伴会话，不记录按键、IP 或长期 ID，可随时在「偏好与工具」一键关闭。",
+    text: `参与匿名陪伴计数？${PRESENCE_DETAILS}可随时在「偏好与工具」关闭。`,
     actions: [
-      {
-        label: "知道了",
-        variant: "upgrade",
-        onClick: () => {
-          hideUpdateToast();
-          invoke("ack_presence_notice").catch(() => {});
-        },
-      },
-      {
-        label: "关闭计数",
-        variant: "link",
-        onClick: () => savePresenceEnabled(false),
-      },
+      { label: "允许匿名计数", variant: "upgrade", onClick: () => savePresenceEnabled(true) },
+      { label: "不参与", variant: "link", onClick: () => savePresenceEnabled(false) },
     ],
     autoHideMs: 0,
   });
@@ -4677,12 +4672,7 @@ function stepScale(dir) {
     : [...SCALE_STEPS].reverse().find((v) => v < cur - 0.005);
   if (next != null) applyScale(next);
 }
-{
-  const quitKbd = menuEl.querySelector("[data-quit-kbd]");
-  if (quitKbd && !isMacPlatform) quitKbd.textContent = "Ctrl+Shift+Q";
-  const bossKbd = menuEl.querySelector("[data-boss-kbd]");
-  if (bossKbd && !isMacPlatform) bossKbd.textContent = "Ctrl+Shift+H";
-}
+if (T && !isObsMode) syncShortcutHints(menuEl, invoke);
 function buildMenuStateSnapshot() {
   const scale = S.uiScaleTarget || 1;
   const active = S.aiEnabled
@@ -5554,6 +5544,9 @@ function render(aiArg = null, frameNowArg = null) {
       close: S.close,
       squint: 0,
       showKeyboard: kbVisible,
+      snowActive: petSnowActive && live.id === "naiwa" && !petReducedMotion?.matches
+        && !S.menuOpen && !downAt && !S.mouseLeft && !S.mouseRight
+        && now - Math.max(S.lastInput, S.lastMouseMove) > 3000,
       peekSide: peekHidden ? S.peekSide : null,
       peekHover: peekHidden && !!S.peekHover,
       rhythmBeat: S.rhythmBeat || 0,

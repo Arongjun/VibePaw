@@ -143,7 +143,7 @@ import { runInNewContext } from "node:vm";
 import * as blueprints from "../docs/pet/pet-blueprint.js";
 
 const draftKey = "vibepaw.workshop.draft.v2";
-function workshop(url, data = new Map(), extra = {}) {
+function workshop(url, data = new Map(), extra = {}, state = null) {
   const nodes = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, {
@@ -151,14 +151,17 @@ function workshop(url, data = new Map(), extra = {}) {
       addEventListener(type, fn) { this.handlers[type] = fn; },
       getContext: () => ({ clearRect() {} }), getBoundingClientRect: () => ({ width: 0 }),
       getAttribute: () => "", removeAttribute(name) { delete this[name]; },
-      replaceChildren() {}, add() {},
+      replaceChildren() {}, add() {}, focus() {},
     });
     return nodes.get(id);
   };
   const location = new URL(url, "https://vibepaw.app/workshop");
   const queue = [];
   const context = {
-    ...blueprints, location, history: { replaceState(_, __, href) { location.href = new URL(href, location).href; } },
+    ...blueprints, location, history: {
+      state,
+      replaceState(next, _, href) { this.state = next; location.href = new URL(href, location).href; },
+    },
     crypto, performance, URL, URLSearchParams, structuredClone, AbortController,
     document: { getElementById: get, querySelector: get, documentElement: {}, querySelectorAll: () => [] },
     navigator: { language: "zh" }, window: get("window"), Image: class {}, Option: class {},
@@ -204,6 +207,80 @@ test("workshop external presets and links keep the original through first edit, 
   }
 });
 
+test("workshop pasted links and imported files preview without overwriting the active draft", async () => {
+  const original = JSON.stringify(blueprints.PET_PRESETS[1]);
+  const imported = blueprints.PET_PRESETS[0];
+  for (const mode of ["paste", "file"]) {
+    const data = new Map([[draftKey, original]]);
+    const w = workshop("", data);
+    if (mode === "file") {
+      const file = w.get("im-file");
+      file.files = [{ text: async () => JSON.stringify(blueprints.serializePetBlueprint(imported)) }];
+      await file.handlers.change();
+    } else {
+      w.get("im-text").value = blueprints.buildWorkshopShareUrl(imported);
+      w.get("im-apply").handlers.click();
+    }
+    assert.equal(w.pet().name, imported.name);
+    assert.equal(w.get("draft-new").hidden, false);
+    assert.equal(data.get(draftKey), original);
+    w.applyBlueprint({ ...w.pet(), name: "Remix" });
+    assert.equal(w.history.state.draftKey, null);
+    const again = workshop(w.location.href, data, {}, w.history.state);
+    assert.equal(again.pet().name, "Remix");
+    again.get("draft-new").handlers.click();
+    assert.equal(data.size, 2);
+    assert.equal(data.get(draftKey), original);
+    assert.equal(workshop(again.location.href, data).pet().name, "Remix");
+  }
+});
+
+test("workshop return and replace target the selected copy, even after reload or a failed save", () => {
+  const copyKey = draftKey + ".copy";
+  const main = JSON.stringify(blueprints.PET_PRESETS[1]);
+  const copy = JSON.stringify(blueprints.PET_PRESETS[2]);
+  const data = new Map([[draftKey, main], [copyKey, copy]]);
+  const w = workshop("?draft=copy", data);
+  const paste = () => {
+    w.get("im-text").value = blueprints.buildWorkshopShareUrl(blueprints.PET_PRESETS[0]);
+    w.get("im-apply").handlers.click();
+  };
+  paste();
+  w.get("draft-back").handlers.click();
+  assert.equal(w.pet().id, blueprints.PET_PRESETS[2].id);
+  assert.equal(w.location.search, "?draft=copy");
+  paste();
+  const again = workshop(w.location.href, data, {}, w.history.state);
+  const write = again.localStorage.setItem;
+  again.localStorage.setItem = () => { throw new Error("quota exceeded"); };
+  again.get("draft-replace").handlers.click();
+  assert.equal(again.get("draft-back").hidden, false);
+  assert.match(again.get("draft-note").textContent, /未保存/);
+  again.localStorage.setItem = write;
+  again.applyBlueprint({ ...again.pet(), name: "New copy" });
+  assert.equal(data.get(copyKey), copy);
+  again.get("draft-replace").handlers.click();
+  assert.equal(data.get(draftKey), main);
+  assert.equal(JSON.parse(data.get(copyKey)).name, "New copy");
+  assert.equal(again.get("draft-back").hidden, true);
+  assert.equal(workshop(again.location.href, data).pet().name, "New copy");
+});
+
+test("workshop keeps first-import autosave, resumes its own edits and ignores invalid input", () => {
+  const data = new Map();
+  const w = workshop("", data);
+  w.get("im-text").value = blueprints.buildWorkshopShareUrl(blueprints.PET_PRESETS[1]);
+  w.get("im-apply").handlers.click();
+  const saved = data.get(draftKey);
+  assert.equal(JSON.parse(saved).name, blueprints.PET_PRESETS[1].name);
+  const again = workshop(w.location.href, data, {}, w.history.state);
+  assert.equal(again.get("draft-banner").hidden, true);
+  again.get("im-text").value = "invalid pet";
+  again.get("im-apply").handlers.click();
+  assert.equal(again.get("draft-banner").hidden, true);
+  assert.equal(data.get(draftKey), saved);
+});
+
 test("workshop publication invalidates old copy targets, rejects incomplete successes and translates live status", async () => {
   let result;
   const w = workshop("?preset=shiba", new Map(), { fetch: async () => result });
@@ -246,4 +323,22 @@ test("workshop pauses lost WebGL and recovers twice on a single frame loop", () 
     assert.equal(sizes, frames);
     assert.equal(w.queue.length, 1);
   }
+});
+
+test("mobile workshop offers remix without the desktop-only share dock", () => {
+  const bar = block(html, /<nav class="mobile-bottom-bar"/, "nav");
+  assert.match(bar, /id="mb-import"[^>]+aria-haspopup="dialog"/);
+  assert.match(bar, /id="mb-copy-url"/);
+  assert.match(bar, /id="mb-export"/);
+  assert.match(js, /getElementById\("mb-import"\)\.addEventListener\("click", \(\) => \{ openModal\(importModal\); \}\)/);
+  assert.match(html, /id="mb-guide"[^>]+"act-btn show-mobile-only"/);
+  assert.match(js, /mbImport: "导入 \/ 二创"/);
+  assert.match(js, /mbImport: "Import \/ Remix"/);
+});
+
+test("homepage gives first-time visitors a direct demo and a separate download", () => {
+  const home = read("docs/index.html");
+  assert.match(home, /id="hero-download"[^>]+href="#downloads"/);
+  assert.match(home, /class="btn-paper hero-try-btn" href="#stage-wrap"/);
+  assert.match(home, /id="stage-wrap"[^>]+tabindex="-1"[^>]+role="region"/);
 });

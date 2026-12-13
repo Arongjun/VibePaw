@@ -165,6 +165,7 @@ pub(crate) struct PlatformSample {
 pub struct SnowSceneConfig {
     pub enabled: bool,
     pub target_flakes: i32,
+    pub desktop_icon_space: i32,
     pub flake_size_scale: f64,
     pub wind_bias: f64,
     pub drift_depth: f64,
@@ -195,6 +196,7 @@ impl Default for SnowSceneConfig {
         Self {
             enabled: false,
             target_flakes: 340,
+            desktop_icon_space: 0,
             flake_size_scale: 1.0,
             wind_bias: 0.0,
             drift_depth: 24.0,
@@ -227,6 +229,7 @@ impl Default for SnowSceneConfig {
 pub struct SnowSceneConfigPatch {
     pub enabled: Option<bool>,
     pub target_flakes: Option<f64>,
+    pub desktop_icon_space: Option<f64>,
     pub flake_size_scale: Option<f64>,
     pub wind_bias: Option<f64>,
     pub drift_depth: Option<f64>,
@@ -401,6 +404,7 @@ impl SnowStreams {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct EnvSig {
+    reduced_motion: bool,
     fullscreen: bool,
     battery: bool,
     effective: bool,
@@ -428,6 +432,7 @@ struct Inner {
     #[cfg(target_os = "windows")]
     affinity_uncertain: bool,
     last_env: Option<EnvSig>,
+    last_pet_snow: Option<bool>,
     last_pointer_ms: u64,
     last_pointer: Option<(f64, f64)>,
 }
@@ -459,6 +464,7 @@ impl Inner {
             #[cfg(target_os = "windows")]
             affinity_uncertain: false,
             last_env: None,
+            last_pet_snow: None,
             last_pointer_ms: 0,
             last_pointer: None,
         }
@@ -466,6 +472,19 @@ impl Inner {
 
     fn session_live(&self, expected_gen: u64) -> bool {
         self.active && self.config.enabled && self.generation == expected_gen
+    }
+
+    // The pet draws in a separate, non-capture-protected window. Never mirror
+    // protected snow there, or send the pet any desktop geometry.
+    fn pet_snow_active(&self) -> bool {
+        self.active
+            && self.config.enabled
+            && self.surfaces.last.is_some()
+            && !self.fs_hidden
+            && !self.capture_failure
+            && !self.config.hide_from_screen_capture
+            && !self.last_sample.reduced_motion
+            && !save_battery_active(self)
     }
 
     fn capture_view(&self) -> ScreenCaptureHide {
@@ -976,6 +995,11 @@ fn apply_json_field(cfg: &mut SnowSceneConfig, key: &str, value: &Value) {
                 cfg.auto_clear = flag;
             }
         }
+        "desktopIconSpace" => {
+            if let Some(n) = value.as_f64() {
+                cfg.desktop_icon_space = clamp_i32(n, 0, 3, 0);
+            }
+        }
         "plowStyle" => {
             if let Some(n) = value.as_f64() {
                 cfg.plow_style = clamp_i32(n, 0, 3, 0);
@@ -1043,6 +1067,9 @@ pub(crate) fn apply_patch(base: &SnowSceneConfig, patch: &SnowSceneConfigPatch) 
     }
     if let Some(n) = patch.target_flakes {
         cfg.target_flakes = clamp_i32(n, 40, 950, 340);
+    }
+    if let Some(n) = patch.desktop_icon_space {
+        cfg.desktop_icon_space = clamp_i32(n, 0, 3, 0);
     }
     if let Some(n) = patch.flake_size_scale {
         cfg.flake_size_scale = clamp_f64(n, 0.55, 1.65, 1.0);
@@ -2286,14 +2313,20 @@ fn emit_state<R: tauri::Runtime>(
     env: bool,
     retiring: Option<SnowStreams>,
 ) {
-    let (config, env, streams) = {
-        let inner = lock(state);
+    let (config, env, streams, pet_change) = {
+        let mut inner = lock(state);
+        let active = inner.pet_snow_active();
+        let changed = inner.last_pet_snow.replace(active) != Some(active);
         (
             config.then(|| view(&inner.config, inner.watchdog.interactive)),
             env.then(|| env_event(&inner, &inner.last_sample)),
             retiring.unwrap_or_else(|| inner.streams.clone()),
+            changed.then_some(active),
         )
     };
+    if let Some(active) = pet_change {
+        let _ = app.emit_to("main", "pet-snow-active", active);
+    }
     if let Some(config) = config {
         let _ = app.emit_to("pet-menu", "snow-config-changed", &config);
         streams.send(SnowStreamEvent::ConfigChanged(config));
@@ -2512,10 +2545,22 @@ impl Inner {
     fn accept_sample(
         &mut self,
         host: BoundDisplay,
-        sample: PlatformSample,
+        mut sample: PlatformSample,
         now: Instant,
         ts_ms: u64,
     ) -> TickOutcome {
+        if cfg!(target_os = "windows") && self.config.desktop_icon_space != 0 {
+            let mode = self.config.desktop_icon_space;
+            let w = (host.screen_w * 0.22).floor().min(288.0);
+            if w > 0.0 {
+                if mode & 1 != 0 {
+                    sample.interaction_exclusions.push(SnowRect { x: 0.0, y: 0.0, w, h: host.screen_h });
+                }
+                if mode & 2 != 0 {
+                    sample.interaction_exclusions.push(SnowRect { x: host.screen_w - w, y: 0.0, w, h: host.screen_h });
+                }
+            }
+        }
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
         let before_interactive = self.watchdog.interactive;
         let before_capture = self.watchdog.capture;
@@ -2538,6 +2583,7 @@ impl Inner {
         self.bound = Some(host);
         self.last_sample = sample;
         let sig = EnvSig {
+            reduced_motion: self.last_sample.reduced_motion,
             fullscreen: self.last_sample.fullscreen,
             battery: self.last_sample.battery_saver,
             effective: save_battery_active(self),
@@ -2714,6 +2760,17 @@ pub fn on_global_escape(app: &AppHandle) {
         let gen = lock(&state).generation;
         check_interaction(app, &state, gen, false);
     }
+}
+
+#[tauri::command]
+pub(crate) fn get_pet_snow_active<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, Arc<SnowState>>,
+) -> Result<bool, String> {
+    if window.label() != "main" {
+        return Err("pet snow state is only available to the desktop pet".into());
+    }
+    Ok(lock(state.as_ref()).pet_snow_active())
 }
 
 #[tauri::command]
@@ -3162,6 +3219,31 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn desktop_icon_space_preserves_taskbar_exclusion_and_never_traps_icon_columns() {
+        let cfg = apply_patch(&SnowSceneConfig::default(), &SnowSceneConfigPatch {
+            desktop_icon_space: Some(3.0), ..Default::default()
+        });
+        assert_eq!(serde_json::to_value(&cfg).unwrap()["desktopIconSpace"], 3);
+        let mut inner = Inner::new(cfg);
+        let taskbar = SnowRect { x: 0.0, y: 875.0, w: 1470.0, h: 81.0 };
+        let sample = || PlatformSample {
+            interaction_exclusions: vec![taskbar.clone()],
+            ..Default::default()
+        };
+        inner.accept_sample(test_host(), sample(), Instant::now(), 1);
+        let protected = &inner.last_sample.interaction_exclusions;
+        assert_eq!(protected.len(), 3);
+        assert!(protected[0].contains(600.0, 900.0));
+        assert!(protected[1].contains(100.0, 100.0));
+        assert!(protected[2].contains(1400.0, 100.0));
+        assert!(!protected.iter().any(|r| r.contains(735.0, 400.0)));
+        inner.config.desktop_icon_space = 0;
+        inner.accept_sample(test_host(), sample(), Instant::now(), 2);
+        assert_eq!(inner.last_sample.interaction_exclusions, vec![taskbar]);
+    }
+
     #[test]
     fn scene_state_ipc_has_first_frame_environment_and_exact_surface_shape() {
         let state = Arc::new(SnowState::from_config(SnowSceneConfig {
@@ -3282,6 +3364,47 @@ mod tests {
         );
         std::fs::write(&path, br#"{"hideFromScreenCapture": "true"}"#).unwrap();
         assert!(!load_config_at(&path).hide_from_screen_capture);
+    }
+
+    #[test]
+    fn pet_snow_is_one_bit_main_only_and_obeys_live_motion_and_capture_guards() {
+        let state = Arc::new(SnowState::from_config(SnowSceneConfig {
+            enabled: true, ..Default::default()
+        }));
+        let app = mock_builder()
+            .manage(state.clone())
+            .invoke_handler(crate::restrict_snow_invokes(tauri::generate_handler![get_pet_snow_active]))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let main = mock_window(&app, "main");
+        let read = || ipc(&main, "get_pet_snow_active", json!({})).unwrap();
+        assert_eq!(read(), false);
+        for label in ["pet-menu", "snow-panel", "snow-overlay", "updater"] {
+            assert!(ipc(&mock_window(&app, label), "get_pet_snow_active", json!({})).is_err());
+        }
+        let tick = |sample| lock(&state).accept_sample(test_host(), sample, Instant::now(), 1);
+        lock(&state).active = true;
+        assert_eq!(read(), false); // no platform sample yet
+        tick(PlatformSample::default());
+        assert_eq!(read(), true);
+        assert!(tick(PlatformSample { reduced_motion: true, ..Default::default() }).emit_env);
+        assert_eq!(read(), false);
+        assert!(tick(PlatformSample::default()).emit_env);
+        assert_eq!(read(), true);
+        tick(PlatformSample { fullscreen: true, ..Default::default() });
+        assert_eq!(read(), false);
+        tick(PlatformSample { battery_saver: true, ..Default::default() });
+        assert_eq!(read(), false);
+        tick(PlatformSample::default());
+        lock(&state).config.hide_from_screen_capture = true;
+        assert_eq!(read(), false);
+        lock(&state).config.hide_from_screen_capture = false;
+        assert_eq!(read(), true);
+        lock(&state).capture_failure = true;
+        assert_eq!(read(), false);
+        lock(&state).capture_failure = false;
+        lock(&state).config.enabled = false;
+        assert_eq!(read(), false);
     }
 
     #[test]

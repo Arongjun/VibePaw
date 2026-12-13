@@ -185,8 +185,8 @@ test("snow overlay geometry: upright scalloped tree, level neck scarf, garland b
   assert.equal(text.includes("rotate(-0.35)"), false);
   assert.match(text, /const ox = spec\.offsetX \|\| 0/);
   assert.match(text, /ox \+ spec\.inset/);
-  assert.match(text, /ctx\.fillRect\(-1\.4, 0\.5, 2\.8, 2\.4\)/, "gold cap sits under the wire");
-  assert.match(text, /ctx\.ellipse\(0, 5\.5, 2\.4, 3\.4, 0, 0, Math\.PI \* 2\)/, "glass hangs below the cap");
+  assert.match(text, /g\.fillRect\(-1\.55, 0\.5, 3\.1, 2\.5\)/, "gold cap sits under the wire");
+  assert.match(text, /g\.ellipse\(0, 5\.5, 2\.4, 3\.4, 0, 0, Math\.PI \* 2\)/, "glass hangs below the cap");
   assert.equal(/fillRect\(-1\.4, -7\.2/.test(text), false, "no upside-down cap above the wire");
   assert.equal(/rb \* 0\.18 - rm/.test(text), false, "no squashed snowman formula");
   assert.match(text, /ctx\.scale\(dir \* scale, scale\)/);
@@ -209,7 +209,7 @@ test("flicker-free overlay contract: no per-frame canvas resize, no night band, 
   assert.equal(/createRadialGradient/.test(outside), false, "radial gradients only inside the atlas bake");
   const widthWrites = [...text.matchAll(/canvas\.width\s*=(?!=)/g)].length;
   assert.equal(widthWrites, 1, "a single guarded backing-store write");
-  assert.match(text, /if \(w === state\.w && h === state\.h && dpr === state\.dpr\) return false;/);
+  assert.match(text, /if \(w === state\.w && h === state\.h && dpr === state\.dpr &&\s*left === state\.left && activeW === state\.activeW &&\s*pixelW === state\.pixelW && pixelH === state\.pixelH\) return false;/);
   assert.match(text, /call\("snow_set_hover_hit", \{ hit \}\)\.catch/);
   const html = read("src/snow-overlay.html");
   assert.match(html, /<link rel="stylesheet" href="snow-overlay\.css" \/>/);

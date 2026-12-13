@@ -34,13 +34,18 @@
 
 ---
 
+## 🐾 第一次用？
+
+- **先试玩：** [打开在线舞台](https://vibepaw.app/#stage-wrap)，敲几下键盘，或点一下宠物的头，不用安装。
+- **装到桌面：** [选择 macOS 或 Windows 安装包](https://vibepaw.app/#downloads)，打开 VibePaw 后先试键盘反馈。Mac 如有权限提示，按应用内引导开启「输入监控」。
+
 ## 🌟 核心亮点
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <b>🐾 7+ 款 3D 键鼠宠 &amp; 动态光标</b><br/>
-      内置水豚噜噜、轻松熊、Hello Kitty 等 7 款 3D 宠 + <a href="https://vibepaw.app/workshop">3D 捏宠工坊</a> 与 <a href="https://vibepaw.app/plaza">工坊广场</a>（<code>VP-XXXXXX</code> 一键领养），配套 <b>4×17 态原生动态鼠标光标</b>一键联动；全 8 角色支持 <code>aiThinking</code> 托腮思考与 24.5Hz 轻柔呼噜。
+      内置水豚噜噜、轻松熊、Hello Kitty 等 7 款 3D 宠 + <a href="https://vibepaw.app/workshop">3D 捏宠工坊</a> 与 <a href="https://vibepaw.app/plaza">工坊广场</a>（<code>VP-XXXXXX</code> 一键领养），配套 <b>5×17 态原生动态鼠标光标</b>一键联动；全 8 角色支持 <code>aiThinking</code> 托腮思考与 24.5Hz 轻柔呼噜。
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI 陪伴 &amp; 稳态暖纸感 HUD</b><br/>
@@ -57,7 +62,7 @@
 
 <div align="center">
   <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw 全 7 款程序化 3D 键鼠萌宠与 4 套 17 态动态鼠标光标实拍" /><br/>
-  <sub><b>全 7 款内置 3D 键鼠萌宠 &amp; 4×17 态动态鼠标光标</b> · Retina 2x 清晰键帽与清爽键鼠间距 · macOS &amp; Windows 原生生效（32–112px 实时缩放）</sub>
+  <sub><b>全 7 款内置 3D 键鼠萌宠 &amp; 5×17 态动态鼠标光标</b> · Retina 2x 清晰键帽与清爽键鼠间距 · macOS &amp; Windows 原生生效（32–112px 实时缩放）</sub>
   <br/><br/>
   <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw 无遮挡 AI HUD、密码框零穿模捂眼盾、3D 捏宠工坊与今日多维战报海报实拍" /><br/>
   <sub><b>四大核心体验实拍</b> · 稳态暖纸感双行 AI HUD（全角色自适应配色） · 密码框瞬间熔断捂眼 · 零基础 3D 捏宠工坊 · 今日多维 Vibe 战报海报</sub>

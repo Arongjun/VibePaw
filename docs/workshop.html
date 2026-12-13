@@ -91,8 +91,8 @@
     <strong id="draft-note" role="status"></strong>
     <div class="sb-cta">
       <button id="draft-new" class="mini-btn accent" type="button" data-i18n="draftNew">另存为新草稿</button>
-      <button id="draft-replace" class="mini-btn" type="button" data-i18n="draftReplace">替换原草稿</button>
-      <button id="draft-back" class="mini-btn" type="button" data-i18n="draftBack">回到我的草稿</button>
+      <button id="draft-replace" class="mini-btn" type="button" data-i18n="draftReplace">替换当前草稿</button>
+      <button id="draft-back" class="mini-btn" type="button" data-i18n="draftBack">回到当前草稿</button>
       <label id="draft-list" hidden><span data-i18n="draftList">本机草稿</span> <select id="draft-select" class="mini-btn"></select></label>
     </div>
   </section>
@@ -163,6 +163,7 @@
           <button id="act-cheer" class="act-btn" type="button" data-i18n="actCheer">庆祝</button>
           <button id="act-random" class="act-btn gold" type="button" data-i18n="actRandom">灵感盲盒</button>
         </div>
+        <button id="mb-guide" class="act-btn show-mobile-only" type="button" aria-haspopup="dialog" data-i18n="mbGuide">桌面导入指引</button>
 
         <!-- 桌面端传播与一键导入操作台 -->
         <section class="share-dock">
@@ -564,11 +565,11 @@
   </main>
 
   <!-- 移动端底部固定快捷操作栏 -->
-  <nav class="mobile-bottom-bar" aria-label="移动端快捷分享与导出" data-aria-label-en="Share and export">
+  <nav class="mobile-bottom-bar" aria-label="移动端导入与分享" data-aria-label-en="Import and share">
     <button id="mb-copy-url" class="primary-btn" type="button" data-i18n="mbCopy">🔗 复制导入链接</button>
+    <button id="mb-import" class="mini-btn" type="button" aria-haspopup="dialog" data-i18n="mbImport">导入 / 二创</button>
     <button id="mb-poster" class="mini-btn" type="button" data-i18n="mbPoster">🖼️ 海报</button>
     <button id="mb-export" class="mini-btn" type="button" data-i18n="mbExport">⬇ 导出</button>
-    <button id="mb-guide" class="mini-btn" type="button" data-i18n="mbGuide">❓ 教程</button>
   </nav>
 
   <!-- 角色炫耀海报 PNG 预览弹窗 -->
