@@ -2418,6 +2418,103 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    #[test]
+    fn monitor_throughput_uses_the_same_snake_case_for_events_and_bridge() {
+        use crate::token_stats::{LiveTokenRate, RateState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, ..) = test_state_in(dir.path());
+        let (_, events) = state.subscribe().unwrap();
+        let status = crate::ai_monitor::AiToolStatus {
+            id: "claude".into(),
+            state: "working".into(),
+            throughput: Some(LiveTokenRate {
+                supported: true,
+                output_tps: 24.0,
+                samples: 2,
+                window_secs: 4.0,
+                rate_state: RateState::Streaming,
+                phase_started_at: Some(10_000),
+                last_turn_tps: Some(20.0),
+                last_turn_tokens: Some(60),
+                last_turn_elapsed_secs: Some(3.0),
+                measured_at: Some(14_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let expected = json!({
+            "supported":true, "output_tps":24.0, "recent_output":0, "recent_turns":0, "last_turn_ms":0,
+            "samples":2, "window_secs":4.0, "rate_state":"streaming", "phase_started_at":10000,
+            "last_turn_tps":20.0, "last_turn_tokens":60, "last_turn_elapsed_secs":3.0, "measured_at":14000,
+        });
+        assert_eq!(serde_json::to_value(&status).unwrap()["throughput"], expected);
+        state.update_ai_statuses(1, &[status]);
+        assert_eq!(state.snapshot_json()["aiStatuses"][0]["throughput"], expected);
+        let sse: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(sse["type"], "ai");
+        assert_eq!(sse["payload"][0]["throughput"], expected);
+        let legacy: LiveTokenRate = serde_json::from_value(json!({"supported":true,"output_tps":24.0})).unwrap();
+        assert_eq!((legacy.supported, legacy.output_tps, legacy.measured_at), (true, 24.0, None));
+    }
+
+    #[test]
+    fn http_state_and_sse_never_publish_monitor_conversation_bodies() {
+        use crate::ai_monitor::tests::{conversation_privacy_snapshots, PRIVATE_PROMPT, PRIVATE_REPLY};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let [working, done] = conversation_privacy_snapshots(&home);
+        let (state, _, obs, mcp, _) = test_state_in(&home);
+        state.update_ai_statuses(1, &working);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        state.port.store(addr.port(), Ordering::Relaxed);
+        let server_state = state.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                handle_connection(None, &server_state, stream.unwrap());
+            }
+        });
+        let private_free_json = |raw: &str| {
+            assert!(!raw.contains(PRIVATE_PROMPT) && !raw.contains(PRIVATE_REPLY));
+            serde_json::from_str::<Value>(raw).unwrap()
+        };
+        let get_state = || {
+            let response = send_raw_http(addr, &format!(
+                "GET /api/state HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {mcp}\r\n\r\n"
+            ));
+            assert!(response.starts_with("HTTP/1.1 200 "));
+            private_free_json(response.split_once("\r\n\r\n").unwrap().1)
+        };
+        assert_eq!(get_state()["aiStatuses"], json!(working));
+
+        let mut stream = connect_client(addr);
+        write!(stream, "GET /events?key={obs} HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\r\n").unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with("HTTP/1.1 200 "));
+        let mut next_event = || loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if let Some(data) = line.strip_prefix("data: ") {
+                break private_free_json(data);
+            }
+        };
+        let initial = next_event();
+        assert_eq!(initial["type"], "snapshot");
+        assert_eq!(initial["payload"]["aiStatuses"], json!(working));
+
+        state.update_ai_statuses(2, &done);
+        let event = next_event();
+        assert_eq!(event["type"], "ai");
+        assert_eq!(event["payload"], json!(done));
+        state.sse_clients.lock().unwrap().clear();
+        assert_eq!(get_state()["aiStatuses"], json!(done));
+        server.join().unwrap();
+    }
+
     fn connect_client(addr: std::net::SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
