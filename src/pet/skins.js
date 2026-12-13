@@ -2,34 +2,21 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（小黑、迪莫、圣诞奶蛙、乌萨奇、Hello Kitty、轻松熊、水豚噜噜）
+ * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Hello Kitty、轻松熊、小黑）
  * 旧版「帽兜娃娃」(doll / hoodie) 已由「圣诞奶蛙」(naiwa) 替换，老用户持久化 ID 经 resolveSkinId 平滑迁移。
  */
 export const SKINS = [
   {
-    id: "cat",
-    name: "小黑",
-    tag: "小黑 · 一体",
-    live3d: "cat",
+    id: "capybara",
+    name: "水豚噜噜",
+    tag: "水豚噜噜 · 头顶小橘子",
+    live3d: "capybara",
     accent: {
-      main: "#4E9BF0",
-      soft: "#BFE0FF",
-      line: "rgba(50,124,206,0.8)",
-      text: "#17569C",
-      glow: "94,178,246",
-    },
-  },
-  {
-    id: "dimo",
-    name: "迪莫",
-    tag: "迪莫 · 光系",
-    live3d: "dimo",
-    accent: {
-      main: "#5C9FF5",
-      soft: "#C9E4FF",
-      line: "rgba(44,108,192,0.8)",
-      text: "#1F4F8E",
-      glow: "254,204,51",
+      main: "#FF8A1E",
+      soft: "#FFF5CE",
+      line: "rgba(107,61,24,0.82)",
+      text: "#5C3415",
+      glow: "255,200,56",
     },
   },
   {
@@ -43,6 +30,19 @@ export const SKINS = [
       line: "rgba(122,42,32,0.82)",
       text: "#7A2A20",
       glow: "255,210,63",
+    },
+  },
+  {
+    id: "dimo",
+    name: "迪莫",
+    tag: "迪莫 · 光系",
+    live3d: "dimo",
+    accent: {
+      main: "#5C9FF5",
+      soft: "#C9E4FF",
+      line: "rgba(44,108,192,0.8)",
+      text: "#1F4F8E",
+      glow: "254,204,51",
     },
   },
   {
@@ -85,16 +85,16 @@ export const SKINS = [
     },
   },
   {
-    id: "capybara",
-    name: "水豚噜噜",
-    tag: "水豚噜噜 · 头顶小橘子",
-    live3d: "capybara",
+    id: "cat",
+    name: "小黑",
+    tag: "小黑 · 一体",
+    live3d: "cat",
     accent: {
-      main: "#FF8A1E",
-      soft: "#FFF5CE",
-      line: "rgba(107,61,24,0.82)",
-      text: "#5C3415",
-      glow: "255,200,56",
+      main: "#4E9BF0",
+      soft: "#BFE0FF",
+      line: "rgba(50,124,206,0.8)",
+      text: "#17569C",
+      glow: "94,178,246",
     },
   },
 ];
