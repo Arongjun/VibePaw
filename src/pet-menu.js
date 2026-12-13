@@ -718,6 +718,7 @@ const KEEP_OPEN_ACTS = new Set([
   "presence-toggle",
   "ai",
   "snow-toggle",
+  "sfx",
 ]);
 
 function submitImportText(rawText) {
