@@ -93,12 +93,20 @@ test("new snow files carry the GPL header, a strict CSP, and none of the blocked
   }
 });
 
-test("SnowTale MIT credit is present and snow capabilities stay unprivileged if they exist", () => {
-  for (const rel of ["src/snow-panel.html", "README.md", "README.en.md"]) {
+test("SnowTale MIT credit stays in the root docs and snow capabilities stay unprivileged", () => {
+  for (const rel of ["README.md", "README.en.md"]) {
     const text = read(rel);
     assert.match(text, /Shi Yike/);
     assert.match(text, /SnowTale Contributors/);
     assert.match(text, /MIT/);
+    assert.match(text, /SnowTale/);
+  }
+  const notices = path.join(root, "THIRD_PARTY_NOTICES.md");
+  if (fs.existsSync(notices)) {
+    const text = fs.readFileSync(notices, "utf8");
+    assert.match(text, /SnowTale/);
+    assert.match(text, /MIT/);
+    assert.match(text, /Shi Yike/);
   }
   for (const rel of ["README.md", "README.en.md"]) {
     const text = read(rel);
@@ -194,7 +202,8 @@ test("snow panel exposes the seven missing controls, previews with commit:false 
   assert.match(js, /commit: true/);
   assert.match(js, /COMMIT_DEBOUNCE_MS = 250/);
   assert.match(js, /setTimeout\(flushPersist, COMMIT_DEBOUNCE_MS\)/);
-  assert.match(js, /invoke\("snow_open_attribution"\)/);
+  assert.equal(js.includes("snow_open_attribution"), false);
+  assert.equal(html.includes("snow_open_attribution"), false);
   assert.equal(js.includes("open_external_url"), false);
   assert.match(js, /__TAURI_INTERNALS__/);
   assert.match(js, /if \(state\.enabled\) trigger\("plow_now"\)/, "livery click previews a plow");
@@ -295,7 +304,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
       getAttribute: (key) => attrs.get(key),
     };
   };
-  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "snow-state", "snow-source"]
+  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "snow-state"]
     .map((id) => [id, control()]));
   const body = control();
   const topbar = control();
@@ -364,8 +373,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   assert.equal(nodes["interactive-mode"].getAttribute("aria-pressed"), "false", "reflects Rust declining to arm");
   body.emit("click", { target: { closest: () => ({ dataset: { action: "remove_tree" } }) } });
   assert.deepEqual(calls.at(-1), ["snow_action", { action: "remove_tree" }]);
-  nodes["snow-source"].emit("click");
-  assert.deepEqual(calls.at(-1), ["snow_open_attribution", undefined]);
+  assert.equal(calls.some(([cmd]) => cmd === "snow_open_attribution"), false);
   topbar.emit("mousedown", { button: 0, target: { closest: () => null } });
   assert.equal(drags, 1);
 
@@ -624,6 +632,53 @@ test("menu and panel serialize toggles, ignore delayed reads and roll back rejec
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.enabled, false);
   assert.equal(unsaved, true);
+});
+
+test("snow panel pins the header above the scrolling cards and drops the repo credit", () => {
+  const html = read("src/snow-panel.html");
+  const js = read("src/snow-panel.js");
+  const css = read("src/snow-panel.css");
+  assert.match(css, /\.sheet\s*\{[^}]*height:\s*100vh/);
+  assert.match(css, /\.sheet\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.sheet\s*\{[^}]*flex-direction:\s*column/);
+  assert.match(css, /\.sheet\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(css, /\.sheet-chrome\s*\{[^}]*flex:\s*0\s+0\s+auto/);
+  assert.match(css, /\.sheet-scroll\s*\{[^}]*flex:\s*1\s+1\s+auto/);
+  assert.match(css, /\.sheet-scroll\s*\{[^}]*min-height:\s*0/);
+  assert.match(css, /\.sheet-scroll\s*\{[^}]*overflow-y:\s*auto/);
+  const chromeAt = html.indexOf('class="sheet-chrome"');
+  const scrollAt = html.indexOf('class="sheet-scroll"');
+  assert.ok(chromeAt > 0 && scrollAt > chromeAt);
+  const chrome = html.slice(chromeAt, scrollAt);
+  const scroll = html.slice(scrollAt);
+  assert.match(chrome, /<header class="topbar"/);
+  assert.match(chrome, /暖夜手账/);
+  assert.match(chrome, /冬日飘雪/);
+  assert.match(chrome, /id="snow-enabled"/);
+  assert.match(chrome, /id="snow-close"/);
+  assert.match(chrome, /id="snow-save-error"/);
+  assert.equal(chrome.includes("<section"), false);
+  assert.equal(scroll.includes("<header"), false);
+  assert.equal(scroll.includes("snow-save-error"), false);
+  for (const title of ["飘雪与风力", "节日彩灯与圣诞树", "铲雪车与雪橇", "雪球与互动", "护航与隐私"]) {
+    assert.ok(scroll.includes(title), title);
+  }
+  for (const rel of ["src/snow-panel.html", "src/snow-panel.js", "src/snow-panel.css"]) {
+    const text = read(rel);
+    assert.equal(text.includes("snow_open_attribution"), false, rel);
+    assert.equal(text.includes("github.com/zeyu-snowtale/SnowTale"), false, rel);
+    assert.equal(text.includes("Shi Yike"), false, rel);
+    assert.equal(text.includes("SnowTale Contributors"), false, rel);
+    assert.equal(text.includes('class="mit"'), false, rel);
+    assert.equal(text.includes('id="snow-source"'), false, rel);
+  }
+  for (const rel of ["README.md", "README.en.md"]) {
+    const text = read(rel);
+    assert.match(text, /SnowTale/);
+    assert.match(text, /MIT/);
+    assert.match(text, /Shi Yike/);
+    assert.match(text, /https:\/\/github\.com\/zeyu-snowtale\/SnowTale/);
+  }
 });
 
 test("a failed snow save opens a full-width banner instead of the title pill", () => {

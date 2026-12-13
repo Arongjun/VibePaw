@@ -114,6 +114,83 @@ pub struct CursorPackPayload {
     pub states: Vec<CursorStateInput>,
 }
 
+/// Built-in animated cursor themes. `naiwa` ranks with the other pet packs.
+pub const CURSOR_THEME_IDS: &[&str] = &["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"];
+
+pub fn accept_cursor_theme_id(raw: &str) -> Result<&'static str, String> {
+    CURSOR_THEME_IDS
+        .iter()
+        .copied()
+        .find(|id| *id == raw)
+        .ok_or_else(|| "未知或非法的鼠标指针主题".to_string())
+}
+
+fn theme_cache_dir_name(theme: &str, size_px: u32) -> Result<String, String> {
+    let theme = accept_cursor_theme_id(theme)?;
+    Ok(format!("{theme}_{size_px}px"))
+}
+
+fn is_safe_size_token(sid: &str) -> bool {
+    (1..=16).contains(&sid.len()) && sid.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+fn persisted_cache_dir_ok(theme: &str, dir: &str) -> bool {
+    if dir.contains(['/', '\\', '.', '\0']) {
+        return false;
+    }
+    let Ok(theme) = accept_cursor_theme_id(theme) else {
+        return false;
+    };
+    let Some(rest) = dir
+        .strip_prefix(theme)
+        .and_then(|rest| rest.strip_prefix('_'))
+    else {
+        return false;
+    };
+    let Some(px) = rest.strip_suffix("px") else {
+        return false;
+    };
+    !px.is_empty() && px.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn sanitize_persisted_cursor_state(mut st: PersistedCursorState) -> PersistedCursorState {
+    let Some(raw) = st.pack_id.clone() else {
+        st.active = false;
+        st.active_dir = None;
+        st.size_id = None;
+        return st;
+    };
+    match accept_cursor_theme_id(&raw) {
+        Ok(theme) => {
+            st.pack_id = Some(theme.to_string());
+            if st
+                .active_dir
+                .as_deref()
+                .is_some_and(|dir| !persisted_cache_dir_ok(theme, dir))
+            {
+                st.active_dir = None;
+            }
+            if st
+                .size_id
+                .as_deref()
+                .is_some_and(|sid| !is_safe_size_token(sid))
+            {
+                st.size_id = None;
+            }
+            st
+        }
+        Err(_) => PersistedCursorState {
+            active: false,
+            pack_id: None,
+            pack_name: None,
+            size_id: None,
+            size_px: None,
+            active_dir: None,
+            applied_at: None,
+        },
+    }
+}
+
 fn current_platform() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -146,7 +223,7 @@ fn load_persisted(app: &AppHandle) -> PersistedCursorState {
     if let Ok(p) = state_file_path(app) {
         if let Ok(raw) = std::fs::read_to_string(p) {
             if let Ok(st) = serde_json::from_str::<PersistedCursorState>(&raw) {
-                return st;
+                return sanitize_persisted_cursor_state(st);
             }
         }
     }
@@ -732,6 +809,7 @@ mod mac_impl {
     }
 
     pub fn apply(payload: &CursorPackPayload) -> Result<usize, String> {
+        accept_cursor_theme_id(&payload.pack_id)?;
         let api = CgsCursorApi::load()?;
         let frame_count = (payload.frame_count as usize).clamp(1, 24);
         let frame_duration = (payload.frame_duration_ms as f64 / 1000.0).clamp(0.03, 1.0);
@@ -1313,12 +1391,13 @@ mod win_impl {
     }
 
     pub fn apply(app: &AppHandle, payload: &CursorPackPayload) -> Result<String, String> {
+        let theme = accept_cursor_theme_id(&payload.pack_id)?;
         backup_registry_once(app)?;
 
         let base_size = clamp_win_cursor_base_size(payload.size_px);
         let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
         let cursors_root = app_dir.join("cursors");
-        let dir_name = format!("{}_{}px", payload.pack_id, base_size);
+        let dir_name = theme_cache_dir_name(theme, base_size)?;
         let out_dir = cursors_root.join(&dir_name);
         let written = write_windows_ani_directory(&out_dir, payload)?;
         let scheme_name = format!("VibePaw {}", payload.pack_name);
@@ -1399,40 +1478,43 @@ mod win_impl {
     }
 
     fn resolve_cached_cursor_dir(app: &AppHandle, st: &PersistedCursorState) -> Option<PathBuf> {
+        let theme = accept_cursor_theme_id(st.pack_id.as_deref()?).ok()?;
         let cursors_root = app.path().app_data_dir().ok()?.join("cursors");
-        if let Some(ref d) = st.active_dir {
-            let candidate = cursors_root.join(d);
+        if let Some(dir) = st
+            .active_dir
+            .as_deref()
+            .filter(|dir| persisted_cache_dir_ok(theme, dir))
+        {
+            let candidate = cursors_root.join(dir);
             if candidate.join("normal.ani").is_file() {
                 return Some(candidate);
             }
         }
-        if let (Some(ref pid), Some(px)) = (&st.pack_id, st.size_px) {
-            let c1 = cursors_root.join(format!("{pid}_{px}px"));
-            if c1.join("normal.ani").is_file() {
-                return Some(c1);
-            }
-        }
-        if let (Some(ref pid), Some(ref sid)) = (&st.pack_id, &st.size_id) {
-            let c2 = cursors_root.join(format!("{pid}_{sid}"));
-            if c2.join("normal.ani").is_file() {
-                return Some(c2);
-            }
-        }
-        if let Some(ref pid) = st.pack_id {
-            let prefix = format!("{pid}_");
-            if let Ok(entries) = std::fs::read_dir(&cursors_root) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir()
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|n| n.starts_with(&prefix))
-                            .unwrap_or(false)
-                        && p.join("normal.ani").is_file()
-                    {
-                        return Some(p);
-                    }
+        if let Some(px) = st.size_px {
+            if let Ok(name) = theme_cache_dir_name(theme, px) {
+                let candidate = cursors_root.join(name);
+                if candidate.join("normal.ani").is_file() {
+                    return Some(candidate);
                 }
+            }
+        }
+        if let Some(sid) = st.size_id.as_deref().filter(|sid| is_safe_size_token(sid)) {
+            let candidate = cursors_root.join(format!("{theme}_{sid}"));
+            if candidate.join("normal.ani").is_file() {
+                return Some(candidate);
+            }
+        }
+        let prefix = format!("{theme}_");
+        let entries = std::fs::read_dir(&cursors_root).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|n| n.to_str())?;
+            if path.is_dir()
+                && name.starts_with(&prefix)
+                && persisted_cache_dir_ok(theme, name)
+                && path.join("normal.ani").is_file()
+            {
+                return Some(path);
             }
         }
         None
@@ -1599,6 +1681,8 @@ pub async fn apply_cursor_pack(
         if payload.states.is_empty() {
             return Err("指针状态列表不能为空".to_string());
         }
+        let theme = accept_cursor_theme_id(&payload.pack_id)?;
+        theme_cache_dir_name(theme, payload.size_px)?;
 
         #[cfg(target_os = "macos")]
         let active_dir: Option<String> = {
@@ -1617,7 +1701,7 @@ pub async fn apply_cursor_pack(
 
         let persisted = PersistedCursorState {
             active: true,
-            pack_id: Some(payload.pack_id),
+            pack_id: Some(theme.to_string()),
             pack_name: Some(payload.pack_name),
             size_id: Some(payload.size_id),
             size_px: Some(payload.size_px),
@@ -1759,6 +1843,94 @@ mod tests {
         settle_cursor_straight_alpha(&mut clear);
         assert_eq!(&clear[..4], &[0, 0, 0, 0]);
         assert_eq!(&clear[4..], &[92, 49, 20, 255]);
+    }
+
+    #[test]
+    fn naiwa_cursor_theme_is_accepted_and_illegal_ids_are_rejected() {
+        for id in ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"] {
+            assert_eq!(accept_cursor_theme_id(id).unwrap(), id);
+            assert_eq!(theme_cache_dir_name(id, 64).unwrap(), format!("{id}_64px"));
+        }
+        for id in [
+            "",
+            " ",
+            "naiwa ",
+            "Naiwa",
+            "unknown",
+            "custom",
+            ".",
+            "..",
+            "../naiwa",
+            "naiwa/..",
+            "naiwa/../../etc",
+            r"..\..\Windows",
+            "/etc/passwd",
+            r"naiwa\..\system",
+            "capybara/naiwa",
+            "naiwa\u{0}",
+            "....//naiwa",
+            "usagi/../capybara",
+        ] {
+            assert!(accept_cursor_theme_id(id).is_err(), "{id:?}");
+            assert!(theme_cache_dir_name(id, 64).is_err(), "{id:?}");
+        }
+
+        let kept = sanitize_persisted_cursor_state(PersistedCursorState {
+            active: true,
+            pack_id: Some("naiwa".to_string()),
+            pack_name: Some("Naiwa".to_string()),
+            size_id: Some("md".to_string()),
+            size_px: Some(64),
+            active_dir: Some("naiwa_64px".to_string()),
+            applied_at: Some(1),
+        });
+        assert!(kept.active);
+        assert_eq!(kept.pack_id.as_deref(), Some("naiwa"));
+        assert_eq!(kept.active_dir.as_deref(), Some("naiwa_64px"));
+        assert_eq!(kept.size_id.as_deref(), Some("md"));
+
+        let traversed = sanitize_persisted_cursor_state(PersistedCursorState {
+            active: true,
+            pack_id: Some("../naiwa".to_string()),
+            pack_name: Some("bad".to_string()),
+            size_id: Some("md".to_string()),
+            size_px: Some(64),
+            active_dir: Some("../../tmp".to_string()),
+            applied_at: Some(1),
+        });
+        assert!(!traversed.active);
+        assert!(traversed.pack_id.is_none());
+        assert!(traversed.active_dir.is_none());
+
+        let empty = sanitize_persisted_cursor_state(PersistedCursorState {
+            active: true,
+            pack_id: Some(String::new()),
+            pack_name: None,
+            size_id: None,
+            size_px: None,
+            active_dir: Some("naiwa_64px".to_string()),
+            applied_at: None,
+        });
+        assert!(!empty.active);
+        assert!(empty.pack_id.is_none());
+        assert!(empty.active_dir.is_none());
+
+        let dropped_dir = sanitize_persisted_cursor_state(PersistedCursorState {
+            active: true,
+            pack_id: Some("naiwa".to_string()),
+            pack_name: Some("Naiwa".to_string()),
+            size_id: Some("../../etc".to_string()),
+            size_px: Some(64),
+            active_dir: Some("naiwa_64px/../../tmp".to_string()),
+            applied_at: Some(2),
+        });
+        assert!(dropped_dir.active);
+        assert_eq!(dropped_dir.pack_id.as_deref(), Some("naiwa"));
+        assert!(dropped_dir.active_dir.is_none());
+        assert!(dropped_dir.size_id.is_none());
+        assert!(persisted_cache_dir_ok("naiwa", "naiwa_84px"));
+        assert!(!persisted_cache_dir_ok("naiwa", "capybara_64px"));
+        assert!(!persisted_cache_dir_ok("rilakkuma", "../rilakkuma_64px"));
     }
 
     #[cfg(target_os = "windows")]

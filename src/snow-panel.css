@@ -18,6 +18,7 @@
   --sage: #3e6b4d;
   --rose: #8d3438;
   --shadow: 0 16px 36px rgba(74, 46, 28, 0.12);
+  --chrome-line: rgba(122, 82, 48, 0.14);
 }
 
 body.resolved-dark {
@@ -37,6 +38,7 @@ body.resolved-dark {
   --sage: #9dccae;
   --rose: #f0a0a4;
   --shadow: 0 16px 36px rgba(0, 0, 0, 0.35);
+  --chrome-line: rgba(243, 230, 212, 0.14);
 }
 
 * { box-sizing: border-box; }
@@ -44,21 +46,28 @@ body.resolved-dark {
 html, body {
   margin: 0;
   width: 316px;
-  min-height: 100%;
+  height: 100%;
   background: transparent;
+  overflow: hidden;
 }
 
 body {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--ink-2);
 }
 
 .sheet {
   width: 316px;
-  max-height: 520px;
-  overflow: auto;
-  overflow-x: hidden;
-  padding: 10px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+  padding: 0;
   border-radius: 18px;
   background:
     url("grain.png") repeat 0 0 / 64px 64px,
@@ -68,12 +77,26 @@ body {
   color: var(--ink-2);
 }
 
+.sheet-chrome {
+  flex: 0 0 auto;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--chrome-line);
+}
+
+.sheet-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 10px 12px;
+}
+
 .topbar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto;
   gap: 6px;
   align-items: center;
-  margin-bottom: 8px;
+  margin: 0;
   cursor: grab;
 }
 
@@ -153,8 +176,12 @@ h2 {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+body.resolved-dark .save-error-banner-text {
+  background: rgba(224, 161, 90, 0.16);
+  color: #f6ead8;
+}
 
-.switch, .close, .check, .chip, .seg button, .action, #snow-source {
+.switch, .close, .check, .chip, .seg button, .action {
   font: inherit;
   color: inherit;
   cursor: pointer;
@@ -329,27 +356,6 @@ input[type="range"] {
   font-size: 10.5px;
   line-height: 1.45;
   color: var(--muted);
-}
-
-.mit {
-  margin-top: 8px;
-  padding: 8px 4px 2px;
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.mit p { margin: 0 0 4px; }
-
-#snow-source {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  color: var(--amber);
-  font-size: 10.5px;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 button:focus-visible, input:focus-visible {

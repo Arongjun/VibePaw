@@ -396,10 +396,6 @@ document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
   if (win) win.startDragging().catch(() => {});
 });
 
-document.getElementById("snow-source")?.addEventListener("click", () => {
-  if (invoke) invoke("snow_open_attribution").catch(() => {});
-});
-
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && invoke) invoke("close_snow_panel").catch(() => {});
 });
@@ -453,13 +449,5 @@ function bind() {
 }
 
 bind();
-
-if (new URLSearchParams(location.search).get("expand") === "1") {
-  const sheet = document.getElementById("snow-sheet");
-  if (sheet) {
-    sheet.style.maxHeight = "none";
-    sheet.style.overflow = "visible";
-  }
-}
 
 render();
