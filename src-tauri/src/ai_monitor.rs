@@ -7811,15 +7811,20 @@ pub(crate) mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = fixture_home(&temp);
         let now = crate::token_stats::parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
-        let slots = root.join("Library/Application Support/orca/agy-sessions");
-        #[cfg(any(windows, target_os = "macos"))]
+        let slots = root.join(if cfg!(windows) {
+            "AppData/Roaming/orca/agy-sessions"
+        } else {
+            "Library/Application Support/orca/agy-sessions"
+        });
         let slot = "e8bc163c82eee18733288c7d4ac636db"; // SHA-256("s1"), first 32 hex digits
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let slot = "s1";
         let local = slots.join(slot).join("brain/live/.system_generated/logs/transcript.jsonl");
         append_monitor_fixture(&local, json!({
             "type":"USER_INPUT", "created_at":"2026-12-08T03:00:39Z",
         }));
+        let set_mtime = |at| {
+            fs::OpenOptions::new().write(true).open(&local).unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(at)).unwrap();
+        };
         let other = slots.join("other/brain/recent/.system_generated/logs/transcript.jsonl");
         append_monitor_fixture(&other, json!({
             "type":"PLANNER_RESPONSE", "created_at":"2026-12-08T03:00:59Z", "output_tokens":9000,
@@ -7835,16 +7840,20 @@ pub(crate) mod tests {
                 super::local_monitor_status("orca", "Orca", true),
             );
             let mut list = [status];
-            super::attach_planner_rates(&root, &mut cache, &mut list, now, &mut super::ScanBudget::live());
+            super::attach_planner_rates(&root, &mut cache, &mut list, now, &mut fixture_orca_budget());
             super::finalize_rates(&mut list);
             assert_eq!(list[0].state, "working");
             list[0].throughput.take().unwrap()
         };
+        set_mtime(now - 23_000);
+        assert_eq!(poll("s1", "antigravity", "local").rate_state, RateState::Unsupported);
+        set_mtime(now - 21_000);
         let pending = poll("s1", "antigravity", "local");
         assert_eq!((pending.rate_state, pending.phase_started_at), (RateState::Thinking, Some(now - 21_000)));
         append_monitor_fixture(&local, json!({
             "type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","started_at":"2026-12-08T03:00:40Z","output_tokens":400,
         }));
+        set_mtime(now - 10_000);
         let last = poll("s1", "antigravity", "local");
         assert_eq!(last.rate_state, RateState::LastTurn);
         assert_eq!((last.last_turn_tokens, last.last_turn_tps, last.last_turn_elapsed_secs), (Some(400), Some(40.0), Some(10.0)));
@@ -7855,6 +7864,11 @@ pub(crate) mod tests {
         }
         assert_eq!(poll("no-slot", "antigravity", "local").rate_state, RateState::Unsupported);
         assert_eq!(poll("s1", "antigravity", "remote").rate_state, RateState::Unsupported);
+    }
+
+    fn fixture_orca_budget() -> super::ScanBudget {
+        // Test source selection without racing the 16 ms live slice. Keep the scan limits.
+        super::ScanBudget { deadline: None, ..super::ScanBudget::live() }
     }
 
     fn fixture_orca_working_rate(
@@ -7872,10 +7886,29 @@ pub(crate) mod tests {
             parse_orca_worktree_ps(&raw).unwrap(), &[], &mut cache.orca, 0, false, now,
             super::local_monitor_status("orca", "Orca", true),
         )];
-        super::attach_planner_rates(home, &mut cache, &mut statuses, now, &mut super::ScanBudget::live());
+        super::attach_planner_rates(home, &mut cache, &mut statuses, now, &mut fixture_orca_budget());
         super::finalize_rates(&mut statuses);
         assert_eq!(statuses[0].state, "working");
         statuses[0].throughput.take().unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn orca_hashed_slot_loads_from_native_mixed_case_and_verbatim_home_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let now = crate::token_stats::parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
+        let log = home.join(r"appdata\Roaming\orca\agy-sessions\E8BC163C82EEE18733288C7D4AC636DB")
+            .join(r"brain\live\.system_generated\logs\transcript.jsonl");
+        append_monitor_fixture(&log, json!({
+            "type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","output_tokens":73,
+        }));
+        let native = home.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        let with_slashes = native.to_ascii_lowercase().replace('\\', "/");
+        for path in [home.as_path(), Path::new(native), Path::new(&with_slashes)] {
+            let result = fixture_orca_working_rate(path, Some(json!("local")), now);
+            assert_eq!(result.last_turn_tokens, Some(73), "home path: {}", path.display());
+        }
     }
 
     #[test]

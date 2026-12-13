@@ -67,6 +67,16 @@ pub fn ensure_not_symlink(path: &Path, label: &str) -> io::Result<Option<fs::Met
     }
 }
 
+#[cfg(windows)]
+fn is_absolute_drive_prefix(path: &Path, component: Component<'_>) -> bool {
+    use std::path::Prefix;
+
+    // A bare verbatim drive prefix opens the volume device, not its root directory.
+    path.is_absolute()
+        && matches!(component, Component::Prefix(prefix)
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
 /// 逐级确保从 `root` 到 `target_dir`（含 `target_dir`）均非符号链接且为目录，
 /// 不存在时以 `0700`（Unix）创建。
 pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
@@ -88,6 +98,10 @@ pub fn ensure_secure_dir(dir: &Path) -> io::Result<()> {
     let mut current = PathBuf::new();
     for comp in dir.components() {
         current.push(comp);
+        #[cfg(windows)]
+        if is_absolute_drive_prefix(dir, comp) {
+            continue;
+        }
         if current.as_os_str().is_empty() {
             continue;
         }
@@ -1093,7 +1107,7 @@ fn assert_ancestor_handles_not_reparse(dir: &Path) -> io::Result<()> {
     let mut cur = PathBuf::new();
     for (i, c) in comps.iter().enumerate() {
         cur.push(c);
-        if i < start {
+        if i < start || is_absolute_drive_prefix(dir, *c) {
             continue;
         }
         open_handle_not_reparse(&cur, true)?;
@@ -1786,6 +1800,12 @@ mod tests {
         assert!(remove_file_no_symlink(&junc_target).is_err());
 
         let canonical = dir.path().canonicalize().unwrap().join("vibepaw");
+        let through_junction = canonical.join(r"junc_top\bridge\cfg.json");
+        assert!(write_atomic_0600(&through_junction, b"nope").is_err());
+        assert!(write_if_absent_0600(&through_junction, b"nope").is_err());
+        assert!(read_to_string_no_symlink(&through_junction, 1024).is_err());
+        assert!(!real.join("bridge").join("cfg.json").exists());
+
         assert!(ReadDirHandle::open(&canonical.join("junc_top/bridge")).is_err());
         let parent = ReadDirHandle::open(&canonical).unwrap();
         assert!(parent.names().unwrap().any(|name| name == "real"));
@@ -1795,6 +1815,29 @@ mod tests {
         let mut bytes = Vec::new();
         child.open_file(OsStr::new("fixture")).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"ok");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_drive_paths_roundtrip_without_a_named_trusted_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap().join("bridge");
+        let key = dir.join("obs.key");
+
+        ensure_secure_dir(&dir).unwrap();
+        assert!(write_if_absent_0600(&key, b"original").unwrap());
+        assert!(!write_if_absent_0600(&key, b"must not overwrite").unwrap());
+        assert_eq!(
+            read_file_no_symlink(&key, 32).unwrap().as_deref(),
+            Some(b"original".as_slice())
+        );
+        write_atomic_0600(&key, b"rotated").unwrap();
+        assert_eq!(
+            read_file_no_symlink(&key, 32).unwrap().as_deref(),
+            Some(b"rotated".as_slice())
+        );
+        remove_file_no_symlink(&key).unwrap();
+        assert_eq!(read_file_no_symlink(&key, 32).unwrap(), None);
     }
 
     /// 删除 `.tmp` 失败时 `write_if_absent_impl` 绝不返回 `Ok(false)`：

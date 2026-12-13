@@ -9,6 +9,7 @@ use crate::ai_monitor::{grok_session_files, ScanBudget};
 use crate::safe_fs::ReadDirHandle;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -1500,12 +1501,18 @@ fn orca_log(home: &Path, id: &str, started_at: Option<u64>, budget: &mut ScanBud
     let hashed = orca_slot_id(id);
     let mut selected: Option<(PathBuf, File, LogStamp)> = None;
     for root in orca_agy_sessions_roots(home) {
-        for slot in hashed.as_deref().into_iter().chain(std::iter::once(id)) {
+        if !budget.in_time() || budget.entries_exhausted() {
+            return None;
+        }
+        let Ok(dir) = ReadDirHandle::open(&root) else { continue };
+        // Reuse the verified root for both names instead of reopening its ancestors.
+        for slot in [hashed.as_str(), id] {
             if !budget.in_time() || budget.entries_exhausted() {
                 return None;
             }
+            let Ok(slot_dir) = dir.open_dir(OsStr::new(slot)) else { continue };
+            let Ok(brain) = slot_dir.open_dir(OsStr::new("brain")) else { continue };
             let path = root.join(slot).join("brain");
-            let Ok(brain) = ReadDirHandle::open(&path) else { continue };
             let Ok(mut names) = brain.names() else { continue };
             while let Some(name) = budget.next_name(&mut names) {
                 let Some(file) = planner_log(&brain, &name) else { continue };
@@ -1525,56 +1532,18 @@ fn orca_log(home: &Path, id: &str, started_at: Option<u64>, budget: &mut ScanBud
             }
         }
     }
+    if !budget.in_time() || budget.entries_exhausted() {
+        return None;
+    }
     let (path, file, stamp) = selected?;
     (stamp.len > 0 && started_at.is_none_or(|start| stamp.modified_ms().saturating_add(1_000) >= start))
         .then_some((path, file))
 }
 
-// Orca stores the first 32 hex digits of SHA-256(orcaSessionId) as the slot
-// name. Use the OS SHA-256 implementations without adding a dependency.
-fn orca_slot_id(id: &str) -> Option<String> {
-    let digest = slot_hash(id.as_bytes())?;
-    Some(digest[..16].iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-#[cfg(target_os = "macos")]
-fn slot_hash(input: &[u8]) -> Option<[u8; 32]> {
-    extern "C" {
-        fn CC_SHA256(input: *const std::ffi::c_void, len: u32, out: *mut u8) -> *mut u8;
-    }
-    let mut digest = [0; 32];
-    let result = unsafe { CC_SHA256(input.as_ptr().cast(), input.len() as u32, digest.as_mut_ptr()) };
-    (!result.is_null()).then_some(digest)
-}
-
-#[cfg(windows)]
-fn slot_hash(input: &[u8]) -> Option<[u8; 32]> {
-    use std::ffi::c_void;
-    #[link(name = "bcrypt")]
-    extern "system" {
-        fn BCryptOpenAlgorithmProvider(handle: *mut *mut c_void, id: *const u16, implementation: *const u16, flags: u32) -> i32;
-        fn BCryptHash(handle: *mut c_void, secret: *const u8, secret_len: u32, input: *const u8, len: u32, output: *mut u8, output_len: u32) -> i32;
-        fn BCryptCloseAlgorithmProvider(handle: *mut c_void, flags: u32) -> i32;
-    }
-    let mut digest = [0; 32];
-    let name = [b'S' as u16, b'H' as u16, b'A' as u16, 50, 53, 54, 0];
-    let mut handle = std::ptr::null_mut();
-    // Open the system SHA256 provider, hash into the fixed-size buffer, then close it.
-    if unsafe { BCryptOpenAlgorithmProvider(&mut handle, name.as_ptr(), std::ptr::null(), 0) } < 0 {
-        return None;
-    }
-    let status = unsafe {
-        let status = BCryptHash(handle, std::ptr::null(), 0, input.as_ptr(), input.len() as u32,
-            digest.as_mut_ptr(), digest.len() as u32);
-        BCryptCloseAlgorithmProvider(handle, 0);
-        status
-    };
-    (status >= 0).then_some(digest)
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn slot_hash(_input: &[u8]) -> Option<[u8; 32]> {
-    None
+// Orca stores the first 32 hex digits of SHA-256(orcaSessionId) as the slot name.
+fn orca_slot_id(id: &str) -> String {
+    let digest = Sha256::digest(id.as_bytes());
+    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 const GROK_USAGE_MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -1782,6 +1751,39 @@ mod tests {
 
     fn append(path: &Path, contents: &[u8]) {
         std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(contents).unwrap();
+    }
+
+    #[test]
+    fn orca_hashed_slots_respect_entry_byte_and_time_budgets() {
+        const RECORD: &str = concat!(
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","output_tokens":73}"#,
+            "\n"
+        );
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let log = home.join(".orca/agy-sessions/e8bc163c82eee18733288c7d4ac636db/brain/demo")
+            .join(".system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, RECORD).unwrap();
+        let now = parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
+        let poll = |budget: &mut ScanBudget| {
+            LiveTokenCache::default().planner(
+                &home, PlannerTarget::Orca("orca_session_id:s1"), None, false, now, budget,
+            )
+        };
+        for mut budget in [
+            ScanBudget::new(0, 1, 1024),
+            ScanBudget::new(2, 1, 0),
+            ScanBudget::new(2, 1, 1024).with_deadline(Instant::now()),
+        ] {
+            let before = budget.bytes_left();
+            assert!(poll(&mut budget).is_none());
+            assert_eq!(budget.bytes_left(), before);
+        }
+        assert_eq!(
+            poll(&mut ScanBudget::new(2, 1, 1024)).unwrap().last_turn_tokens,
+            Some(73)
+        );
     }
 
     #[test]

@@ -726,6 +726,27 @@ disabled services = {
         assert_eq!(tray_menu_label(true), "Launch at Login");
     }
 
+    fn read_nsis_source(path: &Path) -> String {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("cannot read NSIS source {}: {e}", path.display()))
+            .replace("\r\n", "\n")
+    }
+
+    #[test]
+    fn nsis_source_normalizes_only_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fixture.nsh");
+        let raw = "; SPDX-License-Identifier: MIT\r\n  !macro fixture\n  \r\u{e9}";
+        assert!(!raw.starts_with("; SPDX-License-Identifier: MIT\n"));
+        std::fs::write(&path, raw).unwrap();
+        let normalized = read_nsis_source(&path);
+        assert_eq!(
+            normalized,
+            "; SPDX-License-Identifier: MIT\n  !macro fixture\n  \r\u{e9}"
+        );
+        assert!(!normalized.is_ascii());
+    }
+
     #[test]
     fn nsis_pins_the_full_template_for_the_bundler_used_in_ci() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -743,8 +764,7 @@ disabled services = {
             "2.13.0"
         );
 
-        let template =
-            std::fs::read_to_string(dir.join(nsis["template"].as_str().unwrap())).unwrap();
+        let template = read_nsis_source(&dir.join(nsis["template"].as_str().unwrap()));
         assert!(template.starts_with("; SPDX-License-Identifier: MIT\n"));
         let expressions: Vec<_> = template
             .split("{{")
@@ -777,9 +797,7 @@ disabled services = {
         let hooks_rel = nsis["installerHooks"]
             .as_str()
             .expect("bundle.windows.nsis.installerHooks must be configured");
-        let hooks_path = manifest_dir.join(hooks_rel);
-        let hooks = std::fs::read_to_string(&hooks_path)
-            .unwrap_or_else(|e| panic!("missing NSIS hooks file {}: {e}", hooks_path.display()));
+        let hooks = read_nsis_source(&manifest_dir.join(hooks_rel));
         assert!(
             hooks.is_ascii(),
             "nsis-hooks.nsh should stay pure ASCII for Windows NSIS"
@@ -811,8 +829,7 @@ disabled services = {
             "${IfNot} ${Silent}\n        ${AndIf} $PassiveMode <> 1\n          MessageBox"
         ));
 
-        let template =
-            std::fs::read_to_string(manifest_dir.join(nsis["template"].as_str().unwrap())).unwrap();
+        let template = read_nsis_source(&manifest_dir.join(nsis["template"].as_str().unwrap()));
         let uninstall_init = template
             .split_once("Function un.onInit")
             .unwrap()
