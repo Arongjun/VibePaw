@@ -19,10 +19,10 @@ const RENDERER_LOADERS = {
 const loadedRenderers = new Map();
 
 export async function loadCursorRenderer(packId = "hellokitty") {
-  const id = RENDERER_LOADERS[packId] ? packId : "usagi";
-  if (loadedRenderers.has(id)) return loadedRenderers.get(id);
-  const fn = await RENDERER_LOADERS[id]();
-  loadedRenderers.set(id, fn);
+  if (!Object.hasOwn(RENDERER_LOADERS, packId)) throw new Error("未知的鼠标指针主题");
+  if (loadedRenderers.has(packId)) return loadedRenderers.get(packId);
+  const fn = await RENDERER_LOADERS[packId]();
+  loadedRenderers.set(packId, fn);
   return fn;
 }
 
@@ -85,6 +85,7 @@ export function renderStateFramesPngBase64(drawFrame, stateId, sizePx, frameCoun
 
 export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeOrPx = "md", onProgress = null) {
   const pack = getPackById(packId);
+  if (!pack) throw new Error("未知的鼠标指针主题");
   const drawFrame = await loadCursorRenderer(pack.id);
   const size = resolveCursorSize(sizeOrPx);
   const frameCount = pack.frameCount || 8;
@@ -159,6 +160,7 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeOrP
     sizeId: size.id,
     sizePx: px,
     bitmapPx: isMac ? px : winBitmapPx,
+    bitmapDpr: isMac ? null : winDpr,
     frameCount,
     frameDurationMs,
     states,

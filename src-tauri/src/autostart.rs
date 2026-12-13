@@ -736,7 +736,14 @@ disabled services = {
         assert!(hooks.contains("!macroend"));
         assert!(hooks.contains("${If} $UpdateMode <> 1"));
         assert!(hooks.contains(
-            r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}""#
+            r#"DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}""#
         ));
+        let (_, pre) = hooks.split_once("!macro NSIS_HOOK_PREUNINSTALL").unwrap();
+        let (pre, _) = pre.split_once("!macroend").unwrap();
+        let (_, guarded_pre) = pre.split_once("${If} $UpdateMode <> 1").unwrap();
+        assert!(guarded_pre
+            .contains("--restore-cursors-for-uninstall"));
+        assert!(pre.contains("StrCpy $DeleteAppDataCheckboxState 0"));
+        assert!(!hooks.contains("DeleteRegValue HKCU"), "the helper owns per-user cleanup");
     }
 }

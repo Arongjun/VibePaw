@@ -191,5 +191,5 @@ export function resolveCursorSize(sizeIdOrPx) {
 }
 
 export function getPackById(packId) {
-  return CURSOR_PACKS.find((p) => p.id === packId) || CURSOR_PACKS[0];
+  return CURSOR_PACKS.find((p) => p.id === packId);
 }

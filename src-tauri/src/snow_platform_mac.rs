@@ -946,7 +946,7 @@ pub fn set_sharing_type(raw: usize, sharing: usize) -> bool {
     let ns = raw as *mut c_void;
     if window_on_main_thread(ns) {
         msg_set_usize(ns, sel(c"setSharingType:"), sharing);
-        return true;
+        return msg_isize(ns, sel(c"sharingType")) as usize == sharing;
     }
     false
 }

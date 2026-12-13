@@ -7,18 +7,27 @@
 //! 通过有界 channel 异步投递给后台线程执行命中测试和 Tauri IPC，避免拖慢全局鼠标与键盘。
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
-use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::StationsAndDesktops::{
+    GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
+};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetMessageW, GetWindowLongW, SetWindowsHookExW, TranslateMessage, GUITHREADINFO, GWL_STYLE,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetGUIThreadInfo, GetMessageW,
+    GetPhysicalCursorPos, GetWindowLongW, KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, EVENT_SYSTEM_DESKTOPSWITCH, GUITHREADINFO, GWL_STYLE, HHOOK,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
 };
 
 use crate::bridge::BridgeState;
@@ -308,42 +317,64 @@ enum MouseEvent {
 }
 
 struct InputHook {
-    key_tx: SyncSender<KeyEvent>,
-    mouse_tx: SyncSender<MouseEvent>,
+    key_tx: SyncSender<Stamped<KeyEvent>>,
+    mouse_tx: SyncSender<Stamped<MouseEvent>>,
     bridge: Arc<BridgeState>,
 }
 static HOOK: OnceLock<InputHook> = OnceLock::new();
 static LAST_MOVE_MS: AtomicU32 = AtomicU32::new(0);
+static LAST_MOUSE: AtomicU32 = AtomicU32::new(0);
+static SAW_KEY_EVENT: AtomicBool = AtomicBool::new(false);
+static ACTIVE_HOOKS: AtomicU32 = AtomicU32::new(0);
+const KEYBOARD_HOOK: u32 = 1;
+const MOUSE_HOOK: u32 = 2;
+const LEFT_BUTTON: u32 = 1;
+const RIGHT_BUTTON: u32 = 2;
+static BUTTONS_DOWN: AtomicU32 = AtomicU32::new(0);
+const HEALTH_INTERVAL: Duration = Duration::from_millis(100);
+const RETRY_OFFSETS_MS: [u64; 4] = [0, 250, 1_000, 3_000];
+
+#[derive(Clone, Copy)]
+struct Stamped<T> {
+    epoch: u32,
+    event: T,
+}
+
 #[derive(Default)]
-struct HookActivity {
-    mouse_ms: AtomicI64,
-    keyboard_ms: AtomicI64,
-}
+struct InputEpoch(AtomicU32);
 
-impl HookActivity {
-    fn mouse_fresh(&self, now: i64) -> bool {
-        let last = self.mouse_ms.load(Ordering::Relaxed);
-        last != 0 && (0..600).contains(&now.saturating_sub(last))
+static KEY_EPOCH: InputEpoch = InputEpoch(AtomicU32::new(0));
+static MOUSE_EPOCH: InputEpoch = InputEpoch(AtomicU32::new(0));
+
+impl InputEpoch {
+    fn current(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn invalidate(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn changed(&self, seen: &mut u32) -> bool {
+        let current = self.current();
+        std::mem::replace(seen, current) != current
+    }
+
+    fn send<T>(&self, sender: &SyncSender<Stamped<T>>, event: T, is_edge: bool) {
+        let stamped = Stamped {
+            epoch: self.current(),
+            event,
+        };
+        if matches!(sender.try_send(stamped), Err(TrySendError::Full(_))) && is_edge {
+            // A full queue can drop an up edge. Invalidate queued input and clear held state.
+            self.invalidate();
+        }
     }
 }
 
-static HOOK_ACTIVITY: HookActivity = HookActivity {
-    mouse_ms: AtomicI64::new(0),
-    keyboard_ms: AtomicI64::new(0),
-};
-
-#[test]
-fn continuous_typing_does_not_suppress_cursor_fallback() {
-    let activity = HookActivity::default();
-    activity.mouse_ms.store(1000, Ordering::Relaxed);
-    for now in 1000..3000 {
-        activity.keyboard_ms.store(now, Ordering::Relaxed);
-        assert_eq!(activity.mouse_fresh(now), now < 1600);
-    }
-    activity.mouse_ms.store(3000, Ordering::Relaxed);
-    assert!(activity.mouse_fresh(3001));
+fn mouse_fresh(last: u32, now: u32) -> bool {
+    last != 0 && now.wrapping_sub(last) < 600
 }
-static LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct PhysicalKey {
@@ -362,6 +393,14 @@ impl PhysicalKey {
         }
         Some(self.press)
     }
+
+    fn clear_missed_release(&mut self, still_down: impl FnOnce() -> bool) -> bool {
+        if self.down && !still_down() {
+            self.down = false;
+            return true;
+        }
+        false
+    }
 }
 
 thread_local! {
@@ -369,18 +408,15 @@ thread_local! {
         const { RefCell::new([PhysicalKey { down: false, press: 0 }; 256]) };
 }
 
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+fn now_ms() -> u32 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    1u32.wrapping_add(START.get_or_init(Instant::now).elapsed().as_millis() as u32)
 }
 
 fn poll_cursor_physical() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
     unsafe {
-        if GetCursorPos(&mut pt).is_ok() {
+        if GetPhysicalCursorPos(&mut pt).is_ok() {
             return Some((pt.x, pt.y));
         }
     }
@@ -391,8 +427,11 @@ fn public_edge(last_down: &mut Option<u64>, down: bool, press: u64) -> bool {
     if down {
         *last_down = Some(press);
         true
+    } else if *last_down == Some(press) {
+        *last_down = None;
+        true
     } else {
-        last_down.take() == Some(press)
+        false
     }
 }
 
@@ -409,19 +448,24 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
         if down && kb.vkCode == 0x1B {
             crate::snow::note_escape_pressed();
         }
+        SAW_KEY_EVENT.store(true, Ordering::Relaxed);
         let press =
             PHYSICAL_KEYS.with(|keys| keys.borrow_mut().get_mut(kb.vkCode as usize)?.edge(down));
         if let Some(press) = press {
             if let Some(hook) = HOOK.get() {
                 let esc_down = down && kb.vkCode == 0x1B;
                 if esc_down || !hook.bridge.is_shield_active() {
-                    let _ = hook.key_tx.try_send(KeyEvent {
-                        down,
-                        press,
-                        vk: kb.vkCode,
-                        captured: Instant::now(),
-                        foreground: GetForegroundWindow().0 as usize,
-                    });
+                    KEY_EPOCH.send(
+                        &hook.key_tx,
+                        KeyEvent {
+                            down,
+                            press,
+                            vk: kb.vkCode,
+                            captured: Instant::now(),
+                            foreground: GetForegroundWindow().0 as usize,
+                        },
+                        true,
+                    );
                 }
             }
         }
@@ -437,7 +481,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
             let tx = &hook.mouse_tx;
             match msg {
                 WM_MOUSEMOVE => {
-                    let interval = if LEFT_DOWN.load(Ordering::Relaxed) {
+                    let interval = if BUTTONS_DOWN.load(Ordering::Relaxed) & LEFT_BUTTON != 0 {
                         12
                     } else {
                         16
@@ -445,49 +489,36 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                     let last = LAST_MOVE_MS.load(Ordering::Relaxed);
                     if ms.time.wrapping_sub(last) >= interval {
                         LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
-                        let _ = tx.try_send(MouseEvent::Move {
-                            px: ms.pt.x,
-                            py: ms.pt.y,
-                        });
+                        MOUSE_EPOCH.send(
+                            tx,
+                            MouseEvent::Move {
+                                px: ms.pt.x,
+                                py: ms.pt.y,
+                            },
+                            false,
+                        );
                     }
                 }
-                WM_LBUTTONDOWN => {
-                    LEFT_DOWN.store(true, Ordering::Relaxed);
-                    let _ = tx.try_send(MouseEvent::Btn {
-                        kind: "mousedown",
-                        button: "left",
-                        left_down: Some(true),
-                        px: ms.pt.x,
-                        py: ms.pt.y,
-                    });
-                }
-                WM_LBUTTONUP => {
-                    LEFT_DOWN.store(false, Ordering::Relaxed);
-                    let _ = tx.try_send(MouseEvent::Btn {
-                        kind: "mouseup",
-                        button: "left",
-                        left_down: Some(false),
-                        px: ms.pt.x,
-                        py: ms.pt.y,
-                    });
-                }
-                WM_RBUTTONDOWN => {
-                    let _ = tx.try_send(MouseEvent::Btn {
-                        kind: "mousedown",
-                        button: "right",
-                        left_down: None,
-                        px: ms.pt.x,
-                        py: ms.pt.y,
-                    });
-                }
-                WM_RBUTTONUP => {
-                    let _ = tx.try_send(MouseEvent::Btn {
-                        kind: "mouseup",
-                        button: "right",
-                        left_down: None,
-                        px: ms.pt.x,
-                        py: ms.pt.y,
-                    });
+                WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                    let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP);
+                    let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN);
+                    let bit = if left { LEFT_BUTTON } else { RIGHT_BUTTON };
+                    if down {
+                        BUTTONS_DOWN.fetch_or(bit, Ordering::Relaxed);
+                    } else {
+                        BUTTONS_DOWN.fetch_and(!bit, Ordering::Relaxed);
+                    }
+                    MOUSE_EPOCH.send(
+                        tx,
+                        MouseEvent::Btn {
+                            kind: if down { "mousedown" } else { "mouseup" },
+                            button: if left { "left" } else { "right" },
+                            left_down: left.then_some(down),
+                            px: ms.pt.x,
+                            py: ms.pt.y,
+                        },
+                        true,
+                    );
                 }
                 _ => {}
             }
@@ -497,15 +528,271 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
 }
 
 pub fn is_trusted() -> bool {
-    true
+    ACTIVE_HOOKS.load(Ordering::Acquire) & KEYBOARD_HOOK != 0
+}
+
+pub(crate) fn hook_status() -> (bool, bool, bool) {
+    let active = ACTIVE_HOOKS.load(Ordering::Acquire);
+    (
+        active & KEYBOARD_HOOK != 0,
+        active & MOUSE_HOOK != 0,
+        SAW_KEY_EVENT.load(Ordering::Relaxed),
+    )
 }
 
 pub fn open_privacy_settings() {}
 
+struct RetrySchedule {
+    started: Instant,
+    attempts: usize,
+}
+
+impl RetrySchedule {
+    fn new(started: Instant) -> Self {
+        Self {
+            started,
+            attempts: 0,
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        let Some(offset) = RETRY_OFFSETS_MS.get(self.attempts) else {
+            return false;
+        };
+        if now.saturating_duration_since(self.started) < Duration::from_millis(*offset) {
+            return false;
+        }
+        self.attempts += 1;
+        true
+    }
+}
+
+#[derive(Default)]
+struct InstalledHooks {
+    keyboard: Option<HHOOK>,
+    mouse: Option<HHOOK>,
+}
+
+impl InstalledHooks {
+    fn connect(&mut self, mut install: impl FnMut(u32) -> windows::core::Result<HHOOK>) -> u32 {
+        let mut active = 0;
+        for (bit, slot) in [
+            (KEYBOARD_HOOK, &mut self.keyboard),
+            (MOUSE_HOOK, &mut self.mouse),
+        ] {
+            if slot.is_none() {
+                match install(bit) {
+                    Ok(handle) => *slot = Some(handle),
+                    Err(err) => eprintln!("VibePaw Windows input hook {bit}: {err}"),
+                }
+            }
+            if slot.is_some() {
+                active |= bit;
+            }
+        }
+        active
+    }
+}
+
+impl Drop for InstalledHooks {
+    fn drop(&mut self) {
+        ACTIVE_HOOKS.store(0, Ordering::Release);
+        for hook in [self.keyboard.take(), self.mouse.take()]
+            .into_iter()
+            .flatten()
+        {
+            if let Err(err) = unsafe { UnhookWindowsHookEx(hook) } {
+                eprintln!("VibePaw Windows input unhook: {err}");
+            }
+        }
+        KEY_EPOCH.invalidate();
+        MOUSE_EPOCH.invalidate();
+        LAST_MOUSE.store(0, Ordering::Relaxed);
+    }
+}
+
+fn pump_message(value: i32) -> windows::core::Result<bool> {
+    match value {
+        0 => Ok(false),
+        1.. => Ok(true),
+        _ => Err(windows::core::Error::from_win32()),
+    }
+}
+
+fn desktop_receives_input(desktop: HDESK) -> bool {
+    let mut active = BOOL::default();
+    (unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_IO,
+            Some((&mut active as *mut BOOL).cast()),
+            std::mem::size_of::<BOOL>() as u32,
+            None,
+        )
+    })
+    .is_ok()
+        && active.as_bool()
+}
+
+unsafe extern "system" fn desktop_switched(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    KEY_EPOCH.invalidate();
+    MOUSE_EPOCH.invalidate();
+    LAST_MOUSE.store(0, Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct InputFocus {
+    foreground: HWND,
+    control: HWND,
+}
+
+impl InputFocus {
+    fn read() -> Self {
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        let control = if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() {
+            info.hwndFocus
+        } else {
+            HWND::default()
+        };
+        Self {
+            foreground,
+            control,
+        }
+    }
+
+    fn releases(self, next: Self) -> (bool, bool) {
+        (self != next, self.foreground != next.foreground)
+    }
+}
+
+fn reconcile_held_edges() {
+    let down = |vk| unsafe { GetAsyncKeyState(vk) < 0 };
+    let missing_key_up = PHYSICAL_KEYS.with(|keys| {
+        keys.borrow_mut()
+            .iter_mut()
+            .enumerate()
+            .fold(false, |missed, (vk, key)| {
+                key.clear_missed_release(|| down(vk as i32)) || missed
+            })
+    });
+    if missing_key_up {
+        KEY_EPOCH.invalidate();
+    }
+    let buttons = BUTTONS_DOWN.load(Ordering::Relaxed);
+    for (bit, vk) in [(LEFT_BUTTON, VK_LBUTTON), (RIGHT_BUTTON, VK_RBUTTON)] {
+        if buttons & bit != 0 && !down(i32::from(vk.0)) {
+            BUTTONS_DOWN.fetch_and(!bit, Ordering::Relaxed);
+            MOUSE_EPOCH.invalidate();
+        }
+    }
+}
+
+fn run_input_pump(app: &AppHandle, bridge: &BridgeState) -> windows::core::Result<()> {
+    let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) }?;
+    let module = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }?.0);
+    let timer = unsafe { SetTimer(None, 0, HEALTH_INTERVAL.as_millis() as u32, None) };
+    if timer == 0 {
+        return Err(windows::core::Error::from_win32());
+    }
+    let desktop_hook = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            None,
+            Some(desktop_switched),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
+    if desktop_hook.is_invalid() {
+        eprintln!("VibePaw Windows desktop notification unavailable; using focus polling");
+    }
+    let result = (|| {
+        let mut installed = InstalledHooks::default();
+        let mut active = false;
+        let mut focus = InputFocus::default();
+        let mut retries = RetrySchedule::new(Instant::now());
+        let mut health_tick = || {
+            let live = desktop_receives_input(desktop);
+            if live != active {
+                active = live;
+                if live {
+                    retries = RetrySchedule::new(Instant::now());
+                    focus = InputFocus::read();
+                    reconcile_held_edges();
+                } else {
+                    installed = InstalledHooks::default();
+                }
+            }
+            if !active {
+                return;
+            }
+            let next = InputFocus::read();
+            let (release_keys, release_mouse) = focus.releases(next);
+            focus = next;
+            if release_keys {
+                KEY_EPOCH.invalidate();
+            }
+            if release_mouse {
+                MOUSE_EPOCH.invalidate();
+            }
+            // Query only already-held inputs on our active desktop, never synthesize a press.
+            reconcile_held_edges();
+            let before = ACTIVE_HOOKS.load(Ordering::Relaxed);
+            if before != (KEYBOARD_HOOK | MOUSE_HOOK) && retries.due(Instant::now()) {
+                let after = installed.connect(|bit| unsafe {
+                    if bit == KEYBOARD_HOOK {
+                        SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard), module, 0)
+                    } else {
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse), module, 0)
+                    }
+                });
+                ACTIVE_HOOKS.store(after, Ordering::Release);
+                if before & KEYBOARD_HOOK == 0 && after & KEYBOARD_HOOK != 0 {
+                    let ready = InputEvent::key("ready", "");
+                    let _ = app.emit_to("main", "pet-input", &ready);
+                    bridge.broadcast_input(&ready, None);
+                }
+            }
+        };
+        health_tick();
+        let mut msg = MSG::default();
+        while pump_message(unsafe { GetMessageW(&mut msg, None, 0, 0) }.0)? {
+            if msg.message == WM_TIMER && msg.wParam.0 == timer {
+                health_tick();
+            } else {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        }
+        Ok(())
+    })();
+    if !desktop_hook.is_invalid() {
+        let _ = unsafe { UnhookWinEvent(desktop_hook) };
+    }
+    let _ = unsafe { KillTimer(None, timer) };
+    result
+}
+
 pub fn spawn(app: AppHandle) {
     let bridge = app.state::<Arc<BridgeState>>().inner().clone();
-    let (key_tx, key_rx) = sync_channel::<KeyEvent>(128);
-    let (mouse_tx, mouse_rx) = sync_channel::<MouseEvent>(256);
+    let (key_tx, key_rx) = sync_channel(128);
+    let (mouse_tx, mouse_rx) = sync_channel(256);
     if HOOK
         .set(InputHook {
             key_tx,
@@ -521,8 +808,21 @@ pub fn spawn(app: AppHandle) {
     let mouse_app = app.clone();
     let mouse_bridge = bridge.clone();
     std::thread::spawn(move || {
-        while let Ok(ev) = mouse_rx.recv() {
-            HOOK_ACTIVITY.mouse_ms.store(now_ms(), Ordering::Relaxed);
+        let mut epoch = MOUSE_EPOCH.current();
+        loop {
+            let incoming = mouse_rx.recv_timeout(HEALTH_INTERVAL);
+            if MOUSE_EPOCH.changed(&mut epoch) {
+                crate::hit::set_button_down(&mouse_app, false);
+                let reset = InputEvent::key("reset-pointer", "");
+                let _ = mouse_app.emit_to("main", "pet-input", &reset);
+                mouse_bridge.broadcast_input(&reset, None);
+            }
+            let ev = match incoming {
+                Ok(stamped) if stamped.epoch == epoch => stamped.event,
+                Err(RecvTimeoutError::Disconnected) => break,
+                _ => continue,
+            };
+            LAST_MOUSE.store(now_ms(), Ordering::Relaxed);
             match ev {
                 MouseEvent::Btn {
                     kind,
@@ -531,6 +831,7 @@ pub fn spawn(app: AppHandle) {
                     px,
                     py,
                 } => {
+                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
                     // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
                     match left_down {
                         Some(true) => {
@@ -566,13 +867,11 @@ pub fn spawn(app: AppHandle) {
         const POLL_INTERVAL: Duration = Duration::from_millis(350);
         const FAST_POLL_INTERVAL: Duration = Duration::from_millis(80);
         let mut focus = FocusPrivacy::new();
-        let ev_ready = InputEvent::key("ready", "");
+        let mut epoch = KEY_EPOCH.current();
         let mut public_presses = [None; 256];
         let mut system_shield = false;
         let mut last_shield_gen = key_bridge.shield_generation();
         let mut next_poll = Instant::now();
-        let _ = key_app.emit_to("main", "pet-input", &ev_ready);
-        key_bridge.broadcast_input(&ev_ready, None);
         loop {
             let now = Instant::now();
             if now >= next_poll {
@@ -587,16 +886,28 @@ pub fn spawn(app: AppHandle) {
                 }
                 next_poll = Instant::now() + POLL_INTERVAL;
             }
-            let wait = next_poll.saturating_duration_since(Instant::now());
-            match key_rx.recv_timeout(wait) {
-                Ok(KeyEvent {
-                    down,
-                    press,
-                    vk,
-                    captured,
-                    foreground,
-                }) => {
-                    HOOK_ACTIVITY.keyboard_ms.store(now_ms(), Ordering::Relaxed);
+            let wait = next_poll
+                .saturating_duration_since(Instant::now())
+                .min(HEALTH_INTERVAL);
+            let incoming = key_rx.recv_timeout(wait);
+            if KEY_EPOCH.changed(&mut epoch) {
+                public_presses = [None; 256];
+                let reset = InputEvent::key("reset-keyboard", "");
+                let _ = key_app.emit_to("main", "pet-input", &reset);
+                key_bridge.broadcast_input(&reset, None);
+            }
+            match incoming {
+                Ok(Stamped {
+                    epoch: event_epoch,
+                    event:
+                        KeyEvent {
+                            down,
+                            press,
+                            vk,
+                            captured,
+                            foreground,
+                        },
+                }) if event_epoch == epoch => {
                     if down && vk == 0x1B {
                         crate::snow::on_global_escape(&key_app);
                     }
@@ -619,6 +930,9 @@ pub fn spawn(app: AppHandle) {
                         FocusCheckKind::NonTextKey
                     };
                     let decision = focus.evaluate(check_kind, system_shield, check_now);
+                    if epoch != KEY_EPOCH.current() {
+                        continue;
+                    }
                     match decision {
                         FocusDecision::Shield => {
                             system_shield = true;
@@ -648,6 +962,9 @@ pub fn spawn(app: AppHandle) {
                             key_bridge.set_system_shield(Some(&key_app), false);
                             next_poll = check_now + POLL_INTERVAL;
                         }
+                    }
+                    if epoch != KEY_EPOCH.current() {
+                        continue;
                     }
                     let gen = key_bridge.shield_generation();
                     if gen != last_shield_gen {
@@ -681,27 +998,29 @@ pub fn spawn(app: AppHandle) {
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
+                Ok(_) => {}
             }
         }
     });
 
     // 兜底光标追踪：若系统因 UAC / 钩子超时导致 WH_MOUSE_LL 静默，仍保持宠物命中测试与右键交互可用
     let fallback_app = app.clone();
-    let fallback_bridge = bridge;
+    let fallback_bridge = bridge.clone();
     std::thread::spawn(move || {
         let mut last_pt: Option<(i32, i32)> = None;
         let mut tick: u32 = 0;
         loop {
-            let hook_fresh = HOOK_ACTIVITY.mouse_fresh(now_ms());
+            let hook_fresh = mouse_fresh(LAST_MOUSE.load(Ordering::Relaxed), now_ms());
             if hook_fresh {
                 tick = tick.wrapping_add(1);
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 continue;
             }
             if let Some((px, py)) = poll_cursor_physical() {
-                let moved = last_pt != Some((px, py));
+                let moved = last_pt
+                    .replace((px, py))
+                    .is_some_and(|prev| prev != (px, py));
                 if moved {
-                    last_pt = Some((px, py));
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
                     crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64);
                     let _ =
@@ -716,14 +1035,15 @@ pub fn spawn(app: AppHandle) {
         }
     });
 
-    std::thread::spawn(move || unsafe {
-        let _kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard), None, 0);
-        let _ms = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse), None, 0);
-        let mut msg = MSG::default();
-        // 消息循环必须存在，否则钩子收不到回调
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    std::thread::spawn(move || {
+        let mut previous = 0;
+        for offset in RETRY_OFFSETS_MS {
+            std::thread::sleep(Duration::from_millis(offset - previous));
+            previous = offset;
+            match run_input_pump(&app, &bridge) {
+                Ok(()) => break, // WM_QUIT is terminal, not a reason to reinstall.
+                Err(err) => eprintln!("VibePaw Windows input message loop: {err}"),
+            }
         }
     });
 }
@@ -731,6 +1051,80 @@ pub fn spawn(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_edge_invalidates_stale_input_and_clears_only_the_correct_domain() {
+        let keys = InputEpoch::default();
+        let mouse = InputEpoch::default();
+        let (tx, rx) = sync_channel(1);
+        keys.send(&tx, "keydown", true);
+        keys.send(&tx, "keyup", true);
+        let mut seen = 0;
+        assert!(keys.changed(&mut seen));
+        assert_ne!(rx.recv().unwrap().epoch, seen);
+        assert!(!mouse.changed(&mut 0));
+        assert!(!keys.changed(&mut seen));
+        keys.send(&tx, "next keydown", true);
+        assert_eq!(rx.recv().unwrap().epoch, seen);
+        mouse.send(&tx, "move", false);
+        mouse.send(&tx, "dropped move", false);
+        assert_eq!(mouse.current(), 0);
+    }
+
+    #[test]
+    fn focus_and_desktop_loss_release_held_input_without_new_pressed_edges() {
+        let first = InputFocus {
+            foreground: HWND(1usize as *mut _),
+            control: HWND(2usize as *mut _),
+        };
+        let next_control = InputFocus {
+            control: HWND(3usize as *mut _),
+            ..first
+        };
+        assert_eq!(first.releases(next_control), (true, false));
+        assert_eq!(first.releases(InputFocus::default()), (true, true));
+        assert_eq!(first.releases(first), (false, false));
+        let mut held = PhysicalKey {
+            down: false,
+            press: 0,
+        };
+        assert!(!held.clear_missed_release(|| panic!("do not poll untracked keys")));
+        assert_eq!(held.edge(true), Some(1));
+        assert!(!held.clear_missed_release(|| true));
+        assert!(held.clear_missed_release(|| false));
+        assert_eq!(held.edge(false), None);
+        let mut published = Some(2);
+        assert!(!public_edge(&mut published, false, 1));
+        assert!(public_edge(&mut published, false, 2));
+    }
+
+    #[test]
+    fn hook_install_failures_and_message_errors_cannot_spin_or_report_ready() {
+        let mut hooks = InstalledHooks::default();
+        assert_eq!(
+            hooks.connect(|_| Err(windows::core::Error::from_win32())),
+            0
+        );
+        assert!(pump_message(-1).is_err());
+        assert!(!pump_message(0).unwrap());
+        assert!(pump_message(1).unwrap());
+        let start = Instant::now();
+        let mut retries = RetrySchedule::new(start);
+        let attempts = (0..=10_000)
+            .filter(|ms| retries.due(start + Duration::from_millis(*ms)))
+            .collect::<Vec<_>>();
+        assert_eq!(attempts, RETRY_OFFSETS_MS);
+        assert!(!retries.due(start + Duration::from_secs(120)));
+    }
+
+    #[test]
+    fn keyboard_activity_cannot_suppress_mouse_fallback_and_clock_wrap_is_safe() {
+        for now in 1_000..3_000 {
+            assert_eq!(mouse_fresh(1_000, now), now < 1_600);
+        }
+        assert!(mouse_fresh(u32::MAX - 20, 10));
+        assert!(!mouse_fresh(0, 10));
+    }
 
     #[test]
     fn releasing_a_private_press_never_reveals_its_name() {

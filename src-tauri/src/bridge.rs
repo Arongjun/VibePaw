@@ -713,6 +713,9 @@ impl BridgeState {
         if !ev.label.is_empty() && snap.shield {
             return;
         }
+        if ev.kind == "reset-keyboard" {
+            snap.public_keys_down.clear();
+        }
         let public = key.is_some_and(|(code, captured)| {
             if snap.privacy || snap.names_visible_since.is_some_and(|start| captured < start) {
                 snap.public_keys_down.remove(&code);

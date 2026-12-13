@@ -5,6 +5,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+    {
+        Some("--restore-cursors-for-uninstall") => {
+            std::process::exit(vibepaw_lib::restore_windows_cursors_for_uninstall(true));
+        }
+        Some("--restore-cursors-for-uninstall-child") => {
+            std::process::exit(vibepaw_lib::restore_windows_cursors_for_uninstall(false));
+        }
+        _ => {}
+    }
     if std::env::args().any(|a| a == "--mcp") {
         vibepaw_lib::mcp::run_stdio();
         return;

@@ -11,6 +11,12 @@ pub mod bridge;
 // or Core Graphics constants. The test target also exercises frame_count.
 #[cfg_attr(target_os = "windows", expect(dead_code))]
 mod cursor_theme;
+
+#[cfg(target_os = "windows")]
+#[doc(hidden)]
+pub fn restore_windows_cursors_for_uninstall(spawn_as_shell: bool) -> i32 {
+    cursor_theme::uninstall_entry(spawn_as_shell)
+}
 pub mod custom_pets;
 mod hit;
 mod keys;
@@ -1569,12 +1575,15 @@ fn get_input_monitoring_status() -> serde_json::Value {
             })
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
+        let (keyboard_hook_active, mouse_hook_active, saw_key_event) = input::hook_status();
         serde_json::json!({
-            "trusted": true,
-            "sawKeyEvent": true,
-            "tapActive": true,
+            "trusted": keyboard_hook_active,
+            "sawKeyEvent": saw_key_event,
+            "tapActive": keyboard_hook_active,
+            "keyboardHookActive": keyboard_hook_active,
+            "mouseHookActive": mouse_hook_active,
             "needsRelaunch": false,
             "isPostUpdate": false,
             "previousAuthorizedVersion": serde_json::Value::Null,

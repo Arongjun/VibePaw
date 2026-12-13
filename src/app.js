@@ -495,6 +495,18 @@ function pressKey(label, x) {
 
 listen("pet-input", (e) => {
   const p = e.payload;
+  if (p.kind === "reset-keyboard") {
+    releaseAllLiveKeys();
+    wakeFrame();
+    return;
+  }
+  if (p.kind === "reset-pointer") {
+    rightDownOnCanvas = false;
+    S.mouseLeft = S.mouseRight = false;
+    if (downAt || dragging) endPress(true);
+    wakeFrame();
+    return;
+  }
   touchPresenceActivity();
   if (p.kind === "keydown") {
     pressKey(p.label);
@@ -927,14 +939,14 @@ function queueDragMove(x, y) {
   });
 }
 
-function endPress() {
+function endPress(cancelled = false) {
   clearTimeout(holdTimer);
   const wasDragging = dragging;
   const now = performance.now();
-  if (S.peekSide && !dragging && downAt && now - pressStarted < LONG_PRESS) {
+  if (!cancelled && S.peekSide && !dragging && downAt && now - pressStarted < LONG_PRESS) {
     setPeekMode(null);
   }
-  if (S.pokeArmed && !dragging && downAt && now - pressStarted < LONG_PRESS && liveOn()) {
+  if (!cancelled && S.pokeArmed && !dragging && downAt && now - pressStarted < LONG_PRESS && liveOn()) {
     const hit = S.clickHit || { part: "body", side: 0 };
     const combo = now - (S.lastClickAt || -1e9) < 1100 && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
     if (S.clickHit && (hit.part === "ear" || hit.part === "body") && S.sfxEnabled && !S.passwordShield && !S.privacy) {
@@ -976,6 +988,7 @@ function endPress() {
   if (wasDragging) {
     refreshWinPos().then(async () => {
       if (T) invoke("sync_geometry");
+      if (cancelled) return;
       const area = (await getMonitorArea()) || S.mon;
       if (area && S.winPos) {
         const s = S.uiScaleTarget || 1;
@@ -5686,6 +5699,12 @@ function startObsEventStream() {
       } else if (p.kind === "mouseup") {
         if (p.button === "left") S.mouseLeft = false;
         if (p.button === "right") S.mouseRight = false;
+        wakeFrame();
+      } else if (p.kind === "reset-keyboard") {
+        releaseAllLiveKeys();
+        wakeFrame();
+      } else if (p.kind === "reset-pointer") {
+        S.mouseLeft = S.mouseRight = false;
         wakeFrame();
       }
     } else if (msg.type === "pointer" && msg.payload) {

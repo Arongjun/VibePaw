@@ -3,7 +3,9 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { INTEGRATED_HOTSPOTS } from "../src/cursor/cursor-kit.js";
 import { CURSOR_PACKS, CURSOR_STATES, getPackById } from "../src/cursor/cursor-packs.js";
 
@@ -85,6 +87,22 @@ function recordFrame(stateId, f) {
   return rec;
 }
 
+test("Windows and Cursor Studio agree on exactly five packs and all 17 slot IDs and keys", () => {
+  const rust = fs.readFileSync(new URL("../src-tauri/src/cursor_theme.rs", import.meta.url), "utf8");
+  const ids = rust.match(/const CURSOR_THEME_IDS: &\[&str\] = &\[([^\]]+)\]/)[1];
+  const themes = [...ids.matchAll(/"([^"]+)"/g)].map(([, id]) => id);
+  assert.deepEqual(themes, ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"]);
+  assert.deepEqual(CURSOR_PACKS.map(({ id }) => id), themes);
+
+  const table = rust.match(/const CURSOR_SLOTS: &\[CursorSlot\] = &\[([\s\S]+?)\];/)[1];
+  const slots = [...table.matchAll(/CursorSlot::new\("([^"]+)", "[^"]+", "([^"]+)"\)/g)]
+    .map(([, id, winKey]) => ({ id, winKey }));
+  assert.equal(slots.length, 17);
+  assert.equal(new Set(slots.map(({ id }) => id)).size, 17);
+  assert.equal(new Set(slots.map(({ winKey }) => winKey)).size, 17);
+  assert.deepEqual(CURSOR_STATES.map(({ id, winKey }) => ({ id, winKey })), slots);
+});
+
 test("Santa Naiwa is registered as the fifth 17-state cursor pack", async () => {
   assert.deepEqual(
     CURSOR_PACKS.map((p) => p.id),
@@ -107,6 +125,62 @@ test("Santa Naiwa is registered as the fifth 17-state cursor pack", async () => 
   const { loadCursorRenderer } = await import("../src/cursor/pack-builder.js");
   const fn = await loadCursorRenderer("naiwa");
   assert.equal(fn, drawNaiwaCursorFrame);
+});
+
+test("the Tauri frontend includes Naiwa's renderer and invalid pack IDs are never substituted", async () => {
+  const configFile = new URL("../src-tauri/tauri.conf.json", import.meta.url);
+  const config = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  const frontend = path.resolve(path.dirname(fileURLToPath(configFile)), config.build.frontendDist);
+  const { loadCursorRenderer, buildCursorPackPayloadAsync } = await import("../src/cursor/pack-builder.js");
+  assert.equal(fs.readFileSync(path.join(frontend, "cursor/naiwa-renderer.js"), "utf8"),
+    fs.readFileSync(new URL("../docs/cursor/naiwa-renderer.js", import.meta.url), "utf8"));
+  for (const id of ["typo", "", "__proto__", "constructor"]) {
+    assert.equal(getPackById(id), undefined);
+    await assert.rejects(loadCursorRenderer(id), /未知/);
+    await assert.rejects(buildCursorPackPayloadAsync(id), /未知/);
+  }
+});
+
+test("Windows Naiwa payload uses the 175% bitmap size and all 17 animated hotspots", async (t) => {
+  let frames = 0;
+  const globals = {
+    navigator: { platform: "Win32" },
+    window: { devicePixelRatio: 1.75 },
+    document: {
+      createElement() {
+        const canvas = { width: 0, height: 0 };
+        const ctx = {
+          ...createRecordingContext().ctx, canvas,
+          getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+          putImageData() {},
+        };
+        return Object.assign(canvas, {
+          getContext: () => ctx,
+          toDataURL: () => `data:image/png;base64,${canvas.width}x${canvas.height}:${++frames}`,
+        });
+      },
+    },
+  };
+  for (const [name, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
+  }
+  const { buildCursorPackPayloadAsync } = await import("../src/cursor/pack-builder.js");
+  const payload = await buildCursorPackPayloadAsync("naiwa", 64);
+  assert.equal(payload.packId, "naiwa");
+  assert.equal(payload.sizePx, 64);
+  assert.equal(payload.bitmapPx, 112);
+  assert.equal(payload.bitmapDpr, 1.75);
+  assert.equal(frames, 17 * 8);
+  assert.deepEqual(payload.states.map(({ id }) => id), CURSOR_STATES.map(({ id }) => id));
+  for (const state of payload.states) {
+    const { hotX, hotY } = getPackById("naiwa").hotspots[state.id];
+    assert.equal(state.hotX, Math.round(hotX * 112 / 128));
+    assert.equal(state.hotY, Math.round(hotY * 112 / 128));
+    assert.equal(new Set(state.framesPng).size, 8);
+    assert.ok(state.framesPng.every(frame => frame.startsWith("112x112:")));
+  }
 });
 
 test("all 17 Naiwa states render 8 animated frames inside the 128px canvas", () => {

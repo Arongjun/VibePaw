@@ -13,34 +13,34 @@ const invoke = T?.core?.invoke
     : null;
 /** Slider drags preview live with `commit: false`; the last value is persisted 250ms after the user stops. */
 export const COMMIT_DEBOUNCE_MS = 250;
-/** Used only after the host reports platform === "macos". */
-export const SCREEN_CAPTURE_HINT_MACOS =
-  "默认关闭：截屏和录屏可见雪景；开启后将请求 macOS 排除雪景（不保证所有第三方录屏工具）";
-/** Any received host that is not macOS, including Windows. */
-export const SCREEN_CAPTURE_HINT_WINDOWS =
-  "仅支持 macOS（Windows 暂不支持系统级录屏隐藏）";
-/** Shown until a platform string has been received. Static HTML uses the same sentence. */
-export const SCREEN_CAPTURE_HINT_PENDING =
-  "仅支持 macOS（系统检测中）";
+export const SCREEN_CAPTURE_HINT_SUPPORTED =
+  "默认关闭：开启后请系统在受支持的截屏和录屏中排除雪景；不保证所有第三方工具都遵循。";
+export const SCREEN_CAPTURE_HINT_PENDING = "正在检测系统录屏隐藏能力，确认前不可用。";
 
-/**
- * Fail closed. Only an explicit "macos" host may toggle or write screen-capture hiding.
- * undefined, null, "", a pending or failed query, and every other value stay locked.
- */
-export function screenCaptureHideLocked(platform) {
-  return platform !== "macos";
+export function screenCaptureHideLocked(capability) {
+  return capability?.support !== "supported";
 }
 
-function screenCaptureHintText(platform) {
-  if (platform === "macos") return SCREEN_CAPTURE_HINT_MACOS;
-  if (typeof platform === "string" && platform.length > 0) return SCREEN_CAPTURE_HINT_WINDOWS;
-  return SCREEN_CAPTURE_HINT_PENDING;
+function screenCaptureHintText(capability) {
+  switch (capability?.reason) {
+    case "windowsBuildTooOld":
+      return "此版本不支持系统级录屏隐藏；需要 Windows 10 2004 或更新版本。";
+    case "windowsBuildUnknown":
+      return "无法确认 Windows 版本，录屏隐藏不可用。";
+    case "affinityFailed":
+      return "系统未能验证录屏隐藏，雪层已隐藏。点此恢复普通飘雪（录屏可见）。";
+    case "awaitingOverlay":
+      return "已设置录屏隐藏，将在雪景开启并经系统验证后生效。";
+    default:
+      if (capability?.support === "unsupported") return "此系统不支持录屏隐藏。";
+      return screenCaptureHideLocked(capability) ? SCREEN_CAPTURE_HINT_PENDING : SCREEN_CAPTURE_HINT_SUPPORTED;
+  }
 }
 
 /** `null` means the click or change must not write `hideFromScreenCapture`. */
-export function screenCaptureTogglePatch(platform, enabled) {
-  if (screenCaptureHideLocked(platform)) return null;
-  return { hideFromScreenCapture: !enabled };
+export function screenCaptureTogglePatch(capability, requested) {
+  if (screenCaptureHideLocked(capability)) return null;
+  return { hideFromScreenCapture: capability.reason === "affinityFailed" ? false : !(capability.effective || requested) };
 }
 let bindGeneration = 0;
 let seenEnabled = null;
@@ -96,6 +96,7 @@ function windLabel(value) {
 let unsaved = false;
 function badgeText() {
   if (!state.enabled) return "已关闭";
+  if (env.screenCaptureHide?.reason === "affinityFailed") return "雪层已隐藏";
   if (env.fullscreenActive) return "全屏暂停";
   if (state.saveBattery || env.effectiveSaveBattery || env.batterySaverActive) return "省电 30fps";
   return "飘雪中";
@@ -109,9 +110,9 @@ function setPressed(node, on) {
 }
 
 /** Locked hosts stay unchecked and disabled even when saved config is still true. */
-export function paintScreenCaptureToggle(node, hint, platform, hideFromScreenCapture) {
-  const locked = screenCaptureHideLocked(platform);
-  const on = locked ? false : !!hideFromScreenCapture;
+export function paintScreenCaptureToggle(node, hint, capability) {
+  const locked = screenCaptureHideLocked(capability);
+  const on = !locked && capability.effective === true;
   if (node) {
     node.disabled = locked;
     node.checked = on;
@@ -121,14 +122,14 @@ export function paintScreenCaptureToggle(node, hint, platform, hideFromScreenCap
     }
     setPressed(node, on);
   }
-  if (hint) hint.textContent = screenCaptureHintText(platform);
+  if (hint) hint.textContent = screenCaptureHintText(capability);
   return locked;
 }
 
 export function bindScreenCaptureToggle(node, read, commitPatch) {
   if (!node?.addEventListener) return;
   const reject = (event) => {
-    if (!screenCaptureHideLocked(read().platform)) return false;
+    if (!screenCaptureHideLocked(read().capability)) return false;
     event?.preventDefault?.();
     event?.stopPropagation?.();
     node.disabled = true;
@@ -142,7 +143,8 @@ export function bindScreenCaptureToggle(node, read, commitPatch) {
   };
   node.addEventListener("click", (event) => {
     if (reject(event)) return;
-    const patch = screenCaptureTogglePatch(read().platform, read().enabled);
+    const { capability, requested } = read();
+    const patch = screenCaptureTogglePatch(capability, requested);
     if (patch) commitPatch(patch);
   });
   node.addEventListener("change", (event) => {
@@ -215,7 +217,7 @@ function render() {
   setPressed(el.battery, !!state.saveBattery);
   setPressed(el.snowballs, !!state.snowballsEnabled);
   setPressed(el.santa, !!state.santaWithReindeer);
-  paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.platform, state.hideFromScreenCapture);
+  paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.screenCaptureHide);
   markGroup(document.getElementById("reindeer-interval"), "interval", nearestInterval(state.reindeerIntervalSec));
   markGroup(document.getElementById("garland-presets"), "preset", state.garlandPreset);
   markGroup(document.getElementById("tree-placement"), "place", state.christmasTreePlacement);
@@ -238,10 +240,7 @@ function applyConfig(config) {
 
 function applyEnv(next) {
   if (!next || typeof next !== "object") return;
-  const previousPlatform = env.platform;
   Object.assign(env, next);
-  // A blank or omitted platform must not wipe a host we already accepted.
-  if (typeof env.platform !== "string" || env.platform.length === 0) env.platform = previousPlatform;
   render();
 }
 
@@ -254,8 +253,8 @@ const snowQueue = createSnowConfigQueue(
       return invoke("set_snow_interactive", { enabled: patch.interactiveMode })
         .then(status => ({ interactiveMode: status.interactiveMode }));
     }
-    if ("hideFromScreenCapture" in patch && screenCaptureHideLocked(env.platform)) {
-      throw new Error("Unsupported platform");
+    if ("hideFromScreenCapture" in patch && screenCaptureHideLocked(env.screenCaptureHide)) {
+      throw new Error("Screen capture exclusion is unavailable");
     }
     return preview
       ? invoke("snow_set_config", { patch, commit: false })
@@ -343,7 +342,7 @@ bindToggle(el.snowballs, "snowballsEnabled");
 bindToggle(el.santa, "santaWithReindeer");
 bindScreenCaptureToggle(
   el.hideCapture,
-  () => ({ platform: env.platform, enabled: !!state.hideFromScreenCapture }),
+  () => ({ capability: env.screenCaptureHide, requested: !!state.hideFromScreenCapture }),
   commit,
 );
 
@@ -420,6 +419,7 @@ function bind() {
   const { Channel, invoke } = core;
   const channel = new Channel();
   let gotEnv = false;
+  let gotEnvironmentCapability = false;
   channel.onmessage = (message) => {
     if (generation !== bindGeneration) return;
     const event = readSnowStream(message);
@@ -428,23 +428,25 @@ function bind() {
       seenEnabled = event.payload.enabled;
       snowQueue.receive(event.payload);
       // Rebind once after the overlay session ends, not on later disabled updates.
-      if (seenEnabled === false && previous !== false) bind();
+      if (seenEnabled === false && previous !== false) {
+        applyEnv({ screenCaptureHide: undefined });
+        bind();
+      }
     } else if (event?.type === "envChanged") {
       gotEnv = true;
-      applyEnv(event.payload);
+      applyEnv({ ...event.payload, screenCaptureHide: event.payload?.screenCaptureHide });
     }
   };
   invoke("subscribe_snow_stream", { channel }).catch(() => {});
   void snowQueue.refresh();
   invoke("get_snow_environment").then((next) => {
     if (generation !== bindGeneration || gotEnv) return;
+    gotEnvironmentCapability = !!next?.screenCaptureHide;
     applyEnv(next);
   }).catch(() => {});
-  // Host snapshot. Later envChanged payloads carry the same platform field.
   invoke("snow_get_state").then((snapshot) => {
-    if (generation !== bindGeneration) return;
-    const platform = snapshot?.env?.platform;
-    if (typeof platform === "string" && platform.length > 0) applyEnv({ platform });
+    if (generation !== bindGeneration || gotEnv || gotEnvironmentCapability) return;
+    applyEnv(snapshot?.env);
   }).catch(() => {});
 }
 

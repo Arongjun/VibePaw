@@ -50,7 +50,8 @@ const chkSyncPet = document.getElementById("chk-sync-pet");
 const btnRestore = document.getElementById("btn-restore");
 
 const urlPack = new URLSearchParams(location.search).get("pack");
-let activePack = getPackById(urlPack || localStorage.getItem("vibepaw.cursor.pack") || "capybara");
+const savedPack = localStorage.getItem("vibepaw.cursor.pack");
+let activePack = getPackById(urlPack ?? savedPack) ?? getPackById("capybara");
 let selectedSizePx = resolveCursorSize(
   localStorage.getItem("vibepaw.cursor.sizePx") || localStorage.getItem("vibepaw.cursor.size") || "md"
 ).px;
@@ -166,6 +167,10 @@ function updatePackUi() {
 
 async function selectPack(packId) {
   const next = getPackById(packId);
+  if (!next) {
+    setFeedback("未知的鼠标指针主题", "err");
+    return;
+  }
   const gen = ++loadGen;
   activePack = next;
   localStorage.setItem("vibepaw.cursor.pack", next.id);
@@ -186,7 +191,9 @@ function isCurrentPackActive() {
 function updateLiveTip() {
   if (!sizeLiveTip) return;
   if (isCurrentPackActive()) {
-    sizeLiveTip.textContent = "✨ 当前已启用：调整尺寸自动实时生效，无需再去系统设置";
+    sizeLiveTip.textContent = appliedStatus.platform === "windows"
+      ? "调整尺寸会重新生成并载入指针；实际显示大小由 Windows 和当前屏幕的缩放决定。"
+      : "✨ 当前已启用：调整尺寸自动实时生效，无需再去系统设置";
   } else if (appliedStatus?.active) {
     sizeLiveTip.textContent = "切换预览尺寸后，点击「一键应用指针」即可换装生效";
   } else {
@@ -327,19 +334,21 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
     });
     btnApplyText.textContent = "正在应用到系统…";
     const status = await invoke("apply_cursor_pack", { payload });
-    let petSwitched = false;
-    if (syncPet && chkSyncPet?.checked) {
-      await invoke("switch_pet_skin", { skin: pack.petSkin }).catch(() => {});
-      petSwitched = true;
-    }
+    const shouldSyncPet = syncPet && chkSyncPet?.checked;
+    const petSwitched = shouldSyncPet && await invoke("switch_pet_skin", { skin: pack.petSkin })
+      .then(() => true, () => false);
     applyStatusSnapshot(status);
     setFeedback(
       reason === "resize"
-        ? `已实时将「${pack.name}」指针调整为 ${sizeLabel} ✨（无需再去系统设置，指针不会消失）`
+        ? status.platform === "windows"
+          ? `已按 ${sizeLabel} 重新载入「${pack.name}」指针，实际大小由 Windows 和屏幕缩放决定。`
+          : `已实时将「${pack.name}」指针调整为 ${sizeLabel} ✨（无需再去系统设置，指针不会消失）`
         : petSwitched
           ? `已整套应用「${pack.name}」动态指针（${sizeLabel}）并同步切换 3D ${pack.name} 键鼠宠！关闭软件后指针依然会继续动 ✨`
-          : `已成功应用「${pack.name}」动态指针（${sizeLabel}，17 种动态状态）！现在把鼠标滑过下方体验区试试吧 ✨`,
-      "ok"
+          : shouldSyncPet
+            ? `已应用「${pack.name}」动态指针，但未能切换桌宠。可单独重试同步。`
+            : `已成功应用「${pack.name}」动态指针（${sizeLabel}，17 种动态状态）！现在把鼠标滑过下方体验区试试吧 ✨`,
+      shouldSyncPet && !petSwitched ? "err" : "ok"
     );
   } catch (err) {
     const status = await invoke("get_cursor_theme_status").catch(() => null);
@@ -405,15 +414,15 @@ async function handleRestore() {
   if (busy) return;
   pendingResizePx = null;
   if (!invoke) {
-    setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中恢复系统默认指针。", "err");
+    setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中恢复原来的指针。", "err");
     return;
   }
   setBusy(true);
-  setFeedback("正在恢复系统默认鼠标指针…");
+  setFeedback("正在恢复应用前的鼠标指针…");
   try {
     const status = await invoke("restore_system_cursors");
     applyStatusSnapshot(status);
-    setFeedback("已一键恢复为系统默认鼠标指针！", "ok");
+    setFeedback("已停用 VibePaw 指针。若你已在系统中另选方案，将保留该方案。", "ok");
   } catch (err) {
     setFeedback(`恢复失败：${String(err)}`, "err");
   } finally {
@@ -448,6 +457,7 @@ buildGrid();
 updatePackUi();
 updateSizeUi();
 selectPack(activePack.id);
+if (urlPack !== null && !getPackById(urlPack)) setFeedback("未知的鼠标指针主题", "err");
 
 let studioTimer = 0;
 let studioRaf = 0;

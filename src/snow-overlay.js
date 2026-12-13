@@ -1698,6 +1698,14 @@ export function createCanvasSizer(canvas, ctx, onResize = () => {}) {
   };
 }
 
+export function createSnowCanvasSizer(canvas, ctx, engine, backendGeometry, onResize = () => {}) {
+  return createCanvasSizer(canvas, ctx, (w, h, dpr) => {
+    // Live geometry (including fractions at 175% DPI) belongs to the Channel.
+    if (!backendGeometry) engine.resize(w, h);
+    onResize(w, h, dpr);
+  });
+}
+
 /** Battery saver = 30 fps: skipped frames return early and keep the previous picture on screen. */
 export function createFrameGate() {
   let lastDraw = 0;
@@ -1804,7 +1812,9 @@ export function createHoverReporter(send) {
   };
 }
 
-export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused }) {
+export function bindSnowOverlayStream(core, {
+  engine, applyConfig, onPointer, onPaused, onGeometry = () => {}, onCaptureLost = () => {},
+}) {
   const { Channel, invoke } = core;
   const channel = new Channel();
   let gotConfig = false;
@@ -1813,6 +1823,7 @@ export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, on
   let pendingSurfaces = null;
   const applySurfaces = (surfaces) => {
     engine.syncSurfaces(surfaces);
+    onGeometry();
     if (engine.renderingPaused || engine.fullscreenActive) onPaused();
   };
   channel.onmessage = (message) => {
@@ -1828,6 +1839,7 @@ export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, on
         gotEnv = true;
         engine.setEnvironment(payload);
         if (engine.renderingPaused || engine.fullscreenActive || payload.interactiveMode === false) onPaused();
+        else if (payload.captureActive === false) onCaptureLost();
         break;
       case "surfaces":
         if (initializing) pendingSurfaces = payload;
@@ -1856,6 +1868,60 @@ export function bindSnowOverlayStream(core, { engine, applyConfig, onPointer, on
   }).catch(() => {});
 }
 
+export function createSnowPointerController(engine, canvas, hover) {
+  const pointer = { x: 0, y: 0, inside: false };
+  let capturedId = null;
+  const releaseCapture = () => {
+    if (capturedId === null) return;
+    const id = capturedId;
+    capturedId = null;
+    try { canvas.releasePointerCapture?.(id); } catch { /* already released */ }
+  };
+  const cancel = () => {
+    engine.cancelInteraction();
+    pointer.inside = false;
+    releaseCapture();
+    hover.update(false);
+  };
+  const move = (x, y, inside = true) => {
+    if (!inside || engine.blocksInteractionAt(x, y)) {
+      cancel();
+      return;
+    }
+    Object.assign(pointer, { x, y, inside: true });
+    engine.pointerMove(x, y);
+  };
+  return {
+    cancel,
+    move,
+    down(x, y, id) {
+      if (engine.blocksInteractionAt(x, y)) return cancel();
+      if (engine.pointerDown(x, y)) {
+        try {
+          canvas.setPointerCapture?.(id);
+          capturedId = id;
+        } catch { /* capture is best-effort */ }
+      }
+    },
+    up(x, y, id) {
+      if (capturedId !== null && id !== capturedId) return;
+      if (engine.blocksInteractionAt(x, y)) return cancel();
+      engine.pointerUp(x, y);
+      releaseCapture();
+    },
+    geometryChanged() {
+      if (pointer.inside && engine.blocksInteractionAt(pointer.x, pointer.y)) cancel();
+    },
+    captureLost() {
+      if (capturedId !== null || engine.dragging) cancel();
+    },
+    reportHover() {
+      hover.update(engine.config.interactiveMode && (engine.dragging ||
+        (pointer.inside && !!engine.hitTest(pointer.x, pointer.y))));
+    },
+  };
+}
+
 function bootLive(canvas) {
   const ctx = canvas.getContext("2d", { alpha: true });
   const engine = new SnowEngine({ enabled: true, autoClear: false });
@@ -1863,8 +1929,9 @@ function bootLive(canvas) {
   const dpr0 = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   let atlas = new SpriteAtlas({ scale: Math.max(2, dpr0) }).bake();
   const renderer = new SnowRenderer(ctx, engine, { atlas, dpr: dpr0 });
-  const sizer = createCanvasSizer(canvas, ctx, (w, h, dpr) => {
-    engine.resize(w, h);
+  const core = window.__TAURI__?.core;
+  const backendGeometry = typeof core?.invoke === "function" && typeof core.Channel === "function";
+  const sizer = createSnowCanvasSizer(canvas, ctx, engine, backendGeometry, (_w, _h, dpr) => {
     if (dpr > atlas.scale) {
       atlas = new SpriteAtlas({ scale: dpr }).bake();
       renderer.atlas = atlas;
@@ -1874,7 +1941,6 @@ function bootLive(canvas) {
   sizer.sync(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
   renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr);
 
-  const core = window.__TAURI__?.core;
   const internals = window.__TAURI_INTERNALS__;
   const call = core?.invoke
     ? (cmd, args) => core.invoke(cmd, args)
@@ -1885,17 +1951,8 @@ function bootLive(canvas) {
     if (call) call("snow_set_hover_hit", { hit }).catch(() => {});
   });
 
-  const pointer = { x: 0, y: 0, inside: false };
-  let capturedId = null;
-  const cancelInteraction = () => {
-    engine.cancelInteraction();
-    pointer.inside = false;
-    hover.update(false);
-    if (capturedId !== null) {
-      try { canvas.releasePointerCapture?.(capturedId); } catch { /* already released */ }
-      capturedId = null;
-    }
-  };
+  const pointer = createSnowPointerController(engine, canvas, hover);
+  const cancelInteraction = pointer.cancel;
   const applyConfig = (cfg) => {
     if (!cfg || typeof cfg !== "object") return;
     engine.setConfig(cfg);
@@ -1913,20 +1970,14 @@ function bootLive(canvas) {
     }
   };
 
-  const onPointer = (payload) => {
-    if (!payload || payload.inside === false) {
-      pointer.inside = false;
-      if (!engine.dragging) hover.update(false);
-      return;
-    }
-    pointer.x = payload.x;
-    pointer.y = payload.y;
-    pointer.inside = true;
-    engine.pointerMove(payload.x, payload.y);
-  };
-
-  if (core && typeof core.invoke === "function" && typeof core.Channel === "function") {
-    bindSnowOverlayStream(core, { engine, applyConfig, onPointer, onPaused: cancelInteraction });
+  if (backendGeometry) {
+    bindSnowOverlayStream(core, {
+      engine, applyConfig,
+      onPointer: (payload) => payload && pointer.move(payload.x, payload.y, payload.inside),
+      onPaused: cancelInteraction,
+      onGeometry: pointer.geometryChanged,
+      onCaptureLost: pointer.captureLost,
+    });
   } else {
     engine.syncSurfaces({
       tsMs: 1,
@@ -1938,34 +1989,15 @@ function bootLive(canvas) {
     });
   }
 
-  const localPoint = (event) => ({ x: event.clientX, y: event.clientY });
   window.addEventListener("pointermove", (event) => {
-    const p = localPoint(event);
-    pointer.x = p.x;
-    pointer.y = p.y;
-    pointer.inside = true;
-    engine.pointerMove(p.x, p.y);
+    pointer.move(event.clientX, event.clientY);
   });
   window.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    const p = localPoint(event);
-    if (engine.pointerDown(p.x, p.y)) {
-      try {
-        canvas.setPointerCapture?.(event.pointerId);
-        capturedId = event.pointerId;
-      } catch {
-        /* capture is best-effort */
-      }
-    }
+    if (event.button === 0) pointer.down(event.clientX, event.clientY, event.pointerId);
   });
-  const release = (event) => {
-    const p = localPoint(event);
-    if (capturedId !== null && event.pointerId !== capturedId) return;
-    capturedId = null;
-    engine.pointerUp(p.x, p.y);
-  };
-  window.addEventListener("pointerup", release);
+  window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId));
   window.addEventListener("pointercancel", cancelInteraction);
+  canvas.addEventListener("lostpointercapture", pointer.captureLost);
   window.addEventListener("blur", cancelInteraction);
   window.addEventListener("pagehide", cancelInteraction);
   window.addEventListener("keydown", (event) => {
@@ -1983,8 +2015,7 @@ function bootLive(canvas) {
     raf: (fn) => requestAnimationFrame(fn),
     onAfterDraw: () => {
       playEvents();
-      const hit = engine.config.interactiveMode && (engine.dragging || (pointer.inside && !!engine.hitTest(pointer.x, pointer.y)));
-      hover.update(hit);
+      pointer.reportHover();
     },
   });
   window.__snowMetrics = {

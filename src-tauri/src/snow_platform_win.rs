@@ -4,32 +4,192 @@
 //! Windows 飘雪表面采集：顶层窗口、任务栏与省电状态。
 
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::OnceLock;
 
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+};
+use windows::Win32::Graphics::Gdi::{
+    ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
+    MonitorFromWindow, SetWindowRgn, HMONITOR, HRGN, MONITORINFO, MONITOR_DEFAULTTONULL, RGN_DIFF,
+    RGN_ERROR,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, SHQueryUserNotificationState, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP,
-    ABM_GETSTATE, ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA, QUNS_RUNNING_D3D_FULL_SCREEN,
+    IVirtualDesktopManager, SHAppBarMessage, SHQueryUserNotificationState, VirtualDesktopManager,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA,
+    QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_TOP,
-    HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    EnumChildWindows, EnumWindows, FindWindowExW, GetAncestor, GetClassInfoExW, GetClassLongPtrW,
+    GetClassNameW, GetClientRect, GetForegroundWindow, GetLayeredWindowAttributes,
+    GetPhysicalCursorPos, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, RegisterClassExW,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WINDOW_DISPLAY_AFFINITY, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use crate::snow::{
-    dock_surface, windows_local, BoundDisplay, DockSide, Foreground, PlatformSample, SnowDockDto,
-    WindowsScan,
+    dock_surface, windows_local, BoundDisplay, DockSide, Foreground, PlatformSample,
+    ScreenCaptureHide, SnowDockDto, SnowRect, WindowsScan,
 };
+
+const OVERLAY_CLASS: &str = "VibePaw Snow Overlay";
+const DC_STYLES: u32 = CS_CLASSDC.0 | CS_OWNDC.0;
+
+#[repr(C)]
+struct OsVersion {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform: u32,
+    service_pack: [u16; 128],
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(version: *mut OsVersion) -> i32;
+}
+
+fn nt_build() -> Option<u32> {
+    static BUILD: OnceLock<Option<u32>> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut version = OsVersion {
+            size: size_of::<OsVersion>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform: 0,
+            service_pack: [0; 128],
+        };
+        (unsafe { RtlGetVersion(&mut version) } == 0 && version.major >= 10 && version.build != 0)
+            .then_some(version.build)
+    })
+}
+
+fn capture_support(build: Option<u32>) -> ScreenCaptureHide {
+    match build {
+        Some(19041..) => ScreenCaptureHide::supported(),
+        Some(_) => ScreenCaptureHide::unsupported("windowsBuildTooOld"),
+        None => ScreenCaptureHide::unsupported("windowsBuildUnknown"),
+    }
+}
+
+pub(crate) fn screen_capture_support() -> ScreenCaptureHide {
+    capture_support(nt_build())
+}
+
+fn verified_affinity(
+    hide: bool,
+    build: Option<u32>,
+    mut set_and_read: impl FnMut(WINDOW_DISPLAY_AFFINITY) -> Option<u32>,
+) -> bool {
+    if hide && capture_support(build).support != "supported" {
+        return false;
+    }
+    let value = if hide {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    set_and_read(value) == Some(value.0)
+}
+
+pub(crate) fn set_capture_exclusion(raw: usize, hide: bool) -> bool {
+    let Some(hwnd) = overlay_hwnd(raw) else {
+        return false;
+    };
+    verified_affinity(hide, nt_build(), |value| unsafe {
+        SetWindowDisplayAffinity(hwnd, value).ok()?;
+        let mut applied = 0;
+        GetWindowDisplayAffinity(hwnd, &mut applied).ok()?;
+        Some(applied)
+    })
+}
+
+pub(crate) fn register_overlay_class(main_raw: usize) -> Result<&'static str, String> {
+    let main = window_on_owning_thread(main_raw).ok_or("Main HWND is not on the UI thread")?;
+    unsafe {
+        let name = WindowClass::read(main);
+        if name.len == 0 {
+            return Err("Could not read the Tao window class".into());
+        }
+        let module = HINSTANCE(GetWindowLongPtrW(main, GWLP_HINSTANCE) as *mut c_void);
+        let class_name: Vec<_> = OVERLAY_CLASS.encode_utf16().chain([0]).collect();
+        let class_pcw = PCWSTR(class_name.as_ptr());
+        let mut source = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            ..Default::default()
+        };
+        GetClassInfoExW(module, PCWSTR(name.buf.as_ptr()), &mut source)
+            .map_err(|e| e.to_string())?;
+        let mut existing = WNDCLASSEXW {
+            cbSize: source.cbSize,
+            ..Default::default()
+        };
+        if GetClassInfoExW(module, class_pcw, &mut existing).is_ok() {
+            if existing.style.0 & DC_STYLES == 0
+                && existing.lpfnWndProc.map(|f| f as usize)
+                    == source.lpfnWndProc.map(|f| f as usize)
+            {
+                return Ok(OVERLAY_CLASS);
+            }
+            return Err("Unexpected pre-existing snow overlay window class".into());
+        }
+        // Tao's named builder reuses an already registered class. Keep its window procedure,
+        // but give the overlay its own class without CS_OWNDC; never mutate the shared class.
+        source.style.0 &= !DC_STYLES;
+        source.lpszClassName = class_pcw;
+        if RegisterClassExW(&source) == 0 {
+            return Err(format!(
+                "Could not register the snow HWND class: {}",
+                windows::core::Error::from_win32()
+            ));
+        }
+    }
+    Ok(OVERLAY_CLASS)
+}
+
+pub(crate) fn configure_overlay(raw: usize) -> bool {
+    let Some(hwnd) = overlay_hwnd(raw) else {
+        return false;
+    };
+    if nt_build().is_some_and(|build| build >= 22000) {
+        let corners = DWMWCP_DONOTROUND.0;
+        let no_border = 0xFFFF_FFFEu32; // DWMWA_COLOR_NONE
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corners as *const i32).cast(),
+                4,
+            );
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                (&no_border as *const u32).cast(),
+                4,
+            );
+        }
+    }
+    true
+}
 
 pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
     windows_local(phys_x, phys_y, 0.0, 0.0, scale)
@@ -41,8 +201,18 @@ fn window_on_owning_thread(raw: usize) -> Option<HWND> {
         .then_some(hwnd)
 }
 
+fn overlay_hwnd(raw: usize) -> Option<HWND> {
+    let hwnd = window_on_owning_thread(raw)?;
+    (unsafe {
+        GetAncestor(hwnd, GA_ROOT) == hwnd
+            && GetClassLongPtrW(hwnd, GCL_STYLE) as u32 & DC_STYLES == 0
+    } && window_pid(hwnd) == std::process::id()
+        && WindowClass::read(hwnd).is(OVERLAY_CLASS))
+    .then_some(hwnd)
+}
+
 pub fn set_overlay_passthrough(raw: usize, ignore: bool) -> bool {
-    let Some(hwnd) = window_on_owning_thread(raw) else {
+    let Some(hwnd) = overlay_hwnd(raw) else {
         return false;
     };
     let required = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
@@ -58,12 +228,27 @@ pub fn set_overlay_passthrough(raw: usize, ignore: bool) -> bool {
                 return false;
             }
         }
-        (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & checked) == desired
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & checked) != desired {
+            return false;
+        }
+        if ignore {
+            let capture = GetCapture();
+            if !capture.is_invalid() && GetAncestor(capture, GA_ROOT) == hwnd {
+                let _ = ReleaseCapture();
+            }
+            return SetWindowRgn(hwnd, HRGN::default(), true) != 0;
+        }
+        true
     }
 }
 
 pub fn set_overlay_visible(raw: usize, visible: bool) -> bool {
-    let Some(hwnd) = window_on_owning_thread(raw) else {
+    // Hiding remains available if a style/class verification has failed.
+    let Some(hwnd) = (if visible {
+        overlay_hwnd(raw)
+    } else {
+        window_on_owning_thread(raw)
+    }) else {
         return false;
     };
     unsafe {
@@ -105,20 +290,102 @@ pub fn raise_sibling(raw: usize) -> bool {
 }
 
 pub fn place_overlay(raw: usize, host: &BoundDisplay) -> bool {
-    let Some(hwnd) = window_on_owning_thread(raw) else {
+    let Some(hwnd) = overlay_hwnd(raw) else {
         return false;
     };
-    unsafe {
+    let target = host_rect(host);
+    let place = |rect: RECT| unsafe {
         SetWindowPos(
             hwnd,
             None,
-            host.phys_x.round() as i32,
-            host.phys_y.round() as i32,
-            host.phys_w.round() as i32,
-            host.phys_h.round() as i32,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
         )
         .is_ok()
+    };
+    if !place(target) {
+        return false;
+    }
+    let Some(client) = client_rect_in_screen(hwnd) else {
+        return false;
+    };
+    if client == target {
+        return true;
+    }
+    let mut outer = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut outer).is_err() } {
+        return false;
+    }
+    place(RECT {
+        left: outer.left + target.left - client.left,
+        top: outer.top + target.top - client.top,
+        right: outer.right + target.right - client.right,
+        bottom: outer.bottom + target.bottom - client.bottom,
+    }) && client_rect_in_screen(hwnd) == Some(target)
+}
+
+fn client_rect_in_screen(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    let mut origin = POINT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rect).ok()?;
+        ClientToScreen(hwnd, &mut origin).ok().ok()?;
+    }
+    Some(RECT {
+        left: origin.x,
+        top: origin.y,
+        right: origin.x + rect.right,
+        bottom: origin.y + rect.bottom,
+    })
+}
+
+pub(crate) fn set_capture_area(raw: usize, host: &BoundDisplay, exclusions: &[SnowRect]) -> bool {
+    let Some(hwnd) = overlay_hwnd(raw) else {
+        return false;
+    };
+    let mut outer = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut outer).is_err() } {
+        return false;
+    }
+    let target = host_rect(host);
+    let x = target.left - outer.left;
+    let y = target.top - outer.top;
+    unsafe {
+        let region = CreateRectRgn(
+            x,
+            y,
+            x + target.right - target.left,
+            y + target.bottom - target.top,
+        );
+        if region.is_invalid() {
+            return false;
+        }
+        for rect in exclusions {
+            let cut = CreateRectRgn(
+                x + (rect.x * host.scale).floor() as i32,
+                y + (rect.y * host.scale).floor() as i32,
+                x + ((rect.x + rect.w) * host.scale).ceil() as i32,
+                y + ((rect.y + rect.h) * host.scale).ceil() as i32,
+            );
+            if cut.is_invalid() {
+                let _ = DeleteObject(region);
+                return false;
+            }
+            let ok = CombineRgn(region, region, cut, RGN_DIFF) != RGN_ERROR;
+            let _ = DeleteObject(cut);
+            if !ok {
+                let _ = DeleteObject(region);
+                return false;
+            }
+        }
+        if SetWindowRgn(hwnd, region, true) != 0 {
+            return true; // User32 owns the region after success.
+        }
+        let _ = DeleteObject(region);
+        false
     }
 }
 
@@ -126,7 +393,7 @@ struct EnumCapture<'a> {
     host: &'a BoundDisplay,
     our_pid: u32,
     scan: WindowsScan,
-    taskbar: Option<SnowDockDto>,
+    desktop: DesktopProbe,
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -154,7 +421,9 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 struct ChildProbe<'a> {
     scan: &'a mut WindowsScan,
+    desktop: &'a mut DesktopProbe,
     found: bool,
+    frame: RECT,
 }
 
 unsafe extern "system" fn probe_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -170,9 +439,28 @@ unsafe extern "system" fn probe_child(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let mut rect = RECT::default();
         probe.found = !hwnd.is_invalid()
             && IsWindowVisible(hwnd).as_bool()
+            && probe.desktop.visible(hwnd)
+            && !transparent_layered(hwnd, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32)
+            && {
+                let class = WindowClass::read(hwnd);
+                [
+                    "Windows.UI.Core.CoreWindow",
+                    "Windows.UI.Composition.DesktopWindowContentBridge",
+                ]
+                .iter()
+                .any(|name| class.is(name))
+            }
             && GetWindowRect(hwnd, &mut rect).is_ok()
-            && rect.right.saturating_sub(rect.left) > 40
-            && rect.bottom.saturating_sub(rect.top) > 20;
+            && rect
+                .right
+                .min(probe.frame.right)
+                .saturating_sub(rect.left.max(probe.frame.left))
+                > 40
+            && rect
+                .bottom
+                .min(probe.frame.bottom)
+                .saturating_sub(rect.top.max(probe.frame.top))
+                > 20;
         !probe.found && probe.scan.continue_listing()
     })) {
         Ok(cont) => BOOL(i32::from(cont)),
@@ -204,7 +492,7 @@ impl WindowClass {
     }
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+fn is_cloaked(hwnd: HWND) -> Option<bool> {
     let mut cloaked = 0u32;
     let ok = unsafe {
         DwmGetWindowAttribute(
@@ -215,7 +503,64 @@ fn is_cloaked(hwnd: HWND) -> bool {
         )
         .is_ok()
     };
-    ok && cloaked != 0
+    ok.then_some(cloaked != 0)
+}
+
+#[derive(Default)]
+struct DesktopProbe {
+    manager: Option<IVirtualDesktopManager>,
+    initialized: bool,
+    attempted: bool,
+    queries: u8,
+}
+
+impl Drop for DesktopProbe {
+    fn drop(&mut self) {
+        drop(self.manager.take());
+        if self.initialized {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+impl DesktopProbe {
+    fn visible(&mut self, hwnd: HWND) -> bool {
+        if let Some(cloaked) = is_cloaked(hwnd) {
+            return !cloaked;
+        }
+        if self.queries >= 24 {
+            return false;
+        }
+        self.queries += 1;
+        unsafe {
+            if !self.attempted {
+                self.attempted = true;
+                let status = CoInitializeEx(None, COINIT_MULTITHREADED);
+                self.initialized = status.is_ok();
+                if self.initialized || status == RPC_E_CHANGED_MODE {
+                    self.manager =
+                        CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_INPROC_SERVER).ok();
+                }
+            }
+            self.manager
+                .as_ref()
+                .and_then(|manager| {
+                    let root = GetAncestor(hwnd, GA_ROOT);
+                    manager.IsWindowOnCurrentVirtualDesktop(root).ok()
+                })
+                .is_some_and(|visible| visible.as_bool())
+        }
+    }
+}
+
+fn transparent_layered(hwnd: HWND, style: u32) -> bool {
+    if style & WS_EX_LAYERED.0 == 0 {
+        return false;
+    }
+    let mut alpha = 255;
+    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+    (unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)).is_ok() })
+        && (flags.0 & LWA_ALPHA.0 != 0 && alpha == 0)
 }
 
 fn frame_rect(hwnd: HWND) -> Option<RECT> {
@@ -240,11 +585,21 @@ fn frame_rect(hwnd: HWND) -> Option<RECT> {
     }
 }
 
-fn has_real_child(hwnd: HWND, scan: &mut WindowsScan) -> bool {
+fn has_real_child(
+    hwnd: HWND,
+    frame: RECT,
+    scan: &mut WindowsScan,
+    desktop: &mut DesktopProbe,
+) -> bool {
     if !scan.continue_listing() {
         return false;
     }
-    let mut probe = ChildProbe { scan, found: false };
+    let mut probe = ChildProbe {
+        scan,
+        desktop,
+        frame,
+        found: false,
+    };
     unsafe {
         // The return value is not a success indicator; the synchronous probe records its result.
         let _ = EnumChildWindows(
@@ -365,57 +720,182 @@ fn taskbar_from_rect(
     dock_surface((x, y, w, h), side, host.screen_h, 0.0)
 }
 
-fn taskbar_dock(host: &BoundDisplay, observed: Option<SnowDockDto>) -> Option<SnowDockDto> {
-    let mut state_data = APPBARDATA::default();
-    state_data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-    let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut state_data) };
-    let autohide = (state & (ABS_AUTOHIDE as usize)) != 0;
-
-    if autohide {
-        return observed;
+fn host_rect(host: &BoundDisplay) -> RECT {
+    let left = host.phys_x.round() as i32;
+    let top = host.phys_y.round() as i32;
+    RECT {
+        left,
+        top,
+        right: left + host.phys_w.round() as i32,
+        bottom: top + host.phys_h.round() as i32,
     }
-    let mut pos = APPBARDATA::default();
-    pos.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
-    let pos_ok = unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos) } != 0;
-    if pos_ok {
-        let edge = match pos.uEdge {
-            ABE_BOTTOM => Some(DockSide::Bottom),
-            ABE_LEFT => Some(DockSide::Left),
-            ABE_RIGHT => Some(DockSide::Right),
-            ABE_TOP => Some(DockSide::Top),
-            _ => None,
-        };
-        if let Some(dock) = taskbar_from_rect(pos.rc, edge, host) {
-            return Some(dock);
-        }
-    }
-    observed.or_else(|| {
-        let (w, h) = (host.screen_w, host.screen_h);
-        let (bottom, left, right, top) = (
-            host.bottom_reserved,
-            host.left_reserved,
-            host.right_reserved,
-            host.work_area_top,
-        );
-        [
-            ((0.0, h - bottom, w, bottom), DockSide::Bottom),
-            ((0.0, 0.0, left, h), DockSide::Left),
-            ((w - right, 0.0, right, h), DockSide::Right),
-            ((0.0, 0.0, w, top), DockSide::Top),
-        ]
-        .into_iter()
-        .find_map(|(rect, side)| dock_surface(rect, side, h, 0.0))
-    })
 }
 
-fn foreground_fullscreen(hwnd: HWND, pid: u32, host: &BoundDisplay, our_pid: u32) -> bool {
-    if pid == 0 || pid == our_pid {
+fn host_monitor(host: &BoundDisplay) -> Option<HMONITOR> {
+    let rect = host_rect(host);
+    let center = POINT {
+        x: rect.left + (rect.right - rect.left) / 2,
+        y: rect.top + (rect.bottom - rect.top) / 2,
+    };
+    let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONULL) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    (!monitor.is_invalid()
+        && unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() }
+        && info.rcMonitor == rect)
+        .then_some(monitor)
+}
+
+fn clip_to_host(rect: RECT, host: &BoundDisplay) -> Option<SnowRect> {
+    let bounds = host_rect(host);
+    let clipped = RECT {
+        left: rect.left.max(bounds.left),
+        top: rect.top.max(bounds.top),
+        right: rect.right.min(bounds.right),
+        bottom: rect.bottom.min(bounds.bottom),
+    };
+    if clipped.right <= clipped.left || clipped.bottom <= clipped.top {
+        return None;
+    }
+    let (x, y, w, h) = rect_local(clipped, host);
+    Some(SnowRect { x, y, w, h })
+}
+
+fn hot_edge(bounds: RECT, edge: u32, thickness: i32) -> RECT {
+    let thickness = thickness.max(8);
+    match edge {
+        ABE_LEFT => RECT {
+            right: bounds.left + thickness,
+            ..bounds
+        },
+        ABE_TOP => RECT {
+            bottom: bounds.top + thickness,
+            ..bounds
+        },
+        ABE_RIGHT => RECT {
+            left: bounds.right - thickness,
+            ..bounds
+        },
+        _ => RECT {
+            top: bounds.bottom - thickness,
+            ..bounds
+        },
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TaskbarGeometry {
+    dock: Option<SnowDockDto>,
+    pub(crate) exclusions: Vec<SnowRect>,
+}
+
+pub(crate) fn taskbar_geometry(host: &BoundDisplay) -> Option<TaskbarGeometry> {
+    let monitor = host_monitor(host)?;
+    Some(taskbars_on_monitor(host, monitor))
+}
+
+fn taskbars_on_monitor(host: &BoundDisplay, monitor: HMONITOR) -> TaskbarGeometry {
+    let mut result = TaskbarGeometry::default();
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut prev = HWND::default();
+        for _ in 0..32 {
+            let Ok(hwnd) = (unsafe { FindWindowExW(None, prev, class, PCWSTR::null()) }) else {
+                break;
+            };
+            prev = hwnd;
+            if unsafe {
+                !IsWindowVisible(hwnd).as_bool()
+                    || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) != monitor
+            } {
+                continue;
+            }
+            let mut rect = RECT::default();
+            if unsafe { GetWindowRect(hwnd, &mut rect).is_err() } {
+                continue;
+            }
+            if let Some(exclusion) = clip_to_host(rect, host) {
+                result.exclusions.push(exclusion);
+            }
+            if result.dock.is_none() {
+                result.dock = taskbar_from_rect(rect, None, host);
+            }
+        }
+    }
+    let bounds = host_rect(host);
+    for edge in [ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM] {
+        let mut bar = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            uEdge: edge,
+            rc: bounds,
+            ..Default::default()
+        };
+        let hwnd = HWND(unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut bar) } as *mut c_void);
+        if hwnd.is_invalid() {
+            continue;
+        }
+        // EX identifies the owning monitor even if the retracted HWND overlaps its neighbor.
+        let mut rect = RECT::default();
+        let thickness = if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
+            if matches!(edge, ABE_TOP | ABE_BOTTOM) {
+                rect.bottom - rect.top
+            } else {
+                rect.right - rect.left
+            }
+        } else {
+            8
+        };
+        // Reserve the revealed bar's depth as well as the triggering edge: otherwise it can
+        // animate under an already interactive HWND between the Explorer and sampler ticks.
+        if let Some(rect) = clip_to_host(hot_edge(bounds, edge, thickness), host) {
+            result.exclusions.push(rect);
+        }
+    }
+    result
+}
+
+pub(crate) fn capture_pointer_allowed(host: &BoundDisplay, exclusions: &[SnowRect]) -> bool {
+    let mut point = POINT::default();
+    if unsafe { GetPhysicalCursorPos(&mut point).is_err() } {
+        return false;
+    }
+    let (x, y) = windows_local(
+        point.x.into(),
+        point.y.into(),
+        host.phys_x,
+        host.phys_y,
+        host.scale,
+    );
+    x >= 0.0
+        && y >= 0.0
+        && x < host.screen_w
+        && y < host.screen_h
+        && !exclusions.iter().any(|rect| rect.contains(x, y))
+}
+
+fn foreground_fullscreen(
+    hwnd: HWND,
+    pid: u32,
+    host: &BoundDisplay,
+    our_pid: u32,
+    monitor: Option<HMONITOR>,
+    desktop: &mut DesktopProbe,
+) -> bool {
+    if pid == 0
+        || pid == our_pid
+        || !monitor
+            .is_some_and(|hm| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == hm })
+    {
         return false;
     }
     let class = WindowClass::read(hwnd);
-    if ["Progman", "WorkerW", "Shell_TrayWnd"]
-        .iter()
-        .any(|name| class.is(name))
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    if is_shell_class(&class)
+        || !desktop.visible(hwnd)
+        || unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
+        || (style & WS_EX_TRANSPARENT.0) != 0
+        || transparent_layered(hwnd, style)
     {
         return false;
     }
@@ -432,15 +912,12 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
         return;
     }
     let class = WindowClass::read(hwnd);
-    if class.is("Shell_TrayWnd") || class.is("Shell_SecondaryTrayWnd") {
-        let mut rect = RECT::default();
-        if capture.taskbar.is_none() && unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
-            capture.taskbar = taskbar_from_rect(rect, None, capture.host);
-        }
-        return;
-    }
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
-    if is_shell_class(&class) || is_cloaked(hwnd) || (style & WS_EX_TRANSPARENT.0) != 0 {
+    if is_shell_class(&class)
+        || !capture.desktop.visible(hwnd)
+        || (style & WS_EX_TRANSPARENT.0) != 0
+        || transparent_layered(hwnd, style)
+    {
         return;
     }
     let Some(rect) = frame_rect(hwnd) else {
@@ -453,7 +930,8 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
         || y >= capture.host.screen_h
         || x + w <= 0.0
         || y + h <= 0.0
-        || (class.is("ApplicationFrameWindow") && !has_real_child(hwnd, &mut capture.scan))
+        || (class.is("ApplicationFrameWindow")
+            && !has_real_child(hwnd, rect, &mut capture.scan, &mut capture.desktop))
     {
         return;
     }
@@ -470,7 +948,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
         host,
         our_pid,
         scan: WindowsScan::new(),
-        taskbar: None,
+        desktop: DesktopProbe::default(),
     };
     let listed = unsafe {
         EnumWindows(
@@ -481,10 +959,22 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     };
     let foreground = unsafe { GetForegroundWindow() };
     let front_pid = window_pid(foreground);
+    let monitor = host_monitor(host);
     let mut sample = capture.scan.finish(listed, || {
-        foreground_fullscreen(foreground, front_pid, host, our_pid)
+        foreground_fullscreen(
+            foreground,
+            front_pid,
+            host,
+            our_pid,
+            monitor,
+            &mut capture.desktop,
+        )
     });
-    sample.dock = taskbar_dock(host, capture.taskbar);
+    if let Some(monitor) = monitor {
+        let taskbar = taskbars_on_monitor(host, monitor);
+        sample.dock = taskbar.dock;
+        sample.interaction_exclusions = taskbar.exclusions;
+    }
     sample.battery_saver = battery_saver();
     sample.reduced_motion = reduced_motion();
     sample.foreground = Foreground {
@@ -524,7 +1014,7 @@ mod tests {
             host: &host,
             our_pid: 1,
             scan: WindowsScan::new(),
-            taskbar: None,
+            desktop: DesktopProbe::default(),
         };
         let capture_ptr = LPARAM(&mut capture as *mut EnumCapture<'_> as isize);
         for _ in 0..MAX_SCANNED_WINDOWS - 1 {
@@ -532,7 +1022,9 @@ mod tests {
         }
         let mut probe = ChildProbe {
             scan: &mut capture.scan,
+            desktop: &mut capture.desktop,
             found: false,
+            frame: RECT::default(),
         };
         let child_ptr = LPARAM(&mut probe as *mut ChildProbe<'_> as isize);
         assert!(!unsafe { probe_child(HWND::default(), child_ptr) }.as_bool());
@@ -575,5 +1067,60 @@ mod tests {
             bottom: 1080,
         };
         assert!(taskbar_from_rect(other, Some(DockSide::Bottom), &host).is_none());
+    }
+
+    #[test]
+    fn recording_exclusion_requires_a_real_supported_nt_build() {
+        for build in [None, Some(17763), Some(18363), Some(19040)] {
+            assert_eq!(capture_support(build).support, "unsupported");
+            assert!(!verified_affinity(true, build, |_| panic!(
+                "0x11 would become a Win10 black box"
+            )));
+        }
+        for build in [19041, 19045, 22000, 22621, 22631, 26100] {
+            assert_eq!(capture_support(Some(build)).support, "supported");
+            assert!(verified_affinity(true, Some(build), |value| {
+                assert_eq!(value.0, 0x11);
+                Some(0x11)
+            }));
+        }
+    }
+
+    #[test]
+    fn affinity_readback_must_confirm_the_requested_value() {
+        let build = Some(22621);
+        for actual in [None, Some(0), Some(1)] {
+            assert!(!verified_affinity(true, build, |_| actual));
+        }
+        assert!(!verified_affinity(false, build, |_| Some(0x11)));
+        assert!(verified_affinity(false, build, |value| {
+            assert_eq!(value.0, 0);
+            Some(0)
+        }));
+    }
+
+    #[test]
+    fn autohide_protects_all_four_edges_of_only_the_bound_monitor() {
+        let host = host();
+        let bounds = host_rect(&host);
+        for (edge, x, y) in [
+            (ABE_LEFT, 0.0, 300.0),
+            (ABE_TOP, 400.0, 0.0),
+            (ABE_RIGHT, 1279.0, 300.0),
+            (ABE_BOTTOM, 400.0, 719.0),
+        ] {
+            let band = clip_to_host(hot_edge(bounds, edge, 60), &host).unwrap();
+            assert!(band.contains(x, y));
+            assert!(!band.contains(640.0, 360.0));
+        }
+        let other = RECT {
+            left: 0,
+            right: 1920,
+            top: 1040,
+            bottom: 1080,
+        };
+        assert!(clip_to_host(other, &host).is_none());
+        let strip = clip_to_host(hot_edge(bounds, ABE_BOTTOM, 0), &host).unwrap();
+        assert!(strip.contains(1279.0, 716.0));
     }
 }

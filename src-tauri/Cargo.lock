@@ -4791,6 +4791,7 @@ dependencies = [
  "base64 0.22.1",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
+ "crc32fast",
  "fs2",
  "futures-util",
  "getrandom 0.2.17",

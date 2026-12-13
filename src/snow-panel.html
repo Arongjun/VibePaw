@@ -52,7 +52,7 @@
     </label>
     <div class="toggles">
       <button type="button" class="check is-on" id="snow-windows" aria-pressed="true">窗口积雪</button>
-      <button type="button" class="check is-on" id="snow-dock" aria-pressed="true">Dock / 任务栏</button>
+      <button type="button" class="check is-on" id="snow-dock" aria-pressed="true" title="顶部或侧边任务栏不积雪，节日装饰会移到地面">底部 Dock / 任务栏</button>
     </div>
     <div class="actions">
       <button type="button" class="action" data-action="snow_burst">暴雪爆发</button>
@@ -148,8 +148,8 @@
     <h2>护航与隐私</h2>
     <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏视频 / 应用自动避让</button>
     <button type="button" class="check wide" id="save-battery" aria-pressed="false">省电降帧（30fps · ≤140 雪花）</button>
-    <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled>截屏 / 录屏时隐藏雪景</button>
-    <p class="hint" id="hide-capture-hint">仅支持 macOS（系统检测中）</p>
+    <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled aria-describedby="hide-capture-hint">截屏 / 录屏时隐藏雪景</button>
+    <p class="hint" id="hide-capture-hint">正在检测系统录屏隐藏能力，确认前不可用。</p>
   </section>
   </div>
 </main>

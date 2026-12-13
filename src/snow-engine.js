@@ -1107,16 +1107,20 @@ export class SnowEngine {
     if (Number.isFinite(payload.screenW)) this.screenW = Math.max(80, payload.screenW);
     if (Number.isFinite(payload.screenH)) this.screenH = Math.max(80, payload.screenH);
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
+    const sizeChanged = prevW !== this.screenW || prevH !== this.screenH;
+    const remap = !!this._geometry && sizeChanged;
     this._geometry = {
       windows: (payload.windows || []).slice(0, MAX_WINDOW_SURFACES).map(win => ({ ...win })),
       occluders: (payload.occluders || []).slice(0, MAX_OCCLUDERS).map(rect => ({ ...rect })),
       dock: payload.dock ? { ...payload.dock } : null,
+      interactionExclusions: (payload.interactionExclusions || []).map(rect => ({ ...rect })),
     };
-    if (prevW !== this.screenW || prevH !== this.screenH || !this.ground) this._rebuildGround();
-    this._applyGeometry(this._geometry, dt, nowMs);
+    if (sizeChanged || !this.ground) this._rebuildGround();
+    if (this.pointer && this.blocksInteractionAt(this.pointer.x, this.pointer.y)) this.cancelInteraction();
+    this._applyGeometry(this._geometry, dt, nowMs, remap);
   }
 
-  _applyGeometry({ windows, occluders, dock }, dt = 0, nowMs = 0) {
+  _applyGeometry({ windows, occluders, dock }, dt = 0, nowMs = 0, remap = false) {
     this.occluders = occluders;
     this.rects = normalizeRects(windows, this.occluders);
     const zById = new Map();
@@ -1138,12 +1142,13 @@ export class SnowEngine {
         next.push(prev);
         continue;
       }
-      const motion = classifyMotion(prev, win, dt, grace ? 0 : nowMs, grace ? 1 : 0);
       const dx = win.x - prev.x;
       const dy = win.y - prev.y;
-      if (motion.kind === "rebuild") {
-        if (!grace) this._burstPile(prev, 0, 0);
+      const motion = remap ? null : classifyMotion(prev, win, dt, grace ? 0 : nowMs, grace ? 1 : 0);
+      if (motion?.kind === "rebuild" || (remap && Math.abs(win.w - prev.w) > 0.5)) {
         const made = this._makeWindow(win, maxima.window);
+        if (remap) made.pile.copyFrom(prev.pile);
+        else if (!grace) this._burstPile(prev, 0, 0);
         made.z = z;
         next.push(made);
         this._carry(prev.id, dx, dy);
@@ -1156,7 +1161,7 @@ export class SnowEngine {
       prev.topY = win.y;
       prev.z = z;
       this._carry(prev.id, dx, dy);
-      if (motion.kind === "fling" && !grace) {
+      if (motion?.kind === "fling" && !grace) {
         this._burstPile(prev, motion.flingX, motion.flingY);
         if (Math.hypot(motion.vx, motion.vy) > FLING_KNOCK_SPEED) this._knockOff(prev.id, motion.flingX, motion.flingY);
       }
@@ -1311,7 +1316,14 @@ export class SnowEngine {
 
   // ---------- pointer interaction ----------
 
+  blocksInteractionAt(x, y) {
+    return this._geometry?.interactionExclusions.some(
+      rect => x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h
+    ) ?? false;
+  }
+
   hitTest(x, y) {
+    if (this.blocksInteractionAt(x, y)) return null;
     for (let i = this.gifts.length - 1; i >= 0; i--) {
       const gift = this.gifts[i];
       if (!gift.landed || gift.opened != null || (gift.fade || 0) > 0.6) continue;
@@ -1354,7 +1366,8 @@ export class SnowEngine {
   }
 
   pointerDown(x, y) {
-    if (!this.config.enabled || !this.config.interactiveMode || this.fullscreenActive || this.drag) return null;
+    if (!this.config.enabled || !this.config.interactiveMode || this.fullscreenActive || this.drag ||
+      this.blocksInteractionAt(x, y)) return null;
     const hit = this.hitTest(x, y);
     this.press = { x, y, t: this.t, hit };
     this.pointer = { x, y, t: this.t };
@@ -1378,6 +1391,10 @@ export class SnowEngine {
   }
 
   pointerUp(x, y) {
+    if (this.blocksInteractionAt(x, y)) {
+      this.cancelInteraction();
+      return null;
+    }
     const drag = this.drag;
     const press = this.press;
     this.drag = null;
@@ -1409,6 +1426,10 @@ export class SnowEngine {
   }
 
   pointerMove(x, y) {
+    if (this.blocksInteractionAt(x, y)) {
+      this.cancelInteraction();
+      return null;
+    }
     const prev = this.pointer;
     this.pointer = { x, y, t: this.t };
     if (this.renderingPaused) return null;

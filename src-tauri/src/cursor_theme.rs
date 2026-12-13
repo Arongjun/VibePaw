@@ -15,6 +15,14 @@
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "windows", test))]
+#[path = "cursor_theme_journal.rs"]
+mod journal;
+
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// `kCGImageAlphaPremultipliedLast`. CoreGraphics only composites premultiplied
 /// images. Straight alpha (`kCGImageAlphaLast` = 3) is treated as premultiplied,
@@ -54,10 +62,6 @@ pub fn settle_cursor_straight_alpha(buf: &mut [u8]) {
         }
     }
 }
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorThemeStatus {
@@ -71,7 +75,7 @@ pub struct CursorThemeStatus {
     pub supported: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedCursorState {
     active: bool,
@@ -94,6 +98,7 @@ pub struct CursorStateInput {
     pub strip1x_png: Option<String>,
     pub strip2x_png: Option<String>,
     #[serde(default)]
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     pub frames_png: Vec<String>,
 }
 
@@ -108,7 +113,11 @@ pub struct CursorPackPayload {
     /// On HiDPI Windows screens (125%–200%), rendering crisp higher-res frames while setting
     /// `CursorBaseSize = size_px` eliminates bilinear blur at any cursor size.
     #[serde(default)]
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     pub bitmap_px: Option<u32>,
+    #[serde(default)]
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+    pub bitmap_dpr: Option<f64>,
     pub frame_count: u32,
     pub frame_duration_ms: u32,
     pub states: Vec<CursorStateInput>,
@@ -125,6 +134,7 @@ pub fn accept_cursor_theme_id(raw: &str) -> Result<&'static str, String> {
         .ok_or_else(|| "未知或非法的鼠标指针主题".to_string())
 }
 
+#[cfg(test)]
 fn theme_cache_dir_name(theme: &str, size_px: u32) -> Result<String, String> {
     let theme = accept_cursor_theme_id(theme)?;
     Ok(format!("{theme}_{size_px}px"))
@@ -134,6 +144,7 @@ fn is_safe_size_token(sid: &str) -> bool {
     (1..=16).contains(&sid.len()) && sid.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn persisted_cache_dir_ok(theme: &str, dir: &str) -> bool {
     if dir.contains(['/', '\\', '.', '\0']) {
         return false;
@@ -153,6 +164,7 @@ fn persisted_cache_dir_ok(theme: &str, dir: &str) -> bool {
     !px.is_empty() && px.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn sanitize_persisted_cursor_state(mut st: PersistedCursorState) -> PersistedCursorState {
     let Some(raw) = st.pack_id.clone() else {
         st.active = false;
@@ -213,12 +225,14 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(target_os = "macos")]
 fn state_file_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let _ = std::fs::create_dir_all(&dir);
     Ok(dir.join("cursor-theme-state.json"))
 }
 
+#[cfg(target_os = "macos")]
 fn load_persisted(app: &AppHandle) -> PersistedCursorState {
     if let Ok(p) = state_file_path(app) {
         if let Ok(raw) = std::fs::read_to_string(p) {
@@ -238,6 +252,7 @@ fn load_persisted(app: &AppHandle) -> PersistedCursorState {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn save_persisted(app: &AppHandle, st: &PersistedCursorState) {
     if let Ok(p) = state_file_path(app) {
         if let Ok(raw) = serde_json::to_string_pretty(st) {
@@ -247,7 +262,10 @@ fn save_persisted(app: &AppHandle, st: &PersistedCursorState) {
 }
 
 fn build_status(app: &AppHandle) -> CursorThemeStatus {
+    #[cfg(target_os = "macos")]
     let st = load_persisted(app);
+    #[cfg(target_os = "windows")]
+    let st = win_impl::status(app);
     CursorThemeStatus {
         active: st.active,
         pack_id: st.pack_id,
@@ -270,6 +288,7 @@ fn decode_b64_png(b64: &str) -> Result<Vec<u8>, String> {
 /* ==================== PURE-RUST WINDOWS .CUR & .ANI ENCODER ==================== */
 
 /// Builds a single 32-bit PNG-in-CUR binary frame (supported natively by Windows Vista+).
+#[cfg(any(target_os = "windows", test))]
 pub fn encode_cur_from_png(png_bytes: &[u8], width: u32, height: u32, hot_x: u32, hot_y: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(22 + png_bytes.len());
     // ICONDIR (6 bytes)
@@ -290,6 +309,7 @@ pub fn encode_cur_from_png(png_bytes: &[u8], width: u32, height: u32, hot_x: u32
 }
 
 /// Builds a standards-compliant Windows RIFF `ACON` `.ani` animated cursor file.
+#[cfg(any(target_os = "windows", test))]
 pub fn encode_ani_from_png_frames(
     png_frames: &[Vec<u8>],
     width: u32,
@@ -360,7 +380,7 @@ pub fn accessibility_cursor_size_step(base_size: u32) -> u32 {
 }
 
 /// Maps a logical pixel size to the closest UI size preset id (`xs`/`sm`/`md`/`lg`/`custom`).
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub fn size_id_for_px(px: u32) -> &'static str {
     match px {
         36 => "xs",
@@ -371,28 +391,9 @@ pub fn size_id_for_px(px: u32) -> &'static str {
     }
 }
 
-/// Detects whether a Windows `HKCU\Control Panel\Cursors\Arrow` registry value was reset back
-/// to a built-in Windows Aero/system default cursor (e.g. by the Windows Accessibility slider
-/// or a Windows theme switch), while deliberately returning `false` for third-party custom packs.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn is_windows_default_or_empty_cursor(val: &str) -> bool {
-    let trimmed = val.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase().replace('/', "\\");
-    if lower.contains("vibepaw") {
-        return false;
-    }
-    lower.contains("%systemroot%\\cursors\\")
-        || lower.contains("\\windows\\cursors\\")
-        || lower.ends_with("\\aero_arrow.cur")
-        || lower.ends_with("\\aero_arrow_l.cur")
-        || lower.ends_with("\\aero_arrow_xl.cur")
-}
-
 struct CursorSlot {
     id: &'static str,
+    #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
     ani_filename: &'static str,
     win_key: &'static str,
 }
@@ -457,40 +458,68 @@ fn validate_cursor_states(
     Ok(validated)
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn write_windows_ani_directory(
-    dir: &Path,
-    payload: &CursorPackPayload,
-    backup_registry: impl FnOnce() -> Result<(), String>,
-) -> Result<Vec<(&'static str, PathBuf)>, String> {
+#[cfg(any(target_os = "windows", test))]
+fn validate_windows_frames(payload: &CursorPackPayload) -> Result<Vec<Vec<u8>>, String> {
     let states = validate_cursor_states(&payload.states)?;
-    backup_registry()?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("无法创建指针目录: {e}"))?;
-    let frame_px = payload.bitmap_px.unwrap_or(payload.size_px).clamp(32, 256);
-    let mut written = Vec::with_capacity(states.len());
+    accept_cursor_theme_id(&payload.pack_id)?;
+    let px = payload.bitmap_px.unwrap_or(payload.size_px);
+    if states.len() != CURSOR_SLOTS.len()
+        || payload.frame_count != 8
+        || !(32..=144).contains(&payload.size_px)
+        || !(32..=256).contains(&px)
+        || !(1..=1_000).contains(&payload.frame_duration_ms)
+        || !is_safe_size_token(&payload.size_id)
+        || !valid_windows_pack_name(&payload.pack_name)
+    {
+        return Err("Windows 指针必须包含完整的 17 个状态、每个状态 8 帧及有效尺寸".into());
+    }
+    if let Some(dpr) = payload.bitmap_dpr {
+        let expected = ((f64::from(payload.size_px) * dpr).round() as u32).clamp(32, 256);
+        if !(1.0..=2.0).contains(&dpr) || px != expected {
+            return Err("Windows cursor bitmap dimensions do not match the device pixel ratio".into());
+        }
+    }
+    let mut encoded = vec![Vec::new(); CURSOR_SLOTS.len()];
     for (slot, st) in states {
-        let mut frames = Vec::with_capacity(st.frames_png.len());
-        for f_b64 in &st.frames_png {
-            frames.push(decode_b64_png(f_b64)?);
+        if st.frames_png.len() != 8 || st.hot_x >= px || st.hot_y >= px {
+            return Err(format!("状态 {} 的帧数或热点无效", slot.id));
         }
-        if frames.is_empty() {
-            return Err(format!("状态 {} 缺少动画帧数据", slot.id));
+        let mut frames = Vec::with_capacity(8);
+        for frame in &st.frames_png {
+            if frame.len() > 1_500_000 {
+                return Err(format!("状态 {} 的 PNG 帧过大", slot.id));
+            }
+            let bytes = decode_b64_png(frame)?;
+            if !png_has_dimensions(&bytes, px) {
+                return Err(format!("状态 {} 的 PNG IHDR 与指针尺寸不符", slot.id));
+            }
+            frames.push(bytes);
         }
-        let ani_bytes = encode_ani_from_png_frames(
+        let index = CURSOR_SLOTS.iter().position(|s| s.id == slot.id).unwrap();
+        encoded[index] = encode_ani_from_png_frames(
             &frames,
-            frame_px,
-            frame_px,
+            px,
+            px,
             st.hot_x,
             st.hot_y,
             payload.frame_duration_ms,
         )?;
-        let fname = slot.ani_filename;
-        let path = dir.join(fname);
-        std::fs::write(&path, ani_bytes).map_err(|e| format!("写入 {fname} 失败: {e}"))?;
-        written.push((slot.win_key, path));
     }
+    Ok(encoded)
+}
 
-    Ok(written)
+#[cfg(any(target_os = "windows", test))]
+fn valid_windows_pack_name(name: &str) -> bool {
+    (1..=120).contains(&name.len()) && !name.chars().any(char::is_control)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn png_has_dimensions(bytes: &[u8], px: u32) -> bool {
+    bytes.len() >= 33
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        && bytes[16..20] == px.to_be_bytes()
+        && bytes[20..24] == px.to_be_bytes()
+        && bytes[29..33] == crc32fast::hash(&bytes[12..29]).to_be_bytes()
 }
 
 /* ==================== macOS NATIVE CGS CURSOR ENGINE ==================== */
@@ -1037,654 +1066,8 @@ mod mac_impl {
 /* ==================== WINDOWS NATIVE .ANI & REGISTRY ENGINE ==================== */
 
 #[cfg(target_os = "windows")]
-mod win_impl {
-    use super::*;
-    use std::collections::BTreeMap;
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::Duration;
-    use windows::core::PCWSTR;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, KEY_WRITE, REG_DWORD,
-        REG_EXPAND_SZ, REG_NOTIFY_CHANGE_LAST_SET, REG_SZ, REG_VALUE_TYPE,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETCURSORS,
-        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    };
-
-    /// Undocumented Win32 `SystemParametersInfoW` action (`SPI_SETMOUSECURSORSIZE`) used by
-    /// Windows 10/11 Settings to update `CursorBaseSize` live without signing out.
-    const SPI_SETMOUSECURSORSIZE: SYSTEM_PARAMETERS_INFO_ACTION =
-        SYSTEM_PARAMETERS_INFO_ACTION(0x2029);
-
-    /// Flags for `SPI_SETCURSORS`: MUST omit `SPIF_UPDATEINIFILE` because `SPI_SETCURSORS`
-    /// reloads cursors *from* the registry rather than writing back to the user profile.
-    /// Passing `SPIF_UPDATEINIFILE` fails on Windows 11 with `ERROR_INVALID_HANDLE (0x80070006)`.
-    pub(super) const SPI_SETCURSORS_BROADCAST_FLAGS: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =
-        SPIF_SENDCHANGE;
-
-    fn windows_scheme_name(theme_id: &str) -> &'static str {
-        match theme_id {
-            "capybara" => "VibePaw 水豚噜噜",
-            "rilakkuma" => "VibePaw 轻松熊",
-            "hellokitty" => "VibePaw Hello Kitty",
-            "usagi" => "VibePaw 乌萨奇",
-            "naiwa" => "VibePaw 圣诞奶蛙",
-            _ => "VibePaw",
-        }
-    }
-
-    static SELF_WRITE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
-
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "camelCase")]
-    struct WinCursorMetaBackup {
-        cursor_base_size: Option<u32>,
-        scheme_source: Option<u32>,
-        accessibility_cursor_size: Option<u32>,
-    }
-
-    fn now_unix_millis() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
-    fn mark_self_write() {
-        SELF_WRITE_UNTIL_MS.store(now_unix_millis().saturating_add(1600), Ordering::Relaxed);
-    }
-
-    fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn read_reg_string(hkey: HKEY, name: &str) -> Option<String> {
-        let wname = to_wide(name);
-        let mut reg_type = REG_VALUE_TYPE(0);
-        let mut len: u32 = 0;
-        unsafe {
-            if RegQueryValueExW(
-                hkey,
-                PCWSTR(wname.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                None,
-                Some(&mut len),
-            )
-            .is_err()
-                || len == 0
-            {
-                return None;
-            }
-            let mut buf = vec![0u8; len as usize];
-            if RegQueryValueExW(
-                hkey,
-                PCWSTR(wname.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(buf.as_mut_ptr()),
-                Some(&mut len),
-            )
-            .is_err()
-            {
-                return None;
-            }
-            let u16s: Vec<u16> = buf
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .take_while(|&v| v != 0)
-                .collect();
-            Some(String::from_utf16_lossy(&u16s))
-        }
-    }
-
-    fn read_reg_dword(hkey: HKEY, name: &str) -> Option<u32> {
-        let wname = to_wide(name);
-        let mut reg_type = REG_VALUE_TYPE(0);
-        let mut buf = [0u8; 4];
-        let mut len: u32 = 4;
-        unsafe {
-            if RegQueryValueExW(
-                hkey,
-                PCWSTR(wname.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(buf.as_mut_ptr()),
-                Some(&mut len),
-            )
-            .is_err()
-                || len < 4
-            {
-                return None;
-            }
-            Some(u32::from_le_bytes(buf))
-        }
-    }
-
-    fn write_reg_string_typed(
-        hkey: HKEY,
-        name: &str,
-        value: &str,
-        reg_type: REG_VALUE_TYPE,
-    ) -> Result<(), String> {
-        let wname = to_wide(name);
-        let wval = to_wide(value);
-        let bytes: Vec<u8> = wval.iter().flat_map(|u| u.to_le_bytes()).collect();
-        unsafe {
-            RegSetValueExW(
-                hkey,
-                PCWSTR(wname.as_ptr()),
-                0,
-                reg_type,
-                Some(&bytes),
-            )
-            .ok()
-            .map_err(|e| format!("写入注册表 {name} 失败: {e}"))
-        }
-    }
-
-    fn write_reg_string(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
-        write_reg_string_typed(hkey, name, value, REG_SZ)
-    }
-
-    fn write_reg_expand_string(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
-        write_reg_string_typed(hkey, name, value, REG_EXPAND_SZ)
-    }
-
-    fn write_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), String> {
-        let wname = to_wide(name);
-        let bytes = value.to_le_bytes();
-        unsafe {
-            RegSetValueExW(
-                hkey,
-                PCWSTR(wname.as_ptr()),
-                0,
-                REG_DWORD,
-                Some(&bytes),
-            )
-            .ok()
-            .map_err(|e| format!("写入注册表 DWORD {name} 失败: {e}"))
-        }
-    }
-
-    fn sync_accessibility_cursor_size(step: Option<u32>) {
-        let subkey = to_wide("Software\\Microsoft\\Accessibility");
-        let mut hkey = HKEY::default();
-        unsafe {
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_WRITE,
-                &mut hkey,
-            )
-            .is_err()
-            {
-                return;
-            }
-            match step {
-                Some(v) => {
-                    let _ = write_reg_dword(hkey, "CursorSize", v);
-                }
-                None => {
-                    let wname = to_wide("CursorSize");
-                    let _ = RegDeleteValueW(hkey, PCWSTR(wname.as_ptr()));
-                }
-            }
-            let _ = RegCloseKey(hkey);
-        }
-    }
-
-    fn read_accessibility_cursor_size() -> Option<u32> {
-        let subkey = to_wide("Software\\Microsoft\\Accessibility");
-        let mut hkey = HKEY::default();
-        unsafe {
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_READ,
-                &mut hkey,
-            )
-            .is_err()
-            {
-                return None;
-            }
-            let val = read_reg_dword(hkey, "CursorSize");
-            let _ = RegCloseKey(hkey);
-            val
-        }
-    }
-
-    fn apply_win_cursor_size_live(base_size: u32) {
-        let clamped = clamp_win_cursor_base_size(base_size);
-        unsafe {
-            let _ = SystemParametersInfoW(
-                SPI_SETMOUSECURSORSIZE,
-                0,
-                Some(clamped as usize as *mut c_void),
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-            );
-        }
-    }
-
-    fn broadcast_cursors_changed() -> Result<(), String> {
-        unsafe {
-            if SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPI_SETCURSORS_BROADCAST_FLAGS)
-                .is_ok()
-            {
-                return Ok(());
-            }
-            // Fallback without broadcast flags in case a stalled top-level window blocks WM_SETTINGCHANGE
-            SystemParametersInfoW(
-                SPI_SETCURSORS,
-                0,
-                None,
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-            .map_err(|e| format!("刷新 Windows 系统指针失败: {e}"))
-        }
-    }
-
-    fn backup_file(app: &AppHandle) -> Result<PathBuf, String> {
-        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let _ = std::fs::create_dir_all(&dir);
-        Ok(dir.join("windows-cursor-backup.json"))
-    }
-
-    fn meta_backup_file(app: &AppHandle) -> Result<PathBuf, String> {
-        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let _ = std::fs::create_dir_all(&dir);
-        Ok(dir.join("windows-cursor-meta-backup.json"))
-    }
-
-    fn backup_registry_once(app: &AppHandle) -> Result<(), String> {
-        let bak_path = backup_file(app)?;
-        let meta_path = meta_backup_file(app)?;
-        if bak_path.exists() && meta_path.exists() {
-            return Ok(());
-        }
-
-        let subkey = to_wide("Control Panel\\Cursors");
-        let mut hkey = HKEY::default();
-        unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_READ,
-                &mut hkey,
-            )
-            .ok()
-            .map_err(|e| format!("无法读取 Windows 指针注册表: {e}"))?;
-        }
-
-        if !bak_path.exists() {
-            let mut map = BTreeMap::new();
-            if let Some(def) = read_reg_string(hkey, "") {
-                map.insert(String::new(), def);
-            }
-            for slot in CURSOR_SLOTS {
-                let win_key = slot.win_key;
-                map.insert(
-                    win_key.to_string(),
-                    read_reg_string(hkey, win_key).unwrap_or_default(),
-                );
-            }
-            if let Ok(json) = serde_json::to_string_pretty(&map) {
-                let _ = std::fs::write(&bak_path, json);
-            }
-        }
-
-        if !meta_path.exists() {
-            let meta = WinCursorMetaBackup {
-                cursor_base_size: read_reg_dword(hkey, "CursorBaseSize"),
-                scheme_source: read_reg_dword(hkey, "Scheme Source"),
-                accessibility_cursor_size: read_accessibility_cursor_size(),
-            };
-            if let Ok(json) = serde_json::to_string_pretty(&meta) {
-                let _ = std::fs::write(&meta_path, json);
-            }
-        }
-
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-        Ok(())
-    }
-
-    fn write_scheme_and_size(
-        scheme_name: &'static str,
-        written: &[(&'static str, PathBuf)],
-        base_size: u32,
-    ) -> Result<(), String> {
-        let subkey = to_wide("Control Panel\\Cursors");
-        let mut hkey = HKEY::default();
-        unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_WRITE,
-                &mut hkey,
-            )
-            .ok()
-            .map_err(|e| format!("无法写入 Windows 指针注册表: {e}"))?;
-        }
-
-        let _ = write_reg_string(hkey, "", scheme_name);
-        let _ = write_reg_dword(hkey, "Scheme Source", 1);
-        let _ = write_reg_dword(hkey, "CursorBaseSize", base_size);
-
-        for (win_key, path) in written {
-            write_reg_expand_string(hkey, win_key, &path.to_string_lossy())?;
-        }
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-
-        // Also register named scheme string under Control Panel\Cursors\Schemes so main.cpl recognizes it
-        let schemes_subkey = to_wide("Control Panel\\Cursors\\Schemes");
-        let mut h_schemes = HKEY::default();
-        unsafe {
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(schemes_subkey.as_ptr()),
-                0,
-                KEY_WRITE,
-                &mut h_schemes,
-            )
-            .is_ok()
-            {
-                let mut ordered = Vec::with_capacity(CURSOR_SLOTS.len());
-                for slot in CURSOR_SLOTS {
-                    let p = written
-                        .iter()
-                        .find(|(k, _)| *k == slot.win_key)
-                        .map(|(_, path)| path.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    ordered.push(p);
-                }
-                let _ = write_reg_string(h_schemes, scheme_name, &ordered.join(","));
-                let _ = RegCloseKey(h_schemes);
-            }
-        }
-
-        sync_accessibility_cursor_size(Some(accessibility_cursor_size_step(base_size)));
-        Ok(())
-    }
-
-    fn read_current_arrow_and_size() -> Option<(String, Option<u32>)> {
-        let subkey = to_wide("Control Panel\\Cursors");
-        let mut hkey = HKEY::default();
-        unsafe {
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_READ,
-                &mut hkey,
-            )
-            .is_err()
-            {
-                return None;
-            }
-            let arrow = read_reg_string(hkey, "Arrow").unwrap_or_default();
-            let base_size = read_reg_dword(hkey, "CursorBaseSize");
-            let _ = RegCloseKey(hkey);
-            Some((arrow, base_size))
-        }
-    }
-
-    fn prune_cursor_cache(cursors_root: &Path, keep: Option<&Path>) {
-        let Ok(entries) = std::fs::read_dir(cursors_root) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if keep.map(|k| k == path.as_path()).unwrap_or(false) {
-                continue;
-            }
-            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                let _ = std::fs::remove_dir_all(&path);
-            }
-        }
-    }
-
-    pub fn apply(app: &AppHandle, payload: &CursorPackPayload) -> Result<String, String> {
-        let theme = accept_cursor_theme_id(&payload.pack_id)?;
-
-        let base_size = clamp_win_cursor_base_size(payload.size_px);
-        let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-        let cursors_root = app_dir.join("cursors");
-        let dir_name = theme_cache_dir_name(theme, base_size)?;
-        let out_dir = cursors_root.join(&dir_name);
-        let written = write_windows_ani_directory(&out_dir, payload, || backup_registry_once(app))?;
-        let scheme_name = windows_scheme_name(theme);
-
-        mark_self_write();
-        // 1. Write all 17 .ani paths, CursorBaseSize, named scheme, and Accessibility sync
-        write_scheme_and_size(scheme_name, &written, base_size)?;
-        // 2. Push kernel CursorBaseSize live (0x2029) without requiring Windows sign-out
-        apply_win_cursor_size_live(base_size);
-        // 3. Guard against any Windows build where 0x2029 resets custom paths
-        if let Some((arrow, _)) = read_current_arrow_and_size() {
-            if is_windows_default_or_empty_cursor(&arrow) {
-                let _ = write_scheme_and_size(scheme_name, &written, base_size);
-            }
-        }
-        // 4. Reload all 17 .ani cursors at the newly active kernel CursorBaseSize
-        broadcast_cursors_changed()?;
-        mark_self_write();
-        prune_cursor_cache(&cursors_root, Some(&out_dir));
-        Ok(dir_name)
-    }
-
-    pub fn restore(app: &AppHandle) -> Result<(), String> {
-        mark_self_write();
-        let bak_path = backup_file(app)?;
-        let meta_path = meta_backup_file(app)?;
-        let saved: BTreeMap<String, String> = std::fs::read_to_string(&bak_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        let meta: WinCursorMetaBackup = std::fs::read_to_string(&meta_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-
-        let orig_base_size = clamp_win_cursor_base_size(meta.cursor_base_size.unwrap_or(32));
-        let subkey = to_wide("Control Panel\\Cursors");
-        let mut hkey = HKEY::default();
-        unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                0,
-                KEY_WRITE,
-                &mut hkey,
-            )
-            .ok()
-            .map_err(|e| format!("无法恢复 Windows 指针注册表: {e}"))?;
-        }
-
-        let def_name = saved.get("").map(|s| s.as_str()).unwrap_or("");
-        let _ = write_reg_string(hkey, "", def_name);
-        if let Some(src) = meta.scheme_source {
-            let _ = write_reg_dword(hkey, "Scheme Source", src);
-        }
-        let _ = write_reg_dword(hkey, "CursorBaseSize", orig_base_size);
-        for slot in CURSOR_SLOTS {
-            let win_key = slot.win_key;
-            let val = saved.get(win_key).map(|s| s.as_str()).unwrap_or("");
-            let _ = write_reg_expand_string(hkey, win_key, val);
-        }
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-
-        sync_accessibility_cursor_size(meta.accessibility_cursor_size);
-
-        apply_win_cursor_size_live(orig_base_size);
-        broadcast_cursors_changed()?;
-        mark_self_write();
-
-        let _ = std::fs::remove_file(bak_path);
-        let _ = std::fs::remove_file(meta_path);
-
-        if let Ok(app_dir) = app.path().app_data_dir() {
-            prune_cursor_cache(&app_dir.join("cursors"), None);
-        }
-        Ok(())
-    }
-
-    fn resolve_cached_cursor_dir(app: &AppHandle, st: &PersistedCursorState) -> Option<PathBuf> {
-        let theme = accept_cursor_theme_id(st.pack_id.as_deref()?).ok()?;
-        let cursors_root = app.path().app_data_dir().ok()?.join("cursors");
-        if let Some(dir) = st
-            .active_dir
-            .as_deref()
-            .filter(|dir| persisted_cache_dir_ok(theme, dir))
-        {
-            let candidate = cursors_root.join(dir);
-            if candidate.join("normal.ani").is_file() {
-                return Some(candidate);
-            }
-        }
-        if let Some(px) = st.size_px {
-            if let Ok(name) = theme_cache_dir_name(theme, px) {
-                let candidate = cursors_root.join(name);
-                if candidate.join("normal.ani").is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-        if let Some(sid) = st.size_id.as_deref().filter(|sid| is_safe_size_token(sid)) {
-            let candidate = cursors_root.join(format!("{theme}_{sid}"));
-            if candidate.join("normal.ani").is_file() {
-                return Some(candidate);
-            }
-        }
-        let prefix = format!("{theme}_");
-        let entries = std::fs::read_dir(&cursors_root).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = path.file_name().and_then(|n| n.to_str())?;
-            if path.is_dir()
-                && name.starts_with(&prefix)
-                && persisted_cache_dir_ok(theme, name)
-                && path.join("normal.ani").is_file()
-            {
-                return Some(path);
-            }
-        }
-        None
-    }
-
-    fn heal_if_wiped_by_windows(app: &AppHandle) {
-        let mut st = load_persisted(app);
-        if !st.active {
-            return;
-        }
-        let Some((arrow, current_base_size)) = read_current_arrow_and_size() else {
-            return;
-        };
-        if !is_windows_default_or_empty_cursor(&arrow) {
-            return;
-        }
-        let Some(dir) = resolve_cached_cursor_dir(app, &st) else {
-            return;
-        };
-
-        let mut written = Vec::with_capacity(CURSOR_SLOTS.len());
-        for slot in CURSOR_SLOTS {
-            let p = dir.join(slot.ani_filename);
-            if p.is_file() {
-                written.push((slot.win_key, p));
-            }
-        }
-        if written.is_empty() {
-            return;
-        }
-
-        // Adopt the new CursorBaseSize the user just dragged to in Windows Settings!
-        let effective_size = clamp_win_cursor_base_size(
-            current_base_size.unwrap_or_else(|| st.size_px.unwrap_or(64)),
-        );
-        let scheme_name = windows_scheme_name(st.pack_id.as_deref().unwrap_or_default());
-
-        mark_self_write();
-        if write_scheme_and_size(scheme_name, &written, effective_size).is_ok() {
-            apply_win_cursor_size_live(effective_size);
-            let _ = broadcast_cursors_changed();
-            mark_self_write();
-
-            if st.size_px != Some(effective_size) {
-                st.size_px = Some(effective_size);
-                st.size_id = Some(size_id_for_px(effective_size).to_string());
-                save_persisted(app, &st);
-                let status = build_status(app);
-                let _ = app.emit("cursor-theme-changed", &status);
-            }
-        }
-    }
-
-    /// Zero-CPU kernel-blocking watcher on `HKCU\Control Panel\Cursors`.
-    /// If Windows Settings (e.g., Accessibility pointer size slider) or a Windows Light/Dark
-    /// theme change wipes VibePaw's custom `.ani` cursor paths back to default Aero cursors,
-    /// this automatically restores all 17 VibePaw `.ani` pointers while honoring the newly
-    /// selected `CursorBaseSize`.
-    pub fn spawn_guard(app: AppHandle) {
-        let _ = std::thread::Builder::new()
-            .name("vibepaw-cursor-guard".to_string())
-            .spawn(move || {
-                // One-shot gentle check on startup in case Windows Update/theme wiped pointers while closed
-                heal_if_wiped_by_windows(&app);
-
-                let subkey = to_wide("Control Panel\\Cursors");
-                let mut hkey = HKEY::default();
-                let opened = unsafe {
-                    RegOpenKeyExW(
-                        HKEY_CURRENT_USER,
-                        PCWSTR(subkey.as_ptr()),
-                        0,
-                        KEY_NOTIFY | KEY_READ,
-                        &mut hkey,
-                    )
-                    .is_ok()
-                };
-                if !opened {
-                    return;
-                }
-
-                loop {
-                    let wait_err = unsafe {
-                        RegNotifyChangeKeyValue(
-                            hkey,
-                            false,
-                            REG_NOTIFY_CHANGE_LAST_SET,
-                            HANDLE::default(),
-                            false,
-                        )
-                    };
-                    if wait_err.is_err() {
-                        std::thread::sleep(Duration::from_secs(5));
-                        continue;
-                    }
-                    // Debounce slightly so Windows Settings finishes writing all 17 keys + CursorBaseSize
-                    std::thread::sleep(Duration::from_millis(220));
-                    if now_unix_millis() < SELF_WRITE_UNTIL_MS.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    heal_if_wiped_by_windows(&app);
-                }
-            });
-    }
-}
+#[path = "cursor_theme_win.rs"]
+mod win_impl;
 
 /* ==================== TAURI COMMANDS & WINDOW MANAGEMENT ==================== */
 
@@ -1740,34 +1123,27 @@ pub async fn apply_cursor_pack(
     payload: CursorPackPayload,
 ) -> Result<CursorThemeStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let theme = accept_cursor_theme_id(&payload.pack_id)?;
-        theme_cache_dir_name(theme, payload.size_px)?;
-
         #[cfg(target_os = "macos")]
-        let active_dir: Option<String> = {
+        {
+            let theme = accept_cursor_theme_id(&payload.pack_id)?;
             mac_impl::apply(&payload)?;
             crate::input_mac::try_reenable_tap();
-            None
-        };
+            save_persisted(
+                &app,
+                &PersistedCursorState {
+                    active: true,
+                    pack_id: Some(theme.to_string()),
+                    pack_name: Some(payload.pack_name),
+                    size_id: Some(payload.size_id),
+                    size_px: Some(payload.size_px),
+                    active_dir: None,
+                    applied_at: Some(now_unix_secs()),
+                },
+            );
+        }
 
         #[cfg(target_os = "windows")]
-        let active_dir: Option<String> = Some(win_impl::apply(&app, &payload)?);
-
-        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-        let active_dir: Option<String> = {
-            return Err("当前操作系统暂不支持系统级鼠标指针美化".to_string());
-        };
-
-        let persisted = PersistedCursorState {
-            active: true,
-            pack_id: Some(theme.to_string()),
-            pack_name: Some(payload.pack_name),
-            size_id: Some(payload.size_id),
-            size_px: Some(payload.size_px),
-            active_dir,
-            applied_at: Some(now_unix_secs()),
-        };
-        save_persisted(&app, &persisted);
+        win_impl::apply(&app, &payload)?;
 
         let status = build_status(&app);
         let _ = app.emit("cursor-theme-changed", &status);
@@ -1782,23 +1158,13 @@ pub fn restore_system_cursors_inner(app: &AppHandle) -> Result<CursorThemeStatus
     {
         mac_impl::restore()?;
         crate::input_mac::try_reenable_tap();
+        save_persisted(app, &PersistedCursorState::default());
     }
 
     #[cfg(target_os = "windows")]
     {
         win_impl::restore(app)?;
     }
-
-    let persisted = PersistedCursorState {
-        active: false,
-        pack_id: None,
-        pack_name: None,
-        size_id: None,
-        size_px: None,
-        active_dir: None,
-        applied_at: None,
-    };
-    save_persisted(app, &persisted);
 
     let status = build_status(app);
     let _ = app.emit("cursor-theme-changed", &status);
@@ -1810,6 +1176,11 @@ pub async fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus,
     tauri::async_runtime::spawn_blocking(move || restore_system_cursors_inner(&app))
         .await
         .map_err(|e| format!("恢复指针任务异常: {e}"))?
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn uninstall_entry(spawn_as_shell: bool) -> i32 {
+    win_impl::uninstall_entry(spawn_as_shell)
 }
 
 #[cfg(test)]
@@ -1829,28 +1200,19 @@ mod tests {
     }
 
     fn assert_rejected_without_cursor_writes(invalid_state: CursorStateInput, expected_error: &str) {
-        let parent = tempfile::tempdir().unwrap();
-        let cache = parent.path().join("cache");
         let payload = CursorPackPayload {
             pack_id: "capybara".to_string(),
             pack_name: "Capybara".to_string(),
             size_id: "md".to_string(),
             size_px: 64,
             bitmap_px: None,
+            bitmap_dpr: None,
             frame_count: 1,
             frame_duration_ms: 135,
             states: vec![cursor_state("normal", "Arrow"), invalid_state],
         };
-        let error = write_windows_ani_directory(&cache, &payload, || {
-            panic!("invalid cursor pack reached registry backup")
-        })
-        .unwrap_err();
+        let error = validate_windows_frames(&payload).unwrap_err();
         assert_eq!(error, expected_error);
-        assert!(!cache.exists(), "rejected pack created the cursor cache");
-        assert!(
-            parent.path().read_dir().unwrap().next().is_none(),
-            "rejected pack left entries outside the cursor cache"
-        );
     }
 
     #[test]
@@ -1887,6 +1249,39 @@ mod tests {
                 "指针状态 help 的 win_key 必须为 Help",
             );
         }
+    }
+
+    #[test]
+    fn preflight_requires_every_slot_eight_sized_png_frames_and_in_bounds_hotspots() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&crc32fast::hash(&png[12..]).to_be_bytes());
+        let frame = base64::engine::general_purpose::STANDARD.encode(png);
+        let mut payload = CursorPackPayload {
+            pack_id: "naiwa".into(), pack_name: "Naiwa".into(), size_id: "md".into(),
+            size_px: 64, bitmap_px: Some(64), bitmap_dpr: Some(1.0), frame_count: 8,
+            frame_duration_ms: 135,
+            states: CURSOR_SLOTS.iter().rev().map(|slot| CursorStateInput {
+                hot_x: 63, hot_y: 63, frames_png: vec![frame.clone(); 8],
+                ..cursor_state(slot.id, slot.win_key)
+            }).collect(),
+        };
+        for (slot, ani) in CURSOR_SLOTS.iter().zip(validate_windows_frames(&payload).unwrap()) {
+            assert_eq!(slot.ani_filename, format!("{}.ani", slot.id));
+            assert_eq!(&ani[24..28], &8u32.to_le_bytes());
+        }
+        let removed = payload.states.pop().unwrap();
+        assert!(validate_windows_frames(&payload).is_err());
+        payload.states.push(removed);
+        payload.states[0].hot_x = 64;
+        assert!(validate_windows_frames(&payload).is_err());
+        payload.states[0].hot_x = 0;
+        payload.states[0].frames_png[7] = "iVBORw0KGgo=".into();
+        assert!(validate_windows_frames(&payload).is_err());
+        payload.states[0].frames_png.pop();
+        assert!(validate_windows_frames(&payload).is_err());
     }
 
     #[test]
@@ -1930,7 +1325,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_cursor_size_mapping_and_reset_detection() {
+    fn windows_cursor_size_mapping() {
         assert_eq!(clamp_win_cursor_base_size(16), 32);
         assert_eq!(clamp_win_cursor_base_size(48), 48);
         assert_eq!(clamp_win_cursor_base_size(84), 84);
@@ -1949,11 +1344,6 @@ mod tests {
         assert_eq!(size_id_for_px(84), "lg");
         assert_eq!(size_id_for_px(72), "custom");
 
-        assert!(is_windows_default_or_empty_cursor(""));
-        assert!(is_windows_default_or_empty_cursor("%SystemRoot%\\cursors\\aero_arrow.cur"));
-        assert!(is_windows_default_or_empty_cursor("C:\\Windows\\Cursors\\aero_arrow_xl.cur"));
-        assert!(!is_windows_default_or_empty_cursor("C:\\Users\\arong\\AppData\\Roaming\\com.arong.vibepaw\\cursors\\rilakkuma_64px\\normal.ani"));
-        assert!(!is_windows_default_or_empty_cursor("D:\\MyCustomPack\\pointer.ani"));
     }
 
     #[test]

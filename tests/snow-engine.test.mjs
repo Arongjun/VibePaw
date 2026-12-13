@@ -542,7 +542,9 @@ import {
   createCanvasSizer,
   createFrameGate,
   createHoverReporter,
+  createSnowCanvasSizer,
   createSnowLoop,
+  createSnowPointerController,
   drawBulb,
   drawSleighTeam,
   drawSnowman,
@@ -902,6 +904,80 @@ test("canvas backing store is written only when (w, h, dpr) changes", () => {
   sizer.sync(1440, 900, 1);
   assert.equal(canvas.width, 1440);
   assert.equal(resized, 2);
+});
+
+test("175% Windows Channel geometry retains every window and taskbar pile through rounded DOM sizing", () => {
+  const w = 1920 / 1.75;
+  const h = 1080 / 1.75;
+  const surfaces = {
+    tsMs: 1500, screenW: w, screenH: h,
+    windows: [{ ...STACK[0] }],
+    dock: { x: 0, y: h - 40, w, h: 40, side: "bottom" },
+  };
+  for (const domFirst of [true, false]) {
+    const engine = new SnowEngine();
+    engine.setPlatform("windows");
+    const canvas = { width: 0, height: 0 };
+    const sizer = createSnowCanvasSizer(canvas, { setTransform() {} }, engine, true);
+    if (domFirst) sizer.sync(1440, 900, 1);
+    engine.syncSurfaces(surfaces);
+    const windowPile = engine.windows[0].pile;
+    const dockPile = engine.dock.pile;
+    windowPile.h.fill(7);
+    dockPile.h.fill(9);
+    for (let frame = 0; frame < 60; frame++) {
+      const rounded = frame % 2 === 0;
+      sizer.sync(rounded ? Math.round(w) : w, rounded ? Math.round(h) : h, 1.75);
+      assert.equal(engine.screenW, w);
+      assert.equal(engine.screenH, h);
+      assert.strictEqual(engine.windows[0].pile, windowPile);
+      assert.strictEqual(engine.dock.pile, dockPile);
+      assert.ok(windowPile.h.every(value => value === 7));
+      assert.ok(dockPile.h.every(value => value === 9));
+    }
+    assert.deepEqual([canvas.width, canvas.height], [1920, 1080]);
+    engine.syncSurfaces({ ...surfaces, tsMs: 2600, screenW: 1920, screenH: 1080,
+      windows: [{ ...STACK[0], w: 650 }], dock: { ...surfaces.dock, w: 1920, y: 1040 } });
+    assert.ok(engine.windows[0].pile.h.some(value => value > 0), "real DPI change remaps the same window pile");
+    assert.ok(engine.dock.pile.h.some(value => value > 0), "real DPI change remaps the taskbar pile");
+    assert.equal(engine.clumps.length, 0, "resizing the host is not a window avalanche");
+  }
+  const preview = new SnowEngine();
+  createSnowCanvasSizer({ width: 0, height: 0 }, { setTransform() {} }, preview, false).sync(900, 600, 1);
+  assert.deepEqual([preview.screenW, preview.screenH], [900, 600]);
+});
+
+test("taskbar and auto-hide strips release a snow drag without catching the next click", () => {
+  for (const rect of [
+    { x: 0, y: 0, w: 1200, h: 8 },
+    { x: 0, y: 0, w: 8, h: 800 },
+    { x: 1192, y: 0, w: 8, h: 800 },
+    { x: 0, y: 748, w: 1200, h: 52 },
+  ]) {
+    const engine = stackEngine({ snowballsEnabled: true, interactiveMode: true });
+    engine.syncSurfaces({ tsMs: 1500, screenW: 1200, screenH: 800, interactionExclusions: [rect] });
+    const centre = { x: 60, y: 60, r: 12, resting: true };
+    const protectedBall = { x: rect.x + rect.w / 2, y: rect.y + rect.h / 2, r: 12 };
+    engine.balls.push(centre, protectedBall);
+    const captures = [];
+    const reports = [];
+    const pointer = createSnowPointerController(engine, {
+      setPointerCapture: id => captures.push(["set", id]),
+      releasePointerCapture: id => captures.push(["release", id]),
+    }, createHoverReporter(hit => reports.push(hit)));
+    pointer.move(centre.x, centre.y);
+    pointer.reportHover();
+    pointer.down(centre.x, centre.y, 1);
+    assert.equal(engine.dragging, true);
+    pointer.move(protectedBall.x, protectedBall.y);
+    assert.equal(engine.dragging, false);
+    assert.equal(centre.held, false);
+    pointer.down(protectedBall.x, protectedBall.y, 2);
+    pointer.reportHover();
+    assert.equal(engine.hitTest(protectedBall.x, protectedBall.y), null);
+    assert.deepEqual(captures, [["set", 1], ["release", 1]]);
+    assert.deepEqual(reports, [true, false]);
+  }
 });
 
 test("battery-saver skipped frames return early and never clear the canvas", () => {

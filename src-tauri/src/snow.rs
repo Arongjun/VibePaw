@@ -112,6 +112,21 @@ pub(crate) struct SnowDockDto {
     pub corner_radius: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct SnowRect {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+}
+
+impl SnowRect {
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Foreground {
     pub pid: u32,
@@ -138,6 +153,7 @@ pub(crate) struct PlatformSample {
     pub windows: Vec<SnowWindowDto>,
     pub occluders: Vec<SnowOccluderDto>,
     pub dock: Option<SnowDockDto>,
+    pub interaction_exclusions: Vec<SnowRect>,
     pub fullscreen: bool,
     pub battery_saver: bool,
     pub reduced_motion: bool,
@@ -243,6 +259,32 @@ pub struct SnowInteractiveStatus {
     pub capture_active: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenCaptureHide {
+    pub(crate) support: &'static str,
+    pub(crate) effective: bool,
+    pub(crate) reason: Option<&'static str>,
+}
+
+impl ScreenCaptureHide {
+    pub(crate) const fn supported() -> Self {
+        Self { support: "supported", effective: false, reason: None }
+    }
+
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) const fn unsupported(reason: &'static str) -> Self {
+        Self { support: "unsupported", effective: false, reason: Some(reason) }
+    }
+}
+
+fn screen_capture_support() -> ScreenCaptureHide {
+    #[cfg(target_os = "windows")]
+    return native::screen_capture_support();
+    #[cfg(target_os = "macos")]
+    return ScreenCaptureHide::supported();
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnowEnvironmentDto {
@@ -251,6 +293,7 @@ pub struct SnowEnvironmentDto {
     pub effective_save_battery: bool,
     pub interactive_mode: bool,
     pub capture_active: bool,
+    screen_capture_hide: ScreenCaptureHide,
     pub platform: String,
     pub surface_count: usize,
     pub dock_detected: bool,
@@ -272,6 +315,7 @@ struct SnowSceneEnvironment {
     dpr: f64,
     reduced_motion: bool,
     low_power: bool,
+    screen_capture_hide: ScreenCaptureHide,
 }
 
 #[derive(Debug, Serialize)]
@@ -303,6 +347,7 @@ pub(crate) struct SnowSurfacesEvent {
     space_switched: bool,
     moving: bool,
     fullscreen_active: bool,
+    interaction_exclusions: Vec<SnowRect>,
     dock: Option<SnowDockDto>,
     windows: Vec<SnowWindowDto>,
     occluders: Vec<SnowOccluderDto>,
@@ -316,6 +361,7 @@ pub(crate) struct SnowEnvEvent {
     effective_save_battery: bool,
     interactive_mode: bool,
     capture_active: bool,
+    screen_capture_hide: ScreenCaptureHide,
     platform: String,
     surface_count: usize,
     dock_detected: bool,
@@ -377,6 +423,10 @@ struct Inner {
     surfaces: SurfaceTracker,
     foreground: Foreground,
     fs_hidden: bool,
+    screen_capture_hide: ScreenCaptureHide,
+    capture_failure: bool,
+    #[cfg(target_os = "windows")]
+    affinity_uncertain: bool,
     last_env: Option<EnvSig>,
     last_pointer_ms: u64,
     last_pointer: Option<(f64, f64)>,
@@ -385,6 +435,12 @@ struct Inner {
 impl Inner {
     fn new(mut config: SnowSceneConfig) -> Self {
         config.interactive_mode = false;
+        let screen_capture_hide = screen_capture_support();
+        if screen_capture_hide.support != "supported" && config.hide_from_screen_capture {
+            // An imported preference cannot silently fall back to visible, unprotected snow.
+            config.enabled = false;
+            config.hide_from_screen_capture = false;
+        }
         Self {
             config,
             generation: 0,
@@ -398,6 +454,10 @@ impl Inner {
             surfaces: SurfaceTracker::default(),
             foreground: Foreground::default(),
             fs_hidden: false,
+            screen_capture_hide,
+            capture_failure: false,
+            #[cfg(target_os = "windows")]
+            affinity_uncertain: false,
             last_env: None,
             last_pointer_ms: 0,
             last_pointer: None,
@@ -406,6 +466,29 @@ impl Inner {
 
     fn session_live(&self, expected_gen: u64) -> bool {
         self.active && self.config.enabled && self.generation == expected_gen
+    }
+
+    fn capture_view(&self) -> ScreenCaptureHide {
+        let mut capture = self.screen_capture_hide;
+        if self.capture_failure {
+            capture.reason = Some("affinityFailed");
+        } else if capture.support == "supported" && self.config.hide_from_screen_capture && !capture.effective {
+            capture.reason = Some("awaitingOverlay");
+        }
+        capture
+    }
+
+    fn capture_failed(&mut self) {
+        // Revert the request to the last verified affinity, but do not show this HWND
+        // until the user explicitly asks again and the new write is verified.
+        self.config.hide_from_screen_capture = self.screen_capture_hide.effective;
+        self.screen_capture_hide.effective = false;
+        self.capture_failure = true;
+        #[cfg(target_os = "windows")]
+        {
+            self.affinity_uncertain = true;
+        }
+        self.watchdog.on_blur();
     }
 
     fn end_generation(&mut self, created_generation: u64) -> Option<SnowStreams> {
@@ -418,6 +501,7 @@ impl Inner {
         reset.generation = self.generation.wrapping_add(1);
         reset.panel_closing = self.panel_closing;
         reset.streams.panel = self.streams.panel.clone();
+        reset.capture_failure = self.capture_failure;
         Some(std::mem::replace(self, reset).streams)
     }
 }
@@ -1350,9 +1434,10 @@ struct NativeState {
     level: i32,
     #[cfg(target_os = "macos")]
     collection_behavior: usize,
-    #[cfg(target_os = "macos")]
-    sharing_type: usize,
+    capture_excluded: bool,
     bounds: Option<BoundDisplay>,
+    #[cfg(target_os = "windows")]
+    exclusions: Vec<SnowRect>,
     raised_siblings: [Option<SiblingHandle>; SIBLINGS.len()],
 }
 
@@ -1360,32 +1445,33 @@ fn native_state(inner: &Inner, expected_gen: u64) -> Option<NativeState> {
     if inner.generation != expected_gen {
         return None;
     }
-    let visible = inner.config.enabled && !inner.fs_hidden;
+    let visible = inner.config.enabled && !inner.fs_hidden && !inner.capture_failure;
     Some(NativeState {
         ignore_cursor: !visible || !inner.watchdog.capture || inner.last_sample.fullscreen,
         visible,
         level: native::overlay_level(),
         #[cfg(target_os = "macos")]
         collection_behavior: native::collection_behavior(inner.config.avoid_fullscreen),
-        #[cfg(target_os = "macos")]
-        sharing_type: native::sharing_type(inner.config.hide_from_screen_capture),
+        capture_excluded: inner.config.hide_from_screen_capture,
         bounds: inner.bound.clone(),
+        #[cfg(target_os = "windows")]
+        exclusions: Vec::new(),
         raised_siblings: [None; SIBLINGS.len()],
     })
 }
 
 #[derive(Clone, Copy, Debug)]
 enum NativeChange<'a> {
-    #[cfg(target_os = "macos")]
     Configure,
     Passthrough(bool),
     Visible(bool),
     Level(i32),
     #[cfg(target_os = "macos")]
     CollectionBehavior(usize),
-    #[cfg(target_os = "macos")]
-    SharingType(usize),
+    ScreenCapture(bool),
     Bounds(&'a BoundDisplay),
+    #[cfg(target_os = "windows")]
+    CaptureArea(&'a BoundDisplay, &'a [SnowRect]),
     RaiseSibling(usize, SiblingHandle),
 }
 
@@ -1398,18 +1484,24 @@ fn apply_native_state(
     let prev = applied.as_ref();
     let was_visible = prev.is_some_and(|state| state.visible);
     let showing = desired.visible && !was_visible;
+    let bounds_changed = desired.bounds.as_ref().is_some_and(|bounds| {
+        !prev.and_then(|state| state.bounds.as_ref()).is_some_and(|old| same_host(old, bounds))
+    });
+    #[cfg(target_os = "windows")]
+    let capture_area_changed = bounds_changed || !prev.is_some_and(|state| state.exclusions == desired.exclusions);
+    #[cfg(target_os = "macos")]
+    let capture_area_changed = false;
+    let acquiring = !desired.ignore_cursor
+        && (showing || capture_area_changed || !prev.is_some_and(|state| !state.ignore_cursor));
     if was_visible && !desired.visible {
         apply(Visible(false))?;
     }
-    #[cfg(target_os = "macos")]
     if prev.is_none() {
         apply(Configure)?;
     }
     // Verify passthrough before revealing a hidden overlay, regardless of its cached value.
-    if showing {
+    if showing || (desired.ignore_cursor && !prev.is_some_and(|state| state.ignore_cursor)) {
         apply(Passthrough(true))?;
-    } else if !prev.is_some_and(|state| state.ignore_cursor == desired.ignore_cursor) {
-        apply(Passthrough(desired.ignore_cursor))?;
     }
     if !prev.is_some_and(|state| state.level == desired.level) {
         apply(Level(desired.level))?;
@@ -1418,17 +1510,15 @@ fn apply_native_state(
     if !prev.is_some_and(|state| state.collection_behavior == desired.collection_behavior) {
         apply(CollectionBehavior(desired.collection_behavior))?;
     }
-    #[cfg(target_os = "macos")]
-    if !prev.is_some_and(|state| state.sharing_type == desired.sharing_type) {
-        apply(SharingType(desired.sharing_type))?;
-    }
-    if let Some(bounds) = &desired.bounds {
-        if !prev
-            .and_then(|state| state.bounds.as_ref())
-            .is_some_and(|old| same_host(old, bounds))
-        {
+    if bounds_changed {
+        if let Some(bounds) = &desired.bounds {
             apply(Bounds(bounds))?;
         }
+    }
+    if (showing && desired.capture_excluded)
+        || !prev.is_some_and(|state| state.capture_excluded == desired.capture_excluded)
+    {
+        apply(ScreenCapture(desired.capture_excluded))?;
     }
     if showing {
         apply(Visible(true))?;
@@ -1442,7 +1532,11 @@ fn apply_native_state(
             }
         }
     }
-    if showing && !desired.ignore_cursor {
+    if acquiring {
+        #[cfg(target_os = "windows")]
+        if let Some(bounds) = &desired.bounds {
+            apply(CaptureArea(bounds, &desired.exclusions))?;
+        }
         apply(Passthrough(false))?;
     }
     *applied = Some(desired);
@@ -1469,19 +1563,37 @@ fn sync_window(
     app: &AppHandle,
     overlay: &mut OverlayInstance,
     sibling_levels: &mut SiblingLevels,
-    inner: &Inner,
+    inner: &mut Inner,
 ) -> Result<(), String> {
+    if inner.capture_failure {
+        return Ok(()); // The same HWND stays hidden until a new explicit request.
+    }
+    #[cfg(target_os = "windows")]
+    let exclusions = if inner.watchdog.capture {
+        inner.bound.as_ref().and_then(|host| native::taskbar_geometry(host).map(|geometry| (host, geometry.exclusions)))
+            .filter(|(host, exclusions)| native::capture_pointer_allowed(host, exclusions))
+            .map(|(_, exclusions)| exclusions)
+    } else {
+        None
+    };
+    #[cfg(target_os = "windows")]
+    if inner.watchdog.capture && exclusions.is_none() {
+        inner.watchdog.note_hit(false, false);
+    }
     let Some(mut desired) = native_state(inner, overlay.created_generation) else {
         return Ok(());
     };
+    #[cfg(target_os = "windows")]
+    {
+        desired.exclusions = exclusions.unwrap_or_default();
+    }
     desired.raised_siblings = SIBLINGS.map(|label| {
         app.get_webview_window(label)
             .and_then(|win| sibling_handle(&win))
     });
     let raw = native_handle(&overlay.window).map_err(|err| err.to_string())?;
-    apply_native_state(desired, &mut overlay.applied_native, |change| {
+    apply_verified_native_state(inner, desired, &mut overlay.applied_native, |change| {
         let ok = match change {
-            #[cfg(target_os = "macos")]
             NativeChange::Configure => native::configure_overlay(raw),
             NativeChange::Passthrough(ignore) => native::set_overlay_passthrough(raw, ignore),
             NativeChange::Visible(visible) => native::set_overlay_visible(raw, visible),
@@ -1490,14 +1602,60 @@ fn sync_window(
             NativeChange::CollectionBehavior(behavior) => {
                 native::set_collection_behavior(raw, behavior)
             }
-            #[cfg(target_os = "macos")]
-            NativeChange::SharingType(sharing) => native::set_sharing_type(raw, sharing),
+            NativeChange::ScreenCapture(hide) => {
+                #[cfg(target_os = "macos")]
+                let verified = native::set_sharing_type(raw, native::sharing_type(hide));
+                #[cfg(target_os = "windows")]
+                let verified = native::set_capture_exclusion(raw, hide);
+                verified
+            }
             NativeChange::Bounds(bounds) => native::place_overlay(raw, bounds),
+            #[cfg(target_os = "windows")]
+            NativeChange::CaptureArea(host, exclusions) => native::set_capture_area(raw, host, exclusions),
             NativeChange::RaiseSibling(index, sibling) => sibling_levels.raise(index, sibling),
         };
         ok.then_some(())
             .ok_or_else(|| format!("snow native update failed: {change:?}"))
     })
+}
+
+fn apply_verified_native_state(
+    inner: &mut Inner,
+    desired: NativeState,
+    applied: &mut Option<NativeState>,
+    mut apply: impl FnMut(NativeChange<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut affinity_failed = false;
+    let result = apply_native_state(desired, applied, |change| {
+        let NativeChange::ScreenCapture(hide) = change else { return apply(change) };
+        #[cfg(target_os = "windows")]
+        if !hide && !inner.screen_capture_hide.effective && !inner.affinity_uncertain {
+            // A fresh ordinary window starts at WDA_NONE, even on old builds.
+            return Ok(());
+        }
+        match apply(change) {
+            Ok(()) => {
+                inner.screen_capture_hide.effective = hide;
+                #[cfg(target_os = "windows")]
+                { inner.affinity_uncertain = false; }
+                Ok(())
+            }
+            Err(err) => {
+                affinity_failed = true;
+                Err(err)
+            }
+        }
+    });
+    if affinity_failed {
+        inner.capture_failed();
+        let hidden = apply(NativeChange::Visible(false));
+        let passthrough = apply(NativeChange::Passthrough(true));
+        *applied = None;
+        if hidden.is_ok() && passthrough.is_ok() {
+            return Ok(());
+        }
+    }
+    result
 }
 
 fn schedule_native_sync(app: &AppHandle, expected_gen: u64) {
@@ -1525,22 +1683,22 @@ fn sync_overlay_on_main(
     else {
         return Ok(());
     };
-    let (result, released) = {
+    let (result, changed) = {
         let mut inner = lock(state);
         if inner.generation != expected_gen {
             return Ok(());
         }
-        let released = preempt_interaction(&mut inner, Instant::now());
-        (
-            sync_window(app, overlay, &mut life.sibling_levels, &inner),
-            released,
-        )
+        let before = (inner.watchdog.interactive, inner.watchdog.capture, inner.capture_view());
+        preempt_interaction(&mut inner, Instant::now());
+        let result = sync_window(app, overlay, &mut life.sibling_levels, &mut inner);
+        let after = (inner.watchdog.interactive, inner.watchdog.capture, inner.capture_view());
+        (result, before != after)
     };
     if let Err(err) = result {
         let cleanup = end_overlay(app, state, life, expected_gen, EndReason::Failed);
         return Err(failure_with_cleanup(err, cleanup));
     }
-    if released {
+    if changed {
         emit_state(app, state, true, true, None);
     }
     Ok(())
@@ -1582,6 +1740,16 @@ fn check_interaction(app: &AppHandle, state: &SnowState, gen: u64, check_foregro
             return;
         }
         let now = Instant::now();
+        #[cfg(target_os = "windows")]
+        if inner.watchdog.capture && !inner.bound.as_ref().is_some_and(|host| {
+            native::capture_pointer_allowed(host, &inner.last_sample.interaction_exclusions)
+        }) {
+            inner.watchdog.note_hit(false, false);
+            drop(inner);
+            schedule_native_sync(app, gen);
+            schedule_state_notice(app, gen, false, true);
+            return;
+        }
         preempt_interaction(&mut inner, now)
             || (check_foreground
                 && inner.watchdog.interactive
@@ -1642,7 +1810,7 @@ fn create_overlay(
         inner.accept_sample(host.clone(), sample, now, now_ms());
         Arc::clone(&inner.blurred)
     };
-    let win = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         "snow-overlay",
         WebviewUrl::App("snow-overlay.html".into()),
@@ -1660,9 +1828,14 @@ fn create_overlay(
     .accept_first_mouse(true)
     .focused(false)
     .focusable(false)
-    .visible(false)
-    .build()
-    .map_err(|err| format!("无法创建飘雪层: {err}"))?;
+    .visible(false);
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let main = app.get_webview_window("main").ok_or("Missing main window for snow overlay class")?;
+        let main_raw = native_handle(&main).map_err(|e| e.to_string())?;
+        builder.window_classname(native::register_overlay_class(main_raw)?)
+    };
+    let win = builder.build().map_err(|err| format!("无法创建飘雪层: {err}"))?;
     let (did_destroy, destroyed) = watch::channel(false);
     let app_handle = app.clone();
     win.on_window_event(move |event| match event {
@@ -1696,8 +1869,8 @@ fn create_overlay(
         guard: None,
     };
     let ready = {
-        let inner = lock(state);
-        sync_window(app, &mut overlay, &mut life.sibling_levels, &inner)
+        let mut inner = lock(state);
+        sync_window(app, &mut overlay, &mut life.sibling_levels, &mut inner)
     };
     let ready = ready.and_then(|()| start_threads(app, state, &mut overlay));
     life.overlay = Some(overlay);
@@ -1902,6 +2075,7 @@ async fn commit_config(
     app: &AppHandle,
     state: &Arc<SnowState>,
     persist: bool,
+    capture_requested: bool,
     change: impl Fn(&SnowSceneConfig) -> SnowSceneConfig + Send + Sync + 'static,
 ) -> Result<SnowSceneConfig, String> {
     let change = Arc::new(change);
@@ -1909,7 +2083,7 @@ async fn commit_config(
         let state = Arc::clone(state);
         let change = Arc::clone(&change);
         match on_main(app, move |app| {
-            commit_on_main(app, &state, persist, change.as_ref())
+            commit_on_main(app, &state, persist, capture_requested, change.as_ref())
         })
         .await?
         {
@@ -1930,6 +2104,7 @@ fn commit_on_main(
     app: &AppHandle,
     state: &Arc<SnowState>,
     persist: bool,
+    capture_requested: bool,
     change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
 ) -> ConfigCommit {
     commit_lifecycle(
@@ -1938,6 +2113,7 @@ fn commit_on_main(
         &mut lifecycle_lock(state),
         change,
         persist.then_some(save_state_config),
+        capture_requested,
         |life, gen| create_overlay(app, state, life, gen),
         |life, gen| sync_overlay_on_main(app, state, life, gen),
     )
@@ -1946,7 +2122,7 @@ fn commit_on_main(
 pub(crate) fn restore_on_startup(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<Arc<SnowState>>();
     restore_enabled(&state, || {
-        commit_on_main(app, &state, false, &SnowSceneConfig::clone)
+        commit_on_main(app, &state, false, false, &SnowSceneConfig::clone)
     })
 }
 
@@ -1966,6 +2142,7 @@ fn commit_lifecycle<W: OverlayWindow>(
     life: &mut Lifecycle<W>,
     change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
     save: Option<impl Fn(&SnowSceneConfig) -> Result<(), String>>,
+    capture_requested: bool,
     create: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
     sync: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
 ) -> ConfigCommit {
@@ -1994,19 +2171,36 @@ fn commit_lifecycle<W: OverlayWindow>(
         if life.overlay.is_none() {
             W::restore_siblings(app, &mut life.sibling_levels)?;
         }
-        let (mut next, was_enabled, active) = {
+        let (mut next, previous, active, support, blocked) = {
             let inner = lock(state);
-            (change(&inner.config), inner.config.enabled, inner.active)
+            (
+                change(&inner.config), inner.config.clone(), inner.active,
+                inner.screen_capture_hide.support, inner.capture_failure,
+            )
         };
         next.interactive_mode = false;
-        if let Some(save) = &save {
-            save(&next)?;
-        }
         let enabling = next.enabled && !active;
-        let disabling = !next.enabled && (was_enabled || active);
+        let disabling = !next.enabled && (previous.enabled || active);
+        let capture_changed = next.hide_from_screen_capture != previous.hide_from_screen_capture;
+        let retry_capture = capture_requested || capture_changed || enabling;
+        if support != "supported" && next.hide_from_screen_capture {
+            return Err("当前系统不支持雪景录屏隐藏".into());
+        }
+        // A running/starting overlay must verify a protection change before it goes to disk.
+        let defer_save = next.enabled && retry_capture && (next.hide_from_screen_capture || active || blocked);
+        if let Some(save) = &save {
+            if !defer_save {
+                let mut disk = next.clone();
+                if blocked && !retry_capture { disk.enabled = false; }
+                save(&disk)?;
+            }
+        }
         let gen = {
             let mut inner = lock(state);
             inner.config = next;
+            if retry_capture || disabling {
+                inner.capture_failure = false;
+            }
             if enabling {
                 inner.generation = inner.generation.wrapping_add(1);
                 inner.watchdog.release();
@@ -2030,12 +2224,35 @@ fn commit_lifecycle<W: OverlayWindow>(
             Ok(())
         };
         if let Err(err) = transition {
+            let disk = {
+                let mut inner = lock(state);
+                if defer_save && !inner.capture_failure {
+                    inner.config.hide_from_screen_capture = previous.hide_from_screen_capture;
+                }
+                inner.config.clone()
+            };
             return Err(match &save {
-                Some(save) => failure_with_cleanup(err, save(&snapshot(state))),
+                Some(save) => failure_with_cleanup(err, save(&disk)),
                 None => err,
             });
         }
+        let capture_failed = lock(state).capture_failure;
         emit_state(app, state, true, true, None);
+        if defer_save {
+            if capture_failed {
+                let err = "系统未能验证录屏隐藏，雪层已隐藏。".to_string();
+                return Err(if let Some(save) = &save {
+                    let mut safe = previous;
+                    safe.enabled = false;
+                    safe.interactive_mode = false;
+                    safe.hide_from_screen_capture = snapshot(state).hide_from_screen_capture;
+                    failure_with_cleanup(err, save(&safe))
+                } else { err });
+            }
+            if let Some(save) = &save {
+                save(&snapshot(state))?;
+            }
+        }
         Ok(snapshot(state))
     })();
     ConfigCommit::Done(result, life.retiring.clone())
@@ -2055,6 +2272,7 @@ fn env_event(inner: &Inner, sample: &PlatformSample) -> SnowEnvEvent {
         effective_save_battery: effective,
         interactive_mode: inner.watchdog.interactive,
         capture_active: inner.watchdog.capture,
+        screen_capture_hide: inner.capture_view(),
         platform: platform_name().to_string(),
         surface_count: sample.windows.len(),
         dock_detected: sample.dock.is_some(),
@@ -2113,13 +2331,14 @@ fn schedule_overlay_event(app: &AppHandle, gen: u64, event: SnowStreamEvent) {
     });
 }
 
-fn empty_env() -> SnowEnvironmentDto {
+fn empty_env(inner: &Inner) -> SnowEnvironmentDto {
     SnowEnvironmentDto {
         fullscreen_active: false,
         battery_saver_active: false,
         effective_save_battery: false,
         interactive_mode: false,
         capture_active: false,
+        screen_capture_hide: inner.capture_view(),
         platform: platform_name().to_string(),
         surface_count: 0,
         dock_detected: false,
@@ -2146,6 +2365,7 @@ fn environment_from(
         effective_save_battery: effective,
         interactive_mode: inner.watchdog.interactive,
         capture_active: inner.watchdog.capture,
+        screen_capture_hide: inner.capture_view(),
         platform: platform_name().to_string(),
         surface_count: sample.windows.len(),
         dock_detected: sample.dock.is_some(),
@@ -2197,6 +2417,7 @@ impl SnowSurfacesEvent {
             space_switched,
             moving,
             fullscreen_active: sample.fullscreen,
+            interaction_exclusions: sample.interaction_exclusions.clone(),
             dock: sample.dock.clone(),
             windows: sample.windows.clone(),
             occluders: sample.occluders.clone(),
@@ -2219,6 +2440,7 @@ fn scene_snapshot<R: tauri::Runtime>(app: &AppHandle<R>, state: &SnowState) -> S
                 dpr: surfaces.scale_factor,
                 reduced_motion: sample.reduced_motion,
                 low_power: sample.battery_saver,
+                screen_capture_hide: inner.capture_view(),
             },
             surfaces,
         }
@@ -2267,6 +2489,7 @@ impl SurfaceTracker {
                 && !changed
                 && old.work_area_top == host.work_area_top
                 && old.dock == sample.dock
+                && old.interaction_exclusions == sample.interaction_exclusions
                 && old.fullscreen_active == sample.fullscreen
                 && old.moving == self.moving(now)
             {
@@ -2296,6 +2519,7 @@ impl Inner {
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
         let before_interactive = self.watchdog.interactive;
         let before_capture = self.watchdog.capture;
+        let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
         let switched = self.foreground.update(sample.foreground);
         if switched || (host_changed && self.bound.is_some()) {
             self.watchdog.on_blur();
@@ -2329,6 +2553,7 @@ impl Inner {
             emit_config: self.watchdog.interactive != before_interactive,
             sync_native: host_changed
                 || visibility_changed
+                || (self.watchdog.capture && capture_area_changed)
                 || self.watchdog.capture != before_capture,
         }
     }
@@ -2415,11 +2640,20 @@ fn publish_pointer(
         let Some(bound) = &inner.bound else {
             return;
         };
-        if !inner.active || inner.fs_hidden {
+        if !inner.active || inner.fs_hidden || inner.capture_failure {
             return;
         }
         let (x, y) = local(x, y, bound);
         let inside = x >= 0.0 && y >= 0.0 && x < bound.screen_w && y < bound.screen_h;
+        #[cfg(target_os = "windows")]
+        if release_at_exclusion(&mut inner, x, y, inside) {
+            let gen = inner.generation;
+            inner.last_pointer = None;
+            drop(inner);
+            schedule_native_sync(app, gen);
+            schedule_state_notice(app, gen, false, true);
+            return;
+        }
         let now = now_ms();
         if inside {
             let gap = if save_battery_active(&inner) { 50 } else { 33 };
@@ -2448,6 +2682,17 @@ fn publish_pointer(
             ts_ms: now,
         }),
     );
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn release_at_exclusion(inner: &mut Inner, x: f64, y: f64, inside: bool) -> bool {
+    if inner.watchdog.capture && (!inside ||
+        inner.last_sample.interaction_exclusions.iter().any(|rect| rect.contains(x, y)))
+    {
+        inner.watchdog.note_hit(false, false);
+        return true;
+    }
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -2524,7 +2769,7 @@ pub async fn set_snow_enabled(
     enabled: bool,
 ) -> Result<SnowSceneConfig, String> {
     authorize(SnowCmd::SetEnabled, window.label(), false)?;
-    commit_config(&app, &state, true, move |current| {
+    commit_config(&app, &state, true, false, move |current| {
         let mut next = current.clone();
         next.enabled = enabled;
         next
@@ -2540,7 +2785,7 @@ pub async fn update_snow_config(
     patch: SnowSceneConfigPatch,
 ) -> Result<SnowSceneConfig, String> {
     authorize(SnowCmd::UpdateConfig, window.label(), false)?;
-    commit_config(&app, &state, true, move |current| {
+    commit_config(&app, &state, true, patch.hide_from_screen_capture.is_some(), move |current| {
         apply_patch(current, &patch)
     })
     .await
@@ -2577,7 +2822,7 @@ pub(crate) async fn snow_set_config(
 ) -> Result<SnowSceneConfig, String> {
     authorize(SnowCmd::UpdateConfig, window.label(), false)?;
     let (patch, commit) = config_request(request.body())?;
-    commit_config(&app, &state, commit, move |current| {
+    commit_config(&app, &state, commit, patch.hide_from_screen_capture.is_some(), move |current| {
         apply_patch(current, &patch)
     })
     .await
@@ -2802,7 +3047,7 @@ async fn update_interaction(
         let before = (inner.watchdog.interactive, inner.watchdog.capture);
         let now = Instant::now();
         let preempted = preempt_interaction(&mut inner, now);
-        let visible = !inner.fs_hidden;
+        let visible = !inner.fs_hidden && !inner.capture_failure;
         let can_arm = visible
             && !inner.last_sample.fullscreen
             && may_reset_interactive_deadline(caller.label(), enabled == Some(true));
@@ -2817,17 +3062,17 @@ async fn update_interaction(
             inner.watchdog.note_hit(hit, visible);
         }
         preempt_interaction(&mut inner, Instant::now());
-        status.interactive_mode = inner.watchdog.interactive;
-        status.capture_active = inner.watchdog.capture;
         // Read and apply the current generation's desired state under the same lock.
         let result = if !overlay.applied_native.as_ref().is_some_and(|applied| {
             native_state(&inner, gen)
                 .is_some_and(|desired| applied.ignore_cursor == desired.ignore_cursor)
         }) {
-            sync_window(app, overlay, &mut life.sibling_levels, &inner)
+            sync_window(app, overlay, &mut life.sibling_levels, &mut inner)
         } else {
             Ok(())
         };
+        status.interactive_mode = inner.watchdog.interactive;
+        status.capture_active = inner.watchdog.capture;
         drop(inner);
         if let Err(err) = result {
             let cleanup = end_overlay(app, &state, life, gen, EndReason::Failed);
@@ -2853,7 +3098,7 @@ pub fn get_snow_environment(
         &app,
         state.as_ref(),
         |inner, host, sample| {
-            host.map_or_else(empty_env, |host| environment_from(host, sample, inner))
+            host.map_or_else(|| empty_env(inner), |host| environment_from(host, sample, inner))
         },
     ))
 }
@@ -2938,6 +3183,7 @@ mod tests {
         {
             let mut inner = lock(&state);
             inner.active = true;
+            inner.screen_capture_hide = ScreenCaptureHide::supported();
             inner.accept_sample(host, sample, Instant::now(), 123);
         }
         let app = mock_builder()
@@ -2960,7 +3206,8 @@ mod tests {
                 "active": true,
                 "env": {
                     "platform": platform_name(), "screenW": 1470.0, "screenH": 956.0,
-                    "dpr": 2.0, "reducedMotion": true, "lowPower": true
+                    "dpr": 2.0, "reducedMotion": true, "lowPower": true,
+                    "screenCaptureHide": {"support": "supported", "effective": false, "reason": null}
                 },
                 "surfaces": {
                     "tsMs": 123, "screenW": 1470.0, "screenH": 956.0, "scaleFactor": 2.0,
@@ -2968,7 +3215,8 @@ mod tests {
                     "dock": {"x": 80.0, "y": 869.0, "w": 1309.0, "h": 81.0, "side": "bottom",
                              "bottomGap": 6.0, "cornerRadius": 16.0},
                     "windows": [{"id": 4795, "x": 119.0, "y": 33.0, "w": 1129.0, "h": 842.0, "zOrder": 0}],
-                    "occluders": [{"x": 119.0, "y": 33.0, "w": 1129.0, "h": 842.0, "zOrder": 0}]
+                    "occluders": [{"x": 119.0, "y": 33.0, "w": 1129.0, "h": 842.0, "zOrder": 0}],
+                    "interactionExclusions": []
                 }
             })
         );
@@ -2978,6 +3226,7 @@ mod tests {
     fn config_preview_streams_without_saving_and_commit_carries_sanitized_preferences() {
         let app = tauri::test::mock_app();
         let state = SnowState::from_config(SnowSceneConfig::default());
+        lock(&state).screen_capture_hide = ScreenCaptureHide::supported();
         let events = Arc::new(Mutex::new(Vec::<Value>::new()));
         let received = Arc::clone(&events);
         lock(&state).streams.panel = Some(Channel::new(move |body| {
@@ -3002,6 +3251,7 @@ mod tests {
                 &mut life,
                 &|cfg| apply_patch(cfg, &patch),
                 commit.then_some(&write),
+                patch.hide_from_screen_capture.is_some(),
                 |_, _| panic!("scene disabled"),
                 |_, _| panic!("scene inactive"),
             );
@@ -3086,6 +3336,7 @@ mod tests {
                     &mut life,
                     &SnowSceneConfig::clone,
                     None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    false,
                     |_, gen| {
                         let mut inner = lock(&state);
                         assert_eq!(gen, 1);
@@ -3184,19 +3435,142 @@ mod tests {
         })
         .unwrap();
         assert_eq!(changes, [(1, added)]);
-        #[cfg(target_os = "macos")]
-        {
-            inner.config.hide_from_screen_capture = true;
-            desired.sharing_type = native_state(&inner, 0).unwrap().sharing_type;
-            let mut sharing_writes = 0;
-            apply_native_state(desired, &mut applied, |op| {
-                assert!(matches!(op, NativeChange::SharingType(0)));
-                sharing_writes += 1;
+        for exclusion in [true, false] {
+            desired.capture_excluded = exclusion;
+            let mut changes = 0;
+            apply_native_state(desired.clone(), &mut applied, |op| {
+                assert!(matches!(op, NativeChange::ScreenCapture(hide) if hide == exclusion));
+                changes += 1;
                 Ok(())
-            })
-            .unwrap();
-            assert_eq!(sharing_writes, 1);
+            }).unwrap();
+            assert_eq!(changes, 1, "affinity toggles only update the existing HWND");
         }
+    }
+
+    #[test]
+    fn affinity_failure_withdraws_the_request_and_hides_before_saving() {
+        let app = tauri::test::mock_app();
+        let state = SnowState::from_config(SnowSceneConfig {
+            enabled: true,
+            avoid_fullscreen: false,
+            ..Default::default()
+        });
+        let mut life = Lifecycle::<WebviewWindow> {
+            overlay: None,
+            retiring: None,
+            sibling_levels: SiblingLevels::default(),
+        };
+        let mut applied = None;
+        {
+            let mut inner = lock(&state);
+            inner.active = true;
+            inner.bound = Some(test_host());
+            inner.screen_capture_hide = ScreenCaptureHide::supported();
+            let desired = native_state(&inner, 0).unwrap();
+            apply_native_state(desired, &mut applied, |_| Ok(())).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snow-scene.json");
+        let save = |config: &SnowSceneConfig| {
+            assert!(!config.hide_from_screen_capture, "never persist a failed claim");
+            save_config_at(&path, config)
+        };
+        let mut calls = Vec::new();
+        let failed = commit_lifecycle(
+            app.handle(), &state, &mut life,
+            &|config| SnowSceneConfig { hide_from_screen_capture: true, ..config.clone() },
+            Some(&save), true,
+            |_, _| panic!("affinity must not recreate the overlay"),
+            |_, gen| {
+                let mut inner = lock(&state);
+                let desired = native_state(&inner, gen).unwrap();
+                apply_verified_native_state(&mut inner, desired, &mut applied, |op| match op {
+                    NativeChange::ScreenCapture(true) => {
+                        calls.push("exclude");
+                        Err("readback mismatch".into())
+                    }
+                    NativeChange::Visible(false) => { calls.push("hide"); Ok(()) }
+                    NativeChange::Passthrough(true) => { calls.push("release"); Ok(()) }
+                    _ => panic!("unexpected operation after denied affinity: {op:?}"),
+                })
+            },
+        );
+        assert!(matches!(failed, ConfigCommit::Done(Err(_), None)));
+        assert_eq!(calls, ["exclude", "hide", "release"]);
+        assert!(!load_config_at(&path).enabled, "restart must not silently reveal the failed scene");
+        assert!(!snapshot(&state).hide_from_screen_capture);
+        let result = lock(&state).capture_view();
+        assert!(!result.effective);
+        assert_eq!(result.reason, Some("affinityFailed"));
+        assert!(applied.is_none());
+
+        let recovered = commit_lifecycle(
+            app.handle(), &state, &mut life, &SnowSceneConfig::clone, Some(&save), true,
+            |_, _| panic!("ordinary snow must reuse the existing window"),
+            |_, gen| {
+                let mut inner = lock(&state);
+                let desired = native_state(&inner, gen).unwrap();
+                apply_verified_native_state(&mut inner, desired, &mut applied, |op| {
+                    match op {
+                        NativeChange::ScreenCapture(false) => calls.push("clear"),
+                        NativeChange::Visible(true) => calls.push("show"),
+                        _ => {}
+                    }
+                    Ok(())
+                })
+            },
+        );
+        assert!(matches!(recovered, ConfigCommit::Done(Ok(_), None)));
+        assert_eq!(&calls[3..], ["clear", "show"]);
+        assert!(load_config_at(&path).enabled);
+        assert_eq!(lock(&state).capture_view(), ScreenCaptureHide::supported());
+    }
+
+    #[test]
+    fn unsupported_capture_cannot_change_disk_or_disable_ordinary_snow() {
+        let app = tauri::test::mock_app();
+        let state = SnowState::from_config(SnowSceneConfig::default());
+        lock(&state).screen_capture_hide = ScreenCaptureHide::unsupported("windowsBuildTooOld");
+        let mut life = Lifecycle::<WebviewWindow> { overlay: None, retiring: None, sibling_levels: SiblingLevels::default() };
+        let unsupported = commit_lifecycle(
+            app.handle(), &state, &mut life,
+            &|cfg| SnowSceneConfig { hide_from_screen_capture: true, ..cfg.clone() },
+            Some(|_: &SnowSceneConfig| panic!("unsupported affinity was saved")),
+            true,
+            |_, _| panic!("unsupported affinity created an overlay"),
+            |_, _| panic!("unsupported affinity called native"),
+        );
+        assert!(matches!(unsupported, ConfigCommit::Done(Err(_), None)));
+        let plain = commit_lifecycle(
+            app.handle(), &state, &mut life,
+            &|cfg| SnowSceneConfig { enabled: true, ..cfg.clone() },
+            None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+            false,
+            |_, gen| {
+                let mut inner = lock(&state);
+                inner.active = true;
+                inner.fs_hidden = false;
+                assert!(!native_state(&inner, gen).unwrap().capture_excluded);
+                Ok(())
+            },
+            |_, _| unreachable!(),
+        );
+        assert!(matches!(plain, ConfigCommit::Done(Ok(_), None)));
+        assert!(snapshot(&state).enabled);
+        assert_eq!(lock(&state).capture_view().reason, Some("windowsBuildTooOld"));
+    }
+
+    #[test]
+    fn taskbar_entry_releases_the_grab_before_pointer_event_throttling() {
+        let mut inner = Inner::new(SnowSceneConfig::default());
+        inner.watchdog.arm(Instant::now());
+        inner.watchdog.note_hit(true, true);
+        inner.last_sample.interaction_exclusions = vec![SnowRect { x: 0.0, y: 575.0, w: 800.0, h: 25.0 }];
+        assert!(!release_at_exclusion(&mut inner, 20.0, 574.9, true));
+        assert!(inner.watchdog.capture);
+        assert!(release_at_exclusion(&mut inner, 20.0, 575.0, true));
+        assert!(inner.watchdog.interactive && !inner.watchdog.capture);
+        assert!(!release_at_exclusion(&mut inner, 20.0, 575.0, true));
     }
 
     fn test_sibling_handle(raw: usize) -> SiblingHandle {
@@ -3830,6 +4204,7 @@ mod tests {
             space_switched: false,
             moving: false,
             fullscreen_active: false,
+            interaction_exclusions: Vec::new(),
             dock: None,
             windows: Vec::new(),
             occluders: Vec::new(),
@@ -3927,7 +4302,6 @@ mod tests {
                 &mut None,
                 |change| match change {
                     NativeChange::Passthrough(true) => Err("native readback failed".into()),
-                    #[cfg(target_os = "macos")]
                     NativeChange::Configure => Ok(()),
                     _ => panic!("unverified window was presented: {change:?}"),
                 },
@@ -4208,6 +4582,7 @@ mod tests {
                         ..cfg.clone()
                     },
                     None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    false,
                     |life, gen| {
                         assert!(reason == EndReason::Failed);
                         life.overlay = Some(make_overlay(&mut life.sibling_levels, gen));
@@ -4268,6 +4643,7 @@ mod tests {
                         ..cfg.clone()
                     },
                     None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    false,
                     |life, gen| {
                         let mut siblings = siblings.lock().unwrap();
                         assert_eq!(siblings.windows[0].1, original[0]);
@@ -4418,6 +4794,7 @@ mod tests {
                     ..current.clone()
                 },
                 Some(|next: &SnowSceneConfig| save_config_at(&config, next)),
+                false,
                 |life, gen| {
                     assert!(life.overlay.is_none() && !registered.replace(true));
                     life.overlay = Some(instance(&replacement, gen, replacement_watch.clone()));
