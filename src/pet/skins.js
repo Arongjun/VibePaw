@@ -22,14 +22,14 @@ export const SKINS = [
   {
     id: "naiwa",
     name: "圣诞奶蛙",
-    tag: "圣诞奶蛙 · 暖冬红绒",
+    tag: "圣诞奶蛙 · 暖奶油红绒",
     live3d: "naiwa",
     accent: {
-      main: "#C83E32",
-      soft: "#FDF6F0",
-      line: "rgba(122,42,32,0.82)",
-      text: "#7A2A20",
-      glow: "255,210,63",
+      main: "#B23A36",
+      soft: "#FDF7EF",
+      line: "rgba(153,46,43,0.78)",
+      text: "#8F2A27",
+      glow: "244,218,160",
     },
   },
   {

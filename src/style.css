@@ -185,6 +185,44 @@ body.peeking:not(.peek-popped) #key-badge {
   --hud-bubble-cheer-sender-fg: var(--vp-accent-strong);
 }
 
+/* 圣诞奶蛙专属「暖奶油手账 × 复古圣诞红绒」微调（仅作用域于 naiwa，零影响其余 6 款内置角色） */
+:root[data-pet-theme="naiwa"] {
+  --hud-bubble-ok-bg: linear-gradient(180deg, rgba(255, 253, 250, 0.98) 0%, rgba(238, 244, 236, 0.96) 100%);
+  --hud-bubble-ok-tail: #eef4ec;
+  --hud-bubble-ok-border: rgba(88, 120, 90, 0.42);
+  --hud-bubble-ok-ink: #2d402f;
+  --hud-bubble-ok-sender-bg: rgba(88, 120, 90, 0.14);
+  --hud-bubble-ok-sender-fg: #435e45;
+
+  --hud-bubble-cheer-bg: linear-gradient(180deg, rgba(255, 253, 250, 0.98) 0%, rgba(248, 235, 208, 0.95) 100%);
+  --hud-bubble-cheer-tail: #f8ebd0;
+  --hud-bubble-cheer-border: rgba(153, 46, 43, 0.26);
+  --hud-bubble-cheer-ink: #3b2722;
+  --hud-bubble-cheer-sender-bg: #faece6;
+  --hud-bubble-cheer-sender-fg: #8f2a27;
+}
+:root[data-pet-theme="naiwa"] .update-toast.latest .ut-dot {
+  background: #58785a;
+}
+:root[data-pet-theme="naiwa"] .update-toast.custom-conflict .ut-btn.upgrade {
+  background: var(--vp-accent-strong);
+  color: #fffdf9;
+}
+:root[data-pet-theme="naiwa"] .update-toast.custom-conflict .ut-btn.link {
+  background: #f8ebd0;
+  color: #3b2722;
+}
+:root[data-pet-theme="naiwa"] .seg button.active {
+  background: linear-gradient(180deg, #fffdfa 0%, #faece6 100%);
+  box-shadow: 0 1px 3px rgba(59, 39, 34, 0.10), 0 0 0 1px rgba(178, 58, 54, 0.34);
+}
+:root[data-pet-theme="naiwa"] .menu button.menu-star-row {
+  background: linear-gradient(180deg, #fffdfa 0%, #faf2e7 100%);
+}
+:root[data-pet-theme="naiwa"] .menu button.menu-star-row:hover {
+  background: linear-gradient(180deg, #fffdfa 0%, #f8ebd0 100%);
+}
+
 /* 暗色壁纸环境下保持浅色手账纸面本色，仅加深悬浮投影以保证清晰立体分离 */
 body.resolved-dark {
   --hud-shadow:
@@ -985,11 +1023,11 @@ body.mini-hud .ai-rate-unit {
   z-index: 20;
 }
 .key-badge[data-design="naiwa"] {
-  background: linear-gradient(180deg, rgba(253, 246, 240, 0.97) 0%, rgba(250, 226, 214, 0.96) 100%);
+  background: linear-gradient(180deg, rgba(253, 247, 239, 0.97) 0%, rgba(245, 223, 214, 0.96) 100%);
   box-shadow:
-    0 2px 7px rgba(122, 42, 32, 0.22),
-    0 0 0 1.2px rgba(200, 62, 50, 0.55) inset;
-  color: #7a2a20;
+    0 2px 7px rgba(59, 39, 34, 0.20),
+    0 0 0 1.2px rgba(178, 58, 54, 0.48) inset;
+  color: #8f2a27;
 }
 .key-badge[data-design="dimo"] {
   background: linear-gradient(180deg, rgba(246, 250, 255, 0.94) 0%, rgba(230, 240, 255, 0.94) 100%);
@@ -2537,7 +2575,7 @@ kbd {
 }
 .s-cat { background: linear-gradient(160deg, #f2c43a 0%, #151515 46%); }
 .s-dimo { background: linear-gradient(160deg, #fecc33 0%, #5c9ff5 42%, #3f7fd8 100%); }
-.s-naiwa { background: linear-gradient(155deg, #ffd23f 0%, #ffd23f 34%, #c83e32 62%, #fdf6f0 100%); }
+.s-naiwa { background: linear-gradient(155deg, #f3d078 0%, #f3d078 32%, #b23a36 62%, #fdf7ef 100%); }
 .s-usagi { background: linear-gradient(155deg, #fcf0cc 0%, #fed564 46%, #f2988f 100%); }
 .s-hellokitty { background: linear-gradient(155deg, #ffffff 0%, #ffc2d4 46%, #f22943 100%); }
 .s-rilakkuma { background: linear-gradient(155deg, #ffd829 0%, #c6831a 52%, #7a4512 100%); }

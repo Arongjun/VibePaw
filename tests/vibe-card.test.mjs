@@ -13,6 +13,7 @@ import {
   getEditorialToolColor,
   getEditorialToolLabel,
   getVibeCardSheetColors,
+  getVibeCardSkinTheme,
 } from "../src/vibe-card.js";
 
 test("estimateTypedChars and estimateAiOutputChars convert raw counts intuitively", () => {
@@ -205,6 +206,31 @@ test("DailyTokenReport with grok / cursor tokens renders with friendly labels an
     outputTokens: report.output_tokens,
   });
   assert.equal(ach.hasAi, true);
+});
+
+test("Santa Naiwa Vibe Card (naiwa & legacy doll/hoodie aliases) uses warm cream x vintage Christmas red velvet palette with high contrast", () => {
+  const naiwa = getVibeCardSkinTheme("naiwa");
+  assert.equal(naiwa.cnName, "圣诞奶蛙");
+  assert.equal(naiwa.dark.sheet, "#1f1413");
+  assert.equal(naiwa.dark.accent, "#e6c07b");
+  assert.equal(naiwa.dark.glow, "#b8443f");
+  assert.equal(naiwa.light.sheet, "#fdf7ef");
+  assert.equal(naiwa.light.accent, "#992e2b");
+  assert.equal(naiwa.light.ink1, "#3b2722");
+
+  const dump = JSON.stringify(naiwa).toLowerCase();
+  assert.ok(!dump.includes("#eef4fb") && !dump.includes("#3b78c2"), "must not contain legacy cold-blue colors");
+
+  for (const legacy of ["doll", "hoodie", "santa_naiwa"]) {
+    assert.deepEqual(getVibeCardSkinTheme(legacy), naiwa, `legacy alias ${legacy} must map to naiwa card theme`);
+  }
+
+  // Strict WCAG contrast locks on both dark & light card sheets
+  assert.ok(contrast(naiwa.dark.ink1, naiwa.dark.sheet) >= 7.0, "dark card ink1 AAA");
+  assert.ok(contrast(naiwa.dark.accent, naiwa.dark.sheet) >= 4.5, "dark card accent AA+");
+  assert.ok(contrast(naiwa.light.ink1, naiwa.light.sheet) >= 7.0, "light card ink1 AAA");
+  assert.ok(contrast(naiwa.light.ink2, naiwa.light.sheet) >= 4.5, "light card ink2 AA+");
+  assert.ok(contrast(naiwa.light.accent, naiwa.light.sheet) >= 4.5, "light card accent AA+");
 });
 
 test("a batch counts each completed tool, celebrates once and resets dedup at local midnight", async () => {
