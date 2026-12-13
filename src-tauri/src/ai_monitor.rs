@@ -8,6 +8,10 @@
 
 use crate::bridge::BridgeState;
 use crate::safe_fs::{DirNames, ReadDirHandle};
+use crate::token_stats::{
+    CliRateSnapshot, GrokTurn, GrokUsageCache, IncrementalLog, LiveTokenCache, LiveTokenRate,
+    PlannerTarget, RateState,
+};
 use rusqlite::{ffi, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -66,7 +70,7 @@ pub struct AiToolStatus {
     pub updated_at: u64,
     pub installed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub throughput: Option<crate::token_stats::LiveTokenRate>,
+    pub throughput: Option<LiveTokenRate>,
 }
 
 #[derive(Clone, Debug)]
@@ -119,24 +123,19 @@ struct MonitorCache {
     agy_running_ids: HashMap<String, String>,
     agy_working_seen_ms: u64,
     agy_attention: Option<CachedAttention>,
+    agy_rate_conv: Option<String>,
+    agy_phase_started_at: Option<u64>,
+    agy_skip_orca: Option<bool>,
     // WorkBuddy
     wb_stamp: FileStamp,
     wb_running_ids: HashMap<String, String>,
     wb_unread_counts: HashMap<String, i64>,
     wb_working_seen_ms: u64,
     wb_attention: Option<CachedAttention>,
-    // Claude Code
-    cc_last_path: Option<PathBuf>,
-    cc_stamp: FileStamp,
-    cc_was_working: bool,
-    cc_attention_at: u64,
-    cc_detail: String,
-    // Codex / ChatGPT
-    codex_last_path: Option<PathBuf>,
-    codex_stamp: FileStamp,
-    codex_was_working: bool,
-    codex_attention_at: u64,
-    codex_detail: String,
+    rates: LiveTokenCache,
+    cli_baseline_at: Option<u64>,
+    // Codex / ChatGPT desktop unread signal (independent of the session log)
+    codex_unread_at: u64,
     codex_unread_stamp: FileStamp,
     codex_unread_baseline: usize,
     // Trae / Trae CN
@@ -165,6 +164,13 @@ struct OrcaSessionBrief {
     workspace: String,
     summary: String,
     updated_at: u64,
+    rate_target: Option<OrcaRateTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrcaRateTarget {
+    session: String,
+    started_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -196,6 +202,8 @@ struct OrcaCache {
     dismissed_wait_sig: String,
     working_seen_ms: u64,
     working_detail: String,
+    working_rate: Option<OrcaRateTarget>,
+    attention_rate: Option<OrcaRateTarget>,
     attention: Option<CachedAttention>,
 }
 
@@ -469,7 +477,7 @@ fn short_label(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn clean_snippet(raw: &str, max_chars: usize) -> String {
+pub(crate) fn clean_snippet(raw: &str, max_chars: usize) -> String {
     let mut no_tags = String::with_capacity(raw.len().min(256));
     let mut in_tag = false;
     for ch in raw.chars() {
@@ -516,48 +524,6 @@ fn clean_snippet(raw: &str, max_chars: usize) -> String {
         }
     }
     short_label(&flat, max_chars)
-}
-
-fn read_agy_transcript_snippet(base: &Path, conv_id: &str) -> Option<String> {
-    if conv_id.is_empty() {
-        return None;
-    }
-    let p = base
-        .join("brain")
-        .join(conv_id)
-        .join(".system_generated")
-        .join("logs")
-        .join("transcript.jsonl");
-    let tail = read_tail(&p, 12 * 1024)?;
-    let mut fallback_user: Option<String> = None;
-    for line in tail.lines().rev() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-        if ty == "PLANNER_RESPONSE" {
-            for key in ["response", "content", "text"] {
-                if let Some(raw) = v.get(key).and_then(|x| x.as_str()) {
-                    let s = clean_snippet(raw, 46);
-                    if !s.is_empty() {
-                        return Some(s);
-                    }
-                }
-            }
-        } else if ty == "USER_INPUT" && fallback_user.is_none() {
-            if let Some(raw) = v.get("content").and_then(|x| x.as_str()) {
-                let s = clean_snippet(raw, 46);
-                if !s.is_empty() {
-                    fallback_user = Some(s);
-                }
-            }
-        }
-    }
-    fallback_user
 }
 
 fn read_tail(p: &Path, max_bytes: u64) -> Option<String> {
@@ -648,15 +614,27 @@ pub(crate) struct ScanBudget {
     entries_left: usize,
     max_files: usize,
     bytes_left: u64,
+    deadline: Option<Instant>,
 }
 
 impl ScanBudget {
     pub(crate) fn new(dir_entries: usize, max_files: usize, bytes: u64) -> Self {
-        Self { entries_left: dir_entries, max_files, bytes_left: bytes }
+        Self { entries_left: dir_entries, max_files, bytes_left: bytes, deadline: None }
     }
 
-    fn next_name(&mut self, names: &mut DirNames) -> Option<OsString> {
-        if self.entries_left == 0 {
+    pub(crate) fn live() -> Self {
+        Self {
+            deadline: Some(Instant::now() + Duration::from_millis(80)),
+            ..Self::new(GROK_MAX_DIR_ENTRIES_PER_SCAN, GROK_MAX_FILES_PER_SCAN, GROK_MAX_TOTAL_BYTES_PER_SCAN)
+        }
+    }
+
+    pub(crate) fn in_time(&self) -> bool {
+        self.deadline.is_none_or(|deadline| Instant::now() < deadline)
+    }
+
+    pub(crate) fn next_name(&mut self, names: &mut DirNames) -> Option<OsString> {
+        if self.entries_left == 0 || !self.in_time() {
             return None;
         }
         let name = names.next()?;
@@ -665,12 +643,44 @@ impl ScanBudget {
     }
 
     pub(crate) fn reserve_bytes(&mut self, bytes: u64) -> bool {
+        if !self.in_time() {
+            return false;
+        }
         if let Some(left) = self.bytes_left.checked_sub(bytes) {
             self.bytes_left = left;
             true
         } else {
             false
         }
+    }
+
+    pub(crate) fn bytes_left(&self) -> u64 {
+        self.bytes_left
+    }
+
+    pub(crate) fn entries_exhausted(&self) -> bool {
+        self.entries_left == 0
+    }
+
+    fn slice<T>(
+        &mut self, entries: usize, bytes: u64, millis: u64, scan: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let entries = self.entries_left.min(entries);
+        let bytes = self.bytes_left.min(bytes);
+        let mut limited = Self {
+            entries_left: entries, max_files: self.max_files, bytes_left: bytes,
+            deadline: self.deadline.map(|end| end.min(Instant::now() + Duration::from_millis(millis))),
+        };
+        let result = scan(&mut limited);
+        self.entries_left -= entries - limited.entries_left;
+        self.bytes_left -= bytes - limited.bytes_left;
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
     }
 }
 
@@ -679,6 +689,7 @@ pub(crate) struct SessionFile {
     modified: SystemTime,
     pub(crate) len: u64,
     pub(crate) file: File,
+    grok_events_dir: Option<ReadDirHandle>,
 }
 
 impl SessionFile {
@@ -708,6 +719,9 @@ fn recent_session_files(
         SessionLayout::Grok(_) => ".grok/sessions",
     });
     let mut newest: Vec<SessionFile> = Vec::new();
+    if !budget.in_time() {
+        return newest;
+    }
     let Ok(root) = ReadDirHandle::open(&root_path) else { return newest };
     let Ok(mut group_names) = root.names() else { return newest };
     while let Some(group_name) = budget.next_name(&mut group_names) {
@@ -743,7 +757,8 @@ fn recent_session_files(
                 if newest.len() == budget.max_files {
                     newest.pop();
                 }
-                newest.insert(index, SessionFile { path, modified, len: meta.len(), file });
+                let grok_events_dir = matches!(layout, SessionLayout::Grok("events.jsonl")).then_some(session);
+                newest.insert(index, SessionFile { path, modified, len: meta.len(), file, grok_events_dir });
             }
         }
     }
@@ -2005,16 +2020,20 @@ fn probe_cursor_with_budget(
 #[derive(Default)]
 struct GrokCliCache {
     started_at: Option<u64>,
-    sessions: HashMap<PathBuf, GrokSessionCache>,
+    sessions: HashMap<PathBuf, IncrementalLog<GrokSessionCache>>,
 }
 
 #[derive(Default)]
 struct GrokSessionCache {
-    stamp: Option<FileStamp>,
     working: Option<(u64, GrokActivity)>,
+    phase_started_at: Option<u64>,
+    turn_start: Option<u64>,
+    turn_number: Option<u64>,
+    session_id: Option<Box<str>>,
     phase_wait_at: Option<u64>,
     pending: Vec<(String, u64)>,
     finished_at: Option<u64>,
+    usage: GrokUsageCache,
 }
 
 enum GrokActivity {
@@ -2024,6 +2043,14 @@ enum GrokActivity {
 }
 
 impl GrokActivity {
+    fn phase(&self) -> RateState {
+        match self {
+            Self::Thinking => RateState::Thinking,
+            Self::Replying => RateState::Estimating,
+            Self::Executing(_) => RateState::Executing,
+        }
+    }
+
     fn detail(&self) -> String {
         match self {
             Self::Thinking => "思考中…".into(),
@@ -2035,7 +2062,8 @@ impl GrokActivity {
 }
 
 enum GrokEvent {
-    TurnStarted,
+    TurnStarted { number: Option<u64>, session: Option<Box<str>> },
+    FirstToken,
     Working(GrokActivity),
     PermissionPhase,
     PermissionRequested(String),
@@ -2049,6 +2077,8 @@ struct GrokEventFields<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
     phase: Option<&'a str>,
+    turn_number: Option<u64>,
+    session_id: Option<&'a str>,
     tool_name: Option<GrokToolName>,
 }
 
@@ -2083,8 +2113,12 @@ fn parse_grok_event(line: &[u8]) -> Option<(u64, GrokEvent)> {
     let fields: GrokEventFields<'_> = serde_json::from_slice(line).ok()?;
     let tool = || fields.tool_name.map_or_else(String::new, |name| name.0);
     let event = match (fields.kind, fields.phase) {
-        ("turn_started", _) => GrokEvent::TurnStarted,
-        ("loop_started" | "first_token", _)
+        ("turn_started", _) => GrokEvent::TurnStarted {
+            number: fields.turn_number,
+            session: fields.session_id.filter(|id| !id.is_empty() && id.len() <= 128).map(Box::from),
+        },
+        ("first_token", _) => GrokEvent::FirstToken,
+        ("loop_started", _)
         | ("phase_changed", Some("waiting_for_model" | "streaming_reasoning")) => {
             GrokEvent::Working(GrokActivity::Thinking)
         }
@@ -2102,18 +2136,37 @@ fn parse_grok_event(line: &[u8]) -> Option<(u64, GrokEvent)> {
 }
 
 impl GrokSessionCache {
+    fn set_working(&mut self, at: u64, activity: GrokActivity) {
+        if self.working.as_ref().is_none_or(|(_, working)| working.phase() != activity.phase()) {
+            self.phase_started_at = Some(at);
+        }
+        self.working = Some((at, activity));
+    }
+
     fn apply(&mut self, at: u64, event: GrokEvent) {
         match event {
-            GrokEvent::TurnStarted => {
+            GrokEvent::TurnStarted { number, session } => {
                 self.phase_wait_at = None;
                 self.pending.clear();
                 self.finished_at = None;
-                self.working = Some((at, GrokActivity::Thinking));
+                self.turn_start = Some(at);
+                self.turn_number = number;
+                self.session_id = session;
+                self.usage = GrokUsageCache::default();
+                self.working = None;
+                self.set_working(at, GrokActivity::Thinking);
+            }
+            GrokEvent::FirstToken => {
+                if let Some((seen, _)) = &mut self.working {
+                    *seen = at;
+                } else {
+                    self.set_working(at, GrokActivity::Thinking);
+                }
             }
             GrokEvent::Working(activity) => {
                 self.phase_wait_at = None;
                 self.finished_at = None;
-                self.working = Some((at, activity));
+                self.set_working(at, activity);
             }
             GrokEvent::PermissionPhase => {
                 self.phase_wait_at.get_or_insert(at);
@@ -2135,7 +2188,10 @@ impl GrokSessionCache {
                 }
                 self.phase_wait_at = None;
                 self.finished_at = None;
-                self.working = Some((at, GrokActivity::Executing(tool)));
+                if self.pending.is_empty() {
+                    self.phase_started_at = Some(at);
+                }
+                self.set_working(at, GrokActivity::Executing(tool));
             }
             GrokEvent::TurnEnded => {
                 self.phase_wait_at = None;
@@ -2162,16 +2218,17 @@ fn grok_idle_status(home: &Path) -> AiToolStatus {
     local_monitor_status("grok", "Grok CLI", installed)
 }
 
+#[cfg(test)]
 fn probe_grok_cli(
     home: &Path,
     cache: &mut GrokCliCache,
     now: u64,
     dismissed_at: u64,
 ) -> AiToolStatus {
-    let budget = ScanBudget::new(
-        GROK_MAX_DIR_ENTRIES_PER_SCAN, GROK_MAX_FILES_PER_SCAN, GROK_MAX_TOTAL_BYTES_PER_SCAN,
-    );
-    probe_grok_with_budget(home, cache, now, dismissed_at, budget)
+    probe_grok_with_budget(
+        home, cache, now, dismissed_at,
+        &mut ScanBudget::new(GROK_MAX_DIR_ENTRIES_PER_SCAN, GROK_MAX_FILES_PER_SCAN, GROK_MAX_TOTAL_BYTES_PER_SCAN),
+    )
 }
 
 fn probe_grok_with_budget(
@@ -2179,58 +2236,58 @@ fn probe_grok_with_budget(
     cache: &mut GrokCliCache,
     now: u64,
     dismissed_at: u64,
-    mut budget: ScanBudget,
+    budget: &mut ScanBudget,
 ) -> AiToolStatus {
     let cold = cache.started_at.is_none();
     let started_at = *cache.started_at.get_or_insert(now);
     let mut previous = std::mem::take(&mut cache.sessions);
+    let mut dirs = HashMap::new();
 
-    for candidate in grok_session_files(home, "events.jsonl", &mut budget, |_, _| true) {
-        let stamp = candidate.stamp();
-        let mut session = previous.remove(&candidate.path).unwrap_or_default();
-        if session.stamp != Some(stamp) {
-            if cold {
-                // Offsets alone are enough to baseline all historical events.
-                session.stamp = Some(stamp);
-            } else if let Some(tail) = read_monitor_tail(candidate.file, stamp.len, &mut budget) {
-                let from = match session.stamp {
-                    Some(old) if old.len < stamp.len => old.len,
-                    _ => {
-                        session = GrokSessionCache::default();
-                        0
-                    }
-                };
-                let events: Vec<_> = tail.lines_newest_first()
-                    .take_while(|(end, _)| *end > from)
-                    .filter_map(|(_, line)| parse_grok_event(line))
-                    .filter(|(at, _)| *at >= started_at && *at <= now.saturating_add(10_000))
-                    .collect();
-                drop(tail);
-                for (at, event) in events.into_iter().rev() {
+    for candidate in grok_session_files(home, "events.jsonl", budget, |modified, _| {
+        modified.duration_since(UNIX_EPOCH).is_ok_and(|t| now.saturating_sub(t.as_millis() as u64) <= ORCA_ACTIVITY_WINDOW_MS)
+    }) {
+        let mut log = previous.remove(&candidate.path).unwrap_or_default();
+        let ready = log.update(candidate.file, budget, |session, bytes| {
+            if let Some((at, event)) = parse_grok_event(bytes) {
+                if at >= started_at.saturating_sub(ORCA_ACTIVITY_WINDOW_MS) && at <= now.saturating_add(10_000) {
                     session.apply(at.min(now), event);
                 }
-                session.stamp = Some(stamp);
+            }
+        });
+        if ready {
+            if let Some(dir) = candidate.grok_events_dir {
+                dirs.insert(candidate.path.clone(), dir);
             }
         }
-        cache.sessions.insert(candidate.path, session);
+        cache.sessions.insert(candidate.path, log);
     }
 
     let status = grok_idle_status(home);
-    if let Some(wait) = cache.sessions.values().filter_map(GrokSessionCache::waiting)
-        .filter(|a| a.is_alive(now, dismissed_at)).max_by_key(|a| a.at) {
+    if let Some(wait) = cache.sessions.iter().filter(|(path, _)| dirs.contains_key(*path))
+        .filter_map(|(_, log)| log.summary.waiting())
+        .filter(|a| !cold && a.at > started_at && a.is_alive(now, dismissed_at)).max_by_key(|a| a.at) {
         return monitor_status_with_signal(status, "attention", &wait.detail, wait.at);
     }
-    if let Some((at, activity)) = cache.sessions.values()
+    if let Some(((at, activity), phase_started_at)) = cache.sessions.iter()
+        .filter(|(path, _)| dirs.contains_key(*path)).map(|(_, log)| &log.summary)
         .filter(|s| s.pending.is_empty() && s.phase_wait_at.is_none())
-        .filter_map(|s| s.working.as_ref())
-        .filter(|(at, _)| now.saturating_sub(*at) <= WORKING_STALE_MS)
-        .max_by_key(|(at, _)| *at) {
-        return monitor_status_with_signal(status, "working", &activity.detail(), *at);
+        .filter_map(|s| Some((s.working.as_ref()?, s.phase_started_at)))
+        .filter(|((at, _), _)| !cold && *at > started_at && now.saturating_sub(*at) <= WORKING_STALE_MS)
+        .max_by_key(|((at, _), _)| *at) {
+        let mut status = monitor_status_with_signal(status, "working", &activity.detail(), *at);
+        status.throughput = Some(LiveTokenRate::phase(activity.phase(), phase_started_at));
+        return status;
     }
-    if let Some(at) = cache.sessions.values().filter_map(|s| s.finished_at).max() {
+    if let Some((at, dir, _, session)) = cache.sessions.iter_mut()
+        .filter_map(|(path, log)| Some((log.summary.finished_at?, dirs.get(path)?, path, &mut log.summary)))
+        .max_by(|a, b| (a.0, a.2).cmp(&(b.0, b.2))) {
         let done = CachedAttention { detail: "已完成".into(), at, is_wait: false };
-        if done.is_alive(now, dismissed_at) {
-            return monitor_status_with_signal(status, "attention", &done.detail, done.at);
+        if !cold && at > started_at && done.is_alive(now, dismissed_at) {
+            let mut status = monitor_status_with_signal(status, "attention", &done.detail, done.at);
+            let turn = GrokTurn { number: session.turn_number, session_id: session.session_id.as_deref(),
+                started_at: session.turn_start, ended_at: at };
+            status.throughput = Some(session.usage.completed(dir, turn, now, budget));
+            return status;
         }
     }
     status
@@ -2255,10 +2312,8 @@ fn cached_antigravity_status(
         if prev == "working" {
             if now.saturating_sub(cache.agy_working_seen_ms) <= WORKING_STALE_MS {
                 out.state = "working".into();
-                out.detail = cache
-                    .agy_running_ids
-                    .values()
-                    .next()
+                out.detail = cache.agy_rate_conv.as_ref()
+                    .and_then(|id| cache.agy_running_ids.get(id))
                     .map(|t| {
                         let s = short_label(t, 44);
                         if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
@@ -2273,11 +2328,17 @@ fn cached_antigravity_status(
     out
 }
 
-fn probe_antigravity(
+#[cfg(test)]
+fn probe_antigravity(home: &Path, cache: &mut MonitorCache, now: u64, skip_orca_sessions: bool) -> AiToolStatus {
+    probe_antigravity_with_budget(home, cache, now, skip_orca_sessions, &mut ScanBudget::live())
+}
+
+fn probe_antigravity_with_budget(
     home: &Path,
     cache: &mut MonitorCache,
     now: u64,
     skip_orca_sessions: bool,
+    budget: &mut ScanBudget,
 ) -> AiToolStatus {
     let base = home.join(".gemini").join("antigravity");
     let db = base.join("conversation_summaries.db");
@@ -2298,7 +2359,7 @@ fn probe_antigravity(
 
     let dismissed_at = *cache.dismissed.get("antigravity").unwrap_or(&0);
     let stamp = max_stamp(&[db.clone(), wal]).unwrap_or_default();
-    if stamp == cache.agy_stamp && cache.initialized {
+    if stamp == cache.agy_stamp && cache.agy_skip_orca == Some(skip_orca_sessions) && cache.initialized {
         return cached_antigravity_status(cache, now, dismissed_at, out);
     }
 
@@ -2314,13 +2375,8 @@ fn probe_antigravity(
         Err(_) => return cached_antigravity_status(cache, now, dismissed_at, out),
     };
     let mut out = out;
-    let orca_conv_ids = if skip_orca_sessions {
-        crate::token_stats::collect_orca_managed_conv_ids(home)
-    } else {
-        HashSet::new()
-    };
-
     let mut running_now: HashMap<String, String> = HashMap::new();
+    let mut primary_running = None;
     let mut waiting_item: Option<(String, String, String)> = None;
 
     if let Ok(rows) = stmt.query_map([], |row| {
@@ -2333,35 +2389,31 @@ fn probe_antigravity(
     }) {
         for item in rows.flatten() {
             let (id, title, preview, status, nfi) = item;
-            if orca_conv_ids.contains(&id) {
+            let up = status.to_uppercase();
+            let waiting = up.contains("WAIT") || up.contains("APPROV") || up.contains("PENDING") || up.contains("ASK");
+            let running = up.contains("RUNNING") || nfi != 0;
+            if (!waiting && !running) || (skip_orca_sessions && crate::token_stats::orca_owns_conversation(home, &id, budget)) {
                 continue;
             }
-            let up = status.to_uppercase();
-            if up.contains("WAIT") || up.contains("APPROV") || up.contains("PENDING") || up.contains("ASK") {
+            if waiting {
                 if waiting_item.is_none() {
                     waiting_item = Some((id, title, preview));
                 }
-            } else if up.contains("RUNNING") || nfi != 0 {
-                let msg = read_agy_transcript_snippet(&base, &id)
-                    .or_else(|| {
-                        let p = clean_snippet(&preview, 44);
-                        if p.is_empty() { None } else { Some(p) }
-                    })
-                    .unwrap_or_else(|| clean_snippet(&title, 44));
+            } else {
+                let msg = clean_snippet(first_non_empty(&preview, &title), 44);
+                if primary_running.is_none() {
+                    primary_running = Some(id.clone());
+                }
                 running_now.insert(id, msg);
             }
         }
     }
 
     cache.agy_stamp = stamp;
+    cache.agy_skip_orca = Some(skip_orca_sessions);
 
     if let Some((wid, wt, wp)) = waiting_item {
-        let snippet = read_agy_transcript_snippet(&base, &wid)
-            .or_else(|| {
-                let p = clean_snippet(&wp, 44);
-                if p.is_empty() { None } else { Some(p) }
-            })
-            .unwrap_or_else(|| clean_snippet(&wt, 44));
+        let snippet = clean_snippet(first_non_empty(&wp, &wt), 44);
         let detail = if snippet.is_empty() {
             "等你确认".into()
         } else {
@@ -2378,29 +2430,35 @@ fn probe_antigravity(
             out.updated_at = now;
         }
         cache.agy_attention = Some(attn);
-    } else if !running_now.is_empty() {
+        if cache.agy_rate_conv.as_deref() != Some(&wid) {
+            cache.agy_phase_started_at = None;
+        }
+        cache.agy_rate_conv = Some(wid);
+    } else if let Some(primary) = primary_running {
+        if cache.agy_rate_conv.as_deref() != Some(&primary) || cache.agy_attention.is_some() {
+            cache.agy_phase_started_at = Some(now);
+        }
         cache.agy_working_seen_ms = now;
         cache.agy_attention = None;
         out.state = "working".into();
-        out.detail = running_now
-            .values()
-            .next()
+        out.detail = running_now.get(&primary)
             .map(|t| {
                 let s = short_label(t, 44);
                 if s.is_empty() { "执行中…".into() } else { format!("执行中 · {s}") }
             })
             .unwrap_or_else(|| "执行中…".into());
         out.updated_at = cache.agy_working_seen_ms;
+        cache.agy_rate_conv = Some(primary);
     } else if cache.initialized {
         // 检查先前 running 的对话是否刚刚结束
-        let mut finished: Option<(String, String)> = None;
-        for (id, title) in &cache.agy_running_ids {
-            finished = Some((id.clone(), title.clone()));
-            break;
-        }
+        let finished = cache.agy_rate_conv.as_ref().and_then(|id| cache.agy_running_ids.get_key_value(id))
+            .or_else(|| cache.agy_running_ids.iter().min_by_key(|(id, _)| *id));
         if let Some((fid, prev_msg)) = finished {
-            let snippet = read_agy_transcript_snippet(&base, &fid)
-                .unwrap_or_else(|| clean_snippet(&prev_msg, 44));
+            let snippet = clean_snippet(prev_msg, 44);
+            if cache.agy_rate_conv.as_deref() != Some(fid) {
+                cache.agy_phase_started_at = None;
+            }
+            cache.agy_rate_conv = Some(fid.clone());
             let detail = if snippet.is_empty() {
                 "已完成".into()
             } else {
@@ -2581,158 +2639,43 @@ fn probe_workbuddy(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolSta
     out
 }
 
-fn find_newest_file_in_subdirs(root: &Path, ext: &str, max_depth: usize) -> Option<(PathBuf, FileStamp)> {
-    let mut best: Option<(PathBuf, FileStamp)> = None;
-    fn walk(dir: &Path, ext: &str, depth: usize, max_depth: usize, best: &mut Option<(PathBuf, FileStamp)>) {
-        if depth > max_depth {
-            return;
+fn cli_status(
+    mut out: AiToolStatus, snapshot: Option<CliRateSnapshot>, cache: &MonitorCache, now: u64,
+) -> AiToolStatus {
+    let Some(s) = snapshot.filter(|s| s.at != 0) else { return out };
+    let age = now.saturating_sub(s.at);
+    let since = cache.cli_baseline_at.unwrap_or(now);
+    let dismissed = cache.dismissed.get(&out.id).copied().unwrap_or(0);
+    // An open log can go silent while the model or a tool is still running.
+    // Silence alone must not generate a completed notification.
+    let (state, prefix) = if s.ended {
+        if !cache.initialized || s.at < since || s.at <= dismissed || age > ATTENTION_DONE_TTL_MS {
+            return out;
         }
-        let Ok(entries) = fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_dir() {
-                walk(&path, ext, depth + 1, max_depth, best);
-            } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some(ext) {
-                if let Some(st) = file_stamp(&path) {
-                    if best.as_ref().map(|b| st.mtime_ms > b.1.mtime_ms).unwrap_or(true) {
-                        *best = Some((path, st));
-                    }
-                }
-            }
+        ("attention", if out.id == "claude" { "已回复" } else { "已完成" })
+    } else {
+        let already_working = cache.prev_state.get(&out.id).is_some_and(|state| state == "working");
+        if age > WORKING_STALE_MS || (s.at < since && !already_working && age > ACTIVE_WRITE_WINDOW_SECS * 1000) {
+            return out;
         }
-    }
-    walk(root, ext, 0, max_depth, &mut best);
-    best
-}
-
-fn probe_claude_code(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
-    let root = home.join(".claude");
-    let projects = root.join("projects");
-    let installed = root.exists();
-    let mut out = AiToolStatus {
-        id: "claude".into(),
-        name: "Claude Code".into(),
-        state: "idle".into(),
-        detail: String::new(),
-        updated_at: 0,
-        installed,
-        throughput: None,
-    };
-    if !projects.exists() {
-        return out;
-    }
-
-    let Some((newest_path, stamp)) = find_newest_file_in_subdirs(&projects, "jsonl", 2) else {
-        return out;
-    };
-
-    // 启动首次仅建基线（除非文件几秒内正处于活跃写入）
-    let recently_modified = now.saturating_sub(stamp.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
-    let changed = cache.cc_last_path.as_ref() != Some(&newest_path) || cache.cc_stamp != stamp;
-
-    if changed {
-        let prev_init = cache.initialized;
-        cache.cc_last_path = Some(newest_path.clone());
-        cache.cc_stamp = stamp;
-
-        let tail = read_tail(&newest_path, 16 * 1024).unwrap_or_default();
-        let mut is_end_turn = false;
-        let mut is_tool_wait = false;
-        let mut is_working_tail = false;
-        let mut msg_snippet: Option<String> = None;
-
-        for line in tail.lines().rev().take(12) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
-                if msg_snippet.is_none() && ty == "assistant" {
-                    if let Some(arr) = v.pointer("/message/content").and_then(|x| x.as_array()) {
-                        for blk in arr.iter().rev() {
-                            if blk.get("type").and_then(|x| x.as_str()) == Some("text") {
-                                if let Some(txt) = blk.get("text").and_then(|x| x.as_str()) {
-                                    let s = clean_snippet(txt, 44);
-                                    if !s.is_empty() {
-                                        msg_snippet = Some(s);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else if msg_snippet.is_none() && ty == "last-prompt" {
-                    if let Some(raw) = v.get("lastPrompt").and_then(|x| x.as_str()) {
-                        let s = clean_snippet(raw, 44);
-                        if !s.is_empty() {
-                            msg_snippet = Some(s);
-                        }
-                    }
-                }
-                if ty == "last-prompt" || ty == "cost-state" {
-                    continue;
-                }
-                if !is_end_turn && !is_tool_wait && !is_working_tail {
-                    if let Some(sr) = v.pointer("/message/stop_reason").and_then(|x| x.as_str()) {
-                        if sr == "end_turn" {
-                            is_end_turn = true;
-                        } else if sr == "tool_use" {
-                            is_tool_wait = true;
-                        }
-                    } else if ty == "api-request" || ty == "user" || ty == "api-request-blob" {
-                        is_working_tail = true;
-                    }
-                }
-            }
-        }
-
-        if recently_modified && (is_working_tail || is_tool_wait) && !is_end_turn {
-            cache.cc_was_working = true;
-            cache.cc_attention_at = 0;
-            cache.cc_detail = match &msg_snippet {
-                Some(s) => format!("执行中 · {s}"),
-                None => "执行中…".into(),
-            };
-        } else if prev_init && (is_end_turn || cache.cc_was_working) {
-            cache.cc_was_working = false;
-            cache.cc_attention_at = now;
-            let prefix = if is_tool_wait { "待确认" } else { "已回复" };
-            cache.cc_detail = match &msg_snippet {
-                Some(s) => format!("{prefix} · {s}"),
-                None => prefix.into(),
-            };
-        }
-    } else if cache.cc_was_working && now.saturating_sub(cache.cc_stamp.mtime_ms) > ACTIVE_WRITE_WINDOW_SECS * 1000 {
-        cache.cc_was_working = false;
-        cache.cc_attention_at = now;
-        if let Some(rest) = cache.cc_detail.strip_prefix("执行中 · ") {
-            cache.cc_detail = format!("已回复 · {rest}");
-        } else {
-            cache.cc_detail = "已回复".into();
-        }
-    }
-
-    if cache.cc_was_working {
-        out.state = "working".into();
-        out.detail = if cache.cc_detail.is_empty() { "执行中…".into() } else { cache.cc_detail.clone() };
-        out.updated_at = cache.cc_stamp.mtime_ms;
-    } else if cache.cc_attention_at > 0 {
-        let ttl = if cache.cc_detail.starts_with("待确认") {
-            ATTENTION_WAIT_TTL_MS
-        } else {
-            ATTENTION_DONE_TTL_MS
+        let prefix = match s.rate.rate_state {
+            RateState::Thinking => "思考中",
+            RateState::Executing => "执行中",
+            RateState::Streaming => "回复中",
+            _ => "运行中",
         };
-        if now.saturating_sub(cache.cc_attention_at) > ttl {
-            cache.cc_attention_at = 0;
-        } else if cache.cc_attention_at > *cache.dismissed.get("claude").unwrap_or(&0) {
-            out.state = "attention".into();
-            out.detail = if cache.cc_detail.is_empty() { "已回复".into() } else { cache.cc_detail.clone() };
-            out.updated_at = cache.cc_attention_at;
-        }
-    }
-
+        ("working", prefix)
+    };
+    out.state = state.into();
+    out.detail = if !s.snippet.is_empty() {
+        format!("{prefix} · {}", s.snippet)
+    } else if state == "working" {
+        format!("{prefix}…")
+    } else {
+        prefix.into()
+    };
+    out.updated_at = s.at;
+    out.throughput = Some(s.rate);
     out
 }
 
@@ -2753,20 +2696,11 @@ fn count_codex_unread(p: &Path) -> Option<usize> {
     Some(total)
 }
 
-fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
+fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64, budget: &mut ScanBudget) -> AiToolStatus {
     let codex_dir = home.join(".codex");
-    let sessions_dir = codex_dir.join("sessions");
     let global_state = codex_dir.join(".codex-global-state.json");
     let chatgpt_app = Path::new("/Applications/ChatGPT.app").exists() || codex_dir.exists();
-    let mut out = AiToolStatus {
-        id: "codex".into(),
-        name: "Codex".into(),
-        state: "idle".into(),
-        detail: String::new(),
-        updated_at: 0,
-        installed: chatgpt_app,
-        throughput: None,
-    };
+    let out = local_monitor_status("codex", "Codex", chatgpt_app);
 
     // 1. 检测 ~/.codex/.codex-global-state.json 未读数量增加
     if let Some(gs_stamp) = file_stamp(&global_state) {
@@ -2777,8 +2711,7 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
                     cache.codex_unread_baseline = cnt;
                 } else if cnt > cache.codex_unread_baseline {
                     cache.codex_unread_baseline = cnt;
-                    cache.codex_attention_at = now;
-                    cache.codex_detail = "有新回复".into();
+                    cache.codex_unread_at = now;
                 } else {
                     cache.codex_unread_baseline = cnt;
                 }
@@ -2786,101 +2719,14 @@ fn probe_codex(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus 
         }
     }
 
-    // 2. 检测 ~/.codex/sessions 最新 rollout jsonl
-    if sessions_dir.exists() {
-        if let Some((newest_path, stamp)) = find_newest_file_in_subdirs(&sessions_dir, "jsonl", 4) {
-            let recently = now.saturating_sub(stamp.mtime_ms) <= ACTIVE_WRITE_WINDOW_SECS * 1000;
-            let changed = cache.codex_last_path.as_ref() != Some(&newest_path) || cache.codex_stamp != stamp;
-            if changed {
-                let prev_init = cache.initialized;
-                cache.codex_last_path = Some(newest_path.clone());
-                cache.codex_stamp = stamp;
-
-                let tail = read_tail(&newest_path, 16 * 1024).unwrap_or_default();
-                let mut completed = false;
-                let mut working = false;
-                let mut msg_snippet: Option<String> = None;
-                for line in tail.lines().rev().take(12) {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                        let ev = v.pointer("/payload/type").and_then(|x| x.as_str()).unwrap_or("");
-                        if msg_snippet.is_none() && ev == "task_complete" {
-                            if let Some(raw) = v.pointer("/payload/last_agent_message").and_then(|x| x.as_str()) {
-                                let s = clean_snippet(raw, 44);
-                                if !s.is_empty() {
-                                    msg_snippet = Some(s);
-                                }
-                            }
-                        } else if msg_snippet.is_none()
-                            && v.get("type").and_then(|x| x.as_str()) == Some("response_item")
-                            && ev == "message"
-                            && v.pointer("/payload/role").and_then(|x| x.as_str()) == Some("assistant")
-                        {
-                            if let Some(arr) = v.pointer("/payload/content").and_then(|x| x.as_array()) {
-                                for blk in arr.iter().rev() {
-                                    if let Some(raw) = blk.get("text").and_then(|x| x.as_str()) {
-                                        let s = clean_snippet(raw, 44);
-                                        if !s.is_empty() {
-                                            msg_snippet = Some(s);
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !completed && !working {
-                            if ev == "task_complete" || ev == "turn_aborted" {
-                                completed = true;
-                            } else if ev == "task_started" || ev == "function_call" || ev == "agent_reasoning" || ev == "user_message" {
-                                working = true;
-                            }
-                        }
-                    }
-                }
-                if recently && working && !completed {
-                    cache.codex_was_working = true;
-                    cache.codex_attention_at = 0;
-                    cache.codex_detail = match &msg_snippet {
-                        Some(s) => format!("运行中 · {s}"),
-                        None => "运行中…".into(),
-                    };
-                } else if prev_init && (completed || cache.codex_was_working) {
-                    cache.codex_was_working = false;
-                    cache.codex_attention_at = now;
-                    cache.codex_detail = match &msg_snippet {
-                        Some(s) => format!("已完成 · {s}"),
-                        None => "已完成".into(),
-                    };
-                }
-            } else if cache.codex_was_working && now.saturating_sub(cache.codex_stamp.mtime_ms) > ACTIVE_WRITE_WINDOW_SECS * 1000 {
-                cache.codex_was_working = false;
-                cache.codex_attention_at = now;
-                if let Some(rest) = cache.codex_detail.strip_prefix("运行中 · ") {
-                    cache.codex_detail = format!("已完成 · {rest}");
-                } else {
-                    cache.codex_detail = "已完成".into();
-                }
-            }
-        }
+    let snapshot = cache.rates.codex(home, now, budget);
+    let mut out = cli_status(out, snapshot, cache, now);
+    let unread = cache.codex_unread_at;
+    if out.state == "idle" && unread > cache.dismissed.get("codex").copied().unwrap_or(0)
+        && now.saturating_sub(unread) <= ATTENTION_DONE_TTL_MS
+    {
+        out = monitor_status_with_signal(out, "attention", "有新回复", unread);
     }
-
-    if cache.codex_was_working {
-        out.state = "working".into();
-        out.detail = if cache.codex_detail.is_empty() { "运行中…".into() } else { cache.codex_detail.clone() };
-        out.updated_at = cache.codex_stamp.mtime_ms;
-    } else if cache.codex_attention_at > 0 {
-        if now.saturating_sub(cache.codex_attention_at) > ATTENTION_DONE_TTL_MS {
-            cache.codex_attention_at = 0;
-        } else if cache.codex_attention_at > *cache.dismissed.get("codex").unwrap_or(&0) {
-            out.state = "attention".into();
-            out.detail = if cache.codex_detail.is_empty() { "有新回复".into() } else { cache.codex_detail.clone() };
-            out.updated_at = cache.codex_attention_at;
-        }
-    }
-
     out
 }
 
@@ -5008,9 +4854,8 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
         if let Some(agents) = agents.filter(|a| !a.is_empty()) {
             let mut matched_any_state = false;
             for (ag_idx, ag) in agents.iter().enumerate() {
-                let ag_key = ag
-                    .get("orcaSessionId")
-                    .and_then(|x| x.as_str())
+                let session_id = ag.get("orcaSessionId").and_then(|x| x.as_str());
+                let ag_key = session_id
                     .or_else(|| ag.get("paneKey").and_then(|x| x.as_str()))
                     .or_else(|| ag.get("address").and_then(|x| x.as_str()))
                     .map(|s| s.to_string())
@@ -5077,6 +4922,16 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
 
                 let act_listed = ag.pointer("/activity/listed").and_then(|x| x.as_bool()).unwrap_or(true);
                 let ag_unread = ag.pointer("/activity/unread").and_then(|x| x.as_bool()).unwrap_or(false);
+                let rate_target = session_id.filter(|id| !id.is_empty()).and_then(|id| {
+                    let is_local = wt.get("hostId").and_then(|x| x.as_str()).is_none_or(|host| host == "local");
+                    let is_agy = matches!(ag.get("agentType").and_then(|x| x.as_str()),
+                        Some("antigravity" | "agy" | "antigravity-cli"));
+                    (is_local && is_agy).then(|| OrcaRateTarget {
+                        session: id.into(),
+                        started_at: ag.pointer("/mainAgent/stateStartedAt").or_else(|| ag.get("stateStartedAt"))
+                            .and_then(|x| x.as_u64()).filter(|at| *at > 0),
+                    })
+                });
 
                 if is_waiting {
                     matched_any_state = true;
@@ -5086,6 +4941,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                             workspace: wt_name.clone(),
                             summary: wait_candidate,
                             updated_at: ag_updated,
+                            rate_target,
                         },
                     ));
                 } else if is_working {
@@ -5096,6 +4952,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                             workspace: wt_name.clone(),
                             summary: title_candidate,
                             updated_at: ag_updated,
+                            rate_target,
                         },
                     ));
                 } else if (ag_unread && act_listed) || wt_unread {
@@ -5105,6 +4962,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                             workspace: wt_name.clone(),
                             summary: first_non_empty(&reply_candidate, &title_candidate).to_string(),
                             updated_at: ag_updated,
+                            rate_target,
                         },
                     ));
                 }
@@ -5123,6 +4981,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                             workspace: wt_name,
                             summary: preview,
                             updated_at: wt_last_act,
+                            rate_target: None,
                         },
                     ));
                 } else if is_orca_working_state(wt_status) || is_orca_working_state(wt_sidebar) {
@@ -5132,6 +4991,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                             workspace: wt_name,
                             summary: preview,
                             updated_at: wt_last_act,
+                            rate_target: None,
                         },
                     ));
                 }
@@ -5149,6 +5009,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                         workspace: wt_name,
                         summary: preview,
                         updated_at: wt_last_act,
+                        rate_target: None,
                     },
                 ));
             } else if is_orca_working_state(wt_status) || is_orca_working_state(wt_sidebar) {
@@ -5158,6 +5019,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                         workspace: wt_name,
                         summary: preview,
                         updated_at: wt_last_act,
+                        rate_target: None,
                     },
                 ));
             } else if wt_unread {
@@ -5167,6 +5029,7 @@ fn parse_orca_worktree_ps(raw: &str) -> Option<OrcaPsSnapshot> {
                         workspace: wt_name,
                         summary: preview,
                         updated_at: wt_last_act,
+                        rate_target: None,
                     },
                 ));
             }
@@ -5289,6 +5152,7 @@ fn cached_orca_status(
         }
         if !attn.is_alive(now, dismissed_at) {
             oc.attention = None;
+            oc.attention_rate = None;
         }
     }
     if !oc.working_sessions.is_empty() {
@@ -5304,6 +5168,7 @@ fn cached_orca_status(
         }
         oc.working_sessions.clear();
         oc.working_detail.clear();
+        oc.working_rate = None;
     }
     out
 }
@@ -5339,6 +5204,7 @@ fn apply_orca_snapshot(
     let wait_sig = sig_keys.join(",");
 
     let working_map: HashMap<String, OrcaSessionBrief> = snap.working.iter().cloned().collect();
+    oc.working_rate = snap.working.first().and_then(|(_, brief)| brief.rate_target.clone());
     let waiting_keys: HashSet<String> = snap.waiting.iter().map(|(k, _)| k.clone()).collect();
 
     if !initialized {
@@ -5400,6 +5266,7 @@ fn apply_orca_snapshot(
         oc.dismissed_wait_sig.clear();
         if oc.attention.as_ref().map(|a| a.is_wait).unwrap_or(false) {
             oc.attention = None;
+            oc.attention_rate = None;
         }
     } else if wait_sig != oc.dismissed_wait_sig {
         let primary_label = wait_entries
@@ -5428,6 +5295,10 @@ fn apply_orca_snapshot(
             at: keep_at,
             is_wait: true,
         });
+        // A bot item may win the wait banner without identifying an agent session.
+        oc.attention_rate = wait_entries.first().and_then(|(key, _, _)| key.strip_prefix("wait:"))
+            .and_then(|key| snap.waiting.iter().find(|(id, _)| id == key))
+            .and_then(|(_, brief)| brief.rate_target.clone());
     }
 
     // 4) 按优先级输出最终状态：待拍板/待确认 > 运行中 > 刚完工 > 新未读 > 缓存提醒 > 空闲
@@ -5441,6 +5312,7 @@ fn apply_orca_snapshot(
             }
             oc.dismissed_wait_sig = wait_sig;
             oc.attention = None;
+            oc.attention_rate = None;
         }
     }
 
@@ -5449,6 +5321,7 @@ fn apply_orca_snapshot(
         oc.working_detail = format_orca_working_detail(&snap.working);
         if oc.attention.as_ref().map(|a| !a.is_wait).unwrap_or(false) {
             oc.attention = None;
+            oc.attention_rate = None;
         }
         out.state = "working".into();
         out.detail = oc.working_detail.clone();
@@ -5483,6 +5356,7 @@ fn apply_orca_snapshot(
             out.updated_at = now;
         }
         oc.attention = Some(attn);
+        oc.attention_rate = primary.rate_target.clone();
         return out;
     }
 
@@ -5511,6 +5385,7 @@ fn apply_orca_snapshot(
             out.updated_at = now;
         }
         oc.attention = Some(attn);
+        oc.attention_rate = primary.rate_target.clone();
         return out;
     }
 
@@ -5664,7 +5539,7 @@ fn probe_orca(home: &Path, cache: &mut MonitorCache, now: u64) -> AiToolStatus {
             let cli = cli_ref?;
             run_readonly_cli_with_timeout(
                 cli,
-                &["worktree", "ps", "--since", "30m", "--limit", "20", "--json"],
+                &["worktree", "ps", "--environment", "local", "--since", "30m", "--limit", "20", "--json"],
                 timeout,
             )
         },
@@ -5729,23 +5604,50 @@ fn apply_custom_overrides(home: &Path, cache: &mut MonitorCache, list: &mut Vec<
     }
 }
 
-fn attach_live_throughput(home: &Path, list: &mut [AiToolStatus], now: u64) {
-    for s in list.iter_mut() {
-        if s.state != "working" && s.state != "attention" {
-            s.throughput = None;
-            continue;
+fn attach_planner_rates(
+    home: &Path, cache: &mut MonitorCache, list: &mut [AiToolStatus], now: u64, budget: &mut ScanBudget,
+) {
+    for status in list.iter_mut().filter(|s| matches!(s.state.as_str(), "working" | "attention")) {
+        let attention = status.state == "attention";
+        let target = match status.id.as_str() {
+            "antigravity" => cache.agy_rate_conv.as_deref()
+                .map(|id| (PlannerTarget::Antigravity(id), cache.agy_phase_started_at)),
+            "orca" => {
+                let source = if attention { &cache.orca.attention_rate } else { &cache.orca.working_rate };
+                source.as_ref().map(|source| (PlannerTarget::Orca(&source.session), source.started_at))
+            }
+            _ => None,
+        };
+        if let Some((target, started)) = target {
+            if let Some((rate, snippet)) = budget.slice(256, 192 * 1024, 16, |budget| {
+                cache.rates.planner(home, target, started, attention, now, budget)
+            }) {
+                if status.id == "antigravity" && !snippet.is_empty() {
+                    let prefix = if !attention {
+                        "执行中"
+                    } else if cache.agy_attention.as_ref().is_some_and(|a| a.is_wait) {
+                        "待确认"
+                    } else {
+                        "已完成"
+                    };
+                    status.detail = format!("{prefix} · {snippet}");
+                }
+                status.throughput = Some(rate);
+            }
         }
-        if !matches!(s.id.as_str(), "antigravity" | "orca" | "claude" | "codex" | "grok") {
-            s.throughput = None;
-            continue;
-        }
-        if let Some(rate) = crate::token_stats::scan_tool_live_throughput_at(home, &s.id, now) {
-            s.throughput = Some(rate);
+    }
+}
+
+fn finalize_rates(list: &mut [AiToolStatus]) {
+    for status in list {
+        let active = matches!(status.state.as_str(), "working" | "attention");
+        if !active || !matches!(status.id.as_str(), "antigravity" | "orca" | "claude" | "codex" | "grok") {
+            status.throughput = None;
         } else {
-            s.throughput = Some(crate::token_stats::LiveTokenRate {
-                supported: true,
-                ..Default::default()
-            });
+            let rate = status.throughput.get_or_insert_with(LiveTokenRate::default);
+            if status.state == "attention" {
+                rate.clear_live();
+            }
         }
     }
 }
@@ -5827,25 +5729,10 @@ fn scan_once_in(
         } else {
             disabled_tool_idle(home, "orca", "Orca")
         },
-        if !disabled.contains("antigravity") {
-            probe_antigravity(home, cache, now, orca_enabled)
-        } else {
-            disabled_tool_idle(home, "antigravity", "Antigravity")
-        },
         if !disabled.contains("workbuddy") {
             probe_workbuddy(home, cache, now)
         } else {
             disabled_tool_idle(home, "workbuddy", "WorkBuddy")
-        },
-        if !disabled.contains("claude") {
-            probe_claude_code(home, cache, now)
-        } else {
-            disabled_tool_idle(home, "claude", "Claude Code")
-        },
-        if !disabled.contains("codex") {
-            probe_codex(home, cache, now)
-        } else {
-            disabled_tool_idle(home, "codex", "Codex")
         },
         if !disabled.contains("trae") {
             probe_trae(home, cache, now)
@@ -5884,13 +5771,39 @@ fn scan_once_in(
             cache.cursor = CursorCache::default();
             cursor_idle_status(home, cursor_root, CursorProcesses::default())
         },
-        if !disabled.contains("grok") {
-            probe_grok_cli(home, &mut cache.grok, now, grok_dismissed_at)
-        } else {
-            cache.grok = GrokCliCache::default();
-            grok_idle_status(home)
-        },
     ];
+    // Start the shared transcript budget after the other probes (including the Orca CLI).
+    let mut budget = ScanBudget::live();
+    cache.rates.forget_disabled(disabled);
+    cache.cli_baseline_at.get_or_insert(now);
+    list.insert(1, if !disabled.contains("antigravity") {
+        budget.slice(896, 96 * 1024, 14, |budget| {
+            probe_antigravity_with_budget(home, cache, now, orca_enabled, budget)
+        })
+    } else {
+        disabled_tool_idle(home, "antigravity", "Antigravity")
+    });
+    list.insert(3, if !disabled.contains("claude") {
+        let status = local_monitor_status("claude", "Claude Code", home.join(".claude").exists());
+        let snapshot = budget.slice(768, 192 * 1024, 14, |budget| cache.rates.claude(home, now, budget));
+        cli_status(status, snapshot, cache, now)
+    } else {
+        disabled_tool_idle(home, "claude", "Claude Code")
+    });
+    list.insert(4, if !disabled.contains("codex") {
+        budget.slice(1024, 192 * 1024, 14, |budget| probe_codex(home, cache, now, budget))
+    } else {
+        disabled_tool_idle(home, "codex", "Codex")
+    });
+    list.push(if !disabled.contains("grok") {
+        budget.slice(896, 512 * 1024, 24, |budget| {
+            probe_grok_with_budget(home, &mut cache.grok, now, grok_dismissed_at, budget)
+        })
+    } else {
+        cache.grok = GrokCliCache::default();
+        grok_idle_status(home)
+    });
+    attach_planner_rates(home, cache, &mut list, now, &mut budget);
     apply_custom_overrides(home, cache, &mut list, now);
     if !disabled.is_empty() {
         for s in &mut list {
@@ -5901,7 +5814,7 @@ fn scan_once_in(
             }
         }
     }
-    attach_live_throughput(home, &mut list, now);
+    finalize_rates(&mut list);
 
     for s in &list {
         cache.prev_state.insert(s.id.clone(), s.state.clone());
@@ -5915,6 +5828,7 @@ fn apply_dismissals(cache: &mut MonitorCache, dismissals: HashMap<String, u64>) 
         cache.dismissed.insert(id.clone(), now);
         if id == "orca" {
             cache.orca.attention = None;
+            cache.orca.attention_rate = None;
             if !cache.orca.last_wait_sig.is_empty() {
                 cache.orca.dismissed_wait_sig = cache.orca.last_wait_sig.clone();
             }
@@ -5922,10 +5836,8 @@ fn apply_dismissals(cache: &mut MonitorCache, dismissals: HashMap<String, u64>) 
             cache.agy_attention = None;
         } else if id == "workbuddy" {
             cache.wb_attention = None;
-        } else if id == "claude" {
-            cache.cc_attention_at = 0;
         } else if id == "codex" {
-            cache.codex_attention_at = 0;
+            cache.codex_unread_at = 0;
         } else if id == "trae" {
             cache.trae_attention_at = 0;
         } else if id == "devin" {
@@ -7047,9 +6959,9 @@ mod tests {
             .map(|(path, _)| path).collect::<Vec<_>>(), [&latest_cursor]);
 
         let mut grok = GrokCliCache { started_at: Some(start), ..Default::default() };
-        super::probe_grok_with_budget(&home, &mut grok, now, 0, ScanBudget::new(8, 8, bytes_for(&latest_grok)));
+        super::probe_grok_with_budget(&home, &mut grok, now, 0, &mut ScanBudget::new(8, 8, bytes_for(&latest_grok)));
         assert_eq!(grok.sessions.len(), 4);
-        assert_eq!(grok.sessions.iter().filter(|(_, state)| state.working.is_some())
+        assert_eq!(grok.sessions.iter().filter(|(_, state)| state.summary.working.is_some())
             .map(|(path, _)| path).collect::<Vec<_>>(), [&latest_grok]);
     }
 
@@ -7289,7 +7201,8 @@ mod tests {
         assert!(c.throughput.is_none());
         let rate = g.throughput.unwrap();
         assert!(rate.supported);
-        assert_eq!(rate.output_tps, 12.0);
+        assert_eq!(rate.rate_state, super::RateState::Thinking);
+        assert_eq!((rate.output_tps, rate.measured_at), (0.0, None));
         state.monitor.lock().unwrap().disabled_tools.extend(["cursor".into(), "grok".into()]);
         append_monitor_fixture(&transcript, json!({"type":"turn_ended"}));
         grok_fixture_event(&events, 2, "turn_ended", None, None);
@@ -7775,14 +7688,10 @@ mod tests {
     }
 
     #[test]
-    fn attach_live_throughput_populates_active_tools_and_skips_idle() {
-        let root = std::env::temp_dir().join(format!(
-            "vibepaw_ai_rate_attach_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    fn attention_override_clears_the_claude_stream_from_the_published_status() {
+        use crate::token_stats::RateState;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fixture_home(&temp);
         let cc_log = root.join(".claude/projects/demo/session.jsonl");
         fs::create_dir_all(cc_log.parent().unwrap()).unwrap();
         fs::write(
@@ -7793,52 +7702,25 @@ mod tests {
             ),
         )
         .unwrap();
-        let now = crate::token_stats::parse_iso8601_ms("2026-11-28T03:01:00Z").unwrap();
+        let now = crate::token_stats::parse_iso8601_ms("2026-11-28T03:00:54Z").unwrap();
+        let disabled = super::default_statuses().into_iter().filter(|status| status.id != "claude")
+            .map(|s| s.id).collect();
+        let mut cache = MonitorCache::default();
+        let scan = |cache: &mut MonitorCache, at| {
+            super::scan_once_in(cache, &disabled, &root, &root.join("cursor"), at)
+                .into_iter().find(|s| s.id == "claude").unwrap()
+        };
+        let initial = scan(&mut cache, now);
+        let rate = initial.throughput.unwrap();
+        assert_eq!((initial.state.as_str(), rate.rate_state, rate.output_tps), ("working", RateState::Streaming, 35.0));
 
-        let mut idle_list = super::default_statuses();
-        super::attach_live_throughput(&root, &mut idle_list, now);
-        assert!(idle_list.iter().all(|s| s.throughput.is_none()));
-
-        let mut active_list = super::default_statuses();
-        let claude = active_list.iter_mut().find(|s| s.id == "claude").unwrap();
-        claude.state = "working".into();
-        claude.detail = "执行中…".into();
-        let codex = active_list.iter_mut().find(|s| s.id == "codex").unwrap();
-        codex.state = "working".into();
-        codex.detail = "运行中…".into();
-        let doubao = active_list.iter_mut().find(|s| s.id == "doubao").unwrap();
-        doubao.state = "working".into();
-
-        super::attach_live_throughput(&root, &mut active_list, now);
-        let _ = fs::remove_dir_all(&root);
-
-        let claude_rate = active_list
-            .iter()
-            .find(|s| s.id == "claude")
-            .unwrap()
-            .throughput
-            .as_ref()
-            .expect("claude should have measured rate");
-        assert!(claude_rate.supported);
-        assert!((claude_rate.output_tps - 40.0).abs() < 0.2);
-
-        let codex_rate = active_list
-            .iter()
-            .find(|s| s.id == "codex")
-            .unwrap()
-            .throughput
-            .as_ref()
-            .expect("codex should report supported warmup state");
-        assert!(codex_rate.supported);
-        assert_eq!(codex_rate.output_tps, 0.0);
-
-        // 不提供本地 Token 日志的工具保持 None
-        assert!(active_list
-            .iter()
-            .find(|s| s.id == "doubao")
-            .unwrap()
-            .throughput
-            .is_none());
+        let custom = root.join(".config/vibepaw/ai-status.json");
+        fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        fs::write(custom, json!([{"id":"claude", "state":"attention", "detail":"待确认", "updated_at":now+1}]).to_string()).unwrap();
+        let waiting = scan(&mut cache, now + 1);
+        let rate = waiting.throughput.unwrap();
+        assert_eq!(waiting.state, "attention");
+        assert_eq!((rate.rate_state, rate.output_tps, rate.measured_at), (RateState::Unsupported, 0.0, None));
     }
 
     #[test]
@@ -8238,16 +8120,104 @@ mod tests {
     }
 
     #[test]
+    fn grok_rate_tracks_phases_and_waits_for_matching_usage() {
+        use crate::token_stats::RateState;
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let path = home.join(".grok/sessions/project/live/events.jsonl");
+        let usage = path.with_file_name("usage.json");
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let mut cache = super::GrokCliCache::default();
+        let mut poll = |elapsed| super::probe_grok_cli(&home, &mut cache, start + elapsed, 0);
+        append_monitor_fixture(&path, json!({
+            "ts":"2026-12-08T10:00:01Z","type":"turn_started","turn_number":7,"session_id":"fixture",
+        }));
+        assert_eq!(poll(1_000).state, "idle");
+        assert_eq!(poll(2_000).state, "idle");
+        grok_fixture_event(&path, 3, "first_token", None, None);
+        let thinking = poll(3_000).throughput.unwrap();
+        assert_eq!(thinking.rate_state, RateState::Thinking);
+        assert_eq!(thinking.phase_started_at, Some(start + 1000));
+        assert_eq!(thinking.measured_at, None);
+        grok_fixture_event(&path, 4, "phase_changed", Some("streaming_text"), None);
+        let text = poll(24_000).throughput.unwrap();
+        assert_eq!(text.rate_state, RateState::Estimating);
+        assert_eq!((text.phase_started_at, text.output_tps), (Some(start + 4000), 0.0));
+        grok_fixture_event(&path, 25, "tool_started", None, Some("fixture"));
+        grok_fixture_event(&path, 26, "tool_completed", None, Some("fixture"));
+        let execution = poll(26_000).throughput.unwrap();
+        assert_eq!((execution.rate_state, execution.phase_started_at), (RateState::Executing, Some(start + 25_000)));
+        grok_fixture_event(&path, 31, "turn_ended", None, None);
+        let done = poll(31_000);
+        assert_eq!(done.state, "attention");
+        assert_eq!(done.throughput.unwrap().rate_state, RateState::Unsupported);
+        let write_snapshot = |session, number, output| fs::write(&usage, json!({
+            "sessionId":session, "turns":[{"turnNumber":number,"endedAt":"2026-12-08T10:00:31.500000+00:00","outputTokens":output}]
+        }).to_string()).unwrap();
+        write_snapshot("fixture", 6, 99999);
+        assert_eq!(poll(32_000).throughput.unwrap().last_turn_tokens, None);
+        write_snapshot("elsewhere", 7, 8888);
+        assert_eq!(poll(32_500).throughput.unwrap().last_turn_tokens, None);
+        write_snapshot("fixture", 7, 610);
+        let last = poll(33_000).throughput.unwrap();
+        assert_eq!(last.rate_state, RateState::LastTurn);
+        assert_eq!(last.last_turn_tokens, Some(610));
+        assert_eq!(last.last_turn_elapsed_secs, Some(30.5));
+        assert_eq!(last.last_turn_tps, Some(20.0));
+        assert_eq!(last.measured_at, Some(start + 31_500));
+        assert_eq!(poll(34_000).throughput.unwrap(), last);
+    }
+
+    #[test]
+    fn codex_stays_working_through_silence_until_an_explicit_completion() {
+        use crate::token_stats::RateState;
+        let temp = tempfile::tempdir().unwrap();
+        let home = fixture_home(&temp);
+        let path = home.join(".codex/sessions/2026/12/08/rollout.jsonl");
+        let start = crate::token_stats::parse_iso8601_ms("2026-12-08T10:00:00Z").unwrap();
+        let mut cache = MonitorCache {
+            cli_baseline_at: Some(start),
+            ..Default::default()
+        };
+        append_monitor_fixture(&path, json!({
+            "type":"event_msg","timestamp":"2026-12-08T10:00:00Z","payload":{"type":"task_started","started_at":start/1000},
+        }));
+        let poll = |cache: &mut MonitorCache, elapsed| {
+            super::probe_codex(&home, cache, start + elapsed, &mut super::ScanBudget::live())
+        };
+        assert_eq!(poll(&mut cache, 0).state, "working");
+        cache.initialized = true;
+        let silent = poll(&mut cache, 51_000);
+        assert_eq!(silent.state, "working");
+        let rate = silent.throughput.unwrap();
+        assert_eq!((rate.rate_state, rate.phase_started_at), (RateState::Thinking, Some(start)));
+        append_monitor_fixture(&path, json!({
+            "type":"token_usage_record","timestamp":"2026-12-08T10:00:55Z",
+            "payload":{"response_id":"r1","usage":{"output_tokens":1100}},
+        }));
+        append_monitor_fixture(&path, json!({
+            "type":"event_msg","timestamp":"2026-12-08T10:00:56Z","payload":{"type":"task_complete"},
+        }));
+        let done = poll(&mut cache, 56_000);
+        assert_eq!(done.state, "attention");
+        let rate = done.throughput.unwrap();
+        assert_eq!((rate.rate_state, rate.last_turn_tps, rate.measured_at), (RateState::LastTurn, Some(20.0), Some(start + 55_000)));
+    }
+
+    #[test]
     fn probe_antigravity_skips_orca_managed_conversations_to_prevent_double_report() {
-        let root = std::env::temp_dir().join(format!(
-            "vibepaw_agy_orca_dedup_{}_{}",
-            std::process::id(),
-            super::now_ms()
-        ));
+        use crate::token_stats::RateState;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fixture_home(&temp);
+        let now = crate::token_stats::parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
         let agy_dir = root.join(".gemini").join("antigravity");
         let orca_conv = root.join("Library/Application Support/orca/agy-sessions/sess-1/brain/conv-shared");
         fs::create_dir_all(&agy_dir).expect("mkdir agy");
         fs::create_dir_all(&orca_conv).expect("mkdir orca conv");
+        let log = ".system_generated/logs/transcript.jsonl";
+        append_monitor_fixture(&agy_dir.join("brain/conv-shared").join(log), json!({
+            "type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","output_tokens":75,"response":"Fixture response",
+        }));
 
         let agy_db = agy_dir.join("conversation_summaries.db");
         {
@@ -8260,10 +8230,23 @@ mod tests {
         }
 
         let mut cache = MonitorCache::default();
-        let st_dedup = probe_antigravity(&root, &mut cache, 1_000_000, true);
+        let st_no_mirror = probe_antigravity(&root, &mut cache, now, true);
+        assert_eq!(st_no_mirror.state, "working", "a directory without a transcript is not an Orca source");
+        append_monitor_fixture(&orca_conv.join(log), json!({
+            "type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","output_tokens":75,
+        }));
+        let mut cache = MonitorCache::default();
+        let st_dedup = probe_antigravity(&root, &mut cache, now, true);
         assert_eq!(st_dedup.state, "idle", "Orca-managed conv must be skipped by Antigravity probe");
 
-        // 加入原生 Antigravity 独有会话后，Antigravity 探针仍正常汇报原生会话
+        cache.initialized = true;
+        let mut enabled_after_orca_disabled = [probe_antigravity(&root, &mut cache, now, false)];
+        super::attach_planner_rates(&root, &mut cache, &mut enabled_after_orca_disabled, now, &mut super::ScanBudget::live());
+        assert!(enabled_after_orca_disabled[0].detail.contains("Fixture response"));
+        let rate = enabled_after_orca_disabled[0].throughput.as_ref().unwrap();
+        assert_eq!((rate.rate_state, rate.last_turn_tokens, rate.last_turn_tps), (RateState::LastTurn, Some(75), None));
+        assert_eq!(rate.measured_at, Some(now - 10_000));
+
         {
             let c = Connection::open(&agy_db).expect("reopen agy db");
             c.execute(
@@ -8272,54 +8255,61 @@ mod tests {
             )
             .expect("insert native");
         }
-        cache.agy_stamp = Default::default();
-        let st_native = probe_antigravity(&root, &mut cache, 1_003_000, true);
+        let st_native = probe_antigravity(&root, &mut cache, now + 3000, true);
         assert_eq!(st_native.state, "working");
         assert!(st_native.detail.contains("Native working"));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn attach_live_throughput_populates_orca_from_agy_sessions() {
-        let root = std::env::temp_dir().join(format!(
-            "vibepaw_orca_rate_attach_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let orca_log = root.join(
-            "Library/Application Support/orca/agy-sessions/s1/brain/conv-live/.system_generated/logs/transcript.jsonl",
-        );
-        fs::create_dir_all(orca_log.parent().unwrap()).unwrap();
-        fs::write(
-            &orca_log,
-            concat!(
-                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:40Z\",\"input_tokens\":5000,\"cache_read_tokens\":10000,\"output_tokens\":400}\n",
-                "{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-08T03:00:50Z\",\"input_tokens\":5000,\"cache_read_tokens\":10000,\"output_tokens\":400}\n"
-            ),
-        )
-        .unwrap();
+    fn orca_rates_follow_the_primary_local_agy_slot_not_the_latest_log() {
+        use crate::token_stats::RateState;
+        let temp = tempfile::tempdir().unwrap();
+        let root = fixture_home(&temp);
         let now = crate::token_stats::parse_iso8601_ms("2026-12-08T03:01:00Z").unwrap();
-
-        let mut list = super::default_statuses();
-        let orca = list.iter_mut().find(|s| s.id == "orca").expect("orca in default_statuses");
-        orca.state = "working".into();
-        orca.detail = "feat-orca-monitor · 实现探针".into();
-
-        super::attach_live_throughput(&root, &mut list, now);
-        let _ = fs::remove_dir_all(&root);
-
-        let tp = list
-            .iter()
-            .find(|s| s.id == "orca")
-            .unwrap()
-            .throughput
-            .as_ref()
-            .expect("orca should have measured live rate");
-        assert!(tp.supported);
-        assert!((tp.output_tps - 40.0).abs() < 0.2, "got {}", tp.output_tps);
+        let slots = root.join("Library/Application Support/orca/agy-sessions");
+        #[cfg(any(windows, target_os = "macos"))]
+        let slot = "e8bc163c82eee18733288c7d4ac636db"; // SHA-256("s1"), first 32 hex digits
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let slot = "s1";
+        let local = slots.join(slot).join("brain/live/.system_generated/logs/transcript.jsonl");
+        append_monitor_fixture(&local, json!({
+            "type":"USER_INPUT", "created_at":"2026-12-08T03:00:39Z",
+        }));
+        let other = slots.join("other/brain/recent/.system_generated/logs/transcript.jsonl");
+        append_monitor_fixture(&other, json!({
+            "type":"PLANNER_RESPONSE", "created_at":"2026-12-08T03:00:59Z", "output_tokens":9000,
+        }));
+        let poll = |id, agent, host| {
+            let mut cache = MonitorCache::default();
+            let cli = json!({"worktrees":[{"hostId":host,"agents":[
+                {"orcaSessionId":id,"agentType":agent,"state":"working","stateStartedAt":now-21_000,"updatedAt":now},
+                {"orcaSessionId":"other","agentType":"antigravity","state":"working","updatedAt":now-1}
+            ]}]}).to_string();
+            let status = super::apply_orca_snapshot(
+                super::parse_orca_worktree_ps(&cli).unwrap(), &[], &mut cache.orca, 0, false, now,
+                super::local_monitor_status("orca", "Orca", true),
+            );
+            let mut list = [status];
+            super::attach_planner_rates(&root, &mut cache, &mut list, now, &mut super::ScanBudget::live());
+            super::finalize_rates(&mut list);
+            assert_eq!(list[0].state, "working");
+            list[0].throughput.take().unwrap()
+        };
+        let pending = poll("s1", "antigravity", "local");
+        assert_eq!((pending.rate_state, pending.phase_started_at), (RateState::Thinking, Some(now - 21_000)));
+        append_monitor_fixture(&local, json!({
+            "type":"PLANNER_RESPONSE","created_at":"2026-12-08T03:00:50Z","started_at":"2026-12-08T03:00:40Z","output_tokens":400,
+        }));
+        let last = poll("s1", "antigravity", "local");
+        assert_eq!(last.rate_state, RateState::LastTurn);
+        assert_eq!((last.last_turn_tokens, last.last_turn_tps, last.last_turn_elapsed_secs), (Some(400), Some(40.0), Some(10.0)));
+        assert_eq!(last.measured_at, Some(now - 10_000));
+        for agent in ["codex", "devin", "claude", "grok"] {
+            let unsupported = poll("s1", agent, "local");
+            assert_eq!((unsupported.rate_state, unsupported.last_turn_tokens), (RateState::Unsupported, None));
+        }
+        assert_eq!(poll("no-slot", "antigravity", "local").rate_state, RateState::Unsupported);
+        assert_eq!(poll("s1", "antigravity", "remote").rate_state, RateState::Unsupported);
     }
 
     #[test]

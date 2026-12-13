@@ -2418,6 +2418,46 @@ mod tests {
         assert!(events.try_recv().is_err());
     }
 
+    #[test]
+    fn monitor_throughput_uses_the_same_snake_case_for_events_and_bridge() {
+        use crate::token_stats::{LiveTokenRate, RateState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, ..) = test_state_in(dir.path());
+        let (_, events) = state.subscribe().unwrap();
+        let status = crate::ai_monitor::AiToolStatus {
+            id: "claude".into(),
+            state: "working".into(),
+            throughput: Some(LiveTokenRate {
+                supported: true,
+                output_tps: 24.0,
+                samples: 2,
+                window_secs: 4.0,
+                rate_state: RateState::Streaming,
+                phase_started_at: Some(10_000),
+                last_turn_tps: Some(20.0),
+                last_turn_tokens: Some(60),
+                last_turn_elapsed_secs: Some(3.0),
+                measured_at: Some(14_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let expected = json!({
+            "supported":true, "output_tps":24.0, "recent_output":0, "recent_turns":0, "last_turn_ms":0,
+            "samples":2, "window_secs":4.0, "rate_state":"streaming", "phase_started_at":10000,
+            "last_turn_tps":20.0, "last_turn_tokens":60, "last_turn_elapsed_secs":3.0, "measured_at":14000,
+        });
+        assert_eq!(serde_json::to_value(&status).unwrap()["throughput"], expected);
+        state.update_ai_statuses(1, &[status]);
+        assert_eq!(state.snapshot_json()["aiStatuses"][0]["throughput"], expected);
+        let sse: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(sse["type"], "ai");
+        assert_eq!(sse["payload"][0]["throughput"], expected);
+        let legacy: LiveTokenRate = serde_json::from_value(json!({"supported":true,"output_tps":24.0})).unwrap();
+        assert_eq!((legacy.supported, legacy.output_tps, legacy.measured_at), (true, 24.0, None));
+    }
+
     fn connect_client(addr: std::net::SocketAddr) -> TcpStream {
         let stream = TcpStream::connect(addr).unwrap();
         stream.set_read_timeout(Some(SOCKET_TEST_TIMEOUT)).unwrap();
