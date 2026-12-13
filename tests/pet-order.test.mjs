@@ -44,7 +44,10 @@ test("desktop menu, in-app menu, and SKINS share capybara → naiwa → original
     assert.equal(html.includes("奶娃"), false, rel);
     assert.ok(html.indexOf('id="skin-picker"') < html.indexOf("menu-star-row"), `${rel} Star stays outside the skin grid`);
     assert.match(html, /给 VibePaw 点个 Star/);
+    assert.match(html, /<small>5款动态<\/small>/);
   }
+  const menu = read("src/pet-menu.html");
+  assert.match(menu, /data-skin="naiwa"[^>]*title="切换为圣诞奶蛙（配套动态鼠标指针）"/);
 });
 
 test("collapsed desktop grid keeps 水豚 and 圣诞奶蛙 in the first two slots and 小黑 in the expanded tail", () => {
@@ -84,4 +87,34 @@ test("website hero tabs and figurine gallery put naiwa second and 小黑 last wi
   assert.equal(demo.includes("奶娃"), false);
   assert.equal(demo.includes('skinNaiwa: "Santa Naiwa"'), true);
   assert.equal(demo.includes('skinCat: "Kuro"'), true);
+  const naiwaCard = html.slice(html.indexOf('data-pick-skin="naiwa"'), html.indexOf('data-pick-skin="rilakkuma"'));
+  assert.match(naiwaCard, /<span class="cursor-tag" data-i18n="tagCursor17">17 态光标<\/span>/);
+  assert.match(html, /5 × 17 态系统级动态鼠标指针/);
+  assert.match(html, /data-cursor-pack="naiwa"/);
+});
+
+test("native tray pet submenu follows the desktop order and keeps skin menu ids", () => {
+  const rs = read("src-tauri/src/lib.rs");
+  const menuStart = rs.indexOf("let pet_menu = Submenu::with_items");
+  assert.ok(menuStart > 0, "tray pet submenu exists");
+  const menu = rs.slice(menuStart, rs.indexOf(")?;", menuStart));
+  assert.match(menu, /"切换宠物"/);
+  const refs = [...menu.matchAll(/&([A-Za-z0-9_]+)/g)].map((m) => m[1]);
+  const sep = refs.indexOf("pet_sep");
+  assert.deepEqual(refs.slice(0, sep), DESKTOP_ORDER);
+  assert.deepEqual(refs.slice(sep), ["pet_sep", "workshop_item", "workshop_paste", "workshop_file"]);
+
+  const declared = [
+    ...rs.matchAll(/CheckMenuItem::with_id\(\s*app,\s*"(skin:[^"]+)",\s*"([^"]+)",\s*(true|false),\s*(true|false)/g),
+  ];
+  const byId = Object.fromEntries(declared.map((m) => [m[1], { label: m[2], checked: m[4] === "true" }]));
+  assert.deepEqual(byId, {
+    "skin:cat": { label: "小黑", checked: false },
+    "skin:dimo": { label: "迪莫", checked: false },
+    "skin:naiwa": { label: "圣诞奶蛙", checked: false },
+    "skin:usagi": { label: "乌萨奇", checked: false },
+    "skin:hellokitty": { label: "Hello Kitty", checked: false },
+    "skin:rilakkuma": { label: "轻松熊", checked: false },
+    "skin:capybara": { label: "水豚噜噜", checked: true },
+  });
 });
