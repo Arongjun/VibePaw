@@ -13,6 +13,7 @@ const RENDERER_LOADERS = {
   rilakkuma: () => import("./rilakkuma-renderer.js").then((m) => m.drawRilakkumaCursorFrame),
   hellokitty: () => import("./hellokitty-renderer.js").then((m) => m.drawHelloKittyCursorFrame),
   usagi: () => import("./usagi-renderer.js").then((m) => m.drawUsagiCursorFrame),
+  naiwa: () => import("./naiwa-renderer.js").then((m) => m.drawNaiwaCursorFrame),
 };
 
 const loadedRenderers = new Map();
