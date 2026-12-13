@@ -126,6 +126,58 @@ test("all built-in pet themes satisfy paper lightness >= 93% and strict WCAG 2.1
   }
 });
 
+test("Santa Naiwa (naiwa & legacy doll/hoodie aliases) uses warm cream x vintage Christmas red velvet palette with strict WCAG gates while other 6 skins stay unchanged", () => {
+  const naiwa = getPetUiTheme("naiwa");
+  assert.equal(naiwa.id, "naiwa");
+  assert.equal(naiwa.vars["--vp-paper"], "#FDF7EF");
+  assert.equal(naiwa.vars["--vp-paper-bottom"], "#F6ECE0");
+  assert.equal(naiwa.vars["--vp-accent-soft"], "#FAECE6");
+  assert.equal(naiwa.vars["--vp-accent"], "#B23A36");
+  assert.equal(naiwa.vars["--vp-accent-strong"], "#992E2B");
+  assert.equal(naiwa.vars["--vp-ink"], "#3B2722");
+  assert.equal(naiwa.vars["--vp-ink-muted"], "#6E544B");
+
+  // Never regress to legacy cold-blue (#EEF4FB / #3B78C2) or bright tomato red (#C83E32)
+  const serialized = JSON.stringify(naiwa.vars).toUpperCase();
+  for (const forbidden of ["#EEF4FB", "#3B78C2", "#C83E32"]) {
+    assert.ok(!serialized.includes(forbidden), `naiwa theme must not contain ${forbidden}`);
+  }
+
+  // Legacy aliases map identically to naiwa
+  for (const alias of ["doll", "hoodie", "santa", "santa_naiwa"]) {
+    assert.equal(getPetUiTheme(alias), naiwa, `legacy alias "${alias}" must map to naiwa theme`);
+  }
+
+  // Explicit WCAG AAA primary text & AA+ secondary/accent/badge contrast locks
+  assert.ok(wcagContrast(naiwa.vars["--vp-ink"], naiwa.vars["--vp-paper"]) >= 7.0);
+  assert.ok(wcagContrast(naiwa.vars["--vp-ink"], naiwa.vars["--vp-hud-bg"]) >= 7.0);
+  assert.ok(wcagContrast(naiwa.vars["--vp-ink-muted"], naiwa.vars["--vp-paper"]) >= 4.5);
+  assert.ok(wcagContrast("#FFFFFF", naiwa.vars["--vp-accent-strong"]) >= 4.5);
+  assert.ok(wcagContrast(naiwa.vars["--vp-hud-badge-ink"], naiwa.vars["--vp-hud-badge-bg"]) >= 4.5);
+
+  // Verify the other 6 built-in themes remain untouched
+  const expectedOthers = {
+    capybara: ["#FCF7EE", "#D96A26", "#B54E12"],
+    cat: ["#F7F6F4", "#B8792A", "#8A5816"],
+    dimo: ["#F4F8FD", "#3B7CC4", "#2861A3"],
+    usagi: ["#FDF9EC", "#C97E1D", "#95580B"],
+    hellokitty: ["#FDF5F7", "#C93252", "#B22443"],
+    rilakkuma: ["#FBF6ED", "#A96818", "#8A520D"],
+  };
+  for (const [id, [paper, accent, strong]] of Object.entries(expectedOthers)) {
+    const t = getPetUiTheme(id);
+    assert.equal(t.vars["--vp-paper"], paper, `${id} paper must remain unchanged`);
+    assert.equal(t.vars["--vp-accent"], accent, `${id} accent must remain unchanged`);
+    assert.equal(t.vars["--vp-accent-strong"], strong, `${id} accentStrong must remain unchanged`);
+  }
+
+  // CSS swatch & naiwa theme overrides use warm cream x vintage red velvet
+  const css = fs.readFileSync(path.join(ROOT, "src", "style.css"), "utf8");
+  assert.match(css, /:root\[data-pet-theme="naiwa"\]/);
+  assert.match(css, /\.s-naiwa\s*\{[^}]*#b23a36[^}]*#fdf7ef/i);
+  assert.doesNotMatch(css, /#eef4fb|#3b78c2/i);
+});
+
 test("custom Workshop pet themes satisfy lightness & WCAG gates even for extreme/adversarial colors", () => {
   const extremeInputs = [
     { label: "pure-black", bp: { name: "黑曜猫", colors: { primary: "#000000", accent: "#000000" } } },

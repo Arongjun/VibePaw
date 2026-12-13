@@ -1521,7 +1521,7 @@ test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiw
     assert.doesNotMatch(read(rel), /live3d-doll/);
   }
   assert.match(read("src/app.js"), /const id = resolveSkinId\(rawId\);/);
-  assert.equal(getPetUiTheme("naiwa").vars["--vp-accent"], "#C83E32");
+  assert.equal(getPetUiTheme("naiwa").vars["--vp-accent"], "#B23A36");
 });
 
 test("native Santa hat is stowed under crown / headphones / halo and restored when removed", () => {

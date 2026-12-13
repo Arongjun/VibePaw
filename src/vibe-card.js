@@ -1183,26 +1183,26 @@ const SKIN_CARD_THEME = {
     cnName: "圣诞奶蛙",
     enName: "Santa Naiwa",
     dark: {
-      mat: "#130b0a",
-      sheet: "#1c1110",
-      stageA: "#3a1a17",
-      stageB: "#150d0c",
-      accent: "#f0c24a",
-      glow: "#e2574a",
-      ink1: "#fbf4ee",
-      ink2: "#e0d0c8",
-      ink3: "#9a8580",
+      mat: "#150d0c",
+      sheet: "#1f1413",
+      stageA: "#3e1b1a",
+      stageB: "#180e0e",
+      accent: "#e6c07b",
+      glow: "#b8443f",
+      ink1: "#fdf7ef",
+      ink2: "#e4d7ce",
+      ink3: "#a79289",
     },
     light: {
-      mat: "#efe4dc",
-      sheet: "#fdf6f0",
-      stageA: "#ffffff",
-      stageB: "#f6e8dc",
-      accent: "#a8322a",
-      glow: "#e6b23e",
-      ink1: "#2a1512",
-      ink2: "#5a3a33",
-      ink3: "#86685f",
+      mat: "#efe5d7",
+      sheet: "#fdf7ef",
+      stageA: "#fffdfa",
+      stageB: "#f5dfd6",
+      accent: "#992e2b",
+      glow: "#e6c78a",
+      ink1: "#3b2722",
+      ink2: "#583e36",
+      ink3: "#7b6056",
     },
   },
   usagi: {
@@ -1357,6 +1357,13 @@ export function getEditorialToolLabel(tool) {
   return EDITORIAL_TOOL_LABELS[id] || id || "AI";
 }
 
+/** 供单测与战报渲染共用的皮肤战报卡主题解析（旧版 doll / hoodie / santa_naiwa 自动映射至 naiwa） */
+export function getVibeCardSkinTheme(rawSkinId = "capybara") {
+  const id = String(rawSkinId || "capybara").trim().toLowerCase();
+  const skinId = id === "doll" || id === "hoodie" || id === "santa_naiwa" ? "naiwa" : id;
+  return SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.capybara;
+}
+
 /** 供单测核验的卡面纸色（亮/暗） */
 export function getVibeCardSheetColors() {
   return Object.values(SKIN_CARD_THEME).map((t) => ({ dark: t.dark.sheet, light: t.light.sheet }));
@@ -1445,10 +1452,7 @@ export function renderVibeCardDataUrl({
   const c = out.getContext("2d");
 
   const isLight = String(posterTheme || "").toLowerCase() === "light";
-  const rawSkinId = skin?.id || "capybara";
-  // 旧版帽兜娃娃 doll / hoodie 已迁移为圣诞奶蛙
-  const skinId = rawSkinId === "doll" || rawSkinId === "hoodie" || rawSkinId === "santa_naiwa" ? "naiwa" : rawSkinId;
-  const theme = SKIN_CARD_THEME[skinId] || SKIN_CARD_THEME.capybara;
+  const theme = getVibeCardSkinTheme(skin?.id || "capybara");
   const pal = isLight ? theme.light : theme.dark;
 
   const totalTokens = Number(aiUsage?.total_tokens) || 0;
