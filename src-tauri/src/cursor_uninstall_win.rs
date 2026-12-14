@@ -259,7 +259,7 @@ fn restore_user_cursors() -> Result<bool, String> {
         CoTaskMemFree(Some(roaming.as_ptr() as *const c_void));
         folder.join("com.arong.vibepaw")
     };
-    restore_or_guard(&app_data, false)
+    restore_or_guard(&app_data, false).map_err(|code| format!("{code:?}"))
 }
 
 fn clear_user_autostart() -> Result<(), String> {

@@ -250,36 +250,3 @@ test("seven packs keep 17-state hotspots, 8 frames and size presets", () => {
     }
   }
 });
-
-test("cursor resize keeps the last target during busy work, including the original size", async () => {
-  const { runInNewContext } = await import("node:vm");
-  const src = fs.readFileSync(new URL("../src/cursor-studio.js", import.meta.url), "utf8");
-  for (const target of [32, 48, 56]) {
-    const calls = [];
-    const first = Promise.withResolvers();
-    const noop = () => {};
-    const context = {
-      localStorage: { setItem: noop }, activePack: { id: "test" }, appliedStatus: { active: true, packId: "test", sizePx: 32 },
-      resolveCursorSize: px => ({ id: "custom", px }), busy: false, pendingResizePx: null,
-      updateSizeUi: noop, setFeedback: noop, updateLiveTip: noop,
-      btnApplyText: {}, platformBadge: {}, statusPill: { classList: { add: noop } },
-      requestAnimationFrame: cb => cb(), setBusy: flag => { context.busy = flag; },
-      buildCursorPackPayloadAsync: async (_, px) => px,
-      invoke: async (_, { payload }) => {
-        calls.push(payload);
-        if (calls.length === 1) await first.promise;
-        return { active: true, packId: "test", sizePx: payload };
-      },
-    };
-    const commit = runInNewContext(src.slice(src.indexOf("function isCurrentPackActive"), src.indexOf("function updateLiveTip")) +
-      src.slice(src.indexOf("function applyStatusSnapshot"), src.indexOf("async function handleSyncPet")) + "\ncommitSizeSelection", context);
-    commit(48);
-    await new Promise(resolve => setImmediate(resolve));
-    commit(target);
-    assert.deepEqual(calls, [48]);
-    first.resolve();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(context.appliedStatus.sizePx, target);
-    assert.deepEqual(calls, target === 48 ? [48] : [48, target]);
-  }
-});

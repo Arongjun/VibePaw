@@ -16,11 +16,14 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "windows", test))]
+#[path = "cursor_cache.rs"]
+mod cache;
+#[cfg(any(target_os = "windows", test))]
 #[path = "cursor_theme_journal.rs"]
 mod journal;
 #[cfg(any(target_os = "windows", test))]
-#[path = "cursor_cache.rs"]
-mod cache;
+#[path = "cursor_theme_recovery.rs"]
+mod recovery;
 #[cfg(any(target_os = "windows", test))]
 #[path = "cursor_uninstall_policy.rs"]
 mod uninstall_policy;
@@ -28,7 +31,7 @@ mod uninstall_policy;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// `kCGImageAlphaPremultipliedLast`. CoreGraphics only composites premultiplied
 /// images. Straight alpha (`kCGImageAlphaLast` = 3) is treated as premultiplied,
@@ -40,9 +43,7 @@ pub const CURSOR_CG_BITMAP_INFO: u32 = 1;
 pub fn composite_straight_over(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
     let a = u32::from(src[3]);
     let inv = 255 - a;
-    let ch = |s: u8, d: u8| -> u8 {
-        ((u32::from(s) * a + u32::from(d) * inv + 127) / 255) as u8
-    };
+    let ch = |s: u8, d: u8| -> u8 { ((u32::from(s) * a + u32::from(d) * inv + 127) / 255) as u8 };
     [ch(src[0], dst[0]), ch(src[1], dst[1]), ch(src[2], dst[2])]
 }
 
@@ -51,9 +52,8 @@ pub fn composite_straight_over(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
 #[cfg(test)]
 pub fn composite_straight_as_premultiplied(src: [u8; 4], dst: [u8; 3]) -> [u8; 3] {
     let inv = 255 - u32::from(src[3]);
-    let ch = |s: u8, d: u8| -> u8 {
-        (u32::from(s) + (u32::from(d) * inv + 127) / 255).min(255) as u8
-    };
+    let ch =
+        |s: u8, d: u8| -> u8 { (u32::from(s) + (u32::from(d) * inv + 127) / 255).min(255) as u8 };
     [ch(src[0], dst[0]), ch(src[1], dst[1]), ch(src[2], dst[2])]
 }
 
@@ -79,6 +79,98 @@ pub struct CursorThemeStatus {
     pub applied_at: Option<u64>,
     pub platform: String,
     pub supported: bool,
+    #[serde(default)]
+    pub kind: CursorKind,
+    #[serde(default)]
+    pub can_apply: bool,
+    #[serde(default)]
+    pub can_restore_original: bool,
+    #[serde(default)]
+    pub recovery_actions: Vec<RecoveryAction>,
+    #[serde(default)]
+    pub code: Option<CursorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<CursorCode>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorKind {
+    #[default]
+    External,
+    Managed,
+    Recovering,
+    LegacyRecoverable,
+    ResidueNoBackup,
+    OwnershipConflict,
+    BackupDamaged,
+    StorageUnavailable,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecoveryAction {
+    OpenWindowsSettings,
+    Recheck,
+    RestoreLegacy,
+    ResetBuiltIn,
+    ArchiveDamaged,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorCode {
+    UnsupportedPlatform,
+    InvalidPack,
+    NoOriginalBackup,
+    PendingRecovery,
+    LegacyBackupAvailable,
+    LegacyBackupUnusable,
+    OwnershipConflict,
+    BackupDamaged,
+    BackupUnrecognized,
+    StorageUnavailable,
+    RegistryUnavailable,
+    CacheUnavailable,
+    SchemeNameInUse,
+    ActionUnavailable,
+    ConfirmationExpired,
+    StateChanged,
+    WindowNotAllowed,
+    SettingsUnavailable,
+    OperationFailed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CursorCommandError {
+    pub code: CursorCode,
+}
+
+impl From<CursorCode> for CursorCommandError {
+    fn from(code: CursorCode) -> Self {
+        Self { code }
+    }
+}
+
+impl CursorThemeStatus {
+    fn new(kind: CursorKind, st: PersistedCursorState) -> Self {
+        Self {
+            active: kind == CursorKind::Managed,
+            pack_id: st.pack_id,
+            pack_name: st.pack_name,
+            size_id: st.size_id,
+            size_px: st.size_px,
+            applied_at: st.applied_at,
+            platform: current_platform().into(),
+            supported: cfg!(any(target_os = "macos", target_os = "windows")),
+            kind,
+            can_apply: false,
+            can_restore_original: false,
+            recovery_actions: Vec::new(),
+            code: None,
+            notice: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -131,7 +223,13 @@ pub struct CursorPackPayload {
 
 /// Append only: indices match SCHEME_NAMES and the Windows journal's saved values.
 pub const CURSOR_THEME_IDS: &[&str] = &[
-    "capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei",
+    "capybara",
+    "rilakkuma",
+    "hellokitty",
+    "usagi",
+    "naiwa",
+    "dimo",
+    "xiaohei",
 ];
 
 pub fn accept_cursor_theme_id(raw: &str) -> Result<&'static str, String> {
@@ -271,18 +369,28 @@ fn save_persisted(app: &AppHandle, st: &PersistedCursorState) {
 
 fn build_status(app: &AppHandle) -> CursorThemeStatus {
     #[cfg(target_os = "macos")]
-    let st = load_persisted(app);
+    {
+        let st = load_persisted(app);
+        let kind = if st.active {
+            CursorKind::Managed
+        } else {
+            CursorKind::External
+        };
+        let mut status = CursorThemeStatus::new(kind, st);
+        status.can_apply = true;
+        status.can_restore_original = true;
+        status
+    }
     #[cfg(target_os = "windows")]
-    let st = win_impl::status(app);
-    CursorThemeStatus {
-        active: st.active,
-        pack_id: st.pack_id,
-        pack_name: st.pack_name,
-        size_id: st.size_id,
-        size_px: st.size_px,
-        applied_at: st.applied_at,
-        platform: current_platform().to_string(),
-        supported: cfg!(any(target_os = "macos", target_os = "windows")),
+    {
+        win_impl::status(app)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        let mut status = CursorThemeStatus::new(CursorKind::External, Default::default());
+        status.code = Some(CursorCode::UnsupportedPlatform);
+        status
     }
 }
 
@@ -297,13 +405,19 @@ fn decode_b64_png(b64: &str) -> Result<Vec<u8>, String> {
 
 /// Builds a single 32-bit PNG-in-CUR binary frame (supported natively by Windows Vista+).
 #[cfg(any(target_os = "windows", test))]
-pub fn encode_cur_from_png(png_bytes: &[u8], width: u32, height: u32, hot_x: u32, hot_y: u32) -> Vec<u8> {
+pub fn encode_cur_from_png(
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    hot_x: u32,
+    hot_y: u32,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(22 + png_bytes.len());
     // ICONDIR (6 bytes)
     out.extend_from_slice(&0u16.to_le_bytes()); // idReserved
     out.extend_from_slice(&2u16.to_le_bytes()); // idType = 2 (.CUR)
     out.extend_from_slice(&1u16.to_le_bytes()); // idCount = 1
-    // ICONDIRENTRY (16 bytes)
+                                                // ICONDIRENTRY (16 bytes)
     out.push(if width >= 256 { 0 } else { width as u8 });
     out.push(if height >= 256 { 0 } else { height as u8 });
     out.push(0u8); // bColorCount
@@ -331,7 +445,9 @@ pub fn encode_ani_from_png_frames(
     }
     let n_frames = png_frames.len() as u32;
     // Windows ANI display rate is measured in jiffies (1/60 second)
-    let jiffies = ((frame_duration_ms as f64 / 1000.0) * 60.0).round().max(1.0) as u32;
+    let jiffies = ((frame_duration_ms as f64 / 1000.0) * 60.0)
+        .round()
+        .max(1.0) as u32;
 
     // Build LIST/fram payload
     let mut fram_body = Vec::new();
@@ -484,7 +600,9 @@ fn validate_windows_frames(payload: &CursorPackPayload) -> Result<Vec<Vec<u8>>, 
     if let Some(dpr) = payload.bitmap_dpr {
         let expected = ((f64::from(payload.size_px) * dpr).round() as u32).clamp(32, 256);
         if !(1.0..=2.0).contains(&dpr) || px != expected {
-            return Err("Windows cursor bitmap dimensions do not match the device pixel ratio".into());
+            return Err(
+                "Windows cursor bitmap dimensions do not match the device pixel ratio".into(),
+            );
         }
     }
     let mut encoded = vec![Vec::new(); CURSOR_SLOTS.len()];
@@ -589,7 +707,8 @@ mod mac_impl {
 
     #[link(name = "ImageIO", kind = "framework")]
     extern "C" {
-        fn CGImageSourceCreateWithData(data: CFDataRef, options: *const c_void) -> CGImageSourceRef;
+        fn CGImageSourceCreateWithData(data: CFDataRef, options: *const c_void)
+            -> CGImageSourceRef;
         fn CGImageSourceCreateImageAtIndex(
             isrc: CGImageSourceRef,
             index: usize,
@@ -620,7 +739,8 @@ mod mac_impl {
     }
 
     type FnMainConn = unsafe extern "C" fn() -> CGSConnectionID;
-    type FnGetDataSize = unsafe extern "C" fn(CGSConnectionID, *const c_char, *mut usize) -> CGError;
+    type FnGetDataSize =
+        unsafe extern "C" fn(CGSConnectionID, *const c_char, *mut usize) -> CGError;
     type FnCopyImages = unsafe extern "C" fn(
         CGSConnectionID,
         *const c_char,
@@ -678,8 +798,13 @@ mod mac_impl {
     impl CgsCursorApi {
         fn load() -> Result<Self, String> {
             unsafe {
-                let cg_path = CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics").unwrap();
-                let as_path = CString::new("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices").unwrap();
+                let cg_path =
+                    CString::new("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                        .unwrap();
+                let as_path = CString::new(
+                    "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+                )
+                .unwrap();
                 let h_cg = dlopen(cg_path.as_ptr(), RTLD_LAZY);
                 let h_as = dlopen(as_path.as_ptr(), RTLD_LAZY);
                 let handles = [h_cg, h_as];
@@ -711,7 +836,9 @@ mod mac_impl {
                     core_unregister_all: if p_unreg.is_null() {
                         None
                     } else {
-                        Some(std::mem::transmute::<*mut c_void, FnCoreUnregisterAll>(p_unreg))
+                        Some(std::mem::transmute::<*mut c_void, FnCoreUnregisterAll>(
+                            p_unreg,
+                        ))
                     },
                     core_set: if p_cset.is_null() {
                         None
@@ -950,7 +1077,8 @@ mod mac_impl {
                     return Err(format!("状态 {} 缺少 macOS 精灵图数据", slot.id));
                 }
 
-                let raw_ptrs: Vec<*const c_void> = cg_imgs.iter().map(|&p| p as *const c_void).collect();
+                let raw_ptrs: Vec<*const c_void> =
+                    cg_imgs.iter().map(|&p| p as *const c_void).collect();
                 let arr = CFArrayCreate(
                     ptr::null(),
                     raw_ptrs.as_ptr(),
@@ -1079,6 +1207,9 @@ mod win_impl;
 
 /* ==================== TAURI COMMANDS & WINDOW MANAGEMENT ==================== */
 
+const STUDIO_LABEL: &str = "cursor-studio";
+static TRAY_NOTICE: std::sync::Mutex<Option<CursorCode>> = std::sync::Mutex::new(None);
+
 pub fn spawn_guard(app: AppHandle) {
     #[cfg(target_os = "windows")]
     win_impl::spawn_guard(app);
@@ -1087,7 +1218,7 @@ pub fn spawn_guard(app: AppHandle) {
 }
 
 pub fn open_cursor_studio_inner(app: &AppHandle) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window("cursor-studio") {
+    if let Some(win) = app.get_webview_window(STUDIO_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.center();
@@ -1097,7 +1228,7 @@ pub fn open_cursor_studio_inner(app: &AppHandle) -> Result<(), String> {
 
     let win = WebviewWindowBuilder::new(
         app,
-        "cursor-studio",
+        STUDIO_LABEL,
         WebviewUrl::App("cursor-studio.html".into()),
     )
     .title("VibePaw · 鼠标指针美化")
@@ -1121,20 +1252,39 @@ pub async fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_cursor_theme_status(app: AppHandle) -> CursorThemeStatus {
-    build_status(&app)
+pub async fn get_cursor_theme_status(
+    app: AppHandle,
+    window: WebviewWindow,
+) -> Result<CursorThemeStatus, CursorCommandError> {
+    let studio = window.label() == STUDIO_LABEL;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut status = build_status(&app);
+        if studio {
+            status.notice = TRAY_NOTICE.lock().ok().and_then(|mut notice| notice.take());
+        }
+        status
+    })
+    .await
+    .map_err(|_| CursorCode::OperationFailed.into())
+}
+
+fn emit_status(app: &AppHandle) -> CursorThemeStatus {
+    let status = build_status(app);
+    let _ = app.emit("cursor-theme-changed", &status);
+    status
 }
 
 #[tauri::command]
 pub async fn apply_cursor_pack(
     app: AppHandle,
     payload: CursorPackPayload,
-) -> Result<CursorThemeStatus, String> {
+) -> Result<CursorThemeStatus, CursorCommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         {
-            let theme = accept_cursor_theme_id(&payload.pack_id)?;
-            mac_impl::apply(&payload)?;
+            let theme =
+                accept_cursor_theme_id(&payload.pack_id).map_err(|_| CursorCode::InvalidPack)?;
+            mac_impl::apply(&payload).map_err(|_| CursorCode::OperationFailed)?;
             crate::input_mac::try_reenable_tap();
             save_persisted(
                 &app,
@@ -1153,18 +1303,25 @@ pub async fn apply_cursor_pack(
         #[cfg(target_os = "windows")]
         win_impl::apply(&app, &payload)?;
 
-        let status = build_status(&app);
-        let _ = app.emit("cursor-theme-changed", &status);
-        Ok(status)
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        return Ok(emit_status(&app));
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (app, payload);
+            Err(CursorCode::UnsupportedPlatform.into())
+        }
     })
     .await
-    .map_err(|e| format!("应用指针任务异常: {e}"))?
+    .map_err(|_| CursorCode::OperationFailed)?
 }
 
-pub fn restore_system_cursors_inner(app: &AppHandle) -> Result<CursorThemeStatus, String> {
+pub fn restore_system_cursors_inner(
+    app: &AppHandle,
+) -> Result<CursorThemeStatus, CursorCommandError> {
     #[cfg(target_os = "macos")]
     {
-        mac_impl::restore()?;
+        mac_impl::restore().map_err(|_| CursorCode::OperationFailed)?;
         crate::input_mac::try_reenable_tap();
         save_persisted(app, &PersistedCursorState::default());
     }
@@ -1174,16 +1331,79 @@ pub fn restore_system_cursors_inner(app: &AppHandle) -> Result<CursorThemeStatus
         win_impl::restore(app)?;
     }
 
-    let status = build_status(app);
-    let _ = app.emit("cursor-theme-changed", &status);
-    Ok(status)
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    return Ok(emit_status(app));
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = app;
+        Err(CursorCode::UnsupportedPlatform.into())
+    }
 }
 
 #[tauri::command]
-pub async fn restore_system_cursors(app: AppHandle) -> Result<CursorThemeStatus, String> {
+pub async fn restore_system_cursors(
+    app: AppHandle,
+) -> Result<CursorThemeStatus, CursorCommandError> {
     tauri::async_runtime::spawn_blocking(move || restore_system_cursors_inner(&app))
         .await
-        .map_err(|e| format!("恢复指针任务异常: {e}"))?
+        .map_err(|_| CursorCode::OperationFailed)?
+}
+
+pub async fn restore_from_tray(app: AppHandle) {
+    let handle = app.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || restore_system_cursors_inner(&handle)).await;
+    let code = match result {
+        Ok(Ok(_)) => return,
+        Ok(Err(error)) => error.code,
+        Err(_) => CursorCode::OperationFailed,
+    };
+    if let Ok(mut notice) = TRAY_NOTICE.lock() {
+        *notice = Some(code);
+    }
+    if open_cursor_studio_inner(&app).is_ok() {
+        let _ = app.emit_to(STUDIO_LABEL, "cursor-restore-failed", ());
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn open_windows_cursor_settings(window: WebviewWindow) -> Result<(), CursorCommandError> {
+    recovery::require_studio(window.label())?;
+    win_impl::open_settings()?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn prepare_windows_cursor_recovery(
+    app: AppHandle,
+    window: WebviewWindow,
+    action: RecoveryAction,
+) -> Result<String, CursorCommandError> {
+    recovery::require_studio(window.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        win_impl::prepare_recovery(&app, action).map_err(Into::into)
+    })
+    .await
+    .map_err(|_| CursorCode::OperationFailed)?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub async fn commit_windows_cursor_recovery(
+    app: AppHandle,
+    window: WebviewWindow,
+    token: String,
+) -> Result<CursorThemeStatus, CursorCommandError> {
+    recovery::require_studio(window.label())?;
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        win_impl::commit_recovery(&app, &label, &token)?;
+        Ok(emit_status(&app))
+    })
+    .await
+    .map_err(|_| CursorCode::OperationFailed)?
 }
 
 #[cfg(target_os = "windows")]
@@ -1207,7 +1427,10 @@ mod tests {
         }
     }
 
-    fn assert_rejected_without_cursor_writes(invalid_state: CursorStateInput, expected_error: &str) {
+    fn assert_rejected_without_cursor_writes(
+        invalid_state: CursorStateInput,
+        expected_error: &str,
+    ) {
         let payload = CursorPackPayload {
             pack_id: "capybara".to_string(),
             pack_name: "Capybara".to_string(),
@@ -1268,15 +1491,29 @@ mod tests {
         png.extend_from_slice(&crc32fast::hash(&png[12..]).to_be_bytes());
         let frame = base64::engine::general_purpose::STANDARD.encode(png);
         let mut payload = CursorPackPayload {
-            pack_id: "naiwa".into(), pack_name: "Naiwa".into(), size_id: "md".into(),
-            size_px: 64, bitmap_px: Some(64), bitmap_dpr: Some(1.0), frame_count: 8,
+            pack_id: "naiwa".into(),
+            pack_name: "Naiwa".into(),
+            size_id: "md".into(),
+            size_px: 64,
+            bitmap_px: Some(64),
+            bitmap_dpr: Some(1.0),
+            frame_count: 8,
             frame_duration_ms: 135,
-            states: CURSOR_SLOTS.iter().rev().map(|slot| CursorStateInput {
-                hot_x: 63, hot_y: 63, frames_png: vec![frame.clone(); 8],
-                ..cursor_state(slot.id, slot.win_key)
-            }).collect(),
+            states: CURSOR_SLOTS
+                .iter()
+                .rev()
+                .map(|slot| CursorStateInput {
+                    hot_x: 63,
+                    hot_y: 63,
+                    frames_png: vec![frame.clone(); 8],
+                    ..cursor_state(slot.id, slot.win_key)
+                })
+                .collect(),
         };
-        for (slot, ani) in CURSOR_SLOTS.iter().zip(validate_windows_frames(&payload).unwrap()) {
+        for (slot, ani) in CURSOR_SLOTS
+            .iter()
+            .zip(validate_windows_frames(&payload).unwrap())
+        {
             assert_eq!(slot.ani_filename, format!("{}.ani", slot.id));
             assert_eq!(&ani[24..28], &8u32.to_le_bytes());
         }
@@ -1327,7 +1564,10 @@ mod tests {
         assert_eq!(cur[7], 64);
         assert_eq!(u16::from_le_bytes([cur[10], cur[11]]), 4);
         assert_eq!(u16::from_le_bytes([cur[12], cur[13]]), 3);
-        assert_eq!(u32::from_le_bytes([cur[14], cur[15], cur[16], cur[17]]), fake_png.len() as u32);
+        assert_eq!(
+            u32::from_le_bytes([cur[14], cur[15], cur[16], cur[17]]),
+            fake_png.len() as u32
+        );
         assert_eq!(u32::from_le_bytes([cur[18], cur[19], cur[20], cur[21]]), 22);
         assert_eq!(&cur[22..], &fake_png[..]);
         // PNG-in-CUR keeps the alpha channel. A DIB XOR/AND cursor would start
@@ -1375,7 +1615,6 @@ mod tests {
         assert_eq!(size_id_for_px(64), "md");
         assert_eq!(size_id_for_px(84), "lg");
         assert_eq!(size_id_for_px(72), "custom");
-
     }
 
     #[test]
@@ -1402,7 +1641,13 @@ mod tests {
     #[test]
     fn built_in_cursor_themes_are_accepted_and_illegal_ids_are_rejected() {
         for id in [
-            "capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei",
+            "capybara",
+            "rilakkuma",
+            "hellokitty",
+            "usagi",
+            "naiwa",
+            "dimo",
+            "xiaohei",
         ] {
             assert!(persisted_cache_dir_ok(id, &format!("{id}_64px")));
             assert_eq!(accept_cursor_theme_id(id).unwrap(), id);

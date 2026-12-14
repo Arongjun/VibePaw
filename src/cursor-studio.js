@@ -52,6 +52,88 @@ const btnSyncPet = document.getElementById("btn-sync-pet");
 const chkSyncPet = document.getElementById("chk-sync-pet");
 const btnRestore = document.getElementById("btn-restore");
 
+const recoveryCard = document.getElementById("cursor-recovery");
+const recoveryTitle = document.getElementById("recovery-title");
+const recoveryDetail = document.getElementById("recovery-detail");
+const recoveryHint = document.getElementById("recovery-hint");
+const recoveryAction = document.getElementById("recovery-action");
+const recoverySettings = document.getElementById("recovery-settings");
+const recoveryRecheck = document.getElementById("recovery-recheck");
+const recoveryReview = document.getElementById("recovery-review");
+const recoveryRisk = document.getElementById("recovery-risk");
+const recoveryCommit = document.getElementById("recovery-commit");
+const recoveryCancel = document.getElementById("recovery-cancel");
+
+const statusLabels = {
+  external: "当前：Windows 指针",
+  managed: "当前：已应用 VibePaw 动态指针",
+  recovering: "正在恢复指针状态…",
+  legacyRecoverable: "找到旧版指针备份",
+  residueNoBackup: "检测到 VibePaw 指针残留",
+  ownershipConflict: "检测到混合指针配置",
+  backupDamaged: "指针备份文件损坏",
+  storageUnavailable: "暂不支持当前存储路径",
+};
+
+const recoveryCopy = {
+  recovering: ["正在处理上次未完成的恢复", "暂时不能应用新指针。稍后重新检测；若你需要立即更换指针，可以先在 Windows 的「指针」页选好方案并点「应用」。"],
+  legacyRecoverable: ["先接回旧版指针", "找到了可安全尝试恢复的旧版备份。旧格式只记录文字，可能无法完全还原原方案；也可以先在 Windows 选择自己熟悉的方案。"],
+  residueNoBackup: ["为当前指针找一个新的起点", "这台电脑仍在引用 VibePaw 指针，但没有找到能安全恢复的原方案。可以在 Windows 选择原方案，或改用 Windows 内置指针。"],
+  ownershipConflict: ["先在 Windows 选好指针方案", "当前指针可能混有不同方案的设置，不能安全地自动覆盖。已有备份会保留。请在 Windows 的「指针」页选择原方案或系统方案，点「应用」后回到这里重新检测。"],
+  backupDamaged: ["保留旧文件，再处理新备份", "不能安全读取现有备份。请先在 Windows 的「指针」页选定要保留的方案，点「应用」，然后回来重新检测。不要删除旧文件。"],
+  storageUnavailable: ["在 Windows 中先恢复指针", "暂时无法安全读写指针备份。需要可写的本机 NTFS 存储；在修好存储路径或权限前，请在 Windows 自行选择指针方案。"],
+};
+
+const recoveryIntents = {
+  restoreLegacy: {
+    button: "恢复旧版备份（推荐）",
+    commit: "确认尝试恢复",
+    risk: "将尝试恢复旧备份中可验证的指针和方案名称。旧格式不能原样还原每一项；指针大小等辅助功能设置和旧备份文件都会保留。",
+    success: "已尝试恢复旧版指针，旧备份文件和指针大小设置已保留。",
+  },
+  resetBuiltIn: {
+    button: "改用 Windows 内置指针",
+    commit: "确认改用 Windows 内置指针",
+    risk: "只将 17 个指针槽改为 Windows 内置指针，保留指针大小等辅助功能设置。无法找回已缺失的旧指针方案，也不会自动重新应用 VibePaw。",
+    success: "已改用 Windows 内置指针。",
+  },
+  archiveDamaged: {
+    button: "归档损坏备份并重新建备份",
+    commit: "确认归档并重新建备份",
+    risk: "请确认已在 Windows 选好今后要保留的指针方案。损坏文件将另存归档，不会被删除，也不会改变你刚选好的指针。下次应用时才会备份这套方案。",
+    success: "损坏备份已归档，当前 Windows 指针未更改。",
+  },
+};
+
+const codeCopy = {
+  invalidPack: "这套指针暂时无法应用，请重新选择主题或尺寸。",
+  noOriginalBackup: "没有可恢复的原方案。请按恢复手记选择下一步。",
+  pendingRecovery: "上次恢复尚未完成。请稍后重新检测，或到 Windows 中选择方案。",
+  legacyBackupAvailable: "找到旧版备份。请在恢复手记中查看并确认。",
+  legacyBackupUnusable: "找到了旧文件，但不能安全地自动恢复。若原来使用第三方方案，请在 Windows 中选择。",
+  ownershipConflict: "无法确认当前指针的归属，系统指针和已有备份不会被这次操作覆盖。",
+  backupDamaged: "备份无法读取，请先在 Windows 选定要保留的方案。",
+  backupUnrecognized: "无法确认备份格式或版本，不能归档覆盖。可以用能读取该备份的版本恢复，或在 Windows 选择方案。",
+  storageUnavailable: "暂时无法安全访问指针备份。请检查本机存储与权限，或在 Windows 选择方案。",
+  registryUnavailable: "暂时无法读取 Windows 指针配置，请到系统设置核对，再重新检测。",
+  cacheUnavailable: "现有动画文件暂不可用。可先恢复原有指针，再重新应用。",
+  schemeNameInUse: "Windows 已有同名的自定义方案。它没有被覆盖，请试试其他主题。",
+  actionUnavailable: "此操作目前不可用，请重新检测后查看可用步骤。",
+  stateChanged: "指针或备份已经变化，没有执行确认的操作。请重新检测，再决定下一步。",
+  confirmationExpired: "本次确认已失效。请重新查看说明后再确认。",
+  settingsUnavailable: "未能打开指针设置。可以在 Windows 的「鼠标属性」中手动进入「指针」页。",
+  windowNotAllowed: "请在 VibePaw 指针工作室内执行此操作。",
+  unsupportedPlatform: "当前系统暂不支持应用动态指针，可以继续预览。",
+};
+
+function ownEntry(entries, key) {
+  return Object.hasOwn(entries, key) ? entries[key] : undefined;
+}
+
+function errorCopy(error, fallback) {
+  return ownEntry(codeCopy, error?.code) ?? fallback;
+}
+
 const urlPack = new URLSearchParams(location.search).get("pack");
 const savedPack = localStorage.getItem("vibepaw.cursor.pack");
 let activePack = getPackById(urlPack ?? savedPack) ?? getPackById("capybara");
@@ -62,6 +144,15 @@ let appliedStatus = null;
 let pendingResizePx = null;
 let selectedStateId = "normal";
 let busy = false;
+let applying = false;
+let statusUnavailable = false;
+let statusRead = 0;
+let statusTimer = null;
+let refreshAfterBusy = false;
+let recoveryChoice = null;
+let recoveryNotice = null;
+let openingSettings = false;
+let recheckAfterSettings = false;
 let frameIdx = 0;
 let activeDrawFrame = null;
 let loadGen = 0;
@@ -108,13 +199,81 @@ function setFeedback(text, tone = "") {
 
 function setBusy(nextBusy, label = null) {
   busy = nextBusy;
-  btnApply.disabled = nextBusy;
+  updateControls();
   if (btnSyncPet) btnSyncPet.disabled = nextBusy;
-  btnRestore.disabled = nextBusy;
   packTabsEl.querySelectorAll("button").forEach((b) => {
     b.disabled = nextBusy;
   });
   if (label != null) btnApplyText.textContent = label;
+  if (!nextBusy && refreshAfterBusy) {
+    refreshAfterBusy = false;
+    queueStatusRead();
+  }
+}
+
+function canApply() {
+  return !statusUnavailable && appliedStatus?.canApply === true;
+}
+
+function updateControls() {
+  btnApply.disabled = busy || Boolean(invoke && !canApply());
+  btnRestore.disabled = busy || Boolean(invoke && (statusUnavailable || !appliedStatus?.canRestoreOriginal));
+  renderRecovery();
+}
+
+function windowsStudio() {
+  return appliedStatus?.platform === "windows"
+    || (!appliedStatus && /^Win/i.test(navigator.userAgentData?.platform || navigator.platform || ""));
+}
+
+function allowsRecovery(action) {
+  return !statusUnavailable && windowsStudio() && appliedStatus?.recoveryActions?.includes(action);
+}
+
+function renderRecovery() {
+  const entry = !statusUnavailable && ownEntry(recoveryCopy, appliedStatus?.kind);
+  const show = invoke && (entry || statusUnavailable || recoveryNotice || appliedStatus?.code === "cacheUnavailable");
+  recoveryCard.hidden = !show;
+  if (!show) return;
+  recoveryTitle.textContent = entry?.[0] ?? (statusUnavailable ? "暂时无法读取指针状态" : "恢复指针遇到问题");
+  recoveryDetail.textContent = entry?.[1] ?? "重新检测当前状态，再选择下一步。";
+  const code = recoveryNotice ?? appliedStatus?.code;
+  let hint = code === "operationFailed"
+    ? "没有完成恢复。可以在系统设置中先选择方案，或重新检测当前指针。"
+    : ownEntry(codeCopy, code);
+  if (appliedStatus?.kind === "backupDamaged" && allowsRecovery("archiveDamaged")) {
+    hint = "确认 Windows 已换到要保留的方案后，可以保留损坏文件并重新建立备份。";
+  } else if (["pendingRecovery", "legacyBackupAvailable", "noOriginalBackup", "ownershipConflict"].includes(code)) {
+    hint = "";
+  }
+  recoveryHint.hidden = !hint;
+  recoveryHint.textContent = hint || "";
+
+  const action = Object.keys(recoveryIntents).find(allowsRecovery);
+  recoveryAction.hidden = !action;
+  recoveryAction.dataset.action = action || "";
+  recoveryAction.textContent = ownEntry(recoveryIntents, action)?.button ?? "";
+  recoveryAction.setAttribute("aria-expanded", String(Boolean(recoveryChoice)));
+  recoveryAction.disabled = busy || recoveryChoice?.action === action;
+  recoverySettings.hidden = !windowsStudio()
+    || !(statusUnavailable || allowsRecovery("openWindowsSettings"));
+  recoverySettings.disabled = busy || openingSettings;
+  recoveryRecheck.disabled = busy;
+  const intent = recoveryChoice && ownEntry(recoveryIntents, recoveryChoice.action);
+  recoveryReview.hidden = !intent;
+  if (intent) {
+    recoveryRisk.textContent = intent.risk;
+    recoveryCommit.textContent = recoveryChoice.token ? intent.commit : "正在核对备份…";
+  }
+  recoveryCommit.disabled = busy || !recoveryChoice?.token;
+  recoveryCancel.disabled = busy;
+}
+
+function clearRecoveryChoice(restoreFocus = false) {
+  if (!recoveryChoice) return;
+  recoveryChoice = null;
+  renderRecovery();
+  if (restoreFocus && !recoveryAction.hidden) recoveryAction.focus();
 }
 
 function renderBrandTile() {
@@ -198,12 +357,14 @@ async function selectPack(packId) {
 }
 
 function isCurrentPackActive() {
-  return !!(appliedStatus?.active && appliedStatus.packId === activePack.id);
+  return canApply() && appliedStatus?.kind === "managed" && appliedStatus.packId === activePack.id;
 }
 
 function updateLiveTip() {
   if (!sizeLiveTip) return;
-  if (isCurrentPackActive()) {
+  if (invoke && !canApply()) {
+    sizeLiveTip.textContent = "当前只能预览大小，不会更改系统指针。";
+  } else if (isCurrentPackActive()) {
     sizeLiveTip.textContent = appliedStatus.platform === "windows"
       ? "调整尺寸会重新生成并载入指针；实际显示大小由 Windows 和当前屏幕的缩放决定。"
       : "✨ 当前已启用：调整尺寸自动实时生效，无需再去系统设置";
@@ -295,17 +456,27 @@ function renderAllCanvases() {
 
 function applyStatusSnapshot(st) {
   if (!st) return;
+  statusRead += 1;
+  statusUnavailable = false;
+  clearRecoveryChoice();
   appliedStatus = st;
+  if (st.notice) recoveryNotice = st.notice;
+  if (!canApply()) pendingResizePx = null;
   if (st.platform === "macos") {
     platformBadge.textContent = "macOS 原生动态引擎";
   } else if (st.platform === "windows") {
     platformBadge.textContent = "Windows .ani 原生引擎 · 支持实时调大小";
   }
-  if (st.active) {
+  statusPill.textContent = st.kind === "external" && st.platform !== "windows"
+    ? (st.supported ? "当前：系统默认" : "仅预览 · 暂不支持系统应用")
+    : ownEntry(statusLabels, st.kind) ?? "暂时无法读取指针状态";
+  statusPill.classList.toggle("is-active", st.kind === "managed");
+  statusPill.classList.toggle("is-recovery", Boolean(ownEntry(recoveryCopy, st.kind)));
+  if (st.kind === "managed") {
     const sz = resolveCursorSize(st.sizePx || st.sizeId || "md");
     const sizeText = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
-    statusPill.textContent = `已应用 · ${st.packName || activePack.name} (${sizeText})`;
-    statusPill.classList.add("is-active");
+    const name = getPackById(st.packId)?.name;
+    if (name) statusPill.textContent = `当前：已应用 ${name}（${sizeText}）`;
     if (!busy && pendingResizePx == null && sz.px !== selectedSizePx) {
       selectedSizePx = sz.px;
       localStorage.setItem("vibepaw.cursor.sizePx", String(sz.px));
@@ -314,10 +485,57 @@ function applyStatusSnapshot(st) {
       updateLiveTip();
     }
   } else {
-    statusPill.textContent = "当前：系统默认";
-    statusPill.classList.remove("is-active");
     updateLiveTip();
   }
+  updateControls();
+}
+
+async function refreshStatus({ initial = false, explicit = false } = {}) {
+  if (!invoke) return;
+  clearRecoveryChoice();
+  if (explicit) recoveryNotice = null;
+  const read = ++statusRead;
+  try {
+    const status = await invoke("get_cursor_theme_status");
+    if (read !== statusRead) {
+      if (status?.notice) {
+        recoveryNotice = status.notice;
+        renderRecovery();
+      }
+      return;
+    }
+    if (!status || !ownEntry(statusLabels, status.kind)) throw new Error();
+    applyStatusSnapshot(status);
+    if (initial && !urlPack && status.kind === "managed" && status.packId && status.packId !== activePack.id) {
+      void selectPack(status.packId);
+    }
+    if (explicit) setFeedback("已重新检测当前指针。", "ok");
+  } catch {
+    if (read !== statusRead) return;
+    statusUnavailable = true;
+    pendingResizePx = null;
+    statusPill.textContent = "暂时无法读取指针状态";
+    statusPill.classList.remove("is-active");
+    statusPill.classList.add("is-recovery");
+    updateLiveTip();
+    updateControls();
+  }
+}
+
+function queueStatusRead() {
+  if (!invoke) return;
+  clearRecoveryChoice();
+  statusRead += 1;
+  if (busy) {
+    refreshAfterBusy = true;
+    return;
+  }
+  if (statusTimer != null) return;
+  statusTimer = setTimeout(() => {
+    statusTimer = null;
+    if (busy) refreshAfterBusy = true;
+    else void refreshStatus();
+  }, 100);
 }
 
 async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}) {
@@ -325,9 +543,11 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
     setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中点击「一键应用指针」。", "err");
     return;
   }
+  if (busy || !canApply()) return;
   const pack = activePack;
   const sz = resolveCursorSize(selectedSizePx);
   const sizeLabel = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;
+  applying = true;
   setBusy(true, reason === "resize" ? "正在调整大小…" : "正在渲染 17 种动画…");
   setFeedback(
     reason === "resize"
@@ -345,6 +565,7 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
           : `正在渲染第 ${done}/${total} 种指针动作（${st.num} ${st.zh}）…`
       );
     });
+    if (!canApply()) return;
     btnApplyText.textContent = "正在应用到系统…";
     const status = await invoke("apply_cursor_pack", { payload });
     const shouldSyncPet = syncPet && chkSyncPet?.checked;
@@ -364,10 +585,13 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
       shouldSyncPet && !petSwitched ? "err" : "ok"
     );
   } catch (err) {
-    const status = await invoke("get_cursor_theme_status").catch(() => null);
-    if (status) applyStatusSnapshot(status);
-    setFeedback(`${reason === "resize" ? "调整大小失败" : "应用失败"}：${String(err)}`, "err");
+    pendingResizePx = null;
+    await refreshStatus();
+    setFeedback(errorCopy(err, reason === "resize"
+      ? "未能调整指针大小，请核对系统指针状态。"
+      : "未能应用指针，请查看当前状态和恢复手记。"), "err");
   } finally {
+    applying = false;
     setBusy(false, "一键应用指针");
     if (pendingResizePx != null) {
       const nextPx = pendingResizePx;
@@ -394,7 +618,9 @@ function commitSizeSelection(nextPx) {
   localStorage.setItem("vibepaw.cursor.size", sz.id);
   updateSizeUi();
 
+  if (invoke && !canApply()) return;
   if (invoke && busy) {
+    if (!applying) return;
     pendingResizePx = sz.px;
     setFeedback(`已排队调整为 ${sz.px}px，当前步骤完成后立即生效…`);
     return;
@@ -418,8 +644,73 @@ async function handleSyncPet() {
   try {
     await invoke("switch_pet_skin", { skin: pack.petSkin });
     setFeedback(`已将桌面 3D 键鼠宠切换为「${pack.name}」${pack.petEmoji}，现在是完整同 IP 桌搭啦！`, "ok");
-  } catch (err) {
-    setFeedback(`切换桌宠失败：${String(err)}`, "err");
+  } catch {
+    setFeedback("未能切换桌宠，请重试。", "err");
+  }
+}
+
+async function beginRecovery(action) {
+  const intent = ownEntry(recoveryIntents, action);
+  if (busy || !intent || !allowsRecovery(action) || recoveryChoice) return;
+  const choice = { action, token: null };
+  recoveryChoice = choice;
+  renderRecovery();
+  recoveryCancel.focus();
+  try {
+    const token = await invoke("prepare_windows_cursor_recovery", { action });
+    if (recoveryChoice !== choice) return;
+    choice.token = token;
+    renderRecovery();
+  } catch (error) {
+    if (recoveryChoice !== choice) return;
+    await showRecoveryFailure(error);
+  }
+}
+
+async function showRecoveryFailure(error) {
+  const code = ownEntry(codeCopy, error?.code) ? error.code : "operationFailed";
+  recoveryNotice = code;
+  await refreshStatus();
+  setFeedback(errorCopy(error, "未能完成恢复。请查看恢复手记。"), "err");
+}
+
+async function commitRecoveryChoice() {
+  if (busy || !recoveryChoice?.token || !allowsRecovery(recoveryChoice.action)) return;
+  const { action, token } = recoveryChoice;
+  clearRecoveryChoice();
+  pendingResizePx = null;
+  setBusy(true);
+  setFeedback("正在按确认的方式恢复指针…");
+  try {
+    const status = await invoke("commit_windows_cursor_recovery", { token });
+    recoveryNotice = null;
+    applyStatusSnapshot(status);
+    const next = status.canApply ? "可以按需点击「一键应用指针」。" : "请查看最新的指针状态。";
+    setFeedback(`${recoveryIntents[action].success}${next}`, "ok");
+    feedbackBar.focus();
+  } catch (error) {
+    await showRecoveryFailure(error);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function openWindowsSettings() {
+  if (busy || openingSettings || !windowsStudio()) return;
+  clearRecoveryChoice();
+  openingSettings = true;
+  renderRecovery();
+  try {
+    recheckAfterSettings = true;
+    await invoke("open_windows_cursor_settings");
+    setFeedback("请在 Windows 的「指针」页选好方案并点「应用」，然后回来重新检测。");
+  } catch (error) {
+    recheckAfterSettings = false;
+    recoveryNotice = "settingsUnavailable";
+    setFeedback(errorCopy(error, codeCopy.settingsUnavailable), "err");
+  } finally {
+    openingSettings = false;
+    renderRecovery();
   }
 }
 
@@ -430,14 +721,20 @@ async function handleRestore() {
     setFeedback("当前处于浏览器预览模式，请在 VibePaw 桌面应用中恢复原来的指针。", "err");
     return;
   }
+  if (statusUnavailable || !appliedStatus?.canRestoreOriginal) return;
+  if (appliedStatus.kind === "legacyRecoverable") {
+    await beginRecovery("restoreLegacy");
+    return;
+  }
   setBusy(true);
   setFeedback("正在恢复应用前的鼠标指针…");
   try {
     const status = await invoke("restore_system_cursors");
+    recoveryNotice = null;
     applyStatusSnapshot(status);
     setFeedback("已停用 VibePaw 指针。若你已在系统中另选方案，将保留该方案。", "ok");
   } catch (err) {
-    setFeedback(`恢复失败：${String(err)}`, "err");
+    await showRecoveryFailure(err);
   } finally {
     pendingResizePx = null;
     setBusy(false, "一键应用指针");
@@ -464,6 +761,11 @@ if (sizeSlider) {
 btnApply.addEventListener("click", handleApply);
 if (btnSyncPet) btnSyncPet.addEventListener("click", handleSyncPet);
 btnRestore.addEventListener("click", handleRestore);
+recoveryAction.addEventListener("click", () => beginRecovery(recoveryAction.dataset.action));
+recoveryCancel.addEventListener("click", () => clearRecoveryChoice(true));
+recoveryCommit.addEventListener("click", commitRecoveryChoice);
+recoverySettings.addEventListener("click", openWindowsSettings);
+recoveryRecheck.addEventListener("click", () => refreshStatus({ explicit: true }));
 
 buildPackTabs();
 buildGrid();
@@ -507,15 +809,16 @@ window.addEventListener("focus", scheduleStudioTick);
 window.addEventListener("blur", scheduleStudioTick);
 scheduleStudioTick();
 
-listen("cursor-theme-changed", (e) => applyStatusSnapshot(e.payload));
-
 if (invoke) {
-  invoke("get_cursor_theme_status")
-    .then((st) => {
-      applyStatusSnapshot(st);
-      if (!urlPack && st?.active && st.packId && st.packId !== activePack.id) {
-        selectPack(st.packId);
-      }
-    })
-    .catch(() => {});
+  void listen("cursor-theme-changed", queueStatusRead);
+  void listen("cursor-restore-failed", queueStatusRead);
+  window.addEventListener("focus", () => {
+    if (!windowsStudio() && !recheckAfterSettings) return;
+    recheckAfterSettings = false;
+    queueStatusRead();
+  });
+  void refreshStatus({ initial: true });
+} else {
+  statusPill.textContent = "浏览器预览";
+  updateControls();
 }

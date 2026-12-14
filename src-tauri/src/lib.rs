@@ -2304,10 +2304,7 @@ pub fn run() {
                         return;
                     }
                     if id == "action:cursor-restore" {
-                        let h = app.clone();
-                        tauri::async_runtime::spawn_blocking(move || {
-                            let _ = cursor_theme::restore_system_cursors_inner(&h);
-                        });
+                        tauri::async_runtime::spawn(cursor_theme::restore_from_tray(app.clone()));
                         return;
                     }
                     if id == "action:workshop-open" {
@@ -2555,6 +2552,12 @@ pub fn run() {
             cursor_theme::get_cursor_theme_status,
             cursor_theme::apply_cursor_pack,
             cursor_theme::restore_system_cursors,
+            #[cfg(target_os = "windows")]
+            cursor_theme::open_windows_cursor_settings,
+            #[cfg(target_os = "windows")]
+            cursor_theme::prepare_windows_cursor_recovery,
+            #[cfg(target_os = "windows")]
+            cursor_theme::commit_windows_cursor_recovery,
             switch_pet_skin,
             get_app_version,
             get_obs_url,
