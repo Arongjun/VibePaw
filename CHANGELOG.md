@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.3] - 2026-12-14
+
+### 中文
+
+- **7 套 × 17 态原生动态光标与光标工坊互动升级**：全部 7 款内置角色（水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Hello Kitty、轻松熊、小黑）配齐 17 态原生动态光标。新增光标工坊互动试玩区。菜单与官网同步显示 7 套动态光标，并兼容旧版 5 套 Windows 恢复备份。
+- **圣诞奶蛙 V7 体验定版与向上/向右追视增强**：整合圣诞奶蛙 V7 造型与帽尖落雪彩蛋，增强抬头、右转与右上方指针追视。指针停住约 3.5 秒后平滑回到待机，打字与密码捂眼仍然优先。
+- **拖窗逐段抖雪与桌面交互优化**：单次快拖不再清空积雪；快速左右往返约 0.63 秒逐段脱落积雪。飘雪面板新增桌面图标留白选项，并同步优化双平台快捷键提示与窗口遮挡、缩放。
+- **本地「键鼠自检」与官网下载防回退**：控制中心顶部新增「试一下」键鼠自检，零新增系统权限，绝不记录或上传键名，隐私与密码护盾保持保护。官网与工坊在镜像滞后时清晰显示「镜像待同步」，绝不把 GitHub 官方安装包降级。
+- **Windows 底层安全与稳定性加固**：`safe_fs` 改为真实卷 GUID 根逐段句柄锚定，并兼容 verbatim 盘符，防止高祖先 junction 越界建目录。`token_stats` 优化 Windows SHA-256 预算，`input_win` 升级支持 UIA2。
+
+### English
+
+- **Seven packs × 17 native animated cursor states, plus a more interactive Cursor Workshop**: All seven built-in characters (Capybara Lulu, Santa Naiwa, Dimo, Usagi, Hello Kitty, Rilakkuma, and Xiaohei) now ship a full 17-state native animated cursor. Adds an interactive try-it area in the Cursor Workshop. The menu and website both show all seven animated packs, and Windows restore still accepts a backup from the previous five packs.
+- **Santa Naiwa V7 experience lock-in, with stronger upward and rightward gaze**: Brings in the Santa Naiwa V7 look and the hat-tip snowfall easter egg, and strengthens looking up, turning right, and tracking a pointer toward the upper right. After the pointer rests for about 3.5 seconds, the pet eases back to idle. Typing and the password eye-cover still take priority.
+- **Segmented snow-shed while dragging windows, and desktop interaction polish**: One quick drag no longer clears the snowbank. Fast left-right passes of about 0.63 seconds shed accumulated snow in segments. The snow panel adds a desktop-icon margin option, and both platforms get clearer shortcut hints plus window occlusion and scaling fixes.
+- **Local keyboard-and-mouse self-check, and downloads that never roll back**: The Control Center header adds a "Try it" input self-check. It requests no new system permissions, never records or uploads key names, and stays behind the privacy and password shields. When a mirror lags, the website and Workshop show "Mirror syncing" (「镜像待同步」) and never downgrade the official GitHub installer.
+- **Windows low-level security and stability hardening**: `safe_fs` now anchors directory creation to per-segment handles on the real volume GUID root and accepts verbatim drive prefixes, so a high ancestor junction cannot escape and create directories outside the root. `token_stats` tightens the Windows SHA-256 budget, and `input_win` adds UIA2 support.
+
 ## [1.9.2] - 2026-12-13
 
 ### 中文
