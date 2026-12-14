@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::cache::{self, Access, Draft, Identity, JournalFs, Pinned, RelativeFs, Segment};
-use super::journal::{self, Active, ApplyChange, Journal, RawValue, Snapshot, Staging};
+use super::journal::{
+    self, Active, ApplyChange, Journal, RawValue, Registry, RegistryInstall, RegistryValue,
+    Snapshot, Staging, TransactionError,
+};
 use super::recovery::{
     self, Baseline, Confirmation, Decision, LegacyBackup, Modern, SlotEvidence, LEGACY_FILES,
     SCHEME_NAMES,
@@ -13,11 +16,11 @@ use super::{
     CURSOR_THEME_IDS,
 };
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -89,7 +92,7 @@ impl Key {
         Ok(Some(Self(key)))
     }
 
-    fn for_write(path: PCWSTR, started: &Cell<bool>) -> Result<Self, String> {
+    fn for_write(path: PCWSTR) -> Result<Self, String> {
         if let Some(key) = Self::open(path, KEY_SET_VALUE)? {
             return Ok(key);
         }
@@ -109,7 +112,6 @@ impl Key {
         }
         .ok()
         .map_err(|e| format!("Could not create cursor registry key: {e}"))?;
-        started.set(true);
         Ok(Self(key))
     }
 
@@ -135,7 +137,7 @@ impl Key {
         }
         let mut kind = REG_VALUE_TYPE(0);
         let mut raw = vec![0; size as usize];
-        unsafe {
+        let status = unsafe {
             RegQueryValueExW(
                 key.0,
                 name_ptr,
@@ -144,9 +146,13 @@ impl Key {
                 Some(raw.as_mut_ptr()),
                 Some(&mut size),
             )
+        };
+        if is_missing(status) {
+            return Ok(RawValue::default());
         }
-        .ok()
-        .map_err(|e| format!("Could not read cursor value {name:?}: {e}"))?;
+        status
+            .ok()
+            .map_err(|e| format!("Could not read cursor value {name:?}: {e}"))?;
         raw.truncate(size as usize);
         Ok(RawValue {
             present: true,
@@ -222,124 +228,57 @@ fn reload_cursors(rollback: bool) -> Result<(), String> {
     .map_err(|e| format!("Could not reload Windows cursors: {e}"))
 }
 
-fn install(expected: &Snapshot, requested: &Snapshot, rollback: bool) -> Result<(), String> {
-    install_tracked(expected, requested, rollback, &Cell::new(false))
+fn install() -> impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError> {
+    let mut transaction = RegistryInstall::default();
+    move |expected, requested, rollback| {
+        transaction.run(&mut WindowsRegistry, expected, requested, rollback, || {
+            Ok(())
+        })
+    }
 }
 
-fn install_tracked(
-    expected: &Snapshot,
-    requested: &Snapshot,
-    rollback: bool,
-    started: &Cell<bool>,
-) -> Result<(), String> {
-    let before = snapshot()?;
-    let target;
-    let desired = if rollback {
-        let Some(merged) = requested.rollback_target(expected, &before) else {
-            // The user changed cursors after the failure (possibly while VibePaw was closed).
-            return Ok(());
-        };
-        target = merged;
-        &target
-    } else if before == *expected {
-        requested
-    } else {
-        return Err("Windows cursors changed while the new scheme was being prepared".into());
-    };
-    let mut first_error = None;
-    let mut write = |path, group: &[(&str, &RawValue, &RawValue)]| -> Result<bool, String> {
-        if !group.iter().any(|(_, old, new)| old != new) {
-            return Ok(false);
-        }
-        let result = (|| {
-            let key = Key::for_write(path, started)?;
-            let read = Key::open(path, KEY_QUERY_VALUE)?;
-            for &(name, old, new) in group {
-                if old != new {
-                    let result = Key::read(read.as_ref(), name).and_then(|current| {
-                        if current != *old {
-                            return Err(format!(
-                                "Windows cursor value {name:?} changed during the transaction"
-                            ));
-                        }
-                        key.write(name, new)?;
-                        started.set(true);
-                        Ok(())
-                    });
-                    if let Err(err) = result {
-                        if !rollback {
-                            return Err(err);
-                        }
-                        first_error.get_or_insert(err);
-                    }
-                }
-            }
+struct WindowsRegistry;
+
+fn registry_location(value: RegistryValue) -> (PCWSTR, &'static str) {
+    match value {
+        RegistryValue::Slot(i) => (CURSORS, CURSOR_SLOTS[i].win_key),
+        RegistryValue::Scheme(i) => (SCHEMES, SCHEME_NAMES[i]),
+        RegistryValue::BaseSize => (CURSORS, "CursorBaseSize"),
+        RegistryValue::Source => (CURSORS, "Scheme Source"),
+        RegistryValue::Name => (CURSORS, ""),
+        RegistryValue::AccessibilitySize => (ACCESSIBILITY, "CursorSize"),
+    }
+}
+
+impl Registry for WindowsRegistry {
+    fn snapshot(&mut self) -> Result<Snapshot, String> {
+        snapshot()
+    }
+
+    fn read(&mut self, value: RegistryValue) -> Result<RawValue, String> {
+        let (path, name) = registry_location(value);
+        Key::read(Key::open(path, KEY_QUERY_VALUE)?.as_ref(), name)
+    }
+
+    fn write(&mut self, value: RegistryValue, raw: &RawValue) -> Result<(), String> {
+        // Win32 HKCU has no per-value compare-and-swap. The snapshot and immediate
+        // per-value reads reject observable drift; they cannot lock out other writers.
+        let (path, name) = registry_location(value);
+        Key::for_write(path)?.write(name, raw)
+    }
+
+    fn sync(&mut self, reload: bool, rollback: bool) -> Result<(), String> {
+        let refresh = if reload {
+            reload_cursors(rollback)
+        } else {
             Ok(())
-        })();
-        if let Err(err) = result {
-            if !rollback {
-                return Err(err);
-            }
-            first_error.get_or_insert(err);
-        }
-        Ok(true)
-    };
-    let mut cursors = Vec::with_capacity(CURSOR_SLOTS.len() + 3);
-    cursors.extend(
-        CURSOR_SLOTS
-            .iter()
-            .enumerate()
-            .map(|(i, slot)| (slot.win_key, &before.slots[i], &desired.slots[i])),
-    );
-    cursors.extend([
-        ("CursorBaseSize", &before.base_size, &desired.base_size),
-        ("Scheme Source", &before.source, &desired.source),
-        ("", &before.name, &desired.name),
-    ]);
-    let schemes: Vec<_> = SCHEME_NAMES
-        .iter()
-        .enumerate()
-        .map(|(i, name)| (*name, &before.schemes[i], &desired.schemes[i]))
-        .collect();
-    // Publish the new scheme before selecting it. Remove old references only after the
-    // new active slots have been written; no files are deleted until the journal commits.
-    let added: Vec<_> = schemes
-        .iter()
-        .copied()
-        .filter(|(_, _, new)| new.present)
-        .collect();
-    let deleted: Vec<_> = schemes
-        .iter()
-        .copied()
-        .filter(|(_, _, new)| !new.present)
-        .collect();
-    let added = write(SCHEMES, &added)?;
-    let changed = write(CURSORS, &cursors)?;
-    let size_changed = write(
-        ACCESSIBILITY,
-        &[(
-            "CursorSize",
-            &before.accessibility_size,
-            &desired.accessibility_size,
-        )],
-    )?;
-    let removed = write(SCHEMES, &deleted)?;
-    if let Some(err) = first_error {
-        return Err(err);
-    }
-    if changed || size_changed || rollback {
-        reload_cursors(rollback)?;
-    }
-    if snapshot()? != *desired {
-        return Err("Windows cursor registry did not match the transaction after reload".into());
-    }
-    if changed || size_changed || added || removed || rollback {
+        };
         // Retiring an old generation is safe only after HKCU is durable, not just readable.
-        unsafe { RegFlushKey(HKEY_CURRENT_USER) }
+        let flush = unsafe { RegFlushKey(HKEY_CURRENT_USER) }
             .ok()
-            .map_err(|e| format!("Could not flush Windows cursor values: {e}"))?;
+            .map_err(|e| format!("Could not flush Windows cursor values: {e}"));
+        refresh.and(flush)
     }
-    Ok(())
 }
 
 struct Store {
@@ -350,7 +289,7 @@ struct Store {
     root: PathBuf,
     created_app_dir: bool,
     created_cache_dir: bool,
-    journal_id: Cell<Option<Identity>>,
+    journal_file: RefCell<Option<Pinned<File>>>,
     _lock: Option<File>,
     _mutex: Option<ProfileMutex>,
 }
@@ -392,12 +331,38 @@ struct PinnedBytes {
     bytes: Vec<u8>,
 }
 
+fn read_pinned(
+    file: &Pinned<File>,
+    limit: u64,
+    too_large: CursorCode,
+) -> Result<Vec<u8>, CursorCode> {
+    let mut handle = &file.handle;
+    handle.seek(SeekFrom::Start(0)).map_err(storage_error)?;
+    let mut bytes = Vec::new();
+    handle
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(storage_error)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large);
+    }
+    file.verify(&WindowsFs).map_err(storage_error)?;
+    Ok(bytes)
+}
+
 impl PinnedBytes {
     fn stamp(&self) -> FileStamp {
         FileStamp {
             identity: self.file.identity(),
             digest: Sha256::digest(&self.bytes).into(),
         }
+    }
+
+    fn verify_contents(&self, limit: u64) -> Result<(), CursorCode> {
+        if read_pinned(&self.file, limit, CursorCode::StateChanged)? != self.bytes {
+            return Err(CursorCode::StateChanged);
+        }
+        Ok(())
     }
 }
 
@@ -428,6 +393,12 @@ impl Store {
             let journal = match &modern {
                 Ok(file) => decode(file.as_ref()),
                 Err(CursorCode::BackupUnrecognized) => Err(CursorCode::BackupUnrecognized),
+                Err(CursorCode::PendingRecovery) => {
+                    return Ok(windows_status(
+                        Decision::new(CursorKind::Recovering, Some(CursorCode::PendingRecovery)),
+                        Default::default(),
+                    ));
+                }
                 Err(code) => return Err(*code),
             };
             let plan = store.plan(&live, journal.as_ref().map_err(|err| *err), false)?;
@@ -502,7 +473,7 @@ impl Store {
             root: app_data.join("cursors"),
             created_app_dir: false,
             created_cache_dir: false,
-            journal_id: Cell::new(None),
+            journal_file: RefCell::new(None),
             _lock,
             _mutex,
         })
@@ -510,22 +481,88 @@ impl Store {
 
     fn open(app_data: &Path, create_lock: bool) -> Result<(Self, Journal), CursorCode> {
         let store = Self::layout(app_data, Some(create_lock))?;
-        // A previous process may have exited immediately after a rename.
-        // Confirm the journal we actually read before recovery touches HKCU.
-        let file = store.modern(Access::JournalRecovery)?;
-        let mut journal = decode(file.as_ref())?;
-        store
-            .journal_id
-            .set(file.as_ref().map(|file| file.file.identity()));
-        if let Some(file) = file {
-            store.confirm_publication(&file)?;
-        }
+        let mut journal = store.load_writable_journal()?;
         if journal.pending.is_some() {
             journal
-                .recover(|journal| store.save_journal(journal, &mut false), install)
+                .recover(|journal| store.save_journal(journal, &mut false), install())
                 .map_err(|_| CursorCode::PendingRecovery)?;
         }
         Ok((store, journal))
+    }
+
+    fn load_writable_journal(&self) -> Result<Journal, CursorCode> {
+        let mut file = self.read_file(
+            JOURNAL,
+            Access::JournalArchive,
+            MAX_JOURNAL_BYTES,
+            CursorCode::BackupUnrecognized,
+        )?;
+        if let Some(profile) = self.profile() {
+            if let Some((name, id)) = cache::journal_rollover(&WindowsFs, profile)
+                .map_err(|_| CursorCode::PendingRecovery)?
+            {
+                // A distinct destination may belong to a concurrent writer.
+                // Neither backup is authoritative enough to discard the other.
+                if file.as_ref().is_some_and(|current| {
+                    name != cache::journal_rollover_name(current.file.identity())
+                }) {
+                    return Err(CursorCode::PendingRecovery);
+                }
+                let old = cache::open_child(
+                    &WindowsFs,
+                    profile,
+                    &name,
+                    false,
+                    Access::JournalArchive,
+                    Some(id),
+                )
+                .map_err(|_| CursorCode::PendingRecovery)?
+                .ok_or(CursorCode::PendingRecovery)?;
+                if let Some(current) = &file {
+                    decode(Some(current))?;
+                    self.confirm_publication(&current.file)?;
+                    self.verify_journal_entry(Some(&current.file))
+                        .map_err(|_| CursorCode::PendingRecovery)?;
+                    // The new file is durable; keep the interrupted checkpoint as an archive.
+                    cache::archive_journal(
+                        &WindowsFs,
+                        profile,
+                        &old,
+                        &name,
+                        &journal_archive_name("interrupted"),
+                    )
+                    .map_err(|_| CursorCode::PendingRecovery)?;
+                } else {
+                    let old = PinnedBytes {
+                        bytes: read_pinned(
+                            &old,
+                            MAX_JOURNAL_BYTES,
+                            CursorCode::BackupUnrecognized,
+                        )?,
+                        file: old,
+                    };
+                    decode(Some(&old))?;
+                    cache::archive_journal(
+                        &WindowsFs,
+                        profile,
+                        &old.file,
+                        &name,
+                        &Segment::literal(JOURNAL),
+                    )
+                    .map_err(|_| CursorCode::PendingRecovery)?;
+                    file = Some(old);
+                }
+            }
+        }
+        let journal = decode(file.as_ref())?;
+        if let Some(record) = file {
+            // Recovery is allowed only after a barrier on the object we decoded.
+            self.confirm_publication(&record.file)?;
+            self.verify_journal_entry(Some(&record.file))
+                .map_err(|_| CursorCode::PendingRecovery)?;
+            self.journal_file.replace(Some(record.file));
+        }
+        Ok(journal)
     }
 
     fn profile(&self) -> Option<&Pinned<File>> {
@@ -555,20 +592,20 @@ impl Store {
         else {
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        (&file.handle)
-            .take(limit + 1)
-            .read_to_end(&mut bytes)
-            .map_err(storage_error)?;
-        if bytes.len() as u64 > limit {
-            return Err(too_large);
-        }
-        file.verify(&WindowsFs).map_err(storage_error)?;
+        let bytes = read_pinned(&file, limit, too_large)?;
         profile.verify(&WindowsFs).map_err(storage_error)?;
         Ok(Some(PinnedBytes { file, bytes }))
     }
 
     fn modern(&self, access: Access) -> Result<Option<PinnedBytes>, CursorCode> {
+        if let Some(profile) = self.profile() {
+            if cache::journal_rollover(&WindowsFs, profile)
+                .map_err(|_| CursorCode::PendingRecovery)?
+                .is_some()
+            {
+                return Err(CursorCode::PendingRecovery);
+            }
+        }
         self.read_file(
             JOURNAL,
             access,
@@ -577,27 +614,26 @@ impl Store {
         )
     }
 
-    fn confirm_publication(&self, file: &PinnedBytes) -> Result<(), CursorCode> {
+    fn confirm_publication(&self, file: &Pinned<File>) -> Result<(), CursorCode> {
         WindowsFs
-            .flush_published_journal(&file.file.handle)
+            .flush_published_journal(&file.handle)
             .map_err(storage_error)?;
-        file.file.verify(&WindowsFs).map_err(storage_error)?;
+        file.verify(&WindowsFs).map_err(storage_error)?;
         cache::verify_chain(&WindowsFs, &self.chain).map_err(storage_error)
     }
 
     fn archive_confirmed(&self, source: &PinnedBytes, category: &str) -> Result<(), CursorCode> {
         let profile = self.profile().ok_or(CursorCode::StateChanged)?;
-        let archive = Segment::literal(&format!(
-            "windows-cursor-journal.{category}-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
         cache::verify_chain(&WindowsFs, &self.chain).map_err(storage_error)?;
+        source.verify_contents(MAX_JOURNAL_BYTES)?;
+        self.verify_journal_entry(Some(&source.file))
+            .map_err(|_| CursorCode::StateChanged)?;
         cache::archive_journal(
             &WindowsFs,
             profile,
             &source.file,
             &Segment::literal(JOURNAL),
-            &archive,
+            &journal_archive_name(category),
         )
         .map_err(storage_error)
     }
@@ -635,7 +671,7 @@ impl Store {
 
     fn verify_recovery_files(
         &self,
-        modern: Option<&PinnedBytes>,
+        modern: Option<&Pinned<File>>,
         legacy: &LegacyFiles,
     ) -> Result<(), CursorCode> {
         cache::verify_chain(&WindowsFs, &self.chain).map_err(storage_error)?;
@@ -657,7 +693,11 @@ impl Store {
             };
         };
         for (record, name) in std::iter::once(modern)
-            .chain(legacy.iter().map(Option::as_ref))
+            .chain(
+                legacy
+                    .iter()
+                    .map(|file| file.as_ref().map(|file| &file.file)),
+            )
             .zip(std::iter::once(JOURNAL).chain(LEGACY_FILES))
         {
             let found = cache::open_child(
@@ -669,11 +709,11 @@ impl Store {
                 None,
             )
             .map_err(storage_error)?;
-            if found.as_ref().map(Pinned::identity) != record.map(|r| r.file.identity()) {
+            if found.as_ref().map(Pinned::identity) != record.map(Pinned::identity) {
                 return Err(CursorCode::StateChanged);
             }
             if let Some(record) = record {
-                record.file.verify(&WindowsFs).map_err(storage_error)?;
+                record.verify(&WindowsFs).map_err(storage_error)?;
             }
         }
         Ok(())
@@ -721,26 +761,41 @@ impl Store {
             .get(self.app_index)
             .ok_or("Missing verified cursor journal directory")?;
         let target = Segment::literal(JOURNAL);
-        let existing = cache::open_child(
+        let mut current = self.journal_file.borrow_mut();
+        self.verify_journal_entry(current.as_ref())?;
+        let file = journal.publish(
             &WindowsFs,
             profile,
             &target,
-            false,
-            Access::VerifyEntry,
-            None,
-        )?
-        .map(|file| file.identity());
-        if existing != self.journal_id.get() {
-            return Err("Cursor journal changed before publication".into());
-        }
-        let id = journal.publish(
-            &WindowsFs,
-            profile,
-            &target,
-            existing.is_some(),
+            current.as_ref(),
             published_on_disk,
         )?;
-        self.journal_id.set(Some(id));
+        *current = Some(file);
+        Ok(())
+    }
+
+    fn verify_journal_entry(&self, expected: Option<&Pinned<File>>) -> Result<(), String> {
+        let actual = if let Some(profile) = self.profile() {
+            cache::open_child(
+                &WindowsFs,
+                profile,
+                &Segment::literal(JOURNAL),
+                false,
+                Access::VerifyEntry,
+                None,
+            )?
+            .map(|file| file.identity())
+        } else {
+            None
+        };
+        if actual != expected.map(Pinned::identity) {
+            return Err(
+                "Cursor journal publication conflict: current file identity changed".into(),
+            );
+        }
+        if let Some(file) = expected {
+            file.verify(&WindowsFs)?;
+        }
         Ok(())
     }
 
@@ -840,11 +895,15 @@ impl Store {
 
     fn prune(&self, keep: Option<&str>) -> Result<bool, String> {
         let mut refs = registry_references()?;
-        let file = self
-            .modern(Access::Read)
-            .map_err(|_| "Could not check cursor backup references")?;
-        let saved =
-            decode(file.as_ref()).map_err(|_| "Could not verify cursor backup references")?;
+        let file = self.journal_file.borrow();
+        self.verify_journal_entry(file.as_ref())?;
+        let saved = match file.as_ref() {
+            Some(file) => Journal::decode(
+                &read_pinned(file, MAX_JOURNAL_BYTES, CursorCode::BackupUnrecognized)
+                    .map_err(|_| "Could not read pinned cursor backup references")?,
+            )?,
+            None => Journal::default(),
+        };
         if saved.pending.is_some() {
             return Err("Cursor transaction recovery has not finished".into());
         }
@@ -946,6 +1005,20 @@ fn decode(file: Option<&PinnedBytes>) -> Result<Journal, CursorCode> {
 
 fn storage_error<E>(_: E) -> CursorCode {
     CursorCode::StorageUnavailable
+}
+
+fn transaction_error(error: TransactionError) -> CursorCode {
+    match error {
+        TransactionError::Conflict(_) | TransactionError::Rejected(_) => CursorCode::StateChanged,
+        TransactionError::Failed(_) => CursorCode::OperationFailed,
+    }
+}
+
+fn journal_archive_name(category: &str) -> Segment {
+    Segment::literal(&format!(
+        "windows-cursor-journal.{category}-{}.json",
+        uuid::Uuid::new_v4().simple()
+    ))
 }
 
 fn storage_status(code: CursorCode) -> CursorThemeStatus {
@@ -1106,19 +1179,7 @@ impl Paths {
         {
             return Uncertain;
         }
-        if self.system_file(&path)
-            && path
-                .rsplit('\\')
-                .next()
-                .is_some_and(|name| name.to_ascii_lowercase().starts_with("aero_"))
-        {
-            return WindowsFallback;
-        }
-        if path.rsplit('\\').next().is_some_and(recovery::cursor_file) {
-            External
-        } else {
-            Uncertain
-        }
+        recovery::external_slot(slot, &path, &self.system_cursors, exists, ordinal)
     }
 
     fn live(&self, live: &Snapshot) -> (Baseline, [SlotEvidence; CURSOR_SLOTS.len()]) {
@@ -1582,9 +1643,9 @@ pub(super) fn apply(app: &AppHandle, payload: &CursorPackPayload) -> Result<(), 
                 },
             ))
         },
-        install,
+        install(),
     )
-    .map_err(|_| CursorCode::OperationFailed)?;
+    .map_err(transaction_error)?;
     let StagedGeneration {
         store,
         draft,
@@ -1603,7 +1664,7 @@ fn restore_or_guard(app_data: &Path, guard: bool) -> Result<bool, CursorCode> {
         return Ok(false);
     }
     let before = snapshot().map_err(|_| CursorCode::RegistryUnavailable)?;
-    restore_live(&store, journal, before, guard, install)
+    restore_live(&store, journal, before, guard, install())
 }
 
 fn restore_live(
@@ -1611,7 +1672,7 @@ fn restore_live(
     journal: Journal,
     before: Snapshot,
     guard: bool,
-    install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+    install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
 ) -> Result<bool, CursorCode> {
     let decision = store.plan(&before, Ok(&journal), false)?.decision;
     if !matches!(decision.kind, CursorKind::Managed | CursorKind::External) {
@@ -1652,7 +1713,7 @@ fn restore_live(
                 keep,
                 install,
             )
-            .map_err(|_| CursorCode::OperationFailed)?;
+            .map_err(transaction_error)?;
         return Ok(false);
     }
     let after = generation.restored(&before, active, owned);
@@ -1664,7 +1725,7 @@ fn restore_live(
             None,
             install,
         )
-        .map_err(|_| CursorCode::OperationFailed)?;
+        .map_err(transaction_error)?;
     // A completed cursor restore stays successful when cleanup is unavailable.
     // The uninstaller must retain the profile in that case.
     Ok(store.prune(None).unwrap_or(true))
@@ -1693,10 +1754,8 @@ pub(super) fn prepare_recovery(
     let modern = store.modern(access)?;
     let journal = decode(modern.as_ref());
     let plan = store.plan(&live, journal.as_ref().map_err(|err| *err), true)?;
-    if plan.decision.action != Some(action) {
-        return Err(CursorCode::ActionUnavailable);
-    }
-    store.verify_recovery_files(modern.as_ref(), &plan.legacy)?;
+    plan.decision.require_action(action)?;
+    store.verify_recovery_files(modern.as_ref().map(|file| &file.file), &plan.legacy)?;
     if snapshot().map_err(|_| CursorCode::RegistryUnavailable)? != live {
         return Err(CursorCode::StateChanged);
     }
@@ -1731,10 +1790,10 @@ pub(super) fn commit_recovery(app: &AppHandle, label: &str, token: &str) -> Resu
         Instant::now(),
         &store.evidence(&live, modern.as_ref(), &plan.legacy)?,
     )?;
-    if plan.decision.action != Some(action) {
-        return Err(CursorCode::StateChanged);
-    }
-    store.verify_recovery_files(modern.as_ref(), &plan.legacy)?;
+    plan.decision
+        .require_action(action)
+        .map_err(|_| CursorCode::StateChanged)?;
+    store.verify_recovery_files(modern.as_ref().map(|file| &file.file), &plan.legacy)?;
     if snapshot().map_err(|_| CursorCode::RegistryUnavailable)? != live {
         return Err(CursorCode::StateChanged);
     }
@@ -1755,7 +1814,7 @@ pub(super) fn commit_recovery(app: &AppHandle, label: &str, token: &str) -> Resu
         _ => return Err(CursorCode::ActionUnavailable),
     };
     store.create_profile_if_missing().map_err(storage_error)?;
-    store.verify_recovery_files(modern.as_ref(), &plan.legacy)?;
+    store.verify_recovery_files(modern.as_ref().map(|file| &file.file), &plan.legacy)?;
     if snapshot().map_err(|_| CursorCode::RegistryUnavailable)? != live {
         return Err(CursorCode::StateChanged);
     }
@@ -1766,8 +1825,8 @@ pub(super) fn commit_recovery(app: &AppHandle, label: &str, token: &str) -> Resu
         store.archive_confirmed(file, "previous")?;
         store.verify_recovery_files(None, &plan.legacy)?;
     }
-    let started = Cell::new(false);
     let state_error = Cell::new(None);
+    let mut install = RegistryInstall::default();
     journal
         .commit(
             |journal, published| store.save_journal(journal, published),
@@ -1775,33 +1834,52 @@ pub(super) fn commit_recovery(app: &AppHandle, label: &str, token: &str) -> Resu
             after,
             None,
             |expected, target, rollback| {
-                if rollback && !started.get() {
-                    // A stale preflight cannot authorize rollback of another
-                    // writer's values when this attempt never touched HKCU.
-                    return Ok(());
-                }
                 if !rollback {
-                    let result = store.modern(Access::Read).and_then(|pending| {
-                        store.verify_recovery_files(pending.as_ref(), &plan.legacy)?;
-                        if pending.as_ref().map(|p| p.file.identity()) != store.journal_id.get()
-                            || !decode(pending.as_ref())?.is_confirmed_recovery(expected, target)
+                    let result = (|| {
+                        let file = store.journal_file.borrow();
+                        let pending = file.as_ref().ok_or(CursorCode::StateChanged)?;
+                        store.verify_recovery_files(Some(pending), &plan.legacy)?;
+                        if let Some(previous) = &modern {
+                            previous.verify_contents(MAX_JOURNAL_BYTES)?;
+                        }
+                        for legacy in plan.legacy.iter().flatten() {
+                            legacy.verify_contents(MAX_LEGACY_BYTES)?;
+                        }
+                        let bytes = read_pinned(
+                            pending,
+                            MAX_JOURNAL_BYTES,
+                            CursorCode::BackupUnrecognized,
+                        )?;
+                        if !Journal::decode(&bytes)
+                            .map_err(|_| CursorCode::StateChanged)?
+                            .is_confirmed_recovery(expected, target)
                         {
                             return Err(CursorCode::StateChanged);
                         }
-                        if snapshot().map_err(|_| CursorCode::RegistryUnavailable)? != *expected {
-                            return Err(CursorCode::StateChanged);
-                        }
-                        Ok(())
-                    });
+                        grant.check_expiry(Instant::now())
+                    })();
                     if let Err(code) = result {
                         state_error.set(Some(code));
-                        return Err("Cursor recovery evidence changed before install".into());
+                        return Err(TransactionError::Rejected(
+                            "Cursor recovery evidence changed before install".into(),
+                        ));
                     }
                 }
-                install_tracked(expected, target, rollback, &started)
+                install.run(&mut WindowsRegistry, expected, target, rollback, || {
+                    grant.check_expiry(Instant::now()).map_err(|code| {
+                        state_error.set(Some(code));
+                        TransactionError::Rejected(
+                            "Cursor recovery confirmation expired before the first write".into(),
+                        )
+                    })
+                })
             },
         )
-        .map_err(|_| state_error.get().unwrap_or(CursorCode::OperationFailed))?;
+        .map_err(|error| {
+            state_error
+                .get()
+                .unwrap_or_else(|| transaction_error(error))
+        })?;
     // The compatibility snapshot is never an Active.original. A later apply
     // captures raw values from HKCU again, after the system reload and flush.
     snapshot().map_err(|_| CursorCode::RegistryUnavailable)?;
@@ -1950,5 +2028,52 @@ mod tests {
                 != seed
         );
         assert!(store.evidence(&before, None, &Default::default()).unwrap() != seed);
+    }
+
+    #[test]
+    fn interrupted_journal_rotation_restores_the_same_file_when_the_primary_name_is_missing() {
+        let (_tmp, app) = isolated_app();
+        let mut store = Store::layout(&app, Some(false)).unwrap();
+        store.create_profile_if_missing().unwrap();
+        let journal = Journal::decode(include_bytes!(
+            "../../tests/windows-cursor/v1.9.2/pending.json"
+        ))
+        .unwrap();
+        store.save_journal(&journal, &mut false).unwrap();
+        let original = store.journal_file.borrow_mut().take().unwrap();
+        let old_id = original.identity();
+        let rollover = cache::journal_rollover_name(Identity {
+            volume: old_id.volume,
+            file_id: [1; 16],
+        });
+        cache::archive_journal(
+            &WindowsFs,
+            store.profile().unwrap(),
+            &original,
+            &Segment::literal(JOURNAL),
+            &rollover,
+        )
+        .unwrap();
+        drop((original, store));
+
+        let store = Store::layout(&app, None).unwrap();
+        assert!(matches!(
+            store.modern(Access::Read),
+            Err(CursorCode::PendingRecovery)
+        ));
+        assert!(!app.join(JOURNAL).exists());
+        drop(store);
+
+        let store = Store::layout(&app, Some(false)).unwrap();
+        assert_eq!(store.load_writable_journal().unwrap(), journal);
+        assert_eq!(
+            store.journal_file.borrow().as_ref().unwrap().identity(),
+            old_id
+        );
+        assert!(
+            cache::journal_rollover(&WindowsFs, store.profile().unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -151,6 +151,12 @@ impl Decision {
             action: None,
         }
     }
+
+    pub fn require_action(&self, action: RecoveryAction) -> Result<(), CursorCode> {
+        (self.action == Some(action))
+            .then_some(())
+            .ok_or(CursorCode::ActionUnavailable)
+    }
 }
 
 pub(super) fn decide(
@@ -266,6 +272,137 @@ pub(super) fn cursor_file(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| {
         !stem.is_empty() && (ext.eq_ignore_ascii_case("cur") || ext.eq_ignore_ascii_case("ani"))
     })
+}
+
+#[rustfmt::skip]
+fn windows_cursor_names(slot: &str) -> &[&str] {
+    // Shipped Windows Default (Aero), Standard, Black, Inverted and Magnified
+    // scheme files. Aero uses the built-in resources for Crosshair and IBeam.
+    match slot {
+        "Arrow" => &[
+            "aero_arrow.cur", "aero_arrow_l.cur", "aero_arrow_xl.cur",
+            "arrow.cur", "arrow_m.cur", "arrow_l.cur",
+            "arrow_r.cur", "arrow_rm.cur", "arrow_rl.cur",
+            "arrow_i.cur", "arrow_im.cur", "arrow_il.cur", "larrow.cur",
+        ],
+        "Help" => &[
+            "aero_helpsel.cur", "aero_helpsel_l.cur", "aero_helpsel_xl.cur",
+            "help.cur", "help_m.cur", "help_l.cur",
+            "help_r.cur", "help_rm.cur", "help_rl.cur",
+            "help_i.cur", "help_im.cur", "help_il.cur",
+        ],
+        "AppStarting" => &[
+            "aero_working.ani", "aero_working_l.ani", "aero_working_xl.ani",
+            "wait.cur", "wait_m.cur", "wait_l.cur",
+            "wait_r.cur", "wait_rm.cur", "wait_rl.cur",
+            "wait_i.cur", "wait_im.cur", "wait_il.cur", "lappstrt.cur",
+        ],
+        "Wait" => &[
+            "aero_busy.ani", "aero_busy_l.ani", "aero_busy_xl.ani",
+            "busy.cur", "busy_m.cur", "busy_l.cur",
+            "busy_r.cur", "busy_rm.cur", "busy_rl.cur",
+            "busy_i.cur", "busy_im.cur", "busy_il.cur", "lwait.cur",
+        ],
+        "Crosshair" => &[
+            "cross.cur", "cross_m.cur", "cross_l.cur",
+            "cross_r.cur", "cross_rm.cur", "cross_rl.cur",
+            "cross_i.cur", "cross_im.cur", "cross_il.cur", "lcross.cur",
+        ],
+        "IBeam" => &[
+            "beam.cur", "beam_m.cur", "beam_l.cur",
+            "beam_r.cur", "beam_rm.cur", "beam_rl.cur",
+            "beam_i.cur", "beam_im.cur", "beam_il.cur", "libeam.cur",
+        ],
+        "NWPen" => &[
+            "aero_pen.cur", "aero_pen_l.cur", "aero_pen_xl.cur",
+            "pen.cur", "pen_m.cur", "pen_l.cur",
+            "pen_r.cur", "pen_rm.cur", "pen_rl.cur",
+            "pen_i.cur", "pen_im.cur", "pen_il.cur",
+        ],
+        "No" => &[
+            "aero_unavail.cur", "aero_unavail_l.cur", "aero_unavail_xl.cur",
+            "no.cur", "no_m.cur", "no_l.cur",
+            "no_r.cur", "no_rm.cur", "no_rl.cur",
+            "no_i.cur", "no_im.cur", "no_il.cur", "lnodrop.cur",
+        ],
+        "SizeNS" => &[
+            "aero_ns.cur", "aero_ns_l.cur", "aero_ns_xl.cur",
+            "size4.cur", "size4_m.cur", "size4_l.cur",
+            "size4_r.cur", "size4_rm.cur", "size4_rl.cur",
+            "size4_i.cur", "size4_im.cur", "size4_il.cur", "lns.cur",
+        ],
+        "SizeWE" => &[
+            "aero_ew.cur", "aero_ew_l.cur", "aero_ew_xl.cur",
+            "size3.cur", "size3_m.cur", "size3_l.cur",
+            "size3_r.cur", "size3_rm.cur", "size3_rl.cur",
+            "size3_i.cur", "size3_im.cur", "size3_il.cur", "lwe.cur",
+        ],
+        "SizeNWSE" => &[
+            "aero_nwse.cur", "aero_nwse_l.cur", "aero_nwse_xl.cur",
+            "size2.cur", "size2_m.cur", "size2_l.cur",
+            "size2_r.cur", "size2_rm.cur", "size2_rl.cur",
+            "size2_i.cur", "size2_im.cur", "size2_il.cur", "lnwse.cur",
+        ],
+        "SizeNESW" => &[
+            "aero_nesw.cur", "aero_nesw_l.cur", "aero_nesw_xl.cur",
+            "size1.cur", "size1_m.cur", "size1_l.cur",
+            "size1_r.cur", "size1_rm.cur", "size1_rl.cur",
+            "size1_i.cur", "size1_im.cur", "size1_il.cur", "lnesw.cur",
+        ],
+        "SizeAll" => &[
+            "aero_move.cur", "aero_move_l.cur", "aero_move_xl.cur",
+            "move.cur", "move_m.cur", "move_l.cur",
+            "move_r.cur", "move_rm.cur", "move_rl.cur",
+            "move_i.cur", "move_im.cur", "move_il.cur", "lmove.cur",
+        ],
+        "UpArrow" => &[
+            "aero_up.cur", "aero_up_l.cur", "aero_up_xl.cur",
+            "up.cur", "up_m.cur", "up_l.cur",
+            "up_r.cur", "up_rm.cur", "up_rl.cur",
+            "up_i.cur", "up_im.cur", "up_il.cur",
+        ],
+        "Hand" => &[
+            "aero_link.cur", "aero_link_l.cur", "aero_link_xl.cur",
+            "aero_link_i.cur", "aero_link_im.cur", "aero_link_il.cur",
+        ],
+        "Pin" => &[
+            "aero_pin.cur", "aero_pin_l.cur", "aero_pin_xl.cur",
+            "pin.cur", "pin_m.cur", "pin_l.cur",
+            "pin_r.cur", "pin_rm.cur", "pin_rl.cur",
+            "pin_i.cur", "pin_im.cur", "pin_il.cur", "lpin.cur",
+        ],
+        "Person" => &[
+            "aero_person.cur", "aero_person_l.cur", "aero_person_xl.cur",
+            "person.cur", "person_m.cur", "person_l.cur",
+            "person_r.cur", "person_rm.cur", "person_rl.cur",
+            "person_i.cur", "person_im.cur", "person_il.cur", "lperson.cur",
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) fn external_slot(
+    slot: usize,
+    path: &str,
+    system_cursors: &str,
+    verified_exists: bool,
+    same_dir: impl FnOnce(&str, &str) -> bool,
+) -> SlotEvidence {
+    let Some((dir, name)) = path.rsplit_once('\\') else {
+        return SlotEvidence::Uncertain;
+    };
+    if !cursor_file(name) {
+        SlotEvidence::Uncertain
+    } else if verified_exists
+        && same_dir(dir, system_cursors)
+        && windows_cursor_names(CURSOR_SLOTS[slot].win_key)
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+    {
+        SlotEvidence::WindowsFallback
+    } else {
+        SlotEvidence::External
+    }
 }
 
 pub(super) fn legacy_theme(dir: &str) -> Option<&str> {
@@ -779,6 +916,79 @@ mod tests {
         );
         assert_eq!(missing_cache.kind, CursorKind::Managed);
         assert!(missing_cache.can_restore_original && !missing_cache.can_apply);
+    }
+
+    #[test]
+    fn only_existing_in_slot_windows_files_allow_reset_with_residue_and_an_empty_name() {
+        const SYSTEM: &str = r"C:\Windows\Cursors";
+        let mut slots = std::array::from_fn(|_| SlotEvidence::Empty);
+        slots[15] = SlotEvidence::Owned("capybara_48px".into());
+        for (path, exists, fallback) in [
+            (r"C:\Windows\Cursors\aero_custom.cur", true, false),
+            (r"C:\Windows\Cursors\aero_link.cur", true, false),
+            (r"C:\Windows\Cursors\aero_arrow.cur", false, false),
+            (r"C:\Elsewhere\Cursors\aero_arrow.cur", true, false),
+            (r"C:\Windows\Cursors\aero_arrow.cur", true, true),
+            (r"c:\windows\cursors\AERO_ARROW_XL.CUR", true, true),
+        ] {
+            slots[0] = external_slot(0, path, SYSTEM, exists, str::eq_ignore_ascii_case);
+            let live = baseline(&slots, false, false); // Empty scheme name.
+            let result = decide(Modern::Inactive, &live, false, false);
+            if fallback {
+                assert_eq!(slots[0], SlotEvidence::WindowsFallback);
+                assert_eq!(result.kind, CursorKind::ResidueNoBackup, "{path}");
+                assert!(result.require_action(RecoveryAction::ResetBuiltIn).is_ok());
+            } else {
+                assert_eq!(slots[0], SlotEvidence::External);
+                assert_eq!(result.kind, CursorKind::OwnershipConflict, "{path}");
+                assert_eq!(result.code, Some(CursorCode::OwnershipConflict));
+                assert_eq!(result.action, None); // No reset capability in the serialized status.
+                assert_eq!(
+                    result.require_action(RecoveryAction::ResetBuiltIn),
+                    Err(CursorCode::ActionUnavailable)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_fallback_names_are_bound_to_each_of_the_seventeen_slots() {
+        const SYSTEM: &str = r"C:\Windows\Cursors";
+        for (slot, name) in [
+            "aero_arrow_l.cur",
+            "aero_helpsel.cur",
+            "aero_working_xl.ani",
+            "aero_busy_l.ani",
+            "cross.cur",
+            "beam_r.cur",
+            "aero_pen.cur",
+            "aero_unavail.cur",
+            "aero_ns.cur",
+            "aero_ew.cur",
+            "aero_nwse.cur",
+            "aero_nesw.cur",
+            "aero_move.cur",
+            "aero_up.cur",
+            "aero_link.cur",
+            "aero_pin.cur",
+            "aero_person.cur",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = format!("{SYSTEM}\\{name}");
+            for i in 0..CURSOR_SLOTS.len() {
+                let expected = if i == slot {
+                    SlotEvidence::WindowsFallback
+                } else {
+                    SlotEvidence::External
+                };
+                assert_eq!(
+                    external_slot(i, &path, SYSTEM, true, str::eq_ignore_ascii_case),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]

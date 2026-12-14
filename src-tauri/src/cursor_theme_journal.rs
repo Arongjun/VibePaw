@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::cache::{self, Identity, JournalFs, Pinned, Segment};
+use super::cache::{self, JournalFs, Pinned, Segment};
 use super::{
     is_safe_size_token, valid_windows_pack_name, PersistedCursorState, CURSOR_SLOTS,
     CURSOR_THEME_IDS,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 #[cfg(test)]
 use std::{fs, io::Write, path::Path};
 
@@ -161,33 +162,220 @@ impl Snapshot {
         }
         next
     }
+}
 
-    fn active_values(&self) -> impl Iterator<Item = &RawValue> {
-        self.slots.iter().chain([
-            &self.name,
-            &self.source,
-            &self.base_size,
-            &self.accessibility_size,
-        ])
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RegistryValue {
+    Slot(usize),
+    Scheme(usize),
+    BaseSize,
+    Source,
+    Name,
+    AccessibilitySize,
+}
+
+impl RegistryValue {
+    fn ordered(target: &Snapshot) -> impl Iterator<Item = Self> + '_ {
+        // Register new schemes before selecting them; remove old schemes last.
+        let schemes = target.schemes.iter().enumerate();
+        schemes
+            .clone()
+            .filter(|(_, v)| v.present)
+            .map(|(i, _)| Self::Scheme(i))
+            .chain((0..CURSOR_SLOTS.len()).map(Self::Slot))
+            .chain([
+                Self::BaseSize,
+                Self::Source,
+                Self::Name,
+                Self::AccessibilitySize,
+            ])
+            .chain(
+                schemes
+                    .filter(|(_, v)| !v.present)
+                    .map(|(i, _)| Self::Scheme(i)),
+            )
     }
 
-    pub fn rollback_target(&self, attempted: &Self, current: &Self) -> Option<Self> {
-        // A partial app transaction only contains old/new values. A third value
-        // indicates an external change, so leave the live selection and its files alone.
-        if current
-            .active_values()
-            .zip(self.active_values().zip(attempted.active_values()))
-            .any(|(now, (old, new))| now != old && now != new)
-        {
-            return None;
+    fn in_snapshot(self, snapshot: &Snapshot) -> &RawValue {
+        match self {
+            Self::Slot(i) => &snapshot.slots[i],
+            Self::Scheme(i) => &snapshot.schemes[i],
+            Self::BaseSize => &snapshot.base_size,
+            Self::Source => &snapshot.source,
+            Self::Name => &snapshot.name,
+            Self::AccessibilitySize => &snapshot.accessibility_size,
         }
-        let mut restored = self.clone();
-        for (i, value) in current.schemes.iter().enumerate() {
-            if *value != attempted.schemes[i] {
-                restored.schemes[i].clone_from(value);
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum TransactionError {
+    Rejected(String),
+    Conflict(String),
+    Failed(String),
+}
+
+impl fmt::Display for TransactionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rejected(message) | Self::Conflict(message) | Self::Failed(message) => {
+                f.write_str(message)
             }
         }
-        Some(restored)
+    }
+}
+
+impl From<String> for TransactionError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for TransactionError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+pub(super) trait Registry {
+    fn snapshot(&mut self) -> Result<Snapshot, String>;
+    fn read(&mut self, value: RegistryValue) -> Result<RawValue, String>;
+    fn write(&mut self, value: RegistryValue, raw: &RawValue) -> Result<(), String>;
+    fn sync(&mut self, reload: bool, rollback: bool) -> Result<(), String>;
+}
+
+#[derive(Default)]
+pub(super) struct RegistryInstall {
+    // Startup recovery has no in-memory write set; a live rollback has one.
+    written: Option<Vec<RegistryValue>>,
+}
+
+fn rollback_target(
+    key: RegistryValue,
+    attempted: &RawValue,
+    original: &RawValue,
+    current: &RawValue,
+) -> Result<bool, TransactionError> {
+    if current == original {
+        Ok(false)
+    } else if current == attempted {
+        Ok(true)
+    } else {
+        Err(TransactionError::Conflict(format!(
+            "Windows cursor rollback conflict at {key:?}: preserved the external value"
+        )))
+    }
+}
+
+impl RegistryInstall {
+    pub fn run(
+        &mut self,
+        registry: &mut impl Registry,
+        expected: &Snapshot,
+        target: &Snapshot,
+        rollback: bool,
+        authorize_first_write: impl FnOnce() -> Result<(), TransactionError>,
+    ) -> Result<(), TransactionError> {
+        if !rollback {
+            self.written = Some(Vec::new());
+            if registry.snapshot()? != *expected {
+                return Err(TransactionError::Conflict(
+                    "Windows cursor snapshot changed before the first registry write".into(),
+                ));
+            }
+        } else if self.written.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(());
+        }
+
+        let mut problem = None;
+        let mut authorize = Some(authorize_first_write);
+        let mut changed = false;
+        let mut reload = rollback;
+        for key in RegistryValue::ordered(target) {
+            let from = key.in_snapshot(expected);
+            let to = key.in_snapshot(target);
+            let step = (|| {
+                if from == to && (!rollback || matches!(key, RegistryValue::Scheme(_))) {
+                    return Ok(false);
+                }
+                let current = registry.read(key).map_err(|error| {
+                    TransactionError::Conflict(format!(
+                        "Could not verify Windows cursor value {key:?}: {error}"
+                    ))
+                })?;
+                if rollback {
+                    if !rollback_target(key, from, to, &current)?
+                        || self
+                            .written
+                            .as_ref()
+                            .is_some_and(|written| !written.contains(&key))
+                    {
+                        return Ok(false);
+                    }
+                } else if current != *from {
+                    return Err(TransactionError::Conflict(format!(
+                        "Windows cursor value {key:?} changed during the transaction"
+                    )));
+                } else if !changed {
+                    if registry.snapshot()? != *expected {
+                        return Err(TransactionError::Conflict(
+                            "Windows cursor snapshot changed before the first registry write"
+                                .into(),
+                        ));
+                    }
+                    authorize.take().unwrap()()?;
+                }
+                registry.write(key, to)?;
+                Ok(true)
+            })();
+            match step {
+                Ok(true) => {
+                    changed = true;
+                    reload |= !matches!(key, RegistryValue::Scheme(_));
+                    if !rollback {
+                        self.written.as_mut().unwrap().push(key);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) if !rollback => return Err(error),
+                Err(error) => {
+                    if problem.is_none() || matches!(error, TransactionError::Conflict(_)) {
+                        problem = Some(error);
+                    }
+                }
+            }
+        }
+        if changed || rollback {
+            // Refresh even after a partial rollback so restored slots take effect.
+            if let Err(error) = registry.sync(reload, rollback) {
+                problem.get_or_insert(error.into());
+            }
+        }
+        let drift = match registry.snapshot() {
+            Ok(now)
+                if RegistryValue::ordered(target).any(|key| {
+                    let desired = key.in_snapshot(target);
+                    (desired != key.in_snapshot(expected)
+                        || !rollback
+                        || !matches!(key, RegistryValue::Scheme(_)))
+                        && key.in_snapshot(&now) != desired
+                }) =>
+            {
+                Some("Windows cursors differ from the transaction snapshot after the registry update".into())
+            }
+            Err(error) => Some(format!("Could not verify Windows cursors after the registry update: {error}")),
+            _ => None,
+        };
+        if let Some(drift) = drift {
+            if !matches!(problem, Some(TransactionError::Conflict(_))) {
+                let message = match problem {
+                    Some(error) => format!("{drift}; {error}"),
+                    None => drift,
+                };
+                problem = Some(TransactionError::Conflict(message));
+            }
+        }
+        problem.map_or(Ok(()), Err)
     }
 }
 
@@ -255,18 +443,21 @@ pub(super) trait Staging {
 
 pub(super) fn apply_staged<S: Staging>(
     preflight: impl FnOnce() -> Result<(S, Journal, ApplyChange), String>,
-    install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
-) -> Result<S, String> {
+    install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
+) -> Result<S, TransactionError> {
     let (mut staging, journal, change) = preflight()?;
     let mut published_on_disk = false;
-    let result = staging.stage().and_then(|()| {
-        journal.transact(
-            change,
-            install,
-            |journal, published_on_disk| staging.save_journal(journal, published_on_disk),
-            Some(&mut published_on_disk),
-        )
-    });
+    let result = staging
+        .stage()
+        .map_err(TransactionError::from)
+        .and_then(|()| {
+            journal.transact(
+                change,
+                install,
+                |journal, published_on_disk| staging.save_journal(journal, published_on_disk),
+                Some(&mut published_on_disk),
+            )
+        });
     if let Err(error) = result {
         if !published_on_disk {
             staging.discard().map_err(|cleanup| {
@@ -363,7 +554,7 @@ impl Journal {
         }
         if file.version == 1 {
             // v1 could never own either appended scheme. Equal padding on both sides
-            // of a pending change leaves live values alone in rollback_target, and
+            // of a pending change never authorizes a write to either new scheme, and
             // with_original restores only the single (validated v1) owned index.
             let expand = |snapshot: &mut Snapshot| {
                 snapshot
@@ -419,9 +610,9 @@ impl Journal {
         fs: &F,
         parent: &Pinned<F::Handle>,
         target: &Segment,
-        replace: bool,
+        previous: Option<&Pinned<F::Handle>>,
         published_on_disk: &mut bool,
-    ) -> Result<Identity, String> {
+    ) -> Result<Pinned<F::Handle>, String> {
         let bytes = self.encode()?;
         let name = cache::journal_temporary_name();
         cache::publish_journal(
@@ -430,7 +621,7 @@ impl Journal {
             &name,
             target,
             &bytes,
-            replace,
+            previous,
             published_on_disk,
         )
     }
@@ -461,8 +652,8 @@ impl Journal {
     pub fn recover(
         &mut self,
         persist: impl FnOnce(&Self) -> Result<(), String>,
-        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
+    ) -> Result<(), TransactionError> {
         if let Some(pending) = &self.pending {
             install(&pending.after, &pending.before, true)?;
             let settled = Self {
@@ -481,8 +672,8 @@ impl Journal {
         before: Snapshot,
         after: Snapshot,
         active: Option<Active>,
-        install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
-    ) -> Result<(), String> {
+        install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
+    ) -> Result<(), TransactionError> {
         self.transact(
             ApplyChange {
                 before,
@@ -502,10 +693,10 @@ impl Journal {
             after,
             active,
         }: ApplyChange,
-        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
+        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
         persist: impl Fn(&Self, &mut bool) -> Result<(), String>,
         published_on_disk: Option<&mut bool>,
-    ) -> Result<(), String> {
+    ) -> Result<(), TransactionError> {
         let settled = Self {
             active,
             pending: None,
@@ -527,17 +718,18 @@ impl Journal {
         persist(&pending, published_on_disk.unwrap_or(&mut false))?;
         let mut settled_on_disk = false;
         match install(&write.before, &write.after, false)
-            .and_then(|()| persist(&settled, &mut settled_on_disk))
+            .and_then(|()| persist(&settled, &mut settled_on_disk).map_err(TransactionError::from))
         {
             Ok(()) => Ok(()),
             // HKCU is already installed. If the settled name is live, a
             // rollback could leave it pointing at the wrong registry state.
             Err(err) if settled_on_disk => Err(err),
-            // Keep both snapshots and their files available until the next
-            // locked recovery, even when the immediate registry rollback works.
+            // Stale evidence cannot authorize an install or a rollback.
+            Err(err @ TransactionError::Rejected(_)) => Err(err),
             Err(err) => {
+                let conflict = matches!(err, TransactionError::Conflict(_));
                 let rollback = install(&write.after, &write.before, true).and_then(|()| {
-                    if keep_pending_on_rollback {
+                    if conflict || keep_pending_on_rollback {
                         Ok(())
                     } else {
                         persist(
@@ -547,11 +739,19 @@ impl Journal {
                             },
                             &mut false,
                         )
+                        .map_err(TransactionError::from)
                     }
                 });
                 match rollback {
                     Ok(()) => Err(err),
-                    Err(rollback) => Err(format!("{err}; cursor rollback is pending: {rollback}")),
+                    Err(rollback) => {
+                        let message = format!("{err}; cursor rollback is pending: {rollback}");
+                        if conflict || matches!(rollback, TransactionError::Conflict(_)) {
+                            Err(TransactionError::Conflict(message))
+                        } else {
+                            Err(TransactionError::Failed(message))
+                        }
+                    }
                 }
             }
         }
@@ -568,7 +768,7 @@ struct JournalFile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cache::{Access, Entry, Info, RelativeFs};
+    use super::super::cache::{Access, Entry, Identity, Info, RelativeFs};
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
@@ -592,6 +792,88 @@ mod tests {
         snap
     }
 
+    struct ModelRegistry<'a> {
+        live: &'a mut Snapshot,
+        writes: Vec<RegistryValue>,
+        reloads: Vec<bool>,
+        drift: Option<(usize, usize, RawValue)>,
+        drift_on_read: Option<(usize, RawValue)>,
+    }
+
+    impl<'a> ModelRegistry<'a> {
+        fn new(live: &'a mut Snapshot) -> Self {
+            Self {
+                live,
+                writes: Vec::new(),
+                reloads: Vec::new(),
+                drift: None,
+                drift_on_read: None,
+            }
+        }
+
+        fn race(&mut self) {
+            if self
+                .drift
+                .as_ref()
+                .is_some_and(|(after, _, _)| *after == self.writes.len())
+            {
+                let (_, slot, value) = self.drift.take().unwrap();
+                self.live.slots[slot] = value;
+            }
+        }
+    }
+
+    impl Registry for ModelRegistry<'_> {
+        fn snapshot(&mut self) -> Result<Snapshot, String> {
+            self.race();
+            Ok(self.live.clone())
+        }
+
+        fn read(&mut self, value: RegistryValue) -> Result<RawValue, String> {
+            let observed = value.in_snapshot(self.live).clone();
+            if let Some((slot, external)) = self.drift_on_read.take() {
+                self.live.slots[slot] = external;
+            }
+            Ok(observed)
+        }
+
+        fn write(&mut self, value: RegistryValue, raw: &RawValue) -> Result<(), String> {
+            let field = match value {
+                RegistryValue::Slot(i) => &mut self.live.slots[i],
+                RegistryValue::Scheme(i) => &mut self.live.schemes[i],
+                RegistryValue::BaseSize => &mut self.live.base_size,
+                RegistryValue::Source => &mut self.live.source,
+                RegistryValue::Name => &mut self.live.name,
+                RegistryValue::AccessibilitySize => &mut self.live.accessibility_size,
+            };
+            field.clone_from(raw);
+            self.writes.push(value);
+            self.race();
+            Ok(())
+        }
+
+        fn sync(&mut self, reload: bool, rollback: bool) -> Result<(), String> {
+            if reload {
+                self.reloads.push(rollback);
+            }
+            Ok(())
+        }
+    }
+
+    fn rollback_model(
+        attempted: &Snapshot,
+        original: &Snapshot,
+        live: &mut Snapshot,
+    ) -> Result<(), TransactionError> {
+        RegistryInstall::default().run(
+            &mut ModelRegistry::new(live),
+            attempted,
+            original,
+            true,
+            || Ok(()),
+        )
+    }
+
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PublishFault {
         None,
@@ -612,7 +894,11 @@ mod tests {
         calls: RefCell<Vec<&'static str>>,
         parent: Cell<Info>,
         staged: RefCell<Option<(Segment, Vec<u8>)>>,
+        temporary: Cell<u8>,
         published: RefCell<Option<Journal>>,
+        published_id: Cell<u8>,
+        pinned: RefCell<Option<Pinned<u8>>>,
+        rotated: RefCell<Option<(Segment, u8, Journal)>>,
         durable: RefCell<Option<Journal>>,
         flushed_data: Cell<bool>,
         flushed_publish_barrier: Cell<bool>,
@@ -637,7 +923,11 @@ mod tests {
                     single_link: false,
                 }),
                 staged: RefCell::default(),
+                temporary: Cell::new(Self::TEMPORARY - 1),
                 published: RefCell::default(),
+                published_id: Cell::new(0),
+                pinned: RefCell::default(),
+                rotated: RefCell::default(),
                 durable: RefCell::default(),
                 flushed_data: Cell::new(false),
                 flushed_publish_barrier: Cell::new(false),
@@ -651,12 +941,17 @@ mod tests {
 
         fn seed(&self, journal: &Journal) {
             self.published.replace(Some(journal.clone()));
+            self.published_id.set(200);
             self.durable.replace(Some(journal.clone()));
         }
 
         fn restart_after_power_loss(&self) -> Journal {
             let durable = self.durable.borrow().clone();
             self.published.replace(durable.clone());
+            self.published_id
+                .set(if durable.is_some() { 200 } else { 0 });
+            self.pinned.take();
+            self.rotated.take();
             self.staged.take();
             durable.unwrap_or_default()
         }
@@ -667,15 +962,14 @@ mod tests {
             journal: &Journal,
             published_on_disk: &mut bool,
         ) -> Result<(), String> {
-            journal
-                .publish(
-                    self,
-                    parent,
-                    &Segment::literal(JOURNAL_NAME),
-                    true,
-                    published_on_disk,
-                )
-                .map(|_| ())
+            let target = Segment::literal(JOURNAL_NAME);
+            let mut pinned = self.pinned.borrow_mut();
+            if pinned.is_none() && self.published.borrow().is_some() {
+                *pinned = cache::open_child(self, parent, &target, false, Access::Inspect, None)?;
+            }
+            *pinned =
+                Some(journal.publish(self, parent, &target, pinned.as_ref(), published_on_disk)?);
+            Ok(())
         }
     }
 
@@ -687,14 +981,14 @@ mod tests {
                 self.note("verify_parent_identity");
                 Ok(self.parent.get())
             } else {
-                assert_eq!(*handle, Self::TEMPORARY);
                 self.note("verify_file_identity");
                 let file_id = if self.flushed_publish_barrier.get()
                     && self.fault.get() == PublishFault::PublishedFileId
+                    && *handle == self.temporary.get()
                 {
-                    [3; 16]
+                    [255; 16]
                 } else {
-                    [2; 16]
+                    [*handle; 16]
                 };
                 Ok(Info {
                     identity: Identity { volume: 1, file_id },
@@ -715,11 +1009,20 @@ mod tests {
             assert_eq!(*parent, Self::PARENT);
             assert!(!directory);
             match access {
+                Access::Inspect => {
+                    assert_eq!(*name, Segment::literal(JOURNAL_NAME));
+                    return Ok(self
+                        .published
+                        .borrow()
+                        .as_ref()
+                        .map(|_| self.published_id.get()));
+                }
                 Access::JournalTemp => {
                     assert!(self
                         .staged
                         .replace(Some((name.clone(), Vec::new())))
                         .is_none());
+                    self.temporary.set(self.temporary.get() + 1);
                     self.flushed_data.set(false);
                     self.flushed_publish_barrier.set(false);
                     self.note("exclusive_create_under_parent_handle");
@@ -730,7 +1033,7 @@ mod tests {
                 }
                 _ => unreachable!("unexpected journal access"),
             }
-            Ok(Some(Self::TEMPORARY))
+            Ok(Some(self.temporary.get()))
         }
 
         fn entries(&self, parent: &u8) -> Result<Vec<Entry>, String> {
@@ -739,13 +1042,19 @@ mod tests {
             if self.published.borrow().is_some() {
                 entries.push(Entry {
                     name: JOURNAL_NAME.encode_utf16().collect(),
-                    file_id: [4; 16],
+                    file_id: [self.published_id.get(); 16],
                 });
             }
             if let Some((name, _)) = self.staged.borrow().as_ref() {
                 entries.push(Entry {
                     name: name.units().to_vec(),
-                    file_id: [2; 16],
+                    file_id: [self.temporary.get(); 16],
+                });
+            }
+            if let Some((name, id, _)) = self.rotated.borrow().as_ref() {
+                entries.push(Entry {
+                    name: name.units().to_vec(),
+                    file_id: [*id; 16],
                 });
             }
             Ok(entries)
@@ -756,16 +1065,20 @@ mod tests {
         }
 
         fn delete(&self, handle: &u8) -> Result<(), String> {
-            assert_eq!(*handle, Self::TEMPORARY);
-            assert!(self.staged.take().is_some());
-            self.note("delete_by_handle");
+            if *handle == self.temporary.get() {
+                assert!(self.staged.take().is_some());
+                self.note("delete_by_handle");
+            } else {
+                assert_eq!(self.rotated.take().unwrap().1, *handle);
+                self.note("retire_checkpoint");
+            }
             Ok(())
         }
     }
 
     impl JournalFs for HandlePublisher {
         fn write_journal(&self, handle: &mut u8, bytes: &[u8]) -> Result<(), String> {
-            assert_eq!(*handle, Self::TEMPORARY);
+            assert_eq!(*handle, self.temporary.get());
             self.note("write");
             self.staged
                 .borrow_mut()
@@ -780,7 +1093,7 @@ mod tests {
         }
 
         fn flush_journal_data(&self, handle: &u8) -> Result<(), String> {
-            assert_eq!(*handle, Self::TEMPORARY);
+            assert_eq!(*handle, self.temporary.get());
             self.note("flush_data");
             let mut info = self.parent.get();
             match self.fault.get() {
@@ -795,15 +1108,32 @@ mod tests {
             Ok(())
         }
 
-        fn rename_by_handle(
-            &self,
-            file: &u8,
-            root: &u8,
-            target: &Segment,
-            replace: bool,
-        ) -> Result<(), String> {
-            assert_eq!((*file, *root), (Self::TEMPORARY, Self::PARENT));
-            assert_eq!(*target, Segment::literal(JOURNAL_NAME));
+        fn rename_no_replace(&self, file: &u8, root: &u8, target: &Segment) -> std::io::Result<()> {
+            assert_eq!(*root, Self::PARENT);
+            if *target != Segment::literal(JOURNAL_NAME) {
+                if self.rotated.borrow().is_some() {
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                assert_eq!(*file, self.published_id.get());
+                self.note("archive_by_handle");
+                let old = self.published.take().unwrap();
+                self.rotated.replace(Some((target.clone(), *file, old)));
+                return Ok(());
+            }
+            if self.published.borrow().is_some() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            if self
+                .rotated
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, id, _)| id == file)
+            {
+                self.published.replace(Some(self.rotated.take().unwrap().2));
+                self.published_id.set(*file);
+                return Ok(());
+            }
+            assert_eq!(*file, self.temporary.get());
             assert!(self.flushed_data.get());
             self.note("rename_by_handle(root=parent_handle)");
             let fault = self.fault.get();
@@ -811,13 +1141,13 @@ mod tests {
                 panic_any(fault);
             }
             if fault == PublishFault::Rename {
-                return Err("rename failed".into());
-            }
-            if !replace && self.published.borrow().is_some() {
-                return Err("target exists".into());
+                return Err(std::io::Error::other("rename failed"));
             }
             let (_, bytes) = self.staged.take().unwrap();
-            self.published.replace(Some(Journal::decode(&bytes)?));
+            self.published.replace(Some(
+                Journal::decode(&bytes).map_err(std::io::Error::other)?,
+            ));
+            self.published_id.set(*file);
             if fault == PublishFault::CrashAfterRename {
                 panic_any(fault);
             }
@@ -825,7 +1155,16 @@ mod tests {
         }
 
         fn flush_published_journal(&self, file: &u8) -> Result<(), String> {
-            assert_eq!(*file, Self::TEMPORARY);
+            if self
+                .rotated
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, id, _)| id == file)
+            {
+                self.note("flush_archive_barrier");
+                return Ok(());
+            }
+            assert_eq!(*file, self.published_id.get());
             assert!(self.flushed_data.get());
             assert!(self.staged.borrow().is_none());
             self.note("flush_publish_barrier");
@@ -854,7 +1193,7 @@ mod tests {
     fn transact_by_handle(
         fs: &HandlePublisher,
         mut install: impl FnMut() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), TransactionError> {
         let parent = cache::walk(fs, HandlePublisher::PARENT, &[])?;
         fs.calls.borrow_mut().clear();
         Journal::default().commit(
@@ -864,7 +1203,7 @@ mod tests {
             None,
             |_, _, _| {
                 fs.note("write_hkcu");
-                install()
+                install().map_err(TransactionError::from)
             },
         )
     }
@@ -881,13 +1220,22 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let expected = [
-            HANDLE_PUBLISH.as_slice(),
-            &["write_hkcu"],
-            HANDLE_PUBLISH.as_slice(),
-        ]
-        .concat();
-        assert_eq!(*fs.calls.borrow(), expected);
+        let calls = fs.calls.borrow();
+        let mut in_order = calls.iter();
+        for step in HANDLE_PUBLISH.iter().copied().chain([
+            "write_hkcu",
+            "flush_data",
+            "archive_by_handle",
+            "flush_archive_barrier",
+            "rename_by_handle(root=parent_handle)",
+            "flush_publish_barrier",
+            "retire_checkpoint",
+        ]) {
+            assert!(
+                in_order.any(|call| *call == step),
+                "missing or out of order: {step}"
+            );
+        }
         assert!(fs.staged.borrow().is_none());
         assert_eq!(*fs.published.borrow(), Some(Journal::default()));
         assert_eq!(*fs.durable.borrow(), *fs.published.borrow());
@@ -913,8 +1261,7 @@ mod tests {
                     assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
                     writes.set(writes.get() + 1);
                     if rollback {
-                        registry = target.rollback_target(expected, &registry).unwrap();
-                        Ok(())
+                        rollback_model(expected, target, &mut registry)
                     } else {
                         assert_eq!(registry, *expected);
                         assert_eq!(registry.base_size, target.base_size);
@@ -937,6 +1284,143 @@ mod tests {
     }
 
     #[test]
+    fn registry_or_confirmation_drift_before_first_write_does_not_install_or_rollback() {
+        for (reject_confirmation, during_first_read) in
+            [(true, false), (false, false), (false, true)]
+        {
+            let fs = HandlePublisher::new(PublishFault::None);
+            let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+            let before = backup();
+            let after = Snapshot::default();
+            let mut live = before.clone();
+            let mut registry = ModelRegistry::new(&mut live);
+            let mut installer = RegistryInstall::default();
+            let external = RawValue::expanded(r"C:\User\new.cur");
+            let slot = if during_first_read {
+                registry.drift_on_read = Some((1, external.clone()));
+                1
+            } else {
+                if !reject_confirmation {
+                    registry.drift = Some((0, 0, external.clone()));
+                }
+                0
+            };
+            let outcome = Journal::default().commit(
+                |j, published| fs.save(&parent[0], j, published),
+                before.clone(),
+                after.clone(),
+                None,
+                |expected, target, rollback| {
+                    assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                    if reject_confirmation {
+                        assert!(
+                            !rollback,
+                            "rejected evidence cannot authorize registry rollback"
+                        );
+                    }
+                    installer.run(&mut registry, expected, target, rollback, || {
+                        if reject_confirmation {
+                            Err(TransactionError::Rejected(
+                                "confirmation evidence changed".into(),
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    })
+                },
+            );
+            assert!(matches!(
+                outcome,
+                Err(TransactionError::Conflict(_) | TransactionError::Rejected(_))
+            ));
+            assert!(registry.writes.is_empty());
+            assert!(registry.reloads.is_empty());
+            if reject_confirmation {
+                assert_eq!(live, before);
+            } else {
+                assert_eq!(live.slots[slot], external);
+            }
+            assert_eq!(
+                fs.durable.borrow().as_ref().unwrap().pending,
+                Some(Pending { before, after }),
+            );
+        }
+    }
+
+    #[test]
+    fn third_value_mid_install_preserves_it_and_rolls_back_other_slots_without_settling() {
+        // A third value can be seen at the next slot or overwrite one we already wrote.
+        for (conflict_slot, resolves_before_rollback) in [(3, false), (1, false), (3, true)] {
+            let fs = HandlePublisher::new(PublishFault::None);
+            let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+            let before = backup();
+            let mut after = before.clone();
+            for (i, value) in after.slots.iter_mut().enumerate() {
+                *value = RawValue::expanded(&format!(r"C:\Profile\theme\slot{i}.ani"));
+            }
+            let external = RawValue::expanded(r"C:\User\new.cur");
+            let mut live = before.clone();
+            let mut installer = RegistryInstall::default();
+            let mut registry = ModelRegistry::new(&mut live);
+            registry.drift = Some((3, conflict_slot, external.clone()));
+            let error = Journal::default()
+                .commit(
+                    |j, published| fs.save(&parent[0], j, published),
+                    before.clone(),
+                    after.clone(),
+                    None,
+                    |expected, target, rollback| {
+                        assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                        if rollback && resolves_before_rollback {
+                            registry.live.slots[conflict_slot]
+                                .clone_from(&before.slots[conflict_slot]);
+                        }
+                        installer.run(&mut registry, expected, target, rollback, || Ok(()))
+                    },
+                )
+                .unwrap_err();
+            assert!(matches!(error, TransactionError::Conflict(_)));
+            if !resolves_before_rollback {
+                assert!(error.to_string().contains("cursor rollback is pending"));
+            }
+            assert_eq!(
+                registry
+                    .writes
+                    .iter()
+                    .filter(|&&id| id == RegistryValue::Slot(conflict_slot))
+                    .count(),
+                usize::from(conflict_slot < 3), // Never write back over the external value.
+            );
+            assert_eq!(registry.reloads.last(), Some(&true));
+            let mut expected_live = before.clone();
+            if !resolves_before_rollback {
+                expected_live.slots[conflict_slot] = external;
+            }
+            assert_eq!(live, expected_live);
+            let pending = Some(Pending { before, after });
+            assert_eq!(fs.durable.borrow().as_ref().unwrap().pending, pending);
+            assert_eq!(fs.published.borrow().as_ref().unwrap().pending, pending);
+            assert!(!fs.calls.borrow().contains(&"archive_by_handle"));
+            if resolves_before_rollback {
+                continue;
+            }
+
+            // A later startup also must not declare success while the conflict persists.
+            let mut loaded = fs.published.borrow().clone().unwrap();
+            let outcome = loaded.recover(
+                |_| panic!("unresolved conflict tried to settle on startup"),
+                |attempted, original, rollback| {
+                    assert!(rollback);
+                    rollback_model(attempted, original, &mut live)
+                },
+            );
+            assert!(matches!(outcome, Err(TransactionError::Conflict(_))));
+            assert_eq!(loaded.pending, pending);
+            assert_eq!(live, expected_live);
+        }
+    }
+
+    #[test]
     fn handle_journal_parent_drift_reparse_or_publish_failure_cleans_up_without_hkcu() {
         for (fault, attempted_steps, expected_error) in [
             (PublishFault::Write, 3, "write failed"),
@@ -953,7 +1437,10 @@ mod tests {
                 Ok(())
             })
             .unwrap_err();
-            assert!(error.contains(expected_error), "{fault:?}: {error}");
+            assert!(
+                error.to_string().contains(expected_error),
+                "{fault:?}: {error}"
+            );
             let expected = [&HANDLE_PUBLISH[..attempted_steps], &["delete_by_handle"]].concat();
             assert_eq!(*fs.calls.borrow(), expected, "{fault:?}");
             assert!(fs.staged.borrow().is_none());
@@ -1035,7 +1522,7 @@ mod tests {
     fn apply_by_handle(
         fs: &HandlePublisher,
         mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), TransactionError> {
         let parent = cache::walk(fs, HandlePublisher::PARENT, &[])?;
         let old = fs.published.borrow().clone().unwrap_or_default();
         apply_staged(
@@ -1051,7 +1538,7 @@ mod tests {
             },
             |before, after, rollback| {
                 fs.note("write_hkcu");
-                install(before, after, rollback)
+                install(before, after, rollback).map_err(TransactionError::from)
             },
         )
         .map(|_| ())
@@ -1068,8 +1555,7 @@ mod tests {
                 |journal| fs.save(&parent[0], journal, &mut false),
                 |attempted, wanted, rollback| {
                     assert!(rollback);
-                    *registry = wanted.rollback_target(attempted, registry).unwrap();
-                    Ok(())
+                    rollback_model(attempted, wanted, registry)
                 },
             )
             .unwrap();
@@ -1100,22 +1586,26 @@ mod tests {
 
             // Only the process is gone: completed namespace operations are still live.
             fs.fault.set(PublishFault::None);
-            let loaded = fs.published.borrow().clone().unwrap();
+            fs.pinned.take();
             let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
             if fault == PublishFault::CrashBeforeRename {
-                assert_eq!(loaded, old);
+                assert!(fs.published.borrow().is_none());
+                let (_, _, previous) = fs.rotated.borrow().clone().unwrap();
+                assert_eq!(previous, old);
                 assert!(fs.staged.borrow().is_some());
                 cache::discard_unpublished_journals(&fs, &parent[0]).unwrap();
                 assert!(fs.staged.borrow().is_none());
                 assert!(fs.calls.borrow().contains(&"delete_by_handle"));
-                assert_eq!(*fs.published.borrow(), Some(old.clone()));
+                assert_eq!(fs.rotated.borrow().as_ref().unwrap().2, old);
             } else {
+                let loaded = fs.published.borrow().clone().unwrap();
                 let pending = loaded.pending.as_ref().unwrap();
                 assert_eq!(pending.before, change.before);
                 assert_eq!(pending.after, change.after);
                 assert_eq!(*fs.generation_files.borrow(), generation_bytes());
                 fs.flush_published_journal(&HandlePublisher::TEMPORARY)
                     .unwrap();
+                fs.rotated.take(); // The locked opener preserves the interrupted checkpoint.
                 let mut registry = change.before.clone();
                 let recovered = recover_by_handle(&fs, loaded, &mut registry);
                 cache::discard_unpublished_journals(&fs, &parent[0]).unwrap();
@@ -1197,7 +1687,7 @@ mod tests {
             fs.seed(&Journal::default());
             let error = apply_by_handle(&fs, |_, _, _| panic!("HKCU entered without confirmation"))
                 .unwrap_err();
-            assert!(error.contains(expected));
+            assert!(error.to_string().contains(expected));
             let published = fs.published.borrow();
             let pending = published.as_ref().unwrap().pending.as_ref().unwrap();
             assert_eq!(pending.before, change.before);
@@ -1227,7 +1717,7 @@ mod tests {
             Ok(())
         })
         .unwrap_err();
-        assert_eq!(error, "publish barrier failed");
+        assert_eq!(error.to_string(), "publish barrier failed");
         assert_eq!(registry, change.after);
         assert_eq!(*fs.generation_files.borrow(), generation_bytes());
         assert!(fs.published.borrow().as_ref().unwrap().pending.is_none());
@@ -1295,8 +1785,7 @@ mod tests {
                 },
                 |expected, restore, rollback| {
                     assert!(rollback);
-                    registry = restore.rollback_target(expected, &registry).unwrap();
-                    Ok(())
+                    rollback_model(expected, restore, &mut registry)
                 },
             )
             .unwrap();
@@ -1368,8 +1857,7 @@ mod tests {
                 },
                 |attempted, previous, rollback| {
                     assert!(rollback);
-                    live = previous.rollback_target(attempted, &live).unwrap();
-                    Ok(())
+                    rollback_model(attempted, previous, &mut live)
                 },
             )
             .unwrap();
@@ -1476,6 +1964,7 @@ mod tests {
                     |journal| journal.save(&path),
                     |_, _, _| panic!("damaged backup wrote to the registry"),
                 )
+                .map_err(|error| error.to_string())
             })
             .is_err());
     }
@@ -1509,7 +1998,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert_eq!(result.unwrap_err(), "Slot write failed");
+        assert_eq!(result.unwrap_err().to_string(), "Slot write failed");
         assert_eq!(registry, before);
         assert_eq!(Journal::read(&path).unwrap(), Journal::default());
     }
@@ -1535,8 +2024,7 @@ mod tests {
                 |journal| journal.save(&path),
                 |expected, desired, rollback| {
                     assert!(rollback);
-                    registry = desired.rollback_target(expected, &registry).unwrap();
-                    Ok(())
+                    rollback_model(expected, desired, &mut registry)
                 },
             )
             .unwrap();
@@ -1614,7 +2102,7 @@ mod tests {
                 }
             },
         );
-        assert_eq!(outcome.unwrap_err(), "SPI_SETCURSORS failed");
+        assert_eq!(outcome.unwrap_err().to_string(), "SPI_SETCURSORS failed");
         assert_eq!(registry, before);
         assert_eq!(Journal::read(&path).unwrap(), Journal::default());
     }
@@ -1642,7 +2130,10 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(failure.unwrap_err().contains("rollback is pending"));
+        assert!(failure
+            .unwrap_err()
+            .to_string()
+            .contains("rollback is pending"));
         assert_eq!(registry, before);
         assert!(Journal::read(&pending).unwrap().pending.is_some());
     }
@@ -1658,8 +2149,13 @@ mod tests {
         after.accessibility_size = RawValue::dword(3);
         let mut current = after.clone();
         current.name = RawValue::wide("Third Party".encode_utf16());
-        assert!(
-            before.rollback_target(&after, &current).is_none(),
+        let mut recovery = current.clone();
+        assert!(matches!(
+            rollback_model(&after, &before, &mut recovery),
+            Err(TransactionError::Conflict(_))
+        ));
+        assert_eq!(
+            recovery.name, current.name,
             "do not reclaim a user selection on startup"
         );
         current.name.clone_from(&after.name);

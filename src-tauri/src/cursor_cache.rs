@@ -4,6 +4,7 @@ use super::{journal::generation_theme, CURSOR_SLOTS};
 use std::collections::HashSet;
 #[cfg(any(target_os = "windows", unix))]
 use std::fs::File;
+use std::io;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Segment(Vec<u16>);
@@ -60,8 +61,6 @@ pub(super) enum Access {
     WriteNew,
     JournalTemp,
     #[cfg(target_os = "windows")]
-    JournalRecovery,
-    #[cfg(target_os = "windows")]
     JournalArchive,
     #[cfg(target_os = "windows")]
     JournalParent {
@@ -82,13 +81,12 @@ pub(super) enum Access {
 pub(super) trait JournalFs: RelativeFs {
     fn write_journal(&self, file: &mut Self::Handle, bytes: &[u8]) -> Result<(), String>;
     fn flush_journal_data(&self, file: &Self::Handle) -> Result<(), String>;
-    fn rename_by_handle(
+    fn rename_no_replace(
         &self,
         source: &Self::Handle,
         parent: &Self::Handle,
         target: &Segment,
-        replace: bool,
-    ) -> Result<(), String>;
+    ) -> io::Result<()>;
     fn flush_published_journal(&self, file: &Self::Handle) -> Result<(), String>;
 }
 
@@ -114,7 +112,6 @@ pub(super) struct Pinned<H> {
 }
 
 impl<H> Pinned<H> {
-    #[cfg(target_os = "windows")]
     pub fn identity(&self) -> Identity {
         self.info.identity
     }
@@ -255,12 +252,51 @@ fn lock_file(
 
 const JOURNAL_TEMP_PREFIX: &str = "cursor-journal-";
 const JOURNAL_TEMP_SUFFIX: &str = ".tmp";
+const JOURNAL_ROLLOVER_SUFFIX: &str = ".previous";
 
 pub(super) fn journal_temporary_name() -> Segment {
     Segment::literal(&format!(
         "{JOURNAL_TEMP_PREFIX}{}{JOURNAL_TEMP_SUFFIX}",
         uuid::Uuid::new_v4().simple()
     ))
+}
+
+pub(super) fn journal_rollover_name(replacement: Identity) -> Segment {
+    let id = u128::from_be_bytes(replacement.file_id);
+    Segment::literal(&format!(
+        "{JOURNAL_TEMP_PREFIX}{id:032x}{JOURNAL_ROLLOVER_SUFFIX}"
+    ))
+}
+
+fn reserved_journal_name(name: &str, suffix: &str) -> bool {
+    name.strip_prefix(JOURNAL_TEMP_PREFIX)
+        .and_then(|name| name.strip_suffix(suffix))
+        .is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+pub(super) fn journal_rollover<F: RelativeFs>(
+    fs: &F,
+    parent: &Pinned<F::Handle>,
+) -> Result<Option<(Segment, [u8; 16])>, String> {
+    parent.verify(fs)?;
+    let mut found = None;
+    for entry in fs.entries(&parent.handle)? {
+        if String::from_utf16(&entry.name)
+            .is_ok_and(|name| reserved_journal_name(&name, JOURNAL_ROLLOVER_SUFFIX))
+        {
+            if found.is_some() {
+                return Err("Multiple interrupted cursor journal publications".into());
+            }
+            found = Some((Segment::new(entry.name)?, entry.file_id));
+        }
+    }
+    parent.verify(fs)?;
+    Ok(found)
 }
 
 pub(super) fn discard_unpublished_journals<F: RelativeFs>(
@@ -274,15 +310,7 @@ pub(super) fn discard_unpublished_journals<F: RelativeFs>(
         let Ok(name) = String::from_utf16(&entry.name) else {
             continue;
         };
-        let id = name
-            .strip_prefix(JOURNAL_TEMP_PREFIX)
-            .and_then(|name| name.strip_suffix(JOURNAL_TEMP_SUFFIX));
-        if !id.is_some_and(|id| {
-            id.len() == 32
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        }) {
+        if !reserved_journal_name(&name, JOURNAL_TEMP_SUFFIX) {
             continue;
         }
         let name = Segment::new(entry.name)?;
@@ -309,9 +337,9 @@ pub(super) fn publish_journal<F: JournalFs>(
     temporary: &Segment,
     target: &Segment,
     bytes: &[u8],
-    replace: bool,
+    previous: Option<&Pinned<F::Handle>>,
     published_on_disk: &mut bool,
-) -> Result<Identity, String> {
+) -> Result<Pinned<F::Handle>, String> {
     if !parent.info.directory || temporary == target {
         return Err("Invalid cursor journal parent or staging name".into());
     }
@@ -332,7 +360,19 @@ pub(super) fn publish_journal<F: JournalFs>(
             return Err("Invalid cursor journal temporary file identity or attributes".into());
         }
         parent.verify(fs)?;
-        fs.rename_by_handle(&file, &parent.handle, target, replace)?;
+        // If the process exits after this move, the exact prior journal is
+        // recoverable under a name that binds it to this new file's identity.
+        let rollover = journal_rollover_name(info.identity);
+        if let Some(previous) = previous {
+            archive_journal(fs, parent, previous, target, &rollover)?;
+        }
+        if let Err(error) = rename_journal(fs, &file, parent, target) {
+            if let Some(previous) = previous {
+                // A concurrent occupant is never displaced, even to roll back.
+                let _ = archive_journal(fs, parent, previous, &rollover, target);
+            }
+            return Err(error);
+        }
         *published_on_disk = true;
         Ok(info)
     })();
@@ -351,10 +391,29 @@ pub(super) fn publish_journal<F: JournalFs>(
         return Err("Published cursor journal identity or attributes changed".into());
     }
     parent.verify(fs)?;
-    Ok(info.identity)
+    if let Some(previous) = previous {
+        previous.verify(fs)?;
+        fs.delete(&previous.handle)?;
+    }
+    Ok(Pinned { handle: file, info })
 }
 
-#[cfg(target_os = "windows")]
+fn rename_journal<F: JournalFs>(
+    fs: &F,
+    source: &F::Handle,
+    parent: &Pinned<F::Handle>,
+    target: &Segment,
+) -> Result<(), String> {
+    fs.rename_no_replace(source, &parent.handle, target)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                "Cursor journal publication conflict: destination already exists".into()
+            } else {
+                format!("Could not rename cursor journal by handle: {error}")
+            }
+        })
+}
+
 pub(super) fn archive_journal<F: JournalFs>(
     fs: &F,
     parent: &Pinned<F::Handle>,
@@ -374,7 +433,7 @@ pub(super) fn archive_journal<F: JournalFs>(
         source.verify(fs)
     };
     verify()?;
-    fs.rename_by_handle(&source.handle, &parent.handle, archive, false)?;
+    rename_journal(fs, &source.handle, parent, archive)?;
     if let Err(error) = fs
         .flush_published_journal(&source.handle)
         .and_then(|()| verify())
@@ -382,7 +441,7 @@ pub(super) fn archive_journal<F: JournalFs>(
         // Neither a failed barrier nor a concurrently recreated original name
         // authorizes discarding either file.
         let _ = verify()
-            .and_then(|()| fs.rename_by_handle(&source.handle, &parent.handle, original, false))
+            .and_then(|()| rename_journal(fs, &source.handle, parent, original))
             .and_then(|()| fs.flush_published_journal(&source.handle));
         return Err(error);
     }
@@ -687,6 +746,8 @@ mod tests {
         fail_write: Cell<Option<usize>>,
         // Change a directory ID after enumeration, while the deletion set is prepared.
         drift: Cell<Option<(usize, bool)>>,
+        journal_collision: RefCell<Option<Vec<u8>>>,
+        journal_flushes: RefCell<Vec<usize>>,
     }
 
     impl Disk {
@@ -763,7 +824,10 @@ mod tests {
                 n.as_ref()
                     .is_some_and(|n| n.parent == Some(parent.0) && n.name == *name)
             });
-            if matches!(access, Access::CreateDir | Access::WriteNew) {
+            if matches!(
+                access,
+                Access::CreateDir | Access::WriteNew | Access::JournalTemp
+            ) {
                 if existing.is_some() {
                     return Err("Create must not replace existing files".into());
                 }
@@ -815,12 +879,133 @@ mod tests {
         }
 
         fn delete(&self, object: &Handle) -> Result<(), String> {
-            assert!(matches!(object.1, Access::Delete | Access::CreateDir));
+            assert!(matches!(
+                object.1,
+                Access::Delete | Access::CreateDir | Access::JournalTemp
+            ));
             let mut nodes = self.nodes.borrow_mut();
             assert!(!nodes.iter().flatten().any(|n| n.parent == Some(object.0)));
             assert!(nodes[object.0].take().is_some());
             self.deletions.borrow_mut().push(object.0);
             Ok(())
+        }
+    }
+
+    impl JournalFs for Disk {
+        fn write_journal(&self, file: &mut Handle, bytes: &[u8]) -> Result<(), String> {
+            assert!(matches!(file.1, Access::JournalTemp));
+            self.nodes.borrow_mut()[file.0]
+                .as_mut()
+                .unwrap()
+                .bytes
+                .extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn flush_journal_data(&self, file: &Handle) -> Result<(), String> {
+            assert!(matches!(file.1, Access::JournalTemp));
+            Ok(())
+        }
+
+        fn rename_no_replace(
+            &self,
+            file: &Handle,
+            parent: &Handle,
+            target: &Segment,
+        ) -> io::Result<()> {
+            if matches!(file.1, Access::JournalTemp) {
+                if let Some(bytes) = self.journal_collision.take() {
+                    // Enter exactly at publication, after the old handle's archive barrier.
+                    assert_eq!(self.journal_flushes.borrow().len(), 1);
+                    let newcomer = self.add(Some(parent.0), target.clone(), false);
+                    self.nodes.borrow_mut()[newcomer].as_mut().unwrap().bytes = bytes;
+                }
+            }
+            let mut nodes = self.nodes.borrow_mut();
+            if nodes
+                .iter()
+                .flatten()
+                .any(|n| n.parent == Some(parent.0) && n.name == *target)
+            {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let source = nodes[file.0].as_mut().unwrap();
+            assert_eq!(source.parent, Some(parent.0));
+            source.name = target.clone();
+            Ok(())
+        }
+
+        fn flush_published_journal(&self, file: &Handle) -> Result<(), String> {
+            self.journal_flushes.borrow_mut().push(file.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn concurrent_journal_insertion_after_archive_preserves_its_bytes_and_file_id() {
+        let valid = include_bytes!("../../tests/windows-cursor/v1.9.2/settled.json");
+        assert!(Journal::decode(valid).is_ok());
+        for delayed_archive in [false, true] {
+            let fs = Disk::default();
+            let (root, profile, _) = fs.fixture();
+            let chain = fs.chain(root).unwrap();
+            let parent = &chain[1];
+            let target = Segment::literal("windows-cursor-journal.json");
+            let temp = journal_temporary_name();
+            let old = fs.add(Some(profile), target.clone(), false);
+            let old_bytes = if delayed_archive {
+                &include_bytes!("../../tests/windows-cursor/v1.9.2/pending.json")[..]
+            } else {
+                b"damaged"
+            };
+            fs.nodes.borrow_mut()[old].as_mut().unwrap().bytes = old_bytes.to_vec();
+            let original = open_child(&fs, parent, &target, false, Access::Delete, None)
+                .unwrap()
+                .unwrap();
+            let archive = Segment::literal("damaged-unique.json");
+            if !delayed_archive {
+                archive_journal(&fs, parent, &original, &target, &archive).unwrap();
+            }
+            fs.journal_collision.replace(Some(valid.to_vec()));
+            let created_before_publish = fs.nodes.borrow().len();
+            let mut published = false;
+            let result = publish_journal(
+                &fs,
+                parent,
+                &temp,
+                &target,
+                b"new journal",
+                delayed_archive.then_some(&original),
+                &mut published,
+            );
+            assert_eq!(
+                result.err().as_deref(),
+                Some("Cursor journal publication conflict: destination already exists")
+            );
+            assert!(!published);
+            let newcomer = open_child(&fs, parent, &target, false, Access::Inspect, None)
+                .unwrap()
+                .unwrap();
+            let expected_id = [(created_before_publish + 2) as u8; 16]; // One staging file, then the newcomer.
+            assert_eq!(newcomer.identity().file_id, expected_id);
+            assert_ne!(original.identity(), newcomer.identity());
+            let rollover = journal_rollover(&fs, parent).unwrap();
+            let nodes = fs.nodes.borrow();
+            assert_eq!(nodes[newcomer.handle.0].as_ref().unwrap().bytes, valid);
+            let archived = nodes[old].as_ref().unwrap();
+            assert_ne!(archived.name, target);
+            assert_eq!(archived.bytes, old_bytes);
+            assert_eq!(archived.info.identity, original.identity());
+            if delayed_archive {
+                assert_eq!(
+                    rollover,
+                    Some((archived.name.clone(), original.identity().file_id))
+                );
+            } else {
+                assert!(rollover.is_none());
+            }
+            assert_eq!(*fs.journal_flushes.borrow(), [old]);
+            assert!(nodes.iter().flatten().all(|node| node.name != temp));
         }
     }
 
@@ -1195,9 +1380,9 @@ mod tests {
                 .err()
                 .expect("preflight must refuse");
                 if reason == "corrupt" {
-                    assert!(error.contains("damaged"));
+                    assert!(error.to_string().contains("damaged"));
                 } else {
-                    assert_eq!(error, "Not an external baseline");
+                    assert_eq!(error.to_string(), "Not an external baseline");
                 }
                 let contents = profile_contents(temp.path());
                 assert!(contents.0.iter().all(|(path, _)| {
@@ -1285,7 +1470,10 @@ mod tests {
                     }
                 },
             );
-            assert_eq!(result.err().as_deref(), Some(fault));
+            assert_eq!(
+                result.err().map(|error| error.to_string()).as_deref(),
+                Some(fault)
+            );
             assert_eq!(registry, original);
             assert_eq!(calls, [false, true]);
             assert!(Journal::read(&path).unwrap().pending.is_some());
