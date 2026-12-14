@@ -945,3 +945,188 @@ body[data-pack="xiaohei"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+/* ---------- Desktop Cursor Trail Settings ---------- */
+.cs-trail {
+  --trail-paper: #fff8e7;
+  --trail-tint: #f8ead2;
+  --trail-ink: #4b3021;
+  --trail-muted: #70513c;
+  --trail-line: #dfc6a5;
+  --trail-switch: #805d46;
+  --trail-active: #934c29;
+  --trail-knob: #fff9ed;
+  --trail-chip: #fffdf5;
+  --trail-focus: #853e20;
+  min-width: 0;
+  padding: 13px clamp(11px, 3vw, 18px);
+  border: 1px solid var(--trail-line);
+  border-radius: 17px;
+  background-color: var(--trail-paper);
+  background:
+    repeating-linear-gradient(0deg, transparent 0 22px, color-mix(in srgb, var(--trail-line) 30%, transparent) 22px 23px),
+    linear-gradient(115deg, var(--trail-paper) 58%, var(--trail-tint));
+  color: var(--trail-ink);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.cs-trail-head {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.cs-trail-head svg {
+  padding: 3px;
+  width: 34px;
+  height: 34px;
+  color: var(--trail-active);
+  border: 1px dashed var(--trail-line);
+  border-radius: 10px;
+  background: var(--trail-chip);
+}
+
+.cs-trail-head h2 { margin: 0; font-size: 15px; line-height: 1.4; }
+.cs-trail-head p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--trail-muted);
+}
+
+.cs-trail-options {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 16px;
+  border: 0;
+  border-top: 1px dashed var(--trail-line);
+  margin: 9px 0 0;
+  padding: 7px 0 0;
+}
+
+.cs-trail-switch,
+.cs-trail-color {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.cs-trail-switch input {
+  appearance: none;
+  -webkit-appearance: none;
+  display: grid;
+  align-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 19px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--trail-switch);
+  border-radius: 12px;
+  background: var(--trail-chip);
+}
+
+.cs-trail-switch input::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--trail-switch);
+}
+
+.cs-trail-switch input:checked { background: var(--trail-active); border-color: var(--trail-active); }
+.cs-trail-switch input:checked::before { justify-self: end; background: var(--trail-knob); }
+.cs-trail-switch input:not(:disabled), .cs-trail-strength label { cursor: pointer; }
+.cs-trail-options:disabled { color: var(--trail-muted); }
+.cs-trail-options:disabled .cs-trail-switch input:checked {
+  background: var(--trail-switch);
+  border-color: var(--trail-switch);
+}
+.cs-trail-options:disabled .cs-trail-strength label { cursor: default; }
+
+.cs-trail-strength {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--trail-line);
+  border-radius: 9px;
+  background: var(--trail-tint);
+  font-size: 13px;
+}
+
+.cs-trail-strength label { position: relative; }
+.cs-trail-strength input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+.cs-trail-strength span { display: block; padding: 4px 9px; border-radius: 6px; }
+.cs-trail-strength input:checked + span {
+  background: var(--trail-chip);
+  color: var(--trail-ink);
+  box-shadow: inset 0 0 0 1px var(--trail-switch);
+  font-weight: 700;
+}
+.cs-trail-color select {
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  background: var(--trail-chip);
+  font: inherit;
+  border: 1px solid var(--trail-switch);
+  border-radius: 7px;
+  padding: 3px 5px;
+}
+.cs-trail-color select:disabled { opacity: 1; }
+.cs-trail-switch input:focus-visible,
+.cs-trail-strength input:focus-visible + span,
+.cs-trail-color select:focus-visible {
+  outline: 2px solid var(--trail-focus);
+  outline-offset: 2px;
+}
+
+.cs-trail-feedback {
+  margin: 8px 0 0;
+  padding: 5px 8px;
+  color: var(--trail-ink);
+  border-left: 2px solid var(--trail-active);
+  background: var(--trail-chip);
+  border-radius: 0 7px 7px 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 570px) {
+  .cs-trail-head { grid-template-columns: 34px minmax(0, 1fr); }
+  .cs-trail-master { grid-column: 2; justify-self: start; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .cs-trail {
+    color-scheme: dark;
+    --trail-paper: #35271f;
+    --trail-tint: #493326;
+    --trail-ink: #fff1d6;
+    --trail-muted: #e6c6a4;
+    --trail-line: #79604c;
+    --trail-switch: #bf9875;
+    --trail-active: #ffc392;
+    --trail-knob: #55301f;
+    --trail-chip: #3e2c21;
+    --trail-focus: #ffbf8b;
+  }
+}
+/* ---------- End Desktop Cursor Trail Settings ---------- */

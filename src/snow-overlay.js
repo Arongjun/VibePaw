@@ -32,6 +32,7 @@ import {
   PLOW_TIP_DURATION,
 } from "./snow-engine.js";
 import { createSnowAudio } from "./snow-audio.js";
+import { CursorTrailLayer } from "./cursor-trail.js";
 
 export const SPRITE_SIZES = Object.freeze({
   softFlake: 64,
@@ -1889,15 +1890,16 @@ export function createFrameGate() {
   };
 }
 
-export function createSnowLoop({ engine, renderer, sizer, readSize, raf, now = () => performance.now(), onAfterDraw = null }) {
+export function createSnowLoop({ engine, renderer, sizer, readSize, raf, cancel = () => {}, now = () => performance.now(), onAfterDraw = null }) {
   const gate = createFrameGate();
   const metrics = { frames: 0, drawn: 0, skipped: 0, pausedFrames: 0, clears: 0, renderMs: 0, stepMs: 0, maxRenderMs: 0 };
   let last = 0;
   let pausedCleared = false;
   let running = true;
+  let frameId = null;
   const frame = (ts) => {
     if (!running) return;
-    raf(frame);
+    frameId = raf(frame);
     metrics.frames += 1;
     const size = readSize();
     if (sizer.sync(size.w, size.h, size.dpr)) renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr, sizer.state.left);
@@ -1934,10 +1936,12 @@ export function createSnowLoop({ engine, renderer, sizer, readSize, raf, now = (
   return {
     metrics,
     start() {
-      raf(frame);
+      frameId = raf(frame);
     },
     stop() {
       running = false;
+      if (frameId !== null) cancel(frameId);
+      frameId = null;
     },
     frame,
   };
@@ -1982,7 +1986,9 @@ export function createHoverReporter(send) {
 }
 
 export function bindSnowOverlayStream(core, {
-  engine, applyConfig, onPointer, onPaused, onGeometry = () => {}, onCaptureLost = () => {},
+  engine, getEngine = () => engine, applyConfig, onPointer, onPaused,
+  onGeometry = () => {}, onCaptureLost = () => {},
+  onTrailConfig = () => {}, onPointerClick = () => {}, onClearTrail = () => {},
 }) {
   const { Channel, invoke } = core;
   const channel = new Channel();
@@ -1991,9 +1997,11 @@ export function bindSnowOverlayStream(core, {
   let initializing = true;
   let pendingSurfaces = null;
   const applySurfaces = (surfaces) => {
-    engine.syncSurfaces(surfaces);
+    const scene = getEngine();
+    if (!scene) return;
+    scene.syncSurfaces(surfaces);
     onGeometry();
-    if (engine.renderingPaused || engine.fullscreenActive) onPaused();
+    if (scene.renderingPaused || scene.fullscreenActive) onPaused();
   };
   channel.onmessage = (message) => {
     const event = readSnowStream(message);
@@ -2004,12 +2012,15 @@ export function bindSnowOverlayStream(core, {
         gotConfig = true;
         applyConfig(payload);
         break;
-      case "envChanged":
+      case "envChanged": {
         gotEnv = true;
-        engine.setEnvironment(payload);
-        if (engine.renderingPaused || engine.fullscreenActive || payload.interactiveMode === false) onPaused();
+        const scene = getEngine();
+        if (!scene) break;
+        scene.setEnvironment(payload);
+        if (scene.renderingPaused || scene.fullscreenActive || payload.interactiveMode === false) onPaused();
         else if (payload.captureActive === false) onCaptureLost();
         break;
+      }
       case "surfaces":
         if (initializing) pendingSurfaces = payload;
         else applySurfaces(payload);
@@ -2017,23 +2028,33 @@ export function bindSnowOverlayStream(core, {
       case "pointer":
         onPointer(payload);
         break;
+      case "trailConfig":
+        onTrailConfig(payload);
+        break;
+      case "pointerClick":
+        onPointerClick(payload);
+        break;
+      case "clearTrail":
+        onClearTrail();
+        break;
       case "action":
-        engine.trigger(payload?.action);
+        getEngine()?.trigger(payload?.action);
         break;
     }
   };
   invoke("subscribe_snow_stream", { channel }).catch(() => {});
   return invoke("snow_get_state").catch(() => null).then((state) => {
     if (!gotConfig && state?.config) applyConfig(state.config);
+    const scene = getEngine();
     if (!gotEnv && state?.env) {
-      engine.setEnvironment({ platform: state.env.platform, batterySaverActive: state.env.lowPower });
+      scene?.setEnvironment({ platform: state.env.platform, batterySaverActive: state.env.lowPower });
     }
     // Cached Channel surfaces can arrive before the snapshot provides the platform.
     const cached = state?.surfaces;
     const surfaces = pendingSurfaces && (!cached || pendingSurfaces.tsMs >= cached.tsMs) ? pendingSurfaces : cached;
     initializing = false;
     pendingSurfaces = null;
-    if (surfaces) applySurfaces(gotEnv ? { ...surfaces, fullscreenActive: engine.fullscreenActive } : surfaces);
+    if (surfaces) applySurfaces(gotEnv && scene ? { ...surfaces, fullscreenActive: scene.fullscreenActive } : surfaces);
   }).catch(() => {});
 }
 
@@ -2091,7 +2112,8 @@ export function createSnowPointerController(engine, canvas, hover) {
   };
 }
 
-function bootLive(canvas) {
+function bootSnowScene(canvas, core) {
+  canvas.hidden = false;
   const ctx = canvas.getContext("2d", { alpha: true });
   const engine = new SnowEngine({ enabled: true, autoClear: false });
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -2102,7 +2124,6 @@ function bootLive(canvas) {
   const dpr0 = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   let atlas = new SpriteAtlas({ scale: Math.max(2, dpr0) }).bake();
   const renderer = new SnowRenderer(ctx, engine, { atlas, dpr: dpr0 });
-  const core = window.__TAURI__?.core;
   const backendGeometry = typeof core?.invoke === "function" && typeof core.Channel === "function";
   const sizer = createSnowCanvasSizer(canvas, ctx, engine, backendGeometry, (_w, _h, dpr) => {
     if (dpr > atlas.scale) {
@@ -2143,15 +2164,7 @@ function bootLive(canvas) {
     }
   };
 
-  if (backendGeometry) {
-    bindSnowOverlayStream(core, {
-      engine, applyConfig,
-      onPointer: (payload) => payload && pointer.move(payload.x, payload.y, payload.inside),
-      onPaused: cancelInteraction,
-      onGeometry: pointer.geometryChanged,
-      onCaptureLost: pointer.captureLost,
-    });
-  } else {
+  if (!backendGeometry) {
     engine.syncSurfaces({
       tsMs: 1,
       screenW: window.innerWidth,
@@ -2162,23 +2175,25 @@ function bootLive(canvas) {
     });
   }
 
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
   window.addEventListener("pointermove", (event) => {
     pointer.move(event.clientX, event.clientY);
-  });
+  }, options);
   window.addEventListener("pointerdown", (event) => {
     if (event.button === 0) pointer.down(event.clientX, event.clientY, event.pointerId);
-  });
-  window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId));
-  window.addEventListener("pointercancel", cancelInteraction);
-  canvas.addEventListener("lostpointercapture", pointer.captureLost);
-  window.addEventListener("blur", cancelInteraction);
-  window.addEventListener("pagehide", cancelInteraction);
+  }, options);
+  window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId), options);
+  window.addEventListener("pointercancel", cancelInteraction, options);
+  canvas.addEventListener("lostpointercapture", pointer.captureLost, options);
+  window.addEventListener("blur", cancelInteraction, options);
+  window.addEventListener("pagehide", cancelInteraction, options);
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       engine.setConfig({ interactiveMode: false });
       cancelInteraction();
     }
-  });
+  }, options);
 
   const loop = createSnowLoop({
     engine,
@@ -2186,6 +2201,7 @@ function bootLive(canvas) {
     sizer,
     readSize,
     raf: (fn) => requestAnimationFrame(fn),
+    cancel: (id) => cancelAnimationFrame(id),
     onAfterDraw: () => {
       playEvents();
       pointer.reportHover();
@@ -2206,6 +2222,71 @@ function bootLive(canvas) {
     },
   };
   loop.start();
+  return {
+    engine, applyConfig, pointer,
+    dispose() {
+      loop.stop();
+      listeners.abort();
+      motion.removeEventListener("change", updateMotion);
+      cancelInteraction();
+      audio.dispose();
+      renderer.clear();
+      canvas.hidden = true;
+      canvas.width = canvas.height = 0;
+      delete window.__snowMetrics;
+    },
+  };
+}
+
+export function createOverlayEffects(makeSnow, makeTrail) {
+  let snow = null;
+  let trail = null;
+  return {
+    getEngine: () => snow?.engine,
+    applyConfig(config) {
+      if (config?.enabled === true) {
+        snow ??= makeSnow();
+        snow.applyConfig(config);
+      } else if (snow) {
+        snow.dispose();
+        snow = null;
+      }
+    },
+    onPointer(payload) {
+      if (!payload) return;
+      snow?.pointer.move(payload.x, payload.y, payload.inside);
+      trail?.move(payload);
+    },
+    onPaused: () => snow?.pointer.cancel(),
+    onGeometry: () => snow?.pointer.geometryChanged(),
+    onCaptureLost: () => snow?.pointer.captureLost(),
+    onTrailConfig(config) {
+      if (config?.enabled === true) {
+        trail ??= makeTrail();
+        trail.configure(config);
+      } else if (trail) {
+        trail.dispose();
+        trail = null;
+      }
+    },
+    onPointerClick: (payload) => { if (payload) trail?.click(payload); },
+    onClearTrail: () => trail?.clear(),
+  };
+}
+
+function bootLive(canvas) {
+  const core = window.__TAURI__?.core;
+  if (typeof core?.invoke !== "function" || typeof core.Channel !== "function") {
+    bootSnowScene(canvas, core); // Local snow renderer preview.
+    return;
+  }
+  const effects = createOverlayEffects(
+    () => bootSnowScene(canvas, core),
+    () => new CursorTrailLayer(document.getElementById("cursor-trail-canvas")),
+  );
+  window.addEventListener("resize", effects.onClearTrail);
+  window.addEventListener("pagehide", effects.onClearTrail);
+  bindSnowOverlayStream(core, effects);
 }
 
 const canvasEl = typeof document !== "undefined" ? document.getElementById("snow-canvas") : null;

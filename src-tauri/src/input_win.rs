@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{w, Interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, PCWSTR};
@@ -49,10 +49,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WM_WTSSESSION_CHANGE,
+    WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use crate::bridge::BridgeState;
+use crate::cursor_trail::PointerButton;
 use crate::focus_policy::{
     dispatch_windows_keyboard, is_text_input_vk, CaptureFocus, FocusAssessment, FocusCheckKind,
     FocusDecision, FocusEvidence, FocusGeneration, FocusObservation, FocusPolicy, FocusStamp,
@@ -65,6 +66,101 @@ const ES_PASSWORD: i32 = 0x0020;
 
 static FOCUS_GENERATION: FocusGeneration = FocusGeneration::new();
 static FOCUS_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+static TRAIL_FOCUS: Mutex<Option<(CaptureFocus, FocusStamp, Instant)>> = Mutex::new(None);
+static TRAIL_FOCUS_RECHECK: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn trail_focus_generation() -> CaptureFocus {
+    FOCUS_GENERATION.capture()
+}
+
+pub(crate) fn trail_session_locked() -> bool {
+    SESSION_LOCKED.load(Ordering::Acquire)
+        || !unsafe { GetThreadDesktop(GetCurrentThreadId()) }.is_ok_and(desktop_receives_input)
+}
+
+pub(crate) fn trail_focus_verified(captured: Option<CaptureFocus>) -> bool {
+    let current = trail_focus_generation();
+    if captured.is_some_and(|captured| captured != current) {
+        return false;
+    }
+    let proof = TRAIL_FOCUS.lock().ok().and_then(|proof| *proof);
+    proof.is_some_and(|(generation, stamp, observed)| {
+        generation == current
+            && observed.elapsed() <= Duration::from_millis(500)
+            && stamp == focus_stamp()
+            && !native_password_edit(HWND(stamp.focused as _))
+            && trail_focus_generation() == current
+    })
+}
+
+fn trail_input_current(captured: CaptureFocus) -> bool {
+    !SESSION_LOCKED.load(Ordering::Acquire)
+        && captured == trail_focus_generation()
+}
+
+pub(crate) fn request_trail_focus_check() {
+    TRAIL_FOCUS_RECHECK.store(true, Ordering::Release);
+}
+
+pub(crate) fn trail_focus_checked_since(since: Instant) -> bool {
+    TRAIL_FOCUS.lock().ok().and_then(|proof| *proof).is_some_and(|(_, _, observed)| observed >= since)
+}
+
+fn native_password_edit(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return true;
+    }
+    let is_edit = ["edit", "richedit", ".edit."].iter().any(|needle| {
+        buf[..len as usize].windows(needle.len()).any(|part| {
+            part.iter().zip(needle.bytes()).all(|(&unit, byte)| {
+                u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(&byte))
+            })
+        })
+    });
+    if !is_edit {
+        return false;
+    }
+    let style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        GetWindowLongW(hwnd, GWL_STYLE)
+    };
+    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS)
+        || style & ES_PASSWORD != 0 && style & ES_MULTILINE == 0
+}
+
+fn focus_allows_trail(evidence: FocusEvidence, stamp: FocusStamp) -> bool {
+    // The desktop itself may have no UIA password property. Do not grant
+    // this exception to arbitrary windows or explicitly protected elements.
+    let desktop = || {
+        let mut buf = [0u16; 32];
+        let len = unsafe { GetClassNameW(HWND(stamp.foreground as _), &mut buf) };
+        len > 0 && ["Progman", "WorkerW"].iter().any(|name| {
+            buf[..len as usize].iter().copied().eq(name.encode_utf16())
+        })
+    };
+    focus_evidence_allows_trail(evidence, desktop)
+}
+
+fn focus_evidence_allows_trail(evidence: FocusEvidence, desktop: impl FnOnce() -> bool) -> bool {
+    if matches!(evidence, FocusEvidence::Observed(obs) | FocusEvidence::QueryFailed(obs)
+        if obs.is_password == PasswordProperty::True)
+    {
+        return false;
+    }
+    if matches!(evidence, FocusEvidence::Observed(obs) if obs.has_element
+        && obs.has_keyboard_focus && obs.is_password == PasswordProperty::False
+        && obs.element_pid != 0 && (obs.element_pid == obs.owner_pid || obs.element_pid == obs.foreground_pid))
+    {
+        return true;
+    }
+    desktop()
+}
 
 fn focus_stamp() -> FocusStamp {
     unsafe {
@@ -232,6 +328,11 @@ impl FocusPrivacy {
         let assessment = self.policy.assess(evidence, kind, currently_shielded, now);
         let current = (monitored_before && monitored() && self.capture_is_current(started))
             .then_some(started);
+        if let Ok(mut proof) = TRAIL_FOCUS.lock() {
+            *proof = current
+                .filter(|_| assessment.decision == FocusDecision::Allow && focus_allows_trail(evidence, stamp))
+                .map(|generation| (generation, stamp, now));
+        }
         (assessment, current)
     }
 
@@ -382,10 +483,12 @@ enum MouseEvent {
         left_down: Option<bool>,
         px: i32,
         py: i32,
+        trail: Option<crate::snow::TrailInput>,
     },
     Move {
         px: i32,
         py: i32,
+        trail: Option<crate::snow::TrailInput>,
     },
 }
 
@@ -486,7 +589,7 @@ fn now_ms() -> u32 {
     1u32.wrapping_add(START.get_or_init(Instant::now).elapsed().as_millis() as u32)
 }
 
-fn poll_cursor_physical() -> Option<(i32, i32)> {
+pub(crate) fn poll_cursor_physical() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
     unsafe {
         if GetPhysicalCursorPos(&mut pt).is_ok() {
@@ -558,6 +661,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                             MouseEvent::Move {
                                 px: ms.pt.x,
                                 py: ms.pt.y,
+                                trail: crate::snow::capture_trail_input(&hook.bridge),
                             },
                             false,
                         );
@@ -580,6 +684,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                             left_down: left.then_some(down),
                             px: ms.pt.x,
                             py: ms.pt.y,
+                            trail: crate::snow::capture_trail_input(&hook.bridge),
                         },
                         true,
                     );
@@ -728,6 +833,11 @@ unsafe extern "system" fn session_changed(
     _: usize,
 ) -> LRESULT {
     if message == WM_WTSSESSION_CHANGE {
+        match wparam.0 as u32 {
+            WTS_SESSION_LOCK => SESSION_LOCKED.store(true, Ordering::Release),
+            WTS_SESSION_UNLOCK => SESSION_LOCKED.store(false, Ordering::Release),
+            _ => {}
+        }
         invalidate_key_focus();
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
@@ -973,8 +1083,15 @@ pub fn spawn(app: AppHandle) {
                     left_down,
                     px,
                     py,
+                    trail,
                 } => {
-                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
+                    let button_down = (kind == "mousedown").then_some(if button == "left" {
+                        PointerButton::Primary
+                    } else {
+                        PointerButton::Secondary
+                    });
+                    let stamp = trail.filter(|stamp| trail_input_current(stamp.focus));
+                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64, stamp, button_down);
                     // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
                     match left_down {
                         Some(true) => {
@@ -993,9 +1110,10 @@ pub fn spawn(app: AppHandle) {
                     let _ = mouse_app.emit_to("main", "pet-input", &ev_mouse);
                     mouse_bridge.broadcast_input(&ev_mouse, None);
                 }
-                MouseEvent::Move { px, py } => {
+                MouseEvent::Move { px, py, trail } => {
                     let (lx, ly) = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
-                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
+                    let stamp = trail.filter(|stamp| trail_input_current(stamp.focus));
+                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64, stamp, None);
                     let _ = mouse_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     mouse_bridge.broadcast_pointer(lx, ly);
                 }
@@ -1024,7 +1142,7 @@ pub fn spawn(app: AppHandle) {
         let mut next_poll = Instant::now();
         loop {
             let now = Instant::now();
-            if now >= next_poll {
+            if TRAIL_FOCUS_RECHECK.swap(false, Ordering::AcqRel) || now >= next_poll {
                 let (assessment, current) = focus.evaluate(FocusCheckKind::Poll, system_shield, now);
                 let next_shield = assessment.decision == FocusDecision::Shield;
                 system_shield = next_shield;
@@ -1181,7 +1299,9 @@ pub fn spawn(app: AppHandle) {
                     .is_some_and(|prev| prev != (px, py));
                 if moved {
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
-                    crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64);
+                    let stamp = crate::snow::capture_trail_input(&fallback_bridge)
+                        .filter(|stamp| trail_input_current(stamp.focus));
+                    crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64, stamp, None);
                     let _ =
                         fallback_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     fallback_bridge.broadcast_pointer(lx, ly);
@@ -1211,6 +1331,37 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
+
+    #[test]
+    fn trail_focus_requires_current_non_password_evidence_or_the_shell_desktop() {
+        let mut obs = FocusObservation {
+            window_hwnd: 1,
+            foreground_pid: 10,
+            owner_pid: 11,
+            has_focus_hwnd: true,
+            is_chromium: true,
+            has_element: true,
+            element_pid: 11,
+            has_keyboard_focus: true,
+            is_container: false,
+            is_password: PasswordProperty::False,
+        };
+        let allowed = |obs| focus_evidence_allows_trail(FocusEvidence::Observed(obs), || false);
+        assert!(allowed(obs));
+        obs.element_pid = 999;
+        assert!(!allowed(obs));
+        obs.element_pid = obs.foreground_pid;
+        obs.has_keyboard_focus = false;
+        assert!(!allowed(obs));
+        obs.has_keyboard_focus = true;
+        obs.is_password = PasswordProperty::NotSupported;
+        assert!(!allowed(obs));
+        obs.is_password = PasswordProperty::True;
+        assert!(!focus_evidence_allows_trail(FocusEvidence::Observed(obs), || true));
+        assert!(!focus_evidence_allows_trail(FocusEvidence::QueryFailed(obs), || true));
+        assert!(!focus_evidence_allows_trail(FocusEvidence::Unknown, || false));
+        assert!(focus_evidence_allows_trail(FocusEvidence::Unknown, || true));
+    }
 
     #[test]
     fn focus_privacy_client_supports_bounded_uia_queries() {

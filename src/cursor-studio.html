@@ -90,6 +90,48 @@
       </div>
     </section>
 
+    <!-- Desktop cursor trail settings -->
+    <section class="cs-trail" id="cursor-trail-settings" aria-labelledby="cursor-trail-title">
+      <header class="cs-trail-head">
+        <svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28" fill="none">
+          <path d="M17 3.5c.4 4.8 2.6 7 7.5 7.5-4.9.5-7.1 2.7-7.5 7.5-.5-4.8-2.7-7-7.5-7.5 4.8-.5 7-2.7 7.5-7.5ZM8 17v7m-3.5-3.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div>
+          <h2 id="cursor-trail-title">桌面全局拖尾与点击特效</h2>
+          <p id="cursor-trail-note">静止自动休眠 0% 占用 · 密码框与全屏自动隐身</p>
+        </div>
+        <label class="cs-trail-switch cs-trail-master">
+          <input type="checkbox" role="switch" id="cursor-trail-enabled" aria-describedby="cursor-trail-note" disabled />
+          <span>桌面拖尾</span>
+        </label>
+      </header>
+      <fieldset class="cs-trail-options" id="cursor-trail-options" aria-label="拖尾外观" disabled>
+        <label class="cs-trail-switch">
+          <input type="checkbox" role="switch" id="cursor-trail-ripple" checked />
+          <span>点击涟漪</span>
+        </label>
+        <div class="cs-trail-strength" role="radiogroup" aria-label="拖尾强度">
+          <label><input type="radio" name="cursor-trail-intensity" value="soft" checked /><span>柔和</span></label>
+          <label><input type="radio" name="cursor-trail-intensity" value="vivid" /><span>灵动</span></label>
+        </div>
+        <label class="cs-trail-color">
+          <span>配色</span>
+          <select id="cursor-trail-theme">
+            <option value="auto">自动跟随</option>
+            <option value="capybara">水豚噜噜</option>
+            <option value="naiwa">圣诞奶蛙</option>
+            <option value="hellokitty">Hello Kitty</option>
+            <option value="usagi">乌萨奇</option>
+            <option value="rilakkuma">轻松熊</option>
+            <option value="dimo">迪莫</option>
+            <option value="xiaohei">黑猫小黑</option>
+          </select>
+        </label>
+      </fieldset>
+      <p class="cs-trail-feedback" id="cursor-trail-feedback" role="status" aria-live="polite" hidden></p>
+    </section>
+    <!-- End desktop cursor trail settings -->
+
     <!-- 17-State Live Animated Grid -->
     <section class="cs-section">
       <div class="cs-section-head">

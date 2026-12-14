@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw)
+
+import { readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  CursorTrailLayer, DEFAULT_TRAIL_CONFIG, TRAIL_THEMES,
+  MAX_TRAIL_PARTICLES, MAX_TRAIL_RIPPLES, mountCursorTrailControls, resolveTrailTheme,
+} from "../src/cursor-trail.js";
+import { bindSnowOverlayStream, createOverlayEffects } from "../src/snow-overlay.js";
+
+const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+
+function fixture() {
+  const draws = [], clears = [];
+  const noop = () => {};
+  const ctx = new Proxy({
+    drawImage: (...args) => draws.push(args),
+    clearRect: (...args) => clears.push(args),
+  }, { get: (obj, key) => obj[key] ?? noop });
+  const frames = new Map();
+  const listeners = new Set();
+  const motion = {
+    matches: false,
+    addEventListener: (_event, fn) => listeners.add(fn),
+    removeEventListener: (_event, fn) => listeners.delete(fn),
+    set(value) {
+      this.matches = value;
+      for (const fn of listeners) fn();
+    },
+  };
+  let next = 0, time = 0, atlases = 0, canceled = 0;
+  const canvas = { getContext: () => ctx };
+  const layer = new CursorTrailLayer(canvas, {
+    raf(fn) {
+      frames.set(++next, fn);
+      return next;
+    },
+    cancel(id) {
+      canceled += Number(frames.delete(id));
+    },
+    now: () => time,
+    readSize: () => ({ w: 300, h: 200, dpr: 2 }),
+    random: () => 0.5,
+    makeCanvas() {
+      atlases++;
+      return { getContext: () => ctx };
+    },
+    motion,
+  });
+  return {
+    canvas, layer, draws, clears, frames, motion, listeners,
+    get atlases() { return atlases; },
+    get canceled() { return canceled; },
+    at(ts) { time = ts; },
+    render(ts) {
+      time = ts;
+      const due = [...frames.values()];
+      frames.clear();
+      for (const frame of due) frame(ts);
+    },
+  };
+}
+
+const point = (x, y) => ({ x, y, inside: true });
+
+test("all seven IP themes are distinct and auto follows applied cursor, then pet", () => {
+  const ids = ["capybara", "naiwa", "hellokitty", "usagi", "rilakkuma", "dimo", "xiaohei"];
+  assert.deepEqual(Object.keys(TRAIL_THEMES), ids);
+  assert.equal(new Set(Object.values(TRAIL_THEMES).map((palette) => palette[0])).size, ids.length);
+  assert.equal(new Set(Object.values(TRAIL_THEMES).map((palette) => palette[3])).size, ids.length);
+  for (const id of ids) assert.equal(resolveTrailTheme("auto", id, "dimo"), id);
+  assert.equal(resolveTrailTheme("auto", undefined, "cat"), "xiaohei");
+  assert.equal(resolveTrailTheme("cat", "dimo"), "xiaohei");
+  assert.equal(resolveTrailTheme("auto", "__proto__", "naiwa"), "naiwa");
+  assert.equal(resolveTrailTheme("usagi", "naiwa", "cat"), "usagi");
+  assert.equal(resolveTrailTheme("auto"), "dimo");
+});
+
+test("a busy cursor overwrites the oldest pooled particles and rings and only schedules one frame", () => {
+  const fake = fixture();
+  fake.layer.configure({ enabled: true, intensity: "vivid" });
+  for (let i = 0; i < 1000; i++) {
+    fake.at(i * 0.14);
+    fake.layer.move(point(10 + i % 240, 40 + (i % 2) * 100));
+    fake.layer.click({ x: 130, y: 50, button: i % 2 ? "primary" : "secondary" });
+  }
+  assert.equal(fake.frames.size, 1);
+  assert.equal(fake.atlases, 1);
+  assert.equal(fake.layer.particles.length, MAX_TRAIL_PARTICLES);
+  assert.equal(fake.layer.ripples.length, MAX_TRAIL_RIPPLES);
+  fake.render(145);
+  const drawn = (tiles) => fake.draws.filter(([, x]) => tiles.includes(x / 64)).length;
+  assert.equal(drawn([0, 1]), 64);
+  assert.equal(drawn([2, 3]), 6);
+  assert.equal(fake.canvas.width, 600);
+});
+
+test("a quiet cursor clears its last dirty region and has no queued frames by 500 ms", () => {
+  const fake = fixture();
+  fake.layer.configure({ enabled: true });
+  fake.layer.move(point(70, 90));
+  fake.layer.click({ x: 70, y: 90, button: "primary" });
+  fake.render(16);
+  assert.equal(fake.frames.size, 1);
+  fake.render(500);
+  assert.ok(fake.clears.length > 0);
+  assert.equal(fake.frames.size, 0);
+  assert.equal(fake.layer.frameId, null);
+  fake.render(900);
+  assert.equal(fake.draws.length, 2);
+  fake.layer.move(point(51, 80));
+  assert.equal(fake.frames.size, 1, "real input wakes the stopped layer");
+});
+
+test("ClearTrail cancels rAF, drops both pools, and erases the canvas immediately", () => {
+  const fake = fixture();
+  fake.layer.configure({ enabled: true });
+  fake.layer.move(point(42, 22));
+  fake.layer.click({ x: 42, y: 22, button: "secondary" });
+  fake.render(16);
+  fake.layer.clear();
+  assert.equal(fake.frames.size, 0);
+  assert.equal(fake.canceled, 1);
+  assert.equal(fake.clears.length, 1);
+  assert.equal(fake.layer.previous, null);
+  assert.ok([...fake.layer.particles, ...fake.layer.ripples].every((p) => p.end === 0));
+});
+
+test("reduced motion stops active drawing and rejects new movement and clicks until changed", () => {
+  const fake = fixture();
+  fake.layer.configure({ enabled: true });
+  fake.layer.move(point(40, 42));
+  fake.render(16);
+  fake.motion.set(true);
+  assert.equal(fake.clears.length, 1);
+  assert.equal(fake.frames.size, 0);
+  fake.layer.move(point(41, 42));
+  fake.layer.click({ x: 41, y: 42, button: "primary" });
+  assert.equal(fake.frames.size, 0);
+  fake.motion.set(false);
+  fake.layer.click({ x: 41, y: 42, button: "secondary" });
+  assert.equal(fake.frames.size, 1);
+  fake.layer.dispose();
+  assert.equal(fake.listeners.size, 0);
+  assert.equal(fake.frames.size, 0);
+});
+
+test("disabled, malformed and off-screen input never draws; a disabled ripple cannot wake rAF", () => {
+  const fake = fixture();
+  fake.layer.move(point(41, 42));
+  fake.layer.click({ x: 41, y: 42, button: "primary" });
+  assert.equal(fake.atlases, 0);
+  fake.layer.configure({ enabled: true, clickRipple: false });
+  fake.layer.click({ x: 10, y: 10, button: "primary" });
+  fake.layer.move(point(NaN, 1));
+  fake.layer.move(point(300, 2));
+  fake.layer.move(point(2, Infinity));
+  assert.equal(fake.frames.size, 0);
+  fake.layer.configure({ enabled: true });
+  fake.layer.click({ x: 50, y: 50, button: "space" });
+  assert.equal(fake.frames.size, 0);
+  fake.layer.move(point(2, 2));
+  assert.equal(fake.frames.size, 1);
+});
+
+test("shared overlay tears down snow for pure trail and uses the original single Channel", async () => {
+  const events = [];
+  const snow = {
+    engine: { setEnvironment() {}, syncSurfaces() {} },
+    applyConfig() { events.push("snow-config"); },
+    pointer: { move() { events.push("snow-move"); }, cancel() {} },
+    dispose() { events.push("snow-stop"); },
+  };
+  const trail = {
+    configure() { events.push("trail-config"); },
+    move() { events.push("trail-move"); },
+    click() { events.push("trail-click"); },
+    clear() { events.push("trail-clear"); },
+    dispose() { events.push("trail-stop"); },
+  };
+  const effects = createOverlayEffects(() => {
+    events.push("snow-start");
+    return snow;
+  }, () => {
+    events.push("trail-start");
+    return trail;
+  });
+  let channel;
+  const calls = [];
+  await bindSnowOverlayStream({
+    Channel: class {},
+    async invoke(cmd, args) {
+      calls.push(cmd);
+      if (cmd === "subscribe_snow_stream") channel = args.channel;
+      return { config: { enabled: false } };
+    },
+  }, effects);
+  const send = (type, payload) => channel.onmessage({ type, payload });
+  send("trailConfig", { enabled: true });
+  send("pointer", point(2, 3));
+  send("pointerClick", { x: 2, y: 3, button: "primary" });
+  send("clearTrail");
+  assert.deepEqual(events, ["trail-start", "trail-config", "trail-move", "trail-click", "trail-clear"]);
+  assert.equal(effects.getEngine(), undefined);
+  send("configChanged", { enabled: true });
+  send("pointer", point(2, 4));
+  send("configChanged", { enabled: false });
+  send("pointer", point(2, 5));
+  send("trailConfig", { enabled: false });
+  assert.deepEqual(events.slice(5), ["snow-start", "snow-config", "snow-move", "trail-move", "snow-stop", "trail-move", "trail-stop"]);
+  assert.deepEqual(calls, ["subscribe_snow_stream", "snow_get_state"]);
+});
+
+test("Cursor Studio has independent accessible controls, no native dialogs, and rolls back a failed write", async () => {
+  const page = read("src/cursor-studio.html");
+  const js = read("src/cursor-studio.js") + read("src/cursor-trail.js");
+  assert.match(page, /桌面全局拖尾与点击特效/);
+  assert.match(page, /静止自动休眠 0% 占用 · 密码框与全屏自动隐身/);
+  assert.match(page, /role="switch" id="cursor-trail-enabled"[^>]*disabled/);
+  assert.match(page, /role="status" aria-live="polite" hidden/);
+  assert.doesNotMatch(js, /\b(?:alert|confirm|prompt)\s*\(/);
+
+  const enabled = {}, ripple = {}, options = {}, theme = {}, feedback = {};
+  const soft = { value: "soft" }, vivid = { value: "vivid" };
+  let change;
+  const root = {
+    querySelector: (id) => ({
+      "#cursor-trail-enabled": enabled, "#cursor-trail-ripple": ripple,
+      "#cursor-trail-options": options, "#cursor-trail-theme": theme, "#cursor-trail-feedback": feedback,
+    })[id],
+    querySelectorAll: () => [soft, vivid],
+    addEventListener(_type, fn) { change = fn; },
+  };
+  const requests = [];
+  let resolve, reject;
+  await mountCursorTrailControls(root, async (cmd, arg) => {
+    if (cmd === "get_cursor_trail_config") return DEFAULT_TRAIL_CONFIG;
+    requests.push({ cmd, ...arg });
+    return new Promise((yes, no) => { resolve = yes; reject = no; });
+  });
+  assert.equal(enabled.checked, false);
+  assert.equal(options.disabled, true);
+  enabled.checked = true;
+  const attempt = change({ target: enabled });
+  assert.equal(enabled.disabled, true);
+  reject(new Error("write refused"));
+  await attempt;
+  assert.equal(enabled.checked, false);
+  assert.equal(ripple.checked, true);
+  assert.equal(soft.checked, true);
+  assert.equal(theme.value, "auto");
+  assert.equal(options.disabled, true);
+  assert.equal(feedback.hidden, false);
+  assert.match(feedback.textContent, /已恢复原设置/);
+  enabled.checked = true;
+  const retry = change({ target: enabled });
+  resolve({ ...DEFAULT_TRAIL_CONFIG, enabled: true });
+  await retry;
+  assert.equal(options.disabled, false);
+  assert.equal(feedback.hidden, true);
+  assert.deepEqual(requests, Array(2).fill({
+    cmd: "set_cursor_trail_config", config: { ...DEFAULT_TRAIL_CONFIG, enabled: true },
+  }));
+});

@@ -671,6 +671,44 @@ fn quns_fullscreen() -> bool {
     }
 }
 
+pub(crate) type TrailContext = ();
+
+pub(crate) fn trail_context() -> Option<TrailContext> {
+    Some(())
+}
+
+pub(crate) fn trail_fullscreen(host: &BoundDisplay, _: &TrailContext) -> bool {
+    if quns_fullscreen() {
+        return true;
+    }
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return true;
+    }
+    // Only inspect the foreground HWND; never enumerate windows or taskbars for the trail.
+    let class = WindowClass::read(hwnd);
+    if class.len == 0 {
+        return true;
+    }
+    if ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"].iter().any(|name| class.is(name)) {
+        return false;
+    }
+    frame_rect(hwnd).map_or(true, |rect| {
+        f64::from(rect.left) <= host.phys_x + 2.0
+            && f64::from(rect.top) <= host.phys_y + 2.0
+            && f64::from(rect.right) >= host.phys_x + host.phys_w - 2.0
+            && f64::from(rect.bottom) >= host.phys_y + host.phys_h - 2.0
+    })
+}
+
+pub(crate) fn trail_environment() -> PlatformSample {
+    PlatformSample {
+        battery_saver: battery_saver(),
+        reduced_motion: reduced_motion(),
+        ..PlatformSample::default()
+    }
+}
+
 fn battery_saver() -> bool {
     let mut status = SYSTEM_POWER_STATUS::default();
     if unsafe { GetSystemPowerStatus(&mut status).is_err() } {
@@ -1001,9 +1039,6 @@ mod tests {
             screen_w: 1280.0,
             screen_h: 720.0,
             work_area_top: 0.0,
-            bottom_reserved: 0.0,
-            left_reserved: 0.0,
-            right_reserved: 0.0,
         }
     }
 

@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 
+use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
@@ -14,7 +15,8 @@ use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use core_graphics::window::{
-    copy_window_info, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen,
+    copy_window_info, create_description_from_array, create_window_list, kCGNullWindowID,
+    kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen,
     kCGWindowLayer, kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly,
     kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowStoreType,
 };
@@ -54,6 +56,7 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGWindowLevelForKey(key: i32) -> i32;
+    fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
 }
 
 #[link(name = "System")]
@@ -270,6 +273,84 @@ fn low_power() -> bool {
         return false;
     }
     low_power_from_selector(true, msg_bool(info, selector))
+}
+
+pub(crate) fn trail_session_locked() -> bool {
+    let session = unsafe { CGSessionCopyCurrentDictionary() };
+    if session.is_null() {
+        return true;
+    }
+    let session = unsafe { CFDictionary::wrap_under_create_rule(session) };
+    let flag = |name| dict_bool(&session, CFString::new(name).as_concrete_TypeRef());
+    flag("kCGSSessionOnConsoleKey") != Some(true)
+        || flag("kCGSSessionLoginDoneKey") != Some(true)
+        || flag("CGSSessionScreenIsLocked").unwrap_or(false)
+}
+
+const TRAIL_WINDOWS: u32 = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+
+pub(crate) struct TrailContext {
+    ids: Vec<u32>,
+    front: Vec<u32>,
+}
+
+pub(crate) fn trail_context() -> Option<TrailContext> {
+    let ids = create_window_list(TRAIL_WINDOWS, kCGNullWindowID)?;
+    if ids.len() > crate::snow::MAX_SCANNED_WINDOWS as isize {
+        return None;
+    }
+    let window_ids = ids.iter().map(|id| *id).collect();
+    let info = create_description_from_array(ids)?;
+    let front = info.iter().filter_map(|item| {
+        let dict = unsafe { CFDictionary::wrap_under_get_rule(item.as_concrete_TypeRef()) };
+        let layer = dict_f64(&dict, unsafe { kCGWindowLayer })?;
+        (0.0..=19.0).contains(&layer)
+            .then(|| dict_f64(&dict, unsafe { kCGWindowNumber }).map(|id| id as u32))
+            .flatten()
+    }).take(24).collect();
+    Some(TrailContext { ids: window_ids, front })
+}
+
+pub(crate) fn trail_fullscreen(host: &BoundDisplay, context: &TrailContext) -> bool {
+    // Revalidate z-order and only the leading app surfaces. No Dock, app metadata,
+    // snow surfaces, or WindowScan on the sending path. An unknown Space fails closed.
+    let Some(ids) = create_window_list(TRAIL_WINDOWS, kCGNullWindowID) else {
+        return true;
+    };
+    if !ids.iter().map(|id| *id).eq(context.ids.iter().copied()) {
+        return true;
+    }
+    let Some(info) = trail_front_descriptions(&context.front) else {
+        return !context.front.is_empty();
+    };
+    info.len() as usize != context.front.len() || info.iter().any(|item| {
+        let dict = unsafe { CFDictionary::wrap_under_get_rule(item.as_concrete_TypeRef()) };
+        let Some(rect) = dict_rect(&dict, unsafe { kCGWindowBounds }) else {
+            return true;
+        };
+        let (x, y) = macos_local(rect.origin.x, rect.origin.y, host.logical_x, host.logical_y);
+        x <= 2.0 && y <= 2.0
+            && x + rect.size.width >= host.screen_w - 2.0
+            && y + rect.size.height >= host.screen_h - 2.0
+            && dict_f64(&dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0) >= 0.05
+    })
+}
+
+fn trail_front_descriptions(ids: &[u32]) -> Option<CFArray<CFDictionary<CFString, CFType>>> {
+    // WindowServer's arrays store window IDs as pointer-sized values, not CFNumbers.
+    let values = ids.iter().map(|&id| id as usize).collect::<Vec<_>>();
+    let ids = CFArray::from_copyable(&values);
+    let ids = unsafe { CFArray::wrap_under_get_rule(ids.as_concrete_TypeRef()) };
+    create_description_from_array(ids)
+}
+
+pub(crate) fn trail_environment() -> PlatformSample {
+    let _pool = AutoreleasePool::new();
+    PlatformSample {
+        reduced_motion: reduced_motion(),
+        battery_saver: low_power(),
+        ..PlatformSample::default()
+    }
 }
 
 fn dict_ptr(dict: &CFDictionary, key: CFStringRef) -> Option<*const c_void> {

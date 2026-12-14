@@ -700,6 +700,9 @@ impl BridgeState {
             self.shield_active.store(active, Ordering::Release);
             self.shield_generation.fetch_add(1, Ordering::Release);
             if let Some(app) = app {
+                if active {
+                    crate::snow::clear_private_trail(app);
+                }
                 let _ = app.emit("pet-privacy-shield", json!({ "active": active }));
             }
             self.broadcast_sse(&json!({ "type": "shield", "active": active }));

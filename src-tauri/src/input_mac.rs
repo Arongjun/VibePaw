@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::bridge::BridgeState;
+use crate::cursor_trail::PointerButton;
 use crate::keys::{mac_label, InputEvent};
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -539,10 +540,12 @@ enum MacTapEvent {
         left_down: Option<bool>,
         x: f64,
         y: f64,
+        trail: Option<crate::snow::TrailInput>,
     },
     MouseMove {
         x: f64,
         y: f64,
+        trail: Option<crate::snow::TrailInput>,
     },
 }
 
@@ -819,6 +822,7 @@ fn try_start_tap() {
                             left_down: Some(true),
                             x: p.x,
                             y: p.y,
+                            trail: crate::snow::capture_trail_input(&cb_bridge),
                         });
                     }
                     CGEventType::LeftMouseUp => {
@@ -829,6 +833,7 @@ fn try_start_tap() {
                             left_down: Some(false),
                             x: p.x,
                             y: p.y,
+                            trail: None,
                         });
                     }
                     CGEventType::RightMouseDown => {
@@ -839,6 +844,7 @@ fn try_start_tap() {
                             left_down: None,
                             x: p.x,
                             y: p.y,
+                            trail: crate::snow::capture_trail_input(&cb_bridge),
                         });
                     }
                     CGEventType::RightMouseUp => {
@@ -849,6 +855,7 @@ fn try_start_tap() {
                             left_down: None,
                             x: p.x,
                             y: p.y,
+                            trail: None,
                         });
                     }
                     CGEventType::MouseMoved | CGEventType::LeftMouseDragged => {
@@ -857,7 +864,11 @@ fn try_start_tap() {
                         if t - last >= MOUSE_MOVE_INTERVAL_MS {
                             LAST_MOVE.store(t, Ordering::Relaxed);
                             let p = event.location();
-                            let _ = tx.try_send(MacTapEvent::MouseMove { x: p.x, y: p.y });
+                            let _ = tx.try_send(MacTapEvent::MouseMove {
+                                x: p.x,
+                                y: p.y,
+                                trail: crate::snow::capture_trail_input(&cb_bridge),
+                            });
                         }
                     }
                     _ => {}
@@ -1077,7 +1088,14 @@ pub fn spawn(app: AppHandle) {
                     left_down,
                     x,
                     y,
+                    trail,
                 } => {
+                    if kind == "mousedown" {
+                        let button_down = if button == "left" { PointerButton::Primary } else { PointerButton::Secondary };
+                        crate::snow::on_global_pointer_logical(
+                            &worker_app, x, y, trail.filter(|_| !is_secure_input()), Some(button_down),
+                        );
+                    }
                     match left_down {
                         Some(true) => crate::hit::set_button_down(&worker_app, true),
                         Some(false) => {
@@ -1090,9 +1108,11 @@ pub fn spawn(app: AppHandle) {
                     let _ = worker_app.emit_to("main", "pet-input", &ev_mouse);
                     worker_bridge.broadcast_input(&ev_mouse, None);
                 }
-                MacTapEvent::MouseMove { x, y } => {
+                MacTapEvent::MouseMove { x, y, trail } => {
                     crate::hit::update(&worker_app, x, y);
-                    crate::snow::on_global_pointer_logical(&worker_app, x, y);
+                    crate::snow::on_global_pointer_logical(
+                        &worker_app, x, y, trail.filter(|_| !is_secure_input()), None,
+                    );
                     let _ = worker_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     worker_bridge.broadcast_pointer(x, y);
                 }
@@ -1147,7 +1167,8 @@ pub fn spawn(app: AppHandle) {
                     last_move_ms = now;
                     last_hit_sync_ms = now;
                     crate::hit::update(&fallback_app, x, y);
-                    crate::snow::on_global_pointer_logical(&fallback_app, x, y);
+                    let stamp = crate::snow::capture_trail_input(&fallback_bridge);
+                    crate::snow::on_global_pointer_logical(&fallback_app, x, y, stamp, None);
                     let _ = fallback_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     fallback_bridge.broadcast_pointer(x, y);
                 } else if now - last_hit_sync_ms >= 300 {
