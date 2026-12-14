@@ -1896,7 +1896,10 @@ export class SnowEngine {
     // Width-independent, shared budget: a maximized window or many small
     // resize events must not flood the scene. A few nearby cells form a tuft.
     const budget = this.effectiveSaveBattery ? 40 : 96;
-    const room = Math.min(MAX_CLUMPS - this.clumps.length, budget - this.clumps.length);
+    // While part of the ledge survives, reserve a third for a quick
+    // minimize. Never evict airborne snow just to show the second fall.
+    const limit = start === 0 && end === pile.n ? budget : Math.floor(budget * 2 / 3);
+    const room = Math.min(MAX_CLUMPS, limit) - this.clumps.length;
     if (room <= 0) return;
     const step = Math.max(this.effectiveSaveBattery ? 6 : 3, Math.ceil((end - start) / room));
     const ox = surf.x + surf.inset;

@@ -1583,6 +1583,37 @@ test("left and right resizes keep snow in place, shed only the unsupported side 
   }
 });
 
+test("a large shrink leaves room for an immediate minimize without deleting the first fall", () => {
+  for (const platform of ["macos", "windows"]) {
+    for (const saveBattery of [false, true]) {
+      for (const reduced of [false, true]) {
+        const { e, win, sync } = ledgeScene(platform, { saveBattery });
+        e.reducedMotion = reduced;
+        const wide = { ...win, x: 100, w: 1600 };
+        const small = { ...wide, w: 736 };
+        const send = (t, windows) => sync(t, {}, { screenW: 1920, windows });
+        send(1100, [wide]);
+        const pile = e.windows[0].pile;
+        for (let i = 0; i < pile.n; i++) pile.h[i] = Math.min(10, pile.capAt(i));
+        send(1140, [small]);
+        const first = e.clumps.slice();
+        send(1180, []);
+        const second = e.clumps.slice(first.length);
+        if (reduced) {
+          assert.equal(first.length + second.length, 0);
+          continue;
+        }
+        assert.ok(first.length > 2 && second.length > 2);
+        assert.ok(first.every(c => c.x > small.x + small.w - e.inset));
+        assert.ok(second.every(c => c.x < small.x + small.w));
+        assert.ok(e.clumps.length <= (saveBattery ? 40 : 96));
+        for (let i = 0; i < 15; i++) e._stepClumps(1 / 60);
+        assert.ok([...first, ...second].every(c => e.clumps.includes(c) && c.y > c.sourceTopY));
+      }
+    }
+  }
+});
+
 test("minimize yields a visible bounded fall onto lower windows; hidden and remapped snow stays quiet", () => {
   for (const platform of ["macos", "windows"]) {
     for (const saveBattery of [true, false]) {
