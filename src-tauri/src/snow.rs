@@ -14,6 +14,10 @@ use tauri::ipc::{Channel, InvokeBody, Request};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tokio::sync::{oneshot, watch};
 
+use crate::bridge::BridgeState;
+use crate::cursor_trail::{
+    self, CursorTrailConfig, OverlayMode, PointerButton, PointerClick, PointerEventKind, TrailTheme,
+};
 #[cfg(target_os = "macos")]
 use crate::snow_platform_mac as native;
 #[cfg(target_os = "windows")]
@@ -36,9 +40,15 @@ const DRAG_BOOST: Duration = Duration::from_millis(800);
 const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
 const PANEL_W: f64 = 316.0;
 const PANEL_H: f64 = 520.0;
+const TRAIL_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const TRAIL_DISPLAY_DEBOUNCE: Duration = Duration::from_millis(100);
+const TRAIL_IDLE: Duration = Duration::from_millis(500);
+const TRAIL_CLICK_SETTLE: Duration = Duration::from_millis(45);
 
 static SNOW_ESC_PRESSED: AtomicBool = AtomicBool::new(false);
 static GUARD_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+static POLL_THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
+static TRAIL_INPUT_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SnowCmd {
@@ -51,6 +61,8 @@ pub(crate) enum SnowCmd {
     SetInteractive,
     GetEnvironment,
     HoverHit,
+    GetTrailConfig,
+    SetTrailConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -379,6 +391,9 @@ pub(crate) struct SnowEnvEvent {
 pub(crate) enum SnowStreamEvent {
     Surfaces(SnowSurfacesEvent),
     Pointer(SnowPointerEvent),
+    PointerClick(PointerClick),
+    TrailConfig(CursorTrailConfig),
+    ClearTrail,
     ConfigChanged(SnowSceneConfig),
     Action { action: &'static str },
     EnvChanged(SnowEnvEvent),
@@ -420,6 +435,7 @@ struct EnvSig {
 
 struct Inner {
     config: SnowSceneConfig,
+    trail: TrailState,
     generation: u64,
     active: bool,
     streams: SnowStreams,
@@ -441,6 +457,58 @@ struct Inner {
     last_pointer: Option<(f64, f64)>,
 }
 
+#[derive(Default)]
+struct TrailState {
+    config: CursorTrailConfig,
+    last_stream_config: Option<CursorTrailConfig>,
+    cursor_theme: Option<TrailTheme>,
+    pet_theme: Option<TrailTheme>,
+    monitors: Vec<BoundDisplay>,
+    display_switch: Option<(BoundDisplay, Instant)>,
+    native_ready: bool,
+    activity: Option<Instant>,
+    pending_move: Option<PendingTrailInput>,
+    pending_click: Option<PendingTrailInput>,
+    blocked: bool,
+    epoch: u64,
+}
+
+impl TrailState {
+    fn view(&self) -> CursorTrailConfig {
+        CursorTrailConfig {
+            theme: self.config.theme.resolve(self.cursor_theme, self.pet_theme),
+            ..self.config
+        }
+    }
+
+    fn stream_change(&mut self) -> Option<CursorTrailConfig> {
+        let next = self.view();
+        let old = self.last_stream_config.replace(next);
+        (old != Some(next) && (next.enabled || old.is_some_and(|old| old.enabled))).then_some(next)
+    }
+
+    fn follow(&mut self, candidate: Option<BoundDisplay>, now: Instant) -> bool {
+        match (self.display_switch.as_ref(), candidate) {
+            (Some((old, _)), Some(next)) if same_host(old, &next) => false,
+            (None, None) => false,
+            (_, candidate) => {
+                self.display_switch = candidate.map(|host| (host, now));
+                true
+            }
+        }
+    }
+
+    fn settled_display(&mut self, now: Instant, previous_connected: bool) -> Option<BoundDisplay> {
+        if self.display_switch.as_ref().is_some_and(|(_, since)| {
+            !previous_connected || now.saturating_duration_since(*since) >= TRAIL_DISPLAY_DEBOUNCE
+        }) {
+            self.display_switch.take().map(|(host, _)| host)
+        } else {
+            None
+        }
+    }
+}
+
 impl Inner {
     fn new(mut config: SnowSceneConfig) -> Self {
         config.interactive_mode = false;
@@ -448,10 +516,10 @@ impl Inner {
         if screen_capture_hide.support != "supported" && config.hide_from_screen_capture {
             // An imported preference cannot silently fall back to visible, unprotected snow.
             config.enabled = false;
-            config.hide_from_screen_capture = false;
         }
         Self {
             config,
+            trail: TrailState::default(),
             generation: 0,
             active: false,
             streams: SnowStreams::default(),
@@ -475,7 +543,30 @@ impl Inner {
     }
 
     fn session_live(&self, expected_gen: u64) -> bool {
-        self.active && self.config.enabled && self.generation == expected_gen
+        self.active && self.mode().needed() && self.generation == expected_gen
+    }
+
+    fn mode(&self) -> OverlayMode {
+        OverlayMode::new(self.config.enabled, self.trail.config.enabled)
+    }
+
+    fn clear_trail(&mut self, force: bool) {
+        self.trail.pending_move = None;
+        self.trail.pending_click = None;
+        self.trail.epoch = self.trail.epoch.wrapping_add(1);
+        self.last_pointer = None;
+        if self.trail.activity.take().is_some() || force {
+            self.streams.send(SnowStreamEvent::ClearTrail);
+        }
+    }
+
+    fn gate_trail(&mut self, allowed: bool) -> bool {
+        let newly_blocked = !allowed && !self.trail.blocked;
+        self.trail.blocked = !allowed;
+        if !allowed {
+            self.clear_trail(newly_blocked);
+        }
+        allowed
     }
 
     // The pet draws in a separate, non-capture-protected window. Never mirror
@@ -503,10 +594,12 @@ impl Inner {
 
     fn capture_failed(&mut self) {
         // Revert the request to the last verified affinity, but do not show this HWND
-        // until the user explicitly asks again and the new write is verified.
-        self.config.hide_from_screen_capture = self.screen_capture_hide.effective;
+        // until an explicit retry. A trail must not forget a requested exclusion.
+        self.config.hide_from_screen_capture = self.screen_capture_hide.effective
+            || (self.trail.config.enabled && self.config.hide_from_screen_capture);
         self.screen_capture_hide.effective = false;
         self.capture_failure = true;
+        self.clear_trail(self.trail.config.enabled);
         #[cfg(target_os = "windows")]
         {
             self.affinity_uncertain = true;
@@ -521,10 +614,14 @@ impl Inner {
         let mut config = self.config.clone();
         config.enabled = false;
         let mut reset = Self::new(config);
+        reset.trail.cursor_theme = self.trail.cursor_theme;
+        reset.trail.pet_theme = self.trail.pet_theme;
+        reset.trail.config = CursorTrailConfig { enabled: false, ..self.trail.config };
         reset.generation = self.generation.wrapping_add(1);
         reset.panel_closing = self.panel_closing;
         reset.streams.panel = self.streams.panel.clone();
         reset.capture_failure = self.capture_failure;
+        self.clear_trail(self.trail.config.enabled);
         Some(std::mem::replace(self, reset).streams)
     }
 }
@@ -623,7 +720,9 @@ impl SnowState {
         let config = config_path()
             .map(|path| load_config_at(&path))
             .unwrap_or_default();
-        Self::from_config(config)
+        let state = Self::from_config(config);
+        lock(&state).trail.config = cursor_trail::load_config();
+        state
     }
 
     fn from_config(config: SnowSceneConfig) -> Self {
@@ -788,6 +887,29 @@ impl SurfaceList {
 }
 
 #[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WindowsShell {
+    pub hwnd: usize,
+    pub pid: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsShell {
+    pub(crate) fn exempts(
+        self,
+        hwnd: usize,
+        owner_pid: impl FnOnce() -> u32,
+        class_is: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.hwnd != 0 && self.pid != 0
+            && ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"]
+                .into_iter().any(class_is)
+            // The exact shell HWND already has a verified owner; all others need a PID match.
+            && (hwnd == self.hwnd || owner_pid() == self.pid)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) struct WindowsScan {
     surfaces: SurfaceList,
     stopped_by_budget: bool,
@@ -856,6 +978,7 @@ pub(crate) fn authorize(
         SnowCmd::ClosePanel => writers,
         SnowCmd::GetEnvironment => matches!(label, "snow-overlay" | "snow-panel" | "pet-menu"),
         SnowCmd::HoverHit => overlay,
+        SnowCmd::GetTrailConfig | SnowCmd::SetTrailConfig => label == "cursor-studio",
         SnowCmd::SetInteractive => {
             if enabling_interactive {
                 writers
@@ -1290,6 +1413,15 @@ fn sample_platform(host: &BoundDisplay) -> PlatformSample {
     }
 }
 
+fn sample_overlay(host: &BoundDisplay, mode: OverlayMode) -> PlatformSample {
+    if mode.scan_surfaces() {
+        return sample_platform(host);
+    }
+    let mut sample = native::trail_environment();
+    sample.fullscreen = native::trail_fullscreen(host);
+    sample
+}
+
 fn bound_from_monitor(
     mon: &tauri::Monitor,
     previous: Option<&BoundDisplay>,
@@ -1325,7 +1457,6 @@ fn bound_from_monitor(
     let screen_w = phys_w / scale;
     let screen_h = phys_h / scale;
     let work_top = f64::from(work.position.y);
-    let work_bottom = f64::from(work.position.y) + f64::from(work.size.height);
     Some(BoundDisplay {
         phys_x,
         phys_y,
@@ -1337,7 +1468,7 @@ fn bound_from_monitor(
         screen_w,
         screen_h,
         work_area_top: ((work_top - phys_y) / scale).max(0.0),
-        bottom_reserved: ((phys_y + phys_h - work_bottom) / scale).max(0.0),
+        bottom_reserved: ((phys_y + phys_h - work_top - f64::from(work.size.height)) / scale).max(0.0),
         left_reserved: ((f64::from(work.position.x) - phys_x) / scale).max(0.0),
         right_reserved: ((phys_x + phys_w
             - f64::from(work.position.x)
@@ -1366,6 +1497,40 @@ fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
         && left.scale == right.scale
         && left.logical_x == right.logical_x
         && left.logical_y == right.logical_y
+}
+
+fn pointer_local(x: f64, y: f64, host: &BoundDisplay) -> (f64, f64) {
+    #[cfg(target_os = "macos")]
+    return macos_local(x, y, host.logical_x, host.logical_y);
+    #[cfg(target_os = "windows")]
+    return windows_local(x, y, host.phys_x, host.phys_y, host.scale);
+}
+
+fn point_inside(host: &BoundDisplay, x: f64, y: f64) -> bool {
+    x >= 0.0 && y >= 0.0 && x < host.screen_w && y < host.screen_h
+}
+
+fn cursor_host(monitors: &[BoundDisplay], (x, y): (f64, f64)) -> Option<&BoundDisplay> {
+    monitors.iter().find(|host| {
+        let (lx, ly) = pointer_local(x, y, host);
+        point_inside(host, lx, ly)
+    })
+}
+
+fn cursor_location() -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    return crate::input::poll_cursor_location();
+    #[cfg(target_os = "windows")]
+    return crate::input::poll_cursor_physical().map(|(x, y)| (f64::from(x), f64::from(y)));
+}
+
+fn resolve_monitors(app: &AppHandle, previous: &[BoundDisplay]) -> Vec<BoundDisplay> {
+    app.available_monitors().unwrap_or_default().iter().filter_map(|mon| {
+        let old = previous.iter().find(|host| {
+            host.phys_x == f64::from(mon.position().x) && host.phys_y == f64::from(mon.position().y)
+        });
+        bound_from_monitor(mon, old)
+    }).collect()
 }
 
 pub(crate) async fn on_main<R: tauri::Runtime, T: Send + 'static>(
@@ -1476,13 +1641,13 @@ fn native_state(inner: &Inner, expected_gen: u64) -> Option<NativeState> {
     if inner.generation != expected_gen {
         return None;
     }
-    let visible = inner.config.enabled && !inner.fs_hidden && !inner.capture_failure;
+    let visible = inner.mode().needed() && !inner.fs_hidden && !inner.capture_failure;
     Some(NativeState {
-        ignore_cursor: !visible || !inner.watchdog.capture || inner.last_sample.fullscreen,
+        ignore_cursor: !inner.config.enabled || !visible || !inner.watchdog.capture || inner.last_sample.fullscreen,
         visible,
         level: native::overlay_level(),
         #[cfg(target_os = "macos")]
-        collection_behavior: native::collection_behavior(inner.config.avoid_fullscreen),
+        collection_behavior: native::collection_behavior(!inner.config.enabled || inner.config.avoid_fullscreen),
         capture_excluded: inner.config.hide_from_screen_capture,
         bounds: inner.bound.clone(),
         #[cfg(target_os = "windows")]
@@ -1600,7 +1765,7 @@ fn sync_window(
         return Ok(()); // The same HWND stays hidden until a new explicit request.
     }
     #[cfg(target_os = "windows")]
-    let exclusions = if inner.watchdog.capture {
+    let exclusions = if inner.config.enabled && inner.watchdog.capture {
         inner.bound.as_ref().and_then(|host| native::taskbar_geometry(host).map(|geometry| (host, geometry.exclusions)))
             .filter(|(host, exclusions)| native::capture_pointer_allowed(host, exclusions))
             .map(|(_, exclusions)| exclusions)
@@ -1623,7 +1788,7 @@ fn sync_window(
             .and_then(|win| sibling_handle(&win))
     });
     let raw = native_handle(&overlay.window).map_err(|err| err.to_string())?;
-    apply_verified_native_state(inner, desired, &mut overlay.applied_native, |change| {
+    let result = apply_verified_native_state(inner, desired, &mut overlay.applied_native, |change| {
         let ok = match change {
             NativeChange::Configure => native::configure_overlay(raw),
             NativeChange::Passthrough(ignore) => native::set_overlay_passthrough(raw, ignore),
@@ -1647,7 +1812,9 @@ fn sync_window(
         };
         ok.then_some(())
             .ok_or_else(|| format!("snow native update failed: {change:?}"))
-    })
+    });
+    inner.trail.native_ready = result.is_ok() && !inner.capture_failure;
+    result
 }
 
 fn apply_verified_native_state(
@@ -1767,7 +1934,7 @@ fn preempt_interaction(inner: &mut Inner, now: Instant) -> bool {
 fn check_interaction(app: &AppHandle, state: &SnowState, gen: u64, check_foreground: bool) {
     let released = {
         let mut inner = lock(state);
-        if !inner.session_live(gen) {
+        if !inner.session_live(gen) || !inner.config.enabled {
             return;
         }
         let now = Instant::now();
@@ -1793,10 +1960,33 @@ fn check_interaction(app: &AppHandle, state: &SnowState, gen: u64, check_foregro
     }
 }
 
+fn wake_worker(worker: &Mutex<Option<std::thread::Thread>>) {
+    if let Ok(worker) = worker.lock() {
+        if let Some(worker) = worker.as_ref() {
+            worker.unpark();
+        }
+    }
+}
+
 fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
-    while lock(&state).session_live(gen) {
-        std::thread::park_timeout(Duration::from_millis(20));
+    let bridge = app.state::<Arc<BridgeState>>();
+    let privacy = TrailPrivacy::live(&bridge);
+    loop {
+        let checking = {
+            let inner = lock(&state);
+            if !inner.session_live(gen) {
+                break;
+            }
+            inner.config.enabled || inner.trail.pending_move.is_some() || inner.trail.pending_click.is_some()
+                || inner.trail.activity.is_some()
+        };
+        if checking {
+            std::thread::park_timeout(Duration::from_millis(20));
+        } else {
+            std::thread::park();
+        }
         check_interaction(&app, &state, gen, true);
+        process_trail_input(&state, gen, &privacy, Instant::now());
     }
 }
 
@@ -1815,6 +2005,8 @@ fn start_threads(
             .spawn(move || poll_loop(poll_app, poll_state, gen))
             .map_err(|err| err.to_string())?,
     );
+    *POLL_THREAD.lock().unwrap_or_else(|err| err.into_inner()) =
+        overlay.poll.as_ref().map(|worker| worker.thread().clone());
     let guard_app = app.clone();
     let guard_state = Arc::clone(state);
     let guard = std::thread::Builder::new()
@@ -1833,11 +2025,16 @@ fn create_overlay(
     created_generation: u64,
 ) -> Result<(), String> {
     let _ = take_escape();
-    let host = resolve_host(app, None).ok_or_else(|| "无法定位飘雪显示器".to_string())?;
-    let sample = sample_platform(&host);
+    let mode = lock(state).mode();
+    let monitors = if mode == OverlayMode::Trail { resolve_monitors(app, &[]) } else { Vec::new() };
+    let host = (mode == OverlayMode::Trail).then(cursor_location).flatten()
+        .and_then(|pt| cursor_host(&monitors, pt).cloned())
+        .or_else(|| resolve_host(app, None)).ok_or_else(|| "无法定位桌面效果显示器".to_string())?;
+    let sample = sample_overlay(&host, mode);
     let now = Instant::now();
     let blurred = {
         let mut inner = lock(state);
+        inner.trail.monitors = monitors;
         inner.accept_sample(host.clone(), sample, now, now_ms());
         Arc::clone(&inner.blurred)
     };
@@ -1931,7 +2128,9 @@ fn end_overlay<R: tauri::Runtime, W: OverlayWindow>(
             Ok(())
         };
     };
+    TRAIL_INPUT_ENABLED.store(false, Ordering::Release);
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    *POLL_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
     let closed = retire_overlay(app, life, created_generation, reason != EndReason::Destroyed);
     emit_state(app, state, true, true, Some(streams));
     closed
@@ -2150,6 +2349,11 @@ fn commit_on_main(
     )
 }
 
+struct TrailEdit<'a> {
+    config: CursorTrailConfig,
+    save: &'a dyn Fn(CursorTrailConfig) -> Result<(), String>,
+}
+
 pub(crate) fn restore_on_startup(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<Arc<SnowState>>();
     restore_enabled(&state, || {
@@ -2158,7 +2362,7 @@ pub(crate) fn restore_on_startup(app: &AppHandle) -> Result<(), String> {
 }
 
 fn restore_enabled(state: &SnowState, start: impl FnOnce() -> ConfigCommit) -> Result<(), String> {
-    if !lock(state).config.enabled {
+    if !lock(state).mode().needed() {
         return Ok(());
     }
     match start() {
@@ -2173,6 +2377,20 @@ fn commit_lifecycle<W: OverlayWindow>(
     life: &mut Lifecycle<W>,
     change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
     save: Option<impl Fn(&SnowSceneConfig) -> Result<(), String>>,
+    capture_requested: bool,
+    create: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
+    sync: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
+) -> ConfigCommit {
+    commit_shared_lifecycle(app, state, life, change, save, None, capture_requested, create, sync)
+}
+
+fn commit_shared_lifecycle<W: OverlayWindow>(
+    app: &AppHandle<impl tauri::Runtime>,
+    state: &SnowState,
+    life: &mut Lifecycle<W>,
+    change: &impl Fn(&SnowSceneConfig) -> SnowSceneConfig,
+    save: Option<impl Fn(&SnowSceneConfig) -> Result<(), String>>,
+    trail_edit: Option<TrailEdit<'_>>,
     capture_requested: bool,
     create: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
     sync: impl FnOnce(&mut Lifecycle<W>, u64) -> Result<(), String>,
@@ -2202,23 +2420,42 @@ fn commit_lifecycle<W: OverlayWindow>(
         if life.overlay.is_none() {
             W::restore_siblings(app, &mut life.sibling_levels)?;
         }
-        let (mut next, previous, active, support, blocked) = {
+        let (mut next, previous, old_trail, active, support, blocked) = {
             let inner = lock(state);
             (
-                change(&inner.config), inner.config.clone(), inner.active,
+                change(&inner.config), inner.config.clone(), inner.trail.config, inner.active,
                 inner.screen_capture_hide.support, inner.capture_failure,
             )
         };
         next.interactive_mode = false;
-        let enabling = next.enabled && !active;
-        let disabling = !next.enabled && (previous.enabled || active);
+        let next_trail = trail_edit.as_ref().map_or(old_trail, |edit| edit.config);
+        let previous_mode = OverlayMode::new(previous.enabled, old_trail.enabled);
+        let next_mode = OverlayMode::new(next.enabled, next_trail.enabled);
+        let enabling = next_mode.needed() && !active;
+        let disabling = !next_mode.needed() && (previous_mode.needed() || active);
+        if support != "supported" && next.hide_from_screen_capture {
+            if capture_requested || next_trail.enabled {
+                return Err("当前系统不支持雪景录屏隐藏".into());
+            }
+            if next.enabled {
+                // Preserve the existing snow-only fallback on unsupported systems.
+                next.hide_from_screen_capture = false;
+            }
+        }
         let capture_changed = next.hide_from_screen_capture != previous.hide_from_screen_capture;
         let retry_capture = capture_requested || capture_changed || enabling;
-        if support != "supported" && next.hide_from_screen_capture {
-            return Err("当前系统不支持雪景录屏隐藏".into());
-        }
+        let requested_hide = next.hide_from_screen_capture;
         // A running/starting overlay must verify a protection change before it goes to disk.
-        let defer_save = next.enabled && retry_capture && (next.hide_from_screen_capture || active || blocked);
+        let defer_save = next_mode.needed() && retry_capture && (requested_hide || active || blocked);
+        let new_trail = next_trail.enabled && !old_trail.enabled;
+        if let Some(edit) = &trail_edit {
+            if new_trail && blocked {
+                return Err("系统未能验证录屏隐藏，桌面拖尾未开启。".into());
+            }
+            if !new_trail {
+                (edit.save)(edit.config)?;
+            }
+        }
         if let Some(save) = &save {
             if !defer_save {
                 let mut disk = next.clone();
@@ -2228,7 +2465,16 @@ fn commit_lifecycle<W: OverlayWindow>(
         }
         let gen = {
             let mut inner = lock(state);
+            if old_trail != next_trail || (old_trail.enabled && previous_mode != next_mode) {
+                inner.clear_trail(true);
+            }
+            if previous_mode.scan_surfaces() != next_mode.scan_surfaces() {
+                inner.surfaces = SurfaceTracker::default();
+                inner.watchdog.release();
+                inner.trail.display_switch = None;
+            }
             inner.config = next;
+            inner.trail.config = next_trail;
             if retry_capture || disabling {
                 inner.capture_failure = false;
             }
@@ -2237,8 +2483,12 @@ fn commit_lifecycle<W: OverlayWindow>(
                 inner.watchdog.release();
             }
             // Stay hidden until the first fullscreen sample if protection is enabled.
-            inner.fs_hidden = inner.config.avoid_fullscreen
-                && (inner.surfaces.last.is_none() || inner.last_sample.fullscreen);
+            inner.fs_hidden = if next_mode == OverlayMode::Trail {
+                inner.last_sample.fullscreen
+            } else {
+                inner.config.avoid_fullscreen
+                    && (inner.surfaces.last.is_none() || inner.last_sample.fullscreen)
+            };
             inner.generation
         };
         let transition = if enabling {
@@ -2268,6 +2518,28 @@ fn commit_lifecycle<W: OverlayWindow>(
             });
         }
         let capture_failed = lock(state).capture_failure;
+        if let Some(edit) = &trail_edit {
+            if new_trail {
+                let saved = if capture_failed {
+                    Err("系统未能验证录屏隐藏，桌面拖尾未开启。".into())
+                } else {
+                    (edit.save)(edit.config)
+                };
+                if let Err(err) = saved {
+                    lock(state).trail.config = old_trail;
+                    return Err(if enabling {
+                        failure_with_cleanup(err, end_overlay(app, state, life, gen, EndReason::Failed))
+                    } else {
+                        err
+                    });
+                }
+            }
+        }
+        TRAIL_INPUT_ENABLED.store(next_trail.enabled, Ordering::Release);
+        if next_mode != previous_mode {
+            wake_worker(&POLL_THREAD);
+            wake_worker(&GUARD_THREAD);
+        }
         emit_state(app, state, true, true, None);
         if defer_save {
             if capture_failed {
@@ -2276,7 +2548,11 @@ fn commit_lifecycle<W: OverlayWindow>(
                     let mut safe = previous;
                     safe.enabled = false;
                     safe.interactive_mode = false;
-                    safe.hide_from_screen_capture = snapshot(state).hide_from_screen_capture;
+                    safe.hide_from_screen_capture = if next_trail.enabled {
+                        requested_hide || safe.hide_from_screen_capture
+                    } else {
+                        snapshot(state).hide_from_screen_capture
+                    };
                     failure_with_cleanup(err, save(&safe))
                 } else { err });
             }
@@ -2317,7 +2593,7 @@ fn emit_state<R: tauri::Runtime>(
     env: bool,
     retiring: Option<SnowStreams>,
 ) {
-    let (config, env, streams, pet_change) = {
+    let (config, env, streams, pet_change, trail) = {
         let mut inner = lock(state);
         let active = inner.pet_snow_active();
         let changed = inner.last_pet_snow.replace(active) != Some(active);
@@ -2326,6 +2602,7 @@ fn emit_state<R: tauri::Runtime>(
             env.then(|| env_event(&inner, &inner.last_sample)),
             retiring.unwrap_or_else(|| inner.streams.clone()),
             changed.then_some(active),
+            config.then(|| inner.trail.stream_change()).flatten(),
         )
     };
     if let Some(active) = pet_change {
@@ -2334,6 +2611,9 @@ fn emit_state<R: tauri::Runtime>(
     if let Some(config) = config {
         let _ = app.emit_to("pet-menu", "snow-config-changed", &config);
         streams.send(SnowStreamEvent::ConfigChanged(config));
+    }
+    if let Some(trail) = trail {
+        streams.send(SnowStreamEvent::TrailConfig(trail));
     }
     if let Some(env) = env {
         streams.send(SnowStreamEvent::EnvChanged(env));
@@ -2359,7 +2639,7 @@ fn schedule_overlay_event(app: &AppHandle, gen: u64, event: SnowStreamEvent) {
         };
         let streams = {
             let inner = lock(&state);
-            if !inner.session_live(gen) {
+            if !inner.session_live(gen) || !inner.config.enabled {
                 return;
             }
             inner.streams.clone()
@@ -2423,14 +2703,14 @@ fn with_environment<R: tauri::Runtime, T>(
 ) -> T {
     {
         let inner = lock(state);
-        if inner.surfaces.last.is_some() {
+        if inner.surfaces.last.is_some() || (inner.active && !inner.config.enabled) {
             return read(&inner, inner.bound.as_ref(), &inner.last_sample);
         }
     }
     let host = resolve_host(app, None);
     let sample = host.as_ref().map(sample_platform).unwrap_or_default();
     let inner = lock(state);
-    if inner.surfaces.last.is_some() {
+    if inner.surfaces.last.is_some() || (inner.active && !inner.config.enabled) {
         read(&inner, inner.bound.as_ref(), &inner.last_sample)
     } else {
         read(&inner, host.as_ref(), &sample)
@@ -2469,7 +2749,7 @@ fn scene_snapshot<R: tauri::Runtime>(app: &AppHandle<R>, state: &SnowState) -> S
         });
         SnowStateDto {
             config: view(&inner.config, inner.watchdog.interactive),
-            active: inner.active,
+            active: inner.active && inner.config.enabled,
             env: SnowSceneEnvironment {
                 platform: platform_name(),
                 screen_w: surfaces.screen_w,
@@ -2553,7 +2833,7 @@ impl Inner {
         now: Instant,
         ts_ms: u64,
     ) -> TickOutcome {
-        if cfg!(target_os = "windows") && self.config.desktop_icon_space != 0 {
+        if cfg!(target_os = "windows") && self.config.enabled && self.config.desktop_icon_space != 0 {
             let mode = self.config.desktop_icon_space;
             let w = (host.screen_w * 0.22).floor().min(288.0);
             if w > 0.0 {
@@ -2566,6 +2846,16 @@ impl Inner {
             }
         }
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
+        if self.trail.config.enabled {
+            if sample.fullscreen || sample.reduced_motion {
+                self.gate_trail(false);
+            } else if host_changed {
+                self.clear_trail(true);
+            }
+        }
+        if host_changed {
+            self.trail.native_ready = false;
+        }
         let before_interactive = self.watchdog.interactive;
         let before_capture = self.watchdog.capture;
         let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
@@ -2578,12 +2868,12 @@ impl Inner {
         } else {
             self.watchdog.fullscreen = false;
         }
-        let hide = sample.fullscreen && self.config.avoid_fullscreen;
+        let hide = sample.fullscreen && (!self.config.enabled || self.config.avoid_fullscreen);
         let visibility_changed = hide != self.fs_hidden;
         self.fs_hidden = hide;
-        let surfaces = self
-            .surfaces
-            .update(&host, &sample, host_changed, now, ts_ms);
+        let surfaces = self.config.enabled.then(|| {
+            self.surfaces.update(&host, &sample, host_changed, now, ts_ms)
+        }).flatten();
         self.bound = Some(host);
         self.last_sample = sample;
         let sig = EnvSig {
@@ -2631,6 +2921,12 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
     if !inner.session_live(gen) {
         return None;
     }
+    if inner.mode() == OverlayMode::Trail {
+        return Some(inner.trail.display_switch.as_ref().map_or(TRAIL_SAMPLE_INTERVAL, |(_, since)| {
+            TRAIL_DISPLAY_DEBOUNCE.saturating_sub(now.saturating_duration_since(*since))
+                .max(Duration::from_millis(1))
+        }));
+    }
     if inner.surfaces.moving(now) {
         return Some(DRAG_INTERVAL);
     }
@@ -2644,20 +2940,38 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
 }
 
 fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
-    let last_host = {
+    let (mode, last_host, mut monitors) = {
         let inner = lock(state);
         if !inner.session_live(gen) {
             return;
         }
-        inner.bound.clone()
+        (inner.mode(), inner.bound.clone(), inner.trail.monitors.clone())
     };
-    let Some(host) = resolve_host(app, last_host.as_ref()).or(last_host) else {
+    let now = Instant::now();
+    let host = if mode == OverlayMode::Trail {
+        monitors = resolve_monitors(app, &monitors);
+        let target = cursor_location().and_then(|pt| cursor_host(&monitors, pt).cloned());
+        let mut inner = lock(state);
+        if !inner.session_live(gen) || inner.mode() != mode {
+            return;
+        }
+        inner.trail.monitors = monitors;
+        let still_connected = last_host.as_ref().is_some_and(|old| {
+            inner.trail.monitors.iter().any(|host| same_host(old, host))
+        });
+        let target = target.filter(|next| !last_host.as_ref().is_some_and(|old| same_host(old, next)));
+        inner.trail.follow(target, now);
+        inner.trail.settled_display(now, still_connected).or(last_host)
+    } else {
+        resolve_host(app, last_host.as_ref()).or(last_host)
+    };
+    let Some(host) = host else {
         return;
     };
-    let sample = sample_platform(&host);
+    let sample = sample_overlay(&host, mode);
     let outcome = {
         let mut inner = lock(state);
-        if !inner.session_live(gen) {
+        if !inner.session_live(gen) || inner.mode() != mode {
             return;
         }
         inner.accept_sample(host, sample, Instant::now(), now_ms())
@@ -2673,65 +2987,339 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
     }
 }
 
-fn publish_pointer(
-    app: &AppHandle,
-    x: f64,
-    y: f64,
-    local: impl FnOnce(f64, f64, &BoundDisplay) -> (f64, f64),
-) {
-    if !x.is_finite() || !y.is_finite() {
-        return;
+#[derive(Clone, Copy)]
+pub(crate) struct TrailInput {
+    shield_generation: u64,
+    captured: Instant,
+    wall_time: SystemTime,
+    #[cfg(target_os = "windows")]
+    focus: crate::focus_policy::CaptureFocus,
+}
+
+const TRAIL_INPUT_FRESHNESS: Duration = Duration::from_millis(220);
+
+#[cfg(target_os = "windows")]
+type TrailCaptureFocus = crate::focus_policy::CaptureFocus;
+#[cfg(target_os = "macos")]
+type TrailCaptureFocus = ();
+
+pub(crate) fn capture_trail_input(bridge: &BridgeState, kind: PointerEventKind) -> Option<TrailInput> {
+    #[cfg(target_os = "windows")]
+    let capture_focus = crate::input::trail_capture_focus;
+    #[cfg(target_os = "macos")]
+    let capture_focus = || (!crate::input::is_secure_input()).then_some(());
+    capture_trail_input_with(
+        bridge, kind, TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
+    )
+}
+
+fn capture_trail_input_with(
+    bridge: &BridgeState,
+    kind: PointerEventKind,
+    enabled: bool,
+    capture_focus: impl FnOnce() -> Option<TrailCaptureFocus>,
+) -> Option<TrailInput> {
+    if matches!(kind, PointerEventKind::Up(_)) || !enabled {
+        return None;
     }
-    let Some(state) = app.try_state::<Arc<SnowState>>() else {
-        return;
+    let shield_generation = bridge.shield_generation();
+    if bridge.is_shield_active() || bridge.is_privacy_active() {
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    let focus = capture_focus()?;
+    #[cfg(target_os = "macos")]
+    capture_focus()?;
+    let stamp = TrailInput {
+        shield_generation,
+        captured: Instant::now(),
+        wall_time: SystemTime::now(),
+        #[cfg(target_os = "windows")]
+        focus,
     };
-    let (gen, x, y, inside, now) = {
+    (!bridge.is_shield_active() && !bridge.is_privacy_active()
+        && shield_generation == bridge.shield_generation()).then_some(stamp)
+}
+
+pub(crate) fn clear_private_trail(app: &AppHandle) {
+    if let Some(state) = app.try_state::<Arc<SnowState>>() {
         let mut inner = lock(&state);
-        let Some(bound) = &inner.bound else {
+        if inner.trail.config.enabled {
+            inner.gate_trail(false);
+        }
+    }
+}
+
+struct TrailPrivacy<'a> {
+    bridge: &'a BridgeState,
+    input_blocked: &'a dyn Fn(Option<TrailInput>) -> bool,
+    fullscreen: &'a dyn Fn(&BoundDisplay) -> bool,
+    uia_blocked: &'a dyn Fn() -> bool,
+}
+
+impl<'a> TrailPrivacy<'a> {
+    fn live(bridge: &'a BridgeState) -> Self {
+        Self {
+            bridge,
+            #[cfg(target_os = "macos")]
+            input_blocked: &|_| crate::input::is_secure_input() || native::trail_session_locked(),
+            #[cfg(target_os = "macos")]
+            uia_blocked: &|| false,
+            #[cfg(target_os = "windows")]
+            input_blocked: &|stamp| crate::input::trail_input_blocked(stamp.map(|stamp| stamp.focus)),
+            #[cfg(target_os = "windows")]
+            uia_blocked: &crate::input::trail_uia_blocked,
+            fullscreen: &native::trail_fullscreen,
+        }
+    }
+
+    fn input_allowed(&self, inner: &Inner, stamp: Option<TrailInput>, now: Instant) -> bool {
+        inner.trail.config.enabled
+            && !inner.fs_hidden && !inner.capture_failure && inner.trail.native_ready
+            && !inner.last_sample.fullscreen && !inner.last_sample.reduced_motion
+            && (!inner.config.hide_from_screen_capture || inner.screen_capture_hide.effective)
+            && !self.bridge.is_shield_active() && !self.bridge.is_privacy_active()
+            && !(self.input_blocked)(stamp)
+            && stamp.map_or(true, |stamp| {
+                stamp.shield_generation == self.bridge.shield_generation()
+                    && now.saturating_duration_since(stamp.captured) <= TRAIL_INPUT_FRESHNESS
+                    // On macOS the monotonic clock can stop during sleep; discard any old wake-up input.
+                    && stamp.wall_time.elapsed().is_ok_and(|elapsed| elapsed <= TRAIL_INPUT_FRESHNESS)
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TrailEvent {
+    Move { x: f64, y: f64 },
+    Leave,
+    Click(PointerClick),
+}
+
+#[derive(Clone, Copy)]
+struct PendingTrailInput {
+    event: TrailEvent,
+    stamp: TrailInput,
+    queued: Instant,
+}
+
+fn process_trail_input(state: &SnowState, gen: u64, privacy: &TrailPrivacy<'_>, now: Instant) {
+    let (host, epoch, pending, stamp) = {
+        let mut inner = lock(state);
+        if !inner.session_live(gen) || !inner.trail.config.enabled {
+            return;
+        }
+        let click_ready = inner.trail.pending_click.as_ref().is_some_and(|click| {
+            now.saturating_duration_since(click.queued) >= TRAIL_CLICK_SETTLE
+        });
+        let pending = if click_ready {
+            inner.trail.pending_click.take()
+        } else {
+            inner.trail.pending_move.take()
+        };
+        let waiting = pending.as_ref().or(inner.trail.pending_click.as_ref());
+        if waiting.is_none() && !inner.trail.activity.is_some_and(|at| {
+            now.saturating_duration_since(at) < TRAIL_IDLE
+        }) {
+            inner.trail.activity = None;
+            return;
+        }
+        let stamp = waiting.map(|input| input.stamp);
+        let Some(host) = inner.bound.clone().filter(|_| privacy.input_allowed(&inner, stamp, now)) else {
+            inner.gate_trail(false);
             return;
         };
-        if !inner.active || inner.fs_hidden || inner.capture_failure {
-            return;
-        }
-        let (x, y) = local(x, y, bound);
-        let inside = x >= 0.0 && y >= 0.0 && x < bound.screen_w && y < bound.screen_h;
-        #[cfg(target_os = "windows")]
-        if release_at_exclusion(&mut inner, x, y, inside) {
-            let gen = inner.generation;
-            inner.last_pointer = None;
-            drop(inner);
-            schedule_native_sync(app, gen);
-            schedule_state_notice(app, gen, false, true);
-            return;
-        }
-        let now = now_ms();
-        if inside {
-            let gap = if save_battery_active(&inner) { 50 } else { 33 };
-            if now.saturating_sub(inner.last_pointer_ms) < gap {
-                return;
-            }
-            inner.last_pointer_ms = now;
-            if inner.last_pointer.is_some_and(|(prev_x, prev_y)| {
-                (x - prev_x).abs() < 0.5 && (y - prev_y).abs() < 0.5
-            }) {
-                return;
-            }
-            inner.last_pointer = Some((x, y));
-        } else if inner.last_pointer.take().is_none() {
-            return;
-        }
-        (inner.generation, x, y, inside, now)
+        (host, inner.trail.epoch, pending, stamp)
     };
-    schedule_overlay_event(
-        app,
-        gen,
-        SnowStreamEvent::Pointer(SnowPointerEvent {
-            x,
-            y,
-            inside,
-            ts_ms: now,
-        }),
-    );
+    // WindowServer and UIA may block. Never hold the overlay lock or run these on a hook/UI thread.
+    let protected = (privacy.uia_blocked)() || (privacy.fullscreen)(&host);
+    let finish = |open| {
+        let mut inner = lock(state);
+        if !inner.session_live(gen) || inner.trail.epoch != epoch {
+            return;
+        }
+        let now = now.max(Instant::now());
+        let allowed = open && privacy.input_allowed(&inner, stamp, now);
+        if !inner.gate_trail(allowed) {
+            return;
+        }
+        match pending.map(|input| input.event) {
+            Some(TrailEvent::Move { x, y }) => {
+                if let Some(event) = take_pointer(&mut inner, x, y, true) {
+                    inner.trail.activity = Some(now);
+                    inner.streams.send(SnowStreamEvent::Pointer(event));
+                }
+            }
+            Some(TrailEvent::Click(click)) if inner.trail.config.click_ripple => {
+                inner.trail.activity = Some(now);
+                inner.streams.send(SnowStreamEvent::PointerClick(click));
+            }
+            Some(TrailEvent::Leave) => {
+                let leaving = inner.last_pointer.is_some();
+                inner.clear_trail(false);
+                if leaving && inner.config.enabled {
+                    inner.streams.send(SnowStreamEvent::Pointer(SnowPointerEvent {
+                        x: 0.0, y: 0.0, inside: false, ts_ms: now_ms(),
+                    }));
+                }
+            }
+            _ => {}
+        }
+    };
+    if protected || !privacy.bridge.with_open_trail_input(|| finish(true)) {
+        finish(false);
+    }
+}
+
+fn take_pointer(inner: &mut Inner, x: f64, y: f64, inside: bool) -> Option<SnowPointerEvent> {
+    let now = now_ms();
+    if inside {
+        if !pointer_due(inner, x, y, now) {
+            return None;
+        }
+        inner.last_pointer_ms = now;
+        inner.last_pointer = Some((x, y));
+    } else if inner.last_pointer.take().is_none() {
+        return None;
+    }
+    Some(SnowPointerEvent { x, y, inside, ts_ms: now })
+}
+
+fn pointer_due(inner: &Inner, x: f64, y: f64, now: u64) -> bool {
+    let gap = inner.mode().pointer_gap_ms(save_battery_active(inner));
+    now.saturating_sub(inner.last_pointer_ms) >= gap
+        && !inner.last_pointer.is_some_and(|(prev_x, prev_y)| {
+            (x - prev_x).abs() < 0.5 && (y - prev_y).abs() < 0.5
+        })
+}
+
+fn trail_capture_allowed(
+    inner: &mut Inner,
+    privacy: &TrailPrivacy<'_>,
+    stamp: Option<TrailInput>,
+    now: Instant,
+) -> Option<TrailInput> {
+    let stamp = stamp.filter(|&stamp| privacy.input_allowed(inner, Some(stamp), now));
+    if stamp.is_none() {
+        inner.gate_trail(false);
+    }
+    stamp
+}
+
+fn publish_trail_click(
+    inner: &mut Inner,
+    privacy: &TrailPrivacy<'_>,
+    x: f64,
+    y: f64,
+    stamp: Option<TrailInput>,
+    button: PointerButton,
+    now: Instant,
+) {
+    if !inner.trail.config.enabled {
+        return;
+    }
+    let Some(stamp) = trail_capture_allowed(inner, privacy, stamp, now) else {
+        return;
+    };
+    if !inner.trail.config.click_ripple {
+        if inner.trail.activity.is_some() {
+            wake_worker(&GUARD_THREAD);
+        }
+        return;
+    }
+    let Some(host) = &inner.bound else {
+        inner.gate_trail(false);
+        return;
+    };
+    let (x, y) = pointer_local(x, y, host);
+    if point_inside(host, x, y) {
+        if let Some(event) = PointerClick::new(x, y, host.screen_w, host.screen_h, button) {
+            // Recheck after the target has had time to receive the button-down and update focus.
+            inner.trail.pending_click = Some(PendingTrailInput {
+                event: TrailEvent::Click(event), stamp, queued: now,
+            });
+            wake_worker(&GUARD_THREAD);
+        }
+    }
+}
+
+fn publish_pointer_move(
+    inner: &mut Inner,
+    privacy: &TrailPrivacy<'_>,
+    x: f64,
+    y: f64,
+    stamp: Option<TrailInput>,
+    now: Instant,
+) {
+    let Some(host) = &inner.bound else {
+        if inner.trail.config.enabled {
+            inner.gate_trail(false);
+        }
+        return;
+    };
+    let (lx, ly) = pointer_local(x, y, host);
+    let inside = point_inside(host, lx, ly);
+    if !inner.trail.config.enabled {
+        if inner.config.enabled && !inner.fs_hidden && !inner.capture_failure {
+            if let Some(event) = take_pointer(inner, lx, ly, inside) {
+                inner.streams.send(SnowStreamEvent::Pointer(event));
+            }
+        }
+        return;
+    }
+    let Some(stamp) = trail_capture_allowed(inner, privacy, stamp, now) else {
+        return;
+    };
+    if inner.mode() == OverlayMode::Trail {
+        let target = if inside { None } else { cursor_host(&inner.trail.monitors, (x, y)).cloned() };
+        if inner.trail.follow(target, now) && !inside {
+            wake_worker(&POLL_THREAD);
+        }
+    }
+    if !inside {
+        if inner.config.enabled && inner.last_pointer.is_some() {
+            inner.trail.epoch = inner.trail.epoch.wrapping_add(1);
+            inner.trail.pending_click = None;
+            inner.trail.pending_move = Some(PendingTrailInput { event: TrailEvent::Leave, stamp, queued: now });
+            wake_worker(&GUARD_THREAD);
+        } else {
+            inner.clear_trail(false);
+        }
+    } else if pointer_due(inner, lx, ly, now_ms()) {
+        // Only the latest movement waits for a fresh OS check; never accumulate coordinates.
+        inner.trail.pending_move = Some(PendingTrailInput {
+            event: TrailEvent::Move { x: lx, y: ly }, stamp, queued: now,
+        });
+        wake_worker(&GUARD_THREAD);
+    }
+}
+
+fn route_overlay_pointer(
+    inner: &mut Inner,
+    privacy: &TrailPrivacy<'_>,
+    kind: PointerEventKind,
+    x: f64,
+    y: f64,
+    stamp: Option<TrailInput>,
+    now: Instant,
+) -> bool {
+    if !inner.active || !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    // Keep the Windows capture watchdog independent of what can be published to the overlay.
+    #[cfg(target_os = "windows")]
+    let released = inner.bound.as_ref().map(|host| {
+        let (lx, ly) = pointer_local(x, y, host);
+        (lx, ly, point_inside(host, lx, ly))
+    }).is_some_and(|(lx, ly, inside)| release_at_exclusion(inner, lx, ly, inside));
+    #[cfg(target_os = "macos")]
+    let released = false;
+    match kind {
+        PointerEventKind::Move => publish_pointer_move(inner, privacy, x, y, stamp, now),
+        PointerEventKind::Down(button) => publish_trail_click(inner, privacy, x, y, stamp, button, now),
+        PointerEventKind::Up(_) => {}
+    }
+    released
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2745,24 +3333,85 @@ fn release_at_exclusion(inner: &mut Inner, x: f64, y: f64, inside: bool) -> bool
     false
 }
 
-#[cfg(target_os = "macos")]
-pub fn on_global_pointer_logical(app: &AppHandle, x: f64, y: f64) {
-    publish_pointer(app, x, y, |x, y, bound| {
-        macos_local(x, y, bound.logical_x, bound.logical_y)
-    });
-}
-
-#[cfg(target_os = "windows")]
-pub fn on_global_pointer_physical(app: &AppHandle, x: f64, y: f64) {
-    publish_pointer(app, x, y, |x, y, bound| {
-        windows_local(x, y, bound.phys_x, bound.phys_y, bound.scale)
-    });
+pub(crate) fn on_global_pointer(
+    app: &AppHandle,
+    bridge: &BridgeState,
+    kind: PointerEventKind,
+    x: f64,
+    y: f64,
+    stamp: Option<TrailInput>,
+) {
+    let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
+    let mut inner = lock(&state);
+    if route_overlay_pointer(&mut inner, &TrailPrivacy::live(bridge), kind, x, y, stamp, Instant::now()) {
+        let gen = inner.generation;
+        drop(inner);
+        schedule_native_sync(app, gen);
+        schedule_state_notice(app, gen, false, true);
+    }
 }
 
 pub fn on_global_escape(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<SnowState>>() {
         let gen = lock(&state).generation;
         check_interaction(app, &state, gen, false);
+    }
+}
+
+pub(crate) fn update_trail_theme(app: &AppHandle, cursor: bool, id: Option<&str>) {
+    let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
+    let mut inner = lock(&state);
+    let theme = id.and_then(TrailTheme::built_in);
+    if cursor {
+        inner.trail.cursor_theme = theme;
+    } else {
+        inner.trail.pet_theme = theme;
+    }
+    if let Some(next) = inner.trail.stream_change() {
+        inner.clear_trail(true);
+        inner.streams.send(SnowStreamEvent::TrailConfig(next));
+    }
+}
+
+#[tauri::command]
+pub(crate) fn get_cursor_trail_config<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    state: State<'_, Arc<SnowState>>,
+) -> Result<CursorTrailConfig, String> {
+    authorize(SnowCmd::GetTrailConfig, window.label(), false)?;
+    Ok(lock(&state).trail.config)
+}
+
+#[tauri::command]
+pub(crate) async fn set_cursor_trail_config(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Arc<SnowState>>,
+    config: Value,
+) -> Result<CursorTrailConfig, String> {
+    authorize(SnowCmd::SetTrailConfig, window.label(), false)?;
+    let config = CursorTrailConfig::from_ipc(&config)?;
+    loop {
+        let state = Arc::clone(&state);
+        match on_main(&app, move |app| {
+            commit_shared_lifecycle(
+                app, &state, &mut lifecycle_lock(&state), &SnowSceneConfig::clone,
+                None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                Some(TrailEdit { config, save: &cursor_trail::save_config }),
+                false,
+                |life, gen| create_overlay(app, &state, life, gen),
+                |life, gen| sync_overlay_on_main(app, &state, life, gen),
+            )
+        }).await? {
+            ConfigCommit::Wait(closed) => wait_retired(closed).await?,
+            ConfigCommit::Done(result, closed) => {
+                result?;
+                if let Some(closed) = closed {
+                    wait_retired(closed).await?;
+                }
+                return Ok(config);
+            }
+        }
     }
 }
 
@@ -2802,23 +3451,25 @@ pub(crate) fn subscribe_snow_stream<R: tauri::Runtime>(
     channel: Channel<SnowStreamEvent>,
     state: State<'_, Arc<SnowState>>,
 ) -> Result<(), String> {
-    let (previous, initial) = {
+    let previous = {
         let mut inner = lock(&state);
         match window.label() {
-            "snow-overlay" if inner.active && inner.config.enabled => (
-                inner.streams.overlay.replace(channel.clone()),
-                inner.surfaces.last.clone(),
-            ),
+            "snow-overlay" if inner.active && inner.mode().needed() => {
+                if inner.trail.config.enabled {
+                    let _ = channel.send(SnowStreamEvent::TrailConfig(inner.trail.view()));
+                }
+                if let Some(initial) = inner.surfaces.last.clone() {
+                    let _ = channel.send(SnowStreamEvent::Surfaces(initial));
+                }
+                inner.streams.overlay.replace(channel)
+            }
             "snow-panel" if !inner.panel_closing => {
-                (inner.streams.panel.replace(channel.clone()), None)
+                inner.streams.panel.replace(channel)
             }
             label => return Err(format!("unauthorized snow stream caller: {label}")),
         }
     };
     drop(previous);
-    if let Some(initial) = initial {
-        let _ = channel.send(SnowStreamEvent::Surfaces(initial));
-    }
     Ok(())
 }
 
@@ -3093,7 +3744,7 @@ async fn update_interaction(
         let Some(overlay) = life
             .overlay
             .as_mut()
-            .filter(|overlay| overlay.created_generation == gen && inner.session_live(gen))
+            .filter(|overlay| overlay.created_generation == gen && inner.session_live(gen) && inner.config.enabled)
         else {
             return Ok(status);
         };
@@ -3165,10 +3816,447 @@ pub fn get_snow_environment(
 }
 
 #[cfg(test)]
+pub(crate) use tests::assert_fullscreen_probe_on_pointer_route;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use tests::assert_password_capture_drops_queued_pointer;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use tauri::test::{get_ipc_response, mock_builder, MockRuntime, INVOKE_KEY};
+
+    #[test]
+    fn trail_mode_controls_liveness_scan_and_native_passthrough() {
+        for (snow, trail, mode) in [
+            (false, false, OverlayMode::Off),
+            (false, true, OverlayMode::Trail),
+            (true, false, OverlayMode::Snow),
+            (true, true, OverlayMode::Both),
+        ] {
+            let state = SnowState::from_config(SnowSceneConfig { enabled: snow, ..Default::default() });
+            {
+                let mut inner = lock(&state);
+                inner.trail.config.enabled = trail;
+                inner.active = true;
+                inner.screen_capture_hide = ScreenCaptureHide::supported();
+                inner.config.hide_from_screen_capture = true;
+                assert_eq!(inner.mode(), mode);
+                assert_eq!(inner.session_live(0), snow || trail);
+                assert_eq!(mode.scan_surfaces(), snow);
+                assert_eq!(mode.pointer_gap_ms(false), if trail { 16 } else { 33 });
+                assert_eq!(mode.pointer_gap_ms(true), 50);
+                let outcome = inner.accept_sample(test_host(), PlatformSample::default(), Instant::now(), 1);
+                assert_eq!(outcome.surfaces.is_some(), snow);
+                inner.watchdog.arm(Instant::now());
+                inner.watchdog.note_hit(true, true);
+                let native = native_state(&inner, 0).unwrap();
+                assert_eq!(native.visible, snow || trail);
+                assert_eq!(native.ignore_cursor, !snow, "trail-only must ignore even a stale watchdog grab");
+                assert!(native.capture_excluded);
+            }
+            if mode == OverlayMode::Trail {
+                assert_eq!(current_interval(&state, 0, Instant::now()), Some(Duration::from_secs(1)));
+            }
+        }
+    }
+
+    struct PointerRouteFixture {
+        state: SnowState,
+        bridge: BridgeState,
+        events: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl PointerRouteFixture {
+        fn new(snow: bool, trail: bool, ripple: bool) -> Self {
+            let state = SnowState::from_config(SnowSceneConfig {
+                enabled: snow, avoid_fullscreen: false, ..Default::default()
+            });
+            let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+            {
+                let mut inner = lock(&state);
+                inner.active = true;
+                inner.bound = Some(test_host());
+                inner.trail.config.enabled = trail;
+                inner.trail.config.click_ripple = ripple;
+                inner.trail.native_ready = true;
+                let observed = Arc::clone(&events);
+                inner.streams.overlay = Some(Channel::new(move |body| {
+                    observed.lock().unwrap().push(body.deserialize().unwrap());
+                    Ok(())
+                }));
+                inner.streams.panel = Some(Channel::new(|_| panic!("pointer data must not reach the panel")));
+            }
+            Self { state, bridge: BridgeState::new(), events }
+        }
+
+        fn open(&self) -> TrailPrivacy<'_> {
+            TrailPrivacy {
+                bridge: &self.bridge,
+                input_blocked: &|_| false,
+                fullscreen: &|_| false,
+                uia_blocked: &|| false,
+            }
+        }
+
+        fn stamp(&self, now: Instant) -> TrailInput {
+            TrailInput {
+                shield_generation: self.bridge.shield_generation(),
+                captured: now,
+                wall_time: SystemTime::now(),
+                #[cfg(target_os = "windows")]
+                focus: crate::input::trail_focus_generation(),
+            }
+        }
+
+        fn route(&self, privacy: &TrailPrivacy<'_>, kind: PointerEventKind, stamp: Option<TrailInput>, now: Instant) {
+            let mut inner = lock(&self.state);
+            let host = inner.bound.as_ref().unwrap();
+            #[cfg(target_os = "macos")]
+            let (x, y) = (host.logical_x + 25.0, host.logical_y + 30.0);
+            #[cfg(target_os = "windows")]
+            let (x, y) = (host.phys_x + 25.0 * host.scale, host.phys_y + 30.0 * host.scale);
+            route_overlay_pointer(&mut inner, privacy, kind, x, y, stamp, now);
+        }
+
+        fn tick(&self, privacy: &TrailPrivacy<'_>, now: Instant) {
+            process_trail_input(&self.state, 0, privacy, now);
+        }
+
+        fn drain(&self) -> Vec<Value> {
+            std::mem::take(&mut *self.events.lock().unwrap())
+        }
+
+        fn draw_ripple(&self, privacy: &TrailPrivacy<'_>, now: Instant) -> Instant {
+            let [_, down, ..] = platform_pointer_kinds();
+            self.route(privacy, down, Some(self.stamp(now)), now);
+            self.tick(privacy, now);
+            assert!(self.drain().is_empty(), "no click or move before the click settles");
+            let settled = now + TRAIL_CLICK_SETTLE;
+            self.tick(privacy, settled);
+            assert_eq!(self.drain(), [json!({
+                "type": "pointerClick", "payload": {"button": "primary", "x": 25.0, "y": 30.0}
+            })]);
+            settled
+        }
+    }
+
+    fn platform_pointer_kinds() -> [PointerEventKind; 5] {
+        #[cfg(target_os = "macos")]
+        let events = {
+            use core_graphics::event::CGEventType::*;
+            [MouseMoved, LeftMouseDown, RightMouseDown, LeftMouseUp, RightMouseUp]
+        };
+        #[cfg(target_os = "windows")]
+        let events = {
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP]
+        };
+        events.map(|event| crate::input::pointer_event_kind(event).unwrap())
+    }
+
+    pub(crate) fn assert_fullscreen_probe_on_pointer_route(
+        host: BoundDisplay,
+        fullscreen: impl Fn(&BoundDisplay) -> bool,
+        blocked: bool,
+    ) {
+        let fixture = PointerRouteFixture::new(true, true, true);
+        lock(&fixture.state).bound = Some(host);
+        let now = fixture.draw_ripple(&fixture.open(), Instant::now());
+        let privacy = TrailPrivacy { fullscreen: &fullscreen, ..fixture.open() };
+        let [movement, down, ..] = platform_pointer_kinds();
+        for kind in [movement, down] {
+            fixture.route(&privacy, kind, Some(fixture.stamp(now)), now);
+            fixture.tick(&privacy, now);
+        }
+        fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+        let events = fixture.drain();
+        if blocked {
+            assert_eq!(events, [json!({"type": "clearTrail"})]);
+        } else {
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0]["type"], "pointer");
+            assert_eq!(events[1]["type"], "pointerClick");
+        }
+    }
+
+    pub(crate) fn assert_password_capture_drops_queued_pointer(
+        set_password_style: impl Fn(bool),
+        capture_focus: impl Fn() -> Option<TrailCaptureFocus>,
+    ) {
+        let [movement, left_down, right_down, ..] = platform_pointer_kinds();
+        for kind in [movement, left_down, right_down] {
+            let fixture = PointerRouteFixture::new(true, true, true);
+            let privacy = fixture.open();
+            let now = fixture.draw_ripple(&privacy, Instant::now());
+            let capture = || capture_trail_input_with(&fixture.bridge, kind, true, &capture_focus);
+            let generation = fixture.bridge.shield_generation();
+
+            set_password_style(true);
+            assert!(!fixture.bridge.is_shield_active() && !fixture.bridge.is_privacy_active());
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            assert!(tx.try_send((kind, capture())).is_ok());
+            set_password_style(false);
+            assert!(capture().is_some(), "fresh input can be stamped on the same HWND");
+            assert_eq!(fixture.bridge.shield_generation(), generation);
+
+            let (kind, stamp) = rx.try_recv().unwrap();
+            fixture.route(&privacy, kind, stamp, now);
+            fixture.tick(&privacy, now);
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{kind:?}");
+            assert!(stamp.is_none());
+        }
+    }
+
+    #[test]
+    fn native_password_at_capture_drops_queued_move_and_down_after_style_clears() {
+        // Model one focused edit HWND whose only change is the native password style.
+        let password_style = std::cell::Cell::new(false);
+        #[cfg(target_os = "windows")]
+        let focus = crate::input::trail_focus_generation();
+        #[cfg(target_os = "macos")]
+        let focus = ();
+        assert_password_capture_drops_queued_pointer(
+            |enabled| password_style.set(enabled),
+            || (!password_style.get()).then_some(focus),
+        );
+    }
+
+    #[test]
+    fn windows_fullscreen_shell_classes_require_verified_shell_ownership() {
+        let shell = WindowsShell { hwnd: 1, pid: 42 };
+        for name in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            for (owner, pid, expected) in [
+                (shell, 99, false),
+                (shell, 0, false),
+                (WindowsShell { pid: 0, ..shell }, 99, false),
+                (WindowsShell { hwnd: 0, ..shell }, 42, false),
+                (shell, 42, true),
+            ] {
+                let exempt = || owner.exempts(2, || pid, |class| class == name);
+                assert_eq!(exempt(), expected, "{name}, owner={pid}, shell={}", owner.pid);
+                assert_fullscreen_probe_on_pointer_route(test_host(), |_| !exempt(), !expected);
+            }
+        }
+        assert!(shell.exempts(
+            shell.hwnd, || panic!("shell HWND owner already verified"), |class| class == "Progman",
+        ));
+        let unverified = WindowsShell { pid: 0, ..shell };
+        assert!(!unverified.exempts(shell.hwnd, || 42, |class| class == "Progman"));
+        assert!(!shell.exempts(2, || shell.pid, |class| class == "NotAShellClass"));
+    }
+
+    #[test]
+    fn snow_only_protected_mousedown_delivers_zero_overlay_events() {
+        let fixture = PointerRouteFixture::new(true, false, true);
+        fixture.bridge.set_system_shield(None, true);
+        let privacy = TrailPrivacy { input_blocked: &|_| true, ..fixture.open() };
+        let [movement, left_down, right_down, ..] = platform_pointer_kinds();
+        let now = Instant::now();
+        for down in [left_down, right_down] {
+            fixture.route(&privacy, down, None, now);
+        }
+        fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+        assert!(fixture.drain().is_empty());
+        fixture.route(&privacy, movement, None, now);
+        assert_eq!(fixture.drain()[0]["type"], "pointer", "real snow movement still works");
+    }
+
+    #[test]
+    fn disabled_ripple_mousedown_never_falls_back_to_movement() {
+        let fixture = PointerRouteFixture::new(true, true, false);
+        let privacy = fixture.open();
+        let [movement, left_down, right_down, ..] = platform_pointer_kinds();
+        let now = Instant::now();
+        let stamp = Some(fixture.stamp(now));
+        for down in [left_down, right_down] {
+            fixture.route(&privacy, down, stamp, now);
+        }
+        fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+        assert!(fixture.drain().is_empty());
+        fixture.route(&privacy, movement, stamp, now);
+        fixture.tick(&privacy, now);
+        assert_eq!(fixture.drain()[0]["type"], "pointer");
+    }
+
+    #[test]
+    fn left_and_right_mouseup_never_deliver_coordinates() {
+        let [.., left_up, right_up] = platform_pointer_kinds();
+        for (snow, trail) in [(true, false), (true, true), (false, true)] {
+            let fixture = PointerRouteFixture::new(snow, trail, true);
+            let privacy = fixture.open();
+            let now = Instant::now();
+            for up in [left_up, right_up] {
+                assert!(capture_trail_input(&fixture.bridge, up).is_none());
+                // Even a mistakenly supplied valid stamp cannot turn a native mouseup into movement.
+                fixture.route(&privacy, up, Some(fixture.stamp(now)), now);
+            }
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            assert!(fixture.drain().is_empty(), "snow={snow}, trail={trail}");
+        }
+    }
+
+    #[test]
+    fn live_shields_clear_once_on_move_or_down_without_a_grace_period() {
+        #[derive(Debug, PartialEq)]
+        enum Protection { Open, Shield, Privacy, SecureInput, Locked, Fullscreen }
+        let [movement, down, ..] = platform_pointer_kinds();
+        for protection in [Protection::Shield, Protection::Privacy, Protection::SecureInput,
+            Protection::Locked, Protection::Fullscreen]
+        {
+            for kind in [movement, down] {
+                let fixture = PointerRouteFixture::new(true, true, true);
+                let signal = std::cell::Cell::new(&Protection::Open);
+                let privacy = TrailPrivacy {
+                    input_blocked: &|_| matches!(signal.get(), Protection::SecureInput | Protection::Locked),
+                    fullscreen: &|_| *signal.get() == Protection::Fullscreen,
+                    ..fixture.open()
+                };
+                let now = fixture.draw_ripple(&privacy, Instant::now());
+                match protection {
+                    Protection::Shield => fixture.bridge.set_system_shield(None, true),
+                    Protection::Privacy => fixture.bridge.set_privacy(None, true),
+                    _ => signal.set(&protection),
+                }
+                for _ in 0..2 {
+                    fixture.route(&privacy, kind, Some(fixture.stamp(now)), now);
+                    fixture.tick(&privacy, now);
+                }
+                assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{kind:?}: {protection:?}");
+                fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+                assert!(fixture.drain().is_empty());
+                let inner = lock(&fixture.state);
+                assert!(inner.trail.activity.is_none() && inner.trail.pending_click.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_privacy_stamps_never_reach_the_overlay_after_unlocking() {
+        let fixture = PointerRouteFixture::new(true, true, true);
+        let privacy = fixture.open();
+        let [movement, down, ..] = platform_pointer_kinds();
+        let now = fixture.draw_ripple(&privacy, Instant::now());
+        let stale = fixture.stamp(now);
+        fixture.bridge.set_privacy(None, true);
+        fixture.bridge.set_privacy(None, false);
+        let pre_sleep = TrailInput {
+            wall_time: SystemTime::now() - Duration::from_secs(1),
+            ..fixture.stamp(now)
+        };
+        for kind in [movement, down] {
+            for stamp in [Some(stale), Some(pre_sleep), None] {
+                fixture.route(&privacy, kind, stamp, now);
+                fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            }
+        }
+        assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})]);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_live_uia_password_flip_blocks_native_move_and_down_even_on_the_same_focus() {
+        use crate::focus_policy::PasswordProperty;
+        let [movement, down, ..] = platform_pointer_kinds();
+        for kind in [movement, down] {
+            let fixture = PointerRouteFixture::new(true, true, true);
+            let property = std::cell::Cell::new(PasswordProperty::False);
+            let privacy = TrailPrivacy {
+                uia_blocked: &|| crate::input::trail_password_blocked(Some(property.get())),
+                ..fixture.open()
+            };
+            let now = fixture.draw_ripple(&privacy, Instant::now());
+            let same_focus = Some(fixture.stamp(now));
+            property.set(PasswordProperty::True);
+            fixture.route(&privacy, kind, same_focus, now);
+            fixture.tick(&privacy, now);
+            assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})]);
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            assert!(fixture.drain().is_empty());
+        }
+    }
+
+    #[test]
+    fn trail_capture_verification_failure_keeps_requested_exclusion_across_retirement() {
+        let mut inner = Inner::new(SnowSceneConfig::default());
+        inner.trail.config.enabled = true;
+        inner.config.hide_from_screen_capture = true;
+        inner.screen_capture_hide = ScreenCaptureHide::supported();
+        inner.capture_failed();
+        assert!(inner.config.hide_from_screen_capture);
+        assert!(!inner.capture_view().effective);
+        let native = native_state(&inner, inner.generation).unwrap();
+        assert!(native.ignore_cursor && !native.visible && native.capture_excluded);
+        inner.end_generation(inner.generation).unwrap();
+        assert!(inner.config.hide_from_screen_capture);
+        assert!(!inner.mode().needed());
+    }
+
+    #[test]
+    fn pure_trail_waits_for_stable_display_and_clears_at_handoff() {
+        let mut state = Inner::new(SnowSceneConfig::default());
+        state.trail.config.enabled = true;
+        let first = test_host();
+        let second = BoundDisplay {
+            phys_x: first.phys_x + first.phys_w,
+            phys_w: 1400.0,
+            logical_x: first.logical_x + first.screen_w,
+            screen_w: 800.0,
+            scale: 1.75,
+            ..first.clone()
+        };
+        let now = Instant::now();
+        state.accept_sample(first, PlatformSample::default(), now, 1);
+        state.trail.native_ready = true;
+        state.last_pointer = Some((400.0, 300.0));
+        let epoch = state.trail.epoch;
+        assert!(state.trail.follow(Some(second.clone()), now));
+        assert!(state.trail.settled_display(now + Duration::from_millis(99), true).is_none());
+        assert!(state.trail.follow(None, now + Duration::from_millis(99)));
+        assert!(state.trail.settled_display(now + Duration::from_millis(100), true).is_none());
+        assert!(state.trail.follow(Some(second.clone()), now + Duration::from_millis(120)));
+        assert!(!state.trail.follow(Some(second.clone()), now + Duration::from_millis(180)));
+        let target = state.trail.settled_display(now + Duration::from_millis(220), true).unwrap();
+        assert!(same_host(&target, &second));
+        assert!(state.accept_sample(target, PlatformSample::default(), now, 2).sync_native);
+        assert!(state.trail.epoch > epoch && !state.trail.native_ready && state.last_pointer.is_none());
+    }
+
+    #[test]
+    fn trail_config_authorization_is_applied_before_dispatch_and_in_read_command() {
+        // A mock writer proves the outer dispatcher only delegates for the studio.
+        let state = Arc::new(SnowState::from_config(SnowSceneConfig::default()));
+        let get_trail: fn(tauri::ipc::Invoke<MockRuntime>) -> bool =
+            tauri::generate_handler![get_cursor_trail_config];
+        let app = mock_builder()
+            .manage(state)
+            .invoke_handler(crate::restrict_snow_invokes(move |invoke| {
+                if invoke.message.command() == "set_cursor_trail_config" {
+                    invoke.resolver.resolve(true);
+                    true
+                } else {
+                    get_trail(invoke)
+                }
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        for label in ["cursor-studio", "main", "snow-overlay", "snow-panel", "pet-menu", "other"] {
+            let window = mock_window(&app, label);
+            let allowed = label == "cursor-studio";
+            assert_eq!(authorize(SnowCmd::GetTrailConfig, label, false).is_ok(), allowed);
+            assert_eq!(authorize(SnowCmd::SetTrailConfig, label, false).is_ok(), allowed);
+            let get = ipc(&window, "get_cursor_trail_config", json!({}));
+            let set = ipc(&window, "set_cursor_trail_config", json!({}));
+            if allowed {
+                assert_eq!(get, Ok(json!({"enabled": false, "clickRipple": false, "intensity": "soft", "theme": "auto"})));
+                assert_eq!(set, Ok(json!(true)));
+            } else {
+                assert!(get.unwrap_err().as_str().unwrap().contains("permission denied"));
+                assert!(set.unwrap_err().as_str().unwrap().contains("permission denied"));
+            }
+        }
+    }
 
     fn ipc(
         window: &tauri::WebviewWindow<MockRuntime>,
@@ -4651,6 +5739,90 @@ mod tests {
                 siblings.windows[index].1 = level;
                 true
             })
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shared_trail_lifecycle_keeps_one_overlay_and_restores_siblings_only_when_both_disable() {
+        for start_with_snow in [false, true] {
+            let original = [3, 0, 1, 2, -3];
+            let app = tauri::test::mock_app();
+            app.manage(Mutex::new(MockSiblings::new(original)));
+            let siblings = app.state::<Mutex<MockSiblings>>();
+            let win = MockSiblingOverlay::new(false, false);
+            let state = SnowState::from_config(SnowSceneConfig::default());
+            let mut life = Lifecycle {
+                overlay: None, retiring: None, sibling_levels: SiblingLevels::default(),
+            };
+            let created = std::cell::Cell::new(0);
+            let committed = std::cell::Cell::new(CursorTrailConfig::default());
+            let save = |config| { committed.set(config); Ok(()) };
+            for (snow, trail) in [
+                (start_with_snow, !start_with_snow), (true, true),
+                (!start_with_snow, start_with_snow), (false, false),
+            ] {
+                let result = commit_shared_lifecycle(
+                    app.handle(), &state, &mut life,
+                    &|current| SnowSceneConfig { enabled: snow, ..current.clone() },
+                    None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                    Some(TrailEdit { config: CursorTrailConfig { enabled: trail, ..Default::default() }, save: &save }),
+                    false,
+                    |life, gen| {
+                        created.set(created.get() + 1);
+                        siblings.lock().unwrap().raise(&mut life.sibling_levels, 0);
+                        life.overlay = Some(win.instance(gen));
+                        lock(&state).active = true;
+                        Ok(())
+                    },
+                    |life, gen| {
+                        assert_eq!(life.overlay.as_ref().unwrap().created_generation, gen);
+                        assert!(!lock(&state).watchdog.capture);
+                        Ok(())
+                    },
+                );
+                assert!(matches!(result, ConfigCommit::Done(Ok(_), _)));
+                assert_eq!(committed.get().enabled, trail);
+                assert_eq!(life.overlay.is_some(), snow || trail);
+                assert_eq!(lock(&state).mode(), OverlayMode::new(snow, trail));
+                assert_eq!(
+                    siblings.lock().unwrap().windows[0].1,
+                    if snow || trail { MOCK_RAISED_LEVEL } else { original[0] },
+                );
+            }
+            assert_eq!(created.get(), 1);
+            assert!(*win.destroyed.borrow());
+            assert!(life.sibling_levels.raised.iter().all(Option::is_none));
+        }
+    }
+
+    #[test]
+    fn rejected_trail_save_leaves_the_previous_runtime_selection_intact() {
+        let app = tauri::test::mock_app();
+        for snow in [false, true] {
+            let state = SnowState::from_config(SnowSceneConfig { enabled: snow, ..Default::default() });
+            lock(&state).active = snow;
+            let mut life = Lifecycle::<WebviewWindow> {
+                overlay: None, retiring: None, sibling_levels: SiblingLevels::default(),
+            };
+            let failed = commit_shared_lifecycle(
+                app.handle(), &state, &mut life, &SnowSceneConfig::clone,
+                None::<fn(&SnowSceneConfig) -> Result<(), String>>,
+                Some(TrailEdit {
+                    config: CursorTrailConfig { enabled: true, ..Default::default() },
+                    save: &|_| Err("disk write refused".into()),
+                }), false,
+                |_, _| {
+                    assert!(!snow);
+                    lock(&state).active = true;
+                    Ok(())
+                },
+                |_, _| { assert!(snow); Ok(()) },
+            );
+            assert!(matches!(failed, ConfigCommit::Done(Err(err), _) if err == "disk write refused"));
+            let inner = lock(&state);
+            assert!(!inner.trail.config.enabled);
+            assert_eq!((inner.active, inner.config.enabled), (snow, snow));
         }
     }
 

@@ -295,6 +295,12 @@ export function createSnowAudio() {
     },
     setEnabled,
     setVolume,
+    dispose() {
+      audioEnabled = false;
+      const active = ctx;
+      ctx = null;
+      if (active) void active.close().catch(() => {});
+    },
     playJingle,
     playSantaArrival,
     playChime,

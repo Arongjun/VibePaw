@@ -33,7 +33,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, GetAncestor, GetClassInfoExW, GetClassLongPtrW,
     GetClassNameW, GetClientRect, GetForegroundWindow, GetLayeredWindowAttributes,
-    GetPhysicalCursorPos, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetPhysicalCursorPos, GetShellWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, RegisterClassExW,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
     CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::snow::{
     dock_surface, windows_local, BoundDisplay, DockSide, Foreground, PlatformSample,
-    ScreenCaptureHide, SnowDockDto, SnowRect, WindowsScan,
+    ScreenCaptureHide, SnowDockDto, SnowRect, WindowsScan, WindowsShell,
 };
 
 const OVERLAY_CLASS: &str = "VibePaw Snow Overlay";
@@ -392,6 +392,7 @@ pub(crate) fn set_capture_area(raw: usize, host: &BoundDisplay, exclusions: &[Sn
 struct EnumCapture<'a> {
     host: &'a BoundDisplay,
     our_pid: u32,
+    shell: WindowsShell,
     scan: WindowsScan,
     desktop: DesktopProbe,
 }
@@ -613,10 +614,22 @@ fn has_real_child(
 
 fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut pid as *mut u32));
+    if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0 {
+        return 0;
     }
     pid
+}
+
+fn current_shell_window() -> WindowsShell {
+    let hwnd = unsafe { GetShellWindow() };
+    if hwnd.is_invalid() {
+        return WindowsShell::default();
+    }
+    let pid = window_pid(hwnd);
+    if unsafe { GetShellWindow() } != hwnd {
+        return WindowsShell::default();
+    }
+    WindowsShell { hwnd: hwnd.0 as usize, pid }
 }
 
 fn rect_local(rect: RECT, host: &BoundDisplay) -> (f64, f64, f64, f64) {
@@ -635,18 +648,6 @@ fn rect_local(rect: RECT, host: &BoundDisplay) -> (f64, f64, f64, f64) {
         host.scale,
     );
     ((x1.min(x2)), (y1.min(y2)), (x2 - x1).abs(), (y2 - y1).abs())
-}
-
-fn is_shell_class(class: &WindowClass) -> bool {
-    [
-        "Shell_TrayWnd",
-        "Shell_SecondaryTrayWnd",
-        "Progman",
-        "WorkerW",
-        "Windows.UI.Core.CoreWindow",
-    ]
-    .iter()
-    .any(|name| class.is(name))
 }
 
 fn covers_host(rect: RECT, host: &BoundDisplay) -> bool {
@@ -668,6 +669,85 @@ fn quns_fullscreen() -> bool {
     match unsafe { SHQueryUserNotificationState() } {
         Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN,
         Err(_) => false,
+    }
+}
+
+pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
+    if host_monitor(host).is_none() || unsafe { SHQueryUserNotificationState() }
+        .map_or(true, |state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+    {
+        return true;
+    }
+    // A fullscreen window on the target monitor need not be the foreground window.
+    let mut scan = TrailWindowScan {
+        host, shell: current_shell_window(), inspected: 0, blocked: false,
+    };
+    let listed = unsafe {
+        EnumWindows(Some(check_trail_window), LPARAM(&mut scan as *mut TrailWindowScan<'_> as isize))
+    };
+    scan.blocked || listed.is_err()
+}
+
+struct TrailWindowScan<'a> {
+    host: &'a BoundDisplay,
+    shell: WindowsShell,
+    inspected: usize,
+    blocked: bool,
+}
+
+unsafe extern "system" fn check_trail_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let scan = &mut *(lparam.0 as *mut TrailWindowScan<'_>);
+    scan.inspected += 1;
+    scan.blocked = scan.inspected > crate::snow::MAX_SCANNED_WINDOWS
+        || match catch_unwind(AssertUnwindSafe(|| trail_window_blocks(hwnd, scan.host, scan.shell))) {
+            Ok(blocked) => blocked,
+            Err(payload) => {
+                std::mem::forget(payload);
+                true
+            }
+        };
+    BOOL(i32::from(!scan.blocked))
+}
+
+fn trail_window_blocks(hwnd: HWND, host: &BoundDisplay, shell: WindowsShell) -> bool {
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } {
+        return false;
+    }
+    let Some(rect) = frame_rect(hwnd).filter(|rect| rect.right > rect.left && rect.bottom > rect.top) else {
+        return true;
+    };
+    trail_frame_blocks(
+        rect, host, hwnd, shell, || WindowClass::read(hwnd), || window_pid(hwnd),
+    ) && is_cloaked(hwnd) != Some(true)
+}
+
+fn trail_frame_blocks(
+    rect: RECT,
+    host: &BoundDisplay,
+    hwnd: HWND,
+    shell: WindowsShell,
+    read_class: impl FnOnce() -> WindowClass,
+    owner_pid: impl FnOnce() -> u32,
+) -> bool {
+    let covers_target = f64::from(rect.left) <= host.phys_x + 2.0
+        && f64::from(rect.top) <= host.phys_y + 2.0
+        && f64::from(rect.right) >= host.phys_x + host.phys_w - 2.0
+        && f64::from(rect.bottom) >= host.phys_y + host.phys_h - 2.0;
+    if !covers_target {
+        return false;
+    }
+    let class = read_class();
+    if class.is(OVERLAY_CLASS) {
+        return owner_pid() != std::process::id();
+    }
+    !shell.exempts(hwnd.0 as usize, owner_pid, |name| class.is(name))
+}
+
+pub(crate) fn trail_environment() -> PlatformSample {
+    PlatformSample {
+        battery_saver: battery_saver(),
+        reduced_motion: reduced_motion(),
+        ..PlatformSample::default()
     }
 }
 
@@ -880,9 +960,10 @@ fn foreground_fullscreen(
     host: &BoundDisplay,
     our_pid: u32,
     monitor: Option<HMONITOR>,
+    shell: WindowsShell,
     desktop: &mut DesktopProbe,
 ) -> bool {
-    if pid == 0
+    if hwnd.is_invalid()
         || pid == our_pid
         || !monitor
             .is_some_and(|hm| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == hm })
@@ -891,7 +972,7 @@ fn foreground_fullscreen(
     }
     let class = WindowClass::read(hwnd);
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
-    if is_shell_class(&class)
+    if shell.exempts(hwnd.0 as usize, || pid, |name| class.is(name))
         || !desktop.visible(hwnd)
         || unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() }
         || (style & WS_EX_TRANSPARENT.0) != 0
@@ -907,13 +988,17 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
     if hwnd.is_invalid()
         || !unsafe { IsWindowVisible(hwnd).as_bool() }
         || unsafe { IsIconic(hwnd).as_bool() }
-        || window_pid(hwnd) == capture.our_pid
     {
+        return;
+    }
+    let pid = window_pid(hwnd);
+    if pid == capture.our_pid {
         return;
     }
     let class = WindowClass::read(hwnd);
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
-    if is_shell_class(&class)
+    if capture.shell.exempts(hwnd.0 as usize, || pid, |name| class.is(name))
+        || class.is("Windows.UI.Core.CoreWindow")
         || !capture.desktop.visible(hwnd)
         || (style & WS_EX_TRANSPARENT.0) != 0
         || transparent_layered(hwnd, style)
@@ -947,6 +1032,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let mut capture = EnumCapture {
         host,
         our_pid,
+        shell: current_shell_window(),
         scan: WindowsScan::new(),
         desktop: DesktopProbe::default(),
     };
@@ -967,6 +1053,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
             host,
             our_pid,
             monitor,
+            capture.shell,
             &mut capture.desktop,
         )
     });
@@ -1008,11 +1095,39 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_shell_lookalikes_block_move_and_down_without_a_verified_owner() {
+        let shell = WindowsShell { hwnd: 1, pid: 42 };
+        for name in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            let read_class = || {
+                let mut buf = [0; 256];
+                for (slot, unit) in buf.iter_mut().zip(name.encode_utf16()) {
+                    *slot = unit;
+                }
+                WindowClass { buf, len: name.len() }
+            };
+            for (hwnd, owner, pid, blocked) in [
+                (2, shell, 99, true),
+                (2, shell, 0, true),
+                (2, WindowsShell { pid: 0, ..shell }, 99, true),
+                (2, WindowsShell::default(), 42, true),
+                (2, shell, 42, false),
+                (1, shell, 42, false),
+            ] {
+                let hwnd = HWND(hwnd as *mut c_void);
+                crate::snow::assert_fullscreen_probe_on_pointer_route(host(), |host| {
+                    trail_frame_blocks(host_rect(host), host, hwnd, owner, read_class, || pid)
+                }, blocked);
+            }
+        }
+    }
+
+    #[test]
     fn child_callback_consumes_the_last_shared_slot_and_then_stops_top_level() {
         let host = host();
         let mut capture = EnumCapture {
             host: &host,
             our_pid: 1,
+            shell: WindowsShell::default(),
             scan: WindowsScan::new(),
             desktop: DesktopProbe::default(),
         };

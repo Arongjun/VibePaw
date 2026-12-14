@@ -15,6 +15,7 @@ import {
 } from "./cursor/pack-builder.js";
 
 import { createPlayground } from "./cursor-playground.js";
+import { mountCursorTrailControls } from "./cursor-trail.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? null;
@@ -822,3 +823,6 @@ if (invoke) {
   statusPill.textContent = "浏览器预览";
   updateControls();
 }
+
+// Desktop cursor trail settings (independent of the pack apply/restore controls).
+void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), invoke);

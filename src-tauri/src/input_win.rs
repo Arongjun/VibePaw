@@ -21,6 +21,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IAgileObject, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Power::{
+    PowerRegisterSuspendResumeNotification, PowerUnregisterSuspendResumeNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY,
+};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
@@ -29,7 +33,7 @@ use windows::Win32::System::StationsAndDesktops::{
     GetThreadDesktop, GetUserObjectInformationW, HDESK, UOI_IO,
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::System::Variant::VT_BOOL;
+use windows::Win32::System::Variant::{VT_BOOL, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationFocusChangedEventHandler, IUIAutomationFocusChangedEventHandler_Vtbl,
@@ -37,22 +41,24 @@ use windows::Win32::UI::Accessibility::{
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DocumentControlTypeId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsPasswordPropertyId,
     UIA_NativeWindowHandlePropertyId, UIA_PaneControlTypeId, UIA_ProcessIdPropertyId,
-    UIA_WindowControlTypeId, UnhookWinEvent, HWINEVENTHOOK,
+    UIA_WindowControlTypeId, UnhookWinEvent, HWINEVENTHOOK, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW,
-    GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
-    GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
+    GetWindowThreadProcessId, KillTimer, RealGetWindowClassW, SetTimer, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, DEVICE_NOTIFY_CALLBACK, EVENT_OBJECT_FOCUS,
+    EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK,
+    HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WM_WTSSESSION_CHANGE,
+    WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 use crate::bridge::BridgeState;
+use crate::cursor_trail::{PointerButton, PointerEventKind};
 use crate::focus_policy::{
     dispatch_windows_keyboard, is_text_input_vk, CaptureFocus, FocusAssessment, FocusCheckKind,
     FocusDecision, FocusEvidence, FocusGeneration, FocusObservation, FocusPolicy, FocusStamp,
@@ -65,6 +71,74 @@ const ES_PASSWORD: i32 = 0x0020;
 
 static FOCUS_GENERATION: FocusGeneration = FocusGeneration::new();
 static FOCUS_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
+static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
+static SYSTEM_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static TRAIL_SESSION_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn trail_focus_generation() -> CaptureFocus {
+    FOCUS_GENERATION.capture()
+}
+
+pub(crate) fn trail_capture_focus() -> Option<CaptureFocus> {
+    // The mouse hook reads only User32 metadata here, never window messages or UIA.
+    check_trail_capture_focus(focus_stamp)
+}
+
+fn check_trail_capture_focus(read_focus: impl Fn() -> FocusStamp) -> Option<CaptureFocus> {
+    let generation = trail_focus_generation();
+    let focus = read_focus();
+    (focus.foreground != 0
+        && !native_password_edit(HWND(focus.focused as _))
+        && focus == read_focus()
+        && generation == trail_focus_generation())
+    .then_some(generation)
+}
+
+pub(crate) fn trail_input_blocked(captured: Option<CaptureFocus>) -> bool {
+    !TRAIL_SESSION_NOTIFICATIONS_READY.load(Ordering::Acquire)
+        || SESSION_LOCKED.load(Ordering::Acquire)
+        || SYSTEM_SUSPENDED.load(Ordering::Acquire)
+        || !unsafe { GetThreadDesktop(GetCurrentThreadId()) }.is_ok_and(desktop_receives_input)
+        || captured.is_some_and(|captured| captured != trail_focus_generation())
+        || {
+            let focus = focus_stamp();
+            focus.foreground == 0 || native_password_edit(HWND(focus.focused as _))
+        }
+}
+
+fn native_password_edit(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return true;
+    }
+    let mut buf = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 || len as usize >= buf.len() - 1 {
+        return true;
+    }
+    let ascii_eq = |part: &[u16], expected: &[u8]| {
+        part.len() == expected.len() && part.iter().zip(expected).all(|(&unit, byte)| {
+            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(byte))
+        })
+    };
+    let is_edit = |class: &[u16]| {
+        ascii_eq(class, b"edit")
+            || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
+            || class.windows(6).any(|part| ascii_eq(part, b".edit."))
+    };
+    let registered_edit = is_edit(&buf[..len as usize]);
+    let real_len = unsafe { RealGetWindowClassW(hwnd, &mut buf) } as usize;
+    if real_len == 0 || real_len >= buf.len() - 1 {
+        return true;
+    }
+    if !registered_edit && !is_edit(&buf[..real_len]) {
+        return false;
+    }
+    let style = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        GetWindowLongW(hwnd, GWL_STYLE)
+    };
+    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS) || style & ES_PASSWORD != 0
+}
 
 fn focus_stamp() -> FocusStamp {
     unsafe {
@@ -86,6 +160,79 @@ fn focus_stamp() -> FocusStamp {
             focused,
         }
     }
+}
+
+fn password_property(
+    property: &windows::core::VARIANT,
+    not_supported: Option<&IUnknown>,
+) -> Option<PasswordProperty> {
+    let value = unsafe { property.as_raw().Anonymous.Anonymous };
+    match value.vt {
+        vt if vt == VT_BOOL.0 => match unsafe { value.Anonymous.boolVal } {
+            -1 => Some(PasswordProperty::True),
+            0 => Some(PasswordProperty::False),
+            _ => None,
+        },
+        vt if vt == VT_UNKNOWN.0 && not_supported.is_some_and(|sentinel| {
+            (unsafe { value.Anonymous.punkVal }) == sentinel.as_raw()
+        }) => Some(PasswordProperty::NotSupported),
+        _ => None,
+    }
+}
+
+// Only the client and request are reused. Every delivery reads the focused UIA element anew,
+// off the hook, pet input worker and UI thread; no IsPassword result survives the check.
+struct TrailAutomation {
+    client: Option<(IUIAutomation, IUIAutomationCacheRequest, IUnknown)>,
+    initialized: bool,
+}
+
+impl TrailAutomation {
+    fn new() -> Self {
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let client = initialized.then(|| {
+                let (client, request) = FocusPrivacy::client(&[UIA_IsPasswordPropertyId]).ok()?;
+                let not_supported = client.ReservedNotSupportedValue().ok()?;
+                Some((client, request, not_supported))
+            }).flatten();
+            Self { client, initialized }
+        }
+    }
+
+    fn password(&self) -> Option<PasswordProperty> {
+        let (client, request, not_supported) = self.client.as_ref()?;
+        let property = unsafe {
+            client.GetFocusedElementBuildCache(request).ok()?
+                .GetCachedPropertyValueEx(UIA_IsPasswordPropertyId, true).ok()?
+        };
+        password_property(&property, Some(not_supported))
+    }
+}
+
+impl Drop for TrailAutomation {
+    fn drop(&mut self) {
+        self.client.take();
+        if self.initialized {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+pub(crate) fn trail_uia_blocked() -> bool {
+    thread_local! {
+        static AUTOMATION: TrailAutomation = TrailAutomation::new();
+    }
+    let focus = focus_stamp();
+    let generation = trail_focus_generation();
+    let password = AUTOMATION.with(TrailAutomation::password);
+    trail_password_blocked(password) || focus != focus_stamp() || generation != trail_focus_generation()
+}
+
+pub(crate) fn trail_password_blocked(property: Option<PasswordProperty>) -> bool {
+    // NotSupported is not evidence that a custom widget is non-password. With no
+    // reported password signal we rely on the other live gates, not app/class deny lists.
+    !matches!(property, Some(PasswordProperty::False | PasswordProperty::NotSupported))
 }
 
 // Free-threaded UIA subscriber. It revokes proof before doing anything else
@@ -170,7 +317,7 @@ struct FocusPrivacy {
 }
 
 impl FocusPrivacy {
-    unsafe fn client() -> windows::core::Result<(IUIAutomation, IUIAutomationCacheRequest)> {
+    unsafe fn client(properties: &[UIA_PROPERTY_ID]) -> windows::core::Result<(IUIAutomation, IUIAutomationCacheRequest)> {
         // The legacy CUIAutomation CLSID does not implement IUIAutomation2.
         // Use the newer class so the privacy check has bounded provider timeouts.
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
@@ -179,13 +326,7 @@ impl FocusPrivacy {
         timeouts.SetTransactionTimeout(100)?;
         let request = client.CreateCacheRequest()?;
         request.SetTreeScope(TreeScope_Element)?;
-        for property in [
-            UIA_IsPasswordPropertyId,
-            UIA_ProcessIdPropertyId,
-            UIA_HasKeyboardFocusPropertyId,
-            UIA_ControlTypePropertyId,
-            UIA_NativeWindowHandlePropertyId,
-        ] {
+        for &property in properties {
             request.AddProperty(property)?;
         }
         Ok((client, request))
@@ -194,7 +335,13 @@ impl FocusPrivacy {
     fn new() -> Self {
         unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            let automation = initialized.then(|| Self::client().ok()).flatten();
+            let automation = initialized.then(|| Self::client(&[
+                UIA_IsPasswordPropertyId,
+                UIA_ProcessIdPropertyId,
+                UIA_HasKeyboardFocusPropertyId,
+                UIA_ControlTypePropertyId,
+                UIA_NativeWindowHandlePropertyId,
+            ]).ok()).flatten();
             let handler = automation.as_ref().and_then(|(client, _)| {
                 let handler = FocusChanged::handler();
                 client.AddFocusChangedEventHandler(None, &handler).ok()?;
@@ -375,21 +522,27 @@ struct KeyEvent {
 }
 
 #[derive(Clone, Copy)]
-enum MouseEvent {
-    Btn {
-        kind: &'static str,
-        button: &'static str,
-        left_down: Option<bool>,
-        px: i32,
-        py: i32,
-    },
-    Move {
-        px: i32,
-        py: i32,
-    },
+struct MouseEvent {
+    kind: PointerEventKind,
+    px: i32,
+    py: i32,
+    trail: Option<crate::snow::TrailInput>,
+}
+
+pub(crate) fn pointer_event_kind(message: u32) -> Option<PointerEventKind> {
+    use PointerButton::{Primary, Secondary};
+    Some(match message {
+        WM_MOUSEMOVE => PointerEventKind::Move,
+        WM_LBUTTONDOWN => PointerEventKind::Down(Primary),
+        WM_RBUTTONDOWN => PointerEventKind::Down(Secondary),
+        WM_LBUTTONUP => PointerEventKind::Up(Primary),
+        WM_RBUTTONUP => PointerEventKind::Up(Secondary),
+        _ => return None,
+    })
 }
 
 struct InputHook {
+    app: AppHandle,
     key_tx: SyncSender<Stamped<KeyEvent>>,
     mouse_tx: SyncSender<Stamped<MouseEvent>>,
     bridge: Arc<BridgeState>,
@@ -486,7 +639,7 @@ fn now_ms() -> u32 {
     1u32.wrapping_add(START.get_or_init(Instant::now).elapsed().as_millis() as u32)
 }
 
-fn poll_cursor_physical() -> Option<(i32, i32)> {
+pub(crate) fn poll_cursor_physical() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
     unsafe {
         if GetPhysicalCursorPos(&mut pt).is_ok() {
@@ -540,52 +693,41 @@ unsafe extern "system" fn low_level_keyboard(code: i32, wparam: WPARAM, lparam: 
 unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 {
         let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        let msg = wparam.0 as u32;
-        if let Some(hook) = HOOK.get() {
-            let tx = &hook.mouse_tx;
-            match msg {
-                WM_MOUSEMOVE => {
+        if let (Some(hook), Some(kind)) = (HOOK.get(), pointer_event_kind(wparam.0 as u32)) {
+            let is_edge = match kind {
+                PointerEventKind::Move => {
                     let interval = if BUTTONS_DOWN.load(Ordering::Relaxed) & LEFT_BUTTON != 0 {
                         12
                     } else {
                         16
                     };
                     let last = LAST_MOVE_MS.load(Ordering::Relaxed);
-                    if ms.time.wrapping_sub(last) >= interval {
-                        LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
-                        MOUSE_EPOCH.send(
-                            tx,
-                            MouseEvent::Move {
-                                px: ms.pt.x,
-                                py: ms.pt.y,
-                            },
-                            false,
-                        );
+                    if ms.time.wrapping_sub(last) < interval {
+                        return CallNextHookEx(None, code, wparam, lparam);
                     }
+                    LAST_MOVE_MS.store(ms.time, Ordering::Relaxed);
+                    false
                 }
-                WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
-                    let left = matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP);
-                    let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN);
-                    let bit = if left { LEFT_BUTTON } else { RIGHT_BUTTON };
-                    if down {
+                PointerEventKind::Down(button) | PointerEventKind::Up(button) => {
+                    let bit = if button == PointerButton::Primary { LEFT_BUTTON } else { RIGHT_BUTTON };
+                    if matches!(kind, PointerEventKind::Down(_)) {
                         BUTTONS_DOWN.fetch_or(bit, Ordering::Relaxed);
                     } else {
                         BUTTONS_DOWN.fetch_and(!bit, Ordering::Relaxed);
                     }
-                    MOUSE_EPOCH.send(
-                        tx,
-                        MouseEvent::Btn {
-                            kind: if down { "mousedown" } else { "mouseup" },
-                            button: if left { "left" } else { "right" },
-                            left_down: left.then_some(down),
-                            px: ms.pt.x,
-                            py: ms.pt.y,
-                        },
-                        true,
-                    );
+                    true
                 }
-                _ => {}
-            }
+            };
+            MOUSE_EPOCH.send(
+                &hook.mouse_tx,
+                MouseEvent {
+                    kind,
+                    px: ms.pt.x,
+                    py: ms.pt.y,
+                    trail: crate::snow::capture_trail_input(&hook.bridge, kind),
+                },
+                is_edge,
+            );
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -716,6 +858,7 @@ unsafe extern "system" fn native_focus_changed(
     if event == EVENT_SYSTEM_DESKTOPSWITCH {
         MOUSE_EPOCH.invalidate();
         LAST_MOUSE.store(0, Ordering::Relaxed);
+        clear_native_trail();
     }
 }
 
@@ -728,14 +871,45 @@ unsafe extern "system" fn session_changed(
     _: usize,
 ) -> LRESULT {
     if message == WM_WTSSESSION_CHANGE {
+        match wparam.0 as u32 {
+            WTS_SESSION_LOCK => {
+                SESSION_LOCKED.store(true, Ordering::Release);
+                clear_native_trail();
+            }
+            WTS_SESSION_UNLOCK => SESSION_LOCKED.store(false, Ordering::Release),
+            _ => {}
+        }
         invalidate_key_focus();
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
+fn clear_native_trail() {
+    if let Some(hook) = HOOK.get() {
+        crate::snow::clear_private_trail(&hook.app);
+    }
+}
+
+unsafe extern "system" fn suspend_changed(_: *const c_void, event: u32, _: *const c_void) -> u32 {
+    match event {
+        PBT_APMSUSPEND => {
+            SYSTEM_SUSPENDED.store(true, Ordering::Release);
+            invalidate_key_focus();
+            clear_native_trail();
+        }
+        PBT_APMRESUMEAUTOMATIC => {
+            invalidate_key_focus();
+            SYSTEM_SUSPENDED.store(false, Ordering::Release);
+        }
+        _ => {}
+    }
+    ERROR_SUCCESS.0
+}
+
 struct FocusNotifications {
     events: [HWINEVENTHOOK; 3],
     session: Option<HWND>,
+    suspend: Option<HPOWERNOTIFY>,
 }
 
 impl FocusNotifications {
@@ -781,20 +955,38 @@ impl FocusNotifications {
                 None
             }
         });
+        let mut registration = std::ptr::null_mut();
+        let subscription = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(suspend_changed),
+            Context: std::ptr::null_mut(),
+        };
+        let result = PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&subscription as *const DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS).cast_mut().cast()),
+            &mut registration,
+        );
+        let suspend = (result == ERROR_SUCCESS && !registration.is_null())
+            .then_some(HPOWERNOTIFY(registration as isize));
+        TRAIL_SESSION_NOTIFICATIONS_READY.store(session.is_some() && suspend.is_some(), Ordering::Release);
         let ready = session.is_some() && events.iter().all(|hook| !hook.is_invalid());
         FOCUS_NOTIFICATIONS_READY.store(ready, Ordering::Release);
         if !ready {
         eprintln!("VibePaw Windows focus notifications unavailable; keyboard activity suppressed");
         }
-        Self { events, session }
+        Self { events, session, suspend }
     }
 }
 
 impl Drop for FocusNotifications {
     fn drop(&mut self) {
         FOCUS_NOTIFICATIONS_READY.store(false, Ordering::Release);
+        TRAIL_SESSION_NOTIFICATIONS_READY.store(false, Ordering::Release);
         invalidate_key_focus();
+        clear_native_trail();
         unsafe {
+            if let Some(suspend) = self.suspend {
+                let _ = PowerUnregisterSuspendResumeNotification(suspend);
+            }
             if let Some(hwnd) = self.session {
                 let _ = WTSUnRegisterSessionNotification(hwnd);
                 let _ = DestroyWindow(hwnd);
@@ -938,6 +1130,7 @@ pub fn spawn(app: AppHandle) {
     let (mouse_tx, mouse_rx) = sync_channel(256);
     if HOOK
         .set(InputHook {
+            app: app.clone(),
             key_tx,
             mouse_tx,
             bridge: bridge.clone(),
@@ -966,39 +1159,32 @@ pub fn spawn(app: AppHandle) {
                 _ => continue,
             };
             LAST_MOUSE.store(now_ms(), Ordering::Relaxed);
-            match ev {
-                MouseEvent::Btn {
-                    kind,
-                    button,
-                    left_down,
-                    px,
-                    py,
-                } => {
-                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
-                    // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
-                    match left_down {
-                        Some(true) => {
-                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
-                            crate::hit::set_button_down(&mouse_app, true);
-                        }
-                        Some(false) => {
-                            crate::hit::set_button_down(&mouse_app, false);
-                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
-                        }
-                        None => {
-                            let _ = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
-                        }
+            let MouseEvent { kind, px, py, trail } = ev;
+            let (x, y) = (f64::from(px), f64::from(py));
+            if let Some((edge, button, left_down)) = kind.button_edge() {
+                crate::snow::on_global_pointer(&mouse_app, &mouse_bridge, kind, x, y, trail);
+                // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
+                match left_down {
+                    Some(true) => {
+                        let _ = crate::hit::update_physical(&mouse_app, x, y);
+                        crate::hit::set_button_down(&mouse_app, true);
                     }
-                    let ev_mouse = InputEvent::mouse(kind, button);
-                    let _ = mouse_app.emit_to("main", "pet-input", &ev_mouse);
-                    mouse_bridge.broadcast_input(&ev_mouse, None);
+                    Some(false) => {
+                        crate::hit::set_button_down(&mouse_app, false);
+                        let _ = crate::hit::update_physical(&mouse_app, x, y);
+                    }
+                    None => {
+                        let _ = crate::hit::update_physical(&mouse_app, x, y);
+                    }
                 }
-                MouseEvent::Move { px, py } => {
-                    let (lx, ly) = crate::hit::update_physical(&mouse_app, px as f64, py as f64);
-                    crate::snow::on_global_pointer_physical(&mouse_app, px as f64, py as f64);
-                    let _ = mouse_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
-                    mouse_bridge.broadcast_pointer(lx, ly);
-                }
+                let ev_mouse = InputEvent::mouse(edge, button);
+                let _ = mouse_app.emit_to("main", "pet-input", &ev_mouse);
+                mouse_bridge.broadcast_input(&ev_mouse, None);
+            } else {
+                let (lx, ly) = crate::hit::update_physical(&mouse_app, x, y);
+                crate::snow::on_global_pointer(&mouse_app, &mouse_bridge, kind, x, y, trail);
+                let _ = mouse_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
+                mouse_bridge.broadcast_pointer(lx, ly);
             }
         }
     });
@@ -1180,8 +1366,10 @@ pub fn spawn(app: AppHandle) {
                     .replace((px, py))
                     .is_some_and(|prev| prev != (px, py));
                 if moved {
+                    let kind = PointerEventKind::Move;
+                    let stamp = crate::snow::capture_trail_input(&fallback_bridge, kind);
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
-                    crate::snow::on_global_pointer_physical(&fallback_app, px as f64, py as f64);
+                    crate::snow::on_global_pointer(&fallback_app, &fallback_bridge, kind, f64::from(px), f64::from(py), stamp);
                     let _ =
                         fallback_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     fallback_bridge.broadcast_pointer(lx, ly);
@@ -1211,6 +1399,108 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassInfoExW, RegisterClassExW, SetWindowLongW, UnregisterClassW, CS_GLOBALCLASS,
+        WINDOW_STYLE, WNDCLASSEXW, WS_POPUP,
+    };
+
+    struct TestEdit(HWND);
+
+    impl TestEdit {
+        fn hidden() -> Self {
+            Self(unsafe {
+                CreateWindowExW(
+                    Default::default(), w!("Edit"), PCWSTR::null(), WS_POPUP,
+                    0, 0, 100, 20, None, None, None, None,
+                ).expect("create a hidden Win32 edit control")
+            })
+        }
+
+        fn set_password(&self, enabled: bool) {
+            let style = WS_POPUP.0 as i32 | if enabled { ES_PASSWORD } else { 0 };
+            assert_ne!(unsafe { SetWindowLongW(self.0, GWL_STYLE, style) }, 0);
+        }
+    }
+
+    impl Drop for TestEdit {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn live_trail_uia_distinguishes_password_unsupported_and_failed_queries() {
+        use windows::core::VARIANT;
+        assert!(!trail_password_blocked(password_property(&VARIANT::from(false), None)));
+        assert!(trail_password_blocked(password_property(&VARIANT::from(true), None)));
+        assert!(trail_password_blocked(password_property(&VARIANT::from(0i32), None)));
+        assert!(!trail_password_blocked(Some(PasswordProperty::NotSupported)));
+        assert!(trail_password_blocked(None));
+    }
+
+    #[test]
+    fn native_edit_password_style_is_read_again_on_the_same_hwnd() {
+        let edit = TestEdit::hidden();
+        assert!(!native_password_edit(edit.0));
+        edit.set_password(true);
+        assert!(native_password_edit(edit.0));
+    }
+
+    #[test]
+    fn queued_move_and_down_captured_at_a_native_password_edit_never_reach_the_overlay() {
+        let edit = TestEdit::hidden();
+        let HWND(raw) = edit.0;
+        let hwnd = raw as usize;
+        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
+        // Supply a stable focus snapshot without changing the user's foreground window.
+        crate::snow::assert_password_capture_drops_queued_pointer(
+            |enabled| edit.set_password(enabled),
+            || check_trail_capture_focus(|| focus),
+        );
+        assert!(check_trail_capture_focus(|| FocusStamp { focused: 0, ..focus }).is_none());
+    }
+
+    #[test]
+    fn queued_move_and_down_from_a_superclassed_password_edit_are_cleared() {
+        const CLASS_NAME: PCWSTR = w!("VibePawTestSuperEdit");
+        struct RegisteredClass(HINSTANCE);
+        impl Drop for RegisteredClass {
+            fn drop(&mut self) {
+                let _ = unsafe { UnregisterClassW(CLASS_NAME, self.0) };
+            }
+        }
+
+        let module = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let mut class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetClassInfoExW(None, w!("Edit"), &mut class) }.expect("clone the Win32 edit class");
+        class.hInstance = module;
+        class.lpszClassName = CLASS_NAME;
+        class.style.0 &= !CS_GLOBALCLASS.0;
+        assert_ne!(unsafe { RegisterClassExW(&class) }, 0, "register the cloned edit class");
+        let _registered = RegisteredClass(module);
+        let edit = TestEdit(unsafe {
+            CreateWindowExW(
+                Default::default(), CLASS_NAME, PCWSTR::null(),
+                WS_POPUP | WINDOW_STYLE(ES_PASSWORD as u32), 0, 0, 100, 20, None, None, module, None,
+            ).expect("create a hidden superclassed edit control")
+        });
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetClassNameW(edit.0, &mut buf) } as usize;
+        assert_eq!(&buf[..len], unsafe { CLASS_NAME.as_wide() });
+        let len = unsafe { RealGetWindowClassW(edit.0, &mut buf) } as usize;
+        assert!(String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("edit"));
+
+        let HWND(raw) = edit.0;
+        let hwnd = raw as usize;
+        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
+        crate::snow::assert_password_capture_drops_queued_pointer(
+            |enabled| edit.set_password(enabled),
+            || check_trail_capture_focus(|| focus),
+        );
+    }
 
     #[test]
     fn focus_privacy_client_supports_bounded_uia_queries() {
@@ -1225,7 +1515,8 @@ mod tests {
                 }
             }
             let _guard = ComGuard;
-            let (client, _cache) = FocusPrivacy::client().expect("create the bounded UIA client");
+            let (client, _cache) = FocusPrivacy::client(&[UIA_IsPasswordPropertyId])
+                .expect("create the bounded UIA client");
             let timeouts: IUIAutomation2 = client.cast().expect("UIA client supports timeouts");
             assert_eq!(timeouts.ConnectionTimeout().unwrap(), 100);
             assert_eq!(timeouts.TransactionTimeout().unwrap(), 100);

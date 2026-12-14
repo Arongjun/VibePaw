@@ -11,6 +11,7 @@ pub mod bridge;
 // or Core Graphics constants. The test target also exercises frame_count.
 #[cfg_attr(target_os = "windows", expect(dead_code))]
 mod cursor_theme;
+mod cursor_trail;
 
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
@@ -55,7 +56,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(target_os = "windows")]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
+use tauri::{Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use updater::PendingUpdate;
 
@@ -1265,6 +1266,7 @@ fn sync_bridge_state(
 ) -> Result<(), String> {
     require_sensitive_command("sync_bridge_state", window.label())?;
     bridge.update_ui_state(&skin, keyboard, theme, custom_pet);
+    snow::update_trail_theme(window.app_handle(), false, Some(&skin));
     Ok(())
 }
 
@@ -1795,6 +1797,8 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
             "snow_set_config" => Some(SnowCmd::UpdateConfig),
             "snow_set_hover_hit" => Some(SnowCmd::HoverHit),
             "snow_action" | "trigger_snow_action" => Some(SnowCmd::TriggerAction),
+            "get_cursor_trail_config" => Some(SnowCmd::GetTrailConfig),
+            "set_cursor_trail_config" => Some(SnowCmd::SetTrailConfig),
             _ => None,
         };
         let allowed = if let Some(command) = scoped_command {
@@ -2440,6 +2444,17 @@ pub fn run() {
             // 初始：穿透
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
+            let cursor_status = cursor_theme::get_cursor_theme_status(app.handle().clone());
+            let active_pack = |status: &cursor_theme::CursorThemeStatus| {
+                status.pack_id.as_deref().filter(|_| status.active).map(str::to_owned)
+            };
+            snow::update_trail_theme(app.handle(), true, active_pack(&cursor_status).as_deref());
+            let trail_app = app.handle().clone();
+            app.listen("cursor-theme-changed", move |event| {
+                if let Ok(status) = serde_json::from_str::<cursor_theme::CursorThemeStatus>(event.payload()) {
+                    snow::update_trail_theme(&trail_app, true, active_pack(&status).as_deref());
+                }
+            });
             if let Err(err) = snow::restore_on_startup(app.handle()) {
                 eprintln!("snow startup failed: {err}");
             }
@@ -2600,6 +2615,8 @@ pub fn run() {
             presence::set_presence_pet_kind,
             presence::touch_presence_activity,
             snow::get_pet_snow_active,
+            snow::get_cursor_trail_config,
+            snow::set_cursor_trail_config,
             snow::get_snow_config,
             snow::set_snow_enabled,
             snow::update_snow_config,

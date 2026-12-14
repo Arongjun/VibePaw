@@ -207,8 +207,10 @@ test("flicker-free overlay contract: no per-frame canvas resize, no night band, 
   assert.ok(atlasStart > 0 && atlasEnd > atlasStart);
   const outside = text.slice(0, atlasStart) + text.slice(atlasEnd);
   assert.equal(/createRadialGradient/.test(outside), false, "radial gradients only inside the atlas bake");
-  const widthWrites = [...text.matchAll(/canvas\.width\s*=(?!=)/g)].length;
-  assert.equal(widthWrites, 1, "a single guarded backing-store write");
+  const releaseBacking = /dispose\(\) \{\s*loop\.stop\(\);[^}]*canvas\.width = canvas\.height = 0;/;
+  assert.match(text, releaseBacking, "release the backing store only after stopping the scene");
+  const widthWrites = [...text.replace(releaseBacking, "").matchAll(/canvas\.width\s*=(?!=)/g)].length;
+  assert.equal(widthWrites, 1, "a single guarded live backing-store write");
   assert.match(text, /if \(w === state\.w && h === state\.h && dpr === state\.dpr &&\s*left === state\.left && activeW === state\.activeW &&\s*pixelW === state\.pixelW && pixelH === state\.pixelH\) return false;/);
   assert.match(text, /call\("snow_set_hover_hit", \{ hit \}\)\.catch/);
   const html = read("src/snow-overlay.html");
