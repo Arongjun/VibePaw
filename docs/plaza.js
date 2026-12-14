@@ -42,7 +42,12 @@ const I18N = {
     btnLike: "❤ 点赞",
     btnLiked: "❤ 已点赞",
     btnCopyCode: "复制领养码",
-    btnCodeCopied: "已复制 ✓",
+    btnCodeCopied: "领养码已复制",
+    codeCopied: "领养码已复制。到 VibePaw 桌面端选择「导入自创宠」。",
+    codeCopyFailed: "无法自动复制，请选中卡片上的领养码手动复制。",
+    blueprintLoading: "正在读取蓝图…",
+    blueprintUnavailable: "暂时无法读取蓝图，请稍后重试。",
+    blueprintCopyFailed: "浏览器未能复制蓝图，请允许剪贴板访问后重试。",
     btnCopyBp: "复制蓝图 JSON",
     btnBpCopied: "已复制 ✓",
     btnAdoptGuide: "领养指引",
@@ -58,9 +63,9 @@ const I18N = {
     g1Title: "复制领养码或蓝图 JSON",
     g1Desc: "在作品卡上点「复制领养码」，或直接「复制蓝图 JSON」拿到完整 v2 蓝图。",
     g2Title: "打开桌面端「导入自创宠」",
-    g2Desc: "右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」，粘贴 VP-XXXXXX 领养码。",
+    g2Desc: "右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」，如未自动识别，再粘贴领养码或蓝图 JSON。",
     g3Title: "预览确认，即刻上桌",
-    g3Desc: "桌面端会自动拉取并在预览确认条里展示这只小家伙，点头后它就正式入住你的桌角啦。",
+    g3Desc: "使用领养码时，桌面端会先取回作品供你预览，确认后才领养；用蓝图 JSON 则可直接导入。",
     footerWorkshop: "3D 角色创意工坊",
     adoptHint: (code) => `已定位领养目标 ${code} —— 点「复制领养码」粘贴到桌面端即可领养`,
     adoptMiss: (code) => `广场里暂时没有找到 ${code}，它可能被创作者下架了`,
@@ -96,7 +101,12 @@ const I18N = {
     btnLike: "❤ Like",
     btnLiked: "❤ Liked",
     btnCopyCode: "Copy code",
-    btnCodeCopied: "Copied ✓",
+    btnCodeCopied: "Code copied",
+    codeCopied: "Code copied. Choose Import Custom Pet in VibePaw on desktop.",
+    codeCopyFailed: "Could not copy automatically. Select the code on the card to copy it manually.",
+    blueprintLoading: "Loading blueprint…",
+    blueprintUnavailable: "Could not load the blueprint. Try again in a moment.",
+    blueprintCopyFailed: "Could not copy the blueprint. Allow clipboard access and try again.",
     btnCopyBp: "Copy blueprint",
     btnBpCopied: "Copied ✓",
     btnAdoptGuide: "How to adopt",
@@ -112,9 +122,9 @@ const I18N = {
     g1Title: "Copy the code or blueprint JSON",
     g1Desc: "Hit \"Copy code\" on any card, or \"Copy blueprint\" for the full v2 blueprint.",
     g2Title: "Open \"Import Custom Pet\" on desktop",
-    g2Desc: "Right-click your desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\" → \"📥 Import Custom Pet\", and paste the VP-XXXXXX code.",
+    g2Desc: "Right-click your desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\" → \"📥 Import Custom Pet\", and paste the code or blueprint JSON if it isn’t detected automatically.",
     g3Title: "Preview, confirm, done",
-    g3Desc: "The desktop app fetches it into a non-modal preview bar — confirm once and your new companion moves in.",
+    g3Desc: "An adoption code opens a preview so you can confirm before adopting; a blueprint JSON imports directly.",
     footerWorkshop: "3D Character Workshop",
     adoptHint: (code) => `Adoption target ${code} located — copy its code and paste it into the desktop importer`,
     adoptMiss: (code) => `${code} isn't in the plaza right now — it may have been removed by its creator`,
@@ -339,9 +349,11 @@ function showToast(key) {
   toastKey = key;
   if (!toastEl) return;
   toastEl.textContent = dict()[key];
-  toastEl.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => {
+    toastKey = "";
+    toastEl.textContent = "";
+  }, 3600);
 }
 
 /** 把文案中的 VP-XXXXXX 包进不换行胶片（纯 DOM API · 零 innerHTML），杜绝「VP-」/「XXXXXX」跨行裂开。 */
@@ -387,6 +399,7 @@ async function copyText(text) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    const previousFocus = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.style.position = "fixed";
@@ -396,6 +409,7 @@ async function copyText(text) {
     let ok = false;
     try { ok = document.execCommand("copy"); } catch { ok = false; }
     ta.remove();
+    previousFocus?.focus({ preventScroll: true });
     return ok;
   }
 }
@@ -653,18 +667,11 @@ function buildPetCard(pet) {
   titleRow.className = "pet-card-title";
   const nameEl = setText(document.createElement("strong"), localizedName(pet));
   titleRow.appendChild(nameEl);
-  if (PLAZA_CODE_RE.test(pet.code || "")) {
-    const codeChip = document.createElement("button");
-    codeChip.type = "button";
-    codeChip.className = "pet-code-chip";
-    codeChip.textContent = pet.code;
-    codeChip.title = d.btnCopyCode;
-    codeChip.addEventListener("click", async () => {
-      const ok = await copyText(pet.code);
-      codeChip.textContent = ok ? d.btnCodeCopied : pet.code;
-      setTimeout(() => { codeChip.textContent = pet.code; }, 1800);
-    });
-    titleRow.appendChild(codeChip);
+  const hasCode = PLAZA_CODE_RE.test(pet.code || "");
+  if (hasCode) {
+    const codeLabel = setText(document.createElement("code"), pet.code);
+    codeLabel.className = "pet-code-label";
+    titleRow.appendChild(codeLabel);
   }
   body.appendChild(titleRow);
 
@@ -692,7 +699,7 @@ function buildPetCard(pet) {
   stats.appendChild(adoptStat);
   body.appendChild(stats);
 
-  // 底部操作区：第一行「点赞 + 复制蓝图 JSON」等分铺满全宽，第二行「领养指引 · 举报」为对称轻文字操作行。
+  // 领养是主操作；无领养码的本地示例可直接复制蓝图。
   const actions = document.createElement("div");
   actions.className = "pet-card-actions";
   body.appendChild(actions);
@@ -702,8 +709,27 @@ function buildPetCard(pet) {
   subRow.className = "pca-sub";
   actions.append(mainRow, subRow);
 
-  const hasCode = PLAZA_CODE_RE.test(pet.code || "");
   if (hasCode) {
+    const adoptBtn = document.createElement("button");
+    adoptBtn.type = "button";
+    adoptBtn.className = "card-btn primary pca-adopt";
+    adoptBtn.textContent = d.btnCopyCode;
+    let resetTimer = 0;
+    adoptBtn.addEventListener("click", async () => {
+      if (adoptBtn.hasAttribute("aria-disabled")) return;
+      clearTimeout(resetTimer);
+      adoptBtn.setAttribute("aria-disabled", "true");
+      try {
+        const ok = await copyText(pet.code);
+        adoptBtn.textContent = ok ? d.btnCodeCopied : d.btnCopyCode;
+        showToast(ok ? "codeCopied" : "codeCopyFailed");
+        resetTimer = setTimeout(() => { adoptBtn.textContent = d.btnCopyCode; }, 1800);
+      } finally {
+        adoptBtn.removeAttribute("aria-disabled");
+      }
+    });
+    mainRow.appendChild(adoptBtn);
+
     const likeBtn = document.createElement("button");
     likeBtn.type = "button";
     likeBtn.className = "card-btn" + (likedCodes.has(pet.code) ? " liked" : "");
@@ -731,21 +757,28 @@ function buildPetCard(pet) {
   if (hasCode || pet.blueprint) {
     const copyBpBtn = document.createElement("button");
     copyBpBtn.type = "button";
-    copyBpBtn.className = "card-btn primary";
+    copyBpBtn.className = hasCode ? "card-btn" : "card-btn primary";
     copyBpBtn.textContent = d.btnCopyBp;
+    let resetTimer = 0;
     copyBpBtn.addEventListener("click", async () => {
-      let blueprint = pet.blueprint;
-      if (!blueprint && hasCode) {
-        try {
-          const res = await fetchWithTimeout(`${API_BASE}/api/v1/plaza/pets/${pet.code}`);
-          const body = await res.json().catch(() => ({}));
-          blueprint = body?.pet?.blueprint || null;
-          if (blueprint) pet.blueprint = blueprint;
-        } catch { /* fallthrough */ }
+      if (copyBpBtn.hasAttribute("aria-disabled")) return;
+      clearTimeout(resetTimer);
+      copyBpBtn.setAttribute("aria-disabled", "true");
+      if (!pet.blueprint) copyBpBtn.textContent = d.blueprintLoading;
+      try {
+        const blueprint = pet.blueprint || (hasCode ? await fetchBlueprintFor(pet) : null);
+        if (!blueprint) {
+          showToast("blueprintUnavailable");
+          copyBpBtn.textContent = d.btnCopyBp;
+          return;
+        }
+        const ok = await copyText(JSON.stringify(blueprint, null, 2));
+        copyBpBtn.textContent = ok ? d.btnBpCopied : d.btnCopyBp;
+        if (ok) resetTimer = setTimeout(() => { copyBpBtn.textContent = d.btnCopyBp; }, 1800);
+        else showToast("blueprintCopyFailed");
+      } finally {
+        copyBpBtn.removeAttribute("aria-disabled");
       }
-      const ok = blueprint ? await copyText(JSON.stringify(blueprint, null, 2)) : false;
-      copyBpBtn.textContent = ok ? d.btnBpCopied : d.btnCopyBp;
-      setTimeout(() => { copyBpBtn.textContent = d.btnCopyBp; }, 1800);
     });
     mainRow.appendChild(copyBpBtn);
   }

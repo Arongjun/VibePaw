@@ -2180,13 +2180,6 @@ body.resolved-dark .menu {
   font-size: 11px;
   gap: 4px;
 }
-.menu button.footer-quit-btn kbd {
-  margin-left: 0;
-  font-size: 9.5px;
-}
-.menu button.footer-quit-btn kbd[hidden] {
-  display: none;
-}
 
 .two { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.25; }
 .two small { font-size: 10px; color: var(--pm-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

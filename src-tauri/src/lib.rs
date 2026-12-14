@@ -24,6 +24,7 @@ pub mod mcp;
 mod plaza;
 mod presence;
 pub mod safe_fs;
+mod shortcuts;
 mod token_stats;
 // dmg_volume_name is only called by the macOS installer and unit tests.
 #[cfg_attr(all(target_os = "windows", not(test)), expect(dead_code))]
@@ -48,7 +49,6 @@ use input_mac as input;
 use input_win as input;
 
 use ai_monitor::AiMonitorState;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -56,7 +56,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use updater::PendingUpdate;
 
 // Constructed once in setup. Native menu calls may block on the main thread,
@@ -1764,6 +1764,15 @@ fn move_window(window: tauri::Window, x: f64, y: f64) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_shortcut_status(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, shortcuts::Registered>,
+) -> Result<serde_json::Value, String> {
+    require_sensitive_window(window.label(), "get_shortcut_status")?;
+    Ok(serde_json::json!({ "quit": state.quit, "peek": state.peek }))
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
     if !is_allowed_sensitive_window(window.label()) {
         return Err(format!("unauthorized quit_app caller: {}", window.label()));
@@ -1828,9 +1837,6 @@ pub fn run() {
     let bridge_state = Arc::new(bridge::BridgeState::new());
     let bridge_for_setup = bridge_state.clone();
 
-    let quit_sc = Shortcut::from_str("CommandOrControl+Shift+Q").ok();
-    let boss_sc = Shortcut::from_str("CommandOrControl+Shift+H").ok();
-
     tauri::Builder::default()
         .manage(ai_state)
         .manage(bridge_state)
@@ -1840,29 +1846,28 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::build_plugin())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |app, shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
-                        return;
-                    }
-                    if quit_sc.as_ref() == Some(shortcut) {
-                        hard_quit(app);
-                    } else if boss_sc.as_ref() == Some(shortcut) {
-                        emit_pet_command(app, "toggle:peek");
-                    }
-                })
-                .build(),
-        )
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let launched_by_autostart = autostart::init_launch_mode();
-            // 退出热键：⌘⇧Q / Ctrl+Shift+Q；老板键贴边躲猫猫：⌘⇧H / Ctrl+Shift+H
-            if let Err(e) = app.global_shortcut().register("CommandOrControl+Shift+Q") {
-                eprintln!("quit shortcut register failed: {e}");
-            }
-            if let Err(e) = app.global_shortcut().register("CommandOrControl+Shift+H") {
-                eprintln!("boss shortcut register failed: {e}");
-            }
+            let registered = shortcuts::register(cfg!(target_os = "macos"), |action, keys| {
+                let result = app
+                    .global_shortcut()
+                    .on_shortcut(keys, move |app, _, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        match action {
+                            shortcuts::Action::Quit => hard_quit(app),
+                            shortcuts::Action::Peek => emit_pet_command(app, "toggle:peek"),
+                        }
+                    });
+                if let Err(e) = result {
+                    eprintln!("shortcut {keys} unavailable: {e}");
+                    return false;
+                }
+                true
+            });
+            app.manage(registered);
 
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -2128,7 +2133,7 @@ pub fn run() {
                 "贴边躲猫猫",
                 true,
                 false,
-                Some("CmdOrCtrl+Shift+H"),
+                registered.peek,
             )?;
 
             // Section 3: 快捷开关
@@ -2208,13 +2213,8 @@ pub fn run() {
                 MenuItem::with_id(app, "action:update", "检查更新", true, None::<&str>)?;
 
             let sep4 = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(
-                app,
-                "action:quit",
-                "退出 VibePaw",
-                true,
-                Some("CmdOrCtrl+Shift+Q"),
-            )?;
+            let quit =
+                MenuItem::with_id(app, "action:quit", "退出 VibePaw", true, registered.quit)?;
 
             let menu = Menu::with_items(
                 app,
@@ -2509,6 +2509,7 @@ pub fn run() {
             resize_window,
             start_drag,
             move_window,
+            get_shortcut_status,
             quit_app,
             sync_geometry,
             set_hit_shape,
@@ -2594,6 +2595,7 @@ pub fn run() {
             presence::ack_presence_notice,
             presence::set_presence_pet_kind,
             presence::touch_presence_activity,
+            snow::get_pet_snow_active,
             snow::get_snow_config,
             snow::set_snow_enabled,
             snow::update_snow_config,
@@ -2618,9 +2620,14 @@ mod tests {
 
     #[test]
     fn shortcut_strings_parse_and_differ() {
-        let quit_sc = Shortcut::from_str("CommandOrControl+Shift+Q").unwrap();
-        let boss_sc = Shortcut::from_str("CommandOrControl+Shift+H").unwrap();
-        assert_ne!(quit_sc, boss_sc);
+        use tauri_plugin_global_shortcut::Shortcut;
+
+        for macos in [true, false] {
+            let registered = shortcuts::register(macos, |_, keys| keys.parse::<Shortcut>().is_ok());
+            assert!(registered.peek.is_some());
+            assert_eq!(registered.quit.is_some(), !macos);
+            assert_ne!(registered.quit, registered.peek);
+        }
     }
 
     #[cfg(debug_assertions)]

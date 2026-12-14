@@ -148,6 +148,15 @@
     <h2>护航与隐私</h2>
     <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏视频 / 应用自动避让</button>
     <button type="button" class="check wide" id="save-battery" aria-pressed="false">省电降帧（30fps · ≤140 雪花）</button>
+    <div id="desktop-icons-option" hidden>
+      <p class="hint">桌面图标留白：为图标留出干净区域，不读取图标位置或名称。</p>
+      <div class="seg" id="desktop-icons-space" role="radiogroup" aria-label="桌面图标留白">
+        <button type="button" data-icon-space="0" role="radio" aria-checked="true" class="is-on">不留白</button>
+        <button type="button" data-icon-space="1" role="radio" aria-checked="false">左侧</button>
+        <button type="button" data-icon-space="2" role="radio" aria-checked="false">右侧</button>
+        <button type="button" data-icon-space="3" role="radio" aria-checked="false">两侧</button>
+      </div>
+    </div>
     <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled aria-describedby="hide-capture-hint">截屏 / 录屏时隐藏雪景</button>
     <p class="hint" id="hide-capture-hint">正在检测系统录屏隐藏能力，确认前不可用。</p>
   </section>

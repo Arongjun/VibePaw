@@ -110,6 +110,7 @@ export const LAYERS = Object.freeze([
 export const DEFAULT_SNOW_CONFIG = Object.freeze({
   enabled: false,
   targetFlakes: 340,
+  desktopIconSpace: 0,
   flakeSizeScale: 1.0,
   windBias: 0.0,
   driftDepth: 24.0,
@@ -137,6 +138,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
 
 const NUMERIC_LIMITS = {
   targetFlakes: [40, 950, true],
+  desktopIconSpace: [0, 3, true],
   flakeSizeScale: [0.55, 1.65, false],
   windBias: [-1, 1, false],
   driftDepth: [10, 48, false],
@@ -298,6 +300,34 @@ export function verticalFade(y, screenH) {
   return 0.45 + 0.55 * fadeT;
 }
 
+// Three quick reversals with a real excursion: a deliberate left/right
+// shake, not one drag, a slow correction, or OS pixel rounding.
+function detectLedgeShake(surf, dx, dy, dt, nowMs) {
+  if (!dx && !dy) return false;
+  if (Math.abs(dx) < Math.abs(dy) * 1.4 || Math.abs(dx) / Math.max(dt, 0.012) < LEDGE_SHAKE_SPEED) {
+    // Permit a small slow sample around the turning point, not a slow drag.
+    if (Math.abs(dx) + Math.abs(dy) > 6) surf.ledgeShake = null;
+    return false;
+  }
+  const sign = Math.sign(dx);
+  const distance = Math.abs(dx);
+  let shake = surf.ledgeShake;
+  if (!shake || nowMs - shake.last > LEDGE_SHAKE_GAP_MS || nowMs - shake.start > LEDGE_SHAKE_CYCLE_MS) {
+    surf.ledgeShake = { sign, distance, reversals: 0, last: nowMs, start: nowMs };
+    return false;
+  }
+  shake.last = nowMs;
+  if (sign === shake.sign) shake.distance += distance;
+  else {
+    shake.reversals = shake.distance >= LEDGE_SHAKE_LEG ? shake.reversals + 1 : 0;
+    shake.sign = sign;
+    shake.distance = distance;
+  }
+  if (shake.reversals < 3 || shake.distance < LEDGE_SHAKE_LEG) return false;
+  surf.ledgeShake = null;
+  return true;
+}
+
 export function frameIntervalMs(saveBattery) {
   return saveBattery ? 1000 / 30 : 1000 / 60;
 }
@@ -318,11 +348,11 @@ export function resetFlake(flake, rng, screenW, screenH, opt = {}) {
   const keep = !!opt.keepKind && Number.isInteger(flake.layer);
   const layer = keep ? LAYERS[flake.layer] : rolled;
   const lerp = (pair) => pair[0] + (pair[1] - pair[0]) * rng();
-  const sparkle = rng() < layer.sparkle;
+  const shimmer = rng();
   const frontRoll = layer.id === 0 && rng() < layer.frontChance;
   const inFront = keep ? !!flake.inFront : frontRoll;
   flake.layer = layer.id;
-  flake.x = opt.x ?? rng() * screenW;
+  flake.x = opt.x ?? (opt.originX ?? 0) + rng() * screenW;
   flake.y = opt.y ?? (opt.fromTop ? -8 - rng() * 48 : rng() * screenH);
   flake.prevY = flake.y;
   flake.size = lerp(layer.size);
@@ -332,7 +362,10 @@ export function resetFlake(flake, rng, screenW, screenH, opt = {}) {
   flake.swayFreq = 0.6 + rng() * 1.0;
   flake.windFactor = layer.wind;
   flake.phase = rng() * Math.PI * 2;
-  flake.sparkle = sparkle;
+  // Only a few close flakes resolve into six arms. Keep the original roll
+  // for glints so drawing choices never advance the physics RNG.
+  flake.sparkle = shimmer < layer.sparkle;
+  flake.crystal = layer.id === 2 && shimmer < 0.18;
   flake.inFront = inFront;
   flake.z = layer.z;
   flake.rot = rng() * Math.PI * 2;
@@ -351,24 +384,24 @@ export function spawnFlake(rng, screenW, screenH, opt = {}) {
 export function stepFlakeInPlace(flake, dt, env) {
   const gust = env.gust ?? gustAt(env.t, env.gustScale);
   const wind = windAt(env.windBias, gust);
-  const sway = Math.sin(env.t * flake.swayFreq + flake.phase) * flake.swayAmp;
+  const sway = env.reducedMotion ? 0 : Math.sin(env.t * flake.swayFreq + flake.phase) * flake.swayAmp;
   const push = flake.pvx || 0;
   let x = flake.x + (wind * flake.windFactor + sway + push) * dt;
   if (push) flake.pvx = Math.abs(push) < 0.5 ? 0 : push * Math.max(0, 1 - 2.6 * dt);
   flake.prevY = flake.y;
   const y = flake.y + flake.speed * env.fallSpeed * dt;
-  const left = -40;
-  const right = env.screenW + 40;
+  const left = (env.originX ?? 0) - 40;
+  const right = (env.originX ?? 0) + env.screenW + 40;
   if (x < left) x = right - (left - x);
   else if (x > right) x = left + (x - right);
   const fade = verticalFade(y, env.screenH);
-  const twinkle = flake.sparkle ? (0.62 + 0.38 * Math.sin(env.t * 4.2 + flake.phase * 3)) : 1;
+  const twinkle = flake.sparkle && !env.reducedMotion ? (0.84 + 0.16 * Math.sin(env.t * 1.8 + flake.phase * 3)) : 1;
   flake.x = x;
   flake.y = y;
   flake.fade = fade;
-  flake.drawAlpha = flake.alpha * fade * twinkle;
-  flake.visual = flake.size * 2.2 * (flake.sparkle ? 1.95 : 1.25) * env.flakeSizeScale * fade;
-  if (flake.sparkle) flake.rot += 0.5 * dt;
+  flake.drawAlpha = flake.alpha * fade * twinkle * (flake.inFront ? 0.42 : 1);
+  flake.visual = flake.size * (flake.crystal ? 2.75 : 2.1) * env.flakeSizeScale * (0.3 + 0.7 * fade);
+  if (flake.crystal && !env.reducedMotion) flake.rot += 0.28 * dt;
   return flake;
 }
 
@@ -582,6 +615,7 @@ export function planGarland({ width, sag = 18, swagTargetW = 148, y0 = 0, inset 
 }
 
 export function twinkleState(t, index, twinkle, touchBoost = 0) {
+  if (twinkle === 0) return { freq: 0, amp: 0, phase: 0, s: 0.5, alpha: 0.85, scale: 1 };
   const freq = 1.2 + twinkle * 7.8;
   const amp = 0.22 + twinkle * 0.65;
   const phase = index * 0.85;
@@ -677,6 +711,19 @@ export const MAX_SPRAY = 240;
 export const MAX_TRAIL = 140;
 export const MAX_TREES = 8;
 export const FLING_KNOCK_SPEED = 260;
+const LEDGE_TRAVEL = 6;
+const LEDGE_COOLDOWN_MS = 420;
+const LEDGE_SPEED_LOW = 90;
+const LEDGE_SPEED_HIGH = 720;
+const LEDGE_SHAKE_SPEED = 260;
+const LEDGE_SHAKE_LEG = 18;
+const LEDGE_SHAKE_GAP_MS = 380;
+const LEDGE_SHAKE_CYCLE_MS = 1400;
+const LEDGE_RELEASE_BANDS = 9;
+const LEDGE_RELEASE_STAGGER = 0.064;
+const LEDGE_RELEASE_SOFTEN = 0.115;
+const LEDGE_RELEASE_DURATION = (LEDGE_RELEASE_BANDS - 1) * LEDGE_RELEASE_STAGGER + LEDGE_RELEASE_SOFTEN;
+const KERNEL_WEIGHT = SPREAD_KERNEL.reduce((sum, [, w]) => sum + w, 0);
 export const POINTER_WIND_RADIUS = 65;
 export const PLOW_TIP_DURATION = 0.72;
 export const LEG_PERIOD = 0.34;
@@ -801,6 +848,7 @@ export class Pile {
     this.caps = new Float64Array(this.n);
     this.baseCaps = new Float64Array(this.n);
     this.occ = new Uint8Array(this.n);
+    this._occEdges = new Int32Array(this.n + 1);
     this.gap = new Float64Array(this.n);
     this.gap.fill(-1);
     this.version = 0;
@@ -916,23 +964,34 @@ export class Pile {
    * Rects without a numeric zOrder count as front-most.
    */
   applyOcclusion(originX, topY, occluders, z = Infinity) {
+    const edges = this._occEdges;
+    edges.fill(0);
+    const y = topY - 1;
+    // Resolve each front window into one inclusive column interval, then walk their union once.
+    // Keep the old inclusive center-point rule even at fractional Windows DPI boundaries.
+    for (const occ of occluders) {
+      const oz = Number.isFinite(occ.zOrder) ? occ.zOrder : -Infinity;
+      const right = occ.x + occ.w;
+      if (oz >= z || !(y >= occ.y && y <= occ.y + occ.h && right >= occ.x)) continue;
+      let lo = clamp(Math.ceil((occ.x - originX) / COL_W - 0.5), 0, this.n);
+      let hi = clamp(Math.floor((right - originX) / COL_W - 0.5) + 1, 0, this.n);
+      // Correct rounding at exactly a column center before accumulating the range.
+      if (lo > 0 && originX + (lo - 0.5) * COL_W >= occ.x) lo--;
+      if (lo < this.n && originX + (lo + 0.5) * COL_W < occ.x) lo++;
+      if (hi > 0 && originX + (hi - 0.5) * COL_W > right) hi--;
+      if (hi < this.n && originX + (hi + 0.5) * COL_W <= right) hi++;
+      if (!(lo < hi)) continue;
+      edges[lo]++;
+      edges[hi]--;
+    }
     let changed = false;
+    let cover = 0;
     for (let i = 0; i < this.n; i++) {
-      const x = originX + (i + 0.5) * COL_W;
-      const y = topY - 1;
-      let hit = false;
-      for (const occ of occluders) {
-        const oz = Number.isFinite(occ.zOrder) ? occ.zOrder : -Infinity;
-        if (oz >= z) continue;
-        if (x >= occ.x && x <= occ.x + occ.w && y >= occ.y && y <= occ.y + occ.h) {
-          hit = true;
-          break;
-        }
-      }
-      const next = hit ? 1 : 0;
+      cover += edges[i];
+      const next = cover > 0 ? 1 : 0;
       if (this.occ[i] !== next) changed = true;
       this.occ[i] = next;
-      if (hit && this.h[i] !== 0) {
+      if (next && this.h[i] !== 0) {
         this.h[i] = 0;
         changed = true;
       }
@@ -979,6 +1038,10 @@ export class SnowEngine {
     this.screenH = 800;
     this.workAreaTop = 0;
     this.platform = "macos";
+    this.snowBounds = { left: 0, right: this.screenW };
+    this._spawnTop = { fromTop: true, originX: 0 };
+    this._spawnFill = { originX: 0 };
+    this._recycle = { fromTop: true, keepKind: true, originX: 0 };
     this.flakes = [];
     this.clumps = [];
     this.balls = [];
@@ -1002,6 +1065,7 @@ export class SnowEngine {
     this.aurora = null;
     this.fullscreenActive = false;
     this.batterySaverActive = false;
+    this.reducedMotion = false;
     this.spaceGraceUntilMs = 0;
     this.lastSweepT = 0;
     this._lastAutoFlight = 0;
@@ -1014,7 +1078,12 @@ export class SnowEngine {
     this.events = [];
     this.stats = { settled: 0, hiddenBehind: 0, frontPassed: 0 };
     this._lastTsMs = 0;
+    this._nextShedMs = 0;
+    this._ledgeRelease = null;
+    // Local chips never perturb future snowfall, tree, or gift RNG.
+    this._chipRng = mulberry32(0xac1ce49);
     this._geometry = null;
+    this.surfaceViewport = null;
     this._rng = mulberry32(0x51a07a11);
     this._snowmanSeq = 1;
     this._treeSeq = 1;
@@ -1028,12 +1097,33 @@ export class SnowEngine {
     this._refreshSurfaceList();
   }
 
+  _refreshSnowBounds() {
+    const mode = this.platform === "windows" ? this.config.desktopIconSpace : 0;
+    // Fixed percentage with a logical-pixel cap; never inspect the desktop icons.
+    const gutter = mode ? Math.min(288, Math.floor(this.screenW * 0.22)) : 0;
+    const left = (mode & 1) ? gutter : 0;
+    const right = this.screenW - ((mode & 2) ? gutter : 0);
+    const prev = this.snowBounds;
+    if (prev.left === left && prev.right === right) return;
+    prev.left = left;
+    prev.right = right;
+    this._spawnTop.originX = this._spawnFill.originX = this._recycle.originX = left;
+    if (mode) for (const f of this.flakes) {
+      if (f.x < left || f.x >= right) f.x = left + this._rng() * (right - left);
+    }
+    if (this.pointer && this.blocksInteractionAt(this.pointer.x, this.pointer.y)) this.cancelInteraction();
+  }
+
   get inset() {
     return this.platform === "windows" ? 2 : 8;
   }
 
   get effectiveSaveBattery() {
     return !!this.config.saveBattery || (!!this.config.autoBatterySaver && !!this.batterySaverActive);
+  }
+
+  get lightRendering() {
+    return this.effectiveSaveBattery || this.reducedMotion;
   }
 
   get renderingPaused() {
@@ -1051,6 +1141,7 @@ export class SnowEngine {
     this.occluders = [];
     this.screenW = nextW;
     this.screenH = nextH;
+    this._refreshSnowBounds();
     this._rebuildGround();
     this._refreshSurfaceList();
     this._layoutTrees();
@@ -1058,7 +1149,11 @@ export class SnowEngine {
   }
 
   setPlatform(platform) {
-    this.platform = platform === "windows" ? "windows" : "macos";
+    const next = platform === "windows" ? "windows" : "macos";
+    if (this.platform === next) return;
+    this.platform = next;
+    this._refreshSnowBounds();
+    this._layoutGarlands();
   }
 
   setEnvironment(env = {}) {
@@ -1078,6 +1173,7 @@ export class SnowEngine {
     if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
     if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
+    this._refreshSnowBounds();
     if (next.christmasTreePlacement !== prev.christmasTreePlacement) this._displacedSlots.clear();
     if (next.plowStyle !== prev.plowStyle) {
       for (const plow of this.plows) plow.style = next.plowStyle;
@@ -1092,23 +1188,39 @@ export class SnowEngine {
       this._layoutTrees();
       this._layoutGarlands();
     }
-    const cap = effectiveTargetFlakes(next.targetFlakes, this.effectiveSaveBattery);
+    const cap = effectiveTargetFlakes(next.targetFlakes, this.lightRendering);
     if (this.flakes.length > cap) this.flakes.length = cap;
   }
 
   syncSurfaces(payload = {}) {
     if (typeof payload.fullscreenActive === "boolean") this.setEnvironment({ fullscreenActive: payload.fullscreenActive });
     const nowMs = Number.isFinite(payload.tsMs) ? payload.tsMs : this._lastTsMs;
+    const oldDpr = this.surfaceViewport?.dpr;
     const dt = this._lastTsMs ? Math.max(0.001, (nowMs - this._lastTsMs) / 1000) : 0.05;
     if (payload.spaceSwitched) this.spaceGraceUntilMs = nowMs + 1000;
     this._lastTsMs = nowMs;
+    // The native packet is one consistent snapshot; DOM resize and DPI events may arrive on different frames.
+    if (Number.isFinite(payload.screenW) && payload.screenW > 0 &&
+        Number.isFinite(payload.screenH) && payload.screenH > 0 &&
+        Number.isFinite(payload.scaleFactor) && payload.scaleFactor > 0) {
+      const v = this.surfaceViewport ??= { w: 0, h: 0, dpr: 1 };
+      v.w = Math.max(80, payload.screenW);
+      v.h = Math.max(80, payload.screenH);
+      v.dpr = payload.scaleFactor;
+    }
     const prevW = this.screenW;
     const prevH = this.screenH;
     if (Number.isFinite(payload.screenW)) this.screenW = Math.max(80, payload.screenW);
     if (Number.isFinite(payload.screenH)) this.screenH = Math.max(80, payload.screenH);
+    this._refreshSnowBounds();
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
     const sizeChanged = prevW !== this.screenW || prevH !== this.screenH;
-    const remap = !!this._geometry && sizeChanged;
+    const remap = !!this._geometry && (sizeChanged || (oldDpr != null && oldDpr !== this.surfaceViewport.dpr));
+    if (remap || payload.spaceSwitched || this.renderingPaused) this._ledgeRelease = null;
+    if ((remap || payload.spaceSwitched || this.renderingPaused) && this.clumps.length) {
+      for (const c of this.clumps) if (c.ledge) c.dead = true;
+      compactDead(this.clumps);
+    }
     this._geometry = {
       windows: (payload.windows || []).slice(0, MAX_WINDOW_SURFACES).map(win => ({ ...win })),
       occluders: (payload.occluders || []).slice(0, MAX_OCCLUDERS).map(rect => ({ ...rect })),
@@ -1126,6 +1238,9 @@ export class SnowEngine {
     const zById = new Map();
     for (const r of this.rects) if (r.kind === "window") zById.set(r.id, r.zOrder);
     const grace = !dt || nowMs < this.spaceGraceUntilMs;
+    const quiet = grace || remap || !this.config.enabled || this.renderingPaused || this.reducedMotion;
+    let shed = null;
+    let shake = null;
     const maxima = pileMaxima(this.config.driftDepth);
     const next = [];
     for (const win of windows) {
@@ -1144,15 +1259,41 @@ export class SnowEngine {
       }
       const dx = win.x - prev.x;
       const dy = win.y - prev.y;
-      const motion = remap ? null : classifyMotion(prev, win, dt, grace ? 0 : nowMs, grace ? 1 : 0);
-      if (motion?.kind === "rebuild" || (remap && Math.abs(win.w - prev.w) > 0.5)) {
+      // A resize is not a drag, including resizing a window from its top/left grip.
+      if (Math.abs(win.w - prev.w) > 0.5) {
         const made = this._makeWindow(win, maxima.window);
-        if (remap) made.pile.copyFrom(prev.pile);
-        else if (!grace) this._burstPile(prev, 0, 0);
+        made.pile.copyFrom(prev.pile);
         made.z = z;
         next.push(made);
         this._carry(prev.id, dx, dy);
         continue;
+      }
+      this._carry(prev.id, dx, dy);
+      const layout = Math.abs(win.h - prev.h) > 0.5 || z !== prev.z ||
+        Math.abs(dx) > this.screenW * 0.5 || Math.abs(dy) > this.screenH * 0.5;
+      const travelX = win.x - prev.anchorX;
+      const travelY = win.y - prev.anchorY;
+      // Keep the existing behavior for balls, trees and gifts independent of the chip budget.
+      if (!quiet && !layout && (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3)) {
+        const motion = classifyMotion(prev, win, dt, nowMs, this.spaceGraceUntilMs);
+        if (Math.hypot(motion.vx, motion.vy) > FLING_KNOCK_SPEED) this._knockOff(prev.id, motion.flingX, motion.flingY);
+      }
+      // A deliberate shake can finish during normal shedding cooldown.
+      if (quiet || layout || !this.config.snowOnWindows) prev.ledgeShake = null;
+      else if (detectLedgeShake(prev, dx, dy, dt, nowMs) && !shake) shake = { surf: prev, dir: Math.sign(dx) };
+      // Accumulate slow drags but ignore one-pixel rounding jitter. Keep the anchor
+      // current during cooldown so the final stationary packet cannot trigger a burst.
+      if (quiet || layout || nowMs < this._nextShedMs) {
+        prev.anchorX = win.x;
+        prev.anchorY = win.y;
+      } else if ((dx || dy) && travelX * travelX + travelY * travelY >= LEDGE_TRAVEL ** 2 &&
+          (dt <= 0.25 || travelX * travelX + travelY * travelY >= 42 ** 2)) {
+        prev.anchorX = win.x;
+        prev.anchorY = win.y;
+        // After silence, wait for another changed sample unless the trip is
+        // clearly large. Bound sub-frame bursts and use CSS px/s on either OS.
+        const speed = Math.hypot(dx, dy) / clamp(dt, 0.012, 0.25);
+        if (!shed || speed > shed.speed) shed = { surf: prev, speed, travelX };
       }
       prev.x = win.x;
       prev.y = win.y;
@@ -1160,24 +1301,24 @@ export class SnowEngine {
       prev.h = win.h;
       prev.topY = win.y;
       prev.z = z;
-      this._carry(prev.id, dx, dy);
-      if (motion?.kind === "fling" && !grace) {
-        this._burstPile(prev, motion.flingX, motion.flingY);
-        if (Math.hypot(motion.vx, motion.vy) > FLING_KNOCK_SPEED) this._knockOff(prev.id, motion.flingX, motion.flingY);
-      }
       next.push(prev);
     }
     if (!grace) {
       for (const prev of this.windows) {
         if (!windows.some((win) => win.id === prev.id)) {
-          this._burstPile(prev, 0, 0);
           this._knockOff(prev.id, 0, 0);
         }
       }
     }
     this.windows = this.config.snowOnWindows ? next : [];
+    if (this._ledgeRelease && !this.windows.includes(this._ledgeRelease.surf)) this._ledgeRelease = null;
     for (const surf of this.windows) {
       surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.rects, surf.z);
+    }
+    // Only after current masks are known: a hidden ledge must never shed snow.
+    if (this.config.snowOnWindows &&
+        ((shake && this._startLedgeRelease(shake)) || (shed && this._shedLedge(shed)))) {
+      this._nextShedMs = nowMs + (this._ledgeRelease ? LEDGE_RELEASE_DURATION * 1000 + 50 : LEDGE_COOLDOWN_MS);
     }
     this._syncDock(dock, maxima.dock);
     this._applyGroundGap();
@@ -1269,6 +1410,7 @@ export class SnowEngine {
     const step = clamp(dt, 0, 0.05);
     if (this.renderingPaused) {
       this.paused = true;
+      this._ledgeRelease = null;
       return;
     }
     this.paused = false;
@@ -1276,8 +1418,9 @@ export class SnowEngine {
     const env = this._flakeEnv();
     this._ensureFlakes();
     this._stepFlakes(step, env);
-    for (const surf of this._surfs) surf.pile.relax();
+    for (const surf of this._surfs) if (surf !== this._ledgeRelease?.surf) surf.pile.relax();
     this._stepClumps(step);
+    if (this._ledgeRelease) this._stepLedgeRelease(step);
     this._stepBalls(step);
     this._stepGifts(step);
     this._stepPlows(step);
@@ -1317,6 +1460,8 @@ export class SnowEngine {
   // ---------- pointer interaction ----------
 
   blocksInteractionAt(x, y) {
+    if (this.platform === "windows" && this.config.desktopIconSpace &&
+        (x < this.snowBounds.left || x >= this.snowBounds.right)) return true;
     return this._geometry?.interactionExclusions.some(
       rect => x >= rect.x && y >= rect.y && x < rect.x + rect.w && y < rect.y + rect.h
     ) ?? false;
@@ -1451,8 +1596,10 @@ export class SnowEngine {
     const dx = x - prev.x;
     const dy = y - prev.y;
     const moved = Math.hypot(dx, dy);
-    this._touchBulbs(x, y, moved, dx);
-    if (moved > 2) this._pointerWind(x, y, dx);
+    if (!this.reducedMotion) {
+      this._touchBulbs(x, y, moved, dx);
+      if (moved > 2) this._pointerWind(x, y, dx);
+    }
     if (!this.config.snowballsEnabled) return null;
     if (Math.abs(dx) <= 0.2) return null;
     return this._roll(prev.x, x, y, dx);
@@ -1553,32 +1700,36 @@ export class SnowEngine {
   _flakeEnv() {
     const env = this._env;
     env.t = this.t;
+    env.reducedMotion = this.reducedMotion;
     env.gustScale = gustScaleFor(this.config.targetFlakes);
-    env.gust = gustAt(this.t, env.gustScale);
-    env.screenW = this.screenW;
+    env.gust = this.reducedMotion ? 0 : gustAt(this.t, env.gustScale);
+    env.originX = this.snowBounds.left;
+    env.screenW = this.snowBounds.right - this.snowBounds.left;
     env.screenH = this.screenH;
-    env.windBias = this.config.windBias;
-    env.fallSpeed = fallSpeedFor(this.config.targetFlakes);
+    env.windBias = this.config.windBias * (this.reducedMotion ? 0.25 : 1);
+    env.fallSpeed = this.reducedMotion ? 0.55 : fallSpeedFor(this.config.targetFlakes);
     env.flakeSizeScale = this.config.flakeSizeScale;
     return env;
   }
 
   _ensureFlakes() {
-    const target = effectiveTargetFlakes(this.config.targetFlakes, this.effectiveSaveBattery);
+    const width = this.snowBounds.right - this.snowBounds.left;
+    const cap = effectiveTargetFlakes(this.config.targetFlakes, this.lightRendering);
+    const target = Math.max(1, Math.round(cap * width / this.screenW));
     if (!this._prefilled) {
-      while (this.flakes.length < target) this.flakes.push(spawnFlake(this._rng, this.screenW, this.screenH));
+      while (this.flakes.length < target) this.flakes.push(spawnFlake(this._rng, width, this.screenH, this._spawnFill));
       this._prefilled = true;
     }
     let spawned = 0;
     while (this.flakes.length < target && spawned < 14) {
-      this.flakes.push(spawnFlake(this._rng, this.screenW, this.screenH, { fromTop: true }));
+      this.flakes.push(spawnFlake(this._rng, width, this.screenH, this._spawnTop));
       spawned += 1;
     }
     if (this.flakes.length > target) this.flakes.length = target;
   }
 
   _respawnFlake(f) {
-    resetFlake(f, this._rng, this.screenW, this.screenH, { fromTop: true, keepKind: true });
+    resetFlake(f, this._rng, this.snowBounds.right - this.snowBounds.left, this.screenH, this._recycle);
   }
 
   _stepFlakes(dt, env) {
@@ -1597,7 +1748,7 @@ export class SnowEngine {
         const amount = surf.kind === "ground" ? f.size * 0.12 : f.size * 0.16 * (surf.kind === "dock" ? 3 : 1);
         surf.pile.add(hit.col, amount);
         if (surf.kind === "dock" && this.ground) this.ground.pile.add(Math.floor(f.x / COL_W), f.size * 0.15);
-        if (f.sparkle) this._spawnGlint(f.x, hit.y);
+        if (f.crystal && !this.lightRendering) this._spawnGlint(f.x, hit.y);
         this.stats.settled += 1;
         this._respawnFlake(f);
         continue;
@@ -1619,6 +1770,7 @@ export class SnowEngine {
       const surf = surfs[s];
       if (!allowWindows && surf.kind === "window") continue;
       if (ignoreId != null && surf.id === ignoreId) continue;
+      if (this._ledgeRelease?.surf === surf) continue;
       if (sourceTopY != null && !(surf.topY > sourceTopY + 0.5)) continue;
       const pile = surf.pile;
       const local = x - surf.x - surf.inset;
@@ -1697,6 +1849,8 @@ export class SnowEngine {
     return {
       id: win.id,
       kind: "window",
+      anchorX: win.x,
+      anchorY: win.y,
       x: win.x,
       y: win.y,
       w: win.w,
@@ -1780,6 +1934,136 @@ export class SnowEngine {
       tree.vy = -60;
     }
     for (const plow of this.plows) if (plow.surfaceId === id && plow.tip == null) this._tipPlow(plow);
+  }
+
+  /** Break one tapered tuft from the trailing edge, never the entire snowbank.
+   * Reuse the existing gravity/landing pass. At most 15 chips per gesture pulse,
+   * no extra RAF, hit region, sensor or idle update pass. */
+  _shedLedge({ surf, speed, travelX }) {
+    const { pile, topY } = surf;
+    if (topY <= this.workAreaTop || topY > this.screenH || this.clumps.length >= MAX_CLUMPS) return false;
+    const ox = surf.x + surf.inset;
+    const { left, right } = this.snowBounds;
+    const first = Math.max(0, Math.ceil((left - ox) / COL_W - 0.5));
+    const last = Math.min(pile.n, Math.ceil((right - ox) / COL_W - 0.5)) - 1;
+    if (last < first) return false;
+    // Use a smooth speed ramp with a distinct range: 3 to 15 chips,
+    // plus greater snow mass per chip. Stay local even at top speed.
+    const t = clamp((speed - LEDGE_SPEED_LOW) / (LEDGE_SPEED_HIGH - LEDGE_SPEED_LOW), 0, 1);
+    const power = t * t * (3 - 2 * t);
+    const radius = 1 + Math.round(power * (this.effectiveSaveBattery ? 2 : 6));
+    const dir = travelX > 0 ? -1 : travelX < 0 ? 1 : (surf.x + surf.w / 2 < this.screenW / 2 ? 1 : -1);
+    // Seek the first loaded patch, skipping hidden or bare parts of the lip.
+    let center = -1;
+    for (let i = dir < 0 ? first : last; i >= first && i <= last; i -= dir) {
+      if (pile.occ[i] || pile.h[i] < 0.9) continue;
+      center = i;
+      if (pile.h[i] >= 4 || Math.min(i - first, last - i) >= radius) break;
+    }
+    if (center < 0) return false;
+    // Keep the full arc inside visible columns even if the tapered lip is deep.
+    if (last - first >= radius * 2) center = clamp(center, first + radius, last - radius);
+    const rng = this._chipRng;
+    const start = this.clumps.length;
+    for (let i = Math.max(first, center - radius); i <= Math.min(last, center + radius); i++) {
+      if (this.clumps.length >= MAX_CLUMPS) break;
+      const depth = pile.h[i];
+      if (pile.occ[i] || depth < 0.6) continue;
+      const u = (i - center) / (radius + 1);
+      const loss = depth * (1 - u * u) * (0.22 + 0.50 * power);
+      const x = ox + (i + 0.5) * COL_W;
+      const y = topY - depth + loss * 0.5;
+      if (y < this.workAreaTop || this.isOccluded(x, y, surf.z)) continue;
+      pile.h[i] -= loss;
+      this.clumps.push({
+        x, y, prevY: y, size: clamp(1.85 * Math.sqrt(loss), 1.3, 5.6),
+        vx: dir * (50 + power * 88 + rng() * 52) + u * 26,
+        vy: -18 - rng() * (44 + 42 * power),
+        ignoreId: surf.id, ignoreUntil: Infinity, canSettle: true, sourceTopY: topY,
+        ledge: surf, deposit: loss / KERNEL_WEIGHT,
+      });
+    }
+    if (this.clumps.length === start) return false;
+    pile.touch();
+    return true;
+  }
+
+  _startLedgeRelease({ surf, dir }) {
+    if (this._ledgeRelease || surf.topY <= this.workAreaTop ||
+        surf.topY > this.screenH || surf.pile.total() <= 0) return false;
+    this._ledgeRelease = { surf, dir, elapsed: 0 };
+    return true;
+  }
+
+  _stepLedgeRelease(dt) {
+    const wave = this._ledgeRelease;
+    const { surf, dir, elapsed } = wave;
+    if (!this.config.enabled || !this.config.snowOnWindows || this.reducedMotion ||
+        surf.topY <= this.workAreaTop || surf.topY > this.screenH) {
+      this._ledgeRelease = null;
+      return;
+    }
+    const after = Math.min(elapsed + dt, LEDGE_RELEASE_DURATION);
+    const { pile, topY } = surf;
+    let changed = false;
+    for (let i = 0; i < LEDGE_RELEASE_BANDS; i++) {
+      const start = i * LEDGE_RELEASE_STAGGER;
+      if (after <= start || elapsed >= start + LEDGE_RELEASE_SOFTEN) continue;
+      const beforeT = clamp((elapsed - start) / LEDGE_RELEASE_SOFTEN, 0, 1);
+      const afterT = clamp((after - start) / LEDGE_RELEASE_SOFTEN, 0, 1);
+      const dropBefore = beforeT * beforeT * (3 - 2 * beforeT);
+      const dropAfter = afterT * afterT * (3 - 2 * afterT);
+      const scale = afterT >= 1 ? 0 : (1 - dropAfter) / (1 - dropBefore);
+      const band = dir > 0 ? i : LEDGE_RELEASE_BANDS - 1 - i;
+      const a = Math.floor(pile.n * band / LEDGE_RELEASE_BANDS);
+      const b = Math.floor(pile.n * (band + 1) / LEDGE_RELEASE_BANDS);
+      // A few real tufts peel off as each section loosens, before its
+      // remaining snow finishes shrinking. Never spawn a screen-wide burst.
+      if (beforeT < 0.24 && afterT >= 0.24) {
+        if (!this.effectiveSaveBattery || i % 3 !== 2) {
+          if (!this.effectiveSaveBattery && i % 3 !== 2) {
+            const mid = (a + b) >> 1;
+            this._releaseLedgeTuft(surf, a, mid, dir);
+            this._releaseLedgeTuft(surf, mid, b, dir);
+          } else this._releaseLedgeTuft(surf, a, b, dir);
+        }
+      }
+      for (let j = a; j < b; j++) {
+        if (pile.h[j] > 0) {
+          pile.h[j] *= scale;
+          changed = true;
+        }
+      }
+    }
+    if (changed) pile.touch();
+    wave.elapsed = after;
+    if (after >= LEDGE_RELEASE_DURATION) this._ledgeRelease = null;
+  }
+
+  _releaseLedgeTuft(surf, a, b, dir) {
+    if (this.clumps.length >= MAX_CLUMPS) return;
+    const { pile, topY } = surf;
+    const ox = surf.x + surf.inset;
+    const { left, right } = this.snowBounds;
+    let mass = 0, best = -1;
+    for (let i = a; i < b; i++) {
+      if (pile.occ[i] || pile.h[i] <= 0) continue;
+      const x = ox + (i + 0.5) * COL_W;
+      const y = topY - pile.h[i] * 0.65;
+      if (x < left || x >= right || y < this.workAreaTop || this.isOccluded(x, y, surf.z)) continue;
+      mass += pile.h[i];
+      if (best < 0 || pile.h[i] > pile.h[best]) best = i;
+    }
+    if (best < 0) return;
+    const rng = this._chipRng;
+    const y = topY - pile.h[best] * 0.65;
+    this.clumps.push({
+      x: ox + (best + 0.5) * COL_W, y, prevY: y, size: clamp(1.6 * Math.sqrt(mass), 1.5, 6.2),
+      vx: -dir * (25 + rng() * 66) + (rng() - 0.5) * 32,
+      vy: -25 - rng() * 56, ignoreId: surf.id, ignoreUntil: Infinity,
+      canSettle: true, sourceTopY: topY, ledge: surf,
+      deposit: Math.min(mass, 12) / KERNEL_WEIGHT,
+    });
   }
 
   _burstPile(surf, flingX, flingY) {
@@ -1946,7 +2230,9 @@ export class SnowEngine {
     for (let i = 0; i < clumps.length; i++) {
       const c = clumps[i];
       stepClumpInPlace(c, dt, wind);
-      if (c.y >= limit) {
+      if (c.y >= limit || (c.ledge && (this.reducedMotion || !this.config.enabled || !this.config.snowOnWindows ||
+          !this.windows.includes(c.ledge) || c.x < this.snowBounds.left || c.x >= this.snowBounds.right ||
+          this.isOccluded(c.x, c.y, c.ledge.z)))) {
         c.dead = true;
         continue;
       }
@@ -1954,7 +2240,7 @@ export class SnowEngine {
       const ignore = c.ignoreId != null && this.t < (c.ignoreUntil || 0) ? c.ignoreId : null;
       const hit = this._sweep(c.x, c.prevY, c.y, true, ignore, Number.isFinite(c.sourceTopY) ? c.sourceTopY : null);
       if (!hit) continue;
-      hit.surface.pile.add(hit.col, 0.92 * ((c.size || 3.75) / 3.75));
+      hit.surface.pile.add(hit.col, c.deposit ?? (0.92 * ((c.size || 3.75) / 3.75)));
       c.dead = true;
     }
     compactDead(clumps);
@@ -1992,7 +2278,8 @@ export class SnowEngine {
           ball.vx = decaySlide(ball.vx, dt);
           if (Math.abs(ball.vx) < 2) ball.vx = 0;
         }
-        ball.y = surf.topY - ball.r;
+        const floor = ball.snowmanId ? this._snowmanFloor(surf, ball.x, ball.r) : surf.topY;
+        ball.y = floor - ball.r;
         if (surf.kind === "ground") ball.x = clamp(ball.x, ball.r, this.screenW - ball.r);
         else if (ball.x < surf.x || ball.x > surf.x + surf.w) {
           ball.resting = false;
@@ -2054,14 +2341,22 @@ export class SnowEngine {
     let mode = this.config.christmasTreePlacement;
     if (mode === 0 && !this.dock) mode = 1;
     const slots = [];
+    const { left, right } = this.snowBounds;
+    const iconSpace = left > 0 || right < this.screenW;
     if ((mode === 0 || mode === 2) && this.dock) {
-      slots.push({ slot: "dock-l", surfaceId: "dock", lx: this.dock.w * 0.03, baseScale: 0.84 });
-      slots.push({ slot: "dock-r", surfaceId: "dock", lx: this.dock.w * 0.97, baseScale: 0.84 });
+      const dockL = iconSpace ? Math.max(0, left + 45 - this.dock.x) : 0;
+      const dockR = iconSpace ? Math.min(this.dock.w, right - 45 - this.dock.x) : this.dock.w;
+      if (dockR - dockL >= 60 || !iconSpace) {
+        slots.push({ slot: "dock-l", surfaceId: "dock", lx: dockL + (dockR - dockL) * 0.03, baseScale: 0.84 });
+        slots.push({ slot: "dock-r", surfaceId: "dock", lx: dockL + (dockR - dockL) * 0.97, baseScale: 0.84 });
+      } else if (mode === 0) {
+        mode = 1;
+      }
     }
     if (mode === 1 || mode === 2) {
-      const margin = Math.min(92, this.screenW * 0.12);
-      slots.push({ slot: "ground-l", surfaceId: "ground", lx: margin, baseScale: 1.12 });
-      slots.push({ slot: "ground-r", surfaceId: "ground", lx: this.screenW - margin, baseScale: 1.12 });
+      const margin = Math.min(92, (right - left) * 0.12);
+      slots.push({ slot: "ground-l", surfaceId: "ground", lx: left + margin, baseScale: 1.12 });
+      slots.push({ slot: "ground-r", surfaceId: "ground", lx: right - margin, baseScale: 1.12 });
     }
     return slots;
   }
@@ -2288,12 +2583,15 @@ export class SnowEngine {
       this.bulbs = [];
       return;
     }
-    const desired = [{ key: "top", winId: null, x: -10, y0: this.workAreaTop, width: this.screenW + 20, sag: 18, swagTargetW: 148, z: -Infinity }];
+    // The desktop strand belongs behind apps. Keep window strands on the
+    // snow ledge instead of across titles, browser tabs and traffic lights.
+    const { left, right } = this.snowBounds;
+    const desired = [{ key: "top", winId: null, x: left - 10, y0: this.workAreaTop + 1, width: right - left + 20, sag: 16, swagTargetW: 174, z: Infinity }];
     const wins = this.windows
-      .filter((win) => win.w >= 140 && win.topY >= 16 && this._topVisibleShare(win) >= 0.3)
+      .filter((win) => win.w >= 140 && win.topY >= this.workAreaTop + 50 && this._topVisibleShare(win) >= 0.3)
       .sort((a, b) => (a.z ?? 0) - (b.z ?? 0))
       .slice(0, MAX_GARLAND_WINDOWS);
-    for (const win of wins) desired.push({ key: `w:${win.id}`, winId: win.id, x: win.x, y0: win.topY, width: win.w, sag: 11, swagTargetW: 112, z: win.z });
+    for (const win of wins) desired.push({ key: `w:${win.id}`, winId: win.id, x: win.x, y0: win.topY - 12, width: win.w, sag: 5, swagTargetW: 136, z: win.z });
     const next = [];
     for (const want of desired) {
       const prev = this.garlands.find((g) => g.key === want.key);
@@ -2545,7 +2843,7 @@ export class SnowEngine {
 
   _stepFlight(dt) {
     if (!this.flight) {
-      if (this.config.enabled && this.t - (this._lastAutoFlight || 0) >= this.config.reindeerIntervalSec) {
+      if (this.config.enabled && !this.reducedMotion && this.t - (this._lastAutoFlight || 0) >= this.config.reindeerIntervalSec) {
         this._lastAutoFlight = this.t;
         this._launchFlight();
       }
@@ -2657,7 +2955,7 @@ export class SnowEngine {
 
   _stepMeteor(dt) {
     if (!this.meteor) {
-      if (this.effectiveSaveBattery || this.t < this._nextMeteor) return;
+      if (this.lightRendering || this.t < this._nextMeteor) return;
       const dir = this._rng() < 0.5 ? 1 : -1;
       this.meteor = {
         x: this.screenW * (0.15 + this._rng() * 0.7),
@@ -2683,22 +2981,45 @@ export class SnowEngine {
     if (m.age >= m.life) this.meteor = null;
   }
 
+  // Even if piling snow on the Dock is disabled, a ground snowman must not
+  // cover the app icons. Read the latest raw shelf, including fractional DPI.
+  _snowmanFloor(surf, x, radius) {
+    const dock = this._geometry?.dock;
+    if (surf.kind === "ground" && dock?.side === "bottom" &&
+        x + radius > dock.x && x - radius < dock.x + dock.w) {
+      return Math.min(surf.topY, dock.y);
+    }
+    return surf.topY;
+  }
+
   _buildSnowman() {
     const recipe = snowmanRecipe(this._rng);
-    const surf = recipe.onDock && this.dock ? this.dock : this.ground;
+    // Use the physical bottom shelf for either size so snowmen follow
+    // Dock magnification and taskbar moves like any other resting stack.
+    let surf = this.dock || this.ground;
     if (!surf) return;
     const rb = recipe.radii[0];
+    const { left, right } = this.snowBounds;
+    const iconSpace = left > 0 || right < this.screenW;
+    if (iconSpace && Math.min(right, surf.x + surf.w) - Math.max(left, surf.x) < rb * 2 + 20) {
+      surf = this.ground;
+      if (!surf) return;
+    }
     const taken = [
       ...this.balls.filter((b) => b.surfaceId === surf.id && !b.on).map((b) => b.x),
       ...this.trees.filter((t) => t.surfaceId === surf.id).map((t) => t.x),
     ];
-    const x = pickOpenColumn(surf, rb + 10, taken, this._rng);
+    const selectedX = pickOpenColumn(surf, rb + 10, taken, this._rng);
+    const x = iconSpace
+      ? clamp(selectedX, Math.max(left, surf.x) + rb + 8, Math.min(right, surf.x + surf.w) - rb - 8)
+      : selectedX;
+    const floor = this._snowmanFloor(surf, x, rb);
     const parts = [];
     for (const r of recipe.radii) {
       const below = parts[parts.length - 1];
       const ball = {
         x,
-        y: below ? stackedY(below, { r }) : surf.topY - r,
+        y: below ? stackedY(below, { r }) : floor - r,
         r,
         rot: this._rng() * Math.PI * 2,
         vx: 0,
@@ -2728,10 +3049,10 @@ export class SnowEngine {
   }
 
   _desktopBurst() {
-    const count = this.effectiveSaveBattery ? 110 : 220;
+    const count = this.lightRendering ? 110 : 220;
     for (let i = 0; i < count; i++) {
       this.clumps.push({
-        x: this._rng() * this.screenW,
+        x: this.snowBounds.left + this._rng() * (this.snowBounds.right - this.snowBounds.left),
         y: -10 - this._rng() * 120,
         prevY: -10,
         size: 2.5 + this._rng() * 2.5,

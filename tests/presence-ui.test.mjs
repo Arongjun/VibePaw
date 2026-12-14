@@ -76,7 +76,7 @@ test("pet-menu opt-out renders a safe inline retry and clears it after the opt-o
   const notice = element();
   const toggleInMenu = runInNewContext(`
     ${section(menu, "const presenceBtnEl =", "async function copyAgentPromptSafe")}
-    renderPresenceSettings({ enabled: true });
+    renderPresenceSettings({ enabled: true, noticeAcked: true });
     async (act) => {
       ${section(menu, '  if (act === "presence-toggle")', '  if (act === "agent-api-toggle")')}
     };
@@ -126,7 +126,7 @@ test("main first-run opt-out renders the warm retry in the actual notice and cle
   });
   const button = (label) => updateToastEl.children[1].children.find((el) => el.textContent === label);
 
-  await button("关闭计数").click();
+  await button("不参与").click();
   assert.equal(updateToastEl.hidden, false);
   assert.ok(updateToastEl.classList.contains("presence"));
   assert.equal(updateToastEl.children[0].children[1].textContent, NOT_SAVED);
@@ -140,4 +140,69 @@ test("main first-run opt-out renders the warm retry in the actual notice and cle
   assert.equal(updateToastEl.hidden, true);
   assert.equal(S.presenceEnabled, false);
   assert.equal(S.presencePersistError, false);
+});
+
+test("first-run display is off until explicit consent has been saved", async () => {
+  const pending = { enabled: true, noticeAcked: false, persistError: false };
+  assert.equal(presenceUi.isPresenceEnabled(pending), false);
+  assert.equal(presenceUi.isPresenceEnabled({ enabled: true }), false);
+  const confirmed = { ...pending, noticeAcked: true };
+  assert.equal(presenceUi.isPresenceEnabled(confirmed), true);
+
+  let failAck = true;
+  const calls = [], saved = [], failures = [];
+  const save = presenceUi.createPresenceSaver(async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "set_presence_enabled") return pending;
+    if (failAck) throw new Error("write failed");
+    return confirmed;
+  }, {
+    onSaved: state => saved.push(state),
+    onFailure: (...args) => failures.push(args),
+  });
+
+  await save(true);
+  assert.deepEqual(saved, []);
+  assert.deepEqual(failures, [[true, false]]);
+  failAck = false;
+  await save(true);
+  assert.deepEqual(saved, [confirmed]);
+  assert.deepEqual(calls, [
+    ["set_presence_enabled", { enabled: true, ackNotice: false }],
+    ["ack_presence_notice", undefined],
+    ["set_presence_enabled", { enabled: true, ackNotice: false }],
+    ["ack_presence_notice", undefined],
+  ]);
+});
+
+test("opting out during the first save skips acknowledgment and persists the opt-out", async () => {
+  const waiting = Promise.withResolvers();
+  const calls = [], saved = [];
+  const save = presenceUi.createPresenceSaver(async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (args?.enabled) return waiting.promise;
+    return { enabled: false, noticeAcked: true };
+  }, { onSaved: state => saved.push(state), onFailure: () => assert.fail("Unexpected failure") });
+
+  const pending = save(true);
+  await save(false);
+  waiting.resolve({ enabled: true, noticeAcked: false });
+  await pending;
+  assert.deepEqual(calls, [["set_presence_enabled", { enabled: true, ackNotice: false }], disableCall]);
+  assert.deepEqual(saved, [{ enabled: false, noticeAcked: true }]);
+});
+
+test("confirmed settings do not need another acknowledgment; invalid replies never claim success", async () => {
+  for (const state of [undefined, { enabled: true }, { enabled: false, noticeAcked: true },
+    { enabled: true, noticeAcked: true }, { enabled: true, noticeAcked: true, persistError: true }]) {
+    const calls = [];
+    let ok = null;
+    const save = presenceUi.createPresenceSaver(async cmd => {
+      calls.push(cmd);
+      return state;
+    }, { onSaved: () => { ok = true; }, onFailure: () => { ok = false; } });
+    await save(true);
+    assert.deepEqual(calls, ["set_presence_enabled"]);
+    assert.equal(ok, presenceUi.isPresenceEnabled(state));
+  }
 });

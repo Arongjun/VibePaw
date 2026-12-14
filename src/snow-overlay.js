@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * 冬日飘雪覆盖层渲染器（SnowTale 1:1 移植）。
+ * 冬日飘雪覆盖层渲染器（基于 SnowTale）。
  * - 画布 backing store 只在 (w, h, dpr) 真实变化时重分配，跳过帧绝不清屏；
  * - 启动时一次性预烘焙离屏 SpriteAtlas，热循环只用 drawImage + 缓存 Path2D；
  * - 窗口积雪 / 彩灯 / 雪球 / 树 / 礼盒 / 铲雪车全部按 zOrder 做前窗裁剪。
@@ -41,13 +41,16 @@ export const SPRITE_SIZES = Object.freeze({
   snowballSpecks: 128,
   bulbGlow: 48,
   glintGlow: 48,
-  starGlow: 64,
   santaGlow: 240,
   gift: 40,
   heart: 24,
 });
 
-const TREE_LIGHTS = Object.freeze(["#FF3D38", "#FFC747", "#3DD666", "#FFE6AD", "#FF4D85", "#57B3FF"]);
+// Small bulbs sit on the three arcs of gold thread on the fir.
+const TREE_LIGHTS = [
+  [-7, -69], [1, -65], [9, -67], [-13, -49], [-4, -45], [8, -45], [16, -49],
+  [-22, -27], [-10, -23], [2, -22], [13, -24], [23, -28],
+];
 const COATS = Object.freeze(["#8B5A34", "#6E4428", "#A56B45", "#7A5134"]);
 
 function hexRgb(hex) {
@@ -114,6 +117,7 @@ export class SpriteAtlas {
     this.makeCanvas = makeCanvas;
     this.scale = Math.max(1, scale);
     this.glows = new Map();
+    this.bulbBodies = new Map();
     this.baked = false;
   }
 
@@ -125,20 +129,33 @@ export class SpriteAtlas {
   }
 
   bake() {
-    this.softFlake = this._bakeSoftFlake();
+    this.softFlake = this._bakeRadial(SPRITE_SIZES.softFlake, [
+      [0, "rgba(255, 255, 255, 0.88)"], [0.3, "rgba(232, 246, 255, 0.58)"],
+      [0.62, "rgba(205, 232, 255, 0.21)"], [1, "rgba(168, 195, 225, 0)"],
+    ]);
+    this.powderFlake = this._bakeRadial(SPRITE_SIZES.softFlake, [
+      [0, "#FFFFFF"], [0.26, "rgba(247, 253, 255, 0.98)"],
+      [0.42, "rgba(233, 246, 255, 0.7)"], [0.56, "rgba(140, 171, 205, 0.14)"],
+      [1, "rgba(123, 152, 185, 0)"],
+    ]);
     this.crystalFlake = this._bakeCrystal();
     this.clump = this._bakeClump();
     this.snowballBody = this._bakeBallBody();
     this.snowballSpecks = this._bakeSpecks();
     this.glintGlow = this._bakeRadial(SPRITE_SIZES.glintGlow, [[0, "rgba(255, 236, 170, 1)"], [0.22, "rgba(255, 204, 107, 0.78)"], [0.55, "rgba(255, 204, 107, 0.2)"], [1, "rgba(255, 204, 107, 0)"]]);
     this.iceGlow = this._bakeRadial(SPRITE_SIZES.glintGlow, [[0, "rgba(240, 250, 255, 1)"], [0.25, "rgba(170, 225, 255, 0.7)"], [0.6, "rgba(120, 200, 255, 0.18)"], [1, "rgba(120, 200, 255, 0)"]]);
-    this.starGlow = this._bakeRadial(SPRITE_SIZES.starGlow, [[0, "rgba(255, 240, 180, 0.95)"], [0.3, "rgba(255, 214, 56, 0.45)"], [1, "rgba(255, 214, 56, 0)"]]);
     this.santaGlow = this._bakeSantaGlow();
     this.heart = this._bakeHeart();
     this.star = this._bakeStar();
     this.gifts = [0, 1, 2, 3].map((v) => this._bakeGift(v));
-    const colors = new Set(TREE_LIGHTS);
-    for (const p of GARLAND_PALETTES) for (const c of p.colors) colors.add(c);
+    this.sprig = this._bakeSprig();
+    this.pendant = this._bakePendant();
+    this.fir = this._bakeFir();
+    const colors = new Set();
+    for (const p of GARLAND_PALETTES) for (const c of p.colors) {
+      colors.add(c);
+      this.bulb(c);
+    }
     for (const s of PLOW_STYLES) colors.add(s.beacon);
     colors.add("#FF4040");
     for (const c of colors) this.glow(c);
@@ -156,23 +173,41 @@ export class SpriteAtlas {
     return c;
   }
 
-  _bakeSoftFlake() {
-    const size = SPRITE_SIZES.softFlake;
-    const [c, g] = this._canvas(size);
-    const r = size / 2;
-    const halo = g.createRadialGradient(r, r, r * 0.34, r, r, r);
-    halo.addColorStop(0, "rgba(96, 120, 168, 0.16)");
-    halo.addColorStop(1, "rgba(96, 120, 168, 0)");
-    g.fillStyle = halo;
-    g.fillRect(0, 0, size, size);
-    const grad = g.createRadialGradient(r, r, 0, r, r, r);
-    grad.addColorStop(0, "rgba(255, 252, 242, 1)");
-    grad.addColorStop(0.32, "rgba(255, 245, 219, 0.72)");
-    grad.addColorStop(0.62, "rgba(255, 214, 133, 0.22)");
-    grad.addColorStop(1, "rgba(255, 204, 115, 0)");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, size, size);
-    return c;
+  bulb(color) {
+    let sprite = this.bulbBodies.get(color);
+    if (!sprite) {
+      const [c, g] = this._canvas(12);
+      g.translate(6, 0.5);
+      // Brass cap and a faceted, warm glass body; paint once instead of rebuilding paths each frame.
+      const brass = g.createLinearGradient(-1.6, 0, 1.6, 0);
+      brass.addColorStop(0, "#81502F");
+      brass.addColorStop(0.46, "#E8BA67");
+      brass.addColorStop(1, "#8C5736");
+      g.fillStyle = brass;
+      g.fillRect(-1.55, 0.5, 3.1, 2.5);
+      const glass = g.createLinearGradient(-2.1, 4, 2.6, 8.2);
+      glass.addColorStop(0, mixWhite(color, 0.78));
+      glass.addColorStop(0.42, mixWhite(color, 0.24));
+      glass.addColorStop(1, mixWhite(color, 0.06));
+      g.beginPath();
+      g.ellipse(0, 5.5, 2.4, 3.4, 0, 0, Math.PI * 2);
+      g.fillStyle = glass;
+      g.fill();
+      g.strokeStyle = "rgba(76, 36, 10, 0.28)";
+      g.lineWidth = 0.35;
+      g.stroke();
+      g.fillStyle = "rgba(255, 250, 230, 0.90)";
+      g.beginPath();
+      g.ellipse(-0.75, 4.85, 0.67, 1.45, -0.14, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "rgba(255, 214, 139, 0.82)";
+      g.beginPath();
+      g.ellipse(0.65, 7.45, 0.72, 0.60, 0.3, 0, Math.PI * 2);
+      g.fill();
+      sprite = c;
+      this.bulbBodies.set(color, sprite);
+    }
+    return sprite;
   }
 
   _bakeCrystal() {
@@ -181,8 +216,9 @@ export class SpriteAtlas {
     const r = s / 2;
     g.translate(r, r);
     const core = g.createRadialGradient(0, 0, 0, 0, 0, s * 0.34);
-    core.addColorStop(0, "rgba(255, 224, 143, 0.65)");
-    core.addColorStop(1, "rgba(255, 224, 143, 0)");
+    core.addColorStop(0, "rgba(232, 248, 255, 0.66)");
+    core.addColorStop(0.48, "rgba(179, 219, 255, 0.20)");
+    core.addColorStop(1, "rgba(225, 244, 255, 0)");
     g.fillStyle = core;
     g.beginPath();
     g.arc(0, 0, s * 0.34, 0, Math.PI * 2);
@@ -193,28 +229,42 @@ export class SpriteAtlas {
       for (let arm = 0; arm < 6; arm++) {
         g.save();
         g.rotate((arm * Math.PI) / 3);
-        g.lineWidth = 3.4 + widen;
+        g.lineWidth = 5.2 + widen;
         g.beginPath();
         g.moveTo(0, 0);
         g.lineTo(s * 0.45, 0);
         g.stroke();
-        g.lineWidth = 2.4 + widen;
-        for (const [at, len] of [[0.2, 0.11], [0.33, 0.095]]) {
-          for (const side of [-1, 1]) {
-            g.beginPath();
-            g.moveTo(s * at, 0);
-            g.lineTo(s * at + Math.cos(side * Math.PI / 3.4) * s * len, Math.sin(side * Math.PI / 3.4) * s * len);
-            g.stroke();
-          }
-        }
+        // The dominant fork stays bold at desktop size; a shorter outer fork gives the crystal a cut-glass edge.
+        g.lineWidth = 4.0 + widen;
+        g.beginPath();
+        g.moveTo(s * 0.31, -s * 0.12);
+        g.lineTo(s * 0.17, 0);
+        g.lineTo(s * 0.31, s * 0.12);
+        g.stroke();
+        g.lineWidth = 2.9 + widen;
+        g.beginPath();
+        g.moveTo(s * 0.43, -s * 0.069);
+        g.lineTo(s * 0.35, 0);
+        g.lineTo(s * 0.43, s * 0.069);
+        g.stroke();
         g.restore();
       }
     };
-    arms("rgba(110, 140, 196, 0.35)", 1.6);
-    arms("#FFFCF0", 0);
+    arms("rgba(93, 151, 212, 0.48)", 1.8);
+    arms("#F7FCFF", 0);
+    g.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = i * Math.PI / 3;
+      const x = 6.5 * Math.cos(a), y = 6.5 * Math.sin(a);
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.closePath();
+    g.fillStyle = "#CDEAFF";
+    g.fill();
     g.fillStyle = "#FFFFFF";
     g.beginPath();
-    g.arc(0, 0, 5.2, 0, Math.PI * 2);
+    g.arc(-1.0, -1.3, 2.8, 0, Math.PI * 2);
     g.fill();
     return c;
   }
@@ -319,6 +369,95 @@ export class SpriteAtlas {
     g.fillStyle = "#FFE48A";
     starPath(g, 6.4, 2.6);
     g.fill();
+    return c;
+  }
+
+  _bakeSprig() {
+    const [c, g] = this._canvas(50, 22);
+    g.translate(25, 6);
+    for (const side of [-1, 1]) {
+      g.save();
+      g.scale(side, 1);
+      for (let i = 0; i < 4; i++) {
+        g.fillStyle = ["#194537", "#24604B", "#347660", "#528A70"][i];
+        const x = 23 - 4 * i;
+        const y = 9 - 1.8 * i;
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.quadraticCurveTo(x * 0.65, y + 4, x, y);
+        g.quadraticCurveTo(x * 0.55, y - 5, 0, 0);
+        g.fill();
+        g.beginPath();
+        g.moveTo(x * 0.56, y * 0.57);
+        g.lineTo(x + 1, y - 6);
+        g.lineTo(x * 0.8, y * 0.96);
+        g.fill();
+      }
+      g.restore();
+    }
+    for (const [x, y] of [[-3.2, 1], [3.2, 1], [0, 5.2]]) {
+      g.fillStyle = "#AA253A";
+      g.beginPath();
+      g.arc(x, y, 3, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "#FF8073";
+      g.beginPath();
+      g.arc(x - 0.7, y - 0.7, 1.3, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = "#FFFAED";
+    g.beginPath();
+    g.ellipse(-1, -1.6, 5.8, 1.6, -0.14, 0, Math.PI * 2);
+    g.fill();
+    return c;
+  }
+
+  _bakePendant() {
+    const [c, g] = this._canvas(32);
+    g.drawImage(this.glintGlow, 0, 0, 32, 32);
+    g.translate(16, 16);
+    starPath(g, 7, 3.6);
+    g.lineJoin = "round";
+    g.lineWidth = 1.4;
+    g.strokeStyle = "#D09243";
+    g.stroke();
+    g.fillStyle = "#FFDF83";
+    g.fill();
+    starPath(g, 4.8, 2.5);
+    g.fillStyle = "#FFF7CF";
+    g.fill();
+    return c;
+  }
+
+  _bakeFir() {
+    const [c, ctx] = this._canvas(76, 104);
+    ctx.translate(38, 100);
+    ctx.fillStyle = "#734332";
+    roundRect(ctx, -5.5, -16, 11, 16, 2);
+    ctx.fill();
+    drawBough(ctx, -14, 32, 42, "#11493D");
+    drawBough(ctx, -38, 24, 36, "#166052");
+    drawBough(ctx, -58, 16, 34, "#207669");
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = "#F4C070";
+    for (const [w, y] of [[10, -71], [17, -51], [24, -29]]) {
+      ctx.beginPath();
+      ctx.moveTo(-w, y);
+      ctx.quadraticCurveTo(0, y + 13, w, y);
+      ctx.stroke();
+    }
+    for (const [x, y] of [[2, -74], [-8, -55], [10, -53], [-16, -32], [1, -30], [16, -34]]) {
+      ctx.fillStyle = "#F8C873";
+      ctx.fillRect(x - 1.2, y - 4.5, 2.4, 2.4);
+      ctx.fillStyle = "#D6353F";
+      ctx.beginPath();
+      ctx.arc(x, y, 3.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#FFD3B5";
+      ctx.beginPath();
+      ctx.arc(x - 1, y - 1, 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
     return c;
   }
 
@@ -470,42 +609,28 @@ export function buildPilePaths(pile, target = null) {
 // Element painters (composable: they only use save/translate/restore)
 // ---------------------------------------------------------------------------
 
-export function drawBulb(ctx, atlas, x, y, color, glass, alpha, scale, angle) {
+export function drawBulb(ctx, atlas, x, y, color, alpha, scale, angle) {
   ctx.save();
-  ctx.translate(x, y);
-  if (angle) ctx.rotate(angle);
-  ctx.scale(scale, scale);
+  // One affine transform replaces separate translate / rotate / scale calls.
+  const cos = angle ? Math.cos(angle) * scale : scale;
+  const sin = angle ? Math.sin(angle) * scale : 0;
+  ctx.transform(cos, sin, -sin, cos, x, y);
   ctx.globalCompositeOperation = "lighter";
   ctx.globalAlpha = Math.min(1, alpha);
-  ctx.drawImage(atlas.glow(color), -11, 5.2 - 11, 22, 22);
+  ctx.drawImage(atlas.glow(color), -14, 5.2 - 14, 28, 28);
   ctx.globalCompositeOperation = "source-over";
-  ctx.globalAlpha = 1;
-  // Y-down: the wire is at y = 0 and everything hangs BELOW it.
-  ctx.fillStyle = "#C7A857";
-  ctx.fillRect(-1.4, 0.5, 2.8, 2.4);
-  ctx.fillStyle = "rgba(255, 240, 190, 0.85)";
-  ctx.fillRect(-1.4, 0.5, 0.9, 2.4);
-  ctx.globalAlpha = 0.55 + 0.45 * Math.min(1, alpha);
-  ctx.fillStyle = glass;
-  ctx.beginPath();
-  ctx.ellipse(0, 5.5, 2.4, 3.4, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-  ctx.beginPath();
-  ctx.arc(-0.8, 4.2, 0.95, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.globalAlpha = 0.82 + 0.18 * Math.min(1, alpha);
+  ctx.drawImage(atlas.bulb(color), -6, -0.5, 12, 12);
   ctx.restore();
 }
-
-const GLASS_CACHE = new WeakMap();
 
 export function drawGarland(ctx, atlas, garland, palette, t, twinkle, bulbScale = 1) {
   const spec = garland.spec;
   const ox = spec.offsetX || 0;
+  const top = garland.winId == null;
   ctx.save();
-  ctx.strokeStyle = "rgba(23, 61, 36, 0.92)";
-  ctx.lineWidth = 1.45;
+  ctx.strokeStyle = "rgba(27, 63, 49, 0.88)";
+  ctx.lineWidth = top ? 2 : 1.25;
   ctx.lineCap = "round";
   ctx.beginPath();
   for (let s = 0; s < spec.swags; s++) {
@@ -515,13 +640,31 @@ export function drawGarland(ctx, atlas, garland, palette, t, twinkle, bulbScale 
     ctx.quadraticCurveTo((x0 + x1) / 2, spec.y0 + spec.sag * 2, x1, spec.y0);
   }
   ctx.stroke();
+  ctx.strokeStyle = "rgba(252, 212, 135, 0.85)";
+  ctx.lineWidth = 0.75;
+  ctx.stroke();
+  if (top) {
+    // Larger ornaments stay on the desktop strand only.
+    for (let i = 0; i < spec.swags; i++) {
+      const x = ox + spec.inset + spec.stepW * (i + 0.5);
+      const y = spec.y0 + spec.sag;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, y + 6);
+      ctx.stroke();
+      ctx.drawImage(atlas.pendant, x - 16, y - 6, 32, 32);
+      if (i > 0) ctx.drawImage(atlas.sprig, x - spec.stepW / 2 - 25, spec.y0 - 1, 50, 22);
+    }
+  } else {
+    ctx.fillStyle = "rgba(184, 148, 92, 0.8)";
+    for (let i = 0; i <= spec.swags; i++) {
+      const x = ox + spec.inset + i * spec.stepW;
+      ctx.fillRect(x - 0.7, spec.y0 + 2, 1.4, 10);
+      ctx.drawImage(atlas.sprig, x - 11, spec.y0 - 1, 22, 10);
+    }
+  }
   ctx.restore();
   const colors = palette.colors;
-  let glassColors = GLASS_CACHE.get(palette);
-  if (!glassColors) {
-    glassColors = colors.map((c) => mixWhite(c, 0.28));
-    GLASS_CACHE.set(palette, glassColors);
-  }
   const bulbs = garland.bulbs;
   for (let i = 0; i < bulbs.length; i++) {
     const bulb = bulbs[i];
@@ -529,8 +672,9 @@ export function drawGarland(ctx, atlas, garland, palette, t, twinkle, bulbScale 
     const tw = twinkleState(t, i, twinkle, bulb.boost || 0);
     const age = bulb.swingStart != null ? t - bulb.swingStart : 1;
     const swing = age >= 0 && age < 0.5 ? pendulumAngle(age) * (bulb.swingDir || 1) : 0;
-    const idle = 0.035 * Math.sin(t * 1.3 + i * 0.7);
-    drawBulb(ctx, atlas, bulb.x, bulb.y, colors[ci], glassColors[ci], tw.alpha, tw.scale * bulbScale, swing + idle);
+    const idle = twinkle ? 0.035 * Math.sin(t * 1.3 + i * 0.7) : 0;
+    const size = (1 + (tw.scale - 1) * 0.6) * bulbScale;
+    drawBulb(ctx, atlas, bulb.x, bulb.y, colors[ci], tw.alpha, size, swing + idle);
   }
 }
 
@@ -661,30 +805,37 @@ function drawBough(ctx, baseY, halfW, height, color) {
   ctx.quadraticCurveTo(halfW * 0.8, tipY + height * 0.6, 0, tipY);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = "rgba(8, 48, 26, 0.9)";
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
-  ctx.strokeStyle = "rgba(250, 252, 255, 0.92)";
-  ctx.lineWidth = 2;
+  // Dark side and an uneven layer of cream snow just above the hem.
+  ctx.fillStyle = "rgba(5, 35, 36, 0.28)";
+  ctx.beginPath();
+  ctx.moveTo(0, tipY);
+  ctx.quadraticCurveTo(halfW * 0.8, tipY + height * 0.6, halfW, baseY);
+  ctx.lineTo(halfW * 0.48, baseY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = "rgba(219, 247, 247, 0.8)";
+  ctx.lineWidth = 1.4;
   ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.moveTo(-halfW * 0.92, baseY - 1.5);
-  ctx.quadraticCurveTo(-halfW * 0.55, tipY + height * 0.55, -halfW * 0.08, tipY + 3);
-  ctx.moveTo(halfW * 0.92, baseY - 1.5);
-  ctx.quadraticCurveTo(halfW * 0.55, tipY + height * 0.55, halfW * 0.08, tipY + 3);
+  ctx.moveTo(-halfW, baseY);
+  ctx.quadraticCurveTo(-halfW * 0.8, tipY + height * 0.6, 0, tipY);
   ctx.stroke();
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  for (let k = 0; k < 4; k++) {
-    const x0 = -halfW + k * seg;
-    ctx.moveTo(x0 + seg * 0.18, baseY + 1.2);
-    ctx.quadraticCurveTo(x0 + seg / 2, baseY + 4.6, x0 + seg * 0.82, baseY + 1.2);
+  for (const [offset, width, ink] of [[2, 4.3, "#B5D8E3"], [3.2, 3.6, "#FFF9ED"]]) {
+    const y = baseY - offset;
+    ctx.beginPath();
+    ctx.moveTo(-halfW, y);
+    for (let k = 0; k < 4; k++) {
+      const x0 = -halfW + k * seg;
+      ctx.quadraticCurveTo(x0 + seg / 2, y + 4.8, x0 + seg, y);
+    }
+    ctx.lineWidth = width;
+    ctx.strokeStyle = ink;
+    ctx.stroke();
   }
-  ctx.stroke();
 }
 
 /** Christmas tree with scalloped boughs, async twinkling lights and a glowing, breathing star. */
-export function drawTree(ctx, atlas, tree, t) {
+export function drawTree(ctx, atlas, tree, t, palette = GARLAND_PALETTES[0]) {
   let scale = tree.scale;
   let alpha = 1;
   let spin = 0;
@@ -702,50 +853,29 @@ export function drawTree(ctx, atlas, tree, t) {
   ctx.rotate((tree.sway || 0) + spin);
   ctx.scale(scale, scale);
   ctx.globalAlpha = alpha;
-  ctx.drawImage(atlas.gifts[0], -16 - 14, -8 - 14, 28, 28);
-  ctx.drawImage(atlas.gifts[1], 16 - 14, -8 - 14, 28, 28);
-  ctx.fillStyle = "#704021";
-  roundRect(ctx, -5.5, -16, 11, 16, 2);
-  ctx.fill();
-  drawBough(ctx, -14, 32, 42, "#145C33");
-  drawBough(ctx, -38, 24, 36, "#1A7040");
-  drawBough(ctx, -58, 16, 34, "#21854A");
+  ctx.drawImage(atlas.fir, -38, -100, 76, 104);
+  ctx.drawImage(atlas.gifts[0], -33, -25, 34, 34);
+  ctx.drawImage(atlas.gifts[2], 3, -21, 28, 28);
+  const colors = palette.colors;
+  ctx.globalCompositeOperation = "lighter";
   for (let i = 0; i < TREE_LIGHTS.length; i++) {
-    const row = i % 3;
-    const reach = [18, 14, 7][row];
-    const px = clamp((i - 2.5) * 7, -reach, reach);
-    const py = -28 - row * 16;
-    const pulse = 0.5 + 0.5 * Math.sin(t * (2.1 + i * 0.37) + i * 1.7);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = alpha * (0.35 + 0.65 * pulse);
-    ctx.drawImage(atlas.glow(TREE_LIGHTS[i]), px - 8, py - 8, 16, 16);
-    ctx.globalCompositeOperation = "source-over";
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = TREE_LIGHTS[i];
-    ctx.beginPath();
-    ctx.arc(px, py, 2.3, 0, Math.PI * 2);
-    ctx.fill();
+    const [px, py] = TREE_LIGHTS[i];
+    const pulse = 0.8 + 0.2 * Math.sin(t * (1.7 + i * 0.08) + i * 1.7);
+    ctx.globalAlpha = alpha * pulse;
+    ctx.drawImage(atlas.glow(colors[i % colors.length]), px - 6, py - 6, 12, 12);
   }
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = alpha;
   const hung = Math.min(9, tree.gifts?.length || 0);
   for (let i = 0; i < hung; i++) {
     const slot = GIFT_SLOTS[i];
     ctx.drawImage(atlas.gifts[i % 4], slot[0] - 8, -slot[1] - 8, 16, 16);
   }
-  const breathe = 1.04 + 0.1 * Math.sin(t * 2.4);
+  const breathe = 1.04 + 0.05 * Math.sin(t * 1.6);
   ctx.save();
   ctx.translate(0, -94);
   ctx.scale(breathe, breathe);
-  ctx.globalCompositeOperation = "lighter";
-  ctx.globalAlpha = alpha * 0.9;
-  ctx.drawImage(atlas.starGlow, -18, -18, 36, 36);
-  ctx.globalCompositeOperation = "source-over";
-  ctx.globalAlpha = alpha;
-  starPath(ctx, 7.2, 3.2);
-  ctx.fillStyle = "#FFD638";
-  ctx.fill();
-  ctx.strokeStyle = "#E8A417";
-  ctx.lineWidth = 0.8;
-  ctx.stroke();
+  ctx.drawImage(atlas.pendant, -20, -20, 40, 40);
   ctx.restore();
   ctx.restore();
 }
@@ -1369,12 +1499,14 @@ export class SnowRenderer {
     this.lastDrawMs = 0;
     this.filterSupported = typeof ctx.filter === "string";
     this._grads = null;
+    this.originX = 0;
   }
 
-  setView(w, h, dpr) {
+  setView(w, h, dpr, originX = 0) {
     this.w = w;
     this.h = h;
     this.d = dpr;
+    this.originX = originX;
   }
 
   _gradients() {
@@ -1384,14 +1516,15 @@ export class SnowRenderer {
     shade.addColorStop(0, "rgba(118, 146, 212, 0.88)");
     shade.addColorStop(1, "rgba(148, 174, 228, 0.65)");
     const body = ctx.createLinearGradient(0, -60, 0, 0);
-    body.addColorStop(0, "rgba(255, 252, 247, 0.97)");
-    body.addColorStop(1, "rgba(237, 242, 250, 0.97)");
+    body.addColorStop(0, "rgba(255, 253, 249, 0.98)");
+    body.addColorStop(0.56, "rgba(244, 250, 255, 0.98)");
+    body.addColorStop(1, "rgba(224, 235, 249, 0.97)");
     this._grads = { shade, body };
     return this._grads;
   }
 
   base() {
-    this.ctx.setTransform(this.d, 0, 0, this.d, 0, 0);
+    this.ctx.setTransform(this.d, 0, 0, this.d, -this.originX * this.d, 0);
   }
 
   clear() {
@@ -1456,9 +1589,8 @@ export class SnowRenderer {
       ctx.strokeStyle = "rgba(112, 138, 196, 0.32)";
       ctx.lineWidth = 0.9;
       ctx.stroke(entry.rim);
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = "rgba(255, 222, 138, 0.72)";
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(255, 253, 244, 0.88)";
+      ctx.lineWidth = 1.5;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       ctx.stroke(entry.rim);
@@ -1471,10 +1603,11 @@ export class SnowRenderer {
   drawFlakes(layer) {
     const ctx = this.ctx;
     const d = this.d;
-    const soft = this.atlas.softFlake;
+    const offset = -this.originX * d;
+    const { softFlake, powderFlake } = this.atlas;
     const crystal = this.atlas.crystalFlake;
     const flakes = this.engine.flakes;
-    ctx.setTransform(d, 0, 0, d, 0, 0);
+    ctx.setTransform(d, 0, 0, d, offset, 0);
     for (let i = 0; i < flakes.length; i++) {
       const f = flakes[i];
       if (f.layer !== layer) continue;
@@ -1482,14 +1615,15 @@ export class SnowRenderer {
       if (!(a > 0.02)) continue;
       const s = f.visual;
       ctx.globalAlpha = a > 1 ? 1 : a;
-      if (f.sparkle) {
+      if (f.crystal) {
         const c = Math.cos(f.rot) * d;
         const sn = Math.sin(f.rot) * d;
-        ctx.setTransform(c, sn, -sn, c, f.x * d, f.y * d);
+        ctx.setTransform(c, sn, -sn, c, f.x * d + offset, f.y * d);
         ctx.drawImage(crystal, -s / 2, -s / 2, s, s);
-        ctx.setTransform(d, 0, 0, d, 0, 0);
+        ctx.setTransform(d, 0, 0, d, offset, 0);
       } else {
-        ctx.drawImage(soft, f.x - s / 2, f.y - s / 2, s, s);
+        const sprite = layer === 0 || (layer === 2 && !f.sparkle) ? softFlake : powderFlake;
+        ctx.drawImage(sprite, f.x - s / 2, f.y - s / 2, s, s);
       }
     }
     ctx.globalAlpha = 1;
@@ -1512,8 +1646,9 @@ export class SnowRenderer {
       const spec = g.spec;
       const x0 = spec.offsetX;
       const x1 = x0 + g.width;
-      this.withFront(g.z, x0, spec.y0 - 4, x1, spec.y0 + spec.sag * 2 + 16, () => {
-        drawGarland(this.ctx, this.atlas, g, palette, engine.t, engine.config.garlandTwinkle);
+      this.withFront(g.z, x0 - 10, spec.y0 - 10, x1 + 10, spec.y0 + spec.sag + 28, () => {
+        const twinkle = engine.reducedMotion ? 0 : engine.config.garlandTwinkle;
+        drawGarland(this.ctx, this.atlas, g, palette, engine.t, twinkle, g.winId == null ? 1.12 : 0.68);
       });
     }
   }
@@ -1524,10 +1659,13 @@ export class SnowRenderer {
   }
 
   drawTrees() {
+    const { config, reducedMotion, t } = this.engine;
+    const palette = GARLAND_PALETTES[config.garlandPreset] || GARLAND_PALETTES[0];
+    const clock = reducedMotion || !config.garlandTwinkle ? 0 : t;
     for (const tree of this.engine.trees) {
       const z = tree.state === "rest" || tree.state === "removing" ? this._surfZFor(tree) : -Infinity;
       const s = tree.scale;
-      this.withFront(z, tree.x - 40 * s, tree.y - 110 * s, tree.x + 40 * s, tree.y + 4, () => drawTree(this.ctx, this.atlas, tree, this.engine.t));
+      this.withFront(z, tree.x - 40 * s, tree.y - 116 * s, tree.x + 40 * s, tree.y + 4, () => drawTree(this.ctx, this.atlas, tree, clock, palette));
     }
     for (const a of this.engine.auroras) drawAurora(this.ctx, this.atlas, a);
   }
@@ -1632,6 +1770,14 @@ export class SnowRenderer {
     const t0 = typeof performance !== "undefined" ? performance.now() : 0;
     const engine = this.engine;
     this.clear();
+    // Icon columns are physically outside the backing canvas, so no horizontal clip is needed.
+    const clipped = engine.workAreaTop > 0;
+    if (clipped) {
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(0, engine.workAreaTop, this.w, this.h - engine.workAreaTop);
+      this.ctx.clip();
+    }
     this.drawFlakes(0);
     if (engine.ground) this.drawPile(engine.ground);
     for (let i = engine.windows.length - 1; i >= 0; i--) this.drawPile(engine.windows[i]);
@@ -1650,6 +1796,7 @@ export class SnowRenderer {
     this.drawClumps();
     drawParticles(this.ctx, this.atlas, engine.sparks);
     this.drawGlints();
+    if (clipped) this.ctx.restore();
     this.lastDrawMs = typeof performance !== "undefined" ? performance.now() - t0 : 0;
   }
 }
@@ -1670,28 +1817,42 @@ function roundRectPath(ctx, x, y, w, h, r) {
 
 /** Reallocate the backing store only when (w, h, dpr) really changes. */
 export function createCanvasSizer(canvas, ctx, onResize = () => {}) {
-  const state = { w: 0, h: 0, dpr: 0, canvasWidthWrites: 0, canvasHeightWrites: 0 };
+  const state = { w: 0, h: 0, dpr: 0, left: 0, activeW: 0, pixelW: 0, pixelH: 0, canvasWidthWrites: 0, canvasHeightWrites: 0 };
   return {
     state,
-    sync(rawW, rawH, rawDpr) {
+    sync(rawW, rawH, rawDpr, cropLeft = 0, cropRight = 0) {
       const dpr = Math.min(3, Math.max(1, rawDpr || 1));
       const w = Math.max(1, Math.round(rawW));
       const h = Math.max(1, Math.round(rawH));
-      if (w === state.w && h === state.h && dpr === state.dpr) return false;
+      const left = Math.min(w - 1, Math.max(0, Math.round(cropLeft)));
+      const right = Math.max(0, Math.round(cropRight));
+      const activeW = Math.max(1, w - left - right);
+      // Round once at backing-pixel precision; rounded CSS values can introduce a one-pixel DPI seam.
+      const pixelW = Math.max(1, Math.round(Math.max(1, rawW - left - right) * dpr));
+      const pixelH = Math.max(1, Math.round(rawH * dpr));
+      if (w === state.w && h === state.h && dpr === state.dpr &&
+          left === state.left && activeW === state.activeW &&
+          pixelW === state.pixelW && pixelH === state.pixelH) return false;
+      if (canvas.style && (w !== state.w || left !== state.left || activeW !== state.activeW)) {
+        canvas.style.left = left ? `${left}px` : "";
+        canvas.style.width = activeW !== w ? `${activeW}px` : "";
+      }
       state.w = w;
       state.h = h;
       state.dpr = dpr;
-      const bw = Math.round(w * dpr);
-      const bh = Math.round(h * dpr);
-      if (canvas.width !== bw) {
-        canvas.width = bw;
+      state.left = left;
+      state.activeW = activeW;
+      state.pixelW = pixelW;
+      state.pixelH = pixelH;
+      if (canvas.width !== pixelW) {
+        canvas.width = pixelW;
         state.canvasWidthWrites += 1;
       }
-      if (canvas.height !== bh) {
-        canvas.height = bh;
+      if (canvas.height !== pixelH) {
+        canvas.height = pixelH;
         state.canvasHeightWrites += 1;
       }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, -left * dpr, 0);
       onResize(w, h, dpr);
       return true;
     },
@@ -1699,11 +1860,19 @@ export function createCanvasSizer(canvas, ctx, onResize = () => {}) {
 }
 
 export function createSnowCanvasSizer(canvas, ctx, engine, backendGeometry, onResize = () => {}) {
-  return createCanvasSizer(canvas, ctx, (w, h, dpr) => {
+  const sizer = createCanvasSizer(canvas, ctx, (w, h, dpr) => {
     // Live geometry (including fractions at 175% DPI) belongs to the Channel.
     if (!backendGeometry) engine.resize(w, h);
     onResize(w, h, dpr);
   });
+  return {
+    state: sizer.state,
+    sync(w, h, dpr) {
+      const b = engine.snowBounds;
+      const v = backendGeometry ? engine.surfaceViewport : null;
+      return sizer.sync(v?.w ?? w, v?.h ?? h, v?.dpr ?? dpr, b?.left ?? 0, b ? engine.screenW - b.right : 0);
+    },
+  };
 }
 
 /** Battery saver = 30 fps: skipped frames return early and keep the previous picture on screen. */
@@ -1731,7 +1900,7 @@ export function createSnowLoop({ engine, renderer, sizer, readSize, raf, now = (
     raf(frame);
     metrics.frames += 1;
     const size = readSize();
-    if (sizer.sync(size.w, size.h, size.dpr)) renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr);
+    if (sizer.sync(size.w, size.h, size.dpr)) renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr, sizer.state.left);
     if (engine.renderingPaused) {
       metrics.pausedFrames += 1;
       if (!pausedCleared) {
@@ -1743,7 +1912,7 @@ export function createSnowLoop({ engine, renderer, sizer, readSize, raf, now = (
       return;
     }
     pausedCleared = false;
-    if (!gate.shouldDraw(ts, engine.effectiveSaveBattery)) {
+    if (!gate.shouldDraw(ts, engine.lightRendering)) {
       metrics.skipped += 1;
       return;
     }
@@ -1925,6 +2094,10 @@ export function createSnowPointerController(engine, canvas, hover) {
 function bootLive(canvas) {
   const ctx = canvas.getContext("2d", { alpha: true });
   const engine = new SnowEngine({ enabled: true, autoClear: false });
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const updateMotion = () => { engine.reducedMotion = motion.matches; };
+  updateMotion();
+  motion.addEventListener("change", updateMotion);
   const audio = createSnowAudio();
   const dpr0 = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
   let atlas = new SpriteAtlas({ scale: Math.max(2, dpr0) }).bake();
@@ -1939,7 +2112,7 @@ function bootLive(canvas) {
   });
   const readSize = () => ({ w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio || 1 });
   sizer.sync(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1);
-  renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr);
+  renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr, sizer.state.left);
 
   const internals = window.__TAURI_INTERNALS__;
   const call = core?.invoke

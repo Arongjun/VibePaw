@@ -34,13 +34,18 @@
 
 ---
 
+## 🐾 Start here
+
+- **Try it first:** [Open the live stage](https://vibepaw.app/#stage-wrap), press a few keys or pat the pet. No install needed.
+- **Bring it to your desktop:** [Choose the macOS or Windows download](https://vibepaw.app/#downloads), open VibePaw, and try typing. On Mac, follow the in-app Input Monitoring guide if it appears.
+
 ## 🌟 Highlights
 
 <table>
   <tr>
     <td width="33.3%" valign="top">
       <b>🐾 7+ 3D Desk Pets &amp; Cursors</b><br/>
-      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a> and the <a href="https://vibepaw.app/plaza">Workshop Plaza</a> (<code>VP-XXXXXX</code> one-tap adoption), paired with <b>4×17-state native animated cursors</b>; all 8 characters support the <code>aiThinking</code> chin-rest pose and a gentle 24.5Hz purr.
+      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a> and the <a href="https://vibepaw.app/plaza">Workshop Plaza</a> (<code>VP-XXXXXX</code> one-tap adoption), paired with <b>5×17-state native animated cursors</b>; all 8 characters support the <code>aiThinking</code> chin-rest pose and a gentle 24.5Hz purr.
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI Nudges &amp; Warm-Paper HUD</b><br/>
@@ -57,7 +62,7 @@
 
 <div align="center">
   <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw all 7 built-in procedural 3D keyboard & mouse pets and 4x17-state animated cursor packs" /><br/>
-  <sub><b>All 7 Built-In 3D Desk Pets &amp; 4×17-State Animated Cursors</b> · Retina 2x keycaps &amp; clean desk spacing · Native on macOS &amp; Windows (live 32–112px scaling)</sub>
+  <sub><b>All 7 Built-In 3D Desk Pets &amp; 5×17-State Animated Cursors</b> · Retina 2x keycaps &amp; clean desk spacing · Native on macOS &amp; Windows (live 32–112px scaling)</sub>
   <br/><br/>
   <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw zero-occlusion AI HUD, instant password privacy shield, zero-code 3D Pet Workshop & multi-angle daily Vibe report poster" /><br/>
   <sub><b>4 Core Experiences Captured Live</b> · Steady warm-paper dual-line AI HUD (per-pet palette) · Instant password eye-cover shield · Zero-code 3D Workshop · Daily Vibe Report poster</sub>

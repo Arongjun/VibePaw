@@ -131,14 +131,14 @@
             <span class="gs-num">2</span>
             <div>
               <strong data-i18n="g2Title">打开桌面端「导入自创宠」</strong>
-              <p data-i18n="g2Desc">右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」，粘贴 VP-XXXXXX 领养码。</p>
+              <p data-i18n="g2Desc">右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」→「📥 导入自创宠」，如未自动识别，再粘贴领养码或蓝图 JSON。</p>
             </div>
           </div>
           <div class="guide-step">
             <span class="gs-num">3</span>
             <div>
               <strong data-i18n="g3Title">预览确认，即刻上桌</strong>
-              <p data-i18n="g3Desc">桌面端会自动拉取并在预览确认条里展示这只小家伙，点头后它就正式入住你的桌角啦。</p>
+              <p data-i18n="g3Desc">使用领养码时，桌面端会先取回作品供你预览，确认后才领养；用蓝图 JSON 则可直接导入。</p>
             </div>
           </div>
         </div>
@@ -160,7 +160,7 @@
     </p>
   </footer>
 
-  <div id="ws-toast" class="ws-toast" hidden></div>
+  <div id="ws-toast" class="ws-toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script type="module" src="plaza.js?v=1.9.2"></script>
 </body>
