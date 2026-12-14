@@ -11,7 +11,83 @@ import test from "node:test";
 import { CURSOR_PACKS } from "../src/cursor/cursor-packs.js";
 
 const root = path.resolve(import.meta.dirname, "..");
-const chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+function existingFile(candidates) {
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return "";
+}
+
+function resolveBrowser() {
+  const fromEnv = existingFile([process.env.CHROME_BIN, process.env.CHROMIUM_BIN]);
+  if (fromEnv) return fromEnv;
+  if (process.platform === "darwin") {
+    return existingFile([
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    ]);
+  }
+  if (process.platform === "win32") {
+    const roots = [
+      process.env.PROGRAMFILES,
+      process.env["PROGRAMFILES(X86)"],
+      process.env.LOCALAPPDATA,
+      "C:\\Program Files",
+      "C:\\Program Files (x86)",
+    ].filter(Boolean);
+    const suffixes = [
+      ["Google", "Chrome", "Application", "chrome.exe"],
+      ["Microsoft", "Edge", "Application", "msedge.exe"],
+    ];
+    return existingFile(roots.flatMap((dir) => suffixes.map((parts) => path.join(dir, ...parts))));
+  }
+  if (process.platform === "linux") {
+    return existingFile([
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+    ]);
+  }
+  return "";
+}
+
+function stopBrowser(child) {
+  if (!child?.pid) return Promise.resolve();
+  let escalate;
+  const exited = new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, 3000);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      clearTimeout(escalate);
+      resolve();
+    });
+  });
+  if (process.platform === "win32") {
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    killer.on("error", () => {
+      try { child.kill(); } catch { /* already exited */ }
+    });
+  } else {
+    escalate = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill("SIGKILL"); } catch { /* already exited */ }
+      }
+    }, 500);
+    try { child.kill(); } catch { /* already exited */ }
+  }
+  return exited;
+}
+
 const PACKS = ["naiwa", "hellokitty", "capybara", "usagi", "rilakkuma", "dimo", "xiaohei"];
 const FOCUS = ["normal", "link", "working", "busy"];
 const ORBIT_BUSY = new Set(["capybara", "usagi", "rilakkuma", "dimo", "xiaohei"]);
@@ -46,8 +122,9 @@ test("native export keeps 8 frames and the existing frame delay", () => {
   }
 });
 
-test("native 8-frame loop stays visibly alive without moving the hotspot", async () => {
-  const report = await loadNativeReport();
+test("native 8-frame loop stays visibly alive without moving the hotspot", async (t) => {
+  const report = await loadNativeReport(t);
+  if (!report) return;
   const problems = [];
   const check = (ok, message) => {
     if (!ok) problems.push(message);
@@ -88,8 +165,9 @@ test("native 8-frame loop stays visibly alive without moving the hotspot", async
   assert.deepEqual(problems, []);
 });
 
-test("native 64px frames leave all four edges clear, including x=63", async () => {
-  const report = await loadNativeReport();
+test("native 64px frames leave all four edges clear, including x=63", async (t) => {
+  const report = await loadNativeReport(t);
+  if (!report) return;
   const problems = [];
   for (const row of report.rows) {
     const edge = row.edge64;
@@ -103,8 +181,13 @@ test("native 64px frames leave all four edges clear, including x=63", async () =
 });
 
 let nativeReport;
-function loadNativeReport() {
-  nativeReport ??= measureNativeFrames();
+function loadNativeReport(t) {
+  const browser = resolveBrowser();
+  if (!browser) {
+    t.skip("no Chrome, Chromium, or Edge binary found");
+    return null;
+  }
+  nativeReport ??= measureNativeFrames(browser);
   return nativeReport;
 }
 
@@ -118,7 +201,7 @@ function motionSpan(row) {
   return Math.max(k, s9, s15);
 }
 
-async function measureNativeFrames() {
+async function measureNativeFrames(browser) {
   const html = `<!doctype html><meta charset="utf-8">
 <script type="module">
 import { loadCursorRenderer } from "/src/cursor/pack-builder.js";
@@ -419,34 +502,47 @@ window.__result = { rows };
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "cursor-motion-"));
-  const child = spawn(chrome, [
+  const child = spawn(browser, [
     "--headless=new",
     "--disable-gpu",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--use-gl=angle",
+    "--use-angle=swiftshader",
     "--no-first-run",
     "--no-default-browser-check",
     `--user-data-dir=${profile}`,
     "--remote-debugging-port=0",
     `http://127.0.0.1:${port}/measure.html`,
-  ], { stdio: ["ignore", "pipe", "pipe"] });
+  ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   let debugPort = 0;
-  const stderr = [];
+  const logs = [];
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("chrome debug port timeout\n" + stderr.join(""))), 15000);
-      child.stderr.on("data", (buf) => {
+      let settled = false;
+      let timer;
+      const finish = (fn) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      timer = setTimeout(() => finish(() => reject(new Error("chrome debug port timeout\n" + logs.join("")))), 15000);
+      let pending = "";
+      const onChunk = (buf) => {
         const text = buf.toString();
-        stderr.push(text);
-        const match = text.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+        logs.push(text);
+        pending += text;
+        const match = pending.match(/DevTools listening on ws:\/\/(?:127\.0\.0\.1|\[::1\]|localhost):(\d+)\//);
         if (match) {
           debugPort = Number(match[1]);
-          clearTimeout(timer);
-          resolve();
+          finish(resolve);
         }
-      });
-      child.on("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error("chrome exited " + code));
-      });
+      };
+      child.on("error", (err) => finish(() => reject(err)));
+      child.stdout?.on("data", onChunk);
+      child.stderr?.on("data", onChunk);
+      child.on("exit", (code) => finish(() => reject(new Error("chrome exited " + code + "\n" + logs.join("")))));
     });
     const list = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((r) => r.json());
     const page = list.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
@@ -486,8 +582,10 @@ window.__result = { rows };
     if (!value) throw new Error("renderer did not report frames");
     return value;
   } finally {
-    child.kill();
+    await stopBrowser(child);
     server.close();
-    try { fs.rmSync(profile, { recursive: true, force: true }); } catch { /* chrome may still hold the profile */ }
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch { /* Windows may still hold the profile */ }
   }
 }

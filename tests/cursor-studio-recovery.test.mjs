@@ -8,8 +8,8 @@ import { runInNewContext } from "node:vm";
 import * as packs from "../src/cursor/cursor-packs.js";
 
 const html = readFileSync(new URL("../src/cursor-studio.html", import.meta.url), "utf8");
-const source = readFileSync(new URL("../src/cursor-studio.js", import.meta.url), "utf8");
-const script = source.replace(/^import\b[\s\S]+?;\n/gm, "");
+const source = readFileSync(new URL("../src/cursor-studio.js", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const script = source.replace(/^import\b[\s\S]+?;\r?\n/gm, "");
 const actions = ["openWindowsSettings", "recheck"];
 
 class Element {
