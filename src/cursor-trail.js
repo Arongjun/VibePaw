@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw)
 
 export const DEFAULT_TRAIL_CONFIG = Object.freeze({
-  enabled: false, clickRipple: true, intensity: "soft", theme: "auto",
+  enabled: false, clickRipple: false, intensity: "soft", theme: "auto",
 });
 
 // Ink, highlight, ring, and a silhouette that still reads on a busy desktop.
@@ -28,7 +28,7 @@ export function resolveTrailTheme(theme, activeCursor, activeSkin) {
 function normalizeConfig(config) {
   return {
     enabled: config?.enabled === true,
-    clickRipple: config?.clickRipple !== false,
+    clickRipple: config?.clickRipple === true,
     intensity: config?.intensity === "vivid" ? "vivid" : "soft",
     theme: themeId(config?.theme) ?? "auto",
   };

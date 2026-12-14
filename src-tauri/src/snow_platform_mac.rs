@@ -57,6 +57,7 @@ extern "C" {
 extern "C" {
     fn CGWindowLevelForKey(key: i32) -> i32;
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
+    fn CGGetActiveDisplayList(max_displays: u32, displays: *mut u32, count: *mut u32) -> i32;
 }
 
 #[link(name = "System")]
@@ -282,66 +283,125 @@ pub(crate) fn trail_session_locked() -> bool {
     }
     let session = unsafe { CFDictionary::wrap_under_create_rule(session) };
     let flag = |name| dict_bool(&session, CFString::new(name).as_concrete_TypeRef());
+    let locked = CFString::new("CGSSessionScreenIsLocked");
     flag("kCGSSessionOnConsoleKey") != Some(true)
         || flag("kCGSSessionLoginDoneKey") != Some(true)
-        || flag("CGSSessionScreenIsLocked").unwrap_or(false)
+        || (dict_ptr(&session, locked.as_concrete_TypeRef()).is_some()
+            && dict_bool(&session, locked.as_concrete_TypeRef()) != Some(false))
 }
 
 const TRAIL_WINDOWS: u32 = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+const MAX_TRAIL_WINDOWS_ON_DISPLAY: usize = 24;
 
-pub(crate) struct TrailContext {
-    ids: Vec<u32>,
-    front: Vec<u32>,
+fn trail_bounds(rect: CGRect) -> Option<Rect> {
+    let (x, y, w, h) = (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height);
+    ([x, y, w, h, x + w, y + h].into_iter().all(f64::is_finite) && w > 0.0 && h > 0.0)
+        .then_some((x, y, w, h))
 }
 
-pub(crate) fn trail_context() -> Option<TrailContext> {
-    let ids = create_window_list(TRAIL_WINDOWS, kCGNullWindowID)?;
-    if ids.len() > crate::snow::MAX_SCANNED_WINDOWS as isize {
+fn target_display_bounds(host: &BoundDisplay) -> Option<Rect> {
+    let mut displays = [0; 32];
+    let mut count = 0;
+    let result = unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) };
+    if result != 0 || count as usize >= displays.len() {
         return None;
     }
-    let window_ids = ids.iter().map(|id| *id).collect();
-    let info = create_description_from_array(ids)?;
-    let front = info.iter().filter_map(|item| {
-        let dict = unsafe { CFDictionary::wrap_under_get_rule(item.as_concrete_TypeRef()) };
-        let layer = dict_f64(&dict, unsafe { kCGWindowLayer })?;
-        (0.0..=19.0).contains(&layer)
-            .then(|| dict_f64(&dict, unsafe { kCGWindowNumber }).map(|id| id as u32))
-            .flatten()
-    }).take(24).collect();
-    Some(TrailContext { ids: window_ids, front })
+    let mut target = None;
+    for &id in &displays[..count as usize] {
+        if id == 0 {
+            return None;
+        }
+        let display = CGDisplay::new(id);
+        let (x, y, w, h) = trail_bounds(display.bounds())?;
+        if [(x, host.logical_x), (y, host.logical_y), (w, host.screen_w), (h, host.screen_h)]
+            .into_iter().all(|(native, expected)| (native - expected).abs() < 1.0)
+        {
+            if display.is_asleep() {
+                return None;
+            }
+            target = Some((x, y, w, h));
+        }
+    }
+    target
 }
 
-pub(crate) fn trail_fullscreen(host: &BoundDisplay, context: &TrailContext) -> bool {
-    // Revalidate z-order and only the leading app surfaces. No Dock, app metadata,
-    // snow surfaces, or WindowScan on the sending path. An unknown Space fails closed.
+pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
+    let Some(target) = target_display_bounds(host) else {
+        return true;
+    };
     let Some(ids) = create_window_list(TRAIL_WINDOWS, kCGNullWindowID) else {
         return true;
     };
-    if !ids.iter().map(|id| *id).eq(context.ids.iter().copied()) {
+    if ids.is_empty() {
+        return false;
+    }
+    if ids.len() as usize > crate::snow::MAX_SCANNED_WINDOWS {
         return true;
     }
-    let Some(info) = trail_front_descriptions(&context.front) else {
-        return !context.front.is_empty();
+    let Some(info) = create_description_from_array(ids.clone()) else {
+        return true;
     };
-    info.len() as usize != context.front.len() || info.iter().any(|item| {
-        let dict = unsafe { CFDictionary::wrap_under_get_rule(item.as_concrete_TypeRef()) };
-        let Some(rect) = dict_rect(&dict, unsafe { kCGWindowBounds }) else {
-            return true;
-        };
-        let (x, y) = macos_local(rect.origin.x, rect.origin.y, host.logical_x, host.logical_y);
-        x <= 2.0 && y <= 2.0
-            && x + rect.size.width >= host.screen_w - 2.0
-            && y + rect.size.height >= host.screen_h - 2.0
-            && dict_f64(&dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0) >= 0.05
-    })
+    trail_windows_blocked(target, ids.iter().map(|id| *id), &info.into_untyped())
 }
 
-fn trail_front_descriptions(ids: &[u32]) -> Option<CFArray<CFDictionary<CFString, CFType>>> {
-    // WindowServer's arrays store window IDs as pointer-sized values, not CFNumbers.
-    let values = ids.iter().map(|&id| id as usize).collect::<Vec<_>>();
-    let ids = CFArray::from_copyable(&values);
-    let ids = unsafe { CFArray::wrap_under_get_rule(ids.as_concrete_TypeRef()) };
-    create_description_from_array(ids)
+fn trail_windows_blocked(
+    (left, top, width, height): Rect,
+    ids: impl ExactSizeIterator<Item = u32>,
+    info: &CFArray,
+) -> bool {
+    if ids.len() > crate::snow::MAX_SCANNED_WINDOWS || ids.len() != info.len() as usize {
+        return true;
+    }
+    let mut candidates = 0;
+    let our_pid = f64::from(std::process::id());
+    let trail_layer = f64::from(overlay_level());
+    for (id, item) in ids.zip(info.iter()) {
+        if item.is_null() || id == kCGNullWindowID {
+            return true;
+        }
+        let raw = unsafe { CFType::wrap_under_get_rule(*item as CFTypeRef) };
+        let Some(dict) = raw.downcast_into::<CFDictionary>() else {
+            return true;
+        };
+        if dict_f64(&dict, unsafe { kCGWindowNumber }) != Some(f64::from(id)) {
+            return true;
+        }
+        let Some((x, y, w, h)) = dict_rect(&dict, unsafe { kCGWindowBounds }).and_then(trail_bounds) else {
+            return true;
+        };
+        if x >= left + width || x + w <= left || y >= top + height || y + h <= top {
+            continue;
+        }
+        let Some(layer) = dict_f64(&dict, unsafe { kCGWindowLayer }).filter(|&value| {
+            (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) && value.fract() == 0.0
+        }) else {
+            return true;
+        };
+        let Some(owner) = dict_f64(&dict, unsafe { kCGWindowOwnerPID }).filter(|&value| {
+            (1.0..=f64::from(i32::MAX)).contains(&value) && value.fract() == 0.0
+        }) else {
+            return true;
+        };
+        if layer < 0.0 || (owner == our_pid && layer == trail_layer) {
+            continue;
+        }
+        let Some(alpha) = dict_f64(&dict, unsafe { kCGWindowAlpha }).filter(|value| (0.0..=1.0).contains(value)) else {
+            return true;
+        };
+        if alpha == 0.0 {
+            continue;
+        }
+        let covers_target = x <= left + 2.0 && y <= top + 2.0
+            && x + w >= left + width - 2.0 && y + h >= top + height - 2.0;
+        // High-layer system chrome that cannot cover the screen doesn't consume the app budget.
+        if layer <= 19.0 {
+            candidates += 1;
+        }
+        if covers_target || candidates > MAX_TRAIL_WINDOWS_ON_DISPLAY {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn trail_environment() -> PlatformSample {
@@ -1132,6 +1192,90 @@ mod tests {
             left_reserved: 0.0,
             right_reserved: 0.0,
         }
+    }
+
+    fn trail_window(id: i32, rect: Rect, omit: Option<&str>) -> CFType {
+        let (x, y, w, h) = rect;
+        let bounds = CFDictionary::from_CFType_pairs(&[
+            (CFString::new("X"), CFNumber::from(x)),
+            (CFString::new("Y"), CFNumber::from(y)),
+            (CFString::new("Width"), CFNumber::from(w)),
+            (CFString::new("Height"), CFNumber::from(h)),
+        ]);
+        let mut fields = Vec::new();
+        for (key, value) in [
+            ("kCGWindowNumber", CFNumber::from(id).as_CFType()),
+            ("kCGWindowBounds", bounds.as_CFType()),
+            ("kCGWindowLayer", CFNumber::from(0).as_CFType()),
+            ("kCGWindowOwnerPID", CFNumber::from(i32::MAX).as_CFType()),
+            ("kCGWindowAlpha", CFNumber::from(1.0).as_CFType()),
+        ] {
+            if Some(key) != omit {
+                fields.push((CFString::new(key), value));
+            }
+        }
+        CFDictionary::from_CFType_pairs(&fields).as_CFType()
+    }
+
+    fn assert_trail_window_scan(windows: Vec<CFType>, expected_count: u32, blocked: bool) {
+        let info = CFArray::from_CFTypes(&windows).into_untyped();
+        crate::snow::assert_fullscreen_probe_on_pointer_route(host(), |host| {
+            trail_windows_blocked(
+                (host.logical_x, host.logical_y, host.screen_w, host.screen_h),
+                (0..expected_count).map(|index| index + 1),
+                &info,
+            )
+        }, blocked);
+    }
+
+    #[test]
+    fn trail_fullscreen_finds_the_target_after_more_than_24_other_display_windows() {
+        let host = host();
+        let other_display = (host.logical_x + host.screen_w, host.logical_y, 100.0, 100.0);
+        let mut windows = (1..=40).map(|id| {
+            // With valid off-display bounds, these are irrelevant even without app metadata.
+            trail_window(id, other_display, Some("kCGWindowOwnerPID"))
+        }).collect::<Vec<_>>();
+        assert_trail_window_scan(windows.clone(), 40, false);
+        windows.push(trail_window(41, (host.logical_x, host.logical_y, host.screen_w, host.screen_h), None));
+        assert_trail_window_scan(windows, 41, true);
+    }
+
+    #[test]
+    fn trail_fullscreen_fails_closed_on_target_or_global_scan_truncation() {
+        let host = host();
+        let small = (host.logical_x + 10.0, host.logical_y + 10.0, 100.0, 100.0);
+        let limit = MAX_TRAIL_WINDOWS_ON_DISPLAY as u32;
+        let windows = (1..=limit + 1).map(|id| trail_window(id as i32, small, None)).collect::<Vec<_>>();
+        assert_trail_window_scan(windows[..limit as usize].to_vec(), limit, false);
+        assert_trail_window_scan(windows, limit + 1, true);
+        let count = crate::snow::MAX_SCANNED_WINDOWS as u32 + 1;
+        let off_display = (host.logical_x + host.screen_w, host.logical_y, 100.0, 100.0);
+        let windows = (1..=count).map(|id| trail_window(id as i32, off_display, None)).collect();
+        assert_trail_window_scan(windows, count, true);
+        assert_trail_window_scan(vec![trail_window(1, small, None)], 2, true);
+    }
+
+    #[test]
+    fn trail_fullscreen_fails_closed_on_missing_or_malformed_window_metadata() {
+        let host = host();
+        let small = (host.logical_x + 10.0, host.logical_y + 10.0, 100.0, 100.0);
+        for key in ["kCGWindowBounds", "kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowAlpha"] {
+            assert_trail_window_scan(vec![trail_window(1, small, Some(key))], 1, true);
+        }
+        assert_trail_window_scan(vec![trail_window(1, (f64::NAN, small.1, small.2, small.3), None)], 1, true);
+        assert_trail_window_scan(vec![trail_window(2, small, None)], 1, true);
+    }
+
+    #[test]
+    fn trail_fullscreen_allows_a_complete_non_fullscreen_target() {
+        let host = host();
+        let maximized = (
+            host.logical_x, host.logical_y + host.work_area_top,
+            host.screen_w, host.screen_h - host.work_area_top,
+        );
+        let small = (host.logical_x + 10.0, host.logical_y + 100.0, 150.0, 200.0);
+        assert_trail_window_scan(vec![trail_window(1, maximized, None), trail_window(2, small, None)], 2, false);
     }
 
     #[test]

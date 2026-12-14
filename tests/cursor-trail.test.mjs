@@ -80,7 +80,7 @@ test("all seven IP themes are distinct and auto follows applied cursor, then pet
 
 test("a busy cursor overwrites the oldest pooled particles and rings and only schedules one frame", () => {
   const fake = fixture();
-  fake.layer.configure({ enabled: true, intensity: "vivid" });
+  fake.layer.configure({ enabled: true, clickRipple: true, intensity: "vivid" });
   for (let i = 0; i < 1000; i++) {
     fake.at(i * 0.14);
     fake.layer.move(point(10 + i % 240, 40 + (i % 2) * 100));
@@ -99,7 +99,7 @@ test("a busy cursor overwrites the oldest pooled particles and rings and only sc
 
 test("a quiet cursor clears its last dirty region and has no queued frames by 500 ms", () => {
   const fake = fixture();
-  fake.layer.configure({ enabled: true });
+  fake.layer.configure({ enabled: true, clickRipple: true });
   fake.layer.move(point(70, 90));
   fake.layer.click({ x: 70, y: 90, button: "primary" });
   fake.render(16);
@@ -116,7 +116,7 @@ test("a quiet cursor clears its last dirty region and has no queued frames by 50
 
 test("ClearTrail cancels rAF, drops both pools, and erases the canvas immediately", () => {
   const fake = fixture();
-  fake.layer.configure({ enabled: true });
+  fake.layer.configure({ enabled: true, clickRipple: true });
   fake.layer.move(point(42, 22));
   fake.layer.click({ x: 42, y: 22, button: "secondary" });
   fake.render(16);
@@ -130,7 +130,7 @@ test("ClearTrail cancels rAF, drops both pools, and erases the canvas immediatel
 
 test("reduced motion stops active drawing and rejects new movement and clicks until changed", () => {
   const fake = fixture();
-  fake.layer.configure({ enabled: true });
+  fake.layer.configure({ enabled: true, clickRipple: true });
   fake.layer.move(point(40, 42));
   fake.render(16);
   fake.motion.set(true);
@@ -152,13 +152,16 @@ test("disabled, malformed and off-screen input never draws; a disabled ripple ca
   fake.layer.move(point(41, 42));
   fake.layer.click({ x: 41, y: 42, button: "primary" });
   assert.equal(fake.atlases, 0);
-  fake.layer.configure({ enabled: true, clickRipple: false });
-  fake.layer.click({ x: 10, y: 10, button: "primary" });
+  for (const clickRipple of [undefined, false, "true"]) {
+    fake.layer.configure({ enabled: true, clickRipple });
+    fake.layer.click({ x: 10, y: 10, button: "primary" });
+    assert.equal(fake.frames.size, 0);
+  }
   fake.layer.move(point(NaN, 1));
   fake.layer.move(point(300, 2));
   fake.layer.move(point(2, Infinity));
   assert.equal(fake.frames.size, 0);
-  fake.layer.configure({ enabled: true });
+  fake.layer.configure({ enabled: true, clickRipple: true });
   fake.layer.click({ x: 50, y: 50, button: "space" });
   assert.equal(fake.frames.size, 0);
   fake.layer.move(point(2, 2));
@@ -217,7 +220,11 @@ test("Cursor Studio has independent accessible controls, no native dialogs, and 
   const page = read("src/cursor-studio.html");
   const js = read("src/cursor-studio.js") + read("src/cursor-trail.js");
   assert.match(page, /桌面全局拖尾与点击特效/);
-  assert.match(page, /静止自动休眠 0% 占用 · 密码框与全屏自动隐身/);
+  assert.match(page, /静止自动休眠 0% 占用 · 系统安全输入 \/ 隐私模式 \/ 全屏自动隐身/);
+  assert.doesNotMatch(page, /id="cursor-trail-ripple"[^>]*\bchecked\b/);
+  assert.deepEqual(DEFAULT_TRAIL_CONFIG, {
+    enabled: false, clickRipple: false, intensity: "soft", theme: "auto",
+  });
   assert.match(page, /role="switch" id="cursor-trail-enabled"[^>]*disabled/);
   assert.match(page, /role="status" aria-live="polite" hidden/);
   assert.doesNotMatch(js, /\b(?:alert|confirm|prompt)\s*\(/);
@@ -248,7 +255,7 @@ test("Cursor Studio has independent accessible controls, no native dialogs, and 
   reject(new Error("write refused"));
   await attempt;
   assert.equal(enabled.checked, false);
-  assert.equal(ripple.checked, true);
+  assert.equal(ripple.checked, false);
   assert.equal(soft.checked, true);
   assert.equal(theme.value, "auto");
   assert.equal(options.disabled, true);
@@ -263,4 +270,11 @@ test("Cursor Studio has independent accessible controls, no native dialogs, and 
   assert.deepEqual(requests, Array(2).fill({
     cmd: "set_cursor_trail_config", config: { ...DEFAULT_TRAIL_CONFIG, enabled: true },
   }));
+  ripple.checked = true;
+  const optIn = change({ target: ripple });
+  const optedIn = { ...DEFAULT_TRAIL_CONFIG, enabled: true, clickRipple: true };
+  assert.deepEqual(requests.at(-1), { cmd: "set_cursor_trail_config", config: optedIn });
+  resolve(optedIn);
+  await optIn;
+  assert.equal(ripple.checked, true);
 });

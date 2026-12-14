@@ -56,7 +56,7 @@ impl Default for CursorTrailConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            click_ripple: true,
+            click_ripple: false,
             intensity: TrailIntensity::Soft,
             theme: TrailTheme::Auto,
         }
@@ -67,7 +67,7 @@ impl CursorTrailConfig {
     fn normalize(value: &Value) -> Self {
         Self {
             enabled: value["enabled"].as_bool().unwrap_or(false),
-            click_ripple: value["clickRipple"].as_bool().unwrap_or(true),
+            click_ripple: value["clickRipple"].as_bool().unwrap_or(false),
             intensity: serde_json::from_value(value["intensity"].clone()).unwrap_or_default(),
             theme: serde_json::from_value(value["theme"].clone()).unwrap_or_default(),
         }
@@ -146,11 +146,33 @@ impl OverlayMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum PointerButton {
     Primary,
     Secondary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerEventKind {
+    Move,
+    Down(PointerButton),
+    Up(PointerButton),
+}
+
+impl PointerEventKind {
+    pub(crate) fn button_edge(self) -> Option<(&'static str, &'static str, Option<bool>)> {
+        let (button, down) = match self {
+            Self::Move => return None,
+            Self::Down(button) => (button, true),
+            Self::Up(button) => (button, false),
+        };
+        let kind = if down { "mousedown" } else { "mouseup" };
+        Some(match button {
+            PointerButton::Primary => (kind, "left", Some(down)),
+            PointerButton::Secondary => (kind, "right", None),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -176,6 +198,10 @@ mod tests {
 
     #[test]
     fn trail_config_strict_types_and_canonical_theme_round_trip() {
+        let defaults = json!({"enabled": false, "clickRipple": false, "intensity": "soft", "theme": "auto"});
+        assert_eq!(serde_json::to_value(CursorTrailConfig::default()).unwrap(), defaults);
+        assert_eq!(CursorTrailConfig::from_ipc(&json!({})).unwrap(), CursorTrailConfig::default());
+        assert!(CursorTrailConfig::from_ipc(&json!({"clickRipple": true})).unwrap().click_ripple);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cursor-trail.json");
         assert_eq!(load_config_at(&path), CursorTrailConfig::default());

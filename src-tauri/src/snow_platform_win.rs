@@ -671,34 +671,61 @@ fn quns_fullscreen() -> bool {
     }
 }
 
-pub(crate) type TrailContext = ();
-
-pub(crate) fn trail_context() -> Option<TrailContext> {
-    Some(())
+pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
+    if host_monitor(host).is_none() || unsafe { SHQueryUserNotificationState() }
+        .map_or(true, |state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+    {
+        return true;
+    }
+    // A fullscreen window on the target monitor need not be the foreground window.
+    let mut scan = TrailWindowScan { host, inspected: 0, blocked: false };
+    let listed = unsafe {
+        EnumWindows(Some(check_trail_window), LPARAM(&mut scan as *mut TrailWindowScan<'_> as isize))
+    };
+    scan.blocked || listed.is_err()
 }
 
-pub(crate) fn trail_fullscreen(host: &BoundDisplay, _: &TrailContext) -> bool {
-    if quns_fullscreen() {
-        return true;
-    }
-    let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd.is_invalid() {
-        return true;
-    }
-    // Only inspect the foreground HWND; never enumerate windows or taskbars for the trail.
-    let class = WindowClass::read(hwnd);
-    if class.len == 0 {
-        return true;
-    }
-    if ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"].iter().any(|name| class.is(name)) {
+struct TrailWindowScan<'a> {
+    host: &'a BoundDisplay,
+    inspected: usize,
+    blocked: bool,
+}
+
+unsafe extern "system" fn check_trail_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let scan = &mut *(lparam.0 as *mut TrailWindowScan<'_>);
+    scan.inspected += 1;
+    scan.blocked = scan.inspected > crate::snow::MAX_SCANNED_WINDOWS
+        || match catch_unwind(AssertUnwindSafe(|| trail_window_blocks(hwnd, scan.host))) {
+            Ok(blocked) => blocked,
+            Err(payload) => {
+                std::mem::forget(payload);
+                true
+            }
+        };
+    BOOL(i32::from(!scan.blocked))
+}
+
+fn trail_window_blocks(hwnd: HWND, host: &BoundDisplay) -> bool {
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } {
         return false;
     }
-    frame_rect(hwnd).map_or(true, |rect| {
-        f64::from(rect.left) <= host.phys_x + 2.0
-            && f64::from(rect.top) <= host.phys_y + 2.0
-            && f64::from(rect.right) >= host.phys_x + host.phys_w - 2.0
-            && f64::from(rect.bottom) >= host.phys_y + host.phys_h - 2.0
-    })
+    let Some(rect) = frame_rect(hwnd).filter(|rect| rect.right > rect.left && rect.bottom > rect.top) else {
+        return true;
+    };
+    let covers_target = f64::from(rect.left) <= host.phys_x + 2.0
+        && f64::from(rect.top) <= host.phys_y + 2.0
+        && f64::from(rect.right) >= host.phys_x + host.phys_w - 2.0
+        && f64::from(rect.bottom) >= host.phys_y + host.phys_h - 2.0;
+    if !covers_target {
+        return false;
+    }
+    let class = WindowClass::read(hwnd);
+    if class.is(OVERLAY_CLASS) && window_pid(hwnd) == std::process::id() {
+        return false;
+    }
+    let shell = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"]
+        .iter().any(|name| class.is(name));
+    !shell && is_cloaked(hwnd) != Some(true)
 }
 
 pub(crate) fn trail_environment() -> PlatformSample {

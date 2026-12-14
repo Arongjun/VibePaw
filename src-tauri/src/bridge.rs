@@ -301,6 +301,7 @@ pub struct BridgeSnapshot {
 pub struct BridgeState {
     port: AtomicU16,
     shield_active: AtomicBool,
+    privacy_active: AtomicBool,
     shield_generation: AtomicU64,
     access: OnceLock<BridgeAccess>,
     agent_api: Mutex<AgentApiConfig>,
@@ -330,6 +331,7 @@ impl BridgeState {
         Self {
             port: AtomicU16::new(DEFAULT_PORT),
             shield_active: AtomicBool::new(false),
+            privacy_active: AtomicBool::new(false),
             shield_generation: AtomicU64::new(0),
             access: OnceLock::new(),
             agent_api: Mutex::new(AgentApiConfig {
@@ -676,6 +678,22 @@ impl BridgeState {
         self.shield_active.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_privacy_active(&self) -> bool {
+        self.privacy_active.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn with_open_trail_input(&self, send: impl FnOnce()) -> bool {
+        let Ok(snap) = self.snapshot.lock() else {
+            return false;
+        };
+        if snap.shield || snap.privacy {
+            return false;
+        }
+        // Serialize the final Channel send with privacy transitions and their ClearTrail.
+        send();
+        true
+    }
+
     pub fn shield_generation(&self) -> u64 {
         self.shield_generation.load(Ordering::Acquire)
     }
@@ -805,6 +823,15 @@ impl BridgeState {
             snap.privacy = enabled;
             snap.public_keys_down.clear();
             snap.names_visible_since = Some(Instant::now());
+            if enabled {
+                self.privacy_active.store(true, Ordering::Release);
+            }
+            self.shield_generation.fetch_add(1, Ordering::Release);
+            if !enabled {
+                self.privacy_active.store(false, Ordering::Release);
+            } else if let Some(app) = app {
+                crate::snow::clear_private_trail(app);
+            }
         }
         if let Some(app) = app {
             crate::emit_pet_mcp(
