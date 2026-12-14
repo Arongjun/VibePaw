@@ -48,10 +48,10 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW,
-    GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
-    DEVICE_NOTIFY_CALLBACK, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK, HWND_MESSAGE,
-    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
+    GetWindowThreadProcessId, KillTimer, RealGetWindowClassW, SetTimer, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, DEVICE_NOTIFY_CALLBACK, EVENT_OBJECT_FOCUS,
+    EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK,
+    HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
@@ -115,16 +115,22 @@ fn native_password_edit(hwnd: HWND) -> bool {
     if len <= 0 || len as usize >= buf.len() - 1 {
         return true;
     }
-    let class = &buf[..len as usize];
     let ascii_eq = |part: &[u16], expected: &[u8]| {
         part.len() == expected.len() && part.iter().zip(expected).all(|(&unit, byte)| {
             u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(byte))
         })
     };
-    let is_edit = ascii_eq(class, b"edit")
-        || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
-        || class.windows(6).any(|part| ascii_eq(part, b".edit."));
-    if !is_edit {
+    let is_edit = |class: &[u16]| {
+        ascii_eq(class, b"edit")
+            || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
+            || class.windows(6).any(|part| ascii_eq(part, b".edit."))
+    };
+    let registered_edit = is_edit(&buf[..len as usize]);
+    let real_len = unsafe { RealGetWindowClassW(hwnd, &mut buf) } as usize;
+    if real_len == 0 || real_len >= buf.len() - 1 {
+        return true;
+    }
+    if !registered_edit && !is_edit(&buf[..real_len]) {
         return false;
     }
     let style = unsafe {
@@ -1393,7 +1399,10 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_POPUP};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassInfoExW, RegisterClassExW, SetWindowLongW, UnregisterClassW, CS_GLOBALCLASS,
+        WINDOW_STYLE, WNDCLASSEXW, WS_POPUP,
+    };
 
     struct TestEdit(HWND);
 
@@ -1449,6 +1458,48 @@ mod tests {
             || check_trail_capture_focus(|| focus),
         );
         assert!(check_trail_capture_focus(|| FocusStamp { focused: 0, ..focus }).is_none());
+    }
+
+    #[test]
+    fn queued_move_and_down_from_a_superclassed_password_edit_are_cleared() {
+        const CLASS_NAME: PCWSTR = w!("VibePawTestSuperEdit");
+        struct RegisteredClass(HINSTANCE);
+        impl Drop for RegisteredClass {
+            fn drop(&mut self) {
+                let _ = unsafe { UnregisterClassW(CLASS_NAME, self.0) };
+            }
+        }
+
+        let module = HINSTANCE(unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap().0);
+        let mut class = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetClassInfoExW(None, w!("Edit"), &mut class) }.expect("clone the Win32 edit class");
+        class.hInstance = module;
+        class.lpszClassName = CLASS_NAME;
+        class.style.0 &= !CS_GLOBALCLASS.0;
+        assert_ne!(unsafe { RegisterClassExW(&class) }, 0, "register the cloned edit class");
+        let _registered = RegisteredClass(module);
+        let edit = TestEdit(unsafe {
+            CreateWindowExW(
+                Default::default(), CLASS_NAME, PCWSTR::null(),
+                WS_POPUP | WINDOW_STYLE(ES_PASSWORD as u32), 0, 0, 100, 20, None, None, module, None,
+            ).expect("create a hidden superclassed edit control")
+        });
+        let mut buf = [0u16; 256];
+        let len = unsafe { GetClassNameW(edit.0, &mut buf) } as usize;
+        assert_eq!(&buf[..len], unsafe { CLASS_NAME.as_wide() });
+        let len = unsafe { RealGetWindowClassW(edit.0, &mut buf) } as usize;
+        assert!(String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("edit"));
+
+        let HWND(raw) = edit.0;
+        let hwnd = raw as usize;
+        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
+        crate::snow::assert_password_capture_drops_queued_pointer(
+            |enabled| edit.set_password(enabled),
+            || check_trail_capture_focus(|| focus),
+        );
     }
 
     #[test]
