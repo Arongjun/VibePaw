@@ -88,7 +88,7 @@ fn check_trail_capture_focus(read_focus: impl Fn() -> FocusStamp) -> Option<Capt
     let generation = trail_focus_generation();
     let focus = read_focus();
     (focus.foreground != 0
-        && !native_password_edit(HWND(focus.focused as _))
+        && !native_trail_password_blocked(HWND(focus.focused as _))
         && focus == read_focus()
         && generation == trail_focus_generation())
     .then_some(generation)
@@ -102,42 +102,34 @@ pub(crate) fn trail_input_blocked(captured: Option<CaptureFocus>) -> bool {
         || captured.is_some_and(|captured| captured != trail_focus_generation())
         || {
             let focus = focus_stamp();
-            focus.foreground == 0 || native_password_edit(HWND(focus.focused as _))
+            focus.foreground == 0 || native_trail_password_blocked(HWND(focus.focused as _))
         }
 }
 
-fn native_password_edit(hwnd: HWND) -> bool {
+fn native_trail_password_blocked(hwnd: HWND) -> bool {
     if hwnd.is_invalid() {
         return true;
     }
-    let mut buf = [0u16; 256];
-    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if len <= 0 || len as usize >= buf.len() - 1 {
+    let mut registered = [0u16; 256];
+    let len = unsafe { GetClassNameW(hwnd, &mut registered) };
+    if len <= 0 || len as usize >= registered.len() - 1 {
         return true;
     }
-    let ascii_eq = |part: &[u16], expected: &[u8]| {
-        part.len() == expected.len() && part.iter().zip(expected).all(|(&unit, byte)| {
-            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(byte))
-        })
-    };
-    let is_edit = |class: &[u16]| {
-        ascii_eq(class, b"edit")
-            || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
-            || class.windows(6).any(|part| ascii_eq(part, b".edit."))
-    };
-    let registered_edit = is_edit(&buf[..len as usize]);
-    let real_len = unsafe { RealGetWindowClassW(hwnd, &mut buf) } as usize;
-    if real_len == 0 || real_len >= buf.len() - 1 {
+    let mut real = [0u16; 256];
+    let real_len = unsafe { RealGetWindowClassW(hwnd, &mut real) } as usize;
+    if real_len == 0 || real_len >= real.len() - 1 {
         return true;
-    }
-    if !registered_edit && !is_edit(&buf[..real_len]) {
-        return false;
     }
     let style = unsafe {
         SetLastError(ERROR_SUCCESS);
         GetWindowLongW(hwnd, GWL_STYLE)
     };
-    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS) || style & ES_PASSWORD != 0
+    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS)
+        || crate::snow::windows_trail_password_style_blocked(
+            style & ES_PASSWORD != 0,
+            &registered[..len as usize],
+            &real[..real_len],
+        )
 }
 
 fn focus_stamp() -> FocusStamp {
@@ -1400,29 +1392,43 @@ mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassInfoExW, RegisterClassExW, SetWindowLongW, UnregisterClassW, CS_GLOBALCLASS,
-        WINDOW_STYLE, WNDCLASSEXW, WS_POPUP,
+        GetClassInfoExW, RegisterClassExW, SetWindowLongW, UnregisterClassW, BS_AUTOCHECKBOX,
+        BS_LEFTTEXT, CS_GLOBALCLASS, WINDOW_STYLE, WNDCLASSEXW, WS_CHILD, WS_POPUP,
     };
 
-    struct TestEdit(HWND);
+    struct TestWindow(HWND);
 
-    impl TestEdit {
-        fn hidden() -> Self {
+    impl TestWindow {
+        fn hidden(
+            class: PCWSTR,
+            style: WINDOW_STYLE,
+            parent: Option<HWND>,
+            module: Option<HINSTANCE>,
+        ) -> Self {
             Self(unsafe {
                 CreateWindowExW(
-                    Default::default(), w!("Edit"), PCWSTR::null(), WS_POPUP,
-                    0, 0, 100, 20, None, None, None, None,
-                ).expect("create a hidden Win32 edit control")
+                    Default::default(), class, PCWSTR::null(), style,
+                    0, 0, 100, 20, parent.unwrap_or_default(), None, module.unwrap_or_default(), None,
+                ).expect("create a hidden Win32 test window")
             })
         }
 
+        fn focus(&self, root: HWND) -> FocusStamp {
+            let HWND(focused) = self.0;
+            FocusStamp { foreground: root.0 as usize, focused: focused as usize }
+        }
+
         fn set_password(&self, enabled: bool) {
-            let style = WS_POPUP.0 as i32 | if enabled { ES_PASSWORD } else { 0 };
-            assert_ne!(unsafe { SetWindowLongW(self.0, GWL_STYLE, style) }, 0);
+            let old_style = unsafe { GetWindowLongW(self.0, GWL_STYLE) };
+            assert_ne!(old_style, 0);
+            let new_style = (old_style & !ES_PASSWORD) | if enabled { ES_PASSWORD } else { 0 };
+            assert_eq!(unsafe { SetWindowLongW(self.0, GWL_STYLE, new_style) }, old_style);
+            let style = unsafe { GetWindowLongW(self.0, GWL_STYLE) };
+            assert_eq!(style & ES_PASSWORD != 0, enabled);
         }
     }
 
-    impl Drop for TestEdit {
+    impl Drop for TestWindow {
         fn drop(&mut self) {
             let _ = unsafe { DestroyWindow(self.0) };
         }
@@ -1440,18 +1446,16 @@ mod tests {
 
     #[test]
     fn native_edit_password_style_is_read_again_on_the_same_hwnd() {
-        let edit = TestEdit::hidden();
-        assert!(!native_password_edit(edit.0));
+        let edit = TestWindow::hidden(w!("Edit"), WS_POPUP, None, None);
+        assert!(!native_trail_password_blocked(edit.0));
         edit.set_password(true);
-        assert!(native_password_edit(edit.0));
+        assert!(native_trail_password_blocked(edit.0));
     }
 
     #[test]
     fn queued_move_and_down_captured_at_a_native_password_edit_never_reach_the_overlay() {
-        let edit = TestEdit::hidden();
-        let HWND(raw) = edit.0;
-        let hwnd = raw as usize;
-        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
+        let edit = TestWindow::hidden(w!("Edit"), WS_POPUP, None, None);
+        let focus = edit.focus(edit.0);
         // Supply a stable focus snapshot without changing the user's foreground window.
         crate::snow::assert_password_capture_drops_queued_pointer(
             |enabled| edit.set_password(enabled),
@@ -1481,25 +1485,39 @@ mod tests {
         class.style.0 &= !CS_GLOBALCLASS.0;
         assert_ne!(unsafe { RegisterClassExW(&class) }, 0, "register the cloned edit class");
         let _registered = RegisteredClass(module);
-        let edit = TestEdit(unsafe {
-            CreateWindowExW(
-                Default::default(), CLASS_NAME, PCWSTR::null(),
-                WS_POPUP | WINDOW_STYLE(ES_PASSWORD as u32), 0, 0, 100, 20, None, None, module, None,
-            ).expect("create a hidden superclassed edit control")
-        });
-        let mut buf = [0u16; 256];
-        let len = unsafe { GetClassNameW(edit.0, &mut buf) } as usize;
-        assert_eq!(&buf[..len], unsafe { CLASS_NAME.as_wide() });
-        let len = unsafe { RealGetWindowClassW(edit.0, &mut buf) } as usize;
-        assert!(String::from_utf16_lossy(&buf[..len]).eq_ignore_ascii_case("edit"));
 
-        let HWND(raw) = edit.0;
-        let hwnd = raw as usize;
-        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
-        crate::snow::assert_password_capture_drops_queued_pointer(
-            |enabled| edit.set_password(enabled),
-            || check_trail_capture_focus(|| focus),
+        let root = TestWindow::hidden(w!("Static"), WS_POPUP, None, None);
+        for (style, parent) in [(WS_POPUP, None), (WS_CHILD, Some(root.0))] {
+            let edit = TestWindow::hidden(
+                CLASS_NAME, style | WINDOW_STYLE(ES_PASSWORD as u32), parent, Some(module),
+            );
+            let mut buf = [0u16; 256];
+            let len = unsafe { GetClassNameW(edit.0, &mut buf) };
+            assert!(len > 0 && (len as usize) < buf.len() - 1);
+            assert_eq!(&buf[..len as usize], unsafe { CLASS_NAME.as_wide() });
+            // A re-registered Edit can have no intrinsic USER32 window type under ComCtl32 v6.
+            let len = unsafe { RealGetWindowClassW(edit.0, &mut buf) } as usize;
+            assert!(len > 0 && len < buf.len() - 1);
+            assert_ne!(unsafe { GetWindowLongW(edit.0, GWL_STYLE) } & ES_PASSWORD, 0);
+
+            let focus = edit.focus(parent.unwrap_or(edit.0));
+            crate::snow::assert_password_capture_drops_queued_pointer(
+                |enabled| edit.set_password(enabled),
+                || check_trail_capture_focus(|| focus),
+            );
+        }
+    }
+
+    #[test]
+    fn standard_non_edit_style_bit_does_not_block_trail_capture() {
+        let root = TestWindow::hidden(w!("Static"), WS_POPUP, None, None);
+        let button = TestWindow::hidden(
+            w!("Button"), WS_CHILD | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_LEFTTEXT) as u32),
+            Some(root.0), None,
         );
+        assert_ne!(unsafe { GetWindowLongW(button.0, GWL_STYLE) } & ES_PASSWORD, 0);
+        let focus = button.focus(root.0);
+        assert!(check_trail_capture_focus(|| focus).is_some());
     }
 
     #[test]

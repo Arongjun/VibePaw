@@ -1754,6 +1754,28 @@ fn sibling_handle<R: tauri::Runtime>(win: &WebviewWindow<R>) -> Option<SiblingHa
     return Some(raw);
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_capture_exclusions(
+    inner: &mut Inner,
+    taskbar_exclusions: impl FnOnce(&BoundDisplay) -> Option<Vec<SnowRect>>,
+    pointer_allowed: impl FnOnce(&BoundDisplay, &[SnowRect]) -> bool,
+) -> Vec<SnowRect> {
+    let exclusions = if inner.config.enabled && inner.watchdog.capture {
+        inner.bound.as_ref().and_then(|host| {
+            let mut exclusions = taskbar_exclusions(host)?;
+            // Refresh the taskbar without dropping the configured icon gutters.
+            append_desktop_icon_exclusions(&inner.config, host, &mut exclusions);
+            pointer_allowed(host, &exclusions).then_some(exclusions)
+        })
+    } else {
+        None
+    };
+    if inner.watchdog.capture && exclusions.is_none() {
+        inner.watchdog.note_hit(false, false);
+    }
+    exclusions.unwrap_or_default()
+}
+
 // Call only in a main-thread transaction, with the inner state locked through presentation.
 fn sync_window(
     app: &AppHandle,
@@ -1765,23 +1787,17 @@ fn sync_window(
         return Ok(()); // The same HWND stays hidden until a new explicit request.
     }
     #[cfg(target_os = "windows")]
-    let exclusions = if inner.config.enabled && inner.watchdog.capture {
-        inner.bound.as_ref().and_then(|host| native::taskbar_geometry(host).map(|geometry| (host, geometry.exclusions)))
-            .filter(|(host, exclusions)| native::capture_pointer_allowed(host, exclusions))
-            .map(|(_, exclusions)| exclusions)
-    } else {
-        None
-    };
-    #[cfg(target_os = "windows")]
-    if inner.watchdog.capture && exclusions.is_none() {
-        inner.watchdog.note_hit(false, false);
-    }
+    let exclusions = windows_capture_exclusions(
+        inner,
+        |host| native::taskbar_geometry(host).map(|geometry| geometry.exclusions),
+        native::capture_pointer_allowed,
+    );
     let Some(mut desired) = native_state(inner, overlay.created_generation) else {
         return Ok(());
     };
     #[cfg(target_os = "windows")]
     {
-        desired.exclusions = exclusions.unwrap_or_default();
+        desired.exclusions = exclusions;
     }
     desired.raised_siblings = SIBLINGS.map(|label| {
         app.get_webview_window(label)
@@ -2825,6 +2841,25 @@ impl SurfaceTracker {
     }
 }
 
+fn append_desktop_icon_exclusions(
+    config: &SnowSceneConfig,
+    host: &BoundDisplay,
+    exclusions: &mut Vec<SnowRect>,
+) {
+    if !config.enabled || config.desktop_icon_space == 0 {
+        return;
+    }
+    let w = (host.screen_w * 0.22).floor().min(288.0);
+    if w > 0.0 {
+        if config.desktop_icon_space & 1 != 0 {
+            exclusions.push(SnowRect { x: 0.0, y: 0.0, w, h: host.screen_h });
+        }
+        if config.desktop_icon_space & 2 != 0 {
+            exclusions.push(SnowRect { x: host.screen_w - w, y: 0.0, w, h: host.screen_h });
+        }
+    }
+}
+
 impl Inner {
     fn accept_sample(
         &mut self,
@@ -2833,17 +2868,8 @@ impl Inner {
         now: Instant,
         ts_ms: u64,
     ) -> TickOutcome {
-        if cfg!(target_os = "windows") && self.config.enabled && self.config.desktop_icon_space != 0 {
-            let mode = self.config.desktop_icon_space;
-            let w = (host.screen_w * 0.22).floor().min(288.0);
-            if w > 0.0 {
-                if mode & 1 != 0 {
-                    sample.interaction_exclusions.push(SnowRect { x: 0.0, y: 0.0, w, h: host.screen_h });
-                }
-                if mode & 2 != 0 {
-                    sample.interaction_exclusions.push(SnowRect { x: host.screen_w - w, y: 0.0, w, h: host.screen_h });
-                }
-            }
+        if cfg!(target_os = "windows") {
+            append_desktop_icon_exclusions(&self.config, &host, &mut sample.interaction_exclusions);
         }
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
         if self.trail.config.enabled {
@@ -2997,6 +3023,49 @@ pub(crate) struct TrailInput {
 }
 
 const TRAIL_INPUT_FRESHNESS: Duration = Duration::from_millis(220);
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_trail_password_style_blocked(
+    has_password_style_bit: bool,
+    registered: &[u16],
+    real: &[u16],
+) -> bool {
+    if !has_password_style_bit {
+        return false;
+    }
+    fn ascii_eq(class: &[u16], name: &[u8]) -> bool {
+        class.len() == name.len() && class.iter().zip(name).all(|(&unit, byte)| {
+            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(byte))
+        })
+    }
+    fn is_edit(class: &[u16]) -> bool {
+        ascii_eq(class, b"edit")
+            || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
+            || class.windows(6).any(|part| ascii_eq(part, b".edit."))
+    }
+    fn is_non_edit(class: &[u16]) -> bool {
+        const NON_EDITS: &[&[u8]] = &[
+            b"button", b"static", b"listbox", b"combolbox", b"combobox", b"comboboxex32",
+            b"scrollbar", b"mdiclient", b"#32770", b"#32768",
+            b"syslistview32", b"systreeview32", b"sysheader32", b"systabcontrol32",
+            b"toolbarwindow32", b"rebarwindow32", b"tooltips_class32", b"sysanimate32",
+            b"sysdatetimepick32", b"sysmonthcal32", b"sysipaddress32", b"syslink", b"syspager",
+            b"nativefontctl", b"msctls_hotkey32", b"msctls_progress32", b"msctls_statusbar32",
+            b"msctls_trackbar32", b"msctls_updown32",
+            b"chrome_renderwidgethosthwnd", b"mozillawindowclass",
+        ];
+        const CHROME_WIDGET: &[u8] = b"chrome_widgetwin_";
+        NON_EDITS.iter().any(|name| ascii_eq(class, name))
+            || (class.len() > CHROME_WIDGET.len()
+                && ascii_eq(&class[..CHROME_WIDGET.len()], CHROME_WIDGET)
+                && class[CHROME_WIDGET.len()..].iter().all(|unit| {
+                    (u16::from(b'0')..=u16::from(b'9')).contains(unit)
+                }))
+    }
+    // RealGetWindowClass can report the registered name for a superclass. Only a
+    // known non-edit can disambiguate 0x0020, and an edit match takes precedence.
+    is_edit(registered) || is_edit(real) || !(is_non_edit(registered) || is_non_edit(real))
+}
 
 #[cfg(target_os = "windows")]
 type TrailCaptureFocus = crate::focus_policy::CaptureFocus;
@@ -3997,7 +4066,6 @@ mod tests {
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             assert!(tx.try_send((kind, capture())).is_ok());
             set_password_style(false);
-            assert!(capture().is_some(), "fresh input can be stamped on the same HWND");
             assert_eq!(fixture.bridge.shield_generation(), generation);
 
             let (kind, stamp) = rx.try_recv().unwrap();
@@ -4006,7 +4074,62 @@ mod tests {
             fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
             assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{kind:?}");
             assert!(stamp.is_none());
+
+            let fresh = capture();
+            assert!(fresh.is_some(), "fresh input can be stamped on the same HWND");
+            let now = Instant::now();
+            fixture.route(&privacy, kind, fresh, now);
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            let events = fixture.drain();
+            assert_eq!(events.len(), 1, "{kind:?}");
+            let event = &events[0];
+            match kind {
+                PointerEventKind::Move => assert_eq!(event["type"], "pointer"),
+                PointerEventKind::Down(button) => {
+                    assert_eq!(event["type"], "pointerClick");
+                    assert_eq!(event["payload"]["button"], json!(button));
+                }
+                PointerEventKind::Up(_) => unreachable!(),
+            }
+            assert_eq!(event["payload"]["x"], 25.0);
+            assert_eq!(event["payload"]["y"], 30.0);
         }
+    }
+
+    #[test]
+    fn windows_trail_password_style_distinguishes_edits_from_style_collisions() {
+        let blocked = |bit_set, registered: &str, real: &str| {
+            windows_trail_password_style_blocked(
+                bit_set,
+                &registered.encode_utf16().collect::<Vec<_>>(),
+                &real.encode_utf16().collect::<Vec<_>>(),
+            )
+        };
+        for (registered, real) in [
+            ("VibePawTestSuperEdit", "VibePawTestSuperEdit"),
+            ("VibePawTestSuperEdit", "Edit"),
+            ("TEdit", "TEdit"),
+            ("TPasswordEdit", "TPasswordEdit"),
+            ("MyInput", "MyInput"),
+            ("Edit", "Static"),
+            ("Button", "eDiT"),
+            ("RichEdit50W", "Static"),
+            ("Static", "WindowsForms10.EDIT.app.0.example"),
+            ("msctls_custom", "msctls_custom"),
+            ("Chrome_WidgetWin_Custom", "Chrome_WidgetWin_Custom"),
+        ] {
+            assert!(blocked(true, registered, real), "{registered} / {real}");
+            assert!(!blocked(false, registered, real), "{registered} / {real}");
+        }
+        for class in [
+            "bUtToN", "STATIC", "ListBox", "ComboBox", "ScrollBar", "MDIClient",
+            "#32770", "#32768", "SysListView32", "SysTreeView32", "SysHeader32",
+            "SysTabControl32", "ToolbarWindow32", "ReBarWindow32", "msctls_trackbar32",
+            "Chrome_WidgetWin_0", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass",
+        ] {
+            assert!(!blocked(true, class, class), "{class}");
+        }
+        assert!(!blocked(true, "CustomList", "ListBox"));
     }
 
     #[test]
@@ -4311,29 +4434,77 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn desktop_icon_space_preserves_taskbar_exclusion_and_never_traps_icon_columns() {
         let cfg = apply_patch(&SnowSceneConfig::default(), &SnowSceneConfigPatch {
-            desktop_icon_space: Some(3.0), ..Default::default()
+            enabled: Some(true), desktop_icon_space: Some(3.0), ..Default::default()
         });
         assert_eq!(serde_json::to_value(&cfg).unwrap()["desktopIconSpace"], 3);
         let mut inner = Inner::new(cfg);
         let taskbar = SnowRect { x: 0.0, y: 875.0, w: 1470.0, h: 81.0 };
         let sample = || PlatformSample {
-            interaction_exclusions: vec![taskbar.clone()],
+            interaction_exclusions: vec![taskbar],
             ..Default::default()
         };
-        inner.accept_sample(test_host(), sample(), Instant::now(), 1);
-        let protected = &inner.last_sample.interaction_exclusions;
+        let host = test_host();
+        let mut protected = sample().interaction_exclusions;
+        append_desktop_icon_exclusions(&inner.config, &host, &mut protected);
         assert_eq!(protected.len(), 3);
+        assert_eq!(protected[0], taskbar);
         assert!(protected[0].contains(600.0, 900.0));
         assert!(protected[1].contains(100.0, 100.0));
         assert!(protected[2].contains(1400.0, 100.0));
         assert!(!protected.iter().any(|r| r.contains(735.0, 400.0)));
+
+        inner.accept_sample(host, sample(), Instant::now(), 1);
+        if cfg!(target_os = "windows") {
+            assert_eq!(inner.last_sample.interaction_exclusions, protected);
+        } else {
+            assert_eq!(inner.last_sample.interaction_exclusions, vec![taskbar]);
+        }
         inner.config.desktop_icon_space = 0;
         inner.accept_sample(test_host(), sample(), Instant::now(), 2);
         assert_eq!(inner.last_sample.interaction_exclusions, vec![taskbar]);
+    }
+
+    #[test]
+    fn windows_native_capture_uses_live_taskbar_and_icon_columns() {
+        let mut inner = Inner::new(SnowSceneConfig {
+            enabled: true, desktop_icon_space: 3, ..Default::default()
+        });
+        let now = Instant::now();
+        inner.accept_sample(test_host(), PlatformSample {
+            interaction_exclusions: vec![SnowRect { x: 0.0, y: 875.0, w: 1470.0, h: 81.0 }],
+            ..Default::default()
+        }, now, 1);
+        let hot_edge = SnowRect { x: 0.0, y: 0.0, w: 1470.0, h: 8.0 };
+        inner.watchdog.arm(now);
+        let capture_at = |inner: &mut Inner, x, y| {
+            inner.watchdog.note_hit(true, true);
+            assert!(inner.watchdog.capture);
+            windows_capture_exclusions(inner, |_| Some(vec![hot_edge]), |_, exclusions| {
+                !exclusions.iter().any(|r| r.contains(x, y))
+            })
+        };
+        assert_eq!(capture_at(&mut inner, 735.0, 900.0), [
+            hot_edge,
+            SnowRect { x: 0.0, y: 0.0, w: 288.0, h: 956.0 },
+            SnowRect { x: 1182.0, y: 0.0, w: 288.0, h: 956.0 },
+        ]);
+        assert!(inner.watchdog.capture);
+        for (x, y) in [(735.0, 1.0), (100.0, 100.0), (1400.0, 100.0)] {
+            assert!(capture_at(&mut inner, x, y).is_empty());
+            assert!(inner.watchdog.interactive && !inner.watchdog.capture);
+        }
+        inner.config.desktop_icon_space = 0;
+        assert_eq!(capture_at(&mut inner, 100.0, 100.0), [hot_edge]);
+        assert!(capture_at(&mut inner, 735.0, 1.0).is_empty());
+
+        inner.watchdog.note_hit(true, true);
+        assert!(windows_capture_exclusions(&mut inner, |_| None, |_, _| {
+            panic!("unverified taskbar geometry must not permit capture")
+        }).is_empty());
+        assert!(!inner.watchdog.capture);
     }
 
     #[test]
