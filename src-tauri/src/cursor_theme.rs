@@ -129,8 +129,10 @@ pub struct CursorPackPayload {
     pub states: Vec<CursorStateInput>,
 }
 
-/// Built-in animated cursor themes. `naiwa` ranks with the other pet packs.
-pub const CURSOR_THEME_IDS: &[&str] = &["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"];
+/// Append only: indices match SCHEME_NAMES and the Windows journal's saved values.
+pub const CURSOR_THEME_IDS: &[&str] = &[
+    "capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei",
+];
 
 pub fn accept_cursor_theme_id(raw: &str) -> Result<&'static str, String> {
     CURSOR_THEME_IDS
@@ -1290,6 +1292,30 @@ mod tests {
         assert!(validate_windows_frames(&payload).is_err());
     }
 
+    // Optional end-to-end export of real Cursor Studio payloads, without touching HKCU.
+    // Set VIBEPAW_CURSOR_FIXTURES to a directory of <pack-id>.json and run with --ignored.
+    #[test]
+    #[ignore = "requires local Windows payload fixtures from Cursor Studio"]
+    fn export_windows_cursor_pack_fixture() {
+        use std::{fs, path::PathBuf};
+
+        let root = PathBuf::from(std::env::var_os("VIBEPAW_CURSOR_FIXTURES").unwrap());
+        let out = root.join("ani");
+        fs::create_dir(&out).unwrap(); // Never overwrite a previous export.
+        for &theme in CURSOR_THEME_IDS {
+            let bytes = fs::read(root.join(format!("{theme}.json"))).unwrap();
+            let payload: CursorPackPayload = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload.pack_id, theme);
+            let frames = validate_windows_frames(&payload).unwrap();
+            assert_eq!(frames.len(), CURSOR_SLOTS.len());
+            let dir = out.join(theme);
+            fs::create_dir(&dir).unwrap();
+            for (slot, ani) in CURSOR_SLOTS.iter().zip(frames) {
+                fs::write(dir.join(slot.ani_filename), ani).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn encodes_valid_cur_header_and_hotspot() {
         let fake_png = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
@@ -1374,8 +1400,11 @@ mod tests {
     }
 
     #[test]
-    fn naiwa_cursor_theme_is_accepted_and_illegal_ids_are_rejected() {
-        for id in ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"] {
+    fn built_in_cursor_themes_are_accepted_and_illegal_ids_are_rejected() {
+        for id in [
+            "capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei",
+        ] {
+            assert!(persisted_cache_dir_ok(id, &format!("{id}_64px")));
             assert_eq!(accept_cursor_theme_id(id).unwrap(), id);
             assert_eq!(theme_cache_dir_name(id, 64).unwrap(), format!("{id}_64px"));
         }
@@ -1385,6 +1414,7 @@ mod tests {
             "naiwa ",
             "Naiwa",
             "unknown",
+            "cat", // Pet skin ID, not the cursor pack ID.
             "custom",
             ".",
             "..",

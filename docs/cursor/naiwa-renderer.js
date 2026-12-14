@@ -1033,3 +1033,5 @@ export function renderStateFramesPngBase64(stateId, sizePx, frameCount = 8, scra
 }
 
 export { buildCursorPackPayloadAsync };
+
+export { drawNaiwa };

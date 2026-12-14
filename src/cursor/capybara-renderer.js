@@ -1272,3 +1272,5 @@ export function drawCapybaraCursorFrame(ctx, stateId, frameIndex, sizePx = 128) 
   const f = ((frameIndex % 8) + 8) % 8;
   renderStickerFrame(ctx, sizePx, (sCtx) => drawStateCapybara(sCtx, stateId, f), PAL.white);
 }
+
+export { drawLulu };

@@ -35,6 +35,10 @@ const FILES = [
   "cursor/hellokitty-renderer.js",
   "cursor/usagi-renderer.js",
   "cursor/naiwa-renderer.js",
+  "cursor/winter-ribbon.js",
+  "cursor/citrus-custard.js",
+  "cursor/light-honey.js",
+  "cursor/moon-cat.js",
 ];
 
 const ROOT_FILES = [

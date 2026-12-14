@@ -1033,3 +1033,5 @@ export function drawHelloKittyCursorFrame(ctx, stateId, frameIndex, sizePx = 128
   const f = ((frameIndex % 8) + 8) % 8;
   renderStickerFrame(ctx, sizePx, (sCtx) => drawStateHelloKitty(sCtx, stateId, f), PAL.white);
 }
+
+export { drawHelloKitty };

@@ -50,10 +50,13 @@ function createRecordingContext() {
     globalAlpha: 1,
     save() { stack.push(m.slice()); },
     restore() { if (stack.length) m = stack.pop(); },
-    translate(x, y) { mul(1, 0, 0, 1, x, y); },
+    translate(x, y) { if (!ops.length) ops.push("origin:" + x + "," + y); mul(1, 0, 0, 1, x, y); },
     scale(x, y) { mul(x, 0, 0, y, 0, 0); },
     rotate(a) { const c = Math.cos(a), s = Math.sin(a); mul(c, s, -s, c, 0, 0); },
     setTransform(a, b, c, d, e, f) { m = [a, b, c, d, e, f]; },
+    setLineDash() {},
+    strokeRect() {},
+    transform: mul,
     beginPath() {
       currentPath = [];
       paths.push(currentPath);
@@ -69,7 +72,7 @@ function createRecordingContext() {
     roundRect(x, y, w, h) { pt(x, y); pt(x + w, y + h); },
     fillRect(x, y, w, h) { pt(x, y); pt(x + w, y + h); ops.push("fillRect"); },
     clearRect() {},
-    fill() { ops.push(`fill:${ctx.fillStyle}`); },
+    fill(path) { ops.push(`fill:${ctx.fillStyle}:${path?.data ?? ""}`); },
     stroke() { ops.push(`stroke:${ctx.strokeStyle}`); },
     clip() {},
     drawImage() {},
@@ -87,11 +90,11 @@ function recordFrame(stateId, f) {
   return rec;
 }
 
-test("Windows and Cursor Studio agree on exactly five packs and all 17 slot IDs and keys", () => {
+test("Windows and Cursor Studio agree on exactly seven packs and all 17 slot IDs and keys", () => {
   const rust = fs.readFileSync(new URL("../src-tauri/src/cursor_theme.rs", import.meta.url), "utf8");
   const ids = rust.match(/const CURSOR_THEME_IDS: &\[&str\] = &\[([^\]]+)\]/)[1];
   const themes = [...ids.matchAll(/"([^"]+)"/g)].map(([, id]) => id);
-  assert.deepEqual(themes, ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"]);
+  assert.deepEqual(themes, ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei"]);
   assert.deepEqual(CURSOR_PACKS.map(({ id }) => id), themes);
 
   const table = rust.match(/const CURSOR_SLOTS: &\[CursorSlot\] = &\[([\s\S]+?)\];/)[1];
@@ -106,7 +109,7 @@ test("Windows and Cursor Studio agree on exactly five packs and all 17 slot IDs 
 test("Santa Naiwa is registered as the fifth 17-state cursor pack", async () => {
   assert.deepEqual(
     CURSOR_PACKS.map((p) => p.id),
-    ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"]
+    ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei"]
   );
   const pack = getPackById("naiwa");
   assert.equal(pack.id, "naiwa");
@@ -120,11 +123,10 @@ test("Santa Naiwa is registered as the fifth 17-state cursor pack", async () => 
     }
   }
 
-  const builder = fs.readFileSync(new URL("../src/cursor/pack-builder.js", import.meta.url), "utf8");
-  assert.match(builder, /naiwa: \(\) => import\("\.\/naiwa-renderer\.js"\)\.then\(\(m\) => m\.drawNaiwaCursorFrame\)/);
   const { loadCursorRenderer } = await import("../src/cursor/pack-builder.js");
   const fn = await loadCursorRenderer("naiwa");
-  assert.equal(fn, drawNaiwaCursorFrame);
+  assert.notEqual(fn, drawNaiwaCursorFrame, "use the new companion rather than the legacy arrow");
+  assert.equal(fn, await loadCursorRenderer("naiwa"));
 });
 
 test("the Tauri frontend includes Naiwa's renderer and invalid pack IDs are never substituted", async () => {
@@ -144,6 +146,7 @@ test("the Tauri frontend includes Naiwa's renderer and invalid pack IDs are neve
 test("Windows Naiwa payload uses the 175% bitmap size and all 17 animated hotspots", async (t) => {
   let frames = 0;
   const globals = {
+    Path2D: class { constructor(data) { this.data = data; } },
     navigator: { platform: "Win32" },
     window: { devicePixelRatio: 1.75 },
     document: {
@@ -183,7 +186,7 @@ test("Windows Naiwa payload uses the 175% bitmap size and all 17 animated hotspo
   }
 });
 
-test("all 17 Naiwa states render 8 animated frames inside the 128px canvas", () => {
+test("all 17 legacy Naiwa states render 8 animated frames inside the 128px canvas", () => {
   assert.equal(CURSOR_STATES.length, 17);
   for (const st of CURSOR_STATES) {
     const signatures = new Set();
@@ -202,9 +205,8 @@ test("all 17 Naiwa states render 8 animated frames inside the 128px canvas", () 
   assert.equal(recordFrame("normal", 9).ops.join("|"), recordFrame("normal", 1).ops.join("|"));
 });
 
-test("Naiwa hotspots stay pinned to the pointer tip or semantic center on every frame", () => {
-  const pack = getPackById("naiwa");
-  assert.deepEqual(pack.hotspots, { ...INTEGRATED_HOTSPOTS, horizontal: { hotX: 64, hotY: 98 } });
+test("legacy Naiwa hotspots stay pinned to the pointer tip or semantic center on every frame", () => {
+  const pack = { hotspots: { ...INTEGRATED_HOTSPOTS, horizontal: { hotX: 64, hotY: 98 } } };
   for (const st of CURSOR_STATES) {
     const hs = pack.hotspots[st.id];
     assert.ok(Number.isInteger(hs.hotX) && Number.isInteger(hs.hotY));
@@ -278,4 +280,46 @@ test("Naiwa frames go through the straight-alpha compose: clear texels RGB 0, no
     }
   }
   assert.ok(clear > 0);
+});
+
+
+test("every companion exports its own art, stable point and repeatable eight-frame cycle", async (t) => {
+  const { loadCursorRenderer, createCursorArtist } = await import("../src/cursor/pack-builder.js");
+  const { SKINS } = await import("../src/pet/skins.js");
+  const before = Object.getOwnPropertyDescriptor(globalThis, "Path2D");
+  Object.defineProperty(globalThis, "Path2D", {
+    configurable: true, value: class { constructor(data) { this.data = data; } },
+  });
+  t.after(() => before ? Object.defineProperty(globalThis, "Path2D", before) : delete globalThis.Path2D);
+  assert.deepEqual(new Set(CURSOR_PACKS.map(p => p.petSkin)), new Set(SKINS.map(p => p.id)));
+  const all = new Set();
+  for (const pack of CURSOR_PACKS) {
+    const draw = await loadCursorRenderer(pack.id);
+    const interactive = await createCursorArtist(pack.id);
+    const record = (state, frame) => {
+      const rec = createRecordingContext();
+      draw(rec.ctx, state, frame, 128);
+      return rec;
+    };
+    assert.throws(() => record("__proto__", 0), /未知/);
+    for (const { id } of CURSOR_STATES) {
+      const signatures = new Set();
+      for (let frame = 0; frame < 8; frame++) {
+        const { points, ops } = record(id, frame);
+        assert.ok(ops.length > 20, pack.id + "/" + id);
+        const { hotX, hotY } = pack.hotspots[id];
+        // Exported scenes start at the requested point, never at the pet.
+        assert.deepEqual(ops[0], "origin:" + hotX + "," + hotY);
+        assert.ok(points.length > 0);
+        signatures.add(ops.join("|"));
+      }
+      const first = signatures.values().next().value;
+      all.add(first);
+      assert.ok(signatures.size > 1, pack.id + "/" + id + " must animate");
+      interactive.input({type: "pointerdown", state: id, x: 5, y: 6, timeMs: 1, buttons: 1});
+      interactive.input({type: "pointermove", state: id, x: 53, y: 10, timeMs: 33, buttons: 1});
+      assert.equal(record(id, 8).ops.join("|"), first, "a local drag must not leak into native frames");
+    }
+  }
+  assert.equal(all.size, 119);
 });

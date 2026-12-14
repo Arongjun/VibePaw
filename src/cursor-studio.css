@@ -318,6 +318,24 @@ html, body {
   gap: 14px;
 }
 
+/* Starlight and moonlight share a cool base; each gets its own accent. */
+body[data-pack="dimo"], body[data-pack="xiaohei"] {
+  --bg: #eff4fc; --bg-glow-a: #c9dcff; --bg-glow-b: #fff3ce;
+  --ink: #24364d; --ink-soft: #475b73; --card: #fcfdff; --card-border: #cddaea;
+  --spot-a: #fff; --spot-b: #dcecff; --spot-border: #9cb8df; --spot-halo: #9cb8df33;
+  --seg-bg: #e5eefb; --seg-border: #c5d6ec; --tag-bg: #e6efff; --tag-border: #a5c4eb;
+  --card-sel-bg: #eaf2ff; --card-hover-border: #7fa8ec; --card-en: #607590;
+  --brand-a: #d3e4fc; --brand-b: #afcff7; --brand-border: #a8c7ec; --brand-sub: #355984;
+  --chip-bg: #eff5ff; --chip-border: #cdddf2; --chip-hover-bg: #deebff;
+  --chip-hover-border: #92b7e8; --input-border: #bcd3ef; --true-bg: #fff; --true-border: #c7d9f0;
+}
+body[data-pack="xiaohei"] {
+  --bg: #f5f3ee; --bg-glow-a: #ced5e1; --bg-glow-b: #fff2d2;
+  --spot-b: #fce2aa; --spot-border: #cfb57f; --spot-halo: #fed56433;
+  --seg-bg: #e8ebf1; --brand-a: #faeccf; --brand-b: #ffd87e; --brand-border: #edcd8c;
+  --card-sel-bg: #fff4da; --card-hover-border: #d8ae59; --brand-sub: #5e4625;
+}
+
 /* ---------- Pack Switcher ---------- */
 .cs-pack-bar {
   display: flex;
@@ -334,6 +352,7 @@ html, body {
 
 .cs-pack-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   background: var(--seg-bg);
@@ -349,7 +368,8 @@ html, body {
   color: var(--ink-soft);
   font-size: 13px;
   font-weight: 700;
-  padding: 6px 14px;
+  padding: 6px 10px;
+  white-space: nowrap;
   border-radius: 9px;
   display: inline-flex;
   align-items: center;
@@ -846,11 +866,26 @@ html, body {
 
 /* ---------- Interactive Test Strip ---------- */
 .cs-test-row {
+  position: relative;
+  margin-top: 8px;
+  padding: 18px 12px 28px;
+  background: var(--true-bg);
+  border-radius: 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
+
+#cursor-playground-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.cs-test-row.is-playing, .cs-test-row.is-playing * { cursor: none !important; }
 
 .cs-test-chip {
   font-size: 12px;

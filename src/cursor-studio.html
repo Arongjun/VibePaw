@@ -31,7 +31,7 @@
           <span class="cs-status-pill" id="status-pill">系统默认</span>
         </div>
 
-        <p class="cs-subtitle" id="pack-subtitle">柑橘薄荷果冻指针 × 温泉稳重风 · 17 种互动动态</p>
+        <p class="cs-subtitle" id="pack-subtitle">蜜橘切瓣 × 温泉水豚 · 17 种状态</p>
 
         <div class="cs-badges">
           <span class="cs-badge">17 种动态状态</span>
@@ -103,20 +103,16 @@
     <section class="cs-section cs-test-pad">
       <div class="cs-section-head">
         <h2>指针手感实时体验区</h2>
-        <span class="cs-section-tip" id="test-hint">应用后把鼠标滑过下方元素，看淡定水豚噜噜与柑橘薄荷光标的疗愈互动！</span>
+        <span class="cs-section-tip" id="test-hint">移动、点击或拖选文字，体验区内可见互动特效；系统光标使用原生循环动画。</span>
       </div>
-      <div class="cs-test-row">
-        <button type="button" class="cs-test-chip c-link">🔗 链接选择 (Link)</button>
-        <input type="text" class="cs-test-input" id="test-text-input" value="文本选择 (Text) · 划过看水豚噜噜敲着小电脑扫描文本" aria-label="文本指针体验框" />
-        <span class="cs-test-chip c-cross">✛ 精确选择</span>
-        <span class="cs-test-chip c-ns">↕ 垂直调整</span>
-        <span class="cs-test-chip c-ew">↔ 水平调整</span>
-        <span class="cs-test-chip c-nwse">↖↘ 对角 1</span>
-        <span class="cs-test-chip c-nesw">↙↗ 对角 2</span>
-        <span class="cs-test-chip c-move">✥ 移动</span>
-        <span class="cs-test-chip c-no">⊘ 不可用</span>
-        <span class="cs-test-chip c-wait">◌ 忙碌</span>
-        <span class="cs-test-chip c-help">❓ 帮助</span>
+      <label class="cs-combo-opt">
+        <input type="checkbox" id="test-effects" checked />
+        <span>在下方区域试玩互动，取消勾选可检查实际系统指针</span>
+      </label>
+      <div class="cs-test-row" id="cursor-playground">
+        <button type="button" class="cs-test-chip c-link" data-preview="link">🔗 链接选择</button>
+        <input type="text" class="cs-test-input" id="test-text-input" data-preview="text" value="拖选这段文字，看看噜噜的反应" aria-label="文本指针体验框" />
+        <canvas id="cursor-playground-layer" aria-hidden="true"></canvas>
       </div>
     </section>
   </main>

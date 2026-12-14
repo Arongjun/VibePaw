@@ -59,7 +59,7 @@ const I18N = {
     heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
     heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
     heroTitlePhrases: ["桌角那只，", "陪你", "认真工作的", " 3D 小搭子"],
-    heroSub: "敲键追鼠实时互动，进密码框自动捂眼；内置 7 款原创 3D 手办角色、5 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。",
+    heroSub: "敲键追鼠实时互动，进密码框自动捂眼；可试玩 7 款原创 3D 手办角色、7 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。",
     heroCtaDownload: "⬇ 免费下载 · macOS / Windows",
     heroCtaWorkshop: "3D 捏宠工坊 ↗",
     heroMetaLine: "免费开源 (GPL-3.0) · macOS & Windows 原生轻量 · 默认零上传按键与蓝图 · 隐私边界清晰可控",
@@ -120,7 +120,7 @@ const I18N = {
     rCatNote: "琥珀猫瞳 · 极简黑猫",
     tagCursor17: "17 态光标",
     clKicker: "LIVE CURSOR STUDIO · 网页实景试玩",
-    clTitle: "5 × 17 态系统级动态鼠标指针",
+    clTitle: "7 × 17 态系统级动态鼠标指针",
     clSizeLabel: "尺寸",
     ctNormal: "常规选择",
     ctLink: "链接手型",
@@ -270,7 +270,7 @@ const I18N = {
     navDownload: "Download",
     heroKicker: "macOS & Windows · Open Source GPL-3.0",
     heroTitle: "A quiet 3D companion for the corner of your desk.",
-    heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and ships with 7 original figurines, 5×17 animated cursors, and local AI & Orca awareness.",
+    heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and lets you preview 7 original figurines and 7×17 animated cursors alongside local AI & Orca features.",
     heroCtaDownload: "⬇ Free Download · macOS / Windows",
     heroCtaWorkshop: "3D Pet Workshop ↗",
     heroMetaLine: "Free & open-source (GPL-3.0) · Native macOS & Windows · Zero keystroke or blueprint uploads by default · clear, opt-out privacy boundaries",
@@ -331,7 +331,7 @@ const I18N = {
     rCatNote: "Amber eyes · Minimalist black cat",
     tagCursor17: "17-State Cursor",
     clKicker: "LIVE CURSOR STUDIO · INTERACTIVE PLAYGROUND",
-    clTitle: "5 × 17-State Native Animated Cursors",
+    clTitle: "7 × 17-State Native Animated Cursors",
     clSizeLabel: "Size",
     ctNormal: "Normal",
     ctLink: "Link hand",
@@ -1078,9 +1078,8 @@ async function mountSkin(id) {
     b.classList.toggle("active", b.dataset.pickSkin === id);
   });
 
-  if (["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"].includes(id)) {
-    setCursorPack(id);
-  }
+  const cursorPack = CURSOR_PACKS.find((pack) => pack.petSkin === id);
+  if (cursorPack) setCursorPack(cursorPack.id);
   renderInlineReportPoster();
 
   let next = null;
@@ -1603,8 +1602,12 @@ function positionSandboxCursor() {
 
 let cursorLoadGen = 0;
 async function setCursorPack(packId) {
-  if (!["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"].includes(packId)) packId = "capybara";
+  if (!CURSOR_PACKS.some((pack) => pack.id === packId)) packId = "capybara";
   cursorLab.packId = packId;
+  cursorLab.drawFrame = null;
+  cursorLab.sandboxActive = false;
+  cursorSandboxEl?.classList.remove("is-custom-cursor");
+  if (sandboxCanvas) sandboxCanvas.hidden = true;
   clPackButtons.forEach((btn) => {
     const active = btn.dataset.cursorPack === packId;
     btn.classList.toggle("active", active);
@@ -1635,11 +1638,13 @@ clSizeSlider?.addEventListener("input", () => {
 
 if (cursorSandboxEl && sandboxCanvas) {
   const setSandboxZoneFromEvent = (e) => {
+    if (!cursorLab.drawFrame) return;
     const rect = cursorSandboxEl.getBoundingClientRect();
     cursorLab.sandboxX = e.clientX - rect.left;
     cursorLab.sandboxY = e.clientY - rect.top;
     const zoneEl = e.target.closest?.("[data-cursor-zone]");
     const nextState = zoneEl?.dataset.cursorZone || "normal";
+    const repaint = !cursorLab.sandboxActive || nextState !== cursorLab.sandboxState;
     if (nextState !== cursorLab.sandboxState) {
       cursorLab.sandboxState = nextState;
       cursorSandboxEl.dataset.sandboxState = nextState;
@@ -1650,7 +1655,12 @@ if (cursorSandboxEl && sandboxCanvas) {
       cursorSandboxEl.classList.add("is-custom-cursor");
       sandboxCanvas.hidden = false;
     }
-    renderCursorLabFrame(cursorLab.frameIdx);
+    // Pointer motion only changes the position. Repaint the tiles on their
+    // animation clock, not at the mouse sampling rate.
+    if (repaint && sandboxCtx) {
+      cursorLab.drawFrame(sandboxCtx, cursorLab.sandboxState, cursorLab.frameIdx, sandboxCanvas.width);
+    }
+    positionSandboxCursor();
   };
 
   cursorSandboxEl.addEventListener("mousemove", setSandboxZoneFromEvent);

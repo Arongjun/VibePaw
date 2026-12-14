@@ -192,7 +192,7 @@ test("render path no longer stamps a white silhouette", () => {
   assert.doesNotMatch(body, /for \(let i = 0; i < 16; i\+\+\)/);
 });
 
-test("five packs keep 17-state hotspots, 8 frames and size presets", () => {
+test("seven packs keep 17-state hotspots, 8 frames and size presets", () => {
   assert.deepEqual(
     INTEGRATED_HOTSPOTS,
     {
@@ -217,7 +217,7 @@ test("five packs keep 17-state hotspots, 8 frames and size presets", () => {
   );
   assert.deepEqual(
     CURSOR_PACKS.map((p) => p.id),
-    ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa"]
+    ["capybara", "rilakkuma", "hellokitty", "usagi", "naiwa", "dimo", "xiaohei"]
   );
   assert.equal(CURSOR_STATES.length, 17);
   assert.deepEqual(CURSOR_SIZE_RANGE, { min: 32, max: 112, step: 4, defaultPx: 64 });
@@ -230,18 +230,20 @@ test("five packs keep 17-state hotspots, 8 frames and size presets", () => {
       ["lg", 84],
     ]
   );
+  const standard = [[8,9],[6,13],[6,13],[32,32],[19,28],[22,32],[5,12],
+    [19,29],[15,26],[32,43],[18,34],[18,30],[19,29],[16,11],[15,11],[6,13],[6,13]];
+  const winter = { busy: [22,29], handwriting: [13,39], horizontal: [21,24], move: [43,26] };
   const overrides = {
-    capybara: {},
-    rilakkuma: { alternate: { hotX: 42, hotY: 14 } },
-    hellokitty: { horizontal: { hotX: 64, hotY: 96 } },
-    usagi: { horizontal: { hotX: 46, hotY: 62 } },
-    naiwa: { horizontal: { hotX: 64, hotY: 98 } },
+    naiwa: winter, hellokitty: winter,
+    capybara: { normal: [6,9] }, dimo: { normal: [6,9] },
+    xiaohei: { diagonal2: [39,32], pin: [20,48] },
   };
   for (const pack of CURSOR_PACKS) {
     assert.equal(pack.frameCount, 8);
     assert.equal(pack.frameDurationMs, 135);
-    for (const state of CURSOR_STATES) {
-      const expected = overrides[pack.id][state.id] || INTEGRATED_HOTSPOTS[state.id];
+    for (const [index, state] of CURSOR_STATES.entries()) {
+      const [x,y] = overrides[pack.id]?.[state.id] ?? standard[index];
+      const expected = { hotX: 2 * x, hotY: 2 * y };
       assert.deepEqual(pack.hotspots[state.id], expected, `${pack.id}:${state.id}`);
       assert.ok(expected.hotX >= 0 && expected.hotX <= 128);
       assert.ok(expected.hotY >= 0 && expected.hotY <= 128);

@@ -90,7 +90,7 @@ test("website hero tabs and figurine gallery put naiwa second and 小黑 last wi
   assert.equal(demo.includes('skinCat: "Kuro"'), true);
   const naiwaCard = html.slice(html.indexOf('data-pick-skin="naiwa"'), html.indexOf('data-pick-skin="rilakkuma"'));
   assert.match(naiwaCard, /<span class="cursor-tag" data-i18n="tagCursor17">17 态光标<\/span>/);
-  assert.match(html, /5 × 17 态系统级动态鼠标指针/);
+  assert.match(html, /7 × 17 态系统级动态鼠标指针/);
   assert.match(html, /data-cursor-pack="naiwa"/);
 });
 

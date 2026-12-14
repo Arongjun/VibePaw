@@ -7,23 +7,75 @@
  */
 
 import { CURSOR_STATES, resolveCursorSize, getPackById } from "./cursor-packs.js";
+import { renderStickerFrame } from "./cursor-kit.js";
 
+// Each painter exposes a local event-driven artist. Only the selected family
+// is loaded. Do not capture a Studio instance in the exporter: selection and
+// click state cannot be baked into a system animation.
+const winter = () => import("./winter-ribbon.js").then((m) => m.createDuo);
+const orchard = () => import("./citrus-custard.js").then((m) => m.createPair);
+const honey = () => import("./light-honey.js").then((m) => m.createDimoRila);
 const RENDERER_LOADERS = {
-  capybara: () => import("./capybara-renderer.js").then((m) => m.drawCapybaraCursorFrame),
-  rilakkuma: () => import("./rilakkuma-renderer.js").then((m) => m.drawRilakkumaCursorFrame),
-  hellokitty: () => import("./hellokitty-renderer.js").then((m) => m.drawHelloKittyCursorFrame),
-  usagi: () => import("./usagi-renderer.js").then((m) => m.drawUsagiCursorFrame),
-  naiwa: () => import("./naiwa-renderer.js").then((m) => m.drawNaiwaCursorFrame),
+  capybara: orchard,
+  rilakkuma: honey,
+  hellokitty: winter,
+  usagi: orchard,
+  naiwa: winter,
+  dimo: honey,
+  xiaohei: () => import("./moon-cat.js").then((m) => m.createXiaohei),
+};
+
+export async function createCursorArtist(packId) {
+  if (!Object.hasOwn(RENDERER_LOADERS, packId)) throw new Error("未知的鼠标指针主题");
+  const create = await RENDERER_LOADERS[packId]();
+  return create(packId);
+}
+
+// Reserve the same transparent guard band for all frames. Art wider than the
+// review square is fitted uniformly about the functional point (never cropped).
+const fit = {
+  naiwa: { horizontal: .92, person: .95, pin: .96 },
+  hellokitty: { horizontal: .96 },
+  dimo: { normal: .93, help: .96, working: .96, precision: .87, handwriting: .94,
+    unavailable: .87, diagonal1: .96, diagonal2: .92, move: .87, link: .86, pin: .93, person: .93 },
+  rilakkuma: { move: .97 },
+};
+
+// One full rotation around the loop boundary for spinners and clocks. Periods
+// below are in painter-time milliseconds, not changes to native frame timing.
+const turn = Math.PI * 2000;
+const periods = {
+  naiwa: [1480, 1550, 1080], hellokitty: [1480, 1550, 1080],
+  capybara: [turn/2.29, turn/4, turn/3.7], usagi: [turn/3.15, turn/4, turn/3.7],
+  dimo: [turn/4.2, turn/5.5, turn/3.8], rilakkuma: [turn/4.2, turn/5.5, turn/3.8],
+  xiaohei: [1900, 1370, 1510],
 };
 
 const loadedRenderers = new Map();
 
 export async function loadCursorRenderer(packId = "hellokitty") {
-  if (!Object.hasOwn(RENDERER_LOADERS, packId)) throw new Error("未知的鼠标指针主题");
   if (loadedRenderers.has(packId)) return loadedRenderers.get(packId);
-  const fn = await RENDERER_LOADERS[packId]();
-  loadedRenderers.set(packId, fn);
-  return fn;
+  const artist = await createCursorArtist(packId);
+  const pack = getPackById(packId);
+  const [busy, working, idle] = periods[packId];
+  const draw = (ctx, state, index, size = 128) => {
+    const hotspot = pack.hotspots[state];
+    if (!Object.hasOwn(pack.hotspots, state)) throw new Error("未知的鼠标指针状态");
+    const phase = ((index % 8) + 8) % 8 / 8;
+    const period = state === "busy" ? busy : state === "working" ? working : idle;
+    artist.reset();
+    artist.input({ type: "statechange", state, timeMs: 0, x: 0, y: 0 });
+    renderStickerFrame(ctx, size, (scene) => {
+      artist.draw(scene, hotspot.hotX, hotspot.hotY, period * phase, {
+        scale: 2 * (fit[packId]?.[state] ?? 1),
+        dark: false,
+        trail: false,
+        nativePhase: phase,
+      });
+    });
+  };
+  loadedRenderers.set(packId, draw);
+  return draw;
 }
 
 export function createScratchCanvas(w, h) {
