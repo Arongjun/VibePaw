@@ -282,12 +282,47 @@ pub(crate) fn trail_session_locked() -> bool {
         return true;
     }
     let session = unsafe { CFDictionary::wrap_under_create_rule(session) };
-    let flag = |name| dict_bool(&session, CFString::new(name).as_concrete_TypeRef());
+    !trail_session_open(&session)
+}
+
+fn trail_session_open(session: &CFDictionary) -> bool {
+    // CGSession.h and the live dictionary can spell LoginDone differently.
+    // Require affirmative login proof, not just the absence of a lock key.
+    // A false or malformed value under either spelling always wins.
+    let flag = |name| -> Option<bool> {
+        let key = CFString::new(name);
+        let Some(ptr) = dict_ptr(session, key.as_concrete_TypeRef()) else { return None };
+        let value = unsafe { CFType::wrap_under_get_rule(ptr as CFTypeRef) };
+        if value.instance_of::<CFBoolean>() {
+            return value.downcast_into::<CFBoolean>().map(bool::from);
+        }
+        // Older sessions may bridge booleans as CFNumber. Do not accept
+        // arbitrary truthy values as evidence that login completed.
+        match value.downcast_into::<CFNumber>()?.to_f64()? {
+            0.0 => Some(false),
+            1.0 => Some(true),
+            _ => None,
+        }
+    };
+    if flag("kCGSSessionOnConsoleKey") != Some(true) {
+        return false;
+    }
     let locked = CFString::new("CGSSessionScreenIsLocked");
-    flag("kCGSSessionOnConsoleKey") != Some(true)
-        || flag("kCGSSessionLoginDoneKey") != Some(true)
-        || (dict_ptr(&session, locked.as_concrete_TypeRef()).is_some()
-            && dict_bool(&session, locked.as_concrete_TypeRef()) != Some(false))
+    if dict_ptr(session, locked.as_concrete_TypeRef()).is_some()
+        && flag("CGSSessionScreenIsLocked") != Some(false)
+    {
+        return false;
+    }
+    let mut confirmed = false;
+    for name in ["kCGSessionLoginDoneKey", "kCGSSessionLoginDoneKey"] {
+        if dict_ptr(session, CFString::new(name).as_concrete_TypeRef()).is_some() {
+            if flag(name) != Some(true) {
+                return false;
+            }
+            confirmed = true;
+        }
+    }
+    confirmed
 }
 
 const TRAIL_WINDOWS: u32 = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
@@ -344,6 +379,22 @@ pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
     trail_windows_blocked(target, ids.iter().map(|id| *id), &info.into_untyped())
 }
 
+// The system Dock can expose a display-sized layer-20 backing
+// window even when no app is fullscreen. Validate its executable against the
+// read-only system volume; neither a localized owner name nor a bundle ID is
+// an identity check. Unknown processes and other layers remain protected.
+fn system_dock(pid: i32) -> bool {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    len > 0 && CStr::from_bytes_until_nul(&path).is_ok_and(|name| {
+        name == c"/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"
+    })
+}
+
+fn trail_cover_blocks(layer: f64, owner: f64, is_dock: impl FnOnce(i32) -> bool) -> bool {
+    layer != 20.0 || !is_dock(owner as i32)
+}
+
 fn trail_windows_blocked(
     (left, top, width, height): Rect,
     ids: impl ExactSizeIterator<Item = u32>,
@@ -397,7 +448,9 @@ fn trail_windows_blocked(
         if layer <= 19.0 {
             candidates += 1;
         }
-        if covers_target || candidates > MAX_TRAIL_WINDOWS_ON_DISPLAY {
+        if candidates > MAX_TRAIL_WINDOWS_ON_DISPLAY
+            || (covers_target && trail_cover_blocks(layer, owner, system_dock))
+        {
             return true;
         }
     }
@@ -1226,6 +1279,65 @@ mod tests {
                 &info,
             )
         }, blocked);
+    }
+
+    #[test]
+    fn trail_fullscreen_exempts_only_the_verified_dock_layer() {
+        let dock = |pid| pid == 42;
+        for (layer, owner, blocked) in [
+            (20.0, 42.0, false), (20.0, 43.0, true),
+            (0.0, 42.0, true), (21.0, 42.0, true),
+        ] {
+            crate::snow::assert_fullscreen_probe_on_pointer_route(host(), |_| {
+                trail_cover_blocks(layer, owner, dock)
+            }, blocked);
+        }
+        assert!(!system_dock(std::process::id() as i32));
+    }
+
+    #[test]
+    fn trail_session_recognizes_both_login_keys_and_rejects_ambiguous_sessions() {
+        let console = "kCGSSessionOnConsoleKey";
+        let login = "kCGSessionLoginDoneKey";
+        let legacy = "kCGSSessionLoginDoneKey";
+        let locked = "CGSSessionScreenIsLocked";
+        let open = |flags: &[(&str, Option<bool>)]| {
+            let entries = flags.iter().map(|&(name, value)| {
+                let value = match value {
+                    Some(value) => CFBoolean::from(value).as_CFType(),
+                    None => CFString::new("not a boolean").as_CFType(),
+                };
+                (CFString::new(name), value)
+            }).collect::<Vec<_>>();
+            trail_session_open(&CFDictionary::from_CFType_pairs(&entries).into_untyped())
+        };
+        let yes = Some(true);
+        let no = Some(false);
+        for key in [login, legacy] {
+            assert!(open(&[(console, yes), (key, yes)]));
+            assert!(open(&[(console, yes), (key, yes), (locked, no)]));
+            assert!(!open(&[(console, yes), (key, yes), (locked, yes)]));
+            assert!(!open(&[(console, yes), (key, yes), (locked, None)]));
+            assert!(!open(&[(console, no), (key, yes)]));
+            assert!(!open(&[(key, yes)]));
+            assert!(!open(&[(console, yes), (key, None)]));
+        }
+        assert!(open(&[(console, yes), (login, yes), (legacy, yes)]));
+        assert!(!open(&[(console, yes), (login, yes), (legacy, no)]));
+        assert!(!open(&[(console, yes), (login, None), (legacy, yes)]));
+        assert!(!open(&[(console, yes)]));
+        for (done, lock, expected) in [
+            (1.0, 0.0, true), (0.0, 0.0, false), (1.0, 1.0, false),
+            (-1.0, 0.0, false), (2.0, 0.0, false), (0.5, 0.0, false),
+            (1.0, 0.5, false), (f64::NAN, 0.0, false),
+        ] {
+            let session = CFDictionary::from_CFType_pairs(&[
+                (CFString::new(console), CFNumber::from(1.0)),
+                (CFString::new(legacy), CFNumber::from(done)),
+                (CFString::new(locked), CFNumber::from(lock)),
+            ]).into_untyped();
+            assert_eq!(trail_session_open(&session), expected);
+        }
     }
 
     #[test]

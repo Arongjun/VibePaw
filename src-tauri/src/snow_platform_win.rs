@@ -680,7 +680,7 @@ pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
     }
     // A fullscreen window on the target monitor need not be the foreground window.
     let mut scan = TrailWindowScan {
-        host, shell: current_shell_window(), inspected: 0, blocked: false,
+        host, shell: current_shell_window(), budget: TrailWindowBudget::default(), blocked: false,
     };
     let listed = unsafe {
         EnumWindows(Some(check_trail_window), LPARAM(&mut scan as *mut TrailWindowScan<'_> as isize))
@@ -691,34 +691,67 @@ pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
 struct TrailWindowScan<'a> {
     host: &'a BoundDisplay,
     shell: WindowsShell,
-    inspected: usize,
+    budget: TrailWindowBudget,
     blocked: bool,
+}
+
+// EnumWindows includes invisible utility windows (often hundreds for a single
+// browser session). Bound those cheap checks separately from the DWM probes.
+// Exhausting either budget is still an incomplete scan, never a safe verdict.
+#[derive(Default)]
+struct TrailWindowBudget {
+    enumerated: usize,
+    visible: usize,
+}
+
+impl TrailWindowBudget {
+    fn blocked(&mut self, visible: bool, inspect: impl FnOnce() -> bool) -> bool {
+        self.enumerated += 1;
+        if self.enumerated > crate::snow::MAX_SCANNED_WINDOWS * 16 {
+            return true;
+        }
+        if !visible {
+            return false;
+        }
+        self.visible += 1;
+        self.visible > crate::snow::MAX_SCANNED_WINDOWS || inspect()
+    }
 }
 
 unsafe extern "system" fn check_trail_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let scan = &mut *(lparam.0 as *mut TrailWindowScan<'_>);
-    scan.inspected += 1;
-    scan.blocked = scan.inspected > crate::snow::MAX_SCANNED_WINDOWS
-        || match catch_unwind(AssertUnwindSafe(|| trail_window_blocks(hwnd, scan.host, scan.shell))) {
+    let visible = IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool();
+    scan.blocked = scan.budget.blocked(visible, || {
+        match catch_unwind(AssertUnwindSafe(|| trail_window_blocks(hwnd, scan.host, scan.shell))) {
             Ok(blocked) => blocked,
             Err(payload) => {
                 std::mem::forget(payload);
                 true
             }
-        };
+        }
+    });
     BOOL(i32::from(!scan.blocked))
 }
 
 fn trail_window_blocks(hwnd: HWND, host: &BoundDisplay, shell: WindowsShell) -> bool {
-    if !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } {
-        return false;
-    }
-    let Some(rect) = frame_rect(hwnd).filter(|rect| rect.right > rect.left && rect.bottom > rect.top) else {
-        return true;
+    trail_geometry_blocks(frame_rect(hwnd), || is_cloaked(hwnd), |rect| {
+        trail_frame_blocks(rect, host, hwnd, shell, || WindowClass::read(hwnd), || window_pid(hwnd))
+    })
+}
+
+fn trail_geometry_blocks(
+    frame: Option<RECT>,
+    cloaked: impl FnOnce() -> Option<bool>,
+    covers: impl FnOnce(RECT) -> bool,
+) -> bool {
+    // DWM listener windows may have WS_VISIBLE and a 0x0 frame while cloaked.
+    // Check actual cloak state rather than trusting an application's class name.
+    // Missing/malformed geometry still fails closed unless DWM confirms invisibility.
+    let blocks = match frame {
+        Some(rect) if rect.right > rect.left && rect.bottom > rect.top => covers(rect),
+        _ => true,
     };
-    trail_frame_blocks(
-        rect, host, hwnd, shell, || WindowClass::read(hwnd), || window_pid(hwnd),
-    ) && is_cloaked(hwnd) != Some(true)
+    blocks && cloaked() != Some(true)
 }
 
 fn trail_frame_blocks(
@@ -1092,6 +1125,44 @@ mod tests {
             left_reserved: 0.0,
             right_reserved: 0.0,
         }
+    }
+
+    #[test]
+    fn trail_scan_skips_hidden_helpers_but_still_checks_late_fullscreen_windows() {
+        for blocked in [false, true] {
+            crate::snow::assert_fullscreen_probe_on_pointer_route(host(), |_| {
+                let mut budget = TrailWindowBudget::default();
+                for _ in 0..700 {
+                    assert!(!budget.blocked(false, || panic!("hidden window received a DWM probe")));
+                }
+                for _ in 0..5 {
+                    assert!(!budget.blocked(true, || {
+                        trail_geometry_blocks(Some(RECT::default()), || Some(true), |_| panic!())
+                    }));
+                }
+                budget.blocked(true, || blocked)
+            }, blocked);
+        }
+        let mut budget = TrailWindowBudget::default();
+        for _ in 0..MAX_SCANNED_WINDOWS {
+            assert!(!budget.blocked(true, || false));
+        }
+        assert!(budget.blocked(true, || false));
+        let mut budget = TrailWindowBudget::default();
+        for _ in 0..MAX_SCANNED_WINDOWS * 16 {
+            assert!(!budget.blocked(false, || false));
+        }
+        assert!(budget.blocked(false, || false));
+    }
+
+    #[test]
+    fn trail_scan_only_exempts_uncertain_frames_with_confirmed_cloaking() {
+        for frame in [None, Some(RECT::default()), Some(host_rect(&host()))] {
+            for cloak in [None, Some(false), Some(true)] {
+                assert_eq!(trail_geometry_blocks(frame, || cloak, |_| true), cloak != Some(true));
+            }
+        }
+        assert!(!trail_geometry_blocks(Some(host_rect(&host())), || panic!(), |_| false));
     }
 
     #[test]
