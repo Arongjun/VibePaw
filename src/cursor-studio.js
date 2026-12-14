@@ -10,8 +10,11 @@ import {
 } from "./cursor/cursor-packs.js";
 import {
   loadCursorRenderer,
+  createCursorArtist,
   buildCursorPackPayloadAsync,
 } from "./cursor/pack-builder.js";
+
+import { createPlayground } from "./cursor-playground.js";
 
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? null;
@@ -62,6 +65,7 @@ let busy = false;
 let frameIdx = 0;
 let activeDrawFrame = null;
 let loadGen = 0;
+const playground = createPlayground(CURSOR_STATES, () => selectedSizePx);
 
 /** @type {Array<{ id: string, canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, card: HTMLButtonElement }>} */
 const cardEntries = [];
@@ -174,12 +178,21 @@ async function selectPack(packId) {
   const gen = ++loadGen;
   activePack = next;
   localStorage.setItem("vibepaw.cursor.pack", next.id);
+  activeDrawFrame = null;
+  playground.setArtist(null);
   clearFrameCaches();
   updatePackUi();
 
-  const drawFn = await loadCursorRenderer(next.id);
-  if (gen !== loadGen) return;
-  activeDrawFrame = drawFn;
+  try {
+    const [drawFn, artist] = await Promise.all([loadCursorRenderer(next.id), createCursorArtist(next.id)]);
+    if (gen !== loadGen) return;
+    clearFrameCaches();
+    activeDrawFrame = drawFn;
+    playground.setArtist(artist);
+  } catch (error) {
+    if (gen === loadGen) setFeedback("载入指针失败，请重新选择主题。", "err");
+    return;
+  }
   updateLiveTip();
   renderAllCanvases();
 }
@@ -211,7 +224,7 @@ function updateSizeUi() {
   });
   if (sizeSlider) sizeSlider.value = String(sz.px);
   if (sizeSliderVal) sizeSliderVal.textContent = `${sz.px}px`;
-  const previewCssPx = Math.max(24, Math.min(72, Math.round(sz.px * 0.68)));
+  const previewCssPx = sz.px;
   trueCanvas.style.width = `${previewCssPx}px`;
   trueCanvas.style.height = `${previewCssPx}px`;
   trueLabel.textContent = sz.id === "custom" ? `${sz.px}px` : `${sz.label} ${sz.px}px`;

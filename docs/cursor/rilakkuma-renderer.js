@@ -337,6 +337,11 @@ function traceRilakkumaArmPath(ctx, side, pose = "down") {
     ty = 31.0;
   }
 
+  // Continuous paw target in bear-local coordinates, also valid during a drag.
+  if (pose && typeof pose === "object") {
+    tx = pose.x;
+    ty = pose.y;
+  }
   const dx = tx - sx;
   const dy = ty - sy;
   const len = Math.max(8, Math.hypot(dx, dy));
@@ -1084,3 +1089,5 @@ export function drawRilakkumaCursorFrame(ctx, stateId, frameIndex, sizePx = 128)
   const f = ((frameIndex % 8) + 8) % 8;
   renderStickerFrame(ctx, sizePx, (sCtx) => drawStateRilakkuma(sCtx, stateId, f), PAL.white);
 }
+
+export { drawRilakkuma, drawPancakeStack };

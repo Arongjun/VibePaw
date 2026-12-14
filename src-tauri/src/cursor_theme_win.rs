@@ -47,6 +47,8 @@ const SCHEME_NAMES: [&str; CURSOR_THEME_IDS.len()] = [
     "VibePaw Hello Kitty",
     "VibePaw 乌萨奇",
     "VibePaw 圣诞奶蛙",
+    "VibePaw 迪莫",
+    "VibePaw 小黑",
 ];
 const JOURNAL: &str = "windows-cursor-journal.json";
 pub(super) const SPI_SETCURSORS_BROADCAST_FLAGS: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =

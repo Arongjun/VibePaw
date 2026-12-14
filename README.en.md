@@ -19,7 +19,7 @@
 <br/>
 
 <a href="https://vibepaw.app">
-  <img src="assets/vibepaw-hero.en.png" width="100%" alt="VibePaw Hero — 2x Retina borderless Capybara Lulu, steady warm-paper dual-line AI HUD & warm encouragement bubble, 4x17-state animated cursors and 3D figurine gallery" />
+  <img src="assets/vibepaw-hero.en.png" width="100%" alt="VibePaw Hero — 2x Retina borderless Capybara Lulu, steady warm-paper dual-line AI HUD & warm encouragement bubble, 17-state cursor examples and 3D figurine gallery" />
 </a>
 
 <p align="center">
@@ -45,7 +45,7 @@
   <tr>
     <td width="33.3%" valign="top">
       <b>🐾 7+ 3D Desk Pets &amp; Cursors</b><br/>
-      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a> and the <a href="https://vibepaw.app/plaza">Workshop Plaza</a> (<code>VP-XXXXXX</code> one-tap adoption), paired with <b>5×17-state native animated cursors</b>; all 8 characters support the <code>aiThinking</code> chin-rest pose and a gentle 24.5Hz purr.
+      Ships with Capybara Lulu, Rilakkuma, Hello Kitty &amp; 4 more rigs + <a href="https://vibepaw.app/workshop">3D Pet Workshop</a> and the <a href="https://vibepaw.app/plaza">Workshop Plaza</a> (<code>VP-XXXXXX</code> one-tap adoption), paired with <b>7×17-state native animated cursors</b>; all 8 characters support the <code>aiThinking</code> chin-rest pose and a gentle 24.5Hz purr.
     </td>
     <td width="33.3%" valign="top">
       <b>🤖 Orca / AI Nudges &amp; Warm-Paper HUD</b><br/>
@@ -61,12 +61,14 @@
 ## ✨ Visual Showcase
 
 <div align="center">
-  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw all 7 built-in procedural 3D keyboard & mouse pets and 4x17-state animated cursor packs" /><br/>
-  <sub><b>All 7 Built-In 3D Desk Pets &amp; 5×17-State Animated Cursors</b> · Retina 2x keycaps &amp; clean desk spacing · Native on macOS &amp; Windows (live 32–112px scaling)</sub>
+  <img src="assets/showcase-pets-and-cursors.png" width="100%" alt="VibePaw all 7 built-in procedural 3D keyboard & mouse pets and sample 17-state animated cursor packs" /><br/>
+  <sub><b>All 7 Built-In 3D Desk Pets &amp; 7×17-State Animated Cursors</b> · Retina 2x keycaps &amp; clean desk spacing · Native on macOS &amp; Windows (live 32–112px scaling)</sub>
   <br/><br/>
   <img src="assets/showcase-companion-hud.png" width="100%" alt="VibePaw zero-occlusion AI HUD, instant password privacy shield, zero-code 3D Pet Workshop & multi-angle daily Vibe report poster" /><br/>
   <sub><b>4 Core Experiences Captured Live</b> · Steady warm-paper dual-line AI HUD (per-pet palette) · Instant password eye-cover shield · Zero-code 3D Workshop · Daily Vibe Report poster</sub>
 </div>
+
+**Source build:** [Save the offline cursor lab](tools/cursor-lab/index.html) and open it locally. Trails, clicks and selection feedback run inside the test area only; OS cursors play native animation loops. Released packages may differ.
 
 ## 🔒 Privacy & Architecture
 

@@ -13,6 +13,8 @@ pub(super) const REG_SZ_KIND: u32 = 1;
 pub(super) const REG_EXPAND_SZ_KIND: u32 = 2;
 pub(super) const REG_DWORD_KIND: u32 = 4;
 pub(super) const MAX_VALUE_BYTES: usize = 128 * 1024;
+const LEGACY_SCHEMES: usize = 5;
+const JOURNAL_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,7 +66,7 @@ impl RawValue {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     pub slots: [RawValue; CURSOR_SLOTS.len()],
@@ -72,11 +74,28 @@ pub(super) struct Snapshot {
     pub source: RawValue,
     pub base_size: RawValue,
     pub accessibility_size: RawValue,
-    pub schemes: [RawValue; CURSOR_THEME_IDS.len()],
+    // Keep the original wire length until the journal checksum has been verified.
+    pub schemes: Vec<RawValue>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            slots: Default::default(),
+            name: RawValue::default(),
+            source: RawValue::default(),
+            base_size: RawValue::default(),
+            accessibility_size: RawValue::default(),
+            schemes: vec![RawValue::default(); CURSOR_THEME_IDS.len()],
+        }
+    }
 }
 
 impl Snapshot {
-    fn valid(&self) -> bool {
+    fn valid(&self, scheme_count: usize) -> bool {
+        if self.schemes.len() != scheme_count {
+            return false;
+        }
         self.slots
             .iter()
             .chain(&self.schemes)
@@ -280,12 +299,16 @@ impl Journal {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let damaged =
             || "Windows cursor backup is damaged; no registry values were changed.".to_string();
-        let file: JournalFile = serde_json::from_slice(bytes).map_err(|_| damaged())?;
+        let mut file: JournalFile = serde_json::from_slice(bytes).map_err(|_| damaged())?;
+        let scheme_count = match file.version {
+            1 => LEGACY_SCHEMES,
+            JOURNAL_VERSION => CURSOR_THEME_IDS.len(),
+            _ => return Err(damaged()),
+        };
         let encoded = serde_json::to_vec(&file.data).map_err(|_| damaged())?;
-        if file.version != 1
-            || file.checksum != crc32fast::hash(&encoded)
+        if file.checksum != crc32fast::hash(&encoded)
             || !file.data.pending.as_ref().map_or(true, |pending| {
-                pending.before.valid() && pending.after.valid()
+                pending.before.valid(scheme_count) && pending.after.valid(scheme_count)
             })
             || !file.data.active.as_ref().map_or(true, |active| {
                 active.state.active
@@ -309,21 +332,64 @@ impl Journal {
                         .active_dir
                         .as_deref()
                         .and_then(generation_theme)
-                        .is_some_and(|theme| active.state.pack_id.as_deref() == Some(theme))
-                    && active.original.valid()
+                        .is_some_and(|theme| {
+                            CURSOR_THEME_IDS[..scheme_count].contains(&theme)
+                                && active.state.pack_id.as_deref() == Some(theme)
+                        })
+                    && active.original.valid(scheme_count)
             })
         {
             return Err(damaged());
+        }
+        if file.version == 1 {
+            // v1 could never own either appended scheme. Equal padding on both sides
+            // of a pending change leaves live values alone in rollback_target, and
+            // with_original restores only the single (validated v1) owned index.
+            let expand = |snapshot: &mut Snapshot| {
+                snapshot
+                    .schemes
+                    .resize_with(CURSOR_THEME_IDS.len(), RawValue::default);
+            };
+            if let Some(active) = &mut file.data.active {
+                expand(&mut active.original);
+            }
+            if let Some(pending) = &mut file.data.pending {
+                expand(&mut pending.before);
+                expand(&mut pending.after);
+            }
         }
         Ok(file.data)
     }
 
     fn encode(&self) -> Result<Vec<u8>, String> {
-        let encoded = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        let mut data = self.clone();
+        // Older builds can still read a completed restore or a lossless old-theme
+        // backup. Never omit user values or truncate an in-flight transaction.
+        let mut version = JOURNAL_VERSION;
+        if data.pending.is_none() {
+            match &mut data.active {
+                None => version = 1,
+                Some(active)
+                    if active
+                        .state
+                        .pack_id
+                        .as_deref()
+                        .is_some_and(|id| CURSOR_THEME_IDS[..LEGACY_SCHEMES].contains(&id))
+                        && active.original.schemes[LEGACY_SCHEMES..]
+                            .iter()
+                            .all(|value| *value == RawValue::default()) =>
+                {
+                    active.original.schemes.truncate(LEGACY_SCHEMES);
+                    version = 1;
+                }
+                _ => {}
+            }
+        }
+        let encoded = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
         let file = JournalFile {
-            version: 1,
+            version,
             checksum: crc32fast::hash(&encoded),
-            data: self.clone(),
+            data,
         };
         serde_json::to_vec(&file).map_err(|e| e.to_string())
     }
@@ -1090,6 +1156,157 @@ mod tests {
         assert_eq!(before.slots[2].raw, [0, 1, 0xff, 0x81]);
     }
 
+    fn wire_journal(version: u32, data: Journal) -> Vec<u8> {
+        let checksum = crc32fast::hash(&serde_json::to_vec(&data).unwrap());
+        serde_json::to_vec(&JournalFile {
+            version,
+            checksum,
+            data,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn writes_legacy_format_only_when_lossless_and_settled() {
+        let wire_version = |journal: &Journal| {
+            let bytes = journal.encode().unwrap();
+            assert_eq!(Journal::decode(&bytes).unwrap(), *journal);
+            serde_json::from_slice::<JournalFile>(&bytes)
+                .unwrap()
+                .version
+        };
+        let mut data = Journal::default();
+        assert_eq!(wire_version(&data), 1);
+        data.active = Some(index(backup()));
+        assert_eq!(wire_version(&data), 1);
+        data.active.as_mut().unwrap().original.schemes[6] = RawValue::dword(8);
+        assert_eq!(wire_version(&data), 2);
+        data.active = None;
+        data.pending = Some(Pending {
+            before: backup(),
+            after: backup(),
+        });
+        assert_eq!(wire_version(&data), 2);
+    }
+
+    #[test]
+    fn upgrading_five_theme_backup_preserves_both_new_scheme_names() {
+        let mut original = backup();
+        original.schemes[4] = RawValue::wide("original Naiwa value".encode_utf16());
+        original.schemes.truncate(5);
+        let active = index(original.clone());
+        let mut before = original.clone();
+        let own = RawValue::wide("own generated scheme".encode_utf16());
+        let name = "VibePaw 圣诞奶蛙";
+        before.name = RawValue::wide(name.encode_utf16());
+        before.source = RawValue::dword(1);
+        before.schemes[4] = own.clone();
+        let mut after = before.clone();
+        after.schemes[4] = RawValue::default();
+        after.name = original.name.clone();
+
+        // A crash during restore: v1 never backed up these two unrelated user values.
+        let mut live = after.clone();
+        live.schemes
+            .push(RawValue::wide("existing Dimo".encode_utf16()));
+        live.schemes
+            .push(RawValue::wide("existing black cat".encode_utf16()));
+        let mut expected = original.clone();
+        expected.schemes.extend_from_slice(&live.schemes[5..]);
+        let mut journal = Journal::decode(&wire_journal(
+            1,
+            Journal {
+                active: Some(active.clone()),
+                pending: Some(Pending { before, after }),
+            },
+        ))
+        .unwrap();
+        journal
+            .recover(
+                |settled| {
+                    assert_eq!(Journal::decode(&settled.encode()?)?, *settled);
+                    Ok(())
+                },
+                |attempted, previous, rollback| {
+                    assert!(rollback);
+                    live = previous.rollback_target(attempted, &live).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(live.owns_scheme(4, name, &own));
+
+        let settled = Journal::decode(&wire_journal(
+            1,
+            Journal {
+                active: Some(active),
+                pending: None,
+            },
+        ))
+        .unwrap();
+        assert_eq!(journal, settled);
+        let saved = &settled.target().unwrap().original;
+        assert_eq!(
+            live.with_original(saved, 4, name, &own, Some((64, 3))),
+            expected
+        );
+    }
+
+    #[test]
+    fn new_scheme_saved_values_round_trip_and_restore_by_owned_index_only() {
+        for (i, theme, name) in [(5, "dimo", "VibePaw 迪莫"), (6, "xiaohei", "VibePaw 小黑")] {
+            let mut original = backup();
+            original.schemes[i] = RawValue::wide("previous user scheme".encode_utf16());
+            let mut active = index(original.clone());
+            active.state.pack_id = Some(theme.into());
+            active.state.active_dir = Some(generation_name(theme, 64, 1250, 80, &"a".repeat(32)));
+            let mut live = original.clone();
+            live.name = RawValue::wide(name.encode_utf16());
+            live.source = RawValue::dword(1);
+            let own = RawValue::wide("VibePaw generation".encode_utf16());
+            live.schemes[i] = own.clone();
+            let saved = Journal {
+                active: Some(active.clone()),
+                pending: None,
+            };
+            let decoded = Journal::decode(&saved.encode().unwrap()).unwrap();
+            assert_eq!(decoded, saved);
+            let prior = &decoded.target().unwrap().original;
+            assert_eq!(
+                live.with_original(prior, i, name, &own, Some((64, 3))),
+                original
+            );
+
+            // No v1 snapshot could legitimately have backed up either new index.
+            active.original.schemes.truncate(5);
+            let invalid = Journal {
+                active: Some(active),
+                pending: None,
+            };
+            assert!(Journal::decode(&wire_journal(1, invalid)).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_backup_width_or_checksum_before_migration() {
+        let mut original = backup();
+        original.schemes.truncate(5);
+        let mut data = Journal {
+            active: Some(index(original.clone())),
+            pending: None,
+        };
+        assert!(Journal::decode(&wire_journal(2, data.clone())).is_err());
+        let mut corrupt: JournalFile =
+            serde_json::from_slice(&wire_journal(1, data.clone())).unwrap();
+        corrupt.checksum ^= 1;
+        assert!(Journal::decode(&serde_json::to_vec(&corrupt).unwrap()).is_err());
+        data.pending = Some(Pending {
+            before: original,
+            after: backup(),
+        });
+        assert!(Journal::decode(&wire_journal(1, data)).is_err());
+    }
+
     #[test]
     fn corrupt_backup_cannot_reach_registry_and_missing_backup_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1112,7 +1329,7 @@ mod tests {
         .unwrap();
         let raw = fs::read_to_string(&path)
             .unwrap()
-            .replace("\"version\":1", "\"version\":2");
+            .replace("\"version\":2", "\"version\":999");
         fs::write(&path, raw).unwrap();
         assert!(Journal::read(&path)
             .and_then(|mut j| {
