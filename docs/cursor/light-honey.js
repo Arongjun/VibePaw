@@ -2,6 +2,7 @@
 // VibePaw · 光系 / 蜂蜜小铺 · shared companion painter.
 // Character references: supplied VibePaw docs/assets/pets/dimo.png,
 // src/pet/live3d-dimo.js & src/cursor/rilakkuma-renderer.js. No global input.
+import { nativeLoop } from "./cursor-kit.js";
 import { drawRilakkuma, drawPancakeStack } from "./rilakkuma-renderer.js";
 
 const PI = Math.PI,
@@ -624,9 +625,10 @@ function character(b, d, p, a) {
   const { state, loop, t, kick, press, dragging, dragX, dragY, mx, my, speed, release, reduced } = a;
   const [ox, oy, s, tx, ty, legs, what] = poses[state];
   const small = state === "text" || state === "busy";
-  const swing = reduced ? 0 : Math.sin(t * 0.0046);
-  const rest = reduced ? 0 : Math.sin(t * 0.0038);
-  const blink = !reduced && (t + 901) % 3980 < 99;
+  const native = Number.isFinite(a.nativePhase);
+  const swing = native || reduced ? 0 : Math.sin(t * 0.0046);
+  const rest = native || reduced ? 0 : Math.sin(t * 0.0038);
+  const blink = native ? !!a.nativeBlink : !reduced && (t + 901) % 3980 < 99;
   const boost = dragging ? 1 : press;
   const roll = reduced ? 0 : Math.sin(PI * release);
   let x = ox,
@@ -684,7 +686,7 @@ function character(b, d, p, a) {
       head = 0.095 * swing;
       arm = "hug";
       arm2 = "hug";
-      if (!d && loop < 0.14) eye = eye2 = "closed";
+      if (!d && !native && loop < 0.14) eye = eye2 = "closed";
       break;
     case "sight":
       head = 0.12;
@@ -796,6 +798,13 @@ function character(b, d, p, a) {
     rot += 0.071 * mx - 0.06 * lean;
     head += 0.047 * my;
   }
+  if (native) {
+    x += a.nativeX;
+    y += a.nativeY;
+    head += 0.2 * Math.cos(TAU * a.nativePhase);
+    const waveArm = 0.18 + 0.62 * (0.5 + 0.5 * Math.cos(TAU * a.nativePhase));
+    if (what === "taste" || what === "greet" || what === "tap" || what === "tend") hand = Math.max(hand, waveArm);
+  }
   const sx = s * (1 + press * (small ? 0.025 : 0.057)),
     sy = s * (1 - press * (small ? 0.042 : 0.087));
   const local = (px, py) => {
@@ -829,7 +838,9 @@ function character(b, d, p, a) {
     legPose: leg,
     faceX: (state === "busy" ? 0 : -1.78) + 1.16 * mx,
     faceY: 0.74 + my * 1.14,
-    tail: clamp(0.16 * rest - 0.24 * mx + kick * 0.31, -0.48, 0.45),
+    tail: native
+      ? clamp(0.62 * Math.cos(TAU * a.nativePhase), -0.7, 0.7)
+      : clamp(0.16 * rest - 0.24 * mx + kick * 0.31, -0.48, 0.45),
     small,
     showBody: state !== "busy",
   };
@@ -853,8 +864,9 @@ function character(b, d, p, a) {
   if (state === "normal" && !reduced) {
     // A single point of light / syrup bead passes from cap to paw. It
     // stays below the chin, so the post-click smile remains unobstructed.
-    const glow = Math.max(kick, 0.34 + 0.27 * rest + 0.31 * speed);
-    const travel = 0.5 + 0.5 * Math.sin(t * 0.0049);
+    const phase = a.nativePhase;
+    const glow = Math.max(kick, 0.34 + 0.27 * (Number.isFinite(phase) ? Math.sin(TAU * phase) : rest) + 0.31 * speed);
+    const travel = Number.isFinite(phase) ? 0.5 + 0.5 * Math.cos(TAU * phase) : 0.5 + 0.5 * Math.sin(t * 0.0049);
     fade(glow, () => {
       const px = 20.8 + 3.65 * travel * (1 - press),
         py = 29.3 - 3.2 * travel - 3.35 * kick;
@@ -1102,6 +1114,18 @@ export function createDimoRila(theme) {
     if (state === "busy") {
       a.kick = a.press = a.mx = a.my = 0;
       a.dragging = false;
+    }
+    if (options.nativePhase !== undefined && !reduced) {
+      const loop = nativeLoop(
+        options.nativePhase,
+        scale,
+        state === "normal" ? 2.05 : state === "text" ? 1.15 : state === "busy" ? 2.55 : 1.55,
+      );
+      a.nativePhase = ((options.nativePhase % 1) + 1) % 1;
+      a.nativeBlink = loop.blink;
+      a.nativeX = loop.x;
+      a.nativeY = loop.y;
+      a.loop = 0.5 + 0.5 * loop.c;
     }
     const b = brush(g);
     g.save();

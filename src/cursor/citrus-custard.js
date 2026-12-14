@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // VibePaw · Lulu × Usagi. Input-driven preview compositor, no installation or listeners.
 // Coordinates are CSS px at scale 1; (x,y) is always the functional point, never a sprite centre.
+import { nativeLoop } from "./cursor-kit.js";
 import { drawLulu } from "./capybara-renderer.js";
 import { drawUsagi } from "./usagi-renderer.js";
 
@@ -212,7 +213,9 @@ export function createPair(theme) {
       if (trail && !reduceMotion && trailStates.has(state)) wake(g, time, scale, history, bunny, dark, state);
       g.translate(x, y);
       g.scale(scale, scale);
-      stage(g, bunny, state, pose, dark, options.nativePhase !== undefined);
+      const extra = state === "normal" ? 1.48 : state === "busy" ? 0.55 : 1.5;
+      const loop = options.nativePhase === undefined ? null : nativeLoop(options.nativePhase, scale, extra);
+      stage(g, bunny, state, pose, dark, loop);
     } finally {
       g.restore();
     }
@@ -274,15 +277,16 @@ function wake(g, time, z, points, b, dark, state) {
   g.restore();
 }
 
-function stage(g, b, state, p, dark, native) {
+function stage(g, b, state, p, dark, loop) {
+  const native = !!loop;
   const { sec, tap, back, hold, pull, age, speed, lean, rise, settle, travel, turn } = p;
   const ink = b ? petalInk : rindInk,
     main = b ? "#ffc85a" : "#ff9d31",
     soft = b ? "#fff2cb" : "#ffe883";
   const accent = b ? "#f28ca0" : "#78ae62",
-    motion = Math.sin(sec * 3.7),
+    motion = loop ? loop.s : Math.sin(sec * 3.7),
     stride = Math.sin(sec * 15);
-  const blink = (sec + 0.1) % 4.15 > 4.025;
+  const blink = loop ? loop.blink : (sec + 0.1) % 4.15 > 4.025;
   const flick = age < 335 ? Math.sin((age - 65) * 0.028) * (1 - ramp(65, 335, age)) * ramp(45, 110, age) : 0;
   const transform = (x, y, k, ang, f) => {
     g.save();
@@ -402,6 +406,15 @@ function stage(g, b, state, p, dark, native) {
       );
   }
   function actor(x, y, k, a = 0, props = {}, propsU = {}) {
+    const clear = state !== "horizontal";
+    if (loop && clear) {
+      x += loop.x;
+      y += loop.y;
+      if (loop.c > 0.25 && !["text", "handwriting", "precision"].includes(state)) {
+        props = { ...props, armR: "wave" };
+        propsU = { ...propsU, armR: "wave" };
+      }
+    }
     const wink = tap > 0.54,
       walk = speed > 0.32;
     if (b) {
@@ -411,10 +424,10 @@ function stage(g, b, state, p, dark, native) {
         sx: k * (1 + tap * 0.055),
         sy: k * (1 - tap * 0.069 + back * 0.033),
         rot: a,
-        earLTilt: -0.18 - 0.1 * motion - 0.31 * lean - 0.24 * tap,
-        earRTilt: 0.17 - 0.27 * lean + 0.17 * back,
-        earLBend: -3 - 6 * lean + 6 * turn,
-        earRBend: 6 + 4 * motion - 9 * lean + 14 * tap - 7 * back,
+        earLTilt: -0.18 - 0.1 * motion - 0.31 * lean - 0.24 * tap - (loop && clear ? 0.26 * loop.c : 0),
+        earRTilt: 0.17 - 0.27 * lean + 0.17 * back + (loop && clear ? 0.2 * loop.c : 0),
+        earLBend: -3 - 6 * lean + 6 * turn - (loop && clear ? 4 * loop.c : 0),
+        earRBend: 6 + 4 * motion - 9 * lean + 14 * tap - 7 * back + (loop && clear ? 7 * loop.c : 0),
         legPose: walk ? (stride > 0 ? "runA" : "runB") : "stand",
         eyeL: blink ? "closed" : "open",
         eyeR: blink ? "closed" : wink ? "winkR" : "open",
@@ -432,15 +445,15 @@ function stage(g, b, state, p, dark, native) {
         headRot: -0.045 * motion - 0.09 * tap,
         squashX: 1 + 0.038 * tap,
         squashY: 1 - 0.051 * tap + 0.025 * back,
-        earKick: 0.083 * motion + 0.14 * back,
-        tanRot: 0.12 * motion - 0.38 * lean + 0.51 * back,
-        tanBob: -speed * (1.5 + Math.abs(stride) * 2.1) - 5.9 * back,
+        earKick: 0.083 * motion + 0.14 * back + (loop ? 0.3 * loop.c : 0),
+        tanRot: 0.12 * motion - 0.38 * lean + 0.51 * back + (loop ? 0.55 * loop.c : 0),
+        tanBob: -speed * (1.5 + Math.abs(stride) * 2.1) - 5.9 * back + (loop ? 2.5 * loop.s : 0),
         eyeL: blink ? "happy" : "normal",
         eyeR: blink || wink ? "happy" : "normal",
         mouth: wink ? "laugh" : "smile",
         gazeX: -0.92 + lean * 0.7,
         gazeY: 0.47 + 0.62 * rise,
-        armRotR: 0.13 * motion + 0.28 * back,
+        armRotR: 0.13 * motion + 0.28 * back + (loop ? 0.72 * loop.c : 0),
         ...props,
       });
     }
@@ -541,7 +554,16 @@ function stage(g, b, state, p, dark, native) {
       handY = cy + (1 - contact) * (2.1 + 0.5 * motion - 2 * speed);
     const x = cx + (b ? 19.2 : 17.9) - 3.05 * contact + 1.36 * back + 1.2 * speed;
     const y = cy - (b ? 0.64 : 1.85) - 1.76 * contact - 1.84 * speed + 0.49 * motion - back;
-    reach(x - 6.5, y + (b ? 7.4 : 4.8), handX, handY, 0.94);
+    const ox = loop ? loop.x : 0,
+      oy = loop ? loop.y : 0;
+    reach(x + ox - 6.5, y + oy + (b ? 7.4 : 4.8), handX, handY, 0.94);
+    if (loop) {
+      const twinkle = 0.35 + 0.65 * (0.5 + 0.5 * loop.c);
+      g.save();
+      g.globalAlpha *= twinkle;
+      spark(x + ox - 7, y + oy - 12, 1.35 + 0.85 * (0.5 + 0.5 * loop.s), b ? "#fff4b8" : "#ffe56a", loop.c);
+      g.restore();
+    }
     actor(
       x,
       y,
@@ -666,7 +688,7 @@ function stage(g, b, state, p, dark, native) {
       line("M3.73 9.05 Q4.26 8.12 " + tx + " " + ty, ink, 1.04);
       line("M3.73 9.05 Q4.26 8.12 " + tx + " " + ty, accent, 0.63);
     }
-    reach(x - 3.12, y + (b ? 4.66 : 2.68), tx, ty, 0.494);
+    reach(x - 3.12 + (loop ? loop.x : 0), y + (b ? 4.66 : 2.68) + (loop ? loop.y : 0), tx, ty, 0.494);
     actor(
       x,
       y,
@@ -715,8 +737,8 @@ function stage(g, b, state, p, dark, native) {
       b ? 0.344 : 0.404,
       0.061 * motion,
       {
-        eyeL: tap > 0.4 ? "happy" : "zen",
-        eyeR: tap > 0.4 ? "happy" : "zen",
+        eyeL: loop ? (loop.blink ? "happy" : "normal") : tap > 0.4 ? "happy" : "zen",
+        eyeR: loop ? (loop.blink ? "happy" : "normal") : tap > 0.4 ? "happy" : "zen",
         mouth: tap > 0.4 ? "laugh" : "smile",
         armL: "type",
         armR: "type",
@@ -726,8 +748,8 @@ function stage(g, b, state, p, dark, native) {
         armL: "front",
         armR: "front",
         mouth: "o",
-        eyeL: "closed",
-        eyeR: "closed",
+        eyeL: loop ? (loop.blink ? "closed" : "open") : "closed",
+        eyeR: loop ? (loop.blink ? "closed" : "open") : "closed",
         earLen: 23,
         earLTilt: -0.24,
         earRTilt: 0.24,
@@ -790,7 +812,7 @@ function stage(g, b, state, p, dark, native) {
         fruit(0, 31, 4.51, Math.PI + 0.23 * flick);
       }
     });
-    reach(26, 21.1, 23.18 - 2.14 * hold, 22.28 - 0.72 * hold + 0.37 * motion, 0.86);
+    reach(26 + (loop ? loop.x : 0), 21.1 + (loop ? loop.y : 0), 23.18 - 2.14 * hold, 22.28 - 0.72 * hold + 0.37 * motion, 0.86);
     actor(
       32,
       16 - motion * 0.57,
