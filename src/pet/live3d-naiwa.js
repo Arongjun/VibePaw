@@ -471,7 +471,7 @@ function sdfGrad(sdf, x, y, z, out) {
 /* ==================== 五官（圆头偏上两侧内嵌的暖橄榄绿圆眼 + 淡淡微笑嘴线，上唇微凸圆钝，无鼻子） ==================== */
 // gazeMaxX：瞳仁沿眼球球面转动的水平上限（uLook.x = 瞳仁中心方向的局部 x 分量）；
 // gazeAniso：大角度转向时瞳仁水平方向的透视补偿（让侧目瞳仁在主相机投影里依然饱满圆润、不压扁）
-export const NAIWA_EYE = Object.freeze({ x: 0.165, y: 2.111, r: 0.070, sink: 0.0218, faceFwd: 0.50, pupil: 0.510, gazeMaxX: 0.72, gazeAniso: 0.12 });
+export const NAIWA_EYE = Object.freeze({ x: 0.165, y: 2.111, r: 0.070, sink: 0.0218, faceFwd: 0.50, pupil: 0.510, gazeMaxX: 0.72, gazeMaxUp: 0.265, gazeAniso: 0.12 });
 export const NAIWA_MOUTH = Object.freeze({ y: 1.984, halfW: 0.116 });
 
 /** 眼球中心与朝向（身体局部坐标）。 */
@@ -1075,14 +1075,14 @@ const _q = new THREE.Quaternion();
 const _qi = new THREE.Quaternion();
 const _footQi = new THREE.Quaternion();
 
-/** 颈部扭转（侧身待机时圆头比身体多转向左前方）：绕头部竖轴、按高度权重 slerp（扭转区在胡子下沿之下，圆头 + 胡子刚性随头转动）。 */
-export const NAIWA_NECK = Object.freeze({ y0: 1.440, y1: 1.600, pivotZ: 0.020 });
+/** 颈部转动（偏航 + 抬头）：绕同一颈根枢轴、按高度权重 slerp（扭转区在胡子下沿之下，圆头 + 胡子刚性随头转动）。 */
+export const NAIWA_NECK = Object.freeze({ y0: 1.440, y1: 1.600, pivotY: 1.650, pivotZ: 0.020 });
 const _qn = new THREE.Quaternion();
 export function applyNaiwaNeck(p, neckQuat, out = V()) {
   const w = smooth(NAIWA_NECK.y0, NAIWA_NECK.y1, p.y);
   _qn.copy(_qi.identity()).slerp(neckQuat, w);
-  out.set(p.x, 0, p.z - NAIWA_NECK.pivotZ).applyQuaternion(_qn);
-  out.y = p.y;
+  out.set(p.x, p.y - NAIWA_NECK.pivotY, p.z - NAIWA_NECK.pivotZ).applyQuaternion(_qn);
+  out.y += NAIWA_NECK.pivotY;
   out.z += NAIWA_NECK.pivotZ;
   return out;
 }
@@ -1101,19 +1101,19 @@ export function applyNaiwaSpine(p, spineQuat, out = V(), neckQuat = null) {
 /** 变形空间 → 绑定空间（脊柱弯曲 + 颈部扭转的逆映射，迭代求解；引擎与单测共用）。 */
 export function naiwaDeformInverse(p, spineQuat, neckQuat = null, out = V()) {
   const q = new THREE.Quaternion();
+  const pivot = V(0, NAIWA_SPINE.pivotY, NAIWA_SPINE.pivotZ);
+  const neckPivot = V(0, NAIWA_NECK.pivotY, NAIWA_NECK.pivotZ);
   out.copy(p);
-  for (let k = 0; k < 5; k++) {
-    const w = smooth(NAIWA_SPINE.y0, NAIWA_SPINE.y1, out.y);
-    q.identity().slerp(spineQuat, w).invert();
-    out.copy(p).sub(V(0, NAIWA_SPINE.pivotY, NAIWA_SPINE.pivotZ)).applyQuaternion(q).add(V(0, NAIWA_SPINE.pivotY, NAIWA_SPINE.pivotZ));
-  }
-  if (neckQuat) {
-    const w = smooth(NAIWA_NECK.y0, NAIWA_NECK.y1, out.y);
-    q.identity().slerp(neckQuat, w).invert();
+  // Both weights use bind-space height. Re-evaluate both in the same pass
+  // because a lifted chin, unlike a pure yaw, also changes the vertical axis.
+  for (let k = 0; k < 6; k++) {
     const y = out.y;
-    out.set(out.x, 0, out.z - NAIWA_NECK.pivotZ).applyQuaternion(q);
-    out.y = y;
-    out.z += NAIWA_NECK.pivotZ;
+    q.identity().slerp(spineQuat, smooth(NAIWA_SPINE.y0, NAIWA_SPINE.y1, y)).invert();
+    out.copy(p).sub(pivot).applyQuaternion(q).add(pivot);
+    if (neckQuat) {
+      q.identity().slerp(neckQuat, smooth(NAIWA_NECK.y0, NAIWA_NECK.y1, y)).invert();
+      out.sub(neckPivot).applyQuaternion(q).add(neckPivot);
+    }
   }
   return out;
 }
@@ -1355,22 +1355,51 @@ export function naiwaShouldStandSideways(f = {}) {
  */
 export const NAIWA_STANCE_RATE = Object.freeze({ enter: 5.5, exit: 9.0, look: 4.0 });
 
-/**
- * 空闲时光标与侧身瞟人神韵（圣诞奶蛙专属）：relX = 光标相对奶蛙头部竖轴的水平投影偏移（NDC，桌宠自身坐标，单调无跳变）。
- * - 光标在左侧（relX < leftX）、无光标、或光标静止超过 staleMs：保持图 2 原版侧身站姿，双眼固定向右瞟用户（不被光标拉去左盯）；
- * - 光标在右侧 / 正上方（relX >= leftX）：侧身柔和回落，头和瞳仁平滑转向右侧看光标；
- * - 非空闲（打字 / 连续摸鼠标 / 托腮等）时沿用原有光标追踪。
- */
-export const NAIWA_CURSOR_LOOK = Object.freeze({ leftX: -0.05, staleMs: 2500 });
+// Screen y increases downwards. Give the upper cone a little hysteresis so
+// hovering near its edge does not keep interrupting the left-facing stance.
+export const NAIWA_CURSOR_LOOK = Object.freeze({ leftX: -0.05, staleMs: 3500 });
 
-export function naiwaCursorLook({ relX = null, fresh = true, idle = true } = {}) {
-  const has = Number.isFinite(relX) && !!fresh;
-  const right = has && relX >= NAIWA_CURSOR_LOOK.leftX;
+export function naiwaCursorLook({ relX = null, relY = 0, fresh = true, idle = true, tracking = false } = {}) {
+  const has = Number.isFinite(relX) && Number.isFinite(relY) && !!fresh;
+  const right = has && relX >= NAIWA_CURSOR_LOOK.leftX - (tracking ? 0.04 : 0);
+  const above = has && relY < -Math.max(0.15, -relX * 0.52) + (tracking ? 0.06 : 0);
   return {
-    side: !has ? "none" : right ? "right" : "left",
-    lookRight: !!idle && right,
-    followCursor: !idle || right,
+    side: !has ? "none" : right ? "right" : above ? "above" : "left",
+    lookRight: !!idle && (right || above),
+    followCursor: !idle || right || above,
   };
+}
+
+// Only the neck and eyes gain extra reach; the existing mouse-hand direction
+// stays unchanged. A positive lift is an upward look, i.e. negative head pitch.
+// The caller reuses one record, and the same outputs drive mesh and shader.
+export function naiwaFollowPose(dx, dy, weight, mouseAmt, out = {}) {
+  const right = Math.tanh(Math.max(0, dx) * 1.65);
+  const lift = Math.tanh(Math.max(0, -dy) * 1.50);
+  const reach = right * weight * (1 - 0.18 * lift * lift);
+  const up = lift * weight * (1 - 0.12 * right * right);
+  out.yaw = 0.235 * reach;
+  out.pitch = -0.110 * up;
+  // Do not let the mouse pose's downward inclination cancel looking up.
+  out.spine = -0.052 * up - 0.05 * up * mouseAmt;
+  out.eyeX = 0.110 * reach;
+  out.eyeY = 0.135 * up;
+  out.mouseBias = 0.6 * mouseAmt * (1 - Math.max(reach, up));
+  // Inset eyes are angled out on the cheeks; converge gently on the target.
+  out.convergence = 0.14 * Math.max(reach, up);
+  return out;
+}
+
+// Intersect the desired gaze direction with a safe cone about the viewer.
+// Eye-local coordinates include the 0.8 depth scale of the rendered lens.
+// Only the oblique eye usually reaches the limit; do not flatten the near one.
+export function naiwaVisiblePupil(gx, gy, viewer, out) {
+  const gz = Math.sqrt(Math.max(0, 1 - gx * gx - gy * gy));
+  const dot = gx * viewer.x + gy * viewer.y + gz * viewer.z;
+  const limit = 0.77;
+  if (dot >= limit) return out.set(gx, gy);
+  const k = Math.sqrt((1 - limit * limit) / Math.max(1e-8, 1 - dot * dot));
+  return out.set(k * gx + (limit - k * dot) * viewer.x, k * gy + (limit - k * dot) * viewer.y);
 }
 
 /** 侧身权重本帧的平滑速率（sideOn 时 enter；仅因光标在右侧而回落时 look；其余交互回正 exit）。 */
@@ -2521,7 +2550,8 @@ vec4 nwQuatMul(vec4 a, vec4 b) { return vec4(a.w * b.xyz + b.w * a.xyz + cross(a
 vec3 nwSpine(vec3 p, out vec4 q) {
   // 先颈部扭转（只作用于脖颈以上的圆头 / 胡子），再脊柱弯曲
   vec4 qn = nwSlerpId(uNeckQuat, smoothstep(${NAIWA_NECK.y0.toFixed(3)}, ${NAIWA_NECK.y1.toFixed(3)}, p.y));
-  vec3 pn = vec3(0.0, p.y, ${NAIWA_NECK.pivotZ.toFixed(3)}) + nwRot(qn, vec3(p.x, 0.0, p.z - ${NAIWA_NECK.pivotZ.toFixed(3)}));
+  vec3 neckPivot = vec3(0.0, ${NAIWA_NECK.pivotY.toFixed(3)}, ${NAIWA_NECK.pivotZ.toFixed(3)});
+  vec3 pn = neckPivot + nwRot(qn, p - neckPivot);
   float w = smoothstep(${NAIWA_SPINE.y0.toFixed(3)}, ${NAIWA_SPINE.y1.toFixed(3)}, p.y);
   vec4 qs = nwSlerpId(uSpineQuat, w);
   q = nwQuatMul(qs, qn);
@@ -2807,7 +2837,7 @@ function eyeMaterial() {
         vec3 l = normalize(uLightDir);
         vec2 ep = vLocal.xy;
         float r = length(ep);
-        vec2 pc = vec2(clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}, ${NAIWA_EYE.gazeMaxX.toFixed(3)}), clamp(uLook.y, -0.20, 0.18));
+        vec2 pc = vec2(clamp(uLook.x, -${NAIWA_EYE.gazeMaxX.toFixed(3)}, ${NAIWA_EYE.gazeMaxX.toFixed(3)}), clamp(uLook.y, -0.20, ${NAIWA_EYE.gazeMaxUp.toFixed(3)}));
         // 瞳仁 = 眼球球面上朝 gd 方向的圆形球冠（小角度时与原平面圆盘一致；大角度侧目时随球面转动、零越界）
         vec3 gd = vec3(pc, sqrt(max(1.0 - dot(pc, pc), 0.0)));
         vec3 eu = normalize(vLocal);
@@ -3306,12 +3336,12 @@ export function createNaiwaLive(canvas) {
   const headInner0 = new THREE.Group();
   headInner0.position.copy(PIVOT).negate();
   spineTop.add(headInner0);
-  // 颈部扭转关节：绕头部竖轴（x = 0, z = NAIWA_NECK.pivotZ）
+  // 眼、帽与面部着色器使用相同的颈根枢轴。
   const neckJoint = new THREE.Group();
-  neckJoint.position.set(0, 0, NAIWA_NECK.pivotZ);
+  neckJoint.position.set(0, NAIWA_NECK.pivotY, NAIWA_NECK.pivotZ);
   headInner0.add(neckJoint);
   const headInner = new THREE.Group();
-  headInner.position.set(0, 0, -NAIWA_NECK.pivotZ);
+  headInner.position.copy(neckJoint.position).negate();
   neckJoint.add(headInner);
 
   const eyeGeo = new THREE.SphereGeometry(1, isLow ? 18 : 30, isLow ? 14 : 22);
@@ -3575,7 +3605,7 @@ export function createNaiwaLive(canvas) {
     act: null, actStart: 0, actDur: 0, actNextAt: performance.now() + 16000, actAmt: 0,
     lastInteractAt: performance.now(),
     hatRz: 0, hatRzV: 0, hatRx: 0, hatRxV: 0,
-    mouseClick: 0, dirX: 0, dirY: 0, followAmt: 0,
+    mouseClick: 0, dirX: 0, dirY: 0, followAmt: 0, neckPitch: 0, neckYaw: 0, converge: 0,
     // 待机侧身权重（1 = 图 2 同款 3/4 朝左侧身扶肚攥袋站姿，0 = 正面朝向键鼠）
     sideAmt: 1,
     animating: true,
@@ -3759,7 +3789,10 @@ export function createNaiwaLive(canvas) {
   /* ---------- 逐帧 ---------- */
   const qSpine = new THREE.Quaternion();
   const qNeck = new THREE.Quaternion();
-  const AXIS_Y = V(0, 1, 0);
+  const eNeck = new THREE.Euler(0, 0, 0, "YXZ");
+  const focus = {};
+  const eyeView = V(), headView = V(), headInverse = new THREE.Matrix4();
+  const eyeInverse = eyes.map((m) => m.quaternion.clone().invert());
   const eSpine = new THREE.Euler(0, 0, 0, "YXZ");
   const goal = V(), goalB = V(), shoulder = V(), wristDir = V(), back = V(), tmp = V(), tmp2 = V(), legGradP = V();
   const stanceQ = new THREE.Quaternion(), stanceDir = V(), stanceElbow = V();
@@ -3870,12 +3903,12 @@ export function createNaiwaLive(canvas) {
     let pdx = 0, pdy = 0, relX = null;
     let ptrRawX = NaN, ptrRawY = NaN, ptrEps = 0.5;
     if (sleepE < 0.85 && !(show && t - lastKeyAt < 800)) {
-      if (state.pointer && Number.isFinite(state.pointer.x) && viewW > 2) {
+      if (state.pointer && Number.isFinite(state.pointer.x) && Number.isFinite(state.pointer.y) && viewW > 2 && viewH > 2) {
         headFrame.getWorldPosition(headWorld).project(camera);
         const anchorX = headAnchor.set(0, HEAD_ANCHOR_Y, PET_Z).project(camera).x;
         const ptrX = (state.pointer.x / viewW) * 2 - 1;
         pdx = ptrX - mix(anchorX, headWorld.x, ep.amt);
-        pdy = headWorld.y - (1 - (state.pointer.y / viewH) * 2);
+        pdy = mix(headAnchor.y, headWorld.y, ep.amt) - (1 - (state.pointer.y / viewH) * 2);
         relX = ptrX - anchorX;
         ptrRawX = state.pointer.x; ptrRawY = state.pointer.y;
         follow = true;
@@ -3886,7 +3919,7 @@ export function createNaiwaLive(canvas) {
         relX = pdx;
         ptrRawX = state.screenPtrX; ptrRawY = state.screenPtrY; ptrEps = 0.0005;
         follow = true;
-      } else if (state.screenPtr && Number.isFinite(state.screenPtr.x)) {
+      } else if (state.screenPtr && Number.isFinite(state.screenPtr.x) && Number.isFinite(state.screenPtr.y)) {
         pdx = clamp(state.screenPtr.x, -1, 1) * 2;
         pdy = clamp(state.screenPtr.y, -1, 1) * 1.3;
         relX = pdx;
@@ -3900,7 +3933,7 @@ export function createNaiwaLive(canvas) {
     // 待机侧身：停止键鼠操作后平滑转到 3/4 朝左侧身站姿；一旦打字 / 连续摸鼠标 / 托腮 / 捂眼 / 贴边 / 庆祝 / 抓起 / 摸头即平滑回正。
     // 空闲时光标在左侧 / 无光标 / 光标静置：保持原版侧身瞟人；光标在右侧 / 正上方：侧身柔和回落，头和眼转去看光标。
     const sideIdle = naiwaShouldStandSideways({ typing, mousing, aiThinking, aiWaiting, shielding, peeking, grabbed, cheering, petting, waveAmt: S.waveAmt, peekAmt: ep.amt });
-    const look = naiwaCursorLook({ relX, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });
+    const look = naiwaCursorLook({ relX, relY: pdy, tracking: S.followAmt > 0.5, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });
     const sideOn = sideIdle && !look.lookRight;
     S.sideAmt = Number.isFinite(state.sideDebug) ? clamp(state.sideDebug, 0, 1) : to(S.sideAmt, sideOn, NAIWA_STANCE_RATE.enter, naiwaStanceRate(false, sideIdle && look.lookRight));
     const sideW = S.sideAmt * S.sideAmt * (3 - 2 * S.sideAmt);
@@ -3914,7 +3947,7 @@ export function createNaiwaLive(canvas) {
 
     // Use an existing idle slot, not a second timer. Even one pointer movement,
     // hidden-keyboard rhythm input or a stowed cap takes priority over the flake.
-    const canSnow = state.snowActive === true && hat.visible && sideIdle
+    const canSnow = state.snowActive === true && hat.visible && sideIdle && !look.lookRight
       && !state.reducedMotion && !state.shield && sleep < 0.01 && !state.mouseDown
       && !state.rhythmActive && rhythmBeat < 0.01 && !state.hop && !state.cameraOrbitDeg
       && !state.previewYaw && t - ptrMovedAt > 3000 && t - (state.lastMouse ?? -1e12) > 3000;
@@ -3975,8 +4008,12 @@ export function createNaiwaLive(canvas) {
     const dropT = NAIWA_TYPING.drop * S.typeAmt + 0.04 * sleepE + 0.03 * (actKind === "doze" ? actEnv : 0) - 0.02 * S.cheerAmt;
     S.drop += (dropT - S.drop) * ease(dt, 12);
     bodyGroup.position.set(0, -S.drop + breath * 0.004, 0);
+    const available = !typing && !shielding && !grabbed && !petting && !peeking && !aiThinking && !aiWaiting
+      && !cheering && !asleep && !actKind && !state.reducedMotion && S.waveAmt < 0.05 && ep.amt < 0.02;
+    const weight = available && followOn ? S.followAmt * (1 - sideW) * (1 - sleepE) : 0;
+    naiwaFollowPose(pdx, pdy, weight, S.mouseAmt, focus);
     const pitchT = NAIWA_TYPING.pitch * S.typeAmt + 0.05 * S.mouseAmt + 0.12 * sleepE + 0.08 * S.shieldAmt + 0.04 * S.aiThinkAmt
-      + (follow ? clamp(fy * 0.06, -0.05, 0.08) : 0) + (actKind === "doze" ? 0.12 * actEnv : 0) - 0.06 * S.cheerAmt + breath * 0.008 + (snow ? snow.pitch : 0);
+      + focus.spine + (follow ? clamp(fy * 0.06, -0.05, 0.08) : 0) + (actKind === "doze" ? 0.12 * actEnv : 0) - 0.06 * S.cheerAmt + breath * 0.008 + (snow ? snow.pitch : 0);
     const yawT = clamp(S.dirX * 0.20, -0.22, 0.22) * S.followAmt * (1 - S.typeAmt * 0.6)
       + (keyCount ? clamp((keySumX / keyCount - DESK_DX * KB_SCALE - S.shiftX) * 0.10, -0.12, 0.12) : 0)
       + computeNaiwaThinkPose({ t, amt: S.aiThinkAmt }).spineYaw * S.aiThinkAmt
@@ -3997,7 +4034,9 @@ export function createNaiwaLive(canvas) {
     S.roll += (rollT - S.roll) * ease(dt, 10);
     qSpine.setFromEuler(eSpine.set(S.pitch, S.yaw, S.roll));
     spineQuat.value.set(qSpine.x, qSpine.y, qSpine.z, qSpine.w);
-    qNeck.setFromAxisAngle(AXIS_Y, NAIWA_STANCE.neckYaw * sideW);
+    S.neckPitch += (focus.pitch - S.neckPitch) * ease(dt, 10);
+    S.neckYaw += (focus.yaw - S.neckYaw) * ease(dt, 10);
+    qNeck.setFromEuler(eNeck.set(S.neckPitch, NAIWA_STANCE.neckYaw * sideW + S.neckYaw, 0));
     spineQuat.neck.value.set(qNeck.x, qNeck.y, qNeck.z, qNeck.w);
     neckJoint.quaternion.copy(qNeck);
     spineTop.quaternion.copy(qSpine);
@@ -4260,17 +4299,31 @@ export function createNaiwaLive(canvas) {
     S.shock += ((grabbed ? 1 : 0) - S.shock) * ease(dt, 18);
     const think = computeNaiwaThinkPose({ t, amt: S.aiThinkAmt });
     let [gx, gy] = naiwaIdleGaze({ dirX: S.dirX, dirY: S.dirY, followAmt: S.followAmt, sideW });
+    gx += focus.eyeX;
+    gy = Math.min(NAIWA_EYE.gazeMaxUp, gy + focus.eyeY);
     if (S.typeAmt > 0.01) { gx = mix(gx, lastSide === "L" ? -0.08 : 0.08, S.typeAmt); gy = mix(gy, -0.07, S.typeAmt); }
-    if (S.mouseAmt > 0.01) { gx = mix(gx, -0.20, S.mouseAmt * 0.6); gy = mix(gy, -0.12, S.mouseAmt * 0.6); }
+    if (S.mouseAmt > 0.01) { gx = mix(gx, -0.20, focus.mouseBias); gy = mix(gy, -0.12, focus.mouseBias); }
     if (S.aiThinkAmt > 0.01) { gx = mix(gx, think.gazeX, S.aiThinkAmt); gy = mix(gy, think.gazeY, S.aiThinkAmt); }
     if (ep.amt > 0.01) { gx = mix(gx, ep.gazeX, ep.amt); gy = mix(gy, ep.gazeY, ep.amt); }
     if (snow) { gx = mix(gx, 0.71, snow.look); gy = mix(gy, 0.18, snow.look); }
     S.gazeX += (gx - S.gazeX) * ease(dt, 18);
     S.gazeY += (gy - S.gazeY) * ease(dt, 18);
+    S.converge += (focus.convergence - S.converge) * ease(dt, 18);
     const winkBlocked = sleep > 0.15 || grabbed || shielding || petting || peeking || aiWaiting || aiThinking || cheering || typing || mousing;
     const wink = naiwaPawWink(t - S.pawWinkAt, winkBlocked);
-    for (const em of eyeMats) {
-      em.uniforms.uLook.value.set(S.gazeX, S.gazeY);
+    headFrame.getWorldPosition(headWorld);
+    const aiming = S.converge > 0.001;
+    if (aiming) headView.copy(camera.position).applyMatrix4(headInverse.copy(headInner.matrixWorld).invert());
+    for (let i = 0; i < eyeMats.length; i++) {
+      const em = eyeMats[i];
+      const pupil = em.uniforms.uLook.value;
+      if (aiming) {
+        const eye = eyes[i];
+        eyeView.subVectors(headView, eye.position).applyQuaternion(eyeInverse[i]).divide(eye.scale).normalize();
+        naiwaVisiblePupil(S.gazeX + (i === 0 ? S.converge : -S.converge), S.gazeY, eyeView, pupil);
+      } else {
+        pupil.set(S.gazeX, S.gazeY);
+      }
       em.uniforms.uLid.value = S.lid;
       em.uniforms.uHappy.value = em === eyeMats[1] ? Math.max(S.happy, wink) : S.happy;
       em.uniforms.uShock.value = S.shock;
@@ -4298,7 +4351,6 @@ export function createNaiwaLive(canvas) {
 
     // 特效：摸头暖心雪花 / 打盹 Zzz / 思考泡
     const fxBlocked = grabbed || shielding || ep.amt > 0.12;
-    headFrame.getWorldPosition(headWorld);
     const vfx = ipVfx.update({
       anchor: headWorld,
       sleepAmt: fxBlocked ? 0 : Math.max(smooth(0.45, 0.92, sleep), actKind === "doze" ? actEnv : 0),
@@ -4317,6 +4369,7 @@ export function createNaiwaLive(canvas) {
       || Math.abs(S.pitch - pitchT) > 0.004 || Math.abs(S.yaw - yawT) > 0.004 || Math.abs(S.roll - rollT) > 0.004
       || !naiwaDeskRevealSettled(deskKb, deskOn.kb) || !naiwaDeskRevealSettled(deskMouse, deskOn.mouse)
       || (S.sideAmt > 0.002 && S.sideAmt < 0.998) || Math.abs(S.gazeX - gx) > 0.003 || Math.abs(S.gazeY - gy) > 0.003
+      || Math.abs(S.neckPitch - focus.pitch) > 0.002 || Math.abs(S.neckYaw - focus.yaw) > 0.002 || Math.abs(S.converge - focus.convergence) > 0.003
       || Math.abs(S.dirX - fx) > 0.003 || Math.abs(S.dirY - fy) > 0.003;
 
     themeCtrl.update(t * 0.001);

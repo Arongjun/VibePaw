@@ -120,6 +120,8 @@ import {
   naiwaCursorLook,
   naiwaStanceRate,
   naiwaIdleGaze,
+  naiwaFollowPose,
+  naiwaVisiblePupil,
 } from "../src/pet/live3d-naiwa.js";
 import { NATIVE_HEADWEAR_RULES, createDesignerMouse3D, createEdgePeekController, normalizeTheme, resolveHeadwearState } from "../src/pet/theme-kit.js";
 import { LEGACY_LIVE3D_ALIASES } from "../src/pet/live3d.js";
@@ -367,6 +369,13 @@ function scenarios() {
     add(`rest yaw=${yaw}`, q, [-1, 1].map((s) => armPose(s, v(P.rest, s), V(s * 0.12, -1, 0.1), V(s * 0.55, 0, 0.85), q)));
     add(`deskIdle yaw=${yaw}`, q, [-1, 1].map((s) => armPose(s, v(P.deskIdle, s), V(s * 0.12, -1, 0.1), V(s * 0.55, 0, 0.85), q)));
   }
+  // 新增抬头 / 右转：胡子与垂臂（有桌和无桌）仍须分离。
+  for (const [dx, dy] of [[0, -5], [5, 0], [4, -5], [-4, -5]]) {
+    const { pose } = settledLook(dx, dy);
+    for (const base of [P.deskIdle, P.rest]) {
+      add(`look dx=${dx} dy=${dy}`, pose.spine, stanceArms(pose.spine, 0, base), { neck: pose.neck });
+    }
+  }
   // 打字：整块（缩放后的站立桌）键盘键位扫描（世界 → 身体局部，含打字下沉与俯身、打字臂展）
   const rows = [0.5, 1.5, 2.5, 3.5, 4.5];
   for (const yaw of [-0.12, 0, 0.12]) {
@@ -409,6 +418,11 @@ function scenarios() {
             armPose(-1, mg, V(-0.35, -0.70, 0.62), V(-0.1, 1, 0.15), q),
             armPose(1, v(P.deskIdle, 1), V(0.12, -1, 0.1), V(0.55, 0, 0.85), q),
           ]);
+          const { pose } = settledLook(dirX * 5, dirY * 5, 1);
+          add(`follow mouse dx=${dirX} dy=${dirY} c=${click}`, pose.spine, [
+            armPose(-1, mg, V(-0.35, -0.70, 0.62), V(-0.1, 1, 0.15), pose.spine),
+            armPose(1, v(P.deskIdle, 1), V(0.12, -1, 0.1), V(0.55, 0, 0.85), pose.spine),
+          ], { neck: pose.neck });
         }
       }
     }
@@ -630,7 +644,7 @@ test("Santa Naiwa 1:1 anatomy: full round thumb-dome head (no pointy cone), oliv
 
 /* ---------- 侧身待机眼神：主相机逐像素光线求交（眼球椭球 + 头部 SDF 遮挡），瞳仁与 eyeMaterial 同一球冠公式 ---------- */
 function naiwaPupilHit(g, look) {
-  const pcx = clamp(look[0], -NAIWA_EYE.gazeMaxX, NAIWA_EYE.gazeMaxX), pcy = clamp(look[1], -0.20, 0.18);
+  const pcx = clamp(look[0], -NAIWA_EYE.gazeMaxX, NAIWA_EYE.gazeMaxX), pcy = clamp(look[1], -0.20, NAIWA_EYE.gazeMaxUp);
   const d = V(pcx, pcy, Math.sqrt(Math.max(1 - pcx * pcx - pcy * pcy, 0)));
   const u = g.clone().normalize();
   const c = u.dot(d);
@@ -640,7 +654,7 @@ function naiwaPupilHit(g, look) {
   const kx = 1 - NAIWA_EYE.gazeAniso * clamp((Math.abs(pcx) - 0.26) / 0.5, 0, 1);
   return Math.hypot(t.dot(ex) * kx, t.dot(d.clone().cross(ex))) < NAIWA_EYE.pupil;
 }
-function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16 } = {}) {
+function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16, pose = null } = {}) {
   const W = 560, H = 520;
   const cam = new PerspectiveCamera(NAIWA_CAMERA.fov, W / H, 0.1, 60);
   cam.position.set(...NAIWA_CAMERA.pos);
@@ -650,16 +664,21 @@ function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16 } = {}) {
   // 侧身待机头部刚体：petRoot(yaw) · 颈部扭转（绕 x = 0, z = NAIWA_NECK.pivotZ 竖轴，与引擎 neckJoint 一致）
   const pz = NAIWA_NECK.pivotZ;
   const headM = new Matrix4().makeTranslation(0, 0, L.petZ)
-    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.yaw))
-    .multiply(new Matrix4().makeTranslation(0, 0, pz))
-    .multiply(new Matrix4().makeRotationY(NAIWA_STANCE.neckYaw))
-    .multiply(new Matrix4().makeTranslation(0, 0, -pz));
+    .multiply(new Matrix4().makeRotationY(pose?.rootYaw ?? NAIWA_STANCE.yaw))
+    .multiply(new Matrix4().makeTranslation(0, NAIWA_SPINE.pivotY, NAIWA_SPINE.pivotZ))
+    .multiply(new Matrix4().makeRotationFromQuaternion(pose?.spine ?? IDQ))
+    .multiply(new Matrix4().makeTranslation(0, -NAIWA_SPINE.pivotY, -NAIWA_SPINE.pivotZ))
+    .multiply(new Matrix4().makeTranslation(0, NAIWA_NECK.pivotY, pz))
+    .multiply(new Matrix4().makeRotationFromQuaternion(pose?.neck ?? NECK_STANCE))
+    .multiply(new Matrix4().makeTranslation(0, -NAIWA_NECK.pivotY, -pz));
   const headInv = headM.clone().invert();
   const out = {};
   for (const side of [1, -1]) {
     const e = evalNaiwaEyePose(side);
     const eyeM = headM.clone().multiply(new Matrix4().compose(V(e.x, e.y, e.z), e.quat, V(NAIWA_EYE.r, NAIWA_EYE.r, NAIWA_EYE.r * 0.8)));
     const eyeInv = eyeM.clone().invert();
+    const eyeLook = pose ? naiwaVisiblePupil(look[0] - side * pose.convergence, look[1],
+      cam.position.clone().applyMatrix4(eyeInv).normalize(), V()).toArray() : look;
     const c0 = V().applyMatrix4(eyeM).project(cam);
     const cx = ((c0.x + 1) / 2) * W, cy = ((1 - c0.y) / 2) * H;
     const grid = [];
@@ -683,7 +702,7 @@ function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16 } = {}) {
             s += Math.max(dd * 0.9, 2e-4);
           }
         }
-        const hit = naiwaPupilHit(g, look);
+        const hit = naiwaPupilHit(g, eyeLook);
         if (hit) {
           // 瞳仁所在的椭球表面必须正对相机（零越过眼球轮廓线、零卷到背面）
           const nW = V(g.x / NAIWA_EYE.r, g.y / NAIWA_EYE.r, g.z / (NAIWA_EYE.r * 0.8)).transformDirection(eyeM);
@@ -711,6 +730,48 @@ function measureNaiwaStanceEyes(look, { occlude = true, S = 8, R = 16 } = {}) {
   }
   return out;
 }
+
+function settledLook(dx, dy, mouse = 0) {
+  const f = naiwaFollowPose(dx, dy, 1, mouse);
+  const x = Math.tanh(dx * 0.9), y = Math.tanh(dy * 0.6);
+  const [gx, gy] = naiwaIdleGaze({ dirX: x, dirY: y, followAmt: 1 });
+  const pitch = 0.05 * mouse + clamp(y * 0.06, -0.05, 0.08) + f.spine;
+  const spine = spineQ(pitch, 0.20 * x, 0);
+  const neck = spineQ(f.pitch, f.yaw, 0);
+  const pose = { spine, neck, rootYaw: x * 0.1, convergence: f.convergence };
+  const look = [(gx + f.eyeX) * (1 - f.mouseBias) - 0.20 * f.mouseBias,
+    Math.min(NAIWA_EYE.gazeMaxUp, gy + f.eyeY) * (1 - f.mouseBias) - 0.12 * f.mouseBias];
+  return { pose, look, yaw: x * 0.30 + f.yaw, pitch: pitch + f.pitch };
+}
+
+test("Naiwa tracks the upper cone and screen right while preserving its left idle stance", () => {
+  const look = (relX, relY, more = {}) => naiwaCursorLook({ relX, relY, ...more });
+  assert.equal(look(-0.6, -0.02).followCursor, false);
+  assert.equal(look(-0.6, -1.2).followCursor, true);
+  assert.equal(look(-0.6, -1.2, { fresh: false }).followCursor, false);
+  assert.equal(look(-0.07, 0, { tracking: true }).followCursor, true);
+  assert.equal(look(-0.25, -0.25).lookRight, true);
+  assert.equal(look(NaN, -1).followCursor, false);
+  assert.equal(look(1, NaN).followCursor, false);
+  for (const mouse of [0, 1]) {
+    for (const [dx, dy] of [[0, -5], [2, 0], [1, -1.3], [5, -5], [-1.5, -2], [-4, -5]]) {
+      const { pose, look: gaze, yaw, pitch } = settledLook(dx, dy, mouse);
+      if (dy < -1) assert.ok(pitch < -0.11 && gaze[1] > 0.15, "looks up even in continuous mouse mode");
+      if (dx > 1) assert.ok(yaw > 0.40 && gaze[0] > 0.20, "distinct rightward neck and eye travel");
+      if (dy === 0) assert.ok(Math.abs(gaze[1]) < 0.01, "no downward stare at the hand");
+      assert.ok(gaze[1] <= NAIWA_EYE.gazeMaxUp && Math.abs(gaze[0]) <= NAIWA_EYE.gazeMaxX);
+      for (const eye of EYES) {
+        const world = applyNaiwaSpine(eye, pose.spine, V(), pose.neck);
+        assert.ok(naiwaDeformInverse(world, pose.spine, pose.neck).distanceTo(eye) < 1e-6);
+      }
+      const m = measureNaiwaStanceEyes(gaze, { pose, occlude: false, S: 5, R: 12 });
+      for (const k of ["near", "far"]) {
+        const tag = [dx, dy, mouse, k, m[k].pupilFacing, m[k].edgePupil, m[k].pupilPx].join("/");
+        assert.ok(m[k].pupilPx > 8 && m[k].edgePupil === 0 && m[k].pupilFacing > 0.02, tag);
+      }
+    }
+  }
+});
 
 test("side-standing idle side-eye: both black pupils glance right toward the viewer (near eye wide nose-side / narrow temple-side green), round and inside the iris", () => {
   const look = [NAIWA_STANCE.gazeX, NAIWA_STANCE.gazeY];
@@ -2024,18 +2085,18 @@ test("real-desk feel 1: brief / sporadic mouse moves and single clicks never pop
 });
 
 test("real-desk feel 2: idle cursor on the left keeps the original 1:1 side stance + right side-eye; on the right the head and eyes softly follow, back on the left it returns", () => {
-  // 0–3s 光标在奶蛙左侧轻移（每段 0.25s，未达连续操鼠阈值）；3.0–3.3s 挪到右侧后停住；4.6s 起停在右侧静置；7.0–7.3s 挪回左侧
+  // 0–3s 光标在奶蛙左侧轻移（每段 0.25s，未达连续操鼠阈值）；3.0–3.3s 挪到右侧后停住；4.6s 起停在右侧静置；8.1–8.4s 挪回左侧
   const relAt = (t) => {
     if (t < 3000) return -0.55 - 0.1 * Math.sin(Math.floor(t / 250) * 1.7) * (Math.floor(t / 250) % 3 === 0 ? 1 : 0);
     if (t < 3300) return mix(-0.55, 0.5, (t - 3000) / 300);
-    if (t < 7000) return 0.5;
-    if (t < 7300) return mix(0.5, -0.6, (t - 7000) / 300);
+    if (t < 8100) return 0.5;
+    if (t < 8400) return mix(0.5, -0.6, (t - 8100) / 300);
     return -0.6;
   };
   function mix(a, b, u) { return a + (b - a) * u; }
-  const moving = (t) => (t >= 500 && t < 750) || (t >= 1500 && t < 1750) || (t >= 3000 && t < 3300) || (t >= 7000 && t < 7300);
-  const tr = simulateInteraction((t) => ({ relX: moving(t) || t >= 3000 ? relAt(t) : relAt(Math.floor(t / 1000) * 1000), move: moving(t) }), { until: 9000 });
-  const left = at(tr, 2900), right = at(tr, 4500), back = at(tr, 9000);
+  const moving = (t) => (t >= 500 && t < 750) || (t >= 1500 && t < 1750) || (t >= 3000 && t < 3300) || (t >= 8100 && t < 8400);
+  const tr = simulateInteraction((t) => ({ relX: moving(t) || t >= 3000 ? relAt(t) : relAt(Math.floor(t / 1000) * 1000), move: moving(t) }), { until: 10000 });
+  const left = at(tr, 2900), right = at(tr, 4500), back = at(tr, 10000);
   const leftSpan = span(tr, 0, 2950);
   assert.ok(leftSpan.every((s) => s.side === "left" && s.mouse === 0 && s.kb === 0 && s.sideW >= 0.95), "cursor on the left: full side stance, keyboard and mouse hidden");
   assert.ok(leftSpan.every((s) => Math.abs(s.gazeX - NAIWA_STANCE.gazeX) < 0.02 && s.followAmt < 0.01), "cursor on the left never pulls the eyes to stare left");
@@ -2043,7 +2104,7 @@ test("real-desk feel 2: idle cursor on the left keeps the original 1:1 side stan
   const occl = measureNaiwaStanceEyes([left.gazeX, left.gazeY], { occlude: false });
   const ratio = m.near.left / m.near.right, share = m.near.right / (m.near.left + m.near.right);
   // 右侧：键鼠仍隐藏，侧身柔和回落，头与瞳仁转向右侧光标
-  assert.ok(span(tr, 0, 9000).every((s) => s.mouse === 0 && s.kb === 0), "cursor moves alone never pop the mouse or keyboard");
+  assert.ok(span(tr, 0, 10000).every((s) => s.mouse === 0 && s.kb === 0), "cursor moves alone never pop the mouse or keyboard");
   assert.ok(right.side === "right" && right.sideW < 0.1 && right.dirX > 0.3 && right.gazeX > 0.05, `cursor on the right: soft turn toward it (sideW=${right.sideW.toFixed(3)} dirX=${right.dirX.toFixed(3)} gaze=${right.gazeX.toFixed(3)})`);
   // 静止超时：光标停在右侧超过 staleMs 后回到侧身瞟人
   const stale = at(tr, 3300 + NAIWA_CURSOR_LOOK.staleMs + 900);
@@ -2058,7 +2119,7 @@ test("real-desk feel 2: idle cursor on the left keeps the original 1:1 side stan
   // 引擎接线：relX 取根节点竖轴头高锚点投影（转身不改变锚点），侧身 / 眼神 / 追踪走同一套纯函数
   const src = read("src/pet/live3d-naiwa.js");
   assert.ok(src.includes("const anchorX = headAnchor.set(0, HEAD_ANCHOR_Y, PET_Z).project(camera).x;") && src.includes("relX = ptrX - anchorX;"), "relX is measured against the pet's own head axis");
-  assert.ok(src.includes("const look = naiwaCursorLook({ relX, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });"), "engine uses naiwaCursorLook");
+  assert.ok(src.includes("const look = naiwaCursorLook({ relX, relY: pdy, tracking: S.followAmt > 0.5, fresh: follow && t - ptrMovedAt <= NAIWA_CURSOR_LOOK.staleMs, idle: sideIdle && !asleep });"), "engine uses naiwaCursorLook");
   assert.ok(src.includes("let [gx, gy] = naiwaIdleGaze({ dirX: S.dirX, dirY: S.dirY, followAmt: S.followAmt, sideW });"), "engine uses naiwaIdleGaze");
   assert.ok(src.includes("|| (S.sideAmt > 0.002 && S.sideAmt < 0.998) || Math.abs(S.gazeX - gx) > 0.003"), "side / gaze transitions keep isAnimating() true");
   assert.equal(naiwaCursorLook({ relX: -0.051 }).side, "left");
