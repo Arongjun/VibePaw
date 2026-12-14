@@ -47,7 +47,7 @@ test("native export keeps 8 frames and the existing frame delay", () => {
 });
 
 test("native 8-frame loop stays visibly alive without moving the hotspot", async () => {
-  const report = await measureNativeFrames();
+  const report = await loadNativeReport();
   const problems = [];
   const check = (ok, message) => {
     if (!ok) problems.push(message);
@@ -87,6 +87,26 @@ test("native 8-frame loop stays visibly alive without moving the hotspot", async
   }
   assert.deepEqual(problems, []);
 });
+
+test("native 64px frames leave all four edges clear, including x=63", async () => {
+  const report = await loadNativeReport();
+  const problems = [];
+  for (const row of report.rows) {
+    const edge = row.edge64;
+    const label = `${row.id} ${row.state}`;
+    if (edge.left) problems.push(`${label} left edge α>20 ×${edge.left}`);
+    if (edge.right) problems.push(`${label} x=63 α>20 ×${edge.right}`);
+    if (edge.top) problems.push(`${label} top edge α>20 ×${edge.top}`);
+    if (edge.bottom) problems.push(`${label} bottom edge α>20 ×${edge.bottom}`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+let nativeReport;
+function loadNativeReport() {
+  nativeReport ??= measureNativeFrames();
+  return nativeReport;
+}
 
 function motionSpan(row) {
   const k = Math.max(row.char.dx, row.char.dy);
@@ -214,6 +234,24 @@ function stripDiff(frames, hotX) {
   }
   return max;
 }
+function edgeTouch(draw, stateId) {
+  const S = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const edge = { left: 0, right: 0, top: 0, bottom: 0 };
+  for (let f = 0; f < 8; f++) {
+    draw(ctx, stateId, f, S);
+    const data = ctx.getImageData(0, 0, S, S).data;
+    for (let i = 0; i < S; i++) {
+      if (data[i * S * 4 + 3] > 20) edge.left++;
+      if (data[(i * S + 63) * 4 + 3] > 20) edge.right++;
+      if (data[i * 4 + 3] > 20) edge.top++;
+      if (data[((S - 1) * S + i) * 4 + 3] > 20) edge.bottom++;
+    }
+  }
+  return edge;
+}
 function fringe(frames) {
   let clearRGB = 0, ghost = 0;
   for (const data of frames) {
@@ -332,6 +370,7 @@ for (const id of PACKS) {
     }
     const parts = frames.map((data) => clusters(data, hotX, hotY));
     const edge = fringe(frames);
+    const edge64 = edgeTouch(draw, state.id);
     const adj = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => changed(frames[i], frames[(i + 1) % 8]));
     rows.push({
       id, state: state.id, gap: GAPS[id],
@@ -345,6 +384,7 @@ for (const id of PACKS) {
       textStrip: state.id === "text" ? stripDiff(frames, hotX) : 0,
       clearRGB: edge.clearRGB,
       ghost: edge.ghost,
+      edge64,
       rings: state.id === "busy" ? [ringSpan(frames, 14, 24), ringSpan(frames, 11, 13.6), ringSpan(frames, 9.5, 12.2)] : [0, 0, 0],
       eye: state.id === "normal" ? eye : [],
     });

@@ -1453,7 +1453,7 @@ function makePaint(i) {
         faceY: 0.3,
         bowRot: 0.52 + b * 0.13 + 0.22 * h.release + (motion.native ? 0.46 * motion.c : 0),
         eyeL: blink ? "closed" : "open",
-        eyeR: react ? "happy" : "open",
+        eyeR: blink ? "closed" : react ? "happy" : "open",
       });
     // Render the approved object above the fingers. Only the existing leaf, candy highlight and bow respond.
     const pulse = clamp(h.age / 0.122);

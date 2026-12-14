@@ -279,6 +279,9 @@ function wake(g, time, z, points, b, dark, state) {
 
 function stage(g, b, state, p, dark, loop) {
   const native = !!loop;
+  // Capybara's right paw meets x=63 when the loop carries it outward.
+  // Hold that body about 1.5px left and drop the positive sway. Usagi is unchanged.
+  if (loop && !b && state !== "horizontal") loop.x = Math.min(loop.x, 0) - 1.5;
   const { sec, tap, back, hold, pull, age, speed, lean, rise, settle, travel, turn } = p;
   const ink = b ? petalInk : rindInk,
     main = b ? "#ffc85a" : "#ff9d31",
@@ -410,8 +413,7 @@ function stage(g, b, state, p, dark, loop) {
     if (loop && clear) {
       x += loop.x;
       y += loop.y;
-      if (loop.c > 0.25 && !["text", "handwriting", "precision"].includes(state)) {
-        props = { ...props, armR: "wave" };
+      if (b && loop.c > 0.25 && !["text", "handwriting", "precision"].includes(state)) {
         propsU = { ...propsU, armR: "wave" };
       }
     }
@@ -453,7 +455,7 @@ function stage(g, b, state, p, dark, loop) {
         mouth: wink ? "laugh" : "smile",
         gazeX: -0.92 + lean * 0.7,
         gazeY: 0.47 + 0.62 * rise,
-        armRotR: 0.13 * motion + 0.28 * back + (loop ? 0.72 * loop.c : 0),
+        armRotR: 0.13 * motion + 0.28 * back + (loop ? 0.32 * loop.c : 0),
         ...props,
       });
     }

@@ -799,7 +799,11 @@ function character(b, d, p, a) {
     head += 0.047 * my;
   }
   if (native) {
-    x += a.nativeX;
+    // Dimo's star tail meets x=63 on the outward beat. Ease positive sway and sit ~1.2px left.
+    // Text and the horizontal bar stay put so the I-beam and hotspot do not pick up the body.
+    const tuck = d && state !== "text" && state !== "horizontal";
+    const nx = tuck && a.nativeX > 0 ? a.nativeX * 0.45 : a.nativeX;
+    x += nx - (tuck ? 1.2 : 0);
     y += a.nativeY;
     head += 0.2 * Math.cos(TAU * a.nativePhase);
     const waveArm = 0.18 + 0.62 * (0.5 + 0.5 * Math.cos(TAU * a.nativePhase));
@@ -839,7 +843,7 @@ function character(b, d, p, a) {
     faceX: (state === "busy" ? 0 : -1.78) + 1.16 * mx,
     faceY: 0.74 + my * 1.14,
     tail: native
-      ? clamp(0.62 * Math.cos(TAU * a.nativePhase), -0.7, 0.7)
+      ? clamp((d ? 0.3 : 0.62) * Math.cos(TAU * a.nativePhase), d ? -0.55 : -0.7, d ? 0.3 : 0.7)
       : clamp(0.16 * rest - 0.24 * mx + kick * 0.31, -0.48, 0.45),
     small,
     showBody: state !== "busy",
