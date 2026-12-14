@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::cache::{self, JournalFs, Pinned, Segment};
+use super::cache::{self, Identity, JournalFs, Pinned, Segment};
 use super::{
     is_safe_size_token, valid_windows_pack_name, PersistedCursorState, CURSOR_SLOTS,
     CURSOR_THEME_IDS,
@@ -45,6 +45,12 @@ impl RawValue {
         }
     }
 
+    pub fn expanded(text: &str) -> Self {
+        let mut value = Self::wide(text.encode_utf16());
+        value.kind = REG_EXPAND_SZ_KIND;
+        value
+    }
+
     pub fn text(&self) -> Option<Vec<u16>> {
         (self.present
             && matches!(self.kind, REG_SZ_KIND | REG_EXPAND_SZ_KIND)
@@ -56,6 +62,14 @@ impl RawValue {
                     .take_while(|unit| *unit != 0)
                     .collect()
             })
+    }
+
+    pub fn evidence_text(&self) -> Option<String> {
+        let text = self.text()?;
+        if self.raw[text.len() * 2..].iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        String::from_utf16(&text).ok()
     }
 
     fn valid(&self) -> bool {
@@ -112,19 +126,6 @@ impl Snapshot {
         self.name
             .text()
             .is_some_and(|text| text.into_iter().eq(name.encode_utf16()))
-    }
-
-    pub fn verify_unmanaged(
-        &self,
-        known_schemes: &[&str],
-        is_managed_path: impl Fn(&RawValue) -> bool,
-    ) -> Result<(), String> {
-        if known_schemes.iter().any(|name| self.has_name(name))
-            || self.slots.iter().any(is_managed_path)
-        {
-            return Err("No complete Windows cursor backup is available. Select your original scheme in Windows before applying VibePaw again.".into());
-        }
-        Ok(())
     }
 
     pub fn owns_scheme(&self, index: usize, name: &str, expected_scheme: &RawValue) -> bool {
@@ -278,12 +279,31 @@ pub(super) fn apply_staged<S: Staging>(
 }
 
 impl Journal {
+    pub fn known_version(bytes: &[u8]) -> bool {
+        #[derive(Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
+            && serde_json::from_slice::<Header>(bytes)
+                .is_ok_and(|header| matches!(header.version, 1 | JOURNAL_VERSION))
+    }
+
     pub fn target(&self) -> Option<&Active> {
         // A pending snapshot is not proof that the theme is active.
         self.pending
             .is_none()
             .then_some(self.active.as_ref())
             .flatten()
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn is_confirmed_recovery(&self, before: &Snapshot, after: &Snapshot) -> bool {
+        self.active.is_none()
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| &pending.before == before && &pending.after == after)
     }
 
     #[cfg(test)]
@@ -399,11 +419,20 @@ impl Journal {
         fs: &F,
         parent: &Pinned<F::Handle>,
         target: &Segment,
+        replace: bool,
         published_on_disk: &mut bool,
-    ) -> Result<(), String> {
+    ) -> Result<Identity, String> {
         let bytes = self.encode()?;
         let name = cache::journal_temporary_name();
-        cache::publish_journal(fs, parent, &name, target, &bytes, published_on_disk)
+        cache::publish_journal(
+            fs,
+            parent,
+            &name,
+            target,
+            &bytes,
+            replace,
+            published_on_disk,
+        )
     }
 
     #[cfg(test)]
@@ -412,7 +441,11 @@ impl Journal {
     }
 
     #[cfg(test)]
-    pub(super) fn save_tracked(&self, path: &Path, published_on_disk: &mut bool) -> Result<(), String> {
+    pub(super) fn save_tracked(
+        &self,
+        path: &Path,
+        published_on_disk: &mut bool,
+    ) -> Result<(), String> {
         let bytes = self.encode()?;
         let mut write = || -> std::io::Result<()> {
             let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
@@ -535,7 +568,7 @@ struct JournalFile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cache::{Access, Entry, Identity, Info, RelativeFs};
+    use super::super::cache::{Access, Entry, Info, RelativeFs};
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
@@ -634,12 +667,15 @@ mod tests {
             journal: &Journal,
             published_on_disk: &mut bool,
         ) -> Result<(), String> {
-            journal.publish(
-                self,
-                parent,
-                &Segment::literal(JOURNAL_NAME),
-                published_on_disk,
-            )
+            journal
+                .publish(
+                    self,
+                    parent,
+                    &Segment::literal(JOURNAL_NAME),
+                    true,
+                    published_on_disk,
+                )
+                .map(|_| ())
         }
     }
 
@@ -661,10 +697,7 @@ mod tests {
                     [2; 16]
                 };
                 Ok(Info {
-                    identity: Identity {
-                        volume: 1,
-                        file_id,
-                    },
+                    identity: Identity { volume: 1, file_id },
                     directory: false,
                     reparse: false,
                     single_link: true,
@@ -762,7 +795,13 @@ mod tests {
             Ok(())
         }
 
-        fn rename_by_handle(&self, file: &u8, root: &u8, target: &Segment) -> Result<(), String> {
+        fn rename_by_handle(
+            &self,
+            file: &u8,
+            root: &u8,
+            target: &Segment,
+            replace: bool,
+        ) -> Result<(), String> {
             assert_eq!((*file, *root), (Self::TEMPORARY, Self::PARENT));
             assert_eq!(*target, Segment::literal(JOURNAL_NAME));
             assert!(self.flushed_data.get());
@@ -774,9 +813,11 @@ mod tests {
             if fault == PublishFault::Rename {
                 return Err("rename failed".into());
             }
+            if !replace && self.published.borrow().is_some() {
+                return Err("target exists".into());
+            }
             let (_, bytes) = self.staged.take().unwrap();
-            self.published
-                .replace(Some(Journal::decode(&bytes)?));
+            self.published.replace(Some(Journal::decode(&bytes)?));
             if fault == PublishFault::CrashAfterRename {
                 panic_any(fault);
             }
@@ -840,12 +881,59 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let expected = [HANDLE_PUBLISH.as_slice(), &["write_hkcu"], HANDLE_PUBLISH.as_slice()]
-            .concat();
+        let expected = [
+            HANDLE_PUBLISH.as_slice(),
+            &["write_hkcu"],
+            HANDLE_PUBLISH.as_slice(),
+        ]
+        .concat();
         assert_eq!(*fs.calls.borrow(), expected);
         assert!(fs.staged.borrow().is_none());
         assert_eq!(*fs.published.borrow(), Some(Journal::default()));
         assert_eq!(*fs.durable.borrow(), *fs.published.borrow());
+    }
+
+    #[test]
+    fn built_in_reset_respects_publish_barrier_and_rolls_back_a_partial_install() {
+        use super::super::recovery::built_in;
+        for fault in [PublishFault::Barrier, PublishFault::None] {
+            let fs = HandlePublisher::new(fault);
+            let root = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+            let mut before = backup();
+            before.slots[15] = RawValue::expanded(r"C:\Profile\cursors\capybara_48px\pin.ani");
+            let mut registry = before.clone();
+            let next = built_in(&before);
+            let writes = Cell::new(0);
+            let result = Journal::default().commit(
+                |j, published| fs.save(&root[0], j, published),
+                before.clone(),
+                next,
+                None,
+                |expected, target, rollback| {
+                    assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                    writes.set(writes.get() + 1);
+                    if rollback {
+                        registry = target.rollback_target(expected, &registry).unwrap();
+                        Ok(())
+                    } else {
+                        assert_eq!(registry, *expected);
+                        assert_eq!(registry.base_size, target.base_size);
+                        assert_eq!(registry.schemes, target.schemes);
+                        registry.slots[15].clone_from(&target.slots[15]);
+                        Err("reload failed".into())
+                    }
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(registry, before);
+            if fault == PublishFault::Barrier {
+                assert_eq!(writes.get(), 0);
+                assert_eq!(fs.restart_after_power_loss(), Journal::default());
+            } else {
+                assert_eq!(writes.get(), 2);
+                assert_eq!(*fs.durable.borrow(), Some(Journal::default()));
+            }
+        }
     }
 
     #[test]
@@ -913,7 +1001,9 @@ mod tests {
     }
 
     fn generation_bytes() -> Vec<Vec<u8>> {
-        (0..CURSOR_SLOTS.len()).map(|i| vec![i as u8; i + 1]).collect()
+        (0..CURSOR_SLOTS.len())
+            .map(|i| vec![i as u8; i + 1])
+            .collect()
     }
 
     struct ModelStage<'a> {
@@ -933,7 +1023,11 @@ mod tests {
             Ok(())
         }
 
-        fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
+        fn save_journal(
+            &self,
+            journal: &Journal,
+            published_on_disk: &mut bool,
+        ) -> Result<(), String> {
             self.fs.save(self.parent, journal, published_on_disk)
         }
     }
@@ -963,7 +1057,11 @@ mod tests {
         .map(|_| ())
     }
 
-    fn recover_by_handle(fs: &HandlePublisher, mut journal: Journal, registry: &mut Snapshot) -> Journal {
+    fn recover_by_handle(
+        fs: &HandlePublisher,
+        mut journal: Journal,
+        registry: &mut Snapshot,
+    ) -> Journal {
         let parent = cache::walk(fs, HandlePublisher::PARENT, &[]).unwrap();
         journal
             .recover(
@@ -985,7 +1083,10 @@ mod tests {
             active: Some(index(backup())),
             pending: None,
         };
-        for fault in [PublishFault::CrashBeforeRename, PublishFault::CrashAfterRename] {
+        for fault in [
+            PublishFault::CrashBeforeRename,
+            PublishFault::CrashAfterRename,
+        ] {
             let fs = HandlePublisher::new(fault);
             fs.seed(&old);
             let crash = catch_unwind(AssertUnwindSafe(|| {
@@ -1087,7 +1188,10 @@ mod tests {
         let change = generation_change();
         for (fault, expected) in [
             (PublishFault::Barrier, "publish barrier failed"),
-            (PublishFault::PublishedFileId, "identity or attributes changed"),
+            (
+                PublishFault::PublishedFileId,
+                "identity or attributes changed",
+            ),
         ] {
             let fs = HandlePublisher::new(fault);
             fs.seed(&Journal::default());
@@ -1164,6 +1268,41 @@ mod tests {
             data,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn original_five_pack_wire_fixtures_settle_and_keep_the_weak_original_name() {
+        let settled = Journal::decode(include_bytes!(
+            "../../tests/windows-cursor/v1.9.2/settled.json"
+        ))
+        .unwrap();
+        let mut pending = Journal::decode(include_bytes!(
+            "../../tests/windows-cursor/v1.9.2/pending.json"
+        ))
+        .unwrap();
+        assert!(pending.target().is_none());
+        let original = &settled.target().unwrap().original;
+        assert_eq!(original.name.evidence_text().unwrap(), "VibePaw 迪莫");
+        assert_eq!(original.schemes.len(), 7);
+        let mut registry = original.clone();
+        registry.schemes[5] = RawValue::wide("Already defined in Windows".encode_utf16());
+        let user_value = registry.schemes[5].clone();
+        pending
+            .recover(
+                |write| {
+                    assert_eq!(write, &settled);
+                    Ok(())
+                },
+                |expected, restore, rollback| {
+                    assert!(rollback);
+                    registry = restore.rollback_target(expected, &registry).unwrap();
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(pending, settled);
+        assert_eq!(registry.name.evidence_text().unwrap(), "VibePaw 水豚噜噜");
+        assert_eq!(registry.schemes[5], user_value);
     }
 
     #[test]

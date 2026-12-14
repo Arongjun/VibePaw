@@ -57,6 +57,14 @@
   --card-en: #9e816e;
   --brand-sub: #7c5439;
   --shadow: 0 8px 26px rgba(114, 72, 36, 0.09);
+  --note-paper: #fff7e5;
+  --note-fold: #fffdf5;
+  --note-rule: #98633d;
+  --note-ink: #442a1b;
+  --note-soft: #69432e;
+  --note-stamp: #f3debb;
+  --note-primary: #ffdf9c;
+  --note-focus: #773b19;
 }
 
 body[data-pack="capybara"] {
@@ -487,12 +495,20 @@ body[data-pack="xiaohei"] {
   background: var(--pill-bg);
   color: var(--ink-soft);
   border: 1px solid var(--pill-border);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .cs-status-pill.is-active {
   background: #e2f6e9;
   color: #1d6b3c;
   border-color: #a9e0bc;
+}
+
+.cs-status-pill.is-recovery {
+  background: var(--note-stamp);
+  color: var(--note-ink);
+  border-color: var(--note-rule);
 }
 
 .cs-subtitle {
@@ -680,7 +696,7 @@ body[data-pack="xiaohei"] {
 
 .cs-btn:disabled {
   opacity: 0.6;
-  cursor: progress;
+  cursor: not-allowed;
 }
 
 .cs-btn-primary {
@@ -757,6 +773,138 @@ body[data-pack="xiaohei"] {
   background: #fef0ee;
   border-color: #f3c1ba;
   color: #9b3226;
+}
+
+/* ---------- Recovery notebook ---------- */
+.cs-recovery[hidden],
+.cs-recovery [hidden] {
+  display: none;
+}
+
+.cs-recovery {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 280px);
+  align-items: start;
+  gap: 14px 24px;
+  padding: 18px clamp(14px, 3vw, 26px);
+  color: var(--note-ink);
+  border: 1px solid var(--note-rule);
+  border-radius: 7px 20px 20px 20px;
+  background:
+    repeating-linear-gradient(transparent 0 27px, color-mix(in srgb, var(--note-rule) 10%, transparent) 27px 28px),
+    linear-gradient(120deg, var(--note-fold), var(--note-paper));
+  box-shadow: var(--shadow);
+}
+
+.cs-recovery-copy {
+  min-width: 0;
+}
+
+.cs-recovery .cs-recovery-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 9px;
+  padding: 3px 9px;
+  border: 1px solid var(--note-rule);
+  border-radius: 6px;
+  background: var(--note-stamp);
+  color: var(--note-ink);
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+}
+
+.cs-recovery h2,
+.cs-recovery h3 {
+  margin: 0 0 5px;
+  font-weight: 750;
+  line-height: 1.35;
+}
+
+.cs-recovery h2 {
+  font-size: 17px;
+}
+
+.cs-recovery h3 {
+  font-size: 14px;
+}
+
+.cs-recovery p {
+  margin: 0;
+  color: var(--note-soft);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.cs-recovery .cs-recovery-hint {
+  margin-top: 7px;
+  font-weight: 650;
+}
+
+.cs-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cs-recovery > .cs-recovery-actions {
+  padding-top: 5px;
+}
+
+.cs-recovery-btn {
+  min-height: 38px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border: 1px solid var(--note-rule);
+  border-radius: 9px;
+  background: var(--note-fold);
+  color: var(--note-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.cs-recovery-btn.is-key {
+  background: var(--note-primary);
+}
+
+.cs-recovery-btn.is-plain {
+  background: transparent;
+}
+
+.cs-recovery-btn:hover:not(:disabled) {
+  background: var(--note-stamp);
+}
+
+.cs-recovery-btn:focus-visible {
+  outline: 2px solid var(--note-focus);
+  outline-offset: 2px;
+}
+
+.cs-recovery-btn:disabled {
+  cursor: not-allowed;
+  border-style: dashed;
+}
+
+.cs-recovery-review {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px dashed var(--note-rule);
+  border-radius: 11px;
+  background: var(--note-fold);
+}
+
+.cs-recovery-review > .cs-recovery-actions {
+  margin-top: 10px;
 }
 
 /* ---------- 17-State Grid ---------- */
@@ -943,5 +1091,104 @@ body[data-pack="xiaohei"] {
   }
   .cs-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cs-recovery {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .cs-recovery > .cs-recovery-actions {
+    padding-top: 0;
+  }
+}
+
+@media (max-width: 430px) {
+  .cs-shell { padding-inline: 10px; }
+  .cs-hero, .cs-section { padding-inline: 12px; }
+  .cs-size-seg { flex-wrap: wrap; max-width: 100%; }
+  .cs-combo-opt { text-align: start; }
+  .cs-section-head { flex-wrap: wrap; gap: 4px; }
+  .cs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cs-card canvas { max-width: 100%; height: auto; aspect-ratio: 1; }
+  .cs-test-input { max-width: 100%; }
+  .cs-recovery-review { padding-inline: 10px; }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    background: #231912;
+    --note-paper: #322317;
+    --note-fold: #3d2b1c;
+    --note-rule: #b88f63;
+    --note-ink: #ffedce;
+    --note-soft: #ead0ad;
+    --note-stamp: #533821;
+    --note-primary: #67452a;
+    --note-focus: #ffd08b;
+  }
+  body[data-pack] {
+    --bg: #241a14;
+    --bg-glow-a: #57311e69;
+    --bg-glow-b: #8443244d;
+    --card: #30231b;
+    --card-border: #684936;
+    --ink: #ffefda;
+    --ink-soft: #e1c7ad;
+    --cream: #463123;
+    --spot-a: #60412c;
+    --spot-b: #3e2a1d;
+    --spot-border: #a17f58;
+    --spot-halo: #d3a46f2e;
+    --tag-bg: #523827;
+    --tag-border: #a1815c;
+    --seg-bg: #3b2a20;
+    --seg-border: #856348;
+    --btn-pri-a: #81502c;
+    --btn-pri-b: #633d21;
+    --btn-pri-ink: #fff0d4;
+    --btn-pri-border: #ca9861;
+    --btn-pri-shadow: #100c09a6;
+    --btn-peach-a: #503528;
+    --btn-peach-b: #3d2a21;
+    --btn-peach-border: #a97361;
+    --card-bg: #382921;
+    --card-hover-border: #c29767;
+    --card-sel-bg: #493224;
+    --brand-a: #653f27;
+    --brand-b: #523420;
+    --brand-border: #aa7952;
+    --brand-sub: #efd3b2;
+    --pill-bg: #3d2c22;
+    --pill-border: #8c6c50;
+    --badge-bg: #3d2b21;
+    --badge-border: #76583f;
+    --badge-warm-bg: #482d24;
+    --badge-warm-border: #a5735b;
+    --badge-warm-ink: #ffd3bf;
+    --true-bg: #3c2c23;
+    --true-border: #8c6d53;
+    --feed-bg: #3a2a22;
+    --feed-border: #775940;
+    --chip-bg: #4a3326;
+    --chip-border: #937050;
+    --chip-hover-bg: #513a2b;
+    --chip-hover-border: #cd9d72;
+    --input-border: #9a7658;
+    --card-en: #d4b69c;
+    --shadow: 0 8px 26px #150e0985;
+  }
+  .cs-pack-tab.active, .cs-size-seg button.active, .cs-test-input {
+    background: #593b29;
+  }
+  .cs-spot-ring { box-shadow: 0 0 0 5px var(--spot-halo); }
+  .cs-status-pill.is-active, .cs-feedback.ok {
+    background: #273b2e;
+    border-color: #7fae90;
+    color: #ccf1d5;
+  }
+  .cs-feedback.err {
+    background: #502e26;
+    border-color: #bb7f6a;
+    color: #ffdfd2;
   }
 }

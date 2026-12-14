@@ -28,7 +28,7 @@
         <div class="cs-title-row">
           <img class="cs-logo" src="logo.png" width="24" height="24" alt="VibePaw" />
           <h1 id="pack-title">水豚噜噜动态鼠标指针</h1>
-          <span class="cs-status-pill" id="status-pill">系统默认</span>
+          <span class="cs-status-pill" id="status-pill" role="status">正在检查指针状态…</span>
         </div>
 
         <p class="cs-subtitle" id="pack-subtitle">蜜橘切瓣 × 温泉水豚 · 17 种状态</p>
@@ -64,7 +64,7 @@
           </div>
 
           <div class="cs-actions">
-            <button id="btn-apply" class="cs-btn cs-btn-primary" type="button">
+            <button id="btn-apply" class="cs-btn cs-btn-primary" type="button" disabled>
               <svg class="cs-btn-svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M3.2 2l8.6 6.2-3.8.7 2 4.3-1.6.7-2-4.3-3.2 2.5V2z"/>
               </svg>
@@ -73,7 +73,7 @@
             <button id="btn-sync-pet" class="cs-btn cs-btn-peach" type="button" title="把桌面 3D 键鼠宠也切换为同款角色">
               <span id="btn-sync-pet-text">🍊 同步切换 水豚噜噜 桌宠</span>
             </button>
-            <button id="btn-restore" class="cs-btn cs-btn-secondary" type="button">
+            <button id="btn-restore" class="cs-btn cs-btn-secondary" type="button" disabled>
               <span class="cs-btn-ico">↺</span>
               <span>恢复原有指针</span>
             </button>
@@ -84,8 +84,31 @@
           </label>
         </div>
 
-        <div class="cs-feedback" id="feedback-bar" role="status" aria-live="polite">
-          提示：点击「一键应用指针」立即生效；macOS 与 Windows 均原生支持动画，随时可恢复原有指针。
+        <div class="cs-feedback" id="feedback-bar" role="status" tabindex="-1">
+          可先预览主题与尺寸，再选择是否应用到系统。
+        </div>
+      </div>
+    </section>
+
+    <section class="cs-recovery" id="cursor-recovery" aria-labelledby="recovery-title" hidden>
+      <div class="cs-recovery-copy" aria-live="polite">
+        <p class="cs-recovery-tag"><span aria-hidden="true">↺</span> 指针恢复手记</p>
+        <h2 id="recovery-title"></h2>
+        <p id="recovery-detail"></p>
+        <p class="cs-recovery-hint" id="recovery-hint" hidden></p>
+      </div>
+      <div class="cs-recovery-actions">
+        <button id="recovery-action" class="cs-recovery-btn is-key" type="button"
+          aria-expanded="false" aria-controls="recovery-review" hidden></button>
+        <button id="recovery-settings" class="cs-recovery-btn" type="button">打开系统指针设置</button>
+        <button id="recovery-recheck" class="cs-recovery-btn is-plain" type="button">重新检测</button>
+      </div>
+      <div class="cs-recovery-review" id="recovery-review" role="group" aria-labelledby="recovery-review-title" hidden>
+        <h3 id="recovery-review-title">提交前再确认</h3>
+        <p id="recovery-risk"></p>
+        <div class="cs-recovery-actions">
+          <button id="recovery-commit" class="cs-recovery-btn is-key" type="button" disabled></button>
+          <button id="recovery-cancel" class="cs-recovery-btn is-plain" type="button">取消</button>
         </div>
       </div>
     </section>

@@ -65,8 +65,12 @@ pub(crate) struct BoundDisplay {
     pub screen_w: f64,
     pub screen_h: f64,
     pub work_area_top: f64,
+    // Only macOS uses these to determine the Dock's installed edge.
+    #[cfg_attr(target_os = "windows", expect(dead_code))]
     pub bottom_reserved: f64,
+    #[cfg_attr(target_os = "windows", expect(dead_code))]
     pub left_reserved: f64,
+    #[cfg_attr(target_os = "windows", expect(dead_code))]
     pub right_reserved: f64,
 }
 

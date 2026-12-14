@@ -62,7 +62,19 @@ pub(super) enum Access {
     #[cfg(target_os = "windows")]
     JournalRecovery,
     #[cfg(target_os = "windows")]
-    JournalParent { create: bool },
+    JournalArchive,
+    #[cfg(target_os = "windows")]
+    JournalParent {
+        create: bool,
+    },
+    #[cfg(target_os = "windows")]
+    CheckWritable {
+        new_dir: bool,
+    },
+    #[cfg(target_os = "windows")]
+    VerifyEntry,
+    #[cfg(target_os = "windows")]
+    ExistingLock,
     #[cfg(any(target_os = "windows", unix))]
     Lock,
 }
@@ -75,6 +87,7 @@ pub(super) trait JournalFs: RelativeFs {
         source: &Self::Handle,
         parent: &Self::Handle,
         target: &Segment,
+        replace: bool,
     ) -> Result<(), String>;
     fn flush_published_journal(&self, file: &Self::Handle) -> Result<(), String>;
 }
@@ -101,6 +114,11 @@ pub(super) struct Pinned<H> {
 }
 
 impl<H> Pinned<H> {
+    #[cfg(target_os = "windows")]
+    pub fn identity(&self) -> Identity {
+        self.info.identity
+    }
+
     pub fn verify(&self, fs: &impl RelativeFs<Handle = H>) -> Result<(), String> {
         if fs.info(&self.handle)? != self.info {
             return Err("Cursor path identity or attributes changed".into());
@@ -189,21 +207,50 @@ pub(super) fn open_lock(
     fs: &impl RelativeFs<Handle = File>,
     chain: &[Pinned<File>],
 ) -> Result<File, String> {
-    let parent = chain.last().ok_or("Missing Windows cursor profile parent")?;
-    let lock = open_child(
+    lock_file(fs, chain, Access::Lock)?.ok_or("Could not open Windows cursor profile lock".into())
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn open_existing_lock(
+    fs: &impl RelativeFs<Handle = File>,
+    chain: &[Pinned<File>],
+) -> Result<Option<File>, String> {
+    lock_file(fs, chain, Access::ExistingLock)
+}
+
+#[cfg(any(target_os = "windows", unix))]
+fn lock_file(
+    fs: &impl RelativeFs<Handle = File>,
+    chain: &[Pinned<File>],
+    access: Access,
+) -> Result<Option<File>, String> {
+    let parent = chain
+        .last()
+        .ok_or("Missing Windows cursor profile parent")?;
+    let Some(lock) = open_child(
         fs,
         parent,
         &Segment::literal(PROFILE_LOCK),
         false,
-        Access::Lock,
+        access,
         None,
     )?
-    .ok_or("Could not open Windows cursor profile lock")?;
+    else {
+        return Ok(None);
+    };
+    #[cfg(target_os = "windows")]
+    if matches!(access, Access::ExistingLock) {
+        fs2::FileExt::try_lock_exclusive(&lock.handle)
+            .map_err(|_| "Windows cursor profile is busy".to_string())?;
+        lock.verify(fs)?;
+        verify_chain(fs, chain)?;
+        return Ok(Some(lock.handle));
+    }
     fs2::FileExt::lock_exclusive(&lock.handle)
         .map_err(|e| format!("Could not lock Windows cursor state: {e}"))?;
     lock.verify(fs)?;
     verify_chain(fs, chain)?;
-    Ok(lock.handle)
+    Ok(Some(lock.handle))
 }
 
 const JOURNAL_TEMP_PREFIX: &str = "cursor-journal-";
@@ -231,13 +278,22 @@ pub(super) fn discard_unpublished_journals<F: RelativeFs>(
             .strip_prefix(JOURNAL_TEMP_PREFIX)
             .and_then(|name| name.strip_suffix(JOURNAL_TEMP_SUFFIX));
         if !id.is_some_and(|id| {
-            id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }) {
             continue;
         }
         let name = Segment::new(entry.name)?;
-        let Ok(Some(file)) = open_child(fs, parent, &name, false, Access::Delete, Some(entry.file_id))
-        else {
+        let Ok(Some(file)) = open_child(
+            fs,
+            parent,
+            &name,
+            false,
+            Access::Delete,
+            Some(entry.file_id),
+        ) else {
             continue; // Leave aliases, wrong types and entries we cannot pin alone.
         };
         file.verify(fs)?;
@@ -253,8 +309,9 @@ pub(super) fn publish_journal<F: JournalFs>(
     temporary: &Segment,
     target: &Segment,
     bytes: &[u8],
+    replace: bool,
     published_on_disk: &mut bool,
-) -> Result<(), String> {
+) -> Result<Identity, String> {
     if !parent.info.directory || temporary == target {
         return Err("Invalid cursor journal parent or staging name".into());
     }
@@ -275,7 +332,7 @@ pub(super) fn publish_journal<F: JournalFs>(
             return Err("Invalid cursor journal temporary file identity or attributes".into());
         }
         parent.verify(fs)?;
-        fs.rename_by_handle(&file, &parent.handle, target)?;
+        fs.rename_by_handle(&file, &parent.handle, target, replace)?;
         *published_on_disk = true;
         Ok(info)
     })();
@@ -293,7 +350,43 @@ pub(super) fn publish_journal<F: JournalFs>(
     if fs.info(&file)? != info {
         return Err("Published cursor journal identity or attributes changed".into());
     }
-    parent.verify(fs)
+    parent.verify(fs)?;
+    Ok(info.identity)
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn archive_journal<F: JournalFs>(
+    fs: &F,
+    parent: &Pinned<F::Handle>,
+    source: &Pinned<F::Handle>,
+    original: &Segment,
+    archive: &Segment,
+) -> Result<(), String> {
+    if original == archive
+        || parent.info.identity.volume != source.info.identity.volume
+        || !parent.info.directory
+        || source.info.directory
+    {
+        return Err("Invalid cursor journal archive target".into());
+    }
+    let verify = || {
+        parent.verify(fs)?;
+        source.verify(fs)
+    };
+    verify()?;
+    fs.rename_by_handle(&source.handle, &parent.handle, archive, false)?;
+    if let Err(error) = fs
+        .flush_published_journal(&source.handle)
+        .and_then(|()| verify())
+    {
+        // Neither a failed barrier nor a concurrently recreated original name
+        // authorizes discarding either file.
+        let _ = verify()
+            .and_then(|()| fs.rename_by_handle(&source.handle, &parent.handle, original, false))
+            .and_then(|()| fs.flush_published_journal(&source.handle));
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn slot_names() -> impl Iterator<Item = Segment> {
@@ -911,7 +1004,11 @@ mod tests {
             self.draft.take().unwrap().discard(self.disk, &self.chain)
         }
 
-        fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String> {
+        fn save_journal(
+            &self,
+            journal: &Journal,
+            published_on_disk: &mut bool,
+        ) -> Result<(), String> {
             if self.publish_fails && journal.pending.is_none() {
                 return Err("journal publication".into());
             }
@@ -928,11 +1025,21 @@ mod tests {
     ) -> Result<(TestStage<'a>, Journal, ApplyChange), String> {
         let chain = disk.chain(root)?;
         let journal = Journal::read(path)?;
-        before.verify_unmanaged(&["VibePaw"], |value| {
-            value.text().is_some_and(|units| {
-                String::from_utf16_lossy(&units).starts_with(r"C:\profile\cursors\")
-            })
-        })?;
+        use super::super::recovery::{baseline, Baseline, SlotEvidence};
+        let evidence =
+            before
+                .slots
+                .each_ref()
+                .map(|value| match value.evidence_text().as_deref() {
+                    Some(path) if path.starts_with(r"C:\profile\cursors\") => {
+                        SlotEvidence::Owned("old".into())
+                    }
+                    Some(path) if !path.is_empty() => SlotEvidence::External,
+                    _ => SlotEvidence::Empty,
+                });
+        if baseline(&evidence, before.has_name("VibePaw"), false) != Baseline::External {
+            return Err("Not an external baseline".into());
+        }
         let mut after = before.clone();
         for (value, slot) in after.slots.iter_mut().zip(CURSOR_SLOTS) {
             *value = RawValue::wide(
@@ -1087,14 +1194,18 @@ mod tests {
                 )
                 .err()
                 .expect("preflight must refuse");
-                assert!(error.contains(if reason == "corrupt" {
-                    "damaged"
+                if reason == "corrupt" {
+                    assert!(error.contains("damaged"));
                 } else {
-                    "No complete"
-                }));
+                    assert_eq!(error, "Not an external baseline");
+                }
                 let contents = profile_contents(temp.path());
                 assert!(contents.0.iter().all(|(path, _)| {
-                    !path.file_name().unwrap().to_string_lossy().starts_with("gen-")
+                    !path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("gen-")
                         && path.extension().is_none_or(|ext| ext != "ani")
                 }));
                 assert_eq!(contents, expected, "{reason}");

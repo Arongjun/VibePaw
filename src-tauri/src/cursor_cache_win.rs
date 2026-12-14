@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::super::cache::{self, Access, Entry, Identity, Info, JournalFs, Pinned, RelativeFs, Segment};
+use super::super::cache::{
+    self, Access, Entry, Identity, Info, JournalFs, Pinned, RelativeFs, Segment,
+};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
@@ -26,18 +28,17 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
-    FileRenameInfo, FileRenameInfoEx, FlushFileBuffers,
-    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, SetFileInformationByHandle,
-    BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_DISPOSITION_INFO_EX_FLAGS,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
+    FileRenameInfo, FileRenameInfoEx, FlushFileBuffers, GetDriveTypeW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
+    SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE,
+    FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
     FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING,
-    SYNCHRONIZE, VOLUME_NAME_GUID,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    OPEN_EXISTING, SYNCHRONIZE, VOLUME_NAME_GUID,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -49,7 +50,7 @@ fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
 }
 
-fn require_journal_ntfs(file: &File) -> Result<(), String> {
+pub(super) fn require_journal_ntfs(file: &File) -> Result<(), String> {
     let mut fs_name = [0u16; 32];
     unsafe {
         GetVolumeInformationByHandleW(handle(file), None, None, None, None, Some(&mut fs_name))
@@ -153,15 +154,64 @@ pub(super) fn reference_identity(path: &Path) -> Result<Option<Identity>, String
 
 pub(super) struct WindowsFs;
 
+fn open_drive(letter: u16) -> Result<File, String> {
+    if !u8::try_from(letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) {
+        return Err("Windows cursor drive is invalid".into());
+    }
+    let drive = [letter, 58, 92, 0];
+    let root = unsafe {
+        let drive = PCWSTR(drive.as_ptr());
+        if GetDriveTypeW(drive) != DRIVE_FIXED {
+            return Err("Windows cursor path is not on a fixed local volume".into());
+        }
+        let h = CreateFileW(
+            drive,
+            (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
+            FILE_SHARE_READ,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .map_err(|e| format!("Could not open cursor volume: {e}"))?;
+        File::from_raw_handle(h.0)
+    };
+    let expected = OsString::from_wide(&[92, 92, 63, 92, letter, 58, 92]);
+    if !final_path(&root, FILE_NAME_NORMALIZED)?
+        .as_os_str()
+        .eq_ignore_ascii_case(&expected)
+    {
+        return Err("Windows cursor drive is aliased".into());
+    }
+    Ok(root)
+}
+
+pub(super) fn dos_path(file: &File) -> Result<String, String> {
+    let path = final_path(file, FILE_NAME_NORMALIZED)?;
+    path.to_str()
+        .and_then(|p| p.strip_prefix(r"\\?\"))
+        .map(str::to_owned)
+        .ok_or("Could not resolve a local cursor path".into())
+}
+
+pub(super) struct CursorReference {
+    pub path: String,
+    pub single_link: bool,
+    // Holding these prevents a cursor file or one of its ancestors from being
+    // swapped while a verified legacy path is handed back to Windows.
+    _chain: Vec<Pinned<File>>,
+    _file: File,
+}
+
 impl WindowsFs {
-    pub fn profile_parent(&self, app_data: &Path) -> Result<(Vec<Pinned<File>>, Segment), String> {
+    pub fn profile_parent(
+        &self,
+        app_data: &Path,
+    ) -> Result<(Vec<Pinned<File>>, Segment, Segment), String> {
         let units: Vec<_> = app_data.as_os_str().encode_wide().collect();
         let [letter, 58, 92, rest @ ..] = units.as_slice() else {
             return Err("Windows cursor profile is not a local absolute drive path".into());
         };
-        if !u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic()) {
-            return Err("Windows cursor profile drive is invalid".into());
-        }
         let mut components = rest
             .split(|&unit| unit == 92)
             .map(|units| Segment::new(units.to_vec()))
@@ -173,32 +223,62 @@ impl WindowsFs {
             return Err("Unexpected Windows cursor profile location".into());
         }
 
-        let drive = [*letter, 58, 92, 0];
-        let root = unsafe {
-            let drive = PCWSTR(drive.as_ptr());
-            if GetDriveTypeW(drive) != DRIVE_FIXED {
-                return Err("Windows cursor profile is not on a fixed local volume".into());
-            }
-            let h = CreateFileW(
-                drive,
-                (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE).0,
-                FILE_SHARE_READ,
+        let roaming = components.pop().unwrap();
+        let mut chain = cache::walk(self, open_drive(*letter)?, &components)?;
+        let parent = cache::open_child(
+            self,
+            chain.last().unwrap(),
+            &roaming,
+            true,
+            Access::JournalParent { create: false },
+            None,
+        )?
+        .ok_or("Missing verified Roaming directory")?;
+        chain.push(parent);
+        require_journal_ntfs(&chain[0].handle)?;
+        Ok((chain, app, roaming))
+    }
+
+    pub fn resolve_local_cursor(&self, path: &str) -> Result<Option<CursorReference>, String> {
+        let mut components = path[3..]
+            .split('\\')
+            .map(|p| Segment::new(p.encode_utf16().collect()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let name = components.pop().ok_or("Missing cursor filename")?;
+        let mut chain = cache::walk(self, open_drive(u16::from(path.as_bytes()[0]))?, &[])?;
+        for segment in &components {
+            let Some(dir) = cache::open_child(
+                self,
+                chain.last().unwrap(),
+                segment,
+                true,
+                Access::Inspect,
                 None,
-                OPEN_EXISTING,
-                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-                None,
-            )
-            .map_err(|e| format!("Could not open cursor profile volume: {e}"))?;
-            File::from_raw_handle(h.0)
-        };
-        let expected = OsString::from_wide(&[92, 92, 63, 92, *letter, 58, 92]);
-        if !final_path(&root, FILE_NAME_NORMALIZED)?
-            .as_os_str()
-            .eq_ignore_ascii_case(&expected)
-        {
-            return Err("Windows cursor profile drive is aliased".into());
+            )?
+            else {
+                return Ok(None);
+            };
+            chain.push(dir);
         }
-        Ok((cache::walk(self, root, &components)?, app))
+        let parent = chain.last().unwrap();
+        let Some(file) = self.open(&parent.handle, &name, false, Access::Read)? else {
+            return Ok(None);
+        };
+        let info = self.info(&file)?;
+        if info.reparse
+            || info.directory
+            || info.identity.volume != parent.identity().volume
+            || info.identity.file_id == [0; 16]
+        {
+            return Err("Unable to verify a registered cursor reference".into());
+        }
+        cache::verify_chain(self, &chain)?;
+        Ok(Some(CursorReference {
+            path: dos_path(&file)?,
+            single_link: info.single_link,
+            _chain: chain,
+            _file: file,
+        }))
     }
 }
 
@@ -289,8 +369,11 @@ impl RelativeFs for WindowsFs {
                 options |= FILE_WRITE_THROUGH;
                 (FILE_CREATE, FILE_SHARE_MODE(0))
             }
-            Access::JournalRecovery => {
+            Access::JournalRecovery | Access::JournalArchive => {
                 rights |= FILE_READ_DATA | FILE_GENERIC_WRITE;
+                if matches!(access, Access::JournalArchive) {
+                    rights |= DELETE;
+                }
                 (FILE_OPEN, FILE_SHARE_READ)
             }
             Access::JournalParent { create } => {
@@ -301,9 +384,28 @@ impl RelativeFs for WindowsFs {
                     FILE_SHARE_READ | FILE_SHARE_WRITE,
                 )
             }
-            Access::Lock => {
+            Access::CheckWritable { new_dir } => {
+                rights |= if new_dir {
+                    FILE_ADD_SUBDIRECTORY
+                } else {
+                    FILE_ADD_FILE
+                };
+                (FILE_OPEN, FILE_SHARE_READ | FILE_SHARE_WRITE)
+            }
+            Access::VerifyEntry => (
+                FILE_OPEN,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ),
+            Access::Lock | Access::ExistingLock => {
                 rights |= FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-                (FILE_OPEN_IF, FILE_SHARE_READ | FILE_SHARE_WRITE)
+                (
+                    if matches!(access, Access::Lock) {
+                        FILE_OPEN_IF
+                    } else {
+                        FILE_OPEN
+                    },
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                )
             }
         };
         let mut h = HANDLE::default();
@@ -441,7 +543,13 @@ impl JournalFs for WindowsFs {
             .map_err(|e| format!("Could not flush cursor journal data: {e}"))
     }
 
-    fn rename_by_handle(&self, source: &File, parent: &File, target: &Segment) -> Result<(), String> {
+    fn rename_by_handle(
+        &self,
+        source: &File,
+        parent: &File,
+        target: &Segment,
+        replace: bool,
+    ) -> Result<(), String> {
         const NAME_OFFSET: usize = offset_of!(FILE_RENAME_INFO, FileName);
         const _: () = {
             assert!(size_of::<FILE_RENAME_INFO>() == size_of::<FILE_RENAME_INFORMATION>());
@@ -451,29 +559,37 @@ impl JournalFs for WindowsFs {
                     == offset_of!(FILE_RENAME_INFORMATION, RootDirectory)
             );
         };
-        const REPLACE_POSIX: u32 = FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
+        let flags = if replace {
+            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+        } else {
+            0
+        };
         // Aligned FILE_RENAME_INFO with a variable-length UTF-16 tail and terminator.
         let mut buffer = [0u64; (NAME_OFFSET + 256 * size_of::<u16>()).div_ceil(size_of::<u64>())];
         let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
         let name_bytes = size_of_val(target.units());
-        let buffer_bytes = (NAME_OFFSET + name_bytes + size_of::<u16>())
-            .max(size_of::<FILE_RENAME_INFO>()) as u32;
+        let buffer_bytes =
+            (NAME_OFFSET + name_bytes + size_of::<u16>()).max(size_of::<FILE_RENAME_INFO>()) as u32;
         let rename = |info: *const FILE_RENAME_INFO, class| unsafe {
             SetFileInformationByHandle(handle(source), class, info.cast(), buffer_bytes)
         };
         unsafe {
-            (*info).Anonymous.Flags = REPLACE_POSIX;
+            (*info).Anonymous.Flags = flags;
             (*info).RootDirectory = handle(parent);
             (*info).FileNameLength = name_bytes as u32;
             std::ptr::copy_nonoverlapping(
                 target.units().as_ptr(),
-                buffer.as_mut_ptr().cast::<u8>().add(NAME_OFFSET).cast::<u16>(),
+                buffer
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .add(NAME_OFFSET)
+                    .cast::<u16>(),
                 target.units().len(),
             );
         }
         let win32 = match rename(info, FileRenameInfoEx) {
             Err(err) if unsupported_info_class(&err) => {
-                unsafe { (*info).Anonymous.ReplaceIfExists = BOOLEAN(1) };
+                unsafe { (*info).Anonymous.ReplaceIfExists = BOOLEAN(u8::from(replace)) };
                 rename(info, FileRenameInfo)
             }
             result => result,
@@ -493,7 +609,7 @@ impl JournalFs for WindowsFs {
             NtSetInformationFile(handle(source), &mut io, info.cast(), buffer_bytes, class)
         };
         let status = unsafe {
-            (*info).Anonymous.Flags = REPLACE_POSIX;
+            (*info).Anonymous.Flags = flags;
             let status = rename_native(info, FileRenameInformationEx);
             if [
                 STATUS_INVALID_DEVICE_REQUEST,
@@ -504,13 +620,15 @@ impl JournalFs for WindowsFs {
             ]
             .contains(&status)
             {
-                (*info).Anonymous.ReplaceIfExists = BOOLEAN(1);
+                (*info).Anonymous.ReplaceIfExists = BOOLEAN(u8::from(replace));
                 rename_native(info, FileRenameInformation)
             } else {
                 status
             }
         };
-        status.ok().map_err(|e| format!("Could not publish cursor journal by handle: {e}"))
+        status
+            .ok()
+            .map_err(|e| format!("Could not publish cursor journal by handle: {e}"))
     }
 
     fn flush_published_journal(&self, file: &File) -> Result<(), String> {
@@ -556,12 +674,76 @@ mod tests {
                 &Segment::literal("journal.tmp"),
                 &target,
                 bytes,
+                true,
                 &mut published_on_disk,
             )
             .unwrap();
             assert!(published_on_disk);
-            assert_eq!(std::fs::read(dir.join("windows-cursor-journal.json")).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read(dir.join("windows-cursor-journal.json")).unwrap(),
+                bytes
+            );
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn native_damaged_archive_and_new_publication_never_overwrite_a_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = File::options()
+            .access_mode((FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES).0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(root.path())
+            .unwrap();
+        let chain = cache::walk(&WindowsFs, handle, &[]).unwrap();
+        let parent = &chain[0];
+        let original = Segment::literal("journal.json");
+        let archive = Segment::literal("archive.json");
+        let path = root.path().join("journal.json");
+        std::fs::write(&path, b"damaged").unwrap();
+        std::fs::write(root.path().join("archive.json"), b"previous archive").unwrap();
+        let source = cache::open_child(
+            &WindowsFs,
+            parent,
+            &original,
+            false,
+            Access::JournalArchive,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let id = source.identity();
+        assert!(cache::archive_journal(&WindowsFs, parent, &source, &original, &archive).is_err());
+        source.verify(&WindowsFs).unwrap();
+        assert_eq!(
+            std::fs::read(root.path().join("archive.json")).unwrap(),
+            b"previous archive"
+        );
+        let unique = Segment::literal("archive-unique.json");
+        cache::archive_journal(&WindowsFs, parent, &source, &original, &unique).unwrap();
+        assert!(!path.exists());
+        assert_eq!(source.identity(), id);
+        drop(source);
+        assert_eq!(
+            std::fs::read(root.path().join("archive-unique.json")).unwrap(),
+            b"damaged"
+        );
+
+        std::fs::write(&path, b"another writer").unwrap();
+        let mut published = false;
+        assert!(cache::publish_journal(
+            &WindowsFs,
+            parent,
+            &Segment::literal("new.tmp"),
+            &original,
+            b"new empty journal",
+            false,
+            &mut published
+        )
+        .is_err());
+        assert!(!published);
+        assert_eq!(std::fs::read(path).unwrap(), b"another writer");
+        assert!(!root.path().join("new.tmp").exists());
     }
 }
