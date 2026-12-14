@@ -743,15 +743,15 @@ test("If-Range survives redirects; only matching strong validators allow partial
 });
 
 test("latest alias never joins bytes from different releases and preserves pinned digests", async () => {
-  const manifest = makeCompleteLatestManifest("1.9.3");
+  const manifest = makeCompleteLatestManifest("1.9.4");
   manifest.sha256 = { mac_arm64: "a".repeat(64), mac_intel: "b".repeat(64), windows_x64: "c".repeat(64) };
   await withMockWorkerGlobals({
     cache: createMockCache(),
     fetchImpl: async (url, { headers }) => {
       if (url.endsWith("latest.json")) return Response.json(manifest);
-      assert.match(url, /v1\.9\.3/);
+      assert.match(url, /v1\.9\.4/);
       return headers.has("Range")
-        ? new Response("partial", { status: 206, headers: { ETag: '"v1.9.3"' } })
+        ? new Response("partial", { status: 206, headers: { ETag: '"v1.9.4"' } })
         : new Response("complete");
     },
   }, async (ctx) => {

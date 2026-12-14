@@ -367,7 +367,7 @@ fn save_persisted(app: &AppHandle, st: &PersistedCursorState) {
     }
 }
 
-fn build_status(app: &AppHandle) -> CursorThemeStatus {
+pub(crate) fn build_status(app: &AppHandle) -> CursorThemeStatus {
     #[cfg(target_os = "macos")]
     {
         let st = load_persisted(app);

@@ -2444,7 +2444,7 @@ pub fn run() {
             // 初始：穿透
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
-            let cursor_status = cursor_theme::get_cursor_theme_status(app.handle().clone());
+            let cursor_status = cursor_theme::build_status(app.handle());
             let active_pack = |status: &cursor_theme::CursorThemeStatus| {
                 status.pack_id.as_deref().filter(|_| status.active).map(str::to_owned)
             };

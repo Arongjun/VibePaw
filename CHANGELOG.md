@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.4] - 2026-12-14
+
+### 中文
+
+- **7 套原生动态光标恢复流畅可见动画与眨眼（macOS + Windows）**：修复全部 7 套 17 态原生光标 8 帧导出动作幅度过小，以及其中 6 套眨眼没有触发的问题。原有 7 套造型、道具指针与热点锁死全部保留。全 952 帧四边零裁边。关掉软件后，系统原生指针依然清晰灵动。
+- **新增可选「桌面全局光标拖尾 + 点击涟漪」双端开关**：光标工坊新增暖纸控制卡。桌面拖尾与点击涟漪都默认关闭，按需开启。7 套角色自动匹配预烘焙粒子与星环配色。零新增系统权限。鼠标静止 500ms 后自动停帧，绘制占用为 0%。系统安全输入、隐私模式、密码框、锁屏与全屏会自动隐身并清空画布。
+- **彻底修复 Windows 指针备份报错，并新增暖纸「指针恢复手记」**：统一 Windows 指针 8 态实时检测与前端中文状态胶囊，修补 guard 误清有效备份的隐患，并支持 v1.9.1 及更早的三文件旧版备份安全迁移。新增 90 秒一次性令牌二次确认的「改用 Windows 内置指针」，以及一键打开系统指针设置。光标工坊同时补齐全页暖咖暗色模式，不再停在原始英文报错里。
+
+### English
+
+- **Seven native animated cursors regain a visible motion and a blink (macOS + Windows)**: Fixes the undersized 8-frame export on every 17-state native cursor, and the blink that never fired on six of the seven packs. All seven original looks, prop pointers, and locked hotspots stay intact. All 952 frames stay clear of every edge. After you quit, the system-native cursors remain crisp and lively.
+- **Optional desktop-wide cursor trail and click ripple, switched on each platform**: The Cursor Workshop adds a warm-paper control card. The desktop trail and the click ripple both start off, and turn on only when you choose them. All seven characters match their pre-baked particle and star-ring colors automatically. No new system permission is added. After the pointer rests for 500 ms, drawing stops and the idle cost is 0%. Secure input, privacy mode, password fields, the lock screen, and fullscreen hide the effect and clear the canvas.
+- **Windows pointer-backup errors are fixed, with a warm-paper Pointer Recovery Journal**: Windows pointer state is now one live check across eight states, shown in Chinese status capsules. The guard no longer clears a backup that is still valid, and backups from v1.9.1 and earlier migrate safely from the old three-file layout. "Use the built-in Windows pointers" asks for a second confirmation with a one-time 90-second token, and one click opens system pointer settings. The Cursor Workshop also gains a full-page warm-coffee dark mode, so the old English error dead-end is gone.
+
 ## [1.9.3] - 2026-12-14
 
 ### 中文

@@ -73,6 +73,7 @@ function studio(ipc) {
     createCursorArtist: async () => ({}),
     buildCursorPackPayloadAsync: async (pack, size) => { renders.push(size); return { packId: pack, sizePx: size }; },
     createPlayground: () => ({ setArtist() {}, setSelectedState() {} }),
+    mountCursorTrailControls() {},
     window: win,
     navigator: { platform: "Win32" },
     document: Object.assign(new Element(), {
