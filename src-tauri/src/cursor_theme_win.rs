@@ -2,8 +2,8 @@
 
 use super::cache::{self, Access, Draft, Identity, JournalFs, Pinned, RelativeFs, Segment};
 use super::journal::{
-    self, Active, ApplyChange, Generation, Journal, RawValue, Registry, RegistryInstall,
-    RegistryValue, Snapshot, Staging, TransactionError,
+    self, Active, ApplyChange, Generation, GenerationIdentity, Journal, RawValue, Registry,
+    RegistryInstall, RegistryValue, Snapshot, Staging, TransactionError,
 };
 use super::recovery::{
     self, Baseline, Confirmation, Decision, LegacyBackup, Modern, SlotEvidence, LEGACY_FILES,
@@ -489,13 +489,13 @@ impl Store {
                 .recover(
                     |journal| store.save_journal(journal, &mut false),
                     &mut WindowsRegistry,
-                    |dir| {
-                        generation_files = store.pin_generation_files(dir).ok();
-                        generation_files.as_ref()?;
-                        store.generation(dir).ok()
+                    |dir, expected| {
+                        generation_files = Some(store.pin_generation_files(dir, Some(expected))?);
+                        store.generation(dir)
                     },
                 )
                 .map_err(|_| CursorCode::PendingRecovery)?;
+            drop(generation_files);
         }
         Ok((store, journal))
     }
@@ -853,23 +853,12 @@ impl Store {
     fn pin_generation_files(
         &self,
         name: &str,
+        expected: Option<&GenerationIdentity>,
     ) -> Result<(Pinned<File>, Vec<Pinned<File>>), String> {
-        let segment = cache::generation_segment(name)?;
-        cache::verify_chain(&WindowsFs, &self.chain)?;
         if !self.cache_exists() {
             return Err("Missing active Windows cursor cache".into());
         }
-        let dir = cache::open_child(
-            &WindowsFs,
-            self.chain.last().unwrap(),
-            &segment,
-            true,
-            Access::Inspect,
-            None,
-        )?
-        .ok_or("Missing active Windows cursor generation")?;
-        let files = cache::pin_slots(&WindowsFs, &self.chain, &dir, None)?;
-        Ok((dir, files))
+        journal::pin_generation_files(&WindowsFs, &self.chain, name, expected)
     }
 
     fn generation(&self, dir: &str) -> Result<Generation, String> {
@@ -1252,7 +1241,7 @@ impl Store {
                     let generation = self.generation(dir).map_err(storage_error)?;
                     let owned = generation.can_repair(live, &slots);
                     let can_apply = owned
-                        && self.pin_generation_files(dir).is_ok()
+                        && self.pin_generation_files(dir, None).is_ok()
                         && paths.live(&active.original).0 == Baseline::External;
                     Modern::Active { owned, can_apply }
                 }
@@ -1486,8 +1475,21 @@ impl Staging for StagedGeneration {
         Generation::load(&self.files)
     }
 
-    fn staged_generation(&self) -> Option<&str> {
-        self.draft.as_ref().map(|_| self.name.as_str())
+    fn staged_generation(&self) -> Result<Option<(String, GenerationIdentity)>, String> {
+        // The exclusive draft still denies delete sharing; reopen its name with DELETE sharing.
+        let dir = cache::open_child(
+            &WindowsFs,
+            self.store.chain.last().unwrap(),
+            &cache::generation_segment(&self.name)?,
+            true,
+            Access::VerifyEntry,
+            None,
+        )?
+        .ok_or("Missing staged Windows cursor generation")?;
+        Ok(Some((
+            self.name.clone(),
+            GenerationIdentity::from_pins(&dir, &self.files)?,
+        )))
     }
 
     fn discard(&mut self) -> Result<(), String> {
@@ -1576,7 +1578,7 @@ pub(super) fn apply(app: &AppHandle, payload: &CursorPackPayload) -> Result<(), 
         if owned {
             previous_files = Some(
                 store
-                    .pin_generation_files(old_dir)
+                    .pin_generation_files(old_dir, None)
                     .map_err(|_| CursorCode::CacheUnavailable)?,
             );
         }
@@ -1683,7 +1685,7 @@ fn restore_live(
             return Ok(false);
         }
         let (_dir, files) = store
-            .pin_generation_files(active_dir)
+            .pin_generation_files(active_dir, None)
             .map_err(|_| CursorCode::CacheUnavailable)?;
         Generation::load(&files).map_err(|_| CursorCode::CacheUnavailable)?;
         let mut after = before.clone();

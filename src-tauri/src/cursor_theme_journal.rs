@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::cache::{self, JournalFs, Pinned, Segment};
+use super::cache::{self, Access, JournalFs, Pinned, RelativeFs, Segment};
 use super::{
     is_safe_size_token, valid_windows_pack_name, PersistedCursorState, CURSOR_SLOTS,
     CURSOR_THEME_IDS,
@@ -471,6 +471,75 @@ impl Generation {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct GenerationIdentity {
+    volume_serial: u64,
+    directory_file_id: [u8; 16],
+    // Indexed by CURSOR_SLOTS, just like the scheme's path list.
+    slot_file_ids: [[u8; 16]; CURSOR_SLOTS.len()],
+}
+
+impl GenerationIdentity {
+    pub fn from_pins<H>(dir: &Pinned<H>, files: &[Pinned<H>]) -> Result<Self, String> {
+        let directory = dir.identity();
+        if files.len() != CURSOR_SLOTS.len()
+            || files
+                .iter()
+                .any(|file| file.identity().volume != directory.volume)
+        {
+            return Err("Staged Windows cursor generation has missing or off-volume files".into());
+        }
+        let identity = Self {
+            volume_serial: directory.volume,
+            directory_file_id: directory.file_id,
+            slot_file_ids: std::array::from_fn(|i| files[i].identity().file_id),
+        };
+        if !identity.valid() {
+            return Err("Invalid staged Windows cursor generation identities".into());
+        }
+        Ok(identity)
+    }
+
+    fn valid(&self) -> bool {
+        self.directory_file_id != [0; 16]
+            && self.slot_file_ids.iter().enumerate().all(|(i, id)| {
+                *id != [0; 16]
+                    && *id != self.directory_file_id
+                    && !self.slot_file_ids[..i].contains(id)
+            })
+    }
+}
+
+pub(super) fn pin_generation_files<F: RelativeFs>(
+    fs: &F,
+    chain: &[Pinned<F::Handle>],
+    name: &str,
+    expected: Option<&GenerationIdentity>,
+) -> Result<(Pinned<F::Handle>, Vec<Pinned<F::Handle>>), String> {
+    cache::verify_chain(fs, chain)?;
+    let root = chain.last().unwrap();
+    if expected.is_some_and(|expected| root.identity().volume != expected.volume_serial) {
+        return Err("Staged Windows cursor generation changed volume".into());
+    }
+    let dir = cache::open_child(
+        fs,
+        root,
+        &cache::generation_segment(name)?,
+        true,
+        Access::Inspect,
+        expected.map(|expected| expected.directory_file_id),
+    )?
+    .ok_or("Missing active Windows cursor generation")?;
+    let files = cache::pin_slots(
+        fs,
+        chain,
+        &dir,
+        expected.map(|expected| expected.slot_file_ids.as_slice()),
+    )?;
+    Ok((dir, files))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Active {
@@ -483,9 +552,21 @@ pub(super) struct Active {
 pub(super) struct Pending {
     before: Snapshot,
     after: Snapshot,
-    // Optional v2 proof of a freshly staged, exclusive generation.
+    // Earlier v2 records may have the name without the physical identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation_identity: Option<GenerationIdentity>,
+}
+
+impl Pending {
+    fn valid_generation(&self, version: u32) -> bool {
+        self.generation.as_deref().map_or(true, |dir| {
+            version == JOURNAL_VERSION && generation_theme(dir).is_some()
+        }) && self.generation_identity.as_ref().map_or(true, |identity| {
+            self.generation.is_some() && identity.valid()
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -503,8 +584,8 @@ pub(super) struct ApplyChange {
 
 pub(super) trait Staging {
     fn stage(&mut self) -> Result<(), String>;
-    fn staged_generation(&self) -> Option<&str> {
-        None
+    fn staged_generation(&self) -> Result<Option<(String, GenerationIdentity)>, String> {
+        Ok(None)
     }
     fn discard(&mut self) -> Result<(), String>;
     fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String>;
@@ -522,7 +603,7 @@ pub(super) fn apply_staged<S: Staging>(
         .and_then(|()| {
             journal.transact(
                 change,
-                staging.staged_generation().map(str::to_owned),
+                staging.staged_generation()?,
                 install,
                 |journal, published_on_disk| staging.save_journal(journal, published_on_disk),
                 Some(&mut published_on_disk),
@@ -562,7 +643,10 @@ impl Journal {
     pub fn is_confirmed_recovery(&self, before: &Snapshot, after: &Snapshot) -> bool {
         self.active.is_none()
             && self.pending.as_ref().is_some_and(|pending| {
-                pending.generation.is_none() && &pending.before == before && &pending.after == after
+                pending.generation.is_none()
+                    && pending.generation_identity.is_none()
+                    && &pending.before == before
+                    && &pending.after == after
             })
     }
 
@@ -585,18 +669,12 @@ impl Journal {
             JOURNAL_VERSION => CURSOR_THEME_IDS.len(),
             _ => return Err(damaged()),
         };
-        let generation = file
-            .data
-            .pending
-            .as_ref()
-            .and_then(|pending| pending.generation.as_deref());
         let encoded = serde_json::to_vec(&file.data).map_err(|_| damaged())?;
         if file.checksum != crc32fast::hash(&encoded)
-            || generation.is_some_and(|dir| {
-                file.version != JOURNAL_VERSION || generation_theme(dir).is_none()
-            })
             || !file.data.pending.as_ref().map_or(true, |pending| {
-                pending.before.valid(scheme_count) && pending.after.valid(scheme_count)
+                pending.valid_generation(file.version)
+                    && pending.before.valid(scheme_count)
+                    && pending.after.valid(scheme_count)
             })
             || !file.data.active.as_ref().map_or(true, |active| {
                 active.state.active
@@ -650,6 +728,13 @@ impl Journal {
     }
 
     fn encode(&self) -> Result<Vec<u8>, String> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !pending.valid_generation(JOURNAL_VERSION))
+        {
+            return Err("Invalid Windows cursor backup generation".into());
+        }
         let mut data = self.clone();
         // Older builds can still read a completed restore or a lossless old-theme
         // backup. Never omit user values or truncate an in-flight transaction.
@@ -730,11 +815,28 @@ impl Journal {
         &mut self,
         persist: impl FnOnce(&Self) -> Result<(), String>,
         registry: &mut impl Registry,
-        resolve_generation: impl FnOnce(&str) -> Option<Generation>,
+        resolve_generation: impl FnOnce(&str, &GenerationIdentity) -> Result<Generation, String>,
     ) -> Result<(), TransactionError> {
         if let Some(pending) = &self.pending {
+            // Verify a staged generation as a whole before rollback can touch HKCU.
+            let proof = (&pending.generation, &pending.generation_identity);
+            let recovery_generation = match proof {
+                (Some(dir), Some(expected)) => {
+                    Some(resolve_generation(dir, expected).map_err(|e| {
+                        TransactionError::Conflict(format!(
+                            "Unverified staged cursor generation: {e}"
+                        ))
+                    })?)
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(TransactionError::Conflict(
+                        "Missing staged Windows cursor generation identity".into(),
+                    ))
+                }
+            };
             let mut install = RegistryInstall {
-                recovery_generation: pending.generation.as_deref().and_then(resolve_generation),
+                recovery_generation,
                 ..RegistryInstall::default()
             };
             install.run(registry, &pending.after, &pending.before, true, || Ok(()))?;
@@ -776,7 +878,7 @@ impl Journal {
             after,
             active,
         }: ApplyChange,
-        generation: Option<String>,
+        staged: Option<(String, GenerationIdentity)>,
         mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
         persist: impl Fn(&Self, &mut bool) -> Result<(), String>,
         published_on_disk: Option<&mut bool>,
@@ -788,12 +890,15 @@ impl Journal {
         if before == after && self == settled {
             return Ok(());
         }
+        let (generation, generation_identity) =
+            staged.map_or((None, None), |(dir, identity)| (Some(dir), Some(identity)));
         let pending = Self {
             active: self.active,
             pending: Some(Pending {
                 before,
                 after,
                 generation,
+                generation_identity,
             }),
         };
         let write = pending
@@ -868,12 +973,16 @@ struct JournalFile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cache::{Access, Entry, Identity, Info, RelativeFs};
+    use super::super::cache::{Entry, Identity, Info};
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, panic_any, AssertUnwindSafe};
 
     const JOURNAL_NAME: &str = "windows-cursor-journal.json";
+
+    fn unexpected_generation(_: &str, _: &GenerationIdentity) -> Result<Generation, String> {
+        panic!("unattributed transaction tried to resolve a staged generation")
+    }
 
     fn backup() -> Snapshot {
         let mut snap = Snapshot::default();
@@ -1463,7 +1572,7 @@ mod tests {
                 .recover(
                     |_| panic!("reopened a settled journal as pending"),
                     &mut registry,
-                    |_| panic!("reset cannot own a staged generation"),
+                    unexpected_generation,
                 )
                 .unwrap();
             assert_eq!(reopened, Journal::default());
@@ -1515,6 +1624,7 @@ mod tests {
                     before,
                     after: after.clone(),
                     generation: None,
+                    generation_identity: None,
                 }),
             };
             for _ in 0..2 {
@@ -1523,7 +1633,7 @@ mod tests {
                 let result = reopened.recover(
                     |_| panic!("cannot settle an unowned target"),
                     &mut registry,
-                    |_| panic!("an unattributed transaction cannot resolve a generation"),
+                    unexpected_generation,
                 );
                 assert!(matches!(result, Err(TransactionError::Conflict(_))));
                 assert_eq!(reopened, pending);
@@ -1589,6 +1699,7 @@ mod tests {
                 before,
                 after,
                 generation: None,
+                generation_identity: None,
             });
             assert_eq!(fs.durable.borrow().as_ref().unwrap().pending, pending);
             assert_eq!(fs.published.borrow().as_ref().unwrap().pending, pending);
@@ -1602,7 +1713,7 @@ mod tests {
             let outcome = loaded.recover(
                 |_| panic!("unresolved conflict tried to settle on startup"),
                 &mut ModelRegistry::new(&mut live),
-                |_| None,
+                unexpected_generation,
             );
             assert!(matches!(outcome, Err(TransactionError::Conflict(_))));
             assert_eq!(loaded.pending, pending);
@@ -1650,6 +1761,75 @@ mod tests {
                 .collect()
         })
         .unwrap()
+    }
+
+    fn model_generation_identity() -> GenerationIdentity {
+        GenerationIdentity {
+            volume_serial: 0xfeed_beef_1234_5678,
+            directory_file_id: [0x7f; 16],
+            slot_file_ids: std::array::from_fn(|i| [i as u8 + 1; 16]),
+        }
+    }
+
+    struct ModelGenerationFs(GenerationIdentity);
+
+    impl ModelGenerationFs {
+        fn resolve(&self, dir: &str, expected: &GenerationIdentity) -> Result<Generation, String> {
+            let chain = cache::walk(self, 0, &[])?;
+            pin_generation_files(self, &chain, dir, Some(expected))?;
+            Ok(model_generation(dir))
+        }
+    }
+
+    impl RelativeFs for ModelGenerationFs {
+        type Handle = usize;
+
+        fn info(&self, &handle: &usize) -> Result<Info, String> {
+            Ok(Info {
+                identity: Identity {
+                    volume: self.0.volume_serial,
+                    file_id: match handle {
+                        0 => [0xff; 16],
+                        1 => self.0.directory_file_id,
+                        slot => self.0.slot_file_ids[slot - 2],
+                    },
+                },
+                directory: handle < 2,
+                reparse: false,
+                single_link: true,
+            })
+        }
+
+        fn open(
+            &self,
+            &parent: &usize,
+            name: &Segment,
+            directory: bool,
+            access: Access,
+        ) -> Result<Option<usize>, String> {
+            match (parent, directory, access) {
+                (0, true, Access::Inspect) => {
+                    Ok((*name == Segment::literal(&model_generation_dir())).then_some(1))
+                }
+                (1, false, Access::Read) => Ok(CURSOR_SLOTS
+                    .iter()
+                    .position(|slot| *name == Segment::literal(slot.ani_filename))
+                    .map(|i| i + 2)),
+                _ => panic!("unexpected generation open"),
+            }
+        }
+
+        fn entries(&self, _: &usize) -> Result<Vec<Entry>, String> {
+            unreachable!()
+        }
+
+        fn write(&self, _: &mut usize, _: &[u8]) -> Result<(), String> {
+            unreachable!()
+        }
+
+        fn delete(&self, _: &usize) -> Result<(), String> {
+            unreachable!()
+        }
     }
 
     fn index(original: Snapshot) -> Active {
@@ -1701,8 +1881,14 @@ mod tests {
             Ok(())
         }
 
-        fn staged_generation(&self) -> Option<&str> {
-            Some(&self.name)
+        fn staged_generation(&self) -> Result<Option<(String, GenerationIdentity)>, String> {
+            let fs = ModelGenerationFs(model_generation_identity());
+            let chain = cache::walk(&fs, 0, &[])?;
+            let (dir, files) = pin_generation_files(&fs, &chain, &self.name, None)?;
+            Ok(Some((
+                self.name.clone(),
+                GenerationIdentity::from_pins(&dir, &files)?,
+            )))
         }
 
         fn discard(&mut self) -> Result<(), String> {
@@ -1755,10 +1941,7 @@ mod tests {
         journal.recover(
             |journal| fs.save(&parent[0], journal, &mut false),
             registry,
-            |dir| {
-                assert_eq!(dir, model_generation_dir());
-                Some(model_generation(dir))
-            },
+            |dir, expected| ModelGenerationFs(model_generation_identity()).resolve(dir, expected),
         )?;
         Ok(journal)
     }
@@ -1874,6 +2057,10 @@ mod tests {
                 pending.generation.as_deref(),
                 Some(model_generation_dir().as_str())
             );
+            assert_eq!(
+                pending.generation_identity,
+                Some(model_generation_identity())
+            );
             assert_eq!(*fs.generation_files.borrow(), generation_bytes());
             let mut registry = ModelRegistry::new(&mut registry);
             let result = recover_by_handle(&fs, loaded.clone(), &mut registry);
@@ -1959,6 +2146,7 @@ mod tests {
                 before: original,
                 after: Snapshot::default(),
                 generation: None,
+                generation_identity: None,
             }),
         };
         journal.save(&path).unwrap();
@@ -2006,7 +2194,7 @@ mod tests {
             pending.recover(
                 |_| panic!("v1 did not prove ownership of the selected scheme name"),
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             ),
             Err(TransactionError::Conflict(_))
         ));
@@ -2026,7 +2214,7 @@ mod tests {
                     Ok(())
                 },
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             )
             .unwrap();
         assert_eq!(pending, settled);
@@ -2058,9 +2246,13 @@ mod tests {
             before: backup(),
             after: backup(),
             generation: None,
+            generation_identity: None,
         });
         assert_eq!(wire_version(&data), 2);
         data.pending.as_mut().unwrap().generation = Some(model_generation_dir());
+        let old_v2 = wire_journal(2, data.clone());
+        assert_eq!(Journal::decode(&old_v2).unwrap().encode().unwrap(), old_v2);
+        data.pending.as_mut().unwrap().generation_identity = Some(model_generation_identity());
         assert_eq!(wire_version(&data), 2);
         let mut legacy = data.clone();
         let pending = legacy.pending.as_mut().unwrap();
@@ -2069,6 +2261,43 @@ mod tests {
         assert!(Journal::decode(&wire_journal(1, legacy)).is_err());
         data.pending.as_mut().unwrap().generation = Some(r"..\not-a-generation".into());
         assert!(Journal::decode(&wire_journal(2, data)).is_err());
+    }
+
+    #[test]
+    fn staged_identity_wire_rejects_incomplete_or_invalid_file_ids() {
+        let identity = model_generation_identity();
+        for count in [CURSOR_SLOTS.len() - 1, CURSOR_SLOTS.len() + 1] {
+            let mut wire = serde_json::to_value(&identity).unwrap();
+            wire["slot_file_ids"]
+                .as_array_mut()
+                .unwrap()
+                .resize(count, serde_json::to_value([255u8; 16]).unwrap());
+            assert!(serde_json::from_value::<GenerationIdentity>(wire).is_err());
+        }
+        let mut wire = serde_json::to_value(&identity).unwrap();
+        wire["directory_file_id"].as_array_mut().unwrap().pop();
+        assert!(serde_json::from_value::<GenerationIdentity>(wire).is_err());
+        let mut wire = serde_json::to_value(&identity).unwrap();
+        wire.as_object_mut().unwrap().remove("volume_serial");
+        assert!(serde_json::from_value::<GenerationIdentity>(wire).is_err());
+
+        let mut zero = identity.clone();
+        zero.slot_file_ids[0] = [0; 16];
+        let mut duplicate = identity;
+        duplicate.slot_file_ids[0] = duplicate.slot_file_ids[1];
+        for invalid in [zero, duplicate] {
+            let journal = Journal {
+                active: None,
+                pending: Some(Pending {
+                    before: backup(),
+                    after: backup(),
+                    generation: Some(model_generation_dir()),
+                    generation_identity: Some(invalid),
+                }),
+            };
+            assert!(journal.encode().is_err());
+            assert!(Journal::decode(&wire_journal(2, journal)).is_err());
+        }
     }
 
     #[test]
@@ -2103,6 +2332,7 @@ mod tests {
                     before: before.clone(),
                     after,
                     generation: None,
+                    generation_identity: None,
                 }),
             },
         ))
@@ -2112,7 +2342,7 @@ mod tests {
             journal.recover(
                 |_| panic!("v1 did not prove ownership of the name or scheme removal"),
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             ),
             Err(TransactionError::Conflict(_))
         ));
@@ -2126,7 +2356,7 @@ mod tests {
                     Ok(())
                 },
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             )
             .unwrap();
         assert!(registry.writes.is_empty());
@@ -2200,6 +2430,7 @@ mod tests {
             before: original,
             after: backup(),
             generation: None,
+            generation_identity: None,
         });
         assert!(Journal::decode(&wire_journal(1, data)).is_err());
     }
@@ -2215,7 +2446,7 @@ mod tests {
             .recover(
                 |_| panic!("missing backup tried to settle"),
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             )
             .unwrap();
         assert!(registry.writes.is_empty());
@@ -2224,6 +2455,7 @@ mod tests {
                 before: backup(),
                 after: Snapshot::default(),
                 generation: None,
+                generation_identity: None,
             }),
             active: None,
         }
@@ -2238,7 +2470,7 @@ mod tests {
                 j.recover(
                     |_| panic!("damaged backup tried to settle"),
                     &mut registry,
-                    |_| None,
+                    unexpected_generation,
                 )
                 .map_err(|error| error.to_string())
             })
@@ -2281,19 +2513,85 @@ mod tests {
     }
 
     #[test]
+    fn reopened_staged_pending_keeps_slots_and_scheme_on_identity_mismatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(JOURNAL_NAME);
+        let ApplyChange { before, after, .. } = generation_change();
+        let name = model_generation_dir();
+        let scheme = model_generation(&name).index;
+        let mut chosen = before.clone();
+        chosen.slots[0].clone_from(&after.slots[0]);
+        chosen.schemes[scheme].clone_from(&after.schemes[scheme]);
+
+        let expected = model_generation_identity();
+        let mut other_directory = expected.clone();
+        other_directory.directory_file_id[15] ^= 0x80;
+        let mut other_slot = expected.clone();
+        // The replaced slot occurs only in the current scheme CSV, not in the live slots.
+        other_slot.slot_file_ids.last_mut().unwrap()[15] ^= 0x80;
+        let mut other_volume = expected.clone();
+        other_volume.volume_serial ^= 1 << 48;
+        for (case, actual) in [
+            ("directory", Some(other_directory)),
+            ("slot", Some(other_slot)),
+            ("volume", Some(other_volume)),
+            ("legacy name only", None),
+        ] {
+            let pending = Journal {
+                active: None,
+                pending: Some(Pending {
+                    before: before.clone(),
+                    after: after.clone(),
+                    generation: Some(name.clone()),
+                    generation_identity: actual.as_ref().map(|_| expected.clone()),
+                }),
+            };
+            pending.save(&path).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let mut live = chosen.clone();
+            let mut registry = ModelRegistry::new(&mut live);
+            for _ in 0..2 {
+                let mut reopened = Journal::read(&path).unwrap();
+                let result = reopened.recover(
+                    |_| panic!("cannot settle pending with unverified identities"),
+                    &mut registry,
+                    |dir, identity| {
+                        let actual = actual
+                            .clone()
+                            .expect("name alone cannot authorize recovery");
+                        ModelGenerationFs(actual).resolve(dir, identity)
+                    },
+                );
+                assert!(
+                    matches!(result, Err(TransactionError::Conflict(_))),
+                    "{case}"
+                );
+                assert!(registry.writes.is_empty(), "{case}");
+                assert!(registry.reloads.is_empty(), "{case}");
+                assert_eq!(*registry.live, chosen, "{case}");
+                assert_eq!(reopened, pending, "{case}");
+                assert_eq!(fs::read(&path).unwrap(), bytes, "{case}");
+            }
+        }
+    }
+
+    #[test]
     fn unfinished_transaction_recovers_and_second_restore_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let ApplyChange { before, after, .. } = generation_change();
         let mut live = before.clone();
-        live.slots[0].clone_from(&after.slots[0]);
         let name = model_generation_dir();
+        let scheme = model_generation(&name).index;
+        live.slots[0].clone_from(&after.slots[0]);
+        live.schemes[scheme].clone_from(&after.schemes[scheme]);
         Journal {
             active: None,
             pending: Some(Pending {
                 before: before.clone(),
                 after,
                 generation: Some(name.clone()),
+                generation_identity: Some(model_generation_identity()),
             }),
         }
         .save(&path)
@@ -2304,7 +2602,7 @@ mod tests {
             loaded.recover(
                 |_| panic!("cannot settle without the exact staged generation"),
                 &mut registry,
-                |_| Some(model_generation(&name.replace("aaaa", "bbbb"))),
+                |_, _| Ok(model_generation(&name.replace("aaaa", "bbbb"))),
             ),
             Err(TransactionError::Conflict(_))
         ));
@@ -2314,14 +2612,18 @@ mod tests {
             .recover(
                 |journal| journal.save(&path),
                 &mut registry,
-                |dir| {
-                    assert_eq!(dir, name);
-                    Some(model_generation(dir))
+                |dir, expected| {
+                    ModelGenerationFs(model_generation_identity()).resolve(dir, expected)
                 },
             )
             .unwrap();
-        assert_eq!(registry.writes, [RegistryValue::Slot(0)]);
+        assert_eq!(
+            registry.writes,
+            [RegistryValue::Slot(0), RegistryValue::Scheme(scheme)]
+        );
+        assert_eq!(registry.reloads, [true]);
         assert_eq!(*registry.live, before);
+        assert_eq!(Journal::read(&path).unwrap(), Journal::default());
         loaded
             .commit(
                 |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
@@ -2449,6 +2751,7 @@ mod tests {
                 before: before.clone(),
                 after: after.clone(),
                 generation: None,
+                generation_identity: None,
             }),
         };
         let mut registry = ModelRegistry::new(&mut recovery);
@@ -2456,7 +2759,7 @@ mod tests {
             pending.recover(
                 |_| panic!("must not settle over a user selection"),
                 &mut registry,
-                |_| None,
+                unexpected_generation,
             ),
             Err(TransactionError::Conflict(_))
         ));
