@@ -79,6 +79,21 @@ pub(crate) fn trail_focus_generation() -> CaptureFocus {
     FOCUS_GENERATION.capture()
 }
 
+pub(crate) fn trail_capture_focus() -> Option<CaptureFocus> {
+    // The mouse hook reads only User32 metadata here, never window messages or UIA.
+    check_trail_capture_focus(focus_stamp)
+}
+
+fn check_trail_capture_focus(read_focus: impl Fn() -> FocusStamp) -> Option<CaptureFocus> {
+    let generation = trail_focus_generation();
+    let focus = read_focus();
+    (focus.foreground != 0
+        && !native_password_edit(HWND(focus.focused as _))
+        && focus == read_focus()
+        && generation == trail_focus_generation())
+    .then_some(generation)
+}
+
 pub(crate) fn trail_input_blocked(captured: Option<CaptureFocus>) -> bool {
     !TRAIL_SESSION_NOTIFICATIONS_READY.load(Ordering::Acquire)
         || SESSION_LOCKED.load(Ordering::Acquire)
@@ -93,11 +108,11 @@ pub(crate) fn trail_input_blocked(captured: Option<CaptureFocus>) -> bool {
 
 fn native_password_edit(hwnd: HWND) -> bool {
     if hwnd.is_invalid() {
-        return false;
+        return true;
     }
-    let mut buf = [0u16; 128];
+    let mut buf = [0u16; 256];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    if len <= 0 {
+    if len <= 0 || len as usize >= buf.len() - 1 {
         return true;
     }
     let class = &buf[..len as usize];
@@ -116,8 +131,7 @@ fn native_password_edit(hwnd: HWND) -> bool {
         SetLastError(ERROR_SUCCESS);
         GetWindowLongW(hwnd, GWL_STYLE)
     };
-    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS)
-        || style & ES_PASSWORD != 0 && style & ES_MULTILINE == 0
+    (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS) || style & ES_PASSWORD != 0
 }
 
 fn focus_stamp() -> FocusStamp {
@@ -1346,9 +1360,9 @@ pub fn spawn(app: AppHandle) {
                     .replace((px, py))
                     .is_some_and(|prev| prev != (px, py));
                 if moved {
-                    let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
                     let kind = PointerEventKind::Move;
                     let stamp = crate::snow::capture_trail_input(&fallback_bridge, kind);
+                    let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
                     crate::snow::on_global_pointer(&fallback_app, &fallback_bridge, kind, f64::from(px), f64::from(py), stamp);
                     let _ =
                         fallback_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
@@ -1379,6 +1393,31 @@ pub fn spawn(app: AppHandle) {
 mod tests {
     use super::*;
     use crate::focus_policy::public_edge;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_POPUP};
+
+    struct TestEdit(HWND);
+
+    impl TestEdit {
+        fn hidden() -> Self {
+            Self(unsafe {
+                CreateWindowExW(
+                    Default::default(), w!("Edit"), PCWSTR::null(), WS_POPUP,
+                    0, 0, 100, 20, None, None, None, None,
+                ).expect("create a hidden Win32 edit control")
+            })
+        }
+
+        fn set_password(&self, enabled: bool) {
+            let style = WS_POPUP.0 as i32 | if enabled { ES_PASSWORD } else { 0 };
+            assert_ne!(unsafe { SetWindowLongW(self.0, GWL_STYLE, style) }, 0);
+        }
+    }
+
+    impl Drop for TestEdit {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
 
     #[test]
     fn live_trail_uia_distinguishes_password_unsupported_and_failed_queries() {
@@ -1392,20 +1431,24 @@ mod tests {
 
     #[test]
     fn native_edit_password_style_is_read_again_on_the_same_hwnd() {
-        use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongW, WS_POPUP};
-        struct TestWindow(HWND);
-        impl Drop for TestWindow {
-            fn drop(&mut self) {
-                let _ = unsafe { DestroyWindow(self.0) };
-            }
-        }
-        let edit = TestWindow(unsafe {
-            CreateWindowExW(Default::default(), w!("Edit"), PCWSTR::null(), WS_POPUP,
-                0, 0, 100, 20, None, None, None, None).expect("create a hidden Win32 edit control")
-        });
+        let edit = TestEdit::hidden();
         assert!(!native_password_edit(edit.0));
-        unsafe { SetWindowLongW(edit.0, GWL_STYLE, WS_POPUP.0 as i32 | ES_PASSWORD) };
+        edit.set_password(true);
         assert!(native_password_edit(edit.0));
+    }
+
+    #[test]
+    fn queued_move_and_down_captured_at_a_native_password_edit_never_reach_the_overlay() {
+        let edit = TestEdit::hidden();
+        let HWND(raw) = edit.0;
+        let hwnd = raw as usize;
+        let focus = FocusStamp { foreground: hwnd, focused: hwnd };
+        // Supply a stable focus snapshot without changing the user's foreground window.
+        crate::snow::assert_password_capture_drops_queued_pointer(
+            |enabled| edit.set_password(enabled),
+            || check_trail_capture_focus(|| focus),
+        );
+        assert!(check_trail_capture_focus(|| FocusStamp { focused: 0, ..focus }).is_none());
     }
 
     #[test]

@@ -886,6 +886,29 @@ impl SurfaceList {
 }
 
 #[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct WindowsShell {
+    pub hwnd: usize,
+    pub pid: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl WindowsShell {
+    pub(crate) fn exempts(
+        self,
+        hwnd: usize,
+        owner_pid: impl FnOnce() -> u32,
+        class_is: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.hwnd != 0 && self.pid != 0
+            && ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"]
+                .into_iter().any(class_is)
+            // The exact shell HWND already has a verified owner; all others need a PID match.
+            && (hwnd == self.hwnd || owner_pid() == self.pid)
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) struct WindowsScan {
     surfaces: SurfaceList,
     stopped_by_budget: bool,
@@ -2977,26 +3000,47 @@ pub(crate) struct TrailInput {
 
 const TRAIL_INPUT_FRESHNESS: Duration = Duration::from_millis(220);
 
+#[cfg(target_os = "windows")]
+type TrailCaptureFocus = crate::focus_policy::CaptureFocus;
+#[cfg(target_os = "macos")]
+type TrailCaptureFocus = ();
+
 pub(crate) fn capture_trail_input(bridge: &BridgeState, kind: PointerEventKind) -> Option<TrailInput> {
-    if matches!(kind, PointerEventKind::Up(_)) || !TRAIL_INPUT_ENABLED.load(Ordering::Acquire) {
+    #[cfg(target_os = "windows")]
+    let capture_focus = crate::input::trail_capture_focus;
+    #[cfg(target_os = "macos")]
+    let capture_focus = || (!crate::input::is_secure_input()).then_some(());
+    capture_trail_input_with(
+        bridge, kind, TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
+    )
+}
+
+fn capture_trail_input_with(
+    bridge: &BridgeState,
+    kind: PointerEventKind,
+    enabled: bool,
+    capture_focus: impl FnOnce() -> Option<TrailCaptureFocus>,
+) -> Option<TrailInput> {
+    if matches!(kind, PointerEventKind::Up(_)) || !enabled {
         return None;
     }
     let shield_generation = bridge.shield_generation();
     if bridge.is_shield_active() || bridge.is_privacy_active() {
         return None;
     }
+    #[cfg(target_os = "windows")]
+    let focus = capture_focus()?;
     #[cfg(target_os = "macos")]
-    if crate::input::is_secure_input() {
-        return None;
-    }
+    capture_focus()?;
     let stamp = TrailInput {
         shield_generation,
         captured: Instant::now(),
         wall_time: SystemTime::now(),
         #[cfg(target_os = "windows")]
-        focus: crate::input::trail_focus_generation(),
+        focus,
     };
-    (shield_generation == bridge.shield_generation()).then_some(stamp)
+    (!bridge.is_shield_active() && !bridge.is_privacy_active()
+        && shield_generation == bridge.shield_generation()).then_some(stamp)
 }
 
 pub(crate) fn clear_private_trail(app: &AppHandle) {
@@ -3773,8 +3817,10 @@ pub fn get_snow_environment(
     ))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 pub(crate) use tests::assert_fullscreen_probe_on_pointer_route;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use tests::assert_password_capture_drops_queued_pointer;
 
 #[cfg(test)]
 mod tests {
@@ -3911,7 +3957,6 @@ mod tests {
         events.map(|event| crate::input::pointer_event_kind(event).unwrap())
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn assert_fullscreen_probe_on_pointer_route(
         host: BoundDisplay,
         fullscreen: impl Fn(&BoundDisplay) -> bool,
@@ -3935,6 +3980,73 @@ mod tests {
             assert_eq!(events[0]["type"], "pointer");
             assert_eq!(events[1]["type"], "pointerClick");
         }
+    }
+
+    pub(crate) fn assert_password_capture_drops_queued_pointer(
+        set_password_style: impl Fn(bool),
+        capture_focus: impl Fn() -> Option<TrailCaptureFocus>,
+    ) {
+        let [movement, left_down, right_down, ..] = platform_pointer_kinds();
+        for kind in [movement, left_down, right_down] {
+            let fixture = PointerRouteFixture::new(true, true, true);
+            let privacy = fixture.open();
+            let now = fixture.draw_ripple(&privacy, Instant::now());
+            let capture = || capture_trail_input_with(&fixture.bridge, kind, true, &capture_focus);
+            let generation = fixture.bridge.shield_generation();
+
+            set_password_style(true);
+            assert!(!fixture.bridge.is_shield_active() && !fixture.bridge.is_privacy_active());
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            assert!(tx.try_send((kind, capture())).is_ok());
+            set_password_style(false);
+            assert!(capture().is_some(), "fresh input can be stamped on the same HWND");
+            assert_eq!(fixture.bridge.shield_generation(), generation);
+
+            let (kind, stamp) = rx.try_recv().unwrap();
+            fixture.route(&privacy, kind, stamp, now);
+            fixture.tick(&privacy, now);
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{kind:?}");
+            assert!(stamp.is_none());
+        }
+    }
+
+    #[test]
+    fn native_password_at_capture_drops_queued_move_and_down_after_style_clears() {
+        // Model one focused edit HWND whose only change is the native password style.
+        let password_style = std::cell::Cell::new(false);
+        #[cfg(target_os = "windows")]
+        let focus = crate::input::trail_focus_generation();
+        #[cfg(target_os = "macos")]
+        let focus = ();
+        assert_password_capture_drops_queued_pointer(
+            |enabled| password_style.set(enabled),
+            || (!password_style.get()).then_some(focus),
+        );
+    }
+
+    #[test]
+    fn windows_fullscreen_shell_classes_require_verified_shell_ownership() {
+        let shell = WindowsShell { hwnd: 1, pid: 42 };
+        for name in ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            for (owner, pid, expected) in [
+                (shell, 99, false),
+                (shell, 0, false),
+                (WindowsShell { pid: 0, ..shell }, 99, false),
+                (WindowsShell { hwnd: 0, ..shell }, 42, false),
+                (shell, 42, true),
+            ] {
+                let exempt = || owner.exempts(2, || pid, |class| class == name);
+                assert_eq!(exempt(), expected, "{name}, owner={pid}, shell={}", owner.pid);
+                assert_fullscreen_probe_on_pointer_route(test_host(), |_| !exempt(), !expected);
+            }
+        }
+        assert!(shell.exempts(
+            shell.hwnd, || panic!("shell HWND owner already verified"), |class| class == "Progman",
+        ));
+        let unverified = WindowsShell { pid: 0, ..shell };
+        assert!(!unverified.exempts(shell.hwnd, || 42, |class| class == "Progman"));
+        assert!(!shell.exempts(2, || shell.pid, |class| class == "NotAShellClass"));
     }
 
     #[test]
