@@ -210,6 +210,7 @@ impl RegistryValue {
 
 #[derive(Debug)]
 pub(super) enum TransactionError {
+    // No mutating registry call was attempted.
     Rejected(String),
     Conflict(String),
     Failed(String),
@@ -248,6 +249,19 @@ pub(super) trait Registry {
 pub(super) struct RegistryInstall {
     // Startup recovery has no in-memory write set; a live rollback has one.
     written: Option<Vec<RegistryValue>>,
+    recovery_generation: Option<Generation>,
+}
+
+fn verify_before_first_write(
+    registry: &mut impl Registry,
+    expected: &Snapshot,
+) -> Result<(), TransactionError> {
+    if registry.snapshot().map_err(TransactionError::Rejected)? != *expected {
+        return Err(TransactionError::Rejected(
+            "Windows cursor snapshot changed before the first registry write".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn rollback_target(
@@ -278,11 +292,7 @@ impl RegistryInstall {
     ) -> Result<(), TransactionError> {
         if !rollback {
             self.written = Some(Vec::new());
-            if registry.snapshot()? != *expected {
-                return Err(TransactionError::Conflict(
-                    "Windows cursor snapshot changed before the first registry write".into(),
-                ));
-            }
+            verify_before_first_write(registry, expected)?;
         } else if self.written.as_ref().is_some_and(Vec::is_empty) {
             return Ok(());
         }
@@ -298,31 +308,41 @@ impl RegistryInstall {
                 if from == to && (!rollback || matches!(key, RegistryValue::Scheme(_))) {
                     return Ok(false);
                 }
+                let drift = |message| {
+                    if rollback || changed {
+                        TransactionError::Conflict(message)
+                    } else {
+                        TransactionError::Rejected(message)
+                    }
+                };
                 let current = registry.read(key).map_err(|error| {
-                    TransactionError::Conflict(format!(
+                    drift(format!(
                         "Could not verify Windows cursor value {key:?}: {error}"
                     ))
                 })?;
                 if rollback {
-                    if !rollback_target(key, from, to, &current)?
-                        || self
-                            .written
-                            .as_ref()
-                            .is_some_and(|written| !written.contains(&key))
-                    {
+                    if !rollback_target(key, from, to, &current)? {
                         return Ok(false);
                     }
+                    if let Some(written) = &self.written {
+                        if !written.contains(&key) {
+                            return Ok(false);
+                        }
+                    } else if !self
+                        .recovery_generation
+                        .as_ref()
+                        .is_some_and(|generation| generation.owns(key, from))
+                    {
+                        return Err(TransactionError::Conflict(format!(
+                            "Windows cursor rollback has no write ownership for {key:?}: preserved the current value"
+                        )));
+                    }
                 } else if current != *from {
-                    return Err(TransactionError::Conflict(format!(
+                    return Err(drift(format!(
                         "Windows cursor value {key:?} changed during the transaction"
                     )));
                 } else if !changed {
-                    if registry.snapshot()? != *expected {
-                        return Err(TransactionError::Conflict(
-                            "Windows cursor snapshot changed before the first registry write"
-                                .into(),
-                        ));
-                    }
+                    verify_before_first_write(registry, expected)?;
                     authorize.take().unwrap()()?;
                 }
                 registry.write(key, to)?;
@@ -345,7 +365,7 @@ impl RegistryInstall {
                 }
             }
         }
-        if changed || rollback {
+        if changed || (rollback && (self.written.is_some() || problem.is_none())) {
             // Refresh even after a partial rollback so restored slots take effect.
             if let Err(error) = registry.sync(reload, rollback) {
                 problem.get_or_insert(error.into());
@@ -367,6 +387,9 @@ impl RegistryInstall {
             _ => None,
         };
         if let Some(drift) = drift {
+            if !rollback && !changed {
+                return Err(TransactionError::Rejected(drift));
+            }
             if !matches!(problem, Some(TransactionError::Conflict(_))) {
                 let message = match problem {
                     Some(error) => format!("{drift}; {error}"),
@@ -408,6 +431,46 @@ pub(super) fn generation_theme(dir: &str) -> Option<&str> {
     .then_some(*theme)
 }
 
+pub(super) struct Generation {
+    pub index: usize,
+    pub slots: [RawValue; CURSOR_SLOTS.len()],
+    pub scheme: RawValue,
+}
+
+impl Generation {
+    pub fn new(dir: &str, path_units: impl Fn(&str) -> Vec<u16>) -> Result<Self, String> {
+        let theme = generation_theme(dir).ok_or("Invalid Windows cursor generation")?;
+        let index = CURSOR_THEME_IDS.iter().position(|id| *id == theme).unwrap();
+        let mut slots: [RawValue; CURSOR_SLOTS.len()] = Default::default();
+        let mut csv = Vec::new();
+        for (value, slot) in slots.iter_mut().zip(CURSOR_SLOTS) {
+            let units = path_units(slot.ani_filename);
+            if !path_units_ok(&units) {
+                return Err("Windows cursor path is too long or contains an unsafe character (%, comma, quote or control character)".into());
+            }
+            if !csv.is_empty() {
+                csv.push(u16::from(b','));
+            }
+            csv.extend_from_slice(&units);
+            *value = RawValue::wide(units);
+            value.kind = REG_EXPAND_SZ_KIND;
+        }
+        Ok(Self {
+            index,
+            slots,
+            scheme: RawValue::wide(csv),
+        })
+    }
+
+    fn owns(&self, key: RegistryValue, value: &RawValue) -> bool {
+        match key {
+            RegistryValue::Slot(i) => self.slots[i] == *value,
+            RegistryValue::Scheme(i) => i == self.index && self.scheme == *value,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Active {
@@ -420,6 +483,9 @@ pub(super) struct Active {
 pub(super) struct Pending {
     before: Snapshot,
     after: Snapshot,
+    // Optional v2 proof of a freshly staged, exclusive generation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -437,6 +503,9 @@ pub(super) struct ApplyChange {
 
 pub(super) trait Staging {
     fn stage(&mut self) -> Result<(), String>;
+    fn staged_generation(&self) -> Option<&str> {
+        None
+    }
     fn discard(&mut self) -> Result<(), String>;
     fn save_journal(&self, journal: &Journal, published_on_disk: &mut bool) -> Result<(), String>;
 }
@@ -453,6 +522,7 @@ pub(super) fn apply_staged<S: Staging>(
         .and_then(|()| {
             journal.transact(
                 change,
+                staging.staged_generation().map(str::to_owned),
                 install,
                 |journal, published_on_disk| staging.save_journal(journal, published_on_disk),
                 Some(&mut published_on_disk),
@@ -491,10 +561,9 @@ impl Journal {
     #[cfg(target_os = "windows")]
     pub fn is_confirmed_recovery(&self, before: &Snapshot, after: &Snapshot) -> bool {
         self.active.is_none()
-            && self
-                .pending
-                .as_ref()
-                .is_some_and(|pending| &pending.before == before && &pending.after == after)
+            && self.pending.as_ref().is_some_and(|pending| {
+                pending.generation.is_none() && &pending.before == before && &pending.after == after
+            })
     }
 
     #[cfg(test)]
@@ -516,8 +585,16 @@ impl Journal {
             JOURNAL_VERSION => CURSOR_THEME_IDS.len(),
             _ => return Err(damaged()),
         };
+        let generation = file
+            .data
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.generation.as_deref());
         let encoded = serde_json::to_vec(&file.data).map_err(|_| damaged())?;
         if file.checksum != crc32fast::hash(&encoded)
+            || generation.is_some_and(|dir| {
+                file.version != JOURNAL_VERSION || generation_theme(dir).is_none()
+            })
             || !file.data.pending.as_ref().map_or(true, |pending| {
                 pending.before.valid(scheme_count) && pending.after.valid(scheme_count)
             })
@@ -652,10 +729,15 @@ impl Journal {
     pub fn recover(
         &mut self,
         persist: impl FnOnce(&Self) -> Result<(), String>,
-        mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
+        registry: &mut impl Registry,
+        resolve_generation: impl FnOnce(&str) -> Option<Generation>,
     ) -> Result<(), TransactionError> {
         if let Some(pending) = &self.pending {
-            install(&pending.after, &pending.before, true)?;
+            let mut install = RegistryInstall {
+                recovery_generation: pending.generation.as_deref().and_then(resolve_generation),
+                ..RegistryInstall::default()
+            };
+            install.run(registry, &pending.after, &pending.before, true, || Ok(()))?;
             let settled = Self {
                 active: self.active.clone(),
                 pending: None,
@@ -680,6 +762,7 @@ impl Journal {
                 after,
                 active,
             },
+            None,
             install,
             persist,
             None,
@@ -693,6 +776,7 @@ impl Journal {
             after,
             active,
         }: ApplyChange,
+        generation: Option<String>,
         mut install: impl FnMut(&Snapshot, &Snapshot, bool) -> Result<(), TransactionError>,
         persist: impl Fn(&Self, &mut bool) -> Result<(), String>,
         published_on_disk: Option<&mut bool>,
@@ -706,7 +790,11 @@ impl Journal {
         }
         let pending = Self {
             active: self.active,
-            pending: Some(Pending { before, after }),
+            pending: Some(Pending {
+                before,
+                after,
+                generation,
+            }),
         };
         let write = pending
             .pending
@@ -724,8 +812,20 @@ impl Journal {
             // HKCU is already installed. If the settled name is live, a
             // rollback could leave it pointing at the wrong registry state.
             Err(err) if settled_on_disk => Err(err),
-            // Stale evidence cannot authorize an install or a rollback.
-            Err(err @ TransactionError::Rejected(_)) => Err(err),
+            Err(err @ TransactionError::Rejected(_)) => {
+                // No HKCU write was attempted. Replace the unstarted pending
+                // record through the same no-clobber publisher, not rollback.
+                let previous = Self {
+                    active: pending.active,
+                    pending: None,
+                };
+                match persist(&previous, &mut false) {
+                    Ok(()) => Err(err),
+                    Err(cleanup) => Err(TransactionError::Rejected(format!(
+                        "{err}; could not clear the unstarted cursor transaction: {cleanup}"
+                    ))),
+                }
+            }
             Err(err) => {
                 let conflict = matches!(err, TransactionError::Conflict(_));
                 let rollback = install(&write.after, &write.before, true).and_then(|()| {
@@ -798,6 +898,7 @@ mod tests {
         reloads: Vec<bool>,
         drift: Option<(usize, usize, RawValue)>,
         drift_on_read: Option<(usize, RawValue)>,
+        fail_write_after: Option<usize>,
     }
 
     impl<'a> ModelRegistry<'a> {
@@ -808,6 +909,7 @@ mod tests {
                 reloads: Vec::new(),
                 drift: None,
                 drift_on_read: None,
+                fail_write_after: None,
             }
         }
 
@@ -838,6 +940,10 @@ mod tests {
         }
 
         fn write(&mut self, value: RegistryValue, raw: &RawValue) -> Result<(), String> {
+            if self.fail_write_after == Some(self.writes.len()) {
+                self.fail_write_after = None;
+                return Err("registry write failed".into());
+            }
             let field = match value {
                 RegistryValue::Slot(i) => &mut self.live.slots[i],
                 RegistryValue::Scheme(i) => &mut self.live.schemes[i],
@@ -858,20 +964,6 @@ mod tests {
             }
             Ok(())
         }
-    }
-
-    fn rollback_model(
-        attempted: &Snapshot,
-        original: &Snapshot,
-        live: &mut Snapshot,
-    ) -> Result<(), TransactionError> {
-        RegistryInstall::default().run(
-            &mut ModelRegistry::new(live),
-            attempted,
-            original,
-            true,
-            || Ok(()),
-        )
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1249,35 +1341,27 @@ mod tests {
             let root = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
             let mut before = backup();
             before.slots[15] = RawValue::expanded(r"C:\Profile\cursors\capybara_48px\pin.ani");
-            let mut registry = before.clone();
-            let next = built_in(&before);
-            let writes = Cell::new(0);
+            let mut live = before.clone();
+            let mut registry = ModelRegistry::new(&mut live);
+            registry.fail_write_after = Some(1);
+            let mut installer = RegistryInstall::default();
             let result = Journal::default().commit(
                 |j, published| fs.save(&root[0], j, published),
                 before.clone(),
-                next,
+                built_in(&before),
                 None,
                 |expected, target, rollback| {
                     assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
-                    writes.set(writes.get() + 1);
-                    if rollback {
-                        rollback_model(expected, target, &mut registry)
-                    } else {
-                        assert_eq!(registry, *expected);
-                        assert_eq!(registry.base_size, target.base_size);
-                        assert_eq!(registry.schemes, target.schemes);
-                        registry.slots[15].clone_from(&target.slots[15]);
-                        Err("reload failed".into())
-                    }
+                    installer.run(&mut registry, expected, target, rollback, || Ok(()))
                 },
             );
             assert!(result.is_err());
-            assert_eq!(registry, before);
+            assert_eq!(*registry.live, before);
             if fault == PublishFault::Barrier {
-                assert_eq!(writes.get(), 0);
+                assert!(registry.writes.is_empty());
                 assert_eq!(fs.restart_after_power_loss(), Journal::default());
             } else {
-                assert_eq!(writes.get(), 2);
+                assert_eq!(registry.writes, [RegistryValue::Slot(0); 2]);
                 assert_eq!(*fs.durable.borrow(), Some(Journal::default()));
             }
         }
@@ -1292,6 +1376,11 @@ mod tests {
             let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
             let before = backup();
             let after = Snapshot::default();
+            let previous = Journal {
+                active: Some(index(before.clone())),
+                pending: None,
+            };
+            fs.seed(&previous);
             let mut live = before.clone();
             let mut registry = ModelRegistry::new(&mut live);
             let mut installer = RegistryInstall::default();
@@ -1305,19 +1394,14 @@ mod tests {
                 }
                 0
             };
-            let outcome = Journal::default().commit(
+            let outcome = previous.clone().commit(
                 |j, published| fs.save(&parent[0], j, published),
                 before.clone(),
-                after.clone(),
+                after,
                 None,
                 |expected, target, rollback| {
                     assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
-                    if reject_confirmation {
-                        assert!(
-                            !rollback,
-                            "rejected evidence cannot authorize registry rollback"
-                        );
-                    }
+                    assert!(!rollback, "pre-write rejection cannot authorize rollback");
                     installer.run(&mut registry, expected, target, rollback, || {
                         if reject_confirmation {
                             Err(TransactionError::Rejected(
@@ -1329,10 +1413,7 @@ mod tests {
                     })
                 },
             );
-            assert!(matches!(
-                outcome,
-                Err(TransactionError::Conflict(_) | TransactionError::Rejected(_))
-            ));
+            assert!(matches!(outcome, Err(TransactionError::Rejected(_))));
             assert!(registry.writes.is_empty());
             assert!(registry.reloads.is_empty());
             if reject_confirmation {
@@ -1340,10 +1421,117 @@ mod tests {
             } else {
                 assert_eq!(live.slots[slot], external);
             }
-            assert_eq!(
-                fs.durable.borrow().as_ref().unwrap().pending,
-                Some(Pending { before, after }),
-            );
+            assert_eq!(*fs.published.borrow(), Some(previous.clone()));
+            assert_eq!(fs.restart_after_power_loss(), previous);
+        }
+    }
+
+    #[test]
+    fn rejected_builtin_reset_leaves_no_pending_for_two_reopens() {
+        use super::super::recovery::built_in;
+        let fs = HandlePublisher::new(PublishFault::None);
+        let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+        let before = backup();
+        let after = built_in(&before);
+        let chosen = RawValue::expanded("");
+        assert_eq!(after.slots[0], chosen);
+        assert_ne!(before.slots[0], chosen);
+        let mut live = before.clone();
+        let mut registry = ModelRegistry::new(&mut live);
+        registry.drift_on_read = Some((0, chosen.clone()));
+        let mut installer = RegistryInstall::default();
+        let result = Journal::default().commit(
+            |journal, published| fs.save(&parent[0], journal, published),
+            before,
+            after,
+            None,
+            |expected, target, rollback| {
+                assert!(!rollback);
+                assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                installer.run(&mut registry, expected, target, rollback, || {
+                    panic!("reached first-write authorization after observed drift")
+                })
+            },
+        );
+        assert!(matches!(result, Err(TransactionError::Rejected(_))));
+        assert_eq!(registry.live.slots[0], chosen);
+        assert_eq!(*fs.durable.borrow(), Some(Journal::default()));
+
+        for _ in 0..2 {
+            let mut reopened = fs.restart_after_power_loss();
+            reopened
+                .recover(
+                    |_| panic!("reopened a settled journal as pending"),
+                    &mut registry,
+                    |_| panic!("reset cannot own a staged generation"),
+                )
+                .unwrap();
+            assert_eq!(reopened, Journal::default());
+            assert_eq!(registry.writes.len(), 0);
+            assert_eq!(registry.live.slots[0], chosen);
+        }
+        assert!(registry.reloads.is_empty());
+    }
+
+    #[test]
+    fn reopened_pending_preserves_unproven_targets_if_prewrite_cleanup_fails() {
+        use super::super::recovery::built_in;
+        for chosen in [
+            RawValue::expanded(""),
+            RawValue::expanded(r"C:\User\external.cur"),
+            model_generation(&model_generation_dir()).slots[0].clone(),
+        ] {
+            let fs = HandlePublisher::new(PublishFault::None);
+            let parent = cache::walk(&fs, HandlePublisher::PARENT, &[]).unwrap();
+            let before = backup();
+            let mut after = built_in(&before);
+            after.slots[0] = chosen;
+            after.name = RawValue::wide("Windows Default".encode_utf16());
+            let mut live = before.clone();
+            let mut registry = ModelRegistry::new(&mut live);
+            let mut installer = RegistryInstall::default();
+            let error = Journal::default()
+                .commit(
+                    |journal, published| fs.save(&parent[0], journal, published),
+                    before.clone(),
+                    after.clone(),
+                    None,
+                    |expected, target, rollback| {
+                        assert!(!rollback);
+                        assert!(fs.durable.borrow().as_ref().unwrap().pending.is_some());
+                        registry.live.clone_from(target); // The user, not the installer, set B.
+                        fs.fault.set(PublishFault::Write);
+                        installer.run(&mut registry, expected, target, rollback, || Ok(()))
+                    },
+                )
+                .unwrap_err();
+            assert!(matches!(error, TransactionError::Rejected(_)));
+            assert!(error.to_string().contains("could not clear the unstarted"));
+
+            fs.fault.set(PublishFault::None);
+            let pending = Journal {
+                active: None,
+                pending: Some(Pending {
+                    before,
+                    after: after.clone(),
+                    generation: None,
+                }),
+            };
+            for _ in 0..2 {
+                let mut reopened = fs.restart_after_power_loss();
+                assert_eq!(reopened, pending);
+                let result = reopened.recover(
+                    |_| panic!("cannot settle an unowned target"),
+                    &mut registry,
+                    |_| panic!("an unattributed transaction cannot resolve a generation"),
+                );
+                assert!(matches!(result, Err(TransactionError::Conflict(_))));
+                assert_eq!(reopened, pending);
+                assert_eq!(*fs.published.borrow(), Some(pending.clone()));
+                assert_eq!(registry.writes.len(), 0);
+                assert_eq!(*registry.live, after);
+            }
+            assert!(registry.reloads.is_empty());
         }
     }
 
@@ -1397,7 +1585,11 @@ mod tests {
                 expected_live.slots[conflict_slot] = external;
             }
             assert_eq!(live, expected_live);
-            let pending = Some(Pending { before, after });
+            let pending = Some(Pending {
+                before,
+                after,
+                generation: None,
+            });
             assert_eq!(fs.durable.borrow().as_ref().unwrap().pending, pending);
             assert_eq!(fs.published.borrow().as_ref().unwrap().pending, pending);
             assert!(!fs.calls.borrow().contains(&"archive_by_handle"));
@@ -1409,10 +1601,8 @@ mod tests {
             let mut loaded = fs.published.borrow().clone().unwrap();
             let outcome = loaded.recover(
                 |_| panic!("unresolved conflict tried to settle on startup"),
-                |attempted, original, rollback| {
-                    assert!(rollback);
-                    rollback_model(attempted, original, &mut live)
-                },
+                &mut ModelRegistry::new(&mut live),
+                |_| None,
             );
             assert!(matches!(outcome, Err(TransactionError::Conflict(_))));
             assert_eq!(loaded.pending, pending);
@@ -1449,6 +1639,19 @@ mod tests {
         }
     }
 
+    fn model_generation_dir() -> String {
+        generation_name("naiwa", 64, 1750, 112, &"aa".repeat(16))
+    }
+
+    fn model_generation(dir: &str) -> Generation {
+        Generation::new(dir, |file| {
+            format!(r"C:\profile\cursors\{dir}\{file}")
+                .encode_utf16()
+                .collect()
+        })
+        .unwrap()
+    }
+
     fn index(original: Snapshot) -> Active {
         Active {
             state: PersistedCursorState {
@@ -1457,13 +1660,7 @@ mod tests {
                 pack_name: Some("Naiwa".into()),
                 size_id: Some("md".into()),
                 size_px: Some(64),
-                active_dir: Some(generation_name(
-                    "naiwa",
-                    64,
-                    1750,
-                    112,
-                    "aa".repeat(16).as_str(),
-                )),
+                active_dir: Some(model_generation_dir()),
                 applied_at: Some(1),
             },
             original,
@@ -1473,13 +1670,12 @@ mod tests {
     fn generation_change() -> ApplyChange {
         let before = backup();
         let active = index(before.clone());
-        let generation = active.state.active_dir.as_ref().unwrap();
+        let generation = model_generation(active.state.active_dir.as_ref().unwrap());
         let mut after = before.clone();
-        let path = format!(r"C:\profile\cursors\{generation}\arrow.ani");
-        after.slots[0] = RawValue::wide(path.encode_utf16());
+        after.slots[0].clone_from(&generation.slots[0]);
         after.name = RawValue::wide("Naiwa".encode_utf16());
         after.base_size = RawValue::dword(64);
-        after.schemes[0] = RawValue::wide(path.encode_utf16());
+        after.schemes[generation.index] = generation.scheme;
         ApplyChange {
             before,
             after,
@@ -1496,12 +1692,17 @@ mod tests {
     struct ModelStage<'a> {
         fs: &'a HandlePublisher,
         parent: &'a Pinned<u8>,
+        name: String,
     }
 
     impl Staging for ModelStage<'_> {
         fn stage(&mut self) -> Result<(), String> {
             self.fs.generation_files.replace(generation_bytes());
             Ok(())
+        }
+
+        fn staged_generation(&self) -> Option<&str> {
+            Some(&self.name)
         }
 
         fn discard(&mut self) -> Result<(), String> {
@@ -1531,6 +1732,7 @@ mod tests {
                     ModelStage {
                         fs,
                         parent: &parent[0],
+                        name: model_generation_dir(),
                     },
                     old,
                     generation_change(),
@@ -1547,19 +1749,18 @@ mod tests {
     fn recover_by_handle(
         fs: &HandlePublisher,
         mut journal: Journal,
-        registry: &mut Snapshot,
-    ) -> Journal {
+        registry: &mut ModelRegistry<'_>,
+    ) -> Result<Journal, TransactionError> {
         let parent = cache::walk(fs, HandlePublisher::PARENT, &[]).unwrap();
-        journal
-            .recover(
-                |journal| fs.save(&parent[0], journal, &mut false),
-                |attempted, wanted, rollback| {
-                    assert!(rollback);
-                    rollback_model(attempted, wanted, registry)
-                },
-            )
-            .unwrap();
-        journal
+        journal.recover(
+            |journal| fs.save(&parent[0], journal, &mut false),
+            registry,
+            |dir| {
+                assert_eq!(dir, model_generation_dir());
+                Some(model_generation(dir))
+            },
+        )?;
+        Ok(journal)
     }
 
     #[test]
@@ -1607,7 +1808,8 @@ mod tests {
                     .unwrap();
                 fs.rotated.take(); // The locked opener preserves the interrupted checkpoint.
                 let mut registry = change.before.clone();
-                let recovered = recover_by_handle(&fs, loaded, &mut registry);
+                let recovered =
+                    recover_by_handle(&fs, loaded, &mut ModelRegistry::new(&mut registry)).unwrap();
                 cache::discard_unpublished_journals(&fs, &parent[0]).unwrap();
                 assert_eq!(registry, change.before);
                 assert_eq!(recovered, old);
@@ -1619,6 +1821,7 @@ mod tests {
     #[test]
     fn sudden_power_loss_requires_durable_pending_before_every_hkcu_write() {
         let change = generation_change();
+        let scheme = model_generation(&model_generation_dir()).index;
         let old = Journal::default();
         let fs = HandlePublisher::new(PublishFault::CrashAfterRename);
         fs.seed(&old);
@@ -1646,7 +1849,7 @@ mod tests {
                     assert!(!rollback);
                     assert_eq!(before, &change.before);
                     for (slot, value) in [
-                        (&mut registry.schemes[0], &after.schemes[0]),
+                        (&mut registry.schemes[scheme], &after.schemes[scheme]),
                         (&mut registry.slots[0], &after.slots[0]),
                         (&mut registry.base_size, &after.base_size),
                         (&mut registry.name, &after.name),
@@ -1667,9 +1870,29 @@ mod tests {
             let pending = loaded.pending.as_ref().unwrap();
             assert_eq!(pending.before, change.before);
             assert_eq!(pending.after, change.after);
+            assert_eq!(
+                pending.generation.as_deref(),
+                Some(model_generation_dir().as_str())
+            );
             assert_eq!(*fs.generation_files.borrow(), generation_bytes());
-            assert_eq!(recover_by_handle(&fs, loaded, &mut registry), old);
-            assert_eq!(registry, change.before);
+            let mut registry = ModelRegistry::new(&mut registry);
+            let result = recover_by_handle(&fs, loaded.clone(), &mut registry);
+            let mut expected = change.before.clone();
+            if completed_writes <= 2 {
+                assert_eq!(result.unwrap(), old);
+            } else {
+                assert!(matches!(result, Err(TransactionError::Conflict(_))));
+                assert_eq!(*fs.durable.borrow(), Some(loaded));
+                expected.base_size.clone_from(&change.after.base_size);
+                if completed_writes == 4 {
+                    expected.name.clone_from(&change.after.name);
+                }
+            }
+            assert_eq!(*registry.live, expected);
+            assert_eq!(registry.writes.len(), completed_writes.min(2));
+            assert!(registry.writes.iter().all(|key| {
+                *key == RegistryValue::Slot(0) || *key == RegistryValue::Scheme(scheme)
+            }));
         }
     }
 
@@ -1735,6 +1958,7 @@ mod tests {
             pending: Some(Pending {
                 before: original,
                 after: Snapshot::default(),
+                generation: None,
             }),
         };
         journal.save(&path).unwrap();
@@ -1774,24 +1998,44 @@ mod tests {
         let original = &settled.target().unwrap().original;
         assert_eq!(original.name.evidence_text().unwrap(), "VibePaw 迪莫");
         assert_eq!(original.schemes.len(), 7);
-        let mut registry = original.clone();
-        registry.schemes[5] = RawValue::wide("Already defined in Windows".encode_utf16());
-        let user_value = registry.schemes[5].clone();
+        let mut live = pending.pending.as_ref().unwrap().after.clone();
+        let user_value = RawValue::wide("Already defined in Windows".encode_utf16());
+        live.schemes[5].clone_from(&user_value);
+        let mut registry = ModelRegistry::new(&mut live);
+        assert!(matches!(
+            pending.recover(
+                |_| panic!("v1 did not prove ownership of the selected scheme name"),
+                &mut registry,
+                |_| None,
+            ),
+            Err(TransactionError::Conflict(_))
+        ));
+        assert!(pending.target().is_none());
+        assert_eq!(registry.live.name, original.name);
+        assert!(registry.writes.is_empty());
+
+        // If Windows already matches the pre-transaction selection, v1 can settle.
+        registry
+            .live
+            .name
+            .clone_from(&pending.pending.as_ref().unwrap().before.name);
         pending
             .recover(
                 |write| {
                     assert_eq!(write, &settled);
                     Ok(())
                 },
-                |expected, restore, rollback| {
-                    assert!(rollback);
-                    rollback_model(expected, restore, &mut registry)
-                },
+                &mut registry,
+                |_| None,
             )
             .unwrap();
         assert_eq!(pending, settled);
-        assert_eq!(registry.name.evidence_text().unwrap(), "VibePaw 水豚噜噜");
-        assert_eq!(registry.schemes[5], user_value);
+        assert_eq!(
+            registry.live.name.evidence_text().unwrap(),
+            "VibePaw 水豚噜噜"
+        );
+        assert_eq!(registry.live.schemes[5], user_value);
+        assert!(registry.writes.is_empty());
     }
 
     #[test]
@@ -1813,8 +2057,18 @@ mod tests {
         data.pending = Some(Pending {
             before: backup(),
             after: backup(),
+            generation: None,
         });
         assert_eq!(wire_version(&data), 2);
+        data.pending.as_mut().unwrap().generation = Some(model_generation_dir());
+        assert_eq!(wire_version(&data), 2);
+        let mut legacy = data.clone();
+        let pending = legacy.pending.as_mut().unwrap();
+        pending.before.schemes.truncate(LEGACY_SCHEMES);
+        pending.after.schemes.truncate(LEGACY_SCHEMES);
+        assert!(Journal::decode(&wire_journal(1, legacy)).is_err());
+        data.pending.as_mut().unwrap().generation = Some(r"..\not-a-generation".into());
+        assert!(Journal::decode(&wire_journal(2, data)).is_err());
     }
 
     #[test]
@@ -1845,22 +2099,37 @@ mod tests {
             1,
             Journal {
                 active: Some(active.clone()),
-                pending: Some(Pending { before, after }),
+                pending: Some(Pending {
+                    before: before.clone(),
+                    after,
+                    generation: None,
+                }),
             },
         ))
         .unwrap();
+        let mut registry = ModelRegistry::new(&mut live);
+        assert!(matches!(
+            journal.recover(
+                |_| panic!("v1 did not prove ownership of the name or scheme removal"),
+                &mut registry,
+                |_| None,
+            ),
+            Err(TransactionError::Conflict(_))
+        ));
+        assert!(registry.writes.is_empty());
+        registry.live.name.clone_from(&before.name);
+        registry.live.schemes[4].clone_from(&before.schemes[4]);
         journal
             .recover(
                 |settled| {
                     assert_eq!(Journal::decode(&settled.encode()?)?, *settled);
                     Ok(())
                 },
-                |attempted, previous, rollback| {
-                    assert!(rollback);
-                    rollback_model(attempted, previous, &mut live)
-                },
+                &mut registry,
+                |_| None,
             )
             .unwrap();
+        assert!(registry.writes.is_empty());
         assert!(live.owns_scheme(4, name, &own));
 
         let settled = Journal::decode(&wire_journal(
@@ -1930,6 +2199,7 @@ mod tests {
         data.pending = Some(Pending {
             before: original,
             after: backup(),
+            generation: None,
         });
         assert!(Journal::decode(&wire_journal(1, data)).is_err());
     }
@@ -1939,16 +2209,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
         let mut missing = Journal::read(&path).unwrap();
+        let mut live = backup();
+        let mut registry = ModelRegistry::new(&mut live);
         missing
             .recover(
-                |journal| journal.save(&path),
-                |_, _, _| panic!("missing backup wrote to the registry"),
+                |_| panic!("missing backup tried to settle"),
+                &mut registry,
+                |_| None,
             )
             .unwrap();
+        assert!(registry.writes.is_empty());
         Journal {
             pending: Some(Pending {
                 before: backup(),
                 after: Snapshot::default(),
+                generation: None,
             }),
             active: None,
         }
@@ -1961,12 +2236,14 @@ mod tests {
         assert!(Journal::read(&path)
             .and_then(|mut j| {
                 j.recover(
-                    |journal| journal.save(&path),
-                    |_, _, _| panic!("damaged backup wrote to the registry"),
+                    |_| panic!("damaged backup tried to settle"),
+                    &mut registry,
+                    |_| None,
                 )
                 .map_err(|error| error.to_string())
             })
             .is_err());
+        assert!(registry.writes.is_empty());
     }
 
     #[test]
@@ -2007,28 +2284,44 @@ mod tests {
     fn unfinished_transaction_recovers_and_second_restore_is_a_no_op() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("journal");
-        let before = backup();
-        let mut registry = Snapshot::default();
+        let ApplyChange { before, after, .. } = generation_change();
+        let mut live = before.clone();
+        live.slots[0].clone_from(&after.slots[0]);
+        let name = model_generation_dir();
         Journal {
             active: None,
             pending: Some(Pending {
                 before: before.clone(),
-                after: registry.clone(),
+                after,
+                generation: Some(name.clone()),
             }),
         }
         .save(&path)
         .unwrap();
         let mut loaded = Journal::read(&path).unwrap();
+        let mut registry = ModelRegistry::new(&mut live);
+        assert!(matches!(
+            loaded.recover(
+                |_| panic!("cannot settle without the exact staged generation"),
+                &mut registry,
+                |_| Some(model_generation(&name.replace("aaaa", "bbbb"))),
+            ),
+            Err(TransactionError::Conflict(_))
+        ));
+        assert!(registry.writes.is_empty());
+        assert_eq!(Journal::read(&path).unwrap(), loaded);
         loaded
             .recover(
                 |journal| journal.save(&path),
-                |expected, desired, rollback| {
-                    assert!(rollback);
-                    rollback_model(expected, desired, &mut registry)
+                &mut registry,
+                |dir| {
+                    assert_eq!(dir, name);
+                    Some(model_generation(dir))
                 },
             )
             .unwrap();
-        assert_eq!(registry, before);
+        assert_eq!(registry.writes, [RegistryValue::Slot(0)]);
+        assert_eq!(*registry.live, before);
         loaded
             .commit(
                 |journal, published_on_disk| journal.save_tracked(&path, published_on_disk),
@@ -2150,10 +2443,24 @@ mod tests {
         let mut current = after.clone();
         current.name = RawValue::wide("Third Party".encode_utf16());
         let mut recovery = current.clone();
+        let mut pending = Journal {
+            active: None,
+            pending: Some(Pending {
+                before: before.clone(),
+                after: after.clone(),
+                generation: None,
+            }),
+        };
+        let mut registry = ModelRegistry::new(&mut recovery);
         assert!(matches!(
-            rollback_model(&after, &before, &mut recovery),
+            pending.recover(
+                |_| panic!("must not settle over a user selection"),
+                &mut registry,
+                |_| None,
+            ),
             Err(TransactionError::Conflict(_))
         ));
+        assert!(registry.writes.is_empty());
         assert_eq!(
             recovery.name, current.name,
             "do not reclaim a user selection on startup"

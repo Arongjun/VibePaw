@@ -2,8 +2,8 @@
 
 use super::cache::{self, Access, Draft, Identity, JournalFs, Pinned, RelativeFs, Segment};
 use super::journal::{
-    self, Active, ApplyChange, Journal, RawValue, Registry, RegistryInstall, RegistryValue,
-    Snapshot, Staging, TransactionError,
+    self, Active, ApplyChange, Generation, Journal, RawValue, Registry, RegistryInstall,
+    RegistryValue, Snapshot, Staging, TransactionError,
 };
 use super::recovery::{
     self, Baseline, Confirmation, Decision, LegacyBackup, Modern, SlotEvidence, LEGACY_FILES,
@@ -483,8 +483,18 @@ impl Store {
         let store = Self::layout(app_data, Some(create_lock))?;
         let mut journal = store.load_writable_journal()?;
         if journal.pending.is_some() {
+            // Keep the attributed generation pinned until recovery and settlement end.
+            let mut generation_files = None;
             journal
-                .recover(|journal| store.save_journal(journal, &mut false), install())
+                .recover(
+                    |journal| store.save_journal(journal, &mut false),
+                    &mut WindowsRegistry,
+                    |dir| {
+                        generation_files = store.pin_generation_files(dir).ok();
+                        generation_files.as_ref()?;
+                        store.generation(dir).ok()
+                    },
+                )
                 .map_err(|_| CursorCode::PendingRecovery)?;
         }
         Ok((store, journal))
@@ -863,33 +873,9 @@ impl Store {
     }
 
     fn generation(&self, dir: &str) -> Result<Generation, String> {
-        let theme = journal::generation_theme(dir).ok_or("Invalid Windows cursor generation")?;
-        let index = CURSOR_THEME_IDS.iter().position(|id| *id == theme).unwrap();
         let path = self.root.join(dir);
-        let units: Vec<_> = CURSOR_SLOTS.iter().map(|slot| {
-            let file = path.join(slot.ani_filename);
-            let units: Vec<_> = file.as_os_str().encode_wide().collect();
-            if !journal::path_units_ok(&units) {
-                return Err("Windows cursor path is too long or contains an unsafe character (%, comma, quote or control character)".to_string());
-            }
-            Ok(units)
-        }).collect::<Result<_, _>>()?;
-        let mut csv = Vec::new();
-        for units in &units {
-            if !csv.is_empty() {
-                csv.push(u16::from(b','));
-            }
-            csv.extend(units);
-        }
-        let slots = std::array::from_fn(|i| {
-            let mut value = RawValue::wide(units[i].iter().copied());
-            value.kind = journal::REG_EXPAND_SZ_KIND;
-            value
-        });
-        Ok(Generation {
-            index,
-            slots,
-            scheme: RawValue::wide(csv),
+        Generation::new(dir, |file| {
+            path.join(file).as_os_str().encode_wide().collect()
         })
     }
 
@@ -1421,12 +1407,6 @@ fn registry_references() -> Result<Vec<PathBuf>, String> {
     Ok(refs)
 }
 
-struct Generation {
-    index: usize,
-    slots: [RawValue; CURSOR_SLOTS.len()],
-    scheme: RawValue,
-}
-
 impl Generation {
     fn name(&self) -> &'static str {
         SCHEME_NAMES[self.index]
@@ -1504,6 +1484,10 @@ impl Staging for StagedGeneration {
         )?;
         self.verify()?;
         Generation::load(&self.files)
+    }
+
+    fn staged_generation(&self) -> Option<&str> {
+        self.draft.as_ref().map(|_| self.name.as_str())
     }
 
     fn discard(&mut self) -> Result<(), String> {
