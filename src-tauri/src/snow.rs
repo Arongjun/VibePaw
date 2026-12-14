@@ -3025,46 +3025,12 @@ pub(crate) struct TrailInput {
 const TRAIL_INPUT_FRESHNESS: Duration = Duration::from_millis(220);
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn windows_trail_password_style_blocked(
-    has_password_style_bit: bool,
-    registered: &[u16],
-    real: &[u16],
-) -> bool {
-    if !has_password_style_bit {
-        return false;
-    }
-    fn ascii_eq(class: &[u16], name: &[u8]) -> bool {
-        class.len() == name.len() && class.iter().zip(name).all(|(&unit, byte)| {
-            u8::try_from(unit).is_ok_and(|unit| unit.eq_ignore_ascii_case(byte))
-        })
-    }
-    fn is_edit(class: &[u16]) -> bool {
-        ascii_eq(class, b"edit")
-            || class.get(..8).is_some_and(|prefix| ascii_eq(prefix, b"richedit"))
-            || class.windows(6).any(|part| ascii_eq(part, b".edit."))
-    }
-    fn is_non_edit(class: &[u16]) -> bool {
-        const NON_EDITS: &[&[u8]] = &[
-            b"button", b"static", b"listbox", b"combolbox", b"combobox", b"comboboxex32",
-            b"scrollbar", b"mdiclient", b"#32770", b"#32768",
-            b"syslistview32", b"systreeview32", b"sysheader32", b"systabcontrol32",
-            b"toolbarwindow32", b"rebarwindow32", b"tooltips_class32", b"sysanimate32",
-            b"sysdatetimepick32", b"sysmonthcal32", b"sysipaddress32", b"syslink", b"syspager",
-            b"nativefontctl", b"msctls_hotkey32", b"msctls_progress32", b"msctls_statusbar32",
-            b"msctls_trackbar32", b"msctls_updown32",
-            b"chrome_renderwidgethosthwnd", b"mozillawindowclass",
-        ];
-        const CHROME_WIDGET: &[u8] = b"chrome_widgetwin_";
-        NON_EDITS.iter().any(|name| ascii_eq(class, name))
-            || (class.len() > CHROME_WIDGET.len()
-                && ascii_eq(&class[..CHROME_WIDGET.len()], CHROME_WIDGET)
-                && class[CHROME_WIDGET.len()..].iter().all(|unit| {
-                    (u16::from(b'0')..=u16::from(b'9')).contains(unit)
-                }))
-    }
-    // RealGetWindowClass can report the registered name for a superclass. Only a
-    // known non-edit can disambiguate 0x0020, and an edit match takes precedence.
-    is_edit(registered) || is_edit(real) || !(is_non_edit(registered) || is_non_edit(real))
+pub(crate) const ES_PASSWORD: i32 = 0x0020;
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_trail_password_style_blocked(style: i32) -> bool {
+    // An Edit superclass can use any class name, so even a style collision must block.
+    style & ES_PASSWORD != 0
 }
 
 #[cfg(target_os = "windows")]
@@ -4050,6 +4016,7 @@ mod tests {
     }
 
     pub(crate) fn assert_password_capture_drops_queued_pointer(
+        control: &str,
         set_password_style: impl Fn(bool),
         capture_focus: impl Fn() -> Option<TrailCaptureFocus>,
     ) {
@@ -4072,16 +4039,16 @@ mod tests {
             fixture.route(&privacy, kind, stamp, now);
             fixture.tick(&privacy, now);
             fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
-            assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{kind:?}");
-            assert!(stamp.is_none());
+            assert_eq!(fixture.drain(), [json!({"type": "clearTrail"})], "{control}: {kind:?}");
+            assert!(stamp.is_none(), "{control}: captured {kind:?} has a trail stamp");
 
             let fresh = capture();
-            assert!(fresh.is_some(), "fresh input can be stamped on the same HWND");
+            assert!(fresh.is_some(), "{control}: fresh {kind:?} should be stamped on the same HWND");
             let now = Instant::now();
             fixture.route(&privacy, kind, fresh, now);
             fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
             let events = fixture.drain();
-            assert_eq!(events.len(), 1, "{kind:?}");
+            assert_eq!(events.len(), 1, "{control}: {kind:?}");
             let event = &events[0];
             match kind {
                 PointerEventKind::Move => assert_eq!(event["type"], "pointer"),
@@ -4097,39 +4064,25 @@ mod tests {
     }
 
     #[test]
-    fn windows_trail_password_style_distinguishes_edits_from_style_collisions() {
-        let blocked = |bit_set, registered: &str, real: &str| {
-            windows_trail_password_style_blocked(
-                bit_set,
-                &registered.encode_utf16().collect::<Vec<_>>(),
-                &real.encode_utf16().collect::<Vec<_>>(),
-            )
-        };
+    fn formerly_exempt_superclassed_edits_drop_queued_password_pointer_events() {
+        #[cfg(target_os = "windows")]
+        let focus = crate::input::trail_focus_generation();
+        #[cfg(target_os = "macos")]
+        let focus = ();
+
+        // Model Edit superclasses whose registered and real names both report the alias.
         for (registered, real) in [
-            ("VibePawTestSuperEdit", "VibePawTestSuperEdit"),
-            ("VibePawTestSuperEdit", "Edit"),
-            ("TEdit", "TEdit"),
-            ("TPasswordEdit", "TPasswordEdit"),
-            ("MyInput", "MyInput"),
-            ("Edit", "Static"),
-            ("Button", "eDiT"),
-            ("RichEdit50W", "Static"),
-            ("Static", "WindowsForms10.EDIT.app.0.example"),
-            ("msctls_custom", "msctls_custom"),
-            ("Chrome_WidgetWin_Custom", "Chrome_WidgetWin_Custom"),
+            ("Chrome_WidgetWin_1", "Chrome_WidgetWin_1"),
+            ("msctls_statusbar32", "msctls_statusbar32"),
         ] {
-            assert!(blocked(true, registered, real), "{registered} / {real}");
-            assert!(!blocked(false, registered, real), "{registered} / {real}");
+            const WS_CHILD: i32 = 0x4000_0000;
+            let style = std::cell::Cell::new(WS_CHILD);
+            assert_password_capture_drops_queued_pointer(
+                &format!("Edit registered as {registered}, real class {real}"),
+                |enabled| style.set(WS_CHILD | if enabled { ES_PASSWORD } else { 0 }),
+                || (!windows_trail_password_style_blocked(style.get())).then_some(focus),
+            );
         }
-        for class in [
-            "bUtToN", "STATIC", "ListBox", "ComboBox", "ScrollBar", "MDIClient",
-            "#32770", "#32768", "SysListView32", "SysTreeView32", "SysHeader32",
-            "SysTabControl32", "ToolbarWindow32", "ReBarWindow32", "msctls_trackbar32",
-            "Chrome_WidgetWin_0", "Chrome_RenderWidgetHostHWND", "MozillaWindowClass",
-        ] {
-            assert!(!blocked(true, class, class), "{class}");
-        }
-        assert!(!blocked(true, "CustomList", "ListBox"));
     }
 
     #[test]
@@ -4141,6 +4094,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         let focus = ();
         assert_password_capture_drops_queued_pointer(
+            "focused Edit model",
             |enabled| password_style.set(enabled),
             || (!password_style.get()).then_some(focus),
         );

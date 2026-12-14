@@ -48,7 +48,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetGUIThreadInfo, GetMessageW, GetPhysicalCursorPos, GetWindowLongW,
-    GetWindowThreadProcessId, KillTimer, RealGetWindowClassW, SetTimer, SetWindowsHookExW,
+    GetWindowThreadProcessId, KillTimer, SetTimer, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, DEVICE_NOTIFY_CALLBACK, EVENT_OBJECT_FOCUS,
     EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GUITHREADINFO, GWL_STYLE, HHOOK,
     HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
@@ -65,9 +65,9 @@ use crate::focus_policy::{
     KeyDispatch, KeyEdge, PasswordProperty, PublicPress, KEY_FRESHNESS,
 };
 use crate::keys::{win_label, InputEvent};
+use crate::snow::{windows_trail_password_style_blocked, ES_PASSWORD};
 
 const ES_MULTILINE: i32 = 0x0004;
-const ES_PASSWORD: i32 = 0x0020;
 
 static FOCUS_GENERATION: FocusGeneration = FocusGeneration::new();
 static FOCUS_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
@@ -110,26 +110,12 @@ fn native_trail_password_blocked(hwnd: HWND) -> bool {
     if hwnd.is_invalid() {
         return true;
     }
-    let mut registered = [0u16; 256];
-    let len = unsafe { GetClassNameW(hwnd, &mut registered) };
-    if len <= 0 || len as usize >= registered.len() - 1 {
-        return true;
-    }
-    let mut real = [0u16; 256];
-    let real_len = unsafe { RealGetWindowClassW(hwnd, &mut real) } as usize;
-    if real_len == 0 || real_len >= real.len() - 1 {
-        return true;
-    }
     let style = unsafe {
         SetLastError(ERROR_SUCCESS);
         GetWindowLongW(hwnd, GWL_STYLE)
     };
     (style == 0 && unsafe { GetLastError() } != ERROR_SUCCESS)
-        || crate::snow::windows_trail_password_style_blocked(
-            style & ES_PASSWORD != 0,
-            &registered[..len as usize],
-            &real[..real_len],
-        )
+        || windows_trail_password_style_blocked(style)
 }
 
 fn focus_stamp() -> FocusStamp {
@@ -1458,6 +1444,7 @@ mod tests {
         let focus = edit.focus(edit.0);
         // Supply a stable focus snapshot without changing the user's foreground window.
         crate::snow::assert_password_capture_drops_queued_pointer(
+            "native Edit",
             |enabled| edit.set_password(enabled),
             || check_trail_capture_focus(|| focus),
         );
@@ -1465,8 +1452,17 @@ mod tests {
     }
 
     #[test]
-    fn queued_move_and_down_from_a_superclassed_password_edit_are_cleared() {
-        const CLASS_NAME: PCWSTR = w!("VibePawTestSuperEdit");
+    fn destroyed_focus_hwnd_fails_closed_on_style_read() {
+        let edit = TestWindow::hidden(w!("Edit"), WS_POPUP, None, None);
+        let focus = edit.focus(edit.0);
+        assert!(check_trail_capture_focus(|| focus).is_some());
+        drop(edit);
+        assert!(check_trail_capture_focus(|| focus).is_none());
+    }
+
+    #[test]
+    fn formerly_exempt_superclassed_edit_cannot_stamp_password_pointer_events() {
+        const CLASS_NAME: PCWSTR = w!("Chrome_WidgetWin_1");
         struct RegisteredClass(HINSTANCE);
         impl Drop for RegisteredClass {
             fn drop(&mut self) {
@@ -1495,13 +1491,11 @@ mod tests {
             let len = unsafe { GetClassNameW(edit.0, &mut buf) };
             assert!(len > 0 && (len as usize) < buf.len() - 1);
             assert_eq!(&buf[..len as usize], unsafe { CLASS_NAME.as_wide() });
-            // A re-registered Edit can have no intrinsic USER32 window type under ComCtl32 v6.
-            let len = unsafe { RealGetWindowClassW(edit.0, &mut buf) } as usize;
-            assert!(len > 0 && len < buf.len() - 1);
             assert_ne!(unsafe { GetWindowLongW(edit.0, GWL_STYLE) } & ES_PASSWORD, 0);
 
             let focus = edit.focus(parent.unwrap_or(edit.0));
             crate::snow::assert_password_capture_drops_queued_pointer(
+                "Edit registered as Chrome_WidgetWin_1",
                 |enabled| edit.set_password(enabled),
                 || check_trail_capture_focus(|| focus),
             );
@@ -1509,15 +1503,18 @@ mod tests {
     }
 
     #[test]
-    fn standard_non_edit_style_bit_does_not_block_trail_capture() {
+    fn button_with_lefttext_is_blocked_but_ordinary_button_can_capture() {
         let root = TestWindow::hidden(w!("Static"), WS_POPUP, None, None);
-        let button = TestWindow::hidden(
-            w!("Button"), WS_CHILD | WINDOW_STYLE((BS_AUTOCHECKBOX | BS_LEFTTEXT) as u32),
-            Some(root.0), None,
-        );
-        assert_ne!(unsafe { GetWindowLongW(button.0, GWL_STYLE) } & ES_PASSWORD, 0);
-        let focus = button.focus(root.0);
-        assert!(check_trail_capture_focus(|| focus).is_some());
+        for (style, blocked) in [
+            (BS_AUTOCHECKBOX, false),
+            (BS_AUTOCHECKBOX | BS_LEFTTEXT, true),
+        ] {
+            let button = TestWindow::hidden(
+                w!("Button"), WS_CHILD | WINDOW_STYLE(style as u32), Some(root.0), None,
+            );
+            assert_eq!(unsafe { GetWindowLongW(button.0, GWL_STYLE) } & ES_PASSWORD != 0, blocked);
+            assert_eq!(check_trail_capture_focus(|| button.focus(root.0)).is_none(), blocked);
+        }
     }
 
     #[test]
