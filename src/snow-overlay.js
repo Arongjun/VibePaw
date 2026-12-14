@@ -1498,7 +1498,6 @@ export class SnowRenderer {
     this._front = [];
     this._clip = [];
     this.lastDrawMs = 0;
-    this.filterSupported = typeof ctx.filter === "string";
     this._grads = null;
     this.originX = 0;
   }
@@ -1709,7 +1708,6 @@ export class SnowRenderer {
   drawPlows() {
     const engine = this.engine;
     const ctx = this.ctx;
-    const dock = engine.dock;
     for (const plow of engine.plows) {
       const s = plow.scale;
       const bx0 = plow.x - 80 * s;
@@ -1717,40 +1715,9 @@ export class SnowRenderer {
       const by0 = plow.y - 60 * s;
       const by1 = plow.y + 4;
       const paint = () => drawPlow(ctx, this.atlas, plow, engine.t);
-      if (plow.kind === "ground" && dock && bx1 > dock.x && bx0 < dock.x + dock.w && by0 < dock.y + dock.h) {
-        this.drawPlowBehindDock(plow, dock, paint);
-        continue;
-      }
       const z = plow.kind === "window" ? this._surfZFor(plow) : (plow.kind === "ground" ? Infinity : -Infinity);
       this.withFront(z, bx0, by0, bx1, by1, paint);
     }
-  }
-
-  /** Ground plow passing behind the Dock: crisp outside the glass, frosted (blurred, faded) inside it. */
-  drawPlowBehindDock(plow, dock, paint) {
-    const ctx = this.ctx;
-    const r = dock.cornerRadius;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(-50, -50, this.w + 100, this.h + 100);
-    roundRectPath(ctx, dock.x, dock.y, dock.w, dock.h, r);
-    ctx.clip("evenodd");
-    paint();
-    ctx.restore();
-    ctx.save();
-    ctx.beginPath();
-    roundRectPath(ctx, dock.x, dock.y, dock.w, dock.h, r);
-    ctx.clip();
-    ctx.globalAlpha = 0.36;
-    if (this.filterSupported) ctx.filter = "blur(5.5px)";
-    paint();
-    if (this.filterSupported) {
-      ctx.filter = "blur(7.5px)";
-      ctx.globalAlpha = 0.22;
-      paint();
-      ctx.filter = "none";
-    }
-    ctx.restore();
   }
 
   drawGlints() {
@@ -1772,12 +1739,21 @@ export class SnowRenderer {
     const engine = this.engine;
     this.clear();
     // Icon columns are physically outside the backing canvas, so no horizontal clip is needed.
-    const clipped = engine.workAreaTop > 0;
+    const shelf = engine.shelfMask;
+    const clipped = engine.workAreaTop > 0 || shelf;
     if (clipped) {
-      this.ctx.save();
-      this.ctx.beginPath();
-      this.ctx.rect(0, engine.workAreaTop, this.w, this.h - engine.workAreaTop);
-      this.ctx.clip();
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, engine.workAreaTop, engine.screenW, engine.screenH - engine.workAreaTop);
+      if (shelf) {
+        // Exclude the physical Dock/taskbar from *every* snow pass, including
+        // antialiased rims and foreground flakes. Never cut the trail canvas.
+        const y = Math.max(shelf.y, engine.workAreaTop);
+        const h = shelf.y + shelf.h - y;
+        if (h > 0) ctx.rect(shelf.x, y, shelf.w, h);
+      }
+      ctx.clip("evenodd");
     }
     this.drawFlakes(0);
     if (engine.ground) this.drawPile(engine.ground);
@@ -1800,16 +1776,6 @@ export class SnowRenderer {
     if (clipped) this.ctx.restore();
     this.lastDrawMs = typeof performance !== "undefined" ? performance.now() - t0 : 0;
   }
-}
-
-function roundRectPath(ctx, x, y, w, h, r) {
-  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
-  ctx.closePath();
 }
 
 // ---------------------------------------------------------------------------
@@ -1914,13 +1880,14 @@ export function createSnowLoop({ engine, renderer, sizer, readSize, raf, cancel 
       return;
     }
     pausedCleared = false;
-    if (!gate.shouldDraw(ts, engine.lightRendering)) {
+    if (!engine.geometryDirty && !gate.shouldDraw(ts, engine.lightRendering)) {
       metrics.skipped += 1;
       return;
     }
     const dt = last ? Math.min(0.05, Math.max(0, (ts - last) / 1000)) : 1 / 60;
     last = ts;
     gate.mark(ts);
+    engine.geometryDirty = false;
     const t0 = now();
     engine.step(dt);
     const t1 = now();

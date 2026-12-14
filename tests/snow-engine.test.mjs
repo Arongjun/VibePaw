@@ -691,9 +691,9 @@ test("Dock: wire side, bottomGap and cornerRadius feed the raw geometry without 
   assert.ok(eng.dock.pile.total() > total * 0.8, "Dock magnification keeps the snow");
   assert.equal(eng.dock.cornerRadius, 0, "Windows taskbar stays square");
   const groundCol = Math.floor(600 / COL_W);
-  assert.ok(Math.abs(eng.ground.pile.gap[groundCol] - 6.5) < 1e-9);
+  assert.equal(eng.ground.pile.gap[groundCol], 0, "clearance is not a second shelf");
   eng.ground.pile.add(groundCol, 40);
-  assert.ok(eng.ground.pile.h[groundCol] <= 6.5 + 1e-9);
+  assert.equal(eng.ground.pile.h[groundCol], 0);
   eng.syncSurfaces({ tsMs: 1200, windows: STACK, dock: { x: 0, y: 180, w: 64, h: 550, side: "left", bottomGap: 70, cornerRadius: 16 } });
   assert.equal(eng.dock, null, "side Dock is not treated as a bottom shelf");
 });
@@ -806,6 +806,8 @@ test("pointer interaction: drag a ball onto a stack to build a snowman, click gi
   assert.ok(SNOW_ACTIONS.includes("add_tree") && SNOW_ACTIONS.includes("remove_tree"));
   assert.equal(DEFAULT_SNOW_CONFIG.hideFromScreenCapture, false);
   const eng = stackEngine({ snowballsEnabled: true, christmasTreePlacement: 1, interactiveMode: true });
+  // This exercise uses the ground, not the reserved Dock footprint.
+  eng.syncSurfaces({ tsMs: 1100, windows: STACK, dock: null });
   const g = eng.ground;
   const mk = (x, r) => {
     const ball = { x, y: g.topY - r, r, rot: 0, vx: 0, vy: 0, resting: true, surfaceId: "ground", surfaceKind: "ground", on: null, pop: 1 };
@@ -1085,7 +1087,7 @@ test("stationary geometry survives toggles, depth changes update every cap witho
     eng.setConfig({ snowOnWindows: false, snowOnDock: false });
     assert.equal(eng.windows.length, 0);
     assert.equal(eng.dock, null);
-    assert.ok(eng.ground.pile.gap.every(value => value === -1));
+    assert.equal(eng.ground.pile.gap[200], 0, "turning off shelf snow must not uncover the icon strip");
     eng.setConfig({ snowOnWindows: true, snowOnDock: true });
     assert.deepEqual(eng.windows.map(win => win.id), original);
     assert.equal(eng.dock.x, 300);
@@ -1396,7 +1398,7 @@ test("jitter is silent, a gradual drag accumulates, and changing order/viewport/
     sync(2400, { x: win.x, w: 425, y: 110, h: 210, zOrder: 2 }, { scaleFactor: 1.5, screenW: 1200 });
     assert.ok(e.windows[0].pile.total() > 0);
     sync(2500, {}, { scaleFactor: 1.5, screenW: 1200, windows: [] });
-    assert.equal(e.clumps.length, 0, "no avalanche when closed or minimized");
+    assert.ok(e.clumps.length > 0 && e.clumps.every(c => c.detached), "minimizing releases unsupported snow");
   }
 });
 
@@ -1518,4 +1520,110 @@ test("a display handoff interrupts an in-progress ledge wave instead of clearing
     for (let i = 0; i < 40; i++) e.step(1 / 60);
     assert.ok(pile.total() > 0);
   }
+});
+
+
+test("the entire physical shelf, but not its neighbors, stays transparent with the pile on or off", () => {
+  for (const platform of ["macos", "windows"]) {
+    const dock = { x: platform === "windows" ? 0 : 175, y: 549.5,
+      w: platform === "windows" ? 950 : 615, h: 43, side: "bottom", bottomGap: 7.5 };
+    const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false, garlandsEnabled: false });
+    e.setPlatform(platform);
+    for (const snowOnDock of [true, false]) {
+      e.setConfig({ snowOnDock });
+      e.syncSurfaces({ tsMs: 1001, screenW: 950, screenH: 600, scaleFactor: 1.75, dock });
+      const g = e.ground.pile;
+      g.add(140, 20);
+      g.add(20, 20);
+      assert.equal(g.h[140], 0);
+      assert.equal(e.blocksInteractionAt(420, 599), true);
+      assert.equal(e.blocksInteractionAt(420, 547), false);
+      assert.equal(g.h[20] > 0, platform === "macos");
+      const log = [];
+      new SnowRenderer(recordingCtx(log), e, { atlas: {} }).draw();
+      assert.ok(log.some(op => op[0] === "rect" && op[1] === dock.x && op[2] === dock.y &&
+        op[3] === dock.w && op[4] === 600 - dock.y), "cutout extends to the bottom edge");
+      assert.ok(log.some(op => op[0] === "clip" && op[1] === "evenodd"));
+      assert.equal(!!e.dock, snowOnDock);
+    }
+    e.syncSurfaces({ tsMs: 1100, dock: null });
+    e.ground.pile.add(140, 20);
+    assert.ok(e.ground.pile.h[140] > 0, "the real desktop is usable again when the shelf moves away");
+  }
+});
+
+test("left and right resizes keep snow in place, shed only the unsupported side and re-open bare", () => {
+  for (const platform of ["macos", "windows"]) {
+    for (const fromLeft of [false, true]) {
+      const { e, win, sync, pile } = ledgeScene(platform);
+      const before = pile.total();
+      const held = e.windows[0];
+      const old = pile.h.slice();
+      sync(1040, { x: win.x + (fromLeft ? 120 : 0), w: win.w - 120 });
+      const live = held.pile;
+      assert.equal(e.windows[0], held);
+      assert.ok(live.total() > 0 && live.total() < before);
+      for (let j = 0; j < live.n; j++) {
+        assert.equal(live.h[j], Math.min(old[j + (fromLeft ? 40 : 0)], live.capAt(j)));
+      }
+      const count = e.clumps.length;
+      assert.ok(count > 0 && count <= 40);
+      assert.ok(e.clumps.every(c => c.detached && (fromLeft ? c.x <= win.x + 120 + e.inset :
+        c.x >= win.x + win.w - 120 - e.inset)));
+      const removed = e.clumps.reduce((mass, c) => mass + c.deposit * SPREAD_KERNEL.reduce((n, [, k]) => n + k, 0), 0);
+      assert.ok(removed + live.total() <= before + 1e-6);
+      const lower = e.windows[1].pile;
+      for (let i = 0; i < 90; i++) e._stepClumps(1 / 60);
+      assert.equal(e.clumps.length, 0);
+      assert.ok(lower.total() > 0 && lower.total() <= removed + 1e-6);
+      sync(2610);
+      assert.equal(held.pile.total(), live.total(), "growth cannot clone the pile");
+      assert.equal(e.clumps.length, 0);
+    }
+  }
+});
+
+test("minimize yields a visible bounded fall onto lower windows; hidden and remapped snow stays quiet", () => {
+  for (const platform of ["macos", "windows"]) {
+    for (const saveBattery of [true, false]) {
+      const { e, lower, sync } = ledgeScene(platform, { saveBattery });
+      sync(1050, {}, { windows: [lower] });
+      const count = e.clumps.length;
+      assert.ok(count > 2 && count <= (saveBattery ? 40 : 96));
+      sync(1066, {}, { windows: [lower] });
+      for (let i = 0; i < 10; i++) e._stepClumps(1 / 60);
+      assert.equal(e.clumps.length, count, "detached fragments survive after their window disappears");
+      assert.ok(e.clumps.some(c => c.y > c.sourceTopY));
+      for (let i = 0; i < 70; i++) e._stepClumps(1 / 60);
+      assert.equal(e.clumps.length, 0);
+      assert.ok(e.windows[0].pile.total() > 0);
+    }
+    for (const mode of ["space", "reduced", "hidden", "fullscreen", "remap", "noWindows"]) {
+      const { e, lower, sync } = ledgeScene(platform);
+      const payload = { windows: [lower] };
+      if (mode === "space") payload.spaceSwitched = true;
+      if (mode === "reduced") e.reducedMotion = true;
+      if (mode === "hidden") payload.occluders = [{ x: 0, y: 0, w: 1000, h: 600, zOrder: -1 }];
+      if (mode === "fullscreen") payload.fullscreenActive = true;
+      if (mode === "remap") payload.scaleFactor = 1.75;
+      if (mode === "noWindows") e.setConfig({ snowOnWindows: false });
+      sync(1020, {}, payload);
+      assert.equal(e.clumps.length, 0, mode);
+    }
+  }
+});
+
+test("moving native geometry can paint on the next vsync in saver mode without changing idle cadence", () => {
+  const { e, sync } = ledgeScene("windows", { saveBattery: true });
+  const positions = [];
+  const loop = createSnowLoop({
+    engine: e, renderer: { draw() { positions.push(e.windows[0].x); } },
+    sizer: { sync: () => false }, raf: () => 1, readSize: () => ({}), now: () => 0,
+  });
+  loop.frame(16);
+  sync(1032, { x: 312 }, { moving: true });
+  loop.frame(32);
+  loop.frame(48);
+  assert.deepEqual(positions, [280, 312]);
+  assert.equal(loop.metrics.skipped, 1);
 });

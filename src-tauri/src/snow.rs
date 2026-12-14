@@ -36,6 +36,10 @@ const INTERACTIVE_HARD_LIMIT: Duration = Duration::from_millis(INTERACTIVE_TIMEO
 const ESC_COOLDOWN: Duration = Duration::from_millis(400);
 pub(crate) const MAX_SCANNED_WINDOWS: usize = 512;
 const DRAG_INTERVAL: Duration = Duration::from_millis(16);
+// Borrow a little headroom against vsync only while the measured frame is actually moving.
+const LIVE_DRAG_INTERVAL: Duration = Duration::from_millis(12);
+const LIVE_DRAG_TAIL: Duration = Duration::from_millis(64);
+const GRIP_WARMUP: Duration = Duration::from_millis(180);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
 const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
 const PANEL_W: f64 = 316.0;
@@ -2784,11 +2788,32 @@ fn scene_snapshot<R: tauri::Runtime>(app: &AppHandle<R>, state: &SnowState) -> S
 struct SurfaceTracker {
     last: Option<SnowSurfacesEvent>,
     drag_until: Option<Instant>,
+    live_drag_until: Option<Instant>,
+    grip_until: Option<Instant>,
 }
 
 impl SurfaceTracker {
     fn moving(&self, now: Instant) -> bool {
         self.drag_until.is_some_and(|until| now < until)
+    }
+
+    // Start the existing window sampler before the first frame changes.
+    // A button edge is just a scheduling hint, never a window position.
+    fn grip_hint(&mut self, kind: PointerEventKind, x: f64, y: f64, now: Instant) -> bool {
+        if matches!(kind, PointerEventKind::Up(PointerButton::Primary)) {
+            return self.grip_until.take().is_some() && self.moving(now);
+        }
+        if !matches!(kind, PointerEventKind::Down(PointerButton::Primary)) {
+            return false;
+        }
+        let Some(last) = &self.last else { return false };
+        let on_grip = last.windows.iter().find(|w| {
+            x >= w.x - 6.0 && y >= w.y - 6.0 && x <= w.x + w.w + 6.0 && y <= w.y + w.h + 6.0
+        }).is_some_and(|w| {
+            y <= w.y + 52.0 || y >= w.y + w.h - 6.0 || x <= w.x + 6.0 || x >= w.x + w.w - 6.0
+        });
+        self.grip_until = on_grip.then_some(now + GRIP_WARMUP);
+        on_grip
     }
 
     fn update(
@@ -2804,6 +2829,12 @@ impl SurfaceTracker {
             let changed = old.windows != sample.windows || old.occluders != sample.occluders;
             if changed {
                 self.drag_until = Some(now + DRAG_BOOST);
+                // Stable IDs only: popup churn and z-order changes are not drags.
+                if old.windows.iter().zip(&sample.windows).any(|(a, b)| {
+                    a.id == b.id && (a.x != b.x || a.y != b.y || a.w != b.w)
+                }) {
+                    self.live_drag_until = Some(now + LIVE_DRAG_TAIL);
+                }
                 space_switched = sample
                     .windows
                     .iter()
@@ -2953,7 +2984,12 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
                 .max(Duration::from_millis(1))
         }));
     }
-    if inner.surfaces.moving(now) {
+    if !inner.fs_hidden && !save_battery_active(&inner)
+        && inner.surfaces.live_drag_until.is_some_and(|until| now < until)
+    {
+        return Some(LIVE_DRAG_INTERVAL);
+    }
+    if inner.surfaces.moving(now) || inner.surfaces.grip_until.is_some_and(|until| now < until) {
         return Some(DRAG_INTERVAL);
     }
     Some(Duration::from_millis(if inner.fs_hidden {
@@ -2995,18 +3031,22 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
         return;
     };
     let sample = sample_overlay(&host, mode);
-    let outcome = {
+    let (outcome, overlay) = {
         let mut inner = lock(state);
         if !inner.session_live(gen) || inner.mode() != mode {
             return;
         }
-        inner.accept_sample(host, sample, Instant::now(), now_ms())
+        let outcome = inner.accept_sample(host, sample, Instant::now(), now_ms());
+        let overlay = outcome.surfaces.as_ref().and_then(|_| inner.streams.overlay.clone());
+        (outcome, overlay)
     };
     if outcome.sync_native {
         schedule_native_sync(app, gen);
     }
-    if let Some(event) = outcome.surfaces {
-        schedule_overlay_event(app, gen, SnowStreamEvent::Surfaces(event));
+    if let (Some(event), Some(channel)) = (outcome.surfaces, overlay) {
+        // Tauri Channels are thread-safe. Send to this generation's captured
+        // channel directly; a second main-thread hop queues stale window frames.
+        let _ = channel.send(SnowStreamEvent::Surfaces(event));
     }
     if outcome.emit_config || outcome.emit_env {
         schedule_state_notice(app, gen, outcome.emit_config, outcome.emit_env);
@@ -3378,7 +3418,18 @@ pub(crate) fn on_global_pointer(
 ) {
     let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
     let mut inner = lock(&state);
-    if route_overlay_pointer(&mut inner, &TrailPrivacy::live(bridge), kind, x, y, stamp, Instant::now()) {
+    let now = Instant::now();
+    if !matches!(kind, PointerEventKind::Move) && inner.active && inner.config.enabled
+        && inner.config.snow_on_windows && !inner.fs_hidden && !inner.watchdog.capture
+    {
+        if let Some(host) = &inner.bound {
+            let (lx, ly) = pointer_local(x, y, host);
+            if inner.surfaces.grip_hint(kind, lx, ly, now) {
+                wake_worker(&POLL_THREAD);
+            }
+        }
+    }
+    if route_overlay_pointer(&mut inner, &TrailPrivacy::live(bridge), kind, x, y, stamp, now) {
         let gen = inner.generation;
         drop(inner);
         schedule_native_sync(app, gen);
@@ -4703,6 +4754,37 @@ mod tests {
         }
         let disabled = SnowState::from_config(SnowSceneConfig::default());
         restore_enabled(&disabled, || panic!("disabled scene must not boot")).unwrap();
+    }
+
+    #[test]
+    fn real_grip_primes_window_tracking_without_a_second_idle_loop() {
+        let state = SnowState::from_config(SnowSceneConfig { enabled: true, ..Default::default() });
+        let now = Instant::now();
+        let mut surfaces = SurfaceList::new();
+        surfaces.record(1, (10.0, 30.0, 320.0, 200.0), true);
+        let mut sample = surfaces.finish();
+        let down = PointerEventKind::Down(PointerButton::Primary);
+        let up = PointerEventKind::Up(PointerButton::Primary);
+        {
+            let mut inner = lock(&state);
+            inner.active = true;
+            inner.accept_sample(test_host(), sample.clone(), now, 1);
+            assert!(!inner.surfaces.grip_hint(down, 100.0, 135.0, now));
+            assert!(!inner.surfaces.grip_hint(PointerEventKind::Move, 100.0, 41.0, now));
+            assert!(inner.surfaces.grip_hint(down, 100.0, 41.0, now));
+        }
+        assert_eq!(current_interval(&state, 0, now), Some(DRAG_INTERVAL));
+        assert_eq!(current_interval(&state, 0, now + GRIP_WARMUP), Some(Duration::from_millis(50)));
+        sample.windows[0].x += 5.0;
+        let first = lock(&state).accept_sample(test_host(), sample, now, 2);
+        assert_eq!(first.surfaces.unwrap().windows[0].x, 15.0);
+        assert_eq!(current_interval(&state, 0, now), Some(LIVE_DRAG_INTERVAL));
+        assert!(lock(&state).surfaces.grip_hint(up, 100.0, 41.0, now));
+        assert_eq!(current_interval(&state, 0, now + LIVE_DRAG_TAIL), Some(DRAG_INTERVAL));
+        assert_eq!(current_interval(&state, 0, now + DRAG_BOOST), Some(Duration::from_millis(50)));
+        lock(&state).config.save_battery = true;
+        assert_eq!(current_interval(&state, 0, now), Some(DRAG_INTERVAL));
+        assert_eq!(current_interval(&state, 0, now + DRAG_BOOST), Some(Duration::from_millis(83)));
     }
 
     #[test]
