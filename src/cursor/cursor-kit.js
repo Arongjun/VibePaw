@@ -83,6 +83,23 @@ export function composeCursorFrame(src, size) {
 }
 
 /**
+ * One frame of the eight-frame system cursor. `phase` is omitted during live
+ * studio play, so the 60fps preview stays event-driven. `scale` is the canvas
+ * scale applied after the hotspot. `y` travels `targetPt` peak-to-peak at 48px;
+ * `x` is a smaller cosine so frame 0 and frame 4 cannot match.
+ */
+export function nativeLoop(phase, scale, targetPt) {
+  if (typeof phase !== "number" || !Number.isFinite(phase)) return null;
+  const p = ((phase % 1) + 1) % 1;
+  const frame = (Math.round(p * 8) + 8) % 8;
+  const s = Math.sin(Math.PI * 2 * p);
+  const c = Math.cos(Math.PI * 2 * p);
+  const unit = (48 / 128) * (scale > 0 ? scale : 1);
+  const amp = (targetPt / 2) / unit;
+  return { frame, blink: frame === 6, s, c, y: s * amp, x: c * amp * 0.16 };
+}
+
+/**
  * Paints a 128×128 cursor scene into [0, sizePx] without disturbing the
  * caller's transform. The old vinyl dilation stamped a white silhouette at
  * 24 fractional offsets and then drew the scene over that opaque white pad.

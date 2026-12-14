@@ -2,6 +2,7 @@
 // 小黑 · 月光巡游 / VibePaw. Pet skin 'cat', cursor pack ID 'xiaohei'.
 // Coordinates are CSS pixels at 1x. The cursor origin is always the actual hotspot.
 // All motion is analytical or event-driven; this module owns no listeners or timers.
+import { nativeLoop } from "./cursor-kit.js";
 const states = [
   "normal",
   "help",
@@ -118,8 +119,10 @@ function kitten(b, m, cx, cy, z, pose = {}) {
     run = 0,
   } = pose;
   const side = flip ? -1 : 1;
-  const puff = still ? 0 : turn(t, 2180) * 0.25,
-    tailWave = still ? 0 : turn(t + 130, 1430);
+  const native = m.nativePhase !== undefined;
+  const far = Math.hypot(cx, cy) > 16;
+  const puff = native ? 0 : still ? 0 : turn(t, 2180) * 0.25,
+    tailWave = native ? m.cN : still ? 0 : turn(t + 130, 1430);
   const rim = dark ? "#988d7c" : "#14131c",
     leg = dark ? "#928673" : "#585565";
   const sx = cx + z * (-dx * 1.03 + lean),
@@ -128,7 +131,7 @@ function kitten(b, m, cx, cy, z, pose = {}) {
   g.translate(sx, sy);
   g.scale(z * side, z);
   const tailUp = low ? 1.9 : 0,
-    tx = 16 + 1.1 * tailWave - 3.1 * dx * side,
+    tx = 16 + (native && far ? 3.8 : 1.1) * tailWave - 3.1 * dx * side,
     ty = 7 + tailUp + 2.2 * tailWave + dy * 2 - 5 * press - 3.3 * hit;
   // Cat curls its tail as it follows the glint. The root remains attached.
   for (const [color, w] of [
@@ -172,14 +175,14 @@ function kitten(b, m, cx, cy, z, pose = {}) {
   arm(paw, -1);
   g.save();
   g.translate(-0.64 * side * dx, -0.12 + 0.45 * press);
-  g.rotate(tilt + side * dx * 0.11 + (still ? 0 : 0.026 * turn(t + 100, 2510)) + 0.052 * press - 0.08 * hit);
+  g.rotate(tilt + side * dx * 0.11 + (native || still ? 0 : 0.026 * turn(t + 100, 2510)) + 0.052 * press - 0.08 * hit);
   g.scale(1 + 0.035 * press, 1 - 0.05 * press + 0.025 * hit);
   // Triangular ears with a delayed flick; flat black face like docs/assets/pets/cat.png.
   for (const s of [-1, 1]) {
     g.save();
     g.scale(s, 1);
     g.translate(6.1, -4);
-    g.rotate(0.06 * ears + (s === -1 ? 0.1 : 0.045) * press + (s === 1 ? 0.21 : -0.18) * hit + 0.13 * dx * side * s);
+    g.rotate(0.06 * ears + (native && far ? 0.22 * m.cN * s : 0) + (s === -1 ? 0.1 : 0.045) * press + (s === 1 ? 0.21 : -0.18) * hit + 0.13 * dx * side * s);
     ink("M-4.3 -.6 C-2 -3.3 .5 -6 1.39 -5.58 C2.46 -5.33 3.55 -1 2.84 3.09Z", FUR, rim, 0.97);
     ink("M-1.15 -1.5 L1.07 -4.1 Q2.12 -2.24 2.04 -.12Z", "#53444b");
     g.restore();
@@ -194,7 +197,13 @@ function kitten(b, m, cx, cy, z, pose = {}) {
   );
   ink("M-6.3 -4.5 C-2.8 -6.9 4.5 -6.5 6.8 -3.9 Q.4 -5.18 -6.3 -4.5Z", "#32313a");
   const blinkT = ((t + 635) % 3260) / 3260;
-  const lid = nap || blink ? 1 : Math.max(still ? 0 : clip(1 - Math.abs(blinkT - 0.913) * 52), hit * 0.86);
+  const lid = native
+    ? (far && m.blinkN) || blink
+      ? 1
+      : 0
+    : nap || blink
+      ? 1
+      : Math.max(still ? 0 : clip(1 - Math.abs(blinkT - 0.913) * 52), hit * 0.86);
   for (const s of [-1, 1]) {
     const ex = s * 4.06,
       ey = 0.28;
@@ -229,8 +238,9 @@ function pointer(b, m) {
   ornament(b, m, "M0 0 L22.1 10.4 L13.62 12.56 L22.92 24.96 L18.28 28.44 L8.98 16.04 L4.55 23.19Z");
   ink("M1.72 2.2 L19.44 10.04 L11.81 11.98 L20.93 24.08 L18.73 25.73 L9.02 13.09 L5.25 19.21Z", INK);
   ink("M.96 1.32 L17.15 9.26 L8.01 7.56Z", PEARL);
-  moon(7.54, 10.66, 3.02, m.press ? SOCK : GOLD, -0.32);
-  star(10.45, 9.12, 1.5, PEARL);
+  const pulse = m.nativePhase !== undefined ? 1 + 0.08 * m.sN : 1;
+  moon(7.54, 10.66, 3.02 * pulse, m.press ? SOCK : GOLD, -0.32);
+  star(10.45, 9.12, 1.5 * (m.nativePhase !== undefined ? 1 + 0.28 * m.cN : 1), PEARL);
   oval(20.47, 26.01, 2.68, 2.68, INK);
   oval(20.47, 26.01, 2.06, 2.06, GOLD);
   star(20.47, 26.01, 1.93, SOCK);
@@ -263,16 +273,30 @@ function hub(b, m, x = 0, y = 0, r = 4.05) {
 }
 function flicker(b, m, x, y, r = 2.8) {
   const { star, oval, g } = b;
-  const k = m.still ? 1 : 1 + turn(m.time, 1350) * 0.22 + m.press * 0.22;
+  const k = m.nativePhase !== undefined ? 1 + m.cN * 0.45 : m.still ? 1 : 1 + turn(m.time, 1350) * 0.22 + m.press * 0.22;
   star(x, y, r * k, m.dark ? "#ffe485" : "#d48719");
   oval(x - r * 0.8, y + r * 0.76, 0.52, 0.52, m.dark ? PEARL : ORANGE);
 }
 function paint(b, m, state) {
   const { g, ink, line, star, oval, moon, curve, arc } = b;
   const { time: t, dx, dy, v, press: p, hit: h, still, dark, read } = m;
-  const wave = still ? 0 : turn(t, 1510),
-    beat = still ? 0 : turn(t + 310, 1980);
-  const cat = (x, y, s, pose) => kitten(b, m, x, y, s, pose);
+  const wave = m.nativePhase !== undefined ? m.sN : still ? 0 : turn(t, 1510),
+    beat = m.nativePhase !== undefined ? m.cN : still ? 0 : turn(t + 310, 1980);
+  const cat = (x, y, s, pose = {}) => {
+    if (m.nativePhase === undefined) return kitten(b, m, x, y, s, pose);
+    const far = state === "busy" || Math.hypot(x, y) > 12;
+    if (!far) return kitten(b, m, x, y, s, pose);
+    const next = {
+      ...pose,
+      nap: false,
+      tilt: (pose.tilt || 0) + m.cN * 0.12,
+      ears: (pose.ears || 0) + m.cN * 0.75,
+    };
+    if (m.blinkN) next.blink = true;
+    if (pose.paw) next.paw = [pose.paw[0] + m.dxN, pose.paw[1] + m.dyN + 1.6 * m.cN];
+    if (pose.other) next.other = [pose.other[0] + m.dxN, pose.other[1] + m.dyN];
+    return kitten(b, m, x + m.dxN, y + m.dyN, s, next);
+  };
   const glint = dark ? "#ffde88" : "#b1700a";
   switch (state) {
     case "normal": {
@@ -346,7 +370,7 @@ function paint(b, m, state) {
         paw: [-5.56, 6.76],
         other: [0.36, 7.12],
       });
-      moon(9.7 + 1 * beat, -7.21, 3.52, GOLD, -0.4);
+      moon(9.7 + (m.nativePhase !== undefined ? 2.6 * m.cN : beat), -7.21 + (m.nativePhase !== undefined ? 1.1 * m.sN : 0), 3.52 + (m.nativePhase !== undefined ? 0.45 * m.sN : 0), GOLD, -0.4);
       break;
     }
     case "precision": {
@@ -380,14 +404,15 @@ function paint(b, m, state) {
       const s = 0.52 + 0.068 * read;
       kitten(
         b,
-        { ...m, dx: 0, dy: 0, v: 0, press: 0, hit: 0, still: true },
-        10.86 + read * 0.74,
-        0.95 - read * 0.65,
+        { ...m, dx: 0, dy: 0, v: 0, press: 0, hit: 0, still: m.nativePhase === undefined },
+        10.86 + read * 0.74 + (m.dxN || 0),
+        0.95 - read * 0.65 + (m.dyN || 0),
         s,
         {
-          tilt: -0.13 - 0.18 * read + 0.04 * m.idle,
+          tilt: -0.13 - 0.18 * read + 0.04 * (m.cN || m.idle),
           lookX: -0.92,
           lookY: 0.47 - 0.97 * read,
+          blink: !!m.blinkN,
           paw: read > 0.005 ? [8.62 - 4.42 * read, 8.76 - 2.81 * read] : undefined,
         },
       );
@@ -726,8 +751,15 @@ export function createXiaohei(theme = "xiaohei") {
           : smooth((readEnd - readAt) / 102) * (1 - smooth((t - readEnd) / 201))
       : 0;
     if (!reading && read <= 0) side = 1;
+    const loop = options.nativePhase === undefined || reduce ? null : nativeLoop(options.nativePhase, scale, state === "normal" ? 2.25 : state === "text" ? 1.1 : state === "working" ? 2.75 : state === "busy" ? 2.15 : 1.7);
     const m = {
       idle: Math.sin((options.nativePhase ?? 0) * TAU),
+      nativePhase: loop ? ((options.nativePhase % 1) + 1) % 1 : undefined,
+      blinkN: !!loop?.blink,
+      dxN: loop ? loop.x : 0,
+      dyN: loop ? loop.y : 0,
+      sN: loop ? loop.s : 0,
+      cN: loop ? loop.c : 0,
       time: reduce ? 0 : t,
       dx: vx * dir,
       dy: vy * dir,

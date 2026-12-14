@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // VibePaw · input-driven cursor preview. Does not listen outside the provided canvas.
+import { nativeLoop } from "./cursor-kit.js";
 import { drawNaiwa } from "./naiwa-renderer.js";
 import { drawHelloKitty } from "./hellokitty-renderer.js";
 
@@ -536,7 +537,7 @@ function makePaint(i) {
   }
   function doll(i, x, y, angle, j, u) {
     const v = u * TAU,
-      hop = Math.sin(v * 2),
+      hop = motion.native ? motion.c : Math.sin(v * 2),
       squeeze = -0.035 * Math.cos(v),
       blink = motion.blink;
     angle -= motion.fx * 0.085;
@@ -1396,7 +1397,7 @@ function makePaint(i) {
     const h = handPhysics(i),
       s = [0.63, 0.63, 0.61][i];
     const angle = -h.touch * (i === 1 ? 0.24 : 0.18) - motion.fx * 0.16 + 0.053 * h.breath + 0.1 * h.release;
-    const x = h.a.x + 22.4 + 3.92 * (1 - h.touch) + vel * 0.9 - motion.fx * 2.35 * (1 - h.touch) + 1.84 * h.release;
+    const x = h.a.x + 22.4 + 3.92 * (1 - h.touch) + vel * 0.9 - motion.fx * 2.35 * (1 - h.touch) + 1.84 * h.release + (motion.sway || 0);
     const y =
       h.a.y -
       2.72 -
@@ -1404,11 +1405,19 @@ function makePaint(i) {
       1.65 * vel -
       motion.fy * 1.93 * (1 - h.touch) +
       0.64 * h.breath -
-      1.43 * h.release;
+      1.43 * h.release +
+      (motion.lift || 0);
     const yHead = i === 2 ? y - 6.2 : y,
       bx = x - 8.7 + angle * 2,
       by = y + 8.3;
     reach(i, h.x, h.y, bx, by, h.touch);
+    if (motion.native) {
+      const twinkle = 0.4 + 0.6 * (0.5 + 0.5 * motion.c);
+      lit(twinkle, () => {
+        star(x - 12, y - 16, 1.05 + 0.85 * (0.5 + 0.5 * motion.s), i === 1 ? "#ffe7a2" : "#fff6fb");
+        star(x + 9, y - 19, 0.75 + 0.7 * (0.5 - 0.5 * motion.c), i === 1 ? "#fff6d2" : "#ffe0ee");
+      });
+    }
     const b = motion.bob * vel * 0.62 + motion.fx * 0.68,
       blink = motion.blink,
       react = h.age >= 0 && h.age < 0.103;
@@ -1419,16 +1428,16 @@ function makePaint(i) {
         s,
         rot: angle,
         armL: null,
-        armR: 0.59 + 0.5 * h.touch,
+        armR: 0.59 + 0.5 * h.touch + (motion.native ? 0.55 * motion.c : 0),
         armRLen: 12,
         lookX: -0.95,
         lookY: 0.27,
-        hatSway: b * 0.42 - angle - 0.54 * h.release,
-        beardPuff: h.touch * 0.42,
+        hatSway: b * 0.42 - angle - 0.54 * h.release + (motion.native ? 0.7 * motion.c : 0),
+        beardPuff: h.touch * 0.42 + (motion.native ? 0.18 * motion.s : 0),
         mouth: react ? "o" : "flat",
         eyeL: blink ? "closed" : react ? "wide" : "open",
         eyeR: blink ? "closed" : react ? "wide" : "open",
-        sack: { x: 25, y: -5, s: 0.88, rot: 0.34 + b * 0.068 },
+        sack: { x: 25, y: -5, s: 0.88, rot: 0.34 + b * 0.068 + (motion.native ? 0.2 * motion.c : 0) },
       });
     if (i === 2)
       drawHelloKitty(g, {
@@ -1438,13 +1447,13 @@ function makePaint(i) {
         sy: s,
         rot: angle,
         armL: "hidden",
-        armR: "down",
+        armR: motion.native && motion.c > 0.15 ? "wave" : "down",
         legPose: "tiptoe",
         faceX: -0.74,
         faceY: 0.3,
-        bowRot: 0.52 + b * 0.13 + 0.22 * h.release,
+        bowRot: 0.52 + b * 0.13 + 0.22 * h.release + (motion.native ? 0.46 * motion.c : 0),
         eyeL: blink ? "closed" : "open",
-        eyeR: react ? "happy" : "open",
+        eyeR: blink ? "closed" : react ? "happy" : "open",
       });
     // Render the approved object above the fingers. Only the existing leaf, candy highlight and bow respond.
     const pulse = clamp(h.age / 0.122);
@@ -1459,11 +1468,11 @@ function makePaint(i) {
     const f = motion.pull,
       bob = motion.bob * f,
       rel = motion.settle;
-    const dx = [13.35, 14.96, 14.1][i] + 0.75 * (1 - f) + rel * 0.48,
-      cy = [0.78, 0.86, -1.81][i] + 0.37 * bob * f - 0.36 * rel;
+    const dx = [13.35, 14.96, 14.1][i] + 0.75 * (1 - f) + rel * 0.48 + (motion.sway || 0),
+      cy = [0.78, 0.86, -1.81][i] + 0.37 * bob * f - 0.36 * rel + (motion.lift || 0);
     const k = [0.259, 0.222, 0.249][i],
       a = -f * [0.14, 0.097, 0.118][i] + rel * 0.13 + 0.035 * motion.idle,
-      blink = rel > 0.45;
+      blink = motion.native ? motion.blink : rel > 0.45;
     const px = 5.16 + (1 - f) * 2.01,
       py = 7.37 - f * (i === 1 ? 2 : 0.6) + 0.32 * bob;
     g.save();
@@ -1757,7 +1766,7 @@ function makePaint(i) {
       ambient = m.speedWeight * m.bob * 0.1;
     const char = (x, y, r, u = 0, scale = 1) => {
       g.save();
-      g.translate(x - fx * 1.1, y - fy * 1.6 + 0.84 * m.idle);
+      g.translate(x - fx * 1.1 + (m.sway || 0), y - fy * 1.6 + 0.84 * m.idle + (m.lift || 0));
       g.scale(scale, scale);
       doll(i, 0, 0, r + 0.027 * m.idle, j, clamp(u + 0.047 * m.idle));
       g.restore();
@@ -1933,8 +1942,18 @@ function makePaint(i) {
     motion.dark = options.dark !== false;
     // Native themes have a finite eight-frame loop: idle motion belongs to
     // the character, never to the tip, press, drag, or contact animation.
-    motion.idle = options.nativePhase === undefined ? 0 : Math.sin(TAU * options.nativePhase);
-    if (options.nativePhase !== undefined) motion.wake = 0;
+    const loop =
+      options.nativePhase === undefined
+        ? null
+        : nativeLoop(options.nativePhase, z, j === 0 ? 2.15 : j === 3 || j === 4 ? 0.95 : 1.7);
+    motion.native = !!loop;
+    motion.blink = loop ? loop.blink : false;
+    motion.lift = loop ? loop.y : 0;
+    motion.sway = loop ? loop.x : 0;
+    motion.s = loop ? loop.s : 0;
+    motion.c = loop ? loop.c : 0;
+    motion.idle = 0;
+    if (loop) motion.wake = 0;
     g.save();
     try {
       g.translate(x, y);
