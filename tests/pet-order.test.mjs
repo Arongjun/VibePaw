@@ -45,7 +45,7 @@ test("desktop menu, in-app menu, and SKINS share capybara → naiwa → original
     assert.equal(html.includes(BANNED_DISPLAY_NAME), false, rel);
     assert.ok(html.indexOf('id="skin-picker"') < html.indexOf("menu-star-row"), `${rel} Star stays outside the skin grid`);
     assert.match(html, /给 VibePaw 点个 Star/);
-    assert.match(html, /<small>5款动态<\/small>/);
+    assert.match(html, /<small>7款动态<\/small>/);
   }
   const menu = read("src/pet-menu.html");
   assert.match(menu, /data-skin="naiwa"[^>]*title="切换为圣诞奶蛙（配套动态鼠标指针）"/);
