@@ -2464,7 +2464,14 @@ p, small, .bento-copy p { text-wrap: pretty; }
   transition: background .15s ease, color .15s ease, border-color .15s ease, transform .15s ease;
 }
 
-.dl-direct-btn:hover {
+.dl-direct-btn[aria-disabled="true"] {
+  color: var(--ink-muted);
+  background: var(--paper-soft);
+  border-color: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+.dl-direct-btn[href]:hover {
   background: linear-gradient(180deg, #fffaf3 0%, #ffebd4 100%);
   border-color: rgba(228, 104, 30, 0.52);
   color: #8f3909;

@@ -845,6 +845,7 @@ export function createCatLive(canvas) {
   let disposed = false;
   function frame(state) {
     if (disposed) return;
+    let drewKeyTap = false;
     const t = state.now ?? performance.now();
     for (const [label, at] of heldAt) {
       if (t - at > 3500) release(label);
@@ -1191,6 +1192,7 @@ export function createCatLive(canvas) {
         p.to.x = side === "R" ? Math.min(rawX, maxReach) : Math.max(rawX, maxReach);
       }
       if (show && !shieldHold && since < STRIKE) {
+        if (since > 0 && p.tapAt >= state.checkTapSince) drewKeyTap = true;
         const k = 1 - Math.pow(1 - Math.min(1, since / 64), 3);
         p.pos.lerpVectors(p.from, p.to, k);
         const peak = Math.max(p.from.y, p.to.y + 0.6);
@@ -1317,6 +1319,7 @@ export function createCatLive(canvas) {
     kbReveal.apply(show, dt);
     renderer.render(scene, camera);
     kbReveal.restore();
+    return drewKeyTap;
   }
 
   function dispose() {
