@@ -996,22 +996,21 @@ fn resolve_inplace_macos_bundle(exe_path: &std::path::Path) -> Option<std::path:
 }
 
 #[cfg(target_os = "macos")]
-fn relaunch_macos_bundle_and_quit(app: &AppHandle, bundle: &std::path::Path) {
-    let bundle_str = bundle.to_string_lossy().to_string();
-    let _ = std::process::Command::new("xattr")
-        .args(["-cr", &bundle_str])
-        .status();
-    let _ = std::process::Command::new("/bin/sh")
-        .args(["-c", "sleep 0.55; open -n \"$1\"", "_", &bundle_str])
-        .spawn();
-    if let Some(win) = app.get_webview_window("updater") {
-        let _ = win.hide();
-    }
-    let quit_app = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(220));
-        crate::hard_quit(&quit_app);
-    });
+fn spawn_macos_bundle_relaunch(bundle: &std::path::Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(include_str!("macos-relaunch.sh"))
+        .arg("vibepaw-relaunch")
+        .arg(std::process::id().to_string())
+        .arg("/usr/bin/open")
+        .arg(bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -1148,14 +1147,26 @@ pub async fn install_update(
             .and_then(|r| r.map_err(|e| e.to_string()));
 
             if inplace_res.is_ok() {
+                // The update is already on disk. If the handoff cannot be
+                // started, leave this instance open and tell the user how to relaunch.
+                if let Err(err) = spawn_macos_bundle_relaunch(&bundle) {
+                    eprintln!("[updater] could not start macOS relaunch helper: {err}");
+                    if let Ok(mut guard) = pending.0.lock() {
+                        guard.cached = None;
+                        guard.installing = false;
+                        guard.phase = None;
+                        guard.percent = None;
+                    }
+                    return Err("新版本已安装，但没能自动重启。请退出 VibePaw 后，从原来的安装位置重新打开。".to_string());
+                }
                 if let Ok(mut guard) = pending.0.lock() {
                     guard.cached = None;
-                    guard.installing = false;
-                    guard.phase = Some("restarting".to_string());
-                    guard.percent = Some(100);
                 }
                 emit_phase(&app, "restarting", Some(100), true);
-                relaunch_macos_bundle_and_quit(&app, &bundle);
+                if let Some(win) = app.get_webview_window("updater") {
+                    let _ = win.hide();
+                }
+                crate::hard_quit(&app);
                 return Ok(());
             } else if let Err(err) = inplace_res {
                 eprintln!(

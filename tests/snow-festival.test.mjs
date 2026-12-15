@@ -149,9 +149,9 @@ test("both automatic activities yield to power, motion, fullscreen, visibility, 
   assert.equal(e.trail.length, 0);
 });
 
-test("clock keeps 5/10/20/40 minute choices; sleigh has priority, bounded deferral and a full cooldown after a miss", () => {
+test("clock keeps 2/5/10/20/40 minute choices; sleigh has priority, bounded deferral and a full cooldown after a miss", () => {
   assert.equal(DEFAULT_SNOW_CONFIG.reindeerIntervalSec, 300);
-  for (const seconds of [300, 600, 1200, 2400]) {
+  for (const seconds of [120, 300, 600, 1200, 2400]) {
     const e = instance({ reindeerIntervalSec: seconds });
     const f = e.festival;
     assert.equal(f.flightAt, seconds);
@@ -183,7 +183,7 @@ test("clock keeps 5/10/20/40 minute choices; sleigh has priority, bounded deferr
   assert.equal(e.flight, null);
 });
 
-test("manual theatre borrows the paused workshop space without discarding it or allowing automatic events", () => {
+test("manual theatre borrows the paused workshop space without discarding it; flights go around the panel", () => {
   for (const os of ["windows", "macos"]) {
     const e = instance({}, os), f = e.festival;
     e.setConfig({ interactiveMode: true });
@@ -219,8 +219,13 @@ test("manual theatre borrows the paused workshop space without discarding it or 
     assert.deepEqual(state(), saved);
     f.flightAt = e.t;
     tick(e, 21);
+    assert.ok(e.flight?.automatic);
+    assert.equal(e.santaFlightCount, 1);
+    tick(e, 6);
     assert.equal(e.flight, null);
-    assert.equal(e.santaFlightCount, 0);
+    assert.ok(e.gifts.length > 0 && e.gifts.every(g => g.landed && Math.abs(g.x - w.x) >= 160));
+    assert.deepEqual(state(), saved);
+    tick(e, 40); // let the presents fade before borrowing the stage again
     assert.ok(e.trigger(action));
     e.setConfig({ interactiveMode: true });
     assert.equal(f.scene, null, "re-arming interaction pre-empts the manual performance");
@@ -355,4 +360,164 @@ test("the theatre rotates six friends across four acts; only successful starts a
   e.t = f.playAt;
   e.step(.02);
   assert.equal(f.scene.story, "pine", "an automatic slot does not repeat the manual act");
+});
+
+
+test("sleigh: use a clear shoulder or a higher route on busy desktops, never behind the app or in icon columns", () => {
+  for (const os of ["windows", "macos"]) for (const fps of [30, 60, 120]) {
+    const win = os === "windows";
+    for (const windows of [
+      [{ id: 7, x: 375, y: 68, w: 465, h: 684, zOrder: 0 }, { id: 8, x: 0, y: 296, w: 320, h: 384, zOrder: 1 }],
+      [{ id: 37, x: 0, y: 192, w: 1200, h: 560, zOrder: 0 }],
+    ]) {
+      const dock = win ? snap().dock : { x: 215, y: 728, w: 770, h: 66, side: "bottom", cornerRadius: 16 };
+      const e = instance({ christmasTreesEnabled: true, reindeerIntervalSec: 120 }, os, {
+        workAreaTop: win ? 0 : 28, scaleFactor: win ? 1.5 : 2, dock, windows,
+        interactionExclusions: [dock], occluders: [{ x: 870, y: 380, w: 230, h: 300 }],
+      });
+      e.t = e.festival.flightAt;
+      e.step(1 / fps);
+      const f = e.flight;
+      assert.ok(f?.automatic && f.release);
+      const first = f.release.site;
+      assert.ok(windows.length === 1 ? first.id === 37 : first.x < 355);
+      tick(e, f.release.at, fps);
+      assert.ok(e.gifts.length > 0 && e.gifts.length <= 3);
+      assert.equal(f.sent, e.gifts.length);
+      assert.equal(f.batchSize, 0);
+      assert.ok(e.gifts.every(g => g.site.fromX === first.x && g.site.fromY === first.fromY));
+      for (const g of e.gifts) {
+        assert.ok(g.site.x >= e.snowBounds.left + 26 && g.site.x <= e.snowBounds.right - 26);
+        assert.ok(g.site.base <= dock.y);
+      }
+      tick(e, 5, fps);
+      assert.equal(e.gifts.length, f.sent);
+      assert.ok(e.gifts.every(g => g.landed));
+    }
+  }
+});
+
+test("sleigh: defer briefly behind a maximized app or meteor, never replay a missed slot", () => {
+  const full = { windows: [{ id: 16, x: 0, y: 20, w: 1200, h: 732, zOrder: 0 }] };
+  const e = instance({}, "windows", full);
+  assert.equal(e.trigger("reindeer_now"), false);
+  e.t = e.festival.flightAt;
+  tick(e, 22);
+  assert.equal(e.santaFlightCount, 0);
+  e.syncSurfaces(snap({ tsMs: 78 }));
+  tick(e, 1);
+  assert.equal(e.flight, null);
+  e.t = e.festival.flightAt;
+  e._nextMeteor = e.t;
+  e._stepMeteor(.01);
+  tick(e, 1);
+  assert.equal(e.flight, null);
+  tick(e, .5);
+  assert.ok(e.flight?.automatic);
+  assert.equal(e.santaFlightCount, 1);
+});
+
+test("sleigh: recheck planned airspace and layout epoch before releasing a single batch", () => {
+  for (const change of [{ spaceSwitched: true }, { scaleFactor: 2 }, { interactionExclusions: [blocked] }]) {
+    const e = instance();
+    assert.ok(e.trigger("reindeer_now"));
+    const f = e.flight;
+    tick(e, f.release.at - .2);
+    e.syncSurfaces(snap({ tsMs: 55, ...change }));
+    tick(e, 1);
+    e.syncSurfaces(snap({ tsMs: 96 }));
+    tick(e, 5);
+    assert.equal(f.sent, 0);
+    assert.equal(e.gifts.length, 0);
+  }
+});
+
+test("sleigh: a rising snow ridge still catches a moving parcel after its visual floor shifts upward", () => {
+  const e = instance();
+  assert.ok(e.trigger("reindeer_now"));
+  tick(e, e.flight.release.at + .1);
+  const g = e.gifts.find(g => g.vx);
+  assert.ok(g);
+  const floor = e.dock.topY;
+  g.y = floor - 3;
+  g.vy = 80;
+  e.dock.pile.h.fill(12);
+  e._stepGifts(.02);
+  assert.ok(g.landed && g.y === floor - 12 && g.surfaceId === "dock");
+});
+
+test("theatre: fit the real gap between firs on shorter Docks and narrow taskbars without stealing icon columns", () => {
+  for (const os of ["windows", "macos"]) {
+    const win = os === "windows";
+    const dock = win ? { ...snap().dock, w: 960 } : { x: 205, y: 728, w: 550, h: 66, side: "bottom", cornerRadius: 16 };
+    const layout = { screenW: 960, dock, interactionExclusions: [dock], scaleFactor: win ? 1.5 : 2 };
+    const e = instance({ christmasTreesEnabled: true }, os, layout);
+    assert.equal(e.trees.length, 2);
+    const f = e.festival;
+    e.t = f.playAt;
+    e.step(.02);
+    const s = f.scene;
+    assert.ok(s && !s.manual && s.scale >= .72 && s.scale < 1);
+    const l = s.x - 216 * s.scale, r = s.x + 216 * s.scale;
+    assert.ok(l >= e.snowBounds.left + 6 && r <= e.snowBounds.right - 6);
+    assert.ok(e.trees.every(tree => tree.x + 54 <= l || tree.x - 54 >= r));
+    e.syncSurfaces(snap({ ...layout, tsMs: 50, occluders: [{ x: l + 1, y: dock.y - 4, h: 4, w: 1 }] }));
+    e.step(.02);
+    assert.equal(f.scene, null, "a new foreground occluder stops the act, not just the next one");
+  }
+});
+
+test("theatre: find an off-centre shoulder and respect pointer, paused panel and existing progress", () => {
+  for (const os of ["windows", "macos"]) {
+    const dock = os === "windows" ? { ...snap().dock, w: 1920 }
+      : { x: 240, y: 728, w: 1440, h: 66, side: "bottom", cornerRadius: 16 };
+    const e = instance({ christmasTreesEnabled: true }, os, { screenW: 1920, dock,
+      windows: [{ id: 7, x: 0, y: 150, w: 640, h: 610, zOrder: 0 }], interactionExclusions: [dock] });
+    e.setConfig({ interactiveMode: true });
+    assert.ok(e.trigger("snow_workshop"));
+    e.workshop.progress = .6;
+    e.setConfig({ interactiveMode: false });
+    const f = e.festival;
+    e.t = f.playAt;
+    e.step(.02);
+    assert.ok(f.scene && !f.scene.manual && e.workshopVisible);
+    assert.ok(f.scene.x - f.scene.scale * 216 >= e.workshop.x + 140);
+    e.pointerMove(f.scene.x, f.scene.y - 20);
+    assert.equal(f.scene, null);
+    assert.equal(e.workshop.progress, .6);
+    assert.equal(e.workshopVisible, true);
+    assert.equal(e.config.interactiveMode, false);
+  }
+});
+
+test("theatre: one brief second chance for a meteor or temporary blockage, no late queue or priority inversion", () => {
+  for (const meteor of [false, true]) {
+    const e = instance({}, "windows", meteor ? {} : { occluders: [blocked] });
+    const f = e.festival;
+    e.t = f.playAt;
+    if (meteor) { e._nextMeteor = e.t; e._stepMeteor(.01); }
+    e.step(.02);
+    assert.equal(f.scene, null);
+    assert.equal(f.nextShow, 0);
+    assert.equal(f.retryAt - e.t, meteor ? 1.5 : 12);
+    e.syncSurfaces(snap({ tsMs: 68 }));
+    tick(e, meteor ? 1.6 : 12.1);
+    assert.ok(f.scene && !f.scene.manual && f.scene.story === "chase");
+    assert.equal(f.retryAt, Infinity);
+  }
+  for (const stop of ["guard", "late", "sleigh", "blocked"]) {
+    const e = instance({}, "macos", { occluders: [blocked] });
+    const f = e.festival;
+    e.t = f.playAt;
+    e.step(.02);
+    const retry = f.retryAt;
+    if (stop !== "blocked") e.syncSurfaces(snap({ tsMs: 68 }));
+    if (stop === "guard") e.setEnvironment({ batterySaverActive: true });
+    if (stop === "sleigh") f.flightAt = retry + 5;
+    e.t = retry + (stop === "late" ? 1.2 : 0);
+    e.step(.02);
+    assert.equal(f.scene, null);
+    assert.equal(f.nextShow, 0);
+    assert.equal(f.retryAt, Infinity);
+  }
 });

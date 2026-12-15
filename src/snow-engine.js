@@ -7,7 +7,7 @@
  * 坐标：目标显示器局部逻辑像素，左上原点，Y 向下。
  */
 
-import { FestivalClock, canLand, parcelSite } from "./snow-festival.js";
+import { FestivalClock, canLand, parcelSite, planParcel } from "./snow-festival.js";
 
 export const COL_W = 3;
 export const GRAVITY = 900;
@@ -134,6 +134,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
   driftDepth: 24.0,
   snowOnWindows: true,
   snowOnDock: true,
+  externalDisplaySnow: false,
   garlandsEnabled: true,
   windowGarlands: false,
   garlandPreset: 0,
@@ -865,6 +866,7 @@ export class Pile {
     this.width = Math.max(COL_W, width);
     this.maxH = maxH;
     this.allowMoundGrowth = !!opts.allowMoundGrowth;
+    this.ledgeGrain = opts.ledgeGrain ?? null;
     this.n = Math.max(1, Math.ceil(this.width / COL_W));
     this.h = new Float64Array(this.n);
     this.caps = new Float64Array(this.n);
@@ -952,7 +954,18 @@ export class Pile {
       const dome = maxH * Math.sqrt(Math.max(0, t));
       // cos²(theta) progressively thins the cap down the shoulder.
       const normal = this.baseY ? 1 - this.baseY[i] / this.cornerRadius : 1;
-      this.caps[i] = this.cornerRadius ? Math.min(dome, Math.max(0, 0.82 * edgeDist)) * normal * normal : dome;
+      let cap = this.cornerRadius ? Math.min(dome, Math.max(0, 0.82 * edgeDist)) * normal * normal : dome;
+      // Fixed window-local relief, not a paint layer. The measured shoulder
+      // still decides where snow can stand; only its stable bed depth varies.
+      if (this.ledgeGrain !== null) {
+        const x = (i + 0.5) * this.pitch;
+        const phase = this.ledgeGrain;
+        const relief = clamp(0.76 + 0.15 * Math.sin(x * 0.029 + phase) +
+          0.10 * Math.sin(x * 0.054 - phase * 1.7) + 0.04 * Math.sin(x * 0.10 + phase), 0.49, 1);
+        const inner = clamp((edgeDist - 8) / 32, 0, 1);
+        cap *= 1 - (1 - relief) * inner;
+      }
+      this.caps[i] = cap;
     }
     this.version += 1;
   }
@@ -962,7 +975,11 @@ export class Pile {
   }
 
   capAt(i) {
-    if (this.gap[i] >= 0) return Math.min(this.caps[i], this.gap[i]);
+    if (this.gap[i] >= 0) {
+      const cap = this.caps[i], limit = Math.min(cap, this.gap[i]);
+      const blend = this.cornerBlend?.[i];
+      return blend > 0 ? limit + (cap - limit) * blend : limit;
+    }
     return this.caps[i];
   }
 
@@ -991,7 +1008,9 @@ export class Pile {
       if (i < 0 || i >= this.n || this.occ[i]) continue;
       const addAmt = amount * w;
       const nextH = this.h[i] + addAmt;
-      if (this.allowMoundGrowth && !this.inGap(i) && nextH >= this.caps[i] * 0.94) {
+      const taper = this.cornerBlend?.[i] > 0;
+      if (this.allowMoundGrowth && (!this.inGap(i) || taper) &&
+          nextH >= (taper ? this.capAt(i) : this.caps[i]) * 0.94) {
         const edgeDist = Math.min(i + 0.5, this.n - i - 0.5) * this.pitch;
         const wave = 0.72 + 0.28 * Math.sin(i * 0.045);
         const moundCeiling = this.maxH * (1.75 + 0.55 * wave);
@@ -1032,7 +1051,13 @@ export class Pile {
       const d = this.h[i] - this.h[i + 1];
       const ad = Math.abs(d);
       if (ad <= 1) continue;
-      const m = (ad - 1) * 0.3 * Math.sign(d);
+      let m = (ad - 1) * 0.3 * Math.sign(d);
+      if (this.ledgeGrain !== null) {
+        const to = m > 0 ? i + 1 : i;
+        const room = Math.max(0, this.capAt(to) - this.h[to]);
+        m = Math.sign(m) * Math.min(Math.abs(m), room);
+        if (Math.abs(m) < 0.001) continue;
+      }
       this.h[i] = clamp(this.h[i] - m, 0, this.capAt(i));
       this.h[i + 1] = clamp(this.h[i + 1] + m, 0, this.capAt(i + 1));
       changed = true;
@@ -1178,6 +1203,7 @@ export class SnowEngine {
     this.auroras = [];
     this.aurora = null;
     this.fullscreenActive = false;
+    this._fullscreenSurfaceHold = null;
     this.batterySaverActive = false;
     this.reducedMotion = false;
     this.spaceGraceUntilMs = 0;
@@ -1199,6 +1225,11 @@ export class SnowEngine {
     this._ledgeRelease = null;
     // Local chips never perturb future snowfall, tree, or gift RNG.
     this._chipRng = mulberry32(0xac1ce49);
+    this._calmRng = mulberry32(0x489ed4e9);
+    this._calmAt = 0;
+    this._calmCursor = 0;
+    this._dockSlipAt = 0;
+    this._dockSlipDir = -1;
     this._geometry = null;
     this.surfaceViewport = null;
     this._rng = mulberry32(0x51a07a11);
@@ -1363,7 +1394,8 @@ export class SnowEngine {
     this.pendingSurfaceShift = null;
     if (typeof payload.fullscreenActive === "boolean") this.setEnvironment({ fullscreenActive: payload.fullscreenActive });
     const nowMs = Number.isFinite(payload.tsMs) ? payload.tsMs : this._lastTsMs;
-    const oldDpr = this.surfaceViewport?.dpr;
+    const held = this._fullscreenSurfaceHold;
+    const oldDpr = held ? held.dpr : this.surfaceViewport?.dpr;
     const dt = this._lastTsMs ? Math.max(0.001, (nowMs - this._lastTsMs) / 1000) : 0.05;
     if (payload.spaceSwitched) this.spaceGraceUntilMs = nowMs + 1000;
     this._lastTsMs = nowMs;
@@ -1376,6 +1408,14 @@ export class SnowEngine {
       v.h = Math.max(80, payload.screenH);
       v.dpr = payload.scaleFactor;
     }
+    // A fullscreen snapshot naturally omits the desktop behind it. Retain
+    // its actual pile objects; only the backing canvas/viewport may change.
+    if (this.renderingPaused && this._geometry) {
+      this._fullscreenSurfaceHold ??= { dpr: oldDpr };
+      this._ledgeRelease = null;
+      return;
+    }
+    this._fullscreenSurfaceHold = null;
     const prevW = this.screenW;
     const prevH = this.screenH;
     if (Number.isFinite(payload.screenW)) this.screenW = Math.max(80, payload.screenW);
@@ -1387,7 +1427,7 @@ export class SnowEngine {
     this.festival.incomplete = !(payload.screenW > 0 && payload.screenH > 0) ||
       (payload.windows?.length ?? 0) >= MAX_WINDOW_SURFACES || (payload.occluders?.length ?? 0) >= MAX_OCCLUDERS;
     if (remap || payload.spaceSwitched) this.festival.epoch++;
-    if (remap || payload.spaceSwitched || this.festival.incomplete) this.festival.postpone(this);
+    if (remap || held || payload.spaceSwitched || this.festival.incomplete) this.festival.postpone(this);
     if (remap || payload.spaceSwitched || this.renderingPaused) this._ledgeRelease = null;
     if ((remap || payload.spaceSwitched || this.renderingPaused) && this.clumps.length) {
       for (const c of this.clumps) if (c.ledge) c.dead = true;
@@ -1402,18 +1442,18 @@ export class SnowEngine {
     this._syncShelfMask(this._geometry.dock);
     if (sizeChanged || !this.ground) this._rebuildGround();
     if (this.pointer && this.blocksInteractionAt(this.pointer.x, this.pointer.y)) this.cancelInteraction();
-    this._applyGeometry(this._geometry, dt, nowMs, remap);
+    this._applyGeometry(this._geometry, dt, nowMs, remap, !!held);
     // Even at 30 Hz, don't leave the old title-bar position on screen for an extra frame.
     if (payload.moving && !this.reducedMotion) this.geometryDirty = true;
   }
 
-  _applyGeometry({ windows, occluders, dock }, dt = 0, nowMs = 0, remap = false) {
+  _applyGeometry({ windows, occluders, dock }, dt = 0, nowMs = 0, remap = false, resumedFullscreen = false) {
     this.occluders = occluders;
     this.rects = normalizeRects(windows, this.occluders);
     const zById = new Map();
     for (const r of this.rects) if (r.kind === "window") zById.set(r.id, r.zOrder);
     const grace = !dt || nowMs < this.spaceGraceUntilMs;
-    const quiet = grace || remap || !this.config.enabled || this.renderingPaused || this.reducedMotion;
+    const quiet = grace || remap || resumedFullscreen || !this.config.enabled || this.renderingPaused || this.reducedMotion;
     let shed = null;
     let shake = null;
     const maxima = pileMaxima(this.config.driftDepth);
@@ -1435,6 +1475,7 @@ export class SnowEngine {
       }
       const dx = win.x - prev.x;
       const dy = win.y - prev.y;
+      if (dx || dy || z !== prev.z || win.h !== prev.h) prev.ledgeTouched = this.t;
       // A resize is not a drag, including resizing a window from its top/left grip.
       // A series of 1-device-pixel changes at high DPI must not leave a
       // stale right shoulder. Compare with the sampled span, not the last
@@ -1443,7 +1484,7 @@ export class SnowEngine {
         : Math.abs(win.w - prev.w) > 0.5;
       if (resized || prev.cornerRadius !== corner) {
         const made = this._makeWindow(win, maxima.window, corner);
-        if (remap || grace) made.pile.copyFrom(prev.pile);
+        if (remap || grace || resumedFullscreen) made.pile.copyFrom(prev.pile);
         else this._resizeLedge(prev, made, !quiet);
         // Keep detached chips and an in-progress shake alive across repeated resize packets.
         Object.assign(prev, made, { z, ledgeShake: null });
@@ -1522,6 +1563,11 @@ export class SnowEngine {
     return Number.isFinite(surf.z) ? surf.z : 0;
   }
 
+  /** Windows taskbar snow is above the chrome, not above foreground apps. */
+  pileZ(surf) {
+    return this.platform === "windows" && surf.kind === "dock" ? Infinity : this.surfaceZ(surf);
+  }
+
   surfaceById(id) {
     if (id == null) return null;
     for (const surf of this._surfs) if (surf.id === id) return surf;
@@ -1564,7 +1610,9 @@ export class SnowEngine {
     if (!this.config.enabled) return false;
     if (!SNOW_ACTIONS.includes(action)) return false;
     if (action === "snow_buddy_now") return this.festival.play(this);
-    if ((action === "reindeer_now" || action === "spawn_santa") && this.flight) return false;
+    if ((action === "reindeer_now" || action === "spawn_santa") &&
+        (this.flight || this.fullscreenActive || this.festival.hidden || this.festival.incomplete ||
+          this.festival.skyCovered(this))) return false;
     this.festival.postpone(this);
     switch (action) {
       case "reset_snow":
@@ -1629,6 +1677,8 @@ export class SnowEngine {
     for (const surf of this._surfs) if (surf !== this._ledgeRelease?.surf) surf.pile.relax();
     this._stepClumps(step);
     if (this._ledgeRelease) this._stepLedgeRelease(step);
+    if (this.platform === "windows" && this.t >= this._calmAt) this._settleWindowLedges();
+    if (this.platform === "macos" && this.t >= this._dockSlipAt) this._settleDockRims();
     this._stepBalls(step);
     if (this.night) this._stepNight(step);
     this._stepGifts(step);
@@ -2153,18 +2203,58 @@ export class SnowEngine {
   _applyGroundGap() {
     const pile = this.ground?.pile;
     if (!pile) return;
-    // Only the physical footprint blocks ground snow. A floating Dock's
-    // bottom clearance is NOT a second shelf, even with snowOnDock off.
-    const shelf = this.shelfMask;
+    // The flat centre still blocks ground snow, even where a floating
+    // Dock leaves a few pixels between its glass and the display's bottom.
+    const shelf = this.shelfMask, dock = this.dock;
     const blocked = shelf && shelf.y + shelf.h >= this.screenH - 0.01;
     const left = blocked ? shelf.x : 0;
     const right = blocked ? shelf.x + shelf.w : 0;
-    if (pile.blockLeft === left && pile.blockRight === right) return;
+    const floor = dock ? dock.topY + dock.h : 0;
+    const gap = this.screenH - floor;
+    // CoreDock's 16 is a placeholder. For the air under a corner, use
+    // a smaller radius than the upper shoulder, shrinking the safe opening.
+    const r = this.platform === "macos" && blocked && dock?.contactRadius > 0 && gap >= 0 && gap <= 12
+      ? dock.contactRadius * (dock.pile.estimated ? 0.75 : 1) : 0;
+    const openLeft = r > 0 && left > .5 && left === dock.x;
+    const openRight = r > 0 && right < this.screenW - .5 && Math.abs(right - dock.x - dock.w) < 1e-6;
+    const stamp = pile.cornerStamp;
+    if (pile.blockLeft === left && pile.blockRight === right && stamp &&
+        stamp.r === r && stamp.floor === floor && stamp.gap === gap &&
+        stamp.openLeft === openLeft && stamp.openRight === openRight) return;
     pile.blockLeft = left;
     pile.blockRight = right;
+    const width = r * .67;
+    const depth = Math.min(10, r * .65 + gap * .16);
+    pile.cornerStamp = { left, right, floor, gap, r, width, openLeft, openRight };
+    this.dockGroundCorners = openLeft || openRight ? pile.cornerStamp : null;
     pile.gap.fill(-1);
-    if (blocked) pile.setGapRange(left, right, 0, 0);
-    else pile.touch();
+    if (!this.dockGroundCorners && pile.cornerBlend) pile.cornerBlend = null;
+    if (!blocked) { pile.touch(); return; }
+    // Aligned with the existing 3px ground samples; there is no second
+    // pile to draw or new source of snow. A little soft ramp connects the
+    // left/right cuts to the shared bank instead of drawing white buttons.
+    const pitch = pile.pitch;
+    const ramp = Math.min(28, depth * 2.75);
+    const blend = this.dockGroundCorners
+      ? pile.cornerBlend ?? (pile.cornerBlend = new Float32Array(pile.n)) : null;
+    blend?.fill(0);
+    const start = Math.max(0, Math.floor((left - (openLeft ? ramp : 0)) / pitch));
+    const end = Math.min(pile.n, Math.ceil((right + (openRight ? ramp : 0)) / pitch));
+    for (let i = start; i < end; i++) {
+      const x = (i + 0.5) * pitch;
+      const edge = openLeft && x < left + width ? x - left :
+        openRight && x > right - width ? right - x : Infinity;
+      const inside = left <= x && x <= right;
+      if (!inside && (edge === Infinity || edge <= -ramp)) continue;
+      const t = clamp(edge / (width || 1), 0, 1);
+      const out = clamp(-edge / (ramp || 1), 0, 1);
+      if (edge < 0) {
+        pile.gap[i] = depth;
+        blend[i] = out * out * (3 - 2 * out);
+      } else pile.gap[i] = depth * (1 - t) * (1 - t * t);
+      pile.h[i] = Math.min(pile.h[i], pile.capAt(i));
+    }
+    pile.touch();
   }
 
   _syncShelfMask(dock) {
@@ -2270,7 +2360,11 @@ export class SnowEngine {
       inset,
       cornerRadius,
       z: 0,
-      pile: new Pile(width, maxH, { cornerRadius, inset }),
+      ledgeTouched: this.t,
+      pile: new Pile(width, maxH, {
+        cornerRadius, inset,
+        ledgeGrain: this.platform === "windows" ? ((Number(win.id) || 0) % 139) / 22 : null,
+      }),
     };
   }
 
@@ -2321,6 +2415,105 @@ export class SnowEngine {
     if (prev && (dx || dy)) this._carry("dock", dx, dy);
   }
 
+  _dockRimsEligible() {
+    return this.platform === "macos" && this.config.enabled && this.config.snowOnDock &&
+      !this.config.interactiveMode && !this.reducedMotion && !this.renderingPaused &&
+      !this.drag && !this.press && !this.festival.hidden && !this.festival.incomplete && !this.festival.nativeQuiet &&
+      this.dock?.pile.estimated && this._geometry?.dock?.side === "bottom";
+  }
+
+  _dockPowderClear(x, y, pad) {
+    return x - pad >= this.snowBounds.left && x + pad <= this.snowBounds.right &&
+      y - pad >= this.workAreaTop && !this.rects.some(r =>
+        x + pad > r.x && x - pad < r.x + r.w && y + pad > r.y && y - pad < r.y + r.h
+      );
+  }
+
+  _settleDockRims() {
+    this._dockSlipAt = this.t + 0.8;
+    if (!this._dockRimsEligible() || this.clumps.length > MAX_CLUMPS - 16) return;
+    const { pile, x: ox, topY } = this.dock;
+    if (pile.powderLo >= pile.supportLo) return;
+    for (const dir of [this._dockSlipDir, -this._dockSlipDir]) {
+      const a = dir < 0 ? pile.supportLo : pile.supportHi - 1;
+      // The little lip just uphill must already be loaded, not merely wet
+      // with a few new flakes hitting the bare estimated shoulder.
+      const i = a - dir * 2;
+      if (pile.occ[a] || pile.occ[i] || pile.inGap(i) ||
+          pile.h[i] < Math.max(2.25, pile.capAt(i) * 0.82) ||
+          pile.h[a] < Math.max(0.45, pile.capAt(a) * 0.62)) continue;
+      let made = 0;
+      const count = this.effectiveSaveBattery ? 1 : 3;
+      for (let j = 0; j < count; j++) {
+        const col = a - dir * (j + 1);
+        const h = pile.h[col];
+        if (pile.occ[col] || pile.inGap(col) || h < 1.6) continue;
+        const loss = Math.min(j === 0 ? 1.12 : 0.79, (h - 0.7) * (j === 0 ? 0.41 : 0.19));
+        if (loss <= 0.21) continue;
+        const size = j === 0 ? clamp(2.07 * Math.sqrt(loss), 1.58, 2.15)
+          : clamp(1.35 * Math.sqrt(loss), 0.82, 1.28);
+        const pad = Math.max(2.4, size * 1.5) + 0.25; // Whole tile plus anti-aliasing.
+        const edge = (dir < 0 ? col + 0.5 : pile.n - col - 0.5) * pile.pitch;
+        const x = ox + (dir < 0 ? edge : pile.width - edge);
+        const exitX = dir < 0 ? ox - pad : ox + pile.width + pad;
+        const depth = h - loss * 0.5;
+        const y = topY + Math.min(pile.contactY(edge) - depth, pile.contactY(edge + pad) - pad - 0.08);
+        if (!this._dockPowderClear(x, y, pad) ||
+            !this._dockPowderClear(exitX, topY + pile.cornerRadius / 2 - pad, pad)) continue;
+        pile.h[col] -= loss;
+        this.clumps.push({
+          x, y, prevY: y, size, vx: dir * 30, vy: 0, windowPowder: true,
+          ignoreId: "dock", ignoreUntil: Infinity, canSettle: true, sourceTopY: topY,
+          deposit: loss / KERNEL_WEIGHT,
+          dockSlip: { pile, col, dir, ox, topY, edge, pad, depth, epoch: this.festival.epoch, t: 0, span: 0.40 + j * 0.073 },
+        });
+        made++;
+      }
+      if (!made) continue;
+      pile.touch();
+      this._dockSlipDir = -dir;
+      this._dockSlipAt = this.t + (this.effectiveSaveBattery ? 4.4 : 2.65);
+      return;
+    }
+  }
+
+  _stepDockSlip(c, dt) {
+    const run = c.dockSlip;
+    const dock = this.dock;
+    const same = dock?.pile === run.pile && dock.x === run.ox && dock.topY === run.topY && this.festival.epoch === run.epoch;
+    const oldX = c.x, oldY = c.y;
+    const { pile, col, ox, topY, dir, pad } = run;
+    const u = Math.min(1, (run.t += dt) / run.span);
+    const k = u * (0.48 + 0.52 * u);
+    const edge = run.edge - (run.edge + pad) * k;
+    const x = ox + (dir < 0 ? edge : pile.width - edge);
+    // Use the inward extent of the sprite, not its center: even
+    // a whole flake at the steepest point stays outside the shallower glass.
+    const rim = (r) => Math.min(pile.contactY(clamp(r, 0, pile.width / 2)), pile.cornerRadius / 2);
+    const y = topY + Math.min(rim(edge) - run.depth * (1 - u), rim(edge + pad) - pad - 0.08);
+    if (!same || !this._dockRimsEligible() || !this._dockPowderClear(x, y, pad)) {
+      // Return unspent snow to the original column when it is still valid.
+      if (dock?.pile === pile && !pile.occ[col] && !pile.inGap(col)) {
+        const restore = Math.min(c.deposit * KERNEL_WEIGHT, Math.max(0, pile.capAt(col) - pile.h[col]));
+        if (restore > 0) { pile.h[col] += restore; pile.touch(); }
+      }
+      c.dead = true;
+      return;
+    }
+    c.x = x;
+    c.prevY = oldY;
+    c.y = y;
+    c.vx = dt > 0 ? (x - oldX) / dt : c.vx;
+    c.vy = dt > 0 ? (y - oldY) / dt : c.vy;
+    if (u === 1) {
+      // Once outside the whole corner, drop under the existing gravity pass.
+      c.dockSlip = null;
+      c.vx = dir * clamp(Math.abs(c.vx), 24, 57);
+      c.vy = clamp(c.vy, 12, 56);
+      c.dockFall = pad;
+    }
+  }
+
   /** Move everything resting on surface `id` along with it. */
   _carry(id, dx, dy) {
     if (!dx && !dy) return;
@@ -2358,6 +2551,63 @@ export class SnowEngine {
       tree.vy = -60;
     }
     for (const plow of this.plows) if (plow.surfaceId === id && plow.tip == null) this._tipPlow(plow);
+  }
+
+  _settleWindowLedges() {
+    // Probe a few shoulder cells, not every column or frame. No backlog, and
+    // manual rolling/shaking keeps its own physics and reserves its budget.
+    this._calmAt = this.t + 0.85;
+    if (!this.config.enabled || !this.config.snowOnWindows || this.config.interactiveMode ||
+        this.effectiveSaveBattery || this.reducedMotion || this.fullscreenActive ||
+        this.pendingSurfaceShift || this.drag || this.press || this._ledgeRelease ||
+        this.festival.hidden || this.festival.incomplete || this.festival.scene ||
+        this.clumps.length > MAX_CLUMPS - 16) return;
+    const n = this.windows.length * 2;
+    for (let j = 0; j < n; j++) {
+      const k = (this._calmCursor + j) % n;
+      const surf = this.windows[k >> 1];
+      if (this.t - surf.ledgeTouched < 0.95 || surf.w < 144 || surf.topY < this.workAreaTop + 6) continue;
+      if (this._settleShoulder(surf, k & 1 ? 1 : -1)) {
+        this._calmCursor = (k + 1) % n;
+        this._calmAt = this.t + 2.7 + 1.5 * this._calmRng();
+        break;
+      }
+    }
+  }
+
+  _settleShoulder(surf, dir) {
+    const { pile, topY } = surf;
+    const ox = surf.x + surf.inset;
+    const { left, right } = this.snowBounds;
+    const edge = dir < 0 ? surf.x : surf.x + surf.w;
+    if (edge < left - 1 || edge > right + 1 || topY >= this.screenH) return false;
+    const near = dir < 0 ? pile.supportLo : pile.supportHi - 1;
+    const first = near - dir * Math.max(1, Math.floor(7 / pile.pitch));
+    const rng = this._calmRng;
+    let settled = false;
+    for (let j = 0; j < 4; j++) {
+      const i = first - dir * j;
+      const cap = pile.capAt(i);
+      const h = pile.h[i];
+      if (pile.occ[i] || pile.inGap(i) || h < 3.4 || h < cap * 0.93) continue;
+      const x = ox + (i + 0.5) * pile.pitch;
+      const loss = Math.min(2.3, (h - 1.5) * (j === 1 ? 0.30 : 0.22));
+      const y = topY + (pile.baseY?.[i] ?? 0) - h + loss * 0.5;
+      if (x < left + 2 || x > right - 2 || y < this.workAreaTop + 1 ||
+          this.isOccluded(x, y, surf.z) || this.isOccluded(x, topY, surf.z)) continue;
+      if (loss < 0.45) continue;
+      const room = dir < 0 ? x - left : right - x;
+      pile.h[i] -= loss;
+      this.clumps.push({
+        x, y, prevY: y, size: clamp(Math.sqrt(loss) * 1.8, 1.3, 3.0),
+        vx: dir * Math.min(54 + 38 * rng(), room * 1.75), vy: -8 - rng() * 14,
+        ignoreId: surf.id, ignoreUntil: Infinity, canSettle: true, sourceTopY: topY,
+        ledge: surf, settledLedge: true, deposit: loss / KERNEL_WEIGHT,
+      });
+      settled = true;
+    }
+    if (settled) pile.touch();
+    return settled;
   }
 
   /** Break one tapered tuft from the trailing edge, never the entire snowbank.
@@ -2529,7 +2779,10 @@ export class SnowEngine {
       const col = Math.floor(local / surf.pile.pitch);
       if (col < 0 || col >= surf.pile.n || surf.pile.occ[col]) continue;
       const floor = surf.topY + (surf.pile.baseY?.[col] ?? 0);
-      if (this.isOccluded(x, floor - 1, this.surfaceZ(surf))) continue;
+      // Clip the hovered pixel, not the contact floor: the visible top of
+      // a ridge can still peek above a window's lower edge.
+      const z = this.surfaceZ(surf), pileZ = this.pileZ(surf);
+      if (this.isOccluded(x, pileZ === z ? floor - 1 : y, pileZ)) continue;
       const hh = surf.pile.h[col];
       if (y >= floor - hh - 14 && y <= floor + 6) return { surface: surf, col };
     }
@@ -2578,9 +2831,11 @@ export class SnowEngine {
     const right = Math.max(x0, x1) + padding;
     let collected = 0;
     const origin = surf.x + surf.inset;
+    const hiddenTaskbarSnow = this.pileZ(surf) !== this.surfaceZ(surf);
     for (let i = 0; i < surf.pile.n; i++) {
       const cx = origin + (i + 0.5) * surf.pile.pitch;
-      if (cx < left || cx > right || surf.pile.occ[i]) continue;
+      if (cx < left || cx > right || surf.pile.occ[i] ||
+          (hiddenTaskbarSnow && this.isOccluded(cx, y, Infinity))) continue;
       const take = surf.pile.h[i] * frac;
       surf.pile.h[i] = Math.max(0, surf.pile.h[i] - take);
       collected += take;
@@ -2669,7 +2924,15 @@ export class SnowEngine {
     const clumps = this.clumps;
     for (let i = 0; i < clumps.length; i++) {
       const c = clumps[i];
+      if (c.dockSlip) {
+        this._stepDockSlip(c, dt);
+        continue;
+      }
       stepClumpInPlace(c, dt, wind);
+      if (c.dockFall && (!this.config.snowOnDock || this.reducedMotion || !this._dockPowderClear(c.x, c.y, c.dockFall))) {
+        c.dead = true;
+        continue;
+      }
       if (c.y >= limit || (c.ledge && (this.reducedMotion || !this.config.enabled || !this.config.snowOnWindows ||
           c.x < this.snowBounds.left || c.x >= this.snowBounds.right ||
           this.isOccluded(c.x, c.y, c.ledge.z)))) {
@@ -2684,7 +2947,7 @@ export class SnowEngine {
       // Only real landed clumps contribute. The bonus cannot auto-build a
       // tier, and never diverts or duplicates the original physical snow.
       const w = this.workshop;
-      if (w && c.ledge && !this.fullscreenActive && w.progress < 1 && w.stage < 3) {
+      if (w && c.ledge && !c.settledLedge && !this.fullscreenActive && w.progress < 1 && w.stage < 3) {
         // Store powder as a bonus, never grow a ball until a real left stroke.
         w.powder = Math.min(0.55, w.powder + c.size * 1.6 / WORKSHOP_DISTANCE[w.stage]);
         w.assist = this.t;
@@ -3449,8 +3712,14 @@ export class SnowEngine {
       variant: Math.floor(random() * 4),
       random,
       glitter: mulberry32(seed ^ 0x9163ca28),
+      sent: 0,
       trailAcc: 0,
     };
+    const f = this.flight;
+    if (f.batchSize && !this.festival.busy(this)) {
+      f.release = planParcel(this, f, GIFT_SIZES[f.variant][1] * .4);
+      if (f.release) f.y = f.release.altitude;
+    }
     this.events.push("santa");
   }
 
@@ -3496,19 +3765,22 @@ export class SnowEngine {
           -f.dir * (10 + rand() * 26), 6 + rand() * 20, 0.9 + rand() * 0.5, k ? "#BEE8FF" : "#FFD873", 2 + rand() * 2, rand);
       }
     }
-    if (f.batchSize && !f.night && f.dir * (sleighX - f.dropAt) >= 0) {
+    if (f.batchSize && f.release && f.age >= f.release.at) {
       const count = f.batchSize;
-      f.batchSize = 0; // One opportunity. No retries over windows, icons or a changed layout.
-      if (f.withSanta && this.config.santaWithReindeer && !this.festival.busy(this)) {
-        const fan = count === 1 ? [0] : count === 2 ? [-23, 23] : [0, -48, 48];
-        for (const offset of fan) {
-          if (this.gifts.length >= MAX_GIFTS) break;
-          const site = parcelSite(this, f.dropAt, sleighY, offset);
+      f.batchSize = 0;
+      // Recheck at the actual release, never teleport to a new ledge or
+      // retry after a layout change. A slim opening may fit just one box.
+      const first = f.release.site;
+      if (this.config.santaWithReindeer && !this.festival.busy(this) && canLand(this, first, false)) {
+        for (const offset of [0, 48 * f.dir, -48 * f.dir]) {
+          if (this.gifts.length >= MAX_GIFTS || f.sent === count) break;
+          const site = parcelSite(this, first.x, first.fromY, offset);
           if (!site) continue;
-          const time = (30 + Math.sqrt(900 + 2 * GIFT_GRAVITY * (site.base - sleighY))) / GIFT_GRAVITY;
-          const gift = this._newGift(f.dropAt, sleighY, offset / time, -30, f.variant++ % 4, f.random);
+          const time = (30 + Math.sqrt(900 + 2 * GIFT_GRAVITY * (site.base - site.fromY))) / GIFT_GRAVITY;
+          const gift = this._newGift(site.fromX, site.fromY, offset / time, -30, f.variant++ % 4, f.random);
           gift.site = site;
           this.gifts.push(gift);
+          f.sent++;
         }
       }
     }
@@ -3570,13 +3842,21 @@ export class SnowEngine {
       gift.vy += GIFT_GRAVITY * dt;
       if (!gift.site) gift.vx += this.config.windBias * 28 * dt;
       gift.x += gift.vx * dt;
+      if (gift.site) {
+        const { fromX, x } = gift.site;
+        gift.x = clamp(gift.x, Math.min(x, fromX), Math.max(x, fromX));
+      }
       gift.y += gift.vy * dt;
       gift.rot += gift.rotVel * dt;
       if (gift.y > this.screenH + 60) {
         gift.dead = true;
         continue;
       }
-      const hit = this._sweep(gift.x, prevY, gift.y, true, null, null);
+      // A fanned-out parcel can move over a taller adjacent snow column
+      // between frames. Sweep the already-cleared descent, not just the
+      // final few pixels, so a rising ridge cannot swallow the present.
+      const above = gift.site && gift.vy > 0 ? gift.site.fromY : prevY;
+      const hit = this._sweep(gift.x, above, gift.y, true, null, null);
       if (!hit) continue;
       if (gift.site) {
         if (hit.surface.id !== gift.site.id) {

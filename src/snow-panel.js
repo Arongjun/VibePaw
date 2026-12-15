@@ -3,6 +3,9 @@
 
 import { DEFAULT_SNOW_CONFIG, clampSnowConfig, createSnowConfigQueue } from "./snow-engine.js";
 import { resolveSaveFailureLang, saveFailureLabel } from "./save-failure-copy.js";
+import { BUILT_IN_PET_IDS, applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
+import { resolveBootPetSelection } from "./default-pet.js";
+import { getSafeLocalStorage } from "./safe-storage.js";
 
 const T = window.__TAURI__;
 const INTERNALS = window.__TAURI_INTERNALS__;
@@ -87,9 +90,30 @@ const el = {
   volumeOut: document.getElementById("audio-volume-out"),
   avoid: document.getElementById("avoid-fullscreen"),
   battery: document.getElementById("save-battery"),
+  externalDisplay: document.getElementById("external-display-snow"),
 };
 
-document.body.classList.add("resolved-light");
+// Match the control center, without opening a pet-menu IPC channel or
+// persisting anything. A skin switch must not reset a tab or a live slider.
+function syncPetPaper() {
+  const storage = getSafeLocalStorage(window);
+  const { skin, activeCustomPetId } = resolveBootPetSelection(storage, BUILT_IN_PET_IDS);
+  let pet;
+  if (activeCustomPetId) {
+    try {
+      const pets = JSON.parse(storage.getItem("vibepaw.customPets"));
+      pet = pets.find(item => item?.id === activeCustomPetId);
+    } catch { /* Storage may change or become unavailable between reads. */ }
+  }
+  applyPetUiTheme(document.documentElement, getPetUiTheme(pet ? "custom" : skin, pet));
+}
+
+syncPetPaper();
+window.addEventListener("storage", ({ key }) => {
+  if (key === null || ["vibepaw.skin", "keypet.skin", "starpet.skin", "vibepaw.activeCustomPetId", "vibepaw.customPets"].includes(key)) {
+    syncPetPaper();
+  }
+});
 
 // Pure view state. Switching a tab must not send IPC, renew the play
 // timer, or interrupt a pending slider save.
@@ -272,6 +296,7 @@ function render() {
   setPressed(el.audio, !!state.audioEnabled);
   setPressed(el.avoid, !!state.avoidFullscreen);
   setPressed(el.battery, !!state.saveBattery);
+  setPressed(el.externalDisplay, !!state.externalDisplaySnow);
   setPressed(el.snowballs, !!state.snowballsEnabled);
   const workshop = document.getElementById("workshop-start");
   const note = document.getElementById("workshop-note");
@@ -280,6 +305,8 @@ function render() {
     : env.fullscreenActive ? "请先退出全屏应用。"
     : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
   const saving = state.saveBattery || env.effectiveSaveBattery || (env.batterySaverActive && state.autoBatterySaver);
+  const sleigh = document.querySelector('[data-action="reindeer_now"]');
+  if (sleigh) sleigh.disabled = !!nightBlocked;
   if (el.buddy && el.buddyNote) {
     const blocked = nightBlocked || (state.interactiveMode ? "结束玩雪后，可以看小剧场。"
       : saving ? "省电模式下，小剧场暂停。" : "");
@@ -328,7 +355,7 @@ function render() {
   markGroup(document.getElementById("plow-styles"), "plow", state.plowStyle);
 }
 
-const INTERVALS = [300, 600, 1200, 2400];
+const INTERVALS = [120, 300, 600, 1200, 2400];
 
 function nearestInterval(sec) {
   let best = INTERVALS[0];
@@ -426,6 +453,15 @@ function bindSlider(node, key, toValue = Number) {
 
 async function trigger(action) {
   if (!invoke) return;
+  if (action === "reindeer_now") {
+    if (!state.enabled || env.fullscreenActive || env.screenCaptureHide?.reason === "affinityFailed") return;
+    const requested = await invoke("snow_action", { action }).catch(() => false);
+    // Rust acknowledges dispatch, not a flight or a safe landing.
+    if (el.buddyNote) el.buddyNote.textContent = !requested ? "雪橇暂不可用，请稍后再试。"
+      : state.santaWithReindeer ? "已请求雪橇，空地充足时派礼。"
+      : "已请求雪橇，未搭载圣诞老人。";
+    return;
+  }
   if (action === "snow_buddy_now") {
     if (el.buddy?.disabled !== false) return;
     // Acknowledges dispatch only, not whether the scene has room to play.
@@ -471,6 +507,7 @@ bindToggle(el.interactive, "interactiveMode");
 bindToggle(el.audio, "audioEnabled");
 bindToggle(el.avoid, "avoidFullscreen");
 bindToggle(el.battery, "saveBattery");
+bindToggle(el.externalDisplay, "externalDisplaySnow");
 bindToggle(el.snowballs, "snowballsEnabled");
 bindToggle(el.santa, "santaWithReindeer");
 bindScreenCaptureToggle(

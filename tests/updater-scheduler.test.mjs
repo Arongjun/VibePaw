@@ -2,7 +2,13 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   AUTOSTART_SILENT_WINDOW_MS,
@@ -363,4 +369,46 @@ test("UpdateInfo.error structured classification and 10-minute available cache T
   assert.equal(shouldCheckOnMenuClick({ available: true, installing: true, checkedAt: 0 }, t0), false);
   assert.equal(shouldCheckOnMenuClick({ available: false, error: true }, t0), true);
   assert.equal(shouldCheckOnMenuClick({ available: false, error: false }, t0), true);
+});
+
+const macRelay = fileURLToPath(new URL("../src-tauri/src/macos-relaunch.sh", import.meta.url));
+
+test("macOS update relay waits out an actual departing process before requesting a bundle launch", {
+  skip: process.platform === "win32",
+  timeout: 8000,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "vibepaw-relay-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  // A recording stub stands in for LaunchServices, without launching any app.
+  const launcher = join(dir, "fixture launcher");
+  await writeFile(launcher, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o700 });
+  const departing = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  t.after(() => departing.stdin.end());
+  const retired = once(departing, "close");
+  const bundle = "/fixture/VibePaw Test & Space.app";
+  const relay = spawn("/bin/sh", [macRelay, String(departing.pid), launcher, bundle]);
+  let stdout = "";
+  relay.stdout.setEncoding("utf8");
+  relay.stdout.on("data", (data) => { stdout += data; });
+  const relaunched = once(relay, "close");
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.equal(departing.exitCode, null);
+  assert.equal(stdout, "", "the old half-second delay would have launched too early");
+  departing.stdin.end();
+  await retired;
+  const [code] = await relaunched;
+  assert.equal(code, 0);
+  assert.equal(stdout.trim(), "-n\n" + bundle);
+});
+
+test("macOS update relay refuses a PID that could identify a process group", {
+  skip: process.platform === "win32",
+}, async () => {
+  for (const pid of ["", "0", "00", "01", "-1", "41x"]) {
+    const relay = spawn("/bin/sh", [macRelay, pid, "/bin/false", "/fixture/never.app"]);
+    const [code] = await once(relay, "close");
+    assert.equal(code, 64);
+  }
 });

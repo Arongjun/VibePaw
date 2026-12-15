@@ -13,14 +13,7 @@
   <div class="sheet-chrome">
     <header class="topbar" data-tauri-drag-region>
       <div class="title-block" data-tauri-drag-region>
-        <svg class="seal" viewBox="0 0 32 32" aria-hidden="true">
-          <title>暖夜手账</title>
-          <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
-            <path transform="rotate(60 16 16)" d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
-            <path transform="rotate(-60 16 16)" d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
-          </g>
-        </svg>
+        <img class="brand-logo" src="logo.png" alt="" width="20" height="20" draggable="false" />
         <h1>冬日飘雪</h1>
       </div>
       <p class="state" id="snow-state" role="status">已关闭</p>
@@ -33,10 +26,22 @@
       <p class="save-error-banner-text" data-save-error-text></p>
     </div>
     <div class="tabs" id="snow-tabs" role="tablist" aria-label="雪景分区">
-      <button type="button" role="tab" id="tab-fall" aria-controls="pane-fall" aria-selected="true" tabindex="0">飘雪</button>
-      <button type="button" role="tab" id="tab-play" aria-controls="pane-play" aria-selected="false" tabindex="-1">玩雪</button>
-      <button type="button" role="tab" id="tab-decor" aria-controls="pane-decor" aria-selected="false" tabindex="-1">装饰</button>
-      <button type="button" role="tab" id="tab-settings" aria-controls="pane-settings" aria-selected="false" tabindex="-1">设置</button>
+      <button type="button" role="tab" id="tab-fall" aria-controls="pane-fall" aria-selected="true" tabindex="0">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><title>暖夜手账</title><path d="M8 1v14M6 2l2 2 2-2M6 14l2-2 2 2M2 4.5l12 7M2 7l2.5-1L4 3M12 13l-.5-3 2.5-1M2 11.5l12-7M2 9l2.5 1L4 13M12 3l-.5 3L14 7"/></svg>
+        飘雪
+      </button>
+      <button type="button" role="tab" id="tab-play" aria-controls="pane-play" aria-selected="false" tabindex="-1">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3.1"/><path d="M5.5 7c-3.1 1.7-3.4 7.5 2.5 7.5s5.6-5.8 2.5-7.5M1.5 7.5l2.6 2M14.5 7.5l-2.6 2M8 10v.1M8 12v.1"/></svg>
+        玩雪
+      </button>
+      <button type="button" role="tab" id="tab-decor" aria-controls="pane-decor" aria-selected="false" tabindex="-1">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 3.5 7h2.3L2 12h12l-3.8-5h2.3L8 1ZM8 12v3"/></svg>
+        装饰
+      </button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="pane-settings" aria-selected="false" tabindex="-1">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h2m4 0h6M2 12h6m4 0h2"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/></svg>
+        设置
+      </button>
     </div>
     </div>
     <div class="sheet-scroll">
@@ -68,8 +73,14 @@
         <button type="button" class="check is-on" id="snow-dock" aria-pressed="true" title="顶部或侧边任务栏不积雪，节日装饰会移到地面">底栏积雪</button>
       </section>
       <div class="actions quick">
-        <button type="button" class="action" data-action="snow_burst">暴雪爆发</button>
-        <button type="button" class="action" data-action="shake_off">摇落积雪</button>
+        <button type="button" class="action" data-action="snow_burst">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 9a3 3 0 1 1 1.1-5.8A4 4 0 0 1 12.5 5a2.1 2.1 0 0 1-.7 4H7M5 11l-1 2m5-2-1.5 3m4.5-3-1 2"/></svg>
+          暴雪爆发
+        </button>
+        <button type="button" class="action" data-action="shake_off">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="2.5" width="8" height="7" rx="1.5"/><path d="M1.5 4.5v3m13-3v3M5 12v.3M8 13v.5m3-1.5v.3"/></svg>
+          摇落积雪
+        </button>
       </div>
     </div>
 
@@ -183,19 +194,23 @@
           <button type="button" class="action" data-action="plow_now">出动铲雪车</button>
           <button type="button" class="action ghost" data-action="clear_snow">一键清雪</button>
         </div>
-        <h3>雪橇出现间隔</h3>
-        <div class="seg" id="reindeer-interval" role="radiogroup" aria-label="驯鹿雪橇出现间隔">
+        <h3>雪橇自动飞行间隔</h3>
+        <div class="seg" id="reindeer-interval" role="radiogroup" aria-label="驯鹿雪橇自动飞行间隔">
+          <button type="button" data-interval="120" role="radio" aria-checked="false">2 分</button>
           <button type="button" class="is-on" data-interval="300" role="radio" aria-checked="true">5 分</button>
           <button type="button" data-interval="600" role="radio" aria-checked="false">10 分</button>
           <button type="button" data-interval="1200" role="radio" aria-checked="false">20 分</button>
           <button type="button" data-interval="2400" role="radio" aria-checked="false">40 分</button>
         </div>
         <button type="button" class="check is-on wide" id="santa-enabled" aria-pressed="true">雪橇载圣诞老人</button>
+        <p class="hint">省电或减少动态时暂停自动飞行。圣诞老人只在空处派礼。</p>
       </details>
       <section class="card">
         <h2>护航与隐私</h2>
         <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏时暂停飘雪</button>
         <button type="button" class="check wide" id="save-battery" aria-pressed="false" title="省电时最多显示 140 片雪花">省电模式 · 30 帧 / 秒</button>
+        <button type="button" class="check wide" id="external-display-snow" aria-pressed="false" aria-describedby="external-display-snow-hint">外接屏飘雪</button>
+        <p class="hint" id="external-display-snow-hint">关闭只保留主屏飘雪。</p>
         <details id="desktop-icons-option" hidden>
           <summary>桌面图标留白</summary>
           <p class="hint">只在屏幕边缘留白，不读取图标位置或名称。</p>

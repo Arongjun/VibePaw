@@ -1870,6 +1870,11 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
         let webview = invoke.message.webview();
         let label = webview.label();
         let cmd = invoke.message.command();
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if label == snow::mirror::LABEL {
+            invoke.resolver.reject("secondary snow is a read-only view");
+            return true;
+        }
         let scoped_command = match cmd {
             "snow_get_state" => Some(SnowCmd::GetConfig),
             "snow_set_config" => Some(SnowCmd::UpdateConfig),
@@ -2984,6 +2989,27 @@ mod tests {
         assert!(status_json.get("agentToken").is_none());
         assert!(status_json.get("agent_token").is_none());
         assert!(status_json.get("token").is_none());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn secondary_snow_cannot_invoke_application_commands() {
+        use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+        let app = mock_builder()
+            .invoke_handler(restrict_snow_invokes(|_| panic!("secondary invoke reached the dispatcher")))
+            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let window = WebviewWindowBuilder::new(&app, snow::mirror::LABEL, WebviewUrl::default())
+            .build().unwrap();
+        for cmd in ["snow_get_state", "snow_set_hover_hit", "set_snow_interactive",
+                    "subscribe_snow_stream", "switch_pet_skin", "prepare_windows_cursor_recovery"] {
+            let error = get_ipc_response(&window, tauri::webview::InvokeRequest {
+                cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: serde_json::json!({}).into(),
+                headers: Default::default(), invoke_key: INVOKE_KEY.into(),
+            }).unwrap_err();
+            assert_eq!(error, "secondary snow is a read-only view");
+        }
     }
 
     #[test]

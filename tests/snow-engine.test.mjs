@@ -835,7 +835,7 @@ test("estimated Dock: transient snow slides down each shoulder and leaves no sta
   }
 });
 
-test("the Dock cutout admits the two upper snow arcs only; input and ground remain rectangular", () => {
+test("the shared Dock mask admits only the upper two arcs; input and central ground stay rectangular", () => {
   const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false, garlandsEnabled: false });
   const log = [], renderer = new SnowRenderer(recordingCtx(log), e, { atlas: {} });
   const dock = { x: 90.1, y: 674.25, w: 584.1, h: 80, side: "bottom", cornerRadius: 34 };
@@ -853,7 +853,9 @@ test("the Dock cutout admits the two upper snow arcs only; input and ground rema
       assert.ok(arcs.every(op => op[2] === dock.y + 34 && op[3] === 34));
     }
     assert.equal(e.blocksInteractionAt(dock.x + 12, dock.y + 2), true);
-    assert.equal(e.ground.pile.gap[Math.floor((dock.x + 12) / COL_W)], 0);
+    const lower = e.ground.pile.gap[Math.floor((dock.x + 12) / COL_W)];
+    assert.equal(lower > 0, open);
+    assert.equal(e.ground.pile.gap[Math.floor((dock.x + dock.w / 2) / COL_W)], 0);
   }
 });
 
@@ -2890,4 +2892,304 @@ test("passive shelf needs real painted snow and a held stroke, and leaves the ex
     assert.equal(player.move(packet(15, 750, [724, 725])), false, "stalled renderer");
     assert.equal(e.balls.length, 1);
   }
+});
+
+test("Windows taskbar snow sits behind foreground app bodies without deleting its pile", () => {
+  const e = stackEngine({ interactiveMode: true, snowballsEnabled: true,
+    christmasTreesEnabled: false, garlandsEnabled: false });
+  e.setPlatform("windows");
+  const dock = { x: 0, y: 744, w: 1200, h: 56, side: "bottom", cornerRadius: 0 };
+  const windows = [
+    { id: 7, x: 195, y: 90, w: 620, h: 682, zOrder: 0, cornerRadius: 4 },
+    { id: 9, x: 615, y: 170, w: 315, h: 586, zOrder: 2, cornerRadius: 8 },
+  ];
+  const popup = { x: 1000, y: 710, w: 90, h: 43, zOrder: 1 };
+  const sync = (tsMs, activeWindows, occluders) => e.syncSurfaces({
+    tsMs, screenW: 1200, screenH: 800, scaleFactor: 1.5,
+    dock, windows: activeWindows, occluders, interactionExclusions: [dock],
+  });
+  sync(1080, windows, [popup]);
+  const pile = e.dock.pile;
+  pile.h.fill(12);
+  pile.touch();
+  assert.equal(e.surfaceZ(e.dock), -Infinity, "leave existing object/collision priority intact");
+  assert.equal(e.pileZ(e.dock), Infinity);
+  const y = 738, ys = 746;
+  for (const x of [240, 750, 895, 1040]) assert.equal(e.hitTest(x, y), null);
+  for (const x of [140, 950, 1140]) assert.equal(e.hitTest(x, y)?.target, e.dock);
+  assert.equal(e.hitTest(140, ys), null, "the OS shelf below never becomes an input surface");
+  const log = [], renderer = new SnowRenderer(recordingCtx(log), e, { dpr: 1.5, atlas: {} });
+  renderer.setView(1200, 800, 1.5);
+  renderer.draw();
+  for (const r of [...windows, popup]) assert.ok(log.some(a =>
+    a[0] === "rect" && a[1] === r.x && a[2] === r.y && a[3] === r.w && a[4] === r.h));
+  const cx = x => Math.floor(x / pile.pitch);
+  assert.ok(e._roll(150, 950, y), "ordinary snow is still rollable after an app hides the middle");
+  assert.equal(pile.h[cx(410)], 12, "fast drag cannot scrape hidden snow");
+  assert.ok(pile.h[cx(180)] < 12, "exposed snow is still scraped");
+  const mass = pile.total();
+  sync(1140, [], []);
+  assert.strictEqual(e.dock.pile, pile);
+  assert.equal(pile.total(), mass, "reveal the same snow after the window closes");
+  assert.equal(e.hitTest(410, y)?.target, e.dock);
+  e.setPlatform("macos");
+  assert.equal(e.pileZ(e.dock), -Infinity, "leave macOS Dock priority and round-shoulder draw unchanged");
+});
+
+test("a broad Windows window keeps a fixed, uneven snowbank at saturation without thinning the measured shoulder", () => {
+  const make = (platform, id = 7) => {
+    const e = new SnowEngine({ enabled: true, driftDepth: 32 });
+    e.setPlatform(platform);
+    e.resize(1920, 1000);
+    e.syncSurfaces({
+      screenW: 1920, screenH: 1000, workAreaTop: 0, windows: [
+        { id, x: 12, y: 126, w: 1896, h: 770, cornerRadius: 8, zOrder: 0 },
+      ], occluders: [], dock: null, tsMs: 100,
+    });
+    return e;
+  };
+  const win = make("windows"), mac = make("macos");
+  const a = win.windows[0].pile, b = mac.windows[0].pile;
+  const inner = [...a.caps.slice(38, -38)];
+  assert.ok(Math.max(...inner) - Math.min(...inner) > 9, "too flat at 1900 CSS px");
+  const oldWin = new Pile(a.width, a.maxH, { cornerRadius: 8, inset: win.inset });
+  assert.deepEqual(a.baseY, oldWin.baseY, "do not change geometric support");
+  assert.deepEqual(a.caps.slice(0, 3), oldWin.caps.slice(0, 3), "keep the measured lip");
+  assert.deepEqual(a.caps, make("windows").windows[0].pile.caps);
+  assert.notDeepEqual(a.caps, make("windows", 169).windows[0].pile.caps);
+  assert.ok(b.caps[100] === b.caps[310], "macOS unchanged");
+  a.h.set(a.caps);
+  const full = a.total();
+  for (let frame = 0; frame < 90; frame++) a.relax();
+  assert.ok(Math.abs(a.total() - full) < 1e-8, "filled target columns never eat transferred snow");
+});
+
+test("calm Windows settlement peels off a little visible powder without losing mass or changing drag paths", () => {
+  const e = new SnowEngine({ enabled: true, driftDepth: 32, interactiveMode: false });
+  e.setPlatform("windows");
+  e.resize(1920, 1000);
+  const windows = [{ id: 7, x: 12, y: 126, w: 1896, h: 765, cornerRadius: 8, zOrder: 2 }];
+  const payload = { screenW: 1920, screenH: 1000, workAreaTop: 0, windows, occluders: [], dock: null, tsMs: 100 };
+  e.syncSurfaces(payload);
+  const p = e.windows[0].pile;
+  const kernelMass = SPREAD_KERNEL.reduce((sum, pair) => sum + pair[1], 0);
+  e.t = 2;
+  p.h.fill(.8);
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, 0, "thin bank does not shed");
+  p.h.set(p.caps);
+  const full = p.total();
+  e.windows[0].ledgeTouched = e.t;
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, 0, "motion earns a quiet period");
+  e.t += 1.2;
+  e.drag = {};
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, 0, "manual play owns the stage");
+  e.drag = null;
+  e.config.saveBattery = true;
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, 0, "save battery");
+  e.config.saveBattery = false;
+  e.rects.unshift({ x: 0, y: 80, w: 1920, h: 70, zOrder: 1, kind: "occluder" });
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, 0, "foreground windows cover the shoulders even with stale pile columns");
+  e.rects.shift();
+  e._settleWindowLedges();
+  assert.ok(e.clumps.length >= 2 && e.clumps.length <= 4);
+  assert.equal(e.clumps.some(c => !c.ledge || !c.settledLedge || c.ignoreId !== windows[0].id), false);
+  assert.ok(Math.abs(p.total() + kernelMass * e.clumps.reduce((n, c) => n + c.deposit, 0) - full) < 1e-8);
+  assert.ok(p.total() > full * .98, "retain the original bank");
+  assert.ok(e._calmAt >= e.t + 2.7, "bounded cadence");
+  const clump = e.clumps[0], y = clump.y;
+  for (let i = 0; i < 15; i++) e._stepClumps(1 / 60);
+  assert.ok(clump.y > y + 4, "particle follows the existing gravity path");
+  e.clumps = Array.from({ length: MAX_CLUMPS - 9 }, () => ({}));
+  e._settleWindowLedges();
+  assert.equal(e.clumps.length, MAX_CLUMPS - 9, "reserve room for normal effects");
+});
+
+test("fullscreen snapshots preserve desktop piles until fresh geometry returns", () => {
+  for (const platform of ["windows", "macos"]) {
+    const { e, win, lower, pile, sync } = ledgeScene(platform);
+    const dock = { x: 100, y: 590, w: 800, h: 60, side: "bottom", cornerRadius: 16 };
+    sync(1040, {}, { dock });
+    const dockPile = e.dock.pile;
+    const ground = e.ground.pile;
+    dockPile.add(Math.floor(dockPile.n / 2), 8);
+    ground.add(Math.floor(ground.n / 2), 8);
+    const frozen = [pile, dockPile, ground].map(p => Array.from(p.h));
+    sync(1080, {}, { fullscreenActive: true, dock: null, windows: [{ ...win, x: 0, y: 0, w: 1000, h: 650 }] });
+    sync(9020, {}, { fullscreenActive: true, dock: null, windows: [] });
+    assert.equal(e.renderingPaused, true);
+    assert.equal(e.windows.length, 2);
+    assert.equal(e.windows[0].pile, pile);
+    assert.deepEqual([e.windows[0].pile, e.dock.pile, e.ground.pile].map(p => Array.from(p.h)), frozen);
+    e.setEnvironment({ fullscreenActive: false });
+    sync(9060, { x: win.x + 30 }, { dock, windows: [{ ...win, x: win.x + 30 }, lower] });
+    assert.equal(e.windows[0].x, win.x + 30);
+    assert.deepEqual([e.windows[0].pile, e.dock.pile, e.ground.pile].map(p => Array.from(p.h)), frozen);
+    assert.equal(e.clumps.length, 0, "fullscreen and resume are not a window shake");
+    sync(9100, {}, { dock, windows: [lower] });
+    assert.ok(!e.windows.some(w => w.id === win.id), "removed windows cannot restore stale piles");
+  }
+});
+
+test("settled Mac Dock snow follows both safe shoulders and leaves no new stationary shelf", () => {
+  const kernel = SPREAD_KERNEL.reduce((sum, [, weight]) => sum + weight, 0);
+  for (const [dpr, height] of [[2, 81], [1.75, 55.5], [1, 45]]) {
+    for (const dir of [-1, 1]) {
+      const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false });
+      const dock = { x: 139, y: 880 - height, w: 1105.5, h: height, side: "bottom", cornerRadius: 16 };
+      e.syncSurfaces({ screenW: 1470, screenH: 894, scaleFactor: dpr, dock });
+      const p = e.dock.pile;
+      e._dockSlipDir = dir;
+      p.h.fill(0.25, p.supportLo, p.supportHi);
+      const thin = p.total();
+      e._settleDockRims();
+      assert.equal(e.clumps.length, 0);
+      assert.equal(p.total(), thin);
+      p.h.set(p.caps);
+      const bank = p.total();
+      e._settleDockRims();
+      assert.ok(e.clumps.length >= 2 && e.clumps.length <= 3, "release a pinch from the standing bank");
+      assert.ok(Math.abs(bank - p.total() - kernel * e.clumps.reduce((sum, c) => sum + c.deposit, 0)) < 1e-8);
+      assert.ok(bank - p.total() < 3 && e._dockSlipAt >= e.t + 2.5);
+      assert.equal(e._dockSlipDir, -dir);
+      const first = e.clumps[0], y0 = first.y;
+      let crossed = false;
+      for (let i = 0; i < 31; i++) {
+        e._stepClumps(1 / 60);
+        for (const c of e.clumps) {
+          const { dockSlip: slip } = c;
+          if (!slip) continue;
+          const edge = dir < 0 ? c.x - dock.x : dock.x + dock.w - c.x;
+          if (edge > p.powderLo * p.pitch && edge < p.supportLo * p.pitch) crossed = true;
+          const inward = Math.max(0, edge + slip.pad);
+          assert.ok(c.y + slip.pad <= dock.y + Math.min(p.contactY(inward), p.cornerRadius / 2) + 1e-8, "entire sprite stays outside the glass");
+        }
+      }
+      assert.ok(crossed, "not just a new flake dropping vertically: standing snow traverses the empty shoulder");
+      assert.ok(first.dockFall && first.y > y0 + 13, "release continues into gravity beyond the real edge");
+      assert.equal(p.h.slice(0, p.supportLo).some(Boolean), false);
+      assert.equal(p.h.slice(p.supportHi).some(Boolean), false);
+      assert.ok(e.blocksInteractionAt(dock.x + 8, dock.y + 2), "the paint path never changes input shape");
+    }
+  }
+});
+
+test("Dock shoulder runoff is bounded and fails closed on hidden, moved, or unmeasured surfaces", () => {
+  const dock = { x: 110, y: 630, w: 680, h: 67, side: "bottom", cornerRadius: 16 };
+  const setup = (platform = "macos", patch = {}) => {
+    const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false });
+    e.setPlatform(platform);
+    e.syncSurfaces({ screenW: 900, screenH: 703, scaleFactor: 2, dock: {...dock, ...patch} });
+    if (e.dock) e.dock.pile.h.set(e.dock.pile.caps);
+    return e;
+  };
+  for (const e of [setup("windows"), setup("macos", { side: "left" }), setup("macos", { cornerRadius: 22 })]) {
+    e._settleDockRims();
+    assert.equal(e.clumps.length, 0);
+  }
+  for (const configure of [
+    (e) => e.setEnvironment({ reducedMotion: true }),
+    (e) => { e.festival.hidden = true; },
+    (e) => { e.setConfig({ interactiveMode: true }); },
+    (e) => { e.rects.push({ x: 0, y: 595, w: 900, h: 104, zOrder: 1 }); },
+    (e) => { e.clumps = Array.from({ length: MAX_CLUMPS - 10 }, () => ({})); },
+  ]) {
+    const e = setup();
+    configure(e);
+    const before = e.clumps.length, mass = e.dock.pile.total();
+    e._settleDockRims();
+    assert.equal(e.clumps.length, before);
+    assert.equal(e.dock.pile.total(), mass);
+  }
+  const e = setup();
+  const p = e.dock.pile, mass = p.total();
+  e._settleDockRims();
+  assert.ok(e.clumps.length > 0 && p.total() < mass);
+  e.syncSurfaces({ tsMs: 10, screenW: 900, screenH: 703, scaleFactor: 2, dock: {...dock, x: dock.x + 4} });
+  e._stepClumps(1 / 60);
+  assert.equal(e.dock.pile, p);
+  assert.equal(e.clumps.length, 0);
+  assert.ok(Math.abs(p.total() - mass) < 1e-8, "cancelled transit returns snow to the remaining bed");
+});
+
+
+test("Mac Dock ground corners continue the same pile, taper both ends and keep the central shelf input opaque", () => {
+  for (const dpr of [1, 1.75, 2]) {
+    const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false, garlandsEnabled: false });
+    const dock = { x: 115.25, y: 630, w: 668.5, h: 67, side: "bottom", cornerRadius: 16 };
+    const sync = (tsMs, extra = {}) => {
+      e.syncSurfaces({ tsMs, screenW: 900, screenH: 703, scaleFactor: dpr, dock: { ...dock, ...extra } });
+    };
+    sync(1);
+    const p = e.ground.pile, near = e.dockGroundCorners;
+    const at = x => Math.floor(x / p.pitch);
+    const cap = x => p.capAt(at(x));
+    assert.ok(near.openLeft && near.openRight && near.r < e.dock.contactRadius);
+    for (let run = 0; run < 6; run++) for (let i = 0; i < p.n; i++) p.add(i, 30);
+    const right = dock.x + dock.w;
+    for (const [x, dir] of [[dock.x, 1], [right, -1]]) {
+      const shallow = cap(x + dir * 3), tip = cap(x + dir * 8);
+      assert.ok(shallow > tip && tip > 0 && shallow <= 10);
+      assert.ok(p.h[at(x + dir * 8)] > 0);
+      // Saturation used to expose a near-vertical wall at the seam between
+      // a growing mound and the fixed-depth corner. Its rise must be shared
+      // across the neighbouring ground columns, not one discontinuity.
+      for (let u = -33; u < -2; u += COL_W) {
+        const i = at(x + dir * u);
+        assert.ok(Math.abs(p.h[i] - p.h[i + dir]) < 12,
+          `continuous ramp at ${x + dir * u}`);
+      }
+      assert.equal(cap(x + dir * 30), 0);
+      assert.equal(p.h[at(x + dir * 30)], 0);
+      assert.ok(e.blocksInteractionAt(x + dir * 3, 701));
+      assert.equal(e.hitTest(x + dir * 3, 701), null);
+    }
+    // No lower mixed clip for the rest of the scene. Only after the two
+    // main draw bands are restored does the 1× ground outline fill twice.
+    const log = [], ren = new SnowRenderer(recordingCtx(log), e, { atlas: {}, dpr });
+    ren.setView(900, 703, dpr);
+    ren.draw();
+    assert.equal(log.filter(v => v[0] === "clip").length, 3);
+    const arcs = log.filter(v => v[0] === "arc");
+    assert.equal(arcs.length, 4);
+    assert.ok(arcs.slice(2).every(([, x, y, r]) => r === near.r && y === near.floor - r));
+    assert.equal(cap((dock.x + right) / 2), 0);
+    const sample = p.h[at(right - 2.5)];
+    sync(4);
+    assert.equal(e.dockGroundCorners, near, "identical geometry does not rebuild the taper");
+    assert.equal(p.h[at(right - 2.5)], sample);
+    sync(8, { x: -12 });
+    assert.equal(e.dockGroundCorners?.openLeft, false, "no invented arc at a screen-cut edge");
+    assert.equal(e.ground.pile, p);
+    e.setConfig({ snowOnDock: false });
+    assert.equal(e.dockGroundCorners, null);
+    assert.equal(p.capAt(20), 0);
+  }
+});
+
+test("Mac Dock upper lips are connected to loaded snow without making the inferred shoulder interactive", () => {
+  const e = new SnowEngine({ enabled: true, christmasTreesEnabled: false });
+  const dock = { x: 115, y: 628, w: 670, h: 69, side: "bottom", cornerRadius: 16 };
+  e.syncSurfaces({ tsMs: 1, screenW: 900, screenH: 703, scaleFactor: 2, dock });
+  const p = e.dock.pile;
+  const ops = () => {
+    const log = [];
+    buildPilePaths(p, { body: recordingCtx(log) });
+    return log;
+  };
+  p.h.fill(.3, p.supportLo, p.supportHi);
+  assert.equal(ops().filter(([op]) => op === "moveTo").length, 1, "light dust does not grow a standalone white edge");
+  p.h.set(p.caps);
+  const draw = ops();
+  const [bed, left, right] = draw.filter(([op]) => op === "moveTo");
+  assert.equal(bed[1], p.supportLo * p.pitch);
+  assert.ok(left[1] < bed[1] - 5 && right[1] > p.width - bed[1] - 5);
+  assert.ok(draw.some(([op, cx, cy, x]) => op === "quadraticCurveTo" && Math.abs(x - (p.width - left[1])) < 1e-8));
+  assert.equal(e._sweep(dock.x + left[1], dock.y - 10, dock.y + 4, true, null, null), null);
+  assert.equal(e.hitTest(dock.x + left[1], dock.y + 1), null);
+  assert.ok(e.blocksInteractionAt(dock.x + left[1], dock.y + 1));
 });

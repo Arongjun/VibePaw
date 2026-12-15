@@ -29,6 +29,8 @@ use native::SiblingHandle;
 type SiblingHandle = usize;
 
 mod dock_drag;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod mirror;
 
 const CONFIG_LIMIT: usize = 16 * 1024;
 const MAX_WINDOWS: usize = 24;
@@ -209,6 +211,7 @@ pub struct SnowSceneConfig {
     pub drift_depth: f64,
     pub snow_on_windows: bool,
     pub snow_on_dock: bool,
+    pub external_display_snow: bool,
     pub garlands_enabled: bool,
     pub window_garlands: bool,
     pub garland_preset: i32,
@@ -241,6 +244,7 @@ impl Default for SnowSceneConfig {
             drift_depth: 24.0,
             snow_on_windows: true,
             snow_on_dock: true,
+            external_display_snow: false,
             garlands_enabled: true,
             window_garlands: false,
             garland_preset: 0,
@@ -275,6 +279,7 @@ pub struct SnowSceneConfigPatch {
     pub drift_depth: Option<f64>,
     pub snow_on_windows: Option<bool>,
     pub snow_on_dock: Option<bool>,
+    pub external_display_snow: Option<bool>,
     pub garlands_enabled: Option<bool>,
     pub window_garlands: Option<bool>,
     pub garland_preset: Option<f64>,
@@ -756,6 +761,7 @@ struct OverlayInstance<W = WebviewWindow> {
     applied_native: Option<NativeState>,
     poll: Option<std::thread::JoinHandle<()>>,
     guard: Option<std::thread::JoinHandle<()>>,
+    mirror: Option<std::thread::JoinHandle<()>>,
 }
 
 struct Lifecycle<W = WebviewWindow> {
@@ -767,6 +773,8 @@ struct Lifecycle<W = WebviewWindow> {
 pub struct SnowState {
     lifecycle: Mutex<Lifecycle>,
     inner: Mutex<Inner>,
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    mirror: Mutex<mirror::Store>,
 }
 
 impl SnowState {
@@ -787,6 +795,8 @@ impl SnowState {
                 sibling_levels: SiblingLevels::default(),
             }),
             inner: Mutex::new(Inner::new(config)),
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            mirror: Mutex::new(mirror::Store::default()),
         }
     }
 }
@@ -1162,6 +1172,11 @@ fn apply_json_field(cfg: &mut SnowSceneConfig, key: &str, value: &Value) {
                 cfg.snow_on_dock = flag;
             }
         }
+        "externalDisplaySnow" => {
+            if let Some(flag) = value.as_bool() {
+                cfg.external_display_snow = flag;
+            }
+        }
         "garlandsEnabled" => {
             if let Some(flag) = value.as_bool() {
                 cfg.garlands_enabled = flag;
@@ -1287,6 +1302,9 @@ pub(crate) fn apply_patch(base: &SnowSceneConfig, patch: &SnowSceneConfigPatch) 
     }
     if let Some(flag) = patch.snow_on_dock {
         cfg.snow_on_dock = flag;
+    }
+    if let Some(flag) = patch.external_display_snow {
+        cfg.external_display_snow = flag;
     }
     if let Some(flag) = patch.garlands_enabled {
         cfg.garlands_enabled = flag;
@@ -2118,6 +2136,16 @@ fn start_threads(
         .map_err(|err| err.to_string())?;
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = Some(guard.thread().clone());
     overlay.guard = Some(guard);
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let mirror_app = app.clone();
+        let mirror_state = Arc::clone(state);
+        // If a secondary presentation worker cannot be created, the
+        // original overlay still works with no new privileges.
+        overlay.mirror = std::thread::Builder::new()
+            .name("snow-secondary".into())
+            .spawn(move || mirror::worker(mirror_app, mirror_state, gen)).ok();
+    }
     Ok(())
 }
 
@@ -2198,6 +2226,7 @@ fn create_overlay(
         applied_native: None,
         poll: None,
         guard: None,
+        mirror: None,
     };
     let ready = {
         let mut inner = lock(state);
@@ -2235,6 +2264,8 @@ fn end_overlay<R: tauri::Runtime, W: OverlayWindow>(
     dock_drag::set_lane(None);
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
     *POLL_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    mirror::shutdown(state);
     let closed = retire_overlay(app, life, created_generation, reason != EndReason::Destroyed);
     emit_state(app, state, true, true, Some(streams));
     closed
@@ -2366,14 +2397,14 @@ fn retire_overlay<W: OverlayWindow>(
     let overlay = life.overlay.take().expect("matching overlay is present");
     life.retiring = Some(retirement_barrier(
         wait_for_window.then_some(overlay.destroyed),
-        [overlay.poll, overlay.guard],
+        [overlay.poll, overlay.guard, overlay.mirror],
     ));
     restored
 }
 
-fn retirement_barrier(
+fn retirement_barrier<const N: usize>(
     destroyed: Option<watch::Receiver<bool>>,
-    workers: [Option<std::thread::JoinHandle<()>>; 2],
+    workers: [Option<std::thread::JoinHandle<()>>; N],
 ) -> watch::Receiver<bool> {
     let (did_retire, retired) = watch::channel(false);
     for worker in workers.iter().flatten() {
@@ -2567,6 +2598,19 @@ fn commit_shared_lifecycle<W: OverlayWindow>(
                 save(&disk)?;
             }
         }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        let mirror_changed = {
+            let was = mirror::wanted(&previous);
+            let now = mirror::wanted(&next);
+            if was && !now {
+                // Commit runs on the native UI thread. Never leave the other
+                // HWND visible until the sampler's next heartbeat.
+                mirror::shutdown(state);
+            } else if retry_capture || !next.enabled {
+                mirror::hide_for_transition(state);
+            }
+            was != now
+        };
         let gen = {
             let mut inner = lock(state);
             if old_trail != next_trail || (old_trail.enabled && previous_mode != next_mode) {
@@ -2596,6 +2640,12 @@ fn commit_shared_lifecycle<W: OverlayWindow>(
             };
             inner.generation
         };
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        if mirror_changed {
+            if let Some(worker) = life.overlay.as_ref().and_then(|overlay| overlay.mirror.as_ref()) {
+                worker.thread().unpark();
+            }
+        }
         let transition = if enabling {
             create(life, gen).map_err(|err| {
                 let cleanup = end_overlay(app, state, life, gen, EndReason::Failed);
@@ -3239,8 +3289,40 @@ fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
         let Some(interval) = current_interval(&state, gen, started) else {
             break;
         };
-        std::thread::park_timeout(interval.saturating_sub(started.elapsed()));
+        let scanned = started.elapsed();
+        let remaining = interval.saturating_sub(scanned);
+        #[cfg(target_os = "windows")]
+        if !remaining.is_zero()
+            && precise_drag_fallback(&lock(&state), Instant::now(), interval, scanned)
+            && crate::input::dock_primary_held()
+        {
+            // A confirmed short drag deadline otherwise waits a whole Windows
+            // timer quantum (a 16ms park can take 31ms). Leave the idle and
+            // power-saving paths interruptible, with no system timer change.
+            std::thread::sleep(remaining);
+            continue;
+        }
+        std::thread::park_timeout(remaining);
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn precise_drag_fallback(inner: &Inner, now: Instant, interval: Duration, scanned: Duration) -> bool {
+    // A busy scan keeps the old backoff; don't accelerate costly enumerations.
+    if scanned > Duration::from_millis(2) || !matches!(interval, DRAG_INTERVAL | LIVE_DRAG_INTERVAL)
+        || !inner.active || !inner.config.enabled || !inner.config.snow_on_windows
+        || inner.watchdog.interactive || inner.watchdog.capture || inner.fs_hidden
+        || inner.last_sample.fullscreen || inner.last_sample.reduced_motion
+        || save_battery_active(inner)
+    { return false; }
+    let s = &inner.surfaces;
+    let Some(grip) = s.title_grip else { return false };
+    let Some(w) = inner.last_sample.windows.first() else { return false };
+    let fg = inner.last_sample.foreground;
+    fg.pid != 0 && fg.pid == w.owner_pid && fg.window == w.id
+        && grip.visible(w, &inner.last_sample.occluders, now)
+        && (s.drag_until.is_some_and(|t| now + DRAG_BOOST - GRIP_WARMUP < t)
+            || s.grip_until.is_some_and(|t| now < t))
 }
 
 fn save_battery_active(inner: &Inner) -> bool {
@@ -4543,6 +4625,44 @@ mod tests {
             f.bank(mv,430.,871.,true);
             assert!(f.flush_bank().is_empty(),"no re-entry {case}");
         }
+    }
+
+    #[test]
+    fn precise_drag_wait_requires_live_foreground_grip_and_normal_power() {
+        let f = bank_fixture(false);
+        let mut i = lock(&f.state);
+        let now = Instant::now();
+        let mut w = i.last_sample.windows.first().cloned().unwrap_or(SnowWindowDto {
+            id: 7, owner_pid: 30, z_order: 0, x: 10., y: 40., w: 260., h: 260.,
+            corner_radius: None,
+        });
+        w.z_order = 0;
+        i.last_sample.windows = vec![w.clone()];
+        i.last_sample.occluders = vec![SnowOccluderDto {
+            z_order: 0, x: w.x, y: w.y, w: w.w, h: w.h,
+        }];
+        i.last_sample.foreground = Foreground { pid: w.owner_pid, window: w.id };
+        i.surfaces.title_grip = Some(TitleGrip {
+            id: w.id, pid: w.owner_pid, z: 0, dx: 80., dy: 12., until: now + TITLE_GRIP_LIMIT,
+        });
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO), "no active movement or warmup");
+        i.surfaces.grip_until = Some(now + GRIP_WARMUP);
+        assert!(precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO));
+        assert!(precise_drag_fallback(&i, now, LIVE_DRAG_INTERVAL, Duration::ZERO));
+        assert!(!precise_drag_fallback(&i, now, Duration::from_millis(50), Duration::ZERO));
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::from_millis(3)));
+        assert!(!precise_drag_fallback(&i, now + GRIP_WARMUP, DRAG_INTERVAL, Duration::ZERO));
+        i.config.save_battery = true;
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO));
+        i.config.save_battery = false;
+        i.last_sample.fullscreen = true;
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO));
+        i.last_sample.fullscreen = false;
+        i.last_sample.foreground.pid += 1;
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO));
+        i.last_sample.foreground.pid = w.owner_pid;
+        i.surfaces.title_grip = None;
+        assert!(!precise_drag_fallback(&i, now, DRAG_INTERVAL, Duration::ZERO));
     }
 
     #[test]
@@ -5911,6 +6031,29 @@ mod tests {
     }
 
     #[test]
+    fn secondary_snow_is_an_independent_persisted_setting_and_off_on_older_configs() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("snow-scene.json");
+        std::fs::write(&config, r#"{"enabled":true,"snowOnDock":false}"#).unwrap();
+        let baseline = load_config_at(&config);
+        assert!(baseline.enabled && !baseline.snow_on_dock && !baseline.external_display_snow);
+        let (on, commit) = config_request(&json!({"patch":{"externalDisplaySnow":true},"commit":true}).into()).unwrap();
+        assert!(commit);
+        let enabled = apply_patch(&baseline, &on);
+        assert!(enabled.enabled && !enabled.snow_on_dock && enabled.external_display_snow);
+        save_config_at(&config, &enabled).unwrap();
+        let readback = load_config_at(&config);
+        assert!(readback.external_display_snow);
+        assert_eq!(serde_json::to_value(&readback).unwrap()["externalDisplaySnow"], true);
+        let (off, _) = config_request(&json!({"externalDisplaySnow":false}).into()).unwrap();
+        let disabled = apply_patch(&readback, &off);
+        assert!(disabled.enabled && !disabled.snow_on_dock && !disabled.external_display_snow);
+        assert!(config_request(&json!({"externalDisplaySnow":"true"}).into()).is_err());
+        save_config_at(&config, &disabled).unwrap();
+        assert!(!load_config_at(&config).external_display_snow);
+    }
+
+    #[test]
     fn snow_config_defaults_are_disabled_silent_and_non_interactive() {
         let cfg = SnowSceneConfig::default();
         assert!(!cfg.enabled);
@@ -5923,6 +6066,7 @@ mod tests {
         assert_eq!(cfg.wind_bias, 0.0);
         assert_eq!(cfg.drift_depth, 24.0);
         assert!(cfg.snow_on_windows && cfg.snow_on_dock);
+        assert!(!cfg.external_display_snow);
         assert!(cfg.garlands_enabled);
         assert!(!cfg.window_garlands);
         assert_eq!(cfg.garland_preset, 0);
@@ -6738,6 +6882,7 @@ mod tests {
                 applied_native: None,
                 poll: None,
                 guard: None,
+                mirror: None,
             }
         }
     }
@@ -7108,6 +7253,7 @@ mod tests {
             applied_native: None,
             poll: None,
             guard: None,
+            mirror: None,
         };
         let mut life = Lifecycle {
             overlay: Some(instance(&old, 7, destroyed)),

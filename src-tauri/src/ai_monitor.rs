@@ -5152,6 +5152,17 @@ fn scan_once_in(
     cursor_root: &Path,
     now: u64,
 ) -> Vec<AiToolStatus> {
+    scan_once_with_budget(cache, disabled, home, cursor_root, now, ScanBudget::live)
+}
+
+fn scan_once_with_budget(
+    cache: &mut MonitorCache,
+    disabled: &HashSet<String>,
+    home: &Path,
+    cursor_root: &Path,
+    now: u64,
+    start_budget: impl FnOnce() -> ScanBudget,
+) -> Vec<AiToolStatus> {
     let orca_enabled = !disabled.contains("orca");
     let cursor_dismissed_at = cache.dismissed.get("cursor").copied().unwrap_or(0);
     let grok_dismissed_at = cache.dismissed.get("grok").copied().unwrap_or(0);
@@ -5205,7 +5216,7 @@ fn scan_once_in(
         },
     ];
     // Start the shared transcript budget after the other probes (including the Orca CLI).
-    let mut budget = ScanBudget::live();
+    let mut budget = start_budget();
     cache.rates.forget_disabled(disabled);
     cache.cli_baseline_at.get_or_insert(now);
     list.insert(1, if !disabled.contains("antigravity") {
@@ -5705,6 +5716,30 @@ pub(crate) mod tests {
         writeln!(fs::OpenOptions::new().create(true).append(true).open(path).unwrap(), "{row}").unwrap();
     }
 
+    fn semantic_scan_budget() -> super::ScanBudget {
+        // Keep real directory/file/byte quotas and parsing. A CI machine's
+        // disk latency must not decide whether a payload semantics test runs.
+        super::ScanBudget { deadline: None, ..super::ScanBudget::live() }
+    }
+
+    #[test]
+    fn semantic_fixture_scan_changes_only_the_wall_clock_budget() {
+        let live = super::ScanBudget::live();
+        let mut fixture = semantic_scan_budget();
+        assert!(live.deadline.is_some());
+        assert!(fixture.deadline.is_none());
+        assert_eq!(
+            (live.entries_left, live.max_files, live.bytes_left, live.discovery_truncated),
+            (fixture.entries_left, fixture.max_files, fixture.bytes_left, fixture.discovery_truncated)
+        );
+        fixture.slice(768, 192 * 1024, 14, |claude| {
+            assert!(claude.deadline.is_none());
+            assert_eq!(claude.entries_left, 768);
+            assert_eq!(claude.bytes_left, 192 * 1024);
+            assert!(!claude.reserve_bytes(192 * 1024 + 1));
+        });
+    }
+
     pub(crate) const PRIVATE_PROMPT: &str = "SENTINEL_PRIVATE_PROMPT_9481";
     pub(crate) const PRIVATE_REPLY: &str = "SENTINEL_PRIVATE_REPLY_7325";
 
@@ -5738,7 +5773,11 @@ pub(crate) mod tests {
             .filter(|s| !matches!(s.id.as_str(), "claude" | "codex" | "antigravity"))
             .map(|s| s.id).collect();
         let mut cache = MonitorCache::default();
-        let mut scan = |at| super::scan_once_in(&mut cache, &disabled, home, &home.join("cursor"), at);
+        let mut scan = |at| {
+            super::scan_once_with_budget(
+                &mut cache, &disabled, home, &home.join("cursor"), at, semantic_scan_budget,
+            )
+        };
         let working = scan(start + 1_000);
 
         append_monitor_fixture(&claude, json!({
@@ -7207,8 +7246,9 @@ pub(crate) mod tests {
             .map(|s| s.id).collect();
         let mut cache = MonitorCache::default();
         let scan = |cache: &mut MonitorCache, at| {
-            super::scan_once_in(cache, &disabled, &root, &root.join("cursor"), at)
-                .into_iter().find(|s| s.id == "claude").unwrap()
+            super::scan_once_with_budget(
+                cache, &disabled, &root, &root.join("cursor"), at, semantic_scan_budget,
+            ).into_iter().find(|s| s.id == "claude").unwrap()
         };
         let initial = scan(&mut cache, now);
         let rate = initial.throughput.unwrap();

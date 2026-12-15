@@ -2,6 +2,28 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.7] - 2026-12-15
+
+### 中文
+
+- **外接显示器飘雪**：默认关闭。扩展桌面后，可在「冬日飘雪 → 设置」开启一块外接显示器的独立飘雪和积雪。副屏不抢鼠标、无音效，玩雪和手动节庆仍在主场景运行。
+- **Mac 程序坞圆角**：上沿的松雪贴着左右圆角自然滑落；地面积雪向两侧底部露空的圆角平滑收薄，中间仍被程序坞遮住，不盖图标。
+- **Windows 冬日飘雪**：任务栏上方的积雪不盖住前面的窗口。拖动窗口时，雪沿跟随更紧；静止窗沿积满后，厚薄不一，边缘会自然落下一点粉雪。
+- **全屏播放**：识别浏览器无边框全屏，暂停该屏的雪景和玩雪。退出后，同一场景的积雪继续保留，不从头开始。退出应用不保存桌面雪堆。
+- **光标特效**：修复 Windows 把零面积工具窗口误当成全屏窗口，导致已开启的拖尾和主题点击特效不显示。原生光标主题和特效仍可分别开关。
+- **冬日菜单与节庆**：面板跟随桌宠主题配色，窄窗口不再裁掉玩法提示。雪橇新增可选的 2 分钟间隔，原有设置不变；礼物更可靠地落在有空位的位置，小剧场会适应更窄的桌面空位。
+- **Mac 自动更新**：应用内更新成功后，等待旧进程退出再打开新版。仍从系统正常入口启动，不改动系统授权。
+
+### English
+
+- **Snow on an external display:** Off by default. Enable independent snowfall and accumulation on one additional display in Winter Snow Settings. This view is silent and click-through; interactive snow play and manual events stay on the main snow display.
+- **Rounded Mac Dock edges:** Powder slides along both upper shoulders. Ground snow tapers into the exposed lower corners without covering the center of the Dock or its icons.
+- **Winter snow on Windows:** Taskbar snow no longer covers windows in front of it. Snow follows a dragged window more closely; accumulated snow develops an uneven edge and occasionally sheds a small amount of powder.
+- **Fullscreen playback:** Detects borderless browser fullscreen and pauses the snow scene and input on that display. Exiting fullscreen preserves piles in the running session. Piles are not saved when the app quits.
+- **Cursor effects:** Fixes a Windows fullscreen false positive caused by zero-area helper windows that could suppress enabled trails and themed click effects. Native cursor themes and desktop effects remain separately configurable.
+- **Winter controls and events:** The panel uses the selected pet theme and no longer clips play hints in narrow windows. The sleigh can optionally run every two minutes without overwriting existing preferences. Gifts land more reliably, and the snowbank theater fits smaller clear areas.
+- **Mac updates:** After a successful in-app update, the new version opens only after the old process exits. Launch respects the normal system authorization rules.
+
 ## [1.9.6] - 2026-12-15
 
 ### 中文

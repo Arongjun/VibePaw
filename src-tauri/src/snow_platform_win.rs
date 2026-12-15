@@ -42,7 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_DISPLAY_AFFINITY, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, GWL_STYLE, WS_CAPTION, WS_MAXIMIZE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, GWL_STYLE, WS_CAPTION, WS_MAXIMIZE,
     WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
@@ -397,6 +398,7 @@ struct EnumCapture<'a> {
     shell: WindowsShell,
     scan: WindowsScan,
     desktop: DesktopProbe,
+    first_regular: Option<Foreground>,
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -711,11 +713,30 @@ fn covers_host(rect: RECT, host: &BoundDisplay) -> bool {
         && (bottom - top) >= host.phys_h * 0.99
 }
 
-fn quns_fullscreen() -> bool {
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN,
-        Err(_) => false,
+// Chromium fullscreen removes frame styles and fills rcMonitor, but can
+// retain WS_MAXIMIZE from the pre-fullscreen window. The client area proves
+// this is more than a framed maximized window with a hidden taskbar.
+// Don't use global presentation state to hide snow on a different monitor.
+fn fullscreen_bounds(
+    host: &BoundDisplay,
+    frame: RECT,
+    zoomed: bool,
+    window_style: u32,
+    ex_style: u32,
+    client: impl FnOnce() -> Option<RECT>,
+) -> bool {
+    if !covers_host(frame, host) {
+        return false;
     }
+    if !zoomed {
+        return true;
+    }
+    let frame_bits = WS_CAPTION.0 | WS_THICKFRAME.0;
+    let edge_bits = WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0 | WS_EX_WINDOWEDGE.0;
+    window_style != 0
+        && (window_style & frame_bits) == 0
+        && (ex_style & edge_bits) == 0
+        && client().is_some_and(|pixel_rect| pixel_rect == host_rect(host))
 }
 
 pub(crate) fn trail_fullscreen(host: &BoundDisplay) -> bool {
@@ -782,6 +803,21 @@ unsafe extern "system" fn check_trail_window(hwnd: HWND, lparam: LPARAM) -> BOOL
 fn trail_window_blocks(hwnd: HWND, host: &BoundDisplay, shell: WindowsShell) -> bool {
     trail_geometry_blocks(frame_rect(hwnd), || is_cloaked(hwnd), |rect| {
         trail_frame_blocks(rect, host, hwnd, shell, || WindowClass::read(hwnd), || window_pid(hwnd))
+    }, |first| {
+        // A visible zero-area helper cannot cover the display. Confirm that a
+        // successful WindowRect read is stable and not contradicted by DWM.
+        let owner = || {
+            let mut pid = 0;
+            let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            (thread != 0 && pid != 0).then_some((thread, pid))
+        };
+        let Some(before) = owner() else { return false };
+        extended_frame(hwnd).is_none()
+            && fallback_frame(hwnd).is_some_and(|again| {
+                (again.left, again.top, again.right, again.bottom)
+                    == (first.left, first.top, first.right, first.bottom)
+            })
+            && owner() == Some(before)
     })
 }
 
@@ -789,12 +825,13 @@ fn trail_geometry_blocks(
     frame: Option<RECT>,
     cloaked: impl FnOnce() -> Option<bool>,
     covers: impl FnOnce(RECT) -> bool,
+    confirmed_empty: impl FnOnce(RECT) -> bool,
 ) -> bool {
-    // DWM listener windows may have WS_VISIBLE and a 0x0 frame while cloaked.
-    // Check actual cloak state rather than trusting an application's class name.
-    // Missing/malformed geometry still fails closed unless DWM confirms invisibility.
+    // Unavailable or inverted geometry is not evidence of an empty window.
+    // Skip only a stable, verified zero-area frame or confirmed cloaking.
     let blocks = match frame {
         Some(rect) if rect.right > rect.left && rect.bottom > rect.top => covers(rect),
+        Some(rect) if rect.right >= rect.left && rect.bottom >= rect.top => !confirmed_empty(rect),
         _ => true,
     };
     blocks && cloaked() != Some(true)
@@ -1035,7 +1072,7 @@ pub(crate) fn capture_pointer_allowed(host: &BoundDisplay, exclusions: &[SnowRec
         && !exclusions.iter().any(|rect| rect.contains(x, y))
 }
 
-fn foreground_fullscreen(
+fn window_fullscreen(
     hwnd: HWND,
     pid: u32,
     host: &BoundDisplay,
@@ -1044,10 +1081,9 @@ fn foreground_fullscreen(
     shell: WindowsShell,
     desktop: &mut DesktopProbe,
 ) -> bool {
-    if hwnd.is_invalid()
-        || pid == our_pid
-        || !monitor
-            .is_some_and(|hm| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == hm })
+    let on_monitor = || monitor
+        .is_some_and(|hm| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == hm });
+    if hwnd.is_invalid() || pid == 0 || pid == our_pid || !on_monitor()
     {
         return false;
     }
@@ -1061,8 +1097,12 @@ fn foreground_fullscreen(
     {
         return false;
     }
-    frame_rect(hwnd).is_some_and(|rect| covers_host(rect, host))
-        && (!unsafe { IsZoomed(hwnd).as_bool() } || quns_fullscreen())
+    let Some(rect) = frame_rect(hwnd) else { return false };
+    let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+    let window_style = if zoomed { unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 } } else { 0 };
+    fullscreen_bounds(host, rect, zoomed, window_style, style, || client_rect_in_screen(hwnd))
+        && window_pid(hwnd) == pid
+        && on_monitor()
 }
 
 fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
@@ -1105,6 +1145,7 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
     let tool = (style & WS_EX_TOOLWINDOW.0) != 0 && (style & WS_EX_APPWINDOW.0) == 0;
     let regular = !tool && (style & WS_EX_NOACTIVATE.0) == 0;
     if let Some(win) = capture.scan.record(hwnd.0 as usize as u64, pid, (x, y, w, h), regular) {
+        capture.first_regular.get_or_insert(Foreground { pid, window: win.id });
         // Do not apply a rounded default to snapped work-area edges.
         if frame.is_some() && capture.host.floating_ledge(x, y, w, h) {
             win.corner_radius = corner_hint(hwnd, style);
@@ -1129,6 +1170,19 @@ pub(crate) fn live_frame(host: &BoundDisplay, focus: Foreground, expected: Foreg
     Some(SnowRect { x, y, w, h })
 }
 
+fn background_fullscreen_target(
+    listed: bool,
+    focus_elsewhere: bool,
+    enumerated_first: Option<Foreground>,
+    windows: &[crate::snow::SnowWindowDto],
+) -> Option<Foreground> {
+    // Preserve the z-order from the existing scan. Never look past an
+    // ordinary foreground window or infer which screen owns unknown focus.
+    if !listed || !focus_elsewhere { return None; }
+    let front = enumerated_first?;
+    windows.first().filter(|w| w.id == front.window && front.pid != 0).map(|_| front)
+}
+
 pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let our_pid = std::process::id();
     let mut capture = EnumCapture {
@@ -1137,6 +1191,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
         shell: current_shell_window(),
         scan: WindowsScan::new(),
         desktop: DesktopProbe::default(),
+        first_regular: None,
     };
     let listed = unsafe {
         EnumWindows(
@@ -1149,7 +1204,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let front_pid = window_pid(foreground);
     let monitor = host_monitor(host);
     let mut sample = capture.scan.finish(listed, || {
-        foreground_fullscreen(
+        window_fullscreen(
             foreground,
             front_pid,
             host,
@@ -1157,8 +1212,18 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
             monitor,
             capture.shell,
             &mut capture.desktop,
-        )
+        ) && foreground == unsafe { GetForegroundWindow() }
     });
+    if !sample.fullscreen && listed && !foreground.is_invalid() {
+        let focus_display = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL) };
+        let elsewhere = !focus_display.0.is_null() && monitor.is_some_and(|h| h != focus_display);
+        if let Some(front) = background_fullscreen_target(listed, elsewhere, capture.first_regular, &sample.windows) {
+            let target = HWND(front.window as usize as *mut c_void);
+            sample.fullscreen = window_fullscreen(
+                target, front.pid, host, our_pid, monitor, capture.shell, &mut capture.desktop,
+            ) && foreground == unsafe { GetForegroundWindow() };
+        }
+    }
     if let Some(monitor) = monitor {
         let taskbar = taskbars_on_monitor(host, monitor);
         sample.measured_bank = listed && front_pid != 0 && !taskbar.auto_hide_bottom
@@ -1199,6 +1264,44 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_on_unfocused_display_consults_only_first_regular_sampled_window() {
+        let mut scan = WindowsScan::new();
+        let background = Foreground { pid: 12, window: 41 };
+        let normal = Foreground { pid: 20, window: 19 };
+        scan.record(normal.window, normal.pid, (86., 123., 480., 200.), true).unwrap();
+        scan.record(background.window, background.pid, (0., 0., 1280., 720.), true).unwrap();
+        let sample = scan.finish(true, || false);
+        let pick = |listed, elsewhere, w, rr| background_fullscreen_target(listed, elsewhere, w, rr);
+        assert!(pick(true, true, Some(background), &sample.windows).is_none(), "cannot look through an ordinary front window");
+        assert_eq!(pick(true, true, Some(normal), &sample.windows).unwrap().window, normal.window);
+        assert_eq!(pick(true, true, Some(background), &sample.windows[1..]).unwrap().window, background.window);
+        assert!(pick(false, true, Some(background), &sample.windows[1..]).is_none(), "incomplete scan");
+        assert!(pick(true, false, Some(background), &sample.windows[1..]).is_none(), "same or unknown focus screen");
+    }
+
+    #[test]
+    fn video_fullscreen_is_per_monitor_even_with_a_residual_maximize_bit() {
+        let host = host(); // negative physical origin and 150% scale
+        let whole = host_rect(&host);
+        let near = RECT { bottom: whole.bottom - 30, ..whole };
+        let adjacent = RECT { left: 0, right: 1920, ..whole };
+        let offset = RECT { top: whole.top + 1, ..whole };
+        let framed = WS_MAXIMIZE.0 | WS_CAPTION.0 | WS_THICKFRAME.0;
+        let borderless = WS_MAXIMIZE.0 | WS_SYSMENU.0;
+        let avoid_api = || panic!("client rect is only needed for confirmed borderless maximize");
+        assert!(fullscreen_bounds(&host, whole, false, 0, 0, avoid_api));
+        assert!(fullscreen_bounds(&host, whole, true, borderless, 0, || Some(whole)));
+        assert!(!fullscreen_bounds(&host, whole, true, framed, 0, avoid_api), "auto-hidden taskbar");
+        assert!(!fullscreen_bounds(&host, whole, true, WS_MAXIMIZE.0 | WS_THICKFRAME.0, 0, avoid_api), "chromeless ordinary maximize retains resize border");
+        assert!(!fullscreen_bounds(&host, whole, true, borderless, WS_EX_WINDOWEDGE.0, avoid_api));
+        assert!(!fullscreen_bounds(&host, whole, true, 0, 0, avoid_api), "unknown style is not evidence");
+        assert!(!fullscreen_bounds(&host, whole, true, borderless, 0, || Some(offset)));
+        assert!(!fullscreen_bounds(&host, whole, true, borderless, 0, || None));
+        assert!(!fullscreen_bounds(&host, near, true, borderless, 0, avoid_api), "exit to work area");
+        assert!(!fullscreen_bounds(&host, adjacent, false, borderless, 0, avoid_api));
+    }
+
+    #[test]
     fn only_normal_framed_windows_are_corner_candidates() {
         let frame = WS_CAPTION.0 | WS_THICKFRAME.0;
         assert!(standard_frame(frame));
@@ -1223,7 +1326,7 @@ mod tests {
                 }
                 for _ in 0..5 {
                     assert!(!budget.blocked(true, || {
-                        trail_geometry_blocks(Some(RECT::default()), || Some(true), |_| panic!())
+                        trail_geometry_blocks(Some(RECT::default()), || Some(true), |_| panic!(), |_| false)
                     }));
                 }
                 budget.blocked(true, || blocked)
@@ -1245,10 +1348,40 @@ mod tests {
     fn trail_scan_only_exempts_uncertain_frames_with_confirmed_cloaking() {
         for frame in [None, Some(RECT::default()), Some(host_rect(&host()))] {
             for cloak in [None, Some(false), Some(true)] {
-                assert_eq!(trail_geometry_blocks(frame, || cloak, |_| true), cloak != Some(true));
+                assert_eq!(trail_geometry_blocks(frame, || cloak, |_| true, |_| false), cloak != Some(true));
             }
         }
-        assert!(!trail_geometry_blocks(Some(host_rect(&host())), || panic!(), |_| false));
+        assert!(!trail_geometry_blocks(Some(host_rect(&host())), || panic!(), |_| false, |_| panic!()));
+    }
+
+    #[test]
+    fn stable_empty_native_frames_cannot_block_the_click_route() {
+        let origin = (-1600, -120);
+        for (w, h) in [(0, 0), (0, 48), (21, 0)] {
+            let empty = RECT { left: origin.0, top: origin.1, right: origin.0 + w, bottom: origin.1 + h };
+            for confirm in [false, true] {
+                crate::snow::assert_fullscreen_probe_on_pointer_route(host(), |_| {
+                    trail_geometry_blocks(Some(empty), || Some(false), |_| panic!(), |rect| {
+                        assert_eq!((rect.right, rect.bottom), (origin.0 + w, origin.1 + h));
+                        confirm
+                    })
+                }, !confirm);
+            }
+        }
+        let inverted = RECT { left: 16, top: 16, right: 0, bottom: 9 };
+        for bad in [None, Some(inverted)] {
+            assert!(trail_geometry_blocks(bad, || None, |_| panic!(), |_| panic!("not a known empty rectangle")));
+        }
+        for (x, y, w, h) in [(0., 0., 2560., 1600.), (-1600., -120., 1600., 900.)] {
+            let mut target = host();
+            target.phys_x = x; target.phys_y = y; target.phys_w = w; target.phys_h = h;
+            crate::snow::assert_fullscreen_probe_on_pointer_route(target, |mon| {
+                trail_geometry_blocks(Some(host_rect(mon)), || Some(false), |rect| {
+                    trail_frame_blocks(rect, mon, HWND(4 as *mut _), WindowsShell::default(),
+                        || WindowClass { buf: [0; 256], len: 0 }, || 500)
+                }, |_| panic!("fullscreen goes through the covering-frame gate"))
+            }, true);
+        }
     }
 
     #[test]
@@ -1287,6 +1420,7 @@ mod tests {
             shell: WindowsShell::default(),
             scan: WindowsScan::new(),
             desktop: DesktopProbe::default(),
+            first_regular: None,
         };
         let capture_ptr = LPARAM(&mut capture as *mut EnumCapture<'_> as isize);
         for _ in 0..MAX_SCANNED_WINDOWS - 1 {

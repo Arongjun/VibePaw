@@ -115,7 +115,7 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
   assert.match(css, /--on-bg:\s*#f4c98a/i);
   assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "1.9.6");
+  assert.equal(pkg.version, "1.9.7");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-audio\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-menu-compliance\.test\.mjs/);
@@ -328,8 +328,10 @@ test("the compact snow panel keeps the everyday sliders first and one reachable 
   const html = read("src/snow-panel.html");
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
   assert.equal(new Set(ids).size, ids.length);
+  assert.match(html, /data-interval="120"[^>]*aria-checked="false"/);
   assert.match(html, /data-interval="300"[^>]*aria-checked="true"/);
   assert.match(html, /data-interval="600"[^>]*aria-checked="false"/);
+  assert.match(html, /id="external-display-snow" aria-pressed="false" aria-describedby="external-display-snow-hint"/);
   const regions = html.split('<div id="pane-');
   const chrome = regions.shift();
   const names = ["fall", "play", "decor", "settings"];
@@ -346,7 +348,7 @@ test("the compact snow panel keeps the everyday sliders first and one reachable 
     ["target-flakes", "flake-size", "drift-depth", "wind-bias", "snow-windows", "snow-dock"],
     ["interactive-mode", "snowballs-enabled", "workshop-start", "night_route", "reindeer_now", "snow_buddy_now"],
     ["garland-presets", "tree-placement"],
-    ["audio-enabled", "plow-styles", "auto-clear", "reindeer-interval", "hide-capture", "desktop-icons-option"],
+    ["audio-enabled", "plow-styles", "auto-clear", "reindeer-interval", "hide-capture", "external-display-snow", "desktop-icons-option"],
   ].entries()) {
     for (const name of controls) assert.ok(regions[index].includes('="' + name + '"'), name);
   }
@@ -364,9 +366,12 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
       getAttribute: (key) => attrs.get(key),
     };
   };
-  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "interactive-help", "snowballs-enabled", "snow-state", "buddy-now", "buddy-note", "reindeer-interval"]
+  const windowListeners = new Map();
+  const stored = new Map([["vibepaw.skin", "naiwa"]]);
+  const documentElement = { dataset: {}, style: { setProperty() {} } };
+  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "external-display-snow", "interactive-mode", "interactive-help", "snowballs-enabled", "snow-state", "buddy-now", "buddy-note", "reindeer-interval"]
     .map((id) => [id, control()]));
-  const intervals = [300, 600].map(interval => ({ ...control(), dataset: { interval: String(interval) } }));
+  const intervals = [120, 300, 600, 1200, 2400].map(interval => ({ ...control(), dataset: { interval: String(interval) } }));
   nodes["reindeer-interval"].querySelectorAll = () => intervals;
   let dispatched = false;
   const scroll = { scrollTop: 40 };
@@ -388,14 +393,15 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   let drags = 0;
   const globals = {
     window: {
-      addEventListener() {},
+      localStorage: { getItem: key => stored.get(key) ?? null },
+      addEventListener: (event, callback) => windowListeners.set(event, callback),
       __TAURI__: {
         core: {
           Channel: class {},
           async invoke(cmd, args) {
             calls.push([cmd, args]);
             if (cmd === "subscribe_snow_stream") channels.push(args.channel);
-            if (cmd === "get_snow_config") return { enabled: true, reindeerIntervalSec: 600 };
+            if (cmd === "get_snow_config") return { enabled: true, reindeerIntervalSec: 600, externalDisplaySnow: false };
             if (cmd === "snow_action") return dispatched;
             if (cmd === "get_snow_environment") return { fullscreenActive: false };
             if (cmd === "set_snow_interactive") return { interactiveMode: false, captureActive: false };
@@ -410,7 +416,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
         }) },
       },
     },
-    document: { body, getElementById: (id) => nodes[id], querySelector: selector => selector === ".sheet-scroll" ? scroll : topbar },
+    document: { documentElement, body, getElementById: (id) => nodes[id], querySelector: selector => selector === ".sheet-scroll" ? scroll : topbar },
     location: { search: "" },
     requestAnimationFrame: (fn) => frames.push(fn),
   };
@@ -444,7 +450,19 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   assert.deepEqual(tabs.map(tab => tab.getAttribute("aria-selected")), ["false", "true", "false", "false"]);
   assert.equal(nodes.play.hidden, false);
   assert.equal(nodes.fall.hidden, true);
-  assert.equal(calls.length, beforeTabs, "navigation neither arms play nor commits a pending preview");
+  assert.equal(documentElement.dataset.petTheme, "naiwa");
+  stored.set("vibepaw.skin", "dimo");
+  windowListeners.get("storage")({ key: "vibepaw.skin" });
+  assert.equal(documentElement.dataset.petTheme, "dimo");
+  stored.set("vibepaw.activeCustomPetId", "winter");
+  stored.set("vibepaw.customPets", JSON.stringify([{ id: "winter", colors: { accent: "#cd1031" } }]));
+  windowListeners.get("storage")({ key: "vibepaw.activeCustomPetId" });
+  assert.equal(documentElement.dataset.petTheme, "custom");
+  stored.set("vibepaw.customPets", "{invalid");
+  windowListeners.get("storage")({ key: "vibepaw.customPets" });
+  assert.equal(documentElement.dataset.petTheme, "dimo");
+  assert.equal(nodes.play.hidden, false, "pet changes leave the active pane alone");
+  assert.equal(calls.length, beforeTabs, "navigation and pet changes neither arm play nor commit a pending preview");
   frames.shift()();
   assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { targetFlakes: 410 }, commit: false }]);
   await new Promise((resolve) => setTimeout(resolve, COMMIT_DEBOUNCE_MS));
@@ -485,7 +503,32 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   assert.equal(nodes.play.hidden, false, "a status update must not reset the selected tab");
   channels[0].onmessage({ type: "configChanged", payload: { enabled: true, interactiveMode: false } });
   assert.equal(nodes["interactive-mode"].textContent, "开始玩雪 · 15 秒");
-  assert.equal(intervals[1].getAttribute("aria-checked"), "true", "keep the saved ten-minute interval");
+  const selectedIntervals = () => intervals.filter(b => b.getAttribute("aria-checked") === "true").map(b => b.dataset.interval);
+  assert.deepEqual(selectedIntervals(), ["600"], "opening the panel keeps the saved ten-minute interval");
+  const beforeIntervals = calls.length;
+  for (const sec of [300, 1200, 2400, 600]) {
+    channels[0].onmessage({ type: "configChanged", payload: { enabled: true, reindeerIntervalSec: sec } });
+    assert.deepEqual(selectedIntervals(), [String(sec)]);
+  }
+  assert.equal(calls.length, beforeIntervals, "rendering a saved interval must never rewrite it");
+  nodes["reindeer-interval"].emit("click", { target: { closest: () => intervals[0] } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { reindeerIntervalSec: 120 }, commit: true }]);
+  assert.deepEqual(selectedIntervals(), ["120"]);
+  const external = nodes["external-display-snow"];
+  assert.equal(external.getAttribute("aria-pressed"), "false");
+  const beforeExternal = calls.length;
+  for (const value of [true, false]) {
+    external.emit("click");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { externalDisplaySnow: value }, commit: true }]);
+    assert.equal(external.getAttribute("aria-pressed"), String(value));
+    assert.equal(nodes["snow-state"].textContent, "飘雪中", "external-only toggle does not stop primary snow");
+  }
+  assert.equal(calls.length, beforeExternal + 2, "never arm play, restart snow, or send a preview for this switch");
+  channels[0].onmessage({ type: "configChanged", payload: { enabled: true, externalDisplaySnow: true } });
+  assert.equal(external.getAttribute("aria-pressed"), "true", "subscribe to saved bridge state");
+  assert.equal(calls.length, beforeExternal + 2, "rendering an external state does not write it again");
   const buddy = nodes["buddy-now"];
   buddy.dataset = { action: "snow_buddy_now" };
   const watch = () => body.emit("click", { target: { closest: () => buddy } });
@@ -506,6 +549,16 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   await new Promise(resolve => setImmediate(resolve));
   assert.match(nodes["buddy-note"].textContent, /忙时会跳过/);
   assert.deepEqual(calls.slice(before), Array(2).fill(["snow_action", { action: "snow_buddy_now" }]));
+  const summon = () => body.emit("click", { target: { closest: () => ({ dataset: { action: "reindeer_now" } }) } });
+  dispatched = false;
+  summon();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes["buddy-note"].textContent, /雪橇暂不可用/);
+  dispatched = true;
+  summon();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes["buddy-note"].textContent, /已请求雪橇.*空地/);
+  assert.deepEqual(calls.at(-1), ["snow_action", { action: "reindeer_now" }]);
   body.emit("click", { target: { closest: () => ({ dataset: { action: "remove_tree" } }) } });
   assert.deepEqual(calls.at(-1), ["snow_action", { action: "remove_tree" }]);
   assert.equal(calls.some(([cmd]) => cmd === "snow_open_attribution"), false);

@@ -601,6 +601,35 @@ function closeShoulders(path, pile, x0, x, y) {
   }
 }
 
+// A little of the supported ridge can overhang its rounded shoulder.
+// This changes only the silhouette: an unmeasured arc still supplies no
+// resting column, collision or hover target outside the original bed.
+function taperedDockLip(body, pile, right) {
+  const { supportLo, pitch, cornerRadius: r } = pile;
+  const i = right ? pile.supportHi - 1 : supportLo;
+  const next = i + (right ? -1 : 1);
+  if (pile.occ[i] || pile.occ[next] || pile.h[i] < .44 || pile.h[next] < 1.7) return;
+  const root = (supportLo + 1.5) * pitch;
+  const shoulder = supportLo * pitch;
+  const span = Math.min(r * .39, 10, pile.h[next] * 2.9);
+  const tip = Math.max(pile.powderLo * pitch, shoulder - span);
+  const near = tip + (root - tip) * .54;
+  const depth = Math.min(2.7, pile.h[next] * .72);
+  const x = u => right ? pile.width - u : u;
+  const y = u => Math.min(pile.contactY(u), r * .5);
+  if (right) {
+    body.moveTo(x(root), y(root) - depth);
+    body.quadraticCurveTo(x(near), y(near) - depth * .84, x(tip), y(tip) - .08);
+    body.quadraticCurveTo(x(near), y(near) - .22, x(root), y(root));
+  } else {
+    body.moveTo(x(tip), y(tip) - .08);
+    body.quadraticCurveTo(x(near), y(near) - depth * .84, x(root), y(root) - depth);
+    body.lineTo(x(root), y(root));
+    body.quadraticCurveTo(x(near), y(near) - .22, x(tip), y(tip) - .08);
+  }
+  body.closePath();
+}
+
 /** Build a smooth quadratic-midpoint snow mound outline (body) and the ridge line (rim), local coords. */
 export function buildPilePaths(pile, target = null) {
   const body = target?.body || makePath();
@@ -674,6 +703,10 @@ export function buildPilePaths(pile, target = null) {
       }
       prevY = cy;
     }
+  }
+  if (pile.estimated && pile.powderLo < pile.supportLo && total > .5) {
+    taperedDockLip(body, pile, false);
+    taperedDockLip(body, pile, true);
   }
   return { body, rim, total, segs: segs.length, coverage, ridge, peak, first: segs[0]?.[0], last: segs[segs.length - 1]?.[1] };
 }
@@ -1725,7 +1758,14 @@ export function drawSleighTeam(ctx, atlas, flight, t, trail = null) {
     ctx.moveTo(-124, -20);
     ctx.quadraticCurveTo(-120, -17, -115, -20);
     ctx.stroke();
-    ctx.drawImage(atlas.gifts[3], -126 - 7, -28 - 7, 14, 14);
+    // The visible present lifts out of the sack and becomes the first
+    // falling parcel. No second decorative duplicate after release.
+    if (!flight.sent) {
+      const lift = flight.release && flight.batchSize ? clamp(1 - (flight.release.at - flight.age) / .36, 0, 1) : 0;
+      const side = 14 + 28 * lift;
+      const gift = flight.release ? flight.variant % 4 : 3;
+      ctx.drawImage(atlas.gifts[gift], -126 - side / 2, -28 - 6 * lift - side / 2, side, side);
+    }
     ctx.save();
     ctx.translate(-100, -4);
     drawSanta(ctx, t);
@@ -2185,7 +2225,7 @@ export class SnowRenderer {
       ctx.drawImage(sheet, x, 0, w, height, x, y, w, height);
       ctx.restore();
     };
-    const z = this.engine.surfaceZ(surf);
+    const z = this.engine.pileZ(surf);
     this.withFront(z, ox, oy - pile.maxH * 2.6, ox + pile.n * pile.pitch, oy + 3 + (pile.maxDrop || 0), paint);
   }
 
@@ -2338,7 +2378,7 @@ export class SnowRenderer {
   drawGifts() {
     for (const gift of this.engine.gifts) {
       if (gift.delivery && (!gift.delivery.live || gift.opened != null)) continue;
-      const z = gift.delivery?.z ?? (gift.landed ? this._surfZFor(gift) : -Infinity);
+      const z = gift.site ? Infinity : gift.delivery?.z ?? (gift.landed ? this._surfZFor(gift) : -Infinity);
       const radius = gift.delivery ? 34 : 16;
       this.withFront(z, gift.x - radius, gift.y - (gift.delivery ? 64 : 26), gift.x + radius, gift.y + 2,
         () => drawGift(this.ctx, this.atlas, gift, gift.delivery ? 1.15 : 0.8));
@@ -2374,6 +2414,45 @@ export class SnowRenderer {
     ctx.globalAlpha = 1;
   }
 
+  drawDockGroundCorners() {
+    const e = this.engine, m = e.dockGroundCorners, g = e.ground;
+    if (!m || !g) return;
+    const { left, right, floor, r, width, openLeft, openRight } = m;
+    const hasPowder = edge => {
+      const p = g.pile, i = Math.floor(edge / p.pitch);
+      for (let j = Math.max(0, i - 1); j <= Math.min(p.n - 1, i + 1); j++) {
+        if (!p.occ[j] && p.h[j] > .25) return true;
+      }
+      return false;
+    };
+    const l = openLeft && hasPowder(left);
+    const rr = openRight && hasPowder(right);
+    if (!l && !rr) return;
+    const c = this.ctx, base = floor - r;
+    const end = Math.acos(1 - width / r);
+    // This clip is an extra pass ONLY for the existing ground silhouette.
+    // Do not open these notches in the global mask for sprites or input.
+    c.save();
+    c.beginPath();
+    if (l) {
+      c.moveTo(left, base);
+      c.arc(left + r, base, r, Math.PI, Math.PI - end, true);
+      c.lineTo(left + width, e.screenH);
+      c.lineTo(left, e.screenH);
+      c.closePath();
+    }
+    if (rr) {
+      c.moveTo(right, base);
+      c.arc(right - r, base, r, 0, end);
+      c.lineTo(right - width, e.screenH);
+      c.lineTo(right, e.screenH);
+      c.closePath();
+    }
+    c.clip();
+    this.drawPile(g);
+    c.restore();
+  }
+
   draw() {
     const t0 = typeof performance !== "undefined" ? performance.now() : 0;
     const engine = this.engine;
@@ -2406,7 +2485,7 @@ export class SnowRenderer {
           // Open only the air above a visible arc. The same radius clips
           // *all* layers (including the translated contact shadow). A side
           // cut by another display must not acquire a new corner here.
-          // Input and ground exclusion always keep the full rectangle.
+          // Input and this shared paint mask keep the full lower rectangle.
           const dock = engine.dock, r = dock?.contactRadius;
           if (r > 0 && h >= r && y === dock.topY) {
             const x = shelf.x, right = x + shelf.w;
@@ -2441,6 +2520,7 @@ export class SnowRenderer {
       this._drawLayers(0);
     }
     if (clipped) this.ctx.restore();
+    this.drawDockGroundCorners();
     this.lastDrawMs = typeof performance !== "undefined" ? performance.now() - t0 : 0;
   }
 
@@ -2466,8 +2546,15 @@ export class SnowRenderer {
     drawParticles(this.ctx, this.atlas, engine.sprays);
     this.drawFlakes(1, band);
     if (engine.meteor) drawMeteor(this.ctx, this.atlas, engine.meteor);
-    if (engine.flight) drawSleighTeam(this.ctx, this.atlas, engine.flight, engine.t, engine.trail);
-    else if (engine.trail.length) drawParticles(this.ctx, this.atlas, engine.trail);
+    if (engine.flight?.night) drawSleighTeam(this.ctx, this.atlas, engine.flight, engine.t, engine.trail);
+    else if (engine.flight || engine.trail.length) {
+      // Ordinary sleigh and its lingering glitter stay behind app windows.
+      const y = engine.flight?.y ?? engine.trail[0].y;
+      this.withFront(Infinity, 0, y - 84, engine.screenW, y + 84, () => {
+        if (engine.flight) drawSleighTeam(this.ctx, this.atlas, engine.flight, engine.t, engine.trail);
+        else drawParticles(this.ctx, this.atlas, engine.trail);
+      });
+    }
     this.drawFlakes(2, band);
     this.drawClumps(band);
     drawParticles(this.ctx, this.atlas, engine.sparks);
