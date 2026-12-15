@@ -1467,20 +1467,21 @@ struct TestHooks {
 }
 
 #[cfg(all(windows, test))]
-static TEST_HOOKS: std::sync::Mutex<Option<TestHooks>> = std::sync::Mutex::new(None);
+thread_local! {
+    static TEST_HOOKS: std::cell::RefCell<Option<TestHooks>> = const { std::cell::RefCell::new(None) };
+}
 
 /// `#[cfg(test)]` 发布前钩子：`write_if_absent_impl` 在内核发布前调用，
 /// 用于在测试中确定性地模拟「检查与发布之间目标被并发创建」。
 #[cfg(all(windows, test))]
-fn test_hook_before_publish() {
-    let dst = TEST_HOOKS
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|h| h.create_before_publish.clone());
-    if let Some(dst) = dst {
-        let _ = fs::write(dst, b"test-race");
+fn test_hook_before_publish(path: &Path) -> io::Result<()> {
+    let inject = TEST_HOOKS.with(|hooks| {
+        hooks.borrow().as_ref().and_then(|h| h.create_before_publish.as_deref()) == Some(path)
+    });
+    if inject {
+        fs::write(path, b"test-race")?;
     }
+    Ok(())
 }
 
 /// 删除 `.tmp` 的封装点：`#[cfg(test)]` 允许按目录注入删除失败以精准测试
@@ -1489,12 +1490,11 @@ fn test_hook_before_publish() {
 fn remove_tmp_file(p: &Path) -> io::Result<()> {
     #[cfg(test)]
     {
-        let armed = TEST_HOOKS
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|h| h.delete_fail_under.clone());
-        if armed.is_some_and(|d| p.starts_with(d)) {
+        let armed = TEST_HOOKS.with(|hooks| {
+            hooks.borrow().as_ref().and_then(|h| h.delete_fail_under.as_deref())
+                .is_some_and(|dir| p.starts_with(dir))
+        });
+        if armed {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "测试注入：删除 .tmp 失败",
@@ -1738,7 +1738,7 @@ fn write_if_absent_impl(path: &Path, content: &[u8]) -> io::Result<bool> {
     // 内核级原子拒覆盖：目标在检查与发布之间出现时由内核拒绝，绝不覆盖既有文件
     #[cfg(test)]
     {
-        test_hook_before_publish();
+        test_hook_before_publish(path)?;
     }
     let src_w = wide(guard.path());
     let dst_w = wide(path);
@@ -2373,12 +2373,21 @@ mod tests {
         let nested = dir.path().join("vibepaw").join("bridge");
         let file = nested.join("obs.key");
 
-        *TEST_HOOKS.lock().unwrap() = Some(TestHooks {
+        ensure_secure_dir(&nested).unwrap();
+        TEST_HOOKS.with(|hooks| hooks.replace(Some(TestHooks {
             delete_fail_under: Some(nested.clone()),
             create_before_publish: Some(file.clone()),
+        })));
+        // A peer test publishing on another thread must not trigger this fixture.
+        let peer = nested.join("peer.key");
+        std::thread::scope(|scope| {
+            assert!(scope.spawn(|| write_if_absent_impl(&peer, b"peer"))
+                .join().unwrap().unwrap());
         });
+        let peer_left_target_absent = !file.exists();
         let res = write_if_absent_impl(&file, b"candidate-key");
-        *TEST_HOOKS.lock().unwrap() = None;
+        TEST_HOOKS.with(|hooks| hooks.replace(None));
+        assert!(peer_left_target_absent, "another writer leaked into this test");
         assert!(res.is_err(), "删除 .tmp 失败时不得返回 Ok(false)");
         assert_eq!(res.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 
