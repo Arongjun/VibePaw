@@ -38,6 +38,24 @@ export const MAX_TRAIL_PARTICLES = 64;
 export const MAX_TRAIL_RIPPLES = 6;
 const IDLE_MS = 500;
 const TILE = 64;
+// Size backing stores in physical pixels. Moving within this reserve changes
+// neither the allocation nor the canvas position. Never downsample the ink.
+const MIN_BUFFER_W = 768;
+const MIN_BUFFER_H = 512;
+const TRIM_DELAY = 4000;
+
+function capacity(required, current, minimum, limit) {
+  if (current >= required && current <= limit) return current;
+  let next = minimum;
+  const padded = required + Math.max(64, Math.ceil(required / 4));
+  while (next < padded && next < limit) next *= 2;
+  return Math.min(next, limit);
+}
+
+function place(start, end, origin, length, limit) {
+  if (start >= origin && end <= origin + length && origin + length <= limit) return origin;
+  return Math.max(0, Math.min(limit - length, Math.floor((start + end - length) / 2)));
+}
 
 function star(ctx, points, outer, inner) {
   for (let i = 0; i < points * 2; i++) {
@@ -116,7 +134,9 @@ export class CursorTrailLayer {
     cancel = (id) => cancelAnimationFrame(id),
     now = () => performance.now(),
     random = Math.random,
-    readSize = () => ({ w: canvas.clientWidth, h: canvas.clientHeight, dpr: window.devicePixelRatio }),
+    readSize = () => ({ w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio }),
+    defer = (fn, ms) => setTimeout(fn, ms),
+    cancelDeferred = (id) => clearTimeout(id),
     makeCanvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h }),
     motion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)"),
   } = {}) {
@@ -127,6 +147,10 @@ export class CursorTrailLayer {
     this.now = now;
     this.random = random;
     this.readSize = readSize;
+    this.defer = defer;
+    this.cancelDeferred = cancelDeferred;
+    this.trimId = null;
+    this.px = this.py = this.bw = this.bh = 0;
     this.makeCanvas = makeCanvas;
     this.motion = motion;
     this.config = DEFAULT_TRAIL_CONFIG;
@@ -158,9 +182,69 @@ export class CursorTrailLayer {
     this.w = w;
     this.h = h;
     this.dpr = scale;
-    this.canvas.width = Math.ceil(w * scale);
-    this.canvas.height = Math.ceil(h * scale);
-    this.ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    this.releaseBuffer();
+  }
+
+  cancelTrim() {
+    if (this.trimId !== null) this.cancelDeferred(this.trimId);
+    this.trimId = null;
+  }
+
+  releaseBuffer() {
+    this.cancelTrim();
+    if (this.bw || this.bh) this.canvas.width = this.canvas.height = 0;
+    this.px = this.py = this.bw = this.bh = 0;
+  }
+
+  trimWhenIdle() {
+    if (this.trimId !== null || (this.bw <= MIN_BUFFER_W && this.bh <= MIN_BUFFER_H)) return;
+    this.trimId = this.defer(() => {
+      this.trimId = null;
+      if (this.frameId === null) this.releaseBuffer();
+    }, TRIM_DELAY);
+  }
+
+  // Keep the simulation and dirty rect in screen coordinates. Reserve each
+  // live sprite's whole trajectory (including expanding clicks, blur and AA)
+  // so the window into the scene can move without clipping or lagging a frame.
+  fitBuffer(time) {
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    for (const p of this.particles) {
+      if (p.end <= time) continue;
+      const pad = p.size / 2 + 2;
+      l = Math.min(l, p.x + Math.min(0, p.dx) - pad);
+      r = Math.max(r, p.x + Math.max(0, p.dx) + pad);
+      t = Math.min(t, p.y - p.dy - pad);
+      b = Math.max(b, p.y + pad);
+    }
+    for (const p of this.ripples) {
+      if (p.end <= time) continue;
+      const pad = 43; // Max diameter 81 CSS pixels + antialias guard.
+      l = Math.min(l, p.x - pad); r = Math.max(r, p.x + pad);
+      t = Math.min(t, p.y - pad); b = Math.max(b, p.y + pad);
+    }
+    if (!Number.isFinite(l)) return;
+    const d = this.dpr;
+    const w = Math.ceil(this.w * d), h = Math.ceil(this.h * d);
+    l = Math.max(0, Math.floor(l * d)); r = Math.min(w, Math.ceil(r * d));
+    t = Math.max(0, Math.floor(t * d)); b = Math.min(h, Math.ceil(b * d));
+    const bw = capacity(r - l, this.bw, MIN_BUFFER_W, w);
+    const bh = capacity(b - t, this.bh, MIN_BUFFER_H, h);
+    const x = place(l, r, this.px, bw, w);
+    const y = place(t, b, this.py, bh, h);
+    if (x === this.px && y === this.py && bw === this.bw && bh === this.bh) return;
+    // Integer device-pixel origins avoid a second resampling of small stars.
+    const { canvas } = this;
+    if (bw !== this.bw) canvas.width = bw;
+    if (bh !== this.bh) canvas.height = bh;
+    if (canvas.style) {
+      canvas.style.width = (bw / d) + "px";
+      canvas.style.height = (bh / d) + "px";
+      canvas.style.left = (x / d) + "px";
+      canvas.style.top = (y / d) + "px";
+    }
+    this.px = x; this.py = y; this.bw = bw; this.bh = bh;
+    this.ctx.setTransform(d, 0, 0, d, -x, -y);
   }
 
   ready(x, y) {
@@ -212,6 +296,7 @@ export class CursorTrailLayer {
   wake(time) {
     this.lastInput = time;
     if (this.frameId !== null) return;
+    this.cancelTrim();
     const id = resolveTrailTheme(this.config.theme);
     if (!this.atlases.has(id)) this.atlases.set(id, bakeAtlas(this.makeCanvas, id));
     this.atlas = this.atlases.get(id);
@@ -232,6 +317,7 @@ export class CursorTrailLayer {
     for (const p of this.particles) p.end = 0;
     for (const p of this.ripples) p.end = 0;
     this.erase();
+    this.trimWhenIdle();
   }
 
   draw(time) {
@@ -242,6 +328,7 @@ export class CursorTrailLayer {
       return;
     }
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    this.fitBuffer(time);
     const stamp = (x, y, size, tile, opacity) => {
       const half = size / 2;
       this.ctx.globalAlpha = opacity;
@@ -269,6 +356,7 @@ export class CursorTrailLayer {
       this.frameId = this.raf(this.tick);
     } else {
       this.previous = null;
+      this.trimWhenIdle();
     }
   }
 
@@ -276,7 +364,8 @@ export class CursorTrailLayer {
     this.clear();
     this.motion?.removeEventListener("change", this.onMotionChange);
     this.atlases.clear();
-    this.canvas.width = this.canvas.height = 0;
+    this.atlas = null;
+    this.releaseBuffer();
   }
 }
 

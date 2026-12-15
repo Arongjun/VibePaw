@@ -12,7 +12,7 @@ import { bindSnowOverlayStream, createOverlayEffects } from "../src/snow-overlay
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 
-function fixture() {
+function fixture(options = {}) {
   const draws = [], clears = [];
   const noop = () => {};
   const ctx = new Proxy({
@@ -31,7 +31,7 @@ function fixture() {
     },
   };
   let next = 0, time = 0, atlases = 0, canceled = 0;
-  const canvas = { getContext: () => ctx };
+  const canvas = { style: {}, getContext: () => ctx };
   const layer = new CursorTrailLayer(canvas, {
     raf(fn) {
       frames.set(++next, fn);
@@ -47,7 +47,7 @@ function fixture() {
       atlases++;
       return { getContext: () => ctx };
     },
-    motion,
+    motion, ...options,
   });
   return {
     canvas, layer, draws, clears, frames, motion, listeners,
@@ -277,4 +277,85 @@ test("Cursor Studio has independent accessible controls, no native dialogs, and 
   resolve(optedIn);
   await optIn;
   assert.equal(ripple.checked, true);
+});
+
+test("a native-density crop follows full-screen coordinates and never clips a surviving particle or ring", () => {
+  let screen = { w: 2400, h: 1600, dpr: 1.5 };
+  const f = fixture({ readSize: () => screen });
+  const { layer, canvas } = f;
+  layer.configure({ enabled: true, clickRipple: true, intensity: "vivid" });
+  for (const dpr of [1, 1.25, 1.5, 2, 3]) {
+    screen = { w: 2400, h: 1600, dpr };
+    layer.clear(); // The overlay clears on resize before next input.
+    f.at(0);
+    layer.move(point(1102, 717));
+    f.render(8);
+    assert.ok(canvas.width * canvas.height < screen.w * screen.h * dpr ** 2 / 8);
+    assert.equal(layer.dpr, dpr);
+    assert.ok(layer.px > 0 && layer.py > 0);
+    assert.equal(Math.round(parseFloat(canvas.style.left) * dpr), layer.px);
+    assert.equal(Math.round(parseFloat(canvas.style.top) * dpr), layer.py);
+    const cap = [canvas.width, canvas.height];
+    for (let i = 1; i < 8; i++) {
+      f.at(10 * i);
+      layer.move(point(1102 + 2 * i, 717 + i));
+      f.render(10 * i + 4);
+      assert.deepEqual([canvas.width, canvas.height], cap);
+    }
+    for (const [x, y, time] of [[0, 0, 90], [2399, 1599, 170], [1010, 1414, 500], [200, 5, 541]]) {
+      f.at(time);
+      layer.move(point(x, y));
+      layer.click({ x, y, button: "primary" });
+      f.render(time + 8);
+      const { l, t, r, b } = layer.dirty;
+      assert.ok(layer.px <= Math.max(0, l * dpr));
+      assert.ok(layer.py <= Math.max(0, t * dpr));
+      assert.ok(layer.px + canvas.width >= Math.min(screen.w, r) * dpr);
+      assert.ok(layer.py + canvas.height >= Math.min(screen.h, b) * dpr);
+    }
+    assert.ok(canvas.width <= Math.ceil(screen.w * dpr));
+    assert.ok(canvas.height <= Math.ceil(screen.h * dpr));
+  }
+  layer.dispose();
+});
+
+test("idle trim releases only oversized backing stores, cancels on wake, and cannot wipe a new scene", () => {
+  const jobs = new Map();
+  let id = 0;
+  const f = fixture({
+    readSize: () => ({ w: 3840, h: 2160, dpr: 1 }),
+    defer: (fn, ms) => { assert.ok(ms >= 2000); jobs.set(++id, fn); return id; },
+    cancelDeferred: (key) => jobs.delete(key),
+  });
+  const { layer, canvas } = f;
+  layer.configure({ enabled: true, clickRipple: true });
+  layer.move(point(4, 4));
+  f.render(8);
+  f.render(508);
+  assert.equal(jobs.size, 0);
+  layer.move(point(8, 4));
+  layer.click({ x: 3800, y: 2110, button: "primary" });
+  f.render(524);
+  assert.equal(canvas.width, 3840);
+  f.render(1024);
+  assert.equal(jobs.size, 1);
+  layer.move(point(1720, 1412));
+  assert.equal(jobs.size, 0);
+  f.render(1029);
+  assert.ok(layer.dirty);
+  f.render(1530);
+  for (const fn of jobs.values()) fn();
+  jobs.clear();
+  assert.deepEqual([canvas.width, canvas.height], [0, 0]);
+  layer.move(point(3000, 1500));
+  f.render(1538);
+  assert.ok(layer.dirty && canvas.width > 0 && canvas.width < 3840);
+  layer.click({ x: 4, y: 4, button: "primary" });
+  f.render(1542);
+  layer.clear();
+  assert.equal(jobs.size, 1);
+  layer.dispose();
+  assert.equal(jobs.size, 0);
+  assert.equal(canvas.width, 0);
+  assert.equal(layer.atlas, null);
 });

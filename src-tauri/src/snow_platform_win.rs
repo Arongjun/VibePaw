@@ -12,7 +12,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, POINT, RECT, RPC_E_CHANGED_MODE};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
-    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint,
@@ -41,7 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WINDOW_DISPLAY_AFFINITY, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, GWL_STYLE, WS_CAPTION, WS_MAXIMIZE,
+    WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::snow::{
@@ -564,7 +566,7 @@ fn transparent_layered(hwnd: HWND, style: u32) -> bool {
         && (flags.0 & LWA_ALPHA.0 != 0 && alpha == 0)
 }
 
-fn frame_rect(hwnd: HWND) -> Option<RECT> {
+fn extended_frame(hwnd: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     let ok = unsafe {
         DwmGetWindowAttribute(
@@ -575,12 +577,56 @@ fn frame_rect(hwnd: HWND) -> Option<RECT> {
         )
         .is_ok()
     };
-    if ok && rect.right > rect.left && rect.bottom > rect.top {
-        return Some(rect);
-    }
+    (ok && rect.right > rect.left && rect.bottom > rect.top).then_some(rect)
+}
+
+fn fallback_frame(hwnd: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
-        Some(rect)
+    unsafe { GetWindowRect(hwnd, &mut rect).ok().map(|()| rect) }
+}
+
+fn frame_rect(hwnd: HWND) -> Option<RECT> {
+    extended_frame(hwnd).or_else(|| fallback_frame(hwnd))
+}
+
+// The preference is a hint, not a measured mask. Do not infer corners from
+// GetWindowRect (which may contain invisible resize borders), popup styles,
+// layered content, maximized windows or a failed DWM read.
+fn standard_frame(style: u32) -> bool {
+    let frame = WS_CAPTION.0 | WS_THICKFRAME.0;
+    style & (frame | WS_MAXIMIZE.0 | WS_POPUP.0) == frame
+}
+
+fn corner_hint(hwnd: HWND, ex_style: u32) -> Option<u8> {
+    if !matches!(nt_build(), Some(22000..))
+        || ex_style & (WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0) != 0
+    {
+        return None;
+    }
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    if !standard_frame(style) {
+        return None;
+    }
+    let mut pref = DWMWCP_DONOTROUND.0;
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, std::ptr::addr_of_mut!(pref).cast(),
+            size_of::<i32>() as u32,
+        ).ok()?;
+    }
+    preferred_corner(pref, style)
+}
+
+// DWM coordinates here are DIPs. A default preference is not an explicit
+// request for the larger corner; only assume the smaller supported radius
+// on a conventional caption with a system menu.
+fn preferred_corner(pref: i32, style: u32) -> Option<u8> {
+    if pref == DWMWCP_ROUND.0 {
+        Some(8)
+    } else if pref == DWMWCP_ROUNDSMALL.0
+        || (pref == DWMWCP_DEFAULT.0 && style & WS_SYSMENU.0 != 0)
+    {
+        Some(4)
     } else {
         None
     }
@@ -1038,7 +1084,8 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
     {
         return;
     }
-    let Some(rect) = frame_rect(hwnd) else {
+    let frame = extended_frame(hwnd);
+    let Some(rect) = frame.or_else(|| fallback_frame(hwnd)) else {
         return;
     };
     let (x, y, w, h) = rect_local(rect, capture.host);
@@ -1055,9 +1102,29 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
     }
     let tool = (style & WS_EX_TOOLWINDOW.0) != 0 && (style & WS_EX_APPWINDOW.0) == 0;
     let regular = !tool && (style & WS_EX_NOACTIVATE.0) == 0;
-    capture
-        .scan
-        .record(hwnd.0 as usize as u64, (x, y, w, h), regular);
+    if let Some(win) = capture.scan.record(hwnd.0 as usize as u64, pid, (x, y, w, h), regular) {
+        // Do not apply a rounded default to snapped work-area edges.
+        if frame.is_some() && capture.host.floating_ledge(x, y, w, h) {
+            win.corner_radius = corner_hint(hwnd, style);
+        }
+    }
+}
+
+/// Same frame convention and DPI conversion as the full desktop sample.
+/// Only the previously confirmed front window is ever queried here.
+pub(crate) fn live_frame(host: &BoundDisplay, focus: Foreground, expected: Foreground) -> Option<SnowRect> {
+    let front = foreground();
+    let hwnd = HWND(expected.window as usize as *mut c_void);
+    if front.pid != focus.pid || front.window != focus.window || hwnd.is_invalid()
+        || window_pid(hwnd) != expected.pid
+        || !unsafe { IsWindowVisible(hwnd).as_bool() }
+        || unsafe { IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() }
+        || is_cloaked(hwnd) != Some(false)
+    {
+        return None;
+    }
+    let (x, y, w, h) = rect_local(frame_rect(hwnd)?, host);
+    Some(SnowRect { x, y, w, h })
 }
 
 pub fn capture(host: &BoundDisplay) -> PlatformSample {
@@ -1124,6 +1191,21 @@ mod tests {
             bottom_reserved: 0.0,
             left_reserved: 0.0,
             right_reserved: 0.0,
+        }
+    }
+
+    #[test]
+    fn only_normal_framed_windows_are_corner_candidates() {
+        let frame = WS_CAPTION.0 | WS_THICKFRAME.0;
+        assert!(standard_frame(frame));
+        assert_eq!(preferred_corner(DWMWCP_DEFAULT.0, frame), None);
+        assert_eq!(preferred_corner(DWMWCP_DEFAULT.0, frame | WS_SYSMENU.0), Some(4));
+        assert_eq!(preferred_corner(DWMWCP_ROUND.0, frame), Some(8));
+        assert_eq!(preferred_corner(DWMWCP_ROUNDSMALL.0, frame), Some(4));
+        assert_eq!(preferred_corner(DWMWCP_DONOTROUND.0, frame), None);
+        assert_eq!(preferred_corner(-1, frame), None);
+        for style in [0, WS_THICKFRAME.0, WS_CAPTION.0, frame | WS_MAXIMIZE.0, frame | WS_POPUP.0] {
+            assert!(!standard_frame(style));
         }
     }
 

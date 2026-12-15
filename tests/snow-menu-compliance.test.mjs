@@ -115,7 +115,7 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
   assert.match(css, /--on-bg:\s*#f4c98a/i);
   assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "1.9.4");
+  assert.equal(pkg.version, "1.9.5");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-audio\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-menu-compliance\.test\.mjs/);
@@ -424,7 +424,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
 });
 
 test("screen-capture UI honors confirmed macOS/Win11, unsupported Win10 1909, and unknown capability", async () => {
-  const interactive = "开启后整屏可抓取雪景，按 Esc 或 15 秒自动恢复穿透";
+  const interactive = "仅雪景物件与可见积雪响应。按 Esc 或 15 秒后恢复穿透。";
   const html = read("src/snow-panel.html");
   const js = read("src/snow-panel.js");
   assert.equal(html.includes(interactive), true);

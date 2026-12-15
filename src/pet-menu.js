@@ -15,7 +15,15 @@ import { syncShortcutHints } from "./shortcut-hints.js";
 import { createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
 
 const T = window.__TAURI__;
-const invoke = T?.core?.invoke ?? (async () => null);
+let pendingRequests = 0;
+async function invoke(...args) {
+  pendingRequests++;
+  try {
+    return T?.core?.invoke ? await T.core.invoke(...args) : null;
+  } finally {
+    pendingRequests--;
+  }
+}
 const listen = T?.event?.listen ?? (async () => () => {});
 
 const menuEl = document.getElementById("menu");
@@ -454,7 +462,7 @@ function applyState(st) {
   applyActivePetMenuTheme(st);
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.9.4"}`;
+    verEl.textContent = `v${st.appVersion || "1.9.5"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
     verEl.title = st.updateInfo?.available && st.updateInfo?.version
       ? `发现新版本 v${st.updateInfo.version}，点击立即升级`
@@ -1020,6 +1028,13 @@ const refreshSnowConfig = snowQueue.refresh;
 
 listen("pet-menu-state", (e) => applyState(e.payload));
 listen("snow-config-changed", (e) => snowQueue.receive(e?.payload)).catch(() => {});
+// The main view owns the expanded drawers and persisted settings. Keep local
+// drafts, failed writes and in-flight requests alive even when the menu blurs.
+listen("pet-menu-check-idle", ({ payload: epoch }) => {
+  if (pendingRequests || importTextEl?.value || presencePersistError ||
+      snowSaveErrorEl?.hidden === false || autostartCtrl.getState().busy) return;
+  invoke("retire_pet_menu", { epoch }).catch(() => {});
+});
 listen("pet-menu-opened", () => {
   refreshSnowConfig();
   clearTimeout(nudgeSuccessTimer);

@@ -10,6 +10,7 @@
 
 import {
   COL_W,
+  WORKSHOP_RADII,
   GARLAND_PALETTES,
   GIFT_COLORS,
   GIFT_SIZES,
@@ -27,7 +28,7 @@ import {
   pendulumAngle,
   plowWaveHeight,
   popScale,
-  snowmanCenters,
+  stackedY,
   twinkleState,
   PLOW_TIP_DURATION,
 } from "./snow-engine.js";
@@ -46,6 +47,8 @@ export const SPRITE_SIZES = Object.freeze({
   gift: 40,
   heart: 24,
 });
+
+const TUFT_PX = 22, TUFT_FRAMES = 12, TUFT_ROWS = 8;
 
 // Small bulbs sit on the three arcs of gold thread on the fir.
 const TREE_LIGHTS = [
@@ -141,6 +144,7 @@ export class SpriteAtlas {
     ]);
     this.crystalFlake = this._bakeCrystal();
     this.clump = this._bakeClump();
+    this.ledgePowder = this._bakeLedgePowder();
     this.snowballBody = this._bakeBallBody();
     this.snowballSpecks = this._bakeSpecks();
     this.glintGlow = this._bakeRadial(SPRITE_SIZES.glintGlow, [[0, "rgba(255, 236, 170, 1)"], [0.22, "rgba(255, 204, 107, 0.78)"], [0.55, "rgba(255, 204, 107, 0.2)"], [1, "rgba(255, 204, 107, 0)"]]);
@@ -286,6 +290,40 @@ export class SpriteAtlas {
     g.fillStyle = body;
     g.fillRect(0, 0, s, s);
     return c;
+  }
+
+  _bakeLedgePowder() {
+    // Fixed physical pixels, including on Retina. Every tuft keeps its own
+    // silhouette as it loosens: fine grains lag behind the heavier crumbs.
+    const sheet = this.makeCanvas(TUFT_PX * TUFT_FRAMES, TUFT_PX * TUFT_ROWS);
+    const g = sheet.getContext("2d");
+    const rand = mulberry32(0x51ed);
+    for (let row = 0; row < TUFT_ROWS; row++) {
+      const spin = (rand() - 0.5) * 1.4;
+      const dense = row % 4 === 0;
+      for (let j = 0; j < 23; j++) {
+        const crumb = j < (dense ? 7 : 4);
+        const dx = (rand() - 0.5) * (crumb ? 5 : 10.5);
+        const dy = (rand() - 0.5) * (crumb ? 2.4 : 6.5);
+        const drift = (rand() - 0.5) * (crumb ? 5 : 9);
+        const rise = crumb ? 1 + rand() : -rand() * 5;
+        const radius = crumb ? 1.55 + rand() * 0.86 : 0.72 + rand() * 0.82;
+        const tilt = rand() * Math.PI;
+        g.fillStyle = j % 4 === 0 ? "#B9D6F3" : "#F7FCFF";
+        for (let k = 0; k < TUFT_FRAMES; k++) {
+          const t = k / (TUFT_FRAMES - 1);
+          const x = clamp(dx + drift * t, -8, 8);
+          const y = clamp(dy + rise * t + x * spin * t, -8, 8);
+          const r = radius * (1 - 0.2 * t);
+          g.globalAlpha = (crumb ? 0.98 : 0.85) * (1 - t * (crumb ? 0.12 : 0.42));
+          g.beginPath();
+          g.ellipse((k + 0.5) * TUFT_PX + x, (row + 0.5) * TUFT_PX + y,
+            r, r * 0.74, tilt + spin * t, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    }
+    return sheet;
   }
 
   _bakeBallBody() {
@@ -546,6 +584,22 @@ function makePath() {
   return typeof Path2D === "function" ? new Path2D() : new PathRecorder();
 }
 
+// Close the underside along the supporting arc, not the chord between its
+// ends. Only traverse the shoulders; the entire flat span is a single line.
+function closeShoulders(path, pile, x0, x, y) {
+  const left = pile.bend, right = pile.width - left;
+  while (x > x0) {
+    const next = Math.max(x0, x > right ? Math.max(right, x - COL_W) : x > left ? left : x - COL_W);
+    const ny = pile.contactY(next);
+    if (y || ny) {
+      const mid = (x + next) / 2;
+      path.quadraticCurveTo(mid, 2 * pile.contactY(mid) - (y + ny) / 2, next, ny);
+    } else path.lineTo(next, 0);
+    x = next;
+    y = ny;
+  }
+}
+
 /** Build a smooth quadratic-midpoint snow mound outline (body) and the ridge line (rim), local coords. */
 export function buildPilePaths(pile, target = null) {
   const body = target?.body || makePath();
@@ -553,6 +607,9 @@ export function buildPilePaths(pile, target = null) {
   const segs = [];
   let total = 0;
   const n = pile.n;
+  let coverage = 0;
+  let peak = 0;
+  let ridge = 0;
   let i = 0;
   while (i < n) {
     if (pile.occ[i] || pile.h[i] < 0.05) {
@@ -562,48 +619,62 @@ export function buildPilePaths(pile, target = null) {
     const a = i;
     while (i < n && !pile.occ[i] && pile.h[i] >= 0.05) {
       total += pile.h[i];
+      if (pile.h[i] > 0.6) ridge++;
+      if (pile.h[i] > peak) peak = pile.h[i];
       i += 1;
     }
+    coverage += i - a;
     segs.push([a, i - 1]);
   }
+  const pitch = pile.pitch || COL_W;
   for (const [a, b] of segs) {
-    const x0 = a * COL_W;
-    const x1 = (b + 1) * COL_W;
-    body.moveTo(x0, 0);
+    const x0 = a * pitch;
+    const x1 = (b + 1) * pitch;
+    const base = pile.baseY && (x0 < pile.bend || x1 > pile.width - pile.bend) ? pile.baseY : null;
+    const y0 = base ? pile.contactY(x0) : 0;
+    const y1 = base ? pile.contactY(x1) : 0;
+    body.moveTo(x0, y0);
     let px = x0;
-    let py = 0;
+    let py = y0;
     for (let c = a; c <= b; c++) {
-      const cx = (c + 0.5) * COL_W;
-      const cy = -pile.h[c];
-      const nx = c < b ? (c + 1.5) * COL_W : x1;
-      const ny = c < b ? -pile.h[c + 1] : 0;
-      body.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
+      const cx = (c + 0.5) * pitch;
+      const cy = (base ? base[c] : 0) - pile.h[c];
+      const nx = c < b ? (c + 1.5) * pitch : x1;
+      const ny = c < b ? (base ? base[c + 1] : 0) - pile.h[c + 1] : y1;
+      if (base && c === b) body.quadraticCurveTo(cx, cy, x1, y1);
+      else body.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
       px = nx;
       py = ny;
     }
     body.lineTo(px, py);
-    body.lineTo(x1, 0);
+    if (base) closeShoulders(body, pile, x0, x1, y1);
+    else body.lineTo(x1, 0);
     body.closePath();
-    let open = false;
+    let open = false, prevY;
     for (let c = a; c <= b; c++) {
       if (pile.h[c] <= 0.6) {
         open = false;
         continue;
       }
-      const cx = (c + 0.5) * COL_W;
-      const cy = -pile.h[c] - 0.6;
-      if (!open) {
+      const cx = (c + 0.5) * pitch;
+      let cy = (base ? base[c] : 0) - pile.h[c] - 0.6;
+      // Blend the bright stroke into the dusting instead of leaving
+      // a white end cap protruding from a subpixel-thick shoulder.
+      if (pile.estimated && (c < pile.flatLo + 2 || c >= pile.flatHi - 2)) {
+        cy += Math.max(0, 1.65 - pile.h[c] * 0.48);
+      }
+      if (open) {
+        const prevX = (c - 0.5) * pitch;
+        rim.quadraticCurveTo(prevX, prevY, (prevX + cx) / 2, (prevY + cy) / 2);
+        rim.lineTo(cx, cy);
+      } else {
         rim.moveTo(cx, cy);
         open = true;
-        continue;
       }
-      const prevX = (c - 0.5) * COL_W;
-      const prevY = -pile.h[c - 1] - 0.6;
-      rim.quadraticCurveTo(prevX, prevY, (prevX + cx) / 2, (prevY + cy) / 2);
-      rim.lineTo(cx, cy);
+      prevY = cy;
     }
   }
-  return { body, rim, total, segs: segs.length };
+  return { body, rim, total, segs: segs.length, coverage, ridge, peak, first: segs[0]?.[0], last: segs[segs.length - 1]?.[1] };
 }
 
 // ---------------------------------------------------------------------------
@@ -674,8 +745,10 @@ export function drawGarland(ctx, atlas, garland, palette, t, twinkle, bulbScale 
     const age = bulb.swingStart != null ? t - bulb.swingStart : 1;
     const swing = age >= 0 && age < 0.5 ? pendulumAngle(age) * (bulb.swingDir || 1) : 0;
     const idle = twinkle ? 0.035 * Math.sin(t * 1.3 + i * 0.7) : 0;
-    const size = (1 + (tw.scale - 1) * 0.6) * bulbScale;
-    drawBulb(ctx, atlas, bulb.x, bulb.y, colors[ci], tw.alpha, size, swing + idle);
+    const glow = bulb.glow || 0;
+    const size = (1 + (tw.scale - 1) * 0.6 + glow * 0.52) * bulbScale;
+    const color = bulb.echo > 0.25 ? "#FFE6AD" : glow > 0.32 ? colors[(ci + 1) % colors.length] : colors[ci];
+    drawBulb(ctx, atlas, bulb.x, bulb.y, color, tw.alpha + glow * 0.6, size, swing + idle + (bulb.gust || 0));
   }
 }
 
@@ -705,8 +778,234 @@ function drawStick(ctx, x0, y0, x1, y1, side) {
   ctx.stroke();
 }
 
+// The three knitted silhouettes double as the try-on samples. Draw at the
+// original 15 px head radius; no textures, offscreen surface or frame cache.
+const OUTFIT_COLORS = ["#CB2B3F", "#92522E", "#25846E"];
+const OUTFIT_NAMES = ["圣诞", "麋鹿", "奶蛙"];
+function bead(ctx, x, y, r, fill) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function cap(ctx, x, y, style, scale = 1) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (style === 0) {
+    // A soft bent tip, ribbed cuff and a separate bobble.
+    ctx.beginPath();
+    ctx.moveTo(-15, 0);
+    ctx.bezierCurveTo(-12, -20, 1, -26, 13, -17);
+    ctx.quadraticCurveTo(19, -14, 22, -6);
+    ctx.lineTo(11, -10);
+    ctx.quadraticCurveTo(13, -6, 14, 0);
+    ctx.closePath();
+    ctx.fillStyle = "#DB293E";
+    ctx.fill();
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "#8B1F36";
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-10, -5);
+    ctx.quadraticCurveTo(-7, -16, 2, -16);
+    ctx.strokeStyle = "#FF6C64";
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    bead(ctx, 21, -6, 5, "#C3D0E4");
+    bead(ctx, 21, -7, 4.4, "#FFF8EB");
+  } else {
+    if (style === 1) {
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side, 1);
+        ctx.beginPath();
+        ctx.moveTo(8, -5);
+        ctx.quadraticCurveTo(19, -12, 17, -22);
+        ctx.moveTo(16, -13);
+        ctx.quadraticCurveTo(23, -15, 23, -20);
+        ctx.moveTo(13, -11);
+        ctx.lineTo(11, -17);
+        ctx.strokeStyle = "#673A27";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.strokeStyle = "#D79554";
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.fillStyle = style === 1 ? "#C78343" : "#4DBE94";
+    roundRect(ctx, -15, -14, 30, 17, 8);
+    ctx.fill();
+    if (style === 2) {
+      for (const side of [-1, 1]) {
+        const eye = side * 9;
+        bead(ctx, eye, -13, 6.7, "#2C876C");
+        bead(ctx, eye, -14, 6.1, "#78D7A4");
+        bead(ctx, eye, -14, 3.8, "#FFFDE7");
+        bead(ctx, eye, -14, 2.4, "#183D36");
+        bead(ctx, eye - 0.7, -14.8, 0.75, "#FFFFFF");
+        bead(ctx, side * 10, -6.4, 1.8, "#FFAA8E");
+      }
+      ctx.beginPath();
+      ctx.moveTo(-4, -8);
+      ctx.quadraticCurveTo(0, -4, 4, -8);
+      ctx.strokeStyle = "#235A4E";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    } else {
+      for (const i of [-1, 0, 1]) bead(ctx, i * 6, -8.5, 1.5, "#FFE5B2");
+    }
+  }
+  roundRect(ctx, -16, -4, 32, 7, 3.5);
+  ctx.fillStyle = "#ADBBD5";
+  ctx.fill();
+  roundRect(ctx, -16, -5, 32, 6, 3);
+  ctx.fillStyle = "#FFF7E6";
+  ctx.fill();
+  for (let i = -12; i <= 12; i += 4) {
+    ctx.fillStyle = "#E8DACA";
+    ctx.fillRect(i, -4, 0.9, 4);
+  }
+  ctx.restore();
+}
+
+function drawWorkshop(ctx, atlas, scene) {
+  const w = scene.workshop;
+  if (!w.visible || scene.fullscreenActive) return;
+  const x = w.x - 91, y = w.floor;
+  const choose = w.stage === 3;
+  const { centers } = w;
+  const ready = w.progress === 1;
+  const playing = scene.config.interactiveMode;
+  const aligned = w.carry && scene.onWorkshopTarget(w.carry.x, w.carry.y);
+  const still = scene.lightRendering;
+  const idle = scene.t - w.last > 8 && w.hover < 0;
+  ctx.save();
+  if (idle) ctx.globalAlpha = 0.7;
+  if (choose) {
+    drawSnowman(ctx, atlas, w.parts, w.hover);
+  } else {
+    for (let i = 0; i < 3; i++) {
+      const r = WORKSHOP_RADII[i], cy = centers[i];
+      if (i < w.stage) {
+        drawBall(ctx, atlas, x, cy, r, 0, 1);
+        continue;
+      }
+      bead(ctx, x, cy, r, "rgba(26, 58, 75, 0.46)");
+      ctx.strokeStyle = i === w.stage ? (aligned ? "#8AFFCB" : "#FFDA87") : "#CBE5EE";
+      ctx.lineWidth = i === w.stage ? 1.6 : 1;
+      ctx.setLineDash([3, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (i === w.stage) {
+        ctx.drawImage(atlas.glintGlow, x - 18, cy - 18, 36, 36);
+        ctx.save();
+        ctx.translate(x, cy);
+        starPath(ctx, 7, 3.3);
+        ctx.fillStyle = "#FFF5B6";
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+  // Enamel sign doubles as a snow track. All input stays click-through.
+  const cx = w.x + 45;
+  ctx.translate(cx, y - 6);
+  roundRect(ctx, -91, -84, 182, 82, 14);
+  ctx.fillStyle = "#132933";
+  ctx.fill();
+  roundRect(ctx, -91, -86, 182, 80, 14);
+  ctx.fillStyle = "#17473E";
+  ctx.fill();
+  ctx.strokeStyle = "#FFDC9E";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  ctx.fillStyle = "#FFF4D9";
+  ctx.font = '600 12px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (choose) {
+    ctx.fillText(playing ? "悬停试戴 · 点击选定" : "回面板点「继续」", 0, -71);
+    for (let i = 0; i < 3; i++) {
+      const dx = (i - 1) * 56;
+      const active = w.hover === i;
+      roundRect(ctx, dx - 23, -54, 46, 44, 10);
+      ctx.fillStyle = active ? "#FEECBF" : "#DCEBE5";
+      ctx.fill();
+      cap(ctx, dx, -32, i, 0.8);
+      ctx.fillStyle = "#20483F";
+      ctx.fillText(OUTFIT_NAMES[i], dx, -19);
+      if (active) {
+        ctx.fillStyle = "#D5453E";
+        roundRect(ctx, dx - 18, -13, 36, 2, 1);
+        ctx.fill();
+      }
+    }
+  } else {
+    const bonus = scene.t - w.assist < 1.1;
+    const instruction = !playing ? "回面板点「继续」"
+      : aligned ? "松开叠好" : w.carry ? "拖到金星处松开"
+        : ready ? (scene.press ? "松开再抓雪球" : "抓起雪球拖到星星")
+          : bonus ? "落雪助力 · 按住滚" : "左键按住左右滚";
+    ctx.fillText(instruction, -22, -71);
+    for (let i = 0; i < 3; i++) {
+      const dx = 40 + i * 15;
+      ctx.save();
+      ctx.translate(dx, -71);
+      starPath(ctx, 6, 3.3);
+      ctx.fillStyle = i < w.stage ? "#FFD26B" : "#265C4C";
+      ctx.fill();
+      ctx.strokeStyle = "#FFF0B7";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    const nudge = still || idle || !playing ? 0 : 2 * Math.sin(scene.t * 4);
+    if (!ready) for (const d of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(d * (66 + nudge), -40);
+      ctx.lineTo(d * (72 + nudge), -34);
+      ctx.lineTo(d * (66 + nudge), -28);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#FFDF9F";
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(-86, -10);
+    ctx.bezierCurveTo(-60, -21, -42, -9, -14, -14);
+    ctx.bezierCurveTo(24, -19, 51, -9, 86, -13);
+    ctx.quadraticCurveTo(82, -3, 66, -4);
+    ctx.lineTo(-69, -4);
+    ctx.quadraticCurveTo(-81, -3, -86, -10);
+    ctx.fillStyle = "#E0F0FF";
+    ctx.fill();
+    if (w.progress > 0) {
+      roundRect(ctx, -72, -11, w.progress * 144, 4, 2);
+      ctx.fillStyle = "#DF8B23";
+      ctx.fill();
+    }
+    const r = 7 + (WORKSHOP_RADII[w.stage] - 7) * Math.sqrt(w.progress);
+    const bx = w.carry ? w.carry.x - cx : w.u - 45;
+    const by = w.carry ? w.carry.y - y + 6 : -12 - r;
+    drawBall(ctx, atlas, bx, by, r, w.roll, 1);
+    if (ready) {
+      ctx.beginPath();
+      ctx.arc(bx, by, r + 1, 0, Math.PI * 2);
+      ctx.strokeStyle = aligned ? "#75E8AB" : "#FFCE68";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
 /** Classic three-ball snowman, parts as {x, y, r, rot, pop}. Proportions: centre gap = rb + 0.82·rm. */
-export function drawSnowman(ctx, atlas, parts) {
+export function drawSnowman(ctx, atlas, parts, outfit = parts[0].outfit) {
   const [base, mid, head] = parts;
   const x = base.x;
   const rb = base.r;
@@ -746,12 +1045,12 @@ export function drawSnowman(ctx, atlas, parts) {
     ctx.save();
     ctx.translate(x, neckY);
     roundRect(ctx, -rh * 0.92, -rh * 0.18, rh * 1.84, rh * 0.36, rh * 0.18);
-    ctx.fillStyle = "#D1292E";
+    ctx.fillStyle = OUTFIT_COLORS[outfit] || "#D1292E";
     ctx.fill();
-    ctx.fillStyle = "#A81E23";
+    ctx.fillStyle = outfit == null ? "#A81E23" : "#FFDD83";
     ctx.fillRect(-rh * 0.92 + rh * 0.3, -rh * 0.18, rh * 0.12, rh * 0.36);
     ctx.fillRect(-rh * 0.92 + rh * 0.9, -rh * 0.18, rh * 0.12, rh * 0.36);
-    ctx.fillStyle = "#D1292E";
+    ctx.fillStyle = OUTFIT_COLORS[outfit] || "#D1292E";
     ctx.beginPath();
     ctx.moveTo(rh * 0.42, rh * 0.1);
     ctx.quadraticCurveTo(rh * 0.78, rh * 0.7, rh * 0.62, rh * 1.25);
@@ -765,13 +1064,22 @@ export function drawSnowman(ctx, atlas, parts) {
     ctx.arc(x - rh * 0.3, yh - rh * 0.14, Math.max(1.1, rh * 0.09), 0, Math.PI * 2);
     ctx.arc(x + rh * 0.3, yh - rh * 0.14, Math.max(1.1, rh * 0.09), 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#F58521";
-    ctx.beginPath();
-    ctx.moveTo(x + rh * 0.08, yh - rh * 0.02);
-    ctx.lineTo(x + rh * 0.95, yh + rh * 0.1);
-    ctx.lineTo(x + rh * 0.06, yh + rh * 0.2);
-    ctx.closePath();
-    ctx.fill();
+    if (outfit != null) {
+      bead(ctx, x - rh * 0.58, yh + rh * 0.1, 2.3, "#FFA598");
+      bead(ctx, x + rh * 0.58, yh + rh * 0.1, 2.3, "#FFA598");
+      bead(ctx, x + 4, neckY + 3, 3.2, "#CB772B");
+      bead(ctx, x + 4, neckY + 2, 2.7, "#FFDA73");
+      bead(ctx, x + 3, neckY + 1, 1, "#FFF3C9");
+    }
+    if (outfit !== 1) {
+      ctx.fillStyle = "#F58521";
+      ctx.beginPath();
+      ctx.moveTo(x + rh * 0.08, yh - rh * 0.02);
+      ctx.lineTo(x + rh * 0.95, yh + rh * 0.1);
+      ctx.lineTo(x + rh * 0.06, yh + rh * 0.2);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.fillStyle = "#141414";
     for (let i = 0; i < 5; i++) {
       const a = Math.PI * (0.22 + i * 0.14);
@@ -779,12 +1087,21 @@ export function drawSnowman(ctx, atlas, parts) {
       ctx.arc(x + Math.cos(a) * rh * 0.42, yh + rh * 0.12 + Math.sin(a) * rh * 0.3, Math.max(0.7, rh * 0.06), 0, Math.PI * 2);
       ctx.fill();
     }
+    if (outfit != null) {
+      if (outfit === 1) {
+        bead(ctx, x, yh + 1, 3.6, "#CB2B3F");
+        bead(ctx, x - 1, yh, 1.2, "#FFC1A8");
+      }
+      if (outfit >= 0) cap(ctx, x, yh - rh * 0.65, outfit, rh / 15);
+      ctx.restore();
+      return;
+    }
     ctx.fillStyle = "#242424";
     roundRect(ctx, x - rh * 0.68, yh - rh * 1.62, rh * 1.36, rh * 0.84, 2);
     ctx.fill();
     roundRect(ctx, x - rh * 1.05, yh - rh * 0.86, rh * 2.1, rh * 0.2, rh * 0.1);
     ctx.fill();
-    ctx.fillStyle = "#D1292E";
+    ctx.fillStyle = OUTFIT_COLORS[outfit] || "#D1292E";
     ctx.fillRect(x - rh * 0.68, yh - rh * 1.04, rh * 1.36, rh * 0.18);
     ctx.fillStyle = "rgba(255, 255, 255, 0.16)";
     ctx.fillRect(x - rh * 0.6, yh - rh * 1.58, rh * 0.18, rh * 0.5);
@@ -872,7 +1189,10 @@ export function drawTree(ctx, atlas, tree, t, palette = GARLAND_PALETTES[0]) {
     const slot = GIFT_SLOTS[i];
     ctx.drawImage(atlas.gifts[i % 4], slot[0] - 8, -slot[1] - 8, 16, 16);
   }
-  const breathe = 1.04 + 0.05 * Math.sin(t * 1.6);
+  const age = t - (tree.ringAt ?? -10);
+  const echo = age > 0 && age < 1.4 ? Math.sin(age * Math.PI / 1.4) : 0;
+  if (echo) ctx.drawImage(atlas.glintGlow, -32, -126, 64, 64);
+  const breathe = 1.04 + 0.05 * Math.sin(t * 1.6) + echo * 0.46;
   ctx.save();
   ctx.translate(0, -94);
   ctx.scale(breathe, breathe);
@@ -1417,14 +1737,199 @@ export function drawSleighTeam(ctx, atlas, flight, t, trail = null) {
   ctx.restore();
 }
 
+// The three little façades are baked only when the first parcel opens.
+// At 2x DPR the whole strip is ~0.31 MiB; discard it on the last frame.
+function nightBuildings(atlas) {
+  const [sheet, p] = atlas._canvas(228, 88);
+  const ink = "#203849", cream = "#FFFAEB", gold = "#FFC468", red = "#B93947";
+  const box = (x, y, w, h, color, r = 1.5) => {
+    roundRect(p, x, y, w, h, r);
+    p.fillStyle = color;
+    p.fill();
+  };
+  const line = (x1, y1, x2, y2, color, width) => {
+    p.strokeStyle = color;
+    p.lineWidth = width;
+    p.beginPath();
+    p.moveTo(x1, y1);
+    p.lineTo(x2, y2);
+    p.stroke();
+  };
+  const pane = (x, y) => {
+    box(x - 5.2, y - 6, 10.4, 12, ink);
+    box(x - 3.8, y - 5, 7.6, 9.6, gold);
+    line(x, y - 5, x, y + 4, "#82422C", 1.1);
+    line(x - 4, y - 1, x + 4, y - 1, "#82422C", 1.1);
+    box(x - 6, y + 4, 12, 2.3, cream);
+  };
+  p.lineCap = "round";
+  p.lineJoin = "round";
+  for (let i = 0; i < 3; i++) {
+    p.save();
+    p.translate(38 + i * 76, 83);
+    const tower = i === 1, mail = i === 2;
+    const arch = tower ? 17 : 25, wall = tower ? 43 : 26;
+    const peak = tower ? 64 : mail ? 41 : 47;
+    const coat = [red, "#255568", "#367665"][i];
+    box(-32, -4, 64, 6, "#ABC9DE", 3);
+    box(-30, -6, 60, 6, cream, 3);
+    if (!tower) {
+      box(11, -47, 8, 20, ink);
+      box(12, -46, 5.7, 16, "#B95737");
+      box(9, -49, 12, 4, cream);
+    }
+    box(-arch, -wall, 2 * arch, wall - 2, ink);
+    box(-arch + 1.5, -wall + 1, 2 * arch - 3, wall - 4, coat);
+    for (let y = -wall + 3; y < -4; y += 4) line(-arch + 2, y, arch - 2, y, "#10263633", 1);
+    p.beginPath();
+    p.moveTo(-arch - 3, -wall + 1);
+    p.lineTo(0, -peak);
+    p.lineTo(arch + 3, -wall + 1);
+    p.closePath();
+    p.fillStyle = tower ? "#253B50" : coat;
+    p.fill();
+    for (const side of [-1, 1]) {
+      const eave = (arch + 4) * side;
+      line(eave, -wall + 2, 0, -peak + 1, ink, 9);
+      line(eave, -wall, 0, -peak, "#B8DBE9", 6);
+      line(eave, -wall - 2, 0, -peak - 2, cream, 5);
+    }
+    if (tower) {
+      box(-22, -20, 44, 5, ink);
+      box(-22, -21, 44, 3, cream);
+      bead(p, 0, -33, 11.3, ink);
+      bead(p, 0, -33, 9.7, "#FFE1A1");
+      bead(p, 0, -33, 8, cream);
+      for (let k = 0; k < 12; k++) bead(p, Math.sin(k * Math.PI / 6) * 7, -33 + Math.cos(k * Math.PI / 6) * 7, 0.63, ink);
+      line(0, -33, 0, -38, ink, 1.7);
+      line(0, -33, 4, -30, ink, 1.6);
+      line(0, -66, 0, -74, "#CAA668", 1.8);
+      p.translate(0, -73);
+      starPath(p, 6, 3);
+      p.fillStyle = gold;
+      p.fill();
+      p.strokeStyle = "#A36B36";
+      p.lineWidth = 0.8;
+      p.stroke();
+      p.translate(0, 73);
+      pane(-7, -11);
+      pane(7, -11);
+    } else {
+      pane(-15, -13);
+      pane(15, -13);
+      box(-7, -20, 14, 18, cream, 4);
+      box(-5, -18, 10, 16, mail ? red : "#194557", 3);
+      bead(p, 3, -9, 1, gold);
+      if (mail) {
+        box(-8, -32, 16, 10, "#FFEBBE");
+        line(-7, -31, 0, -26, red, 1.4);
+        line(0, -26, 7, -31, red, 1.4);
+        box(23, -12, 2.5, 10, ink);
+        box(19, -17, 12, 9, red, 3);
+        box(18, -18, 14, 3, cream);
+        line(22, -13, 28, -13, ink, 1.5);
+      } else {
+        bead(p, 0, -30, 6.3, "#F6E7C9");
+        bead(p, 0, -30, 5, "#267061");
+        bead(p, 0, -30, 2.5, coat);
+        bead(p, 0, -26, 1.8, gold);
+        for (const d of [-1, 1]) {
+          line(d * 22, -23, d * 22, -4, cream, 2.2);
+          for (let q = 0; q < 4; q++) line(d * 21, -7 - q * 4, d * 23, -9 - q * 4, red, 1.3);
+        }
+      }
+    }
+    for (let j = -2; j <= 2; j++) bead(p, j * 12, -2.5, 2.8, cream);
+    p.restore();
+  }
+  return sheet;
+}
+
+function drawStation(ctx, atlas, sheet, s, n) {
+  const elapsed = n.age - s.openAt;
+  const ring = s.ringAt == null ? 10 : n.age - s.ringAt;
+  const spread = n.still ? 1 : Math.min(1, elapsed / 0.55);
+  const pop = 1 - (1 - spread) ** 3 + 0.08 * Math.sin(spread * Math.PI);
+  const alpha = Math.min(1, 24 - n.age);
+  ctx.save();
+  // Keep even the animated glow above the title bar on a bare ledge.
+  ctx.translate(s.x, s.y - 3);
+  ctx.scale(pop, pop);
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(sheet, s.kind * sheet.width / 3, 0, sheet.width / 3, sheet.height, -38, -83, 76, 88);
+  const tower = s.kind === 1;
+  const heat = n.still ? 0.75 : 0.7 + 0.14 * Math.sin(3 * n.age + s.x);
+  for (const sign of [-1, 1]) {
+    const p = sign * (tower ? 7 : 15);
+    ctx.globalAlpha = alpha * heat * (n.still ? 1 : clamp((elapsed - (sign + 1) * 0.13) * 4, 0, 1));
+    ctx.drawImage(atlas.glintGlow, p - 16, -31, 32, 32);
+  }
+  if (tower) {
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(atlas.glintGlow, -15, -88, 30, 30);
+  } else if (!n.still) {
+    // A looping three-puff chimney, no extra simulator particles.
+    for (let i = 0; i < 3; i++) {
+      const u = (n.age * 0.53 + i / 3) % 1;
+      ctx.globalAlpha = alpha * 0.7 * (1 - u);
+      const r = 3.5 + 5 * u;
+      ctx.drawImage(atlas.softFlake, 15 + u * 11 - r, -50 - 24 * u - r, r * 2, r * 2);
+    }
+  }
+  if (!n.still && ring >= 0 && ring < 1.2) {
+    ctx.globalAlpha = (1 - ring / 1.2) * alpha;
+    for (let i = 0; i < 7; i++) {
+      const angle = Math.PI * (i / 8 + 0.125);
+      const r = 28 + 36 * ring;
+      const x = Math.cos(angle) * r, y = -17 - Math.sin(angle) * r;
+      ctx.drawImage(atlas.star, x - 5, y - 5, 10, 10);
+    }
+  }
+  ctx.restore();
+}
+
+function drawParachute(ctx, gift) {
+  const u = gift.age / gift.descent;
+  if (u > 0.98) return;
+  ctx.save();
+  ctx.translate(gift.x, gift.y - 10);
+  ctx.rotate(gift.rot);
+  ctx.scale(1, Math.min(1, u * 8, (1 - u) * 6));
+  ctx.strokeStyle = "#F2D19E";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-21, -22);
+  ctx.lineTo(0, 0);
+  ctx.lineTo(21, -22);
+  ctx.stroke();
+  for (let i = 0; i < 5; i++) {
+    const a = -21 + i * 8.4, b = a + 8.4;
+    ctx.beginPath();
+    ctx.moveTo(a, -22);
+    ctx.quadraticCurveTo(a * 0.88, -38, 0, -38);
+    ctx.quadraticCurveTo(b * 0.88, -38, b, -22);
+    ctx.quadraticCurveTo((a + b) / 2, -17, a, -22);
+    ctx.fillStyle = i % 2 ? "#FFF4D2" : "#BC3448";
+    ctx.fill();
+    ctx.strokeStyle = "#6B383B";
+    ctx.lineWidth = 0.65;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function drawGift(ctx, atlas, gift, scale = 0.8) {
+  if (gift.delivery && gift.opened == null) {
+    if (!gift.landed) drawParachute(ctx, gift);
+    else ctx.drawImage(atlas.glintGlow, gift.x - 17, gift.y - 34, 34, 34);
+  }
   const fade = gift.opened != null ? clamp(gift.opened / 0.9, 0, 1) : clamp(gift.fade || 0, 0, 1);
   if (fade >= 1) return;
   const variant = (gift.variant || 0) % 4;
   const hh = (GIFT_SIZES[variant][1] / 2) * scale;
   const k = scale * (gift.opened != null ? 1 + fade * 0.5 : 1);
   ctx.save();
-  ctx.translate(gift.x, gift.y - hh);
+  ctx.translate(gift.x, gift.y - hh - (gift.delivery ? 2 : 0));
   ctx.rotate(gift.rot || 0);
   ctx.globalAlpha = 1 - fade;
   ctx.drawImage(atlas.gifts[variant], -20 * k, -20 * k, 40 * k, 40 * k);
@@ -1446,6 +1951,20 @@ export function drawParticles(ctx, atlas, list) {
         ctx.globalCompositeOperation = "lighter";
         ctx.drawImage(atlas.star, p.x - s * 1.6, p.y - s * 1.6, s * 3.2, s * 3.2);
         ctx.globalCompositeOperation = "source-over";
+        break;
+      case "leaf":
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = "#74E1AD";
+        ctx.beginPath();
+        ctx.moveTo(-s * 1.45, 0);
+        ctx.quadraticCurveTo(0, -s * 1.55, s * 1.45, 0);
+        ctx.quadraticCurveTo(0, s * 1.55, -s * 1.45, 0);
+        ctx.fill();
+        ctx.fillStyle = "#237B62";
+        ctx.fillRect(-s, -0.4, s * 1.4, 0.8);
+        ctx.restore();
         break;
       case "prize":
         ctx.drawImage(atlas.gifts[(p.variant || 0) % 4], p.x - 10, p.y - 10, 20, 20);
@@ -1495,6 +2014,7 @@ export class SnowRenderer {
     this.w = engine.screenW;
     this.h = engine.screenH;
     this.cache = new WeakMap();
+    this._tuftRows = new WeakMap();
     this._front = [];
     this._clip = [];
     this.lastDrawMs = 0;
@@ -1570,6 +2090,60 @@ export class SnowRenderer {
     return entry;
   }
 
+  releaseLedgeStrip() {
+    if (this._ledgeStrip) {
+      this._ledgeStrip.sheet.width = 0;
+      this._ledgeStrip = null;
+    }
+  }
+
+  // WebView2 can retain large GPU path masks for rapidly changing, dense
+  // ridges. Rasterize qualifying ledges into one software strip at native
+  // pixel scale; never resize to a window's moving bounds. 4 MiB maximum.
+  _ledgeBand(surf, entry, ox, oy) {
+    if (this.engine.platform !== "windows" ||
+        surf.kind === "ground" || entry.peak > surf.pile.maxH ||
+        // A nearly flat subpixel rim is sensitive to software/GPU AA rules.
+        entry.total < 0.75 * entry.coverage ||
+        ((entry.coverage < 160 || entry.ridge < 88) &&
+         (!this._clip.length || surf.pile.n < 384 || entry.coverage < 32 || entry.ridge < 16)) ||
+        !this.ctx.canvas || typeof OffscreenCanvas !== "function") return null;
+    const d = this.d;
+    // Keep fractional clipping on the original path. Integer-aligned foreground
+    // edges clip the completed band exactly once with no extra edge coverage.
+    for (const r of this._clip) {
+      if (!Number.isInteger((r.x - this.originX) * d) || !Number.isInteger((r.x + r.w - this.originX) * d) ||
+          !Number.isInteger(r.y * d) || !Number.isInteger((r.y + r.h) * d)) return null;
+    }
+    const width = this.ctx.canvas.width;
+    const height = Math.ceil((surf.pile.maxH + 7) * d) + 8;
+    if (!width || width > 8192 || width * height > 1048576) return null;
+    // Integer translation retains fractional DPR and the original AA phase.
+    const y = Math.max(0, 4 * Math.floor(((oy - surf.pile.maxH - 3) * d - 2) / 4));
+    const x = Math.max(0, Math.floor((ox + entry.first * surf.pile.pitch - this.originX) * d) - 4);
+    const right = Math.min(width, Math.ceil((ox + (entry.last + 1) * surf.pile.pitch - this.originX) * d) + 4);
+    if (x >= right || y >= this.ctx.canvas.height) return null;
+    let strip = this._ledgeStrip;
+    if (!strip || strip.sheet.width !== width || strip.sheet.height < height) {
+      this.releaseLedgeStrip();
+      try {
+        const sheet = new OffscreenCanvas(width, height);
+        const g = sheet.getContext("2d", { willReadFrequently: true });
+        if (!g) return null;
+        strip = this._ledgeStrip = { sheet, g };
+      } catch {
+        return null;
+      }
+    }
+    const { sheet, g } = strip;
+    if (g.isContextLost?.()) return null;
+    const w = right - x;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(x, 0, w, height);
+    g.setTransform(d, 0, 0, d, -this.originX * d, -y);
+    return { sheet, g, x, y, w, height };
+  }
+
   drawPile(surf) {
     const pile = surf.pile;
     const entry = this._pilePaths(pile);
@@ -1578,7 +2152,7 @@ export class SnowRenderer {
     const { shade, body } = this._gradients();
     const ox = surf.x + (surf.inset || 0);
     const oy = surf.topY;
-    const paint = () => {
+    const trace = (ctx) => {
       ctx.save();
       ctx.translate(ox, oy + 1.6);
       ctx.fillStyle = shade;
@@ -1596,11 +2170,25 @@ export class SnowRenderer {
       ctx.stroke(entry.rim);
       ctx.restore();
     };
+    const paint = () => {
+      const band = this._ledgeBand(surf, entry, ox, oy);
+      if (!band) {
+        trace(ctx);
+        return;
+      }
+      trace(band.g);
+      const { sheet, x, y, w, height } = band;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(sheet, x, 0, w, height, x, y, w, height);
+      ctx.restore();
+    };
     const z = this.engine.surfaceZ(surf);
-    this.withFront(z, ox, oy - pile.maxH * 2.6, ox + pile.n * COL_W, oy + 3, paint);
+    this.withFront(z, ox, oy - pile.maxH * 2.6, ox + pile.n * pile.pitch, oy + 3 + (pile.maxDrop || 0), paint);
   }
 
-  drawFlakes(layer) {
+  drawFlakes(layer, band = 0) {
     const ctx = this.ctx;
     const d = this.d;
     const offset = -this.originX * d;
@@ -1614,6 +2202,8 @@ export class SnowRenderer {
       const a = f.drawAlpha;
       if (!(a > 0.02)) continue;
       const s = f.visual;
+      // A full side covers even a rotated crystal's half-diagonal.
+      if (band && f.y + s + 2 < band) continue;
       ctx.globalAlpha = a > 1 ? 1 : a;
       if (f.crystal) {
         const c = Math.cos(f.rot) * d;
@@ -1629,21 +2219,37 @@ export class SnowRenderer {
     ctx.globalAlpha = 1;
   }
 
-  drawClumps() {
+  drawClumps(band = 0) {
     const ctx = this.ctx;
     const sprite = this.atlas.clump;
     for (const c of this.engine.clumps) {
       const s = Math.max(2.4, (c.size || 3) * 1.5);
+      if (band && c.y + s + 2 < band) continue;
+      if (c.ledge || c.windowPowder) {
+        // One blit, same bounds and physics. Keep the row across array
+        // compaction and both Mac clip bands, without retaining dead tufts.
+        let row = this._tuftRows.get(c);
+        if (row === undefined) {
+          row = Math.abs(Math.floor(c.x * 47 + c.y * 37 + c.vx * 17)) % TUFT_ROWS;
+          this._tuftRows.set(c, row);
+        }
+        const frame = clamp(Math.floor((c.vy + 55) / 48), 0, TUFT_FRAMES - 1);
+        ctx.drawImage(this.atlas.ledgePowder, frame * TUFT_PX, row * TUFT_PX, TUFT_PX, TUFT_PX,
+          c.x - s, c.y - s, s * 2, s * 2);
+        continue;
+      }
       ctx.drawImage(sprite, c.x - s, c.y - s, s * 2, s * 2);
     }
   }
 
-  drawGarlands() {
+  drawGarlands(band = 0) {
     const engine = this.engine;
     if (!engine.garlands.length) return;
     const palette = GARLAND_PALETTES[engine.config.garlandPreset] || GARLAND_PALETTES[0];
     for (const g of engine.garlands) {
       const spec = g.spec;
+      // Conservative overhang for the swinging, enlarged glow sprite.
+      if (band && spec.y0 + spec.sag + 128 < band) continue;
       const x0 = spec.offsetX;
       const x1 = x0 + g.width;
       this.withFront(g.z, x0 - 10, spec.y0 - 10, x1 + 10, spec.y0 + spec.sag + 28, () => {
@@ -1686,22 +2292,55 @@ export class SnowRenderer {
         drawBall(this.ctx, this.atlas, ball.x, ball.y, ball.r, ball.rot, popScale(ball.pop ?? 1));
       });
     }
+    if (engine.drag?.kind === "ball") {
+      const b = engine.drag.target;
+      const lower = engine.stackTarget(b);
+      if (lower) {
+        this.ctx.save();
+        this.ctx.beginPath();
+        this.ctx.arc(lower.x, stackedY(lower, b), b.r + 2, 0, Math.PI * 2);
+        this.ctx.strokeStyle = "#FECE68";
+        this.ctx.lineWidth = 1.8;
+        this.ctx.setLineDash([3, 3]);
+        this.ctx.stroke();
+        this.ctx.restore();
+      }
+    }
     for (const parts of groups.values()) {
       parts.sort((a, b) => b.y - a.y);
       const base = parts[0];
       const z = base.resting || base.on ? this._surfZFor(base) : -Infinity;
       const top = parts[parts.length - 1];
-      this.withFront(z, base.x - base.r - 30, top.y - top.r * 2, base.x + base.r + 30, base.y + base.r, () => {
+      if (engine.workshop?.visible && base.outfit != null && Math.abs(base.x - (engine.workshop.x - 91)) < 56 &&
+          Math.abs(base.y + base.r - engine.workshop.floor) < 90) continue;
+      this.withFront(z, base.x - base.r - 30, top.y - top.r * (base.outfit == null ? 2 : 2.6), base.x + base.r + 30, base.y + base.r, () => {
         if (parts.length >= 3) drawSnowman(this.ctx, this.atlas, parts);
         else for (const p of parts) drawBall(this.ctx, this.atlas, p.x, p.y, p.r, p.rot, popScale(p.pop ?? 1));
       });
     }
   }
 
+  drawSnowTown() {
+    const n = this.engine.night;
+    if (!n) {
+      this._town = null;
+      return;
+    }
+    for (const s of n.stops) {
+      if (!s.live || s.openAt == null || s.swept) continue;
+      this._town ??= nightBuildings(this.atlas);
+      this.withFront(s.z, s.x - 84, s.y - 98, s.x + 84, s.y + 5,
+        () => drawStation(this.ctx, this.atlas, this._town, s, n));
+    }
+  }
+
   drawGifts() {
     for (const gift of this.engine.gifts) {
-      const z = gift.landed ? this._surfZFor(gift) : -Infinity;
-      this.withFront(z, gift.x - 16, gift.y - 26, gift.x + 16, gift.y + 2, () => drawGift(this.ctx, this.atlas, gift));
+      if (gift.delivery && (!gift.delivery.live || gift.opened != null)) continue;
+      const z = gift.delivery?.z ?? (gift.landed ? this._surfZFor(gift) : -Infinity);
+      const radius = gift.delivery ? 34 : 16;
+      this.withFront(z, gift.x - radius, gift.y - (gift.delivery ? 64 : 26), gift.x + radius, gift.y + 2,
+        () => drawGift(this.ctx, this.atlas, gift, gift.delivery ? 1.15 : 0.8));
     }
   }
 
@@ -1740,41 +2379,98 @@ export class SnowRenderer {
     this.clear();
     // Icon columns are physically outside the backing canvas, so no horizontal clip is needed.
     const shelf = engine.shelfMask;
+    // WebKit makes every sprite pay for a full-screen curved clip. Keep
+    // the original per-stroke arc only in a shallow device-aligned band.
+    const cut = engine.platform === "macos" && shelf && engine.dock?.contactRadius > 0
+      ? Math.floor((shelf.y - 16) * this.d) / this.d : 0;
+    const band = cut > engine.workAreaTop ? cut : 0;
     const clipped = engine.workAreaTop > 0 || shelf;
     if (clipped) {
       const ctx = this.ctx;
       ctx.save();
       ctx.beginPath();
-      ctx.rect(0, engine.workAreaTop, engine.screenW, engine.screenH - engine.workAreaTop);
-      if (shelf) {
-        // Exclude the physical Dock/taskbar from *every* snow pass, including
-        // antialiased rims and foreground flakes. Never cut the trail canvas.
-        const y = Math.max(shelf.y, engine.workAreaTop);
-        const h = shelf.y + shelf.h - y;
-        if (h > 0) ctx.rect(shelf.x, y, shelf.w, h);
+      // A full-width bottom taskbar ending on a device pixel leaves a single
+      // rectangle. Keep the true cutout for floating Docks and fractional edges.
+      if (shelf && !engine.dock?.contactRadius && shelf.x === 0 && shelf.w >= engine.screenW &&
+          shelf.y + shelf.h >= engine.screenH && Number.isInteger(shelf.y * this.d)) {
+        ctx.rect(0, engine.workAreaTop, engine.screenW, Math.max(0, shelf.y - engine.workAreaTop));
+        ctx.clip();
+      } else {
+        const top = band || engine.workAreaTop;
+        ctx.rect(0, top, engine.screenW, engine.screenH - top);
+        if (shelf) {
+          const y = Math.max(shelf.y, engine.workAreaTop);
+          const h = shelf.y + shelf.h - y;
+          if (h > 0) ctx.rect(shelf.x, y, shelf.w, h);
+          // Open only the air above a visible arc. The same radius clips
+          // *all* layers (including the translated contact shadow). A side
+          // cut by another display must not acquire a new corner here.
+          // Input and ground exclusion always keep the full rectangle.
+          const dock = engine.dock, r = dock?.contactRadius;
+          if (r > 0 && h >= r && y === dock.topY) {
+            const x = shelf.x, right = x + shelf.w;
+            const angle = Math.PI / 3, stop = y + r / 2;
+            if (x === dock.x && x + r <= right) {
+              ctx.moveTo(x, y);
+              ctx.arc(x + r, y + r, r, -Math.PI / 2, -Math.PI / 2 - angle, true);
+              ctx.lineTo(x, stop);
+              ctx.closePath();
+            }
+            if (Math.abs(right - (dock.x + dock.w)) < 1e-6 && right - r >= x) {
+              ctx.moveTo(right, y);
+              ctx.arc(right - r, y + r, r, -Math.PI / 2, -Math.PI / 2 + angle);
+              ctx.lineTo(right, stop);
+              ctx.closePath();
+            }
+          }
+        }
+        ctx.clip("evenodd");
       }
-      ctx.clip("evenodd");
     }
-    this.drawFlakes(0);
+    this._drawLayers(band);
+    if (band) {
+      // Finish the unmasked area with a rectangular clip only. Adjacent
+      // device-pixel tiles have no overlap, so an edge is never blended twice.
+      const ctx = this.ctx;
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, engine.workAreaTop, engine.screenW, band - engine.workAreaTop);
+      ctx.clip();
+      this._drawLayers(0);
+    }
+    if (clipped) this.ctx.restore();
+    this.lastDrawMs = typeof performance !== "undefined" ? performance.now() - t0 : 0;
+  }
+
+  _drawLayers(band) {
+    const engine = this.engine;
+    this.drawFlakes(0, band);
+    // A ledge is always the foreground silhouette. Even optional bulbs,
+    // sprigs and village doorsteps cannot cover the snow being shaken off.
+    this.drawGarlands(band);
+    this.drawSnowTown();
     if (engine.ground) this.drawPile(engine.ground);
-    for (let i = engine.windows.length - 1; i >= 0; i--) this.drawPile(engine.windows[i]);
+    for (let i = engine.windows.length - 1; i >= 0; i--) {
+      const win = engine.windows[i];
+      if (band && win.topY + (win.pile.maxDrop || 0) + 6 < band) continue;
+      this.drawPile(win);
+    }
     if (engine.dock) this.drawPile(engine.dock);
-    this.drawGarlands();
     this.drawTrees();
     this.drawBalls();
     this.drawGifts();
     this.drawPlows();
     drawParticles(this.ctx, this.atlas, engine.sprays);
-    this.drawFlakes(1);
+    this.drawFlakes(1, band);
     if (engine.meteor) drawMeteor(this.ctx, this.atlas, engine.meteor);
     if (engine.flight) drawSleighTeam(this.ctx, this.atlas, engine.flight, engine.t, engine.trail);
     else if (engine.trail.length) drawParticles(this.ctx, this.atlas, engine.trail);
-    this.drawFlakes(2);
-    this.drawClumps();
+    this.drawFlakes(2, band);
+    this.drawClumps(band);
     drawParticles(this.ctx, this.atlas, engine.sparks);
     this.drawGlints();
-    if (clipped) this.ctx.restore();
-    this.lastDrawMs = typeof performance !== "undefined" ? performance.now() - t0 : 0;
+    if (engine.workshop) drawWorkshop(this.ctx, this.atlas, engine);
   }
 }
 
@@ -1785,8 +2481,21 @@ export class SnowRenderer {
 /** Reallocate the backing store only when (w, h, dpr) really changes. */
 export function createCanvasSizer(canvas, ctx, onResize = () => {}) {
   const state = { w: 0, h: 0, dpr: 0, left: 0, activeW: 0, pixelW: 0, pixelH: 0, canvasWidthWrites: 0, canvasHeightWrites: 0 };
+  const writeWidth = (pixelW) => {
+    if (canvas.width !== pixelW) {
+      canvas.width = pixelW;
+      state.canvasWidthWrites += 1;
+    }
+  };
   return {
     state,
+    release() {
+      if (!state.pixelW) return;
+      // A zero-width canvas drops its bitmap. Preserve logical dimensions so
+      // restoring the same display never resizes or resets the simulation.
+      writeWidth(0);
+      state.pixelW = 0;
+    },
     sync(rawW, rawH, rawDpr, cropLeft = 0, cropRight = 0) {
       const dpr = Math.min(3, Math.max(1, rawDpr || 1));
       const w = Math.max(1, Math.round(rawW));
@@ -1811,10 +2520,7 @@ export function createCanvasSizer(canvas, ctx, onResize = () => {}) {
       state.activeW = activeW;
       state.pixelW = pixelW;
       state.pixelH = pixelH;
-      if (canvas.width !== pixelW) {
-        canvas.width = pixelW;
-        state.canvasWidthWrites += 1;
-      }
+      writeWidth(pixelW);
       if (canvas.height !== pixelH) {
         canvas.height = pixelH;
         state.canvasHeightWrites += 1;
@@ -1834,6 +2540,7 @@ export function createSnowCanvasSizer(canvas, ctx, engine, backendGeometry, onRe
   });
   return {
     state: sizer.state,
+    release: backendGeometry ? sizer.release : null,
     sync(w, h, dpr) {
       const b = engine.snowBounds;
       const v = backendGeometry ? engine.surfaceViewport : null;
@@ -1860,26 +2567,37 @@ export function createSnowLoop({ engine, renderer, sizer, readSize, raf, cancel 
   const gate = createFrameGate();
   const metrics = { frames: 0, drawn: 0, skipped: 0, pausedFrames: 0, clears: 0, renderMs: 0, stepMs: 0, maxRenderMs: 0 };
   let last = 0;
-  let pausedCleared = false;
+  let pausedAt = null;
   let running = true;
   let frameId = null;
   const frame = (ts) => {
     if (!running) return;
     frameId = raf(frame);
     metrics.frames += 1;
+    // Avoid holding a transparent full-display bitmap throughout a game.
+    // Short pauses retain the original canvas; a resume syncs before drawing.
+    if (pausedAt !== null && ts - pausedAt >= 3000 && engine.renderingPaused &&
+        engine.platform === "windows" && sizer.release) {
+      sizer.release();
+      renderer.releaseLedgeStrip?.();
+      metrics.pausedFrames += 1;
+      last = ts;
+      return;
+    }
     const size = readSize();
     if (sizer.sync(size.w, size.h, size.dpr)) renderer.setView(sizer.state.w, sizer.state.h, sizer.state.dpr, sizer.state.left);
     if (engine.renderingPaused) {
       metrics.pausedFrames += 1;
-      if (!pausedCleared) {
+      if (pausedAt === null) {
         renderer.clear();
         metrics.clears += 1;
-        pausedCleared = true;
+        pausedAt = ts;
       }
       last = ts;
       return;
     }
-    pausedCleared = false;
+    pausedAt = null;
+    if (engine.pendingSurfaceShift) engine.flushSurfaceShift();
     if (!engine.geometryDirty && !gate.shouldDraw(ts, engine.lightRendering)) {
       metrics.skipped += 1;
       return;
@@ -1988,6 +2706,9 @@ export function bindSnowOverlayStream(core, {
         else if (payload.captureActive === false) onCaptureLost();
         break;
       }
+      case "surfaceShift":
+        if (!initializing) getEngine()?.queueSurfaceShift(payload);
+        break;
       case "surfaces":
         if (initializing) pendingSurfaces = payload;
         else applySurfaces(payload);
@@ -2040,7 +2761,13 @@ export function createSnowPointerController(engine, canvas, hover) {
     releaseCapture();
     hover.update(false);
   };
-  const move = (x, y, inside = true) => {
+  const move = (x, y, inside = true, buttons, id) => {
+    // Global pointer packets have no button mask. Never use a delayed hover
+    // packet to advance an active DOM drag, or revive it after mouse-up.
+    if (capturedId !== null && inside && !engine.blocksInteractionAt(x, y)) {
+      if (buttons === undefined || id !== capturedId) return;
+      if (!(buttons & 1)) return cancel();
+    }
     if (!inside || engine.blocksInteractionAt(x, y)) {
       cancel();
       return;
@@ -2051,17 +2778,20 @@ export function createSnowPointerController(engine, canvas, hover) {
   return {
     cancel,
     move,
-    down(x, y, id) {
+    down(x, y, id, button = 0) {
+      if (capturedId !== null || button !== 0) return;
       if (engine.blocksInteractionAt(x, y)) return cancel();
+      Object.assign(pointer, { x, y, inside: true });
       if (engine.pointerDown(x, y)) {
+        capturedId = id;
         try {
           canvas.setPointerCapture?.(id);
-          capturedId = id;
         } catch { /* capture is best-effort */ }
       }
     },
-    up(x, y, id) {
-      if (capturedId !== null && id !== capturedId) return;
+    up(x, y, id, button = 0) {
+      if (capturedId === null || id !== capturedId || button !== 0) return;
+      Object.assign(pointer, { x, y, inside: true });
       if (engine.blocksInteractionAt(x, y)) return cancel();
       engine.pointerUp(x, y);
       releaseCapture();
@@ -2145,12 +2875,12 @@ function bootSnowScene(canvas, core) {
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   window.addEventListener("pointermove", (event) => {
-    pointer.move(event.clientX, event.clientY);
+    pointer.move(event.clientX, event.clientY, true, event.buttons, event.pointerId);
   }, options);
   window.addEventListener("pointerdown", (event) => {
     if (event.button === 0) pointer.down(event.clientX, event.clientY, event.pointerId);
   }, options);
-  window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId), options);
+  window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId, event.button), options);
   window.addEventListener("pointercancel", cancelInteraction, options);
   canvas.addEventListener("lostpointercapture", pointer.captureLost, options);
   window.addEventListener("blur", cancelInteraction, options);
@@ -2159,6 +2889,7 @@ function bootSnowScene(canvas, core) {
     if (event.key === "Escape") {
       engine.setConfig({ interactiveMode: false });
       cancelInteraction();
+      if (call) call("set_snow_interactive", { enabled: false }).catch(() => {});
     }
   }, options);
 
@@ -2197,6 +2928,7 @@ function bootSnowScene(canvas, core) {
       motion.removeEventListener("change", updateMotion);
       cancelInteraction();
       audio.dispose();
+      renderer.releaseLedgeStrip();
       renderer.clear();
       canvas.hidden = true;
       canvas.width = canvas.height = 0;

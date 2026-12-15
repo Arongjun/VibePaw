@@ -290,6 +290,12 @@ input[type="range"] {
 .actions.three .action { padding-left: 4px; padding-right: 4px; }
 .card .check.wide + .check.wide { margin-top: 6px; }
 .card .check.wide { margin-top: 4px; }
+.action.workshop-start:not(:disabled) {
+  color: #fff9ed;
+  background: #225442;
+  border-color: #46745e;
+}
+.action.workshop-start:disabled { opacity: 0.65; cursor: default; }
 .action.ghost { color: var(--rose); }
 .action.ghost.is-on { color: var(--on-ink); }
 

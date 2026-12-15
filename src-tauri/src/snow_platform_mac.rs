@@ -777,6 +777,8 @@ fn estimate_dock(host: &BoundDisplay, side: DockSide) -> Option<crate::snow::Sno
 }
 
 struct RawSurface {
+    opaque: bool,
+    pid: u32,
     id: u64,
     layer: i32,
     x: f64,
@@ -872,6 +874,37 @@ pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
     (phys_x / scale, phys_y / scale)
 }
 
+/// One WindowServer geometry record, not an AX observer or a screen capture.
+pub(crate) fn live_frame(
+    host: &BoundDisplay, focus: Foreground, expected: Foreground,
+) -> Option<crate::snow::SnowRect> {
+    let _pool = AutoreleasePool::new();
+    if foreground().pid != focus.pid {
+        return None;
+    }
+    let id = u32::try_from(expected.window).ok()?;
+    let info = copy_window_info(core_graphics::window::kCGWindowListOptionIncludingWindow, id)?;
+    if info.len() != 1 {
+        return None;
+    }
+    let item = *info.get(0)?;
+    if item.is_null() {
+        return None;
+    }
+    let dict = unsafe { CFDictionary::wrap_under_get_rule(item as CFDictionaryRef) };
+    if dict_f64(&dict, unsafe { kCGWindowNumber })? != f64::from(id)
+        || dict_f64(&dict, unsafe { kCGWindowOwnerPID })? != f64::from(expected.pid)
+        || dict_f64(&dict, unsafe { kCGWindowLayer })? != 0.0
+        || !dict_bool(&dict, unsafe { kCGWindowIsOnscreen })?
+        || dict_f64(&dict, unsafe { kCGWindowAlpha })? < 0.05
+    {
+        return None;
+    }
+    let rect = dict_rect(&dict, unsafe { kCGWindowBounds })?;
+    let (x, y) = macos_local(rect.origin.x, rect.origin.y, host.logical_x, host.logical_y);
+    Some(crate::snow::SnowRect { x, y, w: rect.size.width, h: rect.size.height })
+}
+
 pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let _pool = AutoreleasePool::new();
     let mut front = foreground();
@@ -923,7 +956,8 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
         if !onscreen {
             continue;
         }
-        let alpha = dict_f64(&dict, unsafe { kCGWindowAlpha }).unwrap_or(1.0);
+        let reported_alpha = dict_f64(&dict, unsafe { kCGWindowAlpha });
+        let alpha = reported_alpha.unwrap_or(1.0);
         if !alpha.is_finite() || alpha < 0.05 {
             continue;
         }
@@ -984,6 +1018,8 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
             host.logical_y,
         );
         raws.push(RawSurface {
+            opaque: reported_alpha.is_some() && (0.99..=1.0).contains(&alpha),
+            pid,
             id,
             layer,
             x,
@@ -1015,6 +1051,42 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     }
 }
 
+// CGWindowBounds is a rectangle in points, not a per-window corner mask.
+// Restrict this conservative support hint to floating, normal app windows;
+// no screen capture, AX access, or private WindowServer APIs.
+fn floating_corner(raw: &RawSurface, host: &BoundDisplay) -> Option<u8> {
+    if !raw.opaque || raw.bundle.is_empty() || raw.w < 160.0 || raw.h < 96.0
+        || !host.floating_ledge(raw.x, raw.y, raw.w, raw.h)
+    {
+        return None;
+    }
+    static HINT: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *HINT.get_or_init(|| {
+        let mut version = [0u8; 64];
+        let mut len = version.len();
+        let result = unsafe {
+            libc::sysctlbyname(
+                c"kern.osproductversion".as_ptr(), version.as_mut_ptr().cast(), &mut len,
+                std::ptr::null_mut(), 0,
+            )
+        };
+        if result != 0 {
+            return None;
+        }
+        let os = CStr::from_bytes_until_nul(&version).ok()?.to_str().ok()?;
+        system_corner(os)
+    })
+}
+
+// Even on macOS 26/27, ordinary windows can have the narrower 11pt style.
+// The shared conservative curvature avoids painting into those title bars.
+fn system_corner(os: &str) -> Option<u8> {
+    match os.split('.').next()?.parse::<u32>().ok()? {
+        11..=15 | 26 | 27 => Some(11),
+        _ => None,
+    }
+}
+
 fn sample_surfaces(raws: &[RawSurface], host: &BoundDisplay, menu_bar: bool) -> PlatformSample {
     let mut surfaces = SurfaceList::new();
     let mut front_fullscreen = None;
@@ -1029,7 +1101,9 @@ fn sample_surfaces(raws: &[RawSurface], host: &BoundDisplay, menu_bar: bool) -> 
                 front_fullscreen = Some(fullscreen);
             }
         }
-        surfaces.record(raw.id, (raw.x, raw.y, raw.w, raw.h), regular);
+        if let Some(win) = surfaces.record(raw.id, raw.pid, (raw.x, raw.y, raw.w, raw.h), regular) {
+            win.corner_radius = floating_corner(raw, host);
+        }
     }
     PlatformSample {
         fullscreen: front_fullscreen.unwrap_or(false),
@@ -1464,9 +1538,39 @@ mod tests {
     }
 
     #[test]
+    fn system_hints_allow_small_corners_on_known_releases_only() {
+        for os in ["10.15.7", "99.0", "", "not a version"] {
+            assert_eq!(system_corner(os), None);
+        }
+        for os in ["11.0", "15.2.1", "26.0", "27.2.1"] {
+            assert_eq!(system_corner(os), Some(11));
+        }
+    }
+
+    #[test]
+    fn floating_corners_require_a_known_opaque_app_on_all_supported_systems() {
+        let host = host();
+        let mut raw = RawSurface {
+            opaque: true, pid: 8, id: 1, layer: 0, regular: true,
+            x: 121.5, y: 158.0, w: 803.5, h: 420.0, global_y: host.logical_y + 158.0,
+            owner: "Demo".into(), bundle: "org.example.Demo".into(),
+        };
+        let sample = sample_surfaces(std::slice::from_ref(&raw), &host, true);
+        assert_eq!(sample.windows.len(), 1);
+        assert!(matches!(sample.windows[0].corner_radius, Some(11) | None));
+        raw.opaque = false;
+        assert_eq!(floating_corner(&raw, &host), None);
+        raw.opaque = true;
+        raw.bundle.clear();
+        assert_eq!(floating_corner(&raw, &host), None);
+    }
+
+    #[test]
     fn normal_maximization_is_not_fullscreen_when_dock_is_hidden_or_on_a_side() {
         let host = host();
         let mut raw = RawSurface {
+            opaque: true,
+            pid: 8,
             id: 1,
             layer: 0,
             x: 0.0,
@@ -1513,6 +1617,8 @@ mod tests {
             ..raw
         };
         let behind = RawSurface {
+            opaque: true,
+            pid: 9,
             id: 3,
             layer: 0,
             x: 0.0,
@@ -1525,6 +1631,7 @@ mod tests {
             regular: true,
         };
         let sample = sample_surfaces(&[maximized, behind], &host, true);
+        assert!(sample.windows.iter().all(|win| win.corner_radius.is_none()));
         assert!(!sample.fullscreen);
         assert_eq!(
             sample

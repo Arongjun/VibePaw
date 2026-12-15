@@ -1682,20 +1682,32 @@ function buildSdfGeometry(evalD, bounds, res, { smoothPasses = 2, aoH = [0.016, 
   }
   const n = verts.length / 3;
   const pos = new Float32Array(verts);
-  const nb = Array.from({ length: n }, () => new Set());
+  // A triangle supplies at most two neighbors per incident vertex. Reserve
+  // one contiguous row per vertex, preserving Set insertion order exactly.
+  const start = new Uint32Array(n + 1);
+  for (const v of index) start[v + 1] += 2;
+  for (let i = 0; i < n; i++) start[i + 1] += start[i];
+  const next = start.slice();
+  const neighbors = new Uint32Array(start[n]);
+  const add = (i, v) => {
+    for (let p = start[i]; p < next[i]; p++) if (neighbors[p] === v) return;
+    neighbors[next[i]++] = v;
+  };
   for (let t = 0; t < index.length; t += 3) {
     const a = index[t], b = index[t + 1], c = index[t + 2];
-    nb[a].add(b); nb[a].add(c); nb[b].add(a); nb[b].add(c); nb[c].add(a); nb[c].add(b);
+    add(a, b); add(a, c); add(b, a); add(b, c); add(c, a); add(c, b);
   }
-  const nbr = nb.map((s) => Array.from(s));
   const tmp = new Float32Array(pos.length);
   for (let pass = 0; pass < smoothPasses; pass++) {
     for (let i = 0; i < n; i++) {
-      const list = nbr[i];
-      if (!list.length) { tmp[i * 3] = pos[i * 3]; tmp[i * 3 + 1] = pos[i * 3 + 1]; tmp[i * 3 + 2] = pos[i * 3 + 2]; continue; }
+      const count = next[i] - start[i];
+      if (!count) { tmp[i * 3] = pos[i * 3]; tmp[i * 3 + 1] = pos[i * 3 + 1]; tmp[i * 3 + 2] = pos[i * 3 + 2]; continue; }
       let ax = 0, ay = 0, az = 0;
-      for (const k of list) { ax += pos[k * 3]; ay += pos[k * 3 + 1]; az += pos[k * 3 + 2]; }
-      const inv = 1 / list.length;
+      for (let p = start[i]; p < next[i]; p++) {
+        const k = neighbors[p] * 3;
+        ax += pos[k]; ay += pos[k + 1]; az += pos[k + 2];
+      }
+      const inv = 1 / count;
       tmp[i * 3] = mix(pos[i * 3], ax * inv, 0.35);
       tmp[i * 3 + 1] = mix(pos[i * 3 + 1], ay * inv, 0.35);
       tmp[i * 3 + 2] = mix(pos[i * 3 + 2], az * inv, 0.35);
@@ -1739,11 +1751,14 @@ function buildSdfGeometry(evalD, bounds, res, { smoothPasses = 2, aoH = [0.016, 
       }
       if (!bad.size) break;
       for (const i of bad) {
-        const list = nbr[i];
-        if (!list.length) continue;
+        const count = next[i] - start[i];
+        if (!count) continue;
         let ax = 0, ay = 0, az = 0;
-        for (const k of list) { ax += pos[k * 3]; ay += pos[k * 3 + 1]; az += pos[k * 3 + 2]; }
-        pos[i * 3] = ax / list.length; pos[i * 3 + 1] = ay / list.length; pos[i * 3 + 2] = az / list.length;
+        for (let p = start[i]; p < next[i]; p++) {
+          const k = neighbors[p] * 3;
+          ax += pos[k]; ay += pos[k + 1]; az += pos[k + 2];
+        }
+        pos[i * 3] = ax / count; pos[i * 3 + 1] = ay / count; pos[i * 3 + 2] = az / count;
       }
       for (const i of bad) setG(i);
     }
@@ -1765,13 +1780,13 @@ function buildSdfGeometry(evalD, bounds, res, { smoothPasses = 2, aoH = [0.016, 
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < n; i++) {
       let acc = ao[i];
-      for (const k of nbr[i]) acc += ao[k];
-      aoTmp[i] = acc / (nbr[i].length + 1);
+      for (let p = start[i]; p < next[i]; p++) acc += ao[neighbors[p]];
+      aoTmp[i] = acc / (next[i] - start[i] + 1);
     }
     ao.set(aoTmp);
   }
   // 剔除切割棱角处 Surface Nets 偶发的亚体素折叠碎片三角（面法线与 SDF 梯度法线相反，均位于绒边 / 翻领覆盖下）
-  const clean = [];
+  let valid = 0;
   for (let t = 0; t < index.length; t += 3) {
     const a = index[t] * 3, b = index[t + 1] * 3, c = index[t + 2] * 3;
     const e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2];
@@ -1779,13 +1794,18 @@ function buildSdfGeometry(evalD, bounds, res, { smoothPasses = 2, aoH = [0.016, 
     const fx = e1y * e2z - e1z * e2y, fy = e1z * e2x - e1x * e2z, fz = e1x * e2y - e1y * e2x;
     const area2 = fx * fx + fy * fy + fz * fz;
     const sn = fx * (nor[a] + nor[b] + nor[c]) + fy * (nor[a + 1] + nor[b + 1] + nor[c + 1]) + fz * (nor[a + 2] + nor[b + 2] + nor[c + 2]);
-    if (area2 > 1e-20 && sn > 0) clean.push(index[t], index[t + 1], index[t + 2]);
+    if (area2 > 1e-20 && sn > 0) {
+      index[valid++] = index[t];
+      index[valid++] = index[t + 1];
+      index[valid++] = index[t + 2];
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
   geo.setAttribute("aAO", new THREE.BufferAttribute(ao, 1));
-  geo.setIndex(clean);
+  index.length = valid;
+  geo.setIndex(index);
   geo.computeBoundingSphere();
   return geo;
 }

@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.5] - 2026-12-15
+
+### 中文
+
+- **冬日飘雪**：窗口收窄或最小化时，失去支撑的雪会掉下来。连续触发「暴雪爆发」后也为落雪保留空间。圆角窗口的雪沿随弧面变薄；macOS 程序坞圆角不明确时，松雪从边缘滑落。
+- **窗沿落雪**：摇动窗口时，积雪会以松散的雪屑和细粉飘落。手动滚雪球和堆雪人的玩法不受影响。
+- **雪球工坊**：按住左键在绿雪道上滚雪，松开后再抓起雪球，拖到金星处叠放。堆好三层就能选帽子。只移动鼠标不会滚雪。
+- **圣诞夜邮**：点「出发」看驯鹿把小屋送上雪沿，摇一摇窗口，灯光会接力亮起。窗沿彩灯改为单独开关，默认只挂在桌面顶部。
+- **光标和内存**：修复部分桌面上拖尾与点击涟漪不显示的问题。Windows 在雪景隐藏时释放画布缓冲；圣诞奶蛙建模减少临时对象，造型不变。
+
+### English
+
+- **Winter snow:** Snow falls from a window when it shrinks or minimizes, even after repeated blizzards. Snow tapers on rounded window edges. Where the macOS Dock outline is uncertain, loose flakes slide off the ends.
+- **Loose snow:** Shake a window to scatter small tufts and powder from the ledge. This visual change leaves rolling snowballs and building snowmen untouched.
+- **Snowball Workshop:** Hold the left mouse button to roll snow along the green lane. Release, pick up the ball, and drop it on the gold star. Stack three balls to choose a hat. Hovering alone no longer rolls snow.
+- **Christmas Night Mail:** Start a delivery to see reindeer bring tiny houses to snowy ledges. Shake a window to pass the glow along. Window lights are now optional; by default, only the desktop’s top edge is lit.
+- **Cursor effects and memory:** Restores missing trails and click ripples on affected desktops. Windows releases canvas buffers while the snow scene is hidden. Santa Naiwa’s model uses fewer temporary objects without changing its shape.
+
 ## [1.9.4] - 2026-12-14
 
 ### 中文

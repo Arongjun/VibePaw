@@ -99,7 +99,7 @@ test("release.yml uploads to draft releases and publishes atomically strictly af
   assert.doesNotMatch(yaml, /\br2\b|r2_|cloudflare|wrangler/i);
   assert.match(yaml, /^concurrency:\s+group: vibepaw-release\s+cancel-in-progress: false/m);
   assert.match(yaml, /releaseBody: \$\{\{ needs\.preflight\.outputs\.notes \}\}/);
-  assert.doesNotMatch(yaml, /v1\.9\.4/);
+  assert.doesNotMatch(yaml, /v1\.9\.5/);
   assert.match(yaml, /test "\$GITHUB_REF_TYPE" = tag/);
   assert.match(yaml, /--changelog CHANGELOG.md/);
   assert.match(yaml, /writeBuildDigest/);

@@ -38,6 +38,11 @@ pub(crate) const MAX_SCANNED_WINDOWS: usize = 512;
 const DRAG_INTERVAL: Duration = Duration::from_millis(16);
 // Borrow a little headroom against vsync only while the measured frame is actually moving.
 const LIVE_DRAG_INTERVAL: Duration = Duration::from_millis(12);
+// A confirmed translation uses one native record between authoritative scans.
+// No second thread, system timer change or idle/low-power wake-up.
+const LEDGE_REFRESH: Duration = Duration::from_millis(4);
+const LEDGE_RECONCILE: Duration = Duration::from_millis(25);
+const TITLE_GRIP_LIMIT: Duration = Duration::from_secs(8);
 const LIVE_DRAG_TAIL: Duration = Duration::from_millis(64);
 const GRIP_WARMUP: Duration = Duration::from_millis(180);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
@@ -81,19 +86,29 @@ pub(crate) struct BoundDisplay {
     pub screen_w: f64,
     pub screen_h: f64,
     pub work_area_top: f64,
-    // Only macOS uses these to determine the Dock's installed edge.
-    #[cfg_attr(target_os = "windows", expect(dead_code))]
+    // Work-area reservations also identify snapped/square frame edges.
     pub bottom_reserved: f64,
-    #[cfg_attr(target_os = "windows", expect(dead_code))]
     pub left_reserved: f64,
-    #[cfg_attr(target_os = "windows", expect(dead_code))]
     pub right_reserved: f64,
+}
+
+impl BoundDisplay {
+    pub(crate) fn floating_ledge(&self, x: f64, y: f64, w: f64, h: f64) -> bool {
+        x > self.left_reserved + 1.0 && y > self.work_area_top + 1.0
+            && x + w < self.screen_w - self.right_reserved - 1.0
+            && y + h < self.screen_h - self.bottom_reserved - 1.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SnowWindowDto {
     pub id: u64,
+    #[serde(skip)] // used only to reject reused native handles
+    owner_pid: u32,
+    // Logical units. Omit for square or unclassified frames (including older clients).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_radius: Option<u8>,
     pub x: f64,
     pub y: f64,
     pub w: f64,
@@ -192,6 +207,7 @@ pub struct SnowSceneConfig {
     pub snow_on_windows: bool,
     pub snow_on_dock: bool,
     pub garlands_enabled: bool,
+    pub window_garlands: bool,
     pub garland_preset: i32,
     pub garland_twinkle: f64,
     pub christmas_trees_enabled: bool,
@@ -223,6 +239,7 @@ impl Default for SnowSceneConfig {
             snow_on_windows: true,
             snow_on_dock: true,
             garlands_enabled: true,
+            window_garlands: false,
             garland_preset: 0,
             garland_twinkle: 0.45,
             christmas_trees_enabled: true,
@@ -256,6 +273,7 @@ pub struct SnowSceneConfigPatch {
     pub snow_on_windows: Option<bool>,
     pub snow_on_dock: Option<bool>,
     pub garlands_enabled: Option<bool>,
+    pub window_garlands: Option<bool>,
     pub garland_preset: Option<f64>,
     pub garland_twinkle: Option<f64>,
     pub christmas_trees_enabled: Option<bool>,
@@ -394,6 +412,8 @@ pub(crate) struct SnowEnvEvent {
 #[serde(tag = "type", content = "payload", rename_all = "camelCase")]
 pub(crate) enum SnowStreamEvent {
     Surfaces(SnowSurfacesEvent),
+    #[serde(rename_all = "camelCase")]
+    SurfaceShift { ts_ms: u64, window: SnowWindowDto },
     Pointer(SnowPointerEvent),
     PointerClick(PointerClick),
     TrailConfig(CursorTrailConfig),
@@ -759,6 +779,14 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+// A system clock correction must not make fresh geometry look like an old
+// queued message. Keep the stream epoch-compatible but elapsed-time based.
+fn geometry_ms() -> u64 {
+    static ORIGIN: std::sync::OnceLock<(Instant, u64)> = std::sync::OnceLock::new();
+    let (start, stamp) = ORIGIN.get_or_init(|| (Instant::now(), now_ms()));
+    stamp.saturating_add(start.elapsed().as_millis() as u64)
+}
+
 fn platform_name() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -853,7 +881,7 @@ impl SurfaceList {
         }
     }
 
-    pub(crate) fn record(&mut self, id: u64, (x, y, w, h): (f64, f64, f64, f64), regular: bool) {
+    pub(crate) fn record(&mut self, id: u64, owner_pid: u32, (x, y, w, h): (f64, f64, f64, f64), regular: bool) -> Option<&mut SnowWindowDto> {
         let window = regular && self.budget.accept_window();
         let occluder = self.budget.accept_occluder();
         let z_order = self.next_z;
@@ -863,6 +891,8 @@ impl SurfaceList {
         if window {
             self.windows.push(SnowWindowDto {
                 id,
+                owner_pid,
+                corner_radius: None,
                 x,
                 y,
                 w,
@@ -879,6 +909,7 @@ impl SurfaceList {
                 h,
             });
         }
+        if window { self.windows.last_mut() } else { None }
     }
 
     pub(crate) fn finish(self) -> PlatformSample {
@@ -946,9 +977,9 @@ impl WindowsScan {
         self.callback_failed = true;
     }
 
-    pub(crate) fn record(&mut self, id: u64, rect: (f64, f64, f64, f64), regular: bool) {
+    pub(crate) fn record(&mut self, id: u64, owner_pid: u32, rect: (f64, f64, f64, f64), regular: bool) -> Option<&mut SnowWindowDto> {
         // SurfaceList reserves both vectors before EnumWindows and caps every write.
-        self.surfaces.record(id, rect, regular);
+        self.surfaces.record(id, owner_pid, rect, regular)
     }
 
     pub(crate) fn finish(
@@ -1012,6 +1043,10 @@ pub(crate) fn canonical_action(action: &str) -> Option<&'static str> {
         "reindeer_now" => Some("reindeer_now"),
         "shake_trees" => Some("shake_trees"),
         "build_snowman" => Some("build_snowman"),
+        "snow_workshop" => Some("snow_workshop"),
+        "close_workshop" => Some("close_workshop"),
+        "night_route" => Some("night_route"),
+        "stop_night_route" => Some("stop_night_route"),
         "snow_burst" => Some("snow_burst"),
         "shake_off" => Some("shake_off"),
         "clear_snow" => Some("clear_snow"),
@@ -1099,6 +1134,11 @@ fn apply_json_field(cfg: &mut SnowSceneConfig, key: &str, value: &Value) {
         "garlandsEnabled" => {
             if let Some(flag) = value.as_bool() {
                 cfg.garlands_enabled = flag;
+            }
+        }
+        "windowGarlands" => {
+            if let Some(flag) = value.as_bool() {
+                cfg.window_garlands = flag;
             }
         }
         "garlandPreset" => {
@@ -1219,6 +1259,9 @@ pub(crate) fn apply_patch(base: &SnowSceneConfig, patch: &SnowSceneConfigPatch) 
     }
     if let Some(flag) = patch.garlands_enabled {
         cfg.garlands_enabled = flag;
+    }
+    if let Some(flag) = patch.window_garlands {
+        cfg.window_garlands = flag;
     }
     if let Some(n) = patch.garland_preset {
         cfg.garland_preset = clamp_i32(n, 0, 3, 0);
@@ -2055,7 +2098,7 @@ fn create_overlay(
     let blurred = {
         let mut inner = lock(state);
         inner.trail.monitors = monitors;
-        inner.accept_sample(host.clone(), sample, now, now_ms());
+        inner.accept_sample(host.clone(), sample, now, geometry_ms());
         Arc::clone(&inner.blurred)
     };
     let builder = WebviewWindowBuilder::new(
@@ -2765,7 +2808,7 @@ impl SnowSurfacesEvent {
 fn scene_snapshot<R: tauri::Runtime>(app: &AppHandle<R>, state: &SnowState) -> SnowStateDto {
     with_environment(app, state, |inner, host, sample| {
         let surfaces = inner.surfaces.last.clone().unwrap_or_else(|| {
-            SnowSurfacesEvent::from_sample(host, sample, now_ms(), false, false)
+            SnowSurfacesEvent::from_sample(host, sample, geometry_ms(), false, false)
         });
         SnowStateDto {
             config: view(&inner.config, inner.watchdog.interactive),
@@ -2790,6 +2833,102 @@ struct SurfaceTracker {
     drag_until: Option<Instant>,
     live_drag_until: Option<Instant>,
     grip_until: Option<Instant>,
+    title_grip: Option<TitleGrip>,
+    live_ledge: Option<LiveLedge>,
+}
+
+// A system control may precede every normal window without covering
+// the title bar. Test the actual hit point, not its global z-index.
+#[derive(Clone, Copy)]
+struct TitleGrip {
+    id: u64,
+    pid: u32,
+    z: u32,
+    dx: f64,
+    dy: f64,
+    until: Instant,
+}
+
+impl TitleGrip {
+    fn visible(self, w: &SnowWindowDto, blockers: &[SnowOccluderDto], now: Instant) -> bool {
+        let (x, y) = (w.x + self.dx, w.y + self.dy);
+        (cfg!(target_os = "macos") || w.z_order == 0)
+            && now < self.until && self.id == w.id && self.pid == w.owner_pid && self.z == w.z_order
+            && self.dx >= 6.0 && self.dx < w.w - 6.0 && (0.0..40.0).contains(&self.dy)
+            && blockers.iter().any(|r| r.z_order == self.z)
+            && !blockers.iter().any(|r| {
+                r.z_order < self.z && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+            })
+    }
+}
+
+/// Holds only the latest translated position. A full scan always wins, even
+/// if a reversal took the window exactly back to the previous full sample.
+struct LiveLedge {
+    until: Instant,
+    window: SnowWindowDto,
+    shifted: bool,
+}
+
+fn occludes(occ: &SnowOccluderDto, win: &SnowWindowDto) -> bool {
+    occ.z_order == win.z_order && occ.x == win.x && occ.y == win.y && occ.w == win.w && occ.h == win.h
+}
+
+impl LiveLedge {
+    fn confirm(
+        old: &PlatformSample, new: &PlatformSample, now: Instant, shifted: bool,
+        title_grip: Option<TitleGrip>,
+    ) -> Option<Self> {
+        let focus = new.foreground;
+        let a = old.windows.first()?;
+        let b = new.windows.first()?;
+        let front = b.id == focus.window && b.owner_pid == focus.pid;
+        let held = title_grip.is_some_and(|grip| grip.visible(b, &new.occluders, now));
+        // A real press on a stable title bar can prime the very first move.
+        // Only native movement, never a held/stationary pointer, sustains it.
+        let priming = held && title_grip.is_some_and(|grip| {
+            now + TITLE_GRIP_LIMIT - GRIP_WARMUP < grip.until
+        });
+        // NSWorkspace may identify an active application with no regular
+        // window. Only a confirmed, uncovered grip can disambiguate that case.
+        let missing_focus = focus.window == 0 && !(cfg!(target_os = "macos") && held);
+        if (!front && !held) || focus.pid == 0 || missing_focus
+            || focus.pid != old.foreground.pid || focus.window != old.foreground.window
+            || b.id == 0 || b.id != a.id || b.owner_pid == 0 || b.owner_pid != a.owner_pid
+            || b.z_order != a.z_order || (b.w - a.w).abs() > 0.001 || (b.h - a.h).abs() > 0.001
+            || (!priming && !shifted && a.x == b.x && a.y == b.y) || new.windows[1..] != old.windows[1..]
+            || new.occluders.len() != old.occluders.len()
+            || !new.occluders.iter().zip(&old.occluders).all(|(y, x)| {
+                if y.z_order == b.z_order { occludes(y, b) && occludes(x, a) } else { y == x }
+            })
+            || !new.occluders.iter().any(|o| occludes(o, b))
+            || old.dock != new.dock || old.interaction_exclusions != new.interaction_exclusions
+            || old.fullscreen || new.fullscreen || new.reduced_motion
+        {
+            return None;
+        }
+        Some(Self { until: now + LEDGE_RECONCILE, window: b.clone(), shifted: false })
+    }
+
+    fn translate(&mut self, frame: SnowRect, host: &BoundDisplay) -> Option<bool> {
+        let w = &mut self.window;
+        if ![frame.x, frame.y, frame.w, frame.h].iter().all(|v| v.is_finite())
+            || (frame.w - w.w).abs() > 0.001 || (frame.h - w.h).abs() > 0.001
+            || frame.x >= host.screen_w || frame.y >= host.screen_h
+            || frame.x + frame.w <= 0.0 || frame.y + frame.h <= 0.0
+            || (frame.x - w.x).abs() > host.screen_w * 0.25
+            || (frame.y - w.y).abs() > host.screen_h * 0.25
+        {
+            return None;
+        }
+        if w.x == frame.x && w.y == frame.y {
+            return Some(false);
+        }
+        w.x = frame.x;
+        w.y = frame.y;
+        self.shifted = true;
+        Some(true)
+    }
 }
 
 impl SurfaceTracker {
@@ -2798,15 +2937,35 @@ impl SurfaceTracker {
     }
 
     // Start the existing window sampler before the first frame changes.
-    // A button edge is just a scheduling hint, never a window position.
+    // A button edge only identifies a candidate, never a window position.
     fn grip_hint(&mut self, kind: PointerEventKind, x: f64, y: f64, now: Instant) -> bool {
         if matches!(kind, PointerEventKind::Up(PointerButton::Primary)) {
+            self.title_grip = None;
             return self.grip_until.take().is_some() && self.moving(now);
         }
         if !matches!(kind, PointerEventKind::Down(PointerButton::Primary)) {
             return false;
         }
+        self.title_grip = None;
         let Some(last) = &self.last else { return false };
+        // Non-activating title-bar drags must hit the unoccluded frontmost
+        // window. A shelf, desktop, hover or resize hint is not sufficient.
+        if let Some(w) = last.windows.first().filter(|w| {
+            x >= w.x + 6.0 && x < w.x + w.w - 6.0
+                && y >= w.y && y < w.y + 40.0 && y >= last.work_area_top
+                && !last.interaction_exclusions.iter().any(|r| {
+                    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+                })
+                && !last.dock.as_ref().is_some_and(|d| {
+                    x >= d.x && y >= d.y && x < d.x + d.w && y < d.y + d.h
+                })
+        }) {
+            let grip = TitleGrip {
+                id: w.id, pid: w.owner_pid, z: w.z_order,
+                dx: x - w.x, dy: y - w.y, until: now + TITLE_GRIP_LIMIT,
+            };
+            self.title_grip = grip.visible(w, &last.occluders, now).then_some(grip);
+        }
         let on_grip = last.windows.iter().find(|w| {
             x >= w.x - 6.0 && y >= w.y - 6.0 && x <= w.x + w.w + 6.0 && y <= w.y + w.h + 6.0
         }).is_some_and(|w| {
@@ -2823,6 +2982,7 @@ impl SurfaceTracker {
         host_changed: bool,
         now: Instant,
         ts_ms: u64,
+        reconcile: bool,
     ) -> Option<SnowSurfacesEvent> {
         let mut space_switched = false;
         if let Some(old) = &self.last {
@@ -2849,7 +3009,7 @@ impl SurfaceTracker {
                     .count()
                     == 3;
             }
-            if !host_changed
+            if !reconcile && !host_changed
                 && !changed
                 && old.work_area_top == host.work_area_top
                 && old.dock == sample.dock
@@ -2917,6 +3077,9 @@ impl Inner {
         let before_capture = self.watchdog.capture;
         let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
         let switched = self.foreground.update(sample.foreground);
+        if switched || host_changed || sample.fullscreen || self.watchdog.capture {
+            self.surfaces.title_grip = None;
+        }
         if switched || (host_changed && self.bound.is_some()) {
             self.watchdog.on_blur();
         }
@@ -2929,7 +3092,13 @@ impl Inner {
         let visibility_changed = hide != self.fs_hidden;
         self.fs_hidden = hide;
         let surfaces = self.config.enabled.then(|| {
-            self.surfaces.update(&host, &sample, host_changed, now, ts_ms)
+            let shifted = self.surfaces.live_ledge.take().is_some_and(|l| l.shifted);
+            if !host_changed && self.config.snow_on_windows && !self.watchdog.capture {
+                self.surfaces.live_ledge = LiveLedge::confirm(
+                    &self.last_sample, &sample, now, shifted, self.surfaces.title_grip,
+                );
+            }
+            self.surfaces.update(&host, &sample, host_changed, now, ts_ms, shifted)
         }).flatten();
         self.bound = Some(host);
         self.last_sample = sample;
@@ -2956,11 +3125,64 @@ impl Inner {
     }
 }
 
+fn live_ledge_allowed(inner: &Inner, now: Instant) -> bool {
+    inner.config.enabled && inner.config.snow_on_windows && !inner.watchdog.capture
+        && !inner.fs_hidden && !save_battery_active(inner) && inner.streams.overlay.is_some()
+        && inner.surfaces.live_ledge.as_ref().is_some_and(|ledge| {
+            let w = &ledge.window;
+            let focus = inner.last_sample.foreground;
+            now < ledge.until && ((w.id == focus.window && w.owner_pid == focus.pid)
+                || inner.surfaces.title_grip.is_some_and(|grip| {
+                    grip.visible(w, &inner.last_sample.occluders, now)
+                }))
+        })
+}
+
+fn try_live_ledge(state: &SnowState, gen: u64) -> bool {
+    let (host, focus, target) = {
+        let inner = lock(state);
+        if !inner.session_live(gen) || !live_ledge_allowed(&inner, Instant::now()) {
+            return false;
+        }
+        let Some(host) = &inner.bound else { return false };
+        let Some(ledge) = &inner.surfaces.live_ledge else { return false };
+        let target = Foreground { window: ledge.window.id, pid: ledge.window.owner_pid };
+        (host.clone(), inner.last_sample.foreground, target)
+    };
+    // Never hold the input/scene mutex across a native call.
+    let Some(rect) = native::live_frame(&host, focus, target) else { return false };
+    let (channel, event) = {
+        let mut inner = lock(state);
+        if !inner.session_live(gen) || !live_ledge_allowed(&inner, Instant::now()) {
+            return false;
+        }
+        let Some(ledge) = &mut inner.surfaces.live_ledge else { return false };
+        match ledge.translate(rect, &host) {
+            None => return false,
+            Some(false) => return true,
+            Some(true) => {}
+        }
+        let event = SnowStreamEvent::SurfaceShift { ts_ms: geometry_ms(), window: ledge.window.clone() };
+        (inner.streams.overlay.clone(), event)
+    };
+    channel.is_some_and(|c| c.send(event).is_ok())
+}
+
 fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
     while lock(&state).session_live(gen) {
         check_interaction(&app, &state, gen, false);
         let started = Instant::now();
-        let _ = catch_unwind(AssertUnwindSafe(|| poll_tick(&app, &state, gen)));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            if !try_live_ledge(&state, gen) {
+                poll_tick(&app, &state, gen);
+            }
+        }));
+        if live_ledge_allowed(&lock(&state), started) {
+            // Keep the wait local and bounded; park_timeout on Windows may
+            // stretch a short wait to the scheduler's full timer quantum.
+            std::thread::sleep(LEDGE_REFRESH.saturating_sub(started.elapsed()));
+            continue;
+        }
         let Some(interval) = current_interval(&state, gen, started) else {
             break;
         };
@@ -3036,7 +3258,7 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
         if !inner.session_live(gen) || inner.mode() != mode {
             return;
         }
-        let outcome = inner.accept_sample(host, sample, Instant::now(), now_ms());
+        let outcome = inner.accept_sample(host, sample, Instant::now(), geometry_ms());
         let overlay = outcome.surfaces.as_ref().and_then(|_| inner.streams.overlay.clone());
         (outcome, overlay)
     };
@@ -3419,6 +3641,9 @@ pub(crate) fn on_global_pointer(
     let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
     let mut inner = lock(&state);
     let now = Instant::now();
+    if matches!(kind, PointerEventKind::Down(PointerButton::Primary) | PointerEventKind::Up(PointerButton::Primary)) {
+        inner.surfaces.title_grip = None;
+    }
     if !matches!(kind, PointerEventKind::Move) && inner.active && inner.config.enabled
         && inner.config.snow_on_windows && !inner.fs_hidden && !inner.watchdog.capture
     {
@@ -3751,6 +3976,38 @@ pub async fn close_snow_panel(
     .await?
 }
 
+// Only a panel-armed 15-second interaction may start play. Use the same
+// logical bounds as the FX surface and the same Windows icon gutters.
+fn workshop_ready(inner: &Inner) -> bool {
+    if !inner.config.snowballs_enabled || !inner.watchdog.interactive || inner.capture_failure
+        || inner.last_sample.fullscreen || inner.streams.overlay.is_none()
+    {
+        return false;
+    }
+    let Some(host) = inner.bound.as_ref() else { return false };
+    let mut left: f64 = 0.0;
+    let mut right = host.screen_w;
+    let mut floor = host.screen_h;
+    for rect in &inner.last_sample.interaction_exclusions {
+        if rect.h >= host.screen_h && rect.x <= 0.0 {
+            left = left.max(rect.x + rect.w);
+        } else if rect.h >= host.screen_h && rect.x + rect.w >= host.screen_w {
+            right = right.min(rect.x);
+        } else if rect.y + rect.h >= host.screen_h {
+            floor = floor.min(rect.y);
+        }
+    }
+    if let Some(dock) = &inner.last_sample.dock {
+        match dock.side {
+            DockSide::Left => left = left.max(dock.x + dock.w),
+            DockSide::Right => right = right.min(dock.x),
+            DockSide::Bottom => floor = floor.min(dock.y),
+            DockSide::Top => {}
+        }
+    }
+    right - left >= 280.0 && floor - host.work_area_top >= 130.0
+}
+
 #[tauri::command]
 pub fn trigger_snow_action(
     app: AppHandle,
@@ -3772,6 +4029,9 @@ pub(crate) fn snow_action(
     let name = canonical_action(&action).ok_or_else(|| format!("unknown snow action: {action}"))?;
     let (gen, active) = {
         let inner = lock(&state);
+        if name == "snow_workshop" && !workshop_ready(&inner) {
+            return Ok(false);
+        }
         (inner.generation, inner.active && inner.config.enabled)
     };
     if !action_gate(active, name)? {
@@ -4440,6 +4700,17 @@ mod tests {
     }
 
     #[test]
+    fn rounded_window_hints_stop_at_every_work_area_edge() {
+        let mut host = test_host();
+        host.left_reserved = 40.0;
+        host.right_reserved = 30.0;
+        assert!(host.floating_ledge(81.0, 100.0, 640.0, 420.0));
+        for (x, y) in [(41.0, 100.0), (799.0, 100.0), (81.0, 34.0), (81.0, 454.0)] {
+            assert!(!host.floating_ledge(x, y, 640.0, 420.0));
+        }
+    }
+
+    #[test]
     fn desktop_icon_space_preserves_taskbar_exclusion_and_never_traps_icon_columns() {
         let cfg = apply_patch(&SnowSceneConfig::default(), &SnowSceneConfigPatch {
             enabled: Some(true), desktop_icon_space: Some(3.0), ..Default::default()
@@ -4520,7 +4791,7 @@ mod tests {
         }));
         let host = test_host();
         let mut surfaces = SurfaceList::new();
-        surfaces.record(4795, (119.0, 33.0, 1129.0, 842.0), true);
+        surfaces.record(4795, 11, (119.0, 33.0, 1129.0, 842.0), true);
         let mut sample = surfaces.finish();
         sample.battery_saver = true;
         sample.reduced_motion = true;
@@ -4757,11 +5028,131 @@ mod tests {
     }
 
     #[test]
+    fn live_ledge_needs_the_same_moving_foreground_and_unchanged_occlusion() {
+        let sample = |x| {
+            let mut list = SurfaceList::new();
+            list.record(42, 11, (x, 64.0, 600.0, 320.0), true);
+            list.record(77, 11, (500.0, 220.0, 420.0, 240.0), true);
+            let mut sample = list.finish();
+            sample.foreground = Foreground { pid: 11, window: 42 };
+            sample
+        };
+        let now = Instant::now();
+        let old = sample(20.0);
+        let next = sample(42.0);
+        let confirm = |s: &PlatformSample| LiveLedge::confirm(&old, s, now, false, None);
+        assert!(confirm(&old).is_none());
+        let mut ledge = confirm(&next).unwrap();
+        let msg = serde_json::to_value(SnowStreamEvent::SurfaceShift {
+            ts_ms: 130, window: ledge.window.clone(),
+        }).unwrap();
+        assert_eq!(msg["type"], "surfaceShift");
+        assert_eq!(msg["payload"]["tsMs"], 130);
+        assert_eq!(msg["payload"]["window"]["zOrder"], 0);
+        assert!(msg["payload"]["window"].get("ownerPid").is_none());
+        let host = test_host();
+        let rect = SnowRect { x: 50.0, y: 64.0, w: 600.0, h: 320.0 };
+        assert_eq!(ledge.translate(rect, &host), Some(true));
+        assert_eq!(ledge.translate(rect, &host), Some(false));
+        for bad in [
+            SnowRect { x: f64::NAN, ..rect }, SnowRect { x: 1400.0, ..rect },
+            SnowRect { h: 319.0, ..rect }, SnowRect { w: 300.0, ..rect },
+        ] {
+            assert_eq!(ledge.translate(bad, &host), None);
+        }
+        assert_eq!(ledge.window.x, 50.0);
+        for mutate in [
+            (|s: &mut PlatformSample| s.foreground.pid += 1) as fn(&mut PlatformSample),
+            |s| s.foreground.window = 77,
+            |s| s.windows[0].id += 1,
+            |s| s.windows[0].owner_pid += 1,
+            |s| s.windows[0].w += 2.0,
+            |s| s.windows[0].z_order = 2,
+            |s| s.windows[1].x += 4.0,
+            |s| s.occluders[0].x += 1.0,
+            |s| s.occluders[1].y += 2.0,
+            |s| s.reduced_motion = true,
+            |s| s.fullscreen = true,
+        ] {
+            let mut s = next.clone();
+            mutate(&mut s);
+            assert!(confirm(&s).is_none());
+        }
+        let mut inner = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+        inner.accept_sample(host.clone(), old, now, 100);
+        inner.accept_sample(host.clone(), next.clone(), now, 116);
+        assert!(inner.surfaces.live_ledge.as_mut().unwrap().translate(rect, &host).unwrap());
+        let undo = inner.accept_sample(host.clone(), next.clone(), now, 140);
+        assert_eq!(undo.surfaces.unwrap().windows[0].x, 42.0);
+        let quiet = inner.accept_sample(host, next, now, 160);
+        assert!(quiet.surfaces.is_none());
+        assert!(inner.surfaces.live_ledge.is_none());
+    }
+
+    #[test]
+    fn ledge_under_fixed_controls_needs_an_uncovered_title_hit() {
+        let now = Instant::now();
+        let host = test_host();
+        let sample = |x, blocker| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (blocker, 64.0, 96.0, 50.0), false);
+            list.record(42, 11, (x, 64.0, 600.0, 320.0), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 8, window: 0 };
+            s
+        };
+        for (blocker, allowed) in [(40.0, false), (600.0, cfg!(target_os = "macos"))] {
+            let mut inner = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            inner.accept_sample(host.clone(), sample(0.0, blocker), now, 0);
+            let down = PointerEventKind::Down(PointerButton::Primary);
+            inner.surfaces.grip_hint(down, 55.0, 88.0, now);
+            assert_eq!(inner.surfaces.title_grip.is_some(), allowed);
+            inner.accept_sample(host.clone(), sample(10.0, blocker), now, 1);
+            assert_eq!(inner.surfaces.live_ledge.is_some(), allowed);
+            inner.accept_sample(host.clone(), sample(20.0, 10.0), now, 2);
+            assert!(inner.surfaces.live_ledge.is_none());
+        }
+    }
+
+    #[test]
+    fn inactive_top_ledge_requires_a_matching_primary_title_grip() {
+        let host = test_host();
+        let now = Instant::now();
+        let mut inner = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+        let sample = |x| {
+            let mut list = SurfaceList::new();
+            list.record(42, 11, (x, 64.0, 600.0, 320.0), true);
+            let mut sample = list.finish();
+            sample.foreground = Foreground { pid: 8, window: 313 };
+            sample
+        };
+        inner.accept_sample(host.clone(), sample(0.0), now, 0);
+        let down = PointerEventKind::Down(PointerButton::Primary);
+        inner.streams.overlay = Some(Channel::new(|_| Ok(())));
+        for (i, (kind, x, y, expected)) in [
+            (PointerEventKind::Move, 55.0, 88.0, false), (down, 55.0, 220.0, false),
+            (down, 55.0, 88.0, true), (PointerEventKind::Up(PointerButton::Primary), 55.0, 88.0, false),
+        ].into_iter().enumerate() {
+            inner.surfaces.grip_hint(kind, x, y, now);
+            if matches!(kind, PointerEventKind::Up(_)) {
+                assert!(!live_ledge_allowed(&inner, now), "release stops a non-foreground fast path before the next scan");
+            }
+            inner.accept_sample(host.clone(), sample(10.0 * (i + 1) as f64), now, i as u64);
+            assert_eq!(live_ledge_allowed(&inner, now), expected);
+            assert!(!live_ledge_allowed(&inner, now + LEDGE_RECONCILE));
+            inner.config.save_battery = true;
+            assert!(!live_ledge_allowed(&inner, now));
+            inner.config.save_battery = false;
+            assert_eq!(inner.surfaces.live_ledge.is_some(), expected);
+        }
+    }
+
+    #[test]
     fn real_grip_primes_window_tracking_without_a_second_idle_loop() {
         let state = SnowState::from_config(SnowSceneConfig { enabled: true, ..Default::default() });
         let now = Instant::now();
         let mut surfaces = SurfaceList::new();
-        surfaces.record(1, (10.0, 30.0, 320.0, 200.0), true);
+        surfaces.record(1, 11, (10.0, 30.0, 320.0, 200.0), true);
         let mut sample = surfaces.finish();
         let down = PointerEventKind::Down(PointerButton::Primary);
         let up = PointerEventKind::Up(PointerButton::Primary);
@@ -4797,7 +5188,7 @@ mod tests {
         let start = Instant::now();
         let delta = Duration::from_millis(50);
         let mut surfaces = SurfaceList::new();
-        surfaces.record(1, (10.0, 30.0, 120.0, 80.0), true);
+        surfaces.record(1, 11, (10.0, 30.0, 120.0, 80.0), true);
         let mut sample = surfaces.finish();
         lock(&state).active = true;
         let tick =
@@ -5150,6 +5541,7 @@ mod tests {
         assert_eq!(cfg.drift_depth, 24.0);
         assert!(cfg.snow_on_windows && cfg.snow_on_dock);
         assert!(cfg.garlands_enabled);
+        assert!(!cfg.window_garlands);
         assert_eq!(cfg.garland_preset, 0);
         assert_eq!(cfg.garland_twinkle, 0.45);
         assert!(cfg.christmas_trees_enabled);
@@ -5163,6 +5555,21 @@ mod tests {
         assert_eq!(cfg.audio_volume, 0.45);
         assert!(!cfg.save_battery);
         assert!(cfg.auto_battery_saver);
+    }
+
+    #[test]
+    fn snow_window_garlands_are_opt_in_even_on_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snow-scene.json");
+        std::fs::write(&path, r#"{"garlandsEnabled":true,"interactiveMode":true}"#).unwrap();
+        let base = load_config_at(&path);
+        assert!(base.garlands_enabled && !base.window_garlands && !base.interactive_mode);
+        let patch = serde_json::from_value(json!({"windowGarlands":true})).unwrap();
+        save_config_at(&path, &apply_patch(&base, &patch)).unwrap();
+        let cfg = load_config_at(&path);
+        assert!(cfg.window_garlands && cfg.garlands_enabled);
+        assert!(action_gate(true, "night_route").is_ok());
+        assert!(action_gate(true, "stop_night_route").is_ok());
     }
 
     #[test]
@@ -5281,6 +5688,32 @@ mod tests {
     }
 
     #[test]
+    fn workshop_requires_a_ready_unobstructed_armed_snow_layer() {
+        let state = SnowState::from_config(SnowSceneConfig {
+            enabled: true, ..SnowSceneConfig::default()
+        });
+        let mut inner = lock(&state);
+        inner.bound = Some(test_host());
+        assert!(!workshop_ready(&inner));
+        inner.streams.overlay = Some(Channel::new(|_| Ok(())));
+        assert!(!workshop_ready(&inner));
+        inner.watchdog.arm(Instant::now());
+        assert!(workshop_ready(&inner));
+        assert!(!inner.watchdog.capture);
+        inner.last_sample.fullscreen = true;
+        assert!(!workshop_ready(&inner));
+        inner.last_sample.fullscreen = false;
+        inner.capture_failure = true;
+        assert!(!workshop_ready(&inner));
+        inner.capture_failure = false;
+        inner.config.snowballs_enabled = false;
+        assert!(!workshop_ready(&inner));
+        inner.config.snowballs_enabled = true;
+        inner.bound.as_mut().unwrap().screen_w = 278.0;
+        assert!(!workshop_ready(&inner));
+    }
+
+    #[test]
     fn snow_ipc_window_allowlists_and_action_allowlist_hold() {
         let writers = ["main", "pet-menu", "snow-panel"];
         let rejected = ["snow-overlay", "updater", "vibe-widget", "perm-guide"];
@@ -5376,6 +5809,10 @@ mod tests {
             "reindeer_now",
             "shake_trees",
             "build_snowman",
+            "snow_workshop",
+            "close_workshop",
+            "night_route",
+            "stop_night_route",
             "snow_burst",
             "shake_off",
             "clear_snow",
@@ -5393,7 +5830,7 @@ mod tests {
     fn snow_surface_capping_and_coordinate_normalization_hidpi() {
         let mut surfaces = SurfaceList::new();
         for id in 1..=60 {
-            surfaces.record(id, (1.0, 2.0, 80.0, 40.0), id % 2 == 0);
+            surfaces.record(id, 11, (1.0, 2.0, 80.0, 40.0), id % 2 == 0);
         }
         let PlatformSample {
             windows, occluders, ..
@@ -6452,9 +6889,9 @@ mod tests {
         let occluder_capacity = scan.surfaces.occluders.capacity();
         let rect = (5.0, 10.0, 80.0, 40.0);
         assert!(scan.begin_item()); // One top-level window with a sampled surface.
-        scan.record(1, rect, true);
+        scan.record(1, 11, rect, true);
         assert!(scan.begin_item()); // One top-level occluder.
-        scan.record(2, rect, false);
+        scan.record(2, 11, rect, false);
         assert!(scan.begin_item()); // A third top-level window that needs a child probe.
         let mut children = 0;
         while scan.begin_item() {
@@ -6488,7 +6925,7 @@ mod tests {
         {
             let mut scan = WindowsScan::new();
             assert!(scan.begin_item());
-            scan.record(1, (0.0, 0.0, 80.0, 40.0), true);
+            scan.record(1, 11, (0.0, 0.0, 80.0, 40.0), true);
             if callback_failed {
                 scan.fail_callback();
                 assert!(!scan.continue_listing());

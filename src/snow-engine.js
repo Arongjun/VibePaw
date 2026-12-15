@@ -23,6 +23,17 @@ export const FLAKE_MIN = 40;
 export const FLAKE_MAX = 950;
 export const BATTERY_FLAKE_CAP = 140;
 export const WATERFALL_BURST = 12;
+export const WORKSHOP_RADII = Object.freeze([24, 18, 15]);
+const WORKSHOP_DISTANCE = Object.freeze([228, 184, 140]);
+
+// In a crowded scene, group each unsupported span into a handful of tufts.
+// A centered resize can drop two edges before the remaining ledge disappears.
+function fallBudget(total) {
+  const partial = Math.floor(total * 2 / 3);
+  return Object.freeze({ total, partial, edge: Math.ceil(partial / 6), fall: Math.ceil(total / 6) });
+}
+const LEDGE_BUDGET = fallBudget(96);
+const BATTERY_LEDGE_BUDGET = fallBudget(40);
 
 export const SPREAD_KERNEL = Object.freeze([
   [0, 1.0],
@@ -45,6 +56,10 @@ export const SNOW_ACTIONS = Object.freeze([
   "reindeer_now",
   "shake_trees",
   "build_snowman",
+  "snow_workshop",
+  "close_workshop",
+  "night_route",
+  "stop_night_route",
   "snow_burst",
   "shake_off",
   "clear_snow",
@@ -117,6 +132,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
   snowOnWindows: true,
   snowOnDock: true,
   garlandsEnabled: true,
+  windowGarlands: false,
   garlandPreset: 0,
   garlandTwinkle: 0.45,
   christmasTreesEnabled: true,
@@ -386,10 +402,15 @@ export function stepFlakeInPlace(flake, dt, env) {
   const wind = windAt(env.windBias, gust);
   const sway = env.reducedMotion ? 0 : Math.sin(env.t * flake.swayFreq + flake.phase) * flake.swayAmp;
   const push = flake.pvx || 0;
-  let x = flake.x + (wind * flake.windFactor + sway + push) * dt;
+  let breeze = 0;
+  if (env.front && !flake.inFront) {
+    const r = (flake.x - env.frontX + (flake.y - env.screenH * 0.5) * 0.11) * env.invWidth;
+    if (r > -1 && r < 1) breeze = (1 - r * r) ** 2;
+  }
+  let x = flake.x + ((wind + (breeze ? env.frontWind * breeze : 0)) * flake.windFactor + sway + push) * dt;
   if (push) flake.pvx = Math.abs(push) < 0.5 ? 0 : push * Math.max(0, 1 - 2.6 * dt);
   flake.prevY = flake.y;
-  const y = flake.y + flake.speed * env.fallSpeed * dt;
+  const y = flake.y + flake.speed * env.fallSpeed * (1 - breeze * 0.38) * dt;
   const left = (env.originX ?? 0) - 40;
   const right = (env.originX ?? 0) + env.screenW + 40;
   if (x < left) x = right - (left - x);
@@ -441,7 +462,7 @@ export function clumpBudget(activeClumps, pileTotal) {
   return { budget, k };
 }
 
-export function planClumps({ heights, k, flingX, flingY, rng, ignoreId, t, originX = 0, topY = 0 }) {
+export function planClumps({ heights, baseY, pitch = COL_W, k, flingX, flingY, rng, ignoreId, t, originX = 0, topY = 0 }) {
   const clumps = [];
   for (let c = 0; c < heights.length; c++) {
     if (heights[c] <= 0.6) continue;
@@ -451,8 +472,8 @@ export function planClumps({ heights, k, flingX, flingY, rng, ignoreId, t, origi
     for (let n = 0; n < count; n++) {
       const size = 2.5 + rng() * 2.5;
       clumps.push({
-        x: originX + (c + 0.5) * COL_W,
-        y: topY - heights[c] * rng(),
+        x: originX + (c + 0.5) * pitch,
+        y: topY + (baseY?.[c] ?? 0) - heights[c] * rng(),
         size,
         vx: flingX + (rng() * 80 - 40),
         vy: flingY - (10 + rng() * 70),
@@ -569,20 +590,18 @@ export function makeSnowman(parts) {
 }
 
 export function formSnowmanIfStacked(balls) {
-  const resting = balls.filter((b) => b.resting && !b.snowmanId);
-  for (const base of resting) {
-    for (const mid of resting) {
-      if (mid === base || !isStackTarget(mid, base)) continue;
-      for (const head of resting) {
-        if (head === base || head === mid || !isStackTarget(head, mid)) continue;
-        const above = resting.some((other) => other !== head && other !== mid && other !== base && isStackTarget(other, head));
-        if (above) continue;
-        const parts = [base, mid, head];
-        const man = makeSnowman(parts);
-        for (const part of parts) part.snowmanId = man.id;
-        return man;
-      }
-    }
+  // Never turn an incidental alignment (e.g. two overlapping window edges)
+  // into a snowman. Only a successful drop creates the two support links.
+  const resting = balls.filter((b) => b.resting && !b.dead && !b.held && !b.snowmanId);
+  for (const head of resting) {
+    const mid = head.on;
+    const base = mid?.on;
+    if (!base || base.on || !resting.includes(mid) || !resting.includes(base)) continue;
+    if (head.surfaceId !== base.surfaceId || mid.surfaceId !== base.surfaceId) continue;
+    if (!isStackTarget(head, mid) || !isStackTarget(mid, base) || resting.some((b) => b.on === head)) continue;
+    const man = makeSnowman([base, mid, head]);
+    for (const part of man.parts) part.snowmanId = man.id;
+    return man;
   }
   return null;
 }
@@ -788,7 +807,7 @@ export function normalizeRects(windows = [], occluders = []) {
   const hasZ = windows.some((win) => Number.isFinite(win?.zOrder));
   windows.forEach((win, index) => {
     if (!win) return;
-    out.push({ id: win.id, kind: "window", x: win.x, y: win.y, w: win.w, h: win.h, zOrder: Number.isFinite(win.zOrder) ? win.zOrder : index });
+    out.push({ id: win.id, kind: "window", cornerRadius: windowRadius(win), x: win.x, y: win.y, w: win.w, h: win.h, zOrder: Number.isFinite(win.zOrder) ? win.zOrder : index });
   });
   for (const occ of occluders) {
     if (!occ) continue;
@@ -846,13 +865,69 @@ export class Pile {
     this.n = Math.max(1, Math.ceil(this.width / COL_W));
     this.h = new Float64Array(this.n);
     this.caps = new Float64Array(this.n);
-    this.baseCaps = new Float64Array(this.n);
+    this.baseY = null;
+    this.pitch = COL_W;
     this.occ = new Uint8Array(this.n);
     this._occEdges = new Int32Array(this.n + 1);
     this.gap = new Float64Array(this.n);
     this.gap.fill(-1);
+    this.supportLo = 0;
+    this.supportHi = this.n;
+    this.cornerRadius = 0;
+    this.flatLo = 0;
+    this.flatHi = this.n;
+    this.maxDrop = 0;
+    this.estimated = false;
+    this.powderLo = 0;
     this.version = 0;
+    if (opts.cornerRadius) this.setRoundedSupport(opts.cornerRadius, opts.inset ?? 0, opts.estimated);
+    else this.recomputeCaps();
+  }
+
+  // Only re-evaluate on a shape change. The normal of a circular shoulder
+  // has horizontal component sin(theta) = (radius - edge distance) / radius.
+  // At sin(theta) > 3/4 loose snow slides off (earlier on estimated shelves).
+  // Share any fractional remainder over the existing cells. The final sample
+  // is then as far from the real right edge as the first is from the left.
+  setRoundedSupport(radius, inset = 0, estimated = false) {
+    if (!(Number.isFinite(radius) && Number.isFinite(inset) && inset >= 0 &&
+          radius >= 1 && radius <= this.width / 2 + inset)) {
+      this.recomputeCaps();
+      return;
+    }
+    this.cornerRadius = radius;
+    this.estimated = estimated;
+    this.bend = radius - inset;
+    const pitch = this.pitch = this.width / this.n;
+    // With no measured contour, airborne powder follows the shallowest
+    // tested arc (h/3), but a bank can only stand where even a semicircle
+    // (h/2) is within 0.5pt of its top. No persistent hairline in between.
+    this.powderLo = clamp(Math.ceil((radius / 4 - inset) / pitch), 0, Math.floor(this.n / 2));
+    const outer = radius * 1.5;
+    this.supportLo = estimated
+      ? clamp(Math.ceil((outer - Math.sqrt(outer - 0.25)) / pitch), this.powderLo, Math.floor(this.n / 2))
+      : this.powderLo;
+    this.supportHi = this.n - this.supportLo;
+    this.flatLo = clamp(Math.ceil(this.bend / pitch - 0.5), this.supportLo, Math.floor(this.n / 2));
+    this.flatHi = this.n - this.flatLo;
+    this.gap.fill(0, 0, this.supportLo);
+    this.gap.fill(0, this.supportHi);
+    this.occ.fill(1, 0, this.supportLo);
+    this.occ.fill(1, this.supportHi);
+    this.maxDrop = this.contactY(this.supportLo * pitch);
+    if (this.maxDrop > 0 || this.powderLo < this.supportLo) {
+      this.baseY = new Float32Array(this.n);
+      for (let i = this.powderLo; i < this.flatLo; i++) {
+        this.baseY[i] = this.baseY[this.n - 1 - i] = this.contactY((i + 0.5) * pitch);
+      }
+    }
     this.recomputeCaps();
+  }
+
+  contactY(x) {
+    const dx = this.bend - Math.min(x, this.width - x);
+    const r = this.cornerRadius;
+    return dx > 0 ? r - Math.sqrt(Math.max(0, r * r - dx * dx)) : 0;
   }
 
   /** Mark the heightfield as changed so cached render paths are rebuilt. */
@@ -869,11 +944,12 @@ export class Pile {
   recomputeCaps() {
     const { n, maxH } = this;
     for (let i = 0; i < n; i++) {
-      const edgeDist = Math.min(i + 0.5, n - i - 0.5) * COL_W;
+      const edgeDist = Math.min(i + 0.5 - this.supportLo, this.supportHi - i - 0.5) * this.pitch;
       const t = Math.min(1, edgeDist / (maxH * 2.2));
-      const cap = maxH * Math.sqrt(Math.max(0, t));
-      this.baseCaps[i] = cap;
-      this.caps[i] = cap;
+      const dome = maxH * Math.sqrt(Math.max(0, t));
+      // cos²(theta) progressively thins the cap down the shoulder.
+      const normal = this.baseY ? 1 - this.baseY[i] / this.cornerRadius : 1;
+      this.caps[i] = this.cornerRadius ? Math.min(dome, Math.max(0, 0.82 * edgeDist)) * normal * normal : dome;
     }
     this.version += 1;
   }
@@ -894,7 +970,7 @@ export class Pile {
 
   setGapRange(x0, x1, originX, limit) {
     for (let i = 0; i < this.n; i++) {
-      const x = originX + (i + 0.5) * COL_W;
+      const x = originX + (i + 0.5) * this.pitch;
       if (x >= x0 && x <= x1) {
         this.gap[i] = limit;
         if (this.h[i] > limit) this.h[i] = limit;
@@ -913,7 +989,7 @@ export class Pile {
       const addAmt = amount * w;
       const nextH = this.h[i] + addAmt;
       if (this.allowMoundGrowth && !this.inGap(i) && nextH >= this.caps[i] * 0.94) {
-        const edgeDist = Math.min(i + 0.5, this.n - i - 0.5) * COL_W;
+        const edgeDist = Math.min(i + 0.5, this.n - i - 0.5) * this.pitch;
         const wave = 0.72 + 0.28 * Math.sin(i * 0.045);
         const moundCeiling = this.maxH * (1.75 + 0.55 * wave);
         const edgeT = Math.min(1, edgeDist / (moundCeiling * 1.8));
@@ -924,10 +1000,31 @@ export class Pile {
     this.version += 1;
   }
 
+  // Gravity transports only loose snow down a slope. Keep the bonded layer;
+  // never create material from a height difference on a bare shoulder.
+  _slide(first, stop, step) {
+    let moved = false;
+    for (let i = first; i !== stop; i += step) {
+      const inner = i - step;
+      if (this.occ[i] || this.occ[inner] || !(this.h[inner] > 0.45)) continue;
+      const head = this.h[inner] - this.h[i] + this.baseY[i] - this.baseY[inner];
+      const m = Math.min((head - 1) * 0.3, this.h[inner] - 0.45, this.capAt(i) - this.h[i]);
+      if (m <= 0.001) continue;
+      this.h[inner] -= m;
+      this.h[i] += m;
+      moved = true;
+    }
+    return moved;
+  }
+
   relax() {
     let dirty = false;
-    let changed = false;
-    for (let i = 0; i < this.n - 1; i++) {
+    if (this.baseY) {
+      const left = this._slide(this.flatLo - 1, this.supportLo - 1, -1);
+      dirty = this._slide(this.flatHi, this.supportHi, 1) || left;
+    }
+    let changed = dirty;
+    for (let i = this.flatLo; i < this.flatHi - 1; i++) {
       if (this.occ[i] || this.occ[i + 1] || this.gap[i] === 0 || this.gap[i + 1] === 0) continue;
       const d = this.h[i] - this.h[i + 1];
       const ad = Math.abs(d);
@@ -966,6 +1063,10 @@ export class Pile {
   applyOcclusion(originX, topY, occluders, z = Infinity) {
     const edges = this._occEdges;
     edges.fill(0);
+    // Keep unsupported cells excluded from collisions as well as drawing,
+    // including after a foreground window is removed.
+    if (this.supportLo) { edges[0]++; edges[this.supportLo]--; }
+    if (this.supportHi < this.n) edges[this.supportHi]++;
     const y = topY - 1;
     // Resolve each front window into one inclusive column interval, then walk their union once.
     // Keep the old inclusive center-point rule even at fractional Windows DPI boundaries.
@@ -973,13 +1074,13 @@ export class Pile {
       const oz = Number.isFinite(occ.zOrder) ? occ.zOrder : -Infinity;
       const right = occ.x + occ.w;
       if (oz >= z || !(y >= occ.y && y <= occ.y + occ.h && right >= occ.x)) continue;
-      let lo = clamp(Math.ceil((occ.x - originX) / COL_W - 0.5), 0, this.n);
-      let hi = clamp(Math.floor((right - originX) / COL_W - 0.5) + 1, 0, this.n);
+      let lo = clamp(Math.ceil((occ.x - originX) / this.pitch - 0.5), 0, this.n);
+      let hi = clamp(Math.floor((right - originX) / this.pitch - 0.5) + 1, 0, this.n);
       // Correct rounding at exactly a column center before accumulating the range.
-      if (lo > 0 && originX + (lo - 0.5) * COL_W >= occ.x) lo--;
-      if (lo < this.n && originX + (lo + 0.5) * COL_W < occ.x) lo++;
-      if (hi > 0 && originX + (hi - 0.5) * COL_W > right) hi--;
-      if (hi < this.n && originX + (hi + 0.5) * COL_W <= right) hi++;
+      if (lo > 0 && originX + (lo - 0.5) * this.pitch >= occ.x) lo--;
+      if (lo < this.n && originX + (lo + 0.5) * this.pitch < occ.x) lo++;
+      if (hi > 0 && originX + (hi - 0.5) * this.pitch > right) hi--;
+      if (hi < this.n && originX + (hi + 0.5) * this.pitch <= right) hi++;
       if (!(lo < hi)) continue;
       edges[lo]++;
       edges[hi]--;
@@ -1013,6 +1114,11 @@ export class Pile {
     this.h.fill(0);
     this.version += 1;
   }
+}
+
+function windowRadius(win) {
+  const r = win.cornerRadius;
+  return Number.isFinite(r) && r >= 1 && r <= Math.min(32, win.w / 4) ? r : 0;
 }
 
 function pileWidthFor(w, inset) {
@@ -1087,7 +1193,8 @@ export class SnowEngine {
     this._geometry = null;
     this.surfaceViewport = null;
     this._rng = mulberry32(0x51a07a11);
-    this._snowmanSeq = 1;
+    this.workshop = null;
+    this.night = null;
     this._treeSeq = 1;
     this._displacedSlots = new Set();
     this._prefilled = false;
@@ -1149,6 +1256,8 @@ export class SnowEngine {
     this._refreshSurfaceList();
     this._layoutTrees();
     this._layoutGarlands();
+    if (this.workshop) this._placeWorkshop();
+    if (this.night) this._anchorNight();
   }
 
   setPlatform(platform) {
@@ -1156,6 +1265,8 @@ export class SnowEngine {
     if (this.platform === next) return;
     this.platform = next;
     this._refreshSnowBounds();
+    if (this.workshop) this._placeWorkshop();
+    if (this.night) this._anchorNight();
     this._layoutGarlands();
   }
 
@@ -1176,7 +1287,13 @@ export class SnowEngine {
     if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
     if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
+    if (!next.enabled) this._stopNight();
+    if (!next.enabled || !next.snowballsEnabled) {
+      if (this.press || this.drag) this.cancelInteraction();
+      this.workshop = null;
+    }
     this._refreshSnowBounds();
+    if (this.workshop) this._placeWorkshop();
     if (next.christmasTreePlacement !== prev.christmasTreePlacement) this._displacedSlots.clear();
     if (next.plowStyle !== prev.plowStyle) {
       for (const plow of this.plows) plow.style = next.plowStyle;
@@ -1190,12 +1307,44 @@ export class SnowEngine {
       this._refreshSurfaceList();
       this._layoutTrees();
       this._layoutGarlands();
+      if (this.night) this._anchorNight();
     }
     const cap = effectiveTargetFlakes(next.targetFlakes, this.lightRendering);
     if (this.flakes.length > cap) this.flakes.length = cap;
   }
 
+  // Coalesce measured translations, not physics or pointer positions. Only
+  // one update reaches the simulation at the start of an actual draw frame.
+  queueSurfaceShift(payload) {
+    if (this.renderingPaused || !this.config.snowOnWindows || this.reducedMotion ||
+        !Number.isFinite(payload?.tsMs) || payload.tsMs < (this.pendingSurfaceShift?.tsMs ?? this._lastTsMs)) return;
+    this.pendingSurfaceShift = payload;
+  }
+
+  flushSurfaceShift() {
+    const shift = this.pendingSurfaceShift;
+    this.pendingSurfaceShift = null;
+    const g = this._geometry;
+    const win = g?.windows[0];
+    const next = shift?.window;
+    if (!win || !next || this.renderingPaused || this.reducedMotion || !this.config.snowOnWindows ||
+        shift.tsMs < this._lastTsMs || next.id !== win.id || next.zOrder !== win.zOrder ||
+        next.w !== win.w || next.h !== win.h || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
+    const occ = g.occluders.find((r) => r.zOrder === win.zOrder);
+    if (!occ || occ.x !== win.x || occ.y !== win.y || occ.w !== win.w || occ.h !== win.h) return;
+    if (win.x === next.x && win.y === next.y) return;
+    win.x = occ.x = next.x;
+    win.y = occ.y = next.y;
+    const dt = Math.max(0.001, (shift.tsMs - this._lastTsMs) / 1000);
+    this._lastTsMs = shift.tsMs;
+    this._applyGeometry(g, dt, shift.tsMs);
+    this.geometryDirty = true;
+  }
+
   syncSurfaces(payload = {}) {
+    // Do not rewind a live ridge if a delayed full snapshot races the stream.
+    if (Number.isFinite(payload.tsMs) && payload.tsMs < (this.pendingSurfaceShift?.tsMs ?? this._lastTsMs)) return;
+    this.pendingSurfaceShift = null;
     if (typeof payload.fullscreenActive === "boolean") this.setEnvironment({ fullscreenActive: payload.fullscreenActive });
     const nowMs = Number.isFinite(payload.tsMs) ? payload.tsMs : this._lastTsMs;
     const oldDpr = this.surfaceViewport?.dpr;
@@ -1252,8 +1401,9 @@ export class SnowEngine {
     for (const win of windows) {
       const z = zById.has(win.id) ? zById.get(win.id) : 0;
       const prev = this.windows.find((item) => item.id === win.id);
+      const corner = windowRadius(win);
       if (!prev) {
-        const made = this._makeWindow(win, maxima.window);
+        const made = this._makeWindow(win, maxima.window, corner);
         made.z = z;
         next.push(made);
         continue;
@@ -1266,8 +1416,13 @@ export class SnowEngine {
       const dx = win.x - prev.x;
       const dy = win.y - prev.y;
       // A resize is not a drag, including resizing a window from its top/left grip.
-      if (Math.abs(win.w - prev.w) > 0.5) {
-        const made = this._makeWindow(win, maxima.window);
+      // A series of 1-device-pixel changes at high DPI must not leave a
+      // stale right shoulder. Compare with the sampled span, not the last
+      // packet, whose width can differ by less than 0.5pt every time.
+      const resized = corner ? Math.abs(pileWidthFor(win.w, prev.inset) - prev.pile.width) > 1e-6
+        : Math.abs(win.w - prev.w) > 0.5;
+      if (resized || prev.cornerRadius !== corner) {
+        const made = this._makeWindow(win, maxima.window, corner);
         if (remap || grace) made.pile.copyFrom(prev.pile);
         else this._resizeLedge(prev, made, !quiet);
         // Keep detached chips and an in-progress shake alive across repeated resize packets.
@@ -1330,11 +1485,13 @@ export class SnowEngine {
       this._nextShedMs = nowMs + (this._ledgeRelease ? LEDGE_RELEASE_DURATION * 1000 + 50 : LEDGE_COOLDOWN_MS);
     }
     this._syncDock(dock, maxima.dock);
+    if (this.workshop) this._placeWorkshop();
     this._applyGroundGap();
     if (this.ground) this.ground.pile.applyOcclusion(0, this.screenH, this.rects, Infinity);
     this._refreshSurfaceList();
     this._layoutTrees();
     this._layoutGarlands();
+    if (this.night) this._anchorNight();
   }
 
   /** Depth of a surface: windows use their zOrder, the Dock sits above every app window, the ground below. */
@@ -1370,7 +1527,15 @@ export class SnowEngine {
   insideAnyRect(x, y) {
     for (let i = 0; i < this.rects.length; i++) {
       const r = this.rects[i];
-      if (x >= r.x && x <= r.x + r.w && y >= r.y + 2 && y <= r.y + r.h) return true;
+      if (x < r.x || x > r.x + r.w || y < r.y + 2 || y > r.y + r.h) continue;
+      // A falling flake can be below the rectangular top but still above
+      // the sloping contact point. Don't respawn it before it can settle.
+      const radius = r.cornerRadius;
+      if (radius && y < r.y + radius) {
+        const d = radius - Math.min(x - r.x, r.x + r.w - x);
+        if (d > 0 && d * d + (radius + r.y - y) ** 2 > radius * radius) continue;
+      }
+      return true;
     }
     return false;
   }
@@ -1397,6 +1562,17 @@ export class SnowEngine {
       case "shake":
       case "shake_off":
         this._shakeOff();
+        return true;
+      case "night_route":
+        return this._startNight();
+      case "stop_night_route":
+        this._stopNight();
+        return true;
+      case "snow_workshop":
+        return this._openWorkshop();
+      case "close_workshop":
+        if (this.workshop) this.cancelInteraction();
+        this.workshop = null;
         return true;
       case "spawn_snowman":
       case "build_snowman":
@@ -1431,6 +1607,7 @@ export class SnowEngine {
     this._stepClumps(step);
     if (this._ledgeRelease) this._stepLedgeRelease(step);
     this._stepBalls(step);
+    if (this.night) this._stepNight(step);
     this._stepGifts(step);
     this._stepPlows(step);
     this._stepFlight(step);
@@ -1440,7 +1617,16 @@ export class SnowEngine {
     this._stepParticles(this.trail, step, 0.6);
     this._stepGlints(step);
     this._stepTrees(step);
-    for (const bulb of this.bulbs) bulb.boost = decayTouchBoost(bulb.boost || 0, step);
+    const quiet = this.lightRendering || !this.config.garlandTwinkle;
+    for (const bulb of this.bulbs) {
+      bulb.boost = decayTouchBoost(bulb.boost || 0, step);
+      const distance = env.front ? (bulb.x - env.frontX + (bulb.y - this.screenH * 0.5) * 0.11) * env.invWidth : 2;
+      const breeze = !quiet && Math.abs(distance) < 1 ? (1 - distance * distance) ** 2 : 0;
+      bulb.gust = breeze ? breeze * env.frontWind * 0.004 : 0;
+      const echo = bulb.ringAt == null ? -1 : this.t - bulb.ringAt;
+      bulb.echo = !quiet && echo >= 0 ? Math.max(0, 1 - echo / 0.95) : 0;
+      bulb.glow = Math.max(bulb.echo, breeze * 0.68);
+    }
     if (shouldDispatchPlow({
       autoClear: this.config.autoClear,
       fullness: this.ground?.pile.fullness() || 0,
@@ -1480,9 +1666,11 @@ export class SnowEngine {
 
   hitTest(x, y) {
     if (this.blocksInteractionAt(x, y)) return null;
+    if (this.workshop) return this._workshopHit(x, y);
     for (let i = this.gifts.length - 1; i >= 0; i--) {
       const gift = this.gifts[i];
       if (!gift.landed || gift.opened != null || (gift.fade || 0) > 0.6) continue;
+      if (gift.delivery && (!gift.delivery.live || y >= gift.y)) continue;
       if (Math.abs(x - gift.x) <= 13 && y >= gift.y - 22 && y <= gift.y + 3 && this._itemVisible(gift, x, y)) return { kind: "gift", target: gift };
     }
     if (this.config.snowballsEnabled) {
@@ -1502,6 +1690,18 @@ export class SnowEngine {
         return { kind: "tree", target: tree };
       }
     }
+    // Only visible snow, never a bare taskbar, blank desktop or window content.
+    if (this.config.interactiveMode && this.config.snowballsEnabled) {
+      const hit = this._hitSurface(x, y);
+      if (hit) {
+        const { surface, col } = hit;
+        const depth = surface.pile.h[col];
+        const floor = surface.topY + (surface.pile.baseY?.[col] ?? 0);
+        if (depth > 1.5 && y < floor && y >= floor - depth - 1) {
+          return { kind: "roll", target: surface };
+        }
+      }
+    }
     return null;
   }
 
@@ -1519,15 +1719,20 @@ export class SnowEngine {
       target.vx = target.vy = 0;
     }
     this.drag = this.press = this.pointer = null;
+    if (this.workshop) {
+      this.workshop.hover = -1;
+      this.workshop.carry = null;
+    }
   }
 
   pointerDown(x, y) {
     if (!this.config.enabled || !this.config.interactiveMode || this.fullscreenActive || this.drag ||
       this.blocksInteractionAt(x, y)) return null;
     const hit = this.hitTest(x, y);
+    if (!hit || this.press) return null;
     this.press = { x, y, t: this.t, hit };
     this.pointer = { x, y, t: this.t };
-    if (!hit) return null;
+    if (hit.kind === "pickup") this.workshop.carry = { x, y };
     if (hit.kind === "gift") {
       this._openGift(hit.target);
       this.press = null;
@@ -1555,6 +1760,8 @@ export class SnowEngine {
     const press = this.press;
     this.drag = null;
     this.press = null;
+    if (this.workshop && press) return this._dropWorkshop(press.hit, x, y);
+    if (press?.hit.kind === "roll") return "roll";
     if (drag?.kind === "ball") {
       this._releaseBall(drag, x, y);
       return "ball";
@@ -1578,7 +1785,7 @@ export class SnowEngine {
   }
 
   get dragging() {
-    return !!this.drag;
+    return !!this.drag || !!this.press;
   }
 
   pointerMove(x, y) {
@@ -1589,6 +1796,10 @@ export class SnowEngine {
     const prev = this.pointer;
     this.pointer = { x, y, t: this.t };
     if (this.renderingPaused) return null;
+    if (this.workshop) {
+      if (this.config.interactiveMode) this._workshopMove(prev, x, y);
+      return null;
+    }
     if (this.drag) {
       this._dragTo(x, y);
       return null;
@@ -1611,9 +1822,14 @@ export class SnowEngine {
       this._touchBulbs(x, y, moved, dx);
       if (moved > 2) this._pointerWind(x, y, dx);
     }
-    if (!this.config.snowballsEnabled) return null;
-    if (Math.abs(dx) <= 0.2) return null;
-    return this._roll(prev.x, x, y, dx);
+    const press = this.press;
+    if (!this.config.interactiveMode || !this.config.snowballsEnabled ||
+        press?.hit.kind !== "roll" || Math.abs(dx) <= 0.2) return null;
+    const id = press.hit.target.id;
+    if (this._hitSurface(x, y)?.surface.id !== id || this._hitSurface(prev.x, prev.y)?.surface.id !== id) return null;
+    const ball = this._roll(prev.x, x, y, press.ball);
+    if (ball) press.ball = ball;
+    return ball;
   }
 
   _dragTo(x, y) {
@@ -1658,20 +1874,25 @@ export class SnowEngine {
     }
   }
 
+  stackTarget(ball) {
+    if (ball.snowmanId) return null;
+    for (const other of this.balls) {
+      if (other === ball || other.dead || other.held || !other.resting || other.snowmanId ||
+          other.on === ball || other.on?.on === ball || !isStackTarget(ball, other)) continue;
+      if (this.balls.some((b) => b.on === other && !b.dead)) continue;
+      if (this._itemVisible(other, other.x, other.y)) return other;
+    }
+    return null;
+  }
+
   _releaseBall(drag, x, y) {
     const ball = drag.target;
     ball.held = false;
+    ball.x = x + drag.offX;
+    ball.y = y + drag.offY;
+    this._syncSnowmanParts(ball);
     if (!ball.snowmanId) {
-      let target = null;
-      for (const other of this.balls) {
-        if (other === ball || other.dead || other.held || !other.resting) continue;
-        if (other.snowmanId) continue;
-        if (this.balls.some((b) => b.on === other && !b.dead)) continue;
-        if (isStackTarget(ball, other)) {
-          target = other;
-          break;
-        }
-      }
+      const target = this.stackTarget(ball);
       if (target) {
         ball.on = target;
         ball.resting = true;
@@ -1686,9 +1907,26 @@ export class SnowEngine {
         return;
       }
     }
+    // A soft near-miss may already intersect the pile. Do not start a fall
+    // underneath it: swept collision would never cross the surface again.
+    const soft = this.t - drag.lastT >= 0.09 || Math.hypot(drag.vx, drag.vy) < 400;
+    if (soft) {
+      for (const surf of this._surfs) {
+        if (ball.x < surf.x || ball.x > surf.x + surf.w || this.isOccluded(ball.x, surf.topY - 1, this.surfaceZ(surf))) continue;
+        const gap = this._snowmanFloor(surf, ball.x, ball.r) - (ball.y + ball.r);
+        if (gap > surf.pile.maxH + 1 || gap < -ball.r) continue;
+        ball.resting = true;
+        ball.surfaceId = surf.id;
+        ball.surfaceKind = surf.kind;
+        ball.vx = ball.vy = 0;
+        ball.y = this._snowmanFloor(surf, ball.x, ball.r) - ball.r;
+        this._syncSnowmanParts(ball);
+        return;
+      }
+    }
     ball.resting = false;
-    ball.vx = clamp(drag.vx * 0.6, -700, 700);
-    ball.vy = clamp(drag.vy * 0.6, -600, 500);
+    ball.vx = soft ? 0 : clamp(drag.vx * 0.6, -700, 700);
+    ball.vy = soft ? 0 : clamp(drag.vy * 0.6, -600, 500);
     ball.fallFrom = ball.y;
     ball.fromDrag = true;
   }
@@ -1711,6 +1949,21 @@ export class SnowEngine {
   _flakeEnv() {
     const env = this._env;
     env.t = this.t;
+    // A travelling squall moves through *existing* snow, then through each
+    // strand of lamps. No per-flake objects, no second timer or extra sprites.
+    const period = 21;
+    const phase = (this.t + 2) % period;
+    const span = this.snowBounds.right - this.snowBounds.left;
+    const direction = this.config.windBias < -0.1 || (Math.abs(this.config.windBias) <= 0.1 &&
+      Math.floor((this.t + 2) / period) % 2) ? -1 : 1;
+    const width = clamp(span * 0.18, 118, 346);
+    env.front = !this.lightRendering && phase > 1 && phase < 8;
+    if (env.front) {
+      const u = (phase - 1) / 7;
+      env.frontX = this.snowBounds.left - width + (span + 2 * width) * (direction > 0 ? u : 1 - u);
+      env.invWidth = 1 / width;
+      env.frontWind = direction * 68;
+    }
     env.reducedMotion = this.reducedMotion;
     env.gustScale = gustScaleFor(this.config.targetFlakes);
     env.gust = this.reducedMotion ? 0 : gustAt(this.t, env.gustScale);
@@ -1753,9 +2006,27 @@ export class SnowEngine {
         this._respawnFlake(f);
         continue;
       }
-      const hit = this._sweep(f.x, f.prevY, f.y, !f.inFront, null, null);
+      const hit = this._sweep(f.x, f.prevY, f.y, !f.inFront, null, null, !env.reducedMotion);
       if (hit) {
         const surf = hit.surface;
+        const p = surf.pile, i = hit.col;
+        // An unmeasured shoulder holds no permanent line. Its powder
+        // travels on the very same weather particle until it falls free.
+        // A known profile keeps the bonded snow and sheds only excess.
+        const loose = p.estimated && p.occ[i];
+        if (loose || (!env.reducedMotion && p.baseY?.[i] > 0 &&
+            (i === p.supportLo || i === p.supportHi - 1) && p.h[i] >= p.capAt(i) - 0.001)) {
+          const dir = i < p.n / 2 ? -1 : 1;
+          const wind = windAt(env.windBias, env.gust ?? 0) * f.windFactor;
+          const fall = f.speed * env.fallSpeed;
+          f.y = hit.y;
+          if (loose) {
+            const edge = (Math.min(i, p.n - 1 - i) + 0.5) * p.pitch;
+            const slope = Math.max(0, 1 - edge / p.cornerRadius);
+            f.pvx = dir * clamp(fall * (0.5 + 2 * slope), 52, 400) - wind;
+          } else f.pvx = dir * clamp(48 + fall * 1.4, 108, 320) - wind;
+          continue;
+        }
         const amount = surf.kind === "ground" ? f.size * 0.12 : f.size * 0.16 * (surf.kind === "dock" ? 3 : 1);
         surf.pile.add(hit.col, amount);
         if (f.crystal && !this.lightRendering) this._spawnGlint(f.x, hit.y);
@@ -1771,7 +2042,7 @@ export class SnowEngine {
   }
 
   /** Highest surface crossed between y0 and y1 at x (strict swept crossing), or null. */
-  _sweep(x, y0, y1, allowWindows, ignoreId, sourceTopY) {
+  _sweep(x, y0, y1, allowWindows, ignoreId, sourceTopY, powder = false) {
     let best = null;
     let bestY = Infinity;
     let bestCol = -1;
@@ -1784,11 +2055,15 @@ export class SnowEngine {
       if (sourceTopY != null && !(surf.topY > sourceTopY + 0.5)) continue;
       const pile = surf.pile;
       const local = x - surf.x - surf.inset;
-      let col = Math.floor(local / COL_W);
+      let col = Math.floor(local / pile.pitch);
       if (surf.kind === "ground") col = clamp(col, 0, pile.n - 1);
       else if (col < 0 || col >= pile.n) continue;
-      if (pile.occ[col]) continue;
-      const sy = surf.topY - pile.h[col];
+      if (pile.occ[col]) {
+        // Only an airborne flake may reach the two inferred end slopes.
+        const edge = Math.min(col, pile.n - 1 - col);
+        if (!powder || !pile.estimated || edge < pile.powderLo || edge >= pile.supportLo) continue;
+      }
+      const sy = surf.topY + (pile.baseY ? pile.baseY[col] : 0) - pile.h[col];
       if (sy < bestY && crossesSurface(y0, y1, sy)) {
         best = surf;
         bestY = sy;
@@ -1875,49 +2150,67 @@ export class SnowEngine {
     // columns that actually lost their support fall. Never stretch the bank.
     const a = prev.pile, b = next.pile;
     const widthLoss = prev.w - next.w;
-    const leftShare = clamp((next.x - prev.x) / widthLoss, 0, 1);
+    const leftShare = widthLoss ? clamp((next.x - prev.x) / widthLoss, 0, 1) : 0;
     const shift = Math.round((a.n - b.n) * leftShare);
-    const start = Math.max(0, shift);
-    const end = Math.min(a.n, b.n + shift);
+    const start = Math.max(0, b.supportLo + shift);
+    const end = Math.min(a.n, b.supportHi + shift);
     for (let i = start; i < end; i++) {
       const dest = i - shift;
       b.h[dest] = Math.min(a.h[i], b.capAt(dest));
     }
     b.touch();
-    if (release && widthLoss > 0) {
-      this._dropUnsupported(prev, 0, start);
-      this._dropUnsupported(prev, end, a.n);
+    if (release && (widthLoss > 0 || prev.cornerRadius !== next.cornerRadius)) {
+      // The newly exposed shoulder can retain a thin layer, not the full
+      // ridge. Emit only the excess, within the same two edge budgets.
+      const arc = next.cornerRadius ? Math.min((end - start) >> 1, Math.ceil(next.cornerRadius / b.pitch)) : 0;
+      this._dropUnsupported(prev, 0, start + arc, b, shift);
+      this._dropUnsupported(prev, end - arc, a.n, b, shift);
     }
   }
 
-  _dropUnsupported(surf, start, end) {
+  _dropUnsupported(surf, start, end, kept = null, shift = 0) {
     const { pile, topY } = surf;
     if (start >= end || topY <= this.workAreaTop || topY > this.screenH) return;
     // Width-independent, shared budget: a maximized window or many small
     // resize events must not flood the scene. A few nearby cells form a tuft.
-    const budget = this.effectiveSaveBattery ? 40 : 96;
+    const budget = this.effectiveSaveBattery ? BATTERY_LEDGE_BUDGET : LEDGE_BUDGET;
     // While part of the ledge survives, reserve a third for a quick
     // minimize. Never evict airborne snow just to show the second fall.
-    const limit = start === 0 && end === pile.n ? budget : Math.floor(budget * 2 / 3);
-    const room = Math.min(MAX_CLUMPS, limit) - this.clumps.length;
+    const whole = start === 0 && end === pile.n;
+    const limit = whole ? budget.total : budget.partial;
+    let room = limit - this.clumps.length;
+    // A blizzard alone has more particles than the entire ledge budget.
+    // Keep a few coarse tufts visible under pressure, without replacing any
+    // airborne snow or exceeding either the detached or global ceiling.
+    const reserve = whole ? budget.fall : budget.edge;
+    if (room < reserve) {
+      let detached = 0;
+      for (const c of this.clumps) if (c.detached) detached++;
+      const free = MAX_CLUMPS - this.clumps.length - (whole ? 0 : budget.fall);
+      room = Math.min(reserve, limit - detached, free);
+    }
     if (room <= 0) return;
     const step = Math.max(this.effectiveSaveBattery ? 6 : 3, Math.ceil((end - start) / room));
     const ox = surf.x + surf.inset;
     const { left, right } = this.snowBounds;
     const rng = this._chipRng;
     for (let i = start; i < end; i += step) {
-      let mass = 0, center = 0, depth = 0;
+      let mass = 0, center = 0, depth = 0, drop = 0;
       for (let j = i; j < Math.min(end, i + step); j++) {
-        if (pile.occ[j] || pile.h[j] <= 0) continue;
-        const x = ox + (j + 0.5) * COL_W;
-        const y = topY - pile.h[j] * 0.5;
+        const retained = kept?.h[j - shift] ?? 0;
+        const loss = pile.h[j] - retained;
+        if (pile.occ[j] || loss <= 0) continue;
+        const x = ox + (j + 0.5) * pile.pitch;
+        const base = (pile.baseY?.[j] ?? 0) - retained;
+        const y = topY + base - loss * 0.5;
         if (x < left || x >= right || y < this.workAreaTop || this.isOccluded(x, y, surf.z)) continue;
-        mass += pile.h[j];
-        center += x * pile.h[j];
-        depth = Math.max(depth, pile.h[j]);
+        mass += loss;
+        center += x * loss;
+        drop += base * loss;
+        depth = Math.max(depth, loss);
       }
       if (mass < 0.35) continue;
-      const y = topY - depth * (0.35 + 0.4 * rng());
+      const y = topY + drop / mass - depth * (0.35 + 0.4 * rng());
       this.clumps.push({
         x: center / mass, y, prevY: y, size: clamp(Math.sqrt(mass) * 1.15, 1.6, 7.5),
         vx: (rng() - 0.5) * 54, vy: rng() * 42 - 24,
@@ -1927,7 +2220,7 @@ export class SnowEngine {
     }
   }
 
-  _makeWindow(win, maxH) {
+  _makeWindow(win, maxH, cornerRadius) {
     const inset = this.inset;
     const width = pileWidthFor(win.w, inset);
     return {
@@ -1941,13 +2234,22 @@ export class SnowEngine {
       h: win.h,
       topY: win.y,
       inset,
+      cornerRadius,
       z: 0,
-      pile: new Pile(width, maxH),
+      pile: new Pile(width, maxH, { cornerRadius, inset }),
     };
   }
 
   _syncDock(dock, maxH) {
-    if (!dock || dock.side !== "bottom" || !this.config.snowOnDock) {
+    const cornerRadius = Number.isFinite(dock?.cornerRadius) ? dock.cornerRadius : (this.platform === "windows" ? 0 : 16);
+    // CoreDock reports a box; 16pt is the native placeholder, not a
+    // measurement. Prefer the shallowest tested shoulder (h/3), never
+    // the largest possible cutout (h/2), for airborne powder and clipping.
+    const estimate = this.platform === "macos" && cornerRadius === 16;
+    const radius = dock?.side === "bottom" && this.platform === "macos" && cornerRadius > 0
+      ? (estimate ? dock.h / 3 : Math.min(dock.h / 2, cornerRadius)) : 0;
+    if (!dock || dock.side !== "bottom" || !this.config.snowOnDock ||
+        !(dock.h > 0 && dock.w > (estimate ? dock.h : radius * 2))) {
       if (this.dock) this._knockOff("dock", 0, 0);
       this.dock = null;
       return;
@@ -1955,9 +2257,12 @@ export class SnowEngine {
     const width = Math.max(24, dock.w);
     const prev = this.dock;
     let pile;
-    if (prev && Math.abs(prev.w - dock.w) <= 0.5 && prev.pile.maxH === maxH) pile = prev.pile;
+    if (prev && prev.contactRadius === radius && prev.cornerRadius === cornerRadius && prev.pile.maxH === maxH &&
+        (radius ? prev.w === dock.w : Math.abs(prev.w - dock.w) <= 0.5)) pile = prev.pile;
     else {
-      pile = new Pile(width, maxH);
+      // The same per-column arc drives the sweep, support, downhill motion
+      // and filled path. Geometry is rebuilt on resize, never per flake.
+      pile = new Pile(width, maxH, { cornerRadius: radius, estimated: estimate });
       if (prev) pile.copyFrom(prev.pile);
     }
     let bottomGap = Number.isFinite(dock.bottomGap) ? dock.bottomGap : this.screenH - (dock.y + dock.h);
@@ -1974,7 +2279,8 @@ export class SnowEngine {
       topY: dock.y,
       inset: 0,
       z: -Infinity,
-      cornerRadius: Number.isFinite(dock.cornerRadius) ? dock.cornerRadius : (this.platform === "windows" ? 0 : 16),
+      cornerRadius,
+      contactRadius: radius,
       bottomGap,
       pile,
     };
@@ -2028,8 +2334,8 @@ export class SnowEngine {
     if (topY <= this.workAreaTop || topY > this.screenH || this.clumps.length >= MAX_CLUMPS) return false;
     const ox = surf.x + surf.inset;
     const { left, right } = this.snowBounds;
-    const first = Math.max(0, Math.ceil((left - ox) / COL_W - 0.5));
-    const last = Math.min(pile.n, Math.ceil((right - ox) / COL_W - 0.5)) - 1;
+    const first = Math.max(0, Math.ceil((left - ox) / pile.pitch - 0.5));
+    const last = Math.min(pile.n, Math.ceil((right - ox) / pile.pitch - 0.5)) - 1;
     if (last < first) return false;
     // Use a smooth speed ramp with a distinct range: 3 to 15 chips,
     // plus greater snow mass per chip. Stay local even at top speed.
@@ -2055,8 +2361,8 @@ export class SnowEngine {
       if (pile.occ[i] || depth < 0.6) continue;
       const u = (i - center) / (radius + 1);
       const loss = depth * (1 - u * u) * (0.22 + 0.50 * power);
-      const x = ox + (i + 0.5) * COL_W;
-      const y = topY - depth + loss * 0.5;
+      const x = ox + (i + 0.5) * pile.pitch;
+      const y = topY + (pile.baseY?.[i] ?? 0) - depth + loss * 0.5;
       if (y < this.workAreaTop || this.isOccluded(x, y, surf.z)) continue;
       pile.h[i] -= loss;
       this.clumps.push({
@@ -2069,6 +2375,11 @@ export class SnowEngine {
     }
     if (this.clumps.length === start) return false;
     pile.touch();
+    if (this.night && !this.night.still) {
+      for (const s of this.night.stops) {
+        if (s.live && s.surfaceId === surf.id && s.openAt != null) this._ringStation(s);
+      }
+    }
     return true;
   }
 
@@ -2132,17 +2443,17 @@ export class SnowEngine {
     let mass = 0, best = -1;
     for (let i = a; i < b; i++) {
       if (pile.occ[i] || pile.h[i] <= 0) continue;
-      const x = ox + (i + 0.5) * COL_W;
-      const y = topY - pile.h[i] * 0.65;
+      const x = ox + (i + 0.5) * pile.pitch;
+      const y = topY + (pile.baseY?.[i] ?? 0) - pile.h[i] * 0.65;
       if (x < left || x >= right || y < this.workAreaTop || this.isOccluded(x, y, surf.z)) continue;
       mass += pile.h[i];
       if (best < 0 || pile.h[i] > pile.h[best]) best = i;
     }
     if (best < 0) return;
     const rng = this._chipRng;
-    const y = topY - pile.h[best] * 0.65;
+    const y = topY + (pile.baseY?.[best] ?? 0) - pile.h[best] * 0.65;
     this.clumps.push({
-      x: ox + (best + 0.5) * COL_W, y, prevY: y, size: clamp(1.6 * Math.sqrt(mass), 1.5, 6.2),
+      x: ox + (best + 0.5) * pile.pitch, y, prevY: y, size: clamp(1.6 * Math.sqrt(mass), 1.5, 6.2),
       vx: -dir * (25 + rng() * 66) + (rng() - 0.5) * 32,
       vy: -25 - rng() * 56, ignoreId: surf.id, ignoreUntil: Infinity,
       canSettle: true, sourceTopY: topY, ledge: surf,
@@ -2156,6 +2467,8 @@ export class SnowEngine {
     const { k } = clumpBudget(this.clumps.length, surf.pile.total());
     const spawned = planClumps({
       heights,
+      baseY: surf.pile.baseY,
+      pitch: surf.pile.pitch,
       k,
       flingX,
       flingY,
@@ -2168,6 +2481,8 @@ export class SnowEngine {
     const room = Math.max(0, MAX_CLUMPS - this.clumps.length);
     for (let i = 0; i < spawned.length && i < room; i++) {
       spawned[i].prevY = spawned[i].y;
+      // Visual only. Unlike a moving ledge, a manual shake retains its normal settle rules.
+      if (surf.kind === "window") spawned[i].windowPowder = true;
       this.clumps.push(spawned[i]);
     }
     surf.pile.clear();
@@ -2177,11 +2492,12 @@ export class SnowEngine {
     for (const surf of this._surfs) {
       if (x < surf.x || x > surf.x + surf.w) continue;
       const local = x - surf.x - surf.inset;
-      const col = Math.floor(local / COL_W);
+      const col = Math.floor(local / surf.pile.pitch);
       if (col < 0 || col >= surf.pile.n || surf.pile.occ[col]) continue;
-      if (this.isOccluded(x, surf.topY - 1, this.surfaceZ(surf))) continue;
+      const floor = surf.topY + (surf.pile.baseY?.[col] ?? 0);
+      if (this.isOccluded(x, floor - 1, this.surfaceZ(surf))) continue;
       const hh = surf.pile.h[col];
-      if (y >= surf.topY - hh - 14 && y <= surf.topY + 6) return { surface: surf, col };
+      if (y >= floor - hh - 14 && y <= floor + 6) return { surface: surf, col };
     }
     return null;
   }
@@ -2192,13 +2508,16 @@ export class SnowEngine {
     else if (this.balls.length) this.balls.shift();
   }
 
-  _roll(x0, x1, y) {
+  _roll(x0, x1, y, current = null) {
     const hit = this._hitSurface(x1, y);
     if (!hit) return null;
     const surf = hit.surface;
-    let ball = this.balls.find((item) => item.surfaceId === surf.id && item.resting && !item.snowmanId && !item.on && Math.abs(item.x - x1) <= item.r + 6);
+    // Keep a single ball for the entire stroke, including sparse native samples.
+    // A ball that existed before this press is picked up by hitTest, not here.
+    let ball = current;
+    if (ball && (ball.dead || !ball.resting || ball.surfaceId !== surf.id)) return null;
     if (!ball) {
-      if (surf.pile.h[hit.col] <= 1.5) return null;
+      if (surf.pile.h[hit.col] <= 1.5 && !this.press?.hit) return null;
       if (this.balls.filter((item) => !item.snowmanId).length >= MAX_BALLS) this._dropOldestBall();
       ball = {
         x: x1,
@@ -2223,7 +2542,7 @@ export class SnowEngine {
     let collected = 0;
     const origin = surf.x + surf.inset;
     for (let i = 0; i < surf.pile.n; i++) {
-      const cx = origin + (i + 0.5) * COL_W;
+      const cx = origin + (i + 0.5) * surf.pile.pitch;
       if (cx < left || cx > right || surf.pile.occ[i]) continue;
       const take = surf.pile.h[i] * frac;
       surf.pile.h[i] = Math.max(0, surf.pile.h[i] - take);
@@ -2325,6 +2644,14 @@ export class SnowEngine {
       const hit = this._sweep(c.x, c.prevY, c.y, true, ignore, Number.isFinite(c.sourceTopY) ? c.sourceTopY : null);
       if (!hit) continue;
       hit.surface.pile.add(hit.col, c.deposit ?? (0.92 * ((c.size || 3.75) / 3.75)));
+      // Only real landed clumps contribute. The bonus cannot auto-build a
+      // tier, and never diverts or duplicates the original physical snow.
+      const w = this.workshop;
+      if (w && c.ledge && !this.fullscreenActive && w.progress < 1 && w.stage < 3) {
+        // Store powder as a bonus, never grow a ball until a real left stroke.
+        w.powder = Math.min(0.55, w.powder + c.size * 1.6 / WORKSHOP_DISTANCE[w.stage]);
+        w.assist = this.t;
+      }
       c.dead = true;
     }
     compactDead(clumps);
@@ -2393,7 +2720,7 @@ export class SnowEngine {
       if (shatter && surf.kind === "ground" && fallDist < 18 && Math.abs(ball.vy) < 200) shatter = false;
       if (shatter) {
         const snow = splatDeposit(ball.r);
-        const span = Math.max(2, Math.floor((1.4 * ball.r) / COL_W));
+        const span = Math.max(2, Math.floor((1.4 * ball.r) / surf.pile.pitch));
         for (let k = -span; k <= span; k++) {
           const col = hit.col + k;
           const weight = 1 - Math.abs(k) / (span + 1);
@@ -2428,9 +2755,12 @@ export class SnowEngine {
     const { left, right } = this.snowBounds;
     const iconSpace = left > 0 || right < this.screenW;
     if ((mode === 0 || mode === 2) && this.dock) {
-      const dockL = iconSpace ? Math.max(0, left + 45 - this.dock.x) : 0;
-      const dockR = iconSpace ? Math.min(this.dock.w, right - 45 - this.dock.x) : this.dock.w;
-      if (dockR - dockL >= 60 || !iconSpace) {
+      // Large decorations need a flat shelf, even where a little snow can stick.
+      const flatLeft = this.dock.pile.estimated ? this.dock.h / 2 : this.dock.contactRadius;
+      const flatRight = this.dock.w - flatLeft;
+      const dockL = iconSpace ? Math.max(flatLeft, left + 45 - this.dock.x) : flatLeft;
+      const dockR = iconSpace ? Math.min(flatRight, right - 45 - this.dock.x) : flatRight;
+      if (dockR - dockL >= 60 || (!iconSpace && !flatLeft)) {
         slots.push({ slot: "dock-l", surfaceId: "dock", lx: dockL + (dockR - dockL) * 0.03, baseScale: 0.84 });
         slots.push({ slot: "dock-r", surfaceId: "dock", lx: dockL + (dockR - dockL) * 0.97, baseScale: 0.84 });
       } else if (mode === 0) {
@@ -2667,15 +2997,15 @@ export class SnowEngine {
       this.bulbs = [];
       return;
     }
-    // The desktop strand belongs behind apps. Keep window strands on the
-    // snow ledge instead of across titles, browser tabs and traffic lights.
+    // Keep snow rims bare by default, including old installations that only
+    // saved garlandsEnabled. Window bulbs now require a separate opt-in.
     const { left, right } = this.snowBounds;
     const desired = [{ key: "top", winId: null, x: left - 10, y0: this.workAreaTop + 1, width: right - left + 20, sag: 16, swagTargetW: 174, z: Infinity }];
-    const wins = this.windows
+    const wins = !this.config.windowGarlands ? [] : this.windows
       .filter((win) => win.w >= 140 && win.topY >= this.workAreaTop + 50 && this._topVisibleShare(win) >= 0.3)
       .sort((a, b) => (a.z ?? 0) - (b.z ?? 0))
       .slice(0, MAX_GARLAND_WINDOWS);
-    for (const win of wins) desired.push({ key: `w:${win.id}`, winId: win.id, x: win.x, y0: win.topY - 12, width: win.w, sag: 5, swagTargetW: 136, z: win.z });
+    for (const win of wins) desired.push({ key: `w:${win.id}`, winId: win.id, x: win.x, y0: win.topY - 18, width: win.w, sag: 5, swagTargetW: 136, z: win.z });
     const next = [];
     for (const want of desired) {
       const prev = this.garlands.find((g) => g.key === want.key);
@@ -2818,8 +3148,8 @@ export class SnowEngine {
       let gathered = 0;
       const pile = surf.pile;
       const origin = surf.x + surf.inset;
-      const lo = Math.max(0, Math.floor((tip - 8 * plow.scale - origin) / COL_W));
-      const hi = Math.min(pile.n - 1, Math.ceil((tip + 12 * plow.scale - origin) / COL_W));
+      const lo = Math.max(0, Math.floor((tip - 8 * plow.scale - origin) / pile.pitch));
+      const hi = Math.min(pile.n - 1, Math.ceil((tip + 12 * plow.scale - origin) / pile.pitch));
       for (let i = lo; i <= hi; i++) {
         if (pile.h[i] > 0) {
           gathered += pile.h[i];
@@ -2882,6 +3212,177 @@ export class SnowEngine {
     this.events.push("crunch");
   }
 
+  // ---------- Christmas night: one limited delivery, no new pointer mode ----------
+
+  _nightSite(surf, fraction) {
+    const x = surf.x + surf.w * fraction, y = surf.topY;
+    if (surf.w < 90 || y < this.workAreaTop + 112 || y > this.screenH ||
+        x < Math.max(this.snowBounds.left, surf.x) + 36 ||
+        x > Math.min(this.snowBounds.right, surf.x + surf.w) - 36) return null;
+    const w = this.workshop;
+    if (w?.visible && Math.abs(w.floor - y) < 135 && Math.abs(w.x - x) < 174) return null;
+    if (this.trees.some(tree => Math.abs(tree.x - x) < 66 && Math.abs(tree.y - y) < 104) ||
+        this.balls.some(b => Math.abs(b.x - x) < 44 + b.r && Math.abs(b.y - y) < 86)) return null;
+    const z = this.surfaceZ(surf);
+    for (const px of [x - 31, x, x + 31]) {
+      if (this.blocksInteractionAt(px, y - 1) || this.blocksInteractionAt(px, y - 59) ||
+          this.isOccluded(px, y - 1, z) || this.isOccluded(px, y - 46, z)) return null;
+    }
+    const col = clamp(Math.floor((x - surf.x - surf.inset) / surf.pile.pitch), 0, surf.pile.n - 1);
+    return { surfaceId: surf.id, fraction, x, y, z, col };
+  }
+
+  _startNight() {
+    if (this.fullscreenActive) return false;
+    this._stopNight();
+    const stops = [];
+    const trySite = (surf, fraction) => {
+      if (stops.length === 3) return false;
+      const site = this._nightSite(surf, fraction);
+      if (!site || stops.some(s => Math.abs(s.x - site.x) < 96 && Math.abs(s.y - site.y) < 89)) return false;
+      stops.push({ ...site, openAt: null, ringAt: null, live: true, sent: false });
+      return true;
+    };
+    // Prefer one parcel per frontmost usable window. Wider ledges can carry
+    // a whole village; no window titles, icons or screenshot data are read.
+    for (const surf of this._surfs) {
+      if (stops.length === 3) break;
+      if (surf.kind === "window") trySite(surf, 0.5) || trySite(surf, 0.26) || trySite(surf, 0.74);
+    }
+    for (const surf of this._surfs) {
+      if (stops.length === 3) break;
+      if (surf.kind !== "window") continue;
+      trySite(surf, 0.15);
+      trySite(surf, 0.85);
+    }
+    for (const surf of [this.dock, this.ground]) {
+      if (!surf || stops.length === 3) continue;
+      for (const u of [0.5, 0.22, 0.78, 0.35, 0.65, 0.08, 0.92]) trySite(surf, u);
+    }
+    if (!stops.length) return false;
+    stops.sort((a, b) => a.x - b.x);
+    for (let i = 0; i < stops.length; i++) stops[i].kind = i;
+    this.night = { age: 0, stops, still: this.lightRendering };
+    this._lastAutoFlight = this.t;
+    if (this.lightRendering) {
+      for (const s of stops) s.openAt = 0;
+    } else {
+      this._launchFlight();
+      const f = this.flight;
+      f.night = true;
+      f.dir = 1;
+      f.x = this.snowBounds.left - 180;
+      f.duration = 8;
+      f.y = this.workAreaTop + Math.min(68, (Math.min(...stops.map(s => s.y)) - this.workAreaTop) * 0.36);
+    }
+    return true;
+  }
+
+  _stopNight() {
+    if (!this.night) return;
+    for (const b of this.bulbs) b.ringAt = null;
+    for (const tree of this.trees) tree.ringAt = null;
+    if (this.flight?.night) {
+      this.flight = null;
+      this.trail.length = 0;
+    }
+    for (const g of this.gifts) if (g.delivery) g.dead = true;
+    compactDead(this.gifts);
+    this.night = null;
+  }
+
+  _anchorNight() {
+    for (const s of this.night.stops) {
+      const surf = this.surfaceById(s.surfaceId);
+      const site = surf && this._nightSite(surf, s.fraction);
+      s.live = !!site;
+      if (site) Object.assign(s, site);
+    }
+  }
+
+  _ringStation(s) {
+    const age = this.night.age;
+    if (this.lightRendering || (s.ringAt != null && age - s.ringAt < 1.4)) return;
+    s.ringAt = age;
+    if (this.config.garlandTwinkle > 0) {
+      for (const g of this.garlands) {
+        if (g.winId != null && g.winId !== s.surfaceId) continue;
+        for (const b of g.bulbs) b.ringAt = this.t + Math.abs(b.x - s.x) / 460;
+      }
+      for (const tree of this.trees) tree.ringAt = this.t + Math.abs(tree.x - s.x) / 460;
+    }
+    this.events.push("chime");
+  }
+
+  _revealStation(s) {
+    if (s.openAt != null) return;
+    s.openAt = this.night.age;
+    this._ringStation(s);
+  }
+
+  _stepNight(dt) {
+    const n = this.night;
+    n.age += dt;
+    if (n.age >= 24) return this._stopNight();
+    if (this.lightRendering && !n.still) {
+      n.still = true;
+      if (this.flight?.night) {
+        this.flight = null;
+        this.trail.length = 0;
+      }
+      for (const gift of this.gifts) if (gift.delivery) gift.dead = true;
+      for (const s of n.stops) {
+        s.openAt ??= n.age;
+        s.swept = false;
+      }
+    }
+    const f = this.flight;
+    for (const s of n.stops) {
+      if (!s.live) continue;
+      const surf = this.surfaceById(s.surfaceId);
+      if (!surf) continue;
+      s.y = surf.topY - Math.min(30, surf.pile.h[s.col] * 0.92);
+      if (n.still) continue;
+      if (!s.sent) {
+        const x = f?.night ? f.x - 104 * f.scale : s.x;
+        if (f?.night && x < s.x && n.age < 7.4) continue;
+        s.sent = true;
+        if (!f?.night || this.gifts.length >= MAX_GIFTS) {
+          this._revealStation(s);
+          continue;
+        }
+        const gift = this._newGift(x, f.y + f.bob, 0, 0, s.kind);
+        gift.delivery = s;
+        gift.launchX = x;
+        gift.launchY = gift.y;
+        gift.descent = clamp((s.y - gift.y) / 228, 0.75, 2.7);
+        this.gifts.push(gift);
+      }
+      if (s.openAt == null) continue;
+      const swept = this.plows.some(p => p.surfaceId === s.surfaceId && Math.abs(p.x - s.x) < 46 * p.scale);
+      if (this._ledgeRelease?.surf === surf || (swept && !s.swept)) this._ringStation(s);
+      s.swept = swept;
+    }
+  }
+
+  _stepDelivery(gift) {
+    const s = gift.delivery;
+    if (!s.live || !this.night || this.night.still || this.lightRendering) {
+      gift.dead = true;
+      s.sent = false;
+      return;
+    }
+    const u = Math.min(1, gift.age / gift.descent);
+    const sway = Math.sin(u * Math.PI) * Math.sin(u * 7);
+    gift.x = clamp(gift.launchX + (s.x - gift.launchX) * u + sway * 24, this.snowBounds.left + 28, this.snowBounds.right - 28);
+    gift.y = gift.launchY + (s.y - gift.launchY) * (u * (2 - u));
+    gift.rot = sway * 0.23;
+    if (u < 1) return;
+    gift.landed = true;
+    gift.surfaceId = s.surfaceId;
+    if (gift.age >= gift.descent + 1.15) this._openGift(gift);
+  }
+
   // ---------- sleigh, gifts, meteor ----------
 
   _launchFlight() {
@@ -2938,7 +3439,9 @@ export class SnowEngine {
     const u = clamp(f.age / f.duration, 0, 1);
     const eased = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
     const span = this.screenW + 420;
-    f.x = f.dir > 0 ? -210 + eased * span : this.screenW + 210 - eased * span;
+    f.x = f.night
+      ? this.snowBounds.left - 180 + u * (this.snowBounds.right - this.snowBounds.left + 390)
+      : f.dir > 0 ? -210 + eased * span : this.screenW + 210 - eased * span;
     f.bob = Math.sin((f.age * Math.PI * 2) / 1.5) * 5;
     f.pitch = 0.04 * Math.cos((f.age * Math.PI * 2) / 1.5);
     const sleighX = f.x - f.dir * 104 * f.scale;
@@ -2951,7 +3454,7 @@ export class SnowEngine {
           -f.dir * (10 + this._rng() * 26), 6 + this._rng() * 20, 0.9 + this._rng() * 0.5, k ? "#BEE8FF" : "#FFD873", 2 + this._rng() * 2);
       }
     }
-    if (f.x > 10 && f.x < this.screenW - 10 && f.age >= f.nextDrop && this._rng() < f.dropChance) {
+    if (!f.night && f.x > 10 && f.x < this.screenW - 10 && f.age >= f.nextDrop && this._rng() < f.dropChance) {
       const n = 2 + Math.floor(this._rng() * 2);
       for (let i = 0; i < n && this.gifts.length < MAX_GIFTS; i++) {
         this.gifts.push(this._newGift(sleighX, sleighY, f.dir * (this._rng() * 130 - 55) + (this._rng() * 90 - 45), -(20 + this._rng() * 75), Math.floor(this._rng() * 4)));
@@ -2964,6 +3467,10 @@ export class SnowEngine {
   _openGift(gift) {
     if (gift.opened != null) return;
     gift.opened = 0;
+    if (gift.delivery) {
+      this._revealStation(gift.delivery);
+      return;
+    }
     for (let i = 0; i < 6; i++) this._spark("heart", gift.x + (this._rng() * 2 - 1) * 8, gift.y - 12, (this._rng() * 2 - 1) * 50, -(60 + this._rng() * 60), 1.1, i % 2 ? "#FF5E7A" : "#FF9AB0", 4);
     for (let i = 0; i < 10; i++) {
       const a = this._rng() * Math.PI * 2;
@@ -2982,6 +3489,10 @@ export class SnowEngine {
         if (gift.opened > 0.9) gift.dead = true;
         continue;
       }
+      if (gift.delivery) {
+        this._stepDelivery(gift);
+        continue;
+      }
       if (gift.landed) {
         if (gift.surfaceId) {
           const surf = this.surfaceById(gift.surfaceId);
@@ -2993,7 +3504,7 @@ export class SnowEngine {
             continue;
           }
           gift.x = surf.x + gift.lx;
-          const col = clamp(Math.floor((gift.x - surf.x - surf.inset) / COL_W), 0, surf.pile.n - 1);
+          const col = clamp(Math.floor((gift.x - surf.x - surf.inset) / surf.pile.pitch), 0, surf.pile.n - 1);
           gift.y = surf.topY - surf.pile.h[col] * 0.6;
         }
         if (gift.age > 36) gift.fade = (gift.age - 36) / 0.8;
@@ -3076,6 +3587,167 @@ export class SnowEngine {
     return surf.topY;
   }
 
+  // The panel explicitly opens a normal 15-second interaction session.
+  // Progress survives a timeout, but only a fresh press can continue a stroke.
+  _openWorkshop() {
+    if (!this.config.interactiveMode || !this.config.snowballsEnabled || this.fullscreenActive) return false;
+    if (this.workshop) return this.workshop.visible;
+    this.cancelInteraction();
+    this.workshop = {
+      stage: 0, progress: 0, powder: 0, roll: 0, u: 45, carry: null, hover: -1,
+      x: 0, floor: 0, centers: null, visible: false, last: this.t, assist: -Infinity,
+    };
+    this._placeWorkshop();
+    if (!this.workshop.visible) this.workshop = null;
+    return !!this.workshop;
+  }
+
+  _placeWorkshop() {
+    const w = this.workshop;
+    const shelf = this.shelfMask;
+    const side = this._geometry?.dock?.side;
+    let { left, right } = this.snowBounds;
+    if (shelf && side === "left") left = Math.max(left, shelf.x + shelf.w);
+    if (shelf && side === "right") right = Math.min(right, shelf.x);
+    const x = clamp(this.dock ? this.dock.x + this.dock.w / 2 : (left + right) / 2, left + 140, right - 140);
+    let floor = this.screenH;
+    if (shelf && side === "bottom" && x + 140 > shelf.x && x - 140 < shelf.x + shelf.w) floor = shelf.y;
+    // Native exclusions may survive an auto-hidden shelf or a DPI change.
+    for (const rect of this._geometry?.interactionExclusions || []) {
+      if (x + 140 > rect.x && x - 140 < rect.x + rect.w && rect.y < floor && rect.y + rect.h > floor - 126) floor = rect.y;
+    }
+    w.visible = right - left >= 280 && floor - this.workAreaTop >= 130;
+    if (!w.visible) {
+      w.hover = -1;
+      this.cancelInteraction();
+      return;
+    }
+    if (x === w.x && floor === w.floor) return;
+    w.x = x;
+    w.floor = floor;
+    w.centers = snowmanCenters(floor, WORKSHOP_RADII);
+    w.parts = WORKSHOP_RADII.map((r, i) => ({ x: x - 91, y: w.centers[i], r }));
+    w.hover = -1;
+    this.cancelInteraction();
+  }
+
+  _workshopHit(x, y) {
+    const w = this.workshop;
+    if (!w.visible || !this.config.interactiveMode || this.fullscreenActive) return null;
+    const dx = x - w.x, dy = w.floor - y;
+    if (w.stage === 3) {
+      const choice = Math.round((dx - 45) / 56) + 1;
+      return choice >= 0 && choice <= 2 && Math.abs(dx - (choice - 1) * 56 - 45) <= 23 &&
+        dy >= 16 && dy <= 60 ? { kind: "hat", target: choice } : null;
+    }
+    if (w.progress === 1) {
+      const r = WORKSHOP_RADII[w.stage];
+      return Math.hypot(dx - w.u, dy - 18 - r) <= r + 4 ? { kind: "pickup" } : null;
+    }
+    return dx >= -44 && dx <= 134 && dy >= 10 && dy <= 65 ? { kind: "track" } : null;
+  }
+
+  _workshopMove(prev, x, y) {
+    const w = this.workshop;
+    if (!w.visible || this.fullscreenActive) return;
+    if (w.stage === 3) {
+      w.hover = this._workshopHit(x, y)?.target ?? -1;
+      if (w.hover >= 0) w.last = this.t;
+      return;
+    }
+    const kind = this.press?.hit.kind;
+    if (kind === "pickup" && w.carry) {
+      w.carry.x = x;
+      w.carry.y = y;
+      w.last = this.t;
+      return;
+    }
+    if (kind !== "track" || w.progress === 1 || !prev) return;
+    const dx = x - w.x, dy = w.floor - y;
+    if (dx >= -47 && dx <= 136 && dy > 0 && dy < 66) {
+      const u = clamp(dx, -21, 111);
+      if (prev.x >= w.x - 47 && prev.x <= w.x + 136 && prev.y > w.floor - 66 && prev.y < w.floor) {
+        const u0 = clamp(prev.x - w.x, -21, 111);
+        const distance = Math.abs(u - u0);
+        if (distance > 0.2) {
+          w.roll += (u - u0) / 14;
+          // Roll over real snow in this strip. A little starter powder keeps
+          // the first craft playable even on a bare desktop or a disabled Dock.
+          const surf = this.dock || this.ground;
+          let snow = 0;
+          if (Math.abs(surf.topY - w.floor) < 1) {
+            const pile = surf.pile;
+            const first = Math.max(0, Math.floor((w.x + Math.min(u0, u) - surf.x) / pile.pitch));
+            const last = Math.min(pile.n - 1, Math.floor((w.x + Math.max(u0, u) - surf.x) / pile.pitch));
+            for (let i = first; i <= last; i++) {
+              if (pile.occ[i]) continue;
+              const start = surf.x + i * pile.pitch;
+              const span = Math.min(start + pile.pitch, w.x + Math.max(u, u0)) - Math.max(start, w.x + Math.min(u, u0));
+              const take = Math.min(pile.h[i], 1.6 * Math.max(0, span) / pile.pitch);
+              pile.h[i] -= take;
+              snow += take;
+            }
+            if (snow > 0) pile.touch();
+          }
+          w.progress = Math.min(1, w.progress + w.powder + (distance + snow) / WORKSHOP_DISTANCE[w.stage]);
+          w.powder = 0;
+          w.last = this.t;
+          if (w.progress === 1) this.events.push("crunch");
+        }
+      }
+      w.u = u;
+    }
+  }
+
+  _dropWorkshop(hit, x, y) {
+    const w = this.workshop;
+    w.carry = null;
+    if (hit.kind === "hat" && this._workshopHit(x, y)?.target === hit.target) {
+      this._finishWorkshop(hit.target);
+      return "hat";
+    }
+    if (hit.kind !== "pickup" || w.progress !== 1 || !this.onWorkshopTarget(x, y)) return null;
+    w.stage++;
+    w.last = this.t;
+    w.progress = w.powder = 0;
+    w.u = 45;
+    this.events.push(w.stage === 3 ? "chime" : "crunch");
+    return "stack";
+  }
+
+  onWorkshopTarget(x, y) {
+    const w = this.workshop;
+    return Math.hypot(x - (w.x - 91), y - w.centers[w.stage]) <= WORKSHOP_RADII[w.stage] + 12;
+  }
+
+  _finishWorkshop(style) {
+    const w = this.workshop;
+    if (!w.visible) return;
+    const x = w.x - 91;
+    const surf = this.dock && x >= this.dock.x && x <= this.dock.x + this.dock.w ? this.dock : this.ground;
+    // Replaying dresses a new friend, not an unbounded stack of overlapping models.
+    this.balls = this.balls.filter(b => b.outfit == null);
+    this._stackSnowman(surf, x, WORKSHOP_RADII, style);
+    this.workshop = null;
+    if (!this.lightRendering) {
+      for (let i = 0; i < 12; i++) {
+        const side = i % 2 ? 1 : -1;
+        const k = Math.floor(i / 2);
+        if (style === 0) {
+          const a = i * Math.PI / 6;
+          this._spark("star", x + Math.cos(a) * 28, w.centers[1] + Math.sin(a) * 30,
+            Math.cos(a) * 68, Math.sin(a) * 52 - 40, 0.85, "#FFD374", 3 + (i % 3));
+        } else if (style === 1) {
+          this._spark(k % 3 ? "dust" : "heart", x + side * (18 + 3 * k), w.centers[2] + 5 * k,
+            side * (52 + k * 5), -102 + k * 14, 0.96, "#FFE6A0", 5);
+        } else {
+          this._spark(k % 3 === 0 ? "ice" : "leaf", x + side * (16 + k * 2), w.centers[1] + 3 * k,
+            side * (32 + k * 11), -58 - k * 14, 1.08, "#BEE8FF", 4.5);
+        }
+      }
+    }
+  }
+
   _buildSnowman() {
     const recipe = snowmanRecipe(this._rng);
     // Use the physical bottom shelf for either size so snowmen follow
@@ -3097,9 +3769,13 @@ export class SnowEngine {
     const x = iconSpace
       ? clamp(selectedX, Math.max(left, surf.x) + rb + 8, Math.min(right, surf.x + surf.w) - rb - 8)
       : selectedX;
-    const floor = this._snowmanFloor(surf, x, rb);
+    this._stackSnowman(surf, x, recipe.radii);
+  }
+
+  _stackSnowman(surf, x, radii, outfit = null) {
+    const floor = this._snowmanFloor(surf, x, radii[0]);
     const parts = [];
-    for (const r of recipe.radii) {
+    for (const r of radii) {
       const below = parts[parts.length - 1];
       const ball = {
         x,
@@ -3112,7 +3788,8 @@ export class SnowEngine {
         surfaceId: surf.id,
         surfaceKind: surf.kind,
         on: below || null,
-        pop: -0.12 * parts.length,
+        pop: outfit == null ? -0.12 * parts.length : 1,
+        outfit,
       };
       parts.push(ball);
       this.balls.push(ball);
@@ -3123,6 +3800,9 @@ export class SnowEngine {
   }
 
   _clearAll() {
+    this._stopNight();
+    this.cancelInteraction();
+    this.workshop = null;
     for (const surf of this._surfs) surf.pile.clear();
     this.clumps = [];
     this.balls = [];
@@ -3133,8 +3813,12 @@ export class SnowEngine {
   }
 
   _desktopBurst() {
+    // Cap only new weather at admission, never truncate an existing fall.
+    // Leave 38 (battery: 17) of 900 slots for two edges and a minimize.
+    const budget = this.effectiveSaveBattery ? BATTERY_LEDGE_BUDGET : LEDGE_BUDGET;
+    const reserve = this.windows.length && !this.reducedMotion ? 2 * budget.edge + budget.fall : 0;
     const count = this.lightRendering ? 110 : 220;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count && this.clumps.length < MAX_CLUMPS - reserve; i++) {
       this.clumps.push({
         x: this.snowBounds.left + this._rng() * (this.snowBounds.right - this.snowBounds.left),
         y: -10 - this._rng() * 120,
@@ -3148,6 +3832,5 @@ export class SnowEngine {
         sourceTopY: -10,
       });
     }
-    if (this.clumps.length > MAX_CLUMPS) this.clumps.length = MAX_CLUMPS;
   }
 }

@@ -75,6 +75,7 @@ const el = {
   windows: document.getElementById("snow-windows"),
   dock: document.getElementById("snow-dock"),
   garlands: document.getElementById("garlands-enabled"),
+  windowGarlands: document.getElementById("window-garlands"),
   trees: document.getElementById("trees-enabled"),
   autoClear: document.getElementById("auto-clear"),
   interactive: document.getElementById("interactive-mode"),
@@ -209,6 +210,8 @@ function render() {
   setPressed(el.windows, !!state.snowOnWindows);
   setPressed(el.dock, !!state.snowOnDock);
   setPressed(el.garlands, !!state.garlandsEnabled);
+  setPressed(el.windowGarlands, !!state.windowGarlands && !!state.garlandsEnabled);
+  if (el.windowGarlands) el.windowGarlands.disabled = !state.garlandsEnabled;
   setPressed(el.trees, !!state.christmasTreesEnabled);
   setPressed(el.autoClear, !!state.autoClear);
   setPressed(el.interactive, !!state.interactiveMode);
@@ -216,6 +219,27 @@ function render() {
   setPressed(el.avoid, !!state.avoidFullscreen);
   setPressed(el.battery, !!state.saveBattery);
   setPressed(el.snowballs, !!state.snowballsEnabled);
+  const workshop = document.getElementById("workshop-start");
+  const note = document.getElementById("workshop-note");
+  const nightHint = document.getElementById("night-hint");
+  const nightBlocked = !state.enabled ? "请先开启冬日飘雪。"
+    : env.fullscreenActive ? "请先退出全屏应用。"
+    : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
+  if (nightHint) nightHint.textContent = nightBlocked || (state.saveBattery || env.batterySaverActive && state.autoBatterySaver
+    ? "省电时直接点亮小屋，不播放飞行和投递动画。"
+    : "留出一段空雪沿，礼物会自己打开。试试摇一摇窗口，看灯光接力。");
+  for (const action of ["night_route", "stop_night_route"]) {
+    const button = document.querySelector(`[data-action="${action}"]`);
+    if (button) button.disabled = !state.enabled || (action === "night_route" && !!nightBlocked);
+  }
+  if (workshop && note) {
+    const reason = !state.enabled ? "请先开启冬日飘雪。"
+      : !state.snowballsEnabled ? "请先在「雪球与互动」开启滚雪球。"
+          : env.fullscreenActive ? "请先退出全屏应用。"
+            : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
+    workshop.disabled = !!reason;
+    note.textContent = reason || "按 Esc 或到时暂停，点「继续」接着堆。抖落窗沿雪可助力。";
+  }
   setPressed(el.santa, !!state.santaWithReindeer);
   paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.screenCaptureHide);
   const icons = document.getElementById("desktop-icons-option");
@@ -323,8 +347,29 @@ function bindSlider(node, key, toValue = Number) {
   });
 }
 
-function trigger(action) {
-  if (invoke) invoke("snow_action", { action }).catch(() => {});
+async function trigger(action) {
+  if (!invoke) return;
+  const workshop = action === "snow_workshop";
+  const note = document.getElementById("workshop-note");
+  let armed = false;
+  try {
+    // The button explicitly says 15 seconds. Neither the animation loop nor
+    // pointer motion ever renews the existing hard deadline.
+    if (workshop && !state.interactiveMode) {
+      const status = await invoke("set_snow_interactive", { enabled: true });
+      if (!status?.interactiveMode) throw new Error("Interaction unavailable");
+      armed = true;
+    }
+    if (!await invoke("snow_action", { action }) && (workshop || action === "night_route")) throw new Error("Snow unavailable");
+    if (action === "close_workshop" && state.interactiveMode) commit({ interactiveMode: false });
+  } catch {
+    if (armed) await invoke("set_snow_interactive", { enabled: false }).catch(() => {});
+    if (action === "night_route") {
+      const hint = document.getElementById("night-hint");
+      if (hint) hint.textContent = "夜邮未开启，请确认飘雪已开启、已退出全屏，然后重试。";
+    }
+    if (workshop && note) note.textContent = "工坊未开启，请确认雪道有空间、已退出全屏，然后重试。";
+  }
 }
 
 function bindToggle(node, key) {
@@ -335,6 +380,7 @@ bindToggle(el.enabled, "enabled");
 bindToggle(el.windows, "snowOnWindows");
 bindToggle(el.dock, "snowOnDock");
 bindToggle(el.garlands, "garlandsEnabled");
+bindToggle(el.windowGarlands, "windowGarlands");
 bindToggle(el.trees, "christmasTreesEnabled");
 bindToggle(el.autoClear, "autoClear");
 bindToggle(el.interactive, "interactiveMode");
@@ -402,8 +448,12 @@ document.querySelector(".topbar")?.addEventListener("mousedown", (event) => {
   if (win) win.startDragging().catch(() => {});
 });
 
-window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && invoke) invoke("close_snow_panel").catch(() => {});
+window.addEventListener("keydown", async (event) => {
+  if (event.key === "Escape" && !event.repeat && invoke) {
+    // Pause rather than discard the craft. Release before destroying this IPC caller.
+    await invoke("set_snow_interactive", { enabled: false }).catch(() => {});
+    await invoke("close_snow_panel").catch(() => {});
+  }
 });
 window.addEventListener("pagehide", flushPersist);
 

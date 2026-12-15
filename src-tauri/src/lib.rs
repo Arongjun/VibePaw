@@ -507,6 +507,12 @@ static PET_MENU_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 static PET_MENU_OPENED_AT: AtomicU64 = AtomicU64::new(0);
 static PET_MENU_BUILDING: AtomicBool = AtomicBool::new(false);
+// Keep quick reopen instant, then retire a clean, idle menu. A hide, a fresh
+// open or a destroy invalidates every older asynchronous retirement request.
+static PET_MENU_EPOCH: AtomicU64 = AtomicU64::new(0);
+static PET_MENU_RETIRING: AtomicBool = AtomicBool::new(false);
+const PET_MENU_WARM_SECS: u64 = 10;
+
 /// High-P1 安全边界：所有发往 `main` 窗口的指令（托盘 / 菜单 / 本地桥 / Agent 桥）一律先入
 /// Rust 侧受 `Mutex` 保护的有界一次性待取队列，事件广播只携带纯唤醒信号（零 payload、零秘密）。
 const MAX_PENDING_ACTIONS: usize = 64;
@@ -705,7 +711,31 @@ fn close_permission_guide(app: tauri::AppHandle) {
 
 #[tauri::command]
 async fn open_pet_menu(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
-    snow::on_main(&app, move |app| open_pet_menu_on_main(app, state)).await?
+    // destroy() posts an event on Wry. Don't let a reopen reuse its doomed
+    // handle in the gap before WindowEvent::Destroyed.
+    let mut state = state;
+    let started = std::time::Instant::now();
+    loop {
+        match snow::on_main(&app, move |app| {
+            if PET_MENU_RETIRING.load(Ordering::SeqCst) {
+                if app.get_webview_window("pet-menu").is_some() {
+                    return Err(state);
+                }
+                PET_MENU_RETIRING.store(false, Ordering::SeqCst);
+            }
+            PET_MENU_EPOCH.fetch_add(1, Ordering::SeqCst);
+            Ok(open_pet_menu_on_main(app, state))
+        })
+        .await?
+        {
+            Ok(result) => return result,
+            Err(pending) => state = pending,
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(2) {
+            return Err("timed out waiting for previous pet menu to close".to_string());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+    }
 }
 
 fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
@@ -778,13 +808,16 @@ fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Re
     let win_clone = win.clone();
     let app_clone = app.clone();
     win.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
+        if let WindowEvent::Destroyed = event {
+            PET_MENU_EPOCH.fetch_add(1, Ordering::SeqCst);
+            PET_MENU_RETIRING.store(false, Ordering::SeqCst);
+        } else if let WindowEvent::Focused(false) = event {
             // Windows WebView2 刚创建或右键释放瞬间可能触发短暂失焦事件；宽限期内忽略避免菜单闪退
             let opened_at = PET_MENU_OPENED_AT.load(Ordering::SeqCst);
             if !should_close_menu_on_blur(opened_at, now_epoch_ms()) {
                 return;
             }
-            let _ = win_clone.hide();
+            hide_pet_menu(&app_clone, &win_clone);
             let _ = app_clone.emit_to("main", "pet-menu-closed", true);
         }
     });
@@ -796,10 +829,55 @@ fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Re
     Ok(())
 }
 
+fn hide_pet_menu(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    if win.hide().is_err() || PET_MENU_RETIRING.load(Ordering::SeqCst) {
+        return;
+    }
+    let epoch = PET_MENU_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(PET_MENU_WARM_SECS)).await;
+        if PET_MENU_EPOCH.load(Ordering::SeqCst) == epoch {
+            // Only the menu knows about unsent text and pending writes.
+            let _ = app.emit_to("pet-menu", "pet-menu-check-idle", epoch);
+        }
+    });
+}
+
+fn can_retire_menu(epoch: u64, current: u64, hidden: bool, retiring: bool) -> bool {
+    epoch != 0 && epoch == current && hidden && !retiring
+}
+
+#[tauri::command]
+async fn retire_pet_menu(window: tauri::WebviewWindow, epoch: u64) -> Result<(), String> {
+    if window.label() != "pet-menu" {
+        return Err("only the pet menu can retire itself".to_owned());
+    }
+    snow::on_main(window.app_handle(), move |app| {
+        let Some(win) = app.get_webview_window("pet-menu") else {
+            return Ok(());
+        };
+        if can_retire_menu(
+            epoch,
+            PET_MENU_EPOCH.load(Ordering::SeqCst),
+            matches!(win.is_visible(), Ok(false)),
+            PET_MENU_RETIRING.load(Ordering::SeqCst),
+        ) {
+            PET_MENU_RETIRING.store(true, Ordering::SeqCst);
+            if let Err(err) = win.destroy() {
+                PET_MENU_RETIRING.store(false, Ordering::SeqCst);
+                return Err(err.to_string());
+            }
+        }
+        Ok(())
+    })
+    .await?
+}
+
 #[tauri::command]
 fn close_pet_menu(app: tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("pet-menu") {
-        let _ = win.hide();
+        hide_pet_menu(&app, &win);
     }
     let _ = app.emit_to("main", "pet-menu-closed", true);
 }
@@ -2533,6 +2611,7 @@ pub fn run() {
             close_permission_guide,
             open_pet_menu,
             close_pet_menu,
+            retire_pet_menu,
             sync_pet_menu_state,
             get_pet_menu_state,
             resize_pet_menu,
@@ -2672,6 +2751,15 @@ mod tests {
         );
         assert_eq!(sanitize_card_filename("../../evil"), "evil.png");
         assert_eq!(sanitize_card_filename("///"), "VibePaw-Report.png");
+    }
+
+    #[test]
+    fn retirement_requires_the_same_hidden_menu_and_never_runs_twice() {
+        assert!(can_retire_menu(4, 4, true, false));
+        assert!(!can_retire_menu(0, 0, true, false));
+        assert!(!can_retire_menu(4, 5, true, false));
+        assert!(!can_retire_menu(4, 4, false, false));
+        assert!(!can_retire_menu(4, 4, true, true));
     }
 
     #[test]
