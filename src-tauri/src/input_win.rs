@@ -197,6 +197,118 @@ impl Drop for TrailAutomation {
     }
 }
 
+// Secondary check for a *previously observed* primary press. Never infer
+// a press from polling, and never use this from the low-level callback.
+pub(crate) fn dock_primary_held() -> bool {
+    ACTIVE_HOOKS.load(Ordering::Acquire) & MOUSE_HOOK != 0
+        && BUTTONS_DOWN.load(Ordering::Acquire) == LEFT_BUTTON
+        && unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+        && unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) >= 0 }
+}
+
+// Only the snow guard calls this, after a fresh button edge and a narrow
+// geometry hit. No user text, item enumeration or Explorer memory access.
+pub(crate) fn dock_background(x: f64, y: f64) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetShellWindow, WindowFromPhysicalPoint, GA_PARENT,
+    };
+
+    // A folder's list has the same child classes, but is not a desktop.
+    let window_at = |point: POINT| -> Option<(HWND, HWND, HWND)> {
+        let class = |h, name: &str| {
+            let mut buf = [0u16; 48];
+            let n = unsafe { GetClassNameW(h, &mut buf) };
+            n > 0 && buf[..n as usize].iter().copied().eq(name.encode_utf16())
+        };
+        let pid = |h| {
+            let mut p = 0;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+            p
+        };
+        let h = unsafe { WindowFromPhysicalPoint(point) };
+        if h.is_invalid() || !class(h, "SysListView32") {
+            return None;
+        }
+        let dir = unsafe { GetAncestor(h, GA_PARENT) };
+        let root = unsafe { GetAncestor(h, GA_ROOT) };
+        let shell = unsafe { GetShellWindow() };
+        if dir.is_invalid() || root.is_invalid() || shell.is_invalid()
+            || !class(dir, "SHELLDLL_DefView") || !(class(root, "Progman") || class(root, "WorkerW"))
+        {
+            return None;
+        }
+        let owner = pid(shell);
+        (owner != 0 && [h, dir, root].into_iter().all(|w| pid(w) == owner))
+            .then_some((h, root, shell))
+    };
+
+    let Some(point) = dock_physical_point(x, y) else { return false };
+    if !dock_primary_held() {
+        return false;
+    }
+    let start = Instant::now();
+    let focus = trail_focus_generation();
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let Some(before) = window_at(point) else { return false };
+    let ty = dock_point_type(point);
+    dock_blank(ty, start.elapsed())
+        && Some(before) == window_at(point)
+        && fg == unsafe { GetForegroundWindow() }
+        && focus == trail_focus_generation()
+        && dock_primary_held()
+}
+
+fn dock_physical_point(x: f64, y: f64) -> Option<POINT> {
+    let valid = |v: f64| v.fract() == 0.0 && v >= i32::MIN as f64 && v <= i32::MAX as f64;
+    (valid(x) && valid(y)).then_some(POINT { x: x as i32, y: y as i32 })
+}
+
+fn dock_blank(control: Option<windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID>, dt: Duration) -> bool {
+    // An icon has its own ListItem (or child) provider. Refuse the whole
+    // stroke on a slow, missing or unrecognised provider, not just the frame.
+    dt < Duration::from_millis(55)
+        && control == Some(windows::Win32::UI::Accessibility::UIA_ListControlTypeId)
+}
+
+fn dock_point_type(point: POINT) -> Option<windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID> {
+    // Cache only the thread's COM client and the single-property request,
+    // not an element, coordinate, type or result between guard samples.
+    struct DesktopProbe {
+        client: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
+        initialized: bool,
+    }
+    impl Drop for DesktopProbe {
+        fn drop(&mut self) {
+            self.client.take();
+            if self.initialized {
+                unsafe { windows::Win32::System::Com::CoUninitialize() }
+            }
+        }
+    }
+    thread_local! {
+        static PROBE: DesktopProbe = unsafe {
+            use windows::Win32::UI::Accessibility::AutomationElementMode_None;
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let client = initialized.then(|| {
+                // Reuse the bounded production MTA client settings. The provider
+                // timeout can exceed our local budget; discard such results.
+                let (automation, request) = FocusPrivacy::client(&[UIA_ControlTypePropertyId]).ok()?;
+                request.SetAutomationElementMode(AutomationElementMode_None).ok()?;
+                Some((automation, request))
+            }).flatten();
+            DesktopProbe { client, initialized }
+        };
+    }
+    PROBE.with(|probe| {
+        let (client, request) = probe.client.as_ref()?;
+        unsafe { client.ElementFromPointBuildCache(point, request).ok()?.CachedControlType().ok() }
+    })
+}
+
+
 pub(crate) fn trail_uia_blocked() -> bool {
     thread_local! {
         static AUTOMATION: TrailAutomation = TrailAutomation::new();
@@ -702,7 +814,10 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                     kind,
                     px: ms.pt.x,
                     py: ms.pt.y,
-                    trail: crate::snow::capture_trail_input(&hook.bridge, kind),
+                    trail: crate::snow::capture_overlay_input(
+                        &hook.bridge, kind, BUTTONS_DOWN.load(Ordering::Relaxed) == LEFT_BUTTON,
+                        f64::from(ms.pt.x), f64::from(ms.pt.y),
+                    ),
                 },
                 is_edge,
             );
@@ -1381,6 +1496,29 @@ mod tests {
         GetClassInfoExW, RegisterClassExW, SetWindowLongW, UnregisterClassW, BS_AUTOCHECKBOX,
         BS_LEFTTEXT, CS_GLOBALCLASS, WINDOW_STYLE, WNDCLASSEXW, WS_CHILD, WS_POPUP,
     };
+
+    #[test]
+    fn dock_click_accepts_only_fresh_empty_lists_not_icons_or_unknown_targets() {
+        use windows::Win32::UI::Accessibility::{
+            UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_TextControlTypeId,
+        };
+        let fresh = Duration::from_millis(3);
+        assert!(dock_blank(Some(UIA_ListControlTypeId), fresh));
+        for other in [UIA_ListItemControlTypeId, UIA_TextControlTypeId, UIA_ButtonControlTypeId,
+            UIA_PaneControlTypeId, UIA_WindowControlTypeId]
+        {
+            assert!(!dock_blank(Some(other), fresh));
+        }
+        assert!(!dock_blank(None, fresh));
+        assert!(!dock_blank(Some(UIA_ListControlTypeId), Duration::from_millis(55)));
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 2.2, i32::MAX as f64 + 1.0] {
+            assert!(dock_physical_point(v, 32.0).is_none());
+            assert!(dock_physical_point(18.0, v).is_none());
+        }
+        let p = dock_physical_point(-1980.0, 540.0).unwrap();
+        assert_eq!((p.x, p.y), (-1980, 540));
+    }
+
 
     struct TestWindow(HWND);
 

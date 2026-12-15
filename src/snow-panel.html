@@ -11,175 +11,205 @@
 <body>
 <main class="sheet" id="snow-sheet">
   <div class="sheet-chrome">
-  <header class="topbar" data-tauri-drag-region>
-    <div class="title-block" data-tauri-drag-region>
-      <p class="eyebrow">暖夜手账</p>
-      <h1>冬日飘雪</h1>
-    </div>
-    <p class="state" id="snow-state">已关闭</p>
-    <button type="button" class="switch" id="snow-enabled" role="switch" aria-checked="false" aria-label="开启或关闭冬日飘雪" title="默认关闭，关闭即释放覆盖层">
-      <i class="knob"></i>
-    </button>
-    <button type="button" class="close" id="snow-close" aria-label="关闭面板" title="关闭并释放面板">×</button>
-  </header>
-  <div id="snow-save-error" class="save-error-banner" role="status" aria-live="polite" hidden>
-    <p class="save-error-banner-text" data-save-error-text></p>
-  </div>
-  </div>
-  <div class="sheet-scroll">
-
-  <section class="card">
-    <h2>圣诞夜邮 · 窗沿雪镇</h2>
-    <p class="hint" id="night-hint">驯鹿给窗沿和雪岸送来小屋。留出一段空雪沿，礼物会自己打开。试试摇一摇窗口，看灯光接力。</p>
-    <div class="actions">
-      <button type="button" class="action" data-action="night_route" aria-describedby="night-hint" disabled>出发 · 24 秒</button>
-      <button type="button" class="action ghost" data-action="stop_night_route" disabled>收起雪镇</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>雪球工坊</h2>
-    <p class="hint" id="workshop-help">在底部绿雪道按住左键来回滚，滚满后松开。再按住雪球，拖到金星处松开。叠好三层，点击选帽子。</p>
-    <div class="actions">
-      <button type="button" class="action workshop-start" data-action="snow_workshop" id="workshop-start" aria-describedby="workshop-help workshop-note" disabled>开始 / 继续 · 15 秒</button>
-      <button type="button" class="action ghost" data-action="close_workshop">收起工坊</button>
-    </div>
-    <p class="hint" id="workshop-note" role="status">请先开启冬日飘雪。</p>
-  </section>
-
-  <section class="card">
-    <h2>飘雪与风力</h2>
-    <label class="slider">
-      <span>雪花密度</span>
-      <input id="target-flakes" type="range" min="40" max="950" step="10" value="340" />
-      <output id="target-flakes-out">340</output>
-    </label>
-    <label class="slider">
-      <span>雪花大小</span>
-      <input id="flake-size" type="range" min="0.55" max="1.65" step="0.05" value="1" />
-      <output id="flake-size-out">1.00×</output>
-    </label>
-    <label class="slider">
-      <span>风力风向</span>
-      <input id="wind-bias" type="range" min="-1" max="1" step="0.05" value="0" />
-      <output id="wind-bias-out">静风</output>
-    </label>
-    <label class="slider">
-      <span>积雪厚度</span>
-      <input id="drift-depth" type="range" min="10" max="48" step="2" value="24" />
-      <output id="drift-depth-out">24</output>
-    </label>
-    <div class="toggles">
-      <button type="button" class="check is-on" id="snow-windows" aria-pressed="true">窗口积雪</button>
-      <button type="button" class="check is-on" id="snow-dock" aria-pressed="true" title="顶部或侧边任务栏不积雪，节日装饰会移到地面">底部 Dock / 任务栏</button>
-    </div>
-    <div class="actions">
-      <button type="button" class="action" data-action="snow_burst">暴雪爆发</button>
-      <button type="button" class="action" data-action="shake_off">摇落积雪</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>节日彩灯与圣诞树</h2>
-    <button type="button" class="check is-on wide" id="garlands-enabled" aria-pressed="true">彩灯串 · 桌面顶部</button>
-    <button type="button" class="check wide" id="window-garlands" aria-pressed="false">窗沿也挂灯（默认关闭）</button>
-    <div class="chips" id="garland-presets" role="radiogroup" aria-label="彩灯配色">
-      <button type="button" class="chip is-on" data-preset="0" role="radio" aria-checked="true">
-        <i class="dots"><b class="c-red"></b><b class="c-gold"></b><b class="c-green"></b><b class="c-cream"></b></i>
-        <span>经典</span>
+    <header class="topbar" data-tauri-drag-region>
+      <div class="title-block" data-tauri-drag-region>
+        <svg class="seal" viewBox="0 0 32 32" aria-hidden="true">
+          <title>暖夜手账</title>
+          <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
+            <path transform="rotate(60 16 16)" d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
+            <path transform="rotate(-60 16 16)" d="M16 4v24m-3-21 3 3 3-3m-6 18 3-3 3 3"/>
+          </g>
+        </svg>
+        <h1>冬日飘雪</h1>
+      </div>
+      <p class="state" id="snow-state" role="status">已关闭</p>
+      <button type="button" class="switch" id="snow-enabled" role="switch" aria-checked="false" aria-label="开启或关闭冬日飘雪" title="默认关闭，关闭即释放覆盖层">
+        <i class="knob"></i>
       </button>
-      <button type="button" class="chip" data-preset="1" role="radio" aria-checked="false">
-        <i class="dots"><b class="c-candle"></b><b class="c-amber"></b><b class="c-ivory"></b></i>
-        <span>暖光</span>
-      </button>
-      <button type="button" class="chip" data-preset="2" role="radio" aria-checked="false">
-        <i class="dots"><b class="c-ice"></b><b class="c-sky"></b><b class="c-frost"></b></i>
-        <span>冰晶</span>
-      </button>
-      <button type="button" class="chip" data-preset="3" role="radio" aria-checked="false">
-        <i class="dots"><b class="c-pink"></b><b class="c-mint"></b><b class="c-blush"></b><b class="c-lilac"></b></i>
-        <span>糖果</span>
-      </button>
+      <button type="button" class="close" id="snow-close" aria-label="关闭面板" title="关闭并释放面板">×</button>
+    </header>
+    <div id="snow-save-error" class="save-error-banner" role="status" aria-live="polite" hidden>
+      <p class="save-error-banner-text" data-save-error-text></p>
     </div>
-    <label class="slider">
-      <span>彩灯闪烁</span>
-      <input id="garland-twinkle" type="range" min="0" max="1" step="0.05" value="0.45" />
-      <output id="garland-twinkle-out">45%</output>
-    </label>
-    <button type="button" class="check is-on wide" id="trees-enabled" aria-pressed="true">圣诞树</button>
-    <div class="seg" id="tree-placement" role="radiogroup" aria-label="圣诞树位置">
-      <button type="button" class="is-on" data-place="0" role="radio" aria-checked="true">底栏</button>
-      <button type="button" data-place="1" role="radio" aria-checked="false">屏幕底</button>
-      <button type="button" data-place="2" role="radio" aria-checked="false">双置</button>
+    <div class="tabs" id="snow-tabs" role="tablist" aria-label="雪景分区">
+      <button type="button" role="tab" id="tab-fall" aria-controls="pane-fall" aria-selected="true" tabindex="0">飘雪</button>
+      <button type="button" role="tab" id="tab-play" aria-controls="pane-play" aria-selected="false" tabindex="-1">玩雪</button>
+      <button type="button" role="tab" id="tab-decor" aria-controls="pane-decor" aria-selected="false" tabindex="-1">装饰</button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="pane-settings" aria-selected="false" tabindex="-1">设置</button>
     </div>
-    <div class="actions three">
-      <button type="button" class="action" id="shake-trees" data-action="shake_trees">摇树抖礼</button>
-      <button type="button" class="action" id="add-tree" data-action="add_tree" aria-label="加一棵圣诞树">＋ 加树</button>
-      <button type="button" class="action" id="remove-tree" data-action="remove_tree" aria-label="减一棵圣诞树">－ 减树</button>
     </div>
-  </section>
-
-  <section class="card">
-    <h2>铲雪车与雪橇</h2>
-    <div class="chips plows" id="plow-styles" role="radiogroup" aria-label="铲雪车涂装（点选即预览出车）">
-      <button type="button" class="chip is-on" data-plow="0" role="radio" aria-checked="true"><i class="swatch sw-yellow"></i><span>工程黄</span></button>
-      <button type="button" class="chip" data-plow="1" role="radio" aria-checked="false"><i class="swatch sw-red"></i><span>圣诞红</span></button>
-      <button type="button" class="chip" data-plow="2" role="radio" aria-checked="false"><i class="swatch sw-ginger"></i><span>姜饼糖</span></button>
-      <button type="button" class="chip" data-plow="3" role="radio" aria-checked="false"><i class="swatch sw-ice"></i><span>冰晶雪橇</span></button>
-    </div>
-    <label class="slider">
-      <span>车速</span>
-      <input id="plow-speed" type="range" min="0.5" max="2.2" step="0.1" value="1" />
-      <output id="plow-speed-out">1.0×</output>
-    </label>
-    <button type="button" class="check is-on wide" id="auto-clear" aria-pressed="true">满载或定时自动清扫</button>
-    <button type="button" class="check is-on wide" id="santa-enabled" aria-pressed="true">雪橇载圣诞老人</button>
-    <div class="seg" id="reindeer-interval" role="radiogroup" aria-label="驯鹿雪橇出现间隔">
-      <button type="button" data-interval="300" role="radio" aria-checked="false">5 分</button>
-      <button type="button" class="is-on" data-interval="600" role="radio" aria-checked="true">10 分</button>
-      <button type="button" data-interval="1200" role="radio" aria-checked="false">20 分</button>
-      <button type="button" data-interval="2400" role="radio" aria-checked="false">40 分</button>
-    </div>
-    <div class="actions">
-      <button type="button" class="action" data-action="plow_now">立即出动</button>
-      <button type="button" class="action" data-action="reindeer_now">召唤驯鹿雪橇</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>雪球与互动</h2>
-    <button type="button" class="check is-on wide" id="snowballs-enabled" aria-pressed="true">滚雪球 / 堆雪人</button>
-    <div class="actions">
-      <button type="button" class="action" data-action="build_snowman">一键堆雪人</button>
-      <button type="button" class="action ghost" data-action="clear_snow">一键清雪</button>
-    </div>
-    <p class="hint">开启下方互动，在积雪上按住左键滚，松开即停。再按住雪球拖到另一颗上方，出现金圈后松开。也可开礼物、拍树。</p>
-    <button type="button" class="check wide" id="interactive-mode" aria-pressed="false">雪景互动 15 秒</button>
-    <p class="hint">仅雪景物件与可见积雪响应。按 Esc 或 15 秒后恢复穿透。</p>
-    <button type="button" class="check wide" id="audio-enabled" aria-pressed="false">音效（默认静音）</button>
-    <label class="slider">
-      <span>音量</span>
-      <input id="audio-volume" type="range" min="0" max="100" step="1" value="45" />
-      <output id="audio-volume-out">45%</output>
-    </label>
-  </section>
-
-  <section class="card">
-    <h2>护航与隐私</h2>
-    <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏视频 / 应用自动避让</button>
-    <button type="button" class="check wide" id="save-battery" aria-pressed="false">省电降帧（30fps · ≤140 雪花）</button>
-    <div id="desktop-icons-option" hidden>
-      <p class="hint">桌面图标留白：为图标留出干净区域，不读取图标位置或名称。</p>
-      <div class="seg" id="desktop-icons-space" role="radiogroup" aria-label="桌面图标留白">
-        <button type="button" data-icon-space="0" role="radio" aria-checked="true" class="is-on">不留白</button>
-        <button type="button" data-icon-space="1" role="radio" aria-checked="false">左侧</button>
-        <button type="button" data-icon-space="2" role="radio" aria-checked="false">右侧</button>
-        <button type="button" data-icon-space="3" role="radio" aria-checked="false">两侧</button>
+    <div class="sheet-scroll">
+    <div id="pane-fall" role="tabpanel" aria-labelledby="tab-fall">
+      <section class="card dials" aria-label="飘雪与风力">
+        <label for="target-flakes" class="slider dial">
+          <span>雪花密度</span>
+          <input id="target-flakes" type="range" min="40" max="950" step="10" value="340" />
+          <output for="target-flakes" id="target-flakes-out">340</output>
+        </label>
+        <label for="flake-size" class="slider dial">
+          <span>雪花大小</span>
+          <input id="flake-size" type="range" min="0.55" max="1.65" step="0.05" value="1" />
+          <output for="flake-size" id="flake-size-out">1.00×</output>
+        </label>
+        <label for="drift-depth" class="slider dial">
+          <span>积雪厚度</span>
+          <input id="drift-depth" type="range" min="10" max="48" step="2" value="24" />
+          <output for="drift-depth" id="drift-depth-out">24</output>
+        </label>
+        <label for="wind-bias" class="slider dial">
+          <span>风力风向</span>
+          <input id="wind-bias" type="range" min="-1" max="1" step="0.05" value="0" />
+          <output for="wind-bias" id="wind-bias-out">静风</output>
+        </label>
+      </section>
+      <section class="card" aria-label="积雪位置">
+        <button type="button" class="check is-on" id="snow-windows" aria-pressed="true">窗口顶部积雪</button>
+        <button type="button" class="check is-on" id="snow-dock" aria-pressed="true" title="顶部或侧边任务栏不积雪，节日装饰会移到地面">底栏积雪</button>
+      </section>
+      <div class="actions quick">
+        <button type="button" class="action" data-action="snow_burst">暴雪爆发</button>
+        <button type="button" class="action" data-action="shake_off">摇落积雪</button>
       </div>
     </div>
-    <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled aria-describedby="hide-capture-hint">截屏 / 录屏时隐藏雪景</button>
-    <p class="hint" id="hide-capture-hint">正在检测系统录屏隐藏能力，确认前不可用。</p>
-  </section>
+
+    <div id="pane-play" role="tabpanel" aria-labelledby="tab-play" hidden>
+      <section class="card" aria-label="雪球与互动">
+        <div class="row">
+          <h2>自由玩雪</h2>
+          <button type="button" class="check start" id="interactive-mode" aria-pressed="false" aria-describedby="interactive-help play-limit" disabled>开始玩雪 · 15 秒</button>
+        </div>
+        <p class="hint" id="interactive-help" role="status">请先开启冬日飘雪。</p>
+        <button type="button" class="check is-on wide" id="snowballs-enabled" aria-pressed="true">允许滚雪球和叠雪人</button>
+        <p class="hint" id="play-limit">仅雪景物件与可见积雪响应。按 Esc 或 15 秒后恢复穿透。</p>
+      </section>
+      <section class="card">
+        <div class="row">
+          <h2>雪球工坊</h2>
+          <button type="button" class="action workshop-start" data-action="snow_workshop" id="workshop-start" aria-describedby="workshop-help workshop-note" disabled>开始 / 继续 · 15 秒</button>
+        </div>
+        <p class="hint" id="workshop-help">在绿雪道按住左键滚雪球，滚满松开，再拖到金星。叠满三层可选帽子。</p>
+        <div class="note-row">
+          <p class="hint" id="workshop-note" role="status">请先开启冬日飘雪。</p>
+          <button type="button" class="action ghost" data-action="close_workshop">收起工坊</button>
+        </div>
+      </section>
+      <section class="card">
+        <div class="row">
+          <h2>圣诞夜邮</h2>
+          <button type="button" class="action" data-action="night_route" aria-describedby="night-hint" disabled>出发 · 24 秒</button>
+        </div>
+        <div class="note-row">
+          <p class="hint" id="night-hint">摇一摇窗口，点亮窗沿小屋。</p>
+          <button type="button" class="action ghost" data-action="stop_night_route" disabled>收起雪镇</button>
+        </div>
+      </section>
+      <div class="actions quick three" role="group" aria-label="冬日活动">
+        <button type="button" class="action" data-action="build_snowman">一键堆雪人</button>
+        <button type="button" class="action" data-action="reindeer_now" title="召唤驯鹿雪橇">召唤雪橇</button>
+        <button type="button" class="action" id="buddy-now" data-action="snow_buddy_now" aria-describedby="buddy-note" disabled>看小剧场</button>
+      </div>
+      <p class="hint" id="buddy-note" role="status"></p>
+    </div>
+
+    <div id="pane-decor" role="tabpanel" aria-labelledby="tab-decor" hidden>
+      <section class="card" aria-label="节日彩灯与圣诞树">
+        <button type="button" class="check is-on wide" id="garlands-enabled" aria-pressed="true">桌面顶部彩灯</button>
+        <button type="button" class="check wide" id="window-garlands" aria-pressed="false">窗口边缘彩灯</button>
+        <div class="chips" id="garland-presets" role="radiogroup" aria-label="彩灯配色">
+          <button type="button" class="chip is-on" data-preset="0" role="radio" aria-checked="true">
+            <i class="dots"><b class="c-red"></b><b class="c-gold"></b><b class="c-green"></b><b class="c-cream"></b></i>
+            <span>经典</span>
+          </button>
+          <button type="button" class="chip" data-preset="1" role="radio" aria-checked="false">
+            <i class="dots"><b class="c-candle"></b><b class="c-amber"></b><b class="c-ivory"></b></i>
+            <span>暖光</span>
+          </button>
+          <button type="button" class="chip" data-preset="2" role="radio" aria-checked="false">
+            <i class="dots"><b class="c-ice"></b><b class="c-sky"></b><b class="c-frost"></b></i>
+            <span>冰晶</span>
+          </button>
+          <button type="button" class="chip" data-preset="3" role="radio" aria-checked="false">
+            <i class="dots"><b class="c-pink"></b><b class="c-mint"></b><b class="c-blush"></b><b class="c-lilac"></b></i>
+            <span>糖果</span>
+          </button>
+        </div>
+        <label for="garland-twinkle" class="slider">
+          <span>彩灯闪烁</span>
+          <input id="garland-twinkle" type="range" min="0" max="1" step="0.05" value="0.45" />
+          <output for="garland-twinkle" id="garland-twinkle-out">45%</output>
+        </label>
+      </section>
+      <section class="card">
+        <button type="button" class="check is-on wide" id="trees-enabled" aria-pressed="true">圣诞树</button>
+        <div class="seg" id="tree-placement" role="radiogroup" aria-label="圣诞树位置">
+          <button type="button" class="is-on" data-place="0" role="radio" aria-checked="true">底栏</button>
+          <button type="button" data-place="1" role="radio" aria-checked="false">桌面底部</button>
+          <button type="button" data-place="2" role="radio" aria-checked="false">两处</button>
+        </div>
+        <div class="actions three">
+          <button type="button" class="action" id="shake-trees" data-action="shake_trees">摇树抖礼</button>
+          <button type="button" class="action" id="add-tree" data-action="add_tree" aria-label="加一棵圣诞树">＋ 加树</button>
+          <button type="button" class="action" id="remove-tree" data-action="remove_tree" aria-label="减一棵圣诞树">－ 减树</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="pane-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <section class="card">
+        <button type="button" class="check wide" id="audio-enabled" aria-pressed="false">雪景音效</button>
+        <label for="audio-volume" class="slider">
+          <span>音量</span>
+          <input id="audio-volume" type="range" min="0" max="100" step="1" value="45" />
+          <output for="audio-volume" id="audio-volume-out">45%</output>
+        </label>
+      </section>
+      <details class="card">
+        <summary>铲雪车与雪橇</summary>
+        <h3>清扫</h3>
+        <button type="button" class="check is-on wide" id="auto-clear" aria-pressed="true">满载或定时自动清扫</button>
+        <div class="chips plows" id="plow-styles" role="radiogroup" aria-label="铲雪车涂装（点选即预览出车）">
+          <button type="button" class="chip is-on" data-plow="0" role="radio" aria-checked="true"><i class="swatch sw-yellow"></i><span>工程黄</span></button>
+          <button type="button" class="chip" data-plow="1" role="radio" aria-checked="false"><i class="swatch sw-red"></i><span>圣诞红</span></button>
+          <button type="button" class="chip" data-plow="2" role="radio" aria-checked="false"><i class="swatch sw-ginger"></i><span>姜饼糖</span></button>
+          <button type="button" class="chip" data-plow="3" role="radio" aria-checked="false"><i class="swatch sw-ice"></i><span>冰晶雪橇</span></button>
+        </div>
+        <label for="plow-speed" class="slider">
+          <span>车速</span>
+          <input id="plow-speed" type="range" min="0.5" max="2.2" step="0.1" value="1" />
+          <output for="plow-speed" id="plow-speed-out">1.0×</output>
+        </label>
+        <div class="actions">
+          <button type="button" class="action" data-action="plow_now">出动铲雪车</button>
+          <button type="button" class="action ghost" data-action="clear_snow">一键清雪</button>
+        </div>
+        <h3>雪橇出现间隔</h3>
+        <div class="seg" id="reindeer-interval" role="radiogroup" aria-label="驯鹿雪橇出现间隔">
+          <button type="button" class="is-on" data-interval="300" role="radio" aria-checked="true">5 分</button>
+          <button type="button" data-interval="600" role="radio" aria-checked="false">10 分</button>
+          <button type="button" data-interval="1200" role="radio" aria-checked="false">20 分</button>
+          <button type="button" data-interval="2400" role="radio" aria-checked="false">40 分</button>
+        </div>
+        <button type="button" class="check is-on wide" id="santa-enabled" aria-pressed="true">雪橇载圣诞老人</button>
+      </details>
+      <section class="card">
+        <h2>护航与隐私</h2>
+        <button type="button" class="check is-on wide" id="avoid-fullscreen" aria-pressed="true">全屏时暂停飘雪</button>
+        <button type="button" class="check wide" id="save-battery" aria-pressed="false" title="省电时最多显示 140 片雪花">省电模式 · 30 帧 / 秒</button>
+        <details id="desktop-icons-option" hidden>
+          <summary>桌面图标留白</summary>
+          <p class="hint">只在屏幕边缘留白，不读取图标位置或名称。</p>
+          <div class="seg" id="desktop-icons-space" role="radiogroup" aria-label="桌面图标留白">
+            <button type="button" data-icon-space="0" role="radio" aria-checked="true" class="is-on">不留白</button>
+            <button type="button" data-icon-space="1" role="radio" aria-checked="false">左侧</button>
+            <button type="button" data-icon-space="2" role="radio" aria-checked="false">右侧</button>
+            <button type="button" data-icon-space="3" role="radio" aria-checked="false">两侧</button>
+          </div>
+        </details>
+        <button type="button" class="check wide" id="hide-capture" aria-pressed="false" disabled aria-describedby="hide-capture-hint">截屏 / 录屏时隐藏雪景</button>
+        <p class="hint" id="hide-capture-hint">正在检测系统录屏隐藏能力，确认前不可用。</p>
+      </section>
+    </div>
   </div>
 </main>
 <script type="module" src="snow-panel.js"></script>

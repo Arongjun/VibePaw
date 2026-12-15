@@ -557,6 +557,7 @@ import {
   createSnowCanvasSizer,
   createSnowLoop,
   createSnowPointerController,
+  createDockStrokePlayer,
   drawBulb,
   drawSleighTeam,
   drawSnowman,
@@ -2598,6 +2599,60 @@ test("free play: only a left stroke over real snow rolls one ball; release freez
   }
 });
 
+test("a paused workshop no longer steals ordinary snow after the next explicit play session", () => {
+  for (const platform of ["macos", "windows"]) {
+    const e = stackEngine({ interactiveMode: true, snowballsEnabled: true, christmasTreesEnabled: false });
+    e.setPlatform(platform);
+    e.dock.pile.h.fill(10);
+    e.trigger("snow_workshop");
+    const w = e.workshop, y = w.floor - 30;
+    const sent = [];
+    const p = createSnowPointerController(e, {}, createHoverReporter(hit => sent.push(hit)));
+    p.move(w.x, y);
+    assert.deepEqual(sent, [true], "first move reports even before the next paint");
+    p.down(w.x, y, 1);
+    p.move(w.x + 32, y, true, 1, 1);
+    const partial = w.progress;
+    assert.ok(partial > 0 && partial < 1);
+    e.setEnvironment({ interactiveMode: false });
+    p.cancel();
+    p.move(350, 725);
+    p.down(350, 725, 1);
+    p.move(380, 725, true, 1, 1);
+    assert.deepEqual(sent, [true, false]);
+    assert.equal(e.balls.length, 0);
+    e.setConfig({ interactiveMode: true });
+    p.move(350, 725);
+    p.move(355, 725);
+    assert.deepEqual(sent, [true, false, true], "no per-frame IPC");
+    assert.equal(e.balls.length, 0, "hover still does not roll snow");
+    assert.equal(e.hitTest(w.x, w.floor - 4), null, "no interaction with snow hidden under the workshop");
+    for (const x of [350, 765]) {
+      p.down(x, 725, 1);
+      p.move(x + 38, 725, true, 1, 1);
+      p.up(x + 38, 725, 1);
+    }
+    assert.equal(e.balls.length, 2);
+    const [b, a] = e.balls;
+    p.down(a.x, a.y, 2);
+    assert.equal(a.held, true);
+    const top = stackedY(b, a);
+    p.move(b.x, top, true, 1, 2);
+    p.up(b.x, top, 2);
+    assert.equal(a.on, b, "a desktop drag belongs to the ball, not to the workshop");
+    assert.equal(a.held, false);
+    assert.equal(w.progress, partial);
+    p.move(w.x, y);
+    p.down(w.x, y, 3);
+    p.move(w.x + 32, y, true, 1, 3);
+    p.up(w.x + 32, y, 3);
+    assert.ok(w.progress > partial);
+    assert.equal(e.balls.length, 2);
+    p.move(w.x, w.floor + 1);
+    assert.equal(sent.at(-1), false, "Dock stays click-through before the next paint");
+  }
+});
+
 test("capture loss, missing left button or a blocked taskbar end a stroke and retain an unfinished craft", () => {
   for (const mode of ["taskbar", "buttons", "capture", "timeout", "cancel"]) {
     const e=stackEngine({interactiveMode:true});
@@ -2766,4 +2821,73 @@ test("top lamps stay on by default; optional ledge bulbs and a lazily baked vill
   e.setEnvironment({ fullscreenActive: true });
   assert.equal(e.trigger("night_route"), false);
   assert.equal(e.night, null);
+});
+
+test("passive shelf needs real painted snow and a held stroke, and leaves the explicit workshop intact", () => {
+  for (const platform of ["macos", "windows"]) {
+    const e = stackEngine({ snowballsEnabled: true, christmasTreesEnabled: false });
+    e.setPlatform(platform);
+    let now = 1000, pathOK = true, probes = 0;
+    const p = e.dock.pile;
+    const ctx = { save() {}, restore() {}, setTransform() {},
+      isPointInPath(path, x, y) { probes++; return pathOK && path.snow && x >= 0 && y < 0 && y >= -10; } };
+    const renderer = { ctx, cache: new WeakMap() };
+    const player = createDockStrokePlayer(e, renderer, () => now);
+    const paint = h => {
+      p.h.fill(h); p.touch();
+      renderer.cache.set(p, { version: p.version, total: h * p.n, body: { snow: !!h } });
+      player.paint();
+    };
+    const packet = (id, x, start = [450, 725]) => ({
+      id, point: [x, 725], start, tsMs: now, downMs: now - 12, shelf: [300, 730, 600, 64],
+    });
+    paint(0);
+    now += 20;
+    assert.equal(player.move(packet(1, 468)), false);
+    paint(10);
+    assert.equal(player.move(packet(2, 468)), false, "never start from a formerly bare surface");
+    now += 100; paint(10); now += 20;
+    pathOK = false;
+    assert.equal(player.move(packet(3, 468)), false, "path must contain the pressed point");
+    pathOK = true;
+    assert.equal(player.move(packet(4, 468, [450, 730])), false);
+    assert.equal(player.move(packet(5, 468, null)), false);
+    assert.equal(player.move(packet(6, 600)), false);
+    assert.equal(player.move({ ...packet(7, 468), tsMs: now - 700 }), false);
+    e._geometry.interactionExclusions.push({ x: 460, y: 720, w: 1, h: 10 });
+    assert.equal(player.move(packet(8, 468)), false);
+    e._geometry.interactionExclusions.length = 0;
+    assert.equal(e.balls.length, 0);
+    const start = packet(9, 468);
+    assert.equal(player.move(start), true);
+    const b = e.balls[0], r = b.r;
+    assert.ok(b.resting && b.surfaceId === "dock" && !e.dragging && !e.config.interactiveMode);
+    for (const x of [480, 482, 490, 512]) {
+      now += 15;
+      assert.equal(player.move({ ...start, start: null, point: [x, 725], tsMs: now }), true);
+    }
+    assert.equal(e.balls.length, 1);
+    assert.ok(b.r > r && b.x === 512);
+    player.move(null);
+    e.pointerMove(565, 725);
+    assert.equal(player.move({ ...start, start: null, point: [580, 725], tsMs: now }), false);
+    assert.equal(b.x, 512);
+    assert.equal(player.move(start), false, "released stroke cannot be replayed");
+    assert.ok(probes > 1);
+    e.setConfig({ interactiveMode: true });
+    e.trigger("snow_workshop");
+    const w = e.workshop;
+    w.progress = .41;
+    assert.equal(player.move(packet(12, 460)), false);
+    e.setConfig({ interactiveMode: false });
+    now += 100; paint(10); now += 20;
+    assert.equal(player.move(packet(13, w.x + 15, [w.x, 725])), false);
+    assert.equal(w.progress, .41);
+    e.festival.hidden = true;
+    assert.equal(player.move(packet(14, 756, [730, 725])), false);
+    e.festival.hidden = false;
+    now += 500;
+    assert.equal(player.move(packet(15, 750, [724, 725])), false, "stalled renderer");
+    assert.equal(e.balls.length, 1);
+  }
 });

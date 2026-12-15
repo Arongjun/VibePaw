@@ -946,6 +946,7 @@ fn hot_edge(bounds: RECT, edge: u32, thickness: i32) -> RECT {
 
 #[derive(Default)]
 pub(crate) struct TaskbarGeometry {
+    auto_hide_bottom: bool,
     dock: Option<SnowDockDto>,
     pub(crate) exclusions: Vec<SnowRect>,
 }
@@ -994,6 +995,7 @@ fn taskbars_on_monitor(host: &BoundDisplay, monitor: HMONITOR) -> TaskbarGeometr
         if hwnd.is_invalid() {
             continue;
         }
+        result.auto_hide_bottom |= edge == ABE_BOTTOM;
         // EX identifies the owning monitor even if the retracted HWND overlaps its neighbor.
         let mut rect = RECT::default();
         let thickness = if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
@@ -1159,6 +1161,8 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     });
     if let Some(monitor) = monitor {
         let taskbar = taskbars_on_monitor(host, monitor);
+        sample.measured_bank = listed && front_pid != 0 && !taskbar.auto_hide_bottom
+            && taskbar.dock.is_some() && host.bottom_reserved >= 8.0;
         sample.dock = taskbar.dock;
         sample.interaction_exclusions = taskbar.exclusions;
     }

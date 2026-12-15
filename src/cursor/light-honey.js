@@ -1153,7 +1153,7 @@ export function createDimoRila(theme) {
       g.scale(scale, scale);
       if (
         !reduced &&
-        delta >= 0 &&
+        !options.companionOnly && delta >= 0 &&
         delta < 280 &&
         !["text", "precision", "busy", "unavailable", "handwriting"].includes(state)
       ) {
@@ -1168,7 +1168,7 @@ export function createDimoRila(theme) {
           }
         });
       }
-      drawObject(b, d, p, state, a);
+      if (!options.companionOnly) drawObject(b, d, p, state, a);
       character(b, d, p, a);
     } finally {
       g.restore();

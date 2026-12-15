@@ -1344,7 +1344,7 @@ fn sync_bridge_state(
 ) -> Result<(), String> {
     require_sensitive_command("sync_bridge_state", window.label())?;
     bridge.update_ui_state(&skin, keyboard, theme, custom_pet);
-    snow::update_trail_theme(window.app_handle(), false, Some(&skin));
+    snow::update_trail_theme(window.app_handle(), false, Some(&skin), None);
     Ok(())
 }
 
@@ -2526,11 +2526,11 @@ pub fn run() {
             let active_pack = |status: &cursor_theme::CursorThemeStatus| {
                 status.pack_id.as_deref().filter(|_| status.active).map(str::to_owned)
             };
-            snow::update_trail_theme(app.handle(), true, active_pack(&cursor_status).as_deref());
+            snow::update_trail_theme(app.handle(), true, active_pack(&cursor_status).as_deref(), cursor_status.size_px);
             let trail_app = app.handle().clone();
             app.listen("cursor-theme-changed", move |event| {
                 if let Ok(status) = serde_json::from_str::<cursor_theme::CursorThemeStatus>(event.payload()) {
-                    snow::update_trail_theme(&trail_app, true, active_pack(&status).as_deref());
+                    snow::update_trail_theme(&trail_app, true, active_pack(&status).as_deref(), status.size_px);
                 }
             });
             if let Err(err) = snow::restore_on_startup(app.handle()) {

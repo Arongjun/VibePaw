@@ -301,7 +301,7 @@ function paint(b, m, state) {
   switch (state) {
     case "normal": {
       // A brass star on the shaft is the toy. The cat bats it; the point stays still.
-      pointer(b, m);
+      if (!m.companionOnly) pointer(b, m);
       cat(30.9 + v * 0.7, 15.6 - 1.92 * v, 0.99, {
         tilt: -0.15 - 0.12 * p + 0.08 * beat,
         run: v * 1.7,
@@ -753,6 +753,7 @@ export function createXiaohei(theme = "xiaohei") {
     if (!reading && read <= 0) side = 1;
     const loop = options.nativePhase === undefined || reduce ? null : nativeLoop(options.nativePhase, scale, state === "normal" ? 2.25 : state === "text" ? 1.1 : state === "working" ? 2.75 : state === "busy" ? 2.15 : 1.7);
     const m = {
+      companionOnly: options.companionOnly,
       idle: Math.sin((options.nativePhase ?? 0) * TAU),
       nativePhase: loop ? ((options.nativePhase % 1) + 1) % 1 : undefined,
       blinkN: !!loop?.blink,
@@ -787,7 +788,7 @@ export function createXiaohei(theme = "xiaohei") {
         state !== "precision" &&
         state !== "unavailable" &&
         state !== "busy" &&
-        t - lastHit < 254
+        !options.companionOnly && t - lastHit < 254
       ) {
         const anchor = {
           normal: [20, 26],

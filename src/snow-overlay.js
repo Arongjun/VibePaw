@@ -32,6 +32,7 @@ import {
   twinkleState,
   PLOW_TIP_DURATION,
 } from "./snow-engine.js";
+import { drawSnowBuddies } from "./snow-buddies.js";
 import { createSnowAudio } from "./snow-audio.js";
 import { CursorTrailLayer } from "./cursor-trail.js";
 
@@ -2311,7 +2312,7 @@ export class SnowRenderer {
       const base = parts[0];
       const z = base.resting || base.on ? this._surfZFor(base) : -Infinity;
       const top = parts[parts.length - 1];
-      if (engine.workshop?.visible && base.outfit != null && Math.abs(base.x - (engine.workshop.x - 91)) < 56 &&
+      if (engine.workshopVisible && base.outfit != null && Math.abs(base.x - (engine.workshop.x - 91)) < 56 &&
           Math.abs(base.y + base.r - engine.workshop.floor) < 90) continue;
       this.withFront(z, base.x - base.r - 30, top.y - top.r * (base.outfit == null ? 2 : 2.6), base.x + base.r + 30, base.y + base.r, () => {
         if (parts.length >= 3) drawSnowman(this.ctx, this.atlas, parts);
@@ -2457,6 +2458,7 @@ export class SnowRenderer {
       this.drawPile(win);
     }
     if (engine.dock) this.drawPile(engine.dock);
+    if (engine.festival?.scene) drawSnowBuddies(this.ctx, engine.festival.scene);
     this.drawTrees();
     this.drawBalls();
     this.drawGifts();
@@ -2470,7 +2472,7 @@ export class SnowRenderer {
     this.drawClumps(band);
     drawParticles(this.ctx, this.atlas, engine.sparks);
     this.drawGlints();
-    if (engine.workshop) drawWorkshop(this.ctx, this.atlas, engine);
+    if (engine.workshopVisible) drawWorkshop(this.ctx, this.atlas, engine);
   }
 }
 
@@ -2672,7 +2674,7 @@ export function createHoverReporter(send) {
 
 export function bindSnowOverlayStream(core, {
   engine, getEngine = () => engine, applyConfig, onPointer, onPaused,
-  onGeometry = () => {}, onCaptureLost = () => {},
+  onGeometry = () => {}, onCaptureLost = () => {}, onDockStroke = () => {},
   onTrailConfig = () => {}, onPointerClick = () => {}, onClearTrail = () => {},
 }) {
   const { Channel, invoke } = core;
@@ -2719,6 +2721,9 @@ export function bindSnowOverlayStream(core, {
       case "trailConfig":
         onTrailConfig(payload);
         break;
+      case "dockStroke":
+        onDockStroke(payload);
+        break;
       case "pointerClick":
         onPointerClick(payload);
         break;
@@ -2735,7 +2740,7 @@ export function bindSnowOverlayStream(core, {
     if (!gotConfig && state?.config) applyConfig(state.config);
     const scene = getEngine();
     if (!gotEnv && state?.env) {
-      scene?.setEnvironment({ platform: state.env.platform, batterySaverActive: state.env.lowPower });
+      scene?.setEnvironment({ platform: state.env.platform, batterySaverActive: state.env.lowPower, reducedMotion: state.env.reducedMotion });
     }
     // Cached Channel surfaces can arrive before the snapshot provides the platform.
     const cached = state?.surfaces;
@@ -2761,7 +2766,12 @@ export function createSnowPointerController(engine, canvas, hover) {
     releaseCapture();
     hover.update(false);
   };
+  const reportHover = () => {
+    hover.update(engine.config.interactiveMode && (engine.dragging ||
+      (pointer.inside && !!engine.hitTest(pointer.x, pointer.y))));
+  };
   const move = (x, y, inside = true, buttons, id) => {
+    if (inside) engine.festival?.near(x, y);
     // Global pointer packets have no button mask. Never use a delayed hover
     // packet to advance an active DOM drag, or revive it after mouse-up.
     if (capturedId !== null && inside && !engine.blocksInteractionAt(x, y)) {
@@ -2774,6 +2784,9 @@ export function createSnowPointerController(engine, canvas, hover) {
     }
     Object.assign(pointer, { x, y, inside: true });
     engine.pointerMove(x, y);
+    // Request native hit testing before the next display frame. Keep the
+    // post-draw check too: snow can accumulate under a stationary pointer.
+    if (engine.config.interactiveMode && capturedId === null) reportHover();
   };
   return {
     cancel,
@@ -2795,6 +2808,7 @@ export function createSnowPointerController(engine, canvas, hover) {
       if (engine.blocksInteractionAt(x, y)) return cancel();
       engine.pointerUp(x, y);
       releaseCapture();
+      reportHover();
     },
     geometryChanged() {
       if (pointer.inside && engine.blocksInteractionAt(pointer.x, pointer.y)) cancel();
@@ -2802,19 +2816,114 @@ export function createSnowPointerController(engine, canvas, hover) {
     captureLost() {
       if (capturedId !== null || engine.dragging) cancel();
     },
-    reportHover() {
-      hover.update(engine.config.interactiveMode && (engine.dragging ||
-        (pointer.inside && !!engine.hitTest(pointer.x, pointer.y))));
-    },
+    reportHover,
   };
 }
+
+/**
+ * Passive local gesture. The hit test uses the filled paths that really went to
+ * Canvas, not a rectangle, the shadow/rim or a guessed pile height. No pixel
+ * reads, native capture, timer or hover IPC. Keep only bounded path references
+ * so a press that began on bare glass cannot start collecting later snow.
+ */
+export function createDockStrokePlayer(e, renderer, clock = Date.now) {
+  const history = [];
+  let live = null, latest = null, lastId = 0;
+  const eligible = () => e.config.enabled && !e.config.interactiveMode && e.config.snowballsEnabled &&
+    e.config.snowOnDock && !e.dragging && !e.renderingPaused && !e.fullscreenActive &&
+    !e.festival.hidden && !e.festival.incomplete && !e.festival.nativeQuiet &&
+    !e.pendingSurfaceShift && e._geometry?.dock?.side === "bottom" && e.dock;
+  const reset = () => { history.length = 0; live = latest = null; };
+  const same = (d) => latest && latest.pile === d.pile && latest.x === d.x && latest.y === d.topY;
+  const paint = () => {
+    const d = eligible();
+    if (!d) return reset();
+    const now = clock();
+    if (!same(d) || now < latest.at || now - latest.at > 160) reset();
+    const entry = renderer.cache.get(d.pile);
+    const path = entry?.total >= 0.5 && entry.version === d.pile.version ? entry.body : null;
+    if (!latest) latest = { x: d.x, y: d.topY, pile: d.pile };
+    latest.path = path;
+    latest.at = now;
+    if (!history.length || now - history[history.length - 1].at >= 80) {
+      if (history.length === 21) history.shift();
+      history.push({ at: now, path });
+    }
+  };
+  const inside = (path, x, y) => {
+    if (!path) return false;
+    const ctx = renderer.ctx;
+    ctx.save();
+    try {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      return ctx.isPointInPath(path, x - latest.x, y - latest.y);
+    } catch { return false; }
+    finally { ctx.restore(); }
+  };
+  const reject = () => { live = null; return false; };
+  const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+  const move = msg => {
+    const d = eligible();
+    const now = clock();
+    if (!msg || !d || !same(d) || now < latest.at || now - latest.at > 160 ||
+        !Number.isSafeInteger(msg.id) || !Number.isFinite(msg.tsMs) || !Number.isFinite(msg.downMs) ||
+        msg.tsMs < msg.downMs || now < msg.tsMs || now - msg.tsMs > 150 ||
+        !point(msg.point) || !Array.isArray(msg.shelf) || msg.shelf.length !== 4 ||
+        msg.shelf[0] !== d.x || msg.shelf[1] !== d.topY || msg.shelf[2] !== d.w || msg.shelf[3] !== d.h) return reject();
+    const [x, y] = msg.point;
+    const { pile } = d;
+    if (msg.start) {
+      if (msg.id <= lastId || !point(msg.start)) return reject();
+      lastId = msg.id;
+      const [sx, sy] = msg.start;
+      let before = null;
+      for (let n = history.length - 1; n >= 0; n--) {
+        if (history[n].at <= msg.downMs) { before = history[n]; break; }
+      }
+      const c = Math.floor((sx - d.x) / pile.pitch);
+      if (!before || msg.downMs - before.at > 160 || now - msg.downMs > 1650 ||
+          !inside(before.path, sx, sy) || !inside(latest.path, sx, sy) ||
+          pile.occ[c] || !(pile.h[c] > 1.5) || Math.abs(x - sx) < 3 ||
+          e.hitTest(sx, sy)) return reject();
+      live = { id: msg.id, down: msg.downMs, sent: msg.downMs, x: sx, y: sy, ball: null };
+    }
+    if (!live || msg.id !== live.id || msg.downMs !== live.down || msg.tsMs < live.sent ||
+        msg.tsMs - live.down > 8000 || Math.abs(live.x - x) > 96 || Math.abs(live.y - y) > 12) return reject();
+    const l = Math.min(live.x, x), r = Math.max(live.x, x);
+    const top = Math.min(live.y, y), bottom = Math.max(live.y, y);
+    const crosses = rect => l < rect.x + rect.w && r >= rect.x && top < rect.y + rect.h && bottom >= rect.y;
+    const w = e.workshopVisible && e.workshop;
+    const inset = d.cornerRadius ? d.h / 2 : 1;
+    if (l < d.x + inset || r >= d.x + d.w - inset || bottom >= d.topY ||
+        top < d.topY - pile.maxH || e.blocksInteractionAt(live.x, live.y) || e.blocksInteractionAt(x, y) ||
+        e.rects.some(crosses) || e._geometry.interactionExclusions.some(crosses) ||
+        (w && crosses({ x: w.x - 140, y: w.floor - 126, w: 280, h: 126 })) ||
+        e.plows.some(p => p.surfaceId === d.id) || (!live.ball && !inside(latest.path, x, y))) return reject();
+    const c = Math.floor((x - d.x) / pile.pitch);
+    if (pile.occ[c] || !(pile.h[c] >= 0) || (!live.ball && !(pile.h[c] > 1.5)) ||
+        (live.ball && !e.balls.includes(live.ball))) return reject();
+    if (Math.abs(x - live.x) < 0.2) return false;
+    const ball = e._roll(live.x, x, y, live.ball, { surface: d, col: c });
+    if (!ball) return reject();
+    live.ball = ball;
+    live.x = x;
+    live.y = y;
+    live.sent = msg.tsMs;
+    return true;
+  };
+  return { paint, move, reset };
+}
+
 
 function bootSnowScene(canvas, core) {
   canvas.hidden = false;
   const ctx = canvas.getContext("2d", { alpha: true });
   const engine = new SnowEngine({ enabled: true, autoClear: false });
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const updateMotion = () => { engine.reducedMotion = motion.matches; };
+  const updateMotion = () => {
+    engine.reducedMotion = motion.matches;
+    if (motion.matches) engine.festival.postpone(engine);
+  };
   updateMotion();
   motion.addEventListener("change", updateMotion);
   const audio = createSnowAudio();
@@ -2843,7 +2952,8 @@ function bootSnowScene(canvas, core) {
   });
 
   const pointer = createSnowPointerController(engine, canvas, hover);
-  const cancelInteraction = pointer.cancel;
+  const bank = createDockStrokePlayer(engine, renderer);
+  const cancelInteraction = () => { bank.reset(); pointer.cancel(); };
   const applyConfig = (cfg) => {
     if (!cfg || typeof cfg !== "object") return;
     engine.setConfig(cfg);
@@ -2874,6 +2984,12 @@ function bootSnowScene(canvas, core) {
 
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
+  const visibility = () => {
+    engine.festival.hidden = document.hidden;
+    if (document.hidden) { bank.reset(); engine.festival.postpone(engine); }
+  };
+  visibility();
+  document.addEventListener("visibilitychange", visibility, options);
   window.addEventListener("pointermove", (event) => {
     pointer.move(event.clientX, event.clientY, true, event.buttons, event.pointerId);
   }, options);
@@ -2902,6 +3018,7 @@ function bootSnowScene(canvas, core) {
     cancel: (id) => cancelAnimationFrame(id),
     onAfterDraw: () => {
       playEvents();
+      bank.paint();
       pointer.reportHover();
     },
   });
@@ -2921,7 +3038,7 @@ function bootSnowScene(canvas, core) {
   };
   loop.start();
   return {
-    engine, applyConfig, pointer,
+    engine, applyConfig, pointer, bank,
     dispose() {
       loop.stop();
       listeners.abort();
@@ -2956,7 +3073,8 @@ export function createOverlayEffects(makeSnow, makeTrail) {
       snow?.pointer.move(payload.x, payload.y, payload.inside);
       trail?.move(payload);
     },
-    onPaused: () => snow?.pointer.cancel(),
+    onDockStroke(payload) { snow?.bank?.move(payload); },
+    onPaused() { snow?.bank?.reset(); snow?.pointer.cancel(); },
     onGeometry: () => snow?.pointer.geometryChanged(),
     onCaptureLost: () => snow?.pointer.captureLost(),
     onTrailConfig(config) {

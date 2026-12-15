@@ -44,6 +44,7 @@ export function screenCaptureTogglePatch(capability, requested) {
 }
 let bindGeneration = 0;
 let seenEnabled = null;
+let buddyFailed = false;
 
 const state = { ...DEFAULT_SNOW_CONFIG };
 const env = {
@@ -79,6 +80,8 @@ const el = {
   trees: document.getElementById("trees-enabled"),
   autoClear: document.getElementById("auto-clear"),
   interactive: document.getElementById("interactive-mode"),
+  buddy: document.getElementById("buddy-now"),
+  buddyNote: document.getElementById("buddy-note"),
   audio: document.getElementById("audio-enabled"),
   volume: document.getElementById("audio-volume"),
   volumeOut: document.getElementById("audio-volume-out"),
@@ -87,6 +90,46 @@ const el = {
 };
 
 document.body.classList.add("resolved-light");
+
+// Pure view state. Switching a tab must not send IPC, renew the play
+// timer, or interrupt a pending slider save.
+function bindSnowTabs(list, scroll) {
+  if (!list || !scroll) return;
+  const tabs = [...list.querySelectorAll('[role="tab"]')];
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
+  const select = (selected) => {
+    if (tabs[selected].getAttribute("aria-selected") === "true") return;
+    tabs.forEach((tab, i) => {
+      const active = selected === i;
+      tab.tabIndex = active ? 0 : -1;
+      tab.setAttribute("aria-selected", String(active));
+      panels[i].hidden = !active;
+    });
+    scroll.scrollTop = 0;
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => {
+      select(i);
+      tab.focus();
+    });
+    tab.addEventListener("keydown", (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      let next;
+      switch (event.key) {
+        case "ArrowLeft": next = (i + tabs.length - 1) % tabs.length; break;
+        case "ArrowRight": next = (i + 1) % tabs.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      select(next);
+      tabs[next].focus();
+    });
+  });
+}
+
+bindSnowTabs(document.getElementById("snow-tabs"), document.querySelector(".sheet-scroll"));
 
 function windLabel(value) {
   if (value <= -0.08) return `左风 ${value.toFixed(2)}`;
@@ -99,6 +142,7 @@ function badgeText() {
   if (!state.enabled) return "已关闭";
   if (env.screenCaptureHide?.reason === "affinityFailed") return "雪层已隐藏";
   if (env.fullscreenActive) return "全屏暂停";
+  if (state.interactiveMode) return env.captureActive ? "已对准" : "互动中";
   if (state.saveBattery || env.effectiveSaveBattery || env.batterySaverActive) return "省电 30fps";
   return "飘雪中";
 }
@@ -189,26 +233,36 @@ function paintSaveError(failed) {
   banner.hidden = true;
 }
 
+function paintRange(node, value) {
+  if (!node) return;
+  node.value = String(value);
+  const level = (node.valueAsNumber - Number(node.min)) / (Number(node.max) - Number(node.min));
+  if (Number.isFinite(level)) node.style.setProperty("--level", (level * 100) + "%");
+}
+
 function render() {
   if (el.state) el.state.textContent = badgeText();
   paintSaveError(unsaved);
   setPressed(el.enabled, !!state.enabled);
-  if (el.flakes) el.flakes.value = String(state.targetFlakes);
+  paintRange(el.flakes, state.targetFlakes);
   if (el.flakesOut) el.flakesOut.textContent = String(state.targetFlakes);
-  if (el.size) el.size.value = String(state.flakeSizeScale);
+  paintRange(el.size, state.flakeSizeScale);
   if (el.sizeOut) el.sizeOut.textContent = `${state.flakeSizeScale.toFixed(2)}×`;
-  if (el.twinkle) el.twinkle.value = String(state.garlandTwinkle);
+  paintRange(el.twinkle, state.garlandTwinkle);
   if (el.twinkleOut) el.twinkleOut.textContent = `${Math.round(state.garlandTwinkle * 100)}%`;
-  if (el.plowSpeed) el.plowSpeed.value = String(state.plowSpeedScale);
+  paintRange(el.plowSpeed, state.plowSpeedScale);
   if (el.plowSpeedOut) el.plowSpeedOut.textContent = `${state.plowSpeedScale.toFixed(1)}×`;
-  if (el.wind) el.wind.value = String(state.windBias);
+  paintRange(el.wind, state.windBias);
   if (el.windOut) el.windOut.textContent = windLabel(state.windBias);
-  if (el.depth) el.depth.value = String(state.driftDepth);
+  paintRange(el.depth, state.driftDepth);
   if (el.depthOut) el.depthOut.textContent = String(Math.round(state.driftDepth));
-  if (el.volume) el.volume.value = String(Math.round(state.audioVolume * 100));
+  paintRange(el.volume, Math.round(state.audioVolume * 100));
   if (el.volumeOut) el.volumeOut.textContent = `${Math.round(state.audioVolume * 100)}%`;
   setPressed(el.windows, !!state.snowOnWindows);
   setPressed(el.dock, !!state.snowOnDock);
+  const dockLabel = env.platform === "windows" ? "底部任务栏积雪"
+    : env.platform === "macos" ? "底部程序坞积雪" : "底栏积雪";
+  if (el.dock && el.dock.textContent !== dockLabel) el.dock.textContent = dockLabel;
   setPressed(el.garlands, !!state.garlandsEnabled);
   setPressed(el.windowGarlands, !!state.windowGarlands && !!state.garlandsEnabled);
   if (el.windowGarlands) el.windowGarlands.disabled = !state.garlandsEnabled;
@@ -225,20 +279,43 @@ function render() {
   const nightBlocked = !state.enabled ? "请先开启冬日飘雪。"
     : env.fullscreenActive ? "请先退出全屏应用。"
     : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
-  if (nightHint) nightHint.textContent = nightBlocked || (state.saveBattery || env.batterySaverActive && state.autoBatterySaver
-    ? "省电时直接点亮小屋，不播放飞行和投递动画。"
-    : "留出一段空雪沿，礼物会自己打开。试试摇一摇窗口，看灯光接力。");
+  const saving = state.saveBattery || env.effectiveSaveBattery || (env.batterySaverActive && state.autoBatterySaver);
+  if (el.buddy && el.buddyNote) {
+    const blocked = nightBlocked || (state.interactiveMode ? "结束玩雪后，可以看小剧场。"
+      : saving ? "省电模式下，小剧场暂停。" : "");
+    el.buddy.disabled = !!blocked;
+    if (blocked) buddyFailed = false;
+    const hint = blocked || (buddyFailed ? "小剧场暂不可用，请稍后再试。" : "小剧场在空地登场，忙时会跳过。");
+    if (el.buddyNote.textContent !== hint) el.buddyNote.textContent = hint;
+  }
+  if (nightHint) nightHint.textContent = nightBlocked || (saving
+    ? "省电时直接点亮小屋。"
+    : "摇一摇窗口，点亮窗沿小屋。");
+  if (el.interactive) {
+    el.interactive.disabled = !!nightBlocked && !state.interactiveMode;
+    el.interactive.textContent = state.interactiveMode ? "停止玩雪" : "开始玩雪 · 15 秒";
+  }
+  const playHelp = document.getElementById("interactive-help");
+  if (playHelp) {
+    playHelp.textContent = nightBlocked || (!state.snowballsEnabled
+      ? "滚雪球已关闭，仍可在互动时拍树、开礼物。"
+      : !state.interactiveMode ? state.snowOnDock && env.dockPlayable && !env.reducedMotion
+        ? "在底栏积雪上按住左键拖动。玩窗沿积雪或叠雪人，点「开始玩雪」。"
+        : "点「开始玩雪」，按住左键在积雪上拖动。"
+      : env.captureActive ? "已对准，按住左键滚动，松开再拖起叠放。"
+      : "在积雪上按住左键滚动，松开再拖动叠放。");
+  }
   for (const action of ["night_route", "stop_night_route"]) {
     const button = document.querySelector(`[data-action="${action}"]`);
     if (button) button.disabled = !state.enabled || (action === "night_route" && !!nightBlocked);
   }
   if (workshop && note) {
     const reason = !state.enabled ? "请先开启冬日飘雪。"
-      : !state.snowballsEnabled ? "请先在「雪球与互动」开启滚雪球。"
+      : !state.snowballsEnabled ? "请先允许滚雪球和叠雪人。"
           : env.fullscreenActive ? "请先退出全屏应用。"
             : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
     workshop.disabled = !!reason;
-    note.textContent = reason || "按 Esc 或到时暂停，点「继续」接着堆。抖落窗沿雪可助力。";
+    note.textContent = reason || "无需积雪，暂停后可继续。";
   }
   setPressed(el.santa, !!state.santaWithReindeer);
   paintScreenCaptureToggle(el.hideCapture, el.hideCaptureHint, env.screenCaptureHide);
@@ -349,6 +426,13 @@ function bindSlider(node, key, toValue = Number) {
 
 async function trigger(action) {
   if (!invoke) return;
+  if (action === "snow_buddy_now") {
+    if (el.buddy?.disabled !== false) return;
+    // Acknowledges dispatch only, not whether the scene has room to play.
+    buddyFailed = !await invoke("snow_action", { action }).catch(() => false);
+    render();
+    return;
+  }
   const workshop = action === "snow_workshop";
   const note = document.getElementById("workshop-note");
   let armed = false;

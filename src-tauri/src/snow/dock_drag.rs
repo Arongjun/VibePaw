@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
+
+//! Passive snowbank drag. Never toggles native hit testing, arms the overlay,
+//! suppresses an OS event, or sends a standalone button edge. A new stroke
+//! requires a real primary press; a move, even with a held button, cannot start it.
+use super::*;
+
+const MAX_AGE: Duration = Duration::from_millis(150);
+const MAX_HOLD: Duration = Duration::from_secs(8);
+const MAX_APPROACH: Duration = Duration::from_millis(1500);
+const MAX_STEP: f64 = 96.0;
+
+// Cheap interest filter only. The input hook never waits for the sampler.
+// Recheck the real geometry twice on the worker, including after UIA/WindowServer.
+static LANE: Mutex<Option<SnowRect>> = Mutex::new(None);
+
+pub(super) fn set_lane(inner: Option<&Inner>) {
+    let lane = inner.and_then(|i| {
+        let d = eligible(i, Instant::now())?;
+        let host = i.bound.as_ref()?;
+        let (x, y, k) = if cfg!(target_os = "macos") {
+            (host.logical_x, host.logical_y, 1.)
+        } else {
+            (host.phys_x, host.phys_y, host.scale)
+        };
+        let h = height(i);
+        Some(SnowRect {
+            x: x + d.x * k,
+            y: y + (d.y - h) * k,
+            w: d.w * k,
+            h: h * k,
+        })
+    });
+    *LANE.lock().unwrap_or_else(|e| e.into_inner()) = lane;
+}
+
+pub(super) fn interested(x: f64, y: f64) -> bool {
+    LANE.try_lock()
+        .ok()
+        .is_some_and(|v| v.is_some_and(|r| r.contains(x, y)))
+}
+
+fn height(i: &Inner) -> f64 {
+    (i.config.drift_depth * 0.85).max(10.).min(64.)
+}
+
+// Capability, not a hit test: panel hints must not promise direct play
+// for estimated, side-mounted, auto-hidden or reduced-motion shelves.
+pub(super) fn supported(host: &BoundDisplay, sample: &PlatformSample) -> bool {
+    let Some(d) = &sample.dock else { return false };
+    sample.measured_bank
+        && !sample.reduced_motion
+        && sample.windows.len() < MAX_WINDOWS
+        && sample.occluders.len() < MAX_OCCLUDERS
+        && d.side == DockSide::Bottom
+        && d.w >= 48.
+        && d.h >= 8.
+        && d.x >= -1.
+        && d.x + d.w <= host.screen_w + 1.
+        && d.y + d.h <= host.screen_h + 1.
+        && d.y + d.h >= host.screen_h - 24.
+        && d.y >= host.screen_h - host.bottom_reserved - 6.
+        && host.bottom_reserved >= 8.
+}
+
+fn eligible(i: &Inner, now: Instant) -> Option<&SnowDockDto> {
+    let sample = &i.last_sample;
+    let d = sample.dock.as_ref()?;
+    let host = i.bound.as_ref()?;
+    (i.active
+        && i.config.enabled
+        && i.config.snowballs_enabled
+        && i.config.snow_on_dock
+        && !i.watchdog.interactive
+        && !i.watchdog.capture
+        && !i.fs_hidden
+        && !i.capture_failure
+        && !i.blurred.load(Ordering::Acquire)
+        && !SNOW_ESC_PRESSED.load(Ordering::Acquire)
+        && !i.watchdog.esc_until.is_some_and(|end| now < end)
+        && !sample.fullscreen
+        && i.trail.native_ready
+        && i.streams.overlay.is_some()
+        && (!i.config.hide_from_screen_capture || i.screen_capture_hide.effective)
+        && i.bank
+            .sampled
+            .is_some_and(|t| now.saturating_duration_since(t) <= MAX_AGE)
+        && supported(host, sample)
+        && d.y > host.work_area_top + height(i))
+    .then_some(d)
+}
+
+type Point = (f64, f64);
+
+// A conservative bounding rectangle also rules out tunnelling through a thin
+// exclusion on a coalesced move. No extrapolation to a missing endpoint.
+fn clear(i: &Inner, d: &SnowDockDto, a: Point, b: Point) -> bool {
+    let (l, r) = (a.0.min(b.0), a.0.max(b.0));
+    let (t, u) = (a.1.min(b.1), a.1.max(b.1));
+    let intersects = |x: f64, y: f64, w: f64, h: f64| l < x + w && r >= x && t < y + h && u >= y;
+    let inset = if d.corner_radius > 0. { d.h / 2. } else { 1. };
+    let sample = &i.last_sample;
+    l >= d.x + inset
+        && r < d.x + d.w - inset
+        && r - l <= MAX_STEP
+        && t >= d.y - height(i)
+        && u < d.y
+        && u - t <= 12.
+        && !sample
+            .interaction_exclusions
+            .iter()
+            .any(|q| intersects(q.x, q.y, q.w, q.h))
+        && !sample
+            .occluders
+            .iter()
+            .any(|q| intersects(q.x, q.y, q.w, q.h))
+        && !sample
+            .windows
+            .iter()
+            .any(|q| intersects(q.x, q.y, q.w, q.h))
+}
+
+#[derive(Clone, Copy, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Stroke {
+    id: u64,
+    start: Option<Point>,
+    point: Point,
+    shelf: [f64; 4],
+    down_ms: u64,
+    ts_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Gesture {
+    id: u64,
+    start: Point,
+    delivered: Option<Point>,
+    last: Point,
+    pending: Option<(Point, TrailInput)>,
+    down: TrailInput,
+}
+
+#[derive(Default)]
+pub(super) struct Bank {
+    pub(super) sampled: Option<Instant>,
+    serial: u64,
+    held: Option<Gesture>,
+}
+
+pub(super) fn cancel(i: &mut Inner) {
+    if i.bank.held.take().is_some_and(|g| g.delivered.is_some()) {
+        i.streams.send(SnowStreamEvent::DockStroke(None));
+    }
+}
+
+fn fresh(stamp: TrailInput, now: Instant) -> bool {
+    stamp.bank
+        && now.saturating_duration_since(stamp.captured) <= MAX_AGE
+        && stamp.wall_time.elapsed().is_ok_and(|dt| dt <= MAX_AGE)
+}
+
+pub(super) fn route(
+    i: &mut Inner,
+    kind: PointerEventKind,
+    x: f64,
+    y: f64,
+    stamp: Option<TrailInput>,
+    now: Instant,
+) {
+    let down = kind == PointerEventKind::Down(PointerButton::Primary);
+    if kind != PointerEventKind::Move {
+        cancel(i);
+    }
+    if !down && i.bank.held.is_none() {
+        return;
+    }
+    let Some(stamp) = stamp.filter(|s| fresh(*s, now)) else {
+        return cancel(i);
+    };
+    let Some(d) = eligible(i, now) else {
+        return cancel(i);
+    };
+    let Some(host) = &i.bound else {
+        return cancel(i);
+    };
+    let p = pointer_local(x, y, host);
+    let previous = i.bank.held.map_or(p, |g| g.last);
+    if !x.is_finite() || !y.is_finite() || !clear(i, d, previous, p) {
+        return cancel(i);
+    }
+    if down {
+        i.bank.serial = i.bank.serial.wrapping_add(1);
+        i.bank.held = Some(Gesture {
+            id: i.bank.serial,
+            start: p,
+            delivered: None,
+            last: p,
+            pending: None,
+            down: stamp,
+        });
+    } else if let Some(mut g) = i.bank.held {
+        #[cfg(target_os = "windows")]
+        if g.down.focus != stamp.focus {
+            return cancel(i);
+        }
+        if stamp.shield_generation != g.down.shield_generation
+            || stamp.captured < g.down.captured
+            || !clear(i, d, g.delivered.unwrap_or(g.start), p)
+        {
+            return cancel(i);
+        }
+        g.last = p;
+        if g.delivered.is_some() || (p.0 - g.start.0).abs() >= 3. {
+            g.pending = Some((p, stamp));
+            wake_worker(&GUARD_THREAD);
+        }
+        i.bank.held = Some(g);
+    }
+}
+
+fn valid(i: &Inner, p: &TrailPrivacy<'_>, g: Gesture, now: Instant) -> bool {
+    #[cfg(target_os = "windows")]
+    if g.down.focus != crate::input::trail_focus_generation() {
+        return false;
+    }
+    let max = if g.delivered.is_some() {
+        MAX_HOLD
+    } else {
+        MAX_APPROACH
+    };
+    now.saturating_duration_since(g.down.captured) <= max
+        && g.down.wall_time.elapsed().is_ok_and(|d| d <= max)
+        && !p.bridge.is_shield_active()
+        && !p.bridge.is_privacy_active()
+        && g.down.shield_generation == p.bridge.shield_generation()
+        && eligible(i, now).is_some_and(|d| clear(i, d, g.last, g.last))
+}
+
+pub(super) fn drain(
+    state: &SnowState,
+    gen: u64,
+    privacy: &TrailPrivacy<'_>,
+    now: Instant,
+    primary: impl Fn() -> bool,
+    background: impl Fn(Point) -> bool,
+) {
+    let (g, pt, stamp, host) = {
+        let mut i = lock(state);
+        if !i.session_live(gen) {
+            return;
+        }
+        let Some(g) = i.bank.held else { return };
+        if !valid(&i, privacy, g, now) {
+            return cancel(&mut i);
+        }
+        let Some((pt, stamp)) = g.pending else { return };
+        let Some(host) = i.bound.clone() else {
+            return cancel(&mut i);
+        };
+        i.bank.held.as_mut().unwrap().pending = None;
+        (g, pt, stamp, host)
+    };
+    let origin = g.delivered.unwrap_or(g.start);
+    // Slow system queries are guarded, never on the hook and never with state locked.
+    let external = |p: Point| {
+        if cfg!(target_os = "windows") {
+            (
+                (p.0 * host.scale + host.phys_x).round(),
+                (p.1 * host.scale + host.phys_y).round(),
+            )
+        } else {
+            (p.0 + host.logical_x, p.1 + host.logical_y)
+        }
+    };
+    let allowed = fresh(stamp, now)
+        && primary()
+        && !(privacy.input_blocked)(Some(stamp))
+        && !(privacy.fullscreen)(&host)
+        && !(privacy.uia_blocked)()
+        && (g.delivered.is_some() || background(external(origin)))
+        && background(external(pt))
+        && !(privacy.input_blocked)(Some(stamp))
+        && primary();
+    let finish = |open: bool| {
+        let mut i = lock(state);
+        if !i.session_live(gen) || !i.bank.held.is_some_and(|live| live.id == g.id) {
+            return;
+        }
+        let now = now.max(Instant::now());
+        if !open || !fresh(stamp, now) || !valid(&i, privacy, g, now) {
+            return cancel(&mut i);
+        }
+        let Some(d) = eligible(&i, now).filter(|d| clear(&i, d, origin, pt)) else {
+            return cancel(&mut i);
+        };
+        let ms = |s: TrailInput| {
+            s.wall_time
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |v| v.as_millis() as u64)
+        };
+        let msg = Stroke {
+            id: g.id,
+            start: g.delivered.is_none().then_some(g.start),
+            point: pt,
+            shelf: [d.x, d.y, d.w, d.h],
+            down_ms: ms(g.down),
+            ts_ms: ms(stamp),
+        };
+        i.bank.held.as_mut().unwrap().delivered = Some(pt);
+        i.streams.send(SnowStreamEvent::DockStroke(Some(msg)));
+    };
+    if !allowed || !privacy.bridge.with_open_trail_input(|| finish(true)) {
+        finish(false)
+    }
+}

@@ -929,6 +929,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
     let mut raws: Vec<RawSurface> = Vec::new();
     let mut menu_bar = false;
     let mut layer_dock: Option<Rect> = None;
+    let mut layer_dock_pid = 0;
 
     let mut index = 0isize;
     let count = info.len();
@@ -984,7 +985,7 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
                 if dock_ok(rect, dock_side, host) {
                     layer_dock = Some(match layer_dock {
                         Some(prev) if prev.2 * prev.3 >= w * h => prev,
-                        _ => rect,
+                        _ => { layer_dock_pid = pid; rect },
                     });
                 }
                 continue;
@@ -1033,16 +1034,21 @@ pub fn capture(host: &BoundDisplay) -> PlatformSample {
         });
     }
 
-    let dock = core_dock_rect(host)
+    let core = core_dock_rect(host);
+    let measured = core
         .or_else(|| layer_dock.map(|rect| (rect, dock_side)))
-        .and_then(|(rect, side)| local_dock(rect, host, side))
-        .or_else(|| {
+        .and_then(|(rect, side)| local_dock(rect, host, side));
+    let measured_bank = measured.is_some() && !auto_hide && index == count && front.pid != 0
+        && (core.is_some() || (layer_dock_pid > 0 && layer_dock_pid <= i32::MAX as u32
+            && app_info(layer_dock_pid as i32).2 == "com.apple.dock"));
+    let dock = measured.or_else(|| {
             (!auto_hide)
                 .then(|| estimate_dock(host, dock_side))
                 .flatten()
         });
 
     PlatformSample {
+        measured_bank,
         dock,
         battery_saver,
         reduced_motion,

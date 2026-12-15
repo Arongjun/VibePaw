@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw)
 
+import { bakeReaction, paintReaction, REACTION_MS, FULL_BEAT_GAP } from "./cursor/click-reaction.js";
+
 export const DEFAULT_TRAIL_CONFIG = Object.freeze({
   enabled: false, clickRipple: false, intensity: "soft", theme: "auto",
 });
@@ -101,6 +103,10 @@ function bakeAtlas(makeCanvas, theme) {
       ctx.strokeStyle = light;
       ctx.lineWidth = 2;
       ctx.stroke();
+    } else if (tile === 2) {
+      star(ctx, 4, 25, 8);
+      ctx.fillStyle = light; ctx.fill();
+      ctx.strokeStyle = ink; ctx.lineWidth = 3.6; ctx.stroke();
     } else {
       ctx.arc(0, 0, 24, 0, 2 * Math.PI);
       ctx.strokeStyle = ink;
@@ -138,6 +144,7 @@ export class CursorTrailLayer {
     defer = (fn, ms) => setTimeout(fn, ms),
     cancelDeferred = (id) => clearTimeout(id),
     makeCanvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h }),
+    loadReaction = typeof document === "undefined" ? null : bakeReaction,
     motion = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)"),
   } = {}) {
     this.canvas = canvas;
@@ -152,6 +159,11 @@ export class CursorTrailLayer {
     this.trimId = null;
     this.px = this.py = this.bw = this.bh = 0;
     this.makeCanvas = makeCanvas;
+    this.loadReaction = loadReaction;
+    this.reaction = this.nativePack = null;
+    this.reactionGeneration = 0;
+    this.cursorScale = 1;
+    this.lastBeat = -Infinity;
     this.motion = motion;
     this.config = DEFAULT_TRAIL_CONFIG;
     this.atlases = new Map();
@@ -169,9 +181,22 @@ export class CursorTrailLayer {
 
   configure(config) {
     const next = normalizeConfig(config);
-    if (Object.keys(next).every((key) => next[key] === this.config[key])) return;
+    const native = themeId(config?.cursorTheme);
+    const scale = native && Number.isFinite(config?.cursorPx)
+      ? Math.max(.5, Math.min(2.25, config.cursorPx / 64)) : 1;
+    if (Object.keys(next).every((key) => next[key] === this.config[key])
+        && native === this.nativePack && scale === this.cursorScale) return;
     this.clear();
     this.config = next;
+    this.nativePack = native;
+    this.cursorScale = scale;
+    const gen = ++this.reactionGeneration;
+    this.reaction = null;
+    if (next.enabled && next.clickRipple && this.loadReaction) {
+      this.loadReaction(resolveTrailTheme(next.theme), this.makeCanvas).then((strip) => {
+        if (this.reactionGeneration === gen) this.reaction = strip;
+      }).catch(() => {}); // Keep the effect and real pointer if an optional painter fails.
+    }
   }
 
   syncSize() {
@@ -219,7 +244,7 @@ export class CursorTrailLayer {
     }
     for (const p of this.ripples) {
       if (p.end <= time) continue;
-      const pad = 43; // Max diameter 81 CSS pixels + antialias guard.
+      const pad = p.pad + 1; // Include anti-aliasing and all companion frames.
       l = Math.min(l, p.x - pad); r = Math.max(r, p.x + pad);
       t = Math.min(t, p.y - pad); b = Math.max(b, p.y + pad);
     }
@@ -258,6 +283,7 @@ export class CursorTrailLayer {
     if (!this.ready(x, y)) return;
     const time = this.now();
     const prev = this.previous;
+    this.pointerX = x; this.pointerY = y;
     if (prev && prev.x === x && prev.y === y) return;
     const vivid = this.config.intensity === "vivid";
     const distance = prev ? Math.hypot(x - prev.x, y - prev.y) : 0;
@@ -286,7 +312,12 @@ export class CursorTrailLayer {
     const ripple = this.ripples[this.rippleIndex];
     this.rippleIndex = (this.rippleIndex + 1) % MAX_TRAIL_RIPPLES;
     ripple.born = time;
-    ripple.end = time + 470;
+    const primary = button === "primary";
+    this.pointerX = x; this.pointerY = y;
+    ripple.full = primary && time - this.lastBeat >= FULL_BEAT_GAP;
+    if (ripple.full) this.lastBeat = time;
+    ripple.pad = ripple.full ? Math.max(62, Math.ceil(64 * this.cursorScale)) : 43;
+    ripple.end = time + (primary && !ripple.full ? 150 : REACTION_MS);
     ripple.x = x;
     ripple.y = y;
     ripple.tile = button === "primary" ? 2 : 3;
@@ -314,6 +345,8 @@ export class CursorTrailLayer {
     if (this.frameId !== null) this.cancel(this.frameId);
     this.frameId = null;
     this.previous = null;
+    this.lastBeat = -Infinity;
+    this.pointerX = this.pointerY = null;
     for (const p of this.particles) p.end = 0;
     for (const p of this.ripples) p.end = 0;
     this.erase();
@@ -348,7 +381,31 @@ export class CursorTrailLayer {
     for (const p of this.ripples) {
       if (p.end <= time) { p.end = 0; continue; }
       const age = Math.max(0, (time - p.born) / (p.end - p.born));
-      stamp(p.x, p.y, 12 + (vivid ? 69 : 48) * (1 - (1 - age) ** 2), p.tile, 0.9 * (1 - age));
+      if (p.tile === 3) {
+        stamp(p.x, p.y, 12 + (vivid ? 69 : 48) * (1 - (1 - age) ** 2), p.tile, 0.9 * (1 - age));
+        continue;
+      }
+      const id = resolveTrailTheme(this.config.theme);
+      if (id === "naiwa" || id === "hellokitty") {
+        // The main object pass supplies its own flash. Even a rapid follow-up
+        // stays behind the point instead of stamping a ring over the target.
+        if (!p.full) {
+          const d = Math.min(9, 8 * this.cursorScale);
+          stamp(p.x + d, p.y + d, d * (1 - age), p.tile, .9 * (1 - age));
+          continue;
+        }
+      } else {
+        stamp(p.x, p.y, (p.full ? 13 : 9) * (1 - age), p.tile, .9 * (1 - age));
+        if (!p.full) continue;
+      }
+      const distance = Math.hypot(this.pointerX - p.x, this.pointerY - p.y);
+      const near = this.nativePack && distance < 63 * this.cursorScale;
+      // Don't paint another body on top of the one in a native cursor. The
+      // detached follow-through stays at the click spot after the pointer leaves.
+      paintReaction(this.ctx, id, p.x, p.y, age, vivid, this.cursorScale,
+        distance < 3 && id === this.nativePack, near ? null : this.reaction);
+      l = Math.min(l, Math.floor(p.x - p.pad)); t = Math.min(t, Math.floor(p.y - p.pad));
+      r = Math.max(r, Math.ceil(p.x + p.pad)); b = Math.max(b, Math.ceil(p.y + p.pad));
     }
     this.ctx.globalAlpha = 1;
     if (Number.isFinite(l)) {
@@ -363,6 +420,8 @@ export class CursorTrailLayer {
   dispose() {
     this.clear();
     this.motion?.removeEventListener("change", this.onMotionChange);
+    this.reactionGeneration++;
+    this.reaction = null;
     this.atlases.clear();
     this.atlas = null;
     this.releaseBuffer();

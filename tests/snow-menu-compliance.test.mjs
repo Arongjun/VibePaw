@@ -115,7 +115,7 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
   assert.match(css, /--on-bg:\s*#f4c98a/i);
   assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "1.9.5");
+  assert.equal(pkg.version, "1.9.6");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-audio\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-menu-compliance\.test\.mjs/);
@@ -324,6 +324,34 @@ test("overlay combines the platform snapshot with newer Channel surfaces and han
   assert.ok(engine.plows.length > 0);
 });
 
+test("the compact snow panel keeps the everyday sliders first and one reachable pane per tab", () => {
+  const html = read("src/snow-panel.html");
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.match(html, /data-interval="300"[^>]*aria-checked="true"/);
+  assert.match(html, /data-interval="600"[^>]*aria-checked="false"/);
+  const regions = html.split('<div id="pane-');
+  const chrome = regions.shift();
+  const names = ["fall", "play", "decor", "settings"];
+  assert.equal(regions.length, names.length);
+  for (const [index, name] of names.entries()) {
+    const start = regions[index].split(">")[0];
+    assert.ok(start.startsWith(name + '"') && start.includes('role="tabpanel"'));
+    assert.equal(start.includes("hidden"), index !== 0);
+    assert.ok(start.includes('aria-labelledby="tab-' + name + '"'));
+    assert.ok(chrome.includes('aria-controls="pane-' + name + '" aria-selected="' +
+      (index === 0) + '" tabindex="' + (index === 0 ? "0" : "-1") + '"'));
+  }
+  for (const [index, controls] of [
+    ["target-flakes", "flake-size", "drift-depth", "wind-bias", "snow-windows", "snow-dock"],
+    ["interactive-mode", "snowballs-enabled", "workshop-start", "night_route", "reindeer_now", "snow_buddy_now"],
+    ["garland-presets", "tree-placement"],
+    ["audio-enabled", "plow-styles", "auto-clear", "reindeer-interval", "hide-capture", "desktop-icons-option"],
+  ].entries()) {
+    for (const name of controls) assert.ok(regions[index].includes('="' + name + '"'), name);
+  }
+});
+
 test("panel invokes audited preview/persist routes and rebinds only once when snow turns off", async (t) => {
   const control = () => {
     const listeners = new Map();
@@ -336,8 +364,22 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
       getAttribute: (key) => attrs.get(key),
     };
   };
-  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "snow-state"]
+  const nodes = Object.fromEntries(["target-flakes", "hide-capture", "interactive-mode", "interactive-help", "snowballs-enabled", "snow-state", "buddy-now", "buddy-note", "reindeer-interval"]
     .map((id) => [id, control()]));
+  const intervals = [300, 600].map(interval => ({ ...control(), dataset: { interval: String(interval) } }));
+  nodes["reindeer-interval"].querySelectorAll = () => intervals;
+  let dispatched = false;
+  const scroll = { scrollTop: 40 };
+  let focused = null;
+  const tabs = ["fall", "play", "decor", "settings"].map((id, index) => {
+    const tab = control();
+    tab.setAttribute("aria-controls", id);
+    tab.setAttribute("aria-selected", String(index === 0));
+    tab.focus = () => { focused = id; };
+    nodes[id] = { hidden: index !== 0 };
+    return tab;
+  });
+  nodes["snow-tabs"] = { querySelectorAll: () => tabs };
   const body = control();
   const topbar = control();
   const calls = [];
@@ -353,7 +395,8 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
           async invoke(cmd, args) {
             calls.push([cmd, args]);
             if (cmd === "subscribe_snow_stream") channels.push(args.channel);
-            if (cmd === "get_snow_config") return { enabled: true };
+            if (cmd === "get_snow_config") return { enabled: true, reindeerIntervalSec: 600 };
+            if (cmd === "snow_action") return dispatched;
             if (cmd === "get_snow_environment") return { fullscreenActive: false };
             if (cmd === "set_snow_interactive") return { interactiveMode: false, captureActive: false };
             if (cmd === "snow_set_config") return { enabled: true, ...args.patch };
@@ -367,7 +410,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
         }) },
       },
     },
-    document: { body, getElementById: (id) => nodes[id], querySelector: () => topbar },
+    document: { body, getElementById: (id) => nodes[id], querySelector: selector => selector === ".sheet-scroll" ? scroll : topbar },
     location: { search: "" },
     requestAnimationFrame: (fn) => frames.push(fn),
   };
@@ -384,6 +427,24 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   const flakes = nodes["target-flakes"];
   flakes.value = "410";
   flakes.emit("input");
+  const beforeTabs = calls.length;
+  const key = (index, key) => tabs[index].emit("keydown", { key, preventDefault() {} });
+  key(0, "ArrowLeft");
+  assert.equal(focused, "settings");
+  assert.equal(scroll.scrollTop, 0);
+  key(3, "ArrowRight");
+  assert.equal(focused, "fall");
+  key(0, "End");
+  assert.equal(focused, "settings");
+  key(3, "Home");
+  assert.equal(focused, "fall");
+  tabs[1].emit("click");
+  assert.equal(focused, "play");
+  assert.deepEqual(tabs.map(tab => tab.tabIndex), [-1, 0, -1, -1]);
+  assert.deepEqual(tabs.map(tab => tab.getAttribute("aria-selected")), ["false", "true", "false", "false"]);
+  assert.equal(nodes.play.hidden, false);
+  assert.equal(nodes.fall.hidden, true);
+  assert.equal(calls.length, beforeTabs, "navigation neither arms play nor commits a pending preview");
   frames.shift()();
   assert.deepEqual(calls.at(-1), ["snow_set_config", { patch: { targetFlakes: 410 }, commit: false }]);
   await new Promise((resolve) => setTimeout(resolve, COMMIT_DEBOUNCE_MS));
@@ -403,6 +464,48 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   assert.deepEqual(calls.at(-1), ["set_snow_interactive", { enabled: true }]);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(nodes["interactive-mode"].getAttribute("aria-pressed"), "false", "reflects Rust declining to arm");
+  assert.equal(nodes["interactive-mode"].textContent, "开始玩雪 · 15 秒");
+  assert.match(nodes["interactive-help"].textContent, /开始玩雪/);
+  channels[0].onmessage({ type: "envChanged", payload: { dockDetected: true, dockPlayable: true } });
+  assert.match(nodes["interactive-help"].textContent, /底栏积雪上按住左键拖动/);
+  channels[0].onmessage({ type: "envChanged", payload: { dockDetected: true, dockPlayable: false } });
+  assert.doesNotMatch(nodes["interactive-help"].textContent, /底栏/);
+  const armed = calls.filter(([cmd]) => cmd === "set_snow_interactive").length;
+  nodes["snowballs-enabled"].emit("click");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes["interactive-help"].textContent, /滚雪球已关闭/);
+  nodes["snowballs-enabled"].emit("click");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.filter(([cmd]) => cmd === "set_snow_interactive").length, armed);
+  channels[0].onmessage({ type: "configChanged", payload: { enabled: true, interactiveMode: true } });
+  assert.equal(nodes["interactive-mode"].textContent, "停止玩雪");
+  assert.equal(nodes["buddy-now"].disabled, true);
+  channels[0].onmessage({ type: "envChanged", payload: { captureActive: true } });
+  assert.equal(nodes["snow-state"].textContent, "已对准");
+  assert.equal(nodes.play.hidden, false, "a status update must not reset the selected tab");
+  channels[0].onmessage({ type: "configChanged", payload: { enabled: true, interactiveMode: false } });
+  assert.equal(nodes["interactive-mode"].textContent, "开始玩雪 · 15 秒");
+  assert.equal(intervals[1].getAttribute("aria-checked"), "true", "keep the saved ten-minute interval");
+  const buddy = nodes["buddy-now"];
+  buddy.dataset = { action: "snow_buddy_now" };
+  const watch = () => body.emit("click", { target: { closest: () => buddy } });
+  const before = calls.length;
+  for (const payload of [{ fullscreenActive: true }, { fullscreenActive: false, effectiveSaveBattery: true },
+    { effectiveSaveBattery: false, screenCaptureHide: { reason: "affinityFailed" } }]) {
+    channels[0].onmessage({ type: "envChanged", payload });
+    assert.equal(buddy.disabled, true);
+    watch();
+  }
+  channels[0].onmessage({ type: "envChanged", payload: {} });
+  assert.equal(buddy.disabled, false);
+  watch();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes["buddy-note"].textContent, /暂不可用/);
+  dispatched = true;
+  watch();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(nodes["buddy-note"].textContent, /忙时会跳过/);
+  assert.deepEqual(calls.slice(before), Array(2).fill(["snow_action", { action: "snow_buddy_now" }]));
   body.emit("click", { target: { closest: () => ({ dataset: { action: "remove_tree" } }) } });
   assert.deepEqual(calls.at(-1), ["snow_action", { action: "remove_tree" }]);
   assert.equal(calls.some(([cmd]) => cmd === "snow_open_attribution"), false);
@@ -412,6 +515,7 @@ test("panel invokes audited preview/persist routes and rebinds only once when sn
   const configEvent = (enabled) => ({ type: "configChanged", payload: { enabled } });
   const first = channels[0];
   first.onmessage(configEvent(false));
+  assert.equal(buddy.disabled, true);
   assert.equal(channels.length, 2);
   const second = channels[1];
   second.onmessage(configEvent(false));

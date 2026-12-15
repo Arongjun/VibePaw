@@ -7,6 +7,8 @@
  * 坐标：目标显示器局部逻辑像素，左上原点，Y 向下。
  */
 
+import { FestivalClock, canLand, parcelSite } from "./snow-festival.js";
+
 export const COL_W = 3;
 export const GRAVITY = 900;
 export const GIFT_GRAVITY = 900 * 0.34;
@@ -54,6 +56,7 @@ export const SNOW_ACTIONS = Object.freeze([
   "reset_snow",
   "plow_now",
   "reindeer_now",
+  "snow_buddy_now",
   "shake_trees",
   "build_snowman",
   "snow_workshop",
@@ -140,7 +143,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
   autoClear: true,
   plowStyle: 0,
   plowSpeedScale: 1.0,
-  reindeerIntervalSec: 600,
+  reindeerIntervalSec: 300,
   santaWithReindeer: true,
   snowballsEnabled: true,
   interactiveMode: false,
@@ -1136,6 +1139,11 @@ function compactDead(list) {
 
 const SPARK_GRAVITY = Object.freeze({ star: 60, heart: -18, dust: 30, poof: 220, prize: -40, trail: 10, ice: 40 });
 
+function isWorkshopPress(press) {
+  const kind = press?.hit.kind;
+  return kind === "track" || kind === "pickup" || kind === "hat";
+}
+
 export class SnowEngine {
   constructor(config) {
     this.config = clampSnowConfig({ ...DEFAULT_SNOW_CONFIG, ...(config || {}) });
@@ -1174,7 +1182,8 @@ export class SnowEngine {
     this.reducedMotion = false;
     this.spaceGraceUntilMs = 0;
     this.lastSweepT = 0;
-    this._lastAutoFlight = 0;
+    this.festival = new FestivalClock(this.config.reindeerIntervalSec, mulberry32(0x9b347dc1));
+    this._flightRng = mulberry32(0xc14e92ab);
     this.santaFlightCount = 0;
     this.paused = false;
     this.pointer = null;
@@ -1243,6 +1252,9 @@ export class SnowEngine {
     const nextW = Math.max(80, w);
     const nextH = Math.max(80, h);
     if (nextW === this.screenW && nextH === this.screenH && this.ground) return;
+    this.festival.postpone(this);
+    this.festival.incomplete = true;
+    this.festival.epoch++;
     this._geometry = null;
     this.shelfMask = null;
     this.windows = [];
@@ -1274,6 +1286,8 @@ export class SnowEngine {
     if (typeof env.fullscreenActive === "boolean") this.fullscreenActive = env.fullscreenActive;
     if (typeof env.batterySaverActive === "boolean") this.batterySaverActive = env.batterySaverActive;
     if (typeof env.platform === "string") this.setPlatform(env.platform);
+    if (typeof env.reducedMotion === "boolean") this.festival.nativeQuiet = env.reducedMotion;
+    if (this.fullscreenActive || this.lightRendering || this.festival.nativeQuiet) this.festival.postpone(this);
     if (env.fullscreenActive || env.interactiveMode === false) {
       this.config = { ...this.config, interactiveMode: false };
       this.cancelInteraction();
@@ -1287,6 +1301,8 @@ export class SnowEngine {
     if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
     if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
+    if (next.reindeerIntervalSec !== prev.reindeerIntervalSec || next.enabled !== prev.enabled) this.festival.resetInterval(this);
+    if (!next.enabled || next.interactiveMode || this.lightRendering) this.festival.postpone(this);
     if (!next.enabled) this._stopNight();
     if (!next.enabled || !next.snowballsEnabled) {
       if (this.press || this.drag) this.cancelInteraction();
@@ -1368,6 +1384,10 @@ export class SnowEngine {
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
     const sizeChanged = prevW !== this.screenW || prevH !== this.screenH;
     const remap = !!this._geometry && (sizeChanged || (oldDpr != null && oldDpr !== this.surfaceViewport.dpr));
+    this.festival.incomplete = !(payload.screenW > 0 && payload.screenH > 0) ||
+      (payload.windows?.length ?? 0) >= MAX_WINDOW_SURFACES || (payload.occluders?.length ?? 0) >= MAX_OCCLUDERS;
+    if (remap || payload.spaceSwitched) this.festival.epoch++;
+    if (remap || payload.spaceSwitched || this.festival.incomplete) this.festival.postpone(this);
     if (remap || payload.spaceSwitched || this.renderingPaused) this._ledgeRelease = null;
     if ((remap || payload.spaceSwitched || this.renderingPaused) && this.clumps.length) {
       for (const c of this.clumps) if (c.ledge) c.dead = true;
@@ -1543,6 +1563,9 @@ export class SnowEngine {
   trigger(action) {
     if (!this.config.enabled) return false;
     if (!SNOW_ACTIONS.includes(action)) return false;
+    if (action === "snow_buddy_now") return this.festival.play(this);
+    if ((action === "reindeer_now" || action === "spawn_santa") && this.flight) return false;
+    this.festival.postpone(this);
     switch (action) {
       case "reset_snow":
       case "clear_snow":
@@ -1610,6 +1633,7 @@ export class SnowEngine {
     if (this.night) this._stepNight(step);
     this._stepGifts(step);
     this._stepPlows(step);
+    this.festival.step(this, step);
     this._stepFlight(step);
     this._stepMeteor(step);
     this._stepParticles(this.sparks, step, 0.9);
@@ -1632,7 +1656,7 @@ export class SnowEngine {
       fullness: this.ground?.pile.fullness() || 0,
       t: this.t,
       lastSweepT: this.lastSweepT,
-    }) && this.plows.length === 0) {
+    }) && this.plows.length === 0 && !this.festival.scene && !this.flight && !this.night && !this.workshop && !this.config.interactiveMode) {
       this._launchPlow(this.config.plowStyle);
     }
   }
@@ -1664,9 +1688,18 @@ export class SnowEngine {
     ) ?? false;
   }
 
+  get workshopVisible() {
+    return !!this.workshop?.visible && !this.festival.scene?.manual;
+  }
+
   hitTest(x, y) {
     if (this.blocksInteractionAt(x, y)) return null;
-    if (this.workshop) return this._workshopHit(x, y);
+    // The workshop survives a timeout. Only its own foreground footprint
+    // takes precedence; it must not make the rest of the desktop inert.
+    const w = this.workshop;
+    if (this.workshopVisible && Math.abs(x - w.x) <= 140 && y >= w.floor - 126 && y < w.floor) {
+      return this._workshopHit(x, y);
+    }
     for (let i = this.gifts.length - 1; i >= 0; i--) {
       const gift = this.gifts[i];
       if (!gift.landed || gift.opened != null || (gift.fade || 0) > 0.6) continue;
@@ -1760,7 +1793,7 @@ export class SnowEngine {
     const press = this.press;
     this.drag = null;
     this.press = null;
-    if (this.workshop && press) return this._dropWorkshop(press.hit, x, y);
+    if (this.workshop && isWorkshopPress(press)) return this._dropWorkshop(press.hit, x, y);
     if (press?.hit.kind === "roll") return "roll";
     if (drag?.kind === "ball") {
       this._releaseBall(drag, x, y);
@@ -1789,6 +1822,7 @@ export class SnowEngine {
   }
 
   pointerMove(x, y) {
+    this.festival.near(x, y);
     if (this.blocksInteractionAt(x, y)) {
       this.cancelInteraction();
       return null;
@@ -1796,7 +1830,7 @@ export class SnowEngine {
     const prev = this.pointer;
     this.pointer = { x, y, t: this.t };
     if (this.renderingPaused) return null;
-    if (this.workshop) {
+    if (this.workshop && (!this.dragging || isWorkshopPress(this.press))) {
       if (this.config.interactiveMode) this._workshopMove(prev, x, y);
       return null;
     }
@@ -2508,8 +2542,8 @@ export class SnowEngine {
     else if (this.balls.length) this.balls.shift();
   }
 
-  _roll(x0, x1, y, current = null) {
-    const hit = this._hitSurface(x1, y);
+  _roll(x0, x1, y, current = null, dockHit = null) {
+    const hit = dockHit ?? this._hitSurface(x1, y);
     if (!hit) return null;
     const surf = hit.surface;
     // Keep a single ball for the entire stroke, including sparse native samples.
@@ -2537,8 +2571,11 @@ export class SnowEngine {
     const moved = x1 - x0;
     const dir = Math.sign(moved) || 1;
     const frac = scrapeFraction(moved, ball.r);
-    const left = Math.min(x0, x1) - 0.8 * ball.r;
-    const right = Math.max(x0, x1) + 0.8 * ball.r;
+    // The passive path may scrape only the approved segment, never a
+    // neighbouring desktop exclusion or a window alongside the snow.
+    const padding = dockHit ? 0 : 0.8 * ball.r;
+    const left = Math.min(x0, x1) - padding;
+    const right = Math.max(x0, x1) + padding;
     let collected = 0;
     const origin = surf.x + surf.inset;
     for (let i = 0; i < surf.pile.n; i++) {
@@ -2589,11 +2626,11 @@ export class SnowEngine {
     this.glints.length = j;
   }
 
-  _spark(kind, x, y, vx, vy, life, color, size = 3) {
+  _spark(kind, x, y, vx, vy, life, color, size = 3, random = this._rng) {
     const list = kind === "spray" ? this.sprays : kind === "trail" ? this.trail : this.sparks;
     const cap = kind === "spray" ? MAX_SPRAY : kind === "trail" ? MAX_TRAIL : MAX_SPARKS;
     if (list.length >= cap) return null;
-    const p = { kind, x, y, vx, vy, age: 0, life, color, size, rot: this._rng() * Math.PI * 2, dead: false };
+    const p = { kind, x, y, vx, vy, age: 0, life, color, size, rot: random() * Math.PI * 2, dead: false };
     list.push(p);
     return p;
   }
@@ -3263,11 +3300,11 @@ export class SnowEngine {
     stops.sort((a, b) => a.x - b.x);
     for (let i = 0; i < stops.length; i++) stops[i].kind = i;
     this.night = { age: 0, stops, still: this.lightRendering };
-    this._lastAutoFlight = this.t;
+    this.festival.resetInterval(this);
     if (this.lightRendering) {
       for (const s of stops) s.openAt = 0;
     } else {
-      this._launchFlight();
+      this._launchFlight("night");
       const f = this.flight;
       f.night = true;
       f.dir = 1;
@@ -3385,36 +3422,46 @@ export class SnowEngine {
 
   // ---------- sleigh, gifts, meteor ----------
 
-  _launchFlight() {
+  _launchFlight(kind = "manual") {
+    // One draw per run, never per frame or per accepted parcel. Glitter and
+    // placement cannot change the next flight or consume the snow RNG.
+    this.festival.resetInterval(this);
+    const seed = (this._flightRng() * 4294967296) >>> 0;
+    const random = mulberry32(seed);
     this.santaFlightCount += 1;
-    const dir = this._rng() < 0.5 ? 1 : -1;
+    const dir = random() < 0.5 ? 1 : -1;
     const withSanta = !!this.config.santaWithReindeer;
     this.flight = {
       dir,
       age: 0,
       duration: 9,
       x: dir > 0 ? -210 : this.screenW + 210,
-      y: this.screenH * (0.10 + this._rng() * 0.12),
+      y: Math.max(this.workAreaTop + 52, this.screenH * (0.10 + random() * 0.12)),
       bob: 0,
       pitch: 0,
       withSanta,
       reindeer: withSanta ? 4 : 2,
       scale: withSanta ? 0.76 : 0.62,
-      dropChance: santaDropChance(this.santaFlightCount),
-      nextDrop: 0.4,
+      automatic: kind === "auto",
+      dropAt: this.snowBounds.left + (this.snowBounds.right - this.snowBounds.left) * (.4 + random() * .2),
+      batchSize: !withSanta || kind === "night" ? 0 :
+        random() < santaDropChance(this.santaFlightCount) ? 2 + Math.floor(random() * 2) : 1,
+      variant: Math.floor(random() * 4),
+      random,
+      glitter: mulberry32(seed ^ 0x9163ca28),
       trailAcc: 0,
     };
     this.events.push("santa");
   }
 
-  _newGift(x, y, vx, vy, variant) {
+  _newGift(x, y, vx, vy, variant, random = this._rng) {
     return {
       x,
       y,
       vx,
       vy,
       rot: 0,
-      rotVel: this._rng() * 6.8 - 3.4,
+      rotVel: random() * 6.8 - 3.4,
       variant,
       age: 0,
       landed: false,
@@ -3427,13 +3474,7 @@ export class SnowEngine {
   }
 
   _stepFlight(dt) {
-    if (!this.flight) {
-      if (this.config.enabled && !this.reducedMotion && this.t - (this._lastAutoFlight || 0) >= this.config.reindeerIntervalSec) {
-        this._lastAutoFlight = this.t;
-        this._launchFlight();
-      }
-      return;
-    }
+    if (!this.flight) return;
     const f = this.flight;
     f.age += dt;
     const u = clamp(f.age / f.duration, 0, 1);
@@ -3450,16 +3491,26 @@ export class SnowEngine {
     while (f.trailAcc >= TRAIL_INTERVAL) {
       f.trailAcc -= TRAIL_INTERVAL;
       for (let k = 0; k < 2; k++) {
-        this._spark("trail", sleighX - f.dir * (14 + this._rng() * 10) * f.scale, sleighY + (this._rng() * 14 - 4) * f.scale,
-          -f.dir * (10 + this._rng() * 26), 6 + this._rng() * 20, 0.9 + this._rng() * 0.5, k ? "#BEE8FF" : "#FFD873", 2 + this._rng() * 2);
+        const rand = f.glitter;
+        this._spark("trail", sleighX - f.dir * (14 + rand() * 10) * f.scale, sleighY + (rand() * 14 - 4) * f.scale,
+          -f.dir * (10 + rand() * 26), 6 + rand() * 20, 0.9 + rand() * 0.5, k ? "#BEE8FF" : "#FFD873", 2 + rand() * 2, rand);
       }
     }
-    if (!f.night && f.x > 10 && f.x < this.screenW - 10 && f.age >= f.nextDrop && this._rng() < f.dropChance) {
-      const n = 2 + Math.floor(this._rng() * 2);
-      for (let i = 0; i < n && this.gifts.length < MAX_GIFTS; i++) {
-        this.gifts.push(this._newGift(sleighX, sleighY, f.dir * (this._rng() * 130 - 55) + (this._rng() * 90 - 45), -(20 + this._rng() * 75), Math.floor(this._rng() * 4)));
+    if (f.batchSize && !f.night && f.dir * (sleighX - f.dropAt) >= 0) {
+      const count = f.batchSize;
+      f.batchSize = 0; // One opportunity. No retries over windows, icons or a changed layout.
+      if (f.withSanta && this.config.santaWithReindeer && !this.festival.busy(this)) {
+        const fan = count === 1 ? [0] : count === 2 ? [-23, 23] : [0, -48, 48];
+        for (const offset of fan) {
+          if (this.gifts.length >= MAX_GIFTS) break;
+          const site = parcelSite(this, f.dropAt, sleighY, offset);
+          if (!site) continue;
+          const time = (30 + Math.sqrt(900 + 2 * GIFT_GRAVITY * (site.base - sleighY))) / GIFT_GRAVITY;
+          const gift = this._newGift(f.dropAt, sleighY, offset / time, -30, f.variant++ % 4, f.random);
+          gift.site = site;
+          this.gifts.push(gift);
+        }
       }
-      f.nextDrop = f.age + 0.28;
     }
     if (f.age >= f.duration) this.flight = null;
   }
@@ -3493,6 +3544,10 @@ export class SnowEngine {
         this._stepDelivery(gift);
         continue;
       }
+      if (gift.site && !canLand(this, gift.site, gift.landed)) {
+        gift.dead = true;
+        continue;
+      }
       if (gift.landed) {
         if (gift.surfaceId) {
           const surf = this.surfaceById(gift.surfaceId);
@@ -3513,7 +3568,7 @@ export class SnowEngine {
       }
       const prevY = gift.y;
       gift.vy += GIFT_GRAVITY * dt;
-      gift.vx += this.config.windBias * 28 * dt;
+      if (!gift.site) gift.vx += this.config.windBias * 28 * dt;
       gift.x += gift.vx * dt;
       gift.y += gift.vy * dt;
       gift.rot += gift.rotVel * dt;
@@ -3523,6 +3578,13 @@ export class SnowEngine {
       }
       const hit = this._sweep(gift.x, prevY, gift.y, true, null, null);
       if (!hit) continue;
+      if (gift.site) {
+        if (hit.surface.id !== gift.site.id) {
+          gift.dead = true;
+          continue;
+        }
+        gift.vx = 0;
+      }
       const speed = Math.hypot(gift.vx, gift.vy);
       const bounce = giftImpactBounce(speed);
       if (bounce.bounce && gift.bounces < 1) {
@@ -3550,7 +3612,7 @@ export class SnowEngine {
 
   _stepMeteor(dt) {
     if (!this.meteor) {
-      if (this.lightRendering || this.t < this._nextMeteor) return;
+      if (this.lightRendering || this.festival.scene || this.flight || this.t < this._nextMeteor) return;
       const dir = this._rng() < 0.5 ? 1 : -1;
       this.meteor = {
         x: this.screenW * (0.15 + this._rng() * 0.7),

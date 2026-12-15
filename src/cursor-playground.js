@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A passive preview, scoped to one element. Do not subscribe to system input,
 // read typed text or change how the browser handles selection or focus.
+import { createStudioReaction } from "./cursor/click-reaction.js";
+
 export function createPlayground(states, getSize) {
+  const response = createStudioReaction();
+  let theme;
   const pad = document.querySelector("#cursor-playground");
   const enabled = document.querySelector("#test-effects");
   const layer = document.querySelector("#cursor-playground-layer");
@@ -27,6 +31,7 @@ export function createPlayground(states, getSize) {
     lastPaint = -Infinity;
     pad.classList.remove("is-playing");
     artist?.reset();
+    response.reset();
     // Release backing stores when hidden, including on display changes.
     layer.width = layer.height = 0;
   }
@@ -38,7 +43,12 @@ export function createPlayground(states, getSize) {
       ctx.clearRect(0, 0, layer.width, layer.height);
       ctx.save();
       try {
+        // This pad alone owns the entire normal cursor. Never layer a second
+        // actor on top of a platform cursor or trigger a burst on a drag.
+        const duet = state === "normal" && (theme === "naiwa" || theme === "hellokitty");
+        if (!duet && !reduced.matches) response.draw(ctx, theme, t);
         artist.draw(ctx, x, y, t, {
+          duetLayer: duet ? "both" : undefined, tapAgeMs: duet ? response.tapAge(t) : Infinity,
           dark: false, scale: getSize() / 64, trail: !reduced.matches, reduceMotion: reduced.matches,
         });
       } finally {
@@ -88,6 +98,7 @@ export function createPlayground(states, getSize) {
       hold = "";
     }
     if (type === "pointerdown") hold = over;
+    response.input({ type, x, y, button, buttons, state: hold || over, timeMs: lastInput });
     if (state !== (hold || over)) {
       state = hold || over;
       send("statechange");
@@ -113,5 +124,5 @@ export function createPlayground(states, getSize) {
   window.addEventListener("scroll", stop, { passive: true });
   document.addEventListener("visibilitychange", stop);
   new ResizeObserver(stop).observe(pad);
-  return { setArtist(next) { stop(); artist = next; } };
+  return { setArtist(next, id) { stop(); artist = next; theme = id; } };
 }

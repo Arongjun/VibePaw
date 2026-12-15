@@ -37,12 +37,18 @@ extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
+// Secondary guard only: a physical state query cannot originate a drag.
+pub(crate) fn dock_primary_held() -> bool {
+    unsafe { CGEventSourceButtonState(0, 0) && !CGEventSourceButtonState(0, 1) }
+}
+
 pub fn is_secure_input() -> bool {
     unsafe { IsSecureEventInputEnabled() != 0 }
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
@@ -833,7 +839,9 @@ fn try_start_tap() {
                                 kind,
                                 x: p.x,
                                 y: p.y,
-                                trail: crate::snow::capture_trail_input(&cb_bridge, kind),
+                                trail: crate::snow::capture_overlay_input(
+                                    &cb_bridge, kind, matches!(etype, CGEventType::LeftMouseDown | CGEventType::LeftMouseDragged), p.x, p.y,
+                                ),
                             });
                         }
                     }

@@ -215,7 +215,7 @@ export function createPair(theme) {
       g.scale(scale, scale);
       const extra = state === "normal" ? 1.48 : state === "busy" ? 0.55 : 1.5;
       const loop = options.nativePhase === undefined ? null : nativeLoop(options.nativePhase, scale, extra);
-      stage(g, bunny, state, pose, dark, loop);
+      stage(g, bunny, state, pose, dark, loop, options.companionOnly);
     } finally {
       g.restore();
     }
@@ -277,7 +277,7 @@ function wake(g, time, z, points, b, dark, state) {
   g.restore();
 }
 
-function stage(g, b, state, p, dark, loop) {
+function stage(g, b, state, p, dark, loop, companionOnly) {
   const native = !!loop;
   // Capybara's right paw meets x=63 when the loop carries it outward.
   // Hold that body about 1.5px left and drop the positive sway. Usagi is unchanged.
@@ -579,6 +579,7 @@ function stage(g, b, state, p, dark, loop) {
         faceY: 0.8,
       },
     );
+    if (companionOnly) return;
     mainShape();
     spray(cx, cy, 0.72, -2.15);
   }

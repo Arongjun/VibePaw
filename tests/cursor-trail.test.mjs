@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw)
 
+import { createStudioReaction } from "../src/cursor/click-reaction.js";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -358,4 +359,219 @@ test("idle trim releases only oversized backing stores, cancels on wake, and can
   assert.equal(jobs.size, 0);
   assert.equal(canvas.width, 0);
   assert.equal(layer.atlas, null);
+});
+
+// The render path must change its geometry, not just the tint of a ring.
+test("seven desktop clicks have distinct geometry, react once, and leave motion alone", () => {
+  const signatures = new Set();
+  for (const theme of Object.keys(TRAIL_THEMES)) {
+    const f = fixture(), calls = [];
+    for (const op of ["arc", "quadraticCurveTo", "bezierCurveTo", "lineTo", "moveTo"]) {
+      f.layer.ctx[op] = (...args) => calls.push([op, ...args]);
+    }
+    f.layer.configure({ enabled: true, clickRipple: true, theme, cursorTheme: theme, cursorPx: 64 });
+    f.layer.move(point(118, 82));
+    calls.length = 0;
+    f.render(16);
+    assert.equal(calls.length, 0, "motion should use the small atlas only");
+    const ev = { x: 118, y: 82, button: "primary" };
+    f.layer.click(ev);
+    f.render(165);
+    assert.ok(calls.length >= 5, theme);
+    signatures.add(JSON.stringify(calls));
+    f.layer.click(ev);
+    assert.equal(f.layer.ripples.filter(p => p.full && p.end > 165).length, 1);
+    f.render(680);
+    assert.equal(f.frames.size, 0);
+    assert.equal(f.layer.dirty, null);
+    f.layer.dispose();
+  }
+  assert.equal(signatures.size, 7);
+});
+
+test("desktop companion is not stamped over an installed cursor; switching packs drops stale async art", async () => {
+  const resolve = {};
+  const f = fixture({ loadReaction: id => new Promise(done => { resolve[id] = done; }) });
+  const config = { enabled: true, clickRipple: true, cursorTheme: "capybara", cursorPx: 84 };
+  f.layer.configure({ ...config, theme: "dimo" });
+  f.layer.configure({ ...config, theme: "capybara" });
+  const strip = { id: "actual companion" };
+  resolve.capybara(strip);
+  resolve.dimo({ id: "stale" });
+  await Promise.resolve();
+  assert.equal(f.layer.reaction, strip);
+  f.layer.click({ x: 100, y: 100, button: "primary" });
+  f.render(74);
+  assert.equal(f.draws.some(([canvas]) => canvas === strip), false);
+  f.layer.move(point(200, 100));
+  f.render(149);
+  assert.equal(f.draws.filter(([canvas]) => canvas === strip).length, 1);
+  f.layer.clear();
+  assert.equal(f.layer.pointerX, null);
+  assert.equal(f.layer.pointerY, null);
+  f.layer.dispose();
+  assert.equal(f.layer.reaction, null);
+});
+
+test("Studio bursts wait for release, and are not used for text, holds, cancellations or drags", () => {
+  for (const scenario of ["click", "text", "link", "drag", "long", "cancel", "lost", "right"]) {
+    const fx = createStudioReaction(), calls = [];
+    const ctx = new Proxy({}, { get: (o, key) => o[key] ?? (() => calls.push(key)) });
+    const state = ["text", "link"].includes(scenario) ? scenario : "normal";
+    const ev = (type, timeMs, x, buttons) => fx.input({
+      type, timeMs, x, y: 60, button: scenario === "right" ? 2 : 0, buttons, state,
+    });
+    ev("pointerdown", 0, 100, 1);
+    fx.draw(ctx, "capybara", 96);
+    assert.equal(calls.length, 0);
+    if (scenario === "drag") ev("pointermove", 27, 106, 1);
+    if (scenario === "cancel") ev("pointercancel", 25, 100, 0);
+    if (scenario === "lost") ev("pointermove", 33, 100, 0);
+    ev("pointerup", scenario === "long" ? 370 : 110, 100, 0);
+    fx.draw(ctx, "capybara", 430);
+    assert.equal(calls.length > 0, scenario === "click", scenario);
+    fx.reset();
+    calls.length = 0;
+    fx.draw(ctx, "capybara", 470);
+    assert.equal(calls.length, 0);
+  }
+});
+
+// Two revised accents start at the real hotspot without waiting for a spray timer.
+test("two wrapped sweets or one silk knot launch from the actual down point", () => {
+  for (const id of ["naiwa", "hellokitty"]) {
+    const f = fixture(), events = [];
+    const { ctx } = f.layer;
+    ctx.fill = () => events.push(["fill", ctx.fillStyle]);
+    for (const name of ["roundRect", "arc", "ellipse", "bezierCurveTo", "translate"]) {
+      ctx[name] = (...args) => events.push([name, ...args]);
+    }
+    f.layer.configure({ enabled: true, clickRipple: true, theme: id, cursorTheme: id, cursorPx: 48 });
+    f.layer.click({ x: 100, y: 70, button: "primary" });
+    const count = name => events.filter(e => e[0] === name).length;
+    const color = ink => events.some(([name, paint]) => name === "fill" && paint === ink);
+    events.length = 0;
+    f.render(0);
+    assert.ok(events.some(([k, x, y]) => k === "translate" && x === 100 && y === 70));
+    assert.ok(events.some(([k, x, y, r]) => k === "arc" && x === 0 && y === 0 && r <= 2));
+    assert.ok(color(id === "naiwa" ? "#f02b46" : "#f82a69"));
+    assert.equal(count("ellipse"), 0, "nothing has flown off at contact");
+    events.length = 0;
+    f.render(112);
+    assert.equal(count("roundRect"), 0, "no gift box at the handle");
+    if (id === "naiwa") {
+      assert.equal(count("ellipse"), 2, "both striped candy centres");
+      assert.ok(color("#f02b46") && color("#04bb93") && color("#fff9e6"));
+    } else {
+      assert.equal(count("ellipse"), 1, "one knot shared by two silk loops");
+      assert.ok(count("bezierCurveTo") >= 6 && color("#ffb342") && color("#f82a69"));
+    }
+    f.layer.clear();
+    events.length = 0;
+    f.layer.click({ x: 100, y: 70, button: "secondary" });
+    f.render(161);
+    assert.equal(events.length, 0, "right button retains the pre-baked dashed ring");
+    f.layer.dispose();
+  }
+});
+
+test("the shared winter pass starts at zero, opens on the side, and settles", async () => {
+  const { paintWinterStrike } = await import("../src/cursor/winter-strike.js");
+  function trace(santa, time, vivid, scale = .75, cursorScale = scale) {
+    const events = [];
+    const ctx = new Proxy({ globalAlpha: 1 }, {
+      get: (o, k) => o[k] ?? ((...args) => events.push([k, ...args])),
+    });
+    paintWinterStrike(ctx, santa, time, scale, vivid, cursorScale);
+    return events;
+  }
+  for (const vivid of [true, false]) for (const santa of [true, false]) {
+    const at = t => trace(santa, t, vivid).filter(([k]) => k === "translate");
+    assert.deepEqual(at(0), []);
+    const peak = at(110), late = at(314);
+    assert.ok(peak[0][1] < -12 && peak[0][2] < -8);
+    assert.ok(late[0][2] - peak[0][2] > (santa ? 16 : 7), "fall after the hop");
+    if (santa) assert.ok(peak[1][1] > 9 && peak[1][2] < -10, "mint takes the other arc");
+    assert.deepEqual(trace(santa, 115, vivid).slice(2),
+      trace(santa, 115, vivid, 1 / (santa ? .53 : .665), .75).slice(2));
+    for (const ms of [-1, 391, Infinity, NaN]) assert.deepEqual(trace(santa, ms, vivid), []);
+  }
+});
+
+test("wrist, shoulder, feet and recoil track the same accepted tap, not a drag or right click", async () => {
+  const { winterPose } = await import("../src/cursor/winter-ribbon.js");
+  const fx = createStudioReaction();
+  const ev = (type, timeMs, x = 30, state = "normal", button = 0) =>
+    fx.input({ type, timeMs, x, y: 20, state, button, buttons: type === "pointerup" ? 0 : 1 });
+  ev("pointerdown", 0);
+  assert.equal(fx.tapAge(5), Infinity);
+  ev("pointerup", 60);
+  assert.equal(fx.tapAge(62), 2);
+  ev("pointerdown", 65);
+  ev("pointerup", 87);
+  assert.equal(fx.tapAge(100), 40, "second tap does not restart the entire body");
+  for (const id of ["naiwa", "hellokitty"]) {
+    const idle = winterPose(id, Infinity);
+    const press = winterPose(id, fx.tapAge(152));
+    const recoil = winterPose(id, fx.tapAge(273));
+    const landing = winterPose(id, fx.tapAge(405));
+    assert.equal(press.press, 1);
+    assert.ok(press.dx <= -6 && press.roll < -.2 && press.dy > 2);
+    assert.ok(recoil.dx > 8 && recoil.roll > .2 && recoil.dy < -10);
+    assert.ok(landing.dy > 1.9 && landing.dx < 0);
+    assert.deepEqual(winterPose(id, fx.tapAge(530)), idle);
+    assert.deepEqual(winterPose(id, -1), idle);
+  }
+  for (const [state, button, x, duration] of [
+    ["normal", 0, 35, 70], ["normal", 0, 30, 280], ["normal", 2, 30, 50],
+    ["text", 0, 30, 30], ["link", 0, 30, 30],
+  ]) {
+    fx.reset();
+    ev("pointerdown", 0, 30, state, button);
+    ev("pointermove", 10, x, state, button);
+    ev("pointerup", duration, 30, state, button);
+    assert.equal(fx.tapAge(duration + 40), Infinity);
+  }
+});
+
+test("the in-pad flash runs inside the shaft while the existing prop responds", async () => {
+  const { winterPose } = await import("../src/cursor/winter-ribbon.js");
+  for (const id of ["naiwa", "hellokitty"]) {
+    const pose = (t) => winterPose(id, t);
+    assert.equal(pose(0).strike, 1);
+    assert.equal(pose(0).travel, 0);
+    assert.ok(pose(64).travel > pose(40).travel);
+    assert.equal(pose(110).travel, 1);
+    assert.equal(pose(110).warmth, 1);
+    assert.equal(pose(220).warmth, 0);
+    assert.equal(pose(Infinity).strike, 0);
+  }
+});
+
+test("winter clicks reserve a compact high-contrast peak, keep double taps brief and retire", () => {
+  for (const id of ["naiwa", "hellokitty"]) {
+    const f = fixture(), scales = [], fills = [];
+    const { ctx } = f.layer;
+    f.layer.configure({ theme: id, cursorTheme: id, cursorPx: 48, enabled: true, clickRipple: true });
+    f.layer.click({ x: 100, y: 70, button: "primary" });
+    ctx.scale = (...args) => scales.push(args);
+    const alpha = [];
+    ctx.save = () => alpha.push(ctx.globalAlpha);
+    ctx.restore = () => { ctx.globalAlpha = alpha.pop(); };
+    ctx.fill = () => fills.push(ctx.globalAlpha);
+    f.render(115);
+    assert.ok(scales.some(([x, y]) => Math.abs(x - .8475) < 1e-6 && x === y));
+    assert.ok(fills.filter(alpha => alpha === 1).length >= 7, "solid peak");
+    assert.equal(f.draws.length, 0, "no generic ring or extra actor");
+    const count = fills.length;
+    f.layer.click({ x: 100, y: 70, button: "primary" });
+    f.render(125);
+    assert.equal(fills.length, 2 * count, "second tap did not repeat the burst");
+    const [, , , , , x, y] = f.draws.at(-1);
+    assert.ok(x >= 100 && y >= 70, "even the repeat stays behind the hotspot");
+    f.render(520);
+    assert.equal(f.layer.dirty, null);
+    assert.equal(f.frames.size, 0);
+    f.layer.dispose();
+  }
 });

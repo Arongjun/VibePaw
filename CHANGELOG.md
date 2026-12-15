@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.6] - 2026-12-15
+
+### 中文
+
+- **冬日飘雪面板**：用「飘雪、玩雪、装饰、设置」四页整理常用功能，高级选项按需展开。
+- **雪岸小剧场**：六位角色轮换演四场小戏。可以手动观看，也会在合适的桌面空档自动播放短版；正在玩雪或没有安全空位时会跳过。工坊计时结束后可以手动观看，不会清掉原进度。
+- **驯鹿雪橇**：保留手动召唤。新配置默认五分钟一趟，之前保存的间隔不变。普通载人航班最多投一批礼物，圣诞夜邮仍独立运行。
+- **左键玩雪**：修复 macOS 刚移入积雪就点击时容易漏触发的问题。暂停雪球工坊后可以继续自由滚雪，回到工坊时保留进度。有积雪的底部 Dock／任务栏上沿可直接按左键拖动，不用先开启限时模式。需要现有鼠标监听；不拦截原生点击，系统仍可能响应桌面拖选。侧置、自动隐藏或无法确认的底栏仍用限时入口。
+- **主题点击特效**：七套光标的桌面短按按主题显示效果，例如噜噜的橘汁、奶蛙杖尖掉落的糖果，以及 Kitty 星杖尖的丝带蝴蝶结。拖动和长按不触发短按特效；完整角色动作可在光标工坊体验。
+
+### English
+
+- **Winter snow controls:** Four tabs separate snowfall, play, decorations, and settings. Advanced controls expand on demand.
+- **Snowbank theater:** Six characters rotate through four short scenes. Start a show manually or catch a shorter automatic performance when there is room. Automatic shows skip busy or obstructed areas. Timed-out workshops no longer block manual shows or lose their progress.
+- **Reindeer sleigh:** Manual launch is still available. New settings default to five minutes; saved intervals are preserved. A regular Santa flight now drops at most one batch of gifts, separate from Christmas Night Mail.
+- **Snow play:** Fixes missed clicks when entering snow and pressing quickly on macOS. Pause the workshop to roll snow freely, then resume without losing your progress. When snow builds up on the top edge of a bottom Dock or taskbar, hold the left mouse button and drag without starting timed mode. This uses existing mouse monitoring and lets clicks pass through, so dragging may also select desktop items. Use timed mode for side-mounted, auto-hidden, or unconfirmed bars.
+- **Themed clicks:** Seven cursor themes now give short desktop clicks distinct effects, such as Lulu's orange splash, Santa Naiwa's candy, and Kitty's ribbon bow. Holding and dragging do not fire short-click effects. Full character reactions are available in the Cursor Workshop.
+
 ## [1.9.5] - 2026-12-15
 
 ### 中文

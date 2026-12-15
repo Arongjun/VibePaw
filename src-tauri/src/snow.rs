@@ -28,6 +28,8 @@ use native::SiblingHandle;
 #[cfg(target_os = "windows")]
 type SiblingHandle = usize;
 
+mod dock_drag;
+
 const CONFIG_LIMIT: usize = 16 * 1024;
 const MAX_WINDOWS: usize = 24;
 const MAX_OCCLUDERS: usize = 48;
@@ -156,7 +158,6 @@ pub(crate) struct SnowRect {
 }
 
 impl SnowRect {
-    #[cfg(any(target_os = "windows", test))]
     pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
@@ -185,6 +186,8 @@ impl Foreground {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PlatformSample {
+    // Native only: an estimated or auto-hidden shelf is not a play surface.
+    pub measured_bank: bool,
     pub windows: Vec<SnowWindowDto>,
     pub occluders: Vec<SnowOccluderDto>,
     pub dock: Option<SnowDockDto>,
@@ -247,7 +250,7 @@ impl Default for SnowSceneConfig {
             auto_clear: true,
             plow_style: 0,
             plow_speed_scale: 1.0,
-            reindeer_interval_sec: 600,
+            reindeer_interval_sec: 300,
             santa_with_reindeer: true,
             snowballs_enabled: true,
             interactive_mode: false,
@@ -338,6 +341,7 @@ pub struct SnowEnvironmentDto {
     pub platform: String,
     pub surface_count: usize,
     pub dock_detected: bool,
+    pub dock_playable: bool,
     pub screen_w: f64,
     pub screen_h: f64,
     pub scale_factor: f64,
@@ -397,6 +401,7 @@ pub(crate) struct SnowSurfacesEvent {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SnowEnvEvent {
+    reduced_motion: bool,
     fullscreen_active: bool,
     battery_saver_active: bool,
     effective_save_battery: bool,
@@ -406,6 +411,7 @@ pub(crate) struct SnowEnvEvent {
     platform: String,
     surface_count: usize,
     dock_detected: bool,
+    dock_playable: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -415,8 +421,9 @@ pub(crate) enum SnowStreamEvent {
     #[serde(rename_all = "camelCase")]
     SurfaceShift { ts_ms: u64, window: SnowWindowDto },
     Pointer(SnowPointerEvent),
+    DockStroke(Option<dock_drag::Stroke>),
     PointerClick(PointerClick),
-    TrailConfig(CursorTrailConfig),
+    TrailConfig(TrailView),
     ClearTrail,
     ConfigChanged(SnowSceneConfig),
     Action { action: &'static str },
@@ -455,9 +462,11 @@ struct EnvSig {
     capture: bool,
     surfaces: u32,
     dock: bool,
+    dock_playable: bool,
 }
 
 struct Inner {
+    bank: dock_drag::Bank,
     config: SnowSceneConfig,
     trail: TrailState,
     generation: u64,
@@ -481,10 +490,23 @@ struct Inner {
     last_pointer: Option<(f64, f64)>,
 }
 
+// Overlay-only metadata. Neither persisted preferences nor the native input payload
+// need a new field. These are our own pack settings, never another app's cursor image.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrailView {
+    #[serde(flatten)]
+    config: CursorTrailConfig,
+    cursor_theme: Option<TrailTheme>,
+    cursor_px: Option<u32>,
+}
+
 #[derive(Default)]
 struct TrailState {
     config: CursorTrailConfig,
-    last_stream_config: Option<CursorTrailConfig>,
+    last_stream_config: Option<TrailView>,
+    cursor_px: Option<u32>,
+    held_click: Option<PendingTrailInput>,
     cursor_theme: Option<TrailTheme>,
     pet_theme: Option<TrailTheme>,
     monitors: Vec<BoundDisplay>,
@@ -498,17 +520,21 @@ struct TrailState {
 }
 
 impl TrailState {
-    fn view(&self) -> CursorTrailConfig {
-        CursorTrailConfig {
-            theme: self.config.theme.resolve(self.cursor_theme, self.pet_theme),
-            ..self.config
+    fn view(&self) -> TrailView {
+        TrailView {
+            config: CursorTrailConfig {
+                theme: self.config.theme.resolve(self.cursor_theme, self.pet_theme),
+                ..self.config
+            },
+            cursor_theme: self.cursor_theme,
+            cursor_px: self.cursor_px,
         }
     }
 
-    fn stream_change(&mut self) -> Option<CursorTrailConfig> {
+    fn stream_change(&mut self) -> Option<TrailView> {
         let next = self.view();
         let old = self.last_stream_config.replace(next);
-        (old != Some(next) && (next.enabled || old.is_some_and(|old| old.enabled))).then_some(next)
+        (old != Some(next) && (next.config.enabled || old.is_some_and(|old| old.config.enabled))).then_some(next)
     }
 
     fn follow(&mut self, candidate: Option<BoundDisplay>, now: Instant) -> bool {
@@ -548,6 +574,7 @@ impl Inner {
             active: false,
             streams: SnowStreams::default(),
             panel_closing: false,
+            bank: dock_drag::Bank::default(),
             watchdog: InteractiveWatchdog::default(),
             blurred: Arc::new(AtomicBool::new(false)),
             bound: None,
@@ -577,6 +604,7 @@ impl Inner {
     fn clear_trail(&mut self, force: bool) {
         self.trail.pending_move = None;
         self.trail.pending_click = None;
+        self.trail.held_click = None;
         self.trail.epoch = self.trail.epoch.wrapping_add(1);
         self.last_pointer = None;
         if self.trail.activity.take().is_some() || force {
@@ -623,6 +651,7 @@ impl Inner {
             || (self.trail.config.enabled && self.config.hide_from_screen_capture);
         self.screen_capture_hide.effective = false;
         self.capture_failure = true;
+        dock_drag::cancel(self);
         self.clear_trail(self.trail.config.enabled);
         #[cfg(target_os = "windows")]
         {
@@ -639,6 +668,7 @@ impl Inner {
         config.enabled = false;
         let mut reset = Self::new(config);
         reset.trail.cursor_theme = self.trail.cursor_theme;
+        reset.trail.cursor_px = self.trail.cursor_px;
         reset.trail.pet_theme = self.trail.pet_theme;
         reset.trail.config = CursorTrailConfig { enabled: false, ..self.trail.config };
         reset.generation = self.generation.wrapping_add(1);
@@ -1041,6 +1071,7 @@ pub(crate) fn canonical_action(action: &str) -> Option<&'static str> {
         "reset_snow" => Some("reset_snow"),
         "plow_now" => Some("plow_now"),
         "reindeer_now" => Some("reindeer_now"),
+        "snow_buddy_now" => Some("snow_buddy_now"),
         "shake_trees" => Some("shake_trees"),
         "build_snowman" => Some("build_snowman"),
         "snow_workshop" => Some("snow_workshop"),
@@ -1183,7 +1214,7 @@ fn apply_json_field(cfg: &mut SnowSceneConfig, key: &str, value: &Value) {
         }
         "reindeerIntervalSec" => {
             if let Some(n) = value.as_f64() {
-                cfg.reindeer_interval_sec = clamp_i32(n, 60, 3600, 600);
+                cfg.reindeer_interval_sec = clamp_i32(n, 60, 3600, 300);
             }
         }
         "santaWithReindeer" => {
@@ -1285,7 +1316,7 @@ pub(crate) fn apply_patch(base: &SnowSceneConfig, patch: &SnowSceneConfigPatch) 
         cfg.plow_speed_scale = clamp_f64(n, 0.5, 2.2, 1.0);
     }
     if let Some(n) = patch.reindeer_interval_sec {
-        cfg.reindeer_interval_sec = clamp_i32(n, 60, 3600, 600);
+        cfg.reindeer_interval_sec = clamp_i32(n, 60, 3600, 300);
     }
     if let Some(flag) = patch.santa_with_reindeer {
         cfg.santa_with_reindeer = flag;
@@ -1974,6 +2005,7 @@ enum ReleaseKind {
 
 fn release_interactive(inner: &mut Inner, kind: ReleaseKind, now: Instant) -> bool {
     let before = inner.watchdog.interactive || inner.watchdog.capture;
+    if !matches!(kind, ReleaseKind::Deadline) { dock_drag::cancel(inner); }
     match kind {
         ReleaseKind::Escape => inner.watchdog.on_esc(now),
         ReleaseKind::Blur => inner.watchdog.on_blur(),
@@ -2041,6 +2073,7 @@ fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
                 break;
             }
             inner.config.enabled || inner.trail.pending_move.is_some() || inner.trail.pending_click.is_some()
+                || inner.trail.held_click.is_some()
                 || inner.trail.activity.is_some()
         };
         if checking {
@@ -2050,6 +2083,13 @@ fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
         }
         check_interaction(&app, &state, gen, true);
         process_trail_input(&state, gen, &privacy, Instant::now());
+        dock_drag::drain(
+            &state, gen, &privacy, Instant::now(), crate::input::dock_primary_held,
+            #[cfg(target_os = "windows")]
+            |(x, y)| crate::input::dock_background(x, y),
+            #[cfg(target_os = "macos")]
+            |_| true,
+        );
     }
 }
 
@@ -2192,6 +2232,7 @@ fn end_overlay<R: tauri::Runtime, W: OverlayWindow>(
         };
     };
     TRAIL_INPUT_ENABLED.store(false, Ordering::Release);
+    dock_drag::set_lane(None);
     *GUARD_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
     *POLL_THREAD.lock().unwrap_or_else(|err| err.into_inner()) = None;
     let closed = retire_overlay(app, life, created_generation, reason != EndReason::Destroyed);
@@ -2536,6 +2577,7 @@ fn commit_shared_lifecycle<W: OverlayWindow>(
                 inner.watchdog.release();
                 inner.trail.display_switch = None;
             }
+            dock_drag::cancel(&mut inner);
             inner.config = next;
             inner.trail.config = next_trail;
             if retry_capture || disabling {
@@ -2637,6 +2679,7 @@ fn env_event(inner: &Inner, sample: &PlatformSample) -> SnowEnvEvent {
     let effective =
         inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
     SnowEnvEvent {
+        reduced_motion: sample.reduced_motion,
         fullscreen_active: sample.fullscreen,
         battery_saver_active: sample.battery_saver,
         effective_save_battery: effective,
@@ -2646,6 +2689,7 @@ fn env_event(inner: &Inner, sample: &PlatformSample) -> SnowEnvEvent {
         platform: platform_name().to_string(),
         surface_count: sample.windows.len(),
         dock_detected: sample.dock.is_some(),
+        dock_playable: inner.bound.as_ref().is_some_and(|h| dock_drag::supported(h, sample)),
     }
 }
 
@@ -2722,6 +2766,7 @@ fn empty_env(inner: &Inner) -> SnowEnvironmentDto {
         platform: platform_name().to_string(),
         surface_count: 0,
         dock_detected: false,
+        dock_playable: false,
         screen_w: 0.0,
         screen_h: 0.0,
         scale_factor: 1.0,
@@ -2749,6 +2794,7 @@ fn environment_from(
         platform: platform_name().to_string(),
         surface_count: sample.windows.len(),
         dock_detected: sample.dock.is_some(),
+        dock_playable: dock_drag::supported(host, sample),
         screen_w: host.screen_w,
         screen_h: host.screen_h,
         scale_factor: host.scale,
@@ -3077,6 +3123,12 @@ impl Inner {
         let before_capture = self.watchdog.capture;
         let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
         let switched = self.foreground.update(sample.foreground);
+        if switched || host_changed || capture_area_changed || sample.fullscreen || !sample.measured_bank
+            || self.last_sample.dock != sample.dock || self.last_sample.occluders != sample.occluders
+        {
+            dock_drag::cancel(self);
+        }
+        self.bank.sampled = Some(now);
         if switched || host_changed || sample.fullscreen || self.watchdog.capture {
             self.surfaces.title_grip = None;
         }
@@ -3111,6 +3163,7 @@ impl Inner {
             capture: self.watchdog.capture,
             surfaces: self.last_sample.windows.len() as u32,
             dock: self.last_sample.dock.is_some(),
+            dock_playable: self.bound.as_ref().is_some_and(|h| dock_drag::supported(h, &self.last_sample)),
         };
         let emit_env = self.last_env.replace(sig) != Some(sig);
         TickOutcome {
@@ -3259,6 +3312,7 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
             return;
         }
         let outcome = inner.accept_sample(host, sample, Instant::now(), geometry_ms());
+        dock_drag::set_lane(Some(&inner));
         let overlay = outcome.surfaces.as_ref().and_then(|_| inner.streams.overlay.clone());
         (outcome, overlay)
     };
@@ -3277,6 +3331,7 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrailInput {
+    bank: bool,
     shield_generation: u64,
     captured: Instant,
     wall_time: SystemTime,
@@ -3301,13 +3356,21 @@ type TrailCaptureFocus = crate::focus_policy::CaptureFocus;
 type TrailCaptureFocus = ();
 
 pub(crate) fn capture_trail_input(bridge: &BridgeState, kind: PointerEventKind) -> Option<TrailInput> {
+    // A cursor polling fallback is movement only, never evidence of a held button.
+    capture_overlay_input(bridge, kind, false, 0., 0.)
+}
+
+pub(crate) fn capture_overlay_input(
+    bridge: &BridgeState, kind: PointerEventKind, left: bool, x: f64, y: f64,
+) -> Option<TrailInput> {
+    let bank = left && dock_drag::interested(x, y);
     #[cfg(target_os = "windows")]
     let capture_focus = crate::input::trail_capture_focus;
     #[cfg(target_os = "macos")]
     let capture_focus = || (!crate::input::is_secure_input()).then_some(());
     capture_trail_input_with(
-        bridge, kind, TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
-    )
+        bridge, kind, bank || TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
+    ).map(|input| TrailInput { bank, ..input })
 }
 
 fn capture_trail_input_with(
@@ -3328,6 +3391,7 @@ fn capture_trail_input_with(
     #[cfg(target_os = "macos")]
     capture_focus()?;
     let stamp = TrailInput {
+        bank: false,
         shield_generation,
         captured: Instant::now(),
         wall_time: SystemTime::now(),
@@ -3341,6 +3405,7 @@ fn capture_trail_input_with(
 pub(crate) fn clear_private_trail(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<SnowState>>() {
         let mut inner = lock(&state);
+        dock_drag::cancel(&mut inner);
         if inner.trail.config.enabled {
             inner.gate_trail(false);
         }
@@ -3406,6 +3471,12 @@ fn process_trail_input(state: &SnowState, gen: u64, privacy: &TrailPrivacy<'_>, 
         if !inner.session_live(gen) || !inner.trail.config.enabled {
             return;
         }
+        // No promotion of old input: a hold must expire even if the mouse never moves.
+        if inner.trail.held_click.as_ref().is_some_and(|c| {
+            now.saturating_duration_since(c.stamp.captured) >= TRAIL_INPUT_FRESHNESS
+        }) {
+            inner.trail.held_click = None;
+        }
         let click_ready = inner.trail.pending_click.as_ref().is_some_and(|click| {
             now.saturating_duration_since(click.queued) >= TRAIL_CLICK_SETTLE
         });
@@ -3414,7 +3485,8 @@ fn process_trail_input(state: &SnowState, gen: u64, privacy: &TrailPrivacy<'_>, 
         } else {
             inner.trail.pending_move.take()
         };
-        let waiting = pending.as_ref().or(inner.trail.pending_click.as_ref());
+        let waiting = pending.as_ref().or(inner.trail.pending_click.as_ref())
+            .or(inner.trail.held_click.as_ref());
         if waiting.is_none() && !inner.trail.activity.is_some_and(|at| {
             now.saturating_duration_since(at) < TRAIL_IDLE
         }) {
@@ -3483,7 +3555,14 @@ fn take_pointer(inner: &mut Inner, x: f64, y: f64, inside: bool) -> Option<SnowP
 }
 
 fn pointer_due(inner: &Inner, x: f64, y: f64, now: u64) -> bool {
-    let gap = inner.mode().pointer_gap_ms(save_battery_active(inner));
+    // macOS has already coalesced moves at the input tap. A second 33/50 ms
+    // cutoff can discard the *last* approach to a small snow target. No
+    // additional sampling, and a press still never acts as a movement.
+    let gap = if cfg!(target_os = "macos") && inner.config.enabled && inner.watchdog.interactive {
+        0
+    } else {
+        inner.mode().pointer_gap_ms(save_battery_active(inner))
+    };
     now.saturating_sub(inner.last_pointer_ms) >= gap
         && !inner.last_pointer.is_some_and(|(prev_x, prev_y)| {
             (x - prev_x).abs() < 0.5 && (y - prev_y).abs() < 0.5
@@ -3532,9 +3611,12 @@ fn publish_trail_click(
     if point_inside(host, x, y) {
         if let Some(event) = PointerClick::new(x, y, host.screen_w, host.screen_h, button) {
             // Recheck after the target has had time to receive the button-down and update focus.
-            inner.trail.pending_click = Some(PendingTrailInput {
-                event: TrailEvent::Click(event), stamp, queued: now,
-            });
+            let press = PendingTrailInput { event: TrailEvent::Click(event), stamp, queued: now };
+            if button == PointerButton::Primary {
+                inner.trail.held_click = Some(press);
+            } else {
+                inner.trail.pending_click = Some(press);
+            }
             wake_worker(&GUARD_THREAD);
         }
     }
@@ -3591,6 +3673,26 @@ fn publish_pointer_move(
     }
 }
 
+// Left-button click effects are release-confirmed. Inspect travel before the move
+// throttle, including out-and-back drags. Only the original down point & privacy
+// stamp can be emitted; neither the release location nor a drag path leaves Rust.
+fn check_trail_press(inner: &mut Inner, kind: PointerEventKind, x: f64, y: f64, now: Instant) {
+    let Some(press) = inner.trail.held_click else { return };
+    let still = inner.bound.as_ref().is_some_and(|host| {
+        let TrailEvent::Click(start) = press.event else { return false };
+        let (lx, ly) = pointer_local(x, y, host);
+        point_inside(host, lx, ly) && (lx - start.x).hypot(ly - start.y) < 3.0
+    });
+    if !still || matches!(kind, PointerEventKind::Down(_))
+        || now.saturating_duration_since(press.stamp.captured) >= TRAIL_INPUT_FRESHNESS
+    {
+        inner.trail.held_click = None;
+    } else if matches!(kind, PointerEventKind::Up(PointerButton::Primary)) {
+        inner.trail.pending_click = inner.trail.held_click.take();
+        wake_worker(&GUARD_THREAD);
+    }
+}
+
 fn route_overlay_pointer(
     inner: &mut Inner,
     privacy: &TrailPrivacy<'_>,
@@ -3601,6 +3703,7 @@ fn route_overlay_pointer(
     now: Instant,
 ) -> bool {
     if !inner.active || !x.is_finite() || !y.is_finite() {
+        dock_drag::cancel(inner);
         return false;
     }
     // Keep the Windows capture watchdog independent of what can be published to the overlay.
@@ -3611,6 +3714,8 @@ fn route_overlay_pointer(
     }).is_some_and(|(lx, ly, inside)| release_at_exclusion(inner, lx, ly, inside));
     #[cfg(target_os = "macos")]
     let released = false;
+    dock_drag::route(inner, kind, x, y, stamp, now);
+    check_trail_press(inner, kind, x, y, now);
     match kind {
         PointerEventKind::Move => publish_pointer_move(inner, privacy, x, y, stamp, now),
         PointerEventKind::Down(button) => publish_trail_click(inner, privacy, x, y, stamp, button, now),
@@ -3669,12 +3774,13 @@ pub fn on_global_escape(app: &AppHandle) {
     }
 }
 
-pub(crate) fn update_trail_theme(app: &AppHandle, cursor: bool, id: Option<&str>) {
+pub(crate) fn update_trail_theme(app: &AppHandle, cursor: bool, id: Option<&str>, px: Option<u32>) {
     let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
     let mut inner = lock(&state);
     let theme = id.and_then(TrailTheme::built_in);
     if cursor {
         inner.trail.cursor_theme = theme;
+        inner.trail.cursor_px = theme.and(px).map(|n| n.clamp(32, 144));
     } else {
         inner.trail.pet_theme = theme;
     }
@@ -4029,6 +4135,14 @@ pub(crate) fn snow_action(
     let name = canonical_action(&action).ok_or_else(|| format!("unknown snow action: {action}"))?;
     let (gen, active) = {
         let inner = lock(&state);
+        if name == "snow_buddy_now"
+            && (inner.watchdog.interactive || inner.last_sample.fullscreen
+                || inner.last_sample.reduced_motion || save_battery_active(&inner)
+                || inner.capture_failure || inner.fs_hidden || inner.streams.overlay.is_none()
+                || inner.surfaces.last.is_none())
+        {
+            return Ok(false);
+        }
         if name == "snow_workshop" && !workshop_ready(&inner) {
             return Ok(false);
         }
@@ -4106,6 +4220,7 @@ async fn update_interaction(
         let now = Instant::now();
         let preempted = preempt_interaction(&mut inner, now);
         let visible = !inner.fs_hidden && !inner.capture_failure;
+        if enabled.is_some() { dock_drag::cancel(&mut inner); }
         let can_arm = visible
             && !inner.last_sample.fullscreen
             && may_reset_interactive_deadline(caller.label(), enabled == Some(true));
@@ -4247,6 +4362,7 @@ mod tests {
 
         fn stamp(&self, now: Instant) -> TrailInput {
             TrailInput {
+                bank: false,
                 shield_generation: self.bridge.shield_generation(),
                 captured: now,
                 wall_time: SystemTime::now(),
@@ -4276,6 +4392,7 @@ mod tests {
         fn draw_ripple(&self, privacy: &TrailPrivacy<'_>, now: Instant) -> Instant {
             let [_, down, ..] = platform_pointer_kinds();
             self.route(privacy, down, Some(self.stamp(now)), now);
+            self.route(privacy, PointerEventKind::Up(PointerButton::Primary), None, now);
             self.tick(privacy, now);
             assert!(self.drain().is_empty(), "no click or move before the click settles");
             let settled = now + TRAIL_CLICK_SETTLE;
@@ -4286,6 +4403,227 @@ mod tests {
             settled
         }
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn snow_play_delivers_the_last_hover_before_a_press_without_a_second_throttle() {
+        for save in [false, true] {
+            let f = PointerRouteFixture::new(true, false, false);
+            let [mv, down, ..] = platform_pointer_kinds();
+            let privacy = f.open();
+            let now = Instant::now();
+            let prepare = |active| {
+                let mut inner = lock(&f.state);
+                inner.config.save_battery = save;
+                if active { inner.watchdog.arm(now); }
+                inner.last_pointer = Some((25., 62.));
+                inner.last_pointer_ms = now_ms().saturating_sub(16);
+                assert_eq!(pointer_due(&inner, 25., 30., inner.last_pointer_ms + 16), active);
+            };
+            prepare(false);
+            prepare(true);
+            f.route(&privacy, mv, None, now);
+            f.route(&privacy, down, None, now);
+            let received = f.drain();
+            assert_eq!(received.len(), 1, "last admitted macOS hover must reach the snow WebView");
+            assert_eq!(received[0]["type"], "pointer");
+            assert_eq!(received[0]["payload"]["y"], 30.0);
+            f.route(&privacy, mv, None, now);
+            assert!(f.drain().is_empty(), "identical locations never repeat");
+            assert!(!lock(&f.state).watchdog.capture, "only WebView hit testing can request capture");
+        }
+    }
+
+    // Exercise the same stamped native route and targeted channel used by the
+    // worker, in scaled coordinates, without an OS hook or touching the desktop.
+    fn bank_fixture(trail: bool) -> PointerRouteFixture {
+        let f = PointerRouteFixture::new(true, trail, true);
+        {
+            let mut i = lock(&f.state);
+            let host = test_host();
+            let mut sample = PlatformSample { measured_bank: true, ..Default::default() };
+            sample.dock = Some(SnowDockDto {
+                x: 280., y: 875., w: 760., h: 75., bottom_gap: 6., corner_radius: 16., side: DockSide::Bottom,
+            });
+            i.accept_sample(host, sample, Instant::now(), 1);
+        }
+        f
+    }
+
+    impl PointerRouteFixture {
+        fn bank(&self, kind: PointerEventKind, x:f64, y:f64, left:bool) {
+            let mut i = lock(&self.state);
+            let h = i.bound.as_ref().unwrap();
+            let (x,y) = if cfg!(target_os="macos") {
+                (h.logical_x + x, h.logical_y + y)
+            } else {
+                (h.phys_x + h.scale*x, h.phys_y + h.scale*y)
+            };
+            let now = Instant::now();
+            let stamp = TrailInput { bank: left, ..self.stamp(now) };
+            route_overlay_pointer(&mut i,&self.open(),kind,x,y,Some(stamp),now);
+        }
+
+        fn flush_bank(&self) -> Vec<Value> {
+            dock_drag::drain(&self.state,0,&self.open(),Instant::now(),||true,|_|true);
+            assert!(!lock(&self.state).watchdog.capture);
+            assert!(!lock(&self.state).watchdog.interactive);
+            self.drain().into_iter().filter(|v|v["type"]=="dockStroke").collect()
+        }
+    }
+
+    #[test]
+    fn bottom_bank_needs_primary_drag_and_never_arms_or_clicks_twice() {
+        for trail in [false,true] {
+            let f = bank_fixture(trail);
+            let [mv,down,right,up,..] = platform_pointer_kinds();
+            for (kind,left) in [(mv,false),(right,false),(mv,true),(down,true),(mv,false),(mv,true),(down,true),(up,false)] {
+                f.bank(kind,400.,871.,left);
+                assert!(f.flush_bank().is_empty());
+            }
+            // Settle the preceding unrelated test click before trying a drag.
+            f.tick(&f.open(), Instant::now() + TRAIL_CLICK_SETTLE);
+            f.drain();
+            f.bank(down,420.,871.,true);
+            f.bank(mv,422.,871.,true);
+            assert!(f.flush_bank().is_empty());
+            f.bank(mv,427.,871.,true);
+            f.bank(mv,451.,870.,true);
+            let first=f.flush_bank();
+            assert_eq!(first.len(),1);
+            assert_eq!(first[0]["payload"]["start"],json!([420.,871.]));
+            assert_eq!(first[0]["payload"]["point"],json!([451.,870.]));
+            for x in [480.,470.,508.,510.] {
+                f.bank(mv,x,871.,true);
+                let v=f.flush_bank();
+                assert_eq!(v.len(),1);
+                assert!(v[0]["payload"]["start"].is_null());
+            }
+            f.bank(up,510.,871.,false);
+            let end=f.flush_bank();
+            assert_eq!(end.len(),1);
+            assert!(end[0]["payload"].is_null());
+            f.bank(mv,533.,871.,true);
+            assert!(f.flush_bank().is_empty());
+            let i=lock(&f.state);
+            assert!(i.trail.held_click.is_none() && i.trail.pending_click.is_none());
+            assert!(native_state(&i,0).unwrap().ignore_cursor);
+        }
+    }
+
+    #[test]
+    fn bottom_bank_fails_closed_across_a_rapid_boundary_and_stale_or_private_input() {
+        let [mv,down,right,up,..] = platform_pointer_kinds();
+        for case in 0..19 {
+            let f=bank_fixture(false);
+            f.bank(down,400.,871.,true);
+            f.bank(mv,418.,871.,true);
+            match case {
+                0=>f.bank(mv,422.,875.,true),
+                1=>f.bank(mv,284.,871.,true),
+                2=>f.bank(mv,425.,800.,true),
+                3=>f.bank(mv,620.,870.,true),
+                4=>f.bank(right,418.,871.,false),
+                5=>f.bank(up,418.,871.,false),
+                6=>f.bank(mv,422.,871.,false),
+                7=>lock(&f.state).bank.sampled=Some(Instant::now()-Duration::from_millis(250)),
+                8=>lock(&f.state).last_sample.fullscreen=true,
+                9=>lock(&f.state).last_sample.measured_bank=false,
+                10=>lock(&f.state).last_sample.dock.as_mut().unwrap().side=DockSide::Right,
+                11=>lock(&f.state).fs_hidden=true,
+                12=>lock(&f.state).capture_failure=true,
+                13=>lock(&f.state).config.snowballs_enabled=false,
+                14=>lock(&f.state).config.snow_on_dock=false,
+                15=>lock(&f.state).last_sample.interaction_exclusions.push(SnowRect{x:409.,y:865.,w:1.,h:20.}),
+                16=>lock(&f.state).last_sample.occluders.push(SnowOccluderDto{z_order:0,x:409.,y:865.,w:1.,h:20.}),
+                17=>{f.bridge.set_privacy(None,true); f.bridge.set_privacy(None,false);},
+                _=>lock(&f.state).last_sample.reduced_motion=true,
+            }
+            assert!(f.flush_bank().is_empty(),"case {case}");
+            f.bank(mv,430.,871.,true);
+            assert!(f.flush_bank().is_empty(),"no re-entry {case}");
+        }
+    }
+
+    #[test]
+    fn bottom_bank_allows_stable_external_focus_after_one_shot_blur() {
+        let [mv, down, _, up, ..] = platform_pointer_kinds();
+        for power in [false, true] {
+            let f = bank_fixture(false);
+            let sample = |pid| {
+                let mut s = lock(&f.state).last_sample.clone();
+                s.foreground = Foreground { pid, window: pid as u64 };
+                s.interaction_exclusions.clear();
+                s
+            };
+            {
+                let outside = sample(120);
+                let mut i = lock(&f.state);
+                i.config.save_battery = power;
+                i.accept_sample(test_host(), outside, Instant::now(), 2);
+                assert!(env_event(&i, &i.last_sample).dock_playable);
+                i.blurred.store(true, Ordering::SeqCst);
+            }
+            f.bank(down, 402., 871., true);
+            f.bank(mv, 415., 871., true);
+            assert!(f.flush_bank().is_empty());
+            // The overlay lost focus, not the panel. Consume the edge once.
+            let _ = preempt_interaction(&mut lock(&f.state), Instant::now());
+            let interval = current_interval(&f.state, 0, Instant::now()).unwrap();
+            assert!(interval <= Duration::from_millis(if power { 83 } else { 50 }));
+            for n in 0..6 {
+                let outside = sample(120);
+                {
+                    let mut i = lock(&f.state);
+                    let now = Instant::now();
+                    i.accept_sample(test_host(), outside, now, 3+n);
+                    i.bank.sampled = Some(now - interval);
+                }
+                f.bank(down, 402., 871., true);
+                f.bank(mv, 430., 871., true);
+                assert_eq!(f.flush_bank().len(), 1);
+                f.bank(up, 430., 871., false);
+                assert!(f.flush_bank()[0]["payload"].is_null());
+            }
+            f.bank(down, 402., 871., true);
+            let switched = sample(121);
+            lock(&f.state).accept_sample(test_host(), switched, Instant::now(), 12);
+            f.bank(mv, 435., 871., true);
+            assert!(f.flush_bank().is_empty());
+            f.bank(down, 402., 871., true);
+            f.bank(mv, 445., 871., true);
+            assert_eq!(f.flush_bank().len(), 1);
+            let mut i = lock(&f.state);
+            i.last_sample.measured_bank = false;
+            let detail = environment_from(&test_host(), &i.last_sample, &i);
+            assert!(detail.dock_detected && !detail.dock_playable);
+        }
+    }
+
+    #[test]
+    fn bottom_bank_rechecks_during_the_slow_probe_and_preserves_explicit_play() {
+        let [mv,down,_,up,..] = platform_pointer_kinds();
+        for case in 0..5 {
+            let f=bank_fixture(false);
+            f.bank(down,400.,871.,true);
+            f.bank(mv,418.,871.,true);
+            let mut p=f.open();
+            if case==1 {p.uia_blocked=&||true;}
+            if case==2 {p.fullscreen=&|_|true;}
+            dock_drag::drain(&f.state,0,&p,Instant::now(),|| case!=0,|_|{
+                if case==3 {f.bank(up,418.,871.,false);}
+                case!=4
+            });
+            assert!(f.flush_bank().is_empty());
+            lock(&f.state).watchdog.arm(Instant::now());
+            f.bank(down,400.,871.,true);
+            f.bank(mv,418.,871.,true);
+            dock_drag::drain(&f.state,0,&p,Instant::now(),||panic!("explicit play entered bank"),|_|true);
+            assert!(lock(&f.state).watchdog.interactive);
+            assert!(f.drain().iter().all(|v|v["type"]!="dockStroke"));
+        }
+    }
+
 
     fn platform_pointer_kinds() -> [PointerEventKind; 5] {
         #[cfg(target_os = "macos")]
@@ -4315,6 +4653,7 @@ mod tests {
             fixture.route(&privacy, kind, Some(fixture.stamp(now)), now);
             fixture.tick(&privacy, now);
         }
+        fixture.route(&privacy, PointerEventKind::Up(PointerButton::Primary), None, now);
         fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
         let events = fixture.drain();
         if blocked {
@@ -4357,6 +4696,9 @@ mod tests {
             assert!(fresh.is_some(), "{control}: fresh {kind:?} should be stamped on the same HWND");
             let now = Instant::now();
             fixture.route(&privacy, kind, fresh, now);
+            if kind == left_down {
+                fixture.route(&privacy, PointerEventKind::Up(PointerButton::Primary), None, now);
+            }
             fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
             let events = fixture.drain();
             assert_eq!(events.len(), 1, "{control}: {kind:?}");
@@ -4466,6 +4808,47 @@ mod tests {
         fixture.route(&privacy, movement, stamp, now);
         fixture.tick(&privacy, now);
         assert_eq!(fixture.drain()[0]["type"], "pointer");
+    }
+
+    #[test]
+    fn click_reaction_requires_a_fresh_short_press_and_no_drag_even_if_it_returns() {
+        let [movement, down, right, up, ..] = platform_pointer_kinds();
+        for case in ["held", "drag", "teleport", "shield", "stale", "secondary", "tap"] {
+            let fixture = PointerRouteFixture::new(false, true, true);
+            let privacy = fixture.open();
+            let now = Instant::now();
+            let stamp = Some(fixture.stamp(now));
+            fixture.route(&privacy, if case == "secondary" { right } else { down }, stamp, now);
+            fixture.tick(&privacy, now + TRAIL_CLICK_SETTLE);
+            if case == "secondary" {
+                assert_eq!(fixture.drain()[0]["payload"]["button"], "secondary");
+                continue;
+            }
+            assert!(fixture.drain().is_empty(), "hold is not a click");
+            if case == "drag" || case == "teleport" {
+                let mut inner = lock(&fixture.state);
+                let host = inner.bound.as_ref().unwrap();
+                #[cfg(target_os = "macos")]
+                let (x, y) = (host.logical_x + 29.0, host.logical_y + 30.0);
+                #[cfg(target_os = "windows")]
+                let (x, y) = (host.phys_x + 29.0 * host.scale, host.phys_y + 30.0 * host.scale);
+                let kind = if case == "drag" { movement } else { up };
+                check_trail_press(&mut inner, kind, x, y, now + TRAIL_CLICK_SETTLE);
+            }
+            if case == "shield" {
+                fixture.bridge.set_privacy(None, true);
+                fixture.bridge.set_privacy(None, false);
+            }
+            let end = now + Duration::from_millis(if case == "stale" { 300 } else { 90 });
+            if case != "held" {
+                fixture.route(&privacy, up, None, end);
+            }
+            fixture.tick(&privacy, end);
+            let count = fixture.drain().iter().filter(|event| event["type"] == "pointerClick").count();
+            assert_eq!(count, usize::from(case == "tap"), "{case}");
+            fixture.tick(&privacy, now + Duration::from_millis(400));
+            assert!(lock(&fixture.state).trail.held_click.is_none());
+        }
     }
 
     #[test]
@@ -5549,12 +5932,27 @@ mod tests {
         assert!(cfg.auto_clear);
         assert_eq!(cfg.plow_style, 0);
         assert_eq!(cfg.plow_speed_scale, 1.0);
-        assert_eq!(cfg.reindeer_interval_sec, 600);
+        assert_eq!(cfg.reindeer_interval_sec, 300);
         assert!(cfg.santa_with_reindeer);
         assert!(cfg.snowballs_enabled);
         assert_eq!(cfg.audio_volume, 0.45);
         assert!(!cfg.save_battery);
         assert!(cfg.auto_battery_saver);
+    }
+
+    #[test]
+    fn sleigh_default_is_five_minutes_without_rewriting_existing_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snow-scene.json");
+        for interval in [300, 600, 1200, 2400] {
+            let json = json!({"reindeerIntervalSec": interval});
+            std::fs::write(&path, json.to_string()).unwrap();
+            let saved = load_config_at(&path);
+            assert_eq!(saved.reindeer_interval_sec, interval);
+            assert_eq!(apply_patch(&saved, &SnowSceneConfigPatch::default()).reindeer_interval_sec, interval);
+        }
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(load_config_at(&path).reindeer_interval_sec, 300);
     }
 
     #[test]
@@ -5807,6 +6205,7 @@ mod tests {
             "reset_snow",
             "plow_now",
             "reindeer_now",
+            "snow_buddy_now",
             "shake_trees",
             "build_snowman",
             "snow_workshop",

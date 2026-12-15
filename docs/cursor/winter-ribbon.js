@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // VibePaw · input-driven cursor preview. Does not listen outside the provided canvas.
+import { paintWinterStrike } from "./winter-strike.js";
 import { nativeLoop } from "./cursor-kit.js";
 import { drawNaiwa } from "./naiwa-renderer.js";
 import { drawHelloKitty } from "./hellokitty-renderer.js";
@@ -202,6 +203,28 @@ export function createDuo(theme) {
   return Object.freeze({ input, draw, snapshot, reset });
 }
 
+// Local preview only. Absolute times start at a recognised short release. No
+// click state or decorative layer is baked into an installed cursor resource.
+export function winterPose(theme, ageMs) {
+  const santa = theme === "naiwa";
+  const t = Number.isFinite(ageMs) && ageMs >= 0 ? ageMs : Infinity;
+  const beat = (start, crest, until, end) => smooth(start, crest, t) * (1 - smooth(until, end, t));
+  const load = beat(0, 87, 108, 198);
+  const lift = santa ? beat(112, 215, 224, 335) : beat(104, 203, 225, 350);
+  const land = santa ? beat(271, 341, 345, 459) : beat(278, 358, 364, 468);
+  const press = beat(0, 59, 112, 192);
+  const sweep = beat(116, 215, 246, 374);
+  const turn = beat(42, 138, 159, 302);
+  return {
+    load, lift, land, press, sweep, turn,
+    strike: 1 - smooth(42, 113, t), travel: smooth(0, 110, t),
+    warmth: 1 - smooth(112, 213, t),
+    dx: santa ? -8.2 * load + 9.6 * lift - 2.7 * land : -6.2 * load + 9.4 * lift - 2.2 * land,
+    dy: santa ? 6.5 * load - 14.6 * lift + 3.3 * land : 3.2 * load - 11.2 * lift + 2.7 * land,
+    roll: santa ? -.315 * load + .245 * lift - .083 * land : -.24 * load + .287 * lift - .092 * land,
+  };
+}
+
 function makePaint(i) {
   let g, motion;
 
@@ -257,10 +280,11 @@ function makePaint(i) {
       g.restore();
     }
   }
-  function cane() {
-    // A short metal ferrule is at the cursor's fixed origin. The crook sits behind it.
-    const outer =
+  // A short metal ferrule is at the cursor's fixed origin. The crook sits behind it.
+    const caneOutline =
       "M0 0 Q-6 0 -6 5 L-6 48 C-6 62 2 72 13 72 C24 72 31 64 31 53 C31 46 27 43 23 43 C20 43 18 45 18 48 L18 54 Q18 60 13 60 C8 60 6 55 6 48 L6 5 Q6 0 0 0 Z";
+  function cane() {
+    const outer = caneOutline;
     fill(
       outer,
       grad(-8, 4, 27, 68, [
@@ -335,9 +359,10 @@ function makePaint(i) {
     );
     line("M-3 3 Q0 1.4 3 3 M-4.6 6 Q0 7.3 4.6 6", "#fff0ba", 0.64);
   }
-  function wand() {
-    const outline =
+  const wandOutline =
       "M0 0 L5 14 L18 15 L8 23 L11 34 L3.8 30 L4.1 65 Q3.8 70 0 71 Q-3.8 70 -4.1 65 L-3.8 30 L-11 34 L-8 23 L-18 15 L-5 14 Z";
+  function wand() {
+    const outline = wandOutline;
     fill(
       outline,
       grad(-12, 6, 14, 54, [
@@ -1393,6 +1418,88 @@ function makePaint(i) {
     } else line("M-1.1 -1.31 q1 .14 1.18 .71", shade, 0.52);
     g.restore();
   }
+  // Separate poses and fixed geometry allow an A/B with the tiny prop reaction
+  // switched off. Neither the feet nor the pointing hand are a second stamp.
+  function playPair(i) {
+    const { layer, detail, pose } = motion.duet;
+    const { load, lift, land, press, sweep, turn, dx, dy, roll } = pose;
+    const santa = i === 1, a = rawTouch[i], s = santa ? .63 : .61;
+    if (layer === "actor" || layer === "both") {
+      const cx = a.x + 26.32 + dx - 1.45 * motion.fx;
+      const cy = a.y - 2.72 + dy - 1.25 * motion.fy - (santa ? 0 : 6.2);
+      const rot = roll - .09 * motion.fx;
+      // The arm follows the animated shoulder, but its end touches the actual
+      // inside edge of the handle. After impact the elbow folds into the jump.
+      const ax = santa ? -14.5 : -12.6, ay = santa ? 14 : 20.8;
+      const sx = cx + s * (ax * Math.cos(rot) - ay * Math.sin(rot));
+      const sy = cy + s * (ax * Math.sin(rot) + ay * Math.cos(rot));
+      const px = a.x + 6.35 - (santa ? 5.9 : 5.1) * press + (santa ? 6.6 : 3.7) * lift + 1.25 * sweep;
+      const py = a.y + 3.28 + (santa ? 4.05 : 1.28) * press - (santa ? 15 : 14.2) * lift - 3.1 * sweep;
+      reach(i, px, py, sx, sy, press);
+      if (santa) {
+        const eyes = load > .82 ? "closed" : lift > .28 ? "wide" : land > .48 ? "happy" : "open";
+        drawNaiwa(g, {
+          cx, cy, s, rot, armL: null, armR: .59 + .52 * load + 1.54 * sweep, armRLen: 12,
+          legPose: lift > .25 ? "hop" : load > .15 ? "stepA" : land > .06 ? "stepB" : "stand",
+          lookX: -.95, lookY: .27 + .4 * press - 1.15 * lift,
+          hatSway: .68 * load - .8 * sweep + .42 * land,
+          hatSquash: .64 * load + .32 * land, beardPuff: .92 * lift,
+          mouth: lift > .18 ? "o" : "flat", eyeL: eyes, eyeR: eyes,
+          squash: 1.8 * load - lift + land,
+          sack: { x: 25 + 2 * turn, y: -5 + 5 * lift, s: .88, rot: .34 + .47 * turn - .24 * land },
+        });
+      } else {
+        drawHelloKitty(g, {
+          cx, cy, sx: s * (1 - .09 * turn + .06 * land), sy: s * (1 - .06 * load + .05 * lift),
+          rot, headRot: -.20 * turn + .075 * sweep, headY: 1.4 * load - 1.8 * sweep,
+          armL: "hidden", armR: sweep > .56 ? "up" : load > .28 ? "reachOut" : "down",
+          legPose: lift > .6 ? "sit" : load + lift + land > .08 ? "walk" : "tiptoe",
+          faceX: -.74 - 2.6 * turn, faceY: .3 + 1.6 * press - 2.7 * sweep,
+          bowRot: .52 + .38 * load - .38 * sweep + .11 * land,
+          eyeL: lift > .35 ? "happy" : "open",
+          eyeR: load > .62 ? "wink" : lift > .35 ? "happy" : "open",
+        });
+      }
+    }
+    if (layer === "anchor" || layer === "both") mark(variants[i], 0, 0, .82, false);
+    if (detail && (layer === "detail" || layer === "both")) {
+      shaftLight(santa, pose);
+      paintWinterStrike(g, santa, motion.duet.age, 1 / (santa ? .53 : .665), true, motion.duet.scale);
+    }
+  }
+
+  // Spark starts inside the fixed ferrule / star, then follows the centreline
+  // of the real shaft. The two clips keep its entire width inside the original
+  // silhouette and on the trailing side of (0,0), even at the leading cap.
+  function shaftLight(santa, { strike, travel, warmth }) {
+    if (warmth <= 0) return;
+    g.save();
+    g.beginPath(); g.rect(0, 0, 56, 56); g.clip();
+    g.rotate(-Math.PI * .185); g.scale(.82, .82);
+    g.clip(new Path2D(santa ? caneOutline : wandOutline));
+    if (strike > 0) {
+      g.save(); g.globalAlpha *= strike;
+      if (santa) {
+        fill("M0 0 L5 4 L5 8 Q0 10 -5 8 L-5 4Z", "#ffac29", null);
+        fill("M0 0 L3.3 5 Q0 9 -3.3 5Z", "#fffcec", null);
+      } else {
+        fill("M0 0 L4.8 14.2 L16 15.4 L6 22.5 L9.7 32 L0 26.6 L-9.7 32 L-6 22.5 L-16 15.4 L-4.8 14.2Z",
+          "#ffb33d", null);
+        fill("M0 0 L2.7 16.5 L10 17 L4 21 L6 27 L0 23 L-6 27 L-4 21 L-10 17 L-2.7 16.5Z",
+          "#fffce1", null);
+      }
+      g.restore();
+    }
+    const length = santa ? 86 : 45;
+    const shaft = santa ? "M0 0 V48 C0 60 5 66 13 66 C22 66 25 59 25 49" : "M0 0 V45";
+    g.globalAlpha *= warmth;
+    g.lineCap = "round";
+    g.setLineDash([7 + (length - 7) * travel, 200]);
+    line(shaft, santa ? "#ffb135" : "#ff9957", santa ? 7.8 : 5.8);
+    line(shaft, "#fffbd8", santa ? 3.55 : 2.81);
+    g.restore();
+  }
+
   function normalPair(i, u, vel = 0) {
     const h = handPhysics(i),
       s = [0.63, 0.63, 0.61][i];
@@ -1455,6 +1562,7 @@ function makePaint(i) {
         eyeL: blink ? "closed" : "open",
         eyeR: blink ? "closed" : react ? "happy" : "open",
       });
+    if (motion.companionOnly) return;
     // Render the approved object above the fingers. Only the existing leaf, candy highlight and bow respond.
     const pulse = clamp(h.age / 0.122);
     flick = Math.sin(pulse * Math.PI * 2.08) * (1 - pulse);
@@ -1784,7 +1892,8 @@ function makePaint(i) {
     g.lineJoin = "round";
     switch (j) {
       case 0:
-        normalPair(i, 0, speedWeight);
+        if (motion.duet) playPair(i);
+        else normalPair(i, 0, speedWeight);
         break;
       case 1: {
         // The raised index starts at (0,0); the thumb and all three other fingers are distinct.
@@ -1940,6 +2049,15 @@ function makePaint(i) {
     g = ctx;
     motion = dynamics(a, !!options.reduceMotion);
     motion.dark = options.dark !== false;
+    motion.companionOnly = options.companionOnly;
+    if (j === 0 && options.duetLayer && options.nativePhase === undefined) {
+      const age = motion.reduced ? Infinity : options.tapAgeMs;
+      motion.duet = {
+        age, scale,
+        layer: options.duetLayer, detail: options.propDetail !== false,
+        pose: winterPose(themes[i - 1], age),
+      };
+    }
     // Native themes have a finite eight-frame loop: idle motion belongs to
     // the character, never to the tip, press, drag, or contact animation.
     const loop =
@@ -1959,7 +2077,7 @@ function makePaint(i) {
       g.translate(x, y);
       if (!motion.reduced && options.trail !== false && (j === 0 || j === 6))
         streak(history, x, y, a.timeMs, j === 6, scale);
-      if (options.accent !== false && (j === 0 || j === 1)) tapAccent(x, y, scale);
+      if (!motion.duet && options.accent !== false && (j === 0 || j === 1)) tapAccent(x, y, scale);
       g.scale(z, z);
       paintState(j);
     } finally {

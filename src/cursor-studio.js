@@ -348,7 +348,7 @@ async function selectPack(packId) {
     if (gen !== loadGen) return;
     clearFrameCaches();
     activeDrawFrame = drawFn;
-    playground.setArtist(artist);
+    playground.setArtist(artist, next.id);
   } catch (error) {
     if (gen === loadGen) setFeedback("载入指针失败，请重新选择主题。", "err");
     return;
