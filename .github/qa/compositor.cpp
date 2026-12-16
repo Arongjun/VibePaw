@@ -94,7 +94,7 @@ static LRESULT CALLBACK paint(HWND w, UINT m, WPARAM a, LPARAM b) {
 }
 int main() {
     if(!env("GITHUB_ACTIONS","true") || !env("RUNNER_ENVIRONMENT","github-hosted") ||
-       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-retest"))
+       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-calibration"))
         return fail("not_disposable_ci");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     DWORD session=0;

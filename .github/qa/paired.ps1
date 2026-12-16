@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 $ErrorActionPreference = 'Stop'
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Only disposable QA runners are supported.' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-calibration') { throw 'Only disposable QA runners are supported.' }
 function Trial([int]$n,[int]$variant,[int]$saver) {
-  $exe = @("stable","candidate","six")[$variant]
+  if ($n -ne 1 -or $variant -ne 0 -or $saver -ne 0) { throw "Official reference only." }
+  $exe = "stable"
   $base = Join-Path $env:RUNNER_TEMP ("vp-isolated-{0}-{1}-{2}" -f $n,$variant,$saver)
   $settings = Join-Path $base '.config\vibepaw'
   $paths = @($settings,"$base\Local","$base\Roaming","$base\WebView2","$base\Temp")
@@ -27,12 +28,4 @@ function Trial([int]$n,[int]$variant,[int]$saver) {
   if (-not $p.WaitForExit(100000)) { $p.Kill($true); throw "Test timeout" }
   if ($p.ExitCode -ne 0) { throw "No valid result: $exe trial $n code $($p.ExitCode)" }
 }
-# Counterbalance startup/order effects. Never run both overlays simultaneously.
-foreach ($n in 1..5) {
-  $first=$n % 2
-  Trial $n $first 0
-  Trial $n (1-$first) 0
-}
-Trial 6 0 1
-Trial 6 1 1
-
+Trial 1 0 0

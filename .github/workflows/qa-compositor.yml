@@ -1,17 +1,17 @@
-name: Retest native desktop drag and visible snow
+name: Static ledge calibration on v1.9.7 (no release build)
 on:
   push:
-    branches: [qa/vibepaw-window-retest]
+    branches: [qa/vibepaw-window-calibration]
 permissions:
   contents: read
 concurrency:
-  group: disposable-windows-window-retest
+  group: disposable-windows-window-calibration
   cancel-in-progress: true
 jobs:
-  paired:
+  calibrate:
     if: github.repository == 'Arongjun/VibePaw'
     runs-on: windows-2025
-    timeout-minutes: 55
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -26,76 +26,31 @@ jobs:
           call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\compositor.cpp /Fe:probe.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib || exit /b 1
           cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\snow.cpp /Fe:measure.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib
-      - name: Require independent live DXGI compositor before building
+      - name: Require independent live DXGI compositor before calibration
         shell: pwsh
         run: |
           & .\probe.exe
           if ($LASTEXITCODE -ne 0) { throw "Insufficient real frames; test not run." }
-      - name: Verify true activation, OS title bar and moving GUI state before any build
-        shell: pwsh
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Require disposable GitHub VM.' }
-          $shell = New-Object -ComObject Shell.Application
-          try {
-            $shell.MinimizeAll()
-            Start-Sleep -Milliseconds 1100
-            $env:VP_ISOLATED_RUN = '1'
-            & .\measure.exe '-' 0 0 0
-            if ($LASTEXITCODE -ne 0) { throw "Native desktop input preflight failed; do not build." }
-          } finally {
-            $shell.UndoMinimizeAll()
-          }
-      - name: Production source v1.9.7
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          path: stable
-          ref: b50b44311adfd3cfe601f35c381fcafc64f23030
-      - name: Candidate source (pinned, independent of subsequent branch changes)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          path: candidate
-          ref: 9a26f91c67e0ca25c5ac7fc9605250316348d7c0
-      - name: Compile unchanged release builds, share only the target directory
+      - name: Read-only extraction of the official SHA-256 verified application
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Not a disposable host.' }
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'vp-release'
-          rustc --version
-          # Exact published installer, read-only extraction. Never run an installer.
-          $versions = @('candidate')
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-calibration') { throw 'Require disposable GitHub VM.' }
+          if (-not (Get-Command '7z.exe' -ErrorAction SilentlyContinue)) { throw '7-Zip needed, no installer fallback.' }
           $archive = Join-Path $env:RUNNER_TEMP 'v1.9.7-verified-reference.exe'
           $extract = Join-Path $env:RUNNER_TEMP 'reference-portable'
           $uri = 'https://github.com/Arongjun/VibePaw/releases/download/v1.9.7/VibePaw_1.9.7_x64-setup.exe'
           & curl.exe --fail --silent --show-error --location --max-time 55 --proto '=https' --proto-redir '=https' --output $archive $uri
-          if ($LASTEXITCODE -eq 0 -and (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
-            if ((Get-FileHash $archive).Hash -ne 'ec02a92743fa3c73afeb34f68c78bc22d63e2b9095a168ad3f528545d9625d01') { throw 'Release reference digest mismatch.' }
-            & 7z.exe e -y "-o$extract" $archive 'vibepaw.exe'
-            if ($LASTEXITCODE -eq 0 -and (Test-Path "$extract\vibepaw.exe" -PathType Leaf)) {
-              Copy-Item "$extract\vibepaw.exe" 'stable.exe'
-              Write-Host 'Stable: official SHA-256 verified v1.9.7, executable only'
-              Get-FileHash stable.exe | Format-List Algorithm,Hash
-            }
-          }
-          if (-not (Test-Path stable.exe)) {
-            Write-Host 'Stable: identical release-profile source build at tag'
-            $versions += 'stable'
-          }
-          foreach ($dir in $versions) {
-            git -C $dir rev-parse HEAD
-            git -C $dir rev-parse HEAD:src HEAD:src-tauri
-            cargo build --quiet --locked --release --bin vibepaw --features tauri/custom-protocol --manifest-path "$dir/src-tauri/Cargo.toml"
-            if ($LASTEXITCODE -ne 0) { throw "Build failed: $dir" }
-            Copy-Item "$env:CARGO_TARGET_DIR\release\vibepaw.exe" "$dir.exe"
-            Get-FileHash "$dir.exe" | Format-List Algorithm,Hash
-          }
-          if ((Get-FileHash candidate.exe).Hash -eq (Get-FileHash stable.exe).Hash) { throw "Build collision." }
-      - name: Same desktop, regular and low power, no screenshots or external services
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot retrieve pinned archive.' }
+          if ((Get-FileHash $archive).Hash -ne 'ec02a92743fa3c73afeb34f68c78bc22d63e2b9095a168ad3f528545d9625d01') { throw 'Release digest mismatch.' }
+          & 7z.exe e -y "-o$extract" $archive 'vibepaw.exe'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$extract\vibepaw.exe" -PathType Leaf)) { throw 'No executable.' }
+          Copy-Item "$extract\vibepaw.exe" 'stable.exe'
+          Get-FileHash stable.exe | Format-List Algorithm,Hash
+      - name: Compare idle inactive and foreground ledges on exactly the same unmoved window
         shell: pwsh
         run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Require disposable GitHub VM.' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-calibration') { throw 'Require disposable GitHub VM.' }
           $shell = New-Object -ComObject Shell.Application
           try {
             $shell.MinimizeAll()
@@ -104,10 +59,3 @@ jobs:
           } finally {
             $shell.UndoMinimizeAll()
           }
-      - name: Summarize paired frame evidence, including failures
-        if: always()
-        shell: pwsh
-        run: |
-          if (-not (Test-Path motion.csv)) { throw "No composed app samples." }
-          python .github/qa/report.py
-

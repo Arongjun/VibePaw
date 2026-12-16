@@ -6,7 +6,7 @@
 #include <windowsx.h>
 #include <array>
 #include <string>
-#include <fstream>
+#include <map>
 #include <cwchar>
 #include "measure.hpp"
 using namespace metric;
@@ -165,63 +165,6 @@ static bool click(HWND target,int x,int y) {
     }
     return true;
 }
-struct Clock {
-    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_ALL_ACCESS);
-    ~Clock(){ if(timer) CloseHandle(timer); }
-    bool delay(double d){
-        if(d<=0) return true;
-        LARGE_INTEGER t{}; t.QuadPart=-(long long)(d*10000.0+1);
-        return timer && SetWaitableTimer(timer,&t,0,nullptr,nullptr,FALSE)
-            && WaitForSingleObject(timer,1000)==WAIT_OBJECT_0;
-    }
-};
-constexpr int hDuration=860,vDuration=3100;
-struct Drag {
-    std::atomic<bool> stop{false},done{false},ok{false};
-    std::atomic<long long> start{0};
-    std::atomic<int> witnessed{0};
-    std::thread thread;
-    ~Drag(){ finish(); }
-    void finish(){ stop=true; if(thread.joinable()) thread.join(); }
-    void run(HWND target,bool horizontal) {
-        thread=std::thread([=](){
-            bool success=false;
-            Clock timer; RECT r{};
-            const int period=horizontal?hDuration:vDuration;
-            if(GetWindowRect(target,&r) && safePress(target,r.left+width/2,r.top+21,true)) {
-                auto t0=qpc(); start=t0;
-                int samples=0;
-                for(;;){
-                    double t=ms(qpc()-t0); if(stop) break;
-                    double x=0,y=0;
-                    if(t>=period) { success=samples>=period/14; break; }
-                    if(horizontal) x=135*std::sin(t*2*3.141592653589793/period);
-                    else {
-                        // 3 cycles at 2.25Hz then 4 at 2.6Hz, vertical-dominant so
-                        // three deliberate lateral shakes won't legitimately clear the snow.
-                        double phase=t<4000.0/3 ? t*2.25/1000 : 3+(t-4000.0/3)*2.6/1000;
-                        y=72*std::sin(2*3.141592653589793*std::min(7.0,phase));x=y*0.5;
-                    }
-                    if(!sendMouse(MOUSEEVENTF_MOVE,r.left+width/2+(int)std::lround(x),
-                                  r.top+21+(int)std::lround(y))) break;
-                    if(samples%6==1){
-                        GUITHREADINFO gi{};gi.cbSize=sizeof gi;
-                        DWORD id=GetWindowThreadProcessId(target,nullptr);
-                        if(id && GetGUIThreadInfo(id,&gi) && (gi.flags&GUI_INMOVESIZE) &&
-                           gi.hwndMoveSize==target && GetForegroundWindow()==target) witnessed++;
-                    }
-                    samples++;
-                    if(!timer.delay(6.5)) break;
-                }
-                sendMouse(MOUSEEVENTF_MOVE,r.left+width/2,r.top+21);
-                timer.delay(25);
-                success=sendMouse(MOUSEEVENTF_LEFTUP) && success;
-            }
-            ok=success; done=true;
-        });
-    }
-};
-
 struct TemporaryMotion {
     // GitHub VM only. fWinIni=0: no saved system preference, reset on every return.
     bool animations=false, contents=false;
@@ -242,64 +185,33 @@ struct TemporaryMotion {
 };
 // SPDX-License-Identifier: GPL-3.0-only
 // Include after the lab's qpc()/ms()/Clock definitions. GitHub-hosted preflight only.
-// In a preflight trial: QaActivation edge(windows.target); drag.run(...);
-// After drag.finish(): edge.report(drag.start.load(), part);
-// Press release and input generation stay entirely in the existing lab.
-struct QaActivation {
-    HWND target;
-    std::atomic<bool> stop{false};
-    std::thread observer;
-    long long lastBack=0, firstFront=0, lastNoMove=0, firstMove=0, lastQpc=0, maxGap=0;
-    int frontWithoutMove=0, errors=0, observations=0;
-    bool otherInitially=false, lost=false;
-    explicit QaActivation(HWND w) : target(w) {
-        DWORD pid=0;
-        const DWORD tid=GetWindowThreadProcessId(target,&pid);
-        if(!tid || pid!=GetCurrentProcessId()) { ++errors; return; }
-        observer=std::thread([this,tid](){
-            Clock wait;
-            const auto began=qpc();
-            otherInitially=GetForegroundWindow()!=target;
-            while(!stop.load() && ms(qpc()-began)<800.0) {
-                const auto t=qpc();
-                if(lastQpc && t-lastQpc>maxGap) maxGap=t-lastQpc;
-                lastQpc=t;
-                ++observations;
-                if(GetForegroundWindow()!=target) {
-                    if(firstFront) { lost=true; break; }
-                    lastBack=t;
-                } else if(GetAsyncKeyState(VK_LBUTTON)&0x8000) {
-                    const auto afterFront=qpc();
-                    GUITHREADINFO gi{}; gi.cbSize=sizeof(gi);
-                    const auto beforeQuery=qpc();
-                    if(!GetGUIThreadInfo(tid,&gi)) { ++errors; break; }
-                    const auto afterQuery=qpc();
-                    if(GetForegroundWindow()!=target || !(GetAsyncKeyState(VK_LBUTTON)&0x8000)) {lost=true;break;}
-                    if(!firstFront) firstFront=afterFront;
-                    if((gi.flags & GUI_INMOVESIZE) && gi.hwndMoveSize==target) {
-                        firstMove=afterQuery; break;
-                    }
-                    ++frontWithoutMove; lastNoMove=beforeQuery;
-                }
-                if(!wait.delay(0.35)) { ++errors; break; }
+// Preserve the exact original detector. Only logical counters; no image serialization.
+struct Diagnostic {
+    int phase=0,report=0;
+    Sample inspect(View v){
+        Sample s=observe(v);
+        if(!report || !s.marker())return s;
+        int x0=s.x-cropX, y0=s.y-cropY;
+        if(y0<20 || y0+35>=cropH || x0<5 || x0+width+5>=cropW)return s;
+        printf("profile phase=%d count=%d y_from_bottom=%d cold_n=%d ",phase,report,s.ys-s.y,s.density);
+        for(int delta:{-15,-10,-7,-5,-4,-3,-2,-1,0,1,2,3,5,8,12,20,30}){
+            int n=0,m=0,otherCold=0,otherWhite=0;
+            for(int x=x0+60;x<x0+width-60;x+=2){
+                n+=v.white(x,y0+delta);m+=v.shoulder(x,y0+delta);
             }
-        });
-    }
-    void join() { stop=true; if(observer.joinable()) observer.join(); }
-    ~QaActivation(){join();}
-    void report(long long downReturn,int part) {
-        join();
-        const bool valid=downReturn && firstMove && firstFront && otherInitially && lastBack && !lost && !errors;
-        // Conservative interval, not a point estimate. Missing observations are -1, not zero.
-        printf("focus_edge phase=%d switched_valid=%d other=%d observations=%d held_fg_nonmove=%d lost=%d errors=%d poll_gap_max_ms=%.3f first_held_fg_from_send_return_ms=%.3f first_move_from_send_return_ms=%.3f edge_lo_ms=%.3f edge_hi_ms=%.3f\n",
-            part,(int)valid,(int)otherInitially,observations,frontWithoutMove,(int)lost,errors,ms(maxGap),
-            downReturn&&firstFront?ms(firstFront-downReturn):-1.0,downReturn&&firstMove?ms(firstMove-downReturn):-1.0,
-            valid?(lastNoMove?ms(lastNoMove-firstFront):0.0):-1.0,valid?ms(firstMove-lastBack):-1.0);
+            for(int x=0;x<cropW;x+=2)if(x<x0-10 || x>=x0+width+10){
+                otherCold+=v.white(x,y0+delta);otherWhite+=v.shoulder(x,y0+delta);
+            }
+            printf("dy%d=%d:%d:%d:%d ",delta,n,m,otherCold,otherWhite);
+        }
+        putchar('\n');
+        report=0;
+        return s;
     }
 };
 int wmain(int argc,wchar_t **argv) {
     if(!env("GITHUB_ACTIONS","true") || !env("RUNNER_ENVIRONMENT","github-hosted") ||
-       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-retest"))
+       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-calibration"))
         return fail("not_disposable_ci");
     if(argc!=5 || !env("VP_ISOLATED_RUN","1")) return fail("requires_isolated_fixture");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -348,6 +260,8 @@ int wmain(int argc,wchar_t **argv) {
     DXGI_OUTDUPL_DESC dd{};dup->GetDesc(&dd);
     printf("direct_mapping=%d\n",int(dd.DesktopImageInSystemMemory));
     const int run=_wtoi(argv[2]), variant=_wtoi(argv[3]), saver=_wtoi(argv[4]);
+    Diagnostic diag;
+    if(run!=1 || variant!=0 || saver!=0)return fail("stable_only");
     int pointerOnly=0,timeouts=0,coalesced=0,valid=0,stale=0;
     long long latest=0;
     auto sample=[&](Sample &s)->int {
@@ -363,7 +277,7 @@ int wmain(int argc,wchar_t **argv) {
             if(dd.DesktopImageInSystemMemory) {
                 DXGI_MAPPED_RECT data{};
                 if(FAILED(dup->MapDesktopSurface(&data))) return -1;
-                s=observe({data.pBits+cropY*data.Pitch+cropX*4,(int)data.Pitch});
+                s=diag.inspect({data.pBits+cropY*data.Pitch+cropX*4,(int)data.Pitch});
                 if(FAILED(dup->UnMapDesktopSurface())) return -1;
             } else {
                 ComPtr<ID3D11Texture2D> image; if(FAILED(frame.As(&image))) return -1;
@@ -371,7 +285,7 @@ int wmain(int argc,wchar_t **argv) {
                 ctx->CopySubresourceRegion(readback.Get(),0,0,0,0,image.Get(),0,&roi);
                 D3D11_MAPPED_SUBRESOURCE data{};
                 if(FAILED(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data))) return -1;
-                s=observe({(const BYTE *)data.pData,(int)data.RowPitch});
+                s=diag.inspect({(const BYTE *)data.pData,(int)data.RowPitch});
                 ctx->Unmap(readback.Get(),0);
             }
             accepted=1;
@@ -380,112 +294,67 @@ int wmain(int argc,wchar_t **argv) {
         return accepted;
     };
     // No binary hooking, JS injection, custom geometry feed or mutated production settings.
-    // Drag an actual native window in front of six windows, below a pinned HUD.
+    // Real native window against six windows, below a pinned HUD.
     App app;
     if(run && !app.start(argv[1])) return fail("start_app",HRESULT_FROM_WIN32(GetLastError()));
     if(run) Sleep(3900);
     QaWindows windows; if(!windows.open()) return fail("create_fixtures");
     clientTopDelta=windows.surfaceOffset;
     Sleep(680);
-    if(run==0){
-        int passed=0;
-        for(int dir=0;dir<2;dir++){
-            if(!click(windows.other,72,502))return fail("precheck_focus");
-            int n=0,changed=0,bare=0,last=-1,lo=999,hi=-999,hitsX=0;
-            int a=entered.load(),b=exited.load(),c=moving.load();
-            Drag drag;
-            QaActivation edge(windows.target);
-            drag.run(windows.target,dir==0);
-            auto t0=qpc();
-            while(!drag.done && ms(qpc()-t0)<5300){
-                Sample s{}; int ready=sample(s);
-                if(ready<0)return fail("preflight_capture");
-                if(ready && s.marker()) {
-                    int z=dir==0?s.x:s.y;
-                    n++; changed+=last!=-1&&z!=last; last=z;
-                    if(s.hasSnow()){ ++bare; lo=std::min(lo,s.ys-s.y); hi=std::max(hi,s.ys-s.y); hitsX+=s.horizontal(); }
-                }
+    // Initial inactive ledge, foreground ledge, then inactive again. No window is dragged.
+    int good=0;
+    for(int phase=0;phase<3;phase++){
+        HWND front=phase==1?windows.target:windows.other;
+        if(!click(front,phase==1?originX+85:72,phase==1?originY+75:502))return fail("focus_change");
+        diag.phase=phase;
+        RECT raw{},frame{};POINT cl{};
+        if(!GetWindowRect(windows.target,&raw) || !ClientToScreen(windows.target,&cl) ||
+           FAILED(DwmGetWindowAttribute(windows.target,DWMWA_EXTENDED_FRAME_BOUNDS,&frame,sizeof(frame))))return fail("fixture_bounds");
+        printf("geometry phase=%d dpi=%u raw=%ld,%ld,%ld,%ld dwm=%ld,%ld,%ld,%ld client=%ld,%ld\n",phase,GetDpiForWindow(windows.target),raw.left,raw.top,raw.right,raw.bottom,frame.left,frame.top,frame.right,frame.bottom,cl.x,cl.y);
+        int total=0,markers=0,snow=0,center=0,widthOK=0,stable=0,longest=0,focused=0;
+        int next=0,profileAt=phase==0?4300:2600;
+        std::map<std::pair<int,int>,int> distribution;
+        std::map<std::pair<int,int>,int> offsets;
+        auto start=qpc();
+        while(ms(qpc()-start)<(phase==0?25200:7300)){
+            auto dt=ms(qpc()-start);
+            if(dt>=profileAt){diag.report=total+1;profileAt+=phase==0?6100:3200;}
+            Sample s{};int ready=sample(s);
+            if(ready<0||!app.alive())return fail("capture_or_app");
+            if(!ready||latest<start)continue;
+            total++;focused+=GetForegroundWindow()==front;
+            if(!s.marker()){stable=0;continue;}
+            markers++;
+            ++offsets[{s.x-(int)frame.left,s.y-(int)frame.top}];
+            if(s.hasSnow()){
+                ++snow;
+                int span=s.right-s.left;
+                int dy=s.ys-s.y;
+                ++distribution[{dy,span/10*10}];
+                center+=std::abs(dy)<3;widthOK+=s.horizontal();
             }
-            drag.finish();
-            edge.report(drag.start.load(),dir);
-            printf("preflight axis=%d entered=%d exited=%d moving=%d foreground_movesize=%d frame_count=%d changed=%d blank_faux_snow=%d blank_minY=%d blank_maxY=%d blank_valid_x=%d\n",
-                dir,entered.load()-a,exited.load()-b,moving.load()-c,drag.witnessed.load(),n,changed,bare,bare?lo:0,bare?hi:0,hitsX);
-            if(!drag.ok || entered!=a+1 || exited!=b+1 || moving-c<10 || drag.witnessed<4 ||
-                changed<14 || bare>n/20 || GetForegroundWindow()!=windows.target)return fail("preflight_rejected");
-            passed++;
-        }
-        return passed==2?0:2;
-    }
-
-    std::ofstream csv("motion.csv",std::ios::app);
-    if(!csv) return fail("cannot_write_numeric_data");
-    if(!click(windows.other,72,502)) return fail("control_activation");
-    long long boot=qpc();
-    int settled=0, markers=0, snow=0;
-    while(ms(qpc()-boot)<(saver?54000:29000)){
-        Sample s{};
-        int ready=sample(s);
-        if(ready<0 || !app.alive()) return fail("startup_or_capture");
-        if(!ready) continue;
-        markers+=s.marker(); snow+=s.hasSnow();
-        if(s.horizontal() && std::abs(s.ys-s.y)<3) settled++; else settled=0;
-        if(settled>=12 && ms(qpc()-boot)>= (saver?24000:15300)) break;
-    }
-    printf("settle_ms=%.0f presents=%d markers=%d snow=%d stable=%d processes=%lu\n",
-        ms(qpc()-boot),valid,markers,snow,settled,app.processes());
-    if(settled<12 || app.processes()<2) return fail("missing_measurable_production_snow");
-    auto idleStart=qpc(); auto idleCpu=app.cpu();
-    Sleep(1200);
-    double idle=100*(app.cpu()-idleCpu)/ms(qpc()-idleStart);
-    // Baseline measurement before real title-bar activation, not GetWindowRect proxy.
-    for(int part=0;part<(saver?2:3);part++){
-        if(part!=2 && !click(windows.other,72,502)) return fail("unowned_front_window");
-        int stable=0;
-        auto settle=qpc();
-        while(ms(qpc()-settle)<1200 && stable<9) {
-            Sample s{};int result=sample(s);
-            if(result<0) return fail("calibration");
-            if(!result) continue;
-            if(!s.hasSnow()) continue;
-            csv<<run<<','<<variant<<','<<saver<<','<<part<<",-1000,"<<s.x<<','<<s.y<<','<<s.ys<<','<<s.left<<','<<s.right<<'\n';
-            stable++;
-        }
-        if(stable<5 || GetForegroundWindow()!=(part==2?windows.target:windows.other)) return fail("invalid_initial_focus");
-        const int tEnd=part==0?hDuration:vDuration;
-        const auto begin=qpc(); const double c0=app.cpu();
-        Drag drag;
-        int n=0,covered=0,moves=0,seen=0,last=-1;
-        int prevEnter=entered.load(),prevExit=exited.load(),prevMove=moving.load(),before=coalesced;
-        drag.run(windows.target,part==0);
-        while(ms(qpc()-begin)<tEnd+1000) {
-            Sample s{};int result=sample(s);
-            if(result<0) return fail("capture_drag");
-            auto start=drag.start.load();
-            if(!start){ if(drag.done) break; continue; }
-            if(!result){ if(ms(qpc()-start)>tEnd+320) break;continue; }
-            double t=ms(latest-start);
-            if(t<0) continue;
-            if(t>tEnd+310) break;
-            if(t<tEnd){
-                n++;covered+=s.hasSnow();seen+=s.marker();
-                if(s.marker()) { int z=part==0?s.x:s.y; moves+=last!=-1 && z!=last; last=z; }
+            if(s.horizontal()&&std::abs(s.ys-s.y)<3)++stable;else stable=0;
+            longest=std::max(longest,stable);
+            if(dt>=next){
+                printf("edge phase=%d t=%.0f x=%d y=%d ys=%d left=%d right=%d dx=%d dy=%d width=%d density=%d consecutive=%d\n",
+                   phase,dt,s.x,s.y,s.ys,s.left,s.right,s.left>=0?s.left-s.x:-999,s.ys>=0?s.ys-s.y:-999,s.right-s.left,s.density,stable);
+                next+=1200;
             }
-            csv<<run<<','<<variant<<','<<saver<<','<<part<<','<<t<<','<<s.x<<','<<s.y<<','<<s.ys<<','<<s.left<<','<<s.right<<'\n';
         }
-        drag.finish();
-        double cpu=100*(app.cpu()-c0)/ms(qpc()-begin);
-        printf("run=%d variant=%d saver=%d phase=%d cpu_one_core=%.1f idle=%.1f entered=%d exited=%d moving=%d sample_n=%d seen=%d snow=%d changed=%d merged=%d foreground_movesize=%d\n",
-            run,variant,saver,part,cpu,idle,entered.load()-prevEnter,exited.load()-prevExit,moving.load()-prevMove,n,seen,covered,moves,coalesced-before,drag.witnessed.load());
-        csv.flush();
-        if(!app.alive() || !drag.ok || drag.witnessed<4 || entered!=prevEnter+1 || exited!=prevExit+1 || moving-prevMove<10 ||
-           seen<0.90*n || covered<0.80*n || n<tEnd/48 || moves<tEnd/62 || stale)
-            return fail("invalid_native_motion_trace");
-        Sleep(450);
+        auto clusters=[](const char *label,const auto &counts){
+            std::vector<std::array<int,3>> ranked;
+            for(auto &kv:counts)ranked.push_back({kv.second,kv.first.first,kv.first.second});
+            std::sort(ranked.rbegin(),ranked.rend());
+            printf("%s",label);
+            for(size_t i=0;i<std::min<size_t>(8,ranked.size());++i)printf(" %d:%d=%d",ranked[i][1],ranked[i][2],ranked[i][0]);
+            putchar('\n');
+        };
+        printf("static_summary phase=%d desired_focus=%d/%d markers=%d snow=%d y_ok=%d width_ok=%d longest=%d ready_end=%d active_processes=%lu\n",
+           phase,focused,total,markers,snow,center,widthOK,longest,stable,app.processes());
+        clusters("marker_vs_dwm_dx_dy",offsets);
+        clusters("snow_dy_width_bin10",distribution);
+        if(total>=100 && focused==total && markers>=.95*total && longest>=12 && stable>=12 && app.processes()>=2)good++;
     }
-    RECT client{};
-    if(!GetWindowRect(windows.target,&client) || !click(windows.target,client.left+77,client.top+68) || clicks!=1)
-        return fail("ordinary_window_single_click");
-    printf("ordinary_window_clicks=%d timestamps=%d merged=%d cursor_only=%d stale=%d timeouts=%d\n",
-        clicks.load(),valid,coalesced,pointerOnly,stale,timeouts);
-    return 0;
+    printf("STATIC_ONLY confirmed=%d/3 new=%d stale=%d pointer=%d timeouts=%d merged=%d\n",good,valid,stale,pointerOnly,timeouts,coalesced);
+    return good==3 && stale==0?0:fail("static_not_qualified");
 }
