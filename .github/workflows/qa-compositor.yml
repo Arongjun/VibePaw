@@ -1,4 +1,4 @@
-name: Disposable Windows composition probe
+name: Disposable Windows snow measurements
 on:
   push:
     branches: [qa/vibepaw-window-lab]
@@ -8,25 +8,63 @@ concurrency:
   group: disposable-windows-composition
   cancel-in-progress: true
 jobs:
-  canary:
+  paired:
     if: github.repository == 'Arongjun/VibePaw'
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 55
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           sparse-checkout: .github/qa
-      - name: Compile the disposable test window (Windows SDK only)
+      - name: Compile the external meter and independent native marker
         shell: cmd
         run: |
           "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > vs-path.txt
           set /p vs=<vs-path.txt
           if not defined vs exit /b 1
           call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\compositor.cpp /Fe:probe.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib
-      - name: Require real composed pixels and timestamps, not cursor-only updates
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\compositor.cpp /Fe:probe.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\snow.cpp /Fe:measure.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib
+      - name: Require independent live DXGI compositor before building
         shell: pwsh
         run: |
           & .\probe.exe
-          if ($LASTEXITCODE -ne 0) { throw "Desktop unavailable, insufficient or unstable: NOT evidence of a passing drag test." }
+          if ($LASTEXITCODE -ne 0) { throw "Insufficient real frames; test not run." }
+      - name: Production source v1.9.7
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: stable
+          ref: b50b44311adfd3cfe601f35c381fcafc64f23030
+      - name: Candidate source (pinned, independent of subsequent branch changes)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: 97bdd2f8f73b762b075d63a75c0fcd8bc16295bc
+      - name: Compile unchanged release builds, share only the target directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Not a disposable host.' }
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'vp-release'
+          rustc --version
+          foreach ($dir in @('candidate','stable')) {
+            git -C $dir rev-parse HEAD
+            git -C $dir rev-parse HEAD:src HEAD:src-tauri
+            cargo build --quiet --locked --release --bin vibepaw --features tauri/custom-protocol --manifest-path "$dir/src-tauri/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $dir" }
+            Copy-Item "$env:CARGO_TARGET_DIR\release\vibepaw.exe" "$dir.exe"
+            Get-FileHash "$dir.exe" | Format-List Algorithm,Hash
+          }
+          if ((Get-FileHash candidate.exe).Hash -eq (Get-FileHash stable.exe).Hash) { throw "Build collision." }
+      - name: Same desktop, regular and low power, no screenshots or external services
+        shell: pwsh
+        run: .\.github\qa\paired.ps1
+      - name: Summarize paired frame evidence, including failures
+        if: always()
+        shell: pwsh
+        run: |
+          if (-not (Test-Path motion.csv)) { throw "No composed app samples." }
+          python .github/qa/report.py
