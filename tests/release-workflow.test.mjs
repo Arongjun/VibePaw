@@ -232,8 +232,12 @@ test("finalize-latest-json.mjs supports draft releases from both gh release view
       .replace(/version "[^"]+"/, `version "${version}"`);
     const cask = renderCask(template, promoted.manifest);
     assert.doesNotMatch(cask, /no_check|@MAC/);
-    assert.ok(cask.includes(promoted.manifest.sha256.mac_arm64));
-    assert.ok(cask.includes(promoted.manifest.sha256.mac_intel));
+    assert.doesNotMatch(cask, /depends_on\s+macos:.*catalina|"-cr"/);
+    assert.match(cask, /arch arm:\s*"aarch64", intel:\s*"x64"/);
+    assert.match(cask, /VibePaw_#\{version\}_#\{arch\}\.dmg/);
+    assert.match(cask, /codesign[\s\S]*=identifier "com\.arong\.vibepaw"[\s\S]*"-d", "com\.apple\.quarantine"/);
+    assert.match(cask, new RegExp(`arm:\\s*"${promoted.manifest.sha256.mac_arm64}"`));
+    assert.match(cask, new RegExp(`intel:\\s*"${promoted.manifest.sha256.mac_intel}"`));
     for (const missing of [armName, intelName, winName, winName + ".sig", "VibePaw_aarch64.app.tar.gz"]) {
       const filtered = assets.filter((a) => a.name !== missing);
       assert.throws(() => finalizeLatestJson({ ...options, releaseMeta: { ...ghDraftMeta, assets: filtered } }),

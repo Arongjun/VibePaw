@@ -1,45 +1,33 @@
-# 由 finalize-latest-json.mjs 绑定已验证的构建摘要后输出 vibepaw.rb。
-# Homebrew Tap Cask 模板（发布到 github.com/Arongjun/homebrew-tap 的 Casks/vibepaw.rb）
-# 安装命令：brew install --cask arongjun/tap/vibepaw
-
 cask "vibepaw" do
+  arch arm: "aarch64", intel: "x64"
+
   version "1.9.7"
+  sha256 arm:   "@MAC_ARM64_SHA256@",
+         intel: "@MAC_INTEL_SHA256@"
 
-  on_arm do
-    sha256 "@MAC_ARM64_SHA256@"
-    url "https://github.com/Arongjun/VibePaw/releases/download/v#{version}/VibePaw_#{version}_aarch64.dmg"
-  end
-  on_intel do
-    sha256 "@MAC_INTEL_SHA256@"
-    url "https://github.com/Arongjun/VibePaw/releases/download/v#{version}/VibePaw_#{version}_x64.dmg"
-  end
-
+  url "https://github.com/Arongjun/VibePaw/releases/download/v#{version}/VibePaw_#{version}_#{arch}.dmg",
+      verified: "github.com/Arongjun/VibePaw/"
   name "VibePaw"
-  desc "Lightweight 3D desktop keyboard & mouse pet, 17-state cursor studio & AI coding companion"
-  homepage "https://vibepaw.app"
+  desc "3D desktop pets, animated cursors and local AI task notifications"
+  homepage "https://vibepaw.app/"
 
   auto_updates true
-  depends_on macos: ">= :catalina"
 
   app "VibePaw.app"
 
   postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-cr", "#{appdir}/VibePaw.app"]
+    bundle = "#{appdir}/VibePaw.app"
+    system_command "/usr/bin/codesign",
+                   args: ["--verify", "--deep", "--strict", "-R", '=identifier "com.arong.vibepaw"', bundle]
+    attrs = system_command "/usr/bin/xattr", args: [bundle]
+    if attrs.stdout.lines.map(&:strip).include?("com.apple.quarantine")
+      system_command "/usr/bin/xattr", args: ["-d", "com.apple.quarantine", bundle]
+    end
   end
 
   caveats <<~EOS
-    首次启动请在「系统设置 → 隐私与安全性 → 输入监控」中开启 VibePaw。
-    OBS overlay: copy your private browser-source URL from the pet menu.
-    Built-in MCP Server: #{appdir}/VibePaw.app/Contents/MacOS/vibepaw --mcp
+    VibePaw uses an ad hoc signature, not Apple notarization.
+    This cask clears only the verified app bundle's quarantine attribute.
+    如需全局键鼠互动，请在「系统设置 → 隐私与安全性 → 输入监控」中允许 VibePaw。
   EOS
-
-  zap trash: [
-    "~/Library/Application Support/com.arong.vibepaw",
-    "~/Library/Caches/com.arong.vibepaw",
-    "~/Library/Preferences/com.arong.vibepaw.plist",
-    "~/Library/LaunchAgents/VibePaw.plist",
-    "~/.config/vibepaw",
-    "~/.vibepaw",
-  ]
 end
