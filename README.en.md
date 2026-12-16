@@ -54,15 +54,20 @@ First check that the installer comes from [GitHub Releases](https://github.com/A
 
 #### If Mac still reports “damaged”: VibePaw-specific repair
 
-- **Prefer the [official Mac installer script](https://vibepaw.app/install.sh)** ([view source](docs/install.sh)). Save it as `install.sh` in Downloads. Preview the plan with `sh ~/Downloads/install.sh --dry-run`, then run `sh ~/Downloads/install.sh` if you're happy with it. It detects your architecture, checks the GitHub release SHA-256, verifies the app, installs it in Applications and opens it.
-- **Already installed from a DMG?** Use the command below only if the disk image matches the SHA-256 from the same GitHub release and you just copied VibePaw from it into Applications. It removes only this app's quarantine attribute after verifying its signature. It does not disable system protections.
+If you verified the DMG against the SHA-256 from the same [GitHub release](https://github.com/Arongjun/VibePaw/releases/latest) and copied VibePaw into Applications, run this once in Terminal. **No need to download the DMG again.**
 
 ```sh
-/usr/bin/codesign --verify --deep --strict -R '=identifier "com.arong.vibepaw"' /Applications/VibePaw.app &&
-  /usr/bin/xattr -d com.apple.quarantine /Applications/VibePaw.app
+xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/VibePaw.app
 ```
 
-Open VibePaw from Applications again. If verification fails, macOS explicitly identifies malware, or the app still won't open, don't force it to run. [Report](https://github.com/Arongjun/VibePaw/issues/new/choose) the exact warning or terminal error.
+This clears only VibePaw’s quarantine attribute and opens the app. If Terminal reports that the attribute is already missing, try opening VibePaw from Applications. If it still fails, or macOS identifies malware, stop and [report the exact warning](https://github.com/Arongjun/VibePaw/issues/new/choose).
+
+<details>
+<summary><b>Prefer the official Mac installer?</b></summary>
+
+Save the [installer](https://vibepaw.app/install.sh) ([source](docs/install.sh)) as `install.sh` in Downloads. Run `sh ~/Downloads/install.sh --dry-run` to see the plan, then `sh ~/Downloads/install.sh` to install. It detects your chip, verifies the official installer and app, and opens VibePaw.
+
+</details>
 
 ### 📦 Download & Guides
 

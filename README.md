@@ -54,15 +54,20 @@
 
 #### Mac 仍提示「已损坏」：VibePaw 专用修复
 
-- **优先用[项目官方 Mac 安装脚本](https://vibepaw.app/install.sh)**（[查看源码](docs/install.sh)）。把脚本存为「下载」里的 `install.sh`，在终端运行 `sh ~/Downloads/install.sh --dry-run` 先看计划；确认后再运行 `sh ~/Downloads/install.sh`。它会识别芯片、对照 GitHub 发布的 SHA-256 校验下载包，再验证应用、安装到「应用程序」并启动。
-- **已经用 DMG 手动安装？** 仅在下载包已和同版本 GitHub SHA-256 核对一致，且你刚把其中的 VibePaw 拖进「应用程序」的情况下，可运行下面这条命令。签名校验通过后，它只清除这一个 App 的隔离标记，不关闭系统防护。
+如果原 DMG 已和 [GitHub 同版本的 SHA-256](https://github.com/Arongjun/VibePaw/releases/latest) 核对一致，并且已把 VibePaw 拖入「应用程序」，在 Mac 终端执行下面这一行即可。**不用重新下载。**
 
 ```sh
-/usr/bin/codesign --verify --deep --strict -R '=identifier "com.arong.vibepaw"' /Applications/VibePaw.app &&
-  /usr/bin/xattr -d com.apple.quarantine /Applications/VibePaw.app
+xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/VibePaw.app
 ```
 
-运行后从「应用程序」重新打开。如果校验失败、系统明确提示恶意软件，或还是打不开，请不要继续强行运行，记下弹窗或终端报错并[反馈](https://github.com/Arongjun/VibePaw/issues/new/choose)。
+这条命令只解除 VibePaw 的隔离标记，然后打开它。若终端提示该标记不存在，可直接从「应用程序」打开；仍打不开或系统明确报恶意软件时，不要强行运行，请[反馈原报错](https://github.com/Arongjun/VibePaw/issues/new/choose)。
+
+<details>
+<summary><b>想用官方 Mac 安装脚本？</b></summary>
+
+将[官方安装脚本](https://vibepaw.app/install.sh)（[查看源码](docs/install.sh)）存为「下载」里的 `install.sh`，执行 `sh ~/Downloads/install.sh --dry-run` 可先看计划。确认后执行 `sh ~/Downloads/install.sh`，脚本会识别芯片、核对安装包和应用，再安装启动。
+
+</details>
 
 ### 📦 下载与进阶
 
