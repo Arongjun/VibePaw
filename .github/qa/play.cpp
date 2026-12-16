@@ -8,6 +8,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <atomic>
+#include <functional>
 #include "roll.hpp"
 using namespace roll;
 static long long qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -116,6 +117,60 @@ struct Mouse {
     DWORD pid=0;
     int origin=0, floor=0,downs=0,ups=0;
     bool held=false;
+    ComPtr<IUIAutomationCacheRequest> focusCache;
+    ComPtr<IUnknown> unsupported;
+    std::function<void(const char*,int,int)> evidence;
+    int lane=0;
+    long long started=0;
+    bool traceReady(){
+        if(FAILED(probe.api->CreateCacheRequest(focusCache.GetAddressOf())))return false;
+        return SUCCEEDED(focusCache->put_TreeScope(TreeScope_Element)) &&
+            SUCCEEDED(focusCache->put_AutomationElementMode(AutomationElementMode_None)) &&
+            SUCCEEDED(focusCache->AddProperty(UIA_IsPasswordPropertyId)) &&
+            SUCCEEDED(focusCache->AddProperty(UIA_ControlTypePropertyId)) &&
+            SUCCEEDED(probe.api->get_ReservedNotSupportedValue(unsupported.GetAddressOf()));
+    }
+    bool trace(const char *phase,int index){
+        auto begin=qpc();
+        POINT p{};
+        if(!GetPhysicalCursorPos(&p))return false;
+        const int x=p.x-origin,above=floor-p.y;
+        if(x<5||x>=W || above<3||above>87)return false;
+        HWND fg=GetForegroundWindow(),wnd=WindowFromPhysicalPoint(p);
+        HWND root=wnd?GetAncestor(wnd,GA_ROOT):nullptr;
+        GUITHREADINFO gi{};gi.cbSize=sizeof gi;
+        bool gui=GetGUIThreadInfo(0,&gi)!=FALSE;
+        SetLastError(0);
+        LONG style=gi.hwndFocus?GetWindowLongW(gi.hwndFocus,GWL_STYLE):0;
+        bool styleOK=gi.hwndFocus && (style!=0 || GetLastError()==0);
+        bool primary=(GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
+        bool right=(GetAsyncKeyState(VK_RBUTTON)&0x8000)!=0;
+        const auto u=qpc();
+        bool desktop=probe.clear(p,pid);
+        double pointMs=ms(qpc()-u);
+        ComPtr<IUIAutomationElement> focused;
+        CONTROLTYPEID type=0;
+        int password=-1; // 0 false, 1 true, 2 explicitly unsupported, -1 unknown/error.
+        if(SUCCEEDED(probe.api->GetFocusedElementBuildCache(focusCache.Get(),&focused)) && focused){
+            focused->get_CachedControlType(&type);
+            VARIANT prop;VariantInit(&prop);
+            if(SUCCEEDED(focused->GetCachedPropertyValueEx(UIA_IsPasswordPropertyId,TRUE,&prop))){
+                if(prop.vt==VT_BOOL && prop.boolVal==VARIANT_FALSE)password=0;
+                if(prop.vt==VT_BOOL && prop.boolVal==VARIANT_TRUE)password=1;
+                if(prop.vt==VT_UNKNOWN && prop.punkVal && prop.punkVal==unsupported.Get())password=2;
+            }
+            VariantClear(&prop);
+        }
+        bool stable=fg==GetForegroundWindow() && wnd==WindowFromPhysicalPoint(p);
+        printf("gesture=%d phase=%s step=%d elapsed_ms=%.1f pos=%d,%d held=%d primary=%d other=%d foreground=%d fg_shell_pid=%d fg_point_root=%d gui=%d active_is_fg=%d system_capture=%d focus_exists=%d focus_is_list=%d style_read=%d style_bit32=%d focused_uia_type=%d password_state=%d uia_list=%d uia_ms=%.2f stable=%d trace_ms=%.2f\n",
+           downs,phase,index,ms(begin-started),x,above,held,primary,right,fg!=nullptr,pidOf(fg)==pid,fg==root,
+           gui,gi.hwndActive==fg,gi.hwndCapture!=nullptr,gi.hwndFocus!=nullptr,hasClass(gi.hwndFocus,L"SysListView32"),styleOK,
+           int((style&0x20)!=0),int(type),password,desktop,pointMs,stable,ms(qpc()-begin));
+        if(evidence)evidence(phase,lane,index);
+        // No inputs into icons, apps, protected controls or non-shell areas.
+        // The actual VibePaw process enforces its stricter own origin/focus/freshness rules.
+        return desktop && pointMs<55 && stable && !right && held==primary && password!=1;
+    }
     ~Mouse(){ if(held) sendMouse(MOUSEEVENTF_LEFTUP); }
     bool clear(int x,int above) {
         if(x<5||x>=W||above<3||above>87)return false;
@@ -134,23 +189,32 @@ struct Mouse {
     bool down(int x,int above) {
         if(held || !go(x,above))return false;
         Sleep(65);
+        started=qpc();
+        if(!trace("pre_down",0))return false;
         if(!clear(x,above) || (GetAsyncKeyState(VK_LBUTTON)&0x8000) ||
            (GetAsyncKeyState(VK_RBUTTON)&0x8000) || !sendMouse(MOUSEEVENTF_LEFTDOWN))return false;
-        held=true;downs++;Sleep(145);
-        return (GetAsyncKeyState(VK_LBUTTON)&0x8000)!=0;
+        held=true;downs++;auto sent=qpc();Sleep(18);
+        if(!trace("down",0))return false;
+        double left=145.-ms(qpc()-sent);
+        if(left>0)Sleep((DWORD)left);
+        return trace("held",0);
     }
     bool release(){
         Sleep(100);
         if(!held || !sendMouse(MOUSEEVENTF_LEFTUP))return false;
         held=false; ups++;
-        Sleep(90);return (GetAsyncKeyState(VK_LBUTTON)&0x8000)==0;
+        Sleep(90);return trace("up",9);
     }
     bool rollTo(int x,bool press){
         if(press?!down(x-78,4):!go(x-78,4))return false;
-        for(int i=1;i<=8;++i) if(!go(x-78+(i*78+4)/8,4))return false;
+        for(int i=1;i<=8;++i) {
+            if(!go(x-78+(i*78+4)/8,4))return false;
+            if(press && !trace("drag",i))return false;
+        }
         return !press||release();
     }
     bool stack(int k) {
+        lane=k;
         if(k<1 || k>2 || !down(cx[k],8))return false;
         const int lift=k==1?27:46;
         for(int i=1;i<=4;i++) if(!go(cx[k],8+(lift-8)*i/4))return false;
@@ -214,6 +278,7 @@ int wmain(int argc,wchar_t **argv) {
         return fail("taskbar");
     mouse.floor=bar.top;
     HR(mouse.probe.init());
+    if(!mouse.traceReady())return fail("uia_diagnostic_init");
     const UINT cropX=mouse.origin,cropY=mouse.floor-H,cropW=W,cropH=H;
     TemporaryMotion motion;
     if(!motion.configure()) return fail("desktop_motion_policy");
@@ -224,9 +289,9 @@ int wmain(int argc,wchar_t **argv) {
     printf("direct_mapping=%d\n",int(dd.DesktopImageInSystemMemory));
     int pointerOnly=0,timeouts=0,coalesced=0,valid=0,stale=0;
     long long latest=0;
-    auto sample=[&](Reading &s)->int {
+    auto sample=[&](Reading &s,UINT wait=70)->int {
         ComPtr<IDXGIResource> frame;DXGI_OUTDUPL_FRAME_INFO info{};
-        HRESULT h=dup->AcquireNextFrame(70,&info,&frame);
+        HRESULT h=dup->AcquireNextFrame(wait,&info,&frame);
         if(h==DXGI_ERROR_WAIT_TIMEOUT) { timeouts++;return 0; }
         if(FAILED(h)){ fail("capture_lost",h);return -1; }
         int accepted=0;
@@ -253,6 +318,12 @@ int wmain(int argc,wchar_t **argv) {
         if(FAILED(dup->ReleaseFrame())) return -1;
         return accepted;
     };
+    mouse.evidence=[&](const char *phase,int k,int index){
+        // Observe only. The normal post-release gate remains authoritative.
+        Reading s{};auto before=qpc();int status=sample(s,0);
+        printf("strip=%d stage=%s step=%d new=%d age_ms=%.1f bright4=%d deep6=%d critical=%d/9 gaps3=%d peak=%d lateral=%d area=%d tip_h=%d tip_span=%d\n",
+          k,phase,index,status,status==1?ms(before-latest):-1.,s.cover[k],s.deep[k],s.hits[k],s.gap[k],s.peak[k],s.lateral[k],s.volume[k],s.tops[k],s.spans[k]);
+    };
     auto uncovered=[&](){
         for(int i=6;i<W;i+=12)for(int a:{4,8,16,27,46,73})
            if(!mouse.clear(i,a))return false;
@@ -266,16 +337,19 @@ int wmain(int argc,wchar_t **argv) {
         return fail("poor_contrast_before_app");
     App app;
     if(!app.start(argv[1])) return fail("start_app",HRESULT_FROM_WIN32(GetLastError()));
-    auto settle=qpc(); int readyFrames=0;
-    while(ms(qpc()-settle)<32000){
+    auto settle=qpc(); int readyFrames=0,best=0;Reading last{};
+    while(ms(qpc()-settle)<47000){
         Reading s{};
         int status=sample(s);
         if(status<0 || !app.alive())return fail("production_startup");
         if(!status)continue;
-        readyFrames=s.ok>=231?readyFrames+1:0;
-        if(readyFrames>=10 && ms(qpc()-settle)>13500)break;
+        last=s;best=std::max(best,s.deep[0]+s.deep[1]+s.deep[2]);
+        readyFrames=s.ready(0)&&s.ready(1)&&s.ready(2)?readyFrames+1:0;
+        if(readyFrames>=10 && ms(qpc()-settle)>15700)break;
     }
     printf("strip_settle_ms=%.0f visible=%d active_processes=%lu\n",ms(qpc()-settle),readyFrames,app.processes());
+    printf("deep6_px=%d,%d,%d peak_deep=%d/237 critical=%d,%d,%d safe_floor=%d shell_pid_confirmed=%d\n",
+        last.deep[0],last.deep[1],last.deep[2],best,last.hits[0],last.hits[1],last.hits[2],mouse.floor,pidOf(FindWindowW(L"Shell_TrayWnd",nullptr))==mouse.pid);
     if(readyFrames<10||app.processes()<2)return fail("insufficient_real_snow");
     if(!uncovered())return fail("lane_not_clear_with_app");
     // Each stage needs 7/10 *new* presents with no mouse selection marquee.
@@ -285,6 +359,8 @@ int wmain(int argc,wchar_t **argv) {
         Sleep(260);
         int ok=0,n=0;
         int white[3]{},total[3]{},scarlet=0,carrot=0;
+        int gaps=0,area=0,peaks=0,left=1000,right=-1000,nWide=0;
+        int focus=mouse.lane;
         auto start=qpc();
         while(n<10 && ms(qpc()-start)<1800){
             Reading s{};int status=sample(s);
@@ -299,6 +375,10 @@ int wmain(int argc,wchar_t **argv) {
                 else pass=pass&&s.spans[k]<=2;
                 white[k]+=s.tops[k];total[k]+=s.spans[k];
             }
+            gaps+=s.gap[focus];area+=s.volume[focus];peaks+=s.peak[focus];
+            if(s.peak[focus]>=14) {
+                left=std::min(left,s.lateral[focus]);right=std::max(right,s.lateral[focus]);nWide++;
+            }
             scarlet+=s.red;carrot+=s.gold;
             if(stacked==2) pass=pass&&s.red>=14&&s.gold>=1;
             else pass=pass&&s.red<6;
@@ -306,16 +386,32 @@ int wmain(int argc,wchar_t **argv) {
         }
         printf("stage=%s confirmed=%d/%d heights10x=%d,%d,%d bodies10x=%d,%d,%d scarf10x=%d nose10x=%d down=%d up=%d\n",
             stage,ok,n,white[0],white[1],white[2],total[0],total[1],total[2],scarlet,carrot,mouse.downs,mouse.ups);
+        printf("stage=%s lane=%d sampled=%d total_gap3=%d total_area12=%d total_peak=%d seen_wide=%d min_dx=%d max_dx=%d\n",
+            stage,focus,n,gaps,area,peaks,nWide,nWide?left:0,nWide?right:0);
         return n==10&&ok>=7;
     };
     if(!confirm("snow_only",0,0))return fail("background_not_clean");
     if(!mouse.rollTo(cx[0],false) || !confirm("hover_only",0,0))return fail("hover_not_clean");
     // Three genuine OS left drags, two separate picks and drops. No IPC,
     // workshop, interactive mode, screen hooks, shared files or DOM access.
+    bool all=true;
     for(int i=0;i<3;i++){
+        mouse.lane=i;
+        int deep=0;auto t0=qpc();Reading recent{};
+        while(ms(qpc()-t0)<2400&&deep<6){
+            Reading s{};int status=sample(s);
+            if(status<0||!app.alive())return fail("pre_roll_capture");
+            if(status==0||latest<t0)continue;
+            recent=s;deep=s.ready(i)?deep+1:0;
+        }
+        printf("lane=%d pre_roll=%d deep6=%d critical=%d/9\n",i,deep,recent.deep[i],recent.hits[i]);
+        if(deep<6)return fail("pre_roll_insufficient_depth");
         if(!mouse.rollTo(cx[i],true))return fail("roll_gesture_not_safe");
-        if(!confirm("released_roll",i+1,0))return fail("roll_unconfirmed");
+        if(!confirm("released_roll",i+1,0))all=false;
+        // A missed first-activation trial must fail the job. The next two untouched
+        // strips still diagnose already-foreground behavior; never lift phantom balls.
     }
+    if(!all)return fail("roll_unconfirmed");
     for(int i=1;i<=2;i++){
         if(!mouse.stack(i))return fail("lift_gesture_not_safe");
         if(!confirm("released_stack",3,i))return fail("stack_unconfirmed");
