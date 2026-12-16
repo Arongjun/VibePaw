@@ -21,6 +21,7 @@
 #include <cstring>
 #include <algorithm>
 #include <vector>
+#include <map>
 using Microsoft::WRL::ComPtr;
 static DWORD pidOf(HWND h){DWORD pid=0;if(h)GetWindowThreadProcessId(h,&pid);return pid;}
 static bool hasClass(HWND h,const wchar_t *want){wchar_t s[48]{};return h&&GetClassNameW(h,s,48)>0&&!wcscmp(s,want);}
@@ -38,17 +39,23 @@ struct Uia {
         if(FAILED(hr=cache->put_AutomationElementMode(AutomationElementMode_None))) return hr;
         return cache->AddProperty(UIA_ControlTypePropertyId);
     }
+    std::map<int,std::map<int,int>> types;
+    int row=0;
     bool clear(POINT p,DWORD shell){
+        auto tagged=[&](int type,bool ok=false){++types[row][type];return ok;};
         HWND h=WindowFromPhysicalPoint(p);
-        if(!hasClass(h,L"SysListView32")||pidOf(h)!=shell)return false;
+        if(!hasClass(h,L"SysListView32")||pidOf(h)!=shell)return tagged(pidOf(h)!=shell?-1:-2);
         HWND par=GetAncestor(h,GA_PARENT),root=GetAncestor(h,GA_ROOT);
         if(!hasClass(par,L"SHELLDLL_DefView") || pidOf(par)!=shell || pidOf(root)!=shell ||
-            !(hasClass(root,L"WorkerW")||hasClass(root,L"Progman")))return false;
+            !(hasClass(root,L"WorkerW")||hasClass(root,L"Progman")))return tagged(-3);
         ComPtr<IUIAutomationElement> el;
         CONTROLTYPEID type=0;
-        return SUCCEEDED(api->ElementFromPointBuildCache(p,cache.Get(),&el)) && el &&
-            SUCCEEDED(el->get_CachedControlType(&type)) && type==UIA_ListControlTypeId &&
-            h==WindowFromPhysicalPoint(p);
+        HRESULT hr=api->ElementFromPointBuildCache(p,cache.Get(),&el);
+        if(FAILED(hr)||!el) return tagged(FAILED(hr)?(int)hr:-4);
+        hr=el->get_CachedControlType(&type);
+        if(FAILED(hr)) return tagged((int)hr);
+        if(h!=WindowFromPhysicalPoint(p)) return tagged(-5);
+        return tagged(type,type==UIA_ListControlTypeId);
     }
 };
 static int inspect() {
@@ -67,20 +74,31 @@ static int inspect() {
     HRESULT hr=u.init(); if(FAILED(hr)){printf("UNAVAILABLE UIA=0x%08lx\n",(unsigned long)hr);return 2;}
     LARGE_INTEGER f{};QueryPerformanceFrequency(&f);
     std::vector<double> costs; int gap=0,peak=0;
+    printf("bar_left=%ld right=%ld top=%ld bottom=%ld work_bottom=%ld screen_height=%d\n",bar.left,bar.right,bar.top,bar.bottom,work.bottom,h);
+    std::map<int,int> gaps,peaks;
     for(int x=std::max(100,w/6);x<w*3/4;x+=12) {
         bool ok=true;
-        for(int y:{4,13,29,47,80}) {
+        for(int y:{3,4,6,8,12,13,16,22,29,36,47,56,80,118}) {
+            u.row=y;
             LARGE_INTEGER a{},b{};QueryPerformanceCounter(&a);
             bool list=u.clear({x,bar.top-y},pid);
             QueryPerformanceCounter(&b);
             double dt=(b.QuadPart-a.QuadPart)*1000.0/f.QuadPart;
-            costs.push_back(dt);ok=ok && list && dt<55;
+            costs.push_back(dt);
+            bool valid=list&&dt<55;
+            gaps[y]=valid?gaps[y]+12:0;peaks[y]=std::max(gaps[y],peaks[y]);
+            if(y==4||y==13||y==29||y==47||y==80||y==12) ok=ok&&valid;
         }
         gap=ok?gap+12:0;peak=std::max(gap,peak);
     }
     std::sort(costs.begin(),costs.end());
     printf("shell=1 bottom_taskbar=1 safe_span_px=%d dpi=%u uia_points=%zu p50_ms=%.3f p95_ms=%.3f\n",
         peak,GetDpiForSystem(),costs.size(),costs.empty()?0:costs[costs.size()/2],costs.empty()?0:costs[costs.size()*95/100]);
+    for(auto const& [row,types]:u.types){
+        printf("above_taskbar_px=%d safe_span_px=%d",row,peaks[row]);
+        for(auto const& [type,n]:types)printf(" code_%d=%d",type,n);
+        putchar('\n');
+    }
     if(peak<366)return 2;
     puts("EXPLORER_READY: read-only shell capability; no snow app started or mouse input sent.");
     return 0;
