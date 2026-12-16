@@ -104,35 +104,35 @@ xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/Vi
 
 ## ✨ 视觉画廊
 
-<a href="https://vibepaw.app/#cursor-lab"><img src="assets/readme/pets-cursors.webp" width="100%" alt="项目渲染实图：水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Kitty、轻松熊、小黑，以及各自的一种指针状态。" /></a>
+### 桌宠与键鼠
 
-<sub>项目渲染的 7 款内置角色，每款配一种示例指针。打字时桌宠会敲键盘，AI 工作时会托腮，摸头会听到含 24.5Hz 低频与泛音的呼噜。</sub>
+<p align="center">
+  <a href="assets/readme/desktop-keyboard.webp"><img src="assets/readme/desktop-keyboard.webp" width="820" loading="lazy" alt="噜噜、轻松熊和 Kitty 搭配各自的键盘、鼠标" /></a><br />
+  <sub>图中是三款桌宠的键鼠搭配。VibePaw 内置 7 款角色：打字时桌宠会敲键盘，AI 工作时会托腮，摸头会听到含 24.5Hz 低频与泛音的呼噜。</sub>
+</p>
 
 ### 换一套指针
 
 1. **应用主题。** 打开「指针美化」，预览 7 套主题。每套有 17 种状态，包括文本选择、忙碌和调整大小，并可在 32–112px 间调节。确认后点「一键应用指针」，需要还原时点「恢复原有指针」。
 2. **打开点击反馈。** 同一页先开「桌面拖尾」，再开「点击联动」。在普通窗口内短按左键，奶蛙的杖尖会掉糖果，噜噜会溅出橘汁。拖动和长按不触发。只换系统指针不会自动打开特效。
 
+<p align="center">
+  <a href="assets/readme/cursor-states.webp"><picture><source media="(max-width: 520px)" srcset="assets/readme/cursor-states-mobile.webp" /><img src="assets/readme/cursor-states.webp" width="820" loading="lazy" alt="水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Kitty、轻松熊和小黑的原生指针示例" /></picture></a><br />
+  <sub>7 套主题各取一种状态展示。窗口内点击反馈需另外开启。</sub>
+</p>
+
 [在网页试指针](https://vibepaw.app/#cursor-lab)只影响体验区。
-
-<details>
-<summary><b>展开大图：桌宠、指针和四个界面示例</b></summary>
-
-<img src="assets/showcase-pets-and-cursors.png" width="100%" loading="lazy" alt="原展示：七款桌宠、键盘和不同的动态指针状态" />
-
-<sub>桌宠模型、键鼠配套与原生指针状态示例。</sub>
-
-<img src="assets/showcase-companion-hud.png" width="100%" loading="lazy" alt="原展示：双行 AI 状态栏、密码框捂眼、捏宠工坊与今日战报海报" />
-
-<sub>示例界面：AI 状态栏、系统检测到密码框时的捂眼、捏宠工坊与今日战报。图卡读数用于演示，不代表真实账户额度。</sub>
-
-</details>
 
 [下载离线光标试验台](https://raw.githubusercontent.com/Arongjun/VibePaw/main/tools/cursor-lab/index.html)（另存为 `index.html` 后在浏览器打开）· [试验台说明](tools/cursor-lab/README.md)。这是用于比较的独立版本；网页里的拖尾、点击与拖选反馈不等于系统指针本身的循环动画。
 
 ### 捏一只自己的桌宠
 
 在 [3D 创意工坊](https://vibepaw.app/workshop)从 16 套模板选起，更换帽子、面饰、穿搭和配色。完成后复制分享链接，或去[工坊广场](https://vibepaw.app/plaza)拿到 `VP-XXXXXX` 领养码，打开「偏好与工具 → 导入自创宠」粘贴并确认。
+
+<p align="center">
+  <a href="assets/readme/workshop.webp"><img src="assets/readme/workshop.webp" width="660" loading="lazy" alt="3D 工坊的角色预览、模板与导入链接；示例角色为柴犬" /></a><br />
+  <sub>捏宠工坊：左边预览造型，右边选模板，再复制桌宠导入链接。</sub>
+</p>
 
 工坊也可导出 `.vibepaw-pet.json`，拖到桌宠窗口后确认导入。保存前可以先预览；发布到广场需单独确认。
 
@@ -142,12 +142,22 @@ xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/Vi
 - **今日战况**：看今天敲了多少次键，以及能从本机读到的 Token 用量。按键次数不是文章字数。「AI 额度」另显示可用的额度与重置信息。
 - **留出空间**：点「贴边」让它躲到屏幕边，再点一次恢复。开了「穿透」后点不到宠物？从菜单栏或托盘把「点击穿透」关掉。
 
+<p align="center">
+  <a href="assets/readme/ai-companion-hud.webp"><img src="assets/readme/ai-companion-hud.webp" width="660" loading="lazy" alt="噜噜头顶的双行 Orca 状态栏和完工气泡，使用示例数据" /></a><br />
+  <sub>AI 陪伴效果示例：上方状态栏显示 Orca 进度，下方是完工气泡。进度和用量为演示数据。</sub>
+</p>
+
 AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工具提供的信息不同，没有记录时可能看不到进度或额度。VibePaw 不会替你向模型服务商查询余额。
 
 ### 记下今天，或者休息一下
 
 - **导出图卡**：敲几个测试键，点「今日战报 → 一键晒图」，先预览 960×600 图卡，再保存或分享。「今日战况」是实时卡片，不会自动发出去。
 - **久坐提醒**：「暖心鼓励 → 久坐喝水提醒」可以单独开关。在连续专注约 50 分钟后的停顿间隙提醒。
+
+<p align="center">
+  <a href="assets/readme/daily-report.webp"><img src="assets/readme/daily-report.webp" width="514" loading="lazy" alt="今日战报示例图卡，包含桌宠、按键和 Token 用量" /></a><br />
+  <sub>今日战报的导出预览示例；数字用于展示版式，不代表真实账户用量。</sub>
+</p>
 
 ## 圣诞奶蛙的桌面
 
@@ -166,6 +176,11 @@ AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工�
 ## 🔒 隐私与架构
 
 桌宠在本机响应键鼠，默认不上传按键内容或自创宠蓝图。**展示屏幕前可手动打开「隐私」隐藏键名。** 自动捂眼依赖系统能否识别密码框，不能保证每个应用都能识别。
+
+<p align="center">
+  <a href="assets/readme/privacy-shield.webp"><img src="assets/readme/privacy-shield.webp" width="660" loading="lazy" alt="检测到示例密码输入时，噜噜和轻松熊捂眼" /></a><br />
+  <sub>捂眼保护示例：识别到系统安全输入时暂停按键反馈。不是所有输入框都能自动识别。</sub>
+</p>
 
 更新检查会联网；发布、领养和浏览广场也会联网。首次确认提示后，如「偏好与工具 → 匿名陪伴计数」保持开启，会发送本次启动的随机会话标识和宠物类型。可随时关闭。[安全机制与私下报告漏洞](SECURITY.md)
 

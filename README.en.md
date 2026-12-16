@@ -104,35 +104,35 @@ Save the [installer](https://vibepaw.app/install.sh) ([source](docs/install.sh))
 
 ## ✨ Visual Showcase
 
-<a href="https://vibepaw.app/?lang=en#cursor-lab"><img src="assets/readme/pets-cursors.webp" width="100%" alt="Rendered with the project: Capybara Lulu, Santa Naiwa, Dimo, Usagi, Kitty, Rilakkuma and Kuro, each with a sample cursor state." /></a>
+### Pets, keyboards and mice
 
-<sub>Seven built-in pets rendered by the project, each paired with a sample pointer. They tap as you type, rest their chin when AI is thinking and purr at 24.5 Hz with more audible higher tones when patted.</sub>
+<p align="center">
+  <a href="assets/readme/desktop-keyboard.webp"><img src="assets/readme/desktop-keyboard.webp" width="820" loading="lazy" alt="Lulu, Rilakkuma and Kitty with matching keyboards and mice" /></a><br />
+  <sub>Three of the seven built-in pets with their desk sets. They tap as you type, rest their chin when AI is thinking and purr at 24.5 Hz with more audible higher tones when patted.</sub>
+</p>
 
 ### Try a cursor theme
 
 1. **Apply a theme.** Open **指针美化**. Preview seven themes with 17 states each, including text selection, busy and resize. Adjust the pointer size from 32 to 112 px. Select **一键应用指针** to apply or **恢复原有指针** to restore.
 2. **Turn on click effects.** In the same panel enable **桌面拖尾**, then **点击联动**. Briefly left-click in a normal window. Candy falls from Naiwa’s cane, while Lulu splashes orange juice. Dragging or holding does not trigger a burst. Applying a cursor theme alone does not enable these effects.
 
+<p align="center">
+  <a href="assets/readme/cursor-states.webp"><picture><source media="(max-width: 520px)" srcset="assets/readme/cursor-states-mobile.webp" /><img src="assets/readme/cursor-states.webp" width="820" loading="lazy" alt="Native cursor samples from Lulu, Santa Naiwa, Dimo, Usagi, Kitty, Rilakkuma and Kuro" /></picture></a><br />
+  <sub>One sample state from each of the seven themes. Click effects are a separate setting.</sub>
+</p>
+
 The [web cursor lab](https://vibepaw.app/?lang=en#cursor-lab) only changes the preview area.
-
-<details>
-<summary><b>Open the full-size pet, cursor and app gallery</b></summary>
-
-<img src="assets/showcase-pets-and-cursors.png" width="100%" loading="lazy" alt="Original gallery of seven pets with keyboards and sample animated cursor states" />
-
-<sub>Desktop pet models, matching keyboards and native cursor states.</sub>
-
-<img src="assets/showcase-companion-hud.png" width="100%" loading="lazy" alt="Original showcase of the two-line AI HUD, password shield, pet workshop and daily report" />
-
-<sub>Example views: the AI status panel, eye cover on detected password fields, the workshop and the daily report. Report values are illustrative, not a live account balance.</sub>
-
-</details>
 
 [Offline cursor lab](https://raw.githubusercontent.com/Arongjun/VibePaw/main/tools/cursor-lab/index.html) (save as `index.html` and open in your browser) · [Lab notes](tools/cursor-lab/README.md). This standalone reference is for comparison. In-page trails, clicks and drag feedback are distinct from native cursor loops.
 
 ### Make your own pet
 
 Start from one of 16 [Workshop](https://vibepaw.app/workshop) presets and swap colors, accessories or outfits. Copy the finished pet’s share link or a `VP-XXXXXX` adoption code from the [Plaza](https://vibepaw.app/plaza). Paste it into **偏好与工具 → 导入自创宠** and confirm.
+
+<p align="center">
+  <a href="assets/readme/workshop.webp"><img src="assets/readme/workshop.webp" width="660" loading="lazy" alt="Workshop with a 3D Shiba preview, starter templates and share controls" /></a><br />
+  <sub>Workshop preview: check your pet on the left, pick a preset on the right and copy the import link.</sub>
+</p>
 
 You can also export a `.vibepaw-pet.json` file from the Workshop, drag it into the pet window and confirm the import. Preview before saving. Publishing to the Plaza requires a separate confirmation.
 
@@ -142,12 +142,22 @@ You can also export a `.vibepaw-pet.json` file from the Workshop, drag it into t
 - **Daily stats:** **今日战况** shows keystrokes, not words, and any locally available token usage. **AI 额度** shows quota and reset information when available.
 - **Make room:** Choose **贴边** to tuck the pet at the edge; toggle it again to bring the pet back. If clicks pass through the pet, turn off **点击穿透** from the menu bar or tray.
 
+<p align="center">
+  <a href="assets/readme/ai-companion-hud.webp"><img src="assets/readme/ai-companion-hud.webp" width="660" loading="lazy" alt="Lulu beneath a two-line Orca status panel and completion bubble, using sample data" /></a><br />
+  <sub>AI companion example: Orca status above and a completion bubble below. Progress and usage values are for demonstration.</sub>
+</p>
+
 Status depends on what [supported tools](src/ai-tools.js) save locally. Some tools do not expose progress or quota. VibePaw does not poll providers for your balance.
 
 ### Save a snapshot or take a break
 
 - **Share a report:** Type a few test keys, then choose **今日战报**. Preview the 960 × 600 image before saving or sharing it. **今日战况** is a live card, not an automatic post.
 - **Set a break reminder:** In **暖心鼓励**, toggle the water and stretch reminder separately. It waits for a pause after about 50 minutes of continuous focus.
+
+<p align="center">
+  <a href="assets/readme/daily-report.webp"><img src="assets/readme/daily-report.webp" width="514" loading="lazy" alt="Example daily report with a pet, keystrokes and token usage" /></a><br />
+  <sub>Export preview for the daily report. Numbers illustrate the layout, not a live account’s usage.</sub>
+</p>
 
 ## Christmas on the desktop
 
@@ -166,6 +176,11 @@ By default, full-screen apps pause snow on that display. Snow resumes in the sam
 ## 🔒 Privacy & Architecture
 
 Input reactions run locally. VibePaw does not upload keystrokes or pet designs by default. **Use 隐私 to hide key labels before sharing your screen.** Automatic shielding depends on the system recognizing a password field and may not work in every app.
+
+<p align="center">
+  <a href="assets/readme/privacy-shield.webp"><img src="assets/readme/privacy-shield.webp" width="660" loading="lazy" alt="Lulu and Rilakkuma cover their eyes in a supported password-field example" /></a><br />
+  <sub>Privacy example: key feedback pauses when secure input is recognized. Not every input field can be detected.</sub>
+</p>
 
 Update checks and Plaza actions use the network. Once you acknowledge the first-run notice, the anonymous counter sends a random per-launch session ID and pet type if enabled. Turn it off in **偏好与工具 → 匿名陪伴计数**. [Security details and private reporting](SECURITY.md)
 
