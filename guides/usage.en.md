@@ -32,7 +32,7 @@ Compare all 64 hexadecimal digits with the checksum file for the same version an
 
 - **Windows:** Setup installs for the machine and may require admin approval. The UI uses WebView2. Check local policy on managed devices.
 - **Mac:** The [bundle configuration](../src-tauri/tauri.conf.json) specifies macOS 10.15 as a minimum, not a guarantee that every feature was tested on older releases. Drag VibePaw to Applications before running it. Current Mac builds are ad hoc signed, not Developer ID signed or notarized by Apple.
-- **If the system blocks launch:** Stop and check the source, platform and checksum. Do not disable system protections or remove quarantine attributes to work around a warning. Use the web demo, report the warning text or ask your administrator if unsure. In-app update signatures are separate from OS trust checks.
+- **If the system blocks launch:** Follow the README's [steps for the exact warning](../README.en.md#if-your-system-blocks-installation). In-app update signatures are separate from OS trust checks.
 
 ## Input and permissions
 

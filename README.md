@@ -44,6 +44,14 @@
 
 系统拦截、更新后不跟手或想先核对文件？看[安装与排障](guides/usage.md)。**校验值不一致时不要运行。**
 
+### 安装时被系统拦住怎么办？
+
+先确认安装包来自 [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest)，并[核对同版本、同芯片的 SHA-256](guides/usage.md#核对安装包)。校验不一致就别运行，重新下载。
+
+- **Windows 显示「Windows 已保护你的电脑」**：如果只是 SmartScreen 的「无法识别的应用」提示，且你已核对文件并信任来源，可以点 **更多信息 → 仍要运行**。如果浏览器拦了下载，先去 GitHub 发布页重新下载。若明确报病毒、出现管理员限制，或没有「仍要运行」，不要关闭防护强行安装。[微软说明](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+- **Mac 显示「已损坏，无法打开」**：不要打开这一份。重新下载对应 Apple 芯片或 Intel 的 DMG，核对 SHA-256，再把新副本拖到「应用程序」。还是提示「已损坏」就先用网页版，把弹窗原文、macOS 版本和芯片型号发到 [GitHub Issues](https://github.com/Arongjun/VibePaw/issues/new/choose)，不要清除隔离属性。
+- **Mac 只是提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」**：确认来源和文件都没问题后，打开 **系统设置 → 隐私与安全性 → 仍要打开**，按提示确认。这和「已损坏」不是同一种提示。[Apple 说明](https://support.apple.com/zh-cn/102445)
+
 ### 📦 下载与进阶
 
 <p align="center">
@@ -52,16 +60,7 @@
   <a href="https://vibepaw.app/#stage-wrap"><img src="assets/download-web-zh.svg" height="46" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
 </p>
 
-<details>
-<summary><b>用豆包或 WorkBuddy 帮你选安装包</b></summary>
-
-可以直接复制这句：
-
-> 教我安装 Arongjun/VibePaw。先检查我的系统和处理器架构，找 GitHub 最新发布里的安装包和对应校验值。不要运行脚本或更改系统防护；需要安装或授权前先问我。
-
-如果希望 WorkBuddy 代办，在末尾加「核对通过并得到我确认后，再帮我启动」。给助手的项目速览见 [llms.txt](llms.txt)。普通用户不用从源码构建。
-
-</details>
+**想让豆包或 WorkBuddy 帮忙？** 复制这句：`帮我安装 VibePaw（Arongjun/VibePaw）。` [助手参考](llms.txt)
 
 ## 🌟 核心亮点
 

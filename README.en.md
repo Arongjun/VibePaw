@@ -44,6 +44,14 @@ The download links use the project mirror. Checksums come from GitHub. Not sure 
 
 Blocked at launch, checking a file or fixing input after an update? See [setup and troubleshooting](guides/usage.en.md). **Do not run a file if the checksum differs.**
 
+### If your system blocks installation
+
+First check that the installer comes from [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest) and [verify the SHA-256](guides/usage.en.md#verify-your-installer) for that release and architecture. If the hash differs, don't run the file; download it again.
+
+- **Windows protected your PC:** If SmartScreen only says the app is unrecognized, and you've verified the file and trust the source, choose **More info → Run anyway**. If the browser blocked the download, try the official GitHub release instead. If the warning identifies malware, an administrator blocks it, or no **Run anyway** option is shown, don't turn off protection. [Microsoft guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+- **Mac says the app is damaged and can't be opened:** Don't open that copy. Download the correct Apple silicon or Intel DMG again, verify the hash, then drag the fresh copy into Applications. If the warning persists, use the web demo and [report it](https://github.com/Arongjun/VibePaw/issues/new/choose) with the exact warning, macOS version and chip model. Don't remove quarantine attributes.
+- **Mac only says the developer can't be verified or Apple can't check for malware:** If you've verified the file and trust the source, use **System Settings → Privacy & Security → Open Anyway** and confirm. This option is for that warning, not for an app reported as damaged. [Apple guidance](https://support.apple.com/en-us/102445)
+
 ### 📦 Download & Guides
 
 <p align="center">
@@ -52,16 +60,7 @@ Blocked at launch, checking a file or fixing input after an update? See [setup a
   <a href="https://vibepaw.app/?lang=en#stage-wrap"><img src="assets/download-web-en.svg" height="46" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
 </p>
 
-<details>
-<summary><b>Get setup help from Doubao or WorkBuddy</b></summary>
-
-Copy this prompt:
-
-> Help me install Arongjun/VibePaw. Check my OS and processor first. Find the installer and matching checksum in the latest GitHub release. Do not run scripts or change security settings. Ask before installing or granting permissions.
-
-If you want WorkBuddy to handle installation, add “Once the file is verified and I approve, install and open the app.” See [llms.txt](llms.txt) for the assistant reference. A source build is not needed.
-
-</details>
+**Want help from Doubao or WorkBuddy?** Copy: `Help me install VibePaw (Arongjun/VibePaw).` [Assistant reference](llms.txt)
 
 ## 🌟 Highlights
 
