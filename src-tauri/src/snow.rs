@@ -29,6 +29,8 @@ use native::SiblingHandle;
 type SiblingHandle = usize;
 
 mod dock_drag;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod dock_handoff;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) mod mirror;
 
@@ -168,7 +170,7 @@ impl SnowRect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Foreground {
     pub pid: u32,
     pub window: u64,
@@ -2108,9 +2110,9 @@ fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
         dock_drag::drain(
             &state, gen, &privacy, Instant::now(), crate::input::dock_primary_held,
             #[cfg(target_os = "windows")]
-            |(x, y)| crate::input::dock_background(x, y),
+            |(x, y), target| crate::input::dock_background(x, y, target),
             #[cfg(target_os = "macos")]
-            |_| true,
+            |_, _| true,
         );
     }
 }
@@ -3700,7 +3702,13 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
 #[derive(Clone, Copy)]
 pub(crate) struct TrailInput {
     bank: bool,
-    desktop_root: Option<u64>,
+    desktop_root: Option<Foreground>,
+    #[cfg(target_os = "windows")]
+    dock_down: Option<dock_handoff::NativeForeground>,
+    #[cfg(target_os = "windows")]
+    dock_hit: Option<Foreground>,
+    #[cfg(target_os = "windows")]
+    dock_press: u64,
     shield_generation: u64,
     captured: Instant,
     wall_time: SystemTime,
@@ -3735,11 +3743,26 @@ pub(crate) fn capture_overlay_input(
     let bank = left && dock_drag::interested(x, y, kind == PointerEventKind::Move);
     #[cfg(target_os = "windows")]
     let capture_focus = crate::input::trail_capture_focus;
+    // Only the primary pressed edge can anchor a foreground handoff. The
+    // notification snapshot contains an identity, never a focus/control value.
+    #[cfg(target_os = "windows")]
+    let (dock_down, dock_hit) = if bank && kind == PointerEventKind::Down(PointerButton::Primary) {
+        (crate::input::dock_foreground_snapshot(), crate::input::dock_down_hit(x, y))
+    } else { (None, None) };
     #[cfg(target_os = "macos")]
     let capture_focus = || (!crate::input::is_secure_input()).then_some(());
     capture_trail_input_with(
         bridge, kind, bank || TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
-    ).map(|input| TrailInput { bank, ..input })
+    ).map(|input| TrailInput {
+        bank,
+        #[cfg(target_os = "windows")]
+        dock_down,
+        #[cfg(target_os = "windows")]
+        dock_hit,
+        #[cfg(target_os = "windows")]
+        dock_press: if bank { crate::input::dock_press_epoch() } else { 0 },
+        ..input
+    })
 }
 
 fn capture_trail_input_with(
@@ -3762,6 +3785,12 @@ fn capture_trail_input_with(
     let stamp = TrailInput {
         bank: false,
         desktop_root: None,
+        #[cfg(target_os = "windows")]
+        dock_down: None,
+        #[cfg(target_os = "windows")]
+        dock_hit: None,
+        #[cfg(target_os = "windows")]
+        dock_press: crate::input::dock_press_epoch(),
         shield_generation,
         captured: Instant::now(),
         wall_time: SystemTime::now(),
@@ -4120,7 +4149,7 @@ pub(crate) fn on_global_pointer(
     #[cfg(target_os = "windows")]
     let stamp = stamp.map(|mut input| {
         if input.bank && kind == PointerEventKind::Down(PointerButton::Primary) {
-            input.desktop_root = crate::input::dock_desktop_root(x, y);
+            input.desktop_root = input.dock_hit.and_then(|hit| crate::input::dock_desktop_root(x, y, hit));
             input.bank = input.desktop_root.is_some();
         }
         input
@@ -4746,6 +4775,12 @@ mod tests {
             TrailInput {
                 bank: false,
                 desktop_root: None,
+                #[cfg(target_os = "windows")]
+                dock_down: None,
+                #[cfg(target_os = "windows")]
+                dock_hit: None,
+                #[cfg(target_os = "windows")]
+                dock_press: crate::input::dock_press_epoch(),
                 shield_generation: self.bridge.shield_generation(),
                 captured: now,
                 wall_time: SystemTime::now(),
@@ -4847,19 +4882,27 @@ mod tests {
                 (h.phys_x + h.scale*x, h.phys_y + h.scale*y)
             };
             let now = Instant::now();
-            let stamp = TrailInput { bank: left, desktop_root, ..self.stamp(now) };
+            let stamp = TrailInput {
+                bank: left,
+                desktop_root: desktop_root.map(|window| Foreground { pid: 321, window }),
+                ..self.stamp(now)
+            };
             #[cfg(target_os = "windows")]
             let stamp = if desktop_root.is_some() {
                 // The first Explorer activation invalidated the pre-down stamp.
                 let stale = crate::focus_policy::FocusGeneration::new();
                 if stale.capture() == stamp.focus { stale.invalidate(); }
-                TrailInput { focus: stale.capture(), ..stamp }
+                TrailInput {
+                    focus: stale.capture(),
+                    dock_down: crate::input::dock_foreground_snapshot(),
+                    ..stamp
+                }
             } else { stamp };
             route_overlay_pointer(&mut i,&self.open(),kind,x,y,Some(stamp),now);
         }
 
         fn flush_bank(&self) -> Vec<Value> {
-            dock_drag::drain(&self.state,0,&self.open(),Instant::now(),||true,|_|true);
+            dock_drag::drain(&self.state,0,&self.open(),Instant::now(),||true,|_, _|true);
             assert!(!lock(&self.state).watchdog.capture);
             assert!(!lock(&self.state).watchdog.interactive);
             self.drain().into_iter().filter(|v|v["type"]=="dockStroke").collect()
@@ -5033,16 +5076,110 @@ mod tests {
     }
 
     #[cfg(target_os = "windows")]
+    struct DeskTest {
+        foreground: std::cell::Cell<dock_handoff::NativeForeground>,
+        focus: crate::focus_policy::FocusGeneration,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl DeskTest {
+        fn new() -> Self {
+            let focus = crate::focus_policy::FocusGeneration::new();
+            crate::input::set_test_dock_focus(Some(focus.capture()));
+            crate::input::set_test_dock_press(Some(1));
+            Self { foreground: std::cell::Cell::new(dock_handoff::NativeForeground::INITIAL), focus }
+        }
+
+        fn publish(&self, fg: Foreground) {
+            let mut note = self.foreground.get();
+            note.notice(fg);
+            self.foreground.set(note);
+            crate::input::set_test_dock_foreground(Some(note));
+        }
+
+        fn focused(&self) {
+            self.focus.invalidate();
+            crate::input::set_test_dock_focus(Some(self.focus.capture()));
+        }
+
+        fn scan(&self, f: &PointerRouteFixture, fg: Foreground) {
+            let mut i = lock(&f.state);
+            let mut s = i.last_sample.clone();
+            s.foreground = fg;
+            i.accept_sample(test_host(), s, Instant::now(), 2);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    impl Drop for DeskTest {
+        fn drop(&mut self) {
+            crate::input::set_test_dock_foreground(None);
+            crate::input::set_test_dock_focus(None);
+            crate::input::set_test_dock_press(None);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn bottom_bank_first_explorer_stroke_rebases_only_a_fresh_checked_move() {
+        let [mv, down, _, up, ..] = platform_pointer_kinds();
+        let before = Foreground { pid: 120, window: 456 };
+        let shell = Foreground { pid: 321, window: 1234 };
+        for case in 0..10 {
+            let f = bank_fixture(false);
+            let os = DeskTest::new();
+            os.publish(before);
+            os.scan(&f, before);
+            f.bank_from(down, 420., 871., true, Some(shell.window));
+            os.focused();
+            os.scan(&f, shell); // full scan precedes some of the focus notifications
+            if case == 1 { os.publish(Foreground { pid: 120, window: 654 }); }
+            if case == 2 { os.publish(Foreground { pid: 420, window: shell.window }); }
+            if case != 3 { os.publish(shell); }
+            os.focused(); // same native Explorer HWND, UIA keyboard focus arrives late
+            if case == 4 { f.bank(up, 420., 871., false); }
+            if case == 5 { f.bridge.set_privacy(None, true); f.bridge.set_privacy(None, false); }
+            if case == 8 { crate::input::set_test_dock_press(Some(2)); }
+            f.bank(mv, 465., 871., true);
+            if case == 9 { crate::input::set_test_dock_press(Some(2)); }
+            let pass = |started_from_background| {
+                let gate = TrailPrivacy {
+                    uia_blocked: &|| case == 6,
+                    ..f.open()
+                };
+                dock_drag::drain(&f.state, 0, &gate, Instant::now(), || true,
+                    |_, target| started_from_background && target == Some(shell));
+                f.drain().into_iter().filter(|v| v["type"] == "dockStroke").collect::<Vec<_>>()
+            };
+            let sent = pass(case != 7);
+            if case == 0 {
+                assert_eq!(sent.len(), 1, "Explorer focus changes must not consume the original press");
+                assert_eq!(sent[0]["payload"]["start"], json!([420., 871.]));
+                os.focused(); // no second rebase after the first accepted point
+                f.bank(mv, 490., 871., true);
+                let end = pass(true);
+                assert_eq!(end.len(), 1);
+                assert!(end[0]["payload"].is_null());
+            } else {
+                assert!(sent.is_empty(), "unsafe handoff case {case}");
+                f.bank(up, 465., 871., false);
+                f.bank(mv, 490., 871., true);
+                assert!(f.flush_bank().is_empty(), "cannot recreate a press on move");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn bottom_bank_hold_before_first_move_survives_only_the_observed_desktop_activation() {
         let [mv, down, ..] = platform_pointer_kinds();
         for next in [1234, 999] {
             let f = bank_fixture(false);
+            let os = DeskTest::new();
             let activate = |window| {
-                let mut i = lock(&f.state);
-                let mut sample = i.last_sample.clone();
-                sample.foreground = Foreground { pid: 321, window };
-                i.accept_sample(test_host(), sample, Instant::now(), 2);
+                let target = Foreground { pid: 321, window };
+                os.publish(target);
+                os.scan(&f, target);
             };
             activate(456);
             f.bank_from(down, 420., 871., true, Some(1234));
@@ -5052,7 +5189,7 @@ mod tests {
             // surface sampler fresh, as the live idle poll does.
             let later = Instant::now() + Duration::from_millis(990);
             lock(&f.state).bank.sampled = Some(later);
-            dock_drag::drain(&f.state, 0, &f.open(), later, || true, |_| true);
+            dock_drag::drain(&f.state, 0, &f.open(), later, || true, |_, _| true);
             if next != 1234 { activate(1234); }
             f.bank(mv, 470., 871., true);
             let strokes = f.flush_bank();
@@ -5071,11 +5208,11 @@ mod tests {
         let [mv, down, right, up, ..] = platform_pointer_kinds();
         for case in 0..4 {
             let f = bank_fixture(false);
+            let os = DeskTest::new();
             let activate = |pid, window| {
-                let mut i = lock(&f.state);
-                let mut sample = i.last_sample.clone();
-                sample.foreground = Foreground { pid, window };
-                i.accept_sample(test_host(), sample, Instant::now(), 2);
+                let target = Foreground { pid, window };
+                os.publish(target);
+                os.scan(&f, target);
             };
             activate(120, 456);
             f.bank_from(down, 420., 861., true, Some(1234));
@@ -5120,7 +5257,7 @@ mod tests {
             let mut p=f.open();
             if case==1 {p.uia_blocked=&||true;}
             if case==2 {p.fullscreen=&|_|true;}
-            dock_drag::drain(&f.state,0,&p,Instant::now(),|| case!=0,|_|{
+            dock_drag::drain(&f.state,0,&p,Instant::now(),|| case!=0,|_, _|{
                 if case==3 {f.bank(up,418.,871.,false);}
                 case!=4
             });
@@ -5128,7 +5265,7 @@ mod tests {
             lock(&f.state).watchdog.arm(Instant::now());
             f.bank(down,400.,871.,true);
             f.bank(mv,418.,871.,true);
-            dock_drag::drain(&f.state,0,&p,Instant::now(),||panic!("explicit play entered bank"),|_|true);
+            dock_drag::drain(&f.state,0,&p,Instant::now(),||panic!("explicit play entered bank"),|_, _|true);
             assert!(lock(&f.state).watchdog.interactive);
             assert!(f.drain().iter().all(|v|v["type"]!="dockStroke"));
         }
