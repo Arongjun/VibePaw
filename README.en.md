@@ -19,9 +19,9 @@
 
 <p align="center"><a href="#-highlights">Highlights</a> · <a href="#-visual-showcase">Showcase</a> · <a href="#christmas-on-the-desktop">Winter</a> · <a href="#-privacy--architecture">Architecture</a> · <a href="#-download--guides">Setup guides</a> · <a href="#-star-history">Star History</a></p>
 
-<p align="center"><strong>VibePaw</strong> is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.</p>
+**VibePaw** is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.
 
-<p align="center">Try typing on the <a href="https://vibepaw.app/?lang=en#stage-wrap">web stage</a>, then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.</p>
+Try typing on the [web stage](https://vibepaw.app/?lang=en#stage-wrap), then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.
 
 ### New here? Try this first
 

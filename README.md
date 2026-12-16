@@ -19,9 +19,9 @@
 
 <p align="center"><a href="#-核心亮点">亮点</a> · <a href="#-视觉画廊">画廊</a> · <a href="#圣诞奶蛙的桌面">冬日飘雪</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-下载与进阶">安装与进阶</a> · <a href="#-star-history">Star 趋势</a></p>
 
-<p align="center"><strong>VibePaw</strong> 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。</p>
+**VibePaw** 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。
 
-<p align="center">先在<a href="https://vibepaw.app/#stage-wrap">网页舞台</a>试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。</p>
+先在[网页舞台](https://vibepaw.app/#stage-wrap)试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。
 
 ### 第一次用？一分钟就能试明白
 
