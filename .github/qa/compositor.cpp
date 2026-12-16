@@ -12,6 +12,64 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <atomic>
+#include <thread>
+#include <cmath>
+static long long qpc() { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static double ms(long long t) { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return t*1000.0/f.QuadPart; }
+static double quantile(std::vector<double> data, size_t pct) {
+    if(data.empty()) return 0;
+    std::sort(data.begin(),data.end()); return data[data.size()*pct/100];
+}
+static void rate() {
+    DEVMODEW mode{}; mode.dmSize=sizeof(mode);
+    if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&mode))
+        printf("enum_hz=%lu\n",mode.dmDisplayFrequency);
+    DWM_TIMING_INFO timing{}; timing.cbSize=sizeof(timing);
+    if(SUCCEEDED(DwmGetCompositionTimingInfo(nullptr,&timing)))
+        printf("dwm_refresh=%u/%u compose=%u/%u refresh_period_ms=%.3f\n",
+            timing.rateRefresh.uiNumerator,timing.rateRefresh.uiDenominator,
+            timing.rateCompose.uiNumerator,timing.rateCompose.uiDenominator,ms(timing.qpcRefreshPeriod));
+    UINT32 a=0,b=0;
+    auto err=GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,&a,&b);
+    if(!err && a>0 && a<=32 && b<=96) {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(a);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(b);
+        err=QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS,&a,paths.data(),&b,modes.data(),nullptr);
+        if(!err) for(UINT32 i=0;i<a;i++)
+            printf("path_hz=%u/%u\n",paths[i].targetInfo.refreshRate.Numerator,paths[i].targetInfo.refreshRate.Denominator);
+    }
+    if(err) printf("display_config_error=%ld\n",err);
+}
+struct Mover {
+    std::atomic<bool> stop{false}; std::thread worker;
+    std::atomic<int> moved{0};
+    ~Mover() { finish(); }
+    void finish() { stop=true; if(worker.joinable()) worker.join(); }
+    void start(RECT bounds) {
+        worker=std::thread([this,bounds] {
+            auto w=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW,L"VpProbe",L"",WS_POPUP|WS_VISIBLE,
+                bounds.left+136,bounds.top+120,96,72,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if(!w) return;
+            UpdateWindow(w);
+            auto timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_ALL_ACCESS);
+            auto tick=qpc();
+            for(int i=1;!stop && i<1200;i++) {
+                MSG msg{};
+                while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+                if(!SetWindowPos(w,HWND_TOPMOST,bounds.left+136+(i*13)%258,bounds.top+120,0,0,
+                        SWP_NOSIZE|SWP_NOACTIVATE)) break;
+                moved++;
+                if(!timer) { Sleep(8); continue; }
+                LARGE_INTEGER due{}; due.QuadPart=-80000;
+                if(!SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE) || WaitForSingleObject(timer,50)!=WAIT_OBJECT_0) break;
+            }
+            DestroyWindow(w);
+            if(timer) CloseHandle(timer);
+            printf("marker_requested=%d avg_interval_ms=%.2f\n",moved.load(),ms(qpc()-tick)/std::max(1,moved.load()));
+        });
+    }
+};
 using Microsoft::WRL::ComPtr;
 static bool env(const char *key, const char *want) {
     char value[128]{};
@@ -65,6 +123,7 @@ int main() {
         }
     }
     if(!out) return fail("no_attached_output");
+    rate();
     const RECT r=desc.DesktopCoordinates;
     printf("display=%ldx%ld rotation=%d\n",r.right-r.left,r.bottom-r.top,(int)desc.Rotation);
     if(r.right-r.left<640 || r.bottom-r.top<480 || desc.Rotation!=DXGI_MODE_ROTATION_IDENTITY)
@@ -84,18 +143,26 @@ int main() {
     if(!w) return fail("create_marker");
     UpdateWindow(w);
     LARGE_INTEGER freq{}; QueryPerformanceFrequency(&freq);
+    bool ready=false;
+    for(int phase=0;phase<2;phase++) {
     LONGLONG previous=0;
     int pointerOnly=0, presents=0, changes=0, matched=0, coalesced=0, stale=0, last=-1;
-    std::vector<double> gaps;
-    for(int i=0;i<130;i++) {
+    std::vector<double> gaps,wait,flush,pixel;
+    Mover mover;
+    if(phase==1) { ShowWindow(w,SW_HIDE); mover.start(r); }
+    for(int i=0;i<(phase==0?50:160);i++) {
         MSG msg{};
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
         int offset=8+(i*17)%258;
-        if(!SetWindowPos(w,HWND_TOPMOST,r.left+128+offset,r.top+120,0,0,SWP_NOSIZE|SWP_NOACTIVATE))
+        if(phase==0 && !SetWindowPos(w,HWND_TOPMOST,r.left+128+offset,r.top+120,0,0,SWP_NOSIZE|SWP_NOACTIVATE))
             return fail("move_marker");
-        HR(DwmFlush());
+        auto q0=qpc();
+        if(phase==0) HR(DwmFlush());
+        auto q1=qpc();
+        flush.push_back(ms(q1-q0));
         ComPtr<IDXGIResource> frame; DXGI_OUTDUPL_FRAME_INFO info{};
         HRESULT h=dup->AcquireNextFrame(55,&info,&frame);
+        auto q2=qpc(); wait.push_back(ms(q2-q1));
         if(h==DXGI_ERROR_WAIT_TIMEOUT) continue;
         HR(h);
         if(!info.LastPresentTime.QuadPart || !info.AccumulatedFrames) {
@@ -113,18 +180,32 @@ int main() {
         auto p=(const BYTE *)mapped.pData;
         auto pink=[&](int x){ return p[x*4+2]>220 && p[x*4+1]<40 && p[x*4]>180; };
         auto teal=[&](int x){ return p[x*4+2]<45 && p[x*4+1]>195 && p[x*4]>175; };
-        if(pink(offset+10) && pink(offset+45) && teal(offset+50) && teal(offset+86)) {
+        // Observed left boundary of the two-colour test window in the composed frame.
+        if(phase==1) {
+            offset=-1;
+            for(int x=1;x<=272;x++)
+                if(!pink(x-1) && pink(x) && pink(x+10) && pink(x+45) && teal(x+50) && teal(x+86)) {
+                    offset=x; break;
+                }
+        }
+        if(offset>=0 && pink(offset+10) && pink(offset+45) && teal(offset+50) && teal(offset+86)) {
             matched++; changes+=last!=-1 && last!=offset; last=offset;
         }
         ctx->Unmap(row.Get(),0); HR(dup->ReleaseFrame());
+        pixel.push_back(ms(qpc()-q2));
     }
-    DestroyWindow(w);
+    mover.finish();
+    printf("phase=%s flush_p50=%.2f flush_p95=%.2f acquire_p50=%.2f acquire_p95=%.2f read_p50=%.2f read_p95=%.2f\n",
+            phase?"async":"serial",quantile(flush,50),quantile(flush,95),quantile(wait,50),
+            quantile(wait,95),quantile(pixel,50),quantile(pixel,95));
     std::sort(gaps.begin(),gaps.end());
     double p50=gaps.empty()?0:gaps[gaps.size()/2], p95=gaps.empty()?0:gaps[gaps.size()*95/100];
     printf("valid=%d matched=%d changes=%d pointer_only=%d coalesced=%d stale=%d p50_ms=%.2f p95_ms=%.2f\n",
         presents,matched,changes,pointerOnly,coalesced,stale,p50,p95);
-    if(matched<96 || changes<94 || stale || coalesced>20 || p50<3 || p50>22 || p95>42)
-        return fail("not_reliably_60Hz");
+    if(phase==1) ready=matched>=120 && changes>=117 && !stale && coalesced<=24 && p50>=3 && p50<=22 && p95<=42;
+    }
+    DestroyWindow(w);
+    if(!ready) return fail("not_reliably_60Hz");
     puts("CANARY_READY: composed marker only. No application test performed.");
     return 0;
 }
