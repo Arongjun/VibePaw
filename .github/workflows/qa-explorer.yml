@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/qa
-      - name: Build read-only Explorer type and bounds check
+      - name: Build bounded Explorer type and bounds check
         shell: cmd
         run: |
           "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > vs-path.txt
@@ -25,8 +25,16 @@ jobs:
           if not defined vs exit /b 1
           call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\explorer.cpp /Fe:explorer-check.exe user32.lib ole32.lib shell32.lib oleaut32.lib uuid.lib
-      - name: Check real shell and UI Automation control type without input or captures
+      - name: Uncover Explorer on disposable VM; verify UIA classes, then restore
         shell: pwsh
         run: |
-          & .\explorer-check.exe
-          if ($LASTEXITCODE -ne 0) { throw "No qualifying Explorer desktop. Snow interaction not verified." }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-explorer-lab') { throw 'Require disposable GitHub VM.' }
+          $shell = New-Object -ComObject Shell.Application
+          try {
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 1100
+            & .\explorer-check.exe
+            if ($LASTEXITCODE -ne 0) { throw "No qualifying Explorer desktop. Snow interaction not verified." }
+          } finally {
+            $shell.UndoMinimizeAll()
+          }

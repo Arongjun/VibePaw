@@ -33,9 +33,14 @@ struct Uia {
     ComPtr<IUIAutomation> api;
     ComPtr<IUIAutomationCacheRequest> cache;
     HRESULT init(){
-        HRESULT hr=CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(api.GetAddressOf()));
+        HRESULT hr=CoCreateInstance(__uuidof(CUIAutomation8),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(api.GetAddressOf()));
         if(FAILED(hr))return hr;
+        ComPtr<IUIAutomation2> bounded;
+        if(FAILED(hr=api.As(&bounded)))return hr;
+        if(FAILED(hr=bounded->put_ConnectionTimeout(100)))return hr;
+        if(FAILED(hr=bounded->put_TransactionTimeout(100)))return hr;
         if(FAILED(hr=api->CreateCacheRequest(cache.GetAddressOf())))return hr;
+        if(FAILED(hr=cache->put_TreeScope(TreeScope_Element)))return hr;
         if(FAILED(hr=cache->put_AutomationElementMode(AutomationElementMode_None))) return hr;
         return cache->AddProperty(UIA_ControlTypePropertyId);
     }
@@ -87,7 +92,7 @@ static int inspect() {
             costs.push_back(dt);
             bool valid=list&&dt<55;
             gaps[y]=valid?gaps[y]+12:0;peaks[y]=std::max(gaps[y],peaks[y]);
-            if(y==4||y==13||y==29||y==47||y==80||y==12) ok=ok&&valid;
+            ok=ok&&valid;
         }
         gap=ok?gap+12:0;peak=std::max(gap,peak);
     }
