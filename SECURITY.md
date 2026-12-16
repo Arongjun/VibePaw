@@ -4,6 +4,14 @@ VibePaw responds to global input and reads local tool state. For a permissions w
 
 > **隐私边界 / Privacy**: 默认不上传按键、AI 额度或自创宠蓝图。检查更新和访问广场会联网，匿名陪伴计数可关闭。VibePaw does not upload keystrokes, key labels, AI quota data or pet blueprints by default. Network features include update checks, Workshop Plaza requests and the optional anonymous presence counter described below.
 
+<details>
+<summary><b>本机数据路径图 / Local data flow</b></summary>
+
+<p><img src="assets/arch-flow-zh.svg" width="100%" alt="本机输入和 AI 工具日志经 Rust 处理，驱动桌宠和本机界面。" /></p>
+<p><img src="assets/arch-flow-en.svg" width="100%" alt="The Rust core processes local input and AI tool logs for the desktop pet and local interfaces." /></p>
+
+</details>
+
 ## Local input and AI data / 本机输入与 AI 数据
 
 1. **Local input and screen sharing**

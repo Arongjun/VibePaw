@@ -177,7 +177,6 @@ const I18N = {
     bcPeekBubble: "在忙吗？我先贴边躲好，不挡窗口哦～",
     bcPeekBubblePop: "嘿！轻点我一下就能随时出来陪你敲键盘 🍊",
     bcTitle: "桌面太挤？让它在边上探个头",
-    spTauri: "Tauri 桌面端",
     spAutostart: "可选开机自启",
     spUpdater: "应用内更新",
     spMenu: "右键打开菜单",
@@ -217,13 +216,15 @@ const I18N = {
     bbBunny: "樱花垂耳兔",
     bbAngel: "云朵小天使",
     bbRemix: "去捏同款 ↗",
-    devSummaryTitle: "开发者工具与直播",
-    devSummarySub: "MCP、可选的本机 HTTP 接口和 OBS 透明源",
+    devSummaryTitle: "MCP 与本机接口",
+    devSummarySub: "可选 · 自创宠、桌宠事件与 OBS",
     mcpLabel: "macOS · MCP 配置示例",
     copyBtn: "复制 JSON",
     copiedBtn: "已复制 ✓",
-    obsTitle: "OBS 透明源与自定义事件",
-    obsDesc: "用 OBS 浏览器源叠加透明桌宠，或通过 MCP 让桌宠冒泡、庆祝。制作自创宠可参考 SKILL.md。本机 HTTP 接口默认关闭。",
+    obsTitle: "创作工具与 OBS",
+    obsDesc: "用 MCP 捏宠、触发冒泡和庆祝，或在 OBS 里显示透明桌宠。可选的本机 HTTP 接口默认关闭。",
+    mcpSkillLink: "自创宠接口说明 ↗",
+    mcpGuideLink: "Windows 与完整配置 ↗",
     dlBannerTitle: "下载 VibePaw",
     dlTabArm: "Mac · M 系列",
     dlTabIntel: "Mac · Intel",
@@ -243,7 +244,11 @@ const I18N = {
     dlMirrorPending: "镜像待同步",
     dlCopyShort: "复制",
     dlCopiedShort: "已复制 ✓",
-    dlMacDrawerTitle: "Mac 首次打开与输入监控权限",
+    dlMacDrawerTitle: "Mac：Homebrew 安装与首次打开",
+    dlBrewTitle: "已有 Homebrew？",
+    dlBrewNote: "同一条命令适用于 Apple 芯片和 Intel Mac，会自动选择安装包并核对 SHA-256。已通过 DMG 安装的用户不用重装。",
+    dlBrewSource: "查看 VibePaw 的官方 Homebrew Tap ↗",
+    dlCopyBrew: "复制命令",
     dlMacGuideWhy: "当前版本未经 Apple 公证。遇到安全警告，请先核对来源和 GitHub Releases 上的校验值；无法核实时请勿运行。需要全局打字联动时，按应用引导在「系统设置 → 隐私与安全性 → 输入监控」开启 VibePaw。",
     dlMacTagA: "可选",
     dlMacTagB: "验证 DMG",
@@ -251,10 +256,12 @@ const I18N = {
     dlMacMethodBTitle: "查看 GitHub 发行文件和校验值",
     dlAiDrawerTitle: "让 AI 帮你选安装包",
     dlAiGuideDesc: "把这段话复制给你的助手，先看步骤，再决定是否安装。",
-    dlAiPromptText: "请参考 https://vibepaw.app/#downloads 和 https://github.com/Arongjun/VibePaw/releases ，帮我确认电脑系统和芯片，选择对应的 VibePaw 安装包。说明怎样核对文件、安装和开启可选权限。请先给我步骤，不要替我运行命令或修改设置。",
+    dlAiPromptText: "帮我安装 VibePaw（Arongjun/VibePaw）。",
+    dlAiGuideLink: "给助手看的安装指引 ↗",
     dlCopyAiPrompt: "复制指令",
     dlCopiedAiPrompt: "已复制 ✓",
-    dlFootNote: "免费开源 · 通过 GitHub 或国内镜像下载",
+    dlFootNote: "免费开源 · GitHub、国内镜像，Mac 另可用 Homebrew",
+    guideFull: "完整使用与排障指南 ↗",
     dlFootGh: "GitHub Releases 历史版本 ↗",
     sponsorEyebrow: "☕ 支持独立开源",
     sponsorTitle: "给噜噜买颗小橘子",
@@ -406,7 +413,6 @@ const I18N = {
     bcPeekBubble: "Busy coding? I'll tuck neatly on the edge!",
     bcPeekBubblePop: "Hey there! Tap me anytime to hop back out 🍊",
     bcTitle: "A little more elbow room",
-    spTauri: "Built with Tauri",
     spAutostart: "Optional launch at login",
     spUpdater: "In-app updates",
     spMenu: "Right-click for the menu",
@@ -446,13 +452,15 @@ const I18N = {
     bbBunny: "Sakura Lop Bunny",
     bbAngel: "Cloud Angel",
     bbRemix: "Remix ↗",
-    devSummaryTitle: "Developer and streaming tools",
-    devSummarySub: "MCP, optional local HTTP API and transparent OBS source",
+    devSummaryTitle: "MCP & local integrations",
+    devSummarySub: "Optional · Pet creation, desktop events and OBS",
     mcpLabel: "macOS · Sample MCP configuration",
     copyBtn: "Copy JSON",
     copiedBtn: "Copied ✓",
-    obsTitle: "OBS Transparent Source & Custom Events",
-    obsDesc: "Use a transparent OBS browser source or trigger bubbles and celebrations over MCP. See SKILL.md to make a custom pet. The local HTTP API is off by default.",
+    obsTitle: "Creator tools & OBS",
+    obsDesc: "Use MCP to create pets and trigger bubbles or celebrations, or display your pet on a transparent OBS source. The optional local HTTP API is off by default.",
+    mcpSkillLink: "Pet creation API ↗",
+    mcpGuideLink: "Windows & full setup ↗",
     dlBannerTitle: "Download VibePaw",
     dlTabArm: "Mac · M series",
     dlTabIntel: "Mac · Intel",
@@ -472,7 +480,11 @@ const I18N = {
     dlMirrorPending: "Mirror syncing",
     dlCopyShort: "Copy",
     dlCopiedShort: "Copied ✓",
-    dlMacDrawerTitle: "First launch and Input Monitoring on Mac",
+    dlMacDrawerTitle: "Mac: Homebrew & first launch",
+    dlBrewTitle: "Already use Homebrew?",
+    dlBrewNote: "One command for Apple silicon and Intel Macs. Homebrew picks the right installer and checks its SHA-256. Already installed from a DMG? No need to reinstall.",
+    dlBrewSource: "View VibePaw’s official Homebrew tap ↗",
+    dlCopyBrew: "Copy command",
     dlMacGuideWhy: "This build is not notarized by Apple. If you see a security warning, check the source and the digest on GitHub Releases. Do not proceed if you cannot verify the file. For global typing feedback, follow the app’s instructions under System Settings → Privacy & Security → Input Monitoring.",
     dlMacTagA: "Optional",
     dlMacTagB: "Verify DMG",
@@ -480,10 +492,12 @@ const I18N = {
     dlMacMethodBTitle: "Compare release files and digests on GitHub",
     dlAiDrawerTitle: "Ask an AI assistant for setup help",
     dlAiGuideDesc: "Paste this into your assistant. Review the steps before installing.",
-    dlAiPromptText: "Use https://vibepaw.app/#downloads and https://github.com/Arongjun/VibePaw/releases to identify the VibePaw installer for my OS and processor. Explain how to verify it, install it and enable optional permissions. Show the steps first without running commands or changing settings.",
+    dlAiPromptText: "Help me install VibePaw (Arongjun/VibePaw).",
+    dlAiGuideLink: "Installation guide for AI assistants ↗",
     dlCopyAiPrompt: "Copy Prompt",
     dlCopiedAiPrompt: "Copied ✓",
-    dlFootNote: "Free and open source · GitHub and mirror downloads",
+    dlFootNote: "Free and open source · GitHub, mirror or Homebrew on Mac",
+    guideFull: "User guide & troubleshooting ↗",
     dlFootGh: "All GitHub Releases ↗",
     sponsorEyebrow: "☕ Support Indie Open Source",
     sponsorTitle: "A tangerine for Lulu",
@@ -715,6 +729,21 @@ dlMobileCopySiteBtn?.addEventListener("click", async () => {
   setTimeout(() => { dlMobileCopySiteBtn.textContent = I18N[lang].dlCopySite; }, 1800);
 });
 
+const copyBrewBtn = document.getElementById("copy-brew-command");
+copyBrewBtn?.addEventListener("click", async () => {
+  const command = document.getElementById("dl-brew-command")?.textContent.trim();
+  if (!command || !(await copyTextWithFallback(command))) return;
+  const label = copyBrewBtn.querySelector("span");
+  if (!label) return;
+  copyBrewBtn.classList.add("is-copied");
+  label.textContent = I18N[lang].dlCopiedShort;
+  clearTimeout(Number(copyBrewBtn.dataset.copyTimer || 0));
+  copyBrewBtn.dataset.copyTimer = String(setTimeout(() => {
+    copyBrewBtn.classList.remove("is-copied");
+    label.textContent = I18N[lang].dlCopyBrew;
+  }, 1800));
+});
+
 document.getElementById("copy-mcp")?.addEventListener("click", async () => {
   const txt = document.getElementById("mcp-code")?.textContent || "";
   const ok = await copyTextWithFallback(txt);
@@ -765,6 +794,8 @@ function applyLang() {
   document.title = dict.pageTitle;
   document.querySelector('meta[name="description"]').content = dict.pageDescription;
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+  const userGuideUrl = `https://github.com/Arongjun/VibePaw/blob/main/guides/usage${lang === "en" ? ".en" : ""}.md`;
+  document.querySelectorAll("#onboard-guide, #mcp-guide").forEach((link) => { link.href = userGuideUrl; });
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
     if (!dict[k]) return;

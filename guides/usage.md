@@ -74,6 +74,9 @@ shasum -a 256 "VibePaw-macOS-arm64.dmg"
 
 ### 本地 AI 数据源
 
+<details>
+<summary><b>展开数据源与适配器说明</b></summary>
+
 下列是数据源例子，不需要打开或上传文件。进度与额度是两套读数：能监看进行中状态，不代表一定能读到可用额度。
 
 - **Orca**：macOS 的 `Library/Application Support/orca/agy-sessions`，Windows 的 `AppData/Roaming/orca/agy-sessions`。可显示已有本地记录的多智能体进度与待确认状态；有用量记录时显示去重 Token 和速率。支持独立开关。
@@ -82,30 +85,16 @@ shasum -a 256 "VibePaw-macOS-arm64.dmg"
 
 完整适配名单见[监控子项](../src/ai-tools.js)，实现参见 [AI 状态](../src-tauri/src/ai_monitor.rs)和[额度](../src-tauri/src/ai_quota.rs)。界面可能显示「本地观测」，这不是云端账户的实时余额。
 
+</details>
+
 ## 本机接入
 
 - **OBS 直播**：「偏好与工具 → 复制 OBS 透明源」，粘贴到 OBS 浏览器源。网址本身包含凭据。先在未开播的场景测试隐私模式，不要公开场景文件或来源地址。
-- **第三方工具捏宠**：「偏好与工具 → 本机 Agent 捏宠接口」默认关闭。按需开启，只提供 7 个捏宠工具。预览不落盘，新建可以直接保存，修改和覆盖需桌面确认。详见 [SKILL.md](../SKILL.md)。
-- **本机开发者**：仅对受信任的客户端使用 `vibepaw --mcp`。标准输入输出通道比捏宠接口多 7 个桌宠工具，共 14 个，可读额度、切换角色和更改隐私状态。Mac 配置示例如下；Windows 把 `command` 换成已安装可执行文件的完整路径，JSON 中反斜杠需写两次。
-
-```json
-{
-  "mcpServers": {
-    "vibepaw": {
-      "command": "/Applications/VibePaw.app/Contents/MacOS/vibepaw",
-      "args": ["--mcp"]
-    }
-  }
-}
-```
+- **用本机助手捏宠**：「偏好与工具 → 本机 Agent 捏宠接口」按需开启，默认关闭。操作前可预览；修改或覆盖现有宠物时，应用会请你确认。
 
 ### 工具清单与兼容接入
 
-- **桌宠工具（仅本机 Stdio）**：`get_pet_state`、`pet_say`、`pet_react`、`set_ai_progress`、`switch_skin`、`set_privacy_shield`、`get_ai_quotas`。
-- **捏宠工具（同时用于 Stdio 与已启用的 HTTP API）**：`get_pet_schema`、`validate_blueprint`、`preview_or_apply_pet`、`patch_custom_pet`、`list_pets`、`switch_pet`、`export_pet`。
-- **Windows 路径示例**：`C:\Program Files\VibePaw\VibePaw.exe`。与实际安装位置不同时，替换为本机完整路径。给 MCP 客户端写 JSON 时每个反斜杠写两次。
-- **本地兼容桥**：旧的 `/api/state`、`/api/quotas`、`/api/mcp` 是受信本机接口，和第三方捏宠 `/mcp` 不是一回事。内置 Stdio 读取本机的 `mcp.json`；不需要手动传出其中的密钥。让桥只绑定本机，不要转发端口。见[安全边界](../SECURITY.md)。
-- **Claude Code 可选 Hook**：仅开发者需要时，从可信项目源码执行 `npm run hook:claude`。这会修改本机 Claude Code 的配置，让任务事件传给已运行的桌宠。安装前先读[脚本](../scripts/install-claude-hook.mjs)并备份配置；已有旧版 Hook 可用该命令更新。不想改配置就跳过。
+只有需要接第三方工具时才看[本机接入参考](integrations.md#工具清单与兼容接入)。
 
 ## 安全地反馈
 

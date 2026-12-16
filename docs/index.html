@@ -544,7 +544,7 @@
           </div>
         </article>
 
-        <!-- Card C (5 cols)：贴边躲猫猫 & 原生轻量架构 -->
+        <!-- Card C (5 cols)：贴边躲猫猫 -->
         <article class="bento-card bento-span-5 bento-peek" id="bento-card-peek">
           <div class="bento-top">
             <span class="bento-tag" data-i18n="bcTag">贴边模式</span>
@@ -563,7 +563,6 @@
           <div class="bento-copy">
             <h3 data-i18n="bcTitle">桌面太挤？让它在边上探个头</h3>
             <div class="spec-pills">
-              <span data-i18n="spTauri">Tauri 桌面端</span>
               <span data-i18n="spAutostart">可选开机自启</span>
               <span data-i18n="spUpdater">应用内更新</span>
               <span data-i18n="spMenu">右键打开菜单</span>
@@ -698,12 +697,12 @@
     </section>
 
     <!-- 克制折叠的开发者与直播扩展 -->
-    <section class="dev-section" aria-label="Developer Extensions">
+    <section class="dev-section" id="integrations" aria-labelledby="integrations-heading">
       <details class="dev-drawer">
         <summary>
           <span class="dev-sum-text">
-            <strong data-i18n="devSummaryTitle">开发者工具与直播</strong>
-            <span data-i18n="devSummarySub">MCP、可选的本机 HTTP 接口和 OBS 透明源</span>
+            <strong id="integrations-heading" data-i18n="devSummaryTitle">MCP 与本机接口</strong>
+            <span data-i18n="devSummarySub">可选 · 自创宠、桌宠事件与 OBS</span>
           </span>
           <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
         </summary>
@@ -723,9 +722,10 @@
 }</code></pre>
           </div>
           <div class="dev-col dev-obs">
-            <span class="dev-obs-title" data-i18n="obsTitle">OBS 透明源与自定义事件</span>
-            <p data-i18n="obsDesc">用 OBS 浏览器源叠加透明桌宠，或通过 MCP 让桌宠冒泡、庆祝。制作自创宠可参考 SKILL.md。本机 HTTP 接口默认关闭。</p>
-            <a href="SKILL.md">SKILL.md ↗</a>
+            <span class="dev-obs-title" data-i18n="obsTitle">创作工具与 OBS</span>
+            <p data-i18n="obsDesc">用 MCP 捏宠、触发冒泡和庆祝，或在 OBS 里显示透明桌宠。可选的本机 HTTP 接口默认关闭。</p>
+            <a href="SKILL.md" data-i18n="mcpSkillLink">自创宠接口说明 ↗</a>
+            <a id="mcp-guide" href="https://github.com/Arongjun/VibePaw/blob/main/guides/usage.md" data-i18n="mcpGuideLink">Windows 与完整配置 ↗</a>
           </div>
         </div>
       </details>
@@ -852,13 +852,27 @@
             <summary>
               <span class="dl-drawer-sum">
                 <span aria-hidden="true">🍎</span>
-                <strong data-i18n="dlMacDrawerTitle">Mac 首次打开与输入监控权限</strong>
+                <strong data-i18n="dlMacDrawerTitle">Mac：Homebrew 安装与首次打开</strong>
               </span>
               <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
             </summary>
             <div class="dl-drawer-body">
               <p class="dl-drawer-note" data-i18n="dlMacGuideWhy">当前版本未经 Apple 公证。遇到安全警告，请先核对来源和 GitHub Releases 上的校验值；无法核实时请勿运行。需要全局打字联动时，按应用引导在「系统设置 → 隐私与安全性 → 输入监控」开启 VibePaw。</p>
               <div class="dl-mac-grid">
+                <div class="dl-mac-method dl-brew-method">
+                  <div class="dl-mac-m-head">
+                    <span class="dl-mac-tag is-soft" data-i18n="dlMacTagA">可选</span>
+                    <strong data-i18n="dlBrewTitle">已有 Homebrew？</strong>
+                  </div>
+                  <p class="dl-brew-note" data-i18n="dlBrewNote">同一条命令适用于 Apple 芯片和 Intel Mac，会自动选择安装包并核对 SHA-256。已通过 DMG 安装的用户不用重装。</p>
+                  <div class="dl-cmd-box dl-brew-box">
+                    <code id="dl-brew-command" dir="ltr">brew install --cask arongjun/tap/vibepaw</code>
+                    <button id="copy-brew-command" class="dl-ai-copy-btn" type="button">
+                      <span data-i18n="dlCopyBrew" aria-live="polite">复制命令</span>
+                    </button>
+                  </div>
+                  <a class="dl-brew-source" href="https://github.com/Arongjun/homebrew-tap" target="_blank" rel="noopener" data-i18n="dlBrewSource">查看 VibePaw 的官方 Homebrew Tap ↗</a>
+                </div>
                 <div class="dl-mac-method is-recommended">
                   <div class="dl-mac-m-head">
                     <span class="dl-mac-tag" data-i18n="dlMacTagA">可选</span>
@@ -892,19 +906,20 @@
             <div class="dl-drawer-body">
               <p class="dl-drawer-note" data-i18n="dlAiGuideDesc">把这段话复制给你的助手，先看步骤，再决定是否安装。</p>
               <div class="dl-ai-prompt-box">
-                <p id="ai-setup-prompt" class="dl-ai-prompt-text" data-i18n="dlAiPromptText">请参考 https://vibepaw.app/#downloads 和 https://github.com/Arongjun/VibePaw/releases ，帮我确认电脑系统和芯片，选择对应的 VibePaw 安装包。说明怎样核对文件、安装和开启可选权限。请先给我步骤，不要替我运行命令或修改设置。</p>
+                <p id="ai-setup-prompt" class="dl-ai-prompt-text" data-i18n="dlAiPromptText">帮我安装 VibePaw（Arongjun/VibePaw）。</p>
                 <button id="copy-ai-prompt" class="dl-ai-copy-btn" type="button">
                   <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   <span data-i18n="dlCopyAiPrompt">复制指令</span>
                 </button>
               </div>
+              <a class="dl-ai-guide" href="llms.txt" data-i18n="dlAiGuideLink">给助手看的安装指引 ↗</a>
             </div>
           </details>
         </div>
       </div>
 
       <div class="dl-band-foot">
-        <span data-i18n="dlFootNote">免费开源 · 通过 GitHub 或国内镜像下载</span>
+        <span data-i18n="dlFootNote">免费开源 · GitHub、国内镜像，Mac 另可用 Homebrew</span>
         <a class="dl-foot-gh" href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener" data-i18n="dlFootGh">GitHub Releases 历史版本 ↗</a>
       </div>
     </section>
@@ -925,6 +940,7 @@
           <p data-i18n="guideWinterText">打开「冬日飘雪」，等窗沿积起雪，晃一晃窗口。到「玩雪」里试试圣诞夜邮。外接屏飘雪默认关闭。</p>
         </li>
       </ol>
+      <a class="onboard-guide" id="onboard-guide" href="https://github.com/Arongjun/VibePaw/blob/main/guides/usage.md" data-i18n="guideFull">完整使用与排障指南 ↗</a>
       <details class="privacy-note">
         <summary data-i18n="privacyTitle">桌宠会上传我的输入吗？</summary>
         <p data-i18n="privacyText">按键和 AI 用量默认不上传。检查更新、发布或领养广场作品会联网。匿名在线统计需先确认提示，也可在设置里关闭。</p>
@@ -972,8 +988,6 @@
       <a href="https://github.com/Arongjun/VibePaw" target="_blank" rel="noopener">GitHub</a>
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="workshop.html" data-i18n="footerWorkshop">3D 角色创意工坊</a>
-      <span class="f-sep" aria-hidden="true">·</span>
-      <a href="https://github.com/Arongjun/VibePaw/releases" target="_blank" rel="noopener">Releases</a>
       <span class="f-sep" aria-hidden="true">·</span>
       <a href="https://github.com/Arongjun/VibePaw/issues" target="_blank" rel="noopener" data-i18n="guideHelp">反馈问题</a>
       <span class="f-sep" aria-hidden="true">·</span>

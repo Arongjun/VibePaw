@@ -11,6 +11,7 @@
 - [Releases](https://github.com/Arongjun/VibePaw/releases/latest): Official installers, version-specific SHA-256 files and release notes.
 - [Downloads](https://vibepaw.app/#downloads): Windows 10/11 x64 setup EXE, macOS Apple silicon ARM64 DMG or Intel x64 DMG.
 - [Mirror index](https://dl.vibepaw.app/latest/downloads.json): Versioned installer metadata.
+- [VibePaw Homebrew tap](https://github.com/Arongjun/homebrew-tap): Optional installation on Apple silicon and Intel Macs that already have Homebrew. Use the documented command only when the user asks to install.
 
 Use an installer and checksum from the same release and architecture. A matching hash does not establish the publisher’s identity. Do not bypass OS security warnings. Mac builds currently use ad hoc signing, distinct from in-app update signatures. Input Monitoring must be approved by the user for global typing on Mac.
 

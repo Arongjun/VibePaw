@@ -2,6 +2,8 @@
 
 感谢你对 **VibePaw** 的关注！无论是提交 Bug、添加新宠物配饰、完善本地 AI 工具识别器还是改进交互体验，都非常欢迎你的 PR 与 Issue。
 
+[用户安装与排障](guides/usage.md) · [End-user guide](guides/usage.en.md) · [本机工具接入](guides/integrations.md) / [Local integrations](guides/integrations.en.md) · [CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+
 ## Development Setup / 本地开发环境
 
 - **Node.js 22** (CI)

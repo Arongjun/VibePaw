@@ -2583,6 +2583,12 @@ section[id], #cursor-lab { scroll-margin-top: 86px; }
   min-width: 0;
 }
 
+.dl-brew-method { grid-column: 1 / -1; }
+.dl-brew-note { margin: 0; color: var(--ink-body); font-size: 12.5px; line-height: 1.55; }
+.dl-brew-box { flex-wrap: wrap; justify-content: space-between; padding: 7px 9px; }
+#dl-brew-command { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
+.dl-brew-source { align-self: flex-start; font-size: 12.5px; }
+
 .dl-ai-prompt-box {
   display: flex;
   align-items: center;
@@ -2871,14 +2877,17 @@ section[id], #cursor-lab { scroll-margin-top: 86px; }
 .first-steps p, .privacy-note p { margin: 10px 0 0; color: var(--ink-body); font-size: 15px; line-height: 1.7; }
 .privacy-note { padding: 16px 0; border-block: 1px solid var(--line-strong); }
 .privacy-note summary { cursor: pointer; font-weight: 650; }
-noscript a, .dl-digest, .privacy-note a, .dl-cmd-box a, .dev-obs a { color: var(--accent-text); text-decoration: underline; text-underline-offset: .25em; }
+noscript a, .dl-digest, .privacy-note a, .dl-cmd-box a, .dl-brew-source, .onboard-guide, .dl-ai-guide, .dev-obs a { color: var(--accent-text); text-decoration: underline; text-underline-offset: .25em; }
+.dev-obs a { display: block; width: fit-content; margin-top: 8px; font-size: 13px; }
+.dl-ai-guide { display: inline-block; margin-top: 8px; font-size: 12.5px; }
+.onboard-guide { display: inline-block; margin: 0 0 18px; font-size: 14px; }
 .privacy-note a { display: inline-block; margin-top: 10px; }
 .dl-card-file { overflow-wrap: anywhere; }
 .dl-digest { font-size: 12px; font-weight: 600; white-space: nowrap; }
 .dl-cmd-box a { font-size: 14px; overflow-wrap: anywhere; }
 #bento-pwd-input { cursor: pointer; }
 html:not(.demo-ready) :is(.dl-os-tabs, .dl-copy-icon-btn, #lang-btn, .stage-corner-tools, .stage-caption,
-  .skin-tabs, .action-bar, #copy-ai-prompt, #copy-mcp, .hero-try-btn,
+  .skin-tabs, .action-bar, #copy-ai-prompt, #copy-brew-command, #copy-mcp, .hero-try-btn,
   .cl-controls, .cl-tiles, .cl-sandbox, .report-controls, .bento-report-scene,
   .pwd-demo-bar, .shield-status-pill, .bento-hint-chip, .bento-pills) { display: none; }
 html:not(.demo-ready) .dl-panel + .dl-panel { border-top: 1px solid var(--line); }
