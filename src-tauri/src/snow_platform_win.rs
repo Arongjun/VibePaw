@@ -52,6 +52,9 @@ use crate::snow::{
     ScreenCaptureHide, SnowDockDto, SnowRect, WindowsScan, WindowsShell,
 };
 
+mod location;
+pub(crate) use location::DragWake;
+
 const OVERLAY_CLASS: &str = "VibePaw Snow Overlay";
 const DC_STYLES: u32 = CS_CLASSDC.0 | CS_OWNDC.0;
 
@@ -1156,21 +1159,25 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
 // A title click alone never starts the post-activation fast path. The
 // foreground thread must be in the real native move/size loop for this HWND.
 pub(crate) fn active_move_loop(expected: Foreground) -> bool {
+    active_move_thread(expected).is_some()
+}
+
+fn active_move_thread(expected: Foreground) -> Option<u32> {
     let hwnd = HWND(expected.window as usize as *mut c_void);
     if hwnd.is_invalid() || !crate::input::dock_primary_held()
         || unsafe { GetForegroundWindow() } != hwnd
-    { return false; }
+    { return None; }
     let mut pid = 0;
     let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if thread == 0 || pid == 0 || pid != expected.pid { return false; }
+    if thread == 0 || pid == 0 || pid != expected.pid { return None; }
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok()
+    (unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok()
         && (info.flags.0 & GUI_INMOVESIZE.0) != 0 && info.hwndMoveSize == hwnd
         && unsafe { GetForegroundWindow() } == hwnd
-        && window_pid(hwnd) == expected.pid && crate::input::dock_primary_held()
+        && window_pid(hwnd) == expected.pid && crate::input::dock_primary_held()).then_some(thread)
 }
 
 /// Same frame convention and DPI conversion as the full desktop sample.

@@ -3216,6 +3216,25 @@ impl Inner {
             && grip.exposed_at(ledge.window.x, ledge.window.y, &self.last_sample.occluders)).then_some(grip)
     }
 
+    // Only a measured, visible translation of the held foreground title
+    // may interrupt a fast poll. Never arm from pointer motion or a click.
+    #[cfg(target_os = "windows")]
+    fn drag_wake_target(&self, now: Instant) -> Option<Foreground> {
+        let grip = self.sustained_title(now)?;
+        let host = self.bound.as_ref()?;
+        let ledge = self.surfaces.live_ledge.as_ref()?;
+        let w = &ledge.window;
+        let sample = &self.last_sample;
+        let scanned = sample.windows.iter().find(|v| v.id == grip.id)?;
+        if now >= ledge.until || sample.windows.len() >= MAX_WINDOWS
+            || sample.occluders.len() >= MAX_OCCLUDERS
+            || !host.floating_ledge(scanned.x, scanned.y, scanned.w, scanned.h)
+            || !host.floating_ledge(w.x, w.y, w.w, w.h)
+            || sample.interaction_exclusions.iter().any(|r| r.contains(w.x + grip.dx, w.y + grip.dy))
+        { return None; }
+        Some(sample.foreground)
+    }
+
     // The foreground is enumerated near the beginning of EnumWindows,
     // before the remaining windows, shell app bars and environment checks.
     // A slow scan must not label that early position with the final timestamp.
@@ -3412,6 +3431,8 @@ fn try_live_ledge(state: &SnowState, gen: u64) -> bool {
 }
 
 fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
+    #[cfg(target_os = "windows")]
+    let mut wake = native::DragWake::default();
     while lock(&state).session_live(gen) {
         check_interaction(&app, &state, gen, false);
         let started = Instant::now();
@@ -3420,7 +3441,16 @@ fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
                 poll_tick(&app, &state, gen);
             }
         }));
-        if live_ledge_allowed(&lock(&state), started) {
+        let live = live_ledge_allowed(&lock(&state), started);
+        #[cfg(target_os = "windows")]
+        {
+            // No scene lock across Win32, including message delivery.
+            let target = if live { lock(&state).drag_wake_target(Instant::now()) } else { None };
+            if wake.wait_until(target, started + LEDGE_REFRESH) {
+                continue;
+            }
+        }
+        if live {
             // Keep the wait local and bounded; park_timeout on Windows may
             // stretch a short wait to the scheduler's full timer quantum.
             std::thread::sleep(LEDGE_REFRESH.saturating_sub(started.elapsed()));
@@ -6020,6 +6050,61 @@ mod tests {
             ).surfaces.unwrap();
             assert_eq!(event.windows[1].x, 80., "keep authority in case {case}");
             assert_eq!(event.occluders[1].x, if case == 18 { 81. } else { 80. });
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn event_wait_needs_an_uncovered_moving_title_and_ends_on_release() {
+        let now = Instant::now();
+        let sample = |x: f64| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (220., 50., 120., 140.), true);
+            list.record(42, 11, (x, 64., 600., 320.), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 11, window: 42 };
+            s
+        };
+        for case in 0..20 {
+            let host = test_host();
+            let mut i = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            i.active = true;
+            i.streams.overlay = Some(Channel::new(|_| Ok(())));
+            i.accept_sample(host.clone(), sample(40.), now, 1);
+            i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 100., 80., now);
+            i.accept_sample(host.clone(), sample(40.), now + Duration::from_millis(3), 4);
+            assert!(i.drag_wake_target(now + Duration::from_millis(4)).is_none(), "click only");
+            i.accept_sample(host.clone(), sample(55.), now + Duration::from_millis(8), 9);
+            let mut t = now + Duration::from_millis(9);
+            assert_eq!(i.drag_wake_target(t).map(|f| (f.pid, f.window)), Some((11, 42)));
+            match case {
+                0 => { i.surfaces.grip_hint(PointerEventKind::Up(PointerButton::Primary), 0., 0., t); },
+                1 => i.last_sample.fullscreen = true,
+                2 => i.last_sample.reduced_motion = true,
+                3 => i.last_sample.battery_saver = true,
+                4 => i.config.save_battery = true,
+                5 => i.config.snow_on_windows = false,
+                6 => i.watchdog.capture = true,
+                7 => i.watchdog.interactive = true,
+                8 => i.last_sample.foreground.pid += 1,
+                9 => i.last_sample.foreground.window += 1,
+                10 => i.surfaces.live_ledge.as_mut().unwrap().window.x = 0.,
+                11 => i.surfaces.live_ledge.as_mut().unwrap().window.x = 172., // under the pinned tool
+                12 => i.last_sample.interaction_exclusions.push(SnowRect { x: 111., y: 77., w: 8., h: 10. }),
+                13 => i.streams.overlay = None,
+                14 => t += LEDGE_RECONCILE,
+                15 => i.active = false,
+                16 => i.bound = None,
+                17 => i.fs_hidden = true,
+                18 => i.last_sample.occluders[1].x += 1.,
+                _ => {
+                    let mut resized = sample(65.);
+                    resized.windows[1].w -= 4.;
+                    resized.occluders[1].w -= 4.;
+                    i.accept_sample(host, resized, t, 10);
+                }
+            }
+            assert!(i.drag_wake_target(t).is_none(), "disable extra wake in case {case}");
         }
     }
 
