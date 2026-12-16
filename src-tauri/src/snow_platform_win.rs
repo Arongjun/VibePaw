@@ -37,7 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetPhysicalCursorPos, GetShellWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, RegisterClassExW,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GUI_INMOVESIZE, GUITHREADINFO, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
+    CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GUI_INMENUMODE, GUI_INMOVESIZE,
+    GUI_POPUPMENUMODE, GUI_SYSTEMMENUMODE, GUITHREADINFO, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
     LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -1163,21 +1164,52 @@ pub(crate) fn active_move_loop(expected: Foreground) -> bool {
 }
 
 fn active_move_thread(expected: Foreground) -> Option<u32> {
+    if let TitleMoveState::Moving(thread) = held_title_move(expected) {
+        return Some(thread);
+    }
+    None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TitleMoveState {
+    Moving(u32),
+    // Only a confirmed held foreground, not a missing or ambiguous HWND.
+    Waiting,
+    Unknown,
+}
+
+fn classify_title_move(thread: u32, hwnd: HWND, info: &GUITHREADINFO) -> TitleMoveState {
+    if (info.flags.0 & GUI_INMOVESIZE.0) != 0 {
+        return if info.hwndMoveSize == hwnd { TitleMoveState::Moving(thread) } else { TitleMoveState::Unknown };
+    }
+    let menus = GUI_INMENUMODE.0 | GUI_SYSTEMMENUMODE.0 | GUI_POPUPMENUMODE.0;
+    if (info.flags.0 & menus) == 0 && info.hwndActive == hwnd
+        && info.hwndMoveSize == HWND::default()
+        && (info.hwndCapture == HWND::default() || info.hwndCapture == hwnd)
+    {
+        TitleMoveState::Waiting
+    } else {
+        TitleMoveState::Unknown
+    }
+}
+
+pub(crate) fn held_title_move(expected: Foreground) -> TitleMoveState {
     let hwnd = HWND(expected.window as usize as *mut c_void);
     if hwnd.is_invalid() || !crate::input::dock_primary_held()
         || unsafe { GetForegroundWindow() } != hwnd
-    { return None; }
+    { return TitleMoveState::Unknown; }
     let mut pid = 0;
     let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-    if thread == 0 || pid == 0 || pid != expected.pid { return None; }
+    if thread == 0 || pid == 0 || pid != expected.pid { return TitleMoveState::Unknown; }
     let mut info = GUITHREADINFO {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    (unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok()
-        && (info.flags.0 & GUI_INMOVESIZE.0) != 0 && info.hwndMoveSize == hwnd
-        && unsafe { GetForegroundWindow() } == hwnd
-        && window_pid(hwnd) == expected.pid && crate::input::dock_primary_held()).then_some(thread)
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_err()
+        || unsafe { GetForegroundWindow() } != hwnd
+        || window_pid(hwnd) != expected.pid || !crate::input::dock_primary_held()
+    { return TitleMoveState::Unknown; }
+    classify_title_move(thread, hwnd, &info)
 }
 
 /// Same frame convention and DPI conversion as the full desktop sample.
@@ -1288,6 +1320,29 @@ mod tests {
             left_reserved: 0.0,
             right_reserved: 0.0,
         }
+    }
+
+    #[test]
+    fn waiting_title_requires_a_quiet_exact_foreground_thread() {
+        let target = HWND(42usize as _);
+        let other = HWND(43usize as _);
+        let mut gui = GUITHREADINFO { hwndActive: target, ..Default::default() };
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Waiting);
+        gui.hwndCapture = other;
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Unknown);
+        gui.hwndCapture = HWND::default();
+        gui.hwndActive = other;
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Unknown);
+        gui.hwndActive = target;
+        gui.flags = GUI_POPUPMENUMODE;
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Unknown);
+        gui.flags = GUI_INMOVESIZE;
+        gui.hwndMoveSize = other;
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Unknown);
+        gui.hwndMoveSize = target;
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Moving(7));
+        gui.flags = Default::default(); // stale hwndMoveSize without the flag.
+        assert_eq!(classify_title_move(7, target, &gui), TitleMoveState::Unknown);
     }
 
     #[test]
