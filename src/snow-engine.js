@@ -1372,8 +1372,10 @@ export class SnowEngine {
     const shift = this.pendingSurfaceShift;
     this.pendingSurfaceShift = null;
     const g = this._geometry;
-    const win = g?.windows[0];
     const next = shift?.window;
+    // A pinned window can precede the foreground HWND. Keep the existing
+    // z-order and never apply this translation to the pinned window itself.
+    const win = g?.windows.find(w => w.id === next?.id);
     if (!win || !next || this.renderingPaused || this.reducedMotion || !this.config.snowOnWindows ||
         shift.tsMs < this._lastTsMs || next.id !== win.id || next.zOrder !== win.zOrder ||
         next.w !== win.w || next.h !== win.h || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
@@ -1563,7 +1565,7 @@ export class SnowEngine {
     return Number.isFinite(surf.z) ? surf.z : 0;
   }
 
-  /** Windows taskbar snow is above the chrome, not above foreground apps. */
+  /** Snow and everything resting on the Windows taskbar sit behind app windows. */
   pileZ(surf) {
     return this.platform === "windows" && surf.kind === "dock" ? Infinity : this.surfaceZ(surf);
   }
@@ -1760,7 +1762,7 @@ export class SnowEngine {
       for (let i = this.balls.length - 1; i >= 0; i--) {
         const ball = this.balls[i];
         if (ball.dead) continue;
-        if (Math.hypot(x - ball.x, y - ball.y) <= ball.r + 4 && this._itemVisible(ball, ball.x, ball.y)) {
+        if (Math.hypot(x - ball.x, y - ball.y) <= ball.r + 4 && this._itemVisible(ball, x, y)) {
           return { kind: ball.snowmanId ? "snowman" : "ball", target: ball };
         }
       }
@@ -1769,7 +1771,7 @@ export class SnowEngine {
       const tree = this.trees[i];
       if (tree.state === "removing") continue;
       const s = tree.scale;
-      if (Math.abs(x - tree.x) <= 34 * s && y <= tree.y + 2 && y >= tree.y - 100 * s && this._itemVisible(tree, tree.x, tree.y - 30 * s)) {
+      if (Math.abs(x - tree.x) <= 34 * s && y <= tree.y + 2 && y >= tree.y - 100 * s && this._itemVisible(tree, x, y)) {
         return { kind: "tree", target: tree };
       }
     }
@@ -1788,10 +1790,19 @@ export class SnowEngine {
     return null;
   }
 
-  _itemVisible(item, x, y) {
-    if (!item.surfaceId) return true;
+  itemZ(item) {
+    if (item.site) return Infinity;
+    if (item.delivery?.z != null) return item.delivery.z;
     const surf = this.surfaceById(item.surfaceId);
-    return !surf || !this.isOccluded(x, y, this.surfaceZ(surf));
+    if (surf) return this.pileZ(surf);
+    // Tipping plows and fading props can outlive the surface they rode.
+    // Do not promote them through application windows for their last frames.
+    if (item.kind === "ground" || (this.platform === "windows" && item.surfaceId != null)) return Infinity;
+    return -Infinity;
+  }
+
+  _itemVisible(item, x, y) {
+    return !this.isOccluded(x, y, this.itemZ(item));
   }
 
   cancelInteraction() {
@@ -1996,7 +2007,7 @@ export class SnowEngine {
     const soft = this.t - drag.lastT >= 0.09 || Math.hypot(drag.vx, drag.vy) < 400;
     if (soft) {
       for (const surf of this._surfs) {
-        if (ball.x < surf.x || ball.x > surf.x + surf.w || this.isOccluded(ball.x, surf.topY - 1, this.surfaceZ(surf))) continue;
+        if (ball.x < surf.x || ball.x > surf.x + surf.w || this.isOccluded(ball.x, surf.topY - 1, this.pileZ(surf))) continue;
         const gap = this._snowmanFloor(surf, ball.x, ball.r) - (ball.y + ball.r);
         if (gap > surf.pile.maxH + 1 || gap < -ball.r) continue;
         ball.resting = true;
@@ -3523,7 +3534,7 @@ export class SnowEngine {
     if (w?.visible && Math.abs(w.floor - y) < 135 && Math.abs(w.x - x) < 174) return null;
     if (this.trees.some(tree => Math.abs(tree.x - x) < 66 && Math.abs(tree.y - y) < 104) ||
         this.balls.some(b => Math.abs(b.x - x) < 44 + b.r && Math.abs(b.y - y) < 86)) return null;
-    const z = this.surfaceZ(surf);
+    const z = this.pileZ(surf);
     for (const px of [x - 31, x, x + 31]) {
       if (this.blocksInteractionAt(px, y - 1) || this.blocksInteractionAt(px, y - 59) ||
           this.isOccluded(px, y - 1, z) || this.isOccluded(px, y - 46, z)) return null;

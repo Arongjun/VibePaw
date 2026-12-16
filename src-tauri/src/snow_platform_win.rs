@@ -33,11 +33,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, FindWindowExW, GetAncestor, GetClassInfoExW, GetClassLongPtrW,
-    GetClassNameW, GetClientRect, GetForegroundWindow, GetLayeredWindowAttributes,
+    GetClassNameW, GetClientRect, GetForegroundWindow, GetGUIThreadInfo, GetLayeredWindowAttributes,
     GetPhysicalCursorPos, GetShellWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, RegisterClassExW,
     SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
+    CS_CLASSDC, CS_OWNDC, GA_ROOT, GCL_STYLE, GUI_INMOVESIZE, GUITHREADINFO, GWLP_HINSTANCE, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST,
     LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
@@ -1151,6 +1151,26 @@ fn sample_window(hwnd: HWND, capture: &mut EnumCapture<'_>) {
             win.corner_radius = corner_hint(hwnd, style);
         }
     }
+}
+
+// A title click alone never starts the post-activation fast path. The
+// foreground thread must be in the real native move/size loop for this HWND.
+pub(crate) fn active_move_loop(expected: Foreground) -> bool {
+    let hwnd = HWND(expected.window as usize as *mut c_void);
+    if hwnd.is_invalid() || !crate::input::dock_primary_held()
+        || unsafe { GetForegroundWindow() } != hwnd
+    { return false; }
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if thread == 0 || pid == 0 || pid != expected.pid { return false; }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok()
+        && (info.flags.0 & GUI_INMOVESIZE.0) != 0 && info.hwndMoveSize == hwnd
+        && unsafe { GetForegroundWindow() } == hwnd
+        && window_pid(hwnd) == expected.pid && crate::input::dock_primary_held()
 }
 
 /// Same frame convention and DPI conversion as the full desktop sample.

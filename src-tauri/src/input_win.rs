@@ -206,42 +206,51 @@ pub(crate) fn dock_primary_held() -> bool {
         && unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) >= 0 }
 }
 
-// Only the snow guard calls this, after a fresh button edge and a narrow
-// geometry hit. No user text, item enumeration or Explorer memory access.
-pub(crate) fn dock_background(x: f64, y: f64) -> bool {
+// Resolve only the real Explorer desktop, never a folder, app or taskbar.
+// This User32 check runs on workers, never in the low-level mouse hook.
+fn desktop_at(point: POINT) -> Option<(HWND, HWND, HWND)> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetShellWindow, WindowFromPhysicalPoint, GA_PARENT,
     };
 
     // A folder's list has the same child classes, but is not a desktop.
-    let window_at = |point: POINT| -> Option<(HWND, HWND, HWND)> {
-        let class = |h, name: &str| {
-            let mut buf = [0u16; 48];
-            let n = unsafe { GetClassNameW(h, &mut buf) };
-            n > 0 && buf[..n as usize].iter().copied().eq(name.encode_utf16())
-        };
-        let pid = |h| {
-            let mut p = 0;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
-            p
-        };
-        let h = unsafe { WindowFromPhysicalPoint(point) };
-        if h.is_invalid() || !class(h, "SysListView32") {
-            return None;
-        }
-        let dir = unsafe { GetAncestor(h, GA_PARENT) };
-        let root = unsafe { GetAncestor(h, GA_ROOT) };
-        let shell = unsafe { GetShellWindow() };
-        if dir.is_invalid() || root.is_invalid() || shell.is_invalid()
-            || !class(dir, "SHELLDLL_DefView") || !(class(root, "Progman") || class(root, "WorkerW"))
-        {
-            return None;
-        }
-        let owner = pid(shell);
-        (owner != 0 && [h, dir, root].into_iter().all(|w| pid(w) == owner))
-            .then_some((h, root, shell))
+    let class = |h, name: &str| {
+        let mut buf = [0u16; 48];
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        n > 0 && buf[..n as usize].iter().copied().eq(name.encode_utf16())
     };
+    let pid = |h| {
+        let mut p = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+        p
+    };
+    let h = unsafe { WindowFromPhysicalPoint(point) };
+    if h.is_invalid() || !class(h, "SysListView32") {
+        return None;
+    }
+    let dir = unsafe { GetAncestor(h, GA_PARENT) };
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let shell = unsafe { GetShellWindow() };
+    if dir.is_invalid() || root.is_invalid() || shell.is_invalid()
+        || !class(dir, "SHELLDLL_DefView") || !(class(root, "Progman") || class(root, "WorkerW"))
+    {
+        return None;
+    }
+    let owner = pid(shell);
+    (owner != 0 && [h, dir, root].into_iter().all(|w| pid(w) == owner))
+        .then_some((h, root, shell))
+}
 
+// A desktop press can activate Explorer *after* the low-level down edge.
+// Pin its owner on that edge; do not guess from the subsequent mouse move.
+pub(crate) fn dock_desktop_root(x: f64, y: f64) -> Option<u64> {
+    let (_, root, _) = desktop_at(dock_physical_point(x, y)?)?;
+    Some(root.0 as usize as u64)
+}
+
+// Only the snow guard calls this, after a fresh button edge and a narrow
+// geometry hit. No user text, item enumeration or Explorer memory access.
+pub(crate) fn dock_background(x: f64, y: f64) -> bool {
     let Some(point) = dock_physical_point(x, y) else { return false };
     if !dock_primary_held() {
         return false;
@@ -252,10 +261,11 @@ pub(crate) fn dock_background(x: f64, y: f64) -> bool {
     if fg.is_invalid() {
         return false;
     }
-    let Some(before) = window_at(point) else { return false };
+    let Some(before) = desktop_at(point) else { return false };
+    if fg != before.1 { return false; }
     let ty = dock_point_type(point);
     dock_blank(ty, start.elapsed())
-        && Some(before) == window_at(point)
+        && Some(before) == desktop_at(point)
         && fg == unsafe { GetForegroundWindow() }
         && focus == trail_focus_generation()
         && dock_primary_held()

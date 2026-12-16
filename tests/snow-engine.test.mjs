@@ -2894,6 +2894,99 @@ test("passive shelf needs real painted snow and a held stroke, and leaves the ex
   }
 });
 
+test("direct roll waits for horizontal travel through valid painted snow after initial jitter", () => {
+  for (const platform of ["macos", "windows"]) {
+    const e = stackEngine({ snowballsEnabled: true, christmasTreesEnabled: false });
+    e.setPlatform(platform);
+    const p = e.dock.pile;
+    const ctx = { save() {}, restore() {}, setTransform() {},
+      isPointInPath(path, x, y) { return y < 0 && y >= -12; } };
+    const renderer = { ctx, cache: new WeakMap() };
+    const player = createDockStrokePlayer(e, renderer, () => 1000);
+    p.h.fill(12); p.touch();
+    renderer.cache.set(p, { version: p.version, total: p.total(), body: {} });
+    player.paint();
+    const move = (id, point, start = null) => player.move({
+      id, start, point, tsMs: 1000, downMs: 1000, shelf: [300, 730, 600, 64],
+    });
+    const mass = p.total();
+    assert.equal(move(1, [450, 721], [450, 724]), false);
+    assert.equal(move(1, [450, 728]), false);
+    player.move(null);
+    assert.equal(move(2, [452, 727], [450, 724]), false);
+    assert.equal(move(2, [451, 710]), false);
+    assert.equal(move(2, [500, 724]), false, "leaving the paint cancels pending play");
+    assert.equal(p.total(), mass);
+    assert.equal(move(3, [452, 727], [450, 724]), false);
+    assert.equal(move(3, [453, 724]), true, "count horizontal travel from down, not last jitter");
+    player.move(null);
+    assert.equal(move(4, [550, 721], [550, 724]), false);
+    assert.equal(move(4, [600, 724]), true);
+    assert.equal(e.balls.length, 2);
+  }
+});
+
+test("passive Explorer desktop: a delayed first move remembers painted snow, then two left lifts build a snowman", () => {
+  const e = new SnowEngine({ enabled: true, snowballsEnabled: true, christmasTreesEnabled: false });
+  e.setPlatform("windows");
+  e.resize(1200, 800);
+  const dock = { x: 0, y: 752, w: 1200, h: 48, side: "bottom", cornerRadius: 0 };
+  e.syncSurfaces({ tsMs: 1000, screenW: 1200, screenH: 800, scaleFactor: 1.5,
+    dock, windows: [], occluders: [], interactionExclusions: [dock] });
+  let now = 1000;
+  const p = e.dock.pile;
+  const ctx = { save() {}, restore() {}, setTransform() {},
+    isPointInPath(path, x, y) { return y < 0 && y >= -path.h; } };
+  const renderer = { ctx, cache: new WeakMap() };
+  const player = createDockStrokePlayer(e, renderer, () => now);
+  const paint = () => {
+    now += 90;
+    renderer.cache.set(p, { version: p.version, total: p.total(), body: { h: p.h[0] } });
+    player.paint();
+  };
+  const move = (id, downMs, start, point) => player.move({
+    id, start, point, tsMs: now, downMs, shelf: [0, 752, 1200, 48],
+  });
+  paint();
+  const bare = now + 2;
+  p.h.fill(12); p.touch();
+  for (let i = 0; i < 11; i++) paint();
+  assert.equal(move(1, bare, [350, 747], [420, 747]), false, "snow that arrived after down is not a hit");
+  const roll = (id, x) => {
+    const down = now + 2;
+    for (let i = 0; i < 11; i++) paint();
+    assert.equal(move(id, down, [x - 70, 747], [x, 747]), true);
+    player.move(null);
+    paint();
+  };
+  roll(2, 420); roll(3, 530); roll(4, 640);
+  assert.equal(e.balls.length, 3);
+  const [base, mid, head] = e.balls;
+  const lift = (id, ball, onto, commit) => {
+    const down = now;
+    const { x, y } = ball;
+    assert.equal(move(id, down, [x, y], [x, y - 22]), true, "lift an existing ball on fresh left drag");
+    assert.ok(ball.held);
+    const ty = onto.y - onto.r - ball.r * .82;
+    for (let i = 1; i <= 4; i++) {
+      paint();
+      assert.equal(move(id, down, null, [x + (onto.x - x) * i / 4, y - 22 + (ty - y + 22) * i / 4]), true);
+    }
+    assert.equal(player.drop(id - 1), false, "no stale release");
+    if (commit) assert.equal(player.drop(id), true);
+    player.move(null);
+    if (!commit) assert.deepEqual([ball.x, ball.y, ball.on], [x, y, null]);
+    assert.equal(ball.held, false);
+    paint();
+  };
+  lift(5, mid, base, false);
+  lift(6, mid, base, true);
+  assert.strictEqual(mid.on, base);
+  lift(7, head, mid, true);
+  assert.ok(base.snowmanId && e.balls.every(b => b.snowmanId === base.snowmanId));
+  assert.ok(!e.dragging && !e.config.interactiveMode && !e.workshop);
+});
+
 test("Windows taskbar snow sits behind foreground app bodies without deleting its pile", () => {
   const e = stackEngine({ interactiveMode: true, snowballsEnabled: true,
     christmasTreesEnabled: false, garlandsEnabled: false });
@@ -2934,6 +3027,91 @@ test("Windows taskbar snow sits behind foreground app bodies without deleting it
   assert.equal(e.hitTest(410, y)?.target, e.dock);
   e.setPlatform("macos");
   assert.equal(e.pileZ(e.dock), -Infinity, "leave macOS Dock priority and round-shoulder draw unchanged");
+});
+
+test("Windows taskbar trees, balls, plows and gifts stay behind app bodies, including edge hit tests", () => {
+  const e = stackEngine({ interactiveMode: true, snowballsEnabled: true,
+    christmasTreesEnabled: true, christmasTreePlacement: 0, garlandsEnabled: false });
+  e.setPlatform("windows");
+  const dock = { x: 0, y: 744, w: 1200, h: 56, side: "bottom", cornerRadius: 0 };
+  const sync = (tsMs, windows = [], occluders = []) => e.syncSurfaces({
+    tsMs, screenW: 1200, screenH: 800, scaleFactor: 1.5,
+    dock, windows, occluders, interactionExclusions: [dock],
+  });
+  sync(1080);
+  const t = e.trees.find(tree => tree.slot === "dock-r");
+  assert.equal(e.hitTest(t.x, t.y - 40)?.target, t);
+  const cover = { id: 9, x: t.x - 3, y: 200, w: 440, h: 556, zOrder: 0 };
+  const popup = { x: 444, y: 684, w: 164, h: 91, zOrder: 1 };
+  sync(1100, [cover], [popup]);
+  const ball = { x: 600, y: 720, r: 19, resting: true, surfaceId: "dock", rot: 0 };
+  e.balls.push(ball);
+  const prop = { x: 458, y: 737, landed: true, surfaceId: "dock", rot: 0, variant: 1 };
+  e.gifts.push(prop);
+  e._launchPlow(0);
+  e.plows = e.plows.filter(a => a.kind === "dock");
+  e.plows[0].x = 540;
+  assert.equal(e.hitTest(t.x + 6, t.y - 40), null, "covered branch");
+  assert.equal(e.hitTest(t.x - 8, t.y - 40)?.target, t, "exposed branch when trunk is hidden");
+  assert.equal(e.hitTest(ball.x + 4, ball.y), null, "covered snowball");
+  assert.equal(e.hitTest(ball.x + 11, ball.y)?.target, ball);
+  assert.equal(e.hitTest(prop.x, prop.y - 10), null, "covered gift");
+  assert.equal(e._nightSite(e.dock, 0.42), null, "no delivery inside a popup");
+  const log = [];
+  const atlas = new SpriteAtlas({ makeCanvas: fakeCanvasFactory }).bake();
+  const r = new SnowRenderer(recordingCtx(log), e, { dpr: 1.5, atlas });
+  r.setView(1200, 800, 1.5);
+  for (const [draw, target] of [["drawTrees", cover], ["drawBalls", popup], ["drawPlows", popup], ["drawGifts", popup]]) {
+    log.length = 0;
+    r[draw]();
+    assert.ok(log.some(([op, x, y, w, h]) => op === "rect" && x === target.x && y === target.y &&
+      w === target.w && h === target.h), draw);
+    assert.ok(log.some(([op, rule]) => op === "clip" && rule === "evenodd"), draw);
+  }
+  sync(1140);
+  assert.equal(e.hitTest(t.x, t.y - 40)?.target, t);
+  assert.equal(e.hitTest(prop.x, prop.y - 10)?.target, prop);
+  assert.equal(e._nightSite(e.dock, 0.42).z, Infinity);
+  sync(1160, [], [popup]);
+  e.setConfig({ snowOnDock: false });
+  e._stepPlows(1 / 60);
+  assert.equal(e.surfaceById("dock"), null);
+  assert.ok(e.plows[0].tip != null);
+  log.length = 0;
+  r.drawPlows();
+  assert.ok(log.some(([op, rule]) => op === "clip" && rule === "evenodd"), "tipping plow stays behind the popup");
+  e.plows = [];
+  e._spark("spray", 539, 710, 0, 0, 1, "#FFFFFF");
+  log.length = 0;
+  r.drawPlows();
+  assert.ok(log.some(([op, rule]) => op === "clip" && rule === "evenodd"), "no orphan spray on top of apps");
+});
+
+test("foreground drag below a pinned window moves its own occluder on the next frame", () => {
+  const e = stackEngine({ christmasTreesEnabled: false });
+  e.setPlatform("windows");
+  const pin = { id: 1, x: 90, y: 108, w: 175, h: 205, zOrder: 0 };
+  const win = { id: 2, x: 190, y: 200, w: 480, h: 310, zOrder: 1 };
+  const windows = [pin, win];
+  e.syncSurfaces({ tsMs: 1050, windows, occluders: windows, screenW: 1200, screenH: 800 });
+  const surf = e.windows[1], pile = surf.pile;
+  const paints = [];
+  const loop = createSnowLoop({
+    engine: e, renderer: { draw() { paints.push(e.windows[1].x); } },
+    sizer: { sync: () => false }, raf: () => 1, readSize: () => ({}), now: () => 0,
+  });
+  for (const [i, x] of [205, 221, 297, 233, 190].entries()) {
+    const tsMs = 1052 + i * 15;
+    e.queueSurfaceShift({ tsMs, window: { ...win, x: x - 5 } });
+    e.queueSurfaceShift({ tsMs: tsMs + 1, window: { ...win, x } });
+    loop.frame(16 + i * 16);
+    assert.equal(e.windows[0].x, pin.x);
+    assert.equal(e._geometry.occluders[0].x, pin.x);
+    assert.equal(e._geometry.occluders[1].x, x);
+    assert.equal(e.windows[1].pile, pile);
+    assert.equal(!!pile.occ[0], x < pin.x + pin.w);
+  }
+  assert.deepEqual(paints, [205, 221, 297, 233, 190]);
 });
 
 test("a broad Windows window keeps a fixed, uneven snowbank at saturation without thinning the measured shoulder", () => {
