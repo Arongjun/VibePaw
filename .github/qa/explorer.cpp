@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Only reads owner identity, types and bounds in a disposable hosted VM.
 // No inspection of icon names, input, screenshots or Explorer memory.
-#define WIN32_LEAN_AND_MEAN
+
+// Microsoft MIDL headers require COM's `interface` before any forward declarations.
 #define NOMINMAX
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <objbase.h>
+#include <ole2.h>
+#include <oleacc.h>
 #include <shellapi.h>
+#ifdef _MSC_VER
+#include <UIAutomation.h>
+#else
 #include <uiautomation.h>
+#endif
 #include <wrl/client.h>
 #include <cstdio>
 #include <cwchar>
@@ -85,3 +93,4 @@ int main(){
     if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
     int code=inspect();CoUninitialize();return code;
 }
+
