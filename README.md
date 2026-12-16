@@ -1,14 +1,28 @@
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
+[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![License](https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+
 <a href="https://vibepaw.app/#stage-wrap"><img src="assets/readme/cover-zh.webp" width="100%" alt="VibePaw：会跟你一起敲键盘的 3D 桌宠。圣诞奶蛙背着礼物袋，瞟向糖果拐杖指针。支持 Windows 和 macOS。" /></a>
 
 <p align="center">
-  <a href="https://vibepaw.app/#stage-wrap"><b>在线试玩</b></a> · <a href="#下载安装"><b>下载</b></a> · <a href="https://vibepaw.app/workshop">捏宠工坊</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">发行说明</a>
+  <a href="https://vibepaw.app/#stage-wrap"><b>在线试玩</b></a> · <a href="#下载安装"><b>下载</b></a> · <a href="https://vibepaw.app/workshop">捏宠工坊</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">发行说明</a> · <a href="#-请我喝杯咖啡">赞赏</a>
 </p>
+
+[亮点](#-核心亮点) · [画廊](#-视觉画廊) · [冬日飘雪](#圣诞奶蛙的桌面) · [隐私与架构](#-隐私与架构) · [安装与进阶](#-下载与进阶) · [Star 趋势](#-star-history)
 
 **VibePaw** 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。
 
 先在[网页舞台](https://vibepaw.app/#stage-wrap)试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。
+
+### 第一次用？一分钟就能试明白
+
+- **先玩，不用安装。** 在官网点「打字」，看噜噜跟着敲键，再换圣诞奶蛙，点点头或者试试[糖果拐杖指针](https://vibepaw.app/#cursor-lab)。
+- **装好从桌宠开始。** 在桌面右键点它（Windows 也可左键点托盘），从顶部换角色。用「试一下」检查键鼠，打开「键盘」显示键帽。宠物占地方就点「贴边」，要恢复再点一次。
+- **喜欢哪样就开哪样。** 想让 Codex 做完来叫你，开「AI 陪伴」；想换指针，点「指针美化」；想给窗沿堆雪，打开「冬日飘雪」。不用全开，也不需要注册 VibePaw 账号。
 
 ## 下载安装
 
@@ -25,7 +39,32 @@
 
 系统拦截、更新后不跟手或想先核对文件？看[安装与排障](guides/usage.md)。**校验值不一致时不要运行。**
 
-## 选一只，再试试它的指针
+### 📦 下载与进阶
+
+<p align="center">
+  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-zh.svg" height="46" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>
+  <a href="https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe"><img src="assets/download-windows-zh.svg" height="46" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>
+  <a href="https://vibepaw.app/#stage-wrap"><img src="assets/download-web-zh.svg" height="46" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
+</p>
+
+<details>
+<summary><b>用豆包或 WorkBuddy 帮你选安装包</b></summary>
+
+可以直接复制这句：
+
+> 教我安装 Arongjun/VibePaw。先检查我的系统和处理器架构，找 GitHub 最新发布里的安装包和对应校验值。不要运行脚本或更改系统防护；需要安装或授权前先问我。
+
+如果希望 WorkBuddy 代办，在末尾加「核对通过并得到我确认后，再帮我启动」。给助手的项目速览见 [llms.txt](llms.txt)。普通用户不用从源码构建。
+
+</details>
+
+## 🌟 核心亮点
+
+- **桌宠陪伴**：内置 7 款 3D 桌宠，打字时会敲键盘。AI 工作中可以托腮思考，摸头可触发轻柔呼噜；呼噜含 24.5Hz 低频和较易听到的泛音。
+- **光标与创作**：7 套原生动态主题，每套 17 态，支持 32–112px 调整。在 [3D 创意工坊](https://vibepaw.app/workshop)里从 16 个模板选起，给自己的桌宠换帽子、面饰、穿搭和配色。
+- **工作面板**：AI 进度用随角色配色的双行 HUD；可看「今日战况」，导出 960×600 的「今日战报」，或开启连续专注约 50 分钟后的喝水休息提示。桌面版免费，无需为这些功能另买订阅。
+
+## ✨ 视觉画廊
 
 <a href="https://vibepaw.app/#cursor-lab"><img src="assets/readme/pets-cursors.webp" width="100%" alt="项目渲染实图：水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Kitty、轻松熊、小黑，以及各自的一种指针状态。" /></a>
 
@@ -35,6 +74,19 @@
 
 [在网页试指针](https://vibepaw.app/#cursor-lab)只影响体验区。要换一只自己设计的桌宠？在 [3D 创意工坊](https://vibepaw.app/workshop)复制分享链接，或去[工坊广场](https://vibepaw.app/plaza)拿到 `VP-XXXXXX` 领养码，打开「偏好与工具 → 导入自创宠」粘贴并确认。
 
+<details>
+<summary><b>展开原有画廊：桌宠、光标、AI 状态栏、捂眼与今日战报</b></summary>
+
+<img src="assets/showcase-pets-and-cursors.png" width="100%" loading="lazy" alt="原展示：七款桌宠、键盘和不同的动态指针状态" />
+
+<img src="assets/showcase-companion-hud.png" width="100%" loading="lazy" alt="原展示：双行 AI 状态栏、密码框捂眼、捏宠工坊与今日战报海报" />
+
+</details>
+
+[下载离线光标试验台](https://raw.githubusercontent.com/Arongjun/VibePaw/main/tools/cursor-lab/index.html)（另存为 `index.html` 后在浏览器打开）· [试验台说明](tools/cursor-lab/README.md)。这是用于比较的独立版本；网页里的拖尾、点击与拖选反馈不等于系统指针本身的循环动画。
+
+工坊也可导出 `.vibepaw-pet.json`，拖到桌宠窗口后确认导入。保存前可以先预览；发布到广场需单独确认。
+
 ## 工作时，让它帮你看进度
 
 - **AI 陪伴**：打开右侧开关，点左侧标题展开「监控子项」，选择你在用的工具。只想看完工气泡，选「暖心鼓励 → 仅 AI 完工」。
@@ -42,6 +94,8 @@
 - **需要空间时**：点「贴边」让它躲到屏幕边。开了「穿透」后点不到宠物？从菜单栏或托盘把「点击穿透」关掉。
 
 AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工具提供的信息不同，没有记录时可能看不到进度或额度。VibePaw 不会替你向模型服务商查询余额。
+
+想试试「今日战报」？敲几个测试键，点「今日战报 → 一键晒图」先看预览，合适再保存或分享。「今日战况」是实时卡片，不会自动发出去。「暖心鼓励」里的「久坐喝水提醒」可以单独开关。
 
 ## 圣诞奶蛙的桌面
 
@@ -55,21 +109,46 @@ AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工�
 
 默认全屏时暂停该屏雪景，返回后保留本次积雪；退出应用不会存雪堆。「设置 → 外接屏飘雪」默认关闭，可另开一块扩展屏，静音、不接管鼠标。玩雪和手动活动仍在主雪景上。
 
-## 隐私与连接
+## 🔒 隐私与架构
+
+<img src="assets/arch-flow-zh.svg" width="100%" alt="架构：本机输入与工具记录经 Rust 核心处理，再由桌宠、光标、AI 面板、MCP 与 OBS 消费。" />
 
 桌宠在本机响应键鼠，默认不上传按键内容或自创宠蓝图。**展示屏幕前可手动打开「隐私」隐藏键名。** 自动捂眼依赖系统能否识别密码框，不能保证每个应用都能识别。
 
 更新检查会联网；发布、领养和浏览广场也会联网。首次确认提示后，如「偏好与工具 → 匿名陪伴计数」保持开启，会发送本次启动的随机会话标识和宠物类型。可随时关闭。[安全机制与私下报告漏洞](SECURITY.md)
+
+- **快捷工具**：「偏好与工具」里可开关「开机自启动」，按系统登录静默启动（Mac LaunchAgent / Windows Run）。控制中心底部可检查更新。应用会验证更新包签名，和系统对下载文件的信任检查不同。
+- **本地数据**：例如 Orca 会话、Codex 本地用量记录与 WorkBuddy 积分快照。区分实测额度与本地观测，不把估计数当官方余额。见[数据源对照](guides/usage.md#本地-ai-数据源)。
 
 <details>
 <summary><b>直播、开发与本机工具接入</b></summary>
 
 - **OBS**：在「偏好与工具」点「复制 OBS 透明源」，粘贴到 OBS 的浏览器源中。地址含私密凭据，不要截图分享。
 - **捏宠接口**：本机 Agent HTTP 接口默认关闭，开启后只提供 7 项捏宠工具。用法、预览与保存规则见 [SKILL.md](SKILL.md)。受信任的本机开发者另可使用 `vibepaw --mcp` 的 14 项工具，见[接入与权限](guides/usage.md#本机接入)。
+- **本机工具**：查看[完整的 14 项 Stdio 工具](guides/usage.md#工具清单与兼容接入)、macOS 配置示例、Windows 路径和可选的 Claude Code Hook。不要把不同接口的凭据混用。
 - **源码**：使用 Node.js 22、Rust stable 和对应平台的构建工具。克隆后运行 `npm ci`、`npm run dev`。修改共享文件后执行 `npm run demo:sync`，提交前运行 `npm test`。详见[贡献指南](CONTRIBUTING.md)和 [CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)。
 
 </details>
 
-[排障指南](guides/usage.md) · [反馈问题](https://github.com/Arongjun/VibePaw/issues/new/choose) · [交流](https://github.com/Arongjun/VibePaw/discussions) · [更新日志](CHANGELOG.md) · [支持作者](assets/sponsor-wechat-zh.png) · [行为准则](CODE_OF_CONDUCT.md)
+## ☕ 请我喝杯咖啡
+
+喜欢 VibePaw？可以给仓库点一颗 [Star](https://github.com/Arongjun/VibePaw/stargazers)，也可以用微信扫一扫，给作者买杯咖啡或给噜噜添颗橘子。赞赏随意，不影响使用。
+
+<p align="center"><a href="assets/sponsor-wechat-zh.png"><img src="assets/sponsor-wechat-zh.png" width="680" alt="原版微信赞赏码，给 VibePaw 作者请杯咖啡" /></a></p>
+
+## ⭐ Star History
+
+<div align="center">
+<a href="https://www.star-history.com/#Arongjun/VibePaw&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date" width="640" />
+  </picture>
+</a>
+</div>
+
+
+[排障指南](guides/usage.md) · [反馈问题](https://github.com/Arongjun/VibePaw/issues/new/choose) · [交流](https://github.com/Arongjun/VibePaw/discussions) · [更新日志](CHANGELOG.md) · [支持作者](#-请我喝杯咖啡) · [行为准则](CODE_OF_CONDUCT.md)
 
 代码采用 [GPL-3.0-only](LICENSE)。雪景物理与节日特效改编自 [SnowTale](https://github.com/zeyu-snowtale/SnowTale)（MIT），Copyright (c) 2026 Shi Yike、Copyright (c) 2026 SnowTale Contributors。感谢 [yike-shi/WINTER_IS_COMING](https://github.com/yike-shi/WINTER_IS_COMING) 提供视觉灵感。见[第三方声明](THIRD_PARTY_NOTICES.md)。

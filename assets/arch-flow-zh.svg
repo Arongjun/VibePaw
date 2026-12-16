@@ -39,7 +39,7 @@
   </g>
   <rect x="32" y="29" width="20" height="20" rx="6" fill="#0F766E"/>
   <text x="42" y="42.5" text-anchor="middle" class="sans" font-size="10.5" font-weight="800" fill="#FFFFFF">01</text>
-  <text x="59" y="43" class="sans" font-size="12.8" font-weight="800" fill="#2E1A0E">本机输入与 10+ AI / Orca</text>
+  <text x="59" y="43" class="sans" font-size="12.8" font-weight="800" fill="#2E1A0E">本机输入与 AI 工具</text>
 
   <!-- 2x2 chips in Stage 1 -->
   <rect x="32" y="59" width="122" height="32" rx="8" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
@@ -57,11 +57,11 @@
   <!-- Bottom trust strip Stage 1 -->
   <rect x="32" y="137" width="252" height="21" rx="10.5" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
   <circle cx="46" cy="147.5" r="3.5" fill="#10B981"/>
-  <text x="162" y="151" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#065F46">纯本地磁盘只读 · 零反代 · 零云端探测</text>
+  <text x="162" y="151" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#065F46">AI 进度与额度读本机记录</text>
 
   <!-- CONNECTOR 1 -->
   <rect x="301" y="64" width="38" height="17" rx="8.5" fill="#FFFDF8" stroke="#E5C08F" stroke-width="1"/>
-  <text x="320" y="75.8" text-anchor="middle" class="sans" font-size="9.5" font-weight="750" fill="#B45309">零上传</text>
+  <text x="320" y="75.8" text-anchor="middle" class="sans" font-size="9.5" font-weight="750" fill="#B45309">本机</text>
   <line x1="302" y1="95" x2="334" y2="95" stroke="#EA580C" stroke-width="2.4" stroke-linecap="round"/>
   <path d="M328.5 89.5 L335.5 95 L328.5 100.5" fill="none" stroke="#EA580C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
 
@@ -72,7 +72,7 @@
   <rect x="388" y="25" width="184" height="20" rx="10" fill="#EA580C"/>
   <text x="480" y="38.5" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FFFFFF">02 · TAURI · RUST CORE</text>
 
-  <text x="480" y="65" text-anchor="middle" class="sans" font-size="14.2" font-weight="850" fill="#2E1A0E">VibePaw 隐私熔断引擎</text>
+  <text x="480" y="65" text-anchor="middle" class="sans" font-size="14.2" font-weight="850" fill="#2E1A0E">VibePaw 本机数据处理</text>
 
   <!-- Feature box 1: Lock icon + Password shield -->
   <rect x="356" y="77" width="248" height="27" rx="8.5" fill="#FFFFFF" stroke="#F1C994" stroke-width="1"/>
@@ -80,20 +80,20 @@
     <rect x="1.5" y="6" width="10" height="7" rx="1.8" fill="#DBEAFE"/>
     <path d="M3.8 6V4.2a2.7 2.7 0 0 1 5.4 0V6"/>
   </g>
-  <text x="385" y="94.5" class="sans" font-size="10.8" font-weight="700" fill="#1E3A8A">密码框瞬间熔断 · 头部锚定零穿模捂眼</text>
+  <text x="385" y="94.5" class="sans" font-size="10.8" font-weight="700" fill="#1E3A8A">系统识别安全输入时暂停反馈</text>
 
   <!-- Feature box 2: Bolt icon + Perf & autostart -->
   <rect x="356" y="109" width="248" height="27" rx="8.5" fill="#FFFFFF" stroke="#F1C994" stroke-width="1"/>
   <g transform="translate(367, 115.5)" fill="#F97316">
     <path d="M6.8 0.5L1.2 7.5h4.2L4.6 13.5l5.8-7.2H6.1L6.8 0.5z"/>
   </g>
-  <text x="385" y="126.5" class="sans" font-size="10.8" font-weight="700" fill="#7C2D12">按需懒加载 60fps · 静默自启 &amp; 一键升级</text>
+  <text x="385" y="126.5" class="sans" font-size="10.8" font-weight="700" fill="#7C2D12">按需加载 3D · 可选自启与更新</text>
 
   <text x="480" y="156" text-anchor="middle" class="sans" font-size="9.6" font-weight="650" fill="#9A5B25">macOS (LaunchAgent / APFS) · Windows (Run / NSIS)</text>
 
   <!-- CONNECTOR 2 -->
   <rect x="621" y="64" width="38" height="17" rx="8.5" fill="#FFFDF8" stroke="#E5C08F" stroke-width="1"/>
-  <text x="640" y="75.8" text-anchor="middle" class="sans" font-size="9.5" font-weight="750" fill="#B45309">零延迟</text>
+  <text x="640" y="75.8" text-anchor="middle" class="sans" font-size="9.5" font-weight="750" fill="#B45309">响应</text>
   <line x1="622" y1="95" x2="654" y2="95" stroke="#EA580C" stroke-width="2.4" stroke-linecap="round"/>
   <path d="M648.5 89.5 L655.5 95 L648.5 100.5" fill="none" stroke="#EA580C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
 
@@ -107,16 +107,16 @@
 
   <!-- 2x2 output chips in Stage 3 -->
   <rect x="676" y="59" width="122" height="32" rx="8" fill="#FFF7ED" stroke="#FDBA74" stroke-width="1"/>
-  <text x="737" y="79" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#9A3412">7+ 款 3D 键鼠桌宠</text>
+  <text x="737" y="79" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#9A3412">7 款内置 3D 桌宠</text>
 
   <rect x="806" y="59" width="122" height="32" rx="8" fill="#FFF1F5" stroke="#FBCFE8" stroke-width="1"/>
-  <text x="867" y="79" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#9D174D">4×17 态动态光标</text>
+  <text x="867" y="79" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#9D174D">7×17 态动态光标</text>
 
   <rect x="676" y="97" width="122" height="32" rx="8" fill="#FEFCE8" stroke="#FDE047" stroke-width="1"/>
-  <text x="737" y="117" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#854D0E">无遮挡 HUD &amp; 战报</text>
+  <text x="737" y="117" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#854D0E">AI 面板 &amp; 今日战报</text>
 
   <rect x="806" y="97" width="122" height="32" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-  <text x="867" y="117" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#1D4ED8">7 项 MCP &amp; OBS 源</text>
+  <text x="867" y="117" text-anchor="middle" class="sans" font-size="10.6" font-weight="700" fill="#1D4ED8">本机 MCP &amp; OBS</text>
 
   <!-- Bottom strip Stage 3 -->
   <rect x="676" y="137" width="252" height="21" rx="10.5" fill="#FFF7ED" stroke="#FDBA74" stroke-width="0.9"/>

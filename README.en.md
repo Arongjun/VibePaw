@@ -1,14 +1,28 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
+[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
+[![License](https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+
 <a href="https://vibepaw.app/?lang=en#stage-wrap"><img src="assets/readme/cover-en.webp" width="100%" alt="VibePaw: 3D pets that type with you. Santa Naiwa glances at a candy cane cursor, a sack of presents on his shoulder. For Windows and macOS." /></a>
 
 <p align="center">
-  <a href="https://vibepaw.app/?lang=en#stage-wrap"><b>Try online</b></a> · <a href="#download"><b>Download</b></a> · <a href="https://vibepaw.app/workshop">Workshop</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">Releases</a>
+  <a href="https://vibepaw.app/?lang=en#stage-wrap"><b>Try online</b></a> · <a href="#download"><b>Download</b></a> · <a href="https://vibepaw.app/workshop">Workshop</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">Releases</a> · <a href="#-support-vibepaw">Support</a>
 </p>
+
+[Highlights](#-highlights) · [Showcase](#-visual-showcase) · [Winter](#christmas-on-the-desktop) · [Architecture](#-privacy--architecture) · [Setup guides](#-download--guides) · [Star History](#-star-history)
 
 **VibePaw** is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.
 
 Try typing on the [web stage](https://vibepaw.app/?lang=en#stage-wrap), then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.
+
+### New here? Try this first
+
+- **Play without installing.** On the web stage, click **Type** to see Lulu tap along. Switch to Santa Naiwa, pat his head or try the [candy cane pointer](https://vibepaw.app/?lang=en#cursor-lab).
+- **Start with the pet.** After installing, right-click it or left-click the Windows tray icon. Switch pets from the top of the menu. Use **试一下** to check input and **键盘** to show the keyboard. Toggle **贴边** to tuck it away and back out.
+- **Turn on just what you want.** Use **AI 陪伴** for task notifications, **指针美化** for themed cursors and **冬日飘雪** for snow on window ledges. You do not need a VibePaw account.
 
 ## Download
 
@@ -25,7 +39,32 @@ The download links use the project mirror. Checksums come from GitHub. Not sure 
 
 Blocked at launch, checking a file or fixing input after an update? See [setup and troubleshooting](guides/usage.en.md). **Do not run a file if the checksum differs.**
 
-## Pick a pet and try its cursors
+### 📦 Download & Guides
+
+<p align="center">
+  <a href="https://vibepaw.app/?lang=en#downloads"><img src="assets/download-macos-en.svg" height="46" alt="Download for macOS (Apple Silicon &amp; Intel · .dmg)" /></a>
+  <a href="https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe"><img src="assets/download-windows-en.svg" height="46" alt="Download for Windows (Windows 10/11 x64 · .exe)" /></a>
+  <a href="https://vibepaw.app/?lang=en#stage-wrap"><img src="assets/download-web-en.svg" height="46" alt="Try Online in Browser (3D Pets &amp; Workshop · No Install)" /></a>
+</p>
+
+<details>
+<summary><b>Get setup help from Doubao or WorkBuddy</b></summary>
+
+Copy this prompt:
+
+> Help me install Arongjun/VibePaw. Check my OS and processor first. Find the installer and matching checksum in the latest GitHub release. Do not run scripts or change security settings. Ask before installing or granting permissions.
+
+If you want WorkBuddy to handle installation, add “Once the file is verified and I approve, install and open the app.” See [llms.txt](llms.txt) for the assistant reference. A source build is not needed.
+
+</details>
+
+## 🌟 Highlights
+
+- **Desktop companions:** Seven built-in 3D pets tap along as you type, rest their chin when AI is thinking and purr when you pat them. The purr contains 24.5 Hz bass and more audible higher tones.
+- **Cursors and creation:** Seven native animated themes, 17 states each, with 32–112 px sizing. Start from 16 presets in the [3D Workshop](https://vibepaw.app/workshop), then customize the colors, accessories and clothing.
+- **Work tools:** A two-line AI panel adapts to your pet’s colors. See daily activity, export a 960 × 600 report or enable a water and stretch reminder after about 50 minutes of continuous focus. No VibePaw subscription is needed.
+
+## ✨ Visual Showcase
 
 <a href="https://vibepaw.app/?lang=en#cursor-lab"><img src="assets/readme/pets-cursors.webp" width="100%" alt="Rendered with the project: Capybara Lulu, Santa Naiwa, Dimo, Usagi, Kitty, Rilakkuma and Kuro, each with a sample cursor state." /></a>
 
@@ -35,6 +74,19 @@ Blocked at launch, checking a file or fixing input after an update? See [setup a
 
 The [web cursor lab](https://vibepaw.app/?lang=en#cursor-lab) only changes the preview area. Want a custom pet? Copy a share link from the [3D Workshop](https://vibepaw.app/workshop) or a `VP-XXXXXX` adoption code from the [Plaza](https://vibepaw.app/plaza). Paste it into **偏好与工具 → 导入自创宠** and confirm.
 
+<details>
+<summary><b>Open the original gallery: pets, cursors, AI HUD, privacy and daily reports</b></summary>
+
+<img src="assets/showcase-pets-and-cursors.png" width="100%" loading="lazy" alt="Original gallery of seven pets with keyboards and sample animated cursor states" />
+
+<img src="assets/showcase-companion-hud.png" width="100%" loading="lazy" alt="Original showcase of the two-line AI HUD, password shield, pet workshop and daily report" />
+
+</details>
+
+[Offline cursor lab](https://raw.githubusercontent.com/Arongjun/VibePaw/main/tools/cursor-lab/index.html) (save as `index.html` and open in your browser) · [Lab notes](tools/cursor-lab/README.md). This standalone reference is for comparison. In-page trails, clicks and drag feedback are distinct from native cursor loops.
+
+You can also export a `.vibepaw-pet.json` file from the Workshop, drag it into the pet window and confirm the import. Preview before saving. Publishing to the Plaza requires a separate confirmation.
+
 ## Keep an eye on work
 
 - **AI alerts:** Turn on **AI 陪伴** and expand the heading to pick tools under **监控子项**. For completion bubbles only, choose **暖心鼓励 → 仅 AI 完工**.
@@ -42,6 +94,8 @@ The [web cursor lab](https://vibepaw.app/?lang=en#cursor-lab) only changes the p
 - **Make room:** Choose **贴边** to move the pet to the edge. If clicks pass through the pet, turn off **点击穿透** from the menu bar or tray.
 
 Status depends on what [supported tools](src/ai-tools.js) save locally. Some tools do not expose progress or quota. VibePaw does not poll providers for your balance.
+
+Try the daily report after typing a few test keys. Choose **今日战报** to preview a share image before saving or sharing it. **今日战况** is a live card, not an automatic post. Toggle the water and stretch reminder separately under **暖心鼓励**.
 
 ## Christmas on the desktop
 
@@ -55,21 +109,46 @@ Right-click the pet, turn on **冬日飘雪** and click the heading. Leave a win
 
 By default, full-screen apps pause snow on that display. Snow resumes in the same session, but piles are not saved on quit. **设置 → 外接屏飘雪** optionally adds silent, click-through snowfall on one extended display. Games and manual events stay on the main snow scene.
 
-## Privacy and network use
+## 🔒 Privacy & Architecture
+
+<img src="assets/arch-flow-en.svg" width="100%" alt="Architecture: local input and tool records go through the Rust core and inform pet, cursor, HUD, MCP and OBS features." />
 
 Input reactions run locally. VibePaw does not upload keystrokes or pet designs by default. **Use 隐私 to hide key labels before sharing your screen.** Automatic shielding depends on the system recognizing a password field and may not work in every app.
 
 Update checks and Plaza actions use the network. Once you acknowledge the first-run notice, the anonymous counter sends a random per-launch session ID and pet type if enabled. Turn it off in **偏好与工具 → 匿名陪伴计数**. [Security details and private reporting](SECURITY.md)
+
+- **Convenience:** Under **偏好与工具**, opt in to silent launch at login (macOS LaunchAgent or Windows Run). The bottom of the control panel lets you check for updates. In-app signature verification is separate from the OS trust check for a downloaded installer.
+- **Data sources:** For example, Orca session files, Codex usage and WorkBuddy credit snapshots. Local observations are not provider balances. See the [source and capability matrix](guides/usage.en.md#local-ai-data-sources).
 
 <details>
 <summary><b>Streaming, development and local integrations</b></summary>
 
 - **OBS:** In **偏好与工具**, choose **复制 OBS 透明源** and paste it into a browser source. The URL contains a private credential. Keep it out of screenshots.
 - **Pet creation:** The local Agent HTTP API is off by default and limited to seven creation tools. See [SKILL.md](SKILL.md) for previews and saves. Trusted local developers can use 14 tools via `vibepaw --mcp`. See [access and permissions](guides/usage.en.md#local-integrations).
+- **Local tooling:** See [all 14 Stdio tools](guides/usage.en.md#tools-and-compatibility), the macOS config, Windows path and optional Claude Code hook. Keep the credentials for the two bridges separate.
 - **Build:** Use Node.js 22, stable Rust and the platform build tools. Run `npm ci` and `npm run dev` after cloning. Run `npm run demo:sync` for shared files and `npm test` before submitting. See [contributing](CONTRIBUTING.md) and [CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml).
 
 </details>
 
-[Troubleshooting](guides/usage.en.md) · [Report a bug](https://github.com/Arongjun/VibePaw/issues/new/choose) · [Discussions](https://github.com/Arongjun/VibePaw/discussions) · [Changelog](CHANGELOG.md) · [Support the author](assets/sponsor-wechat-en.png) · [Code of conduct](CODE_OF_CONDUCT.md)
+## ☕ Support VibePaw
+
+If you enjoy VibePaw, leave a [Star](https://github.com/Arongjun/VibePaw/stargazers) or scan with WeChat to buy the author a coffee or Lulu a tangerine. Sponsoring is optional.
+
+<p align="center"><a href="assets/sponsor-wechat-en.png"><img src="assets/sponsor-wechat-en.png" width="680" alt="Original WeChat sponsor QR code for the VibePaw author" /></a></p>
+
+## ⭐ Star History
+
+<div align="center">
+<a href="https://www.star-history.com/#Arongjun/VibePaw&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Arongjun/VibePaw&type=Date" width="640" />
+  </picture>
+</a>
+</div>
+
+
+[Troubleshooting](guides/usage.en.md) · [Report a bug](https://github.com/Arongjun/VibePaw/issues/new/choose) · [Discussions](https://github.com/Arongjun/VibePaw/discussions) · [Changelog](CHANGELOG.md) · [Support the author](#-support-vibepaw) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 Code: [GPL-3.0-only](LICENSE). Snow physics and holiday effects adapted from [SnowTale](https://github.com/zeyu-snowtale/SnowTale) (MIT), Copyright (c) 2026 Shi Yike, Copyright (c) 2026 SnowTale Contributors. Visual inspiration: [yike-shi/WINTER_IS_COMING](https://github.com/yike-shi/WINTER_IS_COMING). See [third-party notices](THIRD_PARTY_NOTICES.md).
