@@ -391,7 +391,7 @@ int wmain(int argc,wchar_t **argv) {
         int passed=0;
         for(int dir=0;dir<2;dir++){
             if(!click(windows.other,72,502))return fail("precheck_focus");
-            int n=0,changed=0,bare=0,last=-1;
+            int n=0,changed=0,bare=0,last=-1,lo=999,hi=-999,hitsX=0;
             int a=entered.load(),b=exited.load(),c=moving.load();
             Drag drag;
             QaActivation edge(windows.target);
@@ -403,13 +403,13 @@ int wmain(int argc,wchar_t **argv) {
                 if(ready && s.marker()) {
                     int z=dir==0?s.x:s.y;
                     n++; changed+=last!=-1&&z!=last; last=z;
-                    bare+=s.hasSnow();
+                    if(s.hasSnow()){ ++bare; lo=std::min(lo,s.ys-s.y); hi=std::max(hi,s.ys-s.y); hitsX+=s.horizontal(); }
                 }
             }
             drag.finish();
             edge.report(drag.start.load(),dir);
-            printf("preflight axis=%d entered=%d exited=%d moving=%d foreground_movesize=%d frame_count=%d changed=%d blank_faux_snow=%d\n",
-                dir,entered.load()-a,exited.load()-b,moving.load()-c,drag.witnessed.load(),n,changed,bare);
+            printf("preflight axis=%d entered=%d exited=%d moving=%d foreground_movesize=%d frame_count=%d changed=%d blank_faux_snow=%d blank_minY=%d blank_maxY=%d blank_valid_x=%d\n",
+                dir,entered.load()-a,exited.load()-b,moving.load()-c,drag.witnessed.load(),n,changed,bare,bare?lo:0,bare?hi:0,hitsX);
             if(!drag.ok || entered!=a+1 || exited!=b+1 || moving-c<10 || drag.witnessed<4 ||
                 changed<14 || bare>n/20 || GetForegroundWindow()!=windows.target)return fail("preflight_rejected");
             passed++;
@@ -489,4 +489,3 @@ int wmain(int argc,wchar_t **argv) {
         clicks.load(),valid,coalesced,pointerOnly,stale,timeouts);
     return 0;
 }
-

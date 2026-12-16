@@ -15,7 +15,16 @@ struct View {
     int pitch;
     const uint8_t* at(int x,int y) const { return data+y*pitch+x*4; }
     bool marked(int x,int y) const { auto p=at(x,y); return p[2]>205 && p[0]>165 && p[1]<75; }
-    bool white(int x,int y) const { auto p=at(x,y); return p[0]>170 && p[1]>163 && p[2]>153; }
+    bool shoulder(int x,int y) const {
+        auto p=at(x,y);
+        return p[0]>170 && p[1]>163 && p[2]>153;
+    }
+    // Production snow body is blue-tinted, unlike the neutral Windows frame.
+    // A single light accent stripe / border is NOT a ledge.
+    bool white(int x,int y) const {
+        auto p=at(x,y); int b=p[0],g=p[1],r=p[2];
+        return b>175 && g>163 && r>153 && b-r>=11 && b-r<=46 && g-r>=4 && b-g>=4;
+    }
 };
 struct Sample {
     int x=-1,y=-1,ys=-1,left=-1,right=-1,density=0;
@@ -47,7 +56,10 @@ inline Sample observe(View v){
     for(int y=std::min(cropH-1,y0+100);y>=std::max(0,y0-100);--y){
         int n=0;
         for(int x=first+60;x<=last-60;x+=2) n+=v.white(x,y);
-        if(n>=125){ yEdge=y;s.density=n;break; }
+        if(n<125 || y<2) continue;
+        int one=0,two=0;
+        for(int x=first+60;x<=last-60;x+=2){ one+=v.white(x,y-1); two+=v.white(x,y-2); }
+        if(one>=100 && two>=85){ yEdge=y;s.density=n;break; }
     }
     if(yEdge<0) return s;
     s.ys=yEdge+cropY+1;
@@ -56,7 +68,7 @@ inline Sample observe(View v){
     int ring[14]{};
     for(int x=0;x<cropW;x++) {
         int w=0;
-        for(int y=std::max(0,yEdge-5);y<=yEdge;y++) w+=v.white(x,y);
+        for(int y=std::max(0,yEdge-5);y<=yEdge;y++) w+=v.shoulder(x,y);
         strip-=ring[x%14]; ring[x%14]=w>=3; strip+=ring[x%14];
         if(strip>=12 && x>=13) {
             if(s.left<0) s.left=x-13+cropX+2;
@@ -66,4 +78,3 @@ inline Sample observe(View v){
     return s;
 }
 }
-
