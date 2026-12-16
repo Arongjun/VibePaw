@@ -1,0 +1,32 @@
+name: Disposable Windows composition probe
+on:
+  push:
+    branches: [qa/vibepaw-window-lab]
+permissions:
+  contents: read
+concurrency:
+  group: disposable-windows-composition
+  cancel-in-progress: true
+jobs:
+  canary:
+    if: github.repository == 'Arongjun/VibePaw'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/qa
+      - name: Compile the disposable test window (Windows SDK only)
+        shell: cmd
+        run: |
+          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > vs-path.txt
+          set /p vs=<vs-path.txt
+          if not defined vs exit /b 1
+          call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\compositor.cpp /Fe:probe.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib
+      - name: Require real composed pixels and timestamps, not cursor-only updates
+        shell: pwsh
+        run: |
+          & .\probe.exe
+          if ($LASTEXITCODE -ne 0) { throw "Desktop unavailable, insufficient or unstable: NOT evidence of a passing drag test." }
