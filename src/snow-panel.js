@@ -327,7 +327,7 @@ function render() {
     playHelp.textContent = nightBlocked || (!state.snowballsEnabled
       ? "滚雪球已关闭，仍可在互动时拍树、开礼物。"
       : !state.interactiveMode ? state.snowOnDock && env.dockPlayable && !env.reducedMotion
-        ? "在底栏积雪上按住左键拖动。玩窗沿积雪或叠雪人，点「开始玩雪」。"
+        ? "在底栏积雪上按住左键拖动，松开后再拖起雪球叠三层。玩窗沿请点「开始玩雪」。"
         : "点「开始玩雪」，按住左键在积雪上拖动。"
       : env.captureActive ? "已对准，按住左键滚动，松开再拖起叠放。"
       : "在积雪上按住左键滚动，松开再拖动叠放。");
