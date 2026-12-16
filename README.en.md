@@ -18,23 +18,12 @@
 </p>
 
 <p align="center">
-  <a href="#-highlights">Feature gallery</a> · <a href="#if-your-system-blocks-installation">Setup help</a> · <a href="#-privacy--architecture">Privacy</a> · <a href="#-star-history">Star History</a>
+  <a href="#-visual-showcase">Features</a> · <a href="#if-your-system-blocks-installation">Setup help</a> · <a href="#-privacy--architecture">Privacy</a> · <a href="#-star-history">Star History</a>
 </p>
 
 **VibePaw** is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.
 
 Try typing on the [web stage](https://vibepaw.app/?lang=en#stage-wrap), then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.
-
-## 🌟 Highlights
-
-<p align="center">
-  <a href="#-visual-showcase"><img src="assets/readme/overview-pet.webp" width="140" alt="01 Desktop pets: Lulu with keyboard and mouse" /></a>
-  <a href="#try-a-cursor-theme"><img src="assets/readme/overview-cursor.webp" width="140" alt="02 Cursors: Kitty with a star wand pointer" /></a>
-  <a href="#keep-an-eye-on-work"><img src="assets/readme/overview-report.webp" width="140" alt="03 Work: example daily activity report" /></a>
-  <a href="#christmas-on-the-desktop"><img src="assets/readme/overview-snow.webp" width="140" alt="04 Winter: reindeer sleigh and night mail houses" /></a>
-  <br />
-  <sub>01 Pets · 02 Cursors · 03 AI &amp; reports · 04 Winter</sub>
-</p>
 
 The desktop app is free and open source, with no VibePaw subscription required.
 

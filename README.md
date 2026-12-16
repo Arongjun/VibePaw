@@ -18,23 +18,12 @@
 </p>
 
 <p align="center">
-  <a href="#-核心亮点">功能图鉴</a> · <a href="#安装时被系统拦住怎么办">安装排障</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-star-history">Star 趋势</a>
+  <a href="#-视觉画廊">功能介绍</a> · <a href="#安装时被系统拦住怎么办">安装排障</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-star-history">Star 趋势</a>
 </p>
 
 **VibePaw** 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。
 
 先在[网页舞台](https://vibepaw.app/#stage-wrap)试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。
-
-## 🌟 核心亮点
-
-<p align="center">
-  <a href="#-视觉画廊"><img src="assets/readme/overview-pet.webp" width="140" alt="01 桌宠：噜噜、键盘和鼠标" /></a>
-  <a href="#换一套指针"><img src="assets/readme/overview-cursor.webp" width="140" alt="02 指针：Kitty 的星星魔法棒" /></a>
-  <a href="#工作时让它帮你看进度"><img src="assets/readme/overview-report.webp" width="140" alt="03 工作：今日战报的示例图卡" /></a>
-  <a href="#圣诞奶蛙的桌面"><img src="assets/readme/overview-snow.webp" width="140" alt="04 冬日：驯鹿雪橇和夜邮小屋" /></a>
-  <br />
-  <sub>01 桌宠 · 02 指针 · 03 AI 与战报 · 04 冬日飘雪</sub>
-</p>
 
 桌面版免费开源，不需要另买 VibePaw 订阅。
 
