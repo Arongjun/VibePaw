@@ -4,7 +4,11 @@
 
 The [web stage](https://vibepaw.app/?lang=en#stage-wrap) is a browser preview. It does not need permission to monitor system-wide input. Use the desktop app for reactions across apps, system cursors and snow on windows and the Dock or taskbar. Chinese menu labels below match the app.
 
-[Install](#verify-your-installer) · [Input](#input-and-permissions) · [Cursors](#cursors-and-effects) · [Snow](#snow) · [AI](#ai-alerts) · [Integrations](#local-integrations) · [Help](#report-a-problem-safely)
+**Can't install, or lost input after an update?** [Verify your installer](#verify-your-installer) · [OS warnings](../README.en.md#if-your-system-blocks-installation) · [Input permissions](#input-and-permissions)
+
+**Something isn't responding?** [Cursors & effects](#cursors-and-effects) · [Snow](#snow) · [AI alerts](#ai-alerts)
+
+**Connecting another tool or reporting an issue?** [Local integrations](#local-integrations) · [Report safely](#report-a-problem-safely)
 
 ## Verify your installer
 
@@ -16,19 +20,23 @@ Choose the right [download](../README.en.md#download). The mirror uses stable fi
 
 From the download folder, run the command for your system. Replace the quoted filename with yours. These commands read the file without starting it.
 
-**Windows · PowerShell**
+### Windows · PowerShell
 
 ```powershell
 Get-FileHash -Algorithm SHA256 -LiteralPath ".\VibePaw-Windows-x64-setup.exe"
 ```
 
-**macOS · Terminal** (Apple silicon example)
+### macOS · Terminal
+
+Apple silicon example:
 
 ```sh
 shasum -a 256 "VibePaw-macOS-arm64.dmg"
 ```
 
 Compare all 64 hexadecimal digits with the checksum file for the same version and architecture. Case does not matter. **Do not run the installer if they differ.** A mirror can lag behind a new release. Download both files from the same GitHub release and check again. A match confirms file consistency, not the publisher’s identity.
+
+### Before opening the installer
 
 - **Windows:** Setup installs for the machine and may require admin approval. The UI uses WebView2. Check local policy on managed devices.
 - **Mac:** The [bundle configuration](../src-tauri/tauri.conf.json) specifies macOS 10.15 as a minimum, not a guarantee that every feature was tested on older releases. Drag VibePaw to Applications before running it. Current Mac builds are ad hoc signed, not Developer ID signed or notarized by Apple.

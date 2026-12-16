@@ -17,16 +17,20 @@
   <a href="https://vibepaw.app/#stage-wrap"><b>在线试玩</b></a> · <a href="#下载安装"><b>下载</b></a> · <a href="https://vibepaw.app/workshop">捏宠工坊</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">发行说明</a> · <a href="#-请我喝杯咖啡">赞赏</a>
 </p>
 
-<p align="center"><a href="#-核心亮点">亮点</a> · <a href="#-视觉画廊">画廊</a> · <a href="#圣诞奶蛙的桌面">冬日飘雪</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-下载与进阶">安装与进阶</a> · <a href="#-star-history">Star 趋势</a></p>
+<p align="center">
+  <b>快速导航</b><br />
+  <a href="#-核心亮点">功能亮点</a> · <a href="#-视觉画廊">桌宠与指针</a> · <a href="#工作时让它帮你看进度">AI 与战报</a> · <a href="#圣诞奶蛙的桌面">冬日飘雪</a><br />
+  <a href="#-下载与进阶">安装与进阶</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-star-history">Star 趋势</a>
+</p>
 
 **VibePaw** 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。
 
 先在[网页舞台](https://vibepaw.app/#stage-wrap)试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。
 
-### 第一次用？一分钟就能试明白
+## 第一次用？一分钟就能试明白
 
 - **先玩，不用安装。** 在官网点「打字」，看噜噜跟着敲键，再换圣诞奶蛙，点点头或者试试[糖果拐杖指针](https://vibepaw.app/#cursor-lab)。
-- **装好从桌宠开始。** 在桌面右键点它（Windows 也可左键点托盘），从顶部换角色。用「试一下」检查键鼠，打开「键盘」显示键帽。宠物占地方就点「贴边」，要恢复再点一次。
+- **装好从桌宠开始。** 在桌面右键点它（Windows 也可左键点托盘）。新装默认是水豚噜噜，点菜单顶部可换角色。选「试一下」，移动鼠标，在空白文档敲个字母；打开「键盘」可显示键帽。
 - **喜欢哪样就开哪样。** 想让 Codex 做完来叫你，开「AI 陪伴」；想换指针，点「指针美化」；想给窗沿堆雪，打开「冬日飘雪」。不用全开，也不需要注册 VibePaw 账号。
 
 ## 下载安装
@@ -37,12 +41,26 @@
 | Mac · Apple 芯片 | [下载 ARM64 .dmg](https://dl.vibepaw.app/latest/VibePaw-macOS-arm64.dmg) | [SHA-256](https://github.com/Arongjun/VibePaw/releases/latest/download/mac_arm64.sha256) |
 | Mac · Intel | [下载 x64 .dmg](https://dl.vibepaw.app/latest/VibePaw-macOS-intel.dmg) | [SHA-256](https://github.com/Arongjun/VibePaw/releases/latest/download/mac_intel.sha256) |
 
-安装包来自项目镜像，校验值来自 GitHub。不确定芯片型号？打开 Mac 的 **苹果菜单 → 关于本机**。也可用[官网选包](https://vibepaw.app/#downloads)，或在 [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest) 的 **Assets** 下载同版安装包，不用下源码。
+安装包来自项目镜像，校验值来自 GitHub。也可用[官网选包](https://vibepaw.app/#downloads)，或在 [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest) 的 **Assets** 下载同版安装包，不用下源码。
+
+不确定 Mac 的芯片型号？在 **苹果菜单 → 关于本机** 查看。
+
+### 装好后怎么开始
 
 - **Windows**：运行安装程序，确认系统安装提示。启动后，左键点托盘图标打开控制中心。
 - **Mac**：打开磁盘映像，将 VibePaw 拖到「应用程序」后再启动。想让它跟着全局输入打字，按引导给 VibePaw 开启「输入监控」。当前 Mac 版本为临时签名，未经 Apple 公证；这与应用内更新包的签名是两回事。
 
-系统拦截、更新后不跟手或想先核对文件？看[安装与排障](guides/usage.md)。**校验值不一致时不要运行。**
+更新后不跟手或想先核对安装包？看[安装与排障](guides/usage.md)。**校验值不一致时不要运行。**
+
+### 📦 下载与进阶
+
+<p align="center">
+  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-zh.svg" height="46" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>
+  <a href="https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe"><img src="assets/download-windows-zh.svg" height="46" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>
+  <a href="https://vibepaw.app/#stage-wrap"><img src="assets/download-web-zh.svg" height="46" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
+</p>
+
+**想让豆包或 WorkBuddy 帮忙？** 复制这句：`帮我安装 VibePaw（Arongjun/VibePaw）。` [助手参考](llms.txt)
 
 ### 安装时被系统拦住怎么办？
 
@@ -69,16 +87,6 @@ xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/Vi
 
 </details>
 
-### 📦 下载与进阶
-
-<p align="center">
-  <a href="https://vibepaw.app/#downloads"><img src="assets/download-macos-zh.svg" height="46" alt="下载 macOS 版 (Apple 芯片 &amp; Intel · .dmg)" /></a>
-  <a href="https://dl.vibepaw.app/latest/VibePaw-Windows-x64-setup.exe"><img src="assets/download-windows-zh.svg" height="46" alt="下载 Windows 版 (Windows 10/11 x64 · .exe)" /></a>
-  <a href="https://vibepaw.app/#stage-wrap"><img src="assets/download-web-zh.svg" height="46" alt="浏览器在线试玩 (3D 桌宠 &amp; 创意工坊 · 免安装)" /></a>
-</p>
-
-**想让豆包或 WorkBuddy 帮忙？** 复制这句：`帮我安装 VibePaw（Arongjun/VibePaw）。` [助手参考](llms.txt)
-
 ## 🌟 核心亮点
 
 - **桌宠陪伴**：内置 7 款 3D 桌宠，打字时会敲键盘。AI 工作中可以托腮思考，摸头可触发轻柔呼噜；呼噜含 24.5Hz 低频和较易听到的泛音。
@@ -89,11 +97,12 @@ xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/Vi
 
 <a href="https://vibepaw.app/#cursor-lab"><img src="assets/readme/pets-cursors.webp" width="100%" alt="项目渲染实图：水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Kitty、轻松熊、小黑，以及各自的一种指针状态。" /></a>
 
-1. **试键鼠。** 右键点桌宠，选「试一下」。动动鼠标，在空白文档里敲个字母。新安装默认是水豚噜噜，点菜单顶部的角色可以换宠。
-2. **换指针。** 打开「指针美化」，预览 7 套主题。每套有 17 种状态，包括文本选择、忙碌和调整大小。确认后点「一键应用指针」，需要还原时点「恢复原有指针」。
-3. **点出糖果。** 同一页先开「桌面拖尾」，再开「点击联动」。在普通窗口内短按左键，奶蛙的杖尖会掉糖果，噜噜会溅出橘汁。拖动和长按不触发。只换系统指针不会自动打开特效。
+### 换一套指针
 
-[在网页试指针](https://vibepaw.app/#cursor-lab)只影响体验区。要换一只自己设计的桌宠？在 [3D 创意工坊](https://vibepaw.app/workshop)复制分享链接，或去[工坊广场](https://vibepaw.app/plaza)拿到 `VP-XXXXXX` 领养码，打开「偏好与工具 → 导入自创宠」粘贴并确认。
+1. **应用主题。** 打开「指针美化」，预览 7 套主题。每套有 17 种状态，包括文本选择、忙碌和调整大小。确认后点「一键应用指针」，需要还原时点「恢复原有指针」。
+2. **打开点击反馈。** 同一页先开「桌面拖尾」，再开「点击联动」。在普通窗口内短按左键，奶蛙的杖尖会掉糖果，噜噜会溅出橘汁。拖动和长按不触发。只换系统指针不会自动打开特效。
+
+[在网页试指针](https://vibepaw.app/#cursor-lab)只影响体验区。
 
 <details>
 <summary><b>展开原有画廊：桌宠、光标、AI 状态栏、捂眼与今日战报</b></summary>
@@ -106,17 +115,24 @@ xattr -d com.apple.quarantine /Applications/VibePaw.app && open /Applications/Vi
 
 [下载离线光标试验台](https://raw.githubusercontent.com/Arongjun/VibePaw/main/tools/cursor-lab/index.html)（另存为 `index.html` 后在浏览器打开）· [试验台说明](tools/cursor-lab/README.md)。这是用于比较的独立版本；网页里的拖尾、点击与拖选反馈不等于系统指针本身的循环动画。
 
+### 捏一只自己的桌宠
+
+在 [3D 创意工坊](https://vibepaw.app/workshop)复制分享链接，或去[工坊广场](https://vibepaw.app/plaza)拿到 `VP-XXXXXX` 领养码，打开「偏好与工具 → 导入自创宠」粘贴并确认。
+
 工坊也可导出 `.vibepaw-pet.json`，拖到桌宠窗口后确认导入。保存前可以先预览；发布到广场需单独确认。
 
 ## 工作时，让它帮你看进度
 
 - **AI 陪伴**：打开右侧开关，点左侧标题展开「监控子项」，选择你在用的工具。只想看完工气泡，选「暖心鼓励 → 仅 AI 完工」。
 - **今日战况**：看今天敲了多少次键，以及能从本机读到的 Token 用量。按键次数不是文章字数。「AI 额度」另显示可用的额度与重置信息。
-- **需要空间时**：点「贴边」让它躲到屏幕边。开了「穿透」后点不到宠物？从菜单栏或托盘把「点击穿透」关掉。
+- **留出空间**：点「贴边」让它躲到屏幕边，再点一次恢复。开了「穿透」后点不到宠物？从菜单栏或托盘把「点击穿透」关掉。
 
 AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工具提供的信息不同，没有记录时可能看不到进度或额度。VibePaw 不会替你向模型服务商查询余额。
 
-想试试「今日战报」？敲几个测试键，点「今日战报 → 一键晒图」先看预览，合适再保存或分享。「今日战况」是实时卡片，不会自动发出去。「暖心鼓励」里的「久坐喝水提醒」可以单独开关。
+### 记下今天，或者休息一下
+
+- **导出图卡**：敲几个测试键，点「今日战报 → 一键晒图」，先预览再保存或分享。「今日战况」是实时卡片，不会自动发出去。
+- **久坐提醒**：「暖心鼓励 → 久坐喝水提醒」可以单独开关。
 
 ## 圣诞奶蛙的桌面
 
@@ -153,7 +169,7 @@ AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工�
 
 ## ☕ 请我喝杯咖啡
 
-喜欢 VibePaw？可以给仓库点一颗 [Star](https://github.com/Arongjun/VibePaw/stargazers)，也可以用微信扫一扫，给作者买杯咖啡或给噜噜添颗橘子。赞赏随意，不影响使用。
+喜欢 VibePaw？可以给仓库点一颗 [Star](https://github.com/Arongjun/VibePaw/stargazers)，也可以用微信扫一扫，给作者买杯咖啡或给噜噜添颗橘子。赞赏随意，不影响使用。手机上可以点图片打开大图。
 
 <p align="center"><a href="assets/sponsor-wechat-zh.png"><img src="assets/sponsor-wechat-zh.png" width="680" alt="原版微信赞赏码，给 VibePaw 作者请杯咖啡" /></a></p>
 
@@ -169,6 +185,9 @@ AI 状态来自[支持的工具](src/ai-tools.js)留在本机的文件。各工�
 </a>
 </div>
 
+[查看完整 Star History](https://www.star-history.com/#Arongjun/VibePaw&Date)
+
+---
 
 [排障指南](guides/usage.md) · [反馈问题](https://github.com/Arongjun/VibePaw/issues/new/choose) · [交流](https://github.com/Arongjun/VibePaw/discussions) · [更新日志](CHANGELOG.md) · [支持作者](#-请我喝杯咖啡) · [行为准则](CODE_OF_CONDUCT.md)
 
