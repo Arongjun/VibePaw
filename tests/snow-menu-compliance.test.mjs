@@ -85,11 +85,19 @@ test("new snow files carry the GPL header, a strict CSP, and none of the blocked
     ...fs.readdirSync(path.join(root, "src")).filter((name) => name.startsWith("snow-")).map((name) => `src/${name}`),
     "src/pet-menu.html",
     "src/pet-menu.js",
-    "README.md",
-    "README.en.md",
   ];
   for (const rel of scanned) {
-    assert.equal(/linux\s*do/i.test(read(rel)), false, rel);
+    assert.doesNotMatch(read(rel), /linux(?:\s*|\.)do/i, rel);
+  }
+});
+
+test("only the README masthead may link the community badge, once per language", () => {
+  const badge = /<a href="https:\/\/linux\.do\/?"><img src="https:\/\/img\.shields\.io\/badge\/LINUX-DO-[^"]+" alt="LINUX DO"\s*\/?><\/a>/;
+  for (const rel of ["README.md", "README.en.md"]) {
+    const text = read(rel);
+    const header = text.split(/^#/m, 1)[0];
+    assert.match(header, badge, rel + ": missing the linked LINUX DO badge");
+    assert.doesNotMatch(text.replace(badge, ""), /linux(?:\s*|\.)do/i, rel + ": extra community mention outside the badge");
   }
 });
 
