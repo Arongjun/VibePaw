@@ -1,4 +1,4 @@
-name: Disposable Windows Explorer preflight
+name: Disposable Explorer snow interaction
 on:
   push:
     branches: [qa/vibepaw-explorer-lab]
@@ -11,7 +11,7 @@ jobs:
   capability:
     if: github.repository == 'Arongjun/VibePaw'
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -24,7 +24,8 @@ jobs:
           set /p vs=<vs-path.txt
           if not defined vs exit /b 1
           call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\explorer.cpp /Fe:explorer-check.exe user32.lib ole32.lib shell32.lib oleaut32.lib uuid.lib
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\explorer.cpp /Fe:explorer-check.exe user32.lib ole32.lib shell32.lib oleaut32.lib uuid.lib || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\play.cpp /Fe:play.exe user32.lib ole32.lib shell32.lib oleaut32.lib uuid.lib d3d11.lib dxgi.lib dwmapi.lib
       - name: Uncover Explorer on disposable VM; verify UIA classes, then restore
         shell: pwsh
         run: |
@@ -35,6 +36,39 @@ jobs:
             Start-Sleep -Milliseconds 1100
             & .\explorer-check.exe
             if ($LASTEXITCODE -ne 0) { throw "No qualifying Explorer desktop. Snow interaction not verified." }
+          } finally {
+            $shell.UndoMinimizeAll()
+          }
+      - name: Candidate source (pinned, independent of subsequent branch changes)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: 9a26f91c67e0ca25c5ac7fc9605250316348d7c0
+      - name: Compile unchanged candidate release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Not a disposable host.' }
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'vp-release'
+          rustc --version
+          foreach ($dir in @('candidate')) {
+            git -C $dir rev-parse HEAD
+            git -C $dir rev-parse HEAD:src HEAD:src-tauri
+            cargo build --quiet --locked --release --bin vibepaw --features tauri/custom-protocol --manifest-path "$dir/src-tauri/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $dir" }
+            Copy-Item "$env:CARGO_TARGET_DIR\release\vibepaw.exe" "$dir.exe"
+            Get-FileHash "$dir.exe" | Format-List Algorithm,Hash
+          }
+      - name: Verify real passive mouse on disposable Explorer desktop
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-explorer-lab') { throw 'Require disposable GitHub VM.' }
+          $shell = New-Object -ComObject Shell.Application
+          try {
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 1100
+            & .\.github\qa\play.ps1
           } finally {
             $shell.UndoMinimizeAll()
           }
