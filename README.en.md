@@ -45,6 +45,16 @@ The installers come from the project mirror; checksums come from GitHub. You can
 
 Not sure which Mac? Choose **Apple menu → About This Mac**.
 
+### Homebrew on macOS
+
+Already use Homebrew? Install VibePaw from the project's [official tap](https://github.com/Arongjun/homebrew-tap) on Apple silicon or Intel:
+
+```sh
+brew install --cask arongjun/tap/vibepaw
+```
+
+Homebrew checks the installer’s SHA-256, and the cask clears only VibePaw’s quarantine marker after verifying the app. No separate `xattr` command is needed. If you installed from a DMG already, you don't have to reinstall.
+
 ### First launch
 
 - **Windows:** Run the installer and review the system prompt. After launch, left-click the tray icon to open the controls.

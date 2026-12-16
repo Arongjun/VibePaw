@@ -45,6 +45,16 @@
 
 不确定 Mac 的芯片型号？在 **苹果菜单 → 关于本机** 查看。
 
+### macOS：用 Homebrew 安装
+
+已经装了 Homebrew？Apple 芯片和 Intel Mac 都可以从 [VibePaw 自有 Tap](https://github.com/Arongjun/homebrew-tap) 一键安装：
+
+```sh
+brew install --cask arongjun/tap/vibepaw
+```
+
+Homebrew 会核对安装包的 SHA-256。配方验证应用后，只解除 VibePaw 自己的隔离标记，不用再手动输入 `xattr`。已经用 DMG 装好的用户不用重装。
+
 ### 装好后怎么开始
 
 - **Windows**：运行安装程序，确认系统安装提示。启动后，左键点托盘图标打开控制中心。
