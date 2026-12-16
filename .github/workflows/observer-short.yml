@@ -1,0 +1,46 @@
+name: VibePaw one-time observer calibration, no app
+on:
+  push:
+    branches: [qa/vibepaw-observer-short]
+permissions:
+  contents: read
+jobs:
+  compare-observer:
+    if: github.repository == 'Arongjun/VibePaw' && github.ref == 'refs/heads/qa/vibepaw-observer-short'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/qa
+      - name: Compile only two tiny desktop measurement fixtures
+        shell: cmd
+        run: |
+          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > vs-path.txt
+          set /p vs=<vs-path.txt
+          if not defined vs exit /b 1
+          call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\snow-before.cpp /Fe:before.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\snow.cpp /Fe:after.exe user32.lib gdi32.lib d3d11.lib dxgi.lib dwmapi.lib
+      - name: Same-window synthetic controls with alternating order and numeric evidence
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-observer-short') { throw 'Require disposable Windows runner.' }
+          $env:VP_ISOLATED_RUN = '1'
+          $shell = New-Object -ComObject Shell.Application
+          $met = $true
+          try {
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 900
+            foreach ($run in @('before-1','after-1','after-2','before-2')) {
+              $mode = $run.Split('-')[0]
+              Write-Host "Observer order: $run"
+              & ".\$mode.exe" '-' 0 0 0 | Tee-Object -FilePath "$run.log"
+              if ($LASTEXITCODE -ne 0) { $met = $false }
+            }
+            python .github/qa/check.py
+            if (-not $met -or $LASTEXITCODE -ne 0) { throw 'Short calibration did not establish a sufficiently complete sample.' }
+          } finally {
+            $shell.UndoMinimizeAll()
+          }

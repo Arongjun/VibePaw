@@ -8,6 +8,7 @@
 #include <string>
 #include <fstream>
 #include <cwchar>
+#include <cstring>
 #include "measure.hpp"
 using namespace metric;
 // Aggregate each rejection path; emitted on every return, including early
@@ -323,7 +324,7 @@ struct QaActivation {
 };
 int wmain(int argc,wchar_t **argv) {
     if(!env("GITHUB_ACTIONS","true") || !env("RUNNER_ENVIRONMENT","github-hosted") ||
-       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-windows-final"))
+       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-observer-short"))
         return fail("not_disposable_ci");
     if(argc!=5 || !env("VP_ISOLATED_RUN","1")) return fail("requires_isolated_fixture");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -375,35 +376,84 @@ int wmain(int argc,wchar_t **argv) {
     int pointerOnly=0,timeouts=0,coalesced=0,valid=0,stale=0;
     long long latest=0;
     UINT accumulated=0;
+    // Reuse a single ROI buffer. The detector must not hold the shared desktop
+    // surface while it walks rows; both coordinates still come from one present.
+    std::vector<uint8_t> roiPixels(static_cast<size_t>(cropW) * cropH * 4);
+    struct CaptureCost {
+        std::array<std::array<unsigned, 101>, 5> bins{};
+        unsigned count=0;
+        void add(const std::array<double, 5>& times) {
+            for(size_t i=0;i<times.size();++i)
+                ++bins[i][static_cast<size_t>(std::min(100.0,std::max(0.0,times[i])))];
+            ++count;
+        }
+        unsigned q(size_t stage, unsigned fraction) const {
+            unsigned seen=0, target=(count*fraction+99)/100;
+            for(unsigned i=0;i<bins[stage].size();++i) {
+                seen+=bins[stage][i];
+                if (seen>=target) return i;
+            }
+            return 100;
+        }
+        ~CaptureCost() {
+            if(!count)return;
+            static const char* names[]{"acquire","map","copy","unmap_and_release","detect"};
+            for(size_t i=0;i<bins.size();++i)
+                printf("observer_cost stage=%s n=%u p50_ms_floor=%u p95_ms_floor=%u\n",names[i],count,q(i,50),q(i,95));
+        }
+    } cost;
+    auto copyROI=[&](const BYTE* src, ptrdiff_t pitch) {
+        constexpr size_t row=static_cast<size_t>(cropW)*4;
+        for(int y=0;y<cropH;++y)
+            std::memcpy(roiPixels.data()+static_cast<size_t>(y)*row,src+static_cast<ptrdiff_t>(y)*pitch,row);
+    };
     auto sample=[&](Sample &s)->int {
         ComPtr<IDXGIResource> frame;DXGI_OUTDUPL_FRAME_INFO info{};
-        HRESULT h=dup->AcquireNextFrame(70,&info,&frame);
+        const auto a=qpc();
+        const HRESULT h=dup->AcquireNextFrame(70,&info,&frame);
+        const auto b=qpc();
         if(h==DXGI_ERROR_WAIT_TIMEOUT) { timeouts++;return 0; }
         if(FAILED(h)){ fail("capture_lost",h);return -1; }
-        int accepted=0;
+        long long c=b,d=b;
+        bool copied=false;
         if(!info.LastPresentTime.QuadPart || !info.AccumulatedFrames) ++pointerOnly;
         else if(info.LastPresentTime.QuadPart<=latest) ++stale;
         else {
             latest=info.LastPresentTime.QuadPart;accumulated=info.AccumulatedFrames;valid++;coalesced+=info.AccumulatedFrames>1;
             if(dd.DesktopImageInSystemMemory) {
                 DXGI_MAPPED_RECT data{};
-                if(FAILED(dup->MapDesktopSurface(&data))) return -1;
-                s=observe({data.pBits+cropY*data.Pitch+cropX*4,(int)data.Pitch});
-                if(FAILED(dup->UnMapDesktopSurface())) return -1;
+                if(SUCCEEDED(dup->MapDesktopSurface(&data))) {
+                    c=qpc();
+                    copyROI(data.pBits+static_cast<ptrdiff_t>(cropY)*data.Pitch+cropX*4,data.Pitch);
+                    d=qpc();
+                    copied=SUCCEEDED(dup->UnMapDesktopSurface());
+                }
             } else {
-                ComPtr<ID3D11Texture2D> image; if(FAILED(frame.As(&image))) return -1;
-                D3D11_BOX roi{cropX,cropY,0,cropX+cropW,cropY+cropH,1};
-                ctx->CopySubresourceRegion(readback.Get(),0,0,0,0,image.Get(),0,&roi);
-                D3D11_MAPPED_SUBRESOURCE data{};
-                if(FAILED(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data))) return -1;
-                s=observe({(const BYTE *)data.pData,(int)data.RowPitch});
-                ctx->Unmap(readback.Get(),0);
+                ComPtr<ID3D11Texture2D> image;
+                if(SUCCEEDED(frame.As(&image))) {
+                    D3D11_BOX roi{cropX,cropY,0,cropX+cropW,cropY+cropH,1};
+                    ctx->CopySubresourceRegion(readback.Get(),0,0,0,0,image.Get(),0,&roi);
+                    D3D11_MAPPED_SUBRESOURCE data{};
+                    if(SUCCEEDED(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&data))) {
+                        c=qpc();
+                        copyROI(static_cast<const BYTE*>(data.pData),data.RowPitch);
+                        d=qpc();
+                        ctx->Unmap(readback.Get(),0);
+                        copied=true;
+                    }
+                }
             }
-            accepted=1;
+            if(!copied){ dup->ReleaseFrame(); return -1; }
         }
         if(FAILED(dup->ReleaseFrame())) return -1;
-        return accepted;
+        if(!copied)return 0;
+        const auto e=qpc();
+        s=observe({roiPixels.data(),cropW*4});
+        const auto f=qpc();
+        cost.add({ms(b-a),ms(c-b),ms(d-c),ms(e-d),ms(f-e)});
+        return 1;
     };
+    if(run!=0 || variant!=0 || saver!=0 || std::wcscmp(argv[1],L"-"))return fail("fixture_only");
     // No binary hooking, JS injection, custom geometry feed or mutated production settings.
     // Drag an actual native window in front of six windows, below a pinned HUD.
     App app;
@@ -416,7 +466,7 @@ int wmain(int argc,wchar_t **argv) {
         int passed=0;
         for(int dir=0;dir<2;dir++){
             if(!click(windows.other,72,502))return fail("precheck_focus");
-            int n=0,changed=0,bare=0,last=-1,lo=999,hi=-999,hitsX=0;
+            int n=0,changed=0,bare=0,last=-1,lo=999,hi=-999,hitsX=0,fr=0,missing=0; long long prev=0; std::vector<double> gaps;
             int a=entered.load(),b=exited.load(),c=moving.load();
             Drag drag;
             QaActivation edge(windows.target);
@@ -425,6 +475,12 @@ int wmain(int argc,wchar_t **argv) {
             while(!drag.done && ms(qpc()-t0)<5300){
                 Sample s{}; int ready=sample(s);
                 if(ready<0)return fail("preflight_capture");
+                if(ready && drag.start.load()>0 && latest>=drag.start.load()) {
+                    ++fr;
+                    missing+=static_cast<int>(accumulated)-1;
+                    if(prev)gaps.push_back(ms(latest-prev));
+                    prev=latest;
+                }
                 if(ready && s.marker()) {
                     int z=dir==0?s.x:s.y;
                     n++; changed+=last!=-1&&z!=last; last=z;
@@ -435,6 +491,10 @@ int wmain(int argc,wchar_t **argv) {
             edge.report(drag.start.load(),dir);
             printf("preflight axis=%d entered=%d exited=%d moving=%d foreground_movesize=%d frame_count=%d changed=%d blank_faux_snow=%d blank_minY=%d blank_maxY=%d blank_valid_x=%d\n",
                 dir,entered.load()-a,exited.load()-b,moving.load()-c,drag.witnessed.load(),n,changed,bare,bare?lo:0,bare?hi:0,hitsX);
+            std::sort(gaps.begin(),gaps.end());
+            const double gap95=gaps.empty()?0.:gaps[(gaps.size()-1)*95/100];
+            printf("observer_calibration axis=%d measured=%d merged_extra=%d gap_p95_ms=%.2f markers=%d false_positive=%d\n",
+                 dir,fr,missing,gap95,n,bare);
             if(!drag.ok || entered!=a+1 || exited!=b+1 || moving-c<10 || drag.witnessed<4 ||
                 changed<14 || bare>n/20 || GetForegroundWindow()!=windows.target)return fail("preflight_rejected");
             passed++;
