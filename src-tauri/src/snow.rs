@@ -29,6 +29,8 @@ use native::SiblingHandle;
 type SiblingHandle = usize;
 
 mod dock_drag;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod dock_handoff;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) mod mirror;
 
@@ -49,6 +51,9 @@ const LEDGE_RECONCILE: Duration = Duration::from_millis(25);
 const TITLE_GRIP_LIMIT: Duration = Duration::from_secs(8);
 const LIVE_DRAG_TAIL: Duration = Duration::from_millis(64);
 const GRIP_WARMUP: Duration = Duration::from_millis(180);
+// One existing 16ms full-scan interval may round up to ~31ms on Windows.
+// No extra timer or retries; the original warmed title press still expires.
+const TITLE_ACTIVATION_GRACE: Duration = Duration::from_millis(40);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
 const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
 const PANEL_W: f64 = 316.0;
@@ -165,7 +170,7 @@ impl SnowRect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Foreground {
     pub pid: u32,
     pub window: u64,
@@ -427,6 +432,7 @@ pub(crate) enum SnowStreamEvent {
     SurfaceShift { ts_ms: u64, window: SnowWindowDto },
     Pointer(SnowPointerEvent),
     DockStroke(Option<dock_drag::Stroke>),
+    DockDrop(u64),
     PointerClick(PointerClick),
     TrailConfig(TrailView),
     ClearTrail,
@@ -2104,9 +2110,9 @@ fn guard_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
         dock_drag::drain(
             &state, gen, &privacy, Instant::now(), crate::input::dock_primary_held,
             #[cfg(target_os = "windows")]
-            |(x, y)| crate::input::dock_background(x, y),
+            |(x, y), target| crate::input::dock_background(x, y, target),
             #[cfg(target_os = "macos")]
-            |_| true,
+            |_, _| true,
         );
     }
 }
@@ -2930,12 +2936,13 @@ struct SurfaceTracker {
     live_drag_until: Option<Instant>,
     grip_until: Option<Instant>,
     title_grip: Option<TitleGrip>,
+    pending_title_activation: Option<PendingTitleActivation>,
     live_ledge: Option<LiveLedge>,
 }
 
 // A system control may precede every normal window without covering
 // the title bar. Test the actual hit point, not its global z-index.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct TitleGrip {
     id: u64,
     pid: u32,
@@ -2946,16 +2953,37 @@ struct TitleGrip {
 }
 
 impl TitleGrip {
-    fn visible(self, w: &SnowWindowDto, blockers: &[SnowOccluderDto], now: Instant) -> bool {
-        let (x, y) = (w.x + self.dx, w.y + self.dy);
-        (cfg!(target_os = "macos") || w.z_order == 0)
-            && now < self.until && self.id == w.id && self.pid == w.owner_pid && self.z == w.z_order
-            && self.dx >= 6.0 && self.dx < w.w - 6.0 && (0.0..40.0).contains(&self.dy)
-            && blockers.iter().any(|r| r.z_order == self.z)
-            && !blockers.iter().any(|r| {
-                r.z_order < self.z && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
-            })
+    fn warm(self, now: Instant) -> bool {
+        now + TITLE_GRIP_LIMIT - GRIP_WARMUP < self.until
     }
+
+    fn visible(self, w: &SnowWindowDto, blockers: &[SnowOccluderDto], now: Instant) -> bool {
+        now < self.until && self.id == w.id && self.pid == w.owner_pid && self.z == w.z_order
+            && self.dx >= 6.0 && self.dx < w.w - 6.0 && (0.0..40.0).contains(&self.dy)
+            && blockers.iter().any(|r| occludes(r, w))
+            && self.exposed_at(w.x, w.y, blockers)
+    }
+
+    fn exposed_at(self, left: f64, top: f64, blockers: &[SnowOccluderDto]) -> bool {
+        let (x, y) = (left + self.dx, top + self.dy);
+        !blockers.iter().any(|r| {
+            r.z_order < self.z && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct PendingTitleActivation {
+    grip: TitleGrip,
+    expires: Instant,
+}
+
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum TitleActivation {
+    Moving(TitleGrip),
+    Waiting(TitleGrip),
+    Resume(PendingTitleActivation),
 }
 
 /// Holds only the latest translated position. A full scan always wins, even
@@ -2964,6 +2992,7 @@ struct LiveLedge {
     until: Instant,
     window: SnowWindowDto,
     shifted: bool,
+    activation_grip: Option<TitleGrip>,
 }
 
 fn occludes(occ: &SnowOccluderDto, win: &SnowWindowDto) -> bool {
@@ -2976,23 +3005,32 @@ impl LiveLedge {
         title_grip: Option<TitleGrip>,
     ) -> Option<Self> {
         let focus = new.foreground;
-        let a = old.windows.first()?;
-        let b = new.windows.first()?;
+        // Windows keeps pinned app windows ahead of the active app. Match
+        // the foreground by both HWND and PID, never by the pointer alone.
+        let index = if cfg!(target_os = "windows") {
+            new.windows.iter().position(|w| w.id == focus.window && w.owner_pid == focus.pid)
+                .unwrap_or(0)
+        } else { 0 };
+        let a = old.windows.get(index)?;
+        let b = new.windows.get(index)?;
         let front = b.id == focus.window && b.owner_pid == focus.pid;
         let held = title_grip.is_some_and(|grip| grip.visible(b, &new.occluders, now));
         // A real press on a stable title bar can prime the very first move.
         // Only native movement, never a held/stationary pointer, sustains it.
-        let priming = held && title_grip.is_some_and(|grip| {
-            now + TITLE_GRIP_LIMIT - GRIP_WARMUP < grip.until
-        });
+        let priming = held && title_grip.is_some_and(|grip| grip.warm(now));
         // NSWorkspace may identify an active application with no regular
         // window. Only a confirmed, uncovered grip can disambiguate that case.
         let missing_focus = focus.window == 0 && !(cfg!(target_os = "macos") && held);
-        if (!front && !held) || focus.pid == 0 || missing_focus
+        // Only a real foreground window may use the Windows fast path
+        // below another rect. Keep the existing nonactivating grip rule.
+        if (cfg!(target_os = "windows") && !front && b.z_order != 0)
+            || (!front && !held) || focus.pid == 0 || missing_focus
             || focus.pid != old.foreground.pid || focus.window != old.foreground.window
             || b.id == 0 || b.id != a.id || b.owner_pid == 0 || b.owner_pid != a.owner_pid
             || b.z_order != a.z_order || (b.w - a.w).abs() > 0.001 || (b.h - a.h).abs() > 0.001
-            || (!priming && !shifted && a.x == b.x && a.y == b.y) || new.windows[1..] != old.windows[1..]
+            || (!priming && !shifted && a.x == b.x && a.y == b.y)
+            || new.windows[..index] != old.windows[..index]
+            || new.windows[index + 1..] != old.windows[index + 1..]
             || new.occluders.len() != old.occluders.len()
             || !new.occluders.iter().zip(&old.occluders).all(|(y, x)| {
                 if y.z_order == b.z_order { occludes(y, b) && occludes(x, a) } else { y == x }
@@ -3003,7 +3041,36 @@ impl LiveLedge {
         {
             return None;
         }
-        Some(Self { until: now + LEDGE_RECONCILE, window: b.clone(), shifted: false })
+        Some(Self { until: now + LEDGE_RECONCILE, window: b.clone(), shifted: false, activation_grip: None })
+    }
+
+    // Only the first *authoritative* post-activation sample can rebase z-order.
+    // The native move/size loop and the original title press already match the
+    // exact window. Ignore only the order numbers renumbered by activation.
+    fn after_activation(
+        old: &PlatformSample, new: &PlatformSample, grip: TitleGrip, now: Instant,
+    ) -> Option<Self> {
+        if !grip.warm(now) || old.fullscreen || new.fullscreen || new.reduced_motion
+            || old.dock != new.dock || old.interaction_exclusions != new.interaction_exclusions
+            || new.foreground.pid == 0 || new.foreground.pid != grip.pid || new.foreground.window != grip.id
+            || new.windows.len() >= MAX_WINDOWS || new.occluders.len() >= MAX_OCCLUDERS
+        { return None; }
+        let a = old.windows.iter().find(|w| w.id == grip.id && w.owner_pid == grip.pid)?;
+        let b = new.windows.iter().find(|w| w.id == grip.id && w.owner_pid == grip.pid)?;
+        let current = TitleGrip { z: b.z_order, ..grip };
+        if !grip.visible(a, &old.occluders, now) || !current.visible(b, &new.occluders, now)
+            || (a.w, a.h, a.corner_radius) != (b.w, b.h, b.corner_radius)
+        { return None; }
+        let others = |s: &PlatformSample| s.windows.iter().filter(|w| w.id != grip.id)
+            .map(|w| (w.id, w.owner_pid, w.x, w.y, w.w, w.h, w.corner_radius)).collect::<Vec<_>>();
+        let blockers = |s: &PlatformSample, win: &SnowWindowDto| s.occluders.iter()
+            .filter(|o| !occludes(o, win)).map(|o| (o.x, o.y, o.w, o.h)).collect::<Vec<_>>();
+        if others(old) != others(new) || blockers(old, a) != blockers(new, b) {
+            return None;
+        }
+        Some(Self {
+            until: now + LEDGE_RECONCILE, window: b.clone(), shifted: false, activation_grip: Some(current),
+        })
     }
 
     fn translate(&mut self, frame: SnowRect, host: &BoundDisplay) -> Option<bool> {
@@ -3037,32 +3104,32 @@ impl SurfaceTracker {
     fn grip_hint(&mut self, kind: PointerEventKind, x: f64, y: f64, now: Instant) -> bool {
         if matches!(kind, PointerEventKind::Up(PointerButton::Primary)) {
             self.title_grip = None;
+            self.pending_title_activation = None;
             return self.grip_until.take().is_some() && self.moving(now);
         }
         if !matches!(kind, PointerEventKind::Down(PointerButton::Primary)) {
             return false;
         }
         self.title_grip = None;
+        self.pending_title_activation = None;
         let Some(last) = &self.last else { return false };
-        // Non-activating title-bar drags must hit the unoccluded frontmost
-        // window. A shelf, desktop, hover or resize hint is not sufficient.
-        if let Some(w) = last.windows.first().filter(|w| {
-            x >= w.x + 6.0 && x < w.x + w.w - 6.0
-                && y >= w.y && y < w.y + 40.0 && y >= last.work_area_top
-                && !last.interaction_exclusions.iter().any(|r| {
-                    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
-                })
-                && !last.dock.as_ref().is_some_and(|d| {
-                    x >= d.x && y >= d.y && x < d.x + d.w && y < d.y + d.h
-                })
+        // A pinned HUD elsewhere must not cost the first frames of a drag.
+        // Prime on exposed title strips only, never a shelf or resize margin.
+        let limit = if cfg!(target_os = "windows") { last.windows.len() } else { 1 };
+        if y >= last.work_area_top && !last.interaction_exclusions.iter().any(|r| {
+            x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+        }) && !last.dock.as_ref().is_some_and(|d| {
+            x >= d.x && y >= d.y && x < d.x + d.w && y < d.y + d.h
         }) {
-            let grip = TitleGrip {
-                id: w.id, pid: w.owner_pid, z: w.z_order,
-                dx: x - w.x, dy: y - w.y, until: now + TITLE_GRIP_LIMIT,
-            };
-            self.title_grip = grip.visible(w, &last.occluders, now).then_some(grip);
+            self.title_grip = last.windows.iter().take(limit).find_map(|w| {
+                let grip = TitleGrip {
+                    id: w.id, pid: w.owner_pid, z: w.z_order,
+                    dx: x - w.x, dy: y - w.y, until: now + TITLE_GRIP_LIMIT,
+                };
+                grip.visible(w, &last.occluders, now).then_some(grip)
+            });
         }
-        let on_grip = last.windows.iter().find(|w| {
+        let on_grip = self.title_grip.is_some() || last.windows.iter().find(|w| {
             x >= w.x - 6.0 && y >= w.y - 6.0 && x <= w.x + w.w + 6.0 && y <= w.y + w.h + 6.0
         }).is_some_and(|w| {
             y <= w.y + 52.0 || y >= w.y + w.h - 6.0 || x <= w.x + 6.0 || x >= w.x + w.w - 6.0
@@ -3148,15 +3215,140 @@ fn append_desktop_icon_exclusions(
 }
 
 impl Inner {
+    // This is a request to re-read the *same* moving foreground frame at
+    // the end of a Windows scan. A mouse coordinate is never a window rect.
+    fn sustained_title(&self, now: Instant) -> Option<TitleGrip> {
+        if !cfg!(target_os = "windows") || !self.active || !self.config.enabled
+            || !self.config.snow_on_windows || self.fs_hidden || self.watchdog.capture
+            || self.watchdog.interactive || self.streams.overlay.is_none()
+            || self.last_sample.fullscreen || self.last_sample.reduced_motion
+            || save_battery_active(self)
+            || !self.surfaces.live_drag_until.is_some_and(|end| now < end)
+        { return None; }
+        let grip = self.surfaces.title_grip?;
+        let focus = self.last_sample.foreground;
+        let ledge = self.surfaces.live_ledge.as_ref()?;
+        let scanned = self.last_sample.windows.iter().find(|w| w.id == grip.id)?;
+        // A fast-frame position can already differ from the last full mask.
+        // Test the matching full pair, and check higher blockers at both points.
+        (focus.pid == grip.pid && focus.window == grip.id
+            && now < ledge.until + LEDGE_RECONCILE
+            && ledge.window.id == grip.id && ledge.window.owner_pid == grip.pid
+            && grip.visible(scanned, &self.last_sample.occluders, now)
+            && grip.exposed_at(ledge.window.x, ledge.window.y, &self.last_sample.occluders)).then_some(grip)
+    }
+
+    // Only a measured, visible translation of the held foreground title
+    // may interrupt a fast poll. Never arm from pointer motion or a click.
+    #[cfg(target_os = "windows")]
+    fn drag_wake_target(&self, now: Instant) -> Option<Foreground> {
+        let grip = self.sustained_title(now)?;
+        let host = self.bound.as_ref()?;
+        let ledge = self.surfaces.live_ledge.as_ref()?;
+        let w = &ledge.window;
+        let sample = &self.last_sample;
+        let scanned = sample.windows.iter().find(|v| v.id == grip.id)?;
+        if now >= ledge.until || sample.windows.len() >= MAX_WINDOWS
+            || sample.occluders.len() >= MAX_OCCLUDERS
+            || !host.floating_ledge(scanned.x, scanned.y, scanned.w, scanned.h)
+            || !host.floating_ledge(w.x, w.y, w.w, w.h)
+            || sample.interaction_exclusions.iter().any(|r| r.contains(w.x + grip.dx, w.y + grip.dy))
+        { return None; }
+        Some(sample.foreground)
+    }
+
+    // The foreground is enumerated near the beginning of EnumWindows,
+    // before the remaining windows, shell app bars and environment checks.
+    // A slow scan must not label that early position with the final timestamp.
+    // Only refresh a translation: keep the full scan authoritative for every
+    // layout, size, order, activation, occlusion or power transition.
+    fn refresh_scanned_title(
+        &self, host: &BoundDisplay, sample: &mut PlatformSample,
+        grip: TitleGrip, frame: SnowRect, now: Instant,
+    ) -> Option<()> {
+        let old = self.bound.as_ref()?;
+        if self.sustained_title(now) != Some(grip) || !same_host(old, host)
+            || old.work_area_top != host.work_area_top || old.left_reserved != host.left_reserved
+            || old.right_reserved != host.right_reserved || old.bottom_reserved != host.bottom_reserved
+            || sample.windows.len() >= MAX_WINDOWS || sample.occluders.len() >= MAX_OCCLUDERS
+            || (self.config.auto_battery_saver && sample.battery_saver)
+            || !host.floating_ledge(frame.x, frame.y, frame.w, frame.h)
+        { return None; }
+        let mut late = LiveLedge::confirm(&self.last_sample, sample, now, true, Some(grip))?;
+        let win = &late.window;
+        let original = self.last_sample.windows.iter().find(|w| w.id == grip.id)?;
+        if !host.floating_ledge(original.x, original.y, original.w, original.h)
+            || !host.floating_ledge(win.x, win.y, win.w, win.h)
+            || original.corner_radius != win.corner_radius
+            || !grip.visible(win, &sample.occluders, now)
+            || !late.translate(frame, host)?
+        { return None; }
+        let win = sample.windows.iter_mut().find(|w| w.id == grip.id && w.owner_pid == grip.pid)?;
+        let mask = sample.occluders.iter().position(|o| occludes(o, win))?;
+        // Check the hit at the *new* position as well. The target's own
+        // original mask must still exist; only higher windows can block it.
+        let (x, y) = (frame.x + grip.dx, frame.y + grip.dy);
+        if !grip.exposed_at(frame.x, frame.y, &sample.occluders)
+            || sample.interaction_exclusions.iter().any(|r| r.contains(x, y))
+        { return None; }
+        (win.x, win.y) = (frame.x, frame.y);
+        (sample.occluders[mask].x, sample.occluders[mask].y) = (frame.x, frame.y);
+        Some(())
+    }
+
     fn accept_sample(
+        &mut self,
+        host: BoundDisplay,
+        sample: PlatformSample,
+        now: Instant,
+        ts_ms: u64,
+    ) -> TickOutcome {
+        self.accept_sample_with_activation(host, sample, now, ts_ms, None, None)
+    }
+
+    // A retry is stricter than the immediate activation path: it is tied
+    // to one unchanged work area and one measured translation of the same
+    // exposed floating title. Never spend it on a snap, resize or a popup.
+    fn title_retry_geometry(
+        &self, host: &BoundDisplay, sample: &PlatformSample, grip: TitleGrip, moved: bool,
+    ) -> bool {
+        let Some(previous_host) = &self.bound else { return false };
+        let work_area = |h: &BoundDisplay| [h.work_area_top, h.bottom_reserved, h.left_reserved, h.right_reserved];
+        if work_area(host) != work_area(previous_host) || self.last_sample.battery_saver
+            || sample.battery_saver || self.last_sample.reduced_motion
+        {
+            return false;
+        }
+        let Some(old) = self.last_sample.windows.iter().find(|w| w.id == grip.id && w.owner_pid == grip.pid)
+        else { return false };
+        let Some(next) = sample.windows.iter().find(|w| w.id == grip.id && w.owner_pid == grip.pid)
+        else { return false };
+        let excluded = |w: &SnowWindowDto, s: &PlatformSample| {
+            s.interaction_exclusions.iter().any(|r| r.contains(w.x + grip.dx, w.y + grip.dy))
+        };
+        host.floating_ledge(old.x, old.y, old.w, old.h)
+            && host.floating_ledge(next.x, next.y, next.w, next.h)
+            && !excluded(old, &self.last_sample) && !excluded(next, sample)
+            && ((old.x != next.x || old.y != next.y) == moved)
+            && (next.x - old.x).abs() <= host.screen_w * 0.25
+            && (next.y - old.y).abs() <= host.screen_h * 0.25
+            && (!moved || next.z_order == grip.z)
+    }
+
+    fn accept_sample_with_activation(
         &mut self,
         host: BoundDisplay,
         mut sample: PlatformSample,
         now: Instant,
         ts_ms: u64,
+        title_activation: Option<TitleActivation>,
+        resample: Option<(TitleGrip, SnowRect)>,
     ) -> TickOutcome {
         if cfg!(target_os = "windows") {
             append_desktop_icon_exclusions(&self.config, &host, &mut sample.interaction_exclusions);
+            if let Some((grip, frame)) = resample {
+                let _ = self.refresh_scanned_title(&host, &mut sample, grip, frame, now);
+            }
         }
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
         if self.trail.config.enabled {
@@ -3173,14 +3365,44 @@ impl Inner {
         let before_capture = self.watchdog.capture;
         let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
         let switched = self.foreground.update(sample.foreground);
-        if switched || host_changed || capture_area_changed || sample.fullscreen || !sample.measured_bank
+        if (switched && !self.bank.accept_activation(sample.foreground, now))
+            || host_changed || capture_area_changed || sample.fullscreen || !sample.measured_bank
             || self.last_sample.dock != sample.dock || self.last_sample.occluders != sample.occluders
         {
             dock_drag::cancel(self);
         }
         self.bank.sampled = Some(now);
-        if switched || host_changed || sample.fullscreen || self.watchdog.capture {
-            self.surfaces.title_grip = None;
+        // A foreground can be observed just before its thread enters
+        // GUI_INMOVESIZE. Preserve at most one inert re-based press for the
+        // next full scan. This slot cannot prime movement or install a hook.
+        let pending = self.surfaces.pending_title_activation.take();
+        let activation = if cfg!(target_os = "windows") && !host_changed
+            && self.config.enabled && self.config.snow_on_windows && !self.watchdog.capture
+            && !self.watchdog.interactive && !self.config.save_battery
+            && !(self.config.auto_battery_saver && sample.battery_saver)
+        {
+            match title_activation {
+                Some(TitleActivation::Moving(grip)) if switched && Some(grip) == self.surfaces.title_grip =>
+                    LiveLedge::after_activation(&self.last_sample, &sample, grip, now),
+                Some(TitleActivation::Waiting(grip)) if switched && Some(grip) == self.surfaces.title_grip
+                    && self.title_retry_geometry(&host, &sample, grip, false) =>
+                {
+                    self.surfaces.pending_title_activation = LiveLedge::after_activation(&self.last_sample, &sample, grip, now)
+                        .and_then(|ledge| ledge.activation_grip)
+                        .map(|grip| PendingTitleActivation { grip, expires: now + TITLE_ACTIVATION_GRACE });
+                    None
+                }
+                Some(TitleActivation::Resume(p)) if !switched && Some(p) == pending
+                    && now < p.expires && self.surfaces.title_grip.is_none()
+                    && p.grip.id == self.last_sample.foreground.window
+                    && p.grip.pid == self.last_sample.foreground.pid
+                    && self.title_retry_geometry(&host, &sample, p.grip, true) =>
+                    LiveLedge::after_activation(&self.last_sample, &sample, p.grip, now),
+                _ => None,
+            }
+        } else { None };
+        if switched || host_changed || sample.fullscreen || self.watchdog.capture || activation.is_some() {
+            self.surfaces.title_grip = activation.as_ref().and_then(|ledge| ledge.activation_grip);
         }
         if switched || (host_changed && self.bound.is_some()) {
             self.watchdog.on_blur();
@@ -3195,12 +3417,13 @@ impl Inner {
         self.fs_hidden = hide;
         let surfaces = self.config.enabled.then(|| {
             let shifted = self.surfaces.live_ledge.take().is_some_and(|l| l.shifted);
+            let rebased = activation.is_some();
             if !host_changed && self.config.snow_on_windows && !self.watchdog.capture {
-                self.surfaces.live_ledge = LiveLedge::confirm(
+                self.surfaces.live_ledge = activation.or_else(|| LiveLedge::confirm(
                     &self.last_sample, &sample, now, shifted, self.surfaces.title_grip,
-                );
+                ));
             }
-            self.surfaces.update(&host, &sample, host_changed, now, ts_ms, shifted)
+            self.surfaces.update(&host, &sample, host_changed, now, ts_ms, shifted || rebased)
         }).flatten();
         self.bound = Some(host);
         self.last_sample = sample;
@@ -3234,7 +3457,9 @@ fn live_ledge_allowed(inner: &Inner, now: Instant) -> bool {
         && inner.surfaces.live_ledge.as_ref().is_some_and(|ledge| {
             let w = &ledge.window;
             let focus = inner.last_sample.foreground;
-            now < ledge.until && ((w.id == focus.window && w.owner_pid == focus.pid)
+            now < ledge.until
+                && ledge.activation_grip.is_none_or(|g| Some(g) == inner.surfaces.title_grip)
+                && ((w.id == focus.window && w.owner_pid == focus.pid)
                 || inner.surfaces.title_grip.is_some_and(|grip| {
                     grip.visible(w, &inner.last_sample.occluders, now)
                 }))
@@ -3242,7 +3467,7 @@ fn live_ledge_allowed(inner: &Inner, now: Instant) -> bool {
 }
 
 fn try_live_ledge(state: &SnowState, gen: u64) -> bool {
-    let (host, focus, target) = {
+    let (host, focus, target, activation_grip) = {
         let inner = lock(state);
         if !inner.session_live(gen) || !live_ledge_allowed(&inner, Instant::now()) {
             return false;
@@ -3250,9 +3475,15 @@ fn try_live_ledge(state: &SnowState, gen: u64) -> bool {
         let Some(host) = &inner.bound else { return false };
         let Some(ledge) = &inner.surfaces.live_ledge else { return false };
         let target = Foreground { window: ledge.window.id, pid: ledge.window.owner_pid };
-        (host.clone(), inner.last_sample.foreground, target)
+        (host.clone(), inner.last_sample.foreground, target, ledge.activation_grip)
     };
     // Never hold the input/scene mutex across a native call.
+    #[cfg(target_os = "windows")]
+    if activation_grip.is_some() && !crate::input::dock_primary_held() {
+        return false;
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = activation_grip;
     let Some(rect) = native::live_frame(&host, focus, target) else { return false };
     let (channel, event) = {
         let mut inner = lock(state);
@@ -3272,6 +3503,8 @@ fn try_live_ledge(state: &SnowState, gen: u64) -> bool {
 }
 
 fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
+    #[cfg(target_os = "windows")]
+    let mut wake = native::DragWake::default();
     while lock(&state).session_live(gen) {
         check_interaction(&app, &state, gen, false);
         let started = Instant::now();
@@ -3280,7 +3513,16 @@ fn poll_loop(app: AppHandle, state: Arc<SnowState>, gen: u64) {
                 poll_tick(&app, &state, gen);
             }
         }));
-        if live_ledge_allowed(&lock(&state), started) {
+        let live = live_ledge_allowed(&lock(&state), started);
+        #[cfg(target_os = "windows")]
+        {
+            // No scene lock across Win32, including message delivery.
+            let target = if live { lock(&state).drag_wake_target(Instant::now()) } else { None };
+            if wake.wait_until(target, started + LEDGE_REFRESH) {
+                continue;
+            }
+        }
+        if live {
             // Keep the wait local and bounded; park_timeout on Windows may
             // stretch a short wait to the scheduler's full timer quantum.
             std::thread::sleep(LEDGE_REFRESH.saturating_sub(started.elapsed()));
@@ -3317,7 +3559,7 @@ fn precise_drag_fallback(inner: &Inner, now: Instant, interval: Duration, scanne
     { return false; }
     let s = &inner.surfaces;
     let Some(grip) = s.title_grip else { return false };
-    let Some(w) = inner.last_sample.windows.first() else { return false };
+    let Some(w) = inner.last_sample.windows.iter().find(|w| w.id == grip.id) else { return false };
     let fg = inner.last_sample.foreground;
     fg.pid != 0 && fg.pid == w.owner_pid && fg.window == w.id
         && grip.visible(w, &inner.last_sample.occluders, now)
@@ -3359,12 +3601,16 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
 }
 
 fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
-    let (mode, last_host, mut monitors) = {
+    let (mode, last_host, mut monitors, grip_at_scan_start, previous_focus, held_title, pending) = {
         let inner = lock(state);
         if !inner.session_live(gen) {
             return;
         }
-        (inner.mode(), inner.bound.clone(), inner.trail.monitors.clone())
+        (
+            inner.mode(), inner.bound.clone(), inner.trail.monitors.clone(),
+            inner.surfaces.title_grip, inner.last_sample.foreground, inner.sustained_title(Instant::now()),
+            inner.surfaces.pending_title_activation,
+        )
     };
     let now = Instant::now();
     let host = if mode == OverlayMode::Trail {
@@ -3387,13 +3633,55 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
     let Some(host) = host else {
         return;
     };
+    #[cfg(target_os = "windows")]
+    let scan_start = Instant::now();
     let sample = sample_overlay(&host, mode);
+    #[cfg(target_os = "windows")]
+    let resample = held_title.filter(|g| {
+        // Only spend an extra native read on a slow reconciliation, never
+        // on normal 4 ms translations, idle, mouse hover or saver frames.
+        let cost = scan_start.elapsed();
+        cost >= LEDGE_REFRESH / 2 && cost < LEDGE_RECONCILE
+            && !sample.fullscreen && !sample.reduced_motion && !sample.battery_saver
+            && sample.foreground.window == g.id && sample.foreground.pid == g.pid
+    }).and_then(|g| {
+        let frame = native::live_frame(&host, sample.foreground, sample.foreground)?;
+        native::active_move_loop(sample.foreground).then_some((g, frame))
+    });
+    #[cfg(not(target_os = "windows"))]
+    let resample = { let _ = held_title; None };
+    #[cfg(target_os = "windows")]
+    let title_activation = {
+        let fresh = Instant::now();
+        let matches = |g: TitleGrip| {
+            !sample.fullscreen && !sample.reduced_motion && g.warm(fresh)
+                && sample.foreground.window == g.id && sample.foreground.pid == g.pid
+        };
+        if let Some(p) = pending.filter(|p| fresh < p.expires && matches(p.grip)) {
+            native::active_move_loop(sample.foreground).then_some(TitleActivation::Resume(p))
+        } else if let Some(g) = grip_at_scan_start.filter(|g| {
+            // Keep the previously admitted immediate path's warm check.
+            g.warm(now) && !sample.fullscreen && !sample.reduced_motion
+                && sample.foreground.window == g.id && sample.foreground.pid == g.pid
+                && (previous_focus.pid != g.pid || previous_focus.window != g.id)
+        }) {
+            match native::held_title_move(sample.foreground) {
+                native::TitleMoveState::Moving(_) => Some(TitleActivation::Moving(g)),
+                native::TitleMoveState::Waiting if g.warm(fresh) => Some(TitleActivation::Waiting(g)),
+                _ => None,
+            }
+        } else { None }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let title_activation = { let _ = (grip_at_scan_start, previous_focus, pending); None };
     let (outcome, overlay) = {
         let mut inner = lock(state);
         if !inner.session_live(gen) || inner.mode() != mode {
             return;
         }
-        let outcome = inner.accept_sample(host, sample, Instant::now(), geometry_ms());
+        let outcome = inner.accept_sample_with_activation(
+            host, sample, Instant::now(), geometry_ms(), title_activation, resample,
+        );
         dock_drag::set_lane(Some(&inner));
         let overlay = outcome.surfaces.as_ref().and_then(|_| inner.streams.overlay.clone());
         (outcome, overlay)
@@ -3414,6 +3702,13 @@ fn poll_tick(app: &AppHandle, state: &SnowState, gen: u64) {
 #[derive(Clone, Copy)]
 pub(crate) struct TrailInput {
     bank: bool,
+    desktop_root: Option<Foreground>,
+    #[cfg(target_os = "windows")]
+    dock_down: Option<dock_handoff::NativeForeground>,
+    #[cfg(target_os = "windows")]
+    dock_hit: Option<Foreground>,
+    #[cfg(target_os = "windows")]
+    dock_press: u64,
     shield_generation: u64,
     captured: Instant,
     wall_time: SystemTime,
@@ -3445,14 +3740,29 @@ pub(crate) fn capture_trail_input(bridge: &BridgeState, kind: PointerEventKind) 
 pub(crate) fn capture_overlay_input(
     bridge: &BridgeState, kind: PointerEventKind, left: bool, x: f64, y: f64,
 ) -> Option<TrailInput> {
-    let bank = left && dock_drag::interested(x, y);
+    let bank = left && dock_drag::interested(x, y, kind == PointerEventKind::Move);
     #[cfg(target_os = "windows")]
     let capture_focus = crate::input::trail_capture_focus;
+    // Only the primary pressed edge can anchor a foreground handoff. The
+    // notification snapshot contains an identity, never a focus/control value.
+    #[cfg(target_os = "windows")]
+    let (dock_down, dock_hit) = if bank && kind == PointerEventKind::Down(PointerButton::Primary) {
+        (crate::input::dock_foreground_snapshot(), crate::input::dock_down_hit(x, y))
+    } else { (None, None) };
     #[cfg(target_os = "macos")]
     let capture_focus = || (!crate::input::is_secure_input()).then_some(());
     capture_trail_input_with(
         bridge, kind, bank || TRAIL_INPUT_ENABLED.load(Ordering::Acquire), capture_focus,
-    ).map(|input| TrailInput { bank, ..input })
+    ).map(|input| TrailInput {
+        bank,
+        #[cfg(target_os = "windows")]
+        dock_down,
+        #[cfg(target_os = "windows")]
+        dock_hit,
+        #[cfg(target_os = "windows")]
+        dock_press: if bank { crate::input::dock_press_epoch() } else { 0 },
+        ..input
+    })
 }
 
 fn capture_trail_input_with(
@@ -3474,6 +3784,13 @@ fn capture_trail_input_with(
     capture_focus()?;
     let stamp = TrailInput {
         bank: false,
+        desktop_root: None,
+        #[cfg(target_os = "windows")]
+        dock_down: None,
+        #[cfg(target_os = "windows")]
+        dock_hit: None,
+        #[cfg(target_os = "windows")]
+        dock_press: crate::input::dock_press_epoch(),
         shield_generation,
         captured: Instant::now(),
         wall_time: SystemTime::now(),
@@ -3796,6 +4113,9 @@ fn route_overlay_pointer(
     }).is_some_and(|(lx, ly, inside)| release_at_exclusion(inner, lx, ly, inside));
     #[cfg(target_os = "macos")]
     let released = false;
+    if kind == PointerEventKind::Up(PointerButton::Primary) {
+        dock_drag::finish(inner, privacy, x, y, now);
+    }
     dock_drag::route(inner, kind, x, y, stamp, now);
     check_trail_press(inner, kind, x, y, now);
     match kind {
@@ -3826,10 +4146,19 @@ pub(crate) fn on_global_pointer(
     stamp: Option<TrailInput>,
 ) {
     let Some(state) = app.try_state::<Arc<SnowState>>() else { return };
+    #[cfg(target_os = "windows")]
+    let stamp = stamp.map(|mut input| {
+        if input.bank && kind == PointerEventKind::Down(PointerButton::Primary) {
+            input.desktop_root = input.dock_hit.and_then(|hit| crate::input::dock_desktop_root(x, y, hit));
+            input.bank = input.desktop_root.is_some();
+        }
+        input
+    });
     let mut inner = lock(&state);
     let now = Instant::now();
     if matches!(kind, PointerEventKind::Down(PointerButton::Primary) | PointerEventKind::Up(PointerButton::Primary)) {
         inner.surfaces.title_grip = None;
+        inner.surfaces.pending_title_activation = None;
     }
     if !matches!(kind, PointerEventKind::Move) && inner.active && inner.config.enabled
         && inner.config.snow_on_windows && !inner.fs_hidden && !inner.watchdog.capture
@@ -4445,6 +4774,13 @@ mod tests {
         fn stamp(&self, now: Instant) -> TrailInput {
             TrailInput {
                 bank: false,
+                desktop_root: None,
+                #[cfg(target_os = "windows")]
+                dock_down: None,
+                #[cfg(target_os = "windows")]
+                dock_hit: None,
+                #[cfg(target_os = "windows")]
+                dock_press: crate::input::dock_press_epoch(),
                 shield_generation: self.bridge.shield_generation(),
                 captured: now,
                 wall_time: SystemTime::now(),
@@ -4534,6 +4870,10 @@ mod tests {
 
     impl PointerRouteFixture {
         fn bank(&self, kind: PointerEventKind, x:f64, y:f64, left:bool) {
+            self.bank_from(kind, x, y, left, None);
+        }
+
+        fn bank_from(&self, kind: PointerEventKind, x:f64, y:f64, left:bool, desktop_root: Option<u64>) {
             let mut i = lock(&self.state);
             let h = i.bound.as_ref().unwrap();
             let (x,y) = if cfg!(target_os="macos") {
@@ -4542,12 +4882,27 @@ mod tests {
                 (h.phys_x + h.scale*x, h.phys_y + h.scale*y)
             };
             let now = Instant::now();
-            let stamp = TrailInput { bank: left, ..self.stamp(now) };
+            let stamp = TrailInput {
+                bank: left,
+                desktop_root: desktop_root.map(|window| Foreground { pid: 321, window }),
+                ..self.stamp(now)
+            };
+            #[cfg(target_os = "windows")]
+            let stamp = if desktop_root.is_some() {
+                // The first Explorer activation invalidated the pre-down stamp.
+                let stale = crate::focus_policy::FocusGeneration::new();
+                if stale.capture() == stamp.focus { stale.invalidate(); }
+                TrailInput {
+                    focus: stale.capture(),
+                    dock_down: crate::input::dock_foreground_snapshot(),
+                    ..stamp
+                }
+            } else { stamp };
             route_overlay_pointer(&mut i,&self.open(),kind,x,y,Some(stamp),now);
         }
 
         fn flush_bank(&self) -> Vec<Value> {
-            dock_drag::drain(&self.state,0,&self.open(),Instant::now(),||true,|_|true);
+            dock_drag::drain(&self.state,0,&self.open(),Instant::now(),||true,|_, _|true);
             assert!(!lock(&self.state).watchdog.capture);
             assert!(!lock(&self.state).watchdog.interactive);
             self.drain().into_iter().filter(|v|v["type"]=="dockStroke").collect()
@@ -4720,6 +5075,178 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    struct DeskTest {
+        foreground: std::cell::Cell<dock_handoff::NativeForeground>,
+        focus: crate::focus_policy::FocusGeneration,
+    }
+
+    #[cfg(target_os = "windows")]
+    impl DeskTest {
+        fn new() -> Self {
+            let focus = crate::focus_policy::FocusGeneration::new();
+            crate::input::set_test_dock_focus(Some(focus.capture()));
+            crate::input::set_test_dock_press(Some(1));
+            Self { foreground: std::cell::Cell::new(dock_handoff::NativeForeground::INITIAL), focus }
+        }
+
+        fn publish(&self, fg: Foreground) {
+            let mut note = self.foreground.get();
+            note.notice(fg);
+            self.foreground.set(note);
+            crate::input::set_test_dock_foreground(Some(note));
+        }
+
+        fn focused(&self) {
+            self.focus.invalidate();
+            crate::input::set_test_dock_focus(Some(self.focus.capture()));
+        }
+
+        fn scan(&self, f: &PointerRouteFixture, fg: Foreground) {
+            let mut i = lock(&f.state);
+            let mut s = i.last_sample.clone();
+            s.foreground = fg;
+            i.accept_sample(test_host(), s, Instant::now(), 2);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    impl Drop for DeskTest {
+        fn drop(&mut self) {
+            crate::input::set_test_dock_foreground(None);
+            crate::input::set_test_dock_focus(None);
+            crate::input::set_test_dock_press(None);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn bottom_bank_first_explorer_stroke_rebases_only_a_fresh_checked_move() {
+        let [mv, down, _, up, ..] = platform_pointer_kinds();
+        let before = Foreground { pid: 120, window: 456 };
+        let shell = Foreground { pid: 321, window: 1234 };
+        for case in 0..10 {
+            let f = bank_fixture(false);
+            let os = DeskTest::new();
+            os.publish(before);
+            os.scan(&f, before);
+            f.bank_from(down, 420., 871., true, Some(shell.window));
+            os.focused();
+            os.scan(&f, shell); // full scan precedes some of the focus notifications
+            if case == 1 { os.publish(Foreground { pid: 120, window: 654 }); }
+            if case == 2 { os.publish(Foreground { pid: 420, window: shell.window }); }
+            if case != 3 { os.publish(shell); }
+            os.focused(); // same native Explorer HWND, UIA keyboard focus arrives late
+            if case == 4 { f.bank(up, 420., 871., false); }
+            if case == 5 { f.bridge.set_privacy(None, true); f.bridge.set_privacy(None, false); }
+            if case == 8 { crate::input::set_test_dock_press(Some(2)); }
+            f.bank(mv, 465., 871., true);
+            if case == 9 { crate::input::set_test_dock_press(Some(2)); }
+            let pass = |started_from_background| {
+                let gate = TrailPrivacy {
+                    uia_blocked: &|| case == 6,
+                    ..f.open()
+                };
+                dock_drag::drain(&f.state, 0, &gate, Instant::now(), || true,
+                    |_, target| started_from_background && target == Some(shell));
+                f.drain().into_iter().filter(|v| v["type"] == "dockStroke").collect::<Vec<_>>()
+            };
+            let sent = pass(case != 7);
+            if case == 0 {
+                assert_eq!(sent.len(), 1, "Explorer focus changes must not consume the original press");
+                assert_eq!(sent[0]["payload"]["start"], json!([420., 871.]));
+                os.focused(); // no second rebase after the first accepted point
+                f.bank(mv, 490., 871., true);
+                let end = pass(true);
+                assert_eq!(end.len(), 1);
+                assert!(end[0]["payload"].is_null());
+            } else {
+                assert!(sent.is_empty(), "unsafe handoff case {case}");
+                f.bank(up, 465., 871., false);
+                f.bank(mv, 490., 871., true);
+                assert!(f.flush_bank().is_empty(), "cannot recreate a press on move");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn bottom_bank_hold_before_first_move_survives_only_the_observed_desktop_activation() {
+        let [mv, down, ..] = platform_pointer_kinds();
+        for next in [1234, 999] {
+            let f = bank_fixture(false);
+            let os = DeskTest::new();
+            let activate = |window| {
+                let target = Foreground { pid: 321, window };
+                os.publish(target);
+                os.scan(&f, target);
+            };
+            activate(456);
+            f.bank_from(down, 420., 871., true, Some(1234));
+            activate(1234);
+            if next != 1234 { activate(next); }
+            // Advance the guard by a second without movement. Keep only the
+            // surface sampler fresh, as the live idle poll does.
+            let later = Instant::now() + Duration::from_millis(990);
+            lock(&f.state).bank.sampled = Some(later);
+            dock_drag::drain(&f.state, 0, &f.open(), later, || true, |_, _| true);
+            if next != 1234 { activate(1234); }
+            f.bank(mv, 470., 871., true);
+            let strokes = f.flush_bank();
+            if next == 1234 {
+                assert_eq!(strokes.len(), 1);
+                assert_eq!(strokes[0]["payload"]["start"], json!([420., 871.]));
+            } else {
+                assert!(strokes.is_empty(), "no re-entry after an unrelated window got focus");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn bottom_bank_first_desktop_activation_allows_a_lift_but_only_primary_up_commits_it() {
+        let [mv, down, right, up, ..] = platform_pointer_kinds();
+        for case in 0..4 {
+            let f = bank_fixture(false);
+            let os = DeskTest::new();
+            let activate = |pid, window| {
+                let target = Foreground { pid, window };
+                os.publish(target);
+                os.scan(&f, target);
+            };
+            activate(120, 456);
+            f.bank_from(down, 420., 861., true, Some(1234));
+            f.bank(mv, 420., 835., true);
+            assert!(f.flush_bank().is_empty(), "do not publish until Explorer has focus");
+            if case == 1 { activate(233, 999); }
+            activate(321, 1234);
+            let stroke = f.flush_bank();
+            if case == 1 {
+                assert!(stroke.is_empty(), "an unrelated switch cancels even if Explorer returns");
+                continue;
+            }
+            assert_eq!(stroke[0]["payload"]["start"], json!([420., 861.]));
+            assert_eq!(stroke[0]["payload"]["point"], json!([420., 835.]));
+            f.bank(mv, 445., 803., true);
+            assert_eq!(f.flush_bank().len(), 1);
+            match case {
+                0 => f.bank(up, 445., 803., false),
+                2 => f.bank(right, 445., 803., false),
+                _ => f.bank(up, 445., 875., false),
+            }
+            let events = f.drain();
+            let drops: Vec<_> = events.iter().filter(|v| v["type"] == "dockDrop").collect();
+            if case == 0 {
+                assert_eq!(drops.len(), 1);
+                assert_eq!(drops[0]["payload"], stroke[0]["payload"]["id"]);
+            } else {
+                assert!(drops.is_empty(), "cancel and off-target release must not stack");
+            }
+            assert!(events.last().is_some_and(|v| v["type"] == "dockStroke" && v["payload"].is_null()));
+            assert!(native_state(&lock(&f.state), 0).unwrap().ignore_cursor);
+        }
+    }
+
     #[test]
     fn bottom_bank_rechecks_during_the_slow_probe_and_preserves_explicit_play() {
         let [mv,down,_,up,..] = platform_pointer_kinds();
@@ -4730,7 +5257,7 @@ mod tests {
             let mut p=f.open();
             if case==1 {p.uia_blocked=&||true;}
             if case==2 {p.fullscreen=&|_|true;}
-            dock_drag::drain(&f.state,0,&p,Instant::now(),|| case!=0,|_|{
+            dock_drag::drain(&f.state,0,&p,Instant::now(),|| case!=0,|_, _|{
                 if case==3 {f.bank(up,418.,871.,false);}
                 case!=4
             });
@@ -4738,7 +5265,7 @@ mod tests {
             lock(&f.state).watchdog.arm(Instant::now());
             f.bank(down,400.,871.,true);
             f.bank(mv,418.,871.,true);
-            dock_drag::drain(&f.state,0,&p,Instant::now(),||panic!("explicit play entered bank"),|_|true);
+            dock_drag::drain(&f.state,0,&p,Instant::now(),||panic!("explicit play entered bank"),|_, _|true);
             assert!(lock(&f.state).watchdog.interactive);
             assert!(f.drain().iter().all(|v|v["type"]!="dockStroke"));
         }
@@ -5530,6 +6057,465 @@ mod tests {
         restore_enabled(&disabled, || panic!("disabled scene must not boot")).unwrap();
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn live_ledge_tracks_the_foreground_under_a_pinned_window_without_reordering() {
+        let now = Instant::now();
+        let host = test_host();
+        let sample = |x, pin_x| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (pin_x, 50.0, 110.0, 160.0), true);
+            list.record(42, 11, (x, 64.0, 600.0, 320.0), true);
+            list.record(87, 9, (250.0, 270.0, 280.0, 180.0), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 11, window: 42 };
+            s
+        };
+        let mut inner = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+        inner.active = true;
+        inner.streams.overlay = Some(Channel::new(|_| Ok(())));
+        inner.accept_sample(host.clone(), sample(20., 510.), now, 0);
+        let down = PointerEventKind::Down(PointerButton::Primary);
+        assert!(inner.surfaces.grip_hint(down, 80., 82., now));
+        assert!(precise_drag_fallback(&inner, now, DRAG_INTERVAL, Duration::ZERO));
+        inner.accept_sample(host.clone(), sample(20., 510.), now, 1);
+        assert!(live_ledge_allowed(&inner, now), "prime before the first measured move");
+        assert_eq!(inner.surfaces.live_ledge.as_ref().unwrap().window.id, 42);
+        for x in [48., 60., 33., 14., 20.] {
+            inner.accept_sample(host.clone(), sample(x, 510.), now, 2);
+            assert!(live_ledge_allowed(&inner, now));
+            assert_eq!(inner.surfaces.live_ledge.as_ref().unwrap().window.x, x);
+        }
+        inner.accept_sample(host.clone(), sample(31., 525.), now, 3);
+        assert!(!live_ledge_allowed(&inner, now), "changed blocker requires reconciliation");
+        inner.accept_sample(host.clone(), sample(31., 60.), now, 4);
+        inner.surfaces.grip_hint(down, 80., 103., now);
+        assert!(inner.surfaces.title_grip.is_none(), "cannot prime through the HUD body");
+        let mut tool = SurfaceList::new();
+        tool.record(33, 3, (60., 50., 110., 160.), false);
+        tool.record(42, 11, (31., 64., 600., 320.), true);
+        let mut tool = tool.finish();
+        tool.foreground = Foreground { pid: 11, window: 42 };
+        inner.accept_sample(host.clone(), tool.clone(), now, 5);
+        inner.surfaces.grip_hint(down, 80., 82., now);
+        assert!(inner.surfaces.title_grip.is_none());
+        inner.accept_sample(host.clone(), tool.clone(), now, 6);
+        assert!(!live_ledge_allowed(&inner, now), "a tool above the hit pixel prevents priming");
+        inner.surfaces.grip_hint(down, 230., 82., now);
+        inner.accept_sample(host.clone(), tool, now, 7);
+        assert!(live_ledge_allowed(&inner, now), "the exposed part of the title remains usable");
+        let mut covered = sample(31., 60.);
+        covered.fullscreen = true;
+        inner.accept_sample(host, covered, now, 8);
+        assert!(!live_ledge_allowed(&inner, now));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn first_native_title_drag_rebases_only_the_verified_activation() {
+        let host = test_host();
+        let down = PointerEventKind::Down(PointerButton::Primary);
+        let up = PointerEventKind::Up(PointerButton::Primary);
+        let now = Instant::now();
+        let sample = |activated: bool, x, w, pin_x| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (pin_x, 65., 120., 120.), true);
+            if activated {
+                list.record(42, 11, (x, 64., w, 320.), true);
+                list.record(87, 9, (200., 190., 710., 260.), true);
+            } else {
+                list.record(87, 9, (200., 190., 710., 260.), true);
+                list.record(42, 11, (x, 64., w, 320.), true);
+            }
+            let mut s = list.finish();
+            s.foreground = if activated { Foreground { pid: 11, window: 42 } }
+                else { Foreground { pid: 9, window: 87 } };
+            s
+        };
+        for case in 0..10 {
+            let start = sample(false, 40., 600., 880.);
+            let mut i = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            i.active = true;
+            i.streams.overlay = Some(Channel::new(|_| Ok(())));
+            i.accept_sample(host.clone(), start, now, 1);
+            assert!(i.surfaces.grip_hint(down, 80., 85., now));
+            let stamp = i.surfaces.title_grip;
+            assert_eq!(stamp.unwrap().z, 2);
+            let mut next = sample(true, if case == 9 { 40. } else { 64. },
+                if case == 3 { 610. } else { 600. }, if case == 4 { 881. } else { 880. });
+            if case == 5 { next.fullscreen = true; }
+            if case == 6 { next.foreground = Foreground { pid: 3, window: 33 }; }
+            if case == 7 { i.config.save_battery = true; }
+            if case == 8 { next.interaction_exclusions.push(SnowRect { x: 10., y: 10., w: 12., h: 12. }); }
+            if case == 2 { i.surfaces.grip_hint(up, 80., 85., now); }
+            let verified = if case == 1 || case == 9 { None } else { stamp.map(TitleActivation::Moving) };
+            let out = i.accept_sample_with_activation(
+                host.clone(), next, now + Duration::from_millis(14), 15, verified, None,
+            );
+            if case == 0 {
+                let snapshot = out.surfaces.expect("send the new authoritative z-order before a delta");
+                assert_eq!(snapshot.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [33, 42, 87]);
+                assert_eq!(snapshot.windows[1].x, 64.);
+                assert_eq!(i.surfaces.title_grip.unwrap().z, 1);
+                assert!(live_ledge_allowed(&i, now + Duration::from_millis(15)));
+                let ledge = i.surfaces.live_ledge.as_mut().unwrap();
+                assert_eq!(ledge.translate(SnowRect { x: 67., y: 64., w: 600., h: 320. }, &host), Some(true));
+                assert_eq!(ledge.translate(SnowRect { x: 67., y: 64., w: 700., h: 320. }, &host), None);
+                i.surfaces.grip_hint(up, 108., 85., now + Duration::from_millis(17));
+                assert!(!live_ledge_allowed(&i, now + Duration::from_millis(18)));
+            } else {
+                assert!(i.surfaces.live_ledge.is_none(), "decline uncertain/unsafe activation, case {case}");
+                assert!(i.surfaces.title_grip.is_none());
+            }
+        }
+    }
+
+    // Hosted HWND timings in the failing order: held foreground first
+    // visible at +0.823ms; native move/size first visible at +7.582ms.
+    // No Windows hooks or input: the first scan and the later move-loop
+    // check are injected at two independently observed boundaries.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn first_window_drag_resumes_after_a_later_verified_native_move() {
+        let now = Instant::now();
+        let t = |us| now + Duration::from_micros(us);
+        let host = test_host();
+        let sample = |target_pid, old_pid, active, x| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (880., 65., 120., 120.), false);
+            if active {
+                list.record(42, target_pid, (x, 64., 600., 320.), true);
+            }
+            list.record(87, old_pid, (200., 190., 710., 260.), true);
+            if !active {
+                list.record(42, target_pid, (x, 64., 600., 320.), true);
+            }
+            let mut s = list.finish();
+            s.foreground = if active {
+                Foreground { pid: target_pid, window: 42 }
+            } else {
+                Foreground { pid: old_pid, window: 87 }
+            };
+            s
+        };
+        // No assumption about how often the app observes this interval.
+        // 4ms is an admissible injected checkpoint after the input wake;
+        // 8ms instead sees the native move loop and is the positive control.
+        for (old_pid, target_pid) in [(11, 11), (9, 11)] {
+            for (initially_foreground, verify_us) in [(false, 4_000), (false, 8_000), (true, 4_000)] {
+                let state = SnowState::from_config(SnowSceneConfig { enabled: true, ..Default::default() });
+                {
+                    let mut i = lock(&state);
+                    i.active = true;
+                    i.streams.overlay = Some(Channel::new(|_| Ok(())));
+                    i.accept_sample(host.clone(), sample(target_pid, old_pid, initially_foreground, 40.), now, 0);
+                    assert!(i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 80., 85., now));
+                    assert!(!live_ledge_allowed(&i, now), "a full scan is eligible before any motion");
+                    assert!(i.surfaces.title_grip.is_some());
+                }
+                assert_eq!(current_interval(&state, 0, now), Some(DRAG_INTERVAL));
+                let missed = !initially_foreground && verify_us < 7_582;
+                {
+                    let mut i = lock(&state);
+                    let snapped = sample(target_pid, old_pid, true, 40.);
+                    // A full scan yields the current foreground plus z-order.
+                    // poll_tick grants verified_press only if the captured grip
+                    // matches the newly foreground HWND/PID and native move/size
+                    // is already true by the end of the scan.
+                    let new_focus = !initially_foreground && verify_us >= 823;
+                    assert!(initially_foreground || new_focus);
+                    let verified = new_focus.then(|| {
+                        let g = i.surfaces.title_grip.unwrap();
+                        if verify_us < 7_582 { TitleActivation::Waiting(g) } else { TitleActivation::Moving(g) }
+                    });
+                    let out = i.accept_sample_with_activation(host.clone(), snapped, t(verify_us), verify_us / 1_000, verified, None);
+                    if !initially_foreground {
+                        assert_eq!(out.surfaces.unwrap().windows[0].id, 42, "publish authoritative activation");
+                    }
+                    assert_eq!(i.surfaces.title_grip.is_none(), missed);
+                    assert_eq!(i.surfaces.pending_title_activation.is_some(), missed);
+                    assert_eq!(live_ledge_allowed(&i, t(verify_us)), !missed);
+                    assert!(i.drag_wake_target(t(verify_us)).is_none(), "no native translation yet");
+                    if missed {
+                        assert!(!precise_drag_fallback(&i, t(verify_us), DRAG_INTERVAL, Duration::from_millis(1)));
+                    }
+                }
+                assert_eq!(current_interval(&state, 0, t(verify_us)), Some(DRAG_INTERVAL));
+                // A valid native drag continues after 7.582ms. The next
+                // ordinary full snapshot can resume 4ms frame follows. The
+                // one inert candidate must first prove a real native move.
+                let first_reconcile_us = if missed {
+                    verify_us + DRAG_INTERVAL.as_micros() as u64
+                } else {
+                    verify_us + LEDGE_RECONCILE.as_micros() as u64
+                };
+                for (n, x) in [54., 66., 53., 45.].into_iter().cycle().take(24).enumerate() {
+                    let at = first_reconcile_us + LEDGE_RECONCILE.as_micros() as u64 * n as u64;
+                    let mut i = lock(&state);
+                    let native_rect = sample(target_pid, old_pid, true, x);
+                    let proof = (missed && n == 0).then(|| TitleActivation::Resume(i.surfaces.pending_title_activation.unwrap()));
+                    let snapshot = i.accept_sample_with_activation(host.clone(), native_rect, t(at), at / 1_000, proof, None)
+                        .surfaces.expect("ordinary path still publishes position and consistent mask");
+                    assert_eq!((snapshot.windows[0].x, snapshot.occluders[1].x), (x, x));
+                    assert!(live_ledge_allowed(&i, t(at)), "ordinary 4ms following is recovered");
+                    assert!(i.sustained_title(t(at)).is_some(), "return to both measured paths");
+                    assert!(i.surfaces.pending_title_activation.is_none());
+                    assert_eq!(i.drag_wake_target(t(at)).map(|f| (f.pid, f.window)), Some((target_pid, 42)));
+                }
+                // Releasing ends this optimization even in both controls.
+                let at = first_reconcile_us + LEDGE_RECONCILE.as_micros() as u64 * 24 - 1;
+                let mut i = lock(&state);
+                i.surfaces.grip_hint(PointerEventKind::Up(PointerButton::Primary), 80., 85., t(at));
+                assert!(i.drag_wake_target(t(at)).is_none());
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn title_activation_retry_is_single_use_and_fails_closed() {
+        let now = Instant::now();
+        let t = |ms| now + Duration::from_millis(ms);
+        let host = test_host();
+        let sample = |front, x, width, blocker| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (blocker, 65., 120., 120.), false);
+            if front { list.record(42, 11, (x, 64., width, 320.), true); }
+            list.record(87, 9, (200., 190., 710., 260.), true);
+            if !front { list.record(42, 11, (x, 64., width, 320.), true); }
+            let mut s = list.finish();
+            s.foreground = if front { Foreground { pid: 11, window: 42 } }
+                           else { Foreground { pid: 9, window: 87 } };
+            s
+        };
+        for case in 0..24 {
+            let mut i = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            i.active = true;
+            i.streams.overlay = Some(Channel::new(|_| Ok(())));
+            i.accept_sample(host.clone(), sample(false, 40., 600., 880.), now, 0);
+            i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 80., 85., now);
+            let input = TitleActivation::Waiting(i.surfaces.title_grip.unwrap());
+            let mut first = sample(true, 40., 600., 880.);
+            // A report of waiting for the move loop cannot prime if the new
+            // title moved before negotiation, is blocked, or in saver mode.
+            match case {
+                21 => first = sample(true, 48., 600., 880.),
+                22 => first = sample(true, 40., 600., 60.),
+                23 => first.battery_saver = true,
+                _ => {}
+            }
+            i.accept_sample_with_activation(host.clone(), first, t(4), 4, Some(input), None);
+            assert!(i.surfaces.title_grip.is_none());
+            assert!(i.drag_wake_target(t(5)).is_none());
+            let stored = i.surfaces.pending_title_activation;
+            if case >= 21 {
+                assert!(stored.is_none(), "unsafe initial sample case {case}");
+                continue;
+            }
+            let p = stored.expect("admit one inert re-based press on stable activation");
+            let mut proof = Some(TitleActivation::Resume(p));
+            let mut next_host = host.clone();
+            let mut s = sample(true, 56., 600., 880.);
+            let mut at = 20;
+            match case {
+                0 => {}
+                1 => { i.surfaces.grip_hint(PointerEventKind::Up(PointerButton::Primary), 90., 85., t(7)); }
+                2 => { i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 1100., 700., t(7)); }
+                3 => s.foreground.window = 1003,
+                4 => s.foreground.pid = 1004,
+                5 => proof = None, // GUI_INMOVESIZE missing, native read fails, or button is no longer held.
+                6 => proof = Some(TitleActivation::Resume(PendingTitleActivation { expires: t(38), ..p })),
+                7 => at = 44, // not even a warm 180ms press can exceed its one-shot 40ms grace.
+                8 => s = sample(true, 40., 600., 880.), // click or no translation yet.
+                9 => s = sample(true, 56., 604., 880.),
+                10 => s = sample(true, 0., 600., 880.), // work-area snap.
+                11 => s = sample(true, 56., 600., 60.), // same title now under a HUD.
+                12 => s = sample(true, 56., 600., 879.), // any other rectangle changed.
+                13 => s.fullscreen = true,
+                14 => s.reduced_motion = true,
+                15 => i.config.save_battery = true,
+                16 => s.battery_saver = true,
+                17 => next_host.bottom_reserved += 1.,
+                18 => next_host.scale += 0.25,
+                19 => i.watchdog.capture = true,
+                20 => s.interaction_exclusions.push(SnowRect { x: 94., y: 80., w: 6., h: 8. }),
+                _ => unreachable!(),
+            }
+            i.accept_sample_with_activation(next_host, s, t(at), at, proof, None);
+            assert!(i.surfaces.pending_title_activation.is_none(), "always consume the pending evidence");
+            assert_eq!(i.surfaces.title_grip.is_some(), case == 0, "press proof case {case}");
+            assert_eq!(i.drag_wake_target(t(at)).is_some(), case == 0, "event-wake case {case}");
+            if case != 0 {
+                i.accept_sample_with_activation(
+                    host.clone(), sample(true, 49., 600., 880.), t(at+5), at+5, Some(TitleActivation::Resume(p)), None,
+                );
+                assert!(i.surfaces.title_grip.is_none(), "never replay consumed evidence, case {case}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn delayed_scan_publishes_the_last_measured_rect_and_its_matching_mask() {
+        let host = test_host();
+        let now = Instant::now();
+        let sample = |x: f64| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (870., 65., 120., 120.), true);
+            list.record(42, 11, (x, 64., 600., 320.), true);
+            list.record(87, 9, (200., 190., 710., 260.), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 11, window: 42 };
+            s
+        };
+        let mut inner = Inner::new(SnowSceneConfig {
+            enabled: true, desktop_icon_space: 3, ..Default::default()
+        });
+        inner.active = true;
+        inner.streams.overlay = Some(Channel::new(|_| Ok(())));
+        inner.accept_sample(host.clone(), sample(340.), now, 1);
+        assert!(inner.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 400., 80., now));
+        let grip = inner.surfaces.title_grip.unwrap();
+        inner.accept_sample(host.clone(), sample(352.), now + Duration::from_millis(8), 9);
+        // A slow full scan sees x=368 at enumeration and x=382 at publication.
+        // Reverse immediately, and cross the previous full-scan position again.
+        for (k, (early, late)) in [(368., 382.), (368., 354.), (352., 369.)].into_iter().enumerate() {
+            let t = 40 + 32 * k as u64;
+            let frame = SnowRect { x: late, y: 64., w: 600., h: 320. };
+            let x = early - 2.;
+            assert_eq!(inner.surfaces.live_ledge.as_mut().unwrap().translate(
+                SnowRect { x, ..frame }, &host,
+            ), Some(true));
+            assert!(inner.sustained_title(now + Duration::from_millis(t - 4)).is_some());
+            let event = inner.accept_sample_with_activation(
+                host.clone(), sample(early), now + Duration::from_millis(t), t, None,
+                Some((grip, frame)),
+            ).surfaces.unwrap();
+            assert_eq!(event.windows[1].x, late);
+            assert_eq!(event.occluders[1].x, late);
+            assert_eq!(event.windows[0].x, 870.);
+            assert_eq!(event.occluders[2].x, 200.);
+            assert_eq!(inner.last_sample.windows[1].x, late);
+            assert_eq!(inner.surfaces.live_ledge.as_ref().unwrap().window.x, late);
+            assert_eq!(event.interaction_exclusions.len(), 2);
+            assert_eq!(event.ts_ms, t);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn delayed_scan_keeps_the_full_snapshot_on_uncertainty_or_user_opt_out() {
+        let now = Instant::now();
+        let sample = |x: f64, pin: f64| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (pin, 50., 120., 140.), true);
+            list.record(42, 11, (x, 64., 600., 320.), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 11, window: 42 };
+            s
+        };
+        for case in 0..23 {
+            let mut host = test_host();
+            let mut i = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            i.active = true;
+            i.streams.overlay = Some(Channel::new(|_| Ok(())));
+            i.accept_sample(host.clone(), sample(40., 220.), now, 1);
+            i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 100., 80., now);
+            let grip = i.surfaces.title_grip.unwrap();
+            i.accept_sample(host.clone(), sample(55., 220.), now + Duration::from_millis(8), 9);
+            let mut scan = sample(80., 220.);
+            let mut frame = SnowRect { x: 96., y: 64., w: 600., h: 320. };
+            let mut elapsed = 40;
+            match case {
+                0 => scan.fullscreen = true,
+                1 => scan.reduced_motion = true,
+                2 => scan.battery_saver = true,
+                3 => i.config.save_battery = true,
+                4 => i.config.snow_on_windows = false,
+                5 => i.watchdog.capture = true,
+                6 => i.watchdog.interactive = true,
+                7 => i.surfaces.title_grip = None,
+                8 => frame.w += 1.,
+                9 => frame.x = 0., // Snap boundary.
+                10 => frame.y = f64::NAN,
+                11 => frame.x = 172., // The pinned window now covers the grip.
+                12 => scan = sample(80., 221.), // The occlusion map changed.
+                13 => scan.foreground.pid += 1,
+                14 => host.scale += 0.25,
+                15 => elapsed = 120, // Late scan; no longer a live drag.
+                16 => scan.windows[1].owner_pid += 1,
+                17 => scan.interaction_exclusions.push(SnowRect { x: 3., y: 5., w: 8., h: 10. }),
+                18 => scan.occluders[1].x += 1.,
+                19 => host.left_reserved = 5.,
+                20 => scan.windows[1].corner_radius = Some(8),
+                21 => frame.h -= 1.,
+                _ => scan.occluders.push(SnowOccluderDto {
+                    x: 1., y: 1., w: 50., h: 30., z_order: 2,
+                }),
+            }
+            let event = i.accept_sample_with_activation(
+                host, scan, now + Duration::from_millis(elapsed), elapsed, None, Some((grip, frame)),
+            ).surfaces.unwrap();
+            assert_eq!(event.windows[1].x, 80., "keep authority in case {case}");
+            assert_eq!(event.occluders[1].x, if case == 18 { 81. } else { 80. });
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn event_wait_needs_an_uncovered_moving_title_and_ends_on_release() {
+        let now = Instant::now();
+        let sample = |x: f64| {
+            let mut list = SurfaceList::new();
+            list.record(33, 3, (220., 50., 120., 140.), true);
+            list.record(42, 11, (x, 64., 600., 320.), true);
+            let mut s = list.finish();
+            s.foreground = Foreground { pid: 11, window: 42 };
+            s
+        };
+        for case in 0..20 {
+            let host = test_host();
+            let mut i = Inner::new(SnowSceneConfig { enabled: true, ..Default::default() });
+            i.active = true;
+            i.streams.overlay = Some(Channel::new(|_| Ok(())));
+            i.accept_sample(host.clone(), sample(40.), now, 1);
+            i.surfaces.grip_hint(PointerEventKind::Down(PointerButton::Primary), 100., 80., now);
+            i.accept_sample(host.clone(), sample(40.), now + Duration::from_millis(3), 4);
+            assert!(i.drag_wake_target(now + Duration::from_millis(4)).is_none(), "click only");
+            i.accept_sample(host.clone(), sample(55.), now + Duration::from_millis(8), 9);
+            let mut t = now + Duration::from_millis(9);
+            assert_eq!(i.drag_wake_target(t).map(|f| (f.pid, f.window)), Some((11, 42)));
+            match case {
+                0 => { i.surfaces.grip_hint(PointerEventKind::Up(PointerButton::Primary), 0., 0., t); },
+                1 => i.last_sample.fullscreen = true,
+                2 => i.last_sample.reduced_motion = true,
+                3 => i.last_sample.battery_saver = true,
+                4 => i.config.save_battery = true,
+                5 => i.config.snow_on_windows = false,
+                6 => i.watchdog.capture = true,
+                7 => i.watchdog.interactive = true,
+                8 => i.last_sample.foreground.pid += 1,
+                9 => i.last_sample.foreground.window += 1,
+                10 => i.surfaces.live_ledge.as_mut().unwrap().window.x = 0.,
+                11 => i.surfaces.live_ledge.as_mut().unwrap().window.x = 172., // under the pinned tool
+                12 => i.last_sample.interaction_exclusions.push(SnowRect { x: 111., y: 77., w: 8., h: 10. }),
+                13 => i.streams.overlay = None,
+                14 => t += LEDGE_RECONCILE,
+                15 => i.active = false,
+                16 => i.bound = None,
+                17 => i.fs_hidden = true,
+                18 => i.last_sample.occluders[1].x += 1.,
+                _ => {
+                    let mut resized = sample(65.);
+                    resized.windows[1].w -= 4.;
+                    resized.occluders[1].w -= 4.;
+                    i.accept_sample(host, resized, t, 10);
+                }
+            }
+            assert!(i.drag_wake_target(t).is_none(), "disable extra wake in case {case}");
+        }
+    }
+
     #[test]
     fn live_ledge_needs_the_same_moving_foreground_and_unchanged_occlusion() {
         let sample = |x| {
@@ -5609,7 +6595,8 @@ mod tests {
             inner.accept_sample(host.clone(), sample(0.0, blocker), now, 0);
             let down = PointerEventKind::Down(PointerButton::Primary);
             inner.surfaces.grip_hint(down, 55.0, 88.0, now);
-            assert_eq!(inner.surfaces.title_grip.is_some(), allowed);
+            assert_eq!(inner.surfaces.title_grip.is_some(), blocker == 600.0,
+                "a candidate grip still requires a confirmed foreground on Windows");
             inner.accept_sample(host.clone(), sample(10.0, blocker), now, 1);
             assert_eq!(inner.surfaces.live_ledge.is_some(), allowed);
             inner.accept_sample(host.clone(), sample(20.0, 10.0), now, 2);

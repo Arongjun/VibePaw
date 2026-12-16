@@ -70,9 +70,9 @@ const I18N = {
     adoptHint: (code) => `已定位领养目标 ${code} —— 点「复制领养码」粘贴到桌面端即可领养`,
     adoptMiss: (code) => `广场里暂时没有找到 ${code}，它可能被创作者下架了`,
     netErrorToast: "广场云端暂时开小差了，先逛逛官方示例吧",
-    presenceLead: (n) => ["此刻约 ", String(n), " 组桌角陪伴进行中"],
+    presenceLead: (n) => ["此刻约 ", String(n), " 个参与统计的在线会话"],
     presenceNote: "估算",
-    presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
+    presenceTitle: "参与统计的在线会话，按宠物估算，不是全部用户或独立用户人数",
   },
   en: {
     navWorkshop: "3D Workshop",
@@ -129,9 +129,9 @@ const I18N = {
     adoptHint: (code) => `Adoption target ${code} located — copy its code and paste it into the desktop importer`,
     adoptMiss: (code) => `${code} isn't in the plaza right now — it may have been removed by its creator`,
     netErrorToast: "The plaza cloud hiccuped — enjoy the official samples meanwhile",
-    presenceLead: (n) => ["~", String(n), " active desk sessions right now"],
+    presenceLead: (n) => ["~", String(n), " participating online sessions"],
     presenceNote: "est.",
-    presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
+    presenceTitle: "Estimate: participating online sessions by pet, not all or unique users",
   },
 };
 

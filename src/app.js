@@ -62,7 +62,7 @@ import { applyStartupAiMonitor, getSafeLocalStorage, readStartupScalar, readStor
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, hasPriorInstallStorage, readSavedSkinId, resolveBootSkinId } from "./default-pet.js";
 import { syncShortcutHints } from "./shortcut-hints.js";
-import { createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
+import { consumeLegacyPresenceReminder, createPresenceSaver, isPresenceEnabled, legacyPresenceReminderDueAt, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL, stopLegacyPresenceReminders } from "./presence-ui.js";
 import {
   createUpdaterScheduler,
   getUpdateCheckedAtMs,
@@ -197,7 +197,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.9.7",
+  appVersion: "1.9.8",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -2385,7 +2385,7 @@ async function overwritePlazaAdoption(code, norm, expectedExistingId) {
   }
 }
 
-// ---- P3 匿名陪伴计数：首启告知胶囊 + 菜单开关同步 + 宠种/活动信号 ----
+// ---- P3 匿名在线计数：菜单开关同步 + 宠种/活动信号 ----
 
 const savePresenceEnabled = createPresenceSaver(invoke, {
   onSaved: applyPresenceSettings,
@@ -2399,6 +2399,7 @@ function applyPresenceSettings(st, showFailure = false) {
   if (typeof st?.enabled !== "boolean") return;
   S.presenceEnabled = isPresenceEnabled(st);
   S.presencePersistError = !!st.persistError;
+  cachePresenceReminderDue(st);
   updateMenuState();
 
   const presenceToastVisible = updateToastEl && !updateToastEl.hidden && updateToastEl.classList.contains("presence");
@@ -2420,13 +2421,32 @@ function showPresenceSaveError(enabled, persistError) {
   });
 }
 
+function cachePresenceReminderDue(st) {
+  S.presenceReminderDueAt = legacyPresenceReminderDueAt(st, BOOT_STORAGE);
+  S.presenceReminderReady = false;
+  markPresenceReminderReady();
+}
+
+function markPresenceReminderReady(now = Date.now()) {
+  if (typeof S.presenceReminderDueAt !== "number" || now < S.presenceReminderDueAt) return;
+  // Ready can be marked by the existing idle tick when the pet is hidden;
+  // never surface a popup or focus a window from this background path.
+  S.presenceReminderReady = true;
+  S.presenceReminderDueAt = null;
+}
+
 async function initPresence() {
   if (!T) return;
   try {
     const st = await invoke("get_presence_settings");
     if (typeof st?.enabled === "boolean") {
       applyPresenceSettings(st, true);
-      if (!st.persistError && !st.noticeAcked) showPresenceNotice();
+      if (S.presenceReminderReady && !S.autostartSilent && !S.passwordShield && !document.hidden &&
+          document.hasFocus?.() && updateToastEl?.hidden &&
+          consumeLegacyPresenceReminder(st, BOOT_STORAGE, { initialOnly: true, now: Date.now() })) {
+        cachePresenceReminderDue(st);
+        showPresenceUpgradeReminder();
+      }
     } else {
       console.warn("[vibepaw] presence: get_presence_settings returned an unexpected payload; keeping menu toggle off", st);
       S.presenceEnabled = false;
@@ -2441,15 +2461,20 @@ async function initPresence() {
   syncPresencePetKind();
 }
 
-function showPresenceNotice() {
+function showPresenceUpgradeReminder() {
+  const choose = (enabled) => {
+    stopLegacyPresenceReminders(BOOT_STORAGE);
+    return savePresenceEnabled(enabled);
+  };
   showUpdateToast({
     kind: "presence",
-    text: `参与匿名陪伴计数？${PRESENCE_DETAILS}可随时在「偏好与工具」关闭。`,
+    text: `可选的联网统计：${PRESENCE_DETAILS}`,
     actions: [
-      { label: "允许匿名计数", variant: "upgrade", onClick: () => savePresenceEnabled(true) },
-      { label: "不参与", variant: "link", onClick: () => savePresenceEnabled(false) },
+      { label: "开启计数", variant: "upgrade", onClick: () => choose(true) },
+      { label: "暂不开启", variant: "link", onClick: () => hideUpdateToast() },
+      { label: "不再提醒", variant: "link", onClick: () => choose(false) },
     ],
-    autoHideMs: 0,
+    autoHideMs: 8500,
   });
 }
 
@@ -2460,7 +2485,7 @@ function syncPresencePetKind() {
 }
 
 function touchPresenceActivity() {
-  if (!T) return;
+  if (!T || !S.presenceEnabled) return;
   const now = performance.now();
   if (now - (S.lastPresenceTouchAt || -1e9) < 60000) return;
   S.lastPresenceTouchAt = now;
@@ -3481,7 +3506,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.9.7"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.9.8"}）`;
   return null;
 }
 
@@ -4745,7 +4770,7 @@ function buildMenuStateSnapshot() {
   const workN = active.filter((s) => s.state === "working").length;
   const encPrefs = encourage.getPrefs();
   return {
-    appVersion: S.appVersion || "1.9.7",
+    appVersion: S.appVersion || "1.9.8",
     skin: SKIN().id,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
@@ -4780,6 +4805,7 @@ function buildMenuStateSnapshot() {
         }
       : null,
     menuMoreOpen: !!S.menuMoreOpen,
+    presenceReminderReady: !!S.presenceReminderReady,
     menuAiOpen: !!S.menuAiOpen,
     menuSkinsOpen: !!S.menuSkinsOpen,
     menuImportOpen: !!S.menuImportOpen,
@@ -4809,6 +4835,7 @@ function openMenu(x, y, preserveScroll = false) {
   if (activeBubbleKind === "input-check") hidePetBubble();
   S.menuAt = { x, y };
   if (T) {
+    markPresenceReminderReady();
     S.menuOpen = true;
     invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
     return;
@@ -4866,7 +4893,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.9.7"}`;
+    verEl.textContent = `v${S.appVersion || "1.9.8"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -5862,7 +5889,7 @@ async function start() {
     autostartNudge.recordLaunch();
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.9.7"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "1.9.8"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {
@@ -5910,6 +5937,7 @@ async function start() {
   }
   if (!isObsMode) {
     setInterval(() => {
+      if (T && typeof S.presenceReminderDueAt === "number") markPresenceReminderReady();
       if (document.hidden || activeBubbleKind === "input-check") return;
       const nowPerf = performance.now();
       const ctx = buildEncourageContext();

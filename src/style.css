@@ -896,7 +896,7 @@ body.mini-hud .ai-rate-unit {
   color: var(--hud-close-hover-fg);
 }
 
-/* ---------- 匿名陪伴计数首启告知：暖纸感专属胶囊（非模态 · AA 对比度锁定，不随 HUD 冷暖主题漂移） ---------- */
+/* ---------- 匿名在线计数保存失败：暖纸感专属胶囊（非模态 · AA 对比度锁定，不随 HUD 冷暖主题漂移） ---------- */
 .update-toast.presence {
   max-width: min(520px, calc(100% - 12px));
   padding: 7px 9px 7px 12px;
@@ -1847,6 +1847,15 @@ body.resolved-dark .menu {
   background: linear-gradient(180deg, #FFFDF9, #F7ECD9);
   color: #3D2818;
   font-size: 10.5px;
+}
+.menu-presence-reminder:not([hidden]) {
+  flex-direction: column;
+  align-items: flex-start;
+}
+.menu-presence-reminder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .menu .menu-presence-notice button {
   flex: 0 0 auto;

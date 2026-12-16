@@ -2,6 +2,22 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.8] - 2026-12-16
+
+### 中文
+
+- **Windows 窗沿与任务栏积雪**：拖动时用 Windows 的实际窗口位置更新雪沿；积雪临时被前方窗口挡住时，只隐藏遮挡范围，移开可见原有雪。任务栏雪、铲雪车和雪屑不越过前面的软件窗口。不同机器上的纵向跟随仍可能有延迟。
+- **Windows 左键玩雪**：修复桌面刚获得焦点时，第一下按住拖动容易漏掉的问题。可在已积雪、未遮挡的底部任务栏上沿滚雪球、抬起和叠雪人；鼠标划过不会自己滚，普通窗口点击还是正常点击。
+- **在线计数可选**：新安装默认关闭，不弹首启授权。本地「今日战况」照常使用。可识别的旧设置未选择过时，最多提示两次；后台满 72 小时只标记到期，打开偏好才显示补提醒。暂不开启不联网，选「不再提醒」或设为关闭后不会自动重开。
+- **官网统计的口径**：按宠物展示参与统计的在线会话估算，不是全部用户数或独立用户数。
+
+### English
+
+- **Windows window and taskbar snow:** Snow uses Windows’ measured window position while dragging. Temporary cover hides only the obstructed portion; the original pile returns when revealed. Taskbar snow and plows stay behind apps. Some systems may still show vertical-follow delay.
+- **Windows snow play:** Restores a first held drag after the desktop takes focus. Roll, lift, and stack on the exposed snowy edge of a supported bottom taskbar; hovering does not roll snow, and normal app clicks still pass through.
+- **Optional online counting:** Off on fresh installs without a startup permission prompt. Local daily activity still works. Recognized unfinished older settings get at most two reminders, at least 72 hours apart. Reaching the interval in the background only marks it due; a follow-up appears in Preferences. Declining permanently or turning it off does not enroll you.
+- **Website count:** Estimates participating online sessions by pet type, not all users or unique people.
+
 ## [1.9.7] - 2026-12-15
 
 ### 中文

@@ -18,6 +18,9 @@ export const MAX_GIFTS = 72;
 export const MAX_GLINTS = 24;
 export const MAX_GARLAND_WINDOWS = 8;
 export const MAX_WINDOW_SURFACES = 24;
+// Lazily retain at most one same-size bank per covered Windows ledge.
+// ~8K CSS wide, <= 512 KiB across all 24 possible window banks.
+const MAX_COVERED_LEDGE_COLUMNS = 2730;
 export const MAX_OCCLUDERS = 48;
 export const BALL_START_RADIUS = 3;
 export const BALL_MAX_RADIUS = 28;
@@ -874,6 +877,7 @@ export class Pile {
     this.pitch = COL_W;
     this.occ = new Uint8Array(this.n);
     this._occEdges = new Int32Array(this.n + 1);
+    this.coveredHeights = null;
     this.gap = new Float64Array(this.n);
     this.gap.fill(-1);
     this.supportLo = 0;
@@ -943,7 +947,11 @@ export class Pile {
   setMaxHeight(height) {
     this.maxH = height;
     this.recomputeCaps();
-    for (let i = 0; i < this.n; i++) this.h[i] = Math.min(this.h[i], this.capAt(i));
+    for (let i = 0; i < this.n; i++) {
+      const cap = this.capAt(i);
+      this.h[i] = Math.min(this.h[i], cap);
+      if (this.coveredHeights) this.coveredHeights[i] = Math.min(this.coveredHeights[i], cap);
+    }
   }
 
   recomputeCaps() {
@@ -1088,7 +1096,11 @@ export class Pile {
    * Hide columns covered by rects in front of depth `z` (default: every rect occludes).
    * Rects without a numeric zOrder count as front-most.
    */
-  applyOcclusion(originX, topY, occluders, z = Infinity) {
+  applyOcclusion(originX, topY, occluders, z = Infinity, retain = false) {
+    retain = retain && this.n <= MAX_COVERED_LEDGE_COLUMNS;
+    const oldCovered = this.coveredHeights;
+    let held = retain ? oldCovered : null;
+    let parked = false;
     const edges = this._occEdges;
     edges.fill(0);
     // Keep unsupported cells excluded from collisions as well as drawing,
@@ -1113,7 +1125,7 @@ export class Pile {
       edges[lo]++;
       edges[hi]--;
     }
-    let changed = false;
+    let changed = !retain && !!oldCovered;
     let cover = 0;
     for (let i = 0; i < this.n; i++) {
       cover += edges[i];
@@ -1121,11 +1133,33 @@ export class Pile {
       if (this.occ[i] !== next) changed = true;
       this.occ[i] = next;
       if (next && this.h[i] !== 0) {
+        if (retain && i >= this.supportLo && i < this.supportHi && this.capAt(i) > 0) {
+          held ??= new Float64Array(this.n);
+          // One transfer only. Stored snow does not participate in any
+          // collision, fall, scatter, lateral relaxation or new deposition.
+          if (held[i] === 0) held[i] = Math.min(this.h[i], this.capAt(i));
+        }
         this.h[i] = 0;
         changed = true;
       }
+      if (held?.[i] > 0) {
+        if (next && i >= this.supportLo && i < this.supportHi && this.capAt(i) > 0) {
+          parked = true;
+        } else {
+          if (!next) this.h[i] = Math.min(held[i], this.capAt(i));
+          held[i] = 0;
+          changed = true;
+        }
+      }
     }
+    this.coveredHeights = parked ? held : null;
     if (changed) this.version += 1;
+  }
+
+  discardCovered() {
+    if (!this.coveredHeights) return;
+    this.coveredHeights = null;
+    this.touch();
   }
 
   /** Resample another pile's snow into this one (used when the Dock changes size a little). */
@@ -1140,6 +1174,7 @@ export class Pile {
 
   clear() {
     this.h.fill(0);
+    this.coveredHeights = null;
     this.version += 1;
   }
 }
@@ -1288,6 +1323,7 @@ export class SnowEngine {
     this.festival.epoch++;
     this._geometry = null;
     this.shelfMask = null;
+    for (const s of this.windows) s.pile.discardCovered();
     this.windows = [];
     this.dock = null;
     this.rects = [];
@@ -1307,6 +1343,7 @@ export class SnowEngine {
     const next = platform === "windows" ? "windows" : "macos";
     if (this.platform === next) return;
     this.platform = next;
+    if (next !== "windows") for (const s of this.windows) s.pile.discardCovered();
     this._refreshSnowBounds();
     if (this.workshop) this._placeWorkshop();
     if (this.night) this._anchorNight();
@@ -1315,6 +1352,7 @@ export class SnowEngine {
 
   setEnvironment(env = {}) {
     if (typeof env.fullscreenActive === "boolean") this.fullscreenActive = env.fullscreenActive;
+    if (env.fullscreenActive) for (const s of this.windows) s.pile.discardCovered();
     if (typeof env.batterySaverActive === "boolean") this.batterySaverActive = env.batterySaverActive;
     if (typeof env.platform === "string") this.setPlatform(env.platform);
     if (typeof env.reducedMotion === "boolean") this.festival.nativeQuiet = env.reducedMotion;
@@ -1332,6 +1370,7 @@ export class SnowEngine {
     if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
     if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
+    if (!next.enabled || !next.snowOnWindows) for (const s of this.windows) s.pile.discardCovered();
     if (next.reindeerIntervalSec !== prev.reindeerIntervalSec || next.enabled !== prev.enabled) this.festival.resetInterval(this);
     if (!next.enabled || next.interactiveMode || this.lightRendering) this.festival.postpone(this);
     if (!next.enabled) this._stopNight();
@@ -1372,8 +1411,10 @@ export class SnowEngine {
     const shift = this.pendingSurfaceShift;
     this.pendingSurfaceShift = null;
     const g = this._geometry;
-    const win = g?.windows[0];
     const next = shift?.window;
+    // A pinned window can precede the foreground HWND. Keep the existing
+    // z-order and never apply this translation to the pinned window itself.
+    const win = g?.windows.find(w => w.id === next?.id);
     if (!win || !next || this.renderingPaused || this.reducedMotion || !this.config.snowOnWindows ||
         shift.tsMs < this._lastTsMs || next.id !== win.id || next.zOrder !== win.zOrder ||
         next.w !== win.w || next.h !== win.h || !Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
@@ -1486,6 +1527,8 @@ export class SnowEngine {
         const made = this._makeWindow(win, maxima.window, corner);
         if (remap || grace || resumedFullscreen) made.pile.copyFrom(prev.pile);
         else this._resizeLedge(prev, made, !quiet);
+        // A new profile cannot adopt retained snow from the old hidden columns.
+        prev.pile.discardCovered();
         // Keep detached chips and an in-progress shake alive across repeated resize packets.
         Object.assign(prev, made, { z, ledgeShake: null });
         next.push(prev);
@@ -1527,9 +1570,10 @@ export class SnowEngine {
       prev.z = z;
       next.push(prev);
     }
-    if (!grace) {
-      for (const prev of this.windows) {
-        if (!windows.some((win) => win.id === prev.id)) {
+    for (const prev of this.windows) {
+      if (!windows.some((win) => win.id === prev.id)) {
+        prev.pile.discardCovered();
+        if (!grace) {
           if (!quiet && this.config.snowOnWindows) this._dropUnsupported(prev, 0, prev.pile.n);
           this._knockOff(prev.id, 0, 0);
         }
@@ -1537,8 +1581,10 @@ export class SnowEngine {
     }
     this.windows = this.config.snowOnWindows ? next : [];
     if (this._ledgeRelease && !this.windows.includes(this._ledgeRelease.surf)) this._ledgeRelease = null;
+    const retainCovered = this.platform === "windows" && !quiet && !this.fullscreenActive &&
+      !this.festival.nativeQuiet && !this.festival.incomplete;
     for (const surf of this.windows) {
-      surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.rects, surf.z);
+      surf.pile.applyOcclusion(surf.x + surf.inset, surf.topY, this.rects, surf.z, retainCovered);
     }
     // Only after current masks are known: a hidden ledge must never shed snow.
     if (this.config.snowOnWindows &&
@@ -1563,7 +1609,7 @@ export class SnowEngine {
     return Number.isFinite(surf.z) ? surf.z : 0;
   }
 
-  /** Windows taskbar snow is above the chrome, not above foreground apps. */
+  /** Snow and everything resting on the Windows taskbar sit behind app windows. */
   pileZ(surf) {
     return this.platform === "windows" && surf.kind === "dock" ? Infinity : this.surfaceZ(surf);
   }
@@ -1760,7 +1806,7 @@ export class SnowEngine {
       for (let i = this.balls.length - 1; i >= 0; i--) {
         const ball = this.balls[i];
         if (ball.dead) continue;
-        if (Math.hypot(x - ball.x, y - ball.y) <= ball.r + 4 && this._itemVisible(ball, ball.x, ball.y)) {
+        if (Math.hypot(x - ball.x, y - ball.y) <= ball.r + 4 && this._itemVisible(ball, x, y)) {
           return { kind: ball.snowmanId ? "snowman" : "ball", target: ball };
         }
       }
@@ -1769,7 +1815,7 @@ export class SnowEngine {
       const tree = this.trees[i];
       if (tree.state === "removing") continue;
       const s = tree.scale;
-      if (Math.abs(x - tree.x) <= 34 * s && y <= tree.y + 2 && y >= tree.y - 100 * s && this._itemVisible(tree, tree.x, tree.y - 30 * s)) {
+      if (Math.abs(x - tree.x) <= 34 * s && y <= tree.y + 2 && y >= tree.y - 100 * s && this._itemVisible(tree, x, y)) {
         return { kind: "tree", target: tree };
       }
     }
@@ -1788,10 +1834,19 @@ export class SnowEngine {
     return null;
   }
 
-  _itemVisible(item, x, y) {
-    if (!item.surfaceId) return true;
+  itemZ(item) {
+    if (item.site) return Infinity;
+    if (item.delivery?.z != null) return item.delivery.z;
     const surf = this.surfaceById(item.surfaceId);
-    return !surf || !this.isOccluded(x, y, this.surfaceZ(surf));
+    if (surf) return this.pileZ(surf);
+    // Tipping plows and fading props can outlive the surface they rode.
+    // Do not promote them through application windows for their last frames.
+    if (item.kind === "ground" || (this.platform === "windows" && item.surfaceId != null)) return Infinity;
+    return -Infinity;
+  }
+
+  _itemVisible(item, x, y) {
+    return !this.isOccluded(x, y, this.itemZ(item));
   }
 
   cancelInteraction() {
@@ -1996,7 +2051,7 @@ export class SnowEngine {
     const soft = this.t - drag.lastT >= 0.09 || Math.hypot(drag.vx, drag.vy) < 400;
     if (soft) {
       for (const surf of this._surfs) {
-        if (ball.x < surf.x || ball.x > surf.x + surf.w || this.isOccluded(ball.x, surf.topY - 1, this.surfaceZ(surf))) continue;
+        if (ball.x < surf.x || ball.x > surf.x + surf.w || this.isOccluded(ball.x, surf.topY - 1, this.pileZ(surf))) continue;
         const gap = this._snowmanFloor(surf, ball.x, ball.r) - (ball.y + ball.r);
         if (gap > surf.pile.maxH + 1 || gap < -ball.r) continue;
         ball.resting = true;
@@ -3523,7 +3578,7 @@ export class SnowEngine {
     if (w?.visible && Math.abs(w.floor - y) < 135 && Math.abs(w.x - x) < 174) return null;
     if (this.trees.some(tree => Math.abs(tree.x - x) < 66 && Math.abs(tree.y - y) < 104) ||
         this.balls.some(b => Math.abs(b.x - x) < 44 + b.r && Math.abs(b.y - y) < 86)) return null;
-    const z = this.surfaceZ(surf);
+    const z = this.pileZ(surf);
     for (const px of [x - 31, x, x + 31]) {
       if (this.blocksInteractionAt(px, y - 1) || this.blocksInteractionAt(px, y - 59) ||
           this.isOccluded(px, y - 1, z) || this.isOccluded(px, y - 46, z)) return null;

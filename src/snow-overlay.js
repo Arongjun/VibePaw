@@ -10,6 +10,7 @@
 
 import {
   COL_W,
+  BALL_MAX_RADIUS,
   WORKSHOP_RADII,
   GARLAND_PALETTES,
   GIFT_COLORS,
@@ -637,20 +638,25 @@ export function buildPilePaths(pile, target = null) {
   const segs = [];
   let total = 0;
   const n = pile.n;
+  const held = pile.coveredHeights;
+  // A hidden support can still have an exposed snow tip. The existing
+  // per-foreground-rectangle clip in drawPile cuts it at the actual edge;
+  // storing this paint height does not reopen the covered collision column.
+  const heightAt = (i) => pile.occ[i] ? held?.[i] ?? 0 : pile.h[i];
   let coverage = 0;
   let peak = 0;
   let ridge = 0;
   let i = 0;
   while (i < n) {
-    if (pile.occ[i] || pile.h[i] < 0.05) {
+    if (heightAt(i) < 0.05) {
       i += 1;
       continue;
     }
     const a = i;
-    while (i < n && !pile.occ[i] && pile.h[i] >= 0.05) {
-      total += pile.h[i];
-      if (pile.h[i] > 0.6) ridge++;
-      if (pile.h[i] > peak) peak = pile.h[i];
+    while (i < n && heightAt(i) >= 0.05) {
+      total += heightAt(i);
+      if (heightAt(i) > 0.6) ridge++;
+      if (heightAt(i) > peak) peak = heightAt(i);
       i += 1;
     }
     coverage += i - a;
@@ -668,9 +674,9 @@ export function buildPilePaths(pile, target = null) {
     let py = y0;
     for (let c = a; c <= b; c++) {
       const cx = (c + 0.5) * pitch;
-      const cy = (base ? base[c] : 0) - pile.h[c];
+      const cy = (base ? base[c] : 0) - heightAt(c);
       const nx = c < b ? (c + 1.5) * pitch : x1;
-      const ny = c < b ? (base ? base[c + 1] : 0) - pile.h[c + 1] : y1;
+      const ny = c < b ? (base ? base[c + 1] : 0) - heightAt(c + 1) : y1;
       if (base && c === b) body.quadraticCurveTo(cx, cy, x1, y1);
       else body.quadraticCurveTo(cx, cy, (cx + nx) / 2, (cy + ny) / 2);
       px = nx;
@@ -682,16 +688,16 @@ export function buildPilePaths(pile, target = null) {
     body.closePath();
     let open = false, prevY;
     for (let c = a; c <= b; c++) {
-      if (pile.h[c] <= 0.6) {
+      if (heightAt(c) <= 0.6) {
         open = false;
         continue;
       }
       const cx = (c + 0.5) * pitch;
-      let cy = (base ? base[c] : 0) - pile.h[c] - 0.6;
+      let cy = (base ? base[c] : 0) - heightAt(c) - 0.6;
       // Blend the bright stroke into the dusting instead of leaving
       // a white end cap protruding from a subpixel-thick shoulder.
       if (pile.estimated && (c < pile.flatLo + 2 || c >= pile.flatHi - 2)) {
-        cy += Math.max(0, 1.65 - pile.h[c] * 0.48);
+        cy += Math.max(0, 1.65 - heightAt(c) * 0.48);
       }
       if (open) {
         const prevX = (c - 0.5) * pitch;
@@ -2300,19 +2306,17 @@ export class SnowRenderer {
     }
   }
 
-  _surfZFor(item) {
-    const surf = item.surfaceId != null ? this.engine.surfaceById(item.surfaceId) : null;
-    return surf ? this.engine.surfaceZ(surf) : -Infinity;
-  }
-
   drawTrees() {
     const { config, reducedMotion, t } = this.engine;
     const palette = GARLAND_PALETTES[config.garlandPreset] || GARLAND_PALETTES[0];
     const clock = reducedMotion || !config.garlandTwinkle ? 0 : t;
     for (const tree of this.engine.trees) {
-      const z = tree.state === "rest" || tree.state === "removing" ? this._surfZFor(tree) : -Infinity;
+      const z = tree.state === "rest" || tree.state === "removing" ? this.engine.itemZ(tree) : -Infinity;
       const s = tree.scale;
-      this.withFront(z, tree.x - 40 * s, tree.y - 116 * s, tree.x + 40 * s, tree.y + 4, () => drawTree(this.ctx, this.atlas, tree, clock, palette));
+      // Include the lit star, sway, pop and removal spin, not only the trunk.
+      const extent = 160 * s;
+      this.withFront(z, tree.x - extent, tree.y - extent, tree.x + extent, tree.y + extent,
+        () => drawTree(this.ctx, this.atlas, tree, clock, palette));
     }
     for (const a of this.engine.auroras) drawAurora(this.ctx, this.atlas, a);
   }
@@ -2328,7 +2332,7 @@ export class SnowRenderer {
         g.push(ball);
         continue;
       }
-      const z = ball.resting ? this._surfZFor(ball) : -Infinity;
+      const z = ball.resting ? engine.itemZ(ball) : -Infinity;
       this.withFront(z, ball.x - ball.r, ball.y - ball.r, ball.x + ball.r, ball.y + ball.r, () => {
         drawBall(this.ctx, this.atlas, ball.x, ball.y, ball.r, ball.rot, popScale(ball.pop ?? 1));
       });
@@ -2350,7 +2354,7 @@ export class SnowRenderer {
     for (const parts of groups.values()) {
       parts.sort((a, b) => b.y - a.y);
       const base = parts[0];
-      const z = base.resting || base.on ? this._surfZFor(base) : -Infinity;
+      const z = base.resting || base.on ? engine.itemZ(base) : -Infinity;
       const top = parts[parts.length - 1];
       if (engine.workshopVisible && base.outfit != null && Math.abs(base.x - (engine.workshop.x - 91)) < 56 &&
           Math.abs(base.y + base.r - engine.workshop.floor) < 90) continue;
@@ -2378,7 +2382,7 @@ export class SnowRenderer {
   drawGifts() {
     for (const gift of this.engine.gifts) {
       if (gift.delivery && (!gift.delivery.live || gift.opened != null)) continue;
-      const z = gift.site ? Infinity : gift.delivery?.z ?? (gift.landed ? this._surfZFor(gift) : -Infinity);
+      const z = gift.site || gift.delivery || gift.landed ? this.engine.itemZ(gift) : -Infinity;
       const radius = gift.delivery ? 34 : 16;
       this.withFront(z, gift.x - radius, gift.y - (gift.delivery ? 64 : 26), gift.x + radius, gift.y + 2,
         () => drawGift(this.ctx, this.atlas, gift, gift.delivery ? 1.15 : 0.8));
@@ -2392,12 +2396,16 @@ export class SnowRenderer {
       const s = plow.scale;
       const bx0 = plow.x - 80 * s;
       const bx1 = plow.x + 50 * s;
-      const by0 = plow.y - 60 * s;
-      const by1 = plow.y + 4;
+      const by0 = plow.y - (plow.tip == null ? 61 : 110) * s;
+      const by1 = plow.y + 6;
       const paint = () => drawPlow(ctx, this.atlas, plow, engine.t);
-      const z = plow.kind === "window" ? this._surfZFor(plow) : (plow.kind === "ground" ? Infinity : -Infinity);
+      const z = engine.itemZ(plow);
       this.withFront(z, bx0, by0, bx1, by1, paint);
     }
+    if (!engine.sprays.length) return;
+    const spray = () => drawParticles(ctx, this.atlas, engine.sprays);
+    if (engine.platform === "windows") this.withFront(Infinity, 0, 0, engine.screenW, engine.screenH, spray);
+    else spray();
   }
 
   drawGlints() {
@@ -2543,7 +2551,6 @@ export class SnowRenderer {
     this.drawBalls();
     this.drawGifts();
     this.drawPlows();
-    drawParticles(this.ctx, this.atlas, engine.sprays);
     this.drawFlakes(1, band);
     if (engine.meteor) drawMeteor(this.ctx, this.atlas, engine.meteor);
     if (engine.flight?.night) drawSleighTeam(this.ctx, this.atlas, engine.flight, engine.t, engine.trail);
@@ -2761,7 +2768,7 @@ export function createHoverReporter(send) {
 
 export function bindSnowOverlayStream(core, {
   engine, getEngine = () => engine, applyConfig, onPointer, onPaused,
-  onGeometry = () => {}, onCaptureLost = () => {}, onDockStroke = () => {},
+  onGeometry = () => {}, onCaptureLost = () => {}, onDockStroke = () => {}, onDockDrop = () => {},
   onTrailConfig = () => {}, onPointerClick = () => {}, onClearTrail = () => {},
 }) {
   const { Channel, invoke } = core;
@@ -2810,6 +2817,9 @@ export function bindSnowOverlayStream(core, {
         break;
       case "dockStroke":
         onDockStroke(payload);
+        break;
+      case "dockDrop":
+        onDockDrop(payload);
         break;
       case "pointerClick":
         onPointerClick(payload);
@@ -2920,7 +2930,17 @@ export function createDockStrokePlayer(e, renderer, clock = Date.now) {
     e.config.snowOnDock && !e.dragging && !e.renderingPaused && !e.fullscreenActive &&
     !e.festival.hidden && !e.festival.incomplete && !e.festival.nativeQuiet &&
     !e.pendingSurfaceShift && e._geometry?.dock?.side === "bottom" && e.dock;
-  const reset = () => { history.length = 0; live = latest = null; };
+  const reject = () => {
+    if (live?.pickup) {
+      const { ball, pickup } = live;
+      Object.assign(ball, { x: pickup.x, y: pickup.y, rot: pickup.rot, held: false });
+    }
+    live = null;
+    return false;
+  };
+  const reset = () => { reject(); history.length = 0; latest = null; };
+  const loose = (b, d) => b.resting && !b.dead && !b.held && !b.snowmanId &&
+    !b.on && b.surfaceId === d.id && !e.balls.some(top => top.on === b && !top.dead);
   const same = (d) => latest && latest.pile === d.pile && latest.x === d.x && latest.y === d.topY;
   const paint = () => {
     const d = eligible();
@@ -2934,7 +2954,9 @@ export function createDockStrokePlayer(e, renderer, clock = Date.now) {
     latest.at = now;
     if (!history.length || now - history[history.length - 1].at >= 80) {
       if (history.length === 21) history.shift();
-      history.push({ at: now, path });
+      // Only balls that were actually there at press time can be lifted.
+      const balls = e.balls.filter(b => loose(b, d)).map(b => ({ b, x: b.x, y: b.y, r: b.r }));
+      history.push({ at: now, path, balls });
     }
   };
   const inside = (path, x, y) => {
@@ -2947,7 +2969,6 @@ export function createDockStrokePlayer(e, renderer, clock = Date.now) {
     } catch { return false; }
     finally { ctx.restore(); }
   };
-  const reject = () => { live = null; return false; };
   const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
   const move = msg => {
     const d = eligible();
@@ -2967,38 +2988,90 @@ export function createDockStrokePlayer(e, renderer, clock = Date.now) {
       for (let n = history.length - 1; n >= 0; n--) {
         if (history[n].at <= msg.downMs) { before = history[n]; break; }
       }
-      const c = Math.floor((sx - d.x) / pile.pitch);
-      if (!before || msg.downMs - before.at > 160 || now - msg.downMs > 1650 ||
-          !inside(before.path, sx, sy) || !inside(latest.path, sx, sy) ||
-          pile.occ[c] || !(pile.h[c] > 1.5) || Math.abs(x - sx) < 3 ||
-          e.hitTest(sx, sy)) return reject();
-      live = { id: msg.id, down: msg.downMs, sent: msg.downMs, x: sx, y: sy, ball: null };
+      reject();
+      if (!before || msg.downMs - before.at > 160 || now - msg.downMs > 1650) return false;
+      const hit = e.hitTest(sx, sy);
+      if (hit?.kind === "ball") {
+        const b = hit.target;
+        const visible = p => Math.hypot(sx - p.x, sy - p.y) <= p.r;
+        if (!loose(b, d) || !visible(b) || !before.balls.some(p => p.b === b && visible(p)) ||
+            Math.hypot(x - sx, y - sy) < 3) return false;
+        live = { ball: b, pickup: { x: b.x, y: b.y, rot: b.rot, dx: b.x - sx, dy: b.y - sy } };
+      } else {
+        const c = Math.floor((sx - d.x) / pile.pitch);
+        if (hit || !inside(before.path, sx, sy) || !inside(latest.path, sx, sy) ||
+            pile.occ[c] || !(pile.h[c] > 1.5)) return false;
+        live = { ball: null, origin: sx };
+      }
+      Object.assign(live, { id: msg.id, down: msg.downMs, sent: msg.downMs, x: sx, y: sy });
     }
     if (!live || msg.id !== live.id || msg.downMs !== live.down || msg.tsMs < live.sent ||
-        msg.tsMs - live.down > 8000 || Math.abs(live.x - x) > 96 || Math.abs(live.y - y) > 12) return reject();
+        msg.tsMs - live.down > 8000 || Math.abs(live.x - x) > 96 ||
+        Math.abs(live.y - y) > (live.pickup ? 36 : 12)) return reject();
     const l = Math.min(live.x, x), r = Math.max(live.x, x);
     const top = Math.min(live.y, y), bottom = Math.max(live.y, y);
     const crosses = rect => l < rect.x + rect.w && r >= rect.x && top < rect.y + rect.h && bottom >= rect.y;
     const w = e.workshopVisible && e.workshop;
     const inset = d.cornerRadius ? d.h / 2 : 1;
     if (l < d.x + inset || r >= d.x + d.w - inset || bottom >= d.topY ||
-        top < d.topY - pile.maxH || e.blocksInteractionAt(live.x, live.y) || e.blocksInteractionAt(x, y) ||
+        top < d.topY - (live.pickup ? 6 * BALL_MAX_RADIUS : pile.maxH) || e.blocksInteractionAt(live.x, live.y) || e.blocksInteractionAt(x, y) ||
         e.rects.some(crosses) || e._geometry.interactionExclusions.some(crosses) ||
         (w && crosses({ x: w.x - 140, y: w.floor - 126, w: 280, h: 126 })) ||
         e.plows.some(p => p.surfaceId === d.id) || (!live.ball && !inside(latest.path, x, y))) return reject();
     const c = Math.floor((x - d.x) / pile.pitch);
     if (pile.occ[c] || !(pile.h[c] >= 0) || (!live.ball && !(pile.h[c] > 1.5)) ||
         (live.ball && !e.balls.includes(live.ball))) return reject();
-    if (Math.abs(x - live.x) < 0.2) return false;
-    const ball = e._roll(live.x, x, y, live.ball, { surface: d, col: c });
-    if (!ball) return reject();
-    live.ball = ball;
+    if (live.pickup) {
+      const { ball, pickup } = live;
+      if (ball.dead || !ball.resting || ball.surfaceId !== d.id || ball.on || ball.snowmanId) return reject();
+      // Keep the shelf's z-order. The ordinary free-play drag would put this
+      // ball in front of windows and let delayed hover packets steer it.
+      ball.held = true;
+      ball.x = x + pickup.dx;
+      ball.y = Math.min(y + pickup.dy, d.topY - ball.r);
+      ball.rot = pickup.rot + (ball.x - pickup.x) / ball.r;
+      if (e.blocksInteractionAt(ball.x, ball.y) || e.isOccluded(ball.x, ball.y, Infinity)) return reject();
+      // Snap onto the top ball on approach; commit only on a normal release.
+      const lower = e.stackTarget(ball);
+      if (lower?.surfaceId === d.id) {
+        ball.x = lower.x;
+        ball.y = stackedY(lower, ball);
+      }
+    } else {
+      // The native first point may be a vertical lift. On painted snow,
+      // keep checking each segment until horizontal travel from down is real.
+      if (!live.ball && Math.abs(x - live.origin) < 3) {
+        Object.assign(live, { x, y, sent: msg.tsMs });
+        return false;
+      }
+      if (live.ball && Math.abs(x - live.x) < 0.2) return false;
+      const ball = e._roll(live.ball ? live.x : live.origin, x, y, live.ball, { surface: d, col: c });
+      if (!ball) return reject();
+      live.ball = ball;
+    }
     live.x = x;
     live.y = y;
     live.sent = msg.tsMs;
     return true;
   };
-  return { paint, move, reset };
+  const drop = id => {
+    if (!live?.pickup || id !== live.id) return false;
+    const d = eligible();
+    const { ball } = live;
+    if (!d || !same(d) || clock() - latest.at > 160 || !e.balls.includes(ball) || ball.dead ||
+        !ball.held || !ball.resting || ball.surfaceId !== d.id ||
+        e.blocksInteractionAt(ball.x, ball.y) || e.isOccluded(ball.x, ball.y, Infinity)) return reject();
+    const target = e.stackTarget(ball);
+    live = null;
+    if (target?.surfaceId === d.id) {
+      e._releaseBall({ target: ball, offX: 0, offY: 0, vx: 0, vy: 0, lastT: e.t }, ball.x, ball.y);
+    } else {
+      ball.held = false;
+      ball.y = d.topY - ball.r;
+    }
+    return true;
+  };
+  return { paint, move, drop, reset };
 }
 
 
@@ -3161,6 +3234,7 @@ export function createOverlayEffects(makeSnow, makeTrail) {
       trail?.move(payload);
     },
     onDockStroke(payload) { snow?.bank?.move(payload); },
+    onDockDrop(id) { snow?.bank?.drop(id); },
     onPaused() { snow?.bank?.reset(); snow?.pointer.cancel(); },
     onGeometry: () => snow?.pointer.geometryChanged(),
     onCaptureLost: () => snow?.pointer.captureLost(),

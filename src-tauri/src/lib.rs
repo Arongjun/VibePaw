@@ -2695,7 +2695,6 @@ pub fn run() {
             plaza::publish_custom_pet_to_plaza,
             presence::get_presence_settings,
             presence::set_presence_enabled,
-            presence::ack_presence_notice,
             presence::set_presence_pet_kind,
             presence::touch_presence_activity,
             snow::get_pet_snow_active,

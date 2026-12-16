@@ -8,9 +8,9 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::core::{w, Interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, PCWSTR};
@@ -65,7 +65,7 @@ use crate::focus_policy::{
     KeyDispatch, KeyEdge, PasswordProperty, PublicPress, KEY_FRESHNESS,
 };
 use crate::keys::{win_label, InputEvent};
-use crate::snow::{windows_trail_password_style_blocked, ES_PASSWORD};
+use crate::snow::{dock_handoff::NativeForeground, windows_trail_password_style_blocked, Foreground, ES_PASSWORD};
 
 const ES_MULTILINE: i32 = 0x0004;
 
@@ -74,8 +74,58 @@ static FOCUS_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
 static SESSION_LOCKED: AtomicBool = AtomicBool::new(false);
 static SYSTEM_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static TRAIL_SESSION_NOTIFICATIONS_READY: AtomicBool = AtomicBool::new(false);
+// Track only top-level foreground switches, separately from accessibility
+// or keyboard focus changes within a window. Only the first snowbank edge
+// consumes this witness; the ordinary cursor and keyboard policies do not.
+static DOCK_FOREGROUND: Mutex<NativeForeground> = Mutex::new(NativeForeground::INITIAL);
+
+fn foreground_identity(hwnd: HWND) -> Foreground {
+    let mut pid = 0;
+    if !hwnd.is_invalid() && unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } != 0 && pid != 0 {
+        Foreground { pid, window: hwnd.0 as usize as u64 }
+    } else { Foreground::default() }
+}
+
+fn note_dock_foreground(identity: Foreground) {
+    // Notification callbacks already run off the low-level mouse hot path.
+    if let Ok(mut state) = DOCK_FOREGROUND.lock() { state.notice(identity); }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DOCK_FOREGROUND: std::cell::Cell<Option<NativeForeground>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_dock_foreground(v: Option<NativeForeground>) {
+    TEST_DOCK_FOREGROUND.with(|value| value.set(v));
+}
+
+pub(crate) fn dock_foreground_snapshot() -> Option<NativeForeground> {
+    #[cfg(test)]
+    if let Some(test) = TEST_DOCK_FOREGROUND.with(std::cell::Cell::get) { return Some(test); }
+    if !FOCUS_NOTIFICATIONS_READY.load(Ordering::Acquire) { return None; }
+    let before = *DOCK_FOREGROUND.try_lock().ok()?;
+    let hwnd = unsafe { GetForegroundWindow() };
+    let actual = foreground_identity(hwnd);
+    (before.agrees(actual)
+        && hwnd == unsafe { GetForegroundWindow() }
+        && before == *DOCK_FOREGROUND.try_lock().ok()?).then_some(before)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DOCK_FOCUS: std::cell::Cell<Option<CaptureFocus>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_dock_focus(v: Option<CaptureFocus>) {
+    TEST_DOCK_FOCUS.with(|value| value.set(v));
+}
 
 pub(crate) fn trail_focus_generation() -> CaptureFocus {
+    #[cfg(test)]
+    if let Some(test) = TEST_DOCK_FOCUS.with(std::cell::Cell::get) { return test; }
     FOCUS_GENERATION.capture()
 }
 
@@ -206,42 +256,63 @@ pub(crate) fn dock_primary_held() -> bool {
         && unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) >= 0 }
 }
 
-// Only the snow guard calls this, after a fresh button edge and a narrow
-// geometry hit. No user text, item enumeration or Explorer memory access.
-pub(crate) fn dock_background(x: f64, y: f64) -> bool {
+// Resolve only the real Explorer desktop, never a folder, app or taskbar.
+// This User32 check runs on workers, never in the low-level mouse hook.
+fn desktop_at(point: POINT) -> Option<(HWND, HWND, HWND)> {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetShellWindow, WindowFromPhysicalPoint, GA_PARENT,
     };
 
     // A folder's list has the same child classes, but is not a desktop.
-    let window_at = |point: POINT| -> Option<(HWND, HWND, HWND)> {
-        let class = |h, name: &str| {
-            let mut buf = [0u16; 48];
-            let n = unsafe { GetClassNameW(h, &mut buf) };
-            n > 0 && buf[..n as usize].iter().copied().eq(name.encode_utf16())
-        };
-        let pid = |h| {
-            let mut p = 0;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
-            p
-        };
-        let h = unsafe { WindowFromPhysicalPoint(point) };
-        if h.is_invalid() || !class(h, "SysListView32") {
-            return None;
-        }
-        let dir = unsafe { GetAncestor(h, GA_PARENT) };
-        let root = unsafe { GetAncestor(h, GA_ROOT) };
-        let shell = unsafe { GetShellWindow() };
-        if dir.is_invalid() || root.is_invalid() || shell.is_invalid()
-            || !class(dir, "SHELLDLL_DefView") || !(class(root, "Progman") || class(root, "WorkerW"))
-        {
-            return None;
-        }
-        let owner = pid(shell);
-        (owner != 0 && [h, dir, root].into_iter().all(|w| pid(w) == owner))
-            .then_some((h, root, shell))
+    let class = |h, name: &str| {
+        let mut buf = [0u16; 48];
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        n > 0 && buf[..n as usize].iter().copied().eq(name.encode_utf16())
     };
+    let pid = |h| {
+        let mut p = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+        p
+    };
+    let h = unsafe { WindowFromPhysicalPoint(point) };
+    if h.is_invalid() || !class(h, "SysListView32") {
+        return None;
+    }
+    let dir = unsafe { GetAncestor(h, GA_PARENT) };
+    let root = unsafe { GetAncestor(h, GA_ROOT) };
+    let shell = unsafe { GetShellWindow() };
+    if dir.is_invalid() || root.is_invalid() || shell.is_invalid()
+        || !class(dir, "SHELLDLL_DefView") || !(class(root, "Progman") || class(root, "WorkerW"))
+    {
+        return None;
+    }
+    let owner = pid(shell);
+    (owner != 0 && [h, dir, root].into_iter().all(|w| pid(w) == owner))
+        .then_some((h, root, shell))
+}
 
+// A desktop press can activate Explorer *after* the low-level down edge.
+// Pin its owner on that edge; do not guess from the subsequent mouse move.
+pub(crate) fn dock_down_hit(x: f64, y: f64) -> Option<Foreground> {
+    use windows::Win32::UI::WindowsAndMessaging::WindowFromPhysicalPoint;
+    // This is one cheap identity probe, on a primary button edge in the
+    // measured snow lane. The worker does the class, root and UIA proofs.
+    let hit = unsafe { WindowFromPhysicalPoint(dock_physical_point(x, y)?) };
+    let identity = foreground_identity(hit);
+    (identity.pid != 0).then_some(identity)
+}
+
+pub(crate) fn dock_desktop_root(x: f64, y: f64, down_hit: Foreground) -> Option<Foreground> {
+    let (list, root, shell) = desktop_at(dock_physical_point(x, y)?)?;
+    let identity = foreground_identity(root);
+    // Do not reinterpret an app click if its window hid before this worker.
+    (foreground_identity(list) == down_hit && identity.pid == down_hit.pid
+        && identity.pid == foreground_identity(shell).pid).then_some(identity)
+}
+
+// Only the snow guard calls this, after a fresh button edge and a narrow
+// geometry hit. No user text, item enumeration or Explorer memory access.
+pub(crate) fn dock_background(x: f64, y: f64, target: Option<Foreground>) -> bool {
     let Some(point) = dock_physical_point(x, y) else { return false };
     if !dock_primary_held() {
         return false;
@@ -252,10 +323,11 @@ pub(crate) fn dock_background(x: f64, y: f64) -> bool {
     if fg.is_invalid() {
         return false;
     }
-    let Some(before) = window_at(point) else { return false };
+    let Some(before) = desktop_at(point) else { return false };
+    if fg != before.1 || Some(foreground_identity(before.1)) != target { return false; }
     let ty = dock_point_type(point);
     dock_blank(ty, start.elapsed())
-        && Some(before) == window_at(point)
+        && Some(before) == desktop_at(point)
         && fg == unsafe { GetForegroundWindow() }
         && focus == trail_focus_generation()
         && dock_primary_held()
@@ -614,6 +686,7 @@ struct KeyEvent {
 #[derive(Clone, Copy)]
 struct MouseEvent {
     kind: PointerEventKind,
+    dock_press: u64,
     px: i32,
     py: i32,
     trail: Option<crate::snow::TrailInput>,
@@ -661,6 +734,37 @@ struct InputEpoch(AtomicU32);
 
 static KEY_EPOCH: InputEpoch = InputEpoch(AtomicU32::new(0));
 static MOUSE_EPOCH: InputEpoch = InputEpoch(AtomicU32::new(0));
+// The pet pointer queue can reset on any foreground change. The passive
+// shelf must distinguish that from an actually lost edge or a new press.
+static DOCK_PRESS_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DOCK_PRESS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_dock_press(v: Option<u64>) {
+    TEST_DOCK_PRESS.with(|value| value.set(v));
+}
+
+pub(crate) fn dock_press_epoch() -> u64 {
+    #[cfg(test)]
+    if let Some(test) = TEST_DOCK_PRESS.with(std::cell::Cell::get) { return test; }
+    DOCK_PRESS_EPOCH.load(Ordering::Acquire)
+}
+
+fn discard_dock_edge(press: u64) {
+    // A stale queued up may belong to a different, older press. Never wipe
+    // out the next genuine edge for that old delivery.
+    let _ = DOCK_PRESS_EPOCH.compare_exchange(
+        press, press.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire,
+    );
+}
+
+fn invalidate_dock_press() {
+    DOCK_PRESS_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
 
 impl InputEpoch {
     fn current(&self) -> u32 {
@@ -676,15 +780,17 @@ impl InputEpoch {
         std::mem::replace(seen, current) != current
     }
 
-    fn send<T>(&self, sender: &SyncSender<Stamped<T>>, event: T, is_edge: bool) {
+    fn send<T>(&self, sender: &SyncSender<Stamped<T>>, event: T, is_edge: bool) -> bool {
         let stamped = Stamped {
             epoch: self.current(),
             event,
         };
-        if matches!(sender.try_send(stamped), Err(TrySendError::Full(_))) && is_edge {
+        let result = sender.try_send(stamped);
+        if matches!(result, Err(TrySendError::Full(_))) && is_edge {
             // A full queue can drop an up edge. Invalidate queued input and clear held state.
             self.invalidate();
         }
+        is_edge && result.is_err()
     }
 }
 
@@ -801,6 +907,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                 PointerEventKind::Down(button) | PointerEventKind::Up(button) => {
                     let bit = if button == PointerButton::Primary { LEFT_BUTTON } else { RIGHT_BUTTON };
                     if matches!(kind, PointerEventKind::Down(_)) {
+                        invalidate_dock_press();
                         BUTTONS_DOWN.fetch_or(bit, Ordering::Relaxed);
                     } else {
                         BUTTONS_DOWN.fetch_and(!bit, Ordering::Relaxed);
@@ -808,10 +915,11 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                     true
                 }
             };
-            MOUSE_EPOCH.send(
+            let lost_edge = MOUSE_EPOCH.send(
                 &hook.mouse_tx,
                 MouseEvent {
                     kind,
+                    dock_press: dock_press_epoch(),
                     px: ms.pt.x,
                     py: ms.pt.y,
                     trail: crate::snow::capture_overlay_input(
@@ -821,6 +929,7 @@ unsafe extern "system" fn low_level_mouse(code: i32, wparam: WPARAM, lparam: LPA
                 },
                 is_edge,
             );
+            if lost_edge { invalidate_dock_press(); }
         }
     }
     CallNextHookEx(None, code, wparam, lparam)
@@ -905,6 +1014,7 @@ impl Drop for InstalledHooks {
             }
         }
         invalidate_key_focus();
+        invalidate_dock_press();
         MOUSE_EPOCH.invalidate();
         LAST_MOUSE.store(0, Ordering::Relaxed);
     }
@@ -941,14 +1051,21 @@ fn invalidate_key_focus() {
 unsafe extern "system" fn native_focus_changed(
     _: HWINEVENTHOOK,
     event: u32,
-    _: HWND,
+    hwnd: HWND,
     _: i32,
     _: i32,
     _: u32,
     _: u32,
 ) {
     invalidate_key_focus();
+    if event == EVENT_SYSTEM_FOREGROUND {
+        // Use the event's window, not the current foreground. A fast
+        // unrelated switch and return must count as two separate transitions.
+        note_dock_foreground(foreground_identity(hwnd));
+    }
     if event == EVENT_SYSTEM_DESKTOPSWITCH {
+        note_dock_foreground(Foreground::default());
+        invalidate_dock_press();
         MOUSE_EPOCH.invalidate();
         LAST_MOUSE.store(0, Ordering::Relaxed);
         clear_native_trail();
@@ -1062,6 +1179,7 @@ impl FocusNotifications {
             .then_some(HPOWERNOTIFY(registration as isize));
         TRAIL_SESSION_NOTIFICATIONS_READY.store(session.is_some() && suspend.is_some(), Ordering::Release);
         let ready = session.is_some() && events.iter().all(|hook| !hook.is_invalid());
+        if ready { note_dock_foreground(foreground_identity(GetForegroundWindow())); }
         FOCUS_NOTIFICATIONS_READY.store(ready, Ordering::Release);
         if !ready {
         eprintln!("VibePaw Windows focus notifications unavailable; keyboard activity suppressed");
@@ -1073,6 +1191,7 @@ impl FocusNotifications {
 impl Drop for FocusNotifications {
     fn drop(&mut self) {
         FOCUS_NOTIFICATIONS_READY.store(false, Ordering::Release);
+        note_dock_foreground(Foreground::default());
         TRAIL_SESSION_NOTIFICATIONS_READY.store(false, Ordering::Release);
         invalidate_key_focus();
         clear_native_trail();
@@ -1137,6 +1256,7 @@ fn reconcile_held_edges() {
     for (bit, vk) in [(LEFT_BUTTON, VK_LBUTTON), (RIGHT_BUTTON, VK_RBUTTON)] {
         if buttons & bit != 0 && !down(i32::from(vk.0)) {
             BUTTONS_DOWN.fetch_and(!bit, Ordering::Relaxed);
+            invalidate_dock_press();
             MOUSE_EPOCH.invalidate();
         }
     }
@@ -1248,11 +1368,17 @@ pub fn spawn(app: AppHandle) {
             }
             let ev = match incoming {
                 Ok(stamped) if stamped.epoch == epoch => stamped.event,
+                Ok(stamped) => {
+                    if stamped.event.kind.button_edge().is_some() {
+                        discard_dock_edge(stamped.event.dock_press);
+                    }
+                    continue;
+                }
                 Err(RecvTimeoutError::Disconnected) => break,
                 _ => continue,
             };
             LAST_MOUSE.store(now_ms(), Ordering::Relaxed);
-            let MouseEvent { kind, px, py, trail } = ev;
+            let MouseEvent { kind, px, py, trail, .. } = ev;
             let (x, y) = (f64::from(px), f64::from(py));
             if let Some((edge, button, left_down)) = kind.button_edge() {
                 crate::snow::on_global_pointer(&mouse_app, &mouse_bridge, kind, x, y, trail);

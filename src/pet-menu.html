@@ -16,7 +16,7 @@
           <rect x="1" y="3" width="14" height="10" rx="2"/><path d="M4 6.5h.2m2.4 0h.2m2.4 0h.2m2.4 0h.2M5 10h6"/>
         </svg><span>试一下</span>
       </button>
-      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v1.9.7</button>
+      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v1.9.8</button>
     </div>
 
     <div class="skin-picker" id="skin-picker">
@@ -269,14 +269,15 @@
             </div>
           </div>
         </div>
-        <button type="button" class="autostart-btn" id="menu-presence" data-act="presence-toggle" data-toggle="presence" role="menuitemcheckbox" aria-checked="false" title="每 30–60 分钟仅匿名上报一次短期随机票据与当前宠种（自创宠统一报 custom）· 不记录按键、IP 或长期 ID，可随时关闭">
+        <button type="button" class="autostart-btn" id="menu-presence" data-act="presence-toggle" data-toggle="presence" role="menuitemcheckbox" aria-checked="false" aria-describedby="menu-presence-notice" title="需手动开启。开启后联网发送临时会话编号和宠物类型，用于官网估算活跃会话。">
           <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M8 13.4s-4.9-2.8-4.9-6.2A2.7 2.7 0 0 1 8 5.4a2.7 2.7 0 0 1 4.9 1.8c0 3.4-4.9 6.2-4.9 6.2z"/>
           </svg>
-          <span class="m-label">匿名陪伴计数</span>
+          <span class="m-label">匿名在线计数（联网）</span>
           <i class="dot"></i>
         </button>
-        <div id="menu-presence-notice" class="menu-presence-notice" role="status" hidden></div>
+        <div id="menu-presence-notice" class="menu-presence-notice" role="status">官网按宠物显示参与统计的在线会话。开启后联网发送临时会话编号和宠物类型，不发送按键或作品。</div>
+        <div id="menu-presence-reminder" class="menu-presence-notice menu-presence-reminder" role="status" hidden></div>
         <button data-act="obs-copy" title="复制本地 OBS 零抠像透明浏览器推流地址"><span>复制 OBS 透明源</span><kbd>OBS</kbd></button>
         <button data-act="mcp-copy" title="复制 Claude Code / Cursor / Codex MCP 接入 JSON 配置"><span>复制 MCP 配置</span><kbd>MCP</kbd></button>
       </div>

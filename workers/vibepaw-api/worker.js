@@ -20,7 +20,8 @@
  * - v2 blueprint strict whitelist validation mirrors src-tauri/src/custom_pets.rs:
  *   <=16 KiB, recursive __proto__/constructor/prototype rejection, non-finite number rejection,
  *   depth/node scan caps, <> / control-char stripping, HTML/SVG/JS/URL/path payload rejection.
- * - This Worker does not persist or log raw client IPs; it uses daily-salted SHA-256.
+ * - Presence does not read or store source IPs. Plaza uses daily-salted SHA-256 for abuse limits;
+ *   application code does not log or persist raw IPs.
  * - This API circuit-breaks its own writes; it does not isolate account-wide quotas.
  */
 
@@ -48,8 +49,11 @@ export const ACTION_DAILY_LIMIT = 500;
 // Presence heartbeat tuning.
 export const HEARTBEAT_EXPIRY_MS = 90 * 60 * 1000; // GC >90min rows
 export const PRESENCE_ACTIVE_WINDOW_MS = 65 * 60 * 1000;
-export const HB_NEW_SESSION_LIMIT = 8;
-const HB_NEW_SESSION_WINDOW_MS = 60 * 60 * 1000;
+// Anonymous global admission, never keyed by source, address, or device.
+export const HB_NEW_GLOBAL_LIMIT = 256;
+export const HB_NEW_GLOBAL_WINDOW_MS = 5 * 60 * 1000;
+const HB_ADMISSION_EXPIRY_MS = 2 * 60 * 60 * 1000;
+const HB_NEW_LIMIT = Symbol("presence global admission limited");
 export const HB_MIN_RENEW_SEC = 1500; // below the desktop client's 30min floor
 const HB_COOLDOWN_CACHE_LIMIT = 4096;
 const heartbeatCooldownByBinding = new WeakMap();
@@ -706,7 +710,7 @@ function reservedAfter(paramCount) {
   return `EXISTS (SELECT 1 FROM write_budget WHERE utc_day = ?${paramCount + 1} AND reservation = ?${paramCount + 2})`;
 }
 
-const HB_ADMISSION = "(SELECT COUNT(*) FROM heartbeats WHERE source_hash = ?1 AND created_at > ?2) < ?3";
+const HB_FRESH = "NOT EXISTS (SELECT 1 FROM presence_heartbeats WHERE session_hash = ?5 AND updated_at > ?6)";
 
 function reserveWritesSql(guard = "1") {
   return `INSERT INTO write_budget (utc_day, used, reservation)
@@ -747,24 +751,23 @@ const SQL = {
     ON CONFLICT(bucket) DO UPDATE SET count = count + 1, updated_at = excluded.updated_at
     WHERE count < ?3`,
   GET_RATE: "SELECT count FROM rate_counters WHERE bucket = ?1 LIMIT 1",
-  GET_HB: "SELECT updated_at FROM heartbeats WHERE session_hash = ?1",
-  HB_CAN_ADMIT: `SELECT ${HB_ADMISSION} AS allowed`,
-  RENEW_HB: `UPDATE heartbeats SET pet_kind = ?1, updated_at = ?2
+  GET_HB: "SELECT updated_at FROM presence_heartbeats WHERE session_hash = ?1",
+  GET_HB_ADMISSION: "SELECT count FROM presence_admissions WHERE bucket = ?1",
+  RENEW_HB: `UPDATE presence_heartbeats SET pet_kind = ?1, updated_at = ?2
     WHERE session_hash = ?3 AND updated_at <= ?4 AND updated_at >= ?5 AND ${reservedAfter(5)}`,
-  REGISTER_HB: `INSERT INTO heartbeats (session_hash, source_hash, pet_kind, created_at, updated_at)
-    SELECT ?4, ?1, ?5, ?6, ?6 WHERE ${reservedAfter(7)} AND ${HB_ADMISSION}
-    ON CONFLICT(session_hash) DO UPDATE SET
-      source_hash = excluded.source_hash,
-      created_at = excluded.created_at,
-      pet_kind = excluded.pet_kind,
-      updated_at = excluded.updated_at
-    WHERE heartbeats.updated_at < ?7`,
-  HB_STATS: "SELECT pet_kind, COUNT(*) AS n FROM heartbeats WHERE updated_at >= ?1 GROUP BY pet_kind",
+  REGISTER_HB: `INSERT INTO presence_heartbeats (session_hash, pet_kind, updated_at)
+    SELECT ?1, ?2, ?3 WHERE ${reservedAfter(4)}
+    ON CONFLICT(session_hash) DO UPDATE SET pet_kind = excluded.pet_kind, updated_at = excluded.updated_at
+    WHERE presence_heartbeats.updated_at < ?4`,
+  ADD_HB_ADMISSION: `INSERT INTO presence_admissions (bucket, count)
+    SELECT ?1, 1 WHERE changes() = 1 AND ${reservedAfter(2)}
+    ON CONFLICT(bucket) DO UPDATE SET count = count + 1 WHERE count < ?2`,
+  HB_STATS: "SELECT pet_kind, COUNT(*) AS n FROM presence_heartbeats WHERE updated_at >= ?1 GROUP BY pet_kind",
   GET_BUDGET: "SELECT used FROM write_budget WHERE utc_day = ?1",
   RESERVE_WRITES: reserveWritesSql(),
-  RESERVE_HB_WRITES: reserveWritesSql(
-    "NOT EXISTS (SELECT 1 FROM heartbeats WHERE session_hash = ?5 AND updated_at > ?6)",
-  ),
+  RESERVE_HB_WRITES: reserveWritesSql(HB_FRESH),
+  RESERVE_NEW_HB_WRITES: reserveWritesSql(`${HB_FRESH}
+    AND coalesce((SELECT count FROM presence_admissions WHERE bucket = ?7), 0) < ?8`),
 };
 
 // Conservative billable row ceilings, including indexes (both sides of a re-key).
@@ -775,7 +778,8 @@ const ROW_COST = {
   ADOPT: 3, // vote row + time index; pets row
   REPORT: 7, // report row + time index; pets row + two status index re-keys
   RATE: 3, // counter row + timestamp re-key
-  HEARTBEAT: 5, // heartbeat row + source/created and timestamp re-keys
+  HEARTBEAT: 3, // heartbeat row + timestamp re-key
+  NEW_HEARTBEAT: 4, // same, plus one global time-bucket row
 };
 
 async function d1First(env, sql, params = []) {
@@ -844,17 +848,22 @@ async function budgetedBatch(env, budget, rowCost, statements, heartbeat) {
   const reserveParams = [budget.day, rowCost + 1, token, WRITE_BUDGET_HARD];
   // Reservation and guarded mutations commit together. When a batch cannot fit, its
   // last available budget row latches the day without granting any mutation.
+  const { sessionHash, renewBefore, admissionBucket } = heartbeat || {};
+  const reserve = heartbeat
+    ? (admissionBucket == null
+        ? env.DB.prepare(SQL.RESERVE_HB_WRITES).bind(...reserveParams, sessionHash, renewBefore)
+        : env.DB.prepare(SQL.RESERVE_NEW_HB_WRITES)
+            .bind(...reserveParams, sessionHash, renewBefore, admissionBucket, HB_NEW_GLOBAL_LIMIT))
+    : env.DB.prepare(SQL.RESERVE_WRITES).bind(...reserveParams);
   const [reserved, ...results] = await env.DB.batch([
-    heartbeat
-      ? env.DB.prepare(SQL.RESERVE_HB_WRITES).bind(...reserveParams, heartbeat.sessionHash, heartbeat.renewBefore)
-      : env.DB.prepare(SQL.RESERVE_WRITES).bind(...reserveParams),
-    ...statements.map(([sql, params]) => env.DB.prepare(sql).bind(...params, budget.day, token)),
+    reserve, ...statements.map(([sql, params]) => env.DB.prepare(sql).bind(...params, budget.day, token)),
   ]);
   const reservation = reserved.results?.[0];
-  // A concurrent heartbeat can win after the read-only preflight, without charging this batch.
+  // A concurrent heartbeat or a full admission bucket must not consume
+  // budget or latch unrelated Plaza writes. D1 serializes these guards.
   if (!reservation && heartbeat) {
-    const { sessionHash, renewBefore } = heartbeat;
     if (await getHeartbeatUpdatedAt(env, sessionHash, renewBefore) > renewBefore) return null;
+    if (admissionBucket != null && !(await allowNewHeartbeat(env, admissionBucket))) throw HB_NEW_LIMIT;
   }
   budget.used = Number(reservation?.used ?? WRITE_BUDGET_HARD);
   if (budget.used >= WRITE_BUDGET_HARD) await tripWriteBudget(env, budget);
@@ -1121,10 +1130,14 @@ async function getHeartbeatUpdatedAt(env, sessionHash, renewBefore) {
   return updatedAt;
 }
 
+async function allowNewHeartbeat(env, bucket) {
+  return (Number((await d1First(env, SQL.GET_HB_ADMISSION, [bucket]))?.count) || 0) < HB_NEW_GLOBAL_LIMIT;
+}
+
 async function handlePresenceHeartbeat(request, env, salt, budget) {
   const { body, error } = await readJsonBody(request, env);
   if (error) return error;
-  if (!isPlainRecord(body)) {
+  if (!isPlainRecord(body) || Object.keys(body).some((key) => key !== "sid" && key !== "petKind")) {
     return errorResponse(request, env, 400, "bad_request");
   }
   const sid = typeof body.sid === "string" ? body.sid.trim() : "";
@@ -1142,24 +1155,29 @@ async function handlePresenceHeartbeat(request, env, salt, budget) {
   if (updatedAt > renewBefore) return heartbeatSchedule(request, env, budget, true);
 
   const expiredBefore = budget.nowMs - HEARTBEAT_EXPIRY_MS;
-  const limited = () => errorResponse(request, env, 429, "rate_limited", { retryAfterSec: 3600 });
-  let statement;
-  if (updatedAt >= expiredBefore) {
-    statement = [SQL.RENEW_HB, [petKind, budget.nowMs, sessionHash, renewBefore, expiredBefore]];
-  } else {
-    const ip = request.headers.get("CF-Connecting-IP") || "";
-    const sourceHash = await saltedFingerprint(salt, budget.day, "source", ip);
-    const admission = [sourceHash, budget.nowMs - HB_NEW_SESSION_WINDOW_MS, HB_NEW_SESSION_LIMIT];
-    if (!(await d1First(env, SQL.HB_CAN_ADMIT, admission))?.allowed) {
-      // A concurrent new session with this SID might have filled the last slot.
-      return (await getHeartbeatUpdatedAt(env, sessionHash, renewBefore)) > renewBefore
-        ? heartbeatSchedule(request, env, budget, true)
-        : limited();
-    }
-    // Recheck admission inside the budgeted transaction for concurrent new IDs.
-    statement = [SQL.REGISTER_HB, [...admission, sessionHash, petKind, budget.nowMs, expiredBefore]];
+  const limited = () => errorResponse(request, env, 429, "rate_limited", { retryAfterSec: HB_NEW_GLOBAL_WINDOW_MS / 1000 });
+  const live = updatedAt >= expiredBefore;
+  const admissionBucket = live ? null : Math.floor(budget.nowMs / HB_NEW_GLOBAL_WINDOW_MS) * HB_NEW_GLOBAL_WINDOW_MS;
+  if (!live && !(await allowNewHeartbeat(env, admissionBucket))) {
+    // A concurrent request with this same SID may have used the last slot.
+    return (await getHeartbeatUpdatedAt(env, sessionHash, renewBefore)) > renewBefore
+      ? heartbeatSchedule(request, env, budget, true)
+      : limited();
   }
-  const results = await budgetedBatch(env, budget, ROW_COST.HEARTBEAT, [statement], { sessionHash, renewBefore });
+  const statements = live
+    ? [[SQL.RENEW_HB, [petKind, budget.nowMs, sessionHash, renewBefore, expiredBefore]]]
+    : [
+        [SQL.REGISTER_HB, [sessionHash, petKind, budget.nowMs, expiredBefore]],
+        [SQL.ADD_HB_ADMISSION, [admissionBucket, HB_NEW_GLOBAL_LIMIT]],
+      ];
+  let results;
+  try {
+    results = await budgetedBatch(env, budget, live ? ROW_COST.HEARTBEAT : ROW_COST.NEW_HEARTBEAT,
+      statements, { sessionHash, renewBefore, admissionBucket });
+  } catch (err) {
+    if (err === HB_NEW_LIMIT) return limited();
+    throw err;
+  }
   if (!results) return heartbeatSchedule(request, env, budget, true);
   if (results[0].meta.changes === 0) return limited();
   rememberHeartbeat(env, sessionHash, budget.nowMs);
@@ -1213,7 +1231,8 @@ const GC_LIMIT = 256;
 async function cleanExpiredRows(env, budget) {
   const stale = budget.nowMs - 48 * 3600 * 1000;
   const cleanup = [
-    ["heartbeats", "session_hash", "updated_at", budget.nowMs - HEARTBEAT_EXPIRY_MS, 3],
+    ["presence_heartbeats", "session_hash", "updated_at", budget.nowMs - HEARTBEAT_EXPIRY_MS, 2],
+    ["presence_admissions", "bucket", "bucket", budget.nowMs - HB_ADMISSION_EXPIRY_MS, 1],
     ["pet_votes", "pet_code, kind, voter_hash", "created_at", stale, 2],
     ["pet_reports", "pet_code, window_day, voter_hash", "created_at", stale, 2],
     ["rate_counters", "bucket", "updated_at", stale, 2],

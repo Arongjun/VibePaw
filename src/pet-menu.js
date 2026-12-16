@@ -12,7 +12,8 @@ import { isUpdateInfoError } from "./updater-scheduler.js";
 import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, resolveBootPetSelection } from "./default-pet.js";
 import { syncShortcutHints } from "./shortcut-hints.js";
-import { createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL } from "./presence-ui.js";
+import { getSafeLocalStorage } from "./safe-storage.js";
+import { consumeLegacyPresenceReminder, createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL, stopLegacyPresenceReminders } from "./presence-ui.js";
 
 const T = window.__TAURI__;
 let pendingRequests = 0;
@@ -129,6 +130,8 @@ async function refreshAgentApiStatus() {
 
 const presenceBtnEl = document.getElementById("menu-presence");
 const presenceNoticeEl = document.getElementById("menu-presence-notice");
+const presenceReminderEl = document.getElementById("menu-presence-reminder");
+let presenceReminderRequest = 0;
 let presenceEnabled = false;
 let presencePersistError = false;
 
@@ -144,18 +147,19 @@ function renderPresenceSettings(st) {
   if (typeof st?.enabled !== "boolean") return;
   presenceEnabled = isPresenceEnabled(st);
   presencePersistError = !!st.persistError;
+  if (st.legacyPending !== true || st.persistError) hidePresencePreferenceReminder();
   presenceBtnEl?.classList.toggle("on", presenceEnabled);
   presenceBtnEl?.setAttribute("aria-checked", String(presenceEnabled));
 
   if (presencePersistError) showPresenceSaveError(false, true);
-  else if (presenceNoticeEl && st.noticeAcked === false) {
-    presenceNoticeEl.textContent = "开启后，" + PRESENCE_DETAILS;
-    presenceNoticeEl.hidden = false;
-    syncMenuHeight();
-  } else if (presenceNoticeEl && !presenceNoticeEl.hidden) {
-    presenceNoticeEl.hidden = true;
-    presenceNoticeEl.replaceChildren();
-    syncMenuHeight();
+  else if (presenceNoticeEl) {
+    const note = PRESENCE_DETAILS;
+    if (presenceNoticeEl.hidden || presenceNoticeEl.textContent !== note) {
+      presenceNoticeEl.replaceChildren();
+      presenceNoticeEl.textContent = note;
+      presenceNoticeEl.hidden = false;
+      syncMenuHeight();
+    }
   }
 }
 
@@ -177,6 +181,46 @@ async function refreshPresenceStatus() {
   try {
     renderPresenceSettings(await invoke("get_presence_settings"));
   } catch {}
+}
+
+function hidePresencePreferenceReminder() {
+  presenceReminderRequest++;
+  if (!presenceReminderEl || presenceReminderEl.hidden) return;
+  presenceReminderEl.hidden = true;
+  presenceReminderEl.replaceChildren();
+  syncMenuHeight();
+}
+
+async function maybePresenceReminderInPreferences() {
+  if (!T || !moreOpen || !presenceReminderEl || lastState?.presenceReminderReady === false) return;
+  const request = ++presenceReminderRequest;
+  const st = await invoke("get_presence_settings").catch(() => null);
+  if (!moreOpen || document.hidden || request !== presenceReminderRequest) return;
+  const storage = getSafeLocalStorage();
+  if (!consumeLegacyPresenceReminder(st, storage, { now: Date.now() })) return;
+
+  const copy = document.createElement("span");
+  copy.textContent = "愿意自愿加入官网的宠物陪伴会话统计吗？不影响本地使用。";
+  const actions = document.createElement("div");
+  actions.className = "menu-presence-reminder-actions";
+  const action = (label, fn) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", fn);
+    actions.append(button);
+  };
+  const choose = (enabled) => {
+    stopLegacyPresenceReminders(storage);
+    hidePresencePreferenceReminder();
+    return savePresenceEnabled(enabled);
+  };
+  action("开启计数", () => choose(true));
+  action("暂不开启", hidePresencePreferenceReminder);
+  action("不再提醒", () => choose(false));
+  presenceReminderEl.replaceChildren(copy, actions);
+  presenceReminderEl.hidden = false;
+  syncMenuHeight();
 }
 
 async function copyAgentPromptSafe() {
@@ -276,6 +320,7 @@ function setMoreOpen(open) {
   moreOpen = !!open;
   if (menuMoreEl) menuMoreEl.hidden = !moreOpen;
   if (moreBtn) moreBtn.setAttribute("aria-expanded", String(moreOpen));
+  if (!moreOpen) hidePresencePreferenceReminder();
 }
 
 function setAiDrawerOpen(open) {
@@ -462,7 +507,7 @@ function applyState(st) {
   applyActivePetMenuTheme(st);
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.9.7"}`;
+    verEl.textContent = `v${st.appVersion || "1.9.8"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
     verEl.title = st.updateInfo?.available && st.updateInfo?.version
       ? `发现新版本 v${st.updateInfo.version}，点击立即升级`
@@ -871,6 +916,7 @@ menuEl.addEventListener("click", async (e) => {
   }
   if (act === "toggle-more") {
     setMoreOpen(!moreOpen);
+    if (moreOpen && e.isTrusted) void maybePresenceReminderInPreferences();
     syncMenuHeight();
     invoke("dispatch_pet_menu_action", { payload: { act: "toggle-more", open: moreOpen } }).catch(() => {});
     return;

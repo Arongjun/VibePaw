@@ -11,7 +11,8 @@ import worker, {
   ALLOWED_PET_KINDS,
   FREE_TIER_DAILY_WRITES,
   HB_MIN_RENEW_SEC,
-  HB_NEW_SESSION_LIMIT,
+  HB_NEW_GLOBAL_LIMIT,
+  HB_NEW_GLOBAL_WINDOW_MS,
   HB_PAUSE_SEC,
   MAX_BLUEPRINT_BYTES,
   MAX_REQUEST_BODY_BYTES,
@@ -30,6 +31,8 @@ const corpus = JSON.parse(
   readFileSync(new URL("./agent-malicious-corpus.json", import.meta.url), "utf8"),
 );
 const migration = readFileSync(new URL("../workers/vibepaw-api/migrations/0001_init.sql", import.meta.url), "utf8");
+const presenceMigration = readFileSync(new URL("../workers/vibepaw-api/migrations/0002_presence_no_source.sql", import.meta.url), "utf8");
+const retireLegacy = readFileSync(new URL("../workers/vibepaw-api/ops/retire-legacy-presence.sql", import.meta.url), "utf8");
 const databases = [];
 after(() => {
   for (const db of databases) db.close();
@@ -40,8 +43,8 @@ after(() => {
 function createSqliteD1() {
   const db = new DatabaseSync(":memory:");
   databases.push(db);
-  db.exec(migration);
-  const tableNames = ["pets", "pet_votes", "pet_reports", "heartbeats", "rate_counters", "write_budget"];
+  db.exec(migration + presenceMigration);
+  const tableNames = ["pets", "pet_votes", "pet_reports", "presence_heartbeats", "presence_admissions", "rate_counters", "write_budget"];
   const queries = [];
   let rowsWritten = 0;
   let writeAttempts = 0;
@@ -572,36 +575,36 @@ test("presence hb: whitelist petKind/sid validation, heartbeat upsert, nextSec w
   const body = await res.json();
   assert.equal(body.ok, true);
   assert.ok(body.nextSec >= 1800 && body.nextSec <= 3600, `nextSec ${body.nextSec} outside 30-60m window`);
-  assert.equal(env.DB.tables.heartbeats.length, 1);
-  const row = env.DB.tables.heartbeats[0];
+  assert.equal(env.DB.tables.presence_heartbeats.length, 1);
+  const row = env.DB.tables.presence_heartbeats[0];
   const fingerprint = (scope, value) =>
     createHash("sha256").update(`${env.VOTER_SALT}:${utcDay(nowMs)}:${scope}:${value}`).digest("hex");
   assert.equal(row.pet_kind, "capybara");
   assert.equal(row.session_hash, fingerprint("sid", sid));
-  assert.equal(row.source_hash, fingerprint("source", ip));
+  assert.deepEqual(Object.keys(row).sort(), ["pet_kind", "session_hash", "updated_at"]);
   const serializedParams = JSON.stringify(env.DB.queries.map(({ params }) => params));
-  assert.ok(!serializedParams.includes(ip) && !serializedParams.includes(sid));
+  assert.ok(!serializedParams.includes(ip) && !serializedParams.includes(sid) && !serializedParams.includes(fingerprint("source", ip)));
 
   for (const bad of [
     { sid: "short", petKind: "cat" },
     { sid: sid, petKind: "my-own-pet-name" },
     { sid: sid, petKind: "<script>" },
     { sid: sid, petKind: "" },
+    { sid: sid, petKind: "cat", ip },
     { sid: "", petKind: "cat" },
   ]) {
     const r = await worker.fetch(req("/api/v1/presence/hb", { method: "POST", body: bad }), env, ctx);
     assert.equal(r.status, 400, `hb ${JSON.stringify(bad)} must be 400`);
   }
-  assert.equal(env.DB.tables.heartbeats.length, 1, "rejected hbs must never write rows");
+  assert.equal(env.DB.tables.presence_heartbeats.length, 1, "rejected hbs must never write rows");
   assert.ok(ALLOWED_PET_KINDS.includes("custom"));
 
   nowMs += 60_000;
   assert.equal((await heartbeat(env, sid, ip)).status, 200);
-  const next = env.DB.tables.heartbeats.find((hb) => hb.updated_at === nowMs);
+  const next = env.DB.tables.presence_heartbeats.find((hb) => hb.updated_at === nowMs);
   assert.equal(next.session_hash, fingerprint("sid", sid));
   assert.notEqual(next.session_hash, row.session_hash);
-  assert.equal(next.source_hash, fingerprint("source", ip));
-  assert.notEqual(next.source_hash, row.source_hash);
+  assert.deepEqual(Object.keys(next).sort(), ["pet_kind", "session_hash", "updated_at"]);
 });
 
 test("100 early renewals perform zero D1 writes or budget reservations before plaza publish and report", async () => {
@@ -610,7 +613,7 @@ test("100 early renewals perform zero D1 writes or budget reservations before pl
   const ip = "192.0.2.43";
   env.DB.seed("INSERT INTO write_budget VALUES (?, ?, ?)", utcDay(env.now()), WRITE_BUDGET_HARD - 64, null);
   assert.equal((await heartbeat(env, sid, ip)).status, 200);
-  const original = env.DB.tables.heartbeats[0];
+  const original = env.DB.tables.presence_heartbeats[0];
   const { writeAttempts, rowsWritten } = env.DB;
   const used = env.DB.tables.write_budget[0].used;
   const queriesBefore = env.DB.queries.length;
@@ -628,9 +631,9 @@ test("100 early renewals perform zero D1 writes or budget reservations before pl
   assert.equal(env.DB.writeAttempts - writeAttempts, 0);
   assert.equal(env.DB.rowsWritten - rowsWritten, 0);
   assert.equal(env.DB.tables.write_budget[0].used - used, 0);
-  assert.deepEqual(env.DB.tables.heartbeats, [original]);
+  assert.deepEqual(env.DB.tables.presence_heartbeats, [original]);
   assert.equal(env.DB.queries.slice(queriesBefore).filter(({ sql }) =>
-    sql.startsWith("SELECT updated_at FROM heartbeats WHERE session_hash =")).length, 1);
+    sql.startsWith("SELECT updated_at FROM presence_heartbeats WHERE session_hash =")).length, 1);
 
   const published = await publishPet(env, {}, { "CF-Connecting-IP": ip });
   assert.equal(published.status, 201);
@@ -650,7 +653,6 @@ test("concurrent due renewals pass preflight but commit only one heartbeat and b
   assert.equal((await heartbeat(env, sid, ip)).status, 200);
   const used = env.DB.tables.write_budget[0].used;
   const { rowsWritten } = env.DB;
-  const initialAt = nowMs;
 
   nowMs += HB_MIN_RENEW_SEC * 1000 - 1;
   assert.equal((await (await heartbeat(env, sid, ip)).json()).deduped, true);
@@ -674,40 +676,77 @@ test("concurrent due renewals pass preflight but commit only one heartbeat and b
   assert.equal(bodies.filter((body) => body.deduped === true).length, 1);
   assert.equal(pending, 2);
   assert.equal(env.DB.rowsWritten - rowsWritten, 2);
-  assert.equal(env.DB.tables.write_budget[0].used - used, used);
-  assert.equal(env.DB.tables.heartbeats[0].created_at, initialAt);
-  assert.equal(env.DB.tables.heartbeats[0].updated_at, nowMs);
-  assert.equal(env.DB.tables.heartbeats[0].pet_kind, ["custom", "dimo"][winner]);
+  assert.equal(env.DB.tables.write_budget[0].used - used, 4, "single update/index reseating plus budget row");
+  assert.equal(env.DB.tables.presence_heartbeats[0].updated_at, nowMs);
+  assert.equal(env.DB.tables.presence_heartbeats[0].pet_kind, ["custom", "dimo"][winner]);
 });
 
-test("one source cannot inflate active sessions with concurrent fresh SIDs; renewals still work", async () => {
+test("global admission is atomic across sources, keeps renewals, and never reads client IP", async () => {
   let nowMs = Date.UTC(2026, 11, 10, 10);
   const env = createEnv({ now: () => nowMs });
-  const ip = "192.0.2.51";
-  const sids = Array.from({ length: HB_NEW_SESSION_LIMIT + 4 }, (_, i) => i.toString(16).padStart(32, "0"));
-  const responses = await Promise.all(sids.map((sid) => heartbeat(env, sid, ip)));
-  assert.equal(responses.filter((res) => res.status === 200).length, HB_NEW_SESSION_LIMIT);
+  const bucket = () => Math.floor(nowMs / HB_NEW_GLOBAL_WINDOW_MS) * HB_NEW_GLOBAL_WINDOW_MS;
+  env.DB.seed("INSERT INTO presence_admissions VALUES (?, ?)", bucket(), HB_NEW_GLOBAL_LIMIT - 2);
+  const sids = Array.from({ length: 6 }, (_, i) => i.toString(16).padStart(32, "0"));
+  function request(sid, ip, petKind="cat") {
+    const r = req("/api/v1/presence/hb", { method: "POST", headers: {"CF-Connecting-IP": ip}, body: { sid, petKind } });
+    const get = r.headers.get.bind(r.headers);
+    r.headers.get = (name) => {
+      assert.notEqual(name.toLowerCase(), "cf-connecting-ip");
+      return get(name);
+    };
+    return worker.fetch(r, env, ctx);
+  }
+  const responses = await Promise.all(sids.map((sid, i) => request(sid, "192.0.2."+i)));
+  assert.equal(responses.filter((res) => res.status === 200).length, 2);
   assert.equal(responses.filter((res) => res.status === 429).length, 4);
-  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
+  assert.equal(env.DB.tables.presence_heartbeats.length, 2);
+  assert.equal(env.DB.tables.presence_admissions[0].count, HB_NEW_GLOBAL_LIMIT);
+  assert.equal(env.DB.tables.write_budget[0].used, 10, "losing admissions must not consume the hard write budget");
+  assert.equal(env.STATS_KV.store.has("cb:tripped:"+utcDay(nowMs)), false);
 
   const before = env.DB.writeAttempts;
   const rejected = sids[responses.findIndex((res) => res.status === 429)];
-  assert.equal((await heartbeat(env, rejected, ip)).status, 429);
+  assert.equal((await request(rejected, "192.0.2.52")).status, 429);
   assert.equal(env.DB.writeAttempts - before, 0, "known over-limit requests should not reserve writes");
-  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
 
   const active = sids[responses.findIndex((res) => res.status === 200)];
   nowMs += HB_MIN_RENEW_SEC * 1000;
-  assert.equal((await heartbeat(env, active, ip, "custom")).status, 200);
-  assert.equal(env.DB.tables.heartbeats.length, HB_NEW_SESSION_LIMIT);
-  const renewed = env.DB.tables.heartbeats.find((row) => row.pet_kind === "custom");
+  env.DB.seed("INSERT INTO presence_admissions VALUES (?, ?)", bucket(), HB_NEW_GLOBAL_LIMIT);
+  assert.equal((await request(active, "192.0.2.54", "custom")).status, 200);
+  const renewed = env.DB.tables.presence_heartbeats.find((row) => row.pet_kind === "custom");
   assert.equal(renewed.updated_at, nowMs);
-  assert.equal(renewed.created_at, nowMs - HB_MIN_RENEW_SEC * 1000);
   const stats = await runScheduled(env);
-  assert.equal(stats.onlineCount, HB_NEW_SESSION_LIMIT);
-  assert.equal((await heartbeat(env, rejected, "192.0.2.52")).status, 200);
-  nowMs += 60 * 60_000;
-  assert.equal((await heartbeat(env, "f".repeat(32), ip)).status, 200, "the rolling new-session window reopens");
+  assert.equal(stats.onlineCount, 2);
+  assert.equal(stats.byPet.custom, 1);
+  assert.equal((await request(rejected, "192.0.2.52")).status, 429);
+  nowMs += HB_NEW_GLOBAL_WINDOW_MS;
+  assert.equal((await request(rejected, "192.0.2.52")).status, 200, "global admission reopens in the next window");
+});
+
+test("migration keeps only recent session hashes, pet kind and time; explicit cutover removes legacy hashes", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(migration);
+    const ins = db.prepare("INSERT INTO heartbeats VALUES (?, ?, ?, ?, ?)");
+    const now = Date.now();
+    ins.run("fresh", "never-copy-this-source-hash", "naiwa", now-180000, now-60000);
+    ins.run("stale", "never-copy-old-source-hash", "capybara", now-6000000, now-6000000);
+    db.exec(presenceMigration);
+    db.exec(presenceMigration);
+    assert.deepEqual(db.prepare("PRAGMA table_info(presence_heartbeats)").all().map(r=>r.name), ["session_hash","pet_kind","updated_at"]);
+    const rows = db.prepare("SELECT * FROM presence_heartbeats").all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].session_hash, "fresh");
+    assert.equal(rows[0].pet_kind, "naiwa");
+    assert.equal(rows[0].updated_at, now-60000);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM heartbeats").get().n, 2, "old worker remains compatible only during preparation");
+    db.exec(retireLegacy);
+    db.exec(retireLegacy);
+    assert.throws(()=>db.prepare("SELECT * FROM heartbeats"), /no such table/);
+    assert.deepEqual(db.prepare("SELECT * FROM presence_heartbeats").all(), rows);
+  } finally {
+    db.close();
+  }
 });
 
 test("cron accounts for every stale table cleanup and publishes KV-only active session estimates", async () => {
@@ -729,7 +768,7 @@ test("cron accounts for every stale table cleanup and publishes KV-only active s
   // A retained but inactive heartbeat, plus one row to prune from each cleanup table.
   for (const [sid, kind, age] of [["stale1", "cat", 100], ["old2", "dimo", 70]]) {
     const at = nowMs - age * 60_000;
-    env.DB.seed("INSERT INTO heartbeats VALUES (?, ?, ?, ?, ?)", sid, "source", kind, at, at);
+    env.DB.seed("INSERT INTO presence_heartbeats VALUES (?, ?, ?)", sid, kind, at);
   }
   const stale = nowMs - 49 * 3600_000;
   env.DB.seed("INSERT INTO pet_votes VALUES (?, ?, ?, ?)", "VP-AAAAAA", "like", "voter", stale);
@@ -741,12 +780,12 @@ test("cron accounts for every stale table cleanup and publishes KV-only active s
   const writtenBefore = env.DB.rowsWritten;
 
   const payload = await runScheduled(env);
-  assert.equal(env.DB.tables.heartbeats.length, 4, "cron must GC the >90min stale row");
+  assert.equal(env.DB.tables.presence_heartbeats.length, 4, "cron must GC the >90min stale row");
   for (const table of ["pet_votes", "pet_reports", "rate_counters"]) assert.equal(env.DB.tables[table].length, 0);
   assert.equal(env.DB.tables.write_budget.length, 1);
   const written = env.DB.rowsWritten - writtenBefore;
   assert.equal(written, 10, "five deletes and five accounting writes");
-  assert.ok(readBudget() - usedBefore >= written + 5, "deletes also charge affected secondary indexes");
+  assert.ok(readBudget() - usedBefore >= written + 4, "deletes also charge affected secondary indexes");
   assert.equal(payload.onlineCount, 3, "only last-65min distinct sessions count");
   assert.equal(payload.byPet.capybara, 1);
   assert.equal(payload.byPet.cat, 1);
@@ -774,7 +813,7 @@ test("50% circuit breaker pauses every write route with zero further D1 writes, 
   assert.equal(body.degraded, true);
   assert.equal(body.nextSec, 3600);
   assert.equal(body.sampleRate, 0.25);
-  assert.equal(env.DB.tables.heartbeats.length, 1, "degraded still writes heartbeat");
+  assert.equal(env.DB.tables.presence_heartbeats.length, 1, "degraded still writes heartbeat");
 
   const paused = { ok: true, pauseSec: HB_PAUSE_SEC, degraded: true };
   const heartbeatCharge = env.DB.tables.write_budget[0].used - WRITE_BUDGET_DEGRADE;
@@ -785,7 +824,7 @@ test("50% circuit breaker pauses every write route with zero further D1 writes, 
   assert.equal(env.DB.tables.write_budget[0].used, FREE_TIER_DAILY_WRITES * 0.5);
   assert.equal(env.STATS_KV.store.get(`cb:tripped:${day}`), "1");
   const stale = nowMs - 48 * 3600_000;
-  env.DB.seed("INSERT INTO heartbeats VALUES (?, ?, ?, ?, ?)", "stale", "source", "cat", stale, stale);
+  env.DB.seed("INSERT INTO presence_heartbeats VALUES (?, ?, ?)", "stale", "cat", stale);
 
   const { rowsWritten, writeAttempts } = env.DB;
   const readBefore = env.DB.queries.length;
@@ -805,7 +844,7 @@ test("50% circuit breaker pauses every write route with zero further D1 writes, 
   assert.equal(env.STATS_KV.gets.at(-1), `cb:tripped:${day}`);
   assert.equal(env.DB.queries.length - readBefore, 0, "a cold isolate uses the KV marker");
   assert.equal((await runScheduled(env)).degraded, true);
-  assert.equal(env.DB.tables.heartbeats.length, 3, "no heartbeat inserts or stale-row deletes while paused");
+  assert.equal(env.DB.tables.presence_heartbeats.length, 3, "no heartbeat inserts or stale-row deletes while paused");
   assert.equal(env.DB.writeAttempts - writeAttempts, 0);
   assert.equal(env.DB.rowsWritten - rowsWritten, 0);
 });
@@ -825,7 +864,7 @@ test("an insufficient remaining budget latches atomically across isolates with s
   assert.equal(results[2].status, 503);
   assert.equal(env.DB.rowsWritten, 1, "only the final budget latch may write");
   assert.equal(env.DB.tables.write_budget[0].used, WRITE_BUDGET_HARD);
-  assert.equal(env.DB.tables.heartbeats.length, 0);
+  assert.equal(env.DB.tables.presence_heartbeats.length, 0);
   assert.equal(env.DB.tables.rate_counters.length, 0);
   const before = env.DB.writeAttempts;
   assert.equal((await publishPet(stale())).status, 503);

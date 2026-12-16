@@ -2,7 +2,47 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 export const PRESENCE_RETRY_LABEL = "重试保存";
-export const PRESENCE_DETAILS = "每 30–60 分钟仅发送临时随机编号和宠种，不含按键或作品。";
+export const PRESENCE_DETAILS = "官网按宠物显示参与统计的在线会话。开启后联网发送临时会话编号和宠物类型，不发送按键或作品。";
+
+const LEGACY_REMINDER_KEY = "vibepaw.presence.legacy-reminder.v1";
+export const PRESENCE_REMIND_AFTER_MS = 72 * 60 * 60 * 1000;
+
+function readLegacyReminder(state, storage) {
+  if (state?.legacyPending !== true || state.enabled !== false || state.noticeAcked !== false ||
+      state.persistError || !storage) return null;
+  try {
+    const raw = storage.getItem(LEGACY_REMINDER_KEY);
+    if (raw === null) return { shown: 0, dueAt: 0 };
+    const saved = JSON.parse(raw);
+    // Malformed, already stopped, or old one-shot records fail quiet.
+    if (saved?.shown !== 1 || !Number.isSafeInteger(saved.at) || saved.at < 0 ||
+        !Number.isSafeInteger(saved.at + PRESENCE_REMIND_AFTER_MS)) return null;
+    return { shown: 1, dueAt: saved.at + PRESENCE_REMIND_AFTER_MS };
+  } catch {
+    return null;
+  }
+}
+
+export function legacyPresenceReminderDueAt(state, storage) {
+  return readLegacyReminder(state, storage)?.dueAt ?? null;
+}
+
+// No system timers or network. Verify the bounded local receipt before display.
+export function consumeLegacyPresenceReminder(state, storage, { initialOnly = false, now = Date.now() } = {}) {
+  const rec = readLegacyReminder(state, storage);
+  if (!rec || !Number.isSafeInteger(now) || now < rec.dueAt || (initialOnly && rec.shown !== 0)) return false;
+  try {
+    const next = JSON.stringify({ shown: rec.shown + 1, at: now });
+    storage.setItem(LEGACY_REMINDER_KEY, next);
+    return storage.getItem(LEGACY_REMINDER_KEY) === next;
+  } catch {
+    return false;
+  }
+}
+
+export function stopLegacyPresenceReminders(storage) {
+  try { storage?.setItem(LEGACY_REMINDER_KEY, JSON.stringify({ stopped: true })); } catch {}
+}
 
 export function isPresenceEnabled(state) {
   return state?.enabled === true && state.noticeAcked === true && !state.persistError;
@@ -13,7 +53,7 @@ export function presenceSaveErrorText(enabled, persistError) {
   return enabled ? "无法确认计数是否已开启" : "未能确认已停发，请重试保存";
 }
 
-// Call only from an explicit consent button or the labeled preference switch.
+// Call only from the labeled online-counting preference switch or its explicit retry.
 export function createPresenceSaver(invoke, { onSaved, onFailure }) {
   let saving = false;
   let optOutQueued = false;
@@ -26,12 +66,8 @@ export function createPresenceSaver(invoke, { onSaved, onFailure }) {
     try {
       let state;
       try {
-        // Opt-out acknowledges the notice in the same atomic save. For first-time opt-in
-        // the native gate requires a separate, persisted acknowledgment before sending.
-        state = await invoke("set_presence_enabled", { enabled, ackNotice: !enabled });
-        if (enabled && !optOutQueued && state?.enabled === true && state.noticeAcked === false) {
-          state = await invoke("ack_presence_notice");
-        }
+        // The explicit switch click is one atomic consent/opt-out save.
+        state = await invoke("set_presence_enabled", { enabled });
       } catch (err) {
         const persistError = !enabled && String(err?.message ?? err).startsWith("presence_disable_not_saved:");
         onFailure(enabled, persistError);

@@ -171,7 +171,7 @@ Input reactions run locally. VibePaw does not upload keystrokes or pet designs b
   <sub>Privacy example: key feedback pauses when secure input is recognized. Not every input field can be detected.</sub>
 </p>
 
-Update checks and Plaza actions use the network. Once you acknowledge the first-run notice, the anonymous counter sends a random per-launch session ID and pet type if enabled. Turn it off in **偏好与工具 → 匿名陪伴计数**. [Security details and private reporting](SECURITY.md)
+Today’s activity is counted locally without online permission. Update checks and Plaza actions use the network. New installs leave the website’s anonymous online counter off without a startup prompt. An unfinished previous choice may get an optional reminder and at most one follow-up at least 72 hours later; ignoring it leaves sharing off. Opt in or turn it off anytime in **偏好与工具 → 匿名在线计数（联网）**. If enabled, it sends only a temporary per-launch random session ID and pet type. [Security details and private reporting](SECURITY.md)
 
 - **Convenience:** Under **偏好与工具**, opt in to silent launch at login (macOS LaunchAgent or Windows Run). The bottom of the control panel lets you check for updates. In-app signature verification is separate from the OS trust check for a downloaded installer.
 - **Data sources:** For example, Orca session files, Codex usage and WorkBuddy credit snapshots. Local observations are not provider balances. See the [source and capability matrix](guides/usage.en.md#local-ai-data-sources).

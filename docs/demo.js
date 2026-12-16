@@ -68,7 +68,7 @@ const I18N = {
     guideWinter: "让桌面下雪",
     guideWinterText: "打开「冬日飘雪」，等窗沿积起雪，晃一晃窗口。到「玩雪」里试试圣诞夜邮。外接屏飘雪默认关闭。",
     privacyTitle: "桌宠会上传我的输入吗？",
-    privacyText: "按键和 AI 用量默认不上传。检查更新、发布或领养广场作品会联网。匿名在线统计需先确认提示，也可在设置里关闭。",
+    privacyText: "按键和 AI 用量默认不上传。检查更新、发布或领养广场作品会联网。匿名在线统计默认关闭；可在应用设置中自行开启或关闭。",
     privacyLink: "查看隐私说明",
     guideHelp: "反馈问题",
     mobileMenu: "导航",
@@ -284,10 +284,10 @@ const I18N = {
     altPeek: "贴边躲猫猫探头的水豚噜噜",
     altReport: "VibePaw 今日多维编码与陪伴战报预览",
     presenceCustomKind: "自创宠",
-    presenceLead: (n) => ["约 ", String(n), " 组桌角陪伴进行中"],
+    presenceLead: (n) => ["约 ", String(n), " 个参与统计的在线会话"],
     presenceEst: "估算",
     presencePlazaLink: "逛逛广场 ↗",
-    presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
+    presenceTitle: "参与统计的在线会话，按宠物估算，不是全部用户或独立用户人数",
   },
   en: {
     pageTitle: "VibePaw · An interactive 3D desktop pet for Windows and macOS",
@@ -304,7 +304,7 @@ const I18N = {
     guideWinter: "Let it snow",
     guideWinterText: "Turn on Winter Snow. Shake a snowy window or try the holiday mail run under Snow Play. Snow on an external display is off by default.",
     privacyTitle: "What leaves my computer?",
-    privacyText: "Keystrokes and AI usage stay on your computer by default. Updates and publishing or adopting pets use the network. Anonymous presence starts only after acknowledgment and can be switched off.",
+    privacyText: "Keystrokes and AI usage stay on your computer by default. Updates and publishing or adopting pets use the network. Anonymous online counting is off by default and can be enabled or disabled in the app’s settings.",
     privacyLink: "Read the privacy policy",
     guideHelp: "Report an issue",
     mobileMenu: "Menu",
@@ -520,10 +520,10 @@ const I18N = {
     altPeek: "Capybara Lulu peeking from the screen edge",
     altReport: "VibePaw daily coding and companion report preview",
     presenceCustomKind: "Custom",
-    presenceLead: (n) => ["~", String(n), " active desk sessions"],
+    presenceLead: (n) => ["~", String(n), " participating online sessions"],
     presenceEst: "est.",
     presencePlazaLink: "Browse Plaza ↗",
-    presenceTitle: "Estimate: active companion sessions counted from anonymous short-lived random tickets, not an exact head count",
+    presenceTitle: "Estimate: participating online sessions by pet, not all or unique users",
   },
 };
 
@@ -1984,7 +1984,7 @@ function renderInlineReportPoster() {
     skin: skinObj,
     petCanvas: petImg,
     themeName: S.customTheme?.name || "",
-    appVersion: "1.9.7",
+    appVersion: "1.9.8",
     posterTheme: posterThemeMode,
   });
   lastReportFilename = `VibePaw-Report-${snap.date}.png`;

@@ -10,10 +10,16 @@ const MAX_AGE: Duration = Duration::from_millis(150);
 const MAX_HOLD: Duration = Duration::from_secs(8);
 const MAX_APPROACH: Duration = Duration::from_millis(1500);
 const MAX_STEP: f64 = 96.0;
+// An unstacked ball can reach 28 CSS px in radius. Only a press in this
+// bottom strip can originate a gesture. A held ball can travel higher.
+const BALL_DIAMETER: f64 = 56.;
+const LIFT: f64 = 3. * BALL_DIAMETER;
+#[cfg(target_os = "windows")]
+const ACTIVATE: Duration = Duration::from_millis(250);
 
 // Cheap interest filter only. The input hook never waits for the sampler.
 // Recheck the real geometry twice on the worker, including after UIA/WindowServer.
-static LANE: Mutex<Option<SnowRect>> = Mutex::new(None);
+static LANE: Mutex<Option<(SnowRect, f64)>> = Mutex::new(None);
 
 pub(super) fn set_lane(inner: Option<&Inner>) {
     let lane = inner.and_then(|i| {
@@ -25,24 +31,30 @@ pub(super) fn set_lane(inner: Option<&Inner>) {
             (host.phys_x, host.phys_y, host.scale)
         };
         let h = height(i);
-        Some(SnowRect {
+        Some((SnowRect {
             x: x + d.x * k,
             y: y + (d.y - h) * k,
             w: d.w * k,
             h: h * k,
-        })
+        }, (LIFT - h) * k))
     });
     *LANE.lock().unwrap_or_else(|e| e.into_inner()) = lane;
 }
 
-pub(super) fn interested(x: f64, y: f64) -> bool {
+pub(super) fn interested(x: f64, y: f64, moving: bool) -> bool {
     LANE.try_lock()
         .ok()
-        .is_some_and(|v| v.is_some_and(|r| r.contains(x, y)))
+        .is_some_and(|v| v.is_some_and(|(mut r, extra)| {
+            if moving {
+                r.y -= extra;
+                r.h += extra;
+            }
+            r.contains(x, y)
+        }))
 }
 
 fn height(i: &Inner) -> f64 {
-    (i.config.drift_depth * 0.85).max(10.).min(64.)
+    (i.config.drift_depth * 0.85).max(BALL_DIAMETER).min(64.)
 }
 
 // Capability, not a hit test: panel hints must not promise direct play
@@ -104,9 +116,9 @@ fn clear(i: &Inner, d: &SnowDockDto, a: Point, b: Point) -> bool {
     l >= d.x + inset
         && r < d.x + d.w - inset
         && r - l <= MAX_STEP
-        && t >= d.y - height(i)
+        && t >= d.y - LIFT
         && u < d.y
-        && u - t <= 12.
+        && u - t <= 36.
         && !sample
             .interaction_exclusions
             .iter()
@@ -140,6 +152,8 @@ struct Gesture {
     last: Point,
     pending: Option<(Point, TrailInput)>,
     down: TrailInput,
+    #[cfg(target_os = "windows")]
+    handoff: Option<dock_handoff::Handoff>,
 }
 
 #[derive(Default)]
@@ -147,6 +161,45 @@ pub(super) struct Bank {
     pub(super) sampled: Option<Instant>,
     serial: u64,
     held: Option<Gesture>,
+}
+
+impl Gesture {
+    #[cfg(target_os = "windows")]
+    fn awaiting_scan(self, now: Instant) -> bool {
+        self.handoff.is_some_and(|h| !h.scanned())
+            && now.saturating_duration_since(self.down.captured) <= ACTIVATE
+    }
+
+    #[cfg(target_os = "windows")]
+    fn verifying_handoff(self, sampled: Foreground) -> bool {
+        self.handoff.is_some_and(|h| h.verified(sampled, crate::input::dock_foreground_snapshot()))
+    }
+}
+
+impl Bank {
+    #[cfg(target_os = "windows")]
+    pub(super) fn accept_activation(&mut self, fg: Foreground, now: Instant) -> bool {
+        let Some(g) = self.held.as_mut().filter(|g| g.awaiting_scan(now)) else { return false };
+        // A scan can precede the final focused-control notification; it cannot
+        // rebase the press. Commit only once an actual move passes every guard.
+        g.handoff.as_mut().is_some_and(|h| h.accept_scan(fg))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub(super) fn accept_activation(&mut self, _: Foreground, _: Instant) -> bool { false }
+}
+
+// The release commits only the last approved position, not a new coordinate.
+// An escape, blur, exclusion, privacy transition or lost button only cancels.
+pub(super) fn finish(i: &Inner, privacy: &TrailPrivacy<'_>, x: f64, y: f64, now: Instant) {
+    let Some(g) = i.bank.held else { return };
+    let (Some(last), Some(host), Some(d)) = (g.delivered, &i.bound, eligible(i, now)) else { return };
+    let up = pointer_local(x, y, host);
+    if (last.0 - up.0).hypot(last.1 - up.1) <= 12.
+        && clear(i, d, last, up) && valid(i, privacy, g, now)
+    {
+        i.streams.send(SnowStreamEvent::DockDrop(g.id));
+    }
 }
 
 pub(super) fn cancel(i: &mut Inner) {
@@ -191,6 +244,18 @@ pub(super) fn route(
         return cancel(i);
     }
     if down {
+        if p.1 < d.y - height(i) {
+            return cancel(i);
+        }
+        #[cfg(target_os = "windows")]
+        let handoff = match stamp.desktop_root {
+            Some(root) if root != i.last_sample.foreground
+                || stamp.dock_down.is_some_and(|start| start.identity != root) => {
+                let Some(before) = stamp.dock_down else { return cancel(i); };
+                Some(dock_handoff::Handoff::new(before, root, i.last_sample.foreground))
+            }
+            _ => None,
+        };
         i.bank.serial = i.bank.serial.wrapping_add(1);
         i.bank.held = Some(Gesture {
             id: i.bank.serial,
@@ -199,10 +264,14 @@ pub(super) fn route(
             last: p,
             pending: None,
             down: stamp,
+            #[cfg(target_os = "windows")]
+            handoff,
         });
     } else if let Some(mut g) = i.bank.held {
         #[cfg(target_os = "windows")]
-        if g.down.focus != stamp.focus {
+        if g.down.dock_press != stamp.dock_press
+            || (g.down.focus != stamp.focus && g.handoff.is_none())
+        {
             return cancel(i);
         }
         if stamp.shield_generation != g.down.shield_generation
@@ -212,7 +281,7 @@ pub(super) fn route(
             return cancel(i);
         }
         g.last = p;
-        if g.delivered.is_some() || (p.0 - g.start.0).abs() >= 3. {
+        if g.delivered.is_some() || (p.0 - g.start.0).hypot(p.1 - g.start.1) >= 3. {
             g.pending = Some((p, stamp));
             wake_worker(&GUARD_THREAD);
         }
@@ -222,7 +291,10 @@ pub(super) fn route(
 
 fn valid(i: &Inner, p: &TrailPrivacy<'_>, g: Gesture, now: Instant) -> bool {
     #[cfg(target_os = "windows")]
-    if g.down.focus != crate::input::trail_focus_generation() {
+    if g.down.dock_press != crate::input::dock_press_epoch()
+        || (g.handoff.is_none() && g.down.focus != crate::input::trail_focus_generation())
+        || (g.handoff.is_some_and(|h| !h.scanned()) && !g.awaiting_scan(now))
+    {
         return false;
     }
     let max = if g.delivered.is_some() {
@@ -244,7 +316,7 @@ pub(super) fn drain(
     privacy: &TrailPrivacy<'_>,
     now: Instant,
     primary: impl Fn() -> bool,
-    background: impl Fn(Point) -> bool,
+    background: impl Fn(Point, Option<Foreground>) -> bool,
 ) {
     let (g, pt, stamp, host) = {
         let mut i = lock(state);
@@ -256,6 +328,22 @@ pub(super) fn drain(
             return cancel(&mut i);
         }
         let Some((pt, stamp)) = g.pending else { return };
+        #[cfg(target_os = "windows")]
+        if g.handoff.is_some() && !g.verifying_handoff(i.last_sample.foreground) {
+            // Allow the independent foreground notification to catch up, but
+            // never publish a coordinate while its identity is uncertain.
+            if now.saturating_duration_since(g.down.captured) <= ACTIVATE { return; }
+            return cancel(&mut i);
+        }
+        if g.down.desktop_root.is_some_and(|root| root != i.last_sample.foreground) {
+            return cancel(&mut i);
+        }
+        #[cfg(target_os = "windows")]
+        if stamp.focus != crate::input::trail_focus_generation() {
+            // Wait for a fresh move; never promote an old stamp.
+            i.bank.held.as_mut().unwrap().pending = None;
+            return;
+        }
         let Some(host) = i.bound.clone() else {
             return cancel(&mut i);
         };
@@ -279,8 +367,8 @@ pub(super) fn drain(
         && !(privacy.input_blocked)(Some(stamp))
         && !(privacy.fullscreen)(&host)
         && !(privacy.uia_blocked)()
-        && (g.delivered.is_some() || background(external(origin)))
-        && background(external(pt))
+        && (g.delivered.is_some() || background(external(origin), g.down.desktop_root))
+        && background(external(pt), g.down.desktop_root)
         && !(privacy.input_blocked)(Some(stamp))
         && primary();
     let finish = |open: bool| {
@@ -289,6 +377,18 @@ pub(super) fn drain(
             return;
         }
         let now = now.max(Instant::now());
+        #[cfg(target_os = "windows")]
+        {
+            let handoff_verified = g.handoff.is_some() && g.verifying_handoff(i.last_sample.foreground);
+            if g.handoff.is_some() && !handoff_verified { return cancel(&mut i); }
+            if stamp.focus != crate::input::trail_focus_generation() {
+                // The same Explorer root can emit more than one focus
+                // notification as the click reaches its list. Wait for a
+                // new movement, never turn the old stamp into fresh evidence.
+                if handoff_verified { return; }
+                return cancel(&mut i);
+            }
+        }
         if !open || !fresh(stamp, now) || !valid(&i, privacy, g, now) {
             return cancel(&mut i);
         }
@@ -308,7 +408,14 @@ pub(super) fn drain(
             down_ms: ms(g.down),
             ts_ms: ms(stamp),
         };
-        i.bank.held.as_mut().unwrap().delivered = Some(pt);
+        let live = i.bank.held.as_mut().unwrap();
+        #[cfg(target_os = "windows")]
+        if live.handoff.take().is_some() {
+            // This is now a proven Explorer stroke with a fresh, non-password
+            // focus stamp. Any subsequent focus change cancels as before.
+            live.down.focus = stamp.focus;
+        }
+        live.delivered = Some(pt);
         i.streams.send(SnowStreamEvent::DockStroke(Some(msg)));
     };
     if !allowed || !privacy.bridge.with_open_trail_input(|| finish(true)) {
