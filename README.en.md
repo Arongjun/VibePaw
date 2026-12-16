@@ -1,22 +1,26 @@
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases/latest)
-[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
-[![License](https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+<p align="center">
+  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&amp;color=2563eb&amp;label=Release" alt="Release" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml"><img src="https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square" alt="Platform" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/stargazers"><img src="https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&amp;color=f59e0b" alt="Stars" /></a>
+</p>
 
-<a href="https://vibepaw.app/?lang=en#stage-wrap"><img src="assets/readme/cover-en.webp" width="100%" alt="VibePaw: 3D pets that type with you. Santa Naiwa glances at a candy cane cursor, a sack of presents on his shoulder. For Windows and macOS." /></a>
+<p align="center">
+  <a href="https://vibepaw.app/?lang=en#stage-wrap"><img src="assets/readme/cover-en.webp" width="100%" alt="VibePaw: 3D pets that type with you. Santa Naiwa glances at a candy cane cursor, a sack of presents on his shoulder. For Windows and macOS." /></a>
+</p>
 
 <p align="center">
   <a href="https://vibepaw.app/?lang=en#stage-wrap"><b>Try online</b></a> · <a href="#download"><b>Download</b></a> · <a href="https://vibepaw.app/workshop">Workshop</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">Releases</a> · <a href="#-support-vibepaw">Support</a>
 </p>
 
-[Highlights](#-highlights) · [Showcase](#-visual-showcase) · [Winter](#christmas-on-the-desktop) · [Architecture](#-privacy--architecture) · [Setup guides](#-download--guides) · [Star History](#-star-history)
+<p align="center"><a href="#-highlights">Highlights</a> · <a href="#-visual-showcase">Showcase</a> · <a href="#christmas-on-the-desktop">Winter</a> · <a href="#-privacy--architecture">Architecture</a> · <a href="#-download--guides">Setup guides</a> · <a href="#-star-history">Star History</a></p>
 
-**VibePaw** is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.
+<p align="center"><strong>VibePaw</strong> is an open-source desktop pet. It taps along as you type, follows your pointer with its eyes and lets you know when Codex or Claude Code finishes a task.</p>
 
-Try typing on the [web stage](https://vibepaw.app/?lang=en#stage-wrap), then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.
+<p align="center">Try typing on the <a href="https://vibepaw.app/?lang=en#stage-wrap">web stage</a>, then pat your pet on the head. The demo only reacts inside the page. Install the desktop app to follow input across apps, change your system cursors and let snow collect on your windows.</p>
 
 ### New here? Try this first
 

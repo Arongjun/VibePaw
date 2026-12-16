@@ -1,22 +1,26 @@
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-[![Release](https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&color=2563eb&label=Release)](https://github.com/Arongjun/VibePaw/releases/latest)
-[![CI](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg)](https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square)](https://github.com/Arongjun/VibePaw/releases/latest)
-[![License](https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&color=f59e0b)](https://github.com/Arongjun/VibePaw/stargazers)
+<p align="center">
+  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="https://img.shields.io/github/v/release/Arongjun/VibePaw?style=flat-square&amp;color=2563eb&amp;label=Release" alt="Release" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml"><img src="https://github.com/Arongjun/VibePaw/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/releases/latest"><img src="https://img.shields.io/badge/Platform-macOS_%7C_Windows-334155?style=flat-square" alt="Platform" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-0ea5e9?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/Arongjun/VibePaw/stargazers"><img src="https://img.shields.io/github/stars/Arongjun/VibePaw?style=flat-square&amp;color=f59e0b" alt="Stars" /></a>
+</p>
 
-<a href="https://vibepaw.app/#stage-wrap"><img src="assets/readme/cover-zh.webp" width="100%" alt="VibePaw：会跟你一起敲键盘的 3D 桌宠。圣诞奶蛙背着礼物袋，瞟向糖果拐杖指针。支持 Windows 和 macOS。" /></a>
+<p align="center">
+  <a href="https://vibepaw.app/#stage-wrap"><img src="assets/readme/cover-zh.webp" width="100%" alt="VibePaw：会跟你一起敲键盘的 3D 桌宠。圣诞奶蛙背着礼物袋，瞟向糖果拐杖指针。支持 Windows 和 macOS。" /></a>
+</p>
 
 <p align="center">
   <a href="https://vibepaw.app/#stage-wrap"><b>在线试玩</b></a> · <a href="#下载安装"><b>下载</b></a> · <a href="https://vibepaw.app/workshop">捏宠工坊</a> · <a href="https://github.com/Arongjun/VibePaw/releases/latest">发行说明</a> · <a href="#-请我喝杯咖啡">赞赏</a>
 </p>
 
-[亮点](#-核心亮点) · [画廊](#-视觉画廊) · [冬日飘雪](#圣诞奶蛙的桌面) · [隐私与架构](#-隐私与架构) · [安装与进阶](#-下载与进阶) · [Star 趋势](#-star-history)
+<p align="center"><a href="#-核心亮点">亮点</a> · <a href="#-视觉画廊">画廊</a> · <a href="#圣诞奶蛙的桌面">冬日飘雪</a> · <a href="#-隐私与架构">隐私与架构</a> · <a href="#-下载与进阶">安装与进阶</a> · <a href="#-star-history">Star 趋势</a></p>
 
-**VibePaw** 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。
+<p align="center"><strong>VibePaw</strong> 是一款开源桌宠。你打字，它也敲键盘；你挪动鼠标，它的视线跟着走。等 Codex 或 Claude Code 跑任务时，让它在桌角盯着进度，做完再叫你。</p>
 
-先在[网页舞台](https://vibepaw.app/#stage-wrap)试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。
+<p align="center">先在<a href="https://vibepaw.app/#stage-wrap">网页舞台</a>试试「打字」，再点一下它的头。网页只在页面内互动。要让它跟着别的应用里的输入做动作、换系统指针，或在窗沿积雪，请装桌面版。</p>
 
 ### 第一次用？一分钟就能试明白
 
