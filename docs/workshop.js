@@ -399,7 +399,7 @@ const WS_I18N = {
     gs2Title: "打开 VibePaw 桌面端控制中心",
     gs2Desc: "右键桌面宠物（Windows 也可左键点托盘图标），展开「偏好与工具」后点击「📥 导入自创宠」。",
     gs3Title: "一键粘贴或拖入文件立即变身",
-    gs3Desc: "点击「📋 读剪贴板」或直接粘贴即可 1 秒变身！也可以导出 .vibepaw-pet.json 文件，点击「📁 选文件」或直接拖到桌宠窗口上。",
+    gs3Desc: "点击「📋 读剪贴板」或直接粘贴链接。也可以导出 .vibepaw-pet.json 文件，点击「📁 选文件」或直接拖到桌宠窗口上。",
     gmCopyNow: "🔗 复制桌宠导入链接",
     gmDownload: "⬇ GitHub 官方下载",
     gmDirectDownload: "⚡ 国内优化直连",
@@ -660,7 +660,7 @@ const WS_I18N = {
     gs2Title: "Open VibePaw Desktop Control Center",
     gs2Desc: "Right-click the desktop pet (or left-click the tray icon on Windows), expand \"Preferences & Tools\", and click \"📥 Import Custom Pet\".",
     gs3Title: "Paste or Drop to Morph Instantly",
-    gs3Desc: "Click \"📋 Read Clipboard\" or paste the link to morph in 1 second—or export a .vibepaw-pet.json file, click \"📁 Choose File\", or drag it onto your desktop pet!",
+    gs3Desc: "Click \"📋 Read Clipboard\" or paste the link. You can also export a .vibepaw-pet.json file, click \"📁 Choose File\", or drag it onto your desktop pet!",
     gmCopyNow: "🔗 Copy Desktop Import URL",
     gmDownload: "⬇ GitHub Download",
     gmDirectDownload: "⚡ Direct CDN Mirror",
@@ -706,6 +706,11 @@ logoImg.src = "logo.png";
 
 const initialLang = new URLSearchParams(location.search).get("lang");
 let lang = ["zh", "en"].includes(initialLang) ? initialLang : /^en/i.test(navigator.language) ? "en" : "zh";
+try {
+  const saved = sessionStorage.getItem("vibepaw.site.language");
+  if (["zh", "en"].includes(initialLang)) sessionStorage.setItem("vibepaw.site.language", lang);
+  else if (saved === "zh" || saved === "en") lang = saved;
+} catch { /* Storage is optional. */ }
 const zhTitle = document.title;
 let activeCat = "all";
 let bp = normalizePetBlueprint(PET_PRESETS[0]);
@@ -920,7 +925,7 @@ function applyWorkshopLang() {
       el.setAttribute(attr, el.getAttribute(`data-${attr}-${lang}`));
     });
   }
-  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "ZH";
+  document.getElementById("ws-lang").textContent = lang === "zh" ? "EN" : "中文";
   renderDraftBanner();
   renderPetLabels();
   setPublishStatus(publishStatus);
@@ -2165,6 +2170,12 @@ function localizedPreset(preset) {
 
 document.getElementById("ws-lang").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
+  try { sessionStorage.setItem("vibepaw.site.language", lang); } catch { /* Storage is optional. */ }
+  if (initialLang !== null) {
+    const current = new URL(location.href);
+    current.searchParams.set("lang", lang);
+    history.replaceState(history.state, "", current);
+  }
   applyWorkshopLang();
   showToast(lang === "en" ? "Switched UI & share copy to English" : "已切换为中文界面与分享文案");
 });

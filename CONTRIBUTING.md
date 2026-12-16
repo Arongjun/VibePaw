@@ -4,17 +4,24 @@
 
 ## Development Setup / 本地开发环境
 
-- **Node.js** >= 20
-- **Rust** >= 1.77 (`cargo`, `rustup`)
+- **Node.js 22** (CI)
+- **Rust stable** (`cargo`, `rustup`)
 - **macOS**: Xcode Command Line Tools
 - **Windows**: MSVC Build Tools + WebView2 Runtime
 
 ```bash
 git clone https://github.com/Arongjun/VibePaw.git
 cd VibePaw
-npm install
+npm ci
 npm run dev
 ```
+
+## Where to start / 从哪改起
+
+- **Desktop / 桌面**: [UI](src/pet-menu.html), [actions](src/pet-menu.js) and [native integrations](src-tauri/src). Check [permission boundaries](SECURITY.md) before changing input or bridge behavior.
+- **Art / 美术**: [Pets](src/pet), [cursor packs](src/cursor) and [winter effects](src/snow-engine.js). Verify at native size as well as in previews.
+- **Site / 官网**: Serve [docs](docs) over HTTP to test both languages on mobile and desktop. Edit [shared files](scripts/sync-demo.mjs) at the source, not in the copied directory.
+- **Guides / 文档**: Keep [中文](README.md) and [English](README.en.md) links and [setup guides](guides) in sync. The [README artwork](assets/readme) uses the project’s pet, cursor and snow renderers in a promotional composition, not a screen capture. Preview it on both light and dark backgrounds.
 
 ## Required Checks Before Opening a PR / 提交前必跑检查
 
@@ -36,7 +43,7 @@ npm run dev
   // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
   ```
 - **Pure-Local AI Adapters**: Quota or coding-status adapters in `src-tauri/src/` **must remain 100% read-only on local disk files**. PRs introducing network probes, token scraping, or reverse proxies to vendor quota APIs will not be accepted.
-- **Keep Releases & Manifests Aligned**: When bumping versions, update all 8 version-checked files together: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `scripts/homebrew-cask.rb`, `docs/index.html`, `docs/workshop.html`, `docs/download-helper.js`, and `docs/install.sh` (`npm run check` enforces parity).
+- **Keep Releases & Manifests Aligned**: When bumping versions, follow [the parity checks](scripts/check.mjs), including `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `scripts/homebrew-cask.rb`, `docs/index.html`, `docs/workshop.html`, `docs/download-helper.js`, and `docs/install.sh` (`npm run check` enforces parity).
 - **No Personal Data in Assets**: Showcase screenshots or test fixtures committed to `assets/` or `src-tauri/` tests must use synthetic dummy accounts (e.g., `dev@example.com`, `Demo Cat`).
 
 ## Pull Request Checklist

@@ -34,7 +34,7 @@ const I18N = {
     statusLoading: "正在从广场云端取回作品…",
     statusCount: (n) => `广场当前展出 ${n} 只原创 3D 桌宠`,
     statusSamples: "示例盲盒画廊（官方精选）",
-    offlineNote: "广场云端暂时还没睡醒（api.vibepaw.app 待部署或网络开小差）——先逛逛下方的官方示例盲盒画廊，捏完自己的作品也可以一键导出或复制导入链接。",
+    offlineNote: "暂时连不上广场，下面展示的是官方示例。你仍可以去工坊捏一只桌宠，再导出文件或复制导入链接。",
     byAuthor: (author) => `by ${author}`,
     aiBadge: (agent) => `× ${agent}`,
     statLikes: (n) => `❤ ${n}`,
@@ -93,7 +93,7 @@ const I18N = {
     statusLoading: "Fetching creations from the plaza…",
     statusCount: (n) => `${n} original 3D pets on display`,
     statusSamples: "Official sample blind-box gallery",
-    offlineNote: "The plaza cloud is still napping (api.vibepaw.app isn't deployed yet, or the network hiccuped) — browse the official sample gallery below, or export / copy an import link for your own creation anytime.",
+    offlineNote: "The Plaza is unavailable, so the gallery is showing sample pets. You can still build a pet in the Workshop, export its file or copy an import link.",
     byAuthor: (author) => `by ${author}`,
     aiBadge: (agent) => `× ${agent}`,
     statLikes: (n) => `❤ ${n}`,
@@ -310,6 +310,11 @@ const urlParams = new URLSearchParams(location.search);
 const urlLang = urlParams.get("lang");
 const plazaPreview = urlParams.get("plaza_preview") === "1";
 let lang = urlLang === "en" || urlLang === "zh" ? urlLang : (/^en/i.test(navigator.language) ? "en" : "zh");
+try {
+  const saved = sessionStorage.getItem("vibepaw.site.language");
+  if (["zh", "en"].includes(urlLang)) sessionStorage.setItem("vibepaw.site.language", lang);
+  else if (saved === "zh" || saved === "en") lang = saved;
+} catch { /* Storage is optional. */ }
 let sort = "popular";
 let pets = [];
 function readLiked() {
@@ -390,7 +395,7 @@ function applyI18n() {
   setStatus(statusKey, statusArg);
   if (toastKey && toastEl) toastEl.textContent = dict()[toastKey];
   const langBtn = $("lang-btn");
-  if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "ZH";
+  if (langBtn) langBtn.textContent = lang === "zh" ? "EN" : "中文";
   renderPlazaPresence();
 }
 
@@ -946,6 +951,12 @@ async function focusAdoptTarget(id, ctl) {
 
 $("lang-btn").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
+  try { sessionStorage.setItem("vibepaw.site.language", lang); } catch { /* Storage is optional. */ }
+  if (urlLang !== null) {
+    const current = new URL(location.href);
+    current.searchParams.set("lang", lang);
+    history.replaceState(history.state, "", current);
+  }
   applyI18n();
   renderGallery();
 });

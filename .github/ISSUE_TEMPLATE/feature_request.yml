@@ -13,6 +13,6 @@ body:
   - type: textarea
     id: local_files
     attributes:
-      label: Local Config / Log Path (if requesting an AI adapter)
-      description: Note that VibePaw only reads local disk caches/logs and never sends reverse-proxy requests.
+      label: 适配 AI 工具时可填 / Local data source (optional)
+      description: 只写脱敏后的通用路径，不要贴配置、日志或账号。 / Use a generic path only. Never paste configs, logs or account details.
       placeholder: e.g. ~/.tool/usage.json or SQLite database path (optional)

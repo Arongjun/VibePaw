@@ -54,29 +54,46 @@ const sfx = createSfxEngine();
 
 const I18N = {
   zh: {
-    navWorkshop: "3D 捏宠工坊",
-    navPlaza: "工坊广场",
-    navDownload: "免费下载",
-    heroKicker: "macOS & Windows · 免费开源 GPL-3.0",
-    heroTitle: "桌角那只，陪你认真工作的 3D 小搭子",
-    heroTitlePhrases: ["桌角那只，", "陪你", "认真工作的", " 3D 小搭子"],
-    heroSub: "敲键追鼠实时互动，进密码框自动捂眼；可试玩 7 款原创 3D 手办角色、7 套 17 态动态光标，以及零打扰的纯本地 AI 与 Orca 陪伴。",
-    heroCtaDownload: "⬇ 免费下载 · macOS / Windows",
-    heroCtaTry: "免安装试玩",
+    pageTitle: "VibePaw · 会陪你敲键盘的 3D 桌宠｜Windows 和 macOS",
+    pageDescription: "七只 3D 桌宠跟着你敲键、看向鼠标，AI 任务结束时还能提醒你。在浏览器里换角色、试动态光标、捏自己的桌宠，免费下载 Windows 或 macOS 版。",
+    navCursors: "动态光标",
+    navFeatures: "桌面玩法",
+    navStart: "上手指南",
+    skipToDemo: "跳到桌宠试玩",
+    guideTitle: "装好了，先试这三件事",
+    guidePet: "换只桌宠",
+    guidePetText: "右键桌宠，点选角色，再敲几下键盘。想换同款鼠标？在「指针美化」里单独应用。",
+    guideAI: "等 AI 完工",
+    guideAIText: "打开「AI 陪伴」，选择你正在使用的工具。在「暖心鼓励」里选「仅 AI 完工」，只收完工鼓励。",
+    guideWinter: "让桌面下雪",
+    guideWinterText: "打开「冬日飘雪」，等窗沿积起雪，晃一晃窗口。到「玩雪」里试试圣诞夜邮。外接屏飘雪默认关闭。",
+    privacyTitle: "桌宠会上传我的输入吗？",
+    privacyText: "按键和 AI 用量默认不上传。检查更新、发布或领养广场作品会联网。匿名在线统计需先确认提示，也可在设置里关闭。",
+    privacyLink: "查看隐私说明",
+    guideHelp: "反馈问题",
+    mobileMenu: "导航",
+    petHead: "摸摸头",
+    navWorkshop: "捏宠工坊",
+    navPlaza: "创作广场",
+    navDownload: "下载",
+    heroKicker: "免费开源 · 3D 互动桌宠",
+    heroTitlePhrases: ["你敲一下，", "它也敲一下。"],
+    heroTitle: "你敲一下，它也敲一下。",
+    heroSub: "VibePaw 住在你的桌角。敲键盘，它跟着打字；挪鼠标，它顺着看。等 AI 忙完了，它还会提醒你。",
+    heroCtaDownload: "下载桌面版",
+    heroCtaTry: "试试打字",
     a11yTryStage: "试玩 3D 桌宠",
-    heroMetaLine: "免费开源 (GPL-3.0) · macOS & Windows 原生轻量 · 默认零上传按键与蓝图 · 隐私边界清晰可控",
-    heroCue: "实时 3D 渲染舞台：晃动鼠标、敲击键盘，或轻点水豚头顶摸摸它。",
-    heroCuePhrases: ["实时 3D 渲染舞台：", "晃动鼠标、", "敲击键盘，", "或轻点水豚头顶", "摸摸它。"],
-    toggleBgWarm: "暗色桌面",
-    toggleBgDark: "暖白桌面",
-    actSfxOff: "音效关",
-    actSfxOn: "音效开",
-    stageCaption: "敲键盘 · 移动鼠标 · 点击摸头",
-    stageFallbackTitle: "3D 舞台暂时未能启动",
-    stageFallbackDesc: "请刷新页面重试，或在浏览器设置中开启硬件加速 / WebGL 后体验实时 3D 水豚。",
-    stageFallbackWebglTitle: "当前浏览器未开启 WebGL 3D 渲染",
-    stageFallbackWebglDesc: "请在浏览器设置中开启「硬件加速 / WebGL」，或点击下方刷新页面重试。",
-    stageFallbackRetry: "刷新重试",
+    heroMetaLine: "Windows 10 / 11 · macOS（M 系列与 Intel）",
+    toggleBgWarm: "冬夜",
+    toggleBgDark: "白天",
+    actSfxOff: "声音关",
+    actSfxOn: "声音开",
+    stageCaption: "点点头顶，或敲几下键盘",
+    stageFallbackTitle: "暂时无法启动 3D 试玩",
+    stageFallbackDesc: "请检查网络后重试。你仍可浏览下方角色和下载桌面版。",
+    stageFallbackWebglTitle: "3D 试玩需要 WebGL",
+    stageFallbackWebglDesc: "请在浏览器中开启硬件加速后重试，或直接下载桌面版。",
+    stageFallbackRetry: "重新加载",
     skinCapybara: "水豚噜噜",
     skinRilakkuma: "轻松熊",
     skinHelloKitty: "Hello Kitty",
@@ -84,11 +101,11 @@ const I18N = {
     skinDimo: "迪莫",
     skinNaiwa: "圣诞奶蛙",
     skinCat: "小黑",
-    actType: "模拟打字",
-    actShield: "密码捂眼",
-    actWait: "AI 卡片",
-    actPeek: "贴边躲猫猫",
-    actDressup: "配饰换装",
+    actType: "打字",
+    actShield: "捂眼",
+    actWait: "AI 提醒",
+    actPeek: "探头",
+    actDressup: "装扮",
     wsTitle: "快速配饰与键鼠配色",
     wsExport: "导出配置",
     wsShare: "复制链接",
@@ -110,9 +127,9 @@ const I18N = {
     cAccent: "高亮键",
     cHit: "击键光",
     cAccCol: "头饰色",
-    ex1Title: "七位 3D 手办搭子，与实时 17 态动态光标",
-    ex1Lead: "每位角色都由程序化 3D 雕塑独立建模并同步键鼠手势。点选角色即可联动切换舞台与同款 17 态动态光标。",
-    jumpToStage: "顶部 3D 舞台试玩 ↑",
+    ex1Title: "选一只桌宠，配一套光标",
+    ex1Lead: "点角色换装，下面的光标也会跟着换。想看它动起来，就回到上方试玩。",
+    jumpToStage: "回到试玩 ↑",
     rCapyNote: "头顶小橘子 · 柔雾无描边",
     rRilaNote: "焦糖蜂蜜 · 慵懒软萌",
     rKittyNote: "经典红蝴蝶结 · 温柔甜系",
@@ -121,7 +138,7 @@ const I18N = {
     rNaiwaNote: "暖冬红绒 · 背着礼物袋",
     rCatNote: "琥珀猫瞳 · 极简黑猫",
     tagCursor17: "17 态光标",
-    clKicker: "LIVE CURSOR STUDIO · 网页实景试玩",
+    clKicker: "浏览器试玩",
     clTitle: "7 × 17 态系统级动态鼠标指针",
     clSizeLabel: "尺寸",
     ctNormal: "常规选择",
@@ -132,58 +149,58 @@ const I18N = {
     ctMove: "抓取移动",
     ctResize: "窗口缩放",
     ctUnavailable: "不可用",
-    clFoot: "另有精确选择、手写、全向缩放等 +9 态完整覆盖 · macOS / Windows 一键生效，零修改系统核心文件，随时秒还原。",
-    sbTitle: "鼠标悬停试玩区",
-    sbHint: "把鼠标移进下方区域，或轻点按钮/输入框，实时体验动态指针切换：",
-    sbTargetLink: "悬停试「链接手型」",
-    sbTargetText: "悬停试「文本输入」光标",
-    sbTargetBusy: "悬停试「忙碌加载」旋转动效",
-    ex2BentoTitle: "零打扰的桌角日常，与纯本地 AI / Orca 陪伴",
-    ex2BentoLead: "平时安安静静守在屏幕角落，不挡代码也不抢焦点；只在密码输入、AI 待确认或长任务完工的那一刻，给出恰到好处的回应。",
-    baTag: "稳态暖纸感双行 HUD",
+    clFoot: "这里展示 8 种状态。安装后，右键桌宠打开「指针美化」即可应用或还原系统光标。拖尾和点击特效需另外开启。",
+    sbTitle: "在这里试试",
+    sbHint: "把指针移到下面，或用手指点一下。",
+    sbTargetLink: "链接",
+    sbTargetText: "文本输入",
+    sbTargetBusy: "忙碌加载",
+    ex2BentoTitle: "你忙的时候，它在做什么？",
+    ex2BentoLead: "点一点下面的示例，看看桌宠怎样响应任务和输入。数据为演示用，网页不会读取你的 AI 会话。",
+    baTag: "AI 任务示例",
     baTabOrca: "Orca 待确认",
     baTabClaude: "Claude Code 运行中",
     baTabDone: "完工欢呼",
-    baTitle: "Orca / Claude Code / Codex 实时状态陪伴",
-    baDesc: "头饰上方稳态防抖排布，全角色暖纸感自适应配色；待确认时轻挥手提醒，长任务完工时举手欢呼并送上喝水鼓励。",
-    bbTag: "即时隐私保护",
-    bbStatusIdle: "未进密码框",
-    bbStatusActive: "✓ 输入监听已熔断",
-    bbInputLabel: "密码",
-    bbInputPh: "点此试输任意字符…",
-    bbToggleBtn: "试捂眼",
-    bbToggleBtnActive: "恢复正常",
-    bbTitle: "进密码框自动熔断，3D 零穿模捂眼",
-    bbDesc: "接入 macOS SecureInput 与 Windows 密码框焦点检测：输入密码瞬间停听并抬手捂眼，100% 本地只读。",
-    bcTag: "零打扰驻留",
+    baTitle: "需要你确认时，挥挥手",
+    baDesc: "开启「AI 陪伴」后，桌宠从本机支持的工具读取任务状态。等你确认或任务完成时，看一眼桌角就知道。",
+    bbTag: "密码框示例",
+    bbStatusIdle: "等待聚焦",
+    bbStatusActive: "模拟捂眼中",
+    bbInputLabel: "示例",
+    bbInputPh: "点一下，不用输入密码",
+    bbToggleBtn: "捂眼",
+    bbToggleBtnActive: "恢复",
+    bbTitle: "识别到密码输入，先捂眼",
+    bbDesc: "桌面版检测到系统安全输入或受支持的密码框时，会暂停按键反馈。部分应用可能无法识别，你也可以手动暂停监听。",
+    bcTag: "贴边模式",
     bcHoverHint: "悬停 / 轻点试试",
     bcPeekBubble: "在忙吗？我先贴边躲好，不挡窗口哦～",
     bcPeekBubblePop: "嘿！轻点我一下就能随时出来陪你敲键盘 🍊",
-    bcTitle: "贴边躲猫猫 & 原生轻量自启",
-    spTauri: "Tauri 原生轻量",
-    spAutostart: "开机静默自启",
-    spUpdater: "多源签名自更新",
-    spMenu: "精简菜单 · 一级 Star",
-    spLocal: "100% 本地只读",
-    bdTag: "960×600 编辑风战报",
+    bcTitle: "桌面太挤？让它在边上探个头",
+    spTauri: "Tauri 桌面端",
+    spAutostart: "可选开机自启",
+    spUpdater: "应用内更新",
+    spMenu: "右键打开菜单",
+    spLocal: "键鼠反馈在本机处理",
+    bdTag: "今日战况 · 示例",
     bdThemeLight: "画廊纸感",
     bdThemeDark: "黑曜深色",
     bdSavePng: "保存示例 PNG",
-    bdTitle: "多维今日编码战报，一键生成保存",
-    bdDesc: "自动汇总本机 Orca、Claude Code、Codex、Antigravity、Grok CLI 今日真实 Token 与手敲字数，支持纸感 / 黑曜双主题直发分享。",
-    ex3Title: "3D 捏宠工坊 × 创作者广场，捏完 1 秒放到桌面",
-    ex3Lead: "不用学建模，也不用写提示词。像挑盲盒一样搭配物种、五官、穿搭和配色，复制短链就能养进桌面，也能发布到广场让大家领养。",
-    ex3Body: "从 16 套官方盲盒预设起步，在 9 种 3D 物种骨架上自由组合 6 种体型、14 种耳角、11 种眼眸、17 款头饰、8 款眼镜面饰、9 款穿搭与 10 套一键配色，还支持 24 块自由 3D 积木拼装与 360° 拖拽预览。",
+    bdTitle: "一天敲了多少下？",
+    bdDesc: "把按键次数和支持工具的用量汇成一张图。数据来自本机，分享前先看看预览。",
+    ex3Title: "想养一只自己捏的？",
+    ex3Lead: "从预设开始，换耳朵、挑配饰、试颜色。转一圈看看，满意了再带回桌面。",
+    ex3Body: "工坊可以在手机上玩。把导入链接发到电脑，右键桌宠，在「偏好与工具」里选「导入自创宠」。你也可以把作品公开到广场。",
     wsSpec1K: "盲盒预设",
     wsSpec1V: "16 套起点",
     wsSpec2K: "自由配件",
     wsSpec2V: "80+ 部件混搭",
-    wsSpec3K: "跨端同步",
-    wsSpec3V: "短链 1 秒导入",
+    wsSpec3K: "带回桌面",
+    wsSpec3V: "链接或文件",
     spotBtn: "打开 3D 捏宠工坊 ↗",
     spotPlazaBtn: "逛逛创作者广场 ↗",
     speciesNew: "新",
-    speciesTitle: "9 大 3D 物种骨架，不止有猫",
+    speciesTitle: "9 种基础造型",
     spCapybara: "水豚",
     spShiba: "柴犬",
     spBunny: "垂耳兔",
@@ -193,61 +210,59 @@ const I18N = {
     spWhale: "云鲸",
     spRobot: "CRT 机甲",
     spCat: "经典猫",
-    bbShelfTitle: "挑一只官方盲盒预设，直接进工坊二创",
+    bbShelfTitle: "挑个喜欢的造型，接着捏",
     bbShelfAll: "查看全部 16 套 ↗",
     bbShiba: "元气柴犬",
     bbPanda: "国宝团团",
     bbBunny: "樱花垂耳兔",
     bbAngel: "云朵小天使",
     bbRemix: "去捏同款 ↗",
-    devSummaryTitle: "开发者与直播扩展",
-    devSummarySub: "Stdio 14 项 MCP 工具 + 默认关闭的 HTTP 7 项捏宠接口（Claude Code / Cursor / Codex）与 OBS 透明画布",
-    mcpLabel: "MCP 配置（Claude Code / Cursor / Codex）",
+    devSummaryTitle: "开发者工具与直播",
+    devSummarySub: "MCP、可选的本机 HTTP 接口和 OBS 透明源",
+    mcpLabel: "macOS · MCP 配置示例",
     copyBtn: "复制 JSON",
     copiedBtn: "已复制 ✓",
     obsTitle: "OBS 透明源与自定义事件",
-    obsDesc: "桌面版内置本地透明画布模式，无需绿幕抠像即可直接作为 OBS Browser Source 叠加到直播或录屏画面；接入 MCP 后，AI Agent 可直接让桌宠发送气泡消息、表达情绪或触发庆祝动效，全 8 角色还会在 AI 思考时 aiThinking 托腮、摸头时发出 24.5Hz 轻柔呼噜。第三方 Agent 捏宠请看 vibepaw.app/SKILL.md，作品可发布到工坊广场 vibepaw.app/plaza。",
-    dlBannerTitle: "把这只 3D 小搭子请到你的桌角",
-    dlTabArm: "macOS · M 芯片",
-    dlTabIntel: "macOS · Intel",
-    dlTabWin: "Windows 10/11",
+    obsDesc: "用 OBS 浏览器源叠加透明桌宠，或通过 MCP 让桌宠冒泡、庆祝。制作自创宠可参考 SKILL.md。本机 HTTP 接口默认关闭。",
+    dlBannerTitle: "下载 VibePaw",
+    dlTabArm: "Mac · M 系列",
+    dlTabIntel: "Mac · Intel",
+    dlTabWin: "Windows",
     dlTabRec: "推荐",
-    dlMobileBarTip: "正在手机浏览？一键复制官网地址到电脑下载：",
+    dlMobileBarTip: "这是电脑应用。在手机上可以试玩，复制网址后到电脑下载。",
     dlCopySite: "复制 vibepaw.app",
     dlSiteCopied: "已复制 ✓",
-    dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "M 系列芯片原生构建 · 精简弹出菜单（一级 Star + 双抽屉）与多源择优自动更新",
-    dlCardIntelTitle: "macOS · Intel 芯片",
-    dlCardIntelSub: "Intel 处理器 Mac 专用 · 精简弹出菜单与多源择优签名自动更新",
+    dlCardArmTitle: "macOS · Apple 芯片",
+    dlCardArmSub: "「关于本机」中显示 Apple M 系列芯片，选这个版本。打开 DMG，把应用拖入「应用程序」。",
+    dlCardIntelTitle: "macOS · Intel 处理器",
+    dlCardIntelSub: "「关于本机」中显示 Intel 处理器，选这个版本。打开 DMG，把应用拖入「应用程序」。",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
-    dlCardWinSub: "原生安装向导 · 17 态动态指针、精简托盘菜单与多源自动更新",
-    dlCardGithubPrimary: "⬇ GitHub 官方下载",
-    dlCardDirect: "⚡ 国内优化直连",
+    dlCardWinSub: "在「设置 → 系统 → 系统信息」确认系统类型为 x64。运行安装向导后，可从系统托盘打开菜单。",
+    dlCardGithubPrimary: "GitHub 下载",
+    dlCardDirect: "国内镜像",
     dlMirrorPending: "镜像待同步",
     dlCopyShort: "复制",
     dlCopiedShort: "已复制 ✓",
-    dlMacDrawerTitle: "macOS 一行免隔离直装 · 解除「已损坏」与升级重授权",
-    dlMacGuideWhy: "开源项目暂未购 Apple 年费公证，任选下方一条命令即可顺畅打开；覆盖升级后如打字无反应，点击引导卡「一键清理并去授权」即可自动恢复：",
-    dlMacTagA: "推荐",
-    dlMacTagB: "手动 DMG",
-    dlMacMethodATitle: "终端一行免隔离直装",
-    dlMacMethodBTitle: "如提示「已损坏」，拖入应用后运行",
-    dlCopyCmd: "复制命令",
-    dlCopiedCmd: "已复制 ✓",
-    dlAiDrawerTitle: "不会折腾？复制一句话发给豆包电脑版 / WorkBuddy / Claude Code 自动装好",
-    dlAiGuideDesc: "发给豆包电脑版、WorkBuddy、Claude Code 或 Codex，AI 会自动选好系统安装包、清除 macOS 隔离并引导开启权限与玩法：",
-    dlAiPromptText: "帮我下载安装并上手开源 3D 桌宠 VibePaw（官网 https://vibepaw.app ，安装与使用文档 https://vibepaw.app/llms.txt ）：Mac 直接运行 curl -fsSL https://vibepaw.app/install.sh | sh 自动免隔离装好并打开；Windows 优先从 GitHub Releases（若较慢则走 https://dl.vibepaw.app/latest/downloads.json 国内直连）下载安装包帮我运行，装好后一步步教我开权限、换角色和开 AI 陪伴气泡。",
+    dlMacDrawerTitle: "Mac 首次打开与输入监控权限",
+    dlMacGuideWhy: "当前版本未经 Apple 公证。遇到安全警告，请先核对来源和 GitHub Releases 上的校验值；无法核实时请勿运行。需要全局打字联动时，按应用引导在「系统设置 → 隐私与安全性 → 输入监控」开启 VibePaw。",
+    dlMacTagA: "可选",
+    dlMacTagB: "验证 DMG",
+    dlMacMethodATitle: "先下载并查看安装脚本",
+    dlMacMethodBTitle: "查看 GitHub 发行文件和校验值",
+    dlAiDrawerTitle: "让 AI 帮你选安装包",
+    dlAiGuideDesc: "把这段话复制给你的助手，先看步骤，再决定是否安装。",
+    dlAiPromptText: "请参考 https://vibepaw.app/#downloads 和 https://github.com/Arongjun/VibePaw/releases ，帮我确认电脑系统和芯片，选择对应的 VibePaw 安装包。说明怎样核对文件、安装和开启可选权限。请先给我步骤，不要替我运行命令或修改设置。",
     dlCopyAiPrompt: "复制指令",
     dlCopiedAiPrompt: "已复制 ✓",
-    dlFootNote: "GPL-3.0 开源免费 · 国内直连由 Cloudflare 边缘加速，产物哈希与 GitHub 官方完全一致 ·",
+    dlFootNote: "免费开源 · 通过 GitHub 或国内镜像下载",
     dlFootGh: "GitHub Releases 历史版本 ↗",
     sponsorEyebrow: "☕ 支持独立开源",
-    sponsorTitle: "请作者喝杯咖啡，给噜噜买颗小橘子 🍊",
-    sponsorDesc: "VibePaw 永久免费开源、默认零上传按键与蓝图、零付费云服务。如果这只桌角小搭子陪你度过了开心的工作与写代码时光，欢迎随心赞赏支持持续打磨，或在 GitHub 点一颗 Star。",
+    sponsorTitle: "给噜噜买颗小橘子",
+    sponsorDesc: "喜欢和它一起工作？在 GitHub 点一颗星，或请作者喝杯咖啡，支持 VibePaw 继续更新。",
     sponsorStar: "GitHub Star ↗",
     sponsorQrCaption: "微信扫一扫赞赏",
     footerWorkshop: "3D 角色创意工坊",
-    a11yToggleBg: "切换深浅桌面底色",
+    a11yToggleBg: "切换白天与冬夜背景",
     a11yCopyDirect: "复制直链",
     altCapybara: "水豚噜噜 3D 桌宠",
     altRilakkuma: "轻松熊 3D 桌宠",
@@ -268,28 +283,46 @@ const I18N = {
     presenceTitle: "估算值：按匿名短期随机票据统计的活跃陪伴会话数，并非精确在线人数",
   },
   en: {
-    navWorkshop: "3D Workshop",
+    pageTitle: "VibePaw · An interactive 3D desktop pet for Windows and macOS",
+    pageDescription: "Meet seven 3D pets that type along, follow your pointer and react when an AI task finishes. Try animated cursors or make your own pet. Free for Windows and macOS.",
+    navCursors: "Cursors",
+    navFeatures: "Desktop",
+    navStart: "Quick start",
+    skipToDemo: "Skip to live pet",
+    guideTitle: "Three things to try after installing",
+    guidePet: "Choose a pet",
+    guidePetText: "Right-click the pet, pick a character and press a few keys. Apply a matching cursor separately in the pointer settings.",
+    guideAI: "Catch a completed task",
+    guideAIText: "Enable AI companion mode for your tool. In encouragement settings, choose the completion-only option to limit cheers to completed tasks.",
+    guideWinter: "Let it snow",
+    guideWinterText: "Turn on Winter Snow. Shake a snowy window or try the holiday mail run under Snow Play. Snow on an external display is off by default.",
+    privacyTitle: "What leaves my computer?",
+    privacyText: "Keystrokes and AI usage stay on your computer by default. Updates and publishing or adopting pets use the network. Anonymous presence starts only after acknowledgment and can be switched off.",
+    privacyLink: "Read the privacy policy",
+    guideHelp: "Report an issue",
+    mobileMenu: "Menu",
+    petHead: "Pat the pet",
+    navWorkshop: "Workshop",
     navPlaza: "Plaza",
     navDownload: "Download",
-    heroKicker: "macOS & Windows · Open Source GPL-3.0",
-    heroTitle: "A quiet 3D companion for the corner of your desk.",
-    heroSub: "Mirrors every keystroke and cursor sweep in real-time 3D, shields its eyes on password fields, and lets you preview 7 original figurines and 7×17 animated cursors alongside local AI & Orca features.",
-    heroCtaDownload: "⬇ Free Download · macOS / Windows",
-    heroCtaTry: "Try without installing",
+    heroKicker: "Open source · 3D desktop pets",
+    heroTitlePhrases: ["You type.", " It types too."],
+    heroTitle: "You type. It types too.",
+    heroSub: "VibePaw lives on your desktop. It taps along as you type, follows your pointer and gives you a nudge when your AI finishes a task.",
+    heroCtaDownload: "Get the desktop app",
+    heroCtaTry: "Try typing",
     a11yTryStage: "Try the 3D desktop pet",
-    heroMetaLine: "Free & open-source (GPL-3.0) · Native macOS & Windows · Zero keystroke or blueprint uploads by default · clear, opt-out privacy boundaries",
-    heroCue: "Live WebGL stage: move your cursor, type a few keys, or tap the capybara's head for a pat.",
-    heroCuePhrases: ["Live WebGL stage: ", "move your cursor, ", "type a few keys, ", "or tap the capybara's head ", "for a pat."],
-    toggleBgWarm: "Dark desk",
-    toggleBgDark: "Warm desk",
-    actSfxOff: "SFX off",
-    actSfxOn: "SFX on",
-    stageCaption: "Type keys · Move cursor · Click head to pet",
-    stageFallbackTitle: "3D Stage Temporarily Unavailable",
-    stageFallbackDesc: "Please refresh to retry, or enable Hardware Acceleration / WebGL in your browser settings.",
-    stageFallbackWebglTitle: "WebGL 3D Context Unavailable",
-    stageFallbackWebglDesc: "Please enable Hardware Acceleration / WebGL in your browser settings, or refresh to retry.",
-    stageFallbackRetry: "Refresh & Retry",
+    heroMetaLine: "Windows 10 / 11 · macOS (Apple silicon and Intel)",
+    toggleBgWarm: "Winter",
+    toggleBgDark: "Day",
+    actSfxOff: "Muted",
+    actSfxOn: "Sound on",
+    stageCaption: "Tap a head or press a key",
+    stageFallbackTitle: "3D preview unavailable",
+    stageFallbackDesc: "Check your connection and retry. The gallery and downloads are still available.",
+    stageFallbackWebglTitle: "The live preview needs WebGL",
+    stageFallbackWebglDesc: "Enable graphics acceleration and reload, or download the desktop app.",
+    stageFallbackRetry: "Reload",
     skinCapybara: "Capybara Lulu",
     skinRilakkuma: "Rilakkuma",
     skinHelloKitty: "Hello Kitty",
@@ -297,10 +330,10 @@ const I18N = {
     skinDimo: "Dimo",
     skinNaiwa: "Santa Naiwa",
     skinCat: "Kuro",
-    actType: "Demo typing",
-    actShield: "Password shield",
-    actWait: "AI card",
-    actPeek: "Edge peek",
+    actType: "Type",
+    actShield: "Shield",
+    actWait: "AI alerts",
+    actPeek: "Peek",
     actDressup: "Dress up",
     wsTitle: "Quick accessories & desk palette",
     wsExport: "Export JSON",
@@ -323,9 +356,9 @@ const I18N = {
     cAccent: "Accent",
     cHit: "Glow",
     cAccCol: "Headwear",
-    ex1Title: "Seven 3D figurines, paired with live 17-state animated cursors.",
-    ex1Lead: "Every character is procedurally sculpted in 3D with live keyboard & mouse gestures. Click any companion to preview on the stage and sync its matched 17-state animated cursor pack.",
-    jumpToStage: "Play on Top 3D Stage ↑",
+    ex1Title: "Pick a pet and a matching cursor",
+    ex1Lead: "Pick a pet to change both the live preview and the cursors below. Jump back to the stage to see it move.",
+    jumpToStage: "Back to the stage ↑",
     rCapyNote: "Crown tangerine · Soft rimless vinyl",
     rRilaNote: "Caramel honey · Cozy plush feel",
     rKittyNote: "Classic red bow · Crisp pastel",
@@ -334,8 +367,8 @@ const I18N = {
     rNaiwaNote: "Cozy Santa plush · Gift sack",
     rCatNote: "Amber eyes · Minimalist black cat",
     tagCursor17: "17-State Cursor",
-    clKicker: "LIVE CURSOR STUDIO · INTERACTIVE PLAYGROUND",
-    clTitle: "7 × 17-State Native Animated Cursors",
+    clKicker: "In your browser",
+    clTitle: "7 cursor themes, 17 states each",
     clSizeLabel: "Size",
     ctNormal: "Normal",
     ctLink: "Link hand",
@@ -345,58 +378,58 @@ const I18N = {
     ctMove: "Move grab",
     ctResize: "Resize",
     ctUnavailable: "Blocked",
-    clFoot: "+9 more system states (precision, handwriting, all-direction resize) · 1-click apply on macOS & Windows with zero core file patching and instant restore.",
-    sbTitle: "Live Hover Sandbox",
-    sbHint: "Move your pointer across the targets below (or tap on mobile) to test live animated cursor swaps:",
-    sbTargetLink: "Hover for Link Hand",
-    sbTargetText: "Hover for Text I-Beam",
-    sbTargetBusy: "Hover for Busy Spinner",
-    ex2BentoTitle: "Calm everyday companionship with pure-local AI & Orca awareness.",
-    ex2BentoLead: "Stays quietly at the edge of your screen without breaking focus — stepping in only to cover its eyes on passwords, wave when an agent needs input, or cheer when a long run finishes.",
-    baTag: "Steady Warm-Paper Dual-Line HUD",
+    clFoot: "Try 8 states here. In the app, right-click the pet to apply or restore a pointer theme. Turn on trails and click effects separately.",
+    sbTitle: "Try it here",
+    sbHint: "Hover over a target or tap it.",
+    sbTargetLink: "Link",
+    sbTargetText: "Text",
+    sbTargetBusy: "Loading",
+    ex2BentoTitle: "While you work",
+    ex2BentoLead: "Try the examples below. These are sample events and numbers, not your local AI sessions.",
+    baTag: "Sample AI task",
     baTabOrca: "Orca Ready",
     baTabClaude: "Claude Code Running",
     baTabDone: "Task Done Cheer",
-    baTitle: "Real-Time Orca, Claude Code & Codex Companion",
-    baDesc: "Locks steadily above headwear with zero jitter and per-pet warm-paper palettes — waving when input is needed and cheering with hydration reminders when builds finish.",
-    bbTag: "Instant Privacy Shield",
+    baTitle: "A wave when you’re needed",
+    baDesc: "Enable AI companion mode to follow supported tools on your computer. Look for a wave when a task needs input or a cheer when it’s done.",
+    bbTag: "Password field demo",
     bbStatusIdle: "Ready",
-    bbStatusActive: "✓ Input Capture Paused",
-    bbInputLabel: "Pass",
-    bbInputPh: "Focus or type anything…",
+    bbStatusActive: "Demo active",
+    bbInputLabel: "Demo",
+    bbInputPh: "Tap here. No password needed.",
     bbToggleBtn: "Shield",
     bbToggleBtnActive: "Reset",
-    bbTitle: "Auto Password Eye-Cover & 100% Local Read-Only",
-    bbDesc: "Hooks macOS SecureInput and native Windows password-field detection to halt capture immediately while your 3D pet shyly covers its eyes.",
-    bcTag: "Zero-Distraction Stay",
+    bbTitle: "Paws over eyes",
+    bbDesc: "The app pauses key feedback when it detects secure input or a supported password field. Some apps may not signal this. You can pause input monitoring yourself.",
+    bcTag: "Edge mode",
     bcHoverHint: "Hover / tap to peek",
     bcPeekBubble: "Busy coding? I'll tuck neatly on the edge!",
     bcPeekBubblePop: "Hey there! Tap me anytime to hop back out 🍊",
-    bcTitle: "Edge Peek & Silent Native Craft",
-    spTauri: "Lightweight Tauri",
-    spAutostart: "Silent Autostart",
-    spUpdater: "Reliable Auto-Updates",
-    spMenu: "Compact Menu · Top Star",
-    spLocal: "100% Local Read-Only",
-    bdTag: "960×600 Editorial Poster",
+    bcTitle: "A little more elbow room",
+    spTauri: "Built with Tauri",
+    spAutostart: "Optional launch at login",
+    spUpdater: "In-app updates",
+    spMenu: "Right-click for the menu",
+    spLocal: "Local input feedback",
+    bdTag: "Daily report · Sample",
     bdThemeLight: "Gallery Paper",
     bdThemeDark: "Obsidian Dark",
     bdSavePng: "Save Sample PNG",
-    bdTitle: "Multi-Angle Daily Coding Report, Ready to Share",
-    bdDesc: "Aggregates real local Orca, Claude Code, Codex, Antigravity, and Grok CLI tokens plus typed words into a crisp Paper or Obsidian poster.",
-    ex3Title: "3D Pet Workshop × Creator Plaza: sculpt it, drop it on your desk in 1 second.",
-    ex3Lead: "No 3D modeling or prompts required. Mix species, ears, eyes, headwear, outfits, and palettes, paste a short link into VibePaw, or publish to the Plaza for others to adopt.",
-    ex3Body: "Start from 16 blind-box figurine presets and customize 9 species skeletons across 6 archetypes, 14 ear/horn styles, 11 eyes, 17 headwear items, 8 eyewear styles, 9 outfits, 10 one-click palettes, and up to 24 free-form 3D blocks with 360° orbit.",
+    bdTitle: "How many keys today?",
+    bdDesc: "Save a snapshot of your keystroke counts and usage from supported tools. Preview it before sharing.",
+    ex3Title: "Make one of your own",
+    ex3Lead: "Pick a starting point, change the ears, add accessories and spin it around before bringing it home.",
+    ex3Body: "Design on your phone and send the import link to your computer. Right-click the pet and use the custom pet import option under preferences. Sharing in the Plaza is optional.",
     wsSpec1K: "Presets",
     wsSpec1V: "16 starting figurines",
     wsSpec2K: "Parts",
     wsSpec2V: "80+ mix & match",
     wsSpec3K: "Import",
-    wsSpec3V: "1-second link sync",
+    wsSpec3V: "Link or file",
     spotBtn: "Open 3D Pet Workshop ↗",
     spotPlazaBtn: "Browse Creator Plaza ↗",
     speciesNew: "New",
-    speciesTitle: "9 distinct 3D species skeletons, not just cats",
+    speciesTitle: "9 base shapes",
     spCapybara: "Capybara",
     spShiba: "Shiba",
     spBunny: "Lop Bunny",
@@ -406,61 +439,59 @@ const I18N = {
     spWhale: "Cloud Whale",
     spRobot: "CRT Mecha",
     spCat: "Classic Cat",
-    bbShelfTitle: "Pick a blind-box figurine preset to remix immediately",
+    bbShelfTitle: "Start from a preset",
     bbShelfAll: "View all 16 presets ↗",
     bbShiba: "Energetic Shiba",
     bbPanda: "Baby Panda",
     bbBunny: "Sakura Lop Bunny",
     bbAngel: "Cloud Angel",
     bbRemix: "Remix ↗",
-    devSummaryTitle: "Developer & Streamer Extensions",
-    devSummarySub: "14 Stdio MCP tools + an off-by-default 7-tool HTTP pet-creator API (Claude Code / Cursor / Codex) and transparent OBS overlay",
-    mcpLabel: "MCP Configuration (Claude Code / Cursor / Codex)",
+    devSummaryTitle: "Developer and streaming tools",
+    devSummarySub: "MCP, optional local HTTP API and transparent OBS source",
+    mcpLabel: "macOS · Sample MCP configuration",
     copyBtn: "Copy JSON",
     copiedBtn: "Copied ✓",
     obsTitle: "OBS Transparent Source & Custom Events",
-    obsDesc: "Includes a local transparent canvas mode ready for OBS Browser Source without chroma key. Connect MCP so AI agents can send pet bubbles, switch moods, or trigger celebratory hops directly from your workflow; all 8 characters strike an aiThinking chin-rest pose while AI works and purr gently at 24.5Hz on head pats. Third-party agents can build pets via vibepaw.app/SKILL.md and publish them to the Workshop Plaza at vibepaw.app/plaza.",
-    dlBannerTitle: "Bring a quiet 3D companion to your desk.",
-    dlTabArm: "macOS · M-Series",
-    dlTabIntel: "macOS · Intel",
-    dlTabWin: "Windows 10/11",
+    obsDesc: "Use a transparent OBS browser source or trigger bubbles and celebrations over MCP. See SKILL.md to make a custom pet. The local HTTP API is off by default.",
+    dlBannerTitle: "Download VibePaw",
+    dlTabArm: "Mac · M series",
+    dlTabIntel: "Mac · Intel",
+    dlTabWin: "Windows",
     dlTabRec: "Recommended",
-    dlMobileBarTip: "Browsing on mobile? Copy vibepaw.app to download on your computer:",
+    dlMobileBarTip: "Try it here on mobile, then copy the link to download on your computer.",
     dlCopySite: "Copy vibepaw.app",
     dlSiteCopied: "Copied ✓",
-    dlCardArmTitle: "macOS · Apple Silicon (M1–M4)",
-    dlCardArmSub: "Native Apple Silicon build · Compact menu (top-level Star + dual drawers) & reliable auto-updates",
+    dlCardArmTitle: "macOS · Apple silicon",
+    dlCardArmSub: "Choose this if About This Mac lists an Apple M-series chip. Open the DMG and drag VibePaw into Applications.",
     dlCardIntelTitle: "macOS · Intel",
-    dlCardIntelSub: "Dedicated Intel Mac build · Compact menu & reliable multi-source signed auto-updates",
+    dlCardIntelSub: "Choose this if About This Mac lists an Intel processor. Open the DMG and drag VibePaw into Applications.",
     dlCardWinTitle: "Windows 10 / 11 (x64)",
-    dlCardWinSub: "Native installer · 17-state animated cursors, compact tray menu & reliable auto-updates",
-    dlCardGithubPrimary: "⬇ GitHub Official",
-    dlCardDirect: "⚡ Direct CDN Mirror",
+    dlCardWinSub: "Check for an x64 processor in Settings → System → About. Run the installer, then open the menu from the system tray.",
+    dlCardGithubPrimary: "Download from GitHub",
+    dlCardDirect: "Direct mirror",
     dlMirrorPending: "Mirror syncing",
     dlCopyShort: "Copy",
     dlCopiedShort: "Copied ✓",
-    dlMacDrawerTitle: "macOS 1-Line Install, Unblock & Post-Upgrade Auth",
-    dlMacGuideWhy: "Open-source build without paid Apple notarization — either command below opens cleanly; after an upgrade, click \"Clean & Authorize\" on the guide card to auto-recover:",
-    dlMacTagA: "Recommended",
-    dlMacTagB: "Manual DMG",
-    dlMacMethodATitle: "1-line terminal install (zero alert)",
-    dlMacMethodBTitle: "Dragged .dmg shows 'App is Damaged'?",
-    dlCopyCmd: "Copy",
-    dlCopiedCmd: "Copied ✓",
-    dlAiDrawerTitle: "Prefer hands-free setup? Paste one line to Doubao / WorkBuddy / Claude Code",
-    dlAiGuideDesc: "Send this prompt to Doubao, WorkBuddy, Claude Code, or Codex — your AI picks the right installer, clears macOS quarantine, and walks you through permissions:",
-    dlAiPromptText: "Help me install and set up the open-source 3D desk pet VibePaw (https://vibepaw.app, guide: https://vibepaw.app/llms.txt): on macOS run curl -fsSL https://vibepaw.app/install.sh | sh; on Windows download the latest installer from GitHub Releases (or https://dl.vibepaw.app/latest/downloads.json mirror) and launch it, then walk me through permissions, switching pets, and AI companion bubbles.",
+    dlMacDrawerTitle: "First launch and Input Monitoring on Mac",
+    dlMacGuideWhy: "This build is not notarized by Apple. If you see a security warning, check the source and the digest on GitHub Releases. Do not proceed if you cannot verify the file. For global typing feedback, follow the app’s instructions under System Settings → Privacy & Security → Input Monitoring.",
+    dlMacTagA: "Optional",
+    dlMacTagB: "Verify DMG",
+    dlMacMethodATitle: "Download and inspect the installer script first",
+    dlMacMethodBTitle: "Compare release files and digests on GitHub",
+    dlAiDrawerTitle: "Ask an AI assistant for setup help",
+    dlAiGuideDesc: "Paste this into your assistant. Review the steps before installing.",
+    dlAiPromptText: "Use https://vibepaw.app/#downloads and https://github.com/Arongjun/VibePaw/releases to identify the VibePaw installer for my OS and processor. Explain how to verify it, install it and enable optional permissions. Show the steps first without running commands or changing settings.",
     dlCopyAiPrompt: "Copy Prompt",
     dlCopiedAiPrompt: "Copied ✓",
-    dlFootNote: "Free & open-source (GPL-3.0) · Cloudflare edge direct mirror matches official release hashes ·",
+    dlFootNote: "Free and open source · GitHub and mirror downloads",
     dlFootGh: "All GitHub Releases ↗",
     sponsorEyebrow: "☕ Support Indie Open Source",
-    sponsorTitle: "Buy the Author a Coffee & Lulu a Tangerine 🍊",
-    sponsorDesc: "VibePaw is forever free and open-source, with zero keystroke or blueprint uploads by default. If this cozy desk buddy brightened your workday, feel free to leave a small tip or star us on GitHub.",
+    sponsorTitle: "A tangerine for Lulu",
+    sponsorDesc: "If you enjoy the company, star VibePaw on GitHub or buy the developer a coffee to support future updates.",
     sponsorStar: "Star on GitHub ↗",
     sponsorQrCaption: "Scan with WeChat to Tip",
     footerWorkshop: "3D Pet Workshop",
-    a11yToggleBg: "Toggle light / dark desk background",
+    a11yToggleBg: "Switch daytime and winter backgrounds",
     a11yCopyDirect: "Copy direct link",
     altCapybara: "Capybara Lulu 3D desktop pet",
     altRilakkuma: "Rilakkuma 3D desktop pet",
@@ -553,11 +584,10 @@ osTabButtons.forEach((btn) => {
 });
 
 function formatHeroDownloadLabel(plan) {
-  const isEn = lang === "en";
-  if (plan.platformKey === "mac_arm64") return isEn ? "⬇ Download · macOS (M-Series)" : "⬇ 免费下载 · macOS (M 芯片)";
-  if (plan.platformKey === "mac_intel") return isEn ? "⬇ Download · macOS (Intel)" : "⬇ 免费下载 · macOS (Intel)";
-  if (plan.platformKey === "windows_x64") return isEn ? "⬇ Download · Windows" : "⬇ 免费下载 · Windows 版";
-  return isEn ? "⬇ Download · macOS / Windows" : "⬇ 免费下载 · macOS / Windows";
+  const en = lang === "en";
+  if (plan.platformKey === "windows_x64") return en ? "Get for Windows" : "下载 Windows 版";
+  if (plan.platformKey.startsWith("mac_")) return en ? "Get for Mac" : "下载 Mac 版";
+  return I18N[lang].heroCtaDownload;
 }
 
 function renderSmartDownload() {
@@ -573,7 +603,9 @@ function renderSmartDownload() {
 
   const recKey = plan.recommendedCard || "mac_arm64";
   osTabButtons.forEach((btn) => {
-    btn.classList.toggle("is-recommended", btn.dataset.osTab === recKey);
+    btn.classList.toggle("is-recommended", Boolean(plan.recommendedCard && smartDl.platform.confidentArch &&
+      smartDl.platform.os !== "mobile" && !(smartDl.platform.os === "windows" && smartDl.platform.arch !== "x64") &&
+      btn.dataset.osTab === recKey));
   });
 
   const cards = getDownloadCards(smartDl.manifest);
@@ -586,6 +618,10 @@ function renderSmartDownload() {
       ghLinkEl.href = item.githubHref;
       ghLinkEl.setAttribute("target", "_blank");
       ghLinkEl.setAttribute("rel", "noopener");
+      // Use the same pinned release as this card, even after a partial manifest update.
+      const digest = panel.querySelector(".dl-digest");
+      digest.href = new URL(item.key + ".sha256", item.githubHref).href;
+      digest.hidden = false;
     }
     const directLinkEl = panel.querySelector(`[data-dl-direct="${item.key}"]`);
     if (directLinkEl) {
@@ -611,6 +647,7 @@ function initSmartDownload() {
   smartDl.platform = detectPlatformSync();
   smartDl.manifest = BUILTIN_FALLBACK_MANIFEST;
   smartDl.ready = true;
+  document.documentElement.classList.add("demo-ready");
   renderSmartDownload();
 
   detectPlatform()
@@ -655,23 +692,6 @@ document.querySelectorAll("[data-dl-copy]").forEach((btn) => {
   });
 });
 
-document.querySelectorAll("[data-cmd-copy]").forEach((btn) => {
-  btn.addEventListener("click", async () => {
-    const ok = await copyTextWithFallback(btn.dataset.cmdCopy || "");
-    if (!ok) return;
-    const labelEl = btn.querySelector("span");
-    btn.classList.add("is-copied");
-    if (labelEl) labelEl.textContent = I18N[lang].dlCopiedCmd;
-    clearTimeout(Number(btn.dataset.copyTimer || 0));
-    btn.dataset.copyTimer = String(
-      setTimeout(() => {
-        btn.classList.remove("is-copied");
-        if (labelEl) labelEl.textContent = I18N[lang].dlCopyCmd;
-      }, 1800),
-    );
-  });
-});
-
 copyAiPromptBtn?.addEventListener("click", async () => {
   const txt = (aiSetupPromptEl?.textContent || I18N[lang].dlAiPromptText || "").trim();
   const ok = await copyTextWithFallback(txt);
@@ -705,7 +725,13 @@ document.getElementById("copy-mcp")?.addEventListener("click", async () => {
 });
 
 /* ---------------- 语言与状态管理 ---------------- */
-let lang = /^en/i.test(navigator.language) ? "en" : "zh";
+const initialLang = new URLSearchParams(location.search).get("lang");
+let lang = ["zh", "en"].includes(initialLang) ? initialLang : /^en/i.test(navigator.language) ? "en" : "zh";
+try {
+  const saved = sessionStorage.getItem("vibepaw.site.language");
+  if (["zh", "en"].includes(initialLang)) sessionStorage.setItem("vibepaw.site.language", lang);
+  else if (saved === "zh" || saved === "en") lang = saved;
+} catch { /* Storage is optional. */ }
 let posterThemeMode = "light";
 let activeAiDemo = "orca";
 let shieldManualLock = false;
@@ -716,39 +742,6 @@ function syncBgBtnLabel() {
   if (!span) return;
   const isDark = stageWrap.classList.contains("dark");
   span.textContent = isDark ? I18N[lang].toggleBgDark : I18N[lang].toggleBgWarm;
-}
-
-/** 按「 · 」切分为不拆行的短语胶片（纯 DOM API · 零 innerHTML），避免「边界」等词组被跨行切开。 */
-function renderNowrapSegments(el, text) {
-  const segs = String(text).split(" · ");
-  const nodes = [];
-  segs.forEach((seg, i) => {
-    if (i > 0) nodes.push(document.createTextNode(" · "));
-    const span = document.createElement("span");
-    span.className = "nowrap-seg";
-    span.textContent = seg;
-    nodes.push(span);
-  });
-  el.replaceChildren(...nodes);
-}
-
-/** 把句末最后 N 个空格分词粘成一个不换行尾巴，避免「陪伴。」这类 1–2 字孤行。 */
-function renderNowrapTail(el, text, words) {
-  const str = String(text).trim();
-  let cut = str.length;
-  for (let i = 0; i < words; i++) {
-    const idx = str.lastIndexOf(" ", cut - 1);
-    if (idx <= 0) { cut = -1; break; }
-    cut = idx;
-  }
-  if (cut <= 0) {
-    el.textContent = str;
-    return;
-  }
-  const tail = document.createElement("span");
-  tail.className = "nowrap-seg";
-  tail.textContent = str.slice(cut + 1);
-  el.replaceChildren(document.createTextNode(str.slice(0, cut + 1)), tail);
 }
 
 /** 按词组数组渲染不拆行短语（纯 DOM API · 零 innerHTML），保证末行至少是一个完整词组，杜绝「试。」这类孤字。 */
@@ -769,13 +762,13 @@ function renderNowrapPhrases(el, phrases) {
 
 function applyLang() {
   const dict = I18N[lang];
+  document.title = dict.pageTitle;
+  document.querySelector('meta[name="description"]').content = dict.pageDescription;
   document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     const k = el.dataset.i18n;
     if (!dict[k]) return;
     if (Array.isArray(dict[`${k}Phrases`])) renderNowrapPhrases(el, dict[`${k}Phrases`]);
-    else if (el.hasAttribute("data-i18n-nowrap-segments")) renderNowrapSegments(el, dict[k]);
-    else if (el.hasAttribute("data-i18n-nowrap-tail")) renderNowrapTail(el, dict[k], Number(el.dataset.i18nNowrapTail) || 2);
     else el.textContent = dict[k];
   });
   // 属性级双语：data-i18n-attr="alt:key;title:key"（仅白名单属性，setAttribute 纯文本写入）
@@ -795,6 +788,7 @@ function applyLang() {
   });
   if (sfxLabel) sfxLabel.textContent = sfx.isEnabled() ? dict.actSfxOn : dict.actSfxOff;
   syncBgBtnLabel();
+  updateStageLabel();
   document.getElementById("lang-btn").textContent = lang === "zh" ? "EN" : "中文";
   renderPresetButtons();
   syncAccessoryHintUI();
@@ -1065,12 +1059,19 @@ if (sfRetry) {
   });
 }
 
+function updateStageLabel() {
+  const selected = document.querySelector(".skin-btn.active [data-i18n]");
+  if (selected) document.getElementById("pet-name").textContent = selected.textContent;
+}
+
 let mountGen = 0;
 async function mountSkin(id) {
   if (id === "doll" || id === "hoodie" || id === "santa_naiwa") id = "naiwa";
   if (!["dimo", "cat", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"].includes(id)) id = "capybara";
   const gen = ++mountGen;
   S.skinId = id;
+  stageWrap.dataset.stageState = "loading";
+  stageWrap.querySelector(".stage-poster").src = `assets/pets/${id}.png`;
   live?.dispose?.();
   live = null;
   const fresh = c3.cloneNode(false);
@@ -1082,8 +1083,10 @@ async function mountSkin(id) {
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
   });
+  updateStageLabel();
   document.querySelectorAll(".cast-card[data-pick-skin]").forEach((b) => {
     b.classList.toggle("active", b.dataset.pickSkin === id);
+    b.setAttribute("aria-pressed", String(b.dataset.pickSkin === id));
   });
 
   const cursorPack = CURSOR_PACKS.find((pack) => pack.petSkin === id);
@@ -1182,7 +1185,8 @@ function tapKey(label) {
 }
 
 window.addEventListener("keydown", (e) => {
-  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing ||
+      document.activeElement?.closest("input, textarea, select, [contenteditable], button, a, summary")) return;
   if (e.repeat) return;
   const label = keyLabel(e.code);
   if (label) tapKey(label);
@@ -1217,6 +1221,7 @@ canvas2d.addEventListener("mouseleave", () => { S.peekHover = false; });
 function triggerHeadPet(side = -1) {
   S.shield = false;
   btnShield.classList.remove("active");
+  btnShield.setAttribute("aria-pressed", "false");
   S.mouseDown = false;
   S.petSide = side;
   S.petUntil = performance.now() + 1450;
@@ -1246,6 +1251,12 @@ canvas2d.addEventListener("mousedown", (e) => {
   S.mouseDown = true;
   S.lastMouse = now;
   if (stageCaption) stageCaption.style.opacity = "0";
+});
+
+canvas2d.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  if (!event.repeat) triggerHeadPet();
 });
 
 window.addEventListener("mouseup", () => { S.mouseDown = false; });
@@ -1280,6 +1291,7 @@ btnSfx.addEventListener("click", () => {
 btnShield.addEventListener("click", () => {
   S.shield = !S.shield;
   btnShield.classList.toggle("active", S.shield);
+  btnShield.setAttribute("aria-pressed", String(S.shield));
   if (S.shield) {
     S.aiCardIdx = -1;
     renderAiCardState();
@@ -1290,6 +1302,7 @@ btnShield.addEventListener("click", () => {
 btnWait.addEventListener("click", () => {
   S.shield = false;
   btnShield.classList.remove("active");
+  btnShield.setAttribute("aria-pressed", "false");
   S.aiCardIdx = S.aiCardIdx + 1 >= AI_CARDS.length ? -1 : S.aiCardIdx + 1;
   renderAiCardState();
   const activeCard = S.aiCardIdx >= 0 ? AI_CARDS[S.aiCardIdx] : null;
@@ -1323,6 +1336,7 @@ btnType.addEventListener("click", () => {
   }
   S.shield = false;
   btnShield.classList.remove("active");
+  btnShield.setAttribute("aria-pressed", "false");
   btnType.classList.add("active");
   const pool = ["a", "s", "d", "f", "j", "k", "l", "e", "r", "i", "o", "space", "ret"];
   let ticks = 0;
@@ -1336,11 +1350,18 @@ btnType.addEventListener("click", () => {
   }, 125);
 });
 
+// The CTA triggers the same two-second sequence as the live stage control.
+document.querySelector(".hero-try-btn").addEventListener("click", () => {
+  if (S.peeking) btnPeek.click();
+  if (!demoTypeTimer) btnType.click();
+});
+
 btnPeek.addEventListener("click", () => {
   S.peeking = !S.peeking;
   S.peekPopped = false;
   S.peekHover = false;
   btnPeek.classList.toggle("active", S.peeking);
+  btnPeek.setAttribute("aria-pressed", String(S.peeking));
   stageWrap.classList.toggle("peeking", S.peeking);
 });
 
@@ -1614,6 +1635,9 @@ async function setCursorPack(packId) {
   cursorLab.packId = packId;
   cursorLab.drawFrame = null;
   cursorLab.sandboxActive = false;
+  cursorLab.sandboxState = "normal";
+  if (cursorSandboxEl) cursorSandboxEl.dataset.sandboxState = "normal";
+  updateSandboxStateLabel();
   cursorSandboxEl?.classList.remove("is-custom-cursor");
   if (sandboxCanvas) sandboxCanvas.hidden = true;
   clPackButtons.forEach((btn) => {
@@ -1671,8 +1695,12 @@ if (cursorSandboxEl && sandboxCanvas) {
     positionSandboxCursor();
   };
 
-  cursorSandboxEl.addEventListener("mousemove", setSandboxZoneFromEvent);
-  cursorSandboxEl.addEventListener("mouseleave", () => {
+  // A touchscreen synthesizes mouseleave after a tap. Keep the selected cursor visible.
+  cursorSandboxEl.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch") setSandboxZoneFromEvent(event);
+  });
+  cursorSandboxEl.addEventListener("pointerleave", (event) => {
+    if (event.pointerType === "touch") return;
     cursorLab.sandboxActive = false;
     cursorSandboxEl.classList.remove("is-custom-cursor");
     sandboxCanvas.hidden = true;
@@ -1682,6 +1710,14 @@ if (cursorSandboxEl && sandboxCanvas) {
   });
   // 移动端轻点目标也能直观切换预览光标状态
   cursorSandboxEl.querySelectorAll("[data-cursor-zone]").forEach((zoneEl) => {
+    if (zoneEl.tagName !== "BUTTON") {
+      zoneEl.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          zoneEl.click();
+        }
+      });
+    }
     zoneEl.addEventListener("click", () => {
       const nextState = zoneEl.dataset.cursorZone || "normal";
       cursorLab.sandboxState = nextState;
@@ -1847,6 +1883,12 @@ function renderBentoPeekBubble() {
   bentoPeekBubble.textContent = bentoPeekPopped ? I18N[lang].bcPeekBubblePop : I18N[lang].bcPeekBubble;
 }
 
+bentoPeekScene?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    bentoPeekScene.click();
+  }
+});
 bentoPeekScene?.addEventListener("click", () => {
   bentoPeekPopped = !bentoPeekPopped;
   bentoPeekScene.classList.toggle("is-popped", bentoPeekPopped);
@@ -1940,6 +1982,12 @@ reportSaveBtn?.addEventListener("click", () => {
 /* ---------------- 语言切换 ---------------- */
 document.getElementById("lang-btn").addEventListener("click", () => {
   lang = lang === "zh" ? "en" : "zh";
+  try { sessionStorage.setItem("vibepaw.site.language", lang); } catch { /* Storage is optional. */ }
+  if (initialLang !== null) {
+    const current = new URL(location.href);
+    current.searchParams.set("lang", lang);
+    history.replaceState(history.state, "", current);
+  }
   applyLang();
 });
 
@@ -2024,7 +2072,26 @@ function renderSceneFrame(now) {
 }
 
 let last = performance.now();
+// Keep the cursor lab running independently without paying for an offscreen 3D pet.
+let stageVisible = true;
+if (typeof IntersectionObserver !== "undefined") {
+  new IntersectionObserver(([entry]) => { stageVisible = entry.isIntersecting; },
+    { rootMargin: "64px 0px" }).observe(stageWrap);
+}
+
 function loop(now) {
+  if (stageVisible && live) drawStage(now);
+  else last = now;
+
+  if (cursorLab.inView && cursorLab.drawFrame && now - cursorLab.lastFrameAt >= 135) {
+    cursorLab.lastFrameAt = now;
+    cursorLab.frameIdx = (cursorLab.frameIdx + 1) % 8;
+    renderCursorLabFrame(cursorLab.frameIdx);
+  }
+  requestAnimationFrame(loop);
+}
+
+function drawStage(now) {
   const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
   last = now;
   S.t += dt;
@@ -2095,20 +2162,52 @@ function loop(now) {
   if (S.shield) drawHeadBadge("shield");
   else if (S.waiting) drawHeadBadge("wait");
 
-  // 实时动态光标实验室按帧步进（仅在视口内渲染）
-  if (cursorLab.inView && cursorLab.drawFrame && now - cursorLab.lastFrameAt >= 135) {
-    cursorLab.lastFrameAt = now;
-    cursorLab.frameIdx = (cursorLab.frameIdx + 1) % 8;
-    renderCursorLabFrame(cursorLab.frameIdx);
-  }
+}
 
-  requestAnimationFrame(loop);
+const menu = document.getElementById("nav-menu");
+const pages = document.getElementById("nav-pages");
+function setMenu(open) {
+  menu.setAttribute("aria-expanded", String(open));
+  pages.classList.toggle("open", open);
+}
+menu.addEventListener("click", () => setMenu(!pages.classList.contains("open")));
+document.addEventListener("click", (event) => {
+  if (!menu.contains(event.target)) setMenu(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && pages.classList.contains("open")) {
+    setMenu(false);
+    menu.focus();
+  }
+});
+document.addEventListener("focusin", (event) => {
+  if (!menu.contains(event.target) && !pages.contains(event.target)) setMenu(false);
+});
+
+// Arrow-key activation mirrors pointer selection, including manual OS choice.
+for (const list of document.querySelectorAll('[role="tablist"]')) {
+  const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+  if (!tabs.length) continue;
+  function syncTabIndex() {
+    for (const tab of tabs) tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
+  }
+  new MutationObserver(syncTabIndex).observe(list, { subtree: true, attributes: true, attributeFilter: ["aria-selected"] });
+  syncTabIndex();
+  list.addEventListener("keydown", (event) => {
+    const index = tabs.indexOf(event.target);
+    if (index === -1) return;
+    const next = { Home: 0, End: tabs.length - 1, ArrowRight: (index + 1) % tabs.length,
+      ArrowLeft: (index + tabs.length - 1) % tabs.length }[event.key];
+    if (!Number.isInteger(next)) return;
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
 }
 
 const hashTheme = tryLoadHashTheme();
 applyLang();
 initSmartDownload();
-setCursorPack("capybara");
 mountSkin(hashTheme?.skin || "capybara");
 if (hashTheme) {
   applyWorkshopTheme(hashTheme, true);

@@ -342,3 +342,32 @@ test("homepage gives first-time visitors a direct demo and a separate download",
   assert.match(home, /class="btn-paper hero-try-btn" href="#stage-wrap"/);
   assert.match(home, /id="stage-wrap"[^>]+tabindex="-1"[^>]+role="region"/);
 });
+
+test("website navigation and three-platform installer links work without the demo bundle", () => {
+  const home = read("docs/index.html");
+  for (const anchor of ["stage-wrap", "cursor-lab", "showcase-bento", "get-started", "downloads"]) {
+    assert.ok(home.includes(`href="#${anchor}"`), `Missing jump link for #${anchor}`);
+    assert.equal(home.split(`id="${anchor}"`).length, 2, `Expected one #${anchor}`);
+  }
+  const { version } = JSON.parse(read("package.json"));
+  const files = { mac_arm64: "aarch64.dmg", mac_intel: "x64.dmg", windows_x64: "x64-setup.exe" };
+  for (const [key, suffix] of Object.entries(files)) {
+    const panel = block(home, new RegExp(`<div [^>]*data-dl-panel="${key}"`), "div");
+    assert.doesNotMatch(panel.split(">")[0], /\bhidden\b/);
+    const path = `v${version}/VibePaw_${version}_${suffix}`;
+    assert.ok(panel.includes(`href="https://github.com/Arongjun/VibePaw/releases/download/${path}"`));
+    assert.ok(panel.includes(`href="https://dl.vibepaw.app/releases/${path}"`));
+  }
+});
+
+test("website social preview sizes match the image linked by every entry page", () => {
+  const png = readFileSync(new URL("../docs/og-cover.png", import.meta.url));
+  for (const page of ["index", "workshop", "plaza"]) {
+    const source = read(`docs/${page}.html`);
+    const og = source.match(/property="og:image" content="([^"]+)"/)?.[1];
+    assert.equal(new URL(og).pathname, "/og-cover.png");
+    assert.ok(source.includes(`name="twitter:image" content="${og}"`));
+    assert.ok(source.includes(`property="og:image:width" content="${png.readUInt32BE(16)}"`));
+    assert.ok(source.includes(`property="og:image:height" content="${png.readUInt32BE(20)}"`));
+  }
+});

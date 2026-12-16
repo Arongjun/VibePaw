@@ -77,7 +77,7 @@ test("collapsed desktop grid keeps 水豚 and 圣诞奶蛙 in the first two slot
 test("website hero tabs and figurine gallery put naiwa second and 小黑 last without reshuffling the old middle", () => {
   const html = read("docs/index.html");
   const tabs = attrOrder(html.slice(html.indexOf('class="skin-tabs"'), html.indexOf("action-bar")), "data-skin");
-  const cards = attrOrder(html.slice(html.indexOf('class="cast-gallery"'), html.indexOf("cursor-lab")), "data-pick-skin");
+  const cards = attrOrder(html.slice(html.indexOf('class="cast-gallery"'), html.indexOf('id="cursor-lab"')), "data-pick-skin");
   assert.deepEqual(tabs, WEB_ORDER);
   assert.deepEqual(cards, WEB_ORDER);
   assertCast("website", tabs);

@@ -5,17 +5,17 @@
 
 :root {
   color-scheme: light;
-  --paper: #faf7f2;
+  --paper: #fcfaf6;
   --paper-soft: #f3ede4;
   --paper-deep: #ebe3d6;
   --ivory: #ffffff;
-  --ink: #1c1714;
-  --ink-body: #5c524b;
-  --ink-muted: #6e635b;
+  --ink: #192442;
+  --ink-body: #404d63;
+  --ink-muted: #5b6370;
   --line: rgba(28, 23, 20, 0.09);
   --line-strong: rgba(28, 23, 20, 0.16);
-  --accent: #e4681e;
-  --accent-hover: #cc5814;
+  --accent: #b64811;
+  --accent-hover: #a8480d;
   --accent-soft: rgba(228, 104, 30, 0.10);
   --accent-line: rgba(228, 104, 30, 0.42);
   --danger: #c63636;
@@ -33,7 +33,7 @@ body {
   background-color: var(--paper);
   background-image:
     radial-gradient(ellipse 84% 44% at 32% -6%, rgba(255, 224, 186, 0.30), transparent 68%),
-    radial-gradient(ellipse 60% 36% at 88% 12%, rgba(244, 230, 212, 0.40), transparent 66%);
+    radial-gradient(ellipse 60% 36% at 88% 12%, rgba(211, 224, 249, 0.5), transparent 66%);
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -41,13 +41,14 @@ body {
 }
 
 [hidden] { display: none !important; }
+:focus-visible { outline: 3px solid #276ad5; outline-offset: 3px; }
 
 /* ==================== 顶部导航栏 ==================== */
 .ws-topbar-shell {
   position: sticky;
   top: 0;
   z-index: 35;
-  background: rgba(250, 247, 242, 0.88);
+  background: rgba(252, 250, 246, 0.92);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border-bottom: 1px solid var(--line);
@@ -1845,4 +1846,8 @@ body {
   .orb-btn { padding: 4px 7px; font-size: 10.5px; }
   #guide-modal .im-row .primary-btn,
   #guide-modal .im-row .mini-btn { white-space: normal; text-align: center; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }
 }

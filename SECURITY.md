@@ -1,15 +1,15 @@
 # Security Policy / 安全与隐私策略
 
-VibePaw (**3D 桌面陪伴搭子**) operates at the desktop-utility boundary where trust and transparency matter most. This document explains our security guarantees and how to report vulnerabilities.
+VibePaw responds to global input and reads local tool state. For a permissions walkthrough see [安装与排障](guides/usage.md) or [Setup and troubleshooting](guides/usage.en.md). For a vulnerability, [report privately](#reporting-a-vulnerability).
 
-> **Privacy boundary in one line / 一句话隐私边界**: 默认零上传按键与蓝图 · 隐私边界清晰可控 — zero keystroke or blueprint uploads by default · clear, opt-out privacy boundaries. Keystrokes, key labels, AI quota data and custom-pet blueprints never leave the machine by default. The only network features are signed update checks, the explicit Workshop Plaza publish/adopt actions you trigger yourself, and the anonymous presence counter described below (one click to turn off).
+> **隐私边界 / Privacy**: 默认不上传按键、AI 额度或自创宠蓝图。检查更新和访问广场会联网，匿名陪伴计数可关闭。VibePaw does not upload keystrokes, key labels, AI quota data or pet blueprints by default. Network features include update checks, Workshop Plaza requests and the optional anonymous presence counter described below.
 
-## Core Privacy & Anti-Ban Guarantees
+## Local input and AI data / 本机输入与 AI 数据
 
-1. **Zero Keystroke Logging / Zero Key-Value Exfiltration**
-   - Keyboard and mouse hooks only record anonymous key-label cadence and spatial targets locally to drive the 3D pet animation and daily key-count counters.
+1. **Local input and screen sharing**
+   - Keyboard and mouse events drive local animations and counters. Key labels may appear on screen. Enable privacy mode before screen sharing.
    - The automatic shield uses macOS Secure Input and, on Windows, native password edit controls and the focused UI Automation element’s password property. Windows suppresses input when this property cannot be determined. Apps that misreport the field type can limit detection. The manual shield remains active until explicitly released. Privacy mode also removes key labels from OBS events.
-2. **100% Pure-Local AI Quota Analysis (Zero Reverse-Proxy / Anti-Ban)**
+2. **Local quota analysis**
    - VibePaw **never** initiates HTTP reverse proxies, OAuth impersonation, token replay, or cloud quota polling endpoints (especially against Google Antigravity, OpenAI Codex, or Anthropic Claude).
    - It reads **only already-persisted local files** on disk (`~/Library/Application Support/orca/`, `agy-sessions/`, `~/.codex/auth.json`, `~/.codex/sessions`, `~/.gemini/antigravity`, `~/.claude`, `~/.config/magpie/quotas.json`, etc.).
 3. **Sanitized Local Bridge & MCP Boundary**
@@ -18,7 +18,8 @@ VibePaw (**3D 桌面陪伴搭子**) operates at the desktop-utility boundary whe
 
 ## Signed Auto-Updates & Edge Mirror Hardening / 签名自动更新与边缘镜像加固
 
-- **`requireSignedVersion` & Cryptographic Bundle Verification**: `src-tauri/tauri.conf.json` enforces `plugins.updater.requireSignedVersion = true` against the pinned Minisign public key (`pubkey`), rejecting unsigned or tampered update manifests and bundles before installation.
+- **`requireSignedVersion` & Cryptographic Bundle Verification**: `src-tauri/tauri.conf.json` enforces `plugins.updater.requireSignedVersion = true` against the pinned Minisign public key (`pubkey`), requiring a valid signature that covers the update bundle and its version. This does not authenticate every field of the JSON manifest or establish OS publisher identity.
+- **Manual installation**: Compare the downloaded file against the same GitHub release’s SHA-256 file. The current Mac configuration uses ad hoc signing, not Developer ID signing or Apple notarization. Never disable OS protections to install VibePaw.
 - **Draft Release Atomic Publish**: `.github/workflows/release.yml` uploads all macOS/Windows installers, updater archives, and `.sig` files to a draft GitHub Release (`releaseDraft: true`), verifies every macOS `.dmg` and `.app.tar.gz` bundle with `codesign --verify --deep --strict` (`Identifier=com.arong.vibepaw`, `Sealed Resources version=2`), validates and uploads `latest.json` via `scripts/finalize-latest-json.mjs`, and only then atomically promotes the release (`gh release edit --draft=false --latest`).
 - **Edge Mirror Hardening (`workers/vibepaw-dl/worker.js`)**:
   - **Canonical Origin Pinning & Strict Manifest Validation**: Locks `https://dl.vibepaw.app` upstream fetches to `github.com/Arongjun/VibePaw` and refuses to cache or serve partial/malformed `latest.json` (no `stale-while-revalidate`; requires HTTP 200, valid semver, all 3 core platform targets, and strict per-platform host/tag/filename checks).
@@ -57,7 +58,10 @@ VibePaw (**3D 桌面陪伴搭子**) operates at the desktop-utility boundary whe
 
 ## Supported Versions
 
-| Version | Supported |
+Please include the installed version in your report. Do not delay a private security report if you cannot test the latest release.
+
+| Version | Guidance |
 | --- | --- |
-| `1.8.x` | Yes |
+| [Latest stable release](https://github.com/Arongjun/VibePaw/releases/latest) | Preferred for reproduction |
+| `1.8.x` | Supported |
 | `< 1.8.0` | Upgrade recommended |

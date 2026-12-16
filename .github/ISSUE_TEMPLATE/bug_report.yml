@@ -1,40 +1,64 @@
-name: Bug Report / 缺陷反馈
-description: Report a bug, UI clipping, or broken local quota / status detector in VibePaw
+name: 缺陷反馈 / Bug report
+description: 键鼠、桌宠、AI 提醒、飘雪、网站或安装问题 / Report a product or setup problem
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: Thank you for reporting an issue! Remember **never** to paste personal API keys, OAuth tokens, or unredacted emails.
+      value: |
+        这是公开反馈。请用空白文档和测试字母复现，不要上传原始日志、会话、密钥、OBS 地址或整张桌面截图。
+        This issue is public. Reproduce with dummy data. Leave out raw logs, conversations, keys, OBS URLs and full desktop screenshots.
+
+        [排障](https://github.com/Arongjun/VibePaw/blob/main/guides/usage.md) · [Troubleshooting](https://github.com/Arongjun/VibePaw/blob/main/guides/usage.en.md) · [私下报告漏洞 / Private security report](https://github.com/Arongjun/VibePaw/security/advisories/new)
   - type: dropdown
     id: os
     attributes:
-      label: Operating System / 操作系统
+      label: 运行环境 / Environment
       options:
-        - macOS (Apple Silicon)
+        - macOS (Apple silicon)
         - macOS (Intel)
-        - Windows 10 / 11
-        - Web Playground / OBS Overlay
+        - Windows 10 (x64)
+        - Windows 11 (x64)
+        - 官网、工坊或广场 / Website, Workshop or Plaza
+        - 其他 / Other
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: VibePaw Version / 版本号
-      placeholder: e.g. 1.9.5
+      label: 应用与系统版本 / App and OS versions
+      description: 网页请写浏览器和版本。 / For web issues, include your browser and version.
+      placeholder: VibePaw 1.9.7, Windows 11 24H2
     validations:
       required: true
   - type: textarea
-    id: description
+    id: steps
     attributes:
-      label: What happened? / 问题描述与复现步骤
-      placeholder: Describe what you did, what you expected, and what actually happened.
+      label: 如何重现？ / Steps to reproduce
+      description: 请注明相关开关。 / Mention the relevant settings.
+      placeholder: |
+        1. 打开「桌面拖尾」和「点击联动」 / Enable trails and click effects.
+        2. 进入全屏，再退出 / Enter and exit full screen.
+        3. 在空白处短按左键 / Left-click a blank area.
     validations:
       required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: 预期和实际结果 / Expected and actual results
+      description: 每次出现还是偶尔出现？ / Does it happen every time?
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: 显示问题可填 / For display issues
+      description: 屏幕数、缩放、底栏位置、全屏状态 / Monitor count, scaling, Dock or taskbar position and full-screen state.
+      placeholder: 2 displays, 150% / 100%, taskbar at bottom, not full screen
   - type: checkboxes
     id: privacy
     attributes:
-      label: Privacy Check / 隐私确认
+      label: 隐私确认 / Privacy check
       options:
-        - label: I have redacted any personal email addresses, tokens, or local user folder names from logs/screenshots.
+        - label: 已去除个人信息和凭据。 / I removed private details and credentials.
           required: true
