@@ -1,0 +1,32 @@
+name: Disposable Windows Explorer preflight
+on:
+  push:
+    branches: [qa/vibepaw-explorer-lab]
+permissions:
+  contents: read
+concurrency:
+  group: disposable-windows-explorer
+  cancel-in-progress: true
+jobs:
+  capability:
+    if: github.repository == 'Arongjun/VibePaw'
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/qa
+      - name: Build read-only Explorer type and bounds check
+        shell: cmd
+        run: |
+          "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > vs-path.txt
+          set /p vs=<vs-path.txt
+          if not defined vs exit /b 1
+          call "%vs%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /O2 .github\qa\explorer.cpp /Fe:explorer-check.exe user32.lib ole32.lib shell32.lib oleaut32.lib uuid.lib
+      - name: Check real shell and UI Automation control type without input or captures
+        shell: pwsh
+        run: |
+          & .\explorer-check.exe
+          if ($LASTEXITCODE -ne 0) { throw "No qualifying Explorer desktop. Snow interaction not verified." }

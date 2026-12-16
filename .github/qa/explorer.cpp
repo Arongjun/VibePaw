@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Only reads owner identity, types and bounds in a disposable hosted VM.
+// No inspection of icon names, input, screenshots or Explorer memory.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define _WIN32_WINNT 0x0A00
+#include <windows.h>
+#include <shellapi.h>
+#include <uiautomation.h>
+#include <wrl/client.h>
+#include <cstdio>
+#include <cwchar>
+#include <cstring>
+#include <algorithm>
+#include <vector>
+using Microsoft::WRL::ComPtr;
+static DWORD pidOf(HWND h){DWORD pid=0;if(h)GetWindowThreadProcessId(h,&pid);return pid;}
+static bool hasClass(HWND h,const wchar_t *want){wchar_t s[48]{};return h&&GetClassNameW(h,s,48)>0&&!wcscmp(s,want);}
+static bool var(const char *k,const char *v){
+    char got[120]{};DWORD n=GetEnvironmentVariableA(k,got,sizeof got);
+    return n && n<sizeof got && !strcmp(got,v);
+}
+struct Uia {
+    ComPtr<IUIAutomation> api;
+    ComPtr<IUIAutomationCacheRequest> cache;
+    HRESULT init(){
+        HRESULT hr=CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(api.GetAddressOf()));
+        if(FAILED(hr))return hr;
+        if(FAILED(hr=api->CreateCacheRequest(cache.GetAddressOf())))return hr;
+        if(FAILED(hr=cache->put_AutomationElementMode(AutomationElementMode_None))) return hr;
+        return cache->AddProperty(UIA_ControlTypePropertyId);
+    }
+    bool clear(POINT p,DWORD shell){
+        HWND h=WindowFromPhysicalPoint(p);
+        if(!hasClass(h,L"SysListView32")||pidOf(h)!=shell)return false;
+        HWND par=GetAncestor(h,GA_PARENT),root=GetAncestor(h,GA_ROOT);
+        if(!hasClass(par,L"SHELLDLL_DefView") || pidOf(par)!=shell || pidOf(root)!=shell ||
+            !(hasClass(root,L"WorkerW")||hasClass(root,L"Progman")))return false;
+        ComPtr<IUIAutomationElement> el;
+        CONTROLTYPEID type=0;
+        return SUCCEEDED(api->ElementFromPointBuildCache(p,cache.Get(),&el)) && el &&
+            SUCCEEDED(el->get_CachedControlType(&type)) && type==UIA_ListControlTypeId &&
+            h==WindowFromPhysicalPoint(p);
+    }
+};
+static int inspect() {
+    HWND shell=GetShellWindow(),task=FindWindowW(L"Shell_TrayWnd",nullptr);
+    DWORD pid=pidOf(shell);
+    RECT bar{},work{};const int w=GetSystemMetrics(SM_CXSCREEN),h=GetSystemMetrics(SM_CYSCREEN);
+    APPBARDATA appbar{};appbar.cbSize=sizeof(appbar);
+    if(!pid || !task || pidOf(task)!=pid || !IsWindowVisible(task) ||
+       !GetWindowRect(task,&bar) || !SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0) ||
+       bar.bottom<h-24 || bar.top<work.bottom-6 || bar.top>h-8 ||
+       (SHAppBarMessage(ABM_GETSTATE,&appbar)&ABS_AUTOHIDE)!=0) {
+        printf("UNAVAILABLE shell=%d taskbar=%d measured=%ld\n",!!shell,!!task,h-work.bottom);
+        return 2;
+    }
+    Uia u;
+    HRESULT hr=u.init(); if(FAILED(hr)){printf("UNAVAILABLE UIA=0x%08lx\n",(unsigned long)hr);return 2;}
+    LARGE_INTEGER f{};QueryPerformanceFrequency(&f);
+    std::vector<double> costs; int gap=0,peak=0;
+    for(int x=std::max(100,w/6);x<w*3/4;x+=12) {
+        bool ok=true;
+        for(int y:{4,13,29,47,80}) {
+            LARGE_INTEGER a{},b{};QueryPerformanceCounter(&a);
+            bool list=u.clear({x,bar.top-y},pid);
+            QueryPerformanceCounter(&b);
+            double dt=(b.QuadPart-a.QuadPart)*1000.0/f.QuadPart;
+            costs.push_back(dt);ok=ok && list && dt<55;
+        }
+        gap=ok?gap+12:0;peak=std::max(gap,peak);
+    }
+    std::sort(costs.begin(),costs.end());
+    printf("shell=1 bottom_taskbar=1 safe_span_px=%d dpi=%u uia_points=%zu p50_ms=%.3f p95_ms=%.3f\n",
+        peak,GetDpiForSystem(),costs.size(),costs.empty()?0:costs[costs.size()/2],costs.empty()?0:costs[costs.size()*95/100]);
+    if(peak<366)return 2;
+    puts("EXPLORER_READY: read-only shell capability; no snow app started or mouse input sent.");
+    return 0;
+}
+int main(){
+    if(!var("GITHUB_ACTIONS","true")||!var("RUNNER_ENVIRONMENT","github-hosted")||
+       !var("GITHUB_REPOSITORY","Arongjun/VibePaw")||!var("GITHUB_REF","refs/heads/qa/vibepaw-explorer-lab"))
+       return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    if(FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)))return 2;
+    int code=inspect();CoUninitialize();return code;
+}
