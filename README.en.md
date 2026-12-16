@@ -49,8 +49,20 @@ Blocked at launch, checking a file or fixing input after an update? See [setup a
 First check that the installer comes from [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest) and [verify the SHA-256](guides/usage.en.md#verify-your-installer) for that release and architecture. If the hash differs, don't run the file; download it again.
 
 - **Windows protected your PC:** If SmartScreen only says the app is unrecognized, and you've verified the file and trust the source, choose **More info → Run anyway**. If the browser blocked the download, try the official GitHub release instead. If the warning identifies malware, an administrator blocks it, or no **Run anyway** option is shown, don't turn off protection. [Microsoft guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
-- **Mac says the app is damaged and can't be opened:** Don't open that copy. Download the correct Apple silicon or Intel DMG again, verify the hash, then drag the fresh copy into Applications. If the warning persists, use the web demo and [report it](https://github.com/Arongjun/VibePaw/issues/new/choose) with the exact warning, macOS version and chip model. Don't remove quarantine attributes.
+- **Mac says the app is damaged and can't be opened:** Download the correct Apple silicon or Intel DMG again, verify the hash, and drag the fresh copy into Applications. If it still happens, follow the VibePaw-specific repair below.
 - **Mac only says the developer can't be verified or Apple can't check for malware:** If you've verified the file and trust the source, use **System Settings → Privacy & Security → Open Anyway** and confirm. This option is for that warning, not for an app reported as damaged. [Apple guidance](https://support.apple.com/en-us/102445)
+
+#### If Mac still reports “damaged”: VibePaw-specific repair
+
+- **Prefer the [official Mac installer script](https://vibepaw.app/install.sh)** ([view source](docs/install.sh)). Save it as `install.sh` in Downloads. Preview the plan with `sh ~/Downloads/install.sh --dry-run`, then run `sh ~/Downloads/install.sh` if you're happy with it. It detects your architecture, checks the GitHub release SHA-256, verifies the app, installs it in Applications and opens it.
+- **Already installed from a DMG?** Use the command below only if the disk image matches the SHA-256 from the same GitHub release and you just copied VibePaw from it into Applications. It removes only this app's quarantine attribute after verifying its signature. It does not disable system protections.
+
+```sh
+/usr/bin/codesign --verify --deep --strict -R '=identifier "com.arong.vibepaw"' /Applications/VibePaw.app &&
+  /usr/bin/xattr -d com.apple.quarantine /Applications/VibePaw.app
+```
+
+Open VibePaw from Applications again. If verification fails, macOS explicitly identifies malware, or the app still won't open, don't force it to run. [Report](https://github.com/Arongjun/VibePaw/issues/new/choose) the exact warning or terminal error.
 
 ### 📦 Download & Guides
 

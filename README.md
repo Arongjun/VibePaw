@@ -49,8 +49,20 @@
 先确认安装包来自 [GitHub Releases](https://github.com/Arongjun/VibePaw/releases/latest)，并[核对同版本、同芯片的 SHA-256](guides/usage.md#核对安装包)。校验不一致就别运行，重新下载。
 
 - **Windows 显示「Windows 已保护你的电脑」**：如果只是 SmartScreen 的「无法识别的应用」提示，且你已核对文件并信任来源，可以点 **更多信息 → 仍要运行**。如果浏览器拦了下载，先去 GitHub 发布页重新下载。若明确报病毒、出现管理员限制，或没有「仍要运行」，不要关闭防护强行安装。[微软说明](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
-- **Mac 显示「已损坏，无法打开」**：不要打开这一份。重新下载对应 Apple 芯片或 Intel 的 DMG，核对 SHA-256，再把新副本拖到「应用程序」。还是提示「已损坏」就先用网页版，把弹窗原文、macOS 版本和芯片型号发到 [GitHub Issues](https://github.com/Arongjun/VibePaw/issues/new/choose)，不要清除隔离属性。
+- **Mac 显示「已损坏，无法打开」**：重新下载对应芯片的 DMG，核对 SHA-256，再把新副本拖到「应用程序」。如果仍有相同提示，按下面的 VibePaw 专用修复处理。
 - **Mac 只是提示「无法验证开发者」或「Apple 无法检查是否包含恶意软件」**：确认来源和文件都没问题后，打开 **系统设置 → 隐私与安全性 → 仍要打开**，按提示确认。这和「已损坏」不是同一种提示。[Apple 说明](https://support.apple.com/zh-cn/102445)
+
+#### Mac 仍提示「已损坏」：VibePaw 专用修复
+
+- **优先用[项目官方 Mac 安装脚本](https://vibepaw.app/install.sh)**（[查看源码](docs/install.sh)）。把脚本存为「下载」里的 `install.sh`，在终端运行 `sh ~/Downloads/install.sh --dry-run` 先看计划；确认后再运行 `sh ~/Downloads/install.sh`。它会识别芯片、对照 GitHub 发布的 SHA-256 校验下载包，再验证应用、安装到「应用程序」并启动。
+- **已经用 DMG 手动安装？** 仅在下载包已和同版本 GitHub SHA-256 核对一致，且你刚把其中的 VibePaw 拖进「应用程序」的情况下，可运行下面这条命令。签名校验通过后，它只清除这一个 App 的隔离标记，不关闭系统防护。
+
+```sh
+/usr/bin/codesign --verify --deep --strict -R '=identifier "com.arong.vibepaw"' /Applications/VibePaw.app &&
+  /usr/bin/xattr -d com.apple.quarantine /Applications/VibePaw.app
+```
+
+运行后从「应用程序」重新打开。如果校验失败、系统明确提示恶意软件，或还是打不开，请不要继续强行运行，记下弹窗或终端报错并[反馈](https://github.com/Arongjun/VibePaw/issues/new/choose)。
 
 ### 📦 下载与进阶
 
