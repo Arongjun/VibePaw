@@ -9,6 +9,7 @@ namespace metric {
 constexpr int width=464, height=144, originX=242, originY=246;
 constexpr int cropX=30, cropY=68, cropW=884, cropH=380;
 constexpr int stripe=80, stripeH=19;
+inline int clientTopDelta=0;
 struct View {
     const uint8_t *data;
     int pitch;
@@ -38,7 +39,7 @@ inline Sample observe(View v){
         if(n>=5){ first=std::min(first,x); last=x; }
     }
     if(std::abs(last-first+1-width)>3) return s;
-    const int y0=top-stripe;
+    const int y0=top-stripe-clientTopDelta;
     s.x=first+cropX; s.y=y0+cropY;
     // The coloured stripe stays visible under a lagging ledge. Never use
     // GetWindowRect from a different instant to infer a displayed pixel gap.
@@ -65,3 +66,4 @@ inline Sample observe(View v){
     return s;
 }
 }
+

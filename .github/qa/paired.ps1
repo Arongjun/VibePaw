@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 $ErrorActionPreference = 'Stop'
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-lab') { throw 'Only disposable QA runners are supported.' }
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Only disposable QA runners are supported.' }
 function Trial([int]$n,[int]$variant,[int]$saver) {
   $exe = @("stable","candidate","six")[$variant]
   $base = Join-Path $env:RUNNER_TEMP ("vp-isolated-{0}-{1}-{2}" -f $n,$variant,$saver)
@@ -35,3 +35,4 @@ foreach ($n in 1..5) {
 }
 Trial 6 0 1
 Trial 6 1 1
+

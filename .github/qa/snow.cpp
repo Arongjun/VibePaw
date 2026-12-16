@@ -53,17 +53,12 @@ static LRESULT CALLBACK fixture(HWND w, UINT m, WPARAM a, LPARAM b) {
         auto cs=(const CREATESTRUCTW*)b; mode=(LONG_PTR)cs->lpCreateParams;
         SetWindowLongPtrW(w,GWLP_USERDATA,mode);
     }
+    if(m==WM_MOUSEACTIVATE)return MA_ACTIVATE;
     if(mode==1){
-        if(m==WM_NCHITTEST) {
-            POINT p{GET_X_LPARAM(b),GET_Y_LPARAM(b)};
-            ScreenToClient(w,&p);
-            return p.y>=0 && p.y<39 ? HTCAPTION : HTCLIENT;
-        }
         if(m==WM_ENTERSIZEMOVE) entered++;
         if(m==WM_EXITSIZEMOVE) exited++;
         if(m==WM_MOVING) moving++;
         if(m==WM_LBUTTONUP) clicks++;
-        if(m==WM_MOUSEACTIVATE) return MA_ACTIVATE;
     }
     if(m!=WM_PAINT) return DefWindowProcW(w,m,a,b);
     PAINTSTRUCT ps{}; HDC dc=BeginPaint(w,&ps);
@@ -79,6 +74,8 @@ static LRESULT CALLBACK fixture(HWND w, UINT m, WPARAM a, LPARAM b) {
 }
 struct QaWindows {
     HWND target=nullptr,other=nullptr;
+    int surfaceOffset=0;
+    bool frameReady=false;
     HANDLE ready=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     DWORD tid=0;
     std::thread ui;
@@ -89,25 +86,42 @@ struct QaWindows {
             wc.lpszClassName=L"VibePaw-QA-controlled";
             if(!RegisterClassW(&wc)){SetEvent(ready);return;}
             auto add=[&](LONG_PTR kind,DWORD ex,int x,int y,int w,int h){
-                HWND win=CreateWindowExW(ex,wc.lpszClassName,L"VibePaw test document",WS_POPUP|WS_VISIBLE,
-                        x,y,w,h,nullptr,nullptr,wc.hInstance,(LPVOID)kind);
-                if(win) UpdateWindow(win);
+                constexpr DWORD style=WS_OVERLAPPEDWINDOW|WS_VISIBLE;
+                // Request client dimensions explicitly to keep the marker independent of frames.
+                RECT size{0,0,w,h};
+                if(!AdjustWindowRectEx(&size,style,FALSE,ex))return (HWND)nullptr;
+                HWND win=CreateWindowExW(ex,wc.lpszClassName,L"VibePaw QA",style,x+size.left,y,
+                    size.right-size.left,size.bottom-size.top,nullptr,nullptr,wc.hInstance,nullptr);
+                if(!win){printf("CreateWindow failed=%lu\n",GetLastError()); return win;}
+                SetWindowLongPtrW(win,GWLP_USERDATA,kind);
+                const COLORREF dark=RGB(11,68,94);
+                HRESULT cap=DwmSetWindowAttribute(win,35,&dark,sizeof dark);
+                HRESULT border=DwmSetWindowAttribute(win,34,&dark,sizeof dark);
+                RedrawWindow(win,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW|RDW_FRAME);
+                if(kind==1){
+                    POINT client{}; RECT bounds{},actual{};
+                    frameReady=SUCCEEDED(cap)&&SUCCEEDED(border)&&ClientToScreen(win,&client)&&
+                      GetClientRect(win,&actual)&&actual.right==width&&
+                      SUCCEEDED(DwmGetWindowAttribute(win,DWMWA_EXTENDED_FRAME_BOUNDS,&bounds,sizeof bounds));
+                    surfaceOffset=(int)(client.y-bounds.top);
+                    printf("app_frame=%ldx%ld client_width=%ld top_delta=%d dark=0x%08lx border=0x%08lx\n",
+                        bounds.right-bounds.left,bounds.bottom-bounds.top,actual.right,surfaceOffset,(unsigned long)cap,(unsigned long)border);
+                }
                 return win;
             };
             // Multiple regular windows and a pinned, non-overlapping HUD.
-            // The dark backing panel is smaller than the work area.
-            for(int k=0;k<6;k++) add(0,WS_EX_APPWINDOW,110+k*25,136+k*10,440,225);
-            add(0,WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,12,24,916,488);
-            add(0,WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,16,535,106,51);
+            // Keep the native snowfall path to the test ledge open.
+            for(int k=0;k<6;k++) add(0,WS_EX_APPWINDOW,310+k*25,470+k*11,320,91);
+            add(0,WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_TOOLWINDOW,18,546,140,51);
             target=add(1,WS_EX_APPWINDOW,originX,originY,width,height);
-            other=add(2,WS_EX_APPWINDOW,150,535,152,64);
+            other=add(2,WS_EX_APPWINDOW,24,438,145,47);
             SetEvent(ready);
             MSG msg{};
             while(GetMessageW(&msg,nullptr,0,0)>0){
                 TranslateMessage(&msg); DispatchMessageW(&msg);
             }
         });
-        return WaitForSingleObject(ready,5000)==WAIT_OBJECT_0 && target && other;
+        return WaitForSingleObject(ready,5000)==WAIT_OBJECT_0 && target && other && frameReady && surfaceOffset>10 && surfaceOffset<55;
     }
     ~QaWindows(){
         if(ui.joinable()){ PostThreadMessageW(tid,WM_QUIT,0,0); ui.join(); }
@@ -123,19 +137,33 @@ static bool sendMouse(DWORD flags,int x=0,int y=0) {
     }
     return SendInput(1,&input,sizeof(INPUT))==1;
 }
-static bool safePress(HWND target,int x,int y) {
-    if(!sendMouse(MOUSEEVENTF_MOVE,x,y)) return false;
-    Sleep(55);
+static bool safePress(HWND target,int x,int y,bool caption=false) {
+    if(!sendMouse(MOUSEEVENTF_MOVE,x,y)) { printf("pointer_move_failed=%lu\n",GetLastError());return false; }
+    Sleep(100);
     POINT p{};
-    if(!GetPhysicalCursorPos(&p) || p.x!=x || p.y!=y ||
-       WindowFromPhysicalPoint(p)!=target || (GetAsyncKeyState(VK_LBUTTON)&0x8000)) return false;
-    return sendMouse(MOUSEEVENTF_LEFTDOWN);
+    bool pos=!!GetPhysicalCursorPos(&p);
+    HWND actual=pos?WindowFromPhysicalPoint(p):nullptr;
+    DWORD owner=0; if(actual)GetWindowThreadProcessId(actual,&owner);
+    const bool released=(GetAsyncKeyState(VK_LBUTTON)&0x8000)==0;
+    if(!pos || std::abs(p.x-x)>1 || std::abs(p.y-y)>1 || actual!=target || !released) {
+        printf("pointer_precheck valid=%d dx=%ld dy=%ld on_target=%d on_process=%d released=%d\n",
+           (int)pos,p.x-x,p.y-y,(int)(actual==target),(int)(owner==GetCurrentProcessId()),(int)released);
+        return false;
+    }
+    LRESULT hit=SendMessageW(target,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y));
+    if(hit!=(caption?HTCAPTION:HTCLIENT)){printf("wrong_hit=%lld title=%d\n",(long long)hit,(int)caption);return false;}
+    if(!sendMouse(MOUSEEVENTF_LEFTDOWN)){printf("left_down_failed=%lu\n",GetLastError());return false;}
+    return true;
 }
 static bool click(HWND target,int x,int y) {
     if(!safePress(target,x,y)) return false;
     Sleep(55);
     bool ok=sendMouse(MOUSEEVENTF_LEFTUP);
-    Sleep(175); return ok && GetForegroundWindow()==target;
+    Sleep(175);
+    if(!ok || GetForegroundWindow()!=target){
+        printf("activation up=%d focused=%d\n",(int)ok,(int)(GetForegroundWindow()==target));return false;
+    }
+    return true;
 }
 struct Clock {
     HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_ALL_ACCESS);
@@ -151,6 +179,7 @@ constexpr int hDuration=860,vDuration=3100;
 struct Drag {
     std::atomic<bool> stop{false},done{false},ok{false};
     std::atomic<long long> start{0};
+    std::atomic<int> witnessed{0};
     std::thread thread;
     ~Drag(){ finish(); }
     void finish(){ stop=true; if(thread.joinable()) thread.join(); }
@@ -159,7 +188,7 @@ struct Drag {
             bool success=false;
             Clock timer; RECT r{};
             const int period=horizontal?hDuration:vDuration;
-            if(GetWindowRect(target,&r) && safePress(target,r.left+width/2,r.top+21)) {
+            if(GetWindowRect(target,&r) && safePress(target,r.left+width/2,r.top+21,true)) {
                 auto t0=qpc(); start=t0;
                 int samples=0;
                 for(;;){
@@ -175,6 +204,12 @@ struct Drag {
                     }
                     if(!sendMouse(MOUSEEVENTF_MOVE,r.left+width/2+(int)std::lround(x),
                                   r.top+21+(int)std::lround(y))) break;
+                    if(samples%6==1){
+                        GUITHREADINFO gi{};gi.cbSize=sizeof gi;
+                        DWORD id=GetWindowThreadProcessId(target,nullptr);
+                        if(id && GetGUIThreadInfo(id,&gi) && (gi.flags&GUI_INMOVESIZE) &&
+                           gi.hwndMoveSize==target && GetForegroundWindow()==target) witnessed++;
+                    }
                     samples++;
                     if(!timer.delay(6.5)) break;
                 }
@@ -205,9 +240,66 @@ struct TemporaryMotion {
                SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS,0,&d,0) && a && d;
     }
 };
+// SPDX-License-Identifier: GPL-3.0-only
+// Include after the lab's qpc()/ms()/Clock definitions. GitHub-hosted preflight only.
+// In a preflight trial: QaActivation edge(windows.target); drag.run(...);
+// After drag.finish(): edge.report(drag.start.load(), part);
+// Press release and input generation stay entirely in the existing lab.
+struct QaActivation {
+    HWND target;
+    std::atomic<bool> stop{false};
+    std::thread observer;
+    long long lastBack=0, firstFront=0, lastNoMove=0, firstMove=0, lastQpc=0, maxGap=0;
+    int frontWithoutMove=0, errors=0, observations=0;
+    bool otherInitially=false, lost=false;
+    explicit QaActivation(HWND w) : target(w) {
+        DWORD pid=0;
+        const DWORD tid=GetWindowThreadProcessId(target,&pid);
+        if(!tid || pid!=GetCurrentProcessId()) { ++errors; return; }
+        observer=std::thread([this,tid](){
+            Clock wait;
+            const auto began=qpc();
+            otherInitially=GetForegroundWindow()!=target;
+            while(!stop.load() && ms(qpc()-began)<800.0) {
+                const auto t=qpc();
+                if(lastQpc && t-lastQpc>maxGap) maxGap=t-lastQpc;
+                lastQpc=t;
+                ++observations;
+                if(GetForegroundWindow()!=target) {
+                    if(firstFront) { lost=true; break; }
+                    lastBack=t;
+                } else if(GetAsyncKeyState(VK_LBUTTON)&0x8000) {
+                    const auto afterFront=qpc();
+                    GUITHREADINFO gi{}; gi.cbSize=sizeof(gi);
+                    const auto beforeQuery=qpc();
+                    if(!GetGUIThreadInfo(tid,&gi)) { ++errors; break; }
+                    const auto afterQuery=qpc();
+                    if(GetForegroundWindow()!=target || !(GetAsyncKeyState(VK_LBUTTON)&0x8000)) {lost=true;break;}
+                    if(!firstFront) firstFront=afterFront;
+                    if((gi.flags & GUI_INMOVESIZE) && gi.hwndMoveSize==target) {
+                        firstMove=afterQuery; break;
+                    }
+                    ++frontWithoutMove; lastNoMove=beforeQuery;
+                }
+                if(!wait.delay(0.35)) { ++errors; break; }
+            }
+        });
+    }
+    void join() { stop=true; if(observer.joinable()) observer.join(); }
+    ~QaActivation(){join();}
+    void report(long long downReturn,int part) {
+        join();
+        const bool valid=downReturn && firstMove && firstFront && otherInitially && lastBack && !lost && !errors;
+        // Conservative interval, not a point estimate. Missing observations are -1, not zero.
+        printf("focus_edge phase=%d switched_valid=%d other=%d observations=%d held_fg_nonmove=%d lost=%d errors=%d poll_gap_max_ms=%.3f first_held_fg_from_send_return_ms=%.3f first_move_from_send_return_ms=%.3f edge_lo_ms=%.3f edge_hi_ms=%.3f\n",
+            part,(int)valid,(int)otherInitially,observations,frontWithoutMove,(int)lost,errors,ms(maxGap),
+            downReturn&&firstFront?ms(firstFront-downReturn):-1.0,downReturn&&firstMove?ms(firstMove-downReturn):-1.0,
+            valid?(lastNoMove?ms(lastNoMove-firstFront):0.0):-1.0,valid?ms(firstMove-lastBack):-1.0);
+    }
+};
 int wmain(int argc,wchar_t **argv) {
     if(!env("GITHUB_ACTIONS","true") || !env("RUNNER_ENVIRONMENT","github-hosted") ||
-       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-lab"))
+       !env("GITHUB_REPOSITORY","Arongjun/VibePaw") || !env("GITHUB_REF","refs/heads/qa/vibepaw-window-retest"))
         return fail("not_disposable_ci");
     if(argc!=5 || !env("VP_ISOLATED_RUN","1")) return fail("requires_isolated_fixture");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -255,8 +347,6 @@ int wmain(int argc,wchar_t **argv) {
     ComPtr<ID3D11Texture2D> readback; HR(device->CreateTexture2D(&td,nullptr,&readback));
     DXGI_OUTDUPL_DESC dd{};dup->GetDesc(&dd);
     printf("direct_mapping=%d\n",int(dd.DesktopImageInSystemMemory));
-    std::ofstream csv("motion.csv",std::ios::app);
-    if(!csv) return fail("cannot_write_numeric_data");
     const int run=_wtoi(argv[2]), variant=_wtoi(argv[3]), saver=_wtoi(argv[4]);
     int pointerOnly=0,timeouts=0,coalesced=0,valid=0,stale=0;
     long long latest=0;
@@ -292,11 +382,44 @@ int wmain(int argc,wchar_t **argv) {
     // No binary hooking, JS injection, custom geometry feed or mutated production settings.
     // Drag an actual native window in front of six windows, below a pinned HUD.
     App app;
-    if(!app.start(argv[1])) return fail("start_app",HRESULT_FROM_WIN32(GetLastError()));
-    Sleep(1800);
+    if(run && !app.start(argv[1])) return fail("start_app",HRESULT_FROM_WIN32(GetLastError()));
+    if(run) Sleep(3900);
     QaWindows windows; if(!windows.open()) return fail("create_fixtures");
-    Sleep(300);
-    if(!click(windows.other,190,565)) return fail("control_activation");
+    clientTopDelta=windows.surfaceOffset;
+    Sleep(680);
+    if(run==0){
+        int passed=0;
+        for(int dir=0;dir<2;dir++){
+            if(!click(windows.other,72,502))return fail("precheck_focus");
+            int n=0,changed=0,bare=0,last=-1;
+            int a=entered.load(),b=exited.load(),c=moving.load();
+            Drag drag;
+            QaActivation edge(windows.target);
+            drag.run(windows.target,dir==0);
+            auto t0=qpc();
+            while(!drag.done && ms(qpc()-t0)<5300){
+                Sample s{}; int ready=sample(s);
+                if(ready<0)return fail("preflight_capture");
+                if(ready && s.marker()) {
+                    int z=dir==0?s.x:s.y;
+                    n++; changed+=last!=-1&&z!=last; last=z;
+                    bare+=s.hasSnow();
+                }
+            }
+            drag.finish();
+            edge.report(drag.start.load(),dir);
+            printf("preflight axis=%d entered=%d exited=%d moving=%d foreground_movesize=%d frame_count=%d changed=%d blank_faux_snow=%d\n",
+                dir,entered.load()-a,exited.load()-b,moving.load()-c,drag.witnessed.load(),n,changed,bare);
+            if(!drag.ok || entered!=a+1 || exited!=b+1 || moving-c<10 || drag.witnessed<4 ||
+                changed<14 || bare>n/20 || GetForegroundWindow()!=windows.target)return fail("preflight_rejected");
+            passed++;
+        }
+        return passed==2?0:2;
+    }
+
+    std::ofstream csv("motion.csv",std::ios::app);
+    if(!csv) return fail("cannot_write_numeric_data");
+    if(!click(windows.other,72,502)) return fail("control_activation");
     long long boot=qpc();
     int settled=0, markers=0, snow=0;
     while(ms(qpc()-boot)<(saver?54000:29000)){
@@ -306,7 +429,7 @@ int wmain(int argc,wchar_t **argv) {
         if(!ready) continue;
         markers+=s.marker(); snow+=s.hasSnow();
         if(s.horizontal() && std::abs(s.ys-s.y)<3) settled++; else settled=0;
-        if(settled>=12 && ms(qpc()-boot)>= (saver?21500:12500)) break;
+        if(settled>=12 && ms(qpc()-boot)>= (saver?24000:15300)) break;
     }
     printf("settle_ms=%.0f presents=%d markers=%d snow=%d stable=%d processes=%lu\n",
         ms(qpc()-boot),valid,markers,snow,settled,app.processes());
@@ -315,8 +438,8 @@ int wmain(int argc,wchar_t **argv) {
     Sleep(1200);
     double idle=100*(app.cpu()-idleCpu)/ms(qpc()-idleStart);
     // Baseline measurement before real title-bar activation, not GetWindowRect proxy.
-    for(int part=0;part<2;part++){
-        if(!click(windows.other,190,565)) return fail("unowned_front_window");
+    for(int part=0;part<(saver?2:3);part++){
+        if(part!=2 && !click(windows.other,72,502)) return fail("unowned_front_window");
         int stable=0;
         auto settle=qpc();
         while(ms(qpc()-settle)<1200 && stable<9) {
@@ -327,7 +450,7 @@ int wmain(int argc,wchar_t **argv) {
             csv<<run<<','<<variant<<','<<saver<<','<<part<<",-1000,"<<s.x<<','<<s.y<<','<<s.ys<<','<<s.left<<','<<s.right<<'\n';
             stable++;
         }
-        if(stable<5 || GetForegroundWindow()!=windows.other) return fail("invalid_initial_focus");
+        if(stable<5 || GetForegroundWindow()!=(part==2?windows.target:windows.other)) return fail("invalid_initial_focus");
         const int tEnd=part==0?hDuration:vDuration;
         const auto begin=qpc(); const double c0=app.cpu();
         Drag drag;
@@ -351,10 +474,10 @@ int wmain(int argc,wchar_t **argv) {
         }
         drag.finish();
         double cpu=100*(app.cpu()-c0)/ms(qpc()-begin);
-        printf("run=%d variant=%d saver=%d phase=%d cpu_one_core=%.1f idle=%.1f entered=%d exited=%d moving=%d sample_n=%d seen=%d snow=%d changed=%d merged=%d\n",
-            run,variant,saver,part,cpu,idle,entered.load()-prevEnter,exited.load()-prevExit,moving.load()-prevMove,n,seen,covered,moves,coalesced-before);
+        printf("run=%d variant=%d saver=%d phase=%d cpu_one_core=%.1f idle=%.1f entered=%d exited=%d moving=%d sample_n=%d seen=%d snow=%d changed=%d merged=%d foreground_movesize=%d\n",
+            run,variant,saver,part,cpu,idle,entered.load()-prevEnter,exited.load()-prevExit,moving.load()-prevMove,n,seen,covered,moves,coalesced-before,drag.witnessed.load());
         csv.flush();
-        if(!app.alive() || !drag.ok || entered!=prevEnter+1 || exited!=prevExit+1 || moving-prevMove<10 ||
+        if(!app.alive() || !drag.ok || drag.witnessed<4 || entered!=prevEnter+1 || exited!=prevExit+1 || moving-prevMove<10 ||
            seen<0.90*n || covered<0.80*n || n<tEnd/48 || moves<tEnd/62 || stale)
             return fail("invalid_native_motion_trace");
         Sleep(450);
@@ -366,3 +489,4 @@ int wmain(int argc,wchar_t **argv) {
         clicks.load(),valid,coalesced,pointerOnly,stale,timeouts);
     return 0;
 }
+

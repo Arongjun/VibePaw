@@ -1,11 +1,11 @@
-name: Disposable Windows snow measurements
+name: Retest native desktop drag and visible snow
 on:
   push:
-    branches: [qa/vibepaw-window-lab]
+    branches: [qa/vibepaw-window-retest]
 permissions:
   contents: read
 concurrency:
-  group: disposable-windows-composition
+  group: disposable-windows-window-retest
   cancel-in-progress: true
 jobs:
   paired:
@@ -31,6 +31,20 @@ jobs:
         run: |
           & .\probe.exe
           if ($LASTEXITCODE -ne 0) { throw "Insufficient real frames; test not run." }
+      - name: Verify true activation, OS title bar and moving GUI state before any build
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Require disposable GitHub VM.' }
+          $shell = New-Object -ComObject Shell.Application
+          try {
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 1100
+            $env:VP_ISOLATED_RUN = '1'
+            & .\measure.exe '-' 0 0 0
+            if ($LASTEXITCODE -ne 0) { throw "Native desktop input preflight failed; do not build." }
+          } finally {
+            $shell.UndoMinimizeAll()
+          }
       - name: Production source v1.9.7
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -42,7 +56,7 @@ jobs:
         with:
           persist-credentials: false
           path: candidate
-          ref: 97bdd2f8f73b762b075d63a75c0fcd8bc16295bc
+          ref: 9a26f91c67e0ca25c5ac7fc9605250316348d7c0
       - name: Compile unchanged release builds, share only the target directory
         shell: pwsh
         run: |
@@ -50,7 +64,26 @@ jobs:
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Not a disposable host.' }
           $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'vp-release'
           rustc --version
-          foreach ($dir in @('candidate','stable')) {
+          # Exact published installer, read-only extraction. Never run an installer.
+          $versions = @('candidate')
+          $archive = Join-Path $env:RUNNER_TEMP 'v1.9.7-verified-reference.exe'
+          $extract = Join-Path $env:RUNNER_TEMP 'reference-portable'
+          $uri = 'https://github.com/Arongjun/VibePaw/releases/download/v1.9.7/VibePaw_1.9.7_x64-setup.exe'
+          & curl.exe --fail --silent --show-error --location --max-time 55 --proto '=https' --proto-redir '=https' --output $archive $uri
+          if ($LASTEXITCODE -eq 0 -and (Get-Command 7z.exe -ErrorAction SilentlyContinue)) {
+            if ((Get-FileHash $archive).Hash -ne 'ec02a92743fa3c73afeb34f68c78bc22d63e2b9095a168ad3f528545d9625d01') { throw 'Release reference digest mismatch.' }
+            & 7z.exe e -y "-o$extract" $archive 'vibepaw.exe'
+            if ($LASTEXITCODE -eq 0 -and (Test-Path "$extract\vibepaw.exe" -PathType Leaf)) {
+              Copy-Item "$extract\vibepaw.exe" 'stable.exe'
+              Write-Host 'Stable: official SHA-256 verified v1.9.7, executable only'
+              Get-FileHash stable.exe | Format-List Algorithm,Hash
+            }
+          }
+          if (-not (Test-Path stable.exe)) {
+            Write-Host 'Stable: identical release-profile source build at tag'
+            $versions += 'stable'
+          }
+          foreach ($dir in $versions) {
             git -C $dir rev-parse HEAD
             git -C $dir rev-parse HEAD:src HEAD:src-tauri
             cargo build --quiet --locked --release --bin vibepaw --features tauri/custom-protocol --manifest-path "$dir/src-tauri/Cargo.toml"
@@ -61,10 +94,20 @@ jobs:
           if ((Get-FileHash candidate.exe).Hash -eq (Get-FileHash stable.exe).Hash) { throw "Build collision." }
       - name: Same desktop, regular and low power, no screenshots or external services
         shell: pwsh
-        run: .\.github\qa\paired.ps1
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REPOSITORY -ne 'Arongjun/VibePaw' -or $env:GITHUB_REF -ne 'refs/heads/qa/vibepaw-window-retest') { throw 'Require disposable GitHub VM.' }
+          $shell = New-Object -ComObject Shell.Application
+          try {
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 1100
+            & .\.github\qa\paired.ps1
+          } finally {
+            $shell.UndoMinimizeAll()
+          }
       - name: Summarize paired frame evidence, including failures
         if: always()
         shell: pwsh
         run: |
           if (-not (Test-Path motion.csv)) { throw "No composed app samples." }
           python .github/qa/report.py
+
