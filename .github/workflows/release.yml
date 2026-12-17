@@ -165,6 +165,11 @@ jobs:
           echo "Found DMG: $dmg_path"
           hdiutil attach "$dmg_path" -nobrowse -readonly -mountpoint "$mount_dir" >/dev/null
           verify_app "dmg" "$mount_dir/VibePaw.app"
+          test -L "$mount_dir/Applications"
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+          test -s "$mount_dir/.DS_Store"
+          cmp src-tauri/macos/dmg-install-background.png "$mount_dir/.background/dmg-install-background.png"
+          echo "[dmg] Native drag-to-Applications layout and original artwork verified."
           hdiutil detach "$mount_dir" -force >/dev/null
 
           echo "Found updater archive: $tar_path"

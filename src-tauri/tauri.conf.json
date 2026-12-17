@@ -66,7 +66,22 @@
     ],
     "macOS": {
       "minimumSystemVersion": "10.15",
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "dmg": {
+        "background": "./macos/dmg-install-background.png",
+        "windowSize": {
+          "width": 660,
+          "height": 420
+        },
+        "appPosition": {
+          "x": 169,
+          "y": 200
+        },
+        "applicationFolderPosition": {
+          "x": 491,
+          "y": 200
+        }
+      }
     },
     "windows": {
       "nsis": {

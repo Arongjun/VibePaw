@@ -91,6 +91,15 @@ export function releaseScratchCanvas(c) {
   c.height = 0;
 }
 
+// Export only: a blank bitmap must not reach the operating system as a pointer.
+export function assertVisibleCursorFrame(context, sizePx, stateId, frameIndex) {
+  const { data } = context.getImageData(0, 0, sizePx, sizePx);
+  for (let alpha = 3; alpha < data.length; alpha += 4) {
+    if (data[alpha] !== 0) return;
+  }
+  throw new Error(`鼠标指针 ${stateId} 的第 ${frameIndex + 1} 帧为空，已保留当前指针设置。`);
+}
+
 export function renderStateVerticalStripPngBase64(drawFrame, stateId, sizePx, frameCount = 8, scratch = null) {
   const ownStrip = !scratch?.strip;
   const ownFrame = !scratch?.frame;
@@ -101,12 +110,14 @@ export function renderStateVerticalStripPngBase64(drawFrame, stateId, sizePx, fr
   if (frameCanvas.width !== sizePx) frameCanvas.width = sizePx;
   if (frameCanvas.height !== sizePx) frameCanvas.height = sizePx;
   const ctx = canvas.getContext("2d", { alpha: true });
-  const fctx = frameCanvas.getContext("2d", { alpha: true });
+  const fctx = frameCanvas.getContext("2d", { alpha: true, willReadFrequently: true });
 
   try {
     ctx.clearRect(0, 0, sizePx, sizePx * frameCount);
     for (let f = 0; f < frameCount; f++) {
+      fctx.clearRect(0, 0, sizePx, sizePx);
       drawFrame(fctx, stateId, f, sizePx);
+      assertVisibleCursorFrame(fctx, sizePx, stateId, f);
       ctx.drawImage(frameCanvas, 0, f * sizePx);
     }
     return canvas.toDataURL("image/png").split(",")[1];
@@ -121,12 +132,14 @@ export function renderStateFramesPngBase64(drawFrame, stateId, sizePx, frameCoun
   const frameCanvas = scratchFrame || createScratchCanvas(sizePx, sizePx);
   if (frameCanvas.width !== sizePx) frameCanvas.width = sizePx;
   if (frameCanvas.height !== sizePx) frameCanvas.height = sizePx;
-  const fctx = frameCanvas.getContext("2d", { alpha: true });
+  const fctx = frameCanvas.getContext("2d", { alpha: true, willReadFrequently: true });
 
   try {
     const frames = [];
     for (let f = 0; f < frameCount; f++) {
+      fctx.clearRect(0, 0, sizePx, sizePx);
       drawFrame(fctx, stateId, f, sizePx);
+      assertVisibleCursorFrame(fctx, sizePx, stateId, f);
       frames.push(frameCanvas.toDataURL("image/png").split(",")[1]);
     }
     return frames;

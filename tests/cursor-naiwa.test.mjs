@@ -152,10 +152,23 @@ test("Windows Naiwa payload uses the 175% bitmap size and all 17 animated hotspo
     document: {
       createElement() {
         const canvas = { width: 0, height: 0 };
+        const recording = createRecordingContext().ctx;
+        let painted = false;
         const ctx = {
-          ...createRecordingContext().ctx, canvas,
-          getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
-          putImageData() {},
+          ...recording, canvas,
+          clearRect() { painted = false; },
+          fill(...args) { recording.fill(...args); painted = true; },
+          stroke(...args) { recording.stroke(...args); painted = true; },
+          fillRect(...args) { recording.fillRect(...args); painted = true; },
+          getImageData: (_x, _y, w, h) => {
+            const data = new Uint8ClampedArray(w * h * 4);
+            if (painted) data[3] = 255;
+            return { data };
+          },
+          putImageData(image) { painted = image.data[3] !== 0; },
+          drawImage(source) {
+            painted ||= source.getContext("2d").getImageData(0, 0, 1, 1).data[3] !== 0;
+          },
         };
         return Object.assign(canvas, {
           getContext: () => ctx,

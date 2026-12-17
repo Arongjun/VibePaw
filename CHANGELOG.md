@@ -6,12 +6,18 @@ All notable changes to **VibePaw** are documented in this file.
 
 ### 中文
 
+- **Mac 安装**：打开 DMG 后把 VibePaw 拖入「应用程序」即可安装，再从那里打开。没有新增系统权限。
+- **动态指针**：导出遇到完全透明的帧时停止应用，保留现有指针，避免换肤后指针不可见。
+
 - **Windows 窗沿与任务栏积雪**：拖动时用 Windows 的实际窗口位置更新雪沿；积雪临时被前方窗口挡住时，只隐藏遮挡范围，移开可见原有雪。任务栏雪、铲雪车和雪屑不越过前面的软件窗口。不同机器上的纵向跟随仍可能有延迟。
 - **Windows 左键玩雪**：修复桌面刚获得焦点时，第一下按住拖动容易漏掉的问题。可在已积雪、未遮挡的底部任务栏上沿滚雪球、抬起和叠雪人；鼠标划过不会自己滚，普通窗口点击还是正常点击。
 - **在线计数可选**：新安装默认关闭，不弹首启授权。本地「今日战况」照常使用。可识别的旧设置未选择过时，最多提示两次；后台满 72 小时只标记到期，打开偏好才显示补提醒。暂不开启不联网，选「不再提醒」或设为关闭后不会自动重开。
 - **官网统计的口径**：按宠物展示参与统计的在线会话估算，不是全部用户数或独立用户数。
 
 ### English
+
+- **Mac installation:** Drag VibePaw into Applications from the DMG, then open it there. No new system permissions are needed.
+- **Animated cursors:** Reject an export with an empty frame without replacing the existing cursor, helping prevent an invisible pointer after changing themes.
 
 - **Windows window and taskbar snow:** Snow uses Windows’ measured window position while dragging. Temporary cover hides only the obstructed portion; the original pile returns when revealed. Taskbar snow and plows stay behind apps. Some systems may still show vertical-follow delay.
 - **Windows snow play:** Restores a first held drag after the desktop takes focus. Roll, lift, and stack on the exposed snowy edge of a supported bottom taskbar; hovering does not roll snow, and normal app clicks still pass through.
