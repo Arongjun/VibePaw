@@ -36,3 +36,111 @@ jobs:
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  candidate-installers:
+    name: Candidate installer smoke (${{ matrix.platform }})
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'release/v1.9.8'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Mac Apple Silicon
+            runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - platform: Mac Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+          - platform: Windows x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      SMOKE_TARGET: ${{ matrix.target }}
+      SMOKE_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "./src-tauri -> target"
+          key: candidate-installers
+      - run: npm ci
+      - name: Prepare unsigned updater override (installer layout smoke only)
+        run: node -e "require('node:fs').writeFileSync('candidate-smoke-config.json', JSON.stringify({bundle:{createUpdaterArtifacts:false}}))"
+      - name: Build and mount candidate DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: |
+          set -euo pipefail
+          npm run tauri -- build --target "$SMOKE_TARGET" --bundles dmg --config "$GITHUB_WORKSPACE/candidate-smoke-config.json"
+          dmg=(src-tauri/target/"$SMOKE_TARGET"/release/bundle/dmg/VibePaw_*.dmg)
+          test "${#dmg[@]}" = 1
+          test -s "${dmg[0]}"
+          hdiutil verify "${dmg[0]}"
+          mount_dir="$(mktemp -d)"
+          trap 'hdiutil detach "$mount_dir" >/dev/null 2>&1 || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+          hdiutil attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount_dir"
+          app="$mount_dir/VibePaw.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist")" = com.arong.vibepaw
+          program="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")"
+          test "$(lipo -archs "$app/Contents/MacOS/$program")" = "$SMOKE_ARCH"
+          test -L "$mount_dir/Applications"
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+          test -s "$mount_dir/.DS_Store"
+          cmp src-tauri/macos/dmg-install-background.png "$mount_dir/.background/dmg-install-background.png"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app"
+          echo 'Validated DMG contents and ad-hoc signature integrity; this does not validate public signing or notarization.'
+      - name: Install and uninstall candidate NSIS on ephemeral Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run tauri -- build --target $env:SMOKE_TARGET --bundles nsis --config "$env:GITHUB_WORKSPACE/candidate-smoke-config.json"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed ($LASTEXITCODE)" }
+          $bundle = "src-tauri/target/$env:SMOKE_TARGET/release/bundle/nsis"
+          $installers = @(Get-ChildItem -LiteralPath $bundle -Filter '*-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one NSIS package; found $($installers.Count)." }
+          $sandbox = Join-Path $env:RUNNER_TEMP ('vibepaw-smoke-' + [guid]::NewGuid().ToString('n'))
+          try {
+            # /D must be the last NSIS parameter and is intentionally unquoted.
+            $proc = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /NS /D=$sandbox" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Installer exited $($proc.ExitCode)." }
+            $app = Get-ChildItem -LiteralPath $sandbox -Filter 'VibePaw.exe' -File | Select-Object -First 1
+            if (!$app -or $app.Length -lt 512) { throw "Installed application binary is missing." }
+            $stream = [IO.File]::OpenRead($app.FullName)
+            try {
+              $reader = [IO.BinaryReader]::new($stream)
+              $stream.Position = 0x3C
+              $stream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) { throw 'Installed application is not PE x86-64.' }
+            } finally {
+              $stream.Dispose()
+            }
+            (Get-AuthenticodeSignature -FilePath $installers[0].FullName).Status | Write-Host
+          } finally {
+            if (Test-Path -LiteralPath $sandbox) {
+              $uninstaller = Get-ChildItem -LiteralPath $sandbox -Filter 'uninstall*.exe' -File | Select-Object -First 1
+              if (!$uninstaller) { throw 'NSIS uninstall program missing.' }
+              $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S _?=$sandbox" -Wait -PassThru
+              if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $sandbox 'VibePaw.exe'))) { throw "NSIS uninstall did not remove the installed application ($($remove.ExitCode))." }
+            }
+          }
+          Write-Host 'NSIS install/uninstall verified. Authenticode status above is observation only.'
