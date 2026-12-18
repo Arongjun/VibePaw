@@ -28,7 +28,7 @@ body:
     attributes:
       label: 应用与系统版本 / App and OS versions
       description: 网页请写浏览器和版本。 / For web issues, include your browser and version.
-      placeholder: VibePaw 1.9.8, Windows 11 24H2
+      placeholder: VibePaw 1.9.9, Windows 11 24H2
     validations:
       required: true
   - type: textarea

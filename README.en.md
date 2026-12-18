@@ -157,6 +157,7 @@ Status depends on what [supported tools](src/ai-tools.js) save locally. Some too
 Right-click the pet, turn on **冬日飘雪** and click the heading. Leave a window unmaximized. Once snow builds up, narrow the window and watch where the snow falls.
 
 - **Roll a snowball.** Hold the left button and drag through visible snow above the bottom Dock or taskbar. No extra mode required. The click may also select items underneath. For a side or hidden bar, try the green practice lane in **玩雪 → 雪球工坊**.
+- **Desktop mini-games.** Open Play → Snowball Workshop for bowling or merging. Start each 15-second round yourself; Escape quits without losing snowman-stacking progress.
 - **Deliver the night mail.** Choose **玩雪 → 圣诞夜邮 → 出发 · 24 秒**. Leave room on a window ledge for a parcel to turn into a house, then shake the window to light it up. **召唤雪橇** calls a regular sleigh instead.
 - **Watch a show.** Leave space at the bottom and choose **玩雪 → 看小剧场**, then move your pointer away. To clear snow, use **设置 → 铲雪车与雪橇 → 出动铲雪车**.
 

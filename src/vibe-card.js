@@ -1440,7 +1440,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.9.8",
+  appVersion = "1.9.9",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {

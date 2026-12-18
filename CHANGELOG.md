@@ -2,6 +2,22 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.9] - 2026-12-18
+
+### 中文
+
+- **雪球工坊新增两款小游戏**：在「冬日飘雪 → 玩雪 → 雪球工坊 → 桌面小游戏」选择「雪球保龄球」或「雪球合成」。三球挑战击倒三个雪人，或让同级雪球相撞升级到第八级。每次主动开启 15 秒，切换、Esc、关闭或失焦后归还普通点按。原有叠雪人进度不受影响。
+- **Kitty 星杖**：更亮的星尖与实际点击点对齐，丝带特效不会盖住尖端；保留原造型和其他主题。
+- **Windows 贴边探头**：真正贴边仍可探头并轻微遮挡；向内拖出就恢复正常姿态，松手不再吸回。透明窗框、屏幕接缝和单独的任务栏不再误触发横向停靠。
+- **桌宠手势**：短按在松手时只反馈一次。轻拖松手在原地落稳，不挪动窗口；快速拖动、取消及减少动态效果模式不播放落稳动画。雪球工坊选完帽子立即归还桌面点按。
+
+### English
+
+- **Two new Snowball Workshop games:** Open Winter Snow → Play → Snowball Workshop. Knock down three snowmen in three throws or merge matching snowballs to level eight. Start each 15-second session yourself. Switching, Escape, closing or focus loss restores normal clicks; snowman-stacking progress stays intact.
+- **Kitty's wand:** A brighter tip marks the actual click point without the ribbon covering it. Other cursor themes and the original artwork are unchanged.
+- **Windows edge peeking:** A pet still peeks at a true screen edge and can tuck slightly behind it. Dragging inward clears the crop before release, and releasing no longer snaps the pet back. Transparent window margins, monitor seams and the taskbar alone don't trigger lateral docking.
+- **Pet gestures:** Short presses react once on release. Slow drags settle in place without moving the window; fast drags, cancellation and reduced motion skip the animation. Picking a snowman hat restores normal desktop clicks immediately.
+
 ## [1.9.8] - 2026-12-16
 
 ### 中文
