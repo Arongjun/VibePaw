@@ -28,7 +28,7 @@ function harness(options = {}) {
   let now = 1000, seq = 0, x = options.x ?? 5, y = options.y ?? 100, deferred = options.deferred;
   const dpi = options.dpi ?? 1, monitorList = options.monitors || [screen];
   const timers = new Map(), raf = new Map(), hooks = {}, mouse = {}, global = {}, calls = [], anims = [];
-  const S = { winPos: { x: x / dpi, y: y / dpi }, peekSide: options.side || null,
+  const S = { winScale: dpi, winPos: { x: x / dpi, y: y / dpi }, peekSide: options.side || null,
     peekViewport: options.viewport ?? (options.side ? { left: 0, top: 0, right: 1, bottom: 1 } : null),
     prePeekPos: options.restore, sfxEnabled: false, uiScale: 1, uiScaleTarget: 1 };
   const window = { addEventListener(k, cb) { global[k] = cb; } };
@@ -106,6 +106,40 @@ test("Windows release reads the visible body, not the transparent left or right 
     assert.deepEqual(h.point(), [x,100]);
     assert.equal(moves(h).length, 0);
     assert.equal(h.calls.filter(([cmd]) => cmd === "sync_geometry").length, 1);
+  }
+});
+
+test("ordinary move then mouseup still docks after visibly crossing the outer edge", async () => {
+  for (const [side,startX,endX] of [["left",300,-179],["right",800,1223]]) {
+    const h = harness({x:startX});
+    h.down(); h.hold();
+    for (let i=1;i<=6;i++) {
+      h.global(150+startX+(endX-startX)*i/6,250);
+      if (i<6) h.flush();
+    }
+    h.up(); h.localUp(); await debounce();
+    assert.deepEqual(h.point(),[endX,100]);
+    assert.equal(h.S.peekSide,side);
+    assert.equal(moves(h).length,6);
+  }
+});
+
+test("edge crossing needs an outward drag, retains the 10 DIP interior band, and avoids seams", async () => {
+  const left = monitor(-1280,-260,1280,1080,1.5,{left:40,bottom:54});
+  for (const entry of [
+    { move:-55, x:-1500, expected:"left", dpi:1.5, y:-100, monitors:[left,screen] },
+    { move:-80, x:-75, expected:null }, // transparent window already crossed, figure still 51px inward
+    { move:-80, x:5, expected:null }, // the legacy visible 131px off-rim case
+    { move:35, x:-179, expected:null }, // releasing after an inward reversal from farther out
+    { move:-120, x:-376, expected:null }, // almost all of the body outside
+    { move:-120, x:-414, expected:null, monitors:[left,screen] }, // interior cross-monitor seam
+  ]) {
+    const {move,x,expected,dpi=1,y=100,monitors} = entry;
+    const start=x-move;
+    const h=harness({x:start,y,dpi,monitors});
+    h.down(); h.hold(); h.global(x/dpi+150,y/dpi+150); h.up(); h.localUp(); await debounce();
+    assert.deepEqual(h.point().map(Math.round),[x,y]);
+    assert.equal(h.S.peekSide,expected,JSON.stringify(entry));
   }
 });
 

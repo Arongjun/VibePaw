@@ -975,6 +975,7 @@ function beginDrag() {
       pointerX: point.x,
       pointerY: point.y,
       windowX: S.winPos.x,
+      screenX: S.winPos.x * (S.winScale || 1),
       windowY: S.winPos.y,
     };
     // The face may already be partially outside the drawing area. Anchor to
@@ -1021,7 +1022,7 @@ function queueDragMove(x, y) {
   });
 }
 
-async function finishWindowsDrop(generation, release, cancelled, lastTarget) {
+async function finishWindowsDrop(generation, release, cancelled, lastTarget, dragStartX) {
   const peekAtRelease = peekRequestGeneration;
   const current = () => generation === pressGeneration && peekAtRelease === peekRequestGeneration
     && !dragging && !downAt
@@ -1056,6 +1057,7 @@ async function finishWindowsDrop(generation, release, cancelled, lastTarget) {
       bounds: (S.peekSide && live.peekFaceBounds?.()) || live.visiblePetBounds?.(),
       stage: canvas3d.getBoundingClientRect(),
       position, windowScale, monitors,
+      dragDeltaX: Number.isFinite(dragStartX) ? outer.x - dragStartX : 0,
     });
   } catch {
     await refreshWinPos();
@@ -1077,6 +1079,7 @@ function endPress(cancelled = false) {
   clearTimeout(holdTimer);
   const generation = pressGeneration;
   const lastTarget = dragTarget;
+  const dragStartX = dragOrigin?.screenX;
   const hit = S.pokeArmed ? S.clickHit : null;
   const pos = S.clickPos;
   // Claim the gesture before dispatching feedback. Native and local mouseup
@@ -1131,7 +1134,7 @@ function endPress(cancelled = false) {
     }
   }
   if (wasDragging && hasWindowsDock()) {
-    void finishWindowsDrop(generation, release, cancelled, lastTarget).catch(() => {});
+    void finishWindowsDrop(generation, release, cancelled, lastTarget, dragStartX).catch(() => {});
   } else if (wasDragging) {
     refreshWinPos().then(async () => {
       if (T) void invoke("sync_geometry").catch(() => {});

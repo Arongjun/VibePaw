@@ -17,7 +17,7 @@ const rect = (position, size) => {
  * are actual viewport CSS projections (never the transparent window or pointer).
  * An interior monitor seam is not an edge, and no measurements means no dock.
  */
-export function planPetEdgeDock({ bounds, stage, position, windowScale, monitors }) {
+export function planPetEdgeDock({ bounds, stage, position, windowScale, monitors, dragDeltaX = 0 }) {
   if (!validRect(bounds) || ![stage?.left, stage?.top, stage?.width, stage?.height,
     position?.x, position?.y, windowScale].every(Number.isFinite)
     || stage.width <= 0 || stage.height <= 0 || windowScale <= 0 || !Array.isArray(monitors)) return null;
@@ -63,10 +63,17 @@ export function planPetEdgeDock({ bounds, stage, position, windowScale, monitors
     bottom: clip((area.bottom - screenY) / viewportH, 0, 1),
   };
   if (!validRect(viewport)) return null;
-  const choices = [["left", Math.abs(figure.left - area.left)], ["right", Math.abs(area.right - figure.right)]];
-  choices.sort((a, b) => a[1] - b[1]);
-  for (const [side, gap] of choices) {
-    if (gap > limit) continue;
+  // Positive means clearance inside the desktop. Negative means the pet
+  // has passed the rim, not moved farther from it. Admit this only on an
+  // outward drag which leaves a usable part of the real silhouette exposed.
+  const visible = extent(figure.left, figure.right, area.left, area.right);
+  const enoughVisible = visible >= .25 * (figure.right - figure.left);
+  const choices = [["left", figure.left - area.left, -1], ["right", area.right - figure.right, 1]];
+  choices.sort((a, b) => Math.abs(a[1]) - Math.abs(b[1]));
+  for (const [side, clearance, direction] of choices) {
+    if (clearance > limit || (clearance < -limit && (!enoughVisible
+      || !Number.isFinite(dragDeltaX) || dragDeltaX * direction <= limit / 2))) continue;
+    const gap = Math.abs(clearance);
     const edge = area[side];
     const seam = screens.some(({ area: other }) => other !== area
       && (side === "left" ? other.left < edge && other.right >= edge - 1
