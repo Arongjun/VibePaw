@@ -1,3 +1,4 @@
+import { switchSnowMinigame } from "./snow-minigame-menu.js";
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
@@ -342,6 +343,8 @@ function render() {
           : env.fullscreenActive ? "请先退出全屏应用。"
             : env.screenCaptureHide?.reason === "affinityFailed" ? "录屏保护未生效，雪层已隐藏。" : "";
     workshop.disabled = !!reason;
+    document.getElementById("bowling-start").disabled = !!reason;
+    document.getElementById("merge-start").disabled = !!reason;
     note.textContent = reason || "无需积雪，暂停后可继续。";
   }
   setPressed(el.santa, !!state.santaWithReindeer);
@@ -467,6 +470,18 @@ async function trigger(action) {
     // Acknowledges dispatch only, not whether the scene has room to play.
     buddyFailed = !await invoke("snow_action", { action }).catch(() => false);
     render();
+    return;
+  }
+  const isMinigame = action === "snow_bowling" || action === "snow_merge";
+  if (isMinigame) {
+    if (trigger.switching) return;
+    trigger.switching = true;
+    try {
+      await switchSnowMinigame(invoke, action);
+    } catch {
+      const note = document.getElementById("workshop-note");
+      if (note) note.textContent = "小游戏未开启。请退出全屏，或在桌面底部留出空地后重试。";
+    } finally { trigger.switching = false; }
     return;
   }
   const workshop = action === "snow_workshop";

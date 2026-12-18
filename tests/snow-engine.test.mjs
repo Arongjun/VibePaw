@@ -21,6 +21,7 @@ import {
   PLOW_STYLES,
   SPREAD_KERNEL,
   WATERFALL_BURST,
+  WORKSHOP_RADII,
   Pile,
   SnowEngine,
   auroraFromShakes,
@@ -2432,12 +2433,66 @@ test("manual workshop rolls and drops only with a left press; hat preview never 
       assert.equal(base.outfit, style);
       assert.ok(e.sparks.some(s => s.kind === ["star", "heart", "leaf"][style]));
       assert.ok(base.snowmanId === head.snowmanId && mid.on === base && head.on === mid);
+      assert.equal(e.config.interactiveMode, false);
+      assert.equal(e.pointerDown(head.x, head.y), null, "ordinary mode does not capture the next click");
+      e.setConfig({ interactiveMode: true });
       assert.equal(e.pointerDown(head.x, head.y).kind, "snowman");
       const x = head.x;
       e.pointerMove(x + 26, head.y - 5);
       assert.equal(base.x, x + 26);
       assert.equal(head.x, base.x);
     }
+  }
+});
+
+test("workshop feedback only follows committed left drops; hat choice immediately restores ordinary clicks", () => {
+  for (const platform of ["windows", "macos"]) {
+    const e = stackEngine({ interactiveMode: false, snowballsEnabled: true });
+    e.setPlatform(platform);
+    const feedback = [], hits = [];
+    const p = createSnowPointerController(e, {}, createHoverReporter(hit => hits.push(hit)), kind => feedback.push(kind));
+    assert.equal(e.trigger("snow_workshop"), false);
+    e.setConfig({ interactiveMode: true });
+    assert.equal(e.trigger("snow_workshop"), true);
+    const w = e.workshop;
+    const id = 19;
+    const y = w.floor - 34;
+    p.move(w.x, y);
+    p.down(w.x, y, id, 2);
+    p.move(w.x + 55, y, true, 2, id);
+    p.up(w.x + 55, y, id, 2);
+    assert.equal(w.progress, 0);
+    w.progress = 1;
+    let pickup = () => [w.x + w.u, w.floor - 18 - WORKSHOP_RADII[w.stage]];
+    let [x, by] = pickup();
+    p.down(x, by, id);
+    p.up(w.x + 65, y, id); // wrong target
+    p.down(x, by, id);
+    p.captureLost(); // external focus or capture loss
+    p.up(w.x - 91, w.centers[0], id);
+    assert.deepEqual(feedback, []);
+    for (let tier = 0; tier < 3; tier++) {
+      w.progress = 1;
+      [x, by] = pickup();
+      p.down(x, by, id);
+      p.up(w.x - 91, w.centers[tier], id + 1);
+      assert.equal(e.workshop.stage, tier);
+      p.up(w.x - 91, w.centers[tier], id);
+      p.up(w.x - 91, w.centers[tier], id); // duplicate release
+    }
+    assert.deepEqual(feedback, ["placed", "placed", "placed"]);
+    assert.equal(w.stage, 3);
+    assert.equal(e.config.interactiveMode, true, "keep playing until the hat is picked");
+    p.move(w.x + 45, y);
+    p.down(w.x + 45, y, id);
+    p.up(w.x + 45, y, id);
+    p.up(w.x + 45, y, id);
+    assert.deepEqual(feedback, ["placed", "placed", "placed", "completed"]);
+    assert.equal(hits.at(-1), false);
+    assert.equal(e.workshop, null);
+    assert.equal(e.config.interactiveMode, false);
+    p.down(w.x - 91, w.centers[2], id);
+    assert.equal(e.dragging, false);
   }
 });
 

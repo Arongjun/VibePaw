@@ -5,6 +5,7 @@ import { SKINS, resolveSkinId } from "./pet/skins.js";
 import { createLiveCat } from "./pet/live3d.js";
 import { bindPetSnow } from "./pet-snow.js";
 import { inputCheckCopy } from "./input-check.js";
+import { classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES } from "./pet-gesture.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
@@ -511,6 +512,8 @@ listen("pet-input", (e) => {
   }
   if (p.kind === "reset-pointer") {
     rightDownOnCanvas = false;
+    pressGeneration += 1;
+    cancelPetLanding();
     S.mouseLeft = S.mouseRight = false;
     if (downAt || dragging) endPress(true);
     wakeFrame();
@@ -563,6 +566,7 @@ listen("pet-pointer", (e) => {
   }
   S.pointer = p;
   if (dragging && dragOrigin) {
+    petDragMotion.observe(p, performance.now());
     queueDragMove(
       dragOrigin.windowX + p.x - dragOrigin.pointerX,
       dragOrigin.windowY + p.y - dragOrigin.pointerY,
@@ -897,6 +901,9 @@ let holdTimer = 0;
 let dragOrigin = null;
 let dragFrame = 0;
 let dragTarget = null;
+let pressGeneration = 0;
+let landingAnimation = null;
+const petDragMotion = createPetDragMotion();
 const LONG_PRESS = 300;
 const liveOn = () => !!(live && SKIN().live3d);
 
@@ -920,17 +927,40 @@ function petHead(side, combo = 1) {
   wakeFrame();
 }
 
+function cancelPetLanding() {
+  if (!landingAnimation) return;
+  const animation = landingAnimation;
+  landingAnimation = null;
+  animation.cancel();
+}
+
+function playPetLanding() {
+  if (document.hidden || isObsMode || S.menuOpen || S.passwordShield || petReducedMotion?.matches
+      || !liveOn() || canvas3d.hidden || typeof canvas3d.animate !== "function") return;
+  cancelPetLanding();
+  const animation = canvas3d.animate(PET_SETTLE_FRAMES, PET_SETTLE_DURATION_MS);
+  landingAnimation = animation;
+  animation.onfinish = () => {
+    if (landingAnimation === animation) landingAnimation = null;
+  };
+}
+
 function beginDrag() {
   if (dragging) return;
   clearTimeout(holdTimer);
+  cancelPetLanding();
   dragging = true;
   S.grabbed = true;
   S.petUntil = 0;
   S.lastInput = performance.now();
+  const originGeneration = pressGeneration;
   const local = S.lastLocal || downAt;
   const point = S.winPos && local
     ? { x: S.winPos.x + local.x, y: S.winPos.y + local.y }
     : null;
+  // Native dragging uses global coordinates. Mixing them with WebView-local
+  // samples would look like a throw when crossing screens or DPI boundaries.
+  petDragMotion.reset(T ? point : local, S.lastInput);
   if (T && S.winPos && point) {
     dragOrigin = {
       pointerX: point.x,
@@ -939,10 +969,9 @@ function beginDrag() {
       windowY: S.winPos.y,
     };
   } else if (T) {
-    // 极端情况下拿不到窗口坐标时退回原生拖动
+    // Do not invent a release reaction when the native fallback cannot start.
     invoke("start_drag").catch(() => {
-      dragging = false;
-      S.grabbed = false;
+      if (originGeneration === pressGeneration && dragging) endPress(true);
     });
   }
 }
@@ -961,39 +990,19 @@ function queueDragMove(x, y) {
 }
 
 function endPress(cancelled = false) {
-  clearTimeout(holdTimer);
   const wasDragging = dragging;
   const now = performance.now();
-  if (!cancelled && S.peekSide && !dragging && downAt && now - pressStarted < LONG_PRESS) {
-    setPeekMode(null);
-  }
-  if (!cancelled && S.pokeArmed && !dragging && downAt && now - pressStarted < LONG_PRESS && liveOn()) {
-    const hit = S.clickHit || { part: "body", side: 0 };
-    const combo = now - (S.lastClickAt || -1e9) < 1100 && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
-    if (S.clickHit && (hit.part === "ear" || hit.part === "body") && S.sfxEnabled && !S.passwordShield && !S.privacy) {
-      sfx.playTouch(hit.part);
-    }
-    S.lastClickAt = now;
-    S.lastClickPart = hit.part;
-    S.clickCombo = combo;
-    S.lastInput = now;
-    live.poke?.(hit.part, hit.side, combo);
-    const pos = S.clickPos;
-    if (hit.part === "ear") {
-      if (pos) spawnStars(pos.x, pos.y, 3);
-      spawnHearts(1);
-    } else if (hit.part === "tail") {
-      if (pos) spawnStars(pos.x, pos.y, 5);
-    } else if (hit.part === "paw") {
-      if (pos) spawnStars(pos.x, pos.y, 3);
-      spawnHearts(3);
-    } else if (hit.part === "desk" || hit.part === "mouse") {
-      if (pos) spawnStars(pos.x, pos.y, 2);
-    } else {
-      if (pos) spawnStars(pos.x, pos.y, combo >= 2 ? 6 : 3);
-      if (combo >= 2) spawnHearts(4);
-    }
-  }
+  const release = classifyPetRelease({
+    pressed: !!downAt, dragging: wasDragging, cancelled, elapsed: now - pressStarted,
+    holdMs: LONG_PRESS, gentle: petDragMotion.gentleAt(now),
+  });
+  if (release === "none") return;
+  clearTimeout(holdTimer);
+  const generation = pressGeneration;
+  const hit = S.pokeArmed ? S.clickHit : null;
+  const pos = S.clickPos;
+  // Claim the gesture before dispatching feedback. Native and local mouseup
+  // can both arrive, but either order must finish this press only once.
   S.pokeArmed = false;
   S.clickHit = null;
   S.clickPos = null;
@@ -1002,26 +1011,66 @@ function endPress(cancelled = false) {
   S.grabbed = false;
   dragOrigin = null;
   dragTarget = null;
+  petDragMotion.reset();
   if (dragFrame) {
     cancelAnimationFrame(dragFrame);
     dragFrame = 0;
   }
+
+  if (release === "tap") {
+    if (S.peekSide) setPeekMode(null);
+    if (hit && liveOn()) {
+      const gap = hit.part === "head" ? 950 : 1100;
+      const combo = now - (S.lastClickAt || -1e9) < gap && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
+      S.lastClickAt = now;
+      S.lastClickPart = hit.part;
+      S.clickCombo = combo;
+      if (hit.part === "head") {
+        petHead(hit.side, combo);
+        if (combo >= 2) {
+          if (pos) spawnStars(pos.x, pos.y, 4);
+          live.poke?.("head", hit.side, combo);
+        }
+      } else {
+        if ((hit.part === "ear" || hit.part === "body") && S.sfxEnabled && !S.passwordShield && !S.privacy) {
+          sfx.playTouch(hit.part);
+        }
+        S.lastInput = now;
+        live.poke?.(hit.part, hit.side, combo);
+        if (hit.part === "ear" || hit.part === "paw") {
+          if (pos) spawnStars(pos.x, pos.y, 3);
+          spawnHearts(hit.part === "paw" ? 3 : 1);
+        } else if (hit.part === "tail") {
+          if (pos) spawnStars(pos.x, pos.y, 5);
+        } else if (hit.part === "desk" || hit.part === "mouse") {
+          if (pos) spawnStars(pos.x, pos.y, 2);
+        } else {
+          if (pos) spawnStars(pos.x, pos.y, combo >= 2 ? 6 : 3);
+          if (combo >= 2) spawnHearts(4);
+        }
+      }
+    }
+  }
   if (wasDragging) {
     refreshWinPos().then(async () => {
-      if (T) invoke("sync_geometry");
-      if (cancelled) return;
+      if (T) void invoke("sync_geometry").catch(() => {});
+      if (cancelled || generation !== pressGeneration) return;
       const area = (await getMonitorArea()) || S.mon;
+      if (generation !== pressGeneration || document.hidden) return;
       if (area && S.winPos) {
         const s = S.uiScaleTarget || 1;
         const winW = BASE_W * s;
         if (S.winPos.x <= area.x + 18) {
           setPeekMode("left");
+          return;
         } else if (S.winPos.x + winW >= area.x + area.w - 18) {
           setPeekMode("right");
+          return;
         } else if (S.peekSide) {
           setPeekMode(null);
         }
       }
+      if (release === "settle") playPetLanding();
     });
   }
 }
@@ -1046,7 +1095,9 @@ canvas.addEventListener("mousedown", (e) => {
     }
     return;
   }
-  if (e.button !== 0) return;
+  if (e.button !== 0 || downAt) return;
+  cancelPetLanding();
+  pressGeneration += 1;
   const t = performance.now();
   wakeFrame();
   downAt = { x: e.clientX, y: e.clientY };
@@ -1056,31 +1107,10 @@ canvas.addEventListener("mousedown", (e) => {
   // 点在猫身上不算"主人在用鼠标"，免得猫把爪子伸去摸鼠标
   S.mouseLeft = false;
   S.lastMouseMove = -1e9;
-  if (liveOn()) {
-    const hit = live.hitTest(e.clientX - (S.offX || 0), e.clientY - (S.offY || 0));
-    if (hit && hit.part === "head") {
-      const combo = t - (S.lastClickAt || -1e9) < 950 && S.lastClickPart === "head" ? (S.clickCombo || 1) + 1 : 1;
-      S.lastClickAt = t;
-      S.lastClickPart = "head";
-      S.clickCombo = combo;
-      petHead(hit.side, combo);
-      if (combo >= 2) {
-        spawnStars(e.clientX, e.clientY, 4);
-        live.poke?.("head", hit.side, combo);
-      }
-      S.pokeArmed = false;
-    } else if (hit && live.poke) {
-      S.pokeArmed = true;
-      S.clickHit = hit;
-      S.clickPos = { x: e.clientX, y: e.clientY };
-    } else {
-      S.pokeArmed = false;
-      S.clickHit = null;
-    }
-  } else {
-    S.pokeArmed = false;
-    S.clickHit = null;
-  }
+  const hit = liveOn() ? live.hitTest(e.clientX - (S.offX || 0), e.clientY - (S.offY || 0)) : null;
+  S.pokeArmed = !!hit && (hit.part === "head" || typeof live.poke === "function");
+  S.clickHit = S.pokeArmed ? hit : null;
+  S.clickPos = S.pokeArmed ? { x: e.clientX, y: e.clientY } : null;
   // 长按一会儿就把猫"拎起来"拖着走
   clearTimeout(holdTimer);
   holdTimer = setTimeout(() => {
@@ -1094,11 +1124,12 @@ window.addEventListener("mousemove", (e) => {
   S.ptrAt = performance.now();
   wakeFrame();
   if (downAt && e.buttons === 0) {
-    endPress();
+    endPress(true);
     return;
   }
   S.headHover = false;
   if (downAt && !dragging && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) beginDrag();
+  if (!T && dragging) petDragMotion.observe(S.lastLocal, S.ptrAt);
 });
 
 window.addEventListener("mouseup", (e) => {
@@ -1114,12 +1145,24 @@ window.addEventListener("mouseup", (e) => {
     }, 24);
     return;
   }
-  endPress();
+  if (e.button === 0) endPress();
 });
 window.addEventListener("blur", () => {
   rightDownOnCanvas = false;
-  if (!dragging) endPress();
+  cancelPetLanding();
+  if (!dragging) {
+    pressGeneration += 1;
+    endPress(true);
+  }
   if (S.menuOpen && !T) closeMenu();
+});
+window.addEventListener("pagehide", () => {
+  pressGeneration += 1;
+  cancelPetLanding();
+  if (downAt || dragging) endPress(true);
+});
+petReducedMotion?.addEventListener?.("change", (event) => {
+  if (event.matches) cancelPetLanding();
 });
 
 function spawnHearts(n) {
@@ -5413,6 +5456,9 @@ function wakeFrame(force = false) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    pressGeneration += 1;
+    cancelPetLanding();
+    if (downAt || dragging) endPress(true);
     if (frameRaf) {
       cancelAnimationFrame(frameRaf);
       frameRaf = 0;

@@ -8,6 +8,8 @@
  * - 窗口积雪 / 彩灯 / 雪球 / 树 / 礼盒 / 铲雪车全部按 zOrder 做前窗裁剪。
  */
 
+import { drawSnowMerge } from "./snow-merge.js";
+import { paintSnowBowling } from "./snow-bowling.js";
 import {
   COL_W,
   BALL_MAX_RADIUS,
@@ -2567,6 +2569,8 @@ export class SnowRenderer {
     drawParticles(this.ctx, this.atlas, engine.sparks);
     this.drawGlints();
     if (engine.workshopVisible) drawWorkshop(this.ctx, this.atlas, engine);
+    if (engine.bowling?.game) paintSnowBowling(this.ctx, engine.bowling.game);
+    else if (engine.snowMerge?.game) drawSnowMerge(this.ctx, engine.snowMerge.game);
   }
 }
 
@@ -2770,6 +2774,7 @@ export function bindSnowOverlayStream(core, {
   engine, getEngine = () => engine, applyConfig, onPointer, onPaused,
   onGeometry = () => {}, onCaptureLost = () => {}, onDockStroke = () => {}, onDockDrop = () => {},
   onTrailConfig = () => {}, onPointerClick = () => {}, onClearTrail = () => {},
+  onAction = action => getEngine()?.trigger(action),
 }) {
   const { Channel, invoke } = core;
   const channel = new Channel();
@@ -2828,7 +2833,7 @@ export function bindSnowOverlayStream(core, {
         onClearTrail();
         break;
       case "action":
-        getEngine()?.trigger(payload?.action);
+        onAction(payload?.action);
         break;
     }
   };
@@ -2848,23 +2853,35 @@ export function bindSnowOverlayStream(core, {
   }).catch(() => {});
 }
 
-export function createSnowPointerController(engine, canvas, hover) {
+export function createSnowPointerController(engine, canvas, hover, workshopFeedback = () => {}, leaveMinigames = () => {}) {
   const pointer = { x: 0, y: 0, inside: false };
-  let capturedId = null;
+  let capturedId = null, capturedMerge = false;
   const releaseCapture = () => {
     if (capturedId === null) return;
     const id = capturedId;
     capturedId = null;
+    capturedMerge = false;
     try { canvas.releasePointerCapture?.(id); } catch { /* already released */ }
   };
+  const syncMinigames = () => {
+    const mergeWasClosed = engine.snowMerge?.takeExitRequested();
+    const bowlingWasClosed = engine.bowling?.exitRequested;
+    if (!mergeWasClosed && !bowlingWasClosed) return;
+    if (engine.bowling) engine.bowling.exitRequested = false;
+    engine.setConfig({ interactiveMode: false });
+    cancel();
+    leaveMinigames();
+  };
+  const stopMinigames = () => { engine.closeMinigames?.(true); syncMinigames(); };
   const cancel = () => {
+    engine.snowMerge?.cancel();
     engine.cancelInteraction();
     pointer.inside = false;
     releaseCapture();
     hover.update(false);
   };
   const reportHover = () => {
-    hover.update(engine.config.interactiveMode && (engine.dragging ||
+    hover.update(engine.config.interactiveMode && (capturedMerge || engine.dragging ||
       (pointer.inside && !!engine.hitTest(pointer.x, pointer.y))));
   };
   const move = (x, y, inside = true, buttons, id) => {
@@ -2873,14 +2890,20 @@ export function createSnowPointerController(engine, canvas, hover) {
     // packet to advance an active DOM drag, or revive it after mouse-up.
     if (capturedId !== null && inside && !engine.blocksInteractionAt(x, y)) {
       if (buttons === undefined || id !== capturedId) return;
-      if (!(buttons & 1)) return cancel();
+      if (!(buttons & 1)) { stopMinigames(); return cancel(); }
     }
     if (!inside || engine.blocksInteractionAt(x, y)) {
+      if (capturedId !== null) stopMinigames();
       cancel();
       return;
     }
     Object.assign(pointer, { x, y, inside: true });
-    engine.pointerMove(x, y);
+    if (capturedMerge) {
+      if (!engine.snowMerge.move(engine, x, y, id)) cancel();
+    } else {
+      engine.pointerMove(x, y);
+    }
+    syncMinigames();
     // Request native hit testing before the next display frame. Keep the
     // post-draw check too: snow can accumulate under a stationary pointer.
     if (engine.config.interactiveMode && capturedId === null) reportHover();
@@ -2888,11 +2911,17 @@ export function createSnowPointerController(engine, canvas, hover) {
   return {
     cancel,
     move,
+    stopMinigames,
+    syncMinigames,
     down(x, y, id, button = 0) {
       if (capturedId !== null || button !== 0) return;
       if (engine.blocksInteractionAt(x, y)) return cancel();
       Object.assign(pointer, { x, y, inside: true });
-      if (engine.pointerDown(x, y)) {
+      const merge = engine.snowMerge?.game;
+      const captured = merge ? engine.snowMerge.down(engine, x, y, id, button) : engine.pointerDown(x, y);
+      syncMinigames();
+      if (captured && engine.config.interactiveMode) {
+        capturedMerge = !!merge;
         capturedId = id;
         try {
           canvas.setPointerCapture?.(id);
@@ -2902,16 +2931,26 @@ export function createSnowPointerController(engine, canvas, hover) {
     up(x, y, id, button = 0) {
       if (capturedId === null || id !== capturedId || button !== 0) return;
       Object.assign(pointer, { x, y, inside: true });
-      if (engine.blocksInteractionAt(x, y)) return cancel();
-      engine.pointerUp(x, y);
+      if (engine.blocksInteractionAt(x, y)) { stopMinigames(); return cancel(); }
+      const result = capturedMerge
+        ? engine.snowMerge.up(engine, x, y, id, button)
+        : engine.pointerUp(x, y);
       releaseCapture();
+      syncMinigames();
+      if (result === "hat") engine.setConfig({ interactiveMode: false });
       reportHover();
+      if (result === "stack" || result === "hat") {
+        workshopFeedback(result === "stack" ? "placed" : "completed");
+      }
     },
     geometryChanged() {
+      if (engine.bowling?.game) engine.bowling.check(engine);
+      if (engine.snowMerge?.game) engine.snowMerge.check(engine);
+      syncMinigames();
       if (pointer.inside && engine.blocksInteractionAt(pointer.x, pointer.y)) cancel();
     },
     captureLost() {
-      if (capturedId !== null || engine.dragging) cancel();
+      if (capturedId !== null || engine.dragging) { stopMinigames(); cancel(); }
     },
     reportHover,
   };
@@ -3111,13 +3150,23 @@ function bootSnowScene(canvas, core) {
     if (call) call("snow_set_hover_hit", { hit }).catch(() => {});
   });
 
-  const pointer = createSnowPointerController(engine, canvas, hover);
+  const pointer = createSnowPointerController(engine, canvas, hover, (kind) => {
+    if (kind === "completed" && call) {
+      // This is the same overlay-only disable path used by Escape. Never re-arm here.
+      call("set_snow_interactive", { enabled: false }).catch(() => {});
+    }
+    // Overlay-local only: no new permission, polling, pointer data or generic event relay.
+    canvas.dispatchEvent(new CustomEvent("snow-workshop-feedback", { detail: kind }));
+  }, () => {
+    if (call) call("set_snow_interactive", { enabled: false }).catch(() => {});
+  });
   const bank = createDockStrokePlayer(engine, renderer);
   const cancelInteraction = () => { bank.reset(); pointer.cancel(); };
   const applyConfig = (cfg) => {
     if (!cfg || typeof cfg !== "object") return;
     engine.setConfig(cfg);
     if (!engine.config.interactiveMode) cancelInteraction();
+    pointer.syncMinigames();
     audio.setEnabled(!!cfg.audioEnabled);
     audio.setVolume(cfg.audioVolume ?? 0.45);
   };
@@ -3146,7 +3195,7 @@ function bootSnowScene(canvas, core) {
   const options = { signal: listeners.signal };
   const visibility = () => {
     engine.festival.hidden = document.hidden;
-    if (document.hidden) { bank.reset(); engine.festival.postpone(engine); }
+    if (document.hidden) { pointer.stopMinigames(); cancelInteraction(); engine.festival.postpone(engine); }
   };
   visibility();
   document.addEventListener("visibilitychange", visibility, options);
@@ -3157,12 +3206,13 @@ function bootSnowScene(canvas, core) {
     if (event.button === 0) pointer.down(event.clientX, event.clientY, event.pointerId);
   }, options);
   window.addEventListener("pointerup", (event) => pointer.up(event.clientX, event.clientY, event.pointerId, event.button), options);
-  window.addEventListener("pointercancel", cancelInteraction, options);
+  window.addEventListener("pointercancel", () => { pointer.stopMinigames(); cancelInteraction(); }, options);
   canvas.addEventListener("lostpointercapture", pointer.captureLost, options);
-  window.addEventListener("blur", cancelInteraction, options);
-  window.addEventListener("pagehide", cancelInteraction, options);
+  window.addEventListener("blur", () => { pointer.stopMinigames(); cancelInteraction(); }, options);
+  window.addEventListener("pagehide", () => { pointer.stopMinigames(); cancelInteraction(); }, options);
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      engine.closeMinigames();
       engine.setConfig({ interactiveMode: false });
       cancelInteraction();
       if (call) call("set_snow_interactive", { enabled: false }).catch(() => {});
@@ -3177,6 +3227,7 @@ function bootSnowScene(canvas, core) {
     raf: (fn) => requestAnimationFrame(fn),
     cancel: (id) => cancelAnimationFrame(id),
     onAfterDraw: () => {
+      pointer.syncMinigames();
       playEvents();
       bank.paint();
       pointer.reportHover();
@@ -3235,7 +3286,17 @@ export function createOverlayEffects(makeSnow, makeTrail) {
     },
     onDockStroke(payload) { snow?.bank?.move(payload); },
     onDockDrop(id) { snow?.bank?.drop(id); },
-    onPaused() { snow?.bank?.reset(); snow?.pointer.cancel(); },
+    onAction(action) {
+    if (!snow) return false;
+    if (["snow_bowling", "snow_merge", "close_snow_minigame", "snow_workshop", "close_workshop"].includes(action)) {
+      snow.pointer.cancel(); // clear old DOM capture before the next mode receives input
+    }
+    const accepted = snow.engine.trigger(action);
+    if (action === "close_snow_minigame") snow.engine.setConfig({ interactiveMode: false });
+    snow.pointer.syncMinigames();
+    return accepted;
+  },
+  onPaused() { snow?.bank?.reset(); snow?.pointer.stopMinigames?.(); snow?.pointer.cancel(); },
     onGeometry: () => snow?.pointer.geometryChanged(),
     onCaptureLost: () => snow?.pointer.captureLost(),
     onTrailConfig(config) {

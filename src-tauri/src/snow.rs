@@ -1092,6 +1092,9 @@ pub(crate) fn canonical_action(action: &str) -> Option<&'static str> {
         "build_snowman" => Some("build_snowman"),
         "snow_workshop" => Some("snow_workshop"),
         "close_workshop" => Some("close_workshop"),
+        "snow_bowling" => Some("snow_bowling"),
+        "snow_merge" => Some("snow_merge"),
+        "close_snow_minigame" => Some("close_snow_minigame"),
         "night_route" => Some("night_route"),
         "stop_night_route" => Some("stop_night_route"),
         "snow_burst" => Some("snow_burst"),
@@ -4554,7 +4557,7 @@ pub(crate) fn snow_action(
         {
             return Ok(false);
         }
-        if name == "snow_workshop" && !workshop_ready(&inner) {
+        if matches!(name, "snow_workshop" | "snow_bowling" | "snow_merge") && !workshop_ready(&inner) {
             return Ok(false);
         }
         (inner.generation, inner.active && inner.config.enabled)
@@ -7341,6 +7344,9 @@ mod tests {
             "build_snowman",
             "snow_workshop",
             "close_workshop",
+            "snow_bowling",
+            "snow_merge",
+            "close_snow_minigame",
             "night_route",
             "stop_night_route",
             "snow_burst",

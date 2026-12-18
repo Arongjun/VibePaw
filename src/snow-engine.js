@@ -7,6 +7,8 @@
  * 坐标：目标显示器局部逻辑像素，左上原点，Y 向下。
  */
 
+import { SnowMerge } from "./snow-merge.js";
+import { SnowBowling } from "./snow-bowling.js";
 import { FestivalClock, canLand, parcelSite, planParcel } from "./snow-festival.js";
 
 export const COL_W = 3;
@@ -64,6 +66,9 @@ export const SNOW_ACTIONS = Object.freeze([
   "build_snowman",
   "snow_workshop",
   "close_workshop",
+  "snow_bowling",
+  "snow_merge",
+  "close_snow_minigame",
   "night_route",
   "stop_night_route",
   "snow_burst",
@@ -1230,6 +1235,8 @@ export class SnowEngine {
     this.rects = [];
     this.dock = null;
     this.ground = null;
+    this.bowling = new SnowBowling();
+    this.snowMerge = new SnowMerge();
     this.trees = [];
     this.plows = [];
     this.flight = null;
@@ -1370,6 +1377,11 @@ export class SnowEngine {
     if (!next.enabled || this.fullscreenActive) next.interactiveMode = false;
     if (!next.interactiveMode && (prev.interactiveMode || this.drag || this.press || !next.enabled)) this.cancelInteraction();
     this.config = next;
+    if (!next.interactiveMode) {
+      if (this.bowling.game?.doneAt === null) this.bowling.stop();
+      this.snowMerge.stop();
+    }
+    if (!next.snowballsEnabled) this.closeMinigames(next.interactiveMode);
     if (!next.enabled || !next.snowOnWindows) for (const s of this.windows) s.pile.discardCovered();
     if (next.reindeerIntervalSec !== prev.reindeerIntervalSec || next.enabled !== prev.enabled) this.festival.resetInterval(this);
     if (!next.enabled || next.interactiveMode || this.lightRendering) this.festival.postpone(this);
@@ -1686,8 +1698,23 @@ export class SnowEngine {
         this._stopNight();
         return true;
       case "snow_workshop":
+        this.closeMinigames();
         return this._openWorkshop();
+      case "snow_bowling":
+      case "snow_merge": {
+        if (!this.config.interactiveMode || !this.config.snowballsEnabled || this.fullscreenActive) return false;
+        this.closeMinigames();
+        this.cancelInteraction();
+        const game = action === "snow_merge" ? this.snowMerge : this.bowling;
+        if (game.start(this)) return true;
+        game.exitRequested = true;
+        return false;
+      }
+      case "close_snow_minigame":
+        this.closeMinigames();
+        return true;
       case "close_workshop":
+        this.closeMinigames(true);
         if (this.workshop) this.cancelInteraction();
         this.workshop = null;
         return true;
@@ -1717,6 +1744,8 @@ export class SnowEngine {
     }
     this.paused = false;
     this.t += step;
+    if (this.bowling.game) this.bowling.step(this, step);
+    else if (this.snowMerge.game) this.snowMerge.step(this, step);
     const env = this._flakeEnv();
     this._ensureFlakes();
     this._stepFlakes(step, env);
@@ -1772,6 +1801,11 @@ export class SnowEngine {
     return out;
   }
 
+  closeMinigames(exit = false) {
+    this.bowling.stop(exit);
+    this.snowMerge.stop(exit);
+  }
+
   // ---------- pointer interaction ----------
 
   blocksInteractionAt(x, y) {
@@ -1785,11 +1819,15 @@ export class SnowEngine {
   }
 
   get workshopVisible() {
-    return !!this.workshop?.visible && !this.festival.scene?.manual;
+    return !!this.workshop?.visible && !this.festival.scene?.manual && !this.bowling.game && !this.snowMerge.game;
   }
 
   hitTest(x, y) {
     if (this.blocksInteractionAt(x, y)) return null;
+    if (this.snowMerge.game) return this.snowMerge.hit(this, x, y) ? { kind: "snow-merge" } : null;
+    if (this.bowling.game?.doneAt === null) {
+      return this.config.interactiveMode && this.bowling.check(this) && this.bowling.launcher(x, y) ? { kind: "bowling" } : null;
+    }
     // The workshop survives a timeout. Only its own foreground footprint
     // takes precedence; it must not make the rest of the desktop inert.
     const w = this.workshop;
@@ -1850,6 +1888,7 @@ export class SnowEngine {
   }
 
   cancelInteraction() {
+    this.bowling.cancel();
     if (this.drag) {
       const { kind, target } = this.drag;
       if (kind === "tree") target.state = "fall";
@@ -1870,6 +1909,7 @@ export class SnowEngine {
     if (!hit || this.press) return null;
     this.press = { x, y, t: this.t, hit };
     this.pointer = { x, y, t: this.t };
+    if (hit.kind === "bowling") this.bowling.down(x, y);
     if (hit.kind === "pickup") this.workshop.carry = { x, y };
     if (hit.kind === "gift") {
       this._openGift(hit.target);
@@ -1898,6 +1938,7 @@ export class SnowEngine {
     const press = this.press;
     this.drag = null;
     this.press = null;
+    if (press?.hit.kind === "bowling") return this.bowling.up(this, x, y) ? "bowling" : null;
     if (this.workshop && isWorkshopPress(press)) return this._dropWorkshop(press.hit, x, y);
     if (press?.hit.kind === "roll") return "roll";
     if (drag?.kind === "ball") {
@@ -1935,6 +1976,8 @@ export class SnowEngine {
     const prev = this.pointer;
     this.pointer = { x, y, t: this.t };
     if (this.renderingPaused) return null;
+    if (this.snowMerge.game) return null;
+    if (this.bowling.game?.doneAt === null) { this.bowling.move(x, y); return null; }
     if (this.workshop && (!this.dragging || isWorkshopPress(this.press))) {
       if (this.config.interactiveMode) this._workshopMove(prev, x, y);
       return null;
