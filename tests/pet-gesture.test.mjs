@@ -4,6 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { HIT_BYTES, createPetContextPress, createVisibleHitReader, alphaHitAt } from "../src/pet-visible-click.js";
 import {
   classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES,
 } from "../src/pet-gesture.js";
@@ -21,6 +22,7 @@ function harness({ part = "head", reduced = false, obs = false } = {}) {
   const window = { addEventListener: (e, cb) => { windowListeners[e] = cb; } };
   const canvas = { addEventListener: (e, cb) => { mouse[e] = cb; } };
   const canvas3d = {
+    addEventListener() {},
     hidden: false,
     animate: (frames, duration) => {
       const anim = { frames, duration, cancel() { this.cancelled = true; } };
@@ -40,6 +42,7 @@ function harness({ part = "head", reduced = false, obs = false } = {}) {
     },
     refreshWinPos: async () => {},
     getMonitorArea: async () => monitor,
+    HIT_BYTES, createPetContextPress, createVisibleHitReader, alphaHitAt,
     classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES,
     setTimeout(cb, delay) { const id = nextId++; timers.set(id, { cb, at: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); },

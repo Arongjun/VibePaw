@@ -1148,12 +1148,15 @@ fn sync_geometry(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn set_hit_shape(live: bool, ellipses: Option<Vec<[f64; 4]>>, rects: Option<Vec<[f64; 4]>>) {
+fn set_hit_shape(app: tauri::AppHandle, live: bool, ellipses: Option<Vec<[f64; 4]>>, rects: Option<Vec<[f64; 4]>>, silhouette: Option<Vec<u8>>, visible: Option<bool>) {
     hit::set_live_shape(
         live,
         ellipses.unwrap_or_default(),
         rects.unwrap_or_default(),
+        silhouette,
+        visible.unwrap_or(true),
     );
+    hit::update_last_pointer(&app);
 }
 
 #[tauri::command]

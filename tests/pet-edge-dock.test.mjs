@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { HIT_BYTES, createPetContextPress, createVisibleHitReader, alphaHitAt } from "../src/pet-visible-click.js";
 import { EDGE_RELEASE_GAP_DIP, planPetEdgeDock } from "../src/pet-edge-dock.js";
 import {
   classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES,
@@ -47,7 +48,7 @@ function harness(options = {}) {
     isObsMode: false, petReducedMotion: { matches: false, addEventListener() {} }, isMacPlatform: false,
     listen(k, cb) { hooks[k] = cb; },
     canvas: { addEventListener(k, cb) { mouse[k] = cb; } },
-    canvas3d: { hidden: false, getBoundingClientRect: () => stage,
+    canvas3d: { addEventListener() {}, hidden: false, getBoundingClientRect: () => stage,
       animate: (...args) => { anims.push(args); return { cancel() {} }; } },
     T: { window: {
       availableMonitors() { const p = deferred; deferred = null; return p || Promise.resolve(monitorList); },
@@ -72,6 +73,7 @@ function harness(options = {}) {
     live: { hitTest: () => ({ part: "head", side: 1 }),
       peekFaceBounds: () => options.exposedFace || null,
       visiblePetBounds: () => options.missing ? null : (options.body || body) },
+    HIT_BYTES, createPetContextPress, createVisibleHitReader, alphaHitAt,
     classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES, EDGE_RELEASE_GAP_DIP, planPetEdgeDock,
     releaseAllLiveKeys() {}, layoutTopHud() {}, wakeFrame() {}, syncHitShape() {}, updateMenuState() {},
     touchPresenceActivity() {}, hidePermissionTip() {}, trackFocusActivity() {}, isPeekingHidden: () => !!S.peekSide && !S.peekPopped,

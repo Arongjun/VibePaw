@@ -7,6 +7,7 @@ import { bindPetSnow } from "./pet-snow.js";
 import { inputCheckCopy } from "./input-check.js";
 import { classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES } from "./pet-gesture.js";
 import { EDGE_RELEASE_GAP_DIP, planPetEdgeDock } from "./pet-edge-dock.js";
+import { HIT_BYTES, alphaHitAt, createVisibleHitReader, createPetContextPress } from "./pet-visible-click.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
@@ -515,7 +516,7 @@ listen("pet-input", (e) => {
     return;
   }
   if (p.kind === "reset-pointer") {
-    rightDownOnCanvas = false;
+    petContextPress.cancel();
     pressGeneration += 1;
     cancelPetLanding();
     S.mouseLeft = S.mouseRight = false;
@@ -1155,26 +1156,67 @@ function endPress(cancelled = false) {
   }
 }
 
-let rightDownOnCanvas = false;
-let lastRightMenuAt = -1e9;
+const petContextPress = createPetContextPress();
+const visibleHitReader = createVisibleHitReader(() => document.createElement("canvas"));
+const EMPTY_PET_SILHOUETTE = Array(HIT_BYTES).fill(0);
+let petVisibleHit = null, petVisibleBytes = null, visibleHitRig = null, visibleHitPose = "", visibleHitAt = -Infinity;
+function clearPetVisibleHit() {
+  petVisibleHit = petVisibleBytes = null;
+  visibleHitPose = "";
+  visibleHitAt = -Infinity;
+  visibleHitReader.clear();
+}
+canvas3d.addEventListener("webglcontextlost", () => { clearPetVisibleHit(); syncHitShape(); });
+canvas3d.addEventListener("webglcontextrestored", () => { clearPetVisibleHit(); wakeFrame(true); });
+
+function isPetCanvas(target) {
+  return target === canvas || target === canvas3d;
+}
+function visiblePetAt(clientX, clientY) {
+  if (dragging || downAt || document.hidden || isObsMode) return false;
+  if (!liveOn()) return true; // the legacy 2D window has its own native ellipse
+  const pt = toStage3dPoint({ x: clientX, y: clientY });
+  const ui = S.uiScale || 1;
+  if (petVisibleHit && visibleHitRig === live) return alphaHitAt(petVisibleHit, pt.x / ui, pt.y / ui);
+  return false; // a 3D renderer with no usable frame must not catch an invisible click
+}
 function togglePetContextMenu(clientX, clientY) {
-  const now = performance.now();
-  if (now - lastRightMenuAt < 180) return;
-  lastRightMenuAt = now;
   if (S.menuOpen) closeMenu();
   else openMenu(clientX, clientY);
 }
+function finishPetContext(token, x, y) {
+  if (petContextPress.take(token, visiblePetAt(x, y))) togglePetContextMenu(x,y);
+}
+function updateVisibleHitFromFrame(now, viewport, kbVisible) {
+  const pose = JSON.stringify([kbVisible, viewport, canvas3d.width, canvas3d.height]);
+  const rigChanged = visibleHitRig !== live;
+  if (rigChanged) {
+    visibleHitRig = live;
+    clearPetVisibleHit();
+  }
+  // No GPU readback on idle desktops or in a hidden/OBS window. Every read,
+  // including a moving peek viewport, shares the same 112ms rate limit.
+  const sampledAt = performance.now();
+  if (document.hidden || isObsMode || sampledAt - visibleHitAt < 112) return;
+  if (pose === visibleHitPose) {
+    if (dragging || S.menuOpen) return;
+    const pointer = S.ptrLocal && toStage3dPoint(S.ptrLocal);
+    if (!pointer || now - S.ptrAt > 650 || pointer.x < -20 || pointer.y < -20 ||
+        pointer.x > canvas3d.clientWidth + 20 || pointer.y > canvas3d.clientHeight + 20) return;
+  }
+  visibleHitPose = pose;
+  visibleHitAt = sampledAt;
+  const next = visibleHitReader.read(canvas3d, viewport);
+  if (next) {
+    petVisibleHit = next;
+    petVisibleBytes = Array.from(next);
+    syncHitShape();
+  }
+}
 
 canvas.addEventListener("mousedown", (e) => {
-  if (e.button === 2) {
-    if (isMacPlatform) {
-      togglePetContextMenu(e.clientX, e.clientY);
-    } else {
-      // Windows：等待右键抬起（contextmenu / mouseup）再弹出控制中心，避免 WM_RBUTTONUP 把焦点抢回主窗口导致菜单瞬间关闭
-      rightDownOnCanvas = true;
-    }
-    return;
-  }
+  // Right presses are routed once by the window handler, not the pet/drag path.
+  if (e.button === 2) return;
   if (e.button !== 0 || downAt) return;
   cancelPetLanding();
   pressGeneration += 1;
@@ -1213,22 +1255,17 @@ window.addEventListener("mousemove", (e) => {
 });
 
 window.addEventListener("mouseup", (e) => {
-  if (e.button === 2 && rightDownOnCanvas) {
-    rightDownOnCanvas = false;
-    const cx = e.clientX;
-    const cy = e.clientY;
-    // 若 WebView2 未触发 contextmenu，兜底在右键抬起后打开控制中心
-    setTimeout(() => {
-      if (performance.now() - lastRightMenuAt >= 180) {
-        togglePetContextMenu(cx, cy);
-      }
-    }, 24);
+  if (e.button === 2) {
+    const token = petContextPress.current();
+    const { clientX:x, clientY:y } = e;
+    // Contextmenu normally arrives first; same-token fallback is for WebView2.
+    if (token) setTimeout(() => finishPetContext(token,x,y),24);
     return;
   }
   if (e.button === 0) endPress();
 });
 window.addEventListener("blur", () => {
-  rightDownOnCanvas = false;
+  petContextPress.cancel();
   cancelPetLanding();
   if (!dragging) {
     pressGeneration += 1;
@@ -1237,6 +1274,7 @@ window.addEventListener("blur", () => {
   if (S.menuOpen && !T) closeMenu();
 });
 window.addEventListener("pagehide", () => {
+  petContextPress.cancel();
   pressGeneration += 1;
   cancelPetLanding();
   if (downAt || dragging) endPress(true);
@@ -1536,7 +1574,9 @@ async function refreshWinPos() {
 
 function syncHitShape() {
   if (!T) return;
-  const rects = S.peekSide && !S.peekPopped
+  const surfaceVisible = !document.hidden && !isObsMode;
+  const silhouette = liveOn() ? ((visibleHitRig === live && petVisibleBytes) || EMPTY_PET_SILHOUETTE) : null;
+  const rects = silhouette ? [] : S.peekSide && !S.peekPopped
     ? [S.peekFaceHit || (S.peekSide === "left" ? [0, 64, 200, 450] : [360, 64, 560, 450])]
     : [...(live?.hit?.rects ?? [])];
   const pushElRect = (el) => {
@@ -1560,8 +1600,10 @@ function syncHitShape() {
   if (tipEl && tipEl.classList.contains("show")) pushElRect(tipEl);
   invoke("set_hit_shape", {
     live: liveOn(),
-    ellipses: S.peekSide && !S.peekPopped ? [] : (live?.hit?.ellipses ?? []),
+    ellipses: silhouette || (S.peekSide && !S.peekPopped) ? [] : (live?.hit?.ellipses ?? []),
     rects,
+    silhouette,
+    visible: surfaceVisible,
   }).catch((err) => console.warn("set_hit_shape failed", err));
 }
 
@@ -5035,14 +5077,16 @@ function closeMenu() {
 }
 window.addEventListener("contextmenu", (e) => {
   e.preventDefault();
-  if (e.target === canvas || e.target === canvas3d) {
-    rightDownOnCanvas = false;
-    togglePetContextMenu(e.clientX, e.clientY);
-  }
+  if (isPetCanvas(e.target)) finishPetContext(petContextPress.current(),e.clientX,e.clientY);
 });
 window.addEventListener("mousedown", (e) => {
-  // 画布上的右键由画布自己开关菜单；不跳过的话，刚打开的菜单会被同一次冒泡关掉
-  if (e.target === canvas && e.button === 2) return;
+  if (e.button === 2 && isPetCanvas(e.target)) {
+    const token = petContextPress.begin(visiblePetAt(e.clientX,e.clientY));
+    // Preserve Mac's established on-press behavior without toggling again on release.
+    if (isMacPlatform) finishPetContext(token,e.clientX,e.clientY);
+    return;
+  }
+  if (e.button === 2) petContextPress.cancel();
   if (S.menuOpen && !menuEl.contains(e.target)) closeMenu();
 });
 window.addEventListener("keydown", (e) => {
@@ -5572,6 +5616,9 @@ function wakeFrame(force = false) {
 }
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    petContextPress.cancel();
+    clearPetVisibleHit();
+    syncHitShape();
     pressGeneration += 1;
     cancelPetLanding();
     if (downAt || dragging) endPress(true);
@@ -5581,6 +5628,7 @@ document.addEventListener("visibilitychange", () => {
     }
   } else {
     last = performance.now();
+    syncHitShape();
     wakeFrame(true);
   }
 });
@@ -5841,6 +5889,8 @@ function render(aiArg = null, frameNowArg = null) {
       ai: effectiveAi,
     });
     S.peekDetachPending = false;
+    // The WebGL frame is still current here, before the browser clears its buffer.
+    updateVisibleHitFromFrame(now, viewport, kbVisible);
     // When the actual face moves, clicks must follow the same visible shape.
     // Use the renderer's cached projection, not a second mesh walk per tick.
     if (peekHidden && hasWindowsDock()) {

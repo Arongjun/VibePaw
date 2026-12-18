@@ -39,21 +39,27 @@ pub struct Geo {
 }
 
 pub static GEO: LazyLock<Mutex<Geo>> = LazyLock::new(|| Mutex::new(Geo::default()));
+#[derive(Clone, Copy)]
+enum ScreenPointer { Logical(f64, f64), Physical(f64, f64) }
+static LAST_POINTER: Mutex<Option<ScreenPointer>> = Mutex::new(None);
 static LAST_IGNORE: AtomicBool = AtomicBool::new(true);
 static LOCKED: AtomicBool = AtomicBool::new(false);
 /// 当前是不是 3D 皮肤：它的轮廓和 2D 皮肤不一样
 static LIVE: AtomicBool = AtomicBool::new(false);
+static SURFACE_VISIBLE: AtomicBool = AtomicBool::new(true);
 
 /// 3D 皮肤的命中区域（基准坐标 560x520），由前端 `live.hit` 传入。
 /// 椭圆 `[cx, cy, rx, ry]`，矩形 `[x0, y0, x1, y1]`。都为空时用小黑的默认区域。
 struct LiveShape {
     ellipses: Vec<[f64; 4]>,
     rects: Vec<[f64; 4]>,
+    silhouette: Option<Vec<u8>>,
 }
 
 static LIVE_SHAPE: Mutex<LiveShape> = Mutex::new(LiveShape {
     ellipses: Vec::new(),
     rects: Vec::new(),
+    silhouette: None,
 });
 
 /// 小黑的默认区域：身子+头、尾巴、键盘和鼠标
@@ -121,12 +127,19 @@ fn physical_to_local(g: Geo, px: f64, py: f64) -> Option<(f64, f64)> {
 /// 在输入回调线程调用：只读缓存，命中则取消穿透
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn update(app: &tauri::AppHandle, sx: f64, sy: f64) {
+    *LAST_POINTER.lock().unwrap() = Some(ScreenPointer::Logical(sx, sy));
     let g = *GEO.lock().unwrap();
     update_with_local(app, logical_to_local(g, sx, sy));
 }
 
 fn update_with_local(app: &tauri::AppHandle, local: Option<(f64, f64)>) {
     if LOCKED.load(Ordering::Relaxed) {
+        return;
+    }
+    if !SURFACE_VISIBLE.load(Ordering::Relaxed) {
+        if !LAST_IGNORE.load(Ordering::Relaxed) {
+            set_ignore(app, true);
+        }
         return;
     }
     if BUTTON_DOWN.load(Ordering::Relaxed) {
@@ -144,7 +157,9 @@ fn update_with_local(app: &tauri::AppHandle, local: Option<(f64, f64)>) {
     } else if LIVE.load(Ordering::Relaxed) {
         // 只读不拷贝：这里在输入回调线程，不分配内存
         let shape = LIVE_SHAPE.lock().unwrap();
-        if shape.ellipses.is_empty() && shape.rects.is_empty() {
+        if let Some(bits) = &shape.silhouette {
+            alpha_hit(bits, lx, ly) || in_shapes(&[], &shape.rects, lx, ly)
+        } else if shape.ellipses.is_empty() && shape.rects.is_empty() {
             in_shapes(&CAT_ELLIPSES, &CAT_RECTS, lx, ly)
         } else {
             in_shapes(&shape.ellipses, &shape.rects, lx, ly)
@@ -163,6 +178,20 @@ fn update_with_local(app: &tauri::AppHandle, local: Option<(f64, f64)>) {
             let _ = win.set_ignore_cursor_events(ignore);
         }
     }
+}
+
+const HIT_COLS: usize = 224;
+const HIT_ROWS: usize = 208;
+const HIT_BYTES: usize = HIT_COLS * HIT_ROWS / 8;
+
+fn alpha_hit(bits: &[u8], x: f64, y: f64) -> bool {
+    if bits.len() != HIT_BYTES || !(0.0..BASE_W).contains(&x) || !(0.0..BASE_H).contains(&y) {
+        return false;
+    }
+    let col = (x * HIT_COLS as f64 / BASE_W) as usize;
+    let row = (y * HIT_ROWS as f64 / BASE_H) as usize;
+    let i = row * HIT_COLS + col;
+    bits[i >> 3] & (1u8 << (i & 7)) != 0
 }
 
 fn in_shapes(ellipses: &[[f64; 4]], rects: &[[f64; 4]], x: f64, y: f64) -> bool {
@@ -186,6 +215,7 @@ pub fn set_ignore(app: &tauri::AppHandle, ignore: bool) {
 /// 同时返回换算后的逻辑坐标供前端抬头跟随与拖动使用。
 #[cfg(target_os = "windows")]
 pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) -> (f64, f64) {
+    *LAST_POINTER.lock().unwrap() = Some(ScreenPointer::Physical(px, py));
     let g = *GEO.lock().unwrap();
     let scale = if g.scale > 0.0 { g.scale } else { 1.0 };
     let local = physical_to_local(g, px, py).or_else(|| logical_to_local(g, px / scale, py / scale));
@@ -193,12 +223,22 @@ pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) -> (f64, f64) {
     (px / scale, py / scale)
 }
 
+pub fn update_last_pointer(app: &tauri::AppHandle) {
+    let point = *LAST_POINTER.lock().unwrap();
+    let geo = *GEO.lock().unwrap();
+    match point {
+        Some(ScreenPointer::Logical(x, y)) => update_with_local(app, logical_to_local(geo, x, y)),
+        Some(ScreenPointer::Physical(x, y)) => update_with_local(app, physical_to_local(geo, x, y)),
+        None => {},
+    }
+}
+
 pub fn set_locked(locked: bool) {
     LOCKED.store(locked, Ordering::Relaxed);
 }
 
 /// 切换皮肤时由前端调用。半径不为正的椭圆丢掉，矩形两角按大小重排。
-pub fn set_live_shape(live: bool, mut ellipses: Vec<[f64; 4]>, mut rects: Vec<[f64; 4]>) {
+pub fn set_live_shape(live: bool, mut ellipses: Vec<[f64; 4]>, mut rects: Vec<[f64; 4]>, silhouette: Option<Vec<u8>>, visible: bool) {
     ellipses.retain(|e| e[2] > 0.0 && e[3] > 0.0);
     for r in &mut rects {
         *r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
@@ -207,7 +247,9 @@ pub fn set_live_shape(live: bool, mut ellipses: Vec<[f64; 4]>, mut rects: Vec<[f
         let mut shape = LIVE_SHAPE.lock().unwrap();
         shape.ellipses = ellipses;
         shape.rects = rects;
+        shape.silhouette = silhouette.filter(|mask| mask.len() == HIT_BYTES);
     }
+    SURFACE_VISIBLE.store(visible, Ordering::Relaxed);
     LIVE.store(live, Ordering::Relaxed);
 }
 
@@ -236,6 +278,29 @@ pub fn set_menu_open(app: &tauri::AppHandle, open: bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rendered_silhouette_matches_click_at_native_scales() {
+        use super::{alpha_hit, HIT_BYTES, HIT_COLS};
+        let mut mask = vec![0u8; HIT_BYTES];
+        let i = 60 * HIT_COLS + 80;
+        mask[i >> 3] |= 1 << (i & 7);
+        assert!(alpha_hit(&mask, 201.0, 151.0));
+        assert!(!alpha_hit(&mask, 203.0, 151.0));
+        assert!(!alpha_hit(&mask, 201.0, 153.0));
+        assert!(!alpha_hit(&mask, f64::NAN, 151.0));
+        assert!(!alpha_hit(&mask[..HIT_BYTES-1], 201.0, 151.0));
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            let origin_x = -1680.0;
+            let origin_y = 62.0;
+            let g = Geo {
+                phys_x: origin_x, phys_y: origin_y, phys_w: 560.0 * dpi,
+                phys_h: 636.0 * dpi, ready: true, ..Geo::default()
+            };
+            let (x,y) = physical_to_local(g, origin_x + 201.0*dpi, origin_y + 267.0*dpi).unwrap();
+            assert!(alpha_hit(&mask, x, y));
+        }
+    }
+
     use super::{
         logical_to_local, physical_to_local, should_latch_button_down, window_size_for_scale, Geo,
         BASE_H, BASE_W, HUD_HEADROOM,
