@@ -409,6 +409,17 @@ export class CursorTrailLayer {
     }
     this.ctx.globalAlpha = 1;
     if (Number.isFinite(l)) {
+      if (this.nativePack === "hellokitty" && Number.isFinite(this.pointerX) && Number.isFinite(this.pointerY)) {
+        // This canvas owns only effects, never the system cursor. Keep the
+        // current Kitty tip clear even as it crosses an older ripple or trail.
+        this.ctx.save();
+        this.ctx.globalCompositeOperation = "destination-out";
+        this.ctx.fillStyle = "#000";
+        this.ctx.beginPath();
+        this.ctx.arc(this.pointerX, this.pointerY, Math.max(3, 5 * this.cursorScale), 0, 2 * Math.PI);
+        this.ctx.fill();
+        this.ctx.restore();
+      }
       this.dirty = { l, t, r, b };
       this.frameId = this.raf(this.tick);
     } else {

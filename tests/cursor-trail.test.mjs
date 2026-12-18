@@ -14,9 +14,12 @@ import { bindSnowOverlayStream, createOverlayEffects } from "../src/snow-overlay
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 
 function fixture(options = {}) {
-  const draws = [], clears = [];
+  const draws = [], clears = [], composition = [];
   const noop = () => {};
   const ctx = new Proxy({
+    globalCompositeOperation: "source-over",
+    save: () => composition.push(ctx.globalCompositeOperation),
+    restore: () => { ctx.globalCompositeOperation = composition.pop(); },
     drawImage: (...args) => draws.push(args),
     clearRect: (...args) => clears.push(args),
   }, { get: (obj, key) => obj[key] ?? noop });
@@ -65,6 +68,26 @@ function fixture(options = {}) {
 }
 
 const point = (x, y) => ({ x, y, inside: true });
+
+test("only an installed Kitty pointer clears a space in the effect canvas around its current tip", () => {
+  for (const [cursorTheme, expected] of [["hellokitty", 1], ["naiwa", 0], [null, 0]]) {
+    const fake = fixture();
+    const ctx = fake.layer.ctx;
+    const clearedTip = [];
+    ctx.arc = (...args) => {
+      if (ctx.globalCompositeOperation === "destination-out") clearedTip.push(args.slice(0, 3));
+    };
+    fake.layer.configure({ enabled: true, clickRipple: true, cursorTheme, cursorPx: 36, theme: "dimo" });
+    fake.layer.move(point(46, 35));
+    fake.layer.click({ x: 46, y: 35, button: "primary" });
+    fake.at(6);
+    fake.layer.move(point(48, 37));
+    fake.render(16);
+    assert.equal(clearedTip.length, expected);
+    if (expected) assert.deepEqual(clearedTip[0], [48, 37, 3]);
+    assert.ok(fake.draws.length > 0, "the rest of the effect remains visible");
+  }
+});
 
 test("all seven IP themes are distinct and auto follows applied cursor, then pet", () => {
   const ids = ["capybara", "naiwa", "hellokitty", "usagi", "rilakkuma", "dimo", "xiaohei"];
@@ -367,7 +390,9 @@ test("seven desktop clicks have distinct geometry, react once, and leave motion 
   for (const theme of Object.keys(TRAIL_THEMES)) {
     const f = fixture(), calls = [];
     for (const op of ["arc", "quadraticCurveTo", "bezierCurveTo", "lineTo", "moveTo"]) {
-      f.layer.ctx[op] = (...args) => calls.push([op, ...args]);
+      f.layer.ctx[op] = (...args) => {
+        if (f.layer.ctx.globalCompositeOperation !== "destination-out") calls.push([op, ...args]);
+      };
     }
     f.layer.configure({ enabled: true, clickRipple: true, theme, cursorTheme: theme, cursorPx: 64 });
     f.layer.move(point(118, 82));
@@ -442,9 +467,13 @@ test("two wrapped sweets or one silk knot launch from the actual down point", ()
   for (const id of ["naiwa", "hellokitty"]) {
     const f = fixture(), events = [];
     const { ctx } = f.layer;
-    ctx.fill = () => events.push(["fill", ctx.fillStyle]);
-    for (const name of ["roundRect", "arc", "ellipse", "bezierCurveTo", "translate"]) {
-      ctx[name] = (...args) => events.push([name, ...args]);
+    ctx.fill = () => {
+      if (ctx.globalCompositeOperation !== "destination-out") events.push(["fill", ctx.fillStyle]);
+    };
+    for (const name of ["roundRect", "arc", "ellipse", "bezierCurveTo", "translate", "clip"]) {
+      ctx[name] = (...args) => {
+        if (ctx.globalCompositeOperation !== "destination-out") events.push([name, ...args]);
+      };
     }
     f.layer.configure({ enabled: true, clickRipple: true, theme: id, cursorTheme: id, cursorPx: 48 });
     f.layer.click({ x: 100, y: 70, button: "primary" });
@@ -453,8 +482,15 @@ test("two wrapped sweets or one silk knot launch from the actual down point", ()
     events.length = 0;
     f.render(0);
     assert.ok(events.some(([k, x, y]) => k === "translate" && x === 100 && y === 70));
-    assert.ok(events.some(([k, x, y, r]) => k === "arc" && x === 0 && y === 0 && r <= 2));
-    assert.ok(color(id === "naiwa" ? "#f02b46" : "#f82a69"));
+    if (id === "naiwa") {
+      assert.ok(events.some(([k, x, y, r]) => k === "arc" && x === 0 && y === 0 && r <= 2));
+      assert.ok(color("#f02b46"));
+    } else {
+      assert.ok(events.some(([k, x, y, r]) => k === "arc" && x === 0 && y === 0 && r === 7.5));
+      assert.ok(events.some(([k, rule]) => k === "clip" && rule === "evenodd"));
+      assert.equal(color("#f82a69"), false, "do not paint a second marker over the Kitty tip");
+      assert.equal(events.some(([k, x, y, r]) => k === "arc" && x === 0 && y === 0 && r <= 2), false);
+    }
     assert.equal(count("ellipse"), 0, "nothing has flown off at contact");
     events.length = 0;
     f.render(112);
@@ -555,10 +591,12 @@ test("winter clicks reserve a compact high-contrast peak, keep double taps brief
     f.layer.configure({ theme: id, cursorTheme: id, cursorPx: 48, enabled: true, clickRipple: true });
     f.layer.click({ x: 100, y: 70, button: "primary" });
     ctx.scale = (...args) => scales.push(args);
-    const alpha = [];
-    ctx.save = () => alpha.push(ctx.globalAlpha);
-    ctx.restore = () => { ctx.globalAlpha = alpha.pop(); };
-    ctx.fill = () => fills.push(ctx.globalAlpha);
+    const state = [];
+    ctx.save = () => state.push([ctx.globalAlpha, ctx.globalCompositeOperation]);
+    ctx.restore = () => { [ctx.globalAlpha, ctx.globalCompositeOperation] = state.pop(); };
+    ctx.fill = () => {
+      if (ctx.globalCompositeOperation !== "destination-out") fills.push(ctx.globalAlpha);
+    };
     f.render(115);
     assert.ok(scales.some(([x, y]) => Math.abs(x - .8475) < 1e-6 && x === y));
     assert.ok(fills.filter(alpha => alpha === 1).length >= 7, "solid peak");

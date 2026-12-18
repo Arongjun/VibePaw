@@ -360,14 +360,14 @@ function makePaint(i) {
     line("M-3 3 Q0 1.4 3 3 M-4.6 6 Q0 7.3 4.6 6", "#fff0ba", 0.64);
   }
   const wandOutline =
-      "M0 0 L5 14 L18 15 L8 23 L11 34 L3.8 30 L4.1 65 Q3.8 70 0 71 Q-3.8 70 -4.1 65 L-3.8 30 L-11 34 L-8 23 L-18 15 L-5 14 Z";
+    "M0 -4.3 Q3.27 -4.3 3.94 .1 L6.1 12.5 L15.75 14.4 Q17.25 14.75 15.7 16.2 L7.95 23 L10.1 31.7 L3.8 29.4 L4.1 65 Q3.8 70 0 71 Q-3.8 70 -4.1 65 L-3.8 29.4 L-10.1 31.7 L-7.95 23 L-15.7 16.2 Q-17.25 14.75 -15.75 14.4 L-6.1 12.5 L-3.94 .1 Q-3.27 -4.3 0 -4.3 Z";
   function wand() {
     const outline = wandOutline;
     fill(
       outline,
       grad(-12, 6, 14, 54, [
-        [0, "#fff9ef"],
-        [0.4, "#ffe3e8"],
+        [0, "#f5b8cf"],
+        [0.4, "#f8d4df"],
         [0.76, "#d78fb5"],
         [1, "#b26596"],
       ]),
@@ -375,8 +375,16 @@ function makePaint(i) {
       1.6,
       true,
     );
-    fill("M0 3 L4 16 L13 16 L5.5 22 L7.5 29 L0 25 L-7.5 29 L-5.5 22 L-13 16 L-4 16 Z", "#fff1b8", "#d29777", 0.7);
-    line("M0 5 L0 23 L9 17 M-8 18 L-3 19", "#fffdf0", 0.75);
+    // The star has one visually dominant leading cusp, not a bright second
+    // point in the middle. Its cream inlay spans the true (0,0) hit location
+    // and its saturated plum rim stays readable on both light and dark UI.
+    fill("M0 10.5 L3.4 16.7 L10.8 17.4 L4.6 22 L6.35 27.15 L0 24.3 L-6.35 27.15 L-4.6 22 L-10.8 17.4 L-3.4 16.7 Z",
+      "#ecadbd", "#9c5c77", 0.74);
+    line("M-7 18.4 L-3.6 18.6 M1.9 21 L5.5 18.8", "#fbe3e3", 0.76);
+    fill("M0 -3.65 Q2.75 -3.65 3.38 -.12 L5.28 10.8 L0 8.85 L-5.28 10.8 L-3.38 -.12 Q-2.75 -3.65 0 -3.65 Z",
+      "#54213c", "#54213c", 1.12);
+    fill("M0 -1.92 Q1.8 -1.9 2.33 .22 L3.4 6.47 L0 5.55 L-3.4 6.47 L-2.33 .22 Q-1.8 -1.9 0 -1.92 Z",
+      "#fff2cf", null);
     g.save();
     g.translate(0, 45);
     g.rotate(0.24 * flick);
@@ -393,7 +401,8 @@ function makePaint(i) {
     );
     dot(0, 45, 3.5, "#ffdbb8", "#a56578");
     g.restore();
-    if (glow > 0 && glow < 1) lit(Math.sin(glow * Math.PI), () => star(3, 18, 5.45, "#fffdf1"));
+    if (glow > 0 && glow < 1)
+      lit(0.64 * Math.sin(glow * Math.PI), () => line("M-.95 48.7 V59", "#ffe1e7", 1.75));
     line("M-1.4 51 L-1.4 65", "#ffeff4", 0.8);
   }
   const variants = [null, { draw: cane }, { draw: wand }];
@@ -1469,14 +1478,17 @@ function makePaint(i) {
   }
 
   // Spark starts inside the fixed ferrule / star, then follows the centreline
-  // of the real shaft. The two clips keep its entire width inside the original
-  // silhouette and on the trailing side of (0,0), even at the leading cap.
+  // of the real shaft. Clips keep the light inside the silhouette, and the
+  // Kitty inlay itself never changes colour under the click effect.
   function shaftLight(santa, { strike, travel, warmth }) {
     if (warmth <= 0) return;
     g.save();
     g.beginPath(); g.rect(0, 0, 56, 56); g.clip();
     g.rotate(-Math.PI * .185); g.scale(.82, .82);
     g.clip(new Path2D(santa ? caneOutline : wandOutline));
+    if (!santa) {
+      g.beginPath(); g.rect(-20, 11.5, 40, 61); g.clip();
+    }
     if (strike > 0) {
       g.save(); g.globalAlpha *= strike;
       if (santa) {
@@ -1520,9 +1532,14 @@ function makePaint(i) {
     reach(i, h.x, h.y, bx, by, h.touch);
     if (motion.native) {
       const twinkle = 0.4 + 0.6 * (0.5 + 0.5 * motion.c);
-      lit(twinkle, () => {
-        star(x - 12, y - 16, 1.05 + 0.85 * (0.5 + 0.5 * motion.s), i === 1 ? "#ffe7a2" : "#fff6fb");
-        star(x + 9, y - 19, 0.75 + 0.7 * (0.5 - 0.5 * motion.c), i === 1 ? "#fff6d2" : "#ffe0ee");
+      lit(i === 1 ? twinkle : .44 * twinkle, () => {
+        if (i === 1) {
+          star(x - 12, y - 16, 1.05 + 0.85 * (0.5 + 0.5 * motion.s), "#ffe7a2");
+          star(x + 9, y - 19, 0.75 + 0.7 * (0.5 - 0.5 * motion.c), "#fff6d2");
+        } else {
+          star(x + 7, y - 9, 1.0 + .65 * (0.5 + 0.5 * motion.s), "#f6cddf");
+          star(x + 15, y + 5, .65 + .58 * (0.5 - 0.5 * motion.c), "#f0bdce");
+        }
       });
     }
     const b = motion.bob * vel * 0.62 + motion.fx * 0.68,

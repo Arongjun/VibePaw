@@ -181,6 +181,27 @@ test("native 64px frames leave all four edges clear, including x=63", async (t) 
   assert.deepEqual(problems, []);
 });
 
+test("Kitty's five wand states keep the filled point at the exported Windows/Mac hotspot", async (t) => {
+  const report = await loadNativeReport(t);
+  if (!report) return;
+  assert.equal(report.kittyHotspots.length, 45);
+  for (const row of report.kittyHotspots) {
+    const label = `${row.platform} ${row.bitmap}px (DPR ${row.dpr}) ${row.id}`;
+    assert.deepEqual(row.hot, row.expectedHot, label);
+    assert.equal(row.validSize, true, label);
+    assert.equal(row.samples.length, 8, label);
+    assert.ok(row.samples.every((sample) => sample[3] >= 248), `${label}: ${JSON.stringify(row.samples)}`);
+    assert.ok(row.samples.every((sample) => sample.join() === row.samples[0].join()), label);
+  }
+});
+
+test("Kitty's click ribbon never overpaints the visible point in the playground", async (t) => {
+  const report = await loadNativeReport(t);
+  if (!report) return;
+  assert.ok(report.kittyStrike.retained > 0, "the original ribbon still animates away from the point");
+  assert.equal(report.kittyStrike.tipChanges, 0, "click decor must stay clear of the fixed tip");
+});
+
 let nativeReport;
 function loadNativeReport(t) {
   const browser = resolveBrowser();
@@ -205,7 +226,8 @@ function motionSpan(row) {
 async function measureNativeFrames(browser) {
   const html = `<!doctype html><meta charset="utf-8">
 <script type="module">
-import { loadCursorRenderer } from "/src/cursor/pack-builder.js";
+import { loadCursorRenderer, buildCursorPackPayloadAsync, createCursorArtist } from "/src/cursor/pack-builder.js";
+import { paintWinterStrike } from "/src/cursor/winter-strike.js";
 import { CURSOR_PACKS, CURSOR_STATES } from "/src/cursor/cursor-packs.js";
 const SIZE = 48;
 const PACKS = ${JSON.stringify(PACKS)};
@@ -474,7 +496,60 @@ for (const id of PACKS) {
     });
   }
 }
-window.__result = { rows };
+const kittyHotspots = [];
+const wandIds = ["normal", "help", "working", "pin", "person"];
+for (const [platform, dpr, size] of [
+  ["Win32", .75, 20], ["Win32", 1, 36], ["Win32", 1.25, 36],
+  ["Win32", 1.5, 36], ["Win32", 2, 36], ["Win32", 2.5, 140],
+  ["Win32", 1.25, 64], ["MacIntel", 2, 36],
+]) {
+  Object.defineProperty(window, "devicePixelRatio", { value: dpr, configurable: true });
+  Object.defineProperty(navigator, "platform", { value: platform, configurable: true });
+  const payload = await buildCursorPackPayloadAsync("hellokitty", size);
+  const base = Math.min(112, Math.max(32, size));
+  const bitmap = Math.round(base * Math.min(2, Math.max(1, dpr)));
+  const platformIsMac = platform === "MacIntel";
+  for (const id of wandIds) {
+    const st = payload.states.find((state) => state.id === id);
+    const [hotX, hotY] = id === "normal" ? [16, 18] : [12, 26];
+    for (const scale of platformIsMac ? [1, 2] : [1]) {
+      const images = platformIsMac ? [scale === 1 ? st.strip1xPng : st.strip2xPng] : st.framesPng;
+      const physical = platformIsMac ? base * scale : bitmap;
+      const expectedHot = [hotX, hotY].map((v) => Math.round(v * (platformIsMac ? base : bitmap) / 128) * scale);
+      const hot = [st.hotX * scale, st.hotY * scale];
+      const samples = [];
+      let validSize = payload.sizePx === base && payload.bitmapPx === (platformIsMac ? base : bitmap);
+      for (const src of images) {
+        const image = new Image();
+        image.src = "data:image/png;base64," + src;
+        await image.decode();
+        validSize &&= image.width === physical && image.height === physical * (platformIsMac ? 8 : 1);
+        const checkCanvas = document.createElement("canvas");
+        checkCanvas.width = image.width; checkCanvas.height = image.height;
+        const check = checkCanvas.getContext("2d", { willReadFrequently: true });
+        check.drawImage(image, 0, 0);
+        for (let frame = 0; frame < (platformIsMac ? 8 : 1); frame++)
+          samples.push(Array.from(check.getImageData(hot[0], hot[1] + frame * physical, 1, 1).data));
+      }
+      kittyHotspots.push({ platform, dpr, id, bitmap: physical, hot, expectedHot, validSize, samples });
+    }
+  }
+}
+
+const kittyStrike = { tipChanges: 0, retained: 0 };
+const kitty = await createCursorArtist("hellokitty");
+const asCanvas = () => Object.assign(document.createElement("canvas"), { width: 160, height: 160 }).getContext("2d");
+for (const scale of [.5, 1, 1.75]) for (const age of [0, 18, 38, 64, 93, 152, 245, 350]) {
+  const before = asCanvas(), after = asCanvas(), bow = asCanvas();
+  kitty.draw(before, 76, 80, age, { scale, duetLayer: "both", tapAgeMs: age, propDetail: false, trail: false });
+  kitty.draw(after, 76, 80, age, { scale, duetLayer: "both", tapAgeMs: age, trail: false });
+  kittyStrike.tipChanges += changed(before.getImageData(76, 80, 1, 1).data, after.getImageData(76, 80, 1, 1).data);
+  bow.translate(76, 80); paintWinterStrike(bow, false, age, scale, true);
+  const px = bow.getImageData(0, 0, 160, 160).data;
+  for (let i = 3; i < px.length; i += 4) if (px[i] > 32) kittyStrike.retained++;
+  kittyStrike.tipChanges += px[(80 * 160 + 76) * 4 + 3] > 0 ? 1 : 0;
+}
+window.__result = { rows, kittyHotspots, kittyStrike };
 </script>`;
 
   const server = http.createServer((req, res) => {
@@ -570,7 +645,7 @@ window.__result = { rows };
     await rpc("Runtime.enable");
     await rpc("Page.enable");
     let value = null;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 160; i++) {
       const evaluated = await rpc("Runtime.evaluate", {
         expression: "window.__result || null",
         returnByValue: true,

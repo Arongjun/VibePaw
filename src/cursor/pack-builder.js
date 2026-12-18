@@ -52,21 +52,31 @@ const periods = {
 };
 
 const loadedRenderers = new Map();
+const kittyWandStates = new Set(["normal", "help", "working", "pin", "person"]);
+
+// Cursor bytes carry integer registration coordinates. Use the same rounding
+// when drawing Kitty's point so small and fractional-DPI images do not leave
+// the effective hotspot on an anti-aliased fringe.
+const rasterHotspot = (coordinate, size) =>
+  Math.max(0, Math.min(size - 1, Math.round(coordinate * size / 128)));
 
 export async function loadCursorRenderer(packId = "hellokitty") {
   if (loadedRenderers.has(packId)) return loadedRenderers.get(packId);
   const artist = await createCursorArtist(packId);
   const pack = getPackById(packId);
   const [busy, working, idle] = periods[packId];
-  const draw = (ctx, state, index, size = 128) => {
+  const draw = (ctx, state, index, size = 128, logicalSize = size) => {
     const hotspot = pack.hotspots[state];
     if (!Object.hasOwn(pack.hotspots, state)) throw new Error("未知的鼠标指针状态");
+    const alignTip = packId === "hellokitty" && kittyWandStates.has(state);
+    const x = alignTip ? rasterHotspot(hotspot.hotX, logicalSize) * 128 / logicalSize : hotspot.hotX;
+    const y = alignTip ? rasterHotspot(hotspot.hotY, logicalSize) * 128 / logicalSize : hotspot.hotY;
     const phase = ((index % 8) + 8) % 8 / 8;
     const period = state === "busy" ? busy : state === "working" ? working : idle;
     artist.reset();
     artist.input({ type: "statechange", state, timeMs: 0, x: 0, y: 0 });
     renderStickerFrame(ctx, size, (scene) => {
-      artist.draw(scene, hotspot.hotX, hotspot.hotY, period * phase, {
+      artist.draw(scene, x, y, period * phase, {
         scale: 2 * (fit[packId]?.[state] ?? 1),
         dark: false,
         trail: false,
@@ -167,6 +177,9 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeOrP
     ? { strip: createScratchCanvas(px * 2, px * 2 * frameCount), frame: createScratchCanvas(px * 2, px * 2) }
     : null;
   const winFrame = isMac ? null : createScratchCanvas(winBitmapPx, winBitmapPx);
+  // CoreGraphics gets one logical hotspot for both cursor strips, not a
+  // second independently rounded 2× coordinate.
+  const drawMac2x = (ctx, state, index, sizePx) => drawFrame(ctx, state, index, sizePx, px);
 
   const states = [];
   try {
@@ -176,12 +189,12 @@ export async function buildCursorPackPayloadAsync(packId = "hellokitty", sizeOrP
       const rawHotX = customHot ? customHot.hotX : st.hotX;
       const rawHotY = customHot ? customHot.hotY : st.hotY;
       const hotBase = isMac ? px : winBitmapPx;
-      const hotX = Math.max(0, Math.min(hotBase - 1, Math.round((rawHotX / 128) * hotBase)));
-      const hotY = Math.max(0, Math.min(hotBase - 1, Math.round((rawHotY / 128) * hotBase)));
+      const hotX = rasterHotspot(rawHotX, hotBase);
+      const hotY = rasterHotspot(rawHotY, hotBase);
 
       if (isMac) {
         const strip1xPng = renderStateVerticalStripPngBase64(drawFrame, st.id, px, frameCount, scratch1x);
-        const strip2xPng = renderStateVerticalStripPngBase64(drawFrame, st.id, px * 2, frameCount, scratch2x);
+        const strip2xPng = renderStateVerticalStripPngBase64(drawMac2x, st.id, px * 2, frameCount, scratch2x);
         states.push({
           id: st.id,
           winKey: st.winKey,

@@ -125,11 +125,17 @@ export function paintWinterStrike(g, santa, ms, scale, vivid = true, cursorScale
   const s = scale * (1 + .13 * sat((1 - cursorScale) * 4));
   g.scale(s, s); g.lineJoin = g.lineCap = "round";
   g.globalAlpha *= 1 - sat((ms - 181) / 210);
-  if (ms < 58) {
+  if (!santa) {
+    // The outward ribbon still starts at the point, but its visible portion
+    // clears the fixed pointer so it cannot look like another target.
+    g.beginPath(); g.rect(-128, -128, 256, 256); g.moveTo(7.5, 0);
+    g.arc(0, 0, 7.5, 0, 2 * Math.PI); g.clip("evenodd");
+  }
+  if (santa && ms < 58) {
     const p = sat(ms / 58);
     g.save(); g.globalAlpha *= 1 - p * p;
     g.beginPath(); g.arc(0, 0, 1.82 + 1.1 * Math.sin(p * Math.PI), 0, 6.284);
-    finish(g, santa ? coral : rose, santa ? "#a01e32" : "#762557", .84);
+    finish(g, coral, "#a01e32", .84);
     g.beginPath(); g.arc(0, 0, 1.03, 0, 6.284); finish(g, paper); g.restore();
   }
   if (santa) sugar(g, ms, vivid);
