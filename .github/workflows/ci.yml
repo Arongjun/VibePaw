@@ -39,7 +39,7 @@ jobs:
 
   candidate-installers:
     name: Candidate installer smoke (${{ matrix.platform }})
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'release/v1.9.9'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'release/v1.9.10'
     permissions:
       contents: read
     strategy:

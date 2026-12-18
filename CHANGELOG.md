@@ -2,6 +2,16 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.10] - 2026-12-18
+
+### 中文
+
+- **Windows 自动贴边**：修复拖动桌宠时，轮廓已越过屏幕外侧边缘，松手却不探头的问题。往屏幕里拖出后恢复全脸并留在松手位置，透明窗口边和双屏内侧接缝不会吸过去。菜单里的手动贴边仍可用。
+
+### English
+
+- **Windows edge peeking:** Restores automatic peeking when an outward drag crosses the outer screen edge. Drag back in to restore the whole face and leave the pet where you release it. Transparent margins and interior monitor seams do not pull the pet back; manual peeking remains available from the menu.
+
 ## [1.9.9] - 2026-12-18
 
 ### 中文
