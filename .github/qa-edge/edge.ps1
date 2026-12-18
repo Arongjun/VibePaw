@@ -166,5 +166,5 @@ try {
     if([EdgeInput]::GetAsyncKeyState(1) -lt 0){[void][EdgeInput]::Send($old.X,$old.Y,4)}
     else{[void][EdgeInput]::Send($old.X,$old.Y,0)}
     if($proc -and -not $proc.HasExited){$proc.Kill($true);[void]$proc.WaitForExit(5000)}
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    # This per-run profile is discarded by the disposable GitHub VM.
 }

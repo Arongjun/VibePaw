@@ -71,11 +71,18 @@ jobs:
           } finally {
             $shell.UndoMinimizeAll()
             if (Test-Path -LiteralPath $sandbox) {
-              $un=(Get-ChildItem -LiteralPath $sandbox -File -Filter 'uninstall*.exe' | Select-Object -First 1)
-              if ($un) {
-                $remove=Start-Process -FilePath $un.FullName -ArgumentList "/S _?=$sandbox" -Wait -PassThru
-                if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $sandbox 'VibePaw.exe'))) {throw 'Disposable install cleanup failed'}
-              }
-              Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
+              $temp = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $env:RUNNER_TEMP).ProviderPath).TrimEnd('\')
+              $dir = Get-Item -LiteralPath $sandbox
+              $resolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $sandbox).ProviderPath)
+              if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                  ![string]::Equals([IO.Path]::GetDirectoryName($resolved),$temp,[StringComparison]::OrdinalIgnoreCase) -or
+                  [IO.Path]::GetFileName($resolved) -cnotmatch '^vp-edge-[a-f0-9]{32}$') {throw 'Unsafe disposable uninstall path'}
+              $un=@(Get-ChildItem -LiteralPath $resolved -File -Filter 'uninstall*.exe')
+              if ($un.Count -ne 1 -or ($un[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Missing or unsafe disposable uninstaller'}
+              $unPath = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $un[0].FullName).ProviderPath)
+              if (![string]::Equals([IO.Path]::GetDirectoryName($unPath),$resolved,[StringComparison]::OrdinalIgnoreCase)) {throw 'Uninstaller escaped disposable path'}
+              $remove=Start-Process -FilePath $unPath -ArgumentList "/S _?=$resolved" -Wait -PassThru
+              if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $resolved 'VibePaw.exe'))) {throw 'Disposable install cleanup failed'}
+              # Remaining isolated files are discarded by the disposable GitHub VM.
             }
           }
