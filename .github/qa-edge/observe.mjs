@@ -1,23 +1,70 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Read-only evidence from the exact, isolated WebView2 instance. Never dispatch DOM input.
-const port = Number(process.argv[2]);
-if (!Number.isSafeInteger(port) || port < 1024 || port > 65535) throw Error("Invalid temporary port");
-const list=await (await fetch(`http://127.0.0.1:${port}/json/list`,{signal:AbortSignal.timeout(2500)})).json();
-const main=list.filter(t=>{
-  if(t.type!=="page" || !t.webSocketDebuggerUrl) return false;
-  try {const u=new URL(t.url);return ["tauri.localhost","localhost"].includes(u.hostname) && (u.pathname==="/" || u.pathname==="/index.html");}
-  catch{return false;}
-});
-if(main.length!==1) throw Error(`Expected one product main viewport; found ${main.length}`);
-const wsUrl=new URL(main[0].webSocketDebuggerUrl);
-if(!["127.0.0.1","localhost"].includes(wsUrl.hostname)||Number(wsUrl.port)!==port)throw Error("Non-local read denied");
-const ws=new WebSocket(wsUrl);
-const expression=`(()=>{const c=document.querySelector('#stage3d');const b=c?.getBoundingClientRect(); return {hidden:document.hidden,ready:!!b&&!c.hidden&&b.width>400,pose:document.body.classList.contains('peeking'),left:document.body.classList.contains('peeking-left'),right:document.body.classList.contains('peeking-right'),clip:c?.style.clipPath||'',design:c?.dataset.design||'',width:b?.width||0};})()`;
-const data=await new Promise((resolve,reject)=>{
-  const timeout=setTimeout(()=>{ws.close();reject(Error("WebView2 state deadline"));},3000);
-  ws.addEventListener("open",()=>ws.send(JSON.stringify({id:1,method:"Runtime.evaluate",params:{expression,returnByValue:true}})));
-  ws.addEventListener("error",()=>{clearTimeout(timeout);reject(Error("Read-only WebView2 connection failed"));});
-  ws.addEventListener("message",e=>{const m=JSON.parse(e.data);if(m.id!==1)return;clearTimeout(timeout);ws.close();if(m.error||m.result?.exceptionDetails)reject(Error("State read failed"));else resolve(m.result?.result?.value);});
-});
-if(!data||!data.ready||data.hidden)throw Error("Actual model is not visible");
-console.log(JSON.stringify(data));
+const port=Number(process.argv[2]);
+function done(phase, diagnostics={}) {
+  console.log(JSON.stringify({ok:phase==="canvas-ready",phase,...diagnostics}));
+  process.exitCode=phase==="canvas-ready"?0:2;
+}
+async function probe() {
+  if(!Number.isSafeInteger(port)||port<1024||port>65535) return done("invalid-loopback-port");
+  const endpoint="http://127.0.0.1:"+port;
+  let version;
+  try {
+    const response=await fetch(endpoint+"/json/version",{redirect:"error",signal:AbortSignal.timeout(2500)});
+    if(!response.ok)return done("cdp-version-http",{status:response.status});
+    version=await response.json();
+  } catch(e) {return done("cdp-version-unreachable",{code:e.cause?.code||e.name});}
+  const chromiumLike=typeof version["Protocol-Version"]==="string";
+  if(!chromiumLike)return done("cdp-version-unrecognized");
+  let list;
+  try {
+    const response=await fetch(endpoint+"/json/list",{redirect:"error",signal:AbortSignal.timeout(2500)});
+    if(!response.ok)return done("cdp-targets-http",{status:response.status});
+    list=await response.json();
+  } catch(e) {return done("cdp-targets-unreachable",{code:e.cause?.code||e.name});}
+  if(!Array.isArray(list))return done("cdp-targets-malformed");
+  const pages=list.filter(t=>t.type==="page");
+  const properRoute=target=>{
+    try {
+      const u=new URL(target.url);
+      return (u.protocol==="tauri:"&&u.hostname==="localhost"
+       || ["http:","https:"].includes(u.protocol)&&u.hostname==="tauri.localhost")
+       && ["/","/index.html"].includes(u.pathname) && u.searchParams.get("obs")!=="1";
+    }catch{return false;}
+  };
+  const localPages=pages.filter(properRoute);
+  const main=localPages.filter(t=>t.title==="VibePaw"&&typeof t.webSocketDebuggerUrl==="string");
+  const info={pageCount:pages.length,productionRouteCount:localPages.length,titleMatchCount:main.length,
+    blankCount:pages.filter(t=>t.url==="about:blank").length};
+  if(main.length!==1)return done("cdp-main-target-unready",info);
+  let wsUrl;
+  try {wsUrl=new URL(main[0].webSocketDebuggerUrl);}
+  catch{return done("cdp-main-websocket-invalid",info);}
+  if(wsUrl.protocol!=="ws:"||!["127.0.0.1","localhost","[::1]"].includes(wsUrl.hostname)||
+    Number(wsUrl.port)!==port||!wsUrl.pathname.startsWith("/devtools/page/")||wsUrl.username||wsUrl.password)
+    return done("cdp-main-websocket-out-of-scope",info);
+  wsUrl.hostname="127.0.0.1";
+  const expression=`(()=>{const c=document.querySelector('#stage3d');const b=c?.getBoundingClientRect();const cls=document.body?.classList;return {readyState:document.readyState,hidden:document.hidden,canvasHidden:c?.hidden??true,obs:cls?.contains('obs-mode')??false,pose:cls?.contains('peeking')??false,left:cls?.contains('peeking-left')??false,right:cls?.contains('peeking-right')??false,clip:c?.style.clipPath||'',design:c?.dataset.design||'',backing:[c?.width||0,c?.height||0],box:b?{x:b.x,y:b.y,w:b.width,h:b.height}:null,viewport:[innerWidth,innerHeight]};})()`;
+  const ws=new WebSocket(wsUrl);
+  const answer=await new Promise(resolve=>{
+    const finish=result=>{clearTimeout(timeout);ws.close();resolve(result);};
+    const timeout=setTimeout(()=>finish({phase:"cdp-state-deadline"}),3500);
+    ws.addEventListener("open",()=>ws.send(JSON.stringify({id:1,method:"Runtime.evaluate",params:{expression,returnByValue:true}})));
+    ws.addEventListener("error",()=>finish({phase:"cdp-websocket-handshake"}));
+    ws.addEventListener("message",e=>{
+      let m;
+      try {m=JSON.parse(e.data);}catch{return;}
+      if(m.id!==1)return;
+      if(m.error||m.result?.exceptionDetails)return finish({phase:"cdp-state-rejected"});
+      finish({phase:"cdp-state",state:m.result?.result?.value});
+    });
+  });
+  if(!answer.state)return done(answer.phase,info);
+  const d=answer.state;
+  // Normal 1024x768 first launch auto-scales to 40%: stage width about 224.
+  // Never require a 400px stage to prove the canvas exists and is usable.
+  if(d.obs||d.hidden||d.canvasHidden||!d.design||!d.box||d.box.w<=20||d.box.h<=20||
+    !d.backing.every(n=>Number.isFinite(n)&&n>20))return done("canvas-not-visible",{...info,state:d});
+  return done("canvas-ready",{...info,state:d});
+}
+await probe().catch(e=>done("cdp-observer-error",{code:e.name}));

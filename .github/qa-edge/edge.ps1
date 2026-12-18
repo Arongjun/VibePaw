@@ -14,6 +14,7 @@ if(Get-Process VibePaw -ErrorAction SilentlyContinue){throw 'Existing VibePaw pr
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class EdgeInput {
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L,T,R,B; }
@@ -24,6 +25,26 @@ public static class EdgeInput {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int kind);
+    private delegate bool WindowEnum(IntPtr h, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnum cb, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h,StringBuilder title,int maxLength);
+    public static IntPtr ExactVisibleMain(uint wanted) {
+        var found=IntPtr.Zero;
+        bool duplicate=false;
+        EnumWindows((h, _) => {
+          uint pid; GetWindowThreadProcessId(h,out pid);
+          if(pid!=wanted||!IsWindowVisible(h)||IsIconic(h))return true;
+          var title=new StringBuilder(100);
+          GetWindowText(h,title,title.Capacity);
+          if(title.ToString()!="VibePaw")return true;
+          if(found!=IntPtr.Zero){duplicate=true;return false;}
+          found=h;return true;
+        },IntPtr.Zero);
+        return duplicate?IntPtr.Zero:found;
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
@@ -49,10 +70,19 @@ public static class EdgeInput {
 }
 '@
 [void][EdgeInput]::SetProcessDpiAwarenessContext([IntPtr](-4))
+function Read-Observation {
+    $PSNativeCommandUseErrorActionPreference = $false
+    # No user browser; node speaks HTTP/WS only to an independently verified
+    # loopback listener of the disposable app's hashed profile instance.
+    $raw = & node "$PSScriptRoot\observe.mjs" $script:port
+    if (!$raw) { return @{ok=$false;phase='observer-no-json';exit=$LASTEXITCODE} }
+    try { return ($raw | ConvertFrom-Json) }
+    catch { return @{ok=$false;phase='observer-malformed-json';exit=$LASTEXITCODE} }
+}
 function Read-State {
-    $raw=& node "$PSScriptRoot\observe.mjs" $script:port 2>$null
-    if($LASTEXITCODE -ne 0){throw 'WebView2 viewport/state not observable'}
-    return ($raw | ConvertFrom-Json)
+    $result=Read-Observation
+    if(-not $result.ok){throw ('WebView2 observation failed: '+($result|ConvertTo-Json -Depth 7 -Compress))}
+    return $result.state
 }
 function Bounds {
     $r=[EdgeInput+Rect]::new()
@@ -61,24 +91,19 @@ function Bounds {
 }
 function Find-Target {
     $r=Bounds
-    $first=[Math]::Max($script:work.L+8,$r.L+65)
-    $last=[Math]::Min($script:work.R-9,$r.R-65)
-    $best=$null; $bestDist=[double]::PositiveInfinity
-    for($y=$r.T+115;$y -lt [Math]::Min($r.T+345,$script:work.B-12);$y+=12) {
-      for($x=$first;$x -lt $last;$x+=12) {
-        # Moving in first lets the shipped per-pixel native hit test refresh. Only target the candidate HWND.
-        $d=[Math]::Abs($x-($first+$last)/2)+[Math]::Abs($y-($r.T+235))
-        if($d -gt $bestDist){continue}
-        if([EdgeInput]::RootAt($x,$y) -eq $script:hwnd) { $best=@($x,$y);$bestDist=$d }
-      }
-    }
-    if($best){return $best}
-    # Window ignore follows the last sampled pointer, so probe a short, bounded central list.
-    foreach($fy in @(0.38,0.32,0.43,0.25)) {
-      $y=[Math]::Min($script:work.B-12,[int]($r.T+($r.B-$r.T)*$fy))
-      foreach($fx in @(0.5,0.38,0.62,0.22,0.78)) {
+    $rW=$r.R-$r.L; $rH=$r.B-$r.T
+    $first=[Math]::Max($script:work.L+5,$r.L+[int]($rW*.10))
+    $last=[Math]::Min($script:work.R-6,$r.R-[int]($rW*.10))
+    if($last-$first -lt 8){throw 'Exposed target strip too small'}
+    # Fixed x/y offsets selected non-pet or no points on the 40% initial stage.
+    # A bounded grid is scaled using current native window dimensions.
+    foreach($fy in @(0.35,0.27,0.40,0.47,0.20,0.54,0.62)) {
+      $y=[Math]::Min($script:work.B-8,[int]($r.T+$rH*$fy))
+      if($y -le $script:work.T+3){continue}
+      foreach($fx in @(0.5,0.36,0.64,0.22,0.78,0.10,0.90)) {
         $x=[int]($first+($last-$first)*$fx)
-        [void][EdgeInput]::Send($x,$y,0); Start-Sleep -Milliseconds 145
+        if(-not [EdgeInput]::Send($x,$y,0)){throw 'OS probe move rejected'}
+        Start-Sleep -Milliseconds 145
         if([EdgeInput]::RootAt($x,$y) -eq $script:hwnd){return @($x,$y)}
       }
     }
@@ -125,29 +150,53 @@ foreach($k in @($psInfo.Environment.Keys)){if($k -match '(?i)TOKEN|CREDENTIAL|SE
 $vars=@{USERPROFILE=$root;HOME=$root;LOCALAPPDATA="$root\Local";APPDATA="$root\Roaming";TEMP="$root\Temp";TMP="$root\Temp";WEBVIEW2_USER_DATA_FOLDER="$root\WebView2";WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=$script:port --disable-background-networking --proxy-server=127.0.0.1:1 --proxy-bypass-list=*.localhost;localhost;127.0.0.1";HTTP_PROXY='http://127.0.0.1:1';HTTPS_PROXY='http://127.0.0.1:1';NO_PROXY='localhost,127.0.0.1'}
 foreach($k in $vars.Keys){$psInfo.Environment[$k]=$vars[$k]}
 $proc=$null
+$script:inputBegan=$false
 $old=[EdgeInput+Point]::new();[void][EdgeInput]::GetCursorPos([ref]$old)
 try {
     $proc=[Diagnostics.Process]::Start($psInfo)
     $initial=$null
-    foreach($i in 1..30) {
-      Start-Sleep -Milliseconds 750
+    $boot=[Diagnostics.Stopwatch]::StartNew()
+    $lastDiagnostic=''
+    $lastPhase=@{phase='process-launching';input='NOT_RUN'}
+    $ownedPort=$false
+    while($boot.Elapsed.TotalSeconds -lt 76) {
       $proc.Refresh()
-      if($proc.HasExited){throw 'Installed candidate exited'}
-      if($proc.MainWindowHandle -ne [IntPtr]::Zero) {
-        try {$initial=Read-State;break} catch {}
+      if($proc.HasExited){throw ("NATIVE_NOT_RUN: pinned executable exited early with code "+$proc.ExitCode)}
+      $exactHwnd=[EdgeInput]::ExactVisibleMain([uint32]$proc.Id)
+      $wv=@(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue |
+        Where-Object {$_.SessionId -eq $proc.SessionId -and $_.CommandLine -and
+          $_.CommandLine.IndexOf("$root\WebView2",[StringComparison]::OrdinalIgnoreCase) -ge 0 })
+      $ports=@(Get-NetTCPConnection -LocalPort $script:port -State Listen -ErrorAction SilentlyContinue)
+      if($ports | Where-Object { $_.LocalAddress -notin @('127.0.0.1','::1') }) {
+        throw 'NATIVE_NOT_RUN: rejected non-loopback listener'
       }
+      $ownedPort=!!($ports | Where-Object { $_.OwningProcess -in @($wv | ForEach-Object ProcessId) })
+      if($ports.Count -and !$ownedPort){throw 'NATIVE_NOT_RUN: listener does not belong to the isolated WebView2 profile'}
+      $payload=@{phase='webview-startup';input='NOT_RUN';windowByExactOwnerTitle=$exactHwnd -ne [IntPtr]::Zero;
+        isolatedWebViewProcesses=$wv.Count; loopbackListenerCount=$ports.Count; loopbackOwned=$ownedPort}
+      if($ownedPort) {
+        $observation=Read-Observation
+        $payload.readOnlyObservation=$observation
+        if($exactHwnd -ne [IntPtr]::Zero -and $observation.ok) {
+          $initial=$observation.state
+          $script:hwnd=$exactHwnd
+          Write-Host ('Read-only startup stage: '+($payload|ConvertTo-Json -Depth 8 -Compress))
+          break
+        }
+      }
+      $lastPhase=$payload
+      $diagnostic=$payload|ConvertTo-Json -Depth 8 -Compress
+      if($diagnostic -ne $lastDiagnostic){ Write-Host ("Read-only startup stage: "+$diagnostic); $lastDiagnostic=$diagnostic }
+      Start-Sleep -Milliseconds 950
     }
-    if(-not $initial){throw 'NATIVE_NOT_RUN: installed WebView2 UI or observation never ready'}
-    $script:hwnd=$proc.MainWindowHandle
+    if(-not $initial){throw ('NATIVE_NOT_RUN: '+($lastPhase|ConvertTo-Json -Depth 8 -Compress))}
     $script:work=[EdgeInput]::Work($script:hwnd)
     $dpi=[EdgeInput]::GetDpiForWindow($script:hwnd)
     if($dpi-ne 96 -or [EdgeInput]::GetSystemMetrics(80)-ne 1){throw 'NATIVE_NOT_RUN: harness scope is one 100% screen only'}
     if($initial.pose -or $initial.clip){throw 'Not starting from normal released pose'}
-    $wv=@($proc | ForEach-Object {
-      Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object {$_.CommandLine -like "*$root*"}
-    })
-    if(-not $wv){throw 'Installed app has no isolated msedgewebview2 process'}
+    if(-not $ownedPort){throw 'Lost scoped WebView2 listener before input'}
     $log=[ordered]@{source=$sha; appSha=(Get-FileHash -LiteralPath $absolute -Algorithm SHA256).Hash; webview2=$true; dpi=$dpi; screens=1; workWidth=$work.R-$work.L; workHeight=$work.B-$work.T; initial=$initial; input='Win32 SendInput, not human/DOM'; physicalMultiMonitor='NOT_RUN'}
+    $script:inputBegan=$true
     $log.left=Drag ($work.L+8)
     $log.leftState=Read-State
     if(-not $log.leftState.pose -or -not $log.leftState.left -or -not $log.leftState.clip){throw ('Left automatic peek not verified: '+($log|ConvertTo-Json -Depth 8 -Compress))}
@@ -163,8 +212,10 @@ try {
     $log.nativeGesture='PASS'
     $log | ConvertTo-Json -Depth 8 -Compress
 } finally {
-    if([EdgeInput]::GetAsyncKeyState(1) -lt 0){[void][EdgeInput]::Send($old.X,$old.Y,4)}
-    else{[void][EdgeInput]::Send($old.X,$old.Y,0)}
+    if($script:inputBegan) {
+      if([EdgeInput]::GetAsyncKeyState(1) -lt 0){[void][EdgeInput]::Send($old.X,$old.Y,4)}
+      else{[void][EdgeInput]::Send($old.X,$old.Y,0)}
+    }
     if($proc -and -not $proc.HasExited){$proc.Kill($true);[void]$proc.WaitForExit(5000)}
     # This per-run profile is discarded by the disposable GitHub VM.
 }
