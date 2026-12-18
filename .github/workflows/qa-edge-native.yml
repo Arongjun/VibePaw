@@ -1,0 +1,81 @@
+name: Disposable Windows edge gesture
+on:
+  push:
+    branches: [qa/vibe-1.9.10-edge-native]
+permissions:
+  contents: read
+concurrency:
+  group: disposable-vibepaw-1910-edge
+  cancel-in-progress: false
+jobs:
+  native-edge:
+    if: github.repository == 'Arongjun/VibePaw' && github.ref == 'refs/heads/qa/vibe-1.9.10-edge-native'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/qa-edge
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: candidate
+          ref: 3d9af3c6884c0a9cb26031f8a2d2384855899db4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: "./candidate/src-tauri -> target"
+          key: candidate-installers
+      - name: Probe active runner desktop
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Require disposable GitHub VM'}
+          $desktop = & ./.github/qa-edge/probe.ps1 | ConvertFrom-Json
+          $desktop | ConvertTo-Json -Compress
+          if (!$desktop.interactiveDesktopCandidate) {throw 'NATIVE_NOT_RUN: missing active desktop'}
+      - name: Build pinned production NSIS without updater sidecars
+        shell: pwsh
+        working-directory: candidate
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD) -ne '3d9af3c6884c0a9cb26031f8a2d2384855899db4') {throw 'Source mismatch'}
+          npm ci
+          if ($LASTEXITCODE -ne 0) {throw 'npm ci failed'}
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content "$env:RUNNER_TEMP\candidate-edge-config.json" -Encoding utf8NoBOM
+          npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --config "$env:RUNNER_TEMP\candidate-edge-config.json"
+          if ($LASTEXITCODE -ne 0) {throw 'Production installer build failed'}
+      - name: Install and exercise real WebView2 with operating-system mouse input
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {throw 'Require disposable GitHub VM'}
+          $packages=@(Get-ChildItem './candidate/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -File -Filter '*-setup.exe')
+          if ($packages.Count -ne 1) {throw 'Expected one candidate NSIS'}
+          Get-FileHash -LiteralPath $packages[0].FullName -Algorithm SHA256
+          $sandbox=Join-Path $env:RUNNER_TEMP ('vp-edge-'+[guid]::NewGuid().ToString('n'))
+          $shell=New-Object -ComObject Shell.Application
+          try {
+            $install=Start-Process -FilePath $packages[0].FullName -ArgumentList "/S /NS /D=$sandbox" -Wait -PassThru
+            if ($install.ExitCode -ne 0) {throw 'NSIS install failed'}
+            $exe=(Get-ChildItem -LiteralPath $sandbox -File -Filter 'VibePaw.exe' | Select-Object -First 1)
+            if (!$exe) {throw 'Real installed EXE missing'}
+            $shell.MinimizeAll()
+            Start-Sleep -Milliseconds 800
+            & ./.github/qa-edge/edge.ps1 -App $exe.FullName
+          } finally {
+            $shell.UndoMinimizeAll()
+            if (Test-Path -LiteralPath $sandbox) {
+              $un=(Get-ChildItem -LiteralPath $sandbox -File -Filter 'uninstall*.exe' | Select-Object -First 1)
+              if ($un) {
+                $remove=Start-Process -FilePath $un.FullName -ArgumentList "/S _?=$sandbox" -Wait -PassThru
+                if ($remove.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $sandbox 'VibePaw.exe'))) {throw 'Disposable install cleanup failed'}
+              }
+              Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
