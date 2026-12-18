@@ -680,7 +680,7 @@ export function createCatLive(canvas) {
   const actGoal = V(0, 0, 0);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
-    camera,
+    camera, modelRoot: cat, faceRoot: head, canvas,
     petZ: CAT_Z,
     petScale: CAT_SCALE,
     basePoke: 0.04,
@@ -1317,6 +1317,7 @@ export function createCatLive(canvas) {
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     kbReveal.restore();
     return drewKeyTap;
@@ -1341,6 +1342,8 @@ export function createCatLive(canvas) {
   resize();
   const api = {
     id: "cat",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier: initialTier,
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";

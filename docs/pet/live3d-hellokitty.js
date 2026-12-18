@@ -1115,7 +1115,7 @@ export function createHelloKittyLive(canvas) {
   const hit = new THREE.Color(KB_PAL.hit);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
-    camera,
+    camera, modelRoot: pet, faceRoot: head, canvas,
     petZ: PET_Z,
     petScale: PET_SCALE,
     basePoke: 0.20,
@@ -1898,6 +1898,7 @@ export function createHelloKittyLive(canvas) {
 
     themeCtrl.update(t * 0.001);
     kbReveal.apply(show, dt);
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     kbReveal.restore();
     return drewKeyTap;
@@ -1923,6 +1924,8 @@ export function createHelloKittyLive(canvas) {
   resize();
   return {
     id: "hellokitty",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier: initialTier,
     hit: {
       ellipses: [[278, 210, 136, 198]],

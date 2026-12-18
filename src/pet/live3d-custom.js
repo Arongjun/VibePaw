@@ -2955,7 +2955,7 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
   rebuildCharacter();
   const kbReveal = createKeyboardReveal(board, mouseContainer);
   const edgePeek = createEdgePeekController({
-    camera,
+    camera, modelRoot: pet, faceRoot: head, canvas,
     petZ: PET_Z,
     petScale: PET_SCALE,
     basePoke: 0.06,
@@ -3659,6 +3659,7 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
 
     themeCtrl?.update(t * 0.001);
     kbReveal.apply(show, dt);
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     kbReveal.restore();
     return drewKeyTap;
@@ -3926,6 +3927,8 @@ export function createCustomLive(canvas, initialBlueprint = null, options = {}) 
   resize();
   return {
     id: "custom",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier: initialTier,
     setQuality: (q) => {
       curTier = q === "low" ? "low" : "high";

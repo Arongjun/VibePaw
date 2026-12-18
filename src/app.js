@@ -6,6 +6,7 @@ import { createLiveCat } from "./pet/live3d.js";
 import { bindPetSnow } from "./pet-snow.js";
 import { inputCheckCopy } from "./input-check.js";
 import { classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES } from "./pet-gesture.js";
+import { EDGE_RELEASE_GAP_DIP, planPetEdgeDock } from "./pet-edge-dock.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
 import { createSfxEngine } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
@@ -169,6 +170,9 @@ const S = {
   privacy: false,
   sfxEnabled: false,
   peekSide: null,     // null | "left" | "right"
+  peekViewport: null, // work area projected into the existing 3D canvas on a Windows drop
+  peekFaceHit: null,
+  peekDetachPending: false,
   peekPopped: false,
   peekHover: false,
   peekToggleAt: -1e9,
@@ -901,6 +905,9 @@ let holdTimer = 0;
 let dragOrigin = null;
 let dragFrame = 0;
 let dragTarget = null;
+let dragPeekEdge = null;
+const windowsDragMoves = new Set();
+const hasWindowsDock = () => !isMacPlatform && !isObsMode && !!T?.window?.availableMonitors;
 let pressGeneration = 0;
 let landingAnimation = null;
 const petDragMotion = createPetDragMotion();
@@ -950,6 +957,7 @@ function beginDrag() {
   clearTimeout(holdTimer);
   cancelPetLanding();
   dragging = true;
+  dragPeekEdge = null;
   S.grabbed = true;
   S.petUntil = 0;
   S.lastInput = performance.now();
@@ -968,6 +976,18 @@ function beginDrag() {
       windowX: S.winPos.x,
       windowY: S.winPos.y,
     };
+    // The face may already be partially outside the drawing area. Anchor to
+    // the exposed contour at the edge, not the pointer or transparent frame.
+    if (hasWindowsDock() && isPeekingHidden()) {
+      const face = live?.peekFaceBounds?.();
+      const stage = canvas3d.getBoundingClientRect();
+      const side = S.peekSide;
+      const rim = (S.peekViewport?.[side] ?? (side === "left" ? 0 : 1)) * stage.width;
+      if (face && Number.isFinite(rim) && Number.isFinite(face[side])) {
+        dragPeekEdge = { direction: side === "left" ? 1 : -1,
+          gap: Math.abs(face[side] - rim), origin: dragOrigin.windowX };
+      }
+    }
   } else if (T) {
     // Do not invent a release reaction when the native fallback cannot start.
     invoke("start_drag").catch(() => {
@@ -979,14 +999,70 @@ function beginDrag() {
 function queueDragMove(x, y) {
   if (!T) return;
   dragTarget = { x, y };
+  if (dragPeekEdge) {
+    const away = dragPeekEdge.direction * (x - dragPeekEdge.origin);
+    if (away > 0 && dragPeekEdge.gap + away > EDGE_RELEASE_GAP_DIP) {
+      dragPeekEdge = null;
+      setReleasedPeek(null);
+    }
+  }
   if (dragFrame) return;
   dragFrame = requestAnimationFrame(() => {
     dragFrame = 0;
     if (!dragging || !dragTarget) return;
     const p = dragTarget;
     dragTarget = null;
-    invoke("move_window", p).catch(() => {});
+    const move = invoke("move_window", p).catch(() => {});
+    if (hasWindowsDock()) {
+      windowsDragMoves.add(move);
+      void move.then(() => windowsDragMoves.delete(move));
+    }
   });
+}
+
+async function finishWindowsDrop(generation, release, cancelled, lastTarget) {
+  const peekAtRelease = peekRequestGeneration;
+  const current = () => generation === pressGeneration && peekAtRelease === peekRequestGeneration
+    && !dragging && !downAt
+    && !document.hidden && !S.locked && !S.menuOpen && !S.passwordShield;
+  // Keep ordinary drag input unchanged, but measure after the last native move.
+  // A quick reversal can leave its newest position queued in the current frame.
+  await Promise.allSettled([...windowsDragMoves]);
+  if (generation !== pressGeneration) return;
+  if (!cancelled && current() && lastTarget) await invoke("move_window", lastTarget).catch(() => {});
+  if (generation !== pressGeneration) return;
+  if (cancelled) {
+    await refreshWinPos();
+    void invoke("sync_geometry").catch(() => {});
+    return;
+  }
+  let dock = null;
+  const win = T.window.getCurrentWindow();
+  try {
+    const [position, windowScale, monitors, outer] = await Promise.all([
+      win.innerPosition(), win.scaleFactor(), T.window.availableMonitors(), win.outerPosition(),
+    ]);
+    if (!current()) return;
+    if (Number.isFinite(windowScale) && windowScale > 0) {
+      S.winScale = windowScale;
+      S.winPos = { x: outer.x / windowScale, y: outer.y / windowScale };
+    }
+    // No approximate fallback to the window rectangle, release pointer, or a
+    // stale monitor. Non-3D mode also declines automatic docking if unmeasured.
+    if (liveOn() && !canvas3d.hidden && !S.peekDetachPending) dock = planPetEdgeDock({
+      // A tucked body extends past the usable area. Its exposed face gives
+      // the release gap until the drag exits the peek pose.
+      bounds: (S.peekSide && live.peekFaceBounds?.()) || live.visiblePetBounds?.(),
+      stage: canvas3d.getBoundingClientRect(),
+      position, windowScale, monitors,
+    });
+  } catch {
+    await refreshWinPos();
+  }
+  if (!current()) return;
+  void invoke("sync_geometry").catch(() => {});
+  if (dock || S.peekSide) setReleasedPeek(dock);
+  if (!dock && release === "settle") playPetLanding();
 }
 
 function endPress(cancelled = false) {
@@ -999,6 +1075,7 @@ function endPress(cancelled = false) {
   if (release === "none") return;
   clearTimeout(holdTimer);
   const generation = pressGeneration;
+  const lastTarget = dragTarget;
   const hit = S.pokeArmed ? S.clickHit : null;
   const pos = S.clickPos;
   // Claim the gesture before dispatching feedback. Native and local mouseup
@@ -1011,6 +1088,7 @@ function endPress(cancelled = false) {
   S.grabbed = false;
   dragOrigin = null;
   dragTarget = null;
+  dragPeekEdge = null;
   petDragMotion.reset();
   if (dragFrame) {
     cancelAnimationFrame(dragFrame);
@@ -1051,7 +1129,9 @@ function endPress(cancelled = false) {
       }
     }
   }
-  if (wasDragging) {
+  if (wasDragging && hasWindowsDock()) {
+    void finishWindowsDrop(generation, release, cancelled, lastTarget).catch(() => {});
+  } else if (wasDragging) {
     refreshWinPos().then(async () => {
       if (T) void invoke("sync_geometry").catch(() => {});
       if (cancelled || generation !== pressGeneration) return;
@@ -1405,7 +1485,7 @@ function drawShieldMark() {
 function drawPeekBezelOverlay(side, hover, beat) {
   if (side !== "left" && side !== "right") return;
   const isLeft = side === "left";
-  const edgeX = isLeft ? 0 : BASE_W;
+  const edgeX = BASE_W * (S.peekViewport?.[side] ?? (isLeft ? 0 : 1));
   const cy = 265;
   const alpha = hover ? 0.24 : 0.19;
   ctx.save();
@@ -1423,7 +1503,7 @@ function drawPeekBezelOverlay(side, hover, beat) {
 
   if (beat > 0.45) {
     const k = clampNum((beat - 0.45) / 0.55, 0, 1);
-    const sx = isLeft ? 12 : BASE_W - 12;
+    const sx = edgeX + (isLeft ? 12 : -12);
     const sy = 258;
     const dir = isLeft ? 1 : -1;
     ctx.save();
@@ -1457,7 +1537,7 @@ async function refreshWinPos() {
 function syncHitShape() {
   if (!T) return;
   const rects = S.peekSide && !S.peekPopped
-    ? [S.peekSide === "left" ? [0, 64, 200, 450] : [360, 64, 560, 450]]
+    ? [S.peekFaceHit || (S.peekSide === "left" ? [0, 64, 200, 450] : [360, 64, 560, 450])]
     : [...(live?.hit?.rects ?? [])];
   const pushElRect = (el) => {
     const r = el.getBoundingClientRect();
@@ -3713,6 +3793,7 @@ function setSfxEnabled(next) {
 let peekPopTimer = 0;
 let peekPopUntil = 0;
 let lastPeekVisualKey = "";
+let peekRequestGeneration = 0;
 function updatePeekBodyClasses() {
   const visualKey = `${S.peekSide || ""}:${S.peekPopped ? 1 : 0}:${S.menuOpen ? 1 : 0}`;
   const changed = visualKey !== lastPeekVisualKey;
@@ -3773,8 +3854,36 @@ function popPeekTemporarily(ms = 2200) {
   schedulePeekRetractCheck();
 }
 
+// A drag drop never runs manual peek's window move/restore. The edge pose
+// instead follows the work-area line inside the existing transparent viewport.
+function setReleasedPeek(dock) {
+  ++peekRequestGeneration;
+  clearTimeout(peekPopTimer);
+  peekPopTimer = 0;
+  peekPopUntil = 0;
+  S.prePeekPos = null;
+  S.peekDetachPending = !dock && !!S.peekSide;
+  S.peekSide = dock?.side ?? null;
+  S.peekViewport = dock?.viewport ?? null;
+  S.peekFaceHit = null;
+  S.peekPopped = false;
+  S.peekListening = false;
+  S.peekToggleAt = performance.now();
+  if (dock) releaseAllLiveKeys();
+  updatePeekBodyClasses();
+  syncHitShape();
+  updateMenuState();
+  wakeFrame();
+}
+
 async function setPeekMode(side) {
   const next = side === "left" || side === "right" ? side : null;
+  if (!next && S.peekViewport) {
+    setReleasedPeek(null);
+    return;
+  }
+  const epoch = ++peekRequestGeneration;
+  const press = pressGeneration;
   clearTimeout(peekPopTimer);
   peekPopTimer = 0;
   peekPopUntil = 0;
@@ -3785,6 +3894,9 @@ async function setPeekMode(side) {
   }
 
   const area = T ? ((await getMonitorArea()) || S.mon) : null;
+  if (epoch !== peekRequestGeneration || press !== pressGeneration || dragging) return;
+  S.peekViewport = null;
+  S.peekFaceHit = null;
   const s = S.uiScaleTarget || 1;
   const winSize = windowSizeForScale(s);
   if (next) {
@@ -4751,6 +4863,10 @@ async function recenter() {
     S.peekSide = null;
     S.peekPopped = false;
     S.prePeekPos = null;
+    S.peekViewport = null;
+    S.peekFaceHit = null;
+    S.peekDetachPending = hasWindowsDock();
+    ++peekRequestGeneration;
     updatePeekBodyClasses();
   }
   if (!T?.window) return;
@@ -5595,7 +5711,9 @@ function frame(now) {
     const ui = S.uiScale || 1;
     const lx = (S.ptrLocal.x - (S.offX || 0)) / ui;
     const ly = (S.ptrLocal.y - (S.offY || 0)) / ui;
-    if (ly >= 45 && ly <= 465) {
+    const hit = S.peekFaceHit;
+    if (hit) wantPeekHover = lx >= hit[0] && lx <= hit[2] && ly >= hit[1] && ly <= hit[3];
+    else if (ly >= 45 && ly <= 465) {
       wantPeekHover = S.peekSide === "left" ? lx >= -12 && lx <= 205 : lx >= 355 && lx <= 572;
     }
   }
@@ -5666,6 +5784,7 @@ function applyTransform() {
 }
 
 let stageHad2d = false;
+let peekClipCanvas = null, peekClipViewport = null;
 function render(aiArg = null, frameNowArg = null) {
   const skin = SKIN();
   const now = Number.isFinite(frameNowArg) ? frameNowArg : performance.now();
@@ -5678,6 +5797,13 @@ function render(aiArg = null, frameNowArg = null) {
     canvas3d.hidden = false;
     const kbVisible = isKeyboardVisible();
     const peekHidden = isPeekingHidden();
+    const viewport = peekHidden ? S.peekViewport : null;
+    if (peekClipCanvas !== canvas3d || peekClipViewport !== viewport) {
+      peekClipCanvas = canvas3d;
+      peekClipViewport = viewport;
+      canvas3d.style.clipPath = viewport
+        ? `inset(${viewport.top*100}% ${(1-viewport.right)*100}% ${(1-viewport.bottom)*100}% ${viewport.left*100}%)` : "";
+    }
     const screenPtr = S.screenPtr && now - (S.screenPtrAt || -1e9) < 5000 ? S.screenPtr : null;
     const drewKeyTap = live.frame({
       checkTapSince: inputCheck?.keyAt ?? Infinity,
@@ -5691,6 +5817,9 @@ function render(aiArg = null, frameNowArg = null) {
         && !S.menuOpen && !downAt && !S.mouseLeft && !S.mouseRight
         && now - Math.max(S.lastInput, S.lastMouseMove) > 3000,
       peekSide: peekHidden ? S.peekSide : null,
+      peekViewport: viewport,
+      peekLimitCrop: peekHidden && hasWindowsDock(),
+      peekDetached: S.peekDetachPending,
       peekHover: peekHidden && !!S.peekHover,
       rhythmBeat: S.rhythmBeat || 0,
       rhythmSide: S.rhythmSide || 1,
@@ -5711,6 +5840,19 @@ function render(aiArg = null, frameNowArg = null) {
       moodDebug,
       ai: effectiveAi,
     });
+    S.peekDetachPending = false;
+    // When the actual face moves, clicks must follow the same visible shape.
+    // Use the renderer's cached projection, not a second mesh walk per tick.
+    if (peekHidden && hasWindowsDock()) {
+      const r = live.peekFaceBounds?.();
+      const u = S.uiScale || 1;
+      const hit = r ? [r.left / u - 4, r.top / u - 4, r.right / u + 4, r.bottom / u + 4] : null;
+      const old = S.peekFaceHit;
+      if (hit && (!old || hit.some((v, i) => Math.abs(v - old[i]) >= 8))) {
+        S.peekFaceHit = hit;
+        syncHitShape();
+      }
+    }
     // A completed typing frame, not a hook flag, general bounce or queued press.
     if (inputCheck && !inputCheck.tapped && inputCheck.keyAt != null && drewKeyTap === true
         && kbVisible && !peekHidden && !S.grabbed && S.sleep < 0.5 && now >= (S.petUntil || 0)) {

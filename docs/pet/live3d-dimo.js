@@ -2269,7 +2269,7 @@ export function createDimoLive(canvas) {
   };
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
-    camera,
+    camera, modelRoot: cat, faceRoot: head, canvas,
     petZ: CAT_Z,
     petScale: CAT_SCALE,
     basePoke: 0.08,
@@ -3333,6 +3333,7 @@ export function createDimoLive(canvas) {
     themeCtrl.update(t * 0.001);
     const dbgHideBoard = state.viewDebug?.board === false;
     kbReveal.apply(show && !dbgHideBoard, dt, dbgHideBoard);
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     kbReveal.restore();
     return drewKeyTap;
@@ -3472,6 +3473,8 @@ export function createDimoLive(canvas) {
   }
   const api = {
     id: "dimo",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier: initialTier,
     setQuality,
     stats: () => ({

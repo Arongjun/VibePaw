@@ -3549,7 +3549,7 @@ export function createNaiwaLive(canvas) {
     }
     revealSaved.length = 0;
   }
-  const edgePeek = createEdgePeekController({ camera, ...NAIWA_EDGE_PEEK });
+  const edgePeek = createEdgePeekController({ camera, modelRoot: petRoot, faceRoot: headInner, canvas, ...NAIWA_EDGE_PEEK });
 
   const themeCtrl = createThemeController({
     skinId: "naiwa",
@@ -4402,6 +4402,7 @@ export function createNaiwaLive(canvas) {
       camera.position.set(Math.sin(rad) * dz, CAM_POS.y, PET_Z + Math.cos(rad) * dz);
       camera.lookAt(0, CAM_LOOK.y, PET_Z + 0.30);
     }
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     if (orbit !== 0) {
       camera.position.copy(CAM_POS);
@@ -4468,6 +4469,8 @@ export function createNaiwaLive(canvas) {
   frame({ now: performance.now(), showKeyboard: true });
   const api = {
     id: "naiwa",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier,
     setQuality,
     stats: () => ({

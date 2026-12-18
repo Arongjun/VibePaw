@@ -3838,7 +3838,7 @@ export function createCapybaraLive(canvas) {
   const hit = new THREE.Color(KB_PAL.hit);
   const kbReveal = createKeyboardReveal(board, mouse);
   const edgePeek = createEdgePeekController({
-    camera,
+    camera, modelRoot: pet, faceRoot: head, canvas,
     ...CAPY_EDGE_PEEK_CONFIG,
   });
   const restGoal = V(0, 0, 0);
@@ -5539,6 +5539,7 @@ export function createCapybaraLive(canvas) {
       camera.lookAt(0, 1.22, pivotZ + 0.35);
       camera.updateMatrixWorld(true);
     }
+    edgePeek.measurePeekFace(state);
     renderer.render(scene, camera);
     if (orbitDeg !== 0) {
       camera.position.set(0, 2.68, 8.05);
@@ -5568,6 +5569,8 @@ export function createCapybaraLive(canvas) {
   resize();
   api = {
     id: "capybara",
+    visiblePetBounds: edgePeek.visiblePetBounds, visibleHeadBounds: edgePeek.visibleHeadBounds,
+    peekFaceBounds: edgePeek.peekFaceBounds,
     tier: initialTier,
     sleepIdleSec: CAPY_PACING_CONFIG.sleepAfterSec,
     hit: DEFAULT_HIT,

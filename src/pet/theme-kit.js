@@ -708,12 +708,168 @@ export function createPlushArmPose({ camera, upper, eye, shoulder, elbow, upperA
   };
 }
 
+// Six axial, twelve diagonal and eight octant extrema are actual vertices;
+// projecting the eight corners of a mesh box would measure empty space for
+// rounded heads and could push a true peek entirely off its clipping rim.
+const peekSupportCache = new WeakMap();
+const peekSupportAxes = [];
+for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
+  if (x > 0 || (x === 0 && y > 0) || (x === 0 && y === 0 && z > 0)) peekSupportAxes.push([x, y, z]);
+}
+function peekSupportVertices(position) {
+  const version = position.version ?? position.data?.version ?? 0;
+  const cached = peekSupportCache.get(position);
+  if (cached && cached.version === version) return cached.indices;
+  if (!position.count) return [];
+  const octants = peekSupportAxes.length;
+  const highs = new Float64Array(octants).fill(-Infinity), lows = new Float64Array(octants).fill(Infinity);
+  const hiIndex = new Uint32Array(octants), loIndex = new Uint32Array(octants);
+  let hx = -Infinity, hy = -Infinity, hz = -Infinity, lx = Infinity, ly = Infinity, lz = Infinity;
+  for (let i = 0; i < position.count; i++) {
+    const x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+    hx = Math.max(hx, x); hy = Math.max(hy, y); hz = Math.max(hz, z);
+    lx = Math.min(lx, x); ly = Math.min(ly, y); lz = Math.min(lz, z);
+  }
+  const iw = 1 / Math.max(hx - lx, 1e-5), ih = 1 / Math.max(hy - ly, 1e-5), id = 1 / Math.max(hz - lz, 1e-5);
+  for (let i = 0; i < position.count; i++) {
+    const x = (position.getX(i) - lx) * iw, y = (position.getY(i) - ly) * ih, z = (position.getZ(i) - lz) * id;
+    for (let j = 0; j < octants; j++) {
+      const [a, b, c] = peekSupportAxes[j];
+      const v = a * x + b * y + c * z;
+      if (v > highs[j]) { highs[j] = v; hiIndex[j] = i; }
+      if (v < lows[j]) { lows[j] = v; loIndex[j] = i; }
+    }
+  }
+  const indices = [...new Set([...hiIndex, ...loIndex])];
+  peekSupportCache.set(position, { version, indices });
+  return indices;
+}
+
+// Body mesh vertices are read only for a drop. Cached head support vertices
+// are used for the inexpensive, deliberately partial Windows peek silhouette.
+function createPeekProjection(camera, modelRoot, faceRoot, canvas) {
+  const clipMatrix = new THREE.Matrix4(), viewMatrix = new THREE.Matrix4(), translation = new THREE.Matrix4();
+  const vertex = new THREE.Vector3(), corners = [];
+  let exposedFace = null;
+  const dimensions = () => [canvas.clientWidth || 1, canvas.clientHeight || 1];
+  function collect(root, exact, visit) {
+    camera.updateMatrixWorld();
+    root.updateWorldMatrix(true, true);
+    viewMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    root.traverseVisible((mesh) => {
+      if (!mesh.isMesh || !mesh.geometry?.attributes?.position) return;
+      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      if (!materials.some((m) => m?.visible !== false && m?.colorWrite !== false && m?.opacity > 0)) return;
+      clipMatrix.multiplyMatrices(viewMatrix, mesh.matrixWorld);
+      const e = clipMatrix.elements;
+      const emit = (x, y, z) => {
+        const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+        if (w <= 0) return;
+        visit(e[0] * x + e[4] * y + e[8] * z + e[12],
+          e[1] * x + e[5] * y + e[9] * z + e[13], w);
+      };
+      const p = mesh.geometry.attributes.position;
+      if (exact || mesh.isSkinnedMesh || mesh.morphTargetInfluences) {
+        for (let i = 0; i < p.count; i++) {
+          if (mesh.isSkinnedMesh || mesh.morphTargetInfluences) {
+            mesh.getVertexPosition(i, vertex);
+            emit(vertex.x, vertex.y, vertex.z);
+          } else {
+            emit(p.getX(i), p.getY(i), p.getZ(i));
+          }
+        }
+      } else {
+        for (const i of peekSupportVertices(p)) emit(p.getX(i), p.getY(i), p.getZ(i));
+      }
+    });
+  }
+
+  function boundsFor(project) {
+    const [width, height] = dimensions();
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    project((x, y, w) => {
+      if (!Number.isFinite(x + y + w) || w <= 0) return;
+      const u = (x / w + 1) * width / 2, v = (1 - y / w) * height / 2;
+      left = Math.min(left, u); top = Math.min(top, v);
+      right = Math.max(right, u); bottom = Math.max(bottom, v);
+    });
+    return left < right && top < bottom ? { left, top, right, bottom } : null;
+  }
+
+  function constrainPeekFace(viewport, side) {
+    corners.length = 0;
+    collect(faceRoot, false, (x, y, w) => corners.push(x, y, w));
+    if (!corners.length) return;
+    if (modelRoot.parent) translation.multiplyMatrices(viewMatrix, modelRoot.parent.matrixWorld);
+    else translation.copy(viewMatrix);
+    const e = translation.elements;
+    const [width, height] = dimensions();
+    const visibleArea = viewport ?? { left: 0, top: 0, right: 1, bottom: 1 };
+    const raw = boundsFor((visit) => {
+      for (let i = 0; i < corners.length; i += 3) visit(corners[i], corners[i + 1], corners[i + 2]);
+    });
+    if (!raw) return;
+    // Keep the original edge lean, grip and peeking actions, with a small
+    // possible tuck on just the wall side. Never shift the whole head into
+    // view to erase the effect, or cut more than 14% of its projected width.
+    const tuck = 0.14 * (raw.right - raw.left) * 2 / width;
+    const padX = 4 / width, padY = 4 / height;
+    const [left, right, bottom, top] = [
+      2 * visibleArea.left - 1 + (side === "left" ? -tuck : padX),
+      2 * visibleArea.right - 1 + (side === "right" ? tuck : -padX),
+      1 - 2 * visibleArea.bottom + padY, 1 - 2 * visibleArea.top - padY,
+    ];
+    function fit(axis, lo, hi, base) {
+      const slope = e[base + axis], wSlope = e[base + 3];
+      const a = slope - lo * wSlope, b = slope - hi * wSlope;
+      if (lo >= hi || a <= 1e-6 || b <= 1e-6) return 0;
+      let minMove = -Infinity, maxMove = Infinity;
+      for (let i = 0; i < corners.length; i += 3) {
+        const c = corners[i + axis], w = corners[i + 2];
+        minMove = Math.max(minMove, (lo * w - c) / a);
+        maxMove = Math.min(maxMove, (hi * w - c) / b);
+      }
+      const move = minMove <= maxMove ? Math.min(maxMove, Math.max(minMove, 0)) : (minMove + maxMove) / 2;
+      if (Math.abs(move) > 1e-6) for (let i = 0; i < corners.length; i += 3) {
+        corners[i] += move * e[base];
+        corners[i + 1] += move * e[base + 1];
+        corners[i + 2] += move * wSlope;
+      }
+      return move;
+    }
+    modelRoot.position.y += fit(1, bottom, top, 4);
+    modelRoot.position.x += fit(0, left, right, 0);
+    const posed = boundsFor((visit) => {
+      for (let i = 0; i < corners.length; i += 3) visit(corners[i], corners[i + 1], corners[i + 2]);
+    });
+    if (!posed) return;
+    exposedFace = {
+      left: Math.max(posed.left, visibleArea.left * width),
+      top: Math.max(posed.top, visibleArea.top * height),
+      right: Math.min(posed.right, visibleArea.right * width),
+      bottom: Math.min(posed.bottom, visibleArea.bottom * height),
+    };
+    if (exposedFace.left >= exposedFace.right || exposedFace.top >= exposedFace.bottom) exposedFace = null;
+  }
+
+  return {
+    bounds: () => boundsFor((visit) => collect(modelRoot, true, visit)),
+    head: () => boundsFor((visit) => collect(faceRoot, true, visit)),
+    exposedFace: () => exposedFace,
+    clear: () => { exposedFace = null; },
+    constrainPeekFace,
+  };
+}
+
 /**
  * 3D 屏幕边缘攀附交互控制器：计算相机视锥屏幕边界并驱动抓边、探头、挥手、缩头与敲击动画。
  */
 export function createEdgePeekController(opts = {}) {
   const {
     camera,
+    modelRoot,
+    faceRoot,
+    canvas,
     petZ = -0.22,
     petScale = 1.0,
     basePoke = 0.04,
@@ -738,6 +894,8 @@ export function createEdgePeekController(opts = {}) {
   } = opts;
 
   const PEEK_ACTS = ["spy_lean", "edge_wave", "shy_duck", "edge_tap"];
+  const projection = modelRoot && faceRoot && canvas && camera
+    ? createPeekProjection(camera, modelRoot, faceRoot, canvas) : null;
   const _ndc = new THREE.Vector3();
   const _ray = new THREE.Vector3();
   const _wPt = new THREE.Vector3();
@@ -784,7 +942,13 @@ export function createEdgePeekController(opts = {}) {
     else if (amt < 0.002) hoverAmt = 0;
 
     const targetAmt = peeking ? 1 : 0;
-    [amt, vel] = dampSpring(amt, vel, targetAmt, peeking ? 10.5 : 12.0, dt);
+    if (!peeking && state.peekDetached) {
+      // A pulled-out pet is back on the desk now, not halfway inside the
+      // old edge until the normal peek animation has played out.
+      amt = vel = hoverAmt = 0;
+    } else {
+      [amt, vel] = dampSpring(amt, vel, targetAmt, peeking ? 10.5 : 12.0, dt);
+    }
     if (!peeking && amt < 0.002 && Math.abs(vel) < 0.02) {
       amt = 0;
       vel = 0;
@@ -848,7 +1012,9 @@ export function createEdgePeekController(opts = {}) {
       : rhythmActive ? rhythmBeat : 0;
     const leanAmt = hoverAmt * 0.16 + spyAmt * 0.18 - duckAmt * 0.14 + rhythmBeat * 0.05;
 
-    const rootX = blend > 0.001 ? wallXAtZ(sideSign, petZ) + outDir * (basePoke + leanAmt) : 0;
+    const viewport = state.peekViewport;
+    const wallSideNdc = viewport ? 2 * viewport[activeSide] - 1 : sideSign;
+    const rootX = blend > 0.001 ? wallXAtZ(wallSideNdc, petZ) + outDir * (basePoke + leanAmt) : 0;
     const rootY = liftY + Math.sin(t / 950) * 0.018 - duckAmt * 0.12 + tapBeat * 0.032;
     const rootRotY = -outDir * (turnY - hoverAmt * 0.06 + duckAmt * 0.06);
     const rootRotZ = -outDir * (leanZ + spyAmt * 0.06 + hoverAmt * 0.04 - duckAmt * 0.08 + Math.sin(t / 1350) * 0.018);
@@ -866,7 +1032,7 @@ export function createEdgePeekController(opts = {}) {
       const wallSide = sideSign < 0 ? "L" : "R";
       const leanShift = followLean ? leanAmt : 0;
       const wz = petZ + (side === wallSide ? gripFwdZ : lowerFwdZ);
-      const wxEdge = wallXAtZ(sideSign, wz);
+      const wxEdge = wallXAtZ(wallSideNdc, wz);
       if (side === wallSide) {
         _wPt.set(
           wxEdge + outDir * (gripInsetUpper + leanShift),
@@ -881,7 +1047,7 @@ export function createEdgePeekController(opts = {}) {
         );
         if (waveAmt > 0.01) {
           const wuz = petZ + waveZ;
-          const wxWaveBase = wallXAtZ(sideSign, wuz);
+          const wxWaveBase = wallXAtZ(wallSideNdc, wuz);
           _wavePt.set(
             wxWaveBase + outDir * (waveOutX + leanShift + Math.sin(t / 85) * waveAmpX * waveAmt),
             (waveY + Math.cos(t / 85) * waveAmpY * waveAmt) * petScale,
@@ -937,7 +1103,17 @@ export function createEdgePeekController(opts = {}) {
     };
   }
 
-  return { update, wallXAtZ };
+  function measurePeekFace(state) {
+    if (!projection) return;
+    projection.clear();
+    if (state.peekLimitCrop && state.peekSide) projection.constrainPeekFace(state.peekViewport, state.peekSide);
+  }
+  return {
+    update, wallXAtZ, measurePeekFace,
+    visiblePetBounds: () => projection?.bounds() ?? null,
+    visibleHeadBounds: () => projection?.head() ?? null,
+    peekFaceBounds: () => projection?.exposedFace() ?? null,
+  };
 }
 
 /* ==================== 共享高工艺 3D 设计师无线鼠标生成器 ==================== */

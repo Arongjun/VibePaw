@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
+import "./pet-edge-dock.test.mjs"; // main-window release and shared edge framing regression
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
