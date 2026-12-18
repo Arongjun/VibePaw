@@ -1,0 +1,74 @@
+name: Mac ARM test DMG only
+on:
+  push:
+    branches: [qa/vibe-1.9.10-mac-arm-artifact]
+permissions:
+  contents: read
+jobs:
+  mac-arm-test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 3d9af3c6884c0a9cb26031f8a2d2384855899db4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          targets: aarch64-apple-darwin
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: "./src-tauri -> target"
+          key: candidate-installers
+          save-if: 'false'
+      - name: Build exact candidate and verify mounted DMG
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
+        run: |
+          set -euo pipefail
+          sha=3d9af3c6884c0a9cb26031f8a2d2384855899db4
+          test "$GITHUB_REPOSITORY" = Arongjun/VibePaw
+          test "$GITHUB_REF" = refs/heads/qa/vibe-1.9.10-mac-arm-artifact
+          test "$(git rev-parse HEAD)" = "$sha"
+          test "$(uname -m)" = arm64
+          npm ci
+          node -e "require('node:fs').writeFileSync('candidate-smoke-config.json', JSON.stringify({bundle:{createUpdaterArtifacts:false}}))"
+          npm run tauri -- build --target aarch64-apple-darwin --bundles dmg --config "$GITHUB_WORKSPACE/candidate-smoke-config.json"
+          dmg=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/VibePaw_*.dmg)
+          test "${#dmg[@]}" = 1
+          test -s "${dmg[0]}"
+          hdiutil verify "${dmg[0]}"
+          mount_dir="$(mktemp -d)"
+          trap 'hdiutil detach "$mount_dir" >/dev/null 2>&1 || true; rmdir "$mount_dir" 2>/dev/null || true' EXIT
+          hdiutil attach "${dmg[0]}" -nobrowse -readonly -mountpoint "$mount_dir"
+          app="$mount_dir/VibePaw.app"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" = com.arong.vibepaw
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = 1.9.10
+          program="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          test "$(lipo -archs "$app/Contents/MacOS/$program")" = arm64
+          test -L "$mount_dir/Applications"
+          test "$(readlink "$mount_dir/Applications")" = /Applications
+          test -s "$mount_dir/.DS_Store"
+          cmp src-tauri/macos/dmg-install-background.png "$mount_dir/.background/dmg-install-background.png"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvv "$app"
+          mkdir -p qa-delivery
+          name=VibePaw-1.9.10-3d9af3c-mac-arm64-TEST-NOT-A-RELEASE.dmg
+          cp "${dmg[0]}" "qa-delivery/$name"
+          (cd qa-delivery; shasum -a 256 "$name" | tee "$name.sha256")
+      - name: Upload verified test package for 1 day
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: VibePaw-1.9.10-3d9af3c-mac-arm64-TEST-NOT-A-RELEASE
+          path: |
+            qa-delivery/VibePaw-1.9.10-3d9af3c-mac-arm64-TEST-NOT-A-RELEASE.dmg
+            qa-delivery/VibePaw-1.9.10-3d9af3c-mac-arm64-TEST-NOT-A-RELEASE.dmg.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
