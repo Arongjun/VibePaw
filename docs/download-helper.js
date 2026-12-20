@@ -21,20 +21,20 @@ export const GITHUB_RELEASE_DOWNLOAD_BASE = "https://github.com/Arongjun/VibePaw
 export const DEFAULT_FETCH_TIMEOUT_MS = 6000;
 
 export const BUILTIN_FALLBACK_MANIFEST = Object.freeze({
-  version: "1.9.10",
-  tag: "v1.9.10",
-  versionTag: "v1.9.10",
+  version: "1.9.11",
+  tag: "v1.9.11",
+  versionTag: "v1.9.11",
   pubDate: "",
   source: "builtin-fallback",
   downloads: Object.freeze({
-    mac_arm64: "https://dl.vibepaw.app/releases/v1.9.10/VibePaw_1.9.10_aarch64.dmg",
-    mac_intel: "https://dl.vibepaw.app/releases/v1.9.10/VibePaw_1.9.10_x64.dmg",
-    windows_x64: "https://dl.vibepaw.app/releases/v1.9.10/VibePaw_1.9.10_x64-setup.exe",
+    mac_arm64: "https://dl.vibepaw.app/releases/v1.9.11/VibePaw_1.9.11_aarch64.dmg",
+    mac_intel: "https://dl.vibepaw.app/releases/v1.9.11/VibePaw_1.9.11_x64.dmg",
+    windows_x64: "https://dl.vibepaw.app/releases/v1.9.11/VibePaw_1.9.11_x64-setup.exe",
   }),
   githubDownloads: Object.freeze({
-    mac_arm64: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.10/VibePaw_1.9.10_aarch64.dmg",
-    mac_intel: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.10/VibePaw_1.9.10_x64.dmg",
-    windows_x64: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.10/VibePaw_1.9.10_x64-setup.exe",
+    mac_arm64: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.11/VibePaw_1.9.11_aarch64.dmg",
+    mac_intel: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.11/VibePaw_1.9.11_x64.dmg",
+    windows_x64: "https://github.com/Arongjun/VibePaw/releases/download/v1.9.11/VibePaw_1.9.11_x64-setup.exe",
   }),
 });
 
@@ -138,7 +138,7 @@ export function buildGithubDownloads(rawVersion) {
 }
 
 /**
- * 从安全下载 URL 提取展示用安装包文件名（如 VibePaw_1.9.10_aarch64.dmg）。
+ * 从安全下载 URL 提取展示用安装包文件名（如 VibePaw_1.9.11_aarch64.dmg）。
  */
 export function extractFilenameFromUrl(raw) {
   if (typeof raw !== "string" || !raw) return "";

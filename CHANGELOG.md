@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [1.9.11] - 2026-12-20
+
+### 中文
+
+- **运行稳定性**：加入单实例交接、渲染器心跳看门狗、显示器热插拔恢复和快捷键回退，降低窗口卡死、重复启动与多屏切换异常。
+- **小黑 · 2D**：新增独立 Canvas2D 黑猫桌宠，保留原有 3D 小黑，支持键盘敲击、眨眼、注视、抚摸、睡眠和桌面命中测试。
+- **桌面工具**：新增本地随手记，并修复存储失败时的状态回滚。改进雪景虚拟显示器过滤和本地 DMG 打包流程。
+
+### English
+
+- **Runtime reliability:** Adds single-instance handoff, renderer heartbeat watchdog, display hot-plug recovery, and shortcut fallback for safer launches and multi-display use.
+- **Xiaohei 2D:** Adds an independent Canvas2D black-cat desktop pet while keeping the original 3D Xiaohei. It supports typing, blinking, gaze, petting, sleep, and native hit testing.
+- **Desktop tooling:** Adds local quick notes with rollback-safe persistence, improves virtual-display snow filtering, and makes local DMG packaging reliable.
+
 ## [1.9.10] - 2026-12-18
 
 ### 中文
