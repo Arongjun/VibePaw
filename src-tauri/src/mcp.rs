@@ -166,11 +166,11 @@ fn tool_definitions() -> Value {
         }),
         json!({
             "name": "switch_skin",
-            "description": "Switch the active 3D desktop character skin.",
+            "description": "Switch the active desktop character skin, including the original 3D skins and the independent 2D Xiaohei black cat.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "skin": { "type": "string", "enum": ["dimo", "cat", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"], "description": "Skin ID: dimo, cat (Black Cat), naiwa (Santa Naiwa; replaces the retired Hoodie Doll), usagi (Chiikawa Usagi), hellokitty (Hello Kitty), rilakkuma (Rilakkuma), or capybara (Capybara Lulu)." }
+                    "skin": { "type": "string", "enum": ["dimo", "cat", "xiaohei2d", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"], "description": "Skin ID: dimo, cat (original 3D Black Cat), xiaohei2d (independent 2D Black Cat), naiwa (Santa Naiwa; replaces the retired Hoodie Doll), usagi (Chiikawa Usagi), hellokitty (Hello Kitty), rilakkuma (Rilakkuma), or capybara (Capybara Lulu)." }
                 },
                 "required": ["skin"],
                 "additionalProperties": false

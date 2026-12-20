@@ -30,7 +30,7 @@ export const NATIVE_HEADWEAR_RULES = Object.freeze({
 });
 
 const LEGACY_THEME_SKINS = Object.freeze({ doll: "naiwa", hoodie: "naiwa", santa_naiwa: "naiwa" });
-const THEME_SKIN_IDS = Object.freeze(["dimo", "cat", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"]);
+const THEME_SKIN_IDS = Object.freeze(["dimo", "cat", "xiaohei2d", "naiwa", "usagi", "hellokitty", "rilakkuma", "capybara"]);
 
 export function resolveHeadwearState(skinId, accessory = "none") {
   const acc = ACCESSORY_TYPES.includes(accessory) ? accessory : "none";

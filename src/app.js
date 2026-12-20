@@ -128,6 +128,18 @@ let live = null;
 const T = window.__TAURI__;
 const invoke = T?.core?.invoke ?? (async () => {});
 const listen = T?.event?.listen ?? (async () => () => {});
+// 让原生命中层知道主 WebView 仍在处理事件。页面卡死时由 Rust 看门狗释放
+// 遗留的鼠标按下锁存，避免宠物窗口长期保持非穿透状态。
+let inputHeartbeatTimer = 0;
+if (T && !isObsMode) {
+  const beat = () => { void invoke("input_heartbeat").catch(() => {}); };
+  beat();
+  inputHeartbeatTimer = window.setInterval(beat, 900);
+  window.addEventListener("pagehide", () => {
+    if (inputHeartbeatTimer) window.clearInterval(inputHeartbeatTimer);
+    inputHeartbeatTimer = 0;
+  }, { once: true });
+}
 let petSnowActive = false;
 const petReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 if (T && !isObsMode) {

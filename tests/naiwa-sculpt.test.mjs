@@ -1738,7 +1738,7 @@ test("legacy Hoodie Doll IDs (doll / hoodie / santa_naiwa) migrate to Santa Naiw
   const ids = SKINS.map((s) => s.id);
   assert.ok(ids.includes("naiwa"));
   assert.ok(!ids.includes("doll"));
-  assert.equal(ids.length, 7);
+  assert.equal(ids.length, 8);
   const naiwa = SKINS.find((s) => s.id === "naiwa");
   assert.equal(naiwa.name, "圣诞奶蛙");
   assert.equal(naiwa.live3d, "naiwa");

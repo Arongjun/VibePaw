@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
 /**
- * skins.js — 内置 7 款独立 3D 键鼠宠皮肤定义（水豚噜噜、圣诞奶蛙、迪莫、乌萨奇、Hello Kitty、轻松熊、小黑）
+ * skins.js — 内置桌面键鼠宠皮肤定义。小黑保留原有 3D 版本，另提供独立的 2D 黑猫版本。
  * 旧版「帽兜娃娃」(doll / hoodie) 已由「圣诞奶蛙」(naiwa) 替换，老用户持久化 ID 经 resolveSkinId 平滑迁移。
  */
 export const SKINS = [
@@ -95,6 +95,19 @@ export const SKINS = [
       line: "rgba(50,124,206,0.8)",
       text: "#17569C",
       glow: "94,178,246",
+    },
+  },
+  {
+    id: "xiaohei2d",
+    name: "小黑 · 2D",
+    tag: "小黑 · 黑猫桌宠",
+    live3d: "xiaohei2d",
+    accent: {
+      main: "#D29B50",
+      soft: "#FFF0C7",
+      line: "rgba(64,49,33,0.82)",
+      text: "#5C3D1D",
+      glow: "236,190,95",
     },
   },
 ];

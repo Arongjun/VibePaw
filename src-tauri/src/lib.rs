@@ -31,6 +31,7 @@ mod token_stats;
 #[cfg_attr(all(target_os = "windows", not(test)), expect(dead_code))]
 mod updater;
 mod vibe_widget;
+mod window_watch;
 
 #[cfg(any(target_os = "windows", test))]
 mod focus_policy;
@@ -38,6 +39,7 @@ mod focus_policy;
 mod input_mac;
 #[cfg(target_os = "windows")]
 mod input_win;
+mod single_instance;
 mod snow;
 #[cfg(target_os = "macos")]
 mod snow_platform_mac;
@@ -101,6 +103,29 @@ pub(crate) fn hard_quit(app: &tauri::AppHandle) {
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(700));
         std::process::exit(0);
+    });
+}
+
+fn handle_single_instance_request(app: &tauri::AppHandle, args: Vec<String>) {
+    let app = app.clone();
+    let callback_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if args.iter().any(|arg| arg == "--quit") {
+            hard_quit(&callback_app);
+            return;
+        }
+        if let Some(win) = callback_app.get_webview_window("main") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        if args.iter().any(|arg| arg == "--updated") {
+            // A second launch from an installer is a handoff, not a second UI.
+            // Re-open the updater surface so the user can see the post-install
+            // state even when the installer did not preserve the old window.
+            updater::open_updater_window_detached(callback_app.clone(), false);
+        }
+        let _ = callback_app.emit("single-instance", &args);
     });
 }
 
@@ -1147,8 +1172,24 @@ fn sync_geometry(app: tauri::AppHandle) {
     hit::refresh(&app);
 }
 
+/// 主 WebView 的轻量心跳。输入线程不依赖 renderer 的事件才能运行，
+/// 但可据此在 WebView 卡死后释放遗留的鼠标按下锁存。
 #[tauri::command]
-fn set_hit_shape(app: tauri::AppHandle, live: bool, ellipses: Option<Vec<[f64; 4]>>, rects: Option<Vec<[f64; 4]>>, silhouette: Option<Vec<u8>>, visible: Option<bool>) {
+fn input_heartbeat(window: tauri::WebviewWindow) -> Result<(), String> {
+    require_main_window(window.label(), "input_heartbeat")?;
+    hit::touch_renderer_heartbeat();
+    Ok(())
+}
+
+#[tauri::command]
+fn set_hit_shape(
+    app: tauri::AppHandle,
+    live: bool,
+    ellipses: Option<Vec<[f64; 4]>>,
+    rects: Option<Vec<[f64; 4]>>,
+    silhouette: Option<Vec<u8>>,
+    visible: Option<bool>,
+) {
     hit::set_live_shape(
         live,
         ellipses.unwrap_or_default(),
@@ -1738,20 +1779,8 @@ where
 
 fn spawn_relaunch_process() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("无法获取当前应用路径: {e}"))?;
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(app_bundle) = exe
-            .ancestors()
-            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
-        {
-            std::process::Command::new("open")
-                .args(["-n", &app_bundle.to_string_lossy()])
-                .spawn()
-                .map_err(|e| format!("无法启动新 VibePaw 实例: {e}"))?;
-            return Ok(());
-        }
-    }
     std::process::Command::new(&exe)
+        .arg("--relaunch")
         .spawn()
         .map_err(|e| format!("无法重启当前可执行文件: {e}"))?;
     Ok(())
@@ -1813,7 +1842,7 @@ fn switch_pet_skin(app: tauri::AppHandle, skin: String) -> Result<(), String> {
     let skin = custom_pets::resolve_legacy_skin(skin.as_str()).to_string();
     if !matches!(
         skin.as_str(),
-        "dimo" | "cat" | "naiwa" | "usagi" | "hellokitty" | "rilakkuma" | "capybara"
+        "dimo" | "cat" | "xiaohei2d" | "naiwa" | "usagi" | "hellokitty" | "rilakkuma" | "capybara"
     ) {
         return Err(format!("不支持的宠物皮肤: {skin}"));
     }
@@ -1924,11 +1953,20 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let instance_guard = match single_instance::acquire() {
+        Ok(single_instance::AcquireResult::Primary(guard)) => guard,
+        Ok(single_instance::AcquireResult::Secondary) => return,
+        Err(err) => {
+            eprintln!("[single-instance] {err}");
+            return;
+        }
+    };
     let ai_state = Arc::new(AiMonitorState::new());
     let bridge_state = Arc::new(bridge::BridgeState::new());
     let bridge_for_setup = bridge_state.clone();
 
     tauri::Builder::default()
+        .manage(instance_guard)
         .manage(ai_state)
         .manage(bridge_state)
         .manage(PendingUpdate::default())
@@ -1939,6 +1977,11 @@ pub fn run() {
         .plugin(autostart::build_plugin())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            let instance = app.state::<single_instance::SingleInstanceGuard>();
+            let instance_app = app.handle().clone();
+            instance.start_handoff_poller(move |args| {
+                handle_single_instance_request(&instance_app, args);
+            });
             let launched_by_autostart = autostart::init_launch_mode();
             let registered = shortcuts::register(cfg!(target_os = "macos"), |action, keys| {
                 let result = app
@@ -2110,6 +2153,14 @@ pub fn run() {
             // Section 2: 宠物外观、鼠标指针美化、创意工坊与位置
             let sep1 = PredefinedMenuItem::separator(app)?;
             let cat = CheckMenuItem::with_id(app, "skin:cat", "小黑", true, false, None::<&str>)?;
+            let xiaohei2d = CheckMenuItem::with_id(
+                app,
+                "skin:xiaohei2d",
+                "小黑 · 2D",
+                true,
+                false,
+                None::<&str>,
+            )?;
             let dimo = CheckMenuItem::with_id(app, "skin:dimo", "迪莫", true, false, None::<&str>)?;
             let naiwa =
                 CheckMenuItem::with_id(app, "skin:naiwa", "圣诞奶蛙", true, false, None::<&str>)?;
@@ -2161,6 +2212,7 @@ pub fn run() {
                     &hellokitty,
                     &rilakkuma,
                     &cat,
+                    &xiaohei2d,
                     &pet_sep,
                     &workshop_item,
                     &workshop_paste,
@@ -2460,6 +2512,7 @@ pub fn run() {
                 tray,
                 skins: vec![
                     ("cat".to_string(), cat),
+                    ("xiaohei2d".to_string(), xiaohei2d),
                     ("dimo".to_string(), dimo),
                     ("naiwa".to_string(), naiwa),
                     ("usagi".to_string(), usagi),
@@ -2530,15 +2583,32 @@ pub fn run() {
             // 初始：穿透
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
+            window_watch::spawn(app.handle().clone());
             let cursor_status = cursor_theme::build_status(app.handle());
             let active_pack = |status: &cursor_theme::CursorThemeStatus| {
-                status.pack_id.as_deref().filter(|_| status.active).map(str::to_owned)
+                status
+                    .pack_id
+                    .as_deref()
+                    .filter(|_| status.active)
+                    .map(str::to_owned)
             };
-            snow::update_trail_theme(app.handle(), true, active_pack(&cursor_status).as_deref(), cursor_status.size_px);
+            snow::update_trail_theme(
+                app.handle(),
+                true,
+                active_pack(&cursor_status).as_deref(),
+                cursor_status.size_px,
+            );
             let trail_app = app.handle().clone();
             app.listen("cursor-theme-changed", move |event| {
-                if let Ok(status) = serde_json::from_str::<cursor_theme::CursorThemeStatus>(event.payload()) {
-                    snow::update_trail_theme(&trail_app, true, active_pack(&status).as_deref(), status.size_px);
+                if let Ok(status) =
+                    serde_json::from_str::<cursor_theme::CursorThemeStatus>(event.payload())
+                {
+                    snow::update_trail_theme(
+                        &trail_app,
+                        true,
+                        active_pack(&status).as_deref(),
+                        status.size_px,
+                    );
                 }
             });
             if let Err(err) = snow::restore_on_startup(app.handle()) {
@@ -2548,6 +2618,11 @@ pub fn run() {
             // OBS 透明源 & MCP 本地桥接服务、输入监听、轻量 AI 对话进度监控与 Windows 指针守护
             bridge::spawn(app.handle().clone(), bridge_for_setup);
             input::spawn(app.handle().clone());
+            let watchdog_app = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(700));
+                hit::watchdog_tick(&watchdog_app);
+            });
             ai_monitor::spawn(app.handle().clone());
             cursor_theme::spawn_guard(app.handle().clone());
             presence::spawn(app.handle());
@@ -2611,6 +2686,7 @@ pub fn run() {
             get_shortcut_status,
             quit_app,
             sync_geometry,
+            input_heartbeat,
             set_hit_shape,
             sync_tray_state,
             set_lock,
@@ -2998,18 +3074,41 @@ mod tests {
     fn secondary_snow_cannot_invoke_application_commands() {
         use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
         let app = mock_builder()
-            .invoke_handler(restrict_snow_invokes(|_| panic!("secondary invoke reached the dispatcher")))
-            .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+            .invoke_handler(restrict_snow_invokes(|_| {
+                panic!("secondary invoke reached the dispatcher")
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
         let window = WebviewWindowBuilder::new(&app, snow::mirror::LABEL, WebviewUrl::default())
-            .build().unwrap();
-        for cmd in ["snow_get_state", "snow_set_hover_hit", "set_snow_interactive",
-                    "subscribe_snow_stream", "switch_pet_skin", "prepare_windows_cursor_recovery"] {
-            let error = get_ipc_response(&window, tauri::webview::InvokeRequest {
-                cmd: cmd.into(), callback: tauri::ipc::CallbackFn(0), error: tauri::ipc::CallbackFn(1),
-                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
-                body: serde_json::json!({}).into(),
-                headers: Default::default(), invoke_key: INVOKE_KEY.into(),
-            }).unwrap_err();
+            .build()
+            .unwrap();
+        for cmd in [
+            "snow_get_state",
+            "snow_set_hover_hit",
+            "set_snow_interactive",
+            "subscribe_snow_stream",
+            "switch_pet_skin",
+            "prepare_windows_cursor_recovery",
+        ] {
+            let error = get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: serde_json::json!({}).into(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap_err();
             assert_eq!(error, "secondary snow is a read-only view");
         }
     }
@@ -3062,16 +3161,27 @@ mod tests {
         };
 
         let main = window("main");
-        let imported = ipc(&main, "import_custom_pet", json!({
-            "blueprint": { "id": "desktop", "name": "Desktop" }
-        })).unwrap();
+        let imported = ipc(
+            &main,
+            "import_custom_pet",
+            json!({
+                "blueprint": { "id": "desktop", "name": "Desktop" }
+            }),
+        )
+        .unwrap();
         let old = ipc(&main, "load_custom_pets_store", json!({})).unwrap();
         assert_eq!(imported["revision"], 1);
         assert_eq!(old["revision"], imported["revision"]);
 
-        let agent = state.handle_mcp_tool(None, "preview_or_apply_pet", &json!({
-            "mode": "apply", "blueprint": { "id": "agent", "name": "Agent" }
-        })).unwrap();
+        let agent = state
+            .handle_mcp_tool(
+                None,
+                "preview_or_apply_pet",
+                &json!({
+                    "mode": "apply", "blueprint": { "id": "agent", "name": "Agent" }
+                }),
+            )
+            .unwrap();
         assert_eq!(agent["status"], "applied");
         assert_eq!(agent["revision"], 2);
         let before = std::fs::read(&path).unwrap();
@@ -3088,10 +3198,19 @@ mod tests {
             ipc(&main, "sync_custom_pets_store", replacement).unwrap_err(),
             "stale_store_revision:2"
         );
-        for label in ["pet-menu", "workshop", "updater", "snow-overlay", "snow-panel"] {
+        for label in [
+            "pet-menu",
+            "workshop",
+            "updater",
+            "snow-overlay",
+            "snow-panel",
+        ] {
             let non_main = window(label);
             for (cmd, args) in [
-                ("set_active_custom_pet", json!({ "activeCustomPetId": "desktop" })),
+                (
+                    "set_active_custom_pet",
+                    json!({ "activeCustomPetId": "desktop" }),
+                ),
                 ("delete_custom_pet", json!({ "petId": "agent" })),
             ] {
                 let error = if label.starts_with("snow-") {
@@ -3106,17 +3225,32 @@ mod tests {
 
         // The caller only knows the older desktop pet. Selecting it must not write
         // the caller's stale list over the more recent Agent insert.
-        let selected = ipc(&main, "set_active_custom_pet", json!({ "activeCustomPetId": "desktop" })).unwrap();
+        let selected = ipc(
+            &main,
+            "set_active_custom_pet",
+            json!({ "activeCustomPetId": "desktop" }),
+        )
+        .unwrap();
         assert_eq!(selected["activeCustomPetId"], "desktop");
         assert_eq!(selected["pets"][0]["id"], "agent");
         assert_eq!(selected["pets"][1]["id"], "desktop");
         assert_eq!(selected["revision"], 3);
         assert_eq!(
-            ipc(&main, "set_active_custom_pet", json!({ "activeCustomPetId": "missing" })).unwrap_err(),
+            ipc(
+                &main,
+                "set_active_custom_pet",
+                json!({ "activeCustomPetId": "missing" })
+            )
+            .unwrap_err(),
             "pet_not_found:missing"
         );
         assert_eq!(
-            ipc(&main, "delete_custom_pet", json!({ "petId": "custom:desktop" })).unwrap_err(),
+            ipc(
+                &main,
+                "delete_custom_pet",
+                json!({ "petId": "custom:desktop" })
+            )
+            .unwrap_err(),
             "pet_not_found:custom:desktop"
         );
         let deleted = ipc(&main, "delete_custom_pet", json!({ "petId": "desktop" })).unwrap();

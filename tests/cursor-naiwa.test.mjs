@@ -304,7 +304,8 @@ test("every companion exports its own art, stable point and repeatable eight-fra
     configurable: true, value: class { constructor(data) { this.data = data; } },
   });
   t.after(() => before ? Object.defineProperty(globalThis, "Path2D", before) : delete globalThis.Path2D);
-  assert.deepEqual(new Set(CURSOR_PACKS.map(p => p.petSkin)), new Set(SKINS.map(p => p.id)));
+  // 小黑 · 2D 是桌宠专属版本，没有配套系统级动态鼠标指针。
+  assert.deepEqual(new Set(CURSOR_PACKS.map(p => p.petSkin)), new Set(SKINS.map(p => p.id).filter((id) => id !== "xiaohei2d")));
   const all = new Set();
   for (const pack of CURSOR_PACKS) {
     const draw = await loadCursorRenderer(pack.id);

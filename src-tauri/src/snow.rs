@@ -217,6 +217,7 @@ pub struct SnowSceneConfig {
     pub snow_on_windows: bool,
     pub snow_on_dock: bool,
     pub external_display_snow: bool,
+    pub include_virtual_displays: bool,
     pub garlands_enabled: bool,
     pub window_garlands: bool,
     pub garland_preset: i32,
@@ -250,6 +251,7 @@ impl Default for SnowSceneConfig {
             snow_on_windows: true,
             snow_on_dock: true,
             external_display_snow: false,
+            include_virtual_displays: false,
             garlands_enabled: true,
             window_garlands: false,
             garland_preset: 0,
@@ -285,6 +287,7 @@ pub struct SnowSceneConfigPatch {
     pub snow_on_windows: Option<bool>,
     pub snow_on_dock: Option<bool>,
     pub external_display_snow: Option<bool>,
+    pub include_virtual_displays: Option<bool>,
     pub garlands_enabled: Option<bool>,
     pub window_garlands: Option<bool>,
     pub garland_preset: Option<f64>,
@@ -1186,6 +1189,11 @@ fn apply_json_field(cfg: &mut SnowSceneConfig, key: &str, value: &Value) {
                 cfg.external_display_snow = flag;
             }
         }
+        "includeVirtualDisplays" => {
+            if let Some(flag) = value.as_bool() {
+                cfg.include_virtual_displays = flag;
+            }
+        }
         "garlandsEnabled" => {
             if let Some(flag) = value.as_bool() {
                 cfg.garlands_enabled = flag;
@@ -1314,6 +1322,9 @@ pub(crate) fn apply_patch(base: &SnowSceneConfig, patch: &SnowSceneConfigPatch) 
     }
     if let Some(flag) = patch.external_display_snow {
         cfg.external_display_snow = flag;
+    }
+    if let Some(flag) = patch.include_virtual_displays {
+        cfg.include_virtual_displays = flag;
     }
     if let Some(flag) = patch.garlands_enabled {
         cfg.garlands_enabled = flag;
@@ -1636,6 +1647,50 @@ fn resolve_monitors(app: &AppHandle, previous: &[BoundDisplay]) -> Vec<BoundDisp
         });
         bound_from_monitor(mon, old)
     }).collect()
+}
+
+/// Resolve secondary-display hosts while avoiding known Windows virtual
+/// adapters. The primary monitor is always retained, even when its vendor
+/// name contains a marker. Users can still keep a virtual adapter by leaving
+/// external display snow off and using the primary surface.
+pub(crate) fn resolve_external_monitors(
+    app: &AppHandle,
+    previous: &[BoundDisplay],
+    include_virtual: bool,
+) -> Vec<BoundDisplay> {
+    let primary_position = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|mon| (mon.position().x, mon.position().y));
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .filter(|mon| {
+            #[cfg(not(target_os = "windows"))]
+            let _ = (mon, include_virtual);
+            #[cfg(target_os = "windows")]
+            {
+                let pos = mon.position();
+                return include_virtual
+                    || !crate::window_watch::is_probably_virtual_display(
+                        mon.name().map(String::as_str),
+                        primary_position == Some((pos.x, pos.y)),
+                    );
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = primary_position;
+                true
+            }
+        })
+        .filter_map(|mon| {
+            let old = previous.iter().find(|host| {
+                host.phys_x == f64::from(mon.position().x) && host.phys_y == f64::from(mon.position().y)
+            });
+            bound_from_monitor(mon, old)
+        })
+        .collect()
 }
 
 pub(crate) async fn on_main<R: tauri::Runtime, T: Send + 'static>(
@@ -7027,14 +7082,16 @@ mod tests {
         std::fs::write(&config, r#"{"enabled":true,"snowOnDock":false}"#).unwrap();
         let baseline = load_config_at(&config);
         assert!(baseline.enabled && !baseline.snow_on_dock && !baseline.external_display_snow);
-        let (on, commit) = config_request(&json!({"patch":{"externalDisplaySnow":true},"commit":true}).into()).unwrap();
+        let (on, commit) = config_request(&json!({"patch":{"externalDisplaySnow":true,"includeVirtualDisplays":true},"commit":true}).into()).unwrap();
         assert!(commit);
         let enabled = apply_patch(&baseline, &on);
         assert!(enabled.enabled && !enabled.snow_on_dock && enabled.external_display_snow);
         save_config_at(&config, &enabled).unwrap();
         let readback = load_config_at(&config);
         assert!(readback.external_display_snow);
+        assert!(readback.include_virtual_displays);
         assert_eq!(serde_json::to_value(&readback).unwrap()["externalDisplaySnow"], true);
+        assert_eq!(serde_json::to_value(&readback).unwrap()["includeVirtualDisplays"], true);
         let (off, _) = config_request(&json!({"externalDisplaySnow":false}).into()).unwrap();
         let disabled = apply_patch(&readback, &off);
         assert!(disabled.enabled && !disabled.snow_on_dock && !disabled.external_display_snow);
@@ -7057,6 +7114,7 @@ mod tests {
         assert_eq!(cfg.drift_depth, 24.0);
         assert!(cfg.snow_on_windows && cfg.snow_on_dock);
         assert!(!cfg.external_display_snow);
+        assert!(!cfg.include_virtual_displays);
         assert!(cfg.garlands_enabled);
         assert!(!cfg.window_garlands);
         assert_eq!(cfg.garland_preset, 0);

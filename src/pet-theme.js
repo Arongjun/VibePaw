@@ -222,7 +222,7 @@ function buildThemeRecord({
 }
 
 /**
- * 全部 7 款内置桌宠专属浅色手账纸面配色方案。
+ * 全部内置桌宠专属浅色手账纸面配色方案。
  */
 export const BUILT_IN_PET_THEMES = Object.freeze({
   capybara: buildThemeRecord({
@@ -283,6 +283,36 @@ export const BUILT_IN_PET_THEMES = Object.freeze({
     featuredBHover: "rgba(184, 121, 42, 0.165)",
     featuredBBorder: "rgba(138, 88, 22, 0.25)",
     featuredBInk: "#825214",
+  }),
+
+  xiaohei2d: buildThemeRecord({
+    id: "xiaohei2d",
+    name: "小黑 · 2D 黑猫暖灰纸",
+    paper: "#FAF7F1",
+    paperBottom: "#F0E8DC",
+    paperElev: "#FFFDFC",
+    paperSoft: "#F2E8DA",
+    borderBase: "#80674E",
+    ink: "#2E2924",
+    ink2: "#4A4036",
+    inkMuted: "#6A5D50",
+    accent: "#C88735",
+    accentStrong: "#9A5B17",
+    accentStrongHover: "#814A12",
+    accentSoft: "#FFF0D4",
+    hudBg: "#FBF7F0",
+    hudBgBottom: "#F5EBDD",
+    hudBadgeBg: "#FFF0D4",
+    hudBadgeInk: "#865016",
+    dot: "#C88735",
+    featuredABg: "rgba(200, 135, 53, 0.095)",
+    featuredAHover: "rgba(200, 135, 53, 0.155)",
+    featuredABorder: "rgba(154, 91, 23, 0.24)",
+    featuredAInk: "#7F4B13",
+    featuredBBg: "rgba(75, 64, 54, 0.10)",
+    featuredBHover: "rgba(75, 64, 54, 0.16)",
+    featuredBBorder: "rgba(75, 64, 54, 0.24)",
+    featuredBInk: "#5A4A3A",
   }),
 
   dimo: buildThemeRecord({

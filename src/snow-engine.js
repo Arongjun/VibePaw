@@ -143,6 +143,7 @@ export const DEFAULT_SNOW_CONFIG = Object.freeze({
   snowOnWindows: true,
   snowOnDock: true,
   externalDisplaySnow: false,
+  includeVirtualDisplays: false,
   garlandsEnabled: true,
   windowGarlands: false,
   garlandPreset: 0,

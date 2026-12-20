@@ -28,6 +28,7 @@ pub const RELEASES_PUBLIC_URL: &str = "https://github.com/Arongjun/VibePaw/relea
 
 pub const BUILTIN_SKINS: &[(&str, &str, &str)] = &[
     ("cat", "小黑", "Black Cat"),
+    ("xiaohei2d", "小黑 · 2D", "Xiaohei 2D Black Cat"),
     ("dimo", "迪莫", "Dimo"),
     ("naiwa", "圣诞奶蛙", "Santa Naiwa"),
     ("usagi", "乌萨奇", "Chiikawa Usagi"),

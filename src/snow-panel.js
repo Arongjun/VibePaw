@@ -92,6 +92,7 @@ const el = {
   avoid: document.getElementById("avoid-fullscreen"),
   battery: document.getElementById("save-battery"),
   externalDisplay: document.getElementById("external-display-snow"),
+  includeVirtual: document.getElementById("include-virtual-displays"),
 };
 
 // Match the control center, without opening a pet-menu IPC channel or
@@ -298,6 +299,8 @@ function render() {
   setPressed(el.avoid, !!state.avoidFullscreen);
   setPressed(el.battery, !!state.saveBattery);
   setPressed(el.externalDisplay, !!state.externalDisplaySnow);
+  setPressed(el.includeVirtual, !!state.includeVirtualDisplays);
+  if (el.includeVirtual) el.includeVirtual.disabled = !state.externalDisplaySnow;
   setPressed(el.snowballs, !!state.snowballsEnabled);
   const workshop = document.getElementById("workshop-start");
   const note = document.getElementById("workshop-note");
@@ -523,6 +526,7 @@ bindToggle(el.audio, "audioEnabled");
 bindToggle(el.avoid, "avoidFullscreen");
 bindToggle(el.battery, "saveBattery");
 bindToggle(el.externalDisplay, "externalDisplaySnow");
+bindToggle(el.includeVirtual, "includeVirtualDisplays");
 bindToggle(el.snowballs, "snowballsEnabled");
 bindToggle(el.santa, "santaWithReindeer");
 bindScreenCaptureToggle(

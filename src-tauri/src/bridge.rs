@@ -1475,7 +1475,7 @@ impl BridgeState {
                     .get("skin")
                     .and_then(|v| v.as_str())
                     .map(custom_pets::resolve_legacy_skin)
-                    .ok_or_else(|| "skin is required (dimo|cat|naiwa|usagi|hellokitty|rilakkuma|capybara)".to_string())?;
+                    .ok_or_else(|| "skin is required (dimo|cat|xiaohei2d|naiwa|usagi|hellokitty|rilakkuma|capybara)".to_string())?;
                 if !custom_pets::is_builtin_skin(skin) {
                     return Err(format!("unknown skin: {skin}"));
                 }

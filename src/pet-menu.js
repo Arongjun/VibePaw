@@ -13,6 +13,7 @@ import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, resolveBootPetSelection } from "./default-pet.js";
 import { syncShortcutHints } from "./shortcut-hints.js";
 import { getSafeLocalStorage } from "./safe-storage.js";
+import { createQuickNotesStore, MAX_NOTE_BODY } from "./quick-notes.js";
 import { consumeLegacyPresenceReminder, createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL, stopLegacyPresenceReminders } from "./presence-ui.js";
 
 const T = window.__TAURI__;
@@ -64,6 +65,16 @@ const agentApiPanelEl = document.getElementById("agent-api-panel");
 const agentApiPortLabelEl = document.getElementById("agent-api-port-label");
 const agentCopyPromptBtn = document.getElementById("agent-copy-prompt-btn");
 const agentRotateTokenBtn = document.getElementById("agent-rotate-token-btn");
+const quickNotesPanelEl = document.getElementById("quick-notes-panel");
+const quickNotesListEl = document.getElementById("quick-notes-list");
+const quickNotesTitleEl = document.getElementById("quick-notes-title");
+const quickNotesBodyEl = document.getElementById("quick-notes-body");
+const quickNotesStatusEl = document.getElementById("quick-notes-status");
+const quickNotesCountEl = document.getElementById("quick-notes-count");
+const quickNotesStore = createQuickNotesStore(getSafeLocalStorage());
+let quickNotesOpen = false;
+let activeQuickNoteId = null;
+let quickNotesSaveTimer = 0;
 
 const AGENT_PET_PROMPT =
   "请先阅读 https://vibepaw.app/SKILL.md，按 VibePaw v2 规范帮我设计一只专属 3D 桌面宠（你可以先问我喜欢的动物、配色、头饰和穿搭风格），校验通过后直接帮我热加载到 VibePaw 桌面端！";
@@ -491,6 +502,104 @@ function syncMenuHeight() {
   });
 }
 
+function formatQuickNoteDate(value) {
+  const date = new Date(Number(value));
+  if (!Number.isFinite(date.getTime())) return "刚刚";
+  return new Intl.DateTimeFormat(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+}
+
+function quickNoteLabel(note) {
+  const title = String(note?.title || "").trim();
+  if (title) return title;
+  const firstLine = String(note?.body || "").split(/\r?\n/, 1)[0].trim();
+  return firstLine.slice(0, 28) || "未命名随手记";
+}
+
+function setQuickNotesStatus(text, error = false) {
+  if (!quickNotesStatusEl) return;
+  quickNotesStatusEl.textContent = text;
+  quickNotesStatusEl.classList.toggle("is-error", error);
+}
+
+function renderQuickNotesList() {
+  if (!quickNotesListEl) return;
+  const notes = quickNotesStore.list();
+  if (activeQuickNoteId && !notes.some((note) => note.id === activeQuickNoteId)) activeQuickNoteId = null;
+  if (!activeQuickNoteId && notes[0]) activeQuickNoteId = notes[0].id;
+  quickNotesListEl.replaceChildren(
+    ...notes.slice(0, 12).map((note) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `quick-note-item${note.id === activeQuickNoteId ? " active" : ""}`;
+      button.dataset.act = "quick-notes-select";
+      button.dataset.noteId = note.id;
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(note.id === activeQuickNoteId));
+      const label = document.createElement("strong");
+      label.textContent = quickNoteLabel(note);
+      const meta = document.createElement("small");
+      meta.textContent = formatQuickNoteDate(note.updatedAt);
+      button.append(label, meta);
+      return button;
+    }),
+  );
+  if (!notes.length) {
+    const empty = document.createElement("span");
+    empty.className = "quick-notes-empty";
+    empty.textContent = "还没有笔记，写下第一条吧";
+    quickNotesListEl.append(empty);
+  }
+}
+
+function loadActiveQuickNote() {
+  const note = activeQuickNoteId ? quickNotesStore.get(activeQuickNoteId) : null;
+  if (quickNotesTitleEl) quickNotesTitleEl.value = note?.title || "";
+  if (quickNotesBodyEl) quickNotesBodyEl.value = note?.body || "";
+  if (quickNotesCountEl) quickNotesCountEl.textContent = `${String(note?.body || "").length} / ${MAX_NOTE_BODY}`;
+  setQuickNotesStatus("自动保存 · 仅本地");
+  renderQuickNotesList();
+}
+
+function persistActiveQuickNote() {
+  const title = quickNotesTitleEl?.value || "";
+  const body = quickNotesBodyEl?.value || "";
+  if (!title.trim() && !body.trim()) {
+    if (activeQuickNoteId) {
+      quickNotesStore.remove(activeQuickNoteId);
+      activeQuickNoteId = null;
+      renderQuickNotesList();
+    }
+    setQuickNotesStatus("自动保存 · 仅本地");
+    return;
+  }
+  const saved = quickNotesStore.upsert({ id: activeQuickNoteId, title, body });
+  if (saved) {
+    activeQuickNoteId = saved.id;
+    setQuickNotesStatus("已保存 · 仅本地");
+    renderQuickNotesList();
+  } else {
+    setQuickNotesStatus("保存失败，请稍后重试", true);
+  }
+}
+
+function scheduleQuickNoteSave() {
+  if (quickNotesSaveTimer) clearTimeout(quickNotesSaveTimer);
+  if (quickNotesCountEl) quickNotesCountEl.textContent = `${String(quickNotesBodyEl?.value || "").length} / ${MAX_NOTE_BODY}`;
+  setQuickNotesStatus("正在保存…");
+  quickNotesSaveTimer = setTimeout(() => {
+    quickNotesSaveTimer = 0;
+    persistActiveQuickNote();
+  }, 260);
+}
+
+function setQuickNotesOpen(open) {
+  quickNotesOpen = !!open;
+  if (quickNotesPanelEl) quickNotesPanelEl.hidden = !quickNotesOpen;
+  if (quickNotesOpen) loadActiveQuickNote();
+  syncMenuHeight();
+  if (quickNotesOpen) quickNotesBodyEl?.focus();
+}
+
 function renderSkinPicker(st) {
   applySkinPickerDOM({
     pickerEl: skinPickerEl,
@@ -754,6 +863,11 @@ const KEEP_OPEN_ACTS = new Set([
   "toggle-ai-drawer",
   "toggle-skins",
   "toggle-import",
+  "quick-notes",
+  "quick-notes-new",
+  "quick-notes-close",
+  "quick-notes-select",
+  "quick-notes-delete",
   "import-submit",
   "import-clip",
   "perm",
@@ -926,6 +1040,43 @@ menuEl.addEventListener("click", async (e) => {
     invoke("dispatch_pet_menu_action", { payload: { act: "toggle-import", open: importOpen } }).catch(() => {});
     return;
   }
+  if (act === "quick-notes") {
+    if (!moreOpen) setMoreOpen(true);
+    setQuickNotesOpen(!quickNotesOpen);
+    return;
+  }
+  if (act === "quick-notes-close") {
+    persistActiveQuickNote();
+    setQuickNotesOpen(false);
+    return;
+  }
+  if (act === "quick-notes-new") {
+    persistActiveQuickNote();
+    activeQuickNoteId = null;
+    if (quickNotesTitleEl) quickNotesTitleEl.value = "";
+    if (quickNotesBodyEl) quickNotesBodyEl.value = "";
+    renderQuickNotesList();
+    if (quickNotesCountEl) quickNotesCountEl.textContent = `0 / ${MAX_NOTE_BODY}`;
+    setQuickNotesStatus("新笔记 · 自动保存");
+    quickNotesBodyEl?.focus();
+    return;
+  }
+  if (act === "quick-notes-select") {
+    persistActiveQuickNote();
+    activeQuickNoteId = t.dataset.noteId || null;
+    loadActiveQuickNote();
+    return;
+  }
+  if (act === "quick-notes-delete") {
+    if (activeQuickNoteId) quickNotesStore.remove(activeQuickNoteId);
+    activeQuickNoteId = null;
+    if (quickNotesTitleEl) quickNotesTitleEl.value = "";
+    if (quickNotesBodyEl) quickNotesBodyEl.value = "";
+    renderQuickNotesList();
+    setQuickNotesStatus("已删除 · 仅本地");
+    if (quickNotesCountEl) quickNotesCountEl.textContent = `0 / ${MAX_NOTE_BODY}`;
+    return;
+  }
   if (act === "import-submit") {
     submitImportText(importTextEl?.value || "");
     return;
@@ -1009,6 +1160,14 @@ if (importTextEl) {
     }
   });
 }
+
+quickNotesTitleEl?.addEventListener("input", scheduleQuickNoteSave);
+quickNotesBodyEl?.addEventListener("input", scheduleQuickNoteSave);
+window.addEventListener("pagehide", () => {
+  if (quickNotesSaveTimer) clearTimeout(quickNotesSaveTimer);
+  quickNotesSaveTimer = 0;
+  persistActiveQuickNote();
+});
 
 window.addEventListener("dragover", (e) => {
   if (e.dataTransfer?.types?.includes("Files")) e.preventDefault();

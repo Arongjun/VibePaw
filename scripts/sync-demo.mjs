@@ -18,6 +18,7 @@ const FILES = [
   "pet/theme-kit.js",
   "pet/pet-blueprint.js",
   "pet/live3d.js",
+  "pet/live2d-xiaohei.js",
   "pet/live3d-dimo.js",
   "pet/live3d-cat.js",
   "pet/live3d-naiwa.js",

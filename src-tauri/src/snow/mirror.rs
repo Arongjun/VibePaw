@@ -206,7 +206,7 @@ fn apply(app: &AppHandle, state: &SnowState, main_gen: u64, frame: Option<Frame>
         return retire_slot(&mut store);
     };
     let Some(primary) = primary else { return retire_slot(&mut store); };
-    let monitors = resolve_monitors(app, &[]);
+    let monitors = resolve_external_monitors(app, &[], cfg.include_virtual_displays);
     if target(&primary, &monitors, Some(&f.host)).as_ref().is_none_or(|h| !same_host(h, &f.host)) {
         return retire_slot(&mut store);
     }
@@ -271,7 +271,11 @@ pub(super) fn worker(app: AppHandle, state: Arc<SnowState>, gen: u64) {
         let needs_retirement = !requested && lock_store(&state).slot.is_some();
         if !busy.load(Ordering::Acquire) {
             let host = primary.filter(|_| requested)
-                .and_then(|h| target(&h, &resolve_monitors(&app, &[]), previous.as_ref()));
+                .and_then(|h| target(
+                    &h,
+                    &resolve_external_monitors(&app, &[], cfg.include_virtual_displays),
+                    previous.as_ref(),
+                ));
             previous = host.clone();
             let sample = host.as_ref().map(sample_platform);
             let shape = host.as_ref().zip(sample.as_ref()).map(|(h, s)| {

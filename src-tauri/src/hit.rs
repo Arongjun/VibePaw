@@ -6,8 +6,9 @@
 //! 注意：窗口几何必须缓存。CGEventTap / 低级钩子的回调运行在独立线程，
 //! 直接访问 NSWindow 的几何接口会有线程安全问题。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 pub const BASE_W: f64 = 560.0;
@@ -40,7 +41,11 @@ pub struct Geo {
 
 pub static GEO: LazyLock<Mutex<Geo>> = LazyLock::new(|| Mutex::new(Geo::default()));
 #[derive(Clone, Copy)]
-enum ScreenPointer { Logical(f64, f64), Physical(f64, f64) }
+enum ScreenPointer {
+    Logical(f64, f64),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Physical(f64, f64),
+}
 static LAST_POINTER: Mutex<Option<ScreenPointer>> = Mutex::new(None);
 static LAST_IGNORE: AtomicBool = AtomicBool::new(true);
 static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -64,22 +69,28 @@ static LIVE_SHAPE: Mutex<LiveShape> = Mutex::new(LiveShape {
 
 /// 小黑的默认区域：身子+头、尾巴、键盘和鼠标
 const CAT_ELLIPSES: [[f64; 4]; 1] = [[276.0, 214.0, 112.0, 194.0]];
-const CAT_RECTS: [[f64; 4]; 2] = [
-    [340.0, 236.0, 478.0, 340.0],
-    [40.0, 372.0, 536.0, 496.0],
-];
+const CAT_RECTS: [[f64; 4]; 2] = [[340.0, 236.0, 478.0, 340.0], [40.0, 372.0, 536.0, 496.0]];
 
 /// 右键菜单打开时，整个窗口都接收鼠标，避免菜单区域被判成穿透
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// 左键按下期间不能重新开启穿透，否则拖到猫轮廓外会中断原生拖动
 static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
+/// 前端主窗口心跳。WebView 卡死或睡眠唤醒后，原生层可以释放遗留的拖拽锁存。
+static LAST_RENDERER_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
+const RENDERER_HEARTBEAT_STALE_MS: u64 = 3_000;
 
 /// 从主线程刷新缓存的窗口几何
 pub fn refresh(app: &tauri::AppHandle) {
-    let Some(win) = app.get_webview_window("main") else { return };
-    let Ok(pos) = win.outer_position() else { return };
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(pos) = win.outer_position() else {
+        return;
+    };
     let Ok(size) = win.outer_size() else { return };
-    let Ok(scale) = win.scale_factor() else { return };
+    let Ok(scale) = win.scale_factor() else {
+        return;
+    };
     if scale <= 0.0 {
         return;
     }
@@ -100,7 +111,11 @@ fn logical_to_local(g: Geo, sx: f64, sy: f64) -> Option<(f64, f64)> {
     if !g.ready || g.w <= 1.0 {
         return None;
     }
-    let h = if g.h > 1.0 { g.h } else { g.w * (BASE_H / BASE_W) };
+    let h = if g.h > 1.0 {
+        g.h
+    } else {
+        g.w * (BASE_H / BASE_W)
+    };
     let ui = (g.w / BASE_W).min(h / BASE_H);
     if ui <= 0.0 {
         return None;
@@ -218,7 +233,8 @@ pub fn update_physical(app: &tauri::AppHandle, px: f64, py: f64) -> (f64, f64) {
     *LAST_POINTER.lock().unwrap() = Some(ScreenPointer::Physical(px, py));
     let g = *GEO.lock().unwrap();
     let scale = if g.scale > 0.0 { g.scale } else { 1.0 };
-    let local = physical_to_local(g, px, py).or_else(|| logical_to_local(g, px / scale, py / scale));
+    let local =
+        physical_to_local(g, px, py).or_else(|| logical_to_local(g, px / scale, py / scale));
     update_with_local(app, local);
     (px / scale, py / scale)
 }
@@ -229,7 +245,7 @@ pub fn update_last_pointer(app: &tauri::AppHandle) {
     match point {
         Some(ScreenPointer::Logical(x, y)) => update_with_local(app, logical_to_local(geo, x, y)),
         Some(ScreenPointer::Physical(x, y)) => update_with_local(app, physical_to_local(geo, x, y)),
-        None => {},
+        None => {}
     }
 }
 
@@ -238,10 +254,21 @@ pub fn set_locked(locked: bool) {
 }
 
 /// 切换皮肤时由前端调用。半径不为正的椭圆丢掉，矩形两角按大小重排。
-pub fn set_live_shape(live: bool, mut ellipses: Vec<[f64; 4]>, mut rects: Vec<[f64; 4]>, silhouette: Option<Vec<u8>>, visible: bool) {
+pub fn set_live_shape(
+    live: bool,
+    mut ellipses: Vec<[f64; 4]>,
+    mut rects: Vec<[f64; 4]>,
+    silhouette: Option<Vec<u8>>,
+    visible: bool,
+) {
     ellipses.retain(|e| e[2] > 0.0 && e[3] > 0.0);
     for r in &mut rects {
-        *r = [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])];
+        *r = [
+            r[0].min(r[2]),
+            r[1].min(r[3]),
+            r[0].max(r[2]),
+            r[1].max(r[3]),
+        ];
     }
     {
         let mut shape = LIVE_SHAPE.lock().unwrap();
@@ -261,11 +288,48 @@ pub fn set_button_down(_app: &tauri::AppHandle, down: bool) {
     if down {
         // 仅当光标已位于宠物命中区域且未开启点击穿透时，按下期间保持非穿透防止拖动中途脱手；
         // 点击屏幕其他应用时绝不触碰窗口属性，避免拖慢全局鼠标点击。
-        if should_latch_button_down(LOCKED.load(Ordering::Relaxed), LAST_IGNORE.load(Ordering::Relaxed)) {
+        if should_latch_button_down(
+            LOCKED.load(Ordering::Relaxed),
+            LAST_IGNORE.load(Ordering::Relaxed),
+        ) {
             BUTTON_DOWN.store(true, Ordering::Relaxed);
         }
     } else {
         BUTTON_DOWN.store(false, Ordering::Relaxed);
+    }
+}
+
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
+
+/// 由主 WebView 周期调用。只记录时间戳，不从输入线程访问 WebView。
+pub fn touch_renderer_heartbeat() {
+    LAST_RENDERER_HEARTBEAT_MS.store(epoch_ms(), Ordering::Release);
+}
+
+/// 定时释放 WebView 卡死后遗留的按下锁存。
+///
+/// 只有之前确实有按键锁存且心跳过期时才触碰窗口属性，因此后台没有输入时不会
+/// 周期性改变穿透状态。恢复时重新按最后一个原生指针位置计算命中区域。
+pub fn watchdog_tick(app: &tauri::AppHandle) {
+    let last = LAST_RENDERER_HEARTBEAT_MS.load(Ordering::Acquire);
+    if last == 0 || epoch_ms().saturating_sub(last) <= RENDERER_HEARTBEAT_STALE_MS {
+        return;
+    }
+    let released = BUTTON_DOWN.swap(false, Ordering::AcqRel);
+    if released || !LAST_IGNORE.load(Ordering::Acquire) {
+        // A dead renderer cannot close a menu or send the next pointer move.
+        // Fail open to desktop clicks. A later native pointer sample will
+        // immediately re-enable hit testing when the pet is alive again.
+        MENU_OPEN.store(false, Ordering::Release);
+        set_ignore(app, true);
+        if released {
+            eprintln!("[vibepaw] renderer heartbeat stale, released pointer latch");
+        }
     }
 }
 
@@ -288,23 +352,30 @@ mod tests {
         assert!(!alpha_hit(&mask, 203.0, 151.0));
         assert!(!alpha_hit(&mask, 201.0, 153.0));
         assert!(!alpha_hit(&mask, f64::NAN, 151.0));
-        assert!(!alpha_hit(&mask[..HIT_BYTES-1], 201.0, 151.0));
+        assert!(!alpha_hit(&mask[..HIT_BYTES - 1], 201.0, 151.0));
         for dpi in [1.0, 1.25, 1.5, 2.0] {
             let origin_x = -1680.0;
             let origin_y = 62.0;
             let g = Geo {
-                phys_x: origin_x, phys_y: origin_y, phys_w: 560.0 * dpi,
-                phys_h: 636.0 * dpi, ready: true, ..Geo::default()
+                phys_x: origin_x,
+                phys_y: origin_y,
+                phys_w: 560.0 * dpi,
+                phys_h: 636.0 * dpi,
+                ready: true,
+                ..Geo::default()
             };
-            let (x,y) = physical_to_local(g, origin_x + 201.0*dpi, origin_y + 267.0*dpi).unwrap();
+            let (x, y) =
+                physical_to_local(g, origin_x + 201.0 * dpi, origin_y + 267.0 * dpi).unwrap();
             assert!(alpha_hit(&mask, x, y));
         }
     }
 
     use super::{
-        logical_to_local, physical_to_local, should_latch_button_down, window_size_for_scale, Geo,
-        BASE_H, BASE_W, HUD_HEADROOM,
+        epoch_ms, logical_to_local, physical_to_local, should_latch_button_down,
+        touch_renderer_heartbeat, window_size_for_scale, Geo, BASE_H, BASE_W, HUD_HEADROOM,
+        LAST_RENDERER_HEARTBEAT_MS,
     };
+    use std::sync::atomic::Ordering;
 
     #[test]
     fn latch_button_down_only_when_unlocked_and_cursor_inside() {
@@ -312,6 +383,14 @@ mod tests {
         assert!(!should_latch_button_down(true, false));
         assert!(!should_latch_button_down(false, true));
         assert!(!should_latch_button_down(true, true));
+    }
+
+    #[test]
+    fn heartbeat_timestamp_is_monotonic_enough_for_watchdog() {
+        touch_renderer_heartbeat();
+        let stamp = LAST_RENDERER_HEARTBEAT_MS.load(Ordering::Acquire);
+        assert!(stamp > 0);
+        assert!(epoch_ms().saturating_sub(stamp) < 1_000);
     }
 
     #[test]
@@ -367,8 +446,8 @@ mod tests {
         assert!((ly - BASE_H * 0.5).abs() < 1e-6);
 
         // Point inside top HUD headroom maps to negative stage-local Y (matching JS syncHitShape)
-        let (_, hud_ly) = logical_to_local(g, 100.0 + w * 0.5, 200.0 + 16.0)
-            .expect("logical hud hit");
+        let (_, hud_ly) =
+            logical_to_local(g, 100.0 + w * 0.5, 200.0 + 16.0).expect("logical hud hit");
         assert!((hud_ly - ((16.0 - HUD_HEADROOM) / 0.5)).abs() < 1e-6);
 
         // Windows physical coordinates map identically

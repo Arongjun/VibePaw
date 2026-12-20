@@ -9,6 +9,8 @@ src-tauri/gen/
 .workbuddy/
 .claude/settings.local.json
 tmp/
+# Local reverse-engineering notes and unpacked reference app. Never ship these assets.
+xiaohei-pet-mac-1.0.50-analysis/
 *.tmp
 coverage/
 交接文档.md

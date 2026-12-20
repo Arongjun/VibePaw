@@ -12,8 +12,8 @@ import { computeSkinPickerLayout } from "../src/skin-picker.js";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
-/** 桌面菜单与 SKINS 目录：水豚、圣诞奶蛙提前，其余 4 款保持原相对顺序，小黑收尾。 */
-const DESKTOP_ORDER = ["capybara", "naiwa", "dimo", "usagi", "hellokitty", "rilakkuma", "cat"];
+/** 桌面菜单与 SKINS 目录：水豚、圣诞奶蛙提前，其余 4 款保持原相对顺序，小黑系列收尾。 */
+const DESKTOP_ORDER = ["capybara", "naiwa", "dimo", "usagi", "hellokitty", "rilakkuma", "cat", "xiaohei2d"];
 const BANNED_DISPLAY_NAME = "奶" + "娃";
 /** 官网画廊与舞台胶囊：同样把水豚、圣诞奶蛙提前、小黑收尾，中间保持官网原相对顺序。 */
 const WEB_ORDER = ["capybara", "naiwa", "rilakkuma", "hellokitty", "usagi", "dimo", "cat"];
@@ -28,7 +28,7 @@ function assertCast(label, ids) {
   assert.equal(ids[1], "naiwa", `${label} slot 2`);
   assert.equal(ids.at(-1), "cat", `${label} last slot is 小黑 (skin id cat)`);
   assert.equal(ids.includes("dimo"), true, `${label} still includes dimo`);
-  assert.equal(new Set(ids).size, 7, `${label} skin ids stay unique`);
+  assert.equal(new Set(ids).size, ids.length, `${label} skin ids stay unique`);
 }
 
 test("desktop menu, in-app menu, and SKINS share capybara → naiwa → original middle → cat", () => {
@@ -36,8 +36,8 @@ test("desktop menu, in-app menu, and SKINS share capybara → naiwa → original
   assert.deepEqual(ids, DESKTOP_ORDER);
   assert.equal(SKINS[0].name, "水豚噜噜");
   assert.equal(SKINS[1].name, "圣诞奶蛙");
-  assert.equal(SKINS.at(-1).name, "小黑");
-  assert.equal(SKINS.at(-1).id, "cat");
+  assert.equal(SKINS.at(-1).name, "小黑 · 2D");
+  assert.equal(SKINS.at(-1).id, "xiaohei2d");
   assert.deepEqual(LEGACY_SKIN_ALIASES, { doll: "naiwa", hoodie: "naiwa", santa_naiwa: "naiwa" });
   for (const rel of ["src/pet-menu.html", "src/index.html"]) {
     const html = read(rel);
@@ -62,7 +62,7 @@ test("collapsed desktop grid keeps 水豚 and 圣诞奶蛙 in the first two slot
     ["capybara", "naiwa", "dimo", "usagi", "hellokitty"],
   );
   assert.equal(collapsed.showInlineMore, true);
-  assert.equal(collapsed.hiddenCount, 2);
+  assert.equal(collapsed.hiddenCount, 3);
   assert.equal(collapsed.visibleSkinIndices.includes(DESKTOP_ORDER.indexOf("cat")), false);
 
   const opened = computeSkinPickerLayout({
@@ -71,7 +71,7 @@ test("collapsed desktop grid keeps 水豚 and 圣诞奶蛙 in the first two slot
     expanded: true,
   });
   assert.deepEqual(opened.visibleSkinIndices.map((i) => DESKTOP_ORDER[i]), DESKTOP_ORDER);
-  assert.equal(DESKTOP_ORDER[opened.visibleSkinIndices.at(-1)], "cat");
+  assert.equal(DESKTOP_ORDER[opened.visibleSkinIndices.at(-1)], "xiaohei2d");
 });
 
 test("website hero tabs and figurine gallery put naiwa second and 小黑 last without reshuffling the old middle", () => {
@@ -110,6 +110,7 @@ test("native tray pet submenu follows the desktop order and keeps skin menu ids"
   ];
   const byId = Object.fromEntries(declared.map((m) => [m[1], { label: m[2], checked: m[4] === "true" }]));
   assert.deepEqual(byId, {
+    "skin:xiaohei2d": { label: "小黑 · 2D", checked: false },
     "skin:cat": { label: "小黑", checked: false },
     "skin:dimo": { label: "迪莫", checked: false },
     "skin:naiwa": { label: "圣诞奶蛙", checked: false },
