@@ -40,7 +40,7 @@ impl Handoff {
         Self { before, target, scanned: target == scanned }
     }
 
-    #[cfg(all(test, target_os = "windows"))]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub(super) fn scanned(self) -> bool { self.scanned }
 
     // A full scan can arrive before the independent WinEvent notification.
