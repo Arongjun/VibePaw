@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.0.1] - 2026-12-21
+
+### 中文
+
+- **安装包大幅瘦身（`74 MB → ~18 MB`）且 100% 原始画质零损失**：主包内置 2D 小黑核心常驻姿态、眨眼追视、65% 机械键盘敲击、青绳拖拽、收成球与全部音效（离线开箱即用）；35 组 `4K~7K` 超大高阶动作原图（`55.9 MB` 原始无损 PNG，逐像素零重编码）改为通过 `dl.vibepaw.app` 官方专线后台静默拉取、逐文件 SHA-256 校验落盘，且跨版本升级直接复用本地缓存无需重复下载。
+- **大设置中心原画包状态管理**：在设置中心「外观与角色」与「系统与关于」新增轻量原画扩展包状态胶囊，实时显示后台同步进度、本地缓存占用，并支持弱网一键重试与按需清理缓存。
+- **新版 macOS「输入监控」自动重入列与引导升级**：修复升级后清理失效 TCC 记录因同进程缓存导致 VibePaw 未自动重新出现在「输入监控」列表的问题（改为拉起干净短子进程重新登记）；同步更新引导页以适配新版 macOS 系统设置左下角 `「+」` 添加流程。
+
+### English
+
+- **Slimmer Installer (`74 MB → ~18 MB`) with 100% Original Lossless Artwork:** Bundles core 2D Xiaohei poses, gaze/blink, 65% mechanical keyboard typing, rope drag, ball mode, and audio for full offline readiness, while syncing the 35 large `4K–7K` extended action sheets (`55.9 MB` untouched original PNGs) silently in the background via `dl.vibepaw.app` with per-file SHA-256 verification and cross-update local cache reuse.
+- **Settings Center HD Pack Capsule:** Displays non-intrusive sync progress, local cache status, one-click retry, and cache cleanup in Settings Center.
+- **Modern macOS Input Monitoring Re-Registration & "+" Guide:** Spawns a fresh short-lived child probe after `tccutil reset` so macOS `tccd` re-lists VibePaw in Input Monitoring immediately, and updates the permission guide for modern macOS System Settings (`+` button workflow instead of Finder drag-and-drop).
+
 ## [2.0.0] - 2026-12-21
 
 ### 中文

@@ -97,6 +97,18 @@ let tokenScope = "today"; // "today" | "week"
 let admireMode = false;
 let toastTimer = 0;
 let state = {};
+let hdStatus = {
+  packId: "xiaohei-hd-v1",
+  state: "idle",
+  percent: 0,
+  downloadedBytes: 0,
+  totalBytes: 57878091,
+  unpackedBytes: 58596992,
+  cachedBytes: 0,
+  fileCount: 35,
+  routeLabel: null,
+  error: null,
+};
 let uiPrefs = loadUiPrefs();
 let customWpDataUrl = loadCustomWp();
 
@@ -157,6 +169,110 @@ function showToast(msg, ms = 2200) {
 
 function dispatchAction(payload) {
   return invoke("dispatch_pet_menu_action", { payload }).catch(() => {});
+}
+
+function formatMb(bytes) {
+  const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
+  return `${mb.toFixed(1)} MB`;
+}
+
+function triggerHdEnsure() {
+  invoke("ensure_hd_assets")
+    .then((st) => {
+      if (st && typeof st === "object") {
+        hdStatus = { ...hdStatus, ...st };
+        if (!isTypingInField()) renderContent();
+      }
+    })
+    .catch(() => {
+      showToast("触发高清原画包同步失败，请稍后重试");
+    });
+}
+
+function triggerHdClear() {
+  invoke("clear_hd_assets_cache")
+    .then((st) => {
+      if (st && typeof st === "object") {
+        hdStatus = { ...hdStatus, ...st };
+      }
+      renderContent();
+      showToast("已清理 2D 小黑高清原画扩展包缓存");
+    })
+    .catch((err) => {
+      showToast(String(err || "清理缓存失败"));
+    });
+}
+
+function makeHdAssetsCapsule() {
+  const st = hdStatus?.state || "idle";
+  const pct = Math.max(0, Math.min(100, Number(hdStatus?.percent) || 0));
+  const totalMb = formatMb(hdStatus?.unpackedBytes || 58596992);
+  const dlMb = formatMb(hdStatus?.downloadedBytes || 0);
+  const arcMb = formatMb(hdStatus?.totalBytes || 57878091);
+  const route = hdStatus?.routeLabel ? ` · ${hdStatus.routeLabel}` : "";
+
+  let pillText = "未缓存";
+  let subText = `含喝茶、发呆伸懒腰、睡觉链、撸猫手等 35 组 100% 原始无损大图（${totalMb}），切换到小黑 2D 时会自动后台静默补齐`;
+  let actionBtn = null;
+
+  if (st === "ready") {
+    pillText = `✓ 已就绪 · ${formatMb(hdStatus?.cachedBytes || hdStatus?.unpackedBytes || 58596992)}`;
+    subText = "35 组 100% 原始无损高清动作原图已缓存至本机（SHA-256 已校验），跨版本升级免重复下载";
+    actionBtn = el("button", {
+      type: "button",
+      class: "sc-btn",
+      text: "清理缓存",
+      onClick: () => triggerHdClear(),
+    });
+  } else if (st === "downloading" || st === "verifying") {
+    pillText = st === "verifying" ? `正在校验 SHA-256…` : `后台同步中 ${pct}%${route}`;
+    subText =
+      st === "verifying"
+        ? "正在进行逐文件 SHA-256 指纹校验与原子落盘，完成后自动热解锁全部高阶动作"
+        : `已下载 ${dlMb} / ${arcMb} · 基础坐姿与键盘打字已内置立即可用，同步全程零打扰`;
+  } else if (st === "error") {
+    pillText = "同步未完成";
+    subText = hdStatus?.error
+      ? `${hdStatus.error}（基础坐姿与打字不受影响，点击右侧可立即重试）`
+      : "网络波动导致高清原画扩展包未下完，基础坐姿与打字不受影响";
+    actionBtn = el("button", {
+      type: "button",
+      class: "sc-btn sc-btn-primary",
+      text: "↻ 点击重试",
+      onClick: () => {
+        showToast("正在后台重新同步高清原画包…");
+        triggerHdEnsure();
+      },
+    });
+  } else {
+    actionBtn = el("button", {
+      type: "button",
+      class: "sc-btn",
+      text: "⬇ 立即同步",
+      onClick: () => {
+        showToast("已开始后台静默同步高清原画包");
+        triggerHdEnsure();
+      },
+    });
+  }
+
+  return el("div", { class: "sc-hd-capsule", "data-state": st }, [
+    el("div", { class: "sc-hd-main" }, [
+      el("div", { class: "sc-hd-info" }, [
+        el("div", { class: "sc-hd-title" }, [
+          "📦 小黑 · 2D 高清原画扩展包",
+          el("span", { class: "sc-hd-pill", text: pillText }),
+        ]),
+        el("div", { class: "sc-hd-sub", text: subText }),
+      ]),
+      actionBtn,
+    ]),
+    st === "downloading" || st === "verifying"
+      ? el("div", { class: "sc-hd-bar" }, [
+          el("div", { class: "sc-hd-bar-fill", style: { width: `${Math.max(4, pct)}%` } }),
+        ])
+      : null,
+  ]);
 }
 
 function el(tag, attrs = {}, children = []) {
@@ -309,7 +425,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.0.0"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.0.1"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -401,7 +517,10 @@ function renderAppearanceTab() {
         renderContent();
       },
     ),
-    body: el("div", { class: "sc-skin-grid" }, skinCards),
+    body: [
+      el("div", { class: "sc-skin-grid" }, skinCards),
+      skinFilter !== "3d" ? makeHdAssetsCapsule() : null,
+    ],
   });
 
   const scaleBadge = el("span", { class: "sc-badge", text: `${scalePct}%` });
@@ -2210,25 +2329,28 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.0.0"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.0.1"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
-    body: el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [
-      el("button", { type: "button", class: "sc-btn sc-btn-primary", text: `🔄 ${updateText}`, onClick: () => dispatchAction({ act: "update" }) }),
-      el("button", { type: "button", class: "sc-btn", text: "⭐ 给 VibePaw 点个 Star", onClick: () => dispatchAction({ act: "github" }) }),
-      el("button", {
-        type: "button",
-        class: "sc-btn",
-        text: "打开紧凑小菜单",
-        onClick: () => dispatchAction({ act: "open-control-panel" }),
-      }),
-      el("button", {
-        type: "button",
-        class: "sc-btn sc-btn-danger",
-        style: { "margin-left": "auto" },
-        text: "退出 VibePaw",
-        onClick: () => dispatchAction({ act: "quit" }),
-      }),
-    ]),
+    body: [
+      el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [
+        el("button", { type: "button", class: "sc-btn sc-btn-primary", text: `🔄 ${updateText}`, onClick: () => dispatchAction({ act: "update" }) }),
+        el("button", { type: "button", class: "sc-btn", text: "⭐ 给 VibePaw 点个 Star", onClick: () => dispatchAction({ act: "github" }) }),
+        el("button", {
+          type: "button",
+          class: "sc-btn",
+          text: "打开紧凑小菜单",
+          onClick: () => dispatchAction({ act: "open-control-panel" }),
+        }),
+        el("button", {
+          type: "button",
+          class: "sc-btn sc-btn-danger",
+          style: { "margin-left": "auto" },
+          text: "退出 VibePaw",
+          onClick: () => dispatchAction({ act: "quit" }),
+        }),
+      ]),
+      makeHdAssetsCapsule(),
+    ],
   });
 
   return [sysCard, aboutCard];
@@ -2369,6 +2491,24 @@ function applyIncomingState(next) {
 listen("settings-center-state", (e) => {
   applyIncomingState(e?.payload);
 });
+
+listen("hd-assets-status", (e) => {
+  if (e?.payload && typeof e.payload === "object") {
+    hdStatus = { ...hdStatus, ...e.payload };
+    if (!isTypingInField() && (activeTab === "appearance" || activeTab === "system")) {
+      renderContent();
+    }
+  }
+});
+
+invoke("get_hd_assets_status")
+  .then((st) => {
+    if (st && typeof st === "object") {
+      hdStatus = { ...hdStatus, ...st };
+      if (!isTypingInField()) renderContent();
+    }
+  })
+  .catch(() => {});
 
 invoke("get_settings_center_state")
   .then((st) => {

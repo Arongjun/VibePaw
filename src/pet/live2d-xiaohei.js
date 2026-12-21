@@ -182,6 +182,7 @@ export function createXiaoheiLive(canvas, opts = {}) {
   // 原版划游泳圈 360° 翻滚水花出场动画（boot_swim）
   let bootSwim = null; // { phase: "glide" | "flip", t: 0, cell: 0, accMs: 0, fromDir: 1 }
   let pendingBootEntrance = opts.playEntrance !== false;
+  let bootReadySince = 0;
 
   // 原版散步 / 奔跑（walk / run）舞台巡游状态 + 自主闲时微动作 + 满头问号泡泡（qbubble）
   let patrol = null; // { kind: "walk" | "run", phase: "start" | "loop" | "stop", x: 0, dir: 1, t: 0, maxT: 3.2 }
@@ -970,14 +971,17 @@ export function createXiaoheiLive(canvas, opts = {}) {
         pack.evictIdle({ maxDynamic: 4, idleMs: 45000, now });
       }
 
-      // 首次加载完成且启用出场动画时自动播划水 360° 前空翻出场
+      // 首次加载完成且启用出场动画时自动播划水 360° 前空翻出场；若首次安装正在后台同步高清包，超 1.4s 则平滑坐稳不打断后续输入
       if (pendingBootEntrance && pack.ready && !pack.unavailable && !compactMode && !grabbed && !sleeping) {
+        if (!bootReadySince) bootReadySince = now;
         const bsImg = pack.requestImage("anim/boot_swim.png");
         if (bsImg) {
           pendingBootEntrance = false;
           bootSwim = { phase: "glide", t: 0, cell: 0, accMs: 0, fromDir: 1 };
           currentAction = "entrance";
           actionUntil = now + 3800;
+        } else if (now - bootReadySince > 1400) {
+          pendingBootEntrance = false;
         }
       }
 
@@ -1336,11 +1340,15 @@ export function createXiaoheiLive(canvas, opts = {}) {
             }
           }
         }
-        // 4. 拎绳拖拽态（原版青色布绳 + lift_W 缠绳 / lift_S2・S3 悬空晃荡 / lift_D 落地解绳）
+        // 4. 拎绳拖拽态（原版青色布绳 + lift_W 缠绳 / lift_S2・S3 悬空晃荡 / lift_D 落地解绳；高清包未就绪时无缝回退内置 lift_S3）
         else if (grabbed || liftPhase) {
-          const segKey = liftPhase ? `lift_${liftSeg}` : "lift_S2";
-          const liftSh = pack.anim?.sheets?.[segKey];
-          const liftImg = liftSh ? pack.requestImage(liftSh.file) : null;
+          const rawSegKey = liftPhase ? `lift_${liftSeg}` : "lift_S2";
+          let liftSh = pack.anim?.sheets?.[rawSegKey];
+          let liftImg = liftSh ? pack.requestImage(liftSh.file) : null;
+          if (!liftImg && rawSegKey === "lift_S2" && pack.anim?.sheets?.lift_S3) {
+            liftSh = pack.anim.sheets.lift_S3;
+            liftImg = pack.requestImage(liftSh.file);
+          }
           if (liftImg && liftSh) {
             const liftScale = catScale * 0.9;
             const shK = liftSh.k || 1;

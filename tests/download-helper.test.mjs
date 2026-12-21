@@ -450,23 +450,23 @@ test("resolveDownloadPlan prioritizes GitHub primary button with domestic optimi
 
   // Hot-update to future version updates BOTH GitHub primary & domestic direct secondary
   const futureManifest = parseDownloadManifest({
-    version: "2.0.0",
+    version: "99.0.0",
     downloads: {
-      mac_arm64: "https://dl.vibepaw.app/releases/v2.0.0/VibePaw_2.0.0_aarch64.dmg",
-      mac_intel: "https://dl.vibepaw.app/releases/v2.0.0/VibePaw_2.0.0_x64.dmg",
-      windows_x64: "https://dl.vibepaw.app/releases/v2.0.0/VibePaw_2.0.0_x64-setup.exe",
+      mac_arm64: "https://dl.vibepaw.app/releases/v99.0.0/VibePaw_99.0.0_aarch64.dmg",
+      mac_intel: "https://dl.vibepaw.app/releases/v99.0.0/VibePaw_99.0.0_x64.dmg",
+      windows_x64: "https://dl.vibepaw.app/releases/v99.0.0/VibePaw_99.0.0_x64-setup.exe",
     },
   });
   const futurePlan = resolveDownloadPlan({ os: "macos", arch: "arm64", confidentArch: true }, futureManifest, "zh");
   assert.equal(
     futurePlan.href,
-    "https://github.com/Arongjun/VibePaw/releases/download/v2.0.0/VibePaw_2.0.0_aarch64.dmg",
+    "https://github.com/Arongjun/VibePaw/releases/download/v99.0.0/VibePaw_99.0.0_aarch64.dmg",
   );
   assert.equal(
     futurePlan.directHref,
-    "https://dl.vibepaw.app/releases/v2.0.0/VibePaw_2.0.0_aarch64.dmg",
+    "https://dl.vibepaw.app/releases/v99.0.0/VibePaw_99.0.0_aarch64.dmg",
   );
-  assert.equal(futurePlan.navLabel, "GitHub 下载 · v2.0.0");
+  assert.equal(futurePlan.navLabel, "GitHub 下载 · v99.0.0");
 
   // Mobile -> primary guides to #downloads, parallel secondary is GitHub Releases
   const mobileZh = resolveDownloadPlan({ os: "mobile", mobileKind: "ios", arch: "unknown", confidentArch: false }, null, "zh");

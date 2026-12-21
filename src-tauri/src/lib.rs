@@ -14,12 +14,19 @@ mod companion;
 mod cursor_theme;
 mod cursor_trail;
 
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn register_macos_listen_event_child() -> i32 {
+    input_mac::register_listen_event_child_entry()
+}
+
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
 pub fn restore_windows_cursors_for_uninstall(dispatch_child: bool) -> i32 {
     cursor_theme::uninstall_entry(dispatch_child)
 }
 pub mod custom_pets;
+mod hd_assets;
 mod hit;
 mod keys;
 pub mod mcp;
@@ -2534,6 +2541,7 @@ pub fn run() {
         .manage(PendingVibeCard::default())
         .manage(Arc::new(snow::SnowState::new()))
         .manage(Arc::new(companion::CompanionState::new()))
+        .manage(Arc::new(hd_assets::HdAssetsState::new()))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::build_plugin())
@@ -3295,6 +3303,10 @@ pub fn run() {
             close_settings_center,
             sync_settings_center_state,
             get_settings_center_state,
+            hd_assets::get_hd_assets_status,
+            hd_assets::ensure_hd_assets,
+            hd_assets::clear_hd_assets_cache,
+            hd_assets::read_hd_pet_asset,
             take_pending_main_actions,
             take_pending_pet_mcp_actions,
             dispatch_pet_menu_action,

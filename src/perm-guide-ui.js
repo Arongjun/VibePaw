@@ -212,9 +212,9 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
               [
                 { text: "Switch " },
                 { strong: "VibePaw" },
-                { text: " ON (if missing, click " },
-                { strong: "Open Finder" },
-                { text: " to drag it in) — activates automatically!" },
+                { text: ' ON (if missing, click ' },
+                { strong: '"+"' },
+                { text: " at bottom-left → Applications → VibePaw) — activates automatically!" },
               ],
             ]
           : [
@@ -227,12 +227,14 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
                 : [
                     { text: "升级后点下方" },
                     { strong: "「一键清理并去授权」" },
-                    { text: "一键清理旧记录并打开列表，无需手动点 − 删除。" },
+                    { text: "一键清理旧记录并重新登记，无需手动点 − 删除。" },
                   ],
               [
                 { text: "打开 " },
                 { strong: "VibePaw" },
-                { text: " 右侧开关（若未自动出现，可点右侧「打开访达」拖入一次）→ 授权后自动生效！" },
+                { text: " 右侧开关（若未出现，点列表左下角" },
+                { strong: "「+」" },
+                { text: "→ 应用程序 → 选 VibePaw）→ 自动生效！" },
               ],
             ],
       hint: cleanupFailed
@@ -240,17 +242,26 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
             tone: "amber",
             text:
               lang === "en"
-                ? 'Could not auto-clear the old record. If an old VibePaw exists, select it and click "−", then drag from Finder.'
-                : "未能自动清理旧记录；若列表中仍有旧 VibePaw，请先点左下角 − 删除，再点「打开访达」拖入。",
+                ? 'Could not auto-clear the old record. Select any old VibePaw and click "−", then click "+" at bottom-left to add VibePaw from Applications.'
+                : "未能自动清理旧记录；若列表中仍有旧 VibePaw，请先选中点左下角「−」删除，再点「+」从应用程序添加 VibePaw。",
             pulsing: false,
           }
-        : cleanedStaleEntry || openedSettings
+        : finderOpened
+          ? {
+              tone: "waiting",
+              text:
+                lang === "en"
+                  ? 'Revealed VibePaw in Finder — in Input Monitoring click "+" at bottom-left and choose VibePaw from this folder.'
+                  : "已在访达定位 VibePaw 所在目录；新版 macOS 不支持拖入列表，请点列表左下角「+」按该目录选择 VibePaw。",
+              pulsing: true,
+            }
+          : cleanedStaleEntry || openedSettings
           ? {
               tone: "waiting",
               text:
                 lang === "en"
                   ? "Listening for permission change — will auto-relaunch once enabled…"
-                  : "正在自动监测授权状态，打开开关后将自动重启生效…",
+                  : "正在自动监测授权状态，打开开关（或点左下角 + 添加）后将自动重启生效…",
               pulsing: true,
             }
           : {
@@ -279,7 +290,7 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
         disabled: false,
       },
       secondaryBtn: {
-        text: lang === "en" ? "Open Finder" : "打开访达",
+        text: lang === "en" ? "Show in Finder" : "查看应用位置",
         action: "finder",
         disabled: false,
       },
@@ -322,9 +333,9 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
             [
               { text: "Toggle " },
               { strong: "VibePaw" },
-              { text: " ON (if not listed, click " },
-              { strong: "Open Finder" },
-              { text: " to drag it in) — auto-activates once granted!" },
+              { text: ' ON (if not listed, click ' },
+              { strong: '"+"' },
+              { text: " at bottom-left → Applications → VibePaw) — auto-activates once granted!" },
             ],
           ]
         : [
@@ -338,7 +349,9 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
             [
               { text: "打开 " },
               { strong: "VibePaw" },
-              { text: " 右侧开关（如列表中未自动出现，可点右侧「打开访达」拖入一次）→ 授权后自动生效！" },
+              { text: " 右侧开关（若未出现，点列表左下角" },
+              { strong: "「+」" },
+              { text: "→ 应用程序 → 选 VibePaw）→ 自动生效！" },
             ],
           ],
     hint: cleanupFailed
@@ -346,26 +359,26 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
           tone: "amber",
           text:
             lang === "en"
-              ? 'Could not auto-clear old entries. If an old VibePaw exists, remove it with "−" and drag VibePaw from Finder.'
-              : "未能自动清理旧记录；若列表中已有旧 VibePaw，请先点左下角 − 删除，再点「打开访达」拖入。",
+              ? 'Could not auto-clear old entries. Select any old VibePaw and click "−", then click "+" at bottom-left to add VibePaw from Applications.'
+              : "未能自动清理旧记录；若列表中已有旧 VibePaw，请先点左下角「−」删除，再点「+」从应用程序添加 VibePaw。",
           pulsing: false,
         }
-      : openedSettings
+      : finderOpened
         ? {
             tone: "waiting",
             text:
               lang === "en"
-                ? "Waiting for Input Monitoring switch — will activate automatically once enabled…"
-                : "正在自动监测授权状态，在系统设置打开开关后将自动生效…",
+                ? 'Revealed VibePaw in Finder — in Input Monitoring click "+" at bottom-left and select VibePaw from this folder.'
+                : "已在访达定位 VibePaw 所在目录；新版 macOS 不支持拖入列表，请点列表左下角「+」按该目录选择 VibePaw。",
             pulsing: true,
           }
-        : finderOpened
+        : openedSettings
           ? {
               tone: "waiting",
               text:
                 lang === "en"
-                  ? "Finder opened with VibePaw selected — drag it into the list and toggle ON."
-                  : "已打开访达并高亮 VibePaw，拖入列表并打开开关即可自动生效…",
+                  ? "Waiting for Input Monitoring switch — will activate automatically once enabled…"
+                  : "正在自动监测授权状态，打开开关（或点左下角 + 添加）后将自动生效…",
               pulsing: true,
             }
           : {
@@ -390,7 +403,7 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
       disabled: false,
     },
     secondaryBtn: {
-      text: lang === "en" ? "Open Finder" : "打开访达",
+      text: lang === "en" ? "Show in Finder" : "查看应用位置",
       action: "finder",
       disabled: false,
     },

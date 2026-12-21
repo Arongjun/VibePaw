@@ -64,18 +64,22 @@ test("2D/3D 角色管线严格分区，且小黑 2D 精灵资产清单完整无�
   const rig = JSON.parse(fs.readFileSync(path.join(assetDir, "rig.json"), "utf8"));
   const anim = JSON.parse(fs.readFileSync(path.join(assetDir, "anim.json"), "utf8"));
   const stow = JSON.parse(fs.readFileSync(path.join(assetDir, "stow.json"), "utf8"));
+  const hdPack = JSON.parse(fs.readFileSync(path.join(assetDir, "hd-pack.json"), "utf8"));
+  const hdSet = new Set(hdPack.files);
+  assert.equal(hdSet.size, 35, "35 张 100% 原始无损大图归入高清扩展包");
   assert.ok(rig.cat_sit && rig.cat_sit.eyes.length === 2);
   assert.ok(fs.existsSync(path.join(assetDir, "cat_sit.png")));
   assert.ok(fs.existsSync(path.join(assetDir, "cat_sit_blank.png")));
   assert.ok(fs.existsSync(path.join(assetDir, "kbd65.png")));
 
-  // 核心动作剪辑与收起/展开逐帧图全部真实存在于磁盘
+  // 核心动作剪辑要么随包内置于磁盘，要么登记在 SHA-256 校验的高清扩展包清单中，零遗漏
   for (const clip of ["body_smile", "surprise_body", "body_tilt", "body_yawn", "body_hum", "body_wind", "sleep_in", "wake", "eat", "eat_end", "body_hxout", "body_hxin"]) {
     const frames = compileAnimClip(anim, clip);
     assert.ok(Array.isArray(frames) && frames.length > 0, `clip ${clip} compiles`);
     for (const f of frames) {
       const sh = anim.sheets[f.sheet];
-      assert.ok(sh && fs.existsSync(path.join(assetDir, sh.file)), `missing sheet ${sh?.file} for ${clip}`);
+      const available = sh && (fs.existsSync(path.join(assetDir, sh.file)) || hdSet.has(sh.file));
+      assert.ok(available, `missing sheet ${sh?.file} for ${clip}`);
     }
   }
   for (const branch of ["A", "B"]) {
@@ -126,6 +130,14 @@ test("2D 小黑支持收成球防连点、撸猫手充能弹小黑球与全套�
 test("拎绳拖拽、划水 360° 出场、散步奔跑、和弦砸键、全 15 张高阶图集与大设置中心完整接入", () => {
   const assetDir = path.join(ROOT, "src/assets/pets/xiaohei");
   const anim = JSON.parse(fs.readFileSync(path.join(assetDir, "anim.json"), "utf8"));
+  const hdPack = JSON.parse(fs.readFileSync(path.join(assetDir, "hd-pack.json"), "utf8"));
+  const hdSet = new Set(hdPack.files);
+  const rustHdSrc = fs.readFileSync(path.join(ROOT, "src-tauri/src/hd_assets.rs"), "utf8");
+  assert.ok(rustHdSrc.includes(hdPack.archiveSha256), "Rust 编译期硬编码整包 SHA-256 与 hd-pack.json 一致");
+  for (const rel of hdPack.files) {
+    assert.equal(fs.existsSync(path.join(assetDir, rel)), false, `${rel} 已剥离出主安装包`);
+    assert.ok(rustHdSrc.includes(`"${rel}"`), `Rust 白名单包含 ${rel}`);
+  }
   for (const shKey of [
     "lift_W", "lift_S1", "lift_S2", "lift_S3", "lift_S4", "lift_L", "lift_D",
     "boot_swim", "body_tea_a", "body_tea_b", "body_tea_c", "body_lookback",
@@ -134,7 +146,8 @@ test("拎绳拖拽、划水 360° 出场、散步奔跑、和弦砸键、全 15 
     "qbubble", "face", "eyelid", "type_chord", "type_tv_heads",
   ]) {
     const sh = anim.sheets[shKey];
-    assert.ok(sh && fs.existsSync(path.join(assetDir, sh.file)), `missing anim sheet ${shKey}`);
+    const available = sh && (fs.existsSync(path.join(assetDir, sh.file)) || hdSet.has(sh.file));
+    assert.ok(available, `missing anim sheet ${shKey}`);
   }
   for (const clip of ["body_tea", "body_lookback", "body_earflickL", "body_peek", "body_back", "walk_start", "walk_loop", "walk_stop", "run_start", "run", "run_stop"]) {
     const frames = compileAnimClip(anim, clip);

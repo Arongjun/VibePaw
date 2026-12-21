@@ -637,10 +637,82 @@ pub fn get_input_monitoring_status() -> InputMonitoringStatus {
     }
 }
 
+/// 短生命周期独立子进程入口（`VibePaw --register-listen-event`）：
+/// macOS `SkyLight` / `IOKit` 对同一进程 PID 的 `CGRequestListenEventAccess()` 有单次缓存，
+/// 当主进程在清理旧版失效 TCC 记录后原位再次请求时，系统会因同 PID 缓存而跳过登记，导致应用不出现在「输入监控」列表中。
+/// 通过全新 PID 的签名子进程发起一次干净的 `CGRequestListenEventAccess` + `ListenOnly` tap 探测，
+/// 可强制 `tccd` 将当前版本签名登记回「输入监控」列表，随后 80ms 内静默退出。
+pub fn register_listen_event_child_entry() -> i32 {
+    if unsafe { CGPreflightListenEventAccess() } {
+        return 0;
+    }
+    unsafe {
+        CGRequestListenEventAccess();
+    }
+    let _tap = CGEventTap::new(
+        CGEventTapLocation::HID,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::ListenOnly,
+        vec![CGEventType::KeyDown],
+        |_proxy, _etype, _event| None,
+    );
+    std::thread::sleep(Duration::from_millis(80));
+    0
+}
+
+/// 拉起全新 PID 短子进程向 macOS `tccd` 重新登记当前二进制的 `ListenEvent` 条目（带 1.5s 硬超时防挂起）。
+fn spawn_fresh_listen_event_registration_probe() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Ok(mut child) = Command::new(exe)
+        .arg("--register-listen-event")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = Instant::now() + Duration::from_millis(1_500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+}
+
+/// 在清理失效记录后重建主进程内的 CGEventTap，丢弃清理前创建的旧失效端口。
+fn restart_tap_after_cleanup() {
+    if TAP_RUNNING.load(Ordering::SeqCst) {
+        TAP_RESTART_PENDING.store(true, Ordering::SeqCst);
+        if let Ok(guard) = TAP_RUNLOOP.lock() {
+            if let Some(rl_addr) = *guard {
+                unsafe { CFRunLoopStop(rl_addr as *const std::ffi::c_void) };
+            }
+        }
+    } else {
+        try_start_tap();
+    }
+}
+
 /// 零成本 macOS 输入监控一键授权流程（严格仅在用户显式点击去授权 CTA 时触发）：
 /// 1. 黄金守卫：若已授权直接返回，绝不调用 tccutil；
 /// 2. 通过全局共享锁 `TCC_RESET_LOCK` 串行化清理，锁内二次核验 `!is_trusted()`，彻底杜绝并发竞态；
-/// 3. 清理后复检权限状态；仍未授权时调用 `CGRequestListenEventAccess()` 触发系统登记，并打开「系统设置 → 隐私与安全性 → 输入监控」。
+/// 3. 清理后复检权限状态；仍未授权时拉起全新 PID 子进程突破同进程缓存将新版 VibePaw 重新登记回列表，并打开「系统设置 → 隐私与安全性 → 输入监控」。
 pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
     if is_trusted() {
         return get_input_monitoring_status();
@@ -657,6 +729,8 @@ pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
     unsafe {
         CGRequestListenEventAccess();
     }
+    spawn_fresh_listen_event_registration_probe();
+    restart_tap_after_cleanup();
     let (program, args) = open_privacy_settings_command_spec();
     let _ = Command::new(program).args(args).spawn();
     get_input_monitoring_status()
@@ -714,6 +788,7 @@ pub fn open_privacy_settings() {
         unsafe {
             CGRequestListenEventAccess();
         }
+        spawn_fresh_listen_event_registration_probe();
     }
     let (program, args) = open_privacy_settings_command_spec();
     let _ = Command::new(program).args(args).spawn();

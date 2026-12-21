@@ -45,7 +45,7 @@ test("first-time install state shows warm 2-step guide with Finder fallback and 
   assert.equal(vm.primaryBtn.tone, "tangerine");
   assert.equal(vm.primaryBtn.text, "一键清理并去授权");
   assert.equal(vm.secondaryBtn?.action, "finder");
-  assert.equal(vm.secondaryBtn?.text, "打开访达");
+  assert.equal(vm.secondaryBtn?.text, "查看应用位置");
 });
 
 test("post-update state shows pre-click upgrade prompt without claiming cleaned, and only shows sage badge after CTA cleans", () => {
@@ -124,7 +124,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.equal(afterClickEn.mode, "post_update");
   assert.equal(afterClickEn.badge?.tone, "sage");
   assert.match(afterClickEn.badge?.text || "", /auto-cleared/i);
-  assert.equal(afterClickEn.secondaryBtn?.text, "Open Finder");
+  assert.equal(afterClickEn.secondaryBtn?.text, "Show in Finder");
 });
 
 test("cleanup failure gracefully shows amber manual fallback hint", () => {
@@ -142,7 +142,7 @@ test("cleanup failure gracefully shows amber manual fallback hint", () => {
   assert.equal(vm.mode, "post_update");
   assert.equal(vm.hint.tone, "amber");
   assert.match(vm.hint.text, /未能自动清理旧记录/);
-  assert.match(vm.hint.text, /打开访达/);
+  assert.match(vm.hint.text, /「\+」/);
   assert.equal(vm.primaryBtn.text, "再次打开设置");
   assert.equal(vm.primaryBtn.action, "open-settings");
 });

@@ -57,6 +57,12 @@ export class Sprite2DAssetPack {
     this.pinned = new Set();
     this.lastUsedAt = new Map();
     this.failed = new Set();
+    this.hdFiles = new Set();
+    this.hdReady = false;
+    this._hdLoading = new Set();
+    this._blobUrls = new Map();
+    this._hdUnlisten = null;
+    this._lastHdSyncAt = -1e9;
     this.ready = false;
     this.unavailable = false;
     this._booting = null;
@@ -92,18 +98,26 @@ export class Sprite2DAssetPack {
       this._fetchJson("anim.json"),
       this._fetchJson("stow.json").catch(() => null),
       this._fetchJson("kbd65_keys.json").catch(() => null),
+      this._fetchJson("hd-pack.json").catch(() => null),
     ])
-      .then(([rig, anim, stow, kbdKeys]) => {
+      .then(([rig, anim, stow, kbdKeys, hdPack]) => {
         this.rig = rig;
         this.anim = anim;
         this.stow = stow;
         this.kbdKeys = kbdKeys;
+        this.hdFiles.clear();
+        if (Array.isArray(hdPack?.files)) {
+          for (const rel of hdPack.files) {
+            if (typeof rel === "string" && rel) this.hdFiles.add(rel);
+          }
+        }
         this.kbdKeyMap.clear();
         if (Array.isArray(kbdKeys?.keys)) {
           for (const item of kbdKeys.keys) {
             if (item?.id) this.kbdKeyMap.set(String(item.id).toUpperCase(), item);
           }
         }
+        this._initHdBridge();
         this.ready = true;
         for (const rel of preloadImages) {
           this.pinned.add(rel);
@@ -118,6 +132,111 @@ export class Sprite2DAssetPack {
     return this._booting;
   }
 
+  _tauriInvoke() {
+    return typeof window !== "undefined" ? window.__TAURI__?.core?.invoke : null;
+  }
+
+  _revokeBlob(relPath) {
+    const u = this._blobUrls.get(relPath);
+    if (u) {
+      this._blobUrls.delete(relPath);
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+  }
+
+  _triggerHdSync() {
+    const invoke = this._tauriInvoke();
+    if (typeof invoke !== "function" || this.hdFiles.size === 0 || this.hdReady) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now - this._lastHdSyncAt < 30000) return;
+    this._lastHdSyncAt = now;
+    invoke("ensure_hd_assets")
+      .then((st) => {
+        if (st?.state === "ready") {
+          this.hdReady = true;
+          for (const rel of this.hdFiles) this.failed.delete(rel);
+        }
+      })
+      .catch(() => {});
+  }
+
+  _initHdBridge() {
+    if (this.hdFiles.size === 0 || typeof window === "undefined") return;
+    const listen = window.__TAURI__?.event?.listen;
+    if (typeof listen === "function" && !this._hdUnlisten) {
+      listen("hd-assets-status", (ev) => {
+        const st = ev?.payload?.state;
+        if (st === "ready") {
+          this.hdReady = true;
+          for (const rel of this.hdFiles) this.failed.delete(rel);
+        } else if (st === "idle") {
+          this.hdReady = false;
+          for (const rel of this.hdFiles) {
+            const img = this.images.get(rel);
+            if (img) {
+              try { img.src = ""; } catch {}
+              this.images.delete(rel);
+              this.lastUsedAt.delete(rel);
+            }
+            this._revokeBlob(rel);
+            this.failed.delete(rel);
+          }
+        }
+      })
+        .then((unlisten) => {
+          this._hdUnlisten = unlisten;
+        })
+        .catch(() => {});
+    }
+    this._triggerHdSync();
+  }
+
+  _loadHdImageFromCache(relPath, now) {
+    const invoke = this._tauriInvoke();
+    if (typeof invoke !== "function") return null;
+    if (!this.hdReady) {
+      this._triggerHdSync();
+      return null;
+    }
+    if (this._hdLoading.has(relPath) || this.failed.has(relPath)) return null;
+    this._hdLoading.add(relPath);
+    invoke("read_hd_pet_asset", { relPath })
+      .then((raw) => {
+        const bytes =
+          raw instanceof ArrayBuffer
+            ? new Uint8Array(raw)
+            : raw instanceof Uint8Array
+              ? raw
+              : Array.isArray(raw)
+                ? new Uint8Array(raw)
+                : null;
+        if (!bytes || bytes.byteLength === 0) throw new Error("empty hd asset");
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+        this._revokeBlob(relPath);
+        this._blobUrls.set(relPath, blobUrl);
+        const img = new Image();
+        img.decoding = "async";
+        img._isBlank = String(relPath).includes("_blank");
+        img.onload = () => {
+          this._hdLoading.delete(relPath);
+        };
+        img.onerror = () => {
+          this._hdLoading.delete(relPath);
+          this.failed.add(relPath);
+          this.images.delete(relPath);
+          this.lastUsedAt.delete(relPath);
+          this._revokeBlob(relPath);
+        };
+        img.src = blobUrl;
+        this.images.set(relPath, img);
+        this.lastUsedAt.set(relPath, typeof performance !== "undefined" ? performance.now() : Date.now());
+      })
+      .catch(() => {
+        this._hdLoading.delete(relPath);
+      });
+    return null;
+  }
+
   /** 请求一张图集；若已加载完成立即返回 HTMLImageElement，否则触发异步加载并返回 null。 */
   requestImage(relPath) {
     if (!relPath || this.unavailable || !this.canLoadInEnv()) return null;
@@ -126,6 +245,9 @@ export class Sprite2DAssetPack {
     if (cached) {
       this.lastUsedAt.set(relPath, now);
       return cached.complete && cached.naturalWidth > 0 ? cached : null;
+    }
+    if (this.hdFiles.has(relPath)) {
+      return this._loadHdImageFromCache(relPath, now);
     }
     if (this.failed.has(relPath)) return null;
     const img = new Image();
@@ -154,6 +276,7 @@ export class Sprite2DAssetPack {
       const last = this.lastUsedAt.get(rel) ?? 0;
       if (ts - last >= idleMs) {
         try { img.src = ""; } catch {}
+        this._revokeBlob(rel);
         this.images.delete(rel);
         this.lastUsedAt.delete(rel);
       } else {
@@ -168,6 +291,7 @@ export class Sprite2DAssetPack {
         const img = this.images.get(rel);
         if (img) {
           try { img.src = ""; } catch {}
+          this._revokeBlob(rel);
           this.images.delete(rel);
           this.lastUsedAt.delete(rel);
         }
@@ -176,9 +300,17 @@ export class Sprite2DAssetPack {
   }
 
   dispose() {
+    if (typeof this._hdUnlisten === "function") {
+      try { this._hdUnlisten(); } catch {}
+      this._hdUnlisten = null;
+    }
     for (const img of this.images.values()) {
       try { img.src = ""; } catch {}
     }
+    for (const rel of [...this._blobUrls.keys()]) {
+      this._revokeBlob(rel);
+    }
+    this._hdLoading.clear();
     this.images.clear();
     this.pinned.clear();
     this.lastUsedAt.clear();
