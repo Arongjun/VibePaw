@@ -779,6 +779,10 @@ export function computeVibeAchievements({
     coffees,
     cacheSavedUsd,
     cacheHitPct,
+    totalTokens: safeTotal,
+    inputTokens: safeInput,
+    cacheTokens: safeCache,
+    outputTokens: safeOut,
     leverage,
     perspectives,
     activeIndex: normalizedIdx,
@@ -829,9 +833,21 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
       keys > 0
         ? `手敲 ${keys.toLocaleString()} 键（约 ${ach.handWordsText}）撬动`
         : "今日协同撬动";
+    const toolsList = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
+    const toolSummary = toolsList.length
+      ? ` ｜ 引擎：${toolsList
+          .slice(0, 3)
+          .map((t) => {
+            const pct = totalTokens > 0 ? Math.max(1, Math.round(((Number(t.total_tokens) || 0) / totalTokens) * 100)) : 0;
+            return `${getEditorialToolLabel(t)} ${formatTokens(t.total_tokens)}(${pct}%)`;
+          })
+          .join(" · ")}`
+      : "";
+    const catLine = `分类明细：输入 ${formatTokens(ach.inputTokens)} · 缓存 ${formatTokens(ach.cacheTokens)}(${ach.cacheHitPct}%) · 输出 ${formatTokens(ach.outputTokens)}${toolSummary}`;
     return (
       `今日 Vibe Coding 战报 🐾【${ach.badge}】\n` +
       `${handPart} ${formatTokens(totalTokens)} Token（${ach.headlineFull}），换来 ${parts.join(" · ")}！\n` +
+      `${catLine}\n` +
       `开源 3D 桌面键鼠宠 VibePaw：https://vibepaw.app`
     );
   }
@@ -1178,6 +1194,33 @@ const SKIN_CARD_THEME = {
       ink3: "#7c756b",
     },
   },
+  xiaohei2d: {
+    edition: "NO.03 · LUO XIAOHEI",
+    cnName: "小黑 · 2D",
+    enName: "Luo Xiaohei 2D",
+    dark: {
+      mat: "#0a0f0d",
+      sheet: "#111815",
+      stageA: "#1c2d25",
+      stageB: "#0e1512",
+      accent: "#52c98d",
+      glow: "#f5e29e",
+      ink1: "#f4faf6",
+      ink2: "#cce0d4",
+      ink3: "#86a192",
+    },
+    light: {
+      mat: "#e4ede7",
+      sheet: "#f6faf7",
+      stageA: "#ffffff",
+      stageB: "#e8f3ec",
+      accent: "#1e6b4a",
+      glow: "#6ed19d",
+      ink1: "#1c2922",
+      ink2: "#3b5246",
+      ink3: "#6b8276",
+    },
+  },
   naiwa: {
     edition: "NO.04 · SANTA NAIWA",
     cnName: "圣诞奶蛙",
@@ -1440,7 +1483,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "1.9.10",
+  appVersion = "2.0.0",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {
@@ -1461,6 +1504,8 @@ export function renderVibeCardDataUrl({
   const cacheTokens = Number(aiUsage?.cache_tokens) || 0;
   const aiTurns = Math.max(Number(aiUsage?.total_turns) || 0, stats?.aiTotal || 0);
   const tools = Array.isArray(aiUsage?.tools) ? aiUsage.tools : [];
+  const models = Array.isArray(aiUsage?.models) ? aiUsage.models : [];
+  const topModelName = models[0]?.model ? String(models[0].model) : "";
   const topToolName = tools[0]?.name || stats?.topAi || (tools[0] ? getEditorialToolLabel(tools[0]) : "待触发");
   const keys = stats?.keys || 0;
 
@@ -1777,7 +1822,7 @@ export function renderVibeCardDataUrl({
     c.fillStyle = pal.ink3;
     c.fillText(
       totalTokens > 0
-        ? `输出 ${formatTokens(outputTokens)}${ach.aiOutputChars > 0 ? `（写 ≈ ${ach.aiWordsCompact}）` : ""} · 缓存 ${ach.cacheHitPct}% 复用`
+        ? `入 ${formatTokens(ach.inputTokens)} · 缓 ${formatTokens(ach.cacheTokens)}(${ach.cacheHitPct}%) · 出 ${formatTokens(ach.outputTokens)}`
         : "使用 Claude / Codex / Antigravity / Orca 自动统计",
       rx,
       numTop + 82,
@@ -1914,21 +1959,22 @@ export function renderVibeCardDataUrl({
   c.lineTo(rx + rw, rule3Y);
   c.stroke();
 
-  // 4) 极简 AI 引擎分布条（无多余圆角盒子，配色与卡片浑然一体）
+  // 4) 极简 AI 引擎与 Token 分类汇总条（无多余圆角盒子，配色与卡片浑然一体）
   const barTop = rule3Y + 20;
   c.textAlign = "left";
   c.font = `600 11.5px ${SANS}`;
   c.fillStyle = pal.ink2;
-  c.fillText("AI 引擎分布", rx, barTop);
+  c.fillText("AI 引擎与分类汇总", rx, barTop);
 
   c.textAlign = "right";
-  c.font = `500 11px ${SANS}`;
+  c.font = `500 10.5px ${SANS}`;
   c.fillStyle = pal.ink3;
-  c.fillText(
-    tools.length ? `主力 ${topToolName} · 100% 本地统计` : "自动探测 10+ 本机 AI 助手 · 零上传",
-    rx + rw,
-    barTop,
-  );
+  const inShare = totalTokens > 0 ? Math.round((ach.inputTokens / totalTokens) * 100) : 0;
+  const outShare = totalTokens > 0 ? Math.max(ach.outputTokens > 0 ? 1 : 0, 100 - inShare - ach.cacheHitPct) : 0;
+  const topMeta = tools.length
+    ? `入 ${inShare}% · 缓 ${ach.cacheHitPct}% · 出 ${outShare}%${topModelName ? ` · ${topModelName}` : ` · 主力 ${topToolName}`}`
+    : "自动探测 10+ 本机 AI 助手 · 零上传";
+  c.fillText(topMeta, rx + rw, barTop, rw - 118);
 
   const trackY = barTop + 16;
   const trackH = 7;

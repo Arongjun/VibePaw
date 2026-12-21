@@ -7,6 +7,7 @@ mod ai_monitor;
 mod ai_quota;
 mod autostart;
 pub mod bridge;
+mod companion;
 // Windows shares the macOS cursor payload schema but never reads PNG strips
 // or Core Graphics constants. The test target also exercises frame_count.
 #[cfg_attr(target_os = "windows", expect(dead_code))]
@@ -62,6 +63,175 @@ use tauri::{Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder, Window
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use updater::PendingUpdate;
 
+#[cfg(target_os = "macos")]
+use snow_platform_mac as native_platform;
+#[cfg(target_os = "windows")]
+use snow_platform_win as native_platform;
+
+/// 全屏看视频自动隐藏（免打扰）：默认开启；录屏始终允许采集（NSWindowSharingReadOnly = 1）。
+/// 用户可随时在菜单栏托盘或设置中心手动关闭，关闭后连全屏视频/全屏录屏也可让桌宠与小黑球全程出镜。
+static HIDE_ON_FULLSCREEN: AtomicBool = AtomicBool::new(true);
+static MAIN_HIDDEN_BY_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn hide_on_fullscreen_enabled() -> bool {
+    HIDE_ON_FULLSCREEN.load(Ordering::Acquire)
+}
+
+fn apply_window_fullscreen_policy_on_main(win: &tauri::WebviewWindow, avoid_fullscreen: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(raw) = snow::native_handle(win) {
+            let _ = native_platform::set_collection_behavior(
+                raw,
+                native_platform::collection_behavior(avoid_fullscreen),
+            );
+            // 录屏软件（QuickTime / OBS / Screen Studio / macOS 录屏）始终可录制桌宠
+            let _ = native_platform::set_sharing_type(raw, native_platform::sharing_type(false));
+            if !avoid_fullscreen {
+                let _ = native_platform::set_window_level(
+                    raw,
+                    native_platform::overlay_level() as isize + 1,
+                );
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = avoid_fullscreen;
+        if let Ok(raw) = snow::native_handle(win) {
+            let _ = native_platform::configure_transparent_popup(raw);
+            // Windows 录屏/OBS 采集始终允许捕获桌宠与菜单（WDA_NONE）
+            let _ = native_platform::set_capture_exclusion(raw, false);
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (win, avoid_fullscreen);
+    }
+}
+
+fn set_main_visible_no_activate(win: &tauri::WebviewWindow, visible: bool) {
+    if let Ok(raw) = snow::native_handle(win) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = native_platform::set_overlay_visible(raw, visible);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = native_platform::set_window_visible_no_activate(raw, visible);
+        }
+    }
+}
+
+fn apply_main_fullscreen_hidden(app: &tauri::AppHandle, hidden: bool) {
+    MAIN_HIDDEN_BY_FULLSCREEN.store(hidden, Ordering::Release);
+    hit::set_fullscreen_hidden(app, hidden);
+    let h = app.clone();
+    let avoid_fs = hide_on_fullscreen_enabled();
+    let _ = app.run_on_main_thread(move || {
+        if hidden {
+            if let Some(fan) = h.get_webview_window("pet-fan") {
+                let _ = fan.hide();
+                let _ = h.emit_to("main", "pet-fan-closed", true);
+            }
+            if let Some(menu) = h.get_webview_window("pet-menu") {
+                let _ = menu.hide();
+                let _ = h.emit_to("main", "pet-menu-closed", true);
+            }
+            if let Some(main_win) = h.get_webview_window("main") {
+                set_main_visible_no_activate(&main_win, false);
+            }
+        } else if let Some(main_win) = h.get_webview_window("main") {
+            apply_window_fullscreen_policy_on_main(&main_win, avoid_fs);
+            set_main_visible_no_activate(&main_win, true);
+            hit::refresh(&h);
+            companion::raise_pet_siblings_on_main(&h);
+        }
+    });
+    let _ = app.emit_to("main", "pet-fullscreen-hidden", hidden);
+}
+
+fn apply_fullscreen_policy_now(app: tauri::AppHandle, avoid_fullscreen: bool) {
+    std::thread::spawn(move || {
+        let screen_is_fs = snow::resolve_host(&app, None)
+            .map(|host| native_platform::capture(&host).fullscreen)
+            .unwrap_or(false);
+        let should_hide_main = avoid_fullscreen && screen_is_fs;
+
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for label in ["main", "pet-fan", "pet-menu"] {
+                if let Some(win) = h.get_webview_window(label) {
+                    apply_window_fullscreen_policy_on_main(&win, avoid_fullscreen);
+                }
+            }
+        });
+
+        // 无论是否已隐藏，关闭免打扰时都主动确保主宠恢复可见并置顶到当前全屏空间
+        if should_hide_main || MAIN_HIDDEN_BY_FULLSCREEN.load(Ordering::Acquire) || !avoid_fullscreen
+        {
+            apply_main_fullscreen_hidden(&app, should_hide_main);
+        }
+        companion::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
+    });
+}
+
+fn set_hide_on_fullscreen_inner(app: &tauri::AppHandle, enabled: bool, notify_main: bool) {
+    HIDE_ON_FULLSCREEN.store(enabled, Ordering::Release);
+    if let Some(ui) = app.try_state::<TrayUi>() {
+        let _ = ui.hide_fullscreen.set_checked(enabled);
+    }
+    apply_fullscreen_policy_now(app.clone(), enabled);
+    if notify_main {
+        let _ = app.emit_to("main", "hide-fullscreen-changed", enabled);
+    }
+}
+
+#[tauri::command]
+fn set_hide_on_fullscreen(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    enabled: bool,
+) -> Result<bool, String> {
+    require_main_window(window.label(), "set_hide_on_fullscreen")?;
+    set_hide_on_fullscreen_inner(&app, enabled, false);
+    Ok(enabled)
+}
+
+/// 复用小黑球陪伴层已采集的屏幕全屏样本，消除双线程重复调用 CGWindowListCopyWindowInfo / EnumWindows。
+pub(crate) fn sync_fullscreen_from_sample(app: &tauri::AppHandle, screen_is_fs: bool) {
+    let should_hide = hide_on_fullscreen_enabled() && screen_is_fs;
+    if should_hide != MAIN_HIDDEN_BY_FULLSCREEN.load(Ordering::Acquire) {
+        apply_main_fullscreen_hidden(app, should_hide);
+    }
+}
+
+/// 轻量全屏检测守护：陪伴层开启时直接复用其 480ms 采样零重复系统调用；未开启时才低频独立检测。
+fn spawn_fullscreen_guard(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut last_host: Option<snow::BoundDisplay> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(650));
+            if !hide_on_fullscreen_enabled() {
+                if MAIN_HIDDEN_BY_FULLSCREEN.load(Ordering::Acquire) {
+                    apply_main_fullscreen_hidden(&app, false);
+                }
+                continue;
+            }
+            if companion::is_overlay_active(&app) {
+                continue;
+            }
+            let host = snow::resolve_host(&app, last_host.as_ref()).or_else(|| last_host.clone());
+            let Some(host) = host else {
+                continue;
+            };
+            last_host = Some(host.clone());
+            let fs = native_platform::capture(&host).fullscreen;
+            sync_fullscreen_from_sample(&app, fs);
+        }
+    });
+}
+
 // Constructed once in setup. Native menu calls may block on the main thread,
 // so keep the immutable handles in Tauri state without an application lock.
 struct TrayUi {
@@ -70,6 +240,7 @@ struct TrayUi {
     scales: Vec<(f64, CheckMenuItem<Wry>)>,
     keyboard: CheckMenuItem<Wry>,
     privacy: CheckMenuItem<Wry>,
+    hide_fullscreen: CheckMenuItem<Wry>,
     sfx: CheckMenuItem<Wry>,
     peek: CheckMenuItem<Wry>,
     lock: CheckMenuItem<Wry>,
@@ -312,6 +483,8 @@ fn show_vibe_card_window(app: &tauri::AppHandle, payload: VibeCardPayload) -> Re
     if let Some(win) = app.get_webview_window("vibe-card") {
         let _ = win.unminimize();
         snow::prepare_sibling(app, &win);
+        apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+        companion::raise_pet_siblings_on_main(app);
         let _ = win.show();
         let _ = win.center();
         let _ = win.set_focus();
@@ -538,6 +711,24 @@ static PET_MENU_EPOCH: AtomicU64 = AtomicU64::new(0);
 static PET_MENU_RETIRING: AtomicBool = AtomicBool::new(false);
 const PET_MENU_WARM_SECS: u64 = 10;
 
+static PET_FAN_STATE: LazyLock<Mutex<serde_json::Value>> =
+    LazyLock::new(|| Mutex::new(serde_json::json!({})));
+static PET_FAN_OPENED_AT: AtomicU64 = AtomicU64::new(0);
+static PET_FAN_BUILDING: AtomicBool = AtomicBool::new(false);
+static PET_FAN_EPOCH: AtomicU64 = AtomicU64::new(0);
+const PET_FAN_WARM_SECS: u64 = 15;
+
+const SETTINGS_CENTER_W: f64 = 960.0;
+const SETTINGS_CENTER_H: f64 = 650.0;
+const SETTINGS_CENTER_MIN_W: f64 = 780.0;
+const SETTINGS_CENTER_MIN_H: f64 = 520.0;
+static SETTINGS_CENTER_STATE: LazyLock<Mutex<serde_json::Value>> =
+    LazyLock::new(|| Mutex::new(serde_json::json!({})));
+static SETTINGS_CENTER_BUILDING: AtomicBool = AtomicBool::new(false);
+static SETTINGS_CENTER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static SETTINGS_CENTER_EPOCH: AtomicU64 = AtomicU64::new(0);
+const SETTINGS_CENTER_WARM_SECS: u64 = 25;
+
 /// High-P1 安全边界：所有发往 `main` 窗口的指令（托盘 / 菜单 / 本地桥 / Agent 桥）一律先入
 /// Rust 侧受 `Mutex` 保护的有界一次性待取队列，事件广播只携带纯唤醒信号（零 payload、零秘密）。
 const MAX_PENDING_ACTIONS: usize = 64;
@@ -665,6 +856,8 @@ fn show_permission_guide(app: &tauri::AppHandle) -> Result<(), String> {
             let _ = win.set_position(tauri::PhysicalPosition::new(p.phys_x, p.phys_y));
         }
         snow::prepare_sibling(app, &win);
+        apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+        companion::raise_pet_siblings_on_main(app);
         let _ = win.show();
         let _ = win.emit(
             "perm-guide-visibility",
@@ -789,6 +982,8 @@ fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Re
         let _ = win.emit("pet-menu-state", &state);
         let _ = win.emit("pet-menu-opened", true);
         snow::prepare_sibling(app, &win);
+        apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+        companion::raise_pet_siblings_on_main(app);
         let _ = win.show();
         let _ = win.set_focus();
         PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
@@ -848,6 +1043,8 @@ fn open_pet_menu_on_main(app: &tauri::AppHandle, state: serde_json::Value) -> Re
     });
     PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
     snow::prepare_sibling(app, &win);
+    apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+    companion::raise_pet_siblings_on_main(app);
     let _ = win.show();
     let _ = win.set_focus();
     PET_MENU_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
@@ -927,6 +1124,339 @@ fn get_pet_menu_state() -> serde_json::Value {
         .unwrap_or_else(|_| serde_json::json!({}))
 }
 
+#[tauri::command]
+async fn open_pet_fan(app: tauri::AppHandle, state: serde_json::Value) -> Result<(), String> {
+    snow::on_main(&app, move |app| open_pet_fan_on_main(app, state)).await?
+}
+
+fn open_pet_fan_on_main(
+    app: &tauri::AppHandle,
+    mut state: serde_json::Value,
+) -> Result<(), String> {
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "missing main window for pet-fan".to_string())?;
+    let scale = main_win.scale_factor().unwrap_or(1.0).max(1.0);
+    let pos = main_win.outer_position().map_err(|e| e.to_string())?;
+    let size = main_win.outer_size().map_err(|e| e.to_string())?;
+    let main_lx = pos.x as f64 / scale;
+    let main_ly = pos.y as f64 / scale;
+    let main_lw = size.width as f64 / scale;
+    let main_lh = size.height as f64 / scale;
+
+    let mon = main_win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| main_win.primary_monitor().ok().flatten());
+    let (work_x, work_y, work_w, work_h) = if let Some(m) = mon {
+        let wa = m.work_area();
+        (
+            wa.position.x as f64 / scale,
+            wa.position.y as f64 / scale,
+            wa.size.width as f64 / scale,
+            wa.size.height as f64 / scale,
+        )
+    } else {
+        (0.0, 0.0, 1440.0, 900.0)
+    };
+
+    let cat_cx_local = state
+        .get("catLocalCx")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .unwrap_or(main_lw * 0.5);
+    let cat_cy_local = state
+        .get("catLocalCy")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .unwrap_or(main_lh * 0.68);
+    let cat_half_w = state
+        .get("catHalfW")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .unwrap_or(64.0)
+        .clamp(42.0, 200.0);
+    let cat_half_h = state
+        .get("catHalfH")
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .unwrap_or(76.0)
+        .clamp(48.0, 220.0);
+
+    let rx = (cat_half_w + 76.0).clamp(134.0, 265.0);
+    let ry = (cat_half_h + 52.0).clamp(120.0, 250.0);
+    let win_w = ((rx + 78.0) * 2.0).min((work_w - 12.0).max(340.0)).max(390.0);
+    let win_h = (ry + cat_half_h + 78.0)
+        .min((work_h - 12.0).max(260.0))
+        .max(275.0);
+
+    let cat_screen_x = main_lx + cat_cx_local;
+    let cat_screen_y = main_ly + cat_cy_local;
+    let desired_lx = cat_screen_x - win_w * 0.5;
+    let desired_ly = cat_screen_y - ry - 44.0;
+    let win_lx = desired_lx.clamp(work_x + 8.0, (work_x + work_w - win_w - 8.0).max(work_x + 8.0));
+    let win_ly = desired_ly.clamp(work_y + 8.0, (work_y + work_h - win_h - 8.0).max(work_y + 8.0));
+    let phys_x = (win_lx * scale).round() as i32;
+    let phys_y = (win_ly * scale).round() as i32;
+
+    if let Some(obj) = state.as_object_mut() {
+        obj.insert(
+            "fanGeo".to_string(),
+            serde_json::json!({
+                "winW": win_w,
+                "winH": win_h,
+                "anchorX": cat_screen_x - win_lx,
+                "anchorY": cat_screen_y - win_ly,
+                "catHalfW": cat_half_w,
+                "catHalfH": cat_half_h,
+                "rx": rx,
+                "ry": ry,
+            }),
+        );
+    }
+
+    if let Ok(mut g) = PET_FAN_STATE.lock() {
+        *g = state.clone();
+    }
+    PET_FAN_EPOCH.fetch_add(1, Ordering::SeqCst);
+
+    if let Some(win) = app.get_webview_window("pet-fan") {
+        PET_FAN_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+        let _ = win.unminimize();
+        let _ = win.set_size(tauri::LogicalSize::new(win_w, win_h));
+        let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
+        let _ = win.emit("pet-fan-state", &state);
+        snow::prepare_sibling(app, &win);
+        apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+        companion::raise_pet_siblings_on_main(app);
+        let _ = win.show();
+        let _ = win.set_focus();
+        PET_FAN_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+        return Ok(());
+    }
+
+    if PET_FAN_BUILDING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _build_guard = BoolResetGuard(&PET_FAN_BUILDING);
+    PET_FAN_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+
+    let win = WebviewWindowBuilder::new(app, "pet-fan", WebviewUrl::App("pet-fan.html".into()))
+        .title("VibePaw · 快捷扇形菜单")
+        .inner_size(win_w, win_h)
+        .position(win_lx, win_ly)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .skip_taskbar(true)
+        .always_on_top(true)
+        .accept_first_mouse(true)
+        .focused(false)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("无法打开扇形快捷菜单: {e}"))?;
+    let _ = win.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
+
+    let win_clone = win.clone();
+    let app_clone = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            let opened_at = PET_FAN_OPENED_AT.load(Ordering::SeqCst);
+            if !should_close_menu_on_blur(opened_at, now_epoch_ms()) {
+                return;
+            }
+            let _ = win_clone.hide();
+            let _ = app_clone.emit_to("main", "pet-fan-closed", true);
+            schedule_pet_fan_retire(&app_clone);
+        }
+    });
+
+    PET_FAN_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+    snow::prepare_sibling(app, &win);
+    apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
+    companion::raise_pet_siblings_on_main(app);
+    let _ = win.show();
+    let _ = win.set_focus();
+    PET_FAN_OPENED_AT.store(now_epoch_ms(), Ordering::SeqCst);
+    Ok(())
+}
+
+fn schedule_pet_fan_retire(app: &tauri::AppHandle) {
+    let epoch = PET_FAN_EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(PET_FAN_WARM_SECS));
+        if PET_FAN_EPOCH.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if PET_FAN_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            if let Some(win) = h.get_webview_window("pet-fan") {
+                if !win.is_visible().unwrap_or(false) {
+                    let _ = win.destroy();
+                }
+            }
+        });
+    });
+}
+
+#[tauri::command]
+fn close_pet_fan(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("pet-fan") {
+        let _ = win.hide();
+    }
+    let _ = app.emit_to("main", "pet-fan-closed", true);
+    schedule_pet_fan_retire(&app);
+}
+
+#[tauri::command]
+fn get_pet_fan_state() -> serde_json::Value {
+    PET_FAN_STATE
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn schedule_settings_center_retire(app: &tauri::AppHandle) {
+    let epoch = SETTINGS_CENTER_EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(SETTINGS_CENTER_WARM_SECS));
+        if SETTINGS_CENTER_EPOCH.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if SETTINGS_CENTER_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            if !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst) {
+                if let Some(win) = h.get_webview_window("settings-center") {
+                    let _ = win.destroy();
+                }
+            }
+        });
+    });
+}
+
+fn set_settings_center_visible(app: &tauri::AppHandle, visible: bool) {
+    SETTINGS_CENTER_VISIBLE.store(visible, Ordering::SeqCst);
+    let _ = app.emit_to(
+        "main",
+        "settings-center-visibility",
+        serde_json::json!({ "visible": visible }),
+    );
+}
+
+#[tauri::command]
+async fn open_settings_center(
+    app: tauri::AppHandle,
+    state: serde_json::Value,
+) -> Result<(), String> {
+    snow::on_main(&app, move |app| open_settings_center_on_main(app, state)).await?
+}
+
+fn open_settings_center_on_main(
+    app: &tauri::AppHandle,
+    state: serde_json::Value,
+) -> Result<(), String> {
+    if let Ok(mut g) = SETTINGS_CENTER_STATE.lock() {
+        *g = state.clone();
+    }
+    SETTINGS_CENTER_EPOCH.fetch_add(1, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("settings-center") {
+        set_settings_center_visible(app, true);
+        let _ = win.emit("settings-center-state", &state);
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    if SETTINGS_CENTER_BUILDING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _build_guard = BoolResetGuard(&SETTINGS_CENTER_BUILDING);
+
+    let win = WebviewWindowBuilder::new(
+        app,
+        "settings-center",
+        WebviewUrl::App("settings-center.html".into()),
+    )
+    .title("VibePaw 设置中心")
+    .inner_size(SETTINGS_CENTER_W, SETTINGS_CENTER_H)
+    .min_inner_size(SETTINGS_CENTER_MIN_W, SETTINGS_CENTER_MIN_H)
+    .center()
+    .transparent(true)
+    .decorations(false)
+    .shadow(true)
+    .resizable(true)
+    .minimizable(true)
+    .maximizable(true)
+    .accept_first_mouse(true)
+    .visible(false)
+    .build()
+    .map_err(|e| format!("无法打开设置中心: {e}"))?;
+
+    let win_clone = win.clone();
+    let app_clone = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_clone.hide();
+            set_settings_center_visible(&app_clone, false);
+            schedule_settings_center_retire(&app_clone);
+        }
+    });
+
+    set_settings_center_visible(app, true);
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn close_settings_center(app: tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("settings-center") {
+        let _ = win.hide();
+    }
+    set_settings_center_visible(&app, false);
+    schedule_settings_center_retire(&app);
+}
+
+#[tauri::command]
+fn sync_settings_center_state(app: tauri::AppHandle, state: serde_json::Value) {
+    if let Ok(mut g) = SETTINGS_CENTER_STATE.lock() {
+        *g = state.clone();
+    }
+    if !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    if let Some(win) = app.get_webview_window("settings-center") {
+        let _ = win.emit("settings-center-state", &state);
+    }
+}
+
+#[tauri::command]
+fn get_settings_center_state() -> serde_json::Value {
+    SETTINGS_CENTER_STATE
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| serde_json::json!({}))
+}
+
 fn clamp_pet_menu_height(requested_h: f64, monitor_work_h_logical: Option<f64>) -> f64 {
     let max_h = match monitor_work_h_logical {
         Some(work_h) if work_h.is_finite() && work_h > 0.0 => {
@@ -970,6 +1500,9 @@ fn resize_pet_menu(app: tauri::AppHandle, height: f64) {
 const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "ai",
     "ai-focus",
+    "ai-hud-autofade",
+    "ai-hud-preview",
+    "ai-hud-style",
     "ai-tool-toggle",
     "autostart",
     "autostart-nudge-dismiss",
@@ -979,21 +1512,33 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "autostart-nudge-enable",
     "both-widgets",
     "close-widgets",
+    "cloud-preview",
+    "companion-action",
+    "companion-config",
+    "companion-toggle",
     "cursor-studio",
     "custom-pet",
     "custom-pet-del",
     "custom-pet-edit",
     "encourage-break",
     "encourage-mode",
+    "entrance-mode",
+    "entrance-preview",
+    "fps-cap",
     "github",
+    "hide-fullscreen",
     "import-clip",
     "import-submit",
     "keyboard",
+    "keyboard-mode",
     "lock",
     "mcp-copy",
     "obs-copy",
+    "open-control-panel",
+    "open-settings-center",
     "peek",
     "perm",
+    "pet-action",
     "plaza-open",
     "presence-toggle",
     "privacy",
@@ -1001,15 +1546,25 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "quota-widget",
     "quota-widget-desktop",
     "recenter",
+    "refresh-token-analytics",
+    "reminder-sync",
+    "reminder-test",
+    "scale-set",
     "sfx",
+    "sfx-pack",
+    "sfx-preview",
     "size-down",
     "size-reset",
     "size-up",
     "skin",
+    "sleep-click-only",
+    "snow-panel",
+    "snow-toggle",
     "theme-import",
     "theme-reset",
     "toggle-ai-drawer",
     "toggle-ai-tools",
+    "toggle-companion-drawer",
     "toggle-import",
     "toggle-more",
     "toggle-skins",
@@ -1025,13 +1580,14 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
 
 const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
     "act", "skin", "aiId", "petId", "mode", "open", "enabled", "text", "fileName",
+    "action", "value", "pack", "count", "style", "fps", "config", "reminders",
 ];
 
 fn validate_pet_menu_action_payload(
     caller_label: &str,
     payload: &serde_json::Value,
 ) -> Result<(), String> {
-    if caller_label != "pet-menu" {
+    if !matches!(caller_label, "pet-menu" | "pet-fan" | "settings-center") {
         return Err(format!(
             "unauthorized pet-menu action caller: {caller_label}"
         ));
@@ -1619,6 +2175,7 @@ fn sync_tray_state(
     scale: f64,
     keyboard: bool,
     privacy: bool,
+    hide_on_fullscreen: Option<bool>,
     sfx: Option<bool>,
     peeking: Option<bool>,
     locked: bool,
@@ -1640,6 +2197,9 @@ fn sync_tray_state(
     }
     let _ = ui.keyboard.set_checked(keyboard);
     let _ = ui.privacy.set_checked(privacy);
+    if let Some(on) = hide_on_fullscreen {
+        let _ = ui.hide_fullscreen.set_checked(on);
+    }
     if let Some(on) = sfx {
         let _ = ui.sfx.set_checked(on);
     }
@@ -1938,6 +2498,7 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
                                 | "close_snow_panel"
                         )
                 }
+                companion::OVERLAY_LABEL => companion::is_overlay_command_allowed(cmd),
                 _ => true,
             }
         };
@@ -1972,6 +2533,7 @@ pub fn run() {
         .manage(PendingUpdate::default())
         .manage(PendingVibeCard::default())
         .manage(Arc::new(snow::SnowState::new()))
+        .manage(Arc::new(companion::CompanionState::new()))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(autostart::build_plugin())
@@ -2297,6 +2859,14 @@ pub fn run() {
                 false,
                 None::<&str>,
             )?;
+            let hide_fullscreen = CheckMenuItem::with_id(
+                app,
+                "toggle:hide-fullscreen",
+                "全屏看视频自动隐藏（免打扰）",
+                true,
+                hide_on_fullscreen_enabled(),
+                None::<&str>,
+            )?;
             let sfx =
                 CheckMenuItem::with_id(app, "toggle:sfx", "治愈音效", true, false, None::<&str>)?;
             let lock =
@@ -2376,6 +2946,7 @@ pub fn run() {
                     &sep2,
                     &kbd,
                     &privacy,
+                    &hide_fullscreen,
                     &sfx,
                     &lock,
                     &sep3,
@@ -2399,6 +2970,11 @@ pub fn run() {
                     }
                     if id == "toggle:autostart" {
                         autostart::toggle_from_tray(app.clone());
+                        return;
+                    }
+                    if id == "toggle:hide-fullscreen" {
+                        let next = !hide_on_fullscreen_enabled();
+                        set_hide_on_fullscreen_inner(app, next, true);
                         return;
                     }
                     if id == "action:github" {
@@ -2441,7 +3017,7 @@ pub fn run() {
                     if id == "action:cursor-studio" {
                         let h = app.clone();
                         tauri::async_runtime::spawn(async move {
-                            let _ = cursor_theme::open_cursor_studio_inner(&h);
+                            let _ = cursor_theme::open_cursor_studio_inner(&h, None, None);
                         });
                         return;
                     }
@@ -2531,6 +3107,7 @@ pub fn run() {
                 ],
                 keyboard: kbd,
                 privacy,
+                hide_fullscreen,
                 sfx,
                 peek,
                 lock,
@@ -2578,11 +3155,13 @@ pub fn run() {
                         ay + (ah - h - 8.0).max(8.0),
                     ));
                 }
+                apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
             }
 
             // 初始：穿透
             hit::set_ignore(app.handle(), true);
             hit::refresh(app.handle());
+            spawn_fullscreen_guard(app.handle().clone());
             window_watch::spawn(app.handle().clone());
             let cursor_status = cursor_theme::build_status(app.handle());
             let active_pack = |status: &cursor_theme::CursorThemeStatus| {
@@ -2613,6 +3192,15 @@ pub fn run() {
             });
             if let Err(err) = snow::restore_on_startup(app.handle()) {
                 eprintln!("snow startup failed: {err}");
+            }
+            let comp_state = Arc::clone(app.state::<Arc<companion::CompanionState>>().inner());
+            if comp_state.saved_enabled() {
+                let comp_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = companion::open_overlay(&comp_app, &comp_state).await {
+                        eprintln!("companion startup failed: {err}");
+                    }
+                });
             }
 
             // OBS 透明源 & MCP 本地桥接服务、输入监听、轻量 AI 对话进度监控与 Windows 指针守护
@@ -2689,6 +3277,7 @@ pub fn run() {
             input_heartbeat,
             set_hit_shape,
             sync_tray_state,
+            set_hide_on_fullscreen,
             set_lock,
             set_menu_open,
             open_permission_guide,
@@ -2699,6 +3288,13 @@ pub fn run() {
             sync_pet_menu_state,
             get_pet_menu_state,
             resize_pet_menu,
+            open_pet_fan,
+            close_pet_fan,
+            get_pet_fan_state,
+            open_settings_center,
+            close_settings_center,
+            sync_settings_center_state,
+            get_settings_center_state,
             take_pending_main_actions,
             take_pending_pet_mcp_actions,
             dispatch_pet_menu_action,
@@ -2709,6 +3305,7 @@ pub fn run() {
             save_vibe_card,
             reveal_path,
             token_stats::get_daily_ai_usage,
+            token_stats::get_token_analytics,
             open_vibe_card_window,
             get_vibe_card_payload,
             copy_vibe_card_image,
@@ -2792,6 +3389,14 @@ pub fn run() {
             snow::snow_set_config,
             snow::snow_set_hover_hit,
             snow::snow_action,
+            companion::subscribe_companion_stream,
+            companion::companion_get_state,
+            companion::companion_set_config,
+            companion::companion_set_hover_hit,
+            companion::companion_action,
+            companion::companion_set_skin,
+            companion::companion_set_pet_anchor,
+            companion::companion_emit_sfx,
         ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -3525,5 +4130,63 @@ mod tests {
         assert!(!second);
         assert_eq!(spawns.get(), 2);
         assert_eq!(quits.get(), 1);
+    }
+
+    #[test]
+    fn companion_overlay_cannot_invoke_sensitive_or_snow_commands() {
+        use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+        let app = mock_builder()
+            .invoke_handler(restrict_snow_invokes(|_| {
+                panic!("disallowed companion-overlay invoke reached dispatcher")
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, companion::OVERLAY_LABEL, WebviewUrl::default())
+            .build()
+            .unwrap();
+        for cmd in [
+            "read_clipboard_text",
+            "quit_app",
+            "snow_get_state",
+            "companion_set_config",
+            "companion_action",
+            "switch_pet_skin",
+        ] {
+            let err = get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: serde_json::json!({}).into(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err, format!("permission denied: companion-overlay cannot invoke {cmd}"));
+        }
+    }
+
+    #[test]
+    fn fullscreen_dnd_policy_defaults_and_allowlist_are_valid() {
+        assert!(ALLOWED_PET_MENU_ACTIONS.contains(&"hide-fullscreen"));
+        assert!(hide_on_fullscreen_enabled());
+        #[cfg(target_os = "macos")]
+        {
+            // 免打扰开启：不进入 macOS 原生全屏空间（不含 FullScreenAuxiliary = 256）
+            assert_eq!(snow_platform_mac::collection_behavior(true) & 256, 0);
+            // 手动关闭免打扰：允许浮在全屏视频/全屏录屏之上（含 FullScreenAuxiliary = 256）
+            assert_eq!(snow_platform_mac::collection_behavior(false) & 256, 256);
+            // 录屏软件始终可采集（NSWindowSharingReadOnly = 1）
+            assert_eq!(snow_platform_mac::sharing_type(false), 1);
+        }
     }
 }

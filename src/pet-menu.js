@@ -13,7 +13,12 @@ import { applyPetUiTheme, getPetUiTheme } from "./pet-theme.js";
 import { DEFAULT_PET_ID, resolveBootPetSelection } from "./default-pet.js";
 import { syncShortcutHints } from "./shortcut-hints.js";
 import { getSafeLocalStorage } from "./safe-storage.js";
-import { createQuickNotesStore, MAX_NOTE_BODY } from "./quick-notes.js";
+import {
+  createCloudReminderStore,
+  createQuickNotesStore,
+  formatCountdownShort,
+  MAX_NOTE_BODY,
+} from "./quick-notes.js";
 import { consumeLegacyPresenceReminder, createPresenceSaver, isPresenceEnabled, presenceSaveErrorText, PRESENCE_DETAILS, PRESENCE_RETRY_LABEL, stopLegacyPresenceReminders } from "./presence-ui.js";
 
 const T = window.__TAURI__;
@@ -72,6 +77,25 @@ const quickNotesBodyEl = document.getElementById("quick-notes-body");
 const quickNotesStatusEl = document.getElementById("quick-notes-status");
 const quickNotesCountEl = document.getElementById("quick-notes-count");
 const quickNotesStore = createQuickNotesStore(getSafeLocalStorage());
+const cloudRemStore = createCloudReminderStore(getSafeLocalStorage());
+const cloudRemInputEl = document.getElementById("cloud-rem-input");
+const cloudRemListEl = document.getElementById("cloud-rem-list");
+const cloudOffworkToggleEl = document.getElementById("cloud-offwork-toggle");
+const cloudOffworkTimeEl = document.getElementById("cloud-offwork-time");
+const cloudOffworkCycleEl = document.getElementById("cloud-offwork-cycle");
+const cloudOffworkSkipEl = document.getElementById("cloud-offwork-skip");
+const companionSwitchEl = document.getElementById("companion-master-switch");
+const compCountSliderEl = document.getElementById("comp-count-slider");
+const compCountValEl = document.getElementById("comp-count-val");
+const petPrefsToggleEl = document.getElementById("pet-prefs-toggle");
+const petPrefsDrawerEl = document.getElementById("pet-prefs-drawer");
+const petPrefsSummaryEl = document.getElementById("pet-prefs-summary");
+const petPrefsCaretEl = document.getElementById("pet-prefs-caret");
+const compBuddyNamePillEl = document.getElementById("comp-buddy-name-pill");
+const compSkinScopeTagEl = document.getElementById("comp-skin-scope-tag");
+let petPrefsOpen = false;
+let skinRenderFilter = "all";
+let companionCfgState = { enabled: false, count: 6, mode: "always", style: "heixiu", sleepCircle: true, windowPerch: true };
 let quickNotesOpen = false;
 let activeQuickNoteId = null;
 let quickNotesSaveTimer = 0;
@@ -592,12 +616,157 @@ function scheduleQuickNoteSave() {
   }, 260);
 }
 
+function renderCloudRemindersUi() {
+  if (!cloudRemListEl) return;
+  const st = cloudRemStore.reload();
+  const now = Date.now();
+  const rows = [];
+
+  for (const tm of st.timers) {
+    if (tm.fired) continue;
+    const row = document.createElement("div");
+    row.className = "cloud-rem-item";
+    const main = document.createElement("div");
+    main.className = "cloud-rem-main";
+    const span = document.createElement("span");
+    span.textContent = `⏱ ${formatCountdownShort(Math.max(0, tm.dueAt - now))} · ${tm.text}`;
+    main.append(span);
+    const acts = document.createElement("div");
+    acts.className = "cloud-rem-acts";
+    const del = document.createElement("button");
+    del.type = "button";
+    del.dataset.act = "cloud-timer-del";
+    del.dataset.remId = tm.id;
+    del.title = "取消倒计时";
+    del.textContent = "×";
+    acts.append(del);
+    row.append(main, acts);
+    rows.push(row);
+  }
+
+  for (const td of st.todos) {
+    const row = document.createElement("div");
+    row.className = `cloud-rem-item${td.done ? " is-done" : ""}`;
+    const main = document.createElement("div");
+    main.className = "cloud-rem-main";
+    const chk = document.createElement("button");
+    chk.type = "button";
+    chk.dataset.act = "cloud-todo-toggle";
+    chk.dataset.remId = td.id;
+    chk.title = td.done ? "标为未完成" : "标为已完成";
+    chk.textContent = td.done ? "☑" : "☐";
+    const span = document.createElement("span");
+    span.textContent = td.text;
+    main.append(chk, span);
+
+    const acts = document.createElement("div");
+    acts.className = "cloud-rem-acts";
+    if (!td.done) {
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = td.pinned ? "is-pinned" : "";
+      pin.dataset.act = "cloud-todo-pin";
+      pin.dataset.remId = td.id;
+      pin.title = td.pinned ? "取消头顶置顶" : "置顶挂在宠物头顶";
+      pin.textContent = "📌";
+      acts.append(pin);
+    }
+    const del = document.createElement("button");
+    del.type = "button";
+    del.dataset.act = "cloud-todo-del";
+    del.dataset.remId = td.id;
+    del.title = "删除待办";
+    del.textContent = "×";
+    acts.append(del);
+    row.append(main, acts);
+    rows.push(row);
+  }
+
+  cloudRemListEl.replaceChildren(...rows);
+
+  if (cloudOffworkToggleEl) cloudOffworkToggleEl.checked = !!st.offwork.enabled;
+  if (cloudOffworkTimeEl && st.offwork.time) cloudOffworkTimeEl.value = st.offwork.time;
+  if (cloudOffworkCycleEl) cloudOffworkCycleEl.textContent = st.offwork.cycle === "everyday" ? "每天" : "工作日";
+  if (cloudOffworkSkipEl) {
+    const today = new Date();
+    const key = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    const skipped = st.offwork.skipDate === key;
+    cloudOffworkSkipEl.textContent = skipped ? "已跳过" : "跳过";
+    cloudOffworkSkipEl.classList.toggle("active", skipped);
+  }
+}
+
+function syncCloudRemindersToMain() {
+  renderCloudRemindersUi();
+  syncMenuHeight();
+  invoke("dispatch_pet_menu_action", { payload: { act: "reminder-sync" } }).catch(() => {});
+}
+
+const SFX_PACK_LABELS = {
+  wood: "原木",
+  mahjong: "麻将音",
+  raindrop: "雨滴",
+  brown: "茶轴",
+  blue: "青轴",
+  typewriter: "打字机",
+};
+
+function setPetPrefsOpen(open) {
+  petPrefsOpen = !!open;
+  if (petPrefsDrawerEl) petPrefsDrawerEl.hidden = !petPrefsOpen;
+  if (petPrefsToggleEl) petPrefsToggleEl.setAttribute("aria-expanded", String(petPrefsOpen));
+  if (petPrefsCaretEl) petPrefsCaretEl.textContent = petPrefsOpen ? "▴" : "▾";
+}
+
+function updatePetPrefsHeader(st = lastState) {
+  const fps = st?.fpsCap || 60;
+  const packLbl = SFX_PACK_LABELS[st?.sfxPack || "wood"] || "原木";
+  const buddyName = companionCfgState.style === "heixiu" ? "小黑球" : (st?.buddyName || "桌面小跟班");
+  if (compBuddyNamePillEl) compBuddyNamePillEl.textContent = buddyName;
+  if (compSkinScopeTagEl) compSkinScopeTagEl.textContent = st?.skinName ? `${st.skinName}记忆` : "按角色记忆";
+  if (petPrefsSummaryEl) {
+    petPrefsSummaryEl.textContent = companionCfgState.enabled
+      ? `${buddyName} · ${fps}fps`
+      : `${fps}fps · ${packLbl}`;
+  }
+}
+
+function applyCompanionUi(cfg = companionCfgState) {
+  if (cfg && typeof cfg === "object") {
+    companionCfgState = {
+      ...companionCfgState,
+      ...cfg,
+      count: Math.max(3, Math.min(12, Number(cfg.count) || companionCfgState.count || 6)),
+    };
+  }
+  const on = !!companionCfgState.enabled;
+  companionSwitchEl?.classList.toggle("on", on);
+  companionSwitchEl?.setAttribute("aria-checked", String(on));
+  if (compCountSliderEl) compCountSliderEl.value = String(companionCfgState.count);
+  if (compCountValEl) compCountValEl.textContent = `${companionCfgState.count} 只`;
+
+  menuEl.querySelectorAll('[data-comp-field="mode"]').forEach((el) => {
+    const active = el.dataset.compValue === companionCfgState.mode;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-checked", String(active));
+  });
+  menuEl.querySelectorAll('[data-comp-field="style"]').forEach((el) => {
+    const active = el.dataset.compValue === companionCfgState.style;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-checked", String(active));
+  });
+  updatePetPrefsHeader(lastState);
+}
+
 function setQuickNotesOpen(open) {
   quickNotesOpen = !!open;
   if (quickNotesPanelEl) quickNotesPanelEl.hidden = !quickNotesOpen;
-  if (quickNotesOpen) loadActiveQuickNote();
+  if (quickNotesOpen) {
+    loadActiveQuickNote();
+    renderCloudRemindersUi();
+  }
   syncMenuHeight();
-  if (quickNotesOpen) quickNotesBodyEl?.focus();
+  if (quickNotesOpen) cloudRemInputEl?.focus();
 }
 
 function renderSkinPicker(st) {
@@ -607,6 +776,7 @@ function renderSkinPicker(st) {
     customPets: Array.isArray(st?.customPets) ? st.customPets : [],
     activeCustomPetId: st?.activeCustomPetId || "",
     expanded: skinsOpen,
+    renderFilter: skinRenderFilter,
   });
 }
 
@@ -616,7 +786,7 @@ function applyState(st) {
   applyActivePetMenuTheme(st);
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${st.appVersion || "1.9.10"}`;
+    verEl.textContent = `v${st.appVersion || "2.0.0"}`;
     verEl.classList.toggle("has-update", !!st.updateInfo?.available);
     verEl.title = st.updateInfo?.available && st.updateInfo?.version
       ? `发现新版本 v${st.updateInfo.version}，点击立即升级`
@@ -634,11 +804,36 @@ function applyState(st) {
 
   const toggles = st.toggles || {};
   menuEl.querySelectorAll("[data-toggle]").forEach((el) => {
-    if (el === presenceBtnEl) return; // Presence comes directly from its persistence-aware IPC.
+    if (el === presenceBtnEl || el === snowSwitchEl || el === companionSwitchEl) return;
     const on = !!toggles[el.dataset.toggle];
     el.classList.toggle("on", on);
     el.setAttribute("aria-checked", String(on));
   });
+
+  if (st.companionConfig && typeof st.companionConfig === "object") {
+    applyCompanionUi(st.companionConfig);
+  } else {
+    applyCompanionUi(companionCfgState);
+  }
+  const kbMode = st.keyboardMode || "always";
+  menuEl.querySelectorAll("[data-kb-mode]").forEach((el) => {
+    const active = el.dataset.kbMode === kbMode;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-checked", String(active));
+  });
+  const sfxPack = st.sfxPack || "wood";
+  menuEl.querySelectorAll("[data-sfx-pack]").forEach((el) => {
+    const active = el.dataset.sfxPack === sfxPack;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-checked", String(active));
+  });
+  const fpsCap = String(st.fpsCap || 60);
+  menuEl.querySelectorAll("[data-fps]").forEach((el) => {
+    const active = el.dataset.fps === fpsCap;
+    el.classList.toggle("active", active);
+    el.setAttribute("aria-checked", String(active));
+  });
+  updatePetPrefsHeader(st);
 
   const encMode = st.encourage?.mode || "gentle";
   const breakOn = st.encourage ? !!st.encourage.breakReminder : toggles.breakReminder !== false;
@@ -884,6 +1079,25 @@ const KEEP_OPEN_ACTS = new Set([
   "ai",
   "snow-toggle",
   "sfx",
+  "sfx-pack",
+  "sfx-preview",
+  "keyboard-mode",
+  "fps-cap",
+  "sleep-click-only",
+  "pet-action",
+  "toggle-pet-prefs",
+  "toggle-companion-drawer",
+  "companion-toggle",
+  "companion-config",
+  "companion-action",
+  "cloud-rem-add",
+  "cloud-preset",
+  "cloud-timer-del",
+  "cloud-todo-toggle",
+  "cloud-todo-pin",
+  "cloud-todo-del",
+  "cloud-offwork-cycle",
+  "cloud-offwork-skip",
 ]);
 
 function submitImportText(rawText) {
@@ -916,9 +1130,124 @@ function submitImportText(rawText) {
 }
 
 menuEl.addEventListener("click", async (e) => {
+  const filterTab = e.target.closest("[data-skin-filter]");
+  if (filterTab) {
+    skinRenderFilter = filterTab.dataset.skinFilter || "all";
+    renderSkinPicker(lastState);
+    syncMenuHeight();
+    return;
+  }
   const t = e.target.closest("[data-act]");
   if (!t) return;
   const act = t.dataset.act;
+  if (act === "toggle-pet-prefs") {
+    setPetPrefsOpen(!petPrefsOpen);
+    syncMenuHeight();
+    return;
+  }
+  if (act === "companion-toggle") {
+    const next = !companionCfgState.enabled;
+    applyCompanionUi({ enabled: next });
+    if (T) {
+      const res = await invoke("companion_set_config", { patch: { enabled: next } }).catch(() => null);
+      if (res && typeof res === "object") applyCompanionUi(res);
+    } else {
+      invoke("dispatch_pet_menu_action", { payload: { act: "companion-toggle", enabled: next } }).catch(() => {});
+    }
+    return;
+  }
+  if (act === "companion-config") {
+    const field = t.dataset.compField;
+    const raw = t.dataset.compValue;
+    const patch = {};
+    if (field === "countDelta") {
+      patch.count = Math.max(3, Math.min(12, companionCfgState.count + Number(raw || 0)));
+    } else if (field === "mode" || field === "style") {
+      patch[field] = raw;
+    }
+    applyCompanionUi(patch);
+    if (T) {
+      const res = await invoke("companion_set_config", { patch }).catch(() => null);
+      if (res && typeof res === "object") applyCompanionUi(res);
+    } else {
+      invoke("dispatch_pet_menu_action", { payload: { act: "companion-config", config: patch } }).catch(() => {});
+    }
+    return;
+  }
+  if (act === "companion-action" && t.dataset.compAction) {
+    if (T) invoke("companion_action", { action: t.dataset.compAction }).catch(() => {});
+    invoke("dispatch_pet_menu_action", { payload: { act: "companion-action", action: t.dataset.compAction } }).catch(() => {});
+    return;
+  }
+  if (act === "pet-action" && t.dataset.petAction) {
+    invoke("dispatch_pet_menu_action", { payload: { act: "pet-action", action: t.dataset.petAction } }).catch(() => {});
+    return;
+  }
+  if (act === "keyboard-mode" && t.dataset.kbMode) {
+    applyState({ ...(lastState || {}), keyboardMode: t.dataset.kbMode, toggles: { ...(lastState?.toggles || {}), keyboard: t.dataset.kbMode !== "off" } });
+    invoke("dispatch_pet_menu_action", { payload: { act: "keyboard-mode", mode: t.dataset.kbMode } }).catch(() => {});
+    return;
+  }
+  if (act === "sfx-pack" && t.dataset.sfxPack) {
+    applyState({ ...(lastState || {}), sfxPack: t.dataset.sfxPack });
+    invoke("dispatch_pet_menu_action", { payload: { act: "sfx-pack", pack: t.dataset.sfxPack } }).catch(() => {});
+    return;
+  }
+  if (act === "sfx-preview") {
+    invoke("dispatch_pet_menu_action", { payload: { act: "sfx-preview", pack: lastState?.sfxPack || "wood" } }).catch(() => {});
+    return;
+  }
+  if (act === "fps-cap" && t.dataset.fps) {
+    const fps = Number(t.dataset.fps) || 60;
+    applyState({ ...(lastState || {}), fpsCap: fps });
+    invoke("dispatch_pet_menu_action", { payload: { act: "fps-cap", fps } }).catch(() => {});
+    return;
+  }
+  if (act === "sleep-click-only") {
+    const next = !(lastState?.toggles?.sleepClickOnly);
+    applyState({ ...(lastState || {}), toggles: { ...(lastState?.toggles || {}), sleepClickOnly: next } });
+    invoke("dispatch_pet_menu_action", { payload: { act: "sleep-click-only" } }).catch(() => {});
+    return;
+  }
+  if (act === "cloud-rem-add") {
+    const raw = cloudRemInputEl?.value || "";
+    if (cloudRemStore.addInput(raw)) {
+      if (cloudRemInputEl) cloudRemInputEl.value = "";
+      syncCloudRemindersToMain();
+    }
+    return;
+  }
+  if (act === "cloud-preset" && t.dataset.preset) {
+    if (cloudRemStore.addPreset(t.dataset.preset)) syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-timer-del" && t.dataset.remId) {
+    if (cloudRemStore.removeTimer(t.dataset.remId)) syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-todo-toggle" && t.dataset.remId) {
+    if (cloudRemStore.toggleTodo(t.dataset.remId)) syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-todo-pin" && t.dataset.remId) {
+    if (cloudRemStore.togglePinTodo(t.dataset.remId)) syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-todo-del" && t.dataset.remId) {
+    if (cloudRemStore.removeTodo(t.dataset.remId)) syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-offwork-cycle") {
+    const cur = cloudRemStore.getState().offwork.cycle;
+    cloudRemStore.setOffwork({ cycle: cur === "everyday" ? "workday" : "everyday" });
+    syncCloudRemindersToMain();
+    return;
+  }
+  if (act === "cloud-offwork-skip") {
+    cloudRemStore.skipOffworkToday();
+    syncCloudRemindersToMain();
+    return;
+  }
   if (act === "toggle-skins") {
     skinsOpen = !skinsOpen;
     renderSkinPicker(lastState);
@@ -1163,6 +1492,34 @@ if (importTextEl) {
 
 quickNotesTitleEl?.addEventListener("input", scheduleQuickNoteSave);
 quickNotesBodyEl?.addEventListener("input", scheduleQuickNoteSave);
+cloudRemInputEl?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (cloudRemStore.addInput(cloudRemInputEl.value)) {
+      cloudRemInputEl.value = "";
+      syncCloudRemindersToMain();
+    }
+  }
+});
+cloudOffworkToggleEl?.addEventListener("change", () => {
+  cloudRemStore.setOffwork({ enabled: !!cloudOffworkToggleEl.checked });
+  syncCloudRemindersToMain();
+});
+cloudOffworkTimeEl?.addEventListener("change", () => {
+  cloudRemStore.setOffwork({ time: cloudOffworkTimeEl.value || "18:30" });
+  syncCloudRemindersToMain();
+});
+compCountSliderEl?.addEventListener("input", () => {
+  const count = Math.max(3, Math.min(12, Number(compCountSliderEl.value) || 6));
+  applyCompanionUi({ count });
+});
+compCountSliderEl?.addEventListener("change", async () => {
+  const count = Math.max(3, Math.min(12, Number(compCountSliderEl.value) || 6));
+  if (T) {
+    const res = await invoke("companion_set_config", { patch: { count } }).catch(() => null);
+    if (res && typeof res === "object") applyCompanionUi(res);
+  }
+});
 window.addEventListener("pagehide", () => {
   if (quickNotesSaveTimer) clearTimeout(quickNotesSaveTimer);
   quickNotesSaveTimer = 0;
@@ -1233,6 +1590,9 @@ const refreshSnowConfig = snowQueue.refresh;
 
 listen("pet-menu-state", (e) => applyState(e.payload));
 listen("snow-config-changed", (e) => snowQueue.receive(e?.payload)).catch(() => {});
+listen("companion-config-changed", (e) => {
+  if (e?.payload && typeof e.payload === "object") applyCompanionUi(e.payload);
+}).catch(() => {});
 // The main view owns the expanded drawers and persisted settings. Keep local
 // drafts, failed writes and in-flight requests alive even when the menu blurs.
 listen("pet-menu-check-idle", ({ payload: epoch }) => {
@@ -1242,6 +1602,10 @@ listen("pet-menu-check-idle", ({ payload: epoch }) => {
 });
 listen("pet-menu-opened", () => {
   refreshSnowConfig();
+  invoke("companion_get_state").then((st) => {
+    if (st?.config) applyCompanionUi(st.config);
+  }).catch(() => {});
+  if (quickNotesOpen) renderCloudRemindersUi();
   clearTimeout(nudgeSuccessTimer);
   nudgeShowingSuccess = false;
   autostartNudge.reload();

@@ -137,11 +137,11 @@ test("docs/workshop.html & workshop.js include bilingual warm-paper AI pet-creat
   assert.ok(css.includes(".ai-skill-card"), "workshop.css missing .ai-skill-card styles");
 });
 
-test("application version is 1.9.11 across manifests", () => {
+test("application version is 2.0.0 across manifests", () => {
   const pkg = JSON.parse(read("package.json"));
   const tauriConf = JSON.parse(read("src-tauri/tauri.conf.json"));
   const cargoToml = read("src-tauri/Cargo.toml");
-  assert.equal(pkg.version, "1.9.11");
-  assert.equal(tauriConf.version, "1.9.11");
+  assert.equal(pkg.version, "2.0.0");
+  assert.equal(tauriConf.version, "2.0.0");
   assert.equal(cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1], pkg.version);
 });

@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings-center",
+  "description": "VibePaw 独立毛玻璃大设置中心：仅允许窗口拖动/最小化/最大化/隐藏、接收状态与派发白名单动作，零系统文件或插件特权",
+  "windows": ["settings-center"],
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-hide",
+    "core:window:allow-close"
+  ]
+}

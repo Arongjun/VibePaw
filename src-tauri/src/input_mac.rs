@@ -1037,6 +1037,7 @@ pub fn spawn(app: AppHandle) {
                     }
                     if kind == "keydown" && code == 53 {
                         crate::snow::on_global_escape(&worker_app);
+                        crate::companion::on_global_escape(&worker_app);
                     }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
@@ -1058,6 +1059,7 @@ pub fn spawn(app: AppHandle) {
                 MacTapEvent::Pointer { kind, x, y, trail } => {
                     if let Some((edge, button, left_down)) = kind.button_edge() {
                         crate::snow::on_global_pointer(&worker_app, &worker_bridge, kind, x, y, trail);
+                        crate::companion::on_global_pointer(&worker_app, x, y);
                         match left_down {
                             Some(true) => crate::hit::set_button_down(&worker_app, true),
                             Some(false) => {
@@ -1072,6 +1074,7 @@ pub fn spawn(app: AppHandle) {
                     } else {
                         crate::hit::update(&worker_app, x, y);
                         crate::snow::on_global_pointer(&worker_app, &worker_bridge, kind, x, y, trail);
+                        crate::companion::on_global_pointer(&worker_app, x, y);
                         let _ = worker_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                         worker_bridge.broadcast_pointer(x, y);
                     }
@@ -1130,6 +1133,7 @@ pub fn spawn(app: AppHandle) {
                     let kind = PointerEventKind::Move;
                     let stamp = crate::snow::capture_trail_input(&fallback_bridge, kind);
                     crate::snow::on_global_pointer(&fallback_app, &fallback_bridge, kind, x, y, stamp);
+                    crate::companion::on_global_pointer(&fallback_app, x, y);
                     let _ = fallback_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     fallback_bridge.broadcast_pointer(x, y);
                 } else if now - last_hit_sync_ms >= 300 {

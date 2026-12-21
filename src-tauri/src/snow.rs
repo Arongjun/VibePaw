@@ -55,7 +55,15 @@ const GRIP_WARMUP: Duration = Duration::from_millis(180);
 // No extra timer or retries; the original warmed title press still expires.
 const TITLE_ACTIVATION_GRACE: Duration = Duration::from_millis(40);
 const DRAG_BOOST: Duration = Duration::from_millis(800);
-const SIBLINGS: [&str; 5] = ["main", "pet-menu", "snow-panel", "perm-guide", "vibe-card"];
+const SIBLINGS: [&str; 7] = [
+    "main",
+    "pet-menu",
+    "snow-panel",
+    "perm-guide",
+    "vibe-card",
+    "pet-fan",
+    "settings-center",
+];
 const PANEL_W: f64 = 316.0;
 const PANEL_H: f64 = 520.0;
 const TRAIL_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
@@ -1594,7 +1602,7 @@ fn bound_from_monitor(
     })
 }
 
-fn resolve_host<R: tauri::Runtime>(
+pub(crate) fn resolve_host<R: tauri::Runtime>(
     app: &AppHandle<R>,
     previous: Option<&BoundDisplay>,
 ) -> Option<BoundDisplay> {
@@ -1605,7 +1613,7 @@ fn resolve_host<R: tauri::Runtime>(
     bound_from_monitor(&mon, previous)
 }
 
-fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
+pub(crate) fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
     left.phys_x == right.phys_x
         && left.phys_y == right.phys_y
         && left.phys_w == right.phys_w
@@ -1615,14 +1623,14 @@ fn same_host(left: &BoundDisplay, right: &BoundDisplay) -> bool {
         && left.logical_y == right.logical_y
 }
 
-fn pointer_local(x: f64, y: f64, host: &BoundDisplay) -> (f64, f64) {
+pub(crate) fn pointer_local(x: f64, y: f64, host: &BoundDisplay) -> (f64, f64) {
     #[cfg(target_os = "macos")]
     return macos_local(x, y, host.logical_x, host.logical_y);
     #[cfg(target_os = "windows")]
     return windows_local(x, y, host.phys_x, host.phys_y, host.scale);
 }
 
-fn point_inside(host: &BoundDisplay, x: f64, y: f64) -> bool {
+pub(crate) fn point_inside(host: &BoundDisplay, x: f64, y: f64) -> bool {
     x >= 0.0 && y >= 0.0 && x < host.screen_w && y < host.screen_h
 }
 
@@ -1899,7 +1907,7 @@ fn apply_native_state(
     Ok(())
 }
 
-fn native_handle<R: tauri::Runtime>(win: &WebviewWindow<R>) -> tauri::Result<usize> {
+pub(crate) fn native_handle<R: tauri::Runtime>(win: &WebviewWindow<R>) -> tauri::Result<usize> {
     #[cfg(target_os = "macos")]
     return win.ns_window().map(|ns| ns as usize);
     #[cfg(target_os = "windows")]
@@ -7985,7 +7993,7 @@ mod tests {
     #[test]
     fn shared_trail_lifecycle_keeps_one_overlay_and_restores_siblings_only_when_both_disable() {
         for start_with_snow in [false, true] {
-            let original = [3, 0, 1, 2, -3];
+            let original = [3, 0, 1, 2, -3, 25, 0];
             let app = tauri::test::mock_app();
             app.manage(Mutex::new(MockSiblings::new(original)));
             let siblings = app.state::<Mutex<MockSiblings>>();
@@ -8072,7 +8080,7 @@ mod tests {
         const RAISED: isize = MOCK_RAISED_LEVEL;
 
         for reason in [EndReason::Disabled, EndReason::Destroyed, EndReason::Failed] {
-            let original = [3, 0, RAISED, 10, -3];
+            let original = [3, 0, RAISED, 10, -3, 25, 0];
             let app = tauri::test::mock_app();
             app.manage(Mutex::new(MockSiblings::new(original)));
             let siblings = app.state::<Mutex<MockSiblings>>();
@@ -8138,7 +8146,7 @@ mod tests {
             assert!(!snapshot(&state).enabled);
             assert_eq!(
                 siblings.lock().unwrap().windows.map(|(_, level)| level),
-                [original[0], 35, RAISED, RAISED, original[4]]
+                [original[0], 35, RAISED, RAISED, original[4], original[5], original[6]]
             );
             assert!(life.sibling_levels.raised.iter().all(Option::is_none));
             assert_eq!(life.overlay.is_some(), reason == EndReason::Disabled);
@@ -8148,7 +8156,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn failed_sibling_level_restore_survives_overlay_destroy_and_retries() {
-        let original = [3, -5, 0, 0, 0];
+        let original = [3, -5, 0, 0, 0, 25, 0];
         for enable_on_retry in [false, true] {
             let app = tauri::test::mock_app();
             app.manage(Mutex::new(MockSiblings::new(original)));

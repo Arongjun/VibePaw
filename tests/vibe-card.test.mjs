@@ -197,6 +197,12 @@ test("DailyTokenReport with grok / cursor tokens renders with friendly labels an
   };
   const caption = buildShareCaption({ stats: { keys: 1500, aiTotal: 9 }, aiUsage: report });
   assert.ok(typeof caption === "string" && caption.length > 0);
+  assert.match(caption, /分类明细：输入 300\.0K · 缓存 850\.0K\(71%\) · 输出 50\.0K/);
+  assert.match(caption, /引擎：Grok CLI 700\.0K\(58%\) · Grok Build 500\.0K\(42%\)/);
+  const xiaohei = getVibeCardSkinTheme("xiaohei2d");
+  assert.equal(xiaohei.cnName, "小黑 · 2D");
+  assert.ok(contrast(xiaohei.dark.ink1, xiaohei.dark.sheet) >= 7.0);
+  assert.ok(contrast(xiaohei.light.ink1, xiaohei.light.sheet) >= 7.0);
   const ach = computeVibeAchievements({
     keys: 1500,
     aiTurns: 9,

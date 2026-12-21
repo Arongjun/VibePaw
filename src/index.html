@@ -14,6 +14,10 @@
 
   <div id="pet-bubble" class="pet-bubble" hidden role="status" aria-live="polite"></div>
 
+  <div id="cloud-pin" class="cloud-pin" hidden role="status" aria-live="polite"></div>
+
+  <div id="zoom-toast" class="zoom-toast" hidden role="status" aria-live="polite"></div>
+
   <div id="update-toast" class="update-toast" hidden role="status" aria-live="polite"></div>
 
   <div id="drop-hint" class="drop-hint" hidden>松手加载 3D 角色 (.vibepaw-pet.json) 或主题 (.vibepaw.json)</div>
@@ -36,20 +40,25 @@
   <div id="menu" class="menu" role="menu">
     <div class="menu-head">
       <span class="brand"><img class="brand-logo" src="logo.png" alt="" width="17" height="17" />VibePaw</span>
-      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v1.9.10</button>
+      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v2.0.0</button>
     </div>
 
     <div class="skin-picker" id="skin-picker">
+      <div class="skin-dim-tabs" role="tablist" aria-label="角色渲染维度">
+        <button type="button" class="skin-dim-tab active" data-skin-filter="all" role="tab" aria-selected="true">全部</button>
+        <button type="button" class="skin-dim-tab" data-skin-filter="3d" role="tab" aria-selected="false">3D 模型</button>
+        <button type="button" class="skin-dim-tab" data-skin-filter="2d" role="tab" aria-selected="false">2D 精绘</button>
+      </div>
       <div class="skin-picker-body">
         <div class="seg" role="radiogroup" aria-label="宠物">
-          <button data-act="skin" data-skin="capybara" role="radio" title="水豚噜噜（配套动态鼠标指针）"><i class="swatch s-capybara"></i><span>水豚噜噜</span></button>
-          <button data-act="skin" data-skin="naiwa" role="radio" title="圣诞奶蛙（配套动态鼠标指针）"><i class="swatch s-naiwa"></i><span>圣诞奶蛙</span></button>
-          <button data-act="skin" data-skin="dimo" role="radio" title="迪莫（配套动态鼠标指针）"><i class="swatch s-dimo"></i><span>迪莫</span></button>
-          <button data-act="skin" data-skin="usagi" role="radio" title="乌萨奇（配套动态鼠标指针）"><i class="swatch s-usagi"></i><span>乌萨奇</span></button>
-          <button data-act="skin" data-skin="hellokitty" role="radio" title="Hello Kitty（配套动态鼠标指针）"><i class="swatch s-hellokitty"></i><span>Kitty</span></button>
-          <button data-act="skin" data-skin="rilakkuma" role="radio" title="轻松熊（配套动态鼠标指针）"><i class="swatch s-rilakkuma"></i><span>轻松熊</span></button>
-          <button data-act="skin" data-skin="cat" role="radio" title="小黑（配套动态鼠标指针）"><i class="swatch s-cat"></i><span>小黑</span></button>
-          <button data-act="skin" data-skin="xiaohei2d" role="radio" title="小黑 · 2D 黑猫桌宠"><i class="swatch s-xiaohei2d"></i><span>小黑 · 2D</span></button>
+          <button data-act="skin" data-skin="capybara" data-render-type="3d" role="radio" title="水豚噜噜（配套动态鼠标指针）"><i class="swatch s-capybara"></i><span>水豚噜噜</span></button>
+          <button data-act="skin" data-skin="naiwa" data-render-type="3d" role="radio" title="圣诞奶蛙（配套动态鼠标指针）"><i class="swatch s-naiwa"></i><span>圣诞奶蛙</span></button>
+          <button data-act="skin" data-skin="dimo" data-render-type="3d" role="radio" title="迪莫（配套动态鼠标指针）"><i class="swatch s-dimo"></i><span>迪莫</span></button>
+          <button data-act="skin" data-skin="usagi" data-render-type="3d" role="radio" title="乌萨奇（配套动态鼠标指针）"><i class="swatch s-usagi"></i><span>乌萨奇</span></button>
+          <button data-act="skin" data-skin="hellokitty" data-render-type="3d" role="radio" title="Hello Kitty（配套动态鼠标指针）"><i class="swatch s-hellokitty"></i><span>Kitty</span></button>
+          <button data-act="skin" data-skin="rilakkuma" data-render-type="3d" role="radio" title="轻松熊（配套动态鼠标指针）"><i class="swatch s-rilakkuma"></i><span>轻松熊</span></button>
+          <button data-act="skin" data-skin="cat" data-render-type="3d" role="radio" title="小黑（配套动态鼠标指针）"><i class="swatch s-cat"></i><span>小黑</span></button>
+          <button data-act="skin" data-skin="xiaohei2d" data-render-type="2d" role="radio" title="小黑 · 2D 精绘序列帧黑猫"><i class="swatch s-xiaohei2d"></i><span>小黑 · 2D</span><em class="skin-dim-tag">2D</em></button>
           <button type="button" class="skin-more-btn" id="skin-more-btn" data-act="toggle-skins" aria-expanded="false" title="展开全部角色" hidden>
             <span data-skin-more-label>更多</span><span class="skin-caret" aria-hidden="true">▾</span>
           </button>

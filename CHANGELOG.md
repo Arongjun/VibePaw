@@ -2,6 +2,24 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.0.0] - 2026-12-21
+
+### 中文
+
+- **2D / 3D 双引擎与原汁原味 2D 小黑**：正式区分 2D 手绘与 3D 软胶角色体系；2D 小黑完整支持 65% 机械键盘与双爪和弦敲击、青色布绳拎起拖拽、360° 泳圈空翻登场、缩成小黑球、撸猫手蓄力蹦伙伴及 15+ 组高阶手绘动作（按需加载 + 45 秒闲置纹理自动回收），并同步接入「小黑 · 暗夜新月」17 态动态指针与星月拖尾。
+- **全角色专属桌面小跟班与进化舞台动效**：新增全屏穿透桌面小跟班陪伴层（支持弹弓发射、叠高高、保龄球、围圈睡觉、窗沿停靠与右键扇形菜单），8 大内置角色全部拥有圆润专属伴宠（小黑球、水豚噜噜「橘子怪」、圣诞奶蛙「奶豆」、乌萨奇「奶油兔团」、Hello Kitty「蝴蝶结喵团」、轻松熊「蜂蜜熊团」、迪莫「星光小灵」）；所有 3D 与自定义角色同步获得 360° 空翻/伸懒腰开场与撸猫手蓄力等舞台特技，拖拽保持原生 WebGL 零延迟落稳。
+- **独立环绕扇形右键菜单与大视野设置中心**：重构为不遮挡角色的环绕圆弧贴纸扇形菜单（`pet-fan`）与磨砂玻璃双栏大设置中心（`settings-center`），所有角色的交互、外观、声音与性能配置统一收敛。
+- **角色自适应非矩形 AI 提醒 HUD 与本地 Token 账单**：AI 进度气泡升级为三套真矢量非矩形形态（「手绘云朵」「随角色变形轮廓」「零框浮字」），支持开始醒目 → 思考自动半透明淡化 → 完成/待确认重新高亮；新增 Antigravity 真实步骤测速、7 日分工具/分类型（输入/缓存/输出）Token 账单页与今日战况海报 Token 分类展示。
+- **全屏看视频免打扰、录屏始终出镜与双平台极致优化**：统一三态「看剧免打扰」（默认看全屏视频自动隐藏，录屏软件始终可采集出镜，也可手动关闭在全屏下常驻）；全面优化 macOS 与 Windows 双平台性能（`Path2D` 与渐变缓存、闲置 `0 Hz` 休眠、全屏采样去重、消除 Windows 11 无边框透明弹窗灰边）。
+
+### English
+
+- **Dual 2D / 3D Pet Engines & Authentic 2D Xiaohei:** Cleanly separates 2D hand-drawn and 3D plush pet engines. 2D Xiaohei brings a 65% mechanical keyboard with two-paw chord typing, cyan cloth-rope dragging, 360° swim-ring entrance, ball mode, squish-charge petting to pop out buddies, and 15+ on-demand sprite sheets with 45s LRU texture eviction, paired with the 17-state Moon Cat animated cursor pack and moon trail.
+- **Full-Screen Desktop Companions & Universal Stage FX:** Adds a click-through full-screen companion overlay (slingshot, tower stack, bowling, sleep circle, window perching, and radial fan menu) with round species-matched companions for every built-in character (Xiaohei Ball, Lulu's Orange Monster, Naiwa's Naidou, Usagi Bunny Mochi, Kitty Bow Mochi, Rilakkuma Honey Bear, Dimo Star Sprite), plus 360° entrance choreography and petting FX across all 3D and custom pets with lag-free WebGL dragging.
+- **Radial Fan Context Menu & Large Settings Center:** Introduces a non-occluding arc sticker context menu (`pet-fan`) and a two-column glassmorphic Settings Center (`settings-center`) unifying per-character and global preferences.
+- **Character-Adaptive Non-Rectangular AI HUD & Local Token Ledger:** Replaces the rectangular AI notification box with three SVG silhouettes (Hand-Drawn Cloud, Character-Adaptive Silhouette, Zero-Box Whisper) featuring start/completion prominence and smooth mid-task translucency, accurate Antigravity tok/s estimation, a 7-day per-tool Input/Cache/Output Token Ledger, and share-card token breakdowns.
+- **Fullscreen Video Auto-Hide, Screen-Recording Visibility & Mac/Win Optimization:** Unifies fullscreen video auto-hide with Quiet Watch mode while keeping pets visible to screen recorders (`NSWindowSharingReadOnly` / `WDA_NONE`); delivers `Path2D`/gradient caching, `0 Hz` idle sleep, deduplicated fullscreen sampling, and borderless Windows 11 DWM popup polish.
+
 ## [1.9.11] - 2026-12-20
 
 ### 中文

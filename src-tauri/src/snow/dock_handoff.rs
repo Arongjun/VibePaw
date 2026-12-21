@@ -40,6 +40,7 @@ impl Handoff {
         Self { before, target, scanned: target == scanned }
     }
 
+    #[cfg(all(test, target_os = "windows"))]
     pub(super) fn scanned(self) -> bool { self.scanned }
 
     // A full scan can arrive before the independent WinEvent notification.

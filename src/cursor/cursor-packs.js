@@ -183,10 +183,11 @@ export const CURSOR_PACKS = [
     id: "xiaohei",
     name: "小黑",
     petSkin: "cat",
+    petSkins: ["cat", "xiaohei2d"],
     petEmoji: "🐈‍⬛",
     title: "小黑动态鼠标指针",
-    subtitle: "月牙星铃 × 白袜黑猫 · 17 种状态",
-    tagline: "小黑 月光巡游动态鼠标指针",
+    subtitle: "月牙星铃 × 白袜黑猫（2D / 3D 小黑通用）· 17 种状态",
+    tagline: "小黑 月光巡游动态鼠标指针（2D / 3D 小黑共享）",
     brandTitle: "XIAOHEI",
     brandSub: "MOON WALK",
     testHint: "移动、点击或拖选文字，体验区内可见互动特效；系统光标使用原生循环动画。",
@@ -230,4 +231,15 @@ export function resolveCursorSize(sizeIdOrPx) {
 
 export function getPackById(packId) {
   return CURSOR_PACKS.find((p) => p.id === packId);
+}
+
+/** 按当前桌宠皮肤 ID 解析对应的动态鼠标指针套装（2D 小黑复用 3D 小黑的 xiaohei 套装）。 */
+export function getPackForPetSkin(skinId) {
+  const key = String(skinId || "").trim().toLowerCase();
+  if (!key) return null;
+  return (
+    CURSOR_PACKS.find(
+      (p) => p.petSkin === key || (Array.isArray(p.petSkins) && p.petSkins.includes(key)),
+    ) || null
+  );
 }

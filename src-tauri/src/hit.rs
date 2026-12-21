@@ -52,6 +52,8 @@ static LOCKED: AtomicBool = AtomicBool::new(false);
 /// 当前是不是 3D 皮肤：它的轮廓和 2D 皮肤不一样
 static LIVE: AtomicBool = AtomicBool::new(false);
 static SURFACE_VISIBLE: AtomicBool = AtomicBool::new(true);
+/// 全屏免打扰隐藏主宠时强制穿透，避免隐藏期间全局鼠标命中重新开启交互
+static FULLSCREEN_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// 3D 皮肤的命中区域（基准坐标 560x520），由前端 `live.hit` 传入。
 /// 椭圆 `[cx, cy, rx, ry]`，矩形 `[x0, y0, x1, y1]`。都为空时用小黑的默认区域。
@@ -151,7 +153,7 @@ fn update_with_local(app: &tauri::AppHandle, local: Option<(f64, f64)>) {
     if LOCKED.load(Ordering::Relaxed) {
         return;
     }
-    if !SURFACE_VISIBLE.load(Ordering::Relaxed) {
+    if FULLSCREEN_HIDDEN.load(Ordering::Relaxed) || !SURFACE_VISIBLE.load(Ordering::Relaxed) {
         if !LAST_IGNORE.load(Ordering::Relaxed) {
             set_ignore(app, true);
         }
@@ -251,6 +253,16 @@ pub fn update_last_pointer(app: &tauri::AppHandle) {
 
 pub fn set_locked(locked: bool) {
     LOCKED.store(locked, Ordering::Relaxed);
+}
+
+pub fn set_fullscreen_hidden(app: &tauri::AppHandle, hidden: bool) {
+    FULLSCREEN_HIDDEN.store(hidden, Ordering::Relaxed);
+    if hidden {
+        BUTTON_DOWN.store(false, Ordering::Relaxed);
+        set_ignore(app, true);
+    } else {
+        update_last_pointer(app);
+    }
 }
 
 /// 切换皮肤时由前端调用。半径不为正的椭圆丢掉，矩形两角按大小重排。

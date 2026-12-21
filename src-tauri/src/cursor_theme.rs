@@ -1217,19 +1217,60 @@ pub fn spawn_guard(app: AppHandle) {
     let _ = app;
 }
 
-pub fn open_cursor_studio_inner(app: &AppHandle) -> Result<(), String> {
+fn sanitize_studio_query_token(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() || s.len() > 32 {
+        return None;
+    }
+    if s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn open_cursor_studio_inner(
+    app: &AppHandle,
+    pack: Option<&str>,
+    skin: Option<&str>,
+) -> Result<(), String> {
+    let clean_pack = sanitize_studio_query_token(pack);
+    let clean_skin = sanitize_studio_query_token(skin);
+
     if let Some(win) = app.get_webview_window(STUDIO_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.center();
         let _ = win.set_focus();
+        if clean_pack.is_some() || clean_skin.is_some() {
+            let _ = win.emit(
+                "cursor-studio-select-pack",
+                serde_json::json!({
+                    "pack": clean_pack,
+                    "skin": clean_skin,
+                }),
+            );
+        }
         return Ok(());
     }
+
+    let mut params: Vec<String> = Vec::new();
+    if let Some(p) = clean_pack {
+        params.push(format!("pack={p}"));
+    }
+    if let Some(s) = clean_skin {
+        params.push(format!("skin={s}"));
+    }
+    let url = if params.is_empty() {
+        "cursor-studio.html".to_string()
+    } else {
+        format!("cursor-studio.html?{}", params.join("&"))
+    };
 
     let win = WebviewWindowBuilder::new(
         app,
         STUDIO_LABEL,
-        WebviewUrl::App("cursor-studio.html".into()),
+        WebviewUrl::App(url.into()),
     )
     .title("VibePaw · 鼠标指针美化")
     .inner_size(940.0, 720.0)
@@ -1247,8 +1288,12 @@ pub fn open_cursor_studio_inner(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn open_cursor_studio(app: AppHandle) -> Result<(), String> {
-    open_cursor_studio_inner(&app)
+pub async fn open_cursor_studio(
+    app: AppHandle,
+    pack: Option<String>,
+    skin: Option<String>,
+) -> Result<(), String> {
+    open_cursor_studio_inner(&app, pack.as_deref(), skin.as_deref())
 }
 
 #[tauri::command]
@@ -1361,7 +1406,7 @@ pub async fn restore_from_tray(app: AppHandle) {
     if let Ok(mut notice) = TRAY_NOTICE.lock() {
         *notice = Some(code);
     }
-    if open_cursor_studio_inner(&app).is_ok() {
+    if open_cursor_studio_inner(&app, None, None).is_ok() {
         let _ = app.emit_to(STUDIO_LABEL, "cursor-restore-failed", ());
     }
 }

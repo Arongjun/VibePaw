@@ -75,6 +75,8 @@ const SYNC_FILES = [
   "pet/theme-kit.js",
   "pet/pet-blueprint.js",
   "pet/live3d.js",
+  "pet/sprite2d-engine.js",
+  "pet/heixiu-face.js",
   "pet/live2d-xiaohei.js",
   "pet/live3d-dimo.js",
   "pet/live3d-cat.js",

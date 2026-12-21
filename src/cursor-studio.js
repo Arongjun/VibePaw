@@ -135,9 +135,17 @@ function errorCopy(error, fallback) {
   return ownEntry(codeCopy, error?.code) ?? fallback;
 }
 
-const urlPack = new URLSearchParams(location.search).get("pack");
+const searchParams = new URLSearchParams(location.search);
+const urlPack = searchParams.get("pack");
+let preferredPetSkin = searchParams.get("skin") || localStorage.getItem("vibepaw.skin") || "";
 const savedPack = localStorage.getItem("vibepaw.cursor.pack");
 let activePack = getPackById(urlPack ?? savedPack) ?? getPackById("capybara");
+
+function resolveTargetPetSkin(pack) {
+  const current = preferredPetSkin || localStorage.getItem("vibepaw.skin") || "";
+  if (Array.isArray(pack?.petSkins) && pack.petSkins.includes(current)) return current;
+  return pack?.petSkin || "capybara";
+}
 let selectedSizePx = resolveCursorSize(
   localStorage.getItem("vibepaw.cursor.sizePx") || localStorage.getItem("vibepaw.cursor.size") || "md"
 ).px;
@@ -320,8 +328,11 @@ function updatePackUi() {
   packTaglineEl.textContent = activePack.tagline;
   packTitleEl.textContent = activePack.title;
   packSubtitleEl.textContent = activePack.subtitle;
+  const isSharedXiaohei = activePack.id === "xiaohei";
   btnSyncPetText.textContent = `${activePack.petEmoji} 同步切换 ${activePack.name} 桌宠`;
-  chkSyncPetLabel.textContent = `应用指针时自动切换桌面 3D 键鼠宠为「${activePack.name}」（整套同 IP 桌搭）`;
+  chkSyncPetLabel.textContent = isSharedXiaohei
+    ? "应用指针时保持 / 同步「小黑」桌宠（2D 与 3D 小黑共用本套指针）"
+    : `应用指针时自动切换桌面 3D 键鼠宠为「${activePack.name}」（整套同 IP 桌搭）`;
   testHintEl.textContent = activePack.testHint;
   if (testTextInput) testTextInput.value = activePack.textSample;
   if (brandTile) {
@@ -570,7 +581,8 @@ async function applyCursorPackInternal({ syncPet = true, reason = "apply" } = {}
     btnApplyText.textContent = "正在应用到系统…";
     const status = await invoke("apply_cursor_pack", { payload });
     const shouldSyncPet = syncPet && chkSyncPet?.checked;
-    const petSwitched = shouldSyncPet && await invoke("switch_pet_skin", { skin: pack.petSkin })
+    const targetSkin = resolveTargetPetSkin(pack);
+    const petSwitched = shouldSyncPet && await invoke("switch_pet_skin", { skin: targetSkin })
       .then(() => true, () => false);
     applyStatusSnapshot(status);
     setFeedback(
@@ -643,8 +655,10 @@ async function handleSyncPet() {
     return;
   }
   try {
-    await invoke("switch_pet_skin", { skin: pack.petSkin });
-    setFeedback(`已将桌面 3D 键鼠宠切换为「${pack.name}」${pack.petEmoji}，现在是完整同 IP 桌搭啦！`, "ok");
+    const targetSkin = resolveTargetPetSkin(pack);
+    await invoke("switch_pet_skin", { skin: targetSkin });
+    const label = targetSkin === "xiaohei2d" ? "小黑 · 2D" : pack.name;
+    setFeedback(`已将桌面键鼠宠切换为「${label}」${pack.petEmoji}，现在是完整同 IP 桌搭啦！`, "ok");
   } catch {
     setFeedback("未能切换桌宠，请重试。", "err");
   }
@@ -813,6 +827,13 @@ scheduleStudioTick();
 if (invoke) {
   void listen("cursor-theme-changed", queueStatusRead);
   void listen("cursor-restore-failed", queueStatusRead);
+  void listen("cursor-studio-select-pack", (ev) => {
+    const payload = ev?.payload || {};
+    if (typeof payload.skin === "string" && payload.skin) preferredPetSkin = payload.skin;
+    if (typeof payload.pack === "string" && getPackById(payload.pack) && !busy) {
+      void selectPack(payload.pack);
+    }
+  });
   window.addEventListener("focus", () => {
     if (!windowsStudio() && !recheckAfterSettings) return;
     recheckAfterSettings = false;

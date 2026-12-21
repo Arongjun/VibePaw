@@ -16,20 +16,25 @@
           <rect x="1" y="3" width="14" height="10" rx="2"/><path d="M4 6.5h.2m2.4 0h.2m2.4 0h.2m2.4 0h.2M5 10h6"/>
         </svg><span>试一下</span>
       </button>
-      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v1.9.10</button>
+      <button type="button" class="ver-pill" id="app-version" data-act="update" data-ver title="点击检查更新">v2.0.0</button>
     </div>
 
     <div class="skin-picker" id="skin-picker">
+      <div class="skin-dim-tabs" role="tablist" aria-label="角色渲染维度">
+        <button type="button" class="skin-dim-tab active" data-skin-filter="all" role="tab" aria-selected="true">全部</button>
+        <button type="button" class="skin-dim-tab" data-skin-filter="3d" role="tab" aria-selected="false">3D 模型</button>
+        <button type="button" class="skin-dim-tab" data-skin-filter="2d" role="tab" aria-selected="false">2D 精绘</button>
+      </div>
       <div class="skin-picker-body">
         <div class="seg" role="radiogroup" aria-label="切换宠物">
-          <button data-act="skin" data-skin="capybara" role="radio" title="切换为水豚噜噜（配套动态鼠标指针）"><i class="swatch s-capybara"></i><span>水豚噜噜</span></button>
-          <button data-act="skin" data-skin="naiwa" role="radio" title="切换为圣诞奶蛙（配套动态鼠标指针）"><i class="swatch s-naiwa"></i><span>圣诞奶蛙</span></button>
-          <button data-act="skin" data-skin="dimo" role="radio" title="切换为迪莫（配套动态鼠标指针）"><i class="swatch s-dimo"></i><span>迪莫</span></button>
-          <button data-act="skin" data-skin="usagi" role="radio" title="切换为乌萨奇（配套动态鼠标指针）"><i class="swatch s-usagi"></i><span>乌萨奇</span></button>
-          <button data-act="skin" data-skin="hellokitty" role="radio" title="切换为 Hello Kitty（配套动态鼠标指针）"><i class="swatch s-hellokitty"></i><span>Kitty</span></button>
-          <button data-act="skin" data-skin="rilakkuma" role="radio" title="切换为轻松熊（配套动态鼠标指针）"><i class="swatch s-rilakkuma"></i><span>轻松熊</span></button>
-          <button data-act="skin" data-skin="cat" role="radio" title="切换为小黑（配套动态鼠标指针）"><i class="swatch s-cat"></i><span>小黑</span></button>
-          <button data-act="skin" data-skin="xiaohei2d" role="radio" title="切换为小黑 · 2D 黑猫桌宠"><i class="swatch s-xiaohei2d"></i><span>小黑 · 2D</span></button>
+          <button data-act="skin" data-skin="capybara" data-render-type="3d" role="radio" title="切换为水豚噜噜（配套动态鼠标指针）"><i class="swatch s-capybara"></i><span>水豚噜噜</span></button>
+          <button data-act="skin" data-skin="naiwa" data-render-type="3d" role="radio" title="切换为圣诞奶蛙（配套动态鼠标指针）"><i class="swatch s-naiwa"></i><span>圣诞奶蛙</span></button>
+          <button data-act="skin" data-skin="dimo" data-render-type="3d" role="radio" title="切换为迪莫（配套动态鼠标指针）"><i class="swatch s-dimo"></i><span>迪莫</span></button>
+          <button data-act="skin" data-skin="usagi" data-render-type="3d" role="radio" title="切换为乌萨奇（配套动态鼠标指针）"><i class="swatch s-usagi"></i><span>乌萨奇</span></button>
+          <button data-act="skin" data-skin="hellokitty" data-render-type="3d" role="radio" title="切换为 Hello Kitty（配套动态鼠标指针）"><i class="swatch s-hellokitty"></i><span>Kitty</span></button>
+          <button data-act="skin" data-skin="rilakkuma" data-render-type="3d" role="radio" title="切换为轻松熊（配套动态鼠标指针）"><i class="swatch s-rilakkuma"></i><span>轻松熊</span></button>
+          <button data-act="skin" data-skin="cat" data-render-type="3d" role="radio" title="切换为小黑（配套动态鼠标指针）"><i class="swatch s-cat"></i><span>小黑</span></button>
+          <button data-act="skin" data-skin="xiaohei2d" data-render-type="2d" role="radio" title="切换为小黑 · 2D 精绘序列帧黑猫"><i class="swatch s-xiaohei2d"></i><span>小黑 · 2D</span><em class="skin-dim-tag">2D</em></button>
           <button type="button" class="skin-more-btn" id="skin-more-btn" data-act="toggle-skins" aria-expanded="false" title="展开全部角色" hidden>
             <span data-skin-more-label>更多</span><span class="skin-caret" aria-hidden="true">▾</span>
           </button>
@@ -206,7 +211,7 @@
           <circle cx="6.5" cy="11.5" r="1.4" fill="var(--pm-bg-top, #fcf9f3)"/>
         </svg>
         <span class="m-label">偏好与工具</span>
-        <span class="m-hint">自启·工坊·OBS·MCP</span>
+        <span class="m-hint">角色配置·自启·工坊</span>
         <span class="more-caret" id="more-caret">▾</span>
       </button>
       <div id="menu-more" class="menu-more" hidden>
@@ -220,6 +225,82 @@
             <i class="dot"></i>
           </button>
           <div class="autostart-notice" id="autostart-notice" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <div class="pet-prefs-box" id="pet-prefs-box">
+          <button type="button" class="pet-prefs-toggle" id="pet-prefs-toggle" data-act="toggle-pet-prefs" aria-expanded="false" title="全角色通用体验配置：桌面小跟班、智能键盘模式、高刷与机械音包（按当前角色智能记忆）">
+            <svg class="m-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="2.2"/>
+              <path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/>
+            </svg>
+            <span class="m-label">角色通用配置</span>
+            <span class="pet-prefs-pill" id="pet-prefs-summary">60fps · 原木</span>
+            <span class="more-caret" id="pet-prefs-caret">▾</span>
+          </button>
+
+          <div class="pet-prefs-drawer" id="pet-prefs-drawer" hidden>
+            <div class="comp-section">
+              <div class="comp-section-head">
+                <span class="comp-head-title">桌面小跟班<em class="comp-scope-tag" id="comp-buddy-name-pill">小橘豚球</em></span>
+                <span class="comp-head-right">
+                  <output id="comp-count-val">6 只</output>
+                  <button type="button" class="ai-master-switch comp-inline-switch" id="companion-master-switch" data-act="companion-toggle" data-toggle="companion" role="menuitemcheckbox" aria-checked="false" aria-label="开启或关闭全屏桌面小跟班陪伴" title="在 Dock 和窗口顶边放出 3~12 只可互动的桌面小跟班">
+                    <i class="dot"></i>
+                  </button>
+                </span>
+              </div>
+              <div class="comp-slider-row">
+                <button type="button" class="comp-mini-btn" data-act="companion-config" data-comp-field="countDelta" data-comp-value="-1" aria-label="减少一只">−</button>
+                <input type="range" id="comp-count-slider" min="3" max="12" step="1" value="6" aria-label="桌面小跟班数量" />
+                <button type="button" class="comp-mini-btn" data-act="companion-config" data-comp-field="countDelta" data-comp-value="1" aria-label="增加一只">+</button>
+              </div>
+              <div class="comp-seg" role="radiogroup" aria-label="桌面小跟班出现模式">
+                <button type="button" data-act="companion-config" data-comp-field="mode" data-comp-value="always" role="radio" aria-checked="true">常驻</button>
+                <button type="button" data-act="companion-config" data-comp-field="mode" data-comp-value="idle" role="radio" aria-checked="false">闲时</button>
+                <button type="button" data-act="companion-config" data-comp-field="mode" data-comp-value="manual" role="radio" aria-checked="false">手动</button>
+              </div>
+              <div class="comp-seg comp-seg-2" role="radiogroup" aria-label="桌面小跟班形象">
+                <button type="button" data-act="companion-config" data-comp-field="style" data-comp-value="auto" role="radio" aria-checked="true">跟随当前角色</button>
+                <button type="button" data-act="companion-config" data-comp-field="style" data-comp-value="heixiu" role="radio" aria-checked="false">经典小黑球</button>
+              </div>
+            </div>
+
+            <div class="comp-section">
+              <div class="comp-section-head">
+                <span class="comp-head-title">键盘与高刷<em class="comp-scope-tag" id="comp-skin-scope-tag">按角色记忆</em></span>
+                <small>⌘/Ctrl+滚轮</small>
+              </div>
+              <div class="comp-seg" role="radiogroup" aria-label="智能键盘显示模式">
+                <button type="button" data-act="keyboard-mode" data-kb-mode="always" role="radio" aria-checked="true">键盘常驻</button>
+                <button type="button" data-act="keyboard-mode" data-kb-mode="typing" role="radio" aria-checked="false">打字弹出</button>
+                <button type="button" data-act="keyboard-mode" data-kb-mode="off" role="radio" aria-checked="false">隐藏</button>
+              </div>
+              <div class="comp-seg" role="radiogroup" aria-label="高刷帧率上限">
+                <button type="button" data-act="fps-cap" data-fps="60" role="radio" aria-checked="true">60fps</button>
+                <button type="button" data-act="fps-cap" data-fps="120" role="radio" aria-checked="false">120fps</button>
+                <button type="button" data-act="fps-cap" data-fps="240" role="radio" aria-checked="false">240fps</button>
+              </div>
+              <button type="button" class="encourage-break-btn" id="sleep-click-only-btn" data-act="sleep-click-only" data-toggle="sleepClickOnly" role="menuitemcheckbox" aria-checked="false" title="开启后睡着时打字或移鼠标不会惊醒，点宠物才会醒">
+                <span class="m-label">睡着后点他才醒</span>
+                <i class="dot"></i>
+              </button>
+            </div>
+
+            <div class="comp-section">
+              <div class="comp-section-head">
+                <span>机械键盘音包</span>
+                <button type="button" class="quick-notes-mini" data-act="sfx-preview" title="试听当前音包（含回车声）">▶ 试听</button>
+              </div>
+              <div class="sfx-pack-grid" id="sfx-pack-grid" role="radiogroup" aria-label="机械键盘音包">
+                <button type="button" class="sfx-pill active" data-act="sfx-pack" data-sfx-pack="wood" role="radio" aria-checked="true"><i class="sfx-dot" style="--sc:#a56b43"></i><span>原木</span></button>
+                <button type="button" class="sfx-pill" data-act="sfx-pack" data-sfx-pack="mahjong" role="radio" aria-checked="false"><i class="sfx-dot" style="--sc:#4ba36b"></i><span>麻将音</span></button>
+                <button type="button" class="sfx-pill" data-act="sfx-pack" data-sfx-pack="raindrop" role="radio" aria-checked="false"><i class="sfx-dot" style="--sc:#55a8f0"></i><span>雨滴</span></button>
+                <button type="button" class="sfx-pill" data-act="sfx-pack" data-sfx-pack="brown" role="radio" aria-checked="false"><i class="sfx-dot" style="--sc:#7d4e31"></i><span>茶轴</span></button>
+                <button type="button" class="sfx-pill" data-act="sfx-pack" data-sfx-pack="blue" role="radio" aria-checked="false"><i class="sfx-dot" style="--sc:#3b82f6"></i><span>青轴</span></button>
+                <button type="button" class="sfx-pill" data-act="sfx-pack" data-sfx-pack="typewriter" role="radio" aria-checked="false"><i class="sfx-dot" style="--sc:#6b7280"></i><span>打字机</span></button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="ws-quick-bar ws-in-drawer" role="group" aria-label="3D 角色创意工坊">
           <button type="button" class="ws-qbtn" data-act="workshop-open" title="在浏览器零代码捏出你的专属 3D 键鼠宠">
@@ -241,15 +322,40 @@
             <button type="button" class="ws-imp-btn" data-act="theme-import" title="选择本地 .vibepaw-pet.json 文件">📁 选文件</button>
           </div>
         </div>
-        <button type="button" class="quick-notes-open" data-act="quick-notes" title="打开本地随手记，不联网保存">
-          <span>📝 随手记</span><kbd>本地</kbd>
+        <button type="button" class="quick-notes-open" data-act="quick-notes" title="打开本地随手记、自然语言倒计时、番茄钟与下班倒计时">
+          <span>📝 随手记 &amp; 云朵提醒</span><kbd>倒计时</kbd>
         </button>
-        <section id="quick-notes-panel" class="quick-notes-panel" hidden aria-label="本地随手记">
+        <section id="quick-notes-panel" class="quick-notes-panel" hidden aria-label="本地随手记与云朵提醒">
+          <div class="cloud-rem-box">
+            <div class="quick-notes-head">
+              <span><strong>☁️ 云朵倒计时 &amp; 待办</strong><small>支持「10分看锅」「明天下午3点开会」</small></span>
+              <button type="button" class="quick-notes-mini" data-act="quick-notes-close" title="收起面板">收起</button>
+            </div>
+            <div class="cloud-input-row">
+              <input id="cloud-rem-input" class="quick-notes-title" maxlength="80" placeholder="10分看锅 / 18:30吃饭 / 待办事项…" aria-label="输入倒计时或待办" />
+              <button type="button" class="quick-notes-mini pri" data-act="cloud-rem-add">添加</button>
+            </div>
+            <div class="cloud-preset-row">
+              <button type="button" class="quick-notes-mini" data-act="cloud-preset" data-preset="noodle">3m 泡面</button>
+              <button type="button" class="quick-notes-mini" data-act="cloud-preset" data-preset="nap">15m 小歇</button>
+              <button type="button" class="quick-notes-mini" data-act="cloud-preset" data-preset="pomodoro">25m 番茄</button>
+              <button type="button" class="quick-notes-mini" data-act="cloud-preset" data-preset="break">45m 休息</button>
+            </div>
+            <div id="cloud-rem-list" class="cloud-rem-list" aria-live="polite"></div>
+            <div class="cloud-offwork-row">
+              <label class="cloud-offwork-chk">
+                <input type="checkbox" id="cloud-offwork-toggle" />
+                <span>下班倒计时</span>
+              </label>
+              <input type="time" id="cloud-offwork-time" value="18:30" aria-label="下班时间" />
+              <button type="button" class="quick-notes-mini" id="cloud-offwork-cycle" data-act="cloud-offwork-cycle" title="切换工作日 / 每天">工作日</button>
+              <button type="button" class="quick-notes-mini" id="cloud-offwork-skip" data-act="cloud-offwork-skip" title="今天不提醒下班">跳过</button>
+            </div>
+          </div>
           <div class="quick-notes-head">
             <span><strong>本地随手记</strong><small>只保存在这台电脑</small></span>
             <div class="quick-notes-head-actions">
               <button type="button" class="quick-notes-mini" data-act="quick-notes-new" title="新建一条随手记">新建</button>
-              <button type="button" class="quick-notes-mini" data-act="quick-notes-close" title="收起随手记">收起</button>
             </div>
           </div>
           <div id="quick-notes-list" class="quick-notes-list" role="listbox" aria-label="随手记列表"></div>

@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pet-fan",
+  "description": "环绕角色的轻量透明扇形右键浮窗：仅允许接收状态与派发白名单动作，零系统插件权限",
+  "windows": ["pet-fan"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

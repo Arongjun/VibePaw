@@ -12,6 +12,21 @@ export const PURR_HARMONIC_HZ = Object.freeze([180, 360, 540]);
 export const ENABLE_CHIME_HZ = Object.freeze([520, 780, 1040]);
 export const MASTER_GAIN = 0.52;
 export const LIMITER_THRESHOLD_DB = -16;
+export const DEFAULT_KEY_PACK = "wood";
+export const KEY_SOUND_PACKS = Object.freeze([
+  Object.freeze({ id: "wood", name: "原木轻敲", desc: "温润低回弹木质键感" }),
+  Object.freeze({ id: "mahjong", name: "麻将音", desc: "清脆厚实 Hifi 麻将轴" }),
+  Object.freeze({ id: "raindrop", name: "雨滴声", desc: "轻柔水珠滴落质感" }),
+  Object.freeze({ id: "brown", name: "机械茶轴", desc: "轻微段落双脉冲手感" }),
+  Object.freeze({ id: "blue", name: "机械青轴", desc: "清脆明亮 Clicky 段落" }),
+  Object.freeze({ id: "typewriter", name: "打字机", desc: "金属击锤，回车叮铃！" }),
+]);
+const VALID_KEY_PACKS = new Set(KEY_SOUND_PACKS.map((p) => p.id));
+
+export function normalizeKeyPack(id) {
+  const s = String(id || "").trim().toLowerCase();
+  return VALID_KEY_PACKS.has(s) ? s : DEFAULT_KEY_PACK;
+}
 
 const ENABLE_CHIME = [
   { hz: 520, dur: 0.09, delay: 0, type: "sine", vol: 0.34 },
@@ -20,7 +35,7 @@ const ENABLE_CHIME = [
 ];
 const HARMONIC_WEIGHT = [0.62, 0.78, 0.4];
 const NEVER_CUES = new Set(["pointer", "drag"]);
-const PRIVACY_OK = new Set(["ai-done", "ai-wait", "enable"]);
+const PRIVACY_OK = new Set(["ai-done", "ai-wait", "enable", "reminder"]);
 
 /** 全局指针移动和拖拽永远不开声；隐私静音键鼠互动，密码护盾静音全部播放。开启确认音除外。 */
 export function cueAllowed(kind, guard = {}) {
@@ -45,16 +60,83 @@ export function createSfxEngine() {
   let devicesWatched = false;
   let chimeSeq = 0;
   let readyPromise = Promise.resolve(null);
+  let keyPack = DEFAULT_KEY_PACK;
+  let quietMode = false;
   const guards = { privacy: false, shield: false };
   const resumeMap = new WeakMap();
   const cueAt = new Map();
   const heardTurns = [];
+  const sampleCache = new Map(); // url -> AudioBuffer | "loading" | "err"
+  let sampleCtx = null;
+
+  function clearSampleCacheIfCtxChanged(audio) {
+    if (sampleCtx !== audio) {
+      sampleCtx = audio;
+      sampleCache.clear();
+    }
+  }
+
+  function playSampleUrl(audio, url, vol = 0.72, rateJitter = 0.03) {
+    if (!audio || !master || audio.state !== "running" || typeof fetch !== "function" || typeof audio.decodeAudioData !== "function") {
+      return false;
+    }
+    clearSampleCacheIfCtxChanged(audio);
+    const cached = sampleCache.get(url);
+    if (cached && cached !== "loading" && cached !== "err") {
+      try {
+        const src = audio.createBufferSource();
+        src.buffer = cached;
+        if (src.playbackRate && rateJitter > 0) {
+          src.playbackRate.value = 1 + (Math.random() * 2 - 1) * rateJitter;
+        }
+        const g = audio.createGain();
+        g.gain.setValueAtTime(vol, audio.currentTime);
+        src.connect(g);
+        g.connect(master);
+        src.start(audio.currentTime);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (!cached) {
+      sampleCache.set(url, "loading");
+      fetch(url)
+        .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("404"))))
+        .then((buf) => audio.decodeAudioData(buf.slice(0)))
+        .then((decoded) => {
+          if (sampleCtx === audio) sampleCache.set(url, decoded);
+        })
+        .catch(() => {
+          if (sampleCtx === audio) sampleCache.set(url, "err");
+        });
+    }
+    return false;
+  }
+
+  function preloadKeyPackSamples(packId) {
+    const audio = ctx;
+    if (!audio || packId === "wood" || typeof fetch !== "function" || typeof audio.decodeAudioData !== "function") return;
+    const files = ["key_1", "key_2", "key_3", "key_4", "key_5", "key_6", "space_1", "space_2", "enter_1", "enter_2"];
+    for (const f of files) {
+      const url = `assets/sounds/kbd/${packId}/${f}.m4a`;
+      if (!sampleCache.has(url)) {
+        sampleCache.set(url, "loading");
+        fetch(url)
+          .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error("404"))))
+          .then((buf) => audio.decodeAudioData(buf.slice(0)))
+          .then((decoded) => { if (sampleCtx === audio) sampleCache.set(url, decoded); })
+          .catch(() => { if (sampleCtx === audio) sampleCache.set(url, "err"); });
+      }
+    }
+  }
 
   function guardState() {
     return { enabled, privacy: !!guards.privacy, shield: !!guards.shield };
   }
 
   function canPlay(kind) {
+    if (quietMode && kind !== "enable") return false;
     return cueAllowed(kind, guardState());
   }
 
@@ -545,38 +627,223 @@ export function createSfxEngine() {
       return purrActive;
     },
 
-    playKey(label = "") {
-      if (!canPlay("key")) return;
+    playKey(label = "", opts = null) {
+      const preview = !!opts?.preview;
+      if (!preview && !canPlay("key")) return;
       const now = nowMs();
-      if (lastKeyAt != null && now - lastKeyAt < 42) return;
-      const audio = ensureAudio();
+      if (!preview && lastKeyAt != null && now - lastKeyAt < 42) return;
+      const audio = preview ? (() => {
+        const a = ctx || createContext();
+        if (!a) return null;
+        if (a.state === "suspended") kickResume(a);
+        return a.state === "running" ? a : null;
+      })() : ensureAudio();
       if (!audio || !master) return;
-      lastKeyAt = now;
+      if (!preview) lastKeyAt = now;
+      const activePack = normalizeKeyPack(opts?.pack || keyPack);
+      const emitNoise = (freq, q, dur, peak, delay = 0) => {
+        if (!noiseBuf) return;
+        const t0 = audio.currentTime + delay;
+        const src = audio.createBufferSource();
+        src.buffer = noiseBuf;
+        const bp = audio.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.value = freq;
+        bp.Q.value = q;
+        const g = audio.createGain();
+        g.gain.setValueAtTime(peak, t0);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(master);
+        src.start(t0);
+      };
       try {
         const code = String(label || "a").charCodeAt(0) || 97;
-        const isDeep = label === "space" || label === "ret" || label === "del";
+        const isRet = label === "ret" || label === "enter";
+        const isDeep = label === "space" || isRet || label === "del";
         const wobble = 1 + ((code % 5) - 2) * 0.012 + (Math.random() - 0.5) * 0.035;
+
+        if (activePack !== "wood") {
+          const sampleName = isRet
+            ? `enter_${1 + (code % 2)}`
+            : label === "space"
+              ? `space_${1 + (code % 2)}`
+              : `key_${1 + (Math.floor(Math.random() * 6) % 6)}`;
+          const url = `assets/sounds/kbd/${activePack}/${sampleName}.m4a`;
+          if (playSampleUrl(audio, url, isRet && activePack === "typewriter" ? 0.88 : 0.72, 0.035)) {
+            return;
+          }
+        }
+
+        if (activePack === "mahjong") {
+          const bodyHz = (isDeep ? 390 : 470 + (code % 6) * 28) * wobble;
+          playTone(bodyHz * 1.15, bodyHz * 0.72, isDeep ? 0.048 : 0.036, "triangle", isDeep ? 0.25 : 0.21);
+          const snapHz = (isDeep ? 1420 : 1680 + (code % 7) * 65) * wobble;
+          playTone(snapHz, snapHz * 0.85, 0.022, "sine", 0.16);
+          emitNoise(snapHz, 1.8, 0.026, isDeep ? 0.13 : 0.11);
+          return;
+        }
+        if (activePack === "raindrop") {
+          const base = (isDeep ? 620 : 760 + (code % 9) * 58) * wobble;
+          playTone(base * 0.82, base * 1.42, isDeep ? 0.078 : 0.062, "sine", isDeep ? 0.2 : 0.17);
+          playTone(base * 1.9, base * 2.15, 0.035, "sine", 0.06, 0.014);
+          return;
+        }
+        if (activePack === "brown") {
+          const tactile = (isDeep ? 1120 : 1380 + (code % 6) * 70) * wobble;
+          playTone(tactile, tactile * 0.9, 0.016, "triangle", 0.13, 0);
+          playTone(isDeep ? 165 : 220 * wobble, 130, 0.042, "triangle", 0.19, 0.008);
+          emitNoise(tactile * 1.08, 1.5, 0.024, 0.11, 0.007);
+          return;
+        }
+        if (activePack === "blue") {
+          const snap = (isDeep ? 2150 : 2580 + (code % 7) * 110) * wobble;
+          playTone(snap, snap * 0.78, 0.018, "square", 0.09, 0);
+          playTone(snap * 1.18, snap * 0.92, 0.015, "sine", 0.14, 0.007);
+          playTone(isDeep ? 180 : 240, 140, 0.032, "triangle", 0.14, 0.009);
+          emitNoise(snap, 2.4, 0.022, 0.14, 0);
+          return;
+        }
+        if (activePack === "typewriter") {
+          const strike = (isDeep ? 1750 : 2100 + (code % 6) * 120) * wobble;
+          playTone(155 * wobble, 92, 0.044, "triangle", 0.22, 0);
+          playTone(strike, strike * 0.68, 0.024, "sawtooth", 0.08, 0);
+          emitNoise(strike * 1.12, 2.2, 0.03, 0.16, 0);
+          if (isRet) {
+            // 老式打字机回车清脆金属「叮！」
+            playTone(2180, 2170, 0.36, "sine", 0.22, 0.02);
+            playTone(4360, 4340, 0.24, "sine", 0.09, 0.02);
+          }
+          return;
+        }
+
+        // 默认 wood：保留原有温润木质参数（通过全部既有频段校验）
         const wood = (isDeep ? 172 : 198 + (code % 6) * 9) * wobble;
         playTone(wood, wood * 0.78, isDeep ? 0.05 : 0.034, "triangle", isDeep ? 0.2 : 0.16);
         const click = Math.min(1800, Math.max(900, (isDeep ? 980 : 1040 + (code % 8) * 80) * wobble));
         playTone(click, click, 0.026, "sine", isDeep ? 0.12 : 0.18);
-        if (noiseBuf) {
-          const t0 = audio.currentTime;
-          const src = audio.createBufferSource();
-          src.buffer = noiseBuf;
-          const bp = audio.createBiquadFilter();
-          bp.type = "bandpass";
-          bp.frequency.value = click;
-          bp.Q.value = 0.9;
-          const g = audio.createGain();
-          g.gain.setValueAtTime(isDeep ? 0.08 : 0.1, t0);
-          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.028);
-          src.connect(bp);
-          bp.connect(g);
-          g.connect(master);
-          src.start(t0);
-        }
+        emitNoise(click, 0.9, 0.028, isDeep ? 0.08 : 0.1);
       } catch { /* 单次敲键失败忽略 */ }
+    },
+
+    setKeyPack(packId) {
+      keyPack = normalizeKeyPack(packId);
+      if (ctx) {
+        clearSampleCacheIfCtxChanged(ctx);
+        preloadKeyPackSamples(keyPack);
+      }
+      return keyPack;
+    },
+
+    getKeyPack() {
+      return keyPack;
+    },
+
+    setQuietMode(on) {
+      quietMode = !!on;
+      if (quietMode) stopPurr();
+      return quietMode;
+    },
+
+    isQuietMode() {
+      return quietMode;
+    },
+
+    previewKeyPack(packId) {
+      const target = normalizeKeyPack(packId || keyPack);
+      const wasEnabled = enabled;
+      if (!ctx) createContext();
+      const audio = ctx;
+      if (!audio) return false;
+      const runDemo = () => {
+        if (!ctx || ctx.state !== "running") return;
+        this.playKey("a", { preview: true, pack: target });
+        setTimeout(() => this.playKey("k", { preview: true, pack: target }), 110);
+        setTimeout(() => this.playKey("ret", { preview: true, pack: target }), 230);
+      };
+      if (audio.state === "suspended") {
+        kickResume(audio).then(() => runDemo());
+      } else {
+        runDemo();
+      }
+      void wasEnabled;
+      return true;
+    },
+
+    playHeixiu(kind = "call") {
+      if (!canPlay("touch")) return;
+      if (!takeCue(`heixiu:${kind}`, 70)) return;
+      const audio = ensureAudio();
+      if (audio) {
+        const map = {
+          call: Math.random() < 0.5 ? "assets/sounds/heixiu/hx_talk1.m4a" : "assets/sounds/heixiu/hx_talk2.m4a",
+          merge: "assets/sounds/heixiu/hx_slurp.m4a",
+          explode: "assets/sounds/heixiu/hx_out.m4a",
+          sneeze: "assets/sounds/heixiu/hx_sneeze.m4a",
+          "bowling-hit": "assets/sounds/heixiu/hx_xiu.m4a",
+          pop: `assets/sounds/fx/fx_hand_pop_${1 + Math.floor(Math.random() * 4)}.m4a`,
+        };
+        if (map[kind] && playSampleUrl(audio, map[kind], 0.76, 0.04)) return;
+      }
+      if (kind === "call") {
+        playTone(540, 760, 0.08, "sine", 0.18, 0);
+        playTone(680, 960, 0.1, "triangle", 0.16, 0.075);
+      } else if (kind === "merge") {
+        playTone(440, 440, 0.08, "triangle", 0.18, 0);
+        playTone(554.37, 554.37, 0.09, "triangle", 0.18, 0.06);
+        playTone(659.25, 659.25, 0.1, "sine", 0.18, 0.12);
+        playTone(880, 880, 0.16, "sine", 0.2, 0.18);
+      } else if (kind === "explode") {
+        [620, 740, 880, 1046.5].forEach((hz, i) => {
+          playTone(hz * 0.85, hz * 1.12, 0.07, "sine", 0.16, i * 0.03);
+        });
+      } else if (kind === "sneeze") {
+        playTone(820, 320, 0.11, "triangle", 0.2, 0);
+        playTone(520, 260, 0.09, "sine", 0.14, 0.03);
+      } else if (kind === "bowling-hit") {
+        playTone(420, 250, 0.075, "triangle", 0.2, 0);
+        playTone(1240, 960, 0.04, "sine", 0.13, 0);
+      } else if (kind === "pop") {
+        playTone(320, 790, 0.085, "sine", 0.18, 0);
+      } else if (kind === "grumpy") {
+        playTone(320, 165, 0.12, "triangle", 0.22, 0);
+      } else {
+        playTone(620, 760, 0.065, "sine", 0.14, 0);
+      }
+    },
+
+    playCatVoice(kind = "meow") {
+      if (!canPlay("touch")) return;
+      if (!takeCue(`cat:${kind}`, 120)) return;
+      const audio = ensureAudio();
+      if (!audio) return;
+      const map = {
+        meow: "assets/sounds/cat/cat_meow.m4a",
+        surprise: "assets/sounds/cat/cat_surprise.m4a",
+        tilt: "assets/sounds/cat/cat_tilt.m4a",
+        yawn: "assets/sounds/cat/cat_yawn.m4a",
+        lift: "assets/sounds/cat/cat_lift.m4a",
+        wake_up: "assets/sounds/cat/cat_wake_up.m4a",
+        wake_stretch: "assets/sounds/cat/cat_wake_stretch.m4a",
+        eat: "assets/sounds/fx/fx_eat.m4a",
+        chew: "assets/sounds/fx/fx_chew.m4a",
+        hand_rub: `assets/sounds/fx/fx_hand_rub_${1 + Math.floor(Math.random() * 4)}.m4a`,
+        hand_sq: `assets/sounds/fx/fx_hand_sq_${1 + Math.floor(Math.random() * 3)}.m4a`,
+        hand_pop: `assets/sounds/fx/fx_hand_pop_${1 + Math.floor(Math.random() * 4)}.m4a`,
+      };
+      const url = map[kind];
+      if (url && playSampleUrl(audio, url, 0.72, 0.03)) return;
+      if (kind === "meow" || kind === "tilt") playTone(560, 740, 0.09, "sine", 0.16, 0);
+      else if (kind === "surprise") playTone(760, 980, 0.08, "triangle", 0.16, 0);
+    },
+
+    playReminder() {
+      if (!canPlay("reminder")) return;
+      if (!takeCue("reminder", 1200)) return;
+      playTone(659.25, 659.25, 0.12, "sine", 0.2, 0);
+      playTone(880, 880, 0.14, "triangle", 0.18, 0.09);
+      playTone(1174.66, 1174.66, 0.22, "sine", 0.16, 0.18);
     },
 
     playPet() {

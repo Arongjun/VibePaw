@@ -19,7 +19,7 @@ export const TRAIL_THEMES = Object.freeze(Object.fromEntries(Object.entries({
 }).map(([id, palette]) => [id, Object.freeze(palette)])));
 
 function themeId(id) {
-  if (id === "cat") return "xiaohei"; // Pet alias; the cursor pack ID is xiaohei.
+  if (id === "cat" || id === "xiaohei2d") return "xiaohei"; // Pet aliases (3D/2D Xiaohei share the xiaohei cursor pack & trail).
   return Object.hasOwn(TRAIL_THEMES, id) ? id : null;
 }
 

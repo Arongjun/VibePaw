@@ -34,6 +34,7 @@ export const SKIN_TOP_RATIO = Object.freeze({
   capybara: 0.242,   // 实测 130/520 = 0.250（含头顶橘子与绿叶）
   usagi: 0.172,      // 实测 94/520 = 0.181（高竖兔耳）
   cat: 0.055,        // 实测 30/520 = 0.058（小黑高耳轮廓）
+  xiaohei2d: 0.225,  // 2D 精绘小黑猫（560x520 舞台贴底站位）
   hellokitty: 0.272, // 实测 147/520 = 0.283（蝴蝶结与耳尖）
   rilakkuma: 0.278,  // 实测 150/520 = 0.288（圆熊耳）
   dimo: 0.278,       // 实测 151/520 = 0.290（耳朵与头顶）
@@ -49,6 +50,7 @@ export const SKIN_HEADPOINT_CLEARANCE = Object.freeze({
   capybara: 14,
   usagi: 54,
   cat: 62,
+  xiaohei2d: 26,
   hellokitty: 24,
   rilakkuma: 22,
   dimo: 30,

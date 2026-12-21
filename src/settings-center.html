@@ -1,0 +1,82 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'" />
+<title>VibePaw · 设置中心</title>
+<link rel="stylesheet" href="settings-center.css" />
+</head>
+<body>
+  <div id="sc-app" class="sc-shell" data-theme="light">
+    <!-- 左侧柔和磨砂导航栏 -->
+    <aside class="sc-sidebar">
+      <div class="sc-brand" data-tauri-drag-region>
+        <div class="sc-brand-avatar" data-tauri-drag-region>
+          <img src="logo.png" alt="VibePaw" width="32" height="32" draggable="false" />
+        </div>
+        <div class="sc-brand-text" data-tauri-drag-region>
+          <strong class="sc-brand-title" data-tauri-drag-region>VibePaw 设置</strong>
+          <span class="sc-brand-sub" id="sc-brand-ver" data-tauri-drag-region>v2.0.0</span>
+        </div>
+      </div>
+
+      <nav class="sc-nav" id="sc-nav" role="tablist" aria-label="设置分类"></nav>
+
+      <div class="sc-sidebar-foot">
+        <div class="sc-wp-mini" title="快速切换设置中心壁纸">
+          <span class="sc-wp-mini-name" id="sc-wp-mini-name">深绿草丛黑猫</span>
+          <div class="sc-wp-mini-btns">
+            <button type="button" class="sc-icon-circle" id="sc-wp-prev" aria-label="上一张壁纸">‹</button>
+            <button type="button" class="sc-icon-circle" id="sc-wp-next" aria-label="下一张壁纸">›</button>
+          </div>
+        </div>
+        <button type="button" class="sc-about-btn" id="sc-goto-about">
+          <span class="sc-about-dot">ⓘ</span>
+          <span>关于与更新</span>
+          <span class="sc-about-badge" id="sc-about-badge" hidden>新</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- 右侧全幅壁纸与悬浮毛玻璃内容区 -->
+    <main class="sc-stage">
+      <div class="sc-wallpaper-layer" id="sc-wallpaper-layer" aria-hidden="true">
+        <img id="sc-wp-img" class="sc-wp-img" alt="" draggable="false" />
+        <div class="sc-wp-scrim"></div>
+      </div>
+
+      <header class="sc-topbar" data-tauri-drag-region>
+        <div class="sc-page-pill" data-tauri-drag-region>
+          <img class="sc-page-icon" id="sc-page-icon" src="assets/ui/menu/ic_set.png" alt="" width="24" height="24" draggable="false" />
+          <div class="sc-page-meta" data-tauri-drag-region>
+            <h1 class="sc-page-title" id="sc-page-title" data-tauri-drag-region>外观与角色</h1>
+            <p class="sc-page-desc" id="sc-page-desc" data-tauri-drag-region>角色切换、桌面大小、出场动画与窗口外观</p>
+          </div>
+        </div>
+
+        <div class="sc-topbar-actions">
+          <button type="button" class="sc-top-btn sc-top-btn-accent" id="sc-reset-page" title="恢复当前页面默认配置">↺ 本页恢复默认</button>
+          <div class="sc-win-pill">
+            <button type="button" class="sc-top-chip" id="sc-admire-btn" aria-pressed="false" title="隐去卡片欣赏壁纸">👁 赏图</button>
+            <span class="sc-win-sep" aria-hidden="true"></span>
+            <button type="button" class="sc-win-btn" id="sc-win-min" aria-label="最小化">—</button>
+            <button type="button" class="sc-win-btn" id="sc-win-max" aria-label="最大化或还原">□</button>
+            <button type="button" class="sc-win-btn sc-win-close" id="sc-win-close" aria-label="关闭设置中心">×</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="sc-scroll" id="sc-scroll">
+        <div class="sc-content" id="sc-content"></div>
+      </div>
+
+      <div class="sc-toast" id="sc-toast" role="status" aria-live="polite" hidden></div>
+    </main>
+  </div>
+
+  <input type="file" id="sc-wp-file" accept="image/*" hidden />
+  <script type="module" src="settings-center.js"></script>
+</body>
+</html>

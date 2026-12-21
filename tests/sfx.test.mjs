@@ -652,3 +652,51 @@ test("desktop wiring keeps the sfx menu open, mutes drag, and leaves snow audio 
   assert.equal(/\binnerHTML\b/.test(sfx), false);
   assert.equal(sfx.includes("\u5976\u5a03"), false);
 });
+
+
+import { KEY_SOUND_PACKS, normalizeKeyPack } from "../src/sfx.js";
+
+test("all 6 keyboard sound packs, quiet mode, Heixiu SFX, and real M4A audio files are valid", () => {
+  assert.equal(KEY_SOUND_PACKS.length, 6);
+  assert.equal(normalizeKeyPack("typewriter"), "typewriter");
+  assert.equal(normalizeKeyPack("unknown"), "wood");
+
+  // 验证真实转码的 M4A 音包与猫/小黑球语音全部存在
+  for (const pack of ["mahjong", "raindrop", "brown", "blue", "typewriter"]) {
+    for (const f of ["key_1.m4a", "space_1.m4a", "enter_1.m4a"]) {
+      assert.ok(fs.existsSync(path.join(ROOT, "src/assets/sounds/kbd", pack, f)), `missing ${pack}/${f}`);
+    }
+  }
+  for (const f of ["cat/cat_meow.m4a", "heixiu/hx_talk1.m4a", "heixiu/hx_sneeze.m4a", "heixiu/hx_slurp.m4a"]) {
+    assert.ok(fs.existsSync(path.join(ROOT, "src/assets/sounds", f)), `missing sound ${f}`);
+  }
+
+  const mock = installAudio();
+  try {
+    const sfx = createSfxEngine();
+    sfx.setEnabled(true, { announce: false });
+    for (const pack of KEY_SOUND_PACKS) {
+      sfx.setKeyPack(pack.id);
+      assert.equal(sfx.getKeyPack(), pack.id);
+      const before = mock.oscs.length;
+      sfx.playKey("ret", { preview: true, pack: pack.id });
+      assert.ok(mock.oscs.length > before, `pack ${pack.id} must synthesize sound`);
+    }
+    const beforeHeixiu = mock.oscs.length;
+    sfx.playHeixiu("merge");
+    sfx.playHeixiu("explode");
+    sfx.playReminder();
+    assert.ok(mock.oscs.length > beforeHeixiu);
+
+    // 安静模式静音互动与提醒音效
+    sfx.setQuietMode(true);
+    const quietStart = mock.oscs.length;
+    sfx.playKey("a");
+    sfx.playHeixiu("call");
+    sfx.playReminder();
+    assert.equal(mock.oscs.length, quietStart);
+    sfx.setQuietMode(false);
+  } finally {
+    mock.restore();
+  }
+});

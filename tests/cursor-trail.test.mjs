@@ -96,7 +96,9 @@ test("all seven IP themes are distinct and auto follows applied cursor, then pet
   assert.equal(new Set(Object.values(TRAIL_THEMES).map((palette) => palette[3])).size, ids.length);
   for (const id of ids) assert.equal(resolveTrailTheme("auto", id, "dimo"), id);
   assert.equal(resolveTrailTheme("auto", undefined, "cat"), "xiaohei");
+  assert.equal(resolveTrailTheme("auto", undefined, "xiaohei2d"), "xiaohei");
   assert.equal(resolveTrailTheme("cat", "dimo"), "xiaohei");
+  assert.equal(resolveTrailTheme("xiaohei2d", "dimo"), "xiaohei");
   assert.equal(resolveTrailTheme("auto", "__proto__", "naiwa"), "naiwa");
   assert.equal(resolveTrailTheme("usagi", "naiwa", "cat"), "usagi");
   assert.equal(resolveTrailTheme("auto"), "dimo");

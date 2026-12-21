@@ -271,13 +271,16 @@ function renderMetrics(force = false) {
   }
   tokensSubEl.textContent =
     totalTokens > 0
-      ? `输出 ${formatTokens(outputTokens)} · 缓存 ${formatTokens(cacheTokens)}`
+      ? `入 ${formatTokens(ach.inputTokens)} · 缓 ${formatTokens(ach.cacheTokens)} · 出 ${formatTokens(ach.outputTokens)}`
       : focusMins > 0
         ? `专注 ${focusMins}m · 自动汇总 AI`
         : streakDays >= 2
           ? `陪伴第 ${streakDays} 天 · 自动汇总 AI`
           : "使用 Claude / Codex / Grok CLI 等自动汇总";
-  tokensSubEl.title = tokensSubEl.textContent;
+  tokensSubEl.title =
+    totalTokens > 0
+      ? `总计 ${formatTokens(totalTokens)} Token（${aiTurns} 次调用）· 新增输入 ${formatTokens(ach.inputTokens)} · 缓存复用 ${formatTokens(ach.cacheTokens)} (${ach.cacheHitPct}%) · 模型输出 ${formatTokens(ach.outputTokens)}`
+      : tokensSubEl.textContent;
 
   if (tools.length && totalTokens > 0) {
     trackEl.replaceChildren(

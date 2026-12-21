@@ -177,6 +177,20 @@ pub(crate) fn configure_overlay(raw: usize) -> bool {
     let Some(hwnd) = overlay_hwnd(raw) else {
         return false;
     };
+    apply_win11_frameless_dwm_attrs(hwnd);
+    true
+}
+
+/// 消除 Windows 11 无边框透明弹窗（主宠、扇形右键菜单、快捷菜单）的 1px 灰色系统描边与圆角裁切伪影
+pub(crate) fn configure_transparent_popup(raw: usize) -> bool {
+    let Some(hwnd) = window_on_owning_thread(raw) else {
+        return false;
+    };
+    apply_win11_frameless_dwm_attrs(hwnd);
+    true
+}
+
+fn apply_win11_frameless_dwm_attrs(hwnd: HWND) {
     if nt_build().is_some_and(|build| build >= 22000) {
         let corners = DWMWCP_DONOTROUND.0;
         let no_border = 0xFFFF_FFFEu32; // DWMWA_COLOR_NONE
@@ -195,7 +209,6 @@ pub(crate) fn configure_overlay(raw: usize) -> bool {
             );
         }
     }
-    true
 }
 
 pub fn logical_origin(phys_x: f64, phys_y: f64, scale: f64) -> (f64, f64) {
@@ -256,6 +269,21 @@ pub fn set_overlay_visible(raw: usize, visible: bool) -> bool {
     } else {
         window_on_owning_thread(raw)
     }) else {
+        return false;
+    };
+    unsafe {
+        if visible {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        IsWindowVisible(hwnd).as_bool() == visible
+    }
+}
+
+/// 不抢焦点地显示或隐藏普通顶级窗口（供全屏看视频自动隐藏/恢复主宠窗口使用）
+pub(crate) fn set_window_visible_no_activate(raw: usize, visible: bool) -> bool {
+    let Some(hwnd) = window_on_owning_thread(raw) else {
         return false;
     };
     unsafe {

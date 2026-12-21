@@ -39,6 +39,66 @@ impl ToolTokenUsage {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ModelTokenUsage {
+    pub model: String,
+    pub tool_id: String,
+    pub tool_name: String,
+    pub input_tokens: u64,
+    pub cache_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+}
+
+impl ModelTokenUsage {
+    fn record(&mut self, input: u64, cache: u64, output: u64, total: u64) {
+        self.input_tokens = self.input_tokens.saturating_add(input);
+        self.cache_tokens = self.cache_tokens.saturating_add(cache);
+        self.output_tokens = self.output_tokens.saturating_add(output);
+        self.total_tokens = self.total_tokens.saturating_add(total);
+        self.turns += 1;
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DailyTokenBucket {
+    pub date: String,
+    pub input_tokens: u64,
+    pub cache_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub turns: u64,
+    pub top_tool: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RecentTurnRecord {
+    pub timestamp_ms: u64,
+    pub tool_id: String,
+    pub tool_name: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub cache_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_secs: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tps: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TokenAnalyticsReport {
+    pub days: u32,
+    pub today: DailyTokenReport,
+    pub summary: DailyTokenReport,
+    pub daily: Vec<DailyTokenBucket>,
+    pub recent_turns: Vec<RecentTurnRecord>,
+    pub active_days: u32,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RateState {
@@ -65,6 +125,10 @@ pub struct LiveTokenRate {
     pub phase_started_at: Option<u64>,
     pub last_turn_tps: Option<f64>,
     pub last_turn_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_turn_cache_tokens: Option<u64>,
     pub last_turn_elapsed_secs: Option<f64>,
     pub measured_at: Option<u64>,
 }
@@ -74,6 +138,22 @@ pub(crate) struct TurnMeasurement {
     pub(crate) at: u64,
     pub(crate) tokens: u64,
     pub(crate) elapsed_ms: Option<u64>,
+    pub(crate) tps_override: Option<f64>,
+    pub(crate) input_tokens: Option<u64>,
+    pub(crate) cache_tokens: Option<u64>,
+}
+
+impl TurnMeasurement {
+    pub(crate) fn simple(at: u64, tokens: u64, elapsed_ms: Option<u64>) -> Self {
+        Self {
+            at,
+            tokens,
+            elapsed_ms,
+            tps_override: None,
+            input_tokens: None,
+            cache_tokens: None,
+        }
+    }
 }
 
 const LIVE_LOOKBACK_MS: u64 = 10 * 60_000;
@@ -101,10 +181,18 @@ impl LiveTokenRate {
         }) {
             self.last_turn_elapsed_secs = last.elapsed_ms.filter(|ms| *ms > 0)
                 .map(|ms| ms as f64 / 1000.0);
-            self.last_turn_tps = self.last_turn_elapsed_secs
-                .map(|secs| last.tokens as f64 / secs)
-                .filter(|tps| tps.is_finite() && *tps >= 0.0);
+            self.last_turn_tps = last
+                .tps_override
+                .filter(|tps| tps.is_finite() && *tps > 0.0 && *tps < 2_500.0)
+                .map(|tps| (tps * 10.0).round() / 10.0)
+                .or_else(|| {
+                    self.last_turn_elapsed_secs
+                        .map(|secs| last.tokens as f64 / secs)
+                        .filter(|tps| tps.is_finite() && *tps >= 0.0)
+                });
             self.last_turn_tokens = Some(last.tokens);
+            self.last_turn_input_tokens = last.input_tokens;
+            self.last_turn_cache_tokens = last.cache_tokens;
             self.measured_at = Some(last.at);
             self.last_turn_ms = last.at;
             self.recent_output = last.tokens;
@@ -144,6 +232,8 @@ pub struct DailyTokenReport {
     pub output_tokens: u64,
     pub total_turns: u64,
     pub tools: Vec<ToolTokenUsage>,
+    #[serde(default)]
+    pub models: Vec<ModelTokenUsage>,
     pub truncated: bool,
 }
 
@@ -156,6 +246,51 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let doy = (153 * m_adj + 2) / 5 + i64::from(d) - 1; // [0, 365]
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
     era * 146_097 + doe - 719_468
+}
+
+/// Howard Hinnant 逆算法：自 1970-01-01 起的天数 -> 公历 (year, month, day)。
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32; // [1, 12]
+    (y + i64::from(m <= 2), m, d)
+}
+
+fn local_day_index(ts_ms: u64, tz_offset_min: i32) -> i64 {
+    // JS getTimezoneOffset() 返回 UTC - local（东八区为 -480），所以 local = utc - tz_offset_min * 60_000
+    let offset_ms = i64::from(tz_offset_min.clamp(-840, 840)) * 60_000;
+    let local_ms = (ts_ms as i64).saturating_sub(offset_ms);
+    local_ms.div_euclid(86_400_000)
+}
+
+fn format_day_index(day_idx: i64) -> String {
+    let (y, m, d) = civil_from_days(day_idx);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+fn normalize_model_name(raw: Option<&str>, fallback: &str) -> String {
+    let clean = raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 96);
+    match clean {
+        Some(s) => s.to_owned(),
+        None => fallback.to_owned(),
+    }
+}
+
+fn has_nonempty_tool_calls(raw: Option<&RawValue>) -> bool {
+    let Some(raw) = raw else { return false };
+    let s = raw.get().trim();
+    if !s.starts_with('[') || !s.ends_with(']') {
+        return false;
+    }
+    !s[1..s.len() - 1].trim().is_empty()
 }
 
 /// 纯 Rust 解析 ISO-8601 时间戳（支持 `Z` 与 `±HH:MM` 时区偏移）为 UTC 毫秒。
@@ -650,15 +785,32 @@ struct PlannerRecord<'a> {
     input_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
     output_tokens: Option<u64>,
+    model: Option<&'a str>,
+    #[serde(borrow)]
+    tool_calls: Option<&'a RawValue>,
+}
+
+#[derive(Clone)]
+struct TokenRecordEvent {
+    at: u64,
+    tool_id: &'static str,
+    tool_name: &'static str,
+    model: String,
+    input: u64,
+    cache: u64,
+    output: u64,
+    total: u64,
+    elapsed_ms: Option<u64>,
 }
 
 fn scan_brain_dirs(
-    id: &str,
-    name: &str,
+    id: &'static str,
+    name: &'static str,
     brain_dirs: &[PathBuf],
     since_ms: u64,
     skip_conv_ids: Option<&HashSet<String>>,
     budget: &mut DailyScanBudget,
+    mut on_event: impl FnMut(TokenRecordEvent),
 ) -> (ToolTokenUsage, HashSet<String>) {
     let mut usage = ToolTokenUsage {
         id: id.into(),
@@ -699,16 +851,29 @@ fn scan_brain_dirs(
 
     let mut logs: Vec<_> = best_logs.into_iter().collect();
     logs.sort_unstable_by(|(ka, a), (kb, b)| b.0.cmp(&a.0).then_with(|| ka.cmp(kb)));
-    for (id, (_, _, log_path)) in logs {
+    for (conv_id, (_, _, log_path)) in logs {
         if budget.truncated {
             break;
         }
         let Some(file) = open_transcript(&log_path) else { continue };
         let Some(stamp) = LogStamp::read(&file) else { continue };
+        let file_mtime_ms = stamp.modified_ms();
         let mut any_counted = false;
+        let mut pending: Option<TokenRecordEvent> = None;
         scan_daily_jsonl(file, stamp.len, budget, |line, budget| {
             let Ok(v) = serde_json::from_slice::<PlannerRecord<'_>>(line) else { return };
-            if v.kind != "PLANNER_RESPONSE" || !parse_iso8601_ms(v.created_at).is_some_and(|ts| ts >= since_ms) {
+            let Some(ts) = parse_iso8601_ms(v.created_at) else { return };
+            // 若前一条 PLANNER_RESPONSE 无显式 duration_ms，用紧随其后的步骤时间戳回填真实 LLM 生成耗时
+            if let Some(mut prev) = pending.take() {
+                if prev.elapsed_ms.is_none() && ts > prev.at {
+                    let delta = ts.saturating_sub(prev.at);
+                    if (500..=600_000).contains(&delta) {
+                        prev.elapsed_ms = Some(delta);
+                    }
+                }
+                on_event(prev);
+            }
+            if v.kind != "PLANNER_RESPONSE" || ts < since_ms {
                 return;
             }
             let inp = v.input_tokens.unwrap_or_default();
@@ -718,10 +883,37 @@ fn scan_brain_dirs(
             if tot > 0 && budget.take_key() {
                 usage.record(inp, cache, out, tot);
                 any_counted = true;
+                let explicit_ms = v.duration_ms.filter(|ms| *ms > 0)
+                    .or_else(|| elapsed(v.started_at.and_then(parse_iso8601_ms), ts));
+                let ev = TokenRecordEvent {
+                    at: ts,
+                    tool_id: id,
+                    tool_name: name,
+                    model: normalize_model_name(v.model, name),
+                    input: inp,
+                    cache,
+                    output: out,
+                    total: tot,
+                    elapsed_ms: explicit_ms,
+                };
+                if explicit_ms.is_some() {
+                    on_event(ev);
+                } else {
+                    pending = Some(ev);
+                }
             }
         });
+        if let Some(mut prev) = pending.take() {
+            if prev.elapsed_ms.is_none() && file_mtime_ms > prev.at {
+                let delta = file_mtime_ms.saturating_sub(prev.at);
+                if (1_000..=600_000).contains(&delta) {
+                    prev.elapsed_ms = Some(delta);
+                }
+            }
+            on_event(prev);
+        }
         if any_counted {
-            counted.insert(id);
+            counted.insert(conv_id);
         }
     }
     (usage, counted)
@@ -734,7 +926,12 @@ fn antigravity_brains(home: &Path) -> [PathBuf; 2] {
     ]
 }
 
-fn scan_claude_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
+fn scan_claude_usage(
+    home: &Path,
+    since_ms: u64,
+    budget: &mut DailyScanBudget,
+    mut on_event: impl FnMut(TokenRecordEvent),
+) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "claude".into(),
         name: "Claude Code".into(),
@@ -742,33 +939,57 @@ fn scan_claude_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -
     };
     let Ok(dir) = ReadDirHandle::open(&home.join(".claude/projects")) else { return usage };
     // Daily totals use the peak cumulative usage for each request.
-    let mut seen: HashMap<String, ClaudeOutput> = HashMap::new();
+    let mut seen: HashMap<String, (u64, String, ClaudeOutput)> = HashMap::new();
     visit_daily_jsonl(&dir, 4, since_ms, budget, &mut |file, len, budget| {
         scan_daily_jsonl(file, len, budget, |line, budget| {
             let Ok(event) = serde_json::from_slice::<ClaudeEvent<'_>>(line) else { return };
-            if event.kind != "assistant"
-                || !event.timestamp.and_then(parse_iso8601_ms).is_some_and(|ts| ts >= since_ms)
-            {
+            let Some(ts) = event.timestamp.and_then(parse_iso8601_ms).filter(|ts| *ts >= since_ms) else {
+                return;
+            };
+            if event.kind != "assistant" {
                 return;
             }
             let Some(message) = event.message else { return };
+            let model = normalize_model_name(message.model, "Claude");
             let Some(count) = message.usage.filter(|usage| usage.total() > 0) else { return };
             if let Some(key) = event.request_id.or(message.id).filter(|id| !id.is_empty() && id.len() <= 256) {
                 if let Some(previous) = seen.get_mut(key) {
-                    if count.total() >= previous.total() {
-                        *previous = count;
+                    if count.total() >= previous.2.total() {
+                        *previous = (ts, model, count);
                     }
                 } else if budget.take_key() {
-                    seen.insert(key.to_owned(), count);
+                    seen.insert(key.to_owned(), (ts, model, count));
                 }
             } else if budget.take_key() {
                 count.record(&mut usage);
+                on_event(TokenRecordEvent {
+                    at: ts,
+                    tool_id: "claude",
+                    tool_name: "Claude Code",
+                    model,
+                    input: count.input_tokens.unwrap_or_default(),
+                    cache: count.cache(),
+                    output: count.output_tokens.unwrap_or_default(),
+                    total: count.total(),
+                    elapsed_ms: None,
+                });
             }
         });
     });
 
-    for count in seen.into_values() {
+    for (ts, model, count) in seen.into_values() {
         count.record(&mut usage);
+        on_event(TokenRecordEvent {
+            at: ts,
+            tool_id: "claude",
+            tool_name: "Claude Code",
+            model,
+            input: count.input_tokens.unwrap_or_default(),
+            cache: count.cache(),
+            output: count.output_tokens.unwrap_or_default(),
+            total: count.total(),
+            elapsed_ms: None,
+        });
     }
     usage
 }
@@ -810,6 +1031,7 @@ struct CodexPayload<'a> {
     kind: Option<&'a str>,
     response_id: Option<&'a str>,
     role: Option<&'a str>,
+    model: Option<&'a str>,
     started_at: Option<u64>,
     started_at_ms: Option<u64>,
     duration_ms: Option<u64>,
@@ -967,7 +1189,12 @@ impl CodexLedger {
     }
 }
 
-fn scan_codex_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
+fn scan_codex_usage(
+    home: &Path,
+    since_ms: u64,
+    budget: &mut DailyScanBudget,
+    mut on_event: impl FnMut(TokenRecordEvent),
+) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "codex".into(),
         name: "Codex".into(),
@@ -976,8 +1203,12 @@ fn scan_codex_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) ->
     let Ok(dir) = ReadDirHandle::open(&home.join(".codex/sessions")) else { return usage };
     visit_daily_jsonl(&dir, 5, since_ms, budget, &mut |file, len, budget| {
         let mut ledger = CodexLedger::default();
+        let mut session_model = "Codex".to_owned();
         scan_daily_jsonl(file, len, budget, |line, budget| {
             let Ok(event) = serde_json::from_slice::<CodexEvent<'_>>(line) else { return };
+            if let Some(m) = event.payload.model.map(str::trim).filter(|s| !s.is_empty() && s.len() <= 96) {
+                session_model = m.to_owned();
+            }
             let Some(at) = parse_iso8601_ms(event.timestamp) else { return };
             if at < since_ms.saturating_sub(90_000) {
                 return;
@@ -990,8 +1221,22 @@ fn scan_codex_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) ->
         });
         for rec in ledger.entries.into_iter().filter(|rec| rec.at >= since_ms) {
             let count = rec.counts;
-            usage.record(count.input_tokens.saturating_sub(count.cached_input_tokens),
-                count.cached_input_tokens, count.output_tokens.unwrap_or_default(), count.total());
+            let inp = count.input_tokens.saturating_sub(count.cached_input_tokens);
+            let cache = count.cached_input_tokens;
+            let out = count.output_tokens.unwrap_or_default();
+            let tot = count.total();
+            usage.record(inp, cache, out, tot);
+            on_event(TokenRecordEvent {
+                at: rec.at,
+                tool_id: "codex",
+                tool_name: "Codex",
+                model: session_model.clone(),
+                input: inp,
+                cache,
+                output: out,
+                total: tot,
+                elapsed_ms: rec.elapsed_ms,
+            });
         }
     });
     usage
@@ -1112,6 +1357,7 @@ struct ClaudeEvent<'a> {
 #[derive(Deserialize)]
 struct ClaudeMessage<'a> {
     id: Option<&'a str>,
+    model: Option<&'a str>,
     stop_reason: Option<&'a str>,
     #[serde(borrow)]
     content: Option<&'a RawValue>,
@@ -1221,9 +1467,9 @@ impl ClaudeSummary {
         }
         match message.stop_reason {
             Some("end_turn" | "max_tokens" | "stop_sequence" | "refusal") => {
-                self.activity.last = output.filter(|_| !self.incomplete).map(|tokens| TurnMeasurement {
-                    at, tokens: tokens.saturating_add(self.prior_output), elapsed_ms: elapsed(self.turn_started, at),
-                });
+                self.activity.last = output.filter(|_| !self.incomplete).map(|tokens| TurnMeasurement::simple(
+                    at, tokens.saturating_add(self.prior_output), elapsed(self.turn_started, at),
+                ));
                 self.window = ClaudeWindow::default();
                 self.activity.end(at);
             }
@@ -1330,7 +1576,14 @@ impl CodexSummary {
         // A delayed duplicate must not replace the phase of a later tool or response.
         if index + 1 == self.ledger.entries.len() && self.task_started.is_none_or(|start| response.at >= start) {
             if let Some(tokens) = response.counts.output_tokens {
-                self.activity.last = Some(TurnMeasurement { at: response.at, tokens, elapsed_ms: response.elapsed_ms });
+                self.activity.last = Some(TurnMeasurement {
+                    at: response.at,
+                    tokens,
+                    elapsed_ms: response.elapsed_ms,
+                    tps_override: None,
+                    input_tokens: Some(response.counts.input_tokens.saturating_sub(response.counts.cached_input_tokens)),
+                    cache_tokens: Some(response.counts.cached_input_tokens),
+                });
                 if new && self.activity.ended.is_none() {
                     self.activity.enter(RateState::LastTurn, response.at);
                 }
@@ -1345,30 +1598,108 @@ pub(crate) struct CliRateSnapshot {
     pub(crate) rate: LiveTokenRate,
 }
 
+#[derive(Clone, Copy)]
+struct PendingPlannerStep {
+    at: u64,
+    output_tokens: u64,
+}
+
 #[derive(Default)]
-struct PlannerSummary(Activity);
+struct PlannerSummary {
+    activity: Activity,
+    turn_output: u64,
+    turn_input: u64,
+    turn_cache: u64,
+    pending_step: Option<PendingPlannerStep>,
+    last_step_tps: Option<f64>,
+    last_step_elapsed_ms: Option<u64>,
+}
 
 impl PlannerSummary {
+    fn close_pending(&mut self, end_at: u64) {
+        let Some(pending) = self.pending_step.take() else { return };
+        if end_at <= pending.at || pending.output_tokens == 0 {
+            return;
+        }
+        let delta_ms = end_at.saturating_sub(pending.at);
+        if !(500..=600_000).contains(&delta_ms) {
+            return;
+        }
+        let tps = pending.output_tokens as f64 * 1000.0 / delta_ms as f64;
+        if tps.is_finite() && tps > 0.0 && tps < 2_500.0 {
+            self.last_step_tps = Some(tps);
+            self.last_step_elapsed_ms = Some(delta_ms);
+            if let Some(ref mut last) = self.activity.last {
+                last.elapsed_ms = Some(delta_ms);
+                last.tps_override = Some(tps);
+            }
+        }
+    }
+
     fn project(&mut self, bytes: &[u8], now: u64) {
         let Ok(line) = serde_json::from_slice::<PlannerRecord<'_>>(bytes) else { return };
         let Some(at) = log_time(line.created_at, now) else { return };
-        if at < self.0.seen {
+        // Antigravity 排队发送的 USER_INPUT 可能带有早于上一轮完成的 created_at，不能丢弃新轮次重置
+        if line.kind == "USER_INPUT" {
+            let eff_at = at.max(self.activity.seen);
+            self.close_pending(eff_at);
+            self.turn_output = 0;
+            self.turn_input = 0;
+            self.turn_cache = 0;
+            self.last_step_tps = None;
+            self.last_step_elapsed_ms = None;
+            self.activity.last = None;
+            self.activity.enter(RateState::Thinking, eff_at);
             return;
         }
-        if line.kind == "USER_INPUT" {
-            self.0.last = None;
+        if at < self.activity.seen {
+            return;
         }
+        self.close_pending(at);
         match line.kind {
-            "USER_INPUT" | "PLANNER_REQUEST" => self.0.enter(RateState::Thinking, at),
-            "TOOL_CALL" | "TOOL_START" => self.0.enter(RateState::Executing, at),
-            "TOOL_RESULT" => self.0.enter(RateState::Thinking, at),
+            "PLANNER_REQUEST" => self.activity.enter(RateState::Thinking, at),
+            "TOOL_CALL" | "TOOL_START" => self.activity.enter(RateState::Executing, at),
+            "TOOL_RESULT" | "GENERIC" => self.activity.enter(RateState::Thinking, at),
             "PLANNER_RESPONSE" => {
-                self.0.last = line.output_tokens.map(|tokens| {
-                    let elapsed_ms = line.duration_ms.filter(|ms| *ms > 0)
-                        .or_else(|| elapsed(line.started_at.and_then(parse_iso8601_ms), at));
-                    TurnMeasurement { at, tokens, elapsed_ms }
-                });
-                self.0.enter(RateState::LastTurn, at);
+                let inp = line.input_tokens.unwrap_or_default();
+                let cache = line.cache_read_tokens.unwrap_or_default();
+                let explicit_ms = line
+                    .duration_ms
+                    .filter(|ms| *ms > 0)
+                    .or_else(|| elapsed(line.started_at.and_then(parse_iso8601_ms), at));
+                let has_tools = has_nonempty_tool_calls(line.tool_calls);
+                if let Some(out) = line.output_tokens {
+                    self.turn_output = self.turn_output.saturating_add(out);
+                    self.turn_input = self.turn_input.saturating_add(inp);
+                    self.turn_cache = self.turn_cache.saturating_add(cache);
+                    if let Some(ms) = explicit_ms {
+                        let tps = out as f64 * 1000.0 / ms as f64;
+                        if tps.is_finite() && tps > 0.0 && tps < 2_500.0 {
+                            self.last_step_tps = Some(tps);
+                            self.last_step_elapsed_ms = Some(ms);
+                        }
+                    } else if out > 0 {
+                        self.pending_step = Some(PendingPlannerStep {
+                            at,
+                            output_tokens: out,
+                        });
+                    }
+                    self.activity.last = Some(TurnMeasurement {
+                        at,
+                        tokens: self.turn_output.max(out),
+                        elapsed_ms: explicit_ms.or(self.last_step_elapsed_ms),
+                        tps_override: explicit_ms
+                            .map(|ms| out as f64 * 1000.0 / ms as f64)
+                            .or(self.last_step_tps),
+                        input_tokens: (self.turn_input > 0).then_some(self.turn_input),
+                        cache_tokens: (self.turn_cache > 0).then_some(self.turn_cache),
+                    });
+                }
+                if has_tools {
+                    self.activity.enter(RateState::Executing, at);
+                } else {
+                    self.activity.enter(RateState::LastTurn, at);
+                }
             }
             _ => {}
         }
@@ -1459,20 +1790,39 @@ impl LiveTokenCache {
             PlannerTarget::Antigravity(id) => antigravity_log(home, id, budget)?,
             PlannerTarget::Orca(id) => orca_log(home, id, started_at, budget)?,
         };
+        let file_mtime_ms = LogStamp::read(&file).map(LogStamp::modified_ms).unwrap_or(0);
         let logs = match target {
             PlannerTarget::Antigravity(_) => &mut self.antigravity,
             PlannerTarget::Orca(_) => &mut self.orca,
         };
         let summary = logs.poll(path, file, now, budget, |s, bytes| s.project(bytes, now))?;
-        let activity = &summary.0;
+        let activity = &summary.activity;
+        let mut last = activity.last;
+        // 若末尾是无 duration_ms 的 PLANNER_RESPONSE（Antigravity 默认日志格式），
+        // 用文件实际写入完成时间 (mtime_ms - created_at) 补全真实单步生成速度。
+        if let (Some(pending), Some(ref mut m)) = (summary.pending_step, &mut last) {
+            if file_mtime_ms > pending.at && pending.output_tokens > 0 {
+                let delta_ms = file_mtime_ms.saturating_sub(pending.at);
+                if (1_000..=600_000).contains(&delta_ms) {
+                    let tps = pending.output_tokens as f64 * 1000.0 / delta_ms as f64;
+                    if tps.is_finite() && tps > 0.0 && tps < 2_500.0 {
+                        m.elapsed_ms = Some(delta_ms);
+                        m.tps_override = Some(tps);
+                    }
+                }
+            }
+        }
         let belongs = |at: u64| !matches!(target, PlannerTarget::Orca(_))
             || started_at.is_none_or(|start| at.saturating_add(1_000) >= start);
         Some(if attention {
-            LiveTokenRate::completed(activity.last.filter(|last| belongs(last.at)), now)
+            LiveTokenRate::completed(last.filter(|last| belongs(last.at)), now)
         } else if activity.seen == 0 || !belongs(activity.seen) {
             LiveTokenRate::phase(RateState::Estimating, started_at)
+        } else if activity.phase == RateState::LastTurn {
+            LiveTokenRate::completed(last, now)
         } else {
-            activity.rate(now)
+            LiveTokenRate::phase(activity.phase, (activity.since != 0).then_some(activity.since))
+                .with_last(last, now)
         })
     }
 }
@@ -1621,10 +1971,15 @@ pub(crate) fn grok_turn_measurement(
     {
         return None;
     }
-    Some(TurnMeasurement { at, tokens: tokens?, elapsed_ms: elapsed(from_usage.or(turn.started_at), at) })
+    Some(TurnMeasurement::simple(at, tokens?, elapsed(from_usage.or(turn.started_at), at)))
 }
 
-fn scan_grok_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> ToolTokenUsage {
+fn scan_grok_usage(
+    home: &Path,
+    since_ms: u64,
+    budget: &mut DailyScanBudget,
+    mut on_event: impl FnMut(TokenRecordEvent),
+) -> ToolTokenUsage {
     let mut usage = ToolTokenUsage {
         id: "grok".into(),
         name: "Grok CLI".into(),
@@ -1659,9 +2014,9 @@ fn scan_grok_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> 
         }
         let turns_seen = seen.entry(doc.session_id.into_owned().into_boxed_str()).or_default();
         for turn in doc.turns {
-            if !parse_iso8601_ms(&turn.ended_at).is_some_and(|ts| ts >= since_ms) {
+            let Some(ts) = parse_iso8601_ms(&turn.ended_at).filter(|ts| *ts >= since_ms) else {
                 continue;
-            }
+            };
             let cache = turn.cached_read_tokens;
             let inp = turn.input_tokens.saturating_sub(cache);
             let out = turn.output_tokens.unwrap_or_default();
@@ -1674,10 +2029,68 @@ fn scan_grok_usage(home: &Path, since_ms: u64, budget: &mut DailyScanBudget) -> 
             }
             turns_seen.insert(turn.turn_number);
             usage.record(inp, cache, out, total);
+            on_event(TokenRecordEvent {
+                at: ts,
+                tool_id: "grok",
+                tool_name: "Grok CLI",
+                model: "Grok".to_owned(),
+                input: inp,
+                cache,
+                output: out,
+                total,
+                elapsed_ms: elapsed(turn.started_at.as_deref().and_then(parse_iso8601_ms), ts),
+            });
         }
     }
     budget.truncated |= oversized;
     usage
+}
+
+fn aggregate_models(events: &[TokenRecordEvent]) -> Vec<ModelTokenUsage> {
+    let mut by_key: HashMap<(String, String), ModelTokenUsage> = HashMap::new();
+    for ev in events {
+        let key = (ev.tool_id.to_owned(), ev.model.clone());
+        let entry = by_key.entry(key).or_insert_with(|| ModelTokenUsage {
+            model: ev.model.clone(),
+            tool_id: ev.tool_id.to_owned(),
+            tool_name: ev.tool_name.to_owned(),
+            ..Default::default()
+        });
+        entry.record(ev.input, ev.cache, ev.output, ev.total);
+    }
+    let mut models: Vec<ModelTokenUsage> = by_key.into_values().collect();
+    models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
+    models
+}
+
+fn build_report_from_events(events: &[TokenRecordEvent], truncated: bool) -> DailyTokenReport {
+    let mut by_tool: HashMap<&'static str, ToolTokenUsage> = HashMap::new();
+    for ev in events {
+        let entry = by_tool.entry(ev.tool_id).or_insert_with(|| ToolTokenUsage {
+            id: ev.tool_id.to_owned(),
+            name: ev.tool_name.to_owned(),
+            ..Default::default()
+        });
+        entry.record(ev.input, ev.cache, ev.output, ev.total);
+    }
+    let mut tools: Vec<ToolTokenUsage> = by_tool.into_values().collect();
+    tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
+    tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+
+    let mut report = DailyTokenReport {
+        truncated,
+        ..DailyTokenReport::default()
+    };
+    for t in &tools {
+        report.total_tokens = report.total_tokens.saturating_add(t.total_tokens);
+        report.input_tokens = report.input_tokens.saturating_add(t.input_tokens);
+        report.cache_tokens = report.cache_tokens.saturating_add(t.cache_tokens);
+        report.output_tokens = report.output_tokens.saturating_add(t.output_tokens);
+        report.total_turns += t.turns;
+    }
+    report.tools = tools;
+    report.models = aggregate_models(events);
+    report
 }
 
 pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
@@ -1689,21 +2102,41 @@ pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
 }
 
 fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudget) -> DailyTokenReport {
+    let mut events = Vec::new();
     let orca_brains = orca_agy_brain_dirs(home, &mut budget.scan);
-    let (orca_usage, orca_conv_ids) = scan_brain_dirs("orca", "Orca", &orca_brains, since_ms, None, &mut budget);
-    let agy_usage = scan_brain_dirs("antigravity", "Antigravity", &antigravity_brains(home),
-        since_ms, Some(&orca_conv_ids), &mut budget).0;
+    let (orca_usage, orca_conv_ids) = scan_brain_dirs(
+        "orca",
+        "Orca",
+        &orca_brains,
+        since_ms,
+        None,
+        &mut budget,
+        |ev| events.push(ev),
+    );
+    let agy_usage = scan_brain_dirs(
+        "antigravity",
+        "Antigravity",
+        &antigravity_brains(home),
+        since_ms,
+        Some(&orca_conv_ids),
+        &mut budget,
+        |ev| events.push(ev),
+    )
+    .0;
     let mut tools = vec![
         agy_usage,
         orca_usage,
-        scan_claude_usage(home, since_ms, &mut budget),
-        scan_codex_usage(home, since_ms, &mut budget),
-        scan_grok_usage(home, since_ms, &mut budget),
+        scan_claude_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
+        scan_codex_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
+        scan_grok_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
     ];
     tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
     tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
-    let mut report = DailyTokenReport { truncated: budget.incomplete(), ..DailyTokenReport::default() };
+    let mut report = DailyTokenReport {
+        truncated: budget.incomplete(),
+        ..DailyTokenReport::default()
+    };
     for t in &tools {
         report.total_tokens = report.total_tokens.saturating_add(t.total_tokens);
         report.input_tokens = report.input_tokens.saturating_add(t.input_tokens);
@@ -1712,7 +2145,189 @@ fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudge
         report.total_turns += t.turns;
     }
     report.tools = tools;
+    report.models = aggregate_models(&events);
     report
+}
+
+pub fn scan_token_analytics_in(
+    home: &Path,
+    now_ms: u64,
+    days: u32,
+    tz_offset_min: i32,
+) -> TokenAnalyticsReport {
+    let days = days.clamp(1, 14);
+    let today_idx = local_day_index(now_ms, tz_offset_min);
+    let first_idx = today_idx - i64::from(days - 1);
+    let offset_ms = i64::from(tz_offset_min.clamp(-840, 840)) * 60_000;
+    let since_ms = u64::try_from(first_idx.saturating_mul(86_400_000).saturating_add(offset_ms))
+        .unwrap_or(0);
+    let today_since_ms = u64::try_from(today_idx.saturating_mul(86_400_000).saturating_add(offset_ms))
+        .unwrap_or(0);
+
+    let mut budget = DailyScanBudget::new(
+        ScanBudget::new(
+            DAILY_MAX_DIR_ENTRIES * 2,
+            GROK_USAGE_MAX_FILES_PER_SCAN * 2,
+            DAILY_MAX_SCAN_BYTES * 2,
+        ),
+        DAILY_MAX_KEYS * 2,
+    );
+    let mut events = Vec::new();
+    let orca_brains = orca_agy_brain_dirs(home, &mut budget.scan);
+    let (_, orca_conv_ids) = scan_brain_dirs(
+        "orca",
+        "Orca",
+        &orca_brains,
+        since_ms,
+        None,
+        &mut budget,
+        |ev| events.push(ev),
+    );
+    let _ = scan_brain_dirs(
+        "antigravity",
+        "Antigravity",
+        &antigravity_brains(home),
+        since_ms,
+        Some(&orca_conv_ids),
+        &mut budget,
+        |ev| events.push(ev),
+    );
+    let _ = scan_claude_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+    let _ = scan_codex_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+    let _ = scan_grok_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+
+    let truncated = budget.incomplete();
+    let today_events: Vec<TokenRecordEvent> = events
+        .iter()
+        .filter(|e| e.at >= today_since_ms)
+        .cloned()
+        .collect();
+    let today = build_report_from_events(&today_events, truncated);
+    let summary = build_report_from_events(&events, truncated);
+
+    let mut day_buckets: HashMap<i64, (DailyTokenBucket, HashMap<&'static str, u64>)> = HashMap::new();
+    for idx in first_idx..=today_idx {
+        day_buckets.insert(
+            idx,
+            (
+                DailyTokenBucket {
+                    date: format_day_index(idx),
+                    ..Default::default()
+                },
+                HashMap::new(),
+            ),
+        );
+    }
+    for ev in &events {
+        let idx = local_day_index(ev.at, tz_offset_min);
+        if let Some((bucket, tool_totals)) = day_buckets.get_mut(&idx) {
+            bucket.input_tokens = bucket.input_tokens.saturating_add(ev.input);
+            bucket.cache_tokens = bucket.cache_tokens.saturating_add(ev.cache);
+            bucket.output_tokens = bucket.output_tokens.saturating_add(ev.output);
+            bucket.total_tokens = bucket.total_tokens.saturating_add(ev.total);
+            bucket.turns += 1;
+            *tool_totals.entry(ev.tool_name).or_default() += ev.total;
+        }
+    }
+    let mut daily = Vec::with_capacity(days as usize);
+    let mut active_days = 0u32;
+    for idx in first_idx..=today_idx {
+        if let Some((mut bucket, tool_totals)) = day_buckets.remove(&idx) {
+            if let Some((top_name, _)) = tool_totals.into_iter().max_by_key(|(_, tot)| *tot) {
+                bucket.top_tool = top_name.to_owned();
+            }
+            if bucket.total_tokens > 0 || bucket.turns > 0 {
+                active_days += 1;
+            }
+            daily.push(bucket);
+        }
+    }
+
+    events.sort_by(|a, b| b.at.cmp(&a.at));
+    let recent_turns: Vec<RecentTurnRecord> = events
+        .into_iter()
+        .take(20)
+        .map(|ev| {
+            let elapsed_secs = ev.elapsed_ms.filter(|ms| *ms > 0).map(|ms| (ms as f64 / 100.0).round() / 10.0);
+            let tps = ev.elapsed_ms.filter(|ms| *ms > 0 && ev.output > 0).and_then(|ms| {
+                let raw = ev.output as f64 * 1000.0 / ms as f64;
+                (raw.is_finite() && raw > 0.0 && raw < 2_500.0).then(|| (raw * 10.0).round() / 10.0)
+            });
+            RecentTurnRecord {
+                timestamp_ms: ev.at,
+                tool_id: ev.tool_id.to_owned(),
+                tool_name: ev.tool_name.to_owned(),
+                model: ev.model,
+                input_tokens: ev.input,
+                cache_tokens: ev.cache,
+                output_tokens: ev.output,
+                total_tokens: ev.total,
+                elapsed_secs,
+                tps,
+            }
+        })
+        .collect();
+
+    TokenAnalyticsReport {
+        days,
+        today,
+        summary,
+        daily,
+        recent_turns,
+        active_days,
+        truncated,
+    }
+}
+
+struct CachedAnalytics {
+    days: u32,
+    tz: i32,
+    at_ms: u64,
+    report: TokenAnalyticsReport,
+}
+
+static ANALYTICS_CACHE: std::sync::Mutex<Option<CachedAnalytics>> = std::sync::Mutex::new(None);
+const ANALYTICS_CACHE_TTL_MS: u64 = 4_000;
+
+#[tauri::command]
+pub async fn get_token_analytics(
+    window: tauri::WebviewWindow,
+    days: Option<u32>,
+    tz_offset_min: Option<i32>,
+    force: Option<bool>,
+) -> Result<TokenAnalyticsReport, String> {
+    crate::require_main_window(window.label(), "get_token_analytics")?;
+    let days = days.unwrap_or(7).clamp(1, 14);
+    let tz = tz_offset_min.unwrap_or(-480).clamp(-840, 840);
+    let bypass_cache = force.unwrap_or(false);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if !bypass_cache {
+        if let Ok(g) = ANALYTICS_CACHE.lock() {
+            if let Some(c) = g.as_ref() {
+                if c.days == days && c.tz == tz && now_ms.saturating_sub(c.at_ms) < ANALYTICS_CACHE_TTL_MS {
+                    return Ok(c.report.clone());
+                }
+            }
+        }
+    }
+    let report = tauri::async_runtime::spawn_blocking(move || match user_home() {
+        Some(home) => scan_token_analytics_in(&home, now_ms, days, tz),
+        None => TokenAnalyticsReport::default(),
+    })
+    .await
+    .unwrap_or_default();
+    if let Ok(mut g) = ANALYTICS_CACHE.lock() {
+        *g = Some(CachedAnalytics {
+            days,
+            tz,
+            at_ms: now_ms,
+            report: report.clone(),
+        });
+    }
+    Ok(report)
 }
 
 #[cfg(target_os = "windows")]
@@ -2336,6 +2951,69 @@ mod tests {
         assert_eq!(agy.turns, 1);
         assert_eq!(report.total_tokens, 8600);
         assert_eq!(report.total_turns, 4);
+    }
 
+    #[test]
+    fn antigravity_generic_step_measures_real_tps_and_multi_step_turn_tokens() {
+        let mut planner = PlannerSummary::default();
+        let t0 = parse_iso8601_ms("2026-12-21T06:35:00Z").unwrap();
+        let now = t0 + 90_000;
+        planner.project(
+            br#"{"type":"USER_INPUT","created_at":"2026-12-21T06:35:00Z"}"#,
+            now,
+        );
+        // Step 1: PLANNER_RESPONSE starts at 06:35:02Z with tool_calls and 1200 output tokens
+        planner.project(
+            br#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:35:02Z","input_tokens":2000,"cache_read_tokens":50000,"output_tokens":1200,"model":"gemini-4-neon-xhigh","tool_calls":[{"id":"c1"}]}"#,
+            now,
+        );
+        // Next GENERIC at 06:35:14Z -> 12s elapsed => 100.0 tok/s
+        planner.project(
+            br#"{"type":"GENERIC","created_at":"2026-12-21T06:35:14Z"}"#,
+            now,
+        );
+        let mid = planner.activity.rate(now);
+        assert_eq!(mid.rate_state, RateState::Thinking);
+        assert_eq!(mid.last_turn_tps, Some(100.0));
+        assert_eq!(mid.last_turn_tokens, Some(1200));
+
+        // Step 2: final PLANNER_RESPONSE at 06:35:15Z (800 output) -> cumulative turn output = 2000
+        planner.project(
+            br#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:35:15Z","input_tokens":1500,"cache_read_tokens":52000,"output_tokens":800,"model":"gemini-4-neon-xhigh"}"#,
+            now,
+        );
+        let done = planner.activity.rate(now);
+        assert_eq!(done.rate_state, RateState::LastTurn);
+        assert_eq!(done.last_turn_tokens, Some(2000));
+        assert_eq!(done.last_turn_tps, Some(100.0));
+        assert_eq!(done.last_turn_input_tokens, Some(3500));
+        assert_eq!(done.last_turn_cache_tokens, Some(102_000));
+    }
+
+    #[test]
+    fn token_analytics_aggregates_multi_day_models_and_recent_turns() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let now_ms = parse_iso8601_ms("2026-12-21T06:30:00Z").unwrap(); // 14:30 +08:00
+        let ag_log = home.join(".gemini/antigravity/brain/conv-analytics/.system_generated/logs/transcript.jsonl");
+        let content = concat!(
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T04:00:00Z","input_tokens":1000,"cache_read_tokens":9000,"output_tokens":500,"model":"gemini-4-neon-xhigh","tool_calls":[{"id":"1"}]}"#, "\n",
+            r#"{"type":"GENERIC","created_at":"2026-12-20T04:00:10Z"}"#, "\n",
+            r#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-21T06:00:00Z","input_tokens":2000,"cache_read_tokens":18000,"output_tokens":1000,"model":"gemini-4-neon-xhigh","tool_calls":[{"id":"2"}]}"#, "\n",
+            r#"{"type":"GENERIC","created_at":"2026-12-21T06:00:10Z"}"#, "\n",
+        );
+        write_grok_usage_fixture(&ag_log, content, now_ms);
+
+        let analytics = scan_token_analytics_in(&home, now_ms, 7, -480);
+        assert_eq!(analytics.days, 7);
+        assert_eq!(analytics.active_days, 2);
+        assert_eq!(analytics.daily.len(), 7);
+        assert_eq!(analytics.today.total_tokens, 21_000);
+        assert_eq!(analytics.summary.total_tokens, 31_500);
+        assert_eq!(analytics.summary.models.len(), 1);
+        assert_eq!(analytics.summary.models[0].model, "gemini-4-neon-xhigh");
+        assert_eq!(analytics.recent_turns.len(), 2);
+        assert_eq!(analytics.recent_turns[0].tps, Some(100.0));
+        assert_eq!(analytics.recent_turns[1].tps, Some(50.0));
     }
 }

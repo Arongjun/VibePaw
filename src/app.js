@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw
 
-import { SKINS, resolveSkinId } from "./pet/skins.js";
+import { SKINS, getSkinProfile, resolveSkinId } from "./pet/skins.js";
+import { createPetPrefsStore } from "./pet-prefs.js";
+import { createUniversalStageFx, getStageFxPalette } from "./pet-stage-fx.js";
+import { getPackForPetSkin } from "./cursor/cursor-packs.js";
 import { createLiveCat } from "./pet/live3d.js";
+import { FramePacer, normalizeFpsCap } from "./frame-pace.js";
+import { createCloudReminderStore } from "./quick-notes.js";
 import { bindPetSnow } from "./pet-snow.js";
 import { inputCheckCopy } from "./input-check.js";
 import { classifyPetRelease, createPetDragMotion, PET_SETTLE_DURATION_MS, PET_SETTLE_FRAMES } from "./pet-gesture.js";
 import { EDGE_RELEASE_GAP_DIP, planPetEdgeDock } from "./pet-edge-dock.js";
 import { HIT_BYTES, alphaHitAt, createVisibleHitReader, createPetContextPress } from "./pet-visible-click.js";
 import { buildShareCaption, computeVibeAchievements, createStatsTracker, formatTokens, renderVibeCardDataUrl } from "./vibe-card.js";
-import { createSfxEngine } from "./sfx.js";
+import { createSfxEngine, DEFAULT_KEY_PACK, normalizeKeyPack } from "./sfx.js";
 import { normalizeTheme } from "./pet/theme-kit.js";
 import {
   MAX_BLUEPRINT_JSON_BYTES,
@@ -96,11 +101,25 @@ let canvas3d = document.getElementById("stage3d");
 const keyBadge = document.getElementById("key-badge");
 const aiBar = document.getElementById("ai-bar");
 const petBubbleEl = document.getElementById("pet-bubble");
+const cloudPinEl = document.getElementById("cloud-pin");
+const zoomToastEl = document.getElementById("zoom-toast");
 const updateToastEl = document.getElementById("update-toast");
 const dropHintEl = document.getElementById("drop-hint");
 const themeFileInput = document.getElementById("theme-file-input");
 const stats = createStatsTracker({ storage: BOOT_STORAGE });
 const sfx = createSfxEngine();
+const framePacer = new FramePacer({ cap: 60 });
+const petPrefsStore = createPetPrefsStore(BOOT_STORAGE);
+const cloudReminders = createCloudReminderStore(BOOT_STORAGE);
+let zoomToastTimer = 0;
+let lastCompanionTypingAt = 0;
+let lastCompanionSleepSent = null;
+let lastHandHoverPetAt = 0;
+let lastCloudPinText = "";
+let cloudPreviewUntil = 0;
+let cloudPreviewText = "";
+let lastDragPtrX = null;
+let lastDragPtrAt = 0;
 const starPrompt = createStarPromptController({ storage: BOOT_STORAGE });
 const autostartNudge = createAutostartNudgeController({ storage: BOOT_STORAGE });
 const encourage = createEncourageEngine({
@@ -143,7 +162,10 @@ if (T && !isObsMode) {
 let petSnowActive = false;
 const petReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
 if (T && !isObsMode) {
-  void bindPetSnow(listen, invoke, (active) => { petSnowActive = active; });
+  void bindPetSnow(listen, invoke, (active) => {
+    petSnowActive = active;
+    if (typeof updateMenuState === "function") updateMenuState();
+  });
 }
 const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent);
 const autostartLocale = resolveAutostartLocale();
@@ -179,9 +201,30 @@ const S = {
   headHover: false,
   pointer: null,
   skinIndex: DEFAULT_SKIN_INDEX,
+  skinRenderFilter: "all",
   showKeyboard: true,
+  keyboardMode: "always", // "always" | "typing" | "off"
+  lastActiveKeyboardMode: "always",
   privacy: false,
   sfxEnabled: false,
+  sfxPack: DEFAULT_KEY_PACK,
+  fpsCap: 60,
+  manualSleep: false,
+  sleepClickOnly: false,
+  quietMode: false, // 仅本次会话生效（看剧安静模式，不持久化）
+  hideOnFullscreen: true, // 默认开启：全屏看视频自动隐藏（免打扰），日常录屏始终出镜，可手动关闭
+  fullscreenHidden: false, // 当前是否因全屏看视频而处于自动隐藏态
+  handMode: false,
+  xiaoheiCompact: false,
+  menuCompanionOpen: false,
+  companionConfig: {
+    enabled: false,
+    count: 6,
+    mode: "always",
+    style: "heixiu",
+    sleepCircle: true,
+    windowPerch: true,
+  },
   peekSide: null,     // null | "left" | "right"
   peekViewport: null, // work area projected into the existing 3D canvas on a Windows drop
   peekFaceHit: null,
@@ -205,6 +248,10 @@ const S = {
   aiDisabledTools: new Set(),
   aiRawStatuses: [],
   aiStatuses: [],
+  aiHudStyle: "cloud", // "cloud" | "whisper" | "paper"
+  aiHudAutoFade: true, // 开始明显 → 期间淡化半透明 → 完成/待确认高亮
+  tokenAnalytics: null,
+  tokenAnalyticsUpdatedAt: 0,
   menuAiOpen: false,
   menuAiToolsOpen: false,
   aiCelebrateAt: 0,
@@ -215,7 +262,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "1.9.10",
+  appVersion: "2.0.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -307,7 +354,7 @@ function toStage3dPoint(p) {
   return p ? { x: p.x - (S.offX || 0), y: p.y - (S.offY || 0) } : null;
 }
 function flashKeyBadge(label, side, point) {
-  if (!keyBadge || S.privacy || !SKIN().live3d) return;
+  if (!keyBadge || S.privacy || !SKIN().live3d || SKIN().id === "xiaohei2d") return;
   const text = KEY_BADGE_TEXT[label] || (label.length === 1 ? label.toUpperCase() : label);
   keyBadge.textContent = text;
   keyBadge.style.fontSize = text.length > 3 ? "8px" : text.length > 1 ? "9px" : "10px";
@@ -322,7 +369,7 @@ function flashKeyBadge(label, side, point) {
 }
 
 function scheduleKeyBadge(label, side, delay, point) {
-  if (!keyBadge || S.privacy || !SKIN().live3d) return;
+  if (!keyBadge || S.privacy || !SKIN().live3d || SKIN().id === "xiaohei2d") return;
   if (keyBadgeSide && keyBadgeSide !== side) hideKeyBadge();
   clearTimeout(keyBadgeTimers[side]);
   keyBadgeTimers[side] = setTimeout(() => flashKeyBadge(label, side, point), Math.max(0, delay || 0));
@@ -409,8 +456,273 @@ function keyBiasOf(label) {
   return 0;
 }
 
+const SMART_KEYBOARD_IDLE_MS = 15_000;
 function isKeyboardVisible() {
-  return S.showKeyboard && (!S.peekSide || S.peekPopped);
+  if (S.keyboardMode === "off" || !S.showKeyboard) return false;
+  if (SKIN().id === "xiaohei2d" && S.xiaoheiCompact) return false;
+  if (S.peekSide && !S.peekPopped) return false;
+  if (S.keyboardMode === "typing") {
+    return performance.now() - (S.lastKeyAt || -1e9) < SMART_KEYBOARD_IDLE_MS;
+  }
+  // 2D 小黑未显式锁定「键盘常驻」时默认与原版一致：平时清爽坐姿，打字立刻弹出键盘、停手 15s 自动收起
+  if (SKIN().id === "xiaohei2d" && !S.keyboardModeExplicit) {
+    return performance.now() - (S.lastKeyAt || -1e9) < SMART_KEYBOARD_IDLE_MS;
+  }
+  return true;
+}
+
+function getActiveCharacterKey() {
+  return S.activeCustomPetId ? "custom" : SKIN().id;
+}
+
+function applyUniversalPrefsForActiveSkin(skinId = getActiveCharacterKey(), { syncCompanion = true } = {}) {
+  const prefs = petPrefsStore.resolve(skinId);
+  S.keyboardMode = prefs.keyboardMode;
+  S.keyboardModeExplicit = prefs.hasExplicitKeyboardMode;
+  if (prefs.keyboardMode !== "off") S.lastActiveKeyboardMode = prefs.keyboardMode;
+  S.showKeyboard = prefs.keyboardMode !== "off";
+  S.fpsCap = normalizeFpsCap(prefs.fpsCap);
+  framePacer.setCap(S.fpsCap);
+  S.sleepClickOnly = !!prefs.sleepClickOnly;
+  S.sfxPack = normalizeKeyPack(prefs.sfxPack);
+  sfx.setKeyPack(S.sfxPack);
+  S.entranceMode = prefs.entranceMode || "swim";
+  if (syncCompanion && S.companionConfig && S.companionConfig.style !== prefs.buddyStyle) {
+    S.companionConfig = { ...S.companionConfig, style: prefs.buddyStyle };
+    if (T) invoke("companion_set_config", { patch: { style: prefs.buddyStyle } }).catch(() => {});
+  }
+  return prefs;
+}
+
+function setKeyboardMode(mode, { persist = true } = {}) {
+  const next = mode === "typing" || mode === "off" ? mode : "always";
+  S.keyboardMode = next;
+  S.keyboardModeExplicit = true;
+  if (next !== "off") S.lastActiveKeyboardMode = next;
+  S.showKeyboard = next !== "off";
+  S.peekToggleAt = performance.now();
+  if (!S.showKeyboard) releaseAllLiveKeys();
+  if (persist) {
+    petPrefsStore.update(getActiveCharacterKey(), { keyboardMode: next });
+    try { BOOT_STORAGE?.setItem?.("vibepaw.keyboardMode", next); } catch {}
+  }
+  wakeFrame(true);
+  updateMenuState();
+}
+
+function showZoomToast(scale) {
+  if (!zoomToastEl || isObsMode) return;
+  zoomToastEl.textContent = `${Math.round(scale * 100)}%`;
+  zoomToastEl.hidden = false;
+  clearTimeout(zoomToastTimer);
+  zoomToastTimer = setTimeout(() => {
+    zoomToastTimer = 0;
+    if (zoomToastEl) zoomToastEl.hidden = true;
+  }, 900);
+}
+
+const universalFx = createUniversalStageFx();
+let lastStage3dTransform = "";
+let lastStage3dOpacity = "";
+
+function isUniversal3dStageFxActive() {
+  return !!(liveOn() && live.id !== "xiaohei2d");
+}
+
+function openCursorStudioForActivePet() {
+  const skin = S.activeCustomPetId ? "custom" : SKIN().id;
+  const pack = getPackForPetSkin(skin);
+  if (T) {
+    invoke("open_cursor_studio", { pack: pack?.id ?? null, skin }).catch(() => {});
+  } else {
+    const q = new URLSearchParams();
+    if (pack?.id) q.set("pack", pack.id);
+    if (skin) q.set("skin", skin);
+    window.open(`cursor-studio.html${q.toString() ? `?${q.toString()}` : ""}`, "_blank");
+  }
+}
+
+function getActiveBuddyName() {
+  const style = S.companionConfig?.style;
+  if (style === "heixiu") return "小黑球";
+  return getSkinProfile(getActiveCharacterKey()).buddyName || "桌面小跟班";
+}
+
+function setHandMode(on) {
+  const next = !!on;
+  S.handMode = next;
+  document.body.classList.toggle("pet-hand-active", next);
+  if (!next) {
+    document.body.classList.remove("pet-hand-pressing");
+    universalFx.cancelHand();
+  }
+  live?.setHandMode?.(next);
+  wakeFrame(true);
+  updateMenuState();
+}
+
+function triggerUniversalPetAction(action) {
+  const now = performance.now();
+  if (action === "hand") {
+    setHandMode(!S.handMode);
+    if (S.handMode) {
+      const buddy = getActiveBuddyName();
+      showPetBubble({ title: "撸猫手已开启", text: `悬停轻撸，按住不放压扁蓄力还能弹出「${buddy}」！按 Esc 或中键退出`, ttlMs: 3600 });
+    }
+    return;
+  }
+  if (action === "sleep") {
+    const nextSleep = !(S.manualSleep || S.sleep > 0.72);
+    S.manualSleep = nextSleep;
+    if (nextSleep) {
+      S.sleepRaw = 1;
+      S.sleep = Math.max(S.sleep, 0.85);
+      live?.triggerAction?.("sleep", now);
+    } else {
+      S.lastInput = now;
+      S.sleepRaw = 0;
+      S.wakeAt = now;
+      live?.triggerAction?.("wake", now);
+    }
+    notifyCompanionSleep(nextSleep);
+    wakeFrame(true);
+    updateMenuState();
+    return;
+  }
+  if (action === "quiet") {
+    S.quietMode = !S.quietMode;
+    syncSfxGuards();
+    if (S.quietMode && cloudPinEl) cloudPinEl.hidden = true;
+    showPetBubble({
+      title: S.quietMode ? "看剧安静模式已开启" : "已恢复正常陪伴",
+      text: S.quietMode ? "本次会话暂停音效与主动打扰，重启自动恢复" : "声音与暖心提醒都回来啦~",
+      ttlMs: 2800,
+    });
+    updateMenuState();
+    return;
+  }
+  if (action === "compact") {
+    if (live?.toggleCompact) {
+      S.xiaoheiCompact = !!live.toggleCompact(now);
+      if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playHeixiu("pop");
+      wakeFrame(true);
+      updateMenuState();
+    } else {
+      // 3D 角色点击「收成球」时切到贴边躲猫猫，提供同样轻巧的收纳体验
+      togglePeekMode();
+    }
+    return;
+  }
+  if (action === "entrance") {
+    const mode = S.entranceMode || "swim";
+    const resolved = mode === "random" ? (Math.random() < 0.5 ? "swim" : "wake") : mode;
+    if (resolved === "off") return;
+    if (live?.triggerAction?.(resolved === "wake" ? "wake" : "entrance", now)) {
+      wakeFrame(true);
+      return;
+    }
+    const started = universalFx.startEntrance(resolved);
+    if (started === "wake") {
+      S.manualSleep = false;
+      S.sleep = 0.92;
+      S.sleepRaw = 0;
+      S.wakeAt = now;
+    }
+    S.hop = 0.95;
+    S.bobV -= 42;
+    spawnStars(BASE_W * 0.5, BASE_H * 0.36, 9);
+    spawnHearts(3);
+    wakeFrame(true);
+    return;
+  }
+  // 吹风 / 干饭 / 喝茶 / 哼歌 / 哈欠：2D 小黑播正版序列帧动作，3D 角色触发统一舞台编排动效与萌趣气泡
+  S.manualSleep = false;
+  S.lastInput = now;
+  if (live?.triggerAction?.(action, now)) {
+    wakeFrame(true);
+    return;
+  }
+  universalFx.startAction(action);
+  if (action === "wind") {
+    S.swayVel += 1.6;
+    S.earKick = 1;
+    spawnStars(BASE_W * 0.5, BASE_H * 0.38, 5);
+  } else if (action === "eat") {
+    S.hop = 0.5;
+    spawnHearts(3);
+    showPetBubble({ title: "干饭时间", text: "啊呜啊呜，真香！", ttlMs: 2600 });
+  } else if (action === "tea") {
+    S.bobV -= 18;
+    spawnHearts(2);
+    showPetBubble({ title: "喝茶小憩", text: "捧杯热茶歇一歇，灵感马上来~", ttlMs: 2800 });
+  } else if (action === "hum") {
+    S.groovePhase += 2.2;
+    S.swayVel += 1.1;
+    spawnHearts(2);
+    if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playPet();
+  } else if (action === "yawn") {
+    S.bobV -= 28;
+    showPetBubble({ title: "哈欠~", text: "伸个大懒腰，继续陪你写代码！", ttlMs: 2600 });
+  } else if (action === "walk" || action === "run") {
+    S.hop = action === "run" ? 0.85 : 0.45;
+    S.swayVel += action === "run" ? 2.1 : 1.1;
+    spawnStars(BASE_W * 0.5, BASE_H * 0.42, action === "run" ? 6 : 3);
+    showPetBubble({
+      title: action === "run" ? "撒欢冲刺！" : "饭后散步~",
+      text: action === "run" ? "哒哒哒冲起来啦！" : "活动一下小脚丫~",
+      ttlMs: 2400,
+    });
+  } else if (action === "peek_pose" || action === "back" || action === "bored" || action === "lookback") {
+    S.swayVel += 0.9;
+    S.earKick = 1;
+  }
+  wakeFrame(true);
+}
+
+function notifyCompanionTyping(now) {
+  if (!T || !S.companionConfig?.enabled) return;
+  if (now - lastCompanionTypingAt < 650) return;
+  lastCompanionTypingAt = now;
+  invoke("companion_action", { action: "typing" }).catch(() => {});
+}
+
+function notifyCompanionSleep(sleeping) {
+  const next = !!sleeping;
+  document.body?.classList?.toggle("pet-sleeping", next);
+  if (lastCompanionSleepSent === next) return;
+  lastCompanionSleepSent = next;
+  if (!T || !S.companionConfig?.enabled) return;
+  invoke("companion_action", { action: next ? "sleep_on" : "sleep_off" }).catch(() => {});
+}
+
+function refreshCloudRemindersTick() {
+  if (isObsMode) return;
+  const nowTs = Date.now();
+  const res = cloudReminders.tick(nowTs);
+  if (cloudPinEl) {
+    const app = res.appearance || { style: "handdrawn", size: "md" };
+    cloudPinEl.dataset.cloudStyle = app.style || "handdrawn";
+    cloudPinEl.dataset.cloudSize = app.size || "md";
+    const previewActive = nowTs < cloudPreviewUntil && !!cloudPreviewText;
+    const textToShow = previewActive ? cloudPreviewText : res.pinnedText;
+    const showPin = !!textToShow && !S.quietMode && !S.fullscreenHidden && !petBubbleEl?.classList.contains("show");
+    if (showPin) {
+      if (lastCloudPinText !== textToShow) {
+        lastCloudPinText = textToShow;
+        cloudPinEl.textContent = textToShow;
+      }
+      cloudPinEl.hidden = false;
+    } else {
+      cloudPinEl.hidden = true;
+    }
+  }
+  if (res.dueEvents.length && !S.quietMode && !S.fullscreenHidden) {
+    const ev = res.dueEvents[0];
+    if (S.sfxEnabled && !S.passwordShield) sfx.playReminder();
+    showPetBubble({ title: ev.title, text: ev.body, tone: "cheer", ttlMs: 9000 });
+    if (res.withAction && ev.action) triggerUniversalPetAction(ev.action);
+    wakeFrame(true);
+  }
 }
 
 function isPeekingHidden() {
@@ -455,11 +767,12 @@ function pressKey(label, x) {
   wakeFrame();
 
   const t = performance.now();
-  const kbVisible = isKeyboardVisible();
-  const peeking = isPeekingHidden();
   S.lastInput = t;
   S.lastKeyAt = t;
-  if (S.sleep > 0.4) S.wakeAt = t;   // 睡醒抖一下
+  const kbVisible = isKeyboardVisible();
+  const peeking = isPeekingHidden();
+  notifyCompanionTyping(t);
+  if (S.sleep > 0.4 && !S.sleepClickOnly) S.wakeAt = t;   // 睡醒抖一下
 
   // 贴边躲猫猫或隐藏键盘时：不触发“空打字”挥爪，改为可爱的探头倾听 + 节奏点头律动
   if (!kbVisible) {
@@ -583,7 +896,15 @@ listen("pet-pointer", (e) => {
   }
   S.pointer = p;
   if (dragging && dragOrigin) {
-    petDragMotion.observe(p, performance.now());
+    const nowDrag = performance.now();
+    if (lastDragPtrX != null && nowDrag > lastDragPtrAt) {
+      const dtDrag = Math.max(0.008, (nowDrag - lastDragPtrAt) / 1000);
+      const instVx = clampNum((p.x - lastDragPtrX) / dtDrag, -1600, 1600);
+      S.dragVelX = (S.dragVelX || 0) * 0.45 + instVx * 0.55;
+    }
+    lastDragPtrX = p.x;
+    lastDragPtrAt = nowDrag;
+    petDragMotion.observe(p, nowDrag);
     queueDragMove(
       dragOrigin.windowX + p.x - dragOrigin.pointerX,
       dragOrigin.windowY + p.y - dragOrigin.pointerY,
@@ -623,8 +944,7 @@ window.addEventListener("mousemove", (e) => {
 function dispatchPetCommand(cmd) {
   if (typeof cmd !== "string" || !cmd) return;
   if (cmd === "action:open-menu") {
-    if (S.menuOpen) closeMenu();
-    else openMenu(BASE_W * 0.5, BASE_H * 0.5);
+    openSettingsCenter("appearance");
     return;
   }
   if (cmd.startsWith("skin:")) {
@@ -650,7 +970,7 @@ function dispatchPetCommand(cmd) {
   } else if (cmd === "toggle:peek") {
     togglePeekMode();
   } else if (cmd === "action:cursor-studio") {
-    if (T) invoke("open_cursor_studio").catch(() => {});
+    openCursorStudioForActivePet();
   } else if (cmd === "action:vibe-card" || cmd.startsWith("action:vibe-card:")) {
     const themeArg = cmd.includes(":light") ? "light" : cmd.includes(":dark") ? "dark" : null;
     const nextAngle = cmd.endsWith(":next");
@@ -676,6 +996,8 @@ function dispatchPetCommand(cmd) {
   } else if (cmd === "toggle:lock") {
     S.locked = !S.locked;
     invoke("set_lock", { locked: S.locked });
+  } else if (cmd === "toggle:hide-fullscreen") {
+    setHideOnFullscreen(!S.hideOnFullscreen);
   } else if (cmd.startsWith("scale:")) {
     applyScale(parseFloat(cmd.slice(6)));
   } else if (cmd === "action:recenter") {
@@ -972,6 +1294,9 @@ function beginDrag() {
   dragging = true;
   dragPeekEdge = null;
   S.grabbed = true;
+  S.dragVelX = 0;
+  lastDragPtrX = null;
+  lastDragPtrAt = 0;
   S.petUntil = 0;
   S.lastInput = performance.now();
   const originGeneration = pressGeneration;
@@ -1102,6 +1427,9 @@ function endPress(cancelled = false) {
   downAt = null;
   dragging = false;
   S.grabbed = false;
+  S.dragVelX = 0;
+  lastDragPtrX = null;
+  lastDragPtrAt = 0;
   dragOrigin = null;
   dragTarget = null;
   dragPeekEdge = null;
@@ -1113,6 +1441,14 @@ function endPress(cancelled = false) {
 
   if (release === "tap") {
     if (S.peekSide) setPeekMode(null);
+    // 睡着状态点击宠物即唤醒（配合「睡着后点他才醒」）
+    if (S.manualSleep || S.sleep > 0.72) {
+      S.manualSleep = false;
+      S.sleepRaw = 0;
+      S.lastInput = now;
+      S.wakeAt = now;
+      live?.triggerAction?.("wake", now);
+    }
     if (hit && liveOn()) {
       const gap = hit.part === "head" ? 950 : 1100;
       const combo = now - (S.lastClickAt || -1e9) < gap && S.lastClickPart === hit.part ? (S.clickCombo || 1) + 1 : 1;
@@ -1203,7 +1539,7 @@ function finishPetContext(token, x, y) {
   if (petContextPress.take(token, visiblePetAt(x, y))) togglePetContextMenu(x,y);
 }
 function updateVisibleHitFromFrame(now, viewport, kbVisible) {
-  const pose = JSON.stringify([kbVisible, viewport, canvas3d.width, canvas3d.height]);
+  const pose = JSON.stringify([kbVisible, viewport, canvas3d.width, canvas3d.height, live?.hitVersion ?? 0]);
   const rigChanged = visibleHitRig !== live;
   if (rigChanged) {
     visibleHitRig = live;
@@ -1230,9 +1566,29 @@ function updateVisibleHitFromFrame(now, viewport, kbVisible) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
+  // 中键快切撸猫手模式（全 8 个角色通用）
+  if (e.button === 1) {
+    e.preventDefault();
+    setHandMode(!S.handMode);
+    return;
+  }
   // Right presses are routed once by the window handler, not the pet/drag path.
   if (e.button === 2) return;
   if (e.button !== 0 || downAt) return;
+  // 撸猫手激活时：2D 小黑与 3D 角色均支持长按压扁充能弹出专属小跟班
+  if (S.handMode) {
+    document.body.classList.add("pet-hand-pressing");
+    wakeFrame(true);
+    if (live?.handPointerDown) {
+      live.handPointerDown({ x: e.clientX - (S.offX || 0), y: e.clientY - (S.offY || 0) }, performance.now());
+      return;
+    }
+    if (typeof universalFx !== "undefined") universalFx.handDown();
+    petHead(e.clientX < BASE_W * 0.5 ? -1 : 1, 2);
+    spawnHearts(2);
+    spawnStars(e.clientX, e.clientY, 3);
+    return;
+  }
   cancelPetLanding();
   pressGeneration += 1;
   const t = performance.now();
@@ -1260,6 +1616,16 @@ window.addEventListener("mousemove", (e) => {
   S.lastLocal = { x: e.clientX, y: e.clientY };
   S.ptrAt = performance.now();
   wakeFrame();
+  if (S.handMode) {
+    if (live?.handPointerMove) {
+      live.handPointerMove({ x: e.clientX - (S.offX || 0), y: e.clientY - (S.offY || 0) });
+    } else if (S.ptrAt - lastHandHoverPetAt > 780 && isPetCanvas(e.target)) {
+      lastHandHoverPetAt = S.ptrAt;
+      petHead(e.clientX < BASE_W * 0.5 ? -1 : 1, 1);
+      spawnHearts(1);
+    }
+    return;
+  }
   if (downAt && e.buttons === 0) {
     endPress(true);
     return;
@@ -1270,6 +1636,30 @@ window.addEventListener("mousemove", (e) => {
 });
 
 window.addEventListener("mouseup", (e) => {
+  if (S.handMode && e.button === 0) {
+    document.body.classList.remove("pet-hand-pressing");
+    if (live?.handPointerUp) {
+      const res = live.handPointerUp(performance.now());
+      if (res?.poppedHeixiu) {
+        spawnHearts(4);
+        spawnStars(e.clientX, e.clientY, 6);
+        if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playHeixiu("pop");
+        if (T) invoke("companion_action", { action: "dispatch" }).catch(() => {});
+      }
+    } else if (typeof universalFx !== "undefined") {
+      const res = universalFx.handUp();
+      if (res.popped) {
+        spawnHearts(5);
+        spawnStars(e.clientX, e.clientY, 8);
+        if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playHeixiu("pop");
+        if (T) invoke("companion_action", { action: "dispatch" }).catch(() => {});
+        const buddy = getActiveBuddyName();
+        showPetBubble({ title: `弹出一只${buddy}！`, text: `快看桌面底栏，${buddy}蹦出来陪你啦~`, ttlMs: 2400 });
+      }
+    }
+    wakeFrame(true);
+    return;
+  }
   if (e.button === 2) {
     const token = petContextPress.current();
     const { clientX:x, clientY:y } = e;
@@ -1282,6 +1672,8 @@ window.addEventListener("mouseup", (e) => {
 window.addEventListener("blur", () => {
   petContextPress.cancel();
   cancelPetLanding();
+  if (typeof universalFx !== "undefined") universalFx.cancelHand();
+  document?.body?.classList?.remove("pet-hand-pressing");
   if (!dragging) {
     pressGeneration += 1;
     endPress(true);
@@ -1474,6 +1866,166 @@ function getHeadStageAnchor(dx = 46, dy = 10) {
   return { cx, cy };
 }
 
+function drawUniversalStageOverlay(ov, palette) {
+  if (!ov) return;
+  const head = getHeadStageAnchor(0, 8);
+  const footY = BASE_H - 36;
+
+  // 1. 撸猫手长按压扁充能环（满格泛亮）
+  if (ov.chargeRing?.active) {
+    const { progress, ready } = ov.chargeRing;
+    const ringY = Math.min(footY - 96, Math.max(head.cy + 78, BASE_H * 0.56));
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(PET_CX, ringY, 94, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.lineWidth = 6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(PET_CX, ringY, 94, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * progress);
+    ctx.strokeStyle = ready ? palette.ringReady : palette.ring;
+    ctx.lineWidth = ready ? 7.5 : 5.5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3. 落地 / 弹出脚底柔光波纹环
+  if (ov.landingRing?.active) {
+    const p = ov.landingRing.progress;
+    const ease = 1 - Math.pow(1 - p, 3);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, (1 - p) * 0.78);
+    ctx.strokeStyle = palette.ring;
+    ctx.lineWidth = Math.max(1.5, 5.5 * (1 - p));
+    ctx.beginPath();
+    ctx.ellipse(PET_CX, footY, 42 + ease * 116, 12 + ease * 26, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 4. 划水 360° 出场水波星弧尾迹
+  if (ov.swimTrail?.active) {
+    const { progress: p, fromDir } = ov.swimTrail;
+    ctx.save();
+    ctx.globalAlpha = Math.sin(p * Math.PI) * 0.82;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 3; i++) {
+      const y = footY - 82 - i * 32;
+      const xStart = PET_CX + fromDir * (1 - p) * 195 + fromDir * (28 + i * 24);
+      const len = 54 + i * 16;
+      ctx.strokeStyle = palette.sparks[i % palette.sparks.length];
+      ctx.lineWidth = 4 - i * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(xStart, y);
+      ctx.quadraticCurveTo(xStart + fromDir * len * 0.5, y - 10, xStart + fromDir * len, y + 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 5. 睡醒伸懒腰 Zzz 飘浮气泡
+  if (ov.zzz?.active) {
+    const p = ov.zzz.progress;
+    ctx.save();
+    ctx.font = '800 18px "SF Pro Rounded", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    for (let i = 0; i < 3; i++) {
+      const lp = (p * 1.4 - i * 0.22);
+      if (lp <= 0 || lp >= 1) continue;
+      const alpha = Math.sin(lp * Math.PI);
+      const x = head.cx + 46 + i * 16 + Math.sin(lp * 5) * 6;
+      const y = head.cy - 12 - lp * 64;
+      ctx.globalAlpha = alpha * 0.92;
+      ctx.fillStyle = palette.ropeOutline;
+      ctx.fillText(i === 2 ? "Z" : "z", x + 1.5, y + 1.5);
+      ctx.fillStyle = "#fffef5";
+      ctx.fillText(i === 2 ? "Z" : "z", x, y);
+    }
+    ctx.restore();
+  }
+
+  // 6. 吹风动作：手绘疾风流线
+  if (ov.wind?.active) {
+    const { progress: p, dir } = ov.wind;
+    ctx.save();
+    ctx.globalAlpha = Math.sin(p * Math.PI) * 0.78;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineCap = "round";
+    for (let i = 0; i < 4; i++) {
+      const phase = ((p * 2.4 + i * 0.27) % 1);
+      const x0 = dir > 0 ? 70 + phase * 320 : 490 - phase * 320;
+      const y0 = 130 + i * 74 + Math.sin(phase * 6) * 8;
+      ctx.lineWidth = 3.2 - i * 0.4;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.quadraticCurveTo(x0 - dir * 42, y0 - 10, x0 - dir * 82, y0 + 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 7. 喝茶小憩：袅袅暖茶雾气
+  if (ov.teaSteam?.active) {
+    const p = ov.teaSteam.progress;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 253, 246, 0.85)";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 3; i++) {
+      const lp = (p * 1.6 + i * 0.33) % 1;
+      ctx.globalAlpha = Math.sin(lp * Math.PI) * Math.sin(p * Math.PI) * 0.8;
+      const bx = head.cx + 38 + (i - 1) * 18;
+      const by = head.cy + 26 - lp * 76;
+      ctx.beginPath();
+      ctx.moveTo(bx, by + 18);
+      ctx.bezierCurveTo(bx - 10, by + 6, bx + 10, by - 6, bx, by - 18);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 8. 哼歌动作：跳动彩色音符 ♪ ♫
+  if (ov.musicNotes?.active) {
+    const p = ov.musicNotes.progress;
+    const notes = ["♪", "♫", "♪"];
+    ctx.save();
+    ctx.font = '800 22px "SF Pro Rounded", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    for (let i = 0; i < notes.length; i++) {
+      const lp = (p * 1.5 + i * 0.3) % 1;
+      const alpha = Math.sin(lp * Math.PI) * Math.sin(p * Math.PI);
+      const nx = head.cx + (i - 1) * 44 + Math.sin(lp * 6 + i) * 10;
+      const ny = head.cy - 10 - lp * 72;
+      ctx.globalAlpha = alpha * 0.96;
+      ctx.fillStyle = palette.ropeOutline;
+      ctx.fillText(notes[i], nx + 1.5, ny + 1.5);
+      ctx.fillStyle = palette.sparks[i % palette.sparks.length];
+      ctx.fillText(notes[i], nx, ny);
+    }
+    ctx.restore();
+  }
+
+  // 9. 散步/奔跑脚底烟尘小泡泡
+  if (ov.dustPuffs?.active) {
+    const { progress: p, fast, dir } = ov.dustPuffs;
+    ctx.save();
+    const count = fast ? 4 : 2;
+    for (let i = 0; i < count; i++) {
+      const lp = (p * (fast ? 3.2 : 2) + i * 0.25) % 1;
+      ctx.globalAlpha = (1 - lp) * Math.sin(p * Math.PI) * 0.72;
+      const px = PET_CX - dir * (28 + lp * 76 + i * 14);
+      const py = footY - 4 - lp * 24;
+      const rr = (fast ? 9 : 6.5) * (0.6 + lp * 0.8);
+      ctx.beginPath();
+      ctx.arc(px, py, rr, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 252, 244, 0.9)";
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
 function drawAiWaitMark() {
   const isNaiwa = live?.id === "naiwa";
   const isUsagi = live?.id === "usagi" || live?.id === "hellokitty" || live?.id === "rilakkuma" || live?.id === "capybara";
@@ -1628,7 +2180,324 @@ const aiPillMap = new Map();
 const ratePresenter = createRatePresenter();
 const AI_PILL_ENTER_MS = 340;
 const AI_PILL_LEAVE_MS = 430;
+const AI_PILL_FRESH_MS = 4800;
 let aiBarHovered = false;
+let aiHudPreviewTimers = [];
+
+function normalizeAiHudStyle(raw) {
+  return raw === "ears" || raw === "whisper" ? raw : "cloud";
+}
+
+function createAiHudShapeSvg() {
+  const NS = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    return node;
+  };
+  const svg = svgEl("svg", {
+    class: "ai-shape-svg",
+    viewBox: "0 0 320 96",
+    preserveAspectRatio: "none",
+    "aria-hidden": "true",
+    focusable: "false",
+  });
+
+  // 形态 1：手绘蓬松云朵（真实多瓣圆弧轮廓 + 顶部柔光高光 + 思考小云泡）
+  const cloudGroup = svgEl("g", { class: "ai-shape-cloud" });
+  cloudGroup.append(
+    svgEl("path", {
+      class: "ai-shape-body",
+      d: "M 34,73 C 15,73 6,62 11,48 C 5,34 15,18 33,18 C 42,6 68,5 85,14 C 101,3 135,2 155,12 C 174,3 207,3 226,13 C 244,5 270,7 283,18 C 302,18 314,32 309,48 C 314,62 304,74 285,74 C 271,81 247,81 233,75 C 215,82 185,82 167,76 C 148,82 119,82 101,75 C 83,81 51,81 34,73 Z",
+      "vector-effect": "non-scaling-stroke",
+    }),
+    svgEl("path", {
+      class: "ai-shape-sheen",
+      d: "M 38,24 C 48,14 68,14 82,20 C 100,11 132,10 152,18 C 174,10 205,11 224,19 C 242,13 266,14 278,24",
+      fill: "none",
+      "vector-effect": "non-scaling-stroke",
+    }),
+  );
+  const cloudBubbles = svgEl("g", { class: "ai-cloud-bubbles" });
+  cloudBubbles.append(
+    svgEl("ellipse", {
+      class: "ai-shape-body",
+      cx: "152",
+      cy: "84.5",
+      rx: "4.8",
+      ry: "4.2",
+      "vector-effect": "non-scaling-stroke",
+    }),
+    svgEl("ellipse", {
+      class: "ai-shape-body",
+      cx: "161",
+      cy: "91.2",
+      rx: "2.7",
+      ry: "2.4",
+      "vector-effect": "non-scaling-stroke",
+    }),
+  );
+  cloudGroup.append(cloudBubbles);
+
+  // 形态 2：随角色自动变身的手绘专属轮廓浮标（小黑猫耳 / 噜噜橘子 / 奶蛙圣诞帽 / 乌萨奇兔耳 / Kitty蝴蝶结 / 轻松熊圆耳 / 迪莫星翼）
+  const earsGroup = svgEl("g", { class: "ai-shape-ears" });
+  const basePillBodyD =
+    "M 34,20 L 286,20 C 304,20 312,35 310,50 C 309,66 298,77 282,78 L 169,78 Q 160,87 151,78 L 38,78 C 22,77 11,66 10,50 C 8,35 16,20 34,20 Z";
+
+  // 2a. 尖猫耳（小黑 2D / 3D、Hello Kitty、自创宠）
+  const earsCat = svgEl("g", { class: "ai-ears-variant ai-ears-cat" });
+  earsCat.append(
+    svgEl("path", {
+      class: "ai-shape-body",
+      d: "M 24,24 Q 22,9 33,4 Q 46,5 62,19 Q 160,15 258,19 Q 274,5 287,4 Q 298,9 296,24 C 309,29 313,44 311,55 C 309,68 299,77 282,78 L 169,78 Q 160,87 151,78 L 38,78 C 21,77 11,68 9,55 C 7,44 11,29 24,24 Z",
+      "vector-effect": "non-scaling-stroke",
+    }),
+    svgEl("path", { class: "ai-shape-ear-inner", d: "M 31,20 Q 32,12 36,10 Q 43,12 52,20 Q 41,22 31,20 Z" }),
+    svgEl("path", { class: "ai-shape-ear-inner", d: "M 289,20 Q 288,12 284,10 Q 277,12 268,20 Q 279,22 289,20 Z" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 68,24 Q 160,20 252,24", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-blush", cx: "24", cy: "62", rx: "4.6", ry: "2.3" }),
+    svgEl("ellipse", { class: "ai-shape-blush", cx: "296", cy: "62", rx: "4.6", ry: "2.3" }),
+  );
+  // Hello Kitty 右耳招牌红蝴蝶结
+  const kittyBow = svgEl("g", { class: "ai-kitty-bow" });
+  kittyBow.append(
+    svgEl("ellipse", { cx: "272", cy: "14", rx: "9", ry: "6.5", transform: "rotate(-16 272 14)", fill: "#f23b5b", stroke: "#3a252d", "stroke-width": "1.6" }),
+    svgEl("ellipse", { cx: "291", cy: "19", rx: "9", ry: "6.5", transform: "rotate(18 291 19)", fill: "#f23b5b", stroke: "#3a252d", "stroke-width": "1.6" }),
+    svgEl("circle", { cx: "281.5", cy: "16.5", r: "4.4", fill: "#ff5c7a", stroke: "#3a252d", "stroke-width": "1.5" }),
+  );
+  earsCat.append(kittyBow);
+
+  // 2b. 水豚噜噜：圆润水豚双耳 + 头顶鲜亮小橘子与双绿叶
+  const earsCapy = svgEl("g", { class: "ai-ears-variant ai-ears-capybara" });
+  earsCapy.append(
+    svgEl("ellipse", { class: "ai-shape-body", cx: "36", cy: "19", rx: "15", ry: "11", transform: "rotate(-18 36 19)", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-body", cx: "284", cy: "19", rx: "15", ry: "11", transform: "rotate(18 284 19)", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-ear-inner", cx: "36", cy: "19", rx: "8", ry: "5.5", transform: "rotate(-18 36 19)" }),
+    svgEl("ellipse", { class: "ai-shape-ear-inner", cx: "284", cy: "19", rx: "8", ry: "5.5", transform: "rotate(18 284 19)" }),
+    svgEl("path", { class: "ai-shape-body", d: basePillBodyD, "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 54,25 Q 160,22 266,25", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    // 头顶标志性小橘子 + 绿叶
+    svgEl("ellipse", { cx: "160", cy: "14", rx: "14", ry: "10.5", fill: "#ff941e", stroke: "#5c3110", "stroke-width": "1.9" }),
+    svgEl("ellipse", { cx: "155", cy: "10.5", rx: "4.5", ry: "2.3", fill: "rgba(255,252,226,0.6)" }),
+    svgEl("path", { d: "M 160,4 Q 168,-2 175,3 Q 168,8 160,4 Z", fill: "#52b247", stroke: "#5c3110", "stroke-width": "1.4" }),
+    svgEl("path", { d: "M 159,4 Q 152,-1 147,3 Q 153,7 159,4 Z", fill: "#7ad966", stroke: "#5c3110", "stroke-width": "1.3" }),
+  );
+
+  // 2c. 圣诞奶蛙：红白圣诞小帽 + 右上角迷你微笑奶豆
+  const earsNaiwa = svgEl("g", { class: "ai-ears-variant ai-ears-naiwa" });
+  earsNaiwa.append(
+    svgEl("path", { class: "ai-shape-body", d: basePillBodyD, "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 64,25 Q 160,22 256,25", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    // 左上角俏皮红绒圣诞帽
+    svgEl("path", { d: "M 28,20 Q 34,3 54,3 Q 64,3 69,11 L 60,20 Z", fill: "#cf3b36", stroke: "#6e1e1a", "stroke-width": "1.8", "stroke-linejoin": "round" }),
+    svgEl("rect", { x: "23", y: "16.5", width: "42", height: "7.5", rx: "3.75", fill: "#fffdf8", stroke: "#6e1e1a", "stroke-width": "1.6" }),
+    svgEl("circle", { cx: "69", cy: "10", r: "4.8", fill: "#fffdf8", stroke: "#6e1e1a", "stroke-width": "1.5" }),
+    // 右上角圆润迷你奶豆
+    svgEl("ellipse", { cx: "282", cy: "17", rx: "11.5", ry: "10.5", fill: "#f7e272", stroke: "#7a5a18", "stroke-width": "1.7" }),
+    svgEl("circle", { cx: "277.5", cy: "15.5", r: "1.4", fill: "#221a0f" }),
+    svgEl("circle", { cx: "286.5", cy: "15.5", r: "1.4", fill: "#221a0f" }),
+    svgEl("path", { d: "M 278.5,19.5 Q 282,21.5 285.5,19.5", fill: "none", stroke: "#7a5a18", "stroke-width": "1.3", "stroke-linecap": "round" }),
+  );
+
+  // 2d. 乌萨奇：软萌长兔耳（微倾 + 蜜桃粉内耳）
+  const earsUsagi = svgEl("g", { class: "ai-ears-variant ai-ears-usagi" });
+  earsUsagi.append(
+    svgEl("ellipse", { class: "ai-shape-body", cx: "48", cy: "12", rx: "11", ry: "18", transform: "rotate(-16 48 12)", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-body", cx: "272", cy: "12", rx: "11", ry: "18", transform: "rotate(16 272 12)", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-ear-inner", cx: "48", cy: "12", rx: "5.2", ry: "11", transform: "rotate(-16 48 12)" }),
+    svgEl("ellipse", { class: "ai-shape-ear-inner", cx: "272", cy: "12", rx: "5.2", ry: "11", transform: "rotate(16 272 12)" }),
+    svgEl("path", { class: "ai-shape-body", d: basePillBodyD, "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 64,25 Q 160,22 256,25", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    svgEl("ellipse", { class: "ai-shape-blush", cx: "24", cy: "62", rx: "4.6", ry: "2.3" }),
+    svgEl("ellipse", { class: "ai-shape-blush", cx: "296", cy: "62", rx: "4.6", ry: "2.3" }),
+  );
+
+  // 2e. 轻松熊：圆滚滚双熊耳 + 明黄内耳 + 晶莹小蜂蜜滴
+  const earsBear = svgEl("g", { class: "ai-ears-variant ai-ears-rilakkuma" });
+  earsBear.append(
+    svgEl("circle", { class: "ai-shape-body", cx: "42", cy: "17", r: "14.5", "vector-effect": "non-scaling-stroke" }),
+    svgEl("circle", { class: "ai-shape-body", cx: "278", cy: "17", r: "14.5", "vector-effect": "non-scaling-stroke" }),
+    svgEl("circle", { class: "ai-shape-ear-inner", cx: "42", cy: "17", r: "8.2" }),
+    svgEl("circle", { class: "ai-shape-ear-inner", cx: "278", cy: "17", r: "8.2" }),
+    svgEl("path", { class: "ai-shape-body", d: basePillBodyD, "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 62,25 Q 160,22 258,25", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { d: "M 160,3 Q 168,14 160,20 Q 152,14 160,3 Z", fill: "#ffd829", stroke: "#56341c", "stroke-width": "1.6", "stroke-linejoin": "round" }),
+  );
+
+  // 2f. 迪莫：蓝金星光尖翼耳 + 头顶悬浮四角金星
+  const earsDimo = svgEl("g", { class: "ai-ears-variant ai-ears-dimo" });
+  earsDimo.append(
+    svgEl("path", { class: "ai-shape-body", d: "M 22,26 L 16,4 L 62,19 Q 160,15 258,19 L 304,4 L 298,26 C 310,33 313,47 310,58 C 308,69 298,77 282,78 L 169,78 Q 160,87 151,78 L 38,78 C 22,77 12,69 10,58 C 7,47 10,33 22,26 Z", "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { class: "ai-shape-ear-inner", d: "M 26,22 L 23,10 L 52,20 Z" }),
+    svgEl("path", { class: "ai-shape-ear-inner", d: "M 294,22 L 297,10 L 268,20 Z" }),
+    svgEl("path", { class: "ai-shape-sheen", d: "M 66,24 Q 160,20 254,24", fill: "none", "vector-effect": "non-scaling-stroke" }),
+    svgEl("path", { d: "M 160,1 L 162.8,8.5 L 171,11 L 162.8,13.5 L 160,21 L 157.2,13.5 L 149,11 L 157.2,8.5 Z", fill: "#fecc33", stroke: "#255799", "stroke-width": "1.5", "stroke-linejoin": "round" }),
+  );
+
+  earsGroup.append(earsCat, earsCapy, earsNaiwa, earsUsagi, earsBear, earsDimo);
+
+  // 3. 云朵右上角随角色自动切换的专属小徽章（启动/完成高光亮起；云朵模式常驻点缀）
+  const charmWrap = svgEl("g", { class: "ai-shape-charms" });
+  const charmStar = svgEl("g", { class: "ai-charm ai-charm-default ai-shape-sparkle" });
+  charmStar.append(
+    svgEl("path", { d: "M 301,4 Q 302.6,11.2 309,13 Q 302.6,14.8 301,22 Q 299.4,14.8 293,13 Q 299.4,11.2 301,4 Z" }),
+    svgEl("circle", { cx: "288", cy: "6.5", r: "1.9" }),
+  );
+  const charmOrange = svgEl("g", { class: "ai-charm ai-charm-capybara" });
+  charmOrange.append(
+    svgEl("ellipse", { cx: "296", cy: "16", rx: "9.5", ry: "8", fill: "#ff941e", stroke: "#5c3110", "stroke-width": "1.6" }),
+    svgEl("path", { d: "M 296,8 Q 303,3 308,7 Q 302,11 296,8 Z", fill: "#52b247", stroke: "#5c3110", "stroke-width": "1.2" }),
+  );
+  const charmNaidou = svgEl("g", { class: "ai-charm ai-charm-naiwa" });
+  charmNaidou.append(
+    svgEl("ellipse", { cx: "296", cy: "16", rx: "9.5", ry: "8.8", fill: "#f7e272", stroke: "#7a5a18", "stroke-width": "1.6" }),
+    svgEl("circle", { cx: "292.4", cy: "14.8", r: "1.2", fill: "#221a0f" }),
+    svgEl("circle", { cx: "299.6", cy: "14.8", r: "1.2", fill: "#221a0f" }),
+    svgEl("path", { d: "M 293,18.2 Q 296,20 299,18.2", fill: "none", stroke: "#7a5a18", "stroke-width": "1.2", "stroke-linecap": "round" }),
+  );
+  const charmBow = svgEl("g", { class: "ai-charm ai-charm-hellokitty" });
+  charmBow.append(
+    svgEl("ellipse", { cx: "289", cy: "14", rx: "7", ry: "5", transform: "rotate(-16 289 14)", fill: "#f23b5b", stroke: "#3a252d", "stroke-width": "1.4" }),
+    svgEl("ellipse", { cx: "304", cy: "18", rx: "7", ry: "5", transform: "rotate(18 304 18)", fill: "#f23b5b", stroke: "#3a252d", "stroke-width": "1.4" }),
+    svgEl("circle", { cx: "296.5", cy: "16", r: "3.4", fill: "#ff5c7a", stroke: "#3a252d", "stroke-width": "1.3" }),
+  );
+  const charmHoney = svgEl("g", { class: "ai-charm ai-charm-rilakkuma" });
+  charmHoney.append(
+    svgEl("path", { d: "M 297,5 Q 305,15 297,22 Q 289,15 297,5 Z", fill: "#ffd829", stroke: "#56341c", "stroke-width": "1.6", "stroke-linejoin": "round" }),
+  );
+  charmWrap.append(charmStar, charmOrange, charmNaidou, charmBow, charmHoney);
+
+  svg.append(cloudGroup, earsGroup, charmWrap);
+  return svg;
+}
+
+function applyAiHudAppearance() {
+  const style = normalizeAiHudStyle(S.aiHudStyle);
+  S.aiHudStyle = style;
+  if (aiBar) aiBar.dataset.hudStyle = style;
+  document.body.classList.toggle("ai-hud-autofade", S.aiHudAutoFade !== false);
+}
+
+function syncAiBarCruisingClass() {
+  if (!aiBar) return;
+  let hasAny = false;
+  let allCruising = true;
+  for (const entry of aiPillMap.values()) {
+    if (entry.leaveTimer) continue;
+    hasAny = true;
+    if (!entry.el.classList.contains("is-cruising") || entry.el.classList.contains("attention")) {
+      allCruising = false;
+      break;
+    }
+  }
+  aiBar.classList.toggle("is-all-cruising", hasAny && allCruising);
+}
+
+function schedulePillCruising(entry, delayMs = AI_PILL_FRESH_MS) {
+  if (!entry?.el) return;
+  if (entry.salienceTimer) {
+    clearTimeout(entry.salienceTimer);
+    entry.salienceTimer = 0;
+  }
+  entry.el.classList.add("is-fresh");
+  entry.el.classList.remove("is-cruising");
+  syncAiBarCruisingClass();
+  entry.salienceTimer = setTimeout(() => {
+    entry.salienceTimer = 0;
+    if (!entry.el?.isConnected || entry.leaveTimer || !entry.el.classList.contains("working")) return;
+    entry.el.classList.remove("is-fresh");
+    entry.el.classList.add("is-cruising");
+    syncAiBarCruisingClass();
+  }, Math.max(800, delayMs));
+}
+
+function setPillAttentionSalience(entry, isDone) {
+  if (!entry?.el) return;
+  if (entry.salienceTimer) {
+    clearTimeout(entry.salienceTimer);
+    entry.salienceTimer = 0;
+  }
+  entry.el.classList.remove("is-fresh", "is-cruising");
+  entry.el.classList.toggle("is-done", !!isDone);
+  entry.el.classList.toggle("is-wait", !isDone);
+  syncAiBarCruisingClass();
+}
+
+function runAiHudPreviewDemo() {
+  for (const t of aiHudPreviewTimers) clearTimeout(t);
+  aiHudPreviewTimers = [];
+  const demoId = "__preview_hud__";
+  const now = Date.now();
+  const pushDemo = (entry) => {
+    if (entry) S.mcpAiMap.set(demoId, entry);
+    else S.mcpAiMap.delete(demoId);
+    applyAiStatuses(S.aiRawStatuses);
+  };
+  // 1) 醒目启动
+  pushDemo({
+    id: demoId,
+    name: "Antigravity",
+    state: "working",
+    detail: "执行中…",
+    updated_at: now,
+    installed: true,
+    throughput: {
+      supported: true,
+      rate_state: "thinking",
+      phase_started_at: now,
+      last_turn_tps: 0,
+      last_turn_tokens: 0,
+    },
+  });
+  // 加速预览淡化：2.4s 时平滑淡化到半透明并演示实测速度
+  aiHudPreviewTimers.push(setTimeout(() => {
+    const entry = aiPillMap.get(demoId);
+    if (entry) {
+      if (entry.salienceTimer) {
+        clearTimeout(entry.salienceTimer);
+        entry.salienceTimer = 0;
+      }
+      entry.el.classList.remove("is-fresh");
+      entry.el.classList.add("is-cruising");
+      syncAiBarCruisingClass();
+    }
+    pushDemo({
+      id: demoId,
+      name: "Antigravity",
+      state: "working",
+      detail: "本轮输出 3.5K · 新增输入 18K",
+      updated_at: Date.now(),
+      installed: true,
+      throughput: {
+        supported: true,
+        rate_state: "streaming",
+        output_tps: 118.4,
+        phase_started_at: now,
+        last_turn_tps: 118.4,
+        last_turn_tokens: 3520,
+        last_turn_input_tokens: 18400,
+        last_turn_cache_tokens: 196000,
+      },
+    });
+  }, 2400));
+  // 2) 6.0s 时切入「✨ 已完成」高光提醒
+  aiHudPreviewTimers.push(setTimeout(() => {
+    pushDemo({
+      id: demoId,
+      name: "Antigravity",
+      state: "attention",
+      detail: "已完成",
+      updated_at: Date.now(),
+      installed: true,
+      throughput: null,
+    });
+  }, 6000));
+  // 3) 9.6s 时自动收起，恢复真实状态
+  aiHudPreviewTimers.push(setTimeout(() => {
+    aiHudPreviewTimers = [];
+    pushDemo(null);
+  }, 9600));
+}
 
 function applyPillRate(entry, rateInfo) {
   if (!entry?.rateEl) return false;
@@ -1730,10 +2599,15 @@ function startPillLeave(id, entry) {
     clearTimeout(entry.enterTimer);
     entry.enterTimer = 0;
   }
+  if (entry.salienceTimer) {
+    clearTimeout(entry.salienceTimer);
+    entry.salienceTimer = 0;
+  }
   S.aiBarAnimUntil = Math.max(S.aiBarAnimUntil || 0, performance.now() + 520);
   wakeFrame(true);
-  entry.el.classList.remove("entering");
+  entry.el.classList.remove("entering", "is-fresh", "is-cruising");
   entry.el.classList.add("leaving");
+  syncAiBarCruisingClass();
   entry.leaveTimer = setTimeout(() => {
     entry.leaveTimer = 0;
     entry.el.remove();
@@ -1971,6 +2845,8 @@ function layoutTopHud(forceSyncHit = false) {
 
   let moved = false;
   if (aiBarVisible && aiBar) {
+    const aiX = Math.max(84, Math.min(vw - 84, anchor.anchorX));
+    aiBar.style.setProperty("--ai-bar-x", `${aiX}px`);
     const prevYield = aiBar.classList.contains("is-yielded");
     aiBar.classList.toggle("is-yielded", hud.aiBarSuppressed);
     if (prevYield !== hud.aiBarSuppressed) moved = true;
@@ -2989,6 +3865,7 @@ function applyAiStatuses(rawList, opts = {}) {
   let waitCue = null;
 
   for (const s of list) {
+    if (s.id === "__preview_hud__") continue;
     seenIds.add(s.id);
     const prev = prevAiStates.get(s.id);
     const nextKey =
@@ -3056,9 +3933,29 @@ function applyAiStatuses(rawList, opts = {}) {
   updateMenuState();
 }
 
-function formatAiDetail(s) {
+function formatAiDetail(s, rateInfo = null) {
   if (S.privacy) return s.state === "attention" ? "待处理" : "运行中…";
-  return s.detail || (s.state === "attention" ? "待处理" : "运行中…");
+  const base = s.detail || (s.state === "attention" ? "待处理" : "运行中…");
+  const tp = s?.throughput;
+  if (!tp || typeof tp !== "object") return base;
+  const genericWorking = s.state === "working" && /^(执行中|运行中|处理中)[….]*$/.test(base.trim());
+  const tps = Number(tp.last_turn_tps) || 0;
+  const outTok = Number(tp.last_turn_tokens) || 0;
+  const inTok = Number(tp.last_turn_input_tokens) || 0;
+  const fmtTok = (n) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1).replace(/\.0$/, "")}K` : String(Math.round(n)));
+  if (genericWorking) {
+    if (rateInfo?.kind === "last_turn") {
+      if (outTok > 0 && inTok > 0) return `本轮输出 ${fmtTok(outTok)} · 新增输入 ${fmtTok(inTok)}`;
+      if (outTok > 0) return `本轮累计输出 ${fmtTok(outTok)} tok`;
+    } else if (tps > 0 && outTok > 0) {
+      return `上轮 ${tps.toFixed(1)} tok/s · 输出 ${fmtTok(outTok)}`;
+    } else if (tps > 0) {
+      return `上轮实测 ${tps.toFixed(1)} tok/s`;
+    } else if (outTok > 0) {
+      return `本轮已输出 ${fmtTok(outTok)} tok`;
+    }
+  }
+  return base;
 }
 
 function syncPillLayoutMode(entry, multiCount = aiPillMap.size) {
@@ -3146,15 +4043,24 @@ function renderAiBar(forceImmediateLeaveIds = null) {
   }
 
   for (const s of active) {
-    const detailText = formatAiDetail(s);
+    const rateInfo = ratePresenter.describe(s, { now: Date.now() });
+    const detailText = formatAiDetail(s, rateInfo);
     const attentionDone = !S.privacy && !isAiWaitingDetail(s.detail);
     const attentionLabel = S.privacy ? "待处理" : attentionDone ? "已完成" : "待确认";
-    const rateInfo = ratePresenter.describe(s, { now: Date.now() });
     if (rateInfo?.ticking) rateClockNeeded = true;
     const rateHint = rateInfo && !rateInfo.warming ? ` · ${rateInfo.tip}` : "";
+    const tp = !S.privacy && s.throughput && typeof s.throughput === "object" ? s.throughput : null;
+    const tpParts = [];
+    if (tp) {
+      if (Number(tp.last_turn_tps) > 0) tpParts.push(`速度 ${Number(tp.last_turn_tps).toFixed(1)} tok/s`);
+      if (Number(tp.last_turn_tokens) > 0) tpParts.push(`输出 ${formatTokens(tp.last_turn_tokens)}`);
+      if (Number(tp.last_turn_input_tokens) > 0) tpParts.push(`输入 ${formatTokens(tp.last_turn_input_tokens)}`);
+      if (Number(tp.last_turn_cache_tokens) > 0) tpParts.push(`缓存 ${formatTokens(tp.last_turn_cache_tokens)}`);
+    }
+    const tpLine = tpParts.length ? `\n本轮明细：${tpParts.join(" · ")}` : "";
     const pillTitle = S.privacy
       ? `点击切回 ${s.name}${rateHint}`
-      : `${s.name} · ${detailText}${rateHint}\n点击切回 ${s.name}`;
+      : `${s.name} · ${detailText}${rateHint}${tpLine}\n点击切回 ${s.name}`;
     let entry = aiPillMap.get(s.id);
     if (entry) {
       if (entry.leaveTimer) {
@@ -3163,8 +4069,18 @@ function renderAiBar(forceImmediateLeaveIds = null) {
         entry.el.classList.remove("leaving");
         layoutChanged = true;
       }
+      const wasWorking = entry.el.classList.contains("working");
+      const wasAttention = entry.el.classList.contains("attention");
       entry.el.classList.toggle("working", s.state === "working");
       entry.el.classList.toggle("attention", s.state === "attention");
+      if (s.state === "attention") {
+        setPillAttentionSalience(entry, attentionDone);
+      } else if (s.state === "working") {
+        entry.el.classList.remove("is-done", "is-wait");
+        if (!wasWorking || wasAttention) {
+          schedulePillCruising(entry);
+        }
+      }
       entry.el.title = pillTitle;
       if (entry.nameEl.textContent !== s.name) {
         entry.nameEl.textContent = s.name;
@@ -3264,7 +4180,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     });
 
     meta.append(rate, attnBadge, close);
-    pill.append(brand, detail, meta);
+    pill.append(createAiHudShapeSvg(), brand, detail, meta);
     pill.addEventListener("click", () => {
       if (pill.classList.contains("attention")) {
         triggerLocalDismiss(s.id);
@@ -3285,7 +4201,13 @@ function renderAiBar(forceImmediateLeaveIds = null) {
       closeEl: close,
       enterTimer: 0,
       leaveTimer: 0,
+      salienceTimer: 0,
     };
+    if (s.state === "attention") {
+      setPillAttentionSalience(entry, attentionDone);
+    } else if (s.state === "working") {
+      schedulePillCruising(entry);
+    }
     applyPillRate(entry, rateInfo);
     syncPillLayoutMode(entry, activeCount);
     entry.enterTimer = setTimeout(() => {
@@ -3323,6 +4245,7 @@ function renderAiBar(forceImmediateLeaveIds = null) {
     });
   }
   ratePresenter.prune(new Set(active.map((s) => s.id)));
+  syncAiBarCruisingClass();
   syncAiRateClock(rateClockNeeded);
 }
 
@@ -3686,7 +4609,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "1.9.10"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.0.0"}）`;
   return null;
 }
 
@@ -3827,6 +4750,41 @@ window.__VIBEPAW_PERF = () => ({
 /* ---------------- 治愈音效 / 贴边躲猫猫 / 战报卡片 / 主题热加载 ---------------- */
 function syncSfxGuards() {
   sfx.setGuards({ privacy: !!S.privacy, shield: !!S.passwordShield });
+  sfx.setQuietMode(!!(S.quietMode || S.fullscreenHidden));
+}
+
+function setHideOnFullscreen(next, { syncNative = true, persist = true } = {}) {
+  S.hideOnFullscreen = !!next;
+  if (persist) {
+    try { BOOT_STORAGE?.setItem?.("vibepaw.hideOnFullscreen", S.hideOnFullscreen ? "1" : "0"); } catch {}
+  }
+  if (T && syncNative) {
+    invoke("set_hide_on_fullscreen", { enabled: S.hideOnFullscreen }).catch(() => {});
+  }
+  updateMenuState();
+}
+
+function setFullscreenHidden(hidden) {
+  const next = !!hidden;
+  if (S.fullscreenHidden === next) return;
+  S.fullscreenHidden = next;
+  syncSfxGuards();
+  if (next) {
+    petContextPress.cancel();
+    if (cloudPinEl) cloudPinEl.hidden = true;
+    pressGeneration += 1;
+    cancelPetLanding();
+    if (downAt || dragging) endPress(true);
+    if (frameRaf) {
+      cancelAnimationFrame(frameRaf);
+      frameRaf = 0;
+    }
+  } else {
+    last = performance.now();
+    syncHitShape();
+    refreshCloudRemindersTick();
+    wakeFrame(true);
+  }
 }
 
 function playCharacterSfx() {
@@ -4155,6 +5113,7 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   }
   if (generation !== petGeneration) return;
   saveCustomPets({ syncDisk });
+  if (typeof applyUniversalPrefsForActiveSkin === "function") applyUniversalPrefsForActiveSkin("custom");
   hideKeyBadge();
   S.pressed.clear();
   S.liveHeld.clear();
@@ -4164,8 +5123,13 @@ async function switchToCustomPet(petId, { syncDisk = true } = {}) {
   S.wasStriking = false;
   syncHitShape();
   syncPresencePetKind();
+  if (T) invoke("companion_set_skin", { skin: S.activeCustomPetId ? "custom" : SKIN().id }).catch(() => {});
+  S.xiaoheiCompact = !!live?.compactMode;
   updateMenuState();
   if (!isObsMode && changed && typeof playCharacterSfx === "function") playCharacterSfx();
+  if (!isObsMode && changed && S.entranceMode !== "off" && typeof triggerUniversalPetAction === "function") {
+    triggerUniversalPetAction("entrance");
+  }
   wakeFrame();
 }
 
@@ -4798,6 +5762,9 @@ async function mountLive(id, blueprint = null) {
     console.error("live3d dispose failed", err);
   }
   live = null;
+  universalFx.reset();
+  lastStage3dTransform = "";
+  lastStage3dOpacity = "";
   if (!canvas3d) return;
   const fresh = canvas3d.cloneNode(false);
   canvas3d.replaceWith(fresh);
@@ -4815,6 +5782,12 @@ async function mountLive(id, blueprint = null) {
         return;
       }
       live = nextLive;
+      if (live?.setHandMode) live.setHandMode(S.handMode);
+      if (live?.setOnCatSfx) {
+        live.setOnCatSfx((kind) => {
+          if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playCatVoice(kind);
+        });
+      }
       // 仅内置皮肤叠加全局自定义主题，避免覆盖工坊自创角色的专属键鼠与头饰
       if (id !== "custom" && live?.setTheme && S.customTheme) live.setTheme(S.customTheme);
     } catch (err) {
@@ -4855,10 +5828,16 @@ async function switchSkin(rawId) {
   S.puffs.length = 0;
   S.wasStriking = false;
   try { localStorage.setItem("vibepaw.skin", id); } catch {}
+  if (typeof applyUniversalPrefsForActiveSkin === "function") applyUniversalPrefsForActiveSkin(id);
   syncHitShape();
   syncPresencePetKind();
+  if (T) invoke("companion_set_skin", { skin: S.activeCustomPetId ? "custom" : SKIN().id }).catch(() => {});
+  S.xiaoheiCompact = !!live?.compactMode;
   updateMenuState();
   if (!isObsMode && prevKey !== id && typeof playCharacterSfx === "function") playCharacterSfx();
+  if (!isObsMode && prevKey !== id && S.entranceMode !== "off" && typeof triggerUniversalPetAction === "function") {
+    triggerUniversalPetAction("entrance");
+  }
   wakeFrame();
 }
 
@@ -4985,22 +5964,41 @@ function buildMenuStateSnapshot() {
   const attnN = active.filter((s) => s.state === "attention").length;
   const workN = active.filter((s) => s.state === "working").length;
   const encPrefs = encourage.getPrefs();
+  const activeKey = getActiveCharacterKey();
+  const activeProfile = getSkinProfile(activeKey);
+  const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "1.9.10",
+    appVersion: S.appVersion || "2.0.0",
     skin: SKIN().id,
+    skinName: activeSkinName,
+    buddyName: activeProfile.buddyName,
+    petProfile: activeProfile,
     scale,
     canSizeDown: scale > SCALE_STEPS[0] + 0.005,
     canSizeUp: scale < SCALE_STEPS[SCALE_STEPS.length - 1] - 0.005,
     toggles: {
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
+      hideOnFullscreen: S.hideOnFullscreen !== false,
       sfx: !!S.sfxEnabled,
       peek: !!S.peekSide,
       ai: !!S.aiEnabled,
       lock: !!S.locked,
       presence: !!S.presenceEnabled,
       breakReminder: !!encPrefs.breakReminder,
+      companion: !!S.companionConfig?.enabled,
+      sleepClickOnly: !!S.sleepClickOnly,
     },
+    keyboardMode: S.keyboardMode || "always",
+    sfxPack: S.sfxPack || DEFAULT_KEY_PACK,
+    fpsCap: S.fpsCap || 60,
+    entranceMode: S.entranceMode || "swim",
+    handMode: !!S.handMode,
+    manualSleep: !!(S.manualSleep || S.sleep > 0.72),
+    quietMode: !!S.quietMode,
+    xiaoheiCompact: !!S.xiaoheiCompact,
+    menuCompanionOpen: !!S.menuCompanionOpen,
+    companionConfig: { ...(S.companionConfig || {}) },
     encourage: {
       mode: encPrefs.mode,
       breakReminder: !!encPrefs.breakReminder,
@@ -5037,8 +6035,14 @@ function buildMenuStateSnapshot() {
       detail: formatAiDetail(s),
     })),
     aiTools: buildAiToolsMenuEntries(S.aiRawStatuses, S.aiDisabledTools),
+    aiHudStyle: normalizeAiHudStyle(S.aiHudStyle),
+    aiHudAutoFade: S.aiHudAutoFade !== false,
+    tokenAnalytics: S.tokenAnalytics || null,
     updateInfo: S.updateInfo || null,
     permission: !!S.permission,
+    snowEnabled: !!petSnowActive,
+    autostart: typeof autostartCtrl?.getState === "function" ? autostartCtrl.getState() : { enabled: false, supported: false },
+    cloudReminders: typeof cloudReminders?.getState === "function" ? cloudReminders.getState() : null,
     agentApi: {
       enabled: !!S.agentApi?.enabled,
       port: Number(S.agentApi?.port) || 27520,
@@ -5047,9 +6051,128 @@ function buildMenuStateSnapshot() {
   };
 }
 
+let tokenAnalyticsPending = false;
+async function refreshTokenAnalytics(force = false) {
+  if (!T || tokenAnalyticsPending) return S.tokenAnalytics;
+  const now = Date.now();
+  if (!force && S.tokenAnalytics && now - (S.tokenAnalyticsUpdatedAt || 0) < 12_000) {
+    return S.tokenAnalytics;
+  }
+  tokenAnalyticsPending = true;
+  try {
+    const tzOffsetMin = new Date().getTimezoneOffset();
+    const report = await invoke("get_token_analytics", { days: 7, tzOffsetMin, force: !!force }).catch(() => null);
+    if (report && typeof report === "object") {
+      S.tokenAnalytics = report;
+      S.tokenAnalyticsUpdatedAt = Date.now();
+      if (S.settingsCenterOpen) {
+        invoke("sync_settings_center_state", { state: buildMenuStateSnapshot() }).catch(() => {});
+      }
+    }
+    return S.tokenAnalytics;
+  } finally {
+    tokenAnalyticsPending = false;
+  }
+}
+
+let fanMenuOpenedAt = 0;
+
+function openSettingsCenter(tab = "appearance") {
+  if (activeBubbleKind === "input-check") hidePetBubble();
+  closePetFanMenuOnly();
+  if (T) {
+    markPresenceReminderReady();
+    S.settingsCenterOpen = true;
+    const snap = buildMenuStateSnapshot();
+    snap.activeTab = tab || "appearance";
+    invoke("close_pet_fan").catch(() => {});
+    invoke("open_settings_center", { state: snap }).catch(() => {
+      S.settingsCenterOpen = false;
+      openControlPanel();
+    });
+    void refreshTokenAnalytics(tab === "tokens");
+    return;
+  }
+  openMenu(BASE_W * 0.5, 80);
+}
+
+function openControlPanel() {
+  if (activeBubbleKind === "input-check") hidePetBubble();
+  closePetFanMenuOnly();
+  if (T) {
+    markPresenceReminderReady();
+    S.menuOpen = true;
+    invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
+    return;
+  }
+  openMenu(BASE_W * 0.5, 80);
+}
+
+function closePetFanMenuOnly() {
+  S.fanMenuOpen = false;
+  document.body.classList.remove("fan-menu-open");
+}
+
+listen("settings-center-visibility", (e) => {
+  S.settingsCenterOpen = !!e?.payload?.visible;
+});
+
+listen("pet-fan-closed", () => {
+  if (S.fanMenuOpen) {
+    S.fanMenuOpen = false;
+    S.menuOpen = false;
+    document.body.classList.remove("fan-menu-open");
+  }
+});
+
+function buildFanStateSnapshot() {
+  const base = buildMenuStateSnapshot();
+  const ui = S.uiScale || 1;
+  const ox = S.offX || 0;
+  const oy = S.offY || 0;
+  let catLocalCx = (window.innerWidth || BASE_W) * 0.5;
+  let catLocalCy = oy + BASE_H * ui * 0.68;
+  let catHalfW = 66 * ui;
+  let catHalfH = 74 * ui;
+  if (liveOn() && live.visiblePetBounds) {
+    const b = live.visiblePetBounds();
+    if (b && b.right > b.left && b.bottom > b.top) {
+      const bw = b.right - b.left;
+      const bh = b.bottom - b.top;
+      catLocalCx = ox + (b.left + b.right) * 0.5;
+      // 圆心落在角色头部/上半身核心处，使扇形贴纸自然紧贴左右脸颊与耳尖外侧环绕
+      catLocalCy = oy + b.top + bh * 0.44;
+      catHalfW = Math.max(44, bw * 0.44);
+      catHalfH = Math.max(48, bh * 0.46);
+    }
+  }
+  return {
+    ...base,
+    sleeping: !!(S.manualSleep || S.sleep > 0.72),
+    catLocalCx,
+    catLocalCy,
+    catHalfW,
+    catHalfH,
+  };
+}
+
 function openMenu(x, y, preserveScroll = false) {
   if (activeBubbleKind === "input-check") hidePetBubble();
   S.menuAt = { x, y };
+  if (T && !isObsMode && !isPeekingHidden()) {
+    markPresenceReminderReady();
+    S.menuOpen = true;
+    S.fanMenuOpen = true;
+    fanMenuOpenedAt = performance.now();
+    document.body.classList.add("fan-menu-open");
+    invoke("open_pet_fan", { state: buildFanStateSnapshot() }).catch(() => {
+      // 回退：若独立扇形窗不可用则直接打开完整控制中心
+      S.fanMenuOpen = false;
+      document.body.classList.remove("fan-menu-open");
+      invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
+    });
+    return;
+  }
   if (T) {
     markPresenceReminderReady();
     S.menuOpen = true;
@@ -5076,7 +6199,8 @@ function openMenu(x, y, preserveScroll = false) {
   menuEl.classList.add("open");
 }
 function closeMenu() {
-  if (!S.menuOpen) return;
+  if (!S.menuOpen && !S.fanMenuOpen) return;
+  closePetFanMenuOnly();
   S.menuOpen = false;
   S.menuMoreOpen = false;
   S.menuAiOpen = false;
@@ -5085,16 +6209,25 @@ function closeMenu() {
   S.menuAiToolsOpen = false;
   S.menuImportHint = "";
   S.menuImportHintErr = false;
-  if (T) invoke("close_pet_menu").catch(() => {});
+  if (T) {
+    invoke("close_pet_fan").catch(() => {});
+    invoke("close_pet_menu").catch(() => {});
+  }
   invoke("set_menu_open", { open: false });
   menuEl.classList.remove("open");
   if (S.peekSide) updatePeekBodyClasses();
 }
 window.addEventListener("contextmenu", (e) => {
   e.preventDefault();
+  // macOS 在同一次右键的 mousedown 里已经展开了弧形菜单，绝不能在紧随其后的 contextmenu 里把它秒关！
+  if (S.fanMenuOpen) return;
   if (isPetCanvas(e.target)) finishPetContext(petContextPress.current(),e.clientX,e.clientY);
 });
 window.addEventListener("mousedown", (e) => {
+  if (e.button === 2 && S.fanMenuOpen) {
+    if (performance.now() - fanMenuOpenedAt > 200) closeMenu();
+    return;
+  }
   if (e.button === 2 && isPetCanvas(e.target)) {
     const token = petContextPress.begin(visiblePetAt(e.clientX,e.clientY));
     // Preserve Mac's established on-press behavior without toggling again on release.
@@ -5105,13 +6238,16 @@ window.addEventListener("mousedown", (e) => {
   if (S.menuOpen && !menuEl.contains(e.target)) closeMenu();
 });
 window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && S.menuOpen) closeMenu();
+  if (e.key === "Escape") {
+    if (S.handMode) setHandMode(false);
+    if (S.menuOpen) closeMenu();
+  }
 });
 
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "1.9.10"}`;
+    verEl.textContent = `v${S.appVersion || "2.0.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -5123,6 +6259,7 @@ function updateMenuState() {
     customPets: S.customPets,
     activeCustomPetId: S.activeCustomPetId || "",
     expanded: !!S.menuSkinsOpen,
+    renderFilter: S.skinRenderFilter || "all",
   });
   const scale = S.uiScaleTarget || 1;
   if (scaleValue) scaleValue.textContent = `${Math.round(scale * 100)}%`;
@@ -5242,6 +6379,9 @@ function updateMenuState() {
   if (T && S.menuOpen) {
     invoke("sync_pet_menu_state", { state: buildMenuStateSnapshot() }).catch(() => {});
   }
+  if (T && S.settingsCenterOpen) {
+    invoke("sync_settings_center_state", { state: buildMenuStateSnapshot() }).catch(() => {});
+  }
   scheduleTraySync();
 }
 
@@ -5262,6 +6402,7 @@ function scheduleTraySync(delay = 60) {
       scale: S.uiScaleTarget || 1,
       keyboard: !!S.showKeyboard,
       privacy: !!S.privacy,
+      hideOnFullscreen: S.hideOnFullscreen !== false,
       sfx: !!S.sfxEnabled,
       peeking: !!S.peekSide,
       locked: !!S.locked,
@@ -5292,7 +6433,76 @@ if (scaleValue) {
   scaleValue.addEventListener("dblclick", resetScaleToRecommended);
 }
 
+// 双击 2D 小黑快速收成小圆球 / 展开
+canvas.addEventListener("dblclick", (e) => {
+  if (S.handMode || dragging || !live?.toggleCompact) return;
+  e.preventDefault();
+  triggerUniversalPetAction("compact");
+});
+
+// Ctrl / Cmd + 滚轮丝滑缩放宠物（5% 步进 + 浮标百分比；普通滚轮不拦截）
+window.addEventListener("wheel", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || !isPetCanvas(e.target) || isObsMode) return;
+  e.preventDefault();
+  const dir = e.deltaY < 0 ? 1 : -1;
+  const cur = S.uiScaleTarget || 1;
+  const next = Math.round(Math.max(MIN_SCALE, Math.min(MAX_SCALE, cur + dir * 0.05)) * 20) / 20;
+  showZoomToast(next);
+  void applyScale(next, { persist: true });
+}, { passive: false });
+
+cloudPinEl?.addEventListener("click", () => {
+  openSettingsCenter("tools");
+});
+
 async function handleMenuAction(act, data = {}) {
+  if (act === "open-settings-center") {
+    openSettingsCenter(data.mode || "appearance");
+    return;
+  }
+  if (act === "open-control-panel") {
+    openControlPanel();
+    return;
+  }
+  if (act === "scale-set") {
+    const raw = Number(data.value);
+    if (Number.isFinite(raw)) {
+      await applyScale(raw, { persist: true });
+      updateMenuState();
+    }
+    return;
+  }
+  if (act === "entrance-mode" && data.mode) {
+    const valid = ["random", "swim", "wake", "off"].includes(data.mode) ? data.mode : "swim";
+    S.entranceMode = valid;
+    petPrefsStore.update(getActiveCharacterKey(), { entranceMode: valid });
+    try { BOOT_STORAGE?.setItem?.("vibepaw.entranceMode", valid); } catch {}
+    updateMenuState();
+    return;
+  }
+  if (act === "entrance-preview") {
+    triggerUniversalPetAction("entrance");
+    return;
+  }
+  if (act === "cloud-preview") {
+    cloudReminders.reload();
+    cloudPreviewText = typeof data.text === "string" && data.text.trim() ? data.text.trim() : "🏠 距离下班还剩 4h 40m";
+    cloudPreviewUntil = Date.now() + 6500;
+    refreshCloudRemindersTick();
+    wakeFrame(true);
+    return;
+  }
+  if (act === "snow-toggle") {
+    const next = typeof data.enabled === "boolean" ? data.enabled : !petSnowActive;
+    petSnowActive = next;
+    if (T) invoke("set_snow_enabled", { enabled: next }).catch(() => {});
+    updateMenuState();
+    return;
+  }
+  if (act === "snow-panel") {
+    if (T) invoke("open_snow_panel").catch(() => {});
+    return;
+  }
   if (act === "try-input") {
     closeMenu();
     startInputCheck();
@@ -5406,10 +6616,82 @@ async function handleMenuAction(act, data = {}) {
   }
   else if (act === "recenter") await recenter();
   else if (act === "keyboard") {
-    S.showKeyboard = !S.showKeyboard;
-    S.peekToggleAt = performance.now();
-    if (!S.showKeyboard) releaseAllLiveKeys();
-    wakeFrame();
+    setKeyboardMode(S.showKeyboard ? "off" : (S.lastActiveKeyboardMode || "always"));
+  }
+  else if (act === "keyboard-mode" && data.mode) {
+    setKeyboardMode(data.mode);
+    return;
+  }
+  else if (act === "sfx-pack" && data.pack) {
+    S.sfxPack = normalizeKeyPack(data.pack);
+    sfx.setKeyPack(S.sfxPack);
+    petPrefsStore.update(getActiveCharacterKey(), { sfxPack: S.sfxPack });
+    try { BOOT_STORAGE?.setItem?.("vibepaw.sfxPack", S.sfxPack); } catch {}
+    sfx.previewKeyPack(S.sfxPack);
+    updateMenuState();
+    return;
+  }
+  else if (act === "sfx-preview") {
+    sfx.previewKeyPack(data.pack || S.sfxPack);
+    return;
+  }
+  else if (act === "fps-cap") {
+    S.fpsCap = normalizeFpsCap(data.fps ?? data.value ?? 60);
+    framePacer.setCap(S.fpsCap);
+    petPrefsStore.update(getActiveCharacterKey(), { fpsCap: S.fpsCap });
+    try { BOOT_STORAGE?.setItem?.("vibepaw.fpsCap", String(S.fpsCap)); } catch {}
+    updateMenuState();
+    return;
+  }
+  else if (act === "sleep-click-only") {
+    S.sleepClickOnly = !S.sleepClickOnly;
+    petPrefsStore.update(getActiveCharacterKey(), { sleepClickOnly: S.sleepClickOnly });
+    try { BOOT_STORAGE?.setItem?.("vibepaw.sleepClickOnly", S.sleepClickOnly ? "1" : "0"); } catch {}
+    updateMenuState();
+    return;
+  }
+  else if (act === "pet-action" && data.action) {
+    triggerUniversalPetAction(data.action);
+    return;
+  }
+  else if (act === "toggle-companion-drawer") {
+    S.menuCompanionOpen = typeof data.open === "boolean" ? data.open : !S.menuCompanionOpen;
+    updateMenuState();
+    return;
+  }
+  else if (act === "companion-toggle") {
+    const nextEnabled = typeof data.enabled === "boolean" ? data.enabled : !S.companionConfig?.enabled;
+    S.companionConfig = { ...(S.companionConfig || {}), enabled: nextEnabled };
+    if (T) {
+      const cfg = await invoke("companion_set_config", { patch: { enabled: nextEnabled } }).catch(() => null);
+      if (cfg && typeof cfg === "object") S.companionConfig = cfg;
+    }
+    updateMenuState();
+    return;
+  }
+  else if (act === "companion-config" && data.config && typeof data.config === "object") {
+    if (data.config.style === "auto" || data.config.style === "heixiu") {
+      petPrefsStore.update(getActiveCharacterKey(), { buddyStyle: data.config.style });
+    }
+    S.companionConfig = { ...(S.companionConfig || {}), ...data.config };
+    if (T) {
+      const cfg = await invoke("companion_set_config", { patch: data.config }).catch(() => null);
+      if (cfg && typeof cfg === "object") S.companionConfig = cfg;
+    }
+    updateMenuState();
+    return;
+  }
+  else if (act === "companion-action" && data.action) {
+    if (T) invoke("companion_action", { action: data.action }).catch(() => {});
+    if (data.action === "dispatch" && live?.triggerAction) live.triggerAction("hxout");
+    else if (data.action === "recall_all" && live?.triggerAction) live.triggerAction("hxin");
+    wakeFrame(true);
+    return;
+  }
+  else if (act === "reminder-sync") {
+    cloudReminders.reload();
+    refreshCloudRemindersTick();
+    return;
   }
   else if (act === "privacy") {
     if (T) {
@@ -5427,8 +6709,7 @@ async function handleMenuAction(act, data = {}) {
     togglePeekMode();
   } else if (act === "cursor-studio") {
     closeMenu();
-    if (T) invoke("open_cursor_studio").catch(() => {});
-    else window.open("cursor-studio.html", "_blank");
+    openCursorStudioForActivePet();
     return;
   } else if (act === "vibe-card") {
     closeMenu();
@@ -5498,6 +6779,49 @@ async function handleMenuAction(act, data = {}) {
   } else if (act === "lock") {
     S.locked = !S.locked;
     invoke("set_lock", { locked: S.locked });
+  } else if (act === "hide-fullscreen") {
+    if (data.mode === "quiet") {
+      S.quietMode = true;
+      if (cloudPinEl) cloudPinEl.hidden = true;
+      setHideOnFullscreen(true);
+      syncSfxGuards();
+    } else if (data.mode === "always-show") {
+      S.quietMode = false;
+      setHideOnFullscreen(false);
+      syncSfxGuards();
+      refreshCloudRemindersTick();
+    } else if (data.mode === "auto-hide") {
+      S.quietMode = false;
+      setHideOnFullscreen(true);
+      syncSfxGuards();
+      refreshCloudRemindersTick();
+    } else {
+      const nextHide = !S.hideOnFullscreen;
+      if (!nextHide) S.quietMode = false;
+      setHideOnFullscreen(nextHide);
+      syncSfxGuards();
+    }
+  } else if (act === "refresh-token-analytics") {
+    void refreshTokenAnalytics(true);
+    return;
+  } else if (act === "ai-hud-style" && data.mode) {
+    S.aiHudStyle = normalizeAiHudStyle(data.mode);
+    try { BOOT_STORAGE?.setItem?.("vibepaw.aiHudStyle", S.aiHudStyle); } catch {}
+    applyAiHudAppearance();
+    if (aiPillMap.size === 0) runAiHudPreviewDemo();
+    else layoutTopHud(true);
+    updateMenuState();
+    return;
+  } else if (act === "ai-hud-autofade") {
+    S.aiHudAutoFade = typeof data.enabled === "boolean" ? data.enabled : !S.aiHudAutoFade;
+    try { BOOT_STORAGE?.setItem?.("vibepaw.aiHudAutoFade", S.aiHudAutoFade ? "1" : "0"); } catch {}
+    applyAiHudAppearance();
+    syncAiBarCruisingClass();
+    updateMenuState();
+    return;
+  } else if (act === "ai-hud-preview") {
+    runAiHudPreviewDemo();
+    return;
   } else if (act === "perm") {
     checkPermission(true);
   } else if (act === "autostart") {
@@ -5558,6 +6882,12 @@ async function handleMenuAction(act, data = {}) {
 }
 
 menuEl.addEventListener("click", (e) => {
+  const filterTab = e.target.closest("[data-skin-filter]");
+  if (filterTab) {
+    S.skinRenderFilter = filterTab.dataset.skinFilter || "all";
+    updateMenuState();
+    return;
+  }
   const t = e.target.closest("[data-act]");
   if (!t) return;
   handleMenuAction(t.dataset.act, {
@@ -5621,11 +6951,11 @@ let last = performance.now();
 let frameRaf = 0;
 let forceRenderNext = false;
 function scheduleNextFrame() {
-  if (document.hidden || frameRaf) return;
+  if (document.hidden || S.fullscreenHidden || frameRaf) return;
   frameRaf = requestAnimationFrame(frame);
 }
 function wakeFrame(force = false) {
-  if (document.hidden) return;
+  if (document.hidden || S.fullscreenHidden) return;
   if (force) forceRenderNext = true;
   if (!frameRaf) frameRaf = requestAnimationFrame(frame);
 }
@@ -5665,6 +6995,7 @@ function isFrameActive(now) {
     S.puffs.length > 0 ||
     (live?.moodState?.()?.strike ?? 0) > 0.08 ||
     !!live?.isAnimating?.() ||
+    (isUniversal3dStageFxActive() && universalFx.isActive()) ||
     now < (S.petUntil || 0) ||
     S.passwordShield ||
     now < (S.mcpWaveUntil || 0) ||
@@ -5675,17 +7006,17 @@ function isFrameActive(now) {
   );
 }
 function frameInterval(now, active) {
-  if (document.hidden) return 250;
-  if (perfTier === "low") {
-    if (active) return 1000 / 40;
-    return S.sleep > 0.9 ? 1000 / 10 : 1000 / 20;
-  }
-  if (active) return 1000 / 60;
-  return S.sleep > 0.9 ? 1000 / 15 : 1000 / 30;
+  return framePacer.intervalMs({
+    hidden: document.hidden,
+    lowTier: perfTier === "low",
+    active,
+    sleeping: S.sleep > 0.9,
+  });
 }
 function frame(now) {
   frameRaf = 0;
   const frameNow = Number.isFinite(now) ? Math.max(now, last) : performance.now();
+  framePacer.observeMs(frameNow);
   const active = isFrameActive(frameNow);
   const gap = frameInterval(frameNow, active);
   if (!forceRenderNext && gap && frameNow - last < gap - 4.0) {
@@ -5707,13 +7038,15 @@ function frame(now) {
 
   const ai = getAiPerf(frameNow);
 
-  // 睡眠判定（默认 75 秒无键鼠输入；水豚等分层节奏皮肤由 live.sleepIdleSec 接管，AI 等确认 / 庆祝 / 密码护盾 / MCP 反应时不睡着）
+  // 睡眠判定（支持手动入睡 + 「睡着后点他才醒」：开启后已入睡时键盘/鼠标移动不再惊醒，点宠物才会醒）
   const idle = (frameNow - Math.max(S.lastInput, S.lastMouseMove)) / 1000;
   const sleepIdleSec = Number.isFinite(live?.sleepIdleSec) ? live.sleepIdleSec : 75;
   const aiAwake = ai.waiting || ai.celebrating || S.passwordShield || frameNow < (S.mcpWaveUntil || 0);
-  S.sleepRaw = idle > sleepIdleSec && !aiAwake ? 1 : 0;
+  const lockedAsleep = S.manualSleep || (S.sleepClickOnly && S.sleep > 0.72 && !aiAwake);
+  S.sleepRaw = (lockedAsleep || (idle > sleepIdleSec && !aiAwake)) ? 1 : 0;
   const sleepRate = S.sleepRaw < S.sleep ? 6.5 : 2.2;
   S.sleep += (S.sleepRaw - S.sleep) * Math.min(1, dt * sleepRate);
+  notifyCompanionSleep(S.manualSleep || S.sleep > 0.72);
 
   // 摸头 / 眯眼回落
   if (!S.headHover && !downAt) S.squint += (0 - S.squint) * Math.min(1, dt * 5);
@@ -5730,6 +7063,19 @@ function frame(now) {
     S.close = Math.max(0, S.blinkPhase);
   } else {
     S.close = 0;
+  }
+
+  if (S.grabbed) {
+    S.dragVelX = (S.dragVelX || 0) * Math.max(0, 1 - dt * 8);
+  } else {
+    S.dragVelX = 0;
+  }
+  if (isUniversal3dStageFxActive()) {
+    const fxEv = universalFx.step(dt, { grabbed: !!S.grabbed, dragVx: S.dragVelX || 0 });
+    if (fxEv.entranceLanded) {
+      spawnStars((S.offX || 0) + BASE_W * 0.5 * (S.uiScale || 1), (S.offY || 0) + BASE_H * 0.72 * (S.uiScale || 1), 6);
+      if (S.sfxEnabled && !S.quietMode && !S.passwordShield && !S.privacy) sfx.playHeixiu("pop");
+    }
   }
 
   // 显式弹簧按固定最大子步 <= 1/60s 积分，放宽 dt 上限至 0.11s 同时杜绝低帧变慢动作或发散
@@ -5892,13 +7238,14 @@ function render(aiArg = null, frameNowArg = null) {
       hop: S.hop || 0,
       sway: S.sway || 0,
       earKick: S.earKick || 0,
-      pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 5000 ? toStage3dPoint(S.ptrLocal) : null,
+      pointer: S.ptrLocal && now - (S.ptrAt || -1e9) < 15000 ? toStage3dPoint(S.ptrLocal) : null,
       screenPtr,
       screenPtrX: screenPtr ? screenPtr.x : null,
       screenPtrY: screenPtr ? screenPtr.y : null,
       petting: now < (S.petUntil || 0),
       petSide: S.petSide || -1,
       grabbed: !!S.grabbed,
+      dragVx: S.grabbed ? (S.dragVelX || 0) : 0,
       shield: !!S.passwordShield,
       moodDebug,
       ai: effectiveAi,
@@ -5940,17 +7287,59 @@ function render(aiArg = null, frameNowArg = null) {
     } else if (mood.strike < 0.15) {
       S.wasStriking = false;
     }
+    const useUniversalFx = isUniversal3dStageFxActive() && !peekHidden && !S.grabbed;
+    const stageFxTf = useUniversalFx ? universalFx.getTransform() : null;
+    if (stageFxTf?.active) {
+      const u = S.uiScale || 1;
+      const nextTf = `translate3d(${(stageFxTf.tx * u).toFixed(2)}px, ${(stageFxTf.ty * u).toFixed(2)}px, 0) rotate(${stageFxTf.rotDeg.toFixed(2)}deg) scale(${stageFxTf.sx.toFixed(4)}, ${stageFxTf.sy.toFixed(4)})`;
+      const nextOp = stageFxTf.opacity < 0.999 ? stageFxTf.opacity.toFixed(3) : "";
+      if (lastStage3dTransform !== nextTf) {
+        if (!lastStage3dTransform) {
+          canvas3d.style.transformOrigin = "50% 78%";
+          canvas3d.style.willChange = "transform";
+        }
+        canvas3d.style.transform = nextTf;
+        lastStage3dTransform = nextTf;
+      }
+      if (lastStage3dOpacity !== nextOp) {
+        canvas3d.style.opacity = nextOp;
+        lastStage3dOpacity = nextOp;
+      }
+    } else {
+      if (lastStage3dTransform) {
+        canvas3d.style.transform = "";
+        canvas3d.style.willChange = "";
+        lastStage3dTransform = "";
+      }
+      if (lastStage3dOpacity) {
+        canvas3d.style.opacity = "";
+        lastStage3dOpacity = "";
+      }
+    }
+    const stageFxOverlay = useUniversalFx ? universalFx.getOverlayState() : null;
+    const hasStageFxOverlay = !!(
+      stageFxOverlay &&
+      (stageFxOverlay.chargeRing ||
+        stageFxOverlay.landingRing ||
+        stageFxOverlay.swimTrail ||
+        stageFxOverlay.zzz ||
+        stageFxOverlay.wind ||
+        stageFxOverlay.teaSteam ||
+        stageFxOverlay.musicNotes ||
+        stageFxOverlay.dustPuffs)
+    );
     const showAnger = mood.grumpy > 0.55 || mood.strike > 0.05;
     const showShield = !!S.passwordShield;
     const showAiWait = effectiveAi.waiting && !showAnger && !showShield;
     const showPeekEdge = peekHidden && !S.menuOpen;
-    // 仅在需要画爱心/星光/气鼓鼓粒子/AI提示/护盾/贴边阴影或调试文字时触碰 2D canvas，减少每帧双层合成开销
-    if (S.hearts.length || S.stars.length || S.puffs.length || showAnger || showShield || showAiWait || showPeekEdge || window.__DBG) {
+    // 仅在需要画爱心/星光/气鼓鼓粒子/舞台特效/AI提示/护盾/贴边阴影或调试文字时触碰 2D canvas，减少每帧双层合成开销
+    if (S.hearts.length || S.stars.length || S.puffs.length || hasStageFxOverlay || showAnger || showShield || showAiWait || showPeekEdge || window.__DBG) {
       stageHad2d = true;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       applyTransform();
       if (showPeekEdge) drawPeekBezelOverlay(S.peekSide, !!S.peekHover, S.rhythmBeat || 0);
+      if (hasStageFxOverlay) drawUniversalStageOverlay(stageFxOverlay, getStageFxPalette(getActiveCharacterKey()));
       drawHearts(S.hearts);
       drawStars(S.stars);
       drawPuffs(S.puffs);
@@ -6094,6 +7483,28 @@ async function start() {
   applyBootAiMonitor(SAFE_LOCAL_STORAGE);
   const sfxRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sfx");
   S.sfxEnabled = sfxRead.ok && sfxRead.value === "1";
+  const sfxPackRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sfxPack");
+  S.sfxPack = normalizeKeyPack(sfxPackRead.ok ? sfxPackRead.value : DEFAULT_KEY_PACK);
+  sfx.setKeyPack(S.sfxPack);
+  const kbModeRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.keyboardMode");
+  if (kbModeRead.ok && (kbModeRead.value === "always" || kbModeRead.value === "typing" || kbModeRead.value === "off")) {
+    S.keyboardMode = kbModeRead.value;
+    S.keyboardModeExplicit = true;
+    if (S.keyboardMode !== "off") S.lastActiveKeyboardMode = S.keyboardMode;
+    S.showKeyboard = S.keyboardMode !== "off";
+  }
+  const fpsRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.fpsCap");
+  S.fpsCap = normalizeFpsCap(fpsRead.ok ? Number(fpsRead.value) : 60);
+  framePacer.setCap(S.fpsCap);
+  const sleepClickRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sleepClickOnly");
+  S.sleepClickOnly = sleepClickRead.ok && sleepClickRead.value === "1";
+  const hideFsRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.hideOnFullscreen");
+  S.hideOnFullscreen = !(hideFsRead.ok && hideFsRead.value === "0");
+  const hudStyleRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.aiHudStyle");
+  S.aiHudStyle = normalizeAiHudStyle(hudStyleRead.ok ? hudStyleRead.value : "cloud");
+  const hudFadeRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.aiHudAutoFade");
+  S.aiHudAutoFade = !(hudFadeRead.ok && hudFadeRead.value === "0");
+  applyAiHudAppearance();
   syncSfxGuards();
   sfx.setEnabled(S.sfxEnabled, { announce: false });
   const themeRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.theme");
@@ -6115,6 +7526,7 @@ async function start() {
     }
   }
   syncActivePetUiTheme();
+  applyUniversalPrefsForActiveSkin(getActiveCharacterKey(), { syncCompanion: false });
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
   if (monArea) S.mon = monArea;
@@ -6139,10 +7551,39 @@ async function start() {
     } catch {}
   }
   if (T) {
+    invoke("set_hide_on_fullscreen", { enabled: S.hideOnFullscreen !== false }).catch(() => {});
+    listen("hide-fullscreen-changed", (e) => {
+      setHideOnFullscreen(!!e?.payload, { syncNative: false, persist: true });
+    }).catch(() => {});
+    listen("pet-fullscreen-hidden", (e) => {
+      setFullscreenHidden(!!e?.payload);
+    }).catch(() => {});
+    listen("companion-sfx", (e) => {
+      const kind = e?.payload?.kind;
+      if (kind && S.sfxEnabled && !S.quietMode && !S.fullscreenHidden && !S.passwordShield && !S.privacy) {
+        sfx.playHeixiu(kind);
+      }
+    }).catch(() => {});
+    listen("companion-config-changed", (e) => {
+      if (e?.payload && typeof e.payload === "object") {
+        S.companionConfig = e.payload;
+        updateMenuState();
+      }
+    }).catch(() => {});
+    invoke("companion_get_state")
+      .then((st) => {
+        if (st?.config) S.companionConfig = st.config;
+        invoke("companion_set_skin", { skin: SKIN().id }).catch(() => {});
+        updateMenuState();
+      })
+      .catch(() => {});
     autostartNudge.recordLaunch();
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
-    invoke("get_app_version").then((v) => { S.appVersion = v || "1.9.10"; updateMenuState(); }).catch(() => {});
+    if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
+      setTimeout(() => triggerUniversalPetAction("entrance"), 160);
+    }
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.0.0"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {
@@ -6189,9 +7630,18 @@ async function start() {
     }
   }
   if (!isObsMode) {
+    window.addEventListener("storage", (e) => {
+      if (e.key === "vibepaw.cloudReminders.v1") {
+        cloudReminders.reload();
+        refreshCloudRemindersTick();
+      }
+    });
+    setInterval(refreshCloudRemindersTick, 1000);
+    refreshCloudRemindersTick();
     setInterval(() => {
       if (T && typeof S.presenceReminderDueAt === "number") markPresenceReminderReady();
       if (document.hidden || activeBubbleKind === "input-check") return;
+      if (S.quietMode || S.fullscreenHidden) return;
       const nowPerf = performance.now();
       const ctx = buildEncourageContext();
       const snap = stats.getSnapshot();
