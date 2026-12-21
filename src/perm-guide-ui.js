@@ -50,7 +50,6 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
 
   const openedSettings = Boolean(uiState?.openedSettings);
   const relaunching = Boolean(uiState?.relaunching);
-  const finderOpened = Boolean(uiState?.finderOpened);
 
   if (trusted) {
     if (needsRelaunch) {
@@ -187,9 +186,9 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
               ? "Old record cleared"
               : "已清理旧记录"
             : lang === "en"
-              ? "Clean & request"
+              ? "Clean & open"
               : "一键清旧授权",
-        arrowText: lang === "en" ? "Toggle ON" : "打开开关",
+        arrowText: lang === "en" ? "Enable / +" : "开启或点 +",
         rightTitle: lang === "en" ? "Input Monitoring" : "输入监控",
         rightSub: lang === "en" ? "Auto-relaunch" : "自动重启生效",
       },
@@ -200,21 +199,21 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
                 ? [
                     { text: "Old record cleared! In " },
                     { strong: "Input Monitoring" },
-                    { text: ", find VibePaw (or click " },
-                    { strong: openedSettings ? "Open Settings Again" : "Open Settings & Enable" },
-                    { text: ")." },
+                    { text: ", toggle VibePaw ON if listed." },
                   ]
                 : [
-                    { text: "After updating, click " },
-                    { strong: "Clean & Authorize" },
-                    { text: ' below to clear the old record and open Input Monitoring — no manual "−" delete needed.' },
+                    { text: "Click " },
+                    { strong: "Clean & Open Input Monitoring" },
+                    { text: ' below to clear stale entries and open System Settings — no manual "−" delete needed.' },
                   ],
               [
-                { text: "Switch " },
-                { strong: "VibePaw" },
-                { text: ' ON (if missing, click ' },
+                { text: "Not listed? Click " },
                 { strong: '"+"' },
-                { text: " at bottom-left → Applications → VibePaw) — activates automatically!" },
+                { text: " at bottom-left → press " },
+                { strong: "V" },
+                { text: " on your keyboard → " },
+                { strong: "Enter" },
+                { text: " — auto-relaunches in 2s!" },
               ],
             ]
           : [
@@ -222,19 +221,21 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
                 ? [
                     { text: "旧版失效记录已清理；在" },
                     { strong: "「输入监控」" },
-                    { text: "列表中找到 VibePaw 即可（未弹出可点下方再次打开）。" },
+                    { text: "列表里直接打开 VibePaw 开关即可。" },
                   ]
                 : [
-                    { text: "升级后点下方" },
-                    { strong: "「一键清理并去授权」" },
-                    { text: "一键清理旧记录并重新登记，无需手动点 − 删除。" },
+                    { text: "点下方" },
+                    { strong: "「一键清理并打开输入监控」" },
+                    { text: "自动清理旧记录并直达系统设置，无需手动点 − 删除。" },
                   ],
               [
-                { text: "打开 " },
-                { strong: "VibePaw" },
-                { text: " 右侧开关（若未出现，点列表左下角" },
+                { text: "若列表未出现：点左下角" },
                 { strong: "「+」" },
-                { text: "→ 应用程序 → 选 VibePaw）→ 自动生效！" },
+                { text: "→ 键盘直接按 " },
+                { strong: "V" },
+                { text: " 键 → " },
+                { strong: "回车" },
+                { text: "，2 秒添加并自动重启生效！" },
               ],
             ],
       hint: cleanupFailed
@@ -242,58 +243,45 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
             tone: "amber",
             text:
               lang === "en"
-                ? 'Could not auto-clear the old record. Select any old VibePaw and click "−", then click "+" at bottom-left to add VibePaw from Applications.'
-                : "未能自动清理旧记录；若列表中仍有旧 VibePaw，请先选中点左下角「−」删除，再点「+」从应用程序添加 VibePaw。",
+                ? 'Could not auto-clear old entries. Select any old VibePaw and click "−", then click "+" → press V → Enter.'
+                : "未能自动清理旧记录；若列表中仍有旧 VibePaw，先选中点左下角「−」删除，再点「+」按 V 键回车添加。",
             pulsing: false,
           }
-        : finderOpened
+        : cleanedStaleEntry || openedSettings
           ? {
               tone: "waiting",
               text:
                 lang === "en"
-                  ? 'Revealed VibePaw in Finder — in Input Monitoring click "+" at bottom-left and choose VibePaw from this folder.'
-                  : "已在访达定位 VibePaw 所在目录；新版 macOS 不支持拖入列表，请点列表左下角「+」按该目录选择 VibePaw。",
-              pulsing: true,
-            }
-          : cleanedStaleEntry || openedSettings
-          ? {
-              tone: "waiting",
-              text:
-                lang === "en"
-                  ? "Listening for permission change — will auto-relaunch once enabled…"
-                  : "正在自动监测授权状态，打开开关（或点左下角 + 添加）后将自动重启生效…",
+                  ? 'Listening for Input Monitoring — toggle ON or click "+" → press V → Enter, auto-relaunches once added…'
+                  : "正在自动监测授权状态：拨开开关或点左下角「+」按 V 键回车后，将自动重启生效…",
               pulsing: true,
             }
           : {
               tone: "muted",
               text:
                 lang === "en"
-                  ? "Click below to clear the stale entry and open Settings — auto-relaunches once enabled."
-                  : "检测到版本升级，点下方一键清理旧记录并打开授权，开启开关后将自动重启生效。",
+                  ? "Click below to clear stale records and jump straight to Input Monitoring."
+                  : "检测到版本升级，点下方一键清理旧记录并直达「输入监控」，授权后自动重启生效。",
               pulsing: false,
             },
       primaryBtn: {
         text:
           openedSettings || cleanupAttempted
             ? lang === "en"
-              ? "Open Settings Again"
-              : "再次打开设置"
+              ? "Open Input Monitoring Again"
+              : "再次打开输入监控"
             : cleanedStaleEntry
               ? lang === "en"
-                ? "Open Settings & Enable"
-                : "去授权开启开关"
+                ? "Open Input Monitoring"
+                : "打开输入监控"
               : lang === "en"
-                ? "Clean & Authorize"
-                : "一键清理并去授权",
+                ? "Clean & Open Input Monitoring"
+                : "一键清理并打开输入监控",
         action: openedSettings || cleanupAttempted || cleanedStaleEntry ? "open-settings" : "repair",
         tone: "tangerine",
         disabled: false,
       },
-      secondaryBtn: {
-        text: lang === "en" ? "Show in Finder" : "查看应用位置",
-        action: "finder",
-        disabled: false,
-      },
+      secondaryBtn: null,
     };
   }
 
@@ -315,8 +303,8 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
       : null,
     showDiagram: true,
     diagram: {
-      leftSub: lang === "en" ? "One-click request" : "一键发起授权",
-      arrowText: lang === "en" ? "Toggle ON" : "打开开关",
+      leftSub: lang === "en" ? "One-click open" : "一键直达设置",
+      arrowText: lang === "en" ? "Enable / +" : "开启或点 +",
       rightTitle: lang === "en" ? "Input Monitoring" : "输入监控",
       rightSub: lang === "en" ? "Auto-activates" : "授权后自动生效",
     },
@@ -325,33 +313,37 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
         ? [
             [
               { text: "Click " },
-              { strong: "Clean & Authorize" },
-              { text: " below to open " },
-              { strong: "Input Monitoring" },
-              { text: "." },
+              { strong: "Clean & Open Input Monitoring" },
+              { text: " below to jump straight to System Settings." },
             ],
             [
               { text: "Toggle " },
               { strong: "VibePaw" },
-              { text: ' ON (if not listed, click ' },
+              { text: ' ON (not listed? Click ' },
               { strong: '"+"' },
-              { text: " at bottom-left → Applications → VibePaw) — auto-activates once granted!" },
+              { text: " → press " },
+              { strong: "V" },
+              { text: " → " },
+              { strong: "Enter" },
+              { text: ") — auto-activates!" },
             ],
           ]
         : [
             [
               { text: "点下方" },
-              { strong: "「一键清理并去授权」" },
-              { text: "打开系统" },
-              { strong: "「输入监控」" },
-              { text: "列表。" },
+              { strong: "「一键清理并打开输入监控」" },
+              { text: "直达系统「输入监控」页面。" },
             ],
             [
               { text: "打开 " },
               { strong: "VibePaw" },
-              { text: " 右侧开关（若未出现，点列表左下角" },
+              { text: " 开关（未出现则点左下角" },
               { strong: "「+」" },
-              { text: "→ 应用程序 → 选 VibePaw）→ 自动生效！" },
+              { text: "→ 键盘按 " },
+              { strong: "V" },
+              { text: " 键 → " },
+              { strong: "回车" },
+              { text: "）→ 自动生效！" },
             ],
           ],
     hint: cleanupFailed
@@ -359,61 +351,48 @@ export function derivePermGuideViewModel(status = {}, uiState = {}, locale = "zh
           tone: "amber",
           text:
             lang === "en"
-              ? 'Could not auto-clear old entries. Select any old VibePaw and click "−", then click "+" at bottom-left to add VibePaw from Applications.'
-              : "未能自动清理旧记录；若列表中已有旧 VibePaw，请先点左下角「−」删除，再点「+」从应用程序添加 VibePaw。",
+              ? 'Could not auto-clear old entries. Select any old VibePaw and click "−", then click "+" → press V → Enter.'
+              : "未能自动清理旧记录；若列表中已有旧 VibePaw，先点左下角「−」删除，再点「+」按 V 键回车添加。",
           pulsing: false,
         }
-      : finderOpened
+      : openedSettings
         ? {
             tone: "waiting",
             text:
               lang === "en"
-                ? 'Revealed VibePaw in Finder — in Input Monitoring click "+" at bottom-left and select VibePaw from this folder.'
-                : "已在访达定位 VibePaw 所在目录；新版 macOS 不支持拖入列表，请点列表左下角「+」按该目录选择 VibePaw。",
+                ? 'Waiting for Input Monitoring — toggle ON or click "+" → press V → Enter, activates automatically…'
+                : "正在自动监测授权状态：打开开关或点左下角「+」按 V 键回车后，将自动生效…",
             pulsing: true,
           }
-        : openedSettings
-          ? {
-              tone: "waiting",
-              text:
-                lang === "en"
-                  ? "Waiting for Input Monitoring switch — will activate automatically once enabled…"
-                  : "正在自动监测授权状态，打开开关（或点左下角 + 添加）后将自动生效…",
-              pulsing: true,
-            }
-          : {
-              tone: "muted",
-              text:
-                lang === "en"
-                  ? "Auto-detects as soon as you flip the switch — no manual recheck needed."
-                  : "打开开关后会自动检测并生效，无需手动点击检测或手动重开。",
-              pulsing: false,
-            },
+        : {
+            tone: "muted",
+            text:
+              lang === "en"
+                ? "Auto-detects as soon as you enable it — no manual recheck needed."
+                : "授权完成后自动检测并生效，无需手动点击检测或手动重开。",
+            pulsing: false,
+          },
     primaryBtn: {
       text:
         openedSettings || cleanupAttempted || cleanedStaleEntry
           ? lang === "en"
-            ? "Open Settings Again"
-            : "再次打开设置"
+            ? "Open Input Monitoring Again"
+            : "再次打开输入监控"
           : lang === "en"
-            ? "Clean & Authorize"
-            : "一键清理并去授权",
+            ? "Clean & Open Input Monitoring"
+            : "一键清理并打开输入监控",
       action: openedSettings || cleanupAttempted || cleanedStaleEntry ? "open-settings" : "repair",
       tone: "tangerine",
       disabled: false,
     },
-    secondaryBtn: {
-      text: lang === "en" ? "Show in Finder" : "查看应用位置",
-      action: "finder",
-      disabled: false,
-    },
+    secondaryBtn: null,
   };
 }
 
 /**
  * 将主按钮 action 显式映射为唯一对应的后端 Tauri 命令：
  * - "repair"        -> 仅首次显式修复 CTA，调用 request_input_monitoring_auth（允许受保护的一次性清理）
- * - "open-settings" -> 再次打开设置，仅调用 open_accessibility_settings（绝不再次触发 tccutil reset）
+ * - "open-settings" -> 再次打开输入监控，仅调用 open_accessibility_settings（绝不再次触发 tccutil reset）
  */
 export function resolvePermGuidePrimaryCommand(action) {
   if (action === "repair") return "request_input_monitoring_auth";

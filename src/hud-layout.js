@@ -11,7 +11,7 @@
 
 export const BASE_W = 560;
 export const BASE_H = 520;
-export const MIN_SCALE = 0.35;
+export const MIN_SCALE = 0.2;
 export const MAX_SCALE = 2;
 
 /**

@@ -223,6 +223,8 @@ export function computeVibeAchievements({
   inputTokens = 0,
   outputTokens = 0,
   cacheTokens = 0,
+  estCostUsd = null,
+  cacheSavedUsd: exactCacheSavedUsd = null,
   perspectiveIndex = 0,
 } = {}) {
   const safeKeys = Math.max(0, Number(keys) || 0);
@@ -283,11 +285,18 @@ export function computeVibeAchievements({
   const linuxKernels = safeTotal >= 5_000_000 ? Number((safeTotal / 5_000_000).toFixed(1)) : 0;
   const miniApps = totalLines >= 600 ? Number((totalLines / 1_200).toFixed(1)) : 0;
 
-  // 4) 等效前沿模型 API 算力价值（$3/M 输入 · $0.30/M 缓存读 · $15/M 输出）
-  const apiUsd = (safeInput * 3 + safeCache * 0.3 + safeOut * 15) / 1_000_000;
+  // 4) 等效模型 API 算力价值（优先采用 Rust 按各具体模型单价折算的精确值，回落 $3/$0.30/$15）
+  const fallbackApiUsd = (safeInput * 3 + safeCache * 0.3 + safeOut * 15) / 1_000_000;
+  const parsedCost = Number(estCostUsd);
+  const apiUsd = estCostUsd !== null && Number.isFinite(parsedCost) && parsedCost >= 0
+    ? parsedCost
+    : fallbackApiUsd;
   const apiCny = Math.round(apiUsd * 7.2);
   const coffees = apiCny >= 12 ? Math.max(1, Math.round(apiCny / 15)) : 0;
-  const cacheSavedUsd = (safeCache * 2.7) / 1_000_000;
+  const parsedSaved = Number(exactCacheSavedUsd);
+  const cacheSavedUsd = exactCacheSavedUsd !== null && Number.isFinite(parsedSaved) && parsedSaved >= 0
+    ? parsedSaved
+    : (safeCache * 2.7) / 1_000_000;
   const cacheHitPct = safeTotal > 0 ? Math.min(99, Math.round((safeCache / safeTotal) * 100)) : 0;
 
   // 5) 人机杠杆（手打 1 字平均撬动 AI 写多少字）
@@ -819,6 +828,8 @@ export function buildShareCaption({ stats = {}, aiUsage = null, perspectiveIndex
     inputTokens,
     outputTokens,
     cacheTokens,
+    estCostUsd: aiUsage?.est_cost_usd ?? null,
+    cacheSavedUsd: aiUsage?.cache_saved_usd ?? null,
     perspectiveIndex,
   });
 
@@ -1483,7 +1494,7 @@ export function renderVibeCardDataUrl({
   skin,
   petCanvas,
   themeName = "",
-  appVersion = "2.0.1",
+  appVersion = "2.1.0",
   posterTheme = "dark",
   perspectiveIndex = 0,
 } = {}) {
@@ -1522,6 +1533,8 @@ export function renderVibeCardDataUrl({
     inputTokens,
     outputTokens,
     cacheTokens,
+    estCostUsd: aiUsage?.est_cost_usd ?? null,
+    cacheSavedUsd: aiUsage?.cache_saved_usd ?? null,
     perspectiveIndex,
   });
 

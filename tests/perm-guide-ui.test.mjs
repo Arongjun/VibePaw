@@ -25,7 +25,7 @@ test("resolvePermGuideLocale resolves Chinese and English locales accurately", (
   assert.equal(resolvePermGuideLocale({ language: "ja-JP" }), "zh");
 });
 
-test("first-time install state shows warm 2-step guide with Finder fallback and clean CTA", () => {
+test("first-time install state shows warm 2-step guide with single clean CTA (no Finder button)", () => {
   const vm = derivePermGuideViewModel(
     {
       trusted: false,
@@ -43,9 +43,8 @@ test("first-time install state shows warm 2-step guide with Finder fallback and 
   assert.equal(vm.steps.length, 2);
   assert.equal(vm.primaryBtn.action, "repair");
   assert.equal(vm.primaryBtn.tone, "tangerine");
-  assert.equal(vm.primaryBtn.text, "一键清理并去授权");
-  assert.equal(vm.secondaryBtn?.action, "finder");
-  assert.equal(vm.secondaryBtn?.text, "查看应用位置");
+  assert.equal(vm.primaryBtn.text, "一键清理并打开输入监控");
+  assert.equal(vm.secondaryBtn, null);
 });
 
 test("post-update state shows pre-click upgrade prompt without claiming cleaned, and only shows sage badge after CTA cleans", () => {
@@ -66,7 +65,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.equal(beforeClickZh.badge?.tone, "warm");
   assert.match(beforeClickZh.badge?.text || "", /检测到版本升级/);
   assert.doesNotMatch(beforeClickZh.badge?.text || "", /已自动清理/);
-  assert.equal(beforeClickZh.primaryBtn.text, "一键清理并去授权");
+  assert.equal(beforeClickZh.primaryBtn.text, "一键清理并打开输入监控");
   assert.equal(beforeClickZh.primaryBtn.action, "repair");
   assert.equal(beforeClickZh.hint.tone, "muted");
   assert.match(beforeClickZh.hint.text, /检测到版本升级/);
@@ -88,7 +87,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.equal(afterClickZh.badge?.tone, "sage");
   assert.match(afterClickZh.badge?.text || "", /已自动清理旧版失效记录/);
   assert.match(afterClickZh.badge?.text || "", /无需手动点 − 删除/);
-  assert.equal(afterClickZh.primaryBtn.text, "再次打开设置");
+  assert.equal(afterClickZh.primaryBtn.text, "再次打开输入监控");
   assert.equal(afterClickZh.primaryBtn.action, "open-settings");
   assert.equal(afterClickZh.hint.tone, "waiting");
   assert.equal(afterClickZh.hint.pulsing, true);
@@ -107,7 +106,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   );
   assert.equal(beforeClickEn.badge?.tone, "warm");
   assert.doesNotMatch(beforeClickEn.badge?.text || "", /auto-cleared/i);
-  assert.equal(beforeClickEn.primaryBtn.text, "Clean & Authorize");
+  assert.equal(beforeClickEn.primaryBtn.text, "Clean & Open Input Monitoring");
 
   const afterClickEn = derivePermGuideViewModel(
     {
@@ -124,7 +123,7 @@ test("post-update state shows pre-click upgrade prompt without claiming cleaned,
   assert.equal(afterClickEn.mode, "post_update");
   assert.equal(afterClickEn.badge?.tone, "sage");
   assert.match(afterClickEn.badge?.text || "", /auto-cleared/i);
-  assert.equal(afterClickEn.secondaryBtn?.text, "Show in Finder");
+  assert.equal(afterClickEn.secondaryBtn, null);
 });
 
 test("cleanup failure gracefully shows amber manual fallback hint", () => {
@@ -143,7 +142,7 @@ test("cleanup failure gracefully shows amber manual fallback hint", () => {
   assert.equal(vm.hint.tone, "amber");
   assert.match(vm.hint.text, /未能自动清理旧记录/);
   assert.match(vm.hint.text, /「\+」/);
-  assert.equal(vm.primaryBtn.text, "再次打开设置");
+  assert.equal(vm.primaryBtn.text, "再次打开输入监控");
   assert.equal(vm.primaryBtn.action, "open-settings");
 });
 
@@ -184,12 +183,12 @@ test("initial -> repair -> first cleanup fails -> CTA becomes open-settings and 
   for (const openedSettings of [true, false]) {
     const afterFailVm = derivePermGuideViewModel(failedStatus, { openedSettings }, "zh");
     assert.equal(afterFailVm.primaryBtn.action, "open-settings");
-    assert.equal(afterFailVm.primaryBtn.text, "再次打开设置");
+    assert.equal(afterFailVm.primaryBtn.text, "再次打开输入监控");
     assert.equal(simulateClick(afterFailVm), "open_accessibility_settings");
 
     const afterFailEnVm = derivePermGuideViewModel(failedStatus, { openedSettings }, "en");
     assert.equal(afterFailEnVm.primaryBtn.action, "open-settings");
-    assert.equal(afterFailEnVm.primaryBtn.text, "Open Settings Again");
+    assert.equal(afterFailEnVm.primaryBtn.text, "Open Input Monitoring Again");
     assert.equal(resolvePermGuidePrimaryCommand(afterFailEnVm.primaryBtn.action), "open_accessibility_settings");
   }
 

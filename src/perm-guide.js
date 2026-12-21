@@ -33,7 +33,6 @@ const hintEl = document.getElementById("pg-hint");
 const pulseEl = document.getElementById("pg-pulse");
 const hintTextEl = document.getElementById("pg-hint-text");
 const openBtn = document.getElementById("pg-open");
-const finderBtn = document.getElementById("pg-finder");
 const closeBtn = document.getElementById("pg-close");
 
 const searchParams = new URLSearchParams(window.location.search);
@@ -55,7 +54,6 @@ let currentStatus = {
 const uiState = {
   openedSettings: false,
   relaunching: false,
-  finderOpened: false,
 };
 
 let autoRelaunchTimer = null;
@@ -172,16 +170,6 @@ function render() {
     openBtn.disabled = Boolean(vm.primaryBtn.disabled);
   }
 
-  if (finderBtn) {
-    if (vm.secondaryBtn) {
-      finderBtn.hidden = false;
-      finderBtn.textContent = vm.secondaryBtn.text;
-      finderBtn.disabled = Boolean(vm.secondaryBtn.disabled);
-    } else {
-      finderBtn.hidden = true;
-    }
-  }
-
   if (closeBtn) {
     closeBtn.setAttribute("aria-label", locale === "en" ? "Close" : "关闭");
   }
@@ -277,14 +265,6 @@ openBtn?.addEventListener("click", async () => {
     } catch (_) {}
   }
   poller.setVisible(true);
-});
-
-finderBtn?.addEventListener("click", async () => {
-  uiState.finderOpened = true;
-  render();
-  try {
-    await tauriCore?.invoke("reveal_app_in_finder");
-  } catch (_) {}
 });
 
 closeBtn?.addEventListener("click", () => {

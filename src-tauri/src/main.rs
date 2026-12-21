@@ -5,15 +5,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    #[cfg(target_os = "macos")]
-    if std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(std::ffi::OsStr::to_str)
-        == Some("--register-listen-event")
-    {
-        std::process::exit(vibepaw_lib::register_macos_listen_event_child());
-    }
     #[cfg(target_os = "windows")]
     match std::env::args_os()
         .nth(1)

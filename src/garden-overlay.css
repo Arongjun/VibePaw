@@ -1,0 +1,149 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (c) 2026 Arong (VibePaw) — https://github.com/Arongjun/VibePaw */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+}
+
+#garden-canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+.gm-pop {
+  position: fixed;
+  z-index: 20;
+  min-width: 196px;
+  max-width: 288px;
+  padding: 10px;
+  border-radius: 16px;
+  background: rgba(255, 252, 245, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1.5px solid rgba(74, 118, 66, 0.24);
+  box-shadow: 0 14px 36px rgba(24, 42, 22, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #243322;
+  animation: gmPop 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .gm-pop {
+    background: rgba(28, 36, 28, 0.94);
+    border-color: rgba(145, 204, 134, 0.26);
+    color: #ECF5EA;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+}
+
+@keyframes gmPop {
+  from { opacity: 0; transform: translateY(4px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.gm-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  opacity: 0.72;
+  padding: 2px 6px 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.gm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gm-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  border-radius: 10px;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: rgba(88, 148, 76, 0.10);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease, transform 100ms ease;
+}
+
+.gm-btn:hover {
+  background: rgba(88, 148, 76, 0.22);
+}
+
+.gm-btn:active {
+  transform: scale(0.98);
+}
+
+.gm-btn.gm-danger {
+  background: rgba(224, 92, 74, 0.12);
+  color: #C44536;
+}
+
+@media (prefers-color-scheme: dark) {
+  .gm-btn.gm-danger {
+    color: #FF8E80;
+  }
+}
+
+.gm-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 7px;
+}
+
+.gm-flower {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(88, 148, 76, 0.16);
+  background: rgba(88, 148, 76, 0.07);
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.gm-flower:hover {
+  background: rgba(88, 148, 76, 0.20);
+  border-color: rgba(88, 148, 76, 0.45);
+  transform: translateY(-1px);
+}
+
+.gm-flower.active {
+  background: rgba(74, 152, 68, 0.25);
+  border-color: #4A9844;
+}
+
+.gm-flower canvas {
+  width: 28px;
+  height: 30px;
+  pointer-events: none;
+}
+
+.gm-divider {
+  height: 1px;
+  margin: 6px 2px;
+  background: rgba(120, 150, 115, 0.22);
+}

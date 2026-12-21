@@ -4375,12 +4375,19 @@ pub async fn set_snow_enabled(
     enabled: bool,
 ) -> Result<SnowSceneConfig, String> {
     authorize(SnowCmd::SetEnabled, window.label(), false)?;
-    commit_config(&app, &state, true, false, move |current| {
+    let out = commit_config(&app, &state, true, false, move |current| {
         let mut next = current.clone();
         next.enabled = enabled;
         next
     })
-    .await
+    .await?;
+    if out.enabled {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::companion::raise_pet_siblings_on_main(&h);
+        });
+    }
+    Ok(out)
 }
 
 #[tauri::command]

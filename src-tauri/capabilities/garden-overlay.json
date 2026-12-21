@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "garden-overlay",
+  "description": "全屏透明窗台花园与草帽园丁猫覆层：仅允许通过专用 IPC Channel 与受限 garden 命令通信，零系统插件权限",
+  "windows": ["garden-overlay"],
+  "permissions": []
+}

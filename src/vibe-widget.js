@@ -225,6 +225,8 @@ function renderMetrics(force = false) {
     inputTokens,
     outputTokens,
     cacheTokens,
+    estCostUsd: aiUsage?.est_cost_usd ?? null,
+    cacheSavedUsd: aiUsage?.cache_saved_usd ?? null,
     perspectiveIndex: perspectiveIdx,
   });
 

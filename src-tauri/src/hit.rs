@@ -13,11 +13,13 @@ use tauri::Manager;
 
 pub const BASE_W: f64 = 560.0;
 pub const BASE_H: f64 = 520.0;
+pub const MIN_SCALE: f64 = 0.2;
+pub const MAX_SCALE: f64 = 2.0;
 /// 桌面主窗口顶部为 AI 状态条与激励气泡预留的透明留白（逻辑像素），与前端 `HUD_HEADROOM` 保持一致。
 pub const HUD_HEADROOM: f64 = 116.0;
 
 pub fn window_size_for_scale(scale: f64) -> (f64, f64) {
-    let s = scale.clamp(0.35, 2.0);
+    let s = scale.clamp(MIN_SCALE, MAX_SCALE);
     ((BASE_W * s).round(), (BASE_H * s).round() + HUD_HEADROOM)
 }
 

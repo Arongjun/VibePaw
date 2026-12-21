@@ -29,7 +29,7 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("windowSizeForScale adds fixed HUD_HEADROOM above scaled 560x520 stage", () => {
-  for (const s of [0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.5, 2]) {
+  for (const s of [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.5, 2]) {
     const win = windowSizeForScale(s);
     assert.equal(win.width, Math.round(BASE_W * s));
     assert.equal(win.height, Math.round(BASE_H * s) + HUD_HEADROOM);
@@ -97,7 +97,7 @@ test("computePetSafeTopY lifts ceiling for tall ears, headwear accessories, and 
 
 test("bubble + AI HUD never overlap pet or top edge across all desktop scales and skins", () => {
   const skins = Object.keys(SKIN_TOP_RATIO);
-  const scales = [0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.5];
+  const scales = [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.5];
 
   for (const skinId of skins) {
     for (const s of scales) {

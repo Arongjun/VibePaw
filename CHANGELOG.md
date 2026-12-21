@@ -2,6 +2,22 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.0] - 2026-12-22
+
+### 中文
+
+- **按模型折算美元（`$` / `≈ ¥`）账单与实测模型速率（`avg / peak tok/s`）**：Token 分类账单升级为按各具体模型公开 API 单价精准计费（覆盖 Claude Opus 5.5/4.6/4 / Sonnet / Haiku、GPT-6/Terra/5/Codex/4o、Gemini Pro/Flash/Neon/Carbon、DeepSeek、Grok、Qwen/Kimi/GLM/MiniMax 与本地 Ollama），并区分 Claude 缓存读写成本、统计缓存省下金额；同时补齐 Claude Code、Codex、Antigravity、Orca、Grok CLI 全引擎真实耗时回填，在账单页、模型明细与战报分享图中直观展示每个模型的花费与 `avg / peak tok/s` 速率。
+- **免 API Key 模型指纹与速率检测实验室**：在设置中心「AI 陪伴与账单 → 🔬 模型指纹检测」中提供三种方式——默认**免密钥直测本机已登录 Agent**（原生支持 **Antigravity 反重力 `agy` 并自动读取可用模型**、**Codex CLI**、**Grok CLI**、**Claude Code**、**Gemini CLI**），在隔离只读临时目录发送 1 轮无工具确定性对话微探针，实时测绘 TTFT 首字延迟、真实流式 `tok/s`、返回模型 ID 与 5 项精确推理/代码指纹；同时支持「粘贴对话回复离线分析」与「自定义中转 API SSE 探针」（SSRF 防护、密钥零持久化）。
+- **窗口种草 · 窗台花园（Window Gardener）与软件图标烟花秀（Icon Fireworks）**：跨平台（macOS + Windows）内置窗台花园覆层（草帽园丁猫沿桌面窗口顶边与底栏种草浇花、捉蝴蝶与圣诞草帽套装，开源自 `buyicxp/window-gardener` MIT）与软件图标烟花秀（纯本机只读提取应用图标，支持置顶/桌面双层、WebAudio 合成烟花音效、自定义夜空祝福语、AI 完工礼炮与播完自动销毁零占用）。
+- **大设置中心全局梳理与更紧凑的默认桌宠尺寸**：将全部玩法与旧独立弹窗统一整合进 **4 大语义分组 · 7 页**大设置中心，新增桌面装饰 2×2 总览与「冬日飘雪 ↔ 窗台花园」智能互斥及确定性覆层 Z-order 排序；桌宠默认尺寸调优为更紧凑不挡屏的 `45%`（最小支持 `20%`），并可靠持久化用户自选缩放比例。
+
+### English
+
+- **Per-Model USD Cost (`$` / `≈ ¥`) Ledger & Measured Model Speed (`avg / peak tok/s`):** Upgrades local Token Analytics from a flat rate to per-model API pricing (Claude Opus/Sonnet/Haiku, GPT-6/Terra/5/Codex/4o, Gemini Pro/Flash/Neon/Carbon, DeepSeek, Grok, Qwen/Kimi/GLM/MiniMax, local Ollama), distinguishing Claude cache reads vs cache writes and calculating cache savings; adds weighted average & peak `tok/s` speed tracking across Antigravity, Orca, Claude Code, Codex, and Grok CLI in Settings Center and Vibe Cards.
+- **Zero-API-Key Model Fingerprint & Live Speed Lab:** Adds a dedicated lab under *AI Companion & Billing → Model Fingerprint* featuring three modes: default **Zero-Key Local Agent Direct Probing** (auto-discovering native Antigravity `agy` with live model list, Codex CLI, Grok CLI, Claude Code, and Gemini CLI in an isolated read-only tempdir for real TTFT, `tok/s`, returned model ID, and a 5-check deterministic reasoning/code probe), **Offline Paste-Reply Analysis** for any GUI/web AI, and an SSRF-hardened **Custom Relay API SSE Probe**.
+- **Window Gardener & App Icon Fireworks (macOS + Windows):** Integrates the cross-platform Window Gardener overlay (straw-hat gardener cat growing mossy window-top flowers and butterflies, MIT-licensed from `buyicxp/window-gardener`) and clean-room App Icon Fireworks (read-only local app icon extraction, topmost/desktop layer toggle, procedural WebAudio fireworks, sky blessings, optional AI-done celebration, and automatic zero-idle cleanup).
+- **Unified Settings Center IA & Compact Default Pet Scale:** Consolidates all controls into a clean 4-group / 7-tab Settings Center (retiring legacy popups) with a 2×2 Desktop Decor overview, smart Snow ↔ Gardener mutual exclusion, deterministic overlay Z-ordering, and a sleeker `45%` default pet scale (`20%` minimum) with durable scale persistence.
+
 ## [2.0.1] - 2026-12-21
 
 ### 中文

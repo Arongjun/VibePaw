@@ -114,6 +114,10 @@ const cloudReminders = createCloudReminderStore(BOOT_STORAGE);
 let zoomToastTimer = 0;
 let lastCompanionTypingAt = 0;
 let lastCompanionSleepSent = null;
+let gardenTypingCount = 0;
+let lastGardenTypingAt = 0;
+let lastGardenAiDoneAt = 0;
+let lastFireworksAiSalvoAt = 0;
 let lastHandHoverPetAt = 0;
 let lastCloudPinText = "";
 let cloudPreviewUntil = 0;
@@ -225,6 +229,30 @@ const S = {
     sleepCircle: true,
     windowPerch: true,
   },
+  gardenConfig: {
+    enabled: false,
+    catScale: 1.15,
+    lawnDensity: 0.55,
+    plantScale: 1.15,
+    density: 1,
+    santaOutfit: false,
+    autoWaterWork: true,
+    planMode: false,
+    customPlan: [],
+  },
+  fireworksState: {
+    config: {
+      layer: "topmost",
+      volume: 0.68,
+      dimmer: 0.28,
+      durationSec: 22,
+      autoCelebrateAi: false,
+      blessingText: "",
+    },
+    playing: false,
+    iconCount: 0,
+  },
+  snowConfig: null,
   peekSide: null,     // null | "left" | "right"
   peekViewport: null, // work area projected into the existing 3D canvas on a Windows drop
   peekFaceHit: null,
@@ -262,7 +290,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.0.1",
+  appVersion: "2.1.0",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -686,6 +714,34 @@ function notifyCompanionTyping(now) {
   invoke("companion_action", { action: "typing" }).catch(() => {});
 }
 
+function notifyGardenTyping(now) {
+  if (!T || !S.gardenConfig?.enabled || S.gardenConfig?.autoWaterWork === false) return;
+  gardenTypingCount += 1;
+  if (gardenTypingCount < 14) return;
+  if (now - lastGardenTypingAt < 6000) return;
+  gardenTypingCount = 0;
+  lastGardenTypingAt = now;
+  invoke("garden_action", { action: "work_water", kind: "typing" }).catch(() => {});
+}
+
+function notifyGardenAiDone(now = performance.now()) {
+  if (T && S.gardenConfig?.enabled && S.gardenConfig?.autoWaterWork !== false && now - lastGardenAiDoneAt >= 4000) {
+    lastGardenAiDoneAt = now;
+    invoke("garden_action", { action: "work_water", kind: "ai_done" }).catch(() => {});
+  }
+  if (
+    T &&
+    S.fireworksState?.config?.autoCelebrateAi &&
+    !S.quietMode &&
+    !S.fullscreenHidden &&
+    !S.passwordShield &&
+    now - lastFireworksAiSalvoAt >= 15000
+  ) {
+    lastFireworksAiSalvoAt = now;
+    invoke("fireworks_launch", { mode: "salvo", blessing: null }).catch(() => {});
+  }
+}
+
 function notifyCompanionSleep(sleeping) {
   const next = !!sleeping;
   document.body?.classList?.toggle("pet-sleeping", next);
@@ -772,6 +828,7 @@ function pressKey(label, x) {
   const kbVisible = isKeyboardVisible();
   const peeking = isPeekingHidden();
   notifyCompanionTyping(t);
+  notifyGardenTyping(t);
   if (S.sleep > 0.4 && !S.sleepClickOnly) S.wakeAt = t;   // 睡醒抖一下
 
   // 贴边躲猫猫或隐藏键盘时：不触发“空打字”挥爪，改为可爱的探头倾听 + 节奏点头律动
@@ -945,6 +1002,10 @@ function dispatchPetCommand(cmd) {
   if (typeof cmd !== "string" || !cmd) return;
   if (cmd === "action:open-menu") {
     openSettingsCenter("appearance");
+    return;
+  }
+  if (cmd === "action:open-decor") {
+    openSettingsCenter("decor", "garden");
     return;
   }
   if (cmd.startsWith("skin:")) {
@@ -3739,6 +3800,7 @@ function handleMcpPayload(p) {
       S.aiCelebrateUntil = now + 1500;
       if (S.hearts.length < 10) spawnHearts(3);
       spawnAiHeadStars(8);
+      notifyGardenAiDone(now);
     } else if (r === "wave") {
       S.mcpWaveUntil = now + 1800;
       spawnAiHeadStars(3);
@@ -3899,6 +3961,7 @@ function applyAiStatuses(rawList, opts = {}) {
     if (S.peekSide) popPeekTemporarily(3200);
     if (S.hearts.length < 10) spawnHearts(3);
     spawnAiHeadStars(8);
+    if (typeof notifyGardenAiDone === "function") notifyGardenAiDone(now);
     const primaryDone = doneEntries[0];
     const hasExternalMessage =
       !!opts.hasExternalMessage || now - lastExternalBubbleAt < 10_000;
@@ -4609,7 +4672,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.0.1"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.0"}）`;
   return null;
 }
 
@@ -5638,6 +5701,8 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
     inputTokens: Number(aiUsage?.input_tokens) || 0,
     outputTokens: Number(aiUsage?.output_tokens) || 0,
     cacheTokens: Number(aiUsage?.cache_tokens) || 0,
+    estCostUsd: aiUsage?.est_cost_usd ?? null,
+    cacheSavedUsd: aiUsage?.cache_saved_usd ?? null,
     perspectiveIndex,
   });
   const angleLabel = ach.perspectives.length > 1 ? `${ach.activeIndex + 1}/${ach.perspectives.length}` : "";
@@ -5841,11 +5906,11 @@ async function switchSkin(rawId) {
   wakeFrame();
 }
 
-const RECOMMEND_SCALES = [0.4, 0.5, 0.65, 0.8, 1];
+const RECOMMEND_SCALES = [0.35, 0.4, 0.45, 0.5];
 function recommendedScale(w, h) {
-  if (!w || !h) return 0.65;
-  const raw = Math.max(0.4, Math.min(1, Math.min((h * 0.3) / BASE_H, (w * 0.22) / BASE_W)));
-  return RECOMMEND_SCALES.reduce((best, s) => (Math.abs(s - raw) < Math.abs(best - raw) ? s : best), 0.65);
+  if (!w || !h) return 0.45;
+  const raw = Math.max(0.35, Math.min(0.5, Math.min((h * 0.2) / BASE_H, (w * 0.14) / BASE_W)));
+  return RECOMMEND_SCALES.reduce((best, s) => (Math.abs(s - raw) < Math.abs(best - raw) ? s : best), 0.45);
 }
 
 async function getMonitorArea() {
@@ -5872,13 +5937,14 @@ async function applyScale(v, { persist = true } = {}) {
   if (Math.abs(next - prev) < 0.005) {
     if (persist) {
       try { BOOT_STORAGE?.setItem?.("vibepaw.scale", String(next)); } catch {}
+      if (T) invoke("resize_window", { scale: next, persist: true }).catch(() => {});
     }
     return;
   }
   S.uiScaleTarget = next;
   const prevSize = windowSizeForScale(prev);
   const nextSize = windowSizeForScale(next);
-  await invoke("resize_window", { scale: next });
+  await invoke("resize_window", { scale: next, persist: !!persist });
   // 以脚底中点为锚缩放：宠物原地变大变小，不会往右下角长出屏幕
   if (S.winPos) {
     await invoke("move_window", {
@@ -5947,7 +6013,7 @@ async function checkPermission(interactive) {
 const menuEl = document.getElementById("menu");
 const scaleValue = document.getElementById("scale-value");
 /* 菜单里 − / + 一档一档走；和状态栏「大小」子菜单的档位一致，两头再各多一档 */
-const SCALE_STEPS = [0.35, 0.4, 0.5, 0.65, 0.8, 1, 1.25, 1.5, 1.75, 2];
+const SCALE_STEPS = [0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.65, 0.8, 1, 1.25, 1.5, 1.75, 2];
 function stepScale(dir) {
   const cur = S.uiScaleTarget || 1;
   const next = dir > 0
@@ -5968,7 +6034,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.0.1",
+    appVersion: S.appVersion || "2.1.0",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -5987,6 +6053,7 @@ function buildMenuStateSnapshot() {
       presence: !!S.presenceEnabled,
       breakReminder: !!encPrefs.breakReminder,
       companion: !!S.companionConfig?.enabled,
+      garden: !!S.gardenConfig?.enabled,
       sleepClickOnly: !!S.sleepClickOnly,
     },
     keyboardMode: S.keyboardMode || "always",
@@ -5999,6 +6066,12 @@ function buildMenuStateSnapshot() {
     xiaoheiCompact: !!S.xiaoheiCompact,
     menuCompanionOpen: !!S.menuCompanionOpen,
     companionConfig: { ...(S.companionConfig || {}) },
+    gardenConfig: { ...(S.gardenConfig || {}) },
+    fireworks: {
+      config: { ...(S.fireworksState?.config || {}) },
+      playing: !!S.fireworksState?.playing,
+      iconCount: Number(S.fireworksState?.iconCount || 0),
+    },
     encourage: {
       mode: encPrefs.mode,
       breakReminder: !!encPrefs.breakReminder,
@@ -6041,6 +6114,7 @@ function buildMenuStateSnapshot() {
     updateInfo: S.updateInfo || null,
     permission: !!S.permission,
     snowEnabled: !!petSnowActive,
+    snowConfig: S.snowConfig ? { ...S.snowConfig } : null,
     autostart: typeof autostartCtrl?.getState === "function" ? autostartCtrl.getState() : { enabled: false, supported: false },
     cloudReminders: typeof cloudReminders?.getState === "function" ? cloudReminders.getState() : null,
     agentApi: {
@@ -6077,7 +6151,7 @@ async function refreshTokenAnalytics(force = false) {
 
 let fanMenuOpenedAt = 0;
 
-function openSettingsCenter(tab = "appearance") {
+function openSettingsCenter(tab = "appearance", subTab = null) {
   if (activeBubbleKind === "input-check") hidePetBubble();
   closePetFanMenuOnly();
   if (T) {
@@ -6085,27 +6159,19 @@ function openSettingsCenter(tab = "appearance") {
     S.settingsCenterOpen = true;
     const snap = buildMenuStateSnapshot();
     snap.activeTab = tab || "appearance";
+    if (subTab) snap.decorSubTab = subTab;
     invoke("close_pet_fan").catch(() => {});
     invoke("open_settings_center", { state: snap }).catch(() => {
       S.settingsCenterOpen = false;
-      openControlPanel();
     });
-    void refreshTokenAnalytics(tab === "tokens");
+    void refreshTokenAnalytics(tab === "tokens" || tab === "ai");
     return;
   }
   openMenu(BASE_W * 0.5, 80);
 }
 
 function openControlPanel() {
-  if (activeBubbleKind === "input-check") hidePetBubble();
-  closePetFanMenuOnly();
-  if (T) {
-    markPresenceReminderReady();
-    S.menuOpen = true;
-    invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
-    return;
-  }
-  openMenu(BASE_W * 0.5, 80);
+  openSettingsCenter("appearance");
 }
 
 function closePetFanMenuOnly() {
@@ -6166,17 +6232,15 @@ function openMenu(x, y, preserveScroll = false) {
     fanMenuOpenedAt = performance.now();
     document.body.classList.add("fan-menu-open");
     invoke("open_pet_fan", { state: buildFanStateSnapshot() }).catch(() => {
-      // 回退：若独立扇形窗不可用则直接打开完整控制中心
+      // 回退：若独立扇形窗不可用则直接打开大设置中心
       S.fanMenuOpen = false;
       document.body.classList.remove("fan-menu-open");
-      invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
+      openSettingsCenter("appearance");
     });
     return;
   }
   if (T) {
-    markPresenceReminderReady();
-    S.menuOpen = true;
-    invoke("open_pet_menu", { state: buildMenuStateSnapshot() }).catch(() => {});
+    openSettingsCenter("appearance");
     return;
   }
   if (!S.menuOpen) invoke("set_menu_open", { open: true });
@@ -6247,7 +6311,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.0.1"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.0"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -6457,11 +6521,11 @@ cloudPinEl?.addEventListener("click", () => {
 
 async function handleMenuAction(act, data = {}) {
   if (act === "open-settings-center") {
-    openSettingsCenter(data.mode || "appearance");
+    openSettingsCenter(data.tab || data.mode || "appearance");
     return;
   }
   if (act === "open-control-panel") {
-    openControlPanel();
+    openSettingsCenter("appearance");
     return;
   }
   if (act === "scale-set") {
@@ -6494,13 +6558,44 @@ async function handleMenuAction(act, data = {}) {
   }
   if (act === "snow-toggle") {
     const next = typeof data.enabled === "boolean" ? data.enabled : !petSnowActive;
+    // 飘雪 ↔ 窗口种草智能互斥：开启冬日飘雪时自动温和收起窗口种草，避免白雪压绿草与双窗沿覆层开销
+    if (next && S.gardenConfig?.enabled) {
+      S.gardenConfig = { ...(S.gardenConfig || {}), enabled: false };
+      if (T) {
+        const gcfg = await invoke("garden_set_config", { patch: { enabled: false } }).catch(() => null);
+        if (gcfg && typeof gcfg === "object") S.gardenConfig = gcfg;
+      }
+    }
     petSnowActive = next;
-    if (T) invoke("set_snow_enabled", { enabled: next }).catch(() => {});
+    if (S.snowConfig) S.snowConfig = { ...S.snowConfig, enabled: next };
+    if (T) {
+      const cfg = await invoke("set_snow_enabled", { enabled: next }).catch(() => null);
+      if (cfg && typeof cfg === "object") {
+        S.snowConfig = cfg;
+        petSnowActive = !!cfg.enabled;
+      }
+    }
     updateMenuState();
     return;
   }
+  if (act === "snow-config" && data.config && typeof data.config === "object") {
+    S.snowConfig = { ...(S.snowConfig || {}), ...data.config };
+    if (T) {
+      const cfg = await invoke("update_snow_config", { patch: data.config }).catch(() => null);
+      if (cfg && typeof cfg === "object") {
+        S.snowConfig = cfg;
+        petSnowActive = !!cfg.enabled;
+      }
+    }
+    updateMenuState();
+    return;
+  }
+  if (act === "snow-action" && data.action) {
+    if (T) invoke("trigger_snow_action", { action: data.action }).catch(() => {});
+    return;
+  }
   if (act === "snow-panel") {
-    if (T) invoke("open_snow_panel").catch(() => {});
+    openSettingsCenter("decor", "snow");
     return;
   }
   if (act === "try-input") {
@@ -6686,6 +6781,81 @@ async function handleMenuAction(act, data = {}) {
     if (data.action === "dispatch" && live?.triggerAction) live.triggerAction("hxout");
     else if (data.action === "recall_all" && live?.triggerAction) live.triggerAction("hxin");
     wakeFrame(true);
+    return;
+  }
+  else if (act === "garden-toggle") {
+    const nextEnabled = typeof data.enabled === "boolean" ? data.enabled : !S.gardenConfig?.enabled;
+    // 窗口种草 ↔ 飘雪智能互斥：开启窗口种草时自动收起冬日飘雪，避免白雪与青苔草坪叠压
+    if (nextEnabled && petSnowActive) {
+      petSnowActive = false;
+      if (S.snowConfig) S.snowConfig = { ...S.snowConfig, enabled: false };
+      if (T) {
+        const scfg = await invoke("set_snow_enabled", { enabled: false }).catch(() => null);
+        if (scfg && typeof scfg === "object") {
+          S.snowConfig = scfg;
+          petSnowActive = !!scfg.enabled;
+        }
+      }
+    }
+    S.gardenConfig = { ...(S.gardenConfig || {}), enabled: nextEnabled };
+    if (T) {
+      const cfg = await invoke("garden_set_config", { patch: { enabled: nextEnabled } }).catch(() => null);
+      if (cfg && typeof cfg === "object") S.gardenConfig = cfg;
+    }
+    updateMenuState();
+    return;
+  }
+  else if (act === "garden-config" && data.config && typeof data.config === "object") {
+    S.gardenConfig = { ...(S.gardenConfig || {}), ...data.config };
+    if (T) {
+      const cfg = await invoke("garden_set_config", { patch: data.config }).catch(() => null);
+      if (cfg && typeof cfg === "object") S.gardenConfig = cfg;
+    }
+    updateMenuState();
+    return;
+  }
+  else if (act === "garden-action" && data.action) {
+    if (T) {
+      invoke("garden_action", {
+        action: data.action,
+        kind: typeof data.kind === "string" ? data.kind : null,
+      }).catch(() => {});
+    }
+    return;
+  }
+  else if (act === "fireworks-launch") {
+    const mode = typeof data.mode === "string" ? data.mode : "show";
+    const blessing = typeof data.text === "string" ? data.text : null;
+    if (T) {
+      const snap = await invoke("fireworks_launch", { mode, blessing }).catch(() => null);
+      if (snap && typeof snap === "object") S.fireworksState = snap;
+    }
+    const now = performance.now();
+    S.aiCelebrateAt = now;
+    S.aiCelebrateUntil = now + 1800;
+    spawnAiHeadStars(6);
+    wakeFrame(true);
+    updateMenuState();
+    return;
+  }
+  else if (act === "fireworks-stop") {
+    if (T) {
+      await invoke("fireworks_stop", { immediate: false }).catch(() => {});
+    }
+    if (S.fireworksState) S.fireworksState = { ...S.fireworksState, playing: false };
+    updateMenuState();
+    return;
+  }
+  else if (act === "fireworks-config" && data.config && typeof data.config === "object") {
+    S.fireworksState = {
+      ...(S.fireworksState || { playing: false, iconCount: 0 }),
+      config: { ...(S.fireworksState?.config || {}), ...data.config },
+    };
+    if (T) {
+      const snap = await invoke("fireworks_set_config", { patch: data.config }).catch(() => null);
+      if (snap && typeof snap === "object") S.fireworksState = snap;
+    }
+    updateMenuState();
     return;
   }
   else if (act === "reminder-sync") {
@@ -7530,13 +7700,24 @@ async function start() {
   await mountLive(S.activeCustomPet ? "custom" : SKIN().live3d, S.activeCustomPet);
   const monArea = await getMonitorArea();
   if (monArea) S.mon = monArea;
-  const autoScale = monArea ? recommendedScale(monArea.w, monArea.h) : (T ? 0.65 : 1);
-  const targetScale = rawSavedScale
-    ? Math.max(MIN_SCALE, Math.min(MAX_SCALE, parseFloat(rawSavedScale) || autoScale))
-    : autoScale;
+  const autoScale = monArea ? recommendedScale(monArea.w, monArea.h) : (T ? 0.45 : 1);
+  let persistedScale = null;
+  if (T) {
+    const nativeSaved = await invoke("get_saved_ui_scale").catch(() => null);
+    if (typeof nativeSaved === "number" && Number.isFinite(nativeSaved)) {
+      persistedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, nativeSaved));
+    }
+  }
+  if (persistedScale == null && rawSavedScale) {
+    const parsed = parseFloat(rawSavedScale);
+    if (Number.isFinite(parsed)) {
+      persistedScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, parsed));
+    }
+  }
+  const targetScale = persistedScale != null ? persistedScale : autoScale;
   S.uiScaleTarget = targetScale;
   if (T) {
-    await invoke("resize_window", { scale: targetScale });
+    await invoke("resize_window", { scale: targetScale, persist: persistedScale != null });
     await recenter();
     setTimeout(() => invoke("sync_geometry"), 260);
   }
@@ -7577,13 +7758,46 @@ async function start() {
         updateMenuState();
       })
       .catch(() => {});
+    listen("garden-config-changed", (e) => {
+      if (e?.payload && typeof e.payload === "object") {
+        S.gardenConfig = e.payload;
+        updateMenuState();
+      }
+    }).catch(() => {});
+    invoke("garden_get_state")
+      .then((st) => {
+        if (st?.config) S.gardenConfig = st.config;
+        updateMenuState();
+      })
+      .catch(() => {});
+    listen("fireworks-state-changed", (e) => {
+      if (e?.payload && typeof e.payload === "object") {
+        S.fireworksState = e.payload;
+        updateMenuState();
+      }
+    }).catch(() => {});
+    invoke("fireworks_get_state")
+      .then((st) => {
+        if (st && typeof st === "object") S.fireworksState = st;
+        updateMenuState();
+      })
+      .catch(() => {});
+    invoke("get_snow_config")
+      .then((cfg) => {
+        if (cfg && typeof cfg === "object") {
+          S.snowConfig = cfg;
+          petSnowActive = !!cfg.enabled;
+          updateMenuState();
+        }
+      })
+      .catch(() => {});
     autostartNudge.recordLaunch();
     const autoSt = await autostartCtrl.refresh();
     S.autostartSilent = !!autoSt?.launchedByAutostart;
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.0.1"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.0"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {

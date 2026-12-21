@@ -352,7 +352,50 @@ pub(crate) fn is_overlay_active(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn is_overlay_visible(app: &AppHandle) -> bool {
+    let Some(state) = app.try_state::<Arc<CompanionState>>() else {
+        return false;
+    };
+    if !state.active_flag.load(Ordering::Acquire) {
+        return false;
+    }
+    state
+        .inner
+        .try_lock()
+        .map(|g| g.config.enabled && !g.fullscreen_active)
+        .unwrap_or(false)
+}
+
+fn raise_overlay_within_band_on_main(app: &AppHandle, label: &str) {
+    let Some(win) = app.get_webview_window(label) else {
+        return;
+    };
+    let Ok(raw) = snow::native_handle(&win) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = native::set_overlay_level(raw, native::overlay_level());
+        let _ = native::set_overlay_visible(raw, true);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = native::raise_sibling(raw);
+    }
+}
+
+/// 统一维护全屏覆层与主宠的稳定 Z 序梯队（macOS + Windows 通用）：
+/// 桌面底层烟花 < 冬日飘雪 < 窗口种草（窗台花园） < 桌面小球（小黑球/橘子/奶豆） < 置顶烟花 < 主宠与设置页。
 pub(crate) fn raise_pet_siblings_on_main(app: &AppHandle) {
+    if crate::garden::is_overlay_visible(app) {
+        raise_overlay_within_band_on_main(app, crate::garden::OVERLAY_LABEL);
+    }
+    if is_overlay_visible(app) {
+        raise_overlay_within_band_on_main(app, OVERLAY_LABEL);
+    }
+    if crate::fireworks::is_topmost_visible(app) {
+        raise_overlay_within_band_on_main(app, crate::fireworks::OVERLAY_LABEL);
+    }
     for label in ["main", "pet-menu", "pet-fan", "vibe-card", "settings-center"] {
         if let Some(win) = app.get_webview_window(label) {
             if let Ok(raw) = snow::native_handle(&win) {

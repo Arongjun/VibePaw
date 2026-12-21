@@ -18,6 +18,238 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelPricing {
+    pub input_per_m: f64,
+    pub cache_read_per_m: f64,
+    pub cache_write_per_m: f64,
+    pub output_per_m: f64,
+    pub label: &'static str,
+    pub matched: bool,
+}
+
+/// 按模型名称匹配官方 API 公开参考单价（USD / 1M tokens）。
+/// 优先匹配具体版本号与子档位（Opus / Sonnet / Haiku、GPT-5.4 / Mini / Nano、Gemini Pro / Flash 等），
+/// 未命中精确机型时回落至通用参考均价并标记 `matched = false`。
+pub fn lookup_model_pricing(model: &str) -> ModelPricing {
+    let raw = model.trim().to_ascii_lowercase();
+    let m = raw.replace('_', "-");
+    let exact = |input_per_m, cache_read_per_m, cache_write_per_m, output_per_m, label| ModelPricing {
+        input_per_m,
+        cache_read_per_m,
+        cache_write_per_m,
+        output_per_m,
+        label,
+        matched: true,
+    };
+
+    if m.starts_with("ollama/") || m.starts_with("local/") {
+        return exact(0.0, 0.0, 0.0, 0.0, "本地免费推理");
+    }
+
+    // 1. Anthropic Claude 系列
+    if m.contains("opus") {
+        if m.contains("5.5") || m.contains("5-5") || m.contains("opus-5") {
+            return exact(5.0, 0.5, 6.25, 25.0, "Claude Opus 5.5");
+        }
+        if m.contains("4.6") || m.contains("4-6") || m.contains("4.5") || m.contains("4-5") {
+            return exact(5.0, 0.5, 6.25, 25.0, "Claude Opus 4.5/4.6");
+        }
+        return exact(15.0, 1.5, 18.75, 75.0, "Claude Opus");
+    }
+    if m.contains("sonnet") {
+        if m.contains("5.5") || m.contains("5-5") || m.contains("sonnet-5") {
+            return exact(3.0, 0.3, 3.75, 15.0, "Claude Sonnet 5.5");
+        }
+        return exact(3.0, 0.3, 3.75, 15.0, "Claude Sonnet");
+    }
+    if m.contains("haiku") {
+        if m.contains("4.5") || m.contains("4-5") || m.contains("haiku-4") {
+            return exact(1.0, 0.1, 1.25, 5.0, "Claude Haiku 4.5");
+        }
+        return exact(0.8, 0.08, 1.0, 4.0, "Claude Haiku");
+    }
+    if m.contains("claude") {
+        return exact(3.0, 0.3, 3.75, 15.0, "Claude 标准");
+    }
+
+    // 2. OpenAI GPT / Codex / o 系列
+    if m.contains("gpt-6") || m.contains("terra") {
+        if m.contains("mini") || m.contains("nano") {
+            return exact(0.3, 0.03, 0.3, 2.4, "GPT-6 Mini");
+        }
+        return exact(2.5, 0.25, 2.5, 15.0, "GPT-6 / Terra");
+    }
+    if m.contains("gpt-5") || m.contains("codex") {
+        if m.contains("nano") {
+            return exact(0.05, 0.005, 0.05, 0.4, "GPT-5 Nano");
+        }
+        if m.contains("mini") {
+            return exact(0.25, 0.025, 0.25, 2.0, "GPT-5 Mini");
+        }
+        if m.contains("5.4") || m.contains("5-4") {
+            return exact(2.5, 0.25, 2.5, 15.0, "GPT-5.4");
+        }
+        if m.contains("5.3") || m.contains("5-3") || m.contains("5.2") || m.contains("5-2") {
+            return exact(1.75, 0.175, 1.75, 14.0, "GPT-5.2/5.3");
+        }
+        return exact(1.25, 0.125, 1.25, 10.0, "GPT-5 / Codex");
+    }
+    if m.contains("o3-pro") {
+        return exact(20.0, 5.0, 20.0, 80.0, "OpenAI o3-pro");
+    }
+    if m.contains("o4-mini") || m.contains("o3-mini") {
+        return exact(1.1, 0.275, 1.1, 4.4, "OpenAI o3/o4-mini");
+    }
+    if m == "o3" || m.starts_with("o3-") {
+        return exact(2.0, 0.5, 2.0, 8.0, "OpenAI o3");
+    }
+    if m.contains("o1-mini") {
+        return exact(1.1, 0.55, 1.1, 4.4, "OpenAI o1-mini");
+    }
+    if m == "o1" || m.starts_with("o1-") {
+        return exact(15.0, 7.5, 15.0, 60.0, "OpenAI o1");
+    }
+    if m.contains("gpt-4.1") || m.contains("gpt-4-1") {
+        if m.contains("nano") {
+            return exact(0.1, 0.025, 0.1, 0.4, "GPT-4.1 Nano");
+        }
+        if m.contains("mini") {
+            return exact(0.4, 0.1, 0.4, 1.6, "GPT-4.1 Mini");
+        }
+        return exact(2.0, 0.5, 2.0, 8.0, "GPT-4.1");
+    }
+    if m.contains("gpt-4o-mini") {
+        return exact(0.15, 0.075, 0.15, 0.6, "GPT-4o Mini");
+    }
+    if m.contains("gpt-4o") {
+        return exact(2.5, 1.25, 2.5, 10.0, "GPT-4o");
+    }
+
+    // 3. Google Gemini 与 Antigravity 内部代号
+    if m.contains("flash-lite") || m.contains("hydrogen") {
+        return exact(0.1, 0.025, 0.1, 0.4, "Gemini Flash-Lite");
+    }
+    if m.contains("gemini-2.5-pro") || m.contains("gemini-2-5-pro") {
+        return exact(1.25, 0.3125, 1.25, 10.0, "Gemini 2.5 Pro");
+    }
+    if m.contains("neon") || m.contains("orchestrator") || (m.contains("gemini") && m.contains("pro")) {
+        return exact(2.0, 0.2, 2.0, 12.0, "Gemini Pro");
+    }
+    if m.contains("carbon") || m.contains("helium") || (m.contains("gemini") && m.contains("flash")) {
+        return exact(0.3, 0.075, 0.3, 2.5, "Gemini Flash");
+    }
+    if m.contains("gemini") || m == "antigravity" || m == "orca" {
+        return exact(1.25, 0.125, 1.25, 10.0, "Gemini 标准");
+    }
+
+    // 4. xAI Grok
+    if m.contains("grok") {
+        if m.contains("mini") || m.contains("fast") {
+            return exact(0.3, 0.075, 0.3, 0.5, "Grok Fast/Mini");
+        }
+        return exact(3.0, 0.75, 3.0, 15.0, "Grok");
+    }
+
+    // 5. DeepSeek / Qwen / Kimi / GLM / MiniMax
+    if m.contains("deepseek") {
+        if m.contains("r1") || m.contains("reasoner") {
+            return exact(0.55, 0.14, 0.55, 2.19, "DeepSeek R1");
+        }
+        return exact(0.27, 0.07, 0.27, 1.1, "DeepSeek V3");
+    }
+    if m.contains("qwen") {
+        if m.contains("coder") || m.contains("max") || m.contains("plus") {
+            return exact(0.8, 0.16, 0.8, 3.2, "Qwen Coder/Max");
+        }
+        return exact(0.3, 0.06, 0.3, 1.2, "Qwen");
+    }
+    if m.contains("kimi") || m.contains("moonshot") {
+        return exact(0.6, 0.15, 0.6, 2.5, "Kimi K2");
+    }
+    if m.contains("glm") {
+        return exact(0.6, 0.11, 0.6, 2.2, "GLM");
+    }
+    if m.contains("minimax") {
+        return exact(0.3, 0.06, 0.3, 1.2, "MiniMax");
+    }
+
+    ModelPricing {
+        input_per_m: 2.0,
+        cache_read_per_m: 0.2,
+        cache_write_per_m: 2.0,
+        output_per_m: 8.0,
+        label: "参考均价",
+        matched: false,
+    }
+}
+
+fn round_usd(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        (v * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    }
+}
+
+pub fn compute_cost_usd(
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+    pricing: &ModelPricing,
+) -> (f64, f64) {
+    let cost = (input as f64 * pricing.input_per_m
+        + cache_read as f64 * pricing.cache_read_per_m
+        + cache_write as f64 * pricing.cache_write_per_m
+        + output as f64 * pricing.output_per_m)
+        / 1_000_000.0;
+    let saved = (cache_read as f64 * (pricing.input_per_m - pricing.cache_read_per_m).max(0.0))
+        / 1_000_000.0;
+    (round_usd(cost), round_usd(saved))
+}
+
+#[derive(Default)]
+struct SpeedAccum {
+    output_sum: u64,
+    elapsed_ms_sum: u64,
+    peak_tps: f64,
+    samples: u64,
+}
+
+impl SpeedAccum {
+    fn observe(&mut self, output: u64, elapsed_ms: Option<u64>) {
+        let Some(ms) = elapsed_ms.filter(|ms| *ms >= 200 && *ms <= 600_000) else {
+            return;
+        };
+        if output == 0 {
+            return;
+        }
+        let tps = output as f64 * 1000.0 / ms as f64;
+        if !tps.is_finite() || tps <= 0.0 || tps >= 2_500.0 {
+            return;
+        }
+        self.output_sum = self.output_sum.saturating_add(output);
+        self.elapsed_ms_sum = self.elapsed_ms_sum.saturating_add(ms);
+        if tps > self.peak_tps {
+            self.peak_tps = tps;
+        }
+        self.samples += 1;
+    }
+
+    fn finish(&self) -> (Option<f64>, Option<f64>, u64) {
+        if self.samples == 0 || self.elapsed_ms_sum == 0 {
+            return (None, None, 0);
+        }
+        let avg = self.output_sum as f64 * 1000.0 / self.elapsed_ms_sum as f64;
+        let avg_opt = (avg.is_finite() && avg > 0.0 && avg < 2_500.0)
+            .then(|| (avg * 10.0).round() / 10.0);
+        let peak_opt = (self.peak_tps.is_finite() && self.peak_tps > 0.0)
+            .then(|| (self.peak_tps * 10.0).round() / 10.0);
+        (avg_opt, peak_opt, self.samples)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ToolTokenUsage {
     pub id: String,
@@ -27,6 +259,13 @@ pub struct ToolTokenUsage {
     pub output_tokens: u64,
     pub total_tokens: u64,
     pub turns: u64,
+    pub est_cost_usd: f64,
+    pub cache_saved_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_tps: Option<f64>,
+    pub speed_samples: u64,
 }
 
 impl ToolTokenUsage {
@@ -49,6 +288,18 @@ pub struct ModelTokenUsage {
     pub output_tokens: u64,
     pub total_tokens: u64,
     pub turns: u64,
+    pub est_cost_usd: f64,
+    pub cache_saved_usd: f64,
+    pub price_input_per_m: f64,
+    pub price_cache_per_m: f64,
+    pub price_output_per_m: f64,
+    pub price_matched: bool,
+    pub price_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_tps: Option<f64>,
+    pub speed_samples: u64,
 }
 
 impl ModelTokenUsage {
@@ -70,6 +321,10 @@ pub struct DailyTokenBucket {
     pub total_tokens: u64,
     pub turns: u64,
     pub top_tool: String,
+    pub est_cost_usd: f64,
+    pub cache_saved_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -82,6 +337,8 @@ pub struct RecentTurnRecord {
     pub cache_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    pub est_cost_usd: f64,
+    pub price_matched: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elapsed_secs: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -231,6 +488,13 @@ pub struct DailyTokenReport {
     pub cache_tokens: u64,
     pub output_tokens: u64,
     pub total_turns: u64,
+    pub est_cost_usd: f64,
+    pub cache_saved_usd: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_tps: Option<f64>,
+    pub speed_samples: u64,
     pub tools: Vec<ToolTokenUsage>,
     #[serde(default)]
     pub models: Vec<ModelTokenUsage>,
@@ -798,6 +1062,7 @@ struct TokenRecordEvent {
     model: String,
     input: u64,
     cache: u64,
+    cache_write: u64,
     output: u64,
     total: u64,
     elapsed_ms: Option<u64>,
@@ -892,6 +1157,7 @@ fn scan_brain_dirs(
                     model: normalize_model_name(v.model, name),
                     input: inp,
                     cache,
+                    cache_write: 0,
                     output: out,
                     total: tot,
                     elapsed_ms: explicit_ms,
@@ -938,15 +1204,20 @@ fn scan_claude_usage(
         ..Default::default()
     };
     let Ok(dir) = ReadDirHandle::open(&home.join(".claude/projects")) else { return usage };
-    // Daily totals use the peak cumulative usage for each request.
-    let mut seen: HashMap<String, (u64, String, ClaudeOutput)> = HashMap::new();
+    // Daily totals use the peak cumulative usage for each request, plus real streaming elapsed_ms.
+    let mut seen: HashMap<String, (u64, u64, Option<u64>, String, ClaudeOutput)> = HashMap::new();
     visit_daily_jsonl(&dir, 4, since_ms, budget, &mut |file, len, budget| {
+        let mut last_prompt_ts: Option<u64> = None;
         scan_daily_jsonl(file, len, budget, |line, budget| {
             let Ok(event) = serde_json::from_slice::<ClaudeEvent<'_>>(line) else { return };
-            let Some(ts) = event.timestamp.and_then(parse_iso8601_ms).filter(|ts| *ts >= since_ms) else {
+            let Some(ts) = event.timestamp.and_then(parse_iso8601_ms) else {
                 return;
             };
-            if event.kind != "assistant" {
+            if matches!(event.kind, "user" | "api-request" | "api-request-blob" | "progress") {
+                last_prompt_ts = Some(ts);
+                return;
+            }
+            if ts < since_ms || event.kind != "assistant" {
                 return;
             }
             let Some(message) = event.message else { return };
@@ -954,14 +1225,19 @@ fn scan_claude_usage(
             let Some(count) = message.usage.filter(|usage| usage.total() > 0) else { return };
             if let Some(key) = event.request_id.or(message.id).filter(|id| !id.is_empty() && id.len() <= 256) {
                 if let Some(previous) = seen.get_mut(key) {
-                    if count.total() >= previous.2.total() {
-                        *previous = (ts, model, count);
+                    previous.0 = previous.0.min(ts);
+                    previous.1 = previous.1.max(ts);
+                    if count.total() >= previous.4.total() {
+                        previous.3 = model;
+                        previous.4 = count;
                     }
                 } else if budget.take_key() {
-                    seen.insert(key.to_owned(), (ts, model, count));
+                    seen.insert(key.to_owned(), (ts, ts, last_prompt_ts, model, count));
                 }
             } else if budget.take_key() {
                 count.record(&mut usage);
+                let cache_write = count.cache_creation_input_tokens.unwrap_or_default();
+                let elapsed_ms = elapsed(last_prompt_ts, ts);
                 on_event(TokenRecordEvent {
                     at: ts,
                     tool_id: "claude",
@@ -969,26 +1245,31 @@ fn scan_claude_usage(
                     model,
                     input: count.input_tokens.unwrap_or_default(),
                     cache: count.cache(),
+                    cache_write,
                     output: count.output_tokens.unwrap_or_default(),
                     total: count.total(),
-                    elapsed_ms: None,
+                    elapsed_ms,
                 });
             }
         });
     });
 
-    for (ts, model, count) in seen.into_values() {
+    for (first_ts, last_ts, prompt_ts, model, count) in seen.into_values() {
         count.record(&mut usage);
+        let stream_span = last_ts.checked_sub(first_ts).filter(|ms| (300..=600_000).contains(ms));
+        let elapsed_ms = stream_span.or_else(|| elapsed(prompt_ts, last_ts));
+        let cache_write = count.cache_creation_input_tokens.unwrap_or_default();
         on_event(TokenRecordEvent {
-            at: ts,
+            at: last_ts,
             tool_id: "claude",
             tool_name: "Claude Code",
             model,
             input: count.input_tokens.unwrap_or_default(),
             cache: count.cache(),
+            cache_write,
             output: count.output_tokens.unwrap_or_default(),
             total: count.total(),
-            elapsed_ms: None,
+            elapsed_ms,
         });
     }
     usage
@@ -1204,6 +1485,7 @@ fn scan_codex_usage(
     visit_daily_jsonl(&dir, 5, since_ms, budget, &mut |file, len, budget| {
         let mut ledger = CodexLedger::default();
         let mut session_model = "Codex".to_owned();
+        let mut request_started: Option<u64> = None;
         scan_daily_jsonl(file, len, budget, |line, budget| {
             let Ok(event) = serde_json::from_slice::<CodexEvent<'_>>(line) else { return };
             if let Some(m) = event.payload.model.map(str::trim).filter(|s| !s.is_empty() && s.len() <= 96) {
@@ -1213,10 +1495,23 @@ fn scan_codex_usage(
             if at < since_ms.saturating_sub(90_000) {
                 return;
             }
-            if matches!(event.payload.kind.or(Some(event.kind)), Some("task_started" | "response_started" | "response_created")) {
+            if matches!(event.payload.kind.or(Some(event.kind)), Some("task_started" | "turn_started" | "response_started" | "response_created")) {
                 ledger.boundary += 1;
-            } else if let Some(record) = event.usage(at) {
-                let _ = ledger.add(record, CodexLimit::Daily(budget));
+                request_started = Some(
+                    event
+                        .payload
+                        .started_at_ms
+                        .or_else(|| event.payload.started_at?.checked_mul(1000))
+                        .filter(|start| *start <= at)
+                        .unwrap_or(at),
+                );
+            } else if let Some(mut record) = event.usage(at) {
+                if record.started_at.is_none() {
+                    record.started_at = request_started;
+                }
+                if let Some((_, true)) = ledger.add(record, CodexLimit::Daily(budget)) {
+                    request_started = None;
+                }
             }
         });
         for rec in ledger.entries.into_iter().filter(|rec| rec.at >= since_ms) {
@@ -1233,6 +1528,7 @@ fn scan_codex_usage(
                 model: session_model.clone(),
                 input: inp,
                 cache,
+                cache_write: 0,
                 output: out,
                 total: tot,
                 elapsed_ms: rec.elapsed_ms,
@@ -2036,6 +2332,7 @@ fn scan_grok_usage(
                 model: "Grok".to_owned(),
                 input: inp,
                 cache,
+                cache_write: 0,
                 output: out,
                 total,
                 elapsed_ms: elapsed(turn.started_at.as_deref().and_then(parse_iso8601_ms), ts),
@@ -2046,39 +2343,99 @@ fn scan_grok_usage(
     usage
 }
 
+fn event_cost_usd(ev: &TokenRecordEvent) -> (f64, f64, ModelPricing) {
+    let pricing = lookup_model_pricing(&ev.model);
+    let cache_read = ev.cache.saturating_sub(ev.cache_write);
+    let (cost, saved) = compute_cost_usd(ev.input, cache_read, ev.cache_write, ev.output, &pricing);
+    (cost, saved, pricing)
+}
+
 fn aggregate_models(events: &[TokenRecordEvent]) -> Vec<ModelTokenUsage> {
-    let mut by_key: HashMap<(String, String), ModelTokenUsage> = HashMap::new();
+    let mut by_key: HashMap<(String, String), (ModelTokenUsage, SpeedAccum)> = HashMap::new();
     for ev in events {
+        let (cost, saved, pricing) = event_cost_usd(ev);
         let key = (ev.tool_id.to_owned(), ev.model.clone());
-        let entry = by_key.entry(key).or_insert_with(|| ModelTokenUsage {
-            model: ev.model.clone(),
-            tool_id: ev.tool_id.to_owned(),
-            tool_name: ev.tool_name.to_owned(),
-            ..Default::default()
+        let (entry, speed) = by_key.entry(key).or_insert_with(|| {
+            (
+                ModelTokenUsage {
+                    model: ev.model.clone(),
+                    tool_id: ev.tool_id.to_owned(),
+                    tool_name: ev.tool_name.to_owned(),
+                    price_input_per_m: pricing.input_per_m,
+                    price_cache_per_m: pricing.cache_read_per_m,
+                    price_output_per_m: pricing.output_per_m,
+                    price_matched: pricing.matched,
+                    price_label: pricing.label.to_owned(),
+                    ..Default::default()
+                },
+                SpeedAccum::default(),
+            )
         });
         entry.record(ev.input, ev.cache, ev.output, ev.total);
+        entry.est_cost_usd = round_usd(entry.est_cost_usd + cost);
+        entry.cache_saved_usd = round_usd(entry.cache_saved_usd + saved);
+        speed.observe(ev.output, ev.elapsed_ms);
     }
-    let mut models: Vec<ModelTokenUsage> = by_key.into_values().collect();
+    let mut models: Vec<ModelTokenUsage> = by_key
+        .into_values()
+        .map(|(mut m, speed)| {
+            let (avg, peak, samples) = speed.finish();
+            m.avg_tps = avg;
+            m.peak_tps = peak;
+            m.speed_samples = samples;
+            m
+        })
+        .collect();
     models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens).then_with(|| a.model.cmp(&b.model)));
     models
 }
 
 fn build_report_from_events(events: &[TokenRecordEvent], truncated: bool) -> DailyTokenReport {
-    let mut by_tool: HashMap<&'static str, ToolTokenUsage> = HashMap::new();
+    let mut by_tool: HashMap<&'static str, (ToolTokenUsage, SpeedAccum)> = HashMap::new();
+    let mut total_speed = SpeedAccum::default();
+    let mut total_cost = 0.0f64;
+    let mut total_saved = 0.0f64;
     for ev in events {
-        let entry = by_tool.entry(ev.tool_id).or_insert_with(|| ToolTokenUsage {
-            id: ev.tool_id.to_owned(),
-            name: ev.tool_name.to_owned(),
-            ..Default::default()
+        let (cost, saved, _) = event_cost_usd(ev);
+        total_cost += cost;
+        total_saved += saved;
+        total_speed.observe(ev.output, ev.elapsed_ms);
+        let (entry, speed) = by_tool.entry(ev.tool_id).or_insert_with(|| {
+            (
+                ToolTokenUsage {
+                    id: ev.tool_id.to_owned(),
+                    name: ev.tool_name.to_owned(),
+                    ..Default::default()
+                },
+                SpeedAccum::default(),
+            )
         });
         entry.record(ev.input, ev.cache, ev.output, ev.total);
+        entry.est_cost_usd = round_usd(entry.est_cost_usd + cost);
+        entry.cache_saved_usd = round_usd(entry.cache_saved_usd + saved);
+        speed.observe(ev.output, ev.elapsed_ms);
     }
-    let mut tools: Vec<ToolTokenUsage> = by_tool.into_values().collect();
-    tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
+    let mut tools: Vec<ToolTokenUsage> = by_tool
+        .into_values()
+        .map(|(mut t, speed)| {
+            let (avg, peak, samples) = speed.finish();
+            t.avg_tps = avg;
+            t.peak_tps = peak;
+            t.speed_samples = samples;
+            t
+        })
+        .filter(|t| t.total_tokens > 0 || t.turns > 0)
+        .collect();
     tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
+    let (avg_tps, peak_tps, speed_samples) = total_speed.finish();
     let mut report = DailyTokenReport {
         truncated,
+        est_cost_usd: round_usd(total_cost),
+        cache_saved_usd: round_usd(total_saved),
+        avg_tps,
+        peak_tps,
+        speed_samples,
         ..DailyTokenReport::default()
     };
     for t in &tools {
@@ -2104,7 +2461,7 @@ pub fn scan_daily_tokens_in(home: &Path, since_ms: u64) -> DailyTokenReport {
 fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudget) -> DailyTokenReport {
     let mut events = Vec::new();
     let orca_brains = orca_agy_brain_dirs(home, &mut budget.scan);
-    let (orca_usage, orca_conv_ids) = scan_brain_dirs(
+    let (_, orca_conv_ids) = scan_brain_dirs(
         "orca",
         "Orca",
         &orca_brains,
@@ -2113,7 +2470,7 @@ fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudge
         &mut budget,
         |ev| events.push(ev),
     );
-    let agy_usage = scan_brain_dirs(
+    let _ = scan_brain_dirs(
         "antigravity",
         "Antigravity",
         &antigravity_brains(home),
@@ -2121,32 +2478,11 @@ fn scan_daily_with_budget(home: &Path, since_ms: u64, mut budget: DailyScanBudge
         Some(&orca_conv_ids),
         &mut budget,
         |ev| events.push(ev),
-    )
-    .0;
-    let mut tools = vec![
-        agy_usage,
-        orca_usage,
-        scan_claude_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
-        scan_codex_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
-        scan_grok_usage(home, since_ms, &mut budget, |ev| events.push(ev)),
-    ];
-    tools.retain(|t| t.total_tokens > 0 || t.turns > 0);
-    tools.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
-
-    let mut report = DailyTokenReport {
-        truncated: budget.incomplete(),
-        ..DailyTokenReport::default()
-    };
-    for t in &tools {
-        report.total_tokens = report.total_tokens.saturating_add(t.total_tokens);
-        report.input_tokens = report.input_tokens.saturating_add(t.input_tokens);
-        report.cache_tokens = report.cache_tokens.saturating_add(t.cache_tokens);
-        report.output_tokens = report.output_tokens.saturating_add(t.output_tokens);
-        report.total_turns += t.turns;
-    }
-    report.tools = tools;
-    report.models = aggregate_models(&events);
-    report
+    );
+    let _ = scan_claude_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+    let _ = scan_codex_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+    let _ = scan_grok_usage(home, since_ms, &mut budget, |ev| events.push(ev));
+    build_report_from_events(&events, budget.incomplete())
 }
 
 pub fn scan_token_analytics_in(
@@ -2205,7 +2541,7 @@ pub fn scan_token_analytics_in(
     let today = build_report_from_events(&today_events, truncated);
     let summary = build_report_from_events(&events, truncated);
 
-    let mut day_buckets: HashMap<i64, (DailyTokenBucket, HashMap<&'static str, u64>)> = HashMap::new();
+    let mut day_buckets: HashMap<i64, (DailyTokenBucket, HashMap<&'static str, u64>, SpeedAccum)> = HashMap::new();
     for idx in first_idx..=today_idx {
         day_buckets.insert(
             idx,
@@ -2215,24 +2551,31 @@ pub fn scan_token_analytics_in(
                     ..Default::default()
                 },
                 HashMap::new(),
+                SpeedAccum::default(),
             ),
         );
     }
     for ev in &events {
         let idx = local_day_index(ev.at, tz_offset_min);
-        if let Some((bucket, tool_totals)) = day_buckets.get_mut(&idx) {
+        if let Some((bucket, tool_totals, speed)) = day_buckets.get_mut(&idx) {
+            let (cost, saved, _) = event_cost_usd(ev);
             bucket.input_tokens = bucket.input_tokens.saturating_add(ev.input);
             bucket.cache_tokens = bucket.cache_tokens.saturating_add(ev.cache);
             bucket.output_tokens = bucket.output_tokens.saturating_add(ev.output);
             bucket.total_tokens = bucket.total_tokens.saturating_add(ev.total);
             bucket.turns += 1;
+            bucket.est_cost_usd = round_usd(bucket.est_cost_usd + cost);
+            bucket.cache_saved_usd = round_usd(bucket.cache_saved_usd + saved);
+            speed.observe(ev.output, ev.elapsed_ms);
             *tool_totals.entry(ev.tool_name).or_default() += ev.total;
         }
     }
     let mut daily = Vec::with_capacity(days as usize);
     let mut active_days = 0u32;
     for idx in first_idx..=today_idx {
-        if let Some((mut bucket, tool_totals)) = day_buckets.remove(&idx) {
+        if let Some((mut bucket, tool_totals, speed)) = day_buckets.remove(&idx) {
+            let (avg, _, _) = speed.finish();
+            bucket.avg_tps = avg;
             if let Some((top_name, _)) = tool_totals.into_iter().max_by_key(|(_, tot)| *tot) {
                 bucket.top_tool = top_name.to_owned();
             }
@@ -2248,6 +2591,7 @@ pub fn scan_token_analytics_in(
         .into_iter()
         .take(20)
         .map(|ev| {
+            let (cost, _, pricing) = event_cost_usd(&ev);
             let elapsed_secs = ev.elapsed_ms.filter(|ms| *ms > 0).map(|ms| (ms as f64 / 100.0).round() / 10.0);
             let tps = ev.elapsed_ms.filter(|ms| *ms > 0 && ev.output > 0).and_then(|ms| {
                 let raw = ev.output as f64 * 1000.0 / ms as f64;
@@ -2262,6 +2606,8 @@ pub fn scan_token_analytics_in(
                 cache_tokens: ev.cache,
                 output_tokens: ev.output,
                 total_tokens: ev.total,
+                est_cost_usd: cost,
+                price_matched: pricing.matched,
                 elapsed_secs,
                 tps,
             }
@@ -3015,5 +3361,66 @@ mod tests {
         assert_eq!(analytics.recent_turns.len(), 2);
         assert_eq!(analytics.recent_turns[0].tps, Some(100.0));
         assert_eq!(analytics.recent_turns[1].tps, Some(50.0));
+        assert_eq!(analytics.summary.models[0].avg_tps, Some(75.0));
+        assert_eq!(analytics.summary.models[0].peak_tps, Some(100.0));
+        assert_eq!(analytics.summary.models[0].speed_samples, 2);
+        assert!(analytics.summary.models[0].price_matched);
+        assert!(analytics.summary.est_cost_usd > 0.0);
+        assert!(analytics.summary.cache_saved_usd > 0.0);
+    }
+
+    #[test]
+    fn model_pricing_differentiates_tiers_and_computes_cache_write_and_savings() {
+        let opus46 = lookup_model_pricing("claude-opus-4-6");
+        assert!(opus46.matched);
+        assert_eq!((opus46.input_per_m, opus46.output_per_m), (5.0, 25.0));
+
+        let opus41 = lookup_model_pricing("claude-opus-4-1");
+        assert_eq!((opus41.input_per_m, opus41.output_per_m), (15.0, 75.0));
+
+        let sonnet = lookup_model_pricing("claude-sonnet-4-5-20250929");
+        assert_eq!((sonnet.input_per_m, sonnet.output_per_m), (3.0, 15.0));
+
+        let haiku = lookup_model_pricing("claude-haiku-4-5");
+        assert_eq!((haiku.input_per_m, haiku.output_per_m), (1.0, 5.0));
+
+        let ds = lookup_model_pricing("deepseek-chat");
+        assert_eq!((ds.input_per_m, ds.output_per_m), (0.27, 1.1));
+
+        let gpt54 = lookup_model_pricing("gpt-5.4");
+        assert_eq!((gpt54.input_per_m, gpt54.output_per_m), (2.5, 15.0));
+
+        let unknown = lookup_model_pricing("mystery-custom-llm-v9");
+        assert!(!unknown.matched);
+
+        // Claude Sonnet: 1M input ($3) + 1M cache_read ($0.3) + 1M cache_write ($3.75) + 1M output ($15) = $22.05
+        // Cache read saved = 1M * ($3.0 - $0.3) = $2.70
+        let (cost, saved) = compute_cost_usd(1_000_000, 1_000_000, 1_000_000, 1_000_000, &sonnet);
+        assert!((cost - 22.05).abs() < 1e-4);
+        assert!((saved - 2.7).abs() < 1e-4);
+    }
+
+    #[test]
+    fn claude_usage_measures_streaming_speed_and_cache_write_cost() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let now_ms = parse_iso8601_ms("2026-12-21T06:30:00Z").unwrap();
+        let claude_log = home.join(".claude/projects/demo/session.jsonl");
+        let content = concat!(
+            r#"{"type":"user","timestamp":"2026-12-21T06:00:00Z","message":{"content":"hi"}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-21T06:00:02Z","requestId":"req-1","message":{"model":"claude-opus-4-6","usage":{"input_tokens":1000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":2000,"output_tokens":100}}}"#, "\n",
+            r#"{"type":"assistant","timestamp":"2026-12-21T06:00:12Z","requestId":"req-1","message":{"model":"claude-opus-4-6","usage":{"input_tokens":1000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":2000,"output_tokens":600}}}"#, "\n",
+        );
+        write_grok_usage_fixture(&claude_log, content, now_ms);
+
+        let analytics = scan_token_analytics_in(&home, now_ms, 1, 0);
+        assert_eq!(analytics.today.models.len(), 1);
+        let m = &analytics.today.models[0];
+        assert_eq!(m.model, "claude-opus-4-6");
+        // Stream span: 06:00:02 -> 06:00:12 = 10s, output = 600 => 60.0 tok/s
+        assert_eq!(m.avg_tps, Some(60.0));
+        assert_eq!(m.peak_tps, Some(60.0));
+        // Cost: (1000*5 + 10000*0.5 + 2000*6.25 + 600*25) / 1e6 = (5000 + 5000 + 12500 + 15000) / 1e6 = $0.0375
+        assert!((m.est_cost_usd - 0.0375).abs() < 1e-4, "got {}", m.est_cost_usd);
     }
 }

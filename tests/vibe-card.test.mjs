@@ -94,6 +94,19 @@ test("AI + hand mode exposes hand words, AI output words, word-to-word leverage,
   });
   assert.match(caption, /2,500 键（约 1,000 字）/);
   assert.match(caption, /共写约 5\.57万字/);
+
+  const priced = computeVibeAchievements({
+    keys: 500,
+    aiTurns: 4,
+    totalTokens: 1_000_000,
+    inputTokens: 200_000,
+    cacheTokens: 700_000,
+    outputTokens: 100_000,
+    estCostUsd: 3.85,
+    cacheSavedUsd: 3.15,
+  });
+  assert.equal(priced.apiUsd, 3.85);
+  assert.equal(priced.cacheSavedUsd, 3.15);
 });
 
 test("computeBadge differentiates office-friendly warm badges from AI Vibe Coding badges", () => {

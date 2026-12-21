@@ -66,6 +66,7 @@ extern "C" {
 
 pub const TCCUTIL_BIN: &str = "/usr/bin/tccutil";
 pub const TCC_SERVICE_LISTEN_EVENT: &str = "ListenEvent";
+pub const TCC_SERVICE_ACCESSIBILITY: &str = "Accessibility";
 pub const VIBEPAW_BUNDLE_ID: &str = "com.arong.vibepaw";
 const TCCUTIL_TIMEOUT_MS: u64 = 3_000;
 const TCC_POST_RESET_SETTLE_MS: u64 = 80;
@@ -297,6 +298,17 @@ pub fn build_tcc_reset_spec(has_permission: bool) -> Option<TccResetCommandSpec>
     })
 }
 
+/// 构造完整失效 TCC 清理规格（同时清理 `ListenEvent` 与父级关联 `Accessibility` 的过期哈希记录）。
+/// 黄金守卫：`has_permission == true` 时必定返回 `None`，绝不会误清有效授权。
+pub fn build_tcc_reset_specs(has_permission: bool) -> Option<[TccResetCommandSpec; 2]> {
+    let listen = build_tcc_reset_spec(has_permission)?;
+    let accessibility = TccResetCommandSpec {
+        program: TCCUTIL_BIN,
+        args: ["reset", TCC_SERVICE_ACCESSIBILITY, VIBEPAW_BUNDLE_ID],
+    };
+    Some([listen, accessibility])
+}
+
 pub fn execute_tcc_reset_with_guard<F>(has_permission: bool, runner: F) -> TccResetOutcome
 where
     F: FnOnce(TccResetCommandSpec) -> TccResetOutcome,
@@ -442,7 +454,7 @@ where
     }
 }
 
-/// 串行化清理失效的 ListenEvent TCC 记录（仅在用户显式点击去授权 CTA 时调用）。
+/// 串行化清理失效的 ListenEvent + Accessibility TCC 记录（仅在用户显式点击去授权 CTA 时调用）。
 fn perform_serialized_stale_cleanup(settle_after_clean: bool) -> SerializedTccCleanupResult {
     let result = run_serialized_tcc_cleanup_with(
         &TCC_RESET_LOCK,
@@ -453,17 +465,47 @@ fn perform_serialized_stale_cleanup(settle_after_clean: bool) -> SerializedTccCl
                 .map(|s| s.cleaned_stale_entry)
                 .unwrap_or(false)
         },
-        |spec| {
-            let outcome = run_command_with_timeout(
-                spec.program,
-                &spec.args,
+        |listen_spec| {
+            let listen_outcome = run_command_with_timeout(
+                listen_spec.program,
+                &listen_spec.args,
                 Duration::from_millis(TCCUTIL_TIMEOUT_MS),
             );
-            apply_cleanup_outcome(&outcome);
-            if settle_after_clean && outcome.cleaned {
+            // 同时清理可能残留在父级服务 kTCCServiceAccessibility 中的旧版失效 CDHash 记录
+            // （tccd 在评估 kTCCServiceListenEvent 时会组合校验父级 Accessibility 签名，不清理会导致 -67050 校验失败）。
+            let ax_outcome = build_tcc_reset_specs(false)
+                .map(|[_, ax_spec]| {
+                    run_command_with_timeout(
+                        ax_spec.program,
+                        &ax_spec.args,
+                        Duration::from_millis(TCCUTIL_TIMEOUT_MS),
+                    )
+                })
+                .unwrap_or(TccResetOutcome {
+                    attempted: false,
+                    cleaned: false,
+                    skipped_already_trusted: false,
+                    exit_code: None,
+                    detail: None,
+                });
+            let cleaned = listen_outcome.cleaned || ax_outcome.cleaned;
+            let detail = if cleaned {
+                None
+            } else {
+                listen_outcome.detail.clone().or(ax_outcome.detail.clone())
+            };
+            let combined = TccResetOutcome {
+                attempted: listen_outcome.attempted || ax_outcome.attempted,
+                cleaned,
+                skipped_already_trusted: false,
+                exit_code: listen_outcome.exit_code.or(ax_outcome.exit_code),
+                detail,
+            };
+            apply_cleanup_outcome(&combined);
+            if settle_after_clean && combined.cleaned {
                 std::thread::sleep(Duration::from_millis(TCC_POST_RESET_SETTLE_MS));
             }
-            outcome
+            combined
         },
     );
     if result.post_trusted {
@@ -637,103 +679,27 @@ pub fn get_input_monitoring_status() -> InputMonitoringStatus {
     }
 }
 
-/// 短生命周期独立子进程入口（`VibePaw --register-listen-event`）：
-/// macOS `SkyLight` / `IOKit` 对同一进程 PID 的 `CGRequestListenEventAccess()` 有单次缓存，
-/// 当主进程在清理旧版失效 TCC 记录后原位再次请求时，系统会因同 PID 缓存而跳过登记，导致应用不出现在「输入监控」列表中。
-/// 通过全新 PID 的签名子进程发起一次干净的 `CGRequestListenEventAccess` + `ListenOnly` tap 探测，
-/// 可强制 `tccd` 将当前版本签名登记回「输入监控」列表，随后 80ms 内静默退出。
-pub fn register_listen_event_child_entry() -> i32 {
-    if unsafe { CGPreflightListenEventAccess() } {
-        return 0;
-    }
-    unsafe {
-        CGRequestListenEventAccess();
-    }
-    let _tap = CGEventTap::new(
-        CGEventTapLocation::HID,
-        CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::ListenOnly,
-        vec![CGEventType::KeyDown],
-        |_proxy, _etype, _event| None,
-    );
-    std::thread::sleep(Duration::from_millis(80));
-    0
+/// 必须在 AppKit 主线程调用：触发 macOS 原生「输入监控」授权请求并向 tccd 登记当前包。
+pub fn prompt_listen_event_access_on_main() -> bool {
+    unsafe { CGRequestListenEventAccess() }
 }
 
-/// 拉起全新 PID 短子进程向 macOS `tccd` 重新登记当前二进制的 `ListenEvent` 条目（带 1.5s 硬超时防挂起）。
-fn spawn_fresh_listen_event_registration_probe() {
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    let Ok(mut child) = Command::new(exe)
-        .arg("--register-listen-event")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return;
-    };
-    let deadline = Instant::now() + Duration::from_millis(1_500);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-}
-
-/// 在清理失效记录后重建主进程内的 CGEventTap，丢弃清理前创建的旧失效端口。
-fn restart_tap_after_cleanup() {
-    if TAP_RUNNING.load(Ordering::SeqCst) {
-        TAP_RESTART_PENDING.store(true, Ordering::SeqCst);
-        if let Ok(guard) = TAP_RUNLOOP.lock() {
-            if let Some(rl_addr) = *guard {
-                unsafe { CFRunLoopStop(rl_addr as *const std::ffi::c_void) };
-            }
-        }
-    } else {
-        try_start_tap();
-    }
-}
-
-/// 零成本 macOS 输入监控一键授权流程（严格仅在用户显式点击去授权 CTA 时触发）：
-/// 1. 黄金守卫：若已授权直接返回，绝不调用 tccutil；
-/// 2. 通过全局共享锁 `TCC_RESET_LOCK` 串行化清理，锁内二次核验 `!is_trusted()`，彻底杜绝并发竞态；
-/// 3. 清理后复检权限状态；仍未授权时拉起全新 PID 子进程突破同进程缓存将新版 VibePaw 重新登记回列表，并打开「系统设置 → 隐私与安全性 → 输入监控」。
-pub fn request_input_monitoring_auth() -> InputMonitoringStatus {
+/// 阶段 1（可安全在后台阻塞线程执行）：受黄金守卫与共享锁保护地清理失效的旧版 TCC 记录。
+/// 返回清理完成后是否已恢复授权；若仍未授权，调用方应回到 AppKit 主线程触发原生授权请求并打开系统设置。
+pub fn prepare_stale_tcc_cleanup_for_auth() -> bool {
     if is_trusted() {
-        return get_input_monitoring_status();
+        return true;
     }
     let cleanup = perform_serialized_stale_cleanup(true);
     if cleanup.post_trusted {
-        return get_input_monitoring_status();
+        return true;
     }
     if cleanup.outcome.cleaned {
-        eprintln!("[vibepaw] 已自动清理旧版本失效的「输入监控」TCC 记录");
+        eprintln!("[vibepaw] 已自动清理旧版本失效的「输入监控 / 辅助功能」TCC 记录");
     } else if let Some(ref detail) = cleanup.outcome.detail {
         eprintln!("[vibepaw] 自动清理旧 TCC 记录未生效（已平滑回退）: {detail}");
     }
-    unsafe {
-        CGRequestListenEventAccess();
-    }
-    spawn_fresh_listen_event_registration_probe();
-    restart_tap_after_cleanup();
-    let (program, args) = open_privacy_settings_command_spec();
-    let _ = Command::new(program).args(args).spawn();
-    get_input_monitoring_status()
+    false
 }
 
 pub fn is_tap_enabled() -> bool {
@@ -744,36 +710,6 @@ pub fn is_tap_enabled() -> bool {
     unsafe { CGEventTapIsEnabled(port as CFMachPortRef) }
 }
 
-/// 定位当前运行中的 `.app` 包路径（开发态或未打包时回退 `/Applications/VibePaw.app`）。
-pub fn resolve_app_bundle_path() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(app_bundle) = exe
-            .ancestors()
-            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
-        {
-            return Some(app_bundle.to_path_buf());
-        }
-    }
-    let fallback = PathBuf::from("/Applications/VibePaw.app");
-    if fallback.exists() {
-        return Some(fallback);
-    }
-    None
-}
-
-/// 在访达中打开并高亮选中 `VibePaw.app`，作为系统列表未自动插入条目时的兜底拖拽路径。
-pub fn reveal_app_in_finder() {
-    if let Some(bundle) = resolve_app_bundle_path() {
-        let _ = std::process::Command::new("open")
-            .args(["-R", &bundle.to_string_lossy()])
-            .spawn();
-    } else {
-        let _ = std::process::Command::new("open")
-            .arg("/Applications")
-            .spawn();
-    }
-}
-
 pub(crate) const MACOS_INPUT_MONITORING_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 
@@ -781,15 +717,9 @@ pub(crate) fn open_privacy_settings_command_spec() -> (&'static str, &'static [&
     ("open", &[MACOS_INPUT_MONITORING_SETTINGS_URL])
 }
 
-/// 仅打开「系统设置 → 隐私与安全性 → 输入监控」（未授权时温和调用 `CGRequestListenEventAccess` 登记条目）。
+/// 仅打开「系统设置 → 隐私与安全性 → 输入监控」（不触发 tccutil reset）。
 /// 严禁调用 `tccutil reset`：清理失效 TCC 记录仅允许由权限引导页显式修复 CTA (`request_input_monitoring_auth`) 触发。
 pub fn open_privacy_settings() {
-    if !is_trusted() {
-        unsafe {
-            CGRequestListenEventAccess();
-        }
-        spawn_fresh_listen_event_registration_probe();
-    }
     let (program, args) = open_privacy_settings_command_spec();
     let _ = Command::new(program).args(args).spawn();
 }
@@ -1113,6 +1043,8 @@ pub fn spawn(app: AppHandle) {
                     if kind == "keydown" && code == 53 {
                         crate::snow::on_global_escape(&worker_app);
                         crate::companion::on_global_escape(&worker_app);
+                        crate::garden::on_global_escape(&worker_app);
+                        crate::fireworks::on_global_escape(&worker_app);
                     }
                     if worker_bridge.is_shield_active() || is_secure_input() {
                         if !worker_bridge.is_shield_active() {
@@ -1135,6 +1067,7 @@ pub fn spawn(app: AppHandle) {
                     if let Some((edge, button, left_down)) = kind.button_edge() {
                         crate::snow::on_global_pointer(&worker_app, &worker_bridge, kind, x, y, trail);
                         crate::companion::on_global_pointer(&worker_app, x, y);
+                        crate::garden::on_global_pointer(&worker_app, x, y);
                         match left_down {
                             Some(true) => crate::hit::set_button_down(&worker_app, true),
                             Some(false) => {
@@ -1150,6 +1083,7 @@ pub fn spawn(app: AppHandle) {
                         crate::hit::update(&worker_app, x, y);
                         crate::snow::on_global_pointer(&worker_app, &worker_bridge, kind, x, y, trail);
                         crate::companion::on_global_pointer(&worker_app, x, y);
+                        crate::garden::on_global_pointer(&worker_app, x, y);
                         let _ = worker_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                         worker_bridge.broadcast_pointer(x, y);
                     }
@@ -1209,6 +1143,7 @@ pub fn spawn(app: AppHandle) {
                     let stamp = crate::snow::capture_trail_input(&fallback_bridge, kind);
                     crate::snow::on_global_pointer(&fallback_app, &fallback_bridge, kind, x, y, stamp);
                     crate::companion::on_global_pointer(&fallback_app, x, y);
+                    crate::garden::on_global_pointer(&fallback_app, x, y);
                     let _ = fallback_app.emit("pet-pointer", serde_json::json!({ "x": x, "y": y }));
                     fallback_bridge.broadcast_pointer(x, y);
                 } else if now - last_hit_sync_ms >= 300 {
@@ -1248,19 +1183,37 @@ pub fn spawn(app: AppHandle) {
         }
     });
 
-    try_start_tap();
+    // 仅在启动时已获权限时才立刻创建 CGEventTap；
+    // 未授权时避免提前触发 WindowServer / TCC 静默拒绝缓存，由零权限 poll_cursor_location 维持光标命中、拖拽与跟随，
+    // 待用户授权后由 try_reattach_tap_if_needed() 首次干净挂接 CGEventTap。
+    if initially_trusted {
+        try_start_tap();
+    } else {
+        eprintln!(
+            "[vibepaw] 未获得「输入监控 / 辅助功能」权限：已启用零权限光标兜底，授权后再挂接全局键盘监听"
+        );
+        let _ = app.emit(
+            "pet-permission",
+            serde_json::json!({
+                "accessibility": false,
+                "needsRelaunch": false,
+                "sawKeyEvent": false,
+            }),
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_tcc_reset_spec, execute_tcc_reset_with_guard, fallback_poll_interval_ms,
-        is_post_update_record, is_tap_enabled, load_record_from, poll_cursor_location,
-        public_key_edge, resolve_startup_post_update, run_command_with_timeout,
-        run_serialized_tcc_cleanup_with, save_record_to, should_relaunch_after_grant,
-        InputMonitoringRecord, TccResetCommandSpec, TccResetOutcome, FALLBACK_ACTIVE_HOLD_MS,
-        FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS, MOUSE_MOVE_INTERVAL_MS, TCCUTIL_BIN,
-        TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID,
+        build_tcc_reset_spec, build_tcc_reset_specs, execute_tcc_reset_with_guard,
+        fallback_poll_interval_ms, is_post_update_record, is_tap_enabled, load_record_from,
+        poll_cursor_location, public_key_edge, resolve_startup_post_update,
+        run_command_with_timeout, run_serialized_tcc_cleanup_with, save_record_to,
+        should_relaunch_after_grant, InputMonitoringRecord, TccResetCommandSpec, TccResetOutcome,
+        FALLBACK_ACTIVE_HOLD_MS, FALLBACK_ACTIVE_POLL_MS, FALLBACK_IDLE_POLL_MS,
+        MOUSE_MOVE_INTERVAL_MS, TCCUTIL_BIN, TCC_SERVICE_ACCESSIBILITY, TCC_SERVICE_LISTEN_EVENT,
+        VIBEPAW_BUNDLE_ID,
     };
     use std::collections::HashSet;
     use std::os::unix::fs::{symlink, PermissionsExt};
@@ -1325,6 +1278,12 @@ mod tests {
         assert_eq!(spec.program, TCCUTIL_BIN);
         assert_eq!(spec.args[1], TCC_SERVICE_LISTEN_EVENT);
         assert_eq!(spec.args[2], VIBEPAW_BUNDLE_ID);
+
+        // 完整清理规格同样受黄金守卫保护，未授权时同时覆盖 ListenEvent 与父级 Accessibility
+        assert_eq!(build_tcc_reset_specs(true), None);
+        let specs = build_tcc_reset_specs(false).expect("untrusted should produce both reset specs");
+        assert_eq!(specs[0].args, ["reset", TCC_SERVICE_LISTEN_EVENT, VIBEPAW_BUNDLE_ID]);
+        assert_eq!(specs[1].args, ["reset", TCC_SERVICE_ACCESSIBILITY, VIBEPAW_BUNDLE_ID]);
     }
 
     #[test]

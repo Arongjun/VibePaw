@@ -8,17 +8,13 @@ mod ai_quota;
 mod autostart;
 pub mod bridge;
 mod companion;
+mod fireworks;
+mod garden;
 // Windows shares the macOS cursor payload schema but never reads PNG strips
 // or Core Graphics constants. The test target also exercises frame_count.
 #[cfg_attr(target_os = "windows", expect(dead_code))]
 mod cursor_theme;
 mod cursor_trail;
-
-#[cfg(target_os = "macos")]
-#[doc(hidden)]
-pub fn register_macos_listen_event_child() -> i32 {
-    input_mac::register_listen_event_child_entry()
-}
 
 #[cfg(target_os = "windows")]
 #[doc(hidden)]
@@ -30,6 +26,7 @@ mod hd_assets;
 mod hit;
 mod keys;
 pub mod mcp;
+mod model_fingerprint;
 mod plaza;
 mod presence;
 pub mod safe_fs;
@@ -180,6 +177,8 @@ fn apply_fullscreen_policy_now(app: tauri::AppHandle, avoid_fullscreen: bool) {
             apply_main_fullscreen_hidden(&app, should_hide_main);
         }
         companion::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
+        garden::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
+        fireworks::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
     });
 }
 
@@ -225,7 +224,7 @@ fn spawn_fullscreen_guard(app: tauri::AppHandle) {
                 }
                 continue;
             }
-            if companion::is_overlay_active(&app) {
+            if companion::is_overlay_active(&app) || garden::is_overlay_active(&app) {
                 continue;
             }
             let host = snow::resolve_host(&app, last_host.as_ref()).or_else(|| last_host.clone());
@@ -261,9 +260,9 @@ struct TrayUi {
 }
 
 fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
-    let raw = ((h * 0.30 / hit::BASE_H).min(w * 0.22 / hit::BASE_W)).clamp(0.4, 1.0);
-    const STEPS: [f64; 5] = [0.4, 0.5, 0.65, 0.8, 1.0];
-    let mut best = 0.65;
+    let raw = ((h * 0.20 / hit::BASE_H).min(w * 0.14 / hit::BASE_W)).clamp(0.35, 0.50);
+    const STEPS: [f64; 4] = [0.35, 0.40, 0.45, 0.50];
+    let mut best = 0.45;
     let mut best_diff = f64::MAX;
     for s in STEPS {
         let d = (s - raw).abs();
@@ -273,6 +272,44 @@ fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
         }
     }
     best
+}
+
+fn ui_scale_pref_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)?;
+    Some(home.join(".vibepaw").join("ui-scale.json"))
+}
+
+fn load_saved_ui_scale() -> Option<f64> {
+    let path = ui_scale_pref_path()?;
+    let raw = safe_fs::read_to_string_no_symlink(&path, 4096).ok()??;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let scale = v.get("scale").and_then(|s| s.as_f64())?;
+    if scale.is_finite() {
+        Some(scale.clamp(hit::MIN_SCALE, hit::MAX_SCALE))
+    } else {
+        None
+    }
+}
+
+fn save_ui_scale(scale: f64) {
+    if !scale.is_finite() {
+        return;
+    }
+    let Some(path) = ui_scale_pref_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if safe_fs::ensure_secure_dir(parent).is_err() {
+            return;
+        }
+    }
+    let clamped = scale.clamp(hit::MIN_SCALE, hit::MAX_SCALE);
+    let payload = serde_json::json!({ "scale": (clamped * 100.0).round() / 100.0 });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = safe_fs::write_atomic_0600(&path, &bytes);
+    }
 }
 
 /// 彻底退出：先走正常流程，兜底强制结束进程
@@ -1531,7 +1568,13 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "encourage-mode",
     "entrance-mode",
     "entrance-preview",
+    "fireworks-config",
+    "fireworks-launch",
+    "fireworks-stop",
     "fps-cap",
+    "garden-action",
+    "garden-config",
+    "garden-toggle",
     "github",
     "hide-fullscreen",
     "import-clip",
@@ -1565,6 +1608,8 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
     "size-up",
     "skin",
     "sleep-click-only",
+    "snow-action",
+    "snow-config",
     "snow-panel",
     "snow-toggle",
     "theme-import",
@@ -1587,7 +1632,7 @@ const ALLOWED_PET_MENU_ACTIONS: &[&str] = &[
 
 const ALLOWED_PET_MENU_PAYLOAD_KEYS: &[&str] = &[
     "act", "skin", "aiId", "petId", "mode", "open", "enabled", "text", "fileName",
-    "action", "value", "pack", "count", "style", "fps", "config", "reminders",
+    "action", "value", "pack", "count", "style", "fps", "config", "reminders", "kind", "tab",
 ];
 
 fn validate_pet_menu_action_payload(
@@ -1712,13 +1757,7 @@ fn take_pending_pet_mcp_actions(
     )
 }
 
-#[tauri::command]
-fn dispatch_pet_menu_action(
-    app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
-    mut payload: serde_json::Value,
-) -> Result<(), String> {
-    validate_pet_menu_action_payload(window.label(), &payload)?;
+pub(crate) fn enqueue_main_menu_action(app: &tauri::AppHandle, mut payload: serde_json::Value) {
     if let Some(obj) = payload.as_object_mut() {
         obj.insert(
             "kind".to_string(),
@@ -1727,6 +1766,16 @@ fn dispatch_pet_menu_action(
     }
     push_pending_action(&PENDING_MAIN_ACTIONS, payload);
     let _ = app.emit_to("main", "pet-pending-action", ());
+}
+
+#[tauri::command]
+fn dispatch_pet_menu_action(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    validate_pet_menu_action_payload(window.label(), &payload)?;
+    enqueue_main_menu_action(&app, payload);
     Ok(())
 }
 
@@ -2355,18 +2404,26 @@ fn spawn_relaunch_process() -> Result<(), String> {
 
 #[tauri::command]
 async fn request_input_monitoring_auth(
+    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<serde_json::Value, String> {
     ensure_authorized_tcc_reset_window(&window)?;
     #[cfg(target_os = "macos")]
     {
-        let status = tauri::async_runtime::spawn_blocking(input::request_input_monitoring_auth)
-            .await
-            .map_err(|e| format!("授权状态检测失败: {e}"))?;
+        let already_trusted =
+            tauri::async_runtime::spawn_blocking(input::prepare_stale_tcc_cleanup_for_auth)
+                .await
+                .map_err(|e| format!("授权状态检测失败: {e}"))?;
+        if !already_trusted {
+            let _ = snow::on_main(&app, |_| input::prompt_listen_event_access_on_main()).await;
+            input::open_privacy_settings();
+        }
+        let status = input::get_input_monitoring_status();
         serde_json::to_value(status).map_err(|e| e.to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = app;
         Ok(get_input_monitoring_status())
     }
 }
@@ -2381,26 +2438,23 @@ fn relaunch_app(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(
 }
 
 #[tauri::command]
-fn open_accessibility_settings(window: tauri::WebviewWindow) -> Result<(), String> {
+async fn open_accessibility_settings(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
     ensure_authorized_perm_window(&window)?;
     #[cfg(target_os = "macos")]
     {
-        std::thread::spawn(|| {
-            input::open_privacy_settings();
-        });
+        if !input::is_trusted() {
+            let _ = snow::on_main(&app, |_| input::prompt_listen_event_access_on_main()).await;
+        }
+        input::open_privacy_settings();
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = app;
         input::open_privacy_settings();
     }
-    Ok(())
-}
-
-#[tauri::command]
-fn reveal_app_in_finder(window: tauri::WebviewWindow) -> Result<(), String> {
-    ensure_authorized_perm_window(&window)?;
-    #[cfg(target_os = "macos")]
-    input::reveal_app_in_finder();
     Ok(())
 }
 
@@ -2424,11 +2478,20 @@ fn set_ignore_cursor(app: tauri::AppHandle, ignore: bool) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn resize_window(window: tauri::Window, scale: f64) -> Result<(), String> {
-    let (w, h) = hit::window_size_for_scale(scale);
+fn resize_window(window: tauri::Window, scale: f64, persist: Option<bool>) -> Result<(), String> {
+    let clamped = scale.clamp(hit::MIN_SCALE, hit::MAX_SCALE);
+    if persist.unwrap_or(false) {
+        save_ui_scale(clamped);
+    }
+    let (w, h) = hit::window_size_for_scale(clamped);
     window
         .set_size(tauri::LogicalSize::new(w, h))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_saved_ui_scale() -> Option<f64> {
+    load_saved_ui_scale()
 }
 
 #[tauri::command]
@@ -2506,6 +2569,8 @@ fn restrict_snow_invokes<R: tauri::Runtime>(
                         )
                 }
                 companion::OVERLAY_LABEL => companion::is_overlay_command_allowed(cmd),
+                garden::OVERLAY_LABEL => garden::is_overlay_command_allowed(cmd),
+                fireworks::OVERLAY_LABEL => fireworks::is_overlay_command_allowed(cmd),
                 _ => true,
             }
         };
@@ -2541,6 +2606,8 @@ pub fn run() {
         .manage(PendingVibeCard::default())
         .manage(Arc::new(snow::SnowState::new()))
         .manage(Arc::new(companion::CompanionState::new()))
+        .manage(Arc::new(garden::GardenState::new()))
+        .manage(Arc::new(fireworks::FireworksState::new()))
         .manage(Arc::new(hd_assets::HdAssetsState::new()))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2587,7 +2654,14 @@ pub fn run() {
             let open_cc = MenuItem::with_id(
                 app,
                 "action:open-menu",
-                "打开控制中心面板",
+                "打开设置中心",
+                true,
+                None::<&str>,
+            )?;
+            let open_decor = MenuItem::with_id(
+                app,
+                "action:open-decor",
+                "✨ 桌面装饰（窗台花园 / 图标烟花 / 飘雪）",
                 true,
                 None::<&str>,
             )?;
@@ -2821,23 +2895,23 @@ pub fn run() {
                 &[&cursor_studio_item, &cursor_restore_item],
             )?;
 
-            let s40 = CheckMenuItem::with_id(app, "scale:0.4", "40%", true, false, None::<&str>)?;
-            let s50 = CheckMenuItem::with_id(app, "scale:0.5", "50%", true, false, None::<&str>)?;
-            let s65 = CheckMenuItem::with_id(app, "scale:0.65", "65%", true, false, None::<&str>)?;
-            let s80 = CheckMenuItem::with_id(app, "scale:0.8", "80%", true, false, None::<&str>)?;
-            let s100 = CheckMenuItem::with_id(app, "scale:1", "100%", true, true, None::<&str>)?;
+            let s25 = CheckMenuItem::with_id(app, "scale:0.25", "25%", true, false, None::<&str>)?;
+            let s35 = CheckMenuItem::with_id(app, "scale:0.35", "35%", true, false, None::<&str>)?;
+            let s45 = CheckMenuItem::with_id(app, "scale:0.45", "45%", true, true, None::<&str>)?;
+            let s55 = CheckMenuItem::with_id(app, "scale:0.55", "55%", true, false, None::<&str>)?;
+            let s75 = CheckMenuItem::with_id(app, "scale:0.75", "75%", true, false, None::<&str>)?;
+            let s100 = CheckMenuItem::with_id(app, "scale:1", "100%", true, false, None::<&str>)?;
             let s125 =
                 CheckMenuItem::with_id(app, "scale:1.25", "125%", true, false, None::<&str>)?;
-            let s150 = CheckMenuItem::with_id(app, "scale:1.5", "150%", true, false, None::<&str>)?;
             let size_sep = PredefinedMenuItem::separator(app)?;
             let recenter =
                 MenuItem::with_id(app, "action:recenter", "回到屏幕右下角", true, None::<&str>)?;
             let size_menu = Submenu::with_items(
                 app,
-                "大小与位置 · 100%",
+                "大小与位置 · 45%",
                 true,
                 &[
-                    &s40, &s50, &s65, &s80, &s100, &s125, &s150, &size_sep, &recenter,
+                    &s25, &s35, &s45, &s55, &s75, &s100, &s125, &size_sep, &recenter,
                 ],
             )?;
             let peek = CheckMenuItem::with_id(
@@ -2942,6 +3016,7 @@ pub fn run() {
                 &[
                     &header,
                     &open_cc,
+                    &open_decor,
                     &sep0,
                     &vibe_card,
                     &widget_menu,
@@ -3105,13 +3180,13 @@ pub fn run() {
                     ("capybara".to_string(), capybara),
                 ],
                 scales: vec![
-                    (0.4, s40),
-                    (0.5, s50),
-                    (0.65, s65),
-                    (0.8, s80),
+                    (0.25, s25),
+                    (0.35, s35),
+                    (0.45, s45),
+                    (0.55, s55),
+                    (0.75, s75),
                     (1.0, s100),
                     (1.25, s125),
-                    (1.5, s150),
                 ],
                 keyboard: kbd,
                 privacy,
@@ -3155,7 +3230,8 @@ pub fn run() {
                     let ay = area.position.y as f64 / f;
                     let aw = area.size.width as f64 / f;
                     let ah = area.size.height as f64 / f;
-                    let s = recommended_scale_for_monitor(aw, ah);
+                    let s = load_saved_ui_scale()
+                        .unwrap_or_else(|| recommended_scale_for_monitor(aw, ah));
                     let (w, h) = hit::window_size_for_scale(s);
                     let _ = win.set_size(tauri::LogicalSize::new(w, h));
                     let _ = win.set_position(tauri::LogicalPosition::new(
@@ -3207,6 +3283,15 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = companion::open_overlay(&comp_app, &comp_state).await {
                         eprintln!("companion startup failed: {err}");
+                    }
+                });
+            }
+            let garden_state = Arc::clone(app.state::<Arc<garden::GardenState>>().inner());
+            if garden_state.saved_enabled() {
+                let garden_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = garden::open_overlay(&garden_app, &garden_state).await {
+                        eprintln!("garden startup failed: {err}");
                     }
                 });
             }
@@ -3273,10 +3358,10 @@ pub fn run() {
             get_input_monitoring_status,
             request_input_monitoring_auth,
             open_accessibility_settings,
-            reveal_app_in_finder,
             relaunch_app,
             set_ignore_cursor,
             resize_window,
+            get_saved_ui_scale,
             start_drag,
             move_window,
             get_shortcut_status,
@@ -3318,6 +3403,11 @@ pub fn run() {
             reveal_path,
             token_stats::get_daily_ai_usage,
             token_stats::get_token_analytics,
+            model_fingerprint::discover_fingerprint_targets,
+            model_fingerprint::detect_local_model_endpoints,
+            model_fingerprint::run_local_agent_fingerprint_probe,
+            model_fingerprint::analyze_pasted_fingerprint_reply,
+            model_fingerprint::run_model_fingerprint_probe,
             open_vibe_card_window,
             get_vibe_card_payload,
             copy_vibe_card_image,
@@ -3409,6 +3499,20 @@ pub fn run() {
             companion::companion_set_skin,
             companion::companion_set_pet_anchor,
             companion::companion_emit_sfx,
+            garden::subscribe_garden_stream,
+            garden::garden_get_state,
+            garden::garden_set_config,
+            garden::garden_set_hover_hit,
+            garden::garden_save_plan,
+            garden::garden_overlay_toggle_santa,
+            garden::garden_overlay_open_settings,
+            garden::garden_action,
+            fireworks::subscribe_fireworks_stream,
+            fireworks::fireworks_get_state,
+            fireworks::fireworks_set_config,
+            fireworks::fireworks_launch,
+            fireworks::fireworks_stop,
+            fireworks::fireworks_notify_ended,
         ]))
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -4163,6 +4267,11 @@ mod tests {
             "companion_set_config",
             "companion_action",
             "switch_pet_skin",
+            "detect_local_model_endpoints",
+            "discover_fingerprint_targets",
+            "run_local_agent_fingerprint_probe",
+            "analyze_pasted_fingerprint_reply",
+            "run_model_fingerprint_probe",
         ] {
             let err = get_ipc_response(
                 &window,
@@ -4184,6 +4293,108 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(err, format!("permission denied: companion-overlay cannot invoke {cmd}"));
+        }
+    }
+
+    #[test]
+    fn garden_overlay_cannot_invoke_sensitive_or_snow_commands() {
+        use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+        let app = mock_builder()
+            .invoke_handler(restrict_snow_invokes(|_| {
+                panic!("disallowed garden-overlay invoke reached dispatcher")
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, garden::OVERLAY_LABEL, WebviewUrl::default())
+            .build()
+            .unwrap();
+        for cmd in [
+            "read_clipboard_text",
+            "quit_app",
+            "snow_get_state",
+            "companion_set_config",
+            "garden_set_config",
+            "garden_action",
+            "switch_pet_skin",
+            "detect_local_model_endpoints",
+            "discover_fingerprint_targets",
+            "run_local_agent_fingerprint_probe",
+            "analyze_pasted_fingerprint_reply",
+            "run_model_fingerprint_probe",
+        ] {
+            let err = get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: serde_json::json!({}).into(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err, format!("permission denied: garden-overlay cannot invoke {cmd}"));
+        }
+    }
+
+    #[test]
+    fn fireworks_overlay_cannot_invoke_sensitive_or_control_commands() {
+        use tauri::test::{get_ipc_response, mock_builder, INVOKE_KEY};
+        let app = mock_builder()
+            .invoke_handler(restrict_snow_invokes(|_| {
+                panic!("disallowed fireworks-overlay invoke reached dispatcher")
+            }))
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let window =
+            WebviewWindowBuilder::new(&app, fireworks::OVERLAY_LABEL, WebviewUrl::default())
+                .build()
+                .unwrap();
+        for cmd in [
+            "read_clipboard_text",
+            "quit_app",
+            "fireworks_launch",
+            "fireworks_set_config",
+            "fireworks_stop",
+            "garden_set_config",
+            "switch_pet_skin",
+            "detect_local_model_endpoints",
+            "discover_fingerprint_targets",
+            "run_local_agent_fingerprint_probe",
+            "analyze_pasted_fingerprint_reply",
+            "run_model_fingerprint_probe",
+        ] {
+            let err = get_ipc_response(
+                &window,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
+                    body: serde_json::json!({}).into(),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                format!("permission denied: fireworks-overlay cannot invoke {cmd}")
+            );
         }
     }
 

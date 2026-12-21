@@ -1383,6 +1383,7 @@ pub fn spawn(app: AppHandle) {
             if let Some((edge, button, left_down)) = kind.button_edge() {
                 crate::snow::on_global_pointer(&mouse_app, &mouse_bridge, kind, x, y, trail);
                 crate::companion::on_global_pointer(&mouse_app, x, y);
+                crate::garden::on_global_pointer(&mouse_app, x, y);
                 // 按下或抬起前都先按当前坐标刷新穿透状态，避免快速甩鼠标后左/右键点空穿透
                 match left_down {
                     Some(true) => {
@@ -1404,6 +1405,7 @@ pub fn spawn(app: AppHandle) {
                 let (lx, ly) = crate::hit::update_physical(&mouse_app, x, y);
                 crate::snow::on_global_pointer(&mouse_app, &mouse_bridge, kind, x, y, trail);
                 crate::companion::on_global_pointer(&mouse_app, x, y);
+                crate::garden::on_global_pointer(&mouse_app, x, y);
                 let _ = mouse_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                 mouse_bridge.broadcast_pointer(lx, ly);
             }
@@ -1470,6 +1472,8 @@ pub fn spawn(app: AppHandle) {
                     if down && vk == 0x1B {
                         crate::snow::on_global_escape(&key_app);
                         crate::companion::on_global_escape(&key_app);
+                        crate::garden::on_global_escape(&key_app);
+                        crate::fireworks::on_global_escape(&key_app);
                     }
                     let gen = key_bridge.shield_generation();
                     if gen != last_shield_gen {
@@ -1593,6 +1597,7 @@ pub fn spawn(app: AppHandle) {
                     let (lx, ly) = crate::hit::update_physical(&fallback_app, px as f64, py as f64);
                     crate::snow::on_global_pointer(&fallback_app, &fallback_bridge, kind, f64::from(px), f64::from(py), stamp);
                     crate::companion::on_global_pointer(&fallback_app, f64::from(px), f64::from(py));
+                    crate::garden::on_global_pointer(&fallback_app, f64::from(px), f64::from(py));
                     let _ =
                         fallback_app.emit("pet-pointer", serde_json::json!({ "x": lx, "y": ly }));
                     fallback_bridge.broadcast_pointer(lx, ly);

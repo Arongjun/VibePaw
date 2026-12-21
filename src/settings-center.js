@@ -46,14 +46,13 @@ const DEFAULT_UI_PREFS = Object.freeze({
 });
 
 const TABS = [
-  { id: "appearance", label: "外观与角色", emoji: "🖼", icon: "ic_set.png", desc: "角色切换、桌面大小、出场动画与窗口外观" },
-  { id: "actions", label: "动作与交互", emoji: "🐾", icon: "ic_act.png", desc: "智能键盘、萌趣动作试玩与互动保护" },
-  { id: "buddies", label: "桌面小跟班", emoji: "🫧", icon: "ic_hx.png", desc: "全角色通用小跟班数量、外观与满屏玩法" },
-  { id: "tools", label: "实用工具", emoji: "☁️", icon: "ic_cloud.png", desc: "头顶云朵提醒、下班倒计时、随手记与 AI 陪伴" },
-  { id: "tokens", label: "Token 账单", emoji: "📊", icon: "ic_cloud.png", desc: "今日与近 7 日 AI Token 分类消耗记录、按引擎/模型汇总与战报分享" },
-  { id: "audio", label: "声音与性能", emoji: "🔊", icon: "ic_sing.png", desc: "机械键盘音包试听、高刷帧率与看剧免打扰" },
-  { id: "workshop", label: "工坊与拓展", emoji: "🎨", icon: "ic_more.png", desc: "3D 创意工坊、指针美化、冬日飘雪与直播/Agent 桥接" },
-  { id: "system", label: "系统与关于", emoji: "⚙️", icon: "ic_set.png", desc: "开机自启、输入监控权限与版本检查" },
+  { id: "appearance", group: "桌宠本体", label: "角色与外观", emoji: "🐾", icon: "ic_set.png", desc: "角色画廊、桌宠大小、出场动画与 3D 工坊导入" },
+  { id: "actions", group: "桌宠本体", label: "交互与音效", emoji: "⌨️", icon: "ic_act.png", desc: "智能键盘、6 套机械键盘音包、萌趣动作与互动保护" },
+  { id: "buddies", group: "桌面玩法", label: "桌面小跟班", emoji: "🫧", icon: "ic_hx.png", desc: "满屏小黑球 / 橘子 / 奶豆数量、外观与弹弓叠叠乐" },
+  { id: "decor", group: "桌面玩法", label: "桌面装饰", emoji: "🌱", icon: "ic_act.png", desc: "窗口种草、软件图标烟花秀、冬日飘雪与动态指针" },
+  { id: "ai", group: "AI 与效率", label: "AI 陪伴与账单", emoji: "🤖", icon: "ic_cloud.png", desc: "AI 编程进度提醒、按模型折算美元账单、模型速率与指纹检测" },
+  { id: "tools", group: "AI 与效率", label: "提醒与随手记", emoji: "☁️", icon: "ic_cloud.png", desc: "头顶云朵提醒、下班倒计时、头顶待办与随手记" },
+  { id: "system", group: "偏好与系统", label: "系统与偏好", emoji: "⚙️", icon: "ic_set.png", desc: "高刷免打扰、权限自启、窗口外观主题与直播/Agent 桥接" },
 ];
 
 const SKIN_EMOJIS = {
@@ -91,12 +90,44 @@ const toastEl = document.getElementById("sc-toast");
 const wpFileInput = document.getElementById("sc-wp-file");
 
 let activeTab = "appearance";
+let decorSubTab = "garden"; // "garden" | "fireworks" | "snow" | "cursor"
+let aiSubTab = "monitor"; // "monitor" | "tokens" | "fingerprint"
+let systemSubTab = "general"; // "general" | "visual" | "about"
 let skinFilter = "all";
 let sampleCloudId = "offwork";
 let tokenScope = "today"; // "today" | "week"
 let admireMode = false;
 let toastTimer = 0;
 let state = {};
+
+// 模型指纹检测实验室纯内存状态（默认免密钥直测本机 Agent；API Key 仅高级中转模式驻留内存，绝不落盘）
+const fpLab = {
+  mode: "agent", // "agent" | "paste" | "api"
+  // 模式 1：本机 Agent 免密钥直测
+  agents: [],
+  selectedAgentId: "",
+  agentModel: "",
+  // 模式 2：粘贴任意对话窗口回复离线分析
+  promptTemplate: "",
+  pasteDeclaredModel: "",
+  pasteSource: "Antigravity / 桌面对话窗口",
+  pasteReply: "",
+  // 模式 3：第三方中转 / 自定义 API（高级）
+  protocol: "auto", // "auto" | "anthropic" | "openai"
+  baseUrl: "https://api.anthropic.com",
+  model: "claude-sonnet-4-6",
+  apiKey: "",
+  localSource: "", // "" | "claude" | "codex" | "ollama"
+  localKeyHint: "",
+  localHasKey: false,
+  endpoints: [],
+  // 公共状态
+  discovering: false,
+  discoveredOnce: false,
+  running: false,
+  report: null,
+  error: "",
+};
 let hdStatus = {
   packId: "xiaohei-hd-v1",
   state: "idle",
@@ -387,13 +418,21 @@ function cycleWallpaper(dir) {
   uiPrefs.wallpaperId = ids[nextIdx];
   saveUiPrefs();
   applyUiVisuals();
-  if (activeTab === "appearance") renderContent();
+  if (activeTab === "system" && systemSubTab === "visual") renderContent();
 }
 
 function renderSidebar() {
   const aiCount = Number(state.aiCount || 0);
+  const decorActive = Boolean(
+    state.gardenConfig?.enabled || state.snowEnabled || state.fireworks?.playing,
+  );
   const frag = document.createDocumentFragment();
+  let lastGroup = "";
   for (const tab of TABS) {
+    if (tab.group && tab.group !== lastGroup) {
+      lastGroup = tab.group;
+      frag.append(el("div", { class: "sc-nav-group", text: tab.group }));
+    }
     const isAct = tab.id === activeTab;
     const item = el(
       "button",
@@ -404,7 +443,10 @@ function renderSidebar() {
         "aria-selected": String(isAct),
         onClick: () => {
           activeTab = tab.id;
-          if (tab.id === "tokens") dispatchAction({ act: "refresh-token-analytics" });
+          if (tab.id === "ai") {
+            dispatchAction({ act: "refresh-token-analytics" });
+            if (aiSubTab === "fingerprint" && !fpLab.discoveredOnce) refreshLocalEndpoints(false);
+          }
           renderAll();
           document.getElementById("sc-scroll")?.scrollTo({ top: 0, behavior: "instant" });
         },
@@ -412,9 +454,11 @@ function renderSidebar() {
       [
         el("span", { class: "sc-nav-ico", text: tab.emoji }),
         el("span", { text: tab.label }),
-        tab.id === "tools" && aiCount > 0
+        tab.id === "ai" && aiCount > 0
           ? el("span", { class: "sc-nav-pill-count", text: String(aiCount) })
-          : null,
+          : tab.id === "decor" && decorActive
+            ? el("span", { class: "sc-nav-dot", "aria-label": "已开启桌面装饰" })
+            : null,
       ],
     );
     frag.append(item);
@@ -425,7 +469,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.0.1"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.1.0"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -433,7 +477,7 @@ function renderSidebar() {
 function renderAppearanceTab() {
   const curSkin = state.skin || "xiaohei2d";
   const activeCustomId = state.activeCustomPetId || "";
-  const scalePct = Math.round((Number(state.scale) || 0.8) * 100);
+  const scalePct = Math.round((Number(state.scale) || 0.45) * 100);
   const entranceMode = state.entranceMode || "swim";
 
   const filteredSkins = SKINS.filter((s) => {
@@ -527,10 +571,10 @@ function renderAppearanceTab() {
   const scaleSlider = el("input", {
     type: "range",
     class: "sc-range",
-    min: "40",
+    min: "20",
     max: "150",
     step: "5",
-    value: String(Math.max(40, Math.min(150, scalePct))),
+    value: String(Math.max(20, Math.min(150, scalePct))),
     onInput: (e) => {
       const pct = Number(e.target.value);
       scaleBadge.textContent = `${pct}%`;
@@ -560,9 +604,9 @@ function renderAppearanceTab() {
         ]),
         makeSeg(
           [
-            { value: 75, label: "小 75%" },
-            { value: 100, label: "标准 100%" },
-            { value: 125, label: "大 125%" },
+            { value: 30, label: "迷你 30%" },
+            { value: 45, label: "舒适 45%" },
+            { value: 65, label: "标准 65%" },
           ],
           scalePct,
           (pct) => {
@@ -639,6 +683,10 @@ function renderAppearanceTab() {
     ],
   });
 
+  return [skinCard, sizeEntranceCard, buildWorkshopImportCard()];
+}
+
+function buildWindowVisualCard() {
   const alphaValEl = el("span", { class: "sc-badge", text: `${uiPrefs.cardAlpha}%` });
   const blurValEl = el("span", { class: "sc-badge", text: `${Math.round((uiPrefs.cardBlur / 24) * 100)}%` });
   const brightValEl = el("span", { class: "sc-badge", text: `${uiPrefs.wpBright}%` });
@@ -813,7 +861,7 @@ function renderAppearanceTab() {
     ],
   });
 
-  return [skinCard, sizeEntranceCard, windowVisualCard];
+  return windowVisualCard;
 }
 
 function getWatchDndMode() {
@@ -1005,7 +1053,7 @@ function renderActionsTab() {
     ],
   });
 
-  return [kbdCard, actCard, guardCard];
+  return [kbdCard, buildSfxPackCard(), actCard, guardCard];
 }
 
 /* ── Tab 3: 桌面小跟班 ─────────────────────────────────────── */
@@ -1135,7 +1183,7 @@ function renderBuddiesTab() {
   return [mainCard, tricksCard];
 }
 
-/* ── Tab 4: 实用工具（图二致敬与美化：头顶提醒 + 下班倒计时 + 休息提醒 + 随手记 + AI 陪伴） ── */
+/* ── Tab 6: 提醒与随手记（头顶云朵提醒 + 下班倒计时 + 休息提醒 + 随手记） ── */
 function syncCloudToMain() {
   dispatchAction({ act: "reminder-sync" });
 }
@@ -1654,12 +1702,15 @@ function renderToolsTab() {
     ],
   });
 
-  // 3. AI 陪伴与桌面战况小组件
+  return [cloudCard, notesCard];
+}
+
+function buildAiMonitorCard() {
   const toggles = state.toggles || {};
   const enc = state.encourage || { mode: "gentle", breakReminder: true };
   const aiTools = Array.isArray(state.aiTools) ? state.aiTools : [];
 
-  const aiCard = makeCard({
+  return makeCard({
     icon: "🤖",
     title: "AI 编程陪伴与桌面数据小组件",
     sub: "实时监控 Claude Code / Codex / Cursor / Antigravity 等 12 款 AI 工具进度，并在完成时欢呼提醒",
@@ -1776,10 +1827,22 @@ function renderToolsTab() {
           el("button", {
             type: "button",
             class: "sc-btn",
-            text: "🧾 Token 分类账单",
+            text: "🧾 Token 费用与速率",
             onClick: () => {
-              activeTab = "tokens";
+              activeTab = "ai";
+              aiSubTab = "tokens";
               dispatchAction({ act: "refresh-token-analytics" });
+              renderAll();
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "sc-btn",
+            text: "🔬 模型指纹检测",
+            onClick: () => {
+              activeTab = "ai";
+              aiSubTab = "fingerprint";
+              refreshLocalEndpoints(false);
               renderAll();
             },
           }),
@@ -1791,11 +1854,37 @@ function renderToolsTab() {
       ]),
     ],
   });
-
-  return [cloudCard, notesCard, aiCard];
 }
 
-/* ── Tab 5: Token 消耗分类账单与汇总 ──────────────────────── */
+function renderAiTab() {
+  const switcher = makeCard({
+    icon: "🤖",
+    title: "AI 编程陪伴、模型账单与指纹实验室",
+    sub: "AI 进度提醒、按具体模型折算 $ 账单与实测速率、本地一键模型指纹测绘",
+    right: makeSeg(
+      [
+        { value: "monitor", label: "🤖 监测与组件" },
+        { value: "tokens", label: "📊 Token 账单" },
+        { value: "fingerprint", label: "🔬 模型指纹检测" },
+      ],
+      aiSubTab,
+      (next) => {
+        aiSubTab = next;
+        if (next === "tokens") dispatchAction({ act: "refresh-token-analytics" });
+        if (next === "fingerprint" && !fpLab.discoveredOnce) refreshLocalEndpoints(false);
+        renderContent();
+      },
+    ),
+    body: [],
+  });
+  let bodyCards;
+  if (aiSubTab === "tokens") bodyCards = renderTokensTab();
+  else if (aiSubTab === "fingerprint") bodyCards = renderFingerprintTab();
+  else bodyCards = [buildAiMonitorCard()];
+  return [switcher, ...bodyCards];
+}
+
+/* ── Tab 5: Token 消耗分类账单、按模型折算 $ 与实测速率 ───────── */
 const TOKEN_TOOL_COLORS = {
   antigravity: "#2d8a62",
   claude: "#c86d4f",
@@ -1804,6 +1893,8 @@ const TOKEN_TOOL_COLORS = {
   grok: "#b87638",
   cursor: "#7c68b8",
 };
+
+const USD_TO_CNY_REF = 7.2;
 
 function fmtTok(n) {
   const v = Math.max(0, Number(n) || 0);
@@ -1814,12 +1905,32 @@ function fmtTok(n) {
   return String(Math.round(v));
 }
 
-function fmtEstUsd(input, cache, output) {
-  const usd = (Math.max(0, input) * 3 + Math.max(0, cache) * 0.3 + Math.max(0, output) * 15) / 1_000_000;
+function fmtUsdAmount(usdVal) {
+  const usd = Math.max(0, Number(usdVal) || 0);
   if (usd >= 100) return `$${Math.round(usd)}`;
-  if (usd >= 10) return `$${usd.toFixed(1)}`;
+  if (usd >= 10) return `$${usd.toFixed(2)}`;
   if (usd >= 0.01) return `$${usd.toFixed(2)}`;
-  return usd > 0 ? `$${usd.toFixed(3)}` : "$0";
+  if (usd >= 0.0005) return `$${usd.toFixed(4)}`;
+  return usd > 0 ? "<$0.001" : "$0";
+}
+
+function fmtCnyApprox(usdVal) {
+  const cny = Math.max(0, Number(usdVal) || 0) * USD_TO_CNY_REF;
+  if (cny >= 100) return `≈ ¥${Math.round(cny)}`;
+  if (cny >= 1) return `≈ ¥${cny.toFixed(1)}`;
+  if (cny >= 0.01) return `≈ ¥${cny.toFixed(2)}`;
+  return cny > 0 ? "≈ ¥0.01" : "≈ ¥0";
+}
+
+function fmtPricePerM(val) {
+  const v = Number(val) || 0;
+  if (v === 0) return "$0";
+  if (Number.isInteger(v)) return `$${v}`;
+  return v >= 1 ? `$${Number(v.toFixed(2))}` : `$${Number(v.toFixed(3))}`;
+}
+
+function fmtEstUsdFallback(input, cache, output) {
+  return (Math.max(0, input) * 3 + Math.max(0, cache) * 0.3 + Math.max(0, output) * 15) / 1_000_000;
 }
 
 function fmtTurnTime(tsMs) {
@@ -1845,18 +1956,25 @@ function renderTokensTab() {
   const daily = Array.isArray(data?.daily) ? data.daily : [];
   const recent = Array.isArray(data?.recent_turns) ? data.recent_turns : [];
 
+  const exactUsd = typeof report?.est_cost_usd === "number"
+    ? report.est_cost_usd
+    : fmtEstUsdFallback(inp, cache, out);
+  const cacheSavedUsd = Number(report?.cache_saved_usd) || 0;
+  const avgTps = typeof report?.avg_tps === "number" && report.avg_tps > 0 ? report.avg_tps : null;
+  const peakTps = typeof report?.peak_tps === "number" && report.peak_tps > 0 ? report.peak_tps : null;
+  const speedSamples = Number(report?.speed_samples) || 0;
+
   const inPct = total > 0 ? Math.round((inp / total) * 100) : 0;
   const cachePct = total > 0 ? Math.round((cache / total) * 100) : 0;
   const outPct = total > 0 ? Math.max(out > 0 ? 1 : 0, 100 - inPct - cachePct) : 0;
-  const estUsd = fmtEstUsd(inp, cache, out);
   const estWords = out > 0 ? Math.round(out * 0.8) : 0;
   const wordsLabel = estWords >= 10_000 ? `约 ${(estWords / 10_000).toFixed(1)} 万字` : estWords > 0 ? `约 ${estWords.toLocaleString()} 字` : "0 字";
 
   const summaryCard = makeCard({
     icon: "📊",
-    title: tokenScope === "week" ? `近 ${data?.days || 7} 日 AI Token 分类汇总` : "今日 AI Token 分类汇总",
+    title: tokenScope === "week" ? `近 ${data?.days || 7} 日 AI Token 费用与速率汇总` : "今日 AI Token 费用与速率汇总",
     sub: data
-      ? `100% 本地扫描 Antigravity / Claude Code / Codex / Orca / Grok CLI 日志，零上传 · 活跃 ${data.active_days || 0} 天`
+      ? `按各具体模型 API 公开单价精准折算 · 纯本地扫描零上传 · 活跃 ${data.active_days || 0} 天`
       : "正在汇总本机 AI 对话日志…",
     right: el("div", { style: { display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" } }, [
       makeSeg(
@@ -1876,7 +1994,7 @@ function renderTokensTab() {
         text: "🔄 刷新",
         onClick: () => {
           dispatchAction({ act: "refresh-token-analytics" });
-          showToast("正在重新扫描本机 Token 消耗日志…");
+          showToast("正在重新扫描本机 Token 费用与速率日志…");
         },
       }),
       el("button", {
@@ -1889,19 +2007,32 @@ function renderTokensTab() {
     body: [
       el("div", { class: "sc-tok-kpi-grid" }, [
         el("div", { class: "sc-tok-kpi is-primary" }, [
+          el("span", { class: "sc-tok-kpi-label", text: "按模型折算费用" }),
+          el("strong", { class: "sc-tok-kpi-val", text: fmtUsdAmount(exactUsd) }),
+          el("span", {
+            class: "sc-tok-kpi-sub",
+            text: cacheSavedUsd >= 0.001
+              ? `${fmtCnyApprox(exactUsd)} · 缓存省 ${fmtUsdAmount(cacheSavedUsd)}`
+              : `${fmtCnyApprox(exactUsd)} · 按模型官方单价`,
+          }),
+        ]),
+        el("div", { class: "sc-tok-kpi" }, [
           el("span", { class: "sc-tok-kpi-label", text: "总消耗 Token" }),
-          el("strong", { class: "sc-tok-kpi-val", text: fmtTok(total) }),
-          el("span", { class: "sc-tok-kpi-sub", text: `${turns} 次模型调用 · 估 ${estUsd}` }),
+          el("strong", { class: "sc-tok-kpi-val is-in", text: fmtTok(total) }),
+          el("span", { class: "sc-tok-kpi-sub", text: `${turns} 次调用 · 缓存命中 ${cachePct}%` }),
         ]),
         el("div", { class: "sc-tok-kpi" }, [
-          el("span", { class: "sc-tok-kpi-label", text: "新增输入 (Input)" }),
-          el("strong", { class: "sc-tok-kpi-val is-in", text: fmtTok(inp) }),
-          el("span", { class: "sc-tok-kpi-sub", text: `占比 ${inPct}% · 新发送上下文` }),
-        ]),
-        el("div", { class: "sc-tok-kpi" }, [
-          el("span", { class: "sc-tok-kpi-label", text: "缓存复用 (Cache)" }),
-          el("strong", { class: "sc-tok-kpi-val is-cache", text: fmtTok(cache) }),
-          el("span", { class: "sc-tok-kpi-sub", text: `命中率 ${cachePct}% · 省去重复计费` }),
+          el("span", { class: "sc-tok-kpi-label", text: "模型平均速率" }),
+          el("strong", {
+            class: "sc-tok-kpi-val is-cache",
+            text: avgTps ? `${avgTps.toFixed(1)} tok/s` : "待采样",
+          }),
+          el("span", {
+            class: "sc-tok-kpi-sub",
+            text: peakTps
+              ? `峰值 ${peakTps.toFixed(1)} tok/s · ${speedSamples} 轮实测`
+              : "产生带耗时的模型响应后自动统计",
+          }),
         ]),
         el("div", { class: "sc-tok-kpi" }, [
           el("span", { class: "sc-tok-kpi-label", text: "模型输出 (Output)" }),
@@ -1909,26 +2040,40 @@ function renderTokensTab() {
           el("span", { class: "sc-tok-kpi-sub", text: `占比 ${outPct}% · ${wordsLabel}` }),
         ]),
       ]),
-      // 三分类比例进度条
+      // 三分类比例进度条 + 清晰图例
       el("div", { class: "sc-tok-split-wrap" }, [
         el("div", { class: "sc-tok-split-bar" }, total > 0
           ? [
               inp > 0 ? el("span", { class: "sc-tok-seg is-in", style: { width: `${Math.max(2, (inp / total) * 100)}%` }, title: `新增输入 ${fmtTok(inp)} (${inPct}%)` }) : null,
-              cache > 0 ? el("span", { class: "sc-tok-seg is-cache", style: { width: `${Math.max(2, (cache / total) * 100)}%` }, title: `缓存读取 ${fmtTok(cache)} (${cachePct}%)` }) : null,
+              cache > 0 ? el("span", { class: "sc-tok-seg is-cache", style: { width: `${Math.max(2, (cache / total) * 100)}%` }, title: `缓存复用 ${fmtTok(cache)} (${cachePct}%)` }) : null,
               out > 0 ? el("span", { class: "sc-tok-seg is-out", style: { width: `${Math.max(2, (out / total) * 100)}%` }, title: `模型输出 ${fmtTok(out)} (${outPct}%)` }) : null,
             ]
           : el("span", { class: "sc-tok-seg-empty" })),
-        el("div", { class: "sc-tok-note", text: "口径说明：桌宠顶部气泡的「上轮 X tok / tok/s」统计的是该轮模型输出（含深度思考）与真实生成速率；本账单与战报分享图完整拆分为新增输入、缓存复用与模型输出三项。" }),
+        el("div", { class: "sc-tok-legend-row" }, [
+          el("span", { class: "sc-tok-legend-item" }, [
+            el("i", { class: "sc-tok-dot is-in" }),
+            document.createTextNode(`新增输入 ${fmtTok(inp)} (${inPct}%)`),
+          ]),
+          el("span", { class: "sc-tok-legend-item" }, [
+            el("i", { class: "sc-tok-dot is-cache" }),
+            document.createTextNode(`缓存复用 ${fmtTok(cache)} (${cachePct}%)`),
+          ]),
+          el("span", { class: "sc-tok-legend-item" }, [
+            el("i", { class: "sc-tok-dot is-out" }),
+            document.createTextNode(`模型输出 ${fmtTok(out)} (${outPct}%)`),
+          ]),
+        ]),
+        el("div", { class: "sc-tok-note", text: "计价口径：按各模型公开 API 单价（Claude Opus/Sonnet/Haiku、GPT-6/5/Codex/4o、Gemini Pro/Flash、DeepSeek、Grok、Qwen/Kimi/GLM 等）分别计算输入、缓存读/写与输出美元成本，并按 1 USD ≈ 7.2 CNY 给出人民币参考；订阅制工具（如 Pro/Max）此金额代表等效 API 算力价值。" }),
       ]),
     ],
   });
 
-  // 近 7 日趋势柱状图
+  // 近 7 日趋势柱状图（含每日美元消耗）
   const maxDayTotal = Math.max(1, ...daily.map((d) => Number(d.total_tokens) || 0));
   const chartCard = makeCard({
     icon: "📈",
-    title: "近 7 日消耗趋势（按日汇总）",
-    sub: "柱高按当日总 Token 比例缩放，悬停可查看输入 / 缓存 / 输出与主力工具明细",
+    title: "近 7 日消耗与费用趋势（按日汇总）",
+    sub: "柱高按当日总 Token 比例缩放，顶部展示总 Token 与等效美元，悬停可查看均速与明细",
     body: daily.length
       ? el(
           "div",
@@ -1938,12 +2083,15 @@ function renderTokensTab() {
             const dIn = Number(d.input_tokens) || 0;
             const dCache = Number(d.cache_tokens) || 0;
             const dOut = Number(d.output_tokens) || 0;
+            const dUsd = Number(d.est_cost_usd) || 0;
+            const dTps = typeof d.avg_tps === "number" && d.avg_tps > 0 ? d.avg_tps : null;
             const hPct = dTot > 0 ? Math.max(8, Math.round((dTot / maxDayTotal) * 100)) : 3;
             const isToday = idx === daily.length - 1;
             const shortDate = String(d.date || "").slice(5);
-            const tip = `${d.date}\n总计 ${fmtTok(dTot)}（${d.turns || 0} 次调用）\n新增输入 ${fmtTok(dIn)} · 缓存 ${fmtTok(dCache)} · 输出 ${fmtTok(dOut)}${d.top_tool ? `\n主力：${d.top_tool}` : ""}`;
+            const tip = `${d.date}\n总计 ${fmtTok(dTot)}（${d.turns || 0} 次调用）\n等效费用 ${fmtUsdAmount(dUsd)} (${fmtCnyApprox(dUsd)})${dTps ? `\n实测均速 ${dTps.toFixed(1)} tok/s` : ""}\n新增输入 ${fmtTok(dIn)} · 缓存 ${fmtTok(dCache)} · 输出 ${fmtTok(dOut)}${d.top_tool ? `\n主力：${d.top_tool}` : ""}`;
             return el("div", { class: `sc-tok-col${isToday ? " is-today" : ""}`, title: tip }, [
               el("span", { class: "sc-tok-col-val", text: dTot > 0 ? fmtTok(dTot) : "0" }),
+              el("span", { class: "sc-tok-col-usd", text: dUsd >= 0.005 ? fmtUsdAmount(dUsd) : "" }),
               el("div", { class: "sc-tok-col-track" }, [
                 el("div", { class: "sc-tok-col-bar", style: { height: `${hPct}%` } }, dTot > 0
                   ? [
@@ -1960,11 +2108,11 @@ function renderTokensTab() {
       : el("div", { class: "sc-row-desc", text: "暂无最近 7 天本地 AI 消耗记录，开始任意 AI 对话后点击右上角刷新即可查看。" }),
   });
 
-  // 按引擎 & 按模型分类双栏汇总
+  // 按引擎 & 按模型分类双栏汇总（展示每个模型的单价、$ 费用与实测 tok/s）
   const breakdownCard = makeCard({
     icon: "🗂",
-    title: "按引擎与模型分类记录",
-    sub: tokenScope === "week" ? "展示近 7 日各 AI 助手与具体模型的分类消耗" : "展示今日各 AI 助手与具体模型的分类消耗",
+    title: "按引擎与模型分类（美元成本 · 实测速率）",
+    sub: tokenScope === "week" ? "展示近 7 日各 AI 助手与具体模型的花费、单价档位与实测生成速率" : "展示今日各 AI 助手与具体模型的花费、单价档位与实测生成速率",
     body: el("div", { class: "sc-two-col" }, [
       el("div", { class: "sc-subcard" }, [
         el("strong", { style: { "font-size": "13px" }, text: "按 AI 助手分类" }),
@@ -1975,6 +2123,9 @@ function renderTokensTab() {
               tools.map((t) => {
                 const pct = total > 0 ? Math.max(1, Math.round((t.total_tokens / total) * 100)) : 0;
                 const col = TOKEN_TOOL_COLORS[t.id] || "#2d8a62";
+                const tUsd = Number(t.est_cost_usd) || 0;
+                const tAvg = typeof t.avg_tps === "number" && t.avg_tps > 0 ? t.avg_tps : null;
+                const tPeak = typeof t.peak_tps === "number" && t.peak_tps > 0 ? t.peak_tps : null;
                 return el("div", { class: "sc-tok-row" }, [
                   el("div", { class: "sc-tok-row-head" }, [
                     el("span", { class: "sc-tok-row-name" }, [
@@ -1982,40 +2133,80 @@ function renderTokensTab() {
                       document.createTextNode(t.name || t.id),
                       el("span", { class: "sc-tok-pill-mini", text: `${t.turns || 0} 次` }),
                     ]),
-                    el("strong", { class: "sc-tok-row-total", text: `${fmtTok(t.total_tokens)} (${pct}%)` }),
+                    el("span", { class: "sc-tok-row-right" }, [
+                      el("span", { class: "sc-tok-cost-pill", text: fmtUsdAmount(tUsd), title: `${fmtUsdAmount(tUsd)} (${fmtCnyApprox(tUsd)})` }),
+                      el("strong", { class: "sc-tok-row-total", text: `${fmtTok(t.total_tokens)} (${pct}%)` }),
+                    ]),
                   ]),
                   el("div", { class: "sc-tok-mini-track" }, [
                     el("span", { class: "sc-tok-mini-fill", style: { width: `${pct}%`, background: col } }),
                   ]),
-                  el("div", {
-                    class: "sc-tok-row-meta",
-                    text: `入 ${fmtTok(t.input_tokens)} · 缓 ${fmtTok(t.cache_tokens)} · 出 ${fmtTok(t.output_tokens)}`,
-                  }),
+                  el("div", { class: "sc-tok-row-meta-flex" }, [
+                    el("span", {
+                      class: "sc-tok-row-meta",
+                      text: `入 ${fmtTok(t.input_tokens)} · 缓 ${fmtTok(t.cache_tokens)} · 出 ${fmtTok(t.output_tokens)}`,
+                    }),
+                    tAvg
+                      ? el("span", {
+                          class: "sc-tok-speed-pill",
+                          text: tPeak && tPeak > tAvg + 1 ? `⚡ 均 ${tAvg.toFixed(1)} · 峰 ${tPeak.toFixed(1)} tok/s` : `⚡ ${tAvg.toFixed(1)} tok/s`,
+                        })
+                      : null,
+                  ]),
                 ]);
               }),
             )
           : el("div", { class: "sc-row-desc", text: "当前时间范围内暂无记录" }),
       ]),
       el("div", { class: "sc-subcard" }, [
-        el("strong", { style: { "font-size": "13px" }, text: "按模型分类" }),
+        el("strong", { style: { "font-size": "13px" }, text: "按具体模型分类（单价 · 费用 · 速率）" }),
         models.length
           ? el(
               "div",
               { class: "sc-tok-rows" },
-              models.slice(0, 8).map((m) => {
-                const pct = total > 0 ? Math.max(1, Math.round((m.total_tokens / total) * 100)) : 0;
+              models.slice(0, 10).map((m) => {
                 const col = TOKEN_TOOL_COLORS[m.tool_id] || "#3b82a6";
-                return el("div", { class: "sc-tok-row" }, [
+                const mUsd = Number(m.est_cost_usd) || 0;
+                const mSaved = Number(m.cache_saved_usd) || 0;
+                const mAvg = typeof m.avg_tps === "number" && m.avg_tps > 0 ? m.avg_tps : null;
+                const mPeak = typeof m.peak_tps === "number" && m.peak_tps > 0 ? m.peak_tps : null;
+                const pIn = Number(m.price_input_per_m) || 0;
+                const pCache = Number(m.price_cache_per_m) || 0;
+                const pOut = Number(m.price_output_per_m) || 0;
+                const rateText = pIn === 0 && pOut === 0
+                  ? "本地免费"
+                  : `${m.price_matched ? "" : "参考 "}${fmtPricePerM(pIn)}/${fmtPricePerM(pOut)} /M`;
+                const rateTip = `${m.price_label || "参考单价"}：输入 ${fmtPricePerM(pIn)}/M · 缓存读 ${fmtPricePerM(pCache)}/M · 输出 ${fmtPricePerM(pOut)}/M`;
+                return el("div", { class: "sc-tok-row sc-tok-model-row" }, [
                   el("div", { class: "sc-tok-row-head" }, [
-                    el("span", { class: "sc-tok-row-name", title: m.model }, [
+                    el("span", { class: "sc-tok-row-name", title: `${m.model} (${m.tool_name})` }, [
                       el("i", { class: "sc-tok-dot", style: { background: col } }),
                       el("span", { class: "sc-tok-model-name", text: m.model }),
                     ]),
-                    el("strong", { class: "sc-tok-row-total", text: `${fmtTok(m.total_tokens)} (${pct}%)` }),
+                    el("span", { class: "sc-tok-row-right" }, [
+                      el("span", {
+                        class: "sc-tok-cost-pill is-strong",
+                        text: fmtUsdAmount(mUsd),
+                        title: `${fmtUsdAmount(mUsd)} (${fmtCnyApprox(mUsd)})${mSaved >= 0.001 ? ` · 缓存省 ${fmtUsdAmount(mSaved)}` : ""}`,
+                      }),
+                      el("strong", { class: "sc-tok-row-total", text: fmtTok(m.total_tokens) }),
+                    ]),
+                  ]),
+                  el("div", { class: "sc-tok-chip-line" }, [
+                    el("span", { class: `sc-tok-rate-pill${m.price_matched ? "" : " is-fallback"}`, text: rateText, title: rateTip }),
+                    mAvg
+                      ? el("span", {
+                          class: "sc-tok-speed-pill",
+                          text: mPeak && mPeak > mAvg + 1
+                            ? `⚡ 均 ${mAvg.toFixed(1)} · 峰 ${mPeak.toFixed(1)} tok/s`
+                            : `⚡ 均 ${mAvg.toFixed(1)} tok/s`,
+                          title: `基于 ${m.speed_samples || 1} 轮带耗时调用加权计算`,
+                        })
+                      : el("span", { class: "sc-tok-pill-mini", text: "速率待采样" }),
                   ]),
                   el("div", {
                     class: "sc-tok-row-meta",
-                    text: `${m.tool_name} · ${m.turns || 0} 次 · 入 ${fmtTok(m.input_tokens)} · 缓 ${fmtTok(m.cache_tokens)} · 出 ${fmtTok(m.output_tokens)}`,
+                    text: `${m.tool_name} · ${m.turns || 0} 次 · 入 ${fmtTok(m.input_tokens)} · 缓 ${fmtTok(m.cache_tokens)} · 出 ${fmtTok(m.output_tokens)}${mSaved >= 0.005 ? ` · 缓省 ${fmtUsdAmount(mSaved)}` : ""}`,
                   }),
                 ]);
               }),
@@ -2025,21 +2216,23 @@ function renderTokensTab() {
     ]),
   });
 
-  // 最近轮次流水记录
+  // 最近轮次流水记录（含实测速率 + 单轮费用）
   const recentCard = makeCard({
     icon: "🧾",
     title: `最近调用明细（最近 ${recent.length} 条）`,
-    sub: "精确记录每次模型响应的新增输入、缓存命中、输出 Token 及实测生成速度",
+    sub: "精确记录每次模型响应的新增输入、缓存命中、输出 Token、实测速率与按模型折算美元费用",
     body: recent.length
       ? el("div", { class: "sc-tok-ledger" }, [
           el("div", { class: "sc-tok-ledger-head" }, [
             el("span", { text: "时间" }),
             el("span", { text: "引擎 / 模型" }),
             el("span", { text: "输入 / 缓存 / 输出" }),
-            el("span", { text: "速度" }),
+            el("span", { style: { "text-align": "right" }, text: "实测速率" }),
+            el("span", { style: { "text-align": "right" }, text: "本轮费用" }),
           ]),
-          ...recent.slice(0, 14).map((r) =>
-            el("div", { class: "sc-tok-ledger-row" }, [
+          ...recent.slice(0, 14).map((r) => {
+            const rUsd = Number(r.est_cost_usd) || 0;
+            return el("div", { class: "sc-tok-ledger-row" }, [
               el("span", { class: "sc-tok-ts", text: fmtTurnTime(r.timestamp_ms) }),
               el("span", { class: "sc-tok-engine", title: `${r.tool_name} · ${r.model}` }, [
                 el("i", { class: "sc-tok-dot", style: { background: TOKEN_TOOL_COLORS[r.tool_id] || "#2d8a62" } }),
@@ -2053,8 +2246,13 @@ function renderTokensTab() {
                 class: `sc-tok-tps${r.tps ? " has-tps" : ""}`,
                 text: r.tps ? `${Number(r.tps).toFixed(1)} tok/s` : r.elapsed_secs ? `${r.elapsed_secs}s` : "—",
               }),
-            ]),
-          ),
+              el("span", {
+                class: "sc-tok-usd-cell",
+                text: fmtUsdAmount(rUsd),
+                title: `${fmtUsdAmount(rUsd)} (${fmtCnyApprox(rUsd)})${r.price_matched ? "" : " · 参考均价"}`,
+              }),
+            ]);
+          }),
         ])
       : el("div", { class: "sc-row-desc", text: "暂无最近调用明细" }),
   });
@@ -2062,12 +2260,663 @@ function renderTokensTab() {
   return [summaryCard, chartCard, breakdownCard, recentCard];
 }
 
-/* ── Tab 6: 声音与性能 ─────────────────────────────────────── */
-function renderAudioTab() {
+/* ── AI 子页 3: 模型指纹与流式速率检测实验室（默认免密钥本机 Agent 直测） ── */
+async function refreshLocalEndpoints(notify = false) {
+  if (fpLab.discovering) return;
+  fpLab.discovering = true;
+  fpLab.discoveredOnce = true;
+  if (activeTab === "ai" && aiSubTab === "fingerprint") renderContent();
+  try {
+    const bundle = await invoke("discover_fingerprint_targets");
+    const agents = Array.isArray(bundle?.agents) ? bundle.agents : [];
+    const endpoints = Array.isArray(bundle?.endpoints) ? bundle.endpoints : [];
+    fpLab.agents = agents;
+    fpLab.endpoints = endpoints;
+    if (typeof bundle?.prompt_template === "string" && bundle.prompt_template) {
+      fpLab.promptTemplate = bundle.prompt_template;
+    }
+    // 自动选中首个可用的本机 Agent（优先 Antigravity / Codex / Grok / Claude / Gemini）
+    if (!fpLab.selectedAgentId || !agents.some((a) => a.agent_id === fpLab.selectedAgentId)) {
+      const firstReady = agents.find((a) => a.available) || agents[0];
+      if (firstReady) {
+        fpLab.selectedAgentId = firstReady.agent_id;
+        fpLab.agentModel = firstReady.default_model || "";
+      }
+    }
+    if (endpoints.length > 0 && !fpLab.localSource && !fpLab.apiKey) {
+      applyDiscoveredEndpoint(endpoints[0], false);
+    }
+    if (notify) {
+      const readyCount = agents.filter((a) => a.available).length;
+      showToast(
+        readyCount > 0
+          ? `已发现 ${readyCount} 个可免密钥直测的本机 Agent`
+          : "未检测到本机可执行 CLI，可使用「粘贴对话回复」零密钥检测",
+      );
+    }
+  } catch {
+    if (notify) showToast("扫描本机 Agent 配置失败");
+  } finally {
+    fpLab.discovering = false;
+    if (activeTab === "ai" && aiSubTab === "fingerprint" && !isTypingInField()) renderContent();
+  }
+}
+
+function selectLocalAgent(agent, doRender = true) {
+  fpLab.selectedAgentId = agent.agent_id;
+  fpLab.agentModel = agent.default_model || "";
+  fpLab.error = "";
+  if (doRender) renderContent();
+}
+
+function applyDiscoveredEndpoint(ep, doRender = true) {
+  fpLab.protocol = ep.protocol || "auto";
+  fpLab.baseUrl = ep.base_url || "";
+  fpLab.model = ep.model || "";
+  fpLab.localSource = ep.source_id || "";
+  fpLab.localHasKey = !!ep.has_key;
+  fpLab.localKeyHint = ep.key_hint || "";
+  fpLab.apiKey = "";
+  fpLab.error = "";
+  if (doRender) renderContent();
+}
+
+async function runLocalAgentProbeNow() {
+  if (fpLab.running) return;
+  const agent = fpLab.agents.find((a) => a.agent_id === fpLab.selectedAgentId);
+  if (!agent) {
+    fpLab.error = "请先选择一个本机 Agent（如 Antigravity / Codex / Grok）";
+    renderContent();
+    return;
+  }
+  if (!agent.available) {
+    fpLab.error = `${agent.name} 未检测到本机可执行 CLI，请改选其他可直测 Agent，或切到「💬 粘贴对话回复」零密钥检测`;
+    renderContent();
+    return;
+  }
+  fpLab.running = true;
+  fpLab.error = "";
+  fpLab.report = null;
+  renderContent();
+  try {
+    const report = await invoke("run_local_agent_fingerprint_probe", {
+      request: {
+        agent_id: agent.agent_id,
+        model: String(fpLab.agentModel || "").trim() || null,
+      },
+    });
+    if (report && typeof report === "object") {
+      fpLab.report = report;
+      showToast(`${agent.name} 检测完成：${report.verdict_title || "已生成报告"}`);
+    } else {
+      fpLab.error = "未收到检测报告，请确认在 VibePaw 桌面端运行";
+    }
+  } catch (err) {
+    fpLab.error = typeof err === "string" ? err : err?.message || "本机 Agent 对话检测失败";
+  } finally {
+    fpLab.running = false;
+    if (activeTab === "ai" && aiSubTab === "fingerprint") renderContent();
+  }
+}
+
+async function runPasteReplyAnalysisNow() {
+  if (fpLab.running) return;
+  const replyText = String(fpLab.pasteReply || "").trim();
+  if (!replyText) {
+    fpLab.error = "请先复制上方探针提问发给任意 AI 窗口，再把 AI 返回的 JSON 粘贴到下方文本框";
+    renderContent();
+    return;
+  }
+  fpLab.running = true;
+  fpLab.error = "";
+  fpLab.report = null;
+  renderContent();
+  try {
+    const report = await invoke("analyze_pasted_fingerprint_reply", {
+      request: {
+        declared_model: String(fpLab.pasteDeclaredModel || "").trim(),
+        reply_text: replyText,
+        source_label: String(fpLab.pasteSource || "").trim() || null,
+      },
+    });
+    if (report && typeof report === "object") {
+      fpLab.report = report;
+      showToast(`离线分析完成：${report.verdict_title || "已生成报告"}`);
+    }
+  } catch (err) {
+    fpLab.error = typeof err === "string" ? err : err?.message || "分析回复失败";
+  } finally {
+    fpLab.running = false;
+    if (activeTab === "ai" && aiSubTab === "fingerprint") renderContent();
+  }
+}
+
+async function runFingerprintProbeNow() {
+  if (fpLab.running) return;
+  const baseUrl = String(fpLab.baseUrl || "").trim();
+  const model = String(fpLab.model || "").trim();
+  if (!baseUrl || !model) {
+    fpLab.error = "请先填写 API Base URL 与要核验的模型名称";
+    renderContent();
+    return;
+  }
+  fpLab.running = true;
+  fpLab.error = "";
+  fpLab.report = null;
+  renderContent();
+  try {
+    const report = await invoke("run_model_fingerprint_probe", {
+      request: {
+        protocol: fpLab.protocol,
+        base_url: baseUrl,
+        model,
+        api_key: fpLab.apiKey.trim() || null,
+        local_source: fpLab.localSource || null,
+      },
+    });
+    if (report && typeof report === "object") {
+      fpLab.report = report;
+      showToast(`检测完成：${report.verdict_title || "已生成报告"}`);
+    } else {
+      fpLab.error = "未收到检测报告，请确认在 VibePaw 桌面端运行";
+    }
+  } catch (err) {
+    fpLab.error = typeof err === "string" ? err : err?.message || "检测请求失败";
+  } finally {
+    fpLab.running = false;
+    if (activeTab === "ai" && aiSubTab === "fingerprint") renderContent();
+  }
+}
+
+async function copyPromptToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast("已复制指纹探针提问，直接粘贴到任意 AI 对话窗口发送即可 ✨");
+  } catch {
+    showToast("复制失败，请手动全选文本框内容复制");
+  }
+}
+
+function renderFingerprintTab() {
+  const activeAgent = fpLab.agents.find((a) => a.agent_id === fpLab.selectedAgentId) || null;
+  const modeSwitcher = el("div", { class: "sc-fp-mode-bar" }, [
+    makeSeg(
+      [
+        { value: "agent", label: "🤖 本机 Agent 免密钥直测" },
+        { value: "paste", label: "💬 粘贴对话回复分析" },
+        { value: "api", label: "🌐 自定义中转 API" },
+      ],
+      fpLab.mode,
+      (next) => {
+        fpLab.mode = next;
+        fpLab.error = "";
+        renderContent();
+      },
+    ),
+  ]);
+
+  let modeBody = [];
+
+  if (fpLab.mode === "agent") {
+    const agentCards = fpLab.agents.length
+      ? el(
+          "div",
+          { class: "sc-fp-preset-row" },
+          fpLab.agents.map((ag) => {
+            const isSel = fpLab.selectedAgentId === ag.agent_id;
+            return el(
+              "button",
+              {
+                type: "button",
+                class: `sc-fp-preset${isSel ? " active" : ""}${ag.available ? "" : " is-dim"}`,
+                title: ag.note || ag.binary_hint || "",
+                onClick: () => selectLocalAgent(ag, true),
+              },
+              [
+                el("div", { class: "sc-fp-preset-head" }, [
+                  el("strong", { class: "sc-fp-preset-title", text: ag.name }),
+                  el("span", {
+                    class: `sc-fp-tag${ag.available ? " is-ready" : ""}`,
+                    text: ag.available ? "免密钥" : "未装 CLI",
+                  }),
+                ]),
+                el("span", {
+                  class: "sc-fp-preset-sub",
+                  text: ag.default_model ? `默认：${ag.default_model}` : ag.auth_mode,
+                }),
+              ],
+            );
+          }),
+        )
+      : el("div", {
+          class: "sc-row-desc",
+          text: fpLab.discovering
+            ? "正在自动扫描本机已安装的 Antigravity / Codex / Grok / Claude Code / Gemini CLI…"
+            : "暂未发现本机 CLI Agent，可点右上角重新扫描，或切换「💬 粘贴对话回复分析」免密钥测试任意窗口。",
+        });
+
+    const modelPills = activeAgent && Array.isArray(activeAgent.models) && activeAgent.models.length
+      ? el("div", { class: "sc-fp-model-chips" }, [
+          el(
+            "button",
+            {
+              type: "button",
+              class: `sc-fp-mchip${!fpLab.agentModel ? " active" : ""}`,
+              onClick: () => {
+                fpLab.agentModel = "";
+                renderContent();
+              },
+            },
+            "默认当前模型",
+          ),
+          ...activeAgent.models.slice(0, 12).map((mid) =>
+            el(
+              "button",
+              {
+                type: "button",
+                class: `sc-fp-mchip${fpLab.agentModel === mid ? " active" : ""}`,
+                onClick: () => {
+                  fpLab.agentModel = mid;
+                  renderContent();
+                },
+              },
+              mid,
+            ),
+          ),
+        ])
+      : null;
+
+    modeBody = [
+      agentCards,
+      activeAgent
+        ? el("div", { class: "sc-fp-form" }, [
+            el("div", {
+              class: activeAgent.available ? "sc-fp-privacy-pill" : "sc-fp-hint",
+              text: activeAgent.available
+                ? `🔒 免填 API Key：${activeAgent.note}`
+                : `⚠️ ${activeAgent.note}`,
+            }),
+            modelPills,
+            el("label", { class: "sc-fp-field" }, [
+              el("span", { class: "sc-fp-label", text: "指定测试模型（留空即使用该 Agent 当前默认登录模型）" }),
+              el("input", {
+                type: "text",
+                class: "sc-input",
+                value: fpLab.agentModel,
+                placeholder: activeAgent.default_model || "留空使用当前默认模型",
+                onInput: (e) => {
+                  fpLab.agentModel = e.target.value;
+                },
+              }),
+            ]),
+            el("div", { class: "sc-fp-actions" }, [
+              el("span", {
+                class: "sc-fp-hint",
+                text: "在空临时只读目录中发送 1 轮无工具确定性对话（5 项推理/代码微探针），实时测绘真实 tok/s 与模型指纹。",
+              }),
+              el("button", {
+                type: "button",
+                class: "sc-btn sc-btn-primary",
+                text: fpLab.running
+                  ? `⏳ 正在向 ${activeAgent.name} 发送对话探针…`
+                  : `🚀 免密钥发送对话开测`,
+                disabled: fpLab.running || !activeAgent.available,
+                onClick: () => runLocalAgentProbeNow(),
+              }),
+            ]),
+          ])
+        : null,
+    ];
+  } else if (fpLab.mode === "paste") {
+    const promptTxt = fpLab.promptTemplate || "正在加载探针模板…";
+    modeBody = [
+      el("div", { class: "sc-fp-form" }, [
+        el("div", { class: "sc-fp-privacy-pill", text: "💬 零密钥、零 CLI 依赖：把下面探针提问发给 Antigravity 窗口 / Cursor / Windsurf / 网页 AI，再把回复粘贴回来即可离线打分" }),
+        el("div", { class: "sc-fp-field" }, [
+          el("div", { class: "sc-fp-label-row" }, [
+            el("span", { class: "sc-fp-label", text: "第 1 步：复制下面这条确定性指纹探针提问发给任意 AI" }),
+            el("button", {
+              type: "button",
+              class: "sc-btn",
+              text: "📋 一键复制探针提问",
+              onClick: () => copyPromptToClipboard(promptTxt),
+            }),
+          ]),
+          el("code", { class: "sc-fp-code", text: promptTxt }),
+        ]),
+        el("div", { class: "sc-fp-grid-2" }, [
+          el("label", { class: "sc-fp-field" }, [
+            el("span", { class: "sc-fp-label", text: "对方界面宣称的模型名（选填，用于家族交叉核验）" }),
+            el("input", {
+              type: "text",
+              class: "sc-input",
+              value: fpLab.pasteDeclaredModel,
+              placeholder: "如 gemini-4-neon-high / claude-opus-5-5 / gpt-6.1-terra",
+              onInput: (e) => {
+                fpLab.pasteDeclaredModel = e.target.value;
+              },
+            }),
+          ]),
+          el("label", { class: "sc-fp-field" }, [
+            el("span", { class: "sc-fp-label", text: "对话来源标签（选填）" }),
+            el("input", {
+              type: "text",
+              class: "sc-input",
+              value: fpLab.pasteSource,
+              placeholder: "如 Antigravity / Cursor / 网页端",
+              onInput: (e) => {
+                fpLab.pasteSource = e.target.value;
+              },
+            }),
+          ]),
+        ]),
+        el("label", { class: "sc-fp-field" }, [
+          el("span", { class: "sc-fp-label", text: "第 2 步：把 AI 的完整回复粘贴到这里" }),
+          el("textarea", {
+            class: "sc-textarea",
+            rows: "4",
+            value: fpLab.pasteReply,
+            placeholder: "{\"r_count\": 3, \"rev\": \"6202-waPebiV\", \"math\": 372, ...}",
+            onInput: (e) => {
+              fpLab.pasteReply = e.target.value;
+            },
+          }),
+        ]),
+        el("div", { class: "sc-fp-actions" }, [
+          el("span", { class: "sc-fp-hint", text: "100% 本地离线核验：字符计数、精确反转、算术、逻辑三段论、Python 推导与自报家族交叉核验。" }),
+          el("button", {
+            type: "button",
+            class: "sc-btn sc-btn-primary",
+            text: fpLab.running ? "分析中…" : "🔬 立即离线分析指纹",
+            disabled: fpLab.running,
+            onClick: () => runPasteReplyAnalysisNow(),
+          }),
+        ]),
+      ]),
+    ];
+  } else {
+    // 模式 3：第三方中转 API / 本地 Ollama 直连（高级）
+    modeBody = [
+      el("div", { class: "sc-fp-preset-row" }, [
+        ...fpLab.endpoints.map((ep) => {
+          const isSel = fpLab.localSource === ep.source_id && fpLab.model === ep.model && fpLab.baseUrl === ep.base_url;
+          return el(
+            "button",
+            {
+              type: "button",
+              class: `sc-fp-preset${isSel ? " active" : ""}`,
+              title: ep.note || ep.base_url,
+              onClick: () => applyDiscoveredEndpoint(ep, true),
+            },
+            [
+              el("strong", { class: "sc-fp-preset-title", text: ep.label }),
+              el("span", {
+                class: "sc-fp-preset-sub",
+                text: `${ep.model} · ${ep.has_key ? `密钥 ${ep.key_hint}` : ep.key_hint || "需填密钥"}`,
+              }),
+            ],
+          );
+        }),
+        el(
+          "button",
+          {
+            type: "button",
+            class: `sc-fp-preset${!fpLab.localSource ? " active" : ""}`,
+            onClick: () => {
+              fpLab.localSource = "";
+              fpLab.localHasKey = false;
+              fpLab.localKeyHint = "";
+              fpLab.error = "";
+              renderContent();
+            },
+          },
+          [
+            el("strong", { class: "sc-fp-preset-title", text: "✏️ 自定义第三方中转" }),
+            el("span", { class: "sc-fp-preset-sub", text: "排查中转站换模 / 伪流式" }),
+          ],
+        ),
+      ]),
+      fpLab.localSource && fpLab.localHasKey
+        ? el("div", {
+            class: "sc-fp-privacy-pill",
+            text: `🔒 已绑定本机配置密钥（${fpLab.localKeyHint}）：检测时由 Rust 内存直连该配置域名，明文密钥不进入前端、不落盘`,
+          })
+        : null,
+      el("div", { class: "sc-fp-form" }, [
+        el("div", { class: "sc-fp-grid-2" }, [
+          el("label", { class: "sc-fp-field" }, [
+            el("span", { class: "sc-fp-label", text: "接口协议" }),
+            makeSeg(
+              [
+                { value: "auto", label: "自动识别" },
+                { value: "anthropic", label: "Anthropic" },
+                { value: "openai", label: "OpenAI 兼容" },
+              ],
+              fpLab.protocol,
+              (next) => {
+                fpLab.protocol = next;
+                renderContent();
+              },
+            ),
+          ]),
+          el("label", { class: "sc-fp-field" }, [
+            el("span", { class: "sc-fp-label", text: "声明模型名 (Model ID)" }),
+            el("input", {
+              type: "text",
+              class: "sc-input",
+              value: fpLab.model,
+              placeholder: "例如 claude-sonnet-4-6 / gpt-5.4 / deepseek-chat",
+              onInput: (e) => {
+                fpLab.model = e.target.value;
+              },
+            }),
+          ]),
+        ]),
+        el("label", { class: "sc-fp-field" }, [
+          el("span", { class: "sc-fp-label", text: "API Base URL（仅允许 https:// 或本机 127.0.0.1 / localhost）" }),
+          el("input", {
+            type: "text",
+            class: "sc-input",
+            value: fpLab.baseUrl,
+            placeholder: "例如 https://api.anthropic.com 或 https://your-relay.com/v1",
+            onInput: (e) => {
+              fpLab.baseUrl = e.target.value;
+            },
+          }),
+        ]),
+        el("label", { class: "sc-fp-field" }, [
+          el("div", { class: "sc-fp-label-row" }, [
+            el("span", { class: "sc-fp-label", text: "API Key（仅本次检测驻留内存，绝不保存；不想填密钥请切回第 1 个标签）" }),
+            fpLab.apiKey
+              ? el("button", {
+                  type: "button",
+                  class: "sc-link-btn",
+                  text: "清除输入",
+                  onClick: () => {
+                    fpLab.apiKey = "";
+                    renderContent();
+                  },
+                })
+              : null,
+          ]),
+          el("input", {
+            type: "password",
+            class: "sc-input",
+            autocomplete: "off",
+            spellcheck: "false",
+            value: fpLab.apiKey,
+            placeholder: fpLab.localSource && fpLab.localHasKey
+              ? `留空即直接复用本机配置密钥（${fpLab.localKeyHint}），或在此填入临时密钥覆盖`
+              : "sk-...（本机 Ollama 端点可留空）",
+            onInput: (e) => {
+              fpLab.apiKey = e.target.value;
+            },
+          }),
+        ]),
+        el("div", { class: "sc-fp-actions" }, [
+          el("span", {
+            class: "sc-fp-hint",
+            text: "单次检测仅发送 1 条确定性微探针（< 320 tok，约 $0.001–$0.003），不记录聊天内容。",
+          }),
+          el("button", {
+            type: "button",
+            class: "sc-btn sc-btn-primary",
+            text: fpLab.running ? "⏳ 正在流式测速与采集指纹…" : "🔬 开始 API 指纹检测",
+            disabled: fpLab.running,
+            onClick: () => runFingerprintProbeNow(),
+          }),
+        ]),
+      ]),
+    ];
+  }
+
+  const configCard = makeCard({
+    icon: "🔬",
+    title: "模型指纹与真实速率检测实验室",
+    sub: "默认免 API Key 直接向本机 Antigravity / Codex / Grok / Claude Code 发送对话测试，亦支持粘贴回复离线分析与第三方中转测速",
+    right: el("button", {
+      type: "button",
+      class: "sc-btn",
+      text: fpLab.discovering ? "扫描中…" : "🔄 重新扫描本机 Agent",
+      disabled: fpLab.discovering,
+      onClick: () => refreshLocalEndpoints(true),
+    }),
+    body: [
+      modeSwitcher,
+      ...modeBody,
+      fpLab.error
+        ? el("div", { class: "sc-fp-error", text: `⚠️ ${fpLab.error}` })
+        : null,
+    ],
+  });
+
+  const cards = [configCard];
+  if (fpLab.report) {
+    const rep = fpLab.report;
+    const m = rep.metrics || {};
+    const verdictCls = rep.verdict === "consistent"
+      ? "is-pass"
+      : rep.verdict === "mismatch_warning"
+        ? "is-fail"
+        : "is-warn";
+    const verdictIcon = rep.verdict === "consistent" ? "✅" : rep.verdict === "mismatch_warning" ? "🚨" : "⚠️";
+    const statusBadgeText = { pass: "✓ 通过", warn: "⚠ 注意", fail: "✗ 异常", info: "ℹ 信息" };
+    const protoLabel = String(rep.protocol_used || "").startsWith("local-agent:")
+      ? "本机 Agent 免密钥对话直测"
+      : rep.protocol_used === "paste-reply"
+        ? "离线粘贴回复指纹分析"
+        : rep.protocol_used === "anthropic"
+          ? "Anthropic Messages SSE"
+          : "OpenAI Chat Completions SSE";
+
+    const reportCard = makeCard({
+      icon: "📋",
+      title: `指纹体检报告 · ${rep.endpoint_host || "目标模型"}`,
+      sub: `${protoLabel}${m.status_code ? ` · HTTP ${m.status_code}` : ""}`,
+      body: [
+        el("div", { class: `sc-fp-verdict ${verdictCls}` }, [
+          el("div", { class: "sc-fp-verdict-head" }, [
+            el("strong", { text: `${verdictIcon} ${rep.verdict_title}` }),
+            el("span", { class: "sc-fp-score", text: `置信分 ${rep.score} / 100` }),
+          ]),
+          el("div", { class: "sc-fp-verdict-sub", text: rep.summary }),
+        ]),
+        el("div", { class: "sc-tok-kpi-grid" }, [
+          el("div", { class: "sc-tok-kpi is-primary" }, [
+            el("span", { class: "sc-tok-kpi-label", text: "实测生成速率" }),
+            el("strong", {
+              class: "sc-tok-kpi-val",
+              text: typeof m.stream_tps === "number" ? `${m.stream_tps.toFixed(1)} tok/s` : "离线模式",
+            }),
+            el("span", {
+              class: "sc-tok-kpi-sub",
+              text: typeof m.stream_tps !== "number"
+                ? "切到本机 Agent 直测可测速率"
+                : m.pseudo_stream_suspected
+                  ? `⚠ 疑似缓冲/伪流式 · ${m.chunk_count || 0} 分片`
+                  : `✓ 实测样本 · ${m.chunk_count || 0} 分片`,
+            }),
+          ]),
+          el("div", { class: "sc-tok-kpi" }, [
+            el("span", { class: "sc-tok-kpi-label", text: "首字延迟 / 总耗时" }),
+            el("strong", {
+              class: "sc-tok-kpi-val is-in",
+              text: m.ttft_ms != null ? `${m.ttft_ms} ms` : m.total_ms ? `${m.total_ms} ms` : "—",
+            }),
+            el("span", {
+              class: "sc-tok-kpi-sub",
+              text: m.gen_ms ? `模型段 ${m.gen_ms}ms · 总 ${m.total_ms || 0}ms` : `总耗时 ${m.total_ms || 0} ms`,
+            }),
+          ]),
+          el("div", { class: "sc-tok-kpi" }, [
+            el("span", { class: "sc-tok-kpi-label", text: "实际响应模型" }),
+            el("strong", {
+              class: "sc-tok-kpi-val sc-fp-model-val",
+              text: rep.returned_model || "（未返回）",
+              title: `声明：${rep.declared_model} → 返回：${rep.returned_model}`,
+            }),
+            el("span", { class: "sc-tok-kpi-sub", text: `声明：${rep.declared_model}` }),
+          ]),
+          el("div", { class: "sc-tok-kpi" }, [
+            el("span", { class: "sc-tok-kpi-label", text: "本轮探针用量" }),
+            el("strong", {
+              class: "sc-tok-kpi-val is-out",
+              text: `出 ${m.output_tokens || 0} tok`,
+            }),
+            el("span", {
+              class: "sc-tok-kpi-sub",
+              text: m.reasoning_tokens
+                ? `含思考 ${m.reasoning_tokens} · 估 ${fmtUsdAmount(m.est_probe_cost_usd)}`
+                : `估 ${fmtUsdAmount(m.est_probe_cost_usd)} · ${m.price_label || "参考单价"}`,
+            }),
+          ]),
+        ]),
+        el(
+          "div",
+          { class: "sc-fp-checks" },
+          (Array.isArray(rep.checks) ? rep.checks : []).map((chk) =>
+            el("div", { class: `sc-fp-check is-${chk.status || "info"}` }, [
+              el("div", { class: "sc-fp-check-head" }, [
+                el("strong", { text: chk.title }),
+                el("span", {
+                  class: `sc-fp-badge is-${chk.status || "info"}`,
+                  text: statusBadgeText[chk.status] || "ℹ 信息",
+                }),
+              ]),
+              el("div", { class: "sc-fp-check-detail", text: chk.detail }),
+            ]),
+          ),
+        ),
+        Array.isArray(rep.evidence) && rep.evidence.length
+          ? el("div", { class: "sc-fp-evidence" }, [
+              el("strong", { style: { "font-size": "12px" }, text: "原始链路与采样证据" }),
+              el(
+                "ul",
+                { class: "sc-fp-ev-list" },
+                rep.evidence.map((line) => el("li", { text: line })),
+              ),
+            ])
+          : null,
+        rep.reply_preview
+          ? el("div", { class: "sc-fp-preview" }, [
+              el("span", { class: "sc-fp-label", text: "探针回复片段预览" }),
+              el("code", { class: "sc-fp-code", text: rep.reply_preview }),
+            ])
+          : null,
+        el("div", { class: "sc-tok-note", text: rep.caveat }),
+      ],
+    });
+    cards.push(reportCard);
+  }
+
+  return cards;
+}
+
+/* ── 卡片构件: 机械键盘音包 + 高刷免打扰 + 工坊导入 + 桥接 ───── */
+function buildSfxPackCard() {
   const toggles = state.toggles || {};
   const sfxOn = !!toggles.sfx;
   const sfxPack = state.sfxPack || "wood";
-  const fpsCap = Number(state.fpsCap) || 60;
 
   const packColors = {
     wood: "#a36e42",
@@ -2078,7 +2927,7 @@ function renderAudioTab() {
     typewriter: "#646d7a",
   };
 
-  const sfxCard = makeCard({
+  return makeCard({
     iconImg: "ic_sing.png",
     title: "机械键盘音包与按键声效",
     sub: "6 套高质感机械轴体合成音包，按角色独立记忆，点击即刻试听",
@@ -2125,8 +2974,11 @@ function renderAudioTab() {
       }),
     ),
   });
+}
 
-  const perfCard = makeCard({
+function buildPerfCard() {
+  const fpsCap = Number(state.fpsCap) || 60;
+  return makeCard({
     icon: "⚡",
     title: "高刷帧率与看剧免打扰",
     body: [
@@ -2152,18 +3004,15 @@ function renderAudioTab() {
       makeWatchDndRow(),
     ],
   });
-
-  return [sfxCard, perfCard];
 }
 
-/* ── Tab 6: 工坊与拓展 ─────────────────────────────────────── */
-function renderWorkshopTab() {
+function buildWorkshopImportCard() {
   const impArea = el("textarea", {
     class: "sc-textarea",
     placeholder: "粘贴 3D 创意工坊领养码（VIBEPET1:...）或自定义角色 / 主题 JSON...",
   });
 
-  const workshopCard = makeCard({
+  return makeCard({
     icon: "🎨",
     title: "3D 创意工坊与自创宠导入",
     sub: "在线捏专属 3D 桌宠，或把社区作品一键领养上桌",
@@ -2208,38 +3057,11 @@ function renderWorkshopTab() {
       ]),
     ],
   });
+}
 
-  const snowOn = !!state.snowEnabled;
-  const decorCard = makeCard({
-    icon: "❄️",
-    title: "桌面动态装饰（指针工坊 & 冬日飘雪）",
-    body: [
-      el("div", { class: "sc-row" }, [
-        el("div", { class: "sc-row-info" }, [
-          el("div", { class: "sc-row-label", text: "✨ 动态鼠标指针美化" }),
-          el("div", { class: "sc-row-desc", text: "7 套高精动态鼠标指针与灵动拖尾（2D 小黑已复用 3D 小黑「月光巡游」整套指针）" }),
-        ]),
-        el("button", { type: "button", class: "sc-btn", text: "打开指针工坊", onClick: () => dispatchAction({ act: "cursor-studio" }) }),
-      ]),
-      el("div", { class: "sc-row" }, [
-        el("div", { class: "sc-row-info" }, [
-          el("div", { class: "sc-row-label", text: "❄️ 桌面冬日飘雪" }),
-          el("div", { class: "sc-row-desc", text: "满屏轻柔雪花飘落、窗口边缘积雪与滚雪球小游戏" }),
-        ]),
-        el("div", { style: { display: "flex", "align-items": "center", gap: "10px" } }, [
-          el("button", { type: "button", class: "sc-btn", text: "飘雪控制面板", onClick: () => dispatchAction({ act: "snow-panel" }) }),
-          makeSwitch(snowOn, (next) => {
-            state = { ...state, snowEnabled: next };
-            dispatchAction({ act: "snow-toggle", enabled: next });
-            renderContent();
-          }),
-        ]),
-      ]),
-    ],
-  });
-
+function buildDevBridgeCard() {
   const agentOn = !!state.agentApi?.enabled;
-  const devCard = makeCard({
+  return makeCard({
     icon: "🔌",
     title: "直播 OBS、MCP 与本机 Agent 捏宠桥接",
     body: [
@@ -2273,8 +3095,787 @@ function renderWorkshopTab() {
       ]),
     ],
   });
+}
 
-  return [workshopCard, decorCard, devCard];
+/* ── 独立子页: 桌面装饰（窗台花园 / 图标烟花秀 / 冬日飘雪 / 动态指针） ── */
+function renderDecorTab() {
+  const gcfg = {
+    enabled: false,
+    catScale: 1.15,
+    lawnDensity: 0.55,
+    plantScale: 1.15,
+    density: 1,
+    santaOutfit: false,
+    autoWaterWork: true,
+    ...(state.gardenConfig || {}),
+  };
+  const gardenOn = !!gcfg.enabled;
+
+  const fwState = state.fireworks || {};
+  const fwCfg = {
+    layer: "topmost",
+    volume: 0.68,
+    dimmer: 0.28,
+    durationSec: 22,
+    autoCelebrateAi: false,
+    blessingText: "",
+    ...(fwState.config || {}),
+  };
+  const fwPlaying = !!fwState.playing;
+  const fwIconCount = Number(fwState.iconCount || 0);
+
+  const scfg = {
+    enabled: !!state.snowEnabled,
+    targetFlakes: 340,
+    flakeSizeScale: 1.0,
+    driftDepth: 24,
+    windBias: 0,
+    snowOnWindows: true,
+    snowOnDock: true,
+    garlandsEnabled: true,
+    windowGarlands: false,
+    garlandPreset: 0,
+    garlandTwinkle: 0.45,
+    christmasTreesEnabled: true,
+    autoClear: true,
+    santaWithReindeer: true,
+    snowballsEnabled: true,
+    audioEnabled: false,
+    saveBattery: false,
+    ...(state.snowConfig || {}),
+  };
+  const snowOn = !!(state.snowEnabled ?? scfg.enabled);
+
+  const toggleGardenSmart = (next) => {
+    const hadSnow = next && snowOn;
+    state = {
+      ...state,
+      gardenConfig: { ...gcfg, enabled: next },
+      ...(hadSnow ? { snowEnabled: false, snowConfig: { ...scfg, enabled: false } } : {}),
+    };
+    dispatchAction({ act: "garden-toggle", enabled: next });
+    renderAll();
+    showToast(
+      next
+        ? hadSnow
+          ? "🌱 窗口种草已开启（已自动收起冬日飘雪避免窗沿重叠）"
+          : "🌱 窗口种草与草帽园丁猫已就位"
+        : "已收起窗口种草",
+    );
+  };
+
+  const toggleSnowSmart = (next) => {
+    const hadGarden = next && gardenOn;
+    state = {
+      ...state,
+      snowEnabled: next,
+      snowConfig: { ...scfg, enabled: next },
+      ...(hadGarden ? { gardenConfig: { ...gcfg, enabled: false } } : {}),
+    };
+    dispatchAction({ act: "snow-toggle", enabled: next });
+    renderAll();
+    showToast(
+      next
+        ? hadGarden
+          ? "❄️ 冬日飘雪已开启（已自动收起窗口种草避免窗沿重叠）"
+          : "❄️ 冬日飘雪已开启"
+        : "已关闭冬日飘雪",
+    );
+  };
+
+  const makeDecorTile = ({ id, icon, title, desc, statusText, statusOn, control }) => {
+    const ctrlWrap = el("div", {
+      onClick: (e) => e.stopPropagation(),
+    }, [control]);
+    return el(
+      "div",
+      {
+        class: `sc-decor-tile${decorSubTab === id ? " active" : ""}`,
+        role: "button",
+        tabindex: "0",
+        onClick: () => {
+          decorSubTab = id;
+          renderContent();
+        },
+        onKeydown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            decorSubTab = id;
+            renderContent();
+          }
+        },
+      },
+      [
+        el("div", { class: "sc-decor-tile-head" }, [
+          el("div", { class: "sc-decor-tile-left" }, [
+            el("span", { class: "sc-decor-tile-ico", text: icon }),
+            el("span", { class: "sc-decor-tile-title", text: title }),
+          ]),
+          ctrlWrap,
+        ]),
+        el("div", { class: "sc-decor-tile-desc", text: desc }),
+        el("div", { class: "sc-decor-tile-foot" }, [
+          el("span", { class: `sc-decor-status${statusOn ? " is-on" : ""}`, text: statusText }),
+          el("span", {
+            class: "sc-row-desc",
+            text: decorSubTab === id ? "▼ 下方正在编辑" : "点击展开设置",
+          }),
+        ]),
+      ],
+    );
+  };
+
+  const switcherCard = makeCard({
+    icon: "✨",
+    title: "桌面动态装饰总览",
+    sub: "窗沿场景（窗口种草 ↔ 冬日飘雪）智能互斥防重叠；桌面小球始终显示在雪堆与草坪前方",
+    body: [
+      el("div", { class: "sc-decor-grid" }, [
+        makeDecorTile({
+          id: "garden",
+          icon: "🌱",
+          title: "窗口种草",
+          desc: "活动窗口顶缘苔藓草坪、12 种三阶花卉、彩蝶与草帽园丁猫",
+          statusText: gardenOn ? "● 已开启" : "未开启",
+          statusOn: gardenOn,
+          control: makeSwitch(gardenOn, toggleGardenSmart, "开启或关闭窗口种草"),
+        }),
+        makeDecorTile({
+          id: "fireworks",
+          icon: "🎆",
+          title: "软件图标烟花秀",
+          desc: "本机软件图标按标志色升空绽放，播完自动收起零常驻开销",
+          statusText: fwPlaying ? "● 燃放中" : fwIconCount > 0 ? `就绪 ${fwIconCount} 图标` : "按需燃放",
+          statusOn: fwPlaying,
+          control: el("button", {
+            type: "button",
+            class: `sc-btn${fwPlaying ? " sc-btn-danger" : " sc-btn-primary"}`,
+            text: fwPlaying ? "⏹ 停止" : "🎆 燃放",
+            onClick: () => {
+              if (fwPlaying) {
+                state = { ...state, fireworks: { ...fwState, playing: false } };
+                dispatchAction({ act: "fireworks-stop" });
+                renderAll();
+                showToast("正在平滑收尾烟花演出");
+              } else {
+                state = { ...state, fireworks: { ...fwState, playing: true } };
+                dispatchAction({
+                  act: "fireworks-launch",
+                  mode: fwCfg.durationSec === 0 ? "continuous" : "show",
+                  text: fwCfg.blessingText || "",
+                });
+                renderAll();
+                showToast("🎆 软件图标烟花秀已升空！按 Esc 可随时收尾");
+              }
+            },
+          }),
+        }),
+        makeDecorTile({
+          id: "snow",
+          icon: "❄️",
+          title: "桌面冬日飘雪",
+          desc: "全屏雪花、窗沿积雪、节庆彩灯圣诞树与雪球小游戏",
+          statusText: snowOn ? "● 已开启" : "未开启",
+          statusOn: snowOn,
+          control: makeSwitch(snowOn, toggleSnowSmart, "开启或关闭冬日飘雪"),
+        }),
+        makeDecorTile({
+          id: "cursor",
+          icon: "🖱",
+          title: "动态鼠标指针",
+          desc: "7 套 17 态高精动态指针与拖尾，支持一键还原系统指针",
+          statusText: "独立指针工坊",
+          statusOn: false,
+          control: el("button", {
+            type: "button",
+            class: "sc-btn",
+            text: "打开工坊",
+            onClick: () => dispatchAction({ act: "cursor-studio" }),
+          }),
+        }),
+      ]),
+    ],
+  });
+
+  if (decorSubTab === "garden") {
+    const patchGarden = (patch, rerender = false) => {
+      state = { ...state, gardenConfig: { ...gcfg, ...patch } };
+      dispatchAction({ act: "garden-config", config: patch });
+      if (rerender) renderContent();
+    };
+    const catScalePct = Math.round((Number(gcfg.catScale) || 1.15) * 100);
+    const catScaleBadge = el("span", { class: "sc-badge", text: `${catScalePct}%` });
+    const lawnPct = Math.round(Number(gcfg.lawnDensity ?? 0.55) * 100);
+    const lawnBadge = el("span", { class: "sc-badge", text: `${lawnPct}%` });
+    const plantScalePct = Math.round((Number(gcfg.plantScale) || 1.15) * 100);
+    const plantScaleBadge = el("span", { class: "sc-badge", text: `${plantScalePct}%` });
+
+    const gardenCard = makeCard({
+      icon: "🌱",
+      title: "窗口种草 · 窗台花园与草帽园丁猫",
+      sub: "窗口顶缘青苔草坪、12 种三阶花卉、彩蝶追逐与 26 动作草帽小黑猫（macOS & Windows）",
+      right: makeSwitch(gardenOn, toggleGardenSmart, "开启或关闭窗口种草"),
+      body: [
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "⌨️ 敲代码 / AI 完工自动浇花" }),
+            el("div", {
+              class: "sc-row-desc",
+              text: "敲键盘积累进度与 AI 编程工具完工时，草帽猫自动提壶浇水催花，让窗台随工作进度盛放",
+            }),
+          ]),
+          makeSwitch(
+            gcfg.autoWaterWork !== false,
+            (next) => patchGarden({ autoWaterWork: next }, true),
+            "敲代码与 AI 完工自动浇花",
+          ),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🌼 花卉种植密度" }),
+            el("div", {
+              class: "sc-row-desc",
+              text: "右键草坪可种下 12 种花卉、替换品种或拔除，自动记忆花圃布局",
+            }),
+          ]),
+          makeSeg(
+            [
+              { value: 0, label: "稀疏" },
+              { value: 1, label: "标准" },
+              { value: 2, label: "茂密" },
+            ],
+            Number(gcfg.density ?? 1),
+            (v) => patchGarden({ density: v }, true),
+          ),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🐱 园丁猫体型", catScaleBadge]),
+            el("div", { class: "sc-row-desc", text: "悬停 0.3s 可摸头呼噜，拖拽抛甩后会顺着窗口侧边爬回窗台" }),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "85%" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "85",
+            max: "210",
+            step: "5",
+            value: String(Math.max(85, Math.min(210, catScalePct))),
+            onInput: (e) => {
+              const pct = Number(e.target.value);
+              catScaleBadge.textContent = `${pct}%`;
+              patchGarden({ catScale: Number((pct / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "210%" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🌿 草坪浓密度", lawnBadge]),
+            el("div", { class: "sc-row-desc", text: "调节窗口顶缘青苔与风动草叶层次，设为 0% 可仅保留花卉与小猫" }),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "0%" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "0",
+            max: "100",
+            step: "5",
+            value: String(Math.max(0, Math.min(100, lawnPct))),
+            onInput: (e) => {
+              const pct = Number(e.target.value);
+              lawnBadge.textContent = `${pct}%`;
+              patchGarden({ lawnDensity: Number((pct / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "100%" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🌺 花朵缩放", plantScaleBadge]),
+            el("div", { class: "sc-row-desc", text: "自由微调窗台花卉的绽放大小" }),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "70%" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "70",
+            max: "260",
+            step: "5",
+            value: String(Math.max(70, Math.min(260, plantScalePct))),
+            onInput: (e) => {
+              const pct = Number(e.target.value);
+              plantScaleBadge.textContent = `${pct}%`;
+              patchGarden({ plantScale: Number((pct / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "260%" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🎅 圣诞草帽套装" }),
+            el("div", { class: "sc-row-desc", text: "为草帽园丁猫换上红白圣诞帽与节日围巾（右键小猫也能切换）" }),
+          ]),
+          makeSwitch(
+            !!gcfg.santaOutfit,
+            (next) => patchGarden({ santaOutfit: next }, true),
+            "切换圣诞套装",
+          ),
+        ]),
+        el("div", { style: { display: "flex", gap: "8px", "flex-wrap": "wrap", "align-items": "center" } }, [
+          el("button", {
+            type: "button",
+            class: "sc-btn sc-btn-primary",
+            text: "💧 马上浇水",
+            onClick: () => {
+              dispatchAction({ act: "garden-action", action: "water_now" });
+              showToast("💧 草帽猫提壶去浇花啦！");
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "sc-btn",
+            text: "🦋 唤一只蝴蝶",
+            onClick: () => {
+              dispatchAction({ act: "garden-action", action: "summon_butterfly" });
+              showToast("🦋 一只彩蝶飞来窗台啦");
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "sc-btn",
+            text: "🌱 重置花圃",
+            onClick: () => {
+              dispatchAction({ act: "garden-action", action: "reset_garden" });
+              showToast("🌱 已重新随机布置窗台花圃");
+            },
+          }),
+        ]),
+      ],
+    });
+
+    return [switcherCard, gardenCard];
+  }
+
+  if (decorSubTab === "fireworks") {
+    const patchFireworks = (patch, rerender = false) => {
+      state = {
+        ...state,
+        fireworks: {
+          ...fwState,
+          config: { ...fwCfg, ...patch },
+        },
+      };
+      dispatchAction({ act: "fireworks-config", config: patch });
+      if (rerender) renderContent();
+    };
+    const fwVolPct = Math.round(Number(fwCfg.volume ?? 0.68) * 100);
+    const fwVolBadge = el("span", { class: "sc-badge", text: `${fwVolPct}%` });
+    const fwDimPct = Math.round(Number(fwCfg.dimmer ?? 0.28) * 100);
+    const fwDimBadge = el("span", { class: "sc-badge", text: `${fwDimPct}%` });
+    const blessingInput = el("input", {
+      type: "text",
+      class: "sc-input",
+      placeholder: "可选：如「Bug 清零 · 顺利上线」，会在烟花高潮点亮夜空",
+      maxlength: "40",
+      value: fwCfg.blessingText || "",
+      style: { flex: "1", "min-width": "200px" },
+      onChange: (e) => {
+        patchFireworks({ blessingText: e.target.value.trim() }, false);
+      },
+    });
+
+    const fireworksCard = makeCard({
+      icon: "🎆",
+      title: "软件图标烟花秀",
+      sub: fwIconCount > 0
+        ? `已在本机就绪 ${fwIconCount} 个软件图标 · 按各自图标主色升空绽放，按 Esc 随时收尾`
+        : "把本机已装软件图标发射上夜空，按图标标志色绽放 6 种礼花弹（macOS & Windows · 按 Esc 随时停）",
+      right: el("div", { style: { display: "flex", gap: "8px", "align-items": "center" } }, [
+        el("button", {
+          type: "button",
+          class: "sc-btn",
+          text: "✨ 6 发小礼炮",
+          onClick: () => {
+            dispatchAction({ act: "fireworks-launch", mode: "salvo", text: blessingInput.value.trim() });
+            showToast("✨ 已点燃 6 发图标礼炮！");
+          },
+        }),
+        fwPlaying
+          ? el("button", {
+              type: "button",
+              class: "sc-btn sc-btn-danger",
+              text: "⏹ 停止燃放",
+              onClick: () => {
+                state = { ...state, fireworks: { ...fwState, playing: false } };
+                dispatchAction({ act: "fireworks-stop" });
+                renderContent();
+                showToast("正在平滑收尾烟花演出");
+              },
+            })
+          : el("button", {
+              type: "button",
+              class: "sc-btn sc-btn-primary",
+              text: "🎆 开始燃放",
+              onClick: () => {
+                state = { ...state, fireworks: { ...fwState, playing: true } };
+                dispatchAction({
+                  act: "fireworks-launch",
+                  mode: fwCfg.durationSec === 0 ? "continuous" : "show",
+                  text: blessingInput.value.trim(),
+                });
+                renderContent();
+                showToast("🎆 软件图标烟花秀已升空！按 Esc 可随时收尾");
+              },
+            }),
+      ]),
+      body: [
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "层级模式" }),
+            el("div", {
+              class: "sc-row-desc",
+              text: fwCfg.layer === "desktop"
+                ? "桌面底层：在工作窗口背后轻柔绽放，不挡屏幕阅读（始终鼠标穿透）"
+                : "置顶演出：全屏沉浸绽放且位于桌宠背后，和你与桌宠一起看烟花（始终鼠标穿透）",
+            }),
+          ]),
+          makeSeg(
+            [
+              { value: "topmost", label: "📌 置顶" },
+              { value: "desktop", label: "🖥 桌面" },
+            ],
+            fwCfg.layer || "topmost",
+            (v) => patchFireworks({ layer: v }, true),
+          ),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "演出时长" }),
+            el("div", { class: "sc-row-desc", text: "有限演出播完自动销毁覆层，待机零内存零 CPU；持续模式可按 Esc 停止" }),
+          ]),
+          makeSeg(
+            [
+              { value: 15, label: "15 秒" },
+              { value: 22, label: "22 秒" },
+              { value: 45, label: "45 秒" },
+              { value: 0, label: "持续连放" },
+            ],
+            Number(fwCfg.durationSec ?? 22),
+            (v) => patchFireworks({ durationSec: v }, true),
+          ),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🔊 烟花音效音量", fwVolBadge]),
+            el("div", { class: "sc-row-desc", text: "纯 WebAudio 实时合成升空呼啸、远空闷响与火花噼啪（带左右声道定位）" }),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "静音" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "0",
+            max: "100",
+            step: "5",
+            value: String(Math.max(0, Math.min(100, fwVolPct))),
+            onInput: (e) => {
+              const pct = Number(e.target.value);
+              fwVolBadge.textContent = `${pct}%`;
+              patchFireworks({ volume: Number((pct / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "100%" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🌙 背景变暗", fwDimBadge]),
+            el("div", { class: "sc-row-desc", text: "适度压暗背景并点亮夜空微星，让图标烟花色泽更立体通透" }),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "0%" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "0",
+            max: "75",
+            step: "5",
+            value: String(Math.max(0, Math.min(75, fwDimPct))),
+            onInput: (e) => {
+              const pct = Number(e.target.value);
+              fwDimBadge.textContent = `${pct}%`;
+              patchFireworks({ dimmer: Number((pct / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "75%" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🤖 AI 完工自动放 6 发图标礼炮" }),
+            el("div", { class: "sc-row-desc", text: "默认关闭；开启后每当 AI 编程助手完成一轮任务，自动点燃一场迷你图标礼炮庆祝" }),
+          ]),
+          makeSwitch(
+            !!fwCfg.autoCelebrateAi,
+            (next) => patchFireworks({ autoCelebrateAi: next }, true),
+            "AI 完工自动放图标礼炮",
+          ),
+        ]),
+        el("div", { class: "sc-row", style: { gap: "10px", "flex-wrap": "wrap" } }, [
+          el("div", { class: "sc-row-info", style: { flex: "0 0 auto" } }, [
+            el("div", { class: "sc-row-label", text: "✨ 夜空祝福语" }),
+          ]),
+          blessingInput,
+        ]),
+        el("div", {
+          class: "sc-row-desc",
+          style: { opacity: "0.75" },
+          text: "🔒 纯本机只读提取应用图标（macOS 读「应用程序」无需桌面权限，Windows 读桌面/开始菜单快捷方式），绝不移动文件或上传任何信息。",
+        }),
+      ],
+    });
+
+    return [switcherCard, fireworksCard];
+  }
+
+  if (decorSubTab === "snow") {
+    const patchSnow = (patch, rerender = false) => {
+      state = { ...state, snowConfig: { ...scfg, ...patch } };
+      dispatchAction({ act: "snow-config", config: patch });
+      if (rerender) renderContent();
+    };
+    const flakesVal = Math.round(Number(scfg.targetFlakes ?? 340));
+    const flakesBadge = el("span", { class: "sc-badge", text: String(flakesVal) });
+    const sizeVal = Number(scfg.flakeSizeScale ?? 1);
+    const sizeBadge = el("span", { class: "sc-badge", text: `${sizeVal.toFixed(2)}×` });
+    const depthVal = Math.round(Number(scfg.driftDepth ?? 24));
+    const depthBadge = el("span", { class: "sc-badge", text: `${depthVal}px` });
+    const windVal = Number(scfg.windBias ?? 0);
+    const formatWind = (v) => (v <= -0.08 ? `左风 ${v.toFixed(2)}` : v >= 0.08 ? `右风 ${v.toFixed(2)}` : "静风");
+    const windBadge = el("span", { class: "sc-badge", text: formatWind(windVal) });
+    const twinklePct = Math.round(Number(scfg.garlandTwinkle ?? 0.45) * 100);
+    const twinkleBadge = el("span", { class: "sc-badge", text: `${twinklePct}%` });
+
+    const snowCard = makeCard({
+      icon: "❄️",
+      title: "桌面冬日飘雪",
+      sub: "满屏飘雪参数、节日彩灯、雪球工坊与冬日小游戏一站式控制",
+      right: makeSwitch(snowOn, toggleSnowSmart, "开启或关闭冬日飘雪"),
+      body: [
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["❄️ 雪花密度", flakesBadge]),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "40" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "40",
+            max: "950",
+            step: "10",
+            value: String(Math.max(40, Math.min(950, flakesVal))),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              flakesBadge.textContent = String(v);
+              patchSnow({ targetFlakes: v }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "950" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["✨ 雪花大小", sizeBadge]),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "0.55×" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "0.55",
+            max: "1.65",
+            step: "0.05",
+            value: String(Math.max(0.55, Math.min(1.65, sizeVal))),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              sizeBadge.textContent = `${v.toFixed(2)}×`;
+              patchSnow({ flakeSizeScale: Number(v.toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "1.65×" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🏔 积雪厚度", depthBadge]),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "10" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "10",
+            max: "48",
+            step: "2",
+            value: String(Math.max(10, Math.min(48, depthVal))),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              depthBadge.textContent = `${v}px`;
+              patchSnow({ driftDepth: v }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "48" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["🌬 风力风向", windBadge]),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "左风" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "-1",
+            max: "1",
+            step: "0.05",
+            value: String(Math.max(-1, Math.min(1, windVal))),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              windBadge.textContent = formatWind(v);
+              patchSnow({ windBias: Number(v.toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "右风" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🪟 窗口顶部与底栏积雪" }),
+            el("div", { class: "sc-row-desc", text: "雪花会在打开的窗口顶边与 Dock / 任务栏上慢慢堆积" }),
+          ]),
+          makeSwitch(!!scfg.snowOnWindows, (v) => patchSnow({ snowOnWindows: v, snowOnDock: v }, true)),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🎄 节日彩灯、窗沿灯串与圣诞树" }),
+            el("div", { class: "sc-row-desc", text: "在桌面顶部与底边点亮节日灯串与迷你圣诞树" }),
+          ]),
+          makeSwitch(!!scfg.garlandsEnabled, (v) => patchSnow({ garlandsEnabled: v, christmasTreesEnabled: v }, true)),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "💡 彩灯配色主题" }),
+          ]),
+          makeSeg(
+            [
+              { value: 0, label: "经典" },
+              { value: 1, label: "暖光" },
+              { value: 2, label: "冰晶" },
+              { value: 3, label: "糖果" },
+            ],
+            Number(scfg.garlandPreset ?? 0),
+            (v) => patchSnow({ garlandPreset: v }, true),
+          ),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label" }, ["✨ 彩灯闪烁强度", twinkleBadge]),
+          ]),
+        ]),
+        el("div", { class: "sc-slider-wrap" }, [
+          el("span", { class: "sc-slider-edge", text: "常亮" }),
+          el("input", {
+            type: "range",
+            class: "sc-range",
+            min: "0",
+            max: "100",
+            step: "5",
+            value: String(Math.max(0, Math.min(100, twinklePct))),
+            onInput: (e) => {
+              const v = Number(e.target.value);
+              twinkleBadge.textContent = `${v}%`;
+              patchSnow({ garlandTwinkle: Number((v / 100).toFixed(2)) }, false);
+            },
+          }),
+          el("span", { class: "sc-slider-edge", text: "闪烁" }),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🪟 窗口边缘彩灯" }),
+            el("div", { class: "sc-row-desc", text: "为桌面活动窗口顶边挂上同款节庆彩灯" }),
+          ]),
+          makeSwitch(!!scfg.windowGarlands, (v) => patchSnow({ windowGarlands: v }, true)),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "⛄ 允许滚雪球、铲雪车与雪橇" }),
+            el("div", { class: "sc-row-desc", text: "支持滚雪球叠雪人、自动定时清雪与圣诞老人雪橇巡游" }),
+          ]),
+          makeSwitch(!!scfg.snowballsEnabled, (v) => patchSnow({ snowballsEnabled: v, autoClear: v, santaWithReindeer: v }, true)),
+        ]),
+        el("div", { class: "sc-row" }, [
+          el("div", { class: "sc-row-info" }, [
+            el("div", { class: "sc-row-label", text: "🔊 飘雪音效与省电模式" }),
+            el("div", { class: "sc-row-desc", text: "开启轻柔冬日环境音效（右侧可随时切省电 30fps）" }),
+          ]),
+          el("div", { style: { display: "flex", "align-items": "center", gap: "10px" } }, [
+            el("button", {
+              type: "button",
+              class: `sc-btn${scfg.saveBattery ? " sc-btn-primary" : ""}`,
+              text: scfg.saveBattery ? "🔋 省电已开" : "🔋 省电 30fps",
+              onClick: () => patchSnow({ saveBattery: !scfg.saveBattery }, true),
+            }),
+            makeSwitch(!!scfg.audioEnabled, (v) => patchSnow({ audioEnabled: v }, true)),
+          ]),
+        ]),
+        el("div", { style: { display: "flex", gap: "8px", "flex-wrap": "wrap" } }, [
+          el("button", { type: "button", class: "sc-btn sc-btn-primary", text: "🌨 暴雪爆发", onClick: () => dispatchAction({ act: "snow-action", action: "snow_burst" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🪟 摇落积雪", onClick: () => dispatchAction({ act: "snow-action", action: "shake_off" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "☃️ 一键堆雪人", onClick: () => dispatchAction({ act: "snow-action", action: "build_snowman" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🦌 召唤雪橇", onClick: () => dispatchAction({ act: "snow-action", action: "reindeer_now" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🏠 雪球工坊", onClick: () => dispatchAction({ act: "snow-action", action: "snow_workshop" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🎳 雪球保龄球", onClick: () => dispatchAction({ act: "snow-action", action: "snow_bowling" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "⚪ 雪球合成", onClick: () => dispatchAction({ act: "snow-action", action: "snow_merge" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🌙 圣诞夜邮", onClick: () => dispatchAction({ act: "snow-action", action: "night_route" }) }),
+          el("button", { type: "button", class: "sc-btn", text: "🧹 收起工坊", onClick: () => { dispatchAction({ act: "snow-action", action: "close_workshop" }); dispatchAction({ act: "snow-action", action: "stop_night_route" }); } }),
+        ]),
+      ],
+    });
+
+    return [switcherCard, snowCard];
+  }
+
+  // cursor sub-tab
+  const cursorCard = makeCard({
+    icon: "🖱",
+    title: "动态鼠标指针美化与拖尾",
+    sub: "7 套高精 17 态动态鼠标指针与灵动拖尾（2D 小黑已自动复用 3D 小黑「月光巡游」整套指针）",
+    body: [
+      el("div", { class: "sc-row" }, [
+        el("div", { class: "sc-row-info" }, [
+          el("div", { class: "sc-row-label", text: "✨ 指针工坊预览与一键换装" }),
+          el("div", { class: "sc-row-desc", text: "支持实时试看全部 17 种系统指针状态、自定义拖尾粒子密度与一键还原系统默认指针" }),
+        ]),
+        el("button", {
+          type: "button",
+          class: "sc-btn sc-btn-primary",
+          text: "打开指针工坊",
+          onClick: () => dispatchAction({ act: "cursor-studio" }),
+        }),
+      ]),
+    ],
+  });
+
+  return [switcherCard, cursorCard];
 }
 
 /* ── Tab 7: 系统与关于 ─────────────────────────────────────── */
@@ -2329,18 +3930,12 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.0.1"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.1.0"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
     body: [
       el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [
         el("button", { type: "button", class: "sc-btn sc-btn-primary", text: `🔄 ${updateText}`, onClick: () => dispatchAction({ act: "update" }) }),
         el("button", { type: "button", class: "sc-btn", text: "⭐ 给 VibePaw 点个 Star", onClick: () => dispatchAction({ act: "github" }) }),
-        el("button", {
-          type: "button",
-          class: "sc-btn",
-          text: "打开紧凑小菜单",
-          onClick: () => dispatchAction({ act: "open-control-panel" }),
-        }),
         el("button", {
           type: "button",
           class: "sc-btn sc-btn-danger",
@@ -2350,10 +3945,40 @@ function renderSystemTab() {
         }),
       ]),
       makeHdAssetsCapsule(),
+      el("div", {
+        class: "sc-row-desc",
+        style: { "margin-top": "8px", opacity: "0.78" },
+        text: "开源致谢：窗台花园与草帽园丁猫互动及美术素材源自 buyicxp/window-gardener（MIT License），保留原许可于 src/assets/gardener/LICENSE-MIT.txt。",
+      }),
     ],
   });
 
-  return [sysCard, aboutCard];
+  const sysSwitcher = makeCard({
+    icon: "⚙️",
+    title: "系统与偏好中心",
+    sub: "性能帧率、全屏免打扰、设置页外观主题与开发者桥接统一管理",
+    right: makeSeg(
+      [
+        { value: "general", label: "⚡ 常规与性能" },
+        { value: "visual", label: "🎨 窗口外观" },
+        { value: "about", label: "🔌 桥接与关于" },
+      ],
+      systemSubTab,
+      (next) => {
+        systemSubTab = next;
+        renderContent();
+      },
+    ),
+    body: [],
+  });
+
+  if (systemSubTab === "visual") {
+    return [sysSwitcher, buildWindowVisualCard()];
+  }
+  if (systemSubTab === "about") {
+    return [sysSwitcher, buildDevBridgeCard(), aboutCard];
+  }
+  return [sysSwitcher, buildPerfCard(), sysCard];
 }
 
 function renderContent() {
@@ -2361,10 +3986,9 @@ function renderContent() {
   if (activeTab === "appearance") cards = renderAppearanceTab();
   else if (activeTab === "actions") cards = renderActionsTab();
   else if (activeTab === "buddies") cards = renderBuddiesTab();
+  else if (activeTab === "decor") cards = renderDecorTab();
+  else if (activeTab === "ai") cards = renderAiTab();
   else if (activeTab === "tools") cards = renderToolsTab();
-  else if (activeTab === "tokens") cards = renderTokensTab();
-  else if (activeTab === "audio") cards = renderAudioTab();
-  else if (activeTab === "workshop") cards = renderWorkshopTab();
   else cards = renderSystemTab();
 
   contentEl.replaceChildren(...cards);
@@ -2386,6 +4010,7 @@ document.getElementById("sc-wp-prev")?.addEventListener("click", () => cycleWall
 document.getElementById("sc-wp-next")?.addEventListener("click", () => cycleWallpaper(1));
 document.getElementById("sc-goto-about")?.addEventListener("click", () => {
   activeTab = "system";
+  systemSubTab = "about";
   renderAll();
 });
 
@@ -2399,15 +4024,14 @@ admireBtn?.addEventListener("click", () => {
 
 document.getElementById("sc-reset-page")?.addEventListener("click", () => {
   if (activeTab === "appearance") {
-    uiPrefs = { ...DEFAULT_UI_PREFS };
-    saveUiPrefs();
-    dispatchAction({ act: "scale-set", value: 1 });
+    dispatchAction({ act: "scale-set", value: 0.45 });
     dispatchAction({ act: "entrance-mode", mode: "swim" });
     renderAll();
-    showToast("外观与出场动画已恢复默认");
+    showToast("桌宠大小与出场动画已恢复默认");
   } else if (activeTab === "actions") {
     dispatchAction({ act: "keyboard-mode", mode: "typing" });
-    showToast("交互模式已恢复默认");
+    dispatchAction({ act: "sfx-pack", pack: "wood" });
+    showToast("交互模式与键盘音包已恢复默认");
   } else if (activeTab === "buddies") {
     dispatchAction({ act: "companion-config", config: { count: 6, mode: "always", style: "auto" } });
     showToast("桌面小跟班已恢复默认配置");
@@ -2416,10 +4040,88 @@ document.getElementById("sc-reset-page")?.addEventListener("click", () => {
     syncCloudToMain();
     renderContent();
     showToast("云朵气泡外观已恢复默认");
-  } else if (activeTab === "audio") {
-    dispatchAction({ act: "sfx-pack", pack: "wood" });
-    dispatchAction({ act: "fps-cap", fps: 60 });
-    showToast("声音与帧率已恢复默认");
+  } else if (activeTab === "system") {
+    if (systemSubTab === "visual") {
+      uiPrefs = { ...DEFAULT_UI_PREFS };
+      saveUiPrefs();
+      applyUiVisuals();
+      renderContent();
+      showToast("设置页窗口外观与壁纸已恢复默认");
+    } else if (systemSubTab === "general") {
+      dispatchAction({ act: "fps-cap", fps: 60 });
+      showToast("性能与帧率已恢复默认");
+    } else {
+      showToast("当前页已是推荐默认配置");
+    }
+  } else if (activeTab === "ai") {
+    if (aiSubTab === "monitor") {
+      state = {
+        ...state,
+        aiHudStyle: "cloud",
+        aiHudAutoFade: true,
+        encourage: { ...(state.encourage || {}), mode: "gentle" },
+      };
+      dispatchAction({ act: "ai-hud-style", mode: "cloud" });
+      dispatchAction({ act: "ai-hud-autofade", enabled: true });
+      dispatchAction({ act: "encourage-mode", mode: "gentle" });
+      renderContent();
+      showToast("AI 提醒框与陪伴模式已恢复默认");
+    } else if (aiSubTab === "fingerprint") {
+      fpLab.mode = "agent";
+      fpLab.apiKey = "";
+      fpLab.report = null;
+      fpLab.error = "";
+      renderContent();
+      showToast("模型指纹检测实验室已重置");
+    } else {
+      tokenScope = "today";
+      dispatchAction({ act: "refresh-token-analytics" });
+      renderContent();
+      showToast("已切换回今日账单并刷新");
+    }
+  } else if (activeTab === "decor") {
+    if (decorSubTab === "garden") {
+      dispatchAction({
+        act: "garden-config",
+        config: {
+          catScale: 1.15,
+          lawnDensity: 0.55,
+          plantScale: 1.15,
+          density: 1,
+          santaOutfit: false,
+          autoWaterWork: true,
+        },
+      });
+      showToast("窗台花园参数已恢复默认");
+    } else if (decorSubTab === "fireworks") {
+      dispatchAction({
+        act: "fireworks-config",
+        config: {
+          layer: "topmost",
+          volume: 0.68,
+          dimmer: 0.28,
+          durationSec: 22,
+          autoCelebrateAi: false,
+          blessingText: "",
+        },
+      });
+      showToast("图标烟花参数已恢复默认");
+    } else if (decorSubTab === "snow") {
+      dispatchAction({
+        act: "snow-config",
+        config: {
+          targetFlakes: 340,
+          flakeSizeScale: 1.0,
+          driftDepth: 24,
+          windBias: 0,
+          garlandPreset: 0,
+          garlandTwinkle: 0.45,
+        },
+      });
+      showToast("冬日飘雪参数已恢复默认");
+    } else {
+      showToast("当前页已是推荐默认配置");
+    }
   } else {
     showToast("当前页已是推荐默认配置");
   }
@@ -2479,9 +4181,20 @@ wpFileInput?.addEventListener("change", () => {
 function applyIncomingState(next) {
   if (!next || typeof next !== "object") return;
   const requestedTab = next.activeTab;
+  const requestedSubTab = next.decorSubTab;
   state = { ...state, ...next };
-  if (requestedTab && TABS.some((t) => t.id === requestedTab)) {
+  if (requestedTab === "tokens") {
+    activeTab = "ai";
+    aiSubTab = "tokens";
+  } else if (requestedTab === "audio") {
+    activeTab = "actions";
+  } else if (requestedTab === "workshop") {
+    activeTab = "appearance";
+  } else if (requestedTab && TABS.some((t) => t.id === requestedTab)) {
     activeTab = requestedTab;
+  }
+  if (requestedSubTab && ["garden", "fireworks", "snow", "cursor"].includes(requestedSubTab)) {
+    decorSubTab = requestedSubTab;
   }
   applyUiVisuals();
   renderSidebar();
